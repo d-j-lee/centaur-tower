@@ -7,11 +7,13 @@
 /** The longest prompt Claude Code fills in from a link (deep-links.md). */
 export const DEEP_LINK_MAX_Q = 5000;
 /**
- * The longest link built. Percent-encoded, a Korean character is nine characters of URL, so a prompt inside the 5,000
- * can still make a link longer than the Windows command line (32,767) that rundll32 and the link's handler are given —
- * and that fails silently (truth review). The cap leaves the handler's own command room. Not measured.
+ * The longest link built, under the shortest limit a click passes through: Chromium-based browsers on Windows drop an
+ * external-protocol link longer than 2,048 characters with its two quotes and say nothing (Chromium's
+ * platform_util_win.cc, kMaxUrlLength), well under the Windows command line (32,767) that rundll32 and the link's
+ * handler are given. Percent-encoded, a Korean character is nine characters of URL, so a prompt far inside the 5,000
+ * can make a link that fails silently (truth review); here it is refused with a word instead. Not measured.
  */
-export const DEEP_LINK_MAX_URL = 30_000;
+export const DEEP_LINK_MAX_URL = 2_000;
 /**
  * Every reason a link is not built: the folder is not an absolute path, is a network path, has a ".." part, or hides
  * characters (controls, zero-width, direction marks: deep-links.md refuses those); the prompt is empty, longer than
@@ -19,8 +21,12 @@ export const DEEP_LINK_MAX_URL = 30_000;
  */
 export const DEEP_LINK_REFUSALS = ['cwd_relative', 'cwd_unc', 'cwd_dotdot', 'cwd_hidden', 'q_empty', 'q_too_long', 'q_url_too_long', 'id_bad'];
 
-// C0 and C1 controls, zero-width and joiner marks, the bidirectional embeddings, overrides and isolates, the BOM.
-const HIDDEN = /[\u0000-\u001F\u007F-\u009F​-‏‪-‮⁦-⁩﻿]/;
+// Controls (C0, C1), every invisible format character (Cf: zero-width and joiner marks, the bidirectional marks,
+// embeddings, overrides and isolates, the soft hyphen, the BOM, tag characters …), the line and paragraph separators,
+// and half a surrogate pair (Cs), which is no character and cannot be written as UTF-8.
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
+// Half a surrogate pair, as `u` regular expressions see one.
+const LONE_SURROGATE = /\p{Cs}/gu;
 const WINDOWS_ABSOLUTE = /^[A-Za-z]:[\\/]/;
 // A session id as the tower's state takes one (src/store/state.js isSafeId).
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
@@ -34,8 +40,11 @@ function encode(text) {
   return encodeURIComponent(text).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
-/** The prompt as the link carries it: line ends as Claude Code's input takes them. */
-const promptOf = (q) => q.replace(/\r\n?/g, '\n');
+/**
+ * The prompt as the link carries it: line ends as Claude Code's input takes them, and half a surrogate pair (a draft
+ * cut mid-pair) as U+FFFD, as any UTF-8 encoder writes it — encodeURIComponent would throw on it.
+ */
+const promptOf = (q) => q.replace(/\r\n?/g, '\n').replace(LONE_SURROGATE, '\uFFFD');
 
 /** Why the folder cannot go in a link, or null. */
 function cwdRefusal(cwd) {

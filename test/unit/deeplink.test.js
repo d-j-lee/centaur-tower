@@ -68,13 +68,49 @@ test('the folder must be an absolute local path, plainly written (deep-links.md)
     ['/work/a\tpp', 'cwd_hidden'],
     ['/work/a\u0085pp', 'cwd_hidden'],
     ['/work/a\u0000pp', 'cwd_hidden'],
+    // Every invisible format character and every bidirectional mark, not only the ones a list names: the Arabic
+    // letter mark (the third bidi mark), word joiners and invisible operators, the soft hyphen, the Mongolian vowel
+    // separator, the line and paragraph separators, the tag characters, the interlinear annotation marks.
+    ['/work/app؜', 'cwd_hidden'],
+    ['/work/a⁠pp', 'cwd_hidden'],
+    ['/work/a⁡pp', 'cwd_hidden'],
+    ['/work/a⁤pp', 'cwd_hidden'],
+    ['/work/a­pp', 'cwd_hidden'],
+    ['/work/a᠎pp', 'cwd_hidden'],
+    ['/work/a pp', 'cwd_hidden'],
+    ['/work/a pp', 'cwd_hidden'],
+    ['/work/a\u{E0041}pp', 'cwd_hidden'],
+    ['/work/a￹pp', 'cwd_hidden'],
+    // Half a surrogate pair is no character at all: it cannot be written as UTF-8, so it cannot be a path in a link.
+    ['/work/a\uD800pp', 'cwd_hidden'],
+    ['/work/a\uDC00pp', 'cwd_hidden'],
+    ['/work/app\uD83D', 'cwd_hidden'],
   ];
   for (const [cwd, why] of table) {
     assert.equal(deepLinkRefusal({ cwd, q: 'go' }), why, JSON.stringify(cwd));
     assert.deepEqual(deepLinkOf({ cwd, q: 'go' }), { error: why }, JSON.stringify(cwd));
   }
-  // Allowed: dots that are not "..", and a drive path either way round.
-  for (const cwd of ['/work/.hidden/app', '/work/a..b', '/', 'C:\\', 'c:/x']) assert.equal(deepLinkRefusal({ cwd, q: 'go' }), null, cwd);
+  // Allowed: dots that are not "..", a drive path either way round, and letters of any script — a whole surrogate
+  // pair among them.
+  for (const cwd of ['/work/.hidden/app', '/work/a..b', '/', 'C:\\', 'c:/x', '/작업/앱', '/work/🚀', '/work/كتاب']) assert.equal(deepLinkRefusal({ cwd, q: 'go' }), null, cwd);
+});
+
+test('half a surrogate pair is refused or replaced, never thrown: transcript text is untrusted (CLAUDE.md rule 8)', () => {
+  // In the folder it is a refusal (above); in the prompt it becomes U+FFFD, as any UTF-8 encoder writes it, and the
+  // person sees it in the prompt before pressing Enter.
+  for (const q of ['a\uD800b', 'a\uDC00b', 'ab\uD83D', '\uDE80ab']) {
+    assert.doesNotThrow(() => deepLinkOf({ cwd: '/w', q }), JSON.stringify(q));
+    const got = deepLinkOf({ cwd: '/w', q });
+    assert.ok(got.url, JSON.stringify(q));
+    assert.equal(readBack(got.url).q, q.replace(/[\uD800-\uDFFF]/g, '\uFFFD'), JSON.stringify(q));
+    assert.equal(deepLinkRefusal({ cwd: '/w', q }), null);
+  }
+  assert.deepEqual(deepLinkOf({ cwd: '/w', q: 'a\uD800b' }), { url: `${PREFIX}%2Fw&q=a%EF%BF%BDb` });
+  // A whole pair stays as it is.
+  assert.deepEqual(deepLinkOf({ cwd: '/w', q: '\uD83D\uDE80' }), { url: `${PREFIX}%2Fw&q=%F0%9F%9A%80` });
+  assert.deepEqual(deepLinkOf({ cwd: '/w/\uD800', q: 'go' }), { error: 'cwd_hidden' });
+  assert.equal(deepLinkRefusal({ cwd: '/w/\uD800', q: 'go' }), 'cwd_hidden');
+  assert.deepEqual(reopenLink({ cwd: '/w/\uD800', id: 'abc' }), { error: 'cwd_hidden' });
 });
 
 test('the prompt: something to say, at most 5,000 characters as Claude Code takes it, and a link short enough to open', () => {
@@ -82,23 +118,33 @@ test('the prompt: something to say, at most 5,000 characters as Claude Code take
   assert.equal(deepLinkRefusal({ cwd: '/w', q: '' }), 'q_empty');
   assert.equal(deepLinkRefusal({ cwd: '/w', q: ' \r\n\t ' }), 'q_empty');
   assert.equal(deepLinkRefusal({ cwd: '/w', q: null }), 'q_empty');
-  assert.equal(deepLinkRefusal({ cwd: '/w', q: 'a'.repeat(5000) }), null, '5,000 goes');
-  assert.deepEqual(deepLinkOf({ cwd: '/w', q: 'a'.repeat(5001) }), { error: 'q_too_long', over: 1 }, '5,001 does not');
-  assert.equal(deepLinkRefusal({ cwd: '/w', q: `${'a'.repeat(4999)}\r\n` }), null, 'a CRLF counts as the one character it becomes');
+  // The 5,000 is Claude Code's, counted before the link is built: 5,000 is not over it (the link's own cap below
+  // refuses it), 5,001 is, and says by how much.
+  assert.equal(deepLinkRefusal({ cwd: '/w', q: 'a'.repeat(5000) }), 'q_url_too_long', '5,000 is not over Claude Code\'s count');
+  assert.deepEqual(deepLinkOf({ cwd: '/w', q: 'a'.repeat(5001) }), { error: 'q_too_long', over: 1 }, '5,001 is');
+  assert.equal(deepLinkRefusal({ cwd: '/w', q: `${'a'.repeat(4999)}\r\n` }), 'q_url_too_long', 'a CRLF counts as the one character it becomes');
+  assert.deepEqual(deepLinkOf({ cwd: '/w', q: `${'a'.repeat(5000)}\r\n` }), { error: 'q_too_long', over: 1 });
 
-  // Percent-encoded, a Korean character is nine characters of URL: long Korean text passes the 5,000 but not the
-  // Windows command line rundll32 and the handler are given (truth review). The encoded link has its own cap.
-  assert.ok(DEEP_LINK_MAX_URL < 32_767 && DEEP_LINK_MAX_URL >= 20_000, `${DEEP_LINK_MAX_URL}`);
-  const korean = '가'.repeat(4000);
-  assert.equal(korean.length <= DEEP_LINK_MAX_Q, true);
-  assert.deepEqual(deepLinkOf({ cwd: '/work/app', q: korean }), { error: 'q_url_too_long' });
+  // The encoded link has its own cap, under the shortest limit a click passes through: Chromium-based browsers on
+  // Windows drop an external-protocol link longer than 2,048 characters with its two quotes, saying nothing — the
+  // silent failure the truth review asked the cap to prevent. Percent-encoded, a Korean character is nine characters
+  // of URL, so Korean text far inside the 5,000 is refused here, with a word the screen can say.
+  assert.ok(DEEP_LINK_MAX_URL + 2 <= 2_048, `${DEEP_LINK_MAX_URL}`);
+  assert.deepEqual(deepLinkOf({ cwd: '/work/app', q: '가'.repeat(4000) }), { error: 'q_url_too_long' });
   // The cap is on the whole link: the longest Korean prompt that fits, and one character more.
   const fixed = `${PREFIX}%2Fwork%2Fapp&q=`.length;
   const fits = Math.floor((DEEP_LINK_MAX_URL - fixed) / 9);
+  assert.ok(fits >= 200, `${fits} Korean characters fit`);
   assert.equal(deepLinkOf({ cwd: '/work/app', q: '가'.repeat(fits) }).url.length <= DEEP_LINK_MAX_URL, true);
   assert.deepEqual(deepLinkOf({ cwd: '/work/app', q: '가'.repeat(fits + 1) }), { error: 'q_url_too_long' });
-  // English of the full 5,000 is well inside it.
-  assert.ok(deepLinkOf({ cwd: '/work/app', q: 'a b'.repeat(1666) }).url);
+  // The same for plain letters, which are one character each, and a long folder takes its share.
+  const ascii = DEEP_LINK_MAX_URL - fixed;
+  assert.equal(deepLinkOf({ cwd: '/work/app', q: 'a'.repeat(ascii) }).url.length, DEEP_LINK_MAX_URL);
+  assert.deepEqual(deepLinkOf({ cwd: '/work/app', q: 'a'.repeat(ascii + 1) }), { error: 'q_url_too_long' });
+  assert.deepEqual(deepLinkOf({ cwd: `/work/${'폴더'.repeat(120)}`, q: 'go' }), { error: 'q_url_too_long' });
+  // A thousand characters of English with its spaces fit, as does reopening a session from a long Korean folder.
+  assert.ok(deepLinkOf({ cwd: '/work/app', q: 'fix it '.repeat(143) }).url);
+  assert.ok(reopenLink({ cwd: `/home/사용자/${'프로젝트'.repeat(20)}`, id: '11111111-aaaa-4bbb-8ccc-000000000001' }).url);
 });
 
 test('every refusal is a listed word, so the screen maps each to its words explicitly (C7)', () => {
