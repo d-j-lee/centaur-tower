@@ -41,6 +41,10 @@ test('versionParts reads major.minor.patch as written by Claude Code; any other 
     ['2.1.99999999999999999999', null],
     ['２.１.３４５', null],
     [`${'1'.repeat(100_000)}.1.1`, null],   // longer than any version: not read at all
+    // The length alone decides these: every number in them is a safe integer. 32 characters are read, 33 are not.
+    ['1234567890123.1234567890123.1234', [1234567890123, 1234567890123, 1234]],
+    ['1234567890123.1234567890123.12345', null],
+    ['9007199254740991.9007199254740991.1', null],
     // Not a string at all.
     [null, null],
     [undefined, null],
