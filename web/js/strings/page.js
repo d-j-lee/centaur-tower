@@ -1,6 +1,6 @@
-// Strings of the page package: the shell (width classes, rail, key sheet, connections), the band (heads, countdown, the
-// trace of a request given back), the deck's header, meta strip and info sheet, and the Flow and Reports tabs.
-// Korean is the source language; English mirrors it key for key.
+// Strings of the page package: the shell (width classes, head, rail, key sheet, connections), the empty rack and the
+// briefing's health lines, the band (heads, countdown, the trace of a request given back), the deck's header, meta strip
+// and info sheet, and the Flow and Reports tabs. Korean is the source language; English mirrors it key for key.
 export const ko = {
   'pg.loading': '불러오는 중…', 'pg.copy': '복사', 'pg.copy.failed': '복사하지 못했습니다 — 직접 선택해 복사하세요',
   'pg.nav.jobs': '작업', 'pg.nav.clients': '연결',
@@ -85,6 +85,11 @@ export const ko = {
   // The head's word while the stream is open but the tower answers nothing: it agrees with the offline banner.
   'live.unanswered': '응답 없음',
   'g.cost.record': '대화 기록', 'g.cost.record.tip': 'Claude Code가 트랜스크립트에 남긴 추정치입니다. 남긴 그때의 값입니다',
+  // The head's brightness button, the empty rack's line, and the briefing's lines on what the tower reads.
+  'nav.theme': '밝기',
+  'empty.p': 'Claude Code를 실행하면 여기에 스트립이 생깁니다. 먼저 둘러보려면 `centaur demo`를 실행하세요.',
+  'health.watch': '감시 중', 'health.sessions': '세션 {n}개 · 보관 {a}개', 'health.hooks': '훅 신호가 관측된 세션 {n}개', 'health.drift': '포맷 드리프트: 모르는 레코드 종류 {kinds}', 'health.nodrift': '포맷 드리프트 없음',
+  'health.noroot': 'projects 디렉터리가 없습니다', 'health.errors': '읽지 못한 세션 {n}개', 'health.records': '해석하지 못한 레코드 {n}개. 그 세션의 요약에 빠진 것이 있을 수 있습니다.',
 };
 export const en = {
   'pg.loading': 'Loading…', 'pg.copy': 'Copy', 'pg.copy.failed': 'Could not copy — select it and copy by hand',
@@ -166,4 +171,8 @@ export const en = {
   'cmd.verify.held': 'Checks in the latest: {n}', 'cmd.failed.held': 'Failed in the latest: {n}',
   'live.unanswered': 'Not answering',
   'g.cost.record': 'transcript', 'g.cost.record.tip': 'The estimate Claude Code wrote into the transcript, as of when it wrote it',
+  'nav.theme': 'Theme',
+  'empty.p': 'Start Claude Code and its strip appears here. To look around first, run `centaur demo`.',
+  'health.watch': 'Watching', 'health.sessions': '{n} session(s) · {a} archived', 'health.hooks': '{n} session(s) with hook signals', 'health.drift': 'Format drift: unknown record kinds {kinds}', 'health.nodrift': 'No format drift',
+  'health.noroot': 'no projects directory here', 'health.errors': '{n} session(s) could not be read', 'health.records': '{n} record(s) could not be interpreted. Something may be missing from the summaries of those sessions.',
 };

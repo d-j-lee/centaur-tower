@@ -15,8 +15,15 @@ import { ko as notesKo, en as notesEn } from './strings/notes.js';
 import { ko as overlaysKo, en as overlaysEn } from './strings/overlays.js';
 import { ko as infoKo, en as infoEn } from './strings/info.js';
 import { ko as serverKo, en as serverEn } from './strings/server.js';
+import { ko as deliveryKo, en as deliveryEn } from './strings/delivery.js';
+import { ko as statesKo, en as statesEn } from './strings/states.js';
+import { ko as stopKo, en as stopEn } from './strings/stop.js';
+import { ko as answerKo, en as answerEn } from './strings/answer.js';
+import { ko as wakeKo, en as wakeEn } from './strings/wake.js';
+import { ko as launchKo, en as launchEn } from './strings/launch.js';
+import { ko as viewKo, en as viewEn } from './strings/view.js';
 const KO = {
-  'nav.timeline': '타임라인', 'nav.board': '브리핑', 'nav.search': '검색 ( / )', 'nav.theme': '밝기', 'nav.lang': 'EN',
+  'nav.timeline': '타임라인', 'nav.board': '브리핑', 'nav.search': '검색 ( / )', 'nav.lang': 'EN',
   'live.on': '실시간', 'live.off': '연결 끊김', 'live.snapshot': '스냅샷',
   'snapshot.banner': '{at}에 내보낸 스냅샷입니다. 읽기 전용이며 세션에 개입할 수 없습니다.',
   'state.needs_you': '나를 기다림', 'state.working': '작업 중', 'state.your_turn': '내 차례', 'state.idle': '쉬는 중',
@@ -33,7 +40,7 @@ const KO = {
   'brief.h.needs': '세션 {n}개가 당신을 기다립니다', 'brief.h.work': '기다리는 세션은 없습니다. {n}개가 작업 중입니다', 'brief.h.turn': '확인할 보고가 {n}개 있습니다', 'brief.h.calm': '지금은 조용합니다',
   'brief.sub': '급한 순서대로입니다. 위에서부터 처리하면 됩니다.', 'brief.sub.calm': '주의가 필요한 일이 생기면 여기에 올라옵니다.',
   'brief.timeline': '최근 {h}시간', 'brief.timeline.sub': '세션별 활동',
-  'empty.h': '아직 보이는 세션이 없습니다', 'empty.p': 'Claude Code를 실행하면 여기에 스트립이 생깁니다. 먼저 둘러보려면 `centaur demo`를 실행하세요.',
+  'empty.h': '아직 보이는 세션이 없습니다',
   'act.open': '열기', 'act.allow': '허용', 'act.deny': '거부', 'act.seen': '확인함으로 표시', 'act.copy': '재개 명령 복사', 'act.copied': '복사됨', 'act.back': '← 목록',
   'act.send': '지시 남기기', 'act.cancel': '취소', 'act.edit': '고치기', 'act.save': '저장', 'act.raw': '원본', 'act.more': '더 보기', 'act.less': '접기', 'act.close': '닫기',
   'deck.north': '북극성', 'deck.north.first': '첫 프롬프트에서 가져옴', 'deck.north.human': '직접 고정함', 'deck.north.tip': '이 세션이 끝까지 붙들어야 할 의도입니다. 훅이 설치돼 있으면 주기적으로 세션에 다시 주입됩니다.',
@@ -44,7 +51,7 @@ const KO = {
   'ev.verified': '검증됨', 'ev.stale': '수정 후 미검증', 'ev.none': '검사 없음', 'ev.failing': '실패 중', 'ev.na': '변경 없음',
   'ev.tip': '실제로 실행된 테스트·타입 검사·린트·빌드만 봅니다. 검증됨은 마지막 변경 뒤에 검사가 통과했다는 뜻이지 코드가 옳다는 뜻이 아닙니다. 변경에는 Edit/Write 도구로 한 수정뿐 아니라 셸 명령(sed -i, 리다이렉트 등)과 서브에이전트가 바꾼 파일도 셉니다.',
   'ev.last': '마지막 검사', 'ev.editsAfter': '이후 수정 {n}건',
-  'compose.h': '이 세션에 지시 남기기', 'compose.p': '다음 훅 지점(도구 호출 직후, 턴 종료 시, 다음 프롬프트)에 세션 컨텍스트로 전달됩니다.',
+  'compose.h': '이 세션에 지시 남기기',
   'compose.nohook': '이 세션에서는 Centaur 훅 신호가 아직 관측되지 않았습니다. 훅이 없으면 지시는 대기열에만 남습니다.',
   'compose.ph': '예: 같은 테스트를 반복하지 말고 설정 파일부터 확인해줘', 'dir.pending': '대기 중', 'dir.delivered': '전달됨 · {via}',
   'approval.h': '승인이 필요한 명령', 'approval.note': '거부 사유(선택)',
@@ -63,16 +70,13 @@ const KO = {
   'raw.h': '원본 레코드', 'raw.line': '{n}번째 줄', 'raw.err': '원본을 불러오지 못했습니다. {why}', 'raw.none': '이 줄에는 레코드가 없습니다.',
   'search.h': '"{q}" 검색 결과 {n}건', 'search.none': '일치하는 내용이 없습니다.',
   'tl.h': '함대 타임라인', 'tl.range': '{h}시간', 'tl.legend.turn': '턴', 'tl.legend.prompt': '사람의 프롬프트', 'tl.legend.error': '도구 오류', 'tl.legend.compact': '컨텍스트 압축', 'tl.empty': '이 구간에 활동한 세션이 없습니다.',
-  'health.watch': '감시 중', 'health.sessions': '세션 {n}개 · 보관 {a}개', 'health.hooks': '훅 신호가 관측된 세션 {n}개', 'health.drift': '포맷 드리프트: 모르는 레코드 종류 {kinds}', 'health.nodrift': '포맷 드리프트 없음',
   'err.locked': '잠겨 있습니다. 관제탑을 시작한 터미널에 출력된 링크를 여세요.', 'err.locked.new': '링크가 없거나 이미 썼으면, 관제탑을 띄운 터미널에서 t를 치고 화면에 나온 숫자를 치면 새 링크가 나옵니다.', 'err.load': '불러오지 못했습니다: {m}', 'err.gone': '이 세션을 찾을 수 없습니다.',
   'reason.turn_failed': '오류로 끝남', 'reason.background': '백그라운드 작업 중', 'reason.rate_limited': '사용 한도로 멈춤', 'reason.headless_done': '-p 실행 끝남',
   'sig.turn_failed': '오류로 턴이 끝남', 'sig.unclear': '검사 결과 가려짐',
   'sig.rate_limited': '사용 한도로 멈춤', 'sig.rate_limited.until': '사용 한도로 멈춤 · {at}에 풀림',
   'ev.unclear': '결과 가려짐', 'ev.unclear.tip': '검사는 돌았지만 그 뒤의 무언가가 줄의 종료 코드를 정해 통과 여부를 알 수 없습니다. 예: pipefail 없는 파이프, `||`, `;`, `&`, 끝날 때 종료하는 trap, 기다리지 않는 setsid.',
-  'compose.short': '다음 훅 지점에 전달됩니다',
   'flag.directive': '지시 {n}', 'flag.hook': '훅 연결됨',
   'dir.claimed': '전달 중 · {via}', 'dir.stale': '관제탑 재시작으로 무효 — 다시 보내세요', 'dir.undelivered': '전달 확인 실패', 'dir.cancelled': '취소됨',
-  'compose.idle': '이 세션은 지금 턴이 끝난 상태라 훅이 돌지 않습니다. 지시는 다음 프롬프트와 함께 전달됩니다. 바로 이어가려면 아래 재개 명령을 터미널에 붙여 넣으세요.',
   'approval.full': '실행하려는 명령 전체 · {n}자', 'approval.rule': '걸린 규칙', 'approval.restrict': '허용해도 Claude Code 자체의 권한 규칙은 그대로 적용됩니다. 관제탑은 막을 수만 있습니다.',
   'policy.changed': '게이트 정책 파일(config.json)이 관제탑 실행 중에 바뀌었습니다. 직접 바꾼 것이 아니라면 내용을 확인하세요.', 'policy.ack': '확인했음',
   'phase.steer': '중간 지시', 'item.orphan': '답 없이 넘어감',
@@ -105,7 +109,6 @@ const KO = {
   'empty.archived.h': '오래된 세션 {n}개가 보관돼 있습니다', 'empty.archived.p': '한동안 움직이지 않은 세션은 보드에 올리지 않습니다. 목록에서 열면 보드에 다시 올라옵니다.',
   'archive.open': '보관된 세션 보기', 'archive.h': '보관된 세션', 'archive.p': '오래 움직이지 않아 보드에서 내린 세션입니다. 열면 기록을 읽어 들이고 보드에 다시 올립니다.',
   'archive.session': '세션', 'archive.project': '프로젝트 디렉터리', 'archive.last': '마지막 활동', 'archive.size': '크기', 'archive.empty': '보관된 세션이 없습니다.', 'archive.err': '목록을 불러오지 못했습니다. {why}',
-  'health.noroot': 'projects 디렉터리가 없습니다', 'health.errors': '읽지 못한 세션 {n}개', 'health.records': '해석하지 못한 레코드 {n}개. 그 세션의 요약에 빠진 것이 있을 수 있습니다.',
   'policy.problems': 'config.json에 문제가 있습니다. 적은 대로가 아니라 기본값이 적용되고 있을 수 있습니다.',
   'state.unwritable': '상태 디렉터리에 쓸 수 없습니다. 지시, 북극성, 승인 기록이 저장되지 않을 수 있습니다. 디스크 공간과 권한을 확인하세요.',
   'deck.error': '이 세션의 기록을 읽다가 실패했습니다. 화면의 내용은 마지막으로 읽은 데까지입니다.', 'deck.records': '해석하지 못한 레코드 {n}개. 요약에 빠진 것이 있을 수 있습니다.',
@@ -143,10 +146,17 @@ const KO = {
   ...overlaysKo,
   ...infoKo,
   ...serverKo,
+  ...deliveryKo,
+  ...statesKo,
+  ...stopKo,
+  ...answerKo,
+  ...wakeKo,
+  ...launchKo,
+  ...viewKo,
 };
 
 const EN = {
-  'nav.timeline': 'Timeline', 'nav.board': 'Briefing', 'nav.search': 'Search ( / )', 'nav.theme': 'Theme', 'nav.lang': '한국어',
+  'nav.timeline': 'Timeline', 'nav.board': 'Briefing', 'nav.search': 'Search ( / )', 'nav.lang': '한국어',
   'live.on': 'Live', 'live.off': 'Disconnected', 'live.snapshot': 'Snapshot',
   'snapshot.banner': 'Snapshot exported {at}. Read-only: you cannot intervene in sessions from here.',
   'state.needs_you': 'Needs you', 'state.working': 'Working', 'state.your_turn': 'Your turn', 'state.idle': 'Idle',
@@ -163,7 +173,7 @@ const EN = {
   'brief.h.needs': '{n} session(s) are waiting for you', 'brief.h.work': 'Nothing is waiting. {n} session(s) are working', 'brief.h.turn': '{n} report(s) to review', 'brief.h.calm': 'All quiet',
   'brief.sub': 'Most urgent first. Work from the top.', 'brief.sub.calm': 'Anything that needs your attention will show up here.',
   'brief.timeline': 'Last {h} hours', 'brief.timeline.sub': 'activity per session',
-  'empty.h': 'No sessions yet', 'empty.p': 'Start Claude Code and its strip appears here. To look around first, run `centaur demo`.',
+  'empty.h': 'No sessions yet',
   'act.open': 'Open', 'act.allow': 'Allow', 'act.deny': 'Deny', 'act.seen': 'Mark as reviewed', 'act.copy': 'Copy resume command', 'act.copied': 'Copied', 'act.back': '← All sessions',
   'act.send': 'Leave directive', 'act.cancel': 'Cancel', 'act.edit': 'Edit', 'act.save': 'Save', 'act.raw': 'Raw', 'act.more': 'Show more', 'act.less': 'Show less', 'act.close': 'Close',
   'deck.north': 'North star', 'deck.north.first': 'taken from the first prompt', 'deck.north.human': 'pinned by you', 'deck.north.tip': 'The intent this session must hold on to. With hooks installed it is re-injected into the session periodically.',
@@ -174,7 +184,7 @@ const EN = {
   'ev.verified': 'Verified', 'ev.stale': 'Unchecked edits', 'ev.none': 'No checks run', 'ev.failing': 'Failing', 'ev.na': 'No changes',
   'ev.tip': 'Counts only tests, type checks, linters and builds that actually ran. Verified means a check passed after the last change, not that the code is right. Changes made by shell commands (sed -i, redirects) and by subagents count too, not only the Edit/Write tools.',
   'ev.last': 'Last check', 'ev.editsAfter': '{n} edit(s) since',
-  'compose.h': 'Leave a directive for this session', 'compose.p': 'Delivered into the session context at the next hook point: after a tool call, at the end of the turn, or with the next prompt.',
+  'compose.h': 'Leave a directive for this session',
   'compose.nohook': 'No Centaur hook signal has been seen from this session yet. Without hooks a directive stays in the queue.',
   'compose.ph': 'e.g. Stop re-running the same test and check the config file first', 'dir.pending': 'pending', 'dir.delivered': 'delivered · {via}',
   'approval.h': 'A command needs your approval', 'approval.note': 'Reason for denying (optional)',
@@ -193,16 +203,13 @@ const EN = {
   'raw.h': 'Raw records', 'raw.line': 'line {n}', 'raw.err': 'Could not load the raw records. {why}', 'raw.none': 'There is no record at these lines.',
   'search.h': '{n} result(s) for "{q}"', 'search.none': 'Nothing matches.',
   'tl.h': 'Fleet timeline', 'tl.range': '{h}h', 'tl.legend.turn': 'turn', 'tl.legend.prompt': 'human prompt', 'tl.legend.error': 'tool error', 'tl.legend.compact': 'context compaction', 'tl.empty': 'No session was active in this window.',
-  'health.watch': 'Watching', 'health.sessions': '{n} session(s) · {a} archived', 'health.hooks': '{n} session(s) with hook signals', 'health.drift': 'Format drift: unknown record kinds {kinds}', 'health.nodrift': 'No format drift',
   'err.locked': 'Locked. Open the link printed in the terminal where the tower was started.', 'err.locked.new': 'With no link, or one already used: type t in the terminal running the tower, then the digit it shows, for a new one.', 'err.load': 'Could not load: {m}', 'err.gone': 'This session could not be found.',
   'reason.turn_failed': 'Ended on an error', 'reason.background': 'Background work running', 'reason.rate_limited': 'Stopped by a usage limit', 'reason.headless_done': '-p run finished',
   'sig.turn_failed': 'Turn ended on an error', 'sig.unclear': 'Check result hidden',
   'sig.rate_limited': 'Stopped by a usage limit', 'sig.rate_limited.until': 'Stopped by a usage limit · lifts at {at}',
   'ev.unclear': 'Result hidden', 'ev.unclear.tip': 'A check ran, but something after it decided the line\'s exit status, so pass or fail is unknown: a pipe without pipefail, `||`, `;`, `&`, a trap that exits, a setsid that does not wait.',
-  'compose.short': 'delivered at the next hook point',
   'flag.directive': '{n} directive(s)', 'flag.hook': 'hooks connected',
   'dir.claimed': 'delivering · {via}', 'dir.stale': 'invalidated by a tower restart — send it again', 'dir.undelivered': 'delivery not confirmed', 'dir.cancelled': 'cancelled',
-  'compose.idle': 'This session has finished its turn, so no hook is running. The directive goes in with the next prompt. To continue right away, paste the resume command below into a terminal.',
   'approval.full': 'The whole command · {n} characters', 'approval.rule': 'Rule', 'approval.restrict': "Allowing still leaves Claude Code's own permission rules in force. The tower can only block.",
   'policy.changed': 'The gate policy file (config.json) changed while the tower was running. If that was not you, check it.', 'policy.ack': 'Acknowledged',
   'phase.steer': 'Mid-turn steer', 'item.orphan': 'left unanswered',
@@ -235,7 +242,6 @@ const EN = {
   'empty.archived.h': '{n} older session(s) are archived', 'empty.archived.p': 'Sessions that have not moved for a while are kept off the board. Opening one from the list puts it back.',
   'archive.open': 'Show archived sessions', 'archive.h': 'Archived sessions', 'archive.p': 'Sessions taken off the board because they have not moved for a long time. Opening one reads its transcript and puts it back on the board.',
   'archive.session': 'Session', 'archive.project': 'Project directory', 'archive.last': 'Last activity', 'archive.size': 'Size', 'archive.empty': 'No archived sessions.', 'archive.err': 'Could not load the list. {why}',
-  'health.noroot': 'no projects directory here', 'health.errors': '{n} session(s) could not be read', 'health.records': '{n} record(s) could not be interpreted. Something may be missing from the summaries of those sessions.',
   'policy.problems': 'config.json has problems — defaults may be in force instead of what it says.',
   'state.unwritable': 'The state directory cannot be written. Directives, the north star and approval records may not be saved. Check disk space and permissions.',
   'deck.error': 'Reading the transcript of this session failed. What is shown stops where reading last worked.', 'deck.records': '{n} record(s) could not be interpreted. The summary may be missing something.',
@@ -273,6 +279,13 @@ const EN = {
   ...overlaysEn,
   ...infoEn,
   ...serverEn,
+  ...deliveryEn,
+  ...statesEn,
+  ...stopEn,
+  ...answerEn,
+  ...wakeEn,
+  ...launchEn,
+  ...viewEn,
 };
 
 const TABLES = { ko: KO, en: EN };
