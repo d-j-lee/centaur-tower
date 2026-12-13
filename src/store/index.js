@@ -922,10 +922,13 @@ export class Index extends EventEmitter {
    * While a stop is live — or a hook's report ended one it took, unseen — a main turn shown at rest tells the desk the
    * turn is over (restSeen, C19), and seen as stopped only when the transcript shows at most one call to the model after
    * the hook took it: more, and the session went on — a report anyone could send applied it, or the session did not
-   * honour it — so it ends unconfirmed and still not reached (review 2). For a stop a report ended, the calls are counted
-   * up to the index's first look after that end, so that the human's next turn does not count. An armed stop ends at a
-   * rest only once the rest has lasted STOP_REST_GRACE_MS: the turn's own Stop hook asks first. A call to the model while
-   * it is armed is the main turn seen at work, which a prompt does not end (Desk.noteActive, review 3).
+   * honour it — so it ends unconfirmed and still not reached (review 2). The calls are counted from the take to the look
+   * that sees the rest, whatever ended the stop meanwhile: any look that shows more than one marks the stop run-on for
+   * good, so that a Stop report sent before the session runs on (anyone may send one, D16) cannot hide the calls after it.
+   * Only a Stop or an interrupt leaves a stop to be seen (SEEN_ENDS), so a human's next turn counts only when its calls
+   * come before the index's look — and then it says unconfirmed, never stopped. An armed stop ends at a rest only once
+   * the rest has lasted STOP_REST_GRACE_MS: the turn's own Stop hook asks first. A call to the model while it is armed is
+   * the main turn seen at work, which a prompt does not end (Desk.noteActive, review 3).
    * Called after each refresh of the entry and on every scan; it costs a status only while such a stop is there, and for
    * one already ended only while it could still be seen.
    */
@@ -936,17 +939,16 @@ export class Index extends EventEmitter {
     const unseen = s.status === 'ended' && s.appliedAt !== null && s.seenAt === null && SEEN_ENDS.has(s.endedBy);
     if (!live && !unseen) return;
     const n = this.batchesOf(e);
-    if (e.stopMark?.id !== s.id) e.stopMark = { id: s.id, armed: n, lastArmed: n, applied: null, ranOn: false, endedN: null, restAt: null };
+    if (e.stopMark?.id !== s.id) e.stopMark = { id: s.id, armed: n, lastArmed: n, applied: null, ranOn: false, restAt: null };
     const mark = e.stopMark;
     if (s.status === 'armed') {
       mark.lastArmed = n;
       if (n > mark.armed && s.activeSeen === false && typeof this.desk.noteActive === 'function') this.desk.noteActive(e.id);
     }
     if (s.appliedAt !== null && mark.applied === null) mark.applied = mark.lastArmed;
-    if (unseen) mark.endedN ??= n;
-    const since = mark.applied === null ? 0 : (unseen ? mark.endedN : n) - mark.applied;
-    // Ended by a report after the session went on: never to be seen, and it did not reach the session.
-    if (unseen && since > 1) mark.ranOn = true;
+    const since = mark.applied === null ? 0 : n - mark.applied;
+    // The session went on after a hook took the stop (D85, review 2): never to be seen, and it did not reach the session.
+    if (since > 1) mark.ranOn = true;
     if (unseen && (mark.ranOn || !this.seeable(s))) return;
     let status = null;
     try { status = inferStatus(e.session, this.statusCtx(e, this.agentRows(e))); } catch { /* no status: nothing seen */ }
@@ -955,9 +957,7 @@ export class Index extends EventEmitter {
       mark.restAt ??= this.now();
       if (this.now() - mark.restAt < STOP_REST_GRACE_MS) return;
     }
-    const ranOn = since > 1;
-    if (ranOn && s.status === 'applied') mark.ranOn = true;
-    this.desk.restSeen(e.id, { seen: !ranOn });
+    this.desk.restSeen(e.id, { seen: !mark.ranOn });
   }
 
   /** Whether a stop a report ended could still be seen at rest: within SEEN_WINDOW_MS of its end. */

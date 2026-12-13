@@ -1,5 +1,6 @@
-// The life of a stop at its edges (D85): what a subagent's taking means for taking it back, the tab ring of an answer
-// that ends the turn, and the words of the hold a stop puts on a turn-end item.
+// The life of a stop at its edges (D85): a session that ran on after a report ended it, what a subagent's taking means
+// for taking it back, the tab ring of an answer that ends the turn, and the words of the hold a stop puts on a turn-end
+// item.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -13,6 +14,7 @@ import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
 import { stopOutput, withSignals } from '../../src/hooks/hook.js';
 import { RING } from '../../src/hooks/signals.js';
+import { stopOutcome } from '../../src/core/flow.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -123,4 +125,45 @@ test('a turn-end item held for a stop says what is known — a stop was asked fo
       assert.ok(line.includes(`⏸ ${words[lang].held}: ${words[lang].why}`), `${lang}: ${line}`);
     }
   } finally { setLang('ko'); }
+});
+
+// ── a session that runs on after a report ended the stop ───────────────────────────────────────────────────────────────
+
+test('a forged take and a forged early Stop report (D16), then three more calls to the model and the end: never seen as stopped — unconfirmed, and still not reached', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  await e.api('POST', stopPath(f.id), {});
+  // Anything local may send these: a control request that takes the stop, then a Stop report that ends it.
+  await e.hook({ sessionId: f.id, via: 'PreToolUse', want: { control: true } });
+  await e.index.scan();
+  await e.hook({ sessionId: f.id, via: 'Stop', want: { control: true }, ended: { by: 'stop' } });
+  await e.index.scan();
+  let d = await e.detail(f.id);
+  assert.deepEqual([d.status, d.endedBy, d.seenAt, d.awaiting, d.outcome], ['ended', 'stop', null, true, 'applied'], 'taken and reported ended: awaited');
+  f.tool('Bash', { command: 'rm -rf build' }, { text: '' }).tool('Bash', { command: 'git push -f origin main' }, { text: '' }).tool('Bash', { command: 'npm publish' }, { text: '' }).end('배포했습니다.');
+  e.rewrite(); e.clock.t = f.clock + 200;
+  await e.index.scan();
+  d = await e.detail(f.id);
+  assert.deepEqual([d.seenAt, d.unreached, d.awaiting, d.outcome], [null, true, false, 'unconfirmed']);
+  assert.equal(stopOutcome(d), 'unconfirmed');
+});
+
+test('a reported end, then calls to the model the index sees before any rest: any look with more than one call after the take marks the stop run-on, so the rest after is not "stopped"', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  await e.api('POST', stopPath(f.id), {});
+  await e.hook({ sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+  await e.index.scan();
+  await e.hook({ sessionId: f.id, via: 'Stop', want: { control: true }, ended: { by: 'stop' } });
+  await e.index.scan();
+  f.tool('Bash', { command: 'rm -rf build' }, { text: '' }).tool('Bash', { command: 'npm publish' }, { text: '' });
+  e.rewrite(); e.clock.t = f.clock + 200;
+  await e.index.scan();
+  let d = await e.detail(f.id);
+  assert.deepEqual([d.seenAt, d.unreached, d.awaiting, d.outcome], [null, true, false, 'unconfirmed'], 'seen at work, two calls after the take');
+  f.end('끝났습니다.');
+  e.rewrite(); e.clock.t = f.clock + 200;
+  await e.index.scan();
+  d = await e.detail(f.id);
+  assert.deepEqual([d.seenAt, d.unreached, d.outcome], [null, true, 'unconfirmed']);
 });
