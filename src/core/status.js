@@ -134,12 +134,14 @@ export function inferStatus(s, ctx) {
   const cut = tailOpen && interruptedAt !== null ? interruptedAt : null;
   /**
    * A turn only that report says was cut, its tail still open, reads exactly as the same cut recorded in the transcript
-   * does (D86): whatever a live registry says it says of both, and with none to say otherwise the human's turn until
+   * does, its process gone or not (D46, D86): the report is Claude Code's own word that the human cut the turn, as the Esc
+   * record is. Whatever a live registry says it says of both; with none to say otherwise the human's turn until
    * TIMING.parkMs after the cut, then parked from it — a process not known to be gone is not known to be alive either, so
-   * the report alone must not keep the session the human's turn for ever. Its process known gone, the open tail is an
-   * interrupted, idle session, as every open tail of a process that is gone (below).
+   * the report alone must not keep the session the human's turn for ever — and so too, observed, once its process is
+   * known gone. Only an open tail no such report closed, of a process that is gone, is an interrupted, idle session
+   * (below): a crash is not an Esc.
    */
-  if (cut !== null && !processGone) return inferStatus(cutRecorded(s, cut), ctx);
+  if (cut !== null) return inferStatus(cutRecorded(s, cut), ctx);
   const interrupted = () => out('your_turn', 'interrupted', 'observed');
   /**
    * The turn is over and the session waits for the next one (D87). Stopped by a usage limit: waiting for it to lift, then
@@ -209,6 +211,7 @@ export function inferStatus(s, ctx) {
   }
 
   if (tailOpen) {
+    // Its process gone with the turn open and no report of a cut (that one reads as the Esc, above): it ended mid-turn.
     if (processGone) return out('idle', 'interrupted', 'observed');
     // While all it waits for is its subagents, the session is as active as they are: a foreground
     // agent writes to its own transcript, not to this one.
