@@ -47,7 +47,7 @@ async function towerEnv(t, sessions, { at = Math.max(...sessions.map((s) => s.cl
   };
 }
 const MIN = 60_000;
-/** Longer than a rest the index sees must last before it ends an armed stop (src/store/index.js STOP_REST_GRACE_MS). */
+/** Longer than a rest the index sees must last before it ends a live stop (src/store/index.js STOP_REST_GRACE_MS). */
 const REST_GRACE = 11_000;
 // At work: its last record a tool's result, each call to the model one message (a tool call after narration would share its message).
 const working = () => fake().prompt('결제 모듈을 리팩터링해줘').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).tool('Grep', { pattern: 'charge' }, { text: 'a.js' });
@@ -233,7 +233,7 @@ test('applied by a report anyone could send, with two more calls to the model af
   assert.deepEqual([d.stop.status, d.stop.unreached, d.stop.seenAt], ['applied', true, null]);
 });
 
-test('the index sees the main turn rest: an armed stop ends, so the human\'s next turn is not cut at its first tool batch (C19, review 3); an applied one ends seen', async (t) => {
+test('the index sees the main turn rest: an armed stop ends, so the human\'s next turn is not cut at its first tool batch (C19, review 3); an applied one ends seen, once the rest has lasted too', async (t) => {
   const f = working();
   const e = await towerEnv(t, [f]);
   await e.api('POST', stopPath(f.id), {});
@@ -257,6 +257,9 @@ test('the index sees the main turn rest: an armed stop ends, so the human\'s nex
   await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
   f.end('멈췄습니다.');
   e.rewrite(); e.clock.t = f.clock + 1000;
+  await e.index.scan();
+  assert.equal(e.desk.stopState(f.id), 'applied', 'the turn\'s own Stop hook has its say first');
+  e.clock.t += REST_GRACE;
   await e.index.scan();
   const s = e.desk.stopOf(f.id);
   assert.deepEqual([s.status, s.endedBy, s.seenAt], ['ended', 'rest', e.clock.t]);
@@ -294,6 +297,8 @@ test('applied by a forged report, then the session runs on and rests by itself: 
   f.end('배포했습니다.');
   e.rewrite(); e.clock.t = f.clock + 1000;
   await e.index.scan();
+  e.clock.t += REST_GRACE;
+  await e.index.scan();
   const d = (await detailOf(e, f.id)).stop;
   assert.deepEqual([d.status, d.endedBy, d.seenAt, d.unreached], ['ended', 'rest', null, true]);
   // The apply, the batches and the rest all between two scans: counted from when the index saw the stop armed.
@@ -303,6 +308,8 @@ test('applied by a forged report, then the session runs on and rests by itself: 
   await h.hook('POST', '/hook/context', { sessionId: g.id, via: 'PreToolUse', want: { control: true } });
   g.tool('Bash', { command: 'rm -rf build' }, { text: '' }).tool('Bash', { command: 'npm publish' }, { text: '' }).end('끝났습니다.');
   h.rewrite(); h.clock.t = g.clock + 1000;
+  await h.index.scan();
+  h.clock.t += REST_GRACE;
   await h.index.scan();
   const s = (await detailOf(h, g.id)).stop;
   assert.deepEqual([s.status, s.seenAt, s.unreached], ['ended', null, true]);

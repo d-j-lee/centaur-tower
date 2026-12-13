@@ -323,9 +323,10 @@ const HOOK_VERSION_KEEP = 40;
 /** How long after a stop ended by a hook's report the index still looks for the rest that would show it (a turn whose tail stays open shows none). */
 const SEEN_WINDOW_MS = 15 * 60_000;
 /**
- * How long the main turn must be seen at rest before that rest ends an armed stop (C19). The turn's last answer is written
- * before its Stop hook asks the tower; a rest the index happens to see in between would end the stop and let the Stop
- * hand out a turn-end item the human's stop was to hold. The hook's own budget at Stop is a few seconds (HTTP_TIMEOUT_MS).
+ * How long the main turn must be seen at rest before that rest ends a live stop, armed or taken by a hook (C19). The
+ * turn's last answer is written before its Stop hook asks the tower; a rest the index happens to see in between would end
+ * the stop and let the Stop hand out an item the human's stop was to hold — a now item, which the hook answers with a
+ * block, and the stopped turn goes on. The hook's own budget at Stop is a few seconds (HTTP_TIMEOUT_MS).
  */
 const STOP_REST_GRACE_MS = 10_000;
 /**
@@ -922,8 +923,11 @@ export class Index extends EventEmitter {
    * While a stop is live — or a hook's report ended one it took, unseen — a main turn shown at rest tells the desk the
    * turn is over (restSeen, C19), and seen as stopped only when the transcript shows at most one call to the model after
    * the hook took it: more, and the session went on — a report anyone could send applied it, or the session did not
-   * honour it — so it ends unconfirmed and still not reached (review 2). For a stop a report ended, the calls are counted
-   * up to the index's first look after that end, so that the human's next turn does not count. An armed stop ends at a
+   * honour it — so it ends unconfirmed and still not reached (review 2). The calls are counted from the take to the look
+   * that sees the rest, whatever ended the stop meanwhile: any look that shows more than one marks the stop run-on for
+   * good, so that a Stop report sent before the session runs on (anyone may send one, D16) cannot hide the calls after it.
+   * Only a Stop or an interrupt leaves a stop to be seen (SEEN_ENDS), so a human's next turn counts only when its calls
+   * come before the index's look — and then it says unconfirmed, never stopped. A live stop, armed or taken, ends at a
    * rest only once the rest has lasted STOP_REST_GRACE_MS: the turn's own Stop hook asks first. A call to the model while
    * it is armed is the main turn seen at work, which a prompt does not end (Desk.noteActive, review 3).
    * Called after each refresh of the entry and on every scan; it costs a status only while such a stop is there, and for
@@ -936,28 +940,43 @@ export class Index extends EventEmitter {
     const unseen = s.status === 'ended' && s.appliedAt !== null && s.seenAt === null && SEEN_ENDS.has(s.endedBy);
     if (!live && !unseen) return;
     const n = this.batchesOf(e);
-    if (e.stopMark?.id !== s.id) e.stopMark = { id: s.id, armed: n, lastArmed: n, applied: null, ranOn: false, endedN: null, restAt: null };
+    if (e.stopMark?.id !== s.id) e.stopMark = { id: s.id, armed: n, lastArmed: n, applied: null, ranOn: false, restAt: null };
     const mark = e.stopMark;
     if (s.status === 'armed') {
       mark.lastArmed = n;
       if (n > mark.armed && s.activeSeen === false && typeof this.desk.noteActive === 'function') this.desk.noteActive(e.id);
     }
     if (s.appliedAt !== null && mark.applied === null) mark.applied = mark.lastArmed;
-    if (unseen) mark.endedN ??= n;
-    const since = mark.applied === null ? 0 : (unseen ? mark.endedN : n) - mark.applied;
-    // Ended by a report after the session went on: never to be seen, and it did not reach the session.
-    if (unseen && since > 1) mark.ranOn = true;
+    const since = mark.applied === null ? 0 : n - mark.applied;
+    // The session went on after a hook took the stop (D85, review 2): never to be seen, and it did not reach the session.
+    if (since > 1) mark.ranOn = true;
     if (unseen && (mark.ranOn || !this.seeable(s))) return;
-    let status = null;
-    try { status = inferStatus(e.session, this.statusCtx(e, this.agentRows(e))); } catch { /* no status: nothing seen */ }
-    if (!shownAtRest(status)) { mark.restAt = null; return; }
-    if (s.status === 'armed') {
+    if (!this.atRest(e)) { mark.restAt = null; return; }
+    // A live stop, armed or taken, ends at a rest only once the rest has lasted (C19): the turn's own Stop hook asks
+    // first, and finds the stop live (no now item, the turn-end item held). One a report ended is seen at once.
+    if (live) {
       mark.restAt ??= this.now();
       if (this.now() - mark.restAt < STOP_REST_GRACE_MS) return;
     }
-    const ranOn = since > 1;
-    if (ranOn && s.status === 'applied') mark.ranOn = true;
-    this.desk.restSeen(e.id, { seen: !ranOn });
+    this.desk.restSeen(e.id, { seen: !mark.ranOn });
+  }
+
+  /** Whether the entry's main turn is shown at rest as it was last read (shownAtRest); no status is no rest. */
+  atRest(e) {
+    try { return shownAtRest(inferStatus(e.session, this.statusCtx(e, this.agentRows(e)))); } catch { return false; }
+  }
+
+  /**
+   * Whether the session's main turn is shown at rest now, by the rule noteStop ends a stop by (shownAtRest: the human's
+   * turn, or idle but not an open tail gone quiet) — the entry as last read: the caller touches it first. What the human's
+   * prompt asks of an armed stop (src/server/routes/desk.js hook.context, D85, C19): at rest, the turn the stop was asked
+   * for is over, though its end never reached the tower (an Esc on a Claude Code without the Interrupt hook, a Stop report
+   * lost), and left armed the stop would cut the human's new turn. At work, the prompt may be one Claude Code opened
+   * mid-turn, and the stop stays.
+   */
+  mainAtRest(id) {
+    const e = this.entries.get(id);
+    return !!e && this.atRest(e);
   }
 
   /** Whether a stop a report ended could still be seen at rest: within SEEN_WINDOW_MS of its end. */

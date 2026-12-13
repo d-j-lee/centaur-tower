@@ -13,7 +13,7 @@ export const ko = {
   'f.dir.draft': '초안', 'f.dir.failed': '지시 실패', 'f.dir.stale': '관제탑 재시작으로 무효', 'f.dir.undelivered': '전달 확인 실패',
   'f.dir.fromDisk': '관제탑 재시작으로 대기열에서 빠짐 · 다시 넣으세요',
   'f.when.now': '지금', 'f.when.turnEnd': '턴 끝', 'f.when.hold': '보류',
-  'f.held.question': '질문으로 끝남', 'f.held.denied': '거부된 승인 뒤', 'f.held.withdrawn': '터미널로 넘어간 승인 뒤', 'f.held.passed': '관제탑이 결정하지 않은 승인 뒤', 'f.held.chain': '이어 보내기 한도에 닿음', 'f.held.off': '턴 끝 전달이 꺼져 있음', 'f.held.unknown_end': '턴이 어떻게 끝났는지 모름', 'f.held.stopped': '턴이 멈춤',
+  'f.held.question': '질문으로 끝남', 'f.held.denied': '거부된 승인 뒤', 'f.held.withdrawn': '터미널로 넘어간 승인 뒤', 'f.held.passed': '관제탑이 결정하지 않은 승인 뒤', 'f.held.chain': '이어 보내기 한도에 닿음', 'f.held.off': '턴 끝 전달이 꺼져 있음', 'f.held.unknown_end': '턴이 어떻게 끝났는지 모름', 'f.held.stopped': '이 턴에 멈춤이 걸렸거나 Esc로 끊김',
   'f.via.PostToolBatch': '도구 묶음 직후', 'f.via.UserPromptSubmit': '다음 프롬프트와 함께', 'f.via.Stop': '턴 끝', 'f.via.SessionStart': '세션 시작', 'f.via.hand': '직접 붙여 넣음',
   // Where a hook took a stop (D85: a stop's appliedVia).
   'f.via.PreToolUse': '도구 호출 전', 'f.via.PermissionRequest': '권한 확인', 'f.via.approval': '기다리던 승인 요청',
@@ -39,7 +39,7 @@ export const en = {
   'f.dir.draft': 'Draft', 'f.dir.failed': 'Directive failed', 'f.dir.stale': 'invalidated by a tower restart', 'f.dir.undelivered': 'delivery not confirmed',
   'f.dir.fromDisk': 'dropped from the queue by a tower restart · queue it again',
   'f.when.now': 'now', 'f.when.turnEnd': 'turn end', 'f.when.hold': 'hold',
-  'f.held.question': 'the turn ended on a question', 'f.held.denied': 'after a denied approval', 'f.held.withdrawn': 'after an approval handed to the terminal', 'f.held.passed': 'after an approval the tower did not decide', 'f.held.chain': 'the chain limit is reached', 'f.held.off': 'turn-end delivery is off', 'f.held.unknown_end': 'how the turn ended is unknown', 'f.held.stopped': 'the turn was stopped',
+  'f.held.question': 'the turn ended on a question', 'f.held.denied': 'after a denied approval', 'f.held.withdrawn': 'after an approval handed to the terminal', 'f.held.passed': 'after an approval the tower did not decide', 'f.held.chain': 'the chain limit is reached', 'f.held.off': 'turn-end delivery is off', 'f.held.unknown_end': 'how the turn ended is unknown', 'f.held.stopped': 'a stop was asked for this turn, or it was cut with Esc',
   'f.via.PostToolBatch': 'right after a tool batch', 'f.via.UserPromptSubmit': 'with the next prompt', 'f.via.Stop': 'at the turn end', 'f.via.SessionStart': 'at session start', 'f.via.hand': 'pasted by hand',
   'f.via.PreToolUse': 'before a tool call', 'f.via.PermissionRequest': 'at a permission check', 'f.via.approval': 'at the approval it waited on',
   'f.origin.pool': 'from the prompt pool', 'f.origin.memo': 'from a memo', 'f.origin.assistant': 'the assisting session\'s draft',

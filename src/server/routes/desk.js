@@ -386,6 +386,17 @@ function hookRoutes() {
       const held = [];
       let directives = [];
       const star = want.northStar ? northStarFor(ctx, id, reportsVersion(headers)) : null;
+      // (0) The human's prompt while a stop no hook took is armed: if the transcript now shows the main turn at rest, the
+      // turn it was asked for is over though its end never reached the tower (an Esc on a Claude Code without the
+      // Interrupt hook, a lost Stop report). It ends as a rest ends it (C19, outcome "first") before the prompt is handled,
+      // so the prompt's now items go and the new turn is not cut. At work, a prompt Claude Code opened mid-turn (or input
+      // the human queued) leaves it for the next hook point (D85, review 3). Anything local may send this (D16): it can only
+      // end a stop early, a limit lost.
+      let restEnded = false;
+      if (via === 'UserPromptSubmit' && !agentId && typeof desk.stopState === 'function' && desk.stopState(id) === 'armed') {
+        await refresh(ctx, id);
+        if (desk.stopState(id) === 'armed' && ctx.index?.mainAtRest?.(id) === true) restEnded = desk.restSeen(id);
+      }
       // (1) The stop, for a hook that asks; (2) the turn's end it reports.
       const stop = want.control === true && typeof desk.stopFor === 'function' ? desk.stopFor(id, { via, agentId }) : null;
       const live = () => !agentId && typeof desk.stopState === 'function' && desk.stopState(id) !== null;
@@ -417,7 +428,7 @@ function hookRoutes() {
         const budget = want.northStar ? budgetBeside(star) : undefined;
         directives = desk.claim(id, { via, stopActive, release, held, budget });
       }
-      if (directives.length || held.length || stop || ended) ctx.broadcast('change', { ids: [id] });
+      if (directives.length || held.length || stop || ended || restEnded) ctx.broadcast('change', { ids: [id] });
       return { status: 200, body: { directives, northStar: star, watching: desk.watching(), held, control: { stop } } };
     },
   }, {
