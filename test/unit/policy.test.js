@@ -82,7 +82,7 @@ test('policy: each new key read wrongly falls back to its default and names the 
     ['answer', 'timeoutSec', 0], ['answer', 'timeoutSec', 541], ['answer', 'timeoutSec', 12.5], ['answer', 'timeoutSec', '120'], ['answer', 'timeoutSec', -1], ['answer', 'timeoutSec', null],
     ['wake', 'enabled', 'yes'], ['wake', 'enabled', 1], ['wake', 'enabled', null],
     ['wake', 'windowMinutes', 4], ['wake', 'windowMinutes', 721], ['wake', 'windowMinutes', 1000], ['wake', 'windowMinutes', 60.5], ['wake', 'windowMinutes', '60'],
-    ['wake', 'maxSessions', 0], ['wake', 'maxSessions', 65], ['wake', 'maxSessions', 2.5], ['wake', 'maxSessions', '8'], ['wake', 'maxSessions', Infinity],
+    ['wake', 'maxSessions', 0], ['wake', 'maxSessions', 65], ['wake', 'maxSessions', 2.5], ['wake', 'maxSessions', '8'],
     ['terminal', 'launch', 'on'], ['terminal', 'launch', 'Auto'], ['terminal', 'launch', true], ['terminal', 'launch', ['auto']], ['terminal', 'launch', ''],
   ];
   for (const [section, key, bad] of rows) {
@@ -92,6 +92,23 @@ test('policy: each new key read wrongly falls back to its default and names the 
     const problems = state.configProblems();
     assert.equal(problems.length, 1, `${label}: ${problems.join(' | ')}`);
     assert.ok(problems[0].startsWith(`${section}.${key} `), `${label}: ${problems[0]}`);
+  }
+});
+
+test('policy: a number too large for JSON to hold, which it reads as Infinity, falls back like any other out of range', () => {
+  // Written as text: JSON.stringify would turn Infinity into null, a case the rows above already have.
+  for (const [section, key, text] of [
+    ['wake', 'maxSessions', '{"wake":{"maxSessions":1e309}}'],
+    ['wake', 'windowMinutes', '{"wake":{"windowMinutes":1e309}}'],
+    ['answer', 'timeoutSec', '{"answer":{"timeoutSec":1e309}}'],
+    ['answer', 'timeoutSec', '{"answer":{"timeoutSec":-1e309}}'],
+  ]) {
+    assert.ok(!Number.isFinite(JSON.parse(text)[section][key]), `${text} is read as a number that is not finite`);
+    const state = policy(text);
+    assert.equal(state.config()[section][key], DEFAULT_CONFIG[section][key], text);
+    const problems = state.configProblems();
+    assert.equal(problems.length, 1, `${text}: ${problems.join(' | ')}`);
+    assert.ok(problems[0].startsWith(`${section}.${key} must be a whole number from `), `${text}: ${problems[0]}`);
   }
 });
 
