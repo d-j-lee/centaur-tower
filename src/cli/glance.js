@@ -49,11 +49,11 @@ export function glanceFileOf({ index, desk, state, now, prev = null, writer = { 
  * @param {{opts:object, env:object, home:string, clock:()=>number}} o
  */
 async function builtFile({ opts, env, home, clock, uptime }) {
-  const [{ Index }, { Desk }] = await Promise.all([import('../store/index.js'), import('../store/desk.js')]);
+  const [{ Index }, { Desk }, { autoContinueReader }] = await Promise.all([import('../store/index.js'), import('../store/desk.js'), import('../store/claudeSettings.js')]);
   const state = new State(home, clock);
   const desk = new Desk({ state, clock, readOnly: true });
   const roots = Array.isArray(opts.root) && opts.root.length ? opts.root.map((r) => path.resolve(String(r))) : [claudeRoot(env)];
-  const index = new Index({ roots, state, desk, now: clock, uptime, recentDays: Number(opts.days ?? 30) });
+  const index = new Index({ roots, state, desk, now: clock, uptime, recentDays: Number(opts.days ?? 30), autoContinue: autoContinueReader({ env }) });
   await index.scan();
   return glanceFileOf({ index, desk, state, now: clock(), writer: { pid: process.pid, kind: 'local' }, tower: null }).file;
 }

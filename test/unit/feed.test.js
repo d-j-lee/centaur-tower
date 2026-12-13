@@ -271,7 +271,7 @@ const T = Date.parse('2026-11-30T09:30:00.000Z');
 const stopRec = (o = {}) => ({ id: 'stp_1', sessionId: 'x', by: 'human', requestedAt: T, status: 'armed', appliedAt: null, appliedVia: null, agentHits: 0, endedAt: null, endedBy: null, unreached: false, ...o });
 const stopBeats = (beats) => beats.filter((b) => b.kind === 'stop').map((b) => b.step);
 
-test('a stop is told step by step, each once: asked, taken by the hook, and the turn seen stopped only when the transcript shows it over (D85)', () => {
+test('a stop is told step by step, each once: asked, taken by the hook, and the turn stopped only once the index saw it over (D85)', () => {
   const mem = newMemory();
   const f = fake().prompt('go').say('작업합니다.').pending('Bash', { command: 'npm test' });
   const v = (stop, extra = {}) => ({ ...view(f), stop, ...extra });
@@ -284,15 +284,15 @@ test('a stop is told step by step, each once: asked, taken by the hook, and the 
   assert.deepEqual(stopBeats(observe(mem, v(stopRec({ agentHits: 1 })))), ['agent']);
   const taken = observe(mem, v(stopRec({ status: 'applied', appliedAt: T + 5000, appliedVia: 'PostToolBatch', agentHits: 1 }))).find((b) => b.kind === 'stop');
   assert.deepEqual([taken.step, taken.via, taken.ts], ['applied', 'PostToolBatch', T + 5000]);
-  // Its end reported while the transcript still shows the session at work: nothing more is said yet.
-  const ended = stopRec({ status: 'ended', appliedAt: T + 5000, appliedVia: 'PostToolBatch', endedAt: T + 6000, endedBy: 'stop' });
+  // Its end reported before the index has seen the turn at rest (awaiting): nothing more is said yet.
+  const ended = stopRec({ status: 'ended', appliedAt: T + 5000, appliedVia: 'PostToolBatch', endedAt: T + 6000, endedBy: 'stop', awaiting: true });
   assert.deepEqual(stopBeats(observe(mem, v(ended))), []);
-  // The transcript shows the turn over: now it stopped.
-  const over = observe(mem, v(ended, { status: { state: 'your_turn', reason: 'turn_done', basis: 'inferred', since: T + 6000 } })).find((b) => b.kind === 'stop');
+  // The index saw the turn over (seenAt): now it stopped, as of the turn's end.
+  const over = observe(mem, v({ ...ended, awaiting: false, seenAt: T + 6500 })).find((b) => b.kind === 'stop');
   assert.deepEqual([over.step, over.ts], ['stopped', T + 6000]);
 });
 
-test('how a stop ended, as the record and the transcript say it: before it reached the turn, on an error, not shown, cancelled, expired (D85)', () => {
+test('how a stop ended, as its record says it: before it reached the turn, on an error, not shown, cancelled, expired (D85)', () => {
   const f = fake().prompt('go').end('끝났습니다.');
   const rest = { status: { state: 'your_turn', reason: 'turn_done', basis: 'inferred', since: T } };
   const told = (stop, extra = rest) => {
@@ -304,17 +304,18 @@ test('how a stop ended, as the record and the transcript say it: before it reach
   assert.deepEqual(told(stopRec({ status: 'ended', endedAt: T + 1, endedBy: 'rest' })), ['first']);
   assert.deepEqual(told(stopRec({ status: 'ended', endedAt: T + 1, endedBy: 'stopFailure' })), ['failed']);
   assert.deepEqual(told(stopRec({ status: 'ended', appliedAt: T + 1, appliedVia: 'PreToolUse', endedAt: T + 2, endedBy: 'stopFailure' })), ['failed']);
-  // Ended by the human's next prompt or by the clock: nothing showed the turn stopped by it.
-  for (const endedBy of ['prompt', 'timeout']) assert.deepEqual(told(stopRec({ status: 'ended', appliedAt: T + 1, appliedVia: 'PreToolUse', endedAt: T + 2, endedBy })), ['unconfirmed'], endedBy);
+  // Ended with nothing seen of the turn stopping by it — by the human's next prompt, the clock, a report the index did not
+  // see followed by a rest in time — or seen to run on past it: unconfirmed.
+  for (const endedBy of ['prompt', 'timeout', 'stop', 'rest']) assert.deepEqual(told(stopRec({ status: 'ended', appliedAt: T + 1, appliedVia: 'PreToolUse', endedAt: T + 2, endedBy })), ['unconfirmed'], endedBy);
+  assert.deepEqual(told(stopRec({ status: 'ended', appliedAt: T + 1, appliedVia: 'PreToolUse', endedAt: T + 2, endedBy: 'rest', unreached: true })), ['unconfirmed']);
   assert.deepEqual(told(stopRec({ status: 'cancelled', endedAt: T + 1 })), ['cancelled']);
   assert.deepEqual(told(stopRec({ status: 'expired', endedAt: T + 1 })), ['expired']);
-  // A new turn after the turn the hook took it in: the turn it was for is over, whatever the session does now.
+  // Seen stopped by the index, the session's status now says nothing about it: at work again, the turn still stopped.
   const g = fake().prompt('go').end('끝났습니다.').tick(MIN).prompt('다음').pending('Bash', { command: 'npm test' });
-  const inFirst = Date.parse(g.records.find((r) => r.timestamp).timestamp) + 1;
   const mem = newMemory();
-  observe(mem, { ...view(g), stop: stopRec({ status: 'applied', appliedAt: inFirst, appliedVia: 'PreToolUse' }) });
+  observe(mem, { ...view(g), stop: stopRec({ status: 'applied', appliedAt: T + 1, appliedVia: 'PreToolUse' }) });
   assert.equal(view(g).status.state, 'working');
-  assert.deepEqual(stopBeats(observe(mem, { ...view(g), stop: stopRec({ status: 'ended', appliedAt: inFirst, appliedVia: 'PreToolUse', endedAt: inFirst + 1, endedBy: 'interrupt' }) })), ['stopped']);
+  assert.deepEqual(stopBeats(observe(mem, { ...view(g), stop: stopRec({ status: 'ended', appliedAt: T + 1, appliedVia: 'PreToolUse', endedAt: T + 2, endedBy: 'interrupt', seenAt: T + 3 }) })), ['stopped']);
 });
 
 test('a stop that does not reach the session is told as an alarm once; one already over when the feed first looks is history (D85)', () => {
@@ -363,75 +364,49 @@ test('an approval a stop denied is its own step, never the human\'s denial; a he
 const working = { state: 'working', reason: 'busy', basis: 'observed', since: T };
 const resting = { state: 'your_turn', reason: 'turn_done', basis: 'inferred', since: T };
 
-test('stopOutcome: a hook taking the stop is "applied", never "stopped"; the turn stopped only once the transcript shows it over', () => {
-  // The turn the hook took it in: begun before the stop, no tool call after it.
-  const turns = [{ n: 1, start: T - 5, phases: [] }];
+test('stopOutcome reads the record alone: a hook taking the stop is "applied"; the turn stopped only where the index saw it so (seenAt); taken and ended, it is awaited while the index may still see it', () => {
+  const ended = (o) => stopRec({ status: 'ended', appliedAt: T + 1, appliedVia: 'PostToolBatch', endedAt: T + 2, ...o });
   const rows = [
-    [stopRec(), working, 'requested'],
-    [stopRec({ agentHits: 2 }), working, 'agent'],
-    [stopRec({ status: 'applied', appliedAt: T + 1, appliedVia: 'PostToolBatch' }), working, 'applied'],
-    [stopRec({ status: 'applied', appliedAt: T + 1, appliedVia: 'PostToolBatch' }), resting, 'applied'],
-    [stopRec({ status: 'ended', appliedAt: T + 1, endedAt: T + 2, endedBy: 'stop' }), working, 'applied'],
-    [stopRec({ status: 'ended', appliedAt: T + 1, endedAt: T + 2, endedBy: 'stop' }), resting, 'stopped'],
-    [stopRec({ status: 'ended', appliedAt: T + 1, endedAt: T + 2, endedBy: 'interrupt' }), resting, 'stopped'],
-    [stopRec({ status: 'ended', appliedAt: T + 1, endedAt: T + 2, endedBy: 'rest' }), { ...resting, state: 'idle' }, 'stopped'],
-    [stopRec({ status: 'ended', appliedAt: T + 1, endedAt: T + 2, endedBy: 'prompt' }), resting, 'unconfirmed'],
-    [stopRec({ status: 'ended', appliedAt: T + 1, endedAt: T + 2, endedBy: 'timeout' }), resting, 'unconfirmed'],
-    [stopRec({ status: 'ended', endedAt: T + 2, endedBy: 'timeout' }), resting, 'unconfirmed'],
-    [stopRec({ status: 'ended', endedAt: T + 2, endedBy: 'stop' }), resting, 'first'],
-    [stopRec({ status: 'ended', endedAt: T + 2, endedBy: 'stopFailure' }), resting, 'failed'],
-    [stopRec({ status: 'ended', appliedAt: T + 1, endedAt: T + 2, endedBy: 'stopFailure' }), working, 'failed'],
-    [stopRec({ status: 'cancelled', endedAt: T + 1 }), working, 'cancelled'],
-    [stopRec({ status: 'expired', endedAt: T + 1 }), working, 'expired'],
-    [stopRec({ status: 'paused' }), working, null],
-    [null, working, null],
-    ['armed', working, null],
+    [stopRec(), 'requested'],
+    [stopRec({ agentHits: 2 }), 'agent'],
+    [stopRec({ status: 'applied', appliedAt: T + 1, appliedVia: 'PostToolBatch' }), 'applied'],
+    [stopRec({ status: 'applied', appliedAt: T + 1, appliedVia: 'PostToolBatch', unreached: true }), 'applied'],
+    [ended({ endedBy: 'stop', seenAt: T + 3 }), 'stopped'],
+    [ended({ endedBy: 'interrupt', seenAt: T + 3 }), 'stopped'],
+    [ended({ endedBy: 'rest', seenAt: T + 2 }), 'stopped'],
+    [ended({ endedBy: 'stop', awaiting: true }), 'applied'],
+    [ended({ endedBy: 'stop', awaiting: true, unreached: true }), 'unconfirmed'],
+    [ended({ endedBy: 'stop' }), 'unconfirmed'],
+    [ended({ endedBy: 'rest', unreached: true }), 'unconfirmed'],
+    [ended({ endedBy: 'prompt' }), 'unconfirmed'],
+    [ended({ endedBy: 'timeout' }), 'unconfirmed'],
+    [ended({ endedBy: 'start' }), 'unconfirmed'],
+    [stopRec({ status: 'ended', endedAt: T + 2, endedBy: 'stop' }), 'first'],
+    [stopRec({ status: 'ended', endedAt: T + 2, endedBy: 'prompt' }), 'first'],
+    [stopRec({ status: 'ended', endedAt: T + 2, endedBy: 'stopFailure' }), 'failed'],
+    [ended({ endedBy: 'stopFailure', seenAt: T + 3 }), 'failed'],
+    [stopRec({ status: 'cancelled', endedAt: T + 1 }), 'cancelled'],
+    [stopRec({ status: 'expired', endedAt: T + 1 }), 'expired'],
+    [stopRec({ status: 'paused' }), null],
+    [null, null],
+    ['armed', null],
   ];
-  for (const [stop, status, want] of rows) assert.equal(stopOutcome(stop, { status, turns }), want, JSON.stringify({ stop, status: status.state }));
-  // A turn begun after the stop's end: the turn it was for is over, whatever the session is doing now.
-  const ended = stopRec({ status: 'ended', appliedAt: T + 1, endedAt: T + 2, endedBy: 'stop' });
-  assert.equal(stopOutcome(ended, { status: working, turns: [{ n: 1, start: T - 5, phases: [] }, { n: 2, start: T + 3, phases: [] }] }), 'stopped');
-  assert.equal(stopOutcome(ended, { status: working, turns }), 'applied');
-  // No transcript turn the hook could have taken it in: nothing shows the turn stopped.
-  assert.equal(stopOutcome(ended, { status: resting, turns: [] }), 'unconfirmed');
-  assert.equal(stopOutcome(ended, { status: resting }), 'unconfirmed');
+  for (const [stop, want] of rows) assert.equal(stopOutcome(stop), want, JSON.stringify(stop));
 });
 
-/** A turn that ran one command, a stop a hook took right after it, then `more` commands, then its end. */
-function wentOn(more, { esc = false } = {}) {
-  const f = fake().prompt('go').say('작업합니다.').tool('Bash', { command: 'npm test' }, { text: 'ok' });
-  const appliedAt = f.clock + 100;
-  f.tick(1000);
-  for (let i = 0; i < more; i += 1) f.tool('Bash', { command: `echo ${i}` }, { text: String(i) });
-  if (esc) f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '[Request interrupted by user]' } });
-  else if (more > 0) f.end('다 했습니다.');
-  const s = load(f);
-  const stop = stopRec({ status: 'ended', requestedAt: appliedAt - 100, appliedAt, appliedVia: 'PreToolUse', endedAt: s.lastTs + 100, endedBy: esc ? 'interrupt' : 'stop' });
-  return { f, s, story: buildStory(s), stop };
-}
-
-test('a stop the turn went on past is not "stopped": tool calls after the hook took it are a turn that ran on, whatever ended it (D85)', () => {
-  // The scenario of a report anything local could forge (D16), or a hook point Claude Code did not honour: five more
-  // commands after the stop was taken, then the turn's own report.
-  const on = wentOn(5);
-  assert.equal(stopOutcome(on.stop, { status: resting, turns: on.story.turns }), 'unconfirmed');
-  assert.equal(decisionsOf({ story: on.story, stop: on.stop, status: resting }).find((d) => d.kind === 'stop').outcome, 'unconfirmed');
+test('a stop the turn went on past is told unconfirmed, never stopped: the index says it ran on (unreached), the feed tells it (D85)', () => {
+  const f = fake().prompt('go').say('작업합니다.').tool('Bash', { command: 'npm test' }, { text: 'ok' }).end('다 했습니다.');
   const mem = newMemory();
-  observe(mem, { ...view(on.f), stop: { ...on.stop, status: 'applied', endedAt: null, endedBy: null } });
-  const told = observe(mem, { ...view(on.f), stop: on.stop });
+  observe(mem, { ...view(f), stop: stopRec({ status: 'applied', appliedAt: T + 1, appliedVia: 'PreToolUse' }) });
+  const told = observe(mem, { ...view(f), stop: stopRec({ status: 'ended', appliedAt: T + 1, appliedVia: 'PreToolUse', endedAt: T + 9, endedBy: 'rest', unreached: true }) });
   assert.deepEqual(stopBeats(told), ['unconfirmed']);
-  // Nothing after the stop was taken: the turn stopped there.
-  const still = wentOn(0);
-  assert.equal(stopOutcome(still.stop, { status: resting, turns: still.story.turns }), 'stopped');
-  // It went on, then Esc ended it: the transcript's own record of the interrupt says the turn stopped.
-  const esc = wentOn(2, { esc: true });
-  assert.equal(stopOutcome(esc.stop, { status: resting, turns: esc.story.turns }), 'stopped');
+  assert.equal(decisionsOf({ stop: stopRec({ status: 'ended', appliedAt: T + 1, appliedVia: 'PreToolUse', endedAt: T + 9, endedBy: 'rest', unreached: true }) }).find((d) => d.kind === 'stop').outcome, 'unconfirmed');
 });
 
 test('a stop told as stopped stays stopped: the session busy again before its next turn is read does not take it back (D85)', () => {
   const f = fake().prompt('go').say('작업합니다.').tool('Bash', { command: 'npm test' }, { text: 'ok' }).end('멈췄습니다.');
   const applied = stopRec({ status: 'applied', appliedAt: T + 1, appliedVia: 'PostToolBatch' });
-  const ended = stopRec({ status: 'ended', appliedAt: T + 1, appliedVia: 'PostToolBatch', endedAt: T + 2, endedBy: 'stop' });
+  const ended = stopRec({ status: 'ended', appliedAt: T + 1, appliedVia: 'PostToolBatch', endedAt: T + 2, endedBy: 'stop', seenAt: T + 3 });
   const mem = newMemory();
   assert.deepEqual(stopBeats(observe(mem, { ...view(f), status: working, stop: applied })), ['applied']);
   assert.deepEqual(stopBeats(observe(mem, { ...view(f), status: resting, stop: ended })), ['stopped']);
@@ -444,15 +419,15 @@ test('a stop told as stopped stays stopped: the session busy again before its ne
 test('decisionsOf: the stop is a ledger row at the time it was asked, saying what became of it, by whom and at which hook point', () => {
   const s = load(fake().prompt('go').say('작업합니다.').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).end('끝났습니다.'));
   const story = buildStory(s);
-  const stop = stopRec({ status: 'ended', requestedAt: s.lastTs - 1000, appliedAt: s.lastTs - 500, appliedVia: 'PreToolUse', endedAt: s.lastTs, endedBy: 'stop' });
-  const row = decisionsOf({ story, stop, status: resting }).find((d) => d.kind === 'stop');
+  const stop = stopRec({ status: 'ended', requestedAt: s.lastTs - 1000, appliedAt: s.lastTs - 500, appliedVia: 'PreToolUse', endedAt: s.lastTs, endedBy: 'stop', seenAt: s.lastTs + 100 });
+  const row = decisionsOf({ story, stop }).find((d) => d.kind === 'stop');
   assert.deepEqual(row, { ts: s.lastTs - 1000, kind: 'stop', line: null, text: null, outcome: 'stopped', ref: 1, via: 'PreToolUse', by: 'human', id: 'stp_1' });
   // Still open and not reaching the session: the row says so; an ended one does not.
-  const open = decisionsOf({ story, stop: stopRec({ requestedAt: s.lastTs, unreached: true }), status: working }).find((d) => d.kind === 'stop');
+  const open = decisionsOf({ story, stop: stopRec({ requestedAt: s.lastTs, unreached: true }) }).find((d) => d.kind === 'stop');
   assert.deepEqual([open.outcome, open.unreached], ['requested', true]);
-  assert.equal(Object.hasOwn(decisionsOf({ story, stop: { ...stop, unreached: true }, status: resting }).find((d) => d.kind === 'stop'), 'unreached'), false);
+  assert.equal(Object.hasOwn(decisionsOf({ story, stop: { ...stop, unreached: true } }).find((d) => d.kind === 'stop'), 'unreached'), false);
   // No stop, or one of a shape not known: no row.
-  for (const none of [null, undefined, stopRec({ status: 'paused' })]) assert.equal(decisionsOf({ story, stop: none, status: resting }).some((d) => d.kind === 'stop'), false);
+  for (const none of [null, undefined, stopRec({ status: 'paused' })]) assert.equal(decisionsOf({ story, stop: none }).some((d) => d.kind === 'stop'), false);
 });
 
 test('decisionsOf: an approval a stop denied came to "stopped" with no reason of the human\'s; the human\'s own denial stays a denial', () => {
@@ -465,7 +440,7 @@ test('decisionsOf: an approval a stop denied came to "stopped" with no reason of
   assert.equal(planted.outcome, 'allow', 'only a denial is a stop\'s');
 });
 
-test('liteOf: the page reads the stop\'s row in the lite detail\'s decisions, judged by the detail\'s own status', () => {
+test('liteOf: the page reads the stop\'s row in the lite detail\'s decisions, from the record the detail carries', () => {
   const s = load(fake().prompt('go').say('작업합니다.').pending('Bash', { command: 'npm test' }));
   const detail = { id: 'x', story: buildStory(s), commands: s.commands, files: [], intents: [], evidenceDetail: {}, jobs: {}, approvals: [], directives: [],
     status: working, stop: stopRec({ status: 'applied', requestedAt: s.lastTs, appliedAt: s.lastTs + 1, appliedVia: 'PostToolBatch' }) };

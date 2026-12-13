@@ -178,46 +178,29 @@ function turnAtTime(turns, ts) {
 
 /** A stop's statuses as the desk keeps them (design-truth §4.3). */
 const STOP_STATUS = new Set(['armed', 'applied', 'ended', 'cancelled', 'expired']);
-/** The ends of a turn a stop's record can name after which the transcript has the say on whether the turn stopped. */
-const TURN_ENDS = new Set(['stop', 'interrupt', 'rest']);
 
 /**
- * Whether the main transcript shows a tool call the model made after a time: a step whose last call came later. A call's
- * time is its tool_use record's, written before any hook on it runs, so the batch a hook took a stop in is all at or
- * before the stop's appliedAt; a later call is a later model call — the turn ran on.
- */
-const callsAfter = (turn, ts) => list(turn.phases).some((p) => list(p.steps).some((st) => finite(st.end) && st.end > ts));
-
-/**
- * What became of a stop, as the ledger and the terminal say it (D85). The record is the desk's (design-truth §4.3: its
- * status, appliedAt, agentHits, endedBy), and what it says of the hooks is what anything local could have told the tower
- * (D16): that a hook took the stop is "applied", never "stopped". That the turn stopped is the transcript's to show: the
- * turn the hook took it in made no tool call after that (or ended on the transcript's own record of an interrupt), and
- * it is over — the session no longer at work, or a later turn begun. Until it is over, a stop whose end was reported
- * stays as taken; a turn that ran on past it, whatever ended it, or no turn to have taken it in, shows nothing of the
- * stop (unconfirmed). An end the human's next prompt or the clock gave shows nothing about the turn either; an end on an
- * API error is a turn that failed; one before any hook took it came first.
- * @param {object|null} stop the detail's `stop` (the desk's last record for the session)
- * @param {{status?:{state?:string}|null, turns?:object[]}} [seen] the session's status and story turns now
+ * What became of a stop, as the ledger and the terminal say it (D85), from the record alone: the desk's (design-truth
+ * §4.3: status, appliedAt, agentHits, endedBy) with what the index adds of the transcript (src/store/index.js noteStop:
+ * `seenAt` on the desk's record, `unreached` and `awaiting` on the detail's). The index is the one place that judges
+ * whether the turn stopped — by counting the calls to the model after a hook took the stop, never by comparing the desk's
+ * clock with the transcript's — and this only says it. What the record says of the hooks is what anything local could
+ * have told the tower (D16): that a hook took the stop is "applied", never "stopped". The turn stopped where the index saw
+ * it at rest with at most one call to the model after the take (seenAt). Taken and ended by a report, it stays as taken
+ * while the index may still see that (awaiting); seen to run on, or not seen in time, it is unconfirmed. An end on an API
+ * error is a turn that failed; one before any hook took it came first.
+ * @param {object|null} stop the detail's `stop` (the desk's last record for the session, with the index's readings)
  * @returns {'requested'|'agent'|'applied'|'stopped'|'first'|'failed'|'unconfirmed'|'cancelled'|'expired'|null} null: no
  *   stop, or a record of a shape not known here
  */
-export function stopOutcome(stop, { status = null, turns = [] } = {}) {
+export function stopOutcome(stop) {
   if (!isObj(stop) || !STOP_STATUS.has(stop.status)) return null;
   if (stop.status === 'armed') return finite(stop.agentHits) && stop.agentHits > 0 ? 'agent' : 'requested';
-  if (stop.status === 'applied' || stop.status === 'cancelled' || stop.status === 'expired') return stop.status;
+  if (stop.status !== 'ended') return stop.status;
   if (stop.endedBy === 'stopFailure') return 'failed';
-  if (stop.endedBy === 'timeout') return 'unconfirmed';
-  if (!finite(stop.appliedAt)) return 'first';
-  if (!TURN_ENDS.has(stop.endedBy)) return 'unconfirmed';
-  const all = list(turns);
-  let at = -1;
-  for (let i = 0; i < all.length; i += 1) { if (finite(all[i]?.start) && all[i].start <= stop.appliedAt) at = i; else if (finite(all[i]?.start)) break; }
-  const turn = all[at];
-  if (!turn) return 'unconfirmed';
-  if (callsAfter(turn, stop.appliedAt) && !(turn.interrupted === true || turn.state === 'interrupted')) return 'unconfirmed';
-  const over = status?.state === 'your_turn' || status?.state === 'idle' || at < all.length - 1;
-  return over ? 'stopped' : 'applied';
+  if (!finite(stop.appliedAt)) return stop.endedBy === 'timeout' ? 'unconfirmed' : 'first';
+  if (finite(stop.seenAt)) return 'stopped';
+  return stop.awaiting === true && stop.unreached !== true ? 'applied' : 'unconfirmed';
 }
 
 const askOutcome = (kind, item) => (item.err ? 'rejected' : item.done || item.orphan === false && item.rl != null ? (kind === 'plan' ? 'approved' : 'answered') : 'open');
@@ -302,12 +285,12 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
  * the desk keeps the last one only). An approval a stop denied came to `stopped` (the desk's `stopped`), never to the
  * human's denial.
  * @param {{intents?:object[], story?:{turns:object[]}, directives?:object[], approvalsDecided?:object[], northStar?:object|null,
- *   commands?:object[], prs?:object[], sentByAgents?:object[], stop?:object|null, status?:object|null}} o commands: the
+ *   commands?:object[], prs?:object[], sentByAgents?:object[], stop?:object|null}} o commands: the
  *   session's (src/core/session.js) · prs: its pull-request links · sentByAgents: its subagents' commands that sent
- *   something, {ts, ok, denied, outbound, agentId} · stop: the desk's last stop of the session · status: the session's now
+ *   something, {ts, ok, denied, outbound, agentId} · stop: the detail's stop (the desk's last of the session, with the index's readings)
  * @returns {{ts:number|null, kind:string, line:number|null, text:string|null, outcome:string|null, ref:number|null, reason?:string|null, id?:string, agentId?:string}[]}
  */
-export function decisionsOf({ intents = [], story = null, directives = [], approvalsDecided = [], northStar = null, commands = [], prs = [], sentByAgents = [], stop = null, status = null } = {}) {
+export function decisionsOf({ intents = [], story = null, directives = [], approvalsDecided = [], northStar = null, commands = [], prs = [], sentByAgents = [], stop = null } = {}) {
   const turns = list(story?.turns);
   const out = [];
   const linked = firstLinks(prs).length > 0;
@@ -355,7 +338,7 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
     const ts = finite(northStar.updatedAt) ? northStar.updatedAt : null;
     out.push({ ts, kind: 'north', line: null, text: clip(northStar.text, DECISION_TEXT), outcome: asText(northStar.source) || null, ref: turnAtTime(turns, ts) });
   }
-  const stopped = stopOutcome(stop, { status, turns });
+  const stopped = stopOutcome(stop);
   if (stopped) {
     const at = finite(stop.requestedAt) ? stop.requestedAt : null;
     const open = stop.status === 'armed' || stop.status === 'applied';
@@ -493,7 +476,7 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
   // carries the prompts of older turns only, and everything else. The row and the ledger clip a prompt at different
   // lengths, so the two are the same prompt when one clipped text starts the other.
   const decisions = decisionsOf({ intents, story, directives: detail.directives, approvalsDecided: detail.approvalsDecided, northStar: detail.northStarFull, commands, prs: detail.prs, sentByAgents,
-    stop: detail.stop ?? null, status: detail.status ?? null })
+    stop: detail.stop ?? null })
     .filter((d) => !(d.kind === 'prompt' && d.ref !== null && shown.has(d.ref) && samePrompt(shown.get(d.ref), d.text))).map(slimDecision);
   const ev = isObj(evidenceDetail) ? evidenceDetail : {};
   const filesList = list(files);

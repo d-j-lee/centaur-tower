@@ -416,3 +416,23 @@ test('the glance and snapshot skills: front matter as check.js reads it, and the
   assert.match(snapshot, /Do not publish it/);
   assert.match(fs.readFileSync(path.join(ROOT, 'skills', 'glance', 'SKILL.md'), 'utf8'), /Add nothing before or after it/);
 });
+
+test('centaur glance read here asks Claude Code\'s settings whether a session continues by itself after a usage limit: its HOME\'s, nothing else (D87)', async () => {
+  const limited = fake({ cwd: '/work/shop-api' }).prompt('결제 고쳐줘').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  limited.rateLimited('five_hour', limited.clock + 2 * 3600_000);
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [limited]);
+  const signalOf = async (env) => {
+    let json = '';
+    await runGlance({ home: tmpDir('centaur-home-'), root: [root], json: true, all: true }, { out: { write: (s) => { json += s; } }, env, now: () => limited.clock + 60_000, isAlive: () => false });
+    return JSON.parse(json).sessions.find((x) => x.id === limited.id)?.signal ?? null;
+  };
+  // No settings file names it: on, as Claude Code's default.
+  const bare = tmpDir('centaur-userhome-');
+  assert.equal((await signalOf({ HOME: bare, USERPROFILE: bare, CLAUDE_CONFIG_DIR: path.join(bare, '.claude') }))?.auto, true);
+  // The user's settings turn it off.
+  const off = tmpDir('centaur-userhome-');
+  fs.mkdirSync(path.join(off, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(off, '.claude', 'settings.json'), JSON.stringify({ autoContinueAtUsageLimit: false }));
+  assert.equal(Object.hasOwn((await signalOf({ HOME: off, USERPROFILE: off, CLAUDE_CONFIG_DIR: path.join(off, '.claude') })) ?? {}, 'auto'), false);
+});

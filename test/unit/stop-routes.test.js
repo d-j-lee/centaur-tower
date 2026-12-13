@@ -13,6 +13,7 @@ import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
 import { langKeys } from '../../web/js/i18n.js';
+import { stopOutcome } from '../../src/core/flow.js';
 
 const { ko, en } = Object.fromEntries(Object.entries(langKeys()).map(([lang, keys]) => [lang, Object.fromEntries(keys.map((k) => [k, true]))]));
 
@@ -46,6 +47,8 @@ async function towerEnv(t, sessions, { at = Math.max(...sessions.map((s) => s.cl
   };
 }
 const MIN = 60_000;
+/** Longer than a rest the index sees must last before it ends an armed stop (src/store/index.js STOP_REST_GRACE_MS). */
+const REST_GRACE = 11_000;
 // At work: its last record a tool's result, each call to the model one message (a tool call after narration would share its message).
 const working = () => fake().prompt('결제 모듈을 리팩터링해줘').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).tool('Grep', { pattern: 'charge' }, { text: 'a.js' });
 const stopPath = (id) => `/api/sessions/${id}/stop`;
@@ -237,6 +240,9 @@ test('the index sees the main turn rest: an armed stop ends, so the human\'s nex
   f.end('끝났습니다.');
   e.rewrite(); e.clock.t = f.clock + 1000;
   await e.index.scan();
+  assert.equal(e.desk.stopState(f.id), 'armed', 'a rest just seen leaves the turn\'s own Stop hook its say first');
+  e.clock.t += REST_GRACE;
+  await e.index.scan();
   assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).endedBy], ['ended', 'rest']);
   f.prompt('이번엔 테스트를 돌려줘').tool('Bash', { command: 'npm test' }, { text: 'ok' });
   e.rewrite(); e.clock.t = f.clock + 1000;
@@ -320,9 +326,12 @@ test('a model call longer than two minutes leaves the tail open and quiet: an in
   assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).seenAt], ['applied', null]);
 });
 
-test('a stop asked for while the session looked blocked (a call pending, quiet for minutes) ends at the next prompt: it does not cut the human\'s new turn (review 3)', async (t) => {
+test('a stop asked for while a prompt has been open in the terminal for hours (a session killed with it on screen, maybe) ends at the next prompt: it does not cut the human\'s new turn (review 3)', async (t) => {
   const f = fake().prompt('배포해줘').pending('Bash', { command: 'npm run deploy' });
-  const e = await towerEnv(t, [f], { at: f.clock + 10 * MIN });
+  const e = await towerEnv(t, [f], { at: f.clock + 1000 });
+  e.state.appendEvent(f.id, { event: 'PermissionRequest', tool_name: 'Bash' });
+  e.clock.t += 7 * 60 * MIN;
+  await e.index.touch(f.id);
   const row = (await e.api('GET', '/api/overview')).body.sessions.find((x) => x.id === f.id);
   assert.deepEqual([row.status.state, row.status.reason], ['needs_you', 'maybe_blocked']);
   assert.equal((await e.api('POST', stopPath(f.id), {})).status, 201);
@@ -330,6 +339,19 @@ test('a stop asked for while the session looked blocked (a call pending, quiet f
   assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).endedBy, e.desk.stopOf(f.id).appliedAt], ['ended', 'prompt', null]);
   const next = await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
   assert.deepEqual(next.body.control, { stop: null });
+  // A long tool, quiet for minutes with no registry, looks the same (maybe blocked) with no prompt open: a prompt that
+  // comes mid-turn (Claude Code opens some by itself, or the human's queued words) leaves the stop for the batch's end.
+  // A killed session's next turn is a new process, and its SessionStart ends the stop (the test after this one).
+  const p = fake().prompt('테스트 돌려줘').pending('Bash', { command: 'npm test' });
+  const q = await towerEnv(t, [p], { at: p.clock + 3 * MIN });
+  const qRow = (await q.api('GET', '/api/overview')).body.sessions.find((x) => x.id === p.id);
+  assert.deepEqual([qRow.status.state, qRow.status.reason], ['needs_you', 'maybe_blocked'], 'the scenario: a tool at work for three minutes');
+  const qArmed = await q.api('POST', stopPath(p.id), {});
+  assert.equal(qArmed.status, 201);
+  await q.hook('POST', '/hook/context', { sessionId: p.id, via: 'UserPromptSubmit', want: { control: true }, ended: { by: 'prompt' } });
+  assert.equal(q.desk.stopState(p.id), 'armed');
+  const qNext = await q.hook('POST', '/hook/context', { sessionId: p.id, via: 'PostToolBatch', want: { control: true } });
+  assert.equal(qNext.body.control.stop?.id, qArmed.body.stop.id);
   // Asked for while it was at work, a prompt mid-turn (Claude Code opens some by itself) leaves it armed.
   const g = working();
   const h = await towerEnv(t, [g]);
@@ -419,4 +441,90 @@ test('/hook/context: no directive is handed out at the points that only ask whet
     assert.deepEqual([res.body.directives, res.body.held], [[], []], via);
   }
   assert.deepEqual([e.desk.getDirective(f.id, d.id).status, e.desk.getDirective(f.id, end.id).status], ['pending', 'pending']);
+});
+
+test('the turn\'s last answer written and an index tick before its Stop hook asks: the armed stop is still there for the Stop — its first turn-end item held as stopped; with no Stop asking, the rest ends it once it has lasted (C19)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  const item = e.desk.queueDirective(f.id, '그다음 운영에 배포해', { when: 'turnEnd' });
+  const armed = await e.api('POST', stopPath(f.id), {});
+  f.end('끝났습니다.');
+  e.rewrite(); e.clock.t = f.clock + 200;
+  await e.index.scan();
+  assert.equal(e.desk.stopState(f.id), 'armed');
+  const atStop = await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'Stop', want: { control: true, directives: true, turnEnd: true }, ended: { by: 'stop' }, stopActive: false, endsOnQuestion: false, endKey: 'abcd' });
+  assert.deepEqual([atStop.body.directives, atStop.body.control.stop?.id], [[], armed.body.stop.id]);
+  assert.deepEqual([e.desk.getDirective(f.id, item.id).status, e.desk.getDirective(f.id, item.id).heldWhy], ['held', 'stopped']);
+  // A hook that asks the tower nothing at Stop (one from before 0.5.0): the rest ends the stop once it has lasted.
+  const g = working();
+  const h = await towerEnv(t, [g]);
+  await h.api('POST', stopPath(g.id), {});
+  g.end('끝났습니다.');
+  h.rewrite(); h.clock.t = g.clock + 200;
+  await h.index.scan();
+  assert.equal(h.desk.stopState(g.id), 'armed');
+  h.clock.t += REST_GRACE;
+  await h.index.scan();
+  assert.deepEqual([h.desk.stopOf(g.id).status, h.desk.stopOf(g.id).endedBy], ['ended', 'rest']);
+  // Not at rest any more before the grace ran out (the next turn began): the clock starts again at the next rest.
+  const k = working();
+  const m = await towerEnv(t, [k]);
+  await m.api('POST', stopPath(k.id), {});
+  k.end('끝났습니다.');
+  m.rewrite(); m.clock.t = k.clock + 200;
+  await m.index.scan();
+  k.prompt('하나 더').tool('Read', { file_path: '/work/shop-api/b.js' }, { text: 'y' });
+  m.rewrite(); m.clock.t = k.clock + 200;
+  await m.index.scan();
+  k.end('끝났습니다.');
+  m.rewrite(); m.clock.t = k.clock + 200;
+  await m.index.scan();
+  assert.equal(m.desk.stopState(k.id), 'armed', 'the rest it sees now has only just begun');
+});
+
+test('a hook took the stop, the session ran on, and the turn\'s own Stop report ended it before the index saw a rest: it never reached the session, and still says so (review 2)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  await e.api('POST', stopPath(f.id), {});
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+  await e.index.scan();
+  f.tool('Bash', { command: 'rm -rf build' }, { text: '' }).tool('Bash', { command: 'git push -f origin main' }, { text: '' }).tool('Bash', { command: 'npm publish' }, { text: '' }).end('배포했습니다.');
+  e.rewrite(); e.clock.t = f.clock + 200;
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'Stop', want: { control: true }, ended: { by: 'stop' } });
+  await e.index.scan();
+  const d = (await detailOf(e, f.id)).stop;
+  assert.deepEqual([d.status, d.endedBy, d.seenAt, d.unreached, d.awaiting], ['ended', 'stop', null, true, false]);
+  assert.equal(stopOutcome(d), 'unconfirmed');
+});
+
+test('a stop a hook took and a report ended is awaited until the index sees the turn at rest — then the turn stopped; not seen in time, it stays unconfirmed (D85: the index judges, the screens say it)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  await e.api('POST', stopPath(f.id), {});
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+  await e.index.scan();
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'Stop', want: { control: true }, ended: { by: 'stop' } });
+  let d = (await detailOf(e, f.id)).stop;
+  assert.deepEqual([d.status, d.endedBy, d.seenAt, d.awaiting], ['ended', 'stop', null, true]);
+  assert.equal(stopOutcome(d), 'applied', 'taken, not yet seen as stopped');
+  f.end('멈췄습니다.');
+  e.rewrite(); e.clock.t = f.clock + 200;
+  await e.index.scan();
+  d = (await detailOf(e, f.id)).stop;
+  assert.deepEqual([Number.isFinite(d.seenAt), d.awaiting], [true, false]);
+  assert.equal(stopOutcome(d), 'stopped');
+  // No rest within the window (the tail left open): unconfirmed, and the view hears of it.
+  const g = working();
+  const h = await towerEnv(t, [g]);
+  await h.api('POST', stopPath(g.id), {});
+  await h.hook('POST', '/hook/context', { sessionId: g.id, via: 'PostToolBatch', want: { control: true } });
+  await h.index.scan();
+  await h.hook('POST', '/hook/context', { sessionId: g.id, via: 'Stop', want: { control: true }, ended: { by: 'stop' } });
+  await h.index.scan();
+  h.clock.t += 16 * MIN;
+  const changed = await h.index.scan();
+  d = (await detailOf(h, g.id)).stop;
+  assert.deepEqual([d.seenAt, d.awaiting], [null, false]);
+  assert.equal(stopOutcome(d), 'unconfirmed');
+  assert.ok(changed.includes(g.id), 'the window running out changes what the views show');
 });

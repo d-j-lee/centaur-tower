@@ -486,8 +486,8 @@ function tellApprovals(mem, view, first, beats, standing) {
 const STOP_TIME = { requested: 'requestedAt', agent: 'requestedAt', applied: 'appliedAt' };
 
 /**
- * The human's stop of the turn (D85), from the desk's last record of it (view.stop) and what the transcript shows
- * (stopOutcome): each step once — asked, taken by a subagent or the session's hook, how it ended — and, once, that it is
+ * The human's stop of the turn (D85), from the desk's last record of it with the index's readings (view.stop,
+ * stopOutcome): each step once — asked, taken by a subagent or the session's hook, how it ended — and, once, that it is
  * not reaching the session while it is still open (`unreached`, the index's reading). A first look tells a stop still
  * open; one that ended before it looked is history. A new stop is told from its own steps. A stop told as stopped is
  * not taken back when the session is at work again before its next turn is read (the registry busy first, a background
@@ -495,7 +495,7 @@ const STOP_TIME = { requested: 'requestedAt', agent: 'requestedAt', applied: 'ap
  */
 function tellStop(mem, view, first, beats) {
   const stop = view.stop;
-  const seen = stopOutcome(stop, { status: view.status, turns: view.story?.turns });
+  const seen = stopOutcome(stop);
   if (!seen) return;
   const id = String(stop.id ?? '');
   const prev = mem.stop?.id === id ? mem.stop : null;

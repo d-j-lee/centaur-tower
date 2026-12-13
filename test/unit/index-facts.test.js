@@ -7,6 +7,7 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index, SYNTHETIC_EVENTS } from '../../src/store/index.js';
 import { glanceEntries } from '../../src/core/fleet.js';
+import { autoContinueReader } from '../../src/store/claudeSettings.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -460,7 +461,7 @@ test('the status is given the folded observations and whether the session contin
   const ctxOf = (idx, f) => { const e = idx.entries.get(f.id); return idx.statusCtx(e, idx.agentRows(e)); };
   assert.deepEqual([cli, remote, headless].map((f) => ctxOf(index, f).autoContinue), [null, null, false], 'without the setting reader: not known, but a headless session never waits');
   const asked = [];
-  const told = await indexOf([cli, remote, headless], { now: cli.clock + MIN, autoContinue: ({ cwd }) => { asked.push(cwd); return true; } });
+  const told = await indexOf([cli, remote, headless], { now: cli.clock + MIN, autoContinue: (cwd) => { asked.push(cwd); return true; } });
   assert.deepEqual([cli, remote, headless].map((f) => ctxOf(told.index, f).autoContinue), [true, null, false]);
   assert.ok(asked.length > 0 && asked.every((cwd) => cwd === '/work/shop-api'), 'asked for the interactive session alone, with where it runs');
   const broken = await indexOf([cli], { autoContinue: () => { throw new Error('unreadable'); } });
@@ -517,4 +518,14 @@ test('a main Stopped line read in a later scan than its tool batch\'s line chang
   assert.deepEqual(await index.scan(), [f.id]);
   const h = (await index.detail(f.id)).hook;
   assert.deepEqual([h.count, h.stoppedAt, h.permissionSince], [1, at + 1100, null]);
+});
+
+test('Claude Code\'s settings reader plugs into the index as it is: asked with the session\'s folder, its answer is what the status is given (D87)', async () => {
+  const cli = fake().prompt('go').say('working');
+  const ctxOf = (idx, f) => { const e = idx.entries.get(f.id); return idx.statusCtx(e, idx.agentRows(e)); };
+  const files = { managedDir: '/nonexistent-managed', list: () => [], env: { HOME: '/nonexistent-home' }, platform: 'linux' };
+  const on = await indexOf([cli], { autoContinue: autoContinueReader({ ...files, read: () => null }) });
+  assert.equal(ctxOf(on.index, cli).autoContinue, true, 'no settings file names it: on, as Claude Code\'s default');
+  const off = await indexOf([cli], { autoContinue: autoContinueReader({ ...files, read: () => ({ autoContinueAtUsageLimit: false }) }) });
+  assert.equal(ctxOf(off.index, cli).autoContinue, false);
 });

@@ -46,6 +46,7 @@ import { readingOf, megabytes } from '../scope.js';
 import { overlayFor } from './overlays/index.js';
 import { fitRow } from './overlays/frame.js';
 import { createApprovalWindow } from './overlays/approval.js';
+import { autoContinueReader } from '../../store/claudeSettings.js';
 
 const TICK_MS = 1000;
 /** A session that is neither live nor this recent is not followed by default. */
@@ -121,7 +122,7 @@ async function openReader({ roots, home, demo = false, pulse = false, now, days,
     if (pulse) stopPulse = startPulse(readRoots[0], made.pulse, 4000);
     extra = { isAlive: () => true, procStartOf: () => null };
   }
-  const index = new Index({ roots: readRoots, state, desk, recentDays: Number(days ?? 30), now, uptime, ...extra });
+  const index = new Index({ roots: readRoots, state, desk, recentDays: Number(days ?? 30), now, uptime, ...extra, ...(demo ? {} : { autoContinue: autoContinueReader() }) });
   await index.scan();
   const port = readOnlyPort({ index, desk, state, home: readHome, now, why, ...(demo ? { isAlive: () => true } : {}) });
   return {

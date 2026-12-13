@@ -41,9 +41,11 @@ export function routes() {
         if (why === 'no_hook') throw new ctx.HttpError(409, 'no Centaur hook has been seen from this session, so it cannot be stopped', { code: 'no_hook' });
         if (why === 'waits_terminal') throw new ctx.HttpError(409, 'there is no hook point until the question or permission prompt is answered in the terminal', { code: 'waits_terminal' });
         if (why === 'nothing_to_stop') throw new ctx.HttpError(409, 'nothing runs in this session that a stop would reach', { code: 'nothing_to_stop' });
-        // A session that only looks blocked — a call pending and nothing written for minutes — may have been killed with
-        // it: then the next prompt (a resumed process) ends this stop rather than being cut by it (Desk.turnEnded, review 3).
-        const active = !(row?.status?.state === 'needs_you' && row.status.reason === 'maybe_blocked');
+        // A session whose prompt has waited in the terminal for hours may have been killed with it on screen: then the next
+        // prompt ends this stop rather than being cut by it (Desk.turnEnded, review 3). One that only looks blocked with no
+        // prompt open — a long tool, quiet for minutes — is at work: a prompt mid-turn leaves the stop for its batch's end,
+        // and a killed one's next turn is a new process, whose SessionStart ends the stop.
+        const active = !(row?.status?.state === 'needs_you' && row.status.reason === 'maybe_blocked' && ctx.index?.dialogOpen?.(id) === true);
         let made;
         try { made = ctx.desk.armStop(id, { by: byOf(ctx), active }); } catch (err) {
           if (err instanceof ReadOnlyError) throw new ctx.HttpError(403, err.message, { code: 'read_only' });

@@ -323,6 +323,12 @@ const HOOK_VERSION_KEEP = 40;
 /** How long after a stop ended by a hook's report the index still looks for the rest that would show it (a turn whose tail stays open shows none). */
 const SEEN_WINDOW_MS = 15 * 60_000;
 /**
+ * How long the main turn must be seen at rest before that rest ends an armed stop (C19). The turn's last answer is written
+ * before its Stop hook asks the tower; a rest the index happens to see in between would end the stop and let the Stop
+ * hand out a turn-end item the human's stop was to hold. The hook's own budget at Stop is a few seconds (HTTP_TIMEOUT_MS).
+ */
+const STOP_REST_GRACE_MS = 10_000;
+/**
  * Whether a status is a rest the transcript or the process shows (C19, D85): the human's turn — a closed turn in the
  * transcript, or the registry's word — or idle, but not the idle inferred from an open tail gone quiet (`abandoned`):
  * that is also a call to the model that takes longer than two minutes.
@@ -431,10 +437,10 @@ export class Index extends EventEmitter {
    * @param {{roots:string[], state:import('./state.js').State, desk?:Desk, now?:()=>number, recentDays?:number,
    *          isAlive?:(pid:number)=>boolean, procStartOf?:(pid:number)=>string|null, pidNamespace?:()=>string|null,
    *          uptime?:(()=>number)|null, mask?:((value:any)=>any)|null, projects?:((name:string)=>boolean)|null,
-   *          autoContinue?:((o:{cwd:string|null})=>boolean|null)|null}} o
+   *          autoContinue?:((cwd:string|null)=>boolean|null)|null}} o
    *   autoContinue: whether Claude Code continues by itself once a usage limit lifts, for a session started where `cwd`
-   *   is (Claude Code's autoContinueAtUsageLimit as its settings files say: src/store/claudeSettings.js, D87). Without
-   *   it nobody here knows (null).
+   *   is (Claude Code's autoContinueAtUsageLimit as its settings files say: src/store/claudeSettings.js
+   *   autoContinueReader, given as it is, D87). Without it nobody here knows (null).
    *   projects: which project folders (`projects/<name>`, by name) are discovered; null for every one. A `watch` pane
    *   reads only its folder's (src/cli/scope.js projectsOf): the tower and the page read every one.
    *   uptime: seconds since the machine whose process table `isAlive` reads was booted. With it, a pid
@@ -894,7 +900,7 @@ export class Index extends EventEmitter {
   /** The desk's stop for this session as a view shows it, folded into a word for signature(). */
   stopSignature(e) {
     const s = typeof this.desk.stopOf === 'function' ? obj(this.desk.stopOf(e.id)) : {};
-    return s.id ? [s.id, s.status, s.appliedAt !== null, s.agentHits, s.seenAt !== null, this.unreached(e)].join(',') : '';
+    return s.id ? [s.id, s.status, s.appliedAt !== null, s.agentHits, s.seenAt !== null, this.unreached(e), this.awaiting(e)].join(',') : '';
   }
 
   /**
@@ -911,8 +917,10 @@ export class Index extends EventEmitter {
    * While a stop is live — or a hook's report ended one it took, unseen — a main turn shown at rest tells the desk the
    * turn is over (restSeen, C19), and seen as stopped only when the transcript shows at most one call to the model after
    * the hook took it: more, and the session went on — a report anyone could send applied it, or the session did not
-   * honour it — so it ends unconfirmed and still not reached (review 2). A call to the model while it is armed is the
-   * main turn seen at work, which a prompt does not end (Desk.noteActive, review 3).
+   * honour it — so it ends unconfirmed and still not reached (review 2). For a stop a report ended, the calls are counted
+   * up to the index's first look after that end, so that the human's next turn does not count. An armed stop ends at a
+   * rest only once the rest has lasted STOP_REST_GRACE_MS: the turn's own Stop hook asks first. A call to the model while
+   * it is armed is the main turn seen at work, which a prompt does not end (Desk.noteActive, review 3).
    * Called after each refresh of the entry and on every scan; it costs a status only while such a stop is there, and for
    * one already ended only while it could still be seen.
    */
@@ -923,22 +931,43 @@ export class Index extends EventEmitter {
     const unseen = s.status === 'ended' && s.appliedAt !== null && s.seenAt === null;
     if (!live && !unseen) return;
     const n = this.batchesOf(e);
-    if (e.stopMark?.id !== s.id) e.stopMark = { id: s.id, armed: n, lastArmed: n, applied: null, ranOn: false };
+    if (e.stopMark?.id !== s.id) e.stopMark = { id: s.id, armed: n, lastArmed: n, applied: null, ranOn: false, endedN: null, restAt: null };
     const mark = e.stopMark;
     if (s.status === 'armed') {
       mark.lastArmed = n;
       if (n > mark.armed && s.activeSeen === false && typeof this.desk.noteActive === 'function') this.desk.noteActive(e.id);
     }
     if (s.appliedAt !== null && mark.applied === null) mark.applied = mark.lastArmed;
-    const since = mark.applied === null ? 0 : n - mark.applied;
-    // Ended by a report and never to be seen: the session went on, or the rest did not come in time.
-    if (unseen && (mark.ranOn || since > 1 || !(this.now() - (s.endedAt ?? 0) < SEEN_WINDOW_MS))) return;
+    if (unseen) mark.endedN ??= n;
+    const since = mark.applied === null ? 0 : (unseen ? mark.endedN : n) - mark.applied;
+    // Ended by a report after the session went on: never to be seen, and it did not reach the session.
+    if (unseen && since > 1) mark.ranOn = true;
+    if (unseen && (mark.ranOn || !this.seeable(s))) return;
     let status = null;
     try { status = inferStatus(e.session, this.statusCtx(e, this.agentRows(e))); } catch { /* no status: nothing seen */ }
-    if (!shownAtRest(status)) return;
+    if (!shownAtRest(status)) { mark.restAt = null; return; }
+    if (s.status === 'armed') {
+      mark.restAt ??= this.now();
+      if (this.now() - mark.restAt < STOP_REST_GRACE_MS) return;
+    }
     const ranOn = since > 1;
     if (ranOn && s.status === 'applied') mark.ranOn = true;
     this.desk.restSeen(e.id, { seen: !ranOn });
+  }
+
+  /** Whether a stop a report ended could still be seen at rest: within SEEN_WINDOW_MS of its end. */
+  seeable(s) { return this.now() - (s.endedAt ?? 0) < SEEN_WINDOW_MS; }
+
+  /**
+   * Whether a stop a hook took and a report ended is still awaited (D85): not yet seen at rest, not seen to run on, and
+   * still in time to be. Until then the screens say it as taken; after, as unconfirmed (src/core/flow.js stopOutcome).
+   */
+  awaiting(e) {
+    const s = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
+    if (!s || s.status !== 'ended' || s.appliedAt === null || s.seenAt !== null) return false;
+    const mark = e.stopMark;
+    if (mark?.id === s.id && mark.ranOn === true) return false;
+    return this.seeable(s);
   }
 
   /**
@@ -956,10 +985,20 @@ export class Index extends EventEmitter {
     return from !== null && this.batchesOf(e) - from >= 2;
   }
 
-  /** The detail's stop: the desk's last record for the session, with whether it is not reaching it, or null. */
+  /** The detail's stop: the desk's last record for the session, with whether it is not reaching it and still awaited, or null. */
   stopDetail(e) {
     const s = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
-    return s ? { ...s, unreached: this.unreached(e) } : null;
+    return s ? { ...s, unreached: this.unreached(e), awaiting: this.awaiting(e) } : null;
+  }
+
+  /**
+   * Whether the session waits on a prompt in its terminal — a permission prompt or an MCP server's input dialog the hooks
+   * reported open. A stop asked for while such a prompt has been open for hours (maybe a session killed with it on
+   * screen) ends at the next prompt (src/server/routes/stop.js, review 3); a long tool that only looks blocked does not.
+   */
+  dialogOpen(id) {
+    const e = this.entries.get(id);
+    return !!e && (this.openPermission(e) !== null || e.hook.elicitSince !== null);
   }
 
   /**
@@ -1224,7 +1263,7 @@ export class Index extends EventEmitter {
     if (s.headless === true) return false;
     if (s.entrypoint !== 'cli' || !this.autoContinue) return null;
     try {
-      const v = this.autoContinue({ cwd: s.cwdNow ?? s.cwd ?? null });
+      const v = this.autoContinue(s.cwdNow ?? s.cwd ?? null);
       return v === true || v === false ? v : null;
     } catch { return null; }
   }

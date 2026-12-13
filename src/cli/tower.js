@@ -20,6 +20,7 @@ import { writeGlance, removeGlance } from '../store/glance.js';
 import { killAll } from '../assist/run.js';
 import { glanceFileOf } from './glance.js';
 import { openBrowser } from './browser.js';
+import { autoContinueReader } from '../store/claudeSettings.js';
 
 export const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
 const HEARTBEAT_MS = 5000;
@@ -321,7 +322,8 @@ export async function runTower(opts = {}) {
     const desk = new Desk({ state });
     if (opts.demo) stopPulse = startPulse(roots[0], writeDemo(roots[0], desk, state).pulse);
 
-    index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...(isAlive ? { isAlive, procStartOf: () => null } : {}) });
+    // Whether a session continues by itself after a usage limit is its Claude Code settings' to say (D87); not the demo's.
+    index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...(isAlive ? { isAlive, procStartOf: () => null } : {}), ...(opts.demo ? {} : { autoContinue: autoContinueReader() }) });
     await index.scan();
     stillWanted();
     const authOn = opts.auth !== false;

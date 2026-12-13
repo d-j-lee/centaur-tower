@@ -31,6 +31,7 @@ import { fit, cells } from './term.js';
 import { createScreen } from './tty/screen.js';
 import { waitingOf, besideContext } from './cockpit/footer.js';
 import { projectsOf, projectsHolding, readingOf, megabytes } from './scope.js';
+import { autoContinueReader } from '../store/claudeSettings.js';
 
 const TICK_MS = 1000;
 /** A session in scope that is neither live nor this recent is not followed (the latest one of the folder always is). */
@@ -136,7 +137,7 @@ export async function runWatch(opts = {}) {
       // this folder's and the folders under it (its worktrees) — none there, the nearest folder's above that has some,
       // short of a root (scope.js projectsOf). None found: every one, so a session that starts here later is found too.
       const projects = opts.all ? null : pinned ? projectsHolding(roots, pinned) : projectsOf(roots, cwd);
-      index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), now, uptime: opts.uptime, projects });
+      index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), now, uptime: opts.uptime, projects, autoContinue: autoContinueReader() });
       // While a large read goes on, the live row says what is read rather than nothing.
       if (live) {
         const r = readingOf(roots, { now: now(), days: Number(opts.days ?? 30), projects });
