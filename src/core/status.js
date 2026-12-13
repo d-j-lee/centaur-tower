@@ -139,9 +139,11 @@ export function inferStatus(s, ctx) {
    * TIMING.parkMs after the cut, then parked from it — a process not known to be gone is not known to be alive either, so
    * the report alone must not keep the session the human's turn for ever — and so too, observed, once its process is
    * known gone. Only an open tail no such report closed, of a process that is gone, is an interrupted, idle session
-   * (below): a crash is not an Esc.
+   * (below): a crash is not an Esc. An end reported after the open tail's last record says the process is gone, whatever
+   * the order of that report and the Interrupt report (two hook processes of one exit stamp their own clocks): the
+   * recorded cut is read with that end at the cut at least, so moving the last record to the cut does not undo it.
    */
-  if (cut !== null) return inferStatus(cutRecorded(s, cut), ctx);
+  if (cut !== null) return inferStatus(cutRecorded(s, cut), ended ? { ...ctx, hook: { ...ctx.hook, endedAt: Math.max(ctx.hook.endedAt, cut) } } : ctx);
   const interrupted = () => out('your_turn', 'interrupted', 'observed');
   /**
    * The turn is over and the session waits for the next one (D87). Stopped by a usage limit: waiting for it to lift, then
