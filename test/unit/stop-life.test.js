@@ -1,5 +1,5 @@
-// The life of a stop at its edges (D85): what a subagent's taking means for taking it back, and the tab ring of an
-// answer that ends the turn.
+// The life of a stop at its edges (D85): what a subagent's taking means for taking it back, the tab ring of an answer
+// that ends the turn, and the words of the hold a stop puts on a turn-end item.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -89,4 +89,38 @@ test('the tab ring: an answer that ends the turn (continue:false) clears it — 
   // Off by policy, or outside Windows Terminal: no ring, stop or not.
   assert.equal(withSignals(stopOutput('PostToolBatch'), { ...input, hook_event_name: 'PostToolBatch' }, 'PostToolBatch', {}, DEFAULT_CONFIG).terminalSequence, undefined);
   assert.equal(withSignals(stopOutput('PreToolUse'), { ...input, hook_event_name: 'PreToolUse' }, 'PreToolUse', WT, { ...DEFAULT_CONFIG, terminal: { progress: 'off' } }).terminalSequence, undefined);
+});
+
+// ── the words of a hold for a stopped turn ───────────────────────────────────────────────────────────────────────────
+
+test('a turn-end item held for a stop says what is known — a stop was asked for this turn, or Esc cut it — not that the turn was stopped; the hold is as before (cautious, released by hand)', async (t) => {
+  const { setLang, t: say } = await import('../../web/js/i18n.js');
+  const { linesOf } = await import('../../src/cli/lines.js');
+  const { SELF_LIFTING } = await import('../../src/core/release.js');
+  // The turn ended before any hook point took the stop: held all the same, while the stop came first.
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  const item = e.desk.queueDirective(f.id, '그다음 운영에 배포해', { when: 'turnEnd' });
+  await e.api('POST', stopPath(f.id), {});
+  f.end('끝났습니다.');
+  e.rewrite(); e.clock.t = f.clock + 200;
+  const atStop = await e.hook({ sessionId: f.id, via: 'Stop', want: { control: true, directives: true, turnEnd: true }, ended: { by: 'stop' }, stopActive: false, endsOnQuestion: false });
+  assert.deepEqual([atStop.body.directives, atStop.body.held], [[], [{ id: item.id, why: 'stopped' }]]);
+  const held = e.desk.getDirective(f.id, item.id);
+  assert.deepEqual([held.status, held.heldWhy, SELF_LIFTING.has(held.heldWhy)], ['held', 'stopped', false]);
+  assert.equal((await e.detail(f.id)).outcome, 'first', 'the scenario: the stop never reached the turn');
+  const words = {
+    ko: { item: '보류: 이 턴에 멈춤이 걸렸거나 Esc로 끊김', why: '이 턴에 멈춤이 걸렸거나 Esc로 끊김', held: '보류' },
+    en: { item: 'Held: a stop was asked for this turn, or it was cut with Esc', why: 'a stop was asked for this turn, or it was cut with Esc', held: 'Held' },
+  };
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      // The page and the cockpit's flow (item.held.*), the watch line and the cockpit's queue (f.held.*).
+      assert.equal(say(`item.held.${held.heldWhy}`), words[lang].item, lang);
+      assert.equal(say(`f.held.${held.heldWhy}`), words[lang].why, lang);
+      const line = linesOf({ kind: 'directive', step: 'held', why: held.heldWhy, ts: e.clock.t, text: held.text }).flat().map((p) => (Array.isArray(p) ? p[1] : p)).join('');
+      assert.ok(line.includes(`⏸ ${words[lang].held}: ${words[lang].why}`), `${lang}: ${line}`);
+    }
+  } finally { setLang('ko'); }
 });
