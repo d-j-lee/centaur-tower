@@ -267,9 +267,12 @@ const ANSWERED = {
  * What the composer of a session waiting for the human says in the delivery hint's place (composeLine), adding no line
  * (D80): where it is answered, since the tower answers no question (D2) — its
  * terminal, the Claude app a cloud session was opened in, else where it was opened —, starting "if it is waiting" where
- * the wait is an estimate (P4). A headless session (`claude -p`) has nowhere to answer; the tower's own approval is decided
- * in the band above. Never that a directive goes after the answer: a held one, or one that waits for the next prompt,
- * does not. Null for a session that does not wait for the human.
+ * the wait is an estimate (P4). An MCP server's input (`elicitation`, D86) is answered there as a question is. A headless
+ * session (`claude -p`) has nowhere to answer; the tower's own approval is decided in the band above. A limit lifted while
+ * Claude Code waits for Enter in its terminal (`quota_enter`, D87) asks no answer: Enter sends the prompt that goes on,
+ * and a directive sent now goes with it — the line on when it goes says that (null here). Never that a directive goes
+ * after the answer: a held one, or one that waits for the next prompt, does not. Null for a session that does not wait
+ * for the human.
  * @param {{status?:{state?:string, reason?:string, basis?:string}, entrypoint?:string, headless?:boolean}|null} d
  * @returns {string|null}
  */
@@ -277,6 +280,7 @@ export function waitingKey(d) {
   const status = d?.status;
   if (status?.state !== 'needs_you') return null;
   if (status.reason === 'approval') return 'compose.waiting.approval';
+  if (status.reason === 'quota_enter') return null;
   if (d.headless === true) return 'compose.waiting.headless';
   const where = typeof d.entrypoint === 'string' && Object.hasOwn(ANSWERED, d.entrypoint) ? ANSWERED[d.entrypoint] : ANSWERED.other;
   return where[status.basis === 'inferred' ? 1 : 0];
@@ -314,7 +318,9 @@ export function closedWords(d, now) {
  * whatever the chain. Null within the chain, or when the policy is not known (a tower without it in its health).
  * @param {{directives?:object[], lastPromptTs?:number|null}|null} d
  * @param {{chain?:number, onStop?:boolean}|null|undefined} policy the health's `directives`
- * @returns {{key:'compose.chain', n:number}|{key:'compose.chain.off'}|{key:'compose.chain.onStop'}|null}
+ * The chain itself rides along (`chain`): the words say how many go per human prompt, whatever the session's state — when
+ * the first one goes is the line on when it goes above (design-truth §2.6 H2).
+ * @returns {{key:'compose.chain', n:number, chain:number}|{key:'compose.chain.off'}|{key:'compose.chain.onStop'}|null}
  */
 export function chainNote(d, policy) {
   const chain = policy?.chain;
@@ -329,7 +335,7 @@ export function chainNote(d, policy) {
     if (typeof x.claimedAt === 'number' && x.claimedAt >= since) ahead += 1;
     else if (x.status === 'pending' || x.status === 'held') ahead += 1;
   }
-  return ahead >= chain ? { key: 'compose.chain', n: chain + 1 } : null;
+  return ahead >= chain ? { key: 'compose.chain', n: chain + 1, chain } : null;
 }
 
 /**

@@ -20,7 +20,7 @@ import { Rail } from './pending.js';
 import { FleetJobs } from './jobs.js';
 import { ClientsSheet } from './clients.js';
 import { useModal } from './modal.js';
-import { freshNeeds, notify } from './notify.js';
+import { freshNeeds, notify, notifyState, presenceOf } from './notify.js';
 import { showFavicon } from './favicon.js';
 import { FACES_KEY, ViewMenu, facesOnFrom } from './view.js';
 
@@ -29,10 +29,14 @@ const KEPT_DECKS = 8;
 /** Every this many ticks of the stream (15 s each), the page reads the whole board, the open deck and the tower's health again. */
 const SLOW_TICKS = 4;
 const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
-/** The page's keys, in the order the key sheet lists them (none of them decides anything: D19). */
-const KEYS = [['/', 'search'], ['Esc', 'esc'], ['0', 'urgent'], ['u', 'unseen'], ['c', 'seen'], ['t', 'timeline'], ['j', 'next'], ['k', 'prev'], ['?', 'keys'], ['\\', 'rail'], ['1–6', 'tabs'],
+/**
+ * The page's keys, in the order the key sheet lists them (none of them decides anything: D19). X opens the stop place's
+ * confirm (D85), beside x, which unfolds the markdown (C21); the stop is that place's second press. The cockpit's stop is
+ * X too (src/core/keymap.js).
+ */
+export const KEYS = [['/', 'search'], ['Esc', 'esc'], ['0', 'urgent'], ['u', 'unseen'], ['c', 'seen'], ['t', 'timeline'], ['j', 'next'], ['k', 'prev'], ['?', 'keys'], ['\\', 'rail'], ['1–6', 'tabs'],
   ['[', 'turnPrev'], [']', 'turnNext'], ['{', 'humanPrev'], ['}', 'humanNext'], ['h', 'humanOnly'], ['o', 'phases'], ['O', 'steps'], ['D', 'ledger'],
-  ['i', 'info'], ['n', 'compose'], ['m', 'memo'], ['z', 'fold'], ['x', 'unfold'], ['J', 'jobs'], ['b', 'brief']];
+  ['i', 'info'], ['n', 'compose'], ['m', 'memo'], ['z', 'fold'], ['x', 'unfold'], ['X', 'stop'], ['J', 'jobs'], ['b', 'brief']];
 
 /** The width class of a window this wide. */
 export function widthOf(px) {
@@ -177,6 +181,8 @@ function App() {
   routeRef.current = route;
   const overviewRef = useRef(overview);
   overviewRef.current = overview;
+  const healthRef = useRef(health);    // the beat's presence reads the gate's policy from the health (D90)
+  healthRef.current = health;
   const linkRef = useRef(link);
   const searchRef = useRef(null);
   const deckRef = useRef(null);
@@ -375,8 +381,19 @@ function App() {
     });
     const poll = isSnapshot ? null : setInterval(() => { setNow(Date.now()); }, 15000);
     // Presence that gets no answer in its time (a tower that hangs with its stream open) is said as no answer; an
-    // answer says the tower answers again.
-    const presence = () => { if (!isSnapshot && linkRef.current !== 'locked' && document.visibilityState === 'visible') api.presence().then(() => setUnanswered(false), noteFailure); };
+    // answer says the tower answers again. A hidden tab says nothing — unless the policy counts a hidden tab with
+    // notifications on as watching (gate.waitForNotified, D90) and this one has them on: then it says so, every 30 s at
+    // most (notify.js presenceOf). Its answer says nothing of the link: a hidden tab's timers are slowed.
+    let hiddenAt = -Infinity;
+    const presence = () => {
+      if (isSnapshot || linkRef.current === 'locked') return;
+      const visible = document.visibilityState === 'visible';
+      const body = presenceOf({ visible, gate: healthRef.current?.gate ?? null, notifyOn: notifyState().on, now: Date.now(), lastHidden: hiddenAt });
+      if (!body) return;
+      if (visible) { api.presence().then(() => setUnanswered(false), noteFailure); return; }
+      hiddenAt = Date.now();
+      api.presence(undefined, body).catch(() => {});
+    };
     presence();
     const beat = isSnapshot ? null : setInterval(presence, 10000);
     document.addEventListener('visibilitychange', presence);
@@ -418,7 +435,7 @@ function App() {
     if (!overview || isSnapshot || locked) return;
     const { seen, fresh } = freshNeeds(needsSeen.current, overview.sessions);
     needsSeen.current = seen;
-    notify(fresh, { faces });
+    notify(fresh, { faces, gate: health?.gate ?? null });
   }, [overview]);
 
   // Every shortcut reads keyOf(e): under a Korean IME the key a letter is on, not the jamo it types.

@@ -19,7 +19,7 @@ import { writeIntake } from '../../src/store/intake.js';
 import { cells, steady } from '../../src/cli/term.js';
 import { createScreen } from '../../src/cli/tty/screen.js';
 import { LAUNCHER_TICKET_MS } from '../../src/server/auth.js';
-import { remember, deliverOf, editorWhen } from '../../src/cli/cockpit/commands.js';
+import { remember, deliverOf, editorWhen, whatOf, refusalOf } from '../../src/cli/cockpit/commands.js';
 import { SETTLE_MS, CODE_QUIET_MS, CODE_MAX_MS } from '../../src/core/arming.js';
 import { readGlance } from '../../src/store/glance.js';
 import { handleHook } from '../../src/hooks/hook.js';
@@ -1701,5 +1701,94 @@ test('n on a resting, hooked session: the editor opens at now, and row B says th
     assert.equal(cockpit.view().editor.when, 'turnEnd');
     assert.ok(rowB().includes(sentence('dl.turnEnd.resting')), rowB());
     cockpit.press(k('escape', c.at(300)));
+  } finally { await cockpit.stop(); }
+});
+
+/**
+ * The tower's rows with one session as a case gives it (its status, its hook, the stop the desk holds for it): the shape
+ * design-truth §4.5 gives a row (`stop`: armed, applied or null), laid over the index's own overview — a fixture for the
+ * stop until the stop routes and the desk's record are this tower's (the server wave's).
+ */
+function rowAs(cockpit, sid, over) {
+  const index = cockpit.tower.index;
+  const own = index.overview.bind(index);
+  index.overview = () => { const o = own(); return { ...o, sessions: o.sessions.map((r) => (r.id === sid ? { ...r, ...over } : r)) }; };
+  return async () => { await cockpit.refresh(); await cockpit.settle(); };
+}
+const STATUS = (state, reason) => ({ state, reason, basis: 'observed', since: Date.now() - 30_000 });
+
+test('X on the focused session: the confirm line says where the stop reaches it, the code sends it, and row C says it stands (D85)', { timeout: 30_000 }, async () => {
+  const { cockpit, c, list } = await hosting();
+  try {
+    setLang('ko');
+    const sid = list[0].id;
+    const sent = [];
+    cockpit.port.act.stop = async (id) => { sent.push(id); return { stop: { id: 'st-1', sessionId: id, status: 'armed' } }; };
+    await rowAs(cockpit, sid, { hooked: true, status: STATUS('working', 'busy'), stop: null })();
+    cockpit.press(k('X', c.at(2000)));
+    assert.equal(cockpit.view().confirm?.id, 'session.stop');
+    const label = cockpit.view().fleet[0].label;
+    const what = whatOf('session.stop', { entry: cockpit.view().fleet[0], session: { hooked: true, status: STATUS('working', 'busy') } });
+    assert.equal(what, t('ck.do.stop', { label: `▶${cockpit.view().fleet[0].badge} ${label}`, where: t('stop.where.working') }));
+    assert.ok(cockpit.view().footer.some((r) => r.includes(t('stop.where.working').slice(0, 12))), cockpit.view().footer.join('\n'));
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.deepEqual(sent, [sid], 'the stop is asked for that session, once');
+    const head = t('ck.sent.stop', { label: '\u0000' }).split('\u0000')[0];
+    assert.ok(cockpit.view().footer.some((r) => r.includes(head)), cockpit.view().footer.join('\n'));
+    // The tower's row says a stop stands: row C says so beside the live line, once the hint is gone.
+    await rowAs(cockpit, sid, { hooked: true, status: STATUS('working', 'busy'), stop: 'armed' })();
+    c.at(10_000);
+    cockpit.redraw();
+    assert.ok(cockpit.view().footer.some((r) => r.includes(t('stop.armed').slice(0, 8))), cockpit.view().footer.join('\n'));
+    await rowAs(cockpit, sid, { hooked: true, status: STATUS('working', 'busy'), stop: 'applied' })();
+    cockpit.redraw();
+    assert.ok(cockpit.view().footer.some((r) => r.includes(t('stop.applied.row').slice(0, 8))), cockpit.view().footer.join('\n'));
+  } finally { await cockpit.stop(); }
+});
+
+test('X where no stop can reach: the reason in the footer and no confirm line — a question in the terminal, no hook seen, nothing running (D85)', { timeout: 30_000 }, async () => {
+  const { cockpit, c, list } = await hosting();
+  try {
+    setLang('ko');
+    const sid = list[0].id;
+    let sent = 0;
+    cockpit.port.act.stop = async () => { sent += 1; return {}; };
+    const cases = [
+      [{ hooked: true, status: STATUS('needs_you', 'question') }, t('stop.where.answer')],
+      [{ hooked: false, status: STATUS('working', 'busy') }, t('stop.nohook')],
+      [{ hooked: true, status: STATUS('your_turn', 'turn_done') }, refusalOf({ code: 'nothing_to_stop' })],
+      [{ hooked: true, status: STATUS('working', 'background') }, refusalOf({ code: 'nothing_to_stop' })],
+      [{ hooked: false, status: STATUS('your_turn', 'turn_done') }, refusalOf({ code: 'nothing_to_stop' })],
+    ];
+    for (const [over, said] of cases) {
+      await rowAs(cockpit, sid, over)();
+      cockpit.press(k('X', c.at(2000)));
+      assert.equal(cockpit.view().confirm, null, `${over.status.state} ${over.status.reason}: no confirm line`);
+      assert.ok(cockpit.view().footer.some((r) => r.includes(String(said).slice(0, 14))), `${said}\n${cockpit.view().footer.join('\n')}`);
+    }
+    assert.equal(sent, 0, 'nothing was sent');
+  } finally { await cockpit.stop(); }
+});
+
+test('a cockpit that cannot act refuses X before its confirm line, as every act; a refused stop says the tower\'s reason (D85)', { timeout: 30_000 }, async () => {
+  const { cockpit, c, list } = await hosting();
+  try {
+    setLang('ko');
+    const sid = list[0].id;
+    await rowAs(cockpit, sid, { hooked: true, status: STATUS('working', 'busy'), stop: null })();
+    const refused = Object.assign(new Error('nothing to stop'), { status: 409, code: 'nothing_to_stop' });
+    cockpit.port.act.stop = async () => { throw refused; };
+    cockpit.press(k('X', c.at(2000)));
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.ok(cockpit.view().footer.some((r) => r.includes(t('ck.failed', { why: refusalOf(refused) }).slice(0, 20))), cockpit.view().footer.join('\n'));
+    // Its credential gone: X is refused at once, with why, before any confirm line.
+    Object.assign(cockpit.port.can, { act: false, why: 'revoked' });
+    cockpit.press(k('X', c.at(2000)));
+    assert.equal(cockpit.view().confirm, null, 'no confirm line');
+    assert.ok(cockpit.view().footer.some((r) => r.includes(t('ck.why.revoked.short').slice(0, 10))), cockpit.view().footer.join('\n'));
   } finally { await cockpit.stop(); }
 });

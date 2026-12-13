@@ -3,7 +3,9 @@
 // places the browser is asked for permission, each on the human's click. Then, while this tab is hidden, a session that starts waiting for the human — a
 // level-3 signal of the board — is told once, with its name and the signal's words only (no prompt, command or answer
 // text), and where a need the tower cannot answer is answered (notifyBody), with the face of the session that calls where
-// faces are on (D96, notifyOptions). A notification is not presence: a hidden tab does not tell the tower it watches, notified or not.
+// faces are on (D96, notifyOptions). A notification is not presence: a hidden tab does not tell the tower it watches —
+// unless the policy counts a hidden tab with notifications on as watching (gate.waitForNotified, D90: presenceOf), and
+// then an approval request says the time it waits in the tower.
 // Every browser API is read inside a function: the page's modules are also imported in Node (test/unit).
 import { html, store, useState } from './lib.js';
 import { t } from './i18n.js';
@@ -86,21 +88,53 @@ export function freshNeeds(prev, sessions) {
   return { seen: seen.size > SEEN_MAX ? new Set([...seen].slice(-SEEN_MAX)) : seen, fresh };
 }
 
-/** The needs the tower cannot answer (D2): the session's own question, plan, permission or wait for input. */
-const ANSWERED_THERE = new Set(['question', 'plan', 'permission', 'waiting']);
+/** The needs the tower cannot answer (D2): the session's own question, plan, permission, wait for input or MCP input (D86). */
+const ANSWERED_THERE = new Set(['question', 'plan', 'permission', 'waiting', 'elicitation']);
+/**
+ * A permission prompt that started this close to the moment the tower gave an approval request back to the terminal because
+ * nobody watched (the row's `gaveBackAt`) is that request, asked there (H9).
+ */
+const GAVE_BACK_MS = 10_000;
+/** How often, at most, a hidden tab with notifications on tells the tower it watches (D90; its timers are slowed besides). */
+export const HIDDEN_PRESENCE_MS = 30_000;
 
 /**
  * A notification's words: the signal's (no prompt, command or answer text) and, for a need only the session can take, a
- * constant tail that says it is answered there — not on the page the notification opens (D80) —, or, for a headless
- * session (`claude -p`), that there is nowhere to answer it, as its composer says (notes.js waitingKey). The tower's own
- * approval is decided on that page.
- * @param {{code:string}} a @param {{headless?:boolean}|null} [s] the session's row
+ * constant tail that says it is answered there — not on the page the notification opens (D80) —: for a headless session
+ * (`claude -p`), that there is nowhere to answer it, as its composer says (notes.js waitingKey); for a permission prompt
+ * that is the approval the tower gave back because nobody watched it (its row's `gaveBackAt` within GAVE_BACK_MS of the
+ * wait's start), that nobody watched and the answer is in that session (H9). The tower's own approval is decided on that
+ * page: while a hidden tab with notifications counts as watching (`gate.waitForNotified`, D90) it waits there for the
+ * gate's time, and the words say so and how long.
+ * @param {{code:string}} a @param {{headless?:boolean, gaveBackAt?:number|null, status?:{since?:number}}|null} [s] the session's row
+ * @param {{gate?:{waitForNotified?:boolean, timeoutSec?:number}|null}} [o] gate: the gate's policy, as the tower's health says it
  * @returns {string}
  */
-export function notifyBody(a, s = null) {
+export function notifyBody(a, s = null, { gate = null } = {}) {
+  if (a.code === 'approval' && gate?.waitForNotified === true && Number.isFinite(gate.timeoutSec)) {
+    return t('nf.approval', { who: nameText(s) || String(s?.id ?? '').slice(0, 8), s: Math.round(gate.timeoutSec) });
+  }
   const words = t(`sig.${a.code}`, a);
   if (!ANSWERED_THERE.has(a.code)) return words;
-  return `${words} · ${s?.headless === true ? t('nf.answer.headless') : t('nf.answer')}`;
+  if (s?.headless === true) return `${words} · ${t('nf.answer.headless')}`;
+  const back = s?.gaveBackAt;
+  const since = s?.status?.since;
+  if (a.code === 'permission' && Number.isFinite(back) && Number.isFinite(since) && Math.abs(since - back) <= GAVE_BACK_MS) return `${words} · ${t('nf.answer.unwatched')}`;
+  return `${words} · ${t('nf.answer')}`;
+}
+
+/**
+ * What this tab tells the tower about itself at a beat (D90): a visible tab, that the human watches (`{}`); a hidden one,
+ * nothing — unless the policy counts a hidden tab with notifications on as watching (`gate.waitForNotified`, from the
+ * health) and this tab has them on (notifyState().on): then `{hidden:true, notify:true}`, at most every HIDDEN_PRESENCE_MS
+ * after the last time it said so (`lastHidden`). Null: say nothing now.
+ * @param {{visible:boolean, gate?:{waitForNotified?:boolean}|null, notifyOn:boolean, now:number, lastHidden?:number}} o
+ * @returns {{}|{hidden:true, notify:true}|null}
+ */
+export function presenceOf({ visible, gate = null, notifyOn, now, lastHidden = -Infinity }) {
+  if (visible) return {};
+  if (gate?.waitForNotified !== true || notifyOn !== true) return null;
+  return now - lastHidden >= HIDDEN_PRESENCE_MS ? { hidden: true, notify: true } : null;
 }
 
 /**
@@ -116,15 +150,16 @@ function isFacePicture(src) {
 }
 
 /**
- * A notification's options: its words (notifyBody, untouched) and its tag, and — where faces are on and the kit has come —
- * the face of the session that calls (D96), its strip's picture as an absolute address on the tower's own origin (a static
- * file, served without the token). Without a face, or with a path that is not the kit's own form, no icon.
+ * A notification's options: its words (notifyBody, untouched: C22) and its tag, and — where faces are on and the kit has
+ * come — the face of the session that calls (D96), its strip's picture as an absolute address on the tower's own origin (a
+ * static file, served without the token). Without a face, or with a path that is not the kit's own form, no icon.
  * @param {{code:string}} a @param {{id:string, headless?:boolean}} s @param {{src?:string}|null} [face] faces.of()'s
  * @param {string} [base] the page's address, to resolve the picture against
+ * @param {{gate?:object|null}} [words] what notifyBody reads besides the signal and the row (the gate's policy)
  * @returns {{body:string, tag:string, icon?:string}}
  */
-export function notifyOptions(a, s, face = null, base = globalThis.document?.baseURI) {
-  const o = { body: notifyBody(a, s), tag: `centaur:${s.id}` };
+export function notifyOptions(a, s, face = null, base = globalThis.document?.baseURI, words = {}) {
+  const o = { body: notifyBody(a, s, words), tag: `centaur:${s.id}` };
   if (isFacePicture(face?.src) && base) {
     try { o.icon = new URL(face.src, base).href; } catch { /* no address to resolve against: no icon */ }
   }
@@ -135,10 +170,10 @@ export function notifyOptions(a, s, face = null, base = globalThis.document?.bas
  * Tells the fresh needs, one notification each (a session's newer one replaces its older: the tag), when the human
  * turned notifications on, the browser allows them and this tab is hidden. Each carries its session's face where `faces`
  * gives one (main.js: the board's faces, null when they are off): the expression of its row's state. A face that fails
- * leaves the notification as it was. @returns {number} how many were shown
- * @param {Array<{s:object, a:object}>} fresh @param {{faces?:{of:Function}|null}} [o]
+ * leaves the notification as it was. `gate`: the gate's policy (the health's), for an approval's words. @returns {number} how many were shown
+ * @param {Array<{s:object, a:object}>} fresh @param {{faces?:{of:Function}|null, gate?:object|null}} [o]
  */
-export function notify(fresh, { faces = null } = {}) {
+export function notify(fresh, { faces = null, gate = null } = {}) {
   if (!fresh.length || !notifySettings().enabled || notifyAvailability() !== 'granted' || document.visibilityState !== 'hidden') return 0;
   let shown = 0;
   for (const { s, a } of fresh) {
@@ -146,7 +181,7 @@ export function notify(fresh, { faces = null } = {}) {
     let face = null;
     try { face = faces?.of?.(s, false) ?? null; } catch { /* a decoration never stops a notification */ }
     try {
-      const n = new window.Notification(t('nf.title', { who }), notifyOptions(a, s, face));
+      const n = new window.Notification(t('nf.title', { who }), notifyOptions(a, s, face, undefined, { gate }));
       n.onclick = () => { window.focus(); location.hash = sessionHash(s.id); n.close?.(); };
       shown += 1;
     } catch { /* a browser that refuses at this moment: nothing is told */ }

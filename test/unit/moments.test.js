@@ -158,14 +158,14 @@ test('chainNote: as a turn-end directive goes past the chain, from which one on 
   assert.equal(chainNote(d([item('turnEnd', 'pending')]), undefined), null, 'the policy not known (an older tower, a snapshot): nothing is said');
   assert.equal(chainNote(d([item('turnEnd', 'pending')]), { chain: 1 }), null, 'whether turn-end delivery is on not known: nothing is said either');
   assert.equal(chainNote(d([]), on(1)), null, 'the first one is inside the chain');
-  assert.deepEqual(chainNote(d([item('turnEnd', 'pending')]), on(1)), { key: 'compose.chain', n: 2 }, 'one waiting: the next is the second');
-  assert.deepEqual(chainNote(d([item('turnEnd', 'held', { heldWhy: 'question' })]), on(1)), { key: 'compose.chain', n: 2 }, 'a held one stands first in the queue too');
-  assert.deepEqual(chainNote(d([item('turnEnd', 'delivered', { claimedAt: 2000 })]), on(1)), { key: 'compose.chain', n: 2 }, 'one already went out since the human\'s last prompt');
+  assert.deepEqual(chainNote(d([item('turnEnd', 'pending')]), on(1)), { key: 'compose.chain', n: 2, chain: 1 }, 'one waiting: the next is the second');
+  assert.deepEqual(chainNote(d([item('turnEnd', 'held', { heldWhy: 'question' })]), on(1)), { key: 'compose.chain', n: 2, chain: 1 }, 'a held one stands first in the queue too');
+  assert.deepEqual(chainNote(d([item('turnEnd', 'delivered', { claimedAt: 2000 })]), on(1)), { key: 'compose.chain', n: 2, chain: 1 }, 'one already went out since the human\'s last prompt');
   assert.equal(chainNote(d([item('turnEnd', 'delivered', { claimedAt: 500 })]), on(1)), null, 'one that went out before the last prompt is not counted');
-  assert.deepEqual(chainNote(d([item('turnEnd', 'delivered', { claimedAt: 1000 })]), on(1)), { key: 'compose.chain', n: 2 }, 'one that went out at the very time of the last prompt is counted: the chain counts from the prompt on');
+  assert.deepEqual(chainNote(d([item('turnEnd', 'delivered', { claimedAt: 1000 })]), on(1)), { key: 'compose.chain', n: 2, chain: 1 }, 'one that went out at the very time of the last prompt is counted: the chain counts from the prompt on');
   assert.equal(chainNote(d([item('turnEnd', 'delivered', { claimedAt: 999 })]), on(1)), null, 'a moment before it, not');
   assert.equal(chainNote(d([item('turnEnd', 'pending')]), on(2)), null);
-  assert.deepEqual(chainNote(d([item('turnEnd', 'pending'), item('turnEnd', 'claimed', { claimedAt: 3000 })]), on(2)), { key: 'compose.chain', n: 3 });
+  assert.deepEqual(chainNote(d([item('turnEnd', 'pending'), item('turnEnd', 'claimed', { claimedAt: 3000 })]), on(2)), { key: 'compose.chain', n: 3, chain: 2 });
   assert.equal(chainNote(d([item('now', 'pending'), item('hold', 'pending'), item('turnEnd', 'cancelled'), item('turnEnd', 'draft'), item('turnEnd', 'copied')]), on(1)), null,
     'now and hold items, and turn-end items cancelled, drafted back or copied out, take no place in the chain');
   assert.deepEqual(chainNote(d([]), on(0)), { key: 'compose.chain.off' }, 'chain 0: turn-end directives are off and held until the policy changes');
@@ -178,12 +178,12 @@ test('chainNote: as a turn-end directive goes past the chain, from which one on 
   assert.equal(chainNote(null, on(1)), null);
   for (const lang of ['ko', 'en']) {
     setLang(lang);
-    assert.ok(t('compose.chain', { n: 2 }).includes('2'), lang);
+    assert.ok(t('compose.chain', { n: 2, chain: 1 }).includes('2') && t('compose.chain', { n: 2, chain: 1 }).includes('1'), lang);
     for (const key of ['compose.chain.off', 'compose.chain.onStop']) assert.ok(t(key) !== key, `${lang} ${key}`);
     assert.ok(t('compose.chain.onStop').includes('directives.onStop'), `${lang}: it names the switch`);
   }
   setLang('ko');
-  assert.equal(t('compose.chain', { n: 2 }), '턴 끝 지시는 2번째부터 다음 사람 프롬프트 뒤에 갑니다.');
+  assert.equal(t('compose.chain', { n: 2, chain: 1 }), '턴 끝 지시는 사람 프롬프트 하나에 1개까지 이어서 갑니다 — 2번째는 그다음 사람 프롬프트 뒤에 갑니다');
 });
 
 test('awayFacts: the connection sheet says where an approval goes while nobody watches and how turn-end directives go, as the policy in force says — never a fact the health does not carry', () => {

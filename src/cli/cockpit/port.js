@@ -97,6 +97,9 @@ function actsOver(send) {
     pin: (sid, text) => send('PUT', `${session(sid)}/northstar`, { text }),
     confirmPin: (sid) => send('POST', `${session(sid)}/northstar/confirm`, {}),
     seen: (sid) => send('POST', `${session(sid)}/seen`, {}),
+    // Stopping a turn (D85, design-truth §4.5): {stop}, or a refusal with its code.
+    stop: (sid) => send('POST', `${session(sid)}/stop`, {}),
+    unstop: (sid, id) => send('DELETE', `${session(sid)}/stop/${enc(id)}`),
     presence: () => send('POST', '/api/presence', {}),
     ackPolicy: () => send('POST', '/api/policy/ack', {}),
     // launcher: the link goes to a browser launcher's argv, where it may be read: its ticket lives LAUNCHER_TICKET_MS (D32).
@@ -347,7 +350,7 @@ export function readOnlyPort({ index, desk, state, home, now = Date.now, isAlive
   const can = Object.freeze({ act: false, why, brief: false, tickets: false });
   const refuse = () => Promise.reject(new PortError(403, why, 'a read-only cockpit acts on nothing', { why }));
   const act = Object.fromEntries(['decide', 'directive', 'editDirective', 'cancelDirective', 'release', 'copied', 'memo', 'editMemo', 'dropMemo',
-    'pin', 'confirmPin', 'seen', 'presence', 'ackPolicy', 'ticket', 'assist'].map((name) => [name, refuse]));
+    'pin', 'confirmPin', 'seen', 'stop', 'unstop', 'presence', 'ackPolicy', 'ticket', 'assist'].map((name) => [name, refuse]));
   let ticks = 0;
   return {
     mode: 'read-only',

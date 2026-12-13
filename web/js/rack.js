@@ -8,6 +8,7 @@ import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Icon } from './icons.js';
 import { sessionHash } from './route.js';
+import { deliveryOf } from './delivery.js';
 
 const BAYS = ['needs_you', 'working', 'your_turn', 'idle'];
 const BAY_LIMIT = 7;
@@ -122,8 +123,8 @@ export function isCommand(s, a) {
 export function stripNow(s, now) {
   const state = s.status.state;
   const top = s.attention[0];
-  const told = toldSignal({ state, reason: s.status.reason, until: s.status.until, signal: top });
-  const tag = (a) => words(signalLabel(a.code, a.n, a.level, { until: a.until, now }));
+  const told = toldSignal({ state, reason: s.status.reason, until: s.status.until, auto: s.status.auto, signal: top });
+  const tag = (a) => words(signalLabel(a.code, a.n, a.level, { until: a.until, now, auto: a.auto === true }));
   if (state === 'needs_you') return { tag: tag(told ?? top ?? { code: s.status.reason }), text: top ? top.text : '', command: isCommand(s, top) };
   if (state === 'working') {
     const loop = s.attention.find((a) => a.code === 'error_loop');
@@ -192,10 +193,28 @@ function SinceFlag({ since }) {
   return html`<span class="flag is-since" title=${words}>${`+${n}`}<span class="sr">${words}</span></span>`;
 }
 
-/** The strip's call: the session's name, its project under it (the wide layouts put them on one line). */
+/** Whether a stop request stands for the session — the row's `stop`, armed or applied (D85): the strip's ■ says it. */
+export const stopStands = (s) => s?.stop === 'armed' || s?.stop === 'applied';
+
+/**
+ * The strip's ✎n: its title says, with how many directives wait, when one written now would go — the sentence every surface
+ * says (web/js/delivery.js, D84) in its few words —, and it is an alarm where no hook was seen from the session, so
+ * nothing it holds goes anywhere (H10).
+ * @param {object} s the row · @param {number} [now] @returns {{cls:'is-hold'|'is-alarm', title:string}}
+ */
+export function directiveFlag(s, now) {
+  const dl = deliveryOf(s, 'now', { now });
+  return { cls: dl.alarm ? 'is-alarm' : 'is-hold', title: `${t('flag.directive', { n: s?.directivesPending ?? 0 })} · ${t(dl.short, dl.vars)}` };
+}
+
+/**
+ * The strip's call: the session's name, its project under it (the wide layouts put them on one line). While a stop stands,
+ * ■ leads the name on that line (C20): on the call's line above the face, in the alarm's colours, its title what it is.
+ */
 function CallName({ s }) {
   const { label, project } = nameOf(s);
-  return html`<b>${marked(label)}</b>${project && html`<span><span class="call-sep" aria-hidden="true">· </span>${marked(project)}</span>`}`;
+  const stop = stopStands(s) && html`<span class="flag is-alarm is-stop" title=${t('stop.flag')}>■<span class="sr">${t('stop.flag')}</span></span>`;
+  return html`<b>${stop}${marked(label)}</b>${project && html`<span><span class="call-sep" aria-hidden="true">· </span>${marked(project)}</span>`}`;
 }
 
 /**
@@ -222,6 +241,12 @@ export function Face({ face, cls, room = false }) {
   return room ? html`<i class=${cls} aria-hidden="true"></i>` : null;
 }
 
+/** ✎n as directiveFlag() says it. */
+function DirectiveFlag({ s, now }) {
+  const f = directiveFlag(s, now);
+  return html`<span class=${cx('flag', f.cls, 'is-directive')} title=${f.title}>✎${s.directivesPending}</span>`;
+}
+
 function Strip({ s, selected, now, faces }) {
   const state = s.status.state;
   const line = stripNow(s, now);
@@ -246,7 +271,7 @@ function Strip({ s, selected, now, faces }) {
       <span class="strip-time">${age}</span>
       <span class="strip-flags">
         ${s.error && html`<span class="flag is-alarm" title=${`${t('strip.error')} — ${s.error}`}>!<span class="sr">${t('strip.error')}</span></span>`}
-        ${s.directivesPending > 0 && html`<span class="flag is-hold is-directive" title=${t('flag.directive', { n: s.directivesPending })}>✎${s.directivesPending}</span>`}
+        ${s.directivesPending > 0 && html`<${DirectiveFlag} s=${s} now=${now} />`}
         ${evidence && html`<span class=${cx('flag', evidence === 'failing' ? 'is-alarm' : 'is-hold')} data-evidence=${evidence} title=${t(`ev.${evidence}.mark`)}><${EvidenceMark} state=${evidence} /><span class="sr">${t(`ev.${evidence}`)}</span></span>`}
         <${SinceFlag} since=${s.since} />
         <${Fuel} pct=${s.context.pct} />
@@ -341,6 +366,7 @@ export function ReadGuide({ faces = false } = {}) {
       <dt><span class="flag is-alarm">✕</span></dt><dd>${t('ev.failing.mark')}</dd>
       <dt><span class="flag is-hold">✎</span></dt><dd>${t('pg.read.directive')}</dd>
       <dt><span class="flag is-alarm">!</span></dt><dd>${t('strip.error')} — ${t('pg.read.error')}</dd>
+      <dt><span class="flag is-alarm">■</span></dt><dd>${t('stop.flag')}</dd>
       <dt><span class="flag is-since">+3</span></dt><dd>${t('pg.read.since')}</dd>
       <dt><span class="read-dot" aria-hidden="true"></span></dt><dd>${t('pg.read.unread')}</dd>
       <dt><span class="read-line" aria-hidden="true"></span></dt><dd>${t('pg.read.context')}</dd>
