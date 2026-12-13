@@ -59,3 +59,23 @@ test('C1: two continuations hand over two directives: a phase each, in order, in
   assert.deepEqual(directivePhases(f), [['테스트도 돌려줘', ['d-1'], 'Stop'], ['문서도 고쳐줘', ['d-2'], 'Stop']]);
   assert.equal(buildStory(load(f)).turns.length, 1);
 });
+
+// ── the release guard's order with a stopped turn (D85) ───────────────────────────────────────────────────────────
+test('releaseFor: a turn stopped since the human last prompted holds as `stopped`, after off and the chain and before everything the turn said', async () => {
+  const { releaseFor, HELD_WHY, SELF_LIFTING } = await import('../../src/core/release.js');
+  const clear = { chain: 2, chainUsed: 0, endsOnQuestion: false, deniedSince: false, withdrawnSince: false, passedOnly: false };
+  const rows = [
+    [{ ...clear, stoppedSince: true }, { ok: false, why: 'stopped' }],
+    [{ ...clear, stoppedSince: true, chain: 0 }, { ok: false, why: 'off' }, 'off comes first'],
+    [{ ...clear, stoppedSince: true, chainUsed: 2 }, { ok: false, why: 'chain' }, 'a spent chain comes before it'],
+    [{ ...clear, stoppedSince: true, endsOnQuestion: true }, { ok: false, why: 'stopped' }, 'before a question'],
+    [{ ...clear, stoppedSince: true, endsOnQuestion: null }, { ok: false, why: 'stopped' }, 'before an unknown end'],
+    [{ ...clear, stoppedSince: true, deniedSince: true, withdrawnSince: true }, { ok: false, why: 'stopped' }, 'before a denial or a withdrawal'],
+    [{ ...clear, stoppedSince: false }, { ok: true }],
+    [{ ...clear }, { ok: true }, 'a caller that does not say (an older tower) holds nothing for it: only true holds'],
+    [{ ...clear, stoppedSince: 'yes' }, { ok: true }],
+  ];
+  for (const [facts, want, note] of rows) assert.deepEqual(releaseFor(facts), want, note ?? JSON.stringify(facts));
+  assert.ok(HELD_WHY.includes('stopped'), 'a desk item may be held for it');
+  assert.ok(!SELF_LIFTING.has('stopped'), 'the human lifts it, item by item');
+});

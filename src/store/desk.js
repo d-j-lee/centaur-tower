@@ -33,6 +33,14 @@ const MARK = '[centaur:directive:]\n'.length + '\n\n'.length;
 const itemCost = (d) => d.text.length + d.id.length + MARK;
 const APPROVAL_GRACE_MS = 20_000;
 const WATCHING_MS = 30_000;
+/**
+ * How long a hidden tab with notifications on counts as watching after its last beat, under gate.waitForNotified (D90):
+ * a browser slows a hidden tab's timers to one a minute, so a 30-second beat comes late.
+ */
+const NOTIFIED_MS = 150_000;
+/** How long a stop waits for a hook point (armed), or for the turn's end once a hook took it (applied) (D85). */
+const STOP_TTL_MS = 15 * 60_000;
+const MAX_STOPS = 1000;             // sessions whose last stop the desk remembers
 const HISTORY = 50;                 // finished items kept per session, besides the open ones
 const OPEN_ITEMS = 50;              // items still waiting or in delivery, per session
 const MAX_TEXT = 4000;
@@ -59,6 +67,19 @@ const EDITABLE = new Set(['pending', 'held', 'draft', 'copied']);
 const ORIGIN_HUMAN = { assistant: 0, memo: 1, pool: 1, typed: 2 };
 
 const newId = (now) => `${now.toString(36)}-${crypto.randomBytes(5).toString('hex')}`;
+
+/** A stop that may still reach the session: asked for and not yet taken (armed), or taken by a hook (applied). */
+const LIVE_STOP = new Set(['armed', 'applied']);
+/** The hook points at which a stop is handed out and taken: a tool call, the end of a tool batch, a permission check, a gate that waited. */
+const STOP_POINTS = new Set(['PreToolUse', 'PostToolBatch', 'PermissionRequest', 'approval']);
+/** The hook points at which the turn ends, and the word a stop ended there keeps. At these a stop is only read. */
+const TURN_ENDS = { Stop: 'stop', StopFailure: 'stopFailure', Interrupt: 'interrupt', UserPromptSubmit: 'prompt' };
+/**
+ * Besides those, a new process for the session ends a stop (`start`): a SessionStart reported only when the session
+ * was started, resumed or cleared (src/server/routes/desk.js), never for a compaction mid-turn — whatever turn a stop
+ * was asked for is over then. Nothing is handed out there.
+ */
+const ENDS_A_STOP = { ...TURN_ENDS, SessionStart: 'start' };
 
 /** Too many approvals are already waiting for the human; the hook asks in the terminal instead. */
 export class ApprovalLimitError extends Error {}
@@ -92,7 +113,7 @@ function approvalFrom(a) {
     id: a.id.slice(0, 64), sessionId: str(a.sessionId, 128), tool: str(a.tool, 200), command: str(a.command, 60_000), segment: str(a.segment, 4000), rule: str(a.rule, 100), why: str(a.why, 500),
     cwd: str(a.cwd, 1000) || null, agentId: str(a.agentId, 200) || null, requestedAt: num(a.requestedAt), expiresAt: num(a.expiresAt), deadline: num(a.deadline), timeoutSec: num(a.timeoutSec),
     decision: a.decision.slice(0, 20), note: str(a.note, 500), decidedAt: typeof a.decidedAt === 'number' && Number.isFinite(a.decidedAt) ? a.decidedAt : null, decidedBy: label(a.decidedBy),
-    grants: grantsOf(a.grants),
+    grants: grantsOf(a.grants), ...(a.stopped === true ? { stopped: true } : {}),
   };
 }
 
@@ -117,13 +138,16 @@ export class Desk {
   /**
    * Reads the journals and writes nothing: a desk only starts rewriting them in takeOwnership(),
    * so a tower that fails to start cannot disturb the one that is running.
-   * @param {{state:import('./state.js').State, clock?:()=>number, readOnly?:boolean, limits?:{items?:number}}} o
+   * @param {{state:import('./state.js').State, clock?:()=>number, policy?:()=>object, readOnly?:boolean, limits?:{items?:number}}} o
+   *   policy: the policy in force, read when it matters (watching(): gate.waitForNotified) — injected as the clock is;
+   *     the state directory's policy file when left out
    *   readOnly: show journals without taking ownership (used by snapshot, watch and doctor)
    *   limits.items: open items per session (tests raise it to measure growth)
    */
-  constructor({ state, clock = Date.now, readOnly = false, limits = {} }) {
+  constructor({ state, clock = Date.now, policy = null, readOnly = false, limits = {} }) {
     this.state = state;
     this.clock = clock;
+    this.policy = typeof policy === 'function' ? policy : () => state.config();
     this.readOnly = readOnly;
     this.limits = { items: OPEN_ITEMS, ...limits };
     this.startedAt = clock();
@@ -134,7 +158,15 @@ export class Desk {
     this.waiting = 0;
     this.unwritten = [];                // decided approvals the journal still owes a line, oldest first
     this.watchingAt = 0;
-    this.presence = new Map();          // actor → { kind, label, at }, oldest beat first
+    this.notifiedAt = 0;                // the last beat of a hidden tab with notifications on (D90)
+    this.presence = new Map();          // actor → { kind, label, at, notifiedAt }, oldest beat first
+    // session → its last stop (D85), live or finished, in memory only: a restarted tower has none (D6).
+    this.stops = new Map();
+    // session → { at, stopId }: when its turn was last stopped, on the desk's clock — a stop a hook took, or an Esc
+    // (turnFacts' stoppedSince). Not when a stop was only asked for: one cancelled or never taken stopped nothing.
+    this.stopNotes = new Map();
+    // session → when its last approval request went back to the terminal because nobody watched (lastGaveBack).
+    this.gaveBack = new Map();
     // session → { ts, at }: the latest human prompt's time in its transcript, and when this desk first saw it on its own
     // clock. Only `at` is compared with claims and decisions (notePrompt()).
     this.prompts = new Map();
@@ -505,7 +537,8 @@ export class Desk {
    *   new; no prompt seen at all → since this desk started
    * @returns {{chainUsed:number, deniedSince:boolean, withdrawnSince:boolean, passedOnly:boolean, since:number}}
    *   withdrawnSince counts an expired request too: it went back to the terminal as well; passedOnly: there was a
-   *   withdrawal and every one was a request the gate stepped aside from because nobody watched (note `passed`)
+   *   withdrawal and every one was a request the gate stepped aside from because nobody watched (note `passed`).
+   *   A request a stop settled (`stopped`) is not a denial here: stoppedSince() counts it (C4)
    */
   turnFacts(sessionId, { lastPromptTs } = {}) {
     this.notePrompt(sessionId, lastPromptTs);
@@ -517,6 +550,7 @@ export class Desk {
     let handedBack = false;
     for (const a of this.approvals.values()) {
       if (a.sessionId !== sessionId || a.decidedAt === null || a.decidedAt < since) continue;
+      if (a.stopped === true) continue;
       if (a.decision === 'deny') deniedSince = true;
       else if (a.decision === 'withdrawn' || a.decision === 'expired') {
         withdrawnSince = true;
@@ -524,6 +558,21 @@ export class Desk {
       }
     }
     return { chainUsed, deniedSince, withdrawnSince, passedOnly: withdrawnSince && !handedBack, since };
+  }
+
+  /**
+   * Whether the session's turn was stopped since the human last prompted, on the desk's clock as turnFacts() times it
+   * (the release guard's `stoppedSince`, D85): a stop a hook took, an Esc of the user's, or an approval request a stop
+   * settled (`stopped`). A stop only asked for, cancelled or never taken stopped nothing.
+   * @param {{lastPromptTs?:number|null}} [o] as turnFacts() takes it
+   */
+  stoppedSince(sessionId, { lastPromptTs } = {}) {
+    this.notePrompt(sessionId, lastPromptTs);
+    const since = this.prompts.get(sessionId)?.at ?? this.startedAt;
+    const note = this.stopNotes.get(sessionId);
+    if (note && note.at >= since) return true;
+    for (const a of this.approvals.values()) if (a.sessionId === sessionId && a.stopped === true && a.decidedAt !== null && a.decidedAt >= since) return true;
+    return false;
   }
 
   /**
@@ -673,6 +722,11 @@ export class Desk {
 
   settle(a, decision, note, by = null) {
     a.decision = decision; a.note = note; a.decidedAt = this.clock(); a.decidedBy = by;
+    if (decision === 'withdrawn' && note === 'unwatched') {
+      this.gaveBack.delete(a.sessionId);
+      this.gaveBack.set(a.sessionId, a.decidedAt);
+      if (this.gaveBack.size > MAX_PROMPTS) this.gaveBack.delete(this.gaveBack.keys().next().value);
+    }
     // The decision stands whether or not the journal takes it: the hook that waits has to hear it,
     // and the human must not be told "not pending" about a click that worked. Health shows the
     // failure, and the line is kept to be written once the journal can be.
@@ -760,24 +814,48 @@ export class Desk {
   // ── presence ──────────────────────────────────────────────────────────────────────────────────
   /**
    * An actor says the human is looking. Each actor beats for itself; a caller that names none is the page.
-   * @param {{kind?:string, id?:string, label?:string}} [actor]
+   * `notified`: the beat of a hidden tab with notifications on (D90). It is not looking: it counts as watching only under
+   * gate.waitForNotified, and only for NOTIFIED_MS (watching()).
+   * @param {{kind?:string, id?:string, label?:string}} [actor] @param {{notified?:boolean}} [o]
    */
-  markWatching(actor = {}) {
+  markWatching(actor = {}, { notified = false } = {}) {
     const now = this.clock();
-    this.watchingAt = now;
+    if (notified === true) this.notifiedAt = now; else this.watchingAt = now;
     const kind = typeof actor?.kind === 'string' && actor.kind ? actor.kind.slice(0, 20) : 'page';
     const name = label(actor?.label);
     const key = `${kind}:${typeof actor?.id === 'string' ? actor.id.slice(0, 80) : name ?? ''}`;
+    const was = this.presence.get(key);
     this.presence.delete(key);
-    this.presence.set(key, { kind, label: name, at: now });
+    this.presence.set(key, notified === true ? { kind, label: name, at: was?.at ?? 0, notifiedAt: now } : { kind, label: name, at: now, notifiedAt: was?.notifiedAt ?? 0 });
     while (this.presence.size > MAX_WATCHERS) this.presence.delete(this.presence.keys().next().value);
   }
-  watching() { return this.clock() - this.watchingAt < WATCHING_MS; }
-  /** Who is watching now, latest beat first. */
+  /** Whether a hidden tab with notifications on counts as watching: the policy says so (D90). Unreadable, it does not. */
+  notifiedCounts() {
+    try { return this.policy()?.gate?.waitForNotified === true; } catch { return false; }
+  }
+  /**
+   * Whether the human is watching: anything in view beat within WATCHING_MS, or — under gate.waitForNotified — a hidden
+   * tab with notifications on within NOTIFIED_MS (D90). The policy is read only when that last can decide.
+   */
+  watching() {
+    const now = this.clock();
+    if (now - this.watchingAt < WATCHING_MS) return true;
+    return now - this.notifiedAt < NOTIFIED_MS && this.notifiedCounts();
+  }
+  /**
+   * Who is watching now: those in view, latest beat first, then — when they count (D90) — the hidden tabs with
+   * notifications on, each marked `notified: true` with its last such beat as `at`.
+   */
   watchers() {
     const now = this.clock();
-    return [...this.presence.values()].filter((w) => now - w.at < WATCHING_MS).reverse().map((w) => ({ ...w }));
+    const all = [...this.presence.values()];
+    const seen = all.filter((w) => now - w.at < WATCHING_MS).sort((a, b) => b.at - a.at).map(({ kind, label: name, at }) => ({ kind, label: name, at }));
+    const hidden = all.filter((w) => !(now - w.at < WATCHING_MS) && now - (w.notifiedAt ?? 0) < NOTIFIED_MS);
+    if (!hidden.length || !this.notifiedCounts()) return seen;
+    return [...seen, ...hidden.sort((a, b) => b.notifiedAt - a.notifiedAt).map(({ kind, label: name, notifiedAt }) => ({ kind, label: name, at: notifiedAt, notified: true }))];
   }
+  /** When the session's last approval request went back to the terminal because nobody watched (the desk's clock), or null. */
+  lastGaveBack(sessionId) { return this.gaveBack.get(sessionId) ?? null; }
 
   /** Housekeeping: retry items whose delivery was never observed, expire orphaned approvals. */
   sweep() {
@@ -794,6 +872,169 @@ export class Desk {
     for (const a of [...this.approvals.values()]) {
       if (a.decision === null && now > a.expiresAt) { this.settle(a, 'expired', ''); changed.add(a.sessionId); }
     }
+    for (const id of this.sweepStops()) changed.add(id);
     return [...changed];
+  }
+
+  // ── stops (D85) ───────────────────────────────────────────────────────────────────────────────
+  // armed → applied (a hook took it at a tool call, a tool batch's end, a permission check or a gate that waited) →
+  // ended (a turn end a hook reported, a new process for the session, a rest the index saw, or 15 minutes). Armed, it may
+  // be cancelled — unless it already denied a waiting request — or expire after 15 minutes. Whether the turn really
+  // stopped is the transcript's to say: `seenAt`, when the index saw the main turn at rest after a hook took it with no
+  // further call to the model (restSeen). Every report of a hook is unauthenticated (D16): it can end a stop early, which
+  // loses a limit and grants nothing; it never makes the screen say the turn stopped.
+
+  /** The session's last stop, live or finished, or null. */
+  stopOf(sessionId) { const s = this.stops.get(sessionId); return s ? { ...s } : null; }
+  /** 'armed' or 'applied' while a stop may still reach the session, else null (what a row carries). */
+  stopState(sessionId) { const s = this.stops.get(sessionId); return s && LIVE_STOP.has(s.status) ? s.status : null; }
+
+  /**
+   * The human asks for the session's turn to stop at its next hook point. One per session: while one is live it is
+   * given back. The session's waiting approval requests are denied at once and marked `stopped` (a field of its own,
+   * never the note a human writes), so the hook that waits on one stops the turn there; the turn-end items are not held
+   * here — only once a hook takes the stop (noteStopped), so a stop cancelled before then holds nothing. `settled`: how
+   * many it denied so (a stop that denied one cannot be taken back: the denial has gone to the hook, cancelStop).
+   * @param {{by?:string|null, active?:boolean}} [o] by: the actor the door attributed the request to; active: whether
+   *   the session was seen at work when it was asked for (`activeSeen`; not, for one that only looked blocked — a call
+   *   pending and nothing written for minutes: then the next prompt ends the stop, turnEnded)
+   * @returns {{stop:object, created:boolean}}
+   * @throws {ReadOnlyError}
+   */
+  armStop(sessionId, { by = null, active = true } = {}) {
+    this.assertWritable();
+    const live = this.stops.get(sessionId);
+    if (live && LIVE_STOP.has(live.status)) return { stop: { ...live }, created: false };
+    const now = this.clock();
+    const stop = { id: newId(now), sessionId, by: label(by), requestedAt: now, status: 'armed', appliedAt: null, appliedVia: null, agentHits: 0, endedAt: null, endedBy: null, seenAt: null, activeSeen: active !== false, settled: 0 };
+    this.stops.delete(sessionId);
+    this.stops.set(sessionId, stop);
+    if (this.stops.size > MAX_STOPS) {
+      for (const [id, s] of this.stops) { if (this.stops.size <= MAX_STOPS) break; if (!LIVE_STOP.has(s.status)) this.stops.delete(id); }
+    }
+    for (const a of [...this.approvals.values()]) {
+      if (a.decision !== null || a.sessionId !== sessionId) continue;
+      a.stopped = true;
+      this.settle(a, 'deny', '', label(by));
+      stop.settled += 1;
+    }
+    return { stop: { ...stop }, created: true };
+  }
+
+  /**
+   * The index saw the session's main turn at work after an armed stop was asked for (a call to the model since): a
+   * prompt no longer ends it, since it may be one Claude Code opened mid-turn (turnEnded). @returns {boolean} whether it changed
+   */
+  noteActive(sessionId) {
+    const s = this.stops.get(sessionId);
+    if (!s || s.status !== 'armed' || s.activeSeen === true) return false;
+    s.activeSeen = true;
+    return true;
+  }
+
+  /**
+   * What a hook point asks: the session's live stop, as `{id, scope}`, or null. Handed out, it is not used up: the next
+   * point gets it again, so whatever asked first (anything local may, D16) cannot hide it from the real hook. At a tool
+   * call, a tool batch's end, a permission check or a gate that waited, the main session's first such point applies it
+   * (status `applied`: the hook took it) and the turn counts as stopped; a subagent's only counts (`agentHits`: that
+   * subagent stops, the session's turn when its call returns). At a turn's end (TURN_ENDS) it is only read.
+   * @param {{via?:string, agentId?:string|null}} [o]
+   */
+  stopFor(sessionId, { via, agentId = null } = {}) {
+    const s = this.stops.get(sessionId);
+    if (!s || !LIVE_STOP.has(s.status)) return null;
+    if (TURN_ENDS[via]) return { id: s.id, scope: 'main' };
+    if (!STOP_POINTS.has(via)) return null;
+    if (agentId) { s.agentHits += 1; return { id: s.id, scope: 'agent' }; }
+    if (s.status === 'armed') {
+      s.status = 'applied'; s.appliedAt = this.clock(); s.appliedVia = via;
+      this.noteStopped(sessionId, s.id);
+    }
+    return { id: s.id, scope: 'main' };
+  }
+
+  /**
+   * The session's turn was stopped (a hook took a stop, or an Esc): stoppedSince() says so until the human prompts again, and
+   * the first turn-end item waiting is held as `stopped` (the rest wait behind it), for the human to release.
+   */
+  noteStopped(sessionId, stopId) {
+    this.stopNotes.delete(sessionId);
+    this.stopNotes.set(sessionId, { at: this.clock(), stopId });
+    if (this.stopNotes.size > MAX_PROMPTS) this.stopNotes.delete(this.stopNotes.keys().next().value);
+    const first = Desk.firstTurnEnd(this.directives.get(sessionId) ?? []);
+    if (first && first.status === 'pending') {
+      first.status = 'held'; first.heldWhy = 'stopped'; first.heldAt = this.clock();
+      try { this.persist(sessionId); } catch { /* held in memory: the journal says so once it can be written */ }
+    }
+  }
+
+  /**
+   * A hook reported the end of the session's turn (`via` one of ENDS_A_STOP): a live stop ends with that word — but at
+   * UserPromptSubmit only one a hook took, or one asked for while the session only looked blocked and not seen at work
+   * since (`activeSeen`): Claude Code opens prompts of its own mid-turn (a background subagent's report) that must not
+   * wipe a stop that has not reached a working turn yet, while one left armed on a session killed with a call pending
+   * would cut the human's next turn (review 3). An Interrupt from the user (Esc), or one while a stop was live, is a
+   * stopped turn (noteStopped); a new process (SessionStart) is not.
+   * @param {{via?:string, source?:string|null}} [o]
+   * @returns {boolean} whether a stop ended
+   */
+  turnEnded(sessionId, { via, source = null } = {}) {
+    const endedBy = ENDS_A_STOP[via];
+    if (!endedBy) return false;
+    const s = this.stops.get(sessionId);
+    const live = !!s && LIVE_STOP.has(s.status);
+    if (via === 'Interrupt' && (source === 'user' || live)) this.noteStopped(sessionId, live ? s.id : null);
+    if (!live || (via === 'UserPromptSubmit' && s.status === 'armed' && s.activeSeen !== false)) return false;
+    s.status = 'ended'; s.endedAt = this.clock(); s.endedBy = endedBy;
+    return true;
+  }
+
+  /**
+   * The index saw the session's main turn at rest (C19). An armed stop ends (`rest`): no hook took it, and left armed it
+   * would cut the human's next turn. An applied one ends, and is seen — the transcript shows the turn over after a hook
+   * took it — only with `seen`: the index says not when the transcript shows the session calling the model again after
+   * that (a report anyone could send applied it, or the session did not honour it: review 2). One a hook's report ended
+   * is marked seen, on the same terms. @param {{seen?:boolean}} [o] @returns {boolean} whether anything changed
+   */
+  restSeen(sessionId, { seen = true } = {}) {
+    const s = this.stops.get(sessionId);
+    if (!s) return false;
+    const now = this.clock();
+    if (s.status === 'armed') { s.status = 'ended'; s.endedAt = now; s.endedBy = 'rest'; return true; }
+    if (s.status === 'applied') { s.status = 'ended'; s.endedAt = now; s.endedBy = 'rest'; if (seen) s.seenAt = now; return true; }
+    if (seen && s.status === 'ended' && s.appliedAt !== null && s.seenAt === null) { s.seenAt = now; return true; }
+    return false;
+  }
+
+  /**
+   * The human takes back a stop no hook has taken yet, and that denied no waiting request (that denial has gone to the
+   * hook, and the hook stops the turn on it). @param {{by?:string|null}} [o]
+   * @throws {DeskError} already_applied (a hook took it, or it denied a request: it went to the session), unknown (no such
+   *   stop, or it is over)
+   */
+  cancelStop(sessionId, id, { by = null } = {}) {
+    const s = this.stops.get(sessionId);
+    if (!s || s.id !== id) throw new DeskError('unknown', 'no such stop');
+    if (s.appliedAt !== null || s.settled > 0) throw new DeskError('already_applied', 'the stop has already gone to the session');
+    if (s.status !== 'armed') throw new DeskError('unknown', 'this stop is over');
+    s.status = 'cancelled'; s.endedAt = this.clock(); s.cancelledBy = label(by);
+    this.dropNote(sessionId, s.id);
+    return true;
+  }
+
+  /** A stop that ended without stopping a turn leaves no note of one. */
+  dropNote(sessionId, stopId) {
+    if (this.stopNotes.get(sessionId)?.stopId === stopId) this.stopNotes.delete(sessionId);
+  }
+
+  /** Armed for STOP_TTL_MS: expired. Applied for STOP_TTL_MS with no turn end seen: ended as a timeout. @returns {string[]} */
+  sweepStops() {
+    const now = this.clock();
+    const changed = [];
+    for (const [sessionId, s] of this.stops) {
+      if (s.status === 'armed' && now - s.requestedAt >= STOP_TTL_MS) { s.status = 'expired'; s.endedAt = now; this.dropNote(sessionId, s.id); changed.push(sessionId); }
+      else if (s.status === 'applied' && now - s.appliedAt >= STOP_TTL_MS) { s.status = 'ended'; s.endedAt = now; s.endedBy = 'timeout'; changed.push(sessionId); }
+    }
+    return changed;
   }
 }

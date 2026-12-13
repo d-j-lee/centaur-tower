@@ -443,7 +443,7 @@ test('Stop: a now item is never delivered under stop_hook_active — the hook do
   const e = await deskEnv(t);
   const d = e.desk.queueDirective(SID, '지금 할 것');
   assert.equal(await e.run(stop(true)), null);
-  assert.equal(e.desk.getDirective(SID, d.id).status, 'pending', 'the tower was not asked');
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'pending', 'the tower was not asked for it (only whether to stop, D85)');
 
   // A tower of another version that hands out now items whatever the hook says.
   const http = await import('node:http');
@@ -458,9 +458,9 @@ test('Stop: a now item is never delivered under stop_hook_active — the hook do
   e.state.writeTower({ pid: process.pid, port: legacy.address().port });
   e.state.setInbox(SID, { pending: 1, turnEnd: 1 });
   assert.equal(await e.run(stop(true)), null, 'only a turn-end item may continue a continuation');
-  assert.deepEqual(asked[0].want, { directives: false, turnEnd: true }, 'a tower that knows no turn-end items is not asked for now items: it would claim them for nothing');
+  assert.deepEqual(asked[0].want, { control: true, directives: false, turnEnd: true }, 'a tower that knows no turn-end items is not asked for now items: it would claim them for nothing');
   assert.equal((await e.run(stop(false))).decision, 'block', 'at the end of a human turn a now item still goes, as today');
-  assert.deepEqual(asked[1].want, { directives: true, turnEnd: true });
+  assert.deepEqual(asked[1].want, { control: true, directives: true, turnEnd: true });
 });
 
 test('Stop: under stop_hook_active the desk is asked for turn-end items only, and never claims a now item', async (t) => {

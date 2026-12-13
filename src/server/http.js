@@ -25,6 +25,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isSafeId } from '../store/state.js';
 import { ReadOnlyError } from '../store/desk.js';
 import { createAuth, AuthError, ownOrigin, PAGE, HOOK, ANONYMOUS } from './auth.js';
+import { hookKnowsStop } from './routes/desk.js';
 
 export const ROUTES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'routes');
 
@@ -319,7 +320,13 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       req.on('close', () => { entry.release(); streams.delete(res); });
       return undefined;
     }
-    if (is('POST', 'presence')) { await readJson(req); desk.markWatching(actor); return send(res, 200, { ok: true }); }
+    if (is('POST', 'presence')) {
+      // A tab in view beats; a hidden one says so only with notifications on (D90), and that beat counts as watching only
+      // under gate.waitForNotified (Desk.watching). A hidden tab without them is not watching: it says nothing.
+      const body = await readJson(req);
+      if (body.hidden === true) { if (body.notify === true) desk.markWatching(actor, { notified: true }); } else desk.markWatching(actor);
+      return send(res, 200, { ok: true });
+    }
     if (is('POST', 'policy', 'ack')) { await readJson(req); policyBaseline = state.configHash(); return send(res, 200, { ok: true }); }
     if (seg[0] !== 'sessions' || !seg[1]) throw new HttpError(404, 'not found');
     const id = requireSession(seg[1]);
@@ -373,7 +380,12 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       const wait = Math.min(MAX_WAIT_MS, Math.max(0, Number(url.searchParams.get('wait') ?? 0) || 0));
       const a = await desk.waitApproval(seg[1], wait);
       if (!a) throw new HttpError(404, 'unknown approval');
-      return send(res, 200, { id: a.id, decision: a.decision, note: a.note });
+      // `stop`: a stop from the tower settled this request (a field of its own, never the note a human writes: C4) and is
+      // still live. The hook that waited on it stops the turn there, and so takes the stop (D85). A stop that has ended
+      // since leaves a plain denial; a hook that does not read `stop` (hookKnowsStop) hears the denial and takes nothing.
+      const taken = a.stopped === true && hookKnowsStop(req.headers) && typeof desk.stopFor === 'function' ? desk.stopFor(a.sessionId, { via: 'approval', agentId: a.agentId }) : null;
+      if (taken) broadcast('change', { ids: [a.sessionId] });
+      return send(res, 200, { id: a.id, decision: a.decision, note: a.note, stop: !!taken });
     }
     if (is('POST', 'approval', '*', 'withdraw')) {
       const body = await readJson(req);
