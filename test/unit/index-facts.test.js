@@ -453,10 +453,29 @@ test('the tower\'s Stopped line: the main session\'s is kept as stoppedAt, one a
   assert.equal((await index.detail(f.id)).hook.stoppedAt, at + 1200, 'a subagent stopped is not the session stopped');
 });
 
+/** A session whose last turn a usage limit stopped (GROUND-TRUTH §2), the reset an hour on. */
+const limitedBy = (f) => { f.prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }); return f.rateLimited('five_hour', f.clock + 60 * MIN); };
+
+test('the settings reader is asked only of a session whose last turn a usage limit stopped: every other one costs nothing and is not known (D87)', async () => {
+  const plain = fake({ cwd: '/work/plain' }).prompt('go').say('working');
+  const limited = limitedBy(fake({ cwd: '/work/limited' }));
+  // A limit that stopped an earlier turn: the human took the session up again, and its last turn is an ordinary one.
+  const before = limitedBy(fake({ cwd: '/work/before' })).prompt('again').end('done');
+  const headless = limitedBy(fake({ cwd: '/work/headless' }).headless());
+  const remote = limitedBy(fake({ cwd: '/work/remote', entrypoint: 'remote' }));
+  const asked = [];
+  const { index } = await indexOf([plain, limited, before, headless, remote], { now: limited.clock + MIN, autoContinue: (cwd) => { asked.push(cwd); return true; } });
+  index.overview();
+  const ctxOf = (f) => { const e = index.entries.get(f.id); return index.statusCtx(e, index.agentRows(e)).autoContinue; };
+  assert.deepEqual([plain, limited, before, headless, remote].map(ctxOf), [null, true, null, false, null]);
+  assert.deepEqual([...new Set(asked)], ['/work/limited'], 'asked of the limited interactive session alone');
+  assert.equal(rowOf(index, limited.id).status.auto, true);
+});
+
 test('the status is given the folded observations and whether the session continues by itself after a usage limit: injected, not known by default (D87)', async () => {
-  const cli = fake().prompt('go').say('working');
-  const remote = fake({ entrypoint: 'remote' }).prompt('go').say('working');
-  const headless = fake().headless().prompt('go').say('working');
+  const cli = limitedBy(fake());
+  const remote = limitedBy(fake({ entrypoint: 'remote' }));
+  const headless = limitedBy(fake().headless());
   const { index } = await indexOf([cli, remote, headless]);
   const ctxOf = (idx, f) => { const e = idx.entries.get(f.id); return idx.statusCtx(e, idx.agentRows(e)); };
   assert.deepEqual([cli, remote, headless].map((f) => ctxOf(index, f).autoContinue), [null, null, false], 'without the setting reader: not known, but a headless session never waits');
@@ -521,11 +540,48 @@ test('a main Stopped line read in a later scan than its tool batch\'s line chang
 });
 
 test('Claude Code\'s settings reader plugs into the index as it is: asked with the session\'s folder, its answer is what the status is given (D87)', async () => {
-  const cli = fake().prompt('go').say('working');
+  const cli = limitedBy(fake());
   const ctxOf = (idx, f) => { const e = idx.entries.get(f.id); return idx.statusCtx(e, idx.agentRows(e)); };
   const files = { managedDir: '/nonexistent-managed', list: () => [], env: { HOME: '/nonexistent-home' }, platform: 'linux' };
   const on = await indexOf([cli], { autoContinue: autoContinueReader({ ...files, read: () => null }) });
   assert.equal(ctxOf(on.index, cli).autoContinue, true, 'no settings file names it: on, as Claude Code\'s default');
   const off = await indexOf([cli], { autoContinue: autoContinueReader({ ...files, read: () => ({ autoContinueAtUsageLimit: false }) }) });
   assert.equal(ctxOf(off.index, cli).autoContinue, false);
+});
+
+test('the settings are asked of the folder the running process started in: its live registry entry\'s, else where the session started — not where a `cd` took it (D87)', async () => {
+  // Claude Code reads a project's settings from the folder it was started in; a `cd` in the session moves the folder its
+  // later records carry (session.cwdNow), not that one.
+  const moved = (o = {}) => {
+    const f = fake({ cwd: '/work/shop-api', ...o }).prompt('go');
+    f.cwd = '/work/shop-api/packages/api';
+    limitedBy(f);
+    f.cwd = '/work/shop-api';   // the transcript stays in the start folder's project folder
+    return f;
+  };
+  // No registry here: nothing says where its process started, nor that it is gone.
+  const quiet = moved();
+  // Resumed from another folder: that process started there, and its registry entry says so (GROUND-TRUTH §2, the registry).
+  const resumed = moved().live('idle', { cwd: '/work/elsewhere' });
+  let asked = null;
+  const reader = { now: quiet.clock + MIN, autoContinue: (cwd) => { asked = cwd; return true; } };
+  const askedOf = async (f) => { const { index } = await indexOf([f], reader); asked = null; index.autoContinueOf(index.entries.get(f.id)); return [index.entries.get(f.id).session.cwdNow, asked]; };
+  assert.deepEqual(await askedOf(quiet), ['/work/shop-api/packages/api', '/work/shop-api'], 'the session did move; asked where it started');
+  assert.deepEqual(await askedOf(resumed), ['/work/shop-api/packages/api', '/work/elsewhere']);
+});
+
+test('a limited session whose process is known gone is not asked either: nothing continues it, so the answer is of no use (D87)', async () => {
+  // Its registry entry's pid is dead; another's process reported its end (SessionEnd) after its last record.
+  const dead = limitedBy(fake({ cwd: '/work/dead' })).live('idle', { pid: 999_999 });
+  const ended = limitedBy(fake({ cwd: '/work/ended' })).live('idle');
+  const waiting = limitedBy(fake({ cwd: '/work/waiting' })).live('idle');
+  const asked = [];
+  const { index } = await indexOf([dead, ended, waiting], { now: waiting.clock + MIN, isAlive: (pid) => pid !== 999_999, autoContinue: (cwd) => { asked.push(cwd); return true; } });
+  index.state.appendEvent(ended.id, { ts: ended.clock + 1000, event: 'SessionEnd' });
+  await index.scan();
+  asked.length = 0;
+  index.overview();
+  const ctxOf = (f) => { const e = index.entries.get(f.id); return index.statusCtx(e, index.agentRows(e)).autoContinue; };
+  assert.deepEqual([dead, ended, waiting].map(ctxOf), [null, null, true]);
+  assert.deepEqual([...new Set(asked)], ['/work/waiting']);
 });

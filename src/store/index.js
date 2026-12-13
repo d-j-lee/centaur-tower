@@ -13,7 +13,7 @@ import { envOf, outputBytes, outputOf } from './workspace.js';
 import { intakeApplies } from '../core/intake.js';
 import { createSession, cwdAt, ingestLine, sessionTitle, tally } from '../core/session.js';
 import { buildStory } from '../core/story.js';
-import { backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
+import { TIMING, backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
 import { coversTree, evidenceFor, inTree, otherCheckout } from '../core/evidence.js';
 import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
@@ -51,6 +51,7 @@ const FLEET_SINCE_MS = 24 * 60 * 60_000; // the fleet's jobs: ended work this re
 const FLEET_SESSIONS = 200;              // …sessions listed
 const FLEET_EACH = 50;                   // …ended runs, shells and monitors listed per session, the newest (running and unknown: all)
 const OUTPUTS_SIZED = 16;                // open background shells whose output's size the detail asks the disk for, the newest
+const REGISTRY_CWD_MAX = 4096;           // a registry entry's cwd longer than this is not taken as a folder
 let TEMP = null;
 /** The tower's temp directory as given and as the disk spells it (macOS's /var is /private/var), asked once. */
 const tempDirs = () => (TEMP ??= (async () => {
@@ -446,7 +447,8 @@ export class Index extends EventEmitter {
    *          autoContinue?:((cwd:string|null)=>boolean|null)|null}} o
    *   autoContinue: whether Claude Code continues by itself once a usage limit lifts, for a session started where `cwd`
    *   is (Claude Code's autoContinueAtUsageLimit as its settings files say: src/store/claudeSettings.js
-   *   autoContinueReader, given as it is, D87). Without it nobody here knows (null).
+   *   autoContinueReader, given as it is, D87). Asked only of a session a usage limit stopped (autoContinueOf).
+   *   Without it nobody here knows (null).
    *   projects: which project folders (`projects/<name>`, by name) are discovered; null for every one. A `watch` pane
    *   reads only its folder's (src/cli/scope.js projectsOf): the tower and the page read every one.
    *   uptime: seconds since the machine whose process table `isAlive` reads was booted. With it, a pid
@@ -735,7 +737,10 @@ export class Index extends EventEmitter {
             else checked = false;                                                           // …and otherwise nobody can tell
           }
         }
-        const entry = { pid, status: this.kept(r.status) || null, waitingFor: this.kept(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (this.shown(r.name) || null), kind: this.kept(r.kind) || null, alive, checked, startedAt, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt), liveSince: alive === true ? startedAt : null };
+        // `cwd`: the folder the process runs in, as written (GROUND-TRUTH §2, the registry) — never shown, only the folder
+        // Claude Code's project settings are asked of (autoContinueOf, D87); a path longer than any folder is no folder.
+        const cwd = typeof r.cwd === 'string' && r.cwd && r.cwd.length <= REGISTRY_CWD_MAX ? r.cwd : null;
+        const entry = { pid, status: this.kept(r.status) || null, waitingFor: this.kept(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (this.shown(r.name) || null), kind: this.kept(r.kind) || null, alive, checked, startedAt, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt), liveSince: alive === true ? startedAt : null, cwd };
         const prev = this.registry.get(r.sessionId);
         const kept = !prev || rank(entry) > rank(prev) || (rank(entry) === rank(prev) && entry.startedAt > prev.startedAt) ? entry : prev;
         // More than one live process can hold a session (a second `--resume` while the first still runs).
@@ -868,6 +873,37 @@ export class Index extends EventEmitter {
     // A run its record has closed starts nothing more.
     const recorded = e.runs.recorded();
     return e.session.background.some((b) => b.endTs === null && !recorded.has(b.runId)) && agentFiles(e.dir).some((f) => !e.agents.has(this.sealed(f.agentId)));
+  }
+
+  /**
+   * Has the session's tower-side events file changed since it was last read? Asked of a cold session only where a hook's
+   * report can still change what it shows (reportsMatter): one stat for such a session, none for any other (D86).
+   * Claude Code's quota notice comes at the reset of a usage limit, after a quiet wait longer than HOT_MS, and an MCP
+   * server's dialog or an interrupt can come after a long quiet tool, with nothing new in the transcript.
+   */
+  eventsMoved(e, now) {
+    if (!e.events || !this.reportsMatter(e, now)) return false;
+    try { const st = fs.statSync(e.events.file); return st.size !== e.events.size || st.mtimeMs !== e.events.mtime; } catch { return false; }
+  }
+
+  /**
+   * Whether a report of the session's hooks can change what it shows (D86), as cheaply as the session model tells it: its
+   * process is not known gone, and it has a usage-limit stop whose wait is not over — the stop src/core/status.js reads,
+   * until it rests twelve hours after the reset (rate_limited, resuming, limit_lifted: a quota notice, D87) — or an open
+   * tail of a turn (the tail status.js reads, within the blocked window: interrupted, maybe_blocked, an MCP dialog), or an
+   * MCP dialog open, or a stop that is live or still awaited (D85).
+   */
+  reportsMatter(e, now) {
+    if (this.aliveOf(e) === false) return false;
+    const s = e.session;
+    const last = s.last ?? {};
+    const limit = last.kind === 'assistant' && last.rateLimited === true && s.rateLimit ? s.rateLimit : null;
+    if (limit && now - Math.max(s.lastTs ?? 0, Number.isFinite(limit.resetsAt) ? limit.resetsAt : 0) < TIMING.parkMs) return true;
+    const tailOpen = s.pending.size > 0 || last.kind === 'prompt' || last.kind === 'wake' || last.kind === 'tool_result' || (last.kind === 'assistant' && last.stop === 'tool_use');
+    if (tailOpen && now - (s.lastTs ?? 0) < TIMING.blockedMs) return true;
+    if (e.hook.elicitSince !== null) return true;
+    const stop = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
+    return !!stop && (stop.status === 'armed' || stop.status === 'applied' || this.awaiting(e));
   }
 
   /**
@@ -1096,9 +1132,10 @@ export class Index extends EventEmitter {
     let moved = hot || e.fresh || retry;
     if (!moved) {
       // A cold session costs one stat; it is re-read only if its transcript actually changed —
-      // or that of a subagent which was still at work.
+      // or that of a subagent which was still at work — or, for one a hook's report can still change, its events file.
       try { const st = fs.statSync(e.file); moved = st.size !== e.size || st.mtimeMs !== e.mtime; } catch { moved = false; }
       moved ||= this.agentsMoved(e, now);
+      moved ||= this.eventsMoved(e, now);
     }
     if (moved) await this.refresh(e, { hot: hotOnly });
     // What the status line reports, for a live session one stat per scan (and once for any session): never a hook signal.
@@ -1282,17 +1319,28 @@ export class Index extends EventEmitter {
   }
 
   /**
-   * Whether the session continues by itself once a usage limit lifts (D87): never a headless one; not known for one not
-   * started at a terminal (`claude -p` aside: the desktop app, the remote) or when no setting reader was given; else
-   * what its settings say, for where it runs. Shown and inferred from only (§6 of the design: the result is an estimate).
+   * Whether the session continues by itself once a usage limit lifts (D87): asked only of a session whose last turn a
+   * usage limit stopped — the stop src/core/status.js reads — and whose process is not known gone; for any other the
+   * answer is of no use, so it is not known (null) and no settings file is read for it. Never a headless one; not known
+   * for one not started at a terminal (`claude -p` aside: the desktop app, the remote) or when no setting reader was
+   * given; else what its settings say, for where it runs. Shown and inferred from only (§6 of the design: the result is
+   * an estimate).
    * @returns {true|false|null}
    */
   autoContinueOf(e) {
     const s = e.session;
+    if (!(s.last?.kind === 'assistant' && s.last.rateLimited === true && s.rateLimit)) return null;
     if (s.headless === true) return false;
+    // A process known gone continues nothing (status.js reads no `auto` then): no settings file is read for it either.
+    if (this.aliveOf(e) === false || (e.hook.endedAt && e.hook.endedAt >= (s.lastTs ?? 0))) return null;
     if (s.entrypoint !== 'cli' || !this.autoContinue) return null;
+    // Claude Code reads a project's settings from the folder it started in. A `cd` in the session moves the folder its
+    // later records carry (cwdNow), not that one: the running process's own folder where its live registry entry says
+    // it (a session resumed from another folder runs there), else where the session started.
+    const reg = this.registry.get(e.id);
+    const where = (reg?.alive === true ? reg.cwd : null) ?? s.cwd ?? s.cwdNow ?? null;
     try {
-      const v = this.autoContinue(s.cwdNow ?? s.cwd ?? null);
+      const v = this.autoContinue(where);
       return v === true || v === false ? v : null;
     } catch { return null; }
   }

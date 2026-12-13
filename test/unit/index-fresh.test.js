@@ -1,0 +1,170 @@
+// What the scan reads again of a session that has gone quiet: its transcript when it changed, and — for a session whose
+// state a report of Claude Code's hooks can still change — its tower-side events file when that changed (D86). Claude
+// Code's quota notices come at the reset of a usage limit, after a quiet wait longer than the index's hot window; an MCP
+// server's dialog or an interrupt can come after a long tool. Every other cold session costs no more than it did.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fake, tmpDir } from '../helpers.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
+
+const MIN = 60_000;
+
+/** An index over `sessions` on a clock the test moves; no registry folder, so nothing proves a process gone. */
+async function fleetOf(sessions, { at, ...extra } = {}) {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, sessions);
+  const clock = { t: at };
+  const home = tmpDir('centaur-home-');
+  const state = new State(home, () => clock.t);
+  const desk = new Desk({ state, clock: () => clock.t });
+  const index = new Index({ roots: [root], state, desk, now: () => clock.t, isAlive: () => true, ...extra });
+  await index.scan();
+  const status = (f) => { const r = index.overview().sessions.find((s) => s.id === f.id); return `${r.status.state} · ${r.status.reason}`; };
+  return { root, home, state, desk, index, clock, status };
+}
+
+/** An interactive session a five-hour limit stopped, the reset 30 minutes after the stop. */
+function limited() {
+  const f = fake().prompt('refactor payments').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const stopAt = f.clock;
+  f.rateLimited('five_hour', stopAt + 30 * MIN);
+  return { f, stopAt, resetsAt: stopAt + 30 * MIN };
+}
+
+test('a quota notice that comes at the reset, after a long quiet wait, is read for a session with no live registry entry: waiting for Enter (D86, D87)', async () => {
+  const { f, stopAt, resetsAt } = limited();
+  const t = await fleetOf([f], { at: stopAt + MIN, autoContinue: () => true });
+  t.state.appendEvent(f.id, { ts: stopAt - 1000, event: 'UserPromptSubmit', chars: 4 });
+  await t.index.scan();
+  assert.equal(t.status(f), 'your_turn · rate_limited');
+  // Half an hour on, Claude Code wakes at the reset and finds it slept: it waits for Enter in its terminal.
+  t.clock.t = resetsAt + MIN;
+  t.state.appendEvent(f.id, { ts: t.clock.t, event: 'Notification', notification_type: 'quota_auto_resume_stale' });
+  await t.index.scan();
+  assert.equal(t.status(f), 'needs_you · quota_enter');
+});
+
+test('a notice that Claude Code ended its wait is read as well: the limit lifted, nobody continues (D86, D87)', async () => {
+  const { f, stopAt, resetsAt } = limited();
+  const t = await fleetOf([f], { at: stopAt + MIN, autoContinue: () => true });
+  t.clock.t = resetsAt + MIN;
+  t.state.appendEvent(f.id, { ts: t.clock.t, event: 'Notification', notification_type: 'quota_auto_resume_disabled' });
+  await t.index.scan();
+  assert.equal(t.status(f), 'your_turn · limit_lifted', 'not working · resuming');
+});
+
+test('an MCP server\'s dialog or an interrupt that comes after a long quiet tool is read: MCP input, interrupted (D86)', async () => {
+  const mcp = fake().prompt('look up the orders').pending('mcp__db__query', { sql: 'select 1' });
+  const long = fake().prompt('run the suite').pending('Bash', { command: 'npm test' });
+  const t = await fleetOf([mcp, long], { at: mcp.clock + MIN });
+  // Twenty quiet minutes into each tool: past the hot window.
+  t.clock.t = mcp.clock + 20 * MIN;
+  await t.index.scan();
+  assert.deepEqual([t.status(mcp), t.status(long)], ['needs_you · maybe_blocked', 'needs_you · maybe_blocked']);
+  t.state.appendEvent(mcp.id, { ts: t.clock.t, event: 'Notification', notification_type: 'elicitation_dialog' });
+  t.state.appendEvent(long.id, { ts: t.clock.t, event: 'Interrupt', source: 'user' });
+  await t.index.scan();
+  assert.deepEqual([t.status(mcp), t.status(long)], ['needs_you · elicitation', 'your_turn · interrupted']);
+});
+
+/** Counts the stats the scan makes of files in the tower's events folder, by file name. */
+function eventStats(t, home) {
+  const dir = path.join(home, 'events');
+  const seen = new Map();
+  const was = fs.statSync;
+  t.mock.method(fs, 'statSync', function (file, ...rest) {
+    if (typeof file === 'string' && file.startsWith(dir)) seen.set(path.basename(file), (seen.get(path.basename(file)) ?? 0) + 1);
+    return was.call(this, file, ...rest);
+  });
+  return seen;
+}
+
+test('a cold session no report can change costs no stat of its events file; one a report can change costs one a scan (D86)', async (t) => {
+  const done = fake().prompt('fix the typo').end('Fixed.');
+  const { f: waiting, stopAt } = limited();
+  const quiet = await fleetOf([done, waiting], { at: stopAt + 40 * MIN, autoContinue: () => true });
+  for (const f of [done, waiting]) quiet.state.appendEvent(f.id, { ts: stopAt, event: 'Stop' });
+  await quiet.index.scan();
+  const seen = eventStats(t, quiet.home);
+  await quiet.index.scan();
+  await quiet.index.scan();
+  assert.deepEqual(Object.fromEntries(seen), { [`${waiting.id}.jsonl`]: 2 }, 'the limited session\'s, once a scan; the finished one\'s, never');
+  // A report on the finished session is not read until its transcript moves: nothing it says changes what it shows.
+  quiet.state.appendEvent(done.id, { ts: quiet.clock.t, event: 'Notification', notification_type: 'elicitation_dialog' });
+  await quiet.index.scan();
+  assert.equal(quiet.index.entries.get(done.id).hook.elicitSince, null);
+});
+
+test('a session whose process is known gone is not watched: nothing more comes from it (D86)', async (t) => {
+  const { f, stopAt } = limited();
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  // A registry folder every entry of which can be checked, with no entry for this session: its process is gone.
+  fs.mkdirSync(path.join(root, 'sessions'), { recursive: true });
+  const home = tmpDir('centaur-home-');
+  const now = stopAt + 40 * MIN;
+  const state = new State(home, () => now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => now }), now: () => now, isAlive: () => true, autoContinue: () => true });
+  state.appendEvent(f.id, { ts: stopAt, event: 'Stop' });
+  await index.scan();
+  const seen = eventStats(t, home);
+  await index.scan();
+  assert.deepEqual(Object.fromEntries(seen), {});
+});
+
+test('a quiet session with a live stop is watched whatever else it shows: the report that ends its turn is read (D85, D86)', async (t) => {
+  // A call left pending for seven hours: given up on (idle · abandoned), past the window an open tail is watched in.
+  const f = fake().prompt('deploy').pending('Bash', { command: './deploy.sh' });
+  const tt = await fleetOf([f], { at: f.clock + MIN });
+  tt.clock.t = f.clock + 7 * 60 * MIN;
+  await tt.index.scan();
+  assert.equal(tt.status(f), 'idle · abandoned');
+  const seen = eventStats(t, tt.home);
+  await tt.index.scan();
+  assert.equal(seen.get(`${f.id}.jsonl`) ?? 0, 0, 'not watched for its tail alone');
+  tt.desk.armStop(f.id, { by: 'page' });
+  await tt.index.scan();
+  assert.equal(seen.get(`${f.id}.jsonl`) ?? 0, 1, 'watched while the stop is live');
+  tt.state.appendEvent(f.id, { ts: tt.clock.t, event: 'Interrupt', source: 'user' });
+  await tt.index.scan();
+  assert.equal(tt.index.entries.get(f.id).hook.interruptedAt, tt.clock.t);
+});
+
+/**
+ * How the time of an async `run` grows from a small input to a large one: the same rule as helpers.js growth(), for work
+ * that awaits the disk (as test/unit/workspace.test.js measures a listing). Four times the input may cost at most `slack`
+ * times four the time; a few milliseconds are noise.
+ */
+async function growthAsync(large, small, run, { noiseMs = 40, slack = 3 } = {}) {
+  const best = async (input, tries) => {
+    let ms = Infinity;
+    for (let i = 0; i < tries; i += 1) { const t0 = performance.now(); await run(input); ms = Math.min(ms, performance.now() - t0); }
+    return ms;
+  };
+  const largeMs = await best(large, 3);
+  if (largeMs < noiseMs) return { ok: true, detail: `${Math.round(largeMs)} ms` };
+  const smallMs = Math.max(await best(small, 3), noiseMs / 4);
+  const limit = slack * (large.n / small.n);
+  return { ok: largeMs <= limit * smallMs, detail: `${Math.round(largeMs)} ms for ${large.n} against ${Math.round(smallMs)} ms for ${small.n} (limit ${limit.toFixed(1)}x)` };
+}
+
+test('a full scan of many cold sessions, half of them watched for reports, costs in proportion to their number (D86)', async () => {
+  const fleet = async (n) => {
+    const sessions = [];
+    for (let i = 0; i < n; i += 1) sessions.push(i % 2 ? limited().f : fake().prompt('fix the typo').end('Fixed.'));
+    const at = Math.max(...sessions.map((f) => f.clock)) + 40 * 60_000;
+    const t = await fleetOf(sessions, { at, autoContinue: () => true });
+    for (const f of sessions) t.state.appendEvent(f.id, { ts: at - 60_000, event: 'Stop' });
+    await t.index.scan();
+    return { n, index: t.index };
+  };
+  const large = await fleet(400);
+  const small = await fleet(100);
+  const g = await growthAsync(large, small, (x) => x.index.scan());
+  assert.ok(g.ok, g.detail);
+});
