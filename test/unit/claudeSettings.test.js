@@ -78,8 +78,20 @@ test('autoContinueReader: per working folder, read again after 30 s and not befo
   now += 1;
   assert.equal(of(CWD), true, 'thirty seconds on, the files are read again');
   // It keeps a bounded number of folders.
-  for (let i = 0; i < 200; i += 1) of(`/work/p${i}`);
-  assert.ok(of.size() <= 64, String(of.size()));
+  for (let i = 0; i < 2000; i += 1) of(`/work/p${i}`);
+  assert.ok(of.size() <= 512, String(of.size()));
+});
+
+test('autoContinueReader keeps a few hundred folders: 300 sessions asked in turn are read once each, not on every look', () => {
+  let reads = 0;
+  const read = (file) => { reads += 1; return files({})(file); };
+  const of = autoContinueReader({ ...base({}), read, now: () => 1_000_000 });
+  const folders = Array.from({ length: 300 }, (_, i) => `/work/p${i}`);
+  for (const cwd of folders) of(cwd);
+  const once = reads;
+  for (const cwd of folders) of(cwd);
+  assert.equal(reads, once, 'the second look at the same 300 folders reads nothing');
+  assert.equal(of.size(), 300);
 });
 
 test('readSettings: a regular file\'s JSON, or null — a directory, a missing file, broken JSON', () => {

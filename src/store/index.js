@@ -445,7 +445,8 @@ export class Index extends EventEmitter {
    *          autoContinue?:((cwd:string|null)=>boolean|null)|null}} o
    *   autoContinue: whether Claude Code continues by itself once a usage limit lifts, for a session started where `cwd`
    *   is (Claude Code's autoContinueAtUsageLimit as its settings files say: src/store/claudeSettings.js
-   *   autoContinueReader, given as it is, D87). Without it nobody here knows (null).
+   *   autoContinueReader, given as it is, D87). Asked only of a session a usage limit stopped (autoContinueOf).
+   *   Without it nobody here knows (null).
    *   projects: which project folders (`projects/<name>`, by name) are discovered; null for every one. A `watch` pane
    *   reads only its folder's (src/cli/scope.js projectsOf): the tower and the page read every one.
    *   uptime: seconds since the machine whose process table `isAlive` reads was booted. With it, a pid
@@ -1263,13 +1264,16 @@ export class Index extends EventEmitter {
   }
 
   /**
-   * Whether the session continues by itself once a usage limit lifts (D87): never a headless one; not known for one not
-   * started at a terminal (`claude -p` aside: the desktop app, the remote) or when no setting reader was given; else
-   * what its settings say, for where it runs. Shown and inferred from only (§6 of the design: the result is an estimate).
+   * Whether the session continues by itself once a usage limit lifts (D87): asked only of a session whose last turn a
+   * usage limit stopped — the stop src/core/status.js reads; for any other the answer is of no use, so it is not known
+   * (null) and no settings file is read for it. Never a headless one; not known for one not started at a terminal
+   * (`claude -p` aside: the desktop app, the remote) or when no setting reader was given; else what its settings say,
+   * for where it runs. Shown and inferred from only (§6 of the design: the result is an estimate).
    * @returns {true|false|null}
    */
   autoContinueOf(e) {
     const s = e.session;
+    if (!(s.last?.kind === 'assistant' && s.last.rateLimited === true && s.rateLimit)) return null;
     if (s.headless === true) return false;
     if (s.entrypoint !== 'cli' || !this.autoContinue) return null;
     try {

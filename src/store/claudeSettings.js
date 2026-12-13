@@ -14,8 +14,12 @@ const RUNS_CENTAUR = /centaur(?:\.js)?['"]?\s+statusline\b/;
 const AUTO_CONTINUE = 'autoContinueAtUsageLimit';
 /** How long what the files say of a working folder is taken as still said: they are read again after this. */
 const AUTO_CONTINUE_TTL_MS = 30_000;
-/** The working folders whose answer is kept at once; the one asked about longest ago goes first. */
-const AUTO_CONTINUE_KEPT = 64;
+/**
+ * The working folders whose answer is kept at once; the one asked about longest ago goes first. A few hundred: more
+ * folders than this asked in turn would each be read again on every look (the index asks only of sessions a usage
+ * limit stopped, D87).
+ */
+const AUTO_CONTINUE_KEPT = 512;
 
 /** A settings file's JSON, or null: a regular file only (a FIFO planted there is refused, never waited on). */
 export function readSettings(file) {

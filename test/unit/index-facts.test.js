@@ -453,10 +453,29 @@ test('the tower\'s Stopped line: the main session\'s is kept as stoppedAt, one a
   assert.equal((await index.detail(f.id)).hook.stoppedAt, at + 1200, 'a subagent stopped is not the session stopped');
 });
 
+/** A session whose last turn a usage limit stopped (GROUND-TRUTH §2), the reset an hour on. */
+const limitedBy = (f) => { f.prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }); return f.rateLimited('five_hour', f.clock + 60 * MIN); };
+
+test('the settings reader is asked only of a session whose last turn a usage limit stopped: every other one costs nothing and is not known (D87)', async () => {
+  const plain = fake({ cwd: '/work/plain' }).prompt('go').say('working');
+  const limited = limitedBy(fake({ cwd: '/work/limited' }));
+  // A limit that stopped an earlier turn: the human took the session up again, and its last turn is an ordinary one.
+  const before = limitedBy(fake({ cwd: '/work/before' })).prompt('again').end('done');
+  const headless = limitedBy(fake({ cwd: '/work/headless' }).headless());
+  const remote = limitedBy(fake({ cwd: '/work/remote', entrypoint: 'remote' }));
+  const asked = [];
+  const { index } = await indexOf([plain, limited, before, headless, remote], { now: limited.clock + MIN, autoContinue: (cwd) => { asked.push(cwd); return true; } });
+  index.overview();
+  const ctxOf = (f) => { const e = index.entries.get(f.id); return index.statusCtx(e, index.agentRows(e)).autoContinue; };
+  assert.deepEqual([plain, limited, before, headless, remote].map(ctxOf), [null, true, null, false, null]);
+  assert.deepEqual([...new Set(asked)], ['/work/limited'], 'asked of the limited interactive session alone');
+  assert.equal(rowOf(index, limited.id).status.auto, true);
+});
+
 test('the status is given the folded observations and whether the session continues by itself after a usage limit: injected, not known by default (D87)', async () => {
-  const cli = fake().prompt('go').say('working');
-  const remote = fake({ entrypoint: 'remote' }).prompt('go').say('working');
-  const headless = fake().headless().prompt('go').say('working');
+  const cli = limitedBy(fake());
+  const remote = limitedBy(fake({ entrypoint: 'remote' }));
+  const headless = limitedBy(fake().headless());
   const { index } = await indexOf([cli, remote, headless]);
   const ctxOf = (idx, f) => { const e = idx.entries.get(f.id); return idx.statusCtx(e, idx.agentRows(e)); };
   assert.deepEqual([cli, remote, headless].map((f) => ctxOf(index, f).autoContinue), [null, null, false], 'without the setting reader: not known, but a headless session never waits');
@@ -521,7 +540,7 @@ test('a main Stopped line read in a later scan than its tool batch\'s line chang
 });
 
 test('Claude Code\'s settings reader plugs into the index as it is: asked with the session\'s folder, its answer is what the status is given (D87)', async () => {
-  const cli = fake().prompt('go').say('working');
+  const cli = limitedBy(fake());
   const ctxOf = (idx, f) => { const e = idx.entries.get(f.id); return idx.statusCtx(e, idx.agentRows(e)); };
   const files = { managedDir: '/nonexistent-managed', list: () => [], env: { HOME: '/nonexistent-home' }, platform: 'linux' };
   const on = await indexOf([cli], { autoContinue: autoContinueReader({ ...files, read: () => null }) });
