@@ -22,7 +22,7 @@ globalThis.localStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), 
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
-const { stopView, STOP_SHOWN_MS, STOP_CONFIRM_MS } = await import('../../web/js/deck.js');
+const { stopView, STOP_SHOWN_MS, STOP_CONFIRM_MS, STOP_SETTLE_MS } = await import('../../web/js/deck.js');
 const { stopStands, directiveFlag } = await import('../../web/js/rack.js');
 const { KEYS } = await import('../../web/js/main.js');
 const { notifyBody, notifyOptions, presenceOf, HIDDEN_PRESENCE_MS } = await import('../../web/js/notify.js');
@@ -106,6 +106,7 @@ test('the deck\'s stop place: a stop that ended is said for ten minutes — stop
   assert.equal(stopView({ ...S('working', 'busy'), stop: rec('cancelled', { endedAt: NOW - 1000 }) }, NOW).mark, null);
   assert.equal(STOP_SHOWN_MS, 10 * 60_000);
   assert.equal(STOP_CONFIRM_MS, 5000, 'the confirm place stays five seconds');
+  assert.equal(STOP_SETTLE_MS, 800, 'its confirm takes no press for the approval cards\' moment after it opens (D19): a double click is one press');
 });
 
 test('every stop word the deck can say is in both languages, and the stop words name what the review asked: the hook took it, not a stopped turn', () => {

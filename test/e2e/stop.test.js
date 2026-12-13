@@ -1,10 +1,10 @@
 // End-to-end, stopping a turn from the page (D85): the deck's stop place at the end of its status line — the button, its
-// confirm for five seconds, the request, what the stop has come to and its cancel —, the X key that opens that confirm
-// (x still unfolds the markdown: C21), the button switched off where no stop can reach and absent where nothing runs,
-// the strip's ■ on its call line, and the key sheet's row. A real tower over fabricated sessions whose hook was seen.
-// The stop's routes and the detail's and row's `stop` are taken in the shape design-truth §4.5 gives them, answered here
-// by the page's routes (the server wave builds them): what the page sends is recorded, and the tower's answers carry the
-// stop this fixture holds. Run with `npm run e2e`.
+// confirm for five seconds that takes no press for its first moment (a double click is one press: D19), the request,
+// what the stop has come to and its cancel —, the X key that opens that confirm (x still unfolds the markdown: C21), the
+// button switched off where no stop can reach and absent where nothing runs, the strip's ■ on its call line, and the key
+// sheet's row. A real tower over fabricated sessions whose hook was seen. The stop's routes and the detail's and row's
+// `stop` are taken in the shape design-truth §4.5 gives them, answered here by the page's routes (the server wave builds
+// them): what the page sends is recorded, and the tower's answers carry the stop this fixture holds. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpDir } from '../helpers.js';
@@ -93,6 +93,8 @@ async function deckOf(page, id) {
   await page.evaluate((h) => { location.hash = h; }, `#/s/${id}`);
   await page.waitForFunction((title) => document.querySelector('.deck h1')?.textContent === title, TITLE[Number(id.slice(-2))]);
 }
+/** Waits for the stop's confirm to take a press: its first moment, it takes none (STOP_SETTLE_MS, aria-disabled). */
+const settled = (page) => page.locator('.deck-stop-confirm:not([aria-disabled="true"])').waitFor();
 /** The deck's stop place as it stands: its buttons (text, title, on or off, focused) and its words. */
 const place = (page) => page.evaluate(() => {
   const p = document.querySelector('.deck .statusline .deck-stop-place');
@@ -122,6 +124,7 @@ test('the deck stops a running turn: one press opens the confirm, the second ask
   assert.deepEqual(asking.buttons.map((b) => [b.cls, b.text]), [['deck-stop-confirm', t('stop.confirm')], ['deck-stop-back', t('act.cancel')]]);
   assert.equal(asking.buttons[0].focused, true, 'the confirm has the focus: Enter is the second press');
   assert.deepEqual(sent, [], 'one press asks nothing');
+  await settled(page);
   await page.click('.deck-stop-confirm');
   await page.waitForFunction((want) => document.querySelector('.deck .deck-stop-state')?.textContent === want, t('stop.armed'));
   assert.deepEqual(sent, [`POST ${ID(1)}`]);
@@ -165,6 +168,7 @@ test('X opens the stop\'s confirm from the keyboard and Enter is the second pres
   assert.deepEqual(sent, [], 'nothing was asked');
   await page.keyboard.press('Shift+X');
   await page.waitForFunction(() => document.activeElement?.classList.contains('deck-stop-confirm'));
+  await settled(page);
   await page.keyboard.press('Enter');
   await page.waitForFunction((want) => document.querySelector('.deck .deck-stop-state')?.textContent === want, t('stop.armed'));
   assert.deepEqual(sent, [`POST ${ID(1)}`]);
@@ -175,6 +179,25 @@ test('X opens the stop\'s confirm from the keyboard and Enter is the second pres
   const rows = await page.evaluate(() => [...document.querySelectorAll('.key-sheet .key-guide dt')].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent ?? '']));
   assert.ok(rows.some(([k, said]) => k === 'X' && said === t('pg.key.stop')), JSON.stringify(rows));
   assert.ok(rows.some(([k, said]) => k === 'x' && said === t('pg.key.unfold')), JSON.stringify(rows));
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a double click on the stop button is one press: its confirm takes no press for its first moment, then the next asks the tower (D85, D19)', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const sessions = fleet();
+  const app = await tower(ctx, sessions);
+  const { page, seen, sent } = await open(ctx, app);
+  await deckOf(page, ID(1));
+  const b = await page.locator('.deck .deck-stop').boundingBox();
+  await page.mouse.dblclick(b.x + 8, b.y + b.height / 2);
+  await page.waitForTimeout(1000);
+  assert.deepEqual(sent, [], 'the second click of the double click landed on the confirm as it opened, and asked nothing');
+  assert.equal(await page.locator('.deck .deck-stop-state').count(), 0, 'no stop stands');
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('deck-stop-confirm') === true), true, 'the confirm is open, with the focus');
+  await settled(page);
+  await page.click('.deck-stop-confirm');
+  await page.waitForFunction((want) => document.querySelector('.deck .deck-stop-state')?.textContent === want, t('stop.armed'));
+  assert.deepEqual(sent, [`POST ${ID(1)}`], 'a press once it settled is the second press');
   assert.deepEqual(seen.problems, []);
 });
 

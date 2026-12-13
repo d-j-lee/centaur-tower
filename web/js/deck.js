@@ -56,6 +56,11 @@ export const stopRuns = (d) => !!d && typeof d === 'object' && stopOf({ ...d, ho
 export const STOP_SHOWN_MS = 10 * 60_000;
 /** How long the stop button's confirm place stays open: the second press within it asks the tower (D85). */
 export const STOP_CONFIRM_MS = 5000;
+/**
+ * How long the confirm takes no press after it opens, as long as the approval cards' moment (D19): it opens where the
+ * button was, so the second click of a double click, or an Enter on its way, would otherwise be the second press.
+ */
+export const STOP_SETTLE_MS = 800;
 /** The ends of a turn after which the transcript has the say on whether the stop stopped it (src/core/flow.js stopOutcome). */
 const STOP_TURN_ENDS = new Set(['stop', 'interrupt', 'rest']);
 /** The hook point a stop went out at, in the words a directive's is said with (`f.via.*`); one with none, as it came. */
@@ -103,7 +108,10 @@ export function stopView(d, now) {
  * The deck's stop place, at the end of its status line, where the state it would stop is said (no new line: D80; the
  * head's line of actions has no room to spare at 1920 px, design-truth §4.6's "행동 자리"). The button asks once and
  * opens its confirm place for STOP_CONFIRM_MS — [멈춤 확인] [취소] — and the second press asks the tower; X opens that place
- * from the keyboard (`opener`), and Enter on its confirm button is the second press. A switched-off button says in its
+ * from the keyboard (`opener`), and Enter on its confirm button is the second press. The confirm stands where the button
+ * was, so for STOP_SETTLE_MS a press on it counts for nothing — one that began before then, however late it is let go,
+ * nor a key held down from elsewhere — and it says so with aria-disabled (not disabled: that would drop the focus it
+ * takes): a double click on the button is one press, as on the approval cards (D19). A switched-off button says in its
  * title why no stop can reach the session. Not drawn offline (nothing that writes is offered) nor in a snapshot.
  * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, opener?:{current:Function|null}}} props
  */
@@ -111,16 +119,39 @@ function StopPlace({ d, now, offline, onChanged, opener }) {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [ready, setReady] = useState(false);     // how the confirm looks; readyAt is what it goes by
   const confirm = useRef(null);
+  const readyAt = useRef(Infinity);
+  const pressAt = useRef(null);                  // when the press now going on the confirm began, if one is
   const view = stopView(d, now);
   const can = !offline && !busy && view.button?.can === true;
-  // The confirm takes the focus as it is drawn, before a key can come: Enter on it is the second press.
+  // The confirm takes the focus as it is drawn, before a key can come: Enter on it is the second press — once it settled.
   useLayoutEffect(() => {
     if (!asking) return undefined;
+    readyAt.current = performance.now() + STOP_SETTLE_MS;
+    pressAt.current = null;
+    setReady(false);
     confirm.current?.focus();
+    // A timer can fire a little before its time by the page's clock: the confirm never looks ready before it is.
+    let settle = null;
+    const settled = () => { const left = readyAt.current - performance.now(); if (left > 0) settle = setTimeout(settled, Math.ceil(left)); else setReady(true); };
+    settle = setTimeout(settled, STOP_SETTLE_MS);
     const timer = setTimeout(() => setAsking(false), STOP_CONFIRM_MS);
-    return () => clearTimeout(timer);
+    return () => { clearTimeout(settle); clearTimeout(timer); };
   }, [asking]);
+  // A press counts from where it begins (approvals.js): one that began before the confirm settled asks nothing.
+  const onPress = (e) => {
+    if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+    if (!e.repeat) pressAt.current = performance.now();
+    else if (pressAt.current === null) pressAt.current = -Infinity;
+    if (e.type === 'keydown' && pressAt.current < readyAt.current) e.preventDefault();
+  };
+  const second = () => {
+    const began = pressAt.current;
+    pressAt.current = null;
+    if (performance.now() < readyAt.current || (began !== null && began < readyAt.current)) return;
+    run(() => api.stop(d.id));
+  };
   if (opener) opener.current = can ? () => { setError(''); setAsking(true); } : null;
   useEffect(() => () => { if (opener) opener.current = null; }, []);
   if (offline || (!view.mark && !view.button)) return null;
@@ -133,7 +164,8 @@ function StopPlace({ d, now, offline, onChanged, opener }) {
     ${mark && html`<span class=${cx('deck-stop-state', mark.alarm && 'is-alarm')} role="status">${t(mark.key, mark.vars)}</span>`}
     ${mark?.cancel && html`<button class="btn is-small deck-unstop" disabled=${busy} onClick=${() => run(() => api.unstop(d.id, view.stop.id))}>${t('act.cancel')}</button>`}
     ${view.button && (asking
-      ? html`<button class="btn is-deny is-small deck-stop-confirm" ref=${confirm} disabled=${busy} onClick=${() => run(() => api.stop(d.id))}>${t('stop.confirm')}</button><button class="btn is-small deck-stop-back" disabled=${busy} onClick=${() => setAsking(false)}>${t('act.cancel')}</button>`
+      ? html`<button class="btn is-deny is-small deck-stop-confirm" ref=${confirm} disabled=${busy} aria-disabled=${ready ? undefined : 'true'}
+          onPointerDown=${onPress} onKeyDown=${onPress} onClick=${second}>${t('stop.confirm')}</button><button class="btn is-small deck-stop-back" disabled=${busy} onClick=${() => setAsking(false)}>${t('act.cancel')}</button>`
       : html`<button class="btn is-deny is-small deck-stop" disabled=${!can} title=${t(view.button.key)} onClick=${() => setAsking(true)}>${t('stop.btn')}</button>`)}
     ${error && html`<span class="form-error" role="alert">${error}</span>`}
   </span>`;
