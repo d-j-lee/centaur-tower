@@ -961,9 +961,11 @@ export class Index extends EventEmitter {
     // transcript, whose turn may be long over (D86): watched while a subagent is not done (the ones agentsMoved() looks
     // at) and has written within the parking threshold, or background work is open as status.js counts it with no live
     // process to ask (backgroundOpen: launched within the parking threshold). A subagent asks as it goes, right after its
-    // last record, so the bound loses no prompt — and a crashed session whose subagent never finished costs no stat for
-    // ever. Its last activity is its records' time, the file's only where no record carries one (as status.js reads the
-    // main transcript). A session with a live registry entry is hot and never asked this.
+    // last record, so the bound loses no prompt — and a crashed session whose subagent never finished costs no events stat
+    // after it. Its own transcript is still stat'ed on every full scan (agentsMoved, which no bound may take: a subagent's
+    // tool can run longer than twelve hours and then write), so what it writes later is read. Its last activity is its
+    // records' time, the file's only where no record carries one (as status.js reads the main transcript). A session with
+    // a live registry entry is hot and never asked this.
     const quietSince = (a) => a.session.lastTs ?? a.tail.mtime ?? 0;
     for (const a of e.agents.values()) if (agentState(a.session, now) !== 'completed' && now - quietSince(a) < TIMING.parkMs) return true;
     const open = (b) => b.endTs === null && backgroundOpen(b.startTs, { now });

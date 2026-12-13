@@ -263,7 +263,7 @@ test('background work with no notice and no transcript here keeps its session wa
   assert.equal(seen.get(`${f.id}.jsonl`) ?? 0, 0, 'thirteen hours after it: no longer counted at work, no report changes it, no stat');
 });
 
-test('a subagent that never finished keeps its session watched for twelve hours after its last record, and not after: a crashed session costs nothing for ever (D86)', async (t) => {
+test('a subagent that never finished keeps its session\'s events file watched for twelve hours after its last record, and not after: a crashed session costs no events stat after that (D86)', async (t) => {
   // A foreground agent the main turn waits on, quiet mid-call, with no registry to say its process went. A prompt or a
   // dialog of its own comes as it asks, right after its last record: twelve hours on, none is coming.
   const f = fake().prompt('migrate the archive');
@@ -283,7 +283,38 @@ test('a subagent that never finished keeps its session watched for twelve hours 
   seen.clear();
   await tt.index.scan();
   await tt.index.scan();
-  assert.equal(seen.get(`${f.id}.jsonl`) ?? 0, 0, 'thirteen hours after it: no stat');
+  assert.equal(seen.get(`${f.id}.jsonl`) ?? 0, 0, 'thirteen hours after it: no events stat');
+});
+
+test('a subagent that never finished, quiet past the twelve hours, that then writes again is read: the bound is the events file\'s only, never on the subagent\'s own transcript (D86)', async (t) => {
+  // A subagent's tool may run longer than twelve hours and then return. Its transcript is still stat'ed on every full scan
+  // (agentsMoved), one stat per scan by design, so what it writes then is read; only the events file is no longer watched.
+  const f = fake().prompt('migrate the archive');
+  f.agent({ type: 'general-purpose', description: 'copy rows', running: true, build: (sub) => sub.say('Copying.').pending('Bash', { command: 'pg_dump archive' }) });
+  const tt = await fleetOf([f], { at: f.clock + MIN });
+  const sub = tt.index.entries.get(f.id).agents.values().next().value;
+  const quiet = sub.session.lastTs;
+  tt.clock.t = quiet + 13 * 60 * MIN;
+  await tt.index.scan();
+  assert.equal(tt.status(f), 'idle · abandoned', 'the scenario: thirteen hours quiet');
+  const stats = new Map();
+  const was = fs.statSync;
+  const spy = t.mock.method(fs, 'statSync', function (file, ...rest) {
+    if (typeof file === 'string') stats.set(file, (stats.get(file) ?? 0) + 1);
+    return was.call(this, file, ...rest);
+  });
+  try { await tt.index.scan(); } finally { spy.mock.restore(); }
+  assert.equal(stats.get(sub.file) ?? 0, 1, 'its transcript: one stat on a full scan');
+  assert.equal([...stats.keys()].filter((p) => p.startsWith(path.join(tt.home, 'events'))).length, 0, 'the events file: none');
+  // The tool returns and the subagent writes its result, nothing else on disk changing.
+  const use = JSON.parse(fs.readFileSync(sub.file, 'utf8').trim().split('\n').at(-1)).message.content.find((b) => b.type === 'tool_use');
+  const at = new Date(tt.clock.t).toISOString();
+  fs.appendFileSync(sub.file, `${JSON.stringify({ type: 'user', sessionId: f.id, isSidechain: true, agentId: sub.agentId, uuid: 'u-later', timestamp: at,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: use.id, content: 'dumped', is_error: false }] } })}\n`);
+  tt.clock.t += 1000;
+  await tt.index.scan();
+  assert.equal(tt.index.entries.get(f.id).agents.values().next().value.session.lastTs, Date.parse(at), 'what it wrote is read');
+  assert.equal(tt.status(f), 'working · recent_activity', 'and the session reads at work again');
 });
 
 test('a full scan of cold sessions stats each transcript once, the hooks\' error log once, and the events file of each session a report can change once: in proportion to their number (D86)', async (t) => {
