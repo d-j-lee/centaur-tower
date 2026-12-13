@@ -401,6 +401,23 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .approval-north b, .approval-north-text { color: var(--ink); }
 .approval-gone { margin-top: 10px; padding: 8px 10px; background: var(--alarm-wash); border-left: 3px solid var(--alarm); display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; }
 .approval-gone p { flex: 1; min-width: 20ch; }
+/* The cards of answering from the tower (D91) are the gate's card, one weight with it: the same padding, title and label
+   line, and one row of outlined buttons of one size — "터미널에서 답하기" a plain .btn beside them, nothing filled, nothing
+   in the accent (the accent is only the focus ring's, :focus-visible). A plan is drawn as written, in its own scrolling box.
+   A question's options are native radio buttons (one choice) or check boxes (any), drawn in ink. */
+.approval pre.plan { margin: 4px 0 0; padding: 6px 9px; font-family: var(--mono); font-size: 12.5px; background: var(--inset); border: 1px solid var(--rule); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 15em; overflow-y: auto; }
+.ans-preview { margin-top: 4px; font-size: 13px; overflow-wrap: anywhere; }
+.ans-q { margin: 8px 0 0; padding: 0; border: 0; min-width: 0; }
+.ans-q legend { padding: 0; font-size: 13.5px; font-weight: 700; overflow-wrap: anywhere; }
+.ans-multi { font-size: 12px; font-weight: 400; }
+.ans-options { list-style: none; margin: 4px 0 0; padding: 0; }
+.ans-options li { margin: 2px 0; }
+.ans-options label { display: inline-flex; gap: 6px; align-items: baseline; cursor: pointer; overflow-wrap: anywhere; }
+.ans-options input, .ans-interrupt input { accent-color: var(--ink); }
+.ans-other { display: block; margin: 4px 0 0 22px; width: min(48ch, calc(100% - 22px)); }
+.ans-note { display: block; width: 100%; min-height: 3.2em; margin-top: 6px; resize: vertical; }
+.ans-interrupt { display: inline-flex; gap: 6px; align-items: baseline; margin-top: 6px; font-size: 12px; color: var(--pencil); }
+.ans-again { font-size: 13px; color: var(--hold-ink); }
 
 .tabs { display: flex; gap: 2px; margin-top: 22px; border-bottom: 1px solid var(--rail); overflow-x: auto; }
 .tab { background: none; border: 0; border-bottom: 3px solid transparent; padding: 7px 12px; cursor: pointer; color: var(--pencil); white-space: nowrap; }

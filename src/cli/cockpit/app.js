@@ -149,6 +149,20 @@ function lastReport(story) {
 const logText = (parts) => parts.map((p) => (p instanceof Error ? p.message : String(p ?? ''))).join(' ').replace(/^\[centaur\]\s*/, '').replace(/^!\s*/, '');
 
 /**
+ * The alarms of answering from the tower (D92) in the words the page says them (web/js/clients.js alarmWords, D46), from
+ * the same explicit maps: another process's pid and port for a tower file it wrote, the kind of an answer the tower did
+ * not give. Any other alarm by its name, as before.
+ */
+const ANSWER_ALARM = { tower_file: 'ans.alarm.tower_file', foreign_answer: 'ans.alarm.foreign_answer' };
+const ANSWER_KIND = { question: 'ans.kind.question', plan: 'ans.kind.plan', permission: 'ans.kind.permission' };
+export function alarmText(a) {
+  if (!Object.hasOwn(ANSWER_ALARM, a?.what ?? '')) return String(a?.what ?? 'alarm');
+  const fact = (v) => (Number.isInteger(v) ? String(v) : '?');
+  const kind = Object.hasOwn(ANSWER_KIND, a.answerKind ?? a.kind ?? '') ? t(ANSWER_KIND[a.answerKind ?? a.kind]) : '?';
+  return t(ANSWER_ALARM[a.what], { pid: fact(a.pid), port: fact(a.port), kind });
+}
+
+/**
  * Starts the cockpit. Resolves once the first look is on screen (with `frame`, once that frame is printed and the cockpit
  * stopped). The result is driven by the keyboard; tests drive it by hand (press, refresh, settle, redraw, view).
  * @param {{root?:string[], home?:string, days?:string|number, session?:string, here?:boolean, all?:boolean, attach?:boolean,
@@ -410,7 +424,7 @@ export async function runCockpit(opts = {}) {
       screen.print([[['bold yellow', text]]]);
       redraw();
     }));
-    if (p.mode === 'attach') offs.push(p.on('alarm', (a) => { screen.print([[['bold red', t('ck.alarm', { text: String(a?.what ?? 'alarm') })]]]); }));
+    if (p.mode === 'attach') offs.push(p.on('alarm', (a) => { screen.print([[['bold red', t('ck.alarm', { text: alarmText(a) })]]]); }));
   }
   wire(port);
 

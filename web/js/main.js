@@ -17,8 +17,9 @@ import { RawDrawer } from './drawer.js';
 import { currentRoute, navigate, onRoute, sessionHash } from './route.js';
 import { keyOf } from './keys.js';
 import { Rail } from './pending.js';
+import { answerPolicyIs } from './notes.js';
 import { FleetJobs } from './jobs.js';
-import { ClientsSheet } from './clients.js';
+import { ClientsSheet, alarmWords } from './clients.js';
 import { useModal } from './modal.js';
 import { freshNeeds, notify, notifyState, presenceOf } from './notify.js';
 import { showFavicon } from './favicon.js';
@@ -126,13 +127,6 @@ function KeySheet({ onClose, faces }) {
       </section>
     </section>
   </div>`;
-}
-
-/** An alarm of the door (a link opened twice, too many tickets, the token rotated), in the interface's words. */
-function alarmWords(a) {
-  const kind = tOr(`pg.alarm.kind.${a.kind}`, t('pg.alarm.kind.other'));
-  const n = a.what === 'ticket_limit' ? a.limit : a.what === 'throttled' ? a.fails : a.times;
-  return tOr(`auth.alarm.${a.what}`, t('pg.alarm.other'), { kind, first: a.first?.peer || '?', again: a.again?.peer || '?', n: n ?? '?', by: a.by || '?' });
 }
 
 /**
@@ -435,8 +429,12 @@ function App() {
     if (!overview || isSnapshot || locked) return;
     const { seen, fresh } = freshNeeds(needsSeen.current, overview.sessions);
     needsSeen.current = seen;
-    notify(fresh, { faces, gate: health?.gate ?? null });
+    notify(fresh, { faces, gate: health?.gate ?? null, answer: health?.answer ?? null });
   }, [overview]);
+
+  // The composer's line reads the answer policy the page last read (notes.js answerPolicyIs, C8): set before the deck is
+  // drawn with this health.
+  answerPolicyIs(health?.answer ?? null);
 
   // Every shortcut reads keyOf(e): under a Korean IME the key a letter is on, not the jamo it types.
   const keyState = useRef({});
@@ -500,7 +498,8 @@ function App() {
   const refresh = () => { loadBoard(); loadDetail(); };
   refreshRef.current = refresh;
   // Whatever the tower answered, the board is asked again: a refusal means the board is not what this page thought.
-  const decide = async (id, decision, note, shownLength) => { try { await api.decide(id, decision, note, shownLength); } finally { refresh(); } };
+  // A question's picks and a permission denial's interrupt go with the decision (D91).
+  const decide = async (id, decision, note, shownLength, extra) => { try { await api.decide(id, decision, note, shownLength, extra); } finally { refresh(); } };
   const toggleLang = () => { const next = lang === 'ko' ? 'en' : 'ko'; setLang(next); store('centaur.lang', next); setLangState(next); };
   // Why the link this page was opened with did not let it in (boot.js): said once, until the human puts it away.
   const claimNote = claim && html`<div class="banner is-claim" role="alert">${tOr(`auth.claim.${claim}`, t('auth.claim.unknown'))}

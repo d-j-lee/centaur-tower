@@ -15,9 +15,10 @@ export const PRESENCE_TIMEOUT_MS = 10_000;
 
 export class ApiError extends Error {
   /**
-   * @param {{code?:string, why?:string, limit?:number, decision?:string, decidedBy?:string}} [said] what else the tower's answer
-   *   carried: a code for the refusal, why (a word: the workspace says why a path is not opened), the limit it is about, and for
-   *   a request no longer pending (not_pending) what it was decided as and by whom
+   * @param {{code?:string, why?:string, limit?:number, decision?:string, decidedBy?:string, stopped?:boolean}} [said] what else
+   *   the tower's answer carried: a code for the refusal, why (a word: the workspace says why a path is not opened), the limit
+   *   it is about, and for a request no longer pending (not_pending) what it was decided as, by whom, and whether a stop
+   *   settled it (C4: a refusal that does not say leaves `stopped` false, and the band asks the record)
    */
   constructor(status, message, said) {
     super(message);
@@ -27,6 +28,7 @@ export class ApiError extends Error {
     this.limit = typeof said?.limit === 'number' ? said.limit : null;
     this.decision = typeof said?.decision === 'string' ? said.decision : null;
     this.decidedBy = typeof said?.decidedBy === 'string' ? said.decidedBy : null;
+    this.stopped = said?.stopped === true;
   }
 }
 
@@ -320,11 +322,21 @@ export const api = {
   poolDrop: (pid, rev) => (SNAP ? absent() : byHand('DELETE', `api/pool/${enc(pid)}${q({ rev })}`)),
   poolAssign: (pid, sessionId, when, rev) => (SNAP ? absent() : byHand('POST', `api/pool/${enc(pid)}/assign`, { sessionId, when, rev })),
 
-  // Approval requests (D41): the overview carries heads; the band fetches each command whole.
+  // Approval requests (D41): the overview carries heads; the band fetches each record whole. A head names its kind
+  // (design-answer §5.1: gate — or none, an older tower's —, question, plan, permission); the whole record of a question,
+  // a plan or a permission check carries its `text` (and a question its `questions`) where the gate's carries `command`.
   approvals: () => (SNAP ? snap({ pending: SNAP.overview?.approvals ?? [], decided: [] }) : request('GET', 'api/approvals')),
   approval: (aid) => (SNAP ? absent() : request('GET', `api/approvals/${enc(aid)}`)),
-  /** @param {number} shownLength how much of the command was on screen: all of it for an allow, what was shown for a deny */
-  decide: (approvalId, decision, note, shownLength) => (SNAP ? absent() : byHand('POST', `api/approvals/${enc(approvalId)}`, { decision, note, shownLength })),
+  /**
+   * A decision on a request: allow · deny for the gate's and a permission check (D91); answer · handback for a question;
+   * approve · reject · handback for a plan; handback for a permission check too.
+   * @param {number} shownLength how much of the record was on screen: all of it for an allow, an answer or an approval,
+   *   what was shown for the rest
+   * @param {{picks?:Array<{options:number[], other:string|null}>, interrupt?:boolean}} [extra] a question's answer
+   *   (approvals.js picksOf) · a permission denial that stops the turn too: each sent only where given
+   */
+  decide: (approvalId, decision, note, shownLength, { picks, interrupt } = {}) => (SNAP ? absent() : byHand('POST', `api/approvals/${enc(approvalId)}`,
+    { decision, note, shownLength, ...(Array.isArray(picks) ? { picks } : {}), ...(interrupt === true ? { interrupt: true } : {}) })),
 
   // Background work: a session's jobs, and the fleet's.
   jobs: (id) => (SNAP ? snap(snapDetail(id)?.jobs) : request('GET', `api/sessions/${enc(id)}/jobs`)),

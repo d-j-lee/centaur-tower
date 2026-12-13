@@ -1891,3 +1891,51 @@ test('a cockpit that cannot act refuses X before its confirm line, as every act;
     assert.ok(cockpit.view().footer.some((r) => r.includes(t('ck.why.revoked.short').slice(0, 10))), cockpit.view().footer.join('\n'));
   } finally { await cockpit.stop(); }
 });
+
+// ── answering from the tower in the cockpit (D91, D92, design-answer §7) ──────────────────────────────────────────
+test('footer row A: the window\'s requests first — a permission check among them —; questions and plans waiting are counted where they are answered, the page (ck.answer.page)', () => {
+  const NOW = Date.parse('2026-12-13T10:00:00Z');
+  const row = { id: 's1', label: 'shop-api', project: 'shop-api', status: { state: 'needs_you', basis: 'observed', since: NOW - 60_000, reason: 'question' }, attention: [], activity: { tool: null, task: null, said: null }, evidence: 'na', context: { pct: 20 } };
+  const fleet = fleetOf([glanceOf(row)], null);
+  const model = (approvals) => ({ fleet, focus: 's1', approvals, live: null, queued: 0, watchers: [], you: null, can: { act: true, why: null }, line: null, deliver: null });
+  const q = { id: 'q1', sessionId: 's1', kind: 'question', tool: 'AskUserQuestion', head: '[Colour] Which colour?', length: 40, requestedAt: NOW - 5000, deadline: NOW + 100_000 };
+  const p = { id: 'p1', sessionId: 's1', kind: 'plan', tool: 'ExitPlanMode', head: '# Plan', length: 300, requestedAt: NOW - 4000, deadline: NOW + 100_000 };
+  const r = { id: 'r1', sessionId: 's1', kind: 'permission', tool: 'Write', head: '{"file_path":"/w/a.txt"}', length: 24, requestedAt: NOW - 3000, deadline: NOW + 100_000 };
+  const g = { id: 'g1', sessionId: 's1', kind: 'gate', tool: 'Bash', rule: 'force-push', head: 'git push --force', length: 16, requestedAt: NOW - 2000, deadline: NOW + 100_000 };
+  const text = (pieces) => pieces.map((x) => (Array.isArray(x) ? x[1] : x)).join('');
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const only = text(footerRows(model([q, p]), { cols: 160, rows: 24, now: NOW })[0]);
+    assert.ok(only.includes(t('ck.answer.page', { n: 2 })), `${lang}: ${only}`);
+    assert.ok(!only.includes('Which colour?') && !only.includes(t('arm.tab', { n: 2 })), `${lang}: no question text and no window count for what the window does not take: ${only}`);
+    const mixed = text(footerRows(model([q, r, p, g]), { cols: 200, rows: 24, now: NOW })[0]);
+    assert.ok(mixed.startsWith(t('arm.tab', { n: 2 })), `${lang}: the window holds the permission check and the gate request: ${mixed}`);
+    assert.ok(mixed.includes('{"file_path":"/w/a.txt"}'), `${lang}: the first the window holds, the permission check: ${mixed}`);
+    assert.ok(mixed.includes(t('ck.answer.page', { n: 2 })), `${lang}: ${mixed}`);
+    for (const cols of [40, 60, 80, 120]) for (const row2 of footerRows(model([q, r, p, g]), { cols, rows: 24, now: NOW })) assert.ok(cells(steady(text(row2))) <= cols - 1, `${lang} ${cols}: ${text(row2)}`);
+    const gateOnly = text(footerRows(model([g]), { cols: 160, rows: 24, now: NOW })[0]);
+    assert.ok(!gateOnly.includes(t('ck.answer.page', { n: 0 }).slice(0, 6)), `${lang}: with none waiting, nothing said of them: ${gateOnly}`);
+  }
+  setLang('ko');
+});
+
+test('the cockpit\'s alarm line says answering\'s alarms in the page\'s words (D92, D46); the door\'s alarms as before, by their name', async () => {
+  const noop = () => {};
+  globalThis.window ??= { preact: { h: noop, render: noop }, htm: { bind: () => noop }, preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop } };
+  globalThis.window.addEventListener ??= noop;
+  globalThis.localStorage ??= { getItem: () => null, setItem: noop };
+  globalThis.location ??= { hash: '' };
+  globalThis.document ??= { addEventListener: noop };
+  const { alarmText } = await import('../../src/cli/cockpit/app.js');
+  const { alarmWords } = await import('../../web/js/clients.js');
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const a of [{ what: 'tower_file', pid: 4242, port: 51234 }, { what: 'foreign_answer', sessionId: 's1', kind: 'question' }, { what: 'foreign_answer', kind: 'permission' }]) {
+      assert.equal(alarmText(a), alarmWords(a), `${lang} ${a.what}: the page's words`);
+      assert.ok(!/{\w+}/.test(alarmText(a)), alarmText(a));
+    }
+    assert.equal(alarmText({ what: 'ticket_used', kind: 'page' }), 'ticket_used', `${lang}: the door's alarm by its name, as before`);
+    assert.equal(alarmText({}), 'alarm');
+  }
+  setLang('ko');
+});

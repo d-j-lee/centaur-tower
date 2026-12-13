@@ -2324,3 +2324,83 @@ test('flow: d lists the human\'s stop with what became of it, in the words of th
   assert.ok(!unseen.includes(t('flow.stopped.plain')), 'no claim that the tower stopped the turn');
   assert.doesNotMatch(stopped + unseen, /\bstopped\b|unconfirmed|PostToolBatch/);
 });
+
+// ── the approval window and answering from the tower (D91, design-answer §7) ──────────────────────────────────────
+// The window takes Claude Code's own permission check as it takes a gate request — the same arming, the whole request on
+// screen before an allow, drawn in the exact alphabet — and says it in its own words; a question and a plan are not in
+// it (they are chosen and read on the page). The heads and records are in the shape design-answer §5.1 gives them (the
+// server package of this wave builds them).
+const { createApprovalWindow } = await import('../../src/cli/cockpit/overlays/approval.js');
+const { renderApproval } = await import('../../src/cli/tty/approve.js');
+const AP = NOW;
+const apHeads = () => [
+  { id: 'g1', sessionId: SID, kind: 'gate', tool: 'Bash', rule: 'force-push', head: 'git push --force', length: 16, lines: 1, requestedAt: AP, deadline: AP + 120_000, grants: false },
+  { id: 'q1', sessionId: SID, kind: 'question', tool: 'AskUserQuestion', head: '[Colour] Which colour?', length: 40, lines: 3, questions: 1, requestedAt: AP + 1, deadline: AP + 120_000 },
+  { id: 'p1', sessionId: SID, kind: 'plan', tool: 'ExitPlanMode', head: '# Plan', length: 300, lines: 9, requestedAt: AP + 2, deadline: AP + 120_000 },
+  { id: 'r1', sessionId: SID, kind: 'permission', tool: 'Write', head: '{"file_path":"/w/a.txt"}', length: 24, lines: 1, again: true, requestedAt: AP + 3, deadline: AP + 120_000 },
+];
+const apWhole = {
+  g1: { ...apHeads()[0], command: 'git push --force', segment: 'git push --force', why: '', cwd: '/w', decision: null },
+  r1: { ...apHeads()[3], text: '{"file_path":"/w/a.txt"}', length: 24, cwd: '/w', decision: null },
+};
+const toCommand = (win, at) => win.key({ name: '', text: '', at }, { kind: 'command', id: 'approve.next' });
+
+test('the approval window takes a permission check as a gate request, whole before allow, in its own words; questions and plans are not in it (D91)', async () => {
+  setLang('ko');
+  const fetched = [];
+  const win = createApprovalWindow({ decide: async () => ({}), fetch: async (id) => { fetched.push(id); return apWhole[id] ?? null; }, now: () => AP + 1000, label: () => 'shop-api' });
+  await win.load(apHeads());
+  assert.equal(win.count(), 2, 'the gate request and the permission check');
+  assert.deepEqual(fetched.sort(), ['g1', 'r1'], 'a question\'s or a plan\'s record is never asked for here');
+  win.open(AP + 1000);
+  const gate = plain(win.render({ cols: 100, rows: 30 }));
+  assert.ok(gate.some((r) => r.startsWith(t('arm.rule', { rule: 'force-push' }))), gate.join('\n'));
+  toCommand(win, AP + 1100);
+  assert.equal(win.current()?.id, 'r1');
+  const rows = plain(win.render({ cols: 100, rows: 30 }));
+  const all = rows.join('\n');
+  assert.ok(rows.some((r) => r.startsWith(t('arm.kind.permission'))), `the rule's row names Claude Code's check: ${all}`);
+  assert.ok(all.includes(t('arm.permission.allow')), 'what an allow does: this one call');
+  assert.ok(all.includes(t('arm.permission.again')), 'the same call the gate just allowed (again)');
+  assert.ok(all.includes('{"file_path":"/w/a.txt"}'), 'the whole request, as Claude Code would run it');
+  assert.ok(!all.includes(t('approval.restrict')) && !all.includes(t('arm.grants')) && !rows.some((r) => r.startsWith(t('arm.rule', { rule: '' }).trim())), `no gate words: ${all}`);
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const cols of [40, 60, 80]) for (const r of win.render({ cols, rows: 24 })) assert.ok(cells(text(r)) <= cols - 1, `${lang} ${cols}: ${text(r)}`);
+  }
+  setLang('ko');
+});
+
+test('a permission check decided on the page first is said as decided elsewhere, a handback in its words; the window\'s own decision on one is allow, with the whole request shown, after the pause and the code', async () => {
+  setLang('ko');
+  const card = { ...apWhole.r1, command: apWhole.r1.text, kind: 'permission' };
+  const back = plain(renderApproval({ ...card, decision: 'handback', decidedBy: 'page' }, { now: AP }, { cols: 100, rows: 24 }).rows).join('\n');
+  assert.ok(back.includes(t('arm.elsewhere', { decision: t('arm.decision.handback'), by: 'page' })), back);
+  const { newKeys, step } = await import('../../src/core/keymap.js');
+  const { CODE_QUIET_MS } = await import('../../src/core/arming.js');
+  const calls = [];
+  let clock = AP + 1000;
+  const win = createApprovalWindow({ decide: async (...args) => { calls.push(args); return {}; }, fetch: async (id) => apWhole[id] ?? null, now: () => clock, rand: () => 0.5 });
+  await win.load([apHeads()[3]]);
+  let keys = newKeys({ rand: () => 0.5 });
+  const size = { cols: 100, rows: 30 };
+  const press = (c) => {
+    const r = step(keys, { name: c, text: c, ctrl: false, meta: false, shift: false, at: clock, burst: false, paste: false, escape: false, hangul: null, latin: null }, { now: clock, mode: 'overlay', overlay: 'approval', armed: win.armed() });
+    keys = r.s;
+    const res = win.key({ name: c, text: c, at: clock }, r.out);
+    win.render(size);
+    return res;
+  };
+  win.open(clock);
+  win.render(size);
+  clock += 2000;
+  win.render(size);
+  assert.equal(press('a').armed, 'allow', 'the whole request was on screen: allow arms');
+  clock += CODE_QUIET_MS + 200;
+  win.render(size);
+  const { code } = win.state();
+  assert.match(String(code), /^\d+$/);
+  for (const c of String(code)) { clock += 300; press(c); }
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.deepEqual(calls, [['r1', 'allow', { note: '', shownLength: apWhole.r1.text.length }]]);
+});

@@ -2,7 +2,94 @@
 // and the alarms for an answer the tower did not give (D91, D92). Korean is the source language; English mirrors it
 // key for key.
 export const ko = {
+  // The band's head while any request of the new kinds waits, and each kind in a word (a row past five, an alarm, a notification).
+  'dock.h.mixed': '관제탑의 결정을 기다리는 요청', 'dock.live.mixed': '관제탑의 결정을 기다리는 요청 {n}건',
+  'ans.kind.question': '질문', 'ans.kind.plan': '계획', 'ans.kind.permission': '권한 확인',
+  // The question card.
+  'ans.q.h': '질문에 답하기', 'ans.q.multi': '여럿 고를 수 있음', 'ans.q.other': '기타 (직접 쓰기)', 'ans.q.otherPh': '답을 직접 쓰세요',
+  'ans.q.send': '답 보내기', 'ans.q.need': '모든 질문에 답해야 보낼 수 있습니다',
+  'ans.q.full': '질문 {n}개 · {chars}자',
+  'ans.q.does': '보내면 이 답이 터미널의 질문 대신 Claude에게 갑니다. 대화에는 관제탑에서 답했다는 표지가 남습니다.',
+  'ans.held': '기다리는 동안 터미널에는 이 질문이 뜨지 않습니다.',
+  // The plan card: the plan as written, never drawn as markdown; what approving does, and the mode before the plan (review-answer 3).
+  'ans.plan.h': '계획 검토', 'ans.plan.full': '계획 전체 · {n}자', 'ans.plan.file': '계획 파일',
+  'ans.plan.approve': '계획 승인', 'ans.plan.reject': '계획 거부', 'ans.plan.notePh': '거부할 때 Claude에게 줄 의견 (선택)',
+  'ans.plan.does': '승인하면 계획 모드를 나와 바로 일을 시작합니다. 대화를 비우고 새로 시작하는 선택은 터미널에만 있습니다. 거부하면 계획 모드에 남아 의견을 읽고 계획을 고칩니다.',
+  'ans.plan.mode': '계획 전 권한 모드: {mode} — 승인한 뒤 어느 모드가 되는지는 문서에 없고 재지 않았습니다.',
+  'ans.plan.mode.unknown': '관제탑은 계획 전 권한 모드를 보지 못했습니다. 승인한 뒤 어느 모드가 되는지는 문서에 없고 재지 않았습니다 — 자동 모드에서 계획에 들어갔다면 묻지 않고 허용하는 모드로 돌아갈 수 있습니다.',
+  'ans.plan.held': '기다리는 동안 터미널에는 이 계획 승인이 뜨지 않습니다.',
+  // The permission card: Claude Code's own check, allowed for this one call only.
+  'ans.perm.h': 'Claude Code의 권한 확인', 'ans.perm.full': '요청 전체 · {n}자', 'ans.perm.interrupt': '거부하면서 이 턴도 멈춤',
+  'ans.perm.does': '허용하면 이 호출 한 번만 Claude Code의 권한 확인을 통과합니다. 규칙을 저장하거나 권한 모드를 바꾸지 않습니다. 거부하면 Claude가 사유를 읽습니다.',
+  'ans.perm.again': '관제탑 게이트에서 방금 허용한 같은 호출을 Claude Code가 다시 묻습니다.',
+  'ans.perm.headless': '헤드리스 세션이라 여기서 허용하지 않으면 Claude Code가 거부합니다.',
+  // Sending a request back: where it goes — the terminal, or, in a headless session, Claude Code's own way with no terminal (H8).
+  'ans.handback': '터미널에서 답하기', 'ans.handback.tip': '이 요청을 터미널로 돌려보냅니다. 터미널에 질문이나 확인이 뜹니다.',
+  'ans.handback.headless': '여기서 답하지 않기', 'ans.handback.headlessTip': '헤드리스 세션이라 물을 터미널이 없습니다. 돌려보내면 Claude Code가 평소대로 처리하고, 권한 확인은 거부됩니다.',
+  // A request that went back to the terminal, by its kind, and why (pending.js gaveBackHead and gaveBackWhy).
+  'pg.gaveBack.h.question': '터미널로 돌아간 질문', 'pg.gaveBack.h.plan': '터미널로 돌아간 계획', 'pg.gaveBack.h.permission': '터미널로 돌아간 권한 확인',
+  'pg.gaveBack.handback': '사람이 터미널로 돌려보냄', 'pg.gaveBack.elsewhere': '터미널에서 먼저 답함',
+  // How a request had been settled when a late decision came (approvals.js settledWords: explicit maps by kind, C10).
+  'approval.was.answer': '이미 관제탑에서 답했습니다.', 'approval.was.approve': '이미 승인으로 결정돼 있었습니다.', 'approval.was.reject': '이미 거부로 결정돼 있었습니다.',
+  'approval.was.handback': '이미 터미널로 돌려보냈습니다.', 'approval.was.stopped': '이미 멈춤으로 거부돼 있었습니다.',
+  'approval.was.withdrawn.question': '세션이 기다리기를 멈추고 터미널의 질문으로 돌아갔습니다.',
+  'approval.was.withdrawn.plan': '세션이 기다리기를 멈추고 터미널의 계획 승인으로 돌아갔습니다.',
+  'err.code.not_shown.question': '답은 질문 전체가 화면에 보인 뒤에만 보낼 수 있습니다.',
+  'err.code.not_shown.plan': '승인은 계획 전체가 화면에 보인 뒤에만 할 수 있습니다.',
+  'err.code.not_shown.permission': '허용은 요청 전체가 화면에 보인 뒤에만 할 수 있습니다.',
+  // The ledger: a permission check, and an answer the tower gave.
+  'flow.ap.answer': '관제탑에서 답함', 'flow.ap.approve': '관제탑에서 승인함', 'flow.ap.reject': '관제탑에서 거부함', 'flow.ap.handback': '터미널로 돌려보냄',
+  'flow.kind.d.permission': '권한 확인',
+  // The alarms (D92): a tower file another process wrote, an answer the tower did not give.
+  'ans.alarm.tower_file': '다른 프로세스(pid {pid}, 포트 {port})가 관제탑 기록(tower.json)을 썼습니다. 훅이 가짜 관제탑으로 갈 수 있습니다.',
+  'ans.alarm.foreign_answer': '관제탑이 내리지 않은 답을 훅이 적용했습니다({kind}). 같은 사용자의 다른 프로세스가 관제탑인 척했을 수 있습니다.',
+  // A notification of a request waiting at the band (C6).
+  'nf.answer.request': '{who}의 요청이 관제탑에서 기다립니다({what}) — {s}초 안에 답하세요',
+  // The cockpit: a permission check in the approval window, and the questions and plans it does not take.
+  'arm.kind.permission': 'Claude Code의 권한 확인',
+  'arm.permission.allow': '허용하면 이 호출 한 번 Claude Code의 권한 확인을 통과시킵니다 (answer.permissions)',
+  'arm.permission.again': '게이트에서 방금 허용한 같은 호출입니다',
+  'arm.decision.handback': '터미널로 돌려보냄',
+  'ck.answer.page': '질문·계획 {n}개는 관제탑 페이지에서 답합니다',
 };
 
 export const en = {
+  'dock.h.mixed': 'Requests waiting for your decision', 'dock.live.mixed': '{n} request(s) waiting for your decision',
+  'ans.kind.question': 'question', 'ans.kind.plan': 'plan', 'ans.kind.permission': 'permission check',
+  'ans.q.h': 'Answer a question', 'ans.q.multi': 'choose any', 'ans.q.other': 'Other (type your own)', 'ans.q.otherPh': 'Type your answer',
+  'ans.q.send': 'Send answer', 'ans.q.need': 'Answer every question to send',
+  'ans.q.full': '{n} question(s) · {chars} characters',
+  'ans.q.does': 'Sending gives Claude this answer in place of the question in the terminal. The conversation records that it came from the tower.',
+  'ans.held': 'While this waits, the terminal does not show the question.',
+  'ans.plan.h': 'Review a plan', 'ans.plan.full': 'The whole plan · {n} characters', 'ans.plan.file': 'Plan file',
+  'ans.plan.approve': 'Approve plan', 'ans.plan.reject': 'Reject plan', 'ans.plan.notePh': 'Feedback for Claude if you reject (optional)',
+  'ans.plan.does': 'Approving leaves plan mode and starts the work. Clearing the conversation first is only offered in the terminal. Rejecting keeps plan mode; Claude reads your feedback and revises the plan.',
+  'ans.plan.mode': 'Permission mode before the plan: {mode} — which mode follows the approval is not documented and was not measured.',
+  'ans.plan.mode.unknown': 'The tower did not see the permission mode before the plan. Which mode follows the approval is not documented and was not measured — a plan begun in auto mode may return to the mode that allows without asking.',
+  'ans.plan.held': 'While this waits, the terminal does not show the plan approval.',
+  'ans.perm.h': 'Claude Code\'s permission check', 'ans.perm.full': 'The whole request · {n} characters', 'ans.perm.interrupt': 'Also stop this turn when denying',
+  'ans.perm.does': 'Allowing passes Claude Code\'s permission check for this one call. No rule is saved and the permission mode does not change. Denying gives Claude your reason.',
+  'ans.perm.again': 'Claude Code asks again about the same call the tower\'s gate just allowed.',
+  'ans.perm.headless': 'A headless session: if you do not allow it here, Claude Code denies it.',
+  'ans.handback': 'Answer in the terminal', 'ans.handback.tip': 'Sends this back to the terminal, which then asks.',
+  'ans.handback.headless': 'Do not answer here', 'ans.handback.headlessTip': 'A headless session has no terminal to ask in. Sent back, Claude Code goes its usual way, and a permission check is denied.',
+  'pg.gaveBack.h.question': 'Question given back to the terminal', 'pg.gaveBack.h.plan': 'Plan given back to the terminal', 'pg.gaveBack.h.permission': 'Permission check given back to the terminal',
+  'pg.gaveBack.handback': 'sent back to the terminal by you', 'pg.gaveBack.elsewhere': 'answered in the terminal first',
+  'approval.was.answer': 'It had already been answered at the tower.', 'approval.was.approve': 'It had already been approved.', 'approval.was.reject': 'It had already been rejected.',
+  'approval.was.handback': 'It had already been sent back to the terminal.', 'approval.was.stopped': 'It had already been denied by a stop.',
+  'approval.was.withdrawn.question': 'The session stopped waiting and went back to the question in its terminal.',
+  'approval.was.withdrawn.plan': 'The session stopped waiting and went back to the plan approval in its terminal.',
+  'err.code.not_shown.question': 'You can send an answer only once every question has been on screen.',
+  'err.code.not_shown.plan': 'You can approve only once the whole plan has been on screen.',
+  'err.code.not_shown.permission': 'You can allow only once the whole request has been on screen.',
+  'flow.ap.answer': 'answered at the tower', 'flow.ap.approve': 'approved at the tower', 'flow.ap.reject': 'rejected at the tower', 'flow.ap.handback': 'sent back to the terminal',
+  'flow.kind.d.permission': 'Permission check',
+  'ans.alarm.tower_file': 'Another process (pid {pid}, port {port}) wrote the tower\'s record (tower.json). Hooks may be sent to a fake tower.',
+  'ans.alarm.foreign_answer': 'A hook applied an answer this tower never gave ({kind}). Another process of your user may have posed as the tower.',
+  'nf.answer.request': 'A request from {who} waits in the tower ({what}) — answer within {s}s',
+  'arm.kind.permission': 'Claude Code\'s permission check',
+  'arm.permission.allow': 'Allowing passes Claude Code\'s permission check for this one call (answer.permissions)',
+  'arm.permission.again': 'The same call the gate just allowed',
+  'arm.decision.handback': 'sent back to the terminal',
+  'ck.answer.page': '{n} question(s) or plan(s) are answered on the tower\'s page',
 };

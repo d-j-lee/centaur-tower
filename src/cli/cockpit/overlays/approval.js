@@ -16,6 +16,16 @@ import { refusalOf } from '../commands.js';
 
 /** Is this request's whole command here, or only a head of it? */
 const isWhole = (a) => typeof a?.command === 'string' && (!Number.isFinite(a.length) || a.length === a.command.length);
+/**
+ * The requests the window takes (design-answer §7, D91): the gate's — an older tower's name no kind — and Claude Code's own
+ * permission check, which it shows and decides as it does a command (the whole request on screen before an allow, D41;
+ * drawn in the exact alphabet, D50). A question and a plan are chosen and read on the page: the footer counts them there.
+ */
+const WINDOWED = new Set(['gate', 'permission']);
+const kindOf = (a) => (a?.kind === undefined || a?.kind === null ? 'gate' : a.kind);
+export const windowed = (a) => WINDOWED.has(kindOf(a));
+/** A permission check's record as the window draws it: its text is the command the window shows and measures. */
+const asCard = (a) => (a && kindOf(a) === 'permission' && typeof a.text === 'string' && typeof a.command !== 'string' ? { ...a, command: a.text } : a);
 /** Is what allow does for this request worded from the policy now? Only when the request does not say (no boolean `grants`). */
 const fromPolicy = (a) => typeof a?.grants !== 'boolean';
 
@@ -90,15 +100,16 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
     title: () => ap.title(),
     /**
      * The waiting requests, oldest first, as the port lists them (only those with an id: a read-only cockpit's glance
-     * entries have none and are not decided here). Resolves once every head has its whole record or is known to be gone.
+     * entries have none and are not decided here; only those the window takes: windowed()). Resolves once every head has
+     * its whole record or is known to be gone.
      */
     async load(list) {
-      latest = (Array.isArray(list) ? list : []).filter((a) => a && typeof a.id === 'string');
+      latest = (Array.isArray(list) ? list : []).filter((a) => a && typeof a.id === 'string' && windowed(a)).map(asCard);
       for (const id of [...whole.keys()]) if (!latest.some((a) => a.id === id)) whole.delete(id);
       show();
       const heads = latest.filter((a) => !isWhole(a) && !whole.has(a.id));
       if (!heads.length) return;
-      const got = await Promise.all(heads.map((a) => Promise.resolve().then(() => fetch(a.id)).catch(() => null)));
+      const got = (await Promise.all(heads.map((a) => Promise.resolve().then(() => fetch(a.id)).catch(() => null)))).map(asCard);
       let more = false;
       heads.forEach((a, i) => { if (got[i] && isWhole(got[i]) && latest.some((x) => x.id === a.id)) { whole.set(a.id, got[i]); more = true; } });
       if (more) show();
