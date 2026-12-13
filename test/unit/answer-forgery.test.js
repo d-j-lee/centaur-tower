@@ -141,6 +141,39 @@ test('(c) so do the lines already in a session\'s telemetry when the index first
   assert.deepEqual(real.foreign().map((a) => [a.sessionId, a.id]).sort(), [[LATE, 'later-1'], [ARCHIVED, 'later-2']].sort());
 });
 
+test('(c) an archived session a hook asks about is read before its request is filed (P7a N1): the tower\'s own answer is marked applied, and a forged line in the same window raises foreign_answer', async (t) => {
+  const ARCHIVED = '00000004-aaaa-4bbb-8ccc-000000000000';
+  const archived = (n) => fake({ id: ARCHIVED, cwd: '/work/app', start: Date.now() - 40 * 86_400_000 }).prompt('옛 일').tool('Read', { file_path: '/work/app/a.js' }, { text: 'x'.repeat(n) });
+  const fileOf = (root) => {
+    for (const proj of fs.readdirSync(path.join(root, 'projects'))) {
+      const file = path.join(root, 'projects', proj, `${ARCHIVED}.jsonl`);
+      if (fs.existsSync(file)) return file;
+    }
+    return null;
+  };
+  const real = await realTower(t, {
+    before: (state, root) => {
+      writeTree(root, [archived(1)]);
+      const then = new Date(Date.now() - 40 * 86_400_000);
+      fs.utimesSync(fileOf(root), then, then);
+    },
+  });
+  assert.equal(real.index.entries.get(ARCHIVED)?.stub, true, 'archived at the first scan');
+  // Resumed while the tower runs, and asked about before any scan wakes it.
+  writeTree(real.root, [archived(40)]);
+  real.desk.markWatching({ kind: 'page', id: 'page', label: 'page' });
+  const pending = handleHook({ session_id: ARCHIVED, cwd: '/work/app', ...permission }, { state: real.state });
+  await waitFor(() => real.desk.pendingApprovals().length === 1);
+  assert.equal(real.index.entries.get(ARCHIVED).stub, false, 'the touch before filing woke the entry and read it');
+  const a = real.desk.pendingApprovals()[0];
+  real.desk.decideApproval(a.id, 'allow', '', { shownLength: a.length, by: 'page' });
+  assert.equal((await pending).hookSpecificOutput.decision.behavior, 'allow');
+  real.state.appendEvent(ARCHIVED, { event: 'Answered', of: 'PermissionRequest', kind: 'permission', id: 'forged-1', outcome: 'allow', towerPid: process.pid + 1, towerPort: real.port, towerHost: '127.0.0.1', towerNonce: null });
+  await real.index.scan();
+  assert.equal(real.index.approvalsDecided(ARCHIVED).find((x) => x.id === a.id)?.applied, true, 'this run\'s own answer');
+  assert.deepEqual(real.foreign().map((x) => [x.sessionId, x.id]), [[ARCHIVED, 'forged-1']]);
+});
+
 test('(d) the real tower\'s own decision raises nothing, and the index marks it applied — what "answered in the tower" says, and nothing else does (D46)', async (t) => {
   const real = await realTower(t);
   real.desk.markWatching({ kind: 'page', id: 'page', label: 'page' });

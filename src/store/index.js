@@ -2169,10 +2169,17 @@ export class Index extends EventEmitter {
     return true;
   }
 
-  /** Re-reads one session right after the API changed something about it. */
+  /**
+   * Re-reads one session right after the API changed something about it. An archived entry is woken first, as detail()
+   * wakes one: a hook or a human acting on a session says it is live, and a stub is never read (refreshEntry). So the
+   * touch a route makes before it files an answer request is the tower's first read of the session, and the Answered
+   * lines already there are an earlier run's while the hook's line for this request comes after it (D92, P7a N1).
+   */
   async touch(id) {
     const e = this.entries.get(id);
-    if (e) { await this.refresh(e); this.noteStop(e); this.noteAnswers(e); e.sig = this.signature(e); }
+    if (!e) return;
+    e.stub = false;
+    await this.refresh(e); this.noteStop(e); this.noteAnswers(e); e.sig = this.signature(e);
   }
 
   /**
