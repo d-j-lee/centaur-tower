@@ -291,7 +291,8 @@ test('a strip\'s now-line has a row of its own at 1920 and 1366, the intent unde
     return { rack: Math.round(document.querySelector('.rack-pane').getBoundingClientRect().width), call: box(strip.querySelector('.strip-call')), now: box(strip.querySelector('.strip-nowline')), intent: box(strip.querySelector('.strip-intent')) };
   });
   const wrong = [];
-  // From 1200 px faces take a 12 px wider tab column (D95): the now-line's row is 12 px shorter with them, 220 px without.
+  // From 1200 px faces take a 4 px wider tab column (D95): the now-line's row box is 4 px shorter with them, 220 px
+  // without, and its words keep their room (they start where they do without a face).
   for (const faces of [null, '0'])
   for (const [width, height] of [[1920, 1080], [1366, 768], [1100, 800]]) {
     const { page, seen } = await open(t, app, { width, height, faces });

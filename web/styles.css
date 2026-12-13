@@ -552,9 +552,9 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
    strip's tab column is 26 px (32 pulled out), 4 px wider than without faces, and the disc stands at its left edge, at
    0–28 px (3–31 pulled out, so within the strip's first 32 px), under the state's glyph, which moves to the tab's top —
    with a deck open too. The name, its project, the now-line and the intent start 6 px after the column, not 10: at 32 px
-   (38 pulled out), where they start without a face. Their words keep all their room, so which of them end in an ellipsis
-   does not hang on the system's fonts (B612 draws only Latin letters, digits and a few signs; spaces, `·` and Hangul are
-   the system's) — test/unit/faces.test.js reads these rules. Measured with the scroll bars drawn, at 1280×601, 1366×633
+   (38 pulled out), where they start without a face. Their words keep all their room, so the faces cut exactly the names
+   that are cut without them, whatever fonts the system draws those in (B612 draws only Latin letters, digits and a few
+   signs; spaces, `·` and Hangul are the system's) — test/unit/faces.test.js reads these rules. Measured with the scroll bars drawn, at 1280×601, 1366×633
    and 1536×737 in Korean and in English, ten long names in each of the demo's seven strips: the faces cut the same 2 of
    the 70 (strip, name) pairs as without them (test/e2e/faces.test.js holds them to the same pairs and says the counts),
    and D79's long names keep their lines at every width measured (test/measure/rack-widths.mjs --faces). What D95 takes
