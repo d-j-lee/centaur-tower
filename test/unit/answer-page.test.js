@@ -26,7 +26,7 @@ const { settledWords, kindOf, dockWords, picksOf, notShownKey, wholeOf, headWord
 const { pendingOf, pendingWhat, gaveBackHead, gaveBackWhy } = await import('../../web/js/pending.js');
 const { waitingKey, composeLine, answerPolicyIs } = await import('../../web/js/notes.js');
 const { alarmWords, answerFacts } = await import('../../web/js/clients.js');
-const { notifyBody, notifyOptions } = await import('../../web/js/notify.js');
+const { notifyBody, notifyOptions, freshNeeds } = await import('../../web/js/notify.js');
 const { ledgerOutcome, kindWord, inTurnDecisions } = await import('../../web/js/flow.js');
 const { api } = await import('../../web/js/api.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
@@ -281,6 +281,25 @@ test('a request waiting at the band is notified as waiting in the tower, with ho
   // At the band but no time known (a health without answer): the signal's words, no tail that could be untrue.
   assert.equal(notifyBody({ code: 'question' }, { id: SID, answering: { id: 'r', kind: 'question' } }, {}), t('sig.question'));
   assert.ok(!/{\w+}/.test(t('nf.answer.request', { who: 'x', what: 'y', s: 1 })));
+});
+
+test('a question whose band request reaches the board an overview after the question itself is told again, in the tower\'s words (C6): the request at the band is part of what is new; with answering off, as before', () => {
+  setLang('ko');
+  const answerOn = { questions: true, plans: true, permissions: true, timeoutSec: 120 };
+  const row = (answering) => ({ id: SID, label: '결제', attention: [{ code: 'question', level: 3 }], ...(answering === undefined ? {} : { answering }) });
+  const first = freshNeeds(null, [{ id: SID, label: '결제', attention: [] }]);
+  // The transcript shows the question first; the desk's record of the request at the band comes one overview later.
+  const asked = freshNeeds(first.seen, [row(null)]);
+  assert.equal(asked.fresh.length, 1);
+  assert.equal(notifyBody(asked.fresh[0].a, asked.fresh[0].s, { answer: answerOn }), `${t('sig.question')} · ${t('nf.answer')}`);
+  const held = freshNeeds(asked.seen, [row({ id: 'ans-q1', kind: 'question' })]);
+  assert.equal(held.fresh.length, 1, 'the request at the band is new: told again (the same tag replaces the older notification)');
+  assert.equal(notifyBody(held.fresh[0].a, held.fresh[0].s, { answer: answerOn }), t('nf.answer.request', { who: '결제', what: t('ans.kind.question'), s: 120 }));
+  assert.equal(freshNeeds(held.seen, [row({ id: 'ans-q1', kind: 'question' })]).fresh.length, 0, 'once');
+  // Answering off: no row carries `answering`, and a need is new once, as before.
+  const off = freshNeeds(freshNeeds(first.seen, [row(undefined)]).seen, [row(undefined)]);
+  assert.equal(off.fresh.length, 0);
+  assert.deepEqual([...freshNeeds(null, [row(undefined)]).seen], [`${SID}:question`], 'the key of a need with nothing at the band, as it was');
 });
 
 // ── the ledger ───────────────────────────────────────────────────────────────────────────────────

@@ -3,8 +3,9 @@
 // size); every decision button waits for the whole record and then its moment (0.8 s, D19), a press begun before that
 // deciding nothing; a question is answered with the options it offers, in its shape, and every card can be answered from
 // the keyboard alone; "터미널에서 답하기" sends a request back, and the trace says so by its kind; a request a stop
-// settled says the stop denied it, naming nobody (W2 words F9); the composer and the connection sheet say where answers
-// are given (C8, C23). A real tower over fabricated sessions. The gate's request is the desk's own; the requests of the
+// settled says the stop denied it, naming nobody (W2 words F9), and a card a late decision met keeps its place; the
+// composer and the connection sheet say where answers are given (C8, C23), and a hidden tab is told of a request held at
+// the band (C6). A real tower over fabricated sessions. The gate's request is the desk's own; the requests of the
 // new kinds, the health's answer policy and the detail's `answering` are taken in the shapes design-answer §5 gives them,
 // answered here by the page's routes (the server package of this wave builds them): what the page sends is recorded.
 // Geometry is compared within one frame (the same script, the same fonts), never against a number of pixels. Run with
@@ -34,6 +35,26 @@ const QTEXT = '[Colour] Which colour?\n1. Red\n2. Blue — the sea\n\n[Checks] W
 const PLAN = `# 배포 계획\n\n1. 스테이징에 올린다\n2. 연기 시험을 돌린다\n3. 본 서버에 올린다\n${'- 확인 항목\n'.repeat(12)}`;
 const PERM = '{\n  "file_path": "/work/write/app.config.json",\n  "content": "{}"\n}';
 const PUSH = 'git push --force origin release';
+
+/**
+ * Stand-ins put in place before the page loads (as test/e2e/notify.test.js does): notifications on and allowed, a
+ * Notification that records what it was asked to show, and a visibility the test sets (window.__hide(true)).
+ */
+const NOTIFY_STANDINS = () => {
+  window.__shown = [];
+  let hidden = false;
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+  window.__hide = (on) => { hidden = on; document.dispatchEvent(new Event('visibilitychange')); };
+  class FakeNotification {
+    constructor(title, options = {}) { window.__shown.push({ title, body: options.body ?? '', tag: options.tag ?? '' }); this.onclick = null; }
+    close() {}
+    static requestPermission() { return Promise.resolve('granted'); }
+  }
+  FakeNotification.permission = 'granted';
+  window.Notification = FakeNotification;
+  try { localStorage.setItem('centaur.notify', '1'); } catch { /* the page then says nothing, and the test says so */ }
+};
 
 /** Four hooked sessions: one asks a question, one presents a plan, one writes a file, one pushes. */
 const fleet = () => ({
@@ -85,17 +106,20 @@ function requests() {
  * then it is among the open session's decided (approvalsDecided). The health says answering is on (`answer`); the lite
  * detail of a session with a request at the band says so (`answering`). Every other request goes to the tower.
  */
-async function open(ctx, app, { answer = { questions: true, plans: true, permissions: true, timeoutSec: 120 }, kinds = ['question', 'plan', 'permission'], viewport = { width: 1440, height: 900 } } = {}) {
+async function open(ctx, app, { answer = { questions: true, plans: true, permissions: true, timeoutSec: 120 }, kinds = ['question', 'plan', 'permission'], viewport = { width: 1440, height: 900 }, quiet = [], notifications = false } = {}) {
   const context = await browser.newContext({ viewport, locale: 'ko-KR' });
   ctx.after(() => context.close());
   context.setDefaultTimeout(10_000);
+  if (notifications) await context.addInitScript(NOTIFY_STANDINS);
   const page = await context.newPage();
   const seen = watchPage(page);
   const { heads, whole } = requests();
   const waiting = new Map(heads.filter((h) => kinds.includes(h.kind)).map((h) => [h.id, h]));
   const decided = [];
   const sent = [];
-  const fx = { page, seen, sent, waiting, decided, hold: null };
+  // quiet: sessions whose rows carry no level-3 signal yet (their need starts later, as one that starts while the page is open).
+  // bandLate: sessions whose rows do not say yet that a request waits at the band (the desk's record comes an overview late).
+  const fx = { page, seen, sent, waiting, decided, hold: null, quiet: new Set(quiet), bandLate: new Set() };
   await page.addInitScript(() => {
     // When each whole record came back to the page, and when each card's "터미널에서 답하기" first stopped saying it was not ready.
     window.__arrived = {};
@@ -134,7 +158,13 @@ async function open(ctx, app, { answer = { questions: true, plans: true, permiss
     const res = await passOn(route);
     if (!res) return;
     const o = await res.json();
-    await route.fulfill({ response: res, json: { ...o, approvals: [...(o.approvals ?? []), ...waiting.values()] } });
+    // A row says a request of its session waits at the band (`answering`, design-answer §5) — unless its record is late.
+    const row = (s) => {
+      const at = [...waiting.values()].find((h) => h.sessionId === s.id);
+      const attention = fx.quiet.has(s.id) ? (s.attention ?? []).filter((a) => a.level < 3) : s.attention;
+      return { ...s, attention, answering: at && !fx.bandLate.has(s.id) ? { id: at.id, kind: at.kind } : null };
+    };
+    await route.fulfill({ response: res, json: { ...o, sessions: (o.sessions ?? []).map(row), approvals: [...(o.approvals ?? []), ...waiting.values()] } });
   });
   await page.route((u) => u.pathname === '/api/health', async (route) => {
     const res = await passOn(route);
@@ -438,6 +468,59 @@ test('answering off, the gate\'s Allow sends the reason typed on its card, as it
   await page.waitForFunction((x) => !document.querySelector(`.approval[data-approval="${x}"]`), a.id);
   const was = app.desk.approvals.get(a.id);
   assert.deepEqual([was.decision, was.note], ['allow', '릴리스 확인함']);
+  assert.deepEqual(fx.seen.problems, []);
+});
+
+test('a plan rejected with feedback sends the feedback with the rejection (design-answer §6.6)', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  const fx = await open(ctx, app, { kinds: ['plan'] });
+  const { page, sent } = fx;
+  await page.locator('.dock-head').waitFor();
+  await unfold(page);
+  await ready(page, 'ans-p1');
+  await card(page, 'ans-p1').locator('.ans-note').fill('스테이징 전에 백업을 넣어 주세요');
+  await card(page, 'ans-p1').locator('.btn.is-deny').click();
+  await page.waitForFunction(() => !document.querySelector('.approval[data-approval="ans-p1"]'));
+  assert.deepEqual(sent, [{ id: 'ans-p1', decision: 'reject', note: '스테이징 전에 백업을 넣어 주세요', shownLength: PLAN.length }]);
+  assert.deepEqual(fx.seen.problems, []);
+});
+
+test('with questions answered at the tower, the composer of a session that asks one — none at the band — drops the tail that says the tower answers none (C8, the health\'s answer read by the page)', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  for (const [answer, key] of [[{ questions: true, plans: false, permissions: false, timeoutSec: 120 }, 'compose.waiting.cli.on'], [{ questions: false, plans: false, permissions: false, timeoutSec: 120 }, 'compose.waiting.cli']]) {
+    const fx = await open(ctx, app, { answer, kinds: [] });
+    const { page } = fx;
+    await deckOf(page, 1);
+    await page.locator('.compose-closed, .compose').first().waitFor();
+    if (await page.locator('.compose-closed').count()) await page.locator('.compose-closed').click();
+    await page.waitForFunction((want) => [...document.querySelectorAll('.compose p')].some((p) => p.textContent === want), t(key));
+    assert.deepEqual(fx.seen.problems, []);
+  }
+});
+
+test('a hidden tab is told of a question held at the band in the tower\'s words, with its time (nf.answer.request, C6) — also when the desk\'s record reaches the board an overview after the question itself', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  const fx = await open(ctx, app, { kinds: [], quiet: [ID(1)], notifications: true });
+  const { page, waiting } = fx;
+  await page.waitForTimeout(500);
+  await page.evaluate(() => window.__hide(true));
+  // The transcript shows the question before the hook files it at the band: the board first says the session asks.
+  fx.quiet.clear();
+  fx.bandLate.add(ID(1));
+  waiting.set('ans-q1', requests().heads[0]);
+  app.tower.broadcast('change', { ids: [ID(1)] });
+  await page.waitForFunction(() => window.__shown.length >= 1);
+  // Then the desk's record of the request at the band.
+  fx.bandLate.clear();
+  app.tower.broadcast('change', { ids: [ID(1)] });
+  await page.waitForFunction(() => window.__shown.length >= 2);
+  const shown = await page.evaluate(() => window.__shown);
+  const [before, after] = t('nf.answer.request', { who: '\u0000', what: t('ans.kind.question'), s: 120 }).split('\u0000');
+  assert.ok(shown[1].body.startsWith(before) && shown[1].body.endsWith(after), `the tower's words: ${JSON.stringify(shown)}`);
+  assert.equal(shown[1].tag, shown[0].tag, 'under the same tag: it replaces the notification that said to answer in the session');
   assert.deepEqual(fx.seen.problems, []);
 });
 

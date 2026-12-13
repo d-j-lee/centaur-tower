@@ -66,7 +66,11 @@ export async function setNotify(on) {
 }
 
 /**
- * The needs of the board that were not there before: every level-3 signal of every session, by session and signal.
+ * The needs of the board that were not there before: every level-3 signal of every session, by session and signal — and
+ * by the request the hook holds at the tower's band (the row's `answering`, D91), when there is one: a question the board
+ * shows before the desk's record of it reached the board is told again once that record comes, in the words of a request
+ * waiting in the tower (notifyBody, C6); its notification replaces the older under the session's tag. With nothing at the
+ * band the key is as it always was.
  * Pure. With no earlier set (the first board this page reads) nothing is new: only what starts while the page is open
  * is told.
  * @param {Set<string>|null} prev the keys seen so far
@@ -77,9 +81,10 @@ export function freshNeeds(prev, sessions) {
   const seen = new Set();
   const fresh = [];
   for (const s of Array.isArray(sessions) ? sessions : []) {
+    const band = s?.answering && typeof s.answering === 'object' && typeof s.answering.id === 'string' && s.answering.id ? `:${s.answering.id}` : '';
     for (const a of Array.isArray(s?.attention) ? s.attention : []) {
       if (!a || a.level < 3) continue;
-      const key = `${s.id}:${a.code}`;
+      const key = `${s.id}:${a.code}${band}`;
       if (seen.has(key)) continue;
       seen.add(key);
       if (prev && !prev.has(key)) fresh.push({ s, a });

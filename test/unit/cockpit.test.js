@@ -1939,3 +1939,25 @@ test('the cockpit\'s alarm line says answering\'s alarms in the page\'s words (D
   }
   setLang('ko');
 });
+
+test('an attached cockpit prints answering\'s alarm as the tower raises it, in the page\'s words with its facts (D92, D46): the alarm handler says alarmText, not the alarm\'s name', { timeout: 30_000 }, async () => {
+  const { root } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+  // With a clock of its own (tickMs) the cockpit reads the tower's stream, where alarms come.
+  const { cockpit, out } = await attached(tower, { root, home, tickMs: 60_000, cols: 400 });
+  try {
+    setLang('ko');
+    const want = t('ans.alarm.tower_file', { pid: '4242', port: '51234' });
+    // The stream is open once the tower counts this cockpit's connection among its listeners.
+    for (let i = 0; i < 250 && !(tower.tower.clients?.() ?? 1); i += 1) await new Promise((resolve) => { setTimeout(resolve, 20); });
+    await new Promise((resolve) => { setTimeout(resolve, 200); });
+    const before = out.text.length;
+    tower.tower.broadcast('alarm', { what: 'tower_file', pid: 4242, port: 51234, at: Date.now() });
+    const said = () => shown(out.text.slice(before)).find((r) => r.includes(want));
+    for (let i = 0; i < 250 && !said(); i += 1) { await new Promise((resolve) => { setTimeout(resolve, 20); }); await cockpit.settle(); }
+    assert.ok(said(), `the alarm line in the page's words: ${shown(out.text.slice(before)).join('\n')}`);
+    assert.ok(said().includes(t('ck.alarm', { text: want })), said());
+    assert.ok(!shown(out.text.slice(before)).some((r) => r.includes(t('ck.alarm', { text: 'tower_file' }))), 'never the alarm\'s bare name');
+  } finally { await cockpit.stop(); await tower.stop(); }
+});
