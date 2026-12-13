@@ -258,6 +258,54 @@ test('the stylesheet\'s face boxes are FACE_BOX pixels: the strip\'s disc and th
   assert.deepEqual(widths.filter((w) => !w.endsWith(`: ${FACE_BOX}px`)), [], 'every face box is FACE_BOX px');
 });
 
+test('from 1200 px a strip with a face starts its words where a strip without one does (D95): the tab column 4 px wider, the words 4 px nearer to it, so the name, now-line and intent keep their room whatever the fonts; the disc in the column, clear of the words', () => {
+  const css = fs.readFileSync(path.join(WEB, 'styles.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ' ');
+  /** Each selector's declarations, later rules over earlier ones, as the cascade takes rules of the same selector. */
+  const rules = new Map();
+  for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    for (const sel of m[1].split(',').map((x) => x.trim().replace(/\s+/g, ' '))) {
+      const got = rules.get(sel) ?? {};
+      for (const d of m[2].split(';')) {
+        const at = d.indexOf(':');
+        if (at > 0) got[d.slice(0, at).trim()] = d.slice(at + 1).trim();
+      }
+      rules.set(sel, got);
+    }
+  }
+  const px = (v) => { assert.match(String(v), /^-?\d+(\.\d+)?px$|^0$/, `a length in px: ${v}`); return parseFloat(v); };
+  const decl = (sel, prop) => { const v = rules.get(sel)?.[prop]; assert.ok(v !== undefined, `${sel} { ${prop} } is in the stylesheet`); return v; };
+  const firstTrack = (sel) => px(decl(sel, 'grid-template-columns').split(/\s+/)[0]);
+  /** A box's left padding: padding-left where the rule has one, else the padding shorthand's fourth, second or only value. */
+  const padLeft = (sel) => {
+    const r = rules.get(sel) ?? {};
+    if (r['padding-left'] !== undefined) return px(r['padding-left']);
+    const v = decl(sel, 'padding').split(/\s+/);
+    return px(v[3] ?? v[1] ?? v[0]);
+  };
+  const BOXES = { call: ' .strip-call', now: ' .strip-nowline', intent: ' .strip-main .strip-intent' };
+  const FACED = { call: ' > .strip-call', now: ' > .strip-main > .strip-nowline', intent: ' > .strip-main > .strip-intent' };
+  const read = [];
+  for (const w of ['.app.w-xl', '.app.w-l']) {
+    for (const cocked of [false, true]) {
+      const c = cocked ? '.is-cocked' : '';
+      const tabOff = firstTrack(`${w} .strip${c}`);
+      const tabOn = firstTrack(`${w} .strip.has-face${c}`);
+      const disc = px(decl(`${w} .strip.has-face${c} > .strip-face`, 'left'));
+      for (const box of Object.keys(BOXES)) {
+        const off = tabOff + padLeft(`${w}${BOXES[box]}`);
+        const on = tabOn + padLeft(`${w} .strip.has-face${FACED[box]}`);
+        read.push({ at: `${w}${c} ${box}`, off, on, disc: [disc, disc + FACE_BOX], tab: tabOn });
+      }
+    }
+  }
+  // The words start at 32 px (38 pulled out), with a face or without.
+  assert.deepEqual(read.filter((r) => r.on !== r.off), [], 'the words start where they do without a face');
+  assert.deepEqual([...new Set(read.map((r) => r.off))], [32, 38], 'at 32 px, 38 pulled out');
+  // The column is 26 px (32 pulled out); the disc stands in the strip's first 32 px and ends before the words start.
+  assert.deepEqual([...new Set(read.map((r) => r.tab))], [26, 32], 'the tab column with a face');
+  assert.deepEqual(read.filter((r) => r.disc[0] < 0 || r.disc[1] > 32 || r.disc[1] > r.on), [], 'the disc in the column, clear of the words');
+});
+
 test('the tower\'s own face is 녹녹이 (D96): a character the kit holds that leads no kind and is not the kit\'s stand-in, so it is never a session\'s face', () => {
   assert.equal(TOOL_FACE, 'noknogi');
   const c = CAST.characters[TOOL_FACE];
