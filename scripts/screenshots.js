@@ -76,10 +76,25 @@ async function mark(page, marks) {
 
 // ── the terminals ────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** VS Code's default dark terminal colours: the render suite's terminal model is VS Code's (test/render/harness.js). */
-const ANSI = ['#000000', '#cd3131', '#0dbc79', '#e5e510', '#2472c8', '#bc3fbc', '#11a8cd', '#e5e5e5',
-  '#666666', '#f14c4c', '#23d18b', '#f5f543', '#3b8eea', '#d670d6', '#29b8db', '#e5e5e5'];
-const TERM = { bg: '#1e1e1e', fg: '#cccccc', cw: 9, ch: 24 };
+/**
+ * The terminal pictures are drawn in dj 모시 어둠 (D99): the 16 colours, background and foreground of web/dj/terminal/ansi.json's
+ * mosi.dark, the scheme Centaur carries for Windows Terminal. Without that file the script stops: it does not draw in other
+ * colours unsaid.
+ */
+function djDark() {
+  const file = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web', 'dj', 'terminal', 'ansi.json');
+  let dark;
+  try { dark = JSON.parse(fs.readFileSync(file, 'utf8')).mosi.dark; } catch (e) { throw new Error(`${file}: ${e.message} — bring dj's terminal colours first (node scripts/dj-sync.js <dj-assets checkout>)`); }
+  const names = ['black', 'red', 'green', 'yellow', 'blue', 'purple', 'cyan', 'white'];
+  const keys = [...names, ...names.map((n) => `bright${n[0].toUpperCase()}${n.slice(1)}`), 'background', 'foreground'];
+  const bad = keys.filter((k) => !/^#[0-9a-f]{6}$/i.test(String(dark?.[k])));
+  if (bad.length) throw new Error(`${file}: mosi.dark has no colour for ${bad.join(', ')}`);
+  return dark;
+}
+const DJ_DARK = djDark();
+const ANSI = ['black', 'red', 'green', 'yellow', 'blue', 'purple', 'cyan', 'white', 'brightBlack', 'brightRed', 'brightGreen', 'brightYellow',
+  'brightBlue', 'brightPurple', 'brightCyan', 'brightWhite'].map((k) => DJ_DARK[k]);
+const TERM = { bg: DJ_DARK.background, fg: DJ_DARK.foreground, cw: 9, ch: 24 };
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /** A colour of the xterm.js buffer as CSS: default, the 16 named ones, the 256 cube and greys, or RGB. */

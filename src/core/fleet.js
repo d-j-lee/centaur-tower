@@ -1,7 +1,7 @@
 // The fleet at a glance, computed once for every surface that shows it (D46): the cockpit's footer and title, the
 // status line, `centaur glance`, the page's rack. A glance entry is one session in numbers and short words — its state
-// and how that is known, its loudest signal, its own intention, the tool running, the evidence state, the desk's counts
-// — and never a command, a tool's input or anything a hook could take for the human's word: the glance is for display
+// and how that is known, its loudest signal, its own intention, the tool running, the evidence state, the desk's counts,
+// the ids of its face (D99) — and never a command, a tool's input or anything a hook could take for the human's word: the glance is for display
 // only (D44). What it keeps of a transcript (a title, the session's own words, a tool's name) is masked before it is cut,
 // as every text that is persisted from a session is. No I/O and no clock: the time is the caller's.
 import { redact } from './redact.js';
@@ -30,6 +30,15 @@ function clip(text, max) {
 const letters = (s) => (typeof s === 'string' ? (s.match(/\p{L}/gu) ?? []).length : 0);
 /** A session's text as the glance keeps it: masked first, then cut — a cut first could keep the head of a secret. */
 const shown = (text, max) => clip(typeof text === 'string' ? redact(text) : '', max);
+/** An id of the face kit (a kind of work, a character): a short word, nothing a reader could take for a path or a control. */
+const FACE_ID = /^[A-Za-z0-9][\w-]{0,31}$/;
+/**
+ * A session's face as the tower's glance writer read it from the whole overview row, with the page's own rules (D99,
+ * D46: src/cli/tower.js): the kind of work and its character, two ids — never the name, title or north star it was read
+ * from. Anything else is none. A reader of the glance file holds an entry's face to the same rule (the file can be planted).
+ */
+export const faceOf = (f) => (f && typeof f === 'object' && typeof f.kind === 'string' && FACE_ID.test(f.kind) && typeof f.character === 'string' && FACE_ID.test(f.character)
+  ? { kind: f.kind, character: f.character } : null);
 
 /**
  * One session at a glance, from an index row (src/store/index.js summary) and its waiting approval requests. Every number
@@ -70,6 +79,8 @@ export function glanceOf(row, { approvals = [] } = {}) {
     cost: { usd: finite(row.cost?.usd) ? row.cost.usd : null, live: finite(row.cost?.usd) && row.cost.live === true },
     mode: typeof row.mode === 'string' ? clip(row.mode, 32) : null,
     unread: row.unread === true, score: finite(row.score) ? row.score : 0, rank: 0,
+    // The face the glance writer read for the session (`centaur statusline --face` draws it): its kind and character only.
+    face: faceOf(row.face),
   };
 }
 

@@ -209,6 +209,61 @@ test('the glance: fresh, stale, absent — and absent although the tower runs po
   assert.equal(check(integrations(base()), 'Glance').level, 'info');
 });
 
+test('the terminal\'s colours (D99): on Windows the dj fragment is installed (ok), or how to copy it is said (info, two PowerShell lines) and nothing is written; from WSL, no Windows path; elsewhere no such check', () => {
+  const LOCAL = 'C:\\Users\\me\\AppData\\Local';
+  const FRAGMENT = 'C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows Terminal\\Fragments\\dj-assets\\dj-assets.json';
+  const PKG = "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\centaur's tower";
+  const SOURCE = `${PKG}\\web\\dj\\terminal\\dj-assets.json`;
+  const on = (...paths) => (p) => paths.includes(p);
+  const win = (isFile, env = { LOCALAPPDATA: LOCAL }) => integrations(base({ env: { CLAUDE_CONFIG_DIR: CLAUDE, ...env }, platform: 'win32', isFile, packageDir: PKG }));
+  const home = tmpDir('centaur-home-');
+
+  const installed = win(on(FRAGMENT, SOURCE));
+  assert.deepEqual([check(installed, 'Terminal colours').level, installed.facts.wtSchemes], ['ok', true]);
+  assert.match(check(installed, 'Terminal colours').detail, /Fragments\\dj-assets/);
+  assert.match(check(installed, 'Terminal colours').detail, /dj 모시 어둠/);
+
+  const missing = win(on(SOURCE));
+  const said = check(missing, 'Terminal colours');
+  assert.deepEqual([said.level, missing.facts.wtSchemes], ['info', false]);
+  assert.ok(said.detail.includes(SOURCE), said.detail);
+  assert.ok(said.detail.includes('%LOCALAPPDATA%\\Microsoft\\Windows Terminal\\Fragments\\dj-assets\\'), said.detail);
+  assert.match(said.detail, /dj 모시 어둠/);
+  const ps = said.detail.split('\n').slice(1).map((l) => l.trim());
+  assert.deepEqual(ps, [
+    'New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\\Microsoft\\Windows Terminal\\Fragments\\dj-assets" | Out-Null',
+    `Copy-Item -LiteralPath '${SOURCE.replace("'", "''")}' -Destination "$env:LOCALAPPDATA\\Microsoft\\Windows Terminal\\Fragments\\dj-assets"`,
+  ]);
+  // Copy-Item's -Path reads [ ] as wildcards: the source is given as -LiteralPath, so a bracketed install folder is copied.
+  const BRACKETED = 'C:\\Users\\me\\[tools]\\centaur-tower';
+  const inBrackets = integrations(base({ env: { CLAUDE_CONFIG_DIR: CLAUDE, LOCALAPPDATA: LOCAL }, platform: 'win32', isFile: on(`${BRACKETED}\\web\\dj\\terminal\\dj-assets.json`), packageDir: BRACKETED }));
+  assert.ok(check(inBrackets, 'Terminal colours').detail.includes(`Copy-Item -LiteralPath '${BRACKETED}\\web\\dj\\terminal\\dj-assets.json' -Destination `), check(inBrackets, 'Terminal colours').detail);
+  // In a Windows Terminal tab (WT_SESSION) the same, whatever the name's case in the environment.
+  assert.equal(win(on(FRAGMENT, SOURCE), { WT_SESSION: 'x', LocalAppData: LOCAL }).facts.wtSchemes, true);
+  // A package without dj's fragment: nothing to copy, so no command.
+  const bare = win(() => false);
+  assert.deepEqual([check(bare, 'Terminal colours').level, bare.facts.wtSchemes], ['info', false]);
+  assert.doesNotMatch(check(bare, 'Terminal colours').detail, /Copy-Item/);
+  // No LOCALAPPDATA: where Windows Terminal reads fragments is not known.
+  const unknown = win(on(FRAGMENT, SOURCE), {});
+  assert.deepEqual([check(unknown, 'Terminal colours').level, unknown.facts.wtSchemes], ['info', null]);
+  assert.match(check(unknown, 'Terminal colours').detail, /LOCALAPPDATA/);
+
+  // Windows Terminal from WSL (Linux with WT_SESSION): the fragments are Windows', so it says to look from Windows.
+  const wsl = integrations(base({ env: { CLAUDE_CONFIG_DIR: CLAUDE, WT_SESSION: 'x', LOCALAPPDATA: LOCAL }, isFile: () => true }));
+  const fromWsl = check(wsl, 'Terminal colours');
+  assert.deepEqual([fromWsl.level, wsl.facts.wtSchemes], ['info', null]);
+  assert.match(fromWsl.detail, /centaur doctor --integrations in Windows/);
+  assert.doesNotMatch(fromWsl.detail, /LOCALAPPDATA|Copy-Item|New-Item|\\/);
+  // Elsewhere there is no such check.
+  for (const r of [integrations(base()), integrations(base({ platform: 'darwin' }))]) {
+    assert.equal(check(r, 'Terminal colours'), undefined);
+    assert.equal(r.facts.wtSchemes, null);
+  }
+  integrations(base({ env: { LOCALAPPDATA: home }, platform: 'win32', home }));
+  assert.deepEqual(fs.readdirSync(home), [], 'nothing written');
+});
+
 test('what the environment holds is shown marked, and reading changes no file', () => {
   const home = tmpDir('centaur-home-');
   const r = integrations(base({ env: { TERM_PROGRAM: `vscode\u001b]2;owned\u0007${'x'.repeat(200)}` }, home }));
@@ -245,7 +300,7 @@ test('doctor --integrations adds its section and keeps the exit code of doctor w
     const got = JSON.parse(withIt.stdout);
     assert.deepEqual(got.checks, JSON.parse(plain.stdout).checks, 'doctor\'s own checks are the same');
     assert.equal(JSON.parse(plain.stdout).integrations, undefined);
-    assert.deepEqual(Object.keys(got.integrations.facts).sort(), ['claude', 'glance', 'glanceAgeMs', 'node', 'platform', 'progress', 'remote', 'ring', 'ringWhy', 'statusLine', 'termProgram', 'tower', 'wtSession']);
+    assert.deepEqual(Object.keys(got.integrations.facts).sort(), ['claude', 'glance', 'glanceAgeMs', 'node', 'platform', 'progress', 'remote', 'ring', 'ringWhy', 'statusLine', 'termProgram', 'tower', 'wtSchemes', 'wtSession']);
     assert.ok(got.integrations.checks.every((c) => ['ok', 'warn', 'info'].includes(c.level)), 'no FAIL: what it finds is not doctor\'s to fail on');
     assert.deepEqual([got.integrations.facts.statusLine, got.integrations.facts.claude, got.integrations.facts.wtSession], [[], null, false], 'what it was given, not this machine');
     const text = await doctor({ integrations: true }, dir);

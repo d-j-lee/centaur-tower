@@ -123,6 +123,9 @@
     "web/cast/somi/bust/working-blink.png": "809bc30fb778f47dde57deb0402a6ceaeb6c59d1fdeb96caeed37c82819dac08",
     "web/cast/somi/bust/working.png": "fb0e05c44a30789b32c71325d7e945d1bef4751e8f27b01f9ce5e4abcd695969",
     "web/cast/somi/bust/your_turn.png": "da52d3f6ffd6d51872266fbbfac79821083e3d583966faa0a7152532fc49b602",
+    "web/dj/terminal/ansi.json": "194bf029c73039b3ca5957b83c7987847a1967785d5a9d8345cd700975bd6c88",
+    "web/dj/terminal/dj-assets.json": "9f1add21c26caf2d581e47b249a028168794cbede117802c13fb286d2f0f839a",
+    "web/dj/terminal/faces.json": "0883ec37dea065bc00072a4e24f7c9a25f03e312f0392a9681324971a0154e7d",
     "web/dj/theme.css": "061e7ba3425b44e091deac1e93c8ba4f5cc216d0cf514050c868e88c9b4079dd"
   }
 }

@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import { Index, pidAlive } from '../store/index.js';
 import { State } from '../store/state.js';
@@ -155,12 +155,53 @@ function consoleKeys(input, { page, terminal, say, hint, clock, foreground }) {
 }
 
 /**
+ * Each session's face for the glance (D99), read once here from its whole overview row with the page's own rules — the
+ * kit's data and rules (web/cast: cast.json, cast.js classify) and the page's faceMaker (web/js/faces.js, D46) — so that
+ * `centaur statusline --face` shows the character the page shows for the same session. A glance entry could not say it:
+ * it has no north star, no shape of the work and keeps no short title, and the page reads the kind from all of them. Only
+ * the kind and the character go into the glance (src/core/fleet.js glanceOf), never the words they were read from. Like
+ * the page, it keeps a kind read before through a moment with nothing to read, for as long as this tower runs: the status
+ * line agrees with a page whose faces were on and drew this session's face before such a moment. Any other page (loaded
+ * after it, a strip that drew no face for a blank title, faces switched off and on again) or a tower started after it reads
+ * the kind afresh and may draw another, as two pages loaded at different times may (D99's cost).
+ * The kit is loaded with import(): an install without web/cast still starts, its glance without faces.
+ * @param {{web?:string, read?:(file:string)=>string}} [o] web: where the kit is (the page's own folder unless a test says
+ *   otherwise); both its data and its rules come from there, the page's faceMaker from the tower's own web/js
+ * @returns {Promise<((row:object) => {kind:string, character:string}|null) | null>} null without a kit that reads
+ */
+export async function glanceFaces({ web = WEB_DIR, read = (p) => fs.readFileSync(p, 'utf8') } = {}) {
+  try {
+    const cast = JSON.parse(read(path.join(web, 'cast', 'cast.json')));
+    if (!cast || typeof cast !== 'object' || typeof cast.characters !== 'object' || cast.characters === null || !Array.isArray(cast.roles)) return null;
+    const kit = await import(pathToFileURL(path.join(web, 'cast', 'cast.js')).href);
+    if (typeof kit.classify !== 'function' || !kit.BASIS || typeof kit.BASIS !== 'object') return null;
+    const { faceMaker } = await import('../../web/js/faces.js');
+    const faces = faceMaker(cast, { BASIS: kit.BASIS, classify: kit.classify });
+    return (row) => { const f = faces.of(row); return f ? { kind: f.kind, character: f.character } : null; };
+  } catch { return null; }
+}
+
+/**
+ * The glance file (src/cli/glance.js glanceFileOf) with each session's face (glanceFaces) read from its overview row: the
+ * overview is made once, and each row goes to the glance with its face beside it. Without faces, the glance as it is.
+ * @param {{index:object, faces?:Function|null}} o and what glanceFileOf takes
+ */
+export function glanceFileWithFaces({ index, faces = null, ...rest }) {
+  const faced = !faces ? index : {
+    overview: () => { const view = index.overview(); return { ...view, sessions: view.sessions.map((row) => ({ ...row, face: faces(row) })) }; },
+    account: (now) => index.account(now),
+  };
+  return glanceFileOf({ index: faced, ...rest });
+}
+
+/**
  * The glance file (D44): made from the index and the desk when a session changed (the index says so) or every
  * GLANCE_REMAKE_MS, handed to writeGlance every tick — which writes it when what it says changed and otherwise only keeps
  * it fresh — and removed while the policy says glance.write: false. A failure to write is said once, until it is written.
+ * Each session's face is read as the glance is made (glanceFileWithFaces, D99).
  * @returns the timer
  */
-function startGlance({ index, desk, state, home, log, wrote, onTick = () => {} }, everyMs) {
+function startGlance({ index, desk, state, home, log, wrote, faces = null, onTick = () => {} }, everyMs) {
   let prev = null;
   let made = null;
   let madeAt = -Infinity;
@@ -182,7 +223,7 @@ function startGlance({ index, desk, state, home, log, wrote, onTick = () => {} }
       if (!made || changed || now - madeAt >= GLANCE_REMAKE_MS || now < madeAt) {
         changed = false;
         madeAt = now;
-        const next = glanceFileOf({ index, desk, state, now, prev });
+        const next = glanceFileWithFaces({ index, faces, desk, state, now, prev });
         prev = next.fleet;
         made = next.file;
       }
@@ -334,7 +375,9 @@ export async function runTower(opts = {}) {
     beat();
     heartbeat = setInterval(beat, opts.heartbeatMs ?? HEARTBEAT_MS);
     heartbeat.unref?.();
-    glancing = startGlance({ index, desk, state, home, log, wrote: (on) => { glanced = on; }, onTick: opts.onGlance }, opts.glanceMs ?? GLANCE_TICK_MS);
+    const faces = await glanceFaces();
+    stillWanted();
+    glancing = startGlance({ index, desk, state, home, log, faces, wrote: (on) => { glanced = on; }, onTick: opts.onGlance }, opts.glanceMs ?? GLANCE_TICK_MS);
 
     const input = opts.quiet ? null : opts.input !== undefined ? opts.input : process.stdin.isTTY ? process.stdin : null;
     const keysLine = '  keys    t, then the digit it shows (each with Enter): a page link or a terminal ticket · Ctrl-C: stop';

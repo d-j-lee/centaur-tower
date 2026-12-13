@@ -19,6 +19,7 @@ import { writeGlance, readGlance, GLANCE_SCHEMA } from '../../src/store/glance.j
 import { readIntake } from '../../src/store/intake.js';
 import { State } from '../../src/store/state.js';
 import { parseArgs, OPTIONS } from '../../src/cli/args.js';
+import { termFaces } from '../../src/cli/termface.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SID = '44444444-aaaa-4bbb-8ccc-000000000004';
@@ -1282,4 +1283,148 @@ test('a wrong option typed with the setup is the typer\'s mistake: a usage error
   assert.equal(inLine.code, 0);
   assert.match(inLine.out, /the command in settings\.json has a wrong option/);
   assert.equal(inLine.err, '');
+});
+
+// ── --face (D99) ───────────────────────────────────────────────────────────────────────────────────
+const DUDEO = 'ᕦ(ᵒᴥᵒ)ᕤ';
+/** The face of a character as termFaces gives it: dudeo's, and none for any other. */
+const dudeoOnly = (character) => (character === 'dudeo' ? DUDEO : null);
+const faced = (o = {}) => entry({ face: { kind: 'build', character: 'dudeo' }, ...o });
+
+test('--face: this session\'s face first, in no colour (D78), then the line in the room the face leaves; the second row as it was', () => {
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const home = homeWith([other, faced()]);
+    const at = (cols, face = null, rows = 1) => statusRows({ text: stdin(), home, now: NOW, cols, rows, write: false, face }).rows;
+    const [first, second] = at(200, dudeoOnly, 2);
+    assert.deepEqual(first.slice(0, 2), [['', DUDEO], ['', ' ']], `${lang}: the face and one space, neither coloured`);
+    assert.deepEqual(first.slice(2), at(200)[0], `${lang}: then the line as it is without the face`);
+    assert.deepEqual(second, at(200, null, 2)[1], `${lang}: the second row has no face`);
+    // The face and its space come off the room first (8 cells here): the rest is the line as it is in that much less room.
+    for (const cols of [60, 80, 124]) {
+      const row = at(cols, dudeoOnly)[0];
+      assert.deepEqual(row.slice(2), at(cols - cells(DUDEO) - 1)[0], `${lang} ${cols}`);
+      assert.ok(widthOf(row) <= cols - 4, `${lang} ${cols}: ${paint(row)}`);
+    }
+  }
+});
+
+test('--face: with fewer than 40 cells left beside it the face goes whole, and the line is the one without it (D70: decoration first)', () => {
+  setLang('ko');
+  const home = homeWith([faced()]);
+  const at = (cols, face = null) => statusRows({ text: stdin(), home, now: NOW, cols, write: false, face }).rows[0];
+  // COLUMNS less the 4 cells of Claude Code's margin, less the face and its space: 40 is enough, 39 is not.
+  const edge = 4 + cells(DUDEO) + 1 + 40;
+  assert.deepEqual(at(edge, dudeoOnly).slice(0, 2), [['', DUDEO], ['', ' ']]);
+  assert.deepEqual(at(edge - 1, dudeoOnly), at(edge - 1), 'one cell less: no face, the line as it is');
+  assert.deepEqual(at(30, dudeoOnly), at(30));
+});
+
+test('--face: no face for a session whose entry has none, a character with no face, a face function that throws — and a planted id picks nothing', () => {
+  setLang('ko');
+  const base = (home) => statusRows({ text: stdin(), home, now: NOW, cols: 124, write: false }).rows;
+  const withFace = (home, face) => statusRows({ text: stdin(), home, now: NOW, cols: 124, write: false, face }).rows;
+  const plain = homeWith([entry()]);
+  assert.deepEqual(withFace(plain, dudeoOnly), base(plain), 'an entry with no face');
+  const home = homeWith([faced()]);
+  assert.deepEqual(withFace(home, () => null), base(home), 'a character with no face');
+  assert.deepEqual(withFace(home, () => { throw new Error('broken'); }), base(home), 'a face function that throws');
+  assert.deepEqual(withFace(home, null), base(home), 'no --face');
+  // The glance can be planted (D44): a face that is not two ids is none, and an id only picks among dj's faces.
+  for (const face of [{ kind: 'build', character: '__proto__' }, { kind: 'build', character: 'toString' }, 'dudeo', { character: 'dudeo' }]) {
+    const planted = homeWith([entry({ face })]);
+    assert.deepEqual(withFace(planted, termFaces()), base(planted), JSON.stringify(face));
+  }
+  // A session the tower does not know: no character, no face.
+  const stranger = homeWith([other]);
+  assert.deepEqual(withFace(stranger, dudeoOnly), base(stranger));
+});
+
+test('--face on a stale glance: the face is dimmed with the rest of the line', () => {
+  setLang('ko');
+  const home = homeWith([faced()]);
+  const { rows } = statusRows({ text: stdin(), home, now: T0 + 21_000, cols: 124, write: false, face: dudeoOnly });
+  assert.deepEqual(rows[0].slice(0, 2), [['dim', DUDEO], ['dim', ' ']]);
+  assert.ok(rows[0].every((p) => p[0] === 'dim'), 'every piece dimmed');
+});
+
+test('--face, the command: the face of this session\'s character from web/dj/terminal/faces.json; without --face nothing more is read', async () => {
+  const home = homeNow([faced()]);
+  const want = JSON.parse(fs.readFileSync(path.join(ROOT, 'web/dj/terminal/faces.json'), 'utf8')).faces.dudeo.face;
+  const on = await run({ home, face: true }, stdin(), { COLUMNS: '200' });
+  assert.ok(on.startsWith(`${want} ● shop-api`), on);
+  const off = await run({ home }, stdin(), { COLUMNS: '200' });
+  assert.ok(off.startsWith('● shop-api'), off);
+  assert.equal(on, `${want} ${off}`);
+  assert.deepEqual(parseArgs(['--face'], OPTIONS.statusline), { _: [], face: true });
+  const help = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), '--help'], { encoding: 'utf8' }).stdout;
+  const options = help.slice(help.indexOf('Options (statusline)'), help.indexOf('Options (glance)'));
+  assert.match(options, /^ {2}--face {16}Put the face of the session's kind of work first \(dj kit, no colour\)$/m);
+});
+
+test('the entry printed for the settings carries --face: typed with it, or kept from centaur\'s entry in effect', async () => {
+  const file = '/home/me/.claude/settings.json';
+  const NEW = 'node /new/place/bin/centaur.js statusline';
+  const entryOf = (text) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).statusLine.command;
+  const printed = (found, given = null) => entryOf(setupText({ platform: 'linux', binPath: '/new/place/bin/centaur.js', found, given }));
+  const ours = (command) => [{ scope: 'user', file, command, ours: true }];
+  assert.equal(printed([], { face: true }), `${NEW} --face`);
+  assert.equal(printed([], { face: false }), NEW);
+  assert.equal(printed(ours('centaur statusline --rows 2 --face --then x')), `${NEW} --rows 2 --face --then x`);
+  assert.equal(printed(ours('centaur statusline --face')), `${NEW} --face`);
+  assert.equal(printed(ours('centaur statusline --rows 2'), { face: true }), `${NEW} --rows 2 --face`);
+  assert.equal(printed(ours('centaur statusline --no-face')), NEW);
+  assert.equal(printed([{ scope: 'user', file, command: '~/.claude/my-line.sh', ours: false }], { face: true }), `${NEW} --face --then '~/.claude/my-line.sh'`);
+  // --no-face typed with --setup takes the face out of an entry that had it, as a typed --rows replaces the entry's.
+  assert.equal(printed(ours('centaur statusline --face'), { face: false }), NEW);
+  assert.equal(printed(ours('centaur statusline --rows 2 --face --then x'), { face: false }), `${NEW} --rows 2 --then x`);
+  assert.equal(printed(ours('centaur statusline --rows 2'), { face: false }), `${NEW} --rows 2`);
+  // Through the command, the setup reading the settings it is given.
+  const claude = tmpDir('centaur-claude-');
+  const setup = async (opts, command = null) => {
+    let out = '';
+    const read = (f) => (command && f === path.join(claude, 'settings.json') ? { statusLine: { type: 'command', command } } : null);
+    await runStatusline({ setup: true, ...opts }, { out: { write: (s) => { out += s; } }, env: { CLAUDE_CONFIG_DIR: claude, PATH: '', CENTAUR_LANG: 'en' }, read, list: () => [] });
+    return strip(out);
+  };
+  assert.match(await setup({ face: true }), / statusline --face"/);
+  assert.match(await setup({}, 'centaur statusline --face'), / statusline --face"/, 'kept from the entry in effect');
+  assert.match(await setup(parseArgs(['--no-face'], OPTIONS.statusline), 'centaur statusline --face'), / statusline"/, '--no-face takes it out');
+});
+
+test('--setup names a --face it could not carry: an entry whose words run no centaur status line it can read', () => {
+  setLang('en');
+  const file = '/home/me/.claude/settings.json';
+  const NEW = 'node /new/place/bin/centaur.js statusline';
+  const text = (command) => setupText({ platform: 'linux', binPath: '/new/place/bin/centaur.js', found: [{ scope: 'user', file, command, ours: true }] });
+  const entryOf = (t) => JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)).statusLine.command;
+  for (const [command, left] of [['my-centaur statusline --face', '--face'], ['my-centaur statusline --rows 2 --face', '--rows, --face'], ['centaur statusline --face --bogus', '--face, --bogus']]) {
+    const said = text(command);
+    assert.equal(entryOf(said), NEW, command);
+    assert.ok(said.includes(`Some of what the entry in ${file} gives centaur could not be carried into this one (${left})`), `${command}\n${said}`);
+  }
+});
+
+test('--setup does not name as left behind what was typed with it: the printed entry already says what was asked', () => {
+  setLang('en');
+  const file = '/home/me/.claude/settings.json';
+  const text = (command, given) => setupText({ platform: 'linux', binPath: '/new/place/bin/centaur.js', found: [{ scope: 'user', file, command, ours: true }], given });
+  const entryOf = (t) => JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)).statusLine.command;
+  const leftOf = (t) => /could not be carried into this one \(([^)]*)\)/.exec(t)?.[1] ?? null;
+  const NEW = 'node /new/place/bin/centaur.js statusline';
+  // [entry in effect (unreadable, or read), typed with --setup, the entry printed, what the warning still names]
+  for (const [command, given, entry, left] of [
+    ['my-centaur statusline --face', { face: false }, NEW, null],
+    ['my-centaur statusline --face', { face: true }, `${NEW} --face`, null],
+    ['my-centaur statusline --rows 2', { rows: '1' }, `${NEW} --rows 1`, null],
+    ['my-centaur statusline --rows 2 --face', { rows: '1' }, `${NEW} --rows 1`, '--face'],
+    ['my-centaur statusline --home /x --face', { home: '/y', face: false }, `${NEW} --home /y`, null],
+    ['centaur statusline --home "$HOME/x"', { home: '/y' }, `${NEW} --home /y`, null],
+    ['centaur statusline --home "$HOME/x"', null, NEW, '--home'],
+    ['centaur statusline --no-face --bogus', { face: true }, `${NEW} --face`, '--bogus'],
+  ]) {
+    const said = text(command, given);
+    assert.equal(entryOf(said), entry, `${command} ${JSON.stringify(given)}`);
+    assert.equal(leftOf(said), left, `${command} ${JSON.stringify(given)}\n${said}`);
+  }
 });
