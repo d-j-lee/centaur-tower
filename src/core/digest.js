@@ -12,6 +12,7 @@
 // Everything the transcript wrote — a session id too — is untrusted text: quoted inside the fence, on one line.
 import { redact, sha256, MASK } from './redact.js';
 import { observedBasis } from './jobs.js';
+import { ANSWER_KINDS } from './answer.js';
 import { ko as KO_STRINGS, en as EN_STRINGS } from '../../web/js/strings/assist.js';
 
 const DIGEST_KINDS = Object.freeze(['brief', 'decide', 'drift', 'fleet']);
@@ -326,11 +327,12 @@ function sessionParts(d, { w, q, qid, now, fence, kind, include }) {
 
   const attention = list(d.attention).map((a, i) => `- A${i + 1} ${word(a.code) || '?'} · ${w.level} ${num(a.level) ?? '?'}${num(a.since) !== null ? ` · ${hhmm(a.since)}${w.since}` : ''}${asText(a.text) ? ` ${q(a.text, REPORT_MAX)}` : ''}`);
 
-  // What the tower itself holds: approvals by rule, directives waiting.
+  // What the tower itself holds: approvals by rule, directives waiting. An answer request (D91: a question, a plan, a
+  // permission check) waits as a gate request does, and its decisions are grouped by its kind (design-answer §6.5).
   const waiting = list(d.approvals).length;
   const byRule = new Map();
   for (const a of list(d.approvalsDecided)) {
-    const rule = asText(a?.rule) || '?';
+    const rule = (ANSWER_KINDS.includes(a?.kind) ? a.kind : asText(a?.rule)) || '?';
     const row = byRule.get(rule) ?? { allow: 0, deny: 0, other: 0 };
     row[a?.decision === 'allow' ? 'allow' : a?.decision === 'deny' ? 'deny' : 'other'] += 1;
     byRule.set(rule, row);

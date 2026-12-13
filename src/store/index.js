@@ -337,6 +337,11 @@ const MODE_WORD = /^[A-Za-z]{1,20}$/;
 /** "Every address", and the one a hook on this machine reaches it by (src/cli/tower.js WILDCARDS); no address is loopback. */
 const WILD = { '0.0.0.0': '127.0.0.1', '::': '::1' };
 const reachedAt = (host) => (typeof host === 'string' && net.isIP(host) ? WILD[host] ?? host : '127.0.0.1');
+/** The hook state's last Answered line as a detail carries it: {n, id, kind, outcome, ts}, or null when none was read. */
+const lastAnsweredOf = (hook) => {
+  const l = hook.answered.at(-1);
+  return l ? { n: l.n, id: l.id, kind: l.kind, outcome: l.outcome, ts: l.ts } : null;
+};
 /** The Notification types that open and close an MCP server's request for input (hooks.md, document grade). */
 const ELICIT_OPEN = new Set(['elicitation_dialog', 'elicitation_url_dialog']);
 const ELICIT_CLOSE = new Set(['elicitation_complete', 'elicitation_response']);
@@ -997,7 +1002,7 @@ export class Index extends EventEmitter {
     // line moves stoppedAt and may close a permission prompt. The desk's stop, and what the index sees of it, too (D85).
     const gave = typeof this.desk.lastGaveBack === 'function' ? this.desk.lastGaveBack(e.id) ?? '' : '';
     return [e.session.rev, agents, r?.status, r?.alive, unchecked, r?.checked, r?.updatedAt, e.hook.count, tasks, num(this.desk.approvalsFor(e.id)) ?? 0, e.seen, num(pin.updatedAt) ?? '', pin.confirmed === true, directives, e.stub, e.error, e.runs.signature(), e.intakeStamp ?? '',
-      e.hook.stoppedAt ?? '', e.hook.permissionSince ?? '', gave, this.stopSignature(e), e.appliedN ?? 0].join('|');
+      e.hook.stoppedAt ?? '', e.hook.permissionSince ?? '', gave, this.stopSignature(e), e.appliedN ?? 0, e.hook.answeredN].join('|');
   }
 
   /** The desk's stop for this session as a view shows it, folded into a word for signature(). */
@@ -1906,7 +1911,11 @@ export class Index extends EventEmitter {
       northStarFull: pin ?? (first ? { text: first.text, source: 'first-prompt', updatedAt: first.ts } : null),
       seenAt: e.seen || null, approvalsDecided: this.approvalsDecided(id),
       directives: this.desk.listDirectives(id), approvals: this.desk.pendingApprovals().filter((a) => a.sessionId === id),
-      hook: { count: e.hook.count, last: e.hook.last, permissionSince: this.openPermission(e), endedAt: e.hook.endedAt, elicitSince: e.hook.elicitSince, quota: e.hook.quota, interruptedAt: e.hook.interruptedAt, stoppedAt: e.hook.stoppedAt },
+      hook: { count: e.hook.count, last: e.hook.last, permissionSince: this.openPermission(e), endedAt: e.hook.endedAt, elicitSince: e.hook.elicitSince, quota: e.hook.quota, interruptedAt: e.hook.interruptedAt, stoppedAt: e.hook.stoppedAt,
+        // The session's last Answered line (D91), as the watch tells it: a request that went to the terminal because nobody
+        // watched has no record on the desk, and only this line says so (src/cli/lines.js viewOf). No tower identity. None
+        // while no hook wrote one (answering off): the detail is as it was.
+        ...(e.hook.answered.length ? { lastAnswered: lastAnsweredOf(e.hook) } : {}) },
       // The desk's last stop for it, with whether it is not reaching the session (D85).
       stop: this.stopDetail(e),
       drift: s.drift.unknown, thinkingMs: s.counts.thinkingMs,
