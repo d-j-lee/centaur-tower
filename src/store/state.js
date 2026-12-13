@@ -173,7 +173,8 @@ const CHOICES = [['assist', 'settingSources', ['user', 'user,project', 'local']]
 // A model name goes on the assisting session's command line: letters, digits and . [ ] _ - only; empty means Claude Code's default.
 const MODEL = /^[A-Za-z0-9.[\]_-]{0,64}$/;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const shown = (v) => { const text = JSON.stringify(v) ?? String(v); return text.length > 60 ? `${text.slice(0, 60)}…` : text; };
+// JSON prints a number too large for it (1e309, read as Infinity) as null, which the file does not hold.
+const shown = (v) => { const text = (typeof v === 'number' && !Number.isFinite(v) ? String(v) : JSON.stringify(v)) ?? String(v); return text.length > 60 ? `${text.slice(0, 60)}…` : text; };
 
 /** Why the gate could not apply a rule the user wrote, or null when it can. */
 function ruleFlaw(rule) {

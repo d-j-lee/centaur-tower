@@ -109,7 +109,12 @@ test('policy: a number too large for JSON to hold, which it reads as Infinity, f
     const problems = state.configProblems();
     assert.equal(problems.length, 1, `${text}: ${problems.join(' | ')}`);
     assert.ok(problems[0].startsWith(`${section}.${key} must be a whole number from `), `${text}: ${problems[0]}`);
+    // The message names what the file held. JSON would print null, which the file does not hold.
+    const read = text.includes('-1e309') ? '-Infinity' : 'Infinity';
+    assert.ok(problems[0].includes(` — read ${read} as `), `${text}: ${problems[0]}`);
   }
+  // The same holds for the keys that were there before.
+  assert.deepEqual(policy('{"directives":{"chain":1e309}}').configProblems(), ['directives.chain must be a whole number from 0 to 8 — read Infinity as 1']);
 });
 
 test('policy: a wrong answering, waking or terminal-opening value says what it must be and what was read instead', () => {

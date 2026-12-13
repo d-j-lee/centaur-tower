@@ -253,6 +253,22 @@ test('gate: the hook stops the question and plan tools before the gate, not only
   assert.deepEqual(gateReads, ['Agent', 'Workflow', 'Bash'], 'only the tools the gate sees reach gate(), which reads the gate policy first');
 });
 
+test('gate: with a tower up and no one watching, the dispatch still keeps the question and plan tools from gate() — the gated ones are asked at once (D88)', async (t) => {
+  // The tower-up state is the only one where the gate decides anything, so the dispatch is pinned there too.
+  const e = await env(t, { tower: true, config: { gate: { extraRules: [{ id: 'everything', tool: '.*', pattern: '.' }] } } });
+  const read = e.state.config.bind(e.state);
+  const gateReads = [];
+  let calling = null;
+  e.state.config = () => new Proxy(read(), { get: (cfg, key) => { if (key === 'gate') gateReads.push(calling); return Reflect.get(cfg, key); } });
+  for (const [tool, input] of [...ANSWERS, ...STARTS, ['Bash', { command: 'ls' }]]) {
+    calling = tool;
+    const out = await e.run({ hook_event_name: 'PreToolUse', tool_name: tool, tool_use_id: `u-${tool}`, tool_input: input });
+    assert.equal(decision(out), ANSWERS.some(([name]) => name === tool) ? null : 'ask', tool);
+  }
+  // The tower in this process shares the State and reads the gate policy again for each gated call.
+  assert.deepEqual([...new Set(gateReads)], ['Agent', 'Workflow', 'Bash'], 'only the tools the gate sees reach gate()');
+});
+
 test('gate: with no tower running, agent starts and the answer tools pass as before, whatever the rules say', async (t) => {
   const e = await env(t, { config: { gate: { extraRules: [{ id: 'everything', tool: '.*', pattern: '.' }] } } });
   for (const [tool, input] of [...STARTS, ...ANSWERS, ['Bash', { command: 'git push --force origin main' }]]) {
