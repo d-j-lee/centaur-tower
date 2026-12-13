@@ -2,10 +2,11 @@
 // the view popover (D97), and that choice stays in this browser. From 1200 px each strip's tab column is 34 px wide (40
 // pulled out) and holds, under the state's glyph, a 28 px disc of the session's face — the head of the kind's still
 // picture, zoomed — deck open or not; the expression is its state, the alarm of its now-line first. It takes none of a
-// strip's height and none of its name: a name as long as a fleet's takes the lines it takes without a face (only the
-// now-line, the intent and the project are 12 px shorter). From 981 to 1199 px the strips draw none; the deck's head draws
-// the same disc from 981 px on its line of facts and grows by nothing; the title says the kind, never the character's
-// name. Off, the page asks for nothing of them: its modules are the boot graph, and nothing under /cast/. The places are
+// strip's height of its own, but 12 px of its width: each strip's own name keeps its lines, and a fleet's long name, never
+// cut on its first line, can take its second line or end in an ellipsis where it is whole without a face — measured with
+// the scroll bars drawn and said in the run's output (D95 partly replaces D79). From 981 to 1199 px the strips draw none;
+// the deck's head draws the same disc from 981 px on its line of facts and grows by nothing; the title says the kind,
+// never the character's name. Off, the page asks for nothing of them: its modules are the boot graph, and nothing under /cast/. The places are
 // the switch's: nothing moves when the pictures arrive, a picture that does not load leaves its place empty, a kit that
 // does not come gives the places back, and a picture is fetched only where it is drawn. The tower's own face (D96, 녹녹이)
 // stands on the empty rack, on a quiet briefing and on the locked page, one on a screen, never where something waits; a
@@ -86,10 +87,11 @@ const NAMES = ['fix/checkout-timeout-retry-logic', 'feat/refund-api-partial-refu
  * frame, the strip's own name put back after. `differ`: what breaks D79 as D95 leaves it (the strip's own name changed, a
  * long name cut on its first line, more than two lines or one line taller); `costs`: where the face's 12 px cost a long
  * name a second line or its tail (measured, not refused: D95 partly replaces D79); `n` how many strips were read;
- * `narrower` the now-lines' widths lost to the face (12 px).
+ * `pairs` the (strip, fleet name) pairs read and `wholeOff` how many of them are whole without the face; `narrower` the
+ * now-lines' widths lost to the face (12 px).
  */
 const nameRoom = (page) => page.evaluate((names) => {
-  const out = { n: 0, differ: [], costs: [], narrower: new Set() };
+  const out = { n: 0, pairs: 0, wholeOff: 0, differ: [], costs: [], narrower: new Set() };
   for (const s of document.querySelectorAll('.rack-pane a.strip.has-face')) {
     const f = s.querySelector(':scope > .strip-face');
     const b = s.querySelector('.strip-call > b');
@@ -115,7 +117,8 @@ const nameRoom = (page) => page.evaluate((names) => {
       if (own ? JSON.stringify(on) !== JSON.stringify(off) || on.cut : (on.cut && lines(on) < 2) || lines(on) > 2 || on.strip - off.strip > 21) {
         out.differ.push(`${s.dataset.session.slice(0, 8)} ${name ?? '(its own)'}: ${JSON.stringify(off)} without the face, ${JSON.stringify(on)} with`);
       }
-      if (!own && JSON.stringify(on) !== JSON.stringify(off)) out.costs.push(`${s.dataset.session.slice(0, 8)} ${name}: ${on.cut ? 'cut' : 'a second line'}`);
+      if (!own) { out.pairs += 1; if (!off.cut) out.wholeOff += 1; }
+      if (!own && JSON.stringify(on) !== JSON.stringify(off)) out.costs.push(`${s.dataset.session.slice(0, 8)} ${name}: ${on.cut && !off.cut ? 'cut' : on.cut ? 'cut, as without the face' : 'a second line'}`);
     }
     b.replaceChildren(...kids);
   }
@@ -157,13 +160,17 @@ const form = async (page, width, w, height = 768) => {
   await page.waitForFunction((c) => document.querySelector('.app')?.classList.contains(c), `w-${w}`);
 };
 
-test('faces are on by default: at 1280×601, 1366×633 and 1536×737 (1920 at 150, 125 %) in Korean and English, every strip — board or deck open — holds a still 28 px disc of its kind\'s face in its tab column, clear of the glyph, with its state\'s expression; each strip\'s own name keeps its lines, a fleet\'s long name is never cut on its first line, and the now-line is 12 px shorter', { timeout: 180_000 }, async (t) => {
+test('faces are on by default: at 1280×601, 1366×633 and 1536×737 (1920 at 150, 125 %) in Korean and English, the scroll bars drawn, every strip — board or deck open — holds a still 28 px disc of its kind\'s face in its tab column, clear of the glyph, with its state\'s expression; each strip\'s own name keeps its lines, a fleet\'s long name is never cut on its first line, and the now-line is 12 px shorter; what the 12 px cost a fleet\'s names is said in the run\'s output', { timeout: 180_000 }, async (t) => {
   const app = await runTower({ demo: true, port: 0, quiet: true });
   t.after(() => app.stop());
+  // Scroll bars drawn, as D79's layout tests measure: the rack's room is what a desktop browser leaves it (15 px less).
+  const barred = await launchBrowser({ ignoreDefaultArgs: ['--hide-scrollbars'] });
+  t.after(() => barred.close());
   const names = Object.values(CAST.characters).map((c) => c.name);
   const wrong = [];
+  const cost = { pairs: 0, cut: 0, whole: 0 };
   for (const locale of ['ko-KR', 'en-US']) {
-    const ctx = await context(t, { width: 1280, height: 601, locale });
+    const ctx = await context(t, { width: 1280, height: 601, locale, browserFrom: barred });
     const page = await ctx.newPage();
     const seen = watchPage(page);
     await page.goto(app.url);
@@ -192,8 +199,12 @@ test('faces are on by default: at 1280×601, 1366×633 and 1536×737 (1920 at 15
           const room = await nameRoom(page);
           if (room.n < 7) wrong.push(`${at}: ${room.n} strips drew a face`);
           wrong.push(...room.differ.map((d) => `${at}: ${d}`));
-          // What the 12 px cost a long name, said in the run's output (D95's cost, for VERIFICATION).
+          // What the 12 px cost a long name, said in the run's output (D95's cost, for VERIFICATION): which names a face cuts
+          // that are whole without it, and which take a second line.
           if (room.costs.length) t.diagnostic(`${at}: the face cost ${room.costs.join('; ')}`);
+          cost.pairs += room.pairs;
+          cost.cut += room.costs.filter((c) => c.endsWith(': cut')).length;
+          cost.whole += room.wholeOff;
           if (room.narrower.some((n) => n !== 12 && n !== 0)) wrong.push(`${at}: the now-line lost ${room.narrower} px to the face, not 12`);
         }
       }
@@ -201,6 +212,7 @@ test('faces are on by default: at 1280×601, 1366×633 and 1536×737 (1920 at 15
     setLang('ko');
     assert.deepEqual(seen.problems, [], locale);
   }
+  t.diagnostic(`a fleet's names in the demo's strips, 3 sizes × 2 languages, scroll bars drawn: of ${cost.pairs} (strip, name) pairs, ${cost.whole} are whole without the face and ${cost.cut} of those are cut with it (D95 partly replaces D79)`);
   assert.deepEqual(wrong, []);
 });
 

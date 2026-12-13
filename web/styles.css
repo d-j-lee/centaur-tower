@@ -548,8 +548,10 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
    Its place comes with the switch and its picture later (an empty element holds the place until then, or for good when
    the picture does not load), and it is a decoration: it takes no height, and none of a strip's rows. From 1200 px a
    strip's tab column is 34 px (40 pulled out) and the disc stands in it, under the state's glyph, which moves to the
-   tab's top — with a deck open too. The column is 12 px wider than without faces: the name keeps its lines, the now-line,
-   the intent and the project are 12 px shorter (test/measure/rack-widths.mjs --faces, D95). From 981 to 1199 px no strip
+   tab's top — with a deck open too. The column is 12 px wider than without faces: the name, its project, the now-line and
+   the intent are 12 px shorter. The demo's names and D79's long names keep their lines; a fleet's long name beside a side
+   with marks can take its second line, or end in an ellipsis where it is whole without a face (test/e2e/faces.test.js
+   says how many, test/measure/rack-widths.mjs --faces; D95 partly replaces D79). From 981 to 1199 px no strip
    draws one (D79 keeps that rack's names), nor below. In the deck's head (from 981 px) it stands on the line of facts,
    before the name (after a loose permission mode's red badge, which leads the line: deck.js): that line is one line
    that gives way at its end, and the disc reaches 4 px into the title line's padding above and 5.25 px below, so it is no
