@@ -2,8 +2,9 @@
 // status line, `centaur glance`, the page's rack. A glance entry is one session in numbers and short words — its state
 // and how that is known, its loudest signal, its own intention, the tool running, the evidence state, the desk's counts,
 // the ids of its face (D99), in the tower's glance file the stop the tower holds for it (D85, glanceStopOf) — and never a
-// command, a tool's input or anything a hook could take for the human's word: the glance is for display only (D44). What it keeps of a transcript (a title, the session's own words, a tool's name) is masked before it is cut,
-// as every text that is persisted from a session is. No I/O and no clock: the time is the caller's.
+// command, a tool's input or anything a hook could take for the human's word: the glance is for display only (D44). What
+// it keeps of a transcript (a title, the session's own words, a tool's name) is masked before it is cut, as every text
+// that is persisted from a session is. No I/O and no clock: the time is the caller's.
 import { redact } from './redact.js';
 
 const ORDER = { needs_you: 0, your_turn: 1, working: 2, idle: 3 };
