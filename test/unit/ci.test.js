@@ -122,6 +122,12 @@ const ENDINGS = {
   'the tests never ended (the stream stops at an ok)': { tap: tap(passing, { end: false }), shows: ['ok 30 - passes 30'] },
   'one test failed': { tap: tap([...passing, ...notOk(31, 'fails', 'the reason')]), shows: ['not ok 31 - fails', 'the reason'] },
   'three hundred tests failed (more than the pipe holds)': { tap: tap(Array.from({ length: 300 }, (_, i) => notOk(i + 1, `fails ${i + 1}`, `reason ${i + 1} ${'x'.repeat(200)}`)).flat()), shows: ['not ok 1 - fails 1', 'reason 1 '] },
+  // The far zones' log (the check job's alone) as long: its section is cut too, and the report still posted.
+  'three hundred tests failed in a far zone too': {
+    tap: tap([...passing, ...notOk(31, 'fails', 'the reason')]),
+    tz: `--- TZ=Pacific/Auckland\n${tap(Array.from({ length: 300 }, (_, i) => notOk(i + 1, `far ${i + 1}`, `far reason ${i + 1} ${'x'.repeat(200)}`)).flat())}`,
+    shows: ['not ok 31 - fails', 'the reason', '--- TZ=Pacific/Auckland', 'not ok 1 - far 1'],
+  },
   'a subtest failed': {
     tap: tap([...passing, '# Subtest: parent', ...ok(1, 'inner passes', '    '), ...notOk(2, 'inner fails', 'the inner reason', '    '), '    1..2', ...notOk(31, 'parent', '1 subtest failed')]),
     shows: ['    not ok 2 - inner fails', 'the inner reason', 'not ok 31 - parent'],
@@ -151,13 +157,13 @@ test('a report is posted however the job ended: no line of it ends the step firs
   const wrong = [];
   for (const [job, script] of Object.entries(REPORTS)) {
     for (const [how, ending] of Object.entries(ENDINGS)) {
-      const logs = job === 'check' ? { 'ci-report.log': ending.static, 'ci-unit.log': ending.tap } : { 'ci-report.log': ending.tap };
+      const logs = job === 'check' ? { 'ci-report.log': ending.static, 'ci-unit.log': ending.tap, 'ci-unit-tz.log': ending.tz } : { 'ci-report.log': ending.tap };
       const r = report(script, logs);
       const what = `${job}, ${how}`;
       if (r.status !== 0) wrong.push(`${what}: the step ended with ${r.status}`);
       if (r.calls !== 'pr comment 7 --repo o/r --body-file ci-comment.md\n') { wrong.push(`${what}: gh was not asked to post the report`); continue; }
       // The static checks' failure is the check job's alone; the others' tests are their whole log.
-      const shows = job === 'check' ? ending.shows : ending.shows.filter((s) => s !== 'sl.setup.x has no English');
+      const shows = job === 'check' ? ending.shows : ending.shows.filter((s) => s !== 'sl.setup.x has no English' && !/TZ=|far /.test(s));
       for (const s of shows) if (!r.body.includes(s)) wrong.push(`${what}: the report does not show "${s.trim()}"`);
       if (!(r.body.startsWith('**check (ubuntu-latest, node 22)** failed at `0123456`') && r.body.endsWith('```\n'))) wrong.push(`${what}: not a whole report: ${r.body.slice(0, 120)}`);
     }
@@ -175,11 +181,11 @@ test('every step that writes a log a report quotes has a time limit of its own, 
   for (const [job, steps] of Object.entries(JOBS)) {
     const limit = limits[job];
     if (!Number.isInteger(limit)) { wrong.push(`${job}: no timeout-minutes of its own`); continue; }
-    const logs = [...new Set(REPORTS[job]?.match(/\bci-[a-z]+\.log\b/g) ?? [])];
+    const logs = [...new Set(REPORTS[job]?.match(/\bci-[a-z-]+\.log\b/g) ?? [])];
     assert.ok(logs.length, `${job}: its report quotes a log`);
     const writers = new Set();
     for (const log of logs) {
-      const writes = new RegExp(`(?:>|\\btee)\\s*${log.replace('.', '\\.')}\\b`);
+      const writes = new RegExp(`(?:>|\\btee(?:\\s+-a)?)\\s*${log.replace('.', '\\.')}\\b`);
       const found = steps.filter((s) => { const run = runOf(s); return run && !run.includes('gh pr comment') && writes.test(run); });
       if (!found.length) wrong.push(`${job}: no step writes ${log}`);
       for (const s of found) writers.add(s);
@@ -214,7 +220,7 @@ test('the unit tests run after the static checks whether those passed or failed,
 // between a fixture's now and the hours after it, and CI's own zone is UTC: the third time that class came back. So the
 // ubuntu check jobs run the unit tests again under two far zones (Linux only: Windows does not read TZ), after the unit
 // tests and under the same condition, with a time limit of their own, each run's exit status deciding the step (not
-// tee's), and appended to the log the report quotes under a line naming the zone.
+// tee's), and written to a log of their own the report quotes (ci-unit-tz.log), each under a line naming the zone.
 const FAR_ZONES = ['Pacific/Auckland', 'Etc/GMT+12'];
 test('the ubuntu check jobs run the unit tests again in far time zones, after the unit tests: each run decides the step, and the report quotes what it wrote', { skip: BASH ? false : 'no bash here' }, () => {
   const steps = JOBS.check;
@@ -228,15 +234,16 @@ test('the ubuntu check jobs run the unit tests again in far time zones, after th
   assert.ok(Number.isInteger(parseInt(field(far, 'timeout-minutes') ?? '', 10)), 'a time limit of its own');
   assert.equal(field(far, 'shell'), 'bash');
   const run = runOf(far);
-  assert.match(run, /\bci-unit\.log\b/, 'it writes the log the report quotes');
-  assert.ok(REPORTS.check.includes('ci-unit.log'));
+  assert.match(run, /\btee -a ci-unit-tz\.log\b/, 'it writes a log of its own');
+  assert.doesNotMatch(run, /\bci-unit\.log\b/, 'not the UTC run\'s, whose tail the report quotes');
+  assert.ok(REPORTS.check.includes('ci-unit-tz.log'), 'the report quotes it');
   // As GitHub runs it, with a stub `node` that says which zone it ran in and fails in one of them, or in none.
   const runIn = (failIn) => {
     const dir = tmpDir('centaur-ci-');
     const stub = `node() { printf 'ran %s in %s\\n' "$*" "$TZ"; if [ "$TZ" = "${failIn}" ]; then echo 'not ok 7 - expected 01:00'; return 1; fi; echo '# fail 0'; }\n`;
     fs.writeFileSync(path.join(dir, 'step.sh'), stub + run);
     const r = spawnSync(BASH, ['--noprofile', '--norc', '-eo', 'pipefail', 'step.sh'], { cwd: dir, encoding: 'utf8', timeout: 60_000 });
-    return { status: r.status, log: fs.existsSync(path.join(dir, 'ci-unit.log')) ? fs.readFileSync(path.join(dir, 'ci-unit.log'), 'utf8') : '' };
+    return { status: r.status, log: fs.existsSync(path.join(dir, 'ci-unit-tz.log')) ? fs.readFileSync(path.join(dir, 'ci-unit-tz.log'), 'utf8') : '' };
   };
   const clean = runIn('none');
   assert.equal(clean.status, 0, clean.log);
@@ -248,6 +255,59 @@ test('the ubuntu check jobs run the unit tests again in far time zones, after th
     assert.ok(failed.log.includes('not ok 7 - expected 01:00'), 'and the log the report quotes shows the failure');
     assert.ok(FAR_ZONES.every((z) => failed.log.includes(`unit in ${z}`)), 'the other zone still runs');
   }
+});
+
+// The far-zone runs come after the UTC run. Appended to the UTC run's log, their passing summaries took the tail the
+// report quotes to show where that run stopped, and the zone of a failure sat thousands of lines above it: at b854997
+// a PR report ended in 'fail 0' while the UTC run had failed. So each log the report quotes is one step's, and the
+// report gives the far zones a section of their own that names each zone. Run here as GitHub runs the three steps, in
+// order, in one directory, with a stub `node` that streams each run's TAP and a stub `gh`.
+test('the far-zone runs write a log of their own, quoted in a section of its own: the unit tests\' tail still shows where the UTC run stopped, and a far zone\'s failure is named with its zone', { skip: BASH ? false : 'no bash here' }, () => {
+  const steps = JOBS.check;
+  const unit = runOf(steps.find((s) => field(s, 'name') === 'unit tests'));
+  const far = runOf(steps.find((s) => FAR_ZONES.every((z) => (runOf(s) ?? '').includes(z))));
+  /**
+   * The three steps one after another: `utc` the UTC run's stream and its exit status (124: stopped at its limit), `zones`
+   * each far zone's stream and status. Returns the report's body, and the part of it under each section's heading.
+   */
+  const job = (utc, zones) => {
+    const dir = tmpDir('centaur-ci-');
+    fs.writeFileSync(path.join(dir, 'ci-report.log'), '  ok   syntax  231 files\n');
+    fs.writeFileSync(path.join(dir, 'utc.tap'), utc.tap);
+    for (const [zone, z] of Object.entries(zones)) fs.writeFileSync(path.join(dir, `${zone.replace('/', '_')}.tap`), z.tap);
+    const node = `node() { if [ -n "$TZ" ]; then f="$(printf %s "$TZ" | tr / _).tap"; cat "$f"; case "$TZ" in ${Object.entries(zones).map(([z, v]) => `${z}) return ${v.status};;`).join(' ')} esac; fi; cat utc.tap; return ${utc.status}; }\n`;
+    const gh = 'gh() { while [ $# -gt 0 ]; do if [ "$1" = --body-file ]; then cat "$2" > gh.body; fi; shift; done; }\n';
+    const env = { ...process.env, GH_TOKEN: 'x', TITLE: 'check (ubuntu-latest, node 22)', HEAD_SHA: '0123456789abcdef', PR_NUMBER: '7', GITHUB_REPOSITORY: 'o/r' };
+    delete env.TZ;
+    for (const [name, script] of [['unit.sh', node + unit], ['far.sh', node + far], ['report.sh', gh + REPORTS.check]]) {
+      fs.writeFileSync(path.join(dir, name), script);
+      spawnSync(BASH, ['--noprofile', '--norc', '-eo', 'pipefail', name], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
+    }
+    const body = fs.existsSync(path.join(dir, 'gh.body')) ? fs.readFileSync(path.join(dir, 'gh.body'), 'utf8') : '';
+    const unitAt = body.indexOf('\n--- unit tests\n');
+    const farAt = body.indexOf('\n--- unit tests in far time zones\n');
+    return { body, unit: unitAt < 0 ? '' : body.slice(unitAt, farAt > unitAt ? farAt : undefined), far: farAt < 0 ? '' : body.slice(farAt) };
+  };
+  const pass = (zone) => ({ tap: tap(passing.map((l) => l.replace(/passes/, `passes in ${zone}`))), status: 0 });
+  const zonesPass = Object.fromEntries(FAR_ZONES.map((z) => [z, pass(z)]));
+  const wrong = [];
+  // (a) The UTC run failed, the far zones passed: the unit tests' section shows the failure and ends where the UTC run
+  // ended, with no far zone in it; the far zones' section names each zone and its passing summary.
+  const a = job({ tap: tap([...passing, ...notOk(31, 'the words of the new states', 'expected 01:00 actual 12/14 01:00')]), status: 1 }, zonesPass);
+  if (!a.unit.includes('not ok 31 - the words of the new states')) wrong.push(`(a) the UTC failure is not under the unit tests: ${a.unit.slice(0, 200)}`);
+  if (!a.unit.includes('# fail 1') || /TZ=|passes in /.test(a.unit)) wrong.push(`(a) the unit tests' section does not end where the UTC run ended: ${a.unit.slice(-300)}`);
+  for (const z of FAR_ZONES) if (!a.far.includes(`--- TZ=${z}`)) wrong.push(`(a) the far zones' section does not name ${z}: ${a.far.slice(0, 300)}`);
+  // (b) The UTC run never ended (stopped at its limit), the far zones passed: the tail shows where it stopped.
+  const b = job({ tap: tap([...passing, '# Subtest: cockpit i, words, Ctrl+S'], { end: false }), status: 124 }, zonesPass);
+  if (!b.unit.includes('# Subtest: cockpit i, words, Ctrl+S') || /TZ=|passes in |# fail 0/.test(b.unit)) wrong.push(`(b) the unit tests' tail does not show where the UTC run stopped: ${b.unit.slice(-300)}`);
+  // (c) The UTC run passed, one far zone failed: its failure is under its zone's name, in the far zones' section.
+  const c = job({ tap: tap(passing), status: 0 }, { ...zonesPass, 'Pacific/Auckland': { tap: tap([...passing, ...notOk(77, 'a clock', 'expected 01:00 actual 12/14 01:00')]), status: 1 } });
+  const named = c.far.indexOf('--- TZ=Pacific/Auckland');
+  const failed = c.far.indexOf('not ok 77 - a clock');
+  if (!(named >= 0 && failed > named && !c.far.slice(named, failed).includes('--- TZ=Etc/GMT+12'))) wrong.push(`(c) the far zone's failure is not under its zone: ${c.far.slice(0, 600)}`);
+  if (!c.far.includes('expected 01:00 actual 12/14 01:00')) wrong.push('(c) nor its reason');
+  if (c.unit.includes('not ok 77')) wrong.push('(c) a far zone\'s failure is quoted as the UTC run\'s');
+  assert.deepEqual(wrong, []);
 });
 
 // Windows e2e attempts have failed with ERR_NO_BUFFER_SPACE (docs/VERIFICATION.md, 흔들린 테스트): four on Node 26, three
