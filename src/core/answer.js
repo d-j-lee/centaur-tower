@@ -13,7 +13,7 @@
 //   hash, tool call), or does not fit it, gives no output. So no tower, real or forged, changes what runs — only whether.
 // - Telemetry gets lengths and the input's hash, never its text (CLAUDE.md rule 7).
 import { sha256 } from './redact.js';
-import { splitCommand, readsStdin, launchers } from './shell.js';
+import { splitCommand, readsStdin, launchers, substituted } from './shell.js';
 
 export const ANSWER_KINDS = Object.freeze(['question', 'plan', 'permission']);
 /** What a card shows whole: the gate's command limit. A longer text is asked about in the terminal. */
@@ -204,27 +204,60 @@ function shellCard(input) {
 
 // Removals Claude Code keeps for the human: no allow rule and no PreToolUse allow approves a recognized critical-path
 // `rm`/`rmdir` (docs), and whether a PermissionRequest allow does is not measured (design-waves §6, item 2). Claude Code's
-// own recognition cannot be redone here, so a removal goes to the terminal whenever this reading cannot rule a target out
-// of the docs' list — the root and the top-level directories, a drive's root and top-level directories, home and its
-// parents, the working directory and its parents, the mounted drive paths, variables, substitutions, globs — whatever the
-// tool, flag or launcher that runs it. It is a reading written from that list, not a proof: the docs' "Dangerous rm
-// operation not ruled out" (Claude Code's own parser reads the line otherwise) cannot be redone, and a script a shell reads
-// from a file is not read. Remove-Item and the cmd built-ins have checks of their own (docs) and are read the same way.
+// own recognition cannot be redone here, so the reading goes the other way (D91): only a removal in the plain form goes on
+// a card, and every other removal stays in the terminal, however it is spelled — a list of spellings to refuse is always
+// one spelling short. The plain form is a line this reading understands to the end:
+// - Each removing simple command (rm, rmdir, Remove-Item, ri, del, erase, rd — Remove-Item and the cmd built-ins have
+//   checks of their own, docs) runs with no launcher, takes nothing from a pipe or a `<` file, comes before every other
+//   command on the line (an alias, a function or a shell setting such as zsh's AUTO_CD may move the working directory under
+//   a name no list holds), and names at least one target, each a path written out relative to where the line stands: no
+//   variable, substitution, glob or brace; not the root, a drive, home, a UNC path, an 8.3 short name or zsh's `=cmd`; no
+//   step that is or may read as `..` (Windows trims a step's trailing dots and spaces); not empty and not `.`; in
+//   PowerShell no comma, no leading `@` and no `:` (a provider, or a drive of any name).
+// - Where the line stands is known: the cwd and the home it is handed are absolute paths, and nothing on the line moves it
+//   (cd and its kin, a bare drive switch, a launcher's -C/-D/--chdir, pwsh -WorkingDirectory). Placed there, no target is
+//   on the docs' list nor the working directory itself.
+// - The line holds nothing that runs commands this reading does not see, whatever they are: xargs, parallel, a find-like's
+//   -exec/-execdir/-ok/-okdir/-delete (fd's -x/-X), busybox, eval/source/`.`/iex/Invoke-Expression, pwsh -EncodedCommand,
+//   a command whose name is not written out, a shell that reads its script from a pipe, a file, a process substitution or
+//   a `<`, or a launcher on a shell that holds a script.
+// A shell's script that the line itself holds (`sh -c`, a heredoc, a here-string, `pwsh -Command`, `cmd /c`, a
+// substitution) is read by the same rules from no known place, so a removal inside a shell always stays in the terminal.
+// It is a reading written from the docs' list, not a proof. Not covered: a remover that a program this reading does not
+// open runs (ssh, su -c, chroot, wsl, toybox, Start-Process, a .NET call such as [scriptblock]::Create, another shell such
+// as fish, an interpreter), a target that is a symbolic link, and the user's own aliases or functions that bear a remover's
+// name or the name of a harmless command.
 const REMOVERS = new Set(['rm', 'rmdir', 'remove-item', 'ri', 'del', 'erase', 'rd']);
-const EXPANDS = /[$`%*?[\]{}]/;            // a variable, a substitution, a cmd variable, a glob, a brace: not known before it runs
-const ROOTED = /^(?:[\\/~]|[A-Za-z]:)/;    // the root, a UNC or lone backslash, home, a drive
+// A variable, a substitution, a cmd variable, a glob (bash's extglob, zsh's ^ negation), a brace: not known before it runs.
+const EXPANDS = /[$`%*?[\]{}()!^]/;
+const ROOTED = /^(?:[\\/~=]|[A-Za-z]:)/;   // the root, a UNC or lone backslash, home, zsh's `=cmd` (its path), a drive
 const SHORT_NAME = /~\d/;                  // a Windows 8.3 short name (C:\Users\LONGNA~1 is home)
-// Where a relative target counts from moves: a directory change anywhere in the line, and a launcher that may run its
-// command elsewhere (`env -C`, `sudo -D`) or hand it targets of its own (`xargs`) — any launcher, rather than a list of them.
+const TRIMMED = /[. ]$/;                   // a step Windows trims (`.. ` is `..`, `...` is `.`), `..` itself included
+const PS_UNPLAIN = /[,:]|^@/;              // PowerShell: an array, a splat or `@(…)`, a provider or a drive of any name
+const COMPUTED = /[$`%]/;                  // a command name with a variable or a substitution in it is not written out
+const PS_ASSIGN = /^(?:[-+*/%]|\?\?)?=$/;  // `$x = …`: a PowerShell assignment, whose first word is no command's name
+const PS_ASSIGNED = /^[^=\s]*\$[^=\s]*(?:[-+*/%]|\?\?)?=/;    // `$x=…`, written as one word
+// What moves where a relative target counts from, anywhere on the line.
 const MOVES = new Set(['cd', 'pushd', 'popd', 'chdir', 'set-location', 'sl', 'push-location', 'pop-location']);
-// A shell whose script comes at run time, from where no card shows it: a pipe, a file, a process substitution.
-const STDIN_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash']);   // shell.js readsStdin's shells
-const OTHER_SHELLS = new Set(['pwsh', 'powershell', 'cmd']);
-const RUNS = /^-(?:exec|execdir|ok|okdir)$/;   // find runs a command on what it finds
+const DRIVE_SWITCH = /^[a-z]:$/;           // `C:` alone: PowerShell and cmd change to that drive's directory
+const CHDIR = /^(?:--chdir(?:=|$)|-[A-Za-z]*[CD])/;            // a launcher's option that runs its command elsewhere: env -C, sudo -D
+const PS_WORKDIR = /^(?:--?|\/)(?:wd|wo[a-z]*)(?::.*)?$/i;     // pwsh -WorkingDirectory, -wd
+// What runs commands this reading does not see.
+const UNSEEN_RUNNERS = new Set(['xargs', 'parallel', 'busybox']);
+const EVALS = new Set(['eval', 'source', '.', 'iex', 'invoke-expression']);
+const FIND_LIKE = new Set(['find', 'gfind', 'fd', 'fdfind']);
+const FIND_RUNS = /^(?:-(?:exec|execdir|ok|okdir|delete|x|X)|--exec(?:-batch)?(?:=.*)?)$/;
+const FD_RUNS = /^-[A-Za-z]*[xX]/;         // fd takes its short options as one word: -HX runs a command too
+const PS_ENCODED = /^(?:--?|\/)e(?:c|n[a-z]*)?(?::.*)?$/i;     // pwsh -EncodedCommand, -enc, -ec, -e
+// The shells, and the option after which each takes its script as the next word (shell.js reads that word as a line).
+const POSIX_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash']);   // shell.js's
+const POWERSHELLS = new Set(['pwsh', 'powershell']);
+const POSIX_INLINE = /^-[A-Za-z]*c$/;
+const PS_INLINE = /^-c(?:o(?:m(?:m(?:a(?:nd?)?)?)?)?)?$/i;
+const CMD_INLINE = /^\/\/?[ck]$/i;         // Git Bash calls it `cmd //c`
 const MAX_SCRIPTS = 4;                     // how deep heredoc scripts are read; past it, what they hold is not known
 // The mounted drive prompt's paths under the root (docs): a segment list and the most segments a path under it may have.
 const MOUNTS = [[['volumes'], 3], [['system', 'volumes'], 4], [['media'], 4], [['run', 'media'], 5]];
-const nameOf = (w) => (typeof w === 'string' ? w.slice(Math.max(w.lastIndexOf('/'), w.lastIndexOf('\\')) + 1).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '') : '');
 
 /**
  * An absolute path as its root ('/' or a drive, 'c:') and its segments — '.' dropped, '..' stepped back, case folded, as
@@ -265,11 +298,15 @@ function onTheList({ root, parts }, home) {
   return MOUNTS.some(([under, most]) => parts.length <= most && under.every((p, i) => parts[i] === p));
 }
 
-/** Whether a removal target may be a critical path, counted from `base` (null: where it counts from is not known). */
-function mayBeCritical(target, base) {
+/**
+ * Whether a removal target is not a plain one, counted from `base` (null: where it counts from is not known, so every
+ * target is): not a path written out relative to where the line stands, or one that lands on the docs' list there.
+ */
+function mayBeCritical(target, base, ps) {
   if (target === '' || EXPANDS.test(target) || ROOTED.test(target) || SHORT_NAME.test(target)) return true;
+  if (ps && PS_UNPLAIN.test(target)) return true;
   const parts = target.split(/[\\/]+/).filter((p) => p !== '' && p !== '.');
-  if (parts.length === 0 || parts.includes('..')) return true;              // the working directory, or what stands above it
+  if (parts.length === 0 || parts.some((p) => TRIMMED.test(p))) return true;   // the working directory, or what stands above it
   if (base === null) return true;
   return onTheList({ root: base.cwd.root, parts: [...base.cwd.parts, ...parts.map((p) => p.toLowerCase())] }, base.home);
 }
@@ -285,43 +322,101 @@ function targetsOf(words) {
   return out;
 }
 
+const argvOf = (seg) => (Array.isArray(seg?.argv) ? seg.argv.filter((w) => typeof w === 'string') : []);
+const wordsOf = (launcher) => (Array.isArray(launcher?.words) ? launcher.words : []);
+// Its stdin comes from somewhere else: a `<` file, a descriptor, a process substitution standing where a pipe would.
+const fedFrom = (seg) => (Array.isArray(seg?.redirects) ? seg.redirects : []).some((r) => typeof r?.op === 'string' && r.op.startsWith('<') && r.op !== '<<<');
+
+/** Whether a command may move where the line's relative targets count from. */
+function moves(seg) {
+  const argv = argvOf(seg);
+  const name = argv[0] ?? '';
+  if (MOVES.has(name) || DRIVE_SWITCH.test(name)) return true;
+  if (POWERSHELLS.has(name) && argv.slice(1).some((w) => PS_WORKDIR.test(w))) return true;
+  return launchers(seg).some((l) => wordsOf(l).slice(1).some((w) => typeof w === 'string' && CHDIR.test(w)));
+}
+
+/** Whether a command runs commands this reading does not see — then no removal on its line goes on a card. */
+function runsUnseen(seg, ps) {
+  const argv = argvOf(seg);
+  const name = argv[0] ?? '';
+  if (UNSEEN_RUNNERS.has(name) || launchers(seg).some((l) => UNSEEN_RUNNERS.has(l?.name))) return true;
+  if (EVALS.has(name)) return true;
+  if (FIND_LIKE.has(name) && argv.slice(1).some((w) => FIND_RUNS.test(w) || (name !== 'find' && name !== 'gfind' && FD_RUNS.test(w)))) return true;
+  if (POWERSHELLS.has(name) && argv.slice(1).some((w) => PS_ENCODED.test(w))) return true;
+  // A name that is not written out may be a remover's — unless it is a PowerShell assignment's target.
+  return COMPUTED.test(name) && !(ps && (PS_ASSIGN.test(argv[1] ?? '') || PS_ASSIGNED.test(name)));
+}
+
 /**
- * Whether a shell command runs a removal whose target may be a critical path: true, false, or null when it cannot be read.
- * A remover's targets must all stand in the command: one fed by a PowerShell pipeline (which binds -Path), run by xargs or by
- * find -exec takes others. A shell's script is read where the command holds it — `sh -c`'s (shell.js reads it), a heredoc's
- * or a here-string's (read here, as `sh -c`'s) — and one that comes over a pipe, from a file or a process substitution is not
- * on the card at all.
+ * Where a shell takes its script from: 'inline' (the word shell.js reads as a line of its own), 'stdin', 'unseen' (a file,
+ * or any spelling this reading does not take the script out of), or null for a command that is no shell.
+ */
+function scriptOf(argv) {
+  const name = argv[0];
+  if (POSIX_SHELLS.has(name)) {
+    if (readsStdin(argv)) return 'stdin';
+    // shell.js reads the word after the first option ending in c; it is the script only when no operand and no option's
+    // value comes before that option and the word is not one more option (`bash -c -x '…'` runs the word after -x).
+    const k = argv.findIndex((w, j) => j > 0 && POSIX_INLINE.test(w));
+    if (k < 0 || k + 1 >= argv.length || /^[-+]/.test(argv[k + 1])) return 'unseen';
+    for (let i = 1; i < k; i += 1) {
+      const w = argv[i];
+      if (w === '--rcfile' || w === '--init-file') { i += 1; if (i >= k) return 'unseen'; continue; }
+      if (w === '--' || w === '-' || !/^(?:--.|[-+][A-Za-z]+$)/.test(w)) return 'unseen';
+      if (/^[-+][A-Za-z]*[oO]$/.test(w)) { i += 1; if (i >= k) return 'unseen'; }   // -o pipefail, -O extglob
+    }
+    return 'inline';
+  }
+  if (POWERSHELLS.has(name)) {
+    const k = argv.findIndex((w, j) => j > 0 && PS_INLINE.test(w));
+    // A word before the script that is not a switch is a file or a value this reading does not know the switch of.
+    if ((k < 0 ? argv.slice(1) : argv.slice(1, k)).some((w) => !w.startsWith('-'))) return 'unseen';
+    if (k < 0 || argv[k + 1] === '-') return 'stdin';
+    return 'inline';
+  }
+  if (name === 'cmd') return argv.length === 1 ? 'stdin' : CMD_INLINE.test(argv[1]) ? 'inline' : 'unseen';
+  return null;
+}
+
+/**
+ * Whether a shell command may run a removal that is not in the plain form (above): true, false, or null when it cannot be
+ * read. `base` places relative targets (null: not known); a script the line holds is read the same way from no known place.
  * @param {string} command @param {boolean} ps @param {{cwd:object, home:object}|null} base @param {number} [depth]
  */
 function criticalRemoval(command, ps, base, depth = 0) {
   if (depth > MAX_SCRIPTS) return true;
   let segments;
   try { segments = splitCommand(command, { shell: ps ? 'powershell' : 'posix' }); } catch { return null; }
-  const argvOf = (seg) => (Array.isArray(seg?.argv) ? seg.argv : []);
-  const from = segments.some((seg) => MOVES.has(argvOf(seg)[0])) ? null : base;
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i];
+  // A pipe anywhere: every remover and every shell reading stdin on the line counts as fed by one (a substitution may stand
+  // between a command and the pipe that feeds it).
+  const piped = segments.some((seg) => seg?.sep === '|');
+  let from = segments.some(moves) ? null : base;
+  for (const seg of segments) {
+    if (runsUnseen(seg, ps)) return true;
     const argv = argvOf(seg);
     const name = argv[0];
-    const piped = i > 0 && segments[i - 1]?.sep === '|';
-    const redirected = (Array.isArray(seg?.redirects) ? seg.redirects : []).some((r) => r?.op === '<');
+    if (argv.length === 0) continue;                                         // assignments alone move nothing
     if (REMOVERS.has(name)) {
-      if (ps && piped) return true;
+      if (piped || fedFrom(seg) || launchers(seg).length > 0) return true;
       const targets = targetsOf(argv.slice(1));
-      const counted = launchers(seg).length > 0 ? null : from;
-      if (targets.length === 0 || targets.some((t) => mayBeCritical(t, counted))) return true;
-    } else if (name === 'find') {
-      if (argv.some((w, k) => RUNS.test(w) && REMOVERS.has(nameOf(argv[k + 1])))) return true;
-    } else if (STDIN_SHELLS.has(name)) {
-      if (argv.slice(1).some((w) => w.startsWith('<('))) return true;
-      if (readsStdin(argv)) {
-        if (piped || redirected) return true;
-        if (typeof seg?.stdin === 'string' && seg.stdin !== '') {
-          const inner = criticalRemoval(seg.stdin, false, from, depth + 1);
-          if (inner !== false) return inner;
-        }
-      }
-    } else if (OTHER_SHELLS.has(name) && (piped || redirected)) return true;
+      const counted = seg.sub === true ? null : from;                         // inside a substitution or a shell's script
+      if (targets.length === 0 || targets.some((t) => mayBeCritical(t, counted, ps))) return true;
+      continue;
+    }
+    from = null;                                                             // a command before a removal may move its place
+    const source = scriptOf(argv);
+    if (source === null) continue;
+    if (source === 'unseen') return true;
+    const script = typeof seg.stdin === 'string' ? seg.stdin : '';           // a heredoc's or a here-string's text
+    if ((source === 'inline' || script !== '') && launchers(seg).length > 0) return true;   // a launcher on a shell that holds a script
+    if (source === 'inline') continue;                                       // shell.js read it: its commands are this line's (sub)
+    if (piped || fedFrom(seg) || substituted(seg).length > 0) return true;  // its script comes from where no card shows it
+    if (script !== '') {
+      if (name === 'cmd') return true;                                       // cmd's own script language is not read here
+      const inner = criticalRemoval(script, POWERSHELLS.has(name), null, depth + 1);
+      if (inner !== false) return inner;
+    }
   }
   return false;
 }
@@ -334,8 +429,9 @@ function criticalRemoval(command, ps, base, depth = 0) {
  * - 'answer_tool': AskUserQuestion and ExitPlanMode are answered at PreToolUse, never twice.
  * - 'mcp': a hook's allow does not skip the prompt of an MCP tool marked requiresUserInteraction, and the hook's input does
  *   not say which tools carry the mark (docs), so until it is measured no MCP tool goes on a card (design-waves §6, item 2).
- * - 'removal': a removal that may reach a critical path (above). A relative target counts from `where.cwd`, and `where.home`
- *   says which paths above it are the human's own: without both, as absolute paths, every relative target may be one.
+ * - 'removal': a removal not in the plain form (above), or a line that may run one this reading does not see. A relative
+ *   target counts from `where.cwd`, and `where.home` says which paths above it are the human's own: without both, as
+ *   absolute paths, no removal is plain.
  * - 'bad_tool', 'bad_input', 'unreadable' (cannot be written out), 'too_long' (past MAX_SHOWN).
  * @param {unknown} tool @param {unknown} input tool_input
  * @param {{cwd?:unknown, home?:unknown}} [where] the hook input's cwd, and the home the caller is handed (no clock, no environment here)
@@ -468,7 +564,8 @@ const mismatch = (why) => none('mismatch', why);
  * `outcome` is the word the hook's telemetry records: 'answer', 'approve', 'reject', 'allow', 'deny' (with output); 'handback'
  * and 'withdrawn' (the terminal asks); 'stopped' (a stop settled the request: the hook writes the stop's own reply, D85);
  * 'mismatch' with `why` when the decision is not this request's, or does not fit it, or the request is one no card shows.
- * A stop is honoured on the request's id and kind alone: it lets nothing run.
+ * A stop is honoured on the request's id, kind and tool call alone (D85), before the card is rebuilt: it lets nothing run,
+ * so neither the input's hash nor the card — nor the cwd and home a removal's card is placed by — has to match.
  * @param {{id:string, kind:string, tool:string, toolUseId?:string|null, cwd?:string, input:object}} request the hook's own:
  *   its cwd places a permission check's removal targets
  * @param {{id:string, kind:string, decision:string|null, note?:unknown, stop?:boolean, picks?:unknown, interrupt?:unknown, toolUseId?:unknown, inputHash?:unknown}} decision
@@ -481,15 +578,16 @@ export function answerOutput(request, decision, where) {
   const { kind, tool, id } = request;
   if (!ANSWER_KINDS.includes(kind)) return mismatch('bad_kind');
   if (typeof id !== 'string' || !REQUEST_ID.test(id) || id.includes('..')) return mismatch('bad_id');
-  const card = answerCard(kind, tool, request.input, { cwd: request.cwd, home: isObj(where) ? where.home : undefined });
-  if (!card.ok) return mismatch(card.why);
   if (!isObj(decision)) return mismatch('not_object');
   if (decision.id !== id) return mismatch('other_request');
   if (decision.kind !== kind) return mismatch('other_kind');
-  if (decision.stop === true) return none('stopped');
-  if (decision.inputHash !== card.inputHash) return mismatch('other_input');
+  // A question or a plan is answered at PreToolUse for one tool call; a permission check has none.
   const call = kind === 'permission' ? null : request.toolUseId;
   if (kind !== 'permission' && blank(call)) return mismatch('bad_request');
+  if (decision.stop === true) return (decision.toolUseId ?? null) === call ? none('stopped') : mismatch('other_call');
+  const card = answerCard(kind, tool, request.input, { cwd: request.cwd, home: isObj(where) ? where.home : undefined });
+  if (!card.ok) return mismatch(card.why);
+  if (decision.inputHash !== card.inputHash) return mismatch('other_input');
   if ((decision.toolUseId ?? null) !== call) return mismatch('other_call');
   const word = decision.decision;
   if (typeof word === 'string' && own(SETTLED_ELSEWHERE, word)) return none(SETTLED_ELSEWHERE[word]);
