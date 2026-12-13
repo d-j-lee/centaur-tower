@@ -66,6 +66,13 @@ export function approvalStatus(since) {
 }
 
 /**
+ * The session as its transcript reads once Claude Code has recorded the cut it reported at `at` (D86): an Esc record at
+ * that instant, the last one, which ends every call still waiting (src/core/session.js orphanPending). Only what
+ * inferStatus() reads of it differs from `s`.
+ */
+const cutRecorded = (s, at) => ({ ...s, pending: new Map(), lastTs: at, last: { kind: 'interrupt', ts: at, stop: null, line: s.last?.line ?? null, apiError: false } });
+
+/**
  * @param {object} s session model
  * @param {{now:number, mtime?:number, registry?:{alive:boolean,status?:string,waitingFor?:string,updatedAt?:number|null,checked?:boolean}|null, registryKnown?:boolean,
  *          hook?:{permissionSince?:number|null, endedAt?:number|null, elicitSince?:number|null, interruptedAt?:number|null,
@@ -125,20 +132,22 @@ export function inferStatus(s, ctx) {
   const tailOpen = s.pending.size > 0 || s.last.kind === 'prompt' || s.last.kind === 'wake' || s.last.kind === 'tool_result' || (s.last.kind === 'assistant' && s.last.stop === 'tool_use');
   const interruptedAt = finite(ctx.hook?.interruptedAt) && ctx.hook.interruptedAt >= (s.lastTs ?? 0) ? ctx.hook.interruptedAt : null;
   const cut = tailOpen && interruptedAt !== null ? interruptedAt : null;
-  const interrupted = () => out('your_turn', 'interrupted', 'observed', cut ?? lastActivity);
   /**
-   * A turn only that report says was cut, its tail still open, rests as the same Esc recorded in the transcript does (an
-   * interrupt record closes the tail and parks by the age rule below): the human's turn until TIMING.parkMs after the cut,
-   * then parked from it. A process not known to be gone is not known to be alive either (no registry, no SessionEnd), so
-   * the report alone must not keep the session the human's turn for ever (D86). A live registry is read before this.
+   * A turn only that report says was cut, its tail still open, reads exactly as the same cut recorded in the transcript
+   * does (D86): whatever a live registry says it says of both, and with none to say otherwise the human's turn until
+   * TIMING.parkMs after the cut, then parked from it — a process not known to be gone is not known to be alive either, so
+   * the report alone must not keep the session the human's turn for ever. Its process known gone, the open tail is an
+   * interrupted, idle session, as every open tail of a process that is gone (below).
    */
-  const cutTurn = () => (now - cut >= TIMING.parkMs ? out('idle', 'parked', basis, cut) : interrupted());
+  if (cut !== null && !processGone) return inferStatus(cutRecorded(s, cut), ctx);
+  const interrupted = () => out('your_turn', 'interrupted', 'observed');
   /**
    * The turn is over and the session waits for the next one (D87). Stopped by a usage limit: waiting for it to lift, then
    * continuing where Claude Code was expected to — for a while on the clock alone, at once when its notice says so — else
    * the human's to take up again: a lifted limit, not a failed turn. Claude Code's notices outrank the clock: it continued
    * (even before the reset, with usage credits), it waits for Enter, it ended its wait. Interrupted: by the transcript's
-   * own record of it (Esc), or by Claude Code's report of an open turn. Else a report, or a turn an API error ended.
+   * own record of it (Esc), or by Claude Code's report of an open turn, read as that record (cutRecorded). Else a report,
+   * or a turn an API error ended.
    */
   const afterTurn = (b) => {
     if (stop) {
@@ -149,7 +158,7 @@ export function inferStatus(s, ctx) {
       if (auto && now - stop.resetsAt < RESUME_GRACE_MS) return out('working', 'resuming', 'inferred', stop.resetsAt);
       return out('your_turn', 'limit_lifted', b);
     }
-    if (s.last.kind === 'interrupt' || cut !== null) return interrupted();
+    if (s.last.kind === 'interrupt') return interrupted();
     return out('your_turn', s.last.apiError ? 'turn_failed' : 'turn_done', b);
   };
   // An MCP server's input dialog still open (Notification elicitation_dialog / elicitation_url_dialog, D86).
@@ -160,7 +169,6 @@ export function inferStatus(s, ctx) {
   const asking = [...s.pending.values()].find((p) => askKind(p.name));
   if (asking) {
     if (processGone) return out('idle', 'interrupted', 'observed');
-    if (cut !== null) return cutTurn();
     if (!reg && age >= TIMING.blockedMs) return out('idle', 'abandoned', 'inferred');
     // The question is in the transcript. Past the point where a session without a process would be
     // given up on, only the registry says it still waits — and that is as good as the registry entry.
@@ -175,12 +183,12 @@ export function inferStatus(s, ctx) {
     const asked = elicit ?? prompt ?? null;
     if (reg.status === 'waiting') return out('needs_you', elicit ? 'elicitation' : prompt ? 'permission' : 'waiting', asked ? 'observed' : seen, asked ?? lastActivity);
     // …but only for the moment it was written, and it is written only when the status changes. An entry that has not
-    // moved since a hook saw a dialog or a permission prompt open says nothing about it being answered — nor, since a
-    // hook reported the turn interrupted, about the turn going on.
+    // moved since a hook saw a dialog or a permission prompt open says nothing about it being answered — nor, since the
+    // turn was cut (the transcript's Esc record, or Claude Code's report of the cut read as one), about the turn going on.
     const still = (since) => since && (reg.status === 'busy' || reg.status === 'idle') && (reg.updatedAt ?? 0) <= since;
     if (still(elicit)) return out('needs_you', 'elicitation', 'observed', elicit);
     if (still(prompt)) return out('needs_you', 'permission', 'observed', prompt);
-    if (reg.status === 'busy' && cut !== null && (reg.updatedAt ?? 0) <= cut) return interrupted();
+    if (reg.status === 'busy' && s.last.kind === 'interrupt' && (reg.updatedAt ?? 0) <= lastActivity) return interrupted();
     if (reg.status === 'busy') return delegating ? { ...out('working', 'busy', seen), delegating: true } : out('working', 'busy', seen);
     if (reg.status === 'idle') {
       if (ctx.backgroundRunning > 0) return out('working', 'background', 'inferred');
@@ -202,7 +210,6 @@ export function inferStatus(s, ctx) {
 
   if (tailOpen) {
     if (processGone) return out('idle', 'interrupted', 'observed');
-    if (cut !== null) return cutTurn();
     // While all it waits for is its subagents, the session is as active as they are: a foreground
     // agent writes to its own transcript, not to this one.
     const active = delegating ? Math.max(lastActivity, Math.min(ctx.agentTs ?? 0, now)) : lastActivity;
