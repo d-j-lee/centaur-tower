@@ -444,10 +444,11 @@ export class Index extends EventEmitter {
    * @param {{roots:string[], state:import('./state.js').State, desk?:Desk, now?:()=>number, recentDays?:number,
    *          isAlive?:(pid:number)=>boolean, procStartOf?:(pid:number)=>string|null, pidNamespace?:()=>string|null,
    *          uptime?:(()=>number)|null, mask?:((value:any)=>any)|null, projects?:((name:string)=>boolean)|null,
-   *          autoContinue?:((cwd:string|null)=>boolean|null)|null}} o
+   *          autoContinue?:((cwd:string|null, root:string)=>boolean|null)|null}} o
    *   autoContinue: whether Claude Code continues by itself once a usage limit lifts, for a session started where `cwd`
-   *   is (Claude Code's autoContinueAtUsageLimit as its settings files say: src/store/claudeSettings.js
-   *   autoContinueReader, given as it is, D87). Asked only of a session a usage limit stopped (autoContinueOf).
+   *   is and found under the config root `root` (Claude Code's autoContinueAtUsageLimit as its settings files say — the
+   *   user's are that root's: src/store/claudeSettings.js autoContinueReader, given as it is, D87). Asked only of a
+   *   session a usage limit stopped (autoContinueOf).
    *   Without it nobody here knows (null).
    *   projects: which project folders (`projects/<name>`, by name) are discovered; null for every one. A `watch` pane
    *   reads only its folder's (src/cli/scope.js projectsOf): the tower and the page read every one.
@@ -1364,11 +1365,12 @@ export class Index extends EventEmitter {
     if (s.entrypoint !== 'cli' || !this.autoContinue) return null;
     // Claude Code reads a project's settings from the folder it started in. A `cd` in the session moves the folder its
     // later records carry (cwdNow), not that one: the running process's own folder where its live registry entry says
-    // it (a session resumed from another folder runs there), else where the session started.
+    // it (a session resumed from another folder runs there), else where the session started. Its user settings are those
+    // of the config folder it ran with: the root it was found under (another account's, with --root: D64).
     const reg = this.registry.get(e.id);
     const where = (reg?.alive === true ? reg.cwd : null) ?? s.cwd ?? s.cwdNow ?? null;
     try {
-      const v = this.autoContinue(where);
+      const v = this.autoContinue(where, e.root);
       return v === true || v === false ? v : null;
     } catch { return null; }
   }
