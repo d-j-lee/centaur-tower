@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deliveryOf, waitingWords, stopOf, composeActions, ctrlEnterOf, resumeAid, LONG_WAIT_MS } from '../../web/js/delivery.js';
 import { t, setLang, langKeys } from '../../web/js/i18n.js';
+import { clockAt } from '../../web/js/words.js';
 
 const NOW = Date.parse('2026-12-13T09:00:00.000Z');
 const MIN = 60_000;
@@ -112,9 +113,11 @@ test('deliveryOf: the words it fills in — minutes left to wake (never under on
   assert.deepEqual(deliveryOf(S('your_turn', 'turn_done', { wake: ready() }), 'now', { now: NOW }).vars, { min: 8 }, '7 min 10 s left: 8');
   assert.deepEqual(deliveryOf(S('your_turn', 'turn_done', { wake: ready({ until: NOW + 5_000 }) }), 'now', { now: NOW }).vars, { min: 1 }, 'seconds left: still 1');
   const until = NOW + 2 * 3_600_000;
-  const d = new Date(until);
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  assert.equal(deliveryOf(S('your_turn', 'rate_limited', { status: { auto: true, until } }), 'now', { now: NOW }).vars.at, hm);
+  // The time as every surface prints it for that now (words.js clockAt): "11:00", or "12/14 01:00" where two hours on is
+  // another day than NOW's in this time zone — the test holds in any zone.
+  const at = deliveryOf(S('your_turn', 'rate_limited', { status: { auto: true, until } }), 'now', { now: NOW }).vars.at;
+  assert.match(at, /^(?:\d{1,2}\/\d{1,2} )?\d\d:\d\d$/);
+  assert.equal(at, clockAt(until, NOW));
   assert.equal(deliveryOf(S('working', 'busy'), 'now', { now: NOW }).vars, undefined, 'no words to fill: none');
 });
 

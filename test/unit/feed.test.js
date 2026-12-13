@@ -260,16 +260,17 @@ test('the live line of a turn a usage limit stopped says Claude Code continues o
     assert.deepEqual(liveSignalOf(top), { code: 'rate_limited', level: top.level, text: top.text ?? '', until: top.until, auto: true });
     const said = (pieces) => pieces.map((p) => (Array.isArray(p) ? p[1] : p)).join('');
     const now = v.status.since + MIN;
-    assert.match(said(liveLine(live, now)), /continues on its own at \d\d:\d\d \(estimate\)/, said(liveLine(live, now)));
+    // The time as the code prints it: dated ("12/1 01:00") where two hours on is another day in this time zone.
+    assert.match(said(liveLine(live, now)), /continues on its own at (?:\d{1,2}\/\d{1,2} )?\d\d:\d\d \(estimate\)/, said(liveLine(live, now)));
     assert.doesNotMatch(said(liveLine(live, now)), /lifts at/);
     // The glance entry of the same session says the same words.
     const entry = glanceOf({ id: v.id, label: 'shop-api', status: v.status, attention: v.attention });
-    assert.match(said(glanceLine(entry, now, { width: 200 })), /continues on its own at \d\d:\d\d \(estimate\)/);
+    assert.match(said(glanceLine(entry, now, { width: 200 })), /continues on its own at (?:\d{1,2}\/\d{1,2} )?\d\d:\d\d \(estimate\)/);
     // Not expected to continue: the time the limit lifts, and no promise.
     const plain = liveOf(view(f));
     assert.equal(Object.hasOwn(plain, 'auto') && plain.auto === true, false);
     assert.equal(Object.hasOwn(liveSignalOf({ code: 'rate_limited', level: 2, until: 1 }), 'auto'), false);
-    assert.match(said(liveLine(plain, now)), /lifts at \d\d:\d\d/);
+    assert.match(said(liveLine(plain, now)), /lifts at (?:\d{1,2}\/\d{1,2} )?\d\d:\d\d/);
   } finally { setLang('ko'); }
 });
 

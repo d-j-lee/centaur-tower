@@ -27,7 +27,7 @@ const { stopStands, stopFlag, directiveFlag, stripNow } = await import('../../we
 const { KEYS } = await import('../../web/js/main.js');
 const { notifyBody, notifyOptions, presenceOf, HIDDEN_PRESENCE_MS } = await import('../../web/js/notify.js');
 const { gateFacts, awayFacts } = await import('../../web/js/clients.js');
-const { toldSignal, signalWords, signalLabel, STATE_STYLE } = await import('../../web/js/words.js');
+const { toldSignal, signalWords, signalLabel, clockAt, STATE_STYLE } = await import('../../web/js/words.js');
 const { waitingKey, composeLine } = await import('../../web/js/notes.js');
 const { ledgerOutcome } = await import('../../web/js/flow.js');
 const { stopOutcome } = await import('../../src/core/flow.js');
@@ -283,8 +283,10 @@ test('the words of the new states: an MCP input and a limit that waits for Enter
   assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'rate_limited', until }), { code: 'rate_limited', level: 2, until });
   assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'rate_limited', until, auto: true }), { code: 'rate_limited', level: 2, until, auto: true });
   assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'rate_limited', signal: { code: 'rate_limited', level: 2, until, auto: true } }), { code: 'rate_limited', level: 2, until, auto: true });
-  const at = new Date(until);
-  const hm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+  // The lifting time as the code prints it for that now: "01:00", or "12/14 01:00" where it falls on another day than
+  // NOW's in this time zone — every form it can print (the test holds in any zone, at any hour).
+  const hm = clockAt(until, NOW);
+  assert.match(hm, /^(?:\d{1,2}\/\d{1,2} )?\d\d:\d\d$/);
   assert.equal(signalWords({ code: 'rate_limited', until }, NOW), t('sig.rate_limited.until', { at: hm }));
   assert.equal(signalWords({ code: 'rate_limited', until, auto: true }, NOW), tOr('sig.rate_limited.auto', t('sig.rate_limited.until', { at: hm }), { at: hm }),
     'continues on its own: the auto words where they are (the states\' strings), the lifting time else');
@@ -301,8 +303,8 @@ test('the strip\'s now-line passes a usage limit\'s auto on: "continues on its o
   assert.equal(stripNow(row({ state: 'your_turn', reason: 'rate_limited', until, auto: true }), NOW).tag, want(true), 'the status\'s auto');
   assert.equal(stripNow(row({ state: 'your_turn', reason: 'rate_limited', until }, [{ code: 'rate_limited', level: 2, until, auto: true, text: '' }]), NOW).tag, want(true), 'the signal\'s auto');
   assert.equal(stripNow(row({ state: 'your_turn', reason: 'rate_limited', until }), NOW).tag, want(false));
-  const at = new Date(until);
-  const hm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+  // The lifting time as the code prints it for that now, dated where it falls on another day than NOW's in this zone.
+  const hm = clockAt(until, NOW);
   assert.equal(want(true), tOr('sig.rate_limited.auto', want(false), { at: hm }), 'auto\'s words where the states\' strings have them, the lifting time else');
 });
 
