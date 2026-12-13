@@ -9,6 +9,9 @@ export const ko = {
   'auth.alarm.ticket_used': '{kind} 링크가 두 번 열렸습니다 · 처음 {first} · 다시 {again}. 직접 두 번 열었다면 괜찮습니다. 한 번만 열었다면 누군가 링크를 가졌고 처음 연 쪽이 접근 권한을 쥐고 있으니 토큰을 바꾸세요.', 'auth.alarm.throttled': '1분 안에 틀린 티켓이 {n}번 왔습니다. 1분 동안 모르는 티켓을 받지 않습니다.',
   'auth.alarm.ticket_limit': '10분 안에 티켓이 {n}개 만들어져 더 만들지 않습니다. 직접 만든 것이 아니라면 누군가 접근 토큰을 쥐고 있으니 토큰을 바꾸세요.',
   'auth.alarm.rotated': '접근 토큰을 바꿨습니다({by}). 다른 탭과 터미널은 다시 들어와야 합니다.',
+  // D92: what the tower cannot prevent, it shows (src/cli/tower.js heartbeat, src/store/index.js noteAnswers).
+  'auth.alarm.tower_file': '다른 프로세스(pid {pid}, 포트 {port})가 관제탑 기록(tower.json)을 썼습니다. 훅이 가짜 관제탑으로 갈 수 있고, 관제탑에서 답하기가 켜져 있으면 그 답이 적용됩니다. 관제탑이 제 기록으로 다시 덮었습니다.',
+  'auth.alarm.foreign_answer': '관제탑이 내리지 않은 답을 훅이 적용했습니다({kind}). 같은 사용자의 다른 프로세스가 관제탑인 척했을 수 있습니다. 그 세션의 마지막 결정을 터미널에서 확인하세요.',
   'auth.ticket.terminal': '터미널 연결 티켓',
   'err.code.ticket_unknown': '관제탑이 내준 적 없는 티켓입니다.',
   'err.code.ticket_expired': '시간이 지난 티켓입니다. 새로 받으세요.',
@@ -32,6 +35,8 @@ export const en = {
   'auth.alarm.ticket_used': 'A {kind} link was opened twice · first {first} · again {again}. If you opened it twice yourself, that is all. If you opened it once, someone else had it, and the first to open it holds access: rotate the token.', 'auth.alarm.throttled': '{n} wrong tickets within a minute: unknown tickets are refused for a minute.',
   'auth.alarm.ticket_limit': '{n} tickets were made within ten minutes, so no more are made for now. If that was not you, someone holds the access token: rotate it.',
   'auth.alarm.rotated': 'The access token was rotated ({by}). Other tabs and terminals have to be let in again.',
+  'auth.alarm.tower_file': 'Another process (pid {pid}, port {port}) wrote the tower\'s record (tower.json). Hooks may be sent to a fake tower, and while answering from the tower is on, its answers take effect. The tower wrote its own record back.',
+  'auth.alarm.foreign_answer': 'A hook applied an answer this tower never gave ({kind}). Another process of your user may have posed as the tower. Check that session\'s last decision in its terminal.',
   'auth.ticket.terminal': 'Terminal ticket',
   'err.code.ticket_unknown': 'The tower never gave out this ticket.',
   'err.code.ticket_expired': 'This ticket has expired. Get a new one.',

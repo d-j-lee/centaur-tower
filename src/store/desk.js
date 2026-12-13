@@ -13,10 +13,16 @@
 //                   `directives.chain` such items since the human last prompted
 //   when 'hold'     never handed out by a hook: the human copies it and pastes it themselves
 // The claim table in claim() is the only place an item leaves the desk for a session.
+//
+// An approval request is the gate's (it carries no kind, D7) or, when the human turned answering on (D91), a question, a plan or
+// a permission check a hook holds for the tower's answer: one map, one set of limits, one way to settle. The desk rebuilds
+// an answer's card from the tool input with the hook's own functions (src/core/answer.js), takes each kind's own decisions
+// on exactly what was shown (D41), and journals the new kinds' heads only: a plan or a file's content is never on disk.
 import crypto from 'node:crypto';
 import { isSafeId } from './state.js';
 import { Notes, DeskError, ReadOnlyError, ORIGINS } from './notes.js';
 import { HELD_WHY, SELF_LIFTING } from '../core/release.js';
+import { ANSWER_KINDS, answerCard, answersFrom, textProblem, MAX_SHOWN, MAX_OTHER, MAX_PLAN_NOTE, MAX_DENY_NOTE } from '../core/answer.js';
 
 export { DeskError, ReadOnlyError };
 
@@ -54,6 +60,20 @@ const MAX_UNWRITTEN = 100;          // decisions the journal could not take yet;
 const NO_FILES = 'null|null';      // what sessionStamp() says of a session with no journal and no pin
 const MAX_WATCHERS = 32;
 const MAX_PROMPTS = 10_000;         // sessions whose latest human prompt the desk remembers
+/**
+ * How long a gate allow that only lifted the brake (grants false) makes a permission check of the same call read as asked
+ * again (`again`, audit H4): Claude Code asks right after the call the human just allowed in the tower.
+ */
+const AGAIN_MS = 60_000;
+/** The decisions each kind takes (D91): an affirmative one needs the whole text on screen; a hand-back sends it to the terminal. */
+const DECISIONS = { gate: ['allow', 'deny'], question: ['answer', 'handback'], plan: ['approve', 'reject', 'handback'], permission: ['allow', 'deny', 'handback'] };
+const AFFIRMATIVE = new Set(['allow', 'answer', 'approve']);
+/** What a human may write beside a decision of each kind (the plan's feedback, a permission's reason): past it, refused, never cut. */
+const NOTE_MAX = { plan: MAX_PLAN_NOTE, permission: MAX_DENY_NOTE };
+const INPUT_HASH = /^[0-9a-f]{16}$/;            // src/core/answer.js inputHash
+const TOOL_USE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const MODE = /^[A-Za-z]{1,20}$/;                // a permission mode as Claude Code names it (rule 7: a word, never more)
+const FLAGS = new Set(['unsandboxed', 'background', 'unknown']);
 
 export const WHEN = ['now', 'turnEnd', 'hold'];
 /** Statuses of an item that is not finished: it may still be delivered, edited, copied or cancelled. */
@@ -93,6 +113,20 @@ const label = (value) => (typeof value === 'string' && value ? value.slice(0, 80
 const revOf = (value) => (Number.isInteger(value) && value > 0 ? value : 1);
 /** What an allow does for a request, as its hook filed it: true or false, or null when that is not known. */
 const grantsOf = (value) => (value === true || value === false ? value : null);
+const wordOf = (value, re) => (typeof value === 'string' && re.test(value) ? value : null);
+const kindOf = (value) => (ANSWER_KINDS.includes(value) ? value : 'gate');
+/** A text a human wrote with its line breaks made plain: a pasted CRLF or CR is a line feed, not a control character. */
+const plainBreaks = (text) => (typeof text === 'string' ? text.replace(/\r\n?/g, '\n') : text);
+/** The picks as the desk keeps them: one {options, other} per question, nothing else. */
+const picksOf = (picks) => (Array.isArray(picks) ? picks.slice(0, 8).map((p) => ({
+  options: Array.isArray(p?.options) ? p.options.filter((n) => Number.isInteger(n) && n >= 0 && n < 64).slice(0, 64) : [],
+  other: typeof p?.other === 'string' ? p.other.slice(0, MAX_OTHER) : null,
+})) : null);
+/** A question list cut to what tells the picks apart: the question, its header and the labels, each to a head (the journal). */
+const questionsHead = (questions) => (Array.isArray(questions) ? questions.slice(0, 8).filter((q) => q && typeof q === 'object').map((q) => ({
+  question: str(q.question, HEAD), header: str(q.header, HEAD), multiSelect: q.multiSelect === true,
+  options: (Array.isArray(q.options) ? q.options : []).slice(0, 12).map((o) => ({ label: str(o?.label, HEAD) })),
+})) : []);
 
 function directiveFrom(d, sessionId) {
   if (d === null || typeof d !== 'object' || !isSafeId(d.id) || typeof d.text !== 'string' || typeof d.status !== 'string' || !d.status) return null;
@@ -106,15 +140,35 @@ function directiveFrom(d, sessionId) {
   return out;
 }
 
-/** The journal holds decisions: a line without one is not a request anybody is waiting on. */
+/**
+ * The journal holds decisions: a line without one is not a request anybody is waiting on. A line without a kind, or with one
+ * nobody knows, is the gate's (journals from before answering). A new kind's line holds its head only (journalLine).
+ */
 function approvalFrom(a) {
   if (a === null || typeof a !== 'object' || typeof a.id !== 'string' || !a.id || typeof a.decision !== 'string' || !a.decision) return null;
-  return {
+  const kind = kindOf(a.kind);
+  const base = {
     id: a.id.slice(0, 64), sessionId: str(a.sessionId, 128), tool: str(a.tool, 200), command: str(a.command, 60_000), segment: str(a.segment, 4000), rule: str(a.rule, 100), why: str(a.why, 500),
     cwd: str(a.cwd, 1000) || null, agentId: str(a.agentId, 200) || null, requestedAt: num(a.requestedAt), expiresAt: num(a.expiresAt), deadline: num(a.deadline), timeoutSec: num(a.timeoutSec),
-    decision: a.decision.slice(0, 20), note: str(a.note, 500), decidedAt: typeof a.decidedAt === 'number' && Number.isFinite(a.decidedAt) ? a.decidedAt : null, decidedBy: label(a.decidedBy),
+    decision: a.decision.slice(0, 20), note: str(a.note, kind === 'plan' ? MAX_PLAN_NOTE : 500), decidedAt: typeof a.decidedAt === 'number' && Number.isFinite(a.decidedAt) ? a.decidedAt : null, decidedBy: label(a.decidedBy),
     grants: grantsOf(a.grants), ...(a.stopped === true ? { stopped: true } : {}),
   };
+  if (kind === 'gate') return { ...base, ...(wordOf(a.inputHash, INPUT_HASH) ? { inputHash: a.inputHash } : {}) };
+  const text = str(a.text, MAX_SHOWN) || base.command;
+  return {
+    ...base, kind, command: text, text, length: num(a.length) || text.length, toolUseId: wordOf(a.toolUseId, TOOL_USE_ID), inputHash: wordOf(a.inputHash, INPUT_HASH),
+    mode: wordOf(a.mode, MODE), headless: a.headless === true,
+    ...(kind === 'question' ? { questions: questionsHead(a.questions), picks: picksOf(a.picks) } : {}),
+    ...(kind === 'plan' ? { planFile: str(a.planFile, 4096) || null, priorMode: wordOf(a.priorMode, MODE) } : {}),
+    ...(kind === 'permission' ? { flags: Array.isArray(a.flags) ? a.flags.filter((f) => FLAGS.has(f)) : [], again: a.again === true, interrupt: a.interrupt === true } : {}),
+  };
+}
+
+/** What the journal keeps of a decided request: the gate's whole (it always has), a new kind's head only (D91, D30). */
+function journalLine(a) {
+  if (kindOf(a.kind) === 'gate') return a;
+  const head = headOf(a.text ?? '');
+  return { ...a, text: head, command: head, ...(a.kind === 'question' ? { questions: questionsHead(a.questions) } : {}) };
 }
 
 /** The same words however they were spaced: how a pasted item is recognised among the human's prompts. */
@@ -151,6 +205,12 @@ export class Desk {
     this.readOnly = readOnly;
     this.limits = { items: OPEN_ITEMS, ...limits };
     this.startedAt = clock();
+    // This run's own word, written into the tower's record (tower.json) by the heartbeat and carried back by a hook's
+    // Answered line: what tells this tower's answers from those of an earlier run or another process (D92). Not a secret:
+    // anyone who reads the record reads it. Memory only.
+    this.nonce = crypto.randomBytes(16).toString('base64url');
+    // Where this tower listens, once it does (identify): what a hook's Answered line must name to be this tower's.
+    this.self = null;
     this.directives = new Map();
     this.northStars = new Map();
     this.approvals = new Map();         // pending in the order asked, then decided in the order decided
@@ -551,10 +611,13 @@ export class Desk {
     for (const a of this.approvals.values()) {
       if (a.sessionId !== sessionId || a.decidedAt === null || a.decidedAt < since) continue;
       if (a.stopped === true) continue;
-      if (a.decision === 'deny') deniedSince = true;
-      else if (a.decision === 'withdrawn' || a.decision === 'expired') {
+      // A refusal in the tower — the gate's or a permission's deny, a plan rejected — is a denial; a request that went back to
+      // the terminal — withdrawn, expired, handed back by the human, answered elsewhere — a withdrawal (D35, D91). An
+      // answer, an approval, an allow is neither.
+      if (a.decision === 'deny' || a.decision === 'reject') deniedSince = true;
+      else if (a.decision === 'withdrawn' || a.decision === 'expired' || a.decision === 'handback') {
         withdrawnSince = true;
-        if (a.decision === 'expired' || a.note !== 'passed') handedBack = true;
+        if (a.decision !== 'withdrawn' || a.note !== 'passed') handedBack = true;
       }
     }
     return { chainUsed, deniedSince, withdrawnSince, passedOnly: withdrawnSince && !handedBack, since };
@@ -691,10 +754,8 @@ export class Desk {
    *   when the desk gives up on a hook that never came back (a grace later)
    * @throws {ApprovalLimitError} when too many requests are already waiting
    */
-  requestApproval({ sessionId, tool, command, segment = '', rule, why = '', cwd = null, agentId = null, timeoutSec = 120, grants = null }) {
-    const pending = [...this.approvals.values()].filter((a) => a.decision === null);
-    if (pending.filter((a) => a.sessionId === sessionId).length >= MAX_PENDING_PER_SESSION) throw new ApprovalLimitError(`${MAX_PENDING_PER_SESSION} approvals are already waiting for this session`);
-    if (pending.length >= MAX_PENDING) throw new ApprovalLimitError(`${MAX_PENDING} approvals are already waiting`);
+  requestApproval({ sessionId, tool, command, segment = '', rule, why = '', cwd = null, agentId = null, timeoutSec = 120, grants = null, inputHash = null }) {
+    this.assertRoom(sessionId);
     const now = this.clock();
     const sec = typeof timeoutSec === 'number' && Number.isFinite(timeoutSec) && timeoutSec > 0 ? timeoutSec : 120;
     // The command is kept whole: the human decides on exactly what they are shown.
@@ -702,7 +763,60 @@ export class Desk {
       id: newId(now), sessionId, tool, command: String(command ?? ''), segment: String(segment ?? ''), rule, why, cwd, agentId,
       requestedAt: now, deadline: now + sec * 1000, timeoutSec: sec, expiresAt: now + sec * 1000 + APPROVAL_GRACE_MS, decision: null, note: '', decidedAt: null, decidedBy: null,
       grants: grantsOf(grants),
+      // The tool input's hash as the hook took it (src/core/answer.js inputHash), or null: what tells a permission check of
+      // the same call that follows an allow of this one (`again`). Never shown.
+      inputHash: wordOf(inputHash, INPUT_HASH),
     };
+    this.approvals.set(a.id, a);
+    return { ...a };
+  }
+
+  /** Throws when one more request would pass the limits: MAX_PENDING_PER_SESSION for the session, MAX_PENDING in all. */
+  assertRoom(sessionId) {
+    const pending = [...this.approvals.values()].filter((a) => a.decision === null);
+    if (pending.filter((a) => a.sessionId === sessionId).length >= MAX_PENDING_PER_SESSION) throw new ApprovalLimitError(`${MAX_PENDING_PER_SESSION} approvals are already waiting for this session`);
+    if (pending.length >= MAX_PENDING) throw new ApprovalLimitError(`${MAX_PENDING} approvals are already waiting`);
+  }
+
+  /**
+   * A question, a plan or a permission check a hook holds for the tower's answer (D91). The card is rebuilt here from the
+   * tool input with the hook's own function (answerCard): the words a hook sends beside it are not read, and an input the
+   * hook hashed otherwise is not this card. A permission check that follows a gate allow of the same call within AGAIN_MS,
+   * which only lifted the brake, says so (`again`, audit H4).
+   * @param {{sessionId:string, kind:'question'|'plan'|'permission', tool:string, toolUseId?:string|null, input:object,
+   *   cwd?:string|null, home?:string|null, agentId?:string|null, timeoutSec?:number, inputHash?:string|null,
+   *   mode?:string|null, priorMode?:string|null, headless?:boolean}} request
+   *   home: where the call's removal targets that may be the human's own are placed (src/core/answer.js permissionCard);
+   *   mode: the permission mode the hook was handed; priorMode: the last mode the tower saw before plan mode, which an
+   *   approved plan is documented to return to only on another path (review: the card says it); headless: `claude -p`
+   * @throws {DeskError} answer_kind, unshowable (with `why`), too_long (`limit`), input_mismatch; {ApprovalLimitError}
+   */
+  requestAnswer({ sessionId, kind, tool, toolUseId = null, input, cwd = null, home = null, agentId = null, timeoutSec = 120, inputHash = null, mode = null, priorMode = null, headless = false }) {
+    if (!ANSWER_KINDS.includes(kind)) throw new DeskError('answer_kind', 'an answer is for a question, a plan or a permission check');
+    const call = kind === 'permission' ? null : wordOf(toolUseId, TOOL_USE_ID);
+    if (kind !== 'permission' && !call) throw new DeskError('unshowable', 'a question or a plan is answered for one tool call', { why: 'no_call' });
+    const card = answerCard(kind, tool, input, { cwd, home });
+    if (!card.ok) {
+      if (card.why === 'too_long') throw new DeskError('too_long', `the card is longer than ${MAX_SHOWN} characters`, { limit: MAX_SHOWN });
+      throw new DeskError('unshowable', 'no card shows this', { why: card.why });
+    }
+    if (inputHash !== null && inputHash !== undefined && inputHash !== card.inputHash) throw new DeskError('input_mismatch', 'the input is not the one the hook hashed');
+    this.assertRoom(sessionId);
+    const now = this.clock();
+    const sec = typeof timeoutSec === 'number' && Number.isFinite(timeoutSec) && timeoutSec > 0 ? timeoutSec : 120;
+    const a = {
+      id: newId(now), sessionId, kind, tool: String(tool), toolUseId: call, inputHash: card.inputHash, agentId: agentId || null, cwd: cwd || null,
+      requestedAt: now, deadline: now + sec * 1000, timeoutSec: sec, expiresAt: now + sec * 1000 + APPROVAL_GRACE_MS, decision: null, note: '', decidedAt: null, decidedBy: null,
+      // The card's one text, under both names: the surfaces that show a request whole read `command` (D41).
+      text: card.text, command: card.text, length: card.length, mode: wordOf(mode, MODE), headless: headless === true,
+    };
+    if (kind === 'question') Object.assign(a, { questions: card.questions, picks: null });
+    if (kind === 'plan') Object.assign(a, { planFile: card.planFile, priorMode: wordOf(priorMode, MODE) });
+    if (kind === 'permission') {
+      const again = [...this.approvals.values()].some((g) => kindOf(g.kind) === 'gate' && g.sessionId === sessionId && g.decision === 'allow' && g.grants === false
+        && g.tool === a.tool && g.inputHash !== null && g.inputHash === card.inputHash && g.decidedAt !== null && g.decidedAt >= now - AGAIN_MS);
+      Object.assign(a, { flags: card.flags, again, interrupt: false });
+    }
     this.approvals.set(a.id, a);
     return { ...a };
   }
@@ -710,12 +824,26 @@ export class Desk {
   pendingApprovals() { return [...this.approvals.values()].filter((a) => a.decision === null).map((a) => ({ ...a })); }
   recentApprovals(limit = 20) { return [...this.approvals.values()].filter((a) => a.decision !== null).slice(-limit).map((a) => ({ ...a })); }
   approvalsFor(sessionId) { return [...this.approvals.values()].filter((a) => a.decision === null && a.sessionId === sessionId).length; }
-  /** What an overview carries of each waiting request: a head of the command, its length and lines — never the rest (D41). */
+  /**
+   * What an overview carries of each waiting request: a head of its text, its length and lines — never the rest (D41). A
+   * gate request as it always was; a new kind with its kind and what its card says about itself, never a rule or grants.
+   */
   approvalHeads() {
-    return [...this.approvals.values()].filter((a) => a.decision === null).map((a) => ({
+    return [...this.approvals.values()].filter((a) => a.decision === null).map((a) => (kindOf(a.kind) === 'gate' ? {
       id: a.id, sessionId: a.sessionId, rule: a.rule, why: a.why, tool: a.tool, cwd: a.cwd, agentId: a.agentId, requestedAt: a.requestedAt, deadline: a.deadline,
       head: headOf(a.command), length: a.command.length, lines: linesOf(a.command), grants: a.grants,
+    } : {
+      id: a.id, sessionId: a.sessionId, kind: a.kind, tool: a.tool, cwd: a.cwd, agentId: a.agentId, requestedAt: a.requestedAt, deadline: a.deadline,
+      head: headOf(a.text), length: a.length, lines: linesOf(a.text), mode: a.mode, headless: a.headless,
+      ...(a.kind === 'question' ? { questions: a.questions.length } : {}),
+      ...(a.kind === 'plan' ? { priorMode: a.priorMode } : {}),
+      ...(a.kind === 'permission' ? { again: a.again, flags: [...a.flags] } : {}),
     }));
+  }
+  /** The session's oldest waiting question, plan or permission request, as `{id, kind}`, or null (what a row carries: `answering`). */
+  answeringFor(sessionId) {
+    for (const a of this.approvals.values()) if (a.decision === null && a.sessionId === sessionId && kindOf(a.kind) !== 'gate') return { id: a.id, kind: a.kind };
+    return null;
   }
   /** The overview's approvals: their heads; the page fetches each command whole (D41). */
   overviewApprovals() { return this.approvalHeads(); }
@@ -755,32 +883,55 @@ export class Desk {
   flushJournal() {
     if (this.readOnly) return;
     while (this.unwritten.length) {
-      try { this.state.appendLog('approvals', this.unwritten[0]); } catch (err) { this.state.noteWrite('approvals.jsonl', err); return; }
+      try { this.state.appendLog('approvals', journalLine(this.unwritten[0])); } catch (err) { this.state.noteWrite('approvals.jsonl', err); return; }
       this.unwritten.shift();
     }
     this.state.noteWrite('approvals.jsonl');
   }
   /**
-   * The human's decision, made on exactly what was shown (D19, D41). An allow is taken only when the whole
-   * command was on screen. A deny is taken on whatever part of it was: refusing never needs more reading than the
-   * human did, so the brake is never harder to pull than to see.
-   * @param {'allow'|'deny'} decision
-   * @param {{by?:string|null, shownLength?:number|null}} [o] by: the actor the door attributed the decision to;
-   *   shownLength: how many characters (UTF-16 code units, as JavaScript counts them) of the command were on screen.
+   * The human's decision, made on exactly what was shown (D19, D41). An affirmative decision — the gate's allow, a question's
+   * answer, a plan's approval, a permission's allow — is taken only when the whole text was on screen. A refusal or a
+   * hand-back is taken on whatever part of it was: refusing never needs more reading than the human did, so the brake is
+   * never harder to pull than to see. Each kind takes its own words (DECISIONS); a question's answer carries picks that fit
+   * its questions (answersFrom, the check the hook makes again), a refusal of a plan or a permission check a note within its
+   * kind's limit, and only a permission's denial may also stop the turn (`interrupt`).
+   * @param {'allow'|'deny'|'answer'|'approve'|'reject'|'handback'} decision
+   * @param {{by?:string|null, shownLength?:number|null, picks?:unknown, interrupt?:unknown}} [o] by: the actor the door attributed the decision to;
+   *   shownLength: how many characters (UTF-16 code units, as JavaScript counts them) of the text were on screen.
    *   Left out (undefined) it is not checked — the route leaves it out only for the page, until the page sends it
-   * @throws {DeskError} not_pending (with the `decision` it has, and `decidedBy` when known), shown_unknown (no whole number from 0 to the command's
-   *   length), not_shown (an allow on less than the whole command), bad_decision
+   * @throws {DeskError} not_pending (with the `decision` it has, and `decidedBy` when known), shown_unknown (no whole number from 0 to the text's
+   *   length), not_shown (an affirmative decision on less than the whole text), bad_decision, bad_picks, too_long (`limit`), bad_note
    */
-  decideApproval(id, decision, note = '', { by = null, shownLength } = {}) {
+  decideApproval(id, decision, note = '', { by = null, shownLength, picks, interrupt = false } = {}) {
     const a = this.approvals.get(id);
     if (!a || a.decision !== null) throw new DeskError('not_pending', `approval ${id} is not pending`, a ? { ...(a.decidedBy ? { decidedBy: a.decidedBy } : {}), decision: a.decision } : {});
-    if (decision !== 'allow' && decision !== 'deny') throw new DeskError('bad_decision', 'decision must be allow or deny');
+    const kind = kindOf(a.kind);
+    if (!DECISIONS[kind].includes(decision)) throw new DeskError('bad_decision', `decision must be ${DECISIONS[kind].join(', ')}`);
+    if (interrupt !== false && interrupt !== undefined && !(kind === 'permission' && decision === 'deny' && interrupt === true)) throw new DeskError('bad_decision', 'only a denied permission check can also stop the turn');
     if (shownLength !== undefined) {
-      const length = a.command.length;
+      const length = kind === 'gate' ? a.command.length : a.length;
       if (!(Number.isInteger(shownLength) && shownLength >= 0 && shownLength <= length)) throw new DeskError('shown_unknown', 'the decision does not say how much of the command was shown', { length });
-      if (decision === 'allow' && shownLength !== length) throw new DeskError('not_shown', 'an allow needs the whole command on screen', { length });
+      if (AFFIRMATIVE.has(decision) && shownLength !== length) throw new DeskError('not_shown', 'an allow needs the whole command on screen', { length });
     }
-    return this.settle(a, decision, note, label(by));
+    if (kind === 'gate') return this.settle(a, decision, note, label(by));
+    let words = '';
+    if (NOTE_MAX[kind] && (decision === 'reject' || decision === 'deny')) {
+      words = plainBreaks(typeof note === 'string' ? note : '');
+      const problem = textProblem(words, NOTE_MAX[kind]);
+      if (problem === 'too_long') throw new DeskError('too_long', `the note is longer than ${NOTE_MAX[kind]} characters`, { limit: NOTE_MAX[kind] });
+      if (problem) throw new DeskError('bad_note', 'the note holds a control character');
+      words = words.trim();
+    }
+    let kept = null;
+    if (decision === 'answer') {
+      kept = picksOf(Array.isArray(picks) ? picks.map((p) => (p && typeof p === 'object' ? { ...p, other: plainBreaks(p.other ?? null) } : p)) : picks);
+      // The picks as given must fit, before anything of them is cut: what the desk keeps is what was checked.
+      const given = Array.isArray(picks) ? picks.map((p) => (p && typeof p === 'object' ? { ...p, other: plainBreaks(p.other ?? null) } : p)) : picks;
+      if (!answersFrom(a.questions, given).ok || !answersFrom(a.questions, kept).ok) throw new DeskError('bad_picks', 'the picks do not answer these questions');
+    }
+    if (kind === 'question') a.picks = kept;
+    if (kind === 'permission') a.interrupt = decision === 'deny' && interrupt === true;
+    return this.settle(a, decision, words, label(by));
   }
   /** The hook stopped waiting (timeout, or nobody was watching) and handed the question back to the terminal. */
   withdrawApproval(id, reason = '') {
@@ -843,6 +994,21 @@ export class Desk {
     return now - this.notifiedAt < NOTIFIED_MS && this.notifiedCounts();
   }
   /**
+   * Whether someone who can answer this kind of request watches (C6): a question or a plan needs the page — a tab in view
+   * within WATCHING_MS, or, under gate.waitForNotified, a hidden page tab with notifications on within NOTIFIED_MS (D90) —
+   * since neither cockpit nor terminal answers them; a permission check or the gate's request, anyone who watching() counts.
+   * Otherwise a question would wait in a tower nobody can answer it in while the terminal shows nothing (D91).
+   * @param {'gate'|'question'|'plan'|'permission'} kind
+   */
+  watchedFor(kind) {
+    if (kind !== 'question' && kind !== 'plan') return this.watching();
+    const now = this.clock();
+    const pages = [...this.presence.values()].filter((w) => w.kind === 'page');
+    if (pages.some((w) => now - w.at < WATCHING_MS)) return true;
+    return pages.some((w) => now - (w.notifiedAt ?? 0) < NOTIFIED_MS) && this.notifiedCounts();
+  }
+
+  /**
    * Who is watching now: those in view, latest beat first, then — when they count (D90) — the hidden tabs with
    * notifications on, each marked `notified: true` with its last such beat as `at`.
    */
@@ -856,6 +1022,39 @@ export class Desk {
   }
   /** When the session's last approval request went back to the terminal because nobody watched (the desk's clock), or null. */
   lastGaveBack(sessionId) { return this.gaveBack.get(sessionId) ?? null; }
+
+  /**
+   * Waiting answer requests the session has moved past without the tower (D91): a question or a plan whose tool call got its
+   * result in the transcript (the human pressed Esc, or it was answered another way), a permission check the index saw its
+   * scope go on from (`movedOn`: request ids, counted by the index from the session's events, never by a clock). Each is
+   * settled `withdrawn`/`elsewhere`, so no card is left for the human to allow a request that is already over. Nothing decided
+   * is touched. @param {{resolvedToolUseIds?:Iterable<string>, movedOn?:Iterable<string>}} [o] @returns {string[]} the ids settled
+   */
+  settleElsewhere(sessionId, { resolvedToolUseIds = [], movedOn = [] } = {}) {
+    const resolved = new Set(resolvedToolUseIds);
+    const moved = new Set(movedOn);
+    const settled = [];
+    for (const a of [...this.approvals.values()]) {
+      if (a.decision !== null || a.sessionId !== sessionId) continue;
+      const done = a.kind === 'permission' ? moved.has(a.id) : (a.kind === 'question' || a.kind === 'plan') && a.toolUseId !== null && resolved.has(a.toolUseId);
+      if (!done) continue;
+      this.settle(a, 'withdrawn', 'elsewhere');
+      settled.push(a.id);
+    }
+    return settled;
+  }
+
+  /**
+   * Where this tower listens, once it does: its pid, port and address — what a hook's Answered line must name, beside the
+   * nonce, to be one of this tower's answers (D92). Whatever is not a number or a word of its own is not known (null).
+   */
+  identify({ pid, port, host } = {}) {
+    this.self = {
+      pid: Number.isInteger(pid) && pid > 0 ? pid : null,
+      port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : null,
+      host: typeof host === 'string' && host && host.length <= 64 ? host : null,
+    };
+  }
 
   /** Housekeeping: retry items whose delivery was never observed, expire orphaned approvals. */
   sweep() {

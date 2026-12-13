@@ -187,7 +187,7 @@ test('/hook/approval: with a stop live the gate files nothing — it is told to 
   assert.equal(filed.status, 201);
   const { stop } = e.desk.armStop(f.id, { by: '페이지' });
   const got = await e.hook('GET', `/hook/approval/${filed.body.id}?wait=0`);
-  assert.deepEqual(got.body, { id: filed.body.id, decision: 'deny', note: '', stop: true });
+  assert.deepEqual(got.body, { id: filed.body.id, decision: 'deny', note: '', kind: 'gate', stop: true });
   assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).appliedVia], ['applied', 'approval'], 'the hook that waited took it');
   const before = e.desk.recentApprovals(Infinity).length;
   const told = await e.hook('POST', '/hook/approval', { sessionId: f.id, tool: 'Bash', command: 'rm -rf build', rule: 'rm-recursive', agentId: 'a1', timeoutSec: 60 });
@@ -200,7 +200,7 @@ test('/hook/approval: with a stop live the gate files nothing — it is told to 
   h.desk.markWatching({ kind: 'page', id: 'page', label: '페이지' });
   const req = await h.hook('POST', '/hook/approval', { sessionId: g.id, tool: 'Bash', command: 'git push -f', rule: 'force-push', timeoutSec: 60 });
   h.desk.decideApproval(req.body.id, 'deny', 'stopped');
-  assert.deepEqual((await h.hook('GET', `/hook/approval/${req.body.id}?wait=0`)).body, { id: req.body.id, decision: 'deny', note: 'stopped', stop: false });
+  assert.deepEqual((await h.hook('GET', `/hook/approval/${req.body.id}?wait=0`)).body, { id: req.body.id, decision: 'deny', note: 'stopped', kind: 'gate', stop: false });
 });
 
 test('the row and the detail carry the stop; armed with two more calls to the model in the transcript, it is not reaching the session — one more is not yet', async (t) => {

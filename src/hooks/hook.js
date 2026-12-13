@@ -7,6 +7,9 @@
 //   stop      end the turn at this point when the human stopped it from the tower (D85): asked at every point while
 //             the tower runs, whatever the session's inbox says, within CONTROL_TIMEOUT_MS; no answer is no stop
 //   brake     ask the human before a hard-to-undo command runs
+//   answer    when the human turned it on (answer.*, D91): hold a question, a plan or Claude Code's own permission check for
+//             the tower's answer, and write the answer from the tool input this hook was handed — the tower gives picks and
+//             decisions only. Off, it is the stop check alone, as before
 //
 // Everything the human authored comes from the tower itself, over HTTP, never from files a session
 // could have written: at the address it was started on when that is an IP literal, at loopback
@@ -17,6 +20,7 @@
 // line by line up to a byte cap, and found again next time where it was found (findNorthStar).
 // Directives and the gate do nothing then: nobody is there to send the one or to answer the other.
 import fs from 'node:fs';
+import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -25,6 +29,7 @@ import { centaurHome } from '../store/paths.js';
 import { normalize } from '../core/normalize.js';
 import { gateCheck, isGatedTool } from '../core/gate.js';
 import { endsOnQuestion } from '../core/release.js';
+import { answerKindOf, answerCard, answerOutput, inputHash } from '../core/answer.js';
 import { northStarOf, reinjected, watchHead } from '../core/northstar.js';
 import { sequenceFor, allowListed } from './signals.js';
 
@@ -60,6 +65,22 @@ const oneOf = (value, words) => (typeof value === 'string' && words.has(value) ?
 const NEW_PROCESS = new Set(['startup', 'resume', 'clear']);
 /** A Notification's type, a plain word or nothing (rule 7: never a message that came in its place). */
 const plainWord = (value) => (typeof value === 'string' && /^[a-z_]{1,40}$/.test(value) ? value : null);
+/** A permission mode as Claude Code names it ("default", "plan", "acceptEdits", …), or nothing (rule 7). */
+const modeWord = (value) => (typeof value === 'string' && /^[A-Za-z]{1,20}$/.test(value) ? value : null);
+/** The policy switch of each kind of answer (D91). */
+const ANSWER_SWITCH = { question: 'questions', plan: 'plans', permission: 'permissions' };
+/**
+ * Which tower a hook's answer came from, as its record named it (D92): the pid and port as whole numbers, the address only
+ * when it is an IP literal (what towerOrigin goes to; null is loopback), the run's nonce only when it is one. Never anything
+ * else the record holds: anything local can write it (D16).
+ */
+const towerMark = (t) => ({
+  towerPid: Number.isInteger(t?.pid) ? t.pid : null,
+  towerPort: Number.isInteger(t?.port) ? t.port : null,
+  towerHost: typeof t?.host === 'string' && !t.host.includes('%') && net.isIP(t.host) ? t.host : null,
+  towerNonce: typeof t?.nonce === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(t.nonce) ? t.nonce : null,
+});
+const answerId = (id) => (isSafeId(id) ? id : null);
 
 /**
  * The answer that ends the turn at this event (hooks.md, document grade; D85). A tool call is denied as well, since
@@ -332,6 +353,27 @@ async function fromTower(state, sessionId, via, want, extra = {}, { timeoutMs = 
 }
 
 /**
+ * Waits for the human's decision on a request the hook filed: long polls of up to POLL_MS, never two closer than
+ * POLL_GAP_MS (a tower with too many waiters answers at once, and asking again straight away would be a busy loop against
+ * it), until `timeoutSec` from now. The gate's wait and an answer's are this one.
+ * @returns {Promise<object|null>} the tower's answer once it holds a decision, or null when the time ran out; throws when
+ *   the tower cannot be reached or answers with an error
+ */
+async function waitDecision(tower, id, timeoutSec) {
+  const deadline = Date.now() + timeoutSec * 1000;
+  for (;;) {
+    const left = deadline - Date.now();
+    if (left <= 0) return null;
+    const wait = Math.min(POLL_MS, left);
+    const polled = Date.now();
+    const a = await call(tower, 'GET', `/hook/approval/${id}?wait=${wait}`, null, wait + HTTP_TIMEOUT_MS);
+    if (a.decision) return a;
+    const gap = Math.min(POLL_GAP_MS - (Date.now() - polled), deadline - Date.now());
+    if (gap > 0) await new Promise((resolve) => { setTimeout(resolve, gap); });
+  }
+}
+
+/**
  * The gate (D7, D88). `stopCheck`: asks the tower whether to stop (the hook's own /hook/context request) and gives the
  * stop's answer or null (C3: the stop comes before the gate). A call that files an approval request asks it there
  * instead — the tower answers `stop` and files nothing while a stop is live — so a gated call makes one request, as
@@ -372,7 +414,9 @@ async function gate(input, state, sessionId, stopCheck = async () => null, stopp
     // `grants`: what an allow will do here, decided now from the policy this call read (below). The request carries it so
     // that every surface words Allow as this hook will act on it; nothing the tower answers changes it (D6, D7).
     try {
-      req = await call(tower, 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, timeoutSec, grants: cfg.approveGrants === true });
+      // `inputHash`: the tool input's hash (src/core/answer.js), by which a permission check of the same call that follows an
+      // allow here says it is asked again (audit H4). Words only: it decides nothing.
+      req = await call(tower, 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, timeoutSec, grants: cfg.approveGrants === true, inputHash: inputHash(input.tool_input) });
     } catch (err) {
       if (REFUSALS[err?.status]) return ask(`${REFUSALS[err.status]}, so confirm here.`);
       throw err;
@@ -381,33 +425,95 @@ async function gate(input, state, sessionId, stopCheck = async () => null, stopp
     if (req?.stop === true) return stopped('PreToolUse');
     if (!req.watching || !req.id) return toTerminal('unwatched');
     id = req.id;
-    const deadline = Date.now() + timeoutSec * 1000;
-    for (;;) {
-      const left = deadline - Date.now();
-      if (left <= 0) break;
-      const wait = Math.min(POLL_MS, left);
-      const polled = Date.now();
-      const a = await call(tower, 'GET', `/hook/approval/${id}?wait=${wait}`, null, wait + HTTP_TIMEOUT_MS);
-      // A stop from the tower settled the request: the call is denied and the turn ends here (D85, C4).
-      if (a.decision === 'deny' && a.stop === true) return stopped('approval');
-      // The channel shows that the decision was made in the tower; it cannot show who made it.
-      if (a.decision === 'deny') return permission('deny', `Denied in Centaur Tower (${label}).${a.note ? ` Reason: ${a.note}` : ''}`);
-      // Approval lifts this brake only. Claude Code's own permission rules still apply unless the user opted into grants
-      // — as this call read the policy when it filed the request, which is what the request told the human (`grants`).
-      if (a.decision === 'allow') return cfg.approveGrants ? permission('allow', `Approved in Centaur Tower (${label}).`) : null;
-      if (a.decision) return toTerminal(`the tower closed the request (${a.decision}), so confirm here.`);
-      // A tower with too many waiters answers at once instead of holding the request. Asking again
-      // straight away would make this wait a busy loop against it.
-      const gap = Math.min(POLL_GAP_MS - (Date.now() - polled), deadline - Date.now());
-      if (gap > 0) await new Promise((resolve) => { setTimeout(resolve, gap); });
+    const a = await waitDecision(tower, id, timeoutSec);
+    if (!a) {
+      await call(tower, 'POST', `/hook/approval/${id}/withdraw`, { reason: 'timeout' }).catch(() => {});
+      return toTerminal(`no decision in the tower within ${timeoutSec}s, so confirm here.`);
     }
-    await call(tower, 'POST', `/hook/approval/${id}/withdraw`, { reason: 'timeout' }).catch(() => {});
-    return toTerminal(`no decision in the tower within ${timeoutSec}s, so confirm here.`);
+    // A stop from the tower settled the request: the call is denied and the turn ends here (D85, C4).
+    if (a.decision === 'deny' && a.stop === true) return stopped('approval');
+    // The channel shows that the decision was made in the tower; it cannot show who made it.
+    if (a.decision === 'deny') return permission('deny', `Denied in Centaur Tower (${label}).${a.note ? ` Reason: ${a.note}` : ''}`);
+    // Approval lifts this brake only. Claude Code's own permission rules still apply unless the user opted into grants
+    // — as this call read the policy when it filed the request, which is what the request told the human (`grants`).
+    if (a.decision === 'allow') return cfg.approveGrants ? permission('allow', `Approved in Centaur Tower (${label}).`) : null;
+    return toTerminal(`the tower closed the request (${a.decision}), so confirm here.`);
   } catch (err) {
     if (id) await call(tower, 'POST', `/hook/approval/${id}/withdraw`, { reason: 'error' }).catch(() => {});
     // Fail to a question, never to a silent pass — and say which of the two happened: no answer, or an answer that was an error.
     const why = err?.status === 404 && id ? 'the tower no longer has this request' : err?.status ? `the tower answered with an error (${err.status})` : `the tower could not be reached (${err?.message ?? err})`;
     return toTerminal(`${why}, so confirm here.`);
+  }
+}
+
+/**
+ * Answering from the tower (D91): a question or a plan (PreToolUse) or Claude Code's own permission check
+ * (PermissionRequest), held for the human's answer in the tower when they turned that kind on. In this order, the first
+ * that holds:
+ *   the kind is off                      the stop check alone, as it was before answering (stopCheck): nothing else
+ *   the policy cannot be read            the stop check alone
+ *   no tower                             no output
+ *   no card shows it (answerCard)        the stop check alone: Claude Code asks
+ *   the tower refuses the request        the stop check alone (the request was its stop check)
+ *   a stop is live                       the event's stop (the request is the stop check, as the gate's is: D85)
+ *   off at the tower, no auth, nobody    no output: the terminal asks, and nothing is recorded at the desk (§3.5)
+ *     who can answer watching
+ *   a decision                           the JSON src/core/answer.js answerOutput writes from this hook's own request and
+ *                                        input; one that does not fit is no output, and the request is withdrawn
+ *   no decision in time, an error        no output, the request withdrawn
+ * The answer's shape is this hook's: the tower gives picks, a decision and the human's words, never the JSON. Whatever
+ * happened is noted in an Answered line — the request id, the outcome word and the tower asked, never a text (rule 7,
+ * D92) — except when the kind is off: a feature that is off leaves no trace.
+ * @param {'question'|'plan'|'permission'} kind
+ * @param {{event:string, stopCheck:()=>Promise<object|null>, stopped:(via:string)=>object, agentId:string|null}} o
+ */
+async function answer(input, state, sessionId, kind, { event, stopCheck, stopped, agentId }) {
+  let tower = null;
+  const note = (outcome, id = null) => {
+    try { state.appendEvent(sessionId, { event: 'Answered', of: event, kind, id: answerId(id), outcome, ...towerMark(tower), ...(agentId ? { agent_id: agentId } : {}) }); } catch { /* observed nothing */ }
+  };
+  let cfg;
+  try { cfg = state.config().answer; } catch {
+    note('unreadable');
+    return stopCheck();
+  }
+  if (cfg?.[ANSWER_SWITCH[kind]] !== true) return stopCheck();
+  let id = null;
+  const withdraw = (reason) => call(tower, 'POST', `/hook/approval/${id}/withdraw`, { reason }).catch(() => {});
+  try {
+    tower = state.towerAlive();
+    if (!tower) { note('no_tower'); return null; }
+    const home = os.homedir();
+    const toolUseId = kind === 'permission' ? null : (typeof input.tool_use_id === 'string' && input.tool_use_id ? input.tool_use_id : null);
+    const card = answerCard(kind, input.tool_name, input.tool_input, { cwd: input.cwd, home });
+    if (!card.ok || (kind !== 'permission' && !toolUseId)) { note('unshowable'); return stopCheck(); }
+    const timeoutSec = Math.min(MAX_GATE_SEC, Math.max(1, Math.trunc(Number(cfg.timeoutSec)) || 120));
+    let req;
+    try {
+      req = await call(tower, 'POST', '/hook/answer', {
+        sessionId, kind, tool: input.tool_name, toolUseId, inputHash: card.inputHash, input: input.tool_input, cwd: input.cwd ?? null,
+        agentId: input.agent_id ?? null, mode: modeWord(input.permission_mode), timeoutSec,
+      });
+    } catch (err) {
+      if (err?.status >= 400 && err.status < 500) { note('refused'); return stopCheck(); }
+      throw err;
+    }
+    if (req?.stop === true) { note('stopped'); return stopped(event); }
+    if (typeof req?.id !== 'string' || !req.id) { note(req?.off === true ? 'off' : req?.why === 'no_auth' ? 'no_auth' : 'unwatched'); return null; }
+    id = req.id;
+    const decision = await waitDecision(tower, id, timeoutSec);
+    if (!decision) { await withdraw('timeout'); note('timeout', id); return null; }
+    const got = answerOutput({ id, kind, tool: input.tool_name, toolUseId, cwd: input.cwd, input: input.tool_input }, decision, { home });
+    if (got.outcome === 'stopped') { note('stopped', id); return stopped('approval'); }
+    if (got.outcome === 'mismatch') { await withdraw('error'); note('mismatch', id); return null; }
+    note(got.outcome, id);
+    return got.output;
+  } catch {
+    // Whatever failed — the tower unreachable, an answer that was an error, anything thrown here — is no answer: the
+    // terminal asks (P8, rule 4). Not even the stop check: it would ask the same tower again.
+    if (id) await withdraw('error');
+    note('error', id);
+    return null;
   }
 }
 
@@ -484,17 +590,24 @@ export async function handleHook(input, env = {}) {
       if (got.directives.length) parts.push(directiveText(got.directives));
       return parts.length ? context(event, parts.join('\n\n')) : null;
     }
-    case 'PreToolUse':
-      // The matcher also hands over the question and plan tools: recorded, never the gate's (D88). Then whether to stop
-      // (C3): for a call the gate sees, gate() checks it — with the approval request when it files one; for any other
-      // call (the question and plan tools among them, which W3 answers after this check) here.
-      record({ tool_name: input.tool_name, tool_use_id: input.tool_use_id ?? null, input_hash: hash(input.tool_input) });
+    case 'PreToolUse': {
+      // The matcher also hands over the question and plan tools: recorded (with the permission mode, a word), never the
+      // gate's (D88). Then whether to stop, first (C3): a question or a plan is answered from the tower when the human turned
+      // that on — its request is the stop check — or else the stop check alone; a call the gate sees, gate() checks — with
+      // the approval request when it files one; any other call, here.
+      record({ tool_name: input.tool_name, tool_use_id: input.tool_use_id ?? null, input_hash: hash(input.tool_input), mode: modeWord(input.permission_mode) });
+      const kind = answerKindOf(input.tool_name);
+      if (kind) return answer(input, state, sessionId, kind, { event, stopCheck, stopped, agentId });
       if (isGatedTool(input.tool_name)) return gate(input, state, sessionId, stopCheck, stopped);
       return stopCheck();
+    }
     case 'PermissionRequest':
       record({ tool_name: input.tool_name, input_hash: hash(input.tool_input) });
-      // A stop denies the check with `interrupt` (C3); otherwise Claude Code's own prompt stands.
-      return stopCheck();
+      // A stop denies the check with `interrupt` (C3). The question and plan tools went, or did not go, to the tower at
+      // PreToolUse: never twice. Any other check is answered from the tower when the human turned that on; otherwise Claude
+      // Code's own prompt stands.
+      if (answerKindOf(input.tool_name)) return stopCheck();
+      return answer(input, state, sessionId, 'permission', { event, stopCheck, stopped, agentId });
     case 'PostToolBatch': {
       // Main and subagents alike ask whether to stop (a subagent's stop ends that subagent); the main session also takes
       // its mid-turn directives in the same request, whatever the stop says — the tower hands none over a live stop.

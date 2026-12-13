@@ -3,6 +3,7 @@
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { Tail } from './tail.js';
@@ -121,10 +122,14 @@ function liveFields(sub, meta, status, now) {
  * and the start of the command as it is shown (masked, then cut). Not the working directory or the rest of the command.
  * An export (`centaur snapshot`) drops the human's note as well: only a hand-back's reason leaves this machine.
  */
-function decidedHead(a, show) {
+function decidedHead(a, show, applied = null) {
   const command = asText(show(a.command));
+  const kind = a.kind === 'question' || a.kind === 'plan' || a.kind === 'permission' ? a.kind : null;
   return {
     id: a.id ?? null, sessionId: a.sessionId ?? null, tool: a.tool ?? null, rule: a.rule ?? null,
+    // An answer request (D91): its kind and the tool call it answered, and whether the hook's own line says it applied this
+    // tower's decision (`applied`, D46: the index judges, every screen says it). None of it for the gate's: as it was.
+    ...(kind ? { kind, toolUseId: a.toolUseId ?? null, applied: applied === true, ...(kind === 'permission' ? { interrupt: a.interrupt === true } : {}) } : {}),
     decision: a.decision ?? null, decidedBy: a.decidedBy ?? null, requestedAt: a.requestedAt ?? null, decidedAt: a.decidedAt ?? null,
     grants: a.grants === true || a.grants === false ? a.grants : null,
     // A deny a stop from the tower settled (D85): a field of its own, never the note (C4).
@@ -314,7 +319,24 @@ export const SYNTHETIC_EVENTS = new Set(['Stopped', 'Answered', 'Wait']);
  * turn was last interrupted (`interruptedAt`) and when the tower last stopped it (`stoppedAt`, from its own Stopped line)
  * (D86). Telemetry is written by anything local (D16): all of it is shown and inferred from, never trusted to decide.
  */
-const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null, version: null, elicit: new Map(), elicitSince: null, quota: null, interruptedAt: null, stoppedAt: null });
+const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null, version: null, elicit: new Map(), elicitSince: null, quota: null, interruptedAt: null, stoppedAt: null,
+  priorMode: null, moved: new Map(), movedAll: 0, answered: [], answeredN: 0 });
+/**
+ * The events after which a scope has gone on from a permission check it showed (D91): a tool batch ended, the turn ended,
+ * a prompt came. Counted per scope, never timed (settleElsewhere). One in the main scope that ends everything — an interrupt,
+ * a failed turn, the session's end or a new process (a SessionStart that is no compaction) — moves every scope.
+ */
+const MOVES_SCOPE = new Set(['PostToolBatch', 'UserPromptSubmit', 'Stop']);
+const MOVES_ALL = new Set(['Interrupt', 'StopFailure', 'SessionEnd', 'SessionStart']);
+/** The Answered lines a session's hook state keeps, the newest (each is read once by noteAnswers). */
+const ANSWERED_KEEP = 64;
+const ANSWER_KINDS = new Set(['question', 'plan', 'permission']);
+/** The outcomes of an Answered line after which the hook wrote the tower's decision into Claude Code's answer (D92). */
+const APPLIED = new Set(['answer', 'approve', 'reject', 'allow', 'deny']);
+const MODE_WORD = /^[A-Za-z]{1,20}$/;
+/** "Every address", and the one a hook on this machine reaches it by (src/cli/tower.js WILDCARDS); no address is loopback. */
+const WILD = { '0.0.0.0': '127.0.0.1', '::': '::1' };
+const reachedAt = (host) => (typeof host === 'string' && net.isIP(host) ? WILD[host] ?? host : '127.0.0.1');
 /** The Notification types that open and close an MCP server's request for input (hooks.md, document grade). */
 const ELICIT_OPEN = new Set(['elicitation_dialog', 'elicitation_url_dialog']);
 const ELICIT_CLOSE = new Set(['elicitation_complete', 'elicitation_response']);
@@ -389,9 +411,25 @@ function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
   const ts = num(ev.ts) ?? hook.last?.ts ?? 0;
   if (counted) hook.last = { event: show(ev.event), ts };
   const scope = seal(short(ev.agent_id)) || 'main';
+  if (MOVES_SCOPE.has(ev.event)) hook.moved.set(scope, (hook.moved.get(scope) ?? 0) + 1);
+  if (MOVES_ALL.has(ev.event) && !ev.agent_id && !(ev.event === 'SessionStart' && ev.source === 'compact')) hook.movedAll += 1;
   switch (ev.event) {
     case 'PreToolUse':
       if (ev.tool_use_id) { hook.pre.set(ev.tool_use_id, { name: ev.tool_name, hash: ev.input_hash ?? null, scope }); if (hook.pre.size > 64) hook.pre.delete(hook.pre.keys().next().value); }
+      // The last permission mode the main turn ran under that was not plan mode: what an approved plan's card says it may
+      // return to (review: the mode after a PreToolUse-path approval is not documented). A word, or nothing.
+      if (scope === 'main' && typeof ev.mode === 'string' && MODE_WORD.test(ev.mode) && ev.mode !== 'plan') hook.priorMode = ev.mode;
+      break;
+    // The tower's own line of an answer a hook handed over or tried to (D91): what it says is read by noteAnswers, against the desk (D92).
+    case 'Answered':
+      hook.answeredN += 1;
+      hook.answered.push({
+        n: hook.answeredN, ts, scope, kind: ANSWER_KINDS.has(ev.kind) ? ev.kind : null, outcome: typeof ev.outcome === 'string' ? ev.outcome.slice(0, 20) : null,
+        id: typeof ev.id === 'string' ? ev.id.slice(0, 128) : null,
+        towerPid: Number.isInteger(ev.towerPid) ? ev.towerPid : null, towerPort: Number.isInteger(ev.towerPort) ? ev.towerPort : null,
+        towerHost: typeof ev.towerHost === 'string' ? ev.towerHost.slice(0, 64) : null, towerNonce: typeof ev.towerNonce === 'string' ? ev.towerNonce.slice(0, 128) : null,
+      });
+      if (hook.answered.length > ANSWERED_KEEP) hook.answered.shift();
       break;
     case 'PermissionRequest': {
       const match = [...hook.pre].reverse().find(([, p]) => p.name === ev.tool_name && p.scope === scope && (!ev.input_hash || p.hash === ev.input_hash));
@@ -498,6 +536,9 @@ export class Index extends EventEmitter {
     this.models = new WeakMap();         // session model → its number here, for a key that tells two models apart
     this.modelCount = 0;
     this.reading = crypto.randomBytes(4).toString('hex');   // this index's own: a revision it hands out is never another's
+    // Whether the first scan is done: an Answered line read before then was written before this tower ran, and is not this
+    // tower's to judge (noteAnswers, D92).
+    this.scanned = false;
     this.builds = { story: 0, work: 0, evidence: 0, files: 0, since: 0 };
   }
 
@@ -830,8 +871,13 @@ export class Index extends EventEmitter {
       .sort((a, b) => Number(a.id) - Number(b.id));
     e.tasks = tasks.length ? tasks : null;
     try {
+      const first = !e.events;
       e.events ??= new Tail(this.state.eventsFile(e.id));
-      await e.events.readNew((text) => { try { foldHookEvent(e.hook, JSON.parse(text), (v) => this.shown(v), (v) => this.sealed(v)); } catch { /* skip a torn line */ } }, () => { e.hook = newHook(); });
+      await e.events.readNew((text) => { try { foldHookEvent(e.hook, JSON.parse(text), (v) => this.shown(v), (v) => this.sealed(v)); } catch { /* skip a torn line */ } }, () => { e.hook = newHook(); e.answersRead = 0; });
+      // The Answered lines already in the file when this tower first reads it are an earlier run's, whenever that read
+      // comes — a session found after the first scan, an archived one resumed: only noted (noteAnswers, D92). A line
+      // this run's hooks write comes after it: a hook files its request first, and the tower reads the session then.
+      if (first) e.answersRead = e.hook.answeredN;
       e.seen = num(this.state.seen(e.id)) ?? 0;
     } catch { /* an id that is not safe as a file name simply has no tower-side state */ }
     if (e.session.deliveredDirectives.size) this.desk.observeDelivered(e.id, e.session.deliveredDirectives);
@@ -951,7 +997,7 @@ export class Index extends EventEmitter {
     // line moves stoppedAt and may close a permission prompt. The desk's stop, and what the index sees of it, too (D85).
     const gave = typeof this.desk.lastGaveBack === 'function' ? this.desk.lastGaveBack(e.id) ?? '' : '';
     return [e.session.rev, agents, r?.status, r?.alive, unchecked, r?.checked, r?.updatedAt, e.hook.count, tasks, num(this.desk.approvalsFor(e.id)) ?? 0, e.seen, num(pin.updatedAt) ?? '', pin.confirmed === true, directives, e.stub, e.error, e.runs.signature(), e.intakeStamp ?? '',
-      e.hook.stoppedAt ?? '', e.hook.permissionSince ?? '', gave, this.stopSignature(e)].join('|');
+      e.hook.stoppedAt ?? '', e.hook.permissionSince ?? '', gave, this.stopSignature(e), e.appliedN ?? 0].join('|');
   }
 
   /** The desk's stop for this session as a view shows it, folded into a word for signature(). */
@@ -1096,6 +1142,88 @@ export class Index extends EventEmitter {
   }
 
   /**
+   * What the index tells the desk of a session's answer requests, and what it judges of the hooks' answers (D91, D92):
+   * - A waiting question or plan whose tool call has its result in the transcript, and a waiting permission check whose
+   *   scope went on (MOVES_SCOPE, MOVES_ALL) after the index first saw the request, were answered elsewhere: the desk settles
+   *   them (settleElsewhere). Counted, never timed: the desk's clock and the hooks' are not compared.
+   * - Each Answered line read since the last look is judged once: one whose outcome wrote a decision into Claude Code's
+   *   answer (APPLIED) is this tower's when the desk holds that request of this session, of that kind, decided so, and the
+   *   line names this tower — its pid, port and address, and its nonce when the line has one. Then the request is `applied`
+   *   (the ledger's "answered in the tower" says only that, D46). Otherwise the hook applied an answer this tower never gave,
+   *   and the index raises `foreign_answer` (an 'alarm' event the door hears). A line already in the session's telemetry
+   *   when the index first read it (refreshEntry), or read in the first scan, was written before this tower ran, and is
+   *   only noted; so is every line while the tower does not know where it listens.
+   * Cheap when nothing waits and no line is new. @returns {boolean} whether anything changed
+   */
+  noteAnswers(e) {
+    let changed = false;
+    const desk = this.desk;
+    // (1) Answered elsewhere.
+    if (typeof desk.settleElsewhere === 'function' && typeof desk.answeringFor === 'function' && desk.answeringFor(e.id)) {
+      const waiting = desk.pendingApprovals().filter((a) => a.sessionId === e.id && ANSWER_KINDS.has(a.kind));
+      const resolved = [];
+      const movedOn = [];
+      e.answerMarks ??= new Map();
+      for (const a of waiting) {
+        if (a.kind !== 'permission') {
+          if (a.toolUseId && e.session.events.findLast((ev) => ev.k === 'U' && ev.id === a.toolUseId)?.done === true) resolved.push(a.toolUseId);
+          continue;
+        }
+        const scope = a.agentId ? this.sealed(short(a.agentId)) || 'main' : 'main';
+        const count = (e.hook.moved.get(scope) ?? 0) + e.hook.movedAll;
+        const mark = e.answerMarks.get(a.id);
+        if (mark === undefined) e.answerMarks.set(a.id, count);
+        else if (count > mark) movedOn.push(a.id);
+      }
+      for (const id of e.answerMarks.keys()) if (!waiting.some((a) => a.id === id)) e.answerMarks.delete(id);
+      if (resolved.length || movedOn.length) changed = desk.settleElsewhere(e.id, { resolvedToolUseIds: resolved, movedOn }).length > 0 || changed;
+    }
+    // (2) The hooks' own lines of what they applied.
+    const lines = e.hook.answered;
+    if (!lines.length || lines.at(-1).n <= (e.answersRead ?? 0)) return changed;
+    const fresh = lines.filter((l) => l.n > (e.answersRead ?? 0));
+    e.answersRead = lines.at(-1).n;
+    const self = desk.self;
+    if (!this.scanned || !self?.port) return changed;
+    e.applied ??= new Set();
+    e.alarmed ??= new Set();
+    for (const l of fresh) {
+      if (!APPLIED.has(l.outcome)) continue;
+      const a = l.id ? desk.getApproval(l.id) : null;
+      const ours = l.towerPid === self.pid && l.towerPort === self.port && reachedAt(l.towerHost) === reachedAt(self.host)
+        && (l.towerNonce === null || l.towerNonce === desk.nonce);
+      if (ours && a && a.sessionId === e.id && a.kind === l.kind && a.decision === l.outcome) {
+        if (!e.applied.has(a.id)) { e.applied.add(a.id); e.appliedN = (e.appliedN ?? 0) + 1; changed = true; }
+        if (e.applied.size > ANSWERED_KEEP) e.applied.delete(e.applied.values().next().value);
+        continue;
+      }
+      // The line as written, but where the file put it: a line read again after its file was cut short is the same line.
+      const key = JSON.stringify([l.id, l.kind, l.outcome, l.ts, l.towerPid, l.towerPort, l.towerHost, l.towerNonce]);
+      if (e.alarmed.has(key)) continue;
+      e.alarmed.add(key);
+      if (e.alarmed.size > ANSWERED_KEEP) e.alarmed.delete(e.alarmed.values().next().value);
+      this.emit('alarm', { what: 'foreign_answer', sessionId: e.id, kind: l.kind, outcome: l.outcome, id: l.id });
+    }
+    return changed;
+  }
+
+  /** Whether every prompt the session was given came from `claude -p` (D63): what an answer card says of a headless session. */
+  headlessOf(id) { return this.entries.get(id)?.session.headless === true; }
+
+  /**
+   * The last permission mode the session's main turn ran under, other than plan mode, as far as the tower saw it: the hooks'
+   * PreToolUse lines (`mode`), else the human's last prompt (D91). What a plan card says an approval may return to — the
+   * mode after an approval on this path is not documented (review). A word, or null.
+   */
+  priorModeOf(id) {
+    const e = this.entries.get(id);
+    if (!e) return null;
+    if (e.hook.priorMode) return e.hook.priorMode;
+    const mode = e.session.promptMode;
+    return typeof mode === 'string' && MODE_WORD.test(mode) && mode !== 'plan' ? mode : null;
+  }
+
+  /**
    * Reads whatever changed on disk. `hotOnly` limits the work to sessions that moved recently.
    * A scan under way may have read a file before the caller changed it (or be a hot-only one), so a caller
    * who asks meanwhile gets the scan that follows it. Everyone who asks meanwhile shares that one, and it
@@ -1136,6 +1264,7 @@ export class Index extends EventEmitter {
         this.hookErrorsSaid = grew;
         for (const e of this.entries.values()) if (this.isRow(e) && !changed.includes(e.id)) changed.push(e.id);
       }
+      if (!hotOnly) this.scanned = true;
       return changed.sort();
     })().finally(() => { this.scanning = null; });
     return this.scanning;
@@ -1170,6 +1299,7 @@ export class Index extends EventEmitter {
     // What the status line reports, for a live session one stat per scan (and once for any session): never a hook signal.
     if (live || !e.intakeRead) this.readIntakeOf(e);
     this.noteStop(e);
+    this.noteAnswers(e);
     const sig = this.signature(e);
     if (sig === e.sig) return false;
     e.sig = sig;
@@ -1330,7 +1460,9 @@ export class Index extends EventEmitter {
       if (a.workflow || (a.meta?.toolUseId && !e.session.pending.has(a.meta.toolUseId)) || agentState(a.session, now) === 'completed') continue;
       agentTs = Math.max(agentTs, a.session.lastTs ?? 0);
     }
-    const approvals = this.desk.approvalsFor(e.id);
+    // The gate's requests only: an answer request (D91) is the question, plan or permission prompt the session shows, held
+    // at the band, which the transcript and the hooks' lines already say — the band's, not the gate's approval (C4).
+    const approvals = this.gateRequestsFor(e.id);
     return {
       now, mtime: e.mtime <= now ? e.mtime : 0,
       registry: alive ? { alive: true, status: reg.status, waitingFor: reg.waitingFor, updatedAt: reg.updatedAt, checked: reg.checked !== false } : null,
@@ -1375,12 +1507,23 @@ export class Index extends EventEmitter {
     } catch { return null; }
   }
 
-  /** When the oldest of the session's waiting approval requests was made (the desk holds `requestedAt`), or null. */
+  /**
+   * How many of the gate's approval requests wait for this session: what the status reads as its approval (statusCtx). An
+   * answer request (D91) is not counted: it is what the session's terminal would ask, and the status says that (C4).
+   */
+  gateRequestsFor(id) {
+    const all = this.desk.approvalsFor(id);
+    if (!(all > 0) || typeof this.desk.pendingApprovals !== 'function') return all;
+    const pending = this.desk.pendingApprovals();
+    return all - (Array.isArray(pending) ? pending : []).filter((a) => obj(a).sessionId === id && ANSWER_KINDS.has(a.kind)).length;
+  }
+
+  /** When the oldest of the session's waiting gate requests was made (the desk holds `requestedAt`), or null. */
   approvalSince(id) {
     let oldest = null;
     const pending = this.desk.pendingApprovals();
     for (const a of Array.isArray(pending) ? pending : []) {
-      const at = obj(a).sessionId === id ? num(a.requestedAt) : null;
+      const at = obj(a).sessionId === id && !ANSWER_KINDS.has(a.kind) ? num(a.requestedAt) : null;
       if (at !== null && (oldest === null || at < oldest)) oldest = at;
     }
     return oldest;
@@ -1524,6 +1667,13 @@ export class Index extends EventEmitter {
       // When its last approval request went back to the terminal because nobody watched (the desk's clock), or null:
       // what a desktop notification says of the wait that follows (H9).
       gaveBackAt: typeof this.desk.lastGaveBack === 'function' ? this.desk.lastGaveBack(e.id) ?? null : null,
+      // The question, plan or permission check its hook holds at the tower's band for the human's answer (D91), or null;
+      // and whether there is one. What the composer, the stop button (it can be stopped: stop.where.band, C4) and the
+      // waking say of a session that waits on the tower rather than on its terminal.
+      ...(() => {
+        const answering = typeof this.desk.answeringFor === 'function' && num(this.desk.approvalsFor(e.id)) > 0 ? this.desk.answeringFor(e.id) : null;
+        return { answering, answerable: answering !== null };
+      })(),
       error: e.error ?? null,
     };
   }
@@ -1690,7 +1840,8 @@ export class Index extends EventEmitter {
   approvalsDecided(id) {
     if (typeof this.desk.recentApprovals !== 'function') return [];
     const list = this.desk.recentApprovals(Infinity);
-    return (Array.isArray(list) ? list : []).filter((a) => a?.sessionId === id).slice(-DECIDED_KEPT).map((a) => decidedHead(a, (v) => this.masked(v)));
+    const applied = this.entries.get(id)?.applied;
+    return (Array.isArray(list) ? list : []).filter((a) => a?.sessionId === id).slice(-DECIDED_KEPT).map((a) => decidedHead(a, (v) => this.masked(v), applied?.has(a.id) === true));
   }
 
   /**
@@ -2012,7 +2163,7 @@ export class Index extends EventEmitter {
   /** Re-reads one session right after the API changed something about it. */
   async touch(id) {
     const e = this.entries.get(id);
-    if (e) { await this.refresh(e); this.noteStop(e); e.sig = this.signature(e); }
+    if (e) { await this.refresh(e); this.noteStop(e); this.noteAnswers(e); e.sig = this.signature(e); }
   }
 
   /**
