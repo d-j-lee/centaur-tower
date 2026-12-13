@@ -34,7 +34,8 @@ test.after(() => {
 
 /**
  * An interactive session a five-hour limit stopped ten minutes ago, the reset two hours on, on the real clock (the live
- * readers read by it), with no registry entry: nothing says its process is gone.
+ * readers read by it), with no registry entry: nothing says its process is gone. Two hours on is the next day late in
+ * the evening, where the line gives the date too ("12/14 01:40", clockAt), so the tests accept both forms.
  */
 function limitedTree() {
   const f = fake({ start: Date.now() - 10 * MIN, cwd: path.join(home, 'shop-api') }).prompt('결제 고쳐줘').tool('Read', { file_path: path.join(home, 'shop-api', 'a.js') }, { text: 'x' });
@@ -68,7 +69,7 @@ test('centaur watch hands its index the settings reader: the limited turn ends s
   const { f, root } = limitedTree();
   const out = sink();
   await runWatch({ root: [root], home: tmpDir('centaur-home-'), session: f.id, once: true, lang: 'en', color: false, out });
-  assert.match(out.text, /continues on its own at \d\d:\d\d \(estimate\)/, out.text);
+  assert.match(out.text, /continues on its own at (?:\d{1,2}\/\d{1,2} )?\d\d:\d\d \(estimate\)/, out.text);
 });
 
 test('a snapshot\'s index is handed the settings reader: the limited session\'s row carries auto (D87)', async () => {
@@ -85,5 +86,5 @@ test('the cockpit\'s own reader hands its index the settings reader: the limited
   const { f, root } = limitedTree();
   const out = sink();
   await runCockpit({ root: [root], home: tmpDir('centaur-home-'), out, inp: sink(), frame: true, color: false, lang: 'en', env: {}, session: f.id });
-  assert.match(out.text, /continues on its own at \d\d:\d\d \(estimate\)/, out.text);
+  assert.match(out.text, /continues on its own at (?:\d{1,2}\/\d{1,2} )?\d\d:\d\d \(estimate\)/, out.text);
 });
