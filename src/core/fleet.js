@@ -58,6 +58,18 @@ const GLANCE_KINDS = new Set(['question', 'plan', 'permission']);
 /** A waiting request's kind as a glance keeps it and a reader takes it (the file can be planted): one of GLANCE_KINDS, else null. */
 export const glanceKind = (a) => (a && typeof a.kind === 'string' && GLANCE_KINDS.has(a.kind) ? a.kind : null);
 /**
+ * The waiting requests a fleet's counts tell apart from its approvals (K9): a question and a plan, answered on the tower's
+ * page, as the attached cockpit counts them (ck.answer.page) — a permission check is among the approvals, as its approval
+ * window's tab counts it. A gate request has no kind, so with answering off the counts are as they were.
+ */
+const ON_PAGE = new Set(['question', 'plan']);
+/** How many of an entry's waiting requests are the approvals (`approvals`) and how many are answered on the page (`asks`). */
+export function waitsOf(e) {
+  const list = Array.isArray(e?.approvals) ? e.approvals : [];
+  const asks = list.filter((a) => ON_PAGE.has(glanceKind(a))).length;
+  return { approvals: list.length - asks, asks };
+}
+/**
  * A session's stop as the glance carries it (D85): the detail's stop as the index gives it (src/store/index.js
  * stopDetail) — what became of it (`outcome`, the one reading every surface says, D46), whether it is not reaching the
  * session and whether it is still awaited, its hook point, its times and who asked — for the readers that cannot ask the
@@ -178,12 +190,17 @@ export function fleetOf(entries, prev) {
     e.badge = free; taken.add(free);
   }
   const counts = { needs_you: 0, working: 0, your_turn: 0, idle: 0, approvals: 0, queued: 0 };
+  let asks = 0;
   list.forEach((e, i) => {
     e.rank = i + 1;
     if (Object.hasOwn(ORDER, e.state)) counts[e.state] += 1;
-    counts.approvals += Array.isArray(e.approvals) ? e.approvals.length : 0;
+    const waits = waitsOf(e);
+    counts.approvals += waits.approvals;
+    asks += waits.asks;
     counts.queued += count(e.queued);
   });
+  // The questions and plans at the band, counted apart (K9): only when some wait, so a glance with answering off is as it was.
+  if (asks) counts.asks = asks;
   return { entries: list, counts, top: list[0]?.id ?? null };
 }
 

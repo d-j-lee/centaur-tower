@@ -112,9 +112,9 @@ function approvalRow(m, max, now) {
   else if (a.sessionId) left.push(['dim', String(a.sessionId).slice(0, 8)]);
   const command = typeof a.command === 'string' ? a.command : typeof a.head === 'string' ? a.head : '';
   if (a.rule) left.push(['dim', ' · '], ['yellow', String(a.rule)]);
-  // Claude Code's own permission check (D91) names no rule: the read-only cockpit, which has no head of it from the glance,
-  // says what it is where a rule would stand (K9) — the attached cockpit shows its head.
-  else if (a.kind === 'permission' && !command) left.push(['dim', ' · '], ['yellow', t('arm.kind.permission')]);
+  // Claude Code's own permission check (D91) names no rule: what it is stands where a rule would, in both cockpits — the
+  // read-only one, which has no head of it from the glance, and the attached one, which shows its head after (K9, D46).
+  else if (a.kind === 'permission') left.push(['dim', ' · '], ['yellow', t('arm.kind.permission')]);
   if (command) {
     const [first, more] = oneLine(command, { max: 300 });
     left.push(['dim', ' · '], ['', exact(textOf(first))]);

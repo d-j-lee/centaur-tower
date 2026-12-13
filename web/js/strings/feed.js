@@ -41,6 +41,8 @@ export const ko = {
   // A request answered from the tower waiting at its band, by its kind (the glance's `kind`, K9).
   'wd.answer.question': '관제탑 질문 대기', 'wd.answer.plan': '관제탑 계획 대기', 'wd.answer.permission': '관제탑 권한 확인 대기', 'wd.report': '보고', 'wd.cost': '${usd}', 'wd.costLive': '${usd} (실시간)',
   'fleet.approvals': '승인 {n}', 'fleet.queued': '대기열 {n}', 'fleet.more': '외 {n}',
+  // The questions and plans at the band, answered on the tower's page, counted apart from the approvals (K9).
+  'fleet.asks': '질문·계획 {n}',
 };
 export const en = {
   'f.quiet.masked': '{n} hidden check(s)', 'f.quiet.elsewhere': '{n} check(s) in another tree', 'f.times': '×{n}',
@@ -75,4 +77,5 @@ export const en = {
   'wd.queued': '{n} queued', 'wd.memos': '{n} memo(s)', 'wd.approval': 'Tower approval waiting',
   'wd.answer.question': 'Tower question waiting', 'wd.answer.plan': 'Tower plan waiting', 'wd.answer.permission': 'Tower permission check waiting', 'wd.report': 'report', 'wd.cost': '${usd}', 'wd.costLive': '${usd} (live)',
   'fleet.approvals': '{n} approval(s)', 'fleet.queued': '{n} queued', 'fleet.more': '+{n} more',
+  'fleet.asks': '{n} question(s) or plan(s)',
 };

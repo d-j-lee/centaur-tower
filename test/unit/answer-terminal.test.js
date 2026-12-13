@@ -7,6 +7,7 @@
 // records are shaped as the feed and the desk make them.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { linesOf, awayRows } from '../../src/cli/lines.js';
 import { newMemory, observe } from '../../src/core/feed.js';
 import { awayDigest, glanceOf, glanceEntries, fleetOf } from '../../src/core/fleet.js';
@@ -19,7 +20,8 @@ import { readOnlyPort } from '../../src/cli/cockpit/port.js';
 import { footerRows } from '../../src/cli/cockpit/footer.js';
 import { runWatch } from '../../src/cli/watch.js';
 import { statusRows } from '../../src/cli/statusline.js';
-import { paint } from '../../src/cli/term.js';
+import { paint, cells } from '../../src/cli/term.js';
+import { fleetLine } from '../../web/js/words.js';
 import { writeTree, statusLineInput } from '../../src/demo/fabricate.js';
 import { fake, tmpDir } from '../helpers.js';
 
@@ -203,6 +205,10 @@ test('the read-only cockpit\'s row A says the questions and plans at the band ar
     write(all.filter((h) => h.kind));
     got = await rowA();
     assert.ok(got.a.includes(t('arm.kind.permission')) && got.a.includes(t('ck.answer.page', { n: 2 })) && got.a.includes(t('ck.footer.atTower')), got.a);
+    // The attached cockpit names it the same, before the head it has (D46).
+    const attachedPerm = paint(footerRows({ fleet: fleetOf(glanceEntries([], []), null), focus: f.id, approvals: all.filter((h) => h.kind), live: null, queued: 0, watchers: [], you: null,
+      can: { act: true, why: null }, line: null, deliver: null }, { cols: 200, rows: 24, now: at })[0]);
+    assert.ok(attachedPerm.includes(`${t('arm.kind.permission')} · {`), attachedPerm);
     // A planted kind is none: the request is the gate's, as before.
     write([{ ...all[1], kind: 'nonsense' }]);
     got = await rowA();
@@ -232,6 +238,18 @@ for (const lang of ['ko', 'en']) {
     const others = text.split(/\r|\n/).find((r) => r.includes(t('f.others', { n: 1 }).slice(0, 4)) || r.includes('deploy'));
     assert.ok(others && others.includes(t('wd.answer.plan')), `the others line: ${others} — ${text}`);
     assert.ok(!others.includes(t('sig.approval')), others);
+    // The live line's head on a terminal: how many wait, the first by its kind.
+    const tty = Object.assign(new EventEmitter(), { isTTY: true, columns: 200, rows: 30, text: '' });
+    tty.write = (x, cb) => { tty.text += x; if (typeof cb === 'function') setImmediate(cb); return true; };
+    const head = t('ck.w.waits.ask', { n: 1, what: t('f.ans.kind.question') });
+    const w = await runWatch({ root: [root], home, session: f.id, lang, color: false, now: () => at, out: tty });
+    try {
+      const deadline = Date.now() + 15_000;
+      const plain = () => tty.text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
+      while (!plain().includes(head) && Date.now() < deadline) await new Promise((resolve) => { setTimeout(resolve, 50); });
+      assert.ok(plain().includes(head), `the live line's head: ${plain().slice(-600)}`);
+      assert.ok(!plain().includes(t('ck.w.waits', { n: 1, rule: '' })), plain().slice(-600));
+    } finally { await w.stop(); }
     setLang('ko');
   });
 
@@ -254,6 +272,33 @@ for (const lang of ['ko', 'en']) {
     const gate = { ...entryFor(SID, heads(SID, at).filter((h) => !h.kind)), id: SID, label: 'shop-api', badge: 1 };
     writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, tower: { watching: true, gate: 'on' }, fleet: {}, rate: null, sessions: [gate] }, { now: at });
     assert.ok(statusRows({ text, home, now: at + 1000, cols: 200, write: false }).rows.map((r) => paint(r)).join('\n').includes(t('wd.approval')));
+    setLang('ko');
+  });
+}
+
+for (const lang of ['ko', 'en']) {
+  test(`the fleet's counts tell the questions and plans at the band apart from the approvals, as the attached cockpit counts them; with none, as before (${lang}, K9)`, () => {
+    setLang(lang);
+    const all = heads('s1', T);
+    // The gate's request and a permission check are what the approval window takes (its tab counts them); a question and a
+    // plan are answered on the page (ck.answer.page).
+    const counts = fleetOf([entryFor('s1', all)], null).counts;
+    assert.equal(counts.approvals, 2, JSON.stringify(counts));
+    assert.equal(counts.asks, 2, JSON.stringify(counts));
+    const line = paint(fleetLine({ counts }, { now: T, width: 200 }));
+    assert.ok(line.includes(t('fleet.approvals', { n: 2 })) && line.includes(t('fleet.asks', { n: 2 })), line);
+    // Narrow, the approvals are kept longer than the questions and plans, as before answering.
+    const tight = paint(fleetLine({ counts }, { now: T, width: cells(`⚑1 ${t('fleet.approvals', { n: 2 })}`) + 1, cells }));
+    assert.ok(tight.includes(t('fleet.approvals', { n: 2 })) && !tight.includes(t('fleet.asks', { n: 2 })), `narrow: ${tight}`);
+    // When no badge fits, the counts the line makes itself from the entries say the same.
+    const crowded = fleetOf(['s1', 's2', 's3', 's4'].map((id) => entryFor(id, heads(id, T))), null);
+    const counted = paint(fleetLine({ entries: crowded.entries }, { now: T, width: 60 }));
+    assert.ok(counted.includes(t('fleet.approvals', { n: 8 })) && counted.includes(t('fleet.asks', { n: 8 })), `no badge fits: ${counted}`);
+    // Only gate requests (answering off): the counts and their line as they were — no new key.
+    const gateOnly = fleetOf([entryFor('s1', all.filter((h) => !h.kind))], null).counts;
+    assert.deepEqual(Object.keys(gateOnly).sort(), ['approvals', 'idle', 'needs_you', 'queued', 'working', 'your_turn']);
+    assert.equal(gateOnly.approvals, 1);
+    assert.ok(!paint(fleetLine({ counts: gateOnly }, { now: T, width: 200 })).includes(t('fleet.asks', { n: 0 }).replace(/\d+/, '')));
     setLang('ko');
   });
 }
