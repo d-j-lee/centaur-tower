@@ -1,24 +1,26 @@
 // The strings seam of 0.5.0 (design C16): each feature that 0.5.0 adds speaks from its own strings file, which
 // web/js/i18n.js loads like the others, and the keys the features rewrite live with their owner (web/js/strings/notes.js,
-// page.js) instead of in i18n.js's own tables. Moving a key changes no word of it.
+// page.js) instead of in i18n.js's own tables, and t() says their words as the owner file has them. The move changed no
+// word; from then on the words are the owner's to change, so none is pinned here.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { keysOf, tablesIn } from '../../scripts/string-use.js';
 import { bundleModules } from '../../src/snapshot/bundle.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8');
-const { langKeys, setLang, t } = await import('../../web/js/i18n.js');
+const read = (file, root = ROOT) => fs.readFileSync(path.join(root, file), 'utf8');
+const { langKeys } = await import('../../web/js/i18n.js');
 
 /** The feature files 0.5.0 speaks from, one per feature. */
 const FEATURES = ['delivery', 'states', 'stop', 'answer', 'wake', 'launch', 'view'];
 
-/** The keys a table of `file` defines, read as text the way scripts/check.js reads them. */
-function tableKeys(file) {
-  const src = read(file);
+/** The keys a table of `file` under `root` defines, read as text the way scripts/check.js reads them. */
+function tableKeys(file, root = ROOT) {
+  const src = read(file, root);
   return Object.fromEntries(tablesIn(file, src).map(({ lang, start, end }) => [lang, start === -1 ? null : keysOf(src.slice(start, end))]));
 }
 
@@ -69,66 +71,92 @@ test('the snapshot bundle carries every strings file once, the new feature files
 const OWNED = { 'compose.p': 'notes', 'compose.short': 'notes', 'compose.idle': 'notes', 'nav.theme': 'page', 'empty.p': 'page' };
 const ownerOf = (key) => OWNED[key] ?? (key.startsWith('health.') ? 'page' : null);
 
-test('the keys the features rewrite are defined by their owner file, not by i18n.js\'s own tables', () => {
-  const own = tableKeys('web/js/i18n.js');
-  for (const lang of ['ko', 'en']) {
-    assert.deepEqual(own[lang].filter((key) => ownerOf(key)), [], `i18n.js's own ${lang} table`);
-  }
-  const owners = { notes: tableKeys('web/js/strings/notes.js'), page: tableKeys('web/js/strings/page.js') };
-  const served = langKeys();
-  for (const lang of ['ko', 'en']) {
-    for (const key of served[lang].filter((k) => ownerOf(k))) assert.ok(owners[ownerOf(key)][lang].includes(key), `${lang} ${key} is defined in strings/${ownerOf(key)}.js`);
-  }
-  assert.ok(served.ko.some((key) => key.startsWith('health.')), 'there are health.* keys to own');
-});
-
 /**
- * What these keys said in i18n.js before they moved (0.5.0, design C16). A key a later change removes is skipped; a
- * change that rewrites one on purpose rewrites its line here.
+ * What is wrong with the seam under `root` (a directory holding web/js/i18n.js and web/js/strings/): a key the features
+ * rewrite that i18n.js's own tables define, one its owner file does not define, or one whose words t() does not take
+ * from its owner file. Empty when the seam holds. The words themselves are the owner's to change: that the move changed
+ * none was checked on every key when it was made, and is not pinned here.
  */
-const BEFORE = {
-  ko: {
-    'compose.p': '다음 훅 지점(도구 호출 직후, 턴 종료 시, 다음 프롬프트)에 세션 컨텍스트로 전달됩니다.',
-    'compose.short': '다음 훅 지점에 전달됩니다',
-    'compose.idle': '이 세션은 지금 턴이 끝난 상태라 훅이 돌지 않습니다. 지시는 다음 프롬프트와 함께 전달됩니다. 바로 이어가려면 아래 재개 명령을 터미널에 붙여 넣으세요.',
-    'nav.theme': '밝기',
-    'empty.p': 'Claude Code를 실행하면 여기에 스트립이 생깁니다. 먼저 둘러보려면 `centaur demo`를 실행하세요.',
-    'health.watch': '감시 중',
-    'health.sessions': '세션 {n}개 · 보관 {a}개',
-    'health.hooks': '훅 신호가 관측된 세션 {n}개',
-    'health.drift': '포맷 드리프트: 모르는 레코드 종류 {kinds}',
-    'health.nodrift': '포맷 드리프트 없음',
-    'health.noroot': 'projects 디렉터리가 없습니다',
-    'health.errors': '읽지 못한 세션 {n}개',
-    'health.records': '해석하지 못한 레코드 {n}개. 그 세션의 요약에 빠진 것이 있을 수 있습니다.',
-  },
-  en: {
-    'compose.p': 'Delivered into the session context at the next hook point: after a tool call, at the end of the turn, or with the next prompt.',
-    'compose.short': 'delivered at the next hook point',
-    'compose.idle': 'This session has finished its turn, so no hook is running. The directive goes in with the next prompt. To continue right away, paste the resume command below into a terminal.',
-    'nav.theme': 'Theme',
-    'empty.p': 'Start Claude Code and its strip appears here. To look around first, run `centaur demo`.',
-    'health.watch': 'Watching',
-    'health.sessions': '{n} session(s) · {a} archived',
-    'health.hooks': '{n} session(s) with hook signals',
-    'health.drift': 'Format drift: unknown record kinds {kinds}',
-    'health.nodrift': 'No format drift',
-    'health.noroot': 'no projects directory here',
-    'health.errors': '{n} session(s) could not be read',
-    'health.records': '{n} record(s) could not be interpreted. Something may be missing from the summaries of those sessions.',
-  },
-};
-
-test('moving the keys changed no word: t() says in both languages what i18n.js said before the move', () => {
-  const served = langKeys();
+async function seamProblems(root) {
+  const problems = [];
+  const own = tableKeys('web/js/i18n.js', root);
+  for (const lang of ['ko', 'en']) for (const key of own[lang].filter((k) => ownerOf(k))) problems.push(`i18n.js's own ${lang} table defines ${key}`);
+  const i18n = await import(pathToFileURL(path.join(root, 'web/js/i18n.js')).href);
+  const owners = {};
+  for (const name of ['notes', 'page']) {
+    const file = `web/js/strings/${name}.js`;
+    owners[name] = { keys: tableKeys(file, root), words: await import(pathToFileURL(path.join(root, file)).href) };
+  }
+  const served = i18n.langKeys();
   try {
     for (const lang of ['ko', 'en']) {
-      setLang(lang);
-      for (const [key, words] of Object.entries(BEFORE[lang])) if (served[lang].includes(key)) assert.equal(t(key), words, `${lang} ${key}`);
+      i18n.setLang(lang);
+      for (const key of served[lang].filter((k) => ownerOf(k))) {
+        const owner = owners[ownerOf(key)];
+        if (!owner.keys[lang].includes(key)) problems.push(`${lang} ${key} is not defined in strings/${ownerOf(key)}.js`);
+        else if (i18n.t(key) !== owner.words[lang][key]) problems.push(`${lang} ${key}: t() does not say what strings/${ownerOf(key)}.js says`);
+      }
     }
   } finally {
-    setLang('ko');
+    i18n.setLang('ko');
   }
-  assert.deepEqual(Object.keys(BEFORE.en), Object.keys(BEFORE.ko));
-  assert.deepEqual(Object.keys(BEFORE.ko).filter((key) => !ownerOf(key)), [], 'every pinned key is one the features rewrite');
+  return problems;
+}
+
+/** web/js/i18n.js and web/js/strings/ copied under a new directory, each file passed through `edit[file]` when there is one. */
+function copyStrings(ctx, edit = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-seam-'));
+  ctx.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'web', 'js', 'strings'), { recursive: true });
+  const files = ['web/js/i18n.js', ...fs.readdirSync(path.join(ROOT, 'web', 'js', 'strings')).filter((f) => f.endsWith('.js')).map((f) => `web/js/strings/${f}`)];
+  for (const file of files) fs.writeFileSync(path.join(root, file), (edit[file] ?? ((src) => src))(read(file)));
+  return root;
+}
+
+/** `src` (the strings file `file`) with `key` in its `lang` table saying `words`, or gone where `words` is null. */
+function rewrite(file, src, lang, key, words) {
+  const { start, end } = tablesIn(file, src).find((x) => x.lang === lang);
+  const entry = new RegExp(`'${key.replace(/\./g, '\\.')}':\\s*'(?:[^'\\\\]|\\\\.)*',?\\s*`);
+  const table = src.slice(start, end);
+  assert.match(table, entry, `${file}: ${lang} ${key} is there to rewrite`);
+  const next = table.replace(entry, words === null ? '' : `'${key}': '${words.replace(/[\\']/g, '\\$&')}',\n  `);
+  return src.slice(0, start) + next + src.slice(end);
+}
+
+test('the keys the features rewrite are defined by their owner file, not by i18n.js\'s own tables, and t() says their words', async () => {
+  assert.deepEqual(await seamProblems(ROOT), []);
+  assert.ok(langKeys().ko.some((key) => key.startsWith('health.')), 'there are health.* keys to own');
+});
+
+test('the package that owns a moved key may reword it or drop it in its owner file, and the seam still holds', async (ctx) => {
+  // The kind of change the owners of strings/page.js and strings/notes.js make: new words for a line, and a key that
+  // nothing uses any more taken out of both languages.
+  const page = 'web/js/strings/page.js';
+  const notes = 'web/js/strings/notes.js';
+  const root = copyStrings(ctx, {
+    [page]: (src) => {
+      src = rewrite(page, src, 'ko', 'empty.p', 'Claude Code를 실행하면 여기에 스트립이 생깁니다. 먼저 둘러보려면 {cmd}를 실행하세요.');
+      src = rewrite(page, src, 'en', 'empty.p', 'Start Claude Code and its strip appears here. To look around first, run {cmd}.');
+      src = rewrite(page, src, 'ko', 'health.hooks', '훅이 보인 세션 {n}개');
+      src = rewrite(page, src, 'en', 'health.hooks', '{n} session(s) where hooks were seen');
+      for (const lang of ['ko', 'en']) src = rewrite(page, src, lang, 'nav.theme', null);
+      return src;
+    },
+    [notes]: (src) => {
+      src = rewrite(notes, src, 'ko', 'compose.p', '지금 보내면 다음 훅 지점에 전달됩니다.');
+      src = rewrite(notes, src, 'en', 'compose.p', 'Sent now, it goes in at the next hook point.');
+      for (const lang of ['ko', 'en']) for (const key of ['compose.short', 'compose.idle']) src = rewrite(notes, src, lang, key, null);
+      return src;
+    },
+  });
+  const i18n = await import(pathToFileURL(path.join(root, 'web/js/i18n.js')).href);
+  assert.equal(i18n.t('empty.p'), 'Claude Code를 실행하면 여기에 스트립이 생깁니다. 먼저 둘러보려면 {cmd}를 실행하세요.', 'the copy speaks the new words');
+  assert.ok(!i18n.langKeys().en.includes('nav.theme'), 'and has dropped nav.theme');
+  assert.deepEqual(await seamProblems(root), []);
+});
+
+test('a moved key written back into i18n.js\'s own tables breaks the seam', async (ctx) => {
+  const file = 'web/js/i18n.js';
+  const root = copyStrings(ctx, { [file]: (src) => src.replace('const KO = {\n', "const KO = {\n  'empty.p': '빈 랙',\n").replace('const EN = {\n', "const EN = {\n  'empty.p': 'The empty rack',\n") });
+  assert.deepEqual(await seamProblems(root), ['i18n.js\'s own ko table defines empty.p', 'i18n.js\'s own en table defines empty.p']);
 });
