@@ -9,6 +9,8 @@ import { ko as assistKo, en as assistEn } from '../../web/js/strings/assist.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 import { GATE_RULE_IDS } from '../core/gate.js';
 import { splitCommand } from '../core/shell.js';
+import { INTERRUPT_MIN_CLAUDE, WAKE_MIN_CLAUDE, versionAtLeast } from '../core/version.js';
+import { safe } from './term.js';
 import { bundleModules } from '../snapshot/bundle.js';
 import { WEB_DIR } from './tower.js';
 import { inPluginCache } from './plugincache.js';
@@ -51,6 +53,55 @@ function hookVersionCheck(starts, tower) {
   if (newest.v === tower && !others) return { level: 'ok', detail: `hooks of ${mine}, as this tower (the last ${sessions(starts.length)} started)` };
   if (newest.v === tower) return { level: 'ok', detail: `the newest session started under hooks of ${mine}, as this tower; earlier starts under ${others} — run /reload-plugins in those still open` };
   return { level: 'warn', detail: `the newest session started under hooks of ${named(newest.v)}, and this tower is ${mine}: ${UPDATE}. The last ${sessions(starts.length)}: ${[...counts].map(([v, n]) => `${named(v)} in ${n}`).join(', ')}` };
+}
+
+/** How a version read from a file another program wrote is printed: one line, controls marked, at most 40 characters. */
+const shownVersion = (v) => { const s = safe(String(v)); return s.length > 40 ? `${s.slice(0, 39)}…` : s; };
+const NEEDS = `the Interrupt hook needs ${INTERRUPT_MIN_CLAUDE} or newer, waking a resting session ${WAKE_MIN_CLAUDE} (docs)`;
+
+/**
+ * Which Claude Code wrote here lately, against what 0.5.0 needs of it (C12): the Interrupt hook the plugin registers
+ * (2.1.335) and waking a resting session (2.1.345) — the two versions src/core/version.js names, from Claude Code's
+ * documents, not measured. The newest registry entry speaks for the Claude Code running now; without one, the transcript
+ * written last. Nothing runs `claude`: what is read is the version a registry entry or a transcript record carries. A
+ * warning at most — an older Claude Code may or may not take a plugin that names an event it does not know.
+ * @param {{version:unknown, at:number|null, from:'registry'|'transcript'}[]} seen
+ * @returns {{level:'ok'|'warn'|'info', detail:string}}
+ */
+export function claudeCodeCheck(seen) {
+  const named = (Array.isArray(seen) ? seen : []).filter((x) => x && typeof x.version === 'string' && x.version);
+  const newest = (from) => named.filter((x) => x.from === from).sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity))[0] ?? null;
+  const pick = newest('registry') ?? newest('transcript');
+  if (!pick) return { level: 'info', detail: `no session has said which version wrote it yet — ${NEEDS}` };
+  const v = shownVersion(pick.version);
+  const where = `(newest seen: ${pick.from === 'registry' ? 'a session registry entry' : 'the transcript written last'})`;
+  const interrupt = versionAtLeast(pick.version, INTERRUPT_MIN_CLAUDE);
+  if (interrupt === null) return { level: 'info', detail: `${v} ${where} is not a version form known here — ${NEEDS}` };
+  if (!interrupt) return { level: 'warn', detail: `${v} ${where} is older than ${INTERRUPT_MIN_CLAUDE}: the Interrupt hook this plugin registers is not known to it (docs) — update Claude Code` };
+  if (!versionAtLeast(pick.version, WAKE_MIN_CLAUDE)) return { level: 'ok', detail: `${v} ${where} — the Interrupt hook (${INTERRUPT_MIN_CLAUDE}+) runs; waking a resting session needs ${WAKE_MIN_CLAUDE} or newer (docs)` };
+  return { level: 'ok', detail: `${v} ${where} — the Interrupt hook (${INTERRUPT_MIN_CLAUDE}+) and waking a resting session (${WAKE_MIN_CLAUDE}+) (docs)` };
+}
+
+/**
+ * The versions the session registries of `roots` name (sessions/<pid>.json), with when each process started. Read as
+ * regular files only; an entry that does not read, or names no version, is passed over: this only reports.
+ * @param {string[]} roots @returns {{version:unknown, at:number|null, from:'registry'}[]}
+ */
+function registryVersions(roots) {
+  const out = [];
+  for (const root of roots) {
+    const dir = path.join(root, 'sessions');
+    let names = [];
+    try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json')); } catch { continue; }
+    for (const name of names) {
+      let entry = null;
+      try { const bytes = readOwnFile(path.join(dir, name)); entry = bytes === null ? null : JSON.parse(decodeText(bytes)); } catch { continue; }
+      if (!entry || typeof entry !== 'object') continue;
+      const at = [entry.startedAt, entry.updatedAt].find((t) => typeof t === 'number' && Number.isFinite(t)) ?? null;
+      out.push({ version: entry.version, at, from: 'registry' });
+    }
+  }
+  return out;
 }
 
 /**
@@ -200,6 +251,10 @@ export async function runDoctor(opts = {}, io = {}) {
   await index.scan();
   const h = index.health();
   add('ok', 'Sessions', `${h.sessions} recent, ${h.archived} archived`);
+  // Which Claude Code wrote here, against the versions 0.5.0's hooks need (C12): read, never run.
+  const transcripts = index.overview().sessions.map((row) => ({ version: row.version, at: row.lastTs ?? null, from: 'transcript' }));
+  const claude = claudeCodeCheck([...registryVersions(roots), ...transcripts]);
+  add(claude.level, 'Claude Code', claude.detail);
   const kinds = Object.entries(h.drift);
   add(kinds.length ? 'warn' : 'ok', 'Transcript format', kinds.length
     ? `unknown record kinds: ${kinds.map(([k, n]) => `${k} ×${n}`).join(', ')} — Claude Code's format has moved; see docs/GROUND-TRUTH.md`
@@ -248,7 +303,7 @@ export async function runDoctor(opts = {}, io = {}) {
 
   // A status line left pointing at a plugin copy an update removed, in the user's settings of each root (where
   // `centaur statusline --setup` and most people put it). Read as a regular file only, as Claude Code's settings are read
-  // in src/cli/integrations.js. A warning, never a failure. --integrations also reads the other settings files.
+  // in src/store/claudeSettings.js. A warning, never a failure. --integrations also reads the other settings files.
   const userHome = io.userHome ?? os.homedir();
   // The plugins root Claude Code keeps its cache under when CLAUDE_CODE_PLUGIN_CACHE_DIR is set (else ~/.claude/plugins).
   const env = io.env ?? io.integrations?.env ?? process.env;
