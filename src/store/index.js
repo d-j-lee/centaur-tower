@@ -951,9 +951,7 @@ export class Index extends EventEmitter {
     // The session went on after a hook took the stop (D85, review 2): never to be seen, and it did not reach the session.
     if (since > 1) mark.ranOn = true;
     if (unseen && (mark.ranOn || !this.seeable(s))) return;
-    let status = null;
-    try { status = inferStatus(e.session, this.statusCtx(e, this.agentRows(e))); } catch { /* no status: nothing seen */ }
-    if (!shownAtRest(status)) { mark.restAt = null; return; }
+    if (!this.atRest(e)) { mark.restAt = null; return; }
     // A live stop, armed or taken, ends at a rest only once the rest has lasted (C19): the turn's own Stop hook asks
     // first, and finds the stop live (no now item, the turn-end item held). One a report ended is seen at once.
     if (live) {
@@ -961,6 +959,24 @@ export class Index extends EventEmitter {
       if (this.now() - mark.restAt < STOP_REST_GRACE_MS) return;
     }
     this.desk.restSeen(e.id, { seen: !mark.ranOn });
+  }
+
+  /** Whether the entry's main turn is shown at rest as it was last read (shownAtRest); no status is no rest. */
+  atRest(e) {
+    try { return shownAtRest(inferStatus(e.session, this.statusCtx(e, this.agentRows(e)))); } catch { return false; }
+  }
+
+  /**
+   * Whether the session's main turn is shown at rest now, by the rule noteStop ends a stop by (shownAtRest: the human's
+   * turn, or idle but not an open tail gone quiet) — the entry as last read: the caller touches it first. What the human's
+   * prompt asks of an armed stop (src/server/routes/desk.js hook.context, D85, C19): at rest, the turn the stop was asked
+   * for is over, though its end never reached the tower (an Esc on a Claude Code without the Interrupt hook, a Stop report
+   * lost), and left armed the stop would cut the human's new turn. At work, the prompt may be one Claude Code opened
+   * mid-turn, and the stop stays.
+   */
+  mainAtRest(id) {
+    const e = this.entries.get(id);
+    return !!e && this.atRest(e);
   }
 
   /** Whether a stop a report ended could still be seen at rest: within SEEN_WINDOW_MS of its end. */

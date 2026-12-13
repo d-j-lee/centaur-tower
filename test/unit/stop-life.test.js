@@ -1,6 +1,7 @@
-// The life of a stop at its edges (D85, C19): a rest the index sees while a hook's stop is applied, a session that ran
-// on after a report ended it, what a subagent's taking means for taking it back, the tab ring of an answer that ends the
-// turn, and the words of the hold a stop puts on a turn-end item.
+// The life of a stop at its edges (D85, C19): the human's next prompt after a turn whose end never reached the tower, a
+// rest the index sees while a hook's stop is applied, a session that ran on after a report ended it, what a subagent's
+// taking means for taking it back, the tab ring of an answer that ends the turn, and the words of the hold a stop puts on
+// a turn-end item.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -47,9 +48,12 @@ async function towerEnv(t, sessions, { at = Math.max(...sessions.map((s) => s.cl
 }
 /** Longer than a rest the index sees must last before it ends a live stop (src/store/index.js STOP_REST_GRACE_MS). */
 const REST_GRACE = 11_000;
+const MIN = 60_000;
 // At work: its last record a tool's result, each call to the model one message.
 const working = () => fake().prompt('결제 모듈을 리팩터링해줘').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).tool('Grep', { pattern: 'charge' }, { text: 'a.js' });
 const stopPath = (id) => `/api/sessions/${id}/stop`;
+/** The transcript's own record of an Esc: the turn interrupted, with no hook report of it (Claude Code before Interrupt). */
+const esc = (f) => f.tick(2000).raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '[Request interrupted by user]' } });
 
 // ── taking back a stop a subagent obeyed ─────────────────────────────────────────────────────────────────────────────
 
@@ -208,4 +212,45 @@ test('applied, and no Stop hook asks after the turn ended (continue:false may ru
   await e.index.scan();
   const d = await e.detail(f.id);
   assert.deepEqual([d.status, d.endedBy, d.seenAt, d.outcome], ['ended', 'rest', e.clock.t, 'stopped']);
+});
+
+// ── the human's prompt after a turn whose end never reached the tower ──────────────────────────────────────────────────
+
+test('armed while at work, the turn then cut with Esc and no hook reporting it (a Claude Code before Interrupt), and the human prompts within the grace: the stop ends as a rest ends it — the prompt carries its now item, the new turn is not cut', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  const armed = await e.api('POST', stopPath(f.id), {});
+  assert.deepEqual([armed.status, armed.body.stop.activeSeen], [201, true]);
+  const now = e.desk.queueDirective(f.id, '이번엔 테스트부터 돌려');
+  esc(f);
+  e.rewrite(); e.clock.t = f.clock + 1000;
+  await e.index.scan();
+  assert.equal(e.desk.stopState(f.id), 'armed', 'the scenario: a rest only just seen, and no hook reported the end');
+  e.clock.t += 5000;
+  const prompt = await e.hook({ sessionId: f.id, via: 'UserPromptSubmit', want: { directives: true, control: true }, ended: { by: 'prompt' } });
+  assert.deepEqual([prompt.body.directives.map((d) => d.id), prompt.body.control.stop], [[now.id], null]);
+  const s = e.desk.stopOf(f.id);
+  assert.deepEqual([s.status, s.endedBy, s.appliedAt], ['ended', 'rest', null]);
+  assert.equal((await e.detail(f.id)).outcome, 'first', 'the turn ended before the stop reached it');
+  f.prompt('이번엔 테스트부터 돌려').tool('Read', { file_path: '/work/shop-api/b.js' }, { text: 'y' });
+  e.rewrite(); e.clock.t = f.clock + 1000;
+  await e.index.scan();
+  const next = await e.hook({ sessionId: f.id, via: 'PreToolUse', want: { control: true } });
+  assert.deepEqual(next.body.control, { stop: null });
+});
+
+test('a prompt while the main turn is shown at work — one Claude Code opens mid-turn, or queued input — or after an open tail went quiet (an inferred idle, maybe a long call to the model) leaves an armed stop for the next hook point (review 3, C19)', async (t) => {
+  for (const quiet of [0, 3 * MIN]) {
+    const f = working();
+    const e = await towerEnv(t, [f]);
+    const now = e.desk.queueDirective(f.id, '이번엔 테스트부터 돌려');
+    const armed = (await e.api('POST', stopPath(f.id), {})).body.stop;
+    e.clock.t += quiet;
+    await e.index.scan();
+    const prompt = await e.hook({ sessionId: f.id, via: 'UserPromptSubmit', want: { directives: true, control: true }, ended: { by: 'prompt' } });
+    assert.deepEqual([prompt.body.directives, e.desk.stopState(f.id)], [[], 'armed'], `${quiet}`);
+    assert.equal(e.desk.getDirective(f.id, now.id).status, 'pending', `${quiet}: it waits for the turn's end`);
+    const next = await e.hook({ sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+    assert.equal(next.body.control.stop?.id, armed.id, `${quiet}`);
+  }
 });
