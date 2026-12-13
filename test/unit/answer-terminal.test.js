@@ -7,8 +7,9 @@
 // records are shaped as the feed and the desk make them.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { linesOf } from '../../src/cli/lines.js';
+import { linesOf, awayRows } from '../../src/cli/lines.js';
 import { newMemory, observe } from '../../src/core/feed.js';
+import { awayDigest } from '../../src/core/fleet.js';
 import { setLang, t } from '../../web/js/i18n.js';
 
 const T = Date.parse('2026-12-13T09:30:00.000Z');
@@ -86,5 +87,46 @@ test('the feed tells a request the desk settled with note \'ended\' as that, and
     assert.equal(beats[0].reason, 'ended');
     const said = text(linesOf(beats[0]));
     assert.ok(said.includes(ENDED_WORDS.en), `${kind}${headless ? ', headless' : ''}: ${said}`);
+  }
+});
+
+test('the away recap counts every way an answer request ended, as what it was: to the terminal, denied in a headless session, ended with no terminal, or ended before an answer (K4, P7b N1, ENDED)', () => {
+  const at = (step, o = {}) => ap(step, { ts: T + 1_000, ...o });
+  const count = (beats) => { const d = awayDigest(beats, { since: T }); return { withdrawn: d.withdrawn, denied: d.denied, ended: d.ended, gone: d.gone }; };
+  const none = { withdrawn: 0, denied: 0, ended: 0, gone: 0 };
+  const cases = [
+    // A question's or a plan's withdrawal by the hook: the terminal asked it; headless, it ended with no terminal to ask.
+    [at('askWithdrawn', { reason: 'timeout' }), { withdrawn: 1 }],
+    [at('askWithdrawn', { apKind: 'plan', reason: 'error', headless: true }), { ended: 1 }],
+    // Sent back, or gone to the terminal unwatched: the terminal asks; headless, a permission check was denied (-p denies
+    // what nobody answers, H8), a question or a plan ended with no terminal to ask.
+    [at('handback'), { withdrawn: 1 }],
+    [at('handback', { apKind: 'permission', headless: true }), { denied: 1 }],
+    [at('handback', { apKind: 'plan', headless: true }), { ended: 1 }],
+    [at('unwatched', { aid: null }), { withdrawn: 1 }],
+    [at('unwatched', { apKind: 'permission', aid: null, headless: true }), { denied: 1 }],
+    [at('unwatched', { apKind: 'question', aid: null, headless: true }), { ended: 1 }],
+    // Answered in the terminal first; headless, Claude Code settled it before an answer — not known as a denial (K5).
+    [at('terminal'), { withdrawn: 1 }],
+    [at('terminal', { apKind: 'permission', headless: true }), { ended: 1 }],
+    // A permission check withdrawn, as before.
+    [at('withdrawn', { apKind: 'permission', reason: 'timeout' }), { withdrawn: 1 }],
+    [at('withdrawn', { apKind: 'permission', reason: 'timeout', headless: true }), { denied: 1 }],
+    // Its session's turn or process ended first: none of those, in any session.
+    [at('askWithdrawn', { reason: 'ended' }), { gone: 1 }],
+    [at('askWithdrawn', { apKind: 'plan', reason: 'ended', headless: true }), { gone: 1 }],
+    [at('withdrawn', { apKind: 'permission', reason: 'ended' }), { gone: 1 }],
+    [at('withdrawn', { apKind: 'permission', reason: 'ended', headless: true }), { gone: 1 }],
+  ];
+  for (const [beat, want] of cases) assert.deepEqual(count([beat]), { ...none, ...want }, `${beat.step} ${beat.apKind} ${beat.reason ?? ''}${beat.headless ? ' headless' : ''}`);
+  // The gate's, as before.
+  assert.deepEqual(count([{ kind: 'approval', sid: 'x', step: 'withdrawn', ts: T + 1, headless: true }]), { ...none, denied: 1 });
+  assert.deepEqual(count([{ kind: 'approval', sid: 'x', step: 'withdrawn', ts: T + 1 }]), { ...none, withdrawn: 1 });
+  // The away line says the new count in its own words, ko and en.
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const rows = awayRows(awayDigest([at('askWithdrawn', { reason: 'ended' }), at('askWithdrawn', { reason: 'ended', apKind: 'plan' })], { since: T }), 60_000);
+    assert.ok(text(rows).includes(t('ck.away.gone', { n: 2 })), text(rows));
+    assert.notEqual(t('ck.away.gone', { n: 2 }), 'ck.away.gone');
   }
 });

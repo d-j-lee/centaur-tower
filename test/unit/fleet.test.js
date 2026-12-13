@@ -194,8 +194,8 @@ test('away: what happened while the human was not looking, counted', () => {
     { kind: 'wake', sid: 'e', ts: NOW - 50_000, yourTurn: true, report: '빌드가 실패했습니다.' },
     { kind: 'wake', sid: 'e', ts: NOW - 40_000, yourTurn: false, report: '로그를 봤습니다.' },
   ];
-  assert.deepEqual(awayDigest(beats, { since, now: NOW }), { waiting: 2, reports: 2, withdrawn: 1, denied: 0, ended: 0, passed: 1, agentsEnded: 2, agentsFailed: 1, delivered: 1, held: 1, health: 1 });
-  assert.deepEqual(awayDigest([], { since, now: NOW }), { waiting: 0, reports: 0, withdrawn: 0, denied: 0, ended: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 });
+  assert.deepEqual(awayDigest(beats, { since, now: NOW }), { waiting: 2, reports: 2, withdrawn: 1, denied: 0, ended: 0, gone: 0, passed: 1, agentsEnded: 2, agentsFailed: 1, delivered: 1, held: 1, health: 1 });
+  assert.deepEqual(awayDigest([], { since, now: NOW }), { waiting: 0, reports: 0, withdrawn: 0, denied: 0, ended: 0, gone: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 });
 });
 
 test('away: a headless session\'s request handed back is counted as a denial — no terminal asked, and claude -p denies an ask (H8)', () => {
