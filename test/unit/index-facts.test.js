@@ -548,3 +548,23 @@ test('Claude Code\'s settings reader plugs into the index as it is: asked with t
   const off = await indexOf([cli], { autoContinue: autoContinueReader({ ...files, read: () => ({ autoContinueAtUsageLimit: false }) }) });
   assert.equal(ctxOf(off.index, cli).autoContinue, false);
 });
+
+test('the settings are asked of the folder the running process started in: its live registry entry\'s, else where the session started — not where a `cd` took it (D87)', async () => {
+  // Claude Code reads a project's settings from the folder it was started in; a `cd` in the session moves the folder its
+  // later records carry (session.cwdNow), not that one.
+  const moved = (o = {}) => {
+    const f = fake({ cwd: '/work/shop-api', ...o }).prompt('go');
+    f.cwd = '/work/shop-api/packages/api';
+    limitedBy(f);
+    f.cwd = '/work/shop-api';   // the transcript stays in the start folder's project folder
+    return f;
+  };
+  const quiet = moved();
+  // Resumed from another folder: that process started there, and its registry entry says so (GROUND-TRUTH §2, the registry).
+  const resumed = moved().live('idle', { cwd: '/work/elsewhere' });
+  let asked = null;
+  const { index } = await indexOf([quiet, resumed], { now: quiet.clock + MIN, autoContinue: (cwd) => { asked = cwd; return true; } });
+  const askedOf = (f) => { asked = null; index.autoContinueOf(index.entries.get(f.id)); return asked; };
+  assert.equal(index.entries.get(quiet.id).session.cwdNow, '/work/shop-api/packages/api', 'the session did move');
+  assert.deepEqual([askedOf(quiet), askedOf(resumed)], ['/work/shop-api', '/work/elsewhere']);
+});

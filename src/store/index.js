@@ -51,6 +51,7 @@ const FLEET_SINCE_MS = 24 * 60 * 60_000; // the fleet's jobs: ended work this re
 const FLEET_SESSIONS = 200;              // …sessions listed
 const FLEET_EACH = 50;                   // …ended runs, shells and monitors listed per session, the newest (running and unknown: all)
 const OUTPUTS_SIZED = 16;                // open background shells whose output's size the detail asks the disk for, the newest
+const REGISTRY_CWD_MAX = 4096;           // a registry entry's cwd longer than this is not taken as a folder
 let TEMP = null;
 /** The tower's temp directory as given and as the disk spells it (macOS's /var is /private/var), asked once. */
 const tempDirs = () => (TEMP ??= (async () => {
@@ -735,7 +736,10 @@ export class Index extends EventEmitter {
             else checked = false;                                                           // …and otherwise nobody can tell
           }
         }
-        const entry = { pid, status: this.kept(r.status) || null, waitingFor: this.kept(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (this.shown(r.name) || null), kind: this.kept(r.kind) || null, alive, checked, startedAt, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt), liveSince: alive === true ? startedAt : null };
+        // `cwd`: the folder the process runs in, as written (GROUND-TRUTH §2, the registry) — never shown, only the folder
+        // Claude Code's project settings are asked of (autoContinueOf, D87); a path longer than any folder is no folder.
+        const cwd = typeof r.cwd === 'string' && r.cwd && r.cwd.length <= REGISTRY_CWD_MAX ? r.cwd : null;
+        const entry = { pid, status: this.kept(r.status) || null, waitingFor: this.kept(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (this.shown(r.name) || null), kind: this.kept(r.kind) || null, alive, checked, startedAt, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt), liveSince: alive === true ? startedAt : null, cwd };
         const prev = this.registry.get(r.sessionId);
         const kept = !prev || rank(entry) > rank(prev) || (rank(entry) === rank(prev) && entry.startedAt > prev.startedAt) ? entry : prev;
         // More than one live process can hold a session (a second `--resume` while the first still runs).
@@ -1276,8 +1280,13 @@ export class Index extends EventEmitter {
     if (!(s.last?.kind === 'assistant' && s.last.rateLimited === true && s.rateLimit)) return null;
     if (s.headless === true) return false;
     if (s.entrypoint !== 'cli' || !this.autoContinue) return null;
+    // Claude Code reads a project's settings from the folder it started in. A `cd` in the session moves the folder its
+    // later records carry (cwdNow), not that one: the running process's own folder where its live registry entry says
+    // it (a session resumed from another folder runs there), else where the session started.
+    const reg = this.registry.get(e.id);
+    const where = (reg?.alive === true ? reg.cwd : null) ?? s.cwd ?? s.cwdNow ?? null;
     try {
-      const v = this.autoContinue(s.cwdNow ?? s.cwd ?? null);
+      const v = this.autoContinue(where);
       return v === true || v === false ? v : null;
     } catch { return null; }
   }
