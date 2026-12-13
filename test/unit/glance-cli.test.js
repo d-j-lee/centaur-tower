@@ -20,6 +20,7 @@ import { runTower, glanceFileWithFaces } from '../../src/cli/tower.js';
 import { setLang } from '../../web/js/i18n.js';
 import { faceCharacter } from '../../web/js/faces.js';
 import { parseArgs, UsageError, OPTIONS } from '../../src/cli/args.js';
+import { useManagedSettingsDir } from '../../src/store/claudeSettings.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BIN = path.join(ROOT, 'bin', 'centaur.js');
@@ -28,6 +29,10 @@ const ESC = '\u001b';
 const FUTURE = Math.floor((NOW + 3 * 3600_000) / 1000);
 
 test.afterEach(() => setLang('ko'));
+// The glance read here asks Claude Code's settings of a session a usage limit stopped: its managed settings come from a
+// folder of this file's own, never this machine's.
+test.before(() => useManagedSettingsDir(tmpDir('centaur-managed-')));
+test.after(() => useManagedSettingsDir(null));
 
 /** An index and a desk over a fabricated tree, as the tower holds them. */
 async function fleet(sessions, { clock = () => NOW } = {}) {

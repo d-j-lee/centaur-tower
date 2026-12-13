@@ -33,6 +33,18 @@ export function managedSettingsDir(platform) {
   return '/etc/claude-code';
 }
 
+/** The folder useManagedSettingsDir() named, or null: this platform's (managedSettingsDir). */
+let managedGiven = null;
+/**
+ * Points the readers here at another folder for the managed settings, where a caller names none: a test does, so that
+ * the live readers it runs (the tower, watch, the cockpit, glance, a snapshot) read none of this machine's settings.
+ * Null goes back to this platform's folder. No live reader calls it, and no flag, setting or environment variable
+ * reaches it: what managed settings say stays the administrator's.
+ * @param {string|null} dir
+ */
+export function useManagedSettingsDir(dir) { managedGiven = typeof dir === 'string' && dir ? dir : null; }
+const managedDefault = (platform) => managedGiven ?? managedSettingsDir(platform);
+
 /** The .json files of a drop-in folder, by name; none when it cannot be listed. */
 export const jsonFilesIn = (dir) => {
   try { return fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isFile() && d.name.endsWith('.json')).map((d) => d.name).sort(); } catch { return []; }
@@ -45,7 +57,7 @@ export const jsonFilesIn = (dir) => {
  * @param {{env?:object, cwd?:string|null, platform?:string, managedDir?:string, list?:(dir:string)=>string[]}} [o]
  * @returns {['managed'|'local'|'project'|'user', string][]}
  */
-export function settingsFiles({ env = process.env, cwd = process.cwd(), platform = process.platform, managedDir = managedSettingsDir(platform), list = jsonFilesIn } = {}) {
+export function settingsFiles({ env = process.env, cwd = process.cwd(), platform = process.platform, managedDir = managedDefault(platform), list = jsonFilesIn } = {}) {
   const join = platform === 'win32' ? path.win32.join : path.posix.join;
   const dropIns = join(managedDir, 'managed-settings.d');
   const project = typeof cwd === 'string' && cwd ? [['local', path.join(cwd, '.claude', 'settings.local.json')], ['project', path.join(cwd, '.claude', 'settings.json')]] : [];
@@ -61,10 +73,11 @@ export function settingsFiles({ env = process.env, cwd = process.cwd(), platform
  * Where a status line is set, in Claude Code's order of precedence: the one in effect first (settingsFiles). What is not
  * a file here is not seen: a --settings flag, server-managed and MDM settings.
  * @param {{env?:object, cwd?:string, platform?:string, managedDir?:string, read?:(file:string)=>any, list?:(dir:string)=>string[]}} o
- *   managedDir: the folder of the managed settings (default: this platform's, managedSettingsDir)
+ *   managedDir: the folder of the managed settings (default: this platform's, managedSettingsDir, or the one a test named:
+ *   useManagedSettingsDir)
  * @returns {{file:string, scope:'managed'|'local'|'project'|'user', command:string|null, ours:boolean}[]}
  */
-export function statusLineSettings({ env = process.env, cwd = process.cwd(), platform = process.platform, managedDir = managedSettingsDir(platform), read = readSettings, list = jsonFilesIn } = {}) {
+export function statusLineSettings({ env = process.env, cwd = process.cwd(), platform = process.platform, managedDir = managedDefault(platform), read = readSettings, list = jsonFilesIn } = {}) {
   const out = [];
   for (const [scope, file] of settingsFiles({ env, cwd, platform, managedDir, list })) {
     const s = read(file);
@@ -88,7 +101,7 @@ const named = (doc) => (doc && typeof doc === 'object' && !Array.isArray(doc) &&
  * @param {{env?:object, cwd?:string|null, platform?:string, managedDir?:string, read?:(file:string)=>any, list?:(dir:string)=>string[]}} [o]
  * @returns {boolean}
  */
-export function autoContinueSetting({ env = process.env, cwd = null, platform = process.platform, managedDir = managedSettingsDir(platform), read = readSettings, list = jsonFilesIn } = {}) {
+export function autoContinueSetting({ env = process.env, cwd = null, platform = process.platform, managedDir = managedDefault(platform), read = readSettings, list = jsonFilesIn } = {}) {
   if (typeof cwd !== 'string' || !cwd) return false;
   const files = settingsFiles({ env, cwd, platform, managedDir, list });
   for (const scope of ['managed', 'user']) {

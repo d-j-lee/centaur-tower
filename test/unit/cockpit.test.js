@@ -28,7 +28,13 @@ import { Index } from '../../src/store/index.js';
 import { footerRows } from '../../src/cli/cockpit/footer.js';
 import { glanceOf, fleetOf } from '../../src/core/fleet.js';
 import { setLang, t } from '../../web/js/i18n.js';
+import { useManagedSettingsDir } from '../../src/store/claudeSettings.js';
 import { fake, tmpDir } from '../helpers.js';
+
+// A cockpit that hosts a tower reads Claude Code's settings for a session a usage limit stopped: its managed settings come
+// from a folder of this file's own, never this machine's (the user's: the test that has such a session gives a HOME).
+test.before(() => useManagedSettingsDir(tmpDir('centaur-managed-')));
+test.after(() => useManagedSettingsDir(null));
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI = path.join(ROOT, 'bin', 'centaur.js');
@@ -486,34 +492,43 @@ test('the cockpit\'s head says the account\'s band, what happened across the fle
   const { groupsOf } = await import('../../src/cli/groups.js');
   const { paint: painted } = await import('../../src/cli/term.js');
   const stopped = fake({ start: Date.now() - 20 * 60_000, cwd: '/work/mobile-app' }).prompt('빌드해줘').rateLimited('five_hour', Date.now() + 90 * 60_000);
-  const { cockpit, out, c, home } = await over([workedOn(), stopped]);
+  // The limited session makes the tower ask Claude Code's user settings, by this process's HOME: one of the test's own.
+  const keys = ['HOME', 'USERPROFILE', 'CLAUDE_CONFIG_DIR'];
+  const was = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  const userHome = tmpDir('centaur-userhome-');
+  Object.assign(process.env, { HOME: userHome, USERPROFILE: userHome, CLAUDE_CONFIG_DIR: path.join(userHome, '.claude') });
   try {
-    const head = shown(out.text);
-    const o = cockpit.tower.index.overview();
-    // The account's own band (no session named): the stop in the signal's words, the limit it met, the limits unknown.
-    const band = groupsOf(accountWords(o.account, c.now())).map((g) => painted(g));
-    assert.ok(band[0].startsWith('사용 한도로 멈춤 · ') || band[0].startsWith('사용 한도로 멈춤'), band.join(' | '));
-    for (const g of band) assert.ok(head.some((r) => r.includes(g)), `${g}:\n${head.join('\n')}`);
-    const bandRow = head.find((r) => r.includes(band[0]) && r.includes(band.at(-1))) ?? '';
-    assert.doesNotMatch(bandRow, /\(추정\)/, 'the account\'s band says the stop as observed');
-    // What happened since the human last looked, summed over the fleet, under its head word.
-    const since = sinceWords(o.fleetSince);
-    assert.ok(since, JSON.stringify(o.fleetSince));
-    const at = head.findIndex((r) => r.startsWith('마지막으로 본 뒤'));
-    assert.ok(at >= 0, head.join('\n'));
-    for (const g of groupsOf(since)) assert.ok(head.slice(at, at + 3).join(' ').includes(painted(g)), `${painted(g)}:\n${head.join('\n')}`);
-    assert.match(head[at], /세션 \d+개에서/);
-    assert.ok(!head.some((r) => r.includes('훅 오류')), 'the log has not grown');
-    // The hooks log an error after the tower started: said once, pointing at doctor.
-    fs.appendFileSync(path.join(home, 'hook-errors.log'), '2026-12-05T10:00:00.000Z hook failed\n');
-    const before = out.text.length;
-    await cockpit.tower.index.scan();
-    await cockpit.refresh();
-    await cockpit.refresh();
-    await cockpit.settle();
-    const grew = shown(out.text.slice(before)).filter((r) => r.includes('훅 오류 기록이 늘었습니다'));
-    assert.deepEqual(grew, ['⚠ 관제탑이 시작한 뒤 훅 오류 기록이 늘었습니다 · centaur doctor'], shown(out.text.slice(before)).join('\n'));
-  } finally { await cockpit.stop(); }
+    const { cockpit, out, c, home } = await over([workedOn(), stopped]);
+    try {
+      const head = shown(out.text);
+      const o = cockpit.tower.index.overview();
+      // The account's own band (no session named): the stop in the signal's words, the limit it met, the limits unknown.
+      const band = groupsOf(accountWords(o.account, c.now())).map((g) => painted(g));
+      assert.ok(band[0].startsWith('사용 한도로 멈춤 · ') || band[0].startsWith('사용 한도로 멈춤'), band.join(' | '));
+      for (const g of band) assert.ok(head.some((r) => r.includes(g)), `${g}:\n${head.join('\n')}`);
+      const bandRow = head.find((r) => r.includes(band[0]) && r.includes(band.at(-1))) ?? '';
+      assert.doesNotMatch(bandRow, /\(추정\)/, 'the account\'s band says the stop as observed');
+      // What happened since the human last looked, summed over the fleet, under its head word.
+      const since = sinceWords(o.fleetSince);
+      assert.ok(since, JSON.stringify(o.fleetSince));
+      const at = head.findIndex((r) => r.startsWith('마지막으로 본 뒤'));
+      assert.ok(at >= 0, head.join('\n'));
+      for (const g of groupsOf(since)) assert.ok(head.slice(at, at + 3).join(' ').includes(painted(g)), `${painted(g)}:\n${head.join('\n')}`);
+      assert.match(head[at], /세션 \d+개에서/);
+      assert.ok(!head.some((r) => r.includes('훅 오류')), 'the log has not grown');
+      // The hooks log an error after the tower started: said once, pointing at doctor.
+      fs.appendFileSync(path.join(home, 'hook-errors.log'), '2026-12-05T10:00:00.000Z hook failed\n');
+      const before = out.text.length;
+      await cockpit.tower.index.scan();
+      await cockpit.refresh();
+      await cockpit.refresh();
+      await cockpit.settle();
+      const grew = shown(out.text.slice(before)).filter((r) => r.includes('훅 오류 기록이 늘었습니다'));
+      assert.deepEqual(grew, ['⚠ 관제탑이 시작한 뒤 훅 오류 기록이 늘었습니다 · centaur doctor'], shown(out.text.slice(before)).join('\n'));
+    } finally { await cockpit.stop(); }
+  } finally {
+    for (const k of keys) { if (was[k] === undefined) delete process.env[k]; else process.env[k] = was[k]; }
+  }
 });
 
 test('the cockpit\'s head starts a line with the account\'s band: in English with a capital, as a line starts', { timeout: 30_000 }, async () => {
