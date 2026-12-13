@@ -321,6 +321,15 @@ test('the four kinds of card stand at one weight: one title, one padding, one ro
   }
   const paper = await card(page, g.id).evaluate((el) => getComputedStyle(el).backgroundColor);
   for (const b of buttons) assert.equal(b.fill, paper, `${b.id} ${b.cls}: not filled`);
+  // The plan's feedback field is drawn as the note fields are — the permission card's reason, the gate's (V3C-7) —, light and dark.
+  const field = (locator) => locator.evaluate((el) => { const s = getComputedStyle(el); return { border: `${s.borderTopWidth} ${s.borderTopStyle} ${s.borderTopColor}`, fill: s.backgroundColor, pad: `${s.paddingTop} ${s.paddingLeft}`, radius: s.borderTopLeftRadius }; });
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: scheme });
+    const [plan, permission, gateNote] = [await field(card(page, 'ans-p1').locator('.ans-note')), await field(card(page, 'ans-r1').locator('.approval-note')), await field(card(page, g.id).locator('.approval-note'))];
+    assert.deepEqual(plan, permission, `${scheme}: the plan's feedback as the permission card's reason`);
+    assert.deepEqual(plan, gateNote, `${scheme}: and as the gate's`);
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
   // (The accent is only the focus ring's: test/unit/css-vars.test.js holds every declaration that uses it to its places, D98.)
   assert.deepEqual(seen.problems, []);
 });
@@ -711,4 +720,59 @@ test('a late decision is told how its request was settled, from the tower\'s 409
     }
   }
   setLang('ko');
+});
+
+test('offline, only the decision buttons wait (V3C-1): a question\'s own words keep the focus and the keys — what is typed next is typed, never a page shortcut — and its choices and the permission card\'s "stop this turn too" stay as they were', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  const fx = await open(ctx, app);
+  const { page } = fx;
+  await unfold(page);
+  for (const id of ['ans-q1', 'ans-r1']) await ready(page, id);
+  const q = card(page, 'ans-q1');
+  await q.locator('.ans-q').first().locator('input[type="radio"]').last().check();     // the first question's "기타"
+  const other = q.locator('.ans-other');
+  await other.click();
+  await page.keyboard.type('use the ');
+  // The tower stops answering: the page goes offline under the human's typing.
+  await app.stop();
+  await page.locator('.banner.is-offline').waitFor({ timeout: 15_000 });
+  const state = () => page.evaluate(() => ({
+    active: document.activeElement?.className ?? '', hash: location.hash,
+    fieldsets: [...document.querySelectorAll('.approval[data-approval="ans-q1"] fieldset')].map((f) => f.disabled),
+    stop: document.querySelector('.approval[data-approval="ans-r1"] .ans-interrupt input')?.disabled,
+    decisions: [...document.querySelectorAll('.approval[data-approval] .approval-act .btn')].map((b) => b.disabled),
+  }));
+  const offline = await state();
+  assert.ok(offline.active.includes('ans-other'), `the focus stays in the field: ${JSON.stringify(offline)}`);
+  assert.ok(offline.fieldsets.every((d) => d === false), `the choices are not switched off: ${JSON.stringify(offline)}`);
+  assert.equal(offline.stop, false, '"stop this turn too" is not switched off');
+  assert.ok(offline.decisions.length > 0 && offline.decisions.every((d) => d === true), `the decision buttons wait: ${JSON.stringify(offline)}`);
+  await page.keyboard.type('staging t');
+  assert.equal(await other.inputValue(), 'use the staging t', 'what was typed went into the field');
+  assert.equal((await state()).hash, '#/', 'no key ran a page shortcut (t opens the timeline)');
+  // The check box takes the keyboard offline too.
+  await card(page, 'ans-r1').locator('.ans-interrupt input').focus();
+  await page.keyboard.press('Space');
+  assert.equal(await card(page, 'ans-r1').locator('.ans-interrupt input').isChecked(), true);
+});
+
+test('rows past the first five say each new kind\'s word first, and their countdown\'s title by kind (L9, F2): four gate requests, then a question, a plan and a permission check — the plan and the permission check are rows', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  // Four of the gate's, filed before the page opens so that they come first (three for one session, the most it may have).
+  for (const command of [PUSH, `${PUSH} --tags`, `${PUSH} --all`]) gate(app, command);
+  app.desk.requestApproval({ sessionId: ID(3), tool: 'Bash', command: 'git push --force origin hotfix', segment: 'git push --force origin hotfix', rule: 'force-push', why: '', cwd: '/work/write' });
+  const fx = await open(ctx, app);
+  const { page } = fx;
+  await unfold(page);
+  const rows = page.locator('.approval-rows .approval-row');
+  await page.waitForFunction(() => document.querySelectorAll('.approval-rows .approval-row').length === 2);
+  assert.deepEqual(await rows.evaluateAll((els) => els.map((el) => el.dataset.approval)), ['ans-p1', 'ans-r1'], 'the sixth and seventh are rows');
+  const [plan, permission] = await rows.allInnerTexts();
+  assert.ok(plan.startsWith(`${t('ans.kind.plan')} `), `the sixth row leads with its kind: ${plan}`);
+  assert.ok(permission.startsWith(`${t('ans.kind.permission')} `), `the seventh too: ${permission}`);
+  assert.equal(await rows.nth(0).locator('.approval-clock').getAttribute('title'), t('ans.deadline.plan'));
+  assert.equal(await rows.nth(1).locator('.approval-clock').getAttribute('title'), t('pg.ap.deadline'));
+  assert.deepEqual(fx.seen.problems, []);
 });

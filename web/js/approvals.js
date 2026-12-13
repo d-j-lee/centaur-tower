@@ -625,7 +625,10 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
   const queued = queuedLine(session);
   const head = a.head ?? '';
   const label = `approval-q-${a.id}`;
-  const off = busy || offline || isSnapshot;
+  // Choosing is not a decision: offline, only the decision buttons wait (V3C-1). Switched off, a field under the focus
+  // would drop it to the page, whose next keys would run its shortcuts — as the gate's, plan's and permission's notes
+  // never are. While a decision is out (busy) and in a snapshot they are off, as before.
+  const off = busy || isSnapshot;
   const pick = (i, q, j) => {
     const c = choiceOf(i);
     if (q.multiSelect === true) setChoice(i, { ...c, options: c.options.includes(j) ? c.options.filter((x) => x !== j) : [...c.options, j] });
@@ -744,7 +747,7 @@ function PermissionCard({ a, session, now, offline, settled, onDecide, onSettled
         <button class="btn ans-back" disabled=${busy || offline} ...${settle.guard(canBack)} title=${t(back.tip)} onClick=${() => send('handback', canBack, drawn)}>${t(back.label)}</button>
         <input class="search approval-note" placeholder=${t('approval.note')} aria-label=${t('approval.note')} maxlength=${NOTE_MAX} value=${note} onInput=${(e) => setNote(e.target.value)} />
       </div>
-      <label class="ans-interrupt"><input type="checkbox" checked=${interrupt} disabled=${busy || offline} onChange=${(e) => setInterrupt(e.target.checked)} /> ${t('ans.perm.interrupt')}</label>`;
+      <label class="ans-interrupt"><input type="checkbox" checked=${interrupt} disabled=${busy} onChange=${(e) => setInterrupt(e.target.checked)} /> ${t('ans.perm.interrupt')}</label>`;
   return html`<div class="sheet approval is-permission st-needs_you" data-approval=${a.id} data-kind="permission" ref=${card}>
     <${CardHead} title=${t('ans.perm.h')} a=${a} session=${session} kind="permission" headless=${headless} />
     <p class="approval-meta">${metaOf(a, whole, now)}</p>
