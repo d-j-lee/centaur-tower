@@ -40,10 +40,12 @@ async function towerEnv(t, sessions, { at = Math.max(...sessions.map((s) => s.cl
   return {
     root, state, desk, index, clock, sessions,
     api: (method, p, body, headers = { 'x-centaur-token': 'tok' }) => send(p, method, body, headers),
-    hook: (method, p, body) => send(p, method, body, { 'x-centaur-hook': '1' }),
+    // A hook of this version by default, as src/hooks/hook.js call() says it; `version: null` for one that says none.
+    hook: (method, p, body, { version = '0.5.0' } = {}) => send(p, method, body, { 'x-centaur-hook': '1', ...(version ? { 'x-centaur-hook-version': version } : {}) }),
     rewrite: () => writeTree(root, sessions),
   };
 }
+const MIN = 60_000;
 // At work: its last record a tool's result, each call to the model one message (a tool call after narration would share its message).
 const working = () => fake().prompt('결제 모듈을 리팩터링해줘').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).tool('Grep', { pattern: 'charge' }, { text: 'a.js' });
 const stopPath = (id) => `/api/sessions/${id}/stop`;
@@ -267,4 +269,154 @@ test('/api/presence: a hidden tab says so with notifications on — a notified b
   assert.equal(e.desk.watchingAt, e.clock.t, 'anything but true is not hidden: a beat in view');
   await e.api('POST', '/api/presence');
   assert.equal(e.desk.watchingAt, e.clock.t);
+});
+
+// ── verifier round (F1–F4, F6, F8) ──────────────────────────────────────────────────────────────────────────────────
+const detailOf = async (e, id) => (await e.api('GET', `/api/sessions/${id}`)).body;
+
+test('applied by a forged report, then the session runs on and rests by itself: the stop ends unconfirmed — never "the turn stopped" — and still says it did not reach the session (review 2)', async (t) => {
+  // Seen applied in a scan of its own, then the batches and the rest.
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  await e.api('POST', stopPath(f.id), {});
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'PreToolUse', want: { control: true } });
+  await e.index.scan();
+  f.tool('Bash', { command: 'rm -rf build' }, { text: '' }).tool('Bash', { command: 'git push -f origin main' }, { text: '' }).tool('Bash', { command: 'npm publish' }, { text: '' });
+  e.rewrite(); e.clock.t = f.clock + 1000;
+  await e.index.scan();
+  assert.deepEqual([(await detailOf(e, f.id)).stop.status, (await detailOf(e, f.id)).stop.unreached], ['applied', true]);
+  f.end('배포했습니다.');
+  e.rewrite(); e.clock.t = f.clock + 1000;
+  await e.index.scan();
+  const d = (await detailOf(e, f.id)).stop;
+  assert.deepEqual([d.status, d.endedBy, d.seenAt, d.unreached], ['ended', 'rest', null, true]);
+  // The apply, the batches and the rest all between two scans: counted from when the index saw the stop armed.
+  const g = working();
+  const h = await towerEnv(t, [g]);
+  await h.api('POST', stopPath(g.id), {});
+  await h.hook('POST', '/hook/context', { sessionId: g.id, via: 'PreToolUse', want: { control: true } });
+  g.tool('Bash', { command: 'rm -rf build' }, { text: '' }).tool('Bash', { command: 'npm publish' }, { text: '' }).end('끝났습니다.');
+  h.rewrite(); h.clock.t = g.clock + 1000;
+  await h.index.scan();
+  const s = (await detailOf(h, g.id)).stop;
+  assert.deepEqual([s.status, s.seenAt, s.unreached], ['ended', null, true]);
+});
+
+test('a model call longer than two minutes leaves the tail open and quiet: an inferred idle is no rest, and the armed stop still reaches the next tool batch (C19)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  const armed = await e.api('POST', stopPath(f.id), {});
+  assert.equal(armed.status, 201);
+  e.clock.t += 3 * MIN;
+  await e.index.scan();
+  const row = (await e.api('GET', '/api/overview')).body.sessions.find((x) => x.id === f.id);
+  assert.deepEqual([row.status.state, row.status.reason, row.status.basis], ['idle', 'abandoned', 'inferred'], 'the scenario: no record for three minutes');
+  assert.equal(e.desk.stopState(f.id), 'armed');
+  const next = await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+  assert.equal(next.body.control.stop?.id, armed.body.stop.id);
+  // Applied, and quiet past two minutes: not seen as stopped either.
+  e.clock.t += 3 * MIN;
+  await e.index.scan();
+  assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).seenAt], ['applied', null]);
+});
+
+test('a stop asked for while the session looked blocked (a call pending, quiet for minutes) ends at the next prompt: it does not cut the human\'s new turn (review 3)', async (t) => {
+  const f = fake().prompt('배포해줘').pending('Bash', { command: 'npm run deploy' });
+  const e = await towerEnv(t, [f], { at: f.clock + 10 * MIN });
+  const row = (await e.api('GET', '/api/overview')).body.sessions.find((x) => x.id === f.id);
+  assert.deepEqual([row.status.state, row.status.reason], ['needs_you', 'maybe_blocked']);
+  assert.equal((await e.api('POST', stopPath(f.id), {})).status, 201);
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'UserPromptSubmit', want: { control: true }, ended: { by: 'prompt' } });
+  assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).endedBy, e.desk.stopOf(f.id).appliedAt], ['ended', 'prompt', null]);
+  const next = await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+  assert.deepEqual(next.body.control, { stop: null });
+  // Asked for while it was at work, a prompt mid-turn (Claude Code opens some by itself) leaves it armed.
+  const g = working();
+  const h = await towerEnv(t, [g]);
+  await h.api('POST', stopPath(g.id), {});
+  await h.hook('POST', '/hook/context', { sessionId: g.id, via: 'UserPromptSubmit', want: { control: true }, ended: { by: 'prompt' } });
+  assert.equal(h.desk.stopState(g.id), 'armed');
+  // Asked for while it looked blocked, then the transcript moved (a call to the model after it): the turn was seen at work.
+  const k = fake().prompt('배포해줘').pending('Bash', { command: 'npm run deploy' });
+  const m = await towerEnv(t, [k], { at: k.clock + 10 * MIN });
+  await m.api('POST', stopPath(k.id), {});
+  k.say('계속합니다.');
+  m.rewrite(); m.clock.t = k.clock + 1000;
+  await m.index.scan();
+  await m.hook('POST', '/hook/context', { sessionId: k.id, via: 'UserPromptSubmit', want: { control: true }, ended: { by: 'prompt' } });
+  assert.equal(m.desk.stopState(k.id), 'armed');
+});
+
+test('a new process for the session (started, resumed, cleared) ends any live stop the tower holds for it; a compaction mid-turn does not (review 3)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  const ctx = (body) => e.hook('POST', '/hook/context', { sessionId: f.id, via: 'SessionStart', want: {}, ...body });
+  for (const source of ['startup', 'resume', 'clear']) {
+    await e.api('POST', stopPath(f.id), {});
+    await ctx({ ended: { by: 'start', source } });
+    assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).endedBy], ['ended', 'start'], source);
+  }
+  await e.api('POST', stopPath(f.id), {});
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'PreToolUse', want: { control: true } });
+  await ctx({ ended: { by: 'start', source: 'resume' } });
+  assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).endedBy], ['ended', 'start'], 'a stop a hook took ends too');
+  await e.api('POST', stopPath(f.id), {});
+  for (const ended of [{ by: 'start', source: 'compact' }, { by: 'start' }, { by: 'start', source: 'other' }]) await ctx({ ended });
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'PostToolBatch', want: {}, ended: { by: 'start', source: 'resume' } });
+  assert.equal(e.desk.stopState(f.id), 'armed', 'a compaction, a word not listed, or the report at another point ends nothing');
+});
+
+test('/hook/approval: a hook that does not know `stop` (older, or saying no version) is never told to stop — its request is filed as before, and no stop is taken on its behalf (D62)', async (t) => {
+  for (const version of ['0.4.0', null]) {
+    const f = working();
+    const e = await towerEnv(t, [f], { config: { gate: { whenUnwatched: 'pass' } } });
+    e.desk.markWatching({ kind: 'page', id: 'page', label: '페이지' });
+    e.desk.armStop(f.id, { by: '페이지' });
+    const filed = await e.hook('POST', '/hook/approval', { sessionId: f.id, tool: 'Bash', command: 'git push --force origin main', rule: 'force-push', timeoutSec: 60 }, { version });
+    assert.deepEqual([filed.status, typeof filed.body.id, filed.body.watching, filed.body.stop], [201, 'string', true, undefined], `${version}`);
+    assert.deepEqual([e.desk.pendingApprovals().length, e.desk.stopState(f.id)], [1, 'armed'], `${version}: filed, the stop not taken`);
+    // A request a stop settled: the older hook hears the denial; the stop is not taken by it.
+    const g = working();
+    const h = await towerEnv(t, [g]);
+    h.desk.markWatching({ kind: 'page', id: 'page', label: '페이지' });
+    const req = await h.hook('POST', '/hook/approval', { sessionId: g.id, tool: 'Bash', command: 'npm publish', rule: 'publish', timeoutSec: 60 }, { version });
+    h.desk.armStop(g.id, { by: '페이지' });
+    const got = await h.hook('GET', `/hook/approval/${req.body.id}?wait=0`, undefined, { version });
+    assert.deepEqual([got.body.decision, got.body.stop, h.desk.stopState(g.id)], ['deny', false, 'armed'], `${version}`);
+  }
+});
+
+test('a stop that denied a waiting request cannot be taken back — the denial has gone to the hook; GET says stop only while the stop is live (F6)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  e.desk.markWatching({ kind: 'page', id: 'page', label: '페이지' });
+  const req = await e.hook('POST', '/hook/approval', { sessionId: f.id, tool: 'Bash', command: 'git push --force origin main', rule: 'force-push', timeoutSec: 60 });
+  const { stop } = (await e.api('POST', stopPath(f.id), {})).body;
+  const back = await e.api('DELETE', `${stopPath(f.id)}/${stop.id}`);
+  assert.deepEqual([back.status, back.body.code], [409, 'already_applied']);
+  const got = await e.hook('GET', `/hook/approval/${req.body.id}?wait=0`);
+  assert.deepEqual([got.body.decision, got.body.stop, e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).appliedVia], ['deny', true, 'applied', 'approval']);
+  // Ended before the hook asked (fifteen minutes with nothing taken): a plain denial.
+  const g = working();
+  const h = await towerEnv(t, [g]);
+  h.desk.markWatching({ kind: 'page', id: 'page', label: '페이지' });
+  const late = await h.hook('POST', '/hook/approval', { sessionId: g.id, tool: 'Bash', command: 'npm publish', rule: 'publish', timeoutSec: 60 });
+  h.desk.armStop(g.id, { by: '페이지' });
+  h.clock.t += 15 * MIN;
+  h.desk.sweep();
+  assert.equal(h.desk.stopOf(g.id).status, 'expired');
+  const plain = await h.hook('GET', `/hook/approval/${late.body.id}?wait=0`);
+  assert.deepEqual([plain.body.decision, plain.body.stop, h.desk.stopOf(g.id).status], ['deny', false, 'expired']);
+});
+
+test('/hook/context: no directive is handed out at the points that only ask whether to stop or report a turn\'s end, whatever a hook asks', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  const d = e.desk.queueDirective(f.id, '테스트도 돌려줘');
+  const end = e.desk.queueDirective(f.id, '끝나면 문서도', { when: 'turnEnd' });
+  for (const via of ['PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']) {
+    const res = await e.hook('POST', '/hook/context', { sessionId: f.id, via, want: { directives: true, turnEnd: true, control: true }, stopActive: false, endsOnQuestion: false });
+    assert.deepEqual([res.body.directives, res.body.held], [[], []], via);
+  }
+  assert.deepEqual([e.desk.getDirective(f.id, d.id).status, e.desk.getDirective(f.id, end.id).status], ['pending', 'pending']);
 });

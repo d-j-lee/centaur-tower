@@ -248,3 +248,40 @@ test('the command line against a tower with a live stop prints the stop and exit
   assert.equal(out.status, 0);
   assert.deepEqual(JSON.parse(out.text), turnStop);
 });
+
+test('SessionStart reports a new process — started, resumed or cleared — so that a stop the tower holds ends with the turn it was asked for; a compaction mid-turn reports nothing (review 3)', async (t) => {
+  const f = await fakeTower(t, () => NONE);
+  for (const source of ['startup', 'resume', 'clear', 'compact']) await f.run({ hook_event_name: 'SessionStart', source });
+  await f.run({ hook_event_name: 'SessionStart', source: 'resume', agent_id: 'a1' });
+  await f.run({ hook_event_name: 'SessionStart', source: 'something new' });
+  assert.deepEqual(f.asked.filter((a) => a.body.ended).map((a) => [a.body.via, a.body.ended]), [
+    ['SessionStart', { by: 'start', source: 'startup' }],
+    ['SessionStart', { by: 'start', source: 'resume' }],
+    ['SessionStart', { by: 'start', source: 'clear' }],
+  ]);
+  // A resume that re-anchors carries the report in the same request.
+  const g = await fakeTower(t, () => ({ ...NONE, northStar: { text: '결제 모듈을 리팩터링', source: 'pin', updatedAt: 1 } }));
+  fs.writeFileSync(g.state.configFile(), JSON.stringify({ northStar: { onResume: true } }));
+  const out = await g.run({ hook_event_name: 'SessionStart', source: 'resume' });
+  assert.match(out.hookSpecificOutput.additionalContext, /결제 모듈을 리팩터링/);
+  assert.deepEqual(g.asked.map((a) => [a.body.want.northStar, a.body.ended]), [[true, { by: 'start', source: 'resume' }]]);
+  // Against the real tower: the armed stop ends, and the new process's first tool batch is not stopped.
+  const e = await towerEnv(t);
+  e.desk.armStop(SID, { by: '페이지' });
+  const resumed = await e.run({ hook_event_name: 'SessionStart', source: 'resume' });
+  assert.equal(resumed?.continue, undefined, 'a SessionStart is never stopped');
+  assert.deepEqual([e.desk.stopOf(SID).status, e.desk.stopOf(SID).endedBy], ['ended', 'start']);
+  assert.equal(await e.run({ hook_event_name: 'PostToolBatch', tool_calls: [] }), null);
+});
+
+test('a Stop under a continuation asks for a turn-end item: it waits as long as any request for items does, not the stop check\'s 1.5 s (F5)', async (t) => {
+  const f = await fakeTower(t, async (url, body) => {
+    await new Promise((r) => setTimeout(r, 2000));
+    return { ...NONE, directives: [{ id: 'd1', text: 'run the tests next', when: 'turnEnd' }] };
+  });
+  f.state.setInbox(SID, { pending: 0, turnEnd: 1 });
+  const out = await f.run({ hook_event_name: 'Stop', stop_hook_active: true, last_assistant_message: '끝' });
+  assert.deepEqual(f.asked[0].body.want, { control: true, directives: false, turnEnd: true });
+  assert.equal(out?.decision, 'block');
+  assert.match(out.reason, /run the tests next/);
+});

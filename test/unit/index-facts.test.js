@@ -506,3 +506,15 @@ test('a decided approval\'s head says when a stop settled it', async () => {
   const [stopped, denied] = (await index.detail(f.id)).approvalsDecided;
   assert.deepEqual([stopped.decision, stopped.stopped, denied.decision, denied.stopped], ['deny', true, 'deny', false]);
 });
+
+test('a main Stopped line read in a later scan than its tool batch\'s line changes nothing counted but stoppedAt: the scan still reports it (F8)', async () => {
+  const f = fake().prompt('go').say('working');
+  const { index } = await indexOf([f], { now: f.clock + MIN });
+  const at = f.clock;
+  index.state.appendEvent(f.id, { ts: at + 1000, event: 'PostToolBatch', tool_use_ids: [] });
+  await index.scan();
+  index.state.appendEvent(f.id, { ts: at + 1100, event: 'Stopped', via: 'PostToolBatch' });
+  assert.deepEqual(await index.scan(), [f.id]);
+  const h = (await index.detail(f.id)).hook;
+  assert.deepEqual([h.count, h.stoppedAt, h.permissionSince], [1, at + 1100, null]);
+});

@@ -320,6 +320,14 @@ const ELICIT_CLOSE = new Set(['elicitation_complete', 'elicitation_response']);
 /** The Notification types of Claude Code's own wait for a usage limit to lift, and the word each is kept as (D87). */
 const QUOTA = { quota_auto_resume_fired: 'fired', quota_auto_resume_stale: 'stale', quota_auto_resume_disabled: 'disabled' };
 const HOOK_VERSION_KEEP = 40;
+/** How long after a stop ended by a hook's report the index still looks for the rest that would show it (a turn whose tail stays open shows none). */
+const SEEN_WINDOW_MS = 15 * 60_000;
+/**
+ * Whether a status is a rest the transcript or the process shows (C19, D85): the human's turn — a closed turn in the
+ * transcript, or the registry's word — or idle, but not the idle inferred from an open tail gone quiet (`abandoned`):
+ * that is also a call to the model that takes longer than two minutes.
+ */
+const shownAtRest = (status) => status?.state === 'your_turn' || (status?.state === 'idle' && status.reason !== 'abandoned');
 /**
  * The session models whose story and sorted file list a detail keeps (storyOf, filesOf): the last ones looked at. What
  * reads a detail of this index: the page, for the session it opens (and its flow, jobs and workspace routes); a cockpit
@@ -898,31 +906,53 @@ export class Index extends EventEmitter {
 
   /**
    * What the index tells the desk of a session a stop was asked for, and the marks unreached() counts from (D85): the
-   * model messages there were when it first saw the stop armed, and when it first saw it applied. While a stop is live
-   * — or a hook's report ended one it took, unseen — a main turn at rest tells the desk the turn is over (restSeen, C19).
-   * Called after each refresh of the entry and on every scan; it costs a status only while such a stop is there.
+   * model messages there were when it first saw the stop armed, when it last saw it armed, and from when a hook took it
+   * — as near as the index knows: when it last saw it armed before that, so that the calls between count as after.
+   * While a stop is live — or a hook's report ended one it took, unseen — a main turn shown at rest tells the desk the
+   * turn is over (restSeen, C19), and seen as stopped only when the transcript shows at most one call to the model after
+   * the hook took it: more, and the session went on — a report anyone could send applied it, or the session did not
+   * honour it — so it ends unconfirmed and still not reached (review 2). A call to the model while it is armed is the
+   * main turn seen at work, which a prompt does not end (Desk.noteActive, review 3).
+   * Called after each refresh of the entry and on every scan; it costs a status only while such a stop is there, and for
+   * one already ended only while it could still be seen.
    */
   noteStop(e) {
     const s = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
-    if (!s || !(s.status === 'armed' || s.status === 'applied' || (s.status === 'ended' && s.appliedAt !== null && s.seenAt === null))) return;
+    if (!s) return;
+    const live = s.status === 'armed' || s.status === 'applied';
+    const unseen = s.status === 'ended' && s.appliedAt !== null && s.seenAt === null;
+    if (!live && !unseen) return;
     const n = this.batchesOf(e);
-    if (e.stopMark?.id !== s.id) e.stopMark = { id: s.id, armed: n, applied: null };
-    if (s.appliedAt !== null && e.stopMark.applied === null) e.stopMark.applied = n;
-    let state = null;
-    try { state = inferStatus(e.session, this.statusCtx(e, this.agentRows(e))).state; } catch { /* no status: nothing seen */ }
-    if (state === 'your_turn' || state === 'idle') this.desk.restSeen(e.id);
+    if (e.stopMark?.id !== s.id) e.stopMark = { id: s.id, armed: n, lastArmed: n, applied: null, ranOn: false };
+    const mark = e.stopMark;
+    if (s.status === 'armed') {
+      mark.lastArmed = n;
+      if (n > mark.armed && s.activeSeen === false && typeof this.desk.noteActive === 'function') this.desk.noteActive(e.id);
+    }
+    if (s.appliedAt !== null && mark.applied === null) mark.applied = mark.lastArmed;
+    const since = mark.applied === null ? 0 : n - mark.applied;
+    // Ended by a report and never to be seen: the session went on, or the rest did not come in time.
+    if (unseen && (mark.ranOn || since > 1 || !(this.now() - (s.endedAt ?? 0) < SEEN_WINDOW_MS))) return;
+    let status = null;
+    try { status = inferStatus(e.session, this.statusCtx(e, this.agentRows(e))); } catch { /* no status: nothing seen */ }
+    if (!shownAtRest(status)) return;
+    const ranOn = since > 1;
+    if (ranOn && s.status === 'applied') mark.ranOn = true;
+    this.desk.restSeen(e.id, { seen: !ranOn });
   }
 
   /**
-   * Whether a live stop is not reaching the session: since the index first saw it armed — or applied, by a report that
-   * may be anyone's (D16) — the main transcript shows two more calls to the model. One more may be the batch that was
-   * already on its way; a second means a hook point went by without the stop (its hooks are not asking the tower).
+   * Whether a stop is not reaching the session: since the index first saw it armed — or since a hook took it, by a report
+   * that may be anyone's (D16) — the main transcript shows two more calls to the model. One more may be the batch that
+   * was already on its way; a second means a hook point went by without the stop (its hooks are not asking the tower).
+   * One that ended at a rest after the session went on so (noteStop) never reached it, and still says so.
    */
   unreached(e) {
     const s = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
     const mark = e.stopMark;
     if (!s || !mark || mark.id !== s.id) return false;
-    const from = s.status === 'applied' ? mark.applied : s.status === 'armed' ? mark.armed : null;
+    if (s.status === 'ended') return mark.ranOn === true;
+    const from = s.status === 'applied' ? mark.applied ?? mark.lastArmed : s.status === 'armed' ? mark.armed : null;
     return from !== null && this.batchesOf(e) - from >= 2;
   }
 

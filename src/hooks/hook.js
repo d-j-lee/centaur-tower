@@ -56,6 +56,8 @@ const INTERRUPT_SOURCES = new Set(['user', 'session', 'system']);
 const INTERRUPT_REASONS = new Set(['stop', 'permission_denied', 'rewind', 'other']);
 const INTERRUPT_VIAS = new Set(['terminal', 'client']);
 const oneOf = (value, words) => (typeof value === 'string' && words.has(value) ? value : null);
+/** The SessionStart sources that are a new process for the session (hooks.md, document grade): not a compaction. */
+const NEW_PROCESS = new Set(['startup', 'resume', 'clear']);
 /** A Notification's type, a plain word or nothing (rule 7: never a message that came in its place). */
 const plainWord = (value) => (typeof value === 'string' && /^[a-z_]{1,40}$/.test(value) ? value : null);
 
@@ -426,8 +428,8 @@ export async function handleHook(input, env = {}) {
   const record = (extra = {}) => { try { state.appendEvent(sessionId, { event, ...(agentId ? { agent_id: agentId } : {}), ...extra }); } catch { /* observed nothing */ } };
   // The stop (D85). `stopped(via)`: the tower's own line that this hook stopped the turn here (a Stopped event, not one of
   // Claude Code's: D86), and this event's stop. `askStop(want)`: one request at this point within CONTROL_TIMEOUT_MS (or
-  // the directives' time when they are asked too), with whether to stop, and how long the asking took (`ms`, 0 with no
-  // tower) — never thrown, never long.
+  // the items' time when directives or a turn-end item are asked too), with whether to stop, and how long the asking
+  // took (`ms`, 0 with no tower) — never thrown, never long.
   const agent = agentId ? { agentId } : {};
   const stopped = (via) => {
     try { state.appendEvent(sessionId, { event: 'Stopped', via, ...(agentId ? { agent_id: agentId } : {}) }); } catch { /* observed nothing */ }
@@ -436,7 +438,7 @@ export async function handleHook(input, env = {}) {
   const askStop = async (want = { control: true }, extra = {}) => {
     const started = Date.now();
     const asked = !!state.towerAlive();
-    const got = await fromTower(state, sessionId, event, want, { ...agent, ...extra }, { timeoutMs: want.directives === true ? HTTP_TIMEOUT_MS : CONTROL_TIMEOUT_MS });
+    const got = await fromTower(state, sessionId, event, want, { ...agent, ...extra }, { timeoutMs: want.directives === true || want.turnEnd === true ? HTTP_TIMEOUT_MS : CONTROL_TIMEOUT_MS });
     return { ...got, asked, ms: asked ? Math.max(0, Math.round(Date.now() - started)) : null };
   };
   const stopCheck = async () => ((await askStop()).control.stop ? stopped(event) : null);
@@ -447,10 +449,13 @@ export async function handleHook(input, env = {}) {
     case 'SessionStart': {
       // `v`: which version of the hooks started this session, for doctor and the tower to compare with their own.
       record({ source: input.source ?? null, model: input.model ?? null, v: pluginVersion() });
+      // A new process for the session — started, resumed or cleared, never a compaction mid-turn — tells a running tower,
+      // so that a stop it holds ends with the turn it was asked for instead of cutting this one (D85).
+      const ended = main && NEW_PROCESS.has(input.source) ? { by: 'start', source: input.source } : null;
       const cfg = state.config().northStar;
       const due = (input.source === 'compact' && cfg.onCompact) || (input.source === 'resume' && cfg.onResume);
-      if (!main || !due) return null;
-      const { northStar } = await fromTower(state, sessionId, event, { northStar: true });
+      if (!main || !due) { if (ended) await report(ended); return null; }
+      const { northStar } = await fromTower(state, sessionId, event, { northStar: true }, ended ? { ended } : {});
       const star = towerStar(northStar) ?? transcriptStar(state, sessionId, input.transcript_path);
       if (!star) return null;
       // PreCompact asked for a re-anchor at the next prompt. This is that re-anchor: do not say it twice.

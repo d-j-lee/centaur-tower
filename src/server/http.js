@@ -25,6 +25,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isSafeId } from '../store/state.js';
 import { ReadOnlyError } from '../store/desk.js';
 import { createAuth, AuthError, ownOrigin, PAGE, HOOK, ANONYMOUS } from './auth.js';
+import { hookKnowsStop } from './routes/desk.js';
 
 export const ROUTES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'routes');
 
@@ -379,11 +380,12 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       const wait = Math.min(MAX_WAIT_MS, Math.max(0, Number(url.searchParams.get('wait') ?? 0) || 0));
       const a = await desk.waitApproval(seg[1], wait);
       if (!a) throw new HttpError(404, 'unknown approval');
-      // `stop`: a stop from the tower settled this request (a field of its own, never the note a human writes: C4). The
-      // hook that waited on it stops the turn there, and so takes the stop (D85).
-      const stop = a.stopped === true;
-      if (stop && typeof desk.stopFor === 'function' && desk.stopFor(a.sessionId, { via: 'approval', agentId: a.agentId })) broadcast('change', { ids: [a.sessionId] });
-      return send(res, 200, { id: a.id, decision: a.decision, note: a.note, stop });
+      // `stop`: a stop from the tower settled this request (a field of its own, never the note a human writes: C4) and is
+      // still live. The hook that waited on it stops the turn there, and so takes the stop (D85). A stop that has ended
+      // since leaves a plain denial; a hook that does not read `stop` (hookKnowsStop) hears the denial and takes nothing.
+      const taken = a.stopped === true && hookKnowsStop(req.headers) && typeof desk.stopFor === 'function' ? desk.stopFor(a.sessionId, { via: 'approval', agentId: a.agentId }) : null;
+      if (taken) broadcast('change', { ids: [a.sessionId] });
+      return send(res, 200, { id: a.id, decision: a.decision, note: a.note, stop: !!taken });
     }
     if (is('POST', 'approval', '*', 'withdraw')) {
       const body = await readJson(req);

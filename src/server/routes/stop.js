@@ -36,12 +36,16 @@ export function routes() {
         if (live && (live.status === 'armed' || live.status === 'applied')) return { status: 200, body: { stop: live } };
         // The session as its transcript shows it now, not as the index last polled it.
         try { await ctx.index?.touch?.(id); } catch { /* as last read */ }
-        const why = refusalOf(ctx.index?.rowOf?.(id) ?? null);
+        const row = ctx.index?.rowOf?.(id) ?? null;
+        const why = refusalOf(row);
         if (why === 'no_hook') throw new ctx.HttpError(409, 'no Centaur hook has been seen from this session, so it cannot be stopped', { code: 'no_hook' });
         if (why === 'waits_terminal') throw new ctx.HttpError(409, 'there is no hook point until the question or permission prompt is answered in the terminal', { code: 'waits_terminal' });
         if (why === 'nothing_to_stop') throw new ctx.HttpError(409, 'nothing runs in this session that a stop would reach', { code: 'nothing_to_stop' });
+        // A session that only looks blocked — a call pending and nothing written for minutes — may have been killed with
+        // it: then the next prompt (a resumed process) ends this stop rather than being cut by it (Desk.turnEnded, review 3).
+        const active = !(row?.status?.state === 'needs_you' && row.status.reason === 'maybe_blocked');
         let made;
-        try { made = ctx.desk.armStop(id, { by: byOf(ctx) }); } catch (err) {
+        try { made = ctx.desk.armStop(id, { by: byOf(ctx), active }); } catch (err) {
           if (err instanceof ReadOnlyError) throw new ctx.HttpError(403, err.message, { code: 'read_only' });
           throw err;
         }

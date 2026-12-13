@@ -284,3 +284,62 @@ test('lastGaveBack: when the session\'s last approval request went back to the t
   assert.equal(desk.lastGaveBack(SID), T + 1000, 'a timeout is not "nobody was watching"');
   assert.equal(desk.lastGaveBack('other'), null);
 });
+
+// ── verifier round (F1, F3, F6) ─────────────────────────────────────────────────────────────────────────────────────
+test('restSeen with seen:false: the index saw the turn rest but the transcript ran on after a hook took the stop — it ends unconfirmed, and one a report ended stays unseen (F1)', () => {
+  const { desk, now } = mk();
+  desk.armStop(SID, { by: '페이지' });
+  desk.stopFor(SID, { via: 'PreToolUse' });
+  now.t += 1000;
+  assert.equal(desk.restSeen(SID, { seen: false }), true);
+  assert.deepEqual([desk.stopOf(SID).status, desk.stopOf(SID).endedBy, desk.stopOf(SID).seenAt], ['ended', 'rest', null]);
+  desk.armStop(SID, { by: '페이지' });
+  desk.stopFor(SID, { via: 'PostToolBatch' });
+  desk.turnEnded(SID, { via: 'Stop' });
+  assert.equal(desk.restSeen(SID, { seen: false }), false, 'nothing to tell');
+  assert.equal(desk.stopOf(SID).seenAt, null);
+  desk.armStop(SID, { by: '페이지' });
+  assert.equal(desk.restSeen(SID, { seen: false }), true);
+  assert.deepEqual([desk.stopOf(SID).endedBy, desk.stopOf(SID).seenAt], ['rest', null], 'armed: never reached either way');
+});
+
+test('a prompt ends an armed stop that was asked for while the session looked blocked and was not seen at work since; one seen at work stays (review 3)', () => {
+  const { desk } = mk();
+  desk.armStop(SID, { by: '페이지', active: false });
+  assert.equal(desk.stopOf(SID).activeSeen, false);
+  assert.equal(desk.turnEnded(SID, { via: 'UserPromptSubmit' }), true);
+  assert.deepEqual([desk.stopOf(SID).status, desk.stopOf(SID).endedBy], ['ended', 'prompt']);
+  desk.armStop(SID, { by: '페이지', active: false });
+  assert.equal(desk.noteActive(SID), true);
+  assert.equal(desk.noteActive(SID), false, 'already seen');
+  assert.equal(desk.turnEnded(SID, { via: 'UserPromptSubmit' }), false);
+  assert.equal(desk.stopState(SID), 'armed');
+  const { desk: d2 } = mk();
+  d2.armStop(SID, { by: '페이지' });
+  assert.equal(d2.stopOf(SID).activeSeen, true, 'by default a stop is asked for a session at work');
+});
+
+test('turnEnded at SessionStart (a new process for the session) ends any live stop — armed or applied — as `start`, never a stopped turn (review 3)', () => {
+  for (const applied of [false, true]) {
+    const { desk } = mk();
+    desk.armStop(SID, { by: '페이지' });
+    if (applied) desk.stopFor(SID, { via: 'PostToolBatch' });
+    const noted = desk.stoppedSince(SID);
+    assert.equal(desk.turnEnded(SID, { via: 'SessionStart' }), true);
+    assert.deepEqual([desk.stopOf(SID).status, desk.stopOf(SID).endedBy, desk.stoppedSince(SID)], ['ended', 'start', noted]);
+    assert.deepEqual(desk.stopFor(SID, { via: 'SessionStart' }), null);
+  }
+});
+
+test('cancelStop: a stop that denied a waiting request has gone to the session — the denial cannot be taken back (F6)', () => {
+  const { desk } = mk();
+  ask(desk);
+  const { stop } = desk.armStop(SID, { by: '페이지' });
+  assert.equal(desk.stopOf(SID).settled, 1);
+  assert.throws(() => desk.cancelStop(SID, stop.id, {}), (err) => err instanceof DeskError && err.code === 'already_applied');
+  assert.equal(desk.stopState(SID), 'armed');
+  const { desk: d2 } = mk();
+  const { stop: s2 } = d2.armStop(SID, { by: '페이지' });
+  assert.equal(d2.stopOf(SID).settled, 0);
+  assert.equal(d2.cancelStop(SID, s2.id, {}), true);
+});

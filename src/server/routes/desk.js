@@ -11,6 +11,7 @@ import { DeskError, ReadOnlyError, ApprovalLimitError, WHEN, CLAIM_BUDGET } from
 import { ORIGINS } from '../../store/notes.js';
 import { releaseFor } from '../../core/release.js';
 import { northStarOf, reinjected, NORTH_STAR_KEEP } from '../../core/northstar.js';
+import { versionAtLeast } from '../../core/version.js';
 
 const MAX_DIRECTIVE = 4000;
 const MAX_NOTE = 500;
@@ -27,8 +28,12 @@ const NO_CLAIM = new Set(['PreToolUse', 'PermissionRequest', 'StopFailure', 'Int
  * A turn's end a hook reports (`ended.by`), the point it reports it at, and the words an Interrupt may add
  * (hooks.md "Interrupt", document grade): anything else ends nothing (D85, D86).
  */
-const ENDED_AT = { stop: 'Stop', stopFailure: 'StopFailure', interrupt: 'Interrupt', prompt: 'UserPromptSubmit' };
+const ENDED_AT = { stop: 'Stop', stopFailure: 'StopFailure', interrupt: 'Interrupt', prompt: 'UserPromptSubmit', start: 'SessionStart' };
 const INTERRUPT_SOURCES = new Set(['user', 'session', 'system']);
+/** The SessionStart sources that are a new process for the session (hooks.md): a compaction mid-turn is not one. */
+const NEW_PROCESS = new Set(['startup', 'resume', 'clear']);
+/** The first version of the hooks that reads `stop` on /hook/approval (D85): an older one reads its answer as before (D62). */
+const STOP_HOOK_MIN = '0.5.0';
 const MAX_AGENT_ID = 200;
 const HUMANS = ['page', 'console', 'terminal'];
 
@@ -338,11 +343,23 @@ const budgetBeside = (star) => Math.max(0, CLAIM_BUDGET - (star ? star.text.leng
 const reportsVersion = (headers) => typeof headers?.['x-centaur-hook-version'] === 'string' && /^[0-9A-Za-z.+-]{1,40}$/.test(headers['x-centaur-hook-version']);
 
 /**
+ * Whether the hook that sent this request reads `stop` in /hook/approval's answers (D85): it says a version, and that
+ * is STOP_HOOK_MIN or newer. An older one reads `{id: null}` as nobody watching — and under gate.whenUnwatched "pass"
+ * steps aside — and a stop's denial as a plain denial that ends no turn (D62): it is never told to stop, and no stop is
+ * taken on its behalf. Anything local can claim a version (D16): one that claims too new a version only stops its turn.
+ */
+export function hookKnowsStop(headers) {
+  return reportsVersion(headers) && versionAtLeast(headers['x-centaur-hook-version'], STOP_HOOK_MIN) === true;
+}
+
+/**
  * The turn's end a hook reports, read as words only and taken only at the point that reports it: `{by, source}` or null.
- * An Interrupt's source is one of its listed words, else null.
+ * An Interrupt's source is one of its listed words, else null. A SessionStart ends a turn only as a new process for the
+ * session (started, resumed, cleared): anything else, a compaction among them, reports nothing.
  */
 function endedOf(value, via) {
   if (value === null || typeof value !== 'object' || Array.isArray(value) || ENDED_AT[value.by] !== via) return null;
+  if (via === 'SessionStart') return NEW_PROCESS.has(value.source) ? { by: value.by, source: value.source } : null;
   return { by: value.by, source: via === 'Interrupt' && INTERRUPT_SOURCES.has(value.source) ? value.source : null };
 }
 
@@ -407,7 +424,7 @@ function hookRoutes() {
     // The gate files an approval request. The record's `deadline` is the end the hook really waits for: requestedAt plus
     // the `timeoutSec` it sent (gate.timeoutSec, 1–540), never floored, so a countdown to it ends when the hook gives up.
     name: 'hook.approval', method: 'POST', path: '/hook/approval', scope: 'hook', actors: ['hook'], remote: true,
-    run: async (ctx) => {
+    run: async (ctx, { headers } = {}) => {
       const body = await ctx.readJson(MAX_APPROVAL_BODY);
       if (!ctx.isSafeId(body.sessionId)) throw new ctx.HttpError(400, 'invalid session id');
       // The human decides on what the card shows. A clipped command would be a different command,
@@ -425,8 +442,9 @@ function hookRoutes() {
       };
       const { desk } = ctx;
       // A stop is live: nothing is filed for the human to decide, the gate is told to stop the turn, and the stop is taken
-      // here — this request is the gate's stop check (D85).
-      if (typeof desk.stopState === 'function' && desk.stopState(body.sessionId) !== null) {
+      // here — this request is the gate's stop check (D85). Only for a hook that reads `stop`: an older one's request is
+      // filed as before, for the human to decide (hookKnowsStop).
+      if (typeof desk.stopState === 'function' && desk.stopState(body.sessionId) !== null && hookKnowsStop(headers)) {
         desk.stopFor(body.sessionId, { via: 'PreToolUse', agentId: request.agentId });
         ctx.broadcast('change', { ids: [body.sessionId] });
         return { status: 200, body: { id: null, watching: desk.watching(), stop: true } };
