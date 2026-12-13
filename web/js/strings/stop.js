@@ -29,7 +29,8 @@ export const ko = {
   // went to the session (taking it back is refused), so it was not withdrawn; whether the turn stopped is not known.
   'stop.expired.agent': '서브에이전트의 훅이 멈춤을 받아 갔고, 세션의 턴은 15분 동안 자기 훅 지점에 오지 않아 관제탑이 더 기다리지 않습니다',
   'stop.unreached': '멈춤이 세션에 닿지 않습니다 — 훅이 관제탑에 묻지 않고 있습니다. 터미널에서 Esc로 멈추세요',
-  // The cockpit's row C says it short, beside the session's name and state, with what to do kept (src/cli/cockpit/footer.js).
+  // The cockpit's row C says it short, beside the session's name and state, with what to do kept (src/cli/cockpit/footer.js);
+  // so does the terminal's alarm line where it has no room for the whole sentence (src/cli/lines.js, the watch at 80 columns).
   'stop.unreached.row': '■ 멈춤이 닿지 않음 · 터미널에서 Esc로 멈추세요',
   'stop.flag': '멈춤 요청이 걸려 있음',
   'pg.key.stop': '이 턴 멈추기 (확인 자리를 엽니다)',
