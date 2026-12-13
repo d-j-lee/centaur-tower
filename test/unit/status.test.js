@@ -425,16 +425,22 @@ test('interrupted: a cut only the Interrupt hook reported reads as the same cut 
     'a pending question': (f) => f.prompt('go').pending('AskUserQuestion', { questions: [{ question: 'A or B?' }] }),
     'a pending Bash call': (f) => f.prompt('go').pending('Bash', { command: 'npm run build' }),
   };
-  const registries = {
+  const contexts = {
     'no registry': () => ({}),
+    'no registry, background work open': () => ({ backgroundRunning: 1 }),
+    'no registry, a desk approval waiting since just before the cut': (cut) => ({ approvals: 1, approvalSince: cut - 10 }),
     'registry idle, rewritten after the cut': (cut) => ({ registry: { alive: true, status: 'idle', updatedAt: cut + 1 }, registryKnown: true }),
     'registry busy, not rewritten since the cut': (cut) => ({ registry: { alive: true, status: 'busy', updatedAt: cut - 1 }, registryKnown: true }),
     'registry waiting': (cut) => ({ registry: { alive: true, status: 'waiting', updatedAt: cut + 1 }, registryKnown: true }),
   };
-  // What both read: without a registry the human's turn until twelve hours after the cut, then parked from it; with a
-  // live registry what it says, at any age — a busy entry older than the cut says nothing about the turn going on.
+  // What both read: without a registry the human's turn until twelve hours after the cut, then parked from it — unless
+  // background work is still open (at work through it) or a desk approval waits (the human's, since it was asked), at any
+  // age; with a live registry what it says, at any age — a busy entry older than the cut says nothing about the turn
+  // going on.
   const want = {
     'no registry': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['idle', 'parked', 'inferred'], 72: ['idle', 'parked', 'inferred'] },
+    'no registry, background work open': { 7: ['working', 'background', 'inferred'], 13: ['working', 'background', 'inferred'], 72: ['working', 'background', 'inferred'] },
+    'no registry, a desk approval waiting since just before the cut': { 7: ['needs_you', 'approval', 'observed'], 13: ['needs_you', 'approval', 'observed'], 72: ['needs_you', 'approval', 'observed'] },
     'registry idle, rewritten after the cut': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['your_turn', 'interrupted', 'observed'], 72: ['your_turn', 'interrupted', 'observed'] },
     'registry busy, not rewritten since the cut': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['your_turn', 'interrupted', 'observed'], 72: ['your_turn', 'interrupted', 'observed'] },
     'registry waiting': { 7: ['needs_you', 'waiting', 'observed'], 13: ['needs_you', 'waiting', 'observed'], 72: ['needs_you', 'waiting', 'observed'] },
@@ -446,14 +452,14 @@ test('interrupted: a cut only the Interrupt hook reported reads as the same cut 
     // The hook reports the cut at the instant the record is written, after the open tail's last record.
     const cut = esc.lastTs;
     assert.ok(cut > hookOnly.lastTs);
-    for (const [name, ctxOf] of Object.entries(registries)) {
+    for (const [name, ctxOf] of Object.entries(contexts)) {
       for (const hours of [7, 13, 72]) {
         const now = cut + hours * H;
         const reported = inferStatus(hookOnly, { now, hook: { interruptedAt: cut }, ...ctxOf(cut) });
         const recorded = inferStatus(esc, { now, ...ctxOf(cut) });
         const cell = `${tail}, ${name}, +${hours} h`;
         assert.deepEqual(pick(reported), pick(recorded), `${cell}: the hook-only cut against the transcript's Esc`);
-        assert.equal(reported.since, recorded.since, `${cell}: since the cut`);
+        assert.equal(reported.since, recorded.since, `${cell}: the same since`);
         assert.deepEqual(pick(recorded), want[name][hours], cell);
       }
     }
