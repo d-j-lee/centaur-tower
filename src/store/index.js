@@ -1415,6 +1415,15 @@ export class Index extends EventEmitter {
       hookVersion: e.hook.version ?? null,
       // A stop from the tower that may still reach it: 'armed' or 'applied', else null (D85).
       stop: typeof this.desk.stopState === 'function' ? this.desk.stopState(e.id) ?? null : null,
+      // What only the index knows of that stop while it stands, for the surfaces that have the row alone (the cockpit's
+      // row C, the strip's ■): 'unreached' while it is not reaching the session (unreached(), the alarm), 'agent' while
+      // only a subagent's hook took it (armed, agentHits), else null — as the detail's stop says them (D85, D46).
+      stopNote: (() => {
+        const s = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
+        if (!s || (s.status !== 'armed' && s.status !== 'applied')) return null;
+        if (this.unreached(e)) return 'unreached';
+        return s.status === 'armed' && num(s.agentHits) > 0 ? 'agent' : null;
+      })(),
       // When its last approval request went back to the terminal because nobody watched (the desk's clock), or null:
       // what a desktop notification says of the wait that follows (H9).
       gaveBackAt: typeof this.desk.lastGaveBack === 'function' ? this.desk.lastGaveBack(e.id) ?? null : null,

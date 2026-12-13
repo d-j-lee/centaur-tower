@@ -136,8 +136,9 @@ test('the deck stops a running turn: one press opens the confirm, the second ask
   assert.deepEqual(sent, [`POST ${ID(1)}`]);
   const armed = await place(page);
   assert.deepEqual(armed.buttons.map((b) => [b.cls, b.text]), [['deck-unstop', t('act.cancel')]], 'while a stop stands: its cancel, no second stop');
-  // The strip says it too: ■ on its call line, before the name, in the alarm's flag.
-  await page.waitForSelector(`.rack-pane a.strip[data-session="${ID(1)}"] .strip-call .flag.is-alarm.is-stop`);
+  // The strip says it too: ■ on its call line, before the name — news while the stop may reach the session (the hold
+  // flag), the alarm only while the index says it does not (web/js/rack.js stopFlag).
+  await page.waitForSelector(`.rack-pane a.strip[data-session="${ID(1)}"] .strip-call .flag.is-hold.is-stop`);
   const geo = await page.evaluate((id) => {
     const strip = document.querySelector(`.rack-pane a.strip[data-session="${id}"]`);
     const box = (el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }; };
