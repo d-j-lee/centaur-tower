@@ -42,9 +42,13 @@ function leadOf(d, flat) {
   return [northRow, [['bold', `▸ ${t('ov.fl.intent')}: `], ['', titles.join(' → ') || '—']]];
 }
 
-/** What a decision came to, in the page's words (web/js/flow.js outcomeOf): never a code. */
-function outcomeWords(x) {
+/**
+ * What a decision came to, in the page's words (web/js/flow.js ledgerOutcome): never a code. In a headless session nobody
+ * sits at the terminal, so a request given back to it was denied, as the page's ledger says (D84, D46).
+ */
+function outcomeWords(x, headless = false) {
   const o = x.outcome;
+  if (x.kind === 'approval' && o === 'withdrawn' && headless === true) return t('flow.ap.withdrawn.headless');
   if (x.kind === 'approval') return o ? tOr(`flow.ap.${o}`, '') : '';
   if (x.kind === 'directive' || x.kind === 'queued') return o ? tOr(`flow.out.${o}`, tOr(`dir.${o}`, '')) : '';
   if (x.kind === 'question' || x.kind === 'plan') return o ? tOr(`flow.out.${o}`, '') : '';
@@ -130,7 +134,7 @@ export function createFlow(ctx) {
       commands: v.commands ?? [], prs: v.prs ?? [], sentByAgents: v.sentByAgents ?? [] });
     const body = [{ pieces: [['bold', t('ov.fl.decisions', { n: all.length })]] }];
     for (const x of all) {
-      const came = outcomeWords(x);
+      const came = outcomeWords(x, v.headless === true);
       const why = reasonWords(x);
       body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', tOr(`flow.kind.d.${x.kind}`, t('flow.kind.other'))], ['', x.text ? ` ${firstLine(x.text)}` : ''],
         ['dim', came ? ` · ${came}` : ''], ['dim', why ? ` — ${why}` : ''], ['dim', Number.isFinite(x.ref) ? ` · T${x.ref}` : '']] });

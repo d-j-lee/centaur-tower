@@ -525,6 +525,22 @@ test('flow: r reads the selected turn\'s raw records through the port, d lists t
   fits(w.rows({ cols: 60, rows: 18 }), 60, 'decisions 60');
 });
 
+test('flow: d in a headless session says a request given back was denied, as the page\'s ledger does (D84, D46)', async () => {
+  const f = flowSession();
+  const decided = {
+    headless: true,
+    approvalsDecided: [{ id: 'ap1', head: 'git push --force origin main', decision: 'withdrawn', note: 'timeout', requestedAt: T0 + 5_000, decidedAt: T0 + 65_000 },
+      { id: 'ap3', head: 'git push -f origin hotfix', decision: 'withdrawn', note: 'passed', requestedAt: T0 + 7_500, decidedAt: T0 + 7_500 }],
+  };
+  const w = await open('overlay.flow', rig({ detail: detailOf(f, decided) }));
+  w.win.key(key('d'));
+  const decisions = w.draw().join('\n');
+  assert.match(decisions, /승인 요청 git push --force origin main · 거부됨\(헤드리스\)/);
+  assert.doesNotMatch(decisions, /터미널로 돌아감/, 'nobody sits at a headless session\'s terminal');
+  // One the gate stepped aside from was never given back: it says so, headless or not.
+  assert.match(decisions, /승인 요청 git push -f origin hotfix · 관제탑이 결정하지 않음/);
+});
+
 test('flow: d lists what left the machine — the pushes and the pull requests — from the detail\'s commands and links, as the page\'s ledger does (C2, D46)', async () => {
   const f = fake({ start: T0, cwd: '/work/shop' }).prompt('환불 고쳐서 올려')
     .tool('Bash', { command: 'git push origin fix/refund' }, { text: '' })

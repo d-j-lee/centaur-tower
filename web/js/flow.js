@@ -260,7 +260,7 @@ function ReportBlock({ d, n, final, latest, onRaw, whole = false, arrive = false
  * What this turn touched: the files it changed (paths the session chose, drawn with the marks of their hidden characters,
  * marked()), the checks it ran (a hidden result stays hidden), what was decided in it.
  */
-function InThisTurn({ row, decisions, headless = false }) {
+export function InThisTurn({ row, decisions, headless = false }) {
   const checks = row?.checks ?? [];
   const changed = row?.changed ?? [];
   if (!checks.length && !changed.length && !decisions.length) return null;
