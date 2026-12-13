@@ -10,9 +10,12 @@
 // any exception. An exception is written to hook-errors.log, as the hook's are (CLAUDE.md rule 4).
 //
 // The tower it arms with is the one tower.json names when it starts: its pid, port and host are pinned, and a record
-// that changes after that ends the wait instead of being followed. A 404 means that tower does not know this waiter (it
-// restarted, or has no such route) and ends it too: a waiter never arms twice. So a tower started later, or another
-// process writing tower.json, cannot take over the waiters of resting sessions (wake review).
+// that changes after that ends the wait instead of being followed. The pin is that process, not three values anyone can
+// write: before it arms and before every poll the pinned pid must still be alive, and a record removed (its stop
+// removes it) ends the wait too, so a process that takes a dead tower's port and writes the same record back is never
+// asked. A 404 means that tower does not know this waiter (it restarted, or has no such route) and ends it too: a waiter
+// never arms twice. So a tower started later, or another process writing tower.json, cannot take over the waiters of
+// resting sessions (wake review). The backoff below waits only for a tower whose process still runs.
 //
 // It reaches the tower as the hook does (src/hooks/hook.js towerOrigin, call). Its telemetry is a phase, a reason word
 // and directive ids, never the message or the directives' words (rule 7). Registering it in hooks.json and in the
@@ -73,6 +76,12 @@ function inputOf(text) {
 const sameTower = (a, b) => !!a && !!b && a.pid === b.pid && a.port === b.port && (a.host ?? null) === (b.host ?? null);
 const word = (w) => (typeof w === 'string' && WORD.test(w) ? w : null);
 
+/** A process with this id is running: kill(pid, 0), where EPERM is a process of another user. Only a positive whole id — 0 and below name process groups. */
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
+}
+
 /** The parent is still the process that started this waiter. POSIX: a reparented waiter's ppid changes; anywhere: kill(pid, 0). */
 function parentAlive(ppid0) {
   if (process.platform !== 'win32' && process.ppid !== ppid0) return false;
@@ -90,6 +99,9 @@ export function processIo() {
     readStdin: async () => { const chunks = []; for await (const c of process.stdin) chunks.push(c); return Buffer.concat(chunks).toString('utf8'); },
     config: () => home().config(),
     tower: () => home().towerAlive(),
+    // Whether anything is at tower.json, fresh or stale: nothing there means the tower stopped (State#clearTower).
+    towerRecorded: () => fs.lstatSync(path.join(home().home, 'tower.json'), { throwIfNoEntry: false }) !== undefined,
+    pidAlive,
     call,
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
@@ -201,7 +213,9 @@ async function wait(argv, io) {
     let until = null;
     let lostSince = null;
     let attempt = 0;
+    // The tower it armed with does not answer, or its record is stale: wait for it while its process runs, for a while.
     const lost = async () => {
+      if (!io.pidAlive(tower.pid)) return false;
       const now = io.now();
       lostSince ??= now;
       if (now - lostSince > RECONNECT_GRACE_MS) return false;
@@ -215,8 +229,10 @@ async function wait(argv, io) {
       const endAt = until === null ? deadline : Math.min(deadline, until);
       if (now >= endAt) { await done('deadline'); return null; }
       if (!io.parentAlive(ppid0)) { await done('parent_gone'); return null; }
+      if (!io.pidAlive(tower.pid)) return closed('tower_gone');            // its port may be anyone's now
       const seen = io.tower();
       if (seen && !sameTower(seen, tower)) return closed('tower_changed');   // asks the new one nothing
+      if (!seen && !io.towerRecorded()) return closed('tower_gone');        // it stopped: what is written there later is not it
       if (!seen) { if (await lost()) continue; return closed('tower_gone'); }
       let answer;
       let asked;
