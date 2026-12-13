@@ -2,7 +2,8 @@
 // while a session waits and the browser was never asked (D80; the human can close that line in this browser): the only
 // places the browser is asked for permission, each on the human's click. Then, while this tab is hidden, a session that starts waiting for the human — a
 // level-3 signal of the board — is told once, with its name and the signal's words only (no prompt, command or answer
-// text), and where a need the tower cannot answer is answered (notifyBody). A notification is not presence: a hidden tab does not tell the tower it watches, notified or not.
+// text), and where a need the tower cannot answer is answered (notifyBody), with the face of the session that calls where
+// faces are on (D96, notifyOptions). A notification is not presence: a hidden tab does not tell the tower it watches, notified or not.
 // Every browser API is read inside a function: the page's modules are also imported in Node (test/unit).
 import { html, store, useState } from './lib.js';
 import { t } from './i18n.js';
@@ -103,16 +104,49 @@ export function notifyBody(a, s = null) {
 }
 
 /**
- * Tells the fresh needs, one notification each (a session's newer one replaces its older: the tag), when the human
- * turned notifications on, the browser allows them and this tab is hidden. @returns {number} how many were shown
+ * Whether a face's picture is in the form faces.js gives it — four plain segments: the kit's folder, a character, its still
+ * pictures, a state's PNG — and nothing else (no scheme, host, root or climbing). Read by its parts: this module is in the
+ * page's boot graph and in a snapshot, which name no picture of the kit (test/unit/faces.test.js).
  */
-export function notify(fresh) {
+function isFacePicture(src) {
+  const parts = typeof src === 'string' ? src.split('/') : [];
+  const file = (parts[3] ?? '').split('.');
+  return parts.length === 4 && parts[0] === 'cast' && parts[2] === 'bust' && file.length === 2 && file[1] === 'png'
+    && [parts[1], file[0]].every((p) => /^[\w-]+$/.test(p));
+}
+
+/**
+ * A notification's options: its words (notifyBody, untouched) and its tag, and — where faces are on and the kit has come —
+ * the face of the session that calls (D96), its strip's picture as an absolute address on the tower's own origin (a static
+ * file, served without the token). Without a face, or with a path that is not the kit's own form, no icon.
+ * @param {{code:string}} a @param {{id:string, headless?:boolean}} s @param {{src?:string}|null} [face] faces.of()'s
+ * @param {string} [base] the page's address, to resolve the picture against
+ * @returns {{body:string, tag:string, icon?:string}}
+ */
+export function notifyOptions(a, s, face = null, base = globalThis.document?.baseURI) {
+  const o = { body: notifyBody(a, s), tag: `centaur:${s.id}` };
+  if (isFacePicture(face?.src) && base) {
+    try { o.icon = new URL(face.src, base).href; } catch { /* no address to resolve against: no icon */ }
+  }
+  return o;
+}
+
+/**
+ * Tells the fresh needs, one notification each (a session's newer one replaces its older: the tag), when the human
+ * turned notifications on, the browser allows them and this tab is hidden. Each carries its session's face where `faces`
+ * gives one (main.js: the board's faces, null when they are off): the expression of its row's state. A face that fails
+ * leaves the notification as it was. @returns {number} how many were shown
+ * @param {Array<{s:object, a:object}>} fresh @param {{faces?:{of:Function}|null}} [o]
+ */
+export function notify(fresh, { faces = null } = {}) {
   if (!fresh.length || !notifySettings().enabled || notifyAvailability() !== 'granted' || document.visibilityState !== 'hidden') return 0;
   let shown = 0;
   for (const { s, a } of fresh) {
     const who = nameText(s) || String(s.id).slice(0, 8);
+    let face = null;
+    try { face = faces?.of?.(s, false) ?? null; } catch { /* a decoration never stops a notification */ }
     try {
-      const n = new window.Notification(t('nf.title', { who }), { body: notifyBody(a, s), tag: `centaur:${s.id}` });
+      const n = new window.Notification(t('nf.title', { who }), notifyOptions(a, s, face));
       n.onclick = () => { window.focus(); location.hash = sessionHash(s.id); n.close?.(); };
       shown += 1;
     } catch { /* a browser that refuses at this moment: nothing is told */ }

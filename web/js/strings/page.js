@@ -38,6 +38,7 @@ export const ko = {
   'pg.ap.left': '{t} 남음', 'pg.ap.deadline': '이 시간이 지나면 요청은 터미널의 권한 프롬프트로 돌아갑니다', 'pg.ap.more': '그 밖의 요청 {n}개', 'pg.ap.by': '({by})',
   'pg.ap.north.first': '첫 프롬프트', 'pg.ap.north.human': '직접 고정',
   'pg.keys.h': '키보드', 'pg.keys.p': '어느 키도 결정하지 않습니다. 허용·거부는 버튼으로만 합니다. 한글 입력 상태에서도 같은 자리의 키로 동작합니다.',
+  'pg.keys.view': '밝기와 얼굴은 머리의 보기(◑)에서 바꿉니다.', 'pg.keys.view.snap': '밝기는 머리의 보기(◑)에서 바꿉니다.',
   'brief.away.headless': '보는 사람이 없으면 헤드리스 세션의 승인은 거부가 됩니다.', 'brief.away.notify': '알림이 꺼져 있습니다.',
   'pg.read.h': '화면 읽는 법',
   'pg.read.zone.needs_you': '사람이 답해야 계속할 수 있습니다.', 'pg.read.zone.working': '일하고 있습니다.',
@@ -52,8 +53,7 @@ export const ko = {
   'pg.read.context': '스트립 아래 가장자리의 3px 선(981–1599px)이나 표식 곁의 막대(1600px 이상, 561–980px)는 컨텍스트를 쓴 몫입니다. 70%부터 곁에 숫자가 붙고(1200–1599px에서도. 981–1199px에는 없습니다), 80%부터 주황, 92%부터 빨강입니다. 몇 %인지는 마우스를 올리면 나옵니다. 560px 이하에서는 스트립에 없고 덱에 있습니다.',
   'pg.read.directive': '전달을 기다리는 지시. 560px 이하에서는 스트립에 없고 덱의 지시 칸에 있습니다.',
   'pg.read.wake': '사람이 치지 않은 턴(자동 턴)은 무엇이 깨웠는지를 기호로 답니다. 브리핑의 "마지막으로 본 뒤" 줄, 덱의 탭 곁, 흐름 탭에 나옵니다. ✓는 검사가 통과했다는 뜻이 아닙니다.',
-  'pg.faces.h': '얼굴', 'pg.faces': '얼굴 보이기',
-  'pg.faces.p': '세션의 이름 · 제목 · 북극성 · 브랜치 · 프로젝트와 세션이 자란 정도(바뀐 파일 · 에이전트 · 할 일의 수)에서 읽은 일의 갈래를 얼굴로 그립니다. 창이 980px보다 넓으면 덱 머리의 이름 앞에, 1920px 이상이면 스트립의 흐린 제목 줄 앞에도 섭니다(덱을 연 동안에는 그 줄과 함께 빠집니다). [리뷰] · #review 같은 표지가 없으면 갈래는 추정이고(마우스를 올리면 "(추정)"), 표정은 화면이 말한 상태를 따를 뿐 새 신호가 아니며, 움직이지 않습니다. 이 브라우저에만 남습니다.',
+  'pg.read.face': '스트립 왼쪽 띠의 동그란 그림(1200px 이상, 덱 머리에는 981px 이상)은 그 세션의 일 갈래 얼굴입니다. 마우스를 올리면 갈래가 보이고, [리뷰] · #review 같은 표지가 없으면 (추정)입니다. 표정은 그 스트립의 상태를 비출 뿐 새 신호가 아니며, 움직이지 않습니다.',
   'cast.role.build': '대규모 개발', 'cast.role.quick': '간단한 대응', 'cast.role.review': '검증 · 리뷰', 'cast.role.recover': '디버그 · 복구',
   'cast.role.secure': '보안 · 비밀', 'cast.role.relay': '전달 · 대기', 'cast.role.assist': '비서 · 마무리', 'cast.role.scout': '스카우트 관리',
   'cast.role.care': '환경개선', 'cast.role.play': '가벼운 시도 · 자유주제', 'cast.role.misc': '기타',
@@ -85,10 +85,12 @@ export const ko = {
   // The head's word while the stream is open but the tower answers nothing: it agrees with the offline banner.
   'live.unanswered': '응답 없음',
   'g.cost.record': '대화 기록', 'g.cost.record.tip': 'Claude Code가 트랜스크립트에 남긴 추정치입니다. 남긴 그때의 값입니다',
-  // The head's brightness button, the empty rack's line, and the briefing's lines on what the tower reads.
-  'nav.theme': '밝기',
-  'empty.p': 'Claude Code를 실행하면 여기에 스트립이 생깁니다. 먼저 둘러보려면 `centaur demo`를 실행하세요.',
-  'health.watch': '감시 중', 'health.sessions': '세션 {n}개 · 보관 {a}개', 'health.hooks': '훅 신호가 관측된 세션 {n}개', 'health.drift': '포맷 드리프트: 모르는 레코드 종류 {kinds}', 'health.nodrift': '포맷 드리프트 없음',
+  // The empty rack's line ({cmd}: the command, drawn as code), and the lines on what the tower reads: the connection sheet's
+  // (cl.health.h), and the briefing's where the human has something to do about them (D100).
+  'empty.p': 'Claude Code를 실행하면 여기에 스트립이 생깁니다. 먼저 둘러보려면 {cmd}를 실행하세요.',
+  'cl.health.h': '이 관제탑이 읽는 곳',
+  'health.watch': '감시 중', 'health.sessions': '세션 {n}개 · 보관 {a}개', 'health.hooks': '훅이 보인 세션 {n}개', 'health.drift': '포맷 드리프트: 모르는 레코드 종류 {kinds}', 'health.nodrift': '포맷 드리프트 없음',
+  'health.archived': '보관 {a}개',
   'health.noroot': 'projects 디렉터리가 없습니다', 'health.errors': '읽지 못한 세션 {n}개', 'health.records': '해석하지 못한 레코드 {n}개. 그 세션의 요약에 빠진 것이 있을 수 있습니다.',
 };
 export const en = {
@@ -128,6 +130,7 @@ export const en = {
   'pg.ap.left': '{t} left', 'pg.ap.deadline': 'After this the request goes back to the permission prompt in the terminal', 'pg.ap.more': '{n} more request(s)', 'pg.ap.by': '({by})',
   'pg.ap.north.first': 'first prompt', 'pg.ap.north.human': 'pinned',
   'pg.keys.h': 'Keyboard', 'pg.keys.p': 'No key decides anything: allow and deny are buttons only. With a Korean input method on, the keys work by their place.',
+  'pg.keys.view': 'Brightness and faces are in the header\'s View (◑).', 'pg.keys.view.snap': 'Brightness is in the header\'s View (◑).',
   'brief.away.headless': 'While nobody watches, a headless session\'s approvals end up denied.', 'brief.away.notify': 'Notifications are off.',
   'pg.read.h': 'Reading the screen',
   'pg.read.zone.needs_you': 'It cannot go on until you answer.', 'pg.read.zone.working': 'It is at work.',
@@ -142,8 +145,7 @@ export const en = {
   'pg.read.context': 'The 3px line along a strip\'s bottom edge (981–1599px), or the bar beside its marks (1600px and up, 561–980px), is the share of the context in use. From 70% a figure stands beside the marks (at 1200–1599px too; not at 981–1199px), from 80% it is orange, from 92% red. Hover for the percentage. At 560px and below it is not on the strip but in the deck.',
   'pg.read.directive': 'A directive waiting to be delivered. At 560px and below it is not on the strip but in the deck\'s directive box.',
   'pg.read.wake': 'A turn nobody typed (an automatic turn) carries a glyph for what woke it, in the briefing\'s "Since you last looked" line, beside the deck\'s tabs and in the Flow tab. ✓ does not mean a check passed.',
-  'pg.faces.h': 'Faces', 'pg.faces': 'Show faces',
-  'pg.faces.p': 'Draws a face for the kind of work read from the session\'s name, title, north star, branch and project, and how far it grew (its changed files, agents and tasks): before the name in the deck\'s head on windows wider than 980 px, and from 1920 px also before each strip\'s dim title line (it leaves with that line while a deck is open). Without a tag such as [review] or #review the kind is a guess (hover: "(inferred)"); the expression follows the state the screen shows and is never a new signal; it does not move. Kept in this browser only.',
+  'pg.read.face': 'The round picture in a strip\'s left band (from 1200 px; in the deck\'s head from 981 px) is the face of the session\'s kind of work. Hover to see the kind; without a tag such as [review] or #review it is (inferred). Its expression mirrors the strip\'s state, is never a new signal, and does not move.',
   'cast.role.build': 'Big build', 'cast.role.quick': 'Quick reply', 'cast.role.review': 'Review & verify', 'cast.role.recover': 'Debug & recover',
   'cast.role.secure': 'Security & secrets', 'cast.role.relay': 'Relay & wait', 'cast.role.assist': 'Secretary & wrap-up', 'cast.role.scout': 'Scouting',
   'cast.role.care': 'Workspace care', 'cast.role.play': 'Light try · free topic', 'cast.role.misc': 'Other',
@@ -171,8 +173,9 @@ export const en = {
   'cmd.verify.held': 'Checks in the latest: {n}', 'cmd.failed.held': 'Failed in the latest: {n}',
   'live.unanswered': 'Not answering',
   'g.cost.record': 'transcript', 'g.cost.record.tip': 'The estimate Claude Code wrote into the transcript, as of when it wrote it',
-  'nav.theme': 'Theme',
-  'empty.p': 'Start Claude Code and its strip appears here. To look around first, run `centaur demo`.',
-  'health.watch': 'Watching', 'health.sessions': '{n} session(s) · {a} archived', 'health.hooks': '{n} session(s) with hook signals', 'health.drift': 'Format drift: unknown record kinds {kinds}', 'health.nodrift': 'No format drift',
+  'empty.p': 'Start Claude Code and its strip appears here. To look around first, run {cmd}.',
+  'cl.health.h': 'What this tower reads',
+  'health.watch': 'Watching', 'health.sessions': '{n} session(s) · {a} archived', 'health.hooks': '{n} session(s) where hooks were seen', 'health.drift': 'Format drift: unknown record kinds {kinds}', 'health.nodrift': 'No format drift',
+  'health.archived': '{a} archived',
   'health.noroot': 'no projects directory here', 'health.errors': '{n} session(s) could not be read', 'health.records': '{n} record(s) could not be interpreted. Something may be missing from the summaries of those sessions.',
 };

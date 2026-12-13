@@ -62,3 +62,32 @@ test('in forced colours, light and dark, the briefing\'s activity bars, prompt, 
   }
   assert.deepEqual(seen.problems, []);
 });
+
+test('in forced colours, light and dark, with faces on (the default), each strip\'s state glyph keeps a size and a colour unlike what it stands on, and the face\'s disc stands clear of it in the tab', async (t) => {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'ko-KR', forcedColors: 'active' });
+  t.after(() => context.close());
+  context.setDefaultTimeout(8000);
+  const page = await context.newPage();
+  const seen = watchPage(page);
+  await page.goto(app.url);
+  await waitOrTell(page, '.rack-pane .strip-face > img', seen);
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: scheme, forcedColors: 'active' });
+    const read = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((s) => {
+      const seenColour = (c) => c !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(c);
+      const g = s.querySelector('.strip-glyph');
+      let ground = 'none';
+      for (let a = g.parentElement; a; a = a.parentElement) { const bg = getComputedStyle(a).backgroundColor; if (seenColour(bg)) { ground = bg; break; } }
+      const gb = g.getBoundingClientRect();
+      const f = s.querySelector(':scope > .strip-face');
+      const fb = f && f.getClientRects().length ? f.getBoundingClientRect() : null;
+      const clear = !fb || Math.min(fb.bottom, gb.bottom) - Math.max(fb.top, gb.top) <= 0.5;
+      return { id: s.dataset.session.slice(0, 8), sized: gb.width >= 1 && gb.height >= 1, colour: getComputedStyle(g).color, ground, face: !!fb, clear };
+    }));
+    assert.ok(read.length >= 7 && read.every((r) => r.face), `${scheme}: every strip draws its face`);
+    assert.deepEqual(read.filter((r) => !r.sized || r.colour === r.ground || !r.clear), [], scheme);
+  }
+  assert.deepEqual(seen.problems, []);
+});

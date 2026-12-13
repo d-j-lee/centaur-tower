@@ -1,17 +1,18 @@
-// End-to-end, session faces (D83): the viewer turns them on in the key sheet and they stay on in this browser. Off, the
-// page asks for nothing of them: its modules are the boot graph the snapshot's bundler reads, and nothing under /cast/.
-// On, the faces' module and the kit are asked for when the switch is turned on (or, on a page that opens with it on,
-// beside the board's first data); each strip of the widest rack draws its session's face beside its intent, under the
-// start of its name — the expression its state, the alarm of its now-line first; a still picture — and takes none of the
-// name's row, its project's or the now-line's room, nor any height: a name as long as a fleet's takes the lines it takes
-// without a face. With a deck open the strips draw none (the face goes with the intent); the deck's head draws the same
-// face on its line of facts, only where that line is one line, and grows by nothing; the title says the kind, never the
-// character's name. Off again, they go; a reload keeps the choice. A snapshot never draws one. The deck's face takes its
-// expression from the deck's own status line, where it says other than the board's row; and a strip whose intent line
-// draws nothing (a title of white space) draws no face, which would stand out of the strip. The places are the switch's:
-// nothing moves when the pictures arrive, a picture that does not load leaves its place empty, and a picture is fetched
-// only where it is drawn. The deck head's red permission-mode badge leads its line of facts and is never cut, faces or not.
-// Run with `npm run e2e`.
+// End-to-end, session faces (D95, which replaced D83's switch and places): faces are on unless the viewer turned them off in
+// the view popover (D97), and that choice stays in this browser. From 1200 px each strip's tab column is 34 px wide (40
+// pulled out) and holds, under the state's glyph, a 28 px disc of the session's face — the head of the kind's still
+// picture, zoomed — deck open or not; the expression is its state, the alarm of its now-line first. It takes none of a
+// strip's height of its own, and 6 px of its words' width: the column is 12 px wider and the words start 4 px after it,
+// not 10. Each strip's own name keeps its lines; a fleet's long name, never cut on its first line, can take its second line
+// or end in an ellipsis where it is whole without a face, and at each measured size and in each language at most one more
+// (strip, name) pair is cut with the faces than without them — measured with the scroll bars drawn and said in the run's
+// output (D95 partly replaces D79). From 981 to 1199 px the strips draw none;
+// the deck's head draws the same disc from 981 px on its line of facts and grows by nothing; the title says the kind,
+// never the character's name. Off, the page asks for nothing of them: its modules are the boot graph, and nothing under /cast/. The places are
+// the switch's: nothing moves when the pictures arrive, a picture that does not load leaves its place empty, a kit that
+// does not come gives the places back, and a picture is fetched only where it is drawn. The tower's own face (D96, 녹녹이)
+// stands on the empty rack, on a quiet briefing and on the locked page, one on a screen, never where something waits; a
+// snapshot draws no face of any kind. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -21,7 +22,7 @@ import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { bundleModules } from '../../src/snapshot/bundle.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
-import { t as words } from '../../web/js/i18n.js';
+import { t as words, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser, passOn } from './browser.js';
 
@@ -29,78 +30,108 @@ const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 
 const CAST = JSON.parse(fs.readFileSync(path.join(WEB, 'cast', 'cast.json'), 'utf8'));
 /** The page's boot graph: the modules main.js imports, as the snapshot's bundler follows them. */
 const BOOT = new Set([...bundleModules(path.join(WEB, 'js'), 'main.js').matchAll(/__def\("\.\/([^"]+)"/g)].map((m) => `/js/${m[1]}`));
+/** The demo's settlement-export, whose later prompts ran in acceptEdits: its deck's head draws the red mode badge. */
+const LOOSE = '10101010-de00-4000-8000-000000000010';
 
 let browser;
 test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
-/** Each strip's height, its state, whether its now-line is in the alarm colour, and its face as drawn. */
+/** A context, faces as this browser keeps them: undefined (nothing stored: the default), '1' or '0'. */
+async function context(t, { width = 1366, height = 768, locale = 'ko-KR', faces, browserFrom = browser } = {}) {
+  const ctx = await browserFrom.newContext({ viewport: { width, height }, locale });
+  t.after(() => ctx.close());
+  ctx.setDefaultTimeout(10_000);
+  if (faces !== undefined) await ctx.addInitScript((v) => { try { localStorage.setItem('centaur.faces', v); } catch { /* no storage here */ } }, faces);
+  return ctx;
+}
+
+/** Every strip's face has its picture: drawn or not, the element is there and has loaded where it is drawn. */
+const facesIn = (page) => page.waitForFunction(() => {
+  const strips = [...document.querySelectorAll('.rack-pane a.strip')];
+  return strips.length > 0 && strips.every((s) => { const f = s.querySelector(':scope > .strip-face'); const img = f?.querySelector('img'); return !!img && (f.getClientRects().length === 0 || (img.complete && img.naturalWidth > 0)); });
+});
+
+/** Each strip: its height, its state, whether its now-line is in the alarm colour, and its face as drawn. */
 const strips = (page) => page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((s) => {
   const f = s.querySelector(':scope > .strip-face');
+  const img = f?.querySelector('img');
   const box = (el) => el.getBoundingClientRect();
-  // The glyphs of the name, the now-line and the intent, clipped to their boxes: what a face must not stand on.
-  const text = [...s.querySelectorAll('.strip-call > b, .strip-call > span, .strip-now, .strip-intent')].filter((el) => el.getClientRects().length).flatMap((el) => {
-    const b = box(el);
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    return [...range.getClientRects()].map((r) => ({ left: Math.max(r.left, b.left), right: Math.min(r.right, b.right), top: Math.max(r.top, b.top), bottom: Math.min(r.bottom, b.bottom) })).filter((r) => r.right > r.left && r.bottom > r.top);
-  });
-  const fb = f && box(f);
-  const name = box(s.querySelector('.strip-call > b'));
-  const now = box(s.querySelector('.strip-now'));
-  const intent = box(s.querySelector('.strip-intent'));
+  const sb = box(s);
+  const fb = f && f.getClientRects().length ? box(f) : null;
+  const glyph = box(s.querySelector('.strip-glyph'));
+  const overlap = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
   return {
-    id: s.dataset.session, height: box(s).height, state: [...s.classList].find((c) => c.startsWith('st-')).slice(3),
-    alarm: !!s.querySelector('.strip-now.is-alarm'),
-    face: f && {
-      shown: f.getClientRects().length > 0 && f.complete && f.naturalWidth > 0,
-      // under the start of the name and the now-line, beside the intent, and on no glyph
-      under: Math.abs(fb.left - name.left) <= 1 && fb.top >= now.bottom - 1 && fb.right <= intent.left + 1 && fb.bottom <= box(s).bottom,
-      onText: text.filter((r) => Math.min(r.right, fb.right) - Math.max(r.left, fb.left) > 0.5 && Math.min(r.bottom, fb.bottom) - Math.max(r.top, fb.top) > 0.5).length,
-      state: f.dataset.state, kind: f.dataset.kind, src: new URL(f.src).pathname, title: f.title, alt: f.alt, motion: f.dataset.motion,
-      moving: f.getAnimations().length, height: fb.height,
+    id: s.dataset.session, height: sb.height, state: [...s.classList].find((c) => c.startsWith('st-')).slice(3),
+    alarm: !!s.querySelector('.strip-now.is-alarm'), hasFace: s.classList.contains('has-face'),
+    face: fb && {
+      shown: !!img && img.complete && img.naturalWidth > 0, w: Math.round(fb.width), h: Math.round(fb.height),
+      // in the tab's column (the strip's first 40 px), inside the strip, clear of the state's glyph
+      inTab: fb.left - sb.left >= -0.5 && fb.right - sb.left <= 40.5 && fb.top >= sb.top - 0.5 && fb.bottom <= sb.bottom + 0.5,
+      onGlyph: overlap(fb, glyph), round: getComputedStyle(f).borderRadius === '50%',
+      state: f.dataset.state, kind: f.dataset.kind, src: img && new URL(img.src).pathname, title: f.title, hidden: f.getAttribute('aria-hidden'),
+      alt: img?.alt, motion: img?.dataset.motion, moving: img ? img.getAnimations().length : 0, zoomed: img ? Math.round(img.getBoundingClientRect().width) : 0,
     },
   };
 }));
 
 /**
- * Names as a fleet gives them (D79): nine branches of 29 to 40 characters, the length a strip's face once pushed onto a
- * second line, and a Korean name of 25 characters about as wide as the longest.
+ * Names as a fleet gives them (D79): nine branches of 29 to 40 characters and a Korean name of 25 characters about as wide
+ * as the longest.
  */
 const NAMES = ['fix/checkout-timeout-retry-logic', 'feat/refund-api-partial-refunds', 'chore/upgrade-node-26-and-deps', 'feat/settlement-export-csv-v2',
   'docs/architecture-faces-section', 'feat/order-history-pagination', 'refactor/payment-gateway-adapter', 'fix/flaky-e2e-on-windows-runner',
   'feat/settlement-export-streaming-cursors', '결제-모듈-부분-환불-응답에-남은-금액-더하기'];
 
 /**
- * Each strip that draws a face, given each of NAMES in turn: its height, its name's height and width, its project's width,
- * its now-line's and where the age at the end of that line stands, with the face drawn and with the face put away — read
- * in one frame, the strip's own name put back after. What differs is listed; `n` is how many strips were read.
+ * Each strip that draws a face, given each of NAMES in turn and its own name: the strip's height, its name's height and
+ * whether the name is cut, with the face drawn and with the face put away (the strip as with faces off) — read in one
+ * frame, the strip's own name put back after. `differ`: what breaks D79 as D95 leaves it (the strip's own name changed, a
+ * long name cut on its first line, more than two lines or one line taller); `costs`: where the face's 6 px cost a long
+ * name a second line or its tail (measured, and bounded by the caller: D95 partly replaces D79); `n` how many strips were
+ * read; `pairs` the (strip, fleet name) pairs read, `wholeOff` how many of them are whole without the face, `cutOff` and
+ * `cutOn` how many are cut without it and with it; `narrower` the room the now-lines' words lose to the face (their box
+ * less its padding: 6 px); `starts` where the name's, the now-line's and the intent's words start, past the tab's right
+ * edge (4 px each).
  */
 const nameRoom = (page) => page.evaluate((names) => {
-  const out = { n: 0, differ: [] };
+  const out = { n: 0, pairs: 0, wholeOff: 0, cutOff: 0, cutOn: 0, differ: [], costs: [], narrower: new Set(), starts: new Set() };
   for (const s of document.querySelectorAll('.rack-pane a.strip.has-face')) {
     const f = s.querySelector(':scope > .strip-face');
     const b = s.querySelector('.strip-call > b');
-    const p = s.querySelector('.strip-call > span');
     if (!f || !f.getClientRects().length) continue;
     out.n += 1;
     const kids = [...b.childNodes];
-    const now = s.querySelector('.strip-now');
-    const age = s.querySelector('.strip-nowline > .strip-time');
-    const read = () => ({ strip: s.getBoundingClientRect().height, name: b.getBoundingClientRect().height, nameWidth: b.getBoundingClientRect().width, project: p ? p.clientWidth : 0, now: now.clientWidth, age: [age.getBoundingClientRect().left, age.getBoundingClientRect().top] });
-    for (const name of names) {
-      b.textContent = name;
+    const now = s.querySelector('.strip-nowline');
+    const read = () => ({ strip: s.getBoundingClientRect().height, name: b.getBoundingClientRect().height, cut: b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1 });
+    // the room the now-line's words have: its box less its padding
+    const words = () => { const c = getComputedStyle(now); return now.getBoundingClientRect().width - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight); };
+    const tabEnd = s.querySelector('.strip-tab').getBoundingClientRect().right;
+    const start = (el) => Math.round(el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft) - tabEnd);
+    out.starts.add([s.querySelector('.strip-call'), now, s.querySelector('.strip-intent')].map(start).join('/'));
+    for (const name of [null, ...names]) {
+      if (name) b.textContent = name;
       const on = read();
+      const nowOn = words();
       s.classList.remove('has-face');
       f.style.display = 'none';
       const off = read();
+      out.narrower.add(Math.round(words() - nowOn));
       s.classList.add('has-face');
       f.style.display = '';
-      if (JSON.stringify(on) !== JSON.stringify(off)) out.differ.push(`${s.dataset.session.slice(0, 8)} ${name}: ${JSON.stringify(off)} without the face, ${JSON.stringify(on)} with`);
+      // The strip's own name: as without the face. A fleet's long name: never cut on its first line (D79) — it takes its
+      // second, which it may need where it did not before (the face's 6 px), and only then ends in an ellipsis.
+      const lines = (r) => Math.round(r.name / parseFloat(getComputedStyle(b).lineHeight));
+      const own = name === null;
+      if (own ? JSON.stringify(on) !== JSON.stringify(off) || on.cut : (on.cut && lines(on) < 2) || lines(on) > 2 || on.strip - off.strip > 21) {
+        out.differ.push(`${s.dataset.session.slice(0, 8)} ${name ?? '(its own)'}: ${JSON.stringify(off)} without the face, ${JSON.stringify(on)} with`);
+      }
+      if (!own) { out.pairs += 1; if (!off.cut) out.wholeOff += 1; if (off.cut) out.cutOff += 1; if (on.cut) out.cutOn += 1; }
+      if (!own && JSON.stringify(on) !== JSON.stringify(off)) out.costs.push(`${s.dataset.session.slice(0, 8)} ${name}: ${on.cut && !off.cut ? 'cut' : on.cut ? 'cut, as without the face' : 'a second line'}`);
     }
     b.replaceChildren(...kids);
   }
-  return out;
+  return { ...out, narrower: [...out.narrower], starts: [...out.starts] };
 }, NAMES);
 
 /** The page at `hash` (the board, or a deck), once it is drawn. */
@@ -120,144 +151,190 @@ const headRoom = (page) => page.evaluate(() => {
   f.style.display = 'none';
   const off = head.getBoundingClientRect().height;
   f.style.display = '';
-  return { shown: f.getClientRects().length > 0, on, off };
+  return { shown: f.getClientRects().length > 0, on, off, w: Math.round(f.getBoundingClientRect().width) };
 });
 
-/** The key sheet's face switch, set to `on`, and the sheet closed again. */
+/** The view popover's face switch, set to `on`, and the popover closed again. */
 async function switchFaces(page, on) {
-  await page.locator('.top-tools button[aria-label="키보드"]').click();
-  const box = page.locator('.key-sheet .face-toggle');
+  await page.locator('.top-tools .view-btn').click();
+  const box = page.locator('.view-menu .view-faces');
   if (on) await box.check(); else await box.uncheck();
-  await page.locator('.key-sheet .modal-head button').click();
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.view-menu', { state: 'detached' });
 }
 
-test('faces: off, the page asks for none of them; on, each strip (beside its intent) and the deck\'s head draw a still face of the kind with the state\'s expression, take no room from a name or the now-line and grow by nothing; off again, they go; the choice outlives a reload; a snapshot draws none', async (t) => {
+/** Where a width class is on. */
+const form = async (page, width, w, height = 768) => {
+  await page.setViewportSize({ width, height });
+  await page.waitForFunction((c) => document.querySelector('.app')?.classList.contains(c), `w-${w}`);
+};
+
+test('faces are on by default: at 1280×601, 1366×633 and 1536×737 (1920 at 150, 125 %) in Korean and English, the scroll bars drawn, every strip — board or deck open — holds a still 28 px disc of its kind\'s face in its tab column, clear of the glyph, with its state\'s expression; each strip\'s own name keeps its lines, a fleet\'s long name is never cut on its first line, and the now-line\'s words have 6 px less room; at each size and in each language at most one more of a fleet\'s (strip, name) pairs is cut with the faces than without, the counts said in the run\'s output', { timeout: 180_000 }, async (t) => {
   const app = await runTower({ demo: true, port: 0, quiet: true });
   t.after(() => app.stop());
-  const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, locale: 'ko-KR' });
-  t.after(() => context.close());
-  context.setDefaultTimeout(8000);
-  const page = await context.newPage();
+  // Scroll bars drawn, as D79's layout tests measure: the rack's room is what a desktop browser leaves it (15 px less).
+  const barred = await launchBrowser({ ignoreDefaultArgs: ['--hide-scrollbars'] });
+  t.after(() => barred.close());
+  const names = Object.values(CAST.characters).map((c) => c.name);
+  const wrong = [];
+  const cost = { pairs: 0, cut: 0, whole: 0 };
+  for (const locale of ['ko-KR', 'en-US']) {
+    const ctx = await context(t, { width: 1280, height: 601, locale, browserFrom: barred });
+    const page = await ctx.newPage();
+    const seen = watchPage(page);
+    await page.goto(app.url);
+    await waitOrTell(page, '.rack-pane .strip-face', seen);
+    setLang(locale.slice(0, 2));
+    for (const [width, height] of [[1280, 601], [1366, 633], [1536, 737]]) {
+      await page.setViewportSize({ width, height });
+      for (const deck of [false, true]) {
+        await view(page, deck ? `#/s/${LOOSE}` : '#/');
+        await facesIn(page);
+        const at = `${locale} ${width}×${height}${deck ? ' deck open' : ''}`;
+        const read = await strips(page);
+        if (read.length < 7) wrong.push(`${at}: ${read.length} strips`);
+        for (const s of read) {
+          const f = s.face;
+          const want = s.alarm ? 'alarm' : s.state;
+          if (!s.hasFace || !f?.shown || !f.inTab || f.onGlyph || f.w !== 28 || f.h !== 28 || !f.round) { wrong.push(`${at} ${s.id.slice(0, 8)}: no disc in the tab: ${JSON.stringify(s)}`); continue; }
+          if (f.state !== want || !f.src.endsWith(`/bust/${want}.png`)) wrong.push(`${at} ${s.id.slice(0, 8)}: ${s.state}${s.alarm ? ' (alarm)' : ''} drawn as ${f.state} ${f.src}`);
+          // The demo's kinds are read from words: inferred, and said so. The kind only, never the character's name.
+          if (f.title !== `${words(`cast.role.${f.kind}`)} ${words('wd.inferred')}` || names.some((n) => f.title.includes(n))) wrong.push(`${at}: title ${f.title}`);
+          if (f.hidden !== 'true' || f.alt !== '' || f.motion !== 'off' || f.moving) wrong.push(`${at}: not a still decoration: ${JSON.stringify(f)}`);
+          if (f.zoomed !== 39) wrong.push(`${at}: the head is drawn ${f.zoomed} px, not 28 × 1.4`);
+        }
+        if (!deck) {
+          assert.ok(read.some((s) => s.face?.state === 'alarm') && new Set(read.map((s) => s.face?.state)).size >= 4, `the demo's expressions: ${read.map((s) => s.face?.state)}`);
+          const room = await nameRoom(page);
+          if (room.n < 7) wrong.push(`${at}: ${room.n} strips drew a face`);
+          wrong.push(...room.differ.map((d) => `${at}: ${d}`));
+          // What the 6 px cost a long name, said in the run's output (D95's cost, for VERIFICATION): which names a face cuts
+          // that are whole without it, and which take a second line.
+          if (room.costs.length) t.diagnostic(`${at}: the face cost ${room.costs.join('; ')}`);
+          // D95's bound on that cost (the words 4 px after the 34 px tab column): at each size and in each language, at most
+          // one more (strip, name) pair is cut with the faces than without them.
+          t.diagnostic(`${at}: of ${room.pairs} (strip, name) pairs, ${room.cutOff} are cut without the face, ${room.cutOn} with it`);
+          if (room.cutOn > room.cutOff + 1) wrong.push(`${at}: ${room.cutOn} (strip, name) pairs cut with the face, ${room.cutOff} without it: more than one more`);
+          cost.pairs += room.pairs;
+          cost.cut += room.costs.filter((c) => c.endsWith(': cut')).length;
+          cost.whole += room.wholeOff;
+          if (room.narrower.some((n) => n !== 6 && n !== 0)) wrong.push(`${at}: the now-line's words lost ${room.narrower} px to the face, not 6`);
+          if (room.starts.some((x) => x !== '4/4/4')) wrong.push(`${at}: the name's, now-line's and intent's words start ${room.starts} px past the tab, not 4/4/4`);
+        }
+      }
+    }
+    setLang('ko');
+    assert.deepEqual(seen.problems, [], locale);
+  }
+  t.diagnostic(`a fleet's names in the demo's strips, 3 sizes × 2 languages, scroll bars drawn: of ${cost.pairs} (strip, name) pairs, ${cost.whole} are whole without the face and ${cost.cut} of those are cut with it (D95 partly replaces D79)`);
+  assert.deepEqual(wrong, []);
+});
+
+test('faces: from 981 to 1199 px the strips draw none and the deck\'s head does; at 980 px and below neither; the deck\'s head keeps its height at 1024, 1366 and 1920 and its disc stays under an English title\'s descenders', { timeout: 120_000 }, async (t) => {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  const ctx = await context(t, { width: 1100, height: 800, locale: 'en-US' });
+  // A title with descenders on its one line: the disc reaches 4 px into the title line's padding, never into its glyphs.
+  await ctx.route(`**/api/sessions/${LOOSE}/lite**`, async (route) => {
+    const res = await passOn(route);
+    if (!res) return;
+    const d = await res.json();
+    await route.fulfill({ response: res, json: { ...d, title: 'gpqy jgpqy typography query' } });
+  });
+  const page = await ctx.newPage();
+  const seen = watchPage(page);
+  await page.goto(app.url);
+  await waitOrTell(page, '.rack-pane a.strip.has-face', seen);
+  const at = async () => {
+    const deck = await page.evaluate(() => [...document.querySelectorAll('.deck .deck-face')].filter((f) => f.getClientRects().length > 0).length);
+    await view(page, '#/');
+    const board = await stripFaces(page);
+    await view(page, `#/s/${LOOSE}`);
+    return [board, deck];
+  };
+  await view(page, `#/s/${LOOSE}`);
+  await form(page, 1199, 'm');
+  assert.deepEqual(await at(), [0, 1], 'at 1199 px: the deck\'s face only');
+  await form(page, 1100, 'm');
+  assert.deepEqual(await at(), [0, 1], 'at 1100 px: the deck\'s face only');
+  await form(page, 1200, 'l');
+  assert.ok((await at())[0] >= 7, 'at 1200 px: the strips\' faces');
+  await form(page, 980, 's');
+  assert.deepEqual(await at(), [0, 0], 'at 980 px: none');
+  await form(page, 500, 's');
+  assert.deepEqual(await at(), [0, 0], 'at 500 px: none');
+  const heads = [];
+  for (const [width, w] of [[1024, 'm'], [1366, 'l'], [1920, 'xl']]) {
+    await form(page, width, w, 900);
+    await page.waitForFunction(() => { const i = document.querySelector('.deck .deck-face > img'); return !!i && i.complete && i.naturalWidth > 0; });
+    const h = await headRoom(page);
+    if (!h.shown || h.on !== h.off || h.w !== 28) heads.push(`${width}: ${JSON.stringify(h)}`);
+    const clear = await page.evaluate(() => {
+      const h1 = document.querySelector('.deck .deck-head h1');
+      const range = document.createRange();
+      range.selectNodeContents(h1);
+      const glyphs = Math.max(...[...range.getClientRects()].map((r) => r.bottom));
+      const disc = document.querySelector('.deck .deck-face').getBoundingClientRect();
+      return { glyphs, disc: disc.top, title: h1.textContent };
+    });
+    if (clear.disc < clear.glyphs - 0.5) heads.push(`${width}: the disc's top ${clear.disc} is above the title's glyphs' bottom ${clear.glyphs}`);
+  }
+  assert.deepEqual(heads, []);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('faces off (\'0\'): the page asks for none of them — its modules are the boot graph, nothing under /cast/ — and draws no face of any kind; on in the view popover, the faces\' module and the kit come and the strips draw them; off again, they go, and the choice outlives a reload; a snapshot draws none and has no face switch', async (t) => {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  const ctx = await context(t, { width: 1366, height: 768, faces: '0' });
+  const page = await ctx.newPage();
   const seen = watchPage(page);
   const asked = [];
   page.on('request', (r) => { const u = new URL(r.url()); if (u.protocol.startsWith('http')) asked.push(u.pathname); });
   await page.goto(app.url);
   await waitOrTell(page, '.strip', seen);
-  const off = await strips(page);
-  const id = off[0].id;
-  await view(page, `#/s/${id}`);
-  const headOff = await page.evaluate(() => document.querySelector('.deck .deck-head').getBoundingClientRect().height);
-
-  // Off: no face, and the page asked for its boot graph's modules, nothing of the faces.
-  assert.ok(off.length >= 7 && off.every((s) => !s.face), 'no face drawn');
-  assert.deepEqual(asked.filter((p) => p.startsWith('/cast/') || p === '/js/faces.js'), [], 'nothing of the faces asked for');
+  await view(page, `#/s/${LOOSE}`);
+  await view(page, '#/');
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('.strip-face, .deck-face, .tool-face, .strip.has-face').count(), 0, 'no face, no place for one');
+  assert.deepEqual(asked.filter((p) => p.startsWith('/cast/') || /^\/js\/(tool)?faces?\.js$/.test(p) || p === '/js/toolface.js'), [], 'nothing of the faces asked for');
   assert.deepEqual(new Set(asked.filter((p) => p.startsWith('/js/') && p !== '/js/boot.js')), BOOT, 'the modules asked for are the boot graph');
 
-  // On: the faces' module and the kit are asked for once the switch is turned on.
   const before = asked.length;
   await switchFaces(page, true);
-  await page.waitForFunction((n) => document.querySelectorAll('.rack-pane img.strip-face').length === n, off.length);
-  // With the deck open, the strips' faces have gone with their intents, and their pictures are not fetched.
-  assert.equal(await stripFaces(page), 0, 'no strip face while a deck is open');
-  const deckOwn = await page.evaluate(() => new URL(document.querySelector('.deck .deck-meta > img.deck-face').src).pathname);
-  assert.deepEqual([...new Set(asked.slice(before).filter((p) => p.endsWith('.png')))], [deckOwn], 'only the deck\'s picture while a deck is open');
-  await view(page, '#/');
-  await page.waitForFunction((n) => [...document.querySelectorAll('.rack-pane .strip-face')].filter((f) => f.complete && f.naturalWidth > 0).length === n, off.length);
-  const on = await strips(page);
+  await facesIn(page);
   const later = asked.slice(before);
-  assert.ok(['/js/faces.js', '/cast/cast.js', '/cast/cast.json'].every((p) => later.includes(p)), later.join(' '));
+  assert.ok(['/js/faces.js', '/js/toolface.js', '/cast/cast.js', '/cast/cast.json'].every((p) => later.includes(p)), later.join(' '));
   assert.deepEqual(later.filter((p) => p.startsWith('/cast/') && !/^\/cast\/(cast\.js|cast\.json|[\w-]+\/bust\/(needs_you|working|your_turn|idle|alarm)\.png)$/.test(p)), [], 'only the kit and still pictures');
-  const names = Object.values(CAST.characters).map((c) => c.name);
-  const wrong = [];
-  for (const s of on) {
-    const was = off.find((x) => x.id === s.id);
-    const want = s.alarm ? 'alarm' : s.state;
-    const f = s.face;
-    if (!f?.shown || !f.under || f.onText) wrong.push(`${s.id}: no face under the start of the name, clear of the text: ${JSON.stringify(f)}`);
-    else {
-      if (f.state !== want || !f.src.endsWith(`/bust/${want}.png`)) wrong.push(`${s.id}: ${s.state}${s.alarm ? ' (alarm)' : ''} drawn as ${f.state} ${f.src}`);
-      // The demo's kinds are read from words: inferred, and said so. The kind only, never the character's name.
-      if (f.title !== `${words(`cast.role.${f.kind}`)} ${words('wd.inferred')}` || names.some((n) => f.title.includes(n))) wrong.push(`${s.id}: title ${f.title}`);
-      if (f.alt !== '' || f.motion !== 'off' || f.moving) wrong.push(`${s.id}: not a still decoration: ${JSON.stringify(f)}`);
-    }
-    if (s.height !== was.height) wrong.push(`${s.id}: ${was.height} px high without a face, ${s.height} px with`);
-  }
-  assert.deepEqual(wrong, []);
-  assert.ok(on.some((s) => s.face.state === 'alarm') && new Set(on.map((s) => s.face.state)).size >= 4, `the demo's expressions: ${on.map((s) => s.face.state)}`);
+  assert.ok(await stripFaces(page) >= 7);
+  assert.equal(await page.evaluate(() => localStorage.getItem('centaur.faces')), '1');
 
-  // Each of NAMES in every strip, from 1920 px to 2560 (the rack stops growing at 460 px from about 2091): the face takes
-  // nothing of the name's row, its project's room, the now-line's, the age's place or the strip's height.
-  for (const width of [1920, 1999, 2048, 2560]) {
-    await page.setViewportSize({ width, height: 1080 });
-    const room = await nameRoom(page);
-    assert.ok(room.n >= 7, `${width}: ${room.n} strips drew a face`);
-    assert.deepEqual(room.differ, [], `${width}`);
-  }
-  await page.setViewportSize({ width: 1920, height: 1080 });
-  await view(page, `#/s/${id}`);
-
-  // The deck's head: the strip's face, on its line of facts, and the head as high as before.
-  const deck = await page.evaluate(() => {
-    const f = document.querySelector('.deck .deck-meta > .deck-face');
-    return f && { kind: f.dataset.kind, state: f.dataset.state, shown: f.getClientRects().length > 0, head: document.querySelector('.deck .deck-head').getBoundingClientRect().height };
-  });
-  const mine = on.find((s) => s.id === id);
-  assert.deepEqual(deck, { kind: mine.face.kind, state: mine.face.state, shown: true, head: headOff });
-  // The head with its face and without, in one frame, at each layout whose facts are one line: as high.
-  const form = async (width, w) => {
-    await page.setViewportSize({ width, height: 900 });
-    await page.waitForFunction((c) => document.querySelector('.app')?.classList.contains(c), `w-${w}`);
-  };
-  const heads = [];
-  for (const [width, w] of [[1024, 'm'], [1366, 'l'], [1920, 'xl']]) {
-    await form(width, w);
-    const h = await headRoom(page);
-    if (!h.shown || h.on !== h.off) heads.push(`${width}: ${JSON.stringify(h)}`);
-  }
-  assert.deepEqual(heads, []);
-  // Narrower than 1920 px the strips draw none (a narrower rack would give more of its intents to the face); at 980 px
-  // and below, where the deck's facts wrap onto more lines, the deck's head draws none either. [strips on the board, deck]
-  const shownAt = async (width, w) => {
-    await form(width, w);
-    const deck = await page.evaluate(() => [...document.querySelectorAll('.deck .deck-face')].filter((f) => f.getClientRects().length > 0).length);
-    await view(page, '#/');
-    const board = await stripFaces(page);
-    await view(page, `#/s/${id}`);
-    return [board, deck];
-  };
-  assert.deepEqual(await shownAt(1800, 'xl'), [0, 1], 'at 1800 px: the deck\'s face only');
-  assert.deepEqual(await shownAt(1440, 'l'), [0, 1], 'at 1440 px: the deck\'s face only');
-  assert.deepEqual(await shownAt(900, 's'), [0, 0], 'at 900 px: none');
-  assert.deepEqual(await shownAt(500, 's'), [0, 0], 'at 500 px: none');
-  await page.setViewportSize({ width: 1920, height: 1080 });
-
-  // The choice outlives a reload; off, the faces go, and that outlives a reload too.
-  await view(page, '#/');
-  await page.reload();
-  await page.waitForSelector('.rack-pane img.strip-face');
   await switchFaces(page, false);
   await page.waitForFunction(() => !document.querySelector('.strip-face, .deck-face'));
   const reloaded = asked.length;
   await page.reload();
   await waitOrTell(page, '.strip', seen);
   await page.waitForTimeout(300);
-  assert.equal(await page.locator('.strip-face, .deck-face').count(), 0);
-  assert.deepEqual(asked.slice(reloaded).filter((p) => p.startsWith('/cast/') || p === '/js/faces.js'), []);
+  assert.equal(await page.locator('.strip-face, .deck-face, .tool-face').count(), 0);
+  assert.deepEqual(asked.slice(reloaded).filter((p) => p.startsWith('/cast/') || p === '/js/faces.js' || p === '/js/toolface.js'), []);
   assert.deepEqual(seen.problems, []);
 
-  // A snapshot, even in a browser that has faces on: none drawn, no switch, nothing asked for but the file.
+  // A snapshot, in a browser that keeps faces on: none drawn, no switch, nothing asked for but the file.
   const file = path.join(tmpDir('centaur-snap-'), 'snapshot.html');
   fs.writeFileSync(file, renderSnapshot(await buildSnapshot(app.index)));
-  const snap = await context.newPage();
+  const snapCtx = await context(t, { width: 1366, height: 768, faces: '1' });
+  const snap = await snapCtx.newPage();
   const snapSeen = watchPage(snap);
   const requests = [];
   snap.on('request', (r) => { if (!r.url().startsWith('data:')) requests.push(r.url()); });
-  await snap.addInitScript(() => { try { localStorage.setItem('centaur.faces', '1'); } catch { /* no storage here */ } });
   await snap.goto(pathToFileURL(file).href);
   await waitOrTell(snap, '.strip', snapSeen);
-  await snap.locator('.top-tools button[aria-label="키보드"]').click();
+  await snap.locator('.top-tools .view-btn').click();
+  await snap.waitForSelector('.view-menu');
+  await snap.keyboard.press('Escape');
+  await snap.keyboard.press('?');
   await snap.waitForSelector('.key-sheet .read-guide');
-  assert.equal(await snap.locator('.strip-face, .deck-face, .face-toggle').count(), 0);
+  assert.equal(await snap.locator('.strip-face, .deck-face, .tool-face, .view-faces, .read-face').count(), 0);
   assert.deepEqual(requests, [pathToFileURL(file).href]);
   assert.deepEqual(snapSeen.problems, []);
 });
@@ -265,15 +342,12 @@ test('faces: off, the page asks for none of them; on, each strip (beside its int
 test('faces: the deck\'s face takes its expression from the deck\'s own status line, not from the board\'s row', async (t) => {
   const app = await runTower({ demo: true, port: 0, quiet: true });
   t.after(() => app.stop());
-  const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, locale: 'ko-KR' });
-  t.after(() => context.close());
-  context.setDefaultTimeout(8000);
-  await context.addInitScript(() => { try { localStorage.setItem('centaur.faces', '1'); } catch { /* no storage here */ } });
-  const page = await context.newPage();
+  const ctx = await context(t, { width: 1920, height: 1080 });
+  const page = await ctx.newPage();
   const seen = watchPage(page);
   await page.goto(app.url);
-  await waitOrTell(page, '.rack-pane img.strip-face', seen);
-  await page.waitForFunction(() => [...document.querySelectorAll('.rack-pane .strip-face')].every((f) => f.tagName === 'IMG'));
+  await waitOrTell(page, '.rack-pane .strip-face > img', seen);
+  await facesIn(page);
   // A session the board's row says is not resting (its now-line not in the alarm colour); its deck's record is made to
   // say it rests, as a deck read a moment after the row would.
   const row = (await strips(page)).find((s) => s.state !== 'idle' && !s.alarm);
@@ -285,25 +359,20 @@ test('faces: the deck\'s face takes its expression from the deck\'s own status l
     await route.fulfill({ response: res, json: { ...d, status: { ...d.status, state: 'idle', reason: 'reviewed' } } });
   });
   await view(page, `#/s/${row.id}`);
-  await page.waitForSelector('.deck.st-idle .deck-meta > img.deck-face');
-  const deck = await page.evaluate(() => { const f = document.querySelector('.deck .deck-meta > img.deck-face'); return { kind: f.dataset.kind, state: f.dataset.state, src: new URL(f.src).pathname }; });
+  await page.waitForSelector('.deck.st-idle .deck-meta > .deck-face > img');
+  const deck = await page.evaluate(() => { const f = document.querySelector('.deck .deck-meta > .deck-face'); return { kind: f.dataset.kind, state: f.dataset.state, src: new URL(f.querySelector('img').src).pathname }; });
   const strip = await page.evaluate((id) => document.querySelector(`.rack-pane a.strip[data-session="${id}"] > .strip-face`)?.dataset.state, row.id);
   assert.equal(strip, row.state, 'the strip\'s face says the row\'s state');
   assert.deepEqual(deck, { kind: row.face.kind, state: 'idle', src: deck.src.replace(/[\w-]+\.png$/, 'idle.png') }, `the deck says it rests; the row says ${row.state}`);
   assert.deepEqual(seen.problems, []);
 });
 
-test('faces: a strip whose intent line draws nothing has no face — the face stands beside the intent, and an empty line has no room for it', async (t) => {
+test('faces: a strip whose title is white space keeps its face — the disc stands in the tab\'s column, whatever the strip\'s lines', async (t) => {
   const app = await runTower({ demo: true, port: 0, quiet: true });
   t.after(() => app.stop());
-  const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, locale: 'ko-KR' });
-  t.after(() => context.close());
-  context.setDefaultTimeout(8000);
-  await context.addInitScript(() => { try { localStorage.setItem('centaur.faces', '1'); } catch { /* no storage here */ } });
-  const page = await context.newPage();
+  const ctx = await context(t, { width: 1920, height: 1080 });
+  const page = await ctx.newPage();
   const seen = watchPage(page);
-  // The first strip's session titled with white space only (a custom title is the transcript's word, and the row keeps
-  // it as given): its intent line collapses to its padding, a row lower than a face.
   const target = '11111111-de00-4000-8000-000000000001';
   await page.route('**/api/overview**', async (route) => {
     const res = await passOn(route);
@@ -313,23 +382,13 @@ test('faces: a strip whose intent line draws nothing has no face — the face st
   });
   await page.goto(app.url);
   await waitOrTell(page, '.rack-pane .strip-face', seen);
-  await page.waitForFunction(() => [...document.querySelectorAll('.rack-pane .strip-face')].every((f) => f.complete && f.naturalWidth > 0));
-  const read = await page.evaluate((id) => [...document.querySelectorAll('.rack-pane a.strip')].map((s) => {
-    const f = s.querySelector(':scope > .strip-face');
-    const box = s.getBoundingClientRect();
-    const fb = f && f.getClientRects().length ? f.getBoundingClientRect() : null;
-    return { id: s.dataset.session, mine: s.dataset.session === id, intent: s.querySelector('.strip-intent').getBoundingClientRect().height, hasFace: s.classList.contains('has-face'), face: !!fb, inside: !fb || (fb.top >= box.top - 0.5 && fb.bottom <= box.bottom + 0.5) };
-  }), target);
-  const mine = read.find((s) => s.mine);
-  assert.ok(mine && mine.intent < 22, `the empty intent line is lower than a face: ${JSON.stringify(mine)}`);
-  assert.deepEqual({ hasFace: mine.hasFace, face: mine.face }, { hasFace: false, face: false }, `no face, and the strip as without faces: ${JSON.stringify(mine)}`);
-  assert.ok(read.filter((s) => !s.mine).every((s) => s.face), 'the other strips keep theirs');
-  assert.deepEqual(read.filter((s) => !s.inside).map((s) => s.id), [], 'no face outside its strip');
+  await facesIn(page);
+  const read = await strips(page);
+  const mine = read.find((s) => s.id === target);
+  assert.ok(mine?.hasFace && mine.face?.shown && mine.face.inTab, JSON.stringify(mine));
+  assert.deepEqual(read.filter((s) => !s.face?.inTab).map((s) => s.id), [], 'every face inside its strip\'s tab');
   assert.deepEqual(seen.problems, []);
 });
-
-/** The demo's settlement-export, whose later prompts ran in acceptEdits: its deck's head draws the red mode badge. */
-const LOOSE = '10101010-de00-4000-8000-000000000010';
 
 test('faces: the deck head\'s red permission-mode badge is never what gives way — whole at 981, 1024 and 1366 px, in Korean and English, faces off and on', async (t) => {
   const app = await runTower({ demo: true, port: 0, quiet: true });
@@ -340,17 +399,14 @@ test('faces: the deck head\'s red permission-mode badge is never what gives way 
   const cut = [];
   for (const locale of ['ko-KR', 'en-US']) {
     for (const on of [false, true]) {
-      const context = await barred.newContext({ viewport: { width: 1366, height: 768 }, locale });
-      context.setDefaultTimeout(8000);
-      await context.addInitScript((v) => { try { localStorage.setItem('centaur.faces', v); } catch { /* no storage here */ } }, on ? '1' : '0');
-      const page = await context.newPage();
+      const ctx = await context(t, { width: 1366, height: 768, locale, faces: on ? undefined : '0', browserFrom: barred });
+      const page = await ctx.newPage();
       const seen = watchPage(page);
       await page.goto(`${app.url}&next=/s/${LOOSE}`);
       await waitOrTell(page, '.deck .deck-meta > .mode-badge.is-alarm', seen);
-      if (on) await page.waitForFunction(() => { const f = document.querySelector('.deck .deck-meta > img.deck-face'); return !!f && f.complete && f.naturalWidth > 0; });
+      if (on) await page.waitForFunction(() => { const f = document.querySelector('.deck .deck-meta > .deck-face > img'); return !!f && f.complete && f.naturalWidth > 0; });
       for (const [width, w] of [[981, 'm'], [1024, 'm'], [1366, 'l']]) {
-        await page.setViewportSize({ width, height: 768 });
-        await page.waitForFunction((c) => document.querySelector('.app')?.classList.contains(c), `w-${w}`);
+        await form(page, width, w);
         const r = await page.evaluate(() => {
           const m = document.querySelector('.deck .deck-meta');
           const mb = m.getBoundingClientRect();
@@ -361,33 +417,26 @@ test('faces: the deck head\'s red permission-mode badge is never what gives way 
         if (r.left < 0 || r.right < 0 || r.width < 1 || r.face !== on) cut.push(`${locale} ${width} faces ${on ? 'on' : 'off'}: ${JSON.stringify(r)}`);
       }
       assert.deepEqual(seen.problems, [], `${locale} faces ${on ? 'on' : 'off'}`);
-      await context.close();
+      await ctx.close();
     }
   }
   assert.deepEqual(cut, [], 'the badge whole inside the line of facts');
 });
 
 /**
- * Where the board's text and the deck head's stand: each strip's name, intent (its text) and now-line, and the head's
- * title, name and each item on its line of facts. A face's own element is left out; what it pushes is not.
+ * Where the board's text and the deck head's stand: each strip's name, intent (its text), now-line and glyph, and the
+ * head's title, name and each item on its line of facts. A face's own element is left out; what it pushes is not.
  */
 const places = (page) => page.evaluate(() => {
-  const left = (el) => (el ? Math.round(el.getBoundingClientRect().left * 10) / 10 : null);
-  const textLeft = (el) => {
-    if (!el) return null;
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    const r = range.getClientRects()[0];
-    return r ? Math.round(r.left * 10) / 10 : null;
-  };
+  const at = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return `${Math.round(b.left * 10) / 10},${Math.round(b.top * 10) / 10}`; };
   const strips = [...document.querySelectorAll('.rack-pane a.strip')].map((s) => ({
-    id: s.dataset.session, name: left(s.querySelector('.strip-call > b')), intent: left(s.querySelector('.strip-intent')),
-    text: textLeft(s.querySelector('.strip-intent')), now: left(s.querySelector('.strip-now')), height: s.getBoundingClientRect().height,
+    id: s.dataset.session, name: at(s.querySelector('.strip-call > b')), intent: at(s.querySelector('.strip-intent')),
+    now: at(s.querySelector('.strip-now')), glyph: at(s.querySelector('.strip-glyph')), height: s.getBoundingClientRect().height,
   }));
   const head = document.querySelector('.deck .deck-head');
   const deck = head && {
     title: JSON.stringify(head.querySelector('h1').getBoundingClientRect()), height: head.getBoundingClientRect().height,
-    facts: [...head.querySelectorAll('.deck-meta > :not(.deck-face)')].map((el) => `${el.textContent.trim().slice(0, 12)} ${left(el)}`),
+    facts: [...head.querySelectorAll('.deck-meta > :not(.deck-face)')].map((el) => `${el.textContent.trim().slice(0, 12)} ${at(el)}`),
   };
   return { strips, deck };
 });
@@ -395,24 +444,21 @@ const places = (page) => page.evaluate(() => {
 test('faces: the room comes with the switch, not with the kit — when the faces arrive nothing on the board or in the deck\'s head moves, only the pictures appear', async (t) => {
   const app = await runTower({ demo: true, port: 0, quiet: true });
   t.after(() => app.stop());
-  const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, locale: 'ko-KR' });
-  t.after(() => context.close());
-  context.setDefaultTimeout(8000);
-  await context.addInitScript(() => { try { localStorage.setItem('centaur.faces', '1'); } catch { /* no storage here */ } });
+  const ctx = await context(t, { width: 1366, height: 768 });
   // The kit's data held back until the page is read: what stands before the faces come.
   let open = () => {};
   let gate = Promise.resolve();
   const hold = () => { gate = new Promise((r) => { open = r; }); };
-  await context.route('**/cast/cast.json', async (route) => { await gate; await route.continue(); });
-  const arrived = (page, sel) => page.waitForFunction((s) => { const f = [...document.querySelectorAll(s)]; return f.length > 0 && f.every((x) => x.tagName === 'IMG' && x.complete && x.naturalWidth > 0); }, sel);
+  await ctx.route('**/cast/cast.json', async (route) => { await gate; await route.continue(); });
+  const arrived = (page, sel) => page.waitForFunction((s) => { const f = [...document.querySelectorAll(s)]; return f.length > 0 && f.every((x) => { const i = x.querySelector('img'); return !!i && i.complete && i.naturalWidth > 0; }); }, sel);
 
-  // A page opened with faces on: the board.
+  // A page opened with faces on (the default): the board.
   hold();
-  const page = await context.newPage();
+  const page = await ctx.newPage();
   const seen = watchPage(page);
   const asked = page.waitForRequest('**/cast/cast.json');
   await page.goto(app.url);
-  await waitOrTell(page, '.rack-pane a.strip', seen);
+  await waitOrTell(page, '.rack-pane a.strip.has-face', seen);
   await asked;
   const before = await places(page);
   open();
@@ -435,7 +481,7 @@ test('faces: the room comes with the switch, not with the kit — when the faces
 
   // A deck opened with faces on: its head.
   hold();
-  const deck = await context.newPage();
+  const deck = await ctx.newPage();
   const deckSeen = watchPage(deck);
   const deckAsked = deck.waitForRequest('**/cast/cast.json');
   await deck.goto(`${app.url}&next=/s/${before.strips[0].id}`);
@@ -448,28 +494,26 @@ test('faces: the room comes with the switch, not with the kit — when the faces
   assert.deepEqual([...seen.problems, ...deckSeen.problems], []);
 });
 
-test('faces: a picture that does not load leaves its place empty — no broken-image box in a strip or in the deck\'s head, and nothing moves', async (t) => {
+test('faces: a picture that does not load leaves its place empty — no broken-image box in a strip or in the deck\'s head, the 28 px discs kept, and nothing moves', async (t) => {
   const app = await runTower({ demo: true, port: 0, quiet: true });
   t.after(() => app.stop());
-  const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, locale: 'ko-KR' });
-  t.after(() => context.close());
-  context.setDefaultTimeout(8000);
-  await context.addInitScript(() => { try { localStorage.setItem('centaur.faces', '1'); } catch { /* no storage here */ } });
-  await context.route('**/cast/**/*.png', (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: 'gone' }));
-  const page = await context.newPage();
+  const ctx = await context(t, { width: 1366, height: 768 });
+  await ctx.route('**/cast/**/*.png', (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: 'gone' }));
+  const page = await ctx.newPage();
   // The browser's own line for each refused picture is expected here.
   const seen = watchPage(page, { ignore: /status of 404/ });
   /** The faces' elements under `scope`, once every picture asked for has failed: how many, and which draw a broken image. */
   const failed = async (scope) => {
     await page.waitForFunction((s) => {
       const f = [...document.querySelectorAll(`${s} .strip-face, ${s} .deck-face`)];
-      return f.length > 0 && f.every((x) => x.tagName !== 'IMG' || x.complete);
+      return f.length > 0 && f.every((x) => !x.querySelector('img') || x.querySelector('img').complete);
     }, scope);
+    await page.waitForFunction((s) => [...document.querySelectorAll(`${s} .strip-face, ${s} .deck-face`)].every((x) => !x.querySelector('img')), scope);
     return page.evaluate((s) => {
       const f = [...document.querySelectorAll(`${s} .strip-face, ${s} .deck-face`)];
       return {
         n: f.length,
-        broken: f.filter((x) => x.tagName === 'IMG' && x.getClientRects().length > 0 && x.naturalWidth === 0).map((x) => x.getAttribute('src')),
+        broken: [...document.querySelectorAll(`${s} .strip-face img, ${s} .deck-face img`)].filter((x) => x.getClientRects().length > 0 && x.naturalWidth === 0).map((x) => x.getAttribute('src')),
         boxes: f.filter((x) => x.getClientRects().length > 0).map((x) => Math.round(x.getBoundingClientRect().width)),
       };
     }, scope);
@@ -479,70 +523,163 @@ test('faces: a picture that does not load leaves its place empty — no broken-i
   const board = await failed('.rack-pane');
   assert.ok(board.n >= 7, `${board.n} faces' places`);
   assert.deepEqual(board.broken, [], 'no broken picture drawn on the board');
-  assert.ok(board.boxes.length >= 7 && board.boxes.every((w) => w === 22), `each place kept: ${board.boxes}`);
+  assert.ok(board.boxes.length >= 7 && board.boxes.every((w) => w === 28), `each place kept: ${board.boxes}`);
   await view(page, `#/s/${await page.evaluate(() => document.querySelector('.rack-pane a.strip').dataset.session)}`);
   const deck = await failed('.deck .deck-meta');
   assert.deepEqual(deck.broken, [], 'no broken picture drawn in the deck\'s head');
-  assert.deepEqual(deck.boxes, [22], 'the head\'s place kept');
+  assert.deepEqual(deck.boxes, [28], 'the head\'s place kept');
   assert.deepEqual(seen.problems, []);
 });
 
 test('faces: a kit that does not come gives the places back — the board and the deck\'s head as with faces off, and nothing said', async (t) => {
   const app = await runTower({ demo: true, port: 0, quiet: true });
   t.after(() => app.stop());
-  const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, locale: 'ko-KR' });
-  t.after(() => context.close());
-  context.setDefaultTimeout(8000);
-  const page = await context.newPage();
-  const seen = watchPage(page);
-  await page.goto(app.url);
-  await waitOrTell(page, '.rack-pane a.strip', seen);
-  const off = await places(page);
-  // On, with the kit's data refused: the places come with the switch, and go when the kit does not.
-  await context.route('**/cast/cast.json', (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: 'gone' }));
+  const offCtx = await context(t, { width: 1366, height: 768, faces: '0' });
+  const offPage = await offCtx.newPage();
+  await offPage.goto(app.url);
+  await offPage.waitForSelector('.rack-pane a.strip');
+  const off = await places(offPage);
+  const ctx = await context(t, { width: 1366, height: 768 });
+  await ctx.route('**/cast/cast.json', (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: 'gone' }));
+  const page = await ctx.newPage();
+  const seen = watchPage(page, { ignore: /status of 404/ });
   const refused = page.waitForResponse('**/cast/cast.json');
-  await switchFaces(page, true);
+  await page.goto(app.url);
   await refused;
-  await page.waitForFunction(() => !document.querySelector('.strip-face, .deck-face, .strip.has-face'));
+  await page.waitForFunction(() => document.querySelectorAll('.rack-pane a.strip').length >= 7 && !document.querySelector('.strip-face, .deck-face, .strip.has-face'));
   assert.deepEqual(await places(page), off, 'the board as with faces off');
   await view(page, `#/s/${off.strips[0].id}`);
   await page.waitForTimeout(200);
   assert.equal(await page.locator('.deck-face').count(), 0, 'no place in the deck\'s head');
-  assert.deepEqual(seen.problems.filter((p) => !/status of 404/.test(p)), [], 'nothing said but the browser\'s own line for the refused file');
+  assert.deepEqual(seen.problems, [], 'nothing said but the browser\'s own line for the refused file');
 });
 
-test('faces: on, a picture is fetched only where a face is drawn — none for the board at 1440 px, the deck\'s own at 1440, none at 900 px', async (t) => {
+test('faces: a picture is fetched only where a face is drawn — none for the board at 1100 px, the deck\'s own there, none at 900 px', async (t) => {
   const app = await runTower({ demo: true, port: 0, quiet: true });
   t.after(() => app.stop());
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR' });
-  t.after(() => context.close());
-  context.setDefaultTimeout(8000);
-  await context.addInitScript(() => { try { localStorage.setItem('centaur.faces', '1'); } catch { /* no storage here */ } });
-  const page = await context.newPage();
+  const ctx = await context(t, { width: 1100, height: 900 });
+  const page = await ctx.newPage();
   const seen = watchPage(page);
   const pictures = [];
   page.on('request', (r) => { const p = new URL(r.url()).pathname; if (/^\/cast\/.+\.png$/.test(p)) pictures.push(p); });
   /** The kit has come and each strip holds its picture, drawn or not: a moment for any fetch to start. */
   const settled = async () => {
-    await page.waitForFunction(() => document.querySelectorAll('.rack-pane img.strip-face').length >= 7);
+    await page.waitForFunction(() => document.querySelectorAll('.rack-pane .strip-face > img').length >= 7);
     await page.waitForTimeout(400);
   };
   await page.goto(app.url);
   await waitOrTell(page, '.rack-pane a.strip', seen);
   await settled();
-  assert.deepEqual(pictures, [], 'the board at 1440 px draws no face, and fetches none');
+  assert.deepEqual(pictures, [], 'the board at 1100 px draws no face, and fetches none');
   const ids = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((s) => s.dataset.session));
   await view(page, `#/s/${ids[0]}`);
-  await page.waitForFunction(() => { const f = document.querySelector('.deck .deck-meta > img.deck-face'); return !!f && f.complete && f.naturalWidth > 0; });
-  const own = await page.evaluate(() => new URL(document.querySelector('.deck .deck-meta > img.deck-face').src).pathname);
-  assert.deepEqual([...new Set(pictures)], [own], 'the deck\'s face at 1440 px, and only it');
+  await page.waitForFunction(() => { const f = document.querySelector('.deck .deck-meta > .deck-face > img'); return !!f && f.complete && f.naturalWidth > 0; });
+  const own = await page.evaluate(() => new URL(document.querySelector('.deck .deck-meta > .deck-face > img').src).pathname);
+  assert.deepEqual([...new Set(pictures)], [own], 'the deck\'s face at 1100 px, and only it');
   pictures.length = 0;
-  await page.setViewportSize({ width: 900, height: 900 });
-  await page.waitForFunction(() => document.querySelector('.app')?.classList.contains('w-s'));
+  await form(page, 900, 's', 900);
   await view(page, `#/s/${ids[1]}`);
-  await page.waitForSelector('.deck .deck-meta > img.deck-face', { state: 'attached' });
+  await page.waitForSelector('.deck .deck-meta > .deck-face > img', { state: 'attached' });
   await view(page, '#/');
   await settled();
   assert.deepEqual(pictures, [], 'at 900 px no face is drawn, and none is fetched');
   assert.deepEqual(seen.problems, []);
+});
+
+// ── the tower's own face (D96) ─────────────────────────────────────────────────────────────────
+
+/** The tool faces on the page: where each stands and its picture. */
+const toolFaces = (page) => page.evaluate(() => [...document.querySelectorAll('.tool-face')].map((f) => ({
+  where: f.closest('.rack-pane') ? 'rack' : f.closest('.brief') ? 'brief' : f.closest('.locked') ? 'locked' : 'elsewhere',
+  cls: f.className, src: new URL(f.src).pathname, w: Math.round(f.getBoundingClientRect().width), alt: f.alt, loaded: f.complete && f.naturalWidth > 0,
+})));
+
+test('the tower\'s face: at rest on the empty rack (none on the briefing beside it), on a quiet briefing where nothing waits, on the locked page; none on the demo\'s briefing, where sessions wait; faces off, none at all', async (t) => {
+  // An empty tower: its projects directory is there, no session in it.
+  const root = tmpDir('centaur-claude-');
+  fs.mkdirSync(path.join(root, 'projects'), { recursive: true });
+  const empty = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => empty.stop());
+  const ctx = await context(t, { width: 1366, height: 768 });
+  const page = await ctx.newPage();
+  const seen = watchPage(page);
+  await page.goto(empty.url);
+  await page.waitForSelector('.rack-pane .empty h2');
+  await page.waitForFunction(() => { const f = document.querySelector('.tool-face'); return !!f && f.complete && f.naturalWidth > 0; });
+  assert.deepEqual(await toolFaces(page), [{ where: 'rack', cls: 'tool-face is-rack', src: '/cast/noknogi/bust/idle.png', w: 56, alt: '', loaded: true }], 'one, on the empty rack');
+  // The empty rack's line names the demo command as code.
+  assert.equal(await page.locator('.rack-pane .empty p code').textContent(), 'centaur demo');
+  assert.ok(!(await page.locator('.rack-pane .empty p').textContent()).includes('`'), 'no backtick');
+  assert.deepEqual(seen.problems, []);
+
+  // The locked page (a fresh browser, no token): one, larger.
+  const lockedCtx = await context(t, { width: 1366, height: 768 });
+  const locked = await lockedCtx.newPage();
+  const lockedSeen = watchPage(locked, { ignore: /status of 401/ });
+  await locked.goto(`${empty.base}/`);
+  await locked.waitForSelector('.empty.locked');
+  await locked.waitForFunction(() => { const f = document.querySelector('.tool-face'); return !!f && f.complete && f.naturalWidth > 0; });
+  assert.deepEqual((await toolFaces(locked)).map((f) => [f.where, f.cls, f.w]), [['locked', 'tool-face is-locked', 96]]);
+  assert.deepEqual(lockedSeen.problems, []);
+
+  // The demo: sessions wait for the human, so the briefing draws none and the rack has strips.
+  const demo = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => demo.stop());
+  const demoPage = await ctx.newPage();
+  await demoPage.goto(demo.url);
+  await demoPage.waitForSelector('.brief h1');
+  await facesIn(demoPage);
+  assert.deepEqual(await toolFaces(demoPage), [], 'none where something waits');
+
+  // Faces off: none on the empty rack nor on the locked page.
+  const offCtx = await context(t, { width: 1366, height: 768, faces: '0' });
+  const offPage = await offCtx.newPage();
+  await offPage.goto(empty.url);
+  await offPage.waitForSelector('.rack-pane .empty h2');
+  await offPage.waitForTimeout(300);
+  assert.equal(await offPage.locator('.tool-face').count(), 0);
+});
+
+test('the tower\'s face on a quiet briefing: at rest when every session rests, at work when one works; the prompt pool stands where it does with faces off, at 1200, 1366 and 1536 in Korean and English', { timeout: 120_000 }, async (t) => {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  // The demo made quiet: nothing waits, nothing unread, no approval, nothing since the human last looked.
+  const quiet = (working) => async (route) => {
+    const res = await passOn(route);
+    if (!res) return;
+    const o = await res.json();
+    const sessions = (o.sessions ?? []).map((s, i) => ({ ...s, unread: false, attention: [], status: { ...s.status, state: working && i === 0 ? 'working' : 'idle', reason: working && i === 0 ? 'tool' : 'reviewed' } }));
+    await route.fulfill({ response: res, json: { ...o, sessions, approvals: [], fleetSince: null } });
+  };
+  const wrong = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const width of [1200, 1366, 1536]) {
+      const pool = {};
+      for (const faces of [undefined, '0']) {
+        const ctx = await context(t, { width, height: 800, locale, faces });
+        await ctx.route('**/api/overview**', quiet(false));
+        const page = await ctx.newPage();
+        const seen = watchPage(page);
+        await page.goto(app.url);
+        await page.waitForSelector('.brief .pool-board');
+        if (faces === undefined) await page.waitForFunction(() => { const f = document.querySelector('.brief .tool-face'); return !!f && f.complete && f.naturalWidth > 0; });
+        else await page.waitForTimeout(300);
+        const face = await toolFaces(page);
+        pool[faces ?? 'on'] = await page.evaluate(() => Math.round(document.querySelector('.brief .pool-board').getBoundingClientRect().top));
+        const want = faces === undefined ? [['brief', 'tool-face is-brief', '/cast/noknogi/bust/idle.png', 56]] : [];
+        if (JSON.stringify(face.map((f) => [f.where, f.cls, f.src, f.w])) !== JSON.stringify(want)) wrong.push(`${locale} ${width} faces ${faces ?? 'on'}: ${JSON.stringify(face)}`);
+        assert.deepEqual(seen.problems, []);
+        await ctx.close();
+      }
+      if (pool.on !== pool['0']) wrong.push(`${locale} ${width}: the pool at ${pool.on} with the face, ${pool['0']} without`);
+    }
+  }
+  // One session at work: the face works too.
+  const ctx = await context(t, { width: 1366, height: 800 });
+  await ctx.route('**/api/overview**', quiet(true));
+  const page = await ctx.newPage();
+  await page.goto(app.url);
+  await page.waitForFunction(() => { const f = document.querySelector('.brief .tool-face'); return !!f && f.complete && f.naturalWidth > 0; });
+  assert.equal((await toolFaces(page))[0].src, '/cast/noknogi/bust/working.png');
+  assert.deepEqual(wrong, []);
 });

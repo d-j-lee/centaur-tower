@@ -27,10 +27,12 @@ async function start(t) {
  * A page on the demo tower, in `locale`. `edit(path, body)` may change what the tower answered (a lite detail) before the
  * page reads it: the page under test is the same, the data is what the demo does not make.
  */
-async function open(t, app, { width = 1366, height = 768, permissions = [], locale = 'ko-KR', edit = null } = {}) {
+async function open(t, app, { width = 1366, height = 768, permissions = [], locale = 'ko-KR', edit = null, faces = null } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, locale, permissions });
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
+  // faces: '0' turns the faces off in this browser (D95: on unless turned off); null leaves the default
+  if (faces !== null) await context.addInitScript((v) => { try { localStorage.setItem('centaur.faces', v); } catch { /* no storage */ } }, faces);
   const page = await context.newPage();
   const seen = watchPage(page);
   if (edit) {
@@ -280,7 +282,7 @@ test('at 1024, 1366 and 1920, in Korean and in English, no chip of the deck\'s s
 
 // ── the strip's now-line (UI-1) ─────────────────────────────────────────────────────────────────────
 
-test('a strip\'s now-line has a row of its own at 1920 and 1366, the intent under it and away while a deck is open; at 1100 the now-line is shown and the intent is not', async (t) => {
+test('a strip\'s now-line has a row of its own at 1920 and 1366, the intent under it and away while a deck is open; at 1100 the now-line is shown and the intent is not — faces on (the default) and off', async (t) => {
   const app = await start(t);
   const geometry = (page) => page.evaluate(() => {
     const strip = document.querySelector('.rack-pane a.strip.st-needs_you') ?? document.querySelector('.rack-pane a.strip');
@@ -289,14 +291,17 @@ test('a strip\'s now-line has a row of its own at 1920 and 1366, the intent unde
     return { rack: Math.round(document.querySelector('.rack-pane').getBoundingClientRect().width), call: box(strip.querySelector('.strip-call')), now: box(strip.querySelector('.strip-nowline')), intent: box(strip.querySelector('.strip-intent')) };
   });
   const wrong = [];
+  // From 1200 px faces take a 12 px wider tab column (D95): the now-line's row is 12 px shorter with them, 220 px without.
+  for (const faces of [null, '0'])
   for (const [width, height] of [[1920, 1080], [1366, 768], [1100, 800]]) {
-    const { page, seen } = await open(t, app, { width, height });
+    const { page, seen } = await open(t, app, { width, height, faces });
     const board = await geometry(page);
     await deck(page, DEMO(10));
     const decked = await geometry(page);
-    const at = `${width}: ${JSON.stringify({ board, decked })}`;
+    const at = `${width} faces ${faces ?? 'on'}: ${JSON.stringify({ board, decked })}`;
+    const least = faces === '0' ? 220 : 208;
     if (width >= 1200) {
-      if (!(board.now.shown && board.now.top > board.call.top && board.now.width >= 220)) wrong.push(`the now-line its own row, at least 220 px: ${at}`);
+      if (!(board.now.shown && board.now.top > board.call.top && board.now.width >= least)) wrong.push(`the now-line its own row, at least ${least} px: ${at}`);
       if (!(board.intent.shown && board.intent.top > board.now.top)) wrong.push(`the intent under the now-line on the board: ${at}`);
       if (decked.intent.shown) wrong.push(`the intent away while a deck is open: ${at}`);
       if (!decked.now.shown) wrong.push(`the now-line stays while a deck is open: ${at}`);

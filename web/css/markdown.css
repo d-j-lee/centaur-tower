@@ -13,6 +13,8 @@
 
 .md { font-size: 14px; line-height: 1.6; min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
 .md p { margin: 0.5em 0; }
+/* a link in the document: its letters in the accent's ink, on paper (D98) */
+.md a { color: var(--accent-ink); }
 .md .md-h { display: flex; align-items: baseline; gap: 6px; margin: 1.1em 0 0.4em; scroll-margin-top: 8px; line-height: 1.3; }
 .md h1.md-h { font-size: 1.45em; } .md h2.md-h { font-size: 1.25em; } .md h3.md-h { font-size: 1.1em; } .md h4.md-h, .md h5.md-h, .md h6.md-h { font-size: 1em; }
 .md-fold { border: 0; background: none; cursor: pointer; color: var(--pencil); width: 1.2em; padding: 0; font-size: 0.75em; flex: none; }
@@ -38,7 +40,7 @@
 .md-task { list-style: none; margin-left: -1.2em; }
 .md-box { display: inline-block; width: 1.2em; } .md-box.is-done { color: var(--land); }
 .md-blocked { text-decoration: underline dotted; cursor: help; }
-.md-blocked-to { color: var(--alarm); font-size: 0.9em; }
+.md-blocked-to { color: var(--alarm-ink); font-size: 0.9em; }
 .md-ext-mark { font-size: 0.8em; margin-left: 1px; }
 .md-img { color: var(--pencil); }
 .md hr { border: 0; border-top: 1px solid var(--rule); margin: 1em 0; }

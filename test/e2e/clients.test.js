@@ -151,3 +151,23 @@ test('"모두 끊고 새 토큰" says what happens: tabs at this same address ca
   assert.ok(!(await twin.locator('.live').getAttribute('class')).includes('is-off'), 'and it is live');
   assert.deepEqual(seen.problems, []);
 });
+
+test('what this tower reads — where it looks, its sessions and those archived, the sessions where hooks were seen, the format drift — is said in the sheet, always; the briefing says none of it while nothing needs doing (D100)', async (t) => {
+  const app = await demo(t);
+  const { page, seen } = await tab(t, app);
+  await page.waitForSelector('.brief h1');
+  await page.waitForTimeout(300);
+  const brief = await page.locator('.brief').innerText();
+  for (const said of ['감시 중', '포맷 드리프트 없음', '훅이 보인 세션']) assert.ok(!brief.includes(said), `the briefing does not say "${said}"`);
+  await sheet(page);
+  await page.waitForSelector('.clients .cl-reads');
+  const reads = await page.locator('.clients .cl-reads').innerText();
+  const health = await (await fetch(`${app.base}/api/health`, { headers: { 'x-centaur-token': app.token } })).json();
+  assert.match(reads, /감시 중 /);
+  for (const r of health.roots) assert.ok(reads.includes(r.root), r.root);
+  assert.ok(reads.includes(`세션 ${health.sessions}개 · 보관 ${health.archived}개 · 훅이 보인 세션 ${health.hooked}개`), reads);
+  assert.match(reads, Object.keys(health.drift ?? {}).length ? /포맷 드리프트: / : /포맷 드리프트 없음/);
+  const heads = await page.locator('.clients h3').allInnerTexts();
+  assert.ok(heads.includes('이 관제탑이 읽는 곳'), heads.join(' | '));
+  assert.deepEqual(seen.problems, []);
+});

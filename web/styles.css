@@ -13,6 +13,12 @@
   --park: #9aa3a7; --park-ink: #5e686e;
   --alarm: #c93b2a; --alarm-ink: #a8301f; --alarm-wash: #fbe3de;
   --tab-ink: #ffffff; --tab-ink-strong: #1b2226;
+  /* the accent's place (D98): the focus ring, a link's underline, a markdown link's letters, the outline of what is chosen.
+     The tower's own value is the ink of the palette shown — a dj theme's ink when one is laid on (web/dj/theme.css sets
+     --ink, and no accent yet) — until a theme sets its own. So the ring and the outline of what is chosen are drawn as in
+     0.4.0; a link's underline is now the ink (0.4.0: the text's own colour). Declared here once: the dark blocks change
+     --ink, and the accent follows it. Never a fill, a band, a wash or a state's mark (D78). */
+  --accent: var(--ink); --accent-ink: var(--ink);
   --font: "B612", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Noto Sans CJK KR", system-ui, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", "D2Coding", Consolas, "Noto Sans Mono CJK KR", monospace;
   color-scheme: light;
@@ -44,9 +50,10 @@
 html, body { height: 100%; }
 body { margin: 0; background: var(--board); color: var(--ink); font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; }
 button, input, textarea { font: inherit; color: inherit; }
-a { color: inherit; }
+/* a link keeps its text's colour; its underline is the accent's (D98) */
+a { color: inherit; text-decoration-color: var(--accent); }
 h1, h2, h3, p { margin: 0; }
-:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 code, .mono { font-family: var(--mono); font-size: 0.93em; }
 
@@ -140,7 +147,7 @@ button.bay-head { cursor: pointer; }
 .strip-intent { font-size: 14px; }
 .strip-now { font-size: 13px; color: var(--pencil); }
 .strip-now .tag { color: var(--state-ink); font-weight: 700; margin-right: 6px; }
-.strip-now.is-alarm .tag { color: var(--alarm); }
+.strip-now.is-alarm .tag { color: var(--alarm-ink); }
 .strip-side { align-items: flex-end; gap: 6px; }
 /* The age is in the strip twice and shown once (D79). In the side, below 981 px, it keeps room for its widest label — two
    digits and two syllables (10시간), two digits and a letter (59m) — so the clock never changes the room of what is beside
@@ -154,13 +161,14 @@ button.bay-head { cursor: pointer; }
 /* A strip that needs you is pulled out of the rack, the way a controller cocks a flight strip. */
 .strip.is-cocked { transform: translateX(-12px); grid-template-columns: 30px minmax(118px, 24%) minmax(0, 1fr) 62px; }
 .strip.is-cocked:hover { transform: translateX(-15px); }
-.strip.is-selected { box-shadow: inset 0 0 0 2px var(--ink); z-index: 1; }
+.strip.is-selected { box-shadow: inset 0 0 0 2px var(--accent); z-index: 1; }
 /* a report not yet seen: the dot before the name, which every layout shows (the intent gives way in some, UI-1) */
 /* (and the key sheet's guide draws it so, .read-dot) */
 .strip.is-unread .strip-call > b::before, .read-dot { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--land); margin-right: 7px; vertical-align: 1px; }
 .strip-flags { display: flex; gap: 5px; align-items: center; }
 .flag { font-size: 11px; line-height: 1; padding: 2px 4px; border: 1px solid currentColor; border-radius: 2px; color: var(--pencil); white-space: nowrap; }
-.flag.is-alarm { color: var(--alarm); }
+/* an alarm's letters in its ink, its frame (currentColor otherwise) in the alarm itself (D98) */
+.flag.is-alarm { color: var(--alarm-ink); border-color: var(--alarm); }
 .flag.is-hold { color: var(--hold-ink); }
 .flag.is-since { color: var(--air-ink); }
 .strip-glyph { font-size: 13px; line-height: 1; font-weight: 700; }
@@ -190,9 +198,9 @@ button.bay-head { cursor: pointer; }
 .btn:disabled { opacity: 0.45; cursor: default; }
 .btn.is-primary { background: var(--ink); color: var(--paper); }
 .btn.is-primary:hover { opacity: 0.88; }
-.btn.is-deny { border-color: var(--alarm); color: var(--alarm); }
+.btn.is-deny { border-color: var(--alarm); color: var(--alarm-ink); }
 .btn.is-small { padding: 2px 8px; font-size: 12px; }
-.linkish { background: none; border: 0; padding: 0; color: var(--pencil); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.linkish { background: none; border: 0; padding: 0; color: var(--pencil); text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 3px; cursor: pointer; }
 .linkish:hover { color: var(--ink); }
 /* a target in the deck and the briefing is at least 24 px each way (WCAG 2.5.8) and takes no more of its line than it did */
 .deck-pane button.linkish { min-width: 24px; min-height: 24px; margin-block: -3px; }
@@ -201,12 +209,12 @@ button.bay-head { cursor: pointer; }
 .sheet { background: var(--paper); border: 1px solid var(--rule); }
 .cmd { font-family: var(--mono); font-size: 12.5px; background: var(--inset); padding: 6px 9px; border: 1px solid var(--rule); white-space: pre-wrap; word-break: break-all; display: block; }
 /* A character in a command that would reorder the text around it, shown as its code point instead: not text the command shows, a mark. */
-.bidi { color: var(--alarm); background: var(--alarm-wash); outline: 1px dashed var(--alarm); outline-offset: -1px; border-radius: 2px; padding: 0 2px; font-weight: 700; white-space: nowrap; }
+.bidi { color: var(--alarm-ink); background: var(--alarm-wash); outline: 1px dashed var(--alarm); outline-offset: -1px; border-radius: 2px; padding: 0 2px; font-weight: 700; white-space: nowrap; }
 .empty { padding: 28px 4px; color: var(--pencil); max-width: 52ch; }
 .empty h2 { font-size: 16px; color: var(--ink); margin-bottom: 6px; }
 .empty p + p, .empty .cmd { margin-top: 8px; }
 .empty .cmd + p { margin-top: 8px; }
-.form-error { color: var(--alarm); font-size: 13px; }
+.form-error { color: var(--alarm-ink); font-size: 13px; }
 p.form-error { margin-top: 6px; }
 .notice { margin-top: 14px; padding: 8px 12px; background: var(--hold-wash); color: var(--hold-ink); border: 1px solid var(--rail); font-size: 13px; overflow-wrap: anywhere; }
 .notice.is-alarm { background: var(--alarm-wash); color: var(--ink); border-color: var(--alarm); }
@@ -239,7 +247,7 @@ p.form-error { margin-top: 6px; }
 .queue-title { margin-left: 12px; color: var(--pencil); }
 .queue-what { font-size: 15px; margin-top: 1px; overflow-wrap: anywhere; }
 .queue-what .tag { font-weight: 700; color: var(--state-ink); margin-right: 8px; }
-.lv-2 .queue-what .tag { color: var(--alarm); }
+.lv-2 .queue-what .tag { color: var(--alarm-ink); }
 .queue-act { display: flex; align-items: center; gap: 8px; padding: 11px 14px 11px 0; }
 .queue-age { font-size: 12px; color: var(--pencil); white-space: nowrap; }
 .section-head { display: flex; align-items: baseline; gap: 10px; margin: 30px 0 10px; }
@@ -247,7 +255,7 @@ p.form-error { margin-top: 6px; }
 .section-head .muted { font-size: 13px; }
 .health { margin-top: 30px; font-size: 13px; color: var(--pencil); display: grid; gap: 3px; overflow-wrap: anywhere; }
 .health b { color: var(--ink); font-weight: 400; }
-.health-bad { color: var(--alarm); }
+.health-bad { color: var(--alarm-ink); }
 .health ul { margin: 2px 0 0; padding-left: 18px; }
 .archive > .muted { max-width: 70ch; margin-bottom: 12px; }
 
@@ -323,8 +331,8 @@ p.form-error { margin-top: 6px; }
 .gauge.is-wide { flex: 2 1 264px; }
 .gauge dd small.checks { flex-basis: 100%; display: flex; gap: 2px 12px; flex-wrap: wrap; font-size: 13px; }
 .gauge dd small.line { flex-basis: 100%; overflow-wrap: anywhere; }
-.ck-pass { color: var(--land-ink); } .ck-old, .ck-masked { color: var(--hold-ink); } .ck-fail { color: var(--alarm); }
-.ev-verified { color: var(--land-ink); } .ev-stale, .ev-none, .ev-unclear { color: var(--hold-ink); } .ev-failing { color: var(--alarm); } .ev-na { color: var(--pencil); font-weight: 400; }
+.ck-pass { color: var(--land-ink); } .ck-old, .ck-masked { color: var(--hold-ink); } .ck-fail { color: var(--alarm-ink); }
+.ev-verified { color: var(--land-ink); } .ev-stale, .ev-none, .ev-unclear { color: var(--hold-ink); } .ev-failing { color: var(--alarm-ink); } .ev-na { color: var(--pencil); font-weight: 400; }
 
 .compose { margin-top: 16px; padding: 12px 14px; }
 .compose h2 { font-size: 14px; font-weight: 700; }
@@ -392,7 +400,7 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 
 .tabs { display: flex; gap: 2px; margin-top: 22px; border-bottom: 1px solid var(--rail); overflow-x: auto; }
 .tab { background: none; border: 0; border-bottom: 3px solid transparent; padding: 7px 12px; cursor: pointer; color: var(--pencil); white-space: nowrap; }
-.tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ink); font-weight: 700; }
+.tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 700; }
 .tab .n { font-size: 12px; color: var(--pencil); margin-left: 5px; font-weight: 400; }
 .tabpanel { padding-top: 14px; }
 
@@ -406,7 +414,7 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .turn-wake { color: var(--pencil); font-style: italic; }
 .turn-wake + span::before { content: " — "; }
 .turn-stats { font-size: 12px; color: var(--pencil); margin-top: 4px; display: flex; gap: 12px; flex-wrap: wrap; }
-.turn-stats .bad { color: var(--alarm); font-weight: 700; }
+.turn-stats .bad { color: var(--alarm-ink); font-weight: 700; }
 .turn-state { font-size: 12px; color: var(--pencil); white-space: nowrap; padding-top: 2px; }
 .turn-body { border-top: 1px solid var(--rule); padding: 6px 14px 12px 0; }
 .phase { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 10px; padding: 6px 0; position: relative; }
@@ -425,7 +433,8 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .chip b { font-weight: 700; }
 .chip .what { color: var(--pencil); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 34ch; }
 .chip.has-error { border-color: var(--alarm); }
-.chip.has-error svg, .chip.has-error b { color: var(--alarm); }
+.chip.has-error svg { color: var(--alarm); }
+.chip.has-error b { color: var(--alarm-ink); }
 .chip.is-open-call { border-style: dashed; border-color: var(--air); }
 .items { margin: 6px 0 2px; border: 1px solid var(--rule); background: var(--paper); }
 .item { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; padding: 5px 9px; border-top: 1px solid var(--rule); font-size: 12.5px; align-items: baseline; }
@@ -433,7 +442,7 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .item-main { min-width: 0; overflow-wrap: anywhere; }
 .item-main .mono { color: var(--ink); }
 .item-head { display: block; color: var(--pencil); white-space: pre-wrap; max-height: 5.4em; overflow: hidden; }
-.item.is-error .item-head { color: var(--alarm); }
+.item.is-error .item-head { color: var(--alarm-ink); }
 .item-ms { color: var(--pencil); white-space: nowrap; }
 .fold { margin: 4px 0 4px 44px; font-size: 13px; }
 .report { margin: 8px 0 0 44px; padding: 10px 12px; background: var(--land-wash); border-left: 4px solid var(--land); }
@@ -454,7 +463,7 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .table .run-head th { background: var(--inset); color: var(--pencil); border-top: 1px solid var(--rule); white-space: normal; overflow-wrap: anywhere; }
 .run-head b { color: var(--ink); font-size: 13px; margin: 0 8px 0 4px; }
 .run-state { font-size: 13px; font-weight: 700; margin-right: 8px; }
-.plus { color: var(--land-ink); } .minus { color: var(--alarm); }
+.plus { color: var(--land-ink); } .minus { color: var(--alarm-ink); }
 .ledger { list-style: none; margin: 0; padding: 0; background: var(--paper); border: 1px solid var(--rule); }
 .ledger li { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 0 10px; padding: 9px 14px 9px 0; border-top: 1px solid var(--rule); }
 .ledger li:first-child { border-top: 0; }
@@ -535,28 +544,50 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 .app.w-l .strip.is-cocked .fuel-bar, .app.w-m .strip.is-cocked .fuel-bar { left: 28px; }
 .app.w-m .strip-side .fuel > span:not(.fuel-bar) { display: none; }
 
-/* session faces (D83), drawn only where the viewer turned them on (web/js/faces.js): a still picture of the kind of work.
-   Its place comes with the switch and its picture later (rack.js Face: an empty element holds the place until then, or
-   for good when the picture does not load), and it is a decoration: it takes no height, and none of the room of what the
-   rack keeps to the end (D79: the state, the name and its project, the now-line, the marks). In a strip of the widest rack
-   it stands beside the intent — the dim line under the now-line, the first to give way — in a column of its own under the
-   start of the name; the name's row and the now-line's span that column. It is placed out of the flow in the column's
-   area (the strip, a grid, is its containing block), so it sizes no row. It takes the intent's first 30 px, and it goes
-   with the intent while a deck is open (the deck's head then shows the open session's); a strip whose intent draws nothing
-   (a title of white space: the row is its padding, lower than a face) draws none (rack.js). From 1920 px only, where the rack
-   is 422 px and wider (test/measure/rack-widths.mjs --faces: on narrower racks it cut more of the demo's intents). In the
-   deck's head it stands on the line of facts, before the name (after a loose permission mode's red badge, which leads the
-   line: deck.js), only where that line is one line that gives way at its end (wider than 980 px): the head keeps its
-   height and its title its width, and the end of the facts gives the face's 30 px (the folder first; all of them are in
-   the info sheet). */
+/* session faces (D95), drawn unless the viewer turned them off (web/js/faces.js, view.js): a still picture of the kind of
+   work, a 28 px disc of its head (rack.js Face: the picture zoomed 1.4 times and placed in the disc, faces.js faceCrop).
+   Its place comes with the switch and its picture later (an empty element holds the place until then, or for good when
+   the picture does not load), and it is a decoration: it takes no height, and none of a strip's rows. From 1200 px a
+   strip's tab column is 34 px (40 pulled out) and the disc stands in it, under the state's glyph, which moves to the
+   tab's top — with a deck open too. The column is 12 px wider than without faces, and the name, its project, the
+   now-line and the intent start 4 px after it, not 10: their words have 6 px less room. The demo's names and D79's long
+   names keep their lines (test/e2e/layout.test.js); a fleet's long name can end in an ellipsis where it is whole without
+   a face. Measured with the scroll bars drawn, at 1280×601, 1366×633 and 1536×737 in Korean and in English, ten long
+   names in each of the demo's seven strips: 3 of the 70 (strip, name) pairs are cut at each of those 6, 2 without faces
+   (test/e2e/faces.test.js holds it to one more and says the counts). The tab's colour around the disc is 1782 px² of a
+   70 px strip, 1551 without faces (+15 %); a 26 px tab the disc fills, or a 22 px tab with the disc over its edge, cut no
+   more names than without faces, but leave 80–83 % or 65–69 % of that colour, so the waiting signal shrinks (D95 partly
+   replaces D79). From 981 to 1199 px no strip draws one (D79 keeps that rack's names), nor below. In the deck's head
+   (from 981 px) it stands on the line of facts, before the name (after a loose permission mode's red badge, which leads
+   the line: deck.js): that line is one line that gives way at its end, and the disc reaches 4 px into the title line's
+   padding above and 5.25 px below, so it is no taller than the line's 18.75 px and the head keeps its height. */
 .strip-face, .deck-meta > .deck-face { display: none; }
-@media (min-width: 1920px) {
-  .app.w-xl .layout:not(.has-selection) .strip.has-face { grid-template-columns: 22px 32px minmax(0, 1fr) auto; grid-template-areas: "tab call call side" "tab now now now" "tab face intent intent"; }
-  .app.w-xl .layout:not(.has-selection) .strip.has-face.is-cocked { grid-template-columns: 28px 32px minmax(0, 1fr) auto; }
-  .app.w-xl .layout:not(.has-selection) .strip.has-face > .strip-face { display: block; position: absolute; grid-area: face; top: 0; bottom: 0; right: 0; width: 22px; height: 22px; margin: auto 0; }
-  .app.w-xl .layout:not(.has-selection) .strip.has-face .strip-intent { padding-left: 8px; }
-}
-.app.w-xl .deck-meta > .deck-face, .app.w-l .deck-meta > .deck-face, .app.w-m .deck-meta > .deck-face { display: block; flex: none; align-self: center; width: 22px; height: 22px; margin: -3px -4px -3px 0; }
+.app.w-xl .strip.has-face, .app.w-l .strip.has-face { grid-template-columns: 34px minmax(0, 1fr) auto; }
+.app.w-xl .strip.has-face.is-cocked, .app.w-l .strip.has-face.is-cocked { grid-template-columns: 40px minmax(0, 1fr) auto; }
+.app.w-xl .strip.has-face > .strip-tab, .app.w-l .strip.has-face > .strip-tab { place-items: start center; padding-top: 4px; }
+.app.w-xl .strip.has-face > .strip-call, .app.w-l .strip.has-face > .strip-call,
+.app.w-xl .strip.has-face > .strip-main > .strip-nowline, .app.w-l .strip.has-face > .strip-main > .strip-nowline,
+.app.w-xl .strip.has-face > .strip-main > .strip-intent, .app.w-l .strip.has-face > .strip-main > .strip-intent { padding-left: 4px; }
+.app.w-xl .strip.has-face > .strip-face, .app.w-l .strip.has-face > .strip-face {
+  display: block; position: absolute; left: 3px; bottom: 2px; width: 28px; height: 28px; border-radius: 50%; overflow: hidden; background: var(--paper); }
+.app.w-xl .strip.has-face.is-cocked > .strip-face, .app.w-l .strip.has-face.is-cocked > .strip-face { left: 6px; }
+.strip-face > img, .deck-face > img { position: absolute; display: block; max-width: none; }
+.app.w-l .strip.has-face .fuel-bar { left: 34px; }
+.app.w-l .strip.has-face.is-cocked .fuel-bar { left: 40px; }
+/* a resting session's face is as dim as its name */
+.app .strip.st-idle > .strip-face { opacity: 0.6; }
+.app.w-xl .deck-meta > .deck-face, .app.w-l .deck-meta > .deck-face, .app.w-m .deck-meta > .deck-face {
+  display: block; position: relative; flex: none; align-self: center; width: 28px; height: 28px; margin: -4px -2px -5.25px 0;
+  border-radius: 50%; overflow: hidden; background: var(--paper); }
+/* the tower's own face (D96, web/js/toolface.js): one on a screen where nothing waits — the empty rack, the quiet briefing
+   (beside its headline and subtitle, within their height), the locked page */
+.tool-face { display: block; flex: none; }
+.tool-face.is-rack, .tool-face.is-brief { width: 56px; height: 56px; }
+.tool-face.is-rack { margin: 0 0 10px -4px; }
+.tool-face.is-locked { width: 96px; height: 96px; margin: 0 0 12px -8px; }
+.brief-head.has-face { display: flex; align-items: center; gap: 14px; }
+.brief-head.has-face > .tool-face { margin: -4px 0; }
+.brief-head.has-face > div { flex: 1 1 auto; min-width: 0; }
 
 /* the rail: what is caught, jobs, memos, the briefing helper — docked as a third column, or a drawer over the page */
 /* docked, it stays in sight while the page scrolls, as the rack does */
@@ -691,7 +722,7 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .trow { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 0 6px; width: 100%; padding: 6px 8px 6px 0; background: none; border: 0; border-top: 1px solid var(--rule); text-align: left; cursor: pointer; position: relative; color: var(--ink); }
 .flow-tools + .trow, .flow-tools + .flow-more + .trow { border-top: 0; }
 .trow:hover { background: var(--inset); }
-.trow.is-selected { background: var(--inset); box-shadow: inset 3px 0 0 var(--ink); }
+.trow.is-selected { background: var(--inset); box-shadow: inset 3px 0 0 var(--accent); }
 .trow.is-unread::after { content: ""; position: absolute; right: 0; top: 4px; bottom: 4px; width: 3px; background: var(--land); }
 .trow-n { text-align: right; color: var(--faint); font-weight: 700; font-size: 12.5px; padding-top: 1px; }
 .trow-main { min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 5px; }
@@ -739,9 +770,13 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .info-list dt, .key-list dt { color: var(--pencil); }
 .info-list dd, .key-list dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
 .key-list { margin-top: 10px; }
-/* The key sheet's guide to the screen (rack.js ReadGuide): a bay's glyph in its state's ink, a mark as the rack draws it. */
-.read-guide, .face-switch { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
-.read-guide h3, .face-switch h3 { font-size: 14px; font-weight: 700; }
+/* The key sheet (main.js KeySheet): its guide to the screen first (rack.js ReadGuide: a bay's glyph in its state's ink, a mark
+   as the rack draws it), then the keys under a rule, and where the view is changed. */
+.read-guide h3 { font-size: 14px; font-weight: 700; }
+.key-guide { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.key-view { margin-top: 10px; }
+/* a strip's face as the guide draws it: a disc on the paper */
+.read-face { display: inline-block; width: 14px; height: 14px; border-radius: 50%; background: var(--paper); border: 1px solid var(--pencil); vertical-align: middle; }
 .read-glyph { font-weight: 700; color: var(--state-ink); }
 .read-list .flag { display: inline-block; vertical-align: middle; }
 /* the context's line along a strip's bottom edge (.strip-side .fuel-bar at l and m), as the guide draws it */
@@ -750,13 +785,26 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .copyable { display: inline-flex; gap: 4px 8px; flex-wrap: wrap; align-items: baseline; min-width: 0; }
 .copyable .mono { overflow-wrap: anywhere; }
 
+/* the connection sheet's "what this tower reads" (clients.js, D100) */
+.cl-reads p { margin: 2px 0; font-size: 13px; overflow-wrap: anywhere; }
+
+/* the head's view (view.js, D97): the ◑ button (its word read out, not drawn) and its popover — not modal */
+.view { position: relative; }
+.view-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; min-width: 15rem; max-width: min(22rem, calc(100vw - 24px)); padding: 12px 14px;
+  background: var(--paper); border: 1px solid var(--rule); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14); font-size: 13px; white-space: normal; }
+.view-row { margin: 0; padding: 0; border: 0; min-width: 0; }
+.view-row + .view-row { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.view-row legend { padding: 0; font-weight: 700; }
+.view-choice { display: flex; align-items: center; gap: 6px; margin-top: 4px; cursor: pointer; }
+.view-row .muted { margin-top: 4px; font-size: 12px; }
+
 /* banners the door raises */
 .banner.is-alarm, .banner.is-claim { background: var(--alarm-wash); color: var(--ink); border-left: 6px solid var(--alarm); padding-left: 16px; display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: baseline; }
 .banner .linkish { font-size: 12px; }
 
 /* the band: a clock on every request, one 64 px row for a single one-line command, a row each beyond five */
 .approval-clock { display: inline-block; min-width: 7.5ch; margin-left: 10px; font-size: 12px; font-weight: 400; color: var(--hold-ink); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
-.approval-clock.is-short { color: var(--alarm); font-weight: 700; }
+.approval-clock.is-short { color: var(--alarm-ink); font-weight: 700; }
 .approval h2 .approval-clock { float: right; }
 .approval.is-compact { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 12px; align-items: center; padding: 6px 22px 6px 16px; }
 .approval.is-compact .approval-line { min-width: 0; }

@@ -334,11 +334,15 @@ async function scrollBars(t) {
   return drawn;
 }
 
-/** The board in a browser that draws its scroll bars, its fonts loaded. */
-async function board(t, drawn, url, viewport, locale) {
+/**
+ * The board in a browser that draws its scroll bars, its fonts loaded. `faces`: null leaves the default (on, D95); '0' turns
+ * them off in this browser — D79's own baseline, which its invariants are checked in as well as with faces on.
+ */
+async function board(t, drawn, url, viewport, locale, faces = null) {
   const context = await drawn.newContext({ viewport, locale });
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
+  if (faces !== null) await context.addInitScript((v) => { try { localStorage.setItem('centaur.faces', v); } catch { /* no storage */ } }, faces);
   const page = await context.newPage();
   const seen = watchPage(page);
   await page.goto(url);
@@ -357,14 +361,16 @@ const rackNames = (page) => page.evaluate(() => [...document.querySelectorAll('.
   return { id: s.dataset.session, name: b.textContent, lines, shown: box.width > 1, cut: b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1 };
 }));
 
-test('the rack at the widths people use — 1024, and 1366 and 1536 (1366 at 100%, 1920 at 125%) — names every demo session whole, in at most two lines, with the scroll bars drawn, in Korean and English; below 1600 the header counts each bay by its glyph and number, its word in the count\'s title and read out', { timeout: 120_000 }, async (t) => {
+test('the rack at the widths people use — 1024, and 1366 and 1536 (1366 at 100%, 1920 at 125%) — names every demo session whole, in at most two lines, with the scroll bars drawn, in Korean and English, faces on (the default) and off; below 1600 the header counts each bay by its glyph and number, its word in the count\'s title and read out', { timeout: 180_000 }, async (t) => {
   const app = await start(t);
   const drawn = await scrollBars(t);
   const wrong = [];
+  for (const faces of [null, '0'])
   for (const locale of ['ko-KR', 'en-US']) {
     for (const [width, height] of [[1024, 633], [1366, 633], [1536, 737]]) {
-      const { page, problems } = await board(t, drawn, app.url, { width, height }, locale);
-      const at = `${locale} ${width}×${height}`;
+      const { page, problems } = await board(t, drawn, app.url, { width, height }, locale, faces);
+      if (faces === null && width >= 1200) await page.waitForSelector('.rack-pane .strip-face > img');
+      const at = `${locale} ${width}×${height} faces ${faces ?? 'on'}`;
       const names = await rackNames(page);
       if (names.length < 7) wrong.push(`${at}: ${names.length} strips`);
       for (const n of names) if (!n.shown || n.cut || n.lines > 2) wrong.push(`${at}: ${JSON.stringify(n)}`);
@@ -382,7 +388,7 @@ test('the rack at the widths people use — 1024, and 1366 and 1536 (1366 at 100
   assert.deepEqual(wrong, []);
 });
 
-test('names as a real fleet gives them — a 40-character name, and two that differ only in their last character — are whole in at most two lines at 1366 with the scroll bars drawn, in Korean and English, at the ages a fleet shows them (4 minutes to 2 days, the widest labels 10시간 and 25m among them), so the two are told apart (D79)', { timeout: 120_000 }, async (t) => {
+test('names as a real fleet gives them — a 40-character name, and two that differ only in their last character — are whole in at most two lines at 1366 with the scroll bars drawn, in Korean and English, at the ages a fleet shows them (4 minutes to 2 days, the widest labels 10시간 and 25m among them), faces on (the default) and off, so the two are told apart (D79)', { timeout: 180_000 }, async (t) => {
   const drawn = await scrollBars(t);
   const ids = [LONG_IDS.long, LONG_IDS.a, LONG_IDS.b];
   const wrong = [];
@@ -390,10 +396,12 @@ test('names as a real fleet gives them — a 40-character name, and two that dif
     const app = await start(t);
     writeLongNames(app.index.roots[0], Date.now() - age.back);
     await app.index.scan();
+    for (const faces of [null, '0'])
     for (const locale of ['ko-KR', 'en-US']) {
-      const { page, problems } = await board(t, drawn, app.url, { width: 1366, height: 633 }, locale);
+      const { page, problems } = await board(t, drawn, app.url, { width: 1366, height: 633 }, locale, faces);
       await page.locator(`.rack-pane a.strip[data-session="${LONG_IDS.b}"]`).waitFor();
-      const at = `${locale} at ${age.ko}`;
+      if (faces === null) await page.waitForSelector(`.rack-pane a.strip[data-session="${LONG_IDS.b}"] > .strip-face > img`);
+      const at = `${locale} at ${age.ko} faces ${faces ?? 'on'}`;
       // the age the fixture was written for is the one the rack shows
       assert.equal(await page.locator(`.rack-pane a.strip[data-session="${LONG_IDS.long}"] .strip-time:visible`).textContent(), age[locale.slice(0, 2)], at);
       const names = await rackNames(page);
@@ -487,21 +495,23 @@ const clockMoves = (page, labels, quiet) => page.evaluate(([labels, quiet]) => {
   return { strips: strips.length, quiet: !!q && q.classList.contains('st-working') && q.querySelector('.strip-now').textContent === '', out };
 }, [labels, quiet]);
 
-test('the clock does not move the rack (D79): with every strip\'s age set to each label a session takes, from 방금 to 30일 (now to 30d), each strip is as high and its name as wide as before, and the now-line\'s row runs into nothing — from 981 px the age ends it in its own width, so only the now-line\'s ellipsis moves —, a working session that has said nothing yet among them, at 1920, 1366, 1024, 720 and 390 in Korean and English with the scroll bars drawn, from 981 px with a deck open too — only what happens to a session moves its strip', { timeout: 240_000 }, async (t) => {
+test('the clock does not move the rack (D79): with every strip\'s age set to each label a session takes, from 방금 to 30일 (now to 30d), each strip is as high and its name as wide as before, and the now-line\'s row runs into nothing — from 981 px the age ends it in its own width, so only the now-line\'s ellipsis moves —, a working session that has said nothing yet among them, at 1920, 1366, 1024, 720 and 390 in Korean and English with the scroll bars drawn, from 981 px with a deck open too, faces on (the default) and off — only what happens to a session moves its strip', { timeout: 360_000 }, async (t) => {
   const app = await start(t);
   writeLongNames(app.index.roots[0]);
   writeQuiet(app.index.roots[0]);
   await app.index.scan();
   const drawn = await scrollBars(t);
   const wrong = [];
+  for (const faces of [null, '0'])
   for (const locale of ['ko-KR', 'en-US']) {
     for (const [width, height] of [[1920, 1080], [1366, 633], [1024, 633], [720, 1024], [390, 844]]) {
-      const { page, problems } = await board(t, drawn, app.url, { width, height }, locale);
+      const { page, problems } = await board(t, drawn, app.url, { width, height }, locale, faces);
       await page.locator(`.rack-pane a.strip[data-session="${LONG_IDS.b}"]`).waitFor();
       await page.locator(`.rack-pane a.strip[data-session="${QUIET}"]`).waitFor();
+      if (faces === null && width >= 1200) await page.waitForSelector(`.rack-pane a.strip[data-session="${QUIET}"] > .strip-face > img`);
       for (const opened of width > 980 ? [null, DEMO(7)] : [null]) {
         if (opened) { await deck(page, opened); await frames(page); }
-        const at = `${locale} ${width}${opened ? ' with a deck open' : ''}`;
+        const at = `${locale} ${width}${opened ? ' with a deck open' : ''} faces ${faces ?? 'on'}`;
         const moved = await clockMoves(page, AGE_LABELS[locale], QUIET);
         if (moved.strips < 11) wrong.push(`${at}: ${moved.strips} strips`);
         if (!moved.quiet) wrong.push(`${at}: the session that has said nothing yet is not a working strip with an empty now-line`);
