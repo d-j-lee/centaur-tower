@@ -120,7 +120,7 @@ test('a snapshot carries a decided approval\'s rule and why, decision, actor and
     const html = (await import('node:fs')).readFileSync(out, 'utf8');
     const data = JSON.parse(/window\.__CENTAUR_SNAPSHOT__ = (.*?);<\/script>/s.exec(html)[1]);
     const [decided, handed] = Object.values(data.sessions)[0].approvalsDecided;
-    assert.deepEqual(Object.keys(decided).sort(), ['decidedAt', 'decidedBy', 'decision', 'grants', 'head', 'id', 'length', 'lines', 'requestedAt', 'rule', 'sessionId', 'tool', 'why'], `redact: ${redact}`);
+    assert.deepEqual(Object.keys(decided).sort(), ['decidedAt', 'decidedBy', 'decision', 'grants', 'head', 'id', 'length', 'lines', 'requestedAt', 'rule', 'sessionId', 'stopped', 'tool', 'why'], `redact: ${redact}`);
     assert.deepEqual([decided.rule, decided.decision, decided.lines, decided.why], ['network', 'deny', 1, 'network call']);
     assert.deepEqual([handed.decision, handed.note], ['withdrawn', 'unwatched'], 'the reason a request went back to the terminal is the tower\'s word, not the human\'s: it goes');
     assert.ok(!html.includes('010-1234-5678') && !html.includes('call Kim'), 'the note stays on this machine');
@@ -362,4 +362,147 @@ test('the tower\'s own telemetry lines (Stopped, Answered, Wait) are read but no
   await index.scan();
   const after = await index.detail(f.id);
   assert.deepEqual([after.hook.count, after.hook.last, after.hook.endedAt], [2, { event: 'SessionEnd', ts: at + 4000 }, at + 4000]);
+});
+
+// ── the observation hooks, folded (D86) ─────────────────────────────────────────────────────────────────────────────
+test('Notification\'s elicitation types open an MCP input wait per scope, closed by its end, by the tool finishing in that scope, and by an Interrupt', async () => {
+  const f = fake().prompt('go').say('working');
+  const { index } = await indexOf([f], { now: f.clock + MIN });
+  const at = f.clock;
+  const ev = (ts, event, extra = {}) => index.state.appendEvent(f.id, { ts: at + ts, event, ...extra });
+  const hook = async () => { await index.scan(); return (await index.detail(f.id)).hook; };
+  ev(1000, 'Notification', { notification_type: 'elicitation_dialog' });
+  ev(2000, 'Notification', { notification_type: 'elicitation_url_dialog', agent_id: 'a1' });
+  assert.equal((await hook()).elicitSince, at + 1000, 'the earliest open wait');
+  ev(3000, 'Notification', { notification_type: 'elicitation_complete' });
+  assert.equal((await hook()).elicitSince, at + 2000, 'the main wait closed; the subagent\'s is still open');
+  ev(4000, 'PostToolBatch', { tool_use_ids: [], agent_id: 'a1' });
+  assert.equal((await hook()).elicitSince, null, 'the subagent\'s tool finished in its scope');
+  ev(5000, 'Notification', { notification_type: 'elicitation_dialog' });
+  ev(6000, 'Notification', { notification_type: 'elicitation_response' });
+  assert.equal((await hook()).elicitSince, null, 'a response closes it too');
+  ev(7000, 'Notification', { notification_type: 'elicitation_dialog' });
+  ev(8000, 'PostToolUse', { tool_use_id: 't1', agent_id: 'other' });
+  assert.equal((await hook()).elicitSince, at + 7000, 'a tool finishing in another scope does not');
+  ev(9000, 'UserPromptSubmit');
+  assert.equal((await hook()).elicitSince, null);
+  ev(10000, 'Notification', { notification_type: 'elicitation_dialog' });
+  ev(11000, 'Interrupt', { source: 'user', reason: 'stop', via: 'terminal' });
+  assert.equal((await hook()).elicitSince, null);
+});
+
+test('the quota notifications are kept as the last one with its time; an Interrupt of the main session is kept and clears its permission prompts; SessionStart forgets both', async () => {
+  const f = fake().prompt('go').say('working');
+  const { index } = await indexOf([f], { now: f.clock + MIN });
+  const at = f.clock;
+  const ev = (ts, event, extra = {}) => index.state.appendEvent(f.id, { ts: at + ts, event, ...extra });
+  const hook = async () => { await index.scan(); return (await index.detail(f.id)).hook; };
+  for (const [i, kind] of ['fired', 'stale', 'disabled'].entries()) {
+    ev(1000 + i, 'Notification', { notification_type: `quota_auto_resume_${kind}` });
+    assert.deepEqual((await hook()).quota, { kind, ts: at + 1000 + i }, kind);
+  }
+  ev(2000, 'Notification', { notification_type: 'quota_auto_resume_something_new' });
+  assert.equal((await hook()).quota.kind, 'disabled', 'a type not known here changes nothing');
+  ev(3000, 'PreToolUse', { tool_name: 'Bash', tool_use_id: 't1', input_hash: 'h' });
+  ev(3100, 'PermissionRequest', { tool_name: 'Bash', input_hash: 'h' });
+  assert.equal((await hook()).permissionSince, at + 3100);
+  ev(4000, 'Interrupt', { source: 'user', reason: 'stop', via: 'terminal', agent_id: 'a1' });
+  assert.deepEqual([(await hook()).interruptedAt, (await hook()).permissionSince], [null, at + 3100], 'a subagent\'s interrupt is not the session\'s');
+  ev(5000, 'Interrupt', { source: 'user', reason: 'stop', via: 'terminal' });
+  const h = await hook();
+  assert.deepEqual([h.interruptedAt, h.permissionSince], [at + 5000, null]);
+  ev(6000, 'SessionStart', { source: 'resume' });
+  const s = await hook();
+  assert.deepEqual([s.interruptedAt, s.quota], [null, null]);
+});
+
+test('a StopFailure of the main session ends its turn as the hooks saw it: its permission prompts and MCP input waits close', async () => {
+  const f = fake().prompt('go').say('working');
+  const { index } = await indexOf([f], { now: f.clock + MIN });
+  const at = f.clock;
+  const ev = (ts, event, extra = {}) => index.state.appendEvent(f.id, { ts: at + ts, event, ...extra });
+  ev(1000, 'Notification', { notification_type: 'permission_prompt' });
+  ev(1100, 'Notification', { notification_type: 'elicitation_dialog' });
+  await index.scan();
+  assert.ok((await index.detail(f.id)).hook.permissionSince !== null);
+  ev(2000, 'StopFailure', { error: 'rate_limit', agent_id: 'a1' });
+  await index.scan();
+  assert.ok((await index.detail(f.id)).hook.permissionSince !== null, 'a subagent\'s failure is not the session\'s');
+  ev(3000, 'StopFailure', { error: 'rate_limit' });
+  await index.scan();
+  const h = (await index.detail(f.id)).hook;
+  assert.deepEqual([h.permissionSince, h.elicitSince, h.count], [null, null, 4]);
+});
+
+test('the tower\'s Stopped line: the main session\'s is kept as stoppedAt, one at a permission check closes that scope\'s prompts — not counted, so it enters the signature itself (D86)', async () => {
+  const f = fake().prompt('go').say('working');
+  const { index } = await indexOf([f], { now: f.clock + MIN });
+  const at = f.clock;
+  const ev = (ts, event, extra = {}) => index.state.appendEvent(f.id, { ts: at + ts, event, ...extra });
+  ev(1000, 'PreToolUse', { tool_name: 'Write', tool_use_id: 't1', input_hash: 'h' });
+  ev(1100, 'PermissionRequest', { tool_name: 'Write', input_hash: 'h' });
+  await index.scan();
+  assert.equal((await index.detail(f.id)).hook.permissionSince, at + 1100);
+  ev(1200, 'Stopped', { via: 'PermissionRequest' });
+  assert.deepEqual(await index.scan(), [f.id], 'the scan reports the change though hook.count did not move');
+  const h = (await index.detail(f.id)).hook;
+  assert.deepEqual([h.count, h.stoppedAt, h.permissionSince], [2, at + 1200, null]);
+  ev(1300, 'Stopped', { via: 'PostToolBatch', agent_id: 'a1' });
+  await index.scan();
+  assert.equal((await index.detail(f.id)).hook.stoppedAt, at + 1200, 'a subagent stopped is not the session stopped');
+});
+
+test('the status is given the folded observations and whether the session continues by itself after a usage limit: injected, not known by default (D87)', async () => {
+  const cli = fake().prompt('go').say('working');
+  const remote = fake({ entrypoint: 'remote' }).prompt('go').say('working');
+  const headless = fake().headless().prompt('go').say('working');
+  const { index } = await indexOf([cli, remote, headless]);
+  const ctxOf = (idx, f) => { const e = idx.entries.get(f.id); return idx.statusCtx(e, idx.agentRows(e)); };
+  assert.deepEqual([cli, remote, headless].map((f) => ctxOf(index, f).autoContinue), [null, null, false], 'without the setting reader: not known, but a headless session never waits');
+  const asked = [];
+  const told = await indexOf([cli, remote, headless], { now: cli.clock + MIN, autoContinue: ({ cwd }) => { asked.push(cwd); return true; } });
+  assert.deepEqual([cli, remote, headless].map((f) => ctxOf(told.index, f).autoContinue), [true, null, false]);
+  assert.ok(asked.length > 0 && asked.every((cwd) => cwd === '/work/shop-api'), 'asked for the interactive session alone, with where it runs');
+  const broken = await indexOf([cli], { autoContinue: () => { throw new Error('unreadable'); } });
+  assert.equal(ctxOf(broken.index, cli).autoContinue, null);
+  const at = cli.clock;
+  told.index.state.appendEvent(cli.id, { ts: at, event: 'Notification', notification_type: 'elicitation_dialog' });
+  told.index.state.appendEvent(cli.id, { ts: at + 1, event: 'Notification', notification_type: 'quota_auto_resume_stale' });
+  told.index.state.appendEvent(cli.id, { ts: at + 2, event: 'Interrupt', source: 'user' });
+  told.index.state.appendEvent(cli.id, { ts: at + 3, event: 'Notification', notification_type: 'elicitation_dialog' });
+  await told.index.scan();
+  const { hook } = ctxOf(told.index, cli);
+  assert.deepEqual([hook.elicitSince, hook.quota, hook.interruptedAt], [at + 3, { kind: 'stale', ts: at + 1 }, at + 2]);
+});
+
+test('a row carries when its last approval request went back to the terminal unwatched, and its stop state; a change to either is reported by the scan', async () => {
+  const f = fake().prompt('배포해줘').say('준비합니다.');
+  const now = f.clock + MIN;   // at work: a resting session ends an armed stop (C19)
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const state = new State(tmpDir('centaur-home-'), () => now);
+  const desk = new Desk({ state, clock: () => now });
+  const index = new Index({ roots: [root], state, desk, now: () => now, isAlive: () => true });
+  await index.scan();
+  assert.equal(rowOf(index, f.id).status.state, 'working');
+  assert.deepEqual([rowOf(index, f.id).gaveBackAt, rowOf(index, f.id).stop], [null, null]);
+  desk.withdrawApproval(desk.requestApproval({ sessionId: f.id, tool: 'Bash', command: 'git push -f', rule: 'force-push' }).id, 'unwatched');
+  assert.deepEqual(await index.scan(), [f.id]);
+  assert.equal(rowOf(index, f.id).gaveBackAt, now);
+  desk.armStop(f.id, { by: '페이지' });
+  assert.deepEqual(await index.scan(), [f.id]);
+  assert.equal(rowOf(index, f.id).stop, 'armed');
+  desk.stopFor(f.id, { via: 'PostToolBatch' });
+  assert.deepEqual(await index.scan(), [f.id]);
+  assert.equal(rowOf(index, f.id).stop, 'applied');
+});
+
+test('a decided approval\'s head says when a stop settled it', async () => {
+  const f = fake().prompt('배포해줘').say('준비합니다.');
+  const { index } = await indexOf([f]);
+  index.desk.requestApproval({ sessionId: f.id, tool: 'Bash', command: 'git push -f', rule: 'force-push' });
+  index.desk.armStop(f.id, { by: '페이지' });
+  index.desk.decideApproval(index.desk.requestApproval({ sessionId: f.id, tool: 'Bash', command: 'rm -rf build', rule: 'rm-recursive' }).id, 'deny', 'stopped');
+  const [stopped, denied] = (await index.detail(f.id)).approvalsDecided;
+  assert.deepEqual([stopped.decision, stopped.stopped, denied.decision, denied.stopped], ['deny', true, 'deny', false]);
 });

@@ -20,7 +20,16 @@ const MAX_SEGMENT = 4000;
 const MAX_APPROVAL_BODY = 256 * 1024;
 const MAX_GATE_SEC = 600;
 // The hook events that ask for context. `via` ends up in the UI, so nothing else is stored.
-const CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'PostToolBatch', 'Stop', 'SessionStart']);
+const CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'PostToolBatch', 'Stop', 'SessionStart', 'PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
+// The points that only ask whether to stop or report a turn's end: no directive is handed out at them (the claim table).
+const NO_CLAIM = new Set(['PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
+/**
+ * A turn's end a hook reports (`ended.by`), the point it reports it at, and the words an Interrupt may add
+ * (hooks.md "Interrupt", document grade): anything else ends nothing (D85, D86).
+ */
+const ENDED_AT = { stop: 'Stop', stopFailure: 'StopFailure', interrupt: 'Interrupt', prompt: 'UserPromptSubmit' };
+const INTERRUPT_SOURCES = new Set(['user', 'session', 'system']);
+const MAX_AGENT_ID = 200;
 const HUMANS = ['page', 'console', 'terminal'];
 
 /** The status each refusal of the desk is answered with. */
@@ -328,44 +337,71 @@ const budgetBeside = (star) => Math.max(0, CLAIM_BUDGET - (star ? star.text.leng
 /** Whether the request says which version of the hooks sent it (src/hooks/hook.js pluginVersion). */
 const reportsVersion = (headers) => typeof headers?.['x-centaur-hook-version'] === 'string' && /^[0-9A-Za-z.+-]{1,40}$/.test(headers['x-centaur-hook-version']);
 
+/**
+ * The turn's end a hook reports, read as words only and taken only at the point that reports it: `{by, source}` or null.
+ * An Interrupt's source is one of its listed words, else null.
+ */
+function endedOf(value, via) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value) || ENDED_AT[value.by] !== via) return null;
+  return { by: value.by, source: via === 'Interrupt' && INTERRUPT_SOURCES.has(value.source) ? value.source : null };
+}
+
 function hookRoutes() {
   return [{
+    // What a hook may collect at one of its points, in this order (D85): (1) whether to stop — `want.control` — taken at
+    // a tool call, a tool batch's end or a permission check, only read at a turn's end; (2) the turn's end it reports
+    // (`ended`), which ends a live stop; (3) the items it may hand out, none of them for a subagent and none over a stop
+    // that was live at this point: at a Stop the first turn-end item is held as `stopped` instead, even for a hook that
+    // asked for no control (an older one), and the release guard holds for a turn stopped since the human prompted.
     name: 'hook.context', method: 'POST', path: '/hook/context', scope: 'hook', actors: ['hook'], remote: true,
     run: async (ctx, { headers } = {}) => {
       const body = await ctx.readJson();
       if (!ctx.isSafeId(body.sessionId)) throw new ctx.HttpError(400, 'invalid session id');
       const id = body.sessionId;
       const { desk } = ctx;
-      // The human can only leave things for sessions the tower shows, so for any other id there is nothing to hand out.
+      // The human can only leave things for sessions the tower shows, so for any other id there is nothing to hand out —
+      // nor any stop: the answer is the one it always was (no `control` is no stop to a hook).
       if (ctx.index?.entries?.has?.(id) !== true) return { status: 200, body: { directives: [], northStar: null, watching: desk.watching(), held: [] } };
       const want = body.want !== null && typeof body.want === 'object' ? body.want : {};
       const via = CONTEXT_EVENTS.has(body.via) ? body.via : 'unknown';
+      const agentId = typeof body.agentId === 'string' && body.agentId && body.agentId.length <= MAX_AGENT_ID ? body.agentId : null;
       const policy = (typeof ctx.policy === 'function' ? ctx.policy() : null) ?? ctx.state.config();
       const held = [];
       let directives = [];
       const star = want.northStar ? northStarFor(ctx, id, reportsVersion(headers)) : null;
+      // (1) The stop, for a hook that asks; (2) the turn's end it reports.
+      const stop = want.control === true && typeof desk.stopFor === 'function' ? desk.stopFor(id, { via, agentId }) : null;
+      const live = () => !agentId && typeof desk.stopState === 'function' && desk.stopState(id) !== null;
+      const liveAtEnd = via === 'Stop' && live();
+      const ended = endedOf(body.ended, via);
+      if (ended && typeof desk.turnEnded === 'function') desk.turnEnded(id, { via, source: ended.source });
+      // Live at this point: at a Stop, before the report ended it (the turn ended under it); elsewhere, after — the
+      // human's next prompt that ended a stop a hook took carries the items that waited.
+      const stopped = via === 'Stop' ? liveAtEnd : live();
       // The switches hold at the tower too: a hook from another version cannot get round them.
       const off = (via === 'Stop' && policy.directives?.onStop === false) || (via === 'PostToolBatch' && policy.directives?.midTurn === false);
       // `want.directives`: now items (and a turn-end item at Stop); `want.turnEnd` alone: a turn-end item only.
-      const wantsNow = want.directives === true;
-      const wantsTurnEnd = via === 'Stop' && (wantsNow || want.turnEnd === true);
-      if ((wantsNow || wantsTurnEnd) && !off) {
+      const wantsNow = want.directives === true && !stopped;
+      const wantsTurnEnd = via === 'Stop' && (want.directives === true || want.turnEnd === true);
+      if ((wantsNow || wantsTurnEnd) && !off && !agentId && !NO_CLAIM.has(via)) {
         const stopActive = body.stopActive === true || !wantsNow;
         let release;
-        if (via === 'Stop') {
+        if (via === 'Stop' && stopped) release = { ok: false, why: 'stopped' };
+        else if (via === 'Stop') {
           // The human's last prompt as the transcript shows it now, not as the index last polled it.
           await refresh(ctx, id);
           const facts = desk.turnFacts(id, { lastPromptTs: ctx.index.facts?.(id)?.lastPromptTs ?? null });
           // Only an explicit "not a question" releases; a hook that does not say holds for `unknown_end`.
           const question = endOf(body.endsOnQuestion);
-          release = () => releaseFor({ chain: policy.directives?.chain, chainUsed: facts.chainUsed, endsOnQuestion: question, deniedSince: facts.deniedSince, withdrawnSince: facts.withdrawnSince, passedOnly: facts.passedOnly });
+          const stoppedSince = typeof desk.stoppedSince === 'function' && desk.stoppedSince(id);
+          release = () => releaseFor({ chain: policy.directives?.chain, chainUsed: facts.chainUsed, stoppedSince, endsOnQuestion: question, deniedSince: facts.deniedSince, withdrawnSince: facts.withdrawnSince, passedOnly: facts.passedOnly });
         }
         // The items and the star share the hook's one context: the star's room comes off the items' budget.
         const budget = want.northStar ? budgetBeside(star) : undefined;
         directives = desk.claim(id, { via, stopActive, release, held, budget });
       }
-      if (directives.length || held.length) ctx.broadcast('change', { ids: [id] });
-      return { status: 200, body: { directives, northStar: star, watching: desk.watching(), held } };
+      if (directives.length || held.length || stop || ended) ctx.broadcast('change', { ids: [id] });
+      return { status: 200, body: { directives, northStar: star, watching: desk.watching(), held, control: { stop } } };
     },
   }, {
     // The gate files an approval request. The record's `deadline` is the end the hook really waits for: requestedAt plus
@@ -388,6 +424,13 @@ function hookRoutes() {
         grants: grantsOf(body.grants),
       };
       const { desk } = ctx;
+      // A stop is live: nothing is filed for the human to decide, the gate is told to stop the turn, and the stop is taken
+      // here — this request is the gate's stop check (D85).
+      if (typeof desk.stopState === 'function' && desk.stopState(body.sessionId) !== null) {
+        desk.stopFor(body.sessionId, { via: 'PreToolUse', agentId: request.agentId });
+        ctx.broadcast('change', { ids: [body.sessionId] });
+        return { status: 200, body: { id: null, watching: desk.watching(), stop: true } };
+      }
       if (!desk.watching()) {
         // Nobody is looking at the tower: record that it was asked (while there is room), and hand the question back at once.
         // Under gate.whenUnwatched "pass" the hook asks nothing in the terminal: the gate steps aside to Claude Code's own
