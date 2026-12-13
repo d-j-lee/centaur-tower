@@ -17,7 +17,7 @@ jobs:
   check:
     name: check (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20   # a hang fails here in minutes rather than after GitHub's six hours
+    timeout-minutes: 30   # a hang fails here in minutes rather than after GitHub's six hours
     strategy:
       fail-fast: false
       matrix:
@@ -53,6 +53,24 @@ jobs:
           set +e
           node scripts/test.js unit 2>&1 | tee ci-unit.log
           exit "${PIPESTATUS[0]}"
+      # The unit tests again where local midnight falls between a fixture's now and the hours after it: New Zealand in its
+      # summer (UTC+13) and UTC-12. A test that expects a bare "01:00" where the code rightly prints "12/14 01:00" fails
+      # only there, and this runner's zone is UTC. Linux only: Windows does not read TZ. Under the unit tests' own
+      # condition; each run streamed and appended, under a line naming its zone, to the log the report quotes; each run's
+      # exit status decides the step, not tee's (test/unit/ci.test.js).
+      - name: unit tests in far time zones
+        if: ${{ runner.os == 'Linux' && !cancelled() && (steps.check.outcome == 'success' || steps.check.outcome == 'failure') }}
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set +e
+          status=0
+          for zone in Pacific/Auckland Etc/GMT+12; do
+            echo "--- TZ=$zone" | tee -a ci-unit.log
+            TZ="$zone" node scripts/test.js unit 2>&1 | tee -a ci-unit.log
+            [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
+          done
+          exit $status
       # GitHub runs a bash step under -e and pipefail: a grep that finds no failure (1) or is cut off by head (141)
       # would end the report before it is posted, so nothing in it may end it (set +e). test/unit/ci.test.js runs it.
       - name: report the failure on the pull request
