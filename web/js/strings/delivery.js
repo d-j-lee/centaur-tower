@@ -99,7 +99,7 @@ export const en = {
   'nt.send.keys.answer': 'Ctrl+Enter as a directive after the answer · Alt+Enter at turn end',
   'nt.send.keys.wake': 'Ctrl+Enter wake and send · Alt+Enter at turn end',
   'nt.send.keys.ack': 'Ctrl+Enter goes to the confirm button · Alt+Enter at turn end',
-  'act.allow.brake': 'Lift the brake only',
+  'act.allow.brake': 'Lift brake',
   'approval.headless.ask': 'headless: if Claude Code asks again, it is denied',
   'pg.gaveBack.h.headless': 'Request that ended as a denial · no terminal to ask',
   'pg.gaveBack.h.headlessEnded': 'Request that ended · no terminal to ask',

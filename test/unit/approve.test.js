@@ -656,5 +656,12 @@ test('the page\'s allow is named for what it does: the brake only unless the pol
       assert.notEqual(t('act.allow.brake'), t('act.allow'), `${lang}: two names`);
       assert.match(t('approval.headless.ask'), lang === 'ko' ? /헤드리스/ : /headless/, lang);
     }
+    // In the one-line row at 1280×601 (1920 at 150 %) the button shares its line's room with the session's north star
+    // (D81): the English name is two words, as short as the Korean is, so that the north star keeps some of that room
+    // whatever the system's fonts (test/e2e/band.test.js). The button's title says the rest (approval.restrict).
+    setLang('en');
+    assert.equal(t('act.allow.brake'), 'Lift brake', 'en: two words');
+    setLang('ko');
+    assert.equal(t('act.allow.brake'), '브레이크만 풀기', 'ko: as it was');
   } finally { setLang('ko'); }
 });

@@ -588,6 +588,8 @@ test('in the one-line row at 1280×601 — 1920×1080 at 150 % — the demo\'s r
     await ready(page, pending);
     assert.equal(await page.locator(`.approval.is-compact[data-approval="${pending.id}"]`).count(), 1, `${lang}: the one-line row`);
     const got = await northShown(page);
+    // Said in every run, as each machine's fonts draw it: the allow button's words share this line's room.
+    t.diagnostic(`${lang} 1280×601: ${got.shown} of the north star's ${got.of} characters drawn in a ${got.width} px line`);
     assert.ok(got.shown > 0, `${lang}: some of the north star's text is drawn (${JSON.stringify(got)})`);
     assert.ok(got.title.startsWith(`${NORTH} · ${FIRST_FULL} · `) && got.title.length > `${NORTH} · ${FIRST_FULL} · `.length, `${lang}: the title says it in full: ${got.title}`);
     assert.ok(got.everywhere, `${lang}: wherever the pointer is on the line, it is over what carries the title`);
