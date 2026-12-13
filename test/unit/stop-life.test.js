@@ -39,8 +39,32 @@ async function towerEnv(t, sessions, { at = Math.max(...sessions.map((s) => s.cl
     const res = await fetch(`${base}${p}`, { method, headers: { ...headers, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: res.status, body: await res.json() };
   };
+  /**
+   * The page's event stream from now on: `between(fn)` runs fn between two marks the tower itself broadcasts, and gives
+   * the frames the stream carried between them (in the order the tower wrote them).
+   */
+  const stream = async () => {
+    const res = await fetch(`${base}/api/stream`, { headers: { 'x-centaur-token': 'tok' } });
+    const reader = res.body.getReader();
+    t.after(() => reader.cancel().catch(() => {}));
+    const decoder = new TextDecoder();
+    let text = '';
+    const upTo = async (mark) => { while (!text.includes(mark)) { const { value, done } = await reader.read(); if (done) break; text += decoder.decode(value, { stream: true }); } };
+    let n = 0;
+    return {
+      between: async (fn) => {
+        const [from, to] = [`event: mark\ndata: ${JSON.stringify({ n: ++n })}`, `event: mark\ndata: ${JSON.stringify({ n: ++n })}`];
+        srv.broadcast('mark', { n: n - 1 });
+        await upTo(from);
+        await fn();
+        srv.broadcast('mark', { n });
+        await upTo(to);
+        return text.slice(text.indexOf(from) + from.length, text.indexOf(to));
+      },
+    };
+  };
   return {
-    root, state, desk, index, clock,
+    root, state, desk, index, clock, stream,
     api: (method, p, body) => send(p, method, body, { 'x-centaur-token': 'tok' }),
     hook: (body) => send('/hook/context', 'POST', body, { 'x-centaur-hook': '1', 'x-centaur-hook-version': '0.5.0' }),
     rewrite: () => writeTree(root, sessions),
@@ -238,6 +262,43 @@ test('armed while at work, the turn then cut with Esc and no hook reporting it (
   await e.index.scan();
   const next = await e.hook({ sessionId: f.id, via: 'PreToolUse', want: { control: true } });
   assert.deepEqual(next.body.control, { stop: null });
+});
+
+test('armed while at work, the Esc written, and the human\'s prompt comes before the index has looked again (the row still reads working): the prompt\'s own read of the transcript ends the stop as a rest — its now item goes, the new turn is not cut (C19)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  const now = e.desk.queueDirective(f.id, '이번엔 테스트부터 돌려');
+  await e.api('POST', stopPath(f.id), {});
+  esc(f);
+  e.rewrite(); e.clock.t = f.clock + 1000;
+  const row = (await e.api('GET', '/api/overview')).body.sessions.find((x) => x.id === f.id);
+  assert.deepEqual([row.status.state, row.stop], ['working', 'armed'], 'the scenario: the index has not read the Esc yet');
+  const prompt = await e.hook({ sessionId: f.id, via: 'UserPromptSubmit', want: { directives: true, control: true }, ended: { by: 'prompt' } });
+  assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).endedBy], ['ended', 'rest']);
+  assert.deepEqual(prompt.body.directives.map((d) => d.id), [now.id]);
+  assert.equal(e.desk.getDirective(f.id, now.id).status, 'claimed');
+  f.prompt('이번엔 테스트부터 돌려').tool('Read', { file_path: '/work/shop-api/b.js' }, { text: 'y' });
+  e.rewrite(); e.clock.t = f.clock + 500;
+  const next = await e.hook({ sessionId: f.id, via: 'PreToolUse', want: { control: true } });
+  assert.deepEqual(next.body.control, { stop: null });
+});
+
+test('the human\'s prompt from a hook that reports no turn end (an older hook, D62) and asks for nothing, while the main turn is at rest: step (0) still ends the stop, and the views are told', async (t) => {
+  for (const take of [false, true]) {
+    const f = working();
+    const e = await towerEnv(t, [f]);
+    await e.api('POST', stopPath(f.id), {});
+    if (take) await e.hook({ sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+    await e.index.scan();
+    f.end('끝났습니다.');
+    e.rewrite(); e.clock.t = f.clock + 1000;
+    await e.index.scan();
+    assert.equal(e.desk.stopState(f.id), take ? 'applied' : 'armed', 'the scenario: within the grace');
+    const s = await e.stream();
+    const frames = await s.between(() => e.hook({ sessionId: f.id, via: 'UserPromptSubmit', want: {} }));
+    assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).endedBy], ['ended', 'rest'], `${take}`);
+    assert.ok(frames.includes(`event: change\ndata: ${JSON.stringify({ ids: [f.id] })}`), `${take}: ${frames}`);
+  }
 });
 
 for (const registry of [false, true]) {
