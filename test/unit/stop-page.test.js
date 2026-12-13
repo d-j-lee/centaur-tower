@@ -23,7 +23,7 @@ globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
 const { stopView, STOP_SHOWN_MS, STOP_CONFIRM_MS, STOP_SETTLE_MS } = await import('../../web/js/deck.js');
-const { stopStands, directiveFlag, stripNow } = await import('../../web/js/rack.js');
+const { stopStands, stopFlag, directiveFlag, stripNow } = await import('../../web/js/rack.js');
 const { KEYS } = await import('../../web/js/main.js');
 const { notifyBody, notifyOptions, presenceOf, HIDDEN_PRESENCE_MS } = await import('../../web/js/notify.js');
 const { gateFacts, awayFacts } = await import('../../web/js/clients.js');
@@ -132,6 +132,18 @@ test('the strip: ■ while a stop stands (the row\'s armed or applied); ✎n say
   assert.equal(stopStands({ stop: 'armed' }), true);
   assert.equal(stopStands({ stop: 'applied' }), true);
   for (const v of [null, undefined, 'ended', 'cancelled', { status: 'armed' }]) assert.equal(stopStands({ stop: v }), false, String(v));
+  // The ■ is news while the stop may reach the session, and the alarm while the index says it does not (the row's
+  // stopNote, D85) — its title then the deck's words: press Esc in its terminal. As ✎n is an alarm with no hook (H10).
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    assert.deepEqual(stopFlag({ stop: 'armed', stopNote: null }), { cls: 'is-hold', title: t('stop.flag') });
+    assert.deepEqual(stopFlag({ stop: 'applied' }), { cls: 'is-hold', title: t('stop.flag') });
+    assert.deepEqual(stopFlag({ stop: 'armed', stopNote: 'agent' }), { cls: 'is-hold', title: t('stop.flag') });
+    assert.deepEqual(stopFlag({ stop: 'armed', stopNote: 'unreached' }), { cls: 'is-alarm', title: t('stop.unreached') });
+    assert.deepEqual(stopFlag({ stop: 'applied', stopNote: 'unreached' }), { cls: 'is-alarm', title: t('stop.unreached') });
+    assert.equal(stopFlag({ stop: null, stopNote: 'unreached' }), null, 'no stop stands: no ■');
+  }
+  setLang('ko');
   const hooked = directiveFlag(S('working', 'busy', { directivesPending: 2 }), NOW);
   assert.deepEqual(hooked, { cls: 'is-hold', title: `${t('flag.directive', { n: 2 })} · ${t('dl.s.batch')}` });
   const bare = directiveFlag(S('working', 'busy', { hooked: false, directivesPending: 1 }), NOW);

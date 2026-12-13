@@ -37,6 +37,14 @@ for (const lang of ['ko', 'en']) {
     assert.ok(headless.includes(t('flow.ap.withdrawn.headless')), headless);
     assert.ok(!headless.includes(t('f.ap.withdrawn')), 'no terminal was asked');
     assert.ok(text(linesOf(ap('withdrawn', { reason: 'unwatched' }))).includes(t('f.ap.withdrawn')));
+    // One that expired in a headless session ended with no terminal to ask, as the cockpit's away recap counts it
+    // (ck.away.ended) and the band names it (pg.gaveBack.h.headlessEnded): never "handed on", nor a denial.
+    const ended = text(linesOf(ap('expired', { headless: true })));
+    assert.ok(ended.includes(t('f.ap.expired.headless')), ended);
+    assert.ok(!ended.includes(t('f.ap.expired')), ended);
+    assert.ok(!ended.includes(t('flow.ap.withdrawn.headless')), 'whether it ended as a denial is not known');
+    assert.doesNotMatch(t('f.ap.expired.headless'), lang === 'ko' ? /넘어감|거부/ : /handed|denied/);
+    assert.ok(text(linesOf(ap('expired'))).includes(t('f.ap.expired')), 'an interactive session\'s, as before');
   });
 
   test(`a turn's end: a lifted usage limit, and a limit Claude Code continues past at its time (${lang}, D87)`, () => {

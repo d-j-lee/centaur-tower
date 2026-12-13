@@ -23,6 +23,10 @@ import { remember, deliverOf, editorWhen, whatOf, refusalOf } from '../../src/cl
 import { SETTLE_MS, CODE_QUIET_MS, CODE_MAX_MS } from '../../src/core/arming.js';
 import { readGlance } from '../../src/store/glance.js';
 import { handleHook } from '../../src/hooks/hook.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
+import { footerRows } from '../../src/cli/cockpit/footer.js';
+import { glanceOf, fleetOf } from '../../src/core/fleet.js';
 import { setLang, t } from '../../web/js/i18n.js';
 import { fake, tmpDir } from '../helpers.js';
 
@@ -1745,7 +1749,80 @@ test('X on the focused session: the confirm line says where the stop reaches it,
     await rowAs(cockpit, sid, { hooked: true, status: STATUS('working', 'busy'), stop: 'applied' })();
     cockpit.redraw();
     assert.ok(cockpit.view().footer.some((r) => r.includes(t('stop.applied.row').slice(0, 8))), cockpit.view().footer.join('\n'));
+    // What only the index knows of it (the row's stopNote, D85): not reaching the session is said in the deck's words —
+    // press Esc in its terminal —, armed or taken; taken by a subagent's hook only, that.
+    const rowC = () => cockpit.view().footer.join('\n');
+    for (const stop of ['armed', 'applied']) {
+      await rowAs(cockpit, sid, { hooked: true, status: STATUS('working', 'busy'), stop, stopNote: 'unreached' })();
+      cockpit.redraw();
+      assert.ok(rowC().includes(t('stop.unreached').slice(0, 14)), `${stop}: ${rowC()}`);
+      assert.ok(!rowC().includes(t('stop.armed').slice(0, 8)) && !rowC().includes(t('stop.applied.row').slice(0, 8)), rowC());
+    }
+    await rowAs(cockpit, sid, { hooked: true, status: STATUS('working', 'busy'), stop: 'armed', stopNote: 'agent' })();
+    cockpit.redraw();
+    assert.ok(rowC().includes(t('stop.applied.agent').slice(0, 14)), rowC());
+    assert.ok(!rowC().includes(t('stop.armed').slice(0, 8)), rowC());
   } finally { await cockpit.stop(); }
+});
+
+test('row C says a stop that is not reaching the session as the alarm, in the deck\'s words; one asked for, taken, or taken by a subagent only, as news (D85, D46)', () => {
+  const NOW = Date.parse('2026-12-13T10:00:00Z');
+  const row = { id: 's1', label: 'shop-api', project: 'shop-api', status: { state: 'working', basis: 'observed', since: NOW - 60_000, reason: 'busy' }, attention: [], activity: { tool: null, task: null, said: null }, evidence: 'na', context: { pct: 20 } };
+  const fleet = fleetOf([glanceOf(row)], null);
+  const live = { sid: 's1', state: 'working', since: NOW - 60_000, turnStart: NOW - 60_000, phase: null, tool: null, evidence: null, context: 20, agents: { running: 0, failed: 0 }, jobs: { running: 0, unknown: 0 } };
+  const model = (stop, stopNote) => ({ fleet, focus: 's1', approvals: [], live, queued: 0, stop, stopNote, watchers: [], you: null, can: { act: true, why: null }, line: null, deliver: null });
+  const said = (stop, stopNote, cols = 220) => footerRows(model(stop, stopNote), { cols, rows: 24, now: NOW }).at(-1);
+  const pieceOf = (pieces, text) => pieces.find((p) => Array.isArray(p) && String(p[1]).startsWith(text.slice(0, 10)));
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const cases = [['armed', null, 'stop.armed'], ['applied', null, 'stop.applied.row'], ['armed', 'agent', 'stop.applied.agent'],
+      ['armed', 'unreached', 'stop.unreached'], ['applied', 'unreached', 'stop.unreached']];
+    for (const [stop, note, key] of cases) {
+      const piece = pieceOf(said(stop, note), t(key));
+      assert.ok(piece, `${lang} ${stop}/${note}: ${JSON.stringify(said(stop, note))}`);
+      assert.equal(piece[1], t(key), `${lang} ${stop}/${note}: said whole where the row has room`);
+      assert.equal(/\bred\b/.test(piece[0]), key === 'stop.unreached', `${lang} ${stop}/${note}: the alarm's colour only where it does not reach (${piece[0]})`);
+    }
+    // No stop standing (the row's stop null), whatever note: nothing is said of one.
+    assert.equal(pieceOf(said(null, 'unreached'), t('stop.unreached')), undefined);
+  }
+  setLang('ko');
+});
+
+test('the row says what only the index knows of a stop that stands — not reaching the session, or taken by a subagent\'s hook only — and the scan that learns it says the row changed (D85)', async () => {
+  const working = (cwd) => fake({ cwd }).prompt('결제 모듈을 리팩터링해줘').tool('Read', { file_path: `${cwd}/a.js` }, { text: 'x' }).tool('Grep', { pattern: 'charge' }, { text: 'a.js' });
+  const f = working('/work/shop-api');
+  const g = working('/work/docs');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f, g]);
+  const clock = { t: Math.max(f.clock, g.clock) + 20_000 };
+  const state = new State(tmpDir('centaur-home-'), () => clock.t);
+  const desk = new Desk({ state, clock: () => clock.t });
+  const index = new Index({ roots: [root], state, desk, now: () => clock.t, isAlive: () => true });
+  await index.scan();
+  const row = (id) => index.overview().sessions.find((r) => r.id === id);
+  assert.equal(row(f.id).stopNote, null, 'no stop: nothing to say');
+  desk.armStop(f.id, { by: 'page' });
+  await index.scan();
+  assert.deepEqual([row(f.id).stop, row(f.id).stopNote], ['armed', null]);
+  // One more call to the model may be the batch already on its way; a second, and a hook point went by without the stop.
+  f.tool('Bash', { command: 'npm test' }, { text: 'ok' });
+  writeTree(root, [f, g]); clock.t = f.clock + 1000;
+  await index.scan();
+  assert.equal(row(f.id).stopNote, null);
+  f.tool('Bash', { command: 'npm run lint' }, { text: 'ok' });
+  writeTree(root, [f, g]); clock.t = f.clock + 1000;
+  assert.ok((await index.scan()).includes(f.id), 'the scan says the row changed');
+  assert.deepEqual([row(f.id).stop, row(f.id).stopNote], ['armed', 'unreached'], 'the row\'s own stop stays as it was');
+  // A subagent's hook took it, the session's has not: that, until the session's hook takes it too.
+  desk.armStop(g.id, { by: 'page' });
+  await index.scan();
+  desk.stopFor(g.id, { via: 'PostToolBatch', agentId: 'a1b2' });
+  assert.ok((await index.scan()).includes(g.id), 'the scan says the row changed');
+  assert.deepEqual([row(g.id).stop, row(g.id).stopNote], ['armed', 'agent']);
+  desk.stopFor(g.id, { via: 'PostToolBatch' });
+  await index.scan();
+  assert.deepEqual([row(g.id).stop, row(g.id).stopNote], ['applied', null]);
 });
 
 test('X where no stop can reach: the reason in the footer and no confirm line — a question in the terminal, no hook seen, nothing running (D85)', { timeout: 30_000 }, async () => {

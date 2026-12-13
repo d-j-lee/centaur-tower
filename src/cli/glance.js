@@ -4,7 +4,7 @@
 // delivers anything, and what a transcript put in the glance reaches the terminal made safe (src/cli/term.js).
 import path from 'node:path';
 import { readGlance, GLANCE_SCHEMA } from '../store/glance.js';
-import { glanceEntries, fleetOf } from '../core/fleet.js';
+import { glanceEntries, glanceStopOf, fleetOf } from '../core/fleet.js';
 import { State } from '../store/state.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 
@@ -16,7 +16,9 @@ const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e)
  * counts, the account's band (Index#account: its rate limits as `rate`, a usage-limit stop as `account.stopped`), and
  * the tower's watching and gate. The sessions
  * are the index's overview through glanceEntries(), as a cockpit makes its fleet from the overview it reads
- * (src/cli/cockpit/app.js).
+ * (src/cli/cockpit/app.js). A session the tower holds a stop for carries it as its detail has it (Index#stopDetailOf,
+ * bounded by glanceStopOf; D85): stops live only in the tower's memory, and `centaur watch` beside the session's terminal
+ * reads them here. A session with none has no `stop`; a reader of an older glance finds none.
  * @param {{index:import('../store/index.js').Index, desk:import('../store/desk.js').Desk, state:State, now:number,
  *   prev?:object|null, writer?:{pid:number, kind:string}, tower?:object|null}} o
  *   prev: the last fleetOf() result, so badges stay with their sessions · tower: what to say of the tower (default: this
@@ -28,7 +30,9 @@ export function glanceFileOf({ index, desk, state, now, prev = null, writer = { 
   // The account's band (accountBand, D64), as the overview reads it: a usage-limit stop a session met, and the limits
   // from whichever session's status line reported last (a session's own numbers are in its row). The limits are `rate`.
   const band = index.account(now);
-  const fleet = fleetOf(glanceEntries(sessions, approvals), prev);
+  const stopOf = typeof index.stopDetailOf === 'function' ? (id) => glanceStopOf(index.stopDetailOf(id)) : () => null;
+  const entries = glanceEntries(sessions, approvals).map((e) => { const stop = stopOf(e.id); return stop ? { ...e, stop } : e; });
+  const fleet = fleetOf(entries, prev);
   let gate = 'off';
   try { gate = state.config().gate.enabled ? 'on' : 'off'; } catch { /* unreadable policy: the default is on, but nothing says so */ }
   const file = {

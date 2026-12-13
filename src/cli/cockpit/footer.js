@@ -195,6 +195,21 @@ export function besideContext(pieces, compaction) {
 const STOP_ROW = { armed: 'stop.armed', applied: 'stop.applied.row' };
 
 /**
+ * Row C's words for the stop that stands, with their style: what only the index knows comes first (the row's `stopNote`)
+ * — not reaching the session, the alarm in the deck's words (press Esc in its terminal), armed or taken; taken by a
+ * subagent's hook only, that — else the row's own word. Asked for or taken is news, not an alarm, as the deck and the
+ * terminal's stop lines say it (D85, D46). Null when no stop stands.
+ * @param {string|null} stop the row's stop · @param {string|null} note the row's stopNote
+ * @returns {[string, string]|null}
+ */
+function stopWords(stop, note) {
+  if (!Object.hasOwn(STOP_ROW, stop ?? '')) return null;
+  if (note === 'unreached') return ['bold red', t('stop.unreached')];
+  if (note === 'agent' && stop === 'armed') return ['bold yellow', t('stop.applied.agent')];
+  return ['bold yellow', t(STOP_ROW[stop])];
+}
+
+/**
  * Row C, when nothing else takes it: the focused session's live line. Its state is drawn by stateLabel(), as everywhere a
  * state is drawn: an inferred one says so. A stop that stands for it is said after it, kept whole where the row has room
  * (the live line gives way first), as the queued count is.
@@ -203,7 +218,8 @@ function liveRow(m, max, now) {
   const entries = m.fleet?.entries ?? [];
   const entry = entries.find((e) => e.id === m.focus) ?? null;
   if (!entry) return clip([['dim', entries.length ? t('ck.noFocus') : t('ck.noSessions')]], max);
-  const stop = Object.hasOwn(STOP_ROW, m.stop ?? '') ? [['dim', ' · '], ['bold red', t(STOP_ROW[m.stop])]] : [];
+  const said = stopWords(m.stop, m.stopNote ?? null);
+  const stop = said ? [['dim', ' · '], said] : [];
   const queued = [...(Number.isFinite(m.queued) && m.queued > 0 ? [['dim', ' · '], ['cyan', `⏎${m.queued}`]] : []), ...stop];
   const pieces = m.live ? besideContext([...stateLabel(m.live.state, entry.basis), ...liveLine(m.live, now).slice(1)], m.compaction ?? null) : stateLabel(entry.state, entry.basis);
   const suffix = clip(queued, Math.max(0, max - 8));
@@ -319,8 +335,9 @@ function hintRow(m, max) {
  * The footer's rows, top to bottom.
  * @param {{fleet:object, focus:string|null, approvals:object[], live:object|null, queued:number, watchers:object[], you:object|null,
  *   gate?:{enabled?:boolean, whenUnwatched?:string}|null, can:{act:boolean, why:string|null}, line:null|{kind:string},
- *   deliver:Array|null, stop?:'armed'|'applied'|null}} m gate: the gate policy in force (the tower's health), for what row B
- *   says while nobody watches · stop: the stop the tower's row says stands for the focused session
+ *   deliver:Array|null, stop?:'armed'|'applied'|null, stopNote?:'unreached'|'agent'|null}} m gate: the gate policy in force (the
+ *   tower's health), for what row B says while nobody watches · stop: the stop the tower's row says stands for the focused
+ *   session · stopNote: what only the index knows of it, from the same row (not reaching the session, taken by a subagent only)
  * @param {{cols:number, rows:number, now:number}} size
  * @returns {Array<Array<[string,string]>>}
  */

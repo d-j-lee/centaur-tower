@@ -6,7 +6,7 @@ import { inferStatus } from '../../src/core/status.js';
 import { attentionFor } from '../../src/core/attention.js';
 import { evidenceFor } from '../../src/core/evidence.js';
 import { contextInfo } from '../../src/core/metrics.js';
-import { newMemory, observe, liveOf } from '../../src/core/feed.js';
+import { newMemory, observe, liveOf, liveSignalOf } from '../../src/core/feed.js';
 import { decisionsOf, liteOf, stopOutcome } from '../../src/core/flow.js';
 
 const P = '/work/shop-api/';
@@ -241,6 +241,36 @@ test('a turn a usage limit stopped ends saying whether Claude Code will continue
   e.raw({ type: 'assistant', isApiErrorMessage: true, timestamp: new Date(e.clock).toISOString(), message: { id: 'err1', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'API Error: 529 Overloaded' }] } });
   const failed = observe(newMemory(), view(e)).at(-1);
   assert.deepEqual([failed.failed, Object.hasOwn(failed, 'lifted')], [true, false]);
+});
+
+test('the live line of a turn a usage limit stopped says Claude Code continues on its own where it is expected to, as the glance and the strip do (D87, D46)', async () => {
+  const { liveLine, glanceLine } = await import('../../web/js/words.js');
+  const { glanceOf } = await import('../../src/core/fleet.js');
+  const { setLang } = await import('../../web/js/i18n.js');
+  setLang('en');
+  try {
+    const f = fake().prompt('go').tool('Read', { file_path: `${P}a.js` }, { text: 'x' });
+    f.rateLimited('five_hour', f.clock + 2 * HOUR);
+    const v = view(f, { ctx: { autoContinue: true } });
+    assert.equal(v.status.auto, true, 'the status says Claude Code continues on its own');
+    const live = liveOf(v);
+    assert.equal(live.auto, true, 'the live view carries it');
+    // A signal the live view carries keeps when the limit lifts and the promise, as a glance entry's signal does.
+    const top = v.attention.find((a) => a.code === 'rate_limited');
+    assert.deepEqual(liveSignalOf(top), { code: 'rate_limited', level: top.level, text: top.text ?? '', until: top.until, auto: true });
+    const said = (pieces) => pieces.map((p) => (Array.isArray(p) ? p[1] : p)).join('');
+    const now = v.status.since + MIN;
+    assert.match(said(liveLine(live, now)), /continues on its own at \d\d:\d\d \(estimate\)/, said(liveLine(live, now)));
+    assert.doesNotMatch(said(liveLine(live, now)), /lifts at/);
+    // The glance entry of the same session says the same words.
+    const entry = glanceOf({ id: v.id, label: 'shop-api', status: v.status, attention: v.attention });
+    assert.match(said(glanceLine(entry, now, { width: 200 })), /continues on its own at \d\d:\d\d \(estimate\)/);
+    // Not expected to continue: the time the limit lifts, and no promise.
+    const plain = liveOf(view(f));
+    assert.equal(Object.hasOwn(plain, 'auto') && plain.auto === true, false);
+    assert.equal(Object.hasOwn(liveSignalOf({ code: 'rate_limited', level: 2, until: 1 }), 'auto'), false);
+    assert.match(said(liveLine(plain, now)), /lifts at \d\d:\d\d/);
+  } finally { setLang('ko'); }
 });
 
 test('a wake turn whose limit lifted with nobody continuing is told in full, as a failed one is: never folded into a line', () => {

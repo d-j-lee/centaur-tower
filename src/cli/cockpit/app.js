@@ -907,7 +907,7 @@ export async function runCockpit(opts = {}) {
     return {
       fleet, focus, approvals, live: followed.get(focus)?.live ?? null, queued: Number(rowById.get(focus)?.directivesPending) || 0,
       compaction: rowById.get(focus)?.context?.compaction ?? null,
-      stop: rowById.get(focus)?.stop ?? null,
+      stop: rowById.get(focus)?.stop ?? null, stopNote: rowById.get(focus)?.stopNote ?? null,
       watchers, you, gate, can: can(), line, deliver,
     };
   }

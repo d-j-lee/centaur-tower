@@ -172,7 +172,8 @@ button.bay-head { cursor: pointer; }
 .flag.is-alarm { color: var(--alarm-ink); border-color: var(--alarm); }
 .flag.is-hold { color: var(--hold-ink); }
 .flag.is-since { color: var(--air-ink); }
-/* a stop that stands leads the strip's name on its call line (C20), in the alarm flag's colours */
+/* a stop that stands leads the strip's name on its call line (C20), in the hold flag's colours — the alarm's while it is
+   not reaching the session (rack.js stopFlag) */
 .strip-call > b > .is-stop { display: inline-block; margin-right: 5px; vertical-align: 1px; font-weight: 400; }
 .strip-glyph { font-size: 13px; line-height: 1; font-weight: 700; }
 .flag svg { display: block; width: 10px; height: 10px; }

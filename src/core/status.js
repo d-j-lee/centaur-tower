@@ -127,6 +127,13 @@ export function inferStatus(s, ctx) {
   const cut = tailOpen && interruptedAt !== null ? interruptedAt : null;
   const interrupted = () => out('your_turn', 'interrupted', 'observed', cut ?? lastActivity);
   /**
+   * A turn only that report says was cut, its tail still open, rests as the same Esc recorded in the transcript does (an
+   * interrupt record closes the tail and parks by the age rule below): the human's turn until TIMING.parkMs after the cut,
+   * then parked from it. A process not known to be gone is not known to be alive either (no registry, no SessionEnd), so
+   * the report alone must not keep the session the human's turn for ever (D86). A live registry is read before this.
+   */
+  const cutTurn = () => (now - cut >= TIMING.parkMs ? out('idle', 'parked', basis, cut) : interrupted());
+  /**
    * The turn is over and the session waits for the next one (D87). Stopped by a usage limit: waiting for it to lift, then
    * continuing where Claude Code was expected to — for a while on the clock alone, at once when its notice says so — else
    * the human's to take up again: a lifted limit, not a failed turn. Claude Code's notices outrank the clock: it continued
@@ -153,7 +160,7 @@ export function inferStatus(s, ctx) {
   const asking = [...s.pending.values()].find((p) => askKind(p.name));
   if (asking) {
     if (processGone) return out('idle', 'interrupted', 'observed');
-    if (cut !== null) return interrupted();
+    if (cut !== null) return cutTurn();
     if (!reg && age >= TIMING.blockedMs) return out('idle', 'abandoned', 'inferred');
     // The question is in the transcript. Past the point where a session without a process would be
     // given up on, only the registry says it still waits — and that is as good as the registry entry.
@@ -195,7 +202,7 @@ export function inferStatus(s, ctx) {
 
   if (tailOpen) {
     if (processGone) return out('idle', 'interrupted', 'observed');
-    if (cut !== null) return interrupted();
+    if (cut !== null) return cutTurn();
     // While all it waits for is its subagents, the session is as active as they are: a foreground
     // agent writes to its own transcript, not to this one.
     const active = delegating ? Math.max(lastActivity, Math.min(ctx.agentTs ?? 0, now)) : lastActivity;

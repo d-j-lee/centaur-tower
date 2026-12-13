@@ -110,7 +110,9 @@ function approvalLines(beat, time) {
     // The human's stop of the turn denied it (D85): nobody read the card to deny it.
     case 'stopped': return [[time, '   ', ['red', `■ ${t('f.ap.stopped')}`], ['dim', rule]]];
     case 'passed': return [[time, '   ', ['yellow', `⤳ ${t('f.ap.passed')}`], ['dim', `${beat.reason ? ` (${tOr(`f.ap.why.${beat.reason}`, beat.reason)})` : ''}${rule}`]]];
-    case 'expired': return [[time, '   ', ['yellow', `⤳ ${t('f.ap.expired')}`], ['dim', rule]]];
+    // One that expired in a headless session ended with no terminal to ask — whether as a denial is not known — as the
+    // cockpit's away recap counts it (ck.away.ended) and the band names it (pg.gaveBack.h.headlessEnded): never handed on.
+    case 'expired': return [[time, '   ', ['yellow', `⤳ ${t(beat.headless === true ? 'f.ap.expired.headless' : 'f.ap.expired')}`], ['dim', rule]]];
     default: return [];
   }
 }

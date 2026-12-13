@@ -646,13 +646,16 @@ export function labelOf(view) {
 }
 
 /**
- * A signal as the live view carries it: its code, level and text, and its count where it has one (the failures in a row
- * of error_loop, which a line says with its number or not at all).
- * @param {{code:string, level:number, text?:string, n?:number}} a an attention signal (src/core/attention.js)
- * @returns {{code:string, level:number, text:string, n?:number}}
+ * A signal as the live view carries it: its code, level and text, its count where it has one (the failures in a row
+ * of error_loop, which a line says with its number or not at all), and for a turn a usage limit stopped when it lifts
+ * and whether Claude Code is expected to continue on its own then (`until`, `auto`, D87) — as a glance entry's signal
+ * carries them (src/core/fleet.js glanceOf), so the live line and the glance say the same words (D46).
+ * @param {{code:string, level:number, text?:string, n?:number, until?:number, auto?:boolean}} a an attention signal (src/core/attention.js)
+ * @returns {{code:string, level:number, text:string, n?:number, until?:number, auto?:true}}
  */
 export function liveSignalOf(a) {
-  return { code: a.code, level: a.level, text: a.text ?? '', ...(finite(a.n) ? { n: a.n } : {}) };
+  return { code: a.code, level: a.level, text: a.text ?? '', ...(finite(a.n) ? { n: a.n } : {}), ...(finite(a.until) ? { until: a.until } : {}),
+    ...(a.auto === true ? { auto: true } : {}) };
 }
 
 /**
@@ -671,8 +674,10 @@ export function liveCountsKey(row) {
  * its own words. The human's words (a steer, a delivered directive) and a compaction are never its intention; what the
  * session said in answer to the human is. The subagents and the background jobs are counted apart, as the index's row
  * counts them (agentCounts, jobCounts): a workflow run is a job, its subagents are subagents. `until`: when a usage limit
- * that stopped the turn lifts (the status's, reason rate_limited), which the line says with it.
- * @returns {{sid:string, title:string|null, state:string, reason:string|null, since:number|null, until:number|null, turnStart:number|null,
+ * that stopped the turn lifts (the status's, reason rate_limited), which the line says with it; `auto`: that Claude Code
+ * is expected to continue on its own then (the status's, D87), which the line says instead of when it lifts, as the
+ * glance, the status line and the page's strip do (words.js toldSignal, D46).
+ * @returns {{sid:string, title:string|null, state:string, reason:string|null, since:number|null, until:number|null, auto?:true, turnStart:number|null,
  *   phase:string|null, tool:object|null, task:string|null, evidence:string|null, editsAfter:number, context:number|null,
  *   agents:{running:number, failed:number}, jobs:{running:number, unknown:number}, signal:object|null}}
  */
@@ -684,7 +689,7 @@ export function liveOf(view) {
   const jobs = jobCounts(view.jobs);
   return {
     sid: view.id, title: view.title ?? null, state: view.status.state, reason: view.status.reason, since: view.status.since ?? null,
-    until: finite(view.status.until) ? view.status.until : null,
+    until: finite(view.status.until) ? view.status.until : null, ...(view.status.auto === true ? { auto: true } : {}),
     turnStart: turn?.start ?? null, phase: phase ? (HUMAN.has(phase.src) ? phase.note : phase.title) : null, tool: view.activity?.tool ?? null, task: view.activity?.task ?? null,
     evidence: view.evidence?.state ?? null, editsAfter: view.evidence?.editsAfter ?? 0, context: view.context?.pct ?? null,
     agents: { running: agents.running, failed: agents.failed }, jobs: { running: jobs.running, unknown: jobs.unknown },

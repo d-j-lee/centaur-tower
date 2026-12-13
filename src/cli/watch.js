@@ -9,7 +9,9 @@
 // A request the tower waits on is not in any file this watch reads (D30); the tower's glance (glance.json) says
 // which session waits, by which rule, until when — that much is shown, and decided at the tower. A session it names
 // waits on the human for as long as the glance says so, in the header, the live line and the counts: the cockpit's rule
-// (src/cli/cockpit/footer.js waitingOf), so the two terminals tell one story beside the approval (D46).
+// (src/cli/cockpit/footer.js waitingOf), so the two terminals tell one story beside the approval (D46). A stop the
+// human asked for lives only in the tower's memory too (D85): the glance carries each session's as its detail has it,
+// and a followed session's is told from there — each step once, and once that it is not reaching the session.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,6 +26,7 @@ import { t, tOr, setLang } from '../../web/js/i18n.js';
 import { liveLine, stateLabel, sinceWords, dur, ago, signalWords, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
 import { readGlance } from '../store/glance.js';
+import { glanceStopOf } from '../core/fleet.js';
 import { linesOf, viewOf, clockMovesAgents } from './lines.js';
 import { UsageError } from './args.js';
 import { remember, KNOWN_MAX } from './cockpit/commands.js';
@@ -242,6 +245,17 @@ export async function runWatch(opts = {}) {
     return list;
   };
   const untilOf = (w) => (w.deadline === null ? [] : [['dim', ' · '], w.deadline > now() ? ['yellow', t('arm.left', { t: dur(w.deadline - now()) })] : ['red', t('arm.over')]]);
+  /**
+   * The stop the tower holds for each session its glance names (D85), held to the glance writer's rule (glanceStopOf: the
+   * file can be planted). This watch's own desk is read-only and holds none, so while a fresh glance names one, it is the
+   * followed session's stop (feed.js tellStop); a glance that names none, or none at all, leaves the detail's.
+   */
+  const glanceStops = (sessions) => {
+    const stops = new Map();
+    for (const s of sessions) { const stop = glanceStopOf(s?.stop); if (stop) stops.set(String(s.id), stop); }
+    return stops;
+  };
+  const stopKey = (stop) => (stop ? [stop.id, stop.status, stop.outcome, stop.unreached, stop.awaiting, stop.agentHits, stop.appliedAt, stop.seenAt].join(',') : '');
 
   let firstLook = true;
   const look = async (changed = []) => {
@@ -269,6 +283,7 @@ export async function runWatch(opts = {}) {
     const glanced = readGlance(home, { now: now() })?.file?.sessions ?? [];
     const asked = glanceWaits(glanced);
     waits = asked.filter((w) => followed.has(w.sid));
+    const stops = glanceStops(glanced);
     for (const [id, f] of followed) {
       const e = index.entries.get(id);
       if (!e) continue;
@@ -276,8 +291,9 @@ export async function runWatch(opts = {}) {
       f.basis = row.status.basis ?? null;
       f.label = row.label;
       f.compaction = row.context?.compaction ?? null;
+      const stop = stops.get(id) ?? null;
       const key = [e.session.rev, row.status.state, row.status.reason, row.status.since, row.evidence, liveCountsKey(row), row.directivesPending,
-        row.attention.map((a) => `${a.code}${a.level}@${a.since}`).join(',')].join('|');
+        row.attention.map((a) => `${a.code}${a.level}@${a.since}`).join(','), stopKey(stop)].join('|');
       const atWork = clockMovesAgents(f.view) && now() - (f.readAt ?? 0) >= AT_WORK_EVERY_MS;
       if (key === f.key && !changed.includes(id) && !atWork) {
         // Nothing new in the story: the live line still follows the clock and the registry.
@@ -289,6 +305,7 @@ export async function runWatch(opts = {}) {
       if (!d) continue;
       f.readAt = now();
       const view = viewOf(d);
+      if (stop) view.stop = stop;
       f.view = view; f.title = view.title;
       f.live = liveOf(view);
       const tag = many ? [tagOf(id, f)] : null;

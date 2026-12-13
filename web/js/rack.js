@@ -197,6 +197,17 @@ function SinceFlag({ since }) {
 export const stopStands = (s) => s?.stop === 'armed' || s?.stop === 'applied';
 
 /**
+ * The strip's ■ while a stop stands: news while it may reach the session, the alarm while the index says it does not
+ * (the row's `stopNote`, D85) — its title then the deck's words for it, press Esc in its terminal — as ✎n is an alarm
+ * where no hook was seen (H10). Null when no stop stands.
+ * @param {object} s the row @returns {{cls:'is-hold'|'is-alarm', title:string}|null}
+ */
+export function stopFlag(s) {
+  if (!stopStands(s)) return null;
+  return s.stopNote === 'unreached' ? { cls: 'is-alarm', title: t('stop.unreached') } : { cls: 'is-hold', title: t('stop.flag') };
+}
+
+/**
  * The strip's ✎n: its title says, with how many directives wait, when one written now would go — the sentence every surface
  * says (web/js/delivery.js, D84) in its few words —, and it is an alarm where no hook was seen from the session, so
  * nothing it holds goes anywhere (H10).
@@ -209,11 +220,13 @@ export function directiveFlag(s, now) {
 
 /**
  * The strip's call: the session's name, its project under it (the wide layouts put them on one line). While a stop stands,
- * ■ leads the name on that line (C20): on the call's line above the face, in the alarm's colours, its title what it is.
+ * ■ leads the name on that line (C20): on the call's line above the face, in the alarm's colours while it is not reaching
+ * the session (stopFlag), its title what it is.
  */
 function CallName({ s }) {
   const { label, project } = nameOf(s);
-  const stop = stopStands(s) && html`<span class="flag is-alarm is-stop" title=${t('stop.flag')}>■<span class="sr">${t('stop.flag')}</span></span>`;
+  const flag = stopFlag(s);
+  const stop = flag && html`<span class=${`flag ${flag.cls} is-stop`} title=${flag.title}>■<span class="sr">${flag.title}</span></span>`;
   return html`<b>${stop}${marked(label)}</b>${project && html`<span><span class="call-sep" aria-hidden="true">· </span>${marked(project)}</span>`}`;
 }
 
@@ -366,7 +379,7 @@ export function ReadGuide({ faces = false } = {}) {
       <dt><span class="flag is-alarm">✕</span></dt><dd>${t('ev.failing.mark')}</dd>
       <dt><span class="flag is-hold">✎</span></dt><dd>${t('pg.read.directive')}</dd>
       <dt><span class="flag is-alarm">!</span></dt><dd>${t('strip.error')} — ${t('pg.read.error')}</dd>
-      <dt><span class="flag is-alarm">■</span></dt><dd>${t('stop.flag')}</dd>
+      <dt><span class="flag is-hold">■</span></dt><dd>${t('stop.flag')}</dd>
       <dt><span class="flag is-since">+3</span></dt><dd>${t('pg.read.since')}</dd>
       <dt><span class="read-dot" aria-hidden="true"></span></dt><dd>${t('pg.read.unread')}</dd>
       <dt><span class="read-line" aria-hidden="true"></span></dt><dd>${t('pg.read.context')}</dd>

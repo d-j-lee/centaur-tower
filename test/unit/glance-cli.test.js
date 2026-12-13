@@ -16,7 +16,7 @@ import { Index } from '../../src/store/index.js';
 import { writeGlance, readGlance, glancePath, GLANCE_SCHEMA } from '../../src/store/glance.js';
 import * as glanceModule from '../../src/cli/glance.js';
 import { accountRate } from '../../src/core/fleet.js';
-import { runTower } from '../../src/cli/tower.js';
+import { runTower, glanceFileWithFaces } from '../../src/cli/tower.js';
 import { setLang } from '../../web/js/i18n.js';
 import { faceCharacter } from '../../web/js/faces.js';
 import { parseArgs, UsageError, OPTIONS } from '../../src/cli/args.js';
@@ -122,6 +122,51 @@ test('glanceFileOf: the account band — a usage-limit stop is the account\'s, w
 
 const { glanceFileOf, runGlance } = glanceModule;
 
+test('glanceFileOf: each session\'s stop as its detail has it — what became of it and whether it is not reaching the session — for a watch beside the tower (D85, D46)', async () => {
+  // At work: each call to the model one message (src/store/index.js batchesOf counts them).
+  const working = (cwd) => fake({ cwd }).prompt('결제 모듈을 리팩터링해줘').tool('Read', { file_path: `${cwd}/a.js` }, { text: 'x' }).tool('Grep', { pattern: 'charge' }, { text: 'a.js' });
+  const f = working('/work/shop-api');
+  const g = working('/work/docs');
+  const clock = { t: Math.max(f.clock, g.clock) + 20_000 };
+  const e = await fleet([f, g], { clock: () => clock.t });
+  const entry = (file, id) => file.sessions.find((x) => x.id === id);
+  assert.equal(Object.hasOwn(entry(glanceFileOf({ index: e.index, desk: e.desk, state: e.state, now: clock.t }).file, f.id), 'stop'), false, 'no stop: no field');
+  const { stop } = e.desk.armStop(f.id, { by: '페이지' });
+  await e.index.scan();
+  const said = entry(glanceFileOf({ index: e.index, desk: e.desk, state: e.state, now: clock.t }).file, f.id).stop;
+  assert.deepEqual(said, { id: stop.id, status: 'armed', outcome: 'requested', unreached: false, awaiting: false, appliedVia: null, agentHits: 0,
+    requestedAt: stop.requestedAt, appliedAt: null, endedAt: null, endedBy: null, seenAt: null, by: '페이지' });
+  const { stop: detail } = await e.index.detail(f.id);
+  for (const k of Object.keys(said)) assert.deepEqual(said[k], detail[k], `${k} as the detail has it`);
+  // Only a session that has one carries one.
+  assert.equal(Object.hasOwn(entry(glanceFileOf({ index: e.index, desk: e.desk, state: e.state, now: clock.t }).file, g.id), 'stop'), false);
+  // Two more calls to the model: not reaching the session — and the tower's own glance, faces and all, says so too.
+  f.tool('Bash', { command: 'npm test' }, { text: 'ok' }).tool('Bash', { command: 'npm run lint' }, { text: 'ok' });
+  writeTree(e.root, [f, g]); clock.t = f.clock + 1000;
+  await e.index.scan();
+  assert.equal(entry(glanceFileOf({ index: e.index, desk: e.desk, state: e.state, now: clock.t }).file, f.id).stop.unreached, true);
+  const faced = glanceFileWithFaces({ index: e.index, desk: e.desk, state: e.state, now: clock.t, faces: () => ({ kind: 'code', character: 'daram' }) }).file;
+  assert.deepEqual([entry(faced, f.id).stop?.status, entry(faced, f.id).stop?.unreached, entry(faced, f.id).face], ['armed', true, { kind: 'code', character: 'daram' }]);
+  // A hook took it at a tool batch's end: the hook point, and the outcome the detail reads.
+  e.desk.stopFor(f.id, { via: 'PostToolBatch' });
+  await e.index.scan();
+  const taken = entry(glanceFileOf({ index: e.index, desk: e.desk, state: e.state, now: clock.t }).file, f.id).stop;
+  assert.deepEqual([taken.status, taken.outcome, taken.appliedVia, typeof taken.appliedAt], ['applied', 'applied', 'PostToolBatch', 'number']);
+});
+
+test('the glance\'s stop is bounded as every glance field is: known words and finite times, or nothing — written so, and read so (D44)', async () => {
+  const { glanceStopOf } = await import('../../src/core/fleet.js');
+  assert.equal(glanceStopOf(null), null);
+  assert.equal(glanceStopOf({ id: 'st-1', status: 'teleported' }), null, 'a status not known is no stop');
+  assert.equal(glanceStopOf({ status: 'armed' }), null, 'nor one with no id');
+  const planted = glanceStopOf({ id: `st-${'x'.repeat(200)}`, status: 'applied', outcome: 'exploded', unreached: 'yes', awaiting: 1, appliedVia: 'PreToolUse; rm -rf /',
+    agentHits: -3, requestedAt: 'now', appliedAt: Infinity, endedAt: null, endedBy: '\u001b[2J', seenAt: NaN, by: `${'페이지'.repeat(60)}`, command: 'git push --force' });
+  assert.deepEqual(Object.keys(planted).sort(), ['agentHits', 'appliedAt', 'appliedVia', 'awaiting', 'by', 'endedAt', 'endedBy', 'id', 'outcome', 'requestedAt', 'seenAt', 'status', 'unreached']);
+  assert.deepEqual([planted.status, planted.outcome, planted.unreached, planted.awaiting, planted.appliedVia, planted.agentHits, planted.requestedAt, planted.appliedAt, planted.endedBy, planted.seenAt],
+    ['applied', null, false, false, null, 0, null, null, null, null]);
+  assert.ok(planted.id.length <= 64 && planted.by.length <= 80, 'cut');
+});
+
 test('the glance file\'s rate limits are the core\'s accountRate, said once (C6, D46): glance.js keeps no copy of it, and takes the band the overview reads', () => {
   assert.equal('rateOf' in glanceModule, false, 'no rateOf of its own');
   const src = fs.readFileSync(path.join(ROOT, 'src', 'cli', 'glance.js'), 'utf8');
@@ -165,6 +210,18 @@ test('the demo tower writes glance.json as it starts, private, and removes it on
     assert.ok(new Set(withFace.map((e) => e.face.kind)).size >= 3, 'the demo\'s sessions are of several kinds');
   } finally { await app.stop(); }
   assert.equal(fs.existsSync(file), false);
+});
+
+test('a running tower writes a stop the human asks for into its glance, for a watch in another process to read (D85)', async () => {
+  const app = await runTower({ demo: true, port: 0, quiet: true, glanceMs: 50 });
+  try {
+    const row = app.index.overview().sessions.find((r) => r.status.state === 'working') ?? app.index.overview().sessions[0];
+    const { stop } = app.desk.armStop(row.id, { by: 'page' });
+    const said = () => readGlance(app.state.home)?.file.sessions.find((e) => e.id === row.id)?.stop ?? null;
+    const deadline = Date.now() + 10_000;
+    while (!said() && Date.now() < deadline) await new Promise((resolve) => { setTimeout(resolve, 50); });
+    assert.deepEqual([said()?.id, said()?.status, said()?.outcome], [stop.id, 'armed', stop.agentHits > 0 ? 'agent' : 'requested'], JSON.stringify(said()));
+  } finally { await app.stop(); }
 });
 
 test('a tower writes the glance only while the policy says glance.write, and leaves no glance of its own behind', async () => {
