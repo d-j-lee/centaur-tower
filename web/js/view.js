@@ -3,7 +3,7 @@
 // browser's, kept in its storage; none is a policy key. The language keeps its own button. Not modal: Esc, a click outside
 // and the button again close it, the focus back on the button; Esc closes the popover only, never the open deck behind
 // it. A snapshot draws no face, and has no face switch either.
-import { html, cx, useEffect, useRef, useState } from './lib.js';
+import { html, useLayoutEffect, useRef, useState } from './lib.js';
 import { t } from './i18n.js';
 
 /** This browser's key for the face switch (D95): '0' off; anything else, nothing stored or no storage, on. */
@@ -52,19 +52,21 @@ export function applyTheme(choice, root = globalThis.document?.documentElement, 
 
 /**
  * The head's view button and its popover.
- * @param {{wide:boolean, faces:boolean, onFaces:(on:boolean)=>void, snapshot?:boolean}} props wide: the word "보기" is drawn
- *   beside the icon (the widest windows; narrower, a screen reader hears it) · faces: the switch's state · snapshot: no
+ * The button is the ◑ alone, as 0.4.0's was: its word ("보기") is read out, never drawn — drawn on the widest windows it cost
+ * the account's band whole groups (test/e2e/view.test.js), and the head adds no item (D80).
+ * @param {{faces:boolean, onFaces:(on:boolean)=>void, snapshot?:boolean}} props faces: the switch's state · snapshot: no
  *   face switch
  */
-export function ViewMenu({ wide, faces, onFaces, snapshot = false }) {
+export function ViewMenu({ faces, onFaces, snapshot = false }) {
   const [open, setOpen] = useState(false);
   const [theme, setTheme] = useState(() => themeChoiceFrom(kept(THEME_KEY)));
   const box = useRef(null);
   const btn = useRef(null);
   const close = () => { setOpen(false); btn.current?.focus(); };
   // A click outside closes it; the focus goes back to the button if it was in the popover (a click on something that
-  // takes the focus then takes it from there).
-  useEffect(() => {
+  // takes the focus then takes it from there). Listened for as soon as the popover is drawn, before the browser paints it:
+  // a click right after opening finds the listener there.
+  useLayoutEffect(() => {
     if (!open) return undefined;
     const away = (e) => {
       if (!box.current || box.current.contains(e.target)) return;
@@ -82,7 +84,7 @@ export function ViewMenu({ wide, faces, onFaces, snapshot = false }) {
   // A snapshot draws no face: its view is the brightness only, and says so.
   const name = t(snapshot ? 'view.h.snap' : 'view.h');
   return html`<div class="view" ref=${box} onKeyDown=${onKey}>
-    <button ref=${btn} class="ghost view-btn" aria-haspopup="dialog" aria-expanded=${open ? 'true' : 'false'} title=${name} aria-label=${name} onClick=${toggle}><svg viewBox="0 0 16 16" width="14" height="14" style="vertical-align:-2px" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" /></svg><span class=${cx('view-word', !wide && 'sr')}>${t('view.btn')}</span></button>
+    <button ref=${btn} class="ghost view-btn" aria-haspopup="dialog" aria-expanded=${open ? 'true' : 'false'} title=${name} aria-label=${name} onClick=${toggle}><svg viewBox="0 0 16 16" width="14" height="14" style="vertical-align:-2px" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" /></svg><span class="sr">${t('view.btn')}</span></button>
     ${open && html`<div class="view-menu" role="dialog" aria-label=${name}>
       <fieldset class="view-row">
         <legend>${t('view.theme')}</legend>

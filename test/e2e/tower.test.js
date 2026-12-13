@@ -140,9 +140,12 @@ test('the interface switches language and theme', async () => {
   await page.click('button.ghost:has-text("EN")');
   await page.waitForFunction(() => document.querySelector('.tally').innerText.includes('Needs you'));
   assert.match(await page.locator('.brief h1').innerText(), /waiting for you|to review|working|quiet/);
-  const before = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-  await page.click('button[aria-label="Theme"]');
-  assert.notEqual(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), before);
+  // The brightness is in the head's view (D97): dark, then light, each unlike the other.
+  await page.click('.view-btn');
+  await page.locator('.view-menu input[value="dark"]').check();
+  const dark = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  await page.locator('.view-menu input[value="light"]').check();
+  assert.notEqual(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), dark);
   await context.close();
 });
 

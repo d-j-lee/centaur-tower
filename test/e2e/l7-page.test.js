@@ -125,7 +125,7 @@ test('since the human last looked: a strip counts what happened, its title says 
   assert.deepEqual(seen.problems, []);
 });
 
-test('the page\'s head carries the account\'s band: accountWords of the overview\'s account, the stop first; unknown limits are said so', async (ctx) => {
+test('the page\'s head carries the account\'s band: accountWords of the overview\'s account, the stop first; a band that knows nothing is not drawn (D100)', async (ctx) => {
   const app = await start(ctx);
   const now = Date.now();
   const account = { stopped: { type: 'five_hour', resetsAt: now + 2 * HOUR, sessionId: DEMO(1), observedAt: now - 60_000 },
@@ -136,22 +136,24 @@ test('the page\'s head carries the account\'s band: accountWords of the overview
   assert.equal((await band.innerText()).replace(/\s+/g, ' ').trim(), text(accountWords(account, Date.now())).replace(/\s+/g, ' '));
   assert.ok(await band.locator('.is-red').count() >= 1, 'the stop and a limit over 90 % are red');
   await page.close();
-  // A demo board reports no limit: its band says their use is not known — as a line's head, since the band is a chip of
-  // its own beside the tally (with a capital in English).
+  // A demo board reports no limit and no stop: the head says nothing of the account (D100) — no band, no title, no
+  // "unknown" anywhere in the head (the status line and glance still say it, where the limits are looked for).
   for (const [locale, lang] of [['ko-KR', 'ko'], ['en-US', 'en']]) {
     const { page: plain, seen: also } = await open(ctx, app, { locale });
-    await plain.locator('.top .account-band').waitFor();
+    await plain.locator('.top .tally').waitFor();
+    await plain.waitForTimeout(300);
     setLang(lang);
     const said = t('acct.unknown.head');
     setLang('ko');
-    assert.equal((await plain.locator('.top .account-band').innerText()).trim(), said, locale);
+    assert.equal(await plain.locator('.top .account-band').count(), 0, `${locale}: no band`);
+    assert.ok(!(await plain.locator('.top').innerText()).includes(said), `${locale}: the head does not say "${said}"`);
     assert.deepEqual(also.problems, []);
     await plain.close();
   }
   assert.deepEqual(seen.problems, []);
 });
 
-test('the account\'s band never pushes the page\'s head past the window: the live word stays on screen and nothing scrolls sideways; a band with nothing known costs no height', { timeout: 120_000 }, async (ctx) => {
+test('the account\'s band never pushes the page\'s head past the window: the live word stays on screen and nothing scrolls sideways; a band with nothing known is not drawn and costs nothing', { timeout: 120_000 }, async (ctx) => {
   const app = await start(ctx);
   const now = Date.now();
   const account = { stopped: { type: 'five_hour', resetsAt: now + 83 * 60_000, sessionId: DEMO(1), observedAt: now - 60_000 },
@@ -173,13 +175,11 @@ test('the account\'s band never pushes the page\'s head past the window: the liv
       assert.deepEqual(seen.problems, []);
       await page.close();
     }
-    // The demo board reports no limit: the band says so where there is room, and never makes the head taller.
+    // The demo board reports no limit: no band (D100), and the head stays in the window.
     for (const width of [1200, 1280, 1366]) {
       const { page } = await open(ctx, app, { width, locale });
-      const m = await measure(page);
-      await page.addStyleTag({ content: '.top .account-band { display: none !important; }' });
-      const without = await measure(page);
-      if (m.height > without.height) wrong.push(`${locale} ${width} unknown: the head is ${m.height} px with the band, ${without.height} without`);
+      const m = await page.evaluate(() => ({ band: !!document.querySelector('.top .account-band'), live: document.querySelector('.top .live').getBoundingClientRect().right, wide: document.documentElement.scrollWidth, W: innerWidth }));
+      if (m.band) wrong.push(`${locale} ${width} unknown: a band is drawn`);
       if (m.live > m.W || m.wide > m.W) wrong.push(`${locale} ${width} unknown: live word ends at ${Math.round(m.live)}, page ${m.wide} wide`);
       await page.close();
     }
@@ -187,7 +187,7 @@ test('the account\'s band never pushes the page\'s head past the window: the liv
   assert.deepEqual(wrong, []);
 });
 
-test('where the head has no room for the account\'s band, the band drops whole groups and never a fragment (D70): at 1024, 1200, 1280 and 1366 in Korean and English each group is drawn whole or not at all — the demo\'s one ("Limit use unknown" at 1024 in English, 43 px) and a known use of two groups alike', { timeout: 120_000 }, async (ctx) => {
+test('where the head has no room for the account\'s band, the band drops whole groups and never a fragment (D70): at 1024, 1200, 1280 and 1366 in Korean and English each group of a known use is drawn whole or not at all; the demo\'s band, which knows nothing, is not drawn at any width (D100)', { timeout: 120_000 }, async (ctx) => {
   const app = await start(ctx);
   const now = Date.now();
   const account = { stopped: null, intake: { fiveHourPct: 34, fiveHourResetsAt: now + 83 * 60_000, sevenDayPct: 12, sevenDayResetsAt: now + 3 * 86400_000, at: now } };
@@ -197,8 +197,15 @@ test('where the head has no room for the account\'s band, the band drops whole g
     for (const width of [1024, 1200, 1280, 1366]) {
       for (const known of [false, true]) {
         const { page, seen } = await open(ctx, app, { width, locale, ...(known ? { edit: (path, body) => (path === '/api/overview' ? { ...body, account } : null) } : {}) });
+        if (!known) {
+          await page.waitForTimeout(200);
+          drawn[`${locale} ${width} demo`] = await page.locator('.top .account-band').count();
+          assert.deepEqual(seen.problems, []);
+          await page.close();
+          continue;
+        }
         await page.locator('.top .account-band').waitFor({ state: 'attached' });
-        if (known) await page.locator('.top .account-band .is-dim').first().waitFor({ state: 'attached' });
+        await page.locator('.top .account-band .is-dim').first().waitFor({ state: 'attached' });
         // the glyphs on the band's line (what wraps below it is not drawn): each whole inside the band, none cut at its edge
         const m = await page.evaluate(() => {
           const band = document.querySelector('.top .account-band');
@@ -225,9 +232,8 @@ test('where the head has no room for the account\'s band, the band drops whole g
     }
   }
   assert.deepEqual(wrong, []);
-  assert.equal(drawn['en-US 1024 demo'], '', 'at 1024 in English the demo\'s band has no room for its one group: it is not drawn');
-  setLang('ko');
-  assert.equal(drawn['ko-KR 1366 demo'], t('acct.unknown.head'), 'where there is room it is drawn whole');
+  assert.deepEqual(Object.entries(drawn).filter(([at, n]) => at.endsWith(' demo') && n !== 0), [], 'the demo\'s band, knowing nothing, is never drawn');
+  assert.ok(Object.keys(drawn).some((at) => at.endsWith(' known') && drawn[at].length > 0), 'a known use is drawn where there is room');
 });
 
 test('a band that warns (a limit at 75–89 %, yellow) keeps what it says whole up to the warning, all of it in its title — on a row of its own below 1600 px, inline at 1600 — in Korean and English; the head stays in the window', { timeout: 150_000 }, async (ctx) => {

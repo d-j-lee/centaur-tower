@@ -544,7 +544,7 @@ function App() {
         <a class="ghost" href="#/jobs" aria-pressed=${route.view === 'jobs'}>${t('pg.nav.jobs')}</a>
         ${!isSnapshot && html`<button class="ghost top-clients" onClick=${() => setSheet('clients')}>${t('pg.nav.clients')}</button>`}
         <button class="ghost" onClick=${() => setSheet('keys')} title=${t('pg.keys.h')} aria-label=${t('pg.keys.h')}>?</button>
-        <${ViewMenu} wide=${width === 'xl'} faces=${facesOn} onFaces=${switchFaces} snapshot=${isSnapshot} />
+        <${ViewMenu} faces=${facesOn} onFaces=${switchFaces} snapshot=${isSnapshot} />
         <button class="ghost" onClick=${toggleLang} lang=${lang === 'ko' ? 'en' : 'ko'} translate=${false}>${t('nav.lang')}</button>
         <span class=${cx('live', offline && 'is-off')} title=${isSnapshot ? '' : t('watch.tip')}><i></i>${isSnapshot ? t('live.snapshot') : link === 'down' ? t('live.off') : unanswered ? t('live.unanswered') : link === 'live' ? t('live.on') : t('live.connecting')}</span>
       </div>

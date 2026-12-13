@@ -82,7 +82,8 @@ test('marks: a session\'s title, project, branch, prompt, task, tool name and su
   await strip.click();
   await page.waitForSelector('.deck h1');
   await marked('the deck\'s title', page.locator('.deck h1'));
-  await marked('the deck\'s project and branch', page.locator('.deck-meta > span').first());
+  // (the face's disc, a span on the same line before the name since D95, is a decoration with no words)
+  await marked('the deck\'s project and branch', page.locator('.deck-meta > span:not(.deck-face)').first());
   await marked('the deck\'s branch', page.locator('.deck-branch'));
   await marked('the tasks chip', page.locator('.meta-strip .gauge', { hasText: 'ksat' }).locator('small'));
 

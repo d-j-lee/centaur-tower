@@ -553,7 +553,8 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
    the intent and the project are 12 px shorter (test/measure/rack-widths.mjs --faces, D95). From 981 to 1199 px no strip
    draws one (D79 keeps that rack's names), nor below. In the deck's head (from 981 px) it stands on the line of facts,
    before the name (after a loose permission mode's red badge, which leads the line: deck.js): that line is one line
-   that gives way at its end, and the disc reaches 4 px into the title line's padding above, so the head keeps its height. */
+   that gives way at its end, and the disc reaches 4 px into the title line's padding above and 5.25 px below, so it is no
+   taller than the line's 18.75 px and the head keeps its height. */
 .strip-face, .deck-meta > .deck-face { display: none; }
 .app.w-xl .strip.has-face, .app.w-l .strip.has-face { grid-template-columns: 34px minmax(0, 1fr) auto; }
 .app.w-xl .strip.has-face.is-cocked, .app.w-l .strip.has-face.is-cocked { grid-template-columns: 40px minmax(0, 1fr) auto; }
@@ -567,7 +568,7 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 /* a resting session's face is as dim as its name */
 .app .strip.st-idle > .strip-face { opacity: 0.6; }
 .app.w-xl .deck-meta > .deck-face, .app.w-l .deck-meta > .deck-face, .app.w-m .deck-meta > .deck-face {
-  display: block; position: relative; flex: none; align-self: center; width: 28px; height: 28px; margin: -4px -2px -5px 0;
+  display: block; position: relative; flex: none; align-self: center; width: 28px; height: 28px; margin: -4px -2px -5.25px 0;
   border-radius: 50%; overflow: hidden; background: var(--paper); }
 /* the tower's own face (D96, web/js/toolface.js): one on a screen where nothing waits — the empty rack, the quiet briefing
    (beside its headline and subtitle, within their height), the locked page */
@@ -778,9 +779,8 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 /* the connection sheet's "what this tower reads" (clients.js, D100) */
 .cl-reads p { margin: 2px 0; font-size: 13px; overflow-wrap: anywhere; }
 
-/* the head's view (view.js, D97): the ◑ button, its word drawn on the widest windows only, and its popover — not modal */
+/* the head's view (view.js, D97): the ◑ button (its word read out, not drawn) and its popover — not modal */
 .view { position: relative; }
-.view-word { margin-left: 5px; }
 .view-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; min-width: 15rem; max-width: min(22rem, calc(100vw - 24px)); padding: 12px 14px;
   background: var(--paper); border: 1px solid var(--rule); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14); font-size: 13px; white-space: normal; }
 .view-row { margin: 0; padding: 0; border: 0; min-width: 0; }
