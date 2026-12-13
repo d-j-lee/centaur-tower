@@ -323,9 +323,10 @@ const HOOK_VERSION_KEEP = 40;
 /** How long after a stop ended by a hook's report the index still looks for the rest that would show it (a turn whose tail stays open shows none). */
 const SEEN_WINDOW_MS = 15 * 60_000;
 /**
- * How long the main turn must be seen at rest before that rest ends an armed stop (C19). The turn's last answer is written
- * before its Stop hook asks the tower; a rest the index happens to see in between would end the stop and let the Stop
- * hand out a turn-end item the human's stop was to hold. The hook's own budget at Stop is a few seconds (HTTP_TIMEOUT_MS).
+ * How long the main turn must be seen at rest before that rest ends a live stop, armed or taken by a hook (C19). The
+ * turn's last answer is written before its Stop hook asks the tower; a rest the index happens to see in between would end
+ * the stop and let the Stop hand out an item the human's stop was to hold — a now item, which the hook answers with a
+ * block, and the stopped turn goes on. The hook's own budget at Stop is a few seconds (HTTP_TIMEOUT_MS).
  */
 const STOP_REST_GRACE_MS = 10_000;
 /**
@@ -926,9 +927,9 @@ export class Index extends EventEmitter {
    * that sees the rest, whatever ended the stop meanwhile: any look that shows more than one marks the stop run-on for
    * good, so that a Stop report sent before the session runs on (anyone may send one, D16) cannot hide the calls after it.
    * Only a Stop or an interrupt leaves a stop to be seen (SEEN_ENDS), so a human's next turn counts only when its calls
-   * come before the index's look — and then it says unconfirmed, never stopped. An armed stop ends at a rest only once
-   * the rest has lasted STOP_REST_GRACE_MS: the turn's own Stop hook asks first. A call to the model while it is armed is
-   * the main turn seen at work, which a prompt does not end (Desk.noteActive, review 3).
+   * come before the index's look — and then it says unconfirmed, never stopped. A live stop, armed or taken, ends at a
+   * rest only once the rest has lasted STOP_REST_GRACE_MS: the turn's own Stop hook asks first. A call to the model while
+   * it is armed is the main turn seen at work, which a prompt does not end (Desk.noteActive, review 3).
    * Called after each refresh of the entry and on every scan; it costs a status only while such a stop is there, and for
    * one already ended only while it could still be seen.
    */
@@ -953,7 +954,9 @@ export class Index extends EventEmitter {
     let status = null;
     try { status = inferStatus(e.session, this.statusCtx(e, this.agentRows(e))); } catch { /* no status: nothing seen */ }
     if (!shownAtRest(status)) { mark.restAt = null; return; }
-    if (s.status === 'armed') {
+    // A live stop, armed or taken, ends at a rest only once the rest has lasted (C19): the turn's own Stop hook asks
+    // first, and finds the stop live (no now item, the turn-end item held). One a report ended is seen at once.
+    if (live) {
       mark.restAt ??= this.now();
       if (this.now() - mark.restAt < STOP_REST_GRACE_MS) return;
     }

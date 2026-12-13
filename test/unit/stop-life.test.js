@@ -1,6 +1,6 @@
-// The life of a stop at its edges (D85): a session that ran on after a report ended it, what a subagent's taking means
-// for taking it back, the tab ring of an answer that ends the turn, and the words of the hold a stop puts on a turn-end
-// item.
+// The life of a stop at its edges (D85, C19): a rest the index sees while a hook's stop is applied, a session that ran
+// on after a report ended it, what a subagent's taking means for taking it back, the tab ring of an answer that ends the
+// turn, and the words of the hold a stop puts on a turn-end item.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -45,6 +45,8 @@ async function towerEnv(t, sessions, { at = Math.max(...sessions.map((s) => s.cl
     detail: async (id) => (await send(`/api/sessions/${id}`, 'GET', undefined, { 'x-centaur-token': 'tok' })).body.stop,
   };
 }
+/** Longer than a rest the index sees must last before it ends a live stop (src/store/index.js STOP_REST_GRACE_MS). */
+const REST_GRACE = 11_000;
 // At work: its last record a tool's result, each call to the model one message.
 const working = () => fake().prompt('결제 모듈을 리팩터링해줘').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).tool('Grep', { pattern: 'charge' }, { text: 'a.js' });
 const stopPath = (id) => `/api/sessions/${id}/stop`;
@@ -166,4 +168,44 @@ test('a reported end, then calls to the model the index sees before any rest: an
   await e.index.scan();
   d = await e.detail(f.id);
   assert.deepEqual([d.seenAt, d.unreached, d.outcome], [null, true, 'unconfirmed']);
+});
+
+// ── a rest the index sees while a hook's stop is applied ───────────────────────────────────────────────────────────────
+
+test('applied, and the index sees the turn rest before the turn\'s own Stop hook asks: the Stop still finds the stop live — no now item, the turn-end item held, the stop told — and the index then sees the reported end at rest (C19)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  const now = e.desk.queueDirective(f.id, '테스트도 돌려');
+  const end = e.desk.queueDirective(f.id, '끝나면 문서도', { when: 'turnEnd' });
+  const armed = (await e.api('POST', stopPath(f.id), {})).body.stop;
+  const batch = await e.hook({ sessionId: f.id, via: 'PostToolBatch', want: { control: true, directives: true } });
+  assert.deepEqual([batch.body.control.stop?.id, batch.body.directives], [armed.id, []]);
+  await e.index.scan();
+  f.end('멈췄습니다.');
+  e.rewrite(); e.clock.t = f.clock + 200;
+  await e.index.scan();
+  assert.equal(e.desk.stopState(f.id), 'applied', 'a rest just seen leaves the turn\'s own Stop its say first');
+  const atStop = await e.hook({ sessionId: f.id, via: 'Stop', want: { control: true, directives: true, turnEnd: true }, ended: { by: 'stop' }, stopActive: false, endsOnQuestion: false, endKey: 'abcd' });
+  assert.deepEqual([atStop.body.directives, atStop.body.control.stop?.id], [[], armed.id], 'nothing to block with: the stopped turn does not go on');
+  assert.equal(e.desk.getDirective(f.id, now.id).status, 'pending', 'it goes with the human\'s next prompt');
+  assert.deepEqual([e.desk.getDirective(f.id, end.id).status, e.desk.getDirective(f.id, end.id).heldWhy], ['held', 'stopped']);
+  await e.index.scan();
+  const d = await e.detail(f.id);
+  assert.deepEqual([d.status, d.endedBy, Number.isFinite(d.seenAt), d.outcome], ['ended', 'stop', true, 'stopped']);
+});
+
+test('applied, and no Stop hook asks after the turn ended (continue:false may run none): the rest ends the stop seen once it has lasted the grace (C19)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  await e.api('POST', stopPath(f.id), {});
+  await e.hook({ sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+  await e.index.scan();
+  f.end('멈췄습니다.');
+  e.rewrite(); e.clock.t = f.clock + 200;
+  await e.index.scan();
+  assert.equal(e.desk.stopState(f.id), 'applied');
+  e.clock.t += REST_GRACE;
+  await e.index.scan();
+  const d = await e.detail(f.id);
+  assert.deepEqual([d.status, d.endedBy, d.seenAt, d.outcome], ['ended', 'rest', e.clock.t, 'stopped']);
 });
