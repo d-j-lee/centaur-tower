@@ -193,11 +193,11 @@ test('the watch tells a request that went to the terminal unwatched from the ind
   const index = new Index({ roots: [root], state, desk: new Desk({ state }), isAlive: () => true });
   await index.scan();
   const mem = newMemory();
-  observe(mem, viewOf(index.detail(SID)));
+  observe(mem, viewOf(await index.detail(SID)));
   const sig = index.signature(index.entries.get(SID));
   state.appendEvent(SID, { event: 'Answered', of: 'PermissionRequest', kind: 'permission', id: null, outcome: 'unwatched', towerPid: null, towerPort: null, towerHost: null, towerNonce: null });
   await index.touch(SID);
-  const d = index.detail(SID);
+  const d = await index.detail(SID);
   assert.deepEqual([d.hook?.lastAnswered?.kind, d.hook?.lastAnswered?.outcome, d.hook?.lastAnswered?.id], ['permission', 'unwatched', null], 'the detail carries the hook\'s last Answered line');
   assert.notEqual(index.signature(index.entries.get(SID)), sig, 'and a look sees it change');
   const beats = observe(mem, viewOf(d)).filter((b) => b.kind === 'approval');
