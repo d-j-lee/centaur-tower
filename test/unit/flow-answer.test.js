@@ -118,14 +118,24 @@ test('liteOf: the page reads the answer rows in the lite detail\'s decisions', (
   assert.equal(decisions[1].apKind, 'permission');
 });
 
-// The seam with the story builder: a question's row is marked as answered at the tower by its tool call's id, which the
-// session model has (session.js: `id` on each tool call) and src/core/story.js addTool does not copy onto its items yet.
-// Until it does, a live session's rows never say so — only the hand-built stories above carry `id`. Not this package's
-// file (outOfScope: story.js); this runs the whole path from a session the model built, to pass once it is copied.
-test('decisionsOf from a session the model built: a question answered at the tower says so', { todo: 'src/core/story.js addTool copies no tool call id onto its items (outOfScope, for the lead)' }, () => {
-  const f = fake({ cwd: '/work/app' }).prompt('go').tool('AskUserQuestion', { questions: [{ question: 'Which colour?', header: 'Colour', options: [{ label: 'Red' }, { label: 'Blue' }], multiSelect: false }] }, { text: 'Red' });
-  const use = f.records.flatMap((r) => r.message?.content ?? []).find((b) => b?.type === 'tool_use' && b.name === 'AskUserQuestion');
+// The seam with the story builder: a question's or a plan's row is marked as answered at the tower by its tool call's id,
+// which the session model has (session.js: `id` on each tool call) and src/core/story.js copies onto the items of the
+// tools a human answers (askKind). This runs the whole path from a session the model built (D91, D46).
+test('decisionsOf from a session the model built: a question answered at the tower says so, and a plan approved there too', () => {
+  const f = fake({ cwd: '/work/app' }).prompt('go').tool('AskUserQuestion', { questions: [{ question: 'Which colour?', header: 'Colour', options: [{ label: 'Red' }, { label: 'Blue' }], multiSelect: false }] }, { text: 'Red' })
+    .tool('ExitPlanMode', { plan: '1. paint it red' }, { text: 'approved' });
+  const uses = f.records.flatMap((r) => r.message?.content ?? []).filter((b) => b?.type === 'tool_use');
+  const id = (name) => uses.find((b) => b.name === name).id;
   const story = buildStory(load(f));
-  const [row] = decisionsOf({ story, approvalsDecided: [rec({ toolUseId: use.id, decision: 'answer', applied: true, decidedBy: 'page', decidedAt: T })] }).filter((x) => x.kind === 'question');
-  assert.deepEqual([row?.outcome, row?.via, row?.by], ['answered', 'tower', 'page']);
+  const rows = decisionsOf({ story, approvalsDecided: [
+    rec({ toolUseId: id('AskUserQuestion'), decision: 'answer', applied: true, decidedBy: 'page', decidedAt: T }),
+    rec({ id: 'ans_2', kind: 'plan', tool: 'ExitPlanMode', toolUseId: id('ExitPlanMode'), decision: 'approve', applied: true, decidedBy: 'console', decidedAt: T }),
+  ] });
+  const question = rows.find((x) => x.kind === 'question');
+  const plan = rows.find((x) => x.kind === 'plan');
+  assert.deepEqual([question?.outcome, question?.via, question?.by, question?.id], ['answered', 'tower', 'page', 'ans_1']);
+  assert.deepEqual([plan?.outcome, plan?.via, plan?.by, plan?.id], ['approved', 'tower', 'console', 'ans_2']);
+  // Answered in the terminal (no desk record of its id): the row says nothing of the tower.
+  const [plain] = decisionsOf({ story, approvalsDecided: [] }).filter((x) => x.kind === 'question');
+  assert.deepEqual([plain.outcome, plain.via ?? null], ['answered', null]);
 });
