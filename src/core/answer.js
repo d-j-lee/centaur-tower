@@ -213,7 +213,8 @@ function shellCard(input) {
 //   a name no list holds), and names at least one target, each a path written out relative to where the line stands: no
 //   variable, substitution, glob or brace; not the root, a drive, home, a UNC path, an 8.3 short name or zsh's `=cmd`; no
 //   step that is or may read as `..` (Windows trims a step's trailing dots and spaces); not empty and not `.`; in
-//   PowerShell no comma, no leading `@` and no `:` (a provider, or a drive of any name).
+//   PowerShell no comma, no leading `@` and no `:` (a provider, or a drive of any name); in a POSIX shell no backslash in
+//   any of its words, and every word after the first operand counted as a target (BSD rm reads it as one).
 // - Where the line stands is known: the cwd and the home it is handed are absolute paths, and nothing on the line moves it
 //   (cd and its kin, a bare drive switch, a launcher's -C/-D/--chdir, pwsh -WorkingDirectory). Placed there, no target is
 //   on the docs' list nor the working directory itself.
@@ -311,13 +312,23 @@ function mayBeCritical(target, base, ps) {
   return onTheList({ root: base.cwd.root, parts: [...base.cwd.parts, ...parts.map((p) => p.toLowerCase())] }, base.home);
 }
 
-function targetsOf(words) {
+/**
+ * The words a remover may take as targets: its operands, and the value of any option written with one (-Path:C:\, --x=y).
+ * After `--`, and in a POSIX shell after the first operand, every word is one more: BSD rm (macOS), and GNU rm under
+ * POSIXLY_CORRECT, read `rm -rf build -/../..` as three operands.
+ */
+function targetsOf(words, ps) {
   const out = [];
-  let ended = false;
+  let operands = false;
   for (const w of words) {
-    if (!ended && w === '--') ended = true;
-    else if (!ended && w.startsWith('-')) { const at = w.search(/[:=]/); if (at > 0) out.push(w.slice(at + 1)); }   // -Path:C:\, --x=y
-    else out.push(w);
+    if (!operands && w === '--') { operands = true; continue; }
+    if (w.startsWith('-')) {
+      const at = w.search(/[:=]/);
+      if (at > 0) out.push(w.slice(at + 1));
+      if (!operands) continue;
+    }
+    out.push(w);
+    if (!ps) operands = true;
   }
   return out;
 }
@@ -399,7 +410,10 @@ function criticalRemoval(command, ps, base, depth = 0) {
     if (argv.length === 0) continue;                                         // assignments alone move nothing
     if (REMOVERS.has(name)) {
       if (piped || fedFrom(seg) || launchers(seg).length > 0) return true;
-      const targets = targetsOf(argv.slice(1));
+      // A backslash left in a POSIX word is a quoted Windows path or an escape shell.js did not take (it ends the word at an
+      // escaped `;`, where bash goes on with the same command): either way not a path written out.
+      if (!ps && argv.slice(1).some((w) => w.includes('\\'))) return true;
+      const targets = targetsOf(argv.slice(1), ps);
       const counted = seg.sub === true ? null : from;                         // inside a substitution or a shell's script
       if (targets.length === 0 || targets.some((t) => mayBeCritical(t, counted, ps))) return true;
       continue;

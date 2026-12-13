@@ -508,6 +508,14 @@ test('only a removal in the plain form goes on a card; every other removal stays
     ['Bash', "rm -rf '...'"],
     ['Bash', "rm -rf 'build/. '"],
     ['PowerShell', "Remove-Item -Recurse '. '"],
+    // A backslash in a POSIX remover's word: shell.js ends the word at an escaped `;`, where bash keeps `build;` and `~` as
+    // two targets of the same rm.
+    ['Bash', 'rm -rf build\\; ~'],
+    ['Bash', 'rm -rf build -f\\; /usr'],
+    ['Bash', "rm -rf 'build\\out'"],
+    // BSD rm (macOS), and GNU rm under POSIXLY_CORRECT, read every word after the first operand as one more operand.
+    ['Bash', 'rm -rf build -/../..'],
+    ['Bash', 'rm -rf build --x=../..'],
     // Past the depth heredoc scripts are read to, what they hold is not known (N5): MAX_SCRIPTS is 4.
     ['Bash', nested(5, 'ls')],
   ];
@@ -538,6 +546,7 @@ test('only a removal in the plain form goes on a card; every other removal stays
     ['Bash', 'rm -rf dist; rm -f notes.txt'],
     ['Bash', 'rm -rf dist &'],
     ['Bash', 'DIST=dist; rm -rf build'],                                        // an assignment alone moves nothing
+    ['Bash', 'rm -r build -v'],                                                 // BSD rm's operand `-v` is a plain name too
     ['Bash', 'bash -c "npm test"'],                                           // a shell's script is read: no removal in it
     ['Bash', 'bash -o pipefail -c "npm test | tee log.txt"'],
     ['Bash', 'bash <<EOF\nnpm test\nEOF'],
