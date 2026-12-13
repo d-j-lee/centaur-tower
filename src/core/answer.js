@@ -13,7 +13,7 @@
 //   hash, tool call), or does not fit it, gives no output. So no tower, real or forged, changes what runs — only whether.
 // - Telemetry gets lengths and the input's hash, never its text (CLAUDE.md rule 7).
 import { sha256 } from './redact.js';
-import { splitCommand } from './shell.js';
+import { splitCommand, readsStdin, launchers } from './shell.js';
 
 export const ANSWER_KINDS = Object.freeze(['question', 'plan', 'permission']);
 /** What a card shows whole: the gate's command limit. A longer text is asked about in the terminal. */
@@ -36,7 +36,7 @@ const NOTE_MAX = { plan: MAX_PLAN_NOTE, permission: MAX_DENY_NOTE };
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 // What a human's text may not hold: C0 controls but tab and line feed, DEL, C1 controls.
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
-const PLAN_FILE_MAX = 4096;
+const PATH_MAX = 4096;                     // the longest path a plan file, a cwd or a home may be
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const own = (o, k) => Object.hasOwn(o, k);
@@ -155,18 +155,25 @@ export function questionCard(input) {
 
 // ── plans (ExitPlanMode) ────────────────────────────────────────────────────────────────────────────────────────────
 
+// The fields of ExitPlanMode's input (docs). `allowedPrompts` is deprecated and ignored by Claude Code, but before v2.1.205 it
+// asked for Bash permissions: no card shows it and an approval leaves it out (approvedPlan), so the approval covers the plan
+// and its file alone. A field nobody described is not shown either, so it is not passed on: the plan is not shown at all.
+const PLAN_KEYS = new Set(['plan', 'planFilePath', 'allowedPrompts']);
+const approvedPlan = (input) => Object.fromEntries(Object.entries(input).filter(([k]) => k !== 'allowedPrompts'));
+
 /**
  * What a plan card shows: the plan Claude Code put in the input, as written — not drawn as markdown, which can hide words —
- * its length, and the plan file. A plan that is missing, blank or longer than MAX_SHOWN is not shown. The other fields
- * (`allowedPrompts`: deprecated, ignored by Claude Code) change nothing the approval covers.
+ * its length, and the plan file. A plan that is missing, blank or longer than MAX_SHOWN is not shown, nor one whose input
+ * holds a field nobody described ('unknown_field').
  * @param {unknown} input tool_input @returns {{ok:true, text:string, length:number, planFile:string|null}|{ok:false, why:string}}
  */
 export function planCard(input) {
   if (!isObj(input)) return no('bad_input');
+  if (Object.keys(input).some((k) => !PLAN_KEYS.has(k))) return no('unknown_field');
   if (blank(input.plan)) return no('no_plan');
   if (input.plan.length > MAX_SHOWN) return no('too_long');
   const file = input.planFilePath;
-  if (own(input, 'planFilePath') && (typeof file !== 'string' || file.length > PLAN_FILE_MAX)) return no('bad_plan_file');
+  if (own(input, 'planFilePath') && (typeof file !== 'string' || file.length > PATH_MAX)) return no('bad_plan_file');
   return { ok: true, text: input.plan, length: input.plan.length, planFile: typeof file === 'string' ? file : null };
 }
 
@@ -197,17 +204,74 @@ function shellCard(input) {
 
 // Removals Claude Code keeps for the human: no allow rule and no PreToolUse allow approves a recognized critical-path
 // `rm`/`rmdir` (docs), and whether a PermissionRequest allow does is not measured (design-waves §6, item 2). Claude Code's
-// own recognition — home, the working directory and its parents, variables, globs — cannot be redone here without its
-// session, so a removal goes to the terminal whenever a target may be one: anything but a named path under the working
-// directory. Remove-Item and the cmd built-ins have checks of their own (docs) and are read the same way.
+// own recognition cannot be redone here, so a removal goes to the terminal whenever this reading cannot rule a target out
+// of the docs' list — the root and the top-level directories, a drive's root and top-level directories, home and its
+// parents, the working directory and its parents, the mounted drive paths, variables, substitutions, globs — whatever the
+// tool, flag or launcher that runs it. It is a reading written from that list, not a proof: the docs' "Dangerous rm
+// operation not ruled out" (Claude Code's own parser reads the line otherwise) cannot be redone, and a script a shell reads
+// from a file is not read. Remove-Item and the cmd built-ins have checks of their own (docs) and are read the same way.
 const REMOVERS = new Set(['rm', 'rmdir', 'remove-item', 'ri', 'del', 'erase', 'rd']);
 const EXPANDS = /[$`%*?[\]{}]/;            // a variable, a substitution, a cmd variable, a glob, a brace: not known before it runs
 const ROOTED = /^(?:[\\/~]|[A-Za-z]:)/;    // the root, a UNC or lone backslash, home, a drive
+const SHORT_NAME = /~\d/;                  // a Windows 8.3 short name (C:\Users\LONGNA~1 is home)
+// Where a relative target counts from moves: a directory change anywhere in the line, and a launcher that may run its
+// command elsewhere (`env -C`, `sudo -D`) or hand it targets of its own (`xargs`) — any launcher, rather than a list of them.
+const MOVES = new Set(['cd', 'pushd', 'popd', 'chdir', 'set-location', 'sl', 'push-location', 'pop-location']);
+// A shell whose script comes at run time, from where no card shows it: a pipe, a file, a process substitution.
+const STDIN_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash']);   // shell.js readsStdin's shells
+const OTHER_SHELLS = new Set(['pwsh', 'powershell', 'cmd']);
+const RUNS = /^-(?:exec|execdir|ok|okdir)$/;   // find runs a command on what it finds
+const MAX_SCRIPTS = 4;                     // how deep heredoc scripts are read; past it, what they hold is not known
+// The mounted drive prompt's paths under the root (docs): a segment list and the most segments a path under it may have.
+const MOUNTS = [[['volumes'], 3], [['system', 'volumes'], 4], [['media'], 4], [['run', 'media'], 5]];
+const nameOf = (w) => (typeof w === 'string' ? w.slice(Math.max(w.lastIndexOf('/'), w.lastIndexOf('\\')) + 1).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '') : '');
 
-function mayBeCritical(target) {
-  if (target === '' || EXPANDS.test(target) || ROOTED.test(target)) return true;
-  const parts = target.split(/[\\/]+/).filter(Boolean);
-  return parts.includes('..') || parts.every((p) => p === '.');
+/**
+ * An absolute path as its root ('/' or a drive, 'c:') and its segments — '.' dropped, '..' stepped back, case folded, as
+ * macOS and Windows read it — or null when it is not one this can place: not text, relative, a UNC path. Git Bash's `/c/…`
+ * is drive c.
+ */
+function placeOf(p) {
+  if (typeof p !== 'string' || p === '' || p.length > PATH_MAX) return null;
+  const s = p.replace(/\\/g, '/');
+  let root;
+  let rest;
+  if (/^[A-Za-z]:(?:\/|$)/.test(s)) { root = s.slice(0, 2).toLowerCase(); rest = s.slice(2); }
+  else if (/^\/[A-Za-z](?:\/|$)/.test(s)) { root = `${s[1].toLowerCase()}:`; rest = s.slice(2); }
+  else if (s.startsWith('/') && !s.startsWith('//')) { root = '/'; rest = s; }
+  else return null;
+  const parts = [];
+  for (const part of rest.split('/')) {
+    if (part === '..') parts.pop();
+    else if (part !== '' && part !== '.') parts.push(part.toLowerCase());
+  }
+  return { root, parts };
+}
+
+/** Where relative targets count from: the working directory and home, both placed, or null when either is not known. */
+function baseOf(where) {
+  if (!isObj(where)) return null;
+  const cwd = placeOf(where.cwd);
+  const home = placeOf(where.home);
+  return cwd && home ? { cwd, home } : null;
+}
+
+/** Whether a placed path is on the docs' list: the root or a top-level directory (a drive's too), home or a parent of it, a mounted drive path. */
+function onTheList({ root, parts }, home) {
+  if (parts.length <= 1) return true;
+  if (home.root === root && parts.length <= home.parts.length && parts.every((p, i) => home.parts[i] === p)) return true;
+  if (root !== '/') return false;
+  if (parts[0] === 'mnt') return parts.length === 2 || (parts.length === 3 && parts[1].length === 1);   // /mnt/<name>, /mnt/<letter>/<name>
+  return MOUNTS.some(([under, most]) => parts.length <= most && under.every((p, i) => parts[i] === p));
+}
+
+/** Whether a removal target may be a critical path, counted from `base` (null: where it counts from is not known). */
+function mayBeCritical(target, base) {
+  if (target === '' || EXPANDS.test(target) || ROOTED.test(target) || SHORT_NAME.test(target)) return true;
+  const parts = target.split(/[\\/]+/).filter((p) => p !== '' && p !== '.');
+  if (parts.length === 0 || parts.includes('..')) return true;              // the working directory, or what stands above it
+  if (base === null) return true;
+  return onTheList({ root: base.cwd.root, parts: [...base.cwd.parts, ...parts.map((p) => p.toLowerCase())] }, base.home);
 }
 
 function targetsOf(words) {
@@ -221,16 +285,45 @@ function targetsOf(words) {
   return out;
 }
 
-/** Whether a shell command runs a removal whose target may be a critical path: true, false, or null when it cannot be read. */
-function criticalRemoval(command, ps) {
+/**
+ * Whether a shell command runs a removal whose target may be a critical path: true, false, or null when it cannot be read.
+ * A remover's targets must all stand in the command: one fed by a PowerShell pipeline (which binds -Path), run by xargs or by
+ * find -exec takes others. A shell's script is read where the command holds it — `sh -c`'s (shell.js reads it), a heredoc's
+ * or a here-string's (read here, as `sh -c`'s) — and one that comes over a pipe, from a file or a process substitution is not
+ * on the card at all.
+ * @param {string} command @param {boolean} ps @param {{cwd:object, home:object}|null} base @param {number} [depth]
+ */
+function criticalRemoval(command, ps, base, depth = 0) {
+  if (depth > MAX_SCRIPTS) return true;
   let segments;
   try { segments = splitCommand(command, { shell: ps ? 'powershell' : 'posix' }); } catch { return null; }
-  return segments.some((seg) => {
-    const argv = Array.isArray(seg?.argv) ? seg.argv : [];
-    if (!REMOVERS.has(argv[0])) return false;
-    const targets = targetsOf(argv.slice(1));
-    return targets.length === 0 || targets.some(mayBeCritical);   // no target: it comes from somewhere else (xargs, stdin)
-  });
+  const argvOf = (seg) => (Array.isArray(seg?.argv) ? seg.argv : []);
+  const from = segments.some((seg) => MOVES.has(argvOf(seg)[0])) ? null : base;
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    const argv = argvOf(seg);
+    const name = argv[0];
+    const piped = i > 0 && segments[i - 1]?.sep === '|';
+    const redirected = (Array.isArray(seg?.redirects) ? seg.redirects : []).some((r) => r?.op === '<');
+    if (REMOVERS.has(name)) {
+      if (ps && piped) return true;
+      const targets = targetsOf(argv.slice(1));
+      const counted = launchers(seg).length > 0 ? null : from;
+      if (targets.length === 0 || targets.some((t) => mayBeCritical(t, counted))) return true;
+    } else if (name === 'find') {
+      if (argv.some((w, k) => RUNS.test(w) && REMOVERS.has(nameOf(argv[k + 1])))) return true;
+    } else if (STDIN_SHELLS.has(name)) {
+      if (argv.slice(1).some((w) => w.startsWith('<('))) return true;
+      if (readsStdin(argv)) {
+        if (piped || redirected) return true;
+        if (typeof seg?.stdin === 'string' && seg.stdin !== '') {
+          const inner = criticalRemoval(seg.stdin, false, from, depth + 1);
+          if (inner !== false) return inner;
+        }
+      }
+    } else if (OTHER_SHELLS.has(name) && (piped || redirected)) return true;
+  }
+  return false;
 }
 
 /**
@@ -241,12 +334,14 @@ function criticalRemoval(command, ps) {
  * - 'answer_tool': AskUserQuestion and ExitPlanMode are answered at PreToolUse, never twice.
  * - 'mcp': a hook's allow does not skip the prompt of an MCP tool marked requiresUserInteraction, and the hook's input does
  *   not say which tools carry the mark (docs), so until it is measured no MCP tool goes on a card (design-waves §6, item 2).
- * - 'removal': a removal that may reach a critical path (above).
+ * - 'removal': a removal that may reach a critical path (above). A relative target counts from `where.cwd`, and `where.home`
+ *   says which paths above it are the human's own: without both, as absolute paths, every relative target may be one.
  * - 'bad_tool', 'bad_input', 'unreadable' (cannot be written out), 'too_long' (past MAX_SHOWN).
  * @param {unknown} tool @param {unknown} input tool_input
+ * @param {{cwd?:unknown, home?:unknown}} [where] the hook input's cwd, and the home the caller is handed (no clock, no environment here)
  * @returns {{ok:true, text:string, length:number, flags:string[]}|{ok:false, why:string}}
  */
-export function permissionCard(tool, input) {
+export function permissionCard(tool, input, where) {
   if (typeof tool !== 'string' || tool === '') return no('bad_tool');
   if (answerKindOf(tool)) return no('answer_tool');
   if (tool.startsWith('mcp__')) return no('mcp');
@@ -257,7 +352,7 @@ export function permissionCard(tool, input) {
   if (card.text.length > MAX_SHOWN) return no('too_long');
   const command = shell || tool === 'Monitor' ? input.command : null;
   if (typeof command === 'string' && command !== '') {
-    const removal = criticalRemoval(command, tool === 'PowerShell');
+    const removal = criticalRemoval(command, tool === 'PowerShell', baseOf(where));
     if (removal === null) return no('unreadable');
     if (removal) return no('removal');
   }
@@ -265,8 +360,8 @@ export function permissionCard(tool, input) {
 }
 
 /** permissionCard's text, or null when no card shows the call. */
-export function permissionText(tool, input) {
-  const card = permissionCard(tool, input);
+export function permissionText(tool, input, where) {
+  const card = permissionCard(tool, input, where);
   return card.ok ? card.text : null;
 }
 
@@ -275,10 +370,12 @@ export function permissionText(tool, input) {
 const sortKeys = (key, value) => (isObj(value) ? Object.fromEntries(Object.keys(value).sort().map((k) => [k, value[k]])) : value);
 
 /**
- * The hash of a tool input: the first 16 hex characters of SHA-256 over its JSON with every object's keys sorted, so the
- * same input hashes alike however its keys were ordered. Null when it cannot be written out (a cycle, too deep). The one
- * form both sides use: a decision answers the request whose input has this hash, and a permission check follows a gate
- * allow of the same call when the two hashes meet.
+ * The hash of a tool input: the first 16 hex characters of SHA-256 over the UTF-16LE code units of its JSON with every
+ * object's keys sorted (redact.js sha256 — not over its UTF-8 bytes, which differ even for ASCII), so the same input hashes
+ * alike however its keys were ordered. Null when it cannot be written out (a cycle, too deep). The one form both sides use —
+ * a decision answers the request whose input has this hash, and a permission check follows a gate allow of the same call
+ * when the two hashes meet — so whoever compares one calls this function rather than writing the form again. It is not the
+ * hook's telemetry hash.
  * @param {unknown} value @returns {string|null}
  */
 export function inputHash(value) {
@@ -288,12 +385,13 @@ export function inputHash(value) {
 /**
  * What one card of `kind` shows for a tool call, with the input's hash: the card the hook sends and the desk rebuilds. The
  * tool must be the kind's: AskUserQuestion for a question, ExitPlanMode for a plan, any other for a permission check.
+ * `where` ({cwd, home}) places a permission check's removal targets (permissionCard).
  * @returns {{ok:true, kind:string, inputHash:string, text:string, length:number}|{ok:false, why:string}} and the kind's own fields
  */
-export function answerCard(kind, tool, input) {
+export function answerCard(kind, tool, input, where) {
   if (!ANSWER_KINDS.includes(kind)) return no('bad_kind');
   if (kind !== 'permission' && answerKindOf(tool) !== kind) return no('other_tool');
-  const card = kind === 'question' ? questionCard(input) : kind === 'plan' ? planCard(input) : permissionCard(tool, input);
+  const card = kind === 'question' ? questionCard(input) : kind === 'plan' ? planCard(input) : permissionCard(tool, input, where);
   if (!card.ok) return card;
   const hash = inputHash(input);
   return hash === null ? no('unreadable') : { ...card, kind, inputHash: hash };
@@ -332,11 +430,12 @@ function written(kind, decision, request, d) {
     };
   }
   if (decision === 'approve') {
-    // The input exactly as received: no updatedPermissions, no setMode — a mode the human did not see is not chosen here.
+    // The input as received, less allowedPrompts (PLAN_KEYS): no updatedPermissions, no setMode — a mode the human did not
+    // see is not chosen here.
     return {
       hookSpecificOutput: {
         hookEventName: PRE, permissionDecision: 'allow', permissionDecisionReason: 'Plan approved in Centaur Tower.',
-        updatedInput: { ...request.input },
+        updatedInput: approvedPlan(request.input),
         additionalContext: '[Centaur Tower] The operator approved this plan in the control tower, not in the terminal.',
       },
       systemMessage: 'Centaur Tower: plan approved in the tower.',
@@ -369,17 +468,20 @@ const mismatch = (why) => none('mismatch', why);
  * `outcome` is the word the hook's telemetry records: 'answer', 'approve', 'reject', 'allow', 'deny' (with output); 'handback'
  * and 'withdrawn' (the terminal asks); 'stopped' (a stop settled the request: the hook writes the stop's own reply, D85);
  * 'mismatch' with `why` when the decision is not this request's, or does not fit it, or the request is one no card shows.
- * @param {{id:string, kind:string, tool:string, toolUseId?:string|null, input:object}} request
+ * A stop is honoured on the request's id and kind alone: it lets nothing run.
+ * @param {{id:string, kind:string, tool:string, toolUseId?:string|null, cwd?:string, input:object}} request the hook's own:
+ *   its cwd places a permission check's removal targets
  * @param {{id:string, kind:string, decision:string|null, note?:unknown, stop?:boolean, picks?:unknown, interrupt?:unknown, toolUseId?:unknown, inputHash?:unknown}} decision
  *   the tower's answer to GET /hook/approval/:id
+ * @param {{home?:unknown}} [where] the home the hook is handed (permissionCard)
  * @returns {{outcome:string, output:object|null, why:string|null}}
  */
-export function answerOutput(request, decision) {
+export function answerOutput(request, decision, where) {
   if (!isObj(request)) return mismatch('bad_request');
   const { kind, tool, id } = request;
   if (!ANSWER_KINDS.includes(kind)) return mismatch('bad_kind');
   if (typeof id !== 'string' || !REQUEST_ID.test(id) || id.includes('..')) return mismatch('bad_id');
-  const card = answerCard(kind, tool, request.input);
+  const card = answerCard(kind, tool, request.input, { cwd: request.cwd, home: isObj(where) ? where.home : undefined });
   if (!card.ok) return mismatch(card.why);
   if (!isObj(decision)) return mismatch('not_object');
   if (decision.id !== id) return mismatch('other_request');
