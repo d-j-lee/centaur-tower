@@ -7,15 +7,16 @@ import { attentionFor } from '../../src/core/attention.js';
 import { evidenceFor } from '../../src/core/evidence.js';
 import { contextInfo } from '../../src/core/metrics.js';
 import { newMemory, observe, liveOf } from '../../src/core/feed.js';
+import { decisionsOf, liteOf, stopOutcome } from '../../src/core/flow.js';
 
 const P = '/work/shop-api/';
 const SEC = 1000;
 
 /** What the index hands the feed for one session, built from the same core functions. */
-function view(f, { after = SEC, registry = null } = {}) {
+function view(f, { after = SEC, registry = null, ctx = {} } = {}) {
   const s = load(f);
   const now = s.lastTs + after;
-  const status = inferStatus(s, { now, registry });
+  const status = inferStatus(s, { now, registry, ...ctx });
   const evidence = evidenceFor(s);
   return {
     id: s.id, title: '결제 버그', project: 'shop-api', branch: 'main', northStar: null,
@@ -220,4 +221,281 @@ test('a turn that ended without a closing text is told as ended once', () => {
   f.say('봅니다.');
   read(f, 'b.js');
   assert.ok(!observe(mem, view(f)).some((b) => b.kind === 'end'));
+});
+
+// ── what 0.5.0 adds to the feed: the states of D86–D87, the stop of D85, a headless session's denials (H8) ───────────
+const MIN = 60 * SEC;
+const HOUR = 60 * MIN;
+
+test('a turn a usage limit stopped ends saying whether Claude Code will continue at the reset (auto), and once it lifted with nobody continuing, that the limit lifted — not that it failed (D87)', () => {
+  const f = fake().prompt('go').tool('Read', { file_path: `${P}a.js` }, { text: 'x' });
+  f.rateLimited('five_hour', f.clock + 2 * HOUR);
+  const auto = observe(newMemory(), view(f, { ctx: { autoContinue: true } })).at(-1);
+  assert.deepEqual([auto.kind, auto.failed, auto.auto, typeof auto.until], ['end', false, true, 'number']);
+  const plain = observe(newMemory(), view(f)).at(-1);
+  assert.equal(Object.hasOwn(plain, 'auto'), false);
+  const lifted = observe(newMemory(), view(f, { after: 3 * HOUR })).at(-1);
+  assert.deepEqual([lifted.kind, lifted.failed, lifted.lifted, Object.hasOwn(lifted, 'until')], ['end', false, true, false]);
+  // A turn that ended on another API error is still the failed one.
+  const e = fake().prompt('go');
+  e.raw({ type: 'assistant', isApiErrorMessage: true, timestamp: new Date(e.clock).toISOString(), message: { id: 'err1', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'API Error: 529 Overloaded' }] } });
+  const failed = observe(newMemory(), view(e)).at(-1);
+  assert.deepEqual([failed.failed, Object.hasOwn(failed, 'lifted')], [true, false]);
+});
+
+test('a wake turn whose limit lifted with nobody continuing is told in full, as a failed one is: never folded into a line', () => {
+  const mem = newMemory();
+  const f = fake().prompt('go').end('끝났습니다.');
+  observe(mem, view(f));
+  f.tick(MIN).wake('remote');
+  f.rateLimited('five_hour', f.clock + HOUR);
+  const beats = observe(mem, view(f, { after: 2 * HOUR }));
+  assert.equal(beats.some((b) => b.kind === 'wake'), false, kinds(beats).join(' '));
+  assert.ok(beats.some((b) => b.kind === 'end' && b.lifted === true), kinds(beats).join(' '));
+});
+
+test('an MCP input dialog and a lifted limit waiting for Enter are calls for the human, told as needs you (D86, D87)', () => {
+  for (const code of ['elicitation', 'quota_enter']) {
+    const f = fake().prompt('go').end('…');
+    const v = { ...view(f), status: { state: 'needs_you', reason: code, basis: 'observed', since: 1 }, attention: [{ code, level: 3, since: 1, text: '' }] };
+    const signal = observe(newMemory(), v).find((b) => b.kind === 'signal');
+    assert.deepEqual([signal?.code, signal?.needsYou], [code, true], code);
+  }
+});
+
+const T = Date.parse('2026-11-30T09:30:00.000Z');
+/**
+ * The record of a stop as the desk keeps it and the index's detail carries it (design-truth §4.3, its field names, and
+ * §4.5's `unreached`): built by the stop's server, pinned here so that the feed reads that shape and no other.
+ */
+const stopRec = (o = {}) => ({ id: 'stp_1', sessionId: 'x', by: 'human', requestedAt: T, status: 'armed', appliedAt: null, appliedVia: null, agentHits: 0, endedAt: null, endedBy: null, unreached: false, ...o });
+const stopBeats = (beats) => beats.filter((b) => b.kind === 'stop').map((b) => b.step);
+
+test('a stop is told step by step, each once: asked, taken by the hook, and the turn seen stopped only when the transcript shows it over (D85)', () => {
+  const mem = newMemory();
+  const f = fake().prompt('go').say('작업합니다.').pending('Bash', { command: 'npm test' });
+  const v = (stop, extra = {}) => ({ ...view(f), stop, ...extra });
+  const first = observe(mem, v(stopRec()));
+  assert.deepEqual(stopBeats(first), ['requested']);
+  const asked = first.find((b) => b.kind === 'stop');
+  assert.deepEqual([asked.id, asked.ts, asked.by], ['stp_1', T, 'human']);
+  assert.deepEqual(stopBeats(observe(mem, v(stopRec()))), [], 'once');
+  // A subagent took it: the session's turn is not stopped yet.
+  assert.deepEqual(stopBeats(observe(mem, v(stopRec({ agentHits: 1 })))), ['agent']);
+  const taken = observe(mem, v(stopRec({ status: 'applied', appliedAt: T + 5000, appliedVia: 'PostToolBatch', agentHits: 1 }))).find((b) => b.kind === 'stop');
+  assert.deepEqual([taken.step, taken.via, taken.ts], ['applied', 'PostToolBatch', T + 5000]);
+  // Its end reported while the transcript still shows the session at work: nothing more is said yet.
+  const ended = stopRec({ status: 'ended', appliedAt: T + 5000, appliedVia: 'PostToolBatch', endedAt: T + 6000, endedBy: 'stop' });
+  assert.deepEqual(stopBeats(observe(mem, v(ended))), []);
+  // The transcript shows the turn over: now it stopped.
+  const over = observe(mem, v(ended, { status: { state: 'your_turn', reason: 'turn_done', basis: 'inferred', since: T + 6000 } })).find((b) => b.kind === 'stop');
+  assert.deepEqual([over.step, over.ts], ['stopped', T + 6000]);
+});
+
+test('how a stop ended, as the record and the transcript say it: before it reached the turn, on an error, not shown, cancelled, expired (D85)', () => {
+  const f = fake().prompt('go').end('끝났습니다.');
+  const rest = { status: { state: 'your_turn', reason: 'turn_done', basis: 'inferred', since: T } };
+  const told = (stop, extra = rest) => {
+    const mem = newMemory();
+    observe(mem, { ...view(f), ...extra, stop: stopRec() });
+    return stopBeats(observe(mem, { ...view(f), ...extra, stop }));
+  };
+  assert.deepEqual(told(stopRec({ status: 'ended', endedAt: T + 1, endedBy: 'stop' })), ['first']);
+  assert.deepEqual(told(stopRec({ status: 'ended', endedAt: T + 1, endedBy: 'rest' })), ['first']);
+  assert.deepEqual(told(stopRec({ status: 'ended', endedAt: T + 1, endedBy: 'stopFailure' })), ['failed']);
+  assert.deepEqual(told(stopRec({ status: 'ended', appliedAt: T + 1, appliedVia: 'PreToolUse', endedAt: T + 2, endedBy: 'stopFailure' })), ['failed']);
+  // Ended by the human's next prompt or by the clock: nothing showed the turn stopped by it.
+  for (const endedBy of ['prompt', 'timeout']) assert.deepEqual(told(stopRec({ status: 'ended', appliedAt: T + 1, appliedVia: 'PreToolUse', endedAt: T + 2, endedBy })), ['unconfirmed'], endedBy);
+  assert.deepEqual(told(stopRec({ status: 'cancelled', endedAt: T + 1 })), ['cancelled']);
+  assert.deepEqual(told(stopRec({ status: 'expired', endedAt: T + 1 })), ['expired']);
+  // A new turn after the turn the hook took it in: the turn it was for is over, whatever the session does now.
+  const g = fake().prompt('go').end('끝났습니다.').tick(MIN).prompt('다음').pending('Bash', { command: 'npm test' });
+  const inFirst = Date.parse(g.records.find((r) => r.timestamp).timestamp) + 1;
+  const mem = newMemory();
+  observe(mem, { ...view(g), stop: stopRec({ status: 'applied', appliedAt: inFirst, appliedVia: 'PreToolUse' }) });
+  assert.equal(view(g).status.state, 'working');
+  assert.deepEqual(stopBeats(observe(mem, { ...view(g), stop: stopRec({ status: 'ended', appliedAt: inFirst, appliedVia: 'PreToolUse', endedAt: inFirst + 1, endedBy: 'interrupt' }) })), ['stopped']);
+});
+
+test('a stop that does not reach the session is told as an alarm once; one already over when the feed first looks is history (D85)', () => {
+  const f = fake().prompt('go').say('작업합니다.').pending('Bash', { command: 'npm test' });
+  const mem = newMemory();
+  observe(mem, { ...view(f), stop: stopRec() });
+  assert.deepEqual(stopBeats(observe(mem, { ...view(f), stop: stopRec({ unreached: true }) })), ['unreached']);
+  assert.deepEqual(stopBeats(observe(mem, { ...view(f), stop: stopRec({ unreached: true }) })), []);
+  // A taken stop can stop reaching too (the hook took it, then said nothing more).
+  assert.deepEqual(stopBeats(observe(mem, { ...view(f), stop: stopRec({ status: 'applied', appliedAt: T + 1, appliedVia: 'PreToolUse', unreached: true }) })), ['applied']);
+  // First look: an open stop is told, an ended one is not; no stop, or one of a status not known, says nothing.
+  assert.deepEqual(stopBeats(observe(newMemory(), { ...view(f), stop: stopRec({ status: 'applied', appliedAt: T + 1, appliedVia: 'PreToolUse' }) })), ['applied']);
+  assert.deepEqual(stopBeats(observe(newMemory(), { ...view(f), stop: stopRec({ status: 'cancelled', endedAt: T + 1 }) })), []);
+  assert.deepEqual(stopBeats(observe(newMemory(), { ...view(f), stop: null })), []);
+  assert.deepEqual(stopBeats(observe(newMemory(), { ...view(f), stop: stopRec({ status: 'paused' }) })), []);
+  // A new stop after an old one is told from its own start.
+  const m2 = newMemory();
+  observe(m2, { ...view(f), stop: stopRec({ status: 'cancelled', endedAt: T + 1 }) });
+  assert.deepEqual(stopBeats(observe(m2, { ...view(f), stop: stopRec({ id: 'stp_2', requestedAt: T + MIN }) })), ['requested']);
+});
+
+test('an approval a stop denied is its own step, never the human\'s denial; a headless session\'s requests say they are (D85, H8)', () => {
+  const f = fake().prompt('go').say('작업합니다.').pending('Bash', { command: 'rm -rf ./build' });
+  const req = { id: 'apr_1', decision: null, requestedAt: T, rule: 'rm-rf', command: 'rm -rf ./build' };
+  const mem = newMemory();
+  observe(mem, { ...view(f), approvals: [req] });
+  const stopped = observe(mem, { ...view(f), approvals: [], approvalsDecided: [{ ...req, decision: 'deny', note: 'stopped', stopped: true, decidedAt: T + 1, decidedBy: 'human' }] }).find((b) => b.kind === 'approval');
+  assert.deepEqual([stopped.step, stopped.reason], ['stopped', null]);
+  // The human's own denial whose words happen to be "stopped" is a denial.
+  const m2 = newMemory();
+  observe(m2, { ...view(f), approvals: [req] });
+  assert.equal(observe(m2, { ...view(f), approvals: [], approvalsDecided: [{ ...req, decision: 'deny', note: 'stopped', decidedAt: T + 1 }] }).find((b) => b.kind === 'approval').step, 'denied');
+  // A headless session's request, handed back, carries that it is headless.
+  const m3 = newMemory();
+  observe(m3, { ...view(f), headless: true, approvals: [req] });
+  const back = observe(m3, { ...view(f), headless: true, approvals: [], approvalsDecided: [{ ...req, decision: 'withdrawn', note: 'unwatched', decidedAt: T + 1 }] }).find((b) => b.kind === 'approval');
+  assert.deepEqual([back.step, back.headless], ['withdrawn', true]);
+  const m4 = newMemory();
+  observe(m4, { ...view(f), approvals: [req] });
+  assert.equal(Object.hasOwn(observe(m4, { ...view(f), approvals: [], approvalsDecided: [{ ...req, decision: 'withdrawn', note: 'unwatched', decidedAt: T + 1 }] }).find((b) => b.kind === 'approval'), 'headless'), false);
+});
+
+// ── what became of a stop, as the ledger (src/core/flow.js stopOutcome, decisionsOf) and the feed say it (D85) ─────────
+// The stop's record is the desk's (design-truth §4.3's field names, §4.5's `unreached`), built by the stop's server; its
+// shape is pinned here (stopRec) so that the ledger and the feed read that shape and no other.
+const working = { state: 'working', reason: 'busy', basis: 'observed', since: T };
+const resting = { state: 'your_turn', reason: 'turn_done', basis: 'inferred', since: T };
+
+test('stopOutcome: a hook taking the stop is "applied", never "stopped"; the turn stopped only once the transcript shows it over', () => {
+  // The turn the hook took it in: begun before the stop, no tool call after it.
+  const turns = [{ n: 1, start: T - 5, phases: [] }];
+  const rows = [
+    [stopRec(), working, 'requested'],
+    [stopRec({ agentHits: 2 }), working, 'agent'],
+    [stopRec({ status: 'applied', appliedAt: T + 1, appliedVia: 'PostToolBatch' }), working, 'applied'],
+    [stopRec({ status: 'applied', appliedAt: T + 1, appliedVia: 'PostToolBatch' }), resting, 'applied'],
+    [stopRec({ status: 'ended', appliedAt: T + 1, endedAt: T + 2, endedBy: 'stop' }), working, 'applied'],
+    [stopRec({ status: 'ended', appliedAt: T + 1, endedAt: T + 2, endedBy: 'stop' }), resting, 'stopped'],
+    [stopRec({ status: 'ended', appliedAt: T + 1, endedAt: T + 2, endedBy: 'interrupt' }), resting, 'stopped'],
+    [stopRec({ status: 'ended', appliedAt: T + 1, endedAt: T + 2, endedBy: 'rest' }), { ...resting, state: 'idle' }, 'stopped'],
+    [stopRec({ status: 'ended', appliedAt: T + 1, endedAt: T + 2, endedBy: 'prompt' }), resting, 'unconfirmed'],
+    [stopRec({ status: 'ended', appliedAt: T + 1, endedAt: T + 2, endedBy: 'timeout' }), resting, 'unconfirmed'],
+    [stopRec({ status: 'ended', endedAt: T + 2, endedBy: 'timeout' }), resting, 'unconfirmed'],
+    [stopRec({ status: 'ended', endedAt: T + 2, endedBy: 'stop' }), resting, 'first'],
+    [stopRec({ status: 'ended', endedAt: T + 2, endedBy: 'stopFailure' }), resting, 'failed'],
+    [stopRec({ status: 'ended', appliedAt: T + 1, endedAt: T + 2, endedBy: 'stopFailure' }), working, 'failed'],
+    [stopRec({ status: 'cancelled', endedAt: T + 1 }), working, 'cancelled'],
+    [stopRec({ status: 'expired', endedAt: T + 1 }), working, 'expired'],
+    [stopRec({ status: 'paused' }), working, null],
+    [null, working, null],
+    ['armed', working, null],
+  ];
+  for (const [stop, status, want] of rows) assert.equal(stopOutcome(stop, { status, turns }), want, JSON.stringify({ stop, status: status.state }));
+  // A turn begun after the stop's end: the turn it was for is over, whatever the session is doing now.
+  const ended = stopRec({ status: 'ended', appliedAt: T + 1, endedAt: T + 2, endedBy: 'stop' });
+  assert.equal(stopOutcome(ended, { status: working, turns: [{ n: 1, start: T - 5, phases: [] }, { n: 2, start: T + 3, phases: [] }] }), 'stopped');
+  assert.equal(stopOutcome(ended, { status: working, turns }), 'applied');
+  // No transcript turn the hook could have taken it in: nothing shows the turn stopped.
+  assert.equal(stopOutcome(ended, { status: resting, turns: [] }), 'unconfirmed');
+  assert.equal(stopOutcome(ended, { status: resting }), 'unconfirmed');
+});
+
+/** A turn that ran one command, a stop a hook took right after it, then `more` commands, then its end. */
+function wentOn(more, { esc = false } = {}) {
+  const f = fake().prompt('go').say('작업합니다.').tool('Bash', { command: 'npm test' }, { text: 'ok' });
+  const appliedAt = f.clock + 100;
+  f.tick(1000);
+  for (let i = 0; i < more; i += 1) f.tool('Bash', { command: `echo ${i}` }, { text: String(i) });
+  if (esc) f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '[Request interrupted by user]' } });
+  else if (more > 0) f.end('다 했습니다.');
+  const s = load(f);
+  const stop = stopRec({ status: 'ended', requestedAt: appliedAt - 100, appliedAt, appliedVia: 'PreToolUse', endedAt: s.lastTs + 100, endedBy: esc ? 'interrupt' : 'stop' });
+  return { f, s, story: buildStory(s), stop };
+}
+
+test('a stop the turn went on past is not "stopped": tool calls after the hook took it are a turn that ran on, whatever ended it (D85)', () => {
+  // The scenario of a report anything local could forge (D16), or a hook point Claude Code did not honour: five more
+  // commands after the stop was taken, then the turn's own report.
+  const on = wentOn(5);
+  assert.equal(stopOutcome(on.stop, { status: resting, turns: on.story.turns }), 'unconfirmed');
+  assert.equal(decisionsOf({ story: on.story, stop: on.stop, status: resting }).find((d) => d.kind === 'stop').outcome, 'unconfirmed');
+  const mem = newMemory();
+  observe(mem, { ...view(on.f), stop: { ...on.stop, status: 'applied', endedAt: null, endedBy: null } });
+  const told = observe(mem, { ...view(on.f), stop: on.stop });
+  assert.deepEqual(stopBeats(told), ['unconfirmed']);
+  // Nothing after the stop was taken: the turn stopped there.
+  const still = wentOn(0);
+  assert.equal(stopOutcome(still.stop, { status: resting, turns: still.story.turns }), 'stopped');
+  // It went on, then Esc ended it: the transcript's own record of the interrupt says the turn stopped.
+  const esc = wentOn(2, { esc: true });
+  assert.equal(stopOutcome(esc.stop, { status: resting, turns: esc.story.turns }), 'stopped');
+});
+
+test('a stop told as stopped stays stopped: the session busy again before its next turn is read does not take it back (D85)', () => {
+  const f = fake().prompt('go').say('작업합니다.').tool('Bash', { command: 'npm test' }, { text: 'ok' }).end('멈췄습니다.');
+  const applied = stopRec({ status: 'applied', appliedAt: T + 1, appliedVia: 'PostToolBatch' });
+  const ended = stopRec({ status: 'ended', appliedAt: T + 1, appliedVia: 'PostToolBatch', endedAt: T + 2, endedBy: 'stop' });
+  const mem = newMemory();
+  assert.deepEqual(stopBeats(observe(mem, { ...view(f), status: working, stop: applied })), ['applied']);
+  assert.deepEqual(stopBeats(observe(mem, { ...view(f), status: resting, stop: ended })), ['stopped']);
+  // The registry says busy, or a background subagent's request makes it needs you, before the next prompt is read.
+  assert.deepEqual(stopBeats(observe(mem, { ...view(f), status: working, stop: ended })), []);
+  assert.deepEqual(stopBeats(observe(mem, { ...view(f), status: { state: 'needs_you', reason: 'approval', basis: 'observed', since: T + 3 }, stop: ended })), []);
+  assert.deepEqual(stopBeats(observe(mem, { ...view(f), status: resting, stop: ended })), [], 'told once');
+});
+
+test('decisionsOf: the stop is a ledger row at the time it was asked, saying what became of it, by whom and at which hook point', () => {
+  const s = load(fake().prompt('go').say('작업합니다.').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).end('끝났습니다.'));
+  const story = buildStory(s);
+  const stop = stopRec({ status: 'ended', requestedAt: s.lastTs - 1000, appliedAt: s.lastTs - 500, appliedVia: 'PreToolUse', endedAt: s.lastTs, endedBy: 'stop' });
+  const row = decisionsOf({ story, stop, status: resting }).find((d) => d.kind === 'stop');
+  assert.deepEqual(row, { ts: s.lastTs - 1000, kind: 'stop', line: null, text: null, outcome: 'stopped', ref: 1, via: 'PreToolUse', by: 'human', id: 'stp_1' });
+  // Still open and not reaching the session: the row says so; an ended one does not.
+  const open = decisionsOf({ story, stop: stopRec({ requestedAt: s.lastTs, unreached: true }), status: working }).find((d) => d.kind === 'stop');
+  assert.deepEqual([open.outcome, open.unreached], ['requested', true]);
+  assert.equal(Object.hasOwn(decisionsOf({ story, stop: { ...stop, unreached: true }, status: resting }).find((d) => d.kind === 'stop'), 'unreached'), false);
+  // No stop, or one of a shape not known: no row.
+  for (const none of [null, undefined, stopRec({ status: 'paused' })]) assert.equal(decisionsOf({ story, stop: none, status: resting }).some((d) => d.kind === 'stop'), false);
+});
+
+test('decisionsOf: an approval a stop denied came to "stopped" with no reason of the human\'s; the human\'s own denial stays a denial', () => {
+  const base = { id: 'apr_1', requestedAt: T, decidedAt: T + 1, rule: 'rm-rf', command: 'rm -rf ./build', decidedBy: 'human' };
+  const [stopped] = decisionsOf({ approvalsDecided: [{ ...base, decision: 'deny', note: 'stopped', stopped: true }] });
+  assert.deepEqual([stopped.kind, stopped.outcome, stopped.reason], ['approval', 'stopped', null]);
+  const [denied] = decisionsOf({ approvalsDecided: [{ ...base, decision: 'deny', note: 'stopped' }] });
+  assert.equal(denied.outcome, 'deny', 'a person who wrote "stopped" denied it');
+  const [planted] = decisionsOf({ approvalsDecided: [{ ...base, decision: 'allow', stopped: true }] });
+  assert.equal(planted.outcome, 'allow', 'only a denial is a stop\'s');
+});
+
+test('liteOf: the page reads the stop\'s row in the lite detail\'s decisions, judged by the detail\'s own status', () => {
+  const s = load(fake().prompt('go').say('작업합니다.').pending('Bash', { command: 'npm test' }));
+  const detail = { id: 'x', story: buildStory(s), commands: s.commands, files: [], intents: [], evidenceDetail: {}, jobs: {}, approvals: [], directives: [],
+    status: working, stop: stopRec({ status: 'applied', requestedAt: s.lastTs, appliedAt: s.lastTs + 1, appliedVia: 'PostToolBatch' }) };
+  const row = liteOf(detail).decisions.find((d) => d.kind === 'stop');
+  assert.deepEqual([row.outcome, row.via], ['applied', 'PostToolBatch']);
+  assert.equal(liteOf(detail).stop.status, 'applied', 'the record itself passes through for the deck');
+});
+
+test('a promise to continue on its own, not kept: once the limit lifted with nobody continuing, the feed says so once (D87)', () => {
+  const f = fake().prompt('go').tool('Read', { file_path: `${P}a.js` }, { text: 'x' });
+  const resetsAt = f.clock + 2 * HOUR;
+  f.rateLimited('five_hour', resetsAt);
+  const at = (ms) => view(f, { after: ms, ctx: { autoContinue: true } });
+  const mem = newMemory();
+  const end = observe(mem, at(SEC)).find((b) => b.kind === 'end');
+  assert.equal(end?.auto, true);
+  // Past the reset, within the grace: Claude Code is taken to be continuing — nothing to say yet.
+  const grace = at(2 * HOUR + MIN);
+  assert.equal(grace.status.reason, 'resuming');
+  assert.deepEqual(observe(mem, grace).filter((b) => b.kind === 'signal' || b.kind === 'end'), []);
+  // Past the grace and nothing continued: the promise is taken back, once.
+  const lifted = at(2 * HOUR + 11 * MIN);
+  assert.equal(lifted.status.reason, 'limit_lifted');
+  const said = observe(mem, lifted).filter((b) => b.kind === 'signal');
+  assert.deepEqual(said.map((b) => [b.code, b.level >= 2, b.needsYou]), [['limit_lifted', true, false]]);
+  assert.deepEqual(observe(mem, at(2 * HOUR + 12 * MIN)).filter((b) => b.kind === 'signal'), [], 'once');
+  // A limit told with no promise, or one first seen already lifted, is not told again at the lift.
+  const m2 = newMemory();
+  observe(m2, view(f, { after: SEC }));
+  assert.deepEqual(observe(m2, view(f, { after: 2 * HOUR + 11 * MIN })).filter((b) => b.kind === 'signal'), []);
+  const m3 = newMemory();
+  assert.deepEqual(observe(m3, lifted).filter((b) => b.kind === 'signal'), []);
 });

@@ -12,11 +12,12 @@ const TITLE_MAX = 80;
 const INTENT_MAX = 120;
 const RULE_MAX = 100;
 /**
- * The signals that call for the human, and the failures worth a bell (a turn that failed, a loop of failures, a failing
- * check) — with a turn a usage limit stopped, which nothing will take up until the human does.
+ * The signals that call for the human (an MCP input dialog and a lifted limit waiting for Enter among them, D86, D87), and
+ * the failures worth a bell (a turn that failed, a loop of failures, a failing check) — with a turn a usage limit stopped,
+ * and one whose limit lifted with nobody continuing it (D87), which nothing will take up until the human does.
  */
-const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked']);
-const FAILURES = new Set(['turn_failed', 'rate_limited', 'error_loop', 'failing', 'check_failed']);
+const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked', 'elicitation', 'quota_enter']);
+const FAILURES = new Set(['turn_failed', 'rate_limited', 'limit_lifted', 'error_loop', 'failing', 'check_failed']);
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const count = (v) => (finite(v) && v > 0 ? Math.floor(v) : 0);
 /** Text cut to `max` UTF-16 units with "…", never through a surrogate pair. */
@@ -61,8 +62,10 @@ export function glanceOf(row, { approvals = [] } = {}) {
     label: shown(row.name || row.label || row.project || String(row.id ?? '').slice(0, 8), TITLE_MAX),
     title: title ? shown(title, TITLE_MAX) : null,
     state: status.state ?? 'idle', basis: status.basis === 'observed' ? 'observed' : 'inferred', reason: status.reason ?? null, since: finite(status.since) ? status.since : null,
-    // A count it carries (n), and when a rate-limit stop lifts (until): numbers the surfaces word.
-    signal: top ? { code: String(top.code), level: finite(top.level) ? top.level : 0, ...(finite(top.n) ? { n: top.n } : {}), ...(finite(top.until) ? { until: top.until } : {}) } : null,
+    // A count it carries (n), when a rate-limit stop lifts (until) and whether Claude Code is expected to continue then
+    // (auto, D87): numbers and a flag the surfaces word.
+    signal: top ? { code: String(top.code), level: finite(top.level) ? top.level : 0, ...(finite(top.n) ? { n: top.n } : {}), ...(finite(top.until) ? { until: top.until } : {}),
+      ...(top.auto === true ? { auto: true } : {}) } : null,
     // The session's own words for what it is doing (its task, else what it said last), never the human's prompt.
     intent: shown(row.activity?.task || row.activity?.said || '', INTENT_MAX) || null,
     // A tool's name and how long it has run: its input (a command, a path) stays out.
@@ -149,19 +152,24 @@ export function fleetOf(entries, prev) {
 
 /**
  * What happened while the human was away, from the beats told meanwhile (a cockpit keeps them): how many sessions asked
- * for the human, reports, approvals handed back to the terminal, approvals the gate stepped aside from because nobody
- * watched (`passed`: not handed to the terminal — Claude Code's own rules asked or ran them — so counted apart),
- * subagents that ended and failed, queued words delivered and held, warnings. Counts only.
+ * for the human, reports, approvals handed back to the terminal, approvals a headless session's hook handed back
+ * (`denied`: no terminal to ask, and claude -p denies an ask — counted apart, as the page's ledger says them, H8), a
+ * headless session's approvals that expired (`ended`: no terminal to ask either, and whether as a denial is not known —
+ * apart again, as the page's band says them), approvals the gate stepped aside from because nobody watched (`passed`: not
+ * handed to the terminal — Claude Code's own rules asked or ran them — so counted apart), subagents that ended and
+ * failed, queued words delivered and held, warnings. Counts only.
  * @param {object[]} beats @param {{since:number, now?:number}} opts
  */
 export function awayDigest(beats, { since = -Infinity } = {}) {
-  const out = { waiting: 0, reports: 0, withdrawn: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 };
+  const out = { waiting: 0, reports: 0, withdrawn: 0, denied: 0, ended: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 };
   const asked = new Set();
   for (const b of Array.isArray(beats) ? beats : []) {
     if (!b || !(finite(b.ts) ? b.ts >= since : false)) continue;
     if ((b.kind === 'signal' && b.needsYou) || (b.kind === 'approval' && b.step === 'requested')) asked.add(b.sid);
     else if (b.kind === 'signal' && b.level >= 2) out.health += 1;
     else if ((b.kind === 'end' && (b.yourTurn || b.report)) || (b.kind === 'wake' && b.yourTurn)) out.reports += 1;
+    else if (b.kind === 'approval' && b.step === 'withdrawn' && b.headless === true) out.denied += 1;
+    else if (b.kind === 'approval' && b.step === 'expired' && b.headless === true) out.ended += 1;
     else if (b.kind === 'approval' && (b.step === 'withdrawn' || b.step === 'expired')) out.withdrawn += 1;
     else if (b.kind === 'approval' && b.step === 'passed') out.passed += 1;
     else if (b.kind === 'agent' && b.step === 'end') {

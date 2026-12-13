@@ -4,8 +4,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readOwnFile, decodeText, State } from '../store/state.js';
-import { claudeRoot } from '../store/paths.js';
+import { State } from '../store/state.js';
+import { statusLineSettings } from '../store/claudeSettings.js';
 import { readGlance } from '../store/glance.js';
 import { safe } from './term.js';
 import { ringApplies } from '../hooks/signals.js';
@@ -15,7 +15,6 @@ const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e)
 const isFileOnDisk = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 /** A value from the environment as it may be printed: one line, marked controls, at most 80 characters. */
 const shown = (v) => { const s = safe(String(v)); return s.length > 80 ? `${s.slice(0, 79)}…` : s; };
-const RUNS_CENTAUR = /centaur(?:\.js)?['"]?\s+statusline\b/;
 /** The folder Centaur is installed in: web/dj/terminal/ holds dj's Windows Terminal fragment (scripts/dj-sync.js). */
 const PACKAGE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 /** Where Windows Terminal reads the fragment of dj's four schemes, under %LOCALAPPDATA% (dj-assets dist/terminal/README.md). */
@@ -55,51 +54,8 @@ function terminalColours({ env, platform, wt, isFile, packageDir }) {
   return { check: { level: 'info', name, detail: [detail, ...lines.map((l) => `${UNDER}${l}`)].join('\n') }, wtSchemes: false };
 }
 
-/** A settings file's JSON, or null: a regular file only (a FIFO planted there is refused, never waited on). */
-function readSettings(file) {
-  try { const bytes = readOwnFile(file, { follow: true }); return bytes === null ? null : JSON.parse(decodeText(bytes)); } catch { return null; }
-}
-
-/** The folder an administrator's managed settings files sit in, on each platform (GROUND-TRUTH §5). */
-function managedSettingsDir(platform) {
-  if (platform === 'darwin') return '/Library/Application Support/ClaudeCode';
-  if (platform === 'win32') return 'C:\\Program Files\\ClaudeCode';
-  return '/etc/claude-code';
-}
-
-/** The .json files of a drop-in folder, by name; none when it cannot be listed. */
-const jsonFilesIn = (dir) => {
-  try { return fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isFile() && d.name.endsWith('.json')).map((d) => d.name).sort(); } catch { return []; }
-};
-
-/**
- * Where a status line is set, in Claude Code's order of precedence: the one in effect first (GROUND-TRUTH §5). Managed
- * settings (managed-settings.json, then the drop-ins of managed-settings.d by name), then the project's local settings,
- * the project's, the user's. What is not a file here is not seen: a --settings flag, server-managed and MDM settings.
- * @param {{env?:object, cwd?:string, platform?:string, managedDir?:string, read?:(file:string)=>any, list?:(dir:string)=>string[]}} o
- *   managedDir: the folder of the managed settings (default: this platform's, managedSettingsDir)
- * @returns {{file:string, scope:'managed'|'local'|'project'|'user', command:string|null, ours:boolean}[]}
- */
-export function statusLineSettings({ env = process.env, cwd = process.cwd(), platform = process.platform, managedDir = managedSettingsDir(platform), read = readSettings, list = jsonFilesIn } = {}) {
-  const join = platform === 'win32' ? path.win32.join : path.posix.join;
-  const dropIns = join(managedDir, 'managed-settings.d');
-  const files = [
-    ['managed', join(managedDir, 'managed-settings.json')],
-    ...list(dropIns).filter((n) => n.endsWith('.json')).sort().map((n) => ['managed', join(dropIns, n)]),
-    ['local', path.join(cwd, '.claude', 'settings.local.json')],
-    ['project', path.join(cwd, '.claude', 'settings.json')],
-    ['user', path.join(claudeRoot(env), 'settings.json')],
-  ];
-  const out = [];
-  for (const [scope, file] of files) {
-    const s = read(file);
-    const line = s && typeof s === 'object' ? s.statusLine : null;
-    if (!line || typeof line !== 'object' || Array.isArray(line)) continue;
-    const command = typeof line.command === 'string' ? line.command : null;
-    out.push({ file, scope, command, ours: !!command && RUNS_CENTAUR.test(command) });
-  }
-  return out;
-}
+// Claude Code's settings files are read in src/store/claudeSettings.js; this module hands the status-line reading on.
+export { statusLineSettings };
 
 /** The `claude` command on the PATH (on Windows also claude.exe, .cmd, .ps1), or null. */
 export function findClaude({ env = process.env, platform = process.platform, isFile = isFileOnDisk } = {}) {

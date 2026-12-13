@@ -3,7 +3,7 @@
 // a time or a person's text is said comes from web/js/words.js, which every surface shares (D46). Every text from a
 // transcript is drawn by paint(), which marks its control characters; a person's text is one line (words.oneLine).
 import { t, tOr } from '../../web/js/i18n.js';
-import { STATE_STYLE, STATE_GLYPH, EVIDENCE_STYLE, dur, hhmm, oneLine, signalLabel, signalWords, metaWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
+import { STATE_STYLE, STATE_GLYPH, EVIDENCE_STYLE, clockAt, dur, hhmm, oneLine, signalLabel, signalWords, metaWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
 
 const INDENT = '        ';
@@ -103,15 +103,39 @@ function approvalLines(beat, time) {
     case 'requested': return [[time, ' ', [STATE_STYLE.needs_you, `${STATE_GLYPH.needs_you} ${t('f.ap.requested')}${rule}`], ['dim', ' — '], beat.head ?? '']];
     case 'allowed': return [[time, '   ', ['green', `✓ ${t('f.ap.allowed')}${rule}${by}`]]];
     case 'denied': return [[time, '   ', ['red', `✗ ${t('f.ap.denied')}${rule}${by}`], ...(beat.reason ? [['dim', ' — '], ...quoted(beat.reason)] : [])]];
-    case 'withdrawn': return [[time, '   ', ['yellow', `⤳ ${t('f.ap.withdrawn')}`], ['dim', `${beat.reason ? ` (${tOr(`f.ap.why.${beat.reason}`, beat.reason)})` : ''}${rule}`]]];
+    // A headless session (claude -p) had no terminal to ask: its request handed back ended as a denial, as the page's
+    // ledger says it (H8, web/js/flow.js ledgerOutcome).
+    case 'withdrawn': return [[time, '   ', beat.headless === true ? ['red', `✗ ${t('flow.ap.withdrawn.headless')}`] : ['yellow', `⤳ ${t('f.ap.withdrawn')}`],
+      ['dim', `${beat.reason ? ` (${tOr(`f.ap.why.${beat.reason}`, beat.reason)})` : ''}${rule}`]]];
+    // The human's stop of the turn denied it (D85): nobody read the card to deny it.
+    case 'stopped': return [[time, '   ', ['red', `■ ${t('f.ap.stopped')}`], ['dim', rule]]];
     case 'passed': return [[time, '   ', ['yellow', `⤳ ${t('f.ap.passed')}`], ['dim', `${beat.reason ? ` (${tOr(`f.ap.why.${beat.reason}`, beat.reason)})` : ''}${rule}`]]];
     case 'expired': return [[time, '   ', ['yellow', `⤳ ${t('f.ap.expired')}`], ['dim', rule]]];
     default: return [];
   }
 }
 
+/**
+ * The words of each of a stop's steps (src/core/feed.js tellStop, D85), with their style: not reaching the session is the
+ * alarm; asked, taken and stopped are news, not warnings.
+ */
+const STOP_WORDS = {
+  requested: ['yellow', 'f.stop.requested'], agent: ['yellow', 'f.stop.agent'], applied: ['yellow', 'f.stop.applied'], stopped: ['', 'f.stop.stopped'],
+  first: ['dim', 'f.stop.first'], failed: ['red', 'f.stop.failed'], unconfirmed: ['yellow', 'f.stop.unconfirmed'], cancelled: ['dim', 'f.stop.cancelled'],
+  expired: ['yellow', 'f.stop.expired'], unreached: ['red', 'f.stop.unreached'],
+};
+
+/** "■ 훅이 멈춤을 받아 감 · 도구 묶음 직후": a stop's step, with the hook point a hook took it at. */
+function stopLines(beat, time) {
+  const words = Object.hasOwn(STOP_WORDS, beat.step) ? STOP_WORDS[beat.step] : null;
+  if (!words) return [];
+  const [style, key] = words;
+  const via = beat.step === 'applied' && beat.via ? ['dim', ` · ${tOr(`f.via.${beat.via}`, beat.via)}`] : '';
+  return [[time, '   ', [style, t(key)], via]];
+}
+
 /** What the away recap says, in order (fleet.js awayDigest's counts). */
-const AWAY = ['waiting', 'reports', 'withdrawn', 'passed', 'agentsEnded', 'agentsFailed', 'delivered', 'held', 'health'];
+const AWAY = ['waiting', 'reports', 'withdrawn', 'denied', 'ended', 'passed', 'agentsEnded', 'agentsFailed', 'delivered', 'held', 'health'];
 /** The style each count's words take: who waited carries needs you's ⚑, what reported your turn's ◆ (D78). */
 const AWAY_STYLE = { waiting: STATE_STYLE.needs_you, reports: STATE_STYLE.your_turn };
 
@@ -223,6 +247,7 @@ function beatLines(beat, width = Infinity) {
     case 'run': return runLines(beat, time);
     case 'directive': return directiveLines(beat, time);
     case 'approval': return approvalLines(beat, time);
+    case 'stop': return stopLines(beat, time);
     case 'signal': {
       if (beat.needsYou) {
         return [[time, ' ', [STATE_STYLE.needs_you, `${STATE_GLYPH.needs_you} ${t('state.needs_you')} · ${tOr(`sig.${beat.code}`, beat.code)}`], ['yellow', beat.text ? ` — ${beat.text}` : '']]];
@@ -233,13 +258,17 @@ function beatLines(beat, width = Infinity) {
     }
     case 'end': {
       const lines = [];
-      // A turn a usage limit stopped is told as a failed one is, with the time the limit lifts (placed by the turn's end).
-      // The ◆ is your turn's, in its colour; how the turn ended keeps the colour of its words beside it.
+      // A turn a usage limit stopped is told as a failed one is, with the time the limit lifts (placed by the turn's end),
+      // and that Claude Code continues on its own then where it is expected to (D87). One whose limit lifted with nobody
+      // continuing it is the human's to prompt again: said so, at the level a failed turn was told. The ◆ is your
+      // turn's, in its colour; how the turn ended keeps the colour of its words beside it.
       const glyph = [STATE_STYLE.your_turn, STATE_GLYPH.your_turn];
+      const limit = beat.auto === true && clockAt(beat.until, beat.ts) ? t('sig.rate_limited.auto', { at: clockAt(beat.until, beat.ts) }) : signalWords({ code: 'rate_limited', until: beat.until }, beat.ts);
       const head = beat.state === 'interrupted' ? [glyph, ['yellow', ` ${t('turn.state.interrupted')}`]]
         : beat.failed ? [glyph, ['red', ` ${t('w.failed')}`]]
-          : beat.until !== undefined ? [glyph, ['red', ` ${signalWords({ code: 'rate_limited', until: beat.until }, beat.ts)}`]]
-            : [[STATE_STYLE.your_turn, `${STATE_GLYPH.your_turn} ${t('w.report')}`]];
+          : beat.lifted === true ? [glyph, ['red', ` ${signalWords({ code: 'limit_lifted' }, beat.ts)}`]]
+            : beat.until !== undefined ? [glyph, ['red', ` ${limit}`]]
+              : [[STATE_STYLE.your_turn, `${STATE_GLYPH.your_turn} ${t('w.report')}`]];
       lines.push([time, ' ', ...head, '  ', beat.report ?? ['dim', t('w.noReport')]]);
       const facts = [];
       const st = beat.stats ?? {};
@@ -271,7 +300,8 @@ function beatLines(beat, width = Infinity) {
 
 /**
  * The view feed.js reads, from what the index's detail() returns. Fields a later layer adds (jobs, the desk's directive
- * fields, decided approvals, the registry's name source) pass through when they are there and are absent otherwise.
+ * fields, decided approvals, the registry's name source, the desk's stop) pass through when they are there and are absent
+ * otherwise.
  * The session's commands come as shell.js judged them (`mutating`): what lets a wake turn that only read fold into a line.
  */
 export function viewOf(d) {
@@ -281,6 +311,9 @@ export function viewOf(d) {
     agents: d.agents, jobs: d.jobs, directives: d.directives, approvals: d.approvals, approvalsDecided: d.approvalsDecided, commands: d.commands,
     name: d.name ?? null, nameSource: d.nameSource ?? null, mode: d.mode ?? null, lastPromptTs: d.lastPromptTs ?? null, hooked: d.hooked ?? null,
     label: d.label ?? null,
+    // Nobody sits at a headless session (D63): its requests handed back ended as denials (H8). The desk's last stop of
+    // the session (D85): its steps are told.
+    headless: d.headless === true, stop: d.stop ?? null,
   };
 }
 

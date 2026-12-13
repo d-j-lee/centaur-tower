@@ -174,6 +174,52 @@ function turnAtTime(turns, ts) {
   return found;
 }
 
+// ── a stop (D85) ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A stop's statuses as the desk keeps them (design-truth §4.3). */
+const STOP_STATUS = new Set(['armed', 'applied', 'ended', 'cancelled', 'expired']);
+/** The ends of a turn a stop's record can name after which the transcript has the say on whether the turn stopped. */
+const TURN_ENDS = new Set(['stop', 'interrupt', 'rest']);
+
+/**
+ * Whether the main transcript shows a tool call the model made after a time: a step whose last call came later. A call's
+ * time is its tool_use record's, written before any hook on it runs, so the batch a hook took a stop in is all at or
+ * before the stop's appliedAt; a later call is a later model call — the turn ran on.
+ */
+const callsAfter = (turn, ts) => list(turn.phases).some((p) => list(p.steps).some((st) => finite(st.end) && st.end > ts));
+
+/**
+ * What became of a stop, as the ledger and the terminal say it (D85). The record is the desk's (design-truth §4.3: its
+ * status, appliedAt, agentHits, endedBy), and what it says of the hooks is what anything local could have told the tower
+ * (D16): that a hook took the stop is "applied", never "stopped". That the turn stopped is the transcript's to show: the
+ * turn the hook took it in made no tool call after that (or ended on the transcript's own record of an interrupt), and
+ * it is over — the session no longer at work, or a later turn begun. Until it is over, a stop whose end was reported
+ * stays as taken; a turn that ran on past it, whatever ended it, or no turn to have taken it in, shows nothing of the
+ * stop (unconfirmed). An end the human's next prompt or the clock gave shows nothing about the turn either; an end on an
+ * API error is a turn that failed; one before any hook took it came first.
+ * @param {object|null} stop the detail's `stop` (the desk's last record for the session)
+ * @param {{status?:{state?:string}|null, turns?:object[]}} [seen] the session's status and story turns now
+ * @returns {'requested'|'agent'|'applied'|'stopped'|'first'|'failed'|'unconfirmed'|'cancelled'|'expired'|null} null: no
+ *   stop, or a record of a shape not known here
+ */
+export function stopOutcome(stop, { status = null, turns = [] } = {}) {
+  if (!isObj(stop) || !STOP_STATUS.has(stop.status)) return null;
+  if (stop.status === 'armed') return finite(stop.agentHits) && stop.agentHits > 0 ? 'agent' : 'requested';
+  if (stop.status === 'applied' || stop.status === 'cancelled' || stop.status === 'expired') return stop.status;
+  if (stop.endedBy === 'stopFailure') return 'failed';
+  if (stop.endedBy === 'timeout') return 'unconfirmed';
+  if (!finite(stop.appliedAt)) return 'first';
+  if (!TURN_ENDS.has(stop.endedBy)) return 'unconfirmed';
+  const all = list(turns);
+  let at = -1;
+  for (let i = 0; i < all.length; i += 1) { if (finite(all[i]?.start) && all[i].start <= stop.appliedAt) at = i; else if (finite(all[i]?.start)) break; }
+  const turn = all[at];
+  if (!turn) return 'unconfirmed';
+  if (callsAfter(turn, stop.appliedAt) && !(turn.interrupted === true || turn.state === 'interrupted')) return 'unconfirmed';
+  const over = status?.state === 'your_turn' || status?.state === 'idle' || at < all.length - 1;
+  return over ? 'stopped' : 'applied';
+}
+
 const askOutcome = (kind, item) => (item.err ? 'rejected' : item.done || item.orphan === false && item.rl != null ? (kind === 'plan' ? 'approved' : 'answered') : 'open');
 
 // ── what left the machine ────────────────────────────────────────────────────────────────────────────────────────────
@@ -252,13 +298,16 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
  * became of them), the approval requests they settled or that went back to the terminal (with the reason, as a code
  * the page words), north stars they pinned, the questions and plans the session put to them, compactions, and what left
  * the machine (outwardOf): pushes (`push`, with the branch as its text) and pull requests opened and merged (`pr`, with
- * its number).
+ * its number), and the human's stop of a turn (`stop`, D85: what became of it, stopOutcome, at the time it was asked;
+ * the desk keeps the last one only). An approval a stop denied came to `stopped` (the desk's `stopped`), never to the
+ * human's denial.
  * @param {{intents?:object[], story?:{turns:object[]}, directives?:object[], approvalsDecided?:object[], northStar?:object|null,
- *   commands?:object[], prs?:object[], sentByAgents?:object[]}} o commands: the session's (src/core/session.js) · prs: its
- *   pull-request links · sentByAgents: its subagents' commands that sent something, {ts, ok, denied, outbound, agentId}
+ *   commands?:object[], prs?:object[], sentByAgents?:object[], stop?:object|null, status?:object|null}} o commands: the
+ *   session's (src/core/session.js) · prs: its pull-request links · sentByAgents: its subagents' commands that sent
+ *   something, {ts, ok, denied, outbound, agentId} · stop: the desk's last stop of the session · status: the session's now
  * @returns {{ts:number|null, kind:string, line:number|null, text:string|null, outcome:string|null, ref:number|null, reason?:string|null, id?:string, agentId?:string}[]}
  */
-export function decisionsOf({ intents = [], story = null, directives = [], approvalsDecided = [], northStar = null, commands = [], prs = [], sentByAgents = [] } = {}) {
+export function decisionsOf({ intents = [], story = null, directives = [], approvalsDecided = [], northStar = null, commands = [], prs = [], sentByAgents = [], stop = null, status = null } = {}) {
   const turns = list(story?.turns);
   const out = [];
   const linked = firstLinks(prs).length > 0;
@@ -299,12 +348,19 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
     // A withdrawal's note is the tower's or the hook's reason (a code the page words); a denial's is the human's own words.
     // One the gate stepped aside from because nobody watched (`passed`) did not go back to the terminal: its own outcome.
     const back = a.decision === 'withdrawn' || a.decision === 'expired';
-    const outcome = a.decision === 'withdrawn' && a.note === 'passed' ? 'passed' : asText(a.decision) || null;
+    const outcome = a.decision === 'deny' && a.stopped === true ? 'stopped' : a.decision === 'withdrawn' && a.note === 'passed' ? 'passed' : asText(a.decision) || null;
     out.push({ ts, kind: 'approval', line: null, text: clip(a.head ?? a.command, DECISION_TEXT), outcome, ref: turnAtTime(turns, a.requestedAt ?? ts), reason: back ? asText(a.note) || null : null, id: a.id ?? undefined, rule: a.rule ?? null, by: a.decidedBy ?? null });
   }
   if (isObj(northStar) && northStar.source !== 'first-prompt' && asText(northStar.text)) {
     const ts = finite(northStar.updatedAt) ? northStar.updatedAt : null;
     out.push({ ts, kind: 'north', line: null, text: clip(northStar.text, DECISION_TEXT), outcome: asText(northStar.source) || null, ref: turnAtTime(turns, ts) });
+  }
+  const stopped = stopOutcome(stop, { status, turns });
+  if (stopped) {
+    const at = finite(stop.requestedAt) ? stop.requestedAt : null;
+    const open = stop.status === 'armed' || stop.status === 'applied';
+    out.push({ ts: at, kind: 'stop', line: null, text: null, outcome: stopped, ref: turnAtTime(turns, at), via: asText(stop.appliedVia) || null, by: asText(stop.by) || null,
+      id: asText(stop.id) || undefined, ...(open && stop.unreached === true ? { unreached: true } : {}) });
   }
   out.push(...outwardOf(turns, commands, prs, sentByAgents));
   // In time order; what has no time keeps its place among its own kind, at the start.
@@ -436,7 +492,8 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
   // A prompt whose row is on this page is in the ledger as that row (the page puts the human rows in it): the ledger
   // carries the prompts of older turns only, and everything else. The row and the ledger clip a prompt at different
   // lengths, so the two are the same prompt when one clipped text starts the other.
-  const decisions = decisionsOf({ intents, story, directives: detail.directives, approvalsDecided: detail.approvalsDecided, northStar: detail.northStarFull, commands, prs: detail.prs, sentByAgents })
+  const decisions = decisionsOf({ intents, story, directives: detail.directives, approvalsDecided: detail.approvalsDecided, northStar: detail.northStarFull, commands, prs: detail.prs, sentByAgents,
+    stop: detail.stop ?? null, status: detail.status ?? null })
     .filter((d) => !(d.kind === 'prompt' && d.ref !== null && shown.has(d.ref) && samePrompt(shown.get(d.ref), d.text))).map(slimDecision);
   const ev = isObj(evidenceDetail) ? evidenceDetail : {};
   const filesList = list(files);

@@ -194,8 +194,48 @@ test('away: what happened while the human was not looking, counted', () => {
     { kind: 'wake', sid: 'e', ts: NOW - 50_000, yourTurn: true, report: '빌드가 실패했습니다.' },
     { kind: 'wake', sid: 'e', ts: NOW - 40_000, yourTurn: false, report: '로그를 봤습니다.' },
   ];
-  assert.deepEqual(awayDigest(beats, { since, now: NOW }), { waiting: 2, reports: 2, withdrawn: 1, passed: 1, agentsEnded: 2, agentsFailed: 1, delivered: 1, held: 1, health: 1 });
-  assert.deepEqual(awayDigest([], { since, now: NOW }), { waiting: 0, reports: 0, withdrawn: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 });
+  assert.deepEqual(awayDigest(beats, { since, now: NOW }), { waiting: 2, reports: 2, withdrawn: 1, denied: 0, ended: 0, passed: 1, agentsEnded: 2, agentsFailed: 1, delivered: 1, held: 1, health: 1 });
+  assert.deepEqual(awayDigest([], { since, now: NOW }), { waiting: 0, reports: 0, withdrawn: 0, denied: 0, ended: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 });
+});
+
+test('away: a headless session\'s request handed back is counted as a denial — no terminal asked, and claude -p denies an ask (H8)', () => {
+  const since = NOW - 600_000;
+  const beats = [
+    { kind: 'approval', sid: 'h', ts: NOW - 300_000, step: 'withdrawn', reason: 'unwatched', headless: true },
+    { kind: 'approval', sid: 'h', ts: NOW - 290_000, step: 'withdrawn', reason: 'timeout', headless: true },
+    { kind: 'approval', sid: 't', ts: NOW - 280_000, step: 'withdrawn', reason: 'unwatched' },
+    { kind: 'approval', sid: 't', ts: NOW - 275_000, step: 'expired' },
+    // Stepped aside from: as the page's ledger says it for a headless session too (web/js/flow.js ledgerOutcome).
+    { kind: 'approval', sid: 'h', ts: NOW - 270_000, step: 'passed', reason: 'passed', headless: true },
+    // Expired in a headless session: it ended with no terminal to ask, and whether as a denial is not known — counted
+    // apart, as the page's band says it (pg.gaveBack.h.headlessEnded), never as handed to a terminal.
+    { kind: 'approval', sid: 'h', ts: NOW - 260_000, step: 'expired', headless: true },
+  ];
+  const d = awayDigest(beats, { since, now: NOW });
+  assert.deepEqual([d.withdrawn, d.denied, d.ended, d.passed], [2, 2, 1, 1]);
+});
+
+// ── the states 0.5.0 adds (D86, D87) ─────────────────────────────────────────────────────────────────────────────────────
+test('a glance entry says the new states as the row does, and a stop Claude Code will continue past keeps auto with its signal', () => {
+  const stopRow = (status, attention) => ({ id: 'a', status: { basis: 'observed', since: T0, ...status }, attention });
+  for (const [state, reason] of [['needs_you', 'elicitation'], ['needs_you', 'quota_enter'], ['working', 'resuming'], ['your_turn', 'limit_lifted'], ['your_turn', 'interrupted']]) {
+    const e = glanceOf(stopRow({ state, reason }, []));
+    assert.deepEqual([e.state, e.reason], [state, reason]);
+  }
+  const auto = glanceOf(stopRow({ state: 'your_turn', reason: 'rate_limited' }, [{ code: 'rate_limited', level: 2, since: T0, until: T0 + 3_600_000, auto: true }]));
+  assert.deepEqual(auto.signal, { code: 'rate_limited', level: 2, until: T0 + 3_600_000, auto: true });
+  // Only a true auto is carried: a planted string is not.
+  const planted = glanceOf(stopRow({ state: 'your_turn', reason: 'rate_limited' }, [{ code: 'rate_limited', level: 2, since: T0, until: T0 + 3_600_000, auto: 'yes' }]));
+  assert.equal(Object.hasOwn(planted.signal, 'auto'), false);
+});
+
+test('chime: a usage limit that lifted rings as the failed turn it replaces did; continuing after it does not (D87)', () => {
+  const e = (state, signal = null) => ({ id: 'a', state, since: T0, signal, unread: false, approvals: [], queued: 0 });
+  const before = [e('your_turn', { code: 'rate_limited', level: 2, until: T0 + 1 })];
+  assert.equal(chime(before, [e('your_turn', { code: 'limit_lifted', level: 2 })], { followed: ['a'] }).bell, true);
+  assert.equal(chime(before, [e('working')], { followed: ['a'] }).bell, false);
+  // Waiting for Enter, or on an MCP dialog, is a new wait for the human like any other.
+  assert.equal(chime(before, [{ ...e('needs_you', { code: 'quota_enter', level: 3 }), since: T0 + 5 }], {}).bell, true);
 });
 
 // ── a rate-limit stop and the account band: the sessions' rateLimit (the field contract's) and intake records, by hand ──

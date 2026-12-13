@@ -37,8 +37,10 @@ export function needsYouSignal(status, text = '') {
 /**
  * @param {object} [ctx] the status context, plus `evidence`: the result of evidenceFor() when the
  *   caller already has it — the index does, and its version includes what the subagents did
- * @returns {{code:string, level:0|1|2|3, since:number, text?:string, n?:number, until?:number|null}[]} most urgent first.
- *   `until`: when a rate-limit stop (`rate_limited`) lifts
+ * @returns {{code:string, level:0|1|2|3, since:number, text?:string, n?:number, until?:number|null, auto?:true}[]} most urgent
+ *   first. `until`: when a rate-limit stop (`rate_limited`) lifts · `auto`: Claude Code is expected to continue then (D87).
+ *   A session waiting on the human says why by its status's reason (needsYouSignal): an MCP input dialog (`elicitation`)
+ *   and a lifted limit Claude Code waits for Enter after (`quota_enter`) among them (D86, D87)
  */
 export function attentionFor(s, status, ctx = {}) {
   const out = [];
@@ -64,8 +66,12 @@ export function attentionFor(s, status, ctx = {}) {
     const latestRun = (outcome) => namedRun(ev, outcome)?.cmd ?? '';
     // What went wrong comes before the report that may claim everything went right.
     if (status.reason === 'turn_failed') add('turn_failed', 2, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });
-    // A rate limit stopped it: nothing failed, and nothing goes on before the reset. The code and the time; the surfaces word them.
-    else if (status.reason === 'rate_limited') add('rate_limited', 2, { until: rateLimitEnd(status, s) });
+    // A usage limit stopped it and has lifted, and nothing took the turn up: the human's to prompt again, as a failed turn
+    // was before (D87) — at its level, under its own code, with the same last words.
+    else if (status.reason === 'limit_lifted') add('limit_lifted', 2, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });
+    // A rate limit stopped it: nothing failed, and nothing goes on before the reset. The code and the time, and whether
+    // Claude Code is expected to continue on its own then (`auto`, D87); the surfaces word them.
+    else if (status.reason === 'rate_limited') add('rate_limited', 2, { until: rateLimitEnd(status, s), ...(status.auto === true ? { auto: true } : {}) });
     if (ev.state === 'failing') add('failing', 2, { text: latestRun('fail') });
     // Nothing changed, yet the latest run of a kind of check failed: it is not a failure this session made,
     // and it is not news to file under an ordinary report either.
