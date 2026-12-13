@@ -429,6 +429,14 @@ test('stopOutcome reads the record alone: a hook taking the stop is "applied"; t
     // own in fifteen minutes: that, never "no hook point came; withdrawn" (D46).
     [stopRec({ status: 'expired', endedAt: T + 1, agentHits: 1 }), 'agentExpired'],
     [stopRec({ status: 'expired', endedAt: T + 1, agentHits: 3 }), 'agentExpired'],
+    // It denied a waiting approval request when it was asked for (`settled`: that denial went to the hook, so taking it
+    // back is refused, A5), and no hook point came in fifteen minutes: that, never "withdrawn" (D46). A subagent's taking
+    // is said first where both happened.
+    [stopRec({ status: 'expired', endedAt: T + 1, settled: 1 }), 'deniedExpired'],
+    [stopRec({ status: 'expired', endedAt: T + 1, settled: 2 }), 'deniedExpired'],
+    [stopRec({ status: 'expired', endedAt: T + 1, settled: 0 }), 'expired'],
+    [stopRec({ status: 'expired', endedAt: T + 1, settled: 1, agentHits: 1 }), 'agentExpired'],
+    [stopRec({ status: 'expired', endedAt: T + 1, settled: '1' }), 'expired'],
     [stopRec({ status: 'paused' }), null],
     [null, null],
     ['armed', null],

@@ -44,7 +44,7 @@ export const faceOf = (f) => (f && typeof f === 'object' && typeof f.kind === 's
 
 /** A stop's statuses and outcomes as the desk and the core say them (src/store/desk.js, src/core/flow.js stopOutcome, D85). */
 const STOP_STATUS = new Set(['armed', 'applied', 'ended', 'cancelled', 'expired']);
-const STOP_OUTCOME = new Set(['requested', 'agent', 'applied', 'stopped', 'first', 'agentFirst', 'failed', 'unconfirmed', 'cancelled', 'expired', 'agentExpired']);
+const STOP_OUTCOME = new Set(['requested', 'agent', 'applied', 'stopped', 'first', 'agentFirst', 'failed', 'unconfirmed', 'cancelled', 'expired', 'agentExpired', 'deniedExpired']);
 /** A hook point a hook took a stop at (PreToolUse, approval), or how a stop ended (stop, rest, timeout): one plain word. */
 const STOP_WORD = /^[A-Za-z]{1,32}$/;
 const ID_MAX = 64;
@@ -64,7 +64,9 @@ export function glanceStopOf(s) {
   const word = (v) => (typeof v === 'string' && STOP_WORD.test(v) ? v : null);
   return {
     id: clip(s.id, ID_MAX), status: s.status, outcome: STOP_OUTCOME.has(s.outcome) ? s.outcome : null,
-    unreached: s.unreached === true, awaiting: s.awaiting === true, appliedVia: word(s.appliedVia), agentHits: count(s.agentHits),
+    // How many waiting requests it denied (`settled`) travels with it: a reader of the glance reads the record as the index
+    // does (stopOutcome: deniedExpired, D46).
+    unreached: s.unreached === true, awaiting: s.awaiting === true, appliedVia: word(s.appliedVia), agentHits: count(s.agentHits), settled: count(s.settled),
     requestedAt: time(s.requestedAt), appliedAt: time(s.appliedAt), endedAt: time(s.endedAt), endedBy: word(s.endedBy), seenAt: time(s.seenAt),
     by: typeof s.by === 'string' && s.by ? clip(s.by, BY_MAX) : null,
   };

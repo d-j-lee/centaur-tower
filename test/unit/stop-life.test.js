@@ -232,6 +232,66 @@ test('a stop a subagent\'s hook took, then fifteen minutes with no hook point of
   } finally { setLang('ko'); }
 });
 
+test('a stop that denied the approval request waiting for the session, then fifteen minutes with no hook point: every surface says what is known — it denied that request, no hook point came, the tower no longer waits — never that it was withdrawn, while taking it back is refused (D46)', async (t) => {
+  const { setLang, t: say } = await import('../../web/js/i18n.js');
+  const { glanceStopOf } = await import('../../src/core/fleet.js');
+  const { decisionsOf } = await import('../../src/core/flow.js');
+  const { newMemory, observe } = await import('../../src/core/feed.js');
+  const { linesOf, viewOf } = await import('../../src/cli/lines.js');
+  const { stopWords } = await import('../../web/js/delivery.js');
+  // The deck binds to the page's globals at import: stubbed, nothing renders.
+  const noop = () => {};
+  globalThis.window ??= { preact: { h: noop, render: noop }, htm: { bind: () => noop }, preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop } };
+  globalThis.window.addEventListener ??= noop;
+  globalThis.window.innerWidth ??= 1440;
+  globalThis.localStorage ??= { getItem: () => null, setItem: noop, removeItem: noop };
+  globalThis.location ??= { hash: '' };
+  globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
+  const { stopView } = await import('../../web/js/deck.js');
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  const whole = async () => (await e.api('GET', `/api/sessions/${f.id}`)).body;
+  // An approval request waits with no hook left waiting on it (the hook's process went), so no hook point applies the
+  // stop: the stop denies the request when it is asked for (settled), and that denial has gone to the session.
+  const request = e.desk.requestApproval({ sessionId: f.id, tool: 'Bash', command: 'git push --force', rule: 'force-push' });
+  const { stop } = (await e.api('POST', stopPath(f.id), {})).body;
+  assert.deepEqual([e.desk.stopOf(f.id).settled, e.desk.approvals.get(request.id).decision], [1, 'deny'], 'the scenario: it denied the waiting request');
+  const watch = newMemory();
+  const told = (d) => observe(watch, { ...viewOf(d), stop: glanceStopOf(d.stop) }).filter((b) => b.kind === 'stop');
+  assert.deepEqual(told(await whole()).map((b) => b.step), ['requested']);
+  // No hook point for fifteen minutes: the desk's sweep ends it.
+  e.clock.t += 15 * MIN + 1000;
+  await e.index.tick();
+  const d = await whole();
+  assert.deepEqual([d.stop.status, d.stop.settled, d.stop.agentHits, d.stop.outcome], ['expired', 1, 0, 'deniedExpired']);
+  const back = await e.api('DELETE', `${stopPath(f.id)}/${stop.id}`);
+  assert.deepEqual([back.status, back.body.code], [409, 'already_applied'], 'taking it back stays refused: the denial went to the session (A5)');
+  // The glance carries it for the terminals that read no detail (centaur watch, the read-only cockpit), whose readers
+  // read the record as the index does (stopOutcome): what it settled travels with it.
+  assert.equal(glanceStopOf(d.stop).outcome, 'deniedExpired');
+  assert.equal(stopOutcome(glanceStopOf(d.stop)), 'deniedExpired', 'the glance\'s record reads as the detail\'s');
+  const beats = told(d);
+  assert.deepEqual(beats.map((b) => b.step), ['deniedExpired']);
+  const row = decisionsOf({ stop: d.stop }).find((x) => x.kind === 'stop');
+  assert.equal(row.outcome, 'deniedExpired');
+  assert.equal(decisionsOf({ stop: glanceStopOf(d.stop) }).find((x) => x.kind === 'stop').outcome, 'deniedExpired', 'the read-only cockpit\'s ledger, from the glance');
+  const mark = stopView({ ...d, stop: d.stop }, e.clock.t).mark;
+  assert.deepEqual([mark?.key, mark?.cancel], ['stop.expired.denied', false]);
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      // The page's Flow tab and the cockpit's decisions window (stopWords), the deck, the watch line (linesOf).
+      const line = linesOf(beats[0]).flat().map((p) => (Array.isArray(p) ? p[1] : p)).join('');
+      assert.equal(stopWords(row), say('stop.expired.denied'), lang);
+      assert.equal(say(mark.key, mark.vars), say('stop.expired.denied'), lang);
+      assert.ok(line.includes(say('f.stop.deniedExpired')), `${lang}: ${line}`);
+      for (const said of [stopWords(row), say(mark.key), line]) {
+        assert.ok(!said.includes(say('stop.expired')) && !said.includes(say('f.stop.expired')), `${lang}: not "no hook point came; withdrawn" — ${said}`);
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
 // ── the tab ring of an answer that ends the turn ─────────────────────────────────────────────────────────────────────
 
 test('the tab ring: an answer that ends the turn (continue:false, or a permission check\'s denial with interrupt) clears it — at a tool batch\'s end, a tool call and a permission check — never the busy ring (Windows Terminal)', () => {

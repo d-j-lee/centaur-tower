@@ -175,7 +175,7 @@ function approvalLines(beat, time) {
 const STOP_WORDS = {
   requested: ['yellow', 'f.stop.requested'], agent: ['yellow', 'f.stop.agent'], applied: ['yellow', 'f.stop.applied'], stopped: ['', 'f.stop.stopped'],
   first: ['dim', 'f.stop.first'], agentFirst: ['dim', 'f.stop.agentFirst'], failed: ['red', 'f.stop.failed'], unconfirmed: ['yellow', 'f.stop.unconfirmed'], cancelled: ['dim', 'f.stop.cancelled'],
-  expired: ['yellow', 'f.stop.expired'], agentExpired: ['yellow', 'f.stop.agentExpired'], unreached: ['red', 'f.stop.unreached'],
+  expired: ['yellow', 'f.stop.expired'], agentExpired: ['yellow', 'f.stop.agentExpired'], deniedExpired: ['yellow', 'f.stop.deniedExpired'], unreached: ['red', 'f.stop.unreached'],
 };
 
 /**
