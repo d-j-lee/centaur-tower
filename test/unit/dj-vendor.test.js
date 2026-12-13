@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { THEMES, hashOf, themeProblems } from '../../scripts/dj-sync.js';
+import { cells } from '../../src/cli/term.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel));
@@ -29,6 +30,40 @@ test('web/dj/SOURCE.json says where the materials came from: dj-assets, a full c
   assert.deepEqual(paths, [...paths].sort(), 'by path');
   assert.ok(paths.includes('web/dj/theme.css'));
   assert.equal(paths.some((p) => p.startsWith('web/cast/')), SOURCE.faces, 'web/cast holds files exactly when faces came');
+});
+
+/** The terminal's materials every sync brings (D99), by their place in the tower. */
+const TERMINAL = ['web/dj/terminal/ansi.json', 'web/dj/terminal/dj-assets.json', 'web/dj/terminal/faces.json'];
+const json = (rel) => JSON.parse(read(rel).toString('utf8'));
+
+test('the terminal\'s materials came with the sync (D99): SOURCE.json lists the three of them, and web/dj/README.md\'s table has a row for each', () => {
+  for (const rel of TERMINAL) assert.ok(Object.hasOwn(SOURCE.files, rel), `SOURCE.json lists ${rel}`);
+  const readme = read('web/dj/README.md').toString('utf8');
+  for (const rel of TERMINAL) {
+    const name = rel.slice('web/dj/'.length);
+    assert.ok(readme.split('\n').some((l) => l.startsWith(`| \`${name}\` |`)), `the README's table has a row for ${name}`);
+  }
+});
+
+test('the one-line faces are what the status line can print (D99): each a string of at most 12 characters, every one a single cell', () => {
+  const { faces } = json('web/dj/terminal/faces.json');
+  assert.ok(faces && typeof faces === 'object' && Object.keys(faces).length > 0, 'faces.json has faces');
+  for (const [id, f] of Object.entries(faces)) {
+    assert.equal(typeof f.face, 'string', id);
+    assert.ok([...f.face].length >= 1 && [...f.face].length <= 12, `${id}: ${f.face}`);
+    assert.equal(cells(f.face), [...f.face].length, `${id}: every character of ${f.face} is one cell`);
+  }
+});
+
+test('the colours: ansi.json gives dj 모시 어둠 its 16 colours, background and foreground; the Windows Terminal fragment holds that scheme', () => {
+  const dark = json('web/dj/terminal/ansi.json').mosi?.dark;
+  assert.equal(dark?.name, 'dj 모시 어둠');
+  const names = ['black', 'red', 'green', 'yellow', 'blue', 'purple', 'cyan', 'white'];
+  for (const k of [...names, ...names.map((n) => `bright${n[0].toUpperCase()}${n.slice(1)}`), 'background', 'foreground']) {
+    assert.match(String(dark[k]), /^#[0-9a-f]{6}$/i, `mosi.dark.${k}`);
+  }
+  const fragment = json('web/dj/terminal/dj-assets.json');
+  assert.ok(Array.isArray(fragment.schemes) && fragment.schemes.some((x) => x?.name === 'dj 모시 어둠'), 'the fragment has dj 모시 어둠');
 });
 
 test('every file SOURCE.json lists is there with the hash it was copied with: nobody edits them by hand (scripts/dj-sync.js brings a new one)', () => {
