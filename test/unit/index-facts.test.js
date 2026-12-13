@@ -559,12 +559,29 @@ test('the settings are asked of the folder the running process started in: its l
     f.cwd = '/work/shop-api';   // the transcript stays in the start folder's project folder
     return f;
   };
+  // No registry here: nothing says where its process started, nor that it is gone.
   const quiet = moved();
   // Resumed from another folder: that process started there, and its registry entry says so (GROUND-TRUTH §2, the registry).
   const resumed = moved().live('idle', { cwd: '/work/elsewhere' });
   let asked = null;
-  const { index } = await indexOf([quiet, resumed], { now: quiet.clock + MIN, autoContinue: (cwd) => { asked = cwd; return true; } });
-  const askedOf = (f) => { asked = null; index.autoContinueOf(index.entries.get(f.id)); return asked; };
-  assert.equal(index.entries.get(quiet.id).session.cwdNow, '/work/shop-api/packages/api', 'the session did move');
-  assert.deepEqual([askedOf(quiet), askedOf(resumed)], ['/work/shop-api', '/work/elsewhere']);
+  const reader = { now: quiet.clock + MIN, autoContinue: (cwd) => { asked = cwd; return true; } };
+  const askedOf = async (f) => { const { index } = await indexOf([f], reader); asked = null; index.autoContinueOf(index.entries.get(f.id)); return [index.entries.get(f.id).session.cwdNow, asked]; };
+  assert.deepEqual(await askedOf(quiet), ['/work/shop-api/packages/api', '/work/shop-api'], 'the session did move; asked where it started');
+  assert.deepEqual(await askedOf(resumed), ['/work/shop-api/packages/api', '/work/elsewhere']);
+});
+
+test('a limited session whose process is known gone is not asked either: nothing continues it, so the answer is of no use (D87)', async () => {
+  // Its registry entry's pid is dead; another's process reported its end (SessionEnd) after its last record.
+  const dead = limitedBy(fake({ cwd: '/work/dead' })).live('idle', { pid: 999_999 });
+  const ended = limitedBy(fake({ cwd: '/work/ended' })).live('idle');
+  const waiting = limitedBy(fake({ cwd: '/work/waiting' })).live('idle');
+  const asked = [];
+  const { index } = await indexOf([dead, ended, waiting], { now: waiting.clock + MIN, isAlive: (pid) => pid !== 999_999, autoContinue: (cwd) => { asked.push(cwd); return true; } });
+  index.state.appendEvent(ended.id, { ts: ended.clock + 1000, event: 'SessionEnd' });
+  await index.scan();
+  asked.length = 0;
+  index.overview();
+  const ctxOf = (f) => { const e = index.entries.get(f.id); return index.statusCtx(e, index.agentRows(e)).autoContinue; };
+  assert.deepEqual([dead, ended, waiting].map(ctxOf), [null, null, true]);
+  assert.deepEqual([...new Set(asked)], ['/work/waiting']);
 });

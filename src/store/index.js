@@ -1301,16 +1301,19 @@ export class Index extends EventEmitter {
 
   /**
    * Whether the session continues by itself once a usage limit lifts (D87): asked only of a session whose last turn a
-   * usage limit stopped — the stop src/core/status.js reads; for any other the answer is of no use, so it is not known
-   * (null) and no settings file is read for it. Never a headless one; not known for one not started at a terminal
-   * (`claude -p` aside: the desktop app, the remote) or when no setting reader was given; else what its settings say,
-   * for where it runs. Shown and inferred from only (§6 of the design: the result is an estimate).
+   * usage limit stopped — the stop src/core/status.js reads — and whose process is not known gone; for any other the
+   * answer is of no use, so it is not known (null) and no settings file is read for it. Never a headless one; not known
+   * for one not started at a terminal (`claude -p` aside: the desktop app, the remote) or when no setting reader was
+   * given; else what its settings say, for where it runs. Shown and inferred from only (§6 of the design: the result is
+   * an estimate).
    * @returns {true|false|null}
    */
   autoContinueOf(e) {
     const s = e.session;
     if (!(s.last?.kind === 'assistant' && s.last.rateLimited === true && s.rateLimit)) return null;
     if (s.headless === true) return false;
+    // A process known gone continues nothing (status.js reads no `auto` then): no settings file is read for it either.
+    if (this.aliveOf(e) === false || (e.hook.endedAt && e.hook.endedAt >= (s.lastTs ?? 0))) return null;
     if (s.entrypoint !== 'cli' || !this.autoContinue) return null;
     // Claude Code reads a project's settings from the folder it started in. A `cd` in the session moves the folder its
     // later records carry (cwdNow), not that one: the running process's own folder where its live registry entry says
