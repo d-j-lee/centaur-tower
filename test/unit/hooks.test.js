@@ -239,6 +239,20 @@ test('gate: the question and plan tools never reach the gate, even under a rule 
   assert.equal(decision(await pending), 'deny');
 });
 
+test('gate: the hook stops the question and plan tools before the gate, not only gateCheck — the gate\'s policy is never read for them (D88)', async (t) => {
+  // gateCheck refuses these tools too; this pins handleHook's own dispatch, the seam the stop check and answer() join later.
+  const e = await env(t, { config: { gate: { extraRules: [{ id: 'everything', tool: '.*', pattern: '.' }] } } });
+  const read = e.state.config.bind(e.state);
+  const gateReads = [];
+  let calling = null;
+  e.state.config = () => new Proxy(read(), { get: (cfg, key) => { if (key === 'gate') gateReads.push(calling); return Reflect.get(cfg, key); } });
+  for (const [tool, input] of [...ANSWERS, ...STARTS, ['Bash', { command: 'ls' }]]) {
+    calling = tool;
+    assert.equal(await e.run({ hook_event_name: 'PreToolUse', tool_name: tool, tool_use_id: `d-${tool}`, tool_input: input }), null, tool);
+  }
+  assert.deepEqual(gateReads, ['Agent', 'Workflow', 'Bash'], 'only the tools the gate sees reach gate(), which reads the gate policy first');
+});
+
 test('gate: with no tower running, agent starts and the answer tools pass as before, whatever the rules say', async (t) => {
   const e = await env(t, { config: { gate: { extraRules: [{ id: 'everything', tool: '.*', pattern: '.' }] } } });
   for (const [tool, input] of [...STARTS, ...ANSWERS, ['Bash', { command: 'git push --force origin main' }]]) {
