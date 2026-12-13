@@ -175,6 +175,19 @@ export function stopWords(x) {
 }
 
 /**
+ * Whether the human can still take this stop back: exactly when the desk would (src/store/desk.js cancelStop, D85, A5) —
+ * armed, and gone nowhere: no hook of the main turn took it (`appliedAt`), no subagent's hook obeyed it (`agentHits`),
+ * and it denied no waiting approval request (`settled`); each of those has gone to the session, and the desk refuses
+ * the take-back as already applied. Every surface that offers to take a stop back asks this one predicate (D46), so none
+ * offers what the tower would refuse; it reads the record as the desk does (no `appliedAt` of null: taken).
+ * @param {object|null} stop the detail's `stop` (the desk's record)
+ */
+export function stopTakesBack(stop) {
+  if (!stop || typeof stop !== 'object' || stop.status !== 'armed') return false;
+  return stop.appliedAt === null && !(stop.agentHits > 0) && !(stop.settled > 0);
+}
+
+/**
  * What the stop button would do for this session, and in which words — the same conditions its routes refuse on
  * (D85): no hook seen; a question, a plan or a prompt answered where the session runs has no hook
  * point before it is answered — unless the hook holds it at the tower's band (`answering`), which can be stopped.

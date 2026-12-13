@@ -77,6 +77,43 @@ test('the deck\'s stop place: a stop that stands takes the button\'s place — r
   assert.equal(stopView(S('your_turn', 'turn_done', { stop: rec('armed') }), NOW).mark.key, 'stop.armed');
 });
 
+test('the deck offers to take a stop back exactly when the desk would take it back (web/js/delivery.js stopTakesBack, Desk.cancelStop: A5, D46): armed and gone nowhere — not after a subagent\'s hook took it, nor once it denied a waiting request', async () => {
+  setLang('ko');
+  const { stopTakesBack } = await import('../../web/js/delivery.js');
+  const working = (stopRec) => S('working', 'busy', { stop: stopRec });
+  const cases = [
+    [rec('armed', { settled: 0 }), true, 'stop.armed'],
+    [rec('armed', { unreached: true }), true, 'stop.unreached'],
+    [rec('armed', { agentHits: 1 }), false, 'stop.applied.agent'],
+    [rec('armed', { settled: 1 }), false, 'stop.armed'],
+    [rec('armed', { unreached: true, agentHits: 1 }), false, 'stop.unreached'],
+    [rec('armed', { unreached: true, settled: 2 }), false, 'stop.unreached'],
+    [rec('applied', { appliedAt: NOW - 1000, appliedVia: 'PreToolUse' }), false, 'stop.applied'],
+    [rec('applied', { appliedAt: NOW - 1000, appliedVia: 'PreToolUse', unreached: true }), false, 'stop.unreached'],
+  ];
+  for (const [r, offered, key] of cases) {
+    const what = JSON.stringify({ status: r.status, agentHits: r.agentHits, settled: r.settled ?? null, unreached: r.unreached });
+    assert.equal(stopTakesBack(r), offered, `the desk: ${what}`);
+    const mark = stopView(working(r), NOW).mark;
+    assert.deepEqual([mark?.key, mark?.cancel], [key, offered], `the deck: ${what}`);
+  }
+  // A stop that is over is never taken back: it has ended, ran out or was taken back already.
+  for (const status of ['ended', 'expired', 'cancelled']) assert.equal(stopTakesBack(rec(status, { endedAt: NOW - 1000 })), false, status);
+  assert.equal(stopTakesBack(null), false);
+  assert.equal(stopTakesBack({ status: 'armed' }), false, 'a record of a shape not known here: nothing it does not show is assumed');
+});
+
+test('nothing but the deck offers to take a stop back, and it asks the one predicate: the strip\'s ■ is a flag, the cockpit\'s X asks for a stop and its decisions window only reads (D46)', () => {
+  const ROOTDIR = path.join(WEB, '..');
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? walk(path.join(dir, d.name)) : d.name.endsWith('.js') ? [path.join(dir, d.name)] : []));
+  const callers = [...walk(path.join(ROOTDIR, 'web', 'js')), ...walk(path.join(ROOTDIR, 'src', 'cli'))]
+    .filter((f) => /\.unstop\(/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(ROOTDIR, f).split(path.sep).join('/'));
+  assert.deepEqual(callers, ['web/js/deck.js'], 'who calls the route that takes a stop back');
+  const deck = fs.readFileSync(path.join(WEB, 'js', 'deck.js'), 'utf8');
+  assert.match(deck, /import \{[^}]*\bstopTakesBack\b[^}]*\} from '\.\/delivery\.js';/, 'the deck asks the shared predicate');
+  assert.doesNotMatch(deck, /cancel:\s*(true|armed)\b|\.settled\b|appliedAt\s*(===|!==)\s*null/, 'and keeps no copy of it');
+});
+
 test('the deck\'s stop place: a stop that ended is said for ten minutes — stopped only where the index saw it so, else not confirmed — then the button again', () => {
   setLang('ko');
   // The detail's stop carries the index's reading of it (outcome: src/core/flow.js stopOutcome, D46).

@@ -93,6 +93,36 @@ test('cancelStop: a stop a subagent already obeyed (agentHits) has gone to the s
   assert.deepEqual(desk.stopFor('sess-1', { via: 'PostToolBatch' }), { id: stop.id, scope: 'main' }, 'still there for the main turn');
 });
 
+test('stopTakesBack says what Desk.cancelStop does, for every stop the desk keeps: armed and gone nowhere is taken back; taken by the main turn\'s hook or a subagent\'s, having denied a waiting request, ended, run out or taken back already is not (A5, D46)', async () => {
+  const { stopTakesBack } = await import('../../web/js/delivery.js');
+  let now = 1_000_000;
+  const state = new State(tmpDir('centaur-stop-'), () => now);
+  const desk = new Desk({ state, clock: () => now });
+  /** Each case leaves the desk's record of its own session as the case says; then the desk is asked to take it back. */
+  const cases = {
+    plain: (sid) => desk.armStop(sid, {}),
+    agent: (sid) => { desk.armStop(sid, {}); desk.stopFor(sid, { via: 'PreToolUse', agentId: 'a1' }); },
+    settled: (sid) => { desk.requestApproval({ sessionId: sid, tool: 'Bash', command: 'git push --force', rule: 'force-push' }); desk.armStop(sid, {}); },
+    applied: (sid) => { desk.armStop(sid, {}); desk.stopFor(sid, { via: 'PostToolBatch' }); },
+    ended: (sid) => { desk.armStop(sid, {}); desk.turnEnded(sid, { via: 'Stop' }); },
+    expired: (sid) => { desk.armStop(sid, {}); now += 16 * MIN; desk.sweepStops(); },
+    agentExpired: (sid) => { desk.armStop(sid, {}); desk.stopFor(sid, { via: 'PreToolUse', agentId: 'a1' }); now += 16 * MIN; desk.sweepStops(); },
+    cancelled: (sid) => { const { stop } = desk.armStop(sid, {}); desk.cancelStop(sid, stop.id, {}); },
+  };
+  const taken = {};
+  for (const [name, make] of Object.entries(cases)) {
+    const sid = `sess-${name}`;
+    make(sid);
+    const before = desk.stopOf(sid);
+    let accepted = true;
+    try { desk.cancelStop(sid, before.id, {}); } catch (err) { assert.ok(err instanceof DeskError, name); accepted = false; }
+    assert.equal(stopTakesBack(before), accepted, `${name}: ${JSON.stringify(before)}`);
+    taken[name] = accepted;
+  }
+  assert.deepEqual(Object.keys(taken).filter((k) => taken[k]), ['plain'], 'the cases: only a plain armed stop is taken back');
+  assert.equal(desk.stopOf('sess-settled').settled, 1, 'the case: it denied the waiting request');
+});
+
 test('DELETE /api/sessions/:id/stop/:sid after a subagent obeyed the stop: 409 already_applied, the record not cancelled', async (t) => {
   const f = working();
   const e = await towerEnv(t, [f]);
