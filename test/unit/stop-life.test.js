@@ -1,4 +1,5 @@
-// The life of a stop at its edges (D85): what a subagent's taking means for taking it back.
+// The life of a stop at its edges (D85): what a subagent's taking means for taking it back, and the tab ring of an
+// answer that ends the turn.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -6,10 +7,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fake, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
-import { State } from '../../src/store/state.js';
+import { State, DEFAULT_CONFIG } from '../../src/store/state.js';
 import { Desk, DeskError } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
+import { stopOutput, withSignals } from '../../src/hooks/hook.js';
+import { RING } from '../../src/hooks/signals.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -67,4 +70,23 @@ test('DELETE /api/sessions/:id/stop/:sid after a subagent obeyed the stop: 409 a
   assert.deepEqual([back.status, back.body.code], [409, 'already_applied']);
   assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).agentHits], ['armed', 1]);
   assert.equal((await e.detail(f.id)).outcome, 'agent');
+});
+
+// ── the tab ring of an answer that ends the turn ─────────────────────────────────────────────────────────────────────
+
+test('the tab ring: an answer that ends the turn (continue:false) clears it — at a tool batch\'s end and at a tool call — never the busy ring (Windows Terminal)', () => {
+  const WT = { WT_SESSION: 'x' };
+  const input = { session_id: '77777777-aaaa-4bbb-8ccc-000000000007' };
+  for (const event of ['PostToolBatch', 'PreToolUse', 'Stop']) {
+    const out = withSignals(stopOutput(event), { ...input, hook_event_name: event }, event, WT, DEFAULT_CONFIG);
+    assert.equal(out.continue, false, event);
+    assert.equal(out.terminalSequence, RING.clear, `${event}: the turn ends here`);
+  }
+  // Not a stop: a tool batch's end goes on working, a tool call says nothing, a subagent's stop moves no ring.
+  assert.equal(withSignals(null, { ...input, hook_event_name: 'PostToolBatch' }, 'PostToolBatch', WT, DEFAULT_CONFIG).terminalSequence, RING.busy);
+  assert.equal(withSignals(null, { ...input, hook_event_name: 'PreToolUse' }, 'PreToolUse', WT, DEFAULT_CONFIG), null);
+  assert.equal(withSignals(stopOutput('PostToolBatch'), { ...input, agent_id: 'a1', hook_event_name: 'PostToolBatch' }, 'PostToolBatch', WT, DEFAULT_CONFIG).terminalSequence, undefined);
+  // Off by policy, or outside Windows Terminal: no ring, stop or not.
+  assert.equal(withSignals(stopOutput('PostToolBatch'), { ...input, hook_event_name: 'PostToolBatch' }, 'PostToolBatch', {}, DEFAULT_CONFIG).terminalSequence, undefined);
+  assert.equal(withSignals(stopOutput('PreToolUse'), { ...input, hook_event_name: 'PreToolUse' }, 'PreToolUse', WT, { ...DEFAULT_CONFIG, terminal: { progress: 'off' } }).terminalSequence, undefined);
 });
