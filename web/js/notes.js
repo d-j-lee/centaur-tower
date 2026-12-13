@@ -270,6 +270,11 @@ const ANSWERED_ON = {
 };
 /** A request waiting at the tower's band (the row's `answering`, D91), by its kind: answered there. */
 const AT_BAND = { question: 'compose.waiting.band.question', plan: 'compose.waiting.band.plan', permission: 'compose.waiting.band.permission' };
+/**
+ * The same in a headless session (`claude -p`, H8): the card's button that gives a question or a plan up is 'Do not answer
+ * here' (ans.handback.headless), and there is no terminal to name (D91, F1). A permission check's words name neither.
+ */
+const AT_BAND_HEADLESS = { question: 'compose.waiting.band.question.headless', plan: 'compose.waiting.band.plan.headless', permission: 'compose.waiting.band.permission' };
 
 /**
  * The answer policy as the page last read the tower's health (`answer`: questions, plans, permissions, timeoutSec), for
@@ -287,7 +292,7 @@ export function answerPolicyIs(answer) { answerPolicy = answer && typeof answer 
  * starting "if it is waiting" where the wait is an estimate (P4), and adding that the tower answers no question unless the
  * policy has it answer them (`answer.questions`, C8). An MCP server's input (`elicitation`, D86) is answered there as a
  * question is. A headless session (`claude -p`) has nowhere to answer; the tower's own approval is decided in the band
- * above. A limit lifted while Claude Code waits for Enter in its terminal (`quota_enter`, D87) asks no answer: Enter sends
+ * above, and a question or a plan at the band is answered there or given up with the card's own button (F1). A limit lifted while Claude Code waits for Enter in its terminal (`quota_enter`, D87) asks no answer: Enter sends
  * the prompt that goes on, and a directive sent now goes with it — the line on when it goes says that (null here). Never
  * that a directive goes after the answer: a held one, or one that waits for the next prompt, does not. Null for a session
  * that does not wait for the human.
@@ -296,7 +301,8 @@ export function answerPolicyIs(answer) { answerPolicy = answer && typeof answer 
  * @returns {string|null}
  */
 export function waitingKey(d, { answer = null } = {}) {
-  const band = d?.answering && typeof d.answering === 'object' ? AT_BAND[d.answering.kind] : null;
+  const atBand = d?.headless === true ? AT_BAND_HEADLESS : AT_BAND;
+  const band = d?.answering && typeof d.answering === 'object' && Object.hasOwn(atBand, d.answering.kind ?? '') ? atBand[d.answering.kind] : null;
   if (band) return band;
   const status = d?.status;
   if (status?.state !== 'needs_you') return null;
@@ -311,14 +317,16 @@ export function waitingKey(d, { answer = null } = {}) {
 
 /**
  * The open composer's first line (D84): where a session that waits for the human is answered (waitingKey, under the answer
- * policy the page last read: answerPolicyIs); else when a
+ * policy the deck hands it from the tower's health — `answer`, K8 —, else the one the page last read: answerPolicyIs); else when a
  * directive written now goes in this session's state, as every surface says it (web/js/delivery.js). With no hook seen
  * from the session it keeps the general rule (compose.p), and the line under it (compose.nohook) says that none was seen.
  * @param {object} d the session · @param {number} now
+ * @param {{answer?:{questions?:boolean}|null}} [o] answer: the health's answer policy (null: a health without one); left out,
+ *   the policy the page last read
  * @returns {{key:string, vars?:object}}
  */
-export function composeLine(d, now) {
-  const wait = waitingKey(d, { answer: answerPolicy });
+export function composeLine(d, now, { answer } = {}) {
+  const wait = waitingKey(d, { answer: answer === undefined ? answerPolicy : answer });
   if (wait) return { key: wait };
   const dl = deliveryOf(d, 'now', { now });
   if (dl.path === 'none') return { key: 'compose.p' };
@@ -366,11 +374,13 @@ export function chainNote(d, policy) {
  * The composer: a directive for this session — now (Send, Ctrl+Enter), at the turn end (Alt+Enter) or kept on hold —
  * and the items still at the desk under it. Closed, it is one line that opens it; `n` opens it from anywhere on the
  * deck (opener.current). Editing an item happens in this same field.
- * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, opener?:{current:Function|null}, resume?:any, turnEnd?:object|null}} props
+ * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, opener?:{current:Function|null}, resume?:any, turnEnd?:object|null,
+ *   answer?:object|null}} props
  *   resume: what to show when the session is not running (the resume line and its copy button) · turnEnd: the policy's
- *   `directives` as the tower's health says them (`{ chain, onStop }`: chainNote)
+ *   `directives` as the tower's health says them (`{ chain, onStop }`: chainNote) · answer: the health's `answer` policy
+ *   (composeLine, K8); left out, the one the page last read
  */
-export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnEnd = null }) {
+export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnEnd = null, answer }) {
   const directives = Array.isArray(d.directives) ? d.directives : [];
   const waiting = directives.some((x) => OPEN.has(x.status));
   const [open, setOpen] = useDraft(`${d.id}/compose.open`, false);
@@ -501,7 +511,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
   // while turn-end delivery is off (not while an item is edited: its place in the queue is already its own).
   const chained = editing ? null : chainNote(d, turnEnd);
   // One line on when it goes, the same sentence every surface says (a long one is cut in the deck's strip: whole on hover).
-  const line = composeLine(d, now);
+  const line = composeLine(d, now, { answer });
   const lineText = t(line.key, line.vars);
   // A resting session: typed into the terminal it is open in (a second terminal on it can lose messages), or the
   // resume command when it is closed, headless or not known; nothing more when waking it is the way.
