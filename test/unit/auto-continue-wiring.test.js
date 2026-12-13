@@ -1,0 +1,89 @@
+// Whether a session continues by itself after a usage limit is its Claude Code settings' to say (D87), and each live
+// reader hands the index the settings reader: the tower (and the cockpit that hosts one), watch, snapshot, the cockpit's
+// own reader. The demo does not: nobody knows its sessions' settings. These are the wiring sites no other test guards
+// (W2 D11 seams F3). Each reads Claude Code's settings from this process's environment, so this file gives the process a
+// HOME and a CLAUDE_CONFIG_DIR of its own, holding a user settings file that names the key: nothing here reads this
+// machine's settings (managed settings aside, which a test machine does not have).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fake, tmpDir } from '../helpers.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { runTower } from '../../src/cli/tower.js';
+import { runWatch } from '../../src/cli/watch.js';
+import { runCockpit } from '../../src/cli/cockpit/app.js';
+import { runSnapshot } from '../../src/snapshot/snapshot.js';
+import { setLang } from '../../web/js/i18n.js';
+
+const MIN = 60_000;
+const KEYS = ['HOME', 'USERPROFILE', 'CLAUDE_CONFIG_DIR'];
+const was = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
+const home = tmpDir('centaur-userhome-');
+const config = path.join(home, '.claude');
+
+test.before(() => {
+  fs.mkdirSync(config, { recursive: true });
+  fs.writeFileSync(path.join(config, 'settings.json'), JSON.stringify({ autoContinueAtUsageLimit: true }));
+  Object.assign(process.env, { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: config });
+});
+test.after(() => {
+  for (const k of KEYS) { if (was[k] === undefined) delete process.env[k]; else process.env[k] = was[k]; }
+  setLang('ko');
+});
+
+/**
+ * An interactive session a five-hour limit stopped ten minutes ago, the reset two hours on, on the real clock (the live
+ * readers read by it), with no registry entry: nothing says its process is gone.
+ */
+function limitedTree() {
+  const f = fake({ start: Date.now() - 10 * MIN, cwd: path.join(home, 'shop-api') }).prompt('결제 고쳐줘').tool('Read', { file_path: path.join(home, 'shop-api', 'a.js') }, { text: 'x' });
+  f.rateLimited('five_hour', f.clock + 2 * 60 * MIN);
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  return { f, root };
+}
+
+/** A stream that keeps what is written to it, as a terminal of `cols` would show it (no colour asked for). */
+function sink(cols = 200) {
+  let text = '';
+  return { isTTY: false, columns: cols, rows: 40, write(s, cb) { text += s; cb?.(); return true; }, on() {}, off() {}, once() {}, get text() { return text; } };
+}
+
+test('the tower hands the index the settings reader: a limited interactive session says it continues by itself; the demo does not know (D87)', async () => {
+  const { f, root } = limitedTree();
+  const app = await runTower({ port: 0, root: [root], home: tmpDir('centaur-home-'), quiet: true, log: () => {} });
+  try {
+    assert.equal(typeof app.index.autoContinue, 'function');
+    const row = app.index.overview().sessions.find((s) => s.id === f.id);
+    assert.deepEqual([row.status.reason, row.status.auto], ['rate_limited', true]);
+  } finally { await app.stop(); }
+  const demo = await runTower({ port: 0, demo: true, home: tmpDir('centaur-home-'), quiet: true, log: () => {} });
+  try {
+    assert.equal(demo.index.autoContinue, null, 'the demo\'s sessions have no settings anyone knows');
+  } finally { await demo.stop(); }
+});
+
+test('centaur watch hands its index the settings reader: the limited turn ends saying it continues on its own (D87)', async () => {
+  const { f, root } = limitedTree();
+  const out = sink();
+  await runWatch({ root: [root], home: tmpDir('centaur-home-'), session: f.id, once: true, lang: 'en', color: false, out });
+  assert.match(out.text, /continues on its own at \d\d:\d\d \(estimate\)/, out.text);
+});
+
+test('a snapshot\'s index is handed the settings reader: the limited session\'s row carries auto (D87)', async () => {
+  const { f, root } = limitedTree();
+  const out = path.join(tmpDir('centaur-out-'), 'snap.html');
+  const log = console.log; console.log = () => {};
+  try { await runSnapshot({ root: [root], home: tmpDir('centaur-home-'), out, days: 100_000 }); } finally { console.log = log; }
+  const data = JSON.parse(/window\.__CENTAUR_SNAPSHOT__ = (.*?);<\/script>/s.exec(fs.readFileSync(out, 'utf8'))[1]);
+  const row = data.overview.sessions.find((s) => s.id === f.id);
+  assert.deepEqual([row.status.reason, row.status.auto], ['rate_limited', true]);
+});
+
+test('the cockpit\'s own reader hands its index the settings reader: the limited turn ends saying it continues on its own (D87)', async () => {
+  const { f, root } = limitedTree();
+  const out = sink();
+  await runCockpit({ root: [root], home: tmpDir('centaur-home-'), out, inp: sink(), frame: true, color: false, lang: 'en', env: {}, session: f.id });
+  assert.match(out.text, /continues on its own at \d\d:\d\d \(estimate\)/, out.text);
+});
