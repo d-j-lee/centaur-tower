@@ -15,6 +15,7 @@ import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
 import { inputHash, questionText } from '../../src/core/answer.js';
+import { routes as answerRoutes } from '../../src/server/routes/answer.js';
 import { langKeys } from '../../web/js/i18n.js';
 import { deliveryOf, stopOf } from '../../web/js/delivery.js';
 
@@ -88,6 +89,66 @@ test('/hook/answer refuses with a code what it cannot take: an unsafe id, a kind
   // Every code is worded in both languages (rule 10): only a hook meets them, but the words say what happened.
   const { ko, en } = langKeys();
   for (const code of ['answer_kind', 'unshowable', 'input_mismatch', 'bad_picks', 'bad_note']) assert.ok(ko.includes(`err.code.${code}`) && en.includes(`err.code.${code}`), code);
+});
+
+test('/hook/answer turns away what needs no card before it builds one (V3-HOOK-1): an unknown session, a live stop, the kind off, no authentication, nobody watching', async () => {
+  // The route takes no token (D16): a request any local process sends with answering off must cost no card. The input
+  // counts every look at it — building the card reads it (answerCard, inputHash), a refusal that needs no card does not.
+  const run = answerRoutes()[0].run;
+  let reads = 0;
+  const counted = () => new Proxy({ command: 'npm test' }, {
+    get(target, key, receiver) { reads += 1; return Reflect.get(target, key, receiver); },
+    ownKeys(target) { reads += 1; return Reflect.ownKeys(target); },
+    getOwnPropertyDescriptor(target, key) { reads += 1; return Reflect.getOwnPropertyDescriptor(target, key); },
+  });
+  class HttpError extends Error { constructor(status, message, extra = {}) { super(message); Object.assign(this, { status }, extra); } }
+  const ctx = (o = {}) => ({
+    readJson: async () => ({ sessionId: 'a-session', kind: 'permission', tool: 'Bash', input: counted(), inputHash: 'ffffffffffffffff', cwd: '/w' }),
+    isSafeId: () => true, HttpError, tooLong: () => new HttpError(413, 'too long', { code: 'too_long' }),
+    knownSession: async () => o.known ?? true,
+    index: { touch: async () => {} },
+    desk: { stopState: () => (o.stop ? { status: 'armed' } : null), stopFor: () => {}, watchedFor: () => o.watched ?? true, requestAnswer: () => { throw new Error('not filed in this test'); } },
+    broadcast: () => {}, policy: () => ({ answer: { permissions: o.on ?? true } }), authOpen: o.open ?? false,
+  });
+  const headers = { 'x-centaur-hook': '1', 'x-centaur-hook-version': '0.5.0' };
+  const cases = [
+    ['an unknown session', { known: false }, { status: 404, code: 'unknown_session' }],
+    ['a live stop', { stop: true }, { id: null, stop: true }],
+    ['the kind off at the tower', { on: false }, { id: null, off: true }],
+    ['no authentication', { open: true }, { id: null, why: 'no_auth' }],
+    ['nobody watching', { watched: false }, { id: null, watching: false }],
+  ];
+  for (const [label, o, want] of cases) {
+    reads = 0;
+    let got;
+    try { got = (await run(ctx(o), { headers })).body; } catch (err) { got = { status: err.status, code: err.code }; }
+    assert.deepEqual(got, want, label);
+    assert.equal(reads, 0, `${label}: the input was read ${reads} times, so a card was built`);
+  }
+  // A request that could be shown is the one whose card is built: here its hash is not the input's.
+  reads = 0;
+  await assert.rejects(run(ctx(), { headers }), (err) => err.code === 'input_mismatch');
+  assert.ok(reads > 0, 'the card was built');
+});
+
+test('/hook/answer: a request no card shows is told the refusal that needs no card first — off, unknown, no authentication, unwatched, a live stop (V3-HOOK-1)', async (t) => {
+  const unshowable = (id) => asked(id, 'permission', { tool: 'mcp__s__t', input: { a: 1 } });
+  const f = working();
+  const off = await towerEnv(t, [f], { config: { answer: { questions: true } } });
+  off.page();
+  assert.deepEqual((await off.hook('POST', '/hook/answer', unshowable(f.id))).body, { id: null, off: true });
+  const unknown = await off.hook('POST', '/hook/answer', { ...unshowable('00000000-dead-4bbb-8ccc-000000000000') });
+  assert.deepEqual([unknown.status, unknown.body.code], [404, 'unknown_session']);
+  const g = working();
+  const open = await towerEnv(t, [g], { noAuth: true });
+  open.page();
+  assert.deepEqual((await open.hook('POST', '/hook/answer', unshowable(g.id))).body, { id: null, why: 'no_auth' });
+  const h = working();
+  const nobody = await towerEnv(t, [h]);
+  assert.deepEqual((await nobody.hook('POST', '/hook/answer', unshowable(h.id))).body, { id: null, watching: false });
+  nobody.desk.armStop(h.id, { by: 'page' });
+  assert.deepEqual((await nobody.hook('POST', '/hook/answer', unshowable(h.id))).body, { id: null, stop: true });
+  for (const x of [off, open, nobody]) assert.equal(x.desk.pendingApprovals().length + x.desk.recentApprovals().length, 0, 'nothing recorded');
 });
 
 test('/hook/answer files nothing and says why: an older hook (D62), a kind off at the tower, a tower without authentication, nobody who can answer watching', async (t) => {
