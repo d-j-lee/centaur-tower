@@ -68,6 +68,25 @@ const asked = (sessionId, kind, over = {}) => {
   return { ...body, inputHash: over.inputHash ?? inputHash(body.input) };
 };
 
+test('with every kind of answering off the detail carries no lastAnswered key — no Answered line, nothing added (L5)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f], { config: null });
+  const detail = await e.index.detail(f.id);
+  assert.equal('lastAnswered' in detail.hook, false, JSON.stringify(detail.hook));
+  assert.equal('lastAnswered' in (await e.api('GET', `/api/sessions/${f.id}`)).body.hook, false);
+});
+
+test('the tower warns at start when any one kind of answering is on without authentication — plans alone, permission checks alone (L8)', async (t) => {
+  for (const kind of ['plans', 'permissions', 'questions']) {
+    const f = working();
+    const e = await towerEnv(t, [f], { noAuth: true, config: { answer: { [kind]: true } } });
+    assert.ok(e.logged.some((l) => /answering from the tower is on .* authentication is off/.test(l)), `${kind} alone: ${e.logged.join(' | ')}`);
+  }
+  const g = working();
+  const quiet = await towerEnv(t, [g], { noAuth: true, config: { answer: { questions: false, plans: false, permissions: false } } });
+  assert.ok(!quiet.logged.some((l) => /authentication is off/.test(l)), 'every kind off: nothing to warn of');
+});
+
 test('/hook/answer refuses with a code what it cannot take: an unsafe id, a kind no answer has, a card too long or one no card shows, an input hashed otherwise, an unknown session', async (t) => {
   const f = working();
   const e = await towerEnv(t, [f]);
@@ -497,7 +516,10 @@ test('a plan request carries the mode the tower last saw before plan mode; any r
   const e = await towerEnv(t, [f]);
   e.page();
   for (const mode of ['acceptEdits', 'plan']) e.state.appendEvent(f.id, { event: 'PreToolUse', tool_name: 'Read', tool_use_id: `r-${mode}`, mode });
+  // A subagent's mode is its own: only the main turn's says what the session's plan came from (L4).
+  e.state.appendEvent(f.id, { event: 'PreToolUse', tool_name: 'Read', tool_use_id: 'r-sub', mode: 'bypassPermissions', agent_id: 'agent-3' });
   await e.index.touch(f.id);
+  assert.equal(e.index.priorModeOf(f.id), 'acceptEdits');
   const p = (await e.hook('POST', '/hook/answer', asked(f.id, 'plan', { mode: 'plan' }))).body;
   assert.deepEqual([e.desk.getApproval(p.id).mode, e.desk.getApproval(p.id).priorMode], ['plan', 'acceptEdits']);
   const g = fake().headless().prompt('run the tests').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });

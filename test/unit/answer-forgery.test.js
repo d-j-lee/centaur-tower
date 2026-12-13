@@ -228,6 +228,39 @@ test('a line that names this tower\'s pid and port but another address, another 
   assert.equal(real.foreign().length, n);
 });
 
+test('a line in another session naming a request this tower decided in the first raises foreign_answer (L1): the request is that session\'s alone', async (t) => {
+  const OTHER = '00000005-aaaa-4bbb-8ccc-000000000000';
+  const real = await realTower(t);
+  real.desk.markWatching({ kind: 'page', id: 'page', label: 'page' });
+  const pending = real.run(permission);
+  await waitFor(() => real.desk.pendingApprovals().length === 1);
+  const a = real.desk.pendingApprovals()[0];
+  real.desk.decideApproval(a.id, 'allow', '', { shownLength: a.length });
+  await pending;
+  await real.index.touch(SID);
+  assert.equal(real.foreign().length, 0);
+  writeTree(real.root, [fake({ id: OTHER, cwd: '/work/app', start: Date.now() - 5_000 }).prompt('다른 일').tool('Read', { file_path: '/work/app/c.js' }, { text: 'x' })]);
+  await real.index.scan();
+  assert.ok(real.index.entries.has(OTHER));
+  real.state.appendEvent(OTHER, { event: 'Answered', of: 'PermissionRequest', kind: 'permission', id: a.id, outcome: 'allow', towerPid: process.pid, towerPort: real.port, towerHost: '127.0.0.1', towerNonce: real.desk.nonce });
+  await real.index.touch(OTHER);
+  assert.deepEqual(real.foreign().map((x) => [x.sessionId, x.id]), [[OTHER, a.id]]);
+});
+
+test('one alarm per line (L3): a foreign line read again after its file was replaced with the same lines raises nothing more', async (t) => {
+  const real = await realTower(t);
+  real.state.appendEvent(SID, { event: 'Answered', of: 'PermissionRequest', kind: 'permission', id: 'never-filed', outcome: 'allow', towerPid: process.pid, towerPort: real.port, towerHost: '127.0.0.1', towerNonce: real.desk.nonce });
+  await real.index.touch(SID);
+  assert.equal(real.foreign().length, 1);
+  // Another file now stands at the path, holding the same lines: the index reads it again from the start (Tail reset).
+  const file = real.state.eventsFile(SID);
+  fs.writeFileSync(`${file}.new`, fs.readFileSync(file));
+  fs.renameSync(`${file}.new`, file);
+  await real.index.touch(SID);
+  assert.ok(real.index.entries.get(SID).events.resets >= 1, 'the file was read again');
+  assert.equal(real.foreign().length, 1);
+});
+
 test('raise: the door raises only the alarms it knows, with only their own fields, cleaned — and the console says each in English', async (t) => {
   const auth = createAuth({ clock: () => 1000 });
   assert.throws(() => auth.raise({ what: 'ticket_used' }), /raises no alarm/);
