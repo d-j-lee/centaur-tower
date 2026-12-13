@@ -30,6 +30,8 @@ test('a link is claude-cli://open with the folder and the prompt, each percent-e
     ['/work/app', "it's (done)! *now*", '%2Fwork%2Fapp&q=it%27s%20%28done%29%21%20%2Anow%2A'],
     ['/work/app', '🚀 ok', '%2Fwork%2Fapp&q=%F0%9F%9A%80%20ok'],
     ['/home/사용자/프로젝트 #1', 'go', '%2Fhome%2F%EC%82%AC%EC%9A%A9%EC%9E%90%2F%ED%94%84%EB%A1%9C%EC%A0%9D%ED%8A%B8%20%231&q=go'],
+    // The folder is encoded as strictly as the prompt: !'()* too, which encodeURIComponent leaves bare.
+    ["/work/it's (copy)! *1*", 'go', '%2Fwork%2Fit%27s%20%28copy%29%21%20%2A1%2A&q=go'],
     ['C:\\Users\\dj\\my app', 'go', 'C%3A%5CUsers%5Cdj%5Cmy%20app&q=go'],
     ['D:/repos/app', 'go', 'D%3A%2Frepos%2Fapp&q=go'],
   ];
@@ -161,12 +163,15 @@ test('a link too long because of the prompt says how many characters to cut from
   assert.deepEqual(deepLinkOf({ cwd: '/work/app', q: '가'.repeat(fits + 1) }), { error: 'q_url_too_long', over: 1 });
   assert.deepEqual(deepLinkOf({ cwd: '/work/app', q: '가'.repeat(4000) }), { error: 'q_url_too_long', over: 4000 - fits });
   assert.deepEqual(deepLinkOf({ cwd: '/work/app', q: 'a'.repeat(5000) }), { error: 'q_url_too_long', over: 5000 - room });
+  // !'()* are three characters of URL each, as the link escapes them, not the one encodeURIComponent would leave.
+  assert.deepEqual(deepLinkOf({ cwd: '/work/app', q: '('.repeat(1000) }), { error: 'q_url_too_long', over: 1000 - Math.floor(room / 3) });
   // Cutting `over` characters from the end makes it fit, and one fewer does not — whatever the characters cost: letters,
-  // Korean, an emoji (twelve characters of URL, two UTF-16 units), what the URL must escape, line ends, and folders long
-  // and short.
+  // Korean, an emoji (twelve characters of URL, two UTF-16 units), what the URL must escape, !'()* (three each, though
+  // encodeURIComponent leaves them), line ends, and folders long and short.
   const table = [
     ['/work/app', '가'.repeat(4000)],
     ['/work/app', 'ab가나🚀%&#? '.repeat(300)],
+    ['/work/app', "don't (ever)! *now* ".repeat(200)],
     ['/work/app', `${'a'.repeat(1900)}${'가'.repeat(50)}`],
     ['/work/app', `${'가'.repeat(150)}${'a'.repeat(1000)}`],
     ['/work/app', '🚀'.repeat(400)],
