@@ -9,6 +9,8 @@ import path from 'node:path';
 import { fake, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { runDoctor, claudeCodeCheck } from '../../src/cli/doctor.js';
+import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
 import { INTERRUPT_MIN_CLAUDE, WAKE_MIN_CLAUDE } from '../../src/core/version.js';
 
 const MIN = 60_000;
@@ -144,6 +146,50 @@ test('doctor\'s Answers check: an answer a hook applied that no decision in the 
   // A line torn mid-write, or of a shape not known, is passed over.
   const torn = await doctorWith({ events: { 'sess-a': [answered('allow', 7), { event: 'Answered', outcome: 'allow' }] } });
   assert.equal(torn.named('Answers')[0].level, 'warn', 'an applied answer with no request id matches nothing');
+});
+
+test('doctor\'s Answers check judges only what the journal still covers: a genuine answer whose decision was trimmed away is not called a forgery, a recent unmatched one still is (V3-HOOK-2, S4)', async () => {
+  // A real desk files and decides a permission check, and the hook's Answered line is written as hook.js note() writes it.
+  // Then long gate decisions push the journal past its 4 MB: State.appendLog keeps its newest half, and the decision goes.
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ answer: { permissions: true } }));
+  const clock = { t: now - 2 * HOUR };
+  const state = new State(home, () => clock.t);
+  const desk = new Desk({ state, clock: () => clock.t });
+  const a = desk.requestAnswer({ sessionId: 'sess-a', kind: 'permission', tool: 'Bash', input: { command: 'npm test' }, cwd: '/work/app', home: '/home/me', timeoutSec: 60 });
+  desk.decideApproval(a.id, 'allow', '', { shownLength: a.length, by: 'page' });
+  clock.t += 1000;
+  const line = (id) => state.appendEvent('sess-a', { event: 'Answered', of: 'PermissionRequest', kind: 'permission', id, outcome: 'allow', towerPid: 4242, towerPort: 7373, towerHost: '127.0.0.1', towerNonce: null });
+  line(a.id);
+  const doctorAt = async () => {
+    const root = tmpDir('centaur-claude-');
+    writeTree(root, []);
+    const out = [];
+    const log = console.log;
+    console.log = (...args) => out.push(args.map(String).join(' '));
+    try { await runDoctor({ root: [root], home, json: true }); } finally { console.log = log; }
+    return JSON.parse(out.join('\n')).checks.filter((c) => c.name === 'Answers');
+  };
+  assert.deepEqual((await doctorAt()).map((c) => c.level), ['ok'], 'matched while the journal holds the decision');
+  for (let i = 0; i < 80; i += 1) {
+    clock.t += 1000;
+    const g = desk.requestApproval({ sessionId: 'sess-b', tool: 'Bash', command: `cat > f${i} <<'EOF'\n${'x'.repeat(59_000)}\nEOF`, rule: 'r', timeoutSec: 60 });
+    desk.decideApproval(g.id, 'deny', '', { shownLength: 0 });
+  }
+  const kept = state.readLog('approvals', Number.MAX_SAFE_INTEGER);
+  assert.equal(kept.some((r) => r.id === a.id), false, 'the journal was trimmed past the answer\'s decision');
+  const trimmed = await doctorAt();
+  assert.deepEqual(trimmed.map((c) => c.level), ['ok'], JSON.stringify(trimmed));
+  assert.match(trimmed[0].detail, /^1 answer a hook applied in recent telemetry, which is older than the oldest decision the approvals journal still holds: it cannot be checked/);
+  assert.doesNotMatch(trimmed[0].detail, /posed as the tower|alarm/);
+  // A line newer than the journal's oldest decision that matches none of them is still warned — and no alarm is claimed.
+  clock.t += 1000;
+  line('never-filed');
+  const forged = await doctorAt();
+  assert.equal(forged[0].level, 'warn', JSON.stringify(forged));
+  assert.match(forged[0].detail, /^1 answer a hook applied in recent telemetry matches no decision in the approvals journal \(session sess-a\) — another process may have posed as the tower/);
+  assert.match(forged[0].detail, /1 answer .*cannot be checked/, 'the trimmed one is still counted as such');
+  assert.doesNotMatch(forged[0].detail, /raises this as an alarm/);
 });
 
 test('claudeCodeCheck: the newest registry entry first, else the transcript written last; versions as src/core/version.js reads them', () => {
