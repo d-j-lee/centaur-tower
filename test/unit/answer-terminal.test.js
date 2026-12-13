@@ -24,6 +24,10 @@ import { paint, cells } from '../../src/cli/term.js';
 import { fleetLine } from '../../web/js/words.js';
 import { writeTree, statusLineInput } from '../../src/demo/fabricate.js';
 import { fake, tmpDir } from '../helpers.js';
+import { renderApproval } from '../../src/cli/tty/approve.js';
+import { createApprovalWindow } from '../../src/cli/cockpit/overlays/approval.js';
+import { newKeys, step } from '../../src/core/keymap.js';
+import { CODE_QUIET_MS } from '../../src/core/arming.js';
 
 const T = Date.parse('2026-12-13T09:30:00.000Z');
 /** The lines as a person reads them. */
@@ -300,5 +304,101 @@ for (const lang of ['ko', 'en']) {
     assert.equal(gateOnly.approvals, 1);
     assert.ok(!paint(fleetLine({ counts: gateOnly }, { now: T, width: 200 })).includes(t('fleet.asks', { n: 0 }).replace(/\d+/, '')));
     setLang('ko');
+  });
+}
+
+// ── the attached cockpit's approval window: a headless request (F8), a request settled elsewhere (K2, the 409 contract) ──
+
+const rowText = (row) => (Array.isArray(row) ? row.map((p) => (Array.isArray(p) ? p[1] : p)).join('') : String(row));
+const gateCard = (o = {}) => ({ id: 'a1', sessionId: 's-1', label: 'shop-api', tool: 'Bash', command: 'git push --force origin main', segment: 'git push --force origin main',
+  rule: 'force-push', why: '', cwd: '/w', agentId: null, requestedAt: T, deadline: T + 120_000, timeoutSec: 120, decision: null, ...o });
+const PERM_TEXT = '{"file_path": "/w/a.json", "content": "{}"}';
+const permCard = (o = {}) => ({ id: 'p1', sessionId: 's-1', label: 'shop-api', kind: 'permission', tool: 'Write', text: PERM_TEXT, command: PERM_TEXT, length: PERM_TEXT.length,
+  requestedAt: T, deadline: T + 120_000, decision: null, ...o });
+const drawn = (c, o = {}) => renderApproval(c, { offset: 0, now: T + 1000, ...o }, { cols: 140, rows: 30 }).rows.map(rowText).join('\n');
+
+for (const lang of ['ko', 'en']) {
+  test(`the approval window of a headless session's request says an unanswered one is denied, and never that it went back to a terminal (${lang}, F8)`, async () => {
+    setLang(lang);
+    for (const c of [permCard({ headless: true }), gateCard({ headless: true })]) {
+      const tag = c.kind ?? 'gate';
+      assert.ok(drawn(c).includes(t('ans.perm.headless')), `${tag}: ${drawn(c)}`);
+      const over = drawn(c, { now: T + 121_000 });
+      assert.ok(over.includes(t('arm.over.headless')) && !over.includes(t('arm.over')), `${tag}: ${over}`);
+      const withdrawn = drawn({ ...c, decision: 'withdrawn', note: 'timeout', decidedBy: 'hook' });
+      assert.ok(withdrawn.includes(t('arm.was.withdrawn.headless')) && !withdrawn.includes(t('approval.was.withdrawn')), `${tag}: ${withdrawn}`);
+      const late = drawn(c, { why: 'expired' });
+      assert.ok(late.includes(t('arm.why.expired.headless')) && !late.includes(t('arm.why.expired')), `${tag}: ${late}`);
+    }
+    const back = drawn(permCard({ headless: true, decision: 'handback', decidedBy: 'page' }));
+    assert.ok(back.includes(t('flow.ap.handback.headless')), back);
+    // Not headless: as before.
+    const plain = permCard();
+    assert.ok(!drawn(plain).includes(t('ans.perm.headless')));
+    assert.ok(drawn(plain, { now: T + 121_000 }).includes(t('arm.over')));
+    assert.ok(drawn({ ...plain, decision: 'withdrawn', note: 'timeout' }).includes(t('approval.was.withdrawn')));
+    // The cockpit hands the window whether a gate request's session is headless (its row's `headless`; a gate record has none).
+    const win = createApprovalWindow({ decide: async () => ({}), fetch: async () => null, now: () => T + 1000, headless: (sid) => sid === 's-1' });
+    await win.load([gateCard()]);
+    assert.ok(win.render({ cols: 140, rows: 30 }).map(rowText).join('\n').includes(t('ans.perm.headless')));
+    const other = createApprovalWindow({ decide: async () => ({}), fetch: async () => null, now: () => T + 1000, headless: () => false });
+    await other.load([gateCard()]);
+    assert.ok(!other.render({ cols: 140, rows: 30 }).map(rowText).join('\n').includes(t('ans.perm.headless')));
+  });
+}
+
+/** The cockpit's approval window over a port whose decide refuses as the door does (a PortError: code, extra), driven by keys. */
+async function decidedElsewhere(card, extra, { headless = () => false } = {}) {
+  let clock = T + 1000;
+  const fixed = () => 0.5;
+  const decide = async () => { throw Object.assign(new Error('not pending'), { status: 409, code: 'not_pending', extra }); };
+  const win = createApprovalWindow({ decide, fetch: async () => null, now: () => clock, rand: fixed, headless, track: (p) => p });
+  await win.load([card]);
+  const size = { cols: 140, rows: 30 };
+  win.open(clock);
+  win.render(size);
+  let s = newKeys({ rand: fixed });
+  const press = (k) => {
+    clock = k.at;
+    const r = step(s, k, { now: clock, mode: 'overlay', overlay: 'approval', armed: win.armed() });
+    s = r.s;
+    const res = win.key(k, r.out);
+    win.render(size);
+    return res;
+  };
+  const key = (c, at) => ({ name: c, text: c, ctrl: false, meta: false, shift: false, at, burst: false, paste: false, escape: false, hangul: null, latin: null });
+  clock += 2000; win.render(size);
+  assert.equal(press(key('d', clock)).armed, 'deny');
+  clock += CODE_QUIET_MS + 200; win.render(size);
+  const { code } = win.state();
+  for (const c of String(code)) press(key(c, clock + 300));
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  return win.render(size).map(rowText).join('\n');
+}
+
+for (const lang of ['ko', 'en']) {
+  test(`a decision the door refuses as already settled (409 not_pending) is said as it was settled: by a stop, why it was withdrawn — its session ended included —, headless said right (${lang}, K2, C4, ENDED, K5)`, async () => {
+    setLang(lang);
+    const stopped = await decidedElsewhere(gateCard(), { decision: 'deny', decidedBy: 'hook', stopped: true });
+    assert.ok(stopped.includes(t('approval.was.stopped')), `a stop settled it (C4): ${stopped}`);
+    assert.ok(!stopped.includes(t('arm.elsewhere', { decision: t('arm.decision.deny'), by: 'hook' })), stopped);
+    const ended = await decidedElsewhere(permCard(), { decision: 'withdrawn', decidedBy: 'hook', note: 'ended' });
+    assert.ok(ended.includes(t('arm.settled', { why: ENDED_WORDS[lang] })), `its session ended first: ${ended}`);
+    const endedHeadless = await decidedElsewhere(permCard({ headless: true }), { decision: 'withdrawn', note: 'ended', headless: true });
+    assert.ok(endedHeadless.includes(t('arm.settled', { why: ENDED_WORDS[lang] })), `the same headless: ${endedHeadless}`);
+    const elsewhere = await decidedElsewhere(permCard(), { decision: 'withdrawn', note: 'elsewhere' });
+    assert.ok(elsewhere.includes(t('arm.settled', { why: t('pg.gaveBack.elsewhere') })), elsewhere);
+    // Headless said by the door (the record's `headless`), the card not saying it: no terminal answered it first (K5).
+    const headlessElsewhere = await decidedElsewhere(permCard(), { decision: 'withdrawn', note: 'elsewhere', headless: true });
+    assert.ok(headlessElsewhere.includes(t('arm.settled', { why: t('f.ans.elsewhere.headless') })) && !headlessElsewhere.includes(t('pg.gaveBack.elsewhere')), headlessElsewhere);
+    const timeoutHeadless = await decidedElsewhere(gateCard(), { decision: 'withdrawn', note: 'timeout', headless: true });
+    assert.ok(timeoutHeadless.includes(t('arm.was.withdrawn.headless')), timeoutHeadless);
+    // A decision someone made keeps its words, with who made it.
+    const allowed = await decidedElsewhere(gateCard(), { decision: 'allow', decidedBy: 'page' });
+    assert.ok(allowed.includes(t('arm.elsewhere', { decision: t('arm.decision.allow'), by: 'page' })), allowed);
+    // The same from a card the list already holds decided.
+    assert.ok(drawn(permCard({ decision: 'withdrawn', note: 'ended', decidedBy: 'hook' })).includes(t('arm.settled', { why: ENDED_WORDS[lang] })));
+    assert.ok(drawn(gateCard({ decision: 'deny', stopped: true, decidedBy: 'hook' })).includes(t('approval.was.stopped')));
   });
 }

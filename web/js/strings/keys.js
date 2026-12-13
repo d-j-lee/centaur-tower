@@ -43,6 +43,11 @@ export const ko = {
   'arm.why.card': '보던 요청이 바뀌어 취소했습니다 — 지금 보이는 요청에서 다시 a·d부터', 'arm.why.time': '시각이 없는 키로는 결정하지 않습니다',
   'arm.why.whole': '명령 전체를 받은 뒤에 결정할 수 있습니다', 'arm.why.decided': '이 요청은 이미 결정됐습니다', 'arm.why.busy': '결정을 보내는 중입니다',
   'arm.why.expired': '기다리는 시간이 지났습니다 — 결정은 터미널의 권한 확인으로 넘어갔습니다', 'arm.why.nocard': '결정할 요청이 없습니다',
+  // A headless session's request (claude -p, H8): no terminal to go back to — what nobody allows, Claude Code denies (F8).
+  'arm.over.headless': '시간 지남 — 거부됨(헤드리스)', 'arm.why.expired.headless': '기다리는 시간이 지났습니다 — 헤드리스라 Claude Code가 거부합니다',
+  'arm.was.withdrawn.headless': '세션이 기다리기를 멈췄습니다. 헤드리스라 Claude Code가 거부합니다.',
+  // A request settled before this window's decision, by why (the 409 contract, K2; its session ended first: ENDED).
+  'arm.settled': '더 기다리지 않음 · {why}',
   'gate.why.terminal-input': '터미널에 키를 넣으면 사람 대신 권한 확인이나 승인에 답할 수 있습니다.',
 };
 export const en = {
@@ -87,5 +92,8 @@ export const en = {
   'arm.why.card': 'The request on screen changed, so it was cancelled — start again from a or d on this one', 'arm.why.time': 'A key without a time decides nothing',
   'arm.why.whole': 'You can decide once the whole command has arrived', 'arm.why.decided': 'This request is already decided', 'arm.why.busy': 'The decision is on its way',
   'arm.why.expired': "The wait is over — the decision went back to the terminal's permission prompt", 'arm.why.nocard': 'There is no request to decide',
+  'arm.over.headless': 'Time is up — denied (headless)', 'arm.why.expired.headless': 'The wait is over — headless, so Claude Code denies it',
+  'arm.was.withdrawn.headless': 'The session stopped waiting; headless, so Claude Code denies it.',
+  'arm.settled': 'No longer waiting · {why}',
   'gate.why.terminal-input': "Typing into a terminal can answer a permission prompt or an approval on the user's behalf.",
 };

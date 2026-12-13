@@ -17,6 +17,7 @@ import { t, tOr } from '../../../web/js/i18n.js';
 import { safe } from '../term.js';
 import { newArming, shown, focus as focusArming, press, armDeny, away, armedState } from '../../core/arming.js';
 import { fitHints } from '../cockpit/hints.js';
+import { gaveBackWhy } from '../../../web/js/ledger.js';
 
 const MARK = 'bold yellow';
 
@@ -210,21 +211,49 @@ function fitRow(pieces, cols) {
 }
 const rowWidth = (row) => width(row.map((p) => p[1]).join(''));
 
-const decisionWord = (d) => (d === 'allow' || d === 'deny' || d === 'withdrawn' || d === 'handback' ? t(`arm.decision.${d}`) : t('arm.decision.unknown'));
+/** A decision in a word; a permission check a headless session's human did not answer here was denied (H8, the ledger's words). */
+const decisionWord = (d, headless = false) => (d === 'handback' && headless ? t('flow.ap.handback.headless')
+  : d === 'allow' || d === 'deny' || d === 'withdrawn' || d === 'handback' ? t(`arm.decision.${d}`) : t('arm.decision.unknown'));
+/**
+ * A withdrawal whose reason is the account (explicit, C7): its session's turn or process ended first (ENDED), it was
+ * settled as the session went on (`elsewhere` — headless, by Claude Code before an answer: K5), or the gate stepped aside
+ * (`passed`). Said in the words every surface shares (web/js/ledger.js gaveBackWhy, D46).
+ */
+const SETTLED_WHY = new Set(['ended', 'elsewhere', 'passed']);
+/**
+ * How a request was settled before this window's decision reached it — as the record on the list says it, or as the door's
+ * 409 not_pending says it (K2: decision, decidedBy; stopped when a stop settled it, C4; note when it was withdrawn; headless
+ * when its session is): a stop's denial as a stop, never someone's; a withdrawal by why, or — headless — as the denial
+ * Claude Code makes of what nobody answered (H8); any other decision by who made it.
+ * @param {{decision?:string|null, by?:string|null, stopped?:boolean, note?:string|null}} s @param {boolean} headless
+ */
+function settledWords(s, headless) {
+  if (s.stopped === true) return t('approval.was.stopped');
+  if (s.decision === 'withdrawn') {
+    if (typeof s.note === 'string' && SETTLED_WHY.has(s.note)) return t('arm.settled', { why: gaveBackWhy(s.note, { headless }) });
+    return t(headless ? 'arm.was.withdrawn.headless' : 'approval.was.withdrawn');
+  }
+  const decision = decisionWord(s.decision, headless);
+  return s.by ? t('arm.elsewhere', { decision, by: exact(s.by) }) : t('arm.elsewhere.anon', { decision });
+}
+/** Why nothing may be decided, in a headless session's own words where they differ (explicit): past its wait, Claude Code denies it. */
+const HEADLESS_REFUSAL = { expired: 'arm.why.expired.headless' };
 /** The code as the window shows it: the digits typed so far ticked off. */
 const codeText = (code, entered) => `${'✓'.repeat(Math.max(0, Math.min(entered, code.length)))}${code.slice(Math.max(0, entered))}`;
 
 /**
  * One request as rows of the approval window. Pure.
  * @param {object} card the request: { id, sessionId, label?, tool, command, segment, rule, why, cwd, agentId, requestedAt,
- *   deadline?, timeoutSec?, expiresAt?, decision?, decidedBy?, grants?, kind?, again? } — or a head ({ head, length, grants? })
- *   while the whole command is on its way. kind 'permission': Claude Code's own permission check (D91), its request as the
- *   command — named as such where a rule would be, with what its allow does; again: the gate just allowed the same call
+ *   deadline?, timeoutSec?, expiresAt?, decision?, decidedBy?, note?, stopped?, grants?, kind?, again?, headless? } — or a head
+ *   ({ head, length, grants? }) while the whole command is on its way. kind 'permission': Claude Code's own permission check
+ *   (D91), its request as the command — named as such where a rule would be, with what its allow does; again: the gate just
+ *   allowed the same call; headless: its session is `claude -p` (H8), where what is not allowed here Claude Code denies (F8)
  * @param {{offset?:number, armed?:'allow'|'deny'|null, code?:string|null, entered?:number, wait?:number, left?:number, why?:string|null,
  *   now:number, approveGrants?:boolean, index?:number, count?:number, note?:string, outcome?:object|null, gone?:boolean}} o
  *   approveGrants: the policy now, for a card that does not say what its allow does (no boolean `grants`) ·
  *   armed with no code: the code has not appeared yet (`wait` ms to go) · outcome: what became of a decision sent from here:
- *   { kind: 'sending'|'sent'|'elsewhere'|'failed', decision, by, code, why, said }
+ *   { kind: 'sending'|'sent'|'elsewhere'|'failed', decision, by, code, why, said, stopped?, note?, headless? } — an
+ *   'elsewhere' one carries what the door's 409 said of how it was settled (K2)
  * @param {{cols:number, rows:number}} size
  * @returns {{rows:Array, seenWhole:boolean, maxOffset:number, offset:number, range:{from:number,to:number}|null, body:number, bodyAt:number, total:number}}
  *   rows: each an array of [style, text] pieces for paint(), none wider than cols − 1 even where ambiguous characters are
@@ -238,7 +267,10 @@ export function renderApproval(card, { offset = 0, armed = null, code = null, en
   const label = exact(card.label || String(card.sessionId ?? '').slice(0, 8));
   const until = deadlineOf(card);
   const remaining = until === null ? null : until - now;
-  const timeText = remaining === null ? '' : remaining > 0 ? t('arm.left', { t: clock(remaining) }) : t('arm.over');
+  // A headless session (claude -p, H8) has no terminal to go back to: what nobody allows here, Claude Code denies (F8). The
+  // card says so, or the door's refusal of a decision does (its 409's `headless`, K2).
+  const headless = card.headless === true || (outcome?.kind === 'elsewhere' && outcome.headless === true);
+  const timeText = remaining === null ? '' : remaining > 0 ? t('arm.left', { t: clock(remaining) }) : t(headless ? 'arm.over.headless' : 'arm.over');
   const timeStyle = remaining !== null && remaining < 30_000 ? 'bold red' : 'dim';
   const titlePieces = [['bold yellow', `⚑ ${t('arm.title', { i: index + 1, n: Math.max(count, index + 1) })}`], ['', ` · ${label}`], ['dim', card.tool ? ` · ${exact(card.tool)}` : '']];
   // The time left stands at the right end and is never what gets cut: the title gives way to it, and where both do not fit
@@ -260,6 +292,8 @@ export function renderApproval(card, { offset = 0, armed = null, code = null, en
   const ruleRow = permission ? fitRow([['bold', t('arm.kind.permission')]], cols)
     : fitRow([['bold', t('arm.rule', { rule: exact(card.rule ?? '') })], ['', reason ? ` — ${reason}` : '']], cols);
   const optional = [];                                              // rows that give way first when the window is short
+  // Headless: not allowed here, it is denied — the page card's words (ans.perm.headless, D46); the gate's ask the same (H8).
+  if (headless) optional.push(fitRow([['yellow', t('ans.perm.headless')]], cols));
   // The same call the gate just allowed, asked again by Claude Code (H4): said before where and who.
   if (permission && card.again === true) optional.push(fitRow([['yellow', t('arm.permission.again')]], cols));
   if (card.cwd) optional.push(...wrapped('', card.cwd, cols, `${t('arm.cwd', { cwd: '' }).trimEnd()} `));
@@ -275,17 +309,16 @@ export function renderApproval(card, { offset = 0, armed = null, code = null, en
   const divider = fitRow([['dim', `── ${isWhole ? t('arm.body', { n: card.command.length.toLocaleString('en-US'), lines }) : t('arm.waiting')} ──`]], cols);
 
   // ── the foot: what the keys do now ──
-  const settled = card.decision ? { kind: card.decision === 'withdrawn' ? 'withdrawn' : 'elsewhere', decision: card.decision, by: card.decidedBy ?? null } : outcome;
+  const settled = card.decision ? { kind: 'elsewhere', decision: card.decision, by: card.decidedBy ?? null, stopped: card.stopped === true, note: card.note ?? null } : outcome;
   // One line that says what the keys do now — on two rows where it needs them, so the code or the reason is never cut.
   let status;
-  if (settled?.kind === 'withdrawn') status = ['bold', t('approval.was.withdrawn')];
-  else if (settled?.kind === 'elsewhere') status = ['bold', settled.by ? t('arm.elsewhere', { decision: decisionWord(settled.decision), by: exact(settled.by) }) : t('arm.elsewhere.anon', { decision: decisionWord(settled.decision) })];
+  if (settled?.kind === 'elsewhere') status = ['bold', settledWords(settled, headless)];
   else if (settled?.kind === 'sending') status = ['bold', t('arm.sending', { decision: decisionWord(settled.decision) })];
   else if (settled?.kind === 'sent') status = ['green', t('arm.sent', { decision: decisionWord(settled.decision) })];
   else if (armed && code) status = ['bold yellow', t(`arm.armed.${armed}`, { code: codeText(String(code), entered), sec: Math.max(1, Math.ceil(left / 1000)) })];
   else if (armed) status = ['bold yellow', t(`arm.wait.${armed}`, { sec: Math.max(1, Math.ceil(wait / 1000)) })];
   else if (settled?.kind === 'failed') status = ['red', t('arm.failed', { why: settled.said ?? (settled.code ? tOr(`err.code.${settled.code}`, exact(settled.why || settled.code)) : exact(settled.why || '')) })];
-  else if (why) status = ['yellow', tOr(`arm.why.${why}`, why === 'cancelled' ? t('key.hint.cancelled') : exact(why))];
+  else if (why) status = ['yellow', headless && Object.hasOwn(HEADLESS_REFUSAL, why) ? t(HEADLESS_REFUSAL[why]) : tOr(`arm.why.${why}`, why === 'cancelled' ? t('key.hint.cancelled') : exact(why))];
   else status = ['dim', fitHints(t('arm.keys'), cols - 1, { kept: new Set(['a', 'd', 'Esc']), measure: width })];
   const foot = [];
   if (gone) foot.push(fitRow([['yellow', t('arm.gone')]], cols));
@@ -301,7 +334,8 @@ export function renderApproval(card, { offset = 0, armed = null, code = null, en
   const all = isWhole ? layout(card, cols) : [];
   const total = all.length;
   // The title, the command and the status always stay. When the window is short the rest gives way, in this order: the
-  // grants line, the cwd and the agent, the matched-part note, the reason written, the position, the rule, the divider,
+  // grants line, the optional rows (a headless session's line, the same call asked again, the cwd and the agent), the
+  // matched-part note, the reason written, the position, the rule, the divider,
   // and last the time on rows of its own.
   const keep = { grants: 1, optional: optional.length, part: partRows.length, notes: foot.length, position: 1, rule: 1, divider: 1, time: timeRows.length };
   const framing = () => 1 + statusRows.length + Object.values(keep).reduce((a, b) => a + b, 0);
@@ -355,7 +389,7 @@ const facts = (card) => ({ cardId: card?.id ?? null, command: typeof card?.comma
  * 'overlay', overlay 'approval', armed: window.armed()) and hands the key and step's answer to key(); every key typed into
  * the reason editor in front of the window goes to typed(); it draws with render() after each key and on its clock. A
  * decision goes out through `onDecide(id, decision, { note, shownLength })`, which answers { ok: true } or { ok: false,
- * code, decidedBy?, decision?, message?, said? } (a 409 from the door: decided elsewhere; `said`: why, already in the host's
+ * code, decidedBy?, decision?, stopped?, note?, headless?, message?, said? } (a 409 from the door: settled elsewhere, as it says it was — K2; `said`: why, already in the host's
  * words, with anything from outside drawn by exact() — the window shows it as it is). `repaint` clears the window and draws
  * every row of it again — not only the rows that changed — so text written onto the terminal from outside is gone; it is
  * called when a decision arms and right before one is sent.
@@ -402,7 +436,9 @@ export function createApproveOverlay({ now = Date.now, rand = Math.random, onDec
     redraw();
     const settle = (res) => {
       if (res && res.ok === false) {
-        outcomes.set(card.id, res.code === 'not_pending' ? { kind: 'elsewhere', decision: res.decision ?? null, by: res.decidedBy ?? null }
+        // Settled before this decision came: as the door says it was (409 not_pending, K2) — a stop's, a withdrawal's note, headless.
+        outcomes.set(card.id, res.code === 'not_pending' ? { kind: 'elsewhere', decision: res.decision ?? null, by: res.decidedBy ?? null,
+          stopped: res.stopped === true, note: typeof res.note === 'string' ? res.note : null, headless: res.headless === true }
           : { kind: 'failed', decision, code: typeof res.code === 'string' ? res.code : null, why: String(res.message ?? ''), said: typeof res.said === 'string' ? res.said : null });
       } else outcomes.set(card.id, { kind: 'sent', decision });
       onChange();
