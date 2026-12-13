@@ -40,7 +40,7 @@ import { hostPort, attachPort, readOnlyPort, PortError } from './port.js';
 import { findTower, parseTicket, claimTicket, readTicket } from './attach.js';
 import { footerRows, lineOf, fleetNamed, FOOTER_HINT_ROWS } from './footer.js';
 import { fitHints } from './hints.js';
-import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, editorWhen, whatOf, remember, refusalOf, pasteRefusal, KNOWN_MAX } from './commands.js';
+import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, editorWhen, whatOf, remember, refusalOf, pasteRefusal, stopRefusal, KNOWN_MAX } from './commands.js';
 import { openBrowser } from '../browser.js';
 import { readingOf, megabytes } from '../scope.js';
 import { overlayFor } from './overlays/index.js';
@@ -77,7 +77,7 @@ const GUTTER_WIDE = 100;
 const NARROW_LABEL_CELLS = 6;
 const BELLS = ['needs', 'all', 'off'];
 /** Acts that need a credential: refused at the confirm line when this cockpit cannot act, with why. */
-const NEEDS_ACT = new Set(['edit.send', 'seen', 'page', 'brief', 'policy.ack', 'ticket', 'approve.page']);
+const NEEDS_ACT = new Set(['edit.send', 'seen', 'page', 'brief', 'policy.ack', 'ticket', 'approve.page', 'session.stop']);
 /** Acts that mint a page link or a terminal ticket: only the console and the page may (D32); a terminal is refused at once. */
 const MINTS = new Set(['page', 'ticket', 'approve.page']);
 /** How many assisting-session runs one session's watch keeps; how many keys the windows keep things under. */
@@ -891,7 +891,7 @@ export async function runCockpit(opts = {}) {
       // A window that quotes a text gives its words in parts too, so row C cuts the quote, not the line count (C10).
       const what = asked && asked.id === p.id ? asked.parts ?? asked.text
         : whatOf(p.id, { entry: entryOf(p.id === 'approve.page' ? win.current()?.sessionId : editor?.sid ?? focus), editor, host: port.mode === 'host',
-          approvals: approvals.length, queued: allRows.reduce((n, r) => n + (Number(r.directivesPending) || 0), 0) });
+          approvals: approvals.length, queued: allRows.reduce((n, r) => n + (Number(r.directivesPending) || 0), 0), session: rowById.get(focus) ?? null });
       return { kind: 'confirm', what, code: p.code, ready: p.ready, entered: p.entered, wait: p.wait, left: p.left };
     }
     if (editor) { const r = editor.ed.render(cols); return { kind: 'editor', pieces: r.pieces, caret: r.caret }; }
@@ -906,6 +906,7 @@ export async function runCockpit(opts = {}) {
     return {
       fleet, focus, approvals, live: followed.get(focus)?.live ?? null, queued: Number(rowById.get(focus)?.directivesPending) || 0,
       compaction: rowById.get(focus)?.context?.compaction ?? null,
+      stop: rowById.get(focus)?.stop ?? null,
       watchers, you, gate, can: can(), line, deliver,
     };
   }
@@ -980,7 +981,9 @@ export async function runCockpit(opts = {}) {
         }
         if (NEEDS_ACT.has(out.id) && !can().act) return refuse(cantText());
         if (MINTS.has(out.id) && !can().tickets) return refuse(t('ck.cant.tickets'));
-        if ((out.id === 'seen' || out.id === 'page') && !focus) return refuse(t('ck.noFocus'));
+        if ((out.id === 'seen' || out.id === 'page' || out.id === 'session.stop') && !focus) return refuse(t('ck.noFocus'));
+        // X where no stop can reach (D85): why, in the page's words, and no confirm line.
+        if (out.id === 'session.stop') { const why = stopRefusal(rowById.get(focus) ?? null); if (why) return refuse(why); }
         return;
       }
       case 'act': return act(out.id);
@@ -1036,6 +1039,7 @@ export async function runCockpit(opts = {}) {
       case 'edit.send': return sendEditor();
       case 'quit': stop(); return undefined;
       case 'seen': track(port.act.seen(sid).then(() => { dirty.add(sid); setHint(t('ck.sent.seen', { label })); redraw(); }, fail)); return undefined;
+      case 'session.stop': track(port.act.stop(sid).then(() => { dirty.add(sid); setHint(t('ck.sent.stop', { label })); redraw(); }, fail)); return undefined;
       case 'page': case 'approve.page': {
         const target = id === 'approve.page' ? win.current()?.sessionId ?? sid : sid;
         const name = labelOf(target);

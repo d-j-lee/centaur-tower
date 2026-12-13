@@ -5,7 +5,7 @@
 //   B — the fleet (badges, glyphs, ages, tags) and who watches — nobody, and where an approval goes then by the gate policy;
 //       a cockpit that cannot act says why here, and how to get the act back. While an editor is open: when what is written
 //       would be delivered.
-//   C — the focused session's live line, or the editor, a confirm line, the lock line, a hint.
+//   C — the focused session's live line (and a stop that stands for it, D85), or the editor, a confirm line, the lock line, a hint.
 //   D — key hints, only from FOOTER_HINT_ROWS rows: it gives way first.
 // Every row is drawn as the screen draws it, in the steady alphabet (term.js steady()), and cut one cell short of the window:
 // a row is measured after steady(), so a control character from a transcript (shown as ⟨U+001B⟩) is counted at the width it
@@ -191,15 +191,20 @@ export function besideContext(pieces, compaction) {
   return at < 0 ? pieces : [...pieces.slice(0, at + 1), ['dim', ' · '], ...words, ...pieces.slice(at + 1)];
 }
 
+/** What row C says of a stop that stands for the focused session (the tower's row: armed or applied, D85): an explicit map. */
+const STOP_ROW = { armed: 'stop.armed', applied: 'stop.applied.row' };
+
 /**
  * Row C, when nothing else takes it: the focused session's live line. Its state is drawn by stateLabel(), as everywhere a
- * state is drawn: an inferred one says so.
+ * state is drawn: an inferred one says so. A stop that stands for it is said after it, kept whole where the row has room
+ * (the live line gives way first), as the queued count is.
  */
 function liveRow(m, max, now) {
   const entries = m.fleet?.entries ?? [];
   const entry = entries.find((e) => e.id === m.focus) ?? null;
   if (!entry) return clip([['dim', entries.length ? t('ck.noFocus') : t('ck.noSessions')]], max);
-  const queued = Number.isFinite(m.queued) && m.queued > 0 ? [['dim', ' · '], ['cyan', `⏎${m.queued}`]] : [];
+  const stop = Object.hasOwn(STOP_ROW, m.stop ?? '') ? [['dim', ' · '], ['bold red', t(STOP_ROW[m.stop])]] : [];
+  const queued = [...(Number.isFinite(m.queued) && m.queued > 0 ? [['dim', ' · '], ['cyan', `⏎${m.queued}`]] : []), ...stop];
   const pieces = m.live ? besideContext([...stateLabel(m.live.state, entry.basis), ...liveLine(m.live, now).slice(1)], m.compaction ?? null) : stateLabel(entry.state, entry.basis);
   const suffix = clip(queued, Math.max(0, max - 8));
   const room = Math.max(1, max - widthOf(suffix));
@@ -314,7 +319,8 @@ function hintRow(m, max) {
  * The footer's rows, top to bottom.
  * @param {{fleet:object, focus:string|null, approvals:object[], live:object|null, queued:number, watchers:object[], you:object|null,
  *   gate?:{enabled?:boolean, whenUnwatched?:string}|null, can:{act:boolean, why:string|null}, line:null|{kind:string},
- *   deliver:Array|null}} m gate: the gate policy in force (the tower's health), for what row B says while nobody watches
+ *   deliver:Array|null, stop?:'armed'|'applied'|null}} m gate: the gate policy in force (the tower's health), for what row B
+ *   says while nobody watches · stop: the stop the tower's row says stands for the focused session
  * @param {{cols:number, rows:number, now:number}} size
  * @returns {Array<Array<[string,string]>>}
  */

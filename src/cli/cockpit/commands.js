@@ -2,7 +2,7 @@
 // decided by the keymap (src/core/keymap.js) and carried out by app.js; this module says it — the editor's prompt, when what
 // is written would arrive, the confirm line's "what" naming its target and effect. The browser is src/cli/browser.js's.
 import { t, tOr } from '../../../web/js/i18n.js';
-import { deliveryOf } from '../../../web/js/delivery.js';
+import { deliveryOf, stopOf } from '../../../web/js/delivery.js';
 import { WHEN } from '../../store/desk.js';
 import { safe } from '../term.js';
 
@@ -92,11 +92,26 @@ export function deliverOf(kind, when, entry, { session = entry, now = NaN } = {}
 }
 
 /**
- * What a confirm line names: the act, its target, its effect.
- * @param {string} id the command id
- * @param {{entry?:object|null, editor?:{kind:string, when?:string}|null, host?:boolean, approvals?:number, queued?:number}} ctx
+ * Why X cannot stop this session's turn, in the words the page says it with (web/js/delivery.js stopOf, D46): the tower's
+ * own refusal where nothing runs that a stop would reach — stopOf()'s answer for the session as if its hook were seen,
+ * as the deck draws no button there (web/js/deck.js stopRuns) —, else no hook seen, or a question or a permission prompt
+ * answered in its terminal; null when a stop can be asked for. The confirm line is not opened for a session that has a reason.
+ * @param {object|null} session the tower's row for it
+ * @returns {string|null}
  */
-export function whatOf(id, { entry = null, editor = null, host = false, approvals = 0, queued = 0 } = {}) {
+export function stopRefusal(session) {
+  if (!session || typeof session !== 'object' || stopOf({ ...session, hooked: true }) === null) return refusalOf({ code: 'nothing_to_stop' });
+  const st = stopOf(session);
+  return st.can ? null : t(st.key);
+}
+
+/**
+ * What a confirm line names: the act, its target, its effect. A stop (X) names where it reaches the session — the page's
+ * words for it (stopOf), from the tower's row (`session`).
+ * @param {string} id the command id
+ * @param {{entry?:object|null, editor?:{kind:string, when?:string}|null, host?:boolean, approvals?:number, queued?:number, session?:object|null}} ctx
+ */
+export function whatOf(id, { entry = null, editor = null, host = false, approvals = 0, queued = 0, session = null } = {}) {
   const label = named(entry);
   switch (id) {
     case 'edit.send': {
@@ -112,6 +127,7 @@ export function whatOf(id, { entry = null, editor = null, host = false, approval
     case 'policy.ack': return t('ck.do.policy');
     case 'ticket': return t('ck.do.ticket');
     case 'brief': return t('ck.do.brief', { label });
+    case 'session.stop': { const st = stopOf(session); return t('ck.do.stop', { label, where: st ? t(st.key) : refusalOf({ code: 'nothing_to_stop' }) }); }
     default: return tOr(`key.${id}`, id);
   }
 }
