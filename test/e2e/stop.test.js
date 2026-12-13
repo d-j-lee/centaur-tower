@@ -2,11 +2,16 @@
 // confirm for five seconds that takes no press for its first moment (a double click is one press: D19), the request,
 // what the stop has come to and its cancel —, the X key that opens that confirm (x still unfolds the markdown: C21), the
 // button switched off where no stop can reach and absent where nothing runs, the strip's ■ on its call line, and the key
-// sheet's row. A real tower over fabricated sessions whose hook was seen. The stop's routes and the detail's and row's
-// `stop` are taken in the shape design-truth §4.5 gives them, answered here by the page's routes (the server wave builds
-// them): what the page sends is recorded, and the tower's answers carry the stop this fixture holds. Run with `npm run e2e`.
+// sheet's rows (X, and ■ in how to read the screen). A real tower over fabricated sessions whose hook was seen. The
+// stop's routes and the detail's and row's `stop` are taken in the shape design-truth §4.5 gives them, answered here by
+// the page's routes (the server wave builds them): what the page sends is recorded, and the tower's answers carry the
+// stop this fixture holds. And the page's side of the gate's policy (T6, D90): the connection sheet's lines on the gate,
+// a hidden tab with notifications that tells the tower it watches, and an approval's notification that says how long it
+// waits in the tower. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
@@ -30,9 +35,10 @@ const fleet = () => ({
   closed: new FakeSession({ id: ID(3), cwd: '/work/closed', start: START(), branch: 'closed' }).prompt(TITLE[3]).end('정리했습니다.'),
 });
 
-async function tower(ctx, sessions) {
+async function tower(ctx, sessions, { config = null } = {}) {
   const root = tmpDir('centaur-claude-');
   const home = tmpDir('centaur-home-');
+  if (config) fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(config));
   writeTree(root, Object.values(sessions));
   const state = new State(home, () => Date.now());
   for (const s of Object.values(sessions)) state.appendEvent(s.id, { event: 'SessionStart', source: 'startup' });
@@ -172,13 +178,15 @@ test('X opens the stop\'s confirm from the keyboard and Enter is the second pres
   await page.keyboard.press('Enter');
   await page.waitForFunction((want) => document.querySelector('.deck .deck-stop-state')?.textContent === want, t('stop.armed'));
   assert.deepEqual(sent, [`POST ${ID(1)}`]);
-  // The key sheet lists X beside x.
+  // The key sheet lists X beside x, and how to read the screen says what the strip's ■ is.
   await page.keyboard.press('Escape');
   await page.keyboard.press('?');
   await page.waitForSelector('.key-sheet');
   const rows = await page.evaluate(() => [...document.querySelectorAll('.key-sheet .key-guide dt')].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent ?? '']));
   assert.ok(rows.some(([k, said]) => k === 'X' && said === t('pg.key.stop')), JSON.stringify(rows));
   assert.ok(rows.some(([k, said]) => k === 'x' && said === t('pg.key.unfold')), JSON.stringify(rows));
+  const marks = await page.evaluate(() => [...document.querySelectorAll('.key-sheet .read-guide dt')].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent ?? '']));
+  assert.ok(marks.some(([k, said]) => k === '■' && said === t('stop.flag')), JSON.stringify(marks));
   assert.deepEqual(seen.problems, []);
 });
 
@@ -216,4 +224,78 @@ test('where no stop can reach, the button is off and its title says why; where n
     assert.deepEqual(seen.problems, []);
   }
   setLang('ko');
+});
+
+/** Stand-ins put in place before the page loads: notifications granted and on, a Notification that records what it was asked, a visibility the test sets. */
+const STANDINS = () => {
+  window.__shown = [];
+  let hidden = false;
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+  window.__hide = (on) => { hidden = on; document.dispatchEvent(new Event('visibilitychange')); };
+  class FakeNotification {
+    constructor(title, options = {}) { window.__shown.push({ title, body: options.body ?? '' }); this.onclick = null; }
+    close() {}
+    static requestPermission() { return Promise.resolve('granted'); }
+  }
+  FakeNotification.permission = 'granted';
+  window.Notification = FakeNotification;
+  try { localStorage.setItem('centaur.notify', '1'); } catch { /* no storage here */ }
+};
+
+test('the gate\'s policy on the page (T6, D90): the connection sheet says what the gate sees and how long a request waits; a hidden tab with notifications tells the tower it watches; an approval\'s notification says to decide in the tower within that time', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const s = new FakeSession({ id: ID(4), cwd: '/work/gate-4', start: START(), branch: 'g4' }).prompt('배포 스크립트를 고쳐줘').say('스크립트를 고칩니다.');
+  const app = await tower(ctx, { s }, { config: { gate: { enabled: true, waitForNotified: true, timeoutSec: 90 } } });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR' });
+  ctx.after(() => context.close());
+  context.setDefaultTimeout(10_000);
+  await context.addInitScript(STANDINS);
+  const page = await context.newPage();
+  const seen = watchPage(page);
+  const presence = [];
+  await page.route((u) => u.pathname === '/api/presence', async (route) => { presence.push(route.request().postData() ?? ''); await route.continue(); });
+  await page.goto(app.url);
+  await waitOrTell(page, '.strip', seen);
+
+  // The connection sheet: how long a request waits for a hidden tab with notifications, and which tools the gate sees.
+  await page.click('.top-clients');
+  await page.waitForFunction((want) => [...document.querySelectorAll('.clients .cl-away p')].some((p) => p.textContent === want), t('cl.away.scope'));
+  const lines = await page.evaluate(() => [...document.querySelectorAll('.clients .cl-away p')].map((p) => p.textContent));
+  assert.ok(lines.includes(t('cl.away.notified', { s: 90 })), JSON.stringify(lines));
+  assert.ok(lines.includes(t('cl.away.scope')), JSON.stringify(lines));
+  await page.keyboard.press('Escape');
+
+  // Hidden, with notifications on, under that policy: the tab tells the tower it watches, and says it is hidden.
+  await page.evaluate(() => window.__hide(true));
+  const hiddenBeat = JSON.stringify({ hidden: true, notify: true });
+  // At once on the change, or at the next beat (10 s) if the health had not come yet.
+  for (let i = 0; i < 150 && !presence.includes(hiddenBeat); i += 1) await page.waitForTimeout(100);
+  assert.ok(presence.includes(hiddenBeat), `a hidden tab's beat: ${JSON.stringify(presence)}`);
+
+  // A request waits for the human: the notification says to decide in the tower within the gate's time.
+  const filed = await fetch(`${app.base}/hook/approval`, {
+    method: 'POST', headers: { 'x-centaur-hook': '1', 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId: s.id, tool: 'Bash', command: 'git push --force origin release', segment: 'git push --force origin release', rule: 'force-push', why: 'e2e', timeoutSec: 90 }),
+  }).then((r) => r.json());
+  assert.equal(filed.watching, true, 'the hidden tab\'s beat counts as watching');
+  await page.waitForFunction(() => window.__shown.length === 1, null, { timeout: 15_000 });
+  const [shown] = await page.evaluate(() => window.__shown);
+  const [head, tail] = t('nf.approval', { who: '\u0000', s: 90 }).split('\u0000');
+  assert.ok(shown.body.startsWith(head) && shown.body.endsWith(tail) && shown.body.length > head.length + tail.length, JSON.stringify(shown));
+  assert.ok(!shown.body.includes('git push'), 'no command text goes into a notification');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('with the gate off, the connection sheet has no line on what it sees or how long a request waits (D80)', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const sessions = fleet();
+  const app = await tower(ctx, sessions, { config: { gate: { enabled: false, waitForNotified: true } } });
+  const { page, seen } = await open(ctx, app);
+  await page.click('.top-clients');
+  await page.waitForFunction((want) => [...document.querySelectorAll('.clients .cl-away p')].some((p) => p.textContent === want), t('cl.away.off'));
+  const lines = await page.evaluate(() => [...document.querySelectorAll('.clients .cl-away p')].map((p) => p.textContent));
+  assert.ok(!lines.includes(t('cl.away.scope')), JSON.stringify(lines));
+  assert.ok(!lines.some((l) => l === t('cl.away.notified', { s: 120 })), JSON.stringify(lines));
+  assert.deepEqual(seen.problems, []);
 });

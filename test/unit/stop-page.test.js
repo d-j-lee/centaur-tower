@@ -23,7 +23,7 @@ globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
 const { stopView, STOP_SHOWN_MS, STOP_CONFIRM_MS, STOP_SETTLE_MS } = await import('../../web/js/deck.js');
-const { stopStands, directiveFlag } = await import('../../web/js/rack.js');
+const { stopStands, directiveFlag, stripNow } = await import('../../web/js/rack.js');
 const { KEYS } = await import('../../web/js/main.js');
 const { notifyBody, notifyOptions, presenceOf, HIDDEN_PRESENCE_MS } = await import('../../web/js/notify.js');
 const { gateFacts, awayFacts } = await import('../../web/js/clients.js');
@@ -230,6 +230,19 @@ test('the words of the new states: an MCP input and a limit that waits for Enter
   assert.equal(signalWords({ code: 'rate_limited', until: NOW + 30 * 3_600_000, auto: true }, NOW), signalWords({ code: 'rate_limited', until: NOW + 30 * 3_600_000 }, NOW),
     'a limit more than a day away: Claude Code does not wait for it on its own (D87)');
   assert.equal(signalLabel('rate_limited', null, 2, { until, now: NOW, auto: true })[0][1], signalWords({ code: 'rate_limited', until, auto: true }, NOW));
+});
+
+test('the strip\'s now-line passes a usage limit\'s auto on: "continues on its own" where the states\' words are and the limit lifts within a day (D87)', () => {
+  setLang('ko');
+  const until = NOW + 2 * 3_600_000;
+  const row = (status, attention = []) => ({ id: 'd0000000-0000-4000-8000-000000000004', hooked: true, status: { basis: 'observed', since: NOW - 60_000, ...status }, attention, activity: {} });
+  const want = (auto) => signalLabel('rate_limited', undefined, 2, { until, now: NOW, auto }).map((p) => (Array.isArray(p) ? p[1] : p)).join('');
+  assert.equal(stripNow(row({ state: 'your_turn', reason: 'rate_limited', until, auto: true }), NOW).tag, want(true), 'the status\'s auto');
+  assert.equal(stripNow(row({ state: 'your_turn', reason: 'rate_limited', until }, [{ code: 'rate_limited', level: 2, until, auto: true, text: '' }]), NOW).tag, want(true), 'the signal\'s auto');
+  assert.equal(stripNow(row({ state: 'your_turn', reason: 'rate_limited', until }), NOW).tag, want(false));
+  const at = new Date(until);
+  const hm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+  assert.equal(want(true), tOr('sig.rate_limited.auto', want(false), { at: hm }), 'auto\'s words where the states\' strings have them, the lifting time else');
 });
 
 test('a waiting composer\'s line: an MCP input is answered where the session runs; a limit that waits for Enter says the directive goes with that prompt', () => {
