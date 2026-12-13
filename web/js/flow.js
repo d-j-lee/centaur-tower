@@ -151,6 +151,19 @@ export function ledgerOutcome(x, headless = false) {
   if (x.kind === 'compact') return x.tokens ? t('flow.compact', { n: compact(x.tokens) }) : t('flow.compact.plain');
   return outboundWords(x);
 }
+/**
+ * The words of a turn's in-turn decisions row: each decision's kind and, when it has any, what it came to in the ledger's
+ * words (ledgerOutcome), joined by " · ". In a headless session an approval given back says it was denied, as the
+ * ledger does (D84).
+ * @param {object[]} decisions the turn's decisions · @param {boolean} [headless] the session is headless
+ * @returns {string}
+ */
+export function inTurnDecisions(decisions, headless = false) {
+  return decisions.map((x) => {
+    const outcome = ledgerOutcome(x, headless);
+    return `${t(`flow.kind.d.${x.kind}`)}${outcome ? ` · ${outcome}` : ''}`;
+  }).join(' · ');
+}
 function reasonOf(x) {
   if (!x.reason) return '';
   if (x.kind === 'approval') return gaveBackWhy(x.reason);
@@ -255,7 +268,7 @@ function InThisTurn({ row, decisions, headless = false }) {
     <h3>${t('flow.inTurn')}</h3>
     ${changed.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.files')}</b><span class="mono" translate=${false}>${changed.map((file, i) => [i > 0 && ', ', marked(file)])}</span>${row.changedMore > 0 && html` <span class="muted">${t('items.more', { n: row.changedMore })}</span>`}</div>`}
     ${checks.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.checks')}</b>${checks.map((c) => html`<span class=${cx('chk', `ck-${c.outcome}`)}>${t(`ev.check.${CHECK_WORDS.has(c.outcome) ? c.outcome : 'masked'}`, { what: tOr(`ev.what.${c.cat}`, tOr(`cat.${c.cat}`, c.cat)) })}${c.elsewhere ? ` (${t('flow.elsewhere')})` : ''}</span>`)}</div>`}
-    ${decisions.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.decisions')}</b><span>${marked(decisions.map((x) => `${t(`flow.kind.d.${x.kind}`)}${ledgerOutcome(x, headless) ? ` · ${ledgerOutcome(x, headless)}` : ''}`).join(' · '))}</span></div>`}
+    ${decisions.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.decisions')}</b><span>${marked(inTurnDecisions(decisions, headless))}</span></div>`}
   </section>`;
 }
 
