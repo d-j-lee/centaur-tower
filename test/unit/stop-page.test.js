@@ -284,6 +284,8 @@ test('the ledger\'s stop says what became of it in the deck\'s words: "■ stopp
     assert.equal(said('stopped'), t('flow.stopped', { via }));
     assert.equal(said('stopped', { via: null }), t('flow.stopped.plain'));
     assert.equal(said('first'), t('stop.ended.first'));
+    assert.equal(said('agentFirst'), t('stop.ended.agentFirst'), 'a subagent\'s hook took it; the main turn ended without it');
+    assert.notEqual(said('agentFirst'), said('first'));
     assert.equal(said('failed'), t('stop.ended.failed'));
     assert.equal(said('unconfirmed'), t('stop.ended.unconfirmed'));
     assert.equal(said('cancelled'), t('flow.stop.cancelled'));
@@ -293,7 +295,7 @@ test('the ledger\'s stop says what became of it in the deck\'s words: "■ stopp
     assert.equal(said('PostToolBatch'), '', 'an outcome of a shape not known here claims nothing');
     assert.equal(said(null), '');
     const claim = t('flow.stopped.plain');
-    for (const outcome of ['requested', 'agent', 'applied', 'first', 'failed', 'unconfirmed', 'cancelled', 'expired']) {
+    for (const outcome of ['requested', 'agent', 'applied', 'first', 'agentFirst', 'failed', 'unconfirmed', 'cancelled', 'expired']) {
       assert.ok(!said(outcome).includes(claim), `${lang} ${outcome}: no claim that the tower stopped the turn`);
     }
   }
@@ -325,7 +327,8 @@ test('the stop\'s stylesheet: the strip\'s ■ and the deck\'s stop place draw w
 test('the deck says of a stop what the index made of it (the detail\'s `outcome`, src/core/flow.js stopOutcome) — the reading the ledger and the terminals say (D46)', () => {
   setLang('ko');
   const base = { appliedAt: NOW - 200_000, appliedVia: 'PostToolBatch', endedAt: NOW - 60_000 };
-  const KEY = { stopped: 'stop.ended', applied: 'stop.applied', first: 'stop.ended.first', failed: 'stop.ended.failed', unconfirmed: 'stop.ended.unconfirmed', expired: 'stop.expired' };
+  const KEY = { stopped: 'stop.ended', applied: 'stop.applied', first: 'stop.ended.first', agentFirst: 'stop.ended.agentFirst', failed: 'stop.ended.failed',
+    unconfirmed: 'stop.ended.unconfirmed', expired: 'stop.expired' };
   const records = [
     rec('ended', { ...base, endedBy: 'stop', seenAt: NOW - 50_000 }),
     rec('ended', { ...base, endedBy: 'rest', seenAt: NOW - 60_000 }),
@@ -337,8 +340,11 @@ test('the deck says of a stop what the index made of it (the detail\'s `outcome`
     rec('ended', { ...base, endedBy: 'timeout' }),
     rec('ended', { ...base, endedBy: 'stopFailure' }),
     rec('ended', { endedAt: NOW - 60_000, endedBy: 'rest' }),
+    rec('ended', { endedAt: NOW - 60_000, endedBy: 'stop', agentHits: 1 }),
+    rec('ended', { endedAt: NOW - 60_000, endedBy: 'stopFailure', agentHits: 1 }),
     rec('expired', { endedAt: NOW - 5_000 }),
   ];
+  assert.deepEqual(new Set(records.map(stopOutcome)), new Set(Object.keys(KEY)), 'every ended outcome is said');
   for (const r of records) {
     const outcome = stopOutcome(r);
     const mark = stopView({ ...S('your_turn', 'turn_done'), stop: { ...r, outcome } }, NOW).mark;

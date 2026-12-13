@@ -414,6 +414,13 @@ test('stopOutcome reads the record alone: a hook taking the stop is "applied"; t
     [stopRec({ status: 'ended', endedAt: T + 2, endedBy: 'stop' }), 'first'],
     [stopRec({ status: 'ended', endedAt: T + 2, endedBy: 'prompt' }), 'first'],
     [stopRec({ status: 'ended', endedAt: T + 2, endedBy: 'stopFailure' }), 'failed'],
+    // A subagent's hook took it (it cannot be taken back, A5) and the main turn ended before its own hook did: that, not
+    // "the turn ended before the stop reached it" (D46). An error is still the turn failing.
+    [stopRec({ status: 'ended', endedAt: T + 2, endedBy: 'stop', agentHits: 1 }), 'agentFirst'],
+    [stopRec({ status: 'ended', endedAt: T + 2, endedBy: 'rest', agentHits: 2 }), 'agentFirst'],
+    [stopRec({ status: 'ended', endedAt: T + 2, endedBy: 'prompt', agentHits: 1 }), 'agentFirst'],
+    [stopRec({ status: 'ended', endedAt: T + 2, endedBy: 'stopFailure', agentHits: 1 }), 'failed'],
+    [ended({ endedBy: 'rest', seenAt: T + 2, agentHits: 1 }), 'stopped'],
     [ended({ endedBy: 'stopFailure', seenAt: T + 3 }), 'failed'],
     [stopRec({ status: 'cancelled', endedAt: T + 1 }), 'cancelled'],
     [stopRec({ status: 'expired', endedAt: T + 1 }), 'expired'],

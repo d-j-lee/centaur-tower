@@ -20,6 +20,8 @@ export const ko = {
   'stop.applied.row': '■ 훅이 멈춤을 받아 감(턴이 멈춘 것은 아직 못 봄)',
   'stop.ended': '턴이 멈췄습니다 · {ago}',
   'stop.ended.first': '멈춤이 닿기 전에 턴이 끝났습니다',
+  // A subagent's hook took it, and the session's turn ended before a hook of its own did (src/core/flow.js stopOutcome).
+  'stop.ended.agentFirst': '서브에이전트의 훅이 멈춤을 받아 갔고, 세션의 턴은 그 멈춤 없이 끝났습니다',
   'stop.ended.unconfirmed': '멈춤 요청은 끝났지만 턴이 멈춘 것을 기록에서 보지 못했습니다',
   'stop.ended.failed': '멈춤을 건 턴이 오류로 끝났습니다',
   'stop.expired': '15분 동안 훅 지점이 오지 않아 멈춤 요청을 거뒀습니다',
@@ -63,6 +65,7 @@ export const en = {
   'stop.applied.row': '■ The hook took the stop (the turn stopping not yet seen)',
   'stop.ended': 'The turn stopped · {ago}',
   'stop.ended.first': 'The turn ended before the stop reached it',
+  'stop.ended.agentFirst': 'A subagent\'s hook took the stop; the session\'s turn ended without it',
   'stop.ended.unconfirmed': 'The stop request ended, but the record does not show the turn stopping',
   'stop.ended.failed': 'The turn the stop was for ended on an error',
   'stop.expired': 'No hook point came in 15 minutes; the stop request was withdrawn',

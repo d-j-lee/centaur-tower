@@ -44,7 +44,7 @@ export const faceOf = (f) => (f && typeof f === 'object' && typeof f.kind === 's
 
 /** A stop's statuses and outcomes as the desk and the core say them (src/store/desk.js, src/core/flow.js stopOutcome, D85). */
 const STOP_STATUS = new Set(['armed', 'applied', 'ended', 'cancelled', 'expired']);
-const STOP_OUTCOME = new Set(['requested', 'agent', 'applied', 'stopped', 'first', 'failed', 'unconfirmed', 'cancelled', 'expired']);
+const STOP_OUTCOME = new Set(['requested', 'agent', 'applied', 'stopped', 'first', 'agentFirst', 'failed', 'unconfirmed', 'cancelled', 'expired']);
 /** A hook point a hook took a stop at (PreToolUse, approval), or how a stop ended (stop, rest, timeout): one plain word. */
 const STOP_WORD = /^[A-Za-z]{1,32}$/;
 const ID_MAX = 64;

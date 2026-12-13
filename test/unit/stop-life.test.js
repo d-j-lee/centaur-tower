@@ -105,6 +105,47 @@ test('DELETE /api/sessions/:id/stop/:sid after a subagent obeyed the stop: 409 a
   assert.equal((await e.detail(f.id)).outcome, 'agent');
 });
 
+test('a stop a subagent\'s hook took, then the main turn ends at Stop with no hook of its own taking it: every surface says so — a subagent took it, the turn ended without it — not that the turn ended before the stop reached it (D46)', async (t) => {
+  const { setLang, t: say } = await import('../../web/js/i18n.js');
+  const { glanceStopOf } = await import('../../src/core/fleet.js');
+  const { decisionsOf } = await import('../../src/core/flow.js');
+  const { newMemory, observe } = await import('../../src/core/feed.js');
+  const { linesOf, viewOf } = await import('../../src/cli/lines.js');
+  const { stopWords } = await import('../../web/js/delivery.js');
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  const whole = async () => (await e.api('GET', `/api/sessions/${f.id}`)).body;
+  const { stop } = (await e.api('POST', stopPath(f.id), {})).body;
+  const agent = await e.hook({ sessionId: f.id, via: 'PreToolUse', agentId: 'a1b2c3', want: { control: true } });
+  assert.deepEqual(agent.body.control.stop, { id: stop.id, scope: 'agent' });
+  assert.equal((await e.api('DELETE', `${stopPath(f.id)}/${stop.id}`)).status, 409, 'the scenario: it has gone to the session (A5)');
+  const mem = newMemory();
+  observe(mem, viewOf(await whole()));
+  f.end('서브에이전트가 멈춰서 여기까지 했습니다.');
+  e.rewrite(); e.clock.t = f.clock + 200;
+  const atStop = await e.hook({ sessionId: f.id, via: 'Stop', want: { control: true }, ended: { by: 'stop' } });
+  assert.equal(atStop.body.control.stop?.scope, 'main');
+  await e.index.scan();
+  const d = await whole();
+  assert.deepEqual([d.stop.status, d.stop.endedBy, d.stop.agentHits, d.stop.appliedAt, d.stop.outcome], ['ended', 'stop', 1, null, 'agentFirst']);
+  // The glance carries it for the terminals that read no detail (centaur watch).
+  assert.equal(glanceStopOf(d.stop).outcome, 'agentFirst');
+  const told = observe(mem, viewOf(d)).filter((b) => b.kind === 'stop');
+  assert.deepEqual(told.map((b) => b.step), ['agentFirst']);
+  const row = decisionsOf({ stop: d.stop }).find((x) => x.kind === 'stop');
+  assert.equal(row.outcome, 'agentFirst');
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      // The page's Flow tab and the cockpit's decisions window (stopWords), the watch line (linesOf).
+      assert.equal(stopWords(row), say('stop.ended.agentFirst'), lang);
+      const line = linesOf(told[0]).flat().map((p) => (Array.isArray(p) ? p[1] : p)).join('');
+      assert.ok(line.includes(say('f.stop.agentFirst')), `${lang}: ${line}`);
+      for (const said of [stopWords(row), line]) assert.ok(!said.includes(say('stop.ended.first')) && !said.includes(say('f.stop.first')), `${lang}: ${said}`);
+    }
+  } finally { setLang('ko'); }
+});
+
 // ── the tab ring of an answer that ends the turn ─────────────────────────────────────────────────────────────────────
 
 test('the tab ring: an answer that ends the turn (continue:false, or a permission check\'s denial with interrupt) clears it — at a tool batch\'s end, a tool call and a permission check — never the busy ring (Windows Terminal)', () => {

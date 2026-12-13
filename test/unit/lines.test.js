@@ -18,7 +18,8 @@ for (const lang of ['ko', 'en']) {
     setLang(lang);
     const beat = (step, extra = {}) => ({ kind: 'stop', sid: 'x', id: 'stp_1', step, via: null, by: 'human', ts: T, at: 0, ...extra });
     const words = { requested: 'f.stop.requested', agent: 'f.stop.agent', applied: 'f.stop.applied', stopped: 'f.stop.stopped', first: 'f.stop.first',
-      failed: 'f.stop.failed', unconfirmed: 'f.stop.unconfirmed', cancelled: 'f.stop.cancelled', expired: 'f.stop.expired', unreached: 'f.stop.unreached' };
+      agentFirst: 'f.stop.agentFirst', failed: 'f.stop.failed', unconfirmed: 'f.stop.unconfirmed', cancelled: 'f.stop.cancelled', expired: 'f.stop.expired',
+      unreached: 'f.stop.unreached' };
     for (const [step, key] of Object.entries(words)) assert.ok(text(linesOf(beat(step))).includes(t(key)), `${step}: ${text(linesOf(beat(step)))}`);
     // The hook point a hook took it at, in the words the flow window says it with (f.via.*); one not known, as it is.
     assert.ok(text(linesOf(beat('applied', { via: 'PostToolBatch' }))).includes(t('f.via.PostToolBatch')));
@@ -27,6 +28,8 @@ for (const lang of ['ko', 'en']) {
     assert.ok(styles(linesOf(beat('unreached'))).includes('red'));
     assert.ok(!styles(linesOf(beat('stopped'))).includes('red'));
     assert.deepEqual(linesOf(beat('teleported')), [], 'a step not known says nothing');
+    // A subagent's taking, then the main turn's end without it, is not the turn ending before the stop reached it (D46).
+    assert.ok(!text(linesOf(beat('agentFirst'))).includes(t('f.stop.first')));
   });
 
   test(`an approval a stop denied, and a headless session's request handed back, as the page's ledger says them (${lang}, D85, H8)`, () => {
