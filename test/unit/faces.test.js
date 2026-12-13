@@ -1,4 +1,5 @@
-// Session faces (D83): what the page draws when the viewer turns faces on. The kit (web/cast, brought from dj-assets by
+// Session faces (D95, which replaced D83's switch and places; D96 the tower's own face): what the page draws — faces are on
+// unless the viewer turned them off in the view popover (D97). The kit (web/cast, brought from dj-assets by
 // scripts/dj-sync.js --faces) reads a session's kind of work from its name, title, north star, branch and project, and
 // the face is that kind's character; its expression is the strip's state, the alarm before it. The face's title is the
 // kind in the interface's words, "(추정)" when the kit inferred it — never the character's name, which would be a second
@@ -17,7 +18,20 @@ import { bundleModules } from '../../src/snapshot/bundle.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { langKeys, setLang } from '../../web/js/i18n.js';
 import * as kit from '../../web/cast/cast.js';
-import { faceCharacter, faceMaker, facePicture, faceState, loadFaces } from '../../web/js/faces.js';
+import { FACE_BOX, FACE_ZOOM, faceCharacter, faceCrop, faceMaker, facePicture, faceState, loadFaces } from '../../web/js/faces.js';
+
+// The tool face and the briefing bind to the page's browser globals as they load: stubbed, nothing renders here.
+const noop = () => {};
+globalThis.window ??= {
+  preact: { h: noop, render: noop }, htm: { bind: () => noop },
+  preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop },
+};
+globalThis.window.addEventListener ??= noop;
+globalThis.localStorage ??= { getItem: () => null, setItem: noop, removeItem: noop };
+globalThis.location ??= { hash: '' };
+globalThis.document ??= { addEventListener: noop };
+const { TOOL_FACE, TOOL_STATES, toolFaceSrc } = await import('../../web/js/toolface.js');
+const { briefToolFace } = await import('../../web/js/briefing.js');
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const WEB = path.join(ROOT, 'web');
@@ -182,4 +196,91 @@ test('a snapshot carries no face: no faces.js, nothing of the kit, no picture', 
   const html = renderSnapshot(await buildSnapshot(index));
   assert.ok(!html.includes('__def("./faces.js"'), 'faces.js is not bundled');
   for (const what of ['cast/cast.js', 'cast.json', 'cast.css', '/bust/', '.png']) assert.ok(!html.includes(what), what);
+  // Nor the tower's own face (D96): its module is never bundled, and its character is named nowhere in the bundle.
+  assert.ok(!html.includes('__def("./toolface.js"'), 'toolface.js is not bundled');
+  assert.ok(!html.includes(TOOL_FACE), `${TOOL_FACE} is named nowhere in a snapshot`);
+});
+
+test('a strip\'s and the deck head\'s face is a 28 px disc of the head zoomed 1.4 times (D95): the picture drawn box × zoom, whole pixels, covering the box', () => {
+  assert.equal(FACE_BOX, 28);
+  assert.equal(FACE_ZOOM, 1.4);
+  for (const [id, c] of Object.entries(CAST.characters)) {
+    const crop = faceCrop(CAST, id);
+    assert.equal(crop.z, Math.round(28 * 1.4), id);
+    assert.equal(crop.z, 39);
+    for (const v of [crop.x, crop.y]) {
+      assert.ok(Number.isInteger(v), `${id}: ${v} is a whole pixel`);
+      assert.ok(v <= 0 && v >= FACE_BOX - crop.z, `${id}: ${v} keeps the picture over the whole box`);
+    }
+    // The head's centre as near the box's as the picture allows.
+    const [cx, cy] = c.head.center;
+    assert.ok(Math.abs(crop.x - Math.min(0, Math.max(FACE_BOX - crop.z, Math.round(14 - cx * 39)))) === 0, id);
+    assert.ok(Math.abs(crop.y - Math.min(0, Math.max(FACE_BOX - crop.z, Math.round(14 - cy * 39)))) === 0, id);
+  }
+  // A head the kit does not place, or places outside the picture: the picture's own middle, a little high (0.5, 0.4).
+  const fallback = { x: Math.round(14 - 0.5 * 39), y: Math.round(14 - 0.4 * 39), z: 39 };
+  for (const head of [undefined, null, {}, { center: null }, { center: [2, 0.3] }, { center: [0.5, -1] }, { center: ['0.5', 0.3] }, { center: [NaN, 0.3] }, { center: [0.5] }]) {
+    const cast = { characters: { x: { head } } };
+    assert.deepEqual(faceCrop(cast, 'x'), fallback, JSON.stringify(head));
+  }
+  assert.deepEqual(faceCrop(null, 'x'), fallback, 'no kit at all');
+  assert.deepEqual(faceCrop(CAST, 'nobody'), fallback, 'a character the kit does not hold');
+});
+
+test('a face carries its crop: the deck and the strips draw the same disc of the same character', () => {
+  const faces = faceMaker(CAST);
+  const f = faces.of(row('k1', { title: '결제 모듈 리뷰해줘', branch: 'review/pay' }));
+  assert.deepEqual(f.crop, faceCrop(CAST, f.character));
+});
+
+test('the stylesheet\'s face boxes are FACE_BOX pixels: the strip\'s disc and the deck head\'s', () => {
+  const css = fs.readFileSync(path.join(WEB, 'styles.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ' ');
+  const widths = [];
+  for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const sels = m[1].split(',').map((x) => x.trim());
+    if (!sels.some((x) => /\.(strip|deck)-face$/.test(x))) continue;
+    for (const d of m[2].split(';')) {
+      const [prop, value] = d.split(':').map((x) => x?.trim());
+      if (prop === 'width' || prop === 'height') widths.push(`${sels.find((x) => /-face$/.test(x))} ${prop}: ${value}`);
+    }
+  }
+  assert.ok(widths.some((w) => w.includes('.strip-face')) && widths.some((w) => w.includes('.deck-face')), widths.join('\n'));
+  assert.deepEqual(widths.filter((w) => !w.endsWith(`: ${FACE_BOX}px`)), [], 'every face box is FACE_BOX px');
+});
+
+test('the tower\'s own face is 녹녹이 (D96): a character the kit holds that leads no kind and is not the kit\'s stand-in, so it is never a session\'s face', () => {
+  assert.equal(TOOL_FACE, 'noknogi');
+  const c = CAST.characters[TOOL_FACE];
+  assert.ok(c, 'the kit holds it');
+  for (const r of CAST.roles) assert.notEqual(r.cast[0], TOOL_FACE, `${r.id} is led by another character`);
+  for (const r of CAST.roles) assert.equal(faceCharacter(CAST, r.id) === TOOL_FACE, false, `${r.id}'s face is not the tower's`);
+  assert.notEqual(CAST.host, TOOL_FACE, 'nor the kit\'s stand-in, which can stand as a session\'s face');
+  assert.deepEqual(TOOL_STATES, ['idle', 'working'], 'only the expressions the tower\'s screens say: nothing works, or the fleet does');
+  for (const st of TOOL_STATES) {
+    assert.equal(toolFaceSrc(st), `cast/${c.bust[st]}`, st);
+    assert.ok(fs.existsSync(path.join(WEB, toolFaceSrc(st))), `${st}: the picture is under web/cast`);
+  }
+  for (const st of ['your_turn', 'needs_you', 'alarm', 'meter-fresh', '../x', '', undefined]) assert.equal(toolFaceSrc(st), null, `${st}: a session's state is never the tower's face`);
+});
+
+test('the briefing\'s tool face follows the headline\'s own branch (D96): working when the fleet works, rest when it is quiet; none when anything waits, a report is unread or a since line is shown, and none on an empty board', () => {
+  const s = (state, o = {}) => ({ id: state + Math.random(), status: { state }, attention: [], unread: false, ...o });
+  assert.equal(briefToolFace({ sessions: [s('working'), s('idle')], calm: true, since: false }), 'working');
+  assert.equal(briefToolFace({ sessions: [s('idle'), s('your_turn')], calm: true, since: false }), 'idle');
+  assert.equal(briefToolFace({ sessions: [s('needs_you')], calm: true, since: false }), null, 'a session waits for the human: the headline says so');
+  assert.equal(briefToolFace({ sessions: [s('your_turn', { unread: true }), s('working')], calm: true, since: false }), null, 'a report to review: the headline says so');
+  assert.equal(briefToolFace({ sessions: [s('working')], calm: false, since: false }), null, 'something in the queue or the band');
+  assert.equal(briefToolFace({ sessions: [s('idle')], calm: true, since: true }), null, 'what happened since: the line keeps its room');
+  assert.equal(briefToolFace({ sessions: [], calm: true, since: false }), null, 'the empty rack draws the face, not the briefing');
+});
+
+test('the tower\'s face is not in the boot graph either: main.js asks for toolface.js with import() inside a line, and no booted module is a face module', () => {
+  const js = bundleModules(path.join(WEB, 'js'), 'main.js');
+  const ids = [...js.matchAll(/__def\("([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(ids.filter((id) => /face/i.test(id)), [], ids.join(' '));
+  assert.ok(!js.includes(TOOL_FACE), `${TOOL_FACE} is named nowhere the page boots`);
+  const main = fs.readFileSync(path.join(WEB, 'js', 'main.js'), 'utf8').split('\n');
+  const asks = main.filter((l) => l.includes("import('./toolface.js')"));
+  assert.equal(asks.length, 1, 'one place asks for the tower\'s face');
+  assert.ok(!/^import/.test(asks[0]), 'not at a line\'s head, where the bundler reads a static import');
 });

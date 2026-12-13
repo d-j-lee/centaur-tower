@@ -464,3 +464,27 @@ test('a lift time outside what a clock can show is left out, never "NaN": a plan
   const said = signalWords({ code: 'rate_limited', until: 1e20 }, now);
   assert.ok(!/NaN/.test(said) && said === t('sig.rate_limited'), said);
 });
+
+test('accountWords for the page\'s head (D100): told not to say "unknown", a band that knows neither a stop nor a limit is no words at all; what it knows is said as before', async () => {
+  const { accountWords } = await import('../../web/js/words.js');
+  const now = Date.UTC(2026, 11, 5, 12);
+  const said = (pieces) => pieces.map((p) => p[1]).join('');
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      for (const account of [null, undefined, {}, { stopped: null, intake: null }, { intake: { fiveHourPct: null, sevenDayPct: null } }]) {
+        assert.deepEqual(accountWords(account, now, { head: true, unknown: false }), [], `${lang} ${JSON.stringify(account)}`);
+        // Unchanged where nothing says otherwise: the status line, glance and the cockpit still say it.
+        assert.deepEqual(accountWords(account, now, { head: true }), [['dim', t('acct.unknown.head')]], `${lang} ${JSON.stringify(account)}: the default says it`);
+        assert.deepEqual(accountWords(account, now), [['dim', t('acct.unknown')]]);
+      }
+      // A limit known: the same pieces with or without the option.
+      const intake = { fiveHourPct: 41.4, fiveHourResetsAt: now + 3_600_000, sevenDayPct: 90, sevenDayResetsAt: now + 86_400_000 };
+      assert.deepEqual(accountWords({ intake }, now, { head: true, unknown: false }), accountWords({ intake }, now, { head: true }), lang);
+      assert.ok(said(accountWords({ intake }, now, { head: true, unknown: false })).length > 0);
+      // A stop known and no limit: the stop as before (a warning is never what goes), its words unchanged.
+      const stopped = { sessionId: 'a', resetsAt: now + 3_600_000, type: 'five_hour' };
+      assert.deepEqual(accountWords({ stopped }, now, { head: true, unknown: false }), accountWords({ stopped }, now, { head: true }), `${lang}: a stop`);
+    }
+  } finally { setLang('ko'); }
+});

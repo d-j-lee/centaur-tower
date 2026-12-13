@@ -666,13 +666,15 @@ export const rateStyle = (pct) => (typeof pct !== 'number' || !(pct >= 75) ? 'di
  * ahead of `now` — in the words of the signal (signalWords) for the session that met it and for the account's own band (no
  * `sessionId`), with its mark (추정) for any other session, which shares the account's limits but did not say so itself —
  * and the limit it met; then each limit the status line reported with when it resets, placed by `now` (clockAt). A window
- * or a stop whose time has passed is not said (D64). With no limit reported, that their use is not known.
+ * or a stop whose time has passed is not said (D64). With no limit reported, that their use is not known — unless told
+ * not to (`unknown: false`, the page's head, D100): a band that then knows neither a stop nor a limit is no words at all.
  * @param {{stopped?:{type?:string|null, resetsAt?:number, sessionId?:string}|null, intake?:object|null}|null} account
- * @param {number} now @param {{sessionId?:string|null, head?:boolean}} [o] sessionId: the session the band is shown for ·
- *   head: the band starts a line, so its first group is said as a line's head (acct.unknown.head: with a capital in English)
+ * @param {number} now @param {{sessionId?:string|null, head?:boolean, unknown?:boolean}} [o] sessionId: the session the
+ *   band is shown for · head: the band starts a line, so its first group is said as a line's head (acct.unknown.head: with
+ *   a capital in English) · unknown: false leaves a band that knows nothing empty (a stop known still says the rest as before)
  * @returns {[string,string][]}
  */
-export function accountWords(account, now, { sessionId = null, head = false } = {}) {
+export function accountWords(account, now, { sessionId = null, head = false, unknown = true } = {}) {
   const ahead = (ts) => typeof ts === 'number' && Number.isFinite(ts) && !(typeof now === 'number' && ts <= now);
   const groups = [];
   const stop = account?.stopped;
@@ -691,6 +693,7 @@ export function accountWords(account, now, { sessionId = null, head = false } = 
     groups.push([[rateStyle(pct), t(key, { n: Math.round(pct) })], ...(timed ? [['dim', ` ${t('acct.resets', { at: clockAt(resets, now) })}`]] : [])]);
     limits += 1;
   }
+  if (!limits && !unknown && !groups.length) return [];
   if (!limits) groups.push([['dim', t(head && !groups.length ? 'acct.unknown.head' : 'acct.unknown')]]);
   return joined(groups);
 }

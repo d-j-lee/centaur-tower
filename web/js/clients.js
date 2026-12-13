@@ -1,6 +1,7 @@
 // "연결": who holds a way into this tower (D31, D32). This tab — what the tower calls it, who watches now, its
 // notifications, and what happens while nobody watches (D80) —; the terminals let in, each with its own "끊기"; the links and tickets still waiting; the alarms the
-// door raised. From here a terminal ticket is made (shown this once, with a countdown and a copy button: closing the
+// door raised; and what this tower reads (D100: where it looks, how many sessions it holds and hooks it has seen, whether
+// a record kind is new to it — always so, said here rather than on the briefing). From here a terminal ticket is made (shown this once, with a countdown and a copy button: closing the
 // sheet forgets it), and "모두 끊고 새 토큰" — behind a confirmation — cuts off other browsers and every terminal while
 // this tab, and the other tabs opened at this same address (which read the token it stores; localhost, 127.0.0.1 and
 // [::1] are different addresses), go on with the new token.
@@ -67,6 +68,23 @@ export function awayFacts(health) {
 /** Those facts, always, in the connection sheet. */
 function AwayFacts({ health }) {
   return html`<div class="cl-away">${awayFacts(health).map((f) => html`<p key=${f.key}>${t(f.key, f)}</p>`)}</div>`;
+}
+
+/**
+ * What this tower reads, always (D100): each directory it watches (and whether it is there), its sessions and those
+ * archived, the sessions where hooks were seen, and the format drift — none, or the record kinds it does not know. The
+ * briefing says a line of it only when the human has something to do about it. Nothing before the health has come.
+ * @param {{health:object|null}} props
+ */
+function Reads({ health }) {
+  if (!health) return null;
+  const roots = Array.isArray(health.roots) ? health.roots : [];
+  const drift = Object.keys(health.drift ?? {});
+  return html`<div class="cl-reads">
+    ${roots.map((r) => html`<p key=${r.root}>${t('health.watch')} <span class="mono" translate=${false}>${r.root}</span>${r.exists === false && html` <span class="form-error">— ${t('health.noroot')}</span>`}</p>`)}
+    <p>${t('health.sessions', { n: health.sessions, a: health.archived })} · ${t('health.hooks', { n: health.hooked })}</p>
+    <p>${drift.length ? t('health.drift', { kinds: drift.join(', ') }) : t('health.nodrift')}</p>
+  </div>`;
 }
 
 /**
@@ -143,6 +161,9 @@ export function ClientsSheet({ now, onClose }) {
 
       <h3>${t('cl.alarms.h')}</h3>
       ${alarms.length ? html`<ul class="cl-alarms">${alarms.map((a, i) => html`<li key=${i}>${alarmWords(a)}</li>`)}</ul>` : html`<p class="muted">${t('cl.alarms.none')}</p>`}
+
+      <h3>${t('cl.health.h')}</h3>
+      <${Reads} health=${health} />
 
       <div class="cl-rotate-box">
         ${rotated ? html`<p class="cl-rotated" role="status">${t('cl.rotate.done')}</p>`

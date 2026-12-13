@@ -130,3 +130,34 @@ test('the header tally\'s state glyph is drawn in its state\'s ink: 4.5:1 on the
   }
   assert.deepEqual(wrong, []);
 });
+
+test('the accent\'s places read (D98): --accent, a ring and an outline, at 3:1 on the paper, the board and the inset; --accent-ink, a link\'s letters, at 4.5:1 on the paper and the board', () => {
+  const wrong = [];
+  for (const [name, theme, k] of THEMES) {
+    assert.ok(k.accent && k['accent-ink'], `${name} ${theme}: the accent is defined`);
+    for (const [fg, bg, min] of [['accent', 'paper', 3], ['accent', 'board', 3], ['accent', 'inset', 3], ['accent-ink', 'paper', 4.5], ['accent-ink', 'board', 4.5]]) {
+      const r = ratio(k[fg], k[bg]);
+      if (r < min) wrong.push(`${name} ${theme}: --${fg} ${k[fg]} on --${bg} ${k[bg]} is ${r.toFixed(2)}:1`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('the tower\'s own accent is its ink: without the bridge\'s accent the page draws its rings and outlines as in 0.4.0', () => {
+  const own = palette([CSS]);
+  for (const theme of ['light', 'dark', 'darkBySystem']) {
+    assert.equal(own[theme].accent, own[theme].ink, theme);
+    assert.equal(own[theme]['accent-ink'], own[theme].ink, theme);
+  }
+});
+
+test('an alarm\'s letters (--alarm-ink) read at 4.5:1 where they stand — the paper, the board, the inset and the alarm\'s wash — and an alarm\'s mark (--alarm, a flag\'s frame) at 3:1 on the paper', () => {
+  const wrong = [];
+  for (const [name, theme, k] of THEMES) {
+    for (const [fg, bg, min] of [['alarm-ink', 'paper', 4.5], ['alarm-ink', 'board', 4.5], ['alarm-ink', 'inset', 4.5], ['alarm-ink', 'alarm-wash', 4.5], ['alarm', 'paper', 3]]) {
+      const r = ratio(k[fg], k[bg]);
+      if (r < min) wrong.push(`${name} ${theme}: --${fg} ${k[fg]} on --${bg} ${k[bg]} is ${r.toFixed(2)}:1`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});

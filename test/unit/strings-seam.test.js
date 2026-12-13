@@ -68,7 +68,8 @@ test('the snapshot bundle carries every strings file once, the new feature files
 });
 
 /** The keys the features of 0.5.0 rewrite, and the file each lives in. Every health.* key lives in page.js. */
-const OWNED = { 'compose.p': 'notes', 'compose.short': 'notes', 'compose.idle': 'notes', 'nav.theme': 'page', 'empty.p': 'page' };
+// (nav.theme, moved here by W0, is gone: the view popover took the head's brightness button, D97.)
+const OWNED = { 'compose.p': 'notes', 'compose.short': 'notes', 'compose.idle': 'notes', 'empty.p': 'page' };
 const ownerOf = (key) => OWNED[key] ?? (key.startsWith('health.') ? 'page' : null);
 
 /**
@@ -139,7 +140,7 @@ test('the package that owns a moved key may reword it or drop it in its owner fi
       src = rewrite(page, src, 'en', 'empty.p', 'Start Claude Code and its strip appears here. To look around first, run {cmd}.');
       src = rewrite(page, src, 'ko', 'health.hooks', '훅이 보인 세션 {n}개');
       src = rewrite(page, src, 'en', 'health.hooks', '{n} session(s) where hooks were seen');
-      for (const lang of ['ko', 'en']) src = rewrite(page, src, lang, 'nav.theme', null);
+      for (const lang of ['ko', 'en']) src = rewrite(page, src, lang, 'health.nodrift', null);
       return src;
     },
     [notes]: (src) => {
@@ -151,7 +152,7 @@ test('the package that owns a moved key may reword it or drop it in its owner fi
   });
   const i18n = await import(pathToFileURL(path.join(root, 'web/js/i18n.js')).href);
   assert.equal(i18n.t('empty.p'), 'Claude Code를 실행하면 여기에 스트립이 생깁니다. 먼저 둘러보려면 {cmd}를 실행하세요.', 'the copy speaks the new words');
-  assert.ok(!i18n.langKeys().en.includes('nav.theme'), 'and has dropped nav.theme');
+  assert.ok(!i18n.langKeys().en.includes('health.nodrift'), 'and has dropped health.nodrift');
   assert.deepEqual(await seamProblems(root), []);
 });
 

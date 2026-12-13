@@ -1,6 +1,6 @@
 // The briefing: what needs the human, most urgent first — shown when no session is selected.
 // (Requests waiting at the gate are not listed here: they sit above the pane, on every route.)
-import { html, useState } from './lib.js';
+import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
 import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
@@ -21,6 +21,21 @@ function headline(sessions) {
   const working = count('working');
   if (working) return t('brief.h.work', { n: working });
   return t('brief.h.calm');
+}
+
+/**
+ * The tower's own face on the briefing (D96), or null: only where nothing waits for the human (`calm`: nothing in the queue
+ * and no approval) and the board has sessions (an empty one draws the face in the rack), its expression taken from the
+ * headline's own branch — the fleet at work, or at rest. A session waiting for the human or a report not yet reviewed is
+ * what the headline says then: no face. Nor while the subtitle's place holds what happened since the human last looked
+ * (`since`): that line drops whole groups where it lacks room (D80), and a face beside it would take some.
+ * @param {{sessions?:object[], calm?:boolean, since?:boolean}} o
+ * @returns {'working'|'idle'|null}
+ */
+export function briefToolFace({ sessions = [], calm = false, since = false } = {}) {
+  if (!calm || since || !sessions.length) return null;
+  if (sessions.some((s) => s?.status?.state === 'needs_you') || sessions.some((s) => s?.unread)) return null;
+  return sessions.some((s) => s?.status?.state === 'working') ? 'working' : 'idle';
 }
 
 /**
@@ -92,29 +107,37 @@ function Notices({ health, sessions, offline, onAckPolicy }) {
     ${health.policyChanged && html`<div class="notice" role="status">${t('policy.changed')} <button class="linkish" disabled=${offline} onClick=${onAckPolicy}>${t('policy.ack')}</button></div>`}`;
 }
 
-/** Where the tower looks and what it could not make sense of. */
+/**
+ * What about the tower's reading the human has to act on (D100), only then: a projects directory that is not there, record
+ * kinds the tower does not know (format drift), sessions it could not read and records it could not interpret, and the
+ * sessions archived away from the board with the way to them (not in a snapshot, which has no archive to open). What is
+ * always so — where it looks, how many sessions and hooks — is the connection sheet's (clients.js). Null when none.
+ */
 function Health({ health, sessions }) {
   const drift = Object.keys(health.drift ?? {});
   const errors = Array.isArray(health.errors) ? health.errors : [];
+  const missing = (Array.isArray(health.roots) ? health.roots : []).filter((r) => r.exists === false);
+  const archived = health.archived > 0 && !isSnapshot;
+  if (!missing.length && !drift.length && !errors.length && !(health.recordErrors > 0) && !archived) return null;
   // The session's own words, with their hidden characters marked (marked()), as the rack names it.
   const name = (id) => { const s = sessions.find((x) => x.id === id); return marked(s ? nameText(s) : id.slice(0, 8)); };
   return html`<div class="health">
-    ${health.roots.map((r) => html`<div>${t('health.watch')} <b class="mono" translate=${false}>${r.root}</b>${r.exists === false && html` <span class="health-bad">— ${t('health.noroot')}</span>`}</div>`)}
-    <div>${t('health.sessions', { n: health.sessions, a: health.archived })}${health.archived > 0 && !isSnapshot && html` · <a href="#/archive">${t('archive.open')}</a>`} · ${t('health.hooks', { n: health.hooked })}</div>
-    <div>${drift.length ? t('health.drift', { kinds: drift.join(', ') }) : t('health.nodrift')}</div>
+    ${missing.map((r) => html`<div>${t('health.watch')} <b class="mono" translate=${false}>${r.root}</b> <span class="health-bad">— ${t('health.noroot')}</span></div>`)}
+    ${drift.length > 0 && html`<div>${t('health.drift', { kinds: drift.join(', ') })}</div>`}
     ${errors.length > 0 && html`<div class="health-bad">${t('health.errors', { n: errors.length })}
       <ul>${errors.map((e) => html`<li><a href=${sessionHash(e.id)} translate=${false}>${name(e.id)}</a> — <span class="mono" translate=${false}>${e.message}</span></li>`)}</ul></div>`}
     ${health.recordErrors > 0 && html`<div class="health-bad">${t('health.records', { n: health.recordErrors })}</div>`}
+    ${archived && html`<div>${t('health.archived', { a: health.archived })} · <a href="#/archive">${t('archive.open')}</a></div>`}
   </div>`;
 }
 
 /**
  * @param {{overview:object, health:object|null|false, timeline:object|null, now:number, offline:boolean, onAckPolicy:()=>void,
- *   news?:{pool:number}, assisted?:object|null}} props news: how many pool frames the stream carried (the pool reads
- *   itself again) · assisted: the last run of the assisting session that started or ended (the fleet's has no
- *   session)
+ *   news?:{pool:number}, assisted?:object|null, ToolFace?:Function|null}} props news: how many pool frames the stream
+ *   carried (the pool reads itself again) · assisted: the last run of the assisting session that started or ended (the
+ *   fleet's has no session) · ToolFace: the tower's own face (D96, toolface.js), null while faces are off or it has not come
  */
-export function Briefing({ overview, health, timeline, now, offline, onAckPolicy, news = null, assisted = null }) {
+export function Briefing({ overview, health, timeline, now, offline, onAckPolicy, news = null, assisted = null, ToolFace = null }) {
   const sessions = overview.sessions;
   const items = sessions.flatMap((s) => s.attention.filter((a) => a.level >= 1 && a.code !== 'approval').slice(0, 1).map((a) => ({ s, a })))
     .sort((x, y) => y.a.level - x.a.level || (x.a.since ?? 0) - (y.a.since ?? 0));
@@ -128,9 +151,11 @@ export function Briefing({ overview, health, timeline, now, offline, onAckPolicy
   const away = awayWhy({ sessions, health, notice: { ...notifyState(), closed: closedNow || notifyLineClosed() }, live: !isSnapshot });
   const notifyOn = async () => { await setNotify(true); turnedOn((n) => n + 1); };
   const notifyClose = () => { closeNotifyLine(); closeNow(true); };
+  const face = ToolFace ? briefToolFace({ sessions, calm, since: !!sub.since }) : null;
+  const head = html`<h1>${headline(sessions)}</h1>
+    ${sub.since ? html`<${SinceLine} groups=${sub.since} />` : html`<p class="brief-sub">${t(sub.key)}</p>`}`;
   return html`<div class="brief">
-    <h1>${headline(sessions)}</h1>
-    ${sub.since ? html`<${SinceLine} groups=${sub.since} />` : html`<p class="brief-sub">${t(sub.key)}</p>`}
+    ${face ? html`<div class=${cx('brief-head', 'has-face')}><${ToolFace} state=${face} cls="is-brief" /><div>${head}</div></div>` : head}
     ${away && html`<${AwayLine} why=${away} onNotify=${notifyOn} onClose=${notifyClose} />`}
     <${Notices} health=${health} sessions=${sessions} offline=${offline} onAckPolicy=${onAckPolicy} />
     ${items.length > 0 && html`<div class="queue">
