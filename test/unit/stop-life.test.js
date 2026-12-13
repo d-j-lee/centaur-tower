@@ -107,7 +107,7 @@ test('DELETE /api/sessions/:id/stop/:sid after a subagent obeyed the stop: 409 a
 
 // ── the tab ring of an answer that ends the turn ─────────────────────────────────────────────────────────────────────
 
-test('the tab ring: an answer that ends the turn (continue:false) clears it — at a tool batch\'s end and at a tool call — never the busy ring (Windows Terminal)', () => {
+test('the tab ring: an answer that ends the turn (continue:false, or a permission check\'s denial with interrupt) clears it — at a tool batch\'s end, a tool call and a permission check — never the busy ring (Windows Terminal)', () => {
   const WT = { WT_SESSION: 'x' };
   const input = { session_id: '77777777-aaaa-4bbb-8ccc-000000000007' };
   for (const event of ['PostToolBatch', 'PreToolUse', 'Stop']) {
@@ -115,6 +115,14 @@ test('the tab ring: an answer that ends the turn (continue:false) clears it — 
     assert.equal(out.continue, false, event);
     assert.equal(out.terminalSequence, RING.clear, `${event}: the turn ends here`);
   }
+  // A permission check's stop reads no `continue`: it denies with interrupt, which ends the turn too (hook.js stopOutput).
+  const asked = withSignals(stopOutput('PermissionRequest'), { ...input, hook_event_name: 'PermissionRequest' }, 'PermissionRequest', WT, DEFAULT_CONFIG);
+  assert.deepEqual([asked.hookSpecificOutput.decision.interrupt, asked.terminalSequence], [true, RING.clear], 'PermissionRequest: the turn ends here');
+  // A permission check answered without ending the turn moves no ring.
+  const deny = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: 'no' } } };
+  assert.equal(withSignals(deny, { ...input, hook_event_name: 'PermissionRequest' }, 'PermissionRequest', WT, DEFAULT_CONFIG).terminalSequence, undefined);
+  assert.equal(withSignals({ hookSpecificOutput: { ...deny.hookSpecificOutput, decision: { behavior: 'deny', message: 'no', interrupt: false } } }, { ...input, hook_event_name: 'PermissionRequest' }, 'PermissionRequest', WT, DEFAULT_CONFIG).terminalSequence, undefined);
+  assert.equal(withSignals(stopOutput('PermissionRequest'), { ...input, agent_id: 'a1', hook_event_name: 'PermissionRequest' }, 'PermissionRequest', WT, DEFAULT_CONFIG).terminalSequence, undefined, 'a subagent\'s: no ring');
   // Not a stop: a tool batch's end goes on working, a tool call says nothing, a subagent's stop moves no ring.
   assert.equal(withSignals(null, { ...input, hook_event_name: 'PostToolBatch' }, 'PostToolBatch', WT, DEFAULT_CONFIG).terminalSequence, RING.busy);
   assert.equal(withSignals(null, { ...input, hook_event_name: 'PreToolUse' }, 'PreToolUse', WT, DEFAULT_CONFIG), null);
