@@ -646,14 +646,19 @@ export class Index extends EventEmitter {
       const dir = path.join(root, 'sessions');
       if (!fs.existsSync(dir)) continue;
       // A root is checkable only if all of it was read: a folder that does not list, or an entry that does not read as
-      // one (torn mid-write, or in a form not seen here), may be a running session's own, and then a missing entry proves
-      // nothing gone.
+      // one (torn mid-write, in a form not seen here, or not readable by this process), may be a running session's own,
+      // and then a missing entry proves nothing gone. An entry listed and then gone before it is read (ENOENT) is a
+      // session that just ended and removed it: that is a missing entry like any other, not one that did not read.
       let listed;
       try { listed = fs.readdirSync(dir, { withFileTypes: true }); } catch { this.registryRoots.set(root, false); continue; }
       let checkableRoot = true;
       for (const d of listed) {
         if (!d.name.endsWith('.json')) continue;
-        const r = obj(readJson(path.join(dir, d.name)));
+        let text;
+        try { text = fs.readFileSync(path.join(dir, d.name), 'utf8'); } catch (err) { if (err?.code !== 'ENOENT') checkableRoot = false; continue; }
+        let parsed = null;
+        try { parsed = JSON.parse(text); } catch { /* torn mid-write: read below as an entry that does not read */ }
+        const r = obj(parsed);
         if (typeof r.sessionId !== 'string' || !r.sessionId) { checkableRoot = false; continue; }
         const pid = Number.isInteger(r.pid) && r.pid > 0 ? r.pid : null;
         // An entry from another pid namespace cannot be checked here. Where this process has no

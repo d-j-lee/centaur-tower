@@ -305,6 +305,37 @@ test('when a root turns from checkable to not (or back), the sessions without an
   assert.equal(rowOf(index, closed.id).alive, false);
 });
 
+test('an entry removed between listing and reading is a session that ended, not one that did not read: the root stays checkable and nothing flaps', async (t) => {
+  const closed = fake().prompt('go').end('ok');
+  const running = fake().prompt('또').say('working').live('busy', { pidDomain: here });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [closed, running]);
+  const ending = path.join(root, 'sessions', '9999.json');
+  fs.writeFileSync(ending, JSON.stringify({ pid: 9999, sessionId: 'just-ended', status: 'idle', pidDomain: here }));
+  const at = T0 + 30 * MIN;
+  const state = new State(tmpDir('centaur-home-'), () => at);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => at }), now: () => at, isAlive: () => true, pidNamespace: () => NS });
+  await index.scan();
+  assert.equal(rowOf(index, closed.id).alive, false);
+  // The session ends while the registry is being read: its entry is listed, then gone before it is read (ENOENT).
+  const read = fs.readFileSync;
+  const gone = (file, ...rest) => {
+    if (path.resolve(String(file)) === path.resolve(ending)) throw Object.assign(new Error(`ENOENT: no such file or directory, open '${file}'`), { code: 'ENOENT' });
+    return read.call(fs, file, ...rest);
+  };
+  t.mock.method(fs, 'readFileSync', gone);
+  assert.deepEqual(await index.scan(), [], 'no session changed');
+  assert.deepEqual([rowOf(index, closed.id).alive, rowOf(index, running.id).alive], [false, true]);
+  t.mock.restoreAll();
+  // An entry that is there but cannot be read (here EACCES) still proves nothing gone.
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => {
+    if (path.resolve(String(file)) === path.resolve(ending)) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    return read.call(fs, file, ...rest);
+  });
+  assert.deepEqual(await index.scan(), [closed.id]);
+  assert.equal(rowOf(index, closed.id).alive, null);
+});
+
 // ── the tower's own telemetry lines are not Claude Code's hooks (D86) ───────────────────────────────────────────────
 test('the tower\'s own telemetry lines (Stopped, Answered, Wait) are read but not counted: hook.count, hook.last and hooked skip them', async () => {
   assert.deepEqual([...SYNTHETIC_EVENTS].sort(), ['Answered', 'Stopped', 'Wait']);
