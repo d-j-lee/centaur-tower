@@ -392,6 +392,30 @@ test('interrupted: an open tail that Claude Code\'s Interrupt hook reported inte
   assert.deepEqual(pick(inferStatus(d, { now: at(d, MIN), hook: { interruptedAt: d.lastTs + 1 } })), ['your_turn', 'turn_done', 'inferred']);
 });
 
+test('interrupted: a turn only the Interrupt hook reported cut rests as the same Esc in the transcript does — parked twelve hours after it (D86)', () => {
+  const H12 = 12 * H;
+  const s = running();
+  const interruptedAt = s.lastTs + 3000;
+  const hook = { interruptedAt };
+  // Seven hours on (past the six after which a quiet open tail is given up on), still the human's turn, as an Esc in the
+  // transcript is.
+  assert.deepEqual(pick(inferStatus(s, { now: interruptedAt + 7 * H, hook })), ['your_turn', 'interrupted', 'observed']);
+  assert.deepEqual(pick(inferStatus(s, { now: interruptedAt + H12 - 1, hook })), ['your_turn', 'interrupted', 'observed']);
+  // Twelve hours after the cut it rests, from the cut, as the transcript's Esc does from its record.
+  assert.deepEqual(inferStatus(s, { now: interruptedAt + H12, hook }), { state: 'idle', reason: 'parked', basis: 'inferred', since: interruptedAt });
+  assert.deepEqual(pick(inferStatus(s, { now: interruptedAt + 72 * H, hook })), ['idle', 'parked', 'inferred']);
+  const esc = load(escRecord(fake().prompt('go').pending('Bash', { command: 'npm run build' }).tick(3000)));
+  assert.deepEqual(pick(inferStatus(esc, { now: at(esc, 72 * H) })), ['idle', 'parked', 'inferred'], 'the same Esc recorded in the transcript');
+  // A question that was open and cut: the same.
+  const q = load(fake().prompt('go').pending('AskUserQuestion', { questions: [{ question: 'A or B?' }] }));
+  const qCut = q.lastTs + 1;
+  assert.deepEqual(pick(inferStatus(q, { now: qCut + 7 * H, hook: { interruptedAt: qCut } })), ['your_turn', 'interrupted', 'observed']);
+  assert.deepEqual(pick(inferStatus(q, { now: qCut + H12, hook: { interruptedAt: qCut } })), ['idle', 'parked', 'inferred']);
+  // Its process gone, or a live registry not rewritten since the cut: as before.
+  assert.deepEqual(pick(inferStatus(s, { now: interruptedAt + 72 * H, hook, registryKnown: true, registry: null })), ['idle', 'interrupted', 'observed']);
+  assert.deepEqual(pick(inferStatus(s, { now: interruptedAt + 72 * H, hook, registry: { alive: true, status: 'busy', updatedAt: interruptedAt - 1 }, registryKnown: true })), ['your_turn', 'interrupted', 'observed']);
+});
+
 // ── after a usage limit: Claude Code waits in the open session and continues on its own (D87) ──────────────────────────
 // ctx.autoContinue is what the index read of the settings (src/store/claudeSettings.js autoContinueSetting): true, false,
 // or null when not known. hook.quota is Claude Code's last notice about such a wait (Notification quota_auto_resume_*).
