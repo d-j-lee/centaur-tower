@@ -1,5 +1,7 @@
 // Strings of where and when a directive actually goes, and of the send row's buttons, in every state of a session
-// (web/js/delivery.js, D84). Korean is the source language; English mirrors it key for key.
+// (web/js/delivery.js, D84) — and of what a decision in the approval band actually does where it is not what it says
+// elsewhere: an allow that only lifts the brake, a request a headless session ended as a denial (approvals.js,
+// pending.js, flow.js). Korean is the source language; English mirrors it key for key.
 export const ko = {
   // The sentence: when a directive sent now (dl.now.*) or at the turn end (dl.turnEnd.*) goes in, by the session's state.
   'dl.nohook': '이 세션에서 Centaur 훅이 보이지 않습니다 — 지시는 어떤 길로도 가지 않고 여기 남습니다',
@@ -44,6 +46,12 @@ export const ko = {
   'nt.send.keys.answer': 'Ctrl+Enter 답한 뒤에 지시로 · Alt+Enter 턴 끝',
   'nt.send.keys.wake': 'Ctrl+Enter 깨워서 보내기 · Alt+Enter 턴 끝',
   'nt.send.keys.ack': 'Ctrl+Enter 확인 단추로 · Alt+Enter 턴 끝',
+  // The approval band: an allow that only lifts the brake (D7), a headless session's request that ended as a denial.
+  'act.allow.brake': '브레이크만 풀기',
+  'approval.headless.ask': '헤드리스: Claude Code가 다시 물으면 거부됩니다',
+  'pg.gaveBack.h.headless': '거부로 끝난 요청 · 물을 터미널이 없음',
+  'pg.pending.gaveBack.headless': '거부됨 — 헤드리스라 물을 터미널이 없음 · {why}',
+  'flow.ap.withdrawn.headless': '거부됨(헤드리스)',
 };
 
 export const en = {
@@ -87,4 +95,9 @@ export const en = {
   'nt.send.keys.answer': 'Ctrl+Enter as a directive after the answer · Alt+Enter at turn end',
   'nt.send.keys.wake': 'Ctrl+Enter wake and send · Alt+Enter at turn end',
   'nt.send.keys.ack': 'Ctrl+Enter goes to the confirm button · Alt+Enter at turn end',
+  'act.allow.brake': 'Lift the brake only',
+  'approval.headless.ask': 'headless: if Claude Code asks again, it is denied',
+  'pg.gaveBack.h.headless': 'Request that ended as a denial · no terminal to ask',
+  'pg.pending.gaveBack.headless': 'denied — headless, no terminal to ask · {why}',
+  'flow.ap.withdrawn.headless': 'denied (headless)',
 };
