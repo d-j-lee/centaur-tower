@@ -65,8 +65,20 @@ export function pendingOf(d, now) {
   return out;
 }
 
-/** Why a request went back to the terminal, in words; never a code. */
-export const gaveBackWhy = (why) => (why ? tOr(`f.ap.why.${why}`, tOr(`pg.gaveBack.${why}`, t('pg.gaveBack.other'))) : t('pg.gaveBack.other'));
+/**
+ * A reason said its own way in a headless session (explicit: no key is built): one the human sent back with "여기서 답하지
+ * 않기" went to no terminal — the human did not answer it here (D91, H8).
+ */
+const HEADLESS_WHY = { handback: 'pg.gaveBack.handback.headless' };
+/**
+ * Why a request went back to the terminal, in words; never a code. In a headless session (`headless`) a reason that names a
+ * terminal is said without one.
+ * @param {string|null} why @param {{headless?:boolean}} [o]
+ */
+export const gaveBackWhy = (why, { headless = false } = {}) => {
+  if (headless === true && Object.hasOwn(HEADLESS_WHY, why ?? '')) return t(HEADLESS_WHY[why]);
+  return why ? tOr(`f.ap.why.${why}`, tOr(`pg.gaveBack.${why}`, t('pg.gaveBack.other'))) : t('pg.gaveBack.other');
+};
 
 /**
  * The band's head of a request the tower did not decide, by its reason (explicit maps: no key is built). A headless
@@ -79,19 +91,27 @@ const GAVE_BACK_HEAD = { passed: 'pg.passed.h' };
 const HEADLESS_HEAD = { passed: 'pg.passed.h', expired: 'pg.gaveBack.h.headlessEnded' };
 /** The head of a request answered from the tower that went back to the terminal, by its kind (D91, C10). */
 const KIND_HEAD = { question: 'pg.gaveBack.h.question', plan: 'pg.gaveBack.h.plan', permission: 'pg.gaveBack.h.permission' };
+/**
+ * A headless session's question or plan the tower did not answer, by its kind: what Claude Code then does with it is not
+ * documented (review-answer 8), so it is named as not answered at the tower — never a denial. A permission check keeps the
+ * headless head: unanswered, it is a denial (GROUND-TRUTH §3).
+ */
+const HEADLESS_KIND_HEAD = { question: 'pg.gaveBack.h.headlessUnanswered', plan: 'pg.gaveBack.h.headlessUnanswered' };
 /** The same for the rail's item of a headless session's request (one stepped aside from keeps its own words). */
 const HEADLESS_ITEM = { expired: 'pg.pending.gaveBack.headlessEnded' };
+const HEADLESS_KIND_ITEM = { question: 'pg.pending.gaveBack.headlessUnanswered', plan: 'pg.pending.gaveBack.headlessUnanswered' };
 
 /**
  * What to call a request the tower did not decide, by its reason and its kind. One the gate stepped aside from because
  * nobody watched (`passed`, gate.whenUnwatched "pass") did not go back to the terminal — Claude Code's own rules asked or
  * ran it — so it is named as not decided at the tower. In a headless session none went back to a terminal, and that wins
- * (C10). A question, a plan or a permission check that went back is named as what it was (D91).
+ * (C10) — a question or a plan as not answered at the tower, never as a denial. A question, a plan or a permission check
+ * that went back is named as what it was (D91).
  * @param {string|null|{why?:string|null, kind?:string, headless?:boolean}} arg the reason, or {why, kind, headless}
  */
 export const gaveBackHead = (arg) => {
   const { why = null, kind = 'gate', headless = false } = arg && typeof arg === 'object' ? arg : { why: arg };
-  if (headless === true) return t(HEADLESS_HEAD[why] ?? 'pg.gaveBack.h.headless');
+  if (headless === true) return t(HEADLESS_HEAD[why] ?? HEADLESS_KIND_HEAD[kind] ?? 'pg.gaveBack.h.headless');
   return t(GAVE_BACK_HEAD[why] ?? KIND_HEAD[kind] ?? 'pg.gaveBack.h');
 };
 
@@ -107,7 +127,7 @@ export function pendingWhat(x) {
   if (x.kind === 'edits') return t('pg.pending.edits', { n: x.n, what: tOr(`ev.what.${x.what}`, x.what ?? '') });
   if (x.kind === 'job') return t('pg.pending.job');
   if (x.why === 'passed') return t('pg.pending.passed', { why: gaveBackWhy(x.why) });
-  if (x.headless === true) return t(HEADLESS_ITEM[x.why] ?? 'pg.pending.gaveBack.headless', { why: gaveBackWhy(x.why) });
+  if (x.headless === true) return t(HEADLESS_ITEM[x.why] ?? HEADLESS_KIND_ITEM[x.of] ?? 'pg.pending.gaveBack.headless', { why: gaveBackWhy(x.why, { headless: true }) });
   return t('pg.pending.gaveBack', { why: gaveBackWhy(x.why) });
 }
 

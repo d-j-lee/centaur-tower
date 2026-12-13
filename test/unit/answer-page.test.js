@@ -149,11 +149,45 @@ test('what went back to the terminal is named by its kind (C10): a question, a p
   assert.equal(gaveBackHead({ why: 'timeout' }), t('pg.gaveBack.h'), 'no kind: the gate\'s');
   assert.equal(gaveBackHead({ why: 'passed', kind: 'gate' }), t('pg.passed.h'));
   assert.equal(gaveBackHead('timeout'), t('pg.gaveBack.h'), 'the old call, a reason alone');
-  for (const kind of ['question', 'plan', 'permission']) {
-    assert.equal(gaveBackHead({ why: 'handback', kind, headless: true }), t('pg.gaveBack.h.headless'), `${kind}, headless: no terminal to go back to`);
-  }
+  assert.equal(gaveBackHead({ why: 'handback', kind: 'permission', headless: true }), t('pg.gaveBack.h.headless'), 'a permission check, headless: no terminal to go back to, and unanswered it is a denial (GROUND-TRUTH §3)');
   assert.equal(gaveBackWhy('handback'), t('pg.gaveBack.handback'));
   assert.equal(gaveBackWhy('elsewhere'), t('pg.gaveBack.elsewhere'));
+});
+
+test('headless, a request not answered at the tower never says it went back to a terminal, and a question or a plan is never called a denial (undocumented, review-answer 8): the band\'s trace, the rail\'s item and the ledger in one voice', () => {
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const back = [t('pg.gaveBack.handback'), t('pg.gaveBack.h'), t('pg.gaveBack.h.question'), t('pg.gaveBack.h.plan'), t('pg.gaveBack.h.permission'), t('flow.ap.handback'), t('pg.pending.gaveBack', { why: '' }).split(' — ')[0]];
+    const denial = [t('pg.gaveBack.h.headless'), t('pg.pending.gaveBack.headless', { why: '' }).split(' — ')[0], t('flow.ap.withdrawn.headless')];
+    for (const kind of ['question', 'plan', 'permission']) {
+      for (const why of ['handback', 'timeout', 'unwatched']) {
+        // The band's trace: its head and its reason, as GaveBack draws them.
+        const trace = `${gaveBackHead({ why, kind, headless: true })} · ${gaveBackWhy(why, { headless: true })}`;
+        // The rail's item, as pendingOf gives it for a headless session.
+        const d = { id: SID, lastTs: NOW - 1000, headless: true, directives: [], approvalsDecided: [{ id: `${kind}-${why}`, kind, decision: why === 'handback' ? 'handback' : 'withdrawn', note: why === 'handback' ? '' : why, head: 'x', decidedAt: NOW - 500 }] };
+        const [item] = pendingOf(d, NOW).filter((x) => x.kind === 'gaveBack');
+        const rail = pendingWhat(item);
+        for (const said of [trace, rail]) {
+          for (const w of back) assert.ok(!said.includes(w), `${lang} ${kind} ${why}: "${said}" says it went back to a terminal ("${w}")`);
+          if (kind !== 'permission') for (const w of denial) assert.ok(!said.includes(w), `${lang} ${kind} ${why}: "${said}" calls a ${kind} a denial ("${w}")`);
+        }
+        if (kind === 'permission') assert.ok(trace.startsWith(t('pg.gaveBack.h.headless')), `${lang} ${why}: a permission check unanswered headless was a denial: ${trace}`);
+      }
+    }
+    // Sent back by the human: the reason says they did not answer here, in the trace and on the rail.
+    assert.equal(gaveBackWhy('handback', { headless: true }), t('pg.gaveBack.handback.headless'));
+    assert.notEqual(t('pg.gaveBack.handback.headless'), t('pg.gaveBack.handback'));
+    // The ledger: a permission check not answered here, in a headless session, was denied — not sent to a terminal.
+    const perm = { kind: 'approval', apKind: 'permission', outcome: 'handback', text: 'x' };
+    assert.equal(ledgerOutcome(perm, true), t('flow.ap.handback.headless'));
+    assert.equal(ledgerOutcome(perm, false), t('flow.ap.handback'), 'with a terminal, as before');
+    for (const w of back) assert.ok(!ledgerOutcome(perm, true).includes(w), `${lang}: ${ledgerOutcome(perm, true)}`);
+  }
+  // The gate's headless words as before.
+  setLang('ko');
+  assert.equal(gaveBackHead({ why: 'timeout', kind: 'gate', headless: true }), t('pg.gaveBack.h.headless'));
+  assert.equal(gaveBackHead({ why: 'expired', kind: 'question', headless: true }), t('pg.gaveBack.h.headlessEnded'));
+  assert.equal(gaveBackWhy('timeout', { headless: true }), gaveBackWhy('timeout'), 'a reason that is not the human\'s hand-back reads the same');
 });
 
 test('the rail\'s "걸려 있는 것" counts a request handed back to the terminal as one given back; only a command or a permission check is drawn as a command — a question or a plan is words', () => {

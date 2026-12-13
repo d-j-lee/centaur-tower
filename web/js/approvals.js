@@ -694,7 +694,7 @@ function GaveBack({ x, now, onDismiss }) {
   return html`<div class="dock-back" role="status" data-gave-back=${x.id}>
     <b>${gaveBackHead({ why, kind, headless: x.headless === true })}</b>
     ${kind === 'gate' || kind === 'permission' ? html`<code translate=${false}>${legible(head)}${more}</code>` : html`<code translate=${false}>${marked(head)}${more}</code>`}
-    <span>${gaveBackWhy(why)}</span>
+    <span>${gaveBackWhy(why, { headless: x.headless === true })}</span>
     <span class="muted">${ago(x.decidedAt, now)}</span>
     <button class="linkish" onClick=${() => onDismiss(x.id)}>${t('act.close')}</button>
   </div>`;

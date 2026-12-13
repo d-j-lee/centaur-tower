@@ -29,6 +29,11 @@ export const ko = {
   // A request that went back to the terminal, by its kind, and why (pending.js gaveBackHead and gaveBackWhy).
   'pg.gaveBack.h.question': '터미널로 돌아간 질문', 'pg.gaveBack.h.plan': '터미널로 돌아간 계획', 'pg.gaveBack.h.permission': '터미널로 돌아간 권한 확인',
   'pg.gaveBack.handback': '사람이 터미널로 돌려보냄', 'pg.gaveBack.elsewhere': '터미널에서 먼저 답함',
+  // The same in a headless session, where there is no terminal (H8): a question or a plan not answered at the tower is not
+  // called a denial (undocumented, review-answer 8); a permission check is (pg.gaveBack.h.headless).
+  'pg.gaveBack.h.headlessUnanswered': '관제탑이 답하지 않은 요청 · 물을 터미널이 없음',
+  'pg.pending.gaveBack.headlessUnanswered': '관제탑이 답하지 않음 — 헤드리스라 물을 터미널이 없음 · {why}',
+  'pg.gaveBack.handback.headless': '사람이 여기서 답하지 않음',
   // How a request had been settled when a late decision came (approvals.js settledWords: explicit maps by kind, C10).
   'approval.was.answer': '이미 관제탑에서 답했습니다.', 'approval.was.approve': '이미 승인으로 결정돼 있었습니다.', 'approval.was.reject': '이미 거부로 결정돼 있었습니다.',
   'approval.was.handback': '이미 터미널로 돌려보냈습니다.', 'approval.was.stopped': '이미 멈춤으로 거부돼 있었습니다.',
@@ -39,6 +44,7 @@ export const ko = {
   'err.code.not_shown.permission': '허용은 요청 전체가 화면에 보인 뒤에만 할 수 있습니다.',
   // The ledger: a permission check, and an answer the tower gave.
   'flow.ap.answer': '관제탑에서 답함', 'flow.ap.approve': '관제탑에서 승인함', 'flow.ap.reject': '관제탑에서 거부함', 'flow.ap.handback': '터미널로 돌려보냄',
+  'flow.ap.handback.headless': '여기서 답하지 않아 거부됨(헤드리스)',
   'flow.kind.d.permission': '권한 확인',
   // The alarms (D92): a tower file another process wrote, an answer the tower did not give.
   'ans.alarm.tower_file': '다른 프로세스(pid {pid}, 포트 {port})가 관제탑 기록(tower.json)을 썼습니다. 훅이 가짜 관제탑으로 갈 수 있습니다.',
@@ -75,6 +81,9 @@ export const en = {
   'ans.handback.headless': 'Do not answer here', 'ans.handback.headlessTip': 'A headless session has no terminal to ask in. Sent back, Claude Code goes its usual way, and a permission check is denied.',
   'pg.gaveBack.h.question': 'Question given back to the terminal', 'pg.gaveBack.h.plan': 'Plan given back to the terminal', 'pg.gaveBack.h.permission': 'Permission check given back to the terminal',
   'pg.gaveBack.handback': 'sent back to the terminal by you', 'pg.gaveBack.elsewhere': 'answered in the terminal first',
+  'pg.gaveBack.h.headlessUnanswered': 'Request not answered at the tower · no terminal to ask',
+  'pg.pending.gaveBack.headlessUnanswered': 'not answered at the tower — headless, no terminal to ask · {why}',
+  'pg.gaveBack.handback.headless': 'you chose not to answer here',
   'approval.was.answer': 'It had already been answered at the tower.', 'approval.was.approve': 'It had already been approved.', 'approval.was.reject': 'It had already been rejected.',
   'approval.was.handback': 'It had already been sent back to the terminal.', 'approval.was.stopped': 'It had already been denied by a stop.',
   'approval.was.withdrawn.question': 'The session stopped waiting and went back to the question in its terminal.',
@@ -83,6 +92,7 @@ export const en = {
   'err.code.not_shown.plan': 'You can approve only once the whole plan has been on screen.',
   'err.code.not_shown.permission': 'You can allow only once the whole request has been on screen.',
   'flow.ap.answer': 'answered at the tower', 'flow.ap.approve': 'approved at the tower', 'flow.ap.reject': 'rejected at the tower', 'flow.ap.handback': 'sent back to the terminal',
+  'flow.ap.handback.headless': 'not answered here, denied (headless)',
   'flow.kind.d.permission': 'Permission check',
   'ans.alarm.tower_file': 'Another process (pid {pid}, port {port}) wrote the tower\'s record (tower.json). Hooks may be sent to a fake tower.',
   'ans.alarm.foreign_answer': 'A hook applied an answer this tower never gave ({kind}). Another process of your user may have posed as the tower.',

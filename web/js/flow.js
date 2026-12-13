@@ -165,6 +165,8 @@ export function ledgerOutcome(x, headless = false) {
   if (x.kind === 'stop') return stopWords(x);
   if (x.kind === 'approval' && x.outcome === 'withdrawn' && headless === true) return t('flow.ap.withdrawn.headless');
   if (x.kind === 'approval' && x.outcome === 'expired' && headless === true) return t('flow.ap.expired.headless');
+  // A permission check not answered here (D91) in a headless session went to no terminal: unanswered, it was denied.
+  if (x.kind === 'approval' && x.outcome === 'handback' && headless === true) return t('flow.ap.handback.headless');
   if (x.kind === 'approval') return tOr(`flow.ap.${x.outcome}`, x.outcome ?? '');
   if (x.kind === 'directive' || x.kind === 'queued') return tOr(`flow.out.${x.outcome}`, tOr(`dir.${x.outcome}`, ''));
   if ((x.kind === 'question' || x.kind === 'plan') && x.via === 'tower' && Object.hasOwn(AT_TOWER, x.outcome ?? '')) return t(AT_TOWER[x.outcome]);
