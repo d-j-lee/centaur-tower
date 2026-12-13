@@ -634,3 +634,27 @@ test('the approval window\'s key row fits by whole items at 80, 60 and 40 column
     } finally { setLang('ko'); }
   }
 });
+
+// The page's band says the same of an allow as this window's line does (approval.restrict / arm.grants): without
+// gate.approveGrants the allow button is named for what it does — it lifts the tower's brake only (D7, D81, D84) — and a
+// headless session's card adds, at the end of its existing line, that a second ask from Claude Code is a denial there.
+test('the page\'s allow is named for what it does: the brake only unless the policy grants; headless, a second ask is said to be denied', async () => {
+  const noop = () => {};
+  globalThis.window ??= { preact: { h: noop, render: noop }, htm: { bind: () => noop }, preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop } };
+  globalThis.window.addEventListener ??= noop;
+  globalThis.localStorage ??= { getItem: () => null, setItem: noop };
+  globalThis.location ??= { hash: '' };
+  globalThis.document ??= { addEventListener: noop };
+  const { allowWords } = await import('../../web/js/approvals.js');
+  assert.deepEqual(allowWords({ grants: false, headless: false }), { label: 'act.allow.brake', ask: null });
+  assert.deepEqual(allowWords({ grants: true, headless: false }), { label: 'act.allow', ask: null });
+  assert.deepEqual(allowWords({ grants: false, headless: true }), { label: 'act.allow.brake', ask: 'approval.headless.ask' });
+  assert.deepEqual(allowWords({ grants: true, headless: true }), { label: 'act.allow', ask: null }, 'granted: Claude Code does not ask again');
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      assert.notEqual(t('act.allow.brake'), t('act.allow'), `${lang}: two names`);
+      assert.match(t('approval.headless.ask'), lang === 'ko' ? /헤드리스/ : /headless/, lang);
+    }
+  } finally { setLang('ko'); }
+});

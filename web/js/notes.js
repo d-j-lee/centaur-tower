@@ -7,6 +7,7 @@ import { t, tOr } from './i18n.js';
 import { ago, count, explain, hiddenIn, legibleText, marked } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { nameText } from './rack.js';
+import { composeActions, ctrlEnterOf, deliveryOf, resumeAid, waitingWords } from './delivery.js';
 
 // The tower's own limit (MAX_TEXT in src/store/desk.js). The memo and pool fields never hold more than a save can carry.
 // The composer may: no path into it cuts words (a seed, a save that came back, the human's own paste), and it says by
@@ -26,6 +27,8 @@ const MEMOS_SHOWN = 50;
 const SELF_LIFTING = new Set(['chain', 'off']);
 /** How long the memo field waits after the last key before it saves. */
 const MEMO_SAVE_MS = 900;
+/** Each button of the send row (web/js/delivery.js composeActions) by what it sends: an explicit map, no class is built. */
+const SEND_CLASS = { now: 'send-now', afterAnswer: 'send-now', nowNoWake: 'send-now', turnEnd: 'send-turnEnd', hold: 'send-hold', wake: 'send-wake', wakeAck: 'send-wake' };
 
 // What the human was writing, per session, for as long as the page lives (memory only). A deck is drawn anew for
 // every session opened, so a draft kept only in its components would be gone after one look at another session.
@@ -167,13 +170,29 @@ function itemsShown(directives) {
 /** The hook event an item went with, in words (never the event's name). */
 const viaWords = (via) => (via ? tOr(`f.via.${via}`, '—') : '—');
 
-/** How an item stands, in the interface's words: a held one says why, a waiting one when it goes. */
-function standing(x) {
-  if (x.status === 'held') return x.heldWhy ? tOr(`item.held.${x.heldWhy}`, t('dir.held')) : t('dir.held');
-  if (x.status === 'pending') return t(x.when === 'turnEnd' ? 'nt.st.turnEnd' : x.when === 'hold' ? 'nt.st.hold' : 'nt.st.now');
-  if (x.status === 'delivered') return x.via === 'hand' ? t('item.delivered.hand') : t('nt.st.delivered', { via: viaWords(x.via) });
-  if (x.status === 'claimed') return t('nt.st.claimed', { via: viaWords(x.via) });
-  return tOr(`dir.${x.status}`, x.status);
+/**
+ * How an item stands, in the interface's words: a held one says why; a waiting one when it goes in the session's state
+ * (web/js/delivery.js waitingWords, D84) — its sentence as the title, an unseen hook as an alarm.
+ * @param {object} d the session · @param {object} x the item · @param {number} now
+ * @returns {{text:string, title?:string, alarm?:boolean}}
+ */
+export function itemStanding(d, x, now) {
+  if (x.status === 'held') return { text: x.heldWhy ? tOr(`item.held.${x.heldWhy}`, t('dir.held')) : t('dir.held') };
+  if (x.status === 'pending') return x.when === 'hold' ? { text: t('nt.st.hold') } : waitingWords(d, x, now);
+  if (x.status === 'delivered') return { text: x.via === 'hand' ? t('item.delivered.hand') : t('nt.st.delivered', { via: viaWords(x.via) }) };
+  if (x.status === 'claimed') return { text: t('nt.st.claimed', { via: viaWords(x.via) }) };
+  return { text: tOr(`dir.${x.status}`, x.status) };
+}
+
+/**
+ * What moving an item to a delivery time, or that time's group under the composer, says on hover (D84): where it would
+ * go in this session's state — the sentence the item's flag and the send row say (web/js/delivery.js). Moving an item
+ * never wakes the session. The general words of each time (item.when.<when>.tip) stay where no session is known: the pool.
+ * @param {object} d the session · @param {'now'|'turnEnd'|'hold'} w · @param {number} now
+ */
+export function whenTip(d, w, now) {
+  const dl = deliveryOf(d, w, { now, item: {} });
+  return t(dl.key, dl.vars);
 }
 
 /** A failure of the clipboard, told apart from a refusal of the desk. */
@@ -204,16 +223,18 @@ function Item({ d, x, now, off, run, onEdit, editing, adopt }) {
   const go = (work) => () => { if (!editing) work(); };
   const goTip = (tip) => (editing ? t('nt.edit.goWait') : tip);
   const back = x.when === 'hold' ? 'now' : x.when;
+  const st = itemStanding(d, x, now);
+  const alarm = st.alarm || x.status === 'stale' || x.status === 'undelivered';
   return html`<li key=${x.id} data-item=${x.id} data-status=${x.status} data-when=${x.when} class=${cx(x.status === 'held' && 'is-held', editing && 'is-editing')}>
     <span class="when">${ago(x.queuedAt, now)}</span><span class="body" translate=${false}>${marked(x.text)}</span>
-    <span class=${cx('flag', (x.status === 'pending' || x.status === 'claimed' || x.status === 'held') && 'is-hold', (x.status === 'stale' || x.status === 'undelivered') && 'is-alarm')}>${standing(x)}</span>
+    <span class=${cx('flag', !alarm && (x.status === 'pending' || x.status === 'claimed' || x.status === 'held') && 'is-hold', alarm && 'is-alarm')} title=${st.title}>${st.text}</span>
     ${(x.origin && x.origin !== 'typed') || x.fromDisk ? html`<span class="item-notes muted">${x.origin && x.origin !== 'typed' ? tOr(`item.origin.${x.origin}`, '') : ''}${x.fromDisk ? html` <span class="from-disk">${t('item.fromDisk')}</span>` : ''}</span>` : ''}
     ${editable && html`<span class="item-acts">
-      ${again && act('requeue', t('item.requeue'), go(move(back)), goTip(t(`item.when.${back}.tip`)), 'linkish', editing)}
+      ${again && act('requeue', t('item.requeue'), go(move(back)), goTip(whenTip(d, back, now)), 'linkish', editing)}
       ${releasable && act('release', t('item.release'), go(() => moved(() => api.release(d.id, x.id, x.rev))), goTip(t('item.release.tip')), 'linkish', editing)}
       ${!dropped && WHEN.filter((w) => w !== x.when).map((w) => (w === 'hold'
-        ? act(`move-${w}`, t(`nt.move.${w}`), move(w), t(`item.when.${w}.tip`), 'item-act')
-        : act(`move-${w}`, t(`nt.move.${w}`), go(move(w)), goTip(t(`item.when.${w}.tip`)), 'item-act', editing)))}
+        ? act(`move-${w}`, t(`nt.move.${w}`), move(w), whenTip(d, w, now), 'item-act')
+        : act(`move-${w}`, t(`nt.move.${w}`), go(move(w)), goTip(whenTip(d, w, now)), 'item-act', editing)))}
       ${act('edit', t('act.edit'), () => onEdit(x), undefined, 'item-act')}
       ${act('copy', t('item.copy'), copy, editing ? t('nt.edit.copyWait') : t('item.when.hold.tip'), 'item-act', editing)}
       ${act('cancel', t('act.cancel'), () => run(() => api.cancelDirective(d.id, x.id, x.rev)))}
@@ -222,15 +243,15 @@ function Item({ d, x, now, off, run, onEdit, editing, adopt }) {
 }
 
 /** The items under the composer, by delivery time, and the last few that are done. */
-function Queue({ shown, ...rest }) {
+function Queue({ shown, d, now, ...rest }) {
   const open = shown.filter((x) => OPEN.has(x.status));
   const done = shown.filter((x) => !OPEN.has(x.status));
   const group = (key, head, tip, xs) => xs.length > 0 && html`<div class="when-group" data-group=${key} key=${key}>
     <h3 class="when-head" title=${tip}>${head}</h3>
-    <ul class="directives">${xs.map((x) => html`<${Item} key=${x.id} x=${x} editing=${rest.editingId === x.id} ...${rest} />`)}</ul>
+    <ul class="directives">${xs.map((x) => html`<${Item} key=${x.id} x=${x} d=${d} now=${now} editing=${rest.editingId === x.id} ...${rest} />`)}</ul>
   </div>`;
   return html`<div class="queue-by-when">
-    ${WHEN.map((w) => group(w, t(`item.when.${w}`), t(`item.when.${w}.tip`), open.filter((x) => x.when === w)))}
+    ${WHEN.map((w) => group(w, t(`item.when.${w}`), whenTip(d, w, now), open.filter((x) => x.when === w)))}
     ${group('done', t('nt.group.done'), '', done)}
   </div>`;
 }
@@ -243,8 +264,8 @@ const ANSWERED = {
 };
 
 /**
- * What the composer of a session waiting for the human says in the delivery hint's place (compose.p), as compose.idle
- * speaks for a session at rest, adding no line (D80): where it is answered, since the tower answers no question (D2) — its
+ * What the composer of a session waiting for the human says in the delivery hint's place (composeLine), adding no line
+ * (D80): where it is answered, since the tower answers no question (D2) — its
  * terminal, the Claude app a cloud session was opened in, else where it was opened —, starting "if it is waiting" where
  * the wait is an estimate (P4). A headless session (`claude -p`) has nowhere to answer; the tower's own approval is decided
  * in the band above. Never that a directive goes after the answer: a held one, or one that waits for the next prompt,
@@ -259,6 +280,27 @@ export function waitingKey(d) {
   if (d.headless === true) return 'compose.waiting.headless';
   const where = typeof d.entrypoint === 'string' && Object.hasOwn(ANSWERED, d.entrypoint) ? ANSWERED[d.entrypoint] : ANSWERED.other;
   return where[status.basis === 'inferred' ? 1 : 0];
+}
+
+/**
+ * The open composer's first line (D84): where a session that waits for the human is answered (waitingKey); else when a
+ * directive written now goes in this session's state, as every surface says it (web/js/delivery.js). With no hook seen
+ * from the session it keeps the general rule (compose.p), and the line under it (compose.nohook) says that none was seen.
+ * @param {object} d the session · @param {number} now
+ * @returns {{key:string, vars?:object}}
+ */
+export function composeLine(d, now) {
+  const wait = waitingKey(d);
+  if (wait) return { key: wait };
+  const dl = deliveryOf(d, 'now', { now });
+  if (dl.path === 'none') return { key: 'compose.p' };
+  return dl.vars ? { key: dl.key, vars: dl.vars } : { key: dl.key };
+}
+
+/** The closed composer's words after its name: when a directive sent now would go, in few words (D84). */
+export function closedWords(d, now) {
+  const dl = deliveryOf(d, 'now', { now });
+  return t('compose.short', { short: t(dl.short, dl.vars) });
 }
 
 /**
@@ -356,7 +398,8 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
   // are in: what was typed or put into it meanwhile (seedCompose: a memo, a snippet, the assisting session's answer)
   // stays.
   // The origin of the words saved in an edit goes with them: the desk keeps the less human of it and the item's own.
-  const send = async (when) => {
+  // `how`: a button of the send row (composeActions) — whether it wakes the session, and with the question read (D93).
+  const send = async (when, how = null) => {
     if (!text.trim() || busy || offline || sending.has(d.id)) return;
     const sent = text;
     const was = editing;
@@ -366,7 +409,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
     let done = false;
     try {
       if (was) await api.editDirective(d.id, was.id, { text: sent, rev: was.rev, ...(origin !== 'typed' ? { origin } : {}) });
-      else await api.directive(d.id, sent, { when, ...(origin !== 'typed' ? { origin } : {}) });
+      else await api.directive(d.id, sent, { when, ...(how?.wake ? { wake: true } : {}), ...(how?.ack ? { ack: true } : {}), ...(origin !== 'typed' ? { origin } : {}) });
       done = true;
     } catch (e) { fieldOf(d.id).fail(t('compose.err', { why: explain(e) })); } finally {
       if (sending.get(d.id) === meanwhile) sending.delete(d.id);
@@ -401,14 +444,24 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
   // A field cleared to empty holds nothing from anywhere: what is typed into it next is the human's — or, for an item
   // being edited, as human as the item was (the desk never makes an item more human).
   const onInput = (e) => { setText(e.target.value); if (!e.target.value.trim()) setOrigin(editing ? editing.origin ?? 'typed' : 'typed'); };
+  // The send row and what Ctrl+Enter does are the session's (web/js/delivery.js, D84): now, by waking where that is the
+  // way; never past a question the human has to read first — the key then puts the focus on the button that says so.
+  const actions = composeActions(d, { now });
+  const keys = ctrlEnterOf(d);
   const onKey = (e) => {
     if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
-    if (e.ctrlKey || e.metaKey) { e.preventDefault(); send('now'); } else if (e.altKey && !editing) { e.preventDefault(); send('turnEnd'); }
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      if (editing) { send('now'); return; }
+      if (keys.focus) { e.currentTarget.closest('.compose')?.querySelector(`.compose-send [data-act="${keys.focus}"]`)?.focus(); return; }
+      const a = actions.find((x) => x.id === keys.send);
+      send(a?.when ?? 'now', a);
+    } else if (e.altKey && !editing) { e.preventDefault(); send('turnEnd'); }
   };
-  const resting = d.status.state === 'your_turn' || d.status.state === 'idle';
   const shown = itemsShown(directives);
   if (!open && !waiting && !editing) {
-    return html`<button class="sheet compose-closed" title=${t('compose.h')} onClick=${() => setOpen(true)}><span>✎</span> <span class="compose-word">${t('compose.h')}</span><span class="muted"> — ${t('compose.short')}</span><kbd class="key-hint">n</kbd></button>`;
+    const said = closedWords(d, now);
+    return html`<button class="sheet compose-closed" title=${t('compose.h')} onClick=${() => setOpen(true)}><span>✎</span> <span class="compose-word">${t('compose.h')}</span><span class="muted"> — ${said}</span><kbd class="key-hint">n</kbd></button>`;
   }
   const off = busy || out || offline || !text.trim();
   // The field may hold more than a directive takes (a seed, a save that came back, a paste: none is cut). While it does,
@@ -417,22 +470,28 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
   // As the human chooses when it goes: a turn-end directive past the chain waits for their next prompt, and none goes
   // while turn-end delivery is off (not while an item is edited: its place in the queue is already its own).
   const chained = editing ? null : chainNote(d, turnEnd);
+  // One line on when it goes, the same sentence every surface says (a long one is cut in the deck's strip: whole on hover).
+  const line = composeLine(d, now);
+  const lineText = t(line.key, line.vars);
+  // A resting session: typed into the terminal it is open in (a second terminal on it can lose messages), or the
+  // resume command when it is closed, headless or not known; nothing more when waking it is the way.
+  const aid = resumeAid(d);
   return html`<section class="sheet compose">
     <h2>${t('compose.h')}</h2>
-    <p>${t(waitingKey(d) ?? 'compose.p')}</p>
+    <p title=${lineText}>${lineText}</p>
     ${!d.hooked && html`<p style="color:var(--hold-ink)">${t('compose.nohook')}</p>`}
-    ${resting && resume && html`<p>${t('compose.idle')}</p>${resume}`}
+    ${aid === 'open' && html`<p class="compose-open">${t('compose.idle')}</p>`}
+    ${aid === 'resume' && resume}
     ${editing && html`<p class="compose-editing" role="status">${t('nt.edit.h')}</p>`}
     ${origin !== 'typed' && text.trim() && html`<p class="muted compose-origin">${t('nt.draft.from', { from: tOr(`item.origin.${origin}`, origin) })}</p>`}
     <${HiddenNote} text=${text} cls="compose-hidden" />
     <textarea ref=${field} placeholder=${t('compose.ph')} aria-label=${t('compose.h')} value=${text} onInput=${onInput} onKeyDown=${onKey}></textarea>
     ${over > 0 && html`<p class="compose-over" role="status" data-over=${over}>${t('nt.compose.over', { over: count(over), limit: count(DIRECTIVE_MAX) })}</p>`}
     <div class="row compose-send">
-      <button class="btn is-primary" disabled=${off} title=${editing ? '' : t('item.when.now.tip')} onClick=${() => send('now')}>${editing ? t('nt.edit.save') : t('act.send')}</button>
-      ${editing ? html`<button class="btn compose-stop" disabled=${busy || out} onClick=${stopEdit}>${t('nt.edit.stop')}</button>`
-        : html`<button class="btn send-turnEnd" disabled=${off} title=${t('item.when.turnEnd.tip')} onClick=${() => send('turnEnd')}>${t('nt.send.turnEnd')}</button>
-          <button class="btn send-hold" disabled=${off} title=${t('item.when.hold.tip')} onClick=${() => send('hold')}>${t('nt.send.hold')}</button>
-          <span class="muted compose-keys">${t('nt.send.keys')}</span>`}
+      ${editing ? html`<button class="btn is-primary" disabled=${off} onClick=${() => send('now')}>${t('nt.edit.save')}</button>
+          <button class="btn compose-stop" disabled=${busy || out} onClick=${stopEdit}>${t('nt.edit.stop')}</button>`
+        : html`${actions.map((a) => html`<button key=${a.id} class=${cx('btn', a.primary && 'is-primary', SEND_CLASS[a.id])} data-act=${a.id} disabled=${off} title=${t(a.title, a.vars)} onClick=${() => send(a.when, a)}>${t(a.label)}</button>`)}
+          <span class="muted compose-keys">${t(keys.hint)}</span>`}
     </div>
     ${chained && html`<p class="muted compose-chain" role="status">${t(chained.key, chained)}</p>`}
     ${(offline || error) && html`<div class="row compose-notes">${offline && html`<span class="form-error">${t('offline.held')}</span>`}${error && html`<span class="form-error" role="alert">${error}</span>`}</div>`}

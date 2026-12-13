@@ -2,6 +2,7 @@
 // decided by the keymap (src/core/keymap.js) and carried out by app.js; this module says it — the editor's prompt, when what
 // is written would arrive, the confirm line's "what" naming its target and effect. The browser is src/cli/browser.js's.
 import { t, tOr } from '../../../web/js/i18n.js';
+import { deliveryOf } from '../../../web/js/delivery.js';
 import { WHEN } from '../../store/desk.js';
 import { safe } from '../term.js';
 
@@ -15,6 +16,17 @@ export const EDITORS = Object.freeze({
   reason: { when: null, send: null },
   ticket: { when: null, send: null },
 });
+/**
+ * The delivery time an editor starts with for a session (its row as the tower sends it): the next-prompt editor (n) of a
+ * resting session starts at now — its turn has ended, so a turn-end item would wait for the end of the turn after the
+ * next prompt, and now goes with that prompt (D84). Tab still moves it.
+ * @param {string} kind an EDITORS key · @param {object|null} session
+ */
+export function editorWhen(kind, session) {
+  const state = session?.status?.state;
+  if (kind === 'next' && (state === 'your_turn' || state === 'idle')) return 'now';
+  return EDITORS[kind]?.when ?? null;
+}
 /** The command that opens each editor. */
 export const EDITOR_OF = Object.freeze({ 'edit.directive': 'directive', 'edit.next': 'next', 'edit.memo': 'memo', 'edit.memoAll': 'memoAll', 'edit.northStar': 'northStar' });
 
@@ -54,15 +66,27 @@ export function promptOf(kind, when) {
   return [['bold', `${word}> `]];
 }
 
+/** The general words of each delivery time, where how the session stands is not known (an explicit map: no key is built). */
+const WHEN_UNKNOWN = { now: 'item.when.now.tip', turnEnd: 'item.when.turnEnd.tip', hold: 'item.when.hold.tip' };
+
 /**
- * Row B while an editor is open: to whom, and when what is written would arrive. A resting session gets a "now"
- * item with its next prompt (D2).
+ * Row B while an editor is open: to whom, and when what is written would arrive. For a directive or a next prompt that
+ * is the page's own sentence for the session (web/js/delivery.js deliveryOf, D84, D46) — from the tower's row, since the
+ * fleet's entry carries no status — in the warning colour when no hook was seen and nothing would go. With no row for
+ * the session (it left the tower's overview meanwhile) how it stands is not known: the general words of the delivery
+ * time, never the no-hook alarm.
+ * @param {string} kind an EDITORS key · @param {string|null} when · @param {object|null} entry the fleet's entry (badge, label)
+ * @param {{session?:object|null, now?:number}} [o] session: the tower's row for it (status, hooked, alive, …), null when
+ *   it has none; the entry when not given · now: the cockpit's clock (the minutes left to wake)
  */
-export function deliverOf(kind, when, entry) {
-  const who = entry ? [['bold', named(entry)], ['dim', ' · ']] : [];
-  let key;
-  if (kind === 'directive' || kind === 'next') key = when === 'now' ? (entry?.state === 'working' ? 'ck.deliver.now' : 'ck.deliver.nowIdle') : when === 'turnEnd' ? 'ck.deliver.turnEnd' : 'ck.deliver.hold';
-  else key = `ck.deliver.${kind}`;
+export function deliverOf(kind, when, entry, { session = entry, now = NaN } = {}) {
+  const who = entry?.badge || entry?.label ? [['bold', named(entry)], ['dim', ' · ']] : [];
+  if (kind === 'directive' || kind === 'next') {
+    if (!session || typeof session !== 'object') return [...who, ['dim', t(WHEN_UNKNOWN[when] ?? WHEN_UNKNOWN.now)]];
+    const dl = deliveryOf(session, when, { now });
+    return [...who, [dl.alarm ? 'yellow' : 'dim', t(dl.key, dl.vars)]];
+  }
+  const key = `ck.deliver.${kind}`;
   if (kind === 'memoAll') return [['dim', t(key)]];
   return [...who, ['dim', t(key)]];
 }

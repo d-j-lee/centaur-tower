@@ -19,7 +19,7 @@ import { writeIntake } from '../../src/store/intake.js';
 import { cells, steady } from '../../src/cli/term.js';
 import { createScreen } from '../../src/cli/tty/screen.js';
 import { LAUNCHER_TICKET_MS } from '../../src/server/auth.js';
-import { remember } from '../../src/cli/cockpit/commands.js';
+import { remember, deliverOf, editorWhen } from '../../src/cli/cockpit/commands.js';
 import { SETTLE_MS, CODE_QUIET_MS, CODE_MAX_MS } from '../../src/core/arming.js';
 import { readGlance } from '../../src/store/glance.js';
 import { handleHook } from '../../src/hooks/hook.js';
@@ -1637,4 +1637,69 @@ test('what a request can add to the cockpit\'s memory is capped: the oldest goes
   assert.deepEqual([...set], Array.from({ length: 10 }, (_, i) => `a${40 + i}`));
   assert.equal(remember(set, 'a49', 10), false, 'already known');
   assert.equal(set.size, 10);
+});
+
+// Row B while an editor is open says when what is written would arrive, in the page's words for the same session
+// (web/js/delivery.js, D84): the cockpit no longer says "after the next tool batch" of a session that waits on a
+// question, nor "with the next prompt" of one whose turn-end directive waits a turn more.
+const said = (pieces) => pieces.map((p) => p[1]).join('');
+test('row B: when a directive or a next prompt would arrive, by the session\'s state — the page\'s sentence, an unseen hook in yellow', () => {
+  setLang('ko');
+  const asking = { status: { state: 'needs_you', reason: 'question' }, hooked: true };
+  assert.equal(said(deliverOf('directive', 'now', asking)), t('dl.now.answer'));
+  assert.equal(said(deliverOf('next', 'turnEnd', { status: { state: 'your_turn', reason: 'turn_done' }, hooked: true, live: true })), t('dl.turnEnd.resting'));
+  assert.equal(said(deliverOf('directive', 'now', { status: { state: 'working', reason: 'busy' }, hooked: true })), t('dl.now.working'));
+  assert.equal(said(deliverOf('directive', 'now', { status: { state: 'working', reason: 'recent_activity', delegating: true }, hooked: true })), t('dl.now.agent'));
+  assert.equal(said(deliverOf('directive', 'now', { status: { state: 'your_turn', reason: 'turn_done' }, hooked: true, alive: false })), t('dl.now.closed'));
+  assert.equal(said(deliverOf('directive', 'hold', asking)), t('dl.hold'));
+  const nohook = deliverOf('directive', 'now', { status: { state: 'working', reason: 'busy' }, hooked: false });
+  assert.deepEqual(nohook.at(-1), ['yellow', t('dl.nohook')], 'no hook seen: said in the warning colour');
+  assert.equal(deliverOf('directive', 'now', asking).at(-1)[0], 'dim');
+  // The fleet's entry names the session; the tower's row says how it stands (the glance entry carries no status).
+  const entry = { id: 's1', badge: '2', label: 'shop-api', state: 'needs_you' };
+  assert.equal(said(deliverOf('directive', 'now', entry, { session: asking })), `▶2 shop-api · ${t('dl.now.answer')}`);
+  // Waking says the minutes left, from the cockpit's clock.
+  const now = Date.parse('2026-12-13T09:00:00.000Z');
+  const resting = { status: { state: 'your_turn', reason: 'turn_done' }, hooked: true, alive: true, wake: { ready: true, until: now + 3 * 60_000, ask: null } };
+  assert.equal(said(deliverOf('directive', 'now', null, { session: resting, now })), t('dl.now.wake', { min: 3 }));
+  // No row for the session (it left the tower's overview while the editor was open): how it stands is not known — the
+  // general words of each delivery time, never the no-hook alarm.
+  assert.deepEqual(deliverOf('directive', 'now', entry, { session: null, now }), [['bold', '▶2 shop-api'], ['dim', ' · '], ['dim', t('item.when.now.tip')]]);
+  assert.equal(said(deliverOf('next', 'turnEnd', entry, { session: null, now })), `▶2 shop-api · ${t('item.when.turnEnd.tip')}`);
+  assert.equal(said(deliverOf('directive', 'hold', entry, { session: null, now })), `▶2 shop-api · ${t('item.when.hold.tip')}`);
+  assert.deepEqual(deliverOf('directive', 'now', null).at(-1), ['dim', t('item.when.now.tip')], 'neither entry nor row: not known either');
+  // What is not a directive keeps its own words.
+  assert.equal(said(deliverOf('memo', null, entry)), `▶2 shop-api · ${t('ck.deliver.memo')}`);
+  assert.equal(said(deliverOf('memoAll', null, null)), t('ck.deliver.memoAll'));
+});
+
+test('the next-prompt editor (n) starts at now for a resting session: its turn end would wait one turn more (D84); Tab still moves it', () => {
+  for (const state of ['your_turn', 'idle']) assert.equal(editorWhen('next', { status: { state, reason: 'turn_done' } }), 'now', state);
+  for (const state of ['working', 'needs_you']) assert.equal(editorWhen('next', { status: { state, reason: 'busy' } }), 'turnEnd', state);
+  assert.equal(editorWhen('next', null), 'turnEnd', 'a session not known: the editor\'s own');
+  assert.equal(editorWhen('directive', { status: { state: 'working' } }), 'now');
+  assert.equal(editorWhen('memo', { status: { state: 'idle' } }), null);
+});
+
+test('n on a resting, hooked session: the editor opens at now, and row B says the sentence the page says; Tab to the turn end says that one', { timeout: 30_000 }, async () => {
+  const { cockpit, c, home, list } = await hosting();
+  try {
+    setLang('ko');
+    new State(home).appendEvent(list[0].id, { event: 'SessionStart', source: 'startup' });
+    await cockpit.tower.index.scan();
+    await cockpit.refresh();
+    await cockpit.settle();
+    const row = cockpit.tower.index.overview().sessions.find((r) => r.id === list[0].id);
+    assert.equal(row.hooked, true);
+    assert.ok(['your_turn', 'idle'].includes(row.status.state), `resting: ${row.status.state} ${row.status.reason}`);
+    cockpit.press(k('n', c.at(2000)));
+    assert.deepEqual([cockpit.view().editor?.kind, cockpit.view().editor?.when], ['next', 'now']);
+    const rowB = () => cockpit.view().footer[0];
+    const sentence = (key) => t(key).slice(0, 16);
+    assert.ok(rowB().includes(sentence('dl.now.unknown')), `${rowB()}\nwant: ${t('dl.now.unknown')}`);
+    cockpit.press(k('tab', c.at(300)));
+    assert.equal(cockpit.view().editor.when, 'turnEnd');
+    assert.ok(rowB().includes(sentence('dl.turnEnd.resting')), rowB());
+    cockpit.press(k('escape', c.at(300)));
+  } finally { await cockpit.stop(); }
 });

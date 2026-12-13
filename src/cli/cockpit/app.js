@@ -40,7 +40,7 @@ import { hostPort, attachPort, readOnlyPort, PortError } from './port.js';
 import { findTower, parseTicket, claimTicket, readTicket } from './attach.js';
 import { footerRows, lineOf, fleetNamed, FOOTER_HINT_ROWS } from './footer.js';
 import { fitHints } from './hints.js';
-import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, whatOf, remember, refusalOf, pasteRefusal, KNOWN_MAX } from './commands.js';
+import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, editorWhen, whatOf, remember, refusalOf, pasteRefusal, KNOWN_MAX } from './commands.js';
 import { openBrowser } from '../browser.js';
 import { readingOf, megabytes } from '../scope.js';
 import { overlayFor } from './overlays/index.js';
@@ -676,7 +676,8 @@ export async function runCockpit(opts = {}) {
     if (kind !== 'memoAll' && !target) { setHint(t('ck.noFocus')); resolve?.(null); return; }
     const dk = `${kind}:${target ?? '*'}`;
     const draft = drafts.get(dk);
-    const when = draft?.when ?? EDITORS[kind].when;
+    // A resting session's next prompt starts at now (editorWhen, D84): the session as the tower's row says it stands.
+    const when = draft?.when ?? editorWhen(kind, target ? rowById.get(target) ?? null : null);
     const ed = createEditor({ prompt: promptOf(kind, when), text: prefill ?? draft?.text ?? '', history: history.get(kind) ?? [], review: { name: 's', ctrl: true } });
     editor = { kind, ed, when, sid: target, dk, resolve };
   }
@@ -901,7 +902,7 @@ export async function runCockpit(opts = {}) {
   function model(at, cols) {
     const line = lineNow(at, cols);
     const busyHint = editor && hint && hint.until > at ? [['yellow', hint.text]] : null;
-    const deliver = editor && EDITORS[editor.kind]?.send ? busyHint ?? deliverOf(editor.kind, editor.when, entryOf(editor.sid)) : busyHint;
+    const deliver = editor && EDITORS[editor.kind]?.send ? busyHint ?? deliverOf(editor.kind, editor.when, entryOf(editor.sid), { session: editor.sid ? rowById.get(editor.sid) ?? null : null, now: at }) : busyHint;
     return {
       fleet, focus, approvals, live: followed.get(focus)?.live ?? null, queued: Number(rowById.get(focus)?.directivesPending) || 0,
       compaction: rowById.get(focus)?.context?.compaction ?? null,

@@ -56,6 +56,17 @@ const headIsWhole = (a) => typeof a.head === 'string' && Number.isInteger(a.leng
 /** A request that may take the compact row: one line, short enough that the head is all of it. */
 const oneLine = (a) => headIsWhole(a) && (a.lines ?? 1) <= 1 && !tooWide.has(a.id);
 
+/**
+ * What the allow of a request says it does (D7, D81, D84): its name is the act — without gate.approveGrants it only lifts
+ * the tower's brake, and Claude Code's own check may still ask. In a headless session that second ask has no terminal
+ * and is a denial (GROUND-TRUTH §3), which the card's existing line says at its end; no line is added.
+ * @param {{grants:boolean, headless:boolean}} o
+ * @returns {{label:string, ask:string|null}} interface keys: the allow button's words, and the headless tail or null
+ */
+export function allowWords({ grants, headless }) {
+  return { label: grants ? 'act.allow' : 'act.allow.brake', ask: headless === true && !grants ? 'approval.headless.ask' : null };
+}
+
 /** The words that say where a north star came from, by the source the tower gave (deck.js says them alike). */
 const NORTH_FROM = { human: 'deck.north.human', 'first-prompt': 'deck.north.first' };
 /** The same in short, for the one-line row, where every word it takes is the text's (the line's title says them in full). */
@@ -276,13 +287,15 @@ function ApprovalCard({ a, session, now, offline, compact = false, approveGrants
   // What an allow does here: under gate.approveGrants it also skips Claude Code's own check, otherwise it only lifts the brake.
   const grants = [a.grants, whole?.grants].find((v) => typeof v === 'boolean') ?? approveGrants === true;
   const allowSays = t(grants ? 'arm.grants' : 'approval.restrict');
+  const allow = allowWords({ grants, headless: session?.headless === true });
+  const asksAgain = allow.ask ? ` · ${t(allow.ask)}` : '';
   const reason = builtIn ? html`<span class="approval-why">${builtIn}</span>` : a.why && html`<span class="approval-why" translate=${false}>${a.why}</span>`;
-  const meta = html`${t('approval.rule')} <code translate=${false}>${a.rule}</code> · ${ago(a.requestedAt, now)}${a.agentId ? ` · ${t('approval.agent')}` : ''}${a.tool && html` · <span translate=${false}>${a.tool}</span>`}${cwd && html` · <span class="mono" translate=${false}>${legible(cwd)}</span>`}`;
+  const meta = html`${t('approval.rule')} <code translate=${false}>${a.rule}</code> · ${ago(a.requestedAt, now)}${a.agentId ? ` · ${t('approval.agent')}` : ''}${a.tool && html` · <span translate=${false}>${a.tool}</span>`}${cwd && html` · <span class="mono" translate=${false}>${legible(cwd)}</span>`}${compact ? asksAgain : ''}`;
   const waiting = !complete && !gone && html`<span class="muted approval-wait" role="status">${got?.failed === 'error' ? t('pg.ap.failed', { why: explain(got.error) }) : t('pg.ap.loading')}</span>`;
   const controls = settled
     ? html`<div class="approval-gone" role="alert"><p>${t('approval.gone')}${settled.outcome ? ` ${tOr(`approval.was.${settled.outcome}`, '')}` : ''}${settled.by ? ` ${t('pg.ap.by', { by: settled.by })}` : ''}</p><button class="btn is-small" onClick=${() => onDismiss(a.id)}>${t('act.close')}</button></div>`
     : !isSnapshot && html`<div class="row approval-act">
-        <button class="btn is-primary" disabled=${busy || offline} ...${guard(canAllow)} title=${compact ? allowSays : undefined} onClick=${() => decide('allow')}>${t('act.allow')}</button>
+        <button class="btn is-primary" disabled=${busy || offline} ...${guard(canAllow)} title=${compact ? allowSays : undefined} onClick=${() => decide('allow')}>${t(allow.label)}</button>
         <button class="btn is-deny" disabled=${busy || offline} ...${guard(canDeny)} onClick=${() => decide('deny')}>${t('act.deny')}</button>
         <input class="search approval-note" placeholder=${t('approval.note')} aria-label=${t('approval.note')} maxlength=${NOTE_MAX} value=${note} onInput=${(e) => setNote(e.target.value)} />
       </div>`;
@@ -315,7 +328,7 @@ function ApprovalCard({ a, session, now, offline, compact = false, approveGrants
     ${controls}
     ${!settled && !isSnapshot && html`${offline && html`<p class="form-error">${t('offline.held')}</p>`}
       ${error && html`<p class="form-error" role="alert">${error}</p>`}
-      <p class="approval-restrict">${allowSays}</p>`}
+      <p class="approval-restrict">${allowSays}${asksAgain}</p>`}
   </div>`;
 }
 
@@ -332,7 +345,7 @@ const ListRow = ({ a, session, now, onOpen }) => html`<li class="approval-row" d
 function GaveBack({ x, now, onDismiss }) {
   const why = x.decision === 'withdrawn' ? x.note : 'expired';
   return html`<div class="dock-back" role="status" data-gave-back=${x.id}>
-    <b>${gaveBackHead(why)}</b>
+    <b>${gaveBackHead({ why, headless: x.headless === true })}</b>
     <code translate=${false}>${legible(x.head ?? '')}${(x.length ?? 0) > (x.head ?? '').length ? '…' : ''}</code>
     <span>${gaveBackWhy(why)}</span>
     <span class="muted">${ago(x.decidedAt, now)}</span>
@@ -341,13 +354,14 @@ function GaveBack({ x, now, onDismiss }) {
 }
 
 /**
- * The requests of the open session that the gate gave back to its terminal within the last ten minutes: the latest one.
+ * The requests of the open session that the gate gave back to its terminal within the last ten minutes: the latest one,
+ * with whether the session is headless — where one given back was a denial.
  * @param {object|null} d the open session's lite detail
  */
 export function gaveBackOf(d, now) {
   const list = Array.isArray(d?.approvalsDecided) ? d.approvalsDecided : [];
   const back = list.filter((x) => x && (x.decision === 'withdrawn' || x.decision === 'expired') && now - (x.decidedAt ?? 0) < GIVEN_BACK_MS && !kept.dismissed.has(x.id));
-  return back.slice(-1);
+  return back.slice(-1).map((x) => ({ ...x, headless: d?.headless === true }));
 }
 
 /**

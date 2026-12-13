@@ -187,3 +187,117 @@ test('restsOn: an unclear state rests on the run the tower names (unclearRun), t
   const bare = { ...lite.evidence, unclearRun: null };
   assert.equal(restsOn(bare)?.run?.cmd, lite.evidence.last.cmd);
 });
+
+// What the page says of where a directive goes, from web/js/delivery.js (D84): the composer's first line and its closed
+// words, the items under it, the rail. A session as the tower's row or lite detail carries it.
+const NOW = Date.parse('2026-12-13T09:00:00.000Z');
+const S = (state, reason, o = {}) => ({ id: 's1', hooked: true, alive: true, headless: false, entrypoint: 'cli', directives: [], ...o, status: { state, reason, basis: 'observed', ...(o.status ?? {}) } });
+
+test('the composer\'s first line: where a waiting session is answered, else when a directive goes — and, with no hook seen, the general rule (compose.nohook says the rest)', async () => {
+  const { composeLine, closedWords } = await import('../../web/js/notes.js');
+  setLang('ko');
+  assert.deepEqual(composeLine(S('working', 'busy'), NOW), { key: 'dl.now.working' });
+  assert.deepEqual(composeLine(S('working', 'recent_activity', { status: { delegating: true } }), NOW), { key: 'dl.now.agent' });
+  assert.deepEqual(composeLine(S('needs_you', 'question'), NOW), { key: 'compose.waiting.cli' }, 'a question: where it is answered, as before');
+  assert.deepEqual(composeLine(S('needs_you', 'approval'), NOW), { key: 'compose.waiting.approval' });
+  assert.deepEqual(composeLine(S('your_turn', 'turn_done'), NOW), { key: 'dl.now.open' }, 'resting with its terminal open');
+  assert.deepEqual(composeLine(S('your_turn', 'turn_done', { alive: false }), NOW), { key: 'dl.now.closed' });
+  assert.deepEqual(composeLine(S('idle', 'headless_done', { headless: true, alive: false }), NOW), { key: 'dl.now.headless' });
+  assert.deepEqual(composeLine(S('working', 'busy', { hooked: false }), NOW), { key: 'compose.p' });
+  assert.deepEqual(composeLine(S('your_turn', 'turn_done', { wake: { ready: true, until: NOW + 4 * 60_000, ask: null } }), NOW), { key: 'dl.now.wake', vars: { min: 4 } });
+  // Closed, it is one line: when a directive sent now would go, in few words.
+  assert.equal(closedWords(S('your_turn', 'turn_done'), NOW), t('compose.short', { short: t('dl.s.prompt') }));
+  assert.equal(closedWords(S('working', 'busy'), NOW), '지금 보내면 다음 도구 묶음에');
+  assert.equal(closedWords(S('needs_you', 'question'), NOW), '지금 보내면 답한 뒤');
+  assert.equal(closedWords(S('working', 'busy', { hooked: false }), NOW), '지금 보내면 훅이 없어 가지 않음');
+  setLang('en');
+  try { assert.equal(closedWords(S('your_turn', 'turn_done', { alive: false }), NOW), 'sent now: when the session is reopened'); } finally { setLang('ko'); }
+});
+
+test('an item under the composer says when it goes, in the session\'s state: waiting on the next prompt, a reopening, an answer — and an unseen hook as an alarm', async () => {
+  const { itemStanding } = await import('../../web/js/notes.js');
+  setLang('ko');
+  const item = (o) => ({ id: 'x', status: 'pending', when: 'now', queuedAt: NOW - 60_000, rev: 1, text: 'a', ...o });
+  assert.deepEqual(itemStanding(S('your_turn', 'turn_done'), item(), NOW), { text: '⧗ 대기 중 · 다음 프롬프트와 함께', title: t('dl.now.open'), alarm: false });
+  assert.deepEqual(itemStanding(S('working', 'busy'), item({ when: 'turnEnd' }), NOW), { text: '⧗ 대기 중 · 이 턴이 끝나면', title: t('dl.turnEnd.working'), alarm: false });
+  assert.deepEqual(itemStanding(S('your_turn', 'turn_done'), item({ when: 'turnEnd' }), NOW).text, '⧗ 대기 중 · 다음 턴이 끝나면', 'a turn already over: the next one');
+  assert.equal(itemStanding(S('your_turn', 'turn_done'), item({ queuedAt: NOW - 25 * 60_000 }), NOW).text, '⧗ 대기 중 · 다음 프롬프트와 함께 · 25분째 기다림');
+  assert.deepEqual(itemStanding(S('working', 'busy', { hooked: false }), item(), NOW).alarm, true);
+  assert.equal(itemStanding(S('working', 'busy'), item({ when: 'hold' }), NOW).text, t('nt.st.hold'), 'on hold: as it always said');
+  assert.equal(itemStanding(S('working', 'busy'), item({ status: 'held', heldWhy: 'question' }), NOW).text, t('item.held.question'));
+  assert.equal(itemStanding(S('working', 'busy'), item({ status: 'delivered', via: 'PostToolBatch' }), NOW).text, t('nt.st.delivered', { via: t('f.via.PostToolBatch') }));
+});
+
+test('the rail: a queued item says when it goes in the same few words, its sentence on hover; a held one and one kept as they were', async () => {
+  const { pendingOf, pendingWhat, pendingTip } = await import('../../web/js/pending.js');
+  setLang('ko');
+  const d = (o) => ({ ...S('your_turn', 'turn_done'), lastTs: NOW - 60_000, ...o });
+  const items = (o, directives) => pendingOf(d({ ...o, directives }), NOW);
+  const [now, later, kept] = items({}, [{ id: 'a', status: 'pending', when: 'now', text: 'x', queuedAt: 1 }, { id: 'b', status: 'pending', when: 'turnEnd', text: 'y', queuedAt: 2 }, { id: 'c', status: 'pending', when: 'hold', text: 'z', queuedAt: 3 }]);
+  assert.deepEqual([pendingWhat(now), pendingWhat(later), pendingWhat(kept)], [t('dl.s.prompt'), t('dl.s.nextTurn'), t('pg.item.kept')]);
+  assert.equal(pendingTip(now), `${t('pg.pending.queued')} · ${t('dl.now.open')}`);
+  assert.equal(pendingTip(later), `${t('pg.item.turnEnd')} · ${t('dl.turnEnd.resting')}`);
+  assert.equal(pendingTip(kept), null);
+  assert.deepEqual([now.alarm, Boolean(kept.alarm)], [false, false], "a kept one is no alarm: it goes nowhere by design");
+  const [nohook] = items({ hooked: false }, [{ id: 'a', status: 'pending', when: 'now', text: 'x', queuedAt: 1 }]);
+  assert.deepEqual([pendingWhat(nohook), nohook.alarm], [t('dl.s.nohook'), true], 'no hook seen: said, as an alarm');
+  const [asking] = pendingOf({ ...S('needs_you', 'question'), lastTs: NOW, directives: [{ id: 'a', status: 'pending', when: 'now', text: 'x', queuedAt: 1 }] }, NOW);
+  assert.equal(pendingWhat(asking), t('dl.s.answer'));
+  // One a hook has taken is on its way: not when it would go, but waiting to be seen in the transcript, as it said before.
+  const [taken, takenLater] = items({}, [{ id: 'a', status: 'claimed', when: 'now', text: 'x', queuedAt: 1 }, { id: 'b', status: 'claimed', when: 'turnEnd', text: 'y', queuedAt: 2 }]);
+  assert.deepEqual([pendingWhat(taken), pendingWhat(takenLater), pendingTip(taken)], [t('pg.pending.queued'), t('pg.item.turnEnd'), null]);
+});
+
+test('a headless session\'s request the gate gave back was a denial — no terminal asked: the rail, the band\'s head, the ledger say so; one stepped aside from keeps its words', async () => {
+  const { pendingOf, pendingWhat, gaveBackHead, gaveBackWhy } = await import('../../web/js/pending.js');
+  const { gaveBackOf } = await import('../../web/js/approvals.js');
+  const { ledgerOutcome } = await import('../../web/js/flow.js');
+  setLang('ko');
+  const decided = [{ id: 'a1', decision: 'withdrawn', note: 'unwatched', decidedAt: NOW - 1000, head: 'rm -rf build' }, { id: 'a2', decision: 'withdrawn', note: 'passed', decidedAt: NOW - 500, head: 'git push -f' }];
+  const headless = { ...S('idle', 'headless_done', { headless: true, alive: false }), lastTs: NOW - 2000, approvalsDecided: decided };
+  const [unwatched, passed] = pendingOf(headless, NOW);
+  assert.equal(pendingWhat(unwatched), t('pg.pending.gaveBack.headless', { why: gaveBackWhy('unwatched') }));
+  assert.equal(pendingWhat(passed), t('pg.pending.passed', { why: gaveBackWhy('passed') }), 'stepped aside: Claude Code\'s own rules ran it, not a denial of ours');
+  const [expired] = pendingOf({ ...headless, approvalsDecided: [{ id: 'a3', decision: 'expired', note: '', decidedAt: NOW - 800, head: 'make' }] }, NOW);
+  assert.equal(pendingWhat(expired), t('pg.pending.gaveBack.headlessEnded', { why: gaveBackWhy('expired') }), 'expired in a headless session: never "back to the terminal"');
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const why of ['unwatched', 'timeout', 'error', 'expired', null]) {
+      assert.notEqual(gaveBackHead({ why, headless: true }), t('pg.gaveBack.h'), `${lang} ${why}: a headless session has no terminal to give it back to`);
+    }
+  }
+  setLang('ko');
+  const [plain] = pendingOf({ ...headless, headless: false }, NOW);
+  assert.equal(pendingWhat(plain), t('pg.pending.gaveBack', { why: gaveBackWhy('unwatched') }), 'a session with a terminal: given back to it, as before');
+  // The band's head: an explicit map, headless first; the old one-word call still answers as before.
+  assert.equal(gaveBackHead({ why: 'unwatched', headless: true }), t('pg.gaveBack.h.headless'));
+  assert.equal(gaveBackHead({ why: 'timeout', kind: 'gate', headless: true }), t('pg.gaveBack.h.headless'));
+  assert.equal(gaveBackHead({ why: 'passed', headless: true }), t('pg.passed.h'));
+  // Expired (the hook never withdrew it: a hook killed mid-wait, a withdraw that failed after the hook gave up): headless
+  // still wins — no terminal to give it back to — but whether it was a denial is not known, so it is not called one (C10).
+  assert.equal(gaveBackHead({ why: 'expired', headless: true }), t('pg.gaveBack.h.headlessEnded'));
+  assert.equal(gaveBackHead({ why: 'expired', headless: false }), t('pg.gaveBack.h'), 'a session with a terminal: as before');
+  assert.equal(gaveBackHead({ why: 'unwatched', headless: false }), t('pg.gaveBack.h'));
+  assert.deepEqual([gaveBackHead('passed'), gaveBackHead('unwatched'), gaveBackHead(null)], [t('pg.passed.h'), t('pg.gaveBack.h'), t('pg.gaveBack.h')]);
+  // The band gets the session's headlessness with each trace it shows.
+  assert.deepEqual(gaveBackOf(headless, NOW).map((x) => [x.id, x.headless]), [['a2', true]]);
+  assert.deepEqual(gaveBackOf({ ...headless, headless: false }, NOW).map((x) => x.headless), [false]);
+  // The ledger.
+  assert.equal(ledgerOutcome({ kind: 'approval', outcome: 'withdrawn' }, true), t('flow.ap.withdrawn.headless'));
+  assert.equal(ledgerOutcome({ kind: 'approval', outcome: 'withdrawn' }, false), t('flow.ap.withdrawn'));
+  assert.equal(ledgerOutcome({ kind: 'approval', outcome: 'passed' }, true), t('flow.ap.passed'));
+  assert.equal(ledgerOutcome({ kind: 'approval', outcome: 'allow' }, true), t('flow.ap.allow'));
+});
+
+test('what moves an item, and the head of each delivery time\'s group, say where it would go in this session\'s state (D84) — moving it never wakes the session', async () => {
+  const { whenTip } = await import('../../web/js/notes.js');
+  setLang('ko');
+  assert.equal(whenTip(S('needs_you', 'question'), 'now', NOW), t('dl.now.answer'), 'a question: after the answer, not "at the next hook point"');
+  assert.equal(whenTip(S('needs_you', 'question'), 'turnEnd', NOW), t('dl.turnEnd.answer'));
+  assert.equal(whenTip(S('your_turn', 'turn_done'), 'turnEnd', NOW), t('dl.turnEnd.resting'), 'resting: the next turn\'s end, not the next prompt');
+  assert.equal(whenTip(S('your_turn', 'turn_done'), 'now', NOW), t('dl.now.open'));
+  assert.equal(whenTip(S('working', 'busy'), 'hold', NOW), t('dl.hold'));
+  assert.equal(whenTip(S('working', 'busy', { hooked: false }), 'now', NOW), t('dl.nohook'));
+  const wakes = S('your_turn', 'turn_done', { wake: { ready: true, until: NOW + 5 * 60_000, ask: null } });
+  assert.equal(whenTip(wakes, 'now', NOW), t('dl.now.noWake'), 'an item moved to now does not wake the session');
+});
