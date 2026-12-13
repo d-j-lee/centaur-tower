@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import {
   ANSWER_KINDS, MAX_SHOWN, MAX_QUESTIONS, MAX_OPTIONS, MAX_OTHER, MAX_PLAN_NOTE, MAX_DENY_NOTE,
   answerKindOf, checkQuestions, questionText, answersFrom, questionCard, planCard, permissionCard, permissionText,
-  answerCard, inputHash, textProblem, answerOutput,
+  answerCard, inputHash, textProblem, answerOutput, posixNameExpands, psWordAssigns,
 } from '../../src/core/answer.js';
 import { askKind } from '../../src/core/tools.js';
 import { sha256 } from '../../src/core/redact.js';
@@ -1171,4 +1171,61 @@ test('a long command costs in proportion to its length', () => {
   assert.equal(permissionCard('Bash', { command: script(2000) }, HERE).ok, true, 'read to the end');
   const deep = growth(script(2000), script(500), (c) => permissionCard('Bash', { command: c }, HERE));
   assert.ok(deep.ok, deep.detail);
+});
+
+// The two name tests of the removal reading, once regular expressions that backtracked to the square of a long first word
+// (verifier V3-HOOK-1): `/[*?]|\[.*\]|\{.*\}|^=/` for a POSIX command name, `/^[^=\s]*\$[^=\s]*(?:[-+*/%]|\?\?)?=/` for a
+// PowerShell assignment written as one word. They are kept here as the oracle the linear forms must agree with.
+const OLD_POSIX_EXPANDED = /[*?]|\[.*\]|\{.*\}|^=/;
+const OLD_PS_ASSIGNED = /^[^=\s]*\$[^=\s]*(?:[-+*/%]|\?\?)?=/;
+
+test('the removal reading\'s name tests give the verdicts their regular expressions gave: the table, and every short word over the characters they read', () => {
+  const posix = [
+    // [name, expands] — the cases the permission tables hold, the verifier's, and the edges of `.` (no line break)
+    ['rm', false], ['/bin/r?', true], ['/bin/r*', true], ['/usr/bin/r[m]', true], ['{rm,-rf,~}', true], ['=rm', true],
+    ['[', false], ['[[', false], [']', false], ['][', false], ['}{', false], ['r[m', false], ['r{m', false], ['a=b', false],
+    ['[a]b', true], ['{a}', true], ['[\n]', false], ['[\r]', false], ['{ }', false], ['{ }', false], ['[\n[]', true],
+    ['[x\ny]', false], ['a\n=b', false], ['\t[]', true],
+    ['['.repeat(5000), false], ['{'.repeat(5000), false], [`${'['.repeat(5000)}]`, true], [`${'{'.repeat(5000)}}`, true],
+  ];
+  for (const [name, verdict] of posix) {
+    assert.equal(OLD_POSIX_EXPANDED.test(name), verdict, `the table itself: ${JSON.stringify(name.slice(0, 20))}`);
+    assert.equal(posixNameExpands(name), verdict, JSON.stringify(name.slice(0, 20)));
+  }
+  const ps = [
+    // [word, an assignment written as one word]
+    ['$x=1;', true], ['$x=', true], ['$x+=1', true], ['$x-=1', true], ['$x??=1', true], ['$x', false], ['x=1', false],
+    ['$x =1', false], ['a$b=c', true], ['=$x', false], ['$x\t=', false], ['$x =1', false], ['$(a)=1', true], ['$a$b=', true],
+    ['$'.repeat(5000), false], [`${'$'.repeat(5000)}=`, true], ['a$'.repeat(2500), false],
+  ];
+  for (const [word, verdict] of ps) {
+    assert.equal(OLD_PS_ASSIGNED.test(word), verdict, `the table itself: ${JSON.stringify(word.slice(0, 20))}`);
+    assert.equal(psWordAssigns(word), verdict, JSON.stringify(word.slice(0, 20)));
+  }
+  // Every word of up to four characters over what the expressions read, line breaks and other white space among them.
+  const alphabet = ['$', '=', '[', ']', '{', '}', '*', '?', '+', '-', '/', '%', 'a', ' ', '\t', '\n', '\r', ' ', ' '];
+  let words = [''];
+  let checked = 0;
+  for (let length = 1; length <= 4; length += 1) {
+    words = words.flatMap((w) => alphabet.map((c) => w + c));
+    for (const w of words) {
+      if (posixNameExpands(w) !== OLD_POSIX_EXPANDED.test(w)) assert.fail(`posix ${JSON.stringify(w)}`);
+      if (psWordAssigns(w) !== OLD_PS_ASSIGNED.test(w)) assert.fail(`powershell ${JSON.stringify(w)}`);
+      checked += 1;
+    }
+  }
+  assert.equal(checked, 19 + 19 ** 2 + 19 ** 3 + 19 ** 4);
+});
+
+test('a long first word costs in proportion to its length (verifier V3-HOOK-1): a PowerShell run of `$`, a POSIX run of `[` or `{`', () => {
+  const runs = [
+    ['PowerShell', '$'], ['PowerShell', 'a$'], ['Bash', '['], ['Bash', '{'], ['Bash', 'a{'], ['Bash', '${'], ['Bash', '[['],
+  ];
+  for (const [tool, unit] of runs) {
+    const word = (n) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+    const large = word(48_000);
+    assert.ok(large.length < MAX_SHOWN);
+    const r = growth(large, word(12_000), (c) => permissionCard(tool, { command: c }, HERE));
+    assert.ok(r.ok, `${tool} ${unit}: ${r.detail}`);
+  }
 });

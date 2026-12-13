@@ -248,9 +248,23 @@ const PS_UNPLAIN = /[,:]|^@/;              // PowerShell: an array, a splat or `
 // into another name — a glob (`/bin/r?`, `r[m]`, not `[` and `[[`, the test commands), a brace (`{rm,-rf,~}` is `rm -rf ~`),
 // zsh's `=rm` (the path of rm).
 const COMPUTED = /[$`%]/;
-const POSIX_EXPANDED = /[*?]|\[.*\]|\{.*\}|^=/;
 const PS_ASSIGN = /^(?:[-+*/%]|\?\?)?=$/;  // `$x = …`: a PowerShell assignment, whose first word is no command's name
-const PS_ASSIGNED = /^[^=\s]*\$[^=\s]*(?:[-+*/%]|\?\?)?=/;    // `$x=…`, written as one word
+// The two name tests below read a word in one pass. They were the regular expressions /[*?]|\[.*\]|\{.*\}|^=/ and
+// /^[^=\s]*\$[^=\s]*(?:[-+*/%]|\?\?)?=/, which backtrack to the square of a long word with no white space ('$' or '['
+// repeated): a request under the card limit held the tower's event loop for seconds (verifier V3-HOOK-1, D16). The
+// verdicts are theirs, line breaks included (answer-core.test.js holds the two to the old expressions).
+const LINE_BREAK = /[\n\r\u2028\u2029]/;    // what `.` does not match
+const GLOB = /[*?]/;
+const WORD_END = /[=\s]/;
+/** Whether `open` stands before a `close` on one line of `name` (`\[.*\]`): the first `open` of a line decides it. */
+const pairedOnALine = (name, open, close) => name.split(LINE_BREAK).some((line) => { const at = line.indexOf(open); return at >= 0 && line.indexOf(close, at + 1) > at; });
+/** POSIX: whether a shell makes another name of this one — a glob, a bracket or brace pair on one line, zsh's `=cmd`. */
+export const posixNameExpands = (name) => GLOB.test(name) || name.startsWith('=') || pairedOnALine(name, '[', ']') || pairedOnALine(name, '{', '}');
+/**
+ * PowerShell: whether a word is an assignment written as one word (`$x=…`, `$x+=…`, `$x??=…`): the word up to its first
+ * `=` or white space holds a `$`, and what ends it is the `=` (the operator before it is part of that stretch).
+ */
+export const psWordAssigns = (word) => { const end = word.search(WORD_END); return end >= 0 && word[end] === '=' && word.slice(0, end).includes('$'); };
 // What runs commands this reading does not see: programs that run their words, builtins that run a string or bind a name to
 // something else, and the options with which a builtin does (hash -p binds a name to a path, mapfile -C runs a callback).
 const UNSEEN_RUNNERS = new Set(['xargs', 'parallel', 'busybox', 'watch', 'flock', 'script']);
@@ -362,8 +376,8 @@ function runsUnseen(seg, ps) {
   if (POWERSHELLS.has(name) && argv.slice(1).some((w) => PS_ENCODED.test(w))) return true;
   // A name that is not written out may be a remover's — unless it is a PowerShell assignment's target. A POSIX shell also
   // makes a name of a glob, a brace or zsh's `=cmd`.
-  if (!ps && POSIX_EXPANDED.test(name)) return true;
-  return COMPUTED.test(name) && !(ps && (PS_ASSIGN.test(argv[1] ?? '') || PS_ASSIGNED.test(name)));
+  if (!ps && posixNameExpands(name)) return true;
+  return COMPUTED.test(name) && !(ps && (PS_ASSIGN.test(argv[1] ?? '') || psWordAssigns(name)));
 }
 
 /**
