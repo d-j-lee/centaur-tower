@@ -381,7 +381,9 @@ test('telemetry: the Answered line names the request, the outcome and the tower 
   const e = await env(t);
   e.page();
   const q = e.run(question());
-  const qa = await decide(e, 'answer', { picks: [{ options: [1] }, { options: [0], other: 'e2e' }] });
+  // The 'Other' text is one no id, hash or number in the telemetry can contain: request ids end in random hex, and a
+  // short ASCII word like 'e2e' turned up inside one about once in two hundred runs.
+  const qa = await decide(e, 'answer', { picks: [{ options: [1] }, { options: [0], other: '직접 쓴 답 Ω' }] });
   await q;
   const p = e.run(plan({ tool_input: { plan: '비밀 계획: sk-ant-xxxx를 지운다' } }));
   await decide(e, 'reject', { note: '사유는 비밀번호 hunter2' });
@@ -390,7 +392,7 @@ test('telemetry: the Answered line names the request, the outcome and the tower 
   assert.deepEqual(lines.map((a) => [a.event, a.of, a.kind, a.outcome]), [['Answered', 'PreToolUse', 'question', 'answer'], ['Answered', 'PreToolUse', 'plan', 'reject']]);
   assert.deepEqual([lines[0].id, lines[0].towerPid, lines[0].towerPort, lines[0].towerHost, lines[0].towerNonce], [qa.id, process.pid, e.port, null, null]);
   const text = JSON.stringify(events(e.state));
-  for (const secret of ['Blue', 'e2e', 'Which colour', 'sk-ant', '비밀', 'hunter2']) assert.ok(!text.includes(secret), secret);
+  for (const secret of ['Blue', '직접 쓴 답', 'Which colour', 'sk-ant', '비밀', 'hunter2']) assert.ok(!text.includes(secret), secret);
   const pre = events(e.state).filter((x) => x.event === 'PreToolUse');
   assert.deepEqual(pre.map((x) => x.mode), ['default', 'plan']);
   // A mode that is not a plain word is not copied.
