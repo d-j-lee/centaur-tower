@@ -4,8 +4,8 @@
 //               for this cockpit, so it passes the same door as any other actor and is attributed by it (D31).
 //   attach    — a ticket was claimed for a terminal credential. Reads are /api, events /api/stream; acts as above.
 //   read-only — no credential: a local read-only index (as `centaur watch`), the desk's journals re-read each tick, and
-//               glance.json for a waiting approval's rule and times (D30: the request itself never leaves the tower). Every
-//               act is refused here with why.
+//               glance.json for a waiting approval's rule and times (D30: the request itself never leaves the tower) and for
+//               each session's stop (D85: it lives only in the tower). Every act is refused here with why.
 // A port that holds a credential loses the act when its tower stops taking it, says why once ('gone'), and refuses every
 // later act here, without asking the tower again:
 //   revoked     — the tower answered 401: this credential was disconnected or the token rotated. A new one (reattach()).
@@ -19,6 +19,7 @@
 // kept answers go through the door like any act; the 'assist' event says a run started or ended.
 import http from 'node:http';
 import { readGlance } from '../../store/glance.js';
+import { glanceStopOf } from '../../core/fleet.js';
 
 /** A refusal: from the door (`status`, `code` and the body's other fields in `extra`) or from the port itself (`why`). */
 export class PortError extends Error {
@@ -352,6 +353,24 @@ export function readOnlyPort({ index, desk, state, home, now = Date.now, isAlive
   const act = Object.fromEntries(['decide', 'directive', 'editDirective', 'cancelDirective', 'release', 'copied', 'memo', 'editMemo', 'dropMemo',
     'pin', 'confirmPin', 'seen', 'stop', 'unstop', 'presence', 'ackPolicy', 'ticket', 'assist'].map((name) => [name, refuse]));
   let ticks = 0;
+  const glanceNow = () => readGlance(home, { now: now(), ...(isAlive ? { isAlive } : {}) });
+  /**
+   * A stop lives only in the tower's memory (D85), and this desk is read-only: the tower's glance carries each session's
+   * stop as the detail gives it, held here to the glance writer's rule (glanceStopOf: the file can be planted), as
+   * `centaur watch` reads it. A session the glance names none for has the desk's, which is none.
+   */
+  const glanceStops = (glance) => {
+    const stops = new Map();
+    for (const s of glance?.file?.sessions ?? []) { const stop = glanceStopOf(s?.stop); if (stop) stops.set(String(s.id ?? ''), stop); }
+    return stops;
+  };
+  /** The row's stop and stopNote from such a stop, as the index derives them from its desk's (row(): D85, D46). */
+  const withStop = (row, stop) => {
+    if (!stop || row.stop != null || row.stopNote != null) return row;
+    const live = stop.status === 'armed' || stop.status === 'applied';
+    const note = !live ? null : stop.unreached ? 'unreached' : stop.status === 'armed' && stop.agentHits > 0 ? 'agent' : null;
+    return { ...row, stop: live ? stop.status : null, stopNote: note };
+  };
   return {
     mode: 'read-only',
     can,
@@ -359,7 +378,7 @@ export function readOnlyPort({ index, desk, state, home, now = Date.now, isAlive
       const o = index.overview();
       // A waiting request lives only in the tower (D30); the glance says which session waits, by which rule, until when, and
       // what its allow does as its hook filed it (`grants`: true or false, null when the request does not say).
-      const glance = readGlance(home, { now: now(), ...(isAlive ? { isAlive } : {}) });
+      const glance = glanceNow();
       const approvals = [];
       for (const s of glance?.file?.sessions ?? []) {
         for (const a of Array.isArray(s?.approvals) ? s.approvals : []) {
@@ -367,9 +386,16 @@ export function readOnlyPort({ index, desk, state, home, now = Date.now, isAlive
             grants: a?.grants === true || a?.grants === false ? a.grants : null, glance: true });
         }
       }
-      return { sessions: o.sessions, approvals, generatedAt: o.generatedAt, account: o.account ?? null, fleetSince: o.fleetSince ?? null };
+      const stops = glanceStops(glance);
+      const sessions = stops.size ? o.sessions.map((r) => withStop(r, stops.get(r.id))) : o.sessions;
+      return { sessions, approvals, generatedAt: o.generatedAt, account: o.account ?? null, fleetSince: o.fleetSince ?? null };
     },
-    detail: (id) => index.detail(id),
+    async detail(id) {
+      const d = await index.detail(id);
+      if (!d || d.stop) return d;
+      const stop = glanceStops(glanceNow()).get(id);
+      return stop ? { ...d, stop } : d;
+    },
     async approval() { return null; },
     raw: (id, range) => index.raw(id, range),
     async memos(scope) { return desk.memos(scope) ?? []; },
