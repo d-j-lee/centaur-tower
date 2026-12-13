@@ -249,6 +249,62 @@ test('alive and the status read the registry the same way: a finished `claude -p
   assert.deepEqual([k.alive, k.status.state, k.status.reason, k.status.basis], [false, 'idle', 'headless_done', 'observed']);
 });
 
+test('a registry entry that does not read, or a registry folder that does not list, proves nothing gone: alive is null, not false', async () => {
+  const at = T0 + 30 * MIN;
+  // Each case: a running session whose own entry cannot be read here, beside one whose entry reads.
+  const cases = [
+    ['an entry torn mid-write', (id) => `{"pid":4242,"sessionId":"${id}","status":"bu`],
+    ['an entry that names its session another way', (id) => JSON.stringify({ pid: 4242, session_id: id, status: 'busy', pidDomain: here })],
+    ['an entry with no pid to check', (id) => JSON.stringify({ pid: '4242', sessionId: id, status: 'busy', pidDomain: here })],
+    ['an entry that is not an object', () => '[]'],
+  ];
+  for (const [what, entry] of cases) {
+    const running = fake().prompt('go').say('working');
+    const readable = fake().prompt('또').say('working').live('busy', { pidDomain: here });
+    const root = tmpDir('centaur-claude-');
+    writeTree(root, [running, readable]);
+    fs.writeFileSync(path.join(root, 'sessions', '4242.json'), entry(running.id));
+    const state = new State(tmpDir('centaur-home-'), () => at);
+    const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => at }), now: () => at, isAlive: () => true, pidNamespace: () => NS });
+    await index.scan();
+    assert.deepEqual(liveness(index, running.id), [null, false], what);
+    assert.equal(rowOf(index, running.id).status.basis, 'inferred', `${what}: the status does not observe it gone either`);
+    assert.equal((await index.detail(running.id)).alive, null, what);
+    assert.deepEqual(liveness(index, readable.id), [true, true], `${what}: an entry that reads is read as before`);
+  }
+  // A `sessions` that is there but cannot be listed (here a file; a folder this process may not read is the same).
+  const quiet = fake().prompt('go').say('working');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [quiet]);
+  fs.writeFileSync(path.join(root, 'sessions'), '');
+  const state = new State(tmpDir('centaur-home-'), () => at);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => at }), now: () => at, isAlive: () => true, pidNamespace: () => NS });
+  await index.scan();
+  assert.deepEqual(liveness(index, quiet.id), [null, false], 'a registry folder that does not list');
+  assert.equal(rowOf(index, quiet.id).status.basis, 'inferred');
+});
+
+test('when a root turns from checkable to not (or back), the sessions without an entry there change: the scan reports them', async () => {
+  const closed = fake().prompt('go').end('ok');
+  const running = fake().prompt('또').say('working').live('busy', { pidDomain: here });   // its own entry decides it: unchanged
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [closed, running]);
+  const at = T0 + 30 * MIN;
+  const state = new State(tmpDir('centaur-home-'), () => at);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => at }), now: () => at, isAlive: () => true, pidNamespace: () => NS });
+  await index.scan();
+  assert.deepEqual([rowOf(index, closed.id).alive, rowOf(index, running.id).alive], [false, true], 'a registry every entry of which reads: no entry proves it gone');
+  // A session in another pid namespace (a container sharing the config folder) writes its entry: nothing here can be
+  // checked against that root any more.
+  const foreign = path.join(root, 'sessions', '77.json');
+  fs.writeFileSync(foreign, JSON.stringify({ pid: 77, sessionId: 'someone-else', status: 'busy', pidDomain: elsewhere }));
+  assert.deepEqual(await index.scan(), [closed.id]);
+  assert.equal(rowOf(index, closed.id).alive, null);
+  fs.rmSync(foreign);
+  assert.deepEqual(await index.scan(), [closed.id]);
+  assert.equal(rowOf(index, closed.id).alive, false);
+});
+
 // ── the tower's own telemetry lines are not Claude Code's hooks (D86) ───────────────────────────────────────────────
 test('the tower\'s own telemetry lines (Stopped, Answered, Wait) are read but not counted: hook.count, hook.last and hooked skip them', async () => {
   assert.deepEqual([...SYNTHETIC_EVENTS].sort(), ['Answered', 'Stopped', 'Wait']);

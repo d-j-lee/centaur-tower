@@ -645,11 +645,16 @@ export class Index extends EventEmitter {
     for (const root of this.roots) {
       const dir = path.join(root, 'sessions');
       if (!fs.existsSync(dir)) continue;
+      // A root is checkable only if all of it was read: a folder that does not list, or an entry that does not read as
+      // one (torn mid-write, or in a form not seen here), may be a running session's own, and then a missing entry proves
+      // nothing gone.
+      let listed;
+      try { listed = fs.readdirSync(dir, { withFileTypes: true }); } catch { this.registryRoots.set(root, false); continue; }
       let checkableRoot = true;
-      for (const d of listDir(dir)) {
+      for (const d of listed) {
         if (!d.name.endsWith('.json')) continue;
         const r = obj(readJson(path.join(dir, d.name)));
-        if (typeof r.sessionId !== 'string' || !r.sessionId) continue;
+        if (typeof r.sessionId !== 'string' || !r.sessionId) { checkableRoot = false; continue; }
         const pid = Number.isInteger(r.pid) && r.pid > 0 ? r.pid : null;
         // An entry from another pid namespace cannot be checked here. Where this process has no
         // namespace to compare (no /proc: Windows, macOS), any entry written inside Linux is one of those.
@@ -658,9 +663,10 @@ export class Index extends EventEmitter {
         const startedAt = num(r.startedAt) ?? 0;
         let alive = null;
         let checked = true;
-        if (foreign) checkableRoot = false;
+        // No pid to check (none, or not written as a number) is an entry that cannot be checked, like a foreign one.
+        if (foreign || pid === null) checkableRoot = false;
         else {
-          alive = pid !== null && this.isAlive(pid);
+          alive = this.isAlive(pid);
           const started = alive && r.procStart != null ? this.procStartOf(pid) : null;
           if (started != null && String(started) !== asText(r.procStart)) alive = false;   // the pid was reused by another process
           else if (alive && started == null && bootedAt !== null) {
@@ -824,7 +830,13 @@ export class Index extends EventEmitter {
     const listed = this.desk.listDirectives(e.id);
     const directives = (Array.isArray(listed) ? listed : []).map((d) => asText(obj(d).status)[0] ?? '-').join('');
     const pin = obj(this.desk.northStar(e.id));
-    return [e.session.rev, agents, r?.status, r?.alive, r?.checked, r?.updatedAt, e.hook.count, tasks, num(this.desk.approvalsFor(e.id)) ?? 0, e.seen, num(pin.updatedAt) ?? '', pin.confirmed === true, directives, e.stub, e.error, e.runs.signature(), e.intakeStamp ?? ''].join('|');
+    // With no entry of its own, a session's alive (aliveOf) turns from false to null when its root comes to hold what
+    // cannot be checked here — another pid namespace's entry, one that does not read — and back when that goes: the
+    // direction in which a view left behind would call a running session closed (H7). A registry folder that appears
+    // only tells more (null to false; the view catches up at the session's next change), and Claude Code does not
+    // remove it.
+    const unchecked = !r && this.registryRoots.get(e.root) === false;
+    return [e.session.rev, agents, r?.status, r?.alive, unchecked, r?.checked, r?.updatedAt, e.hook.count, tasks, num(this.desk.approvalsFor(e.id)) ?? 0, e.seen, num(pin.updatedAt) ?? '', pin.confirmed === true, directives, e.stub, e.error, e.runs.signature(), e.intakeStamp ?? ''].join('|');
   }
 
   /**
@@ -1016,9 +1028,10 @@ export class Index extends EventEmitter {
    * Whether the session's process runs, as the registry read here tells it (D84, D93). True for a live entry. False
    * where it proves the process gone: an entry whose pid is dead or reused, or no entry in a registry every entry of
    * which can be checked from this process. Null where it cannot tell: an entry from another pid namespace (or written
-   * inside Linux and read where there is no namespace to compare), no entry in a root that holds such entries, or no
-   * registry at all. The status reads the same answer (statusCtx): a row's alive and its status never disagree on
-   * whether the process is gone.
+   * inside Linux and read where there is no namespace to compare) or with no pid to check, no entry in a root that holds
+   * such entries or an entry that does not read (torn, or in a form not seen here), a registry folder that does not
+   * list, or no registry at all. The status reads the same answer (statusCtx): a row's alive and its status never
+   * disagree on whether the process is gone. signature() carries its turn from false to null and back (see there).
    * @returns {true|false|null}
    */
   aliveOf(e) {
