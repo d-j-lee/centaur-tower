@@ -10,7 +10,7 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
-import { handleHook } from '../../src/hooks/hook.js';
+import { handleHook, call } from '../../src/hooks/hook.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SID = '11111111-aaaa-4bbb-8ccc-000000000001';
@@ -186,6 +186,17 @@ test('gate: it can be switched off, and telemetry still records the call for per
   const pre = events(e.state).find((x) => x.event === 'PreToolUse');
   assert.deepEqual([pre.tool_use_id, pre.tool_name, typeof pre.input_hash], ['t9', 'Bash', 'string']);
   assert.ok(!JSON.stringify(pre).includes('git push'), 'the command itself stays out of the spool');
+});
+
+// ── the hook's HTTP call, shared with the waiter (D93) ────────────────────────────────────────────────────
+test('call is exported: it reaches the tower the record names, with the hook\'s header, and refuses a record with no usable port', async (t) => {
+  const e = await env(t, { tower: true });
+  const tower = e.state.towerAlive();
+  e.desk.queueDirective(SID, '테스트부터 돌려줘');
+  const got = await call(tower, 'POST', '/hook/context', { sessionId: SID, via: 'PostToolBatch', want: { directives: true } });
+  assert.deepEqual(got.directives.map((d) => d.text), ['테스트부터 돌려줘'], 'the hook\'s route answered: the call carried x-centaur-hook');
+  await assert.rejects(call({ port: 0 }, 'GET', '/hook/approval/x'), /no usable port/);
+  await assert.rejects(call(tower, 'GET', '/hook/approval/nope?wait=0'), (err) => err.status === 404);
 });
 
 test('the command-line entry point survives garbage input and exits 0 with no output', () => {

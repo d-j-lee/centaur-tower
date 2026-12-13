@@ -217,7 +217,14 @@ export function towerOrigin(tower) {
   return `http://${kind === 4 ? tower.host : kind === 6 ? `[${tower.host}]` : '127.0.0.1'}:${port}`;
 }
 
-async function call(tower, method, route, body, timeoutMs = HTTP_TIMEOUT_MS) {
+/**
+ * One request to the running tower, as a hook makes it: to towerOrigin(tower), marked as the hook's, carrying this copy's
+ * version. Shared with the waiter (src/hooks/waiter.js), which reaches the tower the same way.
+ * @param {{port?:unknown, host?:unknown}} tower its record in the state directory
+ * @param {string} method @param {string} route @param {object|null} [body] @param {number} [timeoutMs]
+ * @returns {Promise<any>} the answer's JSON; throws on no address, no answer or a status that is not 2xx (`err.status`)
+ */
+export async function call(tower, method, route, body, timeoutMs = HTTP_TIMEOUT_MS) {
   const origin = towerOrigin(tower);
   if (!origin) throw new Error('its record names no usable port');
   const v = pluginVersion();
