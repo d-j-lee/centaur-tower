@@ -21,7 +21,7 @@ import crypto from 'node:crypto';
 import { State, isSafeId, DEFAULT_CONFIG, appendOwnFile } from '../store/state.js';
 import { centaurHome } from '../store/paths.js';
 import { normalize } from '../core/normalize.js';
-import { gateCheck } from '../core/gate.js';
+import { gateCheck, isGatedTool } from '../core/gate.js';
 import { endsOnQuestion } from '../core/release.js';
 import { northStarOf, reinjected, watchHead } from '../core/northstar.js';
 import { sequenceFor, allowListed } from './signals.js';
@@ -43,6 +43,12 @@ const AGAIN_CHUNK_BYTES = 16 * 1024;  // reading the remembered line again: most
 const MAX_LINE_BYTES = 1024 * 1024;   // a longer line (a big tool output) is skipped unparsed, by scanning to its newline
 const NEWLINE = 0x0a;
 const NONBLOCK = fs.constants.O_NONBLOCK ?? 0;
+
+// The words an Interrupt input may carry (hooks.md "Interrupt", document grade); anything else is kept as null.
+const INTERRUPT_SOURCES = new Set(['user', 'session', 'system']);
+const INTERRUPT_REASONS = new Set(['stop', 'permission_denied', 'rewind', 'other']);
+const INTERRUPT_VIAS = new Set(['terminal', 'client']);
+const oneOf = (value, words) => (typeof value === 'string' && words.has(value) ? value : null);
 
 const hash = (value) => { try { return crypto.createHash('sha1').update(JSON.stringify(value ?? null)).digest('hex').slice(0, 12); } catch { return null; } };
 
@@ -217,7 +223,14 @@ export function towerOrigin(tower) {
   return `http://${kind === 4 ? tower.host : kind === 6 ? `[${tower.host}]` : '127.0.0.1'}:${port}`;
 }
 
-async function call(tower, method, route, body, timeoutMs = HTTP_TIMEOUT_MS) {
+/**
+ * One request to the running tower, as a hook makes it: to towerOrigin(tower), marked as the hook's, carrying this copy's
+ * version. Shared with the waiter (src/hooks/waiter.js), which reaches the tower the same way.
+ * @param {{port?:unknown, host?:unknown}} tower its record in the state directory
+ * @param {string} method @param {string} route @param {object|null} [body] @param {number} [timeoutMs]
+ * @returns {Promise<any>} the answer's JSON; throws on no address, no answer or a status that is not 2xx (`err.status`)
+ */
+export async function call(tower, method, route, body, timeoutMs = HTTP_TIMEOUT_MS) {
   const origin = towerOrigin(tower);
   if (!origin) throw new Error('its record names no usable port');
   const v = pluginVersion();
@@ -398,8 +411,9 @@ export async function handleHook(input, env = {}) {
       return parts.length ? context(event, parts.join('\n\n')) : null;
     }
     case 'PreToolUse':
+      // The matcher also hands over the question and plan tools: recorded, never the gate's (D88).
       record({ tool_name: input.tool_name, tool_use_id: input.tool_use_id ?? null, input_hash: hash(input.tool_input) });
-      return gate(input, state, sessionId);
+      return isGatedTool(input.tool_name) ? gate(input, state, sessionId) : null;
     case 'PermissionRequest':
       record({ tool_name: input.tool_name, input_hash: hash(input.tool_input) });
       return null;
@@ -431,6 +445,11 @@ export async function handleHook(input, env = {}) {
       const given = active ? directives.filter((d) => d.when === 'turnEnd').slice(0, 1) : directives;
       return given.length ? { decision: 'block', reason: stopText(given) } : null;
     }
+    case 'Interrupt':
+      // The turn was interrupted (Esc, a denial, a rewind). Its output is discarded, so the hook only notes how, in the
+      // listed words and no others (rule 7, D86).
+      record({ source: oneOf(input.source, INTERRUPT_SOURCES), reason: oneOf(input.reason, INTERRUPT_REASONS), via: oneOf(input.via, INTERRUPT_VIAS) });
+      return null;
     case 'StopFailure':
       // The turn ended on an API error. Its output is discarded (only the tab ring is written), so all this hook
       // does is note the error's type: one plain word, never error_details or the rendered message.
