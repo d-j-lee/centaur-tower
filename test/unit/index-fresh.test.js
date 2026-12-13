@@ -72,6 +72,48 @@ test('an MCP server\'s dialog or an interrupt that comes after a long quiet tool
   assert.deepEqual([t.status(mcp), t.status(long)], ['needs_you · elicitation', 'your_turn · interrupted']);
 });
 
+test('an MCP server\'s dialog a background subagent opens after a long quiet call is read, though the main turn is over: MCP input (D86)', async () => {
+  // The main turn ended after it launched a background agent; the agent's MCP call has been quiet for twenty minutes,
+  // past the hot window, when its server opens a dialog. No registry entry says anything of the process.
+  const f = fake().prompt('audit the orders table');
+  f.agent({ type: 'general-purpose', description: 'query orders', background: true, build: (sub) => sub.say('Querying.').pending('mcp__db__query', { sql: 'select 1' }) });
+  f.end('Started a background audit.');
+  const t = await fleetOf([f], { at: f.clock + MIN });
+  assert.equal(t.status(f), 'working · background');
+  t.clock.t = f.clock + 20 * MIN;
+  await t.index.scan();
+  assert.equal(t.status(f), 'working · background');
+  const agentId = t.index.entries.get(f.id).agents.keys().next().value;
+  t.state.appendEvent(f.id, { ts: t.clock.t, event: 'Notification', notification_type: 'elicitation_dialog', agent_id: agentId });
+  await t.index.scan();
+  assert.equal(t.status(f), 'needs_you · elicitation');
+});
+
+test('a subagent\'s dialog is read by either sign of its work: background work launched with no transcript here, a subagent still at it past the open tail\'s window (D86)', async () => {
+  // A background agent whose transcript is not in this tree: only the launch says it works.
+  const away = fake().prompt('audit the orders table');
+  away.agent({ type: 'general-purpose', description: 'query orders', background: true, build: (sub) => sub.say('Querying.').pending('mcp__db__query', { sql: 'select 1' }) });
+  away.end('Started a background audit.');
+  away.agents.length = 0;
+  // A foreground agent the main turn has waited on for seven hours: past the six an open tail is watched for.
+  const long = fake().prompt('migrate the archive');
+  long.agent({ type: 'general-purpose', description: 'copy rows', running: true, build: (sub) => sub.say('Copying.').pending('mcp__db__copy', { table: 'archive' }) });
+  const t = await fleetOf([away, long], { at: Math.max(away.clock, long.clock) + MIN });
+  assert.equal(t.index.entries.get(away.id).agents.size, 0, 'no transcript of its own');
+  t.clock.t = away.clock + 20 * MIN;
+  await t.index.scan();
+  assert.equal(t.status(away), 'working · background');
+  t.state.appendEvent(away.id, { ts: t.clock.t, event: 'Notification', notification_type: 'elicitation_dialog', agent_id: 'a0001' });
+  await t.index.scan();
+  assert.equal(t.status(away), 'needs_you · elicitation');
+  t.clock.t = long.clock + 7 * 60 * MIN;
+  await t.index.scan();
+  assert.equal(t.status(long), 'idle · abandoned');
+  t.state.appendEvent(long.id, { ts: t.clock.t, event: 'Notification', notification_type: 'elicitation_dialog', agent_id: t.index.entries.get(long.id).agents.keys().next().value });
+  await t.index.scan();
+  assert.equal(t.status(long), 'needs_you · elicitation');
+});
+
 /** Counts the stats the scan makes of files in the tower's events folder, by file name. */
 function eventStats(t, home) {
   const dir = path.join(home, 'events');

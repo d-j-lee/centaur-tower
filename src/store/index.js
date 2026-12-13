@@ -891,7 +891,8 @@ export class Index extends EventEmitter {
    * process is not known gone, and it has a usage-limit stop whose wait is not over — the stop src/core/status.js reads,
    * until it rests twelve hours after the reset (rate_limited, resuming, limit_lifted: a quota notice, D87) — or an open
    * tail of a turn (the tail status.js reads, within the blocked window: interrupted, maybe_blocked, an MCP dialog), or an
-   * MCP dialog open, or a stop that is live or still awaited (D85).
+   * MCP dialog open, or work a subagent or the background still does (a subagent's permission prompt or MCP dialog), or a
+   * stop that is live or still awaited (D85).
    */
   reportsMatter(e, now) {
     if (this.aliveOf(e) === false) return false;
@@ -902,6 +903,13 @@ export class Index extends EventEmitter {
     const tailOpen = s.pending.size > 0 || last.kind === 'prompt' || last.kind === 'wake' || last.kind === 'tool_result' || (last.kind === 'assistant' && last.stop === 'tool_use');
     if (tailOpen && now - (s.lastTs ?? 0) < TIMING.blockedMs) return true;
     if (e.hook.elicitSince !== null) return true;
+    // A subagent's permission prompt or its MCP server's dialog comes on this session's events with nothing new in the main
+    // transcript, whose turn may be long over (D86): watched while a subagent is not done (the ones agentsMoved() looks
+    // at) or background work is open as status.js counts it with no live process to ask (backgroundOpen: launched within
+    // the parking threshold). A session with a live registry entry is hot and never asked this.
+    for (const a of e.agents.values()) if (agentState(a.session, now) !== 'completed') return true;
+    const open = (b) => b.endTs === null && backgroundOpen(b.startTs, { now });
+    if (s.background.some(open) || s.agents.some((a) => a.background === true && open(a))) return true;
     const stop = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
     return !!stop && (stop.status === 'armed' || stop.status === 'applied' || this.awaiting(e));
   }
