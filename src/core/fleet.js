@@ -1,8 +1,8 @@
 // The fleet at a glance, computed once for every surface that shows it (D46): the cockpit's footer and title, the
 // status line, `centaur glance`, the page's rack. A glance entry is one session in numbers and short words — its state
 // and how that is known, its loudest signal, its own intention, the tool running, the evidence state, the desk's counts,
-// the ids of its face (D99) — and never a command, a tool's input or anything a hook could take for the human's word: the glance is for display
-// only (D44). What it keeps of a transcript (a title, the session's own words, a tool's name) is masked before it is cut,
+// the ids of its face (D99), in the tower's glance file the stop the tower holds for it (D85, glanceStopOf) — and never a
+// command, a tool's input or anything a hook could take for the human's word: the glance is for display only (D44). What it keeps of a transcript (a title, the session's own words, a tool's name) is masked before it is cut,
 // as every text that is persisted from a session is. No I/O and no clock: the time is the caller's.
 import { redact } from './redact.js';
 
@@ -40,6 +40,34 @@ const FACE_ID = /^[A-Za-z0-9][\w-]{0,31}$/;
  */
 export const faceOf = (f) => (f && typeof f === 'object' && typeof f.kind === 'string' && FACE_ID.test(f.kind) && typeof f.character === 'string' && FACE_ID.test(f.character)
   ? { kind: f.kind, character: f.character } : null);
+
+/** A stop's statuses and outcomes as the desk and the core say them (src/store/desk.js, src/core/flow.js stopOutcome, D85). */
+const STOP_STATUS = new Set(['armed', 'applied', 'ended', 'cancelled', 'expired']);
+const STOP_OUTCOME = new Set(['requested', 'agent', 'applied', 'stopped', 'first', 'failed', 'unconfirmed', 'cancelled', 'expired']);
+/** A hook point a hook took a stop at (PreToolUse, approval), or how a stop ended (stop, rest, timeout): one plain word. */
+const STOP_WORD = /^[A-Za-z]{1,32}$/;
+const ID_MAX = 64;
+const BY_MAX = 80;
+/**
+ * A session's stop as the glance carries it (D85): the detail's stop as the index gives it (src/store/index.js
+ * stopDetail) — what became of it (`outcome`, the one reading every surface says, D46), whether it is not reaching the
+ * session and whether it is still awaited, its hook point, its times and who asked — for the readers that cannot ask the
+ * tower, `centaur watch` first: the stop lives only in the tower's memory. Known words and finite times only, else null
+ * (or 0): the tower's glance writer bounds it so, and a reader holds an entry's stop to the same rule (the file can be
+ * planted; display only, D44). Null for anything that is not a stop.
+ * @param {object|null} s
+ */
+export function glanceStopOf(s) {
+  if (!s || typeof s !== 'object' || !STOP_STATUS.has(s.status) || typeof s.id !== 'string' || !s.id) return null;
+  const time = (v) => (finite(v) ? v : null);
+  const word = (v) => (typeof v === 'string' && STOP_WORD.test(v) ? v : null);
+  return {
+    id: clip(s.id, ID_MAX), status: s.status, outcome: STOP_OUTCOME.has(s.outcome) ? s.outcome : null,
+    unreached: s.unreached === true, awaiting: s.awaiting === true, appliedVia: word(s.appliedVia), agentHits: count(s.agentHits),
+    requestedAt: time(s.requestedAt), appliedAt: time(s.appliedAt), endedAt: time(s.endedAt), endedBy: word(s.endedBy), seenAt: time(s.seenAt),
+    by: typeof s.by === 'string' && s.by ? clip(s.by, BY_MAX) : null,
+  };
+}
 
 /**
  * One session at a glance, from an index row (src/store/index.js summary) and its waiting approval requests. Every number

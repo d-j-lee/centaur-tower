@@ -255,6 +255,64 @@ test('a request the tower waits on shows as the tower\'s glance tells it — the
   });
 });
 
+test('a stop the tower holds shows as the tower\'s glance tells it: each step once, and that it is not reaching the session — press Esc in its terminal — once (D85, D46)', { timeout: 60_000 }, async () => {
+  const f = fake().prompt('결제 모듈을 리팩터링해줘').say('시작합니다.');
+  f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  const out = fakeTTY(160);
+  // The watch reads the glance by its own clock: the machine's, as the tower writes it.
+  await live({ root: [root], home, session: f.id, out, lang: 'ko' }, async ({ told, until }) => {
+    const at = Date.now();
+    // As the tower writes it (glanceFileOf): the detail's stop, on the session's entry. The watch's own desk never holds one.
+    const stop = (o) => ({ id: 'st-1', status: 'armed', outcome: 'requested', unreached: false, awaiting: false, appliedVia: null, agentHits: 0,
+      requestedAt: at, appliedAt: null, endedAt: null, endedBy: null, seenAt: null, by: '페이지', ...o });
+    const glance = (s, n) => writeGlance(home, { schema: GLANCE_SCHEMA, at: at + n, writer: { pid: process.pid, kind: 'tower' }, sessions: [{ id: f.id, label: 'shop-api', state: 'working', stop: s }] }, { now: at + n });
+    const asked = (r) => r.includes(t('f.stop.requested'));
+    const alarm = (r) => r.includes(t('f.stop.unreached'));
+    glance(stop({}), 0);
+    await until(asked);
+    assert.ok(told().some(asked), told().join('\n'));
+    assert.ok(!told().some(alarm), 'reaching it, as far as the tower knows');
+    glance(stop({ unreached: true }), 1);
+    await until(alarm);
+    // The tower keeps saying so: the alarm is told once.
+    glance(stop({ unreached: true, agentHits: 0 }), 2);
+    await new Promise((resolve) => { setTimeout(resolve, 2200); });
+    assert.equal(told().filter(alarm).length, 1, told().join('\n'));
+    assert.equal(told().filter(asked).length, 1, told().join('\n'));
+    // A hook takes it: told, with its hook point.
+    glance(stop({ status: 'applied', outcome: 'applied', appliedVia: 'PostToolBatch', appliedAt: at + 3, unreached: true }), 3);
+    const taken = (r) => r.includes(t('f.stop.applied')) && r.includes(t('f.via.PostToolBatch'));
+    await until(taken);
+    assert.ok(told().some(taken), told().join('\n'));
+    assert.equal(told().filter(alarm).length, 1, 'still once');
+  });
+});
+
+test('watch --once tells a stop the tower\'s glance holds for the session it follows, and nothing of a stop without a glance (D85)', async () => {
+  const f = fake().prompt('결제 모듈을 리팩터링해줘').say('시작합니다.').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const at = Date.parse(f.records.at(-1).timestamp) + 1000;
+  const home = tmpDir('centaur-home-');
+  let text = '';
+  const out = { isTTY: false, write: (x, cb) => { text += x; cb?.(); return true; }, on() {}, off() {} };
+  const once = () => runWatch({ root: [root], home, session: f.id, once: true, lang: 'en', color: false, now: () => at, out });
+  await once();
+  assert.ok(!rows(text).some((r) => r.includes('■')), text);
+  text = '';
+  writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [{ id: f.id, label: 'shop', state: 'working',
+    stop: { id: 'st-9', status: 'armed', outcome: 'requested', unreached: true, awaiting: false, appliedVia: null, agentHits: 0, requestedAt: at - 5000, appliedAt: null, endedAt: null, endedBy: null, seenAt: null, by: 'page' } }] }, { now: at });
+  await once();
+  setLang('en');
+  const shown = rows(text);
+  assert.equal(shown.filter((r) => r.includes(t('f.stop.requested'))).length, 1, shown.join('\n'));
+  assert.equal(shown.filter((r) => r.includes(t('f.stop.unreached'))).length, 1, shown.join('\n'));
+  setLang('ko');
+});
+
 test('watch --once tells a session the tower holds an approval for as waiting on the human, in its header and its live line (D46)', async () => {
   const f = fake().prompt('배포해줘').pending('Bash', { command: 'git push --force origin main' });
   const root = tmpDir('centaur-claude-');

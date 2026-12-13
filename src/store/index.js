@@ -1437,6 +1437,12 @@ export class Index extends EventEmitter {
     return e ? this.row(e) : null;
   }
 
+  /** One session's stop as its detail has it (stopDetail), or null: what the tower's glance carries for a watch (D85). */
+  stopDetailOf(id) {
+    const e = this.entries.get(id);
+    return e ? this.stopDetail(e) : null;
+  }
+
   /** The session's cost: live from a current intake, else the last known (the transcript's record, the last intake). */
   costOf(e) {
     const live = num(this.liveIntake(e)?.cost.usd);

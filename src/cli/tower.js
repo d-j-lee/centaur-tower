@@ -191,6 +191,7 @@ export function glanceFileWithFaces({ index, faces = null, ...rest }) {
   const faced = !faces ? index : {
     overview: () => { const view = index.overview(); return { ...view, sessions: view.sessions.map((row) => ({ ...row, face: faces(row) })) }; },
     account: (now) => index.account(now),
+    stopDetailOf: (id) => index.stopDetailOf(id),
   };
   return glanceFileOf({ index: faced, ...rest });
 }
