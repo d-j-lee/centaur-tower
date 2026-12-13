@@ -14,9 +14,10 @@
   --alarm: #c93b2a; --alarm-ink: #a8301f; --alarm-wash: #fbe3de;
   --tab-ink: #ffffff; --tab-ink-strong: #1b2226;
   /* the accent's place (D98): the focus ring, a link's underline, a markdown link's letters, the outline of what is chosen.
-     The tower's own value is the ink of the palette shown — the page as in 0.4.0, a dj theme's ink when one is laid on
-     (web/dj/theme.css sets --ink, and no accent yet) — until a theme sets its own. Declared here once: the dark blocks
-     change --ink, and the accent follows it. Never a fill, a band, a wash or a state's mark (D78). */
+     The tower's own value is the ink of the palette shown — a dj theme's ink when one is laid on (web/dj/theme.css sets
+     --ink, and no accent yet) — until a theme sets its own. So the ring and the outline of what is chosen are drawn as in
+     0.4.0; a link's underline is now the ink (0.4.0: the text's own colour). Declared here once: the dark blocks change
+     --ink, and the accent follows it. Never a fill, a band, a wash or a state's mark (D78). */
   --accent: var(--ink); --accent-ink: var(--ink);
   --font: "B612", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Noto Sans CJK KR", system-ui, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", "D2Coding", Consolas, "Noto Sans Mono CJK KR", monospace;

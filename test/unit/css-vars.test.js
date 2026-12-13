@@ -34,7 +34,8 @@ const PINNED = [
   '--board', '--rail', '--paper', '--inset', '--ink', '--pencil', '--faint', '--rule',
   '--hold', '--hold-ink', '--hold-wash', '--air', '--air-ink', '--air-wash', '--land', '--land-ink', '--land-wash',
   '--park', '--park-ink', '--alarm', '--alarm-ink', '--alarm-wash', '--tab-ink', '--tab-ink-strong',
-  // the accent's place (D98): the tower's own value is its ink, so a page without the bridge's accent looks as in 0.4.0
+  // the accent's place (D98): the tower's own value is its ink, so without the bridge's accent the ring and the outline of
+  // what is chosen are drawn as in 0.4.0; a link's underline is now the ink (0.4.0: the text's own colour)
   '--accent', '--accent-ink',
   // the tower's own, which the bridge leaves alone (its contract's ignoreVars)
   '--font', '--mono', '--state', '--state-ink', '--state-wash', '--rack-top', '--rail-top', '--top-gap',
