@@ -295,7 +295,7 @@ export class Desk {
     this.wakeHandWaits = new Map();     // session → hand-overs waiting for its waiter's next poll
     this.wakeHands = new Map();         // session → when it was woken (the desk's clock), the newest last: the streak
     this.wakeOpened = new Map();        // session → when a main hook point other than Stop last came (the desk's clock)
-    this.wakeTyped = new Map();         // session → when a prompt not the tower's (UserPromptSubmit) last came (the desk's clock)
+    this.wakeTyped = new Map();         // session → when any prompt (UserPromptSubmit) last came, the woken turn's own too (the desk's clock)
     this.wakeTold = new Map();          // session → Map(item id → when a prompt whose wake text names it came: the hook says so)
     this.stopEnds = new Map();          // session → { endKey, continued, stopActive, at }: its last Stop's key, whether it continued the turn (C17), and whether it followed one
     this.notes = new Notes({ state, clock, readOnly });
@@ -1686,7 +1686,8 @@ export class Desk {
    * Its own prompt says so outright, of the items it names (noteHookPoint 'Wake'). Otherwise another turn must not explain what shows: no record
    * the transcript names opened a turn since the hand-over's mark (`openTs`: the newest record that opened a turn,
    * src/core/session.js lastTurnOpenTs — the human's prompt, a notification; a wake's reminder normalize reads delivers by
-   * its marker instead), and no prompt that is not the tower's (UserPromptSubmit) came since the hand-over. An unconfirmed
+   * its marker instead), and no prompt came since the hand-over that does not name this item (UserPromptSubmit, or a
+   * woken turn's for other items). An unconfirmed
    * one comes to woken on the newer answer (F2) or its own prompt, never on another hook point alone. The transcript's
    * times are compared with each other, the desk's with the desk's.
    * @param {{woke?:Set<string>, turnTs?:number|null, openTs?:number|null, resting?:boolean}} o

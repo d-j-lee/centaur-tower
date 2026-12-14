@@ -164,8 +164,8 @@ test('sidechain records stored inline in the main transcript do not disturb the 
 
 test('a local slash command is neither an intent nor an open turn', () => {
   const f = fake().prompt('리팩터링해줘').end('끝');
-  f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '<command-name>/model</command-name><command-message>model</command-message><command-args>opus</command-args>' } });
-  f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '<local-command-stdout>Set model to opus</local-command-stdout>' } });
+  f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '<command-name>/model</command-name><command-message>model</command-message><command-args>model-a</command-args>' } });
+  f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '<local-command-stdout>Set model to model-a</local-command-stdout>' } });
   const s = load(f);
   assert.deepEqual(s.intents.map((i) => i.text), ['리팩터링해줘']);
   assert.deepEqual([s.last.kind, s.last.stop], ['assistant', 'end_turn']);

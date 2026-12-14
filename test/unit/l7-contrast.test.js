@@ -148,7 +148,7 @@ test('the accent\'s places read (D98): --accent, a ring and an outline, at 3:1 o
   assert.deepEqual(wrong, []);
 });
 
-test('the accent is the ink of the palette shown, until a theme sets its own (D98): the tower\'s accent follows --ink, so with dj\'s theme laid on — its ink, no accent of its own yet — rings and outlines are drawn in the theme\'s ink, as in 0.4.0', () => {
+test('the accent is the ink of the palette shown, until a theme sets its own (D98): the tower\'s accent follows --ink in each palette, and so does the accent of a laid-on theme that sets none (the dj bridge today sets its own, and is skipped)', () => {
   const themeSetsAccent = /--accent(-ink)?\s*:/.test(uncommented(THEME));
   for (const [name, p] of PALETTES) {
     if (name.includes('theme.css') && themeSetsAccent) continue;
@@ -177,7 +177,7 @@ test('lab() and deltaE76: white is L* 100, black 0, and a colour is 0 from itsel
   assert.equal(deltaE76('#5db3a0', '#45be9b').toFixed(1), '13.1');
 });
 
-test('the dj theme\'s accent stands apart from the state signals (D98, dj C-069): CIE76 ΔE ≥ 10 from --hold, --air, --land and --alarm in each mode — a ring is never read as a state', () => {
+test('the dj theme\'s accent stands apart from the state signals in hue (D98, dj C-069): CIE76 ΔE ≥ 10 from --hold, --air, --land and --alarm in each mode, for typical colour vision. Its brightness is close to --land and --air in dark mode, so for other eyes what keeps a ring from reading as a state is where it is drawn: an outline or an underline, never a fill, a band, a wash or a state\'s mark (D78)', () => {
   const wrong = [];
   for (const [name, theme, k] of THEMES.filter(([name]) => name.includes('theme.css'))) {
     for (const signal of ['hold', 'air', 'land', 'alarm']) {

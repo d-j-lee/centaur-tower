@@ -302,11 +302,11 @@
 - **붙는 곳**: 데스크의 멈춤 기록과 훅의 멈춤 확인. 턴을 넘어 남는 멈춤이 된다.
 - **먼저 확인할 것**: 백그라운드 작업을 멈추는 길은 모델이 부르는 `TaskStop`(GROUND-TRUTH §2)과 터미널의 사람 몫이다. 관제탑이 공식 훅으로 그것을 멈추는 길이 있는지부터 찾는다. 멈춤은 데스크에만 있으므로(D6) 관제탑이 꺼지면 함께 사라진다. 사람이 터미널에서 이어 가는 것을 막지 않아야 한다.
 
-## S56. 깨우기 대기자를 `SessionStart`와 `idle_prompt`에서도 띄운다
+## S56. 깨우기 대기자를 `SessionStart`(resume)에서도 띄운다
 
 - **왜**: 대기자는 `Stop` 훅의 둘째 훅으로만 떠서, `Stop`이 돌지 않은 쉼(Esc, API 오류, 사용 한도로 끝난 턴)과 대기자의 창이 지난 쉼은 깨울 수 없다. 대기자와 깨울 수 없는 까닭은 [ARCHITECTURE의 깨우기](ARCHITECTURE.md#깨우기)에 있다.
-- **붙는 곳**: `hooks/hooks.json`의 `SessionStart`(resume)와 `Notification`(`idle_prompt`)에 대기자 줄, 데스크의 대기자 기록(`src/store/desk.js`).
-- **먼저 확인할 것**: 그 이벤트의 `asyncRewake`가 쉬는 세션을 깨우는지(문서에 없다). 한 세션에 대기자가 둘 서지 않게 하는 법. 세션마다 node가 하나 더 떠 있는 비용(D94의 까닭). `Stop`에서 띄운 대기자의 실측(D94의 다시 볼 때, [실측 시나리오](VERIFICATION.md#050의-단계)의 깨우기 무리)이 먼저다.
+- **붙는 곳**: `hooks/hooks.json`의 `SessionStart`(resume)에 대기자 줄, 데스크의 대기자 기록(`src/store/desk.js`). `Notification`(`idle_prompt`)은 붙는 곳이 아니다: 문서가 그 이벤트의 종료 코드를 버린다고 D93이 적었다(버린 것).
+- **먼저 확인할 것**: `SessionStart`의 `asyncRewake`가 쉬는 세션을 깨우는지(문서에 없다). 한 세션에 대기자가 둘 서지 않게 하는 법. 세션마다 node가 하나 더 떠 있는 비용(D94의 까닭). `Stop`에서 띄운 대기자의 실측(D94의 다시 볼 때, [실측 시나리오](VERIFICATION.md#050의-단계)의 깨우기 무리)이 먼저다.
 
 ## S57. 깨우기를 기본으로 켠다
 
