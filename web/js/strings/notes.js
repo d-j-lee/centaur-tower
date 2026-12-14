@@ -102,7 +102,7 @@ export const ko = {
   // nothing seen once the session rested again — for the human to wake or queue again, never sent again by itself.
   'nt.st.waking': '⇢ 깨우는 중 · 대기자에게 넘김 — 새 턴이 열리면 깨움(추정), 기록에 보이면 전달됨',
   'nt.st.woken': '⇢ 깨움(추정) · 새 턴이 열림 — 표식은 아직 기록에서 못 봄',
-  'nt.st.unconfirmed': '깨움 확인 못 함 — 새 턴도 표식도 보지 못했습니다. 저절로 다시 보내지 않습니다: 다시 깨우거나 다시 넣으세요',
+  'nt.st.unconfirmed': '깨움 확인 못 함 — 깨운 턴의 흔적을 확인하지 못했습니다. 저절로 다시 보내지 않습니다: 다시 깨우거나 다시 넣으세요',
 };
 export const en = {
   'nt.send.turnEnd': 'At turn end', 'nt.send.hold': 'Keep on hold', 'nt.send.keys': 'Ctrl+Enter now · Alt+Enter at turn end',
@@ -196,5 +196,5 @@ export const en = {
   'cl.away.answer.notified': 'Questions and plans come to the tower only while someone watches this page or a hidden tab with notifications is open. With only a terminal watching, or nobody, they are asked in the terminal.',
   'nt.st.waking': '⇢ waking · handed to the waiter — woken (inferred) once a turn opens, delivered once the transcript shows it',
   'nt.st.woken': '⇢ woken (inferred) · a turn opened — its marker not seen in the transcript yet',
-  'nt.st.unconfirmed': 'wake not confirmed — neither a new turn nor its marker was seen. It is not sent again by itself: wake it again or queue it again',
+  'nt.st.unconfirmed': 'wake not confirmed — no sign of the woken turn could be told. It is not sent again by itself: wake it again or queue it again',
 };

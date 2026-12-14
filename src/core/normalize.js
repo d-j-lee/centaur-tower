@@ -282,7 +282,8 @@ function normalizeUser(raw, base, mask) {
   const fromTask = origin === 'task-notification';
   // A wake's reminder, read in every shape that is not the human's own typing: a record whose origin is the human's is
   // one they typed (measured), whatever it begins with (W4 F3); so is the prompt of `claude -p` (no origin, turnOrigin
-  // "sdk", measured: below) — the tower wakes no headless session (Desk.armWake), so no wake comes there (FA-5).
+  // "sdk", measured: below). A headless session gets a waiter only while background work is left (Desk.armWake), and a
+  // woken turn written in that shape is then not read as one — the cautious side, measured shapes first (FA-5, D93).
   const typed = origin === 'human' || (!origin && raw.turnOrigin === 'sdk');
   const woke = !typed && wakeIn(text);
   // In a record nobody can have typed — one with an origin of its own, or one Claude Code injected — the wake's text with
