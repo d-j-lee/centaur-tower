@@ -739,7 +739,7 @@ export async function runCockpit(opts = {}) {
       if (e.sid) dirty.add(e.sid);
       setHint(sent);
       redraw();
-    }, (err) => { setHint(t('ck.failed', { why: refusalOf(err) })); redraw(); }));
+    }, (err) => { setHint(t('ck.failed', { why: refusalOf(err, String, rowById.get(e.sid) ?? null) })); redraw(); }));
   }
 
   // ── the ticket a person types to attach again (A)

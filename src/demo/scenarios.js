@@ -373,9 +373,9 @@ const DEMO_HARD_SEC = 3600;
  * The live demo's fake waiter (D93, I7): what a real one (src/hooks/waiter.js) does at a resting session's Stop, done
  * through the desk itself — arms with it (armWake), keeps polling it more often than a waiter is taken for gone
  * (pollWake), and when the desk hands it directives, does what a woken Claude Code would leave behind: the waiter's
- * telemetry line that it woke with them (`Wait`, phase `woke`), a turn that opens — woken (inferred) — and then the hook
- * output with their markers (the shape a wake's text takes in a transcript is not measured: inferred, I6) and the
- * turn's end, which arms the next waiter. It arms with the transcript as it stands — its newest assistant record, and no
+ * telemetry line that it woke with them (`Wait`, phase `woke`), then the turn that wake opens — its reminder with their
+ * markers as a plain user record (where a wake's text lands is not measured: this is the shape src/core/normalize.js
+ * reads as the tower's, isWakeText, I6), the answer, and the turn's end, which arms the next waiter. It arms with the transcript as it stands — its newest assistant record, and no
  * prompt newer than its newest user record — as the tower's own route arms a real waiter (the index's wakeArmFacts):
  * armed with none, the tower's first read would take the rest for a new turn and close the waiter. Waking is turned on in
  * the demo's own policy (its scratch home; D94 keeps it off everywhere else). A desk without armWake (a tower before the
@@ -405,16 +405,11 @@ export function startWaiter({ root, desk, state, session, pollMs = DEMO_POLL_MS,
   };
   const woke = (items, ack) => {
     try { state.appendEvent(session.id, { event: 'Wait', phase: 'woke', ids: items.map((d) => d.id) }); } catch { /* observed nothing */ }
-    // The turn opens: woken (inferred), its marker not seen yet.
-    later(stepMs, () => append((s) => s.say('관제탑에서 온 지시를 확인했습니다. 진행합니다.')));
-    // The hook output with the markers, then the turn's end: delivered, and the session rests again with a new waiter.
+    // The turn the wake opens: its reminder carries the markers (delivered), then the answer.
+    later(stepMs, () => append((s) => s.promptRaw(wakeText(items, ack)).say('관제탑에서 온 지시를 확인했습니다. 진행합니다.')));
+    // The turn's end: the session rests again with a new waiter.
     later(stepMs * 4, () => {
-      append((s) => {
-        const a = s.base('attachment');
-        a.attachment = { type: 'hook_async_rewake', hookEvent: 'Stop', hookName: 'Stop', content: wakeText(items, ack) };
-        s.records.push(a);
-        s.end('지시대로 정리했습니다. 다음 지시를 기다립니다.');
-      });
+      append((s) => s.end('지시대로 정리했습니다. 다음 지시를 기다립니다.'));
       later(stepMs, arm);
     });
   };

@@ -8,7 +8,7 @@ import { ago, count, explain, hiddenIn, legibleText, marked } from './format.js'
 import { api, isSnapshot } from './api.js';
 import { nameText } from './rack.js';
 import { composeActions, ctrlEnterOf, deliveryOf, resumeAid, waitingWords } from './delivery.js';
-import { WAKE_WHY_WORDS, wakeNotes } from './ledger.js';
+import { wakeNotes, wakeRefusal } from './ledger.js';
 import { REFUSAL_WORDS, deepLinkOf, launchWhy } from './deeplink.js';
 
 // The tower's own limit (MAX_TEXT in src/store/desk.js). The memo and pool fields never hold more than a save can carry.
@@ -233,24 +233,14 @@ export function itemStanding(d, x, now) {
   return { text: tOr(`dir.${x.status}`, x.status) };
 }
 
-/** The reasons whose words carry a figure of the row's (src/core/wake.js wakeState vars: {v} {min} {n}). */
-const WAKE_WHY_FIGURE = { old_claude: 'v', expired: 'min', evicted: 'n' };
 /**
- * Why a send or a wake was refused, in words. A wake the tower would not take now (409 wake_not_ready) is said by the
- * reason it gave (`why`, I3) in the words the composer's line has for it (web/js/ledger.js WAKE_WHY_WORDS) — never the
- * list of guesses its code alone allows (lesson 8). A reason whose words carry a figure takes the row's, where the row
- * says the same reason; where neither the answer nor the row carries it, and for any other refusal, the tower's code says
- * it (explain).
+ * Why a send or a wake was refused, in words: a wake the tower would not take now by the reason it gave (web/js/ledger.js
+ * wakeRefusal, I3), any other refusal by the tower's code (explain).
  * @param {Error & {code?:string|null, why?:string|null}} e @param {object|null} d the session as the page has it
  * @returns {string}
  */
 export function refusalWords(e, d) {
-  const why = e?.code === 'wake_not_ready' && typeof e.why === 'string' && Object.hasOwn(WAKE_WHY_WORDS, e.why) ? e.why : null;
-  if (!why) return explain(e);
-  const vars = d?.wake?.why === why && d.wake.vars && typeof d.wake.vars === 'object' ? d.wake.vars : null;
-  const figure = WAKE_WHY_FIGURE[why];
-  if (figure && (vars?.[figure] === undefined || vars[figure] === null)) return explain(e);
-  return t(WAKE_WHY_WORDS[why], vars ?? undefined);
+  return wakeRefusal(e?.code, e?.why, d?.wake) ?? explain(e);
 }
 
 /** The item's wake button by what the human must have read of the turn's end first (an explicit map, C7). */

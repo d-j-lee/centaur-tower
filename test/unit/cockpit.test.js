@@ -2127,3 +2127,20 @@ test('an attached cockpit prints answering\'s alarm as the tower raises it, in t
     assert.ok(!shown(out.text.slice(before)).some((r) => r.includes(t('ck.alarm', { text: 'tower_file' }))), 'never the alarm\'s bare name');
   } finally { await cockpit.stop(); await tower.stop(); }
 });
+
+test('refusalOf: a wake the tower would not take now is said by the reason it gave, as the page says it (I3, D46) — the row\'s figure where the row says the same reason', () => {
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const notReady = (why) => ({ status: 409, code: 'wake_not_ready', message: 'this session cannot be woken right now', extra: { code: 'wake_not_ready', why } });
+    assert.equal(refusalOf(notReady('lost')), t('wake.why.lost'), lang);
+    assert.equal(refusalOf(notReady('stopping')), t('wake.why.stopping'));
+    assert.notEqual(refusalOf(notReady('lost')), t('err.code.wake_not_ready'), 'not the list of guesses the code alone allows');
+    // A reason whose words carry a figure: the row's, where the row says it; else the tower's code.
+    assert.equal(refusalOf(notReady('expired'), String, { wake: { why: 'expired', vars: { min: 60 } } }), t('wake.why.expired', { min: 60 }));
+    assert.equal(refusalOf(notReady('expired')), t('err.code.wake_not_ready'));
+    assert.equal(refusalOf(notReady('a_word_from_later')), t('err.code.wake_not_ready'));
+    // The port's own reason still comes first.
+    assert.equal(refusalOf({ why: 'unreachable', message: 'x', extra: { why: 'lost' }, code: 'wake_not_ready' }), t('ck.why.unreachable.short'));
+  }
+  setLang('ko');
+});

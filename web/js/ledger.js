@@ -100,6 +100,25 @@ export const WAKE_WHY_WORDS = {
   unknown_process: 'wake.why.unknown_process', stopping: 'wake.why.stopping', expired: 'wake.why.expired', lost: 'wake.why.lost',
   evicted: 'wake.why.evicted', moved: 'wake.why.moved', not_armed: 'wake.why.not_armed',
 };
+
+/** The reasons whose words carry a figure of the row's (src/core/wake.js wakeState vars: {v} {min} {n}). */
+const WAKE_WHY_FIGURE = { old_claude: 'v', expired: 'min', evicted: 'n' };
+/**
+ * A wake the tower would not take now (409 wake_not_ready), in the words the composer's line has for the reason it gave
+ * (`why`, I3) — never the list of guesses its code alone allows (lesson 8). The page and the cockpit say it alike (D46).
+ * A reason whose words carry a figure takes the row's (`rowWake`, the session's `wake` as the screen has it) where the
+ * row says the same reason. Null where the answer names no reason these words know, or a figure neither carries: the
+ * tower's code says it then.
+ * @param {string|null|undefined} code @param {unknown} why @param {{why?:string, vars?:object}|null|undefined} rowWake
+ * @returns {string|null}
+ */
+export function wakeRefusal(code, why, rowWake) {
+  if (code !== 'wake_not_ready' || typeof why !== 'string' || !Object.hasOwn(WAKE_WHY_WORDS, why)) return null;
+  const vars = rowWake?.why === why && rowWake.vars && typeof rowWake.vars === 'object' ? rowWake.vars : null;
+  const figure = WAKE_WHY_FIGURE[why];
+  if (figure && (vars?.[figure] === undefined || vars[figure] === null)) return null;
+  return t(WAKE_WHY_WORDS[why], vars ?? undefined);
+}
 /** From this many wakes without a prompt of the human's the composer warns (src/core/wake.js WAKE_STREAK_WARN: a test holds them equal). */
 export const WAKE_STREAK_WARN = 7;
 /** The rests a wake may end (src/core/wake.js resting): a test holds them equal. */

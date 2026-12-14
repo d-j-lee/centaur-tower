@@ -103,12 +103,15 @@ test('the fake waiter arms with the desk, polls it well inside a waiter\'s lost 
     // The waiter's line, as src/hooks/waiter.js writes it.
     const events = fs.readFileSync(state.eventsFile(session.id), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     assert.ok(events.some((e) => e.event === 'Wait' && e.phase === 'woke' && JSON.stringify(e.ids) === '["d-wake-1"]'), JSON.stringify(events.slice(-3)));
-    // The turn it opened, then the markers and its end: what the index reads as woken, then delivered.
+    // The turn the wake opened: its reminder first, as a plain user record — the shape normalize reads as the tower's
+    // (not measured, I6) — then the answer and the turn's end. Its markers say the directive reached the session.
     const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-    const hook = lines.find((r) => r.type === 'attachment' && r.attachment?.type?.startsWith('hook_'));
-    assert.ok(hook, 'the hook output is in the transcript');
-    assert.ok(hook.attachment.content.startsWith(WAKE_HEADER) && hook.attachment.content.includes('[centaur:directive:d-wake-1]\n사이드바 링크도 확인해줘'));
-    assert.ok(lines.findIndex((r) => r.type === 'assistant') < lines.indexOf(hook), 'the turn opened before its marker was seen');
+    const reminder = lines.find((r) => r.type === 'user' && typeof r.message?.content === 'string' && r.message.content.startsWith(WAKE_HEADER));
+    assert.ok(reminder, 'the wake\'s reminder is in the transcript');
+    assert.ok(reminder.message.content.includes('[centaur:directive:d-wake-1]\n사이드바 링크도 확인해줘'));
+    assert.equal(lines.some((r) => r.type === 'attachment' && r.attachment?.type?.startsWith('hook_')), false, 'no invented hook record');
+    const after = lines.slice(lines.indexOf(reminder) + 1);
+    assert.ok(after.some((r) => r.type === 'assistant'), 'the turn it opened answers after it');
     assert.equal(lines.at(-1).type, 'assistant');
     // Resting again: a new waiter, armed with the turn the wake opened.
     assert.equal(desk.calls.arm.length, 2);

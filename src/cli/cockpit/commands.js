@@ -3,6 +3,7 @@
 // is written would arrive, the confirm line's "what" naming its target and effect. The browser is src/cli/browser.js's.
 import { t, tOr } from '../../../web/js/i18n.js';
 import { deliveryOf, stopOf } from '../../../web/js/delivery.js';
+import { wakeRefusal } from '../../../web/js/ledger.js';
 import { wakeNotes } from '../../../web/js/ledger.js';
 import { LAUNCH_WORDS, REFUSAL_WORDS, launchWhy, reopenLink } from '../../../web/js/deeplink.js';
 import { WHEN } from '../../store/desk.js';
@@ -49,12 +50,16 @@ const whenWord = (when) => tOr(`f.when.${when}`, String(when ?? ''));
 
 /**
  * Why an act was refused, in the cockpit's words: the port's own reason (`why`: revoked, unreachable, read-only, ...) as
- * the footer says it, else the tower's refusal by its code, else what the error says. Every refusal the cockpit shows —
- * the C row and the approval window alike — is worded here. `raw` draws text that came from outside (the error's own
- * message, an unknown code): the approval window passes its exact().
+ * the footer says it, else a wake the tower would not take now by the reason its answer gave (`extra.why`, as the page
+ * says it: web/js/ledger.js wakeRefusal; `row` is the session as the cockpit has it, for a reason's figure), else the
+ * tower's refusal by its code, else what the error says. Every refusal the cockpit shows — the C row and the approval
+ * window alike — is worded here. `raw` draws text that came from outside (the error's own message, an unknown code):
+ * the approval window passes its exact().
  */
-export function refusalOf(err, raw = String) {
+export function refusalOf(err, raw = String, row = null) {
   if (err?.why) return tOr(`ck.why.${err.why}.short`, raw(err.message ?? err.why));
+  const woke = wakeRefusal(err?.code, err?.extra?.why, row?.wake);
+  if (woke) return woke;
   if (err?.code) return tOr(`err.code.${err.code}`, raw(err.message ?? err.code));
   return raw(err?.message ?? err);
 }
