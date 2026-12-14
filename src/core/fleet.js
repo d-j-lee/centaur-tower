@@ -50,6 +50,26 @@ const STOP_WORD = /^[A-Za-z]{1,32}$/;
 const ID_MAX = 64;
 const BY_MAX = 80;
 /**
+ * The kinds of a request answered from the tower (D91): a question, a plan, Claude Code's own permission check. A glance
+ * entry's waiting request carries its kind as one of these words only (K9) — a word, like its rule, never its text (D44,
+ * rule 7) — so every surface that reads the glance words it as the attached cockpit does; a gate request carries none.
+ */
+const GLANCE_KINDS = new Set(['question', 'plan', 'permission']);
+/** A waiting request's kind as a glance keeps it and a reader takes it (the file can be planted): one of GLANCE_KINDS, else null. */
+export const glanceKind = (a) => (a && typeof a.kind === 'string' && GLANCE_KINDS.has(a.kind) ? a.kind : null);
+/**
+ * The waiting requests a fleet's counts tell apart from its approvals (K9): a question and a plan, answered on the tower's
+ * page, as the attached cockpit counts them (ck.answer.page) — a permission check is among the approvals, as its approval
+ * window's tab counts it. A gate request has no kind, so with answering off the counts are as they were.
+ */
+const ON_PAGE = new Set(['question', 'plan']);
+/** How many of an entry's waiting requests are the approvals (`approvals`) and how many are answered on the page (`asks`). */
+export function waitsOf(e) {
+  const list = Array.isArray(e?.approvals) ? e.approvals : [];
+  const asks = list.filter((a) => ON_PAGE.has(glanceKind(a))).length;
+  return { approvals: list.length - asks, asks };
+}
+/**
  * A session's stop as the glance carries it (D85): the detail's stop as the index gives it (src/store/index.js
  * stopDetail) — what became of it (`outcome`, the one reading every surface says, D46), whether it is not reaching the
  * session and whether it is still awaited, its hook point, its times and who asked — for the readers that cannot ask the
@@ -79,7 +99,7 @@ export function glanceStopOf(s) {
  * rows builds the same one: the glance file and the cockpit do it through glanceEntries().
  * @param {object} row
  * @param {{approvals?:object[]}} [ctx] approvals: this session's waiting requests (only their rule, times and `grants`, what its
- *   allow does as its hook filed it, are kept)
+ *   allow does as its hook filed it, are kept — and the kind of a request answered from the tower, as a word: glanceKind)
  */
 export function glanceOf(row, { approvals = [] } = {}) {
   const status = row.status ?? {};
@@ -108,7 +128,7 @@ export function glanceOf(row, { approvals = [] } = {}) {
     approvals: (Array.isArray(approvals) ? approvals : []).filter((a) => a && (a.decision === null || a.decision === undefined)).slice(0, 8)
       // What its allow does, as its hook filed it (`grants`, D7): true or false, null when the request does not say.
       .map((a) => ({ rule: clip(String(a.rule ?? ''), RULE_MAX), since: finite(a.requestedAt) ? a.requestedAt : null, deadline: finite(a.deadline) ? a.deadline : null,
-        grants: a.grants === true || a.grants === false ? a.grants : null })),
+        grants: a.grants === true || a.grants === false ? a.grants : null, ...(glanceKind(a) ? { kind: glanceKind(a) } : {}) })),
     queued: count(row.directivesPending), memos: count(row.memos),
     cost: { usd: finite(row.cost?.usd) ? row.cost.usd : null, live: finite(row.cost?.usd) && row.cost.live === true },
     mode: typeof row.mode === 'string' ? clip(row.mode, 32) : null,
@@ -172,14 +192,32 @@ export function fleetOf(entries, prev) {
     e.badge = free; taken.add(free);
   }
   const counts = { needs_you: 0, working: 0, your_turn: 0, idle: 0, approvals: 0, queued: 0 };
+  let asks = 0;
   list.forEach((e, i) => {
     e.rank = i + 1;
     if (Object.hasOwn(ORDER, e.state)) counts[e.state] += 1;
-    counts.approvals += Array.isArray(e.approvals) ? e.approvals.length : 0;
+    const waits = waitsOf(e);
+    counts.approvals += waits.approvals;
+    asks += waits.asks;
     counts.queued += count(e.queued);
   });
+  // The questions and plans at the band, counted apart (K9): only when some wait, so a glance with answering off is as it was.
+  if (asks) counts.asks = asks;
   return { entries: list, counts, top: list[0]?.id ?? null };
 }
+
+/**
+ * How an answer request's end (D91, src/core/feed.js answerStep) counts, by its step, as the watch line says it (K4). A
+ * question or a plan is not an approval — the attached cockpit counts them apart (ck.answer.page, K9) —: one handed to the
+ * terminal (withdrawn by the hook, sent back, gone unwatched, answered there first, expired) counts as such (`asks`); in a
+ * headless session it ended with no terminal to ask, whether as a denial not known (`asksEnded`). A permission check counts
+ * as the gate's approval does: to the terminal (`withdrawn`), or in a headless session denied when nobody answered it (-p
+ * denies an ask, H8) and ended when Claude Code settled it before an answer (K5). A permission check's withdrawal and
+ * expiry are the gate's own steps. Explicit maps.
+ */
+const ASK_END = new Set(['askWithdrawn', 'handback', 'unwatched', 'terminal', 'expired']);
+const PERMISSION_END = { handback: 'denied', unwatched: 'denied', terminal: 'ended' };
+const ANSWER_KIND = new Set(['question', 'plan', 'permission']);
 
 /**
  * What happened while the human was away, from the beats told meanwhile (a cockpit keeps them): how many sessions asked
@@ -187,18 +225,25 @@ export function fleetOf(entries, prev) {
  * (`denied`: no terminal to ask, and claude -p denies an ask — counted apart, as the page's ledger says them, H8), a
  * headless session's approvals that expired (`ended`: no terminal to ask either, and whether as a denial is not known —
  * apart again, as the page's band says them), approvals the gate stepped aside from because nobody watched (`passed`: not
- * handed to the terminal — Claude Code's own rules asked or ran them — so counted apart), subagents that ended and
- * failed, queued words delivered and held, warnings. Counts only.
+ * handed to the terminal — Claude Code's own rules asked or ran them — so counted apart), questions and plans handed to
+ * the terminal and a headless session's that ended with no terminal to ask (`asks`, `asksEnded`: not approvals), answer
+ * requests whose session's turn or process ended before an answer (`gone`, the desk's note 'ended': none of those, in any
+ * session), subagents that ended and failed, queued words delivered and held, warnings. An answer request's other ends
+ * count as ASK_END and PERMISSION_END say (K4). Counts only.
  * @param {object[]} beats @param {{since:number, now?:number}} opts
  */
 export function awayDigest(beats, { since = -Infinity } = {}) {
-  const out = { waiting: 0, reports: 0, withdrawn: 0, denied: 0, ended: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 };
+  const out = { waiting: 0, reports: 0, withdrawn: 0, denied: 0, ended: 0, asks: 0, asksEnded: 0, gone: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 };
   const asked = new Set();
   for (const b of Array.isArray(beats) ? beats : []) {
     if (!b || !(finite(b.ts) ? b.ts >= since : false)) continue;
+    const answer = b.kind === 'approval' && ANSWER_KIND.has(b.apKind);
     if ((b.kind === 'signal' && b.needsYou) || (b.kind === 'approval' && b.step === 'requested')) asked.add(b.sid);
     else if (b.kind === 'signal' && b.level >= 2) out.health += 1;
     else if ((b.kind === 'end' && (b.yourTurn || b.report)) || (b.kind === 'wake' && b.yourTurn)) out.reports += 1;
+    else if (answer && (b.step === 'withdrawn' || b.step === 'askWithdrawn') && b.reason === 'ended') out.gone += 1;
+    else if (answer && b.apKind !== 'permission' && ASK_END.has(b.step)) out[b.headless === true ? 'asksEnded' : 'asks'] += 1;
+    else if (answer && Object.hasOwn(PERMISSION_END, b.step)) out[b.headless === true ? PERMISSION_END[b.step] : 'withdrawn'] += 1;
     else if (b.kind === 'approval' && b.step === 'withdrawn' && b.headless === true) out.denied += 1;
     else if (b.kind === 'approval' && b.step === 'expired' && b.headless === true) out.ended += 1;
     else if (b.kind === 'approval' && (b.step === 'withdrawn' || b.step === 'expired')) out.withdrawn += 1;

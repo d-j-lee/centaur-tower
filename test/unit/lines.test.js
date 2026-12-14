@@ -173,8 +173,10 @@ for (const lang of ['ko', 'en']) {
     assert.deepEqual(linesOf(ap('tower', { decision: 'teleport' })), [], 'a decision not known says nothing');
     assert.ok(text(linesOf(ap('terminal'))).includes(t('f.ans.terminal')));
     assert.ok(text(linesOf(ap('handback'))).includes(t('f.ans.handback')));
+    // Withdrawn by the hook, which stopped waiting (F5): a timeout is what its words already say.
     const timeout = text(linesOf(ap('withdrawn', { reason: 'timeout' })));
-    assert.ok(timeout.includes(t('f.ans.withdrawn')) && timeout.includes(t('f.ap.why.timeout')), timeout);
+    assert.ok(timeout.includes(t('f.ans.withdrawn')), timeout);
+    assert.ok(text(linesOf(ap('withdrawn', { reason: 'error' }))).includes(t('f.ap.why.error')));
     // A headless session has no terminal to ask: a permission check handed back there ended as a denial (H8), a question
     // or a plan withdrawn is said so, without saying the terminal asks.
     const deniedHeadless = text(linesOf(ap('withdrawn', { apKind: 'permission', headless: true })));
@@ -183,14 +185,14 @@ for (const lang of ['ko', 'en']) {
     assert.ok(questionHeadless.includes(t('f.ans.withdrawn.headless')) && !questionHeadless.includes(t('f.ans.withdrawn')), questionHeadless);
     assert.ok(text(linesOf(ap('handback', { apKind: 'permission', headless: true }))).includes(t('flow.ap.withdrawn.headless')));
     const settledHeadless = text(linesOf(ap('terminal', { apKind: 'permission', headless: true })));
-    assert.ok(settledHeadless.includes(t('f.ans.withdrawn.headless')) && !settledHeadless.includes(t('f.ans.terminal')), 'no terminal answered it');
+    assert.ok(settledHeadless.includes(t('f.ans.elsewhere.headless')) && !settledHeadless.includes(t('f.ans.terminal')), 'no terminal answered it: Claude Code settled it (K5)');
     const unwatched = text(linesOf(ap('unwatched', { apKind: 'plan', aid: null, head: null, by: null })));
-    assert.ok(unwatched.includes(t('f.ans.unwatched')) && unwatched.includes(t('f.ans.kind.plan')), unwatched);
+    assert.ok(unwatched.includes(t('f.ans.unwatched.page')) && unwatched.includes(t('f.ans.kind.plan')), `a plan: no page watched (F4): ${unwatched}`);
     assert.ok(text(linesOf(ap('stopped'))).includes(t('f.ap.stopped')), 'a stop\'s denial, as a gate request\'s');
     assert.deepEqual(linesOf(ap('teleported')), []);
     // A question's or a plan's withdrawal (its own step), and an expired request (the gate's step and words).
     const asked = text(linesOf(ap('askWithdrawn', { reason: 'timeout' })));
-    assert.ok(asked.includes(t('f.ans.withdrawn')) && asked.includes(t('f.ap.why.timeout')) && asked.includes(t('f.ans.kind.question')), asked);
+    assert.ok(asked.includes(t('f.ans.withdrawn')) && asked.includes(t('f.ans.kind.question')), asked);
     assert.ok(text(linesOf(ap('askWithdrawn', { headless: true }))).includes(t('f.ans.withdrawn.headless')));
     const expired = text(linesOf(ap('expired', { apKind: 'plan' })));
     assert.ok(expired.includes(t('f.ap.expired')) && expired.includes(t('f.ans.kind.plan')), expired);
@@ -206,14 +208,15 @@ for (const lang of ['ko', 'en']) {
     assert.ok(styles(linesOf(ap('unwatched', { apKind: 'permission' }))).includes('red'));
     for (const apKind of ['question', 'plan']) {
       const said = text(linesOf(ap('unwatched', { apKind, aid: null, head: null, by: null })));
-      assert.ok(said.includes(t('f.ans.unwatched.headless')) && !said.includes(t('f.ans.unwatched')), said);
+      assert.ok(said.includes(t('f.ans.unwatched.page.headless')) && !said.includes(t('f.ans.unwatched')), said);
       // Sent back: to a session with no terminal to ask.
       const back = text(linesOf(ap('handback', { apKind })));
       assert.ok(back.includes(t('f.ans.handback.headless')) && back.includes('page') && !back.includes(t('f.ans.handback')), back);
     }
     // Not headless: as it was.
     assert.ok(text(linesOf(ap('handback', { headless: false }))).includes(t('f.ans.handback')));
-    assert.ok(text(linesOf(ap('unwatched', { headless: false }))).includes(t('f.ans.unwatched')));
+    assert.ok(text(linesOf(ap('unwatched', { headless: false }))).includes(t('f.ans.unwatched.page')), 'a question: no page watched (F4)');
+    assert.ok(text(linesOf(ap('unwatched', { apKind: 'permission', headless: false }))).includes(t('f.ans.unwatched')));
   });
 
   test(`a limit Claude Code was to continue past, lifted with nobody continuing: a warning in the lifted limit's words (${lang}, D87)`, () => {

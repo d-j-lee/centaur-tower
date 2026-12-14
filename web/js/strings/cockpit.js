@@ -36,6 +36,10 @@ export const ko = {
   'ck.away.waiting': '⚑ 사람을 기다린 세션 {n}', 'ck.away.reports': '◆ 보고 {n}', 'ck.away.withdrawn': '터미널로 넘어간 승인 {n}', 'ck.away.passed': '관제탑이 결정하지 않은 승인 {n}',
   'ck.away.agentsEnded': '끝난 서브에이전트 {n}', 'ck.away.agentsFailed': '실패한 서브에이전트 {n}', 'ck.away.delivered': '전달된 지시 {n}',
   'ck.away.held': '보류된 지시 {n}', 'ck.away.health': '경고 {n}',
+  // Answer requests whose session's turn or process ended before an answer (the desk's note 'ended', K4).
+  'ck.away.gone': '답보다 먼저 턴이나 프로세스가 끝난 요청 {n}',
+  // Questions and plans, which are not approvals: handed to the terminal, or ended in a headless session (K4).
+  'ck.away.asks': '터미널로 넘어간 질문·계획 {n}', 'ck.away.asksEnded': '헤드리스에서 물을 터미널 없이 끝난 질문·계획 {n}',
   'ck.tower.log': '⚠ 관제탑: {text}', 'ck.alarm': '⚠ 관제탑 경보: {text}',
   'ck.unreachable': '관제탑에 닿지 않습니다 — {why} · 흐름은 이 컴퓨터의 기록으로 이어집니다 · 초안은 남습니다', 'ck.reachable': '관제탑에 다시 닿았습니다',
   'ck.policy.problem': '⚠ 정책: {text}', 'ck.policy.changed': '정책 파일이 바뀌었습니다 — P로 확인하면 이 알림이 꺼집니다',
@@ -88,6 +92,9 @@ export const ko = {
   'ck.ss.none': '맞는 세션이 없습니다', 'ck.ss.keys': '↑↓ 고르기 · 글자로 찾기 · Enter나 배지 숫자로 따라가기 · Esc 닫기',
   // centaur watch: a request the tower waits on, as its glance tells it (D30)
   'ck.w.approval': '⚑ 관제탑이 승인을 기다립니다 · {rule} — 결정은 관제탑에서', 'ck.w.waits': '⚑ 승인 {n} · {rule}',
+  // A request answered from the tower (D91), by its kind, as the attached cockpit says it (K9).
+  'ck.w.ask.question': '⚑ 관제탑에 질문이 와 있습니다 — 답은 관제탑 페이지에서', 'ck.w.ask.plan': '⚑ 관제탑에 계획이 와 있습니다 — 승인·거부는 관제탑 페이지에서',
+  'ck.w.ask.permission': '⚑ 관제탑에 Claude Code의 권한 확인이 와 있습니다 — 결정은 관제탑에서', 'ck.w.waits.ask': '⚑ 기다리는 요청 {n} · {what}',
 };
 export const en = {
   'ck.footer.look': 'v view', 'ck.footer.atTower': 'decided at the tower',
@@ -122,6 +129,8 @@ export const en = {
   'ck.away.waiting': '⚑ sessions that waited for you {n}', 'ck.away.reports': '◆ reports {n}', 'ck.away.withdrawn': 'approvals handed to the terminal {n}', 'ck.away.passed': 'approvals not decided at the tower {n}',
   'ck.away.agentsEnded': 'subagents ended {n}', 'ck.away.agentsFailed': 'subagents failed {n}', 'ck.away.delivered': 'directives delivered {n}',
   'ck.away.held': 'directives held {n}', 'ck.away.health': 'warnings {n}',
+  'ck.away.gone': 'requests whose turn or process ended before an answer {n}',
+  'ck.away.asks': 'questions and plans handed to the terminal {n}', 'ck.away.asksEnded': 'questions and plans ended in headless sessions, no terminal to ask {n}',
   'ck.tower.log': '⚠ tower: {text}', 'ck.alarm': '⚠ tower alarm: {text}',
   'ck.unreachable': 'The tower does not answer — {why} · the stream goes on from this computer\'s records · drafts are kept', 'ck.reachable': 'The tower answers again',
   'ck.policy.problem': '⚠ policy: {text}', 'ck.policy.changed': 'The policy file changed — P acknowledges it and clears this notice',
@@ -167,4 +176,6 @@ export const en = {
   'ck.ss.title': 'Sessions {n}', 'ck.ss.filter': 'find: {text}', 'ck.ss.ctx': 'ctx {n}%', 'ck.ss.hooked': 'hooked', 'ck.ss.unhooked': 'no hook',
   'ck.ss.none': 'No session matches', 'ck.ss.keys': '↑↓ pick · letters find · Enter or a badge digit follows · Esc close',
   'ck.w.approval': '⚑ The tower waits for an approval · {rule} — decided at the tower', 'ck.w.waits': '⚑ Approvals {n} · {rule}',
+  'ck.w.ask.question': '⚑ A question waits at the tower — answered on the tower\'s page', 'ck.w.ask.plan': '⚑ A plan waits at the tower — approved or rejected on the tower\'s page',
+  'ck.w.ask.permission': '⚑ Claude Code\'s permission check waits at the tower — decided at the tower', 'ck.w.waits.ask': '⚑ Requests waiting {n} · {what}',
 };

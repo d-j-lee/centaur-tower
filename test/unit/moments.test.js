@@ -83,7 +83,9 @@ test('waitingKey: a request waiting at the band is answered there, by its kind (
   for (const kind of ['question', 'plan', 'permission']) {
     assert.equal(waitingKey(S('needs_you', kind, { answering: { id: 'x', kind } })), `compose.waiting.band.${kind}`);
     assert.equal(waitingKey(S('needs_you', 'approval', { answering: { id: 'x', kind } })), `compose.waiting.band.${kind}`, `${kind}: the band, even where the row says approval`);
-    assert.equal(waitingKey(S('needs_you', kind, { headless: true, answering: { id: 'x', kind } })), `compose.waiting.band.${kind}`, `${kind}, headless: still at the band`);
+    // Headless: still at the band, in words that name the card's own button and no terminal for a question or a plan (F1).
+    assert.equal(waitingKey(S('needs_you', kind, { headless: true, answering: { id: 'x', kind } })), kind === 'permission' ? 'compose.waiting.band.permission' : `compose.waiting.band.${kind}.headless`,
+      `${kind}, headless: still at the band`);
   }
   assert.equal(waitingKey(S('needs_you', 'question', { answering: { id: 'x', kind: 'elicitation' } })), 'compose.waiting.cli', 'a kind the band has no card for: where the session runs');
   assert.equal(waitingKey(S('needs_you', 'question', { answering: null })), 'compose.waiting.cli');

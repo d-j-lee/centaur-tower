@@ -23,7 +23,7 @@ import { intakeOf } from '../core/intake.js';
 import { contextLevel } from '../core/metrics.js';
 import { fleetOf, faceOf } from '../core/fleet.js';
 import { t, setLang } from '../../web/js/i18n.js';
-import { glanceLine, fleetLine, fleetPlan, signalLabel, contextLabel, accountWords, metaWords, rateStyle, ago, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
+import { glanceLine, fleetLine, fleetPlan, signalLabel, contextLabel, accountWords, metaWords, rateStyle, ago, waitingWord, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
 import { paint, cells, safe, fit } from './term.js';
 import { inPluginCache } from './plugincache.js';
 import { fitGroups, groupsOf } from './groups.js';
@@ -217,7 +217,8 @@ function otherPieces({ top, more }, now) {
   if (!top) return [];
   const e = safeEntry(top);
   const pieces = [['dim', ' │ '], [STATE_STYLE[e.state] ?? '', `${STATE_GLYPH[e.state] ?? '·'} `], ['bold', fit(e.label, OTHER_LABEL)]];
-  if (e.approvals.length) pieces.push(['bold yellow', ` ${t('wd.approval')}`]);
+  // A request waits at the tower: by its kind, a question, a plan or a permission check said as one (K9).
+  if (e.approvals.length) pieces.push(['bold yellow', ` ${waitingWord(e.approvals[0])}`]);
   else if (e.state === 'your_turn') pieces.push(...badgeTag(e, now));
   else if (e.signal?.code) pieces.push(...signalLabel(e.signal.code, e.signal.n, e.signal.level, { until: e.signal.until, now }).map(([s, x]) => [s, ` ${x}`]));
   if (e.state === 'needs_you' && finite(e.since)) pieces.push(['dim', ` ${ago(now - e.since)}`]);

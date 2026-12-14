@@ -110,8 +110,11 @@ function approvalRow(m, max, now) {
   const left = [['bold yellow', `${t('arm.tab', { n: list.length })}  `]];
   if (entry) left.push(['', `${entry.badge ?? ''} `], [STATE_STYLE[entry.state] ?? '', entry.label ?? '']);
   else if (a.sessionId) left.push(['dim', String(a.sessionId).slice(0, 8)]);
-  if (a.rule) left.push(['dim', ' · '], ['yellow', String(a.rule)]);
   const command = typeof a.command === 'string' ? a.command : typeof a.head === 'string' ? a.head : '';
+  if (a.rule) left.push(['dim', ' · '], ['yellow', String(a.rule)]);
+  // Claude Code's own permission check (D91) names no rule: what it is stands where a rule would, in both cockpits — the
+  // read-only one, which has no head of it from the glance, and the attached one, which shows its head after (K9, D46).
+  else if (a.kind === 'permission') left.push(['dim', ' · '], ['yellow', t('arm.kind.permission')]);
   if (command) {
     const [first, more] = oneLine(command, { max: 300 });
     left.push(['dim', ' · '], ['', exact(textOf(first))]);

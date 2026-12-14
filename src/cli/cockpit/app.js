@@ -390,6 +390,8 @@ export async function runCockpit(opts = {}) {
     decide: (id, decision, o) => port.act.decide(id, decision, o),
     fetch: (id) => port.approval(id),
     now, rand, approveGrants: state.config().gate?.approveGrants === true, label: (sid) => (sid ? entryOf(sid)?.label ?? null : null),
+    // Whether a request's session is headless (claude -p), from its row: what the window says a request nobody allows comes to (F8).
+    headless: (sid) => (sid ? rowById.get(sid)?.headless === true : false),
     onChange: () => redraw(),
     repaint: () => { if (overlay?.id === 'approval') { screen?.repaint(); drawOverlay(); } },
     track,

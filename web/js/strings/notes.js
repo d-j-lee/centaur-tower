@@ -81,6 +81,9 @@ export const ko = {
   'compose.waiting.band.question': '이 질문은 위의 띠에 와 있습니다. 거기서 답하거나 \'터미널에서 답하기\'를 누르세요.',
   'compose.waiting.band.plan': '이 계획은 위의 띠에 와 있습니다. 거기서 승인·거부하거나 \'터미널에서 답하기\'를 누르세요.',
   'compose.waiting.band.permission': 'Claude Code의 권한 확인이 위의 띠에 와 있습니다.',
+  // A headless session's (claude -p): the card's button is '여기서 답하지 않기', and there is no terminal (F1).
+  'compose.waiting.band.question.headless': '이 질문은 위의 띠에 와 있습니다. 거기서 답하거나 \'여기서 답하지 않기\'를 누르세요.',
+  'compose.waiting.band.plan.headless': '이 계획은 위의 띠에 와 있습니다. 거기서 승인·거부하거나 \'여기서 답하지 않기\'를 누르세요.',
   'compose.chain': '턴 끝 지시는 사람 프롬프트 하나에 {chain}개까지 이어서 갑니다 — {n}번째는 그다음 사람 프롬프트 뒤에 갑니다',
   'compose.chain.off': '턴 끝 지시는 정책으로 꺼져 있어(directives.chain 0) 정책이 바뀔 때까지 보류됩니다.',
   'compose.chain.onStop': '턴 끝 지시는 정책으로 꺼져 있어(directives.onStop false) 정책이 바뀔 때까지 가지 않습니다.',
@@ -171,6 +174,8 @@ export const en = {
   'compose.waiting.band.question': 'This question is in the band above. Answer it there, or press \'Answer in the terminal\'.',
   'compose.waiting.band.plan': 'This plan is in the band above. Approve or reject it there, or press \'Answer in the terminal\'.',
   'compose.waiting.band.permission': 'Claude Code\'s permission check is in the band above.',
+  'compose.waiting.band.question.headless': 'This question is in the band above. Answer it there, or press \'Do not answer here\'.',
+  'compose.waiting.band.plan.headless': 'This plan is in the band above. Approve or reject it there, or press \'Do not answer here\'.',
   'compose.chain': 'Turn-end directives go up to {chain} per human prompt — number {n} goes after the human prompt that follows',
   'compose.chain.off': 'Turn-end directives are off by policy (directives.chain 0): they are held until the policy changes.',
   'compose.chain.onStop': 'Turn-end directives are off by policy (directives.onStop false): none goes until the policy changes.',

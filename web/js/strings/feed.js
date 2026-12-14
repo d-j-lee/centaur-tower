@@ -23,14 +23,26 @@ export const ko = {
   // An answer request (D91): its kind, and what became of it.
   'f.ans.kind.question': '질문', 'f.ans.kind.plan': '계획', 'f.ans.kind.permission': 'Claude Code의 권한 확인',
   'f.ans.answer': '관제탑에서 답함', 'f.ans.approve': '관제탑에서 계획을 승인함', 'f.ans.reject': '관제탑에서 계획을 거부함', 'f.ans.allow': '관제탑에서 이 호출 한 번 허용함', 'f.ans.deny': '관제탑에서 거부함',
-  'f.ans.terminal': '터미널에서 먼저 답함', 'f.ans.handback': '터미널로 돌려보냄', 'f.ans.withdrawn': '관제탑이 거둠 · 터미널이 묻습니다', 'f.ans.withdrawn.headless': '관제탑이 거둠 · 물을 터미널이 없는 세션',
+  // Only the hook withdraws an answer request (it stopped waiting: timeout, error, mismatch), never the tower (F5).
+  'f.ans.terminal': '터미널에서 먼저 답함', 'f.ans.handback': '터미널로 돌려보냄', 'f.ans.withdrawn': '훅이 더 기다리지 않음 · 터미널이 묻습니다', 'f.ans.withdrawn.headless': '훅이 더 기다리지 않음 · 물을 터미널이 없는 세션',
   'f.ans.unwatched': '관제탑을 보는 사람이 없어 터미널에서 묻습니다',
+  // A question or a plan goes to the terminal when no page watches: it is answered on the page, whoever else watches (F4).
+  'f.ans.unwatched.page': '관제탑 페이지를 보는 사람이 없어 터미널에서 묻습니다 (질문·계획은 페이지에서 답함)', 'f.ans.unwatched.page.headless': '관제탑 페이지를 보는 사람이 없음 · 물을 터미널이 없는 세션',
   // In a headless session (claude -p) no terminal asks: a question or a plan says so (a permission check was denied, H8).
   'f.ans.unwatched.headless': '관제탑을 보는 사람이 없음 · 물을 터미널이 없는 세션', 'f.ans.handback.headless': '물을 터미널이 없는 세션에 돌려보냄',
+  // An answer request nobody answered at the tower: its session's turn or process ended first (the desk's note 'ended'),
+  // or, headless, Claude Code settled it as the session went on (note 'elsewhere'). One account on every surface (D46):
+  // the watch, the page's rail, trace and ledger, the cockpit's windows (web/js/ledger.js).
+  'f.ans.ended': '답보다 먼저 세션의 턴이나 프로세스가 끝났습니다', 'f.ans.elsewhere.headless': 'Claude Code가 답보다 먼저 정리함',
+  'f.ans.unanswered': '관제탑이 답하지 않음', 'f.ans.unanswered.why': '관제탑이 답하지 않음 — {why}', 'f.ans.unanswered.h': '관제탑이 답하지 않은 요청',
   'f.others': '다른 세션 {n}개가 나를 기다림',
   'wd.inferred': '(추정)', 'wd.agents': '에이전트 {n}', 'wd.agentsFailed': '실패 {n}', 'wd.jobs': '작업 {n}', 'wd.jobsUnknown': '상태 모름 {n}',
-  'wd.queued': '대기 {n}', 'wd.memos': '메모 {n}', 'wd.approval': '관제탑 승인 대기', 'wd.report': '보고', 'wd.cost': '${usd}', 'wd.costLive': '${usd} (실시간)',
+  'wd.queued': '대기 {n}', 'wd.memos': '메모 {n}', 'wd.approval': '관제탑 승인 대기',
+  // A request answered from the tower waiting at its band, by its kind (the glance's `kind`, K9).
+  'wd.answer.question': '관제탑 질문 대기', 'wd.answer.plan': '관제탑 계획 대기', 'wd.answer.permission': '관제탑 권한 확인 대기', 'wd.report': '보고', 'wd.cost': '${usd}', 'wd.costLive': '${usd} (실시간)',
   'fleet.approvals': '승인 {n}', 'fleet.queued': '대기열 {n}', 'fleet.more': '외 {n}',
+  // The questions and plans at the band, answered on the tower's page, counted apart from the approvals (K9).
+  'fleet.asks': '질문·계획 {n}',
 };
 export const en = {
   'f.quiet.masked': '{n} hidden check(s)', 'f.quiet.elsewhere': '{n} check(s) in another tree', 'f.times': '×{n}',
@@ -54,11 +66,16 @@ export const en = {
   'f.ap.why.timeout': 'the hook stopped waiting', 'f.ap.why.error': 'a hook error', 'f.ap.why.unwatched': 'nobody was watching the tower', 'f.ap.why.passed': 'nobody was watching, so the gate stepped aside: Claude Code asks or runs it by its own permission rules',
   'f.ans.kind.question': 'question', 'f.ans.kind.plan': 'plan', 'f.ans.kind.permission': 'Claude Code\'s permission check',
   'f.ans.answer': 'Answered at the tower', 'f.ans.approve': 'Plan approved at the tower', 'f.ans.reject': 'Plan rejected at the tower', 'f.ans.allow': 'Allowed at the tower, this call only', 'f.ans.deny': 'Denied at the tower',
-  'f.ans.terminal': 'answered in the terminal first', 'f.ans.handback': 'sent back to the terminal', 'f.ans.withdrawn': 'withdrawn by the tower · the terminal asks', 'f.ans.withdrawn.headless': 'withdrawn by the tower · a session with no terminal to ask',
+  'f.ans.terminal': 'answered in the terminal first', 'f.ans.handback': 'sent back to the terminal', 'f.ans.withdrawn': 'the hook stopped waiting · the terminal asks', 'f.ans.withdrawn.headless': 'the hook stopped waiting · a session with no terminal to ask',
   'f.ans.unwatched': 'nobody was watching the tower: the terminal asks',
+  'f.ans.unwatched.page': 'no page was watching the tower (questions and plans are answered on the page): the terminal asks', 'f.ans.unwatched.page.headless': 'no page was watching the tower · a session with no terminal to ask',
   'f.ans.unwatched.headless': 'nobody was watching the tower · a session with no terminal to ask', 'f.ans.handback.headless': 'sent back to a session with no terminal to ask',
+  'f.ans.ended': 'the session\'s turn or process ended before an answer', 'f.ans.elsewhere.headless': 'Claude Code settled it before an answer',
+  'f.ans.unanswered': 'not answered at the tower', 'f.ans.unanswered.why': 'not answered at the tower — {why}', 'f.ans.unanswered.h': 'Request not answered at the tower',
   'f.others': '{n} other session(s) waiting for you',
   'wd.inferred': '(inferred)', 'wd.agents': '{n} agent(s)', 'wd.agentsFailed': '{n} failed', 'wd.jobs': '{n} job(s)', 'wd.jobsUnknown': '{n} unknown',
-  'wd.queued': '{n} queued', 'wd.memos': '{n} memo(s)', 'wd.approval': 'Tower approval waiting', 'wd.report': 'report', 'wd.cost': '${usd}', 'wd.costLive': '${usd} (live)',
+  'wd.queued': '{n} queued', 'wd.memos': '{n} memo(s)', 'wd.approval': 'Tower approval waiting',
+  'wd.answer.question': 'Tower question waiting', 'wd.answer.plan': 'Tower plan waiting', 'wd.answer.permission': 'Tower permission check waiting', 'wd.report': 'report', 'wd.cost': '${usd}', 'wd.costLive': '${usd} (live)',
   'fleet.approvals': '{n} approval(s)', 'fleet.queued': '{n} queued', 'fleet.more': '+{n} more',
+  'fleet.asks': '{n} question(s) or plan(s)',
 };

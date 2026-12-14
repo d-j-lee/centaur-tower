@@ -91,13 +91,17 @@ test('the away recap counts an answer request\'s end as what it was: a headless 
     observe(mem, view(f, { approvals: [rec({ kind: r.kind ?? 'question' })], ...extra }));
     return answerBeats(observe(mem, view(f, { approvals: [], approvalsDecided: [rec({ decidedAt: T + 1, decidedBy: 'page', ...r })], ...extra })));
   };
-  const away = (r, headless) => { const d = awayDigest(beatsOf(r, headless), { since }); return [d.denied, d.ended, d.withdrawn]; };
-  assert.deepEqual(away({ decision: 'withdrawn', note: 'timeout' }, true), [0, 0, 0], 'a headless question withdrawn: no denial is claimed');
-  assert.deepEqual(away({ kind: 'plan', decision: 'withdrawn', note: 'timeout' }, true), [0, 0, 0]);
-  assert.deepEqual(away({ kind: 'permission', toolUseId: null, decision: 'withdrawn', note: 'timeout' }, true), [1, 0, 0], 'a headless permission check unanswered is denied (-p)');
-  assert.deepEqual(away({ kind: 'permission', toolUseId: null, decision: 'withdrawn', note: 'timeout' }, false), [0, 0, 1]);
-  assert.deepEqual(away({ decision: 'expired' }, true), [0, 1, 0], 'expired headless: ended, not known whether as a denial — as the gate\'s');
-  assert.deepEqual(away({ kind: 'permission', toolUseId: null, decision: 'expired' }, true), [0, 1, 0]);
+  // [denied, ended, withdrawn] of the approvals, and [handed to the terminal, ended headless] of the questions and plans (K4).
+  const away = (r, headless) => { const d = awayDigest(beatsOf(r, headless), { since }); return [d.denied, d.ended, d.withdrawn, d.asks, d.asksEnded]; };
+  // A headless question or plan withdrawn: no denial is claimed; it ended with no terminal to ask — a question or a plan,
+  // not an approval (K4, P7b N1).
+  assert.deepEqual(away({ decision: 'withdrawn', note: 'timeout' }, true), [0, 0, 0, 0, 1], 'a headless question withdrawn: no denial is claimed');
+  assert.deepEqual(away({ kind: 'plan', decision: 'withdrawn', note: 'timeout' }, true), [0, 0, 0, 0, 1]);
+  assert.deepEqual(away({ decision: 'withdrawn', note: 'timeout' }, false), [0, 0, 0, 1, 0], 'not headless: the terminal asks it');
+  assert.deepEqual(away({ kind: 'permission', toolUseId: null, decision: 'withdrawn', note: 'timeout' }, true), [1, 0, 0, 0, 0], 'a headless permission check unanswered is denied (-p)');
+  assert.deepEqual(away({ kind: 'permission', toolUseId: null, decision: 'withdrawn', note: 'timeout' }, false), [0, 0, 1, 0, 0]);
+  assert.deepEqual(away({ decision: 'expired' }, true), [0, 0, 0, 0, 1], 'a question expired headless: ended, not known whether as a denial');
+  assert.deepEqual(away({ kind: 'permission', toolUseId: null, decision: 'expired' }, true), [0, 1, 0, 0, 0], 'a permission check expired headless: as the gate\'s');
 });
 
 test('a first look tells an answer request still waiting; one already settled is history', () => {

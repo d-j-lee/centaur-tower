@@ -547,6 +547,40 @@ test('flow: d in a headless session says a request given back was denied, as the
   assert.match(decisions, /npm publish · 시간 지나 끝남\(물을 터미널 없음\)/);
 });
 
+test('flow: d words an answer request as the page\'s ledger does — a permission check by its kind, a question the tower answered as such, one nobody answered at the tower as such (K7, ENDED, K5, D46)', async () => {
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('색을 골라줘')
+    .tool('AskUserQuestion', { questions: [{ question: 'Which colour?', header: 'Colour', options: [{ label: 'Red' }, { label: 'Blue' }], multiSelect: false }] }, { text: 'Red' });
+  f.end('빨강으로 했습니다.');
+  const use = f.records.flatMap((r) => r.message?.content ?? []).find((b) => b?.type === 'tool_use' && b.name === 'AskUserQuestion');
+  // The story's row of that call carries its id, as the flow core reads it (src/core/flow.js decisionsOf: via 'tower').
+  const story = buildStory(load(f));
+  for (const turn of story.turns) for (const p of turn.phases ?? []) for (const step of p.steps ?? []) for (const item of step.items ?? []) if (item.name === 'AskUserQuestion') item.id = use.id;
+  const ask = { kind: 'question', tool: 'AskUserQuestion', toolUseId: use.id, decision: 'answer', applied: true, decidedBy: 'page', requestedAt: T0 + 1_000, decidedAt: T0 + 2_000, text: 'Which colour?', head: 'Which colour?' };
+  const perm = (id, o) => ({ id, kind: 'permission', tool: 'Bash', requestedAt: T0 + 3_000, decidedAt: T0 + 4_000, ...o });
+  const decided = (headless) => ({
+    story, headless,
+    approvalsDecided: [{ id: 'q1', ...ask }, perm('p1', { decision: 'allow', applied: true, decidedBy: 'page', head: 'rm -rf build', text: 'rm -rf build' }),
+      perm('p2', { decision: 'withdrawn', note: 'ended', head: 'npm publish', text: 'npm publish' }),
+      perm('p3', { decision: 'withdrawn', note: 'elsewhere', head: 'git tag v1', text: 'git tag v1' })],
+  });
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const headless of [false, true]) {
+      const w = await open('overlay.flow', rig({ detail: detailOf(f, decided(headless)) }));
+      w.win.key(key('d'));
+      const shown = w.draw().join('\n');
+      const tag = `${lang}${headless ? ', headless' : ''}: ${shown}`;
+      assert.ok(shown.includes(`${t('flow.kind.d.question')} Which colour? · ${t('flow.ap.answer')}`), `a question the tower answered says so (AT_TOWER): ${tag}`);
+      assert.ok(shown.includes(`${t('flow.kind.d.permission')} rm -rf build · ${t('flow.ap.allow')}`), `a permission check is named as one (kindWord): ${tag}`);
+      assert.ok(!shown.includes(`${t('flow.kind.d.approval')} rm -rf build`), tag);
+      assert.ok(shown.includes(`${t('flow.kind.d.permission')} npm publish · ${t('f.ans.unanswered')} — ${t('f.ans.ended')}`), `its session ended first, headless or not: ${tag}`);
+      if (headless) assert.ok(shown.includes(`git tag v1 · ${t('f.ans.unanswered')} — ${t('f.ans.elsewhere.headless')}`), `settled as the headless session went on: no terminal, no denial: ${tag}`);
+      else assert.ok(shown.includes(`git tag v1 · ${t('flow.ap.withdrawn')} — ${t('pg.gaveBack.elsewhere')}`), tag);
+    }
+  }
+  setLang('ko');
+});
+
 test('flow: d lists what left the machine — the pushes and the pull requests — from the detail\'s commands and links, as the page\'s ledger does (C2, D46)', async () => {
   const f = fake({ start: T0, cwd: '/work/shop' }).prompt('환불 고쳐서 올려')
     .tool('Bash', { command: 'git push origin fix/refund' }, { text: '' })

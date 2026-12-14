@@ -581,7 +581,8 @@ function BranchText({ text, name }) {
  *   d: the lite detail · offline: the tower does not answer, so nothing that writes is offered · onRaw: null where raw
  *   records cannot be fetched (a snapshot) · keys: where the page sends the deck's keys · drawer: the rail is not docked
  *   beside the deck — a drawer here, closed, or put away by Esc — so the head carries its count, which brings it back ·
- *   health: the tower's health (the composer reads from it whether turn-end directives go, and how far they chain) ·
+ *   health: the tower's health (the composer reads from it whether turn-end directives go, and how far they chain, and the
+ *   answer policy its line is said under: K8) ·
  *   faces: the viewer's session faces (D83), null for none (main.js: while the kit comes, faces that draw none, so the
  *   head keeps the face's place from its first paint): the board's row gives the kind, so the face is the strip's; its
  *   expression is the deck's
@@ -716,6 +717,7 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
       <${MetaStrip} d=${d} row=${row} now=${now} onRaw=${onRaw} detail=${detail} onDetail=${(w) => setDetail(detail === w ? null : w)} onTab=${openTab} onInfo=${() => setInfo(true)} />
       ${detail && html`<${ChipDetail} d=${d} now=${now} what=${detail} onRaw=${onRaw} onClose=${() => setDetail(null)} />`}
       ${!isSnapshot && html`<${QuickCompose} d=${d} now=${now} offline=${offline} onChanged=${onChanged} opener=${openers?.compose} turnEnd=${health?.directives ?? null}
+        answer=${health ? health.answer ?? null : undefined}
         resume=${html`<${ResumeBox} line=${resume} shell=${shell} copied=${copiedNow} onCopy=${copy} />`} />`}
     </div>
     <div class="tabs" role="tablist">

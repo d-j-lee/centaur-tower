@@ -325,6 +325,13 @@ const LABEL_FLOOR = 8;
 const CUT_MIN = 3;
 
 /**
+ * What a glance entry's waiting request is called (D91, K9): a question, a plan or Claude Code's own permission check waiting
+ * at the tower's band by its kind (the glance's `kind`, a known word), the gate's as the tower's approval. An explicit map.
+ */
+const WAITING_WORD = { question: 'wd.answer.question', plan: 'wd.answer.plan', permission: 'wd.answer.permission' };
+export const waitingWord = (a) => t(a && Object.hasOwn(WAITING_WORD, a.kind ?? '') ? WAITING_WORD[a.kind] : 'wd.approval');
+
+/**
  * One session in one line, for the status line and `centaur glance`: "● shop-api · 작업 중 7분 · ▸ 원장 반올림 규칙을 맞춥니다 ·
  * Edit 4초 · 실패 중 · 컨텍스트 41% · 에이전트 1". A tower approval waiting for this session takes the intention's place.
  * Never wider than `width`, by the given counter. Narrow, in this order: the label is cut to a third of the line (not
@@ -369,7 +376,7 @@ export function glanceLine(entry, now, { width = 80, cells = roughCells } = {}) 
   };
   const approvalSegment = () => {
     if (!approval) return null;
-    const pieces = [['bold yellow', kept.head ? `⚑ ${t('wd.approval')}` : '⚑']];
+    const pieces = [['bold yellow', kept.head ? `⚑ ${waitingWord(approval)}` : '⚑']];
     if (kept.rule) pieces.push(['yellow', `${kept.head ? ' · ' : ' '}${kept.rule}`]);
     if (clock) pieces.push(['dim', `${kept.head || kept.rule ? ' · ' : ' '}${clock}`]);
     return { keep: true, pieces };
@@ -450,8 +457,13 @@ function fleetTag(e, now) {
   return [];
 }
 
-/** Which counts a narrow fleet line keeps longest: the sessions that wait for the human and the approvals, then work. */
-const COUNT_RANK = { needs_you: 6, approvals: 5, working: 4, your_turn: 3, queued: 2, idle: 1 };
+/**
+ * Which counts a narrow fleet line keeps longest: the sessions that wait for the human and the approvals, then the questions
+ * and plans at the band (K9), then work.
+ */
+const COUNT_RANK = { needs_you: 6, approvals: 5, asks: 4.5, working: 4, your_turn: 3, queued: 2, idle: 1 };
+/** The kinds of a waiting request a fleet line counts apart from the approvals: a question and a plan (K9). */
+const ASK_KINDS = new Set(['question', 'plan']);
 
 /**
  * The fleet's counts in one line: "⚑ 1 · ● 3 · ◆ 1 · ○ 2 · 승인 1 · 대기열 2". Narrow, it shortens instead of vanishing:
@@ -464,6 +476,8 @@ function countsLine(counts, room, cells) {
     if (counts[s]) items.push({ rank: COUNT_RANK[s], full: [STATE_STYLE[s], `${STATE_GLYPH[s]} ${counts[s]}`], short: [STATE_STYLE[s], `${STATE_GLYPH[s]}${counts[s]}`] });
   }
   if (counts.approvals) { const p = ['bold yellow', t('fleet.approvals', { n: counts.approvals })]; items.push({ rank: COUNT_RANK.approvals, full: p, short: p }); }
+  // The questions and plans at the band, answered on the tower's page, counted apart from the approvals (src/core/fleet.js waitsOf, K9).
+  if (counts.asks > 0) { const p = ['bold yellow', t('fleet.asks', { n: counts.asks })]; items.push({ rank: COUNT_RANK.asks, full: p, short: p }); }
   if (counts.queued) { const p = ['cyan', t('fleet.queued', { n: counts.queued })]; items.push({ rank: COUNT_RANK.queued, full: p, short: p }); }
   const join = (list, key, sep) => list.flatMap((it, i) => (i ? [sep, it[key]] : [it[key]]));
   const full = join(items, 'full', ['dim', ' · ']);
@@ -547,10 +561,14 @@ export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells, keep
     if (widthOf(plan.pieces, cells) <= room) return plan;
   }
   // Not even one badge fits: the counts, which shorten instead of vanishing.
-  const counts = { needs_you: 0, working: 0, your_turn: 0, idle: 0, approvals: 0, queued: 0 };
+  const counts = { needs_you: 0, working: 0, your_turn: 0, idle: 0, approvals: 0, queued: 0, asks: 0 };
   for (const e of all) {
     if (Object.hasOwn(counts, e.state)) counts[e.state] += 1;
-    counts.approvals += Array.isArray(e.approvals) ? e.approvals.length : 0;
+    // A question or a plan at the band (its glance kind) is counted apart from the approvals, as fleetOf counts it (K9).
+    const list = Array.isArray(e.approvals) ? e.approvals : [];
+    const asks = list.filter((a) => ASK_KINDS.has(a?.kind)).length;
+    counts.approvals += list.length - asks;
+    counts.asks += asks;
     counts.queued += typeof e.queued === 'number' && e.queued > 0 ? e.queued : 0;
   }
   return { pieces: countsLine(fleet.counts ?? counts, room, cells), drawn: [], name: 0 };
