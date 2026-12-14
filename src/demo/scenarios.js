@@ -375,9 +375,11 @@ const DEMO_HARD_SEC = 3600;
  * (pollWake), and when the desk hands it directives, does what a woken Claude Code would leave behind: the waiter's
  * telemetry line that it woke with them (`Wait`, phase `woke`), a turn that opens — woken (inferred) — and then the hook
  * output with their markers (the shape a wake's text takes in a transcript is not measured: inferred, I6) and the
- * turn's end, which arms the next waiter. Waking is turned on in the demo's own policy (its scratch home; D94 keeps it
- * off everywhere else). A desk without armWake (a tower before the wake server) starts none. Never throws; the timers
- * hold no process open and are cleared by what it returns.
+ * turn's end, which arms the next waiter. It arms with the transcript as it stands — its newest assistant record, and no
+ * prompt newer than its newest user record — as the tower's own route arms a real waiter (the index's wakeArmFacts):
+ * armed with none, the tower's first read would take the rest for a new turn and close the waiter. Waking is turned on in
+ * the demo's own policy (its scratch home; D94 keeps it off everywhere else). A desk without armWake (a tower before the
+ * wake server) starts none. Never throws; the timers hold no process open and are cleared by what it returns.
  * @param {{root:string, desk:object, state:object, session:FakeSession, pollMs?:number, stepMs?:number}} o
  * @returns {() => void} stop
  */
@@ -425,12 +427,21 @@ export function startWaiter({ root, desk, state, session, pollMs = DEMO_POLL_MS,
       if (items.length) { waiter = null; woke(items, answer.wake.ack ?? null); return; }
     }
   };
+  // The newest time of the session's main records of a type, in the transcript's own clock (null: none).
+  const newest = (type) => {
+    let ts = null;
+    for (const r of session.records) {
+      const at = r.type === type && !r.isSidechain ? Date.parse(r.timestamp) : NaN;
+      if (Number.isFinite(at) && (ts === null || at > ts)) ts = at;
+    }
+    return ts;
+  };
   function arm() {
     const id = crypto.randomBytes(16).toString('hex');
     let armed;
     try {
       armed = desk.armWake({ sessionId: session.id, waiter: id, endsOnQuestion: false, background: 0, stopActive: false, ppid: null, pid: null, hardSec: DEMO_HARD_SEC, endKey: null },
-        { policy: state.config(), known: true, headless: false, version: session.version });
+        { policy: state.config(), known: true, headless: false, version: session.version, turnTs: newest('assistant'), promptTs: newest('user') });
     } catch { return; }
     if (!armed || typeof armed !== 'object' || armed.exit !== undefined) return;
     waiter = id;

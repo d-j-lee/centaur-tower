@@ -3,7 +3,9 @@
 // arms with the desk and polls it as a real waiter would — through the wake server's armWake and pollWake (I7: the shape
 // assumed here until that server merges; a desk without them starts none). When the desk hands it directives it leaves
 // what a woken Claude Code would: the waiter's `Wait woke` line, a turn that opens, the hook output with the markers, the
-// turn's end, and a new waiter. Waking is turned on in the demo's own policy only, and only where a waiter runs.
+// turn's end, and a new waiter. Waking is turned on in the demo's own policy only, and only where a waiter runs. It arms
+// with the transcript as it stands (the newest assistant record, the newest prompt), as the tower's own route arms a real
+// waiter (Index wakeArmFacts), so the tower's next read of the transcript does not take the rest for a new turn.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -14,15 +16,29 @@ import { buildDemo, writeDemo, startPulse, startWaiter, DEMO_POLL_MS } from '../
 import { encodeCwd } from '../../src/demo/fabricate.js';
 import { versionAtLeast, WAKE_MIN_CLAUDE } from '../../src/core/version.js';
 import { WAKE_HEADER, WAKE_LOST_MS } from '../../src/core/wake.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
 
-const settle = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+/** A record's time in the transcript's own clock. */
+const at = (r) => Date.parse(r.timestamp);
+/** The newest of the session's records of a type, by the transcript's clock. */
+const newest = (records, type) => Math.max(...records.filter((r) => r.type === type && !r.isSidechain).map(at));
 
-/** A desk with the wake server's two calls, as design-wake §6.2 gives them: answers queued by the test. */
+/**
+ * A desk with the wake server's two calls, as design-wake §6.2 gives them: answers queued by the test. `armed(n)` resolves
+ * once the waiter has armed n times: the test waits on the fake waiter's own steps, never on a fixed time (lesson 10).
+ */
 function wakeDesk(answers) {
   const calls = { arm: [], poll: [], done: [] };
+  const waits = [];
   return {
     calls,
-    armWake(body, facts) { calls.arm.push({ body, facts }); return { until: Date.now() + 3_600_000 }; },
+    armed: (n) => new Promise((resolve) => { if (calls.arm.length >= n) resolve(); else waits.push({ n, resolve }); }),
+    armWake(body, facts) {
+      calls.arm.push({ body, facts });
+      for (const w of waits.filter((x) => calls.arm.length >= x.n)) { waits.splice(waits.indexOf(w), 1); w.resolve(); }
+      return { until: Date.now() + 3_600_000 };
+    },
     pollWake(waiter, ms, o) { calls.poll.push({ waiter, ms, o }); return Promise.resolve(answers.length ? answers.shift() : new Promise(() => {})); },
     wakeDone(waiter, outcome) { calls.done.push({ waiter, outcome }); },
   };
@@ -52,7 +68,7 @@ test('a desk without the wake server, or one only read, starts no waiter — and
   }
 });
 
-test('the fake waiter arms with the desk, polls it well inside a waiter\'s lost time, and wakes the session when handed directives', async () => {
+test('the fake waiter arms with the desk, polls it well inside a waiter\'s lost time, and wakes the session when handed directives', { timeout: 20_000 }, async () => {
   const root = tmpDir('centaur-demo-root-');
   const home = tmpDir('centaur-demo-home-');
   const state = new State(home);
@@ -74,7 +90,14 @@ test('the fake waiter arms with the desk, polls it well inside a waiter\'s lost 
     assert.match(body.waiter, /^[0-9a-f]{32}$/);
     assert.deepEqual([body.endsOnQuestion, body.background, body.endKey], [false, 0, null]);
     assert.deepEqual([facts.known, facts.headless, facts.version, facts.policy.wake.enabled], [true, false, session.version, true]);
-    await settle(60);
+    // The transcript as it stands: its newest assistant record, and no prompt newer than the facts say — what the tower's
+    // own route gives a real waiter (Index wakeArmFacts), so its next read sees no new turn.
+    const before = [...session.records];
+    assert.equal(facts.turnTs, newest(before, 'assistant'));
+    assert.ok(Number.isFinite(facts.promptTs) && facts.promptTs >= newest(before, 'user'), `${facts.promptTs}`);
+    // The waiter's timers hold no process open (a demo stops with its tower): the test holds it while the steps run.
+    const hold = setInterval(() => {}, 1000);
+    try { await desk.armed(2); } finally { clearInterval(hold); }
     assert.deepEqual(desk.calls.poll.slice(0, 2).map((p) => p.waiter), [body.waiter, body.waiter], 'it polls again after a poll that handed nothing');
     assert.ok(desk.calls.poll.every((p) => p.ms === DEMO_POLL_MS && p.o.policy.wake.enabled === true));
     // The waiter's line, as src/hooks/waiter.js writes it.
@@ -87,9 +110,11 @@ test('the fake waiter arms with the desk, polls it well inside a waiter\'s lost 
     assert.ok(hook.attachment.content.startsWith(WAKE_HEADER) && hook.attachment.content.includes('[centaur:directive:d-wake-1]\n사이드바 링크도 확인해줘'));
     assert.ok(lines.findIndex((r) => r.type === 'assistant') < lines.indexOf(hook), 'the turn opened before its marker was seen');
     assert.equal(lines.at(-1).type, 'assistant');
-    // Resting again: a new waiter.
+    // Resting again: a new waiter, armed with the turn the wake opened.
     assert.equal(desk.calls.arm.length, 2);
     assert.notEqual(desk.calls.arm[1].body.waiter, body.waiter);
+    assert.equal(desk.calls.arm[1].facts.turnTs, newest(session.records, 'assistant'));
+    assert.ok(desk.calls.arm[1].facts.turnTs > facts.turnTs);
   } finally { stop(); }
   assert.deepEqual(desk.calls.done.map((d) => d.outcome), ['deadline'], 'stopped with the demo: the waiter it held is let go');
 });
@@ -108,4 +133,23 @@ test('the pulse starts and stops what rides with it: a live demo\'s waiter, neve
   assert.equal(started, 1);
   stop();
   assert.equal(stopped, 1);
+});
+
+// With the wake server's desk and index (P9a: the desk's armWake and pollWake, the index's observeWake), the live demo's
+// resting session is one the tower says can be woken: the waiter armed as the pulse starts outlives the tower's first
+// read of the transcript. Until that server is in this tree its desk has no armWake, and there is nothing to arm with.
+test('the live demo\'s resting session can be woken by the tower itself: its waiter outlives the tower\'s first read', { skip: typeof Desk.prototype.armWake !== 'function' && 'the wake server (desk armWake) is not in this tree yet', timeout: 30_000 }, async () => {
+  const root = tmpDir('centaur-demo-root-');
+  const state = new State(tmpDir('centaur-demo-home-'));
+  const desk = new Desk({ state });
+  const demo = writeDemo(root, desk, state);
+  const stop = startPulse(root, demo.pulse, 60_000);
+  const index = new Index({ roots: [root], state, desk, isAlive: () => true, procStartOf: () => null });
+  try {
+    await index.scan();
+    const id = demo.waking.id;
+    const row = index.overview().sessions.find((r) => r.id === id);
+    assert.equal(row.wake?.ready, true, JSON.stringify({ wake: row.wake, last: desk.wakeOf?.(id)?.last ?? null }));
+    assert.equal(desk.liveWaiter(id)?.status, 'waiting');
+  } finally { stop(); index.stop?.(); }
 });
