@@ -1995,23 +1995,34 @@ define('cargo', (c) => (c.sub === 'nextest' ? (c.rest[0] === 'list' ? 'other' : 
 define('invoke-pester', 'test');
 // MSBuild builds the targets it is told to (-t:, /t:, -target:, any case, `,` or `;` between them; `//t:` as Git Bash has it
 // written) or the project's default ones: Clean and Restore alone build nothing, and neither do its version, its help, the
-// preprocessed project (-pp) or the list of targets (-ts). -getProperty and -getItem write out values after evaluating the
-// project and build nothing, unless a target is built as well (-t, or -getTargetResult, which builds the targets it reports on).
-const MSBUILD_TARGETS = /^(?:--?|\/\/?)t(?:arget)?:(.*)$/is;
+// preprocessed project (-pp) or the list of targets (-ts). -getTargetResult builds the targets it reports on as -target does,
+// along with any others, so its names join the list. -getProperty and -getItem write out values after evaluating the
+// project and build nothing, unless a target is built as well.
+const MSBUILD_TARGETS = /^(?:--?|\/\/?)(?:t(?:arget)?|gettargetresult):(.*)$/is;
 const MSBUILD_NO_BUILD = set('clean restore');
 const MSBUILD_STOPS = /^(?:--?|\/\/?)(?:ver(?:sion)?|h(?:elp)?|\?|pp|preprocess|ts|targets)(?::.*)?$/is;
 const MSBUILD_EVALUATES = /^(?:--?|\/\/?)get(?:property|item)(?::.*)?$/is;
-const MSBUILD_BUILDS = /^(?:--?|\/\/?)(?:t(?:arget)?|gettargetresult):/is;
-/** What MSBuild does with these words (its own, after the name or after `dotnet msbuild`). */
+/** What MSBuild does with these words (its own, after the name, after `dotnet msbuild` or after `dotnet build`). */
 function msbuild(words) {
   if (words.some((w) => MSBUILD_STOPS.test(w))) return 'other';
-  if (words.some((w) => MSBUILD_EVALUATES.test(w)) && !words.some((w) => MSBUILD_BUILDS.test(w))) return 'other';
+  if (words.some((w) => MSBUILD_EVALUATES.test(w)) && !words.some((w) => MSBUILD_TARGETS.test(w))) return 'other';
   const targets = words.flatMap((w) => { const m = MSBUILD_TARGETS.exec(w); return m ? m[1].split(/[,;]/).filter(Boolean) : []; });
   return targets.length && targets.every((t) => MSBUILD_NO_BUILD.has(t.toLowerCase())) ? 'other' : 'build';
 }
 define('msbuild', (c) => msbuild(c.argv.slice(1)));
-const dotnetSub = bySub({ test: 'test', build: 'build' });
-define('dotnet', (c) => (c.sub === 'msbuild' ? msbuild(c.rest) : dotnetSub(c)));   // dotnet msbuild runs MSBuild with the words after it
+// dotnet build is `dotnet msbuild -restore` and hands MSBuild the switches it does not read itself (Microsoft Learn, dotnet
+// build). Its own -t|--target takes the targets after `:`, `=` or a space (System.CommandLine) and passes them on as -target.
+const DOTNET_TARGET = /^(?:-t|--target)(?:[:=](.*))?$/s;
+function dotnetBuild(rest) {
+  const words = [];
+  for (let i = 0; i < rest.length; i += 1) {
+    const m = DOTNET_TARGET.exec(rest[i]);
+    if (m === null) words.push(rest[i]);
+    else words.push(`-target:${m[1] ?? rest[(i += 1)] ?? ''}`);
+  }
+  return msbuild(words);
+}
+define('dotnet', (c) => (c.sub === 'msbuild' ? msbuild(c.rest) : c.sub === 'build' ? dotnetBuild(c.rest) : c.sub === 'test' ? 'test' : 'other'));
 define('swift', (c) => (c.sub === 'test' ? (c.rest[0] === 'list' ? 'other' : 'test') : c.sub === 'build' ? 'build' : 'other'));   // swift test list: the names only
 define('bazel mix flutter', bySub({ test: 'test' }));
 define('deno', bySub({ test: 'test', check: 'typecheck', lint: 'lint' }));

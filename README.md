@@ -170,7 +170,7 @@ d-j-lee/centaur-tower 저장소의 README "시작하기"를 따라 이 PC에 Cen
 
 넓게 닿는 기능은 꺼진 채로 온다. 꺼 둔 까닭은 아래 표의 끝 칸에 있다.
 
-이 판(0.5.1)의 훅은 실제 Claude Code에서 돌려 보지 않았다. 켜져 있는 멈춤도 꺼져 있는 답하기 · 깨우기, 그리고 터미널 열기 링크와 함께 실제 Claude Code에서 한 번도 돌지 않았다. 켜져 있는 북극성 · 지시 · 승인 게이트도 이 판의 훅으로는 재지 않았고, 마지막 실측은 0.3.0 전의 코드로 지시와 게이트를 본 것이다([이 판을 믿어도 되나](docs/VERIFICATION.md#이-판을-믿어도-되나)).
+이 판의 훅은 실제 Claude Code에서 돌려 보지 않았다. 켜져 있는 멈춤도 꺼져 있는 답하기 · 깨우기, 그리고 터미널 열기 링크와 함께 실제 Claude Code에서 한 번도 돌지 않았다. 켜져 있는 북극성 · 지시 · 승인 게이트도 이 판의 훅으로는 재지 않았고, 마지막 실측은 0.3.0 전의 코드로 지시와 게이트를 본 것이다([이 판을 믿어도 되나](docs/VERIFICATION.md#이-판을-믿어도-되나)).
 
 켜고 끄는 것은 상태 디렉터리의 정책 파일 `config.json`(Windows `%USERPROFILE%\.centaur\config.json`, 그 밖 `~/.centaur/config.json`)이다. 처음에는 없으니 만들고, 바꿀 키만 적는다. Windows PowerShell에서 `notepad $env:USERPROFILE\.centaur\config.json`을 치면 메모장이 새 파일을 만들지 묻는다(폴더는 관제탑이나 `doctor`를 한 번 돌린 뒤에 생긴다). 표의 `answer.questions`는 파일에서 `answer` 안의 `questions`다(아래 예). 훅이 다음에 돌 때부터 따른다. 키마다의 뜻과 범위는 GUIDE의 [정책](docs/GUIDE.md#정책)에 있다.
 

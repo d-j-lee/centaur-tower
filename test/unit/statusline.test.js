@@ -820,8 +820,8 @@ test('--setup: the settings.json entry for each shell, with forward slashes and 
     ['win32', 'C:\\c\\bin\\centaur.js', true, null, 'node C:/c/bin/centaur.js statusline'],
     ['win32', 'C:\\Program Files\\c\\bin\\centaur.js', true, '~/line.sh', "node 'C:/Program Files/c/bin/centaur.js' statusline --then '~/line.sh'"],
     // A path in Claude Code's plugin cache moves with each update. Without centaur on the PATH, the PATH install is the
-    // way to a path that stays; on Windows with centaur already there, `centaur statusline --setup` names the folder npm
-    // installed from (npm's link leads node there), so that is what to run instead — not the install already done.
+    // way to a path that stays; on Windows with centaur already there, `centaur.cmd statusline --setup` names the folder
+    // npm installed from (npm's link leads node there), so that is what to run instead — not the install already done.
     ['linux', CACHED_POSIX, false, null, `node ${CACHED_POSIX} statusline`, ['sl.setup.pluginCache']],
     ['linux', CACHED_POSIX, true, null, 'centaur statusline'],
     ['win32', CACHED, false, null, `node ${CACHED.replace(/\\/g, '/')} statusline`, ['sl.setup.pluginCache']],
@@ -834,11 +834,14 @@ test('--setup: the settings.json entry for each shell, with forward slashes and 
     assert.deepEqual(JSON.parse(got.json), { statusLine: { type: 'command', command, refreshInterval: 5 } });
     assert.ok(!got.command.includes('\\'), 'forward slashes only');
   }
-  // That warning names the command to run, not the install already done, in each language.
+  // That warning names the command to run, not the install already done, in each language: centaur.cmd, which Windows
+  // PowerShell 5.1 and PowerShell 7 run under a Restricted policy, where `centaur` is npm's centaur.ps1 and is refused
+  // (the CI's install job runs both).
   for (const lang of ['ko', 'en']) {
     setLang(lang);
     const [said] = setupSnippet({ platform: 'win32', binPath: CACHED, onPath: true }).warnings;
-    assert.match(said, /`centaur statusline --setup`/, `${lang}: ${said}`);
+    assert.match(said, /`centaur\.cmd statusline --setup`/, `${lang}: ${said}`);
+    assert.doesNotMatch(said, /`centaur statusline/, `${lang}: ${said}`);
     assert.doesNotMatch(said, /npm i -g/, `${lang}: ${said}`);
   }
   setLang('en');

@@ -617,11 +617,23 @@ test('the tower\'s face: at rest on the empty rack (none on the briefing beside 
   await page.waitForFunction(() => { const f = document.querySelector('.tool-face'); return !!f && f.complete && f.naturalWidth > 0; });
   assert.deepEqual(await toolFaces(page), [{ where: 'rack', cls: 'tool-face is-rack', src: '/cast/noknogi/bust/idle.png', w: 56, alt: '', loaded: true }], 'one, on the empty rack');
   // The empty rack's line names the demo command as code, in the form README's first steps type it: `centaur` is a
-  // command only after `npm i -g .`, which a ZIP or a clone never runs. A tower serves this page, on the port the demo
-  // takes by default (7373), so the command names another one: typed as shown, it runs beside the tower.
-  assert.equal(await page.locator('.rack-pane .empty p code').textContent(), 'node bin/centaur.js demo --port 7374');
+  // command only after `npm i -g .`, which a ZIP or a clone never runs. A tower serves this page, so the command names
+  // the port after the page's: typed as shown, it runs beside the tower (7374 beside the default 7373, l7-page.test.js).
+  const portOf = (app) => Number(new URL(app.base).port);
+  assert.equal(await page.locator('.rack-pane .empty p code').textContent(), `node bin/centaur.js demo --port ${portOf(empty) + 1}`);
   assert.ok(!(await page.locator('.rack-pane .empty p').textContent()).includes('`'), 'no backtick');
   assert.deepEqual(seen.problems, []);
+  // Another empty tower, on another port: its own port's next one, not the first tower's.
+  const other = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => other.stop());
+  assert.notEqual(portOf(other), portOf(empty));
+  const otherPage = await ctx.newPage();
+  const otherSeen = watchPage(otherPage);
+  await otherPage.goto(other.url);
+  await otherPage.waitForSelector('.rack-pane .empty p code');
+  assert.equal(await otherPage.locator('.rack-pane .empty p code').textContent(), `node bin/centaur.js demo --port ${portOf(other) + 1}`);
+  assert.deepEqual(otherSeen.problems, []);
+  await otherPage.close();
 
   // The locked page (a fresh browser, no token): one, larger.
   const lockedCtx = await context(t, { width: 1366, height: 768 });

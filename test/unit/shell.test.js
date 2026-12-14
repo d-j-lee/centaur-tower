@@ -193,6 +193,37 @@ test('Invoke-Pester\'s -CI given a value is read as the gate reads a switch; MSB
   for (const [cmd, category] of [['msbuild //getProperty:X', 'other'], ['dotnet msbuild //t:Clean', 'other'], ['dotnet msbuild', 'build']]) assert.deepEqual(bash(cmd), [category, false], `bash: ${cmd}`);
 });
 
+test('dotnet build is MSBuild with -restore and its own -t; -getTargetResult builds the targets it names and nothing else', () => {
+  const read = (cmd) => { const a = analyzeCommand(cmd, 'C:\\proj', { shell: 'powershell' }); return [a.category, a.masked]; };
+  const bash = (cmd) => { const a = analyzeCommand(cmd, '/work/app'); return [a.category, a.masked]; };
+  const rows = [
+    // [command, category] — dotnet build runs `msbuild -restore` with the MSBuild switches it is given (Microsoft Learn,
+    // dotnet build), and its -t|--target takes the targets after `:`, `=` or a space (System.CommandLine) instead of the default
+    ['dotnet build -getProperty:Version', 'other'], ['dotnet build -getItem:Compile', 'other'], ['dotnet build -t:Clean', 'other'], ['dotnet build -t:Restore', 'other'],
+    ['dotnet build --target:Clean', 'other'], ['dotnet build --target Clean', 'other'], ['dotnet build --target=Clean', 'other'], ['dotnet build -t=Clean', 'other'],
+    ['dotnet build /t:Clean', 'other'], ['dotnet build -target:Clean App.csproj', 'other'], ['dotnet build -ts', 'other'], ['dotnet build -targets', 'other'], ['dotnet build -pp:out.xml', 'other'],
+    ['dotnet build -getTargetResult:Clean', 'other'], ['dotnet build --help', 'other'], ['dotnet build -?', 'other'],
+    ['dotnet build', 'build'], ['dotnet build -c Release -o out', 'build'], ['dotnet build App.csproj -p:Version=1.2.3', 'build'], ['dotnet build --no-restore', 'build'],
+    ['dotnet build -t:Build', 'build'], ['dotnet build --target:Rebuild', 'build'], ['dotnet build --target Rebuild', 'build'], ['dotnet build -getProperty:Version -t:Build', 'build'],
+    ['dotnet build -getProperty:Version --target Build', 'build'], ['dotnet build --version-suffix beta', 'build'], ['dotnet build -v q', 'build'], ['dotnet build --tl:off', 'build'],
+    ['dotnet build -getTargetResult:Build', 'build'],
+    // -getTargetResult builds the targets it names as -target does, along with any others (Microsoft Learn, Evaluate items
+    // and properties): those names are targets like the others
+    ['msbuild -getTargetResult:Clean', 'other'], ['msbuild -getTargetResult:Restore', 'other'], ['msbuild -getProperty:X -getTargetResult:Clean', 'other'],
+    ['msbuild /getTargetResult:Clean', 'other'], ['msbuild -GETTARGETRESULT:restore', 'other'], ['dotnet msbuild -getTargetResult:Clean', 'other'],
+    ['msbuild -getTargetResult:Build', 'build'], ['msbuild -t:Clean -getTargetResult:Build', 'build'], ['msbuild -getTargetResult:Clean -t:Build', 'build'],
+    ['msbuild -getProperty:X -getTargetResult:Build', 'build'],
+  ];
+  for (const [cmd, category] of rows) {
+    assert.deepEqual(read(cmd), [category, false], cmd);
+    assert.deepEqual(bash(cmd), [category, false], `bash: ${cmd}`);
+  }
+  for (const [cmd, category] of [['msbuild -getTargetResult:Clean,Restore', 'other'], ['msbuild //getTargetResult:Clean', 'other'], ['dotnet build //t:Clean', 'other'],
+    ['dotnet build -t:Clean,Restore', 'other'], ['dotnet build "-t:Clean;Build"', 'build']]) {
+    assert.deepEqual(bash(cmd), [category, false], `bash: ${cmd}`);
+  }
+});
+
 test('make -t changes files wherever -C sends it and whatever it is given, in every spelling, and with no work per target', () => {
   const mut = (cmd) => analyzeCommand(cmd, '/work/app').mutating;
   // Measured with GNU make 4.3: -t still runs recipe lines marked `+` and $(MAKE), so no directory or target makes it harmless.
