@@ -685,7 +685,8 @@ export function sinceOf(session, baseline, { jobs = null, evidence = null, extra
     if (!isObj(ev)) continue;
     if (from !== null && finite(ev.t) && ev.t <= from) break;
     if (!after(ev.t)) continue;
-    // A wake's reminder opens a turn of the tower's, never the human's (story.js): counted as such.
+    // A wake's reminder opens a turn of the tower's, never the human's (story.js): counted as such — but not one that
+    // came queued into a turn that had not ended, which opens none (the session model's `queued`, W4 A4).
     if (ev.k === 'P' && ev.woke === true) { if (!ev.queued) out.turns.auto.tower += 1; }
     else if (ev.k === 'P') { if (ev.human === true && !ev.local && !ev.queued) out.turns.human += 1; }
     else if (ev.k === 'W') out.turns.auto[wakeKey(ev.wake)] += 1;

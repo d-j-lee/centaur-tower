@@ -1950,30 +1950,35 @@ test('what a transcript holds at its end, as normalize reads it: kinds and shape
 
 // ── what the wake group measures beside its steps (W4: what the tower assumes and nobody has measured) ──────────────
 
-test('where the wake\'s words land in the transcript: one of the three shapes normalize reads, or another, told by its raw type, origin, isMeta and attachment type alone', () => {
+test('where the wake\'s words land in the transcript: a shape normalize reads as a wake, or another — each told by its raw type, origin, isMeta and attachment type alone', () => {
   const words = wakeText([{ id: 'd-9', text: 'Reply with exactly OK.' }], null);
   assert.ok(words.startsWith(WAKE_HEADER));
   const line = (o) => JSON.stringify({ timestamp: '2026-12-14T00:00:10.000Z', uuid: 'x', ...o });
   const opening = line({ type: 'user', message: { role: 'user', content: 'go' } });
   const shapeOf = (rec, id = 'd-9') => wakeRecordShape([opening, line(rec)].join('\n'), id);
   const plain = shapeOf({ type: 'user', message: { role: 'user', content: words } });
-  assert.deepEqual([plain.readable, plain.shapes, plain.firstLine], [true, ['prompt'], 1]);
+  assert.deepEqual([plain.readable, plain.shapes, plain.firstLine, plain.raw], [true, ['prompt'], 1, [{ type: 'user', origin: null, isMeta: null, attachment: null }]]);
   assert.deepEqual(shapeOf({ type: 'attachment', attachment: { type: 'queued_command', prompt: words, origin: { kind: 'human' } } }).shapes, ['queued']);
   assert.deepEqual(shapeOf({ type: 'user', origin: { kind: 'hook' }, message: { role: 'user', content: words } }).shapes, ['meta']);
-  // Shapes normalize does not read as a wake: a reminder around the words, an attachment of another type, a record that
-  // starts a turn of its own (origin and turnOrigin).
+  // The shapes normalize reads as a wake besides those (W4fix A3): a record that starts a turn of its own (origin and
+  // turnOrigin) is a woken prompt; a reminder around the words is a woke meta; a hook's attachment, in any field, is 'hook'.
+  // Each keeps its raw fields, so the record tells which of them Claude Code wrote.
+  const turnOpening = shapeOf({ type: 'user', origin: { kind: 'hook' }, turnOrigin: 'hook', message: { role: 'user', content: words } });
+  assert.deepEqual([turnOpening.shapes, turnOpening.raw], [['prompt'], [{ type: 'user', origin: 'hook', isMeta: null, attachment: null }]]);
   const wrapped = shapeOf({ type: 'user', isMeta: true, message: { role: 'user', content: `<system-reminder>\n${words}\n</system-reminder>` } });
-  assert.deepEqual([wrapped.shapes, wrapped.raw], [['other'], [{ type: 'user', origin: null, isMeta: true, attachment: null }]]);
+  assert.deepEqual([wrapped.shapes, wrapped.raw], [['meta'], [{ type: 'user', origin: null, isMeta: true, attachment: null }]]);
+  const hook = shapeOf({ type: 'attachment', attachment: { type: 'hook_async_rewake', hookEvent: 'Stop', stderr: words } });
+  assert.deepEqual([hook.shapes, hook.raw], [['hook'], [{ type: 'attachment', origin: null, isMeta: null, attachment: 'hook_async_rewake' }]]);
+  // A shape normalize does not read as a wake: an attachment of another type.
   const att = shapeOf({ type: 'attachment', attachment: { type: 'async_hook_response', stderr: words } });
   assert.deepEqual([att.shapes, att.raw], [['other'], [{ type: 'attachment', origin: null, isMeta: null, attachment: 'async_hook_response' }]]);
-  assert.deepEqual(shapeOf({ type: 'user', origin: { kind: 'hook' }, turnOrigin: 'hook', message: { role: 'user', content: words } }).raw, [{ type: 'user', origin: 'hook', isMeta: null, attachment: null }]);
   // Another item's wake is not this one's; nothing found; a transcript that does not read.
   assert.deepEqual(shapeOf({ type: 'user', message: { role: 'user', content: words } }, 'd-1').shapes, []);
   assert.deepEqual(wakeRecordShape(opening, 'd-9'), { readable: true, shapes: [], raw: [], firstLine: null });
   assert.deepEqual(wakeRecordShape(null, 'd-9'), { readable: false, shapes: [], raw: [], firstLine: null });
   assert.deepEqual(wakeRecordShape(opening, null).shapes, []);
   // Its words never leave: only shape words come back.
-  for (const r of [plain, wrapped, att]) {
+  for (const r of [plain, turnOpening, wrapped, hook, att]) {
     const j = JSON.stringify(r);
     assert.ok(!j.includes('Reply with exactly') && !j.includes(WAKE_HEADER.trim()), j);
   }
@@ -2111,6 +2116,7 @@ test('the wake group\'s measures are judged each on its own, from the wake-deliv
   table('wake-record', base, [
     ['a queued command', { record: { ...base.record, shapes: ['queued'] } }, 'pass'],
     ['a reminder with an origin', { record: { ...base.record, shapes: ['meta'] } }, 'pass'],
+    ['a hook\'s attachment', { record: { ...base.record, shapes: ['hook'] } }, 'pass'],
     ['only a shape normalize does not read', { record: other }, 'fail'],
     ['a shape it reads beside one it does not', { record: { ...other, shapes: ['other', 'prompt'] } }, 'pass'],
     ['not in the transcript', { record: { readable: true, shapes: [], raw: [], firstLine: null } }, 'inconclusive'],

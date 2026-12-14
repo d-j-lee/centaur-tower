@@ -151,8 +151,10 @@ export function buildStory(session) {
     if (ev.k === 'P') {
       if (ev.local) continue;
       if (ev.woke === true) {
-        // A wake's reminder (D93): the tower woke the session with the human's directives. It opens a turn of its own, as
-        // any wake does — unless it came while a turn ran, where it is filed in that turn. Never the human's prompt.
+        // A wake's reminder (D93), whatever record it came in: the tower woke the session with the human's directives. It
+        // opens a turn of its own, as any wake does — unless it came as context into a turn that had not ended, where it
+        // is filed in that turn: the session model says which (`queued`: whether that turn had ended, not whether there
+        // was one — W4 A4). Never the human's prompt.
         if (!(ev.queued && turn)) open({ k: 'W', l: ev.l, t: ev.t, wake: 'tower' });
         handOver(Array.isArray(ev.directives) ? ev.directives : [], ev, 'Wake');
         continue;
