@@ -410,13 +410,16 @@ function ChipDetail({ d, now, what, onRaw, onClose }) {
  * claude --resume brings back the one it ended in (review-truth 7) —, or why there is none as one short word with the
  * reason for its title, or nothing. Whether a link may stand is the one predicate the cockpit's t asks too
  * (web/js/deeplink.js launchWhy, lesson 7); nothing is drawn while the viewer has not said this browser is on the tower's
- * computer, the tower says nothing of launching, or the session is open: no line is added (D80).
+ * computer — the policy's "off" included, said only to a viewer whose switch was on, why the link went —, the tower says
+ * nothing of launching, or the session is open: no line is added (D80).
  * @param {object} d the session · @param {object|null|undefined} launch the health's `launch` (I4)
  * @param {{sameComputer?:boolean, platform?:string|null}} [viewer]
  * @returns {{url:string, doubt:boolean}|{no:string}|null} doubt: whether a handler is registered on the tower's computer is not known
  */
 export function reopenOffer(d, launch, viewer = {}) {
-  const why = launchWhy(launch, { session: d, sameComputer: viewer.sameComputer === true, platform: viewer.platform ?? null });
+  const same = viewer.sameComputer === true;
+  const why = launchWhy(launch, { session: d, sameComputer: same, platform: viewer.platform ?? null });
+  if (why === 'off' && !same) return null;
   if (why !== null) return Object.hasOwn(LAUNCH_WORDS, why) ? { no: LAUNCH_WORDS[why] } : null;
   const link = reopenLink({ cwd: d.resume?.cwd ?? d.cwd ?? '', id: d.id });
   if (link.url) return { url: link.url, doubt: launch.handler === 'unknown' };

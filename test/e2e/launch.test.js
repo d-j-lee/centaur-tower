@@ -184,6 +184,16 @@ test('the pool offers a new session in a folder of the fleet\'s, only with the s
   assert.equal(await link.getAttribute('href'), deepLinkOf({ cwd: '/work/closed', q: '결제 테스트를 고쳐줘' }).url);
   assert.equal(await link.textContent(), t('launch.new'));
   assert.equal(await page.locator(`.pool-board li[data-pool="${draft.id}"] .pool-assign`).count(), 0, 'the link takes the place of "give to a session"');
+  // The folder offer goes (the switch off): the pick goes with it — "give to a session" comes back with nothing picked,
+  // and offers nothing it would not do (lesson 7).
+  await sameComputer(page, false);
+  await page.waitForFunction((id) => !document.querySelector(`.pool-board li[data-pool="${id}"] .pool-to optgroup`), draft.id);
+  const assign = page.locator(`.pool-board li[data-pool="${draft.id}"] .pool-assign`);
+  await assign.waitFor();
+  assert.equal(await link.count(), 0);
+  assert.equal(await assign.isDisabled(), true, 'no session picked: nothing to give it to');
+  assert.equal(await page.locator(`.pool-board li[data-pool="${draft.id}"] .pool-to`).inputValue(), '');
+  assert.equal(await page.locator(`.pool-board li[data-pool="${draft.id}"] .pool-when`).isDisabled(), false);
   const pool = app.desk.pool();
   assert.deepEqual((Array.isArray(pool) ? pool : pool.pool ?? []).map((p) => p.id), [draft.id], 'nothing was sent: the draft stays');
   assert.deepEqual(seen.problems, []);

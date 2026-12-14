@@ -463,6 +463,16 @@ test('the pool\'s new-session folders: the fleet\'s folders, each once, the most
   assert.doesNotMatch(t(long.key, long.vars), /[{}]/);
 });
 
+test('poolChoice: what the pool\'s "보낼 세션" pick names — a session, a folder offered for a new session, or nothing once that folder is no longer offered (lesson 7)', async () => {
+  const { poolChoice } = await import('../../web/js/notes.js');
+  const folders = ['/work/a', '/work/b'];
+  assert.deepEqual(poolChoice('11111111-aaaa-4bbb-8ccc-000000000001', folders), { value: '11111111-aaaa-4bbb-8ccc-000000000001', session: '11111111-aaaa-4bbb-8ccc-000000000001', folder: null });
+  assert.deepEqual(poolChoice('cwd:/work/a', folders), { value: 'cwd:/work/a', session: null, folder: '/work/a' });
+  assert.deepEqual(poolChoice('cwd:/work/a', []), { value: '', session: null, folder: null }, 'the offer went (the switch off, the handler gone): nothing picked');
+  assert.deepEqual(poolChoice('cwd:/work/c', folders), { value: '', session: null, folder: null });
+  for (const none of ['', undefined, null]) assert.deepEqual(poolChoice(none, folders), { value: '', session: null, folder: null });
+});
+
 test('reopenOffer: a closed session\'s deck offers the link only with the switch on and the tower\'s leave — else why, as one short word, or nothing (D80)', async () => {
   const { reopenOffer } = await import('../../web/js/deck.js');
   const LAUNCH = { local: true, platform: 'linux', handler: 'registered', off: false };
@@ -475,7 +485,11 @@ test('reopenOffer: a closed session\'s deck offers the link only with the switch
   assert.equal(reopenOffer(closed, LAUNCH, { platform: 'linux' }), null, 'the switch off (the default): nothing at all');
   assert.equal(reopenOffer(closed, undefined, on), null, 'a tower that says nothing of launching (a snapshot, an older one): nothing');
   assert.equal(reopenOffer({ ...closed, alive: true }, LAUNCH, on), null, 'its terminal is open: the composer says to type there');
-  assert.deepEqual(reopenOffer(closed, { ...LAUNCH, off: true }, on), { no: 'launch.why.off' });
+  assert.deepEqual(reopenOffer(closed, { ...LAUNCH, off: true }, on), { no: 'launch.why.off' }, 'the switch was on: why the link went');
+  // The policy off for a viewer who never turned the switch on — or cannot, the popover has none then: nothing, as any
+  // switch off (D80); every closed session saying "cannot open" to every viewer is noise.
+  assert.equal(reopenOffer(closed, { ...LAUNCH, off: true }, { platform: 'linux' }), null);
+  assert.equal(reopenOffer(closed, { ...LAUNCH, off: true, local: false }, { platform: 'linux' }), null, 'a phone over ssh -L too');
   assert.deepEqual(reopenOffer(closed, { ...LAUNCH, local: false }, on), { no: 'launch.why.remote' });
   assert.deepEqual(reopenOffer(closed, LAUNCH, { sameComputer: true, platform: 'win32' }), { no: 'launch.why.remote' });
   assert.deepEqual(reopenOffer(closed, { ...LAUNCH, handler: 'missing' }, on), { no: 'launch.why.missing' });

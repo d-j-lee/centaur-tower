@@ -279,6 +279,19 @@ const POOL_FOLDERS = 12;
 /** How the pool's "보낼 세션" menu tells a folder for a new session from a session (a session id never holds a colon). */
 const FOLDER = 'cwd:';
 /**
+ * What a draft's "보낼 세션" pick names now: a session, a folder offered for a new session — or nothing, once the folder it
+ * named is no longer offered (the switch turned off, the handler gone): then nothing is picked, and "give to a session"
+ * offers nothing it would not do (lesson 7).
+ * @param {string|null|undefined} value the pick as kept @param {string[]} folders the folders offered now
+ * @returns {{value:string, session:string|null, folder:string|null}} value: what the menu shows
+ */
+export function poolChoice(value, folders) {
+  const v = typeof value === 'string' ? value : '';
+  if (!v.startsWith(FOLDER)) return { value: v, session: v || null, folder: null };
+  const cwd = v.slice(FOLDER.length);
+  return folders.includes(cwd) ? { value: v, session: null, folder: cwd } : { value: '', session: null, folder: null };
+}
+/**
  * The folders the pool offers a new session in (design-truth §8.4): the fleet's, each once, the most recent first, at most
  * POOL_FOLDERS — and only one a link can carry (an absolute local path, plainly written and short enough: deep-links.md).
  * @param {object[]|null} sessions the board's rows @returns {string[]}
@@ -940,7 +953,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const add = async () => { const sent = text; if (await run(() => api.poolAdd(sent, { snippet })) && typed.current === sent) { setText(''); setSnippet(false); } };
   // A draft being edited is not given to a session: the desk would send its stored words, not the ones in the field.
   const assign = (p) => {
-    const sid = to[p.id];
+    const sid = poolChoice(to[p.id], folders).session;
     const s = sessions.find((x) => x.id === sid);
     if (!s || editing?.id === p.id) return;
     run(() => api.poolAssign(p.id, sid, when[p.id] ?? 'now', p.rev), naming('nt.pool.sent', sessionName(s)));
@@ -984,7 +997,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const here = launchHere;
   const folders = !isSnapshot && here && launchWhy(here.launch, { sameComputer: here.sameComputer === true, platform: here.platform ?? null }) === null ? poolFolders(sessions) : [];
   const doubt = here?.launch?.handler === 'unknown' ? ` — ${t('launch.unknown')}` : '';
-  const folderOf = (p) => { const v = String(to[p.id] ?? ''); return v.startsWith(FOLDER) && folders.includes(v.slice(FOLDER.length)) ? v.slice(FOLDER.length) : null; };
+  const folderOf = (p) => poolChoice(to[p.id], folders).folder;
   const launchFor = (p, cwd) => {
     const link = newSessionLink(cwd, p.text);
     return link.url ? html`<a class="btn is-small pool-launch" href=${link.url} title=${`${t('launch.new.tip')}${doubt}`}>${t('launch.new')}</a>`
@@ -1030,7 +1043,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
           <button class="linkish" data-act="stop" onClick=${() => setEditing(null)}>${t('act.cancel')}</button>`
         : html`<${PoolText} p=${p} />`}
       <span class="item-acts">
-        <select class="pool-to" aria-label=${t('nt.pool.to')} value=${to[p.id] ?? ''} disabled=${editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onChange=${(e) => setTo({ ...to, [p.id]: e.target.value })}>
+        <select class="pool-to" aria-label=${t('nt.pool.to')} value=${poolChoice(to[p.id], folders).value} disabled=${editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onChange=${(e) => setTo({ ...to, [p.id]: e.target.value })}>
           <option value="">${t('nt.pool.pick')}</option>
           ${sessions.map((s) => html`<option value=${s.id} key=${s.id}>${legibleText(sessionName(s))}</option>`)}
           ${folders.length > 0 && html`<optgroup label=${t('launch.group')}>${folders.map((cwd) => html`<option value=${FOLDER + cwd} key=${FOLDER + cwd}>${legibleText(cwd)}</option>`)}</optgroup>`}
@@ -1039,7 +1052,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
           ${WHEN.map((w) => html`<option value=${w}>${t(`item.when.${w}`)}</option>`)}
         </select>
         ${folderOf(p) !== null && editing?.id !== p.id ? launchFor(p, folderOf(p))
-          : html`<button class="btn is-small pool-assign" disabled=${busy || offline || !to[p.id] || folderOf(p) !== null || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => assign(p)}>${t('pool.assign')}</button>`}
+          : html`<button class="btn is-small pool-assign" disabled=${busy || offline || !poolChoice(to[p.id], folders).session || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => assign(p)}>${t('pool.assign')}</button>`}
         ${editing?.id !== p.id && html`<button class="linkish" data-act="edit" disabled=${busy || offline} onClick=${() => startEdit(p)}>${t('act.edit')}</button>`}
         <button class="linkish" data-act="snippet" disabled=${busy || offline} onClick=${() => toggle(p)}>${p.snippet ? `− ${t('nt.pool.snippetMark')}` : `+ ${t('nt.pool.snippetMark')}`}</button>
         <button class="linkish" data-act="drop" disabled=${busy || offline || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => run(() => api.poolDrop(p.id, p.rev))}>${t('nt.pool.drop')}</button>
