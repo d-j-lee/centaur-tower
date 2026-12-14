@@ -1,5 +1,6 @@
-// The anchors GitHub gives a markdown document's headings, so that check.js can tell a link to `#section` that leads
-// nowhere. GitHub (github-slugger) lower-cases the heading's text, drops punctuation and symbols except `-` and `_`,
+// What the documents step of check.js reads in a markdown document: the centaur commands it names, the release
+// versions it names, and the anchors GitHub gives its headings, so that a link to `#section` that leads nowhere is
+// told. GitHub (github-slugger) lower-cases the heading's text, drops punctuation and symbols except `-` and `_`,
 // and turns each space into a hyphen; a heading seen before gets `-1`, `-2`, … in turn.
 
 /** The anchor of one heading's text. */
@@ -41,6 +42,21 @@ export function unknownCommands(markdown, commands) {
     // `centaur X` only where code starts: a line, a backtick or a JSON quote (prose says "the centaur plugin"); centaur.js X
     // after any separator, slash or backslash. The name ends at a space, a quote, punctuation or a hyphen.
     for (const m of text.matchAll(/(?:(?:^|[`"])centaur|(?:^|[\s`"/\\])centaur\.js) ([a-z]+)(?=[\s`".,;:)*-]|$)/g)) if (!commands.has(m[1])) out.push({ line: i + 1, cmd: m[1] });
+  });
+  return out;
+}
+
+/**
+ * The versions a markdown document names as releases, as {line, version}: every `v<x.y.z>` (Releases' v0.5.1, the tag
+ * in a URL) and every `#v<version>` (a marketplace pinned to a tag), in code blocks too. A `v` glued to a letter, digit,
+ * dot or hyphen (`dev1.2.3`, `node-v22.12.0`), a Node major (`v22`) and a bare version (`2.1.335`) are not read.
+ */
+export function versionPins(markdown) {
+  const out = [];
+  markdown.split(/\r?\n/).forEach((text, i) => {
+    for (const m of text.matchAll(/(#|(?<![\p{L}\p{N}_.-]))v(\d+(?:\.\d+)*(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?)/gu)) {
+      if (m[1] === '#' || /^\d+\.\d+\.\d+/.test(m[2])) out.push({ line: i + 1, version: m[2] });
+    }
   });
   return out;
 }
