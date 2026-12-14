@@ -793,7 +793,9 @@ test('gate: what PowerShell and cmd do not read as commands is all that is skipp
     ['Bash', 'cmd //c \'echo ` & rd/s/q src & echo `\'', 'recursive-delete'], ['PowerShell', 'cmd /c "r^d /s /q src"', 'recursive-delete'],
     ['PowerShell', 'cmd /c "echo a | echo b ^& rd /s /q src"', 'recursive-delete'], ['PowerShell', 'cmd /c "rd /s/q node_modules;src"', 'recursive-delete'],
     ['PowerShell', 'cmd /c "rd /s/q node_modules\\.cache"', null], ['Bash', 'cmd //c "dir \\"C:\\\\Users\\\\me\\\\it\'s mine\\" & echo #done"', null],
-    ['Bash', 'cmd //c "rd /s /q \\"node_modules\\\\it\'s\\""', null], ['PowerShell', 'cmd /c "echo it’s 100% ^& done"', null],
+    ['PowerShell', 'cmd /c "echo it’s 100% ^& done"', null],
+    // Git Bash writes the inner quotes as `\"`: cmd is given `rd /s /q \"node_modules\it's\"`, a path from the drive's root, not the project's node_modules
+    ['Bash', 'cmd //c "rd /s /q \\"node_modules\\\\it\'s\\""', 'recursive-delete'],
     // cmd's own switches before /c, /k or /r, one slash or two; quotes around the whole line are cmd's to take off
     ['Bash', 'cmd /d /s /c "rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd.exe /d /c "rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //d //s //c "rd /s /q src"', 'recursive-delete'],
     ['PowerShell', 'cmd /s /c "rd /s /q src"', 'recursive-delete'], ['PowerShell', 'cmd --% /c rd /s /q src', 'recursive-delete'], ['Bash', 'cmd /e:on /v:off /c "rd /s /q src"', 'recursive-delete'],
@@ -825,6 +827,94 @@ test('gate: what PowerShell and cmd do not read as commands is all that is skipp
   const shapes = (n) => ({ comments: ['PowerShell', `${'<# a’b #> '.repeat(n / 10)}git push -f`, 'force-push'], open: ['PowerShell', `git status ${'<# '.repeat(n / 3)}`, null],
     braced: ['PowerShell', `${'${a’b} '.repeat(n / 7)}; git push -f`, 'force-push'], unbraced: ['PowerShell', `${'${a '.repeat(n / 4)}; git push -f`, 'force-push'],
     verbatim: ['PowerShell', `cmd --% /c ${'echo "a|b" & '.repeat(n / 13)}rd /s /q src`, 'recursive-delete'], cmdline: ['Bash', `cmd //c "${'if exist a '.repeat(n / 11)}rd /s /q src"`, 'recursive-delete'] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('gate: cmd runs the line the outer shell builds, PowerShell 7 ends --% text at && and ||, a token PowerShell has closed takes nothing more, cmd parts words at , and =, and only a bare -WhatIf is a dry run', () => {
+  const rows = [
+    // [tool, command, rule or null]
+    // PowerShell hands cmd.exe its words the Legacy way (5.1 always; 7.3+ for cmd.exe in its default "Windows" mode): a value with a blank
+    // outside double quotes is wrapped in quotes of its own (pwsh 7.4.6, Trace-Command), and cmd's /c takes off that first and last quote
+    ['PowerShell', `cmd /c '"build.cmd" && del /s /q "src"'`, 'recursive-delete'], ['PowerShell', `cmd /c '"C:\\tools\\env.bat" && rd /s /q "C:\\work\\app"'`, 'recursive-delete'],
+    ['PowerShell', `cmd /c '"rd" /s /q "src"'`, 'recursive-delete'], ['PowerShell', `cmd /c '"build.cmd" && rd /s /q "src"' x`, 'recursive-delete'],
+    ['PowerShell', `cmd /c '"build.cmd" && echo done'`, null], ['PowerShell', `cmd /c 'rd /s /q "node_modules"'`, null], ['PowerShell', `cmd /c '"build.cmd" && rd /s /q node_modules'`, null],
+    // Git Bash (MSYS) wraps a word with a blank or a `"` and writes its `"` as `\\"`: cmd's /c takes off only that wrapper, and `\\"` is a backslash and a quote to cmd
+    ['Bash', `cmd //c '"echo a" & rd /s /q src "x"'`, 'recursive-delete'], ['Bash', `cmd //c 'echo "a b" & rd /s /q src'`, 'recursive-delete'],
+    ['Bash', `cmd //c 'echo "a b" & rd /s /q node_modules'`, null], ['Bash', `cmd //c '"echo a" & echo b'`, null],
+    // after a bare `--%` PowerShell 7 ends the text at && or || outside double quotes and runs the rest itself (the 7.4.6 parser); Windows PowerShell 5.1
+    // has no && and hands all of it to the program: both readings are read, and either one asking asks
+    ['PowerShell', 'cmd /c --% npm ci && npm test; git push --force origin main', 'force-push'], ['PowerShell', 'cmd --% /c echo a && Write-Output b; Remove-Item -Recurse -Force src', 'recursive-delete'],
+    ['PowerShell', `cmd --% /c echo a && git push '-f'`, 'force-push'], ['PowerShell', 'cmd --% /c echo a && & { git push -f }', 'force-push'],
+    ['PowerShell', `cmd --% /c echo a && iex 'git push -f'`, 'force-push'], ['PowerShell', 'cmd --% /c echo a && Get-ChildItem src -Recurse | Remove-Item', 'recursive-delete'],
+    ['PowerShell', 'cmd --% /c echo a && rd /s /q src', 'recursive-delete'],             // 5.1: cmd's rd; 7: Remove-Item, which takes /s and /q for paths
+    ['PowerShell', 'cmd --% /c echo a || git push -f', 'force-push'], ['PowerShell', 'cmd --% /c echo "a && b" & rd /s /q src', 'recursive-delete'],
+    ['PowerShell', 'cmd --% /c echo a && echo b', null], ['PowerShell', 'cmd /c --% npm ci && npm test', null], ['PowerShell', 'cmd --% /c echo "a && rd /s /q src"', null],
+    // a token that begins with a quote ends at its closing quote (`"-f"a` is -f and a; a doubled quote inside is one quote); behind it, behind `)`,
+    // `}`, `$(…)` and `@(…)`, `<#` begins a block comment and `#` a line comment (the 7.4.6 parser)
+    ['PowerShell', 'git push "-f"<# x #>', 'force-push'], ['PowerShell', 'git push "-f"<#x#>"a"', 'force-push'], ['PowerShell', 'git push "-f"a>b', 'force-push'],
+    ['PowerShell', 'Write-Output "done"<# note #>; Remove-Item -Recurse -Force src', 'recursive-delete'], ['PowerShell', 'Remove-Item "build"<# old output #> -Recurse -Force; git push -f', 'force-push'],
+    ['PowerShell', 'Write-Output (Get-Date)<# stamp #>; git push -f', 'force-push'], ['PowerShell', 'Write-Output $(Get-Date)<# stamp #>; git push -f', 'force-push'],
+    ['PowerShell', 'Write-Output @(1)<# x #>; git push -f', 'force-push'], ['PowerShell', 'Write-Output {x}<# x #>; git push -f', 'force-push'], ['PowerShell', 'Write-Output @{a=1}<#x#>; git push -f', 'force-push'],
+    ['PowerShell', 'git push "-f"a', 'force-push'], ['PowerShell', `git push '-f'"a"`, 'force-push'], ['PowerShell', 'git push "a"-f', 'force-push'],
+    ['PowerShell', 'Remove-Item "build"<# old output #> -Recurse -Force', null], ['PowerShell', 'Write-Output "a"#c; git push -f', null], ['PowerShell', 'git push a"-f"', null],
+    ['PowerShell', `git push '-f''x'`, null], ['PowerShell', 'git push "x""-f"', null], ['PowerShell', 'git push “-f””x”', null], ['PowerShell', 'Write-Output a<# c #>; git push -f', null],
+    // in the --% text PowerShell's typographic double quotes open and close quoting too; a lone CR ends a statement, and the text
+    ['PowerShell', 'git --% log "a“ | git push -f', 'force-push'], ['PowerShell', 'Write-Output a\rgit push -f', 'force-push'], ['PowerShell', 'git --% log\rgit push -f', 'force-push'],
+    ['PowerShell', 'Write-Output a #c\rgit push -f', 'force-push'], ['PowerShell', 'Write-Output a\r\ngit push -f', 'force-push'], ['PowerShell', 'Write-Output a \rgit push -f', 'force-push'],
+    // cmd parts a command's words at `,` and `=` as at `;` (cmd /?: they are special characters), outside quotes; `==` stays the comparison of `if`
+    ['Bash', 'cmd //c "rd /q,/s src"', 'recursive-delete'], ['Bash', 'cmd //c "rd /q=/s src"', 'recursive-delete'], ['Bash', 'cmd //c "rd /s,src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "rd /s=src"', 'recursive-delete'], ['Bash', 'cmd //c "rd/q,/s src"', 'recursive-delete'], ['Bash', 'cmd //c "del /s,/q,src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "rd /q /s,C:\\proj"', 'recursive-delete'], ['PowerShell', 'cmd /c "rd /q,/s C:\\proj"', 'recursive-delete'], ['PowerShell', 'cmd /c ",rd /s /q src"', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "rd,/s/q src"', 'recursive-delete'], ['PowerShell', 'cmd /c "call,rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "if a==b rd /s,/q src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "rd /s,/q node_modules"', null], ['PowerShell', 'cmd /c "if a==b rd /s /q node_modules"', null], ['PowerShell', `cmd /c 'rd /q "a,b" & echo x=/s'`, null],
+    // PowerShell binds a parameter only from an unquoted, unescaped dash word (about_Parameter_Binding; the 7.4.6 parser): a quoted '-WhatIf' is a value
+    ['PowerShell', `Remove-Item -Recurse -Force src, '-WhatIf'`, 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse -Force -Path src, "-WhatIf"', 'recursive-delete'],
+    ['PowerShell', `Remove-Item -Recurse -Force src -OutVariable '-WhatIf'`, 'recursive-delete'], ['PowerShell', `Remove-Item -Recurse -Force src -wv '-WhatIf'`, 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Recurse -Force src `-WhatIf', 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse src -‘WhatIf’', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf', null], ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:$true', null], ['PowerShell', 'Remove-Item -Recurse -Force src –WhatIf', null],
+    // PowerShell's del, erase, rd and rmdir are Remove-Item, whose `/a`, `/s` and `/q` are paths (one positional parameter: rd /s /q src fails before it deletes)
+    ['PowerShell', 'del -Recurse node_modules, /a', 'recursive-delete'], ['PowerShell', 'rd -Recurse node_modules, /q', 'recursive-delete'], ['PowerShell', 'del -Recurse -Path node_modules, /s', 'recursive-delete'],
+    ['PowerShell', 'rd -Recurse node_modules', null], ['PowerShell', 'rd /s /q src', null], ['PowerShell', 'rd src/s', null],
+    ['Bash', 'rmdir docs/s', 'recursive-delete'], ['PowerShell', 'cmd /c "del /s /a:h node_modules"', null], ['PowerShell', 'cmd /c "rd node_modules/s/q"', null],
+    // a native program gets the command line PowerShell builds, split again by its C runtime: built the Legacy way (5.1, 7.0–7.2), a `"` in a
+    // value is a quote there — `'"-f"'` reaches git as -f, `-c"TRUNCATE"" users"` (the value -cTRUNCATE" users) reaches psql as -cTRUNCATE users
+    ['PowerShell', `git push '"-f"'`, 'force-push'], ['PowerShell', 'psql -c"TRUNCATE"" users"', 'drop-data'], ['PowerShell', `psql -c 'TRUNCATE "users'`, 'drop-data'],
+    ['PowerShell', `git commit -m 'say "hi" & git push -f'`, null], ['PowerShell', `Remove-Item -Recurse 'node_modules"'`, 'recursive-delete'], ['PowerShell', `rd -Recurse '"node_modules"'`, 'recursive-delete'],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  // the words the rules read
+  const argv = (command, shell) => splitCommand(command, { shell }).map((s) => s.argv);
+  assert.deepEqual(argv(`cmd /c '"build.cmd" && del /s /q "src"'`, 'powershell').slice(1), [['build'], ['del', '/s', '/q', 'src']]);
+  assert.deepEqual(argv('git push "-f"a>b', 'powershell'), [['git', 'push', '-f', 'a>b']]);
+  assert.deepEqual(argv('git push "-f""x" “-f””x”', 'powershell')[0], ['git', 'push', '-f"x', '-f”x']);   // then the Legacy reading: git is handed -fx
+  assert.deepEqual(argv(`git push a"-f"b '-f''x' "a".Length`, 'powershell'), [['git', 'push', 'a-fb', "-f'x", 'a.Length']]);
+  assert.deepEqual(argv('Write-Output (1).x $(2)[0] (3)a', 'powershell').at(-1), ['write-output', '(1).x', '$(2)[0]', '(3)', 'a']);
+  assert.deepEqual(argv('cmd //c "rd /q,/s=src"', 'posix').at(-1), ['rd', '/q', '/s', 'src']);
+  assert.deepEqual(argv(`cmd /c 'if "%X%"=="" echo "a,b=c" x,y'`, 'powershell').at(-1), ['echo', 'a,b=c', 'x', 'y']);
+  assert.deepEqual(argv('cmd --% /c echo a && Write-Output b', 'powershell'), [['cmd', '--%', '/c', 'echo', 'a'], ['echo', 'a'], ['echo', 'a'], ['write-output', 'b'], ['write-output', 'b']]);
+  // what the line is evidence of: only what both readings of a --% text run counts, and a push both run is one push
+  const ev = (command) => analyzeCommand(command, 'C:\\proj', { shell: 'powershell' });
+  assert.equal(ev('git --% log && npm test').category, 'git');                     // not test: 5.1 hands `&& npm test` to git as words
+  assert.deepEqual(ev('cmd /c --% npm ci && npm test; git push --force origin main').outbound, []);
+  assert.deepEqual(ev('cmd --% /c git push origin main && echo x').outbound, [{ kind: 'push', remote: 'origin', branch: 'main', force: false }]);
+  assert.equal(ev('npm test --% --silent').category, 'test');
+  assert.deepEqual(analyzeCommand(`cmd //c '"git push origin main"'`, '/work/app').outbound, []);   // Git Bash: cmd looks for a program named that
+  assert.deepEqual(analyzeCommand('cmd //c "git push origin main"', '/work/app').outbound, [{ kind: 'push', remote: 'origin', branch: 'main', force: false }]);
+  // long lines of each are read in time linear in their length
+  const shapes = (n) => ({
+    chained: ['PowerShell', `cmd --% /c ${'echo a '.repeat(n / 7)}&& git push -f`, 'force-push'], quotedAnd: ['PowerShell', `cmd --% /c echo "${'a && '.repeat(n / 5)}" && git push -f`, 'force-push'],
+    older: ['PowerShell', `cmd --% /c ${'echo a & '.repeat(n / 9)}echo b && rd /s /q src`, 'recursive-delete'], doubled: ['PowerShell', `git push '${"a''".repeat(n / 3)}' -f`, 'force-push'],
+    closed: ['PowerShell', `git push ${'"a"<#x#>'.repeat(n / 8)} -f`, 'force-push'], groups: ['PowerShell', `Write-Output ${'(1)<#c#>'.repeat(n / 8)}; git push -f`, 'force-push'],
+    returns: ['PowerShell', `${'Write-Output a\r'.repeat(n / 15)}git push -f`, 'force-push'], commas: ['Bash', `cmd //c "rd ${'/q,'.repeat(n / 3)}/s src"`, 'recursive-delete'],
+    wrapped: ['PowerShell', `cmd /c '${'"a" '.repeat(n / 4)}&& rd /s /q src'`, 'recursive-delete'], escaped: ['Bash', `cmd //c '${'"a" '.repeat(n / 4)}& rd /s /q src'`, 'recursive-delete'],
+    whatif: ['PowerShell', `Remove-Item -Recurse src ${"'-WhatIf' ".repeat(n / 10)}`, 'recursive-delete'],
+  });
   const large = shapes(200_000);
   const small = shapes(50_000);
   for (const [name, [tool, command, want]] of Object.entries(large)) {

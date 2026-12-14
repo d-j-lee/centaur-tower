@@ -2,7 +2,7 @@
 // A list of known-dangerous spellings, not a sandbox — anything not listed passes.
 // Rules read a command's real words (argv), never its text: `git push "--force"` is a force push,
 // `git commit -m "git push --force"` is not.
-import { splitCommand, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, stepped, holds, substituted, cutFrom, CMD_REMOVERS, switchValue } from './shell.js';
+import { splitCommand, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, quotedWords, readAs, stepped, holds, substituted, cutFrom, CMD_REMOVERS, switchValue } from './shell.js';
 
 const set = (names) => new Set(names.split(' '));
 const NONE = new Set();
@@ -19,14 +19,15 @@ const MCP_VERBS = set('delete remove destroy drop merge force publish deploy pur
  * with what reaches the command from outside its own words: stdin (a heredoc, a here-string), piped
  * (the text of what is piped into it), feeding (the commands that pipe it), listing (the roots of a
  * recursive PowerShell listing further up its pipeline, or null), expanded (the argv words whose braces
- * the shell expands), memo (what was read so far for this line, see wipes()) — and through (the lists of commands whose
- * output reaches it through a process substitution that stands where a pipe would), fed (what each of them hands on, as text).
+ * the shell expands), quoted (the argv words with a quoted or escaped part), dialect (how the reader read it: readAs()), memo
+ * (what was read so far for this line, see wipes()) — and through (the lists of commands whose output reaches it through a
+ * process substitution that stands where a pipe would), fed (what each of them hands on, as text).
  */
 function parse(seg, feeding, listing, memo, through = NO_TEXTS) {
   let piped = '';
   for (const s of feeding) piped += `${s.raw}\n${s.stdin}\n`;
   return { ...subcommand(seg.argv), seg, argv: seg.argv, raw: seg.raw, stdin: seg.stdin, piped, feeding, through, fed: through.length ? through.map(passed) : NO_TEXTS,
-    listing, expanded: braced(seg), memo };
+    listing, expanded: braced(seg), quoted: quotedWords(seg), dialect: readAs(seg), memo };
 }
 const PASSED = new WeakMap();
 /** What a list of commands hands on, as text: once for each list, however many commands it reaches (`a > >(b) > >(c)`). */
@@ -136,9 +137,11 @@ function cmdSwitches(name, w) {
 
 /**
  * `expanded`: the argv words whose braces the shell expands (`node_modules/{,../src}` is node_modules/ and src):
- * a target written so is never harmless, whatever its first word says.
+ * a target written so is never harmless, whatever its first word says. `quoted`: the argv words with a quoted or escaped part —
+ * PowerShell binds no parameter from one, so only a bare -WhatIf is the dry run. `dialect`: PowerShell's del, erase, rd and rmdir
+ * are Remove-Item, whose `/s` is a path: cmd's switches (and its `/` within a word) are read only in a line cmd runs, and in bash.
  */
-function recursiveDelete({ name, argv, listing, expanded }) {
+function recursiveDelete({ name, argv, listing, expanded, quoted, dialect }) {
   if (name === 'find') return findDeletes(argv, expanded);
   if (name !== 'rimraf' && !DELETERS.has(name)) return false;
   let recursive = name === 'rimraf';
@@ -148,15 +151,16 @@ function recursiveDelete({ name, argv, listing, expanded }) {
   const targets = [];
   for (let i = 1; i < argv.length; i += 1) {
     let w = argv[i];
+    const bare = !quoted.has(i);
     if (!literal) { let took; [w, took] = switchOf(argv, i); i += took - 1; }
     if (w === null) continue;
     if (literal) { targets.push(w); spread ||= expanded.has(i); }
     else if (w === '--') literal = true;
-    else if (CMD_REMOVERS.has(name) && (cut = cmdSwitches(name, w)) !== null) {
+    else if (CMD_REMOVERS.has(name) && dialect !== 'powershell' && (cut = cmdSwitches(name, w)) !== null) {
       recursive ||= cut.switches.split(/\/+/).some((s) => s === 's' || s === 'S');
       if (cut.path !== '') { targets.push(cut.path); spread ||= expanded.has(i); }
     } else if (/^-./.test(w)) {
-      if (/^-whatif$/i.test(w)) return false;                               // PowerShell's dry run
+      if (bare && /^-whatif$/i.test(w)) return false;                       // PowerShell's dry run — a bare word, not a value '-WhatIf'
       if (PS_VALUED.test(w)) i += 1;
       else recursive ||= RECURSE.test(w) || RECURSIVE.test(w) || (name === 'rm' && /^-[rRfivdIPWx]+$/.test(w) && /[rR]/.test(w));   // -rf, but not -Force
     } else if (name === 'rm') { targets.push(w); spread ||= expanded.has(i); }
