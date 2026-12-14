@@ -6,8 +6,9 @@
 // what it is given, and never the claude CLI (D60).
 //
 //   node scripts/install-smoke.js capture <program> [args...]
-//       {code, out, err}: the exit code (-1 when it did not run or ran out of time) and what it wrote. A .cmd (npm's
-//       centaur.cmd) runs through cmd.exe, as PowerShell runs one.
+//       {code, out, err}: the exit code (-1 when it did not run, ran out of time or ended without one) and what it
+//       wrote. A .cmd (npm's centaur.cmd) runs through cmd.exe, as PowerShell runs one, when every word is one cmd.exe
+//       takes as it is.
 //   node scripts/install-smoke.js setup <program> [args...]
 //       capture's, and `command`: the statusLine.command of the settings.json entry the program (statusline --setup)
 //       printed, or null when it printed none that parses
@@ -74,20 +75,24 @@ export const statusInput = (cwd = process.cwd()) => JSON.stringify({
   workspace: { current_dir: cwd }, cost: { total_cost_usd: 0.42 }, context_window: { context_window_size: 200000, used_percentage: 12 },
 });
 
-/** Runs a program to its end (or TIMEOUT_MS): {code, out, err}, its output decoded as UTF-8. */
-function run(program, args, { input, env = process.env } = {}) {
+/**
+ * Runs a program to its end (or `timeout` ms): {code, out, err}, its output decoded as UTF-8. The code is -1 when it did
+ * not run, ran out of time or ended without an exit code: never a 0 the step would take as passing. `platform` is the
+ * one whose rule for a .cmd applies (a test's).
+ */
+export function run(program, args, { input, env = process.env, timeout = TIMEOUT_MS, platform = process.platform } = {}) {
   let r;
-  if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(program)) {
+  if (platform === 'win32' && /\.(?:cmd|bat)$/i.test(program)) {
     // cmd.exe reads the line itself: only words it takes as they are.
     const words = [program, ...args];
     const odd = words.find((w) => !/^[\w.:\\/=-]+$/.test(w));
     if (odd !== undefined) return { code: -1, out: '', err: `not run: cmd.exe would read ${JSON.stringify(odd)} its own way` };
-    r = spawnSync(words.join(' '), { shell: true, input, env, timeout: TIMEOUT_MS, windowsHide: true, maxBuffer: 16 << 20 });
+    r = spawnSync(words.join(' '), { shell: true, input, env, timeout, windowsHide: true, maxBuffer: 16 << 20 });
   } else {
-    r = spawnSync(program, args, { input, env, timeout: TIMEOUT_MS, windowsHide: true, maxBuffer: 16 << 20 });
+    r = spawnSync(program, args, { input, env, timeout, windowsHide: true, maxBuffer: 16 << 20 });
   }
   const out = r.stdout ? r.stdout.toString('utf8') : '';
-  const err = `${r.error ? `${r.error.code === 'ETIMEDOUT' ? `ran out of ${TIMEOUT_MS / 1000} s` : r.error.message}\n` : ''}${r.stderr ? r.stderr.toString('utf8') : ''}`;
+  const err = `${r.error ? `${r.error.code === 'ETIMEDOUT' ? `ran out of ${timeout / 1000} s` : r.error.message}\n` : ''}${r.stderr ? r.stderr.toString('utf8') : ''}`;
   return { code: typeof r.status === 'number' && !r.error ? r.status : -1, out, err: err.slice(0, 4000) };
 }
 
