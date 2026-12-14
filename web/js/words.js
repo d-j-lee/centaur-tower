@@ -475,9 +475,12 @@ function countsLine(counts, room, cells) {
   for (const s of ['needs_you', 'working', 'your_turn', 'idle']) {
     if (counts[s]) items.push({ rank: COUNT_RANK[s], full: [STATE_STYLE[s], `${STATE_GLYPH[s]} ${counts[s]}`], short: [STATE_STYLE[s], `${STATE_GLYPH[s]}${counts[s]}`] });
   }
-  if (counts.approvals) { const p = ['bold yellow', t('fleet.approvals', { n: counts.approvals })]; items.push({ rank: COUNT_RANK.approvals, full: p, short: p }); }
-  // The questions and plans at the band, answered on the tower's page, counted apart from the approvals (src/core/fleet.js waitsOf, K9).
-  if (counts.asks > 0) { const p = ['bold yellow', t('fleet.asks', { n: counts.asks })]; items.push({ rank: COUNT_RANK.asks, full: p, short: p }); }
+  // The questions and plans at the band, answered on the tower's page, are the part of `approvals` counted apart (src/core/fleet.js
+  // waitsOf, K9, N2): the approvals said are the rest.
+  const asks = Number.isInteger(counts.asks) && counts.asks > 0 ? counts.asks : 0;
+  const approvals = Math.max(0, (counts.approvals ?? 0) - asks);
+  if (approvals) { const p = ['bold yellow', t('fleet.approvals', { n: approvals })]; items.push({ rank: COUNT_RANK.approvals, full: p, short: p }); }
+  if (asks) { const p = ['bold yellow', t('fleet.asks', { n: asks })]; items.push({ rank: COUNT_RANK.asks, full: p, short: p }); }
   if (counts.queued) { const p = ['cyan', t('fleet.queued', { n: counts.queued })]; items.push({ rank: COUNT_RANK.queued, full: p, short: p }); }
   const join = (list, key, sep) => list.flatMap((it, i) => (i ? [sep, it[key]] : [it[key]]));
   const full = join(items, 'full', ['dim', ' · ']);
@@ -564,11 +567,10 @@ export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells, keep
   const counts = { needs_you: 0, working: 0, your_turn: 0, idle: 0, approvals: 0, queued: 0, asks: 0 };
   for (const e of all) {
     if (Object.hasOwn(counts, e.state)) counts[e.state] += 1;
-    // A question or a plan at the band (its glance kind) is counted apart from the approvals, as fleetOf counts it (K9).
+    // A question or a plan at the band (its glance kind) is the part of the approvals counted apart, as fleetOf counts it (K9, N2).
     const list = Array.isArray(e.approvals) ? e.approvals : [];
-    const asks = list.filter((a) => ASK_KINDS.has(a?.kind)).length;
-    counts.approvals += list.length - asks;
-    counts.asks += asks;
+    counts.approvals += list.length;
+    counts.asks += list.filter((a) => ASK_KINDS.has(a?.kind)).length;
     counts.queued += typeof e.queued === 'number' && e.queued > 0 ? e.queued : 0;
   }
   return { pieces: countsLine(fleet.counts ?? counts, room, cells), drawn: [], name: 0 };

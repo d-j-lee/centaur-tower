@@ -428,7 +428,7 @@ test('a permission check is settled against its scope as it stood when it was fi
   }
 });
 
-test('a session that ends after a request was filed settles every waiting request of it as ended — a question and a plan too; a scope\'s own move and an Interrupt say elsewhere (ENDED, F7, S2, L2)', async (t) => {
+test('a session that ends after a request was filed settles every waiting request of it as ended — a question and a plan too; a scope\'s own move and an Interrupt say elsewhere; a subagent\'s end settles nothing of the main scope (ENDED, F7, S2, L2, H-N1)', async (t) => {
   const kinds = { question: (f) => asked(f.id, 'question'), plan: (f) => asked(f.id, 'plan'), permission: (f) => asked(f.id, 'permission') };
   const table = [
     // [the event, the permission check's note, whether a question or a plan is settled by it]
@@ -442,6 +442,9 @@ test('a session that ends after a request was filed settles every waiting reques
     [{ event: 'SessionStart', source: 'resume' }, 'ended', true],
     [{ event: 'SessionStart', source: 'clear' }, 'ended', true],
     [{ event: 'SessionStart', source: 'compact' }, null, false],
+    // A subagent's (it carries agent_id): its own end, not the session's — the main scope's requests wait on (H-N1).
+    [{ event: 'StopFailure', error: 'overloaded', agent_id: 'agent-9' }, null, false],
+    [{ event: 'SessionEnd', reason: 'other', agent_id: 'agent-9' }, null, false],
   ];
   for (const [ev, note, all] of table) {
     const f = working();

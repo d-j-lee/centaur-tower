@@ -234,6 +234,20 @@ test('the read-only cockpit\'s row A says the questions and plans at the band ar
   } finally { port.close(); index.stop(); setLang('ko'); }
 });
 
+test('the watch\'s live head never counts a question or a plan as an approval: a list with any request answered from the tower is "requests waiting", named by its first — its rule, or its kind; gate requests alone keep "approvals" (K9, N1)', async () => {
+  const { waitsHead } = await import('../../src/cli/watch.js');
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const gate = { rule: 'force-push' };
+    const question = { kind: 'question', rule: '' };
+    assert.equal(waitsHead([gate, { rule: 'rm-rf' }]), t('ck.w.waits', { n: 2, rule: 'force-push' }), `${lang}: gate requests alone, as before`);
+    assert.equal(waitsHead([gate, question]), t('ck.w.waits.ask', { n: 2, what: 'force-push' }), `${lang}: a gate request first, a question after`);
+    assert.equal(waitsHead([question, gate]), t('ck.w.waits.ask', { n: 2, what: t('f.ans.kind.question') }), `${lang}: a question first`);
+    assert.equal(waitsHead([{ kind: 'permission', rule: '' }]), t('ck.w.waits.ask', { n: 1, what: t('f.ans.kind.permission') }));
+  }
+  setLang('ko');
+});
+
 for (const lang of ['ko', 'en']) {
   test(`the watch says a question, a plan or a permission check at the tower by its kind, never an approval with an empty rule — its own line, the live line's head and the others line (${lang}, K9)`, async () => {
     const f = fake().prompt('색을 골라줘').pending('AskUserQuestion', { questions: [QUESTION] });
@@ -295,13 +309,15 @@ for (const lang of ['ko', 'en']) {
 }
 
 for (const lang of ['ko', 'en']) {
-  test(`the fleet's counts tell the questions and plans at the band apart from the approvals, as the attached cockpit counts them; with none, as before (${lang}, K9)`, () => {
+  test(`the fleet's counts tell the questions and plans at the band apart from the approvals, as the attached cockpit counts them — the glance file's total kept for older readers; with none, as before (${lang}, K9, N2)`, () => {
     setLang(lang);
     const all = heads('s1', T);
     // The gate's request and a permission check are what the approval window takes (its tab counts them); a question and a
     // plan are answered on the page (ck.answer.page).
     const counts = fleetOf([entryFor('s1', all)], null).counts;
-    assert.equal(counts.approvals, 2, JSON.stringify(counts));
+    // The glance file's `approvals` keeps its meaning, every request waiting, and `asks` is the part of it answered on the
+    // page: a status line of an older version, which knows no `asks`, still counts a question (N2).
+    assert.equal(counts.approvals, 4, JSON.stringify(counts));
     assert.equal(counts.asks, 2, JSON.stringify(counts));
     const line = paint(fleetLine({ counts }, { now: T, width: 200 }));
     assert.ok(line.includes(t('fleet.approvals', { n: 2 })) && line.includes(t('fleet.asks', { n: 2 })), line);

@@ -70,6 +70,20 @@ export function watchFolder(given, { pathMod = path, here = () => process.cwd() 
  *          now?:()=>number, onStop?:(stop:()=>Promise<void>)=>void, screen?:typeof createScreen}} opts
  *   screen: what draws (tests wrap createScreen to see what was printed)
  */
+/** An answer request's kind in the watch's words (D91), by an explicit map: no key is built. */
+const KIND_WORD = { question: 'f.ans.kind.question', plan: 'f.ans.kind.plan', permission: 'f.ans.kind.permission' };
+/**
+ * The live line's head: how many wait, and the first named by its rule — or, for a request answered from the tower, by its
+ * kind. Gate requests alone are approvals, as before answering; a list with any request answered from the tower is counted
+ * as requests waiting, so a question or a plan is never counted as an approval (K9, N1).
+ */
+export function waitsHead(list) {
+  const kindOf = (w) => (w?.kind && Object.hasOwn(KIND_WORD, w.kind) ? w.kind : null);
+  if (!list.some((w) => kindOf(w))) return t('ck.w.waits', { n: list.length, rule: list[0].rule });
+  const first = kindOf(list[0]);
+  return t('ck.w.waits.ask', { n: list.length, what: first ? t(KIND_WORD[first]) : list[0].rule });
+}
+
 export async function runWatch(opts = {}) {
   setLang(opts.lang ?? process.env.CENTAUR_LANG ?? 'ko');
   if (opts.checks !== undefined && opts.checks !== 'proof' && opts.checks !== 'all') throw new UsageError(`option --checks takes proof or all, not "${opts.checks}"`);
@@ -254,10 +268,6 @@ export async function runWatch(opts = {}) {
    */
   const WAIT_LINE = { question: 'ck.w.ask.question', plan: 'ck.w.ask.plan', permission: 'ck.w.ask.permission' };
   const waitLine = (w) => (w.kind && Object.hasOwn(WAIT_LINE, w.kind) ? t(WAIT_LINE[w.kind]) : t('ck.w.approval', { rule: w.rule }));
-  /** The live line's head: how many wait, and the first by its rule — or, for a request answered from the tower, its kind. */
-  const KIND_WORD = { question: 'f.ans.kind.question', plan: 'f.ans.kind.plan', permission: 'f.ans.kind.permission' };
-  const waitsHead = (list) => (list[0].kind && Object.hasOwn(KIND_WORD, list[0].kind) ? t('ck.w.waits.ask', { n: list.length, what: t(KIND_WORD[list[0].kind]) })
-    : t('ck.w.waits', { n: list.length, rule: list[0].rule }));
   /**
    * The stop the tower holds for each session its glance names (D85), held to the glance writer's rule (glanceStopOf: the
    * file can be planted). This watch's own desk is read-only and holds none, so while a fresh glance names one, it is the

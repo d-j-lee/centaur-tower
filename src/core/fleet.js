@@ -63,11 +63,14 @@ export const glanceKind = (a) => (a && typeof a.kind === 'string' && GLANCE_KIND
  * window's tab counts it. A gate request has no kind, so with answering off the counts are as they were.
  */
 const ON_PAGE = new Set(['question', 'plan']);
-/** How many of an entry's waiting requests are the approvals (`approvals`) and how many are answered on the page (`asks`). */
+/**
+ * How many requests of an entry wait (`all`) and how many of them are answered on the page (`asks`). The glance file's
+ * `approvals` stays the total, as before K9, and `asks` the part of it a reader that knows it counts apart (N2): a status
+ * line of an older version, which knows no `asks`, still counts a question at the band as something waiting.
+ */
 export function waitsOf(e) {
   const list = Array.isArray(e?.approvals) ? e.approvals : [];
-  const asks = list.filter((a) => ON_PAGE.has(glanceKind(a))).length;
-  return { approvals: list.length - asks, asks };
+  return { all: list.length, asks: list.filter((a) => ON_PAGE.has(glanceKind(a))).length };
 }
 /**
  * A session's stop as the glance carries it (D85): the detail's stop as the index gives it (src/store/index.js
@@ -197,11 +200,12 @@ export function fleetOf(entries, prev) {
     e.rank = i + 1;
     if (Object.hasOwn(ORDER, e.state)) counts[e.state] += 1;
     const waits = waitsOf(e);
-    counts.approvals += waits.approvals;
+    counts.approvals += waits.all;
     asks += waits.asks;
     counts.queued += count(e.queued);
   });
-  // The questions and plans at the band, counted apart (K9): only when some wait, so a glance with answering off is as it was.
+  // The questions and plans at the band, the part of `approvals` counted apart (K9, N2): only when some wait, so a glance
+  // with answering off is as it was.
   if (asks) counts.asks = asks;
   return { entries: list, counts, top: list[0]?.id ?? null };
 }
