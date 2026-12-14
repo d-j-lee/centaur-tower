@@ -146,7 +146,10 @@ test('B2: the rail holds an unconfirmed wake — alarmed, the human\'s to wake a
     assert.equal(unconfirmed.alarm, true, `${lang}: an unconfirmed wake is an alarm, as the composer's item is`);
     assert.equal(pendingWhat(unconfirmed), t('dir.unconfirmed'));
     assert.equal(pendingTip(unconfirmed), t('nt.st.unconfirmed'), `${lang}: its whole sentence on hover, as the composer says it`);
-    assert.equal(pendingWhat(waking), t('f.dir.waking'), `${lang}: waking, as the watch and the composer say it — never "queued"`);
+    assert.equal(pendingWhat(waking), t('dir.waking'), `${lang}: waking, as the composer says it — never "queued"`);
+    // '깨우는 중' as the watch and the composer say it; in English a lowercase word among the rail's lowercase ones
+    // ('queued', 'held'), never the watch's sentence 'Waking the session'.
+    assert.equal(pendingWhat(waking), lang === 'ko' ? t('f.dir.waking') : 'waking', lang);
     assert.equal(pendingTip(waking), t('nt.st.waking'));
     assert.notEqual(pendingWhat(waking), t('pg.pending.queued'));
     assert.equal(pendingWhat(taken), t('pg.pending.queued'), `${lang}: one another hook point took says what it said`);
@@ -217,12 +220,14 @@ test('B5: the ledger says a directive a wake waiter holds is waking — the comp
   for (const lang of ['ko', 'en']) {
     setLang(lang);
     const waking = { kind: 'directive', outcome: 'claimed', via: 'Wake' };
-    assert.equal(ledgerOutcome(waking), t('f.dir.waking'), lang);
-    assert.equal(directiveOutcome(waking), t('f.dir.waking'));
+    assert.equal(ledgerOutcome(waking), t('dir.waking'), lang);
+    assert.equal(directiveOutcome(waking), t('dir.waking'));
+    // The same Korean word as the watch's line; in English an outcome word beside 'delivering' and 'woken (inferred)'.
+    assert.equal(ledgerOutcome(waking), lang === 'ko' ? t('f.dir.waking') : 'waking', lang);
     assert.ok(itemStanding(S('your_turn', 'turn_done'), { status: 'claimed', via: 'Wake', when: 'now' }, NOW).text.includes(lang === 'ko' ? '깨우는 중' : 'waking'), 'the composer says the same word');
     assert.ok(t('f.dir.waking').toLowerCase().includes(lang === 'ko' ? '깨우는 중' : 'waking'));
     assert.equal(ledgerOutcome({ kind: 'directive', outcome: 'claimed' }), t('flow.out.claimed'), `${lang}: a hook point's claim: as before`);
-    assert.equal(ledgerOutcome({ kind: 'queued', outcome: 'claimed', via: 'Wake' }), t('f.dir.waking'));
+    assert.equal(ledgerOutcome({ kind: 'queued', outcome: 'claimed', via: 'Wake' }), t('dir.waking'));
     assert.equal(ledgerOutcome({ kind: 'directive', outcome: 'woken', via: 'Wake' }), t('flow.out.woken'));
     assert.equal(ledgerOutcome({ kind: 'directive', outcome: 'delivered', via: 'Wake' }), t('flow.out.delivered'));
     assert.equal(ledgerOutcome({ kind: 'directive', outcome: null }), '');

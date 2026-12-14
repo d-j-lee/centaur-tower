@@ -82,9 +82,10 @@ const restored = (x) => (x.fromDisk ? [['dim', ' · '], ['yellow', t('ov.q.resto
 const when = (w) => tOr(`f.when.${w}`, String(w ?? ''));
 /**
  * An item's status in words: one a wake waiter holds is waking — the word the composer, the watch, the rail and the
- * ledger say (web/js/ledger.js waking, D46, D93) —, every other by its status.
+ * ledger say (web/js/ledger.js waking, D46, D93; dir.waking, a status word the refusal's {status} takes) —, every other
+ * by its status.
  */
-const statusWord = (x) => (waking(x?.status, x?.via) ? t('f.dir.waking') : tOr(`ov.q.st.${x?.status}`, String(x?.status ?? '')));
+const statusWord = (x) => (waking(x?.status, x?.via) ? t('dir.waking') : tOr(`ov.q.st.${x?.status}`, String(x?.status ?? '')));
 const endedAt = (d) => d.deliveredAt ?? d.copiedAt ?? d.heldAt ?? d.claimedAt ?? d.queuedAt ?? 0;
 
 export function createQueue(ctx) {

@@ -89,12 +89,13 @@ export function waking(status, via) {
 
 /**
  * What a directive or a queued item in the ledger came to, in words: one a wake waiter holds is waking — the word the
- * composer's item, the watch and the rail say (f.dir.waking, D46) —, any other by its outcome. '' with none.
+ * composer's item, the watch and the rail say (dir.waking, the status word beside the other outcomes; D46) —, any other
+ * by its outcome. '' with none.
  * @param {{outcome?:string|null, via?:string|null}} x
  */
 export function directiveOutcome(x) {
   const o = x?.outcome;
-  if (waking(o, x?.via)) return t('f.dir.waking');
+  if (waking(o, x?.via)) return t('dir.waking');
   return o ? tOr(`flow.out.${o}`, tOr(`dir.${o}`, '')) : '';
 }
 

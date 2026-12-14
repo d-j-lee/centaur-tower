@@ -35,6 +35,9 @@ export const ko = {
   // A directive handed to a wake (D93, C25): a turn opened, its marker not seen yet — inferred, never "delivered" (P4);
   // or nothing seen at all once the session rested again, never sent again by itself.
   'dir.woken': '깨움(추정) · 새 턴이 열림, 표식은 아직 못 봄', 'dir.unconfirmed': '깨움 확인 못 함 — 저절로 다시 보내지 않음',
+  // A directive a wake waiter holds, as a status word (web/js/ledger.js waking): the rail, the ledger and the cockpit's
+  // queue say it where the other statuses go — the watch's line (f.dir.waking) is a sentence of its own.
+  'dir.waking': '깨우는 중',
   // An item's wake (web/js/notes.js Item): a now item left before the rest began, or one whose wake was not confirmed.
   'item.wake': '깨우기', 'item.wake.again': '다시 깨우기', 'item.wake.tip': '세션을 깨워 이 지시를 바로 전합니다',
   'item.wake.ack.question': '질문을 읽음 · 깨우기', 'item.wake.ack.unknown': '읽음 · 깨우기',
@@ -72,6 +75,7 @@ export const en = {
   'err.code.memo_too_long': 'The memo is too long: up to 20,000 characters.',
   'err.code.unsafe_id': 'This session\'s id is not one the tower uses as a file name (its characters or its length), so the tower can keep nothing for it: no item, no memo, no north star, no mark that you have seen it, no answer of the assisting session.',
   'dir.woken': 'woken (inferred) · a turn opened, its marker not seen yet', 'dir.unconfirmed': 'wake not confirmed — not sent again by itself',
+  'dir.waking': 'waking',
   'item.wake': 'Wake', 'item.wake.again': 'Wake again', 'item.wake.tip': 'Wakes the session and hands it this directive now',
   'item.wake.ack.question': 'Read the question · wake', 'item.wake.ack.unknown': 'Read it · wake',
 };

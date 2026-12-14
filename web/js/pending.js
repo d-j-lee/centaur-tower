@@ -136,7 +136,7 @@ export function pendingWhat(x) {
     return t(x.when === 'hold' ? 'pg.item.kept' : x.when === 'turnEnd' ? 'pg.item.turnEnd' : 'pg.pending.queued');
   }
   // A wake in flight is waking, as the composer, the watch and the ledger say it (D46); one not confirmed, as the desk says it.
-  if (x.kind === 'waking') return t('f.dir.waking');
+  if (x.kind === 'waking') return t('dir.waking');
   if (x.kind === 'unconfirmed') return t('dir.unconfirmed');
   if (x.kind === 'draft') return t('dir.draft');
   if (x.kind === 'copied') return t('dir.copied');
