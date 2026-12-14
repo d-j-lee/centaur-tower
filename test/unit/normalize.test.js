@@ -162,14 +162,17 @@ test('an exit code is read as a process can end: up to ten digits, signed, or in
 });
 
 test('a wake\'s reminder (isWakeText) is the tower\'s record wherever it lands: never the human\'s prompt, with the directives its markers name', () => {
-  // Where Claude Code writes it is not measured (design-wake §1.2): a plain user record, a queued command, or a record
-  // with an origin of its own are all read the same way.
+  // Where Claude Code writes it is not measured (design-wake §1.2): a plain user record, a queued command not of the
+  // human's typing, or a record with an origin of its own are all read the same way.
   const text = wakeText([{ id: 'd-1', text: '테스트부터 돌려줘' }, { id: 'd-2', text: '가'.repeat(3_600) }], null);
   const ts = '2026-12-14T00:00:00.000Z';
   const plain = normalize({ type: 'user', uuid: 'u1', timestamp: ts, message: { role: 'user', content: text } }, 0);
   assert.deepEqual([plain.kind, plain.human, plain.woke, plain.directives.map((d) => [d.id, d.text.length])], ['prompt', false, true, [['d-1', 9], ['d-2', 3_600]]]);
-  const queued = normalize({ type: 'attachment', uuid: 'u2', timestamp: ts, attachment: { type: 'queued_command', prompt: text, origin: { kind: 'human' } } }, 1);
+  const queued = normalize({ type: 'attachment', uuid: 'u2', timestamp: ts, attachment: { type: 'queued_command', prompt: text, origin: { kind: 'hook' } } }, 1);
   assert.deepEqual([queued.kind, queued.human, queued.queued, queued.woke, queued.directives.map((d) => d.id)], ['prompt', false, true, true, ['d-1', 'd-2']]);
+  // A queued command with the human's origin is a message they typed mid-turn (measured, GROUND-TRUTH §2): theirs (FA-5).
+  const typed = normalize({ type: 'attachment', uuid: 'u5', timestamp: ts, attachment: { type: 'queued_command', prompt: text, origin: { kind: 'human' } } }, 4);
+  assert.deepEqual([typed.kind, typed.human, typed.queued, typed.woke ?? null], ['prompt', true, true, null]);
   const tagged = normalize({ type: 'user', uuid: 'u3', timestamp: ts, origin: { kind: 'hook' }, message: { role: 'user', content: text } }, 2);
   assert.deepEqual([tagged.kind, tagged.hookEvent, tagged.woke, tagged.directives.map((d) => d.id)], ['meta', 'Wake', true, ['d-1', 'd-2']]);
   // A prompt that only quotes the header is the human's.

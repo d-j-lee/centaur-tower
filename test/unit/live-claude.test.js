@@ -1958,7 +1958,9 @@ test('where the wake\'s words land in the transcript: a shape normalize reads as
   const shapeOf = (rec, id = 'd-9') => wakeRecordShape([opening, line(rec)].join('\n'), id);
   const plain = shapeOf({ type: 'user', message: { role: 'user', content: words } });
   assert.deepEqual([plain.readable, plain.shapes, plain.firstLine, plain.raw], [true, ['prompt'], 1, [{ type: 'user', origin: null, isMeta: null, attachment: null }]]);
-  assert.deepEqual(shapeOf({ type: 'attachment', attachment: { type: 'queued_command', prompt: words, origin: { kind: 'human' } } }).shapes, ['queued']);
+  assert.deepEqual(shapeOf({ type: 'attachment', attachment: { type: 'queued_command', prompt: words, origin: { kind: 'hook' } } }).shapes, ['queued']);
+  // A queued command with the human's origin is a message they typed (measured): never the wake's record (FA-5).
+  assert.deepEqual(shapeOf({ type: 'attachment', attachment: { type: 'queued_command', prompt: words, origin: { kind: 'human' } } }).shapes, ['other']);
   assert.deepEqual(shapeOf({ type: 'user', origin: { kind: 'hook' }, message: { role: 'user', content: words } }).shapes, ['meta']);
   // The shapes normalize reads as a wake besides those (W4fix A3): a record that starts a turn of its own (origin and
   // turnOrigin) is a woken prompt; a reminder around the words is a woke meta; a hook's attachment, in any field, is 'hook'.

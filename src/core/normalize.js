@@ -5,7 +5,7 @@
 // the reducer relies on, and it never throws. A transcript is input, not something to trust.
 import { NAME_KEEP, clip } from './text.js';
 import { keptId } from './redact.js';
-import { isWakeText } from './wake.js';
+import { isWakeText, WAKE_HEADER } from './wake.js';
 
 const AUX_TYPES = new Set(['last-prompt', 'tools-used', 'atis-latch', 'file-history-snapshot', 'queue-operation', 'progress', 'tag', 'agent-name', 'api-request-route']);
 /** How long a pull request's URL is kept: as long as any real one is, and never a megabyte of anything. */
@@ -279,8 +279,10 @@ function normalizeUser(raw, base, mask) {
   // Only a record with the task-notification origin is a notice: a peer's message (a subagent's hand-back) can quote one.
   const fromTask = origin === 'task-notification';
   // A wake's reminder, read in every shape that is not the human's own typing: a record whose origin is the human's is
-  // one they typed (measured), whatever it begins with (W4 F3).
-  const woke = origin !== 'human' && wakeIn(text);
+  // one they typed (measured), whatever it begins with (W4 F3); so is the prompt of `claude -p` (no origin, turnOrigin
+  // "sdk", measured: below) — the tower wakes no headless session (Desk.armWake), so no wake comes there (FA-5).
+  const typed = origin === 'human' || (!origin && raw.turnOrigin === 'sdk');
+  const woke = !typed && wakeIn(text);
   if (origin && origin !== 'human' && str(raw.turnOrigin) && !base.sidechain) {
     // A turn nobody typed that a wake's reminder opened (not measured): the tower's turn, its directives delivered.
     if (woke) return { ...base, kind: 'prompt', human: false, text, mode, headless: false, ...wokeOf(text) };
@@ -391,6 +393,23 @@ function directivesIn(value, depth = 0, found = []) {
   return found;
 }
 
+/** A field that holds a hook's raw JSON answer as written (hook_success `stdout`, measured: GROUND-TRUTH §2). */
+const JSON_ANSWER = /^\s*\{/;
+const MARK_TEXT = '[centaur:directive:';
+
+/**
+ * A hook attachment's fields, for its markers and a wake's reminder: the measured ones that hold what the model was
+ * handed (`content`, `blockingError`, GROUND-TRUTH §3) first, then the rest (W4 A3) — and a field that holds the hook's
+ * raw JSON answer (`stdout`) read as that JSON, so the words come as the hook wrote them, never JSON-escaped (FA-4).
+ */
+function hookFields(a) {
+  const decoded = (v) => {
+    if (typeof v !== 'string' || !JSON_ANSWER.test(v) || (!v.includes(MARK_TEXT) && !v.includes(WAKE_HEADER))) return v;
+    try { return JSON.parse(v); } catch { return v; }
+  };
+  return [a.content, a.blockingError, ...Object.entries(a).filter(([k]) => k !== 'content' && k !== 'blockingError').map(([, v]) => decoded(v))];
+}
+
 /** The directives of `value` (directivesIn), each id once — the first copy: a hook may write the same words to two fields. */
 function onceEach(list) {
   const seen = new Set();
@@ -449,8 +468,9 @@ export function normalize(record, line, mask = null) {
     const a = obj(raw.attachment);
     const kind = str(a.type);
     // A message typed while the model was busy is delivered as a queued command (shape partly inferred, see GROUND-TRUTH §2).
-    // A wake's reminder may come so as well, whatever origin it names (not measured): queued, the tower's (session.js).
-    const queuedWake = kind === 'queued_command' && wakeIn(a.prompt);
+    // A wake's reminder may come so as well under any other origin (not measured): queued, the tower's (session.js). One
+    // with the human's origin is their typing (measured), whatever it begins with (FA-5, as F3 for a prompt).
+    const queuedWake = kind === 'queued_command' && obj(a.origin).kind !== 'human' && wakeIn(a.prompt);
     if (kind === 'queued_command' && typeof a.prompt === 'string' && (obj(a.origin).kind === 'human' || queuedWake)) {
       const by = queuedWake ? { human: false, ...wokeOf(a.prompt) } : { human: !base.sidechain };
       return { ...base, kind: 'prompt', ...by, queued: true, text: a.prompt, mode: null, headless: false, ts: base.ts ?? toMs(a.timestamp) };
@@ -462,8 +482,9 @@ export function normalize(record, line, mask = null) {
     // A task notice delivered to a busy session arrives as a queued command; it closes its task like the queue record does.
     const notice = kind === 'queued_command' && typeof a.prompt === 'string' && obj(a.origin).kind === 'task-notification' ? taskNotice(a.prompt, true) : null;
     const hook = kind?.startsWith('hook_') === true;
-    const wake = hook ? wakeField(a) : null;
-    const out = { ...base, kind: 'attachment', attachment: kind ?? 'unknown', hookEvent: str(a.hookEvent), directives: hook ? onceEach(directivesIn(a)) : [], notice };
+    const fields = hook ? hookFields(a) : null;
+    const wake = hook ? wakeField(fields) : null;
+    const out = { ...base, kind: 'attachment', attachment: kind ?? 'unknown', hookEvent: str(a.hookEvent), directives: hook ? onceEach(directivesIn(fields)) : [], notice };
     return wake === null ? out : { ...out, woke: true, text: wake };
   }
   if (type === 'cost-state') {

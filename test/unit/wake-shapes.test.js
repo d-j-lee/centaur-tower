@@ -41,9 +41,8 @@ const SHAPES = {
   hookContent: (f) => f.raw({ type: 'attachment', timestamp: iso(f.clock), attachment: { type: 'hook_async_rewake', hookEvent: 'Stop', hookName: 'Stop', content: text } }),
   // A hook's attachment with the words in another field (stderr): any field of a hook_* attachment.
   hookStderr: (f) => f.raw({ type: 'attachment', timestamp: iso(f.clock), attachment: { type: 'hook_async_rewake', hookEvent: 'Stop', stderr: text } }),
-  // A queued command (the shape a message typed mid-turn comes in), here after the turn has ended.
-  queued: (f) => f.raw({ type: 'attachment', timestamp: iso(f.clock), attachment: { type: 'queued_command', prompt: text, origin: { kind: 'human' } } }),
-  // A queued command whose origin is not the human's.
+  // A queued command whose origin is not the human's (one whose origin is, is a message the human typed mid-turn:
+  // measured, GROUND-TRUTH §2 — never a wake, FA-5), here after the turn has ended.
   queuedOther: (f) => f.raw({ type: 'attachment', timestamp: iso(f.clock), attachment: { type: 'queued_command', prompt: text, origin: { kind: 'hook' } } }),
 };
 
@@ -96,7 +95,7 @@ test('the session looks at work, not at rest, once the reminder is written in an
 
 test('a reminder that comes as context into a turn that has not ended is filed in that turn, in the human\'s words — and since counts no tower turn (A4, M10)', () => {
   // Context shapes only: a record Claude Code writes to start a turn (plain, originTurn) starts one wherever it comes.
-  for (const shape of ['origin', 'isMeta', 'harness', 'wrapped', 'wrappedMeta', 'hookContent', 'hookStderr', 'queued', 'queuedOther']) {
+  for (const shape of ['origin', 'isMeta', 'harness', 'wrapped', 'wrappedMeta', 'hookContent', 'hookStderr', 'queuedOther']) {
     const f = fake({ version: '2.1.346' }).prompt('Build the importer.').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
     const seenAt = f.clock - 60_000;
     SHAPES[shape](f);
@@ -107,6 +106,30 @@ test('a reminder that comes as context into a turn that has not ended is filed i
     assert.deepEqual(turns[0].phases.map((p) => [p.src, p.directives ?? null]), [['auto', null], ['directive', [ID]]], shape);
     assert.equal(sinceOf(s, seenAt).turns.auto.tower, 0, `${shape}: a wake queued into a running turn is no tower turn`);
     assert.ok(s.deliveredDirectives.has(ID), shape);
+  }
+});
+
+test('a reminder that comes as context after the model\'s narration, or while a call it made still waits, is filed in that running turn (the open-tail rule status.js reads by: FA-6)', () => {
+  const tails = {
+    // Narration inside a turn: an assistant record whose stop is tool_use, every call it made answered.
+    narration: (f) => f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).say('Writing the importer now.'),
+    // A call that still waits, the last record an assistant one whose stop is not written (an older Claude Code wrote
+    // its intermediate blocks so).
+    waiting: (f) => { f.pending('Bash', { command: 'npm test' }); f.block({ type: 'text', text: 'The tests are running.' }, null); return f.tick(500); },
+  };
+  for (const [tail, write] of Object.entries(tails)) {
+    for (const shape of ['isMeta', 'hookContent', 'queuedOther']) {
+      const f = fake({ version: '2.1.346' }).prompt('Build the importer.');
+      const seenAt = f.clock - 60_000;
+      write(f);
+      SHAPES[shape](f);
+      f.tool('Write', { file_path: '/work/shop-api/importer.js', content: 'x' }).end('Done.');
+      const s = load(f);
+      const { turns } = buildStory(s);
+      assert.deepEqual(turns.map((t) => [t.human, t.wake]), [[true, null]], `${tail}/${shape}: one turn, the human's`);
+      assert.ok(turns[0].phases.some((p) => p.src === 'directive' && p.directives?.[0] === ID), `${tail}/${shape}: filed in it`);
+      assert.equal(sinceOf(s, seenAt).turns.auto.tower, 0, `${tail}/${shape}: no tower turn`);
+    }
   }
 });
 
@@ -132,6 +155,31 @@ test('a prompt the human typed is the human\'s, whatever it begins with (origin.
   assert.deepEqual(turns.map((t) => [t.human, t.wake]), [[true, null], [true, null]]);
   assert.equal(sinceOf(s, typedAt - 1).turns.human, 1);
   assert.equal(normalize(f.records.find((r) => r.message?.content === text), 0).woke, undefined);
+});
+
+test('a message the human typed mid-turn is the human\'s steer, whatever it begins with (queued_command with origin.kind human, measured: FA-5) — kept, its time the last prompt, nothing delivered', () => {
+  const f = fake().prompt('Build the importer.').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const typedAt = f.clock;
+  // The human pastes another session's reminder (marker and all) as a steer while the model works.
+  f.raw({ type: 'attachment', timestamp: iso(typedAt), attachment: { type: 'queued_command', prompt: text, origin: { kind: 'human' } } });
+  f.tool('Write', { file_path: '/work/shop-api/importer.js', content: 'x' }).end('Done.');
+  const s = load(f);
+  assert.deepEqual([s.intents.map((i) => i.queued === true), s.counts.prompts, s.lastPromptTs], [[false, true], 1, typedAt]);
+  assert.equal(s.deliveredDirectives.has(ID), false, 'a pasted marker delivers nothing');
+  assert.deepEqual(buildStory(s).turns.map((t) => t.phases.map((p) => p.src)), [['auto', 'steer']]);
+  const n = normalize(f.records.find((r) => r.attachment?.type === 'queued_command'), 0);
+  assert.deepEqual([n.kind, n.human, n.queued, n.woke ?? null], ['prompt', true, true, null]);
+});
+
+test('a `claude -p` prompt is the human\'s, whatever it begins with (no origin, turnOrigin sdk, measured: FA-5) — the tower wakes no headless session', () => {
+  const n = normalize({ type: 'user', uuid: 'u', timestamp: '2026-12-14T00:00:00.000Z', turnOrigin: 'sdk', message: { role: 'user', content: text } }, 0);
+  assert.deepEqual([n.kind, n.human, n.headless, n.woke ?? null], ['prompt', true, true, null]);
+  const f = fake().prompt('go').end('ALPHA');
+  f.raw({ type: 'user', timestamp: iso(f.clock), turnOrigin: 'sdk', message: { role: 'user', content: text } });
+  f.end('BRAVO');
+  const s = load(f);
+  assert.deepEqual([s.counts.prompts, s.deliveredDirectives.has(ID)], [2, false]);
+  assert.deepEqual(buildStory(s).turns.map((t) => [t.human, t.wake]), [[true, null], [true, null]]);
 });
 
 test('the header somewhere in a text is no wake: only its first words, or a system reminder\'s first words, make one', () => {
@@ -161,6 +209,27 @@ test('a hook\'s markers are read in any field of its attachment, not only conten
   assert.deepEqual(load(g).events.filter((e) => e.k === 'D').map((e) => e.directives.map((d) => d.id)), [['d-2']]);
 });
 
+test('a hook_success in its measured field order, whose stdout is the hook\'s raw JSON answer, tells the words unescaped — before or after the context attachment (FA-4)', () => {
+  // GROUND-TRUTH §2: a context-giving PostToolBatch leaves a hook_success with these fields, stdout before content.
+  const said = '[Centaur Tower] The human left this for you.\n\n[centaur:directive:d-q]\nAlso check the "CSV" header.';
+  const answer = `${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolBatch', additionalContext: said } })}\n`;
+  const success = { type: 'hook_success', hookEvent: 'PostToolBatch', hookName: 'PostToolBatch', toolUseID: 'toolu_1', command: 'node hook.js', exitCode: 0, durationMs: 40, stdout: answer, stderr: '', content: '' };
+  const context = { type: 'hook_additional_context', hookEvent: 'PostToolBatch', content: [said] };
+  for (const [order, attachments] of [['success first', [success, context]], ['context first', [context, success]], ['success alone', [success]]]) {
+    const f = fake().prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+    for (const attachment of attachments) f.raw({ type: 'attachment', timestamp: iso(f.clock), attachment });
+    f.end('Done.');
+    const s = load(f);
+    assert.deepEqual(s.events.filter((e) => e.k === 'D').map((e) => e.directives.map((d) => [d.id, d.text])), [[['d-q', 'Also check the "CSV" header.']]], order);
+    const { turns } = buildStory(s);
+    assert.deepEqual(turns[0].phases.filter((p) => p.src === 'directive').map((p) => p.text), ['Also check the "CSV" header.'], `${order}: the story`);
+  }
+  assert.deepEqual(normalize({ type: 'attachment', timestamp: '2026-12-14T00:00:00.000Z', attachment: success }, 0).directives, [{ id: 'd-q', text: 'Also check the "CSV" header.' }]);
+  // A wake's reminder handed back as a hook's JSON answer is read the same way: its words, not their escaped copy.
+  const woke = normalize({ type: 'attachment', timestamp: '2026-12-14T00:00:00.000Z', attachment: { ...success, stdout: `${JSON.stringify({ hookSpecificOutput: { hookEventName: 'Stop', additionalContext: text } })}\n` } }, 0);
+  assert.deepEqual([woke.woke, woke.text, woke.directives.map((d) => [d.id, d.text])], [true, text, [[ID, WORDS]]]);
+});
+
 test('a woke prompt counts its directives as told: a hook\'s copy of the same marker after it is not told again (M9)', () => {
   // The Stop hook's feedback copy and an additional-context attachment both carry the same marker, before the model spoke.
   const f = fake({ version: '2.1.346' }).prompt('Fix the parser.').end('Fixed.').tick(60_000).promptRaw(text);
@@ -174,7 +243,7 @@ test('a woke prompt counts its directives as told: a hook\'s copy of the same ma
 });
 
 test('a second copy of the same reminder in another shape opens no second turn and tells nothing twice', () => {
-  for (const second of ['hookContent', 'isMeta', 'queued', 'plain']) {
+  for (const second of ['hookContent', 'isMeta', 'queuedOther', 'plain']) {
     const f = fake({ version: '2.1.346' }).prompt('Fix the parser.').end('Fixed.').tick(60_000).promptRaw(text);
     SHAPES[second](f);
     f.end('Lint is clean.');
