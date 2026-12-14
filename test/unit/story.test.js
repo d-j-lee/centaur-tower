@@ -250,3 +250,16 @@ test('isWakeText: a text that begins with WAKE_HEADER, and nothing else', () => 
   assert.equal(isWakeText(`${WAKE_HEADER}`), true);
   for (const x of [` ${WAKE_HEADER}x`, `\n${WAKE_HEADER}x`, '[Centaur Tower] The human left this for you.', 'go', '', null, undefined, 42, {}]) assert.equal(isWakeText(x), false, JSON.stringify(x));
 });
+
+test('a wake\'s directive ends where a framing paragraph of the tower\'s begins: what follows it is the tower speaking, not the human', () => {
+  const tail = '\n\n[Centaur Tower] Reminder of what this session is for (pinned):\n\n결제 모듈 정리\n\nCheck that the current work still serves it.';
+  const f = fake().prompt('go').end('ALPHA');
+  f.promptRaw(`${woke([{ id: 'd1', text: '첫 지시' }, { id: 'd2', text: '둘째 지시\n둘째 줄' }])}${tail}`).end('BRAVO');
+  const { turns } = buildStory(load(f));
+  assert.deepEqual(turns[1].phases.map((p) => [p.directives, p.text]), [[['d1'], '첫 지시'], [['d2'], '둘째 지시\n둘째 줄']]);
+  assert.ok(turns[1].phases.every((p) => !String(p.text).includes('[Centaur Tower]')), 'no phase holds the tower\'s words');
+  // A paragraph of the tower's between two directives ends the first one only.
+  const g = fake().prompt('go').end('ALPHA');
+  g.promptRaw(`${WAKE_HEADER}x\n\n[centaur:directive:d3]\n셋째\n\n[Centaur Tower] 관제탑의 말\n\n[centaur:directive:d4]\n넷째`).end('BRAVO');
+  assert.deepEqual(buildStory(load(g)).turns[1].phases.map((p) => [p.directives, p.text]), [[['d3'], '셋째'], [['d4'], '넷째']]);
+});

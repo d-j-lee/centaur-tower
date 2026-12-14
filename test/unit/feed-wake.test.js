@@ -130,3 +130,19 @@ test('feed: a turn the tower woke is told in full — led by its own glyph and w
     }
   } finally { setLang('ko'); }
 });
+
+test('feed: a wake\'s steps are timed by the wake — the hand-over the desk stamped (claimedAt) — for the desk names no time of its own for woken or unconfirmed', () => {
+  // The watch prints this time beside the line: when the tower woke the session, which a woken turn followed and an
+  // unconfirmed one did not. The cockpit's away recap does not count by it: the cockpit stamps each beat with when it saw
+  // it (src/cli/cockpit/app.js, `told`), so a step that comes while the human is away is counted however early the wake.
+  const f = rest();
+  const mem = newMemory();
+  observe(mem, view(f, { directives: [] }));
+  const at = (status, o) => observe(mem, view(f, { directives: [item(status, { claimedAt: 7_000, ...o })] })).filter((b) => b.kind === 'directive').map((b) => [b.step, b.ts]);
+  assert.deepEqual(at('claimed'), [['waking', 7_000]]);
+  assert.deepEqual(at('woken'), [['woken', 7_000]]);
+  assert.deepEqual(at('unconfirmed'), [['unconfirmed', 7_000]]);
+  assert.deepEqual(at('delivered', { deliveredAt: 9_000 }), [['delivered', 9_000]], 'delivered keeps the desk\'s own time of it');
+  // A first look that finds one unconfirmed tells the same time.
+  assert.deepEqual(observe(newMemory(), view(f, { directives: [item('unconfirmed', { claimedAt: 7_000 })] })).filter((b) => b.kind === 'directive').map((b) => b.ts), [7_000]);
+});
