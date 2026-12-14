@@ -33,6 +33,18 @@ test('one name for a session (UI-7): the row\'s label, the project second only w
   setLang('ko');
 });
 
+test('the empty rack\'s demo command takes the port after the page\'s: beside the default tower 7374, beside a tower on 7374 not its own port', async () => {
+  const { demoCommand } = await page();
+  // A tower serves the page: the demo, typed as shown, starts beside it on the next port (the one before, at the last).
+  assert.equal(demoCommand('7373'), 'node bin/centaur.js demo --port 7374');
+  assert.equal(demoCommand('7374'), 'node bin/centaur.js demo --port 7375');
+  assert.equal(demoCommand('8080'), 'node bin/centaur.js demo --port 8081');
+  assert.equal(demoCommand('65535'), 'node bin/centaur.js demo --port 65534');
+  // An address that names no port (the scheme's own, or a snapshot opened as a file) is read as the tower's default.
+  assert.equal(demoCommand(''), 'node bin/centaur.js demo --port 7374');
+  assert.equal(demoCommand(undefined), 'node bin/centaur.js demo --port 7374');
+});
+
 test('the deck\'s head says a worktree once: not in the facts when the name already says it, and the git branch where the facts do not', async () => {
   const { deckHead, metaWords, branchWords } = { ...(await page()), ...(await import('../../web/js/deck.js')) };
   const said = (pieces) => (pieces ?? []).map((p) => p[1]).join('');

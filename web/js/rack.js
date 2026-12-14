@@ -326,6 +326,18 @@ function withCode(text, cmd) {
 }
 
 /**
+ * The demo command the empty rack names, as README's first steps type it in the downloaded folder (`centaur` alone is a
+ * command only after `npm i -g .`), on the port after the page's: a tower serves the page there, so the demo, typed as
+ * shown, starts beside it (the port before, on the last one). An address that names no port — the scheme's own, or a
+ * snapshot, which no tower serves — is read as the tower's default, 7373.
+ * @param {string} [port] the page's, as location.port says it
+ */
+export function demoCommand(port = isSnapshot ? '' : globalThis.location?.port) {
+  const at = Number(port) || 7373;
+  return `node bin/centaur.js demo --port ${at < 65535 ? at + 1 : at - 1}`;
+}
+
+/**
  * An empty board says why it is empty, as far as the tower knows. Where nothing is wrong (no session yet, or every one
  * archived) and faces are on, the tower's own face stands first (D96: `ToolFace`, toolface.js, loaded by main.js), at
  * rest — the screen says nothing works yet; where a projects directory is missing, a problem to fix, none.
@@ -333,9 +345,7 @@ function withCode(text, cmd) {
 function Empty({ health, ToolFace = null }) {
   if (health === null) return null;      // not known yet: better nothing for a moment than the wrong reason
   const face = ToolFace && html`<${ToolFace} state="idle" cls="is-rack" />`;
-  // The demo as README's first steps type it, in the downloaded folder: `centaur` alone is a command only after `npm i -g .`.
-  // A tower serves this page, on the port the demo takes by default (7373), so the demo is shown on the next one.
-  const none = html`<div class="empty">${face}<h2>${t('empty.h')}</h2><p>${withCode(t('empty.p'), 'node bin/centaur.js demo --port 7374')}</p></div>`;
+  const none = html`<div class="empty">${face}<h2>${t('empty.h')}</h2><p>${withCode(t('empty.p'), demoCommand())}</p></div>`;
   if (!health) return none;
   const missing = health.roots.filter((r) => r.exists === false);
   if (missing.length) {

@@ -69,7 +69,7 @@ test('unknownCommands: a centaur command the CLI lacks is caught in every form t
 // (centaur-tower#v<x.y.z>). The documents step of check.js holds each to package.json's version, so a version bump cannot
 // leave one pointing at the last release. Every form those two documents write is read; a Node major (`v22`), a bare
 // version (Claude Code 2.1.335) and a v glued to a word are not pins.
-test('versionPins: every v<x.y.z> and #v<version> a document names, with its line, in code blocks too', () => {
+test('versionPins: the release and the pinned tag a document names, with its line, a pinned tag in code blocks too', () => {
   const md = [
     'Releases의 v0.5.1에 붙은 Source code (zip)을 받아 푼다.',
     '| 판을 고정해 설치 | `claude plugin marketplace add d-j-lee/centaur-tower#v0.5.1` 다음 같은 `install` |',
@@ -82,6 +82,44 @@ test('versionPins: every v<x.y.z> and #v<version> a document names, with its lin
   ].join('\n');
   assert.deepEqual(versionPins(md).map((p) => `${p.line}:${p.version}`), ['1:0.5.1', '2:0.5.1', '3:0.5.1', '3:0.4.0', '6:0.5', '8:1.0.0-rc.1']);
   assert.deepEqual(versionPins('no pin here: v22, 2.1.345\n'), []);
+});
+
+// Another project's version in a URL or a ref is not this project's release: a check that read it could only be met by
+// writing someone else's version wrong. A pin is read in this project's own places only — centaur-tower#v…,
+// centaur-tower/releases/(tag|download)/v…, and a v<x.y.z> in the text outside a URL or a link target — and a word
+// after a hyphen (`v0.5.1-only`) is not part of the version, while a pre-release (`-rc.1`, `-beta`) is.
+test('versionPins: another project\'s version in a URL, a ref or a link target is not read; a hyphen word ends the version', () => {
+  const others = [
+    'Node: https://nodejs.org/dist/v22.12.0/node-v22.12.0-x64.msi, or nodejs.org/dist/v22.12.0/… by hand.',
+    'Git for Windows: https://github.com/git-for-windows/git/releases/tag/v2.47.1.windows.1 (git-for-windows …/tag/v2.47.1.windows.1).',
+    '- uses: actions/checkout@v4.2.2',
+    '[v2 계획](#v2-계획)으로 미룬다(#v2-계획). [notes](https://example.com/notes/v1.2.3) and [old](CHANGELOG.md#v0.4.0-notes)',
+    '[ref]: https://example.com/releases/v9.9.9',
+    'image: node:v22.1.0, tag=v1.2.3, ref:v3.4.5, path/v4.5.6, other-project#v5.6.7',
+  ].join('\n');
+  assert.deepEqual(versionPins(others), []);
+  // Fenced code is a command or a file, not the text: only this project's tag is read there.
+  const fenced = ['```yaml', '- uses: actions/setup-node@v4', '  with: { node-version: v22.12.0 }', 'git checkout v1.2.3', '```', 'claude plugin marketplace add d-j-lee/centaur-tower#v0.5.1',
+    '~~~', 'claude plugin marketplace add d-j-lee/centaur-tower#v0.5.1', 'git tag v0.5.1', '~~~', 'then v0.5.1 in the text'].join('\n');
+  assert.deepEqual(versionPins(fenced).map((p) => `${p.line}:${p.version}`), ['6:0.5.1', '8:0.5.1', '11:0.5.1']);
+  const ours = [
+    '이 판은 v0.5.1-only의 기능이고, the v0.5.1-only path.',
+    'https://github.com/d-j-lee/centaur-tower/releases/download/v0.5.1/centaur-tower.zip',
+    '<https://github.com/d-j-lee/centaur-tower/releases/tag/v0.5.1>',
+    'v1.0.0-beta, v1.0.0-beta.2와 v1.0.0-rc1, then v1.0.0-0.',
+    '[the release](https://github.com/d-j-lee/centaur-tower/releases/tag/v0.5.1) — or v0.5.1 by hand.',
+  ].join('\n');
+  assert.deepEqual(versionPins(ours).map((p) => `${p.line}:${p.version}`),
+    ['1:0.5.1', '1:0.5.1', '2:0.5.1', '3:0.5.1', '4:1.0.0-beta', '4:1.0.0-beta.2', '4:1.0.0-rc1', '4:1.0.0-0', '5:0.5.1', '5:0.5.1']);
+  // The five pins README and GUIDE write today, as they write them (README.md:44, 71, 650; docs/GUIDE.md:33, 39).
+  const today = [
+    '| 1. 받기 | 둘 중 하나. **ZIP**: 저장소 첫 화면의 초록 Code 단추 → Download ZIP을 받아 푼다. 첫 화면 오른쪽의 Releases에 v0.5.1이 있으면 거기 붙은 Source code (zip)을 받아도 된다.',
+    'Releases의 ZIP으로 받았으면 플러그인도 그 판(`v0.5.1`)에 고정해 넣는다. 고정하는 줄은 GUIDE의 [플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면) 표에 있다.',
+    '1. **Get the code**, either as a ZIP — Code → Download ZIP on this page, or the source zip of the v0.5.1 release once Releases lists it (until then, Download ZIP)',
+    '| 판을 고정해 설치(Releases의 ZIP으로 받았을 때) | `claude plugin marketplace add d-j-lee/centaur-tower#v0.5.1` 다음 같은 `install` |',
+    '(Releases에 그 판이 아직 없을 때의 받기는 [설치와 첫 실행](../README.md#설치와-첫-실행)). 태그 `v0.5.1`에 고정한 등록은 갱신해도 그 태그에 머문다.',
+  ].join('\n');
+  assert.deepEqual(versionPins(today).map((p) => `${p.line}:${p.version}`), ['1:0.5.1', '2:0.5.1', '3:0.5.1', '4:0.5.1', '5:0.5.1']);
 });
 
 /** A throwaway checkout with what scripts/check.js reads, at version `version`, and the two documents given. */
