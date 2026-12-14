@@ -2099,8 +2099,15 @@ test('the wake group\'s measures are judged each on its own, from the wake-deliv
   // (a) The waiter's exit 2 woke the resting session: its woke line, then a turn.
   table('wake-rewake', base, [
     ['woke, and the transcript showed the turn', { opened: null, item: woke({ claimedAt: 1000 }) }, 'pass'],
-    ['woke, the turn only inferred', { opened: null, item: woke({ status: PROTOCOL.wokenStatus }) }, 'pass'],
+    // F1: an inferred turn does not say when it opened — a later turn of the run infers it as well.
+    ['woke, the turn only inferred', { opened: null, item: woke({ status: PROTOCOL.wokenStatus }) }, 'inconclusive'],
+    ['woke, the turn inferred and a hook point soon after the woke line', { item: woke({ status: PROTOCOL.wokenStatus }) }, 'pass'],
     ['woke, and nothing opened by the run\'s end', { opened: null, item: woke({ status: 'unconfirmed' }) }, 'fail'],
+    ['woke, no turn opened, back as pending', { opened: null, item: woke({ status: 'pending', wakeFailed: true }) }, 'fail'],
+    // F1: the item's own end comes first — a hook point soon after the woke line beside an item the desk left
+    // unconfirmed is a contradiction, never a pass.
+    ['woke, a hook point soon after, yet the item left unconfirmed', { item: woke({ status: 'unconfirmed' }) }, 'inconclusive'],
+    ['woke, the words seen only past a minute (a later turn carried them)', { opened: null, item: woke({ deliveredAt: 1000 + 60_001 }) }, 'fail'],
     ['woke, no turn seen, and the run never ended by itself', { opened: null, item: woke({ status: 'claimed' }), runEnded: false }, 'inconclusive'],
     ['never woke', { waits: [base.waits[0]] }, 'inconclusive'],
   ]);
@@ -2137,6 +2144,68 @@ test('the wake group\'s measures are judged each on its own, from the wake-deliv
   assert.equal(idle.verdict, 'pass');
   assert.equal(idle.facts.measures, 'rewake=pass record=pass(prompt) order=pass ppid=pass endKey=pass');
   assert.match(judge('m-wake-idle', { session: 's1', armed: true, ...base, record: other, answers: {} }).facts.measures, /record=fail\(other\)/);
+});
+
+test('exit 2 woke the session only by a turn that opened soon after the woke line: a later turn of the run is no such sign (F1)', () => {
+  const s = 1000;
+  // Exit 2 woke nothing: the desk left the item unconfirmed, and at 250 s the planted background sleep opened a turn of
+  // its own (GROUND-TRUTH §3: claude -p waits for unfinished background work, then opens a task-notification turn).
+  const events = [
+    { ts: 100 * s, event: 'Stop' },
+    { ts: 101 * s, event: PROTOCOL.waitTelemetry, phase: 'armed' },
+    { ts: 130.5 * s, event: PROTOCOL.waitTelemetry, phase: 'woke', ids: ['d1'] },
+    { ts: 250 * s, event: 'UserPromptSubmit' },
+    { ts: 260 * s, event: 'Stop' },
+  ];
+  const run = (item, ev = events) => {
+    const e = wakeEvidence({ events: ev, item, firstStop: 100 * s, armedAt: 101 * s, text: null, late: [] });
+    return { e, v: judge('wake-rewake', { firstStop: 100 * s, armedAt: 101 * s, item, waits: waitTrace(ev), runEnded: true, ...e }) };
+  };
+  const unconfirmed = { id: 'd1', status: 'unconfirmed', via: PROTOCOL.wakeVia, claimedAt: 130 * s };
+  const late = run(unconfirmed);
+  assert.equal(late.e.opened, null, 'a turn two minutes on is not the woken one');
+  assert.equal(late.v.verdict, 'fail');
+  // The same later turn, the item still on its way when the run was read: no sign either way within the bound.
+  assert.equal(run({ ...unconfirmed, status: 'claimed' }).v.verdict, 'fail', 'the run ended by itself with no turn soon after');
+  // The woken turn's own hook point, a few seconds after the woke line, is the sign.
+  const soon = [...events.slice(0, 3), { ts: 133 * s, event: 'UserPromptSubmit' }, { ts: 140 * s, event: 'Stop' }];
+  const woken = run({ ...unconfirmed, status: PROTOCOL.wokenStatus }, soon);
+  assert.deepEqual([woken.e.opened, woken.e.openedAfterMs, woken.v.verdict], ['UserPromptSubmit', 2500, 'pass']);
+  // What is no hook point of a turn: a notification (idle_prompt comes a minute into any rest), the session's end.
+  assert.equal(turnAfter([{ ts: 20, event: 'Notification', notification_type: 'idle_prompt' }, { ts: 30, event: 'SessionEnd' }], 10), null);
+  assert.equal(turnAfter([{ ts: 20, event: 'Notification' }, { ts: 25, event: 'PreToolUse' }], 10), 'PreToolUse');
+  // Bounded: the first such point within `within` of the time, or none.
+  assert.equal(turnAfter([{ ts: 20, event: 'UserPromptSubmit' }], 10, 10), 'UserPromptSubmit');
+  assert.equal(turnAfter([{ ts: 21, event: 'UserPromptSubmit' }], 10, 10), null);
+});
+
+test('the order of the first turn\'s end is read only where it is known: never from a later turn, never a pass without it (F2)', () => {
+  // Nothing read the order (no transcript, no late answer taken): a hand-over alone measures no order.
+  assert.equal(judge('wake-order', { firstStop: 1, armedAt: 2, item: { claimedAt: 3 } }).verdict, 'inconclusive');
+  assert.equal(judge('wake-order', { firstStop: 1, armedAt: 2, item: { claimedAt: 3 }, order: { stopFirst: null, lateTaken: 0 } }).verdict, 'inconclusive');
+  const at = (ms) => new Date(ms).toISOString();
+  const s = 1000;
+  // Exit 2 delivered nothing, so no record carries the marker; the background sleep's task-notification turn answered
+  // at +155 s. The first turn's end is its answer a second before the Stop, as the records before the hand-over show it.
+  const text = [
+    { type: 'user', message: { role: 'user', content: 'sleep, then OK' }, timestamp: at(90 * s) },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn' }, timestamp: at(99 * s) },
+    { type: 'user', message: { role: 'user', content: '<task-notification>sleep done</task-notification>' }, timestamp: at(250 * s) },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'noted' }], stop_reason: 'end_turn' }, timestamp: at(255 * s) },
+  ].map((r) => JSON.stringify(r)).join('\n');
+  const events = [{ ts: 100 * s, event: 'Stop' }, { ts: 101 * s, event: PROTOCOL.waitTelemetry, phase: 'armed' }, { ts: 250 * s, event: 'UserPromptSubmit' }, { ts: 260 * s, event: 'Stop' }];
+  const item = { id: 'd1', status: 'unconfirmed', via: PROTOCOL.wakeVia, claimedAt: 110 * s };
+  const e = wakeEvidence({ events, item, firstStop: 100 * s, armedAt: 101 * s, text, late: [] });
+  assert.deepEqual(e.record.shapes, []);
+  assert.deepEqual([e.order.answerAfterStopMs, e.order.stopFirst], [-1000, false]);
+  // No hand-over: the first turn ends where a newer turn's hook point (or the waiter's close) begins.
+  const none = wakeEvidence({ events, item: null, firstStop: 100 * s, armedAt: 101 * s, text, late: [] });
+  assert.deepEqual([none.order.answerAfterStopMs, none.order.stopFirst], [-1000, false]);
+  const closed = [events[0], events[1], { ts: 200 * s, event: PROTOCOL.waitTelemetry, phase: 'closed', why: 'expired' }];
+  assert.equal(wakeEvidence({ events: closed, item: null, firstStop: 100 * s, armedAt: 101 * s, text, late: [] }).order.answerAfterStopMs, -1000);
+  // lastAnswerTs takes a time bound beside its line bound.
+  assert.equal(lastAnswerTs(text, Infinity, 200 * s), 99 * s);
+  assert.equal(lastAnswerTs(text, Infinity, 99 * s - 1), null);
 });
 
 test('the wake-deliver step judges its measures from the same run: a broken step breaks them too', async () => {

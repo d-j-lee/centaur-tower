@@ -684,14 +684,22 @@ export function wokenStop(events, since) {
 }
 
 /**
- * The main session's first hook point after `ts` (the waiter's woke line): the event's name, or null. The tower's own
- * lines (Wait, Answered, Stopped) are no hook point of a turn.
+ * The hook points a turn of the main session runs (a woken turn among them): its prompt, its calls, its permission
+ * checks, its end. Not a notification (idle_prompt comes a minute into any rest), not the session's start or end, and
+ * never the tower's own lines (Wait, Answered, Stopped).
  */
-export function turnAfter(events, ts) {
+const TURN_POINTS = new Set(['UserPromptSubmit', 'PreToolUse', 'PostToolBatch', 'PermissionRequest', 'Stop', 'StopFailure', 'Interrupt']);
+/** The main session's first turn hook point after `ts` and at most `within` ms after it: {event, ts}, or null. */
+function turnPointAfter(events, ts, within = Infinity) {
   if (!finite(ts)) return null;
-  const OWN = new Set([PROTOCOL.waitTelemetry, PROTOCOL.answerTelemetry, PROTOCOL.stopTelemetry]);
-  const e = fromTime(events, null).filter((x) => x.ts > ts && mainScope(x) && typeof x.event === 'string' && !OWN.has(x.event)).sort((a, b) => a.ts - b.ts)[0];
-  return e ? e.event : null;
+  return fromTime(events, null).filter((x) => x.ts > ts && x.ts - ts <= within && mainScope(x) && TURN_POINTS.has(x.event)).sort((a, b) => a.ts - b.ts)[0] ?? null;
+}
+/**
+ * The main session's first turn hook point after `ts` (the waiter's woke line), at most `within` ms after it: the
+ * event's name, or null.
+ */
+export function turnAfter(events, ts, within = Infinity) {
+  return turnPointAfter(events, ts, within)?.event ?? null;
 }
 
 /** The hook's answer lines from `since` on (of one kind, when named): what each request it sent came to. */
@@ -794,9 +802,12 @@ function rawShapeOf(raw) {
   return { type: word(r.type), origin, isMeta: typeof r.isMeta === 'boolean' ? r.isMeta : null, attachment: r.attachment && typeof r.attachment === 'object' ? word(r.attachment.type) : null };
 }
 
-/** The time of the newest main assistant record before line `before` (the whole transcript without it), or null. */
-export function lastAnswerTs(text, before = Infinity) {
-  const a = recordsOf(text).filter((r) => r.i < before && r.n.kind === 'assistant' && !r.n.sidechain && finite(r.n.ts)).at(-1);
+/**
+ * The time of the newest main assistant record before line `before` and timed at or before `until` (the whole
+ * transcript without them), or null. Its time and `until` are both this machine's clock.
+ */
+export function lastAnswerTs(text, before = Infinity, until = Infinity) {
+  const a = recordsOf(text).filter((r) => r.i < before && r.n.kind === 'assistant' && !r.n.sidechain && finite(r.n.ts) && r.n.ts <= until).at(-1);
   return a ? a.n.ts : null;
 }
 
@@ -806,11 +817,14 @@ export function lastAnswerTs(text, before = Infinity) {
  * waiter's arming (both clocks of this machine), whether the Stop came first, and how the first waiter closed before any
  * hand-over — with whether a hook point of a newer turn came between the first Stop and that close.
  */
+/** The hook points the desk takes for a newer turn than the one a waiter's Stop ended (src/server/routes/desk.js NEWER_TURN). */
+const NEWER_TURN = new Set(['UserPromptSubmit', 'PostToolBatch', 'SessionStart', 'PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
+/** The first waiter close from `armedAt` on and before `handedAt` (each when known), or null. */
+const firstClose = (waits, armedAt, handedAt = null) => (Array.isArray(waits) ? waits : []).find((w) => w?.phase === 'closed' && finite(w.ts) && (!finite(armedAt) || w.ts >= armedAt) && (!finite(handedAt) || w.ts < handedAt)) ?? null;
 export function orderFacts({ events, waits, firstStop, armedAt, handedAt = null, answerTs = null, late = [] }) {
   const taken = Array.isArray(late) ? late : [];
-  const close = (Array.isArray(waits) ? waits : []).find((w) => w?.phase === 'closed' && finite(w.ts) && (!finite(armedAt) || w.ts >= armedAt) && (!finite(handedAt) || w.ts < handedAt)) ?? null;
-  const NEWER = new Set(['UserPromptSubmit', 'PostToolBatch', 'SessionStart', 'PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
-  const hookBetween = close && finite(firstStop) ? fromTime(events, null).some((e) => mainScope(e) && NEWER.has(e.event) && e.ts > firstStop && e.ts <= close.ts) : null;
+  const close = firstClose(waits, armedAt, handedAt);
+  const hookBetween = close && finite(firstStop) ? fromTime(events, null).some((e) => mainScope(e) && NEWER_TURN.has(e.event) && e.ts > firstStop && e.ts <= close.ts) : null;
   const afterStop = finite(answerTs) && finite(firstStop) ? answerTs - firstStop : null;
   return {
     lateTaken: taken.length, lateAfterArmMs: taken[0]?.afterArmMs ?? null,
@@ -861,17 +875,32 @@ export async function wakeSnap(app, sid, { waitMs = 5000 } = {}) {
 }
 
 /**
- * A wake run's evidence for the measures: the hook point that followed the waiter's woke line, where the item's words
- * landed in the transcript, and the order of the first turn's end. The first turn's last answer is the newest main
- * assistant record before the wake's record (the whole transcript when nothing was handed over or found).
+ * Where the first turn ends, as far as the run shows it (F2): at the hand-over (no newer turn can have opened before it,
+ * or the waiter would have closed), at the waiter's first close, or at the first hook point of a newer turn after the
+ * Stop — whichever came first. Infinity when none is known: the run ended with the first turn the last.
+ */
+function firstTurnEnd({ events, waits, firstStop, armedAt, handedAt }) {
+  const newer = finite(firstStop) ? fromTime(events, null).filter((e) => mainScope(e) && NEWER_TURN.has(e.event) && e.ts > firstStop).sort((a, b) => a.ts - b.ts)[0]?.ts : null;
+  const ends = [handedAt, firstClose(waits, armedAt)?.ts, newer].filter(finite);
+  return ends.length ? Math.min(...ends) : Infinity;
+}
+
+/**
+ * A wake run's evidence for the measures: the turn hook point that followed the waiter's woke line within
+ * DELIVER_WITHIN_MS (a later one is a later turn's: the planted background sleep opens one of its own, F1), where the
+ * item's words landed in the transcript, and the order of the first turn's end. The first turn's last answer is the
+ * newest main assistant record before the wake's record and timed before that turn ended (firstTurnEnd) — never one of
+ * a later turn (F2).
  */
 export function wakeEvidence({ events, waits = waitTrace(events), item, firstStop, armedAt, text, late = [] }) {
   const woke = (Array.isArray(waits) ? waits : []).find((w) => w?.phase === 'woke') ?? null;
   const record = item?.id ? wakeRecordShape(text, item.id) : { readable: typeof text === 'string', shapes: [], raw: [], firstLine: null };
-  const answerTs = lastAnswerTs(text, record.firstLine ?? Infinity);
+  const handedAt = item?.claimedAt ?? null;
+  const answerTs = lastAnswerTs(text, record.firstLine ?? Infinity, firstTurnEnd({ events, waits, firstStop, armedAt, handedAt }));
+  const point = woke ? turnPointAfter(events, woke.ts, DELIVER_WITHIN_MS) : null;
   return {
-    opened: woke ? turnAfter(events, woke.ts) : null, record,
-    order: orderFacts({ events, waits, firstStop, armedAt, handedAt: item?.claimedAt ?? null, answerTs, late }),
+    opened: point?.event ?? null, openedAfterMs: point ? point.ts - woke.ts : null, record,
+    order: orderFacts({ events, waits, firstStop, armedAt, handedAt, answerTs, late }),
   };
 }
 
@@ -1655,16 +1684,25 @@ const JUDGES = {
     return out(o.goneAfter === true, facts);
   },
   // ── the wake group's measures, from the wake-deliver run (W4: what the tower assumes and nobody has measured) ──
-  // (a) The waiter that wrote its woke line then exited 2: did a turn open in the resting session? A hook point of the
-  // main session after the woke line, or the item seen delivered or inferred woken, says it did; the item left
-  // unconfirmed, or a run that ended by itself with neither, says it did not.
+  // (a) The waiter that wrote its woke line then exited 2: did a turn open in the resting session? Only a sign soon after
+  // the woke line says so (F1): a turn hook point of the main session within DELIVER_WITHIN_MS of it (`opened`), or the
+  // words seen delivered within DELIVER_WITHIN_MS of the hand-over. A later turn is no sign: in a -p run the planted
+  // background sleep opens one of its own, and may carry the words (GROUND-TRUTH §3). The item's own end comes first:
+  // left unconfirmed, back as pending, or its words seen only later, it did not — unless a hook point soon after the woke
+  // line says otherwise, a contradiction that measures nothing. An inferred turn alone does not say when it opened. A
+  // run that ended by itself with no sign says it did not.
   'wake-rewake': (o) => {
     const woke = waitsOf(o).find((w) => w?.phase === 'woke') ?? null;
-    const facts = { woke: !!woke, opened: o.opened ?? null, item: o.item?.status ?? null };
+    const item = o.item ?? null;
+    const handedMs = finite(item?.deliveredAt) && finite(item?.claimedAt) ? item.deliveredAt - item.claimedAt : null;
+    const facts = { woke: !!woke, opened: o.opened ?? null, openedAfterMs: o.openedAfterMs ?? null, item: item?.status ?? null, deliveredAfterMs: wakeDelivered(item) ? handedMs : null };
     if (!woke) return unmeasured(facts);
-    if (o.opened || wakeDelivered(o.item) || wakeWoken(o.item)) return out(true, facts);
-    if (o.item?.status === 'unconfirmed' || (o.item?.status === 'pending' && o.item.wakeFailed === true) || o.runEnded === true) return out(false, facts);
-    return unmeasured(facts);
+    const soon = wakeDelivered(item) && handedMs !== null && handedMs <= DELIVER_WITHIN_MS;
+    const noSign = item?.status === 'unconfirmed' || (item?.status === 'pending' && item.wakeFailed === true) || (wakeDelivered(item) && handedMs !== null && handedMs > DELIVER_WITHIN_MS);
+    if (noSign) return o.opened ? unmeasured(facts) : out(false, facts);
+    if (o.opened || soon) return out(true, facts);
+    if (wakeDelivered(item) || wakeWoken(item)) return unmeasured(facts);
+    return o.runEnded === true ? out(false, facts) : unmeasured(facts);
   },
   // (b) Where the wake's words landed: a record normalize reads as a wake (a plain user record → a woken prompt, a
   // queued command, a user record with an origin → a Wake meta) passes; only records it does not read fails (the tower
@@ -1679,12 +1717,14 @@ const JUDGES = {
   // (c) The Stop hook and the turn's last answer record: whether the answer came after the waiter armed (the desk took it
   // for its own within WAKE_SETTLE_MS, or its time is later), and whether a late answer closed the waiter as a newer turn
   // before any hand-over with no hook point of a newer turn between — the settle window too short on this Claude Code.
+  // A hand-over passes only with the order read (F2): with neither a late answer taken nor the first turn's last answer
+  // timed, nothing about the order was measured.
   'wake-order': (o) => {
     const r = o.order ?? {};
     const facts = { stopFirst: r.stopFirst ?? null, lateTaken: r.lateTaken ?? null, lateAfterArmMs: r.lateAfterArmMs ?? null, answerAfterStopMs: r.answerAfterStopMs ?? null, answerAfterArmMs: r.answerAfterArmMs ?? null, closedEarly: r.closedEarly ?? null };
     if (!finite(o.firstStop) || !finite(o.armedAt)) return unmeasured(facts);
     if (r.closedEarly === 'turn_started' && r.hookBetween === false) return out(false, facts);
-    return finite(o.item?.claimedAt) ? out(true, facts) : unmeasured(facts);
+    return finite(o.item?.claimedAt) && typeof r.stopFirst === 'boolean' ? out(true, facts) : unmeasured(facts);
   },
   // (d) The waiter's parent is the Claude Code process: against the registry's pid for the session (what Desk.movedOn
   // reads), else the run's own process when it was started without a shell.
