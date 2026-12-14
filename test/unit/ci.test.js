@@ -564,6 +564,26 @@ const WANT = '$want = "node \'" + ($env:CT_DIR -replace \'\\\\\', \'/\') + "/bin
 /** A folder as the job makes it: under a profile named with Korean letters and a space, one folder deeper. */
 const UNPACKED = 'D:\\a\\_temp\\ct\\Users\\\uD64D \uAE38\uB3D9\\Downloads\\centaur-tower-main\\centaur-tower-main';
 
+// The refusal under a Restricted policy, as Windows PowerShell 5.1 printed it on the runner (run 49350269858): Out-String
+// wraps the error at the console width, so the sentence comes back with runs of spaces ('running scripts is   disabled'),
+// and its words follow the system's language. The step recognises the refusal by its error id (UnauthorizedAccess, a
+// PSSecurityException), which neither the width nor the language changes.
+const REFUSED_51 = [
+  'centaur : File D:\\a\\_temp\\ct\\Users\\\uD64D', '\uAE38\uB3D9\\AppData\\Roaming\\npm\\centaur.ps1 cannot be loaded because running scripts is   disabled on this system. For',
+  'more information, see about_Execution_Policies at   https:/go.microsoft.com/fwlink/?LinkID=135170.  At line:1',
+  "char:103  + ... ffective policy: ' + (Get-ExecutionPolicy); exit 3 }; centaur --help; ...  +",
+  '~~~~~~~      + CategoryInfo          : SecurityError: (:) [], PSSecurityException      + FullyQualifiedErrorId :', 'UnauthorizedAccess',
+].join('\n');
+test('the install job recognises the Restricted refusal by its error id, not by the wrapped English sentence', () => {
+  const run = walkRun('npm global install under a Restricted policy, and npm rm -g');
+  const m = /Probe \$shell Restricted 'centaur'\s*\n(?:\s*#.*\n)*\s*if \(\$r\.code -eq 0 -or \$r\.said -notmatch '([^']+)'\)/.exec(run);
+  assert.ok(m, 'the refusal check is a -notmatch on what the shell said');
+  const refused = new RegExp(m[1], 'i');
+  assert.ok(refused.test(REFUSED_51), `the check matches the refusal as the runner printed it: ${m[1]}`);
+  assert.ok(refused.test(REFUSED_51.replace(/running scripts is\s+disabled on this system/, 'l\u2019ex\u00E9cution de scripts est d\u00E9sactiv\u00E9e')), 'and in another language');
+  assert.ok(!refused.test('centaur doctor   check the setup\nusage: centaur <command>'), 'but not a help text that ran');
+});
+
 test('the install job walks the README\'s path in order, each step in the shell it names, after checkout and setup-node and before its report', () => {
   assert.ok(INSTALL.length, 'the workflow has an install job');
   assert.match(INSTALL_TEXT, /^ {4}defaults:\n {6}run:\n {8}shell: pwsh$/m, 'its steps run in PowerShell 7 unless they name another shell');

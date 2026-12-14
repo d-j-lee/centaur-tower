@@ -471,7 +471,9 @@ jobs:
             $r = Probe $shell Restricted 'centaur.cmd'
             if ($r.code -ne 0 -or $r.said -notmatch 'centaur doctor') { throw "${shell}, Restricted: centaur.cmd --help exited $($r.code)`n$($r.said)" }
             $r = Probe $shell Restricted 'centaur'
-            if ($r.code -eq 0 -or $r.said -notmatch 'running scripts is disabled') { throw "${shell}, Restricted: centaur was not refused: exit $($r.code)`n$($r.said)" }
+            # By the error id: Windows PowerShell 5.1 wraps the sentence at the console width, and its words follow the
+            # system's language (run 49350269858).
+            if ($r.code -eq 0 -or $r.said -notmatch 'UnauthorizedAccess') { throw "${shell}, Restricted: centaur was not refused: exit $($r.code)`n$($r.said)" }
             $r = Probe $shell RemoteSigned 'centaur'
             if ($r.code -ne 0 -or $r.said -notmatch 'centaur doctor') { throw "${shell}, RemoteSigned: centaur --help exited $($r.code)`n$($r.said)" }
             Note "ok: ${shell}: under Restricted centaur is refused and centaur.cmd works; under RemoteSigned centaur works"
