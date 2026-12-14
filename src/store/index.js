@@ -14,7 +14,7 @@ import { envOf, outputBytes, outputOf } from './workspace.js';
 import { intakeApplies } from '../core/intake.js';
 import { createSession, cwdAt, ingestLine, sessionTitle, tally } from '../core/session.js';
 import { buildStory } from '../core/story.js';
-import { TIMING, backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
+import { TIMING, asRead, backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
 import { coversTree, evidenceFor, inTree, otherCheckout } from '../core/evidence.js';
 import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
@@ -2196,10 +2196,14 @@ export class Index extends EventEmitter {
     return { since: from, now, sessions: [...open.slice(0, openKept), ...ended.slice(0, endedKept)], more: moreOf.open + moreOf.ended, moreOf };
   }
 
+  /**
+   * The human saw the session as it reads (G-N3): a turn only Claude Code's Interrupt report says was cut was seen up to
+   * the cut, as the same turn with its Esc recorded is — so its review, its unread and its rest are cleared by opening it.
+   */
   markSeen(id) {
     const e = this.entries.get(id);
     if (!e) return false;
-    e.seen = e.session.lastTs ?? this.now();
+    e.seen = asRead(e.session, { hook: { interruptedAt: e.hook.interruptedAt } }).lastTs ?? this.now();
     this.state.markSeen(id, e.seen);
     e.sig = this.signature(e);
     return true;

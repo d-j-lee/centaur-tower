@@ -471,7 +471,7 @@ export function useSettle(card) {
  * before it says so: onSettled resolves once it knows). A decision delivered closes the card as decided until its request
  * leaves the list (V3C-5): a second press decides nothing and asks nothing. `guard` is useSettle's, closed so.
  */
-function useCard(a, kind, { settled, onDecide, onSettled }) {
+function useCard(a, kind, { settled, onDecide, onSettled, onDismiss }) {
   const got = useWhole(a, kind);
   const card = useRef(null);
   const settle = useSettle(card);
@@ -489,17 +489,23 @@ function useCard(a, kind, { settled, onDecide, onSettled }) {
     if (!settle.take() || !can || kept.decided.has(a.id) || kept.sending.has(a.id)) return;
     setBusy(true); setError('');
     // Being decided from this card from the moment it is sent: a board read served before the decision's answer, which no
-    // longer lists the request, must not take it for one that left without the human's decision (V3C-4, NF2).
+    // longer lists the request, must not yet say it left without the human's decision (V3C-4, NF2) — the band keeps the
+    // card, silent, until the answer says which it was (N1).
     kept.sending.add(a.id);
     try {
       await onDecide(a.id, decision, note, shown, extra);
       kept.decided.set(a.id, decision);
       setDone(true);
+      // Delivered, while the band held the card because its request had left the list meanwhile (N1): it left by this
+      // decision — the card goes, saying nothing.
+      if (kept.left.has(a.id)) onDismiss?.(a.id);
     } catch (e) {
       // 409: the hook stopped waiting, or another tab decided first. This click decided nothing, and the human must be told —
       // unless what the request had come to is this very decision (not a stop's): then it was not "not delivered" (V3C-5) —
-      // known only for a decision that is its word alone (NF1).
+      // known only for a decision that is its word alone (NF1). Any other failure, once the request has left the list
+      // meanwhile, is told the same way: what it had come to, from the tower's record (N1).
       if (e.status === 409 && e.code === 'not_pending' && onSettled) await onSettled(a, e, { same: sameDecision(decision, e) });
+      else if (kept.left.has(a.id) && onSettled) await onSettled(a, e);
       else setError(refused(kind, e));
     } finally { kept.sending.delete(a.id); setBusy(false); }
   };
@@ -560,7 +566,7 @@ const handbackWords = (headless) => (headless ? { label: 'ans.handback.headless'
 function GateCard({ a, session, now, offline, compact = false, approveGrants = false, settled, onDecide, onSettled, onDismiss, onWide }) {
   const [note, setNoteText] = useState(() => kept.notes.get(a.id) ?? '');
   const [scrolls, setScrolls] = useState(false);
-  const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'gate', { settled, onDecide, onSettled });
+  const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'gate', { settled, onDecide, onSettled, onDismiss });
   const box = useRef(null);
   // What is on the card: the whole command once it came; until then the head (the whole of a short one).
   const command = whole ? whole.command : a.command ?? a.head ?? '';
@@ -647,7 +653,7 @@ const CardNotes = ({ offline, error, says }) => html`${offline && html`<p class=
  * of the question text the card drew — all of it. "터미널에서 답하기" sends it back.
  */
 function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, onDismiss }) {
-  const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'question', { settled, onDecide, onSettled });
+  const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'question', { settled, onDecide, onSettled, onDismiss });
   const [choices, setChoicesState] = useState(() => kept.picks.get(a.id) ?? []);
   const setChoice = (i, c) => { const next = [...choices]; next[i] = c; kept.picks.set(a.id, next); setChoicesState(next); };
   const questions = whole?.questions ?? [];
@@ -720,7 +726,7 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
  * the plan, since the mode after an approval is not documented (review-answer 3).
  */
 function PlanCard({ a, session, now, offline, settled, onDecide, onSettled, onDismiss }) {
-  const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'plan', { settled, onDecide, onSettled });
+  const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'plan', { settled, onDecide, onSettled, onDismiss });
   const [note, setNoteText] = useState(() => kept.notes.get(a.id) ?? '');
   const setNote = (text) => { kept.notes.set(a.id, text); setNoteText(text); };
   const text = whole ? whole.text : a.head ?? '';
@@ -767,7 +773,7 @@ function PlanCard({ a, session, now, offline, settled, onDecide, onSettled, onDi
  * same call was just allowed at the gate (`again`, H4), and in a headless session that no answer here is a denial.
  */
 function PermissionCard({ a, session, now, offline, settled, onDecide, onSettled, onDismiss }) {
-  const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'permission', { settled, onDecide, onSettled });
+  const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'permission', { settled, onDecide, onSettled, onDismiss });
   const [note, setNoteText] = useState(() => kept.notes.get(a.id) ?? '');
   const [interrupt, setInterruptState] = useState(() => kept.interrupt.get(a.id) === true);
   const setNote = (text) => { kept.notes.set(a.id, text); setNoteText(text); };
@@ -913,16 +919,18 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
   // A request that left the list without the human's decision — withdrawn, answered first in the terminal, settled by a
   // stop, ended — while they had written or picked something on its card stays, as no longer waiting, with what they wrote
   // there to copy, until they close it (V3C-4). Seen as it leaves, in this very drawing, so that its card is the same card
-  // — the field the focus is in stays where it is. An untouched card leaves as before; one the human decided too, or is
-  // deciding (its decision sent, its answer not yet back).
+  // — the field the focus is in stays where it is. An untouched card leaves as before; one the human decided too.
   for (const id of kept.left.keys()) if (present.has(id)) kept.left.delete(id);
   for (const [id, a] of heads.current) {
-    if (present.has(id) || kept.left.has(id) || kept.decided.has(id) || kept.sending.has(id) || settled.some((s) => s.a.id === id) || !touched(a)) continue;
+    if (present.has(id) || kept.left.has(id) || kept.decided.has(id) || settled.some((s) => s.a.id === id) || !touched(a)) continue;
     kept.left.set(id, { a, outcome: null, by: null, stopped: false, note: null, headless: a.headless === true, how: 'left', asked: false });
   }
   heads.current = new Map(approvals.map((a) => [a.id, a]));
-  const settledAll = [...settled, ...[...kept.left.values()].filter((l) => !settled.some((s) => s.a.id === l.a.id))];
-  const gone = settledAll.filter((s) => !present.has(s.a.id));
+  const left = [...kept.left.values()].filter((l) => !settled.some((s) => s.a.id === l.a.id));
+  // A card whose decision is still out stays where it is and says nothing of having left (NF2, N1): delivered, it goes
+  // quietly; refused or failed, it says how its request ended — what was written on it there all along (useCard).
+  const settledAll = [...settled, ...left.filter((l) => !kept.sending.has(l.a.id))];
+  const gone = [...settled, ...left].filter((s) => !present.has(s.a.id));
   const back = gaveBack.filter((x) => !kept.dismissed.has(x.id));
   const shown = !none || gone.length > 0 || back.length > 0;
   // How the band starts depends on the room and on how many are waiting, and is settled once, when it

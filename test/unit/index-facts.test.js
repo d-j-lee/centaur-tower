@@ -625,3 +625,28 @@ test('a session found under another account\'s config root (--root, D64) has its
     assert.deepEqual([rowOf(index, a.id).status.auto, rowOf(index, b.id).status.auto], [true, undefined]);
   } finally { useManagedSettingsDir(null); }
 });
+
+test('opening a session whose turn only the Interrupt report says was cut clears its review, as opening the same turn with the Esc recorded does: what the human saw is the session as it reads, the cut (G-N3, V-G3a)', async () => {
+  const esc = (f) => f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '[Request interrupted by user]' } });
+  const reported = fake().prompt('run the suite').say('Running.').pending('Bash', { command: 'npm test' });
+  const recorded = esc(fake().prompt('run the suite').say('Running.').pending('Bash', { command: 'npm test' }).tick(3000));
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [reported, recorded]);
+  const clock = { t: reported.clock + 3000 };
+  const state = new State(tmpDir('centaur-home-'), () => clock.t);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => clock.t }), now: () => clock.t, isAlive: () => true });
+  await index.scan();
+  state.appendEvent(reported.id, { ts: clock.t, event: 'Interrupt', source: 'user' });
+  clock.t += MIN;
+  await index.scan();
+  const codes = (f) => rowOf(index, f.id).attention.map((a) => a.code);
+  for (const f of [reported, recorded]) assert.deepEqual(codes(f), ['review', 'interrupted'], `before it is opened: ${f === reported ? 'reported' : 'recorded'}`);
+  index.markSeen(reported.id);
+  index.markSeen(recorded.id);
+  clock.t += MIN;
+  await index.scan();
+  for (const f of [reported, recorded]) {
+    const r = rowOf(index, f.id);
+    assert.deepEqual([r.status.state, r.status.reason, r.unread, codes(f)], ['your_turn', 'interrupted', false, ['interrupted']], `opened: ${f === reported ? 'reported' : 'recorded'}`);
+  }
+});

@@ -85,8 +85,8 @@ const tailOpenOf = (s) => s.pending.size > 0 || s.last.kind === 'prompt' || s.la
 
 /**
  * The session as inferStatus() reads it: with a cut only the Interrupt report says, as though Claude Code had recorded it
- * (cutRecorded); else `s` itself. What else reads the session beside its state — the attention signals (G-N3) — reads
- * this, so that the report and the Esc record say the same everywhere.
+ * (cutRecorded); else `s` itself. The attention signals and what the human saw (Index#markSeen) read this too (G-N3), so
+ * that there the report and the Esc record say the same. The story and the row's current tool still read the transcript.
  */
 export function asRead(s, ctx) {
   const cut = reportedCut(s, ctx);

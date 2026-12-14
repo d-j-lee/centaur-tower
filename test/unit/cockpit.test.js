@@ -1126,29 +1126,34 @@ async function until(ok, ms = 5000) {
   return true;
 }
 
-test('the approval window of a running cockpit says a headless session\'s gate request is denied when nobody allows it here — whether a session is headless comes from its row, which the cockpit hands the window (F8, C-N3)', { timeout: 30_000 }, async () => {
-  const root = tmpDir('centaur-claude-');
-  const f = fake({ start: Date.now() - 20 * 60_000, cwd: '/work/proj-h' }).prompt('작업을 시작해줘').say('시작합니다.');
-  f.tool('Read', { file_path: '/work/proj-h/a.js' }, { text: 'x' });
-  // Started by `claude -p`: its first prompt has no origin and came from the SDK (GROUND-TRUTH §2, normalize.js `headless`).
-  const first = f.records.find((r) => r.type === 'user');
-  delete first.origin;
-  Object.assign(first, { promptSource: 'sdk', turnOrigin: 'sdk' });
-  writeTree(root, [f]);
-  const rec = recording();
-  const c = clock();
-  const cockpit = await runCockpit({ root: [root], home: tmpDir('centaur-home-'), port: 0, out: terminal(140, 40), inp: keyboard(), now: c.now, tickMs: 0, lang: 'ko', env: {}, screen: rec.screen });
-  try {
-    await cockpit.settle();
-    assert.equal((await rmrf(cockpit, f.id, 'rm -rf build')).status, 201);
-    await cockpit.refresh();
-    await cockpit.settle();
-    cockpit.press(k('v', c.at(2000)));
-    await cockpit.settle();
-    cockpit.redraw();
-    setLang('ko');
-    assert.ok(rec.has(t('ans.perm.headless')), `the headless line: ${rec.last().join('\n')}`);
-  } finally { await cockpit.stop(); }
+test('the approval window of a running cockpit says a headless session\'s gate request is denied when nobody allows it here, and an interactive session\'s is not — whether a session is headless comes from its row, which the cockpit hands the window (F8, C-N3, V-C3a)', { timeout: 30_000 }, async () => {
+  setLang('ko');
+  for (const headless of [true, false]) {
+    const root = tmpDir('centaur-claude-');
+    const f = fake({ start: Date.now() - 20 * 60_000, cwd: '/work/proj-h' }).prompt('작업을 시작해줘').say('시작합니다.');
+    f.tool('Read', { file_path: '/work/proj-h/a.js' }, { text: 'x' });
+    if (headless) {
+      // Started by `claude -p`: its first prompt has no origin and came from the SDK (GROUND-TRUTH §2, normalize.js `headless`).
+      const first = f.records.find((r) => r.type === 'user');
+      delete first.origin;
+      Object.assign(first, { promptSource: 'sdk', turnOrigin: 'sdk' });
+    }
+    writeTree(root, [f]);
+    const rec = recording();
+    const c = clock();
+    const cockpit = await runCockpit({ root: [root], home: tmpDir('centaur-home-'), port: 0, out: terminal(140, 40), inp: keyboard(), now: c.now, tickMs: 0, lang: 'ko', env: {}, screen: rec.screen });
+    try {
+      await cockpit.settle();
+      assert.equal((await rmrf(cockpit, f.id, 'rm -rf build')).status, 201);
+      await cockpit.refresh();
+      await cockpit.settle();
+      cockpit.press(k('v', c.at(2000)));
+      await cockpit.settle();
+      cockpit.redraw();
+      assert.ok(rec.has('rm -rf build'), `the window shows the request: ${rec.last().join('\n')}`);
+      assert.equal(rec.has(t('ans.perm.headless')), headless, `${headless ? 'headless' : 'interactive'}: ${rec.last().join('\n')}`);
+    } finally { await cockpit.stop(); }
+  }
 });
 
 test('the window words allow from the request as the hook filed it: a policy change while it waits moves neither the words nor what is armed, and the hook does what the window said', { timeout: 30_000 }, async () => {
