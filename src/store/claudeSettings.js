@@ -1,11 +1,14 @@
-// Claude Code's settings files, read as files: where they are, in Claude Code's order of precedence, and what two of
-// their keys say — the status line (`centaur doctor --integrations`, `statusline --setup`) and whether Claude Code waits
-// for a usage limit and continues on its own (`autoContinueAtUsageLimit`, D87). The reading is here, with the input and
-// output; what a state then is, the core decides from what it is handed (CLAUDE.md rule 3: src/core/status.js reads the
-// answer as `ctx.autoContinue`). Only files are seen: a --settings flag, server-managed and MDM settings are not, so
-// what is read here is an estimate of what is in effect.
+// Claude Code's settings files, read as files: where they are, in Claude Code's order of precedence, and what three of
+// their keys say — the status line (`centaur doctor --integrations`, `statusline --setup`), whether Claude Code waits
+// for a usage limit and continues on its own (`autoContinueAtUsageLimit`, D87), and whether it registers its deep-link
+// handler (`disableDeepLinkRegistration`, with the handler itself: deepLinkHandler, D89). The reading is here, with the
+// input and output; what a state then is, the core decides from what it is handed (CLAUDE.md rule 3: src/core/status.js
+// reads the answer as `ctx.autoContinue`). Only files are seen: a --settings flag, server-managed and MDM settings are
+// not, so what is read here is an estimate of what is in effect.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
 import { readOwnFile, decodeText } from './state.js';
 import { claudeRoot } from './paths.js';
 
@@ -141,4 +144,81 @@ export function autoContinueReader({ now = Date.now, ttlMs = AUTO_CONTINUE_TTL_M
   };
   of.size = () => kept.size;
   return of;
+}
+
+// ── the deep-link handler (D89) ──────────────────────────────────────────────────────────────────────────────────────
+
+/** Claude Code's key for not registering its `claude-cli://` handler, and the one value that turns it off (docs). */
+const NO_DEEP_LINKS = 'disableDeepLinkRegistration';
+/** How long reg.exe may take to say whether the handler's key is there (D53: a system program, with a bound). */
+const REG_TIMEOUT_MS = 2000;
+/** Where Windows keeps the handler (deep-links.md, not measured). */
+const HANDLER_KEY = 'HKCU\\Software\\Classes\\claude-cli';
+/** An absolute Windows directory with a drive letter, and nothing a command line could read otherwise. */
+const WINDOWS_DIR = /^[A-Za-z]:\\[^"%<>|?*\u0000-\u001f]*$/;
+
+/** A variable of a Windows environment, whatever its case (Windows does not care; a plain object does). */
+const winEnv = (env, name) => {
+  const key = Object.keys(env ?? {}).find((k) => k.toLowerCase() === name.toLowerCase());
+  return key ? env[key] : undefined;
+};
+
+/**
+ * Runs a program with no shell and no window, within `timeoutMs`: its exit status, or a refusal when it could not start,
+ * ran out of time (it is ended then) or said more than a status needs.
+ * @param {string} cmd @param {string[]} args @param {{timeoutMs?:number}} [o]
+ * @returns {Promise<{status:number}>}
+ */
+export function runQuiet(cmd, args, { timeoutMs = REG_TIMEOUT_MS } = {}) {
+  return new Promise((resolve, reject) => {
+    try {
+      execFile(cmd, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 64 * 1024 }, (err) => {
+        if (!err) resolve({ status: 0 });
+        else if (Number.isInteger(err.code)) resolve({ status: err.code });     // it ran, and ended with that status
+        else reject(err);                                                      // it did not start, or was ended
+      });
+    } catch (err) { reject(err); }
+  });
+}
+
+/**
+ * Whether Claude Code's deep-link handler is registered on this computer — the tower's, which is not always the
+ * browser's (review-truth 6) — as its documents place it (deep-links.md, not measured):
+ *   'disabled'    a managed or the user's settings file says `disableDeepLinkRegistration: "disable"` (the first file in
+ *                 Claude Code's order that names the key decides; a project's files are not read: the key is the machine's)
+ *   'registered'  Linux: $XDG_DATA_HOME/applications/claude-code-url-handler.desktop (~/.local/share when that is not an
+ *                 absolute path); macOS: ~/Applications/Claude Code URL Handler.app; Windows: reg.exe, from SystemRoot's
+ *                 System32 only (D53), finds HKCU\Software\Classes\claude-cli within 2 seconds
+ *   'missing'     no such file, or reg.exe says the key is not there (its exit status 1)
+ *   'unknown'     anything else: no SystemRoot, or one that is no absolute Windows path; reg.exe that cannot start, runs
+ *                 out of time or ends otherwise; a platform the documents place no handler on; a reader that fails
+ * Never throws. Nothing is cached here: the caller keeps the answer as long as it likes.
+ * @param {{env?:object, platform?:string, exists?:(p:string)=>boolean,
+ *   run?:(cmd:string, args:string[], o:{timeoutMs:number})=>Promise<{status:number|null}>,
+ *   read?:(file:string)=>any, list?:(dir:string)=>string[], managedDir?:string}} [o]
+ *   exists: whether a path is there (tests) · run: how reg.exe is run (runQuiet; tests) · read, list, managedDir: as
+ *   settingsFiles reads the settings
+ * @returns {Promise<'registered'|'missing'|'disabled'|'unknown'>}
+ */
+export async function deepLinkHandler({ env = process.env, platform = process.platform, exists = fs.existsSync, run = runQuiet, read = readSettings, list = jsonFilesIn, managedDir = managedDefault(platform) } = {}) {
+  try {
+    for (const [scope, file] of settingsFiles({ env, cwd: null, platform, managedDir, list })) {
+      if (scope !== 'managed' && scope !== 'user') continue;
+      const doc = read(file);
+      if (!doc || typeof doc !== 'object' || Array.isArray(doc) || !Object.hasOwn(doc, NO_DEEP_LINKS)) continue;
+      if (doc[NO_DEEP_LINKS] === 'disable') return 'disabled';
+      break;
+    }
+    if (platform === 'linux' || platform === 'darwin') {
+      const home = env.HOME || os.homedir();
+      const data = typeof env.XDG_DATA_HOME === 'string' && path.posix.isAbsolute(env.XDG_DATA_HOME) ? env.XDG_DATA_HOME : path.posix.join(home, '.local', 'share');
+      const handler = platform === 'darwin' ? path.posix.join(home, 'Applications', 'Claude Code URL Handler.app') : path.posix.join(data, 'applications', 'claude-code-url-handler.desktop');
+      return exists(handler) ? 'registered' : 'missing';
+    }
+    if (platform !== 'win32') return 'unknown';
+    const root = winEnv(env, 'SystemRoot');
+    if (typeof root !== 'string' || !WINDOWS_DIR.test(root)) return 'unknown';
+    const ran = await run(path.win32.join(root, 'System32', 'reg.exe'), ['query', HANDLER_KEY], { timeoutMs: REG_TIMEOUT_MS });
+    return ran?.status === 0 ? 'registered' : ran?.status === 1 ? 'missing' : 'unknown';
+  } catch { return 'unknown'; }
 }
