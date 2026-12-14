@@ -413,7 +413,8 @@ flowchart LR
 - 검사가 아닌 것:
   - `!`, `if`, `elif`, `while`, `until`이 종료 코드를 가져가는 실행.
   - 버전, 도움말, 테스트 목록, 설정만 내는 실행(`--version`, `--help`, `--listTests`, `--collect-only`, `--dry-run` 같은 것).
-  - 보여 주기, 목록, 건드리기, 흉내만 하라고 시킨 빌드 도구: `gradle -m`, `mvn -v`, `make -n`·`-q`·`-t`(어떤 철자로든), `go test -c`·`-n`·`-list`, `dotnet test -t`, `swift test list`, `bazel --nobuild`, pytest의 `--fixtures`·`--setup-only` 같은 것. `make -t`는 변경으로 센다.
+  - 보여 주기, 목록, 건드리기, 흉내만 하라고 시킨 빌드 도구: `gradle -m`, `mvn -v`, `make -n`·`-q`·`-t`(어떤 철자로든), `go test -c`·`-n`·`-list`, `dotnet test -t`, `swift test list`, `bazel --nobuild`, pytest의 `--fixtures`·`--setup-only`, `msbuild -version`·`-help`·`-pp`·`-ts` 같은 것. `make -t`는 변경으로 센다.
+  - `Clean`과 `Restore`만 대상으로 받은 `msbuild`(`-t:Clean`, `/t:Clean,Restore`). 대상 없는 `msbuild`는 프로젝트의 기본 대상을 빌드한다.
   - 고치라고 시킨 린터와 포매터(`--fix`, `--write`, `ruff format`, 이름에 `fix`·`format`·`fmt` 같은 말이 든 스크립트). 이것들은 변경으로 센다.
   - 다른 명령의 인자 안에서 돈 실행: `$(…)`, 백틱, 함수 본문, `sh -c`·`eval`로 넘긴 줄, 셸에 넘긴 스크립트.
 - 상태를 정하는 것은 포그라운드에서 끝난 실행뿐이다. 백그라운드로 보낸 실행(`run_in_background`), 아직 결과가 없는 실행, 돌기 전에 거부된 호출은 세지 않는다. 거부된 호출은 사람이 거절했거나 `PreToolUse` 훅(관제탑의 게이트도)이 막았거나 자동 모드가 막은 것이다(세션 모델의 `denied`, [GROUND-TRUTH](GROUND-TRUTH.md) §2의 돌지 않은 호출). 그 오류 결과는 종료 코드가 아니다. 서브에이전트의 실행도 같고(인덱스가 `denied`를 실어 넘긴다), 턴 줄의 검사(`turnIndex`)도 같은 규칙으로 센다. 덱의 명령 표도 그런 호출을 실패가 아니라 "거부됨 (돌지 않음)"으로 보이고 "실패 n"에 세지 않는다(`deck.js`의 `commandResult`·`commandFailed`).
@@ -453,6 +454,7 @@ PowerShell의 파일 cmdlet은 `Set-Content`·`Add-Content`·`Clear-Content`·`O
 - 검사 뒤의 `&&`가 아닌 연산자: `||`(`|| true` 포함), `;`, 줄바꿈.
 - 줄 끝의 `&`.
 - 검사를 `-w` 없는 `setsid`로 띄운 것. 기다리지 않고 0으로 끝날 수 있다.
+- 실패를 자기 종료 코드에 싣지 않는 검사: `-CI`나 `-EnableExit`(그것만의 접두어도)가 없는 PowerShell의 `Invoke-Pester`. Pester는 실패한 테스트의 수를 `$LASTEXITCODE`에만 두고, 시키지 않으면(`Run.Exit`, `Run.Throw`, `-CI`가 켜는 `Run.Exit`) 끝내지도 던지지도 않는다. `pwsh -Command`는 `$LASTEXITCODE`가 아니라 마지막 명령의 `$?`로 끝나므로 줄의 종료 코드는 테스트의 결과를 싣지 않는다. `-Configuration`으로 준 설정은 읽지 않으므로 그것도 가려짐이다. 줄의 종류인 검사 가운데 하나라도 그러면 가려짐이다(`Invoke-Pester && npm test`에서 `npm test`는 Pester가 실패해도 돈다).
 - 검사보다 먼저 건 `trap`의 처리기가 줄의 종료 상태를 바꿀 수 있는 것. 처리기에 `exit`, `logout`, `return`, `exec`, `eval`, `source`, `.`, `trap`이나 알려진 프로그램이 아닌 명령(어딘가에 정의된 함수일 수 있다)이 있으면 그렇다. 처리기가 그 줄에서 정의한 함수를 부르면 그 본문으로 읽는다. 그 본문 안의 `return`은 함수만 끝내므로 상태를 지킨다. 본문마다 한 번만 읽는다. 맨 `exit`, 처음에 쓴 `exit $?`, `rc=$?` 뒤의 `exit $rc`는 상태를 지킨다. PowerShell의 `trap { }`은 읽지 않는다.
 
 ### 스크래치와 "다른 곳"

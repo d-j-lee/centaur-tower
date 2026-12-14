@@ -1676,6 +1676,19 @@ define('go', (c) => {
 });
 define('cargo', (c) => (c.sub === 'nextest' ? (c.rest[0] === 'list' ? 'other' : 'test') : CARGO.get(c.sub) ?? 'other'));
 define('dotnet', bySub({ test: 'test', build: 'build' }));
+// PowerShell's Pester tests (whether its exit status says how they went: reported()).
+define('invoke-pester', 'test');
+// MSBuild builds the targets it is told to (-t:, /t:, -target:, any case, `,` or `;` between them; `//t:` as Git Bash has it
+// written) or the project's default ones: Clean and Restore alone build nothing, and neither do its version, its help, the
+// preprocessed project (-pp) or the list of targets (-ts).
+const MSBUILD_TARGETS = /^(?:--?|\/\/?)t(?:arget)?:(.*)$/is;
+const MSBUILD_NO_BUILD = set('clean restore');
+const MSBUILD_STOPS = /^(?:--?|\/\/?)(?:ver(?:sion)?|h(?:elp)?|\?|pp|preprocess|ts|targets)(?::.*)?$/is;
+define('msbuild', (c) => {
+  if (c.argv.some((w) => MSBUILD_STOPS.test(w))) return 'other';
+  const targets = c.argv.flatMap((w) => { const m = MSBUILD_TARGETS.exec(w); return m ? m[1].split(/[,;]/).filter(Boolean) : []; });
+  return targets.length && targets.every((t) => MSBUILD_NO_BUILD.has(t.toLowerCase())) ? 'other' : 'build';
+});
 define('swift', (c) => (c.sub === 'test' ? (c.rest[0] === 'list' ? 'other' : 'test') : c.sub === 'build' ? 'build' : 'other'));   // swift test list: the names only
 define('bazel mix flutter', bySub({ test: 'test' }));
 define('deno', bySub({ test: 'test', check: 'typecheck', lint: 'lint' }));
@@ -1723,6 +1736,18 @@ define('git gh', 'git');
 define('pip', bySub({ install: 'install' }));
 define('uv', bySub({ pip: 'install', sync: 'install', add: 'install' }));
 define('apt apt-get brew dnf winget choco', bySub({ install: 'install' }));
+
+/**
+ * Does a check's exit status say how it went? Pester's Invoke-Pester sets $LASTEXITCODE to the number of failed tests and exits
+ * or throws on them only when told to: -CI (which sets Run.Exit), -EnableExit (any start only it has), or a configuration's
+ * Run.Exit or Run.Throw, which is not read here. Otherwise the line's exit status is not the tests': pwsh -Command ends on the
+ * last command's $?, not on $LASTEXITCODE (about_Pwsh).
+ */
+function reported(seg) {
+  const argv = resolve(seg.argv);
+  if (toolName(argv[0] ?? '') !== 'invoke-pester') return true;
+  return argv.some((w) => { const m = /^-([a-z]+)(?::\$true)?$/i.exec(w); const name = m?.[1].toLowerCase(); return name === 'ci' || (name?.length >= 2 && 'enableexit'.startsWith(name)); });
+}
 
 /** The category of a tool call — of words resolve() has been through. `env`: what its environment says to make (makeEnvOf). */
 function kind(argv, env = null) {
@@ -3067,7 +3092,8 @@ function scriptSends(seg, hops) {
  * @param {{shell?:'posix'|'powershell'}} [opts] passed to splitCommand
  * @returns {{category:string, masked:boolean, mutating:boolean, elsewhere:boolean, segments:object[], line:number|null,
  *   outbound:({kind:'push', remote:string|null, branch:string|null, force:boolean}|{kind:'pr_create'}|{kind:'pr_merge', number:number|null, auto?:true})[]}}
- *   masked: a check ran but its exit status is not the command's exit status (pipe, `|| true`, `;`, `&`, a branch, setsid without -w) ·
+ *   masked: a check ran but its exit status is not the command's exit status (pipe, `|| true`, `;`, `&`, a branch, setsid without -w),
+ *   or its own exit status does not say how it went (Invoke-Pester without -CI or -EnableExit: reported()) ·
  *   elsewhere: the commands of the line's category all run in a directory the line itself puts outside cwd — by a
  *   `cd`, by env -C or sudo -D, or by the tool's own option (`make -C ../other test`); false when one runs inside, or
  *   nobody can tell (`make -C ../other test && npm test`: npm's status is the line's, and it ran here) ·
@@ -3114,7 +3140,8 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
   if (VERIFYING.has(category)) {
     const pipefail = top.slice(0, at).reduce((on, s) => (s.argv[0] === 'set' ? pipefailAfter(s.argv, on) : on), false);
     // A setsid that does not wait may exit 0 at once and leave the check running, as `&` would; a trap's handler may exit with a status of its own.
-    masked = top.slice(at, -1).some((s) => (s.sep === '|' ? !pipefail : s.sep !== '&&')) || top.at(-1).sep === '&' || notes.detached.has(top[at]) || (!ps && trapped(segments, top[at], functions));
+    masked = top.slice(at, -1).some((s) => (s.sep === '|' ? !pipefail : s.sep !== '&&')) || top.at(-1).sep === '&' || notes.detached.has(top[at]) || (!ps && trapped(segments, top[at], functions))
+      || top.some((s, i) => kinds[i] === category && !reported(s));               // a check of the line's kind whose failure its exit status does not carry
     checked = last;
     while (top[last].sep === '|' && last + 1 < top.length) last += 1;      // what the check is piped into runs beside it
     after = segments.indexOf(top[last]) + 1;

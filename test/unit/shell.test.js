@@ -149,6 +149,30 @@ test('a build tool told to show its version, list, touch or pretend checks nothi
   }
 });
 
+test('PowerShell\'s Pester tests and MSBuild builds (0.5.1); Invoke-Pester puts failed tests in its exit status only with -CI or -EnableExit, so without them its result is masked', () => {
+  const read = (cmd) => { const a = analyzeCommand(cmd, 'C:\\proj', { shell: 'powershell' }); return [a.category, a.masked]; };
+  const rows = [
+    // [command, category, masked] — Pester 5 sets $LASTEXITCODE and neither exits nor throws on failed tests unless told to
+    // (Run.Exit, Run.Throw; -CI sets Run.Exit), and pwsh -Command ends on the last command's $?, not on $LASTEXITCODE (about_Pwsh)
+    ['Invoke-Pester', 'test', true], ['Invoke-Pester -Path tests', 'test', true], ['Invoke-Pester -Configuration $c', 'test', true], ['Invoke-Pester -CI:$false', 'test', true],
+    ['Invoke-Pester -CI', 'test', false], ['Invoke-Pester -Path tests -CI', 'test', false], ['invoke-pester -ci', 'test', false], ['Invoke-Pester -CI:$true', 'test', false],
+    ['Invoke-Pester -EnableExit', 'test', false], ['Invoke-Pester -Script tests -Enable', 'test', false], ['Invoke-Pester -?', 'other', false],
+    ['npm test; Invoke-Pester -CI', 'test', true],                                                          // `;`: masked as before
+    ['Invoke-Pester -CI && npm test', 'test', false], ['Invoke-Pester && npm test', 'test', true],          // a silent failure lets the next one run
+    ['msbuild', 'build', false], ['msbuild /t:Build', 'build', false], ['msbuild -t:Rebuild', 'build', false], ['msbuild.exe App.sln /p:Configuration=Release', 'build', false],
+    ['MSBuild -Target:Clean,Build', 'build', false], ['msbuild /restore', 'build', false],
+    // a target list of Clean and Restore alone builds nothing; the version, the help, the preprocessed project or the list of targets neither
+    ['msbuild /t:Clean', 'other', false], ['msbuild -target:Restore', 'other', false], ['msbuild /T:clean,restore', 'other', false], ['msbuild -version', 'other', false],
+    ['msbuild /ver', 'other', false], ['msbuild /?', 'other', false], ['msbuild -help', 'other', false], ['msbuild -h', 'other', false], ['msbuild -pp:out.xml', 'other', false], ['msbuild -ts', 'other', false],
+    ['dotnet test', 'test', false], ['dotnet build', 'build', false],
+  ];
+  for (const [cmd, category, masked] of rows) assert.deepEqual(read(cmd), [category, masked], cmd);
+  const bash = (cmd) => { const a = analyzeCommand(cmd, '/work/app'); return [a.category, a.masked]; };
+  for (const [cmd, category, masked] of [['msbuild /t:Build', 'build', false], ['msbuild //t:Clean', 'other', false], ['msbuild.exe //version', 'other', false], ['Invoke-Pester', 'test', true]]) {
+    assert.deepEqual(bash(cmd), [category, masked], `bash: ${cmd}`);
+  }
+});
+
 test('make -t changes files wherever -C sends it and whatever it is given, in every spelling, and with no work per target', () => {
   const mut = (cmd) => analyzeCommand(cmd, '/work/app').mutating;
   // Measured with GNU make 4.3: -t still runs recipe lines marked `+` and $(MAKE), so no directory or target makes it harmless.
