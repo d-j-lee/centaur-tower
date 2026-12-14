@@ -1,7 +1,7 @@
 // The page's words where a reader stumbled on them (0.5.1): how long the deck's status line says a state has held, the
 // English name of what is pending on a session, the agents in the Jobs chip, the deny-reason field that must fit its
-// place, and why a state is "(추정)" on Windows and macOS. The browser globals the page's modules bind to at import are
-// stubbed; nothing here renders.
+// place and still name the deny, and why a state is "(추정)" on Windows and macOS. The browser globals the page's modules
+// bind to at import are stubbed; nothing here renders.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -41,7 +41,7 @@ test('the deck\'s status line: how long a state has held, and plain 방금 / jus
   }
 });
 
-test('the words a reader did not understand: what is pending on a session (English), the agents in the Jobs chip, a deny reason that fits its field', () => {
+test('the words a reader did not understand: what is pending on a session (English), the agents in the Jobs chip, a deny reason that fits its field and names the deny', () => {
   setLang('en');
   assert.deepEqual([t('pg.card.pending'), t('pg.pending.none'), t('pg.rail')], ['Pending', 'Nothing pending.', 'Pending · jobs · memos']);
   // The Jobs chip counts the jobs and then the subagents: the second count names what it counts.
@@ -49,10 +49,16 @@ test('the words a reader did not understand: what is pending on a session (Engli
   setLang('ko');
   assert.equal(t('g.agents.v', { run: 1, total: 2 }), '에이전트 1/2 실행 중');
   assert.equal(t('pg.card.pending'), '걸려 있는 것', 'the Korean reads fine as it is');
-  // The compact band gives the field about 16 characters: the English placeholder fits whole.
+  // The compact band gives the field about 16 characters: the English placeholder fits whole, and still names the deny —
+  // the reason reaches the session only with a deny (src/hooks/hook.js drops it from an allow). The field's accessible
+  // name (aria-label) is never cut, so it says whole what the field is for, in both languages.
   setLang('en');
   assert.ok(t('approval.note').length <= 17, t('approval.note'));
-  assert.equal(t('approval.note'), 'Reason (optional)');
+  assert.equal(t('approval.note'), 'Deny reason');
+  assert.equal(t('approval.note.label'), 'Reason for denying (optional): sent to the session only with a deny');
+  setLang('ko');
+  assert.equal(t('approval.note'), '거부 사유(선택)');
+  assert.equal(t('approval.note.label'), '거부 사유(선택): 거부할 때만 세션에 전해집니다');
 });
 
 test('why a state is "(추정)": the transcript\'s end, or a registry whose process cannot be tied to the session — always so on Windows and macOS', () => {

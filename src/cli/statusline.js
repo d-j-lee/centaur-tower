@@ -557,7 +557,9 @@ export function setupSnippet({ platform, binPath = BIN, onPath = false, existing
     // On Windows npm's link leads node back to this same folder, so a PATH install is no way round it there.
     if (!quoted) return { command: null, json: null, warnings: [t(platform === 'win32' ? 'sl.setup.unquotableWin' : 'sl.setup.unquotable', { path: bin })], kept: false, left, vars };
     base = `node ${quoted} statusline`;
-    if (inPluginCache(bin, cacheRoot)) warnings.push(t('sl.setup.pluginCache'));
+    // A path in the plugin cache moves with each update. With centaur on the PATH (Windows only, here), the PATH's
+    // centaur names the folder npm installed from: running --setup from it is the way out, not the install already done.
+    if (inPluginCache(bin, cacheRoot)) warnings.push(t(onPath ? 'sl.setup.pluginCacheOnPath' : 'sl.setup.pluginCache'));
   }
   const words = [];
   for (const [name, value] of carry?.vars ?? []) {
