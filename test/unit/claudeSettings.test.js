@@ -188,7 +188,9 @@ test('deepLinkHandler on Windows: reg.exe from %SystemRoot%\\System32 queries HK
   const run = (status) => async (cmd, args, o) => { calls.push([cmd, args, o]); return { status }; };
   assert.equal(await deepLinkHandler(linkBase({}, { platform: 'win32', env: WIN, run: run(0) })), 'registered');
   assert.deepEqual(calls, [['C:\\Windows\\System32\\reg.exe', ['query', 'HKCU\\Software\\Classes\\claude-cli'], { timeoutMs: 2000 }]]);
-  assert.equal(await deepLinkHandler(linkBase({}, { platform: 'win32', env: WIN, run: run(1) })), 'missing', 'reg query ends with 1 when the key is not there');
+  // reg.exe ends with 1 on any error, a key that is not there among them (reg /?): the status alone cannot tell that the
+  // handler is missing, so it is not said — unknown, as any other failure (design-truth §8.3).
+  assert.equal(await deepLinkHandler(linkBase({}, { platform: 'win32', env: WIN, run: run(1) })), 'unknown', 'exit 1 is any failure of reg query, not only a missing key');
   // Anything else is not an answer: another exit, none (a signal), a refusal to run or the time running out.
   for (const status of [2, null, undefined, 'x']) assert.equal(await deepLinkHandler(linkBase({}, { platform: 'win32', env: WIN, run: run(status) })), 'unknown', String(status));
   assert.equal(await deepLinkHandler(linkBase({}, { platform: 'win32', env: WIN, run: async () => { throw Object.assign(new Error('timed out'), { killed: true }); } })), 'unknown');

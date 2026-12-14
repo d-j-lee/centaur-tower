@@ -189,9 +189,11 @@ export function runQuiet(cmd, args, { timeoutMs = REG_TIMEOUT_MS } = {}) {
  *   'registered'  Linux: $XDG_DATA_HOME/applications/claude-code-url-handler.desktop (~/.local/share when that is not an
  *                 absolute path); macOS: ~/Applications/Claude Code URL Handler.app; Windows: reg.exe, from SystemRoot's
  *                 System32 only (D53), finds HKCU\Software\Classes\claude-cli within 2 seconds
- *   'missing'     no such file, or reg.exe says the key is not there (its exit status 1)
+ *   'missing'     Linux and macOS: no such file. Never on Windows: reg.exe's exit status 1 is any failure of its query, a
+ *                 key that is not there among them, so the status cannot say the handler is missing (design-truth §8.3)
  *   'unknown'     anything else: no SystemRoot, or one that is no absolute Windows path; reg.exe that cannot start, runs
- *                 out of time or ends otherwise; a platform the documents place no handler on; a reader that fails
+ *                 out of time or ends with any status but 0; a platform the documents place no handler on; a reader that
+ *                 fails
  * Never throws. Nothing is cached here: the caller keeps the answer as long as it likes.
  * @param {{env?:object, platform?:string, exists?:(p:string)=>boolean,
  *   run?:(cmd:string, args:string[], o:{timeoutMs:number})=>Promise<{status:number|null}>,
@@ -219,6 +221,7 @@ export async function deepLinkHandler({ env = process.env, platform = process.pl
     const root = winEnv(env, 'SystemRoot');
     if (typeof root !== 'string' || !WINDOWS_DIR.test(root)) return 'unknown';
     const ran = await run(path.win32.join(root, 'System32', 'reg.exe'), ['query', HANDLER_KEY], { timeoutMs: REG_TIMEOUT_MS });
-    return ran?.status === 0 ? 'registered' : ran?.status === 1 ? 'missing' : 'unknown';
+    // reg.exe ends with 1 on any error, a key that is not there among them: no status says the handler is missing.
+    return ran?.status === 0 ? 'registered' : 'unknown';
   } catch { return 'unknown'; }
 }
