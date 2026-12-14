@@ -6,7 +6,7 @@
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { hhmm, outboundWords, wakeGlyph, wakeLabel, STATE_STYLE, STATE_GLYPH } from '../../../../web/js/words.js';
 import { stopWords } from '../../../../web/js/delivery.js';
-import { kindWord, approvalOutcome, askOutcome, reasonWords } from '../../../../web/js/ledger.js';
+import { kindWord, approvalOutcome, askOutcome, directiveOutcome, reasonWords } from '../../../../web/js/ledger.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
 import { wrap } from '../../brief.js';
 import { createList, loader, refusal, letter, fitRow } from './frame.js';
@@ -49,12 +49,12 @@ function leadOf(d, flat) {
  * question and a plan in the words the page's ledger takes from the same place (web/js/ledger.js, D46): in a headless
  * session nobody sits at the terminal, so a request given back to it was denied, and one that expired ended with no
  * terminal to ask (D84); one nobody answered at the tower says so (ENDED, K5); a question or a plan the tower answered
- * says it was (AT_TOWER, K7).
+ * says it was (AT_TOWER, K7); a directive a wake waiter holds is waking (directiveOutcome, D93).
  */
 function outcomeWords(x, headless = false) {
   const o = x.outcome;
   if (x.kind === 'approval') return approvalOutcome(x, headless);
-  if (x.kind === 'directive' || x.kind === 'queued') return o ? tOr(`flow.out.${o}`, tOr(`dir.${o}`, '')) : '';
+  if (x.kind === 'directive' || x.kind === 'queued') return directiveOutcome(x);
   if (x.kind === 'question' || x.kind === 'plan') return askOutcome(x);
   if (x.kind === 'compact') return Number.isFinite(x.tokens) && x.tokens > 0 ? t('flow.compact', { n: x.tokens.toLocaleString() }) : t('flow.compact.plain');
   if (x.kind === 'north') return o === 'first-prompt' ? t('deck.north.first') : o ? t('deck.north.human') : '';

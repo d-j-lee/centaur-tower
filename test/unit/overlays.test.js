@@ -671,6 +671,38 @@ test('queue: an item handed to a wake says woken (inferred, C25) among what ende
   assert.match(w.draw().join('\n'), /깨움\(추정\)/);
 });
 
+test('queue and flow: a directive a wake waiter holds is waking — the composer\'s, the watch\'s and the rail\'s word —, never "on its way" or "delivering" (D46, D93)', async () => {
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    try {
+      const items = [
+        { id: 'k1', sessionId: SID, text: '깨우는 중인 것', when: 'now', status: 'claimed', via: 'Wake', rev: 2, queuedAt: NOW - 60_000, claimedAt: NOW - 50_000 },
+        { id: 'k2', sessionId: SID, text: '훅이 가져간 것', when: 'now', status: 'claimed', via: 'PostToolBatch', rev: 2, queuedAt: NOW - 40_000, claimedAt: NOW - 30_000 },
+      ];
+      const r = rig({ detail: detailOf(fake({ start: T0 }).prompt('x'), { directives: items }), memos: MEMOS });
+      const q = await open('overlay.queue', r);
+      const rows = q.draw();
+      const at = (s) => rows.findIndex((x) => x.includes(s));
+      assert.ok(rows[at('깨우는 중인 것')].includes(t('f.dir.waking')), `${lang} queue: ${rows[at('깨우는 중인 것')]}`);
+      assert.ok(!rows[at('깨우는 중인 것')].includes(t('ov.q.st.claimed')), `${lang} queue: not "on its way"`);
+      assert.ok(rows[at('훅이 가져간 것')].includes(t('ov.q.st.claimed')), `${lang} queue: a hook point's claim as before`);
+      // Not editable while a waiter holds it: the refusal names it by the same word.
+      select(q, '깨우는 중인 것');
+      q.win.key(key('t'));
+      await r.settle();
+      assert.ok(q.draw().join('\n').includes(t('ov.q.cant.edit', { status: t('f.dir.waking') })), q.draw().join('\n'));
+      const f = await open('overlay.flow', rig({ detail: detailOf(fake({ start: T0 }).prompt('x').end('y'), { directives: items }) }));
+      f.draw();
+      f.win.key(key('d'));
+      const ledger = f.draw();
+      const row = ledger.find((x) => x.includes('깨우는 중인 것'));
+      assert.ok(row?.includes(` · ${t('f.dir.waking')}`), `${lang} flow: ${row}`);
+      assert.ok(!row.includes(t('flow.out.claimed')), `${lang} flow: not "delivering"`);
+      assert.ok(ledger.find((x) => x.includes('훅이 가져간 것'))?.includes(` · ${t('flow.out.claimed')}`), `${lang} flow: a hook point's claim as before`);
+    } finally { setLang('ko'); }
+  }
+});
+
 test('queue: t, r, Del and c each act only after the confirm code, with the revision the window saw', async () => {
   const r = rig({ detail: detailOf(fake({ start: T0 }).prompt('x'), { directives: DIRECTIVES }), memos: MEMOS });
   const w = await open('overlay.queue', r);

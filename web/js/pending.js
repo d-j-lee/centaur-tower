@@ -8,10 +8,17 @@ import { ago, legible, marked, since } from './format.js';
 import { NotesCard, PoolCard } from './notes.js';
 import { AssistCard } from './assist.js';
 import { deliveryOf } from './delivery.js';
-import { gaveBackWhy as whyWords, unanswered } from './ledger.js';
+import { gaveBackWhy as whyWords, unanswered, waking } from './ledger.js';
 
-/** Items the human has not let go of (src/store/desk.js OPEN). */
-const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied']);
+/**
+ * Items the human still has in hand, as the composer holds them open (web/js/notes.js OPEN): every one the desk keeps open
+ * (src/store/desk.js OPEN) but a woken one — a turn opened with it, its marker not seen yet: it has gone to the session
+ * (C25), and the desk counts it with the finished ones (A5). One whose wake was not confirmed is the human's to wake
+ * again, queue again or withdraw: it is never sent again by itself.
+ */
+const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied', 'unconfirmed']);
+/** A caught item's kind by its status (an explicit map); one a wake waiter holds is `waking`, any other open one `queued`. */
+const KIND = { held: 'held', draft: 'draft', copied: 'copied', unconfirmed: 'unconfirmed' };
 /** How long a request the gate gave back stays among what is caught once the session has moved on, as in the band. */
 const GIVEN_BACK_MS = 10 * 60_000;
 const GAVE_BACK = new Set(['withdrawn', 'expired', 'handback']);
@@ -28,8 +35,9 @@ const whyOf = (a) => (a.decision === 'handback' ? 'handback' : a.decision === 'w
  * @param {number} now
  * @returns {Array<{kind:string, key:string, ts:number|null, text?:string, why?:string|null, n?:number, what?:string, command?:boolean,
  *   short?:string, sentence?:string, vars?:object, alarm?:boolean, headless?:boolean, of?:string}>}
- *   kind: queued · held · draft · copied · edits · job · gaveBack. A queued item carries when it goes in the session's
- *   state (web/js/delivery.js, D84): its few words (`short`), its sentence, and `alarm` when no hook was seen. A request
+ *   kind: queued · waking · unconfirmed · held · draft · copied · edits · job · gaveBack. A queued item carries when it
+ *   goes in the session's state (web/js/delivery.js, D84): its few words (`short`), its sentence, and `alarm` when no hook
+ *   was seen. One a wake waiter holds is waking (D93); one whose wake was not confirmed is an alarm (C25). A request
  *   given back — by the hook, or by the human's "터미널에서 답하기" (`handback`, D91) — carries its kind (`of`: gate,
  *   question, plan, permission), whether its text is a command (the gate's and a permission check's), and whether the
  *   session is headless.
@@ -39,8 +47,10 @@ export function pendingOf(d, now) {
   const out = [];
   for (const x of Array.isArray(d.directives) ? d.directives : []) {
     if (!x || !OPEN.has(x.status)) continue;
-    const kind = x.status === 'held' ? 'held' : x.status === 'draft' ? 'draft' : x.status === 'copied' ? 'copied' : 'queued';
+    const kind = KIND[x.status] ?? (waking(x.status, x.via) ? 'waking' : 'queued');
     const item = { kind, key: `d:${x.id}`, ts: x.queuedAt ?? null, text: x.text, why: x.heldWhy ?? null, when: x.when };
+    // A wake not confirmed waits on the human, as the composer's item says it (an alarm).
+    if (kind === 'unconfirmed') item.alarm = true;
     // Still waiting (not yet taken by a hook, not kept on hold): when it goes, in the session's state.
     if (x.status === 'pending' && x.when !== 'hold') {
       const dl = deliveryOf(d, x.when, { now, item: x });
@@ -125,6 +135,9 @@ export function pendingWhat(x) {
     if (x.short) return t(x.short, x.vars);
     return t(x.when === 'hold' ? 'pg.item.kept' : x.when === 'turnEnd' ? 'pg.item.turnEnd' : 'pg.pending.queued');
   }
+  // A wake in flight is waking, as the composer, the watch and the ledger say it (D46); one not confirmed, as the desk says it.
+  if (x.kind === 'waking') return t('f.dir.waking');
+  if (x.kind === 'unconfirmed') return t('dir.unconfirmed');
   if (x.kind === 'draft') return t('dir.draft');
   if (x.kind === 'copied') return t('dir.copied');
   if (x.kind === 'edits') return t('pg.pending.edits', { n: x.n, what: tOr(`ev.what.${x.what}`, x.what ?? '') });
@@ -136,8 +149,14 @@ export function pendingWhat(x) {
   return t('pg.pending.gaveBack', { why: gaveBackWhy(x.why) });
 }
 
-/** The whole sentence of a queued item, on hover: its delivery time, then where and when it goes. Null for any other. */
+/** The whole sentence of a wake's item on hover, as the composer's item says it (web/js/notes.js itemStanding). */
+const WAKE_TIP = { waking: 'nt.st.waking', unconfirmed: 'nt.st.unconfirmed' };
+/**
+ * The whole sentence of a queued item, on hover: its delivery time, then where and when it goes; of a wake's item, what
+ * the composer's item says of it. Null for any other.
+ */
 export function pendingTip(x) {
+  if (Object.hasOwn(WAKE_TIP, x.kind)) return t(WAKE_TIP[x.kind]);
   if (x.kind !== 'queued' || !x.sentence) return null;
   return `${t(x.when === 'turnEnd' ? 'pg.item.turnEnd' : 'pg.pending.queued')} · ${t(x.sentence, x.vars)}`;
 }

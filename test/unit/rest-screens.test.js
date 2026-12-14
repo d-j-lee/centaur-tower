@@ -2,6 +2,8 @@
 // them saying it differently from one surface to the next (D46: the same computation, the same words):
 //   · a closed session is reopened in one folder — where it is now (detail.resume.cwd = cwdNow) — by the page's link and
 //     the cockpit's t alike, the row carrying that folder as the detail does;
+//   · the rail and the deck's badge hold what the human still has in hand: an unconfirmed wake, never a woken one;
+//   · a wake in flight is "waking" in the ledger as in the composer, the watch and the rail;
 //   · a read-only cockpit says why t opens nothing in its own words, not an older tower's.
 // The page's modules bind to browser globals at import: those are stubbed; nothing here renders.
 import test from 'node:test';
@@ -120,6 +122,64 @@ test('B1: t in a hosting cockpit on a closed session whose cwd moved hands the l
     assert.deepEqual(opened, [reopenLink({ cwd: detail.resume.cwd, id: f.id }).url]);
     assert.ok(opened[0].includes(encodeURIComponent('packages')), `the folder it moved to: ${opened[0]}`);
   } finally { await cockpit.stop(); }
+});
+
+// ── B2: the rail and the deck's badge hold what the human still has in hand ──────────────────────────────────────────
+test('B2: the rail holds an unconfirmed wake — alarmed, the human\'s to wake again, queue again or withdraw — and never a woken one; a wake in flight is "waking"', () => {
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const d = S('your_turn', 'turn_done', { lastTs: NOW - MIN, wake: wakeOf({ waiter: POLLING }) });
+    const items = [
+      { id: 'u1', status: 'unconfirmed', when: 'now', via: 'Wake', text: '확인 못 한 깨움', queuedAt: NOW - 5 * MIN, claimedAt: NOW - 4 * MIN },
+      { id: 'w1', status: 'woken', when: 'now', via: 'Wake', text: '깨워서 보낸 것', queuedAt: NOW - 4 * MIN, claimedAt: NOW - 3 * MIN },
+      { id: 'c1', status: 'claimed', when: 'now', via: 'Wake', text: '깨우는 중인 것', queuedAt: NOW - 2 * MIN, claimedAt: NOW - MIN },
+      { id: 'h1', status: 'claimed', when: 'now', via: 'PostToolBatch', text: '훅이 가져간 것', queuedAt: NOW - 2 * MIN },
+    ];
+    const got = pendingOf({ ...d, directives: items }, NOW);
+    assert.deepEqual(got.map((x) => [x.key, x.kind]), [['d:u1', 'unconfirmed'], ['d:c1', 'waking'], ['d:h1', 'queued']], `${lang}: the woken one has gone to the session (A5)`);
+    const [unconfirmed, waking, taken] = got;
+    assert.equal(unconfirmed.alarm, true, `${lang}: an unconfirmed wake is an alarm, as the composer's item is`);
+    assert.equal(pendingWhat(unconfirmed), t('dir.unconfirmed'));
+    assert.equal(pendingTip(unconfirmed), t('nt.st.unconfirmed'), `${lang}: its whole sentence on hover, as the composer says it`);
+    assert.equal(pendingWhat(waking), t('f.dir.waking'), `${lang}: waking, as the watch and the composer say it — never "queued"`);
+    assert.equal(pendingTip(waking), t('nt.st.waking'));
+    assert.notEqual(pendingWhat(waking), t('pg.pending.queued'));
+    assert.equal(pendingWhat(taken), t('pg.pending.queued'), `${lang}: one another hook point took says what it said`);
+    assert.ok(!waking.alarm && !taken.alarm);
+    // The deck's badge counts the rail's items (deck.js: pendingOf(d, now).length): the unconfirmed one in, the woken one out.
+    assert.equal(pendingOf({ ...d, directives: items }, NOW).length, 3);
+    assert.equal(pendingOf({ ...d, directives: [items[1]] }, NOW).length, 0, `${lang}: a woken item alone: nothing caught`);
+    assert.equal(pendingOf({ ...d, directives: [items[0]] }, NOW).length, 1, `${lang}: an unconfirmed item alone: one caught`);
+  }
+  setLang('ko');
+});
+
+test('B2: what the rail holds is what the composer holds open: the same statuses, the woken one with neither', () => {
+  const d = S('your_turn', 'turn_done', { lastTs: NOW - MIN });
+  for (const status of ['pending', 'claimed', 'held', 'draft', 'copied', 'unconfirmed', 'woken', 'delivered', 'cancelled', 'stale', 'undelivered']) {
+    const x = { id: 'x', status, when: 'now', via: 'Wake', text: 'a', queuedAt: NOW - MIN };
+    const rail = pendingOf({ ...d, directives: [x] }, NOW).length === 1;
+    const open = ['pending', 'claimed', 'held', 'draft', 'copied', 'unconfirmed'].includes(status);
+    assert.equal(rail, open, status);
+  }
+});
+
+// ── B5: a wake in flight is "waking" everywhere ──────────────────────────────────────────────────────────────────────
+test('B5: the ledger says a directive a wake waiter holds is waking — the composer\'s, the watch\'s and the rail\'s word — and any other claim as it did', () => {
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const waking = { kind: 'directive', outcome: 'claimed', via: 'Wake' };
+    assert.equal(ledgerOutcome(waking), t('f.dir.waking'), lang);
+    assert.equal(directiveOutcome(waking), t('f.dir.waking'));
+    assert.ok(itemStanding(S('your_turn', 'turn_done'), { status: 'claimed', via: 'Wake', when: 'now' }, NOW).text.includes(lang === 'ko' ? '깨우는 중' : 'waking'), 'the composer says the same word');
+    assert.ok(t('f.dir.waking').toLowerCase().includes(lang === 'ko' ? '깨우는 중' : 'waking'));
+    assert.equal(ledgerOutcome({ kind: 'directive', outcome: 'claimed' }), t('flow.out.claimed'), `${lang}: a hook point's claim: as before`);
+    assert.equal(ledgerOutcome({ kind: 'queued', outcome: 'claimed', via: 'Wake' }), t('f.dir.waking'));
+    assert.equal(ledgerOutcome({ kind: 'directive', outcome: 'woken', via: 'Wake' }), t('flow.out.woken'));
+    assert.equal(ledgerOutcome({ kind: 'directive', outcome: 'delivered', via: 'Wake' }), t('flow.out.delivered'));
+    assert.equal(ledgerOutcome({ kind: 'directive', outcome: null }), '');
+  }
+  setLang('ko');
 });
 
 // ── B8: a read-only cockpit's t ──────────────────────────────────────────────────────────────────────────────────────

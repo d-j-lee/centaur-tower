@@ -18,6 +18,7 @@
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { ago, oneLine } from '../../../../web/js/words.js';
 import { SELF_LIFTING } from '../../../core/release.js';
+import { waking } from '../../../../web/js/ledger.js';
 import { nextWhen, pasteRefusal } from '../commands.js';
 import { wrap } from '../../brief.js';
 import { cells, fit, steady } from '../../term.js';
@@ -79,7 +80,11 @@ function rowOf(lead, text, cols, { style = '', tail = [] } = {}) {
 const byOf = (x) => (x.fromDisk ? ` · ${t('ov.q.byRestored')}` : x.by ? ` · ${x.by}` : '');
 const restored = (x) => (x.fromDisk ? [['dim', ' · '], ['yellow', t('ov.q.restored')]] : []);
 const when = (w) => tOr(`f.when.${w}`, String(w ?? ''));
-const statusWord = (s) => tOr(`ov.q.st.${s}`, String(s ?? ''));
+/**
+ * An item's status in words: one a wake waiter holds is waking — the word the composer, the watch, the rail and the
+ * ledger say (web/js/ledger.js waking, D46, D93) —, every other by its status.
+ */
+const statusWord = (x) => (waking(x?.status, x?.via) ? t('f.dir.waking') : tOr(`ov.q.st.${x?.status}`, String(x?.status ?? '')));
 const endedAt = (d) => d.deliveredAt ?? d.copiedAt ?? d.heldAt ?? d.claimedAt ?? d.queuedAt ?? 0;
 
 export function createQueue(ctx) {
@@ -114,7 +119,7 @@ export function createQueue(ctx) {
         const id = `d:${x.id}`;
         byId.set(id, { kind: 'directive', item: x });
         const why = x.status === 'held' && x.heldWhy ? ` · ${tOr(`f.held.${x.heldWhy}`, t('f.dir.held'))}` : '';
-        const lead = [[STYLE[x.status] ?? '', `${statusWord(x.status)}${why}`], ...restored(x), ['dim', ' · ']];
+        const lead = [[STYLE[x.status] ?? '', `${statusWord(x)}${why}`], ...restored(x), ['dim', ' · ']];
         rows.push({ id, pieces: rowOf(lead, x.text, cols, { tail: [['dim', `${byOf(x)} · ${ago(Math.max(0, now - (x.queuedAt || now)))}${x.fromDisk ? ` · ${t('f.dir.fromDisk')}` : ''}`]] }) });
       }
     }
@@ -125,7 +130,7 @@ export function createQueue(ctx) {
       for (const x of done) {
         const id = `d:${x.id}`;
         byId.set(id, { kind: 'directive', item: x });
-        const lead = [[STYLE[x.status] ?? 'dim', statusWord(x.status)], ...restored(x), ['dim', ` · ${when(x.when)} · `]];
+        const lead = [[STYLE[x.status] ?? 'dim', statusWord(x)], ...restored(x), ['dim', ` · ${when(x.when)} · `]];
         rows.push({ id, pieces: rowOf(lead, x.text, cols, { style: 'dim', tail: [['dim', ` · ${ago(Math.max(0, now - endedAt(x)))}`]] }) });
       }
     }
@@ -196,7 +201,7 @@ export function createQueue(ctx) {
       return true;
     }
     if (ch !== 't' && ch !== 'r' && k?.name !== 'delete') return false;
-    if (!EDITABLE.has(x.status)) { say('yellow', t('ov.q.cant.edit', { status: statusWord(x.status) })); return true; }
+    if (!EDITABLE.has(x.status)) { say('yellow', t('ov.q.cant.edit', { status: statusWord(x) })); return true; }
     if (ch === 't') {
       const next = nextWhen(x.when);
       confirmed('queue.when', asking('ov.q.do.when', x.text, { when: when(next) }), () => ctx.port.act.editDirective(sid, x.id, { when: next, rev: x.rev }), t('ov.q.done.when', { when: when(next) }));
@@ -228,7 +233,7 @@ export function createQueue(ctx) {
       const head = [['bold', t('ov.q.title', { label: ctx.label?.(sid) ?? String(sid ?? '').slice(0, 8) })]];
       if (full) {
         const x = full.item;
-        const what = full.kind === 'memo' ? t('ov.q.full.memo') : `${statusWord(x.status)} · ${when(x.when)}`;
+        const what = full.kind === 'memo' ? t('ov.q.full.memo') : `${statusWord(x)} · ${when(x.when)}`;
         const fullHead = [...head, ['dim', `  ${t('ov.q.full', { what })}`], ...restored(x)];
         return pages.layout({ cols, rows, head: fullHead, body: fullRows(x, cols), keys: t('ov.q.keys.full') });
       }

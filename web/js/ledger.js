@@ -79,6 +79,26 @@ export function askOutcome(x) {
 }
 
 /**
+ * Whether a desk item (its status) or a ledger entry (its outcome) is a wake in flight: claimed by a wake waiter (via
+ * 'Wake', D93; src/core/flow.js decisionsOf keeps the via for it). Every surface calls it the same: waking.
+ * @param {unknown} status @param {unknown} via @returns {boolean}
+ */
+export function waking(status, via) {
+  return status === 'claimed' && via === 'Wake';
+}
+
+/**
+ * What a directive or a queued item in the ledger came to, in words: one a wake waiter holds is waking — the word the
+ * composer's item, the watch and the rail say (f.dir.waking, D46) —, any other by its outcome. '' with none.
+ * @param {{outcome?:string|null, via?:string|null}} x
+ */
+export function directiveOutcome(x) {
+  const o = x?.outcome;
+  if (waking(o, x?.via)) return t('f.dir.waking');
+  return o ? tOr(`flow.out.${o}`, tOr(`dir.${o}`, '')) : '';
+}
+
+/**
  * Why, in words: the reason an approval request went back to the terminal or was answered by none (gaveBackWhy, headless
  * said as such), or why a queued item waits. '' for anything else.
  * @param {{kind?:string, reason?:string|null}} x @param {boolean} [headless]
