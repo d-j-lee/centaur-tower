@@ -850,7 +850,7 @@ sequenceDiagram
 | `force-push` | `git push`의 `-f`, `--force`, `--force-with-lease`, `--mirror`, `+<ref>` |
 | `delete-remote` | `git push --delete`, `-d`, `:<branch>`; `gh repo delete`, `gh release delete`, `gh api -X DELETE` |
 | `discard-changes` | `git reset --hard`, `git clean -f`, `git checkout -- …`·`.`·`-f`, `git switch -f`·`--discard-changes`, 작업 트리를 건드리는 `git restore`, `git stash drop`·`clear`, `git branch -D` |
-| `recursive-delete` | 재귀 삭제(`rm -r`·`--recursive`, `Remove-Item -Recurse`, `rd /s`, `rimraf`, `find -delete`·`-exec rm`, 재귀 목록을 받는 `Remove-Item`), `rsync --delete`, `aws s3 rb`·`rm --recursive`·`sync --delete`, `gsutil rm -r`·`rb`, `gcloud storage rm -r`, 디스크 장치로 가는 `dd of=`, `mkfs` |
+| `recursive-delete` | 재귀 삭제(`rm -r`·`--recursive`, `Remove-Item -Recurse`, cmd의 `rd /s`·`rmdir /s`·`del /s`(스위치를 붙여 쓴 `/s/q`·`/f/s/q`도), `rimraf`, `find -delete`·`-exec rm`, 재귀 목록을 받는 `Remove-Item`), `rsync --delete`, `/L`(목록만) 없는 `robocopy /MIR`·`/PURGE`(대상은 스위치도 `/XD`·`/XF`·`/IF`의 값도 아닌 둘째 낱말), `aws s3 rb`·`rm --recursive`·`sync --delete`, `gsutil rm -r`·`rb`, `gcloud storage rm -r`, 디스크 장치로 가는 `dd of=`, `mkfs` |
 | `merge-pr` | `gh pr merge` |
 | `publish` | `npm`·`pnpm`·`yarn`·`cargo publish`, `yarn npm publish`, `twine upload`, `gh release create`, `docker push` |
 | `infra-destroy` | `terraform`·`tofu`·`pulumi destroy`, `kubectl delete`, `helm uninstall`, `docker system prune`·`volume prune`, `gcloud`·`az`의 `delete`, `aws`의 `delete-*`·`terminate-instances` |
@@ -865,10 +865,12 @@ git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset
 셸 명령은 `shell.js`의 `splitCommand`가 셸이 읽는 대로 단순 명령으로 쪼개고, 규칙은 각 명령의 argv를 본다(D15). 정규식을 명령 텍스트에 대지 않는다. 명령마다 필드(`raw`, `argv`, `redirects`, `stdin`, `sep` 같은 것) 밖에 해석기가 본 것을 `shell.js`의 도우미로 꺼낸다: 히어독과 히어스트링 하나하나(`bodies`), 셸이 중괄호를 확장하는 낱말(`braced`), 명령 앞에 적힌 대입과 실행기(`stepped`), 그 명령의 낱말에서 꺼낸 명령(`holds`), 프로세스 대체로 들어오는 명령(`substituted`), 파이프로 넘기는 글(`printed`).
 
 - 따옴표, 이스케이프, 주석, 히어독을 셸처럼 읽는다. `git push "--force"`는 강제 푸시이고 `git commit -m "git push --force"`와 `grep "DROP TABLE"`은 아무것도 아니다. bash의 `$'…'`는 bash처럼 이스케이프(`\n`, `\xHH`, `\NNN`, `\uHHHH`, `\cX` 등)를 풀어 읽는다. 그래서 `bash -c $'echo hi\ngit push -f'`는 명령 두 개이고 그 둘째가 강제 푸시다.
+- PowerShell은 `‘ ’ ‚ ‛`을 작은따옴표로, `“ ” „`을 큰따옴표로 읽고(닫는 따옴표는 같은 종류의 어느 것이든 된다), 글자·`_`·`?` 앞의 `– — ―`를 매개변수의 줄표로 읽는다(PowerShell 토크나이저의 `CharTraits.cs`, `tokenizer.cs`). `shell.js`도 PowerShell 줄을 그렇게 읽고, 그런 줄표는 argv에 `-`로 쓴다: `git push ‘--force’`는 강제 푸시이고 `Remove-Item src –Recurse`는 재귀 삭제다. cmdlet은 그런 매개변수를 이름으로 묶고, 다른 프로그램에는 PowerShell이 적힌 그대로 넘기므로, 프로그램이 받지 않는 옵션을 읽어 묻는 쪽으로 틀린다. bash는 그것들을 글자로 읽는다.
+- PowerShell 스위치에 값을 붙이면 PowerShell처럼 읽는다: `-Recurse:$true`와 0이 아닌 수(`-Recurse:1`, `-r:0x1`)는 켜고, `:$false`와 `:0`은 끈다. 스위치는 참거짓과 수만 받는다. 값을 받는 매개변수의 `-ErrorAction:1`은 스위치가 아니다.
 - 실행기(`sudo`, `doas`, `env`, `timeout`, `nice`, `nohup`, `xargs`, `npx`, `stdbuf`, `setsid` 같은 것. `shell.js`의 `LAUNCHERS`)를 자기 옵션과 함께 건너뛴다. `env -S`의 값은 GNU env처럼 쪼개 명령으로 읽는다. 명령 이름은 경로와 `.exe`·`.cmd`·`.bat`를 떼고 소문자로 본다.
 - 조건 안의 명령(`if git push -f; then`), `case x in (x)`의 갈래, `coproc`, `$(…)`, 백틱, 함수 본문, PowerShell 스크립트 블록 안의 명령도 본다. 함수는 `name()`, `name(){`, `name ( ){`, `function name`, `function name(){`로 정의하고, 본문은 다음 줄에 와도 되며 그 사이의 빈 줄과 주석은 건너뛴다. 본문 뒤에 같은 줄로 이어지는 낱말은 따로 된 명령이다. PowerShell에서도 자기 스크립트 블록으로 끝나는 문장(`function`, `filter`, `if`, `foreach`, `try` 같은 것)은 거기서 끝나므로 `function f { ls } Remove-Item …`의 `Remove-Item`은 명령이다. PowerShell의 `$out = git push -f`는 `git push -f`다.
 - `trap`의 처리기는 `sh -c`의 줄처럼 그 자리의 셸 스크립트로 읽는다.
-- 다른 명령에 실려 가는 명령줄을 꺼내 같은 규칙으로 본다: `sh -c`·`bash -c`, `eval`, `cmd /c`, `pwsh -Command`, `Invoke-Expression`, 그리고 다른 호스트·컨테이너·사용자로 실어 가는 명령(`gate.js`의 `CARRIERS`와 `carried`): `ssh <host> <명령>`, `su -c`, `wsl`(두 가지 인용 방식으로 모두 읽는다)과 `wsl -e`, `docker`·`podman`의 `exec`와 `container exec`, `docker compose exec`·`run`, `kubectl exec … --`, `docker`·`podman run`의 이미지 뒤 명령. 운반은 세 겹까지 따라간다.
+- 다른 명령에 실려 가는 명령줄을 꺼내 같은 규칙으로 본다: `sh -c`·`bash -c`, `eval`, `cmd /c`(그 줄의 명령 이름은 cmd처럼 읽는다: 앞의 `@`를 떼고, `rd/s/q`처럼 내장 삭제 명령의 이름에 붙은 스위치를 뗀다), `pwsh -Command`, `Invoke-Expression`, 그리고 다른 호스트·컨테이너·사용자로 실어 가는 명령(`gate.js`의 `CARRIERS`와 `carried`): `ssh <host> <명령>`, `su -c`, `wsl`(두 가지 인용 방식으로 모두 읽는다)과 `wsl -e`, `docker`·`podman`의 `exec`와 `container exec`, `docker compose exec`·`run`, `kubectl exec … --`, `docker`·`podman run`의 이미지 뒤 명령. 운반은 세 겹까지 따라간다.
   - `run`의 이미지는 옵션이 가져가지 않는 첫 낱말이다. 표에 없는 옵션은 값을 받는 쪽과 받지 않는 쪽 두 가지로 읽고(이미지 자리 넷까지), `--entrypoint`는 명령 앞에 붙인다.
   - 셸 없이 낱말을 넘기는 운반 명령에서 이쪽 셸이 중괄호를 확장하는 낱말은 저쪽에서도 모르는 대상이다.
 - 셸에 표준 입력으로 넘긴 스크립트도 그 셸의 명령줄로 읽는다(`gate.js`의 `STDIN_SHELLS`): 셸에 준 히어독이나 히어스트링(`bash <<'EOF'`, `bash <<< '…'`), 히어독으로 시작해 셸로 끝나는 파이프라인, `echo`·`printf`·`Write-Output`이나 PowerShell 문자열·히어스트링이 셸로 보내는 글, `bash -`·`sh -`, 명령 없는 `sudo -s`·`-i`·`--login`과 `doas -s`. 운반하는 명령이 저쪽 셸에 표준 입력을 넘길 때(명령 없는 `ssh`나 셸만 실은 `ssh`·`wsl`, 참으로 읽히는 `-i`를 준 `docker`·`podman exec`와 `kubectl exec`에 셸을 실은 것, `-i`를 준 `docker run`에 셸을 실었거나 명령이 없는 것, 셸을 실은 `compose exec`, `-c` 없는 `su`)도 그렇다.
@@ -885,7 +887,7 @@ git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset
 
 ### 재귀 삭제가 묻지 않고 지나가는 때
 
-대상이 모두 다시 만들 수 있는 것일 때만이다(D25). `.`과 `..`을 먼저 푼다.
+대상이 모두 다시 만들 수 있는 것일 때만이다(D25). `.`과 `..`을 먼저 푼다. 그 밖에 점과 빈칸만으로 된 성분(`.. `, `...`)이 있으면 지나가지 않는다: Windows는 성분 끝의 점과 빈칸을 떼므로 `node_modules\.. `는 프로젝트 자신일 수 있다. `answer.js`의 `TRIMMED`는 같은 까닭으로 끝이 점이나 빈칸인 성분을 모두 평범한 형태에서 빼지만, 게이트는 `..`로 읽힐 수 있는 성분만 뺀다. 끝에만 점이나 빈칸이 붙은 이름(`dist\x. `)은 이름으로 남는다.
 
 - 첫 성분이 빌드가 다시 만드는 디렉터리(`gate.js`의 `REBUILDABLE`)인 상대 경로: `node_modules`, `dist`, `build`, `out`, `target`, `coverage`, `.cache`, `.next`, `.nuxt`, `.turbo`, `.parcel-cache`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.venv`, `venv`, `tmp`, `.tmp`.
 - 임시 디렉터리 아래를 적어 쓴 경로: `/tmp`, `/var/tmp`, `/private/tmp`, `/private/var/tmp`, `/dev/shm`, macOS의 `/var/folders/<x>/<y>/T`, Windows의 `AppData/Local/Temp`와 `<드라이브>:/Windows/Temp`. 임시 디렉터리 자체와 그 바로 아래의 `*`는 아니다.

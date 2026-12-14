@@ -2,7 +2,7 @@
 // A list of known-dangerous spellings, not a sandbox — anything not listed passes.
 // Rules read a command's real words (argv), never its text: `git push "--force"` is a force push,
 // `git commit -m "git push --force"` is not.
-import { splitCommand, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, stepped, holds, substituted, cutFrom } from './shell.js';
+import { splitCommand, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, stepped, holds, substituted, cutFrom, CMD_REMOVERS } from './shell.js';
 
 const set = (names) => new Set(names.split(' '));
 const NONE = new Set();
@@ -11,7 +11,6 @@ const REBUILDABLE = set('node_modules dist build out target coverage .cache .nex
 const DB_CLIENTS = set('psql mysql mariadb sqlite3 sqlcmd mongosh mongo redis-cli bq clickhouse-client duckdb');
 const DB_CARRIERS = set('docker podman docker-compose kubectl ssh su');   // they run a command somewhere else: in a container, on another host, as another user
 const DELETERS = set('rm remove-item ri del erase rd rmdir');            // rm, and Remove-Item with its PowerShell and cmd spellings
-const CMD_BUILTINS = set('del erase rd rmdir');                            // these take /s /q switches
 const LISTERS = set('get-childitem gci');
 const MCP_VERBS = set('delete remove destroy drop merge force publish deploy purge truncate wipe');
 
@@ -69,12 +68,16 @@ const pushes = (c) => c.name === 'git' && c.sub === 'push' && !dryRun(c.rest) &&
 const TEMP_ROOT = /^\/(?:(?:private\/)?(?:var\/)?tmp|dev\/shm|(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T)(?=\/|$)/;
 const WINDOWS_TEMP_ROOT = /^[^/]*\/(?:[^/]+\/)*?AppData\/Local\/Temp(?=\/|$)|^[a-z]:\/Windows\/Temp(?=\/|$)/i;
 
+// A step that may read as `..` once Windows trims its trailing dots and spaces. answer.js's TRIMMED keeps every step that ends
+// in one out of its plain form; a name that only ends in one (`x. `) trims to a name, and is read as one here.
+const TRIMMED = /^[. ]+$/;
 /**
  * A delete target is harmless only when it names something a build can make again: after resolving
  * `.` and `..`, a path whose first component is a known rebuildable directory, or one under a temp
- * directory written out. A variable — a temp directory's too: `$TMPDIR`, `${TMPDIR:-/tmp}`, `$env:TEMP` —
- * never is: the shell that runs the line may give it a value nobody here can see (a SessionStart hook's
- * CLAUDE_ENV_FILE, `printf -v`, a nameref, IFS). Home, globs for "everything" and absolute paths elsewhere never are.
+ * directory written out — and with no other step of dots and spaces only (TRIMMED). A variable — a
+ * temp directory's too: `$TMPDIR`, `${TMPDIR:-/tmp}`, `$env:TEMP` — never is: the shell that runs the
+ * line may give it a value nobody here can see (a SessionStart hook's CLAUDE_ENV_FILE, `printf -v`, a
+ * nameref, IFS). Home, globs for "everything" and absolute paths elsewhere never are.
  */
 function harmless(path) {
   if (/[$`~]|%[^%]+%/.test(path)) return false;                            // expands to something this reader cannot see
@@ -84,6 +87,7 @@ function harmless(path) {
   const parts = [];
   for (const part of p.slice(drive.length).split('/')) {
     if (part === '' || part === '.') continue;
+    if (part !== '..' && TRIMMED.test(part)) return false;                  // `.. `, `...`: Windows trims a step's trailing dots and spaces
     if (part !== '..') parts.push(part);
     else if (parts.length && parts.at(-1) !== '..') parts.pop();
     else if (!rooted) parts.push(part);
@@ -98,8 +102,18 @@ function harmless(path) {
 const RECURSE = /^-r(e(c(u(r(se?)?)?)?)?)?$/i;                              // PowerShell accepts any prefix of -Recurse; rm takes -r and -R
 const RECURSIVE = /^--r(e(c(u(r(s(i(ve?)?)?)?)?)?)?)?$/;                   // … and GNU rm any prefix of --recursive: --recu
 const PS_VALUED = /^-(ea|erroraction|wa|warningaction|ev|errorvariable|include|exclude|filter|stream|credential|depth)$/i;
-/** PowerShell: `-Recurse:$true` is the switch `-Recurse`; `-Recurse:$false` is the switch not given (null). */
-const switchOf = (w) => { const m = /^(-\w+):\$(true|false)$/i.exec(w); return m === null ? w : /^t/i.test(m[2]) ? m[1] : null; };
+/**
+ * PowerShell: a switch given a value it reads as true — `-Recurse:$true`, `-Recurse:1`, any number but zero — is the switch
+ * `-Recurse`; given a false one (`:$false`, `:0`) it is not given (null). A switch takes only these ("Boolean parameters accept
+ * only Boolean values and numbers"); the value of a parameter that takes one (`-ErrorAction:1`) stays on its word.
+ */
+const switchOf = (w) => {
+  const m = /^(-\w+):(\$true|\$false|[+-]?(?:0x[0-9a-f]+|\d+(?:\.\d*)?|\.\d+))$/i.exec(w);
+  if (m === null || PS_VALUED.test(m[1])) return w;
+  return /^\$false$/i.test(m[2]) || /^[+-]?(?:0x)?[0.]+$/i.test(m[2]) ? null : m[1];
+};
+// cmd's switches, alone or glued together (`/s/q`, `/f/s/q`), and DEL's /A with the attributes it takes (`/a:h`, `/a-r`)
+const CMD_SWITCHES = /^(?:\/(?:a:?-?[a-z](?:-?[a-z])*|[a-z?]))+$/i;
 
 /**
  * `expanded`: the argv words whose braces the shell expands (`node_modules/{,../src}` is node_modules/ and src):
@@ -117,7 +131,7 @@ function recursiveDelete({ name, argv, listing, expanded }) {
     if (w === null) continue;
     if (literal) { targets.push(w); spread ||= expanded.has(i); }
     else if (w === '--') literal = true;
-    else if (CMD_BUILTINS.has(name) && /^\/[A-Za-z?]$/.test(w)) recursive ||= /^\/s$/i.test(w);
+    else if (CMD_REMOVERS.has(name) && CMD_SWITCHES.test(w)) recursive ||= w.split('/').some((s) => s === 's' || s === 'S');
     else if (/^-./.test(w)) {
       if (/^-whatif/i.test(w)) return false;                                // PowerShell's dry run
       if (PS_VALUED.test(w)) i += 1;
@@ -156,12 +170,41 @@ function listed({ argv }, ps) {
   return recursive ? roots : null;
 }
 
-/** rsync --delete removes whatever the source does not have; `-n` only reports. A rebuildable destination can be made again. */
+/**
+ * rsync --delete removes whatever the source does not have; `-n` only reports. A rebuildable destination can be made again.
+ * robocopy's /MIR (/E with /PURGE) and /PURGE do the same; /L only lists (mirrors()).
+ */
 function syncDeletes({ name, argv, expanded }) {
   if (name !== 'rsync' || !argv.some((w) => /^--del(?:ete[\w-]*)?$/.test(w)) || dryRun(argv) || letters(argv).includes('n')) return false;
   let at = argv.length - 1;                                                 // the destination: the last word that is no option
   while (at > 0 && /^-./.test(argv[at])) at -= 1;
   return at < 1 || expanded.has(at) || !harmless(argv[at]);
+}
+
+// robocopy's switches: `/X` (`//X`, as Git Bash has it written), any case, with `:value`, `+:value` or `-:value` (`/R:3`, `/A+:R`)
+const ROBO_SWITCH = /^\/\/?([a-z0-9]+)(?:[+-]?:.*)?$/is;
+const ROBO_LISTS = set('xf xd if');                                         // they take the words after them, up to the next switch
+/**
+ * robocopy <source> <destination> [<file>…] [/switches]: the destination is the second word that is no switch and no value of
+ * one. Not named, or not rebuildable, a mirror that deletes asks.
+ */
+function mirrors({ name, argv, expanded }) {
+  if (name !== 'robocopy') return false;
+  const named = [];
+  let deletes = false;
+  let lists = false;
+  let taking = false;
+  for (let i = 1; i < argv.length; i += 1) {
+    const m = ROBO_SWITCH.exec(argv[i]);
+    if (m === null) { if (!taking) named.push(i); continue; }
+    const s = m[1].toLowerCase();
+    taking = ROBO_LISTS.has(s);
+    deletes ||= s === 'mir' || s === 'purge';
+    lists ||= s === 'l';
+  }
+  if (!deletes || lists) return false;
+  const at = named[1];
+  return at === undefined || expanded.has(at) || !harmless(argv[at]);
 }
 
 /** What an aws call does: the first plain word after the service, whatever options stand between them (`aws ec2 --region r terminate-instances`). */
@@ -775,8 +818,8 @@ const SHELL_RULES = [
       || (c.name === 'gh' && (c.sub === 'repo' || c.sub === 'release') && operands(c.rest, c.valued)[0] === 'delete')
       || (c.name === 'gh' && c.sub === 'api' && c.rest.some((w, i) => /^(-X|--method=)delete$/i.test(w) || (/^(-X|--method)$/.test(w) && /^delete$/i.test(c.rest[i + 1] ?? '')))) },
   { id: 'discard-changes', tools: set('git'), why: 'Uncommitted changes or a branch would be lost.', test: discards },
-  { id: 'recursive-delete', tools: new Set([...DELETERS, 'find', 'rimraf', 'rsync', 'aws', 'gsutil', 'gcloud']), why: 'Deletes files in a way that cannot be undone.',
-    test: (c) => recursiveDelete(c) || syncDeletes(c) || storageDeletes(c) },
+  { id: 'recursive-delete', tools: new Set([...DELETERS, 'find', 'rimraf', 'rsync', 'robocopy', 'aws', 'gsutil', 'gcloud']), why: 'Deletes files in a way that cannot be undone.',
+    test: (c) => recursiveDelete(c) || syncDeletes(c) || mirrors(c) || storageDeletes(c) },
   { id: 'recursive-delete', tools: set('dd mkfs'), why: 'Overwrites a whole disk or partition.', test: (c) => (c.name === 'dd' ? c.argv.some((w) => DISK.test(w)) : !asksHelp(c)) },
   { id: 'merge-pr', tools: set('gh'), why: 'Merges a pull request into its base branch.', test: (c) => c.name === 'gh' && c.sub === 'pr' && operands(c.rest, c.valued)[0] === 'merge' && !asksHelp(c) },
   { id: 'publish', tools: set('npm pnpm yarn cargo twine gh docker'), why: 'Publishes a package, image or release to the outside world.',

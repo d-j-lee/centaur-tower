@@ -527,6 +527,12 @@ test('only a removal in the plain form goes on a card; every other removal stays
     ['Bash', "rm -rf '...'"],
     ['Bash', "rm -rf 'build/. '"],
     ['PowerShell', "Remove-Item -Recurse '. '"],
+    // PowerShell's typographic quotes are its quotes, and its typographic dashes the dash of a parameter (shell.js PS_PLAIN):
+    // what they hold is the target, as '..' is (0.5.1).
+    ['PowerShell', 'Remove-Item ‘..’'],
+    ['PowerShell', 'Remove-Item “..” –Recurse'],
+    ['PowerShell', 'Remove-Item “~”'],
+    ['PowerShell', 'Remove-Item –Recurse ‘C:\\’'],
     // A backslash in a POSIX remover's word: shell.js ends the word at an escaped `;`, where bash keeps `build;` and `~` as
     // two targets of the same rm.
     ['Bash', 'rm -rf build\\; ~'],
@@ -680,6 +686,7 @@ test('only a removal in the plain form goes on a card; every other removal stays
     ['PowerShell', 'Remove-Item -Recurse .\\build'],
     ['PowerShell', 'Remove-Item -Recurse .\\build -ErrorAction SilentlyContinue'],
     ['PowerShell', 'Remove-Item -Path:build -Recurse -Force'],
+    ['PowerShell', 'Remove-Item –Recurse ‘build’'],
     ['PowerShell', '$out = "build"; Write-Output $out'],                      // an assignment is not a command's name
     ['PowerShell', '$x=1; Write-Output $x'],                                  // … written as one word too
     ['PowerShell', 'pwsh -NoProfile -Command "Get-Date"'],
