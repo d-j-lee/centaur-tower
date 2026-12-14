@@ -615,9 +615,17 @@ test('an unconfirmed wake comes to woken once the turn shows after all — the w
   e.clock.t += WAKE_CONFIRM_MS;
   e.desk.confirmWake(SID, { woke: new Set(), turnTs: 1_000, resting: true });
   assert.equal(e.desk.getDirective(SID, d.id).status, 'unconfirmed');
-  // A newer turn alone, without the waiter's word, may be the human's: not enough.
+  // A newer turn without the waiter's word is not enough.
   e.desk.confirmWake(SID, { woke: new Set(), turnTs: 3_000, resting: false });
   assert.equal(e.desk.getDirective(SID, d.id).status, 'unconfirmed');
+  // The waiter's word is there for every hand-over: a newer turn that a record the transcript names opened (the human's
+  // prompt, a notification) after the hand-over's mark is that record's turn, not the woken one (FA-2) — and a hook
+  // point alone (the human's UserPromptSubmit) says nothing of it either.
+  e.desk.confirmWake(SID, { woke: new Set([d.id]), turnTs: 3_000, openTs: 2_500, resting: false });
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'unconfirmed', 'an opener newer than the mark');
+  e.desk.noteHookPoint(SID);
+  e.desk.confirmWake(SID, { woke: new Set([d.id]), turnTs: 1_000, resting: false });
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'unconfirmed', 'a hook point and no newer answer');
   // The waiter said it woke with it, and a newer turn: woken (inferred).
   assert.equal(e.desk.confirmWake(SID, { woke: new Set([d.id]), turnTs: 3_000, resting: false }), true);
   assert.equal(e.desk.getDirective(SID, d.id).status, 'woken');

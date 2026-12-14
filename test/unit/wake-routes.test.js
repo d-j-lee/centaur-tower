@@ -564,3 +564,27 @@ test('an unconfirmed wake comes to woken once the index sees the turn after all 
   await e.index.scan();
   assert.equal(e.desk.getDirective(f.id, sent.body.id).status, 'woken');
 });
+
+test('an unconfirmed wake stays unconfirmed when the turn that shows is the human\'s own: the waiter\'s woke line is there for every hand-over, so a later prompt is no sign of the woken turn (FA-2)', async (t) => {
+  const f = resting();
+  const e = await towerEnv(t, [f]);
+  const w = await e.ready(f);
+  const sent = await e.api('POST', dirs(f.id), { text: '테스트부터 돌려줘', wake: true });
+  await w.poll;
+  // The waiter notes it woke with the item as it hands over, whether or not Claude Code acts on it.
+  e.state.appendEvent(f.id, { event: 'Wait', phase: 'woke', ids: [sent.body.id] });
+  e.clock.t += 61_000;
+  await e.index.touch(f.id);
+  assert.equal(e.desk.getDirective(f.id, sent.body.id).status, 'unconfirmed');
+  // Twenty minutes on the human types in the terminal: their prompt's hook point, then the prompt and its answer.
+  e.clock.t += 20 * 60_000;
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'UserPromptSubmit', want: { directives: true, control: true } });
+  f.tick(20 * 60_000).prompt('README 오타만 고쳐줘').end('고쳤습니다.');
+  e.rewrite();
+  await e.index.scan();
+  assert.equal(e.desk.getDirective(f.id, sent.body.id).status, 'unconfirmed', 'the human\'s own turn says nothing of the wake');
+  // Still the human's to send again or take back.
+  const item = e.desk.getDirective(f.id, sent.body.id);
+  const gone = await e.api('DELETE', `${dirs(f.id)}/${sent.body.id}?rev=${item.rev}`);
+  assert.equal(gone.status, 200, gone.text);
+});

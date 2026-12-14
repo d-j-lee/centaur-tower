@@ -1662,18 +1662,26 @@ export class Desk {
    * than at the hand-over (`turnTs`, the transcript's clock against itself) or a hook point of the main session since; no
    * sign of either, the session resting again and WAKE_CONFIRM_MS gone by — unconfirmed, for the human to send again,
    * never by itself. A marker seen delivers it, here or not (observeDelivered).
-   * @param {{woke?:Set<string>, turnTs?:number|null, resting?:boolean}} o
+   * An unconfirmed one comes to woken only on the transcript's sign of the woken turn itself (F2, FA-2): the waiter's
+   * word — which it writes for every hand-over, acted on or not — and a newer answer than at the hand-over that no
+   * record the transcript names opened since (`openTs`: the newest record that opened a turn, src/core/session.js
+   * lastTurnOpenTs — the human's prompt, a notification; a wake's own reminder delivers by its marker instead). A hook
+   * point alone (the human's UserPromptSubmit) is no such sign. The times are the transcript's, compared with each other.
+   * @param {{woke?:Set<string>, turnTs?:number|null, openTs?:number|null, resting?:boolean}} o
    * @returns {boolean} whether anything changed
    */
-  confirmWake(sessionId, { woke = new Set(), turnTs = null, resting = false } = {}) {
+  confirmWake(sessionId, { woke = new Set(), turnTs = null, openTs = null, resting = false } = {}) {
     const now = this.clock();
     let changed = false;
     for (const d of this.directives.get(sessionId) ?? []) {
-      // An unconfirmed wake whose turn shows after all — the waiter's word and a newer turn — comes to woken (F2); one
-      // read from disk is a draft by then, which nothing here touches.
+      // An unconfirmed wake whose turn shows after all comes to woken (above); one read from disk is a draft by then,
+      // which nothing here touches.
       if (d.via !== 'Wake' || (d.status !== 'claimed' && d.status !== 'unconfirmed')) continue;
-      const opened = (this.wakeOpened.get(sessionId) ?? -Infinity) > d.claimedAt;
-      const verdict = wakeConfirm({ marked: false, woke: woke.has(d.id), handedTurnTs: Number.isFinite(d.wakeTurnTs) ? d.wakeTurnTs : null, turnTs, opened, resting, handedAt: d.claimedAt, now });
+      const handedTurnTs = Number.isFinite(d.wakeTurnTs) ? d.wakeTurnTs : null;
+      const late = d.status === 'unconfirmed';
+      if (late && Number.isFinite(openTs) && (handedTurnTs === null || openTs > handedTurnTs)) continue;
+      const opened = !late && (this.wakeOpened.get(sessionId) ?? -Infinity) > d.claimedAt;
+      const verdict = wakeConfirm({ marked: false, woke: woke.has(d.id), handedTurnTs, turnTs, opened, resting, handedAt: d.claimedAt, now });
       if (verdict === 'woken') { d.status = 'woken'; changed = true; }
       else if (verdict === 'unconfirmed' && d.status === 'claimed') { d.status = 'unconfirmed'; delete d.wakeAt; delete d.wakeAck; changed = true; }
     }

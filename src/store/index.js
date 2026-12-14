@@ -1931,7 +1931,8 @@ export class Index extends EventEmitter {
    * clock against itself — closes the waiter; an answer the desk takes for its Stop's own, written late, does not
    * (wakeLateAnswer, with the time of the newest record that opened a turn: W4-WAKE-1). A directive handed to it, or one
    * whose wake went unconfirmed, is woken or unconfirmed as wakeConfirm reads the waiter's word, the transcript and
-   * whether the session rests again (F2). Costs nothing for a session with none of these.
+   * whether the session rests again (F2) — an unconfirmed one only on a newer answer no named record opened (FA-2).
+   * Costs nothing for a session with none of these.
    * @returns {boolean} whether anything changed
    */
   observeWake(e) {
@@ -1950,7 +1951,7 @@ export class Index extends EventEmitter {
     if (handed) {
       let rests = false;
       try { rests = resting(inferStatus(s, this.statusCtx(e, this.agentRows(e)))); } catch { rests = false; }
-      changed = desk.confirmWake(e.id, { woke: new Set(e.hook.woke), turnTs, resting: rests }) || changed;
+      changed = desk.confirmWake(e.id, { woke: new Set(e.hook.woke), turnTs, openTs: num(s.lastTurnOpenTs), resting: rests }) || changed;
     }
     return changed;
   }
