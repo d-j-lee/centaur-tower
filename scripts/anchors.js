@@ -47,28 +47,48 @@ export function unknownCommands(markdown, commands) {
 }
 
 /**
- * The versions a markdown document names as this project's releases, as {line, version}, in this project's places only:
- * centaur-tower#v<version> (a marketplace pinned to a tag) and centaur-tower/releases/(tag|download)/v<version>, anywhere,
- * code blocks too; and v<x.y.z> in the text — inline code included, fenced code not — outside a URL and a link target.
- * Another project's version is not read: in a URL (nodejs.org/dist/v22.12.0/…), after `/`, `@`, `#`, `=` or `:`
- * (actions/checkout@v4.2.2, tag/v2.47.1.windows.1, (#v2-계획)), or glued to a letter, digit, dot or hyphen
- * (`dev1.2.3`, `node-v22.12.0`). Neither is a Node major (`v22`) or a bare version (`2.1.335`). The version ends before a
- * word after a hyphen (`v0.5.1-only` is 0.5.1) unless it is a pre-release: a number or alpha, beta, rc, pre, preview,
- * next, canary, dev or nightly, with numbers or dotted parts after (`-rc.1`, `-beta`, `-0`).
+ * The versions a markdown document names as this project's releases, as {line, version}, in this project's places only.
+ * Anywhere, code blocks too: centaur-tower#v<version> and centaur-tower@v<version> (a marketplace or a package pinned to a
+ * tag; also after .git, as a git URL writes it), centaur-tower/releases/(tag|download)/v<version>, and the first path
+ * segment that is v<x.y.z> under centaur-tower/, within its first seven (archive/refs/tags/v<x.y.z>.zip or .tar.gz, the
+ * Source code a release carries; tree/ or blob/ at the tag; a bound, so that a line costs no more than its length). In
+ * the text — inline code included, fenced code not — v<x.y.z> outside a URL and a link target. Another project's version
+ * is not read: in a URL (nodejs.org/dist/v22.12.0/…), after `/`, `@`, `#`, `=` or `:` (actions/checkout@v4.2.2,
+ * tag/v2.47.1.windows.1, (#v2-계획), node:v22.1.0, --branch=v1.2.3 — which may be this project's too: nothing in the
+ * words says, so it is not read either), or glued to a letter, digit, dot or hyphen (`dev1.2.3`, `node-v22.12.0`). Neither is a Node major (`v22`), a bare version (`2.1.335`), a segment that only starts
+ * with a version (`compare/v0.4.0...v0.5.0`) or another repository whose name starts with centaur-tower. The version ends
+ * before a word after a hyphen (`v0.5.1-only` is 0.5.1) unless it is a pre-release: a number or alpha, beta, rc, pre,
+ * preview, next, canary, dev or nightly, with numbers or dotted parts after (`-rc.1`, `-beta`, `-0`) — not an archive's
+ * extension (`.zip`, `.tar.gz`). Fenced code is what CommonMark fences (fenceOf).
  */
-const PRE_RELEASE = String.raw`(?:-(?:\d[0-9A-Za-z]*|(?:alpha|beta|rc|pre|preview|next|canary|dev|nightly)\d*)(?![A-Za-z])(?:\.[0-9A-Za-z]+)*)?`;
-const OWN_PIN = new RegExp(String.raw`(?<![\p{L}\p{N}_-])centaur-tower(?:#|/releases/(?:tag|download)/)v(\d+(?:\.\d+)*${PRE_RELEASE})`, 'gu');
-const TEXT_PIN = new RegExp(String.raw`(?<![\p{L}\p{N}_.\-/@#=:\\+~%&?$])v(\d+\.\d+\.\d+(?:\.\d+)*${PRE_RELEASE})`, 'gu');
+const PRE_RELEASE = String.raw`(?:-(?:\d[0-9A-Za-z]*|(?:alpha|beta|rc|pre|preview|next|canary|dev|nightly)\d*)(?![A-Za-z])(?:\.(?!(?:zip|tar|tgz|gz)(?![0-9A-Za-z]))[0-9A-Za-z]+)*)?`;
+const REF = String.raw`\d+(?:\.\d+)*${PRE_RELEASE}`;
+const FULL = String.raw`\d+\.\d+\.\d+(?:\.\d+)*${PRE_RELEASE}`;
+// Where a path segment ends: the address does, or the next segment, query or fragment starts, or an archive's extension,
+// or a full stop that ends the sentence.
+const SEGMENT_END = String.raw`(?=$|[/?#\s)\]>"'\x60<,;!|*]|\.(?:zip|tar\.gz|tgz)(?![\p{L}\p{N}])|\.(?=$|[\s)\]>"'\x60<,;!|*]))`;
+const OWN_PIN = new RegExp(String.raw`(?<![\p{L}\p{N}_-])centaur-tower(?:(?:\.git)?[#@]v(${REF})|/releases/(?:tag|download)/v(${REF})|(?:/[^\s/?#()<>\[\]"'\x60]+){0,6}?/v(${FULL})${SEGMENT_END})`, 'gu');
+const TEXT_PIN = new RegExp(String.raw`(?<![\p{L}\p{N}_.\-/@#=:\\+~%&?$])v(${FULL})`, 'gu');
 const NOT_TEXT = /[a-z][a-z0-9+.-]*:\/\/\S*|\]\([^)]*\)/gi;   // a URL; a link's target
+// A fence (CommonMark 0.31, Fenced code blocks): three or more backticks or tildes, at any indentation here, since list
+// items are not followed; a backtick fence's info string has no backtick. It closes on the same character, at least as
+// many, with nothing after them but spaces, and one that never closes runs to the end of the document.
+const FENCE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+/** The fence a line opens, as {char, length}, or null. */
+function fenceOf(text) {
+  const m = FENCE.exec(text);
+  return m === null || (m[1][0] === '`' && m[2].includes('`')) ? null : { char: m[1][0], length: m[1].length };
+}
+const closes = (text, open) => { const m = FENCE.exec(text); return m !== null && m[1][0] === open.char && m[1].length >= open.length && m[2].trim() === ''; };
 export function versionPins(markdown) {
   const out = [];
-  let fenced = false;
+  let open = null;
   markdown.split(/\r?\n/).forEach((text, i) => {
-    const fence = /^\s*(```|~~~)/.test(text);
+    let fence = false;
+    if (open) { if (closes(text, open)) { open = null; fence = true; } } else if ((open = fenceOf(text))) fence = true;
     const found = [...text.matchAll(OWN_PIN)];
-    if (!fence && !fenced) found.push(...text.replace(NOT_TEXT, (m) => ' '.repeat(m.length)).matchAll(TEXT_PIN));
-    for (const m of found.sort((a, b) => a.index - b.index)) out.push({ line: i + 1, version: m[1] });
-    if (fence) fenced = !fenced;
+    if (!fence && !open) found.push(...text.replace(NOT_TEXT, (m) => ' '.repeat(m.length)).matchAll(TEXT_PIN));
+    for (const m of found.sort((a, b) => a.index - b.index)) out.push({ line: i + 1, version: m[1] ?? m[2] ?? m[3] });
   });
   return out;
 }

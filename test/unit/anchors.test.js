@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { tmpDir } from '../helpers.js';
+import { tmpDir, growth } from '../helpers.js';
 import { slugOf, anchorsOf, unknownCommands, versionPins } from '../../scripts/anchors.js';
 
 const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -120,6 +120,67 @@ test('versionPins: another project\'s version in a URL, a ref or a link target i
     '(Releases에 그 판이 아직 없을 때의 받기는 [설치와 첫 실행](../README.md#설치와-첫-실행)). 태그 `v0.5.1`에 고정한 등록은 갱신해도 그 태그에 머문다.',
   ].join('\n');
   assert.deepEqual(versionPins(today).map((p) => `${p.line}:${p.version}`), ['1:0.5.1', '2:0.5.1', '3:0.5.1', '4:0.5.1', '5:0.5.1']);
+});
+
+// A fence closes only on the character it opened with, at least as long, with nothing after it but spaces, and runs to the
+// end of the document when it never closes (CommonMark 0.31, Fenced code blocks): a ```` fence that shows a ``` block, or
+// a ~~~ fence that holds ```, keeps everything inside it code, and the text after it is read again.
+test('versionPins: fenced code ends where CommonMark ends it, not on any line that starts with ``` or ~~~', () => {
+  const pins = (md) => versionPins(md).map((p) => `${p.line}:${p.version}`);
+  // [document, pins] — each fence holds a git checkout v1.2.3 that is another project's, and text after it names v0.5.1
+  const rows = [
+    [['````md', '```', 'git checkout v1.2.3', '```', '````', 'then v0.5.1 in the text'], ['6:0.5.1']],
+    [['~~~', '```', 'git checkout v1.2.3', '~~~', 'then v0.5.1'], ['5:0.5.1']],
+    [['```', '~~~', 'git checkout v1.2.3', '```', 'then v0.5.1'], ['5:0.5.1']],
+    // a closing fence has no info string; a longer one closes; one that is shorter does not
+    [['```', '```js', 'git checkout v1.2.3', '```', 'then v0.5.1'], ['5:0.5.1']],
+    [['```', 'git checkout v1.2.3', '`````', 'then v0.5.1'], ['4:0.5.1']],
+    [['````', 'git checkout v1.2.3', '```', 'still code: v1.2.3', '````', 'then v0.5.1'], ['6:0.5.1']],
+    // a backtick fence's info string has no backtick: such a line is a code span in the text, and fences nothing
+    [['```x``` then v0.5.1', 'and v0.5.1 again'], ['1:0.5.1', '2:0.5.1']],
+    // a fence that never closes runs to the end: this project's own tag is still read there, the text form is not
+    [['then v0.5.1', '```', 'git checkout v1.2.3', 'claude plugin marketplace add d-j-lee/centaur-tower#v0.5.1', 'v0.4.0'], ['1:0.5.1', '4:0.5.1']],
+    // indented, as in a list item; the closing fence may be indented differently
+    [['1. step', '   ```bash', '   git checkout v1.2.3', '   ```', '   then v0.5.1'], ['5:0.5.1']],
+  ];
+  for (const [lines, want] of rows) assert.deepEqual(pins(lines.join('\n')), want, lines.join(' / '));
+});
+
+// This repository's address names a release in more places than the two above: the Source code archive GitHub attaches to
+// a release (archive/refs/tags/v….zip, .tar.gz), a tree or a file at the tag, a git URL's #ref and an owner/repo@ref. Any
+// path segment that is v<x.y.z> under centaur-tower/ is read, anywhere; another project's address, a link target on another
+// site, a segment that only starts with a version and fenced text are not.
+test('versionPins: this repository\'s archive, tree, blob, .git# and @ forms name its release; other projects\' versions stay unread', () => {
+  const pins = (md) => versionPins(md).map((p) => `${p.line}:${p.version}`);
+  const ours = [
+    'https://github.com/d-j-lee/centaur-tower/archive/refs/tags/v0.5.1.zip',
+    '[Source code (tar.gz)](https://github.com/d-j-lee/centaur-tower/archive/refs/tags/v0.5.1.tar.gz)',
+    '<https://github.com/d-j-lee/centaur-tower/tree/v0.5.1>, https://github.com/d-j-lee/centaur-tower/blob/v0.5.1/README.md',
+    '`npm i -g git+https://github.com/d-j-lee/centaur-tower.git#v0.5.1`, d-j-lee/centaur-tower@v0.5.1',
+    '```', 'git clone --branch v1.2.3 https://github.com/d-j-lee/centaur-tower/tree/v0.5.1', '```',
+    'https://github.com/d-j-lee/centaur-tower/tree/v0.5.1.',
+  ].join('\n');
+  assert.deepEqual(pins(ours), ['1:0.5.1', '2:0.5.1', '3:0.5.1', '3:0.5.1', '4:0.5.1', '4:0.5.1', '6:0.5.1', '8:0.5.1']);
+  const others = [
+    'https://github.com/d-j-lee/centaur-tower-extras/tree/v1.2.3 and centaur-towers/tree/v1.2.3',
+    'https://github.com/other/thing/archive/refs/tags/v1.2.3.zip, [notes](https://example.com/centaur/v1.2.3)',
+    'https://github.com/d-j-lee/centaur-tower/blob/main/docs/v2-plan.md, …/centaur-tower/compare/v0.4.0...v0.5.0',
+    'https://nodejs.org/dist/v22.12.0/node-v22.12.0-x64.msi, actions/checkout@v4.2.2',
+    '```', 'git checkout v1.2.3', '```',
+  ].join('\n');
+  assert.deepEqual(pins(others), []);
+  // Only the first seven segments after centaur-tower/ are looked at: a line of many of them costs no more than its length.
+  assert.deepEqual(pins('https://github.com/d-j-lee/centaur-tower/a/b/c/d/e/f/v1.2.3, https://github.com/d-j-lee/centaur-tower/a/b/c/d/e/f/g/v1.2.3'), ['1:1.2.3']);
+  const took = growth('centaur-tower/'.repeat(80_000), 'centaur-tower/'.repeat(20_000), versionPins);
+  assert.ok(took.ok, took.detail);
+});
+
+// In the text, a v<x.y.z> glued after `:` or `=` is another tool's ref as often as this project's (`node:v22.1.0`,
+// `tag=v1.2.3`), and nothing in the words tells `--branch=v0.5.1` of this repository from that of another: it is not read,
+// and CLAUDE.md says so, so README and GUIDE write the current version with a space before it instead.
+test('versionPins: a v<x.y.z> glued after : or = is not read, as CLAUDE.md says', () => {
+  assert.deepEqual(versionPins('태그:v0.5.1, `git clone --branch=v0.5.1`, image: node:v22.1.0, tag=v1.2.3'), []);
+  assert.deepEqual(versionPins('태그: v0.5.1, `git clone --branch v0.5.1`').map((p) => p.version), ['0.5.1', '0.5.1']);
 });
 
 /** A throwaway checkout with what scripts/check.js reads, at version `version`, and the two documents given. */

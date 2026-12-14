@@ -1997,8 +1997,10 @@ define('invoke-pester', 'test');
 // written) or the project's default ones: Clean and Restore alone build nothing, and neither do its version, its help, the
 // preprocessed project (-pp) or the list of targets (-ts). -getTargetResult builds the targets it reports on as -target does,
 // along with any others, so its names join the list. -getProperty and -getItem write out values after evaluating the
-// project and build nothing, unless a target is built as well.
-const MSBUILD_TARGETS = /^(?:--?|\/\/?)(?:t(?:arget)?|gettargetresult):(.*)$/is;
+// project and build nothing, unless a target is built as well. A target switch that names no target — no `:`, or nothing but
+// separators after it — is a switch missing the value it requires, and MSBuild stops on it before anything is built (for -t
+// and -target, MSB1004: Microsoft Learn; -getTargetResult, which takes target names the same way, is read alike: not run here).
+const MSBUILD_TARGETS = /^(?:--?|\/\/?)(?:t(?:arget)?|gettargetresult)(?::(.*))?$/is;
 const MSBUILD_NO_BUILD = set('clean restore');
 const MSBUILD_STOPS = /^(?:--?|\/\/?)(?:ver(?:sion)?|h(?:elp)?|\?|pp|preprocess|ts|targets)(?::.*)?$/is;
 const MSBUILD_EVALUATES = /^(?:--?|\/\/?)get(?:property|item)(?::.*)?$/is;
@@ -2006,23 +2008,28 @@ const MSBUILD_EVALUATES = /^(?:--?|\/\/?)get(?:property|item)(?::.*)?$/is;
 function msbuild(words) {
   if (words.some((w) => MSBUILD_STOPS.test(w))) return 'other';
   if (words.some((w) => MSBUILD_EVALUATES.test(w)) && !words.some((w) => MSBUILD_TARGETS.test(w))) return 'other';
-  const targets = words.flatMap((w) => { const m = MSBUILD_TARGETS.exec(w); return m ? m[1].split(/[,;]/).filter(Boolean) : []; });
+  const lists = words.flatMap((w) => { const m = MSBUILD_TARGETS.exec(w); return m ? [(m[1] ?? '').split(/[,;]/).filter(Boolean)] : []; });
+  if (lists.some((names) => !names.length)) return 'other';
+  const targets = lists.flat();
   return targets.length && targets.every((t) => MSBUILD_NO_BUILD.has(t.toLowerCase())) ? 'other' : 'build';
 }
 define('msbuild', (c) => msbuild(c.argv.slice(1)));
 // dotnet build is `dotnet msbuild -restore` and hands MSBuild the switches it does not read itself (Microsoft Learn, dotnet
-// build). Its own -t|--target takes the targets after `:`, `=` or a space (System.CommandLine) and passes them on as -target.
+// build). Its own -t|--target takes the targets after `:`, `=` or a space (System.CommandLine) and passes them on as -target;
+// with no value — nothing after it, or an option next — it is refused, read here as the -target: that names none.
 const DOTNET_TARGET = /^(?:-t|--target)(?:[:=](.*))?$/s;
 function dotnetBuild(rest) {
   const words = [];
   for (let i = 0; i < rest.length; i += 1) {
     const m = DOTNET_TARGET.exec(rest[i]);
     if (m === null) words.push(rest[i]);
-    else words.push(`-target:${m[1] ?? rest[(i += 1)] ?? ''}`);
+    else if (m[1] !== undefined) words.push(`-target:${m[1]}`);
+    else words.push(`-target:${rest[i + 1] === undefined || rest[i + 1].startsWith('-') ? '' : rest[(i += 1)]}`);
   }
   return msbuild(words);
 }
-define('dotnet', (c) => (c.sub === 'msbuild' ? msbuild(c.rest) : c.sub === 'build' ? dotnetBuild(c.rest) : c.sub === 'test' ? 'test' : 'other'));
+// dotnet test's -t is its --list-tests (Microsoft Learn, dotnet test with VSTest): it lists the tests and runs none. After build it is --target.
+define('dotnet', (c) => (c.sub === 'msbuild' ? msbuild(c.rest) : c.sub === 'build' ? dotnetBuild(c.rest) : c.sub === 'test' ? (c.rest.includes('-t') ? 'other' : 'test') : 'other'));
 define('swift', (c) => (c.sub === 'test' ? (c.rest[0] === 'list' ? 'other' : 'test') : c.sub === 'build' ? 'build' : 'other'));   // swift test list: the names only
 define('bazel mix flutter', bySub({ test: 'test' }));
 define('deno', bySub({ test: 'test', check: 'typecheck', lint: 'lint' }));
@@ -2124,7 +2131,7 @@ const V_IS_VERBOSE = set('ctest mvn gradle');            // elsewhere -V prints 
 const OWN_STOPS = new Map(Object.entries({
   tsc: set('-v'), eslint: set('-v'), jest: set('-v'), ctest: set('-N'), tox: set('-l -a --listenvs --listenvs-all'), nox: set('-l'),
   mvn: set('-v -version -help'),                                    // the version or the usage, whatever goals follow
-  dotnet: set('-t'), swift: set('-l'),                              // --list-tests
+  swift: set('-l'),                                                 // --list-tests (dotnet test's -t: the dotnet rule)
   bazel: set('--nobuild --check_up_to_date --check_tests_up_to_date'),   // stops after the analysis, or only asks what is up to date
   // pytest 9.1, measured: each sets up, lists or shows, and runs no test (--cache-show takes a value after `=`)
   pytest: set('--setup-only --setuponly --setup-plan --setupplan --fixtures --funcargs --fixtures-per-test --markers --cache-show'),

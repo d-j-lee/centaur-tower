@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, growth, T0 } from '../helpers.js';
 import { running, pidIn, leftovers } from '../procs.js';
 import { statusLineInput } from '../../src/demo/fabricate.js';
-import { statusRows, runStatusline, setupSnippet, setupText, quoteFor, shellFor, runThen, refuseStatusline } from '../../src/cli/statusline.js';
+import { statusRows, runStatusline, setupSnippet, setupText, quoteFor, shellFor, runThen, refuseStatusline, centaurOnPath } from '../../src/cli/statusline.js';
 import { paint, cells, strip } from '../../src/cli/term.js';
 import { setLang, t } from '../../web/js/i18n.js';
 import { accountWords, fleetLine, fleetPlan, STATE_GLYPH } from '../../web/js/words.js';
@@ -825,7 +825,8 @@ test('--setup: the settings.json entry for each shell, with forward slashes and 
     ['linux', CACHED_POSIX, false, null, `node ${CACHED_POSIX} statusline`, ['sl.setup.pluginCache']],
     ['linux', CACHED_POSIX, true, null, 'centaur statusline'],
     ['win32', CACHED, false, null, `node ${CACHED.replace(/\\/g, '/')} statusline`, ['sl.setup.pluginCache']],
-    ['win32', CACHED, true, null, `node ${CACHED.replace(/\\/g, '/')} statusline`, ['sl.setup.pluginCacheOnPath']],
+    ['win32', CACHED, 'centaur.cmd', null, `node ${CACHED.replace(/\\/g, '/')} statusline`, ['sl.setup.pluginCacheOnPath']],
+    ['win32', CACHED, 'centaur', null, `node ${CACHED.replace(/\\/g, '/')} statusline`, ['sl.setup.pluginCacheOnPathBare']],
   ];
   for (const [platform, binPath, onPath, existing, command, warned = []] of table) {
     const got = setupSnippet({ platform, binPath, onPath, existing });
@@ -839,7 +840,7 @@ test('--setup: the settings.json entry for each shell, with forward slashes and 
   // (the CI's install job runs both).
   for (const lang of ['ko', 'en']) {
     setLang(lang);
-    const [said] = setupSnippet({ platform: 'win32', binPath: CACHED, onPath: true }).warnings;
+    const [said] = setupSnippet({ platform: 'win32', binPath: CACHED, onPath: 'centaur.cmd' }).warnings;
     assert.match(said, /`centaur\.cmd statusline --setup`/, `${lang}: ${said}`);
     assert.doesNotMatch(said, /`centaur statusline/, `${lang}: ${said}`);
     assert.doesNotMatch(said, /npm i -g/, `${lang}: ${said}`);
@@ -871,6 +872,39 @@ test('--setup: the settings.json entry for each shell, with forward slashes and 
   assert.ok(setupSnippet({ platform: 'linux', binPath: '/home/O\u2019Neil/centaur/bin/centaur.js' }).command, 'bash alone reads it');
   // So is an existing line kept with --then, and a value carried from centaur's own entry.
   assert.equal(setupSnippet({ platform: 'win32', binPath: 'C:\\c\\bin\\centaur.js', existing: 'node C:/Users/O\u2018Neil/line.js' }).kept, false);
+});
+
+// The PATH's centaur is named as it is there: centaur.cmd, which runs where PowerShell blocks npm's centaur.ps1, when any
+// folder has it, else `centaur`, the name every other shim answers to — a centaur.exe, npm's centaur.ps1 or its sh script
+// for Git Bash — so the warning never names a file the PATH does not have.
+test('--setup names the centaur the PATH has: centaur.cmd when a folder has it, else centaur, and the warning says that one', () => {
+  const folders = (sets) => sets.map((names) => { const d = tmpDir('centaur-path-'); for (const n of names) fs.writeFileSync(path.join(d, n), ''); return d; });
+  const rows = [
+    // [platform, the files in each PATH folder in turn, the name]
+    ['win32', [['centaur', 'centaur.cmd', 'centaur.ps1']], 'centaur.cmd'],          // npm's three shims
+    ['win32', [['centaur.exe']], 'centaur'], ['win32', [['centaur']], 'centaur'], ['win32', [['centaur.ps1']], 'centaur'],
+    ['win32', [['centaur.exe'], ['centaur.cmd']], 'centaur.cmd'], ['win32', [['centaur.cmd'], ['centaur.exe']], 'centaur.cmd'],
+    ['win32', [['other.cmd'], []], null], ['win32', [], null],
+    ['linux', [['centaur']], 'centaur'], ['linux', [['centaur.cmd', 'centaur.exe', 'centaur.ps1']], null], ['darwin', [[], ['centaur']], 'centaur'],
+  ];
+  for (const [platform, sets, name] of rows) assert.equal(centaurOnPath({ PATH: folders(sets).join(path.delimiter) }, platform), name, `${platform} ${JSON.stringify(sets)}`);
+  // A folder named centaur.cmd is no command; Path is how Windows spells the variable.
+  const odd = tmpDir('centaur-path-');
+  fs.mkdirSync(path.join(odd, 'centaur.cmd'));
+  fs.writeFileSync(path.join(odd, 'centaur.exe'), '');
+  assert.equal(centaurOnPath({ PATH: odd }, 'win32'), 'centaur');
+  assert.equal(centaurOnPath({ Path: folders([['centaur.cmd']])[0] }, 'win32'), 'centaur.cmd');
+  const CACHED = 'C:\\Users\\me\\.claude\\plugins\\cache\\centaur\\centaur\\0.5.1\\bin\\centaur.js';
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const said = (onPath) => setupText({ platform: 'win32', onPath, binPath: CACHED, found: [] });
+    assert.match(said('centaur.cmd'), /`centaur\.cmd statusline --setup`/, `${lang}: centaur.cmd`);
+    const bare = said('centaur');
+    assert.match(bare, /`centaur statusline --setup`/, `${lang}: ${bare}`);
+    assert.doesNotMatch(bare, /centaur\.cmd|PowerShell[^.]*(?:막아도|blocks)/, `${lang}: ${bare}`);
+    assert.match(said(null), new RegExp(t('sl.setup.pluginCache').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), `${lang}: off the PATH`);
+  }
+  setLang('en');
 });
 
 test('--setup names the user\'s settings file as the platform writes it, and says to add only the key to a file that already has settings, in each language', async () => {
