@@ -12,7 +12,7 @@ Centaur Tower를 무엇으로 어떻게 확인했는지, 무엇을 한계로 받
 
 | 물음 | 확인한 범위 |
 |---|---|
-| 코드가 의도대로 계산하는가 | 단위 테스트, 터미널 그림, 실제 서버와 Chromium의 E2E가 측정 컨테이너와 Ubuntu·Windows의 CI에서 통과한다(수는 마지막 결과). Windows는 POSIX에만 있는 것을 건너뛴다 |
+| 코드가 의도대로 계산하는가 | 단위 테스트, 터미널 그림, 실제 서버와 Chromium의 E2E가 측정 컨테이너(Linux)와 CI에서 통과한다(수는 마지막 결과). 마지막 결과의 CI는 Ubuntu와 Windows에서 돌았고, 그 뒤로 CI는 Windows 러너에서만 돈다(D101). Windows는 POSIX에만 있는 것을 건너뛴다 |
 | 고친 결함이 되살아나지 않는가 | 감사에서 나온 결함마다 재현 스크립트가 있다. 0.4.0의 트리에서 54개 가운데 FIXED 49 · PARTIAL 5였고, 0.5.0의 코드로는 다시 돌리지 않았다. CI는 이것을 돌리지 않는다 |
 | 검사가 조용히 무력해지지 않는가 | 정합성 검사가 문구의 짝, 문서의 링크, 훅 코드와 판의 짝을 보고, 테스트가 0개 돌면 실패한다. 실측 스크립트의 단계마다 [실측 시나리오](#실측-시나리오)에 행이 있는지도 단위 테스트가 본다 |
 | 실제 Claude Code에서 제어 루프가 닿는가 | 2차 코드(d9b76fe)로 Claude Code 2.1.337에서 지시·게이트·보좌 세션의 열세 단계가 통과했다. 0.3.0, 0.4.0, 0.5.0으로는 아직이다. 0.5.0의 멈춤·답하기·깨우기·딥 링크는 실제 Claude Code에서 한 번도 돌지 않았다 |
@@ -58,7 +58,7 @@ Linux에서 root로 돌면 단위 테스트 하나를 건너뛴다: 읽기 전�
 | 독립 검증 | [아래](#독립-검증) | 작성자가 보지 못한 결함. 회귀와 원래 있던 결함의 구분, 새 테스트가 수정 없이 실패하는지 | 찾지 못한 결함이 없다는 것 |
 | 말뭉치 비교와 도구 대조 | 변경 전후의 커밋에서 테스트의 문자열 리터럴이나 실제 트랜스크립트의 명령을 Bash와 PowerShell로 읽어 게이트 판정과 명령 해석을 비교한다. 같은 줄을 실제 셸과 도구로 돌려 해석과 맞춘다(판은 아래) | 게이트가 묻던 줄이 지나가게 되지 않았는지, 증거가 검증됨 쪽으로 움직인 줄마다 이유가 있는지, 해석이 그 판의 도구와 맞는지 | 말뭉치에 없는 꼴, 설치되지 않은 도구, 다른 판 |
 | 감사 재현 스크립트 | `node test/audit/run.mjs` ([감사](#감사)) | 감사가 찾은 54건이 넘긴 체크아웃에서 그 입력과 가까운 변형으로 어떻게 판정되는지 | 감사가 보지 않은 곳. npm 스크립트와 CI는 이 스크립트를 돌리지 않는다([SEEDS](SEEDS.md) S15) |
-| CI | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). `main`으로의 push와 풀 리퀘스트마다 열 잡을 돌린다: `check`와 `render`를 ubuntu-latest·windows-latest × Node 22·26에서, `e2e`를 두 OS의 Node 26에서([D59](DECISIONS.md)). 단계는 bash로 돈다(Windows에서는 Git Bash). Windows E2E의 앞뒤에는 동적 포트와 예약 범위, 넌페이지드 풀, E2E 동안의 소켓 표를 재는 pwsh 단계가 있고, 실패해도 잡을 멈추지 않는다([흔들린 테스트](#흔들린-테스트)). 잡마다(`check` 30, `render` 15, `e2e` 30분), 보고가 싣는 로그를 쓰는 단계마다(정적 검사 5, 단위 테스트 12, 먼 시간대 10, 그림 10, E2E 20분) 시간 한도가 있다. Linux의 `check` 잡은 단위 테스트를 먼 시간대 둘(Pacific/Auckland, Etc/GMT+12)에서 한 번 더 돌려 따로 로그(`ci-unit-tz.log`)에 남긴다. 실패하면 풀 리퀘스트에 보고를 단다(D22) | 정합성 검사·단위 테스트·그림은 Windows 러너와 Node 22·26 두 줄에서, E2E는 Windows 러너에서도 통과한다 | 실제 Windows 데스크톱과 Claude Code, 사용자의 셸이 PowerShell인 환경, macOS(행렬에 없다), 영어 문구(`CENTAUR_LANG=en`)로 도는 잡, Windows의 시간대(TZ를 읽지 않는다), 감사 스크립트 |
+| CI | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). `main`으로의 push와 풀 리퀘스트마다 다섯 잡을 windows-latest에서 돌린다: `check`와 `render`를 Node 22·26에서, `e2e`를 Node 26에서([D59](DECISIONS.md), [D101](DECISIONS.md#d101-ci는-windows-러너에서만-돈다)). a8fc5e0까지는 ubuntu-latest에서도 같은 잡을 돌렸다. 단계는 bash로 돈다(Windows에서는 Git Bash). Windows E2E의 앞뒤에는 동적 포트와 예약 범위, 넌페이지드 풀, E2E 동안의 소켓 표를 재는 pwsh 단계가 있고, 실패해도 잡을 멈추지 않는다([흔들린 테스트](#흔들린-테스트)). 잡마다(`check` 45, `render` 15, `e2e` 30분), 보고가 싣는 로그를 쓰는 단계마다(정적 검사 5, 단위 테스트 12, 먼 시간대 20, 그림 10, E2E 20분) 시간 한도가 있다. `check` 잡은 단위 테스트를 먼 시간대 둘(Pacific/Auckland, Etc/GMT+12)에서 한 번 더 돌려 따로 로그(`ci-unit-tz.log`)에 남긴다. Windows는 `TZ`를 읽지 않아 러너의 시간대를 `Set-TimeZone`으로 바꾸고, Node가 읽는 오프셋을 확인한 뒤 돈다. 실패하면 풀 리퀘스트에 보고를 단다(D22) | 정합성 검사·단위 테스트·그림은 Windows 러너와 Node 22·26 두 줄에서, E2E는 Windows 러너에서도 통과한다 | 실제 Windows 데스크톱과 Claude Code, 사용자의 셸이 PowerShell인 환경, macOS와 Linux(행렬에 없다. Linux는 측정 컨테이너에서만), 영어 문구(`CENTAUR_LANG=en`)로 도는 잡, 감사 스크립트 |
 | 연결 실험 | [`.github/workflows/win-probe.yml`](../.github/workflows/win-probe.yml). `lab/win-probe` 가지로 push하면 돈다. 풀 리퀘스트에서는 돌지 않는다. windows-latest에서 루프백 연결을 `SO_RANDOMIZE_PORT`를 건 쪽과 걸지 않은 쪽으로 나눠 하고, 실패를 Winsock 오류별로 세어 미리 정한 규칙으로 판정한다(`scripts/sockets.js probe`) | 그 러너에서 그 옵션이 연결 실패를 내는지 | Chromium의 연결 방식 그대로인지(비동기 연결, 루프백의 빠른 실패), 사용자의 Windows 데스크톱 |
 
 해석을 실제 도구와 맞춘 판은 다음과 같다. 대조는 측정 컨테이너에서 했다. tmux는 2026-12-03(95fb55b), 나머지는 2026-12-02다.
@@ -161,6 +161,7 @@ PowerShell, cmd.exe, podman, kubectl, wsl, mysql·mariadb, sqlite3, clickhouse-c
 - **관제탑을 멈출 때의 경쟁.** `killAll`과 `server.close` 사이의 경쟁은 확인하지 않았다.
 - **assist E2E가 넘기는 끊김.** `assist.test.js`가 넘기는 `/api/stream`의 끊김 코드(`ERR_INCOMPLETE_CHUNKED_ENCODING`, `ERR_EMPTY_RESPONSE`, `ERR_FAILED`)는 Linux에서 본 것이다. Windows가 끊긴 스트림을 다른 코드(`ERR_CONNECTION_RESET` 같은 것)로 알리면 그 시험들은 Windows에서 실패한다. a1b833b와 4dc4978의 Windows E2E에서는 통과했다.
 - **증가율 가드와 출시 도구의 Windows.** `growth()`의 두 번째 보기가 CI 러너에서 흔들림을 줄이는지, 훅 닫힘 스크립트가 Windows의 연결(junction)과 경로에서 같은 판정을 내는지는 이 컨테이너에서만 봤다.
+- **Linux의 CI.** CI는 Windows 러너에서만 돈다(D101). POSIX에서만 도는 단위 테스트 18개는 커밋 전 측정 컨테이너의 `npm run check`로만, Linux의 그림과 E2E는 사람이 그 컨테이너에서 돌릴 때만 돈다. Windows 러너에서 시간대를 바꾸는 먼 시간대 실행은 이 결정을 담은 커밋의 CI에서 처음 돈다.
 - **감사 스크립트의 자동 실행.** npm 스크립트나 CI가 돌리지 않는다(S15). 고친 결함이 되살아나는지는 단위·E2E 테스트가 지키는 입력까지만 자동으로 확인된다.
 - **사람이 이 화면으로 실제로 더 잘 관제하는지.** 사용 평가는 하지 않았다. 설계 근거는 [CHARTER](CHARTER.md)에 있다.
 - **2차 최종 검증이 그리지 않은 화면.** 2차의 최종 검증은 실제 TTY와 브라우저로 그린 화면을 덮지 않았다. 그 검증의 CSS 발견은 코드만 읽은 것이다.

@@ -142,11 +142,29 @@ function report(script, logs) {
   // A function comes before any gh on the PATH: the real one is never run.
   const stub = 'gh() { printf \'%s\\n\' "$*" >> gh.calls; while [ $# -gt 0 ]; do if [ "$1" = --body-file ]; then cat "$2" > gh.body; fi; shift; done; }\n';
   fs.writeFileSync(path.join(dir, 'step.sh'), stub + script);
-  const env = { ...process.env, GH_TOKEN: 'x', TITLE: 'check (ubuntu-latest, node 22)', HEAD_SHA: '0123456789abcdef', PR_NUMBER: '7', GITHUB_REPOSITORY: 'o/r' };
+  const env = { ...process.env, GH_TOKEN: 'x', TITLE: 'check (windows-latest, node 22)', HEAD_SHA: '0123456789abcdef', PR_NUMBER: '7', GITHUB_REPOSITORY: 'o/r' };
   const r = spawnSync(BASH, ['--noprofile', '--norc', '-eo', 'pipefail', 'step.sh'], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
   const read = (f) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf8') : null);
   return { status: r.status, stderr: r.stderr, calls: read('gh.calls'), body: read('gh.body') ?? '' };
 }
+
+// The deployment the tower is written for is Windows (README), and the basics have been checked on both runners up to
+// 0.5.0. So CI runs on Windows runners alone (D101): check and render on both Node lines (D59), e2e on Node 26. Linux runs
+// in the container that runs `npm run check` before every commit.
+test('CI runs on Windows runners only (D101): check and render on Node 22 and 26, e2e on Node 26', () => {
+  const matrices = {};
+  let job = null;
+  for (const line of YML.split('\n')) {
+    const named = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    if (named) { job = named[1]; matrices[job] = {}; continue; }
+    const kv = job && /^ {8}(os|node): \[(.*)\]\s*$/.exec(line);
+    if (kv) matrices[job][kv[1]] = kv[2].split(',').map((v) => v.trim());
+  }
+  assert.deepEqual(matrices.check, { os: ['windows-latest'], node: ['22', '26'] });
+  assert.deepEqual(matrices.render, { os: ['windows-latest'], node: ['22', '26'] });
+  assert.deepEqual(matrices.e2e, { os: ['windows-latest'] });
+  assert.doesNotMatch(YML, /ubuntu|macos/i, 'no other runner anywhere in the workflow');
+});
 
 test('every job of the workflow has a report step that posts its failure on the pull request', () => {
   assert.deepEqual(Object.keys(JOBS), ['check', 'render', 'e2e']);
@@ -165,7 +183,7 @@ test('a report is posted however the job ended: no line of it ends the step firs
       // The static checks' failure is the check job's alone; the others' tests are their whole log.
       const shows = job === 'check' ? ending.shows : ending.shows.filter((s) => s !== 'sl.setup.x has no English' && !/TZ=|far /.test(s));
       for (const s of shows) if (!r.body.includes(s)) wrong.push(`${what}: the report does not show "${s.trim()}"`);
-      if (!(r.body.startsWith('**check (ubuntu-latest, node 22)** failed at `0123456`') && r.body.endsWith('```\n'))) wrong.push(`${what}: not a whole report: ${r.body.slice(0, 120)}`);
+      if (!(r.body.startsWith('**check (windows-latest, node 22)** failed at `0123456`') && r.body.endsWith('```\n'))) wrong.push(`${what}: not a whole report: ${r.body.slice(0, 120)}`);
     }
   }
   assert.deepEqual(wrong, []);
@@ -218,18 +236,33 @@ test('the unit tests run after the static checks whether those passed or failed,
 
 // A test that expects a bare "01:00" where the code rightly prints "12/14 01:00" fails only where local midnight falls
 // between a fixture's now and the hours after it, and CI's own zone is UTC: the third time that class came back. So the
-// ubuntu check jobs run the unit tests again under two far zones (Linux only: Windows does not read TZ), after the unit
-// tests and under the same condition, with a time limit of their own, each run's exit status deciding the step (not
-// tee's), and written to a log of their own the report quotes (ci-unit-tz.log), each under a line naming the zone.
-const FAR_ZONES = ['Pacific/Auckland', 'Etc/GMT+12'];
-test('the ubuntu check jobs run the unit tests again in far time zones, after the unit tests: each run decides the step, and the report quotes what it wrote', { skip: BASH ? false : 'no bash here' }, () => {
+// check jobs run the unit tests again under two far zones, after the unit tests and under the same condition, with a time
+// limit of their own, each run's exit status deciding the step (not tee's), and written to a log of their own the report
+// quotes (ci-unit-tz.log), each under a line naming the zone. CI runs on Windows (D101), which does not read TZ: the step
+// sets the runner's own zone (Set-TimeZone, with the Windows id of each zone), checks that Node reads the offset of that
+// zone for 2026-12-14 before it runs the tests there (a zone that did not take fails the step, rather than passing in
+// UTC), and leaves the runner in UTC.
+const FAR_ZONES = [['Pacific/Auckland', 'New Zealand Standard Time', -780], ['Etc/GMT+12', 'Dateline Standard Time', 720]];
+const ZONE_NAMES = FAR_ZONES.map(([zone]) => zone);
+/**
+ * Bash stubs for running the far-zone step here: `pwsh` sets $ZONE from the Windows id it is given (and appends the id
+ * to zones.txt), `node -p` answers the offset of $ZONE (`offsets` may give a wrong one for a zone), and any other `node`
+ * call runs `body`.
+ */
+const zoneStubs = ({ offsets = {}, body }) => {
+  const ids = FAR_ZONES.map(([zone, id]) => `'${id}') ZONE='${zone}';;`).join(' ');
+  const offs = FAR_ZONES.map(([zone, , off]) => `'${zone}') echo ${offsets[zone] ?? off};;`).join(' ');
+  return `pwsh() { local id; id="$(printf %s "$*" | sed -n "s/.*Set-TimeZone -Id '\\([^']*\\)'.*/\\1/p")"; printf '%s\\n' "$id" >> zones.txt; case "$id" in ${ids} UTC) ZONE='';; *) ZONE="?$id";; esac; }\n`
+    + `node() { if [ "$1" = -p ]; then case "$ZONE" in ${offs} *) echo 0;; esac; return 0; fi; ${body}; }\n`;
+};
+test('the check jobs run the unit tests again in far time zones on Windows, after the unit tests: the zone is set and checked, each run decides the step, and the report quotes what it wrote', { skip: BASH ? false : 'no bash here' }, () => {
   const steps = JOBS.check;
   const unitAt = steps.findIndex((s) => field(s, 'name') === 'unit tests');
-  const farAt = steps.findIndex((s) => FAR_ZONES.every((z) => (runOf(s) ?? '').includes(z)));
+  const farAt = steps.findIndex((s) => ZONE_NAMES.every((z) => (runOf(s) ?? '').includes(z)));
   assert.ok(unitAt >= 0 && farAt > unitAt, `the far-zone step (${farAt}) comes after the unit tests (${unitAt})`);
   const far = steps[farAt];
   const cond = condOf(far);
-  assert.match(cond, /runner\.os == 'Linux'/, cond);
+  assert.match(cond, /runner\.os == 'Windows'/, cond);
   assert.ok(cond.includes(condOf(steps[unitAt])), `the unit tests' own condition too: ${cond}`);
   assert.ok(Number.isInteger(parseInt(field(far, 'timeout-minutes') ?? '', 10)), 'a time limit of its own');
   assert.equal(field(far, 'shell'), 'bash');
@@ -237,23 +270,34 @@ test('the ubuntu check jobs run the unit tests again in far time zones, after th
   assert.match(run, /\btee -a ci-unit-tz\.log\b/, 'it writes a log of its own');
   assert.doesNotMatch(run, /\bci-unit\.log\b/, 'not the UTC run\'s, whose tail the report quotes');
   assert.ok(REPORTS.check.includes('ci-unit-tz.log'), 'the report quotes it');
-  // As GitHub runs it, with a stub `node` that says which zone it ran in and fails in one of them, or in none.
-  const runIn = (failIn) => {
+  // As GitHub runs it, with the stubs: `node` says which zone it ran in and fails in one of them, or in none.
+  const runIn = ({ failIn = 'none', offsets = {} } = {}) => {
     const dir = tmpDir('centaur-ci-');
-    const stub = `node() { printf 'ran %s in %s\\n' "$*" "$TZ"; if [ "$TZ" = "${failIn}" ]; then echo 'not ok 7 - expected 01:00'; return 1; fi; echo '# fail 0'; }\n`;
-    fs.writeFileSync(path.join(dir, 'step.sh'), stub + run);
-    const r = spawnSync(BASH, ['--noprofile', '--norc', '-eo', 'pipefail', 'step.sh'], { cwd: dir, encoding: 'utf8', timeout: 60_000 });
-    return { status: r.status, log: fs.existsSync(path.join(dir, 'ci-unit-tz.log')) ? fs.readFileSync(path.join(dir, 'ci-unit-tz.log'), 'utf8') : '' };
+    const body = `printf 'ran %s in %s\\n' "$*" "$ZONE"; if [ "$ZONE" = "${failIn}" ]; then echo 'not ok 7 - expected 01:00'; return 1; fi; echo '# fail 0'`;
+    fs.writeFileSync(path.join(dir, 'step.sh'), zoneStubs({ offsets, body }) + run);
+    const env = { ...process.env };
+    delete env.TZ;
+    const r = spawnSync(BASH, ['--noprofile', '--norc', '-eo', 'pipefail', 'step.sh'], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
+    const read = (f) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf8') : '');
+    return { status: r.status, log: read('ci-unit-tz.log'), zones: read('zones.txt').trim().split('\n') };
   };
-  const clean = runIn('none');
+  const clean = runIn();
   assert.equal(clean.status, 0, clean.log);
-  for (const zone of FAR_ZONES) {
+  assert.deepEqual(clean.zones, [...FAR_ZONES.map(([, id]) => id), 'UTC'], 'each zone set in turn, then the runner back in UTC');
+  for (const zone of ZONE_NAMES) {
     assert.ok(clean.log.includes(`ran scripts/test.js unit in ${zone}`), `${zone}: ${clean.log}`);
-    assert.ok(clean.log.includes(zone) && clean.log.indexOf(zone) < clean.log.indexOf(`unit in ${zone}`), `a line names ${zone} before its run`);
-    const failed = runIn(zone);
+    assert.ok(clean.log.includes(`--- TZ=${zone}`) && clean.log.indexOf(`--- TZ=${zone}`) < clean.log.indexOf(`unit in ${zone}`), `a line names ${zone} before its run`);
+    const failed = runIn({ failIn: zone });
     assert.notEqual(failed.status, 0, `${zone} failed: the step fails`);
     assert.ok(failed.log.includes('not ok 7 - expected 01:00'), 'and the log the report quotes shows the failure');
-    assert.ok(FAR_ZONES.every((z) => failed.log.includes(`unit in ${z}`)), 'the other zone still runs');
+    assert.ok(ZONE_NAMES.every((z) => failed.log.includes(`unit in ${z}`)), 'the other zone still runs');
+    // The zone did not take (Node still reads UTC there): the step fails, says so in the log, and runs no tests in it.
+    const untaken = runIn({ offsets: { [zone]: 0 } });
+    assert.notEqual(untaken.status, 0, `${zone} did not take: the step fails`);
+    assert.ok(!untaken.log.includes(`unit in ${zone}`), `no tests run in ${zone} while the runner is not in it: ${untaken.log}`);
+    assert.match(untaken.log, new RegExp(`${zone.replace(/[/+]/g, '\\$&')}[^\\n]*offset 0`), 'the log names the zone and the offset Node read');
+    assert.ok(ZONE_NAMES.filter((z) => z !== zone).every((z) => untaken.log.includes(`unit in ${z}`)), 'the other zone still runs');
+    assert.equal(untaken.zones.at(-1), 'UTC', 'and the runner is left in UTC');
   }
 });
 
@@ -265,7 +309,7 @@ test('the ubuntu check jobs run the unit tests again in far time zones, after th
 test('the far-zone runs write a log of their own, quoted in a section of its own: the unit tests\' tail still shows where the UTC run stopped, and a far zone\'s failure is named with its zone', { skip: BASH ? false : 'no bash here' }, () => {
   const steps = JOBS.check;
   const unit = runOf(steps.find((s) => field(s, 'name') === 'unit tests'));
-  const far = runOf(steps.find((s) => FAR_ZONES.every((z) => (runOf(s) ?? '').includes(z))));
+  const far = runOf(steps.find((s) => ZONE_NAMES.every((z) => (runOf(s) ?? '').includes(z))));
   /**
    * The three steps one after another: `utc` the UTC run's stream and its exit status (124: stopped at its limit), `zones`
    * each far zone's stream and status. Returns the report's body, and the part of it under each section's heading.
@@ -275,9 +319,9 @@ test('the far-zone runs write a log of their own, quoted in a section of its own
     fs.writeFileSync(path.join(dir, 'ci-report.log'), '  ok   syntax  231 files\n');
     fs.writeFileSync(path.join(dir, 'utc.tap'), utc.tap);
     for (const [zone, z] of Object.entries(zones)) fs.writeFileSync(path.join(dir, `${zone.replace('/', '_')}.tap`), z.tap);
-    const node = `node() { if [ -n "$TZ" ]; then f="$(printf %s "$TZ" | tr / _).tap"; cat "$f"; case "$TZ" in ${Object.entries(zones).map(([z, v]) => `${z}) return ${v.status};;`).join(' ')} esac; fi; cat utc.tap; return ${utc.status}; }\n`;
+    const node = zoneStubs({ body: `if [ -n "$ZONE" ]; then f="$(printf %s "$ZONE" | tr / _).tap"; cat "$f"; case "$ZONE" in ${Object.entries(zones).map(([z, v]) => `'${z}') return ${v.status};;`).join(' ')} esac; fi; cat utc.tap; return ${utc.status}` });
     const gh = 'gh() { while [ $# -gt 0 ]; do if [ "$1" = --body-file ]; then cat "$2" > gh.body; fi; shift; done; }\n';
-    const env = { ...process.env, GH_TOKEN: 'x', TITLE: 'check (ubuntu-latest, node 22)', HEAD_SHA: '0123456789abcdef', PR_NUMBER: '7', GITHUB_REPOSITORY: 'o/r' };
+    const env = { ...process.env, GH_TOKEN: 'x', TITLE: 'check (windows-latest, node 22)', HEAD_SHA: '0123456789abcdef', PR_NUMBER: '7', GITHUB_REPOSITORY: 'o/r' };
     delete env.TZ;
     for (const [name, script] of [['unit.sh', node + unit], ['far.sh', node + far], ['report.sh', gh + REPORTS.check]]) {
       fs.writeFileSync(path.join(dir, name), script);
@@ -289,14 +333,14 @@ test('the far-zone runs write a log of their own, quoted in a section of its own
     return { body, unit: unitAt < 0 ? '' : body.slice(unitAt, farAt > unitAt ? farAt : undefined), far: farAt < 0 ? '' : body.slice(farAt) };
   };
   const pass = (zone) => ({ tap: tap(passing.map((l) => l.replace(/passes/, `passes in ${zone}`))), status: 0 });
-  const zonesPass = Object.fromEntries(FAR_ZONES.map((z) => [z, pass(z)]));
+  const zonesPass = Object.fromEntries(ZONE_NAMES.map((z) => [z, pass(z)]));
   const wrong = [];
   // (a) The UTC run failed, the far zones passed: the unit tests' section shows the failure and ends where the UTC run
   // ended, with no far zone in it; the far zones' section names each zone and its passing summary.
   const a = job({ tap: tap([...passing, ...notOk(31, 'the words of the new states', 'expected 01:00 actual 12/14 01:00')]), status: 1 }, zonesPass);
   if (!a.unit.includes('not ok 31 - the words of the new states')) wrong.push(`(a) the UTC failure is not under the unit tests: ${a.unit.slice(0, 200)}`);
   if (!a.unit.includes('# fail 1') || /TZ=|passes in /.test(a.unit)) wrong.push(`(a) the unit tests' section does not end where the UTC run ended: ${a.unit.slice(-300)}`);
-  for (const z of FAR_ZONES) if (!a.far.includes(`--- TZ=${z}`)) wrong.push(`(a) the far zones' section does not name ${z}: ${a.far.slice(0, 300)}`);
+  for (const z of ZONE_NAMES) if (!a.far.includes(`--- TZ=${z}`)) wrong.push(`(a) the far zones' section does not name ${z}: ${a.far.slice(0, 300)}`);
   // (b) The UTC run never ended (stopped at its limit), the far zones passed: the tail shows where it stopped.
   const b = job({ tap: tap([...passing, '# Subtest: cockpit i, words, Ctrl+S'], { end: false }), status: 124 }, zonesPass);
   if (!b.unit.includes('# Subtest: cockpit i, words, Ctrl+S') || /TZ=|passes in |# fail 0/.test(b.unit)) wrong.push(`(b) the unit tests' tail does not show where the UTC run stopped: ${b.unit.slice(-300)}`);

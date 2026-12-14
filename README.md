@@ -126,7 +126,7 @@ claude plugin install centaur@centaur-tower
 
 - 설정 디렉터리는 `~/.claude`, 상태 디렉터리는 `~/.centaur`다. 다른 상태 디렉터리를 쓰면 `export CENTAUR_HOME=/path/to/state`를 Claude Code를 띄우는 셸에도 준다.
 - WSL 안에서 Claude Code를 돌리면 관제탑도 WSL 안에서 띄운다. 훅이 WSL의 상태 디렉터리로 관제탑을 찾기 때문이다.
-- macOS와 WSL에서는 아무것도 돌려 보지 않았다. CI는 Ubuntu와 Windows 러너뿐이다.
+- macOS와 WSL에서는 아무것도 돌려 보지 않았다. CI는 Windows 러너뿐이고([D101](docs/DECISIONS.md#d101-ci는-windows-러너에서만-돈다)), Linux에서는 커밋 전의 검사가 돈다.
 
 </details>
 
@@ -599,7 +599,7 @@ Claude Code 터미널 옆 창에서, 그 세션의 작업 폴더에서 친다. �
 
 ## 검증
 
-CI가 Ubuntu와 Windows에서 `npm run check`(무엇을 보는지는 [ARCHITECTURE](docs/ARCHITECTURE.md#자기-관찰-p9)), `npm run render`(터미널 화면의 바이트를 헤드리스 터미널에 그려 읽는다), `npm run e2e`(실제 서버와 Chromium)를 돌린다. 감사에서 나온 결함마다 `test/audit`에 재현 스크립트가 있다. 고치거나 기여하려면 [CLAUDE.md](CLAUDE.md)의 규칙과 명령부터 본다.
+CI가 Windows에서 `npm run check`(무엇을 보는지는 [ARCHITECTURE](docs/ARCHITECTURE.md#자기-관찰-p9)), `npm run render`(터미널 화면의 바이트를 헤드리스 터미널에 그려 읽는다), `npm run e2e`(실제 서버와 Chromium)를 돌린다. 감사에서 나온 결함마다 `test/audit`에 재현 스크립트가 있다. 고치거나 기여하려면 [CLAUDE.md](CLAUDE.md)의 규칙과 명령부터 본다.
 
 이 판을 어디까지 믿어도 되는지는 [VERIFICATION의 첫 절](docs/VERIFICATION.md#이-판을-믿어도-되나)이 한 화면으로 말한다. 이 판의 훅이 실제 Claude Code에서 돌았는지, 멈춤 · 답하기 · 깨우기 · 터미널 열기를 실제 Claude Code에서 재 봤는지, 실제 Windows 데스크톱과 macOS와 마켓플레이스 설치 길과 팀 배포에서 무엇을 돌려 봤는지, 사람이 이 화면으로 더 잘 관제하는지를 잰 적이 있는지가 거기에 있다.
 
