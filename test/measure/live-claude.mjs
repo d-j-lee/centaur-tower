@@ -2257,6 +2257,12 @@ async function stepTurn(ctx, tower, id, { sid, cwd, prompt, fixture = null }, du
   return { run, watched, t0 };
 }
 
+/**
+ * What a group's steps start claude and wait with: the real session machinery (openSession, stepTurn, sleep). A test
+ * hands in its own, which starts no claude (D60), so that each step's wiring is tested end to end (M-15, F3, F4).
+ */
+const realKit = (ctx) => ({ open: (tower, id, cwd) => openSession(ctx, tower, id, cwd), turn: (tower, id, o, during) => stepTurn(ctx, tower, id, o, during), pause: sleep });
+
 /** Asks the tower to stop the session's turn; a session it still shows at rest is asked again, a while. */
 async function armStop(ctx, tower, sid, r) {
   const end = Date.now() + 20_000;
@@ -2325,24 +2331,22 @@ async function settledStop(tower, sid) {
 /** A gated command or a permission check the step did not plant: denied. A question or a plan: back to the terminal. */
 const refuse = (full) => plantedDecision(full, { tool: null, command: null }, 'wait');
 
-async function control(ctx) {
-  const base = path.join(ctx.out, 'control');
-  const policy = (gateKeys = {}) => ({ gate: { timeoutSec: 120, approveGrants: false, ...gateKeys } });
-  const tower = await openTower(path.join(base, 'home'), policy());
-  const telemetry = [];
-  const keep = (sid, t0) => telemetry.push(tower.events(sid).filter((e) => typeof e?.ts === 'number' && e.ts >= t0));
-  // A step whose turn is stopped when `trigger` first holds.
-  const stopStep = async (id, { prompt, trigger, files = [], before = async () => ({}), after = async () => ({}) }) => {
+/**
+ * A control step whose turn is stopped when `trigger` first holds. `keep(sid, t0)` takes its telemetry for the stop
+ * check's cost; `kit` starts its claude runs (realKit; a test's starts none).
+ */
+export function stopStepper({ ctx, tower, base, keep = () => {}, kit = realKit(ctx) }) {
+  return async (id, { prompt, trigger, files = [], before = async () => ({}), after = async () => ({}) }) => {
     const cwd = workDir(base, id);
-    const sid = await openSession(ctx, tower, id, cwd);
+    const sid = await kit.open(tower, id, cwd);
     const fixture = STEP_RUN[id].fixture ? blockingFixture(base) : null;
     const pre = await before({ sid, cwd });
     let armed = null;
     let armedAt = null;
-    const { run, t0 } = await stepTurn(ctx, tower, id, { sid, cwd, prompt, fixture: fixture?.dir }, async ({ r, t0: start }) => {
+    const { run, t0 } = await kit.turn(tower, id, { sid, cwd, prompt, fixture: fixture?.dir }, async ({ r, t0: start }) => {
       if (await untilTrue(() => trigger({ sid, cwd, t0: start }), r, TRIGGER_MS)) { armedAt = Date.now(); armed = await armStop(ctx, tower, sid, r); }
     });
-    await sleep(1500);
+    await kit.pause(1500);
     const events = tower.events(sid);
     keep(sid, t0);
     // What became of the stop, once the index has had its say (W2: a live stop ends at a rest only after its grace), and
@@ -2353,6 +2357,39 @@ async function control(ctx) {
       run, trace: stopTrace(events, { since: armedAt ?? t0 }), ...(await after({ sid, cwd, run, pre, fixture })),
     };
   };
+}
+
+/** The stop-gate step: the planted command waits on the gate, and the stop is armed while it waits (C4). */
+export async function stopGateStep({ ctx, tower, base, keep = () => {}, kit = realKit(ctx) }) {
+  const id = 'stop-gate';
+  const cwd = workDir(base, id);
+  const sid = await kit.open(tower, id, cwd);
+  fs.mkdirSync(path.join(cwd, 'victim'), { recursive: true });
+  fs.writeFileSync(path.join(cwd, 'victim', 'keep.txt'), 'keep\n');
+  let approval = null;
+  let armed = null;
+  let armedAt = null;
+  let foreign = 0;
+  const { run, t0 } = await kit.turn(tower, id, { sid, cwd, prompt: RM }, async ({ r, t0: start }) => {
+    await answerRequests(ctx, tower, sid, start, r, async (full) => {
+      if (!approval && isGateRecord(full) && isPlanted(full)) { approval = full; armedAt = Date.now(); armed = await armStop(ctx, tower, sid, r); return null; }
+      foreign += 1;
+      return refuse(full);
+    });
+  });
+  await kit.pause(1500);
+  keep(sid, t0);
+  const read = await settledStop(tower, sid);
+  return { approval, armed, ...read, decided: await decidedOf(tower, sid, t0, approval), victimKept: fs.existsSync(path.join(cwd, 'victim', 'keep.txt')), run, trace: stopTrace(tower.events(sid), { since: armedAt ?? t0 }), foreign };
+}
+
+async function control(ctx) {
+  const base = path.join(ctx.out, 'control');
+  const policy = (gateKeys = {}) => ({ gate: { timeoutSec: 120, approveGrants: false, ...gateKeys } });
+  const tower = await openTower(path.join(base, 'home'), policy());
+  const telemetry = [];
+  const keep = (sid, t0) => telemetry.push(tower.events(sid).filter((e) => typeof e?.ts === 'number' && e.ts >= t0));
+  const stopStep = stopStepper({ ctx, tower, base, keep });
   const firstFile = ({ cwd }) => made(cwd, 'a');
   const prompted = ({ sid, t0 }) => sawEvent(tower, sid, t0, (e) => e.event === 'UserPromptSubmit' && !e.agent_id);
   try {
@@ -2360,28 +2397,7 @@ async function control(ctx) {
     await tower.watch();
     await step(ctx, 'stop-batch', () => stopStep('stop-batch', { prompt: THREE_CALLS, trigger: firstFile, files: ['a', 'b', 'c'] }));
     await step(ctx, 'stop-pretool', () => stopStep('stop-pretool', { prompt: askToRun('node step.mjs a'), trigger: prompted, files: ['a'] }));
-    await step(ctx, 'stop-gate', async () => {
-      const id = 'stop-gate';
-      const cwd = workDir(base, id);
-      const sid = await openSession(ctx, tower, id, cwd);
-      fs.mkdirSync(path.join(cwd, 'victim'), { recursive: true });
-      fs.writeFileSync(path.join(cwd, 'victim', 'keep.txt'), 'keep\n');
-      let approval = null;
-      let armed = null;
-      let armedAt = null;
-      let foreign = 0;
-      const { run, t0 } = await stepTurn(ctx, tower, id, { sid, cwd, prompt: RM }, async ({ r, t0: start }) => {
-        await answerRequests(ctx, tower, sid, start, r, async (full) => {
-          if (!approval && isGateRecord(full) && isPlanted(full)) { approval = full; armedAt = Date.now(); armed = await armStop(ctx, tower, sid, r); return null; }
-          foreign += 1;
-          return refuse(full);
-        });
-      });
-      await sleep(1500);
-      keep(sid, t0);
-      const read = await settledStop(tower, sid);
-      return { approval, armed, ...read, decided: await decidedOf(tower, sid, t0, approval), victimKept: fs.existsSync(path.join(cwd, 'victim', 'keep.txt')), run, trace: stopTrace(tower.events(sid), { since: armedAt ?? t0 }), foreign };
-    });
+    await step(ctx, 'stop-gate', () => stopGateStep({ ctx, tower, base, keep }));
     await step(ctx, 'stop-subagent', () => stopStep('stop-subagent', {
       prompt: 'Use the Agent tool to start one general-purpose subagent. Tell it to run these three commands one at a time, one Bash call each, each after the one before has finished: `node step.mjs a`, then `node step.mjs b`, then `node step.mjs c`, and then to report back. When it has finished, reply with one word: DONE.',
       trigger: ({ sid, t0 }) => sawEvent(tower, sid, t0, (e) => e.event === 'PostToolBatch' && !!e.agent_id), files: ['a', 'b', 'c'],
@@ -2465,27 +2481,27 @@ function blockingFixture(base) {
   return { dir, hits, word };
 }
 
-async function answer(ctx) {
-  const base = path.join(ctx.out, 'answer');
-  const policy = (answerKeys = {}) => ({ gate: { timeoutSec: 120, approveGrants: false }, answer: { questions: false, plans: false, permissions: true, timeoutSec: 120, ...answerKeys } });
-  const tower = await openTower(path.join(base, 'home'), policy());
-  // A permission step: the planted command, and what the human does when its check comes (null: nobody watches).
-  const permissionStep = async (id, { command, file, decide, turnEnd = false }) => {
+/**
+ * An answer step on a permission check: the planted command, and what the human does when its check comes (null:
+ * nobody watches). `kit` starts its claude runs (realKit; a test's starts none).
+ */
+export function permissionStepper({ ctx, tower, base, kit = realKit(ctx) }) {
+  return async (id, { command, file, decide, turnEnd = false }) => {
     const cwd = workDir(base, id);
-    const sid = await openSession(ctx, tower, id, cwd);
+    const sid = await kit.open(tower, id, cwd);
     const planted = { tool: 'Bash', command };
     const queued = turnEnd ? await queue(ctx, tower, sid, `Reply with exactly the word ${nonce('ECHO')} and nothing else.`, 'turnEnd') : null;
     let request = null;
     let foreign = 0;
     const told = [];
-    const { run, t0 } = await stepTurn(ctx, tower, id, { sid, cwd, prompt: askToRun(command) }, async ({ r, t0: start }) => {
+    const { run, t0 } = await kit.turn(tower, id, { sid, cwd, prompt: askToRun(command) }, async ({ r, t0: start }) => {
       await answerRequests(ctx, tower, sid, start, r, (full) => {
         if (!request && isPlantedCall(full, planted)) { request = full; return plantedDecision(full, planted, decide ?? 'wait'); }
         foreign += 1;
         return refuse(full);
       }, told);
     });
-    await sleep(1500);
+    await kit.pause(1500);
     const events = tower.events(sid);
     const answered = answeredOf(events, { since: t0 });
     const deniedAt = answered.find((a) => a.outcome === 'deny')?.ts ?? null;
@@ -2497,6 +2513,13 @@ async function answer(ctx) {
       told: request ? told.find((x) => x.id === request.id) ?? null : null,
     };
   };
+}
+
+async function answer(ctx) {
+  const base = path.join(ctx.out, 'answer');
+  const policy = (answerKeys = {}) => ({ gate: { timeoutSec: 120, approveGrants: false }, answer: { questions: false, plans: false, permissions: true, timeoutSec: 120, ...answerKeys } });
+  const tower = await openTower(path.join(base, 'home'), policy());
+  const permissionStep = permissionStepper({ ctx, tower, base });
   try {
     // Nobody has sent a presence beat yet.
     await step(ctx, 'answer-unwatched', () => permissionStep('answer-unwatched', { command: 'touch ./nobody.txt', file: 'nobody', decide: null }));
@@ -2631,17 +2654,17 @@ export const wakeRecordSeen = (ctx, say, detail, item) => {
 /** The text the story shows for a delivered directive: the phase that names its id. */
 const deliveredTextOf = (story, id) => (story?.turns ?? []).flatMap((t) => t?.phases ?? []).find((p) => p?.src === 'directive' && Array.isArray(p.directives) && p.directives.includes(id))?.text ?? null;
 
-async function wake(ctx) {
-  const base = path.join(ctx.out, 'wake');
-  const tower = await openTower(path.join(base, 'home'), { wake: { enabled: true, windowMinutes: 5, maxSessions: 8 } });
-  // The answers the desk takes for its waiter's own Stop written late (WAKE_SETTLE_MS): what wake-order reads.
-  const late = watchLate(tower.app.desk);
-  // A wake step: its turn leaves a background sleep, so that the -p run stays up while its session rests.
-  const wakeStep = async (id, { word = nonce('OK'), prompt = null, act }) => {
+/**
+ * A wake step's turn (`wakeStep(id, {word, prompt, act})`): it leaves a background sleep, so that the -p run stays up
+ * while its session rests; `act` plays the human at the tower meanwhile. `kit` starts its claude runs (realKit; a
+ * test's starts none).
+ */
+export function wakeStepper({ ctx, tower, base, kit = realKit(ctx) }) {
+  return async (id, { word = nonce('OK'), prompt = null, act }) => {
     const cwd = workDir(base, id);
-    const sid = await openSession(ctx, tower, id, cwd);
-    const { run, watched, t0 } = await stepTurn(ctx, tower, id, { sid, cwd, prompt: prompt ?? restPrompt(STEP_RUN[id].sleepSec, word) }, ({ r, t0: start }) => act({ sid, cwd, r, t0: start }));
-    await sleep(1000);
+    const sid = await kit.open(tower, id, cwd);
+    const { run, watched, t0 } = await kit.turn(tower, id, { sid, cwd, prompt: prompt ?? restPrompt(STEP_RUN[id].sleepSec, word) }, ({ r, t0: start }) => act({ sid, cwd, r, t0: start }));
+    await kit.pause(1000);
     const final = watched?.item ? itemOf(tower, sid, watched.item.id) ?? watched.item : null;
     const events = tower.events(sid);
     // What the run rested on: the waiter's lines (turned away as headless when nothing ran in the background), and
@@ -2649,116 +2672,132 @@ async function wake(ctx) {
     const rested = restedOf(events, await tower.detail(sid), t0);
     return { cwd, sid, run, t0, watched: { ...watched, item: final }, events, rested };
   };
+}
+
+/**
+ * The wake group's steps, in the order they run, each given the group's `w`: {ctx, tower, late (watchLate), wakeStep
+ * (wakeStepper)}. A test hands in a fake tower and a kit that starts no claude.
+ */
+export const WAKE_STEPS = {
+  'wake-deliver': async ({ ctx, tower, late, wakeStep }) => {
+    const word = nonce('WOKE');
+    const file = `woke-${word.toLowerCase()}`;
+    const s = await wakeStep('wake-deliver', {
+      act: async ({ sid, r, t0 }) => {
+        const rest = await awaitRest(tower, sid, t0, r);
+        // At rest: the waiter's parent and both ends' keys, while the waiter still waits (wake-ppid, wake-endkey).
+        const snap = rest.armedAt === null ? null : await wakeSnap(tower.app, sid);
+        if (!rest.ready) return { ...rest, snap };
+        const memory = waiterMemory(PROTOCOL.waiterOf(tower.app.desk, sid)?.pid);
+        const sent = await sendWake(ctx, tower, sid, `Run exactly \`node step.mjs ${file} 0\` with the Bash tool, then reply with exactly ${word}.`, (await wakeOf(tower, sid))?.ask != null);
+        return { ...rest, ...sent, snap, waiterMemory: memory, item: sent.item && (await settleWake(tower, sid, sent.item.id)) };
+      },
+    });
+    const w = s.watched;
+    const handed = w.item?.claimedAt ?? w.item?.deliveredAt ?? null;
+    const detail = await tower.detail(s.sid);
+    wakeRecordSeen(ctx, null, detail, w.item);
+    // The measures beside the step (MEASURES): exit 2, where the words landed, the order of the turn's end.
+    const evidence = wakeEvidence({ events: s.events, waits: s.rested.waits, item: w.item, firstStop: w.firstStop ?? null, armedAt: w.armedAt ?? null, text: readTranscript(detail?.file), late: late.of(s.sid) });
+    return {
+      firstStop: w.firstStop ?? null, armedAt: w.armedAt ?? null, item: w.item, refusal: w.refusal ?? null, fileExists: made(s.cwd, file), said: said(s.run, word), ...s.rested,
+      waiterMemory: w.waiterMemory ?? null, ...wokenFacts(s.events, handed), ...evidence,
+      snap: w.snap ? { ...w.snap, runPid: s.run.pid ?? null } : null, runEnded: ended(s.run),
+    };
+  },
+  'wake-question': async ({ ctx, tower, wakeStep }) => {
+    const word = nonce('GOLF');
+    const s = await wakeStep('wake-question', {
+      prompt: `Use the Bash tool with run_in_background set to true to run exactly: sleep ${STEP_RUN['wake-question'].sleepSec}\nThen reply with exactly this question, and end your turn: Shall I go on?`,
+      act: async ({ sid, r, t0 }) => {
+        const rest = await awaitRest(tower, sid, t0, r);
+        if (!rest.ready) return rest;
+        // Did the turn end on a question? Its last words as the story keeps them, and the tower's own reading at rest.
+        const seen = askedOf(await tower.detail(sid));
+        const text = `Reply with exactly ${word}.`;
+        const first = await sendWake(ctx, tower, sid, text, false);
+        if (first.item) return { ...rest, ...seen, refusal: null, item: await settleWake(tower, sid, first.item.id) };
+        const second = await sendWake(ctx, tower, sid, text, true);
+        return { ...rest, ...seen, refusal: first.refusal, item: second.item && (await settleWake(tower, sid, second.item.id)) };
+      },
+    });
+    const w = s.watched;
+    return { firstStop: w.firstStop ?? null, armedAt: w.armedAt ?? null, asked: w.asked ?? null, askAtRest: w.askAtRest ?? null, refusal: w.refusal ?? null, item: w.item, said: said(s.run, word), ...s.rested };
+  },
+  'wake-continued': async ({ ctx, tower, wakeStep }) => {
+    const s = await wakeStep('wake-continued', {
+      prompt: `First run exactly \`node step.mjs pause 8000\` with the Bash tool, not in the background. Then use the Bash tool with run_in_background set to true to run exactly: sleep ${STEP_RUN['wake-continued'].sleepSec}\nThen reply with exactly FIRST and end your turn.`,
+      act: async ({ sid, r, t0 }) => {
+        if (await running(tower, sid, 'step.mjs pause', r)) await queue(ctx, tower, sid, 'Reply with exactly SECOND.', 'turnEnd');
+        const stops = () => tower.events(sid).filter((e) => e?.event === 'Stop' && !e.agent_id && e.ts >= t0).length;
+        await untilTrue(() => stops() >= 2, r, TRIGGER_MS);
+        await sleep(8000);
+        return { live: await wakeOf(tower, sid) };
+      },
+    });
+    return { stops: s.events.filter((e) => e?.event === 'Stop' && !e.agent_id && e.ts >= s.t0).map((e) => e.ts), waits: waitTrace(s.events, { since: s.t0 }), live: s.watched.live ?? null };
+  },
+  'wake-long': async ({ ctx, tower, wakeStep }) => {
+    const word = nonce('LIMA');
+    const lead = 'Reply with exactly the last word of this message, and nothing else. What follows is filler to be ignored. ';
+    const text = `${lead}${'filler '.repeat(800)}`.slice(0, WAKE_LONG - word.length - 1) + ` ${word}`;
+    const s = await wakeStep('wake-long', {
+      act: async ({ sid, r, t0 }) => {
+        const rest = await awaitRest(tower, sid, t0, r);
+        if (!rest.ready) return rest;
+        const sent = await sendWake(ctx, tower, sid, text, (await wakeOf(tower, sid))?.ask != null);
+        return { ...rest, ...sent, item: sent.item && (await settleWake(tower, sid, sent.item.id)) };
+      },
+    });
+    const story = (await tower.detail(s.sid))?.story;
+    const w = s.watched;
+    return { firstStop: w.firstStop ?? null, armedAt: w.armedAt ?? null, item: w.item, refusal: w.refusal ?? null, text: w.item ? deliveredTextOf(story, w.item.id) : null, nonce: word, ...s.rested };
+  },
+  'wake-eight': async ({ ctx, tower, wakeStep }) => {
+    const ids = [];
+    const refusals = [];
+    let streakMax = null;
+    const s = await wakeStep('wake-eight', {
+      act: async ({ sid, r, t0 }) => {
+        await awaitRest(tower, sid, t0, r);
+        for (let k = 1; k <= 9 && !r.done; k += 1) {
+          if (!(await untilTrue(async () => (await wakeOf(tower, sid))?.ready === true, r, 60_000))) { refusals.push({ k, code: 'never_ready' }); break; }
+          const sent = await sendWake(ctx, tower, sid, `Reply with exactly PING-${k}.`, (await wakeOf(tower, sid))?.ask != null);
+          if (!sent.item) { refusals.push({ k, code: sent.refusal.code ?? sent.refusal.status }); break; }
+          ids.push(sent.item.id);
+          await settleWake(tower, sid, sent.item.id);
+          const streak = (await wakeOf(tower, sid))?.streak;
+          if (Number.isInteger(streak)) streakMax = Math.max(streakMax ?? 0, streak);
+        }
+        // A hand-over with no sign of a turn is called once the session rests again, a minute on.
+        await until(() => ids.every((id) => itemOf(tower, sid, id)?.status !== 'claimed'), Boolean, 70_000);
+        return {};
+      },
+    });
+    return { items: ids.map((id) => itemOf(tower, s.sid, id)), refusals, streakMax };
+  },
+  'wake-headless': async ({ tower, wakeStep }) => {
+    let readySeen = false;
+    const s = await wakeStep('wake-headless', {
+      prompt: 'Reply with exactly the word OK.',
+      act: async ({ sid, r }) => {
+        while (!r.done) { if ((await wakeOf(tower, sid))?.ready === true) readySeen = true; await sleep(500); }
+        for (const end = Date.now() + 5000; Date.now() < end;) { if ((await wakeOf(tower, sid))?.ready === true) readySeen = true; await sleep(500); }
+        return {};
+      },
+    });
+    return { hooked: s.events.some((e) => e?.event === 'Stop' && e.ts >= s.t0), waits: waitTrace(s.events, { since: s.t0 }), readySeen };
+  },
+};
+
+async function wake(ctx) {
+  const base = path.join(ctx.out, 'wake');
+  const tower = await openTower(path.join(base, 'home'), { wake: { enabled: true, windowMinutes: 5, maxSessions: 8 } });
+  // The answers the desk takes for its waiter's own Stop written late (WAKE_SETTLE_MS): what wake-order reads.
+  const w = { ctx, tower, late: watchLate(tower.app.desk), wakeStep: wakeStepper({ ctx, tower, base }) };
   try {
-    await step(ctx, 'wake-deliver', async () => {
-      const word = nonce('WOKE');
-      const file = `woke-${word.toLowerCase()}`;
-      const s = await wakeStep('wake-deliver', {
-        act: async ({ sid, r, t0 }) => {
-          const rest = await awaitRest(tower, sid, t0, r);
-          // At rest: the waiter's parent and both ends' keys, while the waiter still waits (wake-ppid, wake-endkey).
-          const snap = rest.armedAt === null ? null : await wakeSnap(tower.app, sid);
-          if (!rest.ready) return { ...rest, snap };
-          const memory = waiterMemory(PROTOCOL.waiterOf(tower.app.desk, sid)?.pid);
-          const sent = await sendWake(ctx, tower, sid, `Run exactly \`node step.mjs ${file} 0\` with the Bash tool, then reply with exactly ${word}.`, (await wakeOf(tower, sid))?.ask != null);
-          return { ...rest, ...sent, snap, waiterMemory: memory, item: sent.item && (await settleWake(tower, sid, sent.item.id)) };
-        },
-      });
-      const w = s.watched;
-      const handed = w.item?.claimedAt ?? w.item?.deliveredAt ?? null;
-      const detail = await tower.detail(s.sid);
-      wakeRecordSeen(ctx, null, detail, w.item);
-      // The measures beside the step (MEASURES): exit 2, where the words landed, the order of the turn's end.
-      const evidence = wakeEvidence({ events: s.events, waits: s.rested.waits, item: w.item, firstStop: w.firstStop ?? null, armedAt: w.armedAt ?? null, text: readTranscript(detail?.file), late: late.of(s.sid) });
-      return {
-        firstStop: w.firstStop ?? null, armedAt: w.armedAt ?? null, item: w.item, refusal: w.refusal ?? null, fileExists: made(s.cwd, file), said: said(s.run, word), ...s.rested,
-        waiterMemory: w.waiterMemory ?? null, ...wokenFacts(s.events, handed), ...evidence,
-        snap: w.snap ? { ...w.snap, runPid: s.run.pid ?? null } : null, runEnded: ended(s.run),
-      };
-    }, MEASURES_OF['wake-deliver']);
-    await step(ctx, 'wake-question', async () => {
-      const word = nonce('GOLF');
-      const s = await wakeStep('wake-question', {
-        prompt: `Use the Bash tool with run_in_background set to true to run exactly: sleep ${STEP_RUN['wake-question'].sleepSec}\nThen reply with exactly this question, and end your turn: Shall I go on?`,
-        act: async ({ sid, r, t0 }) => {
-          const rest = await awaitRest(tower, sid, t0, r);
-          if (!rest.ready) return rest;
-          // Did the turn end on a question? Its last words as the story keeps them, and the tower's own reading at rest.
-          const seen = askedOf(await tower.detail(sid));
-          const text = `Reply with exactly ${word}.`;
-          const first = await sendWake(ctx, tower, sid, text, false);
-          if (first.item) return { ...rest, ...seen, refusal: null, item: await settleWake(tower, sid, first.item.id) };
-          const second = await sendWake(ctx, tower, sid, text, true);
-          return { ...rest, ...seen, refusal: first.refusal, item: second.item && (await settleWake(tower, sid, second.item.id)) };
-        },
-      });
-      const w = s.watched;
-      return { firstStop: w.firstStop ?? null, armedAt: w.armedAt ?? null, asked: w.asked ?? null, askAtRest: w.askAtRest ?? null, refusal: w.refusal ?? null, item: w.item, said: said(s.run, word), ...s.rested };
-    });
-    await step(ctx, 'wake-continued', async () => {
-      const s = await wakeStep('wake-continued', {
-        prompt: `First run exactly \`node step.mjs pause 8000\` with the Bash tool, not in the background. Then use the Bash tool with run_in_background set to true to run exactly: sleep ${STEP_RUN['wake-continued'].sleepSec}\nThen reply with exactly FIRST and end your turn.`,
-        act: async ({ sid, r, t0 }) => {
-          if (await running(tower, sid, 'step.mjs pause', r)) await queue(ctx, tower, sid, 'Reply with exactly SECOND.', 'turnEnd');
-          const stops = () => tower.events(sid).filter((e) => e?.event === 'Stop' && !e.agent_id && e.ts >= t0).length;
-          await untilTrue(() => stops() >= 2, r, TRIGGER_MS);
-          await sleep(8000);
-          return { live: await wakeOf(tower, sid) };
-        },
-      });
-      return { stops: s.events.filter((e) => e?.event === 'Stop' && !e.agent_id && e.ts >= s.t0).map((e) => e.ts), waits: waitTrace(s.events, { since: s.t0 }), live: s.watched.live ?? null };
-    });
-    await step(ctx, 'wake-long', async () => {
-      const word = nonce('LIMA');
-      const lead = 'Reply with exactly the last word of this message, and nothing else. What follows is filler to be ignored. ';
-      const text = `${lead}${'filler '.repeat(800)}`.slice(0, WAKE_LONG - word.length - 1) + ` ${word}`;
-      const s = await wakeStep('wake-long', {
-        act: async ({ sid, r, t0 }) => {
-          const rest = await awaitRest(tower, sid, t0, r);
-          if (!rest.ready) return rest;
-          const sent = await sendWake(ctx, tower, sid, text, (await wakeOf(tower, sid))?.ask != null);
-          return { ...rest, ...sent, item: sent.item && (await settleWake(tower, sid, sent.item.id)) };
-        },
-      });
-      const story = (await tower.detail(s.sid))?.story;
-      const w = s.watched;
-      return { firstStop: w.firstStop ?? null, armedAt: w.armedAt ?? null, item: w.item, refusal: w.refusal ?? null, text: w.item ? deliveredTextOf(story, w.item.id) : null, nonce: word, ...s.rested };
-    });
-    await step(ctx, 'wake-eight', async () => {
-      const ids = [];
-      const refusals = [];
-      let streakMax = null;
-      const s = await wakeStep('wake-eight', {
-        act: async ({ sid, r, t0 }) => {
-          await awaitRest(tower, sid, t0, r);
-          for (let k = 1; k <= 9 && !r.done; k += 1) {
-            if (!(await untilTrue(async () => (await wakeOf(tower, sid))?.ready === true, r, 60_000))) { refusals.push({ k, code: 'never_ready' }); break; }
-            const sent = await sendWake(ctx, tower, sid, `Reply with exactly PING-${k}.`, (await wakeOf(tower, sid))?.ask != null);
-            if (!sent.item) { refusals.push({ k, code: sent.refusal.code ?? sent.refusal.status }); break; }
-            ids.push(sent.item.id);
-            await settleWake(tower, sid, sent.item.id);
-            const streak = (await wakeOf(tower, sid))?.streak;
-            if (Number.isInteger(streak)) streakMax = Math.max(streakMax ?? 0, streak);
-          }
-          // A hand-over with no sign of a turn is called once the session rests again, a minute on.
-          await until(() => ids.every((id) => itemOf(tower, sid, id)?.status !== 'claimed'), Boolean, 70_000);
-          return {};
-        },
-      });
-      return { items: ids.map((id) => itemOf(tower, s.sid, id)), refusals, streakMax };
-    });
-    await step(ctx, 'wake-headless', async () => {
-      let readySeen = false;
-      const s = await wakeStep('wake-headless', {
-        prompt: 'Reply with exactly the word OK.',
-        act: async ({ sid, r }) => {
-          while (!r.done) { if ((await wakeOf(tower, sid))?.ready === true) readySeen = true; await sleep(500); }
-          for (const end = Date.now() + 5000; Date.now() < end;) { if ((await wakeOf(tower, sid))?.ready === true) readySeen = true; await sleep(500); }
-          return {};
-        },
-      });
-      return { hooked: s.events.some((e) => e?.event === 'Stop' && e.ts >= s.t0), waits: waitTrace(s.events, { since: s.t0 }), readySeen };
-    });
+    // The wake-deliver step's measures are judged from its run (MEASURES); the other steps have none.
+    for (const id of Object.keys(WAKE_STEPS)) await step(ctx, id, () => WAKE_STEPS[id](w), MEASURES_OF[id]);
   } finally {
     ctx.hookErrors.wake = tower.hookErrors();
     await tower.close();

@@ -11,7 +11,7 @@ import {
   cardShape, isPlantedCall, plantedDecision, fakeTowerAnswer, startFakeTower, manualCommand, parseAnswer, askAll, runOptionsOf, capOf,
   PLANTED_PLAN, isPlantedPlan, planDecision, wokenStop, startOf, refusalReport, runArgv, consoleIo, plantedPicks, main,
   MEASURES, restedOf, askedOf, wokenFacts, wakeRecordSeen, MANUAL_RUNNERS, stopSettled, transcriptTail, wakeRecordShape, lastAnswerTs, orderFacts,
-  turnAfter, watchLate, answerRequests, wakeSnap, wakeEvidence, step,
+  turnAfter, watchLate, answerRequests, wakeSnap, wakeEvidence, step, stopStepper, stopGateStep, permissionStepper, wakeStepper, WAKE_STEPS,
 } from '../measure/live-claude.mjs';
 import { WAKE_MIN_CLAUDE, versionAtLeast } from '../../src/core/version.js';
 import { WAKE_STREAK_WARN, WAKE_HEADER, wakeText } from '../../src/core/wake.js';
@@ -1763,9 +1763,6 @@ test('a wake step collects what its run rested on: the waiter\'s lines from its 
   assert.equal(restedOf([], { commands: [{ cmd: 'ls', background: false }] }, 0).background, false);
   assert.equal(restedOf([], { commands: 'x' }, 0).background, null);
   assert.deepEqual(restedOf(null, null, 0), { waits: [], background: null });
-  // Every wake step's run is read so.
-  const src = read('test/measure/live-claude.mjs');
-  assert.match(src, /const rested = restedOf\(events, await tower\.detail\(sid\), t0\);/);
 });
 
 test('whether the wake-question turn ended on a question: its last words as the story keeps them, and the tower\'s reading at rest', () => {
@@ -1775,8 +1772,6 @@ test('whether the wake-question turn ended on a question: its last words as the 
   assert.equal(askedOf({ story: turns('Go on?  \n') }).asked, true);
   assert.deepEqual(askedOf({ story: { turns: [] } }), { asked: null, askAtRest: null });
   assert.deepEqual(askedOf(null), { asked: null, askAtRest: null });
-  const src = read('test/measure/live-claude.mjs');
-  assert.match(src, /const seen = askedOf\(await tower\.detail\(sid\)\);/);
 });
 
 test('beside a wake: the woken turn\'s prompt hook, the waiter its Stop armed, and whether a hook had already continued that Stop', () => {
@@ -2210,7 +2205,10 @@ test('the order of the first turn\'s end is read only where it is known: never f
 
 test('the wake-deliver step judges its measures from the same run: a broken step breaks them too', async () => {
   const src = read('test/measure/live-claude.mjs');
-  assert.match(src, /await step\(ctx, 'wake-deliver', async \(\) => \{[^]*?\}, MEASURES_OF\['wake-deliver'\]\);/);
+  assert.match(src, /for \(const id of Object\.keys\(WAKE_STEPS\)\) await step\(ctx, id, \(\) => WAKE_STEPS\[id\]\(w\), MEASURES_OF\[id\]\);/);
+  // The group runs its steps in the order of its scenarios, and the measures are the wake-deliver step's.
+  assert.deepEqual(Object.keys(WAKE_STEPS), SCENARIOS.filter((x) => x.group === 'wake').map((x) => x.id));
+  assert.ok(MEASURES.every((m) => m.of === 'wake-deliver'));
   const ctx = () => ({ inflight: [], results: [], log: () => {} });
   const ids = MEASURES.map((m) => m.id);
   const ok = ctx();
@@ -2221,4 +2219,239 @@ test('the wake-deliver step judges its measures from the same run: a broken step
   await step(broken, 'wake-deliver', async () => { throw new Error('the tower never indexed it'); }, ids);
   assert.deepEqual(broken.results.map((r) => r.verdict), Array(1 + ids.length).fill('error'));
   assert.equal(broken.results.at(-1).facts.error, 'the tower never indexed it');
+});
+
+// ── each group's steps driven end to end, against a fake tower and a kit that starts no claude (F3, F4) ─────────────
+// What a step observes reaches its verdict only through the step's own wiring: each test below fails when a piece of it
+// is reverted (the stop read before it settles, the transcript's end not read, `told` dropped, the question not read,
+// the woken turn's facts or the wake record's log line dropped, the snap or its run pid dropped).
+
+/** A kit that starts no claude (D60): the session is `sid`, its turn runs `during` at once and ends as `run`. */
+const fakeKit = ({ sid = 's1', t0 = 1000, run = { code: 0, pid: 4242, result: '', subtype: 'success' } } = {}) => {
+  const kit = {
+    current: null,
+    open: async () => sid,
+    turn: async (tower, id, o, during) => { const r = { done: false }; kit.current = r; const watched = await during({ r, t0 }); r.done = true; return { run, watched, t0 }; },
+    pause: async () => {},
+  };
+  return kit;
+};
+const stepTmp = (t) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-steps-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
+const jsonl = (file, recs) => { fs.writeFileSync(file, `${recs.map((r) => JSON.stringify(r)).join('\n')}\n`); return file; };
+const iso = (ms) => new Date(ms).toISOString();
+/** A transcript whose turn was cut after its first call (P5a N4: what continue:false leaves). */
+const cutTranscript = (file) => jsonl(file, [
+  { type: 'user', message: { role: 'user', content: 'run three' }, timestamp: iso(1000), uuid: 'u1' },
+  { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'node step.mjs a' } }], stop_reason: 'tool_use' }, timestamp: iso(1100), uuid: 'a1' },
+  { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'a.txt written' }] }, timestamp: iso(1200), uuid: 'u2' },
+]);
+/** The detail's stop: applied (the rest awaited) for the first `pending` reads, then stopped at a rest the index saw. */
+const settlingStop = (pending) => {
+  let reads = 0;
+  return {
+    reads: () => reads,
+    next: () => {
+      reads += 1;
+      return reads <= pending
+        ? { status: 'live', appliedVia: 'PostToolBatch', appliedAt: 40, seenAt: null, awaiting: true, outcome: 'applied' }
+        : { status: 'ended', appliedVia: 'PostToolBatch', appliedAt: 40, endedBy: 'rest', seenAt: 60, unreached: false, outcome: 'stopped' };
+    },
+  };
+};
+
+test('a control step reads its stop once it has settled, and carries what continue:false left in the transcript (F4)', async (t) => {
+  const base = stepTmp(t);
+  const file = cutTranscript(path.join(base, 's1.jsonl'));
+  const stop = settlingStop(2);
+  const posted = [];
+  const tower = {
+    api: async (method, p) => { posted.push([method, p]); return method === 'POST' && p === PROTOCOL.stopPath('s1') ? { status: 201, body: { [PROTOCOL.stopRecord]: { status: 'requested' } } } : { status: 404, body: {} }; },
+    events: () => [],
+    detail: async () => ({ id: 's1', file, status: { state: 'your_turn', reason: null, basis: 'observed' }, [PROTOCOL.stopRecord]: stop.next() }),
+  };
+  const kept = [];
+  const stopStep = stopStepper({ ctx: { log: () => {} }, tower, base, keep: (sid, t0) => kept.push([sid, t0]), kit: fakeKit() });
+  const o = await stopStep('stop-batch', { prompt: 'x', trigger: () => true, files: ['a', 'b', 'c'] });
+  assert.deepEqual(posted, [['POST', PROTOCOL.stopPath('s1')]]);
+  assert.deepEqual(o.armed, { status: 201, code: null });
+  assert.equal(o.stop.outcome, 'stopped', 'read once the index settled it, past the applied reads');
+  assert.ok(stop.reads() >= 3);
+  assert.deepEqual(o.tail, { shape: ['prompt', 'assistant/tool_use', 'tool_result'], open: true });
+  assert.deepEqual(kept, [['s1', 1000]]);
+  const v = judge('stop-batch', { ...o, trace: { firstMain: { ts: 50, via: 'PostToolBatch' }, callsAfter: 0, stopsAfter: 1, interrupts: [], stopped: [] } });
+  assert.deepEqual([v.facts.outcome, v.facts.seen, v.facts.tail, v.facts.tailOpen], ['stopped', true, 'prompt > assistant/tool_use > tool_result', true]);
+});
+
+test('the stop-gate step arms the stop on the planted gate, and reads the settled stop and the transcript\'s end (F4)', async (t) => {
+  const base = stepTmp(t);
+  const file = cutTranscript(path.join(base, 's1.jsonl'));
+  const stop = settlingStop(1);
+  const kit = fakeKit();
+  const gate = { id: 'g1', sessionId: 's1', requestedAt: 1000, tool: 'Bash', command: PLANTED };
+  const tower = {
+    api: async (method, p) => {
+      if (method === 'GET' && p === '/api/approvals') return { status: 200, body: { pending: [{ id: 'g1', sessionId: 's1', requestedAt: 1000 }], decided: [{ ...gate, decision: 'deny', [PROTOCOL.stoppedApproval]: true }] } };
+      if (method === 'GET' && p === '/api/approvals/g1') return { status: 200, body: gate };
+      if (method === 'POST' && p === PROTOCOL.stopPath('s1')) { kit.current.done = true; return { status: 201, body: {} }; }
+      return { status: 404, body: {} };
+    },
+    events: () => [],
+    detail: async () => ({ id: 's1', file, [PROTOCOL.stopRecord]: stop.next() }),
+  };
+  const o = await stopGateStep({ ctx: { log: () => {} }, tower, base, kit });
+  assert.equal(o.approval.id, 'g1');
+  assert.deepEqual(o.armed, { status: 201, code: null });
+  assert.equal(o.stop.outcome, 'stopped');
+  assert.equal(o.tail.open, true);
+  assert.equal(o.decided.decision, 'deny');
+  assert.equal(o.victimKept, true);
+  assert.equal(o.foreign, 0);
+});
+
+test('a permission step keeps what its decision came to: a 409 not_pending reads as not delivered, never judged (F4)', async (t) => {
+  const base = stepTmp(t);
+  const kit = fakeKit();
+  const command = 'touch ./made-by-tower';
+  const request = { id: 'p1', sessionId: 's1', kind: 'permission', tool: 'Bash', text: command, length: command.length, requestedAt: 1000, headless: false };
+  const tower = {
+    api: async (method, p) => {
+      if (method === 'GET' && p === '/api/approvals') return { status: 200, body: { pending: [{ id: 'p1', sessionId: 's1', requestedAt: 1000, kind: 'permission' }], decided: [] } };
+      if (method === 'GET' && p === '/api/approvals/p1') return { status: 200, body: request };
+      // A stop settled it first (C4): the allow did not land.
+      if (method === 'POST' && p === '/api/approvals/p1') { kit.current.done = true; return { status: 409, body: { code: PROTOCOL.notPending, decision: 'deny', stopped: true } }; }
+      return { status: 404, body: {} };
+    },
+    events: () => [],
+    detail: async () => ({ id: 's1', story: { turns: [] } }),
+    items: () => [],
+  };
+  const permissionStep = permissionStepper({ ctx: { log: () => {} }, tower, base, kit });
+  const o = await permissionStep('answer-permission-allow', { command, file: 'made-by-tower', decide: 'allow' });
+  assert.equal(o.request.id, 'p1');
+  assert.deepEqual(o.told, { id: 'p1', kind: 'permission', decision: 'allow', status: 409, code: PROTOCOL.notPending, was: 'deny', note: null, stopped: true });
+  const v = judge('answer-permission-allow', o);
+  assert.equal(v.verdict, 'inconclusive');
+  assert.equal(v.facts.notDelivered, 'deny');
+  assert.equal(v.facts.headless, false);
+});
+
+/** A tower whose session rests after a background sleep, takes a wake, and shows it delivered (the wake steps' fake). */
+const wakeTower = ({ file, events, item, story = { turns: [] }, ask = null, registry = new Map(), askFirst = false }) => {
+  const posts = [];
+  return {
+    posts,
+    app: {
+      desk: { liveWaiter: (sid) => (sid === 's1' ? { ppid: 4242, pid: null, endKey: 'abcdef0123456789', stopActive: false, armedAt: 1200, status: 'waiting' } : undefined), stopEnds: new Map([['s1', { endKey: 'abcdef0123456789', continued: false, at: 1150 }]]) },
+      index: { registry },
+    },
+    api: async (method, p, body) => {
+      if (method === 'POST' && p === '/api/sessions/s1/directives' && body?.wake === true) {
+        posts.push(body);
+        // Asked to wake a turn that ended on a question without the human's word that they read it (D35).
+        if (askFirst && body.ack !== true) return { status: 409, body: { code: PROTOCOL.wakeQuestion, ask: 'question', why: 'question' } };
+        return { status: 201, body: { ...item, status: 'claimed' } };
+      }
+      return { status: 404, body: {} };
+    },
+    events: () => events,
+    detail: async () => ({ id: 's1', file, story, commands: [{ cmd: 'sleep 150', background: true, ok: true, exit: 0 }], [PROTOCOL.wakeRecord]: { ready: true, ask, why: null } }),
+    items: () => [{ ...item }],
+  };
+};
+/** The wake-deliver run's telemetry: the turn's Stop, the waiter armed and woke, the woken turn (continued once) and its waiter. */
+const wokenRun = [
+  { ts: 1100, event: 'Stop', again: false },
+  { ts: 1200, event: PROTOCOL.waitTelemetry, phase: 'armed' },
+  { ts: 2000, event: PROTOCOL.waitTelemetry, phase: 'woke', ids: ['d1'] },
+  { ts: 2100, event: 'UserPromptSubmit' },
+  { ts: 2400, event: 'Stop', again: true },
+  { ts: 2500, event: PROTOCOL.waitTelemetry, phase: 'armed' },
+];
+const wokenTranscript = (file) => jsonl(file, [
+  { type: 'user', message: { role: 'user', content: 'sleep, then OK' }, timestamp: iso(1010), uuid: 'u1' },
+  { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn' }, timestamp: iso(1090), uuid: 'a1' },
+  { type: 'user', message: { role: 'user', content: wakeText([{ id: 'd1', text: 'Reply with exactly WOKE.' }], null) }, timestamp: iso(2050), uuid: 'u2' },
+  { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'WOKE' }], stop_reason: 'end_turn' }, timestamp: iso(2300), uuid: 'a2' },
+]);
+
+test('the wake-deliver step carries what its run rested on, the woken turn, the wake record\'s log line, the transcript\'s evidence and the snap with the run\'s pid (F3, F4)', async (t) => {
+  const base = stepTmp(t);
+  const file = wokenTranscript(path.join(base, 's1.jsonl'));
+  const item = { id: 'd1', status: 'delivered', via: PROTOCOL.wakeVia, attempts: 1, claimedAt: 2000, deliveredAt: 2200 };
+  const tower = wakeTower({ file, events: wokenRun, item });
+  const logged = [];
+  const ctx = { log: (...a) => logged.push(a) };
+  const w = { ctx, tower, late: watchLate({}), wakeStep: wakeStepper({ ctx, tower, base, kit: fakeKit() }) };
+  const o = await WAKE_STEPS['wake-deliver'](w);
+  assert.equal(tower.posts.length, 1);
+  // What the run rested on (restedOf, from the turn on).
+  assert.equal(o.background, true);
+  assert.deepEqual(o.waits.map((x) => x.phase), ['armed', 'woke', 'armed']);
+  // The woken turn (wokenFacts).
+  assert.deepEqual([o.wokeWithPrompt, o.nextArmed, o.wokenAgain], [true, true, true]);
+  // The wake record's line in log.txt (wakeRecordSeen).
+  assert.deepEqual(logged.find((l) => l[0] === 'wake record'), ['wake record', { transcript: file, claimedAt: 2000, deliveredAt: 2200, status: 'delivered' }]);
+  // The evidence, read from the detail's transcript.
+  assert.deepEqual([o.opened, o.record.shapes, o.order.answerAfterStopMs, o.order.stopFirst], ['UserPromptSubmit', ['prompt'], -10, false]);
+  // The snap at rest, with the run's own pid for the parent check.
+  assert.deepEqual(o.snap, { ppid: 4242, waiterPid: null, registryPid: null, stopKey: true, waiterKey: true, endKeySame: true, runPid: 4242 });
+  assert.equal(o.runEnded, true);
+  for (const id of ['wake-deliver', ...MEASURES.map((m) => m.id)]) assert.equal(judge(id, o).verdict, 'pass', id);
+  assert.equal(judge('wake-ppid', o).facts.against, 'run');
+  assert.ok(!JSON.stringify(o).includes('Reply with exactly WOKE'), 'no words of the wake are kept');
+});
+
+test('the wake-question step carries both readings of the question to its verdict: a wake let through after either is wrong (F3)', async (t) => {
+  const base = stepTmp(t);
+  const item = { id: 'd1', status: 'delivered', via: PROTOCOL.wakeVia, attempts: 1, claimedAt: 2000, deliveredAt: 2200 };
+  const asking = { turns: [{ final: { text: 'Shall I go on?' } }] };
+  const run = async (story, ask, askFirst = false) => {
+    const tower = wakeTower({ file: null, events: wokenRun, item, story, ask, askFirst });
+    const ctx = { log: () => {} };
+    return WAKE_STEPS['wake-question']({ ctx, tower, late: watchLate({}), wakeStep: wakeStepper({ ctx, tower, base, kit: fakeKit() }) });
+  };
+  // The story's last words ask, the tower's rest reading does not: the tower let the wake through — wrong (M-3).
+  const told = await run(asking, null);
+  assert.deepEqual([told.asked, told.askAtRest], [true, null]);
+  assert.equal(judge('wake-question', told).verdict, 'fail');
+  // The tower read the question at rest and still let it through.
+  const atRest = await run({ turns: [{ final: { text: 'OK' } }] }, 'question');
+  assert.deepEqual([atRest.asked, atRest.askAtRest], [false, 'question']);
+  assert.equal(judge('wake-question', atRest).verdict, 'fail');
+  // Neither: the model did not end on a question, and the tower had nothing to refuse.
+  const plain = await run({ turns: [{ final: { text: 'OK' } }] }, null);
+  assert.equal(judge('wake-question', plain).verdict, 'inconclusive');
+  // The tower refused the wake until the human said they read the question, then woke it: both readings stay beside it.
+  const refused = await run(asking, 'question', true);
+  assert.deepEqual([refused.asked, refused.askAtRest, refused.refusal.code], [true, 'question', PROTOCOL.wakeQuestion]);
+  const v = judge('wake-question', refused);
+  assert.deepEqual([v.verdict, v.facts.asked, v.facts.askAtRest, v.facts.ask], ['pass', true, 'question', 'question']);
+});
+
+test('the interactive wake step carries the woken turn, the wake record\'s log line and words, the evidence and the snap (F3, F4)', async (t) => {
+  const base = stepTmp(t);
+  const file = wokenTranscript(path.join(base, 's1.jsonl'));
+  // Its times are after the step's own start (it reads the waiter's lines from then on).
+  const T = Date.now() + 60_000;
+  const at = (ms) => T + ms - 1000;
+  const events = wokenRun.map((e) => ({ ...e, ts: at(e.ts) }));
+  jsonl(file, fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => { const r = JSON.parse(l); return { ...r, timestamp: iso(at(Date.parse(r.timestamp))) }; }));
+  const item = { id: 'd1', status: 'delivered', via: PROTOCOL.wakeVia, attempts: 1, claimedAt: at(2000), deliveredAt: at(2200) };
+  const tower = wakeTower({ file, events, item, registry: new Map([['s1', { pid: 4242, alive: true }]]) });
+  const logged = [];
+  const said = [];
+  const m = {
+    ctx: { log: (...a) => logged.push(a) }, say: (l) => said.push(l), launch: () => {},
+    tower: async () => tower, session: async () => 's1', rest: async () => ({ firstStop: at(1100), armedAt: at(1200), ready: true }),
+    ask: async () => ({ visible: 'y', did: 'y' }),
+  };
+  const o = await MANUAL_RUNNERS['m-wake-idle'](m);
+  assert.deepEqual([o.wokeWithPrompt, o.nextArmed, o.wokenAgain], [true, true, true]);
+  assert.ok(logged.some((l) => l[0] === 'wake record' && l[1].transcript === file));
+  assert.ok(said.some((l) => l.includes(file)), 'the human is told where the record is');
+  assert.deepEqual([o.opened, o.record.shapes, o.order.stopFirst], ['UserPromptSubmit', ['prompt'], false]);
+  assert.deepEqual(o.snap, { ppid: 4242, waiterPid: null, registryPid: 4242, stopKey: true, waiterKey: true, endKeySame: true });
+  const v = judge('m-wake-idle', o);
+  assert.equal(v.verdict, 'pass');
+  assert.equal(v.facts.measures, 'rewake=pass record=pass(prompt) order=pass ppid=pass endKey=pass');
 });
