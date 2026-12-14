@@ -488,3 +488,27 @@ test('accountWords for the page\'s head (D100): told not to say "unknown", a ban
     }
   } finally { setLang('ko'); }
 });
+
+test('a turn the tower woke (wake \'tower\', D93) has a glyph and words of its own on every surface — never a notification\'s, and never in the legend\'s table of what a transcript can wake a turn with', async () => {
+  const { WAKE_GLYPH, wakeGlyph, wakeLabel, isWakePrompt, sinceWords } = await import('../../web/js/words.js');
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      assert.equal(wakeLabel({ wake: 'tower' }), t('turn.wake.tower'), lang);
+      assert.notEqual(wakeLabel({ wake: 'tower' }), t('turn.wake.other'), `${lang}: not "started automatically"`);
+      assert.notEqual(wakeLabel({ wake: 'tower' }), t('turn.wake.peer'), `${lang}: not another session's message`);
+    }
+  } finally { setLang('ko'); }
+  const glyph = wakeGlyph('tower');
+  assert.equal(glyph, '⇢');
+  assert.equal(cells(glyph), 1, 'one terminal cell');
+  assert.ok(!Object.values(WAKE_GLYPH).includes(glyph), 'a glyph no transcript wake draws');
+  // WAKE_GLYPH stays the kinds a transcript's own wake records name (normalize.js wakeKind): the legend lists those.
+  assert.ok(!Object.hasOwn(WAKE_GLYPH, 'tower'));
+  // The story's stand-in prompt for it is a stand-in, as the others are: a surface says its own words instead.
+  assert.equal(isWakePrompt('woken by the tower'), true);
+  // Since the human last looked: the tower's wakes are counted under their own glyph, not under other's.
+  setLang('ko');
+  const said = sinceWords({ turns: { human: 0, auto: { tower: 2, other: 1 } } }).map((p) => p[1]).join('');
+  assert.ok(said.includes('⇢2') && said.includes('⟲1'), said);
+});

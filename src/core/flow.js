@@ -6,7 +6,7 @@ import { VERIFYING } from './shell.js';
 import { asText, clip, firstLine } from './text.js';
 import { agentCounts, jobsOf } from './jobs.js';
 import { evidenceFor } from './evidence.js';
-import { wakeKeyOf } from './story.js';
+import { wakeKeyOf, isWakeText } from './story.js';
 
 /** Rows the lite detail carries at once: older ones come a page at a time (`before`). */
 export const INDEX_PAGE = 400;
@@ -350,6 +350,9 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
   }
   for (const i of list(intents)) {
     if (!isObj(i)) continue;
+    // A wake's reminder is the tower's words around the human's directives, never a prompt of theirs (D93): the
+    // directives it carried are rows of their own.
+    if (isWakeText(i.text)) continue;
     out.push({ ts: finite(i.ts) ? i.ts : null, kind: i.queued ? 'steer' : 'prompt', line: finite(i.line) ? i.line : null, text: clip(i.text, DECISION_TEXT), outcome: null, ref: turnAtLine(turns, i.line) });
   }
   // A directive the story shows delivered: where it landed, by its id.
@@ -379,7 +382,10 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
     const at = landed.get(d.id);
     landed.delete(d.id);
     const ts = finite(d.deliveredAt) ? d.deliveredAt : finite(d.queuedAt) ? d.queuedAt : at?.ts ?? null;
-    out.push({ ts, kind: d.when === 'turnEnd' ? 'queued' : 'directive', line: at?.line ?? null, text: clip(d.text, DECISION_TEXT), outcome: asText(d.status) || null, ref: at?.ref ?? null, reason: asText(d.heldWhy) || null, id: d.id });
+    // The desk's word is the outcome: one handed to a wake waiter (via 'Wake', D93) says so, and comes to 'woken' while
+    // its marker is not seen in the record (inferred, C25) or 'unconfirmed' — never 'delivered' until the record shows it.
+    out.push({ ts, kind: d.when === 'turnEnd' ? 'queued' : 'directive', line: at?.line ?? null, text: clip(d.text, DECISION_TEXT), outcome: asText(d.status) || null, ref: at?.ref ?? null, reason: asText(d.heldWhy) || null, id: d.id,
+      ...(d.via === 'Wake' ? { via: 'Wake' } : {}) });
   }
   for (const [id, at] of landed) out.push({ ts: at.ts, kind: 'directive', line: at.line, text: clip(at.text, DECISION_TEXT), outcome: 'delivered', ref: at.ref, id });
   for (const a of list(approvalsDecided)) {
@@ -602,8 +608,11 @@ export function turnOf(detail, n) {
 
 // ── since the human last looked ──────────────────────────────────────────────────────────────────────────────────────
 
-/** What wakes a turn nobody typed, as the field contract names it (normalize.js wakeKind). */
-const AUTO_KINDS = ['ci_review', 'monitor', 'restart', 'task_done', 'peer', 'other'];
+/**
+ * What wakes a turn nobody typed, as the field contract names it (normalize.js wakeKind), and the tower's wake waiter
+ * (`tower`, D93: story.js knows its reminder by its words).
+ */
+const AUTO_KINDS = ['ci_review', 'monitor', 'restart', 'task_done', 'peer', 'tower', 'other'];
 /** The kinds before those six (task, peer, schedule, other): a task that reported back is one that is done; the rest are other. */
 const WAKE_BEFORE = { task: 'task_done' };
 const wakeKey = (kind) => (AUTO_KINDS.includes(kind) ? kind : Object.hasOwn(WAKE_BEFORE, kind) ? WAKE_BEFORE[kind] : 'other');
@@ -676,7 +685,9 @@ export function sinceOf(session, baseline, { jobs = null, evidence = null, extra
     if (!isObj(ev)) continue;
     if (from !== null && finite(ev.t) && ev.t <= from) break;
     if (!after(ev.t)) continue;
-    if (ev.k === 'P') { if (ev.human === true && !ev.local && !ev.queued) out.turns.human += 1; }
+    // A wake's reminder opens a turn of the tower's, never the human's (story.js): counted as such.
+    if (ev.k === 'P' && isWakeText(ev.text)) { if (!ev.queued) out.turns.auto.tower += 1; }
+    else if (ev.k === 'P') { if (ev.human === true && !ev.local && !ev.queued) out.turns.human += 1; }
     else if (ev.k === 'W') out.turns.auto[wakeKey(ev.wake)] += 1;
     else if (ev.k === 'C') out.compactions += 1;
     else if (ev.k === 'U') {
