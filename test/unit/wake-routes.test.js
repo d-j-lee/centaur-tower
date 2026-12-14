@@ -265,6 +265,28 @@ test('C17 through the routes: the Stop that hands out a directive closes its wai
   assert.equal((await e.arm(f, { endKey: '0f0f0f0f0f0f0f0f' })).status, 201);
 });
 
+test('C17 on the same words through the routes: the continued turn\'s Stop and its waiter both say it followed a continuation (stop_hook_active)', async (t) => {
+  const f = resting();
+  const e = await towerEnv(t, [f]);
+  const key = 'a1b2c3d4e5f60718';
+  // S1 hands a turn-end item out, so the turn goes on; its waiter never armed.
+  e.desk.queueDirective(f.id, '이어서 문서도', { when: 'turnEnd' });
+  const s1 = await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'Stop', want: { directives: true, turnEnd: true, control: true }, ended: { by: 'stop' }, stopActive: false, endsOnQuestion: false, endKey: key });
+  assert.equal(s1.body.directives.length, 1);
+  // The continued turn ends on the same words; its waiter arms before S2's report, as the waiter sends it (stopActive).
+  e.clock.t += 5_000;
+  const w2 = await e.arm(f, { endKey: key, stopActive: true });
+  assert.equal(w2.status, 201, w2.text);
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'Stop', want: { directives: true, control: true }, ended: { by: 'stop' }, stopActive: true, endsOnQuestion: false, endKey: key });
+  assert.equal(e.desk.liveWaiter(f.id)?.waiter, w2.waiter, 'the waiter of this rest stays');
+  // A waiter that does not say is judged by the key alone, as before.
+  const g = resting();
+  const e2 = await towerEnv(t, [g]);
+  e2.desk.queueDirective(g.id, '이어서 문서도', { when: 'turnEnd' });
+  await e2.hook('POST', '/hook/context', { sessionId: g.id, via: 'Stop', want: { directives: true, turnEnd: true, control: true }, ended: { by: 'stop' }, stopActive: false, endsOnQuestion: false, endKey: key });
+  assert.deepEqual((await e2.arm(g, { endKey: key, stopActive: 'yes' })).body, { exit: 'continued' });
+});
+
 test('a newer turn closes the waiter: a hook point of the main session (the human\'s prompt), but no subagent\'s', async (t) => {
   const f = resting();
   const e = await towerEnv(t, [f]);

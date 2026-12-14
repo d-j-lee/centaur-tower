@@ -103,6 +103,9 @@ export function routes() {
           sessionId: id, waiter: body.waiter,
           endsOnQuestion: body.endsOnQuestion === true || body.endsOnQuestion === false ? body.endsOnQuestion : null,
           endKey: typeof body.endKey === 'string' && END_KEY.test(body.endKey) ? body.endKey : null,
+          // Whether its Stop followed a continuation (stop_hook_active): what tells a continued turn's own end from the Stop
+          // that continued it when both ended on the same words (C17, desk afterContinuation). Anything else: not said.
+          stopActive: typeof body.stopActive === 'boolean' ? body.stopActive : null,
           background: wholeIn(body.background, 0, MAX_BACKGROUND) ?? 0,
           ppid: wholeIn(body.ppid, 1, Number.MAX_SAFE_INTEGER), pid: wholeIn(body.pid, 1, Number.MAX_SAFE_INTEGER),
           hardSec: wholeIn(body.hardSec, 1, MAX_HARD_SEC) ?? WAKE_HARD_SEC,

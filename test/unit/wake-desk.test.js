@@ -235,6 +235,36 @@ test('C17: a waiter of the Stop that continued the turn is closed by that Stop\'
   assert.equal(h.desk.noteStopEnd(SID, { endKey: 'not-a-key', continued: true }), false);
 });
 
+test('C17 on the same words: the continued turn\'s own Stop says it follows a continuation (stop_hook_active), so its waiter is not taken for the waiter of the Stop that continued', async () => {
+  // S1 handed a turn-end item out and so continued the turn; its own waiter never armed (it found no tower, or crashed).
+  // The continued turn ended on the same words — the same key — and its waiter arms before S2's report.
+  const e = env();
+  e.desk.noteStopEnd(SID, { endKey: END, continued: true, stopActive: false });
+  e.clock.t += 5_000;
+  const w2 = arm({ stopActive: true });
+  const r = e.desk.armWake(w2, e.facts());
+  assert.ok(r.key, JSON.stringify(r));
+  // S1's waiter, later still (S1 followed no continuation): refused, and the waiter of this rest stays.
+  assert.deepEqual(e.desk.armWake(arm({ stopActive: false }), e.facts()), { exit: 'continued' });
+  // S2's report, handing nothing out: the waiter stays.
+  assert.equal(e.desk.noteStopEnd(SID, { endKey: END, continued: false, stopActive: true }), false);
+  assert.equal(e.desk.liveWaiter(SID)?.waiter, w2.waiter);
+  // A Stop that followed no continuation and continued the turn is not the Stop of a waiter that followed one.
+  const f = env();
+  const { a, poll } = armed(f, { stopActive: true });
+  assert.equal(f.desk.noteStopEnd(SID, { endKey: END, continued: true, stopActive: false }), false);
+  assert.equal(f.desk.liveWaiter(SID)?.waiter, a.waiter);
+  f.desk.wakeDone(a.waiter, 'deadline');
+  await poll;
+  // Where both followed a continuation (a chain), or either does not say, the two cannot be told apart: refused, as
+  // before — the cautious side.
+  for (const [stop, waiter] of [[true, true], [undefined, true], [false, undefined], [null, true]]) {
+    const g = env();
+    g.desk.noteStopEnd(SID, { endKey: END, continued: true, ...(stop === undefined ? {} : { stopActive: stop }) });
+    assert.deepEqual(g.desk.armWake(arm(waiter === undefined ? {} : { stopActive: waiter }), g.facts()), { exit: 'continued' }, `Stop ${stop}, waiter ${waiter}`);
+  }
+});
+
 test('a newer turn closes the waiter (review-wake 2): a hook point of the main session or the index\'s evidence; a handed one closes as woke', async () => {
   const e = env();
   const { poll } = armed(e);

@@ -279,7 +279,7 @@ export class Desk {
     this.wakeHandWaits = new Map();     // session → hand-overs waiting for its waiter's next poll
     this.wakeHands = new Map();         // session → when it was woken (the desk's clock), the newest last: the streak
     this.wakeOpened = new Map();        // session → when a main hook point other than Stop last came (the desk's clock)
-    this.stopEnds = new Map();          // session → { endKey, continued, at }: its last Stop's key and whether it continued the turn (C17)
+    this.stopEnds = new Map();          // session → { endKey, continued, stopActive, at }: its last Stop's key, whether it continued the turn (C17), and whether it followed one
     this.notes = new Notes({ state, clock, readOnly });
     this.stamps = new Map();            // read-only: what each journal was when last read (reread())
     for (const id of state.sessionIds()) this.readSession(id);
@@ -1366,13 +1366,14 @@ export class Desk {
    * session is not one the tower shows; its Claude Code is older than WAKE_MIN_CLAUDE or its version is not known (lead
    * decision: not known is not woken); a finished `claude -p` with no background work (its waiter dies with it); the
    * Stop it came from handed a directive out and so continued the turn (C17: the same key, whichever came first —
-   * never a clock); a replay of a waiter id already seen. Then a newer waiter of the session supersedes the older; one
+   * never a clock — unless afterContinuation tells the two Stops apart); a replay of a waiter id already seen. Then a
+   * newer waiter of the session supersedes the older; one
    * whose Claude Code process (`ppid`) another session's waiter now names moved on (/clear, /resume); past
    * wake.maxSessions the one that armed first is evicted. The window is the policy's, cut short by the hook's timeout.
    * `turnTs`, `promptTs`: the session's newest assistant record and human prompt as the index read them just now — the
    * transcript's own clock, which the index compares with itself only to see a newer turn (wakeTurnStarted).
-   * @param {{sessionId:string, waiter:string, endsOnQuestion:boolean|null, endKey:string|null, background:number,
-   *   ppid:number|null, pid:number|null, hardSec:number}} arm the route checked its shape
+   * @param {{sessionId:string, waiter:string, endsOnQuestion:boolean|null, endKey:string|null, stopActive?:boolean|null,
+   *   background:number, ppid:number|null, pid:number|null, hardSec:number}} arm the route checked its shape
    * @param {{policy?:object, known?:boolean, headless?:boolean, version?:string|null, turnTs?:number|null, promptTs?:number|null}} [facts]
    * @returns {{until:number, pollMs:number, key:string}|{exit:string}}
    */
@@ -1388,7 +1389,7 @@ export class Desk {
     const now = this.clock();
     if (END_KEY.test(arm.endKey ?? '')) {
       const end = this.stopEnds.get(sessionId);
-      if (end && end.continued && end.endKey === arm.endKey && now - end.at < WAKE_END_MS) { this.stopEnds.delete(sessionId); return refuse('continued'); }
+      if (end && end.continued && end.endKey === arm.endKey && !Desk.afterContinuation(end, arm) && now - end.at < WAKE_END_MS) { this.stopEnds.delete(sessionId); return refuse('continued'); }
     }
     if (!WAITER_ID.test(arm.waiter) || this.wakeWaiters.has(arm.waiter)) return { exit: 'known_waiter' };
     const older = this.liveWaiter(sessionId);
@@ -1407,7 +1408,8 @@ export class Desk {
       waiter: arm.waiter, sessionId, key: crypto.randomBytes(16).toString('base64url'), armedAt: now,
       until: wakeUntil({ armedAt: now, windowMinutes, hardSec: arm.hardSec }),
       endsOnQuestion: arm.endsOnQuestion === true || arm.endsOnQuestion === false ? arm.endsOnQuestion : null,
-      endKey: END_KEY.test(arm.endKey ?? '') ? arm.endKey : null, background: arm.background, ppid: arm.ppid ?? null, pid: arm.pid ?? null,
+      endKey: END_KEY.test(arm.endKey ?? '') ? arm.endKey : null, stopActive: typeof arm.stopActive === 'boolean' ? arm.stopActive : null,
+      background: arm.background, ppid: arm.ppid ?? null, pid: arm.pid ?? null,
       turnTs: Number.isFinite(turnTs) ? turnTs : null, promptTs: Number.isFinite(promptTs) ? promptTs : null,
       lastPollAt: now, status: 'waiting', outcome: null, closedAt: null, handed: null, handedAt: null,
     };
@@ -1559,18 +1561,33 @@ export class Desk {
   }
 
   /**
-   * The session's Stop reported its key and whether it handed a directive out — a turn the hook continued (C17). A waiter
-   * of that Stop (the same key) is closed `continued`, whether it armed before this or arms after it (armWake); a Stop
-   * without a key judges nothing (I8). @returns {boolean} whether a waiter closed
+   * Whether a waiter (`waiter`, its arming) came from a later Stop than the Stop report `stop`, although the two carry the
+   * same key (the same last words): the report's Stop followed no continuation and the waiter's Stop followed one
+   * (stop_hook_active, GROUND-TRUTH §3: the Stop that ends a continued turn says so). A Stop that continued the turn
+   * was then not the waiter's — the waiter's is the continued turn's own end, or one after it. Anything else, both
+   * following a continuation (a chain) or either not saying, cannot be told apart, and C17 judges by the key alone: the
+   * cautious side, a rest with no waiter rather than a wake into a turn at work.
+   * @param {{stopActive?:boolean|null}} stop @param {{stopActive?:boolean|null}} waiter @returns {boolean}
    */
-  noteStopEnd(sessionId, { endKey, continued } = {}) {
+  static afterContinuation(stop, waiter) {
+    return stop?.stopActive === false && waiter?.stopActive === true;
+  }
+
+  /**
+   * The session's Stop reported its key, whether it handed a directive out — a turn the hook continued (C17) — and
+   * whether it followed a continuation itself (`stopActive`). A waiter of that Stop (the same key, and not told apart by
+   * afterContinuation) is closed `continued`, whether it armed before this or arms after it (armWake); a Stop without a
+   * key judges nothing (I8). @returns {boolean} whether a waiter closed
+   */
+  noteStopEnd(sessionId, { endKey, continued, stopActive = null } = {}) {
     if (typeof endKey !== 'string' || !END_KEY.test(endKey)) return false;
+    const end = { endKey, continued: continued === true, stopActive: typeof stopActive === 'boolean' ? stopActive : null, at: this.clock() };
     this.stopEnds.delete(sessionId);
-    this.stopEnds.set(sessionId, { endKey, continued: continued === true, at: this.clock() });
+    this.stopEnds.set(sessionId, end);
     if (this.stopEnds.size > MAX_PROMPTS) this.stopEnds.delete(this.stopEnds.keys().next().value);
     if (continued !== true) return false;
     const w = this.liveWaiter(sessionId);
-    if (!w || w.status !== 'waiting' || w.endKey !== endKey) return false;
+    if (!w || w.status !== 'waiting' || w.endKey !== endKey || Desk.afterContinuation(end, w)) return false;
     this.stopEnds.delete(sessionId);
     return this.closeWaiter(w, 'continued');
   }
