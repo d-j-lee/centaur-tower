@@ -232,7 +232,7 @@ async function doctorWake({ sessions = [], config = null, events = {}, registry 
   let code;
   try { code = await runDoctor({ root: [root], home, json: true }); } finally { console.log = log; }
   const { checks } = JSON.parse(out.join('\n'));
-  return { code, checks, wake: checks.filter((c) => c.name === 'Wake') };
+  return { code, checks, wake: checks.filter((c) => c.name === 'Wake'), root, home };
 }
 const WAKE_ON = { wake: { enabled: true, windowMinutes: 45, maxSessions: 5 } };
 const waited = (phase = 'armed', ts = now - MIN) => ({ ts, event: 'Wait', phase });
@@ -247,9 +247,10 @@ test('doctor says nothing of waking while it is off — the default and an expli
     assert.equal(run.code, 0);
     assert.ok(!run.checks.some((c) => /wak/i.test(c.name) || /wake (is )?on|waiter/i.test(c.detail)), JSON.stringify(run.checks));
   }
-  // The same checks, word for word, whatever else the policy file says about waking while it is off.
-  const strip = (checks) => checks.map((c) => [c.level, c.name, c.detail.replace(/\/tmp\/[^\s)]+/g, '<tmp>')]);
-  assert.deepEqual(strip(off.checks).filter(([, name]) => name !== 'Policy'), strip(plain.checks).filter(([, name]) => name !== 'Policy'));
+  // The same checks, word for word, whatever else the policy file says about waking while it is off. Each run has its
+  // own temporary directories: they are taken out by their own spelling, which differs by platform (C:\…\Temp on Windows).
+  const strip = (run) => run.checks.map((c) => [c.level, c.name, c.detail.split(run.root).join('<root>').split(run.home).join('<home>')]);
+  assert.deepEqual(strip(off).filter(([, name]) => name !== 'Policy'), strip(plain).filter(([, name]) => name !== 'Policy'));
 });
 
 test('doctor\'s wake line, on: what waking does in the policy\'s numbers, and the newest Claude Code that can — never running claude', async () => {
