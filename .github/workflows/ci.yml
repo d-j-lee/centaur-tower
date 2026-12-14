@@ -302,9 +302,9 @@ jobs:
           if ($LASTEXITCODE -eq 0 -or $out -notmatch 'Cannot find module') { throw "from the folder above: exit $LASTEXITCODE`n$out" }
           Note 'ok: --help prints the commands from the folder and by its path; from the folder above, Cannot find module'
           exit 0
-      # The README's demo, and its table of what stays on this PC: the demo answers GET / with 200 on a port of its own,
-      # keeps its one folder under a TEMP whose path has Korean letters and a space, and writes nothing in ~\.claude or
-      # ~\.centaur.
+      # The README's demo, and its table of what stays on this PC: the demo answers GET / with 200 and the tower's page on
+      # a port of its own, keeps its one folder under a TEMP whose path has Korean letters and a space, and writes nothing
+      # in ~\.claude or ~\.centaur.
       - name: demo answers GET / with 200
         timeout-minutes: 3
         run: |
@@ -321,19 +321,21 @@ jobs:
           $p = Start-Process -FilePath node -ArgumentList @("`"$env:CT_DIR\bin\centaur.js`"", 'demo', '--port', "$port") -WorkingDirectory $env:CT_DIR -NoNewWindow -PassThru -RedirectStandardInput "$env:CT_ROOT\demo.in" -RedirectStandardOutput "$env:CT_ROOT\demo.out" -RedirectStandardError "$env:CT_ROOT\demo.err"
           $null = $p.Handle                                          # held, so HasExited and WaitForExit answer once it has ended
           $env:TEMP = $env:RUNNER_TEMP; $env:TMP = $env:RUNNER_TEMP
-          $code = 0
+          $code = 0; $page = ''
           for ($i = 0; $i -lt 60 -and $code -ne 200 -and -not $p.HasExited; $i++) {
-            try { $code = (Invoke-WebRequest "http://127.0.0.1:$port/" -UseBasicParsing -TimeoutSec 2).StatusCode } catch { Start-Sleep -Milliseconds 500 }
+            try { $got = Invoke-WebRequest "http://127.0.0.1:$port/" -UseBasicParsing -TimeoutSec 2; $code = $got.StatusCode; $page = [string]$got.Content } catch { Start-Sleep -Milliseconds 500 }
           }
           if ($code -ne 200) {
             netsh interface ipv4 show excludedportrange protocol=tcp
             $said = ((Get-Content -Raw -LiteralPath "$env:CT_ROOT\demo.out", "$env:CT_ROOT\demo.err") -join "`n") -replace '#ticket=\S+', '#ticket=<redacted>'
             throw "GET / did not answer 200 (the demo has ended: $($p.HasExited)):`n$said"
           }
+          # Any program on the port answers 200 as well: the page has to be the one the tower serves at GET /.
+          if (-not $page.Contains('<title>Centaur Tower</title>')) { throw "GET / answered 200 with a page that is not the tower's (another program on port ${port}?):`n$($page.Substring(0, [Math]::Min(400, $page.Length)))" }
           $made = @(Get-ChildItem -LiteralPath $tmp -Directory -Filter 'centaur-demo-*')
           if ($made.Count -ne 1) { throw "expected one centaur-demo-* folder under $tmp, found $($made.Count)" }
           foreach ($d in '.claude', '.centaur') { if (Test-Path -LiteralPath (Join-Path $env:CT_PROF $d)) { throw "the demo wrote ~\$d" } }
-          Note "ok: the demo answered GET / with 200 and keeps its one folder under $tmp; nothing in ~\.claude or ~\.centaur"
+          Note "ok: the demo answered GET / with 200 and the tower's page, and keeps its one folder under $tmp; nothing in ~\.claude or ~\.centaur"
           # Stop-Process ends the demo without its handlers (TerminateProcess), so its folder stays in TEMP and is not
           # checked: the graceful stop on Windows (Ctrl-C in its console, after which it removes the folder) is not exercised.
           Stop-Process -Id $p.Id -Force
@@ -517,8 +519,10 @@ jobs:
           Note 'ok: they left nothing in TEMP'
           exit 0
       # The log the steps wrote: each one's name as it started, what it proved, and why the last one failed (a step that
-      # reached its time limit is the last name in it). Nothing in the report may end it before it is posted (set +e), as
-      # in the check job's.
+      # reached its time limit is the last name in it). Its last 4000 bytes, from the start of a letter (its paths have
+      # Korean letters), without the CR of each CRLF PowerShell's Out-String leaves in what a step quotes; if node fails,
+      # tail's bytes with the CRs dropped. Nothing in the report may end it before it is posted (set +e), as in the check
+      # job's (test/unit/ci.test.js).
       - name: report the failure on the pull request
         if: failure() && github.event_name == 'pull_request'
         continue-on-error: true
@@ -531,5 +535,9 @@ jobs:
         run: |
           set +e
           [ -f ci-install.log ] || echo "the job failed before the walk began" > ci-install.log
-          { printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"; tail -c 4000 ci-install.log; printf '\n```\n'; } > ci-comment.md
+          {
+            printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"
+            node -e "const b = require('fs').readFileSync(process.argv[1]); let i = Math.max(0, b.length - 4000); while (i < b.length && (b[i] & 192) === 128) i++; process.stdout.write(b.subarray(i).toString().replace(/\r/g, ''))" ci-install.log || tail -c 4000 ci-install.log | tr -d '\r'
+            printf '\n```\n'
+          } > ci-comment.md
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ci-comment.md
