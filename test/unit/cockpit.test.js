@@ -19,7 +19,8 @@ import { writeIntake } from '../../src/store/intake.js';
 import { cells, steady } from '../../src/cli/term.js';
 import { createScreen } from '../../src/cli/tty/screen.js';
 import { LAUNCHER_TICKET_MS } from '../../src/server/auth.js';
-import { remember, deliverOf, editorWhen, whatOf, refusalOf } from '../../src/cli/cockpit/commands.js';
+import { remember, deliverOf, editorWhen, whatOf, refusalOf, editorWakes, openRefusal } from '../../src/cli/cockpit/commands.js';
+import { wakeState } from '../../src/core/wake.js';
 import { SETTLE_MS, CODE_QUIET_MS, CODE_MAX_MS } from '../../src/core/arming.js';
 import { readGlance } from '../../src/store/glance.js';
 import { handleHook } from '../../src/hooks/hook.js';
@@ -1720,6 +1721,68 @@ test('row B: when a directive or a next prompt would arrive, by the session\'s s
   // What is not a directive keeps its own words.
   assert.equal(said(deliverOf('memo', null, entry)), `▶2 shop-api · ${t('ck.deliver.memo')}`);
   assert.equal(said(deliverOf('memoAll', null, null)), t('ck.deliver.memoAll'));
+});
+
+// Waking from the cockpit (D93): the editor's row B says what the composer's line says of the same row — its wake as the
+// tower judged it (src/core/wake.js wakeState, I2: assumed on the rows until P9a merges) —, and the confirm line says the
+// send wakes the session, with the question read where the waiter's Stop asked one (D35).
+const WAKE_NOW = Date.parse('2026-12-13T09:00:00.000Z');
+const wakeRow = (o = {}) => ({ status: { state: 'your_turn', reason: 'turn_done' }, hooked: true, alive: true,
+  wake: wakeState({ policy: { wake: { enabled: true, windowMinutes: 60, maxSessions: 8 } }, hooked: true, version: '2.1.346', status: { state: 'your_turn', reason: 'turn_done' }, alive: true, now: WAKE_NOW, ...o }) });
+const POLL = { armedAt: WAKE_NOW - 60_000, until: WAKE_NOW + 10 * 60_000, lastPollAt: WAKE_NOW - 1000, endsOnQuestion: false };
+test('row B and the confirm line when waking: the composer\'s words for the same row (D46) — why it cannot be woken, that waking is off, that the send wakes it', () => {
+  setLang('ko');
+  const entry = { id: 's1', badge: '1', label: 'docs' };
+  // Ready: the minutes left; the editor's send wakes it, and the confirm line says so (with the question read when asked).
+  assert.equal(said(deliverOf('directive', 'now', null, { session: wakeRow({ waiter: POLL }), now: WAKE_NOW })), t('dl.now.wake', { min: 10 }));
+  assert.deepEqual(editorWakes({ kind: 'directive', when: 'now' }, wakeRow({ waiter: POLL })), { ack: false });
+  assert.deepEqual(editorWakes({ kind: 'next', when: 'now' }, wakeRow({ waiter: { ...POLL, endsOnQuestion: true } })), { ack: true });
+  assert.deepEqual(editorWakes({ kind: 'next', when: 'now' }, wakeRow({ waiter: { ...POLL, endsOnQuestion: null } })), { ack: true });
+  assert.equal(editorWakes({ kind: 'directive', when: 'turnEnd' }, wakeRow({ waiter: POLL })), null, 'only now is sent by waking (wake_when)');
+  assert.equal(editorWakes({ kind: 'directive', when: 'hold' }, wakeRow({ waiter: POLL })), null);
+  assert.equal(editorWakes({ kind: 'memo', when: null }, wakeRow({ waiter: POLL })), null);
+  assert.equal(editorWakes({ kind: 'directive', when: 'now' }, wakeRow()), null, 'not ready: the tower would refuse (lesson 7)');
+  assert.equal(editorWakes({ kind: 'directive', when: 'now' }, { ...wakeRow({ waiter: POLL }), hooked: false }), null);
+  assert.equal(editorWakes({ kind: 'directive', when: 'now' }, null), null);
+  assert.equal(whatOf('edit.send', { entry, editor: { kind: 'directive', when: 'now' }, session: wakeRow({ waiter: POLL }) }), t('ck.do.wake', { label: '▶1 docs' }));
+  assert.equal(whatOf('edit.send', { entry, editor: { kind: 'directive', when: 'now' }, session: wakeRow({ waiter: { ...POLL, endsOnQuestion: true } }) }), t('ck.do.wake.ack', { label: '▶1 docs' }));
+  assert.equal(whatOf('edit.send', { entry, editor: { kind: 'directive', when: 'turnEnd' }, session: wakeRow({ waiter: POLL }) }), t('ck.do.send.directive', { label: '▶1 docs', when: t('f.when.turnEnd') }));
+  // Not ready for a reason: the page's "cannot be woken" and the reason, whole (a terminal has no hover) — first after the
+  // name, where row B's cut at its end does not reach it.
+  const cannot = deliverOf('directive', 'now', entry, { session: wakeRow({ last: { outcome: 'expired' } }), now: WAKE_NOW });
+  assert.equal(said(cannot), `▶1 docs · ${t('wake.no')}: ${t('wake.why.expired', { min: 60 })} · ${t('dl.now.open')}`);
+  assert.equal(cannot[2][0], 'yellow');
+  // Off, for a session waking would apply to: the short words with the policy key; for a working one, nothing.
+  const off = { ...wakeRow(), wake: wakeState({ policy: { wake: { enabled: false } }, hooked: true, version: '2.1.346', status: { state: 'your_turn', reason: 'turn_done' }, alive: true, now: WAKE_NOW }) };
+  assert.equal(said(deliverOf('directive', 'now', null, { session: off, now: WAKE_NOW })), `${t('wake.why.off')} · ${t('dl.now.open')}`);
+  assert.equal(said(deliverOf('directive', 'now', null, { session: { ...off, status: { state: 'working', reason: 'busy' } }, now: WAKE_NOW })), t('dl.now.working'));
+  // At the turn end or on hold, nothing about waking: the line is about another time.
+  assert.equal(said(deliverOf('directive', 'hold', null, { session: off, now: WAKE_NOW })), t('dl.hold'));
+});
+
+// t reopens a closed session in a terminal (D89) only where the page would draw its link: the one predicate
+// (web/js/deeplink.js launchWhy, lesson 7), with "same computer" known only for a cockpit that hosts the tower — an
+// attached one, even over loopback through ssh -L, cannot tell (review-truth 6).
+test('openRefusal: why t opens no terminal, in words — the page\'s predicate; a hosting cockpit on the tower\'s computer opens a closed one', () => {
+  setLang('ko');
+  const LAUNCH = { local: true, platform: 'linux', handler: 'registered', off: false };
+  const closed = { id: '11111111-aaaa-4bbb-8ccc-000000000001', cwd: '/work/app', status: { state: 'your_turn', reason: 'turn_done' }, hooked: true, alive: false, headless: false, entrypoint: 'cli' };
+  const host = { host: true, platform: 'linux' };
+  assert.equal(openRefusal(closed, LAUNCH, host), null);
+  assert.equal(openRefusal(closed, { ...LAUNCH, handler: 'unknown' }, host), null, 'a handler not known: opened all the same');
+  assert.equal(openRefusal(closed, LAUNCH, { host: false, platform: 'linux' }), t('launch.ck.attached'), 'an attached cockpit cannot tell it is the same computer');
+  assert.equal(openRefusal(closed, undefined, host), t('launch.ck.none'), 'a tower that says nothing of launching');
+  assert.equal(openRefusal({ ...closed, alive: true }, LAUNCH, host), t('launch.ck.open'));
+  assert.equal(openRefusal({ ...closed, alive: null }, LAUNCH, host), t('launch.ck.open'));
+  assert.equal(openRefusal(closed, { ...LAUNCH, off: true }, host), t('launch.why.off'));
+  assert.equal(openRefusal(closed, { ...LAUNCH, handler: 'missing' }, host), t('launch.why.missing'));
+  assert.equal(openRefusal(closed, { ...LAUNCH, handler: 'disabled' }, host), t('launch.why.disabled'));
+  assert.equal(openRefusal({ ...closed, headless: true }, LAUNCH, host), t('launch.why.headless'));
+  assert.equal(openRefusal({ ...closed, entrypoint: 'remote' }, LAUNCH, host), t('launch.why.app'));
+  assert.equal(openRefusal({ ...closed, cwd: 'relative' }, LAUNCH, host), t('launch.cwd.relative'));
+  assert.equal(openRefusal({ ...closed, id: 'a b' }, LAUNCH, host), t('launch.id.bad'));
+  assert.equal(openRefusal(null, LAUNCH, host), t('ck.noFocus'));
+  assert.equal(whatOf('session.open', { entry: { badge: '3', label: 'app' } }), t('ck.do.open', { label: '▶3 app' }));
 });
 
 test('the next-prompt editor (n) starts at now for a resting session: its turn end would wait one turn more (D84); Tab still moves it', () => {

@@ -90,3 +90,17 @@ test('the view module exports what the snapshot bundler knows: function and cons
   for (const line of src.split('\n').filter((l) => /^import\b/.test(l))) assert.match(line, /^import \{ [^}]+ \} from '\.\/[\w/-]+\.js';$/, line);
   assert.equal(typeof view.ViewMenu, 'function');
 });
+
+test('the terminal links\' switch is off unless this browser keeps \'1\' (D89, D97): a link opens on the computer it is clicked on', () => {
+  const { SAME_COMPUTER_KEY, sameComputerFrom, keepSameComputer } = view;
+  assert.equal(SAME_COMPUTER_KEY, 'centaur.sameComputer');
+  assert.equal(sameComputerFrom('1'), true);
+  for (const stored of [undefined, null, '', '0', 'yes', 'true']) assert.equal(sameComputerFrom(stored), false, JSON.stringify(stored));
+  // On keeps '1'; off forgets the key (nothing stored reads as off); storage that refuses still answers what was chosen.
+  const s = storage({});
+  assert.equal(keepSameComputer(true, s), true);
+  assert.equal(s.map.get(SAME_COMPUTER_KEY), '1');
+  assert.equal(keepSameComputer(false, s), false);
+  assert.equal(s.map.has(SAME_COMPUTER_KEY), false);
+  assert.equal(keepSameComputer(true, storage({}, true)), true);
+});

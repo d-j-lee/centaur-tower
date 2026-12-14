@@ -151,12 +151,21 @@ test('another tool\'s --then that starts like a path but is no file there is rea
 test('one browser launcher for the tower and the cockpit: no shell reads the link, so a `&` in it stays in the link (WIN-1)', async () => {
   const { openBrowser } = await import('../../src/cli/browser.js');
   const link = 'http://127.0.0.1:7373/?ticket=abc&next=%2Fs%2Fx';
-  for (const [platform, cmd, args] of [['win32', 'rundll32', ['url.dll,FileProtocolHandler', link]], ['darwin', 'open', [link]], ['linux', 'xdg-open', [link]]]) {
+  const RUNDLL = 'C:\\Windows\\System32\\rundll32.exe';
+  const system = { SystemRoot: 'C:\\Windows' };
+  const there = (p) => p === RUNDLL;
+  for (const [platform, cmd, args] of [['win32', RUNDLL, ['url.dll,FileProtocolHandler', link]], ['darwin', 'open', [link]], ['linux', 'xdg-open', [link]]]) {
     const ran = [];
     const run = (c, a, o) => { ran.push([c, a, o.detached]); return { on() { return this; }, unref() {} }; };
-    assert.equal(openBrowser(link, { platform, run }), true);
+    assert.equal(openBrowser(link, { platform, run, env: system, exists: there }), true);
     assert.deepEqual(ran, [[cmd, args, true]], platform);
   }
+  // Windows: rundll32 from the system's own place (D53), never whatever PATH finds first — a deep link (D89) goes the same
+  // way; the first of SystemRoot, windir and C:\Windows that holds it; nowhere, no launcher at all.
+  const ranWin = (env, exists) => { const ran = []; const ok = openBrowser(link, { platform: 'win32', env, exists, run: (c) => { ran.push(c); return { on() { return this; }, unref() {} }; } }); return { ok, ran }; };
+  assert.deepEqual(ranWin({ SystemRoot: 'D:\\Win', PATH: 'C:\\fake' }, (p) => p === 'D:\\Win\\System32\\rundll32.exe'), { ok: true, ran: ['D:\\Win\\System32\\rundll32.exe'] });
+  assert.deepEqual(ranWin({ SystemRoot: 'D:\\gone', windir: 'E:\\W' }, (p) => p === 'E:\\W\\System32\\rundll32.exe'), { ok: true, ran: ['E:\\W\\System32\\rundll32.exe'] });
+  assert.deepEqual(ranWin({}, () => false), { ok: false, ran: [] }, 'no rundll32 in the system\'s place: nothing started, false');
   assert.equal(openBrowser(link, { platform: 'linux', run: () => { throw new Error('ENOENT'); } }), false, 'no launcher: false, never a throw');
   // Every caller reads this one: no other definition is left under src.
   const defined = [];

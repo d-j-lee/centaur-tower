@@ -1,5 +1,7 @@
 // The view (D97): one popover in the page's head, in the place of 0.4.0's ◑ button, for what the viewer changes about how
-// the page looks — its brightness (follow the system, light, dark) and its faces (D95: on unless turned off). Both are this
+// the page looks — its brightness (follow the system, light, dark) and its faces (D95: on unless turned off) — and whether
+// this browser is on the tower's computer, which alone lets links that open a terminal stand (D89: off by default; a
+// link opens on the computer it is clicked on, and loopback does not prove that is the tower's). All three are this
 // browser's, kept in its storage; none is a policy key. The language keeps its own button. Not modal: Esc, a click outside
 // and the button again close it, the focus back on the button. While it is open it holds the keyboard wherever the focus
 // is (a click on its words takes none): Esc closes the popover only, never the open deck behind it, and the page's single
@@ -15,6 +17,13 @@ export const THEME_KEY = 'centaur.theme';
 export const THEME_CHOICES = ['system', 'light', 'dark'];
 /** Each choice's words: an explicit map, no key built at run time. */
 const THEME_WORDS = { system: 'view.theme.system', light: 'view.theme.light', dark: 'view.theme.dark' };
+/** This browser's key for "this browser is on the tower's computer" (D89, D97): '1' on; anything else, or nothing, off. */
+export const SAME_COMPUTER_KEY = 'centaur.sameComputer';
+
+/** Whether the viewer said this browser is on the tower's computer, from what this browser keeps: off unless said. */
+export function sameComputerFrom(stored) {
+  return stored === '1';
+}
 
 /** Whether faces are on, from what this browser keeps (D95). */
 export function facesOnFrom(stored) {
@@ -33,6 +42,19 @@ export function forget(key, storage = globalThis.localStorage) {
 
 /** What this browser keeps under `key`, or null where storage refuses. */
 const kept = (key, storage = globalThis.localStorage) => { try { return storage?.getItem(key) ?? null; } catch { return null; } };
+
+/**
+ * Keeps the "same computer" switch: on writes '1', off forgets the key (nothing stored reads as off). Storage that
+ * refuses keeps nothing, and the choice still holds for this page. @returns {boolean} the choice
+ */
+export function keepSameComputer(on, storage = globalThis.localStorage) {
+  if (on === true) { try { storage?.setItem(SAME_COMPUTER_KEY, '1'); } catch { /* storage unavailable: for this page only */ } return true; }
+  forget(SAME_COMPUTER_KEY, storage);
+  return false;
+}
+
+/** The switch's state as this browser keeps it. */
+export const sameComputerKept = (storage = globalThis.localStorage) => sameComputerFrom(kept(SAME_COMPUTER_KEY, storage));
 
 /**
  * Applies a brightness: light or dark set the page's data-theme and keep the choice; following the system takes data-theme
@@ -55,10 +77,11 @@ export function applyTheme(choice, root = globalThis.document?.documentElement, 
  * The head's view button and its popover.
  * The button is the ◑ alone, as 0.4.0's was: its word ("보기") is read out, never drawn — drawn on the widest windows it cost
  * the account's band whole groups (test/e2e/view.test.js), and the head adds no item (D80).
- * @param {{faces:boolean, onFaces:(on:boolean)=>void, snapshot?:boolean}} props faces: the switch's state · snapshot: no
- *   face switch
+ * @param {{faces:boolean, onFaces:(on:boolean)=>void, snapshot?:boolean, local?:boolean|null, onLocal?:(on:boolean)=>void}} props
+ *   faces: the switch's state · snapshot: no face switch, and no terminal switch · local: the "same computer" switch's
+ *   state, null where the tower says nothing of launching or its policy turned launching off (no row: D80)
  */
-export function ViewMenu({ faces, onFaces, snapshot = false }) {
+export function ViewMenu({ faces, onFaces, snapshot = false, local = null, onLocal = () => {} }) {
   const [open, setOpen] = useState(false);
   const [theme, setTheme] = useState(() => themeChoiceFrom(kept(THEME_KEY)));
   const box = useRef(null);
@@ -97,6 +120,10 @@ export function ViewMenu({ faces, onFaces, snapshot = false }) {
       ${!snapshot && html`<div class="view-row">
         <label class="view-choice"><input type="checkbox" class="view-faces" checked=${faces} onChange=${(e) => onFaces(e.target.checked)} /> ${t('view.faces')}</label>
         <p class="muted">${t('view.faces.p')}</p>
+      </div>`}
+      ${!snapshot && typeof local === 'boolean' && html`<div class="view-row">
+        <label class="view-choice"><input type="checkbox" class="view-local" checked=${local} onChange=${(e) => onLocal(e.target.checked)} /> ${t('view.local')}</label>
+        <p class="muted">${t('view.local.p')}</p>
       </div>`}
     </div>`}
   </div>`;

@@ -98,6 +98,11 @@ export const ko = {
   'conn.answer': '관제탑에서 답하기: 질문 {q} · 계획 {p} · 권한 확인 {r}', 'conn.on': '켬', 'conn.off': '꺼짐',
   'cl.away.answer': '질문과 계획은 이 페이지를 보는 사람이 있을 때만 관제탑에 옵니다. 관제 터미널만 보거나 아무도 없으면 터미널에서 묻습니다.',
   'cl.away.answer.notified': '질문과 계획은 이 페이지를 보거나 알림을 켠 가려진 탭이 있을 때만 관제탑에 옵니다. 관제 터미널만 보거나 아무도 없으면 터미널에서 묻습니다.',
+  // How an item handed to a wake stands (D93, C25): handed to the waiter; a turn opened (inferred: the marker not seen);
+  // nothing seen once the session rested again — for the human to wake or queue again, never sent again by itself.
+  'nt.st.waking': '⇢ 깨우는 중 · 대기자에게 넘김 — 새 턴이 열리면 깨움(추정), 기록에 보이면 전달됨',
+  'nt.st.woken': '⇢ 깨움(추정) · 새 턴이 열림 — 표식은 아직 기록에서 못 봄',
+  'nt.st.unconfirmed': '깨움 확인 못 함 — 새 턴도 표식도 보지 못했습니다. 저절로 다시 보내지 않습니다: 다시 깨우거나 다시 넣으세요',
 };
 export const en = {
   'nt.send.turnEnd': 'At turn end', 'nt.send.hold': 'Keep on hold', 'nt.send.keys': 'Ctrl+Enter now · Alt+Enter at turn end',
@@ -189,4 +194,7 @@ export const en = {
   'conn.answer': 'Answering from the tower: questions {q} · plans {p} · permission checks {r}', 'conn.on': 'on', 'conn.off': 'off',
   'cl.away.answer': 'Questions and plans come to the tower only while someone watches this page. With only a terminal watching, or nobody, they are asked in the terminal.',
   'cl.away.answer.notified': 'Questions and plans come to the tower only while someone watches this page or a hidden tab with notifications is open. With only a terminal watching, or nobody, they are asked in the terminal.',
+  'nt.st.waking': '⇢ waking · handed to the waiter — woken (inferred) once a turn opens, delivered once the transcript shows it',
+  'nt.st.woken': '⇢ woken (inferred) · a turn opened — its marker not seen in the transcript yet',
+  'nt.st.unconfirmed': 'wake not confirmed — neither a new turn nor its marker was seen. It is not sent again by itself: wake it again or queue it again',
 };

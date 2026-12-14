@@ -131,3 +131,81 @@ export function reopenLink({ cwd, id }) {
   const link = deepLinkOf({ cwd, q: resumePrompt(id) });
   return link.error === 'q_url_too_long' ? { error: 'cwd_too_long' } : link;
 }
+
+/**
+ * Each refusal of a link in the interface's words: an explicit map (C7), no key built from the word. A prompt that does
+ * not fit is said by how much (launch.over {over}) — for a reopening it never is: reopenLink makes that the folder's.
+ */
+export const REFUSAL_WORDS = {
+  cwd_relative: 'launch.cwd.relative', cwd_unc: 'launch.cwd.unc', cwd_dotdot: 'launch.cwd.dotdot', cwd_hidden: 'launch.cwd.hidden',
+  cwd_too_long: 'launch.cwd.long', q_empty: 'launch.q.empty', q_too_long: 'launch.over', q_url_too_long: 'launch.over', id_bad: 'launch.id.bad',
+};
+
+/**
+ * Every reason no terminal link is drawn where one could stand (launchWhy). The tower says nothing of launching (a
+ * snapshot, an older tower: `none`); its policy turned it off (terminal.launch "off"); the viewer has not said that this
+ * browser is on the tower's computer (`switch`, off by default: D89, D97); the request did not come over loopback, or
+ * the browser's system is not the tower's (`remote`); the session ran headless, or in the Claude app; its process
+ * lives, or may (`open`: a second terminal on one session can lose messages, so its own terminal is the way); Claude
+ * Code's link handler on the tower's computer is not registered, or was turned off.
+ */
+export const LAUNCH_WHY = ['none', 'off', 'switch', 'remote', 'headless', 'app', 'open', 'missing', 'disabled'];
+/**
+ * The reasons the screen says, each with its words (an explicit map, C7). The others draw nothing at all — no link and no
+ * line (D80): with nothing said of launching, the switch off, or a session open (its composer says where to type).
+ */
+export const LAUNCH_WORDS = {
+  off: 'launch.why.off', remote: 'launch.why.remote', headless: 'launch.why.headless', app: 'launch.why.app', missing: 'launch.why.missing', disabled: 'launch.why.disabled',
+};
+
+/**
+ * Whether a session's process is alive, three ways (C14): an older tower's row carries only `live`, false whenever its
+ * registry could not be read, so false there is not known — never "closed".
+ */
+function aliveOf(s) {
+  if (s.alive === true || s.alive === false || s.alive === null) return s.alive;
+  return s.live === true ? true : null;
+}
+
+/**
+ * Why no terminal link may be drawn, or null when one may: the one predicate the page's links and the cockpit's `t` ask
+ * (D89, lesson 7: no surface offers what another would not). In order: what the tower says of launching (`launch`, its
+ * health's: I4 {local, platform, handler, off}); the viewer — the page's "same computer" switch, or a cockpit that hosts
+ * the tower — and whether the request came over loopback from a browser on the same system as the tower (a Windows
+ * browser before a tower in WSL or a container is another computer, whatever loopback says: review-truth 6); the session,
+ * when the link reopens one (closed, not headless, not the Claude app's); the handler on the tower's computer. A handler
+ * not known ('unknown': Windows' reg.exe failed) still gets a link, said with doubt by the caller.
+ * @param {{local?:boolean, platform?:string, handler?:string, off?:boolean}|null|undefined} launch
+ * @param {{session?:object|null, sameComputer?:boolean, platform?:string|null}} [o] session: the row of the session a link
+ *   reopens (none for a new session) · sameComputer: the viewer said so · platform: the browser's system (systemOf)
+ * @returns {string|null} one of LAUNCH_WHY, or null
+ */
+export function launchWhy(launch, { session = null, sameComputer = false, platform = null } = {}) {
+  if (!launch || typeof launch !== 'object') return 'none';
+  if (launch.off === true) return 'off';
+  if (sameComputer !== true) return 'switch';
+  if (launch.local !== true) return 'remote';
+  if (typeof platform === 'string' && typeof launch.platform === 'string' && platform !== launch.platform) return 'remote';
+  if (session && typeof session === 'object') {
+    if (session.headless === true) return 'headless';
+    if (session.entrypoint === 'remote') return 'app';
+    if (aliveOf(session) !== false) return 'open';
+  }
+  if (launch.handler === 'missing') return 'missing';
+  if (launch.handler === 'disabled') return 'disabled';
+  return null;
+}
+
+/**
+ * The system an agent (the browser's own description of itself: `userAgentData`, `platform`) says it runs on, named as
+ * the tower names its own (os.platform): win32, darwin or linux; null when it cannot be told.
+ * @param {{userAgentData?:{platform?:string}, platform?:string}|null|undefined} agent @returns {string|null}
+ */
+export function systemOf(agent) {
+  const said = [agent?.userAgentData?.platform, agent?.platform].find((p) => typeof p === 'string' && p.trim() !== '');
+  if (!said) return null;
+  if (/^win/i.test(said)) return 'win32';
+  if (/^mac/i.test(said)) return 'darwin';
+  if (/linux|x11|cros/i.test(said)) return 'linux';
+  return null;
+}

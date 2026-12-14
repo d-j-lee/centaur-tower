@@ -1,6 +1,7 @@
 // The words of what became of a request the tower did not decide and of a decision in the ledger, shared by the page —
 // the rail and the band's trace (web/js/pending.js), the decisions ledger and a turn's decisions row (web/js/flow.js) —
-// and the cockpit's flow window (src/cli/cockpit/overlays/flow.js): one account of one decision on every surface (D46).
+// and the cockpit's flow window (src/cli/cockpit/overlays/flow.js): one account of one decision on every surface (D46). And
+// what a resting session's composer says of waking it (D93, D94), which the cockpit's editor says alike (wakeNotes).
 // Words only: no DOM, no I/O, so a terminal loads it as the page does. Each key comes from an explicit map or a prefix the
 // strings already build (C7): nothing here names a key a check could not see.
 import { t, tOr } from './i18n.js';
@@ -87,4 +88,50 @@ export function reasonWords(x, headless = false) {
   if (x.kind === 'approval') return gaveBackWhy(x.reason, { headless });
   if (x.kind === 'directive' || x.kind === 'queued') return tOr(`item.held.${x.reason}`, '');
   return '';
+}
+
+/**
+ * Each reason a session cannot be woken (src/core/wake.js WAKE_WHY, the server's one judgement: D46) with its words: an
+ * explicit map (C7), no key built from the word. A reason this version does not know says nothing.
+ */
+export const WAKE_WHY_WORDS = {
+  off: 'wake.why.off', nohook: 'wake.why.nohook', old_claude: 'wake.why.old_claude', unknown_claude: 'wake.why.unknown_claude',
+  limited: 'wake.why.limited', limit: 'wake.why.limit', interrupted: 'wake.why.interrupted', failed: 'wake.why.failed',
+  unknown_process: 'wake.why.unknown_process', stopping: 'wake.why.stopping', expired: 'wake.why.expired', lost: 'wake.why.lost',
+  evicted: 'wake.why.evicted', moved: 'wake.why.moved', not_armed: 'wake.why.not_armed',
+};
+/** From this many wakes without a prompt of the human's the composer warns (src/core/wake.js WAKE_STREAK_WARN: a test holds them equal). */
+export const WAKE_STREAK_WARN = 7;
+/** The rests a wake may end (src/core/wake.js resting): a test holds them equal. */
+const RESTING = { your_turn: ['turn_done'], idle: ['reviewed', 'parked'], working: ['background'] };
+
+/**
+ * Whether waking would apply to a session were the policy on: hooked, not headless, its process seen alive, resting —
+ * what src/core/wake.js wakeState asks before it looks for a waiter. Only such a session's composer says that waking is
+ * off (the lead's rule for wake.why.off: not a working, a closed or a headless one — D80, D100).
+ */
+function wakeApplies(s) {
+  const alive = s.alive === true || (s.alive === undefined && s.live === true);
+  const reasons = RESTING[s.status?.state];
+  return s.hooked === true && s.headless !== true && alive && Array.isArray(reasons) && reasons.includes(s.status.reason);
+}
+
+/**
+ * What a session's composer adds about waking to its line on when a directive goes, adding no line (D80): the row's
+ * `wake` as the tower judged it (src/core/wake.js wakeState), said, never judged again here (D46, C7).
+ *   ready, woken many times without a prompt of the human's     the streak (wake.streak {n}): Claude Code may stop such wakes
+ *   not ready, the policy off, a session waking would apply to  that waking is off, and the key that turns it on (wake.why.off)
+ *   not ready for a reason                                      "cannot be woken", the reason as its title ({v} {min} {n})
+ *   anything else (no `wake`: a snapshot, an older tower)       nothing
+ * @param {object|null} s the session row or detail
+ * @returns {{kind:'streak'|'off'|'no', key:string, vars?:object}|null}
+ */
+export function wakeNotes(s) {
+  const wake = s && typeof s === 'object' && s.wake && typeof s.wake === 'object' ? s.wake : null;
+  if (!wake) return null;
+  if (wake.ready === true) return Number.isInteger(wake.streak) && wake.streak >= WAKE_STREAK_WARN ? { kind: 'streak', key: 'wake.streak', vars: { n: wake.streak } } : null;
+  if (wake.why === 'off') return wakeApplies(s) ? { kind: 'off', key: WAKE_WHY_WORDS.off } : null;
+  if (typeof wake.why !== 'string' || !Object.hasOwn(WAKE_WHY_WORDS, wake.why)) return null;
+  const vars = wake.vars && typeof wake.vars === 'object' ? wake.vars : null;
+  return vars ? { kind: 'no', key: WAKE_WHY_WORDS[wake.why], vars } : { kind: 'no', key: WAKE_WHY_WORDS[wake.why] };
 }

@@ -642,6 +642,21 @@ test('queue: grouped by when it is delivered, turn-end items in sending order, h
   for (const [cols, h] of [[80, 23], [120, 39]]) fits(w.rows({ cols, rows: h }), cols, `queue ${cols}`);
 });
 
+test('queue: an item handed to a wake says woken (inferred, C25) among what ended — never delivered (P4) —, and one not confirmed stands with the open ones', async () => {
+  const handed = [
+    { id: 'w1', sessionId: SID, text: '깨워서 보낸 것', when: 'now', status: 'woken', via: 'Wake', rev: 3, queuedAt: NOW - 70_000, claimedAt: NOW - 65_000 },
+    { id: 'w2', sessionId: SID, text: '확인 못 한 깨움', when: 'now', status: 'unconfirmed', via: 'Wake', rev: 4, queuedAt: NOW - 60_000, claimedAt: NOW - 59_000 },
+  ];
+  const r = rig({ detail: detailOf(fake({ start: T0 }).prompt('x'), { directives: handed }), memos: MEMOS });
+  const w = await open('overlay.queue', r);
+  const rows = w.draw();
+  const at = (s) => rows.findIndex((x) => x.includes(s));
+  assert.match(rows[at('깨워서 보낸 것')], /깨움\(추정\)/);
+  assert.doesNotMatch(rows[at('깨워서 보낸 것')], /전달됨/);
+  assert.match(rows[at('확인 못 한 깨움')], /깨움 확인 못 함/);
+  assert.ok(at('확인 못 한 깨움') < at('최근에 끝난 것') && at('최근에 끝난 것') < at('깨워서 보낸 것'), rows.join('\n'));
+});
+
 test('queue: t, r, Del and c each act only after the confirm code, with the revision the window saw', async () => {
   const r = rig({ detail: detailOf(fake({ start: T0 }).prompt('x'), { directives: DIRECTIVES }), memos: MEMOS });
   const w = await open('overlay.queue', r);

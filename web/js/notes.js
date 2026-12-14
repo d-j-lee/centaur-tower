@@ -8,14 +8,19 @@ import { ago, count, explain, hiddenIn, legibleText, marked } from './format.js'
 import { api, isSnapshot } from './api.js';
 import { nameText } from './rack.js';
 import { composeActions, ctrlEnterOf, deliveryOf, resumeAid, waitingWords } from './delivery.js';
+import { wakeNotes } from './ledger.js';
+import { REFUSAL_WORDS, deepLinkOf, launchWhy } from './deeplink.js';
 
 // The tower's own limit (MAX_TEXT in src/store/desk.js). The memo and pool fields never hold more than a save can carry.
 // The composer may: no path into it cuts words (a seed, a save that came back, the human's own paste), and it says by
 // how much its field is over (overBy) — sent as it is, the desk refuses it as too long.
 const DIRECTIVE_MAX = 4000;
 const MEMO_MAX = 4000;
-/** Items the human has not let go of: each can still be withdrawn, and some sent again. */
-const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied']);
+/**
+ * Items the human has not let go of: each can still be withdrawn, and some sent again — and one whose wake was not
+ * confirmed (C25), which waits for the human to wake it or queue it again: it is never sent again by itself.
+ */
+const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied', 'unconfirmed']);
 /** What the desk lets the human change (src/store/desk.js EDITABLE): everything open but what a hook has taken. */
 const EDITABLE = new Set(['pending', 'held', 'draft', 'copied']);
 const WHEN = ['now', 'turnEnd', 'hold'];
@@ -153,6 +158,45 @@ export function seedCompose(sessionId, text, origin = 'typed') {
   drafts.set(`${sessionId}/compose.open`, true);
 }
 
+/**
+ * What the reopen link does with the composer's words in the same click (D89, design-truth §8.2): they go to the desk as
+ * a held item and onto the clipboard, to be pasted and sent in the terminal the link opens — once pasted they read as
+ * delivered by hand (D35). The clipboard is written first, inside the click, before anything is awaited: the link's
+ * protocol dialog takes the focus next, and a write after it fails (review-truth 15). The held item is made whether the
+ * clipboard took the words or not; marked copied only when it did. Only the words that went out leave the field
+ * (afterSent). Nothing is done with an empty field, one being edited, or one whose words are still on their way.
+ * @param {string} sessionId
+ * @returns {Promise<'copied'|'unclipped'|'none'|'failed'>} unclipped: held, but the clipboard refused — the words are in the held item
+ */
+export function holdForReopen(sessionId) {
+  const f = fieldOf(sessionId);
+  const text = f.text();
+  if (!text.trim() || f.editing() || sending.has(sessionId)) return Promise.resolve('none');
+  let clip;
+  try { clip = Promise.resolve(navigator.clipboard.writeText(text)).then(() => true, () => false); } catch { clip = Promise.resolve(false); }
+  const origin = f.origin();
+  const meanwhile = { origin: 'typed' };
+  sending.set(sessionId, meanwhile);
+  return (async () => {
+    let copied = false;
+    try {
+      const item = await api.directive(sessionId, text, { when: 'hold', ...(origin !== 'typed' ? { origin } : {}) });
+      copied = await clip;
+      if (copied) await api.copied(sessionId, item.id, item.rev);
+    } catch (e) {
+      fieldOf(sessionId).fail(t('compose.err', { why: explain(e) }));
+      return 'failed';
+    } finally {
+      if (sending.get(sessionId) === meanwhile) sending.delete(sessionId);
+    }
+    const g = fieldOf(sessionId);
+    const left = afterSent({ text: g.text(), origin: g.origin() }, text, meanwhile.origin, null);
+    if (left) { g.setText(left.text); g.setOrigin(left.origin); }
+    g.changed(); g.redraw();
+    return copied ? 'copied' : 'unclipped';
+  })();
+}
+
 /** A field cannot draw the marks of hidden characters: one line under it says which it holds, when it holds any. */
 function HiddenNote({ text, cls }) {
   const found = hiddenIn(text);
@@ -180,9 +224,77 @@ export function itemStanding(d, x, now) {
   if (x.status === 'held') return { text: x.heldWhy ? tOr(`item.held.${x.heldWhy}`, t('dir.held')) : t('dir.held') };
   if (x.status === 'pending') return x.when === 'hold' ? { text: t('nt.st.hold') } : waitingWords(d, x, now);
   if (x.status === 'delivered') return { text: x.via === 'hand' ? t('item.delivered.hand') : t('nt.st.delivered', { via: viaWords(x.via) }) };
+  // Handed to a wake (D93, C25): to the waiter, then a turn that opened — inferred, never "delivered" until the transcript
+  // shows its marker (CHARTER P4) —, or nothing seen once the session rested again: the human's to act on.
+  if (x.status === 'claimed' && x.via === 'Wake') return { text: t('nt.st.waking') };
   if (x.status === 'claimed') return { text: t('nt.st.claimed', { via: viaWords(x.via) }) };
+  if (x.status === 'woken') return { text: t('nt.st.woken') };
+  if (x.status === 'unconfirmed') return { text: t('nt.st.unconfirmed'), alarm: true };
   return { text: tOr(`dir.${x.status}`, x.status) };
 }
+
+/** The item's wake button by what the human must have read of the turn's end first (an explicit map, C7). */
+const ITEM_WAKE_ACK = { question: 'item.wake.ack.question', unknown: 'item.wake.ack.unknown' };
+/**
+ * The wake an item offers, or null: only what the tower would take (lesson 7) — a now item at the desk while the session
+ * can be woken (its row's `wake.ready`, the tower's judgement: design-wake §6.4), hooked. One left before this rest began
+ * (pending, no `wakeAt`) does not wake the session by itself (design-wake §6.3): it offers to; one whose wake was not
+ * confirmed offers to wake it again — never by itself (C25). Where the waiter's Stop asked a question, or nobody could
+ * tell, the button says it was read and sends `ack` (D35).
+ * @param {object} d the session · @param {object} x the item
+ * @returns {{label:string, ack:boolean}|null}
+ */
+export function itemWake(d, x) {
+  const wake = d?.wake;
+  if (isSnapshot || d?.hooked !== true || wake?.ready !== true || x?.when !== 'now') return null;
+  const fresh = x.status === 'pending' && !x.wakeAt;
+  if (!fresh && x.status !== 'unconfirmed') return null;
+  const ack = Object.hasOwn(ITEM_WAKE_ACK, wake.ask ?? '') ? wake.ask : null;
+  if (ack) return { label: ITEM_WAKE_ACK[ack], ack: true };
+  return { label: fresh ? 'item.wake' : 'item.wake.again', ack: false };
+}
+
+/** How many folders the pool offers for a new session. */
+const POOL_FOLDERS = 12;
+/** How the pool's "보낼 세션" menu tells a folder for a new session from a session (a session id never holds a colon). */
+const FOLDER = 'cwd:';
+/**
+ * The folders the pool offers a new session in (design-truth §8.4): the fleet's, each once, the most recent first, at most
+ * POOL_FOLDERS — and only one a link can carry (an absolute local path, plainly written and short enough: deep-links.md).
+ * @param {object[]|null} sessions the board's rows @returns {string[]}
+ */
+export function poolFolders(sessions) {
+  const rows = (Array.isArray(sessions) ? sessions : []).filter((s) => typeof s?.cwd === 'string' && s.cwd !== '');
+  rows.sort((a, b) => (b.lastTs ?? 0) - (a.lastTs ?? 0));
+  const out = [];
+  for (const s of rows) {
+    if (out.includes(s.cwd) || deepLinkOf({ cwd: s.cwd, q: 'x' }).error) continue;
+    out.push(s.cwd);
+    if (out.length >= POOL_FOLDERS) break;
+  }
+  return out;
+}
+
+/**
+ * The link that starts a new session in a folder with a draft filled in (D89), or why there is none, in words: the
+ * deep link's refusal by its explicit map (web/js/deeplink.js REFUSAL_WORDS), a draft too long by how much.
+ * @param {string} cwd @param {string} text @returns {{url:string}|{key:string, vars?:object}}
+ */
+export function newSessionLink(cwd, text) {
+  const link = deepLinkOf({ cwd, q: text });
+  if (link.url) return { url: link.url };
+  if (link.error === 'q_too_long' || link.error === 'q_url_too_long') return Number.isInteger(link.over) ? { key: 'launch.over', vars: { over: link.over } } : { key: 'launch.cwd.long' };
+  return { key: REFUSAL_WORDS[link.error] ?? 'launch.cwd.relative' };
+}
+
+/**
+ * Where the page says links that open a terminal may stand (D89): the tower's health's `launch` (I4), the viewer's "same
+ * computer" switch (view.js, D97) and the browser's system. main.js sets it whenever either changes; the pool reads it
+ * (the briefing hands the pool no health). Null until then: no link.
+ */
+let launchHere = null;
+/** @param {{launch:object|null, sameComputer:boolean, platform:string|null}|null} here */
+export function launchIs(here) { launchHere = here && typeof here === 'object' ? here : null; }
 
 /**
  * What moving an item to a delivery time, or that time's group under the composer, says on hover (D84): where it would
@@ -225,11 +337,21 @@ function Item({ d, x, now, off, run, onEdit, editing, adopt }) {
   const back = x.when === 'hold' ? 'now' : x.when;
   const st = itemStanding(d, x, now);
   const alarm = st.alarm || x.status === 'stale' || x.status === 'undelivered';
+  // Its wake, where the tower would take one (itemWake: the session can be woken now); and for one whose wake was not
+  // confirmed, queueing it again as a now item — both the human's click, never done by themselves (C25).
+  const wakes = itemWake(d, x);
+  const wake = go(() => run(() => api.wakeDirective(d.id, x.id, { rev: x.rev, ack: wakes.ack })));
+  const unconfirmed = x.status === 'unconfirmed';
   return html`<li key=${x.id} data-item=${x.id} data-status=${x.status} data-when=${x.when} class=${cx(x.status === 'held' && 'is-held', editing && 'is-editing')}>
     <span class="when">${ago(x.queuedAt, now)}</span><span class="body" translate=${false}>${marked(x.text)}</span>
     <span class=${cx('flag', !alarm && (x.status === 'pending' || x.status === 'claimed' || x.status === 'held') && 'is-hold', alarm && 'is-alarm')} title=${st.title}>${st.text}</span>
     ${(x.origin && x.origin !== 'typed') || x.fromDisk ? html`<span class="item-notes muted">${x.origin && x.origin !== 'typed' ? tOr(`item.origin.${x.origin}`, '') : ''}${x.fromDisk ? html` <span class="from-disk">${t('item.fromDisk')}</span>` : ''}</span>` : ''}
+    ${unconfirmed && html`<span class="item-acts">
+      ${wakes && act('wake', t(wakes.label), wake, goTip(t('item.wake.tip')), 'linkish', editing)}
+      ${act('requeue', t('item.requeue'), go(move('now')), goTip(whenTip(d, 'now', now)), 'linkish', editing)}
+    </span>`}
     ${editable && html`<span class="item-acts">
+      ${wakes && act('wake', t(wakes.label), wake, goTip(t('item.wake.tip')), 'linkish', editing)}
       ${again && act('requeue', t('item.requeue'), go(move(back)), goTip(whenTip(d, back, now)), 'linkish', editing)}
       ${releasable && act('release', t('item.release'), go(() => moved(() => api.release(d.id, x.id, x.rev))), goTip(t('item.release.tip')), 'linkish', editing)}
       ${!dropped && WHEN.filter((w) => w !== x.when).map((w) => (w === 'hold'
@@ -368,6 +490,16 @@ export function chainNote(d, policy) {
     else if (x.status === 'pending' || x.status === 'held') ahead += 1;
   }
   return ahead >= chain ? { key: 'compose.chain', n: chain + 1, chain } : null;
+}
+
+/**
+ * The composer line's words about waking (wakeNotes): that the session cannot be woken, its reason on hover; that waking
+ * is off, and the policy key that turns it on, said whole; how many wakes went without a prompt, the whole warning on hover.
+ */
+function WakeNote({ note }) {
+  if (note.kind === 'off') return html`<span class="muted wake-no wake-off"> · ${t(note.key)}</span>`;
+  if (note.kind === 'streak') return html`<span class="muted wake-no wake-streak" title=${t(note.key, note.vars)}> · ${t('wake.streak.short', note.vars)}</span>`;
+  return html`<span class="muted wake-no" title=${t(note.key, note.vars)}> · ${t('wake.no')}</span>`;
 }
 
 /**
@@ -513,12 +645,15 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
   // One line on when it goes, the same sentence every surface says (a long one is cut in the deck's strip: whole on hover).
   const line = composeLine(d, now, { answer });
   const lineText = t(line.key, line.vars);
+  // What it adds about waking, at the line's end, kept whole where the line is cut (D80: no line is added; never in a
+  // snapshot, whose rows carry no wake): the tower's judgement said (web/js/ledger.js wakeNotes).
+  const note = isSnapshot ? null : wakeNotes(d);
   // A resting session: typed into the terminal it is open in (a second terminal on it can lose messages), or the
   // resume command when it is closed, headless or not known; nothing more when waking it is the way.
   const aid = resumeAid(d);
   return html`<section class="sheet compose">
     <h2>${t('compose.h')}</h2>
-    <p title=${lineText}>${lineText}</p>
+    <p title=${lineText} class=${cx(note && 'compose-line')}>${note ? html`<span class="compose-said">${lineText}</span><${WakeNote} note=${note} />` : lineText}</p>
     ${!d.hooked && html`<p style="color:var(--hold-ink)">${t('compose.nohook')}</p>`}
     ${aid === 'open' && html`<p class="compose-open">${t('compose.idle')}</p>`}
     ${aid === 'resume' && resume}
@@ -821,6 +956,18 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
     setError('');
     try { await navigator.clipboard.writeText(e.text); setEditing((x) => (x === e ? { ...x, copied: true } : x)); } catch { setError(t('nt.copy.failed')); }
   };
+  // A new session in a folder of the fleet's, through a deep link with the draft filled in (D89, design-truth §8.4): offered
+  // only where a link may stand — the one predicate the deck's reopen link asks (web/js/deeplink.js launchWhy) —, and
+  // otherwise not at all (no line is added: D80). The draft stays in the pool; Enter is the human's, in the terminal.
+  const here = launchHere;
+  const folders = !isSnapshot && here && launchWhy(here.launch, { sameComputer: here.sameComputer === true, platform: here.platform ?? null }) === null ? poolFolders(sessions) : [];
+  const doubt = here?.launch?.handler === 'unknown' ? ` — ${t('launch.unknown')}` : '';
+  const folderOf = (p) => { const v = String(to[p.id] ?? ''); return v.startsWith(FOLDER) && folders.includes(v.slice(FOLDER.length)) ? v.slice(FOLDER.length) : null; };
+  const launchFor = (p, cwd) => {
+    const link = newSessionLink(cwd, p.text);
+    return link.url ? html`<a class="btn is-small pool-launch" href=${link.url} title=${`${t('launch.new.tip')}${doubt}`}>${t('launch.new')}</a>`
+      : html`<span class="muted launch-no" title=${t(link.key, link.vars)}>${t('launch.no')}</span>`;
+  };
   // The row being edited stays on the board even when newer drafts push it past the ones shown.
   const shown = list.slice(0, POOL_SHOWN);
   const far = editing && !gone && !shown.some((x) => x.id === editing.id) ? list.find((x) => x.id === editing.id) : null;
@@ -864,11 +1011,13 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
         <select class="pool-to" aria-label=${t('nt.pool.to')} value=${to[p.id] ?? ''} disabled=${editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onChange=${(e) => setTo({ ...to, [p.id]: e.target.value })}>
           <option value="">${t('nt.pool.pick')}</option>
           ${sessions.map((s) => html`<option value=${s.id} key=${s.id}>${legibleText(sessionName(s))}</option>`)}
+          ${folders.length > 0 && html`<optgroup label=${t('launch.group')}>${folders.map((cwd) => html`<option value=${FOLDER + cwd} key=${FOLDER + cwd}>${legibleText(cwd)}</option>`)}</optgroup>`}
         </select>
-        <select class="pool-when" aria-label=${t('nt.pool.when')} value=${when[p.id] ?? 'now'} disabled=${editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onChange=${(e) => setWhen({ ...when, [p.id]: e.target.value })}>
+        <select class="pool-when" aria-label=${t('nt.pool.when')} value=${when[p.id] ?? 'now'} disabled=${editing?.id === p.id || folderOf(p) !== null} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onChange=${(e) => setWhen({ ...when, [p.id]: e.target.value })}>
           ${WHEN.map((w) => html`<option value=${w}>${t(`item.when.${w}`)}</option>`)}
         </select>
-        <button class="btn is-small pool-assign" disabled=${busy || offline || !to[p.id] || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => assign(p)}>${t('pool.assign')}</button>
+        ${folderOf(p) !== null && editing?.id !== p.id ? launchFor(p, folderOf(p))
+          : html`<button class="btn is-small pool-assign" disabled=${busy || offline || !to[p.id] || folderOf(p) !== null || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => assign(p)}>${t('pool.assign')}</button>`}
         ${editing?.id !== p.id && html`<button class="linkish" data-act="edit" disabled=${busy || offline} onClick=${() => startEdit(p)}>${t('act.edit')}</button>`}
         <button class="linkish" data-act="snippet" disabled=${busy || offline} onClick=${() => toggle(p)}>${p.snippet ? `− ${t('nt.pool.snippetMark')}` : `+ ${t('nt.pool.snippetMark')}`}</button>
         <button class="linkish" data-act="drop" disabled=${busy || offline || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => run(() => api.poolDrop(p.id, p.rev))}>${t('nt.pool.drop')}</button>

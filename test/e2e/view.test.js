@@ -299,6 +299,7 @@ test('a snapshot\'s view has the brightness only: no face switch, named for what
   await btn.click();
   await page.waitForSelector('.view-menu');
   assert.deepEqual(await page.locator('.view-menu .view-choice').allInnerTexts(), ['시스템을 따름', '밝게', '어둡게']);
+  assert.equal(await page.locator('.view-menu .view-local').count(), 0, 'no terminal links\' switch either: a snapshot opens no terminal (D89)');
   await page.locator('.view-menu input[value="dark"]').check();
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
   await page.keyboard.press('Escape');

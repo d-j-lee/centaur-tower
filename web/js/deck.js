@@ -11,13 +11,14 @@ import { Story } from './story.js';
 import { sessionHash } from './route.js';
 import { SHELLS, resumeLine, shellOf } from './shellquote.js';
 import { FlowTab, ReportsTab, foldAllIn } from './flow.js';
-import { QuickCompose, recheckText, seedCompose, useDraft } from './notes.js';
+import { QuickCompose, holdForReopen, recheckText, seedCompose, useDraft } from './notes.js';
 import { JobsTab } from './jobs.js';
 import { WorkspaceTab } from './workspace.js';
 import { pendingOf } from './pending.js';
 import { useModal } from './modal.js';
 import { Icon } from './icons.js';
 import { stopOf, stopTakesBack } from './delivery.js';
+import { LAUNCH_WORDS, REFUSAL_WORDS, launchWhy, reopenLink } from './deeplink.js';
 
 const VERIFYING = ['test', 'typecheck', 'lint', 'build'];
 // The tower's own limit (MAX_NORTH_STAR in src/server/http.js): a field never holds more than a save can carry.
@@ -404,17 +405,47 @@ function ChipDetail({ d, now, what, onRaw, onClose }) {
 }
 
 /**
+ * What a closed session's resume box offers beside its resume command (D89): the link that reopens it in a new terminal
+ * through /resume — the command stays the main way, as /resume goes on in the new session's permission mode where
+ * claude --resume brings back the one it ended in (review-truth 7) —, or why there is none as one short word with the
+ * reason for its title, or nothing. Whether a link may stand is the one predicate the cockpit's t asks too
+ * (web/js/deeplink.js launchWhy, lesson 7); nothing is drawn while the viewer has not said this browser is on the tower's
+ * computer, the tower says nothing of launching, or the session is open: no line is added (D80).
+ * @param {object} d the session · @param {object|null|undefined} launch the health's `launch` (I4)
+ * @param {{sameComputer?:boolean, platform?:string|null}} [viewer]
+ * @returns {{url:string, doubt:boolean}|{no:string}|null} doubt: whether a handler is registered on the tower's computer is not known
+ */
+export function reopenOffer(d, launch, viewer = {}) {
+  const why = launchWhy(launch, { session: d, sameComputer: viewer.sameComputer === true, platform: viewer.platform ?? null });
+  if (why !== null) return Object.hasOwn(LAUNCH_WORDS, why) ? { no: LAUNCH_WORDS[why] } : null;
+  const link = reopenLink({ cwd: d.resume?.cwd ?? d.cwd ?? '', id: d.id });
+  if (link.url) return { url: link.url, doubt: launch.handler === 'unknown' };
+  return { no: REFUSAL_WORDS[link.error] ?? REFUSAL_WORDS.cwd_relative };
+}
+
+/** The words of what the reopen link did with the composer's text (holdForReopen): an explicit map. */
+const REOPENED = { copied: ['muted', 'status', 'launch.copied'], unclipped: ['form-error', 'alert', 'nt.copy.failed'] };
+
+/**
  * The resume line exactly as it is copied, for the shell chosen, with what that shell needs to know beside it (never
  * in it). A character that would reorder the text is shown as its code point; what is copied holds the character itself.
+ * Beside the copy button, a closed session's link to reopen it in a terminal, or why there is none (reopenOffer): its
+ * click keeps the composer's text as a held item on the clipboard (holdForReopen) and the link opens as links do.
  */
-function ResumeBox({ line, shell, copied, onCopy }) {
+function ResumeBox({ line, shell, copied, onCopy, reopen = null, sessionId = null }) {
   const forWhom = shell === 'posix' ? '' : t(`pg.resume.for.${shell}`);
+  const [reopened, setReopened] = useState(null);
+  const prepare = () => { setReopened(null); holdForReopen(sessionId).then(setReopened, () => setReopened(null)); };
+  const said = Object.hasOwn(REOPENED, reopened ?? '') ? REOPENED[reopened] : null;
   return html`<div class="resume-box">
     <code class="cmd resume" translate=${false}>${line.text ? legible(line.text) : '—'}</code>
     ${(forWhom || line.note) && html`<span class="muted resume-for">${[forWhom, line.note].filter(Boolean).join(' · ')}</span>`}
     ${onCopy && html`<button class="btn is-small" onClick=${onCopy}>${t('act.copy')}</button>`}
+    ${reopen?.url && html`<a class="btn is-small launch-reopen" href=${reopen.url} title=${reopen.doubt ? `${t('launch.reopen.tip')} — ${t('launch.unknown')}` : t('launch.reopen.tip')} onClick=${prepare}>${t('launch.reopen')}</a>`}
+    ${reopen?.no && html`<span class="muted launch-no" title=${t(reopen.no)}>${t('launch.no')}</span>`}
     ${copied === 'copied' && html`<span class="muted" role="status">${t('act.copied')}</span>`}
     ${copied === 'failed' && html`<span class="form-error" role="alert">${t('resume.failed')}</span>`}
+    ${said && html`<span class=${said[0]} role=${said[1]}>${t(said[2])}</span>`}
   </div>`;
 }
 
@@ -585,9 +616,10 @@ function BranchText({ text, name }) {
  *   answer policy its line is said under: K8) ·
  *   faces: the viewer's session faces (D83), null for none (main.js: while the kit comes, faces that draw none, so the
  *   head keeps the face's place from its first paint): the board's row gives the kind, so the face is the strip's; its
- *   expression is the deck's
+ *   expression is the deck's ·
+ *   viewer: whether the viewer said this browser is on the tower's computer, and the browser's system (reopenOffer, D89)
  */
-export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, openers, drawer, onRail, health = null, faces = null }) {
+export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, openers, drawer, onRail, health = null, faces = null, viewer = null }) {
   const [tab, setTab] = useState('flow');
   const [filter, setFilter] = useState(null);         // the Commands tab's first filter, when a chip opened it
   const [detail, setDetail] = useState(null);         // the chip whose detail is open under the strip
@@ -718,7 +750,7 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
       ${detail && html`<${ChipDetail} d=${d} now=${now} what=${detail} onRaw=${onRaw} onClose=${() => setDetail(null)} />`}
       ${!isSnapshot && html`<${QuickCompose} d=${d} now=${now} offline=${offline} onChanged=${onChanged} opener=${openers?.compose} turnEnd=${health?.directives ?? null}
         answer=${health ? health.answer ?? null : undefined}
-        resume=${html`<${ResumeBox} line=${resume} shell=${shell} copied=${copiedNow} onCopy=${copy} />`} />`}
+        resume=${html`<${ResumeBox} line=${resume} shell=${shell} copied=${copiedNow} onCopy=${copy} sessionId=${d.id} reopen=${reopenOffer(d, health?.launch, viewer ?? {})} />`} />`}
     </div>
     <div class="tabs" role="tablist">
       ${TABS.map((k, i) => html`<button class="tab" role="tab" aria-selected=${tab === k} onClick=${() => openTab(k)} title=${t('pg.tab.key', { n: i + 1 })}>${t(TAB_WORDS[k])}${k === 'flow' && html`<span class="n">${d.story?.total ?? rows.length}</span>`}${k === 'commands' && html`<span class="n">${d.commandsTotal ?? 0}</span>`}${k === 'workspace' && html`<span class="n">${d.filesTotal ?? 0}</span>`}${k === 'tasks' && html`<span class="n">${(d.tasks ?? []).length}</span>`}${k === 'jobs' && html`<span class="n">${(d.agents?.running ?? 0) + (d.jobs?.counts?.running ?? 0)}</span>`}</button>`)}

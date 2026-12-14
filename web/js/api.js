@@ -299,8 +299,15 @@ export const api = {
   confirmNorthStar: (id) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/northstar/confirm`)),
 
   // Items for a session (D35). Every change names the revision the page showed (`rev`): the desk refuses words that changed since.
-  /** @param {{when?:'now'|'turnEnd'|'hold', origin?:string}} [o] */
-  directive: (id, text, o = {}) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/directives`, { text, ...(o.when ? { when: o.when } : {}), ...(o.origin ? { origin: o.origin } : {}) })),
+  /**
+   * @param {{when?:'now'|'turnEnd'|'hold', origin?:string, wake?:boolean, ack?:boolean}} [o] wake: send it by waking the
+   *   resting session (D93; the tower answers with the item handed to the waiter, or refuses wake_off · wake_not_ready ·
+   *   wake_question · wake_when) · ack: the human read the turn's end the waiter's Stop asked about (D35)
+   */
+  directive: (id, text, o = {}) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/directives`, { text, ...(o.when ? { when: o.when } : {}), ...(o.origin ? { origin: o.origin } : {}),
+    ...(o.wake === true ? { wake: true } : {}), ...(o.ack === true ? { ack: true } : {}) })),
+  /** Wakes the session with an item already at the desk (D93: a now item left before the rest began, or one whose wake was not confirmed). */
+  wakeDirective: (id, did, { rev, ack } = {}) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/directives/${enc(did)}/wake`, { rev, ...(ack === true ? { ack: true } : {}) })),
   /** @param {{text?:string, when?:string, rev:number}} change a `when` sends a draft or a held item again */
   editDirective: (id, did, change) => (SNAP ? absent() : byHand('PATCH', `api/sessions/${enc(id)}/directives/${enc(did)}`, change)),
   cancelDirective: (id, did, rev) => (SNAP ? absent() : byHand('DELETE', `api/sessions/${enc(id)}/directives/${enc(did)}${q({ rev })}`)),

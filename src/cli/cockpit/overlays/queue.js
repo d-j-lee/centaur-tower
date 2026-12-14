@@ -24,11 +24,13 @@ import { cells, fit, steady } from '../../term.js';
 import { clip } from '../footer.js';
 import { createList, loader, refusal, letter } from './frame.js';
 
-const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied']);
+// One whose wake was not confirmed (D93, C25) waits for the human — woken again or queued again from the page — and is
+// never sent again by itself: it stands with the open ones. A woken one (a turn opened, its marker not seen) has gone.
+const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied', 'unconfirmed']);
 const EDITABLE = new Set(['pending', 'held', 'draft', 'copied']);
 /** How many of the items that ended are shown, the latest first. */
 const DONE_SHOWN = 8;
-const STYLE = { pending: 'cyan', claimed: 'cyan', held: 'yellow', draft: 'dim', copied: 'dim', delivered: 'green', cancelled: 'dim', failed: 'red', stale: 'yellow', undelivered: 'red' };
+const STYLE = { pending: 'cyan', claimed: 'cyan', held: 'yellow', draft: 'dim', copied: 'dim', delivered: 'green', woken: 'cyan', unconfirmed: 'yellow', cancelled: 'dim', failed: 'red', stale: 'yellow', undelivered: 'red' };
 
 const list = (v) => (Array.isArray(v) ? v : []);
 const firstLine = (text) => String(text ?? '').split(/\r?\n/).find((l) => l.trim()) ?? '';

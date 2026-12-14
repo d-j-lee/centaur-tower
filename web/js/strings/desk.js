@@ -32,6 +32,12 @@ export const ko = {
   'err.code.pool_limit': '프롬프트 풀이 가득 찼습니다. 쓰지 않는 초안을 지운 뒤 다시 하세요.',
   'err.code.memo_too_long': '메모가 너무 깁니다. 20,000자까지 남길 수 있습니다.',
   'err.code.unsafe_id': '이 세션의 id는 관제탑이 파일 이름으로 쓰지 않는 꼴(글자나 길이)이라, 관제탑이 이 세션의 것을 아무것도 적어 두지 못합니다: 지시나 메모를 남기거나, 북극성을 고정하거나, 읽음으로 표시하거나, 보좌 세션에 맡길 수 없습니다.',
+  // A directive handed to a wake (D93, C25): a turn opened, its marker not seen yet — inferred, never "delivered" (P4);
+  // or nothing seen at all once the session rested again, never sent again by itself.
+  'dir.woken': '깨움(추정) · 새 턴이 열림, 표식은 아직 못 봄', 'dir.unconfirmed': '깨움 확인 못 함 — 저절로 다시 보내지 않음',
+  // An item's wake (web/js/notes.js Item): a now item left before the rest began, or one whose wake was not confirmed.
+  'item.wake': '깨우기', 'item.wake.again': '다시 깨우기', 'item.wake.tip': '세션을 깨워 이 지시를 바로 전합니다',
+  'item.wake.ack.question': '질문을 읽음 · 깨우기', 'item.wake.ack.unknown': '읽음 · 깨우기',
 };
 export const en = {
   'item.when.now': 'Now', 'item.when.turnEnd': 'Turn end', 'item.when.hold': 'Hold',
@@ -65,4 +71,7 @@ export const en = {
   'err.code.pool_limit': 'The prompt pool is full. Delete drafts you do not use, then try again.',
   'err.code.memo_too_long': 'The memo is too long: up to 20,000 characters.',
   'err.code.unsafe_id': 'This session\'s id is not one the tower uses as a file name (its characters or its length), so the tower can keep nothing for it: no item, no memo, no north star, no mark that you have seen it, no answer of the assisting session.',
+  'dir.woken': 'woken (inferred) · a turn opened, its marker not seen yet', 'dir.unconfirmed': 'wake not confirmed — not sent again by itself',
+  'item.wake': 'Wake', 'item.wake.again': 'Wake again', 'item.wake.tip': 'Wakes the session and hands it this directive now',
+  'item.wake.ack.question': 'Read the question · wake', 'item.wake.ack.unknown': 'Read it · wake',
 };

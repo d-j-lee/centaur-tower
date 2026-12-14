@@ -3,6 +3,8 @@
 // is written would arrive, the confirm line's "what" naming its target and effect. The browser is src/cli/browser.js's.
 import { t, tOr } from '../../../web/js/i18n.js';
 import { deliveryOf, stopOf } from '../../../web/js/delivery.js';
+import { wakeNotes } from '../../../web/js/ledger.js';
+import { LAUNCH_WORDS, REFUSAL_WORDS, launchWhy, reopenLink } from '../../../web/js/deeplink.js';
 import { WHEN } from '../../store/desk.js';
 import { safe } from '../term.js';
 
@@ -84,11 +86,64 @@ export function deliverOf(kind, when, entry, { session = entry, now = NaN } = {}
   if (kind === 'directive' || kind === 'next') {
     if (!session || typeof session !== 'object') return [...who, ['dim', t(WHEN_UNKNOWN[when] ?? WHEN_UNKNOWN.now)]];
     const dl = deliveryOf(session, when, { now });
-    return [...who, [dl.alarm ? 'yellow' : 'dim', t(dl.key, dl.vars)]];
+    // What it adds about waking comes first after the name: the row is cut at its end, and the line on when it goes is
+    // the longer and the older news.
+    const wake = when === 'now' ? wakeWords(session) : [];
+    return [...who, ...wake, ...(wake.length ? [['dim', ' · ']] : []), [dl.alarm ? 'yellow' : 'dim', t(dl.key, dl.vars)]];
   }
   const key = `ck.deliver.${kind}`;
   if (kind === 'memoAll') return [['dim', t(key)]];
   return [...who, ['dim', t(key)]];
+}
+
+/**
+ * What the composer's line adds about waking the session (web/js/ledger.js wakeNotes, D46), as row B says it: whole,
+ * since a terminal has no hover — "cannot be woken" and why, that waking is off and the key that turns it on, a long run
+ * of wakes in the warning colour. Nothing where the composer says nothing.
+ * @param {object} session the tower's row
+ */
+function wakeWords(session) {
+  const note = wakeNotes(session);
+  if (!note) return [];
+  if (note.kind === 'off') return [['dim', t(note.key)]];
+  if (note.kind === 'streak') return [['yellow', t(note.key, note.vars)]];
+  return [['yellow', `${t('wake.no')}: ${t(note.key, note.vars)}`]];
+}
+
+/** The ack an editor's waking send carries, by what the waiter's Stop said of the turn's end (an explicit map, C7). */
+const WAKE_ACK = { question: true, unknown: true };
+/**
+ * Whether what an editor sends goes by waking the session (D93), and with the question read (D35): a directive or a next
+ * prompt sent now to a hooked session the tower says can be woken (its row's `wake.ready`) — the conditions the tower's
+ * route takes a wake on (lesson 7), as the page's send row asks them (web/js/delivery.js composeActions). The confirm
+ * line says so (whatOf), and the code typed is the human's word that the question was read.
+ * @param {{kind:string, when?:string|null}|null} editor @param {object|null} session the tower's row
+ * @returns {{ack:boolean}|null}
+ */
+export function editorWakes(editor, session) {
+  if (!editor || (editor.kind !== 'directive' && editor.kind !== 'next') || editor.when !== 'now') return null;
+  if (!session || typeof session !== 'object' || session.hooked !== true || session.wake?.ready !== true) return null;
+  return { ack: Object.hasOwn(WAKE_ACK, session.wake.ask ?? '') };
+}
+
+/** What t says where launchWhy finds no link the page would draw words for: the cockpit's own words (an explicit map). */
+const OPEN_WORDS = { none: 'launch.ck.none', switch: 'launch.ck.attached', open: 'launch.ck.open' };
+/**
+ * Why t opens no terminal for this session, in words, or null when it may (D89): the page's predicate for its reopen
+ * link (web/js/deeplink.js launchWhy, lesson 7). "The same computer" is known only to a cockpit that hosts the tower: one
+ * attached to it — over loopback through ssh -L too — cannot tell, as a browser cannot (review-truth 6). Then the link
+ * itself (reopenLink: the folder, the id).
+ * @param {object|null} session the tower's row for the focused session
+ * @param {object|null|undefined} launch the health's `launch` (I4)
+ * @param {{host?:boolean, platform?:string|null}} [o] host: this cockpit hosts the tower · platform: this computer's system
+ * @returns {string|null}
+ */
+export function openRefusal(session, launch, { host = false, platform = null } = {}) {
+  if (!session || typeof session !== 'object') return t('ck.noFocus');
+  const why = launchWhy(launch, { session, sameComputer: host === true, platform });
+  if (why !== null) return t(Object.hasOwn(LAUNCH_WORDS, why) ? LAUNCH_WORDS[why] : OPEN_WORDS[why] ?? 'launch.ck.none');
+  const link = reopenLink({ cwd: session.resume?.cwd ?? session.cwd ?? '', id: session.id });
+  return link.url ? null : t(REFUSAL_WORDS[link.error] ?? REFUSAL_WORDS.cwd_relative);
 }
 
 /**
@@ -107,7 +162,7 @@ export function stopRefusal(session) {
 
 /**
  * What a confirm line names: the act, its target, its effect. A stop (X) names where it reaches the session — the page's
- * words for it (stopOf), from the tower's row (`session`).
+ * words for it (stopOf), from the tower's row (`session`); an editor's send that wakes the session says so (editorWakes).
  * @param {string} id the command id
  * @param {{entry?:object|null, editor?:{kind:string, when?:string}|null, host?:boolean, approvals?:number, queued?:number, session?:object|null}} ctx
  */
@@ -116,6 +171,9 @@ export function whatOf(id, { entry = null, editor = null, host = false, approval
   switch (id) {
     case 'edit.send': {
       const kind = editor?.kind ?? 'directive';
+      // Decided as the confirm line opened (app.js keeps it on the editor), else from the row now.
+      const wakes = editor && Object.hasOwn(editor, 'wake') ? editor.wake : editorWakes(editor, session);
+      if (wakes) return t(wakes.ack ? 'ck.do.wake.ack' : 'ck.do.wake', { label });
       if (kind === 'directive' || kind === 'next') return t(`ck.do.send.${kind}`, { label, when: whenWord(editor?.when) });
       return t(`ck.do.send.${kind}`, { label });
     }
@@ -128,6 +186,7 @@ export function whatOf(id, { entry = null, editor = null, host = false, approval
     case 'ticket': return t('ck.do.ticket');
     case 'brief': return t('ck.do.brief', { label });
     case 'session.stop': { const st = stopOf(session); return t('ck.do.stop', { label, where: st ? t(st.key) : refusalOf({ code: 'nothing_to_stop' }) }); }
+    case 'session.open': return t('ck.do.open', { label });
     default: return tOr(`key.${id}`, id);
   }
 }

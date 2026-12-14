@@ -69,3 +69,15 @@ test('the in-turn decisions row keeps the form it had: each decision its kind an
   assert.equal(inTurnDecisions([], true), '', 'nothing decided: no words');
   setLang('ko');
 });
+
+test('the ledger says a directive handed to a wake as woken (inferred) — never delivered before the transcript shows it (C25, P4) — or not confirmed', () => {
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const woken = ledgerOutcome({ kind: 'directive', outcome: 'woken' });
+    assert.equal(woken, t('flow.out.woken'));
+    assert.notEqual(woken, t('flow.out.delivered'));
+    assert.equal(ledgerOutcome({ kind: 'directive', outcome: 'unconfirmed' }), t('flow.out.unconfirmed'));
+    assert.equal(ledgerOutcome({ kind: 'queued', outcome: 'woken' }), t('flow.out.woken'));
+  }
+  setLang('ko');
+});
