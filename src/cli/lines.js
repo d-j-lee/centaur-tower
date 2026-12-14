@@ -88,6 +88,12 @@ function directiveLines(beat, time) {
     case 'delivered':
       if (beat.via === 'Stop') return [[time, '   ', ['cyan', `⏎ ${t('f.dir.turnEnd')}`], ...text]];
       return [[time, '   ', ['cyan', `→ ${t('f.dir.delivered')}`], ['dim', beat.via ? ` (${tOr(`f.via.${beat.via}`, beat.via)})` : ''], ...text]];
+    // A wake (D93): handed to the session's waiter; a turn opened with its marker not yet seen in the record — inferred,
+    // never delivered (C25, CHARTER P4) —; or neither seen, and not sent again by itself. Led by the glyph of a turn the
+    // tower woke (words.js wakeGlyph).
+    case 'waking': return [[time, '   ', ['cyan', `${wakeGlyph('tower')} ${t('f.dir.waking')}`], ...text]];
+    case 'woken': return [[time, '   ', ['cyan', `${wakeGlyph('tower')} ${t('f.dir.woken')}`], ['dim', ` ${t('wd.inferred')}`], ...text]];
+    case 'unconfirmed': return [[time, '   ', ['yellow', `⚠ ${t('f.dir.unconfirmed')}`], ...text]];
     case 'held': return [[time, '   ', ['yellow', `⏸ ${t('f.dir.held')}${beat.why ? `: ${tOr(`f.held.${beat.why}`, beat.why)}` : ''}`], ...text]];
     case 'draft': return [[time, '   ', ['dim', `✎ ${t('f.dir.draft')} (${when})`], ['yellow', beat.fromDisk ? ` · ${t('f.dir.fromDisk')}` : ''], ...text]];
     case 'stale': return [[time, '   ', ['yellow', `⚠ ${t('f.dir.stale')}`], ...text]];
@@ -225,7 +231,7 @@ function stopLines(beat, time, width = Infinity) {
 }
 
 /** What the away recap says, in order (fleet.js awayDigest's counts). */
-const AWAY = ['waiting', 'reports', 'withdrawn', 'denied', 'ended', 'asks', 'asksEnded', 'gone', 'passed', 'agentsEnded', 'agentsFailed', 'delivered', 'held', 'health'];
+const AWAY = ['waiting', 'reports', 'withdrawn', 'denied', 'ended', 'asks', 'asksEnded', 'gone', 'passed', 'agentsEnded', 'agentsFailed', 'delivered', 'woken', 'unconfirmed', 'held', 'health'];
 /** The style each count's words take: who waited carries needs you's ⚑, what reported your turn's ◆ (D78). */
 const AWAY_STYLE = { waiting: STATE_STYLE.needs_you, reports: STATE_STYLE.your_turn };
 

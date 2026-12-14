@@ -15,6 +15,10 @@ export const ko = {
   'f.when.now': '지금', 'f.when.turnEnd': '턴 끝', 'f.when.hold': '보류',
   'f.held.question': '질문으로 끝남', 'f.held.denied': '거부된 승인 뒤', 'f.held.withdrawn': '터미널로 넘어간 승인 뒤', 'f.held.passed': '관제탑이 결정하지 않은 승인 뒤', 'f.held.chain': '이어 보내기 한도에 닿음', 'f.held.off': '턴 끝 전달이 꺼져 있음', 'f.held.unknown_end': '턴이 어떻게 끝났는지 모름', 'f.held.stopped': '이 턴에 멈춤이 걸렸거나 Esc로 끊김',
   'f.via.PostToolBatch': '도구 묶음 직후', 'f.via.UserPromptSubmit': '다음 프롬프트와 함께', 'f.via.Stop': '턴 끝', 'f.via.SessionStart': '세션 시작', 'f.via.hand': '직접 붙여 넣음',
+  // A wake (D93): handed to the resting session's waiter; a turn opened with the marker not yet seen in the record (said
+  // with wd.inferred, C25); neither seen, and not sent again by itself. The away recap counts the last two apart.
+  'f.via.Wake': '깨워서', 'f.dir.waking': '깨우는 중', 'f.dir.woken': '깨움 · 새 턴이 열림', 'f.dir.unconfirmed': '깨움이 확인되지 않음 · 저절로 다시 보내지 않음',
+  'ck.away.woken': '깨워서 보낸 지시 {n} (추정)', 'ck.away.unconfirmed': '깨움이 확인되지 않은 지시 {n}',
   // Where a hook took a stop (D85: a stop's appliedVia).
   'f.via.PreToolUse': '도구 호출 전', 'f.via.PermissionRequest': '권한 확인', 'f.via.approval': '기다리던 승인 요청',
   'f.origin.pool': '프롬프트 풀에서', 'f.origin.memo': '메모에서', 'f.origin.assistant': '보좌 세션 초안',
@@ -60,6 +64,8 @@ export const en = {
   'f.when.now': 'now', 'f.when.turnEnd': 'turn end', 'f.when.hold': 'hold',
   'f.held.question': 'the turn ended on a question', 'f.held.denied': 'after a denied approval', 'f.held.withdrawn': 'after an approval handed to the terminal', 'f.held.passed': 'after an approval the tower did not decide', 'f.held.chain': 'the chain limit is reached', 'f.held.off': 'turn-end delivery is off', 'f.held.unknown_end': 'how the turn ended is unknown', 'f.held.stopped': 'a stop was asked for this turn, or it was cut with Esc',
   'f.via.PostToolBatch': 'right after a tool batch', 'f.via.UserPromptSubmit': 'with the next prompt', 'f.via.Stop': 'at the turn end', 'f.via.SessionStart': 'at session start', 'f.via.hand': 'pasted by hand',
+  'f.via.Wake': 'by waking', 'f.dir.waking': 'Waking the session', 'f.dir.woken': 'Woken · a new turn opened', 'f.dir.unconfirmed': 'Wake not confirmed · not sent again by itself',
+  'ck.away.woken': 'directives sent by waking {n} (inferred)', 'ck.away.unconfirmed': 'directives whose wake was not confirmed {n}',
   'f.via.PreToolUse': 'before a tool call', 'f.via.PermissionRequest': 'at a permission check', 'f.via.approval': 'at the approval it waited on',
   'f.origin.pool': 'from the prompt pool', 'f.origin.memo': 'from a memo', 'f.origin.assistant': 'the assisting session\'s draft',
   'f.ap.requested': 'Approval waiting', 'f.ap.allowed': 'Allowed', 'f.ap.denied': 'Denied', 'f.ap.withdrawn': 'handed to the terminal prompt', 'f.ap.passed': 'not decided at the tower', 'f.ap.expired': 'expired and handed on',

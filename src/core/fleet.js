@@ -232,12 +232,13 @@ const ANSWER_KIND = new Set(['question', 'plan', 'permission']);
  * handed to the terminal — Claude Code's own rules asked or ran them — so counted apart), questions and plans handed to
  * the terminal and a headless session's that ended with no terminal to ask (`asks`, `asksEnded`: not approvals), answer
  * requests whose session's turn or process ended before an answer (`gone`, the desk's note 'ended': none of those, in any
- * session), subagents that ended and failed, queued words delivered and held, warnings. An answer request's other ends
- * count as ASK_END and PERMISSION_END say (K4). Counts only.
+ * session), subagents that ended and failed, queued words delivered and held, warnings — and those a wake handed over
+ * (D93): woken (a turn opened, its marker not seen: inferred, never counted as delivered, C25) and unconfirmed. An answer
+ * request's other ends count as ASK_END and PERMISSION_END say (K4). Counts only.
  * @param {object[]} beats @param {{since:number, now?:number}} opts
  */
 export function awayDigest(beats, { since = -Infinity } = {}) {
-  const out = { waiting: 0, reports: 0, withdrawn: 0, denied: 0, ended: 0, asks: 0, asksEnded: 0, gone: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 };
+  const out = { waiting: 0, reports: 0, withdrawn: 0, denied: 0, ended: 0, asks: 0, asksEnded: 0, gone: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, woken: 0, unconfirmed: 0, held: 0, health: 0 };
   const asked = new Set();
   for (const b of Array.isArray(beats) ? beats : []) {
     if (!b || !(finite(b.ts) ? b.ts >= since : false)) continue;
@@ -255,6 +256,8 @@ export function awayDigest(beats, { since = -Infinity } = {}) {
     else if (b.kind === 'agent' && b.step === 'end') {
       for (const a of b.agents ?? []) { if (a.status === 'failed') out.agentsFailed += 1; else out.agentsEnded += 1; }
     } else if (b.kind === 'directive' && b.step === 'delivered') out.delivered += 1;
+    else if (b.kind === 'directive' && b.step === 'woken') out.woken += 1;
+    else if (b.kind === 'directive' && b.step === 'unconfirmed') out.unconfirmed += 1;
     else if (b.kind === 'directive' && b.step === 'held') out.held += 1;
   }
   out.waiting = asked.size;

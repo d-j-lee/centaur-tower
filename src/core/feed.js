@@ -34,9 +34,22 @@ const ENDED = new Set(['completed', 'failed', 'killed', 'lost']);
 const RUN_STATUS = new Set(['running', 'completed', 'failed', 'killed', 'lost', 'unknown']);
 /** How many assisting-session runs the memory keeps as told: the oldest are forgotten past this. */
 const ASSIST_KEPT = 200;
-const DIRECTIVE_STEP = { pending: 'queued', claimed: 'queued', delivered: 'delivered', held: 'held', draft: 'draft', stale: 'stale', undelivered: 'undelivered', failed: 'failed' };
-/** What the human still has in hand when the feed first looks: these are told; what was settled before is history. */
-const STILL_OPEN = new Set(['queued', 'held', 'draft']);
+const DIRECTIVE_STEP = { pending: 'queued', claimed: 'queued', delivered: 'delivered', held: 'held', draft: 'draft', stale: 'stale', undelivered: 'undelivered', failed: 'failed',
+  // A wake (D93, C25): a turn opened after the hand-over with its marker not seen in the record yet (inferred, never
+  // delivered: CHARTER P4), or no sign of either — the human's to send again, never sent again by itself.
+  woken: 'woken', unconfirmed: 'unconfirmed' };
+/**
+ * A directive's step, by the desk's status: one claimed by a wake waiter (via 'Wake') is being woken, not waiting for a
+ * hook point as one a hook claimed is.
+ */
+const directiveStep = (d) => (d.status === 'claimed' && d.via === 'Wake' ? 'waking' : Object.hasOwn(DIRECTIVE_STEP, d.status) ? DIRECTIVE_STEP[d.status] : null);
+/** The steps of a wake after the hand-over, timed by it: the desk names no time of its own for them. */
+const WAKE_STEPS = new Set(['waking', 'woken', 'unconfirmed']);
+/**
+ * What the human still has in hand when the feed first looks: these are told — a wake in flight, and one left unconfirmed,
+ * which only the human sends again; what was settled before is history.
+ */
+const STILL_OPEN = new Set(['queued', 'held', 'draft', 'waking', 'unconfirmed']);
 const APPROVAL_STEP = { allow: 'allowed', deny: 'denied', withdrawn: 'withdrawn', expired: 'expired' };
 /**
  * Where an approval request ended up. A withdrawal the gate stepped aside from because nobody watched (note `passed`,
@@ -208,7 +221,8 @@ function ruleNames(rule, tool) {
 const gatedTool = (name, extraRules) => !SHELLS.includes(name) && (gateCheck(name, {}) !== null || extraRules.some((rule) => ruleNames(rule, name)));
 
 /**
- * A turn nobody typed that is told as one line: few tools, none of them failed, no edit, no shell command that changes
+ * A turn nobody typed that is told as one line (never one the tower woke: it holds the human's directives): few tools,
+ * none of them failed, no edit, no shell command that changes
  * the tree (shell.js analyzeCommand, as the session read it: the view's `commands`) and no tool call the gate would ask
  * about (a force push, a publish, an MCP tool named for deleting: outside the tree, and the last thing to fold; a policy's
  * own rules count too), none kept only in part, no check in this tree, no evidence
@@ -218,6 +232,8 @@ const gatedTool = (name, extraRules) => !SHELLS.includes(name) && (gateCheck(nam
  * @param {string} told the evidence (evidenceKey) the human last saw: the last end line's, else the first look's
  */
 function smallWake(view, turn, latest, until, told, extraRules) {
+  // A turn the tower woke (D93) opened on the human's directives: their words are told, never folded away.
+  if (turn.wake === 'tower') return false;
   if (!isWake(turn) || turn.stats.tools > WAKE_TOOLS || turn.stats.edits > 0 || turn.stats.errors > 0 || turn.state === 'waiting') return false;
   if (turn.phases.some((phase) => phase.steps.some((step) => Object.keys(step.names).some((name) => gatedTool(name, extraRules))))) return false;
   const inTurn = (run) => (hasLine(run) ? run.line >= turn.line && run.line < until : finite(run.ts) && finite(turn.start) && run.ts >= turn.start && run.ts <= (turn.end ?? turn.start));
@@ -438,7 +454,8 @@ function tellAssist(mem, view, beats) {
 
 /**
  * What the human left for the session (the desk's directives): queued, delivered and how, held and why, a draft brought
- * back from disk. Each step is told once. A first look tells only what is still in the human's hands.
+ * back from disk, and a wake's steps (waking, woken, unconfirmed: D93). Each step is told once. A first look tells only
+ * what is still in the human's hands.
  */
 function tellDirectives(mem, view, first, beats) {
   if (!Array.isArray(view.directives)) return;
@@ -446,12 +463,12 @@ function tellDirectives(mem, view, first, beats) {
   for (const d of view.directives) {
     if (d === null || typeof d !== 'object' || typeof d.id !== 'string') continue;
     seen.add(d.id);
-    const step = Object.hasOwn(DIRECTIVE_STEP, d.status) ? DIRECTIVE_STEP[d.status] : null;
+    const step = directiveStep(d);
     const prev = mem.directives.get(d.id);
     if (!step || step === prev) { if (prev === undefined) mem.directives.set(d.id, step); continue; }
     mem.directives.set(d.id, step);
     if (first && !STILL_OPEN.has(step)) continue;
-    const ts = step === 'delivered' ? d.deliveredAt ?? d.claimedAt : step === 'queued' || step === 'draft' ? d.queuedAt : d.heldAt;
+    const ts = step === 'delivered' ? d.deliveredAt ?? d.claimedAt : step === 'queued' || step === 'draft' ? d.queuedAt : WAKE_STEPS.has(step) ? d.claimedAt : d.heldAt;
     beats.push({
       kind: 'directive', sid: view.id, did: d.id, when: d.when ?? 'now', origin: d.origin ?? 'typed', by: d.by ?? null, step,
       why: d.heldWhy ?? null, via: d.via ?? null, text: String(d.text ?? ''), fromDisk: d.fromDisk === true, ts: finite(ts) && ts > 0 ? ts : null, at: LAST,
