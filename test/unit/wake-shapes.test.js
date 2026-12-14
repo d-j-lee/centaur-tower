@@ -1,5 +1,5 @@
 // Where a wake's reminder may land in the transcript, and what the tower makes of each shape (D93, W4 seam I6). Which
-// record Claude Code writes it as has not been measured (asyncRewake: design-wake §1.2, GROUND-TRUTH §2 — graded 추정
+// record Claude Code writes it as has not been measured (asyncRewake: design-wake §1.2, GROUND-TRUTH §2 — graded 추론
 // here, one line per shape, until the owner's wake measurement says which). normalize.js reads the reminder by its first
 // words (isWakeText) wherever it is not the human's own typing, and marks the record `woke` with the directives its
 // markers name; the session model files every such record alike: a turn the tower woke (wake 'tower'), unless it came
@@ -19,7 +19,7 @@ const text = wakeText([{ id: ID, text: WORDS }], null);
 const iso = (ms) => new Date(ms).toISOString();
 
 /**
- * Each shape a reminder may come in (등급: 추정 — none measured), written after the human's finished turn: how it is
+ * Each shape a reminder may come in (등급: 추론 — none measured), written after the human's finished turn: how it is
  * written into the fake's records. `opens`: whether a record of this shape is one Claude Code writes to start a turn.
  */
 const SHAPES = {
