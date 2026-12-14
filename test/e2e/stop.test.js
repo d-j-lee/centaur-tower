@@ -160,6 +160,28 @@ test('the deck stops a running turn: one press opens the confirm, the second ask
   assert.deepEqual(seen.problems, []);
 });
 
+/**
+ * Waits for the stop button to come back after its confirm closed by itself; if it does not, says what the page showed:
+ * how long it waited, the connection's word (the place is not drawn offline, nor while a request goes unanswered), the
+ * offline banner, the stop place and the focus. A Windows run timed out here once (0c03cd0) and left nothing to read.
+ */
+async function buttonBack(page, seen, timeout) {
+  const from = Date.now();
+  try {
+    await page.waitForSelector('.deck .deck-stop', { timeout });
+  } catch (err) {
+    const state = await page.evaluate(() => ({
+      live: document.querySelector('.live')?.textContent ?? null,
+      banner: document.querySelector('.banner.is-offline')?.textContent ?? null,
+      place: document.querySelector('.deck .deck-stop-place')?.outerHTML?.slice(0, 600) ?? null,
+      status: document.querySelector('.deck .statusline')?.textContent?.slice(0, 200) ?? null,
+      focus: document.activeElement?.className ?? null,
+    })).catch((e) => ({ unreadable: e.message }));
+    err.message += `\n  waited: ${Date.now() - from} ms\n  page: ${JSON.stringify(state)}\n  problems: ${JSON.stringify(seen.problems)}\n  requests: ${JSON.stringify(seen.requests)}`;
+    throw err;
+  }
+}
+
 test('X opens the stop\'s confirm from the keyboard and Enter is the second press; x still unfolds; the confirm closes by itself after five seconds (D85, C21)', { timeout: 120_000 }, async (ctx) => {
   setLang('ko');
   const sessions = fleet();
@@ -171,7 +193,7 @@ test('X opens the stop\'s confirm from the keyboard and Enter is the second pres
   await page.keyboard.press('Shift+X');
   await page.waitForFunction(() => document.activeElement?.classList.contains('deck-stop-confirm'));
   // Left alone, the confirm gives the button back.
-  await page.waitForSelector('.deck .deck-stop', { timeout: 8000 });
+  await buttonBack(page, seen, 8000);
   assert.deepEqual(sent, [], 'nothing was asked');
   await page.keyboard.press('Shift+X');
   await page.waitForFunction(() => document.activeElement?.classList.contains('deck-stop-confirm'));
