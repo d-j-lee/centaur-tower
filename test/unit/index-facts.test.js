@@ -650,3 +650,18 @@ test('opening a session whose turn only the Interrupt report says was cut clears
     assert.deepEqual([r.status.state, r.status.reason, r.unread, codes(f)], ['your_turn', 'interrupted', false, ['interrupted']], `opened: ${f === reported ? 'reported' : 'recorded'}`);
   }
 });
+
+test('the seen mark is never later than the tower\'s clock: an Interrupt report stamped ahead of it is seen up to now, so the next report is still news (V-9a)', async () => {
+  const f = fake().prompt('run the suite').say('Running.').pending('Bash', { command: 'npm test' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const clock = { t: f.clock + 3000 };
+  const state = new State(tmpDir('centaur-home-'), () => clock.t);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => clock.t }), now: () => clock.t, isAlive: () => true });
+  await index.scan();
+  state.appendEvent(f.id, { ts: clock.t + 60 * MIN, event: 'Interrupt', source: 'user' });
+  clock.t += MIN;
+  await index.scan();
+  index.markSeen(f.id);
+  assert.ok(state.seen(f.id) <= clock.t, `seen ${state.seen(f.id) - clock.t} ms ahead of the clock`);
+});

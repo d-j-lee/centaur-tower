@@ -2199,11 +2199,13 @@ export class Index extends EventEmitter {
   /**
    * The human saw the session as it reads (G-N3): a turn only Claude Code's Interrupt report says was cut was seen up to
    * the cut, as the same turn with its Esc recorded is — so its review, its unread and its rest are cleared by opening it.
+   * Never later than now: a report stamped ahead of the tower's clock must not hide the next report (V-9a).
    */
   markSeen(id) {
     const e = this.entries.get(id);
     if (!e) return false;
-    e.seen = asRead(e.session, { hook: { interruptedAt: e.hook.interruptedAt } }).lastTs ?? this.now();
+    const now = this.now();
+    e.seen = Math.min(asRead(e.session, { hook: { interruptedAt: e.hook.interruptedAt } }).lastTs ?? now, now);
     this.state.markSeen(id, e.seen);
     e.sig = this.signature(e);
     return true;
