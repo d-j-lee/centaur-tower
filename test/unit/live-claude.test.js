@@ -2342,14 +2342,18 @@ test('a permission step keeps what its decision came to: a 409 not_pending reads
 });
 
 /** A tower whose session rests after a background sleep, takes a wake, and shows it delivered (the wake steps' fake). */
-const wakeTower = ({ file, events, item, story = { turns: [] }, ask = null, registry = new Map(), askFirst = false }) => {
+const wakeTower = ({ file, events, item, story = { turns: [] }, ask = null, registry = new Map(), askFirst = false, lateAt = null }) => {
   const posts = [];
+  const desk = {
+    liveWaiter: (sid) => (sid === 's1' ? { ppid: 4242, pid: null, endKey: 'abcdef0123456789', stopActive: false, armedAt: 1200, status: 'waiting' } : undefined), stopEnds: new Map([['s1', { endKey: 'abcdef0123456789', continued: false, at: 1150 }]]),
+    // The desk takes an answer for its waiter's own Stop written late (Desk.wakeLateAnswer), as the tower's index asks it
+    // on a read of the transcript: here once, at the step's first read of the detail (`lateAt`, N2).
+    clock: () => 1500, wakeLateAnswer: (sid) => sid === 's1',
+  };
+  let lateAsked = false;
   return {
     posts,
-    app: {
-      desk: { liveWaiter: (sid) => (sid === 's1' ? { ppid: 4242, pid: null, endKey: 'abcdef0123456789', stopActive: false, armedAt: 1200, status: 'waiting' } : undefined), stopEnds: new Map([['s1', { endKey: 'abcdef0123456789', continued: false, at: 1150 }]]) },
-      index: { registry },
-    },
+    app: { desk, index: { registry } },
     api: async (method, p, body) => {
       if (method === 'POST' && p === '/api/sessions/s1/directives' && body?.wake === true) {
         posts.push(body);
@@ -2360,7 +2364,10 @@ const wakeTower = ({ file, events, item, story = { turns: [] }, ask = null, regi
       return { status: 404, body: {} };
     },
     events: () => events,
-    detail: async () => ({ id: 's1', file, story, commands: [{ cmd: 'sleep 150', background: true, ok: true, exit: 0 }], [PROTOCOL.wakeRecord]: { ready: true, ask, why: null } }),
+    detail: async () => {
+      if (lateAt !== null && !lateAsked) { lateAsked = true; desk.wakeLateAnswer('s1', lateAt); }
+      return { id: 's1', file, story, commands: [{ cmd: 'sleep 150', background: true, ok: true, exit: 0 }], [PROTOCOL.wakeRecord]: { ready: true, ask, why: null } };
+    },
     items: () => [{ ...item }],
   };
 };
@@ -2460,6 +2467,35 @@ test('the interactive wake step carries the woken turn, the wake record\'s log l
   const v = judge('m-wake-idle', o);
   assert.equal(v.verdict, 'pass');
   assert.equal(v.facts.measures, 'rewake=pass record=pass(prompt) order=pass ppid=pass endKey=pass');
+});
+
+test('the wake-deliver step reads the late answers the desk took for its waiter\'s own (watchLate): one taken is the Stop first (N2)', async (t) => {
+  const base = stepTmp(t);
+  const file = wokenTranscript(path.join(base, 's1.jsonl'));
+  const item = { id: 'd1', status: 'delivered', via: PROTOCOL.wakeVia, attempts: 1, claimedAt: 2000, deliveredAt: 2200 };
+  const tower = wakeTower({ file, events: wokenRun, item, lateAt: 1095 });
+  const ctx = { log: () => {} };
+  const o = await WAKE_STEPS['wake-deliver']({ ctx, tower, late: watchLate(tower.app.desk), wakeStep: wakeStepper({ ctx, tower, base, kit: fakeKit() }) });
+  assert.deepEqual([o.order.lateTaken, o.order.lateAfterArmMs, o.order.stopFirst], [1, 300, true]);
+  assert.equal(judge('wake-order', o).verdict, 'pass');
+});
+
+test('the interactive wake step reads the late answers the desk took, through the watch it puts on the tower\'s own desk (N2)', async (t) => {
+  const base = stepTmp(t);
+  const file = wokenTranscript(path.join(base, 's1.jsonl'));
+  const T = Date.now() + 60_000;
+  const at = (ms) => T + ms - 1000;
+  const events = wokenRun.map((e) => ({ ...e, ts: at(e.ts) }));
+  jsonl(file, fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => { const r = JSON.parse(l); return { ...r, timestamp: iso(at(Date.parse(r.timestamp))) }; }));
+  const item = { id: 'd1', status: 'delivered', via: PROTOCOL.wakeVia, attempts: 1, claimedAt: at(2000), deliveredAt: at(2200) };
+  const tower = wakeTower({ file, events, item, registry: new Map([['s1', { pid: 4242, alive: true }]]), lateAt: at(1095) });
+  const m = {
+    ctx: { log: () => {} }, say: () => {}, launch: () => {},
+    tower: async () => tower, session: async () => 's1', rest: async () => ({ firstStop: at(1100), armedAt: at(1200), ready: true }),
+    ask: async () => ({ visible: 'y', did: 'y' }),
+  };
+  const o = await MANUAL_RUNNERS['m-wake-idle'](m);
+  assert.deepEqual([o.order.lateTaken, o.order.stopFirst], [1, true]);
 });
 
 test('where the wake\'s record is found, the first turn\'s last answer is the newest record before it — even one timed after the hand-over (N1)', () => {
