@@ -149,6 +149,30 @@ test('a build tool told to show its version, list, touch or pretend checks nothi
   }
 });
 
+test('PowerShell\'s Pester tests and MSBuild builds (0.5.1); Invoke-Pester puts failed tests in its exit status only with -CI or -EnableExit, so without them its result is masked', () => {
+  const read = (cmd) => { const a = analyzeCommand(cmd, 'C:\\proj', { shell: 'powershell' }); return [a.category, a.masked]; };
+  const rows = [
+    // [command, category, masked] — Pester 5 sets $LASTEXITCODE and neither exits nor throws on failed tests unless told to
+    // (Run.Exit, Run.Throw; -CI sets Run.Exit), and pwsh -Command ends on the last command's $?, not on $LASTEXITCODE (about_Pwsh)
+    ['Invoke-Pester', 'test', true], ['Invoke-Pester -Path tests', 'test', true], ['Invoke-Pester -Configuration $c', 'test', true], ['Invoke-Pester -CI:$false', 'test', true],
+    ['Invoke-Pester -CI', 'test', false], ['Invoke-Pester -Path tests -CI', 'test', false], ['invoke-pester -ci', 'test', false], ['Invoke-Pester -CI:$true', 'test', false],
+    ['Invoke-Pester -EnableExit', 'test', false], ['Invoke-Pester -Script tests -Enable', 'test', false], ['Invoke-Pester -?', 'other', false],
+    ['npm test; Invoke-Pester -CI', 'test', true],                                                          // `;`: masked as before
+    ['Invoke-Pester -CI && npm test', 'test', false], ['Invoke-Pester && npm test', 'test', true],          // a silent failure lets the next one run
+    ['msbuild', 'build', false], ['msbuild /t:Build', 'build', false], ['msbuild -t:Rebuild', 'build', false], ['msbuild.exe App.sln /p:Configuration=Release', 'build', false],
+    ['MSBuild -Target:Clean,Build', 'build', false], ['msbuild /restore', 'build', false],
+    // a target list of Clean and Restore alone builds nothing; the version, the help, the preprocessed project or the list of targets neither
+    ['msbuild /t:Clean', 'other', false], ['msbuild -target:Restore', 'other', false], ['msbuild /T:clean,restore', 'other', false], ['msbuild -version', 'other', false],
+    ['msbuild /ver', 'other', false], ['msbuild /?', 'other', false], ['msbuild -help', 'other', false], ['msbuild -h', 'other', false], ['msbuild -pp:out.xml', 'other', false], ['msbuild -ts', 'other', false],
+    ['dotnet test', 'test', false], ['dotnet build', 'build', false],
+  ];
+  for (const [cmd, category, masked] of rows) assert.deepEqual(read(cmd), [category, masked], cmd);
+  const bash = (cmd) => { const a = analyzeCommand(cmd, '/work/app'); return [a.category, a.masked]; };
+  for (const [cmd, category, masked] of [['msbuild /t:Build', 'build', false], ['msbuild //t:Clean', 'other', false], ['msbuild.exe //version', 'other', false], ['Invoke-Pester', 'test', true]]) {
+    assert.deepEqual(bash(cmd), [category, masked], `bash: ${cmd}`);
+  }
+});
+
 test('make -t changes files wherever -C sends it and whatever it is given, in every spelling, and with no work per target', () => {
   const mut = (cmd) => analyzeCommand(cmd, '/work/app').mutating;
   // Measured with GNU make 4.3: -t still runs recipe lines marked `+` and $(MAKE), so no directory or target makes it harmless.
@@ -661,6 +685,75 @@ test('gate: look-alikes and rebuildable directories pass', () => {
     "podman run --timeout 60 alpine sh <<'EOF'\nrm -rf /w\nEOF", "podman run --timeout 60 -i alpine sh <<'EOF'\nls /w\nEOF", 'docker run --a 1 --b 2 --c 3 --d 4 --e 5 alpine ls',
     "echo 'DELETE FROM users WHERE id = 1' > >(psql)", 'sort < <(ls)', "bash < <(echo 'ls /w')", 'diff <(ls a) <(ls b)', "echo 'rm -rf /w' > >(cat)", '{ } > >(bash)', '() > >(psql)']) {
     assert.equal(gate(cmd), null, cmd);
+  }
+});
+
+test('gate: Windows spellings of a recursive delete (0.5.1): cmd\'s glued switches, robocopy\'s mirror, PowerShell\'s typographic quotes and dashes, a switch given a number', () => {
+  const rows = [
+    // [tool, command, rule or null]
+    // cmd's RD, RMDIR and DEL take their switches glued together, and right behind the command's name (`rd/s/q`)
+    ['Bash', 'cmd //c "rd /s/q src"', 'recursive-delete'], ['PowerShell', 'cmd.exe /c "rmdir /S/Q C:\\proj"', 'recursive-delete'],
+    ['Bash', 'cmd /c "del /f/s/q src"', 'recursive-delete'], ['Bash', 'cmd /c "rd /q/s src"', 'recursive-delete'], ['Bash', 'cmd /c "RD /S/Q src"', 'recursive-delete'],
+    ['Bash', 'cmd /c "rd/s/q src"', 'recursive-delete'], ['PowerShell', 'cmd /c "RD/S/Q src"', 'recursive-delete'], ['Bash', 'cmd /c rd/s/q src', 'recursive-delete'],
+    ['Bash', 'cmd /c "del /s/q/a:h src"', 'recursive-delete'], ['Bash', 'cmd /c "erase/s src"', 'recursive-delete'], ['Bash', 'cmd /c "@rd /s /q src"', 'recursive-delete'],
+    ['Bash', 'cmd /c "cd x && rd/s/q src"', 'recursive-delete'],
+    ['Bash', 'cmd /c "rd /s/q node_modules"', null], ['Bash', 'cmd /c "rd/s/q dist"', null], ['Bash', 'cmd /c "rd /q src"', null], ['Bash', 'cmd /c "del /q/f src\\a.txt"', null],
+    ['Bash', 'cmd /c "del /s /a:h node_modules"', null], ['Bash', 'rmdir /srv/empty', null], ['Bash', 'rd/s/q src', null],   // in bash `rd/s/q` is a path to a program
+    // robocopy /MIR (/E and /PURGE) and /PURGE delete from the destination what the source lacks, as rsync --delete does; /L only lists
+    ['PowerShell', 'robocopy empty C:\\Users\\me\\proj /MIR', 'recursive-delete'], ['Bash', 'robocopy empty src /MIR', 'recursive-delete'], ['Bash', 'robocopy empty src //MIR', 'recursive-delete'],
+    ['PowerShell', 'robocopy empty src /PURGE', 'recursive-delete'], ['PowerShell', 'robocopy empty src /mir /R:1 /W:1', 'recursive-delete'], ['PowerShell', 'robocopy /MIR empty src', 'recursive-delete'],
+    ['PowerShell', 'robocopy empty src /E /purge /XD .git', 'recursive-delete'], ['PowerShell', 'robocopy.exe empty src /MIR', 'recursive-delete'], ['PowerShell', 'robocopy empty /MIR', 'recursive-delete'],
+    ['PowerShell', 'robocopy /XD node_modules empty src /MIR', 'recursive-delete'], ['Bash', 'cmd /c "robocopy empty src /MIR"', 'recursive-delete'],
+    ['PowerShell', 'robocopy empty src /MIR /L', null], ['PowerShell', 'robocopy empty src /l /purge', null], ['PowerShell', 'robocopy src dist /MIR', null],
+    ['PowerShell', 'robocopy src C:\\Users\\me\\AppData\\Local\\Temp\\x /MIR', null], ['PowerShell', 'robocopy src backup /E', null], ['PowerShell', 'robocopy src backup', null],
+    ['Bash', 'robocopy src /tmp/x //MIR', null],
+    // PowerShell reads ‘ ’ ‚ ‛ as single quotes and “ ” „ as double quotes, a closing one of either kind for an opening one,
+    // and – — ― before a letter as the dash of a parameter (its tokenizer, CharTraits.cs: IsSingleQuote, IsDoubleQuote, IsDash)
+    ['PowerShell', 'git push ‘--force’', 'force-push'], ['PowerShell', 'git push origin “--force”', 'force-push'], ['PowerShell', 'git reset “--hard”', 'discard-changes'],
+    ['PowerShell', 'git push ‚--force‛', 'force-push'], ['PowerShell', 'git push „-f”', 'force-push'], ['PowerShell', "git push '--force’", 'force-push'], ['PowerShell', 'git push “--force"', 'force-push'],
+    ['PowerShell', 'Remove-Item src –Recurse –Force', 'recursive-delete'], ['PowerShell', 'Remove-Item src —Recurse', 'recursive-delete'], ['PowerShell', 'Remove-Item src ―r', 'recursive-delete'],
+    ['PowerShell', '‘rm -rf src’ | bash', 'recursive-delete'], ['PowerShell', '“git push -f” | bash', 'force-push'], ['PowerShell', '@‘\nrm -rf src\n’@ | bash', 'recursive-delete'],
+    ['PowerShell', '@“\ngit push -f\n"@ | bash', 'force-push'], ['PowerShell', 'gci –r src | ri', 'recursive-delete'], ['PowerShell', 'Remove-Item “src” –Recurse', 'recursive-delete'], ['PowerShell', 'Remove-Item ‘node_modules’, ‘src’ -Recurse', 'recursive-delete'],
+    ['PowerShell', 'git commit -m “git push --force”', null], ['PowerShell', 'Write-Output ‘git push -f’', null], ['PowerShell', 'Remove-Item –Recurse –Force node_modules', null],
+    ['PowerShell', 'Remove-Item “node_modules” –Recurse', null], ['PowerShell', 'git push ‘–-force’', null],   // a dash in quotes is a character of the string
+    ['Bash', 'git push ‘--force’', null], ['Bash', 'rm –rf src', null],                                     // bash reads them as letters
+    // a switch given a value PowerShell reads as true — `:$true`, or a number not zero — is on; `:$false` and `:0` leave it off
+    ['PowerShell', 'Remove-Item src -Recurse:1', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:$true', 'recursive-delete'], ['PowerShell', 'Remove-Item src –Recurse:1', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -r:0x1 src', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:2', 'recursive-delete'], ['PowerShell', 'Get-ChildItem -Recurse:1 src | Remove-Item', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item src -Recurse:0', null], ['PowerShell', 'Remove-Item src -Recurse:$false', null], ['PowerShell', 'Remove-Item src -Recurse:0x0', null],
+    ['PowerShell', 'Remove-Item -ErrorAction:1 -Recurse src', 'recursive-delete'], ['PowerShell', 'Remove-Item -ErrorAction:$true -Recurse src', 'recursive-delete'],   // a parameter that takes a value is no switch
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  // the words the rules read
+  const argv = (command, shell) => splitCommand(command, { shell }).map((s) => s.argv);
+  assert.deepEqual(argv('git push ‘--force’', 'powershell'), [['git', 'push', '--force']]);
+  assert.deepEqual(argv('git push “--force”; Remove-Item –Recurse src', 'powershell'), [['git', 'push', '--force'], ['remove-item', '-Recurse', 'src']]);
+  assert.deepEqual(argv('Write-Output “say ’hi’”', 'powershell'), [['write-output', 'say ’hi’']]);   // a single quote in a double-quoted string is a character
+  assert.deepEqual(argv('git push ‘--force’', 'posix'), [['git', 'push', '‘--force’']]);
+  assert.deepEqual(argv('cmd /c "rd/s/q src && del/q x"', 'posix').slice(1), [['rd', '/s/q', 'src'], ['del', '/q', 'x']]);
+  // long lines of each are read in time linear in their length
+  const shapes = (n) => ({ quotes: [`git push ${'‘a’ “b” '.repeat(n / 8)}‘--force’`, 'force-push'], dashes: [`Remove-Item ${'–Force '.repeat(n / 7)}–Recurse src`, 'recursive-delete'],
+    open: [`git push ${'‘'.repeat(n)}`, null], robocopy: [`robocopy empty src ${'/R:1 '.repeat(n / 5)}/MIR`, 'recursive-delete'], glued: [`cmd /c "rd ${'/q'.repeat(n / 2)}/s src"`, 'recursive-delete'] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [command, want]] of Object.entries(large)) {
+    const tool = name === 'glued' ? 'Bash' : 'PowerShell';
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][0], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('gate: a path step of dots and spaces is no rebuildable target: Windows trims them, so `node_modules\\.. ` is the project (answer.js\'s TRIMMED keeps such steps out too)', () => {
+  for (const [tool, command] of [['PowerShell', 'Remove-Item -Recurse -Force "node_modules\\.. "'], ['PowerShell', 'Remove-Item -Recurse -Force "node_modules\\.. \\.. "'],
+    ['PowerShell', 'Remove-Item -Recurse "node_modules\\..."'], ['PowerShell', 'Remove-Item -Recurse "node_modules\\. .\\x"'], ['Bash', "rm -rf 'node_modules/.. '"], ['Bash', 'rm -rf node_modules/...'],
+    ['Bash', "rm -rf '/tmp/x/.. '"], ['Bash', "rm -rf 'node_modules. '"], ['Bash', "find 'dist/.. ' -delete"], ['Bash', "rsync -a --delete src/ 'dist/.. '"]]) {
+    assert.equal(gateAs(tool, command), 'recursive-delete', `${tool}: ${command}`);
+  }
+  // `.` and `..` themselves are resolved as before; a name that only ends in a dot or a space trims to a name, not to `..`
+  for (const [tool, command] of [['PowerShell', 'Remove-Item -Recurse .\\node_modules\\.cache'], ['Bash', 'rm -rf ./dist/./assets'], ['Bash', 'rm -rf node_modules/../dist'], ['Bash', 'rm -rf /tmp/x/../y'],
+    ['PowerShell', 'Remove-Item -Recurse "dist\\x. "'], ['Bash', 'rm -rf "node_modules/{,../src}"'], ['Bash', 'rm -rf node_modules/a.']]) {
+    assert.equal(gateAs(tool, command), null, `${tool}: ${command}`);
   }
 });
 

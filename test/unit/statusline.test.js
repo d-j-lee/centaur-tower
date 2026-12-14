@@ -812,6 +812,11 @@ test('--setup: the settings.json entry for each shell, with forward slashes and 
     ['linux', '/opt/centaur/bin/centaur.js', true, null, 'centaur statusline'],
     ['linux', '/opt/centaur/bin/centaur.js', true, '~/.claude/statusline.sh', "centaur statusline --then '~/.claude/statusline.sh'"],
     ['win32', 'C:\\c\\bin\\centaur.js', false, 'powershell -NoProfile -File C:/Users/me/line.ps1', "node C:/c/bin/centaur.js statusline --then 'powershell -NoProfile -File C:/Users/me/line.ps1'"],
+    ['darwin', '/opt/centaur/bin/centaur.js', true, null, 'centaur statusline'],
+    // On Windows `centaur` on the PATH is npm's shim: without Git Bash, Claude Code runs the line in PowerShell, where
+    // that is centaur.ps1, which an execution policy set by Group Policy refuses — node runs centaur.js itself instead.
+    ['win32', 'C:\\c\\bin\\centaur.js', true, null, 'node C:/c/bin/centaur.js statusline'],
+    ['win32', 'C:\\Program Files\\c\\bin\\centaur.js', true, '~/line.sh', "node 'C:/Program Files/c/bin/centaur.js' statusline --then '~/line.sh'"],
   ];
   for (const [platform, binPath, onPath, existing, command] of table) {
     const got = setupSnippet({ platform, binPath, onPath, existing });
@@ -837,9 +842,45 @@ test('--setup: the settings.json entry for each shell, with forward slashes and 
   const typographic = setupSnippet({ platform: 'win32', binPath: 'C:\\Users\\O\u2019Neil\\centaur\\bin\\centaur.js' });
   assert.deepEqual([typographic.command, typographic.json], [null, null]);
   assert.match(typographic.warnings[0], /cannot be quoted|quote/i, typographic.warnings[0]);
+  // On Windows the entry names centaur.js even with centaur on the PATH (npm's link leads node to the same folder), so
+  // installing it there changes nothing: the folder is to be moved.
+  assert.doesNotMatch(typographic.warnings[0], /npm/, typographic.warnings[0]);
+  assert.match(typographic.warnings[0], /move the folder/, typographic.warnings[0]);
+  assert.match(setupSnippet({ platform: 'linux', binPath: "/home/me/it's $HOME/centaur.js" }).warnings[0], /npm i -g \./, 'elsewhere the PATH still helps');
   assert.ok(setupSnippet({ platform: 'linux', binPath: '/home/O\u2019Neil/centaur/bin/centaur.js' }).command, 'bash alone reads it');
   // So is an existing line kept with --then, and a value carried from centaur's own entry.
   assert.equal(setupSnippet({ platform: 'win32', binPath: 'C:\\c\\bin\\centaur.js', existing: 'node C:/Users/O\u2018Neil/line.js' }).kept, false);
+});
+
+test('--setup names the user\'s settings file as the platform writes it, and says to add only the key to a file that already has settings, in each language', async () => {
+  const said = {
+    en: { merge: /If the file already holds settings, do not paste this whole: put only the "statusLine" key and its value inside the file's outer braces, with a comma after the entry before it; an existing "statusLine" is replaced by this one\./, add: 'Add this to ' },
+    ko: { merge: /그 파일에 이미 설정이 있으면 이것을 통째로 붙이지 말고 "statusLine" 키와 그 값만 파일의 바깥 중괄호 안에 넣으세요\. 앞 항목 뒤에 쉼표를 찍고, 이미 있는 "statusLine"은 이것으로 바꿉니다\./, add: '이것을 ' },
+  };
+  for (const lang of ['en', 'ko']) {
+    setLang(lang);
+    // Windows PowerShell does not expand ~ for notepad and other programs: the folder is named as README and GUIDE name it.
+    const win = setupText({ platform: 'win32', onPath: true, found: [] });
+    assert.ok(win.includes(`${said[lang].add}%USERPROFILE%\\.claude\\settings.json`), `${lang}: ${win}`);
+    assert.ok(!win.includes('~/.claude/settings.json'), `${lang}: ${win}`);
+    assert.match(win, said[lang].merge, `${lang}: ${win}`);
+    const linux = setupText({ platform: 'linux', onPath: true, found: [] });
+    assert.ok(linux.includes(`${said[lang].add}~/.claude/settings.json`), `${lang}: ${linux}`);
+    assert.match(linux, said[lang].merge, `${lang}: ${linux}`);
+    // A file that already sets the line has settings in it: the same.
+    assert.match(setupText({ platform: 'linux', onPath: true, found: [{ scope: 'user', file: '/home/me/.claude/settings.json', command: '~/line.sh', ours: false }] }), said[lang].merge);
+    // No entry printed (the path cannot be quoted): nothing to merge.
+    assert.doesNotMatch(setupText({ platform: 'linux', binPath: "/home/me/it's $HOME/centaur.js", found: [] }), said[lang].merge);
+  }
+  // Run as the command is, on Windows with centaur on the PATH (npm's shims) and no CLAUDE_CONFIG_DIR: the entry runs
+  // centaur.js with node, and the file is named under %USERPROFILE%.
+  const bin = tmpDir('centaur-npm-');
+  for (const shim of ['centaur', 'centaur.cmd', 'centaur.ps1']) fs.writeFileSync(path.join(bin, shim), '');
+  let out = '';
+  await runStatusline({ setup: true }, { platform: 'win32', out: { write: (s) => { out += s; } }, env: { PATH: bin, CENTAUR_LANG: 'en' }, read: () => null, list: () => [] });
+  const command = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)).statusLine.command;
+  assert.match(command, /^node .*centaur\.js'? statusline$/, command);
+  assert.ok(out.includes('Add this to %USERPROFILE%\\.claude\\settings.json'), out);
 });
 
 test('--setup says a path in the cache CLAUDE_CODE_PLUGIN_CACHE_DIR names moves with each update, as one under ~/.claude/plugins does', () => {

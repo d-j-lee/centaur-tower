@@ -222,6 +222,8 @@ test('the terminal\'s colours (D99): on Windows the dj fragment is installed (ok
   assert.deepEqual([check(installed, 'Terminal colours').level, installed.facts.wtSchemes], ['ok', true]);
   assert.match(check(installed, 'Terminal colours').detail, /Fragments\\dj-assets/);
   assert.match(check(installed, 'Terminal colours').detail, /dj 모시 어둠/);
+  // Windows Terminal reads a fragment when it starts: a scheme copied while it ran is not listed until it is restarted.
+  assert.match(check(installed, 'Terminal colours').detail, /not listed, restart Windows Terminal/);
 
   const missing = win(on(SOURCE));
   const said = check(missing, 'Terminal colours');
@@ -229,10 +231,13 @@ test('the terminal\'s colours (D99): on Windows the dj fragment is installed (ok
   assert.ok(said.detail.includes(SOURCE), said.detail);
   assert.ok(said.detail.includes('%LOCALAPPDATA%\\Microsoft\\Windows Terminal\\Fragments\\dj-assets\\'), said.detail);
   assert.match(said.detail, /dj 모시 어둠/);
-  const ps = said.detail.split('\n').slice(1).map((l) => l.trim());
-  assert.deepEqual(ps, [
+  // Copy (the two PowerShell lines), restart Windows Terminal, choose: in the order they are done.
+  const [first, ...rest] = said.detail.split('\n').map((l) => l.trim());
+  assert.match(first, /copy .* — in PowerShell:$/, first);
+  assert.deepEqual(rest, [
     'New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\\Microsoft\\Windows Terminal\\Fragments\\dj-assets" | Out-Null',
     `Copy-Item -LiteralPath '${SOURCE.replace("'", "''")}' -Destination "$env:LOCALAPPDATA\\Microsoft\\Windows Terminal\\Fragments\\dj-assets"`,
+    'then restart Windows Terminal (it reads fragments when it starts) and choose "dj 모시 어둠" (or another dj scheme) in a profile\'s Appearance → Color scheme',
   ]);
   // Copy-Item's -Path reads [ ] as wildcards: the source is given as -LiteralPath, so a bracketed install folder is copied.
   const BRACKETED = 'C:\\Users\\me\\[tools]\\centaur-tower';

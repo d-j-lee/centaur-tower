@@ -1,0 +1,77 @@
+name: 결함 · Bug
+description: 관제탑, 터미널 화면, 플러그인의 훅이 기대와 다르게 동작한다 · The tower, a terminal screen or the plugin's hooks do not behave as expected
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        보안 결함은 여기에 올리지 않는다. 신고하는 길은 README의 [보안](https://github.com/d-j-lee/centaur-tower/blob/main/README.md#보안)에 있다.
+        Do not report a security vulnerability here: how to report one is in the README's [보안 (Security)](https://github.com/d-j-lee/centaur-tower/blob/main/README.md#보안) section.
+
+        **올리기 전에 · Before you post:** `doctor`의 출력에는 사용자 이름이 든 경로(`C:\Users\<이름>`, `/home/<이름>`)가 찍힌다. 붙이기 전에 그 이름을 `<me>`처럼 바꾼다. 프롬프트, 명령, 파일 내용도 남에게 보여도 되는 것만 붙인다.
+        `doctor` prints paths that contain your user name (`C:\Users\<name>`, `/home/<name>`). Replace the name, for example with `<me>`, before you paste. Paste prompts, commands and file contents only if they may be seen by others.
+  - type: textarea
+    id: what
+    attributes:
+      label: 무슨 일이 있었나 · What happened
+      description: 무엇을 했고, 무엇을 기대했고, 무엇이 일어났는지 · What you did, what you expected, and what happened instead
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 다시 일으키는 법 · How to reproduce
+      description: 데모(`node bin/centaur.js demo`)에서도 일어나면 그렇다고 적는다 · Say so if it also happens in the demo (`node bin/centaur.js demo`)
+      placeholder: |
+        1.
+        2.
+        3.
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`node bin/centaur.js doctor --integrations`의 출력 · its output"
+      description: 받은 폴더에서 친다. 사용자 이름은 바꾼다 · Run it in the folder you downloaded. Replace your user name
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 운영 체제 · Operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS
+        - Linux
+        - WSL
+        - 다른 것 · Other
+    validations:
+      required: true
+  - type: dropdown
+    id: terminal
+    attributes:
+      label: 터미널 · Terminal
+      options:
+        - Windows Terminal
+        - VS Code의 터미널 · VS Code's terminal
+        - Windows 콘솔(conhost) · Windows console (conhost)
+        - macOS 터미널 · macOS Terminal
+        - 다른 것 · Other
+  - type: input
+    id: node
+    attributes:
+      label: Node.js (`node --version`)
+      placeholder: v22.x.x
+    validations:
+      required: true
+  - type: input
+    id: claude
+    attributes:
+      label: Claude Code (`claude --version`)
+      placeholder: 2.1.x
+  - type: input
+    id: centaur
+    attributes:
+      label: Centaur Tower의 판과 받은 길 · Centaur Tower version and how you got it
+      description: 판은 `package.json`의 `version` · The version is `version` in `package.json`
+      placeholder: 0.5.1, Releases ZIP / Download ZIP / git clone
