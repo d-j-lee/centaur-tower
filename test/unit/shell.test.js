@@ -807,6 +807,10 @@ test('gate: what PowerShell and cmd do not read as commands is all that is skipp
     ['Bash', 'cmd //c "if a == b rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "if exist x (echo x) else rd /s /q src"', 'recursive-delete'],
     ['Bash', 'cmd //c "for /f %a in (\'rd /s /q src\') do echo %a"', 'recursive-delete'], ['Bash', 'cmd //c "if defined X if exist src rd/s/q src"', 'recursive-delete'],
     ['Bash', 'cmd //c "if exist node_modules rd /s /q node_modules"', null], ['Bash', 'cmd //c "for %f in (*.log) do echo %f"', null],
+    // `call` runs the command after it (an internal one too): `call rd /s /q src` is rd. `call :label` and `call x.bat` name no remover.
+    ['PowerShell', 'cmd /c "call rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "@call rd /s /q src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "if exist src call rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "call call rd /s /q src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "call :cleanup src"', null], ['PowerShell', 'cmd /c "call build.bat & echo done"', null],
   ];
   for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
   // the words the rules read

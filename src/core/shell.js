@@ -956,7 +956,7 @@ function cmdName(args, braced, ended) {
       if (to >= 0 && args[to]?.[0] === '(' && args[to + 1]?.toLowerCase() === 'else') to += 2;
     } else if (head === 'for') {
       for (let j = k + 1; j < args.length; j += 1) if (CMD_DO.test(args[j])) { to = j + 1; break; }
-    }
+    } else if (head === 'call' && k + 1 < args.length) to = k + 1;                 // `call rd /s /q src` runs rd: call runs an internal command too
     if (to < 0) break;
     k = to;
   }
