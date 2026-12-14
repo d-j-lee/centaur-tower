@@ -533,8 +533,9 @@ export function quoteFor(shell, word, { pwsh = false } = {}) {
  * overruled by a policy set through Group Policy (Microsoft's documented order; not measured) — a refused script leaves
  * the line blank. The path is centaur.js's own (BIN, which node has already followed through npm's link). The warnings
  * are in the language set (setLang); the command is not words.
- * @param {{platform:string, binPath?:string, onPath?:boolean, existing?:string|null,
+ * @param {{platform:string, binPath?:string, onPath?:'centaur.cmd'|'centaur'|boolean|null, existing?:string|null,
  *   carry?:{vars?:[string, string][], rows?:string|null, home?:string|null, face?:boolean}|null, cacheRoot?:string|null}} o
+ *   onPath: the name centaur runs by from the PATH (centaurOnPath), null or false when it is not there; true: there, as `centaur` ·
  *   carry: what centaur's own entry in effect gave the line besides --then (ownEntry), put in this one as it was there ·
  *   cacheRoot: the plugins root CLAUDE_CODE_PLUGIN_CACHE_DIR names, whose cache a path moves out of with each update
  * @returns {{command:string|null, json:string|null, warnings:string[], kept:boolean, left:string[], vars:string[]}}
@@ -559,7 +560,8 @@ export function setupSnippet({ platform, binPath = BIN, onPath = false, existing
     base = `node ${quoted} statusline`;
     // A path in the plugin cache moves with each update. With centaur on the PATH (Windows only, here), the PATH's
     // centaur names the folder npm installed from: running --setup from it is the way out, not the install already done.
-    if (inPluginCache(bin, cacheRoot)) warnings.push(t(onPath ? 'sl.setup.pluginCacheOnPath' : 'sl.setup.pluginCache'));
+    // It is named as the PATH has it: centaur.cmd, or else centaur.
+    if (inPluginCache(bin, cacheRoot)) warnings.push(t(!onPath ? 'sl.setup.pluginCache' : onPath === 'centaur.cmd' ? 'sl.setup.pluginCacheOnPath' : 'sl.setup.pluginCacheOnPathBare'));
   }
   const words = [];
   for (const [name, value] of carry?.vars ?? []) {
@@ -587,13 +589,18 @@ export function setupSnippet({ platform, binPath = BIN, onPath = false, existing
   return { command, json, warnings, kept: then !== null, left, vars };
 }
 
-/** Whether `centaur` itself is a command on the PATH. */
-function centaurOnPath(env, platform) {
+/**
+ * The name `centaur` runs by from the PATH, or null when no folder there has it. On Windows that is centaur.cmd when any
+ * folder has one — typed by that name, it runs where an execution policy refuses npm's centaur.ps1 — and otherwise
+ * `centaur`, the name a centaur.exe, a centaur.ps1 or npm's sh script for Git Bash answers to. Elsewhere it is `centaur`.
+ * @returns {'centaur.cmd'|'centaur'|null}
+ */
+export function centaurOnPath(env, platform) {
   const names = platform === 'win32' ? ['centaur.cmd', 'centaur.ps1', 'centaur.exe', 'centaur'] : ['centaur'];
-  for (const dir of String(env.PATH ?? env.Path ?? '').split(path.delimiter).filter(Boolean)) {
-    for (const n of names) { try { if (fs.statSync(path.join(dir, n)).isFile()) return true; } catch { /* not there */ } }
-  }
-  return false;
+  const dirs = String(env.PATH ?? env.Path ?? '').split(path.delimiter).filter(Boolean);
+  const has = (n) => dirs.some((dir) => { try { return fs.statSync(path.join(dir, n)).isFile(); } catch { return false; } });
+  if (platform === 'win32' && has('centaur.cmd')) return 'centaur.cmd';
+  return names.some(has) ? 'centaur' : null;
 }
 
 /** A word that sets a variable for the command it stands before: its name, `=` (or bash's `+=`, which adds), its value. */
@@ -699,7 +706,7 @@ function ownEntry(command) {
  * precedence would not take effect. When managed settings set it, no file of the user's takes effect over them: it says
  * so first, offers the entry to whoever manages them, and says nothing is kept. Its sentences are in the language set
  * (CENTAUR_LANG, as the line's own words); the entry printed is the same in every language.
- * @param {{platform:string, onPath?:boolean, found:{file:string, scope:string, command:string|null, ours:boolean}[], binPath?:string,
+ * @param {{platform:string, onPath?:'centaur.cmd'|'centaur'|boolean|null, found:{file:string, scope:string, command:string|null, ours:boolean}[], binPath?:string,
  *   cacheRoot?:string|null, userFile?:string|null, given?:{rows?:string|number|null, home?:string|null, face?:boolean|null, then?:string|null}|null}} o cacheRoot:
  *   CLAUDE_CODE_PLUGIN_CACHE_DIR, as setupSnippet() takes it · userFile: the user's settings file, named when no file sets
  *   the status line; null for the default folder, as the platform writes it (Windows PowerShell does not expand `~` for

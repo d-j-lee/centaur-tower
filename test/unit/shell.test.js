@@ -224,6 +224,29 @@ test('dotnet build is MSBuild with -restore and its own -t; -getTargetResult bui
   }
 });
 
+test('-t lists the tests only after dotnet test: dotnet build -t names targets, and a target switch that names none builds nothing', () => {
+  const read = (cmd) => { const a = analyzeCommand(cmd, 'C:\\proj', { shell: 'powershell' }); return [a.category, a.masked]; };
+  const bash = (cmd) => { const a = analyzeCommand(cmd, '/work/app'); return [a.category, a.masked]; };
+  const rows = [
+    // [command, category] — dotnet test's -t is --list-tests; dotnet build's -t is --target, whose value may follow a space
+    // (Microsoft Learn, dotnet build and dotnet test), so it builds unless its targets are Clean and Restore alone
+    ['dotnet build -t Rebuild', 'build'], ['dotnet build -c Release -t Rebuild', 'build'], ['dotnet build -t Rebuild App.csproj', 'build'],
+    ['dotnet build -t Clean', 'other'], ['dotnet test -t', 'other'], ['dotnet test -t --no-build', 'other'],
+    // MSBuild stops with MSB1004 on a -t or -target switch that names no target (Microsoft Learn, MSB1004), and so does
+    // dotnet build, which hands it -target: with nothing after it, or refuses an -t with no value of its own
+    ['dotnet build -t:', 'other'], ['dotnet build --target=', 'other'], ['dotnet build --target', 'other'], ['dotnet build -t', 'other'],
+    ["dotnet build '-t:;'", 'other'], ['dotnet build --target -c Release', 'other'], ['dotnet build -target Rebuild', 'other'],
+    ['dotnet msbuild -t Rebuild', 'other'], ['msbuild -t Rebuild', 'other'], ['msbuild -t:', 'other'], ['msbuild /t', 'other'], ['msbuild -target', 'other'],
+    ['msbuild -t: -t:Build', 'other'], ['msbuild -getTargetResult', 'other'],
+    ['msbuild -t:Build', 'build'], ['dotnet build -t:Rebuild', 'build'], ['dotnet build --target=Rebuild', 'build'],
+  ];
+  for (const [cmd, category] of rows) {
+    assert.deepEqual(read(cmd), [category, false], cmd);
+    assert.deepEqual(bash(cmd), [category, false], `bash: ${cmd}`);
+  }
+  assert.deepEqual(bash("dotnet build --target ''"), ['other', false], "bash: dotnet build --target ''");
+});
+
 test('make -t changes files wherever -C sends it and whatever it is given, in every spelling, and with no work per target', () => {
   const mut = (cmd) => analyzeCommand(cmd, '/work/app').mutating;
   // Measured with GNU make 4.3: -t still runs recipe lines marked `+` and $(MAKE), so no directory or target makes it harmless.
