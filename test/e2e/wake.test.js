@@ -160,7 +160,8 @@ test('a question at the turn\'s end is read before the wake: the main button say
   await page.route((u) => u.pathname === `/api/sessions/${id}/directives`, async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
     sent.push(route.request().postDataJSON());
-    return route.fulfill({ status: 409, json: { error: 'wake_not_ready', code: 'wake_not_ready', why: 'expired' } });
+    // A stop was armed meanwhile (C19): the tower refuses the wake and says why (I3).
+    return route.fulfill({ status: 409, json: { error: 'this session cannot be woken right now', code: 'wake_not_ready', why: 'stopping' } });
   });
   await composer(page, id);
   const main = page.locator('.compose-send .btn.is-primary');
@@ -173,7 +174,8 @@ test('a question at the turn\'s end is read before the wake: the main button say
   await main.click();
   await page.waitForSelector('.compose .compose-notes .form-error');
   assert.deepEqual(sent, [{ text: '네, 원장 기준으로', when: 'now', wake: true, ack: true }]);
-  assert.equal(await page.inputValue('.compose textarea'), '네, 원장 기준으로', 'refused (the window closed meanwhile): the words stay in the field');
+  assert.equal(await page.locator('.compose .compose-notes .form-error').textContent(), t('compose.err', { why: t('wake.why.stopping') }), 'refused: said by the reason the tower gave, not a list of guesses (lesson 8)');
+  assert.equal(await page.inputValue('.compose textarea'), '네, 원장 기준으로', 'refused: the words stay in the field');
   assert.deepEqual(seen.problems.filter((p) => !/409/.test(p)), []);
 });
 
@@ -216,7 +218,7 @@ test('why a session cannot be woken, at the end of the same line (D80) — and w
   assert.deepEqual(seen.problems, []);
 });
 
-test('an item left before the rest offers to wake; one whose wake was not confirmed is the human\'s to wake again or queue again — never sent again by itself', { timeout: 60_000 }, async (ctx) => {
+test('an item left before the rest offers to wake; one whose wake was not confirmed is the human\'s to wake again, queue again or withdraw — never sent again by itself', { timeout: 60_000 }, async (ctx) => {
   setLang('ko');
   const sessions = fleet();
   const app = await tower(ctx, sessions);
@@ -236,8 +238,10 @@ test('an item left before the rest offers to wake; one whose wake was not confir
   await page.route((u) => /\/api\/sessions\/[^/]+\/directives\/[^/]+(?:\/wake)?$/.test(u.pathname), async (route) => {
     const req = route.request();
     if (req.method() === 'GET') return route.continue();
-    calls.push([req.method(), new URL(req.url()).pathname.split('/').slice(-2).join('/'), req.postDataJSON()]);
-    return route.fulfill({ status: 200, json: { ...fx.items[0], status: 'claimed', via: 'Wake', rev: 2 } });
+    const url = new URL(req.url());
+    // A withdrawal names its revision in the query (the desk's routes); the others in the body.
+    calls.push([req.method(), url.pathname.split('/').slice(-2).join('/'), req.method() === 'DELETE' ? url.search : req.postDataJSON()]);
+    return route.fulfill({ status: 200, json: req.method() === 'DELETE' ? { ok: true } : { ...fx.items[0], status: 'claimed', via: 'Wake', rev: 2 } });
   });
   await composer(page, id);
   const old = page.locator('.compose li[data-item="dold001"] [data-act="wake"]');
@@ -247,15 +251,17 @@ test('an item left before the rest offers to wake; one whose wake was not confir
   assert.ok(await unc.locator('.flag.is-alarm').count(), 'the human\'s to act on: in the warning colour');
   assert.equal(await unc.locator('[data-act="wake"]').textContent(), t('item.wake.again'));
   assert.equal(await unc.locator('[data-act="requeue"]').textContent(), t('item.requeue'));
-  assert.equal(await unc.locator('[data-act="cancel"]').count(), 0);
+  assert.equal(await unc.locator('[data-act="cancel"]').textContent(), t('act.cancel'), 'withdrawn as any open item is (the desk lets it: EDITABLE)');
   await old.click();
   await unc.locator('[data-act="wake"]').click();
   await unc.locator('[data-act="requeue"]').click();
-  for (let i = 0; i < 50 && calls.length < 3; i += 1) await page.waitForTimeout(50);
+  await unc.locator('[data-act="cancel"]').click();
+  for (let i = 0; i < 50 && calls.length < 4; i += 1) await page.waitForTimeout(50);
   assert.deepEqual(calls, [
     ['POST', 'dold001/wake', { rev: 1 }],
     ['POST', 'dunc001/wake', { rev: 3 }],
     ['PATCH', 'directives/dunc001', { when: 'now', rev: 3 }],
+    ['DELETE', 'directives/dunc001', '?rev=3'],
   ]);
   assert.deepEqual(seen.problems, []);
 });

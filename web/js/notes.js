@@ -8,7 +8,7 @@ import { ago, count, explain, hiddenIn, legibleText, marked } from './format.js'
 import { api, isSnapshot } from './api.js';
 import { nameText } from './rack.js';
 import { composeActions, ctrlEnterOf, deliveryOf, resumeAid, waitingWords } from './delivery.js';
-import { wakeNotes } from './ledger.js';
+import { WAKE_WHY_WORDS, wakeNotes } from './ledger.js';
 import { REFUSAL_WORDS, deepLinkOf, launchWhy } from './deeplink.js';
 
 // The tower's own limit (MAX_TEXT in src/store/desk.js). The memo and pool fields never hold more than a save can carry.
@@ -233,6 +233,26 @@ export function itemStanding(d, x, now) {
   return { text: tOr(`dir.${x.status}`, x.status) };
 }
 
+/** The reasons whose words carry a figure of the row's (src/core/wake.js wakeState vars: {v} {min} {n}). */
+const WAKE_WHY_FIGURE = { old_claude: 'v', expired: 'min', evicted: 'n' };
+/**
+ * Why a send or a wake was refused, in words. A wake the tower would not take now (409 wake_not_ready) is said by the
+ * reason it gave (`why`, I3) in the words the composer's line has for it (web/js/ledger.js WAKE_WHY_WORDS) — never the
+ * list of guesses its code alone allows (lesson 8). A reason whose words carry a figure takes the row's, where the row
+ * says the same reason; where neither the answer nor the row carries it, and for any other refusal, the tower's code says
+ * it (explain).
+ * @param {Error & {code?:string|null, why?:string|null}} e @param {object|null} d the session as the page has it
+ * @returns {string}
+ */
+export function refusalWords(e, d) {
+  const why = e?.code === 'wake_not_ready' && typeof e.why === 'string' && Object.hasOwn(WAKE_WHY_WORDS, e.why) ? e.why : null;
+  if (!why) return explain(e);
+  const vars = d?.wake?.why === why && d.wake.vars && typeof d.wake.vars === 'object' ? d.wake.vars : null;
+  const figure = WAKE_WHY_FIGURE[why];
+  if (figure && (vars?.[figure] === undefined || vars[figure] === null)) return explain(e);
+  return t(WAKE_WHY_WORDS[why], vars ?? undefined);
+}
+
 /** The item's wake button by what the human must have read of the turn's end first (an explicit map, C7). */
 const ITEM_WAKE_ACK = { question: 'item.wake.ack.question', unknown: 'item.wake.ack.unknown' };
 /**
@@ -338,7 +358,8 @@ function Item({ d, x, now, off, run, onEdit, editing, adopt }) {
   const st = itemStanding(d, x, now);
   const alarm = st.alarm || x.status === 'stale' || x.status === 'undelivered';
   // Its wake, where the tower would take one (itemWake: the session can be woken now); and for one whose wake was not
-  // confirmed, queueing it again as a now item — both the human's click, never done by themselves (C25).
+  // confirmed, queueing it again as a now item — both the human's click, never done by themselves (C25) — or withdrawing
+  // it, as any item the human has not let go of (the desk's EDITABLE holds it).
   const wakes = itemWake(d, x);
   const wake = go(() => run(() => api.wakeDirective(d.id, x.id, { rev: x.rev, ack: wakes.ack })));
   const unconfirmed = x.status === 'unconfirmed';
@@ -349,6 +370,7 @@ function Item({ d, x, now, off, run, onEdit, editing, adopt }) {
     ${unconfirmed && html`<span class="item-acts">
       ${wakes && act('wake', t(wakes.label), wake, goTip(t('item.wake.tip')), 'linkish', editing)}
       ${act('requeue', t('item.requeue'), go(move('now')), goTip(whenTip(d, 'now', now)), 'linkish', editing)}
+      ${act('cancel', t('act.cancel'), () => run(() => api.cancelDirective(d.id, x.id, x.rev)))}
     </span>`}
     ${editable && html`<span class="item-acts">
       ${wakes && act('wake', t(wakes.label), wake, goTip(t('item.wake.tip')), 'linkish', editing)}
@@ -559,7 +581,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
   const run = async (work) => {
     setBusy(true); setError('');
     try { await work(); onChanged(); return true; } catch (e) {
-      setError(e instanceof ClipboardError ? t('nt.copy.failed') : t('compose.err', { why: explain(e) }));
+      setError(e instanceof ClipboardError ? t('nt.copy.failed') : t('compose.err', { why: refusalWords(e, d) }));
       onChanged(); return false;
     } finally { setBusy(false); }
   };
@@ -583,7 +605,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
       if (was) await api.editDirective(d.id, was.id, { text: sent, rev: was.rev, ...(origin !== 'typed' ? { origin } : {}) });
       else await api.directive(d.id, sent, { when, ...(how?.wake ? { wake: true } : {}), ...(how?.ack ? { ack: true } : {}), ...(origin !== 'typed' ? { origin } : {}) });
       done = true;
-    } catch (e) { fieldOf(d.id).fail(t('compose.err', { why: explain(e) })); } finally {
+    } catch (e) { fieldOf(d.id).fail(t('compose.err', { why: refusalWords(e, d) })); } finally {
       if (sending.get(d.id) === meanwhile) sending.delete(d.id);
       setBusy(false);
     }

@@ -655,6 +655,20 @@ test('queue: an item handed to a wake says woken (inferred, C25) among what ende
   assert.doesNotMatch(rows[at('깨워서 보낸 것')], /전달됨/);
   assert.match(rows[at('확인 못 한 깨움')], /깨움 확인 못 함/);
   assert.ok(at('확인 못 한 깨움') < at('최근에 끝난 것') && at('최근에 끝난 것') < at('깨워서 보낸 것'), rows.join('\n'));
+  // The one not confirmed is the human's, as the desk lets it be (EDITABLE): withdrawn with Del, or queued again with t —
+  // each after the confirm code, with the revision the window saw. The woken one has gone: nothing to change.
+  select(w, '확인 못 한 깨움');
+  w.win.key(key('delete'));
+  await r.settle();
+  assert.deepEqual(r.acts().at(-1), ['cancelDirective', SID, 'w2', 4]);
+  w.win.key(key('t'));
+  await r.settle();
+  assert.deepEqual(r.acts().at(-1), ['editDirective', SID, 'w2', { when: 'turnEnd', rev: 4 }]);
+  select(w, '깨워서 보낸 것');
+  w.win.key(key('delete'));
+  await r.settle();
+  assert.equal(r.acts().length, 2, 'a woken item is not withdrawn');
+  assert.match(w.draw().join('\n'), /깨움\(추정\)/);
 });
 
 test('queue: t, r, Del and c each act only after the confirm code, with the revision the window saw', async () => {

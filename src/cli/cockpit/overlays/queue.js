@@ -24,10 +24,11 @@ import { cells, fit, steady } from '../../term.js';
 import { clip } from '../footer.js';
 import { createList, loader, refusal, letter } from './frame.js';
 
-// One whose wake was not confirmed (D93, C25) waits for the human — woken again or queued again from the page — and is
-// never sent again by itself: it stands with the open ones. A woken one (a turn opened, its marker not seen) has gone.
+// One whose wake was not confirmed (D93, C25) waits for the human — woken again from the page, queued again or withdrawn
+// here as the desk lets any item it has not let go of be (src/store/desk.js EDITABLE) — and is never sent again by itself:
+// it stands with the open ones. A woken one (a turn opened, its marker not seen) has gone.
 const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied', 'unconfirmed']);
-const EDITABLE = new Set(['pending', 'held', 'draft', 'copied']);
+const EDITABLE = new Set(['pending', 'held', 'draft', 'copied', 'unconfirmed']);
 /** How many of the items that ended are shown, the latest first. */
 const DONE_SHOWN = 8;
 const STYLE = { pending: 'cyan', claimed: 'cyan', held: 'yellow', draft: 'dim', copied: 'dim', delivered: 'green', woken: 'cyan', unconfirmed: 'yellow', cancelled: 'dim', failed: 'red', stale: 'yellow', undelivered: 'red' };

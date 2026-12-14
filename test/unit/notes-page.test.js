@@ -418,6 +418,32 @@ test('itemWake: the wake an item offers — only what the tower would take (the 
   assert.equal(itemWake(not, item({ status: 'unconfirmed' })), null);
 });
 
+test('refusalWords: a wake the tower would not take now is said by the reason it gave (I3, lesson 8) — with the row\'s figure, or as the tower\'s code where a figure is not carried', async () => {
+  const { refusalWords } = await import('../../web/js/notes.js');
+  const { explain } = await import('../../web/js/format.js');
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const notReady = (why) => Object.assign(new Error('this session cannot be woken right now'), { status: 409, code: 'wake_not_ready', why });
+    const ready = S('your_turn', 'turn_done', { wake: wakeOf({ waiter: POLLING }) });
+    // A stop armed meanwhile (C19), a waiter that stopped answering, one let go: each its own words, not a list of guesses.
+    assert.equal(refusalWords(notReady('stopping'), ready), t('wake.why.stopping'), lang);
+    assert.equal(refusalWords(notReady('lost'), ready), t('wake.why.lost'));
+    assert.equal(refusalWords(notReady('not_armed'), ready), t('wake.why.not_armed'));
+    assert.notEqual(refusalWords(notReady('stopping'), ready), explain(notReady('stopping')));
+    // A reason whose words carry a figure: the row's, where the row says the same reason; else the tower's code.
+    const expired = S('your_turn', 'turn_done', { wake: wakeOf({ last: { outcome: 'expired' } }) });
+    assert.equal(refusalWords(notReady('expired'), expired), t('wake.why.expired', { min: 60 }));
+    assert.equal(refusalWords(notReady('expired'), ready), explain(notReady('expired')), 'no window carried: not said with a hole in it');
+    // Anything else: as before.
+    assert.equal(refusalWords(notReady('a_word_from_later'), ready), explain(notReady('a_word_from_later')));
+    assert.equal(refusalWords(notReady(null), ready), explain(notReady(null)));
+    const other = Object.assign(new Error('x'), { status: 409, code: 'wake_question', ask: 'question' });
+    assert.equal(refusalWords(other, ready), explain(other));
+    assert.equal(refusalWords(Object.assign(new Error('gone'), { status: 0 }), null), t('err.unreachable'));
+  }
+  setLang('ko');
+});
+
 test('the pool\'s new-session folders: the fleet\'s folders, each once, the most recent first, at most twelve; a link or why none (D89)', async () => {
   const { poolFolders, newSessionLink } = await import('../../web/js/notes.js');
   const row = (n, cwd, lastTs) => ({ id: `s${n}`, cwd, lastTs });
