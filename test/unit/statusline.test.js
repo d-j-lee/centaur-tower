@@ -803,8 +803,10 @@ test('the real command: stdin fed by Node, a C:/ transcript path, COLUMNS honour
 
 test('--setup: the settings.json entry for each shell, with forward slashes and refreshInterval 5', () => {
   setLang('en');
+  const CACHED = 'C:\\Users\\me\\.claude\\plugins\\cache\\centaur\\centaur\\0.5.1\\bin\\centaur.js';
+  const CACHED_POSIX = '/home/me/.claude/plugins/cache/centaur/centaur/0.5.1/bin/centaur.js';
   const table = [
-    // platform, bin, onPath, existing → command
+    // platform, bin, onPath, existing → command, the warnings' keys (none when left out)
     ['linux', '/home/me/centaur/bin/centaur.js', false, null, 'node /home/me/centaur/bin/centaur.js statusline'],
     ['darwin', '/Users/me/My Tools [x]/centaur/bin/centaur.js', false, null, "node '/Users/me/My Tools [x]/centaur/bin/centaur.js' statusline"],
     ['win32', 'C:\\Users\\me\\My Tools [x]\\centaur\\bin\\centaur.js', false, null, "node 'C:/Users/me/My Tools [x]/centaur/bin/centaur.js' statusline"],
@@ -817,13 +819,29 @@ test('--setup: the settings.json entry for each shell, with forward slashes and 
     // that is centaur.ps1, which an execution policy set by Group Policy refuses — node runs centaur.js itself instead.
     ['win32', 'C:\\c\\bin\\centaur.js', true, null, 'node C:/c/bin/centaur.js statusline'],
     ['win32', 'C:\\Program Files\\c\\bin\\centaur.js', true, '~/line.sh', "node 'C:/Program Files/c/bin/centaur.js' statusline --then '~/line.sh'"],
+    // A path in Claude Code's plugin cache moves with each update. Without centaur on the PATH, the PATH install is the
+    // way to a path that stays; on Windows with centaur already there, `centaur statusline --setup` names the folder npm
+    // installed from (npm's link leads node there), so that is what to run instead — not the install already done.
+    ['linux', CACHED_POSIX, false, null, `node ${CACHED_POSIX} statusline`, ['sl.setup.pluginCache']],
+    ['linux', CACHED_POSIX, true, null, 'centaur statusline'],
+    ['win32', CACHED, false, null, `node ${CACHED.replace(/\\/g, '/')} statusline`, ['sl.setup.pluginCache']],
+    ['win32', CACHED, true, null, `node ${CACHED.replace(/\\/g, '/')} statusline`, ['sl.setup.pluginCacheOnPath']],
   ];
-  for (const [platform, binPath, onPath, existing, command] of table) {
+  for (const [platform, binPath, onPath, existing, command, warned = []] of table) {
     const got = setupSnippet({ platform, binPath, onPath, existing });
     assert.equal(got.command, command, `${platform} ${binPath}`);
+    assert.deepEqual(got.warnings, warned.map((key) => t(key)), `${platform} ${binPath} onPath ${onPath}: the warnings`);
     assert.deepEqual(JSON.parse(got.json), { statusLine: { type: 'command', command, refreshInterval: 5 } });
     assert.ok(!got.command.includes('\\'), 'forward slashes only');
   }
+  // That warning names the command to run, not the install already done, in each language.
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const [said] = setupSnippet({ platform: 'win32', binPath: CACHED, onPath: true }).warnings;
+    assert.match(said, /`centaur statusline --setup`/, `${lang}: ${said}`);
+    assert.doesNotMatch(said, /npm i -g/, `${lang}: ${said}`);
+  }
+  setLang('en');
   const refused = setupSnippet({ platform: 'linux', binPath: "/home/me/it's $HOME/centaur.js" });
   assert.deepEqual([refused.command, refused.json, refused.warnings.length], [null, null, 1]);
   assert.match(setupSnippet({ platform: 'linux', binPath: '/home/me/.claude/plugins/cache/centaur/1.0/bin/centaur.js' }).warnings[0], /plugin cache/);

@@ -617,8 +617,9 @@ test('the tower\'s face: at rest on the empty rack (none on the briefing beside 
   await page.waitForFunction(() => { const f = document.querySelector('.tool-face'); return !!f && f.complete && f.naturalWidth > 0; });
   assert.deepEqual(await toolFaces(page), [{ where: 'rack', cls: 'tool-face is-rack', src: '/cast/noknogi/bust/idle.png', w: 56, alt: '', loaded: true }], 'one, on the empty rack');
   // The empty rack's line names the demo command as code, in the form README's first steps type it: `centaur` is a
-  // command only after `npm i -g .`, which a ZIP or a clone never runs.
-  assert.equal(await page.locator('.rack-pane .empty p code').textContent(), 'node bin/centaur.js demo');
+  // command only after `npm i -g .`, which a ZIP or a clone never runs. A tower serves this page, on the port the demo
+  // takes by default (7373), so the command names another one: typed as shown, it runs beside the tower.
+  assert.equal(await page.locator('.rack-pane .empty p code').textContent(), 'node bin/centaur.js demo --port 7374');
   assert.ok(!(await page.locator('.rack-pane .empty p').textContent()).includes('`'), 'no backtick');
   assert.deepEqual(seen.problems, []);
 

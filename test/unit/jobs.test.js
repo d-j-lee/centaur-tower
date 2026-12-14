@@ -320,6 +320,41 @@ test('a background subagent with no transcript here is shown running only while 
   } finally { setLang(was); }
 });
 
+test('the g window\'s clock: work under a second old reads 방금 / just now — never "1초 미만째" / "for <1s" — and older work how long it has run', async () => {
+  const { setLang, getLang, t } = await import('../../web/js/i18n.js');
+  const { createJobs } = await import('../../src/cli/cockpit/overlays/agents.js');
+  const now = T0 + HOUR;
+  // A plain subagent, a run with its agent, and a background shell, all running since `now - age`.
+  const detailAt = (age) => ({
+    agents: [{ type: 'general-purpose', description: 'tidy up', status: 'running', startTs: now - age }],
+    jobs: {
+      runs: [{ runId: 'r1', label: 'final-check', status: 'running', basis: 'record', startTs: now - age, phases: [{ title: 'check', agents: [{ agentId: 'a1', label: 'checker', state: 'running', startTs: now - age }] }] }],
+      shells: [{ desc: 'dev server', cmd: 'npm run dev', status: 'running', basis: 'inferred', startTs: now - age }],
+      monitors: [],
+    },
+  });
+  const linesOf = async (age) => {
+    let loading = null;
+    const g = createJobs({ focus: () => 'sid', port: { detail: async () => detailAt(age) }, now: () => now, label: () => 'tidy', track: (p) => { loading = p; } });
+    await loading;
+    const rows = g.render({ cols: 200, rows: 40 }).map((r) => (Array.isArray(r) ? r : [r]).map((p) => (Array.isArray(p) ? p[1] : String(p))).join(''));
+    return ['tidy up', 'final-check', 'checker', 'dev server'].map((name) => rows.find((l) => l.includes(name)) ?? `(no row for ${name})`);
+  };
+  const was = getLang();
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      for (const age of [0, 400]) {
+        for (const line of await linesOf(age)) {
+          assert.ok(line.endsWith(` · ${t('deck.justNow')}`), `${lang} ${age} ms: ${line}`);
+          assert.ok(!line.includes(t('t.lt1s')), `${lang} ${age} ms: ${line}`);
+        }
+      }
+      for (const line of await linesOf(5_000)) assert.ok(line.endsWith(` · ${t('deck.since', { t: t('t.s', { n: 5 }) })}`), `${lang} 5 s: ${line}`);
+    }
+  } finally { setLang(was); }
+});
+
 // ── what is not a notice: words a human or another agent writes about one (I9) ────────────────────────────────────
 // A restart is read only from what Claude Code itself writes as one: its harness reminder, or a task notification with
 // the task-notification origin. The prompt queue says nobody's origin — a human's mid-turn message goes there too

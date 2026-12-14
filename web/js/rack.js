@@ -334,7 +334,8 @@ function Empty({ health, ToolFace = null }) {
   if (health === null) return null;      // not known yet: better nothing for a moment than the wrong reason
   const face = ToolFace && html`<${ToolFace} state="idle" cls="is-rack" />`;
   // The demo as README's first steps type it, in the downloaded folder: `centaur` alone is a command only after `npm i -g .`.
-  const none = html`<div class="empty">${face}<h2>${t('empty.h')}</h2><p>${withCode(t('empty.p'), 'node bin/centaur.js demo')}</p></div>`;
+  // A tower serves this page, on the port the demo takes by default (7373), so the demo is shown on the next one.
+  const none = html`<div class="empty">${face}<h2>${t('empty.h')}</h2><p>${withCode(t('empty.p'), 'node bin/centaur.js demo --port 7374')}</p></div>`;
   if (!health) return none;
   const missing = health.roots.filter((r) => r.exists === false);
   if (missing.length) {
