@@ -40,8 +40,8 @@ Claude Code로 일하는 사람이면 직군과 상관없이 쓴다. Claude Code
 
 | 단계 | 명령 | 확인 |
 |---|---|---|
-| 0. Node.js | `node --version` | `v22` 이상. 없거나 낮으면 Windows는 `winget install OpenJS.NodeJS.LTS`, 아니면 [nodejs.org](https://nodejs.org)의 LTS 설치 파일. 둘 다 관리자 권한을 물을 수 있다. 권한이 없으면 nodejs.org 내려받기 페이지에서 Windows용 Standalone Binary(.zip)를 받아 내 사용자 폴더 아래(예: `%USERPROFILE%\nodejs`)에 풀고, `node.exe`가 든 그 폴더를 사용자 환경 변수 `Path`에 더한다(Windows 설정에서 "계정의 환경 변수 편집"). 또는 IT에 Node.js 22 이상을 청한다. 설치한 뒤 터미널을 새로 연다 |
-| 1. 받기 | 둘 중 하나. **ZIP**: 이 저장소 페이지의 Code → Download ZIP, 또는 Releases의 v0.5.1에 붙은 Source code (zip)을 받아 푼다. 터미널은 `bin`, `docs`, `README.md`가 바로 보이는 폴더에서 연다(Windows 탐색기에서는 그 폴더의 주소 표시줄에 `powershell`). 압축 풀기가 같은 이름의 폴더를 한 겹 더 만들었으면 그 안이다. **git**: `git clone https://github.com/d-j-lee/centaur-tower.git` 뒤 `cd centaur-tower` | `node bin/centaur.js --help`가 명령 목록을 찍는다 |
+| 0. Node.js | `node --version` | `v22` 이상. 없거나 낮으면 Windows는 `winget install OpenJS.NodeJS.LTS`, 아니면 [nodejs.org](https://nodejs.org)의 LTS 설치 파일. 둘 다 관리자 권한을 물을 수 있다. 권한이 없으면 표 아래의 "관리자 권한 없이" 순서대로 한다. 설치한 뒤 터미널을 새로 연다 |
+| 1. 받기 | 둘 중 하나. **ZIP**: 저장소 첫 화면의 초록 Code 단추 → Download ZIP을 받아 푼다. 첫 화면 오른쪽의 Releases에 v0.5.1이 있으면 거기 붙은 Source code (zip)을 받아도 된다. 없으면 아직 그 판을 내놓기 전이니 Download ZIP으로 받는다. 터미널은 `bin`, `docs`, `README.md`가 바로 보이는 폴더에서 연다(Windows 탐색기에서는 그 폴더의 주소 표시줄에 `powershell`). 압축 풀기가 같은 이름의 폴더를 한 겹 더 만들었으면 그 안이다. **git**: `git clone https://github.com/d-j-lee/centaur-tower.git` 뒤 `cd centaur-tower` | `node bin/centaur.js --help`가 명령 목록을 찍는다 |
 | 2. 데모 | `node bin/centaur.js demo --open` | 브라우저에 이 README 맨 위와 같은 화면이 뜬다. 터미널에서 Ctrl-C로 끈다 |
 | 3. 내 세션 | `node bin/centaur.js tower --open` | 이 PC의 Claude Code 세션들이 랙에 선다. 개입하는 동안 이 창은 켜 둔다 |
 | 4. 플러그인 | 다른 터미널에서 아래 두 줄 | 새로 연 Claude Code 세션에 프롬프트를 하나 보내면, 페이지에서 그 세션의 덱(세션 하나를 펼친 화면) 머리 줄에 "훅 연결됨"이 붙고 5단계의 Hooks 줄이 ok가 된다 |
@@ -52,7 +52,12 @@ claude plugin marketplace add d-j-lee/centaur-tower
 claude plugin install centaur@centaur-tower
 ```
 
-- **ZIP과 git.** 관제탑은 런타임 의존성이 없어 ZIP을 풀기만 하면 돈다. git도 npm 설치도 필요 없다. ZIP으로 받는 길은 Linux에서 `git archive`로 만든 ZIP으로만 돌려 봤고, GitHub에서 받은 ZIP으로는 재지 않았다([마지막 결과](docs/VERIFICATION.md#마지막-결과)). 받은 폴더의 관제탑과 Claude Code가 받아 둔 플러그인은 같은 판이어야 한다. 다르면 점검의 Hook version 줄이 알린다.
+- **관리자 권한 없이**(Windows). 0단계의 설치 파일이나 `winget`이 관리자 권한을 물으면 아래 순서로 넣는다. 그래도 안 되면 IT에 Node.js 22 이상을 청한다. 이 순서는 Windows 데스크톱에서 돌려 보지 않았다.
+  1. nodejs.org 내려받기 페이지에서 Windows용 Standalone Binary(.zip)를 받는다.
+  2. 내 사용자 폴더 아래(예: `%USERPROFILE%\nodejs`)에 푼다.
+  3. Windows 설정에서 "계정의 환경 변수 편집"을 열고, 사용자 변수 `Path`에 `node.exe`가 든 폴더를 더한다.
+  4. 터미널을 새로 열고 `node --version`을 친다.
+- **ZIP과 git.** 관제탑은 런타임 의존성이 없어 ZIP을 풀기만 하면 돈다. git도 npm 설치도 필요 없다. ZIP으로 받는 길은 `git archive`로 만든 ZIP으로 Linux 컨테이너와 Windows CI 러너에서만 돌려 봤다. 사람의 PC에서 GitHub의 Download ZIP과 탐색기의 압축 풀기로는 재지 않았다([마지막 결과](docs/VERIFICATION.md#마지막-결과)의 ZIP 행). 받은 폴더의 관제탑과 Claude Code가 받아 둔 플러그인은 같은 판이어야 한다. 다르면 점검의 Hook version 줄이 알린다.
 - **데모**는 내 관제탑과 같은 7373 포트를 쓰므로 켜 둔 채로는 3단계가 뜨지 않는다(`--port`로 바꿀 수 있다).
 - **링크.** `--open` 없이 띄우면 터미널에 한 번만 쓰이는 링크가 10분짜리로 찍힌다. 브라우저가 열리지 않거나 브라우저가 다른 기계에 있으면(WSL, SSH, 컨테이너) `--open` 없이 띄우고 그 링크를 연다. 새 링크는 관제탑을 띄운 터미널에서 `t`와 Enter, 이어 5초 안에 화면이 말한 페이지 링크의 숫자와 Enter다. 숫자는 그때마다 바뀐다([관제탑을 띄우면](docs/GUIDE.md#관제탑을-띄우면)).
 
@@ -78,6 +83,7 @@ claude plugin install centaur@centaur-tower
 | 플러그인 | 설치한 뒤 여는 모든 세션에서 훅이 돈다. 관제탑이 꺼져 있어도 북극성(세션의 첫 요청)을 다시 넣고, Windows Terminal에서는 탭에 진행 표시를 낸다. 관제탑이 떠 있으면 내장 규칙 열 가지에 걸린 명령이 실행 전에 멈춘다. 보는 사람이 없으면 터미널이 묻고, 헤드리스 세션(`claude -p`)이면 거부가 된다([승인 게이트](docs/GUIDE.md#승인-게이트)). 훅의 기록은 상태 디렉터리에 쓰고, 프롬프트와 명령은 길이와 해시만 남긴다. 스킬 넷(`glance`, `handoff`, `snapshot`, `working-legibly`)과 검증 에이전트 하나(`verifier`)도 모든 세션에 더한다. `handoff`는 부르면 프로젝트에 `HANDOFF.md`를 쓴다 | GUIDE의 [플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면) 표 |
 | 상태 줄 | `--setup`은 설정 파일을 고치지 않는다. `statusline`은 돌 때마다(`--setup` 포함) 상태 디렉터리가 있으면 거기에 Node의 컴파일 캐시(`compile-cache`)를 둔다. 넣은 뒤에는 Claude Code가 상태 줄에 준 값(컨텍스트, 비용 같은 것)도 상태 디렉터리에 둔다 | 넣은 `statusLine` 항목을 뺀다 |
 | `npm i -g .` | 받은 폴더를 가리키는 링크 | [지우기](docs/GUIDE.md#지우기) |
+| Windows 측정 도구(`windows-kit.mjs`) | 찍은 JSON과 같은 내용의 파일 하나를 `%TEMP%`에 남긴다(`centaur-windows-kit-<숫자>.json`). 그 밖에는 쓰지 않는다 | 그 파일을 손으로 지운다 |
 
 하나하나 지우는 법은 GUIDE의 [지우기](docs/GUIDE.md#지우기)에 모여 있다.
 
@@ -117,9 +123,9 @@ claude plugin install centaur@centaur-tower
 - 관제탑을 `--home`으로 다른 상태 디렉터리에 띄우면, Claude Code를 띄우는 셸에도 같은 경로를 준다: `$env:CENTAUR_HOME = 'D:\centaur-state'`. 이 줄은 그 PowerShell 창에서만 간다. 늘 쓰려면 사용자 환경 변수로 둔다: `setx CENTAUR_HOME D:\centaur-state`(그 뒤에 새로 연 터미널부터), 또는 Windows 설정의 환경 변수 창.
 - 플러그인의 훅은 `node`와 스크립트 경로로 부른다. Claude Code의 문서는 이 모양이 Windows에서도 된다고 한다(`node.exe`가 실제 실행 파일이라서).
 - 플러그인을 설치하면 Windows Terminal의 탭이 작업 중에 돌고, 나를 부르면 노란 표시가 된다. VS Code의 터미널에서는 내지 않는다([탭 진행 표시](docs/GUIDE.md#탭-진행-표시)).
-- 살아 있는 세션의 상태(작업 중, 내 차례 같은 것)에는 거의 늘 "(추정)"이 붙는다. 세션 레지스트리의 pid가 그 세션의 것인지 맞대 볼 `/proc`가 Windows에 없어서, 레지스트리가 말하는 상태를 관측으로 올리지 못한다. 훅이 알린 권한 요청처럼 레코드가 말하는 것은 관측이다. macOS도 같다([ARCHITECTURE의 상태 추론](docs/ARCHITECTURE.md#상태-추론), [S18](docs/SEEDS.md#s18-windows와-macos에서의-실측)).
-- Windows에서 돌려 본 것은 CI 러너의 검사, 터미널 그림, E2E뿐이다. 실제 Windows 데스크톱의 Claude Code, PowerShell 사용자 셸, Windows Terminal, `winget` 설치, 터미널 열기 링크는 돌리지 않았다([플랫폼](docs/VERIFICATION.md#플랫폼)).
-- Windows에서 도우려면 받은 폴더에서 `node test/measure/windows-kit.mjs`를 Windows Terminal과 VS Code의 터미널에서 한 번씩 돌린다. `claude`도 npm 설치도 필요 없고, 몇 가지를 묻고 나서 JSON 하나를 찍는다(파일 이름, 사용자 이름, 경로는 적지 않는다). 그 JSON을 이 저장소의 Issues에서 "Windows 보고" 양식으로 올린다. 그 밖에 확인할 것은 [플랫폼](docs/VERIFICATION.md#플랫폼)의 실제 Windows 데스크톱에 있다.
+- 살아 있는 세션의 상태(작업 중, 내 차례 같은 것)에는 거의 늘 "(추정)"이 붙는다. Claude Code가 남긴 "작업 중" 같은 표시가 지금 그 세션의 것인지 Windows에서는 확인할 길이 없어서다. 훅이 알린 권한 요청처럼 기록이 직접 말하는 것은 "관측"이다. macOS도 같다(까닭은 [ARCHITECTURE의 상태 추론](docs/ARCHITECTURE.md#상태-추론), [S18](docs/SEEDS.md#s18-windows와-macos에서의-실측)).
+- Windows에서 돌려 본 것은 CI 러너뿐이다: 검사, 터미널 그림, E2E, 그리고 ZIP을 풀어 시작하기를 걷는 설치 잡([마지막 결과](docs/VERIFICATION.md#마지막-결과)의 ZIP 행). 실제 Windows 데스크톱의 Claude Code, 사람이 여는 PowerShell 창과 Windows Terminal, `winget` 설치, 터미널 열기 링크는 돌리지 않았다([플랫폼](docs/VERIFICATION.md#플랫폼)).
+- Windows에서 도우려면 받은 폴더에서 `node test/measure/windows-kit.mjs`를 Windows Terminal과 VS Code의 터미널에서 한 번씩 돌린다. `claude`도 npm 설치도 필요 없고, 몇 가지를 묻고 나서 JSON 하나를 찍는다. 그 JSON에는 파일 이름, 사용자 이름, 경로가 들지 않는다. `{`부터 `}`까지만 복사해 이 저장소의 Issues에서 "Windows 보고" 양식으로 올린다. JSON 뒤에 찍히는 저장 위치 줄에는 사용자 이름이 든 경로가 있으니 붙이지 않는다(그 파일은 `%TEMP%`에 남는다, [이 PC에 남는 것](#이-pc에-남는-것)). 그 밖에 확인할 것은 [플랫폼](docs/VERIFICATION.md#플랫폼)의 실제 Windows 데스크톱에 있다.
 
 </details>
 
@@ -149,7 +155,8 @@ Claude Code 세션에 이 글을 붙이면 같은 길을 대신 밟는다. 되�
 ```
 d-j-lee/centaur-tower 저장소의 README "시작하기"를 따라 이 PC에 Centaur Tower를 설치해 줘.
 - 어디에 받을지, ZIP으로 받을지 git으로 받을지 먼저 나에게 물어.
-  Releases의 ZIP으로 받으면 4단계의 플러그인도 그 판에 고정해(고정하는 줄은 docs/GUIDE.md의 플러그인 표).
+  Releases에 1단계의 판이 있어 그 ZIP으로 받으면 4단계의 플러그인도 그 판에 고정해(고정하는 줄은 docs/GUIDE.md의 플러그인 표).
+  Releases에 그 판이 없으면 Download ZIP이나 git으로 받고 고정하지 마.
 - 0단계에서 Node.js가 없거나 22보다 낮으면 설치하기 전에 나에게 물어.
 - 단계마다 "확인" 칸의 결과가 나왔는지 보고, 아니면 "막히면" 표대로 고쳐.
 - 데모와 관제탑처럼 끝나지 않는 명령은 백그라운드로 띄워 확인한 뒤 꺼.
@@ -195,14 +202,14 @@ d-j-lee/centaur-tower 저장소의 README "시작하기"를 따라 이 PC에 Cen
 | 증상 | 까닭 | 할 일 |
 |---|---|---|
 | `node`가 없다고 하거나 `doctor`의 Node.js 줄이 FAIL이다 | Node.js가 없거나 22보다 낮다 | 0단계대로 설치하고 터미널을 새로 연다 |
-| Node.js 설치가 관리자 권한을 묻거나 막힌다 | 설치 파일과 `winget`이 이 PC 전체에 설치하려 한다. 회사 PC에는 그 권한이 없을 수 있다 | 0단계의 Standalone Binary(.zip)를 내 사용자 폴더에 풀고 그 폴더를 사용자 `Path`에 더한 뒤 터미널을 새로 연다. 또는 IT에 Node.js 22 이상을 청한다. Windows 데스크톱에서 돌려 보지는 않았다 |
+| Node.js 설치가 관리자 권한을 묻거나 막힌다 | 설치 파일과 `winget`이 이 PC 전체에 설치하려 한다. 회사 PC에는 그 권한이 없을 수 있다 | [설치와 첫 실행](#설치와-첫-실행) 표 아래의 "관리자 권한 없이" 순서대로 내 사용자 폴더에 넣는다. 또는 IT에 Node.js 22 이상을 청한다 |
 | `node bin/centaur.js`가 `Error: Cannot find module`과 그 경로를 찍고 끝난다 | 터미널이 받은 폴더가 아닌 곳에 있다. 압축 풀기가 같은 이름의 폴더를 한 겹 더 만들었을 수 있다 | `bin`, `docs`, `README.md`가 바로 보이는 폴더로 `cd`한 뒤 다시 친다 |
 | PowerShell에서 `npm`을 치면 `npm.ps1` 파일을 로드할 수 없다고 한다 | PowerShell의 실행 정책이 스크립트를 막는다 | `npm` 대신 `npm.cmd`로 친다(`npm.cmd i -g .`). 설치한 `centaur`도 같은 오류면 `centaur.cmd`로 친다. Windows 데스크톱에서 돌려 보지는 않았다 |
 | `claude` 명령이 없다 | Claude Code가 이 PC에 없거나 `PATH`에 없다 | Claude Code를 먼저 설치한다. 관제탑과 데모는 `claude` 없이도 뜨지만 내 세션과 플러그인에는 필요하다. `doctor --integrations`의 claude command 줄이 찾은 곳을 말한다 |
 | 회사 네트워크에서 `git clone`이나 마켓플레이스 등록이 막힌다 | 프록시나 방화벽이 GitHub의 git 접속을 막는다 | 관제탑은 브라우저로 ZIP을 받는다. 플러그인은 아래 줄, 또는 [사내 GitHub로 옮길 때](#사내-github로-옮길-때) |
 | 플러그인 설치가 안 된다 | 마켓플레이스에 닿지 않는다, GitHub의 마켓플레이스를 받아 올 git이 없다(Windows에서는 Git for Windows. git이 필요한지는 재지 않았다), 또는 설치가 실패했다 | `claude --plugin-dir <받은 폴더>`로 시험한다(경로에 빈칸이 있으면 따옴표로 감싼다). 이 깃발은 그것으로 띄운 세션에만 들므로 띄울 때마다 준다. 받은 폴더를 마켓플레이스로 더할 수도 있다: `claude plugin marketplace add <받은 폴더>` 다음 `claude plugin install centaur@centaur-tower`(문서, 돌려 보지 않았다). [플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면) |
 | 랙이 비어 있다 | 관제탑이 다른 설정 디렉터리를 읽는다, 또는 이 PC에서 Claude Code를 아직 쓰지 않았다 | `doctor`가 읽는 디렉터리를 말한다. `--root`나 `CLAUDE_CONFIG_DIR`로 맞춘다 |
-| 관제탑이 뜨지 않는다 | 데모나 다른 관제탑이 포트나 상태 디렉터리를 쓰고 있다. 또는 Windows가 그 포트를 예약해 두었다(관제탑이 그 포트를 여기서 쓸 수 없다며 `netsh interface ipv4 show excludedportrange protocol=tcp`를 가리킨다. Hyper-V, WSL2, Docker가 범위를 잡는다) | 그것을 Ctrl-C로 끄거나 `--port`로 바꾼다. 한 상태 디렉터리에는 관제탑이 하나만 뜬다. Windows가 예약한 범위는 `netsh interface ipv4 show excludedportrange protocol=tcp`가 보여 준다 |
+| 관제탑이 뜨지 않는다 | 데모나 다른 관제탑이 포트나 상태 디렉터리를 쓰고 있다. 또는 Windows가 그 포트를 예약해 두었다(Hyper-V, WSL2, Docker가 범위를 잡는다. 그때 관제탑은 그 포트를 여기서 쓸 수 없다고 말한다) | 그것을 Ctrl-C로 끄거나 `--port`로 바꾼다. 한 상태 디렉터리에는 관제탑이 하나만 뜬다. Windows가 예약한 범위는 `netsh interface ipv4 show excludedportrange protocol=tcp`가 보여 준다 |
 | 페이지가 잠겼다, 링크가 열리지 않는다 | 링크는 한 번만 열린다(찍힌 링크는 10분, `--open`이 넘긴 것은 30초까지). 관제탑을 다시 띄우면 토큰도 바뀐다 | 관제탑 터미널에서 `t`와 Enter, 이어 5초 안에 화면이 말한 페이지 링크의 숫자와 Enter([예](#설치와-첫-실행)) |
 | 덱이 "Centaur 훅 신호가 아직 관측되지 않았습니다"라고 한다 | 그 세션에 훅이 없다(설치 전에 연 세션), 또는 훅이 다른 상태 디렉터리를 쓴다 | 새 세션을 열거나 `/reload-plugins`, 그리고 `CENTAUR_HOME`을 관제탑과 맞춘다 |
 | 지시가 대기 중에서 움직이지 않는다 | 턴을 끝내고 쉬는 세션에는 훅이 돌지 않는다 | 다음 프롬프트와 함께 간다. 덱이 재개 명령을 보여 준다. 깨우기를 켜면 "깨워서 보내기"로 바로 보낸다 |
@@ -347,7 +354,7 @@ Claude Code 터미널 옆 창에서, 그 세션의 작업 폴더에서 친다. �
 |---|---|---|
 | 관측 · (추정) | 레코드나 살아 있는 프로세스에서 봤다 · 시간과 정황으로 짐작했거나, 프로세스가 그 세션의 것인지 확인하지 못했다(Windows와 macOS의 살아 있는 세션은 거의 늘 이쪽이다, [환경마다 다른 것](#환경마다-다른-것)) | 둘이 같은 무게라는 것 |
 | 검증됨 | 마지막 변경 뒤에 테스트·타입 검사·린트·빌드가 실제로 돌았고 종료 코드가 0이었다 | 옳다는 것 |
-| 결과 가려짐 | 파이프 같은 것 때문에, 또는 검사가 실패를 종료 코드로 알리지 않아서(`-CI` 없는 `Invoke-Pester`) 통과했는지 알 수 없다 | 통과했다는 것 |
+| 결과 가려짐 | 파이프 같은 것 때문에, 또는 검사가 실패를 종료 코드로 알리지 않아서 통과했는지 알 수 없다(어떤 꼴인지는 GUIDE의 [표식](docs/GUIDE.md#표식)) | 통과했다는 것 |
 | 전달됨 | 훅이 넣은 표식을 트랜스크립트에서 다시 읽었다 | 보내기만 했다는 것 |
 | 훅이 멈춤을 받아 감 | 훅이 멈춤 요청을 가져갔다 | 턴이 멈췄다는 것. 그것은 기록에서 본 뒤의 "턴이 멈췄습니다"다 |
 | 허용 | 게이트의 브레이크만 풀었다 | 권한을 줬다는 것 |
@@ -640,7 +647,7 @@ Centaur Tower is a local control tower for one person supervising Claude Code: m
 **Start** (the same commands in PowerShell and in a macOS or Linux shell; steps 2–5 run in the folder that holds `bin`, `docs` and `README.md`):
 
 0. **Node.js** 22 or newer (`node --version`). If it is missing or older: on Windows `winget install OpenJS.NodeJS.LTS`, otherwise the LTS installer from [nodejs.org](https://nodejs.org). Both may ask for admin rights; without them, unpack the Windows Standalone Binary (.zip) from nodejs.org under your user folder and add the folder that holds `node.exe` to your user `Path` (Windows settings, "Edit environment variables for your account"), or ask IT for Node.js 22 or newer. Open a new terminal afterwards.
-1. **Get the code**, either as a ZIP — Code → Download ZIP on this page, or the source zip of the v0.5.1 release; nothing else to install, as there are no runtime dependencies — or with `git clone https://github.com/d-j-lee/centaur-tower.git`.
+1. **Get the code**, either as a ZIP — Code → Download ZIP on this page, or the source zip of the v0.5.1 release once Releases lists it (until then, Download ZIP); nothing else to install, as there are no runtime dependencies — or with `git clone https://github.com/d-j-lee/centaur-tower.git`.
 2. **Demo**: `node bin/centaur.js demo --open` for a generated fleet. Stop it with Ctrl-C: it uses the same port as your own tower.
 3. **Your sessions**: `node bin/centaur.js tower --open`.
 4. **Plugin**: `claude plugin marketplace add d-j-lee/centaur-tower` followed by `claude plugin install centaur@centaur-tower` for the hooks (as Claude Code's documents give it; we have not run this install path, and every live run used `--plugin-dir`).
@@ -653,3 +660,5 @@ If you took the release zip, pin the plugin to the same version: that line, with
 **On and off at first.** On: watching, north-star reminders, directives, the approval gate and stopping a turn. Off until you turn them on in the state directory's `config.json`: answering from the tower (`answer.questions`, `answer.plans`, `answer.permissions`), waking a resting session (`wake.enabled`, Claude Code 2.1.345 or newer), links that open a terminal (the page's "same computer" switch under View, per browser), the assisting session (`assist.enabled`), hidden tower tabs with notifications counting as a watcher (`gate.waitForNotified`), and the session's files and the assisting session when the tower listens beyond loopback (`workspace.remote`, `assist.remote`). Why each is off is in the table's last column: answering and waking have not been measured, the tower's answers take effect (a fake tower's too), and waking lets a fake tower open a turn; a terminal link opens on the computer you click, and only you know whether that is the tower's; the assisting session costs money and sends a redacted digest off the PC; a hidden tab with nobody behind it holds a gated session for the wait (2 minutes by default); beyond loopback, another machine with the port and a link reaches files and paid runs. This version's hooks have not run against a real Claude Code: stopping, which is on, has never run there, nor have answering, waking or the terminal links, and the north star, directives and gate, also on, have not been measured with this version's hooks; the last live run, on code from before 0.3.0, checked directives and the gate. Create the file if it is missing; a key written `answer.questions` is `{ "answer": { "questions": true } }` in it. The table is under [처음부터 켜져 있는 것과 꺼져 있는 것](#처음부터-켜져-있는-것과-꺼져-있는-것) and every key in the [guide](docs/GUIDE.md#정책).
 
 What you leave at the tower carries authority only in the tower's memory, never in files a supervised session could write. With the tower off, sessions carry on and the hooks still remind each session of its first prompt; directives are not delivered (ones that were waiting come back as drafts to send again when it restarts), the gate steps aside, and there is no stopping, answering or waking. Another process of your user that rewrites the tower's record can pose as the tower: by default it can stop sessions and make up directives but not widen permissions; with answering on, its answers take effect too, and with waking on, it can open a turn in a resting session. The pictures above, regenerated from the demo fleet by `node scripts/screenshots.js`, show the briefing, a session's deck, the two terminals (`centaur watch`, which only reads, and `centaur cockpit`, which also steers) and the approval card. What has and has not been verified for this version is in [VERIFICATION](docs/VERIFICATION.md#이-판을-믿어도-되나), and the direction in [CHARTER §5](docs/CHARTER.md#5-방향).
+
+**License.** MIT ([LICENSE](LICENSE)); the vendored Preact, htm and B612 font keep their own licenses, listed with their texts in [web/vendor/README.md](web/vendor/README.md).

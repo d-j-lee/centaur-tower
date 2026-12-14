@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { slugOf, anchorsOf, unknownCommands } from '../../scripts/anchors.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { tmpDir } from '../helpers.js';
+import { slugOf, anchorsOf, unknownCommands, versionPins } from '../../scripts/anchors.js';
+
+const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const write = (root, file, text) => { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), text); };
 
 test('a heading\'s anchor is the one GitHub gives it: lower case, punctuation and symbols gone, spaces as hyphens', () => {
   assert.equal(slugOf('독립 검증을 거치지 않은 커밋'), '독립-검증을-거치지-않은-커밋');
@@ -56,3 +64,57 @@ test('unknownCommands: a centaur command the CLI lacks is caught in every form t
   assert.deepEqual(unknownCommands(more, known).map((x) => `${x.line}:${x.cmd}`), ['2:statsline', '3:approve', '3:approve', '4:nopetwo']);
 });
 
+
+// README and GUIDE name the release a colleague downloads (Releases' v<x.y.z>) and the tag the plugin is pinned to
+// (centaur-tower#v<x.y.z>). The documents step of check.js holds each to package.json's version, so a version bump cannot
+// leave one pointing at the last release. Every form those two documents write is read; a Node major (`v22`), a bare
+// version (Claude Code 2.1.335) and a v glued to a word are not pins.
+test('versionPins: every v<x.y.z> and #v<version> a document names, with its line, in code blocks too', () => {
+  const md = [
+    'Releases의 v0.5.1에 붙은 Source code (zip)을 받아 푼다.',
+    '| 판을 고정해 설치 | `claude plugin marketplace add d-j-lee/centaur-tower#v0.5.1` 다음 같은 `install` |',
+    '그 판(`v0.5.1`)에 고정해 넣는다, or the source zip of the v0.4.0 release.',
+    '`v22` 이상. Claude Code 2.1.335, Node 22.23.5, dev1.2.3, node-v22.12.0-win-x64.zip',
+    '```',
+    'claude plugin marketplace add org/centaur-tower#v0.5',
+    '```',
+    'https://github.com/d-j-lee/centaur-tower/releases/tag/v1.0.0-rc.1.',
+  ].join('\n');
+  assert.deepEqual(versionPins(md).map((p) => `${p.line}:${p.version}`), ['1:0.5.1', '2:0.5.1', '3:0.5.1', '3:0.4.0', '6:0.5', '8:1.0.0-rc.1']);
+  assert.deepEqual(versionPins('no pin here: v22, 2.1.345\n'), []);
+});
+
+/** A throwaway checkout with what scripts/check.js reads, at version `version`, and the two documents given. */
+function pinCheckout(version, readme, guide) {
+  const root = tmpDir();
+  for (const f of ['check.js', 'anchors.js', 'string-use.js', 'css-use.js', 'hook-closure.js']) write(root, `scripts/${f}`, fs.readFileSync(path.join(repo, 'scripts', f), 'utf8'));
+  write(root, 'scripts/hook-closure.json', '{"version":"released","sha256":""}');
+  write(root, 'package.json', JSON.stringify({ type: 'module', version }));
+  write(root, '.claude-plugin/plugin.json', JSON.stringify({ name: 'mini', version }));
+  write(root, '.claude-plugin/marketplace.json', '{"plugins":[{"name":"mini"}]}');
+  write(root, 'hooks/hooks.json', '{"hooks":{}}');
+  write(root, 'src/hooks/hook.js', '');
+  write(root, 'bin/centaur.js', '');
+  write(root, 'web/js/i18n.js', 'const KO = {};\nconst EN = {};\nexport const langKeys = () => ({ ko: [], en: [] });\n');
+  write(root, 'README.md', readme);
+  write(root, 'docs/GUIDE.md', guide);
+  return root;
+}
+const checkDocs = (root) => spawnSync(process.execPath, [path.join(root, 'scripts', 'check.js'), '--no-tests'], { encoding: 'utf8', cwd: root });
+
+test('check.js: the documents step fails on a release or pin in README or GUIDE that is not package.json\'s version', () => {
+  const guide = '# 사용 설명서\n\n| 판을 고정해 설치 | `claude plugin marketplace add d-j-lee/centaur-tower#v0.5.1` |\n';
+  const stale = checkDocs(pinCheckout('0.5.2', '# README\n\nReleases의 v0.5.2에 붙은 Source code (zip)\n', guide));
+  assert.notEqual(stale.status, 0);
+  assert.match(stale.stdout, /^ FAIL  documents/m, stale.stdout);
+  const named = stale.stdout.split('\n').filter((l) => /names v\d/.test(l));
+  assert.deepEqual(named, ['  - docs/GUIDE.md:3: names v0.5.1, but package.json is 0.5.2: a v<version> in README and GUIDE is the release to download or the tag to pin, so it moves with the version (write another project\'s version without the v)']);
+
+  const fresh = checkDocs(pinCheckout('0.5.1', '# README\n\nReleases의 v0.5.1에 붙은 Source code (zip)\n', guide));
+  assert.match(fresh.stdout, /^ {2}ok {3}documents .*2 version pins/m, fresh.stdout);
+  assert.doesNotMatch(fresh.stdout, /names v\d/);
+  // Another document may name an old release: only README and GUIDE tell a colleague what to download.
+  const root = pinCheckout('0.5.1', '# README\n', guide);
+  write(root, 'docs/VERIFICATION.md', '# 검증\n\nv0.5.0 태그가 아직 없다.\n');
+  assert.match(checkDocs(root).stdout, /^ {2}ok {3}documents/m);
+});

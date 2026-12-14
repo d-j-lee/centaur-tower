@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { anchorsOf, unknownCommands } from './anchors.js';
+import { anchorsOf, unknownCommands, versionPins } from './anchors.js';
 import { DYNAMIC_PREFIXES, keysOf, stringUse, tablesIn } from './string-use.js';
 import { CLASS_PREFIXES, cssUse } from './css-use.js';
 import { RECORD, closureGaps, closureHash, closureVerdict, hookClosure } from './hook-closure.js';
@@ -150,7 +150,19 @@ step('documents', () => {
   const commands = new Set([...help.matchAll(/^\s{2}centaur (\w+)/gm)].map((m) => m[1]));
   // A document that names a command the CLI does not have (scripts/anchors.js unknownCommands, its forms in its test).
   for (const f of docs) for (const { line, cmd } of unknownCommands(fs.readFileSync(f, 'utf8'), commands)) fail(`${rel(f)}:${line}: mentions "centaur ${cmd}", which the CLI does not have`);
-  return `${docs.length} files, ${links} relative links (${anchored} to a section)`;
+  // README and GUIDE name the release a colleague downloads and the tag the plugin is pinned to as v<version>: each is
+  // this version, so raising it fails here until they follow (scripts/anchors.js versionPins, its forms in its test).
+  let version = '';
+  try { version = JSON.parse(read('package.json')).version; } catch { /* reported by the manifests step */ }
+  let pins = 0;
+  for (const f of ['README.md', 'docs/GUIDE.md']) {
+    if (!version || !fs.existsSync(path.join(root, f))) continue;
+    for (const pin of versionPins(read(f))) {
+      pins += 1;
+      if (pin.version !== version) fail(`${f}:${pin.line}: names v${pin.version}, but package.json is ${version}: a v<version> in README and GUIDE is the release to download or the tag to pin, so it moves with the version (write another project's version without the v)`);
+    }
+  }
+  return `${docs.length} files, ${links} relative links (${anchored} to a section), ${pins} version pins`;
 });
 
 /** Each failing test in a TAP stream: its name, where it is, and the first lines of its error. */
