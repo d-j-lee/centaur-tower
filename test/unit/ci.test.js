@@ -582,6 +582,9 @@ test('the install job recognises the Restricted refusal by its error id, not by 
   assert.ok(refused.test(REFUSED_51), `the check matches the refusal as the runner printed it: ${m[1]}`);
   assert.ok(refused.test(REFUSED_51.replace(/running scripts is\s+disabled on this system/, 'l\u2019ex\u00E9cution de scripts est d\u00E9sactiv\u00E9e')), 'and in another language');
   assert.ok(!refused.test('centaur doctor   check the setup\nusage: centaur <command>'), 'but not a help text that ran');
+  // PowerShell 7's default error view (ConciseView) prints the message alone, without the error id (run 49352315427):
+  // the probe asks both shells for the full record.
+  assert.match(run, /\$script = "`\$ErrorView = 'NormalView'; /, 'the probe sets the full error view before it runs anything');
 });
 
 test('the install job walks the README\'s path in order, each step in the shell it names, after checkout and setup-node and before its report', () => {
