@@ -30,7 +30,7 @@ import { normalize } from '../core/normalize.js';
 import { gateCheck, isGatedTool } from '../core/gate.js';
 import { endsOnQuestion } from '../core/release.js';
 import { answerKindOf, answerCard, answerOutput, inputHash } from '../core/answer.js';
-import { holdsWakeText } from '../core/wake.js';
+import { wakeIdsIn } from '../core/wake.js';
 import { northStarOf, reinjected, watchHead } from '../core/northstar.js';
 import { sequenceFor, allowListed } from './signals.js';
 
@@ -579,8 +579,9 @@ export async function handleHook(input, env = {}) {
       const due = meta.reanchor === true || (prompts > 1 && every > 0 && prompts % every === 0);
       state.setMeta(sessionId, { prompts, reanchor: false });
       const waiting = state.inbox(sessionId).pending > 0;
-      // Whether this prompt is the woken turn's — it holds the tower's wake text: a yes or no, never the words (FA-N1).
-      const told = holdsWakeText(input.prompt) ? { towerPrompt: true } : {};
+      // Whether this prompt is the woken turn's: the items its wake text names — ids the tower made, never the words (FA-N1).
+      const ids = wakeIdsIn(input.prompt);
+      const told = ids.length ? { wakeIds: ids } : {};
       // A new prompt ends a stop a hook took: the stop was that turn's (D85). Reported to a running tower however empty the
       // inbox: the stop is none of the inbox's business. A prompt is never stopped here (that would refuse the prompt).
       if (!due && !waiting) { await report({ by: 'prompt' }, { control: true }, told); return null; }

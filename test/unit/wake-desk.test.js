@@ -660,7 +660,10 @@ test('the woken turn\'s own prompt (UserPromptSubmit holding the tower\'s wake t
   e.desk.tryWake(SID, { resting: true, turnTs: 1_000 });
   await poll;
   e.clock.t += 1;
-  e.desk.noteHookPoint(SID, 'Wake');
+  e.desk.noteHookPoint(SID, 'Wake', ['other-item']);
+  e.desk.confirmWake(SID, { woke: new Set([d.id]), turnTs: 1_000, openTs: 2_500, resting: false });
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'claimed', 'a prompt naming other items is no sign of this one');
+  e.desk.noteHookPoint(SID, 'Wake', [d.id]);
   assert.equal(e.desk.wakeTyped.has(SID), false);
   e.desk.confirmWake(SID, { woke: new Set([d.id]), turnTs: 1_000, openTs: 2_500, resting: false });
   assert.equal(e.desk.getDirective(SID, d.id).status, 'woken');
@@ -676,9 +679,36 @@ test('the woken turn\'s own prompt (UserPromptSubmit holding the tower\'s wake t
   f.desk.confirmWake(SID, { woke: new Set(), turnTs: 1_000, resting: true });
   assert.equal(f.desk.getDirective(SID, x.id).status, 'unconfirmed');
   f.clock.t += 1;
-  f.desk.noteHookPoint(SID, 'Wake');
+  f.desk.noteHookPoint(SID, 'Wake', [x.id]);
   f.desk.confirmWake(SID, { woke: new Set([x.id]), turnTs: 1_000, openTs: 2_500, resting: false });
   assert.equal(f.desk.getDirective(SID, x.id).status, 'woken');
+});
+
+test('one wake\'s own prompt is a sign of its items only: an earlier wake left unconfirmed stays the human\'s to send again (FA-N1, verifier probe E)', async () => {
+  const e = env();
+  const first = armed(e);
+  e.clock.t += 1;
+  const a = now(e, '첫 번째');
+  e.desk.authorizeWake(SID, a.id, { rev: a.rev });
+  e.desk.tryWake(SID, { resting: true, turnTs: 1_000 });
+  await first.poll;
+  e.clock.t += WAKE_CONFIRM_MS;
+  e.desk.confirmWake(SID, { woke: new Set([a.id]), turnTs: 1_000, resting: true });
+  assert.equal(e.desk.getDirective(SID, a.id).status, 'unconfirmed');
+  // The human typed; later a second wake goes, and its turn's prompt names it alone.
+  e.clock.t += 1_000;
+  e.desk.noteHookPoint(SID, 'UserPromptSubmit');
+  e.clock.t += 60_000;
+  const second = armed(e);
+  e.clock.t += 1;
+  const b = now(e, '두 번째');
+  e.desk.authorizeWake(SID, b.id, { rev: b.rev });
+  e.desk.tryWake(SID, { resting: true, turnTs: 5_000 });
+  await second.poll;
+  e.clock.t += 1;
+  e.desk.noteHookPoint(SID, 'Wake', [b.id]);
+  e.desk.confirmWake(SID, { woke: new Set([a.id, b.id]), turnTs: 6_000, openTs: 5_500, resting: false });
+  assert.deepEqual([e.desk.getDirective(SID, a.id).status, e.desk.getDirective(SID, b.id).status], ['unconfirmed', 'woken']);
 });
 
 test('an unconfirmed wake comes to woken once the turn shows after all — the waiter\'s word and a newer turn — and to delivered by its marker (F2, W4-WAKE-2)', async () => {

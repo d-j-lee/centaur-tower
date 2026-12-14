@@ -311,3 +311,12 @@ test('a record nobody typed that holds the tower\'s wake text with its markers, 
   assert.equal(read({ message: { role: 'user', content: prefixed }, isMeta: true, origin: { kind: 'human' } }).woke ?? null, null);
   assert.equal(read({ message: { role: 'user', content: prefixed }, isMeta: true, turnOrigin: 'sdk' }).woke ?? null, null);
 });
+
+test('a hook\'s feedback (measured, Stop hook feedback on 2.1.334) is a wake only when the hook\'s own words begin with the wake text: a turn-end directive that quotes the header stays a directive the Stop handed over (verifier 61951f0 #3)', () => {
+  const ts = '2026-12-14T00:00:00.000Z';
+  const read = (content) => normalize({ type: 'user', uuid: 'u', timestamp: ts, message: { role: 'user', content }, isMeta: true, rowSource: 'hook', hookText: true }, 0);
+  const handed = read('Stop hook feedback:\n[command hook]: [Centaur Tower] The human left this for you.\n\n[centaur:directive:d-1]\n헤더는 [Centaur Tower] Wake: 로 시작해\n\n[centaur:directive:d-2]\n그리고 린트');
+  assert.deepEqual([handed.kind, handed.woke ?? null, handed.hookEvent, handed.directives.map((d) => d.id)], ['meta', null, 'Stop', ['d-1', 'd-2']]);
+  const woke = read(`Stop hook feedback:\n[centaur hook Wait --hard 43500 --after Stop]: ${text}`);
+  assert.deepEqual([woke.kind, woke.woke, woke.hookEvent, woke.directives.map((d) => d.id)], ['meta', true, 'Wake', [ID]]);
+});

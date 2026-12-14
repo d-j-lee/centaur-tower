@@ -23,6 +23,8 @@ const EXIT_DIGITS = 10;
 const RESTARTED = /^\s*<system-reminder>\s*The container was restarted\b/;
 /** What a hook's feedback, written back to the session as an isMeta record, starts with (measured: "Stop hook feedback:"). */
 const HOOK_FEEDBACK = /^\s*(\w+) hook feedback:/;
+/** What names the hook before its words in a hook's feedback (measured: "[command hook]: " on its own line). */
+const HOOK_NAMED = /^\s*\[[^\]\n]{0,400}\]:\s*/;
 /** A record that is a task notice starts with it: every copy Claude Code writes does (measured). Text that only quotes one does not. */
 const NOTICE_START = /^\s*<task-notification>/;
 const TITLE_FIELDS = { 'custom-title': 'customTitle', 'ai-title': 'aiTitle', summary: 'summary' };
@@ -284,9 +286,10 @@ function normalizeUser(raw, base, mask) {
   const typed = origin === 'human' || (!origin && raw.turnOrigin === 'sdk');
   const woke = !typed && wakeIn(text);
   // In a record nobody can have typed — one with an origin of its own, or one Claude Code injected — the wake's text with
-  // its markers is the wake whatever words stand before it (a hook's framing; FA-N1): a marker is there only because the
-  // tower handed it over. Not in a task notice that quotes one, and not in a plain record, which may be the human's (F3).
-  const handed = woke || (!typed && !NOTICE_START.test(text) && holdsWakeText(text));
+  // the markers after its header is the wake whatever words stand before it (a hook's framing; FA-N1): a marker is there
+  // only because the tower handed it over. Not in a task notice that quotes one (holdsWakeText), and not in a plain
+  // record, which may be the human's (F3).
+  const handed = woke || (!typed && holdsWakeText(text));
   if (origin && origin !== 'human' && str(raw.turnOrigin) && !base.sidechain) {
     // A turn nobody typed that a wake's reminder opened (not measured): the tower's turn, its directives delivered.
     if (handed) return { ...base, kind: 'prompt', human: false, text, mode, headless: false, ...wokeOf(text) };
@@ -296,12 +299,13 @@ function normalizeUser(raw, base, mask) {
   // A container restart is also told as a system reminder (measured): the background work it lists has stopped. Claude
   // Code's own harness writes it (rowSource "harness", no origin); a skill body or a hook's text that says the same is not one.
   if (raw.isMeta && !(origin && origin !== 'human')) {
-    // A wake's reminder injected as Claude Code injects its own (isMeta, the harness's, inside a system reminder: not measured).
-    if (handed) return { ...base, kind: 'meta', text, ...wokeMeta(text) };
-    if (!origin && raw.rowSource === 'harness' && RESTARTED.test(text)) return { ...base, kind: 'meta', text, notice: restartNotice(text) };
     // A hook's feedback (measured: a Stop hook's reason, rowSource "hook", hookText true — on 2.1.334 the only record
     // besides the stop_hook_summary): what the model was handed, so a directive marker in it was delivered (GROUND-TRUTH §2).
     const fed = !origin && (raw.rowSource === 'hook' || raw.hookText === true) ? HOOK_FEEDBACK.exec(text) : null;
+    // A wake's reminder injected as Claude Code injects its own (isMeta, the harness's, inside a system reminder: not
+    // measured). In a hook's feedback, only when the hook's own words begin with it: a turn-end directive may quote it.
+    if (fed ? wakeIn(text.slice(fed[0].length).replace(HOOK_NAMED, '')) && !typed : handed) return { ...base, kind: 'meta', text, ...wokeMeta(text) };
+    if (!origin && raw.rowSource === 'harness' && RESTARTED.test(text)) return { ...base, kind: 'meta', text, notice: restartNotice(text) };
     return fed ? { ...base, kind: 'meta', text, hookEvent: fed[1], directives: directivesIn(text) } : { ...base, kind: 'meta', text };
   }
   if (LOCAL_OUTPUT.test(text)) return { ...base, kind: 'meta', text, local: true };

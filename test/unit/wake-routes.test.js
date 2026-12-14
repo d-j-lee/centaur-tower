@@ -614,7 +614,7 @@ test('a wake still on its way is not woken by the human\'s own turn inside the c
   assert.equal(e.desk.getDirective(f.id, sent.body.id).status, 'unconfirmed');
 });
 
-test('the woken turn\'s own prompt is not the human\'s: its UserPromptSubmit says it holds the tower\'s wake text, and with the waiter\'s word and its answer the item is woken though the transcript holds no record normalize reads as the wake (FA-N1, verifier probe D)', async (t) => {
+test('the woken turn\'s own prompt is not the human\'s: its UserPromptSubmit names the items its wake text carries, and with the waiter\'s word and its answer the item is woken though the transcript holds no record normalize reads as the wake (FA-N1, verifier probe D)', async (t) => {
   const f = resting();
   const e = await towerEnv(t, [f]);
   const w = await e.ready(f);
@@ -622,7 +622,7 @@ test('the woken turn\'s own prompt is not the human\'s: its UserPromptSubmit say
   await w.poll;
   e.state.appendEvent(f.id, { event: 'Wait', phase: 'woke', ids: [sent.body.id] });
   e.clock.t += 2_000;
-  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'UserPromptSubmit', want: { directives: true, control: true }, ended: { by: 'prompt' }, towerPrompt: true });
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'UserPromptSubmit', want: { directives: true, control: true }, ended: { by: 'prompt' }, wakeIds: [sent.body.id] });
   e.clock.t += 1_000;
   await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'PreToolUse', want: { control: true } });
   // Claude Code wrote the reminder in a shape normalize does not read (a turn opened by a task-like record, the header not first).

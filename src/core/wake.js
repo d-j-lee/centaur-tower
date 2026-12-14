@@ -27,14 +27,34 @@ export const WAKE_HEADER = '[Centaur Tower] Wake: ';
  */
 export const isWakeText = (text) => typeof text === 'string' && text.startsWith(WAKE_HEADER);
 
+/** A task notice starts with its tag (measured, GROUND-TRUTH §2): what it says, it quotes. */
+const NOTICE = /^\s*<task-notification>/;
+/** A directive marker as the hook and wakeText write it (src/core/normalize.js DIRECTIVE_MARK reads the same). */
+const MARKER = /\[centaur:directive:([A-Za-z0-9_.-]{1,64})\]/g;
+const IDS_KEPT = 50;
+
 /**
- * Whether a text holds the tower's wake text anywhere — its header and a directive marker (wakeText writes both). Only
- * for words nobody typed (a hook's prompt, a record Claude Code wrote): a directive marker reaches the session only when
- * the tower hands it over, so there it says the wake's words came, whatever stands before them (FA-N1). The header alone
- * is somebody's words about the tower.
- * @param {unknown} text @returns {boolean}
+ * The items the tower's wake text names in a text: the directive markers after its header, each once (up to
+ * IDS_KEPT) — none when there is no header, or when the text is a task notice. For words nobody typed (a hook's
+ * prompt, a record Claude Code wrote): a marker reaches the session only when the tower hands it over, so a wake's
+ * words behind other words (a hook's framing) are still its own (FA-N1). The header alone, or markers only before it (a
+ * directive's words quoting the header), are somebody's words about the tower.
+ * @param {unknown} text @returns {string[]}
  */
-export const holdsWakeText = (text) => typeof text === 'string' && text.includes(WAKE_HEADER) && text.includes('[centaur:directive:');
+export function wakeIdsIn(text) {
+  if (typeof text !== 'string' || NOTICE.test(text)) return [];
+  const at = text.indexOf(WAKE_HEADER);
+  if (at === -1) return [];
+  const ids = [];
+  for (const m of text.slice(at).matchAll(MARKER)) {
+    if (!ids.includes(m[1])) ids.push(m[1]);
+    if (ids.length === IDS_KEPT) break;
+  }
+  return ids;
+}
+
+/** Whether a text holds the tower's wake text with the items it names (wakeIdsIn). @param {unknown} text @returns {boolean} */
+export const holdsWakeText = (text) => wakeIdsIn(text).length > 0;
 
 /**
  * Every reason wakeState gives when a session cannot be woken, so the screen maps each to its words by name (an

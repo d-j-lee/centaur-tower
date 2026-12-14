@@ -507,14 +507,19 @@ test('Stop: a hook that fails inside prints nothing and exits 0 (CLAUDE.md rule 
   }
 });
 
-test('UserPromptSubmit tells the tower whether its prompt holds the tower\'s wake text — a yes or no, never the words: the woken turn\'s own prompt is not the human\'s (FA-N1)', async (t) => {
+test('UserPromptSubmit tells the tower which items its prompt\'s wake text names — the ids the tower made, never the words: the woken turn\'s own prompt is not the human\'s (FA-N1)', async (t) => {
   const e = await env(t, { tower: true });
-  await e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'README 오타만 고쳐줘' });
-  assert.deepEqual([e.desk.wakeTyped.has(SID), e.desk.wakeTold.has(SID)], [true, false], 'a prompt of the human\'s');
-  e.desk.wakeTyped.clear();
-  await e.run({ hook_event_name: 'UserPromptSubmit', prompt: `Stop hook feedback:\n${wakeText([{ id: 'd-1', text: '린트도 돌려' }], null)}` });
-  assert.deepEqual([e.desk.wakeTyped.has(SID), e.desk.wakeTold.has(SID)], [false, true], 'the woken turn\'s prompt');
-  // The header alone, without the tower's markers, is somebody's words about the tower.
-  await e.run({ hook_event_name: 'UserPromptSubmit', prompt: '[Centaur Tower] Wake: 이 말은 무슨 뜻이야?' });
-  assert.equal(e.desk.wakeTyped.has(SID), true);
+  const told = () => [...(e.desk.wakeTold.get(SID)?.keys() ?? [])];
+  const typed = async (prompt) => { e.desk.wakeTyped.clear(); await e.run({ hook_event_name: 'UserPromptSubmit', prompt }); return e.desk.wakeTyped.has(SID); };
+  assert.equal(await typed('README 오타만 고쳐줘'), true, 'a prompt of the human\'s');
+  assert.deepEqual(told(), []);
+  const wake = wakeText([{ id: 'd-1', text: '린트도 돌려' }, { id: 'd-2', text: '테스트도' }], null);
+  assert.equal(await typed(`Stop hook feedback:\n${wake}`), false, 'the woken turn\'s prompt');
+  assert.deepEqual(told(), ['d-1', 'd-2']);
+  // The header alone, a marker before the header (a directive's words that quote it), or a task notice that quotes a wake
+  // text are other turns' prompts.
+  assert.equal(await typed('[Centaur Tower] Wake: 이 말은 무슨 뜻이야?'), true);
+  assert.equal(await typed('[centaur:directive:d-9]\n헤더는 [Centaur Tower] Wake: 로 시작해'), true);
+  assert.equal(await typed(`<task-notification>\n<task-id>m1</task-id>\n<event>${wake}</event>\n</task-notification>`), true);
+  assert.deepEqual(told(), ['d-1', 'd-2']);
 });
