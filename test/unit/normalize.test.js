@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalize } from '../../src/core/normalize.js';
 import { growth } from '../helpers.js';
+import { wakeText } from '../../src/core/wake.js';
 
 const user = (extra) => ({ type: 'user', uuid: 'u1', timestamp: '2026-11-30T09:00:00.000Z', sessionId: 's', ...extra });
 
@@ -158,4 +159,20 @@ test('an exit code is read as a process can end: up to ten digits, signed, or in
   const exit = (code) => normalize({ type: 'queue-operation', operation: 'enqueue', content: `<task-notification><task-id>b1</task-id><status>failed</status><summary>Background command "x" failed with exit code ${code}</summary></task-notification>` }, 0).exit;
   assert.deepEqual(['0', '255', '3221225477', '3221225786', '-1073741819', '0xC0000005', '0xc000013a', '12345678901', '0x1C0000005'].map(exit),
     [0, 255, 3221225477, 3221225786, -1073741819, 0xC0000005, 0xC000013A, null, null]);
+});
+
+test('a wake\'s reminder (isWakeText) is the tower\'s record wherever it lands: never the human\'s prompt, with the directives its markers name', () => {
+  // Where Claude Code writes it is not measured (design-wake §1.2): a plain user record, a queued command, or a record
+  // with an origin of its own are all read the same way.
+  const text = wakeText([{ id: 'd-1', text: '테스트부터 돌려줘' }, { id: 'd-2', text: '가'.repeat(3_600) }], null);
+  const ts = '2026-12-14T00:00:00.000Z';
+  const plain = normalize({ type: 'user', uuid: 'u1', timestamp: ts, message: { role: 'user', content: text } }, 0);
+  assert.deepEqual([plain.kind, plain.human, plain.woke, plain.directives.map((d) => [d.id, d.text.length])], ['prompt', false, true, [['d-1', 9], ['d-2', 3_600]]]);
+  const queued = normalize({ type: 'attachment', uuid: 'u2', timestamp: ts, attachment: { type: 'queued_command', prompt: text, origin: { kind: 'human' } } }, 1);
+  assert.deepEqual([queued.kind, queued.human, queued.queued, queued.woke, queued.directives.map((d) => d.id)], ['prompt', false, true, true, ['d-1', 'd-2']]);
+  const tagged = normalize({ type: 'user', uuid: 'u3', timestamp: ts, origin: { kind: 'hook' }, message: { role: 'user', content: text } }, 2);
+  assert.deepEqual([tagged.kind, tagged.hookEvent, tagged.woke, tagged.directives.map((d) => d.id)], ['meta', 'Wake', true, ['d-1', 'd-2']]);
+  // A prompt that only quotes the header is the human's.
+  const quoted = normalize({ type: 'user', uuid: 'u4', timestamp: ts, message: { role: 'user', content: `이게 뭐야? ${text}` } }, 3);
+  assert.deepEqual([quoted.kind, quoted.human, quoted.woke ?? null], ['prompt', true, null]);
 });

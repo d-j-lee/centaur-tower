@@ -5,6 +5,7 @@
 // the reducer relies on, and it never throws. A transcript is input, not something to trust.
 import { NAME_KEEP, clip } from './text.js';
 import { keptId } from './redact.js';
+import { isWakeText } from './wake.js';
 
 const AUX_TYPES = new Set(['last-prompt', 'tools-used', 'atis-latch', 'file-history-snapshot', 'queue-operation', 'progress', 'tag', 'agent-name', 'api-request-route']);
 /** How long a pull request's URL is kept: as long as any real one is, and never a megabyte of anything. */
@@ -254,7 +255,12 @@ function normalizeUser(raw, base, mask) {
   }
   if (LOCAL_OUTPUT.test(text)) return { ...base, kind: 'meta', text, local: true };
   // Not typed by the human and starting no turn — but a task notice kept for the transcript still says a task ended.
-  if (origin && origin !== 'human') return { ...base, kind: 'meta', text, origin, notice: fromTask ? taskNotice(text, true) : null };
+  if (origin && origin !== 'human') {
+    // A wake's reminder written with an origin of its own (not measured, isWakeText): its markers still say the
+    // directives reached the session, as a hook's output does.
+    if (isWakeText(text)) return { ...base, kind: 'meta', text, origin, notice: null, woke: true, hookEvent: 'Wake', directives: directivesIn(text) };
+    return { ...base, kind: 'meta', text, origin, notice: fromTask ? taskNotice(text, true) : null };
+  }
   // The prompt of `claude -p` (measured 2.1.332–2.1.337, GROUND-TRUTH §2): no origin and turnOrigin "sdk". A cloud
   // session's prompt says "sdk" too, but in promptSource, beside origin "human" — that one is not read here.
   const headless = !origin && raw.turnOrigin === 'sdk';
@@ -267,6 +273,9 @@ function normalizeUser(raw, base, mask) {
     return { ...base, kind: 'prompt', human: !base.sidechain, text: args ? `${command} ${args}` : command, mode, command, headless, ...(local ? { local: true } : {}) };
   }
   if (!origin && SYNTHETIC.test(text)) return { ...base, kind: 'meta', text };
+  // A wake's reminder as a plain user record (where it lands is not measured: design-wake §1.2, isWakeText): it opens a
+  // turn, the tower's — never the human's prompt — and hands over the directives its markers name.
+  if (isWakeText(text)) return { ...base, kind: 'prompt', human: false, woke: true, text, mode, headless: false, directives: directivesIn(text) };
   return { ...base, kind: 'prompt', human: !base.sidechain, text, mode, headless };
 }
 
@@ -372,7 +381,8 @@ export function normalize(record, line, mask = null) {
     const kind = str(a.type);
     // A message typed while the model was busy is delivered as a queued command (shape partly inferred, see GROUND-TRUTH §2).
     if (kind === 'queued_command' && typeof a.prompt === 'string' && obj(a.origin).kind === 'human') {
-      return { ...base, kind: 'prompt', human: !base.sidechain, queued: true, text: a.prompt, mode: null, headless: false, ts: base.ts ?? toMs(a.timestamp) };
+      const woke = isWakeText(a.prompt) ? { human: false, woke: true, directives: directivesIn(a.prompt) } : { human: !base.sidechain };
+      return { ...base, kind: 'prompt', ...woke, queued: true, text: a.prompt, mode: null, headless: false, ts: base.ts ?? toMs(a.timestamp) };
     }
     // Only hook output can carry a delivery marker. The text sits in `content` (additional context)
     // or in `blockingError` (a Stop-hook continuation) — both measured, see GROUND-TRUTH §3.

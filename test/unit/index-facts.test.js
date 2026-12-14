@@ -846,6 +846,29 @@ test('a woken turn is not the human\'s prompt (I6): a prompt record that opens w
   assert.equal(e.index.wakeArmFacts(f.id).promptTs, human);
 });
 
+test('a woken turn\'s record is the tower\'s everywhere (I6): the row\'s intent and the prompt counts stay the human\'s, and its markers deliver what it carried', async () => {
+  const { wakeText } = await import('../../src/core/wake.js');
+  const f = resting();
+  const e = await wakeIndex([f]);
+  const { waiter } = e.arm(f);
+  const poll = e.desk.pollWake(waiter, 25_000, { policy: e.state.config() });
+  const d = e.desk.queueDirective(f.id, '테스트부터 돌려줘', { when: 'now' });
+  e.desk.authorizeWake(f.id, d.id, { rev: d.rev });
+  assert.deepEqual(e.desk.tryWake(f.id, { resting: true, turnTs: e.index.entries.get(f.id).session.lastAssistantTs }), [d.id]);
+  await poll;
+  const before = await e.index.detail(f.id);
+  assert.equal(rowOf(e.index, f.id).intent, 'README를 고쳐줘');
+  // The woken turn's words (where they land is not measured: here, as a prompt record — estimated, design-wake §1.2).
+  f.tick(3_000).prompt(wakeText([{ id: d.id, text: '테스트부터 돌려줘' }], null)).end('통과했습니다.');
+  e.rewrite();
+  e.clock.t += 5_000;
+  await e.index.scan();
+  const detail = await e.index.detail(f.id);
+  assert.equal(rowOf(e.index, f.id).intent, 'README를 고쳐줘', 'the row\'s intent is still what the human asked');
+  assert.deepEqual([detail.counts.prompts, detail.intents.length], [before.counts.prompts, before.intents.length], 'no prompt of the human\'s was added');
+  assert.equal(e.desk.getDirective(f.id, d.id).status, 'delivered', 'its marker says it reached the session');
+});
+
 test('a change of the wake policy reaches every row: the next tick reports it with the sweep\'s, so a page reads the new wake (review-wake 15)', async () => {
   const f = resting();
   const e = await wakeIndex([f], { policy: {} });

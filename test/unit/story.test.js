@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fake, load } from '../helpers.js';
-import { buildStory, isWakeText, wakeKeyOf } from '../../src/core/story.js';
-import { wakeText, WAKE_HEADER } from '../../src/core/wake.js';
+import { buildStory, wakeKeyOf } from '../../src/core/story.js';
+import { wakeText, WAKE_HEADER, isWakeText } from '../../src/core/wake.js';
 import { createSession, ingestLine } from '../../src/core/session.js';
 
 const P = '/work/shop-api/';
@@ -215,6 +215,17 @@ test('a wake\'s reminder opens a turn the tower woke, not a human prompt; each d
   assert.equal(wake.phases[1].note, '반올림을 바꿉니다.');
   assert.equal(wake.final.text, 'BRAVO');
   assert.equal(wakeKeyOf(wake), 'tower');
+});
+
+test('a wake longer than the text a prompt keeps still hands over every directive it carried, each in full (WAKE_BUDGET past TEXT_KEEP)', () => {
+  const long = '가'.repeat(3_600);
+  const f = fake().prompt('go').end('ALPHA');
+  f.promptRaw(woke([{ id: 'd1', text: long }, { id: 'd2', text: '테스트도 돌려줘' }]));
+  f.end('BRAVO');
+  const { turns } = buildStory(load(f));
+  assert.deepEqual(turns[1].phases.map((p) => p.directives), [['d1'], ['d2']]);
+  assert.equal(turns[1].phases[0].text, long);
+  assert.equal(turns[1].phases[1].text, '테스트도 돌려줘');
 });
 
 test('a wake\'s reminder is known by its first words only: a human prompt that quotes the header is the human\'s, and a wake with no directive is still the tower\'s turn', () => {

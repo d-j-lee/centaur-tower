@@ -6,7 +6,7 @@ import { VERIFYING } from './shell.js';
 import { asText, clip, firstLine } from './text.js';
 import { agentCounts, jobsOf } from './jobs.js';
 import { evidenceFor } from './evidence.js';
-import { wakeKeyOf, isWakeText } from './story.js';
+import { wakeKeyOf } from './story.js';
 
 /** Rows the lite detail carries at once: older ones come a page at a time (`before`). */
 export const INDEX_PAGE = 400;
@@ -353,9 +353,6 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
   }
   for (const i of list(intents)) {
     if (!isObj(i)) continue;
-    // A wake's reminder is the tower's words around the human's directives, never a prompt of theirs (D93): the
-    // directives it carried are rows of their own.
-    if (isWakeText(i.text)) continue;
     out.push({ ts: finite(i.ts) ? i.ts : null, kind: i.queued ? 'steer' : 'prompt', line: finite(i.line) ? i.line : null, text: clip(i.text, DECISION_TEXT), outcome: null, ref: turnAtLine(turns, i.line) });
   }
   // A directive the story shows delivered: where it landed, by its id.
@@ -689,7 +686,7 @@ export function sinceOf(session, baseline, { jobs = null, evidence = null, extra
     if (from !== null && finite(ev.t) && ev.t <= from) break;
     if (!after(ev.t)) continue;
     // A wake's reminder opens a turn of the tower's, never the human's (story.js): counted as such.
-    if (ev.k === 'P' && isWakeText(ev.text)) { if (!ev.queued) out.turns.auto.tower += 1; }
+    if (ev.k === 'P' && ev.woke === true) { if (!ev.queued) out.turns.auto.tower += 1; }
     else if (ev.k === 'P') { if (ev.human === true && !ev.local && !ev.queued) out.turns.human += 1; }
     else if (ev.k === 'W') out.turns.auto[wakeKey(ev.wake)] += 1;
     else if (ev.k === 'C') out.compactions += 1;

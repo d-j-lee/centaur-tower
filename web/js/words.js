@@ -616,8 +616,8 @@ export function groupsOf(pieces) {
  */
 export const WAKE_GLYPH = Object.freeze({ ci_review: '✓', monitor: '◎', restart: '↻', task_done: '⚙', peer: '✉', schedule: '◷', other: '⟲' });
 /**
- * A turn the tower woke: its wake waiter handed the resting session the human's directives (D93; src/core/story.js knows
- * the wake by its words, isWakeText). Kept beside WAKE_GLYPH, whose kinds are those a transcript's own wake records name
+ * A turn the tower woke: its wake waiter handed the resting session the human's directives (D93; src/core/normalize.js
+ * knows the wake's record by its words, isWakeText). Kept beside WAKE_GLYPH, whose kinds are those a transcript's own wake records name
  * and which the reading guide lists: a turn of this kind comes only once waking is on (D94), so with it off no surface
  * draws or lists anything more.
  */

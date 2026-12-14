@@ -28,7 +28,7 @@ import { NAME_KEEP, asText, baseName, clip, headline, isScratchPath, resolveDots
 import { normalize } from '../core/normalize.js';
 import { EDIT_TOOLS, filePathOf } from '../core/tools.js';
 import { canonicalPath, inClaudeDir, insideDir, isNetworkPath, maskKindOf, maskValues, policyWhy, rootKind } from '../core/pathpolicy.js';
-import { WAKE_HEADER, resting, wakeState } from '../core/wake.js';
+import { resting, wakeState } from '../core/wake.js';
 
 const STATE_ORDER = { needs_you: 0, working: 1, your_turn: 2, idle: 3 };
 const HOT_MS = 15 * 60_000;
@@ -331,7 +331,6 @@ const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(),
 const WOKE_KEEP = 64;
 const WOKE_ID = /^[A-Za-z0-9_.-]{1,128}$/;
 /** A prompt record whose words open with the wake's header is a woken turn, not the human's prompt (I6, design-wake §6.3(3)). */
-const wokenPrompt = (text) => typeof text === 'string' && text.startsWith(WAKE_HEADER);
 /**
  * The events after which a session has gone on from an answer request it showed (D91), kept in the order they came
  * (`moves`: {n, scope, kind}) and never timed — the desk's clock and the hooks' are not compared (settleElsewhere):
@@ -937,8 +936,8 @@ export class Index extends EventEmitter {
     const intents = e.session.intents;
     if (e.prompted > intents.length) e.prompted = 0;                   // the transcript was read again from the start
     if (e.prompted === intents.length || typeof this.desk.observePrompts !== 'function') { e.prompted = intents.length; return; }
-    // A woken turn's words are not the human's prompt (I6): the chain counts from the human's last one (design-wake §6.3(3)).
-    const fresh = intents.slice(Math.max(e.prompted, intents.length - PROMPTS_OBSERVED)).filter((i) => !wokenPrompt(i.text)).map((i) => ({ text: i.text, ts: i.ts }));
+    // A woken turn's words are no intent of the human's (normalize marks them, I6): the chain counts from the human's last one.
+    const fresh = intents.slice(Math.max(e.prompted, intents.length - PROMPTS_OBSERVED)).map((i) => ({ text: i.text, ts: i.ts }));
     e.prompted = intents.length;
     if (!fresh.length) return;
     try { this.desk.observePrompts(e.id, fresh); } catch { /* the desk's own failure is its own: reading goes on */ }
@@ -1845,15 +1844,11 @@ export class Index extends EventEmitter {
   }
 
   /**
-   * When the human last prompted, by the transcript's clock: the session's last prompt unless it was a woken turn's words
-   * (wokenPrompt, I6) — then the human's one before it. What the release guard counts the chain from (design-wake §6.3(3)).
+   * When the human last prompted, by the transcript's clock: a woken turn's words are never the human's prompt (normalize
+   * marks them, I6), so the session's last prompt is. What the release guard counts the chain from (design-wake §6.3(3)).
    */
   humanPromptTs(e) {
-    const s = e.session;
-    const intents = s.intents;
-    if (!intents.length || !wokenPrompt(intents.at(-1).text)) return s.lastPromptTs ?? null;
-    for (let i = intents.length - 1; i >= 0; i -= 1) if (!wokenPrompt(intents[i].text)) return num(intents[i].ts);
-    return null;
+    return e.session.lastPromptTs ?? null;
   }
 
   // ── waking (D93) ──────────────────────────────────────────────────────────────────────────────

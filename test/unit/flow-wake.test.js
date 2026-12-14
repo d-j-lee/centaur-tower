@@ -64,12 +64,11 @@ test('decisionsOf: a directive the desk says woken comes to "woken", one unconfi
   assert.equal(of('d-hook').outcome, 'delivered');
 });
 
-test('decisionsOf: a wake\'s reminder is no prompt row of the human\'s, even where the session model kept it as an intent; the directive it carried is the row', () => {
+test('decisionsOf: a wake\'s reminder is no prompt row of the human\'s — the session model keeps no intent for it (normalize marks it) — and the directive it carried is the row', () => {
   const { s } = wokenSession();
   const story = buildStory(s);
-  // The session model as it stands may count the reminder as a prompt (session.js reads no wake): the ledger does not.
-  const intents = [...s.intents, { n: 9, line: 5, ts: 1, text: wakeText([{ id: 'dw1', text: '세금은 따로 계산해' }], null) }];
-  const rows = decisionsOf({ intents, story, directives: [{ id: 'dw1', text: '세금은 따로 계산해', status: 'woken', when: 'now', via: 'Wake', queuedAt: 1 }], approvalsDecided: [] });
+  assert.deepEqual(s.intents.map((i) => i.text), ['결제 고쳐줘'], 'the reminder is no intent of the human\'s');
+  const rows = decisionsOf({ intents: s.intents, story, directives: [{ id: 'dw1', text: '세금은 따로 계산해', status: 'woken', when: 'now', via: 'Wake', queuedAt: 1 }], approvalsDecided: [] });
   assert.deepEqual(rows.filter((r) => r.kind === 'prompt').map((r) => r.text), ['결제 고쳐줘']);
   const dir = rows.filter((r) => r.kind === 'directive');
   assert.deepEqual(dir.map((r) => [r.id, r.outcome, r.ref]), [['dw1', 'woken', 2]], 'one row, the desk\'s word, in the turn the wake opened');

@@ -13,8 +13,19 @@ export const WAKE_STREAK_WARN = 7;
 export const WAKE_LOST_MS = 40_000;
 /** How long after a hand-over a wake with no sign of a turn may be called unconfirmed, once the session rests again. */
 export const WAKE_CONFIRM_MS = 60_000;
-/** How a wake's text begins: src/core/story.js takes the frame off a delivered directive by it. */
+/** How a wake's text begins: src/core/normalize.js knows a wake's record by it (isWakeText). */
 export const WAKE_HEADER = '[Centaur Tower] Wake: ';
+
+/**
+ * Whether a text is a wake's reminder: the words a wake waiter hands a resting session (wakeText, D93), which begin with
+ * WAKE_HEADER and nothing before it. Claude Code gives them to Claude as a system reminder, not as a prompt the human
+ * typed, so a turn they open is the tower's, never the human's (design-wake §6.3(3)). Which record of the transcript
+ * carries them has not been measured: src/core/normalize.js asks this of a record's text, whatever kind it came as, and
+ * marks the record (`woke`) with the directives it carries; every other module reads that mark (W4 seam I6). A prompt
+ * that only quotes the header, or one with a space before it, is not one.
+ * @param {unknown} text @returns {boolean}
+ */
+export const isWakeText = (text) => typeof text === 'string' && text.startsWith(WAKE_HEADER);
 
 /**
  * Every reason wakeState gives when a session cannot be woken, so the screen maps each to its words by name (an

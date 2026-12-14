@@ -537,6 +537,13 @@ function onAssistant(s, rec) {
 function onPrompt(s, rec, t) {
   const text = clip(shown(s, rec.text), TEXT_KEEP);
   const ev = { k: 'P', l: rec.line, t, text, human: rec.human, mode: rec.mode, queued: rec.queued === true, ...(rec.command ? { slash: true } : {}) };
+  // A wake's reminder (normalize marks it, isWakeText; never the human's prompt): the directives it hands over were
+  // delivered, and the story tells them from here, each in full — the text above is cut at TEXT_KEEP, a wake's may run past.
+  if (rec.woke === true) {
+    const handed = (Array.isArray(rec.directives) ? rec.directives : []).slice(0, DIRECTIVES_KEPT);
+    for (const d of handed) { s.deliveredDirectives.add(d.id); s.toldDirectives.add(d.id); }
+    Object.assign(ev, { woke: true, directives: handed.map((d) => ({ id: kept(s, d.id, WORD_KEEP), text: clip(shown(s, d.text), TEXT_KEEP) })) });
+  }
   s.events.push(ev);
   const prevPrompt = { ts: s.lastPromptTs, mode: s.promptMode, headless: s.headless };
   if (rec.human) {

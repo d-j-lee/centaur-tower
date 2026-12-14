@@ -18,7 +18,7 @@ import { statusRows } from '../../src/cli/statusline.js';
 import { faceText, termFaces, TOWER_GLYPHS } from '../../src/cli/termface.js';
 import { glanceFaces, glanceFileWithFaces } from '../../src/cli/tower.js';
 import { faceMaker } from '../../web/js/faces.js';
-import { STATE_GLYPH, WAKE_GLYPH } from '../../web/js/words.js';
+import { STATE_GLYPH, WAKE_GLYPH, wakeGlyph } from '../../web/js/words.js';
 import { setLang } from '../../web/js/i18n.js';
 import { FIXTURES, sessionOf, statusInputOf, UPTIME } from '../fixtures/surfaces.js';
 
@@ -43,6 +43,9 @@ test('faceText: a string of at most 12 characters, with no control or format cha
 
 test('the tower\'s glyphs a face may not hold: the terminals\' vocabulary, and every glyph the words give a state or a wake', () => {
   for (const g of ['✓', '✗', '●', '⚑', '◆', '○', '△', '⊘', '✕', '✎', '!', '↻', '⚙', '✉', ...Object.values(STATE_GLYPH), ...Object.values(WAKE_GLYPH)]) assert.ok(TOWER_GLYPHS.has(g), g);
+  // A turn the tower woke (D93) has its glyph beside WAKE_GLYPH's: a face may not hold it either.
+  assert.ok(TOWER_GLYPHS.has(wakeGlyph('tower')), wakeGlyph('tower'));
+  assert.equal(faceText(`(o${wakeGlyph('tower')}o)`), null);
 });
 
 test('termFaces: dj\'s faces by character from web/dj/terminal/faces.json, only those the status line may print; nothing else is a character', () => {

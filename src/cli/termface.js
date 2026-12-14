@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cells } from './term.js';
-import { STATE_GLYPH, WAKE_GLYPH } from '../../web/js/words.js';
+import { STATE_GLYPH, WAKE_GLYPH, wakeGlyph } from '../../web/js/words.js';
 
 /** dj's one-line faces, beside the page. */
 export const TERMINAL_FACES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web', 'dj', 'terminal', 'faces.json');
@@ -16,10 +16,11 @@ export const TERMINAL_FACES = path.join(path.dirname(fileURLToPath(import.meta.u
 const MAX_CHARS = 12;
 /**
  * The glyphs that already say something in the tower's terminals — ✓ a check passed or a request was allowed, ● at work,
- * ⚑ waiting for you, ↻ ⚙ ✉ a wake — and every glyph the words give a state or a wake. A face that holds one would read as
- * that word in front of the line (dj's review face ends in ✓), so it is not printed.
+ * ⚑ waiting for you, ↻ ⚙ ✉ a wake — and every glyph the words give a state or a wake, the tower's own wake (⇢) among
+ * them. A face that holds one would read as that word in front of the line (dj's review face ends in ✓), so it is not
+ * printed.
  */
-export const TOWER_GLYPHS = new Set(['✓', '✗', '●', '⚑', '◆', '○', '△', '⊘', '✕', '✎', '!', '↻', '⚙', '✉', ...Object.values(STATE_GLYPH), ...Object.values(WAKE_GLYPH)]);
+export const TOWER_GLYPHS = new Set(['✓', '✗', '●', '⚑', '◆', '○', '△', '⊘', '✕', '✎', '!', '↻', '⚙', '✉', ...Object.values(STATE_GLYPH), ...Object.values(WAKE_GLYPH), wakeGlyph('tower')]);
 /** A control, format, line or paragraph separator character: nothing a face should make a terminal do. */
 const CONTROL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
