@@ -5,6 +5,7 @@ import { evidenceFor, namedRun } from './evidence.js';
 import { contextInfo, contextLevel } from './metrics.js';
 import { excerpt } from './text.js';
 import { askKind } from './tools.js';
+import { asRead } from './status.js';
 
 const LOOP_LENGTH = 3;
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -42,7 +43,10 @@ export function needsYouSignal(status, text = '') {
  *   A session waiting on the human says why by its status's reason (needsYouSignal): an MCP input dialog (`elicitation`)
  *   and a lifted limit Claude Code waits for Enter after (`quota_enter`) among them (D86, D87)
  */
-export function attentionFor(s, status, ctx = {}) {
+export function attentionFor(given, status, ctx = {}) {
+  // The session as its state read it: a turn only the Interrupt report says was cut reads as the cut recorded (G-N3) —
+  // newer than the human saw from the cut, its ended calls asking nothing.
+  const s = asRead(given, ctx);
   const out = [];
   const add = (code, level, extra = {}) => out.push({ code, level, since: status.since, ...extra });
   const live = status.state === 'working' || status.state === 'needs_you';

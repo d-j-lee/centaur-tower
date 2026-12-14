@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { T0, fake, load } from '../helpers.js';
-import { inferStatus } from '../../src/core/status.js';
+import { inferStatus, approvalStatus } from '../../src/core/status.js';
 import { attentionFor } from '../../src/core/attention.js';
 import { contextInfo } from '../../src/core/metrics.js';
 
@@ -571,4 +571,22 @@ test('a notice about the wait says nothing once the process is known gone: nothi
   const lifts = s.rateLimit.resetsAt;
   const gone = { registryKnown: true, registry: null };
   for (const kind of ['fired', 'stale']) assert.deepEqual(pick(inferStatus(s, { now: lifts + MIN, ...gone, hook: { quota: { kind, ts: lifts + 1 } } })), ['your_turn', 'limit_lifted', 'observed'], kind);
+});
+
+test('the attention signals read a turn only the Interrupt report says was cut as the state reads it — as the same cut recorded in the transcript (D86, G-N3): what is newer than the human saw is to review from the cut, and a call the cut ended asks nothing', () => {
+  const s = running();
+  const cut = s.lastTs + 3000;
+  const ctx = { now: at(s, 30_000), hook: { interruptedAt: cut }, seenTs: s.lastTs + 1000 };
+  const status = inferStatus(s, ctx);
+  assert.deepEqual([status.state, status.reason, status.since], ['your_turn', 'interrupted', cut]);
+  const codes = attentionFor(s, status, ctx).map((a) => a.code);
+  assert.ok(codes.includes('review'), `seen before the cut: the cut is to review, as a recorded Esc at the cut makes it — ${codes}`);
+  assert.ok(codes.includes('interrupted'), String(codes));
+  assert.ok(!attentionFor(s, status, { ...ctx, seenTs: cut }).some((a) => a.code === 'review'), 'seen after the cut: nothing to review');
+  // A question the cut ended is not what a session the desk holds for an approval asks.
+  const q = load(fake().prompt('go').pending('AskUserQuestion', { questions: [{ question: 'A or B?' }] }));
+  const qcut = q.lastTs + 2000;
+  const held = attentionFor(q, approvalStatus(qcut + 1000), { now: at(q, 30_000), hook: { interruptedAt: qcut } });
+  assert.equal(held[0].code, 'approval');
+  assert.ok(!(held[0].text ?? '').includes('A or B?'), `the cut question is not what it asks: ${JSON.stringify(held[0])}`);
 });

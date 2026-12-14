@@ -73,6 +73,27 @@ export function approvalStatus(since) {
 const cutRecorded = (s, at) => ({ ...s, pending: new Map(), lastTs: at, last: { kind: 'interrupt', ts: at, stop: null, line: s.last?.line ?? null, apiError: false } });
 
 /**
+ * When Claude Code's Interrupt hook reported the open tail of the main turn cut after the transcript's last record (D86),
+ * else null: the open tail (calls still waiting, or the turn not yet answered) and the report no older than that record.
+ */
+function reportedCut(s, ctx) {
+  const interruptedAt = finite(ctx?.hook?.interruptedAt) && ctx.hook.interruptedAt >= (s.lastTs ?? 0) ? ctx.hook.interruptedAt : null;
+  return tailOpenOf(s) && interruptedAt !== null ? interruptedAt : null;
+}
+/** Whether the turn's tail is open: calls still waiting, or a turn not yet answered. */
+const tailOpenOf = (s) => s.pending.size > 0 || s.last.kind === 'prompt' || s.last.kind === 'wake' || s.last.kind === 'tool_result' || (s.last.kind === 'assistant' && s.last.stop === 'tool_use');
+
+/**
+ * The session as inferStatus() reads it: with a cut only the Interrupt report says, as though Claude Code had recorded it
+ * (cutRecorded); else `s` itself. What else reads the session beside its state — the attention signals (G-N3) — reads
+ * this, so that the report and the Esc record say the same everywhere.
+ */
+export function asRead(s, ctx) {
+  const cut = reportedCut(s, ctx);
+  return cut === null ? s : cutRecorded(s, cut);
+}
+
+/**
  * @param {object} s session model
  * @param {{now:number, mtime?:number, registry?:{alive:boolean,status?:string,waitingFor?:string,updatedAt?:number|null,checked?:boolean}|null, registryKnown?:boolean,
  *          hook?:{permissionSince?:number|null, endedAt?:number|null, elicitSince?:number|null, interruptedAt?:number|null,
@@ -129,9 +150,8 @@ export function inferStatus(s, ctx) {
   const auto = !!stop && ctx.autoContinue === true && !processGone && s.headless !== true && s.entrypoint !== 'remote'
     && finite(stop.resetsAt) && stop.resetsAt - (stop.t ?? lastActivity) <= AUTO_WAIT_MS && quota?.kind !== 'disabled';
   // The open tail of a turn Claude Code's Interrupt hook reported interrupted after the transcript's last record (D86).
-  const tailOpen = s.pending.size > 0 || s.last.kind === 'prompt' || s.last.kind === 'wake' || s.last.kind === 'tool_result' || (s.last.kind === 'assistant' && s.last.stop === 'tool_use');
-  const interruptedAt = finite(ctx.hook?.interruptedAt) && ctx.hook.interruptedAt >= (s.lastTs ?? 0) ? ctx.hook.interruptedAt : null;
-  const cut = tailOpen && interruptedAt !== null ? interruptedAt : null;
+  const tailOpen = tailOpenOf(s);
+  const cut = reportedCut(s, ctx);
   /**
    * A turn only that report says was cut, its tail still open, reads exactly as the same cut recorded in the transcript
    * does, its process gone or not (D46, D86): the report is Claude Code's own word that the human cut the turn, as the Esc
