@@ -11,11 +11,12 @@ import {
   cardShape, isPlantedCall, plantedDecision, fakeTowerAnswer, startFakeTower, manualCommand, parseAnswer, askAll, runOptionsOf, capOf,
   PLANTED_PLAN, isPlantedPlan, planDecision, wokenStop, startOf, refusalReport, runArgv, consoleIo, plantedPicks, main,
   MEASURES, restedOf, askedOf, wokenFacts, wakeRecordSeen, MANUAL_RUNNERS, stopSettled, transcriptTail, wakeRecordShape, lastAnswerTs, orderFacts,
-  turnAfter, watchLate, answerRequests, wakeSnap, wakeEvidence, step, stopStepper, stopGateStep, permissionStepper, wakeStepper, WAKE_STEPS,
+  turnAfter, watchLate, answerRequests, wakeSnap, wakeEvidence, step, stopStepper, stopGateStep, permissionStepper, wakeStepper, WAKE_STEPS, wakeGroup,
 } from '../measure/live-claude.mjs';
 import { WAKE_MIN_CLAUDE, versionAtLeast } from '../../src/core/version.js';
 import { WAKE_STREAK_WARN, WAKE_HEADER, wakeText } from '../../src/core/wake.js';
-import { WAKE_SETTLE_MS } from '../../src/store/desk.js';
+import { Desk, WAKE_SETTLE_MS } from '../../src/store/desk.js';
+import { State } from '../../src/store/state.js';
 import { permissionCard } from '../../src/core/answer.js';
 
 const read = (p) => fs.readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
@@ -2025,6 +2026,34 @@ test('the late answer the desk takes for its waiter\'s own is counted where it i
   assert.ok(WAKE_SETTLE_MS >= 1000);
 });
 
+test('watchLate hands every argument on: a real desk answers through the watch what it answers without it — a newer turn\'s opener included (FA-1)', (t) => {
+  const SID = '11111111-aaaa-4bbb-8ccc-0000000000a1';
+  const ON = { wake: { enabled: true, windowMinutes: 60, maxSessions: 8 } };
+  /** A real desk whose waiter armed on the transcript's last answer at 1000, its prompt and newest opener at 500, a second ago. */
+  const armedDesk = () => {
+    const clock = { t: Date.parse('2026-12-01T09:00:00.000Z') };
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'live-late-'));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const desk = new Desk({ state: new State(home, () => clock.t), clock: () => clock.t, policy: () => ON });
+    const arm = { sessionId: SID, waiter: '0'.repeat(31) + '1', endsOnQuestion: false, endKey: null, background: 0, ppid: 900, pid: 901, hardSec: 43_500 };
+    assert.ok(desk.armWake(arm, { policy: ON, known: true, headless: false, version: WAKE_MIN_CLAUDE, turnTs: 1_000, promptTs: 500, openTs: 500 }).key);
+    clock.t += 1_000;
+    return desk;
+  };
+  // A turn Claude Code opened by itself at 1500, answered at 2000: not the waiter's late answer, with the watch or without.
+  const bare = armedDesk();
+  const watched = armedDesk();
+  const late = watchLate(watched);
+  assert.equal(bare.wakeLateAnswer(SID, 2_000, 1_500), false);
+  assert.equal(watched.wakeLateAnswer(SID, 2_000, 1_500), false, 'the watch keeps the newer opener');
+  assert.deepEqual([watched.liveWaiter(SID).turnTs, late.of(SID)], [1_000, []], 'its mark unmoved, nothing counted as taken');
+  // Its own answer written late (no opener newer than its mark): taken both ways, and counted once.
+  const own = armedDesk();
+  const ownLate = watchLate(own);
+  assert.equal(own.wakeLateAnswer(SID, 2_000, 500), true);
+  assert.deepEqual(ownLate.of(SID), [{ afterArmMs: 1_000 }]);
+});
+
 test('the Stop hook and the turn\'s last answer: when the answer came, and whether it closed the waiter it came after', () => {
   const ev = [{ ts: 1000, event: 'Stop', again: false }, { ts: 1200, event: PROTOCOL.waitTelemetry, phase: 'armed' }];
   const o = orderFacts({ events: ev, waits: waitTrace(ev), firstStop: 1000, armedAt: 1200, handedAt: 9000, answerTs: 1500, late: [{ afterArmMs: 300 }] });
@@ -2477,9 +2506,12 @@ test('the wake-deliver step reads the late answers the desk took for its waiter\
   const item = { id: 'd1', status: 'delivered', via: PROTOCOL.wakeVia, attempts: 1, claimedAt: 2000, deliveredAt: 2200 };
   const tower = wakeTower({ file, events: wokenRun, item, lateAt: 1095 });
   const ctx = { log: () => {} };
-  const o = await WAKE_STEPS['wake-deliver']({ ctx, tower, late: watchLate(tower.app.desk), wakeStep: wakeStepper({ ctx, tower, base, kit: fakeKit() }) });
+  // The group's own `w`, as wake() builds it: its late list watches the tower's desk (FA-3).
+  const o = await WAKE_STEPS['wake-deliver'](wakeGroup({ ctx, tower, base, kit: fakeKit() }));
   assert.deepEqual([o.order.lateTaken, o.order.lateAfterArmMs, o.order.stopFirst], [1, 300, true]);
   assert.equal(judge('wake-order', o).verdict, 'pass');
+  // wake() runs its steps with that very `w`.
+  assert.match(read('test/measure/live-claude.mjs'), /const w = wakeGroup\(\{ ctx, tower, base \}\);\n  try \{\n    \/\/ [^\n]*\n    for \(const id of Object\.keys\(WAKE_STEPS\)\) await step\(ctx, id, \(\) => WAKE_STEPS\[id\]\(w\)/);
 });
 
 test('the interactive wake step reads the late answers the desk took, through the watch it puts on the tower\'s own desk (N2)', async (t) => {

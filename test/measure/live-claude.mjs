@@ -835,9 +835,11 @@ export function watchLate(desk) {
   const seen = new Map();
   if (desk && typeof desk.wakeLateAnswer === 'function') {
     const own = desk.wakeLateAnswer.bind(desk);
-    desk.wakeLateAnswer = (sid, turnTs) => {
+    // Every argument goes on as it came (the answer's time, the newest opener's: Desk.wakeLateAnswer, W4-WAKE-1), so the
+    // desk answers here what it answers without the watch (FA-1).
+    desk.wakeLateAnswer = (sid, ...rest) => {
       const armedAt = desk.liveWaiter?.(sid)?.armedAt;
-      const took = own(sid, turnTs);
+      const took = own(sid, ...rest);
       if (took === true) {
         const at = typeof desk.clock === 'function' ? desk.clock() : Date.now();
         seen.set(sid, [...(seen.get(sid) ?? []), { afterArmMs: Number.isFinite(armedAt) ? at - armedAt : null }]);
@@ -2785,11 +2787,19 @@ export const WAKE_STEPS = {
   },
 };
 
+/**
+ * The wake group's `w` for its steps (WAKE_STEPS): the tower, the answers its desk takes for its waiter's own Stop written
+ * late (watchLate on the tower's own desk, WAKE_SETTLE_MS: what wake-order reads), and the stepper. A test hands in a
+ * fake tower and a kit that starts no claude.
+ */
+export function wakeGroup({ ctx, tower, base, kit }) {
+  return { ctx, tower, late: watchLate(tower?.app?.desk), wakeStep: wakeStepper({ ctx, tower, base, ...(kit ? { kit } : {}) }) };
+}
+
 async function wake(ctx) {
   const base = path.join(ctx.out, 'wake');
   const tower = await openTower(path.join(base, 'home'), { wake: { enabled: true, windowMinutes: 5, maxSessions: 8 } });
-  // The answers the desk takes for its waiter's own Stop written late (WAKE_SETTLE_MS): what wake-order reads.
-  const w = { ctx, tower, late: watchLate(tower.app.desk), wakeStep: wakeStepper({ ctx, tower, base }) };
+  const w = wakeGroup({ ctx, tower, base });
   try {
     // The wake-deliver step's measures are judged from its run (MEASURES); the other steps have none.
     for (const id of Object.keys(WAKE_STEPS)) await step(ctx, id, () => WAKE_STEPS[id](w), MEASURES_OF[id]);
