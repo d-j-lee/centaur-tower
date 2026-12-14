@@ -568,6 +568,7 @@ export class Index extends EventEmitter {
     this.editsReading = new Map();       // fileEdits: the readings running, by (session, path, env)
     this.hookErrorsBase = this.hookErrorsLook();   // the hooks' error log as it was when this index started
     this.hookErrorsSaid = false;                     // …and whether the rows said it grew, as the last scan saw it
+    this.wakeSaid = null;                            // what the policy said of waking, as the last tick saw it (wakeWord)
     // What the clock does not change, built once per revision of what it is read from (D68): by session model
     // (a transcript read again from its start is a new model, whatever its revision), and how often each was built. A
     // detail's story and file list are kept for the last sessions looked at (Recent); what every row reads (the work,
@@ -642,7 +643,8 @@ export class Index extends EventEmitter {
    * runs' readings, which the key holds. Its evidence as it stood then is a walk of the whole history.
    */
   sinceFor(e, jobs, memo) {
-    const baseline = sinceBaseline(e.seen, e.session);
+    // The human's last prompt, not a woken turn's words (humanPromptTs, I6): one reading of it on every surface (lesson 9).
+    const baseline = sinceBaseline(e.seen, { lastPromptTs: this.humanPromptTs(e) });
     let key = `${memo.key}|${baseline}|`;
     for (const r of Array.isArray(jobs?.runs) ? jobs.runs : []) key += `${r?.status}:${r?.endTs ?? ''},`;
     if (e.sinceMemo?.key === key) return e.sinceMemo.value;
@@ -1425,14 +1427,31 @@ export class Index extends EventEmitter {
   async tick() {
     this.ticks += 1;
     const swept = this.desk.readOnly ? [] : this.desk.sweep();
+    const told = [...swept, ...this.wakeMoved()];
     const full = this.ticks % 10 === 0 || this.fullOwed;
     if (this.scanning) {
       this.fullOwed = full;
-      return swept;
+      return [...new Set(told)];
     }
     this.fullOwed = false;
     const changed = await this.scan({ hotOnly: !full });
-    return [...new Set([...swept, ...changed])];
+    return [...new Set([...told, ...changed])];
+  }
+
+  /**
+   * Every row, when what the policy says of waking changed since the last look (D93): each row's wake reads it
+   * (wakeState), so when the human turns waking on or off or changes its window or limit, a page that kept the old
+   * reading would offer a wake the server refuses, or hide one it allows (review-wake 15, lesson 7). Told with the
+   * sweep's, between scans: one stat of the policy file a tick (wakePolicy), which a scan does not pay (D86). The first
+   * look only notes it: every row read until then read the policy as it is.
+   * @returns {string[]}
+   */
+  wakeMoved() {
+    const word = this.wakeWord();
+    const before = this.wakeSaid;
+    this.wakeSaid = word;
+    if (before === null || word === before) return [];
+    return [...this.entries.values()].filter((e) => this.isRow(e)).map((e) => e.id);
   }
 
   stop() { clearInterval(this.timer); this.timer = null; }
@@ -1692,7 +1711,7 @@ export class Index extends EventEmitter {
       counts: { prompts: s.counts.prompts, tools: s.counts.tools, errors: s.counts.toolErrors, edits: s.counts.edits, files: [...s.files.values()].filter((f) => f.edits + f.writes > 0).length, compactions: s.counts.compactions },
       taskProgress: { done: tasks.filter((t) => t.status === 'completed').length, total: tasks.length, active: activeTask?.subject ?? null },
       // failed: the subagents that failed since the human last spoke — an older failure is history, not news.
-      agents: agentCounts(agentRows, { since: s.lastPromptTs }),
+      agents: agentCounts(agentRows, { since: this.humanPromptTs(e) }),
       // editsAfter: the changes since the check that decides the evidence, so a glance built from rows counts what the detail does.
       evidence: evidence.state, editsAfter: evidence.editsAfter,
       intent: s.intents.length ? headline(s.intents.at(-1).text, 140) : null,
@@ -1705,8 +1724,10 @@ export class Index extends EventEmitter {
       // live, and beside it whether "not live" was seen (false) or only not seen (null): aliveOf.
       alive: this.aliveOf(e),
       // Key metadata: the permission mode the human last prompted under (unless the default), when that was, the
-      // Claude Code that wrote the transcript, and the checkout by the name a person knows it.
-      mode: s.promptMode && s.promptMode !== 'default' ? s.promptMode : null, lastPromptTs: s.lastPromptTs, version: s.version,
+      // Claude Code that wrote the transcript, and the checkout by the name a person knows it. When is the human's prompt,
+      // never a woken turn's words (humanPromptTs, I6): the page's chain note and "since" count from it as the desk's
+      // release guard counts from facts() (lesson 9).
+      mode: s.promptMode && s.promptMode !== 'default' ? s.promptMode : null, lastPromptTs: this.humanPromptTs(e), version: s.version,
       jobs: jobCounts(jobs),
       // The cost as Claude Code's status line counts it while it speaks for the running session (live); else the
       // transcript's own record, else the last one the status line reported — neither of them live.
@@ -1861,6 +1882,16 @@ export class Index extends EventEmitter {
       try { this.policyRead = this.state.config(); } catch { this.policyRead = null; }
     }
     return this.policyRead;
+  }
+
+  /**
+   * What the policy says of waking, as every row's wake reads it (wakeState: whether it is on, the window, the limit),
+   * folded into a word for wakeMoved(); nothing on a desk that only shows the journals (no row carries a wake there).
+   */
+  wakeWord() {
+    if (this.desk.readOnly || typeof this.desk.wakeOf !== 'function') return '';
+    const wake = obj(obj(this.wakePolicy()).wake);
+    return [wake.enabled === true, wake.windowMinutes ?? '', wake.maxSessions ?? ''].join(',');
   }
 
   /** What the desk needs to arm a session's waiter: whether the tower shows it, a finished -p, its version, and the transcript's last turn as read now. */

@@ -814,3 +814,61 @@ test('a woken turn is not the human\'s prompt (I6): a prompt record that opens w
   assert.equal(e.desk.prompts.get(f.id)?.ts, seenAt, 'the desk was not told of a prompt');
   assert.equal(e.index.wakeArmFacts(f.id).promptTs, human);
 });
+
+test('a change of the wake policy reaches every row: the next tick reports it with the sweep\'s, so a page reads the new wake (review-wake 15)', async () => {
+  const f = resting();
+  const e = await wakeIndex([f], { policy: {} });
+  const tick = async () => (await e.index.tick()).filter((id) => id === f.id);
+  assert.equal(rowOf(e.index, f.id).wake.why, 'off');
+  await tick();
+  assert.deepEqual(await tick(), []);
+  // The human turns waking on: every row's wakeState changes, and nothing else about the session did.
+  fs.writeFileSync(e.state.configFile(), JSON.stringify(WAKE_ON));
+  assert.deepEqual(await e.index.scan(), [], 'the session itself did not change');
+  assert.deepEqual(await tick(), [f.id]);
+  assert.equal(rowOf(e.index, f.id).wake.why, 'not_armed');
+  assert.deepEqual(await tick(), [], 'once');
+  // The window and the limit are the wake's words too (expired {min}, evicted {n}).
+  fs.writeFileSync(e.state.configFile(), JSON.stringify({ wake: { ...WAKE_ON.wake, windowMinutes: 120 } }));
+  assert.deepEqual(await tick(), [f.id]);
+  fs.writeFileSync(e.state.configFile(), JSON.stringify({ wake: { ...WAKE_ON.wake, windowMinutes: 120, maxSessions: 16 } }));
+  assert.deepEqual(await tick(), [f.id]);
+  // A key that is not the wake's moves no row.
+  fs.writeFileSync(e.state.configFile(), JSON.stringify({ wake: { ...WAKE_ON.wake, windowMinutes: 120, maxSessions: 16 }, directives: { chain: 2 } }));
+  assert.deepEqual(await tick(), []);
+  // And back off: a ready row would offer a wake the server refuses (wake_off) until something else moved it.
+  const { waiter } = e.arm(f);
+  await e.index.scan();
+  assert.equal(rowOf(e.index, f.id).wake.why, null);
+  fs.writeFileSync(e.state.configFile(), '{}');
+  assert.deepEqual(await tick(), [f.id]);
+  assert.equal(rowOf(e.index, f.id).wake.why, 'off');
+  e.desk.wakeDone(waiter, 'deadline');
+});
+
+test('a woken turn is not the human\'s prompt on the row and the detail either (I6, lesson 9): their lastPromptTs and the "since" baseline stay at the human\'s', async () => {
+  const { wakeText } = await import('../../src/core/wake.js');
+  const f = fake({ version: '2.1.346' }).prompt('README를 고쳐줘').tool('Edit', { file_path: '/work/shop-api/README.md', old_string: 'a', new_string: 'b' }, { text: 'ok' }).end('고쳤습니다.').live('idle');
+  const e = await wakeIndex([f]);
+  const human = e.index.facts(f.id).lastPromptTs;
+  assert.equal(rowOf(e.index, f.id).since.filesChanged, 1, 'the human\'s turn changed README since they last spoke');
+  // The woken turn's words (where they land is not measured: here, as a prompt record — estimated, design-wake §1.2).
+  f.tick(5_000).prompt(wakeText([{ id: 'd-1', text: '테스트부터 돌려줘' }], null)).end('돌렸습니다.');
+  e.rewrite();
+  e.clock.t += 10_000;
+  await e.index.scan();
+  const row = rowOf(e.index, f.id);
+  const detail = await e.index.detail(f.id);
+  assert.equal(row.lastPromptTs, human, 'the row\'s last prompt is the one the human typed');
+  assert.equal(detail.lastPromptTs, human, 'and so is the detail\'s: the page\'s chain note and "since" read it');
+  assert.equal(row.since.filesChanged, 1, 'the "since" baseline did not move to the woken turn');
+  assert.equal(detail.since.filesChanged, 1);
+  // The human types again: their prompt is the last one everywhere.
+  f.tick(5_000).prompt('고마워').end('네.');
+  e.rewrite();
+  e.clock.t += 10_000;
+  await e.index.scan();
+  const typed = e.index.entries.get(f.id).session.lastPromptTs;
+  assert.ok(typed > human);
+  assert.deepEqual([rowOf(e.index, f.id).lastPromptTs, e.index.facts(f.id).lastPromptTs, (await e.index.detail(f.id)).lastPromptTs], [typed, typed, typed]);
+});
