@@ -2,7 +2,9 @@
 // D84): its one line on when it goes, the send row's buttons and their sentences, what a resting session offers beside
 // it (its open terminal, or the resume command), an item's flag and the rail once a directive waits. A real tower over
 // fabricated sessions whose hook was seen (telemetry in the state directory), one alive by the registry, one closed,
-// one headless, one delegating, one whose hook was never seen. Run with `npm run e2e`.
+// one headless, one delegating, one whose hook was never seen. What the composer adds about waking at its line's end
+// (web/js/ledger.js wakeNotes: with waking off, the default, "waking off" for a resting session it would apply to) is
+// said from the tower's own rows, whatever wake they carry (I2). Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpDir } from '../helpers.js';
@@ -10,6 +12,7 @@ import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { t, setLang } from '../../web/js/i18n.js';
+import { wakeNotes } from '../../web/js/ledger.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser } from './browser.js';
 
@@ -73,7 +76,9 @@ async function composer(page, id) {
   return page.evaluate(() => {
     const c = document.querySelector('.compose');
     return {
-      lines: [...c.querySelectorAll(':scope > p')].map((p) => p.textContent),
+      // A line's own sentence: what it adds about waking, at its end, is read apart (wake).
+      lines: [...c.querySelectorAll(':scope > p')].map((p) => p.querySelector(':scope > .compose-said')?.textContent ?? p.textContent),
+      wake: c.querySelector(':scope > h2 + p .wake-no')?.textContent ?? null,
       first: c.querySelector(':scope > h2 + p')?.getAttribute('title') ?? null,
       buttons: [...c.querySelectorAll('.compose-send .btn')].map((b) => ({ act: b.dataset.act, text: b.textContent, title: b.getAttribute('title'), primary: b.classList.contains('is-primary') })),
       keys: c.querySelector('.compose-keys')?.textContent ?? null,
@@ -97,9 +102,14 @@ for (const lang of ['ko', 'en']) test(`the composer says where a directive goes,
   assert.equal(row('delegating').status.delegating, true);
   const { page, seen } = await open(ctx, app, lang);
   const acts = (c) => c.buttons.map((b) => `${b.primary ? '*' : ''}${b.act}`);
+  // What the line adds about waking, as the tower's row has it: with waking off (the default), "waking off" for the
+  // resting session it would apply to and nothing for the others; nothing at all from a tower whose rows carry no wake.
+  const wakeSaid = (name) => { const note = wakeNotes(row(name)); return note?.kind === 'off' ? ` · ${t(note.key)}` : note ? ` · ${t(note.kind === 'streak' ? 'wake.streak.short' : 'wake.no', note.vars)}` : null; };
+  assert.ok(Object.keys(sessions).every((name) => name === 'open' || wakeSaid(name) === null), 'only the open resting session is one waking would apply to');
 
   const work = await composer(page, sessions.working.id);
   assert.equal(work.lines[0], t('dl.now.working'), 'working: right after the next tool batch');
+  assert.equal(work.wake, null, 'working: nothing about waking');
   assert.equal(work.first, t('dl.now.working'), 'and the whole sentence on hover, where the strip cuts it');
   assert.deepEqual(acts(work), ['*now', 'turnEnd', 'hold']);
   assert.deepEqual(work.buttons.map((b) => b.title), [t('dl.now.working'), t('dl.turnEnd.working'), t('dl.hold')]);
@@ -115,11 +125,13 @@ for (const lang of ['ko', 'en']) test(`the composer says where a directive goes,
 
   const open_ = await composer(page, sessions.open.id);
   assert.equal(open_.lines[0], t('dl.now.open'));
+  assert.equal(open_.wake, wakeSaid('open'), 'resting with its terminal open: what the row says of waking, at the line\'s end');
   assert.deepEqual([open_.open, open_.resume], [t('compose.idle'), false], 'its terminal is open: type there — no resume command for a second process');
   assert.deepEqual(open_.buttons.map((b) => b.title), [t('dl.now.open'), t('dl.turnEnd.resting'), t('dl.hold')]);
 
   const closed = await composer(page, sessions.closed.id);
   assert.equal(closed.lines[0], t('dl.now.closed'));
+  assert.equal(closed.wake, null, 'closed: nothing about waking');
   assert.deepEqual([closed.open, closed.resume], [null, true], 'closed: the resume command');
 
   const headless = await composer(page, sessions.headless.id);

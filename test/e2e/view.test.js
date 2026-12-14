@@ -14,7 +14,7 @@ import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser, passOn } from './browser.js';
+import { bodyOf, launchBrowser, passOn } from './browser.js';
 
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
 const HOUR = 3600_000;
@@ -29,8 +29,14 @@ async function start(t) {
   return app;
 }
 
-/** A page on `app`; `account`, when given, is what the overview says of the account (the demo reports none). */
-async function open(t, app, { width = 1366, height = 768, locale = 'ko-KR', colorScheme = 'light', account = null, hash = '' } = {}) {
+/** What the health says of opening terminals (I4), where a test fixes it: the tower's own computer, its handler there. */
+const LAUNCH = { local: true, platform: process.platform, handler: 'registered', off: false };
+
+/**
+ * A page on `app`; `account`, when given, is what the overview says of the account (the demo reports none); `launch`, when
+ * given, what the health says of opening terminals (I4) — else the tower's own word.
+ */
+async function open(t, app, { width = 1366, height = 768, locale = 'ko-KR', colorScheme = 'light', account = null, hash = '', launch } = {}) {
   const ctx = await browser.newContext({ viewport: { width, height }, locale, colorScheme });
   t.after(() => ctx.close());
   ctx.setDefaultTimeout(8000);
@@ -41,6 +47,14 @@ async function open(t, app, { width = 1366, height = 768, locale = 'ko-KR', colo
       const res = await passOn(route);
       if (!res) return;
       return route.fulfill({ response: res, json: { ...(await res.json()), account } });
+    });
+  }
+  if (launch !== undefined) {
+    await page.route((u) => u.pathname === '/api/health', async (route) => {
+      const res = await passOn(route);
+      const body = res && await bodyOf(res, route);
+      if (!body) return;
+      return route.fulfill({ response: res, json: { ...body, launch } });
     });
   }
   await page.goto(app.url + (hash ? `&next=${hash}` : ''));
@@ -55,7 +69,7 @@ const focused = (page) => page.evaluate(() => document.activeElement?.className 
 
 test('the view: the button opens a popover with the brightness and the faces; light and dark set data-theme and keep it, "follow the system" takes it away and forgets it, and a reload follows the choice', async (t) => {
   const app = await start(t);
-  const { page, seen } = await open(t, app, { colorScheme: 'dark' });
+  const { page, seen } = await open(t, app, { colorScheme: 'dark', launch: LAUNCH });
   const btn = page.locator('.top-tools .view-btn');
   assert.equal(await btn.getAttribute('aria-haspopup'), 'dialog');
   assert.equal(await btn.getAttribute('aria-expanded'), 'false');
@@ -63,7 +77,9 @@ test('the view: the button opens a popover with the brightness and the faces; li
   await btn.click();
   await page.waitForSelector('.view-menu[role="dialog"]');
   assert.equal(await btn.getAttribute('aria-expanded'), 'true');
-  assert.deepEqual(await page.locator('.view-menu .view-choice').allInnerTexts(), ['시스템을 따름', '밝게', '어둡게', '얼굴 보이기']);
+  // The brightness, the faces — and, where the tower says how terminals open (I4), the "same computer" switch (D89), off.
+  assert.deepEqual(await page.locator('.view-menu .view-choice').allInnerTexts(), ['시스템을 따름', '밝게', '어둡게', '얼굴 보이기', '이 브라우저는 관제탑과 같은 컴퓨터에 있음']);
+  assert.equal(await page.locator('.view-menu .view-local').isChecked(), false, 'the terminal links\' switch is off by default');
   assert.equal(await page.locator('.view-menu input[value="system"]').isChecked(), true, 'nothing stored: the system\'s');
   assert.equal(await page.locator('.view-menu .view-faces').isChecked(), true, 'faces on by default');
   const system = await theme(page);
@@ -167,7 +183,7 @@ test('the view holds the keyboard while it is open, wherever the focus is: Esc c
   for (const words of ['.view-menu p.muted', '.view-menu legend']) {
     await btn.click();
     await page.waitForSelector('.view-menu');
-    await page.locator(words).click();
+    await page.locator(words).first().click();
     const before = await state();
     assert.equal(before.active, 'BODY', `a click on ${words} leaves the focus on the body`);
     await page.keyboard.press('Escape');

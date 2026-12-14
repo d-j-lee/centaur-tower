@@ -8,8 +8,8 @@
 //     where the tower lets a link stand: the confirm line, then the link handed to the launcher — or, where the tower
 //     does not, why, by the same predicate (web/js/deeplink.js launchWhy, lesson 7).
 // The rows carry the wake as src/core/wake.js wakeState makes it and the health its launch (I2, I4: the shapes the wake
-// server will give, laid over the tower's own answers; that server is another package of this wave). Nothing is ever
-// sent: no directive's code is typed.
+// server gives, laid over what the cockpit reads — its rows and its port's health — so the cases hold whatever the tower
+// itself would say, its link handler on this computer included). Nothing is ever sent: no directive's code is typed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -56,15 +56,16 @@ async function rig({ model, cols, rows = 30, lang = 'ko' }) {
   await settle();
   const index = cockpit.tower.index;
   const own = index.overview.bind(index);
-  const ownHealth = index.health.bind(index);
-  // The health's launch (I4), as the tower's own health route will carry it — read again once the cockpit's next look
-  // is due to ask for the health (every 10 s of its clock).
-  index.health = () => ({ ...ownHealth(), launch: LAUNCH });
-  clock.t += 11_000;
-  await cockpit.refresh();
-  await settle();
+  // The health's launch (I4) as a case gives it, over the health the cockpit reads through its port — read again once
+  // the cockpit's next look is due to ask for the health (every 10 s of its clock).
+  const fx = { launch: LAUNCH };
+  const port = cockpit.port;
+  const ownHealth = port.health.bind(port);
+  port.health = async () => ({ ...(await ownHealth()), launch: fx.launch });
+  const reread = async () => { clock.t += 11_000; await cockpit.refresh(); await settle(); };
+  await reread();
   return {
-    tty, term: tty.term, cockpit, list, settle, opened, clock,
+    tty, term: tty.term, cockpit, list, settle, opened, clock, fx, reread,
     /** The focused session's row as a case gives it. */
     async row(over) {
       const sid = cockpit.view().focus;
@@ -164,16 +165,20 @@ test('t on a closed session: where the tower lets a link stand, the confirm line
     await r.row(closed);
     const sid = r.cockpit.view().focus;
     const row = r.cockpit.tower.index.overview().sessions.find((s) => s.id === sid);
-    // The launch the cockpit reads is the tower's health's — the one this tower gives (I4).
-    const health = await fetch(`${r.cockpit.tower.base}/api/health`).then((res) => res.json()).catch(() => ({}));
-    const launch = health.launch ?? LAUNCH;
-    const why = openRefusal(row, launch, { host: true, platform: process.platform });
+    // The tower's computer has no link handler: why, by the page's predicate, and no confirm line.
+    r.fx.launch = { ...LAUNCH, handler: 'missing' };
+    await r.reread();
+    const why = openRefusal(row, r.fx.launch, { host: true, platform: process.platform });
+    assert.equal(why, t('launch.why.missing'));
     await r.keys('t');
-    if (why) {
-      assert.equal(r.cockpit.view().confirm, null);
-      assert.ok(rowC(r).startsWith(why.slice(0, 20)), rowC(r));
-      return;
-    }
+    assert.equal(r.cockpit.view().confirm, null);
+    assert.ok(rowC(r).startsWith(why.slice(0, 20)), rowC(r));
+    assert.deepEqual(r.opened, []);
+    // It has one: the confirm line.
+    r.fx.launch = LAUNCH;
+    await r.reread();
+    assert.equal(openRefusal(row, LAUNCH, { host: true, platform: process.platform }), null);
+    await r.keys('t', 5000);
     assert.equal(r.cockpit.view().confirm?.id, 'session.open');
     assert.ok(rowC(r).includes('/resume'), `the confirm line says how it opens: ${rowC(r)}`);
     await r.later(CONFIRM_QUIET_MS + 100);

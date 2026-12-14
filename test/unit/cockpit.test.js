@@ -10,6 +10,7 @@ import { EventEmitter } from 'node:events';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runCockpit } from '../../src/cli/cockpit/app.js';
+import { attachPort } from '../../src/cli/cockpit/port.js';
 import { runTower } from '../../src/cli/tower.js';
 import { State } from '../../src/store/state.js';
 import { UsageError } from '../../src/cli/args.js';
@@ -1758,6 +1759,78 @@ test('row B and the confirm line when waking: the composer\'s words for the same
   assert.equal(said(deliverOf('directive', 'now', null, { session: { ...off, status: { state: 'working', reason: 'busy' } }, now: WAKE_NOW })), t('dl.now.working'));
   // At the turn end or on hold, nothing about waking: the line is about another time.
   assert.equal(said(deliverOf('directive', 'hold', null, { session: off, now: WAKE_NOW })), t('dl.hold'));
+});
+
+test('the port carries a waking send as the tower\'s route takes it (I3): wake, and ack, in the directive\'s body only where said', { timeout: 10_000 }, async () => {
+  const bodies = [];
+  const srv = http.createServer((req, res) => {
+    let text = '';
+    req.on('data', (b) => { text += b; });
+    req.on('end', () => {
+      bodies.push([req.method, req.url, JSON.parse(text || 'null')]);
+      res.writeHead(201, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+  });
+  await new Promise((resolve) => { srv.listen(0, '127.0.0.1', resolve); });
+  const port = attachPort({ base: `http://127.0.0.1:${srv.address().port}`, credential: 'c', stream: false });
+  try {
+    await port.act.directive('s1', { text: '읽었으니 깨워서', when: 'now', wake: true, ack: true });
+    await port.act.directive('s1', { text: '깨워서', when: 'now', wake: true });
+    await port.act.directive('s1', { text: '그냥', when: 'now' });
+  } finally { port.close(); srv.close(); }
+  assert.deepEqual(bodies, [
+    ['POST', '/api/sessions/s1/directives', { text: '읽었으니 깨워서', when: 'now', wake: true, ack: true }],
+    ['POST', '/api/sessions/s1/directives', { text: '깨워서', when: 'now', wake: true }],
+    ['POST', '/api/sessions/s1/directives', { text: '그냥', when: 'now' }],
+  ]);
+});
+
+test('i, words, Ctrl+S, the code on a session the tower says can be woken: the confirm line says the send wakes it, and the code sends it so — as the confirm line said, whatever the row says by then', { timeout: 30_000 }, async () => {
+  const { cockpit, c, list } = await hosting();
+  try {
+    setLang('ko');
+    const sid = list[0].id;
+    const sent = [];
+    cockpit.port.act.directive = async (id, body) => { sent.push([id, body]); return { id: `d${sent.length}`, sessionId: id, text: body.text, when: body.when, status: 'claimed', via: 'Wake', rev: 1 }; };
+    const resting = (wake) => ({ hooked: true, alive: true, status: STATUS('your_turn', 'turn_done'), wake });
+    const ready = (endsOnQuestion) => wakeState({ policy: { wake: { enabled: true, windowMinutes: 60, maxSessions: 8 } }, hooked: true, version: '2.1.346', status: { state: 'your_turn', reason: 'turn_done' }, alive: true, now: c.now(),
+      waiter: { armedAt: c.now() - 60_000, until: c.now() + 30 * 60_000, lastPollAt: c.now() - 1000, endsOnQuestion } });
+    const gone = wakeState({ policy: { wake: { enabled: true, windowMinutes: 60, maxSessions: 8 } }, hooked: true, version: '2.1.346', status: { state: 'your_turn', reason: 'turn_done' }, alive: true, now: c.now(), last: { outcome: 'expired' } });
+    const write = async (words) => {
+      cockpit.press(k('i', c.at(2000)));
+      assert.deepEqual([cockpit.view().editor?.kind, cockpit.view().editor?.when], ['directive', 'now']);
+      for (const ch of words) cockpit.press(k(ch, c.at(100), { name: ch }));
+      cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
+      assert.equal(cockpit.view().confirm?.id, 'edit.send');
+    };
+    const label = () => { const e = cockpit.view().fleet.find((x) => x.id === sid); return `▶${e.badge} ${e.label}`; };
+    // The Stop it rests after asked a question: the confirm line says it was to be read, and the code sends ack.
+    await rowAs(cockpit, sid, resting(ready(true)))();
+    await write('원장 기준으로');
+    assert.ok(cockpit.view().footer.some((r) => r.includes(t('ck.do.wake.ack', { label: label() }).slice(0, 20))), cockpit.view().footer.join('\n'));
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.deepEqual(sent, [[sid, { text: '원장 기준으로', when: 'now', wake: true, ack: true }]]);
+    assert.equal(cockpit.view().editor, null, 'sent: the editor closed');
+    // No question: wake alone. The window closes while the confirm line is open: the code sends what it confirmed.
+    await rowAs(cockpit, sid, resting(ready(false)))();
+    await write('표도 고쳐줘');
+    assert.ok(cockpit.view().footer.some((r) => r.includes(t('ck.do.wake', { label: label() }).slice(0, 12))), cockpit.view().footer.join('\n'));
+    await rowAs(cockpit, sid, resting(gone))();
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.deepEqual(sent.at(-1), [sid, { text: '표도 고쳐줘', when: 'now', wake: true }], 'the send the confirm line said: the tower refuses it if the window closed (wake_not_ready)');
+    // Not ready when the confirm line opens: an ordinary now directive, no wake.
+    await write('다음에');
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.deepEqual(sent.at(-1), [sid, { text: '다음에', when: 'now' }]);
+    assert.equal(sent.length, 3);
+  } finally { await cockpit.stop(); }
 });
 
 // t reopens a closed session in a terminal (D89) only where the page would draw its link: the one predicate

@@ -44,7 +44,10 @@ async function tower(ctx, sessions) {
   return app;
 }
 
-/** Opens the page with the health's launch as `fx.launch` says (undefined: none, as an older tower's). */
+/**
+ * Opens the page with the health's launch as `fx.launch` says (undefined: none, as an older tower's — whatever this
+ * tower's own health carries is taken out).
+ */
 async function open(ctx, app, fx) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR' });
   ctx.after(() => context.close());
@@ -55,7 +58,9 @@ async function open(ctx, app, fx) {
     const response = await passOn(route);
     const body = response && await bodyOf(response, route);
     if (!body) return;
-    await route.fulfill({ response, json: fx.launch === undefined ? body : { ...body, launch: fx.launch } });
+    const older = { ...body };
+    delete older.launch;
+    await route.fulfill({ response, json: fx.launch === undefined ? older : { ...older, launch: fx.launch } });
   });
   await page.goto(app.url);
   await waitOrTell(page, '.strip', seen);
