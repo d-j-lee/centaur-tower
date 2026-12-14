@@ -2,7 +2,7 @@
 // A list of known-dangerous spellings, not a sandbox — anything not listed passes.
 // Rules read a command's real words (argv), never its text: `git push "--force"` is a force push,
 // `git commit -m "git push --force"` is not.
-import { splitCommand, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, stepped, holds, substituted, cutFrom, CMD_REMOVERS } from './shell.js';
+import { splitCommand, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, stepped, holds, substituted, cutFrom, CMD_REMOVERS, switchValue } from './shell.js';
 
 const set = (names) => new Set(names.split(' '));
 const NONE = new Set();
@@ -103,17 +103,36 @@ const RECURSE = /^-r(e(c(u(r(se?)?)?)?)?)?$/i;                              // P
 const RECURSIVE = /^--r(e(c(u(r(s(i(ve?)?)?)?)?)?)?)?$/;                   // … and GNU rm any prefix of --recursive: --recu
 const PS_VALUED = /^-(ea|erroraction|wa|warningaction|ev|errorvariable|include|exclude|filter|stream|credential|depth)$/i;
 /**
- * PowerShell: a switch given a value it reads as true — `-Recurse:$true`, `-Recurse:1`, any number but zero — is the switch
- * `-Recurse`; given a false one (`:$false`, `:0`) it is not given (null). A switch takes only these ("Boolean parameters accept
- * only Boolean values and numbers"); the value of a parameter that takes one (`-ErrorAction:1`) stays on its word.
+ * A PowerShell parameter written with a colon, as the rules read it: [the word they read, how many argv words it takes]. A switch
+ * given a value PowerShell reads as true (switchValue(): `-Recurse:$true`, `-Recurse:1`, `-r:0x1`) is the switch itself; given a false
+ * one (`:$false`, `:0`) it is not given (null). A value that cannot be known here — a variable, an expression, a literal PowerShell
+ * does not take, or the next word after a bare `-Name:`, which it takes — may be either, and is read as the one that asks: -WhatIf
+ * is not given, any other switch is. A parameter that takes a value (`-ErrorAction:Stop`) keeps it on its word; written
+ * `-ErrorAction: Stop`, it is `-ErrorAction` and the caller takes the next word as its value.
  */
-const switchOf = (w) => {
-  const m = /^(-\w+):(\$true|\$false|[+-]?(?:0x[0-9a-f]+|\d+(?:\.\d*)?|\.\d+))$/i.exec(w);
-  if (m === null || PS_VALUED.test(m[1])) return w;
-  return /^\$false$/i.test(m[2]) || /^[+-]?(?:0x)?[0.]+$/i.test(m[2]) ? null : m[1];
-};
-// cmd's switches, alone or glued together (`/s/q`, `/f/s/q`), and DEL's /A with the attributes it takes (`/a:h`, `/a-r`)
-const CMD_SWITCHES = /^(?:\/(?:a:?-?[a-z](?:-?[a-z])*|[a-z?]))+$/i;
+function switchOf(argv, i) {
+  const m = /^(-\w+):(.*)$/s.exec(argv[i]);
+  if (m === null) return [argv[i], 1];
+  const [, name, value] = m;
+  const spaced = value === '' && i + 1 < argv.length;
+  if (PS_VALUED.test(name)) return [spaced ? name : argv[i], 1];
+  const on = spaced ? null : switchValue(value);
+  return [on === false || (on === null && /^-whatif$/i.test(name)) ? null : name, spaced ? 2 : 1];
+}
+// cmd's removers take their switches alone or glued together (`/s/q`), each `/` doubled as Git Bash has it written (`//s`):
+// RD and RMDIR take /S and /Q; DEL and ERASE take /P, /F, /S, /Q and /A with the attributes it selects (`/a:h`, `/a-r`, `/ahs`).
+const RD_SWITCHES = /^(?:\/\/?[sq?])+$/i;
+const DEL_SWITCHES = /^(?:\/\/?(?:a(?::?-?[rshailo](?:-?[rshailo])*)?|[pfsq?]))+$/i;
+/**
+ * A word of cmd's RD, RMDIR, DEL or ERASE that holds switches: {path, switches}, or null. cmd starts a switch at any `/`, so
+ * `src/s/q` is the path src with /s and /q — when all that follows the word's first `/` is switches that remover takes; a word
+ * with any other step after a `/` (`build/logs/a.txt`, `/app/s` for RD) is a path.
+ */
+function cmdSwitches(name, w) {
+  const at = w.indexOf('/');
+  if (at < 0 || !(name === 'rd' || name === 'rmdir' ? RD_SWITCHES : DEL_SWITCHES).test(w.slice(at))) return null;
+  return { path: w.slice(0, at), switches: w.slice(at) };
+}
 
 /**
  * `expanded`: the argv words whose braces the shell expands (`node_modules/{,../src}` is node_modules/ and src):
@@ -125,15 +144,19 @@ function recursiveDelete({ name, argv, listing, expanded }) {
   let recursive = name === 'rimraf';
   let literal = false;
   let spread = false;                                                       // a target is a brace expansion
+  let cut = null;
   const targets = [];
   for (let i = 1; i < argv.length; i += 1) {
-    const w = literal ? argv[i] : switchOf(argv[i]);
+    let w = argv[i];
+    if (!literal) { let took; [w, took] = switchOf(argv, i); i += took - 1; }
     if (w === null) continue;
     if (literal) { targets.push(w); spread ||= expanded.has(i); }
     else if (w === '--') literal = true;
-    else if (CMD_REMOVERS.has(name) && CMD_SWITCHES.test(w)) recursive ||= w.split('/').some((s) => s === 's' || s === 'S');
-    else if (/^-./.test(w)) {
-      if (/^-whatif/i.test(w)) return false;                                // PowerShell's dry run
+    else if (CMD_REMOVERS.has(name) && (cut = cmdSwitches(name, w)) !== null) {
+      recursive ||= cut.switches.split(/\/+/).some((s) => s === 's' || s === 'S');
+      if (cut.path !== '') { targets.push(cut.path); spread ||= expanded.has(i); }
+    } else if (/^-./.test(w)) {
+      if (/^-whatif$/i.test(w)) return false;                               // PowerShell's dry run
       if (PS_VALUED.test(w)) i += 1;
       else recursive ||= RECURSE.test(w) || RECURSIVE.test(w) || (name === 'rm' && /^-[rRfivdIPWx]+$/.test(w) && /[rR]/.test(w));   // -rf, but not -Force
     } else if (name === 'rm') { targets.push(w); spread ||= expanded.has(i); }
@@ -161,10 +184,11 @@ function listed({ argv }, ps) {
   let recursive = false;
   const roots = [];
   for (let i = 1; i < argv.length; i += 1) {
-    const w = switchOf(argv[i]);
+    const [w, took] = switchOf(argv, i);
+    i += took - 1;
     if (w === null) continue;
     if (!/^-./.test(w)) roots.push(...w.split(',').filter(Boolean));
-    else if (RECURSE.test(w) || /^-depth$/i.test(w)) { recursive = true; if (!RECURSE.test(w)) i += 1; }
+    else if (RECURSE.test(w) || /^-depth(?::|$)/i.test(w)) { recursive = true; if (/^-depth$/i.test(w)) i += 1; }   // -Depth 2, -Depth:2
     else if (PS_VALUED.test(w)) i += 1;
   }
   return recursive ? roots : null;
