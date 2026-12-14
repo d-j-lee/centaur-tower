@@ -220,6 +220,8 @@ AI가 도구 직전에 한 말, 진행 중으로 바뀐 작업 항목, 턴 중�
 
 → 보충: 돌기 전에 거부된 호출(`denied`: 사람의 거절, `PreToolUse` 훅의 거부, 자동 모드의 차단)은 종료 코드가 없으므로 검사로 세지 않는다. 오류 결과를 실패로 읽으면 관제탑의 게이트가 막은 `npm test && git push --force`가 없던 테스트 실패를 만들고, 실패한 테스트와 통과한 lint 뒤에 거부된 `npm test 2>&1 | tail`이 테스트를 "가려짐"으로 바꿔 lint의 검증됨만 남겼다. D12가 버린 결과(린트가 통과하면 실패한 테스트가 화면에서 사라짐)가 그 길로 돌아온 것이다. 서브에이전트의 거부된 실행도 같다. 대가: 돌기 전에 거부된, 파일을 바꾸는 셸 명령은 여전히 변경으로 센다(알려진 한계).
 
+→ 보충(0.5.1): 검사 자신의 종료 코드가 결과를 싣지 않는 도구도 결과 가려짐이다. `-CI`도 `-EnableExit`도 없는 `Invoke-Pester`는 실패한 테스트 수를 `$LASTEXITCODE`에만 두고 끝내지도 던지지도 않으며, `pwsh -Command`는 마지막 명령의 `$?`로 끝난다. 출력을 해석하지 않는 까닭은 위와 같다. 어느 도구가 그런지는 ARCHITECTURE의 증거 절에 있다.
+
 ## D10. 단일 HTML 스냅샷과 자체 번들러
 
 클라우드 컨테이너처럼 로컬 서버에 닿을 수 없는 곳을 위해 같은 UI를 파일 하나로 내보낸다.
@@ -1197,3 +1199,5 @@ CI(`.github/workflows/ci.yml`)의 세 잡은 windows-latest에서만 돈다: `ch
 - **왜**: 이 도구가 쓰일 곳은 Windows다(README의 시작하기가 Windows를 먼저 적는다). 0.5.0까지 두 러너에서 기본을 확인했고, 이어지는 고도화에서는 넓은 행렬보다 실제 배포 환경에 집중한다(소유자의 결정, 2026-12-14). 잡이 열에서 다섯으로 줄어 기다림이 짧아진다. 먼 시간대 실행이 Linux에만 있었으므로 그 지킴을 함께 잃지 않게 Windows로 옮겼다. `TZ`가 아니라 시스템 시간대를 바꾸는 것은, Windows 사용자의 기계가 가는 길(시스템 시간대를 찾아 Windows id에서 IANA 이름으로 옮기는 것)을 시험이 함께 지나게 하려는 것이다.
 - **버린 것**: Ubuntu를 그대로 두는 것(위의 이유). 먼 시간대 실행을 버리는 것(그 부류의 실패가 세 번 되돌아왔다). 먼 시간대만 도는 작은 Linux 잡(CI를 Windows로 한정하는 결정과 어긋난다). Windows에서 `TZ`로 먼 시간대를 주는 것(Git Bash 단계에서 준 `TZ`는 Windows의 Node에 닿지 않았고(526479a의 CI), 닿더라도 시스템 시간대를 찾는 길을 건너뛴다).
 - **대가**: POSIX에서만 도는 단위 테스트(수는 [VERIFICATION](VERIFICATION.md#마지막-결과))와 Linux의 `render` · `e2e`(Linux Chromium의 글꼴, 그곳의 터미널 바이트)는 CI가 보지 않는다. Linux에서만 되살아나는 회귀는 누가 Linux에서 돌릴 때까지 보이지 않는다(커밋 전 검사의 빈 곳은 [VERIFICATION](VERIFICATION.md#검증과-ci)). Windows 러너에서 건너뛰는 시험은 먼 시간대에서도 돌지 않는다. `Set-TimeZone`이 Node가 읽는 시간대를 바꾸는지는 그 단계의 오프셋 확인이 실행마다 본다.
+
+→ 보충(0.5.1): `install` 잡이 더해져 잡은 여섯이다. Node 22의 windows-latest에서 README의 시작하기를 ZIP으로 받은 동료처럼 걷는다: `git archive`로 만든 ZIP을 빈칸과 한글이 든 프로필 경로에 풀고, Windows PowerShell 5.1에서 `--help`와 `doctor`, 데모의 `GET /`, `doctor --integrations`가 찍는 Windows Terminal 두 줄을 두 PowerShell에서, `statusline --setup`이 찍는 JSON과 그 명령을 Claude Code처럼(Git Bash와 두 PowerShell로) 돌리고, 제한된 실행 정책에서 `npm i -g .`의 `centaur`와 `centaur.cmd`, `npm rm -g`까지 본다. 스크립트에 한글을 쓰지 않고 코드 포인트로 짓는 것은 Windows PowerShell 5.1이 BOM 없는 스크립트를 ANSI로 읽기 때문이고, 한글이 든 출력은 콘솔의 코드 페이지를 거치지 않게 `scripts/install-smoke.js`가 ASCII JSON으로 돌려준다. 데모는 강제로 끈다: Windows에서 다른 프로세스가 보내는 정상 종료는 이 잡이 재지 않는다.
