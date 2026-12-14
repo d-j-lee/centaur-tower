@@ -151,7 +151,7 @@
   {
    "id": "assist",
    "label": "비서 · 마무리",
-   "labelEn": "Assistant & wrap-up",
+   "labelEn": "Secretary & wrap-up",
    "cast": [
     "kkongi",
     "gyeot"
@@ -417,8 +417,8 @@
   },
   {
    "id": "relay",
-   "label": "전달 · 대기",
-   "labelEn": "Relay & wait",
+   "label": "중계 · 정기 작업",
+   "labelEn": "Relay & routine runs",
    "cast": [
     "neuru",
     "gyeot"
@@ -450,13 +450,14 @@
    "tags": [
     "전달",
     "대기",
-    "지시"
+    "지시",
+    "전달대기"
    ]
   },
   {
    "id": "review",
-   "label": "검증 · 리뷰",
-   "labelEn": "Review & verify",
+   "label": "리뷰 · 교차 점검",
+   "labelEn": "Review & second look",
    "cast": [
     "gotgami",
     "gyeot"
@@ -482,7 +483,8 @@
    ],
    "tags": [
     "리뷰",
-    "검증"
+    "검증",
+    "검증리뷰"
    ]
   },
   {
@@ -734,14 +736,14 @@
     "alarm": "samgye/full/alarm.png"
    },
    "bustBlink": {
-    "needs_you": "samgye/bust/needs_you-blink.png",
-    "working": "samgye/bust/working-blink.png",
-    "alarm": "samgye/bust/alarm-blink.png"
+    "needs_you": "samgye/blink/bust/needs_you.png",
+    "working": "samgye/blink/bust/working.png",
+    "alarm": "samgye/blink/bust/alarm.png"
    },
    "fullBlink": {
-    "needs_you": "samgye/full/needs_you-blink.png",
-    "working": "samgye/full/working-blink.png",
-    "alarm": "samgye/full/alarm-blink.png"
+    "needs_you": "samgye/blink/full/needs_you.png",
+    "working": "samgye/blink/full/working.png",
+    "alarm": "samgye/blink/full/alarm.png"
    }
   },
   "dudeo": {
@@ -795,14 +797,14 @@
     "alarm": "dudeo/full/alarm.png"
    },
    "bustBlink": {
-    "needs_you": "dudeo/bust/needs_you-blink.png",
-    "working": "dudeo/bust/working-blink.png",
-    "alarm": "dudeo/bust/alarm-blink.png"
+    "needs_you": "dudeo/blink/bust/needs_you.png",
+    "working": "dudeo/blink/bust/working.png",
+    "alarm": "dudeo/blink/bust/alarm.png"
    },
    "fullBlink": {
-    "needs_you": "dudeo/full/needs_you-blink.png",
-    "working": "dudeo/full/working-blink.png",
-    "alarm": "dudeo/full/alarm-blink.png"
+    "needs_you": "dudeo/blink/full/needs_you.png",
+    "working": "dudeo/blink/full/working.png",
+    "alarm": "dudeo/blink/full/alarm.png"
    }
   },
   "bungeo": {
@@ -856,14 +858,14 @@
     "alarm": "bungeo/full/alarm.png"
    },
    "bustBlink": {
-    "needs_you": "bungeo/bust/needs_you-blink.png",
-    "working": "bungeo/bust/working-blink.png",
-    "alarm": "bungeo/bust/alarm-blink.png"
+    "needs_you": "bungeo/blink/bust/needs_you.png",
+    "working": "bungeo/blink/bust/working.png",
+    "alarm": "bungeo/blink/bust/alarm.png"
    },
    "fullBlink": {
-    "needs_you": "bungeo/full/needs_you-blink.png",
-    "working": "bungeo/full/working-blink.png",
-    "alarm": "bungeo/full/alarm-blink.png"
+    "needs_you": "bungeo/blink/full/needs_you.png",
+    "working": "bungeo/blink/full/working.png",
+    "alarm": "bungeo/blink/full/alarm.png"
    }
   },
   "daram": {
@@ -917,14 +919,14 @@
     "alarm": "daram/full/alarm.png"
    },
    "bustBlink": {
-    "needs_you": "daram/bust/needs_you-blink.png",
-    "working": "daram/bust/working-blink.png",
-    "alarm": "daram/bust/alarm-blink.png"
+    "needs_you": "daram/blink/bust/needs_you.png",
+    "working": "daram/blink/bust/working.png",
+    "alarm": "daram/blink/bust/alarm.png"
    },
    "fullBlink": {
-    "needs_you": "daram/full/needs_you-blink.png",
-    "working": "daram/full/working-blink.png",
-    "alarm": "daram/full/alarm-blink.png"
+    "needs_you": "daram/blink/full/needs_you.png",
+    "working": "daram/blink/full/working.png",
+    "alarm": "daram/blink/full/alarm.png"
    }
   },
   "somi": {
@@ -978,14 +980,14 @@
     "alarm": "somi/full/alarm.png"
    },
    "bustBlink": {
-    "needs_you": "somi/bust/needs_you-blink.png",
-    "working": "somi/bust/working-blink.png",
-    "alarm": "somi/bust/alarm-blink.png"
+    "needs_you": "somi/blink/bust/needs_you.png",
+    "working": "somi/blink/bust/working.png",
+    "alarm": "somi/blink/bust/alarm.png"
    },
    "fullBlink": {
-    "needs_you": "somi/full/needs_you-blink.png",
-    "working": "somi/full/working-blink.png",
-    "alarm": "somi/full/alarm-blink.png"
+    "needs_you": "somi/blink/full/needs_you.png",
+    "working": "somi/blink/full/working.png",
+    "alarm": "somi/blink/full/alarm.png"
    }
   },
   "mandu": {
@@ -1039,14 +1041,14 @@
     "alarm": "mandu/full/alarm.png"
    },
    "bustBlink": {
-    "needs_you": "mandu/bust/needs_you-blink.png",
-    "working": "mandu/bust/working-blink.png",
-    "alarm": "mandu/bust/alarm-blink.png"
+    "needs_you": "mandu/blink/bust/needs_you.png",
+    "working": "mandu/blink/bust/working.png",
+    "alarm": "mandu/blink/bust/alarm.png"
    },
    "fullBlink": {
-    "needs_you": "mandu/full/needs_you-blink.png",
-    "working": "mandu/full/working-blink.png",
-    "alarm": "mandu/full/alarm-blink.png"
+    "needs_you": "mandu/blink/full/needs_you.png",
+    "working": "mandu/blink/full/working.png",
+    "alarm": "mandu/blink/full/alarm.png"
    }
   },
   "gotgami": {
@@ -1100,14 +1102,14 @@
     "alarm": "gotgami/full/alarm.png"
    },
    "bustBlink": {
-    "needs_you": "gotgami/bust/needs_you-blink.png",
-    "working": "gotgami/bust/working-blink.png",
-    "alarm": "gotgami/bust/alarm-blink.png"
+    "needs_you": "gotgami/blink/bust/needs_you.png",
+    "working": "gotgami/blink/bust/working.png",
+    "alarm": "gotgami/blink/bust/alarm.png"
    },
    "fullBlink": {
-    "needs_you": "gotgami/full/needs_you-blink.png",
-    "working": "gotgami/full/working-blink.png",
-    "alarm": "gotgami/full/alarm-blink.png"
+    "needs_you": "gotgami/blink/full/needs_you.png",
+    "working": "gotgami/blink/full/working.png",
+    "alarm": "gotgami/blink/full/alarm.png"
    }
   },
   "nurungi": {
@@ -1161,14 +1163,14 @@
     "alarm": "nurungi/full/alarm.png"
    },
    "bustBlink": {
-    "needs_you": "nurungi/bust/needs_you-blink.png",
-    "working": "nurungi/bust/working-blink.png",
-    "alarm": "nurungi/bust/alarm-blink.png"
+    "needs_you": "nurungi/blink/bust/needs_you.png",
+    "working": "nurungi/blink/bust/working.png",
+    "alarm": "nurungi/blink/bust/alarm.png"
    },
    "fullBlink": {
-    "needs_you": "nurungi/full/needs_you-blink.png",
-    "working": "nurungi/full/working-blink.png",
-    "alarm": "nurungi/full/alarm-blink.png"
+    "needs_you": "nurungi/blink/full/needs_you.png",
+    "working": "nurungi/blink/full/working.png",
+    "alarm": "nurungi/blink/full/alarm.png"
    }
   },
   "noknogi": {
@@ -1222,27 +1224,27 @@
     "alarm": "noknogi/full/alarm.png"
    },
    "bustBlink": {
-    "needs_you": "noknogi/bust/needs_you-blink.png",
-    "working": "noknogi/bust/working-blink.png",
-    "alarm": "noknogi/bust/alarm-blink.png"
+    "needs_you": "noknogi/blink/bust/needs_you.png",
+    "working": "noknogi/blink/bust/working.png",
+    "alarm": "noknogi/blink/bust/alarm.png"
    },
    "fullBlink": {
-    "needs_you": "noknogi/full/needs_you-blink.png",
-    "working": "noknogi/full/working-blink.png",
-    "alarm": "noknogi/full/alarm-blink.png"
+    "needs_you": "noknogi/blink/full/needs_you.png",
+    "working": "noknogi/blink/full/working.png",
+    "alarm": "noknogi/blink/full/alarm.png"
    },
    "meter": {
     "full": {
-     "fresh": "noknogi/full/meter-fresh.png",
-     "sweat": "noknogi/full/meter-sweat.png",
-     "melt": "noknogi/full/meter-melt.png",
-     "packed": "noknogi/full/meter-packed.png"
+     "fresh": "noknogi/meter/full/fresh.png",
+     "sweat": "noknogi/meter/full/sweat.png",
+     "melt": "noknogi/meter/full/melt.png",
+     "packed": "noknogi/meter/full/packed.png"
     },
     "bust": {
-     "fresh": "noknogi/bust/meter-fresh.png",
-     "sweat": "noknogi/bust/meter-sweat.png",
-     "melt": "noknogi/bust/meter-melt.png",
-     "packed": "noknogi/bust/meter-packed.png"
+     "fresh": "noknogi/meter/bust/fresh.png",
+     "sweat": "noknogi/meter/bust/sweat.png",
+     "melt": "noknogi/meter/bust/melt.png",
+     "packed": "noknogi/meter/bust/packed.png"
     }
    }
   },
@@ -1297,14 +1299,14 @@
     "alarm": "neuru/full/alarm.png"
    },
    "bustBlink": {
-    "needs_you": "neuru/bust/needs_you-blink.png",
-    "working": "neuru/bust/working-blink.png",
-    "alarm": "neuru/bust/alarm-blink.png"
+    "needs_you": "neuru/blink/bust/needs_you.png",
+    "working": "neuru/blink/bust/working.png",
+    "alarm": "neuru/blink/bust/alarm.png"
    },
    "fullBlink": {
-    "needs_you": "neuru/full/needs_you-blink.png",
-    "working": "neuru/full/working-blink.png",
-    "alarm": "neuru/full/alarm-blink.png"
+    "needs_you": "neuru/blink/full/needs_you.png",
+    "working": "neuru/blink/full/working.png",
+    "alarm": "neuru/blink/full/alarm.png"
    }
   },
   "kkongi": {
@@ -1358,14 +1360,14 @@
     "alarm": "kkongi/full/alarm.png"
    },
    "bustBlink": {
-    "needs_you": "kkongi/bust/needs_you-blink.png",
-    "working": "kkongi/bust/working-blink.png",
-    "alarm": "kkongi/bust/alarm-blink.png"
+    "needs_you": "kkongi/blink/bust/needs_you.png",
+    "working": "kkongi/blink/bust/working.png",
+    "alarm": "kkongi/blink/bust/alarm.png"
    },
    "fullBlink": {
-    "needs_you": "kkongi/full/needs_you-blink.png",
-    "working": "kkongi/full/working-blink.png",
-    "alarm": "kkongi/full/alarm-blink.png"
+    "needs_you": "kkongi/blink/full/needs_you.png",
+    "working": "kkongi/blink/full/working.png",
+    "alarm": "kkongi/blink/full/alarm.png"
    }
   },
   "bupuri": {
@@ -1419,14 +1421,14 @@
     "alarm": "bupuri/full/alarm.png"
    },
    "bustBlink": {
-    "needs_you": "bupuri/bust/needs_you-blink.png",
-    "working": "bupuri/bust/working-blink.png",
-    "alarm": "bupuri/bust/alarm-blink.png"
+    "needs_you": "bupuri/blink/bust/needs_you.png",
+    "working": "bupuri/blink/bust/working.png",
+    "alarm": "bupuri/blink/bust/alarm.png"
    },
    "fullBlink": {
-    "needs_you": "bupuri/full/needs_you-blink.png",
-    "working": "bupuri/full/working-blink.png",
-    "alarm": "bupuri/full/alarm-blink.png"
+    "needs_you": "bupuri/blink/full/needs_you.png",
+    "working": "bupuri/blink/full/working.png",
+    "alarm": "bupuri/blink/full/alarm.png"
    }
   },
   "gyeot": {
@@ -1480,14 +1482,14 @@
     "alarm": "gyeot/full/alarm.png"
    },
    "bustBlink": {
-    "needs_you": "gyeot/bust/needs_you-blink.png",
-    "working": "gyeot/bust/working-blink.png",
-    "alarm": "gyeot/bust/alarm-blink.png"
+    "needs_you": "gyeot/blink/bust/needs_you.png",
+    "working": "gyeot/blink/bust/working.png",
+    "alarm": "gyeot/blink/bust/alarm.png"
    },
    "fullBlink": {
-    "needs_you": "gyeot/full/needs_you-blink.png",
-    "working": "gyeot/full/working-blink.png",
-    "alarm": "gyeot/full/alarm-blink.png"
+    "needs_you": "gyeot/blink/full/needs_you.png",
+    "working": "gyeot/blink/full/working.png",
+    "alarm": "gyeot/blink/full/alarm.png"
    }
   }
  }

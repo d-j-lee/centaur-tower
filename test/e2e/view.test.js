@@ -63,6 +63,15 @@ async function open(t, app, { width = 1366, height = 768, locale = 'ko-KR', colo
 }
 
 const theme = (page) => page.evaluate(() => ({ attr: document.documentElement.dataset.theme ?? null, kept: localStorage.getItem('centaur.theme'), bg: getComputedStyle(document.body).backgroundColor }));
+/**
+ * The accent and its letters the dj theme sets in a mode (web/dj/theme.css, its bridge from dj-assets v0.7.1: D98): the
+ * light root block, or the chosen-dark one.
+ */
+function themeAccent(mode) {
+  const css = fs.readFileSync(new URL('../../web/dj/theme.css', import.meta.url), 'utf8');
+  const block = mode === 'dark' ? css.match(/:root\[data-theme="dark"\]\s*\{([^}]*)\}/)?.[1] : css.match(/(?:^|\n):root\s*\{([^}]*)\}/)?.[1];
+  return ['--accent', '--accent-ink'].map((v) => block?.match(new RegExp(`${v}:\\s*([^;]+);`))?.[1].trim() ?? null);
+}
 /** The root's computed --ink and --accent / --accent-ink, the dj theme laid on (index.html links web/dj/theme.css). */
 const inks = (page) => page.evaluate(() => { const c = getComputedStyle(document.documentElement); return ['--ink', '--accent', '--accent-ink'].map((v) => c.getPropertyValue(v).trim()); });
 const focused = (page) => page.evaluate(() => document.activeElement?.className ?? '');
@@ -89,14 +98,16 @@ test('the view: the button opens a popover with the brightness and the faces; li
   const light = await theme(page);
   assert.deepEqual([light.attr, light.kept], ['light', 'light']);
   assert.notEqual(light.bg, system.bg, 'the system is dark here: light changes the page');
-  // The accent is the ink of the palette shown — the dj theme's, which sets no accent of its own yet (D98).
+  // The accent is the dj theme's own, mode by mode (its bridge sets --accent and --accent-ink: D98), not its ink.
   const [lightInk, ...lightAccent] = await inks(page);
-  assert.deepEqual(lightAccent, [lightInk, lightInk], 'light: the accent is the theme\'s ink');
+  assert.ok(themeAccent('light').every(Boolean), 'the theme sets an accent');
+  assert.deepEqual(lightAccent, themeAccent('light'), 'light: the theme\'s accent');
+  assert.notEqual(lightAccent[0], lightInk);
   await page.locator('.view-menu input[value="dark"]').check();
   assert.deepEqual(Object.values(await theme(page)).slice(0, 2), ['dark', 'dark']);
   const [darkInk, ...darkAccent] = await inks(page);
   assert.notEqual(darkInk, lightInk);
-  assert.deepEqual(darkAccent, [darkInk, darkInk], 'dark: the accent is the theme\'s ink');
+  assert.deepEqual(darkAccent, themeAccent('dark'), 'dark: the theme\'s accent');
   await page.locator('.view-menu input[value="light"]').check();
   await page.locator('.view-menu input[value="system"]').check();
   const back = await theme(page);

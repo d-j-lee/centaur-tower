@@ -16,7 +16,7 @@ import { State } from '../../src/store/state.js';
 import { Index } from '../../src/store/index.js';
 import { bundleModules } from '../../src/snapshot/bundle.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
-import { langKeys, setLang } from '../../web/js/i18n.js';
+import { langKeys, setLang, t } from '../../web/js/i18n.js';
 import * as kit from '../../web/cast/cast.js';
 import { FACE_BOX, FACE_ZOOM, faceCharacter, faceCrop, faceMaker, facePicture, faceState, loadFaces } from '../../web/js/faces.js';
 
@@ -79,10 +79,10 @@ test('a face says the session\'s kind, "(추정)" when the kit inferred it, neve
     setLang('ko');
     const read = faces.of(row('a1', { title: '결제 모듈 리뷰해줘', branch: 'review/pay' }));
     assert.equal(read.kind, 'review');
-    assert.equal(read.title, '검증 · 리뷰 (추정)');
+    assert.equal(read.title, '리뷰 · 교차 점검 (추정)');
     const told = faces.of(row('a2', { title: '[리뷰] 결제 모듈' }));
     assert.equal(told.kind, 'review');
-    assert.equal(told.title, '검증 · 리뷰', 'a kind the session was tagged with is not inferred');
+    assert.equal(told.title, '리뷰 · 교차 점검', 'a kind the session was tagged with is not inferred');
     const none = faces.of(row('a3'));
     assert.equal(none.kind, CAST.default);
     assert.match(none.title, /\(추정\)$/, 'the kit\'s default is a guess too');
@@ -91,7 +91,7 @@ test('a face says the session\'s kind, "(추정)" when the kit inferred it, neve
       assert.equal(f.character, faceCharacter(CAST, f.kind), 'the face is its kind\'s');
     }
     setLang('en');
-    assert.equal(faces.of(row('a1', { title: '결제 모듈 리뷰해줘', branch: 'review/pay' })).title, 'Review & verify (inferred)');
+    assert.equal(faces.of(row('a1', { title: '결제 모듈 리뷰해줘', branch: 'review/pay' })).title, 'Review & second look (inferred)');
   } finally { setLang('ko'); }
 });
 
@@ -353,4 +353,13 @@ test('the tower\'s face is not in the boot graph either: main.js asks for toolfa
   const asks = main.filter((l) => l.includes("import('./toolface.js')"));
   assert.equal(asks.length, 1, 'one place asks for the tower\'s face');
   assert.ok(!/^import/.test(asks[0]), 'not at a line\'s head, where the bundler reads a static import');
+});
+
+test('the tower names each kind of work as the kit names it (web/cast/cast.json label · labelEn): one word for the kind in both (dj C-067)', () => {
+  const kit = JSON.parse(fs.readFileSync(new URL('../../web/cast/cast.json', import.meta.url), 'utf8'));
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const role of kit.roles) assert.equal(t(`cast.role.${role.id}`), lang === 'ko' ? role.label : role.labelEn, `${lang} ${role.id}`);
+  }
+  setLang('ko');
 });

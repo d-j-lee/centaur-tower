@@ -4,17 +4,17 @@
 
 | 파일 | 무엇 | 출처 |
 |---|---|---|
-| `theme.css` | dj 모시 테마의 다리. 관제탑의 색 변수 24개에 모시 값을 넣고, 다른 것은 정하지 않는다. `web/index.html`이 `styles.css` 바로 다음 줄에 링크한다. 이 시트가 실리지 않으면 `styles.css`의 관제탑 색이 그대로 보인다 | dj-assets `dist/bridges/centaur-tower/mosi.css` |
+| `theme.css` | dj 모시 테마의 다리. 관제탑의 색 변수 26개(강조 자리 `--accent`·`--accent-ink` 포함, D98)에 모시 값을 넣고, 다른 것은 정하지 않는다. `web/index.html`이 `styles.css` 바로 다음 줄에 링크한다. 이 시트가 실리지 않으면 `styles.css`의 관제탑 색이 그대로 보인다 | dj-assets `dist/bridges/centaur-tower/mosi.css` |
 | `SOURCE.json` | 들여온 커밋(전체 sha), 판, 테마, 얼굴 여부, 파일마다 sha256 | `scripts/dj-sync.js`가 쓴다 |
 | `terminal/ansi.json` | 터미널 색 구성 넷(모시 · 쪽빛 × 밝음 · 어둠)의 16색과 바탕 · 글자 색. 관제탑은 README 터미널 그림을 `mosi.dark`(dj 모시 어둠)로 그릴 때 읽는다(`scripts/screenshots.js`) | dj-assets `dist/terminal/ansi.json` |
 | `terminal/dj-assets.json` | Windows Terminal의 조각(fragment) 파일: 색 구성 넷. 관제탑은 쓰지 않고 `centaur doctor --integrations`가 복사할 자리와 명령을 알려 준다(Windows에서) | dj-assets `dist/terminal/windows-terminal/dj-assets.json` |
 | `terminal/faces.json` | 캐릭터마다 한 줄 얼굴 글자. `centaur statusline --face`가 이 세션의 캐릭터(관제탑의 글랜스가 실음)로 고른다 | dj-assets `dist/terminal/faces.json` |
 | `web/cast/cast.json` | 세션 얼굴 키트의 자료: 일의 갈래(`roles`), 갈래마다 캐릭터, 캐릭터마다 상태 다섯의 그림 경로. 보는 사람이 얼굴을 켰을 때만 페이지가 받는다(D83) | dj-assets `dist/public/cast.json` |
 | `web/cast/cast.js` | 키트의 규칙: 세션의 이름 · 제목 · 북극성 · 브랜치 · 프로젝트와 세션이 자란 정도(바뀐 파일 · 에이전트 · 할 일의 수)에서 갈래를 읽는다(`classify`). 얼굴을 켰을 때만 페이지가 불러온다. 스냅샷 번들에는 들어가지 않는다 | dj-assets `dist/public/cast.js` |
-| `web/cast/<캐릭터>/bust/*.png` | 캐릭터마다 상태 다섯의 정사각 그림(192px)과 깜빡임 그림, 녹녹이의 미터 그림 넷. 관제탑은 깜빡임 없는 상태 그림만 쓴다 | dj-assets `dist/public/<캐릭터>/bust/` |
+| `web/cast/<캐릭터>/bust/*.png` | 캐릭터마다 상태 다섯의 정지 그림(정사각 192px). 관제탑은 이것만 들이고 쓴다(깜빡임과 미터 그림은 dj의 다른 폴더에 있어 들이지 않는다) | dj-assets `dist/public/<캐릭터>/bust/` |
 | `web/cast/cast.css` · `web/cast/marks/*.png` · `web/cast/README.md` | 키트에 딸린 시트(움직임), 머리 위 표시, 키트 설명. 관제탑은 셋 다 쓰지 않고 키트를 통째로 두려고 들인다 | dj-assets `dist/public/` |
 
-- **판**: dj-assets v0.6.3, 커밋 `a6a6de8`. 테마 모시, 얼굴도 들였다(`--faces`).
+- **판**: dj-assets v0.7.1, 커밋 `54168b8`. 테마 모시, 얼굴도 들였다(`--faces`).
 - **라이선스**: 관제탑과 dj-assets는 저작자가 같다. 그 저작자가 이 재료를 이 저장소의 MIT 라이선스([LICENSE](../../LICENSE)) 아래 제공한다.
 
 ## 갱신하는 법

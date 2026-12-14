@@ -159,6 +159,44 @@ test('the accent is the ink of the palette shown, until a theme sets its own (D9
   }
 });
 
+/** CIE L*a*b* of an sRGB hex colour, D65 white (what dj-assets' bridge measures, C-069), and CIE76 ΔE between two. */
+const lab = (hex) => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  const xyz = [0.4124564 * r + 0.3575761 * g + 0.1804375 * b, 0.2126729 * r + 0.7151522 * g + 0.0721750 * b, 0.0193339 * r + 0.1191920 * g + 0.9503041 * b];
+  const [fx, fy, fz] = xyz.map((v, i) => v / [0.95047, 1, 1.08883][i]).map((t) => (t > 216 / 24389 ? Math.cbrt(t) : (24389 / 27 * t + 16) / 116));
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+};
+const deltaE76 = (a, b) => Math.hypot(...lab(a).map((v, i) => v - lab(b)[i]));
+
+test('lab() and deltaE76: white is L* 100, black 0, and a colour is 0 from itself', () => {
+  const near = (got, want) => got.every((v, i) => Math.abs(v - want[i]) < 0.01);
+  assert.ok(near(lab('#ffffff'), [100, 0, 0]), String(lab('#ffffff')));
+  assert.ok(near(lab('#000000'), [0, 0, 0]), String(lab('#000000')));
+  assert.equal(deltaE76('#2c6a5d', '#2c6a5d'), 0);
+  // dj's own figure for the nearest pair (mosi dark accent against the your-turn green, C-069): 13.1.
+  assert.equal(deltaE76('#5db3a0', '#45be9b').toFixed(1), '13.1');
+});
+
+test('the dj theme\'s accent stands apart from the state signals (D98, dj C-069): CIE76 ΔE ≥ 10 from --hold, --air, --land and --alarm in each mode — a ring is never read as a state', () => {
+  const wrong = [];
+  for (const [name, theme, k] of THEMES.filter(([name]) => name.includes('theme.css'))) {
+    for (const signal of ['hold', 'air', 'land', 'alarm']) {
+      const d = deltaE76(k.accent, k[signal]);
+      if (d < 10) wrong.push(`${name} ${theme}: --accent ${k.accent} vs --${signal} ${k[signal]} is ΔE ${d.toFixed(1)}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('the dj theme\'s alarm mark and waiting mark differ in brightness (D98, dj C-069): --alarm against --hold at 1.5:1 or more in each mode', () => {
+  const wrong = [];
+  for (const [name, theme, k] of THEMES.filter(([name]) => name.includes('theme.css'))) {
+    const r = ratio(k.alarm, k.hold);
+    if (r < 1.5) wrong.push(`${name} ${theme}: --alarm ${k.alarm} vs --hold ${k.hold} is ${r.toFixed(2)}:1`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test('palette() reads a token set to another token, var(--x), as the cascade does: from the merged palette it ends in', () => {
   const later = ':root { --a: #333333; }\n:root[data-theme="dark"] { --c: #444444; }\n:root:not([data-theme="light"]) { --c: #444444; }';
   const p = palette([':root { --a: #111111; --b: var(--a); }\n:root[data-theme="dark"] { --a: #222222; }\n:root:not([data-theme="light"]) { --a: #222222; }', later]);
