@@ -175,6 +175,46 @@ test('versionPins: this repository\'s archive, tree, blob, .git# and @ forms nam
   assert.ok(took.ok, took.detail);
 });
 
+// GitHub ends an address before the marks that close a sentence (GFM autolinks: a trailing ? ! . , : * _ ~ is not part of
+// the link), so a bare address followed by `:` and the text, or closed by `_`, `__` or `~~` emphasis, still names the
+// release at that segment. Inside the segment, or before a word, the mark is part of it, and the segment is not a version.
+test('versionPins: a version segment ends before trailing : _ ~ marks at the end of the line or a blank, as GitHub ends the address', () => {
+  const pins = (md) => versionPins(md).map((p) => p.version);
+  const rows = [
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0: 여기', ['0.4.0']],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:', ['0.4.0']],
+    ['_https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_ 참고', ['0.4.0']],
+    ['__https://github.com/d-j-lee/centaur-tower/blob/v0.4.0__', ['0.4.0']],
+    ['~~https://github.com/d-j-lee/centaur-tower/tree/v0.4.0~~ 지난 판', ['0.4.0']],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v1.0.0-rc.1: 여기, …/centaur-tower/tree/v0.4.0.: 끝', ['1.0.0-rc.1', '0.4.0']],
+    ['```', 'git clone https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:', '```', ['0.4.0']],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:x https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:/x', []],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_beta https://github.com/d-j-lee/centaur-tower/tree/v0.4.0~1', []],
+    ['https://github.com/other/thing/tree/v1.2.3: 여기, https://github.com/d-j-lee/centaur-tower-extras/tree/v1.2.3: 저기', []],
+  ];
+  for (const row of rows) {
+    const want = row.pop();
+    assert.deepEqual(pins(row.join('\n')), want, row.join(' / '));
+  }
+});
+
+// The masking of addresses in the text looks for a URL's scheme only where a run of letters, digits and + . - starts, and
+// stops looking for a link target once no `)` is left on the line, so a line that is one long run, or one `](` after
+// another, costs its length, not its square: 'a'.repeat(16 000) took 118 ms, four times as many letters sixteen times
+// as long. What it masks is what it masked: a run that starts with a digit or a hyphen before its scheme is still a URL,
+// a link target still runs to the first `)`, and the text after a `](` that never closes is still read.
+test('versionPins: a long run of letters, digits, version-like words or link brackets costs no more than its length', () => {
+  for (const unit of ['a', '1', 'a1', 'v1.2.3-rc', 'a+', '](']) {
+    const of = (length) => unit.repeat(Math.ceil(length / unit.length));
+    const took = growth(of(64_000), of(16_000), versionPins);
+    assert.ok(took.ok, `${JSON.stringify(unit)}: ${took.detail}`);
+  }
+  const pins = (md) => versionPins(md).map((p) => `${p.line}:${p.version}`);
+  assert.deepEqual(pins(['1https://example.com/a,v1.2.3 -https://example.com/a,v1.2.3', 'x.1+https://example.com/a(v1.2.3)'].join('\n')), []);
+  assert.deepEqual(pins('[a](x](y v1.2.3) [b](v1.2.3 "title") then v0.5.1'), ['1:0.5.1']);
+  assert.deepEqual(pins(['[a](b v0.5.1 https://example.com/a,v1.2.3', '[a](b) v0.5.1 [c](d v0.4.0', '](](v0.5.1'].join('\n')), ['1:0.5.1', '2:0.5.1', '2:0.4.0', '3:0.5.1']);
+});
+
 // In the text, a v<x.y.z> glued after `:` or `=` is another tool's ref as often as this project's (`node:v22.1.0`,
 // `tag=v1.2.3`), and nothing in the words tells `--branch=v0.5.1` of this repository from that of another: it is not read,
 // and CLAUDE.md says so, so README and GUIDE write the current version with a space before it instead.
