@@ -193,6 +193,7 @@ PowerShell, cmd.exe, podman, kubectl, wsl, mysql·mariadb, sqlite3, clickhouse-c
 | 다른 명령을 거쳐 셸이나 클라이언트로 가는 글, 파이프라인 가운데의 셸 | `echo 'rm -rf /home' \| cat \| bash`, `echo "DROP TABLE users" \| tee log \| psql`, `cat <<'EOF' \| bash \| tee log` 본문의 `git push --force`. PowerShell의 `$s \| bash`, `Get-Content x.sh \| bash` | 실행 |
 | `find -exec`로 띄운 셸 | `find . -name '*.tmp' -exec sh -c 'rm -rf "$1"' _ {} \;`. `-exec rm -rf {} \;`는 묻는다 | 감사 gate-hooks-2, 실행 |
 | 실행할 때에야 정해지는 명령과 다른 언어 안의 일(D15) | `X=git; $X push --force origin main`, `env $(cat .env) rm -rf src`, `{rm,-rf} /x`, `python -c 'import shutil; shutil.rmtree("src")'` | 실행 |
+| PowerShell의 식으로 지은 인자 | `git push ('-f')`, `git push '-f'.ToString()`(7.4.6의 파서: 괄호 식과 멤버 호출이고 값은 `-f`다), `Remove-Item -Path:"src".Trim()-Recurse`(멤버 호출 뒤의 `-Recurse`는 따로 된 매개변수인데 한 낱말로 읽는다) | 실행 |
 | 파일 이름만 준 `git checkout`, 브랜치를 덮어쓰는 `-C`·`-B` | `git checkout src/app.js`는 그 파일의 커밋하지 않은 변경을 버린다. `git switch -C main origin/main`, `git checkout -B main origin/main`. `git checkout -- src/app.js`와 `git checkout .`는 묻는다 | 감사 gate-hooks-4, 실행 |
 | 줄에 글로 적히지 않은 SQL, `FROM` 없는 `DELETE` | `psql -f drop_all.sql`, `cat q.sql \| psql`, `Q="DELETE FROM users"; psql -c "$Q"`, `psql -c "$(cat q.sql)"`. `sqlcmd -Q "DELETE users"`, `DELETE t1 FROM t1 JOIN t2 …`, `DELETE TOP (10) FROM users` | 감사 gate-hooks-8, 실행 |
 | 규칙이 없는 명령 | `dropdb prod`, `docker volume rm data`, `gh secret delete TOKEN`, `git push --prune origin` | 실행 |
