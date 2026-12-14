@@ -33,13 +33,9 @@ export function routes() {
       if (!ANSWER_KINDS.includes(kind)) throw new ctx.HttpError(400, 'an answer is for a question, a plan or a permission check', { code: 'answer_kind' });
       // A hook from before answering never asks; one that does not say it is 0.5.0 or newer is treated as one (D62).
       if (!hookKnowsStop(headers)) return { status: 200, body: { id: null, off: true } };
-      // The card the desk will show, rebuilt here from the input with the hook's own function: what no card shows, or an
-      // input the hook hashed otherwise, is refused before anything is looked up (the hook then asks in the terminal).
-      const where = { cwd: typeof body.cwd === 'string' ? body.cwd : null, home: os.homedir() };
-      const card = answerCard(kind, body.tool, body.input, where);
-      if (!card.ok && card.why === 'too_long') throw ctx.tooLong(413, 'the card', MAX_SHOWN);
-      if (!card.ok) throw new ctx.HttpError(400, `no card shows this request (${card.why})`, { code: 'unshowable' });
-      if (body.inputHash !== card.inputHash) throw new ctx.HttpError(400, 'the input is not the one the hook hashed', { code: 'input_mismatch' });
+      // Every refusal that needs no card comes before the card is built (V3-HOOK-1): anything local can post here (D16),
+      // with answering off too, and a card is read from up to MAX_SHOWN characters of input. So an unknown session, a live
+      // stop, a kind that is off, a tower without authentication and nobody watching cost no card.
       if (!(await ctx.knownSession(id))) throw new ctx.HttpError(404, 'unknown session', { code: 'unknown_session' });
       // A hand-back or a denial of this request is timed against the session's last human prompt: the desk sees it first.
       try { await ctx.index?.touch?.(id); } catch { /* the facts as last read */ }
@@ -55,6 +51,13 @@ export function routes() {
       if (policy.answer?.[SWITCH[kind]] !== true) return { status: 200, body: { id: null, off: true } };
       if (ctx.authOpen === true) return { status: 200, body: { id: null, why: 'no_auth' } };
       if (!desk.watchedFor(kind)) return { status: 200, body: { id: null, watching: false } };
+      // The card the desk will show, rebuilt here from the input with the hook's own function: what no card shows, or an
+      // input the hook hashed otherwise, files nothing (the hook then asks in the terminal).
+      const where = { cwd: typeof body.cwd === 'string' ? body.cwd : null, home: os.homedir() };
+      const card = answerCard(kind, body.tool, body.input, where);
+      if (!card.ok && card.why === 'too_long') throw ctx.tooLong(413, 'the card', MAX_SHOWN);
+      if (!card.ok) throw new ctx.HttpError(400, `no card shows this request (${card.why})`, { code: 'unshowable' });
+      if (body.inputHash !== card.inputHash) throw new ctx.HttpError(400, 'the input is not the one the hook hashed', { code: 'input_mismatch' });
       const sec = Number(body.timeoutSec);
       let a;
       try {
@@ -68,6 +71,8 @@ export function routes() {
         if (err instanceof DeskError) throw new ctx.HttpError(400, err.message, { code: err.code === 'too_long' ? 'too_long' : 'unshowable' });
         throw err;
       }
+      // The session as it stood at filing, read by the touch above: a move after this settles the request (S1, ENDED).
+      try { ctx.index?.markAnswer?.(id, a.id); } catch { /* marked at the index's first look */ }
       ctx.broadcast('approval', { id: a.id, sessionId: id, kind });
       ctx.broadcast('change', { ids: [id] });
       return { status: 201, body: { id: a.id, watching: true, deadline: a.deadline, expiresAt: a.expiresAt } };

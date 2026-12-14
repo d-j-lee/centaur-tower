@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import {
   ANSWER_KINDS, MAX_SHOWN, MAX_QUESTIONS, MAX_OPTIONS, MAX_OTHER, MAX_PLAN_NOTE, MAX_DENY_NOTE,
   answerKindOf, checkQuestions, questionText, answersFrom, questionCard, planCard, permissionCard, permissionText,
-  answerCard, inputHash, textProblem, answerOutput,
+  answerCard, inputHash, textProblem, answerOutput, posixNameExpands, psWordAssigns,
 } from '../../src/core/answer.js';
 import { askKind } from '../../src/core/tools.js';
 import { sha256 } from '../../src/core/redact.js';
@@ -1171,4 +1171,107 @@ test('a long command costs in proportion to its length', () => {
   assert.equal(permissionCard('Bash', { command: script(2000) }, HERE).ok, true, 'read to the end');
   const deep = growth(script(2000), script(500), (c) => permissionCard('Bash', { command: c }, HERE));
   assert.ok(deep.ok, deep.detail);
+});
+
+// The two name tests of the removal reading, once regular expressions that backtracked to the square of a long first word
+// (verifier V3-HOOK-1): `/[*?]|\[.*\]|\{.*\}|^=/` for a POSIX command name, `/^[^=\s]*\$[^=\s]*(?:[-+*/%]|\?\?)?=/` for a
+// PowerShell assignment written as one word. They are kept here as the oracle the linear forms must agree with.
+const OLD_POSIX_EXPANDED = /[*?]|\[.*\]|\{.*\}|^=/;
+const OLD_PS_ASSIGNED = /^[^=\s]*\$[^=\s]*(?:[-+*/%]|\?\?)?=/;
+
+test('the removal reading\'s name tests give the verdicts their regular expressions gave: the table, and every short word over the characters they read', () => {
+  const posix = [
+    // [name, expands] — the cases the permission tables hold, the verifier's, and the edges of `.` (no line break)
+    ['rm', false], ['/bin/r?', true], ['/bin/r*', true], ['/usr/bin/r[m]', true], ['{rm,-rf,~}', true], ['=rm', true],
+    ['[', false], ['[[', false], [']', false], ['][', false], ['}{', false], ['r[m', false], ['r{m', false], ['a=b', false],
+    ['[a]b', true], ['{a}', true], ['[\n]', false], ['[\r]', false], ['{ }', false], ['{ }', false], ['[\n[]', true],
+    ['[x\ny]', false], ['a\n=b', false], ['\t[]', true],
+    ['['.repeat(5000), false], ['{'.repeat(5000), false], [`${'['.repeat(5000)}]`, true], [`${'{'.repeat(5000)}}`, true],
+  ];
+  for (const [name, verdict] of posix) {
+    assert.equal(OLD_POSIX_EXPANDED.test(name), verdict, `the table itself: ${JSON.stringify(name.slice(0, 20))}`);
+    assert.equal(posixNameExpands(name), verdict, JSON.stringify(name.slice(0, 20)));
+  }
+  const ps = [
+    // [word, an assignment written as one word]
+    ['$x=1;', true], ['$x=', true], ['$x+=1', true], ['$x-=1', true], ['$x??=1', true], ['$x', false], ['x=1', false],
+    ['$x =1', false], ['a$b=c', true], ['=$x', false], ['$x\t=', false], ['$x =1', false], ['$(a)=1', true], ['$a$b=', true],
+    ['$'.repeat(5000), false], [`${'$'.repeat(5000)}=`, true], ['a$'.repeat(2500), false],
+  ];
+  for (const [word, verdict] of ps) {
+    assert.equal(OLD_PS_ASSIGNED.test(word), verdict, `the table itself: ${JSON.stringify(word.slice(0, 20))}`);
+    assert.equal(psWordAssigns(word), verdict, JSON.stringify(word.slice(0, 20)));
+  }
+  // Every word of up to four characters over what the expressions read, line breaks and other white space among them.
+  const alphabet = ['$', '=', '[', ']', '{', '}', '*', '?', '+', '-', '/', '%', 'a', ' ', '\t', '\n', '\r', ' ', ' '];
+  let words = [''];
+  let checked = 0;
+  for (let length = 1; length <= 4; length += 1) {
+    words = words.flatMap((w) => alphabet.map((c) => w + c));
+    for (const w of words) {
+      if (posixNameExpands(w) !== OLD_POSIX_EXPANDED.test(w)) assert.fail(`posix ${JSON.stringify(w)}`);
+      if (psWordAssigns(w) !== OLD_PS_ASSIGNED.test(w)) assert.fail(`powershell ${JSON.stringify(w)}`);
+      checked += 1;
+    }
+  }
+  assert.equal(checked, 19 + 19 ** 2 + 19 ** 3 + 19 ** 4);
+});
+
+test('a long first word costs in proportion to its length (verifier V3-HOOK-1): a PowerShell run of `$`, a POSIX run of `[` or `{`', () => {
+  const runs = [
+    ['PowerShell', '$'], ['PowerShell', 'a$'], ['Bash', '['], ['Bash', '{'], ['Bash', 'a{'], ['Bash', '${'], ['Bash', '[['],
+  ];
+  for (const [tool, unit] of runs) {
+    const word = (n) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+    const large = word(48_000);
+    assert.ok(large.length < MAX_SHOWN);
+    const r = growth(large, word(12_000), (c) => permissionCard(tool, { command: c }, HERE));
+    assert.ok(r.ok, `${tool} ${unit}: ${r.detail}`);
+  }
+});
+
+test('a deep input costs in proportion to its size: a card written as indented JSON is not built past the card limit (sweep, V3-HOOK-1)', () => {
+  // Each level of a nested input indents everything under it once more, so the indented text grows with the square of
+  // the depth while the input grows with the depth: 2,000 levels of 16 values are 137 KB of JSON (a request body the
+  // route takes) and tens of millions of characters indented.
+  const comb = (depth, width = 15) => {
+    let v = 0;
+    for (let i = 0; i < depth; i += 1) v = [...Array(width).fill(i), v];
+    return { length: depth * (width + 1), input: { content: v } };
+  };
+  assert.equal(permissionCard('Write', comb(5).input, HERE).ok, true);
+  assert.equal(permissionCard('Write', comb(2000).input, HERE).why, 'too_long');
+  assert.ok(JSON.stringify(comb(2000).input).length < 256 * 1024);
+  const r = growth(comb(2000), comb(500), (c) => permissionCard('Write', c.input, HERE));
+  assert.ok(r.ok, r.detail);
+  // Just under and just over the limit, the verdict is the length of the text as JSON.stringify writes it.
+  const flat = (n) => ({ content: 'x'.repeat(n) });
+  const edge = MAX_SHOWN - JSON.stringify(flat(0), null, 2).length;
+  assert.equal(permissionCard('Write', flat(edge), HERE).ok, true);
+  assert.equal(permissionCard('Write', flat(edge + 1), HERE).why, 'too_long');
+  const nest = (n) => ({ content: [[{ a: [1, 'x'.repeat(n)] }]] });
+  const nestEdge = MAX_SHOWN - JSON.stringify(nest(0), null, 2).length;
+  assert.equal(permissionCard('Write', nest(nestEdge), HERE).ok, true);
+  assert.equal(permissionCard('Write', nest(nestEdge + 1), HERE).why, 'too_long');
+  // Any shape, padded to end exactly at the limit and one past it: strings that hold quotes, escapes, colons, commas and
+  // brackets, empty arrays and objects, keys that need quoting, nothing printed for an undefined member.
+  let seed = 7;
+  const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const bits = ['"', '\\', ':', ',', '[', ']', '{', '}', 'a', ' ', '\n', '\u2028', '한', '\u0001'];
+  const text = () => Array.from({ length: rand(6) }, () => bits[rand(bits.length)]).join('');
+  const value = (depth) => {
+    const pick = depth > 4 ? rand(4) : rand(8);
+    if (pick === 0) return text();
+    if (pick === 1) return rand(1000) - 500;
+    if (pick === 2) return [true, false, null, undefined][rand(4)];
+    if (pick === 3) return rand(2) ? [] : {};
+    if (pick < 6) return Array.from({ length: 1 + rand(3) }, () => value(depth + 1));
+    return Object.fromEntries(Array.from({ length: 1 + rand(3) }, () => [text(), value(depth + 1)]));
+  };
+  for (let k = 0; k < 400; k += 1) {
+    const shape = { content: value(0) };
+    const room = MAX_SHOWN - JSON.stringify({ ...shape, pad: '' }, null, 2).length;
+    assert.equal(permissionCard('Write', { ...shape, pad: 'x'.repeat(room) }, HERE).ok, true, JSON.stringify(shape));
+    assert.equal(permissionCard('Write', { ...shape, pad: 'x'.repeat(room + 1) }, HERE).why, 'too_long', JSON.stringify(shape));
+  }
 });

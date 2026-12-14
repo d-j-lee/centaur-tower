@@ -15,6 +15,7 @@ import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
 import { inputHash, questionText } from '../../src/core/answer.js';
+import { routes as answerRoutes } from '../../src/server/routes/answer.js';
 import { langKeys } from '../../web/js/i18n.js';
 import { deliveryOf, stopOf } from '../../web/js/delivery.js';
 
@@ -67,6 +68,25 @@ const asked = (sessionId, kind, over = {}) => {
   return { ...body, inputHash: over.inputHash ?? inputHash(body.input) };
 };
 
+test('with every kind of answering off the detail carries no lastAnswered key — no Answered line, nothing added (L5)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f], { config: null });
+  const detail = await e.index.detail(f.id);
+  assert.equal('lastAnswered' in detail.hook, false, JSON.stringify(detail.hook));
+  assert.equal('lastAnswered' in (await e.api('GET', `/api/sessions/${f.id}`)).body.hook, false);
+});
+
+test('the tower warns at start when any one kind of answering is on without authentication — plans alone, permission checks alone (L8)', async (t) => {
+  for (const kind of ['plans', 'permissions', 'questions']) {
+    const f = working();
+    const e = await towerEnv(t, [f], { noAuth: true, config: { answer: { [kind]: true } } });
+    assert.ok(e.logged.some((l) => /answering from the tower is on .* authentication is off/.test(l)), `${kind} alone: ${e.logged.join(' | ')}`);
+  }
+  const g = working();
+  const quiet = await towerEnv(t, [g], { noAuth: true, config: { answer: { questions: false, plans: false, permissions: false } } });
+  assert.ok(!quiet.logged.some((l) => /authentication is off/.test(l)), 'every kind off: nothing to warn of');
+});
+
 test('/hook/answer refuses with a code what it cannot take: an unsafe id, a kind no answer has, a card too long or one no card shows, an input hashed otherwise, an unknown session', async (t) => {
   const f = working();
   const e = await towerEnv(t, [f]);
@@ -88,6 +108,66 @@ test('/hook/answer refuses with a code what it cannot take: an unsafe id, a kind
   // Every code is worded in both languages (rule 10): only a hook meets them, but the words say what happened.
   const { ko, en } = langKeys();
   for (const code of ['answer_kind', 'unshowable', 'input_mismatch', 'bad_picks', 'bad_note']) assert.ok(ko.includes(`err.code.${code}`) && en.includes(`err.code.${code}`), code);
+});
+
+test('/hook/answer turns away what needs no card before it builds one (V3-HOOK-1): an unknown session, a live stop, the kind off, no authentication, nobody watching', async () => {
+  // The route takes no token (D16): a request any local process sends with answering off must cost no card. The input
+  // counts every look at it — building the card reads it (answerCard, inputHash), a refusal that needs no card does not.
+  const run = answerRoutes()[0].run;
+  let reads = 0;
+  const counted = () => new Proxy({ command: 'npm test' }, {
+    get(target, key, receiver) { reads += 1; return Reflect.get(target, key, receiver); },
+    ownKeys(target) { reads += 1; return Reflect.ownKeys(target); },
+    getOwnPropertyDescriptor(target, key) { reads += 1; return Reflect.getOwnPropertyDescriptor(target, key); },
+  });
+  class HttpError extends Error { constructor(status, message, extra = {}) { super(message); Object.assign(this, { status }, extra); } }
+  const ctx = (o = {}) => ({
+    readJson: async () => ({ sessionId: 'a-session', kind: 'permission', tool: 'Bash', input: counted(), inputHash: 'ffffffffffffffff', cwd: '/w' }),
+    isSafeId: () => true, HttpError, tooLong: () => new HttpError(413, 'too long', { code: 'too_long' }),
+    knownSession: async () => o.known ?? true,
+    index: { touch: async () => {} },
+    desk: { stopState: () => (o.stop ? { status: 'armed' } : null), stopFor: () => {}, watchedFor: () => o.watched ?? true, requestAnswer: () => { throw new Error('not filed in this test'); } },
+    broadcast: () => {}, policy: () => ({ answer: { permissions: o.on ?? true } }), authOpen: o.open ?? false,
+  });
+  const headers = { 'x-centaur-hook': '1', 'x-centaur-hook-version': '0.5.0' };
+  const cases = [
+    ['an unknown session', { known: false }, { status: 404, code: 'unknown_session' }],
+    ['a live stop', { stop: true }, { id: null, stop: true }],
+    ['the kind off at the tower', { on: false }, { id: null, off: true }],
+    ['no authentication', { open: true }, { id: null, why: 'no_auth' }],
+    ['nobody watching', { watched: false }, { id: null, watching: false }],
+  ];
+  for (const [label, o, want] of cases) {
+    reads = 0;
+    let got;
+    try { got = (await run(ctx(o), { headers })).body; } catch (err) { got = { status: err.status, code: err.code }; }
+    assert.deepEqual(got, want, label);
+    assert.equal(reads, 0, `${label}: the input was read ${reads} times, so a card was built`);
+  }
+  // A request that could be shown is the one whose card is built: here its hash is not the input's.
+  reads = 0;
+  await assert.rejects(run(ctx(), { headers }), (err) => err.code === 'input_mismatch');
+  assert.ok(reads > 0, 'the card was built');
+});
+
+test('/hook/answer: a request no card shows is told the refusal that needs no card first — off, unknown, no authentication, unwatched, a live stop (V3-HOOK-1)', async (t) => {
+  const unshowable = (id) => asked(id, 'permission', { tool: 'mcp__s__t', input: { a: 1 } });
+  const f = working();
+  const off = await towerEnv(t, [f], { config: { answer: { questions: true } } });
+  off.page();
+  assert.deepEqual((await off.hook('POST', '/hook/answer', unshowable(f.id))).body, { id: null, off: true });
+  const unknown = await off.hook('POST', '/hook/answer', { ...unshowable('00000000-dead-4bbb-8ccc-000000000000') });
+  assert.deepEqual([unknown.status, unknown.body.code], [404, 'unknown_session']);
+  const g = working();
+  const open = await towerEnv(t, [g], { noAuth: true });
+  open.page();
+  assert.deepEqual((await open.hook('POST', '/hook/answer', unshowable(g.id))).body, { id: null, why: 'no_auth' });
+  const h = working();
+  const nobody = await towerEnv(t, [h]);
+  assert.deepEqual((await nobody.hook('POST', '/hook/answer', unshowable(h.id))).body, { id: null, watching: false });
+  nobody.desk.armStop(h.id, { by: 'page' });
+  assert.deepEqual((await nobody.hook('POST', '/hook/answer', unshowable(h.id))).body, { id: null, stop: true });
+  for (const x of [off, open, nobody]) assert.equal(x.desk.pendingApprovals().length + x.desk.recentApprovals().length, 0, 'nothing recorded');
 });
 
 test('/hook/answer files nothing and says why: an older hook (D62), a kind off at the tower, a tower without authentication, nobody who can answer watching', async (t) => {
@@ -328,12 +408,118 @@ test('the index settles a request answered elsewhere: a question whose call got 
   assert.equal(h.desk.getApproval(sub.id).decision, 'withdrawn', 'its own scope\'s batch');
 });
 
+test('a permission check is settled against its scope as it stood when it was filed (S1): a move written right after filing settles it with no look between; one written before filing does not', async (t) => {
+  for (const ev of [{ event: 'PostToolBatch', tool_use_ids: [] }, { event: 'Interrupt', source: 'user' }]) {
+    const f = working();
+    const e = await towerEnv(t, [f]);
+    e.page();
+    const r = (await e.hook('POST', '/hook/answer', asked(f.id, 'permission'))).body;
+    e.state.appendEvent(f.id, ev);                     // the human answered in the terminal, or pressed Esc, before the next look
+    for (let i = 0; i < 3; i += 1) await e.index.tick();
+    assert.deepEqual([e.desk.getApproval(r.id).decision, e.desk.getApproval(r.id).note], ['withdrawn', 'elsewhere'], `${ev.event} after filing`);
+    const g = working();
+    const h = await towerEnv(t, [g]);
+    h.page();
+    h.state.appendEvent(g.id, ev);                     // the scope's last move before the hook asked
+    const r2 = (await h.hook('POST', '/hook/answer', asked(g.id, 'permission'))).body;
+    for (let i = 0; i < 3; i += 1) await h.index.tick();
+    await h.index.touch(g.id);
+    assert.equal(h.desk.getApproval(r2.id).decision, null, `${ev.event} before filing`);
+  }
+});
+
+test('a session that ends after a request was filed settles every waiting request of it as ended — a question and a plan too; a scope\'s own move and an Interrupt say elsewhere (ENDED, F7, S2, L2)', async (t) => {
+  const kinds = { question: (f) => asked(f.id, 'question'), plan: (f) => asked(f.id, 'plan'), permission: (f) => asked(f.id, 'permission') };
+  const table = [
+    // [the event, the permission check's note, whether a question or a plan is settled by it]
+    [{ event: 'PostToolBatch', tool_use_ids: [] }, 'elsewhere', false],
+    [{ event: 'UserPromptSubmit', chars: 3 }, 'elsewhere', false],
+    [{ event: 'Stop' }, 'elsewhere', false],
+    [{ event: 'Interrupt', source: 'user' }, 'elsewhere', false],
+    [{ event: 'StopFailure', error: 'overloaded' }, 'ended', true],
+    [{ event: 'SessionEnd', reason: 'other' }, 'ended', true],
+    [{ event: 'SessionStart', source: 'startup' }, 'ended', true],
+    [{ event: 'SessionStart', source: 'resume' }, 'ended', true],
+    [{ event: 'SessionStart', source: 'clear' }, 'ended', true],
+    [{ event: 'SessionStart', source: 'compact' }, null, false],
+  ];
+  for (const [ev, note, all] of table) {
+    const f = working();
+    const e = await towerEnv(t, [f]);
+    e.page();
+    const ids = {};
+    for (const [kind, body] of Object.entries(kinds)) ids[kind] = (await e.hook('POST', '/hook/answer', body(f))).body.id;
+    e.state.appendEvent(f.id, ev);
+    await e.index.touch(f.id);
+    const label = `${ev.event}${ev.source ? ` (${ev.source})` : ''}`;
+    const got = (kind) => [e.desk.getApproval(ids[kind]).decision, e.desk.getApproval(ids[kind]).note];
+    assert.deepEqual(got('permission'), note ? ['withdrawn', note] : [null, ''], `${label}: the permission check`);
+    for (const kind of ['question', 'plan']) assert.deepEqual(got(kind), all ? ['withdrawn', 'ended'] : [null, ''], `${label}: the ${kind}`);
+  }
+});
+
+test('which move came first after filing names how a permission check ended; a question\'s own result comes before the session\'s end; a session that ended before filing settles nothing (ENDED)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  e.page();
+  const a = (await e.hook('POST', '/hook/answer', asked(f.id, 'permission'))).body;
+  for (const ev of [{ event: 'PostToolBatch', tool_use_ids: [] }, { event: 'SessionEnd', reason: 'other' }]) e.state.appendEvent(f.id, ev);
+  await e.index.touch(f.id);
+  assert.deepEqual([e.desk.getApproval(a.id).decision, e.desk.getApproval(a.id).note], ['withdrawn', 'elsewhere'], 'answered in the terminal, then the session ended');
+  const g = working();
+  const h = await towerEnv(t, [g]);
+  h.page();
+  const b = (await h.hook('POST', '/hook/answer', asked(g.id, 'permission'))).body;
+  for (const ev of [{ event: 'SessionEnd', reason: 'other' }, { event: 'SessionStart', source: 'resume' }, { event: 'UserPromptSubmit', chars: 5 }]) h.state.appendEvent(g.id, ev);
+  await h.index.touch(g.id);
+  assert.deepEqual([h.desk.getApproval(b.id).decision, h.desk.getApproval(b.id).note], ['withdrawn', 'ended'], 'the process ended, a new one took a prompt');
+  // A question whose call got its result, then the session ended: answered in the terminal.
+  const asking = fake().prompt('어떻게 할까요').tool('AskUserQuestion', Q_INPUT, { pending: true });
+  const k = await towerEnv(t, [asking]);
+  k.page();
+  const toolUseId = [...k.index.entries.get(asking.id).session.pending.keys()][0];
+  const q = (await k.hook('POST', '/hook/answer', asked(asking.id, 'question', { toolUseId }))).body;
+  writeTree(k.root, [fake({ id: asking.id }).prompt('어떻게 할까요').tool('AskUserQuestion', Q_INPUT, { text: 'User answered: Blue' })]);
+  k.state.appendEvent(asking.id, { event: 'SessionEnd', reason: 'other' });
+  await k.index.touch(asking.id);
+  assert.deepEqual([k.desk.getApproval(q.id).decision, k.desk.getApproval(q.id).note], ['withdrawn', 'elsewhere']);
+  // The session's end written before the request: the request is this process's, nothing settles it.
+  const m = working();
+  const n = await towerEnv(t, [m]);
+  n.page();
+  n.state.appendEvent(m.id, { event: 'SessionEnd', reason: 'other' });
+  n.state.appendEvent(m.id, { event: 'SessionStart', source: 'resume' });
+  const ids = [];
+  for (const kind of ['question', 'plan', 'permission']) ids.push((await n.hook('POST', '/hook/answer', asked(m.id, kind))).body.id);
+  for (let i = 0; i < 2; i += 1) await n.index.tick();
+  await n.index.touch(m.id);
+  assert.deepEqual(ids.map((id) => n.desk.getApproval(id).decision), [null, null, null]);
+});
+
+test('an Interrupt in the main scope moves every scope, a subagent\'s moves only its own (S3, lead decision): whether a background subagent outlives an Esc is not measured, so a main Esc errs toward the terminal and grants nothing', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  e.page();
+  const main = (await e.hook('POST', '/hook/answer', asked(f.id, 'permission'))).body;
+  const sub = (await e.hook('POST', '/hook/answer', asked(f.id, 'permission', { agentId: 'agent-7' }))).body;
+  e.state.appendEvent(f.id, { event: 'Interrupt', source: 'user', agent_id: 'agent-7' });
+  await e.index.touch(f.id);
+  assert.equal(e.desk.getApproval(main.id).decision, null, 'a subagent\'s Interrupt does not settle the main scope\'s check');
+  e.state.appendEvent(f.id, { event: 'Interrupt', source: 'user' });
+  await e.index.touch(f.id);
+  assert.deepEqual([e.desk.getApproval(sub.id).decision, e.desk.getApproval(sub.id).note], ['withdrawn', 'elsewhere'], 'the main Interrupt settles the subagent\'s waiting check');
+  assert.deepEqual([e.desk.getApproval(main.id).decision, e.desk.getApproval(main.id).note], ['withdrawn', 'elsewhere']);
+});
+
 test('a plan request carries the mode the tower last saw before plan mode; any request of a headless session says it is headless', async (t) => {
   const f = working();
   const e = await towerEnv(t, [f]);
   e.page();
   for (const mode of ['acceptEdits', 'plan']) e.state.appendEvent(f.id, { event: 'PreToolUse', tool_name: 'Read', tool_use_id: `r-${mode}`, mode });
+  // A subagent's mode is its own: only the main turn's says what the session's plan came from (L4).
+  e.state.appendEvent(f.id, { event: 'PreToolUse', tool_name: 'Read', tool_use_id: 'r-sub', mode: 'bypassPermissions', agent_id: 'agent-3' });
   await e.index.touch(f.id);
+  assert.equal(e.index.priorModeOf(f.id), 'acceptEdits');
   const p = (await e.hook('POST', '/hook/answer', asked(f.id, 'plan', { mode: 'plan' }))).body;
   assert.deepEqual([e.desk.getApproval(p.id).mode, e.desk.getApproval(p.id).priorMode], ['plan', 'acceptEdits']);
   const g = fake().headless().prompt('run the tests').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });

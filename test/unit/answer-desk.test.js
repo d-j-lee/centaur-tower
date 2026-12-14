@@ -9,7 +9,7 @@ import path from 'node:path';
 import { tmpDir } from '../helpers.js';
 import { State } from '../../src/store/state.js';
 import { Desk, DeskError, ApprovalLimitError } from '../../src/store/desk.js';
-import { questionText, inputHash, MAX_SHOWN } from '../../src/core/answer.js';
+import { questionText, inputHash, MAX_SHOWN, MAX_OTHER } from '../../src/core/answer.js';
 
 const SID = 'sess-1';
 const T = 5_000_000;
@@ -90,6 +90,12 @@ test('each kind takes its own decisions, an affirmative one only on the whole te
     ['question', 'answer', (a) => ({ shownLength: a.length, picks: [{ options: [5], other: null }, { options: [0] }] }), 'bad_picks'],
     ['question', 'answer', (a) => ({ shownLength: a.length, picks: [{ options: [0, 1], other: null }, { options: [0] }] }), 'bad_picks'],
     ['question', 'answer', (a) => ({ shownLength: a.length }), 'bad_picks'],
+    // The picks as given must fit, before anything of them is cut (L6): an "Other" past MAX_OTHER and an option index the
+    // desk's copy would drop are refused, never cut and taken.
+    ['question', 'answer', (a) => ({ shownLength: a.length, picks: [{ options: [], other: 'x'.repeat(MAX_OTHER + 1) }, { options: [0] }] }), 'bad_picks'],
+    ['question', 'answer', (a) => ({ shownLength: a.length, picks: [{ options: [64], other: 'Green' }, { options: [0] }] }), 'bad_picks'],
+    ['question', 'answer', (a) => ({ shownLength: a.length, picks: [{ options: [70], other: 'Green' }, { options: [0] }] }), 'bad_picks'],
+    ['question', 'answer', (a) => ({ shownLength: a.length, picks: [{ options: [], other: 'x'.repeat(MAX_OTHER) }, { options: [0] }] }), 'ok'],
     ['question', 'handback', () => ({ shownLength: 0 }), 'ok'],
     ['question', 'handback', (a) => ({ shownLength: a.length + 1 }), 'shown_unknown'],
     ['question', 'allow', (a) => ({ shownLength: a.length }), 'bad_decision'],
@@ -194,6 +200,18 @@ test('again: a permission check that follows a gate allow of the same call withi
     allowed(desk, { grants: true });
     assert.equal(ask(desk, 'permission').again, false, 'an allow that granted it');
   }
+  // The same session and the same tool (L7): another session's allow, or another tool's with the same input hash, is not
+  // "the same call the gate just allowed".
+  {
+    const { desk } = mk();
+    allowed(desk, { sessionId: 'sess-2' });
+    assert.equal(ask(desk, 'permission').again, false, 'an allow in another session');
+  }
+  {
+    const { desk } = mk();
+    allowed(desk, { tool: 'mcp__x__run' });
+    assert.equal(ask(desk, 'permission').again, false, 'an allow of another tool');
+  }
   {
     const { desk } = mk();
     const g = gate(desk, { inputHash: hash, grants: false });
@@ -251,6 +269,22 @@ test('settleElsewhere: a question or a plan whose call got its result, a permiss
   assert.deepEqual(desk.settleElsewhere(SID, { resolvedToolUseIds: ['toolu_p1'] }), [], 'decided: left as decided');
   assert.equal(desk.getApproval(p.id).decision, 'approve');
   assert.deepEqual(desk.settleElsewhere(SID), [], 'nothing asked, nothing settled');
+});
+
+test('settleElsewhere: the session ended after the request was filed — every kind is withdrawn as ended, a gate request and a decided one are left (ENDED)', () => {
+  const { desk } = mk();
+  const q = ask(desk, 'question');
+  const p = ask(desk, 'plan');
+  const r = ask(desk, 'permission');
+  assert.deepEqual(desk.settleElsewhere('another-session', { ended: [q.id, p.id, r.id] }), [], 'another session\'s ids settle nothing here');
+  desk.decideApproval(p.id, 'approve', '', { shownLength: p.length });
+  const g = gate(desk);
+  assert.deepEqual(desk.settleElsewhere(SID, { ended: [q.id, p.id, r.id, g.id] }).sort(), [q.id, r.id].sort());
+  for (const a of [q, r]) assert.deepEqual([desk.getApproval(a.id).decision, desk.getApproval(a.id).note], ['withdrawn', 'ended']);
+  assert.equal(desk.getApproval(p.id).decision, 'approve', 'decided: left as decided');
+  assert.equal(desk.getApproval(g.id).decision, null, 'the gate\'s request is not an answer request');
+  // The release guard reads it as any withdrawal (D35).
+  assert.deepEqual([desk.turnFacts(SID).withdrawnSince, desk.turnFacts(SID).passedOnly], [true, false]);
 });
 
 test('answeringFor: the oldest waiting question, plan or permission request of the session, never a gate request', () => {

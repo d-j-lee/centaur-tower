@@ -148,9 +148,9 @@ function tailOf(file, max) {
 
 /**
  * The answers the hooks say they applied (their `Answered` lines with an applied outcome, design-answer §3.6), in the
- * newest telemetry files, each with its session and the request id it carried. Telemetry is anyone's to write (D16): this
- * is for showing.
- * @returns {{sessionId:string, id:string|null, outcome:string}[]}
+ * newest telemetry files, each with its session, the request id it carried and when it was written (null when it says no
+ * time). Telemetry is anyone's to write (D16): this is for showing.
+ * @returns {{sessionId:string, id:string|null, outcome:string, ts:number|null}[]}
  */
 function appliedAnswers(home) {
   const dir = path.join(home, 'events');
@@ -165,7 +165,7 @@ function appliedAnswers(home) {
       let e;
       try { e = JSON.parse(line); } catch { continue; }
       if (e?.event !== 'Answered' || !APPLIED.has(e.outcome)) continue;
-      out.push({ sessionId: n.slice(0, -'.jsonl'.length), id: typeof e.id === 'string' && e.id ? e.id : null, outcome: e.outcome });
+      out.push({ sessionId: n.slice(0, -'.jsonl'.length), id: typeof e.id === 'string' && e.id ? e.id : null, outcome: e.outcome, ts: Number.isFinite(e.ts) ? e.ts : null });
     }
   }
   return out;
@@ -174,9 +174,15 @@ function appliedAnswers(home) {
 /**
  * doctor's Answers check (D92): the answers the hooks applied lately against the decisions in the approvals journal. An
  * applied answer whose request id names no decision there, or one other than it applied, was not this tower's — another
- * process of the user may have posed as the tower (design-answer §9.3). Null when nothing was applied and answering is
- * off. A warning at most: telemetry and the journal are the user's own files, which anything local can write.
- * @param {{sessionId:string, id:string|null, outcome:string}[]} applied appliedAnswers()
+ * process of the user may have posed as the tower (design-answer §9.3). The journal is not an archive: past 4 MB it keeps
+ * its newest half (State.appendLog), and a gate record keeps its whole command, so long commands push a real decision out
+ * while the hook's line is still in its session's telemetry (V3-HOOK-2). So only a line written since the oldest decision
+ * the journal still holds is judged; an older one that matches nothing cannot be checked, and is counted and said so,
+ * never called a forgery. A line that says no time, or a journal that holds no decision at all, is judged. Whether a
+ * running tower raised an alarm for a line is not known here, so the warning claims none. Null when nothing was applied
+ * and answering is off. A warning at most: telemetry and the journal are the user's own files, which anything local can
+ * write.
+ * @param {{sessionId:string, id:string|null, outcome:string, ts?:number|null}[]} applied appliedAnswers()
  * @param {object[]} journal the approvals journal's records
  * @param {boolean} on whether any kind of answering is on
  * @returns {{level:'ok'|'warn', detail:string}|null}
@@ -184,13 +190,26 @@ function appliedAnswers(home) {
 export function answersCheck(applied, journal, on) {
   if (!applied.length) return on ? { level: 'ok', detail: 'no answer a hook applied in recent telemetry' } : null;
   const decided = new Map();
-  for (const r of journal) if (r && typeof r.id === 'string' && typeof r.decision === 'string') decided.set(r.id, r.decision);
-  const unmatched = applied.filter((a) => a.id === null || decided.get(a.id) !== a.outcome);
+  let oldest = null;
+  for (const r of journal) {
+    if (!r || typeof r.id !== 'string' || typeof r.decision !== 'string') continue;
+    decided.set(r.id, r.decision);
+    if (Number.isFinite(r.decidedAt) && (oldest === null || r.decidedAt < oldest)) oldest = r.decidedAt;
+  }
+  const matched = (a) => a.id !== null && decided.get(a.id) === a.outcome;
+  const beforeJournal = (a) => oldest !== null && Number.isFinite(a.ts) && a.ts < oldest;
+  const unchecked = applied.filter((a) => !matched(a) && beforeJournal(a));
+  const unmatched = applied.filter((a) => !matched(a) && !beforeJournal(a));
   const answers = (n) => `${n} answer${n === 1 ? '' : 's'}`;
-  if (!unmatched.length) return { level: 'ok', detail: `${answers(applied.length)} a hook applied in recent telemetry, each matching a decision in the approvals journal` };
+  const old = unchecked.length ? `${answers(unchecked.length)} older than the oldest decision the approvals journal still holds cannot be checked (the journal keeps only its newest records)` : '';
+  if (!unmatched.length) {
+    const checked = applied.length - unchecked.length;
+    if (!checked) return { level: 'ok', detail: `${answers(unchecked.length)} a hook applied in recent telemetry, ${unchecked.length === 1 ? 'which is' : 'all'} older than the oldest decision the approvals journal still holds: ${unchecked.length === 1 ? 'it' : 'they'} cannot be checked (the journal keeps only its newest records)` };
+    return { level: 'ok', detail: `${answers(checked)} a hook applied in recent telemetry, each matching a decision in the approvals journal${old ? `; ${old}` : ''}` };
+  }
   const ids = [...new Set(unmatched.map((a) => a.sessionId))].sort();
   const shown = ids.slice(0, 5).join(', ') + (ids.length > 5 ? ` and ${ids.length - 5} more` : '');
-  return { level: 'warn', detail: `${answers(unmatched.length)} a hook applied in recent telemetry ${unmatched.length === 1 ? 'matches' : 'match'} no decision in the approvals journal (session${ids.length === 1 ? '' : 's'} ${shown}) — another process may have posed as the tower; a running tower raises this as an alarm` };
+  return { level: 'warn', detail: `${answers(unmatched.length)} a hook applied in recent telemetry ${unmatched.length === 1 ? 'matches' : 'match'} no decision in the approvals journal (session${ids.length === 1 ? '' : 's'} ${shown}) — another process may have posed as the tower${old ? `; ${old}` : ''}` };
 }
 
 /**

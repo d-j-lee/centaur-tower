@@ -320,14 +320,25 @@ export const SYNTHETIC_EVENTS = new Set(['Stopped', 'Answered', 'Wait']);
  * (D86). Telemetry is written by anything local (D16): all of it is shown and inferred from, never trusted to decide.
  */
 const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null, version: null, elicit: new Map(), elicitSince: null, quota: null, interruptedAt: null, stoppedAt: null,
-  priorMode: null, moved: new Map(), movedAll: 0, answered: [], answeredN: 0 });
+  priorMode: null, moves: [], moveN: 0, answered: [], answeredN: 0 });
 /**
- * The events after which a scope has gone on from a permission check it showed (D91): a tool batch ended, the turn ended,
- * a prompt came. Counted per scope, never timed (settleElsewhere). One in the main scope that ends everything — an interrupt,
- * a failed turn, the session's end or a new process (a SessionStart that is no compaction) — moves every scope.
+ * The events after which a session has gone on from an answer request it showed (D91), kept in the order they came
+ * (`moves`: {n, scope, kind}) and never timed — the desk's clock and the hooks' are not compared (settleElsewhere):
+ * - MOVES_SCOPE, in its scope ('scope'): a tool batch ended, the turn ended, a prompt came. A permission check of that
+ *   scope was answered elsewhere.
+ * - MOVES_ALL, in the main scope ('all'): an interrupt moves every scope's permission check, a subagent's included.
+ *   Whether a background subagent outlives an Esc and goes on to raise a prompt is not measured (D60): settling its check
+ *   errs toward the terminal and grants nothing (S3, lead decision). A subagent's own interrupt moves nothing.
+ * - SESSION_ENDS, in the main scope ('end'): the session's end, a new process (a SessionStart that is no compaction), a
+ *   failed turn. Every waiting request of the session ended with nobody answering it, a question's and a plan's too
+ *   (ENDED: settled 'ended', never 'elsewhere').
+ * The first move after a request was filed that reaches it says how the request ended (noteAnswers).
  */
 const MOVES_SCOPE = new Set(['PostToolBatch', 'UserPromptSubmit', 'Stop']);
-const MOVES_ALL = new Set(['Interrupt', 'StopFailure', 'SessionEnd', 'SessionStart']);
+const MOVES_ALL = new Set(['Interrupt']);
+const SESSION_ENDS = new Set(['StopFailure', 'SessionEnd', 'SessionStart']);
+/** The moves a session's hook state keeps, the newest: far more than come between two looks while a request waits. */
+const MOVES_KEEP = 64;
 /** The Answered lines a session's hook state keeps, the newest (each is read once by noteAnswers). */
 const ANSWERED_KEEP = 64;
 const ANSWER_KINDS = new Set(['question', 'plan', 'permission']);
@@ -416,8 +427,14 @@ function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
   const ts = num(ev.ts) ?? hook.last?.ts ?? 0;
   if (counted) hook.last = { event: show(ev.event), ts };
   const scope = seal(short(ev.agent_id)) || 'main';
-  if (MOVES_SCOPE.has(ev.event)) hook.moved.set(scope, (hook.moved.get(scope) ?? 0) + 1);
-  if (MOVES_ALL.has(ev.event) && !ev.agent_id && !(ev.event === 'SessionStart' && ev.source === 'compact')) hook.movedAll += 1;
+  const main = !ev.agent_id;
+  const move = MOVES_SCOPE.has(ev.event) ? 'scope' : main && MOVES_ALL.has(ev.event) ? 'all'
+    : main && SESSION_ENDS.has(ev.event) && !(ev.event === 'SessionStart' && ev.source === 'compact') ? 'end' : null;
+  if (move) {
+    hook.moveN += 1;
+    hook.moves.push({ n: hook.moveN, scope, kind: move });
+    if (hook.moves.length > MOVES_KEEP) hook.moves.shift();
+  }
   switch (ev.event) {
     case 'PreToolUse':
       if (ev.tool_use_id) { hook.pre.set(ev.tool_use_id, { name: ev.tool_name, hash: ev.input_hash ?? null, scope }); if (hook.pre.size > 64) hook.pre.delete(hook.pre.keys().next().value); }
@@ -1148,9 +1165,12 @@ export class Index extends EventEmitter {
 
   /**
    * What the index tells the desk of a session's answer requests, and what it judges of the hooks' answers (D91, D92):
-   * - A waiting question or plan whose tool call has its result in the transcript, and a waiting permission check whose
-   *   scope went on (MOVES_SCOPE, MOVES_ALL) after the index first saw the request, were answered elsewhere: the desk settles
-   *   them (settleElsewhere). Counted, never timed: the desk's clock and the hooks' are not compared.
+   * - The session's moves after a request was filed (markAnswer), read in order: the first that reaches the request says
+   *   how it ended. The session's end (SESSION_ENDS) reaches every request: it ended before an answer (`ended`). A move of
+   *   its scope or an interrupt (MOVES_SCOPE, MOVES_ALL) reaches a permission check: answered elsewhere (`movedOn`). A
+   *   question or a plan whose tool call has its result in the transcript was answered elsewhere too, whatever came after
+   *   (`resolvedToolUseIds`). The desk settles them (settleElsewhere). Ordered, never timed: the desk's clock and the
+   *   hooks' are not compared.
    * - Each Answered line read since the last look is judged once: one whose outcome wrote a decision into Claude Code's
    *   answer (APPLIED) is this tower's when the desk holds that request of this session, of that kind, decided so, and the
    *   line names this tower — its pid, port and address, and its nonce when the line has one. Then the request is `applied`
@@ -1168,20 +1188,20 @@ export class Index extends EventEmitter {
       const waiting = desk.pendingApprovals().filter((a) => a.sessionId === e.id && ANSWER_KINDS.has(a.kind));
       const resolved = [];
       const movedOn = [];
+      const ended = [];
       e.answerMarks ??= new Map();
       for (const a of waiting) {
-        if (a.kind !== 'permission') {
-          if (a.toolUseId && e.session.events.findLast((ev) => ev.k === 'U' && ev.id === a.toolUseId)?.done === true) resolved.push(a.toolUseId);
-          continue;
-        }
-        const scope = a.agentId ? this.sealed(short(a.agentId)) || 'main' : 'main';
-        const count = (e.hook.moved.get(scope) ?? 0) + e.hook.movedAll;
+        if (a.kind !== 'permission' && a.toolUseId && e.session.events.findLast((ev) => ev.k === 'U' && ev.id === a.toolUseId)?.done === true) { resolved.push(a.toolUseId); continue; }
         const mark = e.answerMarks.get(a.id);
-        if (mark === undefined) e.answerMarks.set(a.id, count);
-        else if (count > mark) movedOn.push(a.id);
+        // A request the route did not mark at filing is marked at the first look: only what comes after counts.
+        if (mark === undefined) { e.answerMarks.set(a.id, e.hook.moveN); continue; }
+        const scope = a.agentId ? this.sealed(short(a.agentId)) || 'main' : 'main';
+        const first = e.hook.moves.find((m) => m.n > mark && (m.kind === 'end' || (a.kind === 'permission' && (m.kind === 'all' || (m.kind === 'scope' && m.scope === scope)))));
+        if (first?.kind === 'end') ended.push(a.id);
+        else if (first) movedOn.push(a.id);
       }
       for (const id of e.answerMarks.keys()) if (!waiting.some((a) => a.id === id)) e.answerMarks.delete(id);
-      if (resolved.length || movedOn.length) changed = desk.settleElsewhere(e.id, { resolvedToolUseIds: resolved, movedOn }).length > 0 || changed;
+      if (resolved.length || movedOn.length || ended.length) changed = desk.settleElsewhere(e.id, { resolvedToolUseIds: resolved, movedOn, ended }).length > 0 || changed;
     }
     // (2) The hooks' own lines of what they applied.
     const lines = e.hook.answered;
@@ -1210,6 +1230,18 @@ export class Index extends EventEmitter {
       this.emit('alarm', { what: 'foreign_answer', sessionId: e.id, kind: l.kind, outcome: l.outcome, id: l.id });
     }
     return changed;
+  }
+
+  /**
+   * Marks where a waiting answer request was filed among the session's moves (S1; design-answer §5.1: a move after the
+   * request). The route touched the session just before filing it, with nothing awaited between, so the moves read then
+   * are the ones before the request, and one written after it settles it at the next look however soon that comes — not
+   * only after the index's first look at the request. One the route did not mark is marked at that look (noteAnswers).
+   */
+  markAnswer(id, requestId) {
+    const e = this.entries.get(id);
+    if (!e || e.stub || typeof requestId !== 'string') return;
+    (e.answerMarks ??= new Map()).set(requestId, e.hook.moveN);
   }
 
   /** Whether every prompt the session was given came from `claude -p` (D63): what an answer card says of a headless session. */
@@ -2169,10 +2201,17 @@ export class Index extends EventEmitter {
     return true;
   }
 
-  /** Re-reads one session right after the API changed something about it. */
+  /**
+   * Re-reads one session right after the API changed something about it. An archived entry is woken first, as detail()
+   * wakes one: a hook or a human acting on a session says it is live, and a stub is never read (refreshEntry). So the
+   * touch a route makes before it files an answer request is the tower's first read of the session, and the Answered
+   * lines already there are an earlier run's while the hook's line for this request comes after it (D92, P7a N1).
+   */
   async touch(id) {
     const e = this.entries.get(id);
-    if (e) { await this.refresh(e); this.noteStop(e); this.noteAnswers(e); e.sig = this.signature(e); }
+    if (!e) return;
+    e.stub = false;
+    await this.refresh(e); this.noteStop(e); this.noteAnswers(e); e.sig = this.signature(e);
   }
 
   /**

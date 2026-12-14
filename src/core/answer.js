@@ -190,6 +190,31 @@ const LOWERED = ['description', 'timeout'];
 const PLAIN_KEY = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const fieldLine = (key, value) => `${PLAIN_KEY.test(key) ? key : JSON.stringify(key)}: ${JSON.stringify(value) ?? 'null'}`;
 
+/**
+ * The length JSON.stringify(value, null, 2) has, from `json`, the same value written with no indent (the two write the
+ * same members), in one pass: each member of a non-empty array or object stands on a line of its own, two spaces deeper
+ * a level, the closing bracket on a line one level less deep, and a key's colon takes a space after it. The indented text
+ * grows with the square of the input's depth — 2,000 levels of a 137 KB body are millions of characters (sweep,
+ * V3-HOOK-1, D16) — so a card's JSON is written only once its length is known to fit.
+ */
+function indentedLength(json) {
+  let length = json.length;
+  let depth = 0;                           // the arrays and objects open where the scan stands
+  for (let i = 0; i < json.length; i += 1) {
+    const c = json.charCodeAt(i);
+    if (c === 0x22) {                      // a string: skip to its closing quote, past every escape
+      for (i += 1; i < json.length && json.charCodeAt(i) !== 0x22; i += 1) if (json.charCodeAt(i) === 0x5c) i += 1;
+    } else if (c === 0x5b || c === 0x7b) { // [ {
+      const empty = json.charCodeAt(i + 1) === c + 2;                       // [] {}
+      if (!empty) length += (1 + 2 * (depth + 1)) + (1 + 2 * depth);       // the first member's line break and indent, the closing one's
+      depth += 1;
+    } else if (c === 0x5d || c === 0x7d) depth -= 1;                        // ] }
+    else if (c === 0x2c) length += 1 + 2 * depth;                           // , — the next member's line break and indent
+    else if (c === 0x3a) length += 1;                                       // : — and a space
+  }
+  return length;
+}
+
 function shellCard(input) {
   const keys = Object.keys(input).filter((k) => k !== 'command');
   const raised = RAISED.filter((k) => own(input, k) && input[k] !== false);
@@ -248,9 +273,23 @@ const PS_UNPLAIN = /[,:]|^@/;              // PowerShell: an array, a splat or `
 // into another name — a glob (`/bin/r?`, `r[m]`, not `[` and `[[`, the test commands), a brace (`{rm,-rf,~}` is `rm -rf ~`),
 // zsh's `=rm` (the path of rm).
 const COMPUTED = /[$`%]/;
-const POSIX_EXPANDED = /[*?]|\[.*\]|\{.*\}|^=/;
 const PS_ASSIGN = /^(?:[-+*/%]|\?\?)?=$/;  // `$x = …`: a PowerShell assignment, whose first word is no command's name
-const PS_ASSIGNED = /^[^=\s]*\$[^=\s]*(?:[-+*/%]|\?\?)?=/;    // `$x=…`, written as one word
+// The two name tests below read a word in one pass. They were the regular expressions /[*?]|\[.*\]|\{.*\}|^=/ and
+// /^[^=\s]*\$[^=\s]*(?:[-+*/%]|\?\?)?=/, which backtrack to the square of a long word with no white space ('$' or '['
+// repeated): a request under the card limit held the tower's event loop for seconds (verifier V3-HOOK-1, D16). The
+// verdicts are theirs, line breaks included (answer-core.test.js holds the two to the old expressions).
+const LINE_BREAK = /[\n\r\u2028\u2029]/;    // what `.` does not match
+const GLOB = /[*?]/;
+const WORD_END = /[=\s]/;
+/** Whether `open` stands before a `close` on one line of `name` (`\[.*\]`): the first `open` of a line decides it. */
+const pairedOnALine = (name, open, close) => name.split(LINE_BREAK).some((line) => { const at = line.indexOf(open); return at >= 0 && line.indexOf(close, at + 1) > at; });
+/** POSIX: whether a shell makes another name of this one — a glob, a bracket or brace pair on one line, zsh's `=cmd`. */
+export const posixNameExpands = (name) => GLOB.test(name) || name.startsWith('=') || pairedOnALine(name, '[', ']') || pairedOnALine(name, '{', '}');
+/**
+ * PowerShell: whether a word is an assignment written as one word (`$x=…`, `$x+=…`, `$x??=…`): the word up to its first
+ * `=` or white space holds a `$`, and what ends it is the `=` (the operator before it is part of that stretch).
+ */
+export const psWordAssigns = (word) => { const end = word.search(WORD_END); return end >= 0 && word[end] === '=' && word.slice(0, end).includes('$'); };
 // What runs commands this reading does not see: programs that run their words, builtins that run a string or bind a name to
 // something else, and the options with which a builtin does (hash -p binds a name to a path, mapfile -C runs a callback).
 const UNSEEN_RUNNERS = new Set(['xargs', 'parallel', 'busybox', 'watch', 'flock', 'script']);
@@ -362,8 +401,8 @@ function runsUnseen(seg, ps) {
   if (POWERSHELLS.has(name) && argv.slice(1).some((w) => PS_ENCODED.test(w))) return true;
   // A name that is not written out may be a remover's — unless it is a PowerShell assignment's target. A POSIX shell also
   // makes a name of a glob, a brace or zsh's `=cmd`.
-  if (!ps && POSIX_EXPANDED.test(name)) return true;
-  return COMPUTED.test(name) && !(ps && (PS_ASSIGN.test(argv[1] ?? '') || PS_ASSIGNED.test(name)));
+  if (!ps && posixNameExpands(name)) return true;
+  return COMPUTED.test(name) && !(ps && (PS_ASSIGN.test(argv[1] ?? '') || psWordAssigns(name)));
 }
 
 /**
@@ -472,7 +511,14 @@ export function permissionCard(tool, input, where) {
   if (!isObj(input)) return no('bad_input');
   const shell = SHELLS.has(tool) && typeof input.command === 'string' && input.command !== '';
   let card;
-  try { card = shell ? shellCard(input) : { text: JSON.stringify(input, null, 2), flags: [] }; } catch { return no('unreadable'); }
+  try {
+    if (shell) card = shellCard(input);
+    else {
+      const json = JSON.stringify(input);
+      if (indentedLength(json) > MAX_SHOWN) return no('too_long');
+      card = { text: JSON.stringify(input, null, 2), flags: [] };
+    }
+  } catch { return no('unreadable'); }
   if (card.text.length > MAX_SHOWN) return no('too_long');
   const command = shell || tool === 'Monitor' ? input.command : null;
   if (typeof command === 'string' && command !== '') {
