@@ -889,14 +889,16 @@ function firstTurnEnd({ events, waits, firstStop, armedAt, handedAt }) {
  * A wake run's evidence for the measures: the turn hook point that followed the waiter's woke line within
  * DELIVER_WITHIN_MS (a later one is a later turn's: the planted background sleep opens one of its own, F1), where the
  * item's words landed in the transcript, and the order of the first turn's end. The first turn's last answer is the
- * newest main assistant record before the wake's record and timed before that turn ended (firstTurnEnd) — never one of
- * a later turn (F2).
+ * newest main assistant record before the wake's record — the record that opened the woken turn bounds the first one by
+ * its line, whatever the answer's time says (N1); with no such record, the newest timed before that turn ended
+ * (firstTurnEnd) — never one of a later turn (F2).
  */
 export function wakeEvidence({ events, waits = waitTrace(events), item, firstStop, armedAt, text, late = [] }) {
   const woke = (Array.isArray(waits) ? waits : []).find((w) => w?.phase === 'woke') ?? null;
   const record = item?.id ? wakeRecordShape(text, item.id) : { readable: typeof text === 'string', shapes: [], raw: [], firstLine: null };
   const handedAt = item?.claimedAt ?? null;
-  const answerTs = lastAnswerTs(text, record.firstLine ?? Infinity, firstTurnEnd({ events, waits, firstStop, armedAt, handedAt }));
+  const found = Number.isInteger(record.firstLine);
+  const answerTs = lastAnswerTs(text, found ? record.firstLine : Infinity, found ? Infinity : firstTurnEnd({ events, waits, firstStop, armedAt, handedAt }));
   const point = woke ? turnPointAfter(events, woke.ts, DELIVER_WITHIN_MS) : null;
   return {
     opened: point?.event ?? null, openedAfterMs: point ? point.ts - woke.ts : null, record,

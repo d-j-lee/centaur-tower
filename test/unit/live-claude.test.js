@@ -2455,3 +2455,22 @@ test('the interactive wake step carries the woken turn, the wake record\'s log l
   assert.equal(v.verdict, 'pass');
   assert.equal(v.facts.measures, 'rewake=pass record=pass(prompt) order=pass ppid=pass endKey=pass');
 });
+
+test('where the wake\'s record is found, the first turn\'s last answer is the newest record before it — even one timed after the hand-over (N1)', () => {
+  const at = (ms) => new Date(ms).toISOString();
+  const s = 1000;
+  // The Stop's hook ran at 100 s; the script handed the wake over at 110 s; the turn's last answer record carries 112 s;
+  // the wake's own record follows. The order measure must read the 112 s answer: the Stop came first.
+  const text = [
+    { type: 'user', message: { role: 'user', content: 'sleep, then OK' }, timestamp: at(90 * s) },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'working' }], stop_reason: 'tool_use' }, timestamp: at(95 * s) },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn' }, timestamp: at(112 * s) },
+    { type: 'user', message: { role: 'user', content: wakeText([{ id: 'd1', text: 'Reply with exactly WOKE.' }], null) }, timestamp: at(115 * s) },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'WOKE' }], stop_reason: 'end_turn' }, timestamp: at(120 * s) },
+  ].map((r) => JSON.stringify(r)).join('\n');
+  const events = [{ ts: 100 * s, event: 'Stop' }, { ts: 101 * s, event: PROTOCOL.waitTelemetry, phase: 'armed' }];
+  const item = { id: 'd1', status: 'delivered', via: PROTOCOL.wakeVia, claimedAt: 110 * s };
+  const e = wakeEvidence({ events, item, firstStop: 100 * s, armedAt: 101 * s, text, late: [] });
+  assert.deepEqual(e.record.shapes, ['prompt']);
+  assert.deepEqual([e.order.answerAfterStopMs, e.order.stopFirst], [12 * s, true]);
+});
