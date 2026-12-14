@@ -30,7 +30,7 @@ Claude Code로 일하는 사람이면 직군과 상관없이 쓴다. Claude Code
 - 길을 잘못 든 턴을, 그 세션의 터미널을 찾아가지 않고 멈추고 싶다.
 - 자리를 비웠다 돌아와, 그사이 무엇이 바뀌었고 무엇부터 볼지 알고 싶다.
 
-하지 않는 것도 있다. 관제탑은 세션이 도는 그 PC에서 그 PC의 기록을 읽는다. 다른 사람의 PC나 claude.ai의 클라우드 세션을 원격으로 보지 않고, Claude Code를 감싸거나 고치지 않는다(관제탑이 `claude`를 띄우는 것은 사람이 켜고 부른 [보좌 세션](#처음부터-켜져-있는-것과-꺼져-있는-것)의 `claude -p` 한 번뿐이다). Claude Code가 없어도 [데모](#설치와-첫-실행)로 먼저 볼 수 있다.
+하지 않는 것도 있다. 관제탑은 세션이 도는 그 PC에서 그 PC의 기록을 읽는다. 다른 사람의 PC나 claude.ai의 클라우드 세션을 원격으로 보지 않고, Claude Code를 감싸거나 고치지 않는다(관제탑이 `claude`를 직접 띄우는 것은 사람이 켜고 부른 [보좌 세션](#처음부터-켜져-있는-것과-꺼져-있는-것)의 `claude -p` 한 번뿐이다. 켜 둔 터미널 열기 링크는 사람이 고르면 Claude Code의 딥 링크 처리기가 새 터미널에 `claude`를 연다). Claude Code가 없어도 [데모](#설치와-첫-실행)로 먼저 볼 수 있다.
 
 ## 시작하기
 
@@ -52,7 +52,7 @@ claude plugin marketplace add d-j-lee/centaur-tower
 claude plugin install centaur@centaur-tower
 ```
 
-- **ZIP과 git.** 관제탑은 런타임 의존성이 없어 ZIP을 풀기만 하면 돈다. git도 npm 설치도 필요 없다. ZIP으로 받는 길은 Linux에서 `git archive`로 만든 ZIP으로만 돌려 봤고, GitHub에서 받은 ZIP으로는 재지 않았다. 받은 폴더의 관제탑과 Claude Code가 받아 둔 플러그인은 같은 판이어야 한다. 다르면 점검의 Hook version 줄이 알린다.
+- **ZIP과 git.** 관제탑은 런타임 의존성이 없어 ZIP을 풀기만 하면 돈다. git도 npm 설치도 필요 없다. ZIP으로 받는 길은 Linux에서 `git archive`로 만든 ZIP으로만 돌려 봤고, GitHub에서 받은 ZIP으로는 재지 않았다([마지막 결과](docs/VERIFICATION.md#마지막-결과)). 받은 폴더의 관제탑과 Claude Code가 받아 둔 플러그인은 같은 판이어야 한다. 다르면 점검의 Hook version 줄이 알린다.
 - **데모**는 내 관제탑과 같은 7373 포트를 쓰므로 켜 둔 채로는 3단계가 뜨지 않는다(`--port`로 바꿀 수 있다).
 - **링크.** `--open` 없이 띄우면 터미널에 한 번만 쓰이는 링크가 10분짜리로 찍힌다. 브라우저가 열리지 않거나 브라우저가 다른 기계에 있으면(WSL, SSH, 컨테이너) `--open` 없이 띄우고 그 링크를 연다. 새 링크는 관제탑을 띄운 터미널에서 `t`와 Enter, 이어 5초 안에 화면이 말한 페이지 링크의 숫자와 Enter다. 숫자는 그때마다 바뀐다([관제탑을 띄우면](docs/GUIDE.md#관제탑을-띄우면)).
 
@@ -74,16 +74,16 @@ claude plugin install centaur@centaur-tower
 |---|---|---|
 | 데모 | 임시 디렉터리 하나. 끝날 때 지운다. `~/.claude`와 `~/.centaur`는 건드리지 않는다 | Ctrl-C |
 | 관제탑 | `~/.claude`는 읽기만 한다. 상태 디렉터리(`~/.centaur`)에 관제탑의 주소, 한눈 파일, 데스크의 저널을 쓴다. 저널에는 사람이 쓴 지시 · 북극성 · 메모와 승인 요청의 명령이 글 그대로 남는다. 기본으로 `127.0.0.1:7373`에서만 듣는다 | Ctrl-C. 상태 디렉터리는 손으로 지운다 |
-| 플러그인 | 설치한 뒤 여는 모든 세션에서 훅이 돈다. 관제탑이 꺼져 있어도 북극성(세션의 첫 요청)을 다시 넣고, Windows Terminal에서는 탭에 진행 표시를 낸다. 훅의 기록은 상태 디렉터리에 쓰고, 프롬프트와 명령은 길이와 해시만 남긴다 | GUIDE의 [플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면) 표 |
-| 상태 줄 | `--setup`은 설정 파일을 고치지 않는다. 넣은 뒤에는 Claude Code가 상태 줄에 준 값(컨텍스트, 비용 같은 것)과 Node의 컴파일 캐시(`compile-cache`)를 상태 디렉터리에 둔다 | 넣은 `statusLine` 항목을 뺀다 |
+| 플러그인 | 설치한 뒤 여는 모든 세션에서 훅이 돈다. 관제탑이 꺼져 있어도 북극성(세션의 첫 요청)을 다시 넣고, Windows Terminal에서는 탭에 진행 표시를 낸다. 관제탑이 떠 있으면 내장 규칙 열 가지에 걸린 명령이 실행 전에 멈춘다. 보는 사람이 없으면 터미널이 묻고, 헤드리스 세션(`claude -p`)이면 거부가 된다([승인 게이트](docs/GUIDE.md#승인-게이트)). 훅의 기록은 상태 디렉터리에 쓰고, 프롬프트와 명령은 길이와 해시만 남긴다 | GUIDE의 [플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면) 표 |
+| 상태 줄 | `--setup`은 설정 파일을 고치지 않는다. `statusline`은 돌 때마다(`--setup` 포함) 상태 디렉터리가 있으면 거기에 Node의 컴파일 캐시(`compile-cache`)를 둔다. 넣은 뒤에는 Claude Code가 상태 줄에 준 값(컨텍스트, 비용 같은 것)도 상태 디렉터리에 둔다 | 넣은 `statusLine` 항목을 뺀다 |
 | `npm i -g .` | 받은 폴더를 가리키는 링크 | [지우기](docs/GUIDE.md#지우기) |
 
 하나하나 지우는 법은 GUIDE의 [지우기](docs/GUIDE.md#지우기)에 모여 있다.
 
 ### 갱신
 
-- **관제탑.** ZIP이면 관제탑을 끄고 옛 폴더를 지운 뒤 같은 자리에 새로 푼다. 다른 자리에 풀었으면 그 폴더에서 `npm i -g .`를 다시 치고, `statusline --setup`이 찍는 조각을 다시 넣는다. 둘 다 받은 폴더의 경로를 쥐고 있다. 체크아웃이면 `git pull`이다.
-- **플러그인.** 갱신하는 두 줄은 GUIDE의 [플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면) 표에 있다. 열려 있는 세션은 갱신 전의 훅으로 돌므로 그 세션에서 `/reload-plugins`를 치거나 새 세션을 연다.
+- **관제탑.** ZIP이면 관제탑을 끄고 옛 폴더를 지운 뒤 같은 자리에 새로 푼다. Releases의 ZIP은 폴더 이름에 판이 붙어 있으니, 같은 자리로 하려면 새 폴더를 옛 폴더의 이름으로 바꾼다. 다른 자리에 풀었으면 그 폴더에서 `npm i -g .`를 다시 치고, `statusline --setup`이 찍는 조각을 다시 넣는다. 둘 다 받은 폴더의 경로를 쥐고 있다. 체크아웃이면 `git pull`이다.
+- **플러그인.** 갱신하는 두 줄은 GUIDE의 [플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면) 표에 있다. Releases의 판에 고정해 넣었으면 그 두 줄로는 고정한 판에 머문다. 마켓플레이스 등록을 지우고 새 태그로 다시 더한 뒤 다시 설치한다(같은 곳). 열려 있는 세션은 갱신 전의 훅으로 돌므로 그 세션에서 `/reload-plugins`를 치거나 새 세션을 연다.
 - 관제탑과 플러그인의 판이 어긋나면 `doctor`의 Hook version 줄이 알린다.
 
 ### 다음에 해 볼 것
@@ -113,7 +113,7 @@ claude plugin install centaur@centaur-tower
 <summary><b>Windows</b>: PowerShell, Windows Terminal</summary>
 
 - 설정 디렉터리는 `%USERPROFILE%\.claude`, 상태 디렉터리는 `%USERPROFILE%\.centaur`다.
-- 관제탑을 `--home`으로 다른 상태 디렉터리에 띄우면, Claude Code를 띄우는 셸에도 같은 경로를 준다: `$env:CENTAUR_HOME = 'D:\centaur-state'`.
+- 관제탑을 `--home`으로 다른 상태 디렉터리에 띄우면, Claude Code를 띄우는 셸에도 같은 경로를 준다: `$env:CENTAUR_HOME = 'D:\centaur-state'`. 이 줄은 그 PowerShell 창에서만 간다. 늘 쓰려면 사용자 환경 변수로 둔다: `setx CENTAUR_HOME D:\centaur-state`(그 뒤에 새로 연 터미널부터), 또는 Windows 설정의 환경 변수 창.
 - 플러그인의 훅은 `node`와 스크립트 경로로 부른다. Claude Code의 문서는 이 모양이 Windows에서도 된다고 한다(`node.exe`가 실제 실행 파일이라서).
 - 플러그인을 설치하면 Windows Terminal의 탭이 작업 중에 돌고, 나를 부르면 노란 표시가 된다. VS Code의 터미널에서는 내지 않는다([탭 진행 표시](docs/GUIDE.md#탭-진행-표시)).
 - Windows에서 돌려 본 것은 CI 러너의 검사, 터미널 그림, E2E뿐이다. 실제 Windows 데스크톱의 Claude Code, PowerShell 사용자 셸, Windows Terminal, `winget` 설치, 터미널 열기 링크는 돌리지 않았다([플랫폼](docs/VERIFICATION.md#플랫폼)).
@@ -158,7 +158,7 @@ d-j-lee/centaur-tower 저장소의 README "시작하기"를 따라 이 PC에 Cen
 
 ## 팀에 퍼뜨리기
 
-동료들이 같은 저장소에서 받아 쓰게 하는 길이다. 관제탑은 각자 자기 PC에서 [시작하기](#시작하기)의 1–3단계로 받아 띄우고, 플러그인은 아래 방법으로 나눈다. 팀이 함께 쓰는 저장소가 없으면 각자 4단계로 넣는다. 이 절의 명령과 설정은 문서에 적힌 대로이고, 우리가 돌려 본 것은 아니다. Claude Code 쪽 사실과 그 근거는 [GROUND-TRUTH §3](docs/GROUND-TRUTH.md#3-훅)에, 돌려 본 범위는 [이 판을 믿어도 되나](docs/VERIFICATION.md#이-판을-믿어도-되나)에 있다.
+동료들이 같은 저장소에서 받아 쓰게 하는 길이다. 관제탑은 각자 자기 PC에서 [시작하기](#시작하기)의 1–3단계로 받아 띄우고, 플러그인은 아래 방법으로 나눈다. 팀이 함께 쓰는 저장소가 없으면 각자 4단계로 넣는다. 이 절의 명령과 설정은 문서에 적힌 대로이고, 우리가 돌려 본 것은 아니다. 마켓플레이스 원천, 갱신, 관리 설정의 Claude Code 쪽 사실과 그 근거는 [GROUND-TRUTH §3](docs/GROUND-TRUTH.md#3-훅)에 있고, 저장소 설정의 동작은 Claude Code 문서(plugins/org, plugins/install)를 따랐다. 돌려 본 범위는 [이 판을 믿어도 되나](docs/VERIFICATION.md#이-판을-믿어도-되나)에 있다.
 
 ### 사내 GitHub로 옮길 때
 
@@ -195,7 +195,8 @@ claude plugin marketplace add https://<사내 호스트>/<org>/centaur-tower.git
 ```
 
 - 그 폴더를 믿는다고 한 사람에게 마켓플레이스가 등록된다. 믿지 않은 폴더에서는 말없이 무시된다.
-- 설치까지 저절로 되지는 않는다. 각자 그 저장소에서 `claude plugin install centaur@centaur-tower --scope project`를 친다.
+- `enabledPlugins`는 이 저장소에서 플러그인을 켜 두기만 하고 받아 오지는 않는다. 각자 그 저장소의 클론마다 `claude plugin install centaur@centaur-tower --scope project`를 한 번 친다.
+- 이 설치도 같은 항목을 그 저장소의 `.claude/settings.json`에 적는다. 문서는 그 파일을 커밋하는 파일로 적는다. 위처럼 이미 커밋해 두었으면 같은 항목이고, 파일이 실제로 다시 쓰이는지는 돌려 보지 않았다.
 - 동료의 사본이 저절로 갱신되게 하려면 마켓플레이스 항목에 `"autoUpdate": true`를 더한다(`"centaur-tower": { "source": { … }, "autoUpdate": true }`, [플러그인 갱신](docs/GROUND-TRUTH.md#플러그인-갱신)). 손으로 갱신하는 줄은 GUIDE의 [플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면) 표에 있다.
 
 ### 관리 설정
@@ -204,24 +205,26 @@ claude plugin marketplace add https://<사내 호스트>/<org>/centaur-tower.git
 
 ## 처음부터 켜져 있는 것과 꺼져 있는 것
 
-넓게 닿는 기능은 꺼진 채로 온다. 멈춤 · 관제탑에서 답하기 · 쉬는 세션 깨우기 · 터미널 열기 링크는 실제 Claude Code에서 아직 돌려 보지 않았고, 깨우기가 꺼져 있는 까닭의 하나가 그것이다([이 판을 믿어도 되나](docs/VERIFICATION.md#이-판을-믿어도-되나)).
+넓게 닿는 기능은 꺼진 채로 온다. 꺼 둔 까닭은 아래 표의 끝 칸에 있다.
+
+이 판(0.5.0)의 훅은 실제 Claude Code에서 돌려 보지 않았다. 켜져 있는 멈춤도 꺼져 있는 답하기 · 깨우기, 그리고 터미널 열기 링크와 함께 실제 Claude Code에서 한 번도 돌지 않았다. 켜져 있는 북극성 · 지시 · 승인 게이트도 이 판의 훅으로는 재지 않았고, 마지막 실측은 0.3.0 전의 코드로 지시와 게이트를 본 것이다([이 판을 믿어도 되나](docs/VERIFICATION.md#이-판을-믿어도-되나)).
 
 켜고 끄는 것은 상태 디렉터리의 정책 파일 `config.json`(Windows `%USERPROFILE%\.centaur\config.json`, 그 밖 `~/.centaur/config.json`)이다. 처음에는 없으니 만들고, 바꿀 키만 적는다. Windows PowerShell에서 `notepad $env:USERPROFILE\.centaur\config.json`을 치면 메모장이 새 파일을 만들지 묻는다(폴더는 관제탑을 한 번 띄운 뒤에 생긴다). 표의 `answer.questions`는 파일에서 `answer` 안의 `questions`다(아래 예). 훅이 다음에 돌 때부터 따른다. 키마다의 뜻과 범위는 GUIDE의 [정책](docs/GUIDE.md#정책)에 있다.
 
-| 기능 | 처음 | 키 | 무엇이 되나 |
-|---|---|---|---|
-| 보기 | 켜짐 | — | 구역과 신호, 흐름, 검증, 마지막으로 본 뒤. 플러그인 없이 된다 |
-| 북극성 일깨움 | 켜짐 | `northStar.*` | 5번째 프롬프트마다, 압축과 재개 뒤에 세션의 목표를 다시 넣는다. 관제탑이 꺼져 있으면 첫 요청으로 한다 |
-| 지시 전달 | 켜짐 | `directives.*` | 남긴 지시를 다음 훅 지점에 넣는다. 턴 끝 지시는 사람의 프롬프트 한 번 뒤 하나까지 이어 간다 |
-| 승인 게이트 | 켜짐 | `gate.*` | 되돌리기 어려운 명령(내장 규칙 열 가지)이 실행 전에 멈춘다. 허용은 브레이크만 풀고 권한을 주지 않는다(`gate.approveGrants: false`). 아무도 관제탑을 보고 있지 않으면 터미널에서 묻는다(`gate.whenUnwatched: "ask"`) |
-| 멈춤 | 켜짐 | — | 덱의 "■ 이 턴 멈추기"(키 `X`, 관제 터미널에서도 `X`)가 다음 훅 지점에서 턴을 끝낸다([멈추기](docs/GUIDE.md#멈추기)) |
-| 세션 얼굴 | 켜짐 | 머리글의 "보기" | 세션마다 그 일의 갈래 얼굴. 끈 것은 그 브라우저에만 남는다 |
-| 관제탑에서 답하기 | 꺼짐 | `answer.questions`, `answer.plans`, `answer.permissions` | 켠 종류만 관제탑의 띠에 와서 거기서 답한다: 질문(`AskUserQuestion`), 계획 승인(`ExitPlanMode`), Claude Code 자신의 권한 확인(그 호출 한 번만). 보는 사람이 없거나 2분(`answer.timeoutSec`) 안에 답이 없으면 터미널이 묻는다. MCP 도구의 권한 확인과 대부분의 지우기 명령은 Claude Code가 사람에게 남기는 확인일 수 있어 관제탑에 올리지 않고 터미널에서만 묻는다. 지우기는 지우기만 든 줄이 작업 폴더 안의 상대 경로를 지울 때만 관제탑에 온다([관제탑에서 답하기](docs/GUIDE.md#관제탑에서-답하기)) |
-| 쉬는 세션 깨우기 | 꺼짐 | `wake.enabled` | 턴을 끝내고 쉬는 세션에 지시 칸의 "깨워서 보내기"로 지시를 바로 전한다. Claude Code 2.1.345 이상, 턴이 끝난 뒤 60분(`wake.windowMinutes`), 한 번에 8세션(`wake.maxSessions`)까지. 그동안 쉬는 세션마다 node 프로세스 하나가 관제탑을 기다린다([쉬는 세션 깨우기](docs/GUIDE.md#쉬는-세션-깨우기)) |
-| 터미널 열기 링크 | 꺼짐 | 머리글 "보기"의 "이 브라우저는 관제탑과 같은 컴퓨터에 있음" (`terminal.launch`는 `"auto"`) | 닫힌 세션 곁에 "터미널에서 다시 열기", 풀의 초안 곁에 "새 터미널에서 시작"이 선다. Claude Code의 딥 링크가 새 터미널을 열고 글을 채우며, Enter는 사람이 누른다. 스위치는 브라우저마다 따로다. `terminal.launch: "off"`면 어디에도 서지 않는다([터미널 열기](docs/GUIDE.md#터미널-열기)) |
-| 보좌 세션 | 꺼짐 | `assist.enabled` | 사람이 부를 때 가린 요약을 도구 없는 `claude -p`에 한 번 보내 의견을 받는다. 돈이 들고, 한 번에 0.5달러까지다(`assist.maxUsdPerRun`, [보좌 세션](docs/GUIDE.md#보좌-세션)) |
-| 가려진 탭도 보는 사람 | 꺼짐 | `gate.waitForNotified` | 알림을 켠 가려진 관제탑 탭이 있으면 승인 요청과 켠 답 요청이 터미널로 가지 않고 관제탑에서 기다린다 |
-| 루프백 밖에서 | 꺼짐 | `workspace.remote`, `assist.remote` | 관제탑이 루프백 밖에서 들을 때도 세션이 쓴 파일을 보여 주고 보좌 세션을 부른다 |
+| 기능 | 처음 | 키 | 무엇이 되나 | 꺼 둔 까닭 |
+|---|---|---|---|---|
+| 보기 | 켜짐 | — | 구역과 신호, 흐름, 검증, 마지막으로 본 뒤. 플러그인 없이 된다 | — |
+| 북극성 일깨움 | 켜짐 | `northStar.*` | 5번째 프롬프트마다, 압축과 재개 뒤에 세션의 목표를 다시 넣는다. 관제탑이 꺼져 있으면 첫 요청으로 한다 | — |
+| 지시 전달 | 켜짐 | `directives.*` | 남긴 지시를 다음 훅 지점에 넣는다. 턴 끝 지시는 사람의 프롬프트 한 번 뒤 하나까지 이어 간다 | — |
+| 승인 게이트 | 켜짐 | `gate.*` | 되돌리기 어려운 명령(내장 규칙 열 가지)이 실행 전에 멈춘다. 허용은 브레이크만 풀고 권한을 주지 않는다(`gate.approveGrants: false`). 아무도 관제탑을 보고 있지 않으면 터미널에서 묻는다(`gate.whenUnwatched: "ask"`) | — |
+| 멈춤 | 켜짐 | — | 덱의 "■ 이 턴 멈추기"(키 `X`, 관제 터미널에서도 `X`)가 다음 훅 지점에서 턴을 끝낸다([멈추기](docs/GUIDE.md#멈추기)) | — |
+| 세션 얼굴 | 켜짐 | 머리글의 "보기" | 세션마다 그 일의 갈래 얼굴. 끈 것은 그 브라우저에만 남는다 | — |
+| 관제탑에서 답하기 | 꺼짐 | `answer.questions`, `answer.plans`, `answer.permissions` | 켠 종류만 관제탑의 띠에 와서 거기서 답한다: 질문(`AskUserQuestion`), 계획 승인(`ExitPlanMode`), Claude Code 자신의 권한 확인(그 호출 한 번만). 보는 사람이 없거나 2분(`answer.timeoutSec`) 안에 답이 없으면 터미널이 묻는다. MCP 도구의 권한 확인과 대부분의 지우기 명령은 Claude Code가 사람에게 남기는 확인일 수 있어 관제탑에 올리지 않고 터미널에서만 묻는다. 지우기는 지우기만 든 줄이 작업 폴더 안의 상대 경로를 지울 때만 관제탑에 온다([관제탑에서 답하기](docs/GUIDE.md#관제탑에서-답하기)) | 관제탑의 답이 세션에 그대로 쓰이고, 가짜 관제탑의 답도 그렇다([보안](#보안)). 실제 Claude Code에서 재지 않았다 |
+| 쉬는 세션 깨우기 | 꺼짐 | `wake.enabled` | 턴을 끝내고 쉬는 세션에 지시 칸의 "깨워서 보내기"로 지시를 바로 전한다. Claude Code 2.1.345 이상, 턴이 끝난 뒤 60분(`wake.windowMinutes`), 한 번에 8세션(`wake.maxSessions`)까지. 그동안 쉬는 세션마다 node 프로세스 하나가 관제탑을 기다린다([쉬는 세션 깨우기](docs/GUIDE.md#쉬는-세션-깨우기)) | 실제 Claude Code에서 재지 않았다. 가짜 관제탑도 쉬는 세션에 턴을 열 수 있다 |
+| 터미널 열기 링크 | 꺼짐 | 머리글 "보기"의 "이 브라우저는 관제탑과 같은 컴퓨터에 있음" (`terminal.launch`는 `"auto"`) | 닫힌 세션 곁에 "터미널에서 다시 열기", 풀의 초안 곁에 "새 터미널에서 시작"이 선다. Claude Code의 딥 링크가 새 터미널을 열고 글을 채우며, Enter는 사람이 누른다. 스위치는 브라우저마다 따로다. `terminal.launch: "off"`면 어디에도 서지 않는다([터미널 열기](docs/GUIDE.md#터미널-열기)) | 링크는 누른 컴퓨터에서 열리는데, 그곳이 관제탑의 컴퓨터인지는 보는 사람만 안다 |
+| 보좌 세션 | 꺼짐 | `assist.enabled` | 사람이 부를 때 가린 요약을 도구 없는 `claude -p`에 한 번 보내 의견을 받는다. 한 번에 0.5달러까지다(`assist.maxUsdPerRun`, [보좌 세션](docs/GUIDE.md#보좌-세션)) | 돈이 들고, 가린 요약이 이 PC를 떠나 Claude Code가 쓰는 계정과 API로 간다 |
+| 가려진 탭도 보는 사람 | 꺼짐 | `gate.waitForNotified` | 알림을 켠 가려진 관제탑 탭이 있으면 승인 요청과 켠 답 요청이 터미널로 가지 않고 관제탑에서 기다린다 | 사람이 실제로 없으면 걸린 세션이 기다림(기본 2분)만큼 멈췄다가 터미널로 간다 |
+| 루프백 밖에서 | 꺼짐 | `workspace.remote`, `assist.remote` | 관제탑이 루프백 밖에서 들을 때도 세션이 쓴 파일을 보여 주고 보좌 세션을 부른다 | 그 포트에 닿고 링크를 가진 다른 기계에 세션이 쓴 파일과 돈이 드는 실행이 열린다 |
 
 예를 들어 질문에 관제탑에서 답하고 쉬는 세션을 깨우려면 정책 파일이 이렇다.
 
@@ -240,7 +243,7 @@ claude plugin marketplace add https://<사내 호스트>/<org>/centaur-tower.git
 | PowerShell에서 `npm`을 치면 `npm.ps1` 파일을 로드할 수 없다고 한다 | PowerShell의 실행 정책이 스크립트를 막는다 | `npm` 대신 `npm.cmd`로 친다(`npm.cmd i -g .`). Windows 데스크톱에서 돌려 보지는 않았다 |
 | `claude` 명령이 없다 | Claude Code가 이 PC에 없거나 `PATH`에 없다 | Claude Code를 먼저 설치한다. 관제탑과 데모는 `claude` 없이도 뜨지만 내 세션과 플러그인에는 필요하다. `doctor --integrations`의 claude command 줄이 찾은 곳을 말한다 |
 | 회사 네트워크에서 `git clone`이나 마켓플레이스 등록이 막힌다 | 프록시나 방화벽이 GitHub의 git 접속을 막는다 | 관제탑은 브라우저로 ZIP을 받는다. 플러그인은 아래 줄, 또는 [사내 GitHub로 옮길 때](#사내-github로-옮길-때) |
-| 플러그인 설치가 안 된다 | 마켓플레이스에 닿지 않거나 설치가 실패했다 | `claude --plugin-dir <받은 폴더>`로 한 세션에서 시험한다(경로에 빈칸이 있으면 따옴표로 감싼다). 받은 폴더를 마켓플레이스로 더할 수도 있다: `claude plugin marketplace add <받은 폴더>`(문서, 돌려 보지 않았다). [플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면) |
+| 플러그인 설치가 안 된다 | 마켓플레이스에 닿지 않거나 설치가 실패했다 | `claude --plugin-dir <받은 폴더>`로 시험한다(경로에 빈칸이 있으면 따옴표로 감싼다). 이 깃발은 그것으로 띄운 세션에만 들므로 띄울 때마다 준다. 받은 폴더를 마켓플레이스로 더할 수도 있다: `claude plugin marketplace add <받은 폴더>` 다음 `claude plugin install centaur@centaur-tower`(문서, 돌려 보지 않았다). [플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면) |
 | 랙이 비어 있다 | 관제탑이 다른 설정 디렉터리를 읽는다, 또는 이 PC에서 Claude Code를 아직 쓰지 않았다 | `doctor`가 읽는 디렉터리를 말한다. `--root`나 `CLAUDE_CONFIG_DIR`로 맞춘다 |
 | 관제탑이 뜨지 않는다 | 데모나 다른 관제탑이 포트나 상태 디렉터리를 쓰고 있다 | 그것을 Ctrl-C로 끄거나 `--port`로 바꾼다. 한 상태 디렉터리에는 관제탑이 하나만 뜬다 |
 | 페이지가 잠겼다, 링크가 열리지 않는다 | 링크는 한 번만 열린다(찍힌 링크는 10분, `--open`이 넘긴 것은 30초까지). 관제탑을 다시 띄우면 토큰도 바뀐다 | 관제탑 터미널에서 `t`와 Enter, 이어 5초 안에 화면이 말한 페이지 링크의 숫자와 Enter([예](#설치와-첫-실행)) |
@@ -624,16 +627,16 @@ MIT. 벤더링한 Preact, htm, B612의 라이선스는 [web/vendor/README.md](we
 
 Centaur Tower is a local control tower for one person supervising Claude Code: many sessions, or one long session that fans out into subagents, workflows and background tasks. As sessions multiply and stretch, the bottleneck is no longer the model but one person's attention, and the tower translates between the two. Like an air traffic controller, it flies nothing.
 
-**When it helps.** You run several sessions and lose track of which one waits for you; one session spreads over hours of subagents and background work; you want to see force pushes, recursive deletes, merges and publishing before they run; a turn went the wrong way and you want to stop it without hunting for its terminal; you come back and want to know what changed and what to look at first. It does not watch other people's machines or claude.ai cloud sessions remotely, and it neither wraps nor replaces Claude Code: the only `claude` it starts is the assisting session's one `claude -p`, when you have turned it on and ask. The demo needs no Claude Code at all.
+**When it helps.** You run several sessions and lose track of which one waits for you; one session spreads over hours of subagents and background work; you want to see force pushes, recursive deletes, merges and publishing before they run; a turn went the wrong way and you want to stop it without hunting for its terminal; you come back and want to know what changed and what to look at first. It does not watch other people's machines or claude.ai cloud sessions remotely, and it neither wraps nor replaces Claude Code: the only `claude` it starts itself is the assisting session's one `claude -p`, when you have turned it on and ask, and a terminal link you have turned on has Claude Code's deep-link handler open `claude` in a new terminal once you choose it. The demo needs no Claude Code at all.
 
 - **See.** It reads the files Claude Code already writes, shows each session as a strip in one of four bays (needs you, working, your turn, idle) with its most urgent signal first, counts what changed since you last looked, and calls a change verified only from checks that actually ran and their exit codes.
 - **Steer.** With the bundled plugin, whose hooks run inside each session and ask the tower at the next hook point, it reminds each session of its goal after compaction and resume, and delivers the directives you leave. Turned on in the policy, it also wakes a resting session to hand it a directive at once, and lets you answer questions, plan approvals and permission checks from the tower.
 - **Stop.** It holds hard-to-undo commands (force pushes, recursive deletes, merges, publishing) until you decide, with the session's goal beside the command. An approval only lifts this brake and never grants a permission by default; silence is not consent, and an undecided request goes back to Claude Code's own permission prompt. You can also stop a turn from the tower: the hook takes the stop at the next hook point.
 
-**Start** (the same commands in PowerShell and in a macOS or Linux shell). Node 22 or newer (`node --version`; on Windows `winget install OpenJS.NodeJS.LTS`). Get the code either as a ZIP — Code → Download ZIP on this page, or the source zip of the v0.5.0 release; nothing else to install, as there are no runtime dependencies — or with `git clone https://github.com/d-j-lee/centaur-tower.git`. In the folder that holds `bin`, `docs` and `README.md`: `node bin/centaur.js demo --open` for a generated fleet (stop it with Ctrl-C: it uses the same port as your own tower), `node bin/centaur.js tower --open` for your own sessions, `claude plugin marketplace add d-j-lee/centaur-tower` followed by `claude plugin install centaur@centaur-tower` for the hooks (as Claude Code's documents give it; we have not run this install path, and every live run used `--plugin-dir`), and `node bin/centaur.js doctor --integrations` to check the setup. If you took the release zip, pin the plugin to the same version: that line, with updating and removing, is in the guide's [plugin section](docs/GUIDE.md#플러그인-세션에-개입하려면). Run the tower on the machine or container where the sessions run, since it reads that `~/.claude` and the hooks find it through that state directory: inside WSL for WSL sessions, and on a remote machine reached with `ssh -L 7373:127.0.0.1:7373` (start it without `--open` and open the printed link). A claude.ai cloud session cannot host it; there the plugin's glance and snapshot skills stand in, untested. The tables under [Start](#시작하기) and [Troubleshooting](#막히면) give the expected result of each step and what to do when one fails, in Korean.
+**Start** (the same commands in PowerShell and in a macOS or Linux shell). Node 22 or newer (`node --version`; on Windows `winget install OpenJS.NodeJS.LTS`). Get the code either as a ZIP — Code → Download ZIP on this page, or the source zip of the v0.5.0 release; nothing else to install, as there are no runtime dependencies — or with `git clone https://github.com/d-j-lee/centaur-tower.git`. In the folder that holds `bin`, `docs` and `README.md`: `node bin/centaur.js demo --open` for a generated fleet (stop it with Ctrl-C: it uses the same port as your own tower), `node bin/centaur.js tower --open` for your own sessions, `claude plugin marketplace add d-j-lee/centaur-tower` followed by `claude plugin install centaur@centaur-tower` for the hooks (as Claude Code's documents give it; we have not run this install path, and every live run used `--plugin-dir`), and `node bin/centaur.js doctor --integrations` to check the setup. If you took the release zip, pin the plugin to the same version: that line, with updating and removing, is in the guide's [plugin section](docs/GUIDE.md#플러그인-세션에-개입하려면). A pinned install stays on its tag when you update it; to move, remove the marketplace, add it again with the new tag and install again. A release zip's folder carries the version in its name, so to keep the old place, rename the new folder to the old one's name. With the tower running, the plugin pauses commands that match the ten built-in rules before they run; with nobody watching, the terminal asks instead, and a headless `claude -p` session gets a denial. Run the tower on the machine or container where the sessions run, since it reads that `~/.claude` and the hooks find it through that state directory: inside WSL for WSL sessions, and on a remote machine reached with `ssh -L 7373:127.0.0.1:7373` (start it without `--open` and open the printed link). A claude.ai cloud session cannot host it; there the plugin's glance and snapshot skills stand in, untested. The tables under [Start](#시작하기) and [Troubleshooting](#막히면) give the expected result of each step and what to do when one fails, in Korean.
 
-**Rolling it out to a team**, per Claude Code's documents and not run by us: fork or mirror the repository to your company's GitHub (a GitHub Enterprise Server copy is made with `git clone --bare` and `git push --mirror`) and add it as a marketplace, on GitHub Enterprise Server with the full git URL; a private repository is fetched with each person's own git credentials. A team repository's `.claude/settings.json` can name the marketplace under `extraKnownMarketplaces` and the plugin under `enabledPlugins`: that registers the marketplace for whoever trusts the folder, and each person still runs `claude plugin install centaur@centaur-tower --scope project`. Add `"autoUpdate": true` to the marketplace entry for the copies to update themselves, and when you ship a changed fork, raise `version` in both `package.json` and `.claude-plugin/plugin.json`. The Claude Code facts behind this are in [GROUND-TRUTH §3](docs/GROUND-TRUTH.md#3-훅); see [팀에 퍼뜨리기](#팀에-퍼뜨리기).
+**Rolling it out to a team**, per Claude Code's documents and not run by us: fork or mirror the repository to your company's GitHub (a GitHub Enterprise Server copy is made with `git clone --bare` and `git push --mirror`) and add it as a marketplace, on GitHub Enterprise Server with the full git URL; a private repository is fetched with each person's own git credentials. A team repository's `.claude/settings.json` can name the marketplace under `extraKnownMarketplaces` and the plugin under `enabledPlugins`: that registers the marketplace for whoever trusts the folder, and since `enabledPlugins` does not download the plugin, each person still runs `claude plugin install centaur@centaur-tower --scope project` once per clone, which records the same entry in that repository's `.claude/settings.json`, a file the documents say you commit. Add `"autoUpdate": true` to the marketplace entry for the copies to update themselves, and when you ship a changed fork, raise `version` in both `package.json` and `.claude-plugin/plugin.json`. The Claude Code facts behind the marketplace sources, updates and managed settings are in [GROUND-TRUTH §3](docs/GROUND-TRUTH.md#3-훅), and the repository settings follow Claude Code's documents (plugins/org, plugins/install); see [팀에 퍼뜨리기](#팀에-퍼뜨리기).
 
-**On and off at first.** On: watching, north-star reminders, directives, the approval gate and stopping a turn. Off until you turn them on in the state directory's `config.json`: answering from the tower (`answer.questions`, `answer.plans`, `answer.permissions`), waking a resting session (`wake.enabled`, Claude Code 2.1.345 or newer), links that open a terminal (the page's "same computer" switch under View, per browser), and the assisting session (`assist.enabled`). Stopping, answering, waking and the terminal links have not yet run against a real Claude Code, which is one reason waking is off. Create the file if it is missing; a key written `answer.questions` is `{ "answer": { "questions": true } }` in it. The table is under [처음부터 켜져 있는 것과 꺼져 있는 것](#처음부터-켜져-있는-것과-꺼져-있는-것) and every key in the [guide](docs/GUIDE.md#정책).
+**On and off at first.** On: watching, north-star reminders, directives, the approval gate and stopping a turn. Off until you turn them on in the state directory's `config.json`: answering from the tower (`answer.questions`, `answer.plans`, `answer.permissions`), waking a resting session (`wake.enabled`, Claude Code 2.1.345 or newer), links that open a terminal (the page's "same computer" switch under View, per browser), the assisting session (`assist.enabled`), hidden tower tabs with notifications counting as a watcher (`gate.waitForNotified`), and the session's files and the assisting session when the tower listens beyond loopback (`workspace.remote`, `assist.remote`). Why each is off is in the table's last column: answering and waking have not been measured, the tower's answers take effect (a fake tower's too), and waking lets a fake tower open a turn; a terminal link opens on the computer you click, and only you know whether that is the tower's; the assisting session costs money and sends a redacted digest off the PC; a hidden tab with nobody behind it holds a gated session for the wait (2 minutes by default); beyond loopback, another machine with the port and a link reaches files and paid runs. This version's hooks have not run against a real Claude Code: stopping, which is on, has never run there, nor have answering, waking or the terminal links, and the north star, directives and gate, also on, have not been measured with this version's hooks; the last live run, on code from before 0.3.0, checked directives and the gate. Create the file if it is missing; a key written `answer.questions` is `{ "answer": { "questions": true } }` in it. The table is under [처음부터 켜져 있는 것과 꺼져 있는 것](#처음부터-켜져-있는-것과-꺼져-있는-것) and every key in the [guide](docs/GUIDE.md#정책).
 
 What you leave at the tower carries authority only in the tower's memory, never in files a supervised session could write. With the tower off, sessions carry on and the hooks still remind each session of its first prompt; directives are not delivered (ones that were waiting come back as drafts to send again when it restarts), the gate steps aside, and there is no stopping, answering or waking. Another process of your user that rewrites the tower's record can pose as the tower: by default it can stop sessions and make up directives but not widen permissions; with answering on, its answers take effect too, and with waking on, it can open a turn in a resting session. The pictures above, regenerated from the demo fleet by `node scripts/screenshots.js`, show the briefing, a session's deck, the two terminals (`centaur watch`, which only reads, and `centaur cockpit`, which also steers) and the approval card. What has and has not been verified for this version is in [VERIFICATION](docs/VERIFICATION.md#이-판을-믿어도-되나), and the direction in [CHARTER §5](docs/CHARTER.md#5-방향).

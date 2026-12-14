@@ -22,7 +22,7 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 
 모두 [VERIFICATION](VERIFICATION.md)이 정의한 측정 컨테이너(Linux 클라우드 컨테이너)에서 쟀다. 항목에 판 번호가 붙지 않은 판에서는 그 항목을 다시 보지 않았다. 포맷 드리프트를 마지막으로 본 것은 2026-12-05에 2.1.337의 세션을 `centaur doctor`로 읽은 때이고, 모르는 종류는 `api-request-route` 하나였다. 지금은 그것을 보조 레코드로 읽는다(§2). 2.1.334의 `claude -p`는 측정 컨테이너의 환경 변수(`CLAUDE_CODE_REMOTE` 등)를 물려받아 레지스트리에 `kind: interactive`, `entrypoint: remote`로 올랐고, 사용자 수준의 다른 훅과 플러그인이 함께 돌았다. 2.1.337의 `claude -p`는 `--setting-sources local --tools Bash --strict-mcp-config --disable-slash-commands`로 사용자 수준의 설정을 싣지 않게 돌렸다. 그 트랜스크립트의 `entrypoint`는 `remote`였고, 레지스트리 항목은 보지 않았다. 깨끗한 사용자 환경의 `claude -p`는 재지 못했다. Windows와 macOS의 Claude Code는 재지 못했다. Centaur 자신을 Windows에서 확인한 범위는 [VERIFICATION](VERIFICATION.md)에 있다.
 
-멈춤·답하기·깨우기·터미널 열기가 기대는 사실(§3의 `Interrupt`, `Notification`의 MCP 입력과 사용 한도 유형, `continue: false`, 답의 모양, `asyncRewake`, §4의 깨움, §7의 딥 링크)은 모두 2026-12-12에 읽은 문서(문서 판 2.1.346)의 것이고(hooks.md, deep-links.md, interactive-mode.md의 사용 한도 절은 2026-12-14에 다시 읽었다) 돌려 보지 않았다. 아직 재지 않은 것과 그것을 잴 실측 단계는 §3의 [아직 재지 않은 것](#아직-재지-않은-것)에 모았고, 딥 링크의 것은 §7의 마지막 줄에 있다.
+멈춤·답하기·깨우기·터미널 열기가 기대는 사실(§3의 `Interrupt`, `Notification`의 MCP 입력과 사용 한도 유형, `continue: false`, 답의 모양, `asyncRewake`, §4의 깨움, §7의 딥 링크)은 모두 2026-12-12에 읽은 문서(문서 판 2.1.346)의 것이고(hooks.md, deep-links.md, interactive-mode.md의 사용 한도 절은 2026-12-14에 다시 읽었고, §7의 이어 간 세션의 권한 모드는 그날 sessions.md에서 읽었다) 돌려 보지 않았다. 아직 재지 않은 것과 그것을 잴 실측 단계는 §3의 [아직 재지 않은 것](#아직-재지-않은-것)에 모았고, 딥 링크의 것은 §7의 마지막 줄에 있다.
 
 ## 1. 온디스크 레이아웃
 
@@ -326,13 +326,14 @@ GitHub MCP 서버의 PR 도구는 Claude Code에서 `mcp__github__create_pull_re
 
 ### 플러그인 배포
 
-이 플러그인을 마켓플레이스로 받아 오는 길이다. 모두 2026-12-14에 code.claude.com의 plugins/cli-reference, plugins/install, plugins/org, github-enterprise-server를 읽은 것이고 돌려 보지 않았다.
+이 플러그인을 마켓플레이스로 받아 오는 길이다. 모두 2026-12-14에 code.claude.com의 plugins/cli-reference, plugins/install, plugins/org, plugins/loading, github-enterprise-server를 읽은 것이고 돌려 보지 않았다.
 
 | 사실 | 등급 |
 |---|---|
 | `claude plugin marketplace add`는 GitHub 저장소를 `owner/repo`로 받는다. `owner/repo#ref`(또는 `owner/repo@ref`)는 그 ref에 고정하고, 가지나 태그의 ref면 갱신이 그 ref의 최신 커밋까지만 간다. git URL(`https://…/<repo>.git#ref`, SSH `user@host:path#ref`), 로컬 디렉터리나 `marketplace.json` 파일, 호스팅된 JSON의 https URL도 받는다 | 문서(plugins/cli-reference, plugins/install) |
 | `owner/repo` 줄임은 언제나 github.com을 가리킨다. GitHub Enterprise Server에 둔 마켓플레이스는 전체 git URL(`https://<호스트>/<owner>/<repo>.git`)로 더한다 | 문서(github-enterprise-server) |
 | 비공개 저장소는 그 기기에 이미 있는 git 자격으로 받고 묻지 않는다. HTTPS는 자격 도우미가, SSH는 암호 없는 키와 `known_hosts`가 있어야 한다 | 문서(plugins/install) |
+| 저장소의 `.claude/settings.json`에 `extraKnownMarketplaces`와 `enabledPlugins`를 두면 그 저장소에서 일하는 사람들에게 플러그인을 권한다. `extraKnownMarketplaces`는 그 사람이 믿은 폴더에서만 든다. 대화형 세션은 작업 공간 신뢰 대화상자를 받아들인 뒤에 마켓플레이스를 등록하고, `claude -p`는 이미 대화형으로 믿었거나 `~/.claude.json`에 신뢰 표시를 둔 폴더에서만 든다. 믿지 않은 폴더에서는 말없이 무시한다(클라우드 세션은 아래 [클라우드 세션의 플러그인](#클라우드-세션의-플러그인)). 저장소의 `enabledPlugins`는 플러그인을 설치하지 않는다. 마켓플레이스가 등록된 뒤 각자 `claude plugin install <플러그인>@<마켓플레이스> --scope project`를 쳐야 하고, 그 전에는 `/plugin`의 Errors 탭에 `isn't installed here`로 끝나는 줄이 보일 수 있다. 이 설치는 클론마다 다시 하고, `--scope user`로 하면 그 사람의 모든 프로젝트에 든다. `--scope`는 명령이 쓰는 설정 파일을 정한다(`user`는 `~/.claude/settings.json`, `project`는 `.claude/settings.json`, `local`은 `.claude/settings.local.json`). 저장소를 받는 모두에게 나누려면 `--scope project`로 설치하고 `.claude/settings.json`을 커밋한다. 이렇게 저장소로 나눈 플러그인은 그 폴더를 믿은 뒤에야 실리고, 상위 폴더를 믿거나 `-p`로 도는 것으로는 모자란다 | 문서(plugins/org "Require plugins per repository", plugins/cli-reference "plugin install", plugins/loading "Find where a plugin is enabled"·"Enabled in project settings but not installed"·"Trust check and component limits for repository plugins") |
 | 관리 설정의 `strictKnownMarketplaces`(별칭 `allowedMarketplaces`)는 플러그인을 받아 올 수 있는 마켓플레이스 원천의 허용 목록이다. `[]`는 공식 마켓플레이스까지 모든 원천을 막고, `github` 원천은 언제나 github.com으로 센다. 목록에 맞지 않는 원천은 더할 수 없고, 이미 설치한 플러그인도 원천이 맞지 않으면 세션을 시작할 때 실리지 않는다. 막을 원천은 `blockedMarketplaces`에 적고, 허용 목록보다 먼저 본다. 관리 설정은 서버 관리 설정, MDM, `managed-settings.json`으로 온다 | 문서(plugins/org) |
 
 ### 플러그인 갱신
@@ -455,5 +456,6 @@ Centaur의 지시는 이 가운데 훅 주입과, 깨우기를 켰을 때(`wake.
 | 링크가 여는 터미널: Windows는 Windows Terminal, 없으면 PowerShell, 없으면 cmd. macOS는 마지막 대화형 세션의 터미널. Linux는 `$TERMINAL`, 없으면 `x-terminal-emulator`, 없으면 흔한 터미널들 | 문서 |
 | 링크로 연 세션은 입력 칸 아래에 `Prompt from an external link`를 보인다(1,000자가 넘으면 글자 수와 끝까지 읽으라는 말도). 권한 규칙, CLAUDE.md, 작업 공간 신뢰 프롬프트는 여느 세션과 같다 | 문서 |
 | `claude --resume <id> "query"`는 프롬프트를 바로 보낸다. 채워 두기만 하는 CLI 플래그는 없다. `/resume [session]`은 세션 안에서 다른 대화를 연다. 같은 세션을 두 터미널에서 이으면 한 기록에 둘이 쓰고 메시지가 빠질 수 있다 | 문서(cli-reference.md, commands.md, sessions.md, 2026-12-12에 읽음) |
+| 이어 간 세션의 권한 모드는 잇는 길에 달렸다. 터미널에서 `-p` 없이 `claude --continue`나 `claude --resume <id>`(한 세션에만 맞는 이름도)로 이으면 세션이 끝날 때의 모드를 되살린다. 문서의 표가 예외를 둔다. 이를테면 `bypassPermissions`는 새 세션이 시작할 모드로 돌아가고, `auto`는 계정이 자동 모드의 조건을 아직 갖출 때만 되살아나고, 수동(Manual)으로 끝난 세션은 설정 파일의 `defaultMode`가 효력이 있으면 그 모드로 시작한다. `--permission-mode`나 `--dangerously-skip-permissions`는 되살린 모드를 덮는다. 세션 안의 `/resume`(인자가 있든 없든)으로 옮겨 간 대화는 지금 세션의 모드로 이어지고, 고르기 창에서 고른 세션은 같은 명령줄로 새 세션이 시작할 모드로 시작한다. 이 두 길에서 되살아나는 것은 계획 모드뿐이다(조건이 붙는다). 아직 도는 백그라운드 세션을 여는 것이면 그 세션의 모드 그대로다. 그래서 관제탑이 `q`에 `/resume <id>`를 채워 연 터미널에서는 대화가 그 새 세션의 모드로 가고, 끝날 때의 모드를 되살리는 길은 재개 명령 `claude --resume <id>`다 | 문서(sessions.md "What a resumed session restores"·"Permission mode on resume", 2026-12-14에 읽음) |
 | 관제탑이 처리기를 보는 법: 관리 설정과 사용자 설정에서 이 키를 적은 첫 파일이 `"disable"`이면 `disabled`(프로젝트 설정은 읽지 않는다). Linux·macOS는 위 파일이 있으면 `registered`, 없으면 `missing`. Windows는 `SystemRoot`의 `System32\reg.exe`로 `query HKCU\Software\Classes\claude-cli`를 2초 안에 돌려, 종료 코드 0이면 `registered`, 그 밖은 모두 `unknown`이다. `reg query`의 종료 코드 1은 키가 없는 것을 포함한 어떤 실패든 뜻하므로 없다고 말할 수 없다. 그래서 `missing`은 Linux·macOS에서만 나온다. 다른 플랫폼도 `unknown`이다 | 자리와 키는 문서. `reg query`의 종료 코드는 Windows 문서. 진짜 처리기로는 재지 않았다 |
 | 진짜 처리기가 `claude-cli://` 링크를 여는 것, Windows에서 `rundll32`로 넘긴 링크, Firefox·Safari가 등록되지 않은 스킴을 다루는 법 | 재지 않았다. 진짜 처리기로 여는 것은 실측 스크립트의 `--manual` 단계 `m-link-new`·`m-link-resume`이 잰다([VERIFICATION](VERIFICATION.md#실측-시나리오)) |
