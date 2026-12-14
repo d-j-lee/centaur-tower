@@ -32,7 +32,7 @@ node <centaur-tower 체크아웃 경로>/bin/centaur.js watch
 | 설치 | `claude plugin marketplace add d-j-lee/centaur-tower` 다음 `claude plugin install centaur@centaur-tower` |
 | 판을 고정해 설치 | `claude plugin marketplace add d-j-lee/centaur-tower#v0.5.0` 다음 같은 `install` |
 | 갱신 | `claude plugin marketplace update centaur-tower` 다음 `claude plugin update centaur@centaur-tower` |
-| 플러그인만 지우기 | `claude plugin uninstall centaur@centaur-tower`. 팀 저장소에서 `--scope project`로 넣었으면 그 클론에서 `--scope project`를 붙인다 |
+| 플러그인만 지우기 | `claude plugin uninstall centaur@centaur-tower`(팀 저장소에서 넣었으면 범위를 준다, 아래) |
 | 마켓플레이스 등록까지 지우기 | `claude plugin marketplace remove centaur-tower`(거기서 설치한 플러그인도 함께 지워진다) |
 
 - 지우기는 한 범위에서만 지운다(기본은 `user`, [GROUND-TRUTH](GROUND-TRUTH.md#플러그인-갱신)). README의 [팀 저장소에서 권하기](../README.md#팀-저장소에서-권하기)대로 `--scope project`로 넣었으면 지울 때도 같은 범위를 준다. 그 범위의 설정 파일은 팀이 커밋한 `.claude/settings.json`이다. 지우기가 그 파일을 고쳤으면 그 변경을 커밋할지는 팀과 정한다. 커밋하면 팀 모두의 권하기가 바뀐다. 갱신 명령이 범위를 받는지는 확인하지 않았다.
