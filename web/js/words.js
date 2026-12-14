@@ -615,8 +615,15 @@ export function groupsOf(pieces) {
  * the page's flow list and every terminal. Each is one terminal cell and drawn as text, not as a coloured emoji.
  */
 export const WAKE_GLYPH = Object.freeze({ ci_review: '✓', monitor: '◎', restart: '↻', task_done: '⚙', peer: '✉', schedule: '◷', other: '⟲' });
+/**
+ * A turn the tower woke: its wake waiter handed the resting session the human's directives (D93; src/core/story.js knows
+ * the wake by its words, isWakeText). Kept beside WAKE_GLYPH, whose kinds are those a transcript's own wake records name
+ * and which the reading guide lists: a turn of this kind comes only once waking is on (D94), so with it off no surface
+ * draws or lists anything more.
+ */
+const TOWER_WAKE = Object.freeze({ tower: '⇢' });
 /** A wake kind's glyph; the generic one (other's) for a kind these words do not know. */
-export const wakeGlyph = (kind) => (typeof kind === 'string' && Object.hasOwn(WAKE_GLYPH, kind) ? WAKE_GLYPH[kind] : WAKE_GLYPH.other);
+export const wakeGlyph = (kind) => (typeof kind !== 'string' ? WAKE_GLYPH.other : Object.hasOwn(WAKE_GLYPH, kind) ? WAKE_GLYPH[kind] : Object.hasOwn(TOWER_WAKE, kind) ? TOWER_WAKE[kind] : WAKE_GLYPH.other);
 
 /**
  * What the tower puts in a wake turn's `prompt` for a reader with no words of its own (src/core/story.js WAKE_LABELS), and
@@ -625,7 +632,7 @@ export const wakeGlyph = (kind) => (typeof kind === 'string' && Object.hasOwn(WA
  */
 const WAKE_PROMPTS = Object.freeze({
   'background task finished': 'completed', 'background task failed': 'failed', 'background task update': 'update', 'message from another agent': null,
-  'scheduled check-in': null, notification: null, 'PR or CI event': null, 'monitor event': null, 'container restarted': null,
+  'scheduled check-in': null, notification: null, 'PR or CI event': null, 'monitor event': null, 'container restarted': null, 'woken by the tower': null,
 });
 /** Whether a turn's prompt is the tower's stand-in for a turn nobody typed (WAKE_PROMPTS): a surface shows its own words instead. */
 export const isWakePrompt = (prompt) => typeof prompt === 'string' && Object.hasOwn(WAKE_PROMPTS, prompt);
@@ -641,6 +648,8 @@ export const isWakePrompt = (prompt) => typeof prompt === 'string' && Object.has
  */
 export function wakeLabel(turn) {
   if (typeof turn?.wake !== 'string' || !turn.wake) return null;
+  // A turn the tower woke (TOWER_WAKE): its own words, never a notification's (turn.wake.other).
+  if (turn.wake === 'tower') return t('turn.wake.tower');
   const wake = Object.hasOwn(WAKE_GLYPH, turn.wake) ? turn.wake : 'other';
   if (wake !== 'task_done') return t(`turn.wake.${wake}`);
   const status = (typeof turn.status === 'string' && turn.status) || (isWakePrompt(turn.prompt) && WAKE_PROMPTS[turn.prompt]) || 'completed';
@@ -678,15 +687,16 @@ export function sinceWords(since) {
   if (counted(since.outbound?.pr)) groups.push([['', t('since.pr', { n: since.outbound.pr })]]);
   if (counted(since.filesChanged)) groups.push([['', t('since.files', { n: since.filesChanged })]]);
   const auto = since.turns?.auto && typeof since.turns.auto === 'object' ? since.turns.auto : {};
-  const byKind = new Map(Object.keys(WAKE_GLYPH).map((k) => [k, 0]));
+  // The tower's own wakes (TOWER_WAKE) are counted under their glyph, after the transcript's kinds.
+  const byKind = new Map([...Object.keys(WAKE_GLYPH), ...Object.keys(TOWER_WAKE)].map((k) => [k, 0]));
   for (const [k, n] of Object.entries(auto)) {
-    const kind = Object.hasOwn(WAKE_GLYPH, k) ? k : 'other';
+    const kind = Object.hasOwn(WAKE_GLYPH, k) || Object.hasOwn(TOWER_WAKE, k) ? k : 'other';
     byKind.set(kind, byKind.get(kind) + counted(n));
   }
   const woke = [...byKind].filter(([, n]) => n);
   if (woke.length) {
     const total = woke.reduce((sum, [, n]) => sum + n, 0);
-    groups.push([['', t('since.auto', { n: total })], ['dim', ` (${woke.map(([k, n]) => `${WAKE_GLYPH[k]}${n}`).join(' ')})`]]);
+    groups.push([['', t('since.auto', { n: total })], ['dim', ` (${woke.map(([k, n]) => `${wakeGlyph(k)}${n}`).join(' ')})`]]);
   }
   if (counted(since.compactions)) groups.push([['', t('since.compactions', { n: since.compactions })]]);
   return groups.length ? joined(groups) : null;

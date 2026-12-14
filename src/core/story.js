@@ -4,6 +4,7 @@ import { askKind } from './tools.js';
 import { headline } from './text.js';
 import { DIRECTIVE_MARK } from './normalize.js';
 import { cwdAt } from './session.js';
+import { WAKE_HEADER } from './wake.js';
 
 /** Phases that hold the human's words, not the session's: a message typed mid-turn, a queued prompt a hook delivered. */
 const HUMAN_SOURCES = new Set(['steer', 'directive']);
@@ -15,13 +16,40 @@ const DIRECTIVES_KEPT = 8;
 const LABELS_KEPT = 4;
 const ITEMS_KEPT = 40;
 /**
- * What a turn nobody typed is called, by what woke it (normalize.js wakeKind). The interface words it from `wake`; this is
- * the plain-English fallback.
+ * What a turn nobody typed is called, by what woke it (normalize.js wakeKind; `tower`: the tower's wake waiter, D93, known
+ * by its words: isWakeText). The interface words it from `wake`; this is the plain-English fallback.
  */
 const WAKE_LABELS = {
   ci_review: 'PR or CI event', monitor: 'monitor event', restart: 'container restarted', task_done: 'background task finished',
-  peer: 'message from another agent', schedule: 'scheduled check-in', other: 'notification',
+  peer: 'message from another agent', schedule: 'scheduled check-in', tower: 'woken by the tower', other: 'notification',
 };
+/** The tower's framing paragraph (src/hooks/hook.js stopText): what follows it is the tower speaking, not the human. */
+const FRAMING = /\n\n\[Centaur Tower\] /;
+
+/**
+ * Whether a text is a wake's reminder: the words a wake waiter hands a resting session (src/core/wake.js wakeText, D93),
+ * which begin with WAKE_HEADER and nothing before it. Claude Code gives them to Claude as a system reminder, not as a
+ * prompt the human typed — so a turn they open is the tower's, never the human's (design-wake §6.3(3)). Which record of
+ * the transcript carries them has not been measured: this reads a record's text as normalize gave it, whatever kind it
+ * came as, and anything else — a prompt that only quotes the header, one with a space before it — is not one. Every
+ * reader that must not take a wake for the human's prompt asks this one question (W4 seam I6).
+ * @param {unknown} text @returns {boolean}
+ */
+export const isWakeText = (text) => typeof text === 'string' && text.startsWith(WAKE_HEADER);
+
+/**
+ * The directives a wake's reminder hands over, in order: each marker's id with the words behind it, up to the next marker
+ * or a framing paragraph of the tower's — read as normalize reads a hook's output (directivesIn).
+ * @param {string} text @returns {{id:string, text:string}[]}
+ */
+function wakeDirectives(text) {
+  const marks = [...text.matchAll(DIRECTIVE_MARK)];
+  return marks.map((m, i) => {
+    const words = text.slice(m.index + m[0].length, marks[i + 1]?.index ?? text.length);
+    const framed = words.search(FRAMING);
+    return { id: m[1], text: framed === -1 ? words : words.slice(0, framed) };
+  });
+}
 /** The same for a background task's notice that does not say the task finished. */
 const TASK_END_LABELS = { 'task_done.failed': 'background task failed', 'task_done.update': 'background task update' };
 
@@ -129,9 +157,34 @@ export function buildStory(session) {
     turn._text = null; phase = null;
   };
 
+  /**
+   * What the human queued, handed over by a hook (`hook`: the hook point) or a wake (`Wake`): the session goes on in the
+   * same turn — but these are the human's words, not a report or an intention: each directive is a phase of its own, in
+   * the order handed over, and what the session says next answers the last.
+   */
+  const handOver = (directives, ev, hook) => {
+    fileReport();
+    const list = (Array.isArray(directives) ? directives : []).filter((d) => d !== null && typeof d === 'object').slice(0, DIRECTIVES_KEPT);
+    for (const d of list) {
+      const text = directiveText(d.text);
+      const id = typeof d.id === 'string' && d.id ? d.id : null;
+      phase = { ...newPhase(text ? headline(text) : null, 'directive', ev), text: text || null, directives: id ? [id] : [], hook };
+      turn.phases.push(phase);
+    }
+    if (list.length) turn._text = null;
+    turn.interrupted = false;
+  };
+
   for (const ev of session.events) {
     if (ev.k === 'P') {
       if (ev.local) continue;
+      if (isWakeText(ev.text)) {
+        // A wake's reminder (D93): the tower woke the session with the human's directives. It opens a turn of its own, as
+        // any wake does — unless it came while a turn ran, where it is filed in that turn. Never the human's prompt.
+        if (!(ev.queued && turn)) open({ k: 'W', l: ev.l, t: ev.t, wake: 'tower' });
+        handOver(wakeDirectives(ev.text), ev, 'Wake');
+        continue;
+      }
       if (ev.queued && turn) {                      // typed while the model was busy: a steer inside the running turn
         fileReport();
         phase = { ...newPhase(headline(ev.text), 'steer', ev), text: ev.text ?? null }; turn.phases.push(phase); turn._text = null;
@@ -144,18 +197,7 @@ export function buildStory(session) {
     if (ev.k === 'D') {
       // What the human queued, handed over by a hook — a Stop hook's continuation at the turn's end, as session.js reads
       // it from the records that carry the directive's marker: { k: 'D', l, t, hook, directives: [{ id, text }] }.
-      // The session goes on in the same turn — but these are the human's words, not a report or an intention: each
-      // directive is a phase of its own, in the order handed over, and what the session says next answers the last.
-      fileReport();
-      const list = (Array.isArray(ev.directives) ? ev.directives : []).filter((d) => d !== null && typeof d === 'object').slice(0, DIRECTIVES_KEPT);
-      for (const d of list) {
-        const text = directiveText(d.text);
-        const id = typeof d.id === 'string' && d.id ? d.id : null;
-        phase = { ...newPhase(text ? headline(text) : null, 'directive', ev), text: text || null, directives: id ? [id] : [], hook: typeof ev.hook === 'string' ? ev.hook : null };
-        turn.phases.push(phase);
-      }
-      if (list.length) turn._text = null;
-      turn.interrupted = false;
+      handOver(ev.directives, ev, typeof ev.hook === 'string' ? ev.hook : null);
     } else if (ev.k === 'A') { if (!ev.cont) fileReport(); turn._text = ev; turn.interrupted = false; }
     else if (ev.k === 'H') turn.stats.thinkingMs += ev.ms ?? 0;
     else if (ev.k === 'I') turn.interrupted = true;

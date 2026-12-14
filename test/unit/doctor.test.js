@@ -203,3 +203,107 @@ test('claudeCodeCheck: the newest registry entry first, else the transcript writ
   assert.equal(claudeCodeCheck([]).level, 'info');
   assert.equal(claudeCodeCheck([reg('2.1', 1)]).level, 'info');
 });
+
+// ── waking a resting session (D93, D94) ─────────────────────────────────────────────────────────────────────────────
+// Off — the default (D94) — doctor says nothing of waking: its checks are the ones it gave before. On, one line says what
+// waking does and whether the newest Claude Code can (2.1.345, src/core/version.js; docs, not measured): the tower wakes
+// no session of an older version, nor one whose version it does not know. Whether the waiter is registered is read from
+// what the hooks wrote — the newest session start's hooks version (0.5.0 and newer start a waiter, as the Hook version line
+// reads it, D62) or a waiter's own telemetry (`Wait`) — never from this checkout's hooks.json, which always has it. Nothing
+// runs `claude`. Warnings at most: never a failure.
+
+/** doctor over a fabricated config tree and a state directory holding the policy and telemetry given. */
+async function doctorWake({ sessions = [], config = null, events = {}, registry = [] } = {}) {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, sessions);
+  for (const [i, entry] of registry.entries()) {
+    fs.mkdirSync(path.join(root, 'sessions'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'sessions', `${9000 + i}.json`), JSON.stringify({ pid: 9000 + i, sessionId: `reg-${i}`, cwd: '/work/x', ...entry }));
+  }
+  const home = tmpDir('centaur-home-');
+  if (config) fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(config));
+  for (const [sid, lines] of Object.entries(events)) {
+    fs.mkdirSync(path.join(home, 'events'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'events', `${sid}.jsonl`), lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+  }
+  const out = [];
+  const log = console.log;
+  console.log = (...args) => out.push(args.map(String).join(' '));
+  let code;
+  try { code = await runDoctor({ root: [root], home, json: true }); } finally { console.log = log; }
+  const { checks } = JSON.parse(out.join('\n'));
+  return { code, checks, wake: checks.filter((c) => c.name === 'Wake') };
+}
+const WAKE_ON = { wake: { enabled: true, windowMinutes: 45, maxSessions: 5 } };
+const waited = (phase = 'armed', ts = now - MIN) => ({ ts, event: 'Wait', phase });
+
+test('doctor says nothing of waking while it is off — the default and an explicit off: its checks are the ones it gave before (D94)', async () => {
+  const sessions = [session('2.1.346', HOUR)];
+  const events = { s1: [started('0.4.0')] };
+  const plain = await doctorWake({ sessions, events });
+  const off = await doctorWake({ sessions, events, config: { wake: { enabled: false, windowMinutes: 45 } } });
+  for (const run of [plain, off]) {
+    assert.deepEqual(run.wake, []);
+    assert.equal(run.code, 0);
+    assert.ok(!run.checks.some((c) => /wak/i.test(c.name) || /wake (is )?on|waiter/i.test(c.detail)), JSON.stringify(run.checks));
+  }
+  // The same checks, word for word, whatever else the policy file says about waking while it is off.
+  const strip = (checks) => checks.map((c) => [c.level, c.name, c.detail.replace(/\/tmp\/[^\s)]+/g, '<tmp>')]);
+  assert.deepEqual(strip(off.checks).filter(([, name]) => name !== 'Policy'), strip(plain.checks).filter(([, name]) => name !== 'Policy'));
+});
+
+test('doctor\'s wake line, on: what waking does in the policy\'s numbers, and the newest Claude Code that can — never running claude', async () => {
+  const { code, wake } = await doctorWake({ sessions: [session('2.1.346', HOUR)], config: WAKE_ON, events: { s1: [started('0.5.0')] } });
+  assert.equal(code, 0);
+  assert.equal(wake.length, 1, JSON.stringify(wake));
+  assert.equal(wake[0].level, 'ok');
+  assert.match(wake[0].detail, /^on — a resting session can be woken from the tower for up to 45 min after its turn ends, up to 5 sessions at once \(Claude Code 2\.1\.346, newest seen; 2\.1\.345 or newer, docs\)$/);
+});
+
+test('doctor warns when waking is on and the newest Claude Code is older than 2.1.345, or names no version: the tower wakes neither', async () => {
+  const old = await doctorWake({ sessions: [session('2.1.340', HOUR)], config: WAKE_ON, events: { s1: [started('0.5.0')] } });
+  assert.deepEqual(old.wake.map((c) => c.level), ['warn']);
+  assert.match(old.wake[0].detail, /^on, but Claude Code 2\.1\.340 \(newest seen: the transcript written last\) is older than 2\.1\.345, which waking needs \(docs\): the tower wakes no session of an older version — update Claude Code$/);
+  assert.equal(old.code, 0, 'a warning, never a failure');
+  // A registry entry speaks for the Claude Code running now, as the Claude Code line reads it.
+  const reg = await doctorWake({ sessions: [session('2.1.346', HOUR)], config: WAKE_ON, registry: [{ version: '2.1.344', startedAt: now }], events: { s1: [started('0.5.0')] } });
+  assert.match(reg.wake[0].detail, /^on, but Claude Code 2\.1\.344 \(newest seen: a session registry entry\) is older than 2\.1\.345/);
+  const none = await doctorWake({ config: WAKE_ON, events: { s1: [started('0.5.0')] } });
+  assert.deepEqual(none.wake.map((c) => c.level), ['warn']);
+  assert.match(none.wake[0].detail, /^on, but no session has said which Claude Code version wrote it: the tower wakes only a session it knows to run 2\.1\.345 or newer \(docs\)$/);
+  const odd = await doctorWake({ config: WAKE_ON, registry: [{ version: '2.1.346-beta', startedAt: now }], events: { s1: [started('0.5.0')] } });
+  assert.match(odd.wake[0].detail, /^on, but Claude Code 2\.1\.346-beta \(newest seen: a session registry entry\) is not a version form known here: the tower wakes only a session it knows to run 2\.1\.345 or newer \(docs\)$/);
+});
+
+test('doctor warns when waking is on and the newest session started under hooks that start no waiter — unless a waiter\'s telemetry says one ran', async () => {
+  const sessions = [session('2.1.346', HOUR)];
+  const old = await doctorWake({ sessions, config: WAKE_ON, events: { s1: [started('0.5.0', now - 2 * HOUR)], s2: [started('0.4.0')] } });
+  assert.deepEqual(old.wake.map((c) => c.level), ['ok', 'warn'], JSON.stringify(old.wake));
+  assert.match(old.wake[1].detail, /^on, but the newest session started under hooks of 0\.4\.0, which start no wake waiter when a turn ends \(0\.5\.0 and newer do\) — update the plugin/);
+  const unnamed = await doctorWake({ sessions, config: WAKE_ON, events: { s1: [started(undefined)] } });
+  assert.match(unnamed.wake[1].detail, /hooks of no version, which start no wake waiter/);
+  // A waiter that wrote its line lately proves the hook is there, whatever version the starts name.
+  for (const phase of ['armed', 'closed', 'woke']) {
+    const ran = await doctorWake({ sessions, config: WAKE_ON, events: { s1: [started('0.4.0')], s2: [waited(phase)] } });
+    assert.deepEqual(ran.wake.map((c) => c.level), ['ok'], `${phase}: ${JSON.stringify(ran.wake)}`);
+  }
+  // No session start seen at all: nothing to judge the hooks by (the Hooks line already says no hook signal was seen).
+  const quiet = await doctorWake({ sessions, config: WAKE_ON });
+  assert.deepEqual(quiet.wake.map((c) => c.level), ['ok']);
+  // A line torn mid-write, or another event that only names Wait, is not a waiter's.
+  const torn = await doctorWake({ sessions, config: WAKE_ON, events: { s1: [started('0.4.0'), { ts: now, event: 'PostToolBatch', note: 'Wait' }] } });
+  assert.deepEqual(torn.wake.map((c) => c.level), ['ok', 'warn']);
+});
+
+test('claudeCodeCheck: the two thresholds — the Interrupt hook from 2.1.335, waking from 2.1.345 — at each side of each (C12)', () => {
+  const at = (v) => claudeCodeCheck([{ version: v, at: 1, from: 'transcript' }]);
+  assert.equal(at('2.1.334').level, 'warn');
+  assert.match(at('2.1.334').detail, /older than 2\.1\.335: the Interrupt hook/);
+  assert.equal(at('2.1.335').level, 'ok');
+  assert.match(at('2.1.335').detail, /the Interrupt hook \(2\.1\.335\+\) runs; waking a resting session needs 2\.1\.345 or newer/);
+  assert.match(at('2.1.344').detail, /waking a resting session needs 2\.1\.345 or newer/);
+  assert.equal(at('2.1.345').level, 'ok');
+  assert.match(at('2.1.345').detail, /the Interrupt hook \(2\.1\.335\+\) and waking a resting session \(2\.1\.345\+\)/);
+  assert.match(at('2.2.0').detail, /and waking a resting session \(2\.1\.345\+\)/, 'compared as numbers, not as text');
+  assert.match(at('2.1.1000').detail, /and waking a resting session/);
+});

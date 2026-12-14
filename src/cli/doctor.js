@@ -60,6 +60,19 @@ const shownVersion = (v) => { const s = safe(String(v)); return s.length > 40 ? 
 const NEEDS = `the Interrupt hook needs ${INTERRUPT_MIN_CLAUDE} or newer, waking a resting session ${WAKE_MIN_CLAUDE} (docs)`;
 
 /**
+ * The Claude Code that speaks for this machine (C12): the newest registry entry that names a version — the Claude Code
+ * running now — else the transcript written last that does. Null when none names one.
+ * @param {{version:unknown, at:number|null, from:'registry'|'transcript'}[]} seen
+ * @returns {{version:string, at:number|null, from:'registry'|'transcript'}|null}
+ */
+function newestClaude(seen) {
+  const named = (Array.isArray(seen) ? seen : []).filter((x) => x && typeof x.version === 'string' && x.version);
+  const newest = (from) => named.filter((x) => x.from === from).sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity))[0] ?? null;
+  return newest('registry') ?? newest('transcript');
+}
+const seenWhere = (pick) => `(newest seen: ${pick.from === 'registry' ? 'a session registry entry' : 'the transcript written last'})`;
+
+/**
  * Which Claude Code wrote here lately, against what 0.5.0 needs of it (C12): the Interrupt hook the plugin registers
  * (2.1.335) and waking a resting session (2.1.345) — the two versions src/core/version.js names, from Claude Code's
  * documents, not measured. The newest registry entry speaks for the Claude Code running now; without one, the transcript
@@ -69,12 +82,10 @@ const NEEDS = `the Interrupt hook needs ${INTERRUPT_MIN_CLAUDE} or newer, waking
  * @returns {{level:'ok'|'warn'|'info', detail:string}}
  */
 export function claudeCodeCheck(seen) {
-  const named = (Array.isArray(seen) ? seen : []).filter((x) => x && typeof x.version === 'string' && x.version);
-  const newest = (from) => named.filter((x) => x.from === from).sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity))[0] ?? null;
-  const pick = newest('registry') ?? newest('transcript');
+  const pick = newestClaude(seen);
   if (!pick) return { level: 'info', detail: `no session has said which version wrote it yet — ${NEEDS}` };
   const v = shownVersion(pick.version);
-  const where = `(newest seen: ${pick.from === 'registry' ? 'a session registry entry' : 'the transcript written last'})`;
+  const where = seenWhere(pick);
   const interrupt = versionAtLeast(pick.version, INTERRUPT_MIN_CLAUDE);
   if (interrupt === null) return { level: 'info', detail: `${v} ${where} is not a version form known here — ${NEEDS}` };
   if (!interrupt) return { level: 'warn', detail: `${v} ${where} is older than ${INTERRUPT_MIN_CLAUDE}: the Interrupt hook this plugin registers is not known to it (docs) — update Claude Code` };
@@ -100,6 +111,43 @@ function registryVersions(roots) {
       const at = [entry.startedAt, entry.updatedAt].find((t) => typeof t === 'number' && Number.isFinite(t)) ?? null;
       out.push({ version: entry.version, at, from: 'registry' });
     }
+  }
+  return out;
+}
+
+// ── waking a resting session (D93, D94) ─────────────────────────────────────────────────────────────────────────────
+
+/** The first version of the hooks that starts a wake waiter when a turn ends (D93): a session started under older hooks has none. */
+export const WAKING_HOOKS = '0.5.0';
+
+/**
+ * doctor's wake lines (D93), said only while waking is on: off — the default (D94) — doctor's checks are the ones it gave
+ * before. One line says what waking does, in the policy's numbers, and whether the newest Claude Code can (C12, the Claude
+ * Code line's reading: the newest registry entry, else the transcript written last; WAKE_MIN_CLAUDE, docs): the tower wakes
+ * no session older than that, nor one whose version it does not know (src/core/wake.js `unknown_claude`). A second warns
+ * when the newest session started under hooks older than WAKING_HOOKS, which start no waiter — unless a waiter's own
+ * telemetry (`Wait`, any phase) says one ran lately. This checkout's hooks.json is not read for it: it always holds the
+ * waiter, while the sessions run the hooks they started under (D62). Nothing runs `claude`. Warnings at most: the
+ * telemetry is anyone's to write (D16), so this is for showing.
+ * @param {{wake?:{enabled?:unknown, windowMinutes?:number, maxSessions?:number}|null,
+ *   seen?:{version:unknown, at:number|null, from:'registry'|'transcript'}[], starts?:{v:string|null}[], waited?:boolean}} o
+ *   wake: the policy in effect · seen: the versions the registries and transcripts name · starts: the session starts,
+ *   newest first (State.hookStarts) · waited: a waiter's line is in recent telemetry
+ * @returns {{level:'ok'|'warn', detail:string}[]}
+ */
+export function wakeCheck({ wake = null, seen = [], starts = [], waited = false } = {}) {
+  if (wake?.enabled !== true) return [];
+  const out = [];
+  const pick = newestClaude(seen);
+  const known = `the tower wakes only a session it knows to run ${WAKE_MIN_CLAUDE} or newer (docs)`;
+  const recent = pick ? versionAtLeast(pick.version, WAKE_MIN_CLAUDE) : null;
+  if (!pick) out.push({ level: 'warn', detail: `on, but no session has said which Claude Code version wrote it: ${known}` });
+  else if (recent === null) out.push({ level: 'warn', detail: `on, but Claude Code ${shownVersion(pick.version)} ${seenWhere(pick)} is not a version form known here: ${known}` });
+  else if (!recent) out.push({ level: 'warn', detail: `on, but Claude Code ${shownVersion(pick.version)} ${seenWhere(pick)} is older than ${WAKE_MIN_CLAUDE}, which waking needs (docs): the tower wakes no session of an older version — update Claude Code` });
+  else out.push({ level: 'ok', detail: `on — a resting session can be woken from the tower for up to ${wake.windowMinutes} min after its turn ends, up to ${wake.maxSessions} sessions at once (Claude Code ${shownVersion(pick.version)}, newest seen; ${WAKE_MIN_CLAUDE} or newer, docs)` });
+  const [newest] = Array.isArray(starts) ? starts : [];
+  if (newest && !waited && versionAtLeast(newest.v, WAKING_HOOKS) !== true) {
+    out.push({ level: 'warn', detail: `on, but the newest session started under hooks of ${newest.v === null ? 'no version' : shownVersion(newest.v)}, which start no wake waiter when a turn ends (${WAKING_HOOKS} and newer do) — ${UPDATE}` });
   }
   return out;
 }
@@ -153,22 +201,42 @@ function tailOf(file, max) {
  * @returns {{sessionId:string, id:string|null, outcome:string, ts:number|null}[]}
  */
 function appliedAnswers(home) {
-  const dir = path.join(home, 'events');
-  let names;
-  try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl') && isSafeId(n.slice(0, -'.jsonl'.length))); } catch { return []; }
-  const recent = names.flatMap((n) => { try { return [{ n, at: fs.lstatSync(path.join(dir, n)).mtimeMs }]; } catch { return []; } })
-    .sort((a, b) => b.at - a.at).slice(0, TELEMETRY_FILES);
   const out = [];
-  for (const { n } of recent) {
-    for (const line of tailOf(path.join(dir, n), TELEMETRY_TAIL) ?? []) {
+  for (const { sessionId, lines } of recentTelemetry(home)) {
+    for (const line of lines) {
       if (!line.includes('"Answered"')) continue;
       let e;
       try { e = JSON.parse(line); } catch { continue; }
       if (e?.event !== 'Answered' || !APPLIED.has(e.outcome)) continue;
-      out.push({ sessionId: n.slice(0, -'.jsonl'.length), id: typeof e.id === 'string' && e.id ? e.id : null, outcome: e.outcome, ts: Number.isFinite(e.ts) ? e.ts : null });
+      out.push({ sessionId, id: typeof e.id === 'string' && e.id ? e.id : null, outcome: e.outcome, ts: Number.isFinite(e.ts) ? e.ts : null });
     }
   }
   return out;
+}
+
+/**
+ * The newest telemetry files' last lines, newest file first, each with its session: as much as hookStarts reads. A file
+ * that cannot be read as a regular file is passed over.
+ * @returns {Generator<{sessionId:string, lines:string[]}>}
+ */
+function* recentTelemetry(home) {
+  const dir = path.join(home, 'events');
+  let names;
+  try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl') && isSafeId(n.slice(0, -'.jsonl'.length))); } catch { return; }
+  const recent = names.flatMap((n) => { try { return [{ n, at: fs.lstatSync(path.join(dir, n)).mtimeMs }]; } catch { return []; } })
+    .sort((a, b) => b.at - a.at).slice(0, TELEMETRY_FILES);
+  for (const { n } of recent) yield { sessionId: n.slice(0, -'.jsonl'.length), lines: tailOf(path.join(dir, n), TELEMETRY_TAIL) ?? [] };
+}
+
+/** Whether a wake waiter wrote its line (`Wait`, any phase: src/hooks/waiter.js) in the newest telemetry files. */
+function waiterSeen(home) {
+  for (const { lines } of recentTelemetry(home)) {
+    for (const line of lines) {
+      if (!line.includes('"Wait"')) continue;
+      try { if (JSON.parse(line)?.event === 'Wait') return true; } catch { /* a line torn mid-write */ }
+    }
+  }
+  return false;
 }
 
 /**
@@ -361,7 +429,8 @@ export async function runDoctor(opts = {}, io = {}) {
   add('ok', 'Sessions', `${h.sessions} recent, ${h.archived} archived`);
   // Which Claude Code wrote here, against the versions 0.5.0's hooks need (C12): read, never run.
   const transcripts = index.overview().sessions.map((row) => ({ version: row.version, at: row.lastTs ?? null, from: 'transcript' }));
-  const claude = claudeCodeCheck([...registryVersions(roots), ...transcripts]);
+  const versions = [...registryVersions(roots), ...transcripts];
+  const claude = claudeCodeCheck(versions);
   add(claude.level, 'Claude Code', claude.detail);
   const kinds = Object.entries(h.drift);
   add(kinds.length ? 'warn' : 'ok', 'Transcript format', kinds.length
@@ -372,12 +441,14 @@ export async function runDoctor(opts = {}, io = {}) {
   try { state.assertUsable(); add('ok', 'State directory', home); } catch (e) { add('fail', 'State directory', e.message); }
 
   let answering = false;
+  let wakePolicy = null;
   try {
     // Read the way the tower and the hooks read it, byte-order mark and all: all three have to agree on what the file says.
     // A regular file only (a link to one too): a FIFO planted there is refused, never waited on.
     const policy = readOwnFile(state.configFile(), { follow: true });
     if (policy !== null) JSON.parse(decodeText(policy));
     const config = state.config();
+    wakePolicy = config.wake;
     const { gate } = config;
     const off = new Set(gate.disable);
     // Answering from the tower (D91) is said only where a kind of it is on: off, the line reads as it did.
@@ -413,8 +484,11 @@ export async function runDoctor(opts = {}, io = {}) {
     ? `running on port ${tower.port} (pid ${tower.pid})`
     : 'not running — hooks record telemetry and still remind each session of its own first prompt; directives and the gate do nothing until you start it');
   add(h.hooked ? 'ok' : 'warn', 'Hooks', h.hooked ? `signals seen from ${h.hooked} session(s)` : 'no hook signal seen yet — install the plugin to steer sessions (see README)');
-  const hooksAre = hookVersionCheck(state.hookStarts(), packageVersion());
+  const starts = state.hookStarts();
+  const hooksAre = hookVersionCheck(starts, packageVersion());
   if (hooksAre) add(hooksAre.level, 'Hook version', hooksAre.detail);
+  // Waking (D93) is said only while it is on: off — the default (D94) — nothing here reads more or says more.
+  if (wakePolicy?.enabled === true) for (const c of wakeCheck({ wake: wakePolicy, seen: versions, starts, waited: waiterSeen(home) })) add(c.level, 'Wake', c.detail);
   const errors = path.join(home, 'hook-errors.log');
   // One entry per error, each opened by its timestamp: a stack trace spans several lines. The hook appends to a regular
   // file only, and only that is read here.
