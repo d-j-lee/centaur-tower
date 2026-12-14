@@ -1748,14 +1748,15 @@ test('row B and the confirm line when waking: the composer\'s words for the same
   assert.equal(whatOf('edit.send', { entry, editor: { kind: 'directive', when: 'now' }, session: wakeRow({ waiter: POLL }) }), t('ck.do.wake', { label: '▶1 docs' }));
   assert.equal(whatOf('edit.send', { entry, editor: { kind: 'directive', when: 'now' }, session: wakeRow({ waiter: { ...POLL, endsOnQuestion: true } }) }), t('ck.do.wake.ack', { label: '▶1 docs' }));
   assert.equal(whatOf('edit.send', { entry, editor: { kind: 'directive', when: 'turnEnd' }, session: wakeRow({ waiter: POLL }) }), t('ck.do.send.directive', { label: '▶1 docs', when: t('f.when.turnEnd') }));
-  // Not ready for a reason: the page's "cannot be woken" and the reason, whole (a terminal has no hover) — first after the
-  // name, where row B's cut at its end does not reach it.
+  // Not ready for a reason: the page's "cannot be woken" and the reason, whole (a terminal has no hover) — after where the
+  // directive goes, as the page's line has it (D84): row B's cut at its end takes it before that sentence.
   const cannot = deliverOf('directive', 'now', entry, { session: wakeRow({ last: { outcome: 'expired' } }), now: WAKE_NOW });
-  assert.equal(said(cannot), `▶1 docs · ${t('wake.no')}: ${t('wake.why.expired', { min: 60 })} · ${t('dl.now.open')}`);
-  assert.equal(cannot[2][0], 'yellow');
-  // Off, for a session waking would apply to: the short words with the policy key; for a working one, nothing.
-  const off = { ...wakeRow(), wake: wakeState({ policy: { wake: { enabled: false } }, hooked: true, version: '2.1.346', status: { state: 'your_turn', reason: 'turn_done' }, alive: true, now: WAKE_NOW }) };
-  assert.equal(said(deliverOf('directive', 'now', null, { session: off, now: WAKE_NOW })), `${t('wake.why.off')} · ${t('dl.now.open')}`);
+  assert.equal(said(cannot), `▶1 docs · ${t('dl.now.open')} · ${t('wake.no')}: ${t('wake.why.expired', { min: 60 })}`);
+  assert.equal(cannot.at(-1)[0], 'yellow');
+  // Off, for a session waking would reach once on (its Claude Code known to be new enough): the short words with the
+  // policy key, after the sentence; for a working one, nothing.
+  const off = { ...wakeRow(), version: '2.1.346', wake: wakeState({ policy: { wake: { enabled: false } }, hooked: true, version: '2.1.346', status: { state: 'your_turn', reason: 'turn_done' }, alive: true, now: WAKE_NOW }) };
+  assert.equal(said(deliverOf('directive', 'now', null, { session: off, now: WAKE_NOW })), `${t('dl.now.open')} · ${t('wake.why.off')}`);
   assert.equal(said(deliverOf('directive', 'now', null, { session: { ...off, status: { state: 'working', reason: 'busy' } }, now: WAKE_NOW })), t('dl.now.working'));
   // At the turn end or on hold, nothing about waking: the line is about another time.
   assert.equal(said(deliverOf('directive', 'hold', null, { session: off, now: WAKE_NOW })), t('dl.hold'));

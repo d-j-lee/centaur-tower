@@ -40,8 +40,7 @@ import { hostPort, attachPort, readOnlyPort, PortError } from './port.js';
 import { findTower, parseTicket, claimTicket, readTicket } from './attach.js';
 import { footerRows, lineOf, fleetNamed, FOOTER_HINT_ROWS } from './footer.js';
 import { fitHints } from './hints.js';
-import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, editorWhen, whatOf, remember, refusalOf, pasteRefusal, stopRefusal, editorWakes, openRefusal, KNOWN_MAX } from './commands.js';
-import { reopenLink } from '../../../web/js/deeplink.js';
+import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, editorWhen, whatOf, remember, refusalOf, pasteRefusal, stopRefusal, editorWakes, openRefusal, reopenOf, KNOWN_MAX } from './commands.js';
 import { openBrowser } from '../browser.js';
 import { readingOf, megabytes } from '../scope.js';
 import { overlayFor } from './overlays/index.js';
@@ -327,6 +326,11 @@ export async function runCockpit(opts = {}) {
   const done = new Promise((resolve) => { resolveDone = resolve; });
 
   const can = () => port.can ?? { act: false, why: 'read_only', brief: false };
+  /**
+   * Who asks t to open a terminal (commands.js openRefusal): a cockpit that hosts the tower is on the tower's computer;
+   * a read-only one has no tower behind it, and says so in its own words.
+   */
+  const openFrom = () => ({ host: port.mode === 'host', platform: process.platform, readOnly: port.mode === 'read-only' });
   const entryOf = (id) => fleet.entries.find((e) => e.id === id) ?? null;
   const labelOf = (id) => entryOf(id)?.label ?? (id ? String(id).slice(0, 8) : '');
   /** Lets settle() wait for work on its way: a request, a refresh, a decision. */
@@ -1012,7 +1016,7 @@ export async function runCockpit(opts = {}) {
         // X where no stop can reach (D85): why, in the page's words, and no confirm line.
         if (out.id === 'session.stop') { const why = stopRefusal(rowById.get(focus) ?? null); if (why) return refuse(why); }
         // t where the page would draw no link to reopen the session (D89, lesson 7): why, and no confirm line.
-        if (out.id === 'session.open') { const why = openRefusal(focus ? rowById.get(focus) ?? null : null, launchInfo, { host: port.mode === 'host', platform: process.platform }); if (why) return refuse(why); }
+        if (out.id === 'session.open') { const why = openRefusal(focus ? rowById.get(focus) ?? null : null, launchInfo, openFrom()); if (why) return refuse(why); }
         return;
       }
       case 'act': return act(out.id);
@@ -1072,10 +1076,11 @@ export async function runCockpit(opts = {}) {
       case 'session.open': {
         // Asked again as the code came: the session may have changed since the confirm line opened.
         const row = rowById.get(sid) ?? null;
-        const why = openRefusal(row, launchInfo, { host: port.mode === 'host', platform: process.platform });
+        const why = openRefusal(row, launchInfo, openFrom());
         if (why) { setHint(why); return undefined; }
-        // The link goes to the system's launcher (src/cli/browser.js, which reaches Claude Code's handler the same way).
-        const link = reopenLink({ cwd: row.resume?.cwd ?? row.cwd ?? '', id: row.id });
+        // The link goes to the system's launcher (src/cli/browser.js, which reaches Claude Code's handler the same way),
+        // in the folder the page's link opens (reopenOf: the row's resume.cwd, D46).
+        const link = reopenOf(row);
         setHint(link.url && launch(link.url) ? t('ck.sent.open', { label }) : t('ck.page.failed'));
         return undefined;
       }

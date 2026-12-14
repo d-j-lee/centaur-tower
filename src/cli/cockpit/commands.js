@@ -3,8 +3,7 @@
 // is written would arrive, the confirm line's "what" naming its target and effect. The browser is src/cli/browser.js's.
 import { t, tOr } from '../../../web/js/i18n.js';
 import { deliveryOf, stopOf } from '../../../web/js/delivery.js';
-import { wakeRefusal } from '../../../web/js/ledger.js';
-import { wakeNotes } from '../../../web/js/ledger.js';
+import { wakeRefusal, wakeNotes } from '../../../web/js/ledger.js';
 import { LAUNCH_WORDS, REFUSAL_WORDS, launchWhy, reopenLink } from '../../../web/js/deeplink.js';
 import { WHEN } from '../../store/desk.js';
 import { safe } from '../term.js';
@@ -91,10 +90,10 @@ export function deliverOf(kind, when, entry, { session = entry, now = NaN } = {}
   if (kind === 'directive' || kind === 'next') {
     if (!session || typeof session !== 'object') return [...who, ['dim', t(WHEN_UNKNOWN[when] ?? WHEN_UNKNOWN.now)]];
     const dl = deliveryOf(session, when, { now });
-    // What it adds about waking comes first after the name: the row is cut at its end, and the line on when it goes is
-    // the longer and the older news.
+    // Where it goes first, as the page's line says it (D84): what it adds about waking follows, so the row's cut at its
+    // end takes that, never where the directive goes — at 80 columns the sentence is still there.
     const wake = when === 'now' ? wakeWords(session) : [];
-    return [...who, ...wake, ...(wake.length ? [['dim', ' · ']] : []), [dl.alarm ? 'yellow' : 'dim', t(dl.key, dl.vars)]];
+    return [...who, [dl.alarm ? 'yellow' : 'dim', t(dl.key, dl.vars)], ...(wake.length ? [['dim', ' · '], ...wake] : [])];
   }
   const key = `ck.deliver.${kind}`;
   if (kind === 'memoAll') return [['dim', t(key)]];
@@ -133,21 +132,36 @@ export function editorWakes(editor, session) {
 
 /** What t says where launchWhy finds no link the page would draw words for: the cockpit's own words (an explicit map). */
 const OPEN_WORDS = { none: 'launch.ck.none', switch: 'launch.ck.attached', open: 'launch.ck.open' };
+
+/**
+ * The link t opens for a session (D89): Claude Code with `/resume <id>` in the folder it is in now — the row's
+ * resume.cwd, the folder the page's reopen link takes from the same field of the detail (web/js/deck.js; D46: one source,
+ * src/store/index.js summary) —, else where it started (an older tower's row carries no resume).
+ * @param {object} session the tower's row @returns {{url:string}|{error:string}}
+ */
+export function reopenOf(session) {
+  return reopenLink({ cwd: session?.resume?.cwd ?? session?.cwd ?? '', id: session?.id });
+}
+
 /**
  * Why t opens no terminal for this session, in words, or null when it may (D89): the page's predicate for its reopen
  * link (web/js/deeplink.js launchWhy, lesson 7). "The same computer" is known only to a cockpit that hosts the tower: one
- * attached to it — over loopback through ssh -L too — cannot tell, as a browser cannot (review-truth 6). Then the link
- * itself (reopenLink: the folder, the id).
+ * attached to it — over loopback through ssh -L too — cannot tell, as a browser cannot (review-truth 6). A read-only
+ * cockpit hosts none and is attached to none — a tower runs elsewhere and no ticket was given, or one frame —: its own
+ * words, never what an older tower would say (its reader's health carries no launch). Then the link itself (reopenOf: the
+ * folder, the id).
  * @param {object|null} session the tower's row for the focused session
  * @param {object|null|undefined} launch the health's `launch` (I4)
- * @param {{host?:boolean, platform?:string|null}} [o] host: this cockpit hosts the tower · platform: this computer's system
+ * @param {{host?:boolean, platform?:string|null, readOnly?:boolean}} [o] host: this cockpit hosts the tower · platform:
+ *   this computer's system · readOnly: this cockpit reads the transcripts itself, with no tower behind it
  * @returns {string|null}
  */
-export function openRefusal(session, launch, { host = false, platform = null } = {}) {
+export function openRefusal(session, launch, { host = false, platform = null, readOnly = false } = {}) {
   if (!session || typeof session !== 'object') return t('ck.noFocus');
+  if (readOnly === true) return t('launch.ck.readOnly');
   const why = launchWhy(launch, { session, sameComputer: host === true, platform });
   if (why !== null) return t(Object.hasOwn(LAUNCH_WORDS, why) ? LAUNCH_WORDS[why] : OPEN_WORDS[why] ?? 'launch.ck.none');
-  const link = reopenLink({ cwd: session.resume?.cwd ?? session.cwd ?? '', id: session.id });
+  const link = reopenOf(session);
   return link.url ? null : t(REFUSAL_WORDS[link.error] ?? REFUSAL_WORDS.cwd_relative);
 }
 

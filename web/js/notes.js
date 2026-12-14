@@ -8,7 +8,7 @@ import { ago, count, explain, hiddenIn, legibleText, marked } from './format.js'
 import { api, isSnapshot } from './api.js';
 import { nameText } from './rack.js';
 import { composeActions, ctrlEnterOf, deliveryOf, resumeAid, waitingWords } from './delivery.js';
-import { wakeNotes, wakeRefusal } from './ledger.js';
+import { wakeNotes, wakeRefusal, waking } from './ledger.js';
 import { REFUSAL_WORDS, deepLinkOf, launchWhy } from './deeplink.js';
 
 // The tower's own limit (MAX_TEXT in src/store/desk.js). The memo and pool fields never hold more than a save can carry.
@@ -226,7 +226,7 @@ export function itemStanding(d, x, now) {
   if (x.status === 'delivered') return { text: x.via === 'hand' ? t('item.delivered.hand') : t('nt.st.delivered', { via: viaWords(x.via) }) };
   // Handed to a wake (D93, C25): to the waiter, then a turn that opened — inferred, never "delivered" until the transcript
   // shows its marker (CHARTER P4) —, or nothing seen once the session rested again: the human's to act on.
-  if (x.status === 'claimed' && x.via === 'Wake') return { text: t('nt.st.waking') };
+  if (waking(x.status, x.via)) return { text: t('nt.st.waking') };
   if (x.status === 'claimed') return { text: t('nt.st.claimed', { via: viaWords(x.via) }) };
   if (x.status === 'woken') return { text: t('nt.st.woken') };
   if (x.status === 'unconfirmed') return { text: t('nt.st.unconfirmed'), alarm: true };

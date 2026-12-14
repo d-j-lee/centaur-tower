@@ -9,7 +9,7 @@ import { clock, compact, dur, explain, legible, marked } from './format.js';
 import { api } from './api.js';
 import { Turn } from './story.js';
 import { Markdown } from './markdown.js';
-import { kindWord as ledgerKind, approvalOutcome, askOutcome, reasonWords } from './ledger.js';
+import { kindWord as ledgerKind, approvalOutcome, askOutcome, directiveOutcome, reasonWords } from './ledger.js';
 import { outboundWords, wakeGlyph, wakeLabel } from './words.js';
 import { stopWords } from './delivery.js';
 
@@ -153,14 +153,15 @@ export function kindWord(x) {
  * and was denied (GROUND-TRUTH §3); one that expired ended with no terminal to ask, as the watch line and the cockpit's
  * away recap say it; one nobody answered at the tower — its session's turn or process ended first (ENDED), or, headless,
  * Claude Code settled it as the session went on (K5) — says so; a question or a plan the tower decided says it was
- * (AT_TOWER). A stop says what became of it (stopWords); an approval a stop denied, that (`stopped`, C4) — an outcome of a
- * shape not known here claims nothing.
+ * (AT_TOWER). A directive a wake waiter holds is waking, as the composer and the watch say it (directiveOutcome, D93). A
+ * stop says what became of it (stopWords); an approval a stop denied, that (`stopped`, C4) — an outcome of a shape not
+ * known here claims nothing.
  * @param {object} x the entry · @param {boolean} [headless] the session is headless
  */
 export function ledgerOutcome(x, headless = false) {
   if (x.kind === 'stop') return stopWords(x);
   if (x.kind === 'approval') return approvalOutcome(x, headless);
-  if (x.kind === 'directive' || x.kind === 'queued') return tOr(`flow.out.${x.outcome}`, tOr(`dir.${x.outcome}`, ''));
+  if (x.kind === 'directive' || x.kind === 'queued') return directiveOutcome(x);
   if (x.kind === 'question' || x.kind === 'plan') return askOutcome(x);
   if (x.kind === 'compact' && x.n > 1) return t('flow.compact.run', { n: x.n, from: clock(x.ts), to: clock(x.to) });
   if (x.kind === 'compact') return x.tokens ? t('flow.compact', { n: compact(x.tokens) }) : t('flow.compact.plain');

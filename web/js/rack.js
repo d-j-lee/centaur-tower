@@ -208,13 +208,21 @@ export function stopFlag(s) {
 }
 
 /**
- * The strip's ✎n: its title says, with how many directives wait, when one written now would go — the sentence every surface
- * says (web/js/delivery.js, D84) in its few words —, and it is an alarm where no hook was seen from the session, so
- * nothing it holds goes anywhere (H10).
+ * What ✎n counts, as the delivery model reads an item (web/js/delivery.js deliveryOf `item`): one already waiting at the
+ * desk, left there before a wake was asked for (no `wakeAt`). The row carries no items, and none needs to: one the human
+ * sends by waking is handed to the waiter at once (src/server/routes/wake.js handOver) — it does not wait —, so a waiting
+ * item never wakes the session by itself (design-wake §6.3; web/js/notes.js itemWake only offers to).
+ */
+const WAITING = Object.freeze({ when: 'now' });
+/**
+ * The strip's ✎n: its title says, with how many directives wait, when they go — the sentence every surface says
+ * (web/js/delivery.js, D84) in its few words, for an item already waiting: on a session that can be woken, not by waking
+ * it, as the item itself says (dl.s.noWake) —, and it is an alarm where no hook was seen from the session, so nothing it
+ * holds goes anywhere (H10).
  * @param {object} s the row · @param {number} [now] @returns {{cls:'is-hold'|'is-alarm', title:string}}
  */
 export function directiveFlag(s, now) {
-  const dl = deliveryOf(s, 'now', { now });
+  const dl = deliveryOf(s, 'now', { now, item: WAITING });
   return { cls: dl.alarm ? 'is-alarm' : 'is-hold', title: `${t('flag.directive', { n: s?.directivesPending ?? 0 })} · ${t(dl.short, dl.vars)}` };
 }
 

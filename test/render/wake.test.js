@@ -3,7 +3,9 @@
 // Windows Terminal, at 120, 80 and 60 columns and through a resize:
 //   · the editor (i) on a session the tower says can be woken: row B says it, with the minutes left — the composer's
 //     sentence (D46) —, and the review chord's confirm line says the send wakes the session, its code after the pause;
-//   · the editor on a session that cannot be woken: row B adds why, whole (a terminal has no hover);
+//   · the editor on a session that cannot be woken: row B says where the directive goes, then why, whole where it has
+//     room (a terminal has no hover); with waking off (the default) the same order, and nothing about waking for a
+//     session whose Claude Code is too old or not known;
 //   · t on a session whose terminal is open: row C says why it opens nothing, and no confirm line opens; t on a closed one,
 //     where the tower lets a link stand: the confirm line, then the link handed to the launcher — or, where the tower
 //     does not, why, by the same predicate (web/js/deeplink.js launchWhy, lesson 7).
@@ -147,10 +149,51 @@ for (const model of Object.keys(MODELS)) {
         assert.deepEqual(r.opened, []);
         problems.push(...footerProblems(r, `${cols} t refused`));
         await r.keys('i', 5000);
-        if (cols >= 80) assert.ok(footerText(r).includes(t('wake.no')), `row B, first after the name: ${footerText(r)}`);
+        // Where the directive goes leads row B, as the page's line does (D84); why it cannot be woken follows it, whole
+        // where the row has room (a terminal has no hover) — the cut at the row's end takes it first.
+        const rowB = r.cockpit.view().footer[0];
+        const sentence = t('dl.now.open');
+        assert.ok(rowB.includes(` · ${sentence.slice(0, cols >= 80 ? 12 : 6)}`), `row B leads with where it goes: ${rowB}`);
+        if (cols >= 120) assert.ok(rowB.includes(` · ${sentence}`), `at 120 the whole sentence: ${rowB}`);
+        assert.ok(!rowB.includes(t('wake.no')) || rowB.indexOf(t('wake.no')) > rowB.indexOf(sentence.slice(0, 6)), `why it cannot be woken, where shown, after it: ${rowB}`);
         problems.push(...footerProblems(r, `${cols} cannot`));
         await r.resize(next, 30);
         problems.push(...footerProblems(r, `${cols}→${next} cannot`, { wraps: false }));
+      } finally { await r.stop(); }
+      assert.deepEqual(problems, []);
+    });
+  }
+}
+
+for (const model of Object.keys(MODELS)) {
+  for (const [cols, next] of [[120, 80], [80, 60], [60, 120]]) {
+    test(`${model} ${cols}: waking off — the default — on a session it would reach: row B leads with where the directive goes, the off words after it; on one too old, none; then ${next} columns, the footer exact`, async () => {
+      setLang('ko');
+      const r = await rig({ model, cols, rows: 30 });
+      const problems = [];
+      try {
+        const off = (version) => ({ hooked: true, alive: true, version, status: STATUS('your_turn', 'turn_done'),
+          wake: wakeState({ policy: { wake: { enabled: false } }, hooked: true, version, status: { state: 'your_turn', reason: 'turn_done' }, alive: true, now: r.clock.t }) });
+        await r.row(off('2.1.346'));
+        await r.keys('i');
+        const rowB = () => r.cockpit.view().footer[0];
+        const sentence = t('dl.now.open');
+        // At 80 columns where it goes is still there (S8): the name, then the sentence — never the off words first.
+        assert.ok(rowB().includes(` · ${sentence.slice(0, cols >= 80 ? 12 : 6)}`), `row B leads with where it goes: ${rowB()}`);
+        assert.ok(!rowB().includes(`· ${t('wake.why.off')} · ${sentence.slice(0, 4)}`), rowB());
+        if (cols >= 120) assert.ok(rowB().includes(` · ${sentence}`), `at 120 the whole sentence: ${rowB()}`);
+        assert.ok(!rowB().includes(t('wake.why.off')) || rowB().indexOf(t('wake.why.off')) > rowB().indexOf(sentence.slice(0, 6)), `the off words, where shown, after it: ${rowB()}`);
+        problems.push(...footerProblems(r, `${cols} off`));
+        await r.resize(next, 30);
+        problems.push(...footerProblems(r, `${cols}→${next} off`, { wraps: false }));
+        // A Claude Code too old to wake, or one whose version is not known: turning the key on would not wake it, so
+        // nothing about waking is said (S7).
+        for (const version of ['2.1.330', null]) {
+          await r.row(off(version));
+          await r.later(10);
+          assert.ok(!r.cockpit.view().footer.join('\n').includes(t('wake.why.off')), `${version}: ${r.cockpit.view().footer.join('\n')}`);
+          problems.push(...footerProblems(r, `${cols}→${next} ${version}`, { wraps: false }));
+        }
       } finally { await r.stop(); }
       assert.deepEqual(problems, []);
     });
@@ -184,7 +227,7 @@ test('t on a closed session: where the tower lets a link stand, the confirm line
     await r.later(CONFIRM_QUIET_MS + 100);
     const code = r.cockpit.view().confirm.code;
     for (const d of code) await r.keys(d, 300);
-    assert.deepEqual(r.opened, [reopenLink({ cwd: row.cwd, id: sid }).url]);
+    assert.deepEqual(r.opened, [reopenLink({ cwd: row.resume.cwd, id: sid }).url], 'the folder it is in now, the page\'s link\'s (D46)');
     assert.ok(rowC(r).includes(t('ck.sent.open', { label: '' }).slice(0, 6)), rowC(r));
   } finally { await r.stop(); }
 });

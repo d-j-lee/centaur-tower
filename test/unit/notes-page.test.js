@@ -365,8 +365,9 @@ test('wakeNotes: what the composer adds about waking — said from the row\'s wa
   assert.equal(wakeNotes(S2(rest, { wake: wakeOf({ waiter: POLLING }) })), null);
   assert.equal(wakeNotes(S2(rest, { wake: wakeOf({ waiter: POLLING, streak: WAKE_STREAK_WARN - 1 }) })), null);
   assert.deepEqual(wakeNotes(S2(rest, { wake: wakeOf({ waiter: POLLING, streak: WAKE_STREAK_WARN }) })), { kind: 'streak', key: 'wake.streak', vars: { n: WAKE_STREAK_WARN } });
-  // Off: said only where waking would apply — a hooked session resting with its process alive, not headless.
-  const off = (status, o = {}) => wakeNotes(S2(status, { ...o, wake: wakeOf({ policy: { wake: { enabled: false } }, status: { state: status[0], reason: status[1] }, alive: o.alive ?? true }) }));
+  // Off: said only where waking would reach once on — a hooked session resting with its process alive, not headless, its
+  // Claude Code known to be new enough (rest-screens.test.js holds the versions).
+  const off = (status, o = {}) => wakeNotes(S2(status, { version: '2.1.346', ...o, wake: wakeOf({ policy: { wake: { enabled: false } }, status: { state: status[0], reason: status[1] }, alive: o.alive ?? true }) }));
   assert.deepEqual(off(rest), { kind: 'off', key: 'wake.why.off' });
   assert.deepEqual(off(['idle', 'parked']), { kind: 'off', key: 'wake.why.off' }, 'an old rest too');
   assert.deepEqual(off(['working', 'background']), { kind: 'off', key: 'wake.why.off' }, 'background work only: a rest a wake may end');

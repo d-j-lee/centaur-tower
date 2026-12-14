@@ -35,6 +35,9 @@ export const ko = {
   'launch.ck.attached': '이 콕핏은 관제탑에 붙어 있어 같은 컴퓨터인지 알 수 없습니다 — 터미널은 관제탑을 품은 콕핏에서만 엽니다. 재개 명령은 y r로 복사합니다',
   'launch.ck.none': '이 관제탑은 터미널 열기를 말하지 않습니다(이전 판) — 재개 명령은 y r로 복사합니다',
   'launch.ck.open': '이 세션은 닫혀 있지 않습니다(프로세스가 살아 있거나 알 수 없음) — 그 터미널에 치세요',
+  // A read-only cockpit hosts no tower and is attached to none (a tower runs elsewhere and no ticket was given, or one
+  // frame): its own words — never what an older tower would say.
+  'launch.ck.readOnly': '읽기 전용 콕핏은 터미널을 열지 않습니다(관제탑을 품지도, 관제탑에 붙지도 않음) — 터미널은 관제탑을 품은 콕핏에서만 엽니다. 재개 명령은 y r로 복사합니다',
 };
 
 export const en = {
@@ -66,4 +69,5 @@ export const en = {
   'launch.ck.attached': 'This cockpit is attached to a tower, so whether it is the same computer cannot be told — terminals open only from a cockpit that hosts the tower. Copy the resume command with y r',
   'launch.ck.none': 'This tower says nothing of opening terminals (an older version) — copy the resume command with y r',
   'launch.ck.open': 'This session is not closed (its process lives, or that cannot be told) — type in its terminal',
+  'launch.ck.readOnly': 'A read-only cockpit opens no terminal (it neither hosts a tower nor is attached to one) — terminals open only from a cockpit that hosts the tower. Copy the resume command with y r',
 };
