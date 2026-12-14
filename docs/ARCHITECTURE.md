@@ -414,7 +414,7 @@ flowchart LR
   - `!`, `if`, `elif`, `while`, `until`이 종료 코드를 가져가는 실행.
   - 버전, 도움말, 테스트 목록, 설정만 내는 실행(`--version`, `--help`, `--listTests`, `--collect-only`, `--dry-run` 같은 것).
   - 보여 주기, 목록, 건드리기, 흉내만 하라고 시킨 빌드 도구: `gradle -m`, `mvn -v`, `make -n`·`-q`·`-t`(어떤 철자로든), `go test -c`·`-n`·`-list`, `dotnet test -t`, `swift test list`, `bazel --nobuild`, pytest의 `--fixtures`·`--setup-only`, `msbuild -version`·`-help`·`-pp`·`-ts` 같은 것. `make -t`는 변경으로 센다.
-  - `Clean`과 `Restore`만 대상으로 받은 `msbuild`(`-t:Clean`, `/t:Clean,Restore`). 대상 없는 `msbuild`는 프로젝트의 기본 대상을 빌드한다.
+  - `Clean`과 `Restore`만 대상으로 받은 `msbuild`(`-t:Clean`, `/t:Clean,Restore`), 그리고 대상을 빌드하는 `-t`나 `-getTargetResult` 없이 `-getProperty`·`-getItem`을 받은 `msbuild`(프로젝트를 평가해 값만 쓴다). 대상 없는 `msbuild`는 프로젝트의 기본 대상을 빌드한다. `dotnet msbuild`는 그 뒤의 낱말을 받은 `msbuild`다.
   - 고치라고 시킨 린터와 포매터(`--fix`, `--write`, `ruff format`, 이름에 `fix`·`format`·`fmt` 같은 말이 든 스크립트). 이것들은 변경으로 센다.
   - 다른 명령의 인자 안에서 돈 실행: `$(…)`, 백틱, 함수 본문, `sh -c`·`eval`로 넘긴 줄, 셸에 넘긴 스크립트.
 - 상태를 정하는 것은 포그라운드에서 끝난 실행뿐이다. 백그라운드로 보낸 실행(`run_in_background`), 아직 결과가 없는 실행, 돌기 전에 거부된 호출은 세지 않는다. 거부된 호출은 사람이 거절했거나 `PreToolUse` 훅(관제탑의 게이트도)이 막았거나 자동 모드가 막은 것이다(세션 모델의 `denied`, [GROUND-TRUTH](GROUND-TRUTH.md) §2의 돌지 않은 호출). 그 오류 결과는 종료 코드가 아니다. 서브에이전트의 실행도 같고(인덱스가 `denied`를 실어 넘긴다), 턴 줄의 검사(`turnIndex`)도 같은 규칙으로 센다. 덱의 명령 표도 그런 호출을 실패가 아니라 "거부됨 (돌지 않음)"으로 보이고 "실패 n"에 세지 않는다(`deck.js`의 `commandResult`·`commandFailed`).
@@ -454,7 +454,7 @@ PowerShell의 파일 cmdlet은 `Set-Content`·`Add-Content`·`Clear-Content`·`O
 - 검사 뒤의 `&&`가 아닌 연산자: `||`(`|| true` 포함), `;`, 줄바꿈.
 - 줄 끝의 `&`.
 - 검사를 `-w` 없는 `setsid`로 띄운 것. 기다리지 않고 0으로 끝날 수 있다.
-- 실패를 자기 종료 코드에 싣지 않는 검사: `-CI`나 `-EnableExit`(그것만의 접두어도)가 없는 PowerShell의 `Invoke-Pester`. Pester는 실패한 테스트의 수를 `$LASTEXITCODE`에만 두고, 시키지 않으면(`Run.Exit`, `Run.Throw`, `-CI`가 켜는 `Run.Exit`) 끝내지도 던지지도 않는다. `pwsh -Command`는 `$LASTEXITCODE`가 아니라 마지막 명령의 `$?`로 끝나므로 줄의 종료 코드는 테스트의 결과를 싣지 않는다. `-Configuration`으로 준 설정은 읽지 않으므로 그것도 가려짐이다. 줄의 종류인 검사 가운데 하나라도 그러면 가려짐이다(`Invoke-Pester && npm test`에서 `npm test`는 Pester가 실패해도 돈다).
+- 실패를 자기 종료 코드에 싣지 않는 검사: `-CI`나 `-EnableExit`(그것만의 접두어도)가 없는 PowerShell의 `Invoke-Pester`. 값을 붙인 스위치(`-CI:1`)는 게이트가 스위치의 값을 읽는 법([명령을 읽는 법](#명령을-읽는-법))으로 켜졌다고 알 때만 준 것이다. Pester는 실패한 테스트의 수를 `$LASTEXITCODE`에만 두고, 시키지 않으면(`Run.Exit`, `Run.Throw`, `-CI`가 켜는 `Run.Exit`) 끝내지도 던지지도 않는다. `pwsh -Command`는 `$LASTEXITCODE`가 아니라 마지막 명령의 `$?`로 끝나므로 줄의 종료 코드는 테스트의 결과를 싣지 않는다. `-Configuration`으로 준 설정은 읽지 않으므로 그것도 가려짐이다. 줄의 종류인 검사 가운데 하나라도 그러면 가려짐이다(`Invoke-Pester && npm test`에서 `npm test`는 Pester가 실패해도 돈다).
 - 검사보다 먼저 건 `trap`의 처리기가 줄의 종료 상태를 바꿀 수 있는 것. 처리기에 `exit`, `logout`, `return`, `exec`, `eval`, `source`, `.`, `trap`이나 알려진 프로그램이 아닌 명령(어딘가에 정의된 함수일 수 있다)이 있으면 그렇다. 처리기가 그 줄에서 정의한 함수를 부르면 그 본문으로 읽는다. 그 본문 안의 `return`은 함수만 끝내므로 상태를 지킨다. 본문마다 한 번만 읽는다. 맨 `exit`, 처음에 쓴 `exit $?`, `rc=$?` 뒤의 `exit $rc`는 상태를 지킨다. PowerShell의 `trap { }`은 읽지 않는다.
 
 ### 스크래치와 "다른 곳"
@@ -852,7 +852,7 @@ sequenceDiagram
 | `force-push` | `git push`의 `-f`, `--force`, `--force-with-lease`, `--mirror`, `+<ref>` |
 | `delete-remote` | `git push --delete`, `-d`, `:<branch>`; `gh repo delete`, `gh release delete`, `gh api -X DELETE` |
 | `discard-changes` | `git reset --hard`, `git clean -f`, `git checkout -- …`·`.`·`-f`, `git switch -f`·`--discard-changes`, 작업 트리를 건드리는 `git restore`, `git stash drop`·`clear`, `git branch -D` |
-| `recursive-delete` | 재귀 삭제(`rm -r`·`--recursive`, `Remove-Item -Recurse`, cmd의 `rd /s`·`rmdir /s`·`del /s`(스위치를 붙여 쓴 `/s/q`·`/f/s/q`도), `rimraf`, `find -delete`·`-exec rm`, 재귀 목록을 받는 `Remove-Item`), `rsync --delete`, `/L`(목록만) 없는 `robocopy /MIR`·`/PURGE`(대상은 스위치도 `/XD`·`/XF`·`/IF`의 값도 아닌 둘째 낱말), `aws s3 rb`·`rm --recursive`·`sync --delete`, `gsutil rm -r`·`rb`, `gcloud storage rm -r`, 디스크 장치로 가는 `dd of=`, `mkfs` |
+| `recursive-delete` | 재귀 삭제(`rm -r`·`--recursive`, `Remove-Item -Recurse`, cmd의 `rd /s`·`rmdir /s`·`del /s`(스위치를 붙여 쓴 `/s/q`·`/f/s/q`, Git Bash가 적는 `//s`도. `rd`·`rmdir`은 `/s`·`/q`만, `del`·`erase`는 `/p`·`/f`·`/s`·`/q`와 속성을 단 `/a`만 스위치로 읽는다. cmd는 낱말 가운데의 `/`에서도 스위치를 시작하므로 첫 `/` 뒤가 모두 그 명령의 스위치인 낱말은 경로와 스위치로 읽는다: `rd src/s/q`는 `rd src /s /q`다. bash와 PowerShell에서 같은 이름도 그렇게 읽으므로 bash의 `rmdir docs/s`도 묻는다), `rimraf`, `find -delete`·`-exec rm`, 재귀 목록을 받는 `Remove-Item`), `rsync --delete`, `/L`(목록만) 없는 `robocopy /MIR`·`/PURGE`(대상은 스위치도 `/XD`·`/XF`·`/IF`의 값도 아닌 둘째 낱말), `aws s3 rb`·`rm --recursive`·`sync --delete`, `gsutil rm -r`·`rb`, `gcloud storage rm -r`, 디스크 장치로 가는 `dd of=`, `mkfs` |
 | `merge-pr` | `gh pr merge` |
 | `publish` | `npm`·`pnpm`·`yarn`·`cargo publish`, `yarn npm publish`, `twine upload`, `gh release create`, `docker push` |
 | `infra-destroy` | `terraform`·`tofu`·`pulumi destroy`, `kubectl delete`, `helm uninstall`, `docker system prune`·`volume prune`, `gcloud`·`az`의 `delete`, `aws`의 `delete-*`·`terminate-instances` |
@@ -870,7 +870,7 @@ git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset
 - PowerShell은 `‘ ’ ‚ ‛`을 작은따옴표로, `“ ” „`을 큰따옴표로 읽고(닫는 따옴표는 같은 종류의 어느 것이든 된다), 글자·`_`·`?` 앞의 `– — ―`를 매개변수의 줄표로 읽는다(PowerShell 토크나이저의 `CharTraits.cs`, `tokenizer.cs`). `shell.js`도 PowerShell 줄을 그렇게 읽고, 그런 줄표는 argv에 `-`로 쓴다: `git push ‘--force’`는 강제 푸시이고 `Remove-Item src –Recurse`는 재귀 삭제다. cmdlet은 그런 매개변수를 이름으로 묶고, 다른 프로그램에는 PowerShell이 적힌 그대로 넘기므로, 프로그램이 받지 않는 옵션을 읽어 묻는 쪽으로 틀린다. bash는 그것들을 글자로 읽는다.
 - PowerShell의 주석은 토큰이 시작하는 자리의 `#`에서 줄 끝까지와 `<# … #>`다. 블록 주석은 다음 `#>`까지(닫히지 않으면 끝까지) 빈칸 하나로 읽고, 그 안의 줄바꿈은 아무것도 끝내지 않으며 따옴표는 아무것도 열지 않는다. 낱말 가운데의 `<`·`>`·`#`은 글자다(about_Parsing: 토큰의 첫머리에서만 특별하다). 스트림만 적힌 낱말(`2>`, `*>`)과 따옴표 문자열 바로 뒤의 `>`는 리다이렉션이다. `${…}`는 닫는 `}`까지(백틱이 `}`를 막는다) 안의 따옴표째 이름 하나이고, 큰따옴표 문자열 안에서도 그렇다.
 - PowerShell에서 낱말로 선 `--%` 뒤는 줄바꿈이나 큰따옴표 밖의 `|`까지 PowerShell이 읽지 않고 프로그램에 넘기는 글이다(`;`는 그것을 끝내지 않는다). cmd에 가는 글은 빈칸으로 쪼갠 그대로 두어 cmd가 읽듯 읽고(아래 `cmd /c`), 다른 프로그램에 가는 글은 Windows C 런타임이 쪼개는 낱말로 읽으며 `&&`·`||`에서도 멈춘다. PowerShell 7이 거기서 멈추는지는 확인되지 않았고, 멈춘다면 그 뒤는 PowerShell이 돌리는 명령이다.
-- PowerShell 스위치에 값을 붙이면 PowerShell처럼 읽는다: `-Recurse:$true`와 0이 아닌 수(`-Recurse:1`, `-r:0x1`)는 켜고, `:$false`와 `:0`은 끈다. 스위치는 참거짓과 수만 받는다. 값을 받는 매개변수의 `-ErrorAction:1`은 스위치가 아니다.
+- PowerShell은 스위치에 참거짓이나 수를 받는다. 콜론으로 붙인 값은 그 글자가 참거짓이나 수의 리터럴일 때만 읽는다(`shell.js`의 `switchValue`): `$true`와 0이 아닌 수(`-Recurse:1`, `-r:0x1`, `1e0`, `1kb`, `1L`, `0b1`)는 켜고, `$false`와 0(`:0`, `0e0`, `0kb`, `0L`, `0x0`)은 끈다. 소수점이나 지수가 붙은 수는 1 이상일 때만 켠 것으로 안다(`L`을 붙인 `0.4L`은 정수 0이 되고, `1e-400`은 0이다). 그 밖의 값, 곧 변수(`-WhatIf:$x`), 식(`-Recurse:(1)`), 리터럴로 읽히지 않는 글자, 콜론 뒤를 비우고 다음 낱말로 준 값(`-WhatIf: $false`. 그 낱말은 값으로 가져간다)은 어느 쪽인지 모르므로 묻는 쪽으로 읽는다: `-WhatIf`는 주지 않은 것이고, 다른 스위치는 준 것이다. 보고만 하는 호출로 읽는 것은 `-WhatIf`라는 이름 그대로뿐이다. 값을 받는 매개변수의 값(`-ErrorAction:1`, `-ErrorAction: Stop`)은 스위치의 값으로 읽지 않는다.
 - 실행기(`sudo`, `doas`, `env`, `timeout`, `nice`, `nohup`, `xargs`, `npx`, `stdbuf`, `setsid` 같은 것. `shell.js`의 `LAUNCHERS`)를 자기 옵션과 함께 건너뛴다. `env -S`의 값은 GNU env처럼 쪼개 명령으로 읽는다. 명령 이름은 경로와 `.exe`·`.cmd`·`.bat`를 떼고 소문자로 본다.
 - 조건 안의 명령(`if git push -f; then`), `case x in (x)`의 갈래, `coproc`, `$(…)`, 백틱, 함수 본문, PowerShell 스크립트 블록 안의 명령도 본다. 함수는 `name()`, `name(){`, `name ( ){`, `function name`, `function name(){`로 정의하고, 본문은 다음 줄에 와도 되며 그 사이의 빈 줄과 주석은 건너뛴다. 본문 뒤에 같은 줄로 이어지는 낱말은 따로 된 명령이다. PowerShell에서도 자기 스크립트 블록으로 끝나는 문장(`function`, `filter`, `if`, `foreach`, `try` 같은 것)은 거기서 끝나므로 `function f { ls } Remove-Item …`의 `Remove-Item`은 명령이다. PowerShell의 `$out = git push -f`는 `git push -f`다.
 - `trap`의 처리기는 `sh -c`의 줄처럼 그 자리의 셸 스크립트로 읽는다.
@@ -891,7 +891,7 @@ git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset
 
 ### 재귀 삭제가 묻지 않고 지나가는 때
 
-대상이 모두 다시 만들 수 있는 것일 때만이다(D25). `.`과 `..`을 먼저 푼다. 그 밖에 점과 빈칸만으로 된 성분(`.. `, `...`)이 있으면 지나가지 않는다: Windows는 성분 끝의 점과 빈칸을 떼므로 `node_modules\.. `는 프로젝트 자신일 수 있다. `answer.js`의 `TRIMMED`는 같은 까닭으로 끝이 점이나 빈칸인 성분을 모두 평범한 형태에서 빼지만, 게이트는 `..`로 읽힐 수 있는 성분만 뺀다. 끝에만 점이나 빈칸이 붙은 이름(`dist\x. `)은 이름으로 남는다.
+대상이 모두 다시 만들 수 있는 것일 때만이다(D25). `.`과 `..`을 먼저 푼다. 그 밖에 점과 빈칸만으로 된 성분(`.. `, `...`)이 있으면 지나가지 않는다: Windows는 성분 끝의 점과 빈칸을 떼므로 `node_modules\.. `는 프로젝트 자신일 수 있다. `answer.js`의 `TRIMMED`는 같은 까닭으로 끝이 점이나 빈칸인 성분을 모두 평범한 형태에서 빼지만, 게이트는 `..`로 읽힐 수 있는 성분만 뺀다. 끝에만 점이나 빈칸이 붙은 이름(`dist\x. `)은 이름으로 남는다. Bash 도구도 Windows의 Git Bash에서 돌고 게이트는 어느 체제인지 듣지 않으므로, 이 규칙은 POSIX의 `rm -rf node_modules/...`에도 그대로 걸어 묻는다.
 
 - 첫 성분이 빌드가 다시 만드는 디렉터리(`gate.js`의 `REBUILDABLE`)인 상대 경로: `node_modules`, `dist`, `build`, `out`, `target`, `coverage`, `.cache`, `.next`, `.nuxt`, `.turbo`, `.parcel-cache`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.venv`, `venv`, `tmp`, `.tmp`.
 - 임시 디렉터리 아래를 적어 쓴 경로: `/tmp`, `/var/tmp`, `/private/tmp`, `/private/var/tmp`, `/dev/shm`, macOS의 `/var/folders/<x>/<y>/T`, Windows의 `AppData/Local/Temp`와 `<드라이브>:/Windows/Temp`. 임시 디렉터리 자체와 그 바로 아래의 `*`는 아니다.

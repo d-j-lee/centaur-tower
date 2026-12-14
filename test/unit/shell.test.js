@@ -173,6 +173,26 @@ test('PowerShell\'s Pester tests and MSBuild builds (0.5.1); Invoke-Pester puts 
   }
 });
 
+test('Invoke-Pester\'s -CI given a value is read as the gate reads a switch; MSBuild that only evaluates builds nothing; dotnet msbuild is MSBuild', () => {
+  const read = (cmd) => { const a = analyzeCommand(cmd, 'C:\\proj', { shell: 'powershell' }); return [a.category, a.masked]; };
+  const rows = [
+    // [command, category, masked] — a value PowerShell reads as true turns -CI on; one it reads as false, or one that cannot be read here, does not
+    ['Invoke-Pester -CI:1', 'test', false], ['Invoke-Pester -CI:0x1', 'test', false], ['Invoke-Pester -CI:1e0', 'test', false], ['Invoke-Pester -EnableExit:1', 'test', false],
+    ['Invoke-Pester -CI:0', 'test', true], ['Invoke-Pester -CI:0kb', 'test', true], ['Invoke-Pester -CI:$x', 'test', true], ['Invoke-Pester -CI:(1)', 'test', true], ['Invoke-Pester -CI: $true', 'test', true],
+    // -getProperty and -getItem evaluate the project and stop, unless a target is built (-t, -target, -getTargetResult)
+    ['msbuild -getProperty:Version', 'other', false], ['msbuild /getItem:Compile', 'other', false], ['MSBuild -GETPROPERTY:X,Y', 'other', false], ['msbuild --getItem:Compile', 'other', false],
+    ['msbuild -getProperty:X -t:Build', 'build', false], ['msbuild -getItem:X /target:Build', 'build', false], ['msbuild -getProperty:X -getTargetResult:Build', 'build', false],
+    ['msbuild -getProperty:X -t:Clean', 'other', false],
+    // dotnet msbuild runs MSBuild with the words after it
+    ['dotnet msbuild', 'build', false], ['dotnet msbuild -t:Build', 'build', false], ['dotnet msbuild App.csproj /p:Configuration=Release', 'build', false],
+    ['dotnet msbuild -t:Clean', 'other', false], ['dotnet msbuild /t:Restore', 'other', false], ['dotnet msbuild -getProperty:Version', 'other', false], ['dotnet msbuild -version', 'other', false],
+    ['dotnet build', 'build', false], ['dotnet test', 'test', false], ['dotnet run', 'other', false],
+  ];
+  for (const [cmd, category, masked] of rows) assert.deepEqual(read(cmd), [category, masked], cmd);
+  const bash = (cmd) => { const a = analyzeCommand(cmd, '/work/app'); return [a.category, a.masked]; };
+  for (const [cmd, category] of [['msbuild //getProperty:X', 'other'], ['dotnet msbuild //t:Clean', 'other'], ['dotnet msbuild', 'build']]) assert.deepEqual(bash(cmd), [category, false], `bash: ${cmd}`);
+});
+
 test('make -t changes files wherever -C sends it and whatever it is given, in every spelling, and with no work per target', () => {
   const mut = (cmd) => analyzeCommand(cmd, '/work/app').mutating;
   // Measured with GNU make 4.3: -t still runs recipe lines marked `+` and $(MAKE), so no directory or target makes it harmless.
@@ -820,6 +840,66 @@ test('gate: a path step of dots and spaces is no rebuildable target: Windows tri
   for (const [tool, command] of [['PowerShell', 'Remove-Item -Recurse .\\node_modules\\.cache'], ['Bash', 'rm -rf ./dist/./assets'], ['Bash', 'rm -rf node_modules/../dist'], ['Bash', 'rm -rf /tmp/x/../y'],
     ['PowerShell', 'Remove-Item -Recurse "dist\\x. "'], ['Bash', 'rm -rf "node_modules/{,../src}"'], ['Bash', 'rm -rf node_modules/a.']]) {
     assert.equal(gateAs(tool, command), null, `${tool}: ${command}`);
+  }
+});
+
+test('gate: a switch value it cannot read is the dangerous one, and each cmd remover takes only its own switches, with Git Bash\'s `//` and mid-word', () => {
+  const rows = [
+    // [tool, command, rule or null]
+    // A value that is no literal PowerShell reads as true or false — a variable, an expression, a literal it does not take, or a bare `-Name:`
+    // whose value is the next word — may be either: -WhatIf is then no dry run, and any other switch is given.
+    ['PowerShell', 'Remove-Item -Recurse src -WhatIf:$x', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:$r', 'recursive-delete'],
+    ['PowerShell', '$dry = $false; Remove-Item -Recurse -Force src -WhatIf:$dry', 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:($env:DRY -eq "1")', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:(0)', 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf: $false', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:', 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:$null', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Recurse src -WhatIfNot', 'recursive-delete'],                                // only -WhatIf itself is the dry run
+    ['PowerShell', '$r = $true; Remove-Item src -Recurse:$r', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:(1)', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item src -Recurse: $true', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse: $false', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:', 'recursive-delete'],
+    ['PowerShell', 'Get-ChildItem -Recurse:$r src | Remove-Item', 'recursive-delete'], ['PowerShell', 'Get-ChildItem -Depth:2 src | Remove-Item', 'recursive-delete'],
+    // PowerShell's numeric literals (about_Numeric_Literals): an exponent, a type suffix, a multiplier, 0x and 0b; zero is false, any other number true
+    ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:0e0', 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:0kb', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:0L', 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:0b0', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:0x0', 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:0.0d', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:0.4L', 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:1e-400', 'recursive-delete'],   // they round or underflow to 0
+    ['PowerShell', 'Remove-Item src -Recurse:1e0', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:1kb', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:1L', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item src -Recurse:0b1', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:1.5', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:2ul', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item src -Recurse:0.4L', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:1n', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:0x1F', 'recursive-delete'],
+    // no new asks: a dry run read as one, a switch read as off, a parameter that takes a value left as it was
+    ['PowerShell', 'Remove-Item -Recurse src -WhatIf', null], ['PowerShell', 'Remove-Item -Recurse src -WhatIf:$true', null], ['PowerShell', 'Remove-Item -Recurse src -WhatIf:1', null],
+    ['PowerShell', 'Remove-Item -Recurse src -WhatIf:1e0', null], ['PowerShell', 'Remove-Item -Recurse src -WhatIf:1kb', null], ['PowerShell', 'Remove-Item -Recurse src -WhatIf:0x1', null],
+    ['PowerShell', 'Remove-Item -Recurse src -WhatIf:1L', null], ['PowerShell', 'Remove-Item -Recurse src -WhatIf:0b1', null], ['PowerShell', 'Remove-Item -Recurse src -WhatIf:0.5kb', null],
+    ['PowerShell', 'Remove-Item src -Recurse:$false', null], ['PowerShell', 'Remove-Item src -Recurse:0', null], ['PowerShell', 'Remove-Item src -Recurse:0e0', null],
+    ['PowerShell', 'Remove-Item src -Recurse:0kb', null], ['PowerShell', 'Remove-Item src -Recurse:0L', null], ['PowerShell', 'Remove-Item src -Recurse:0b0', null],
+    ['PowerShell', 'Remove-Item src -Recurse:0.0', null], ['PowerShell', 'Remove-Item src -Recurse:-0', null], ['PowerShell', 'Remove-Item src -Recurse:.0e5d', null],
+    ['PowerShell', 'Remove-Item -Recurse node_modules -ErrorAction:SilentlyContinue', null], ['PowerShell', 'Remove-Item -Recurse node_modules -ErrorAction: SilentlyContinue', null],
+    ['PowerShell', 'Remove-Item -Recurse node_modules -ErrorAction SilentlyContinue', null], ['PowerShell', 'Remove-Item -Force:$f -Recurse node_modules', null],
+    ['PowerShell', 'Get-ChildItem -Recurse:$false src | Remove-Item', null],
+    // Git Bash hands cmd `//s` as `/s`: cmd //c rd //s //q src runs rd /s /q src
+    ['Bash', 'cmd //c rd //s //q src', 'recursive-delete'], ['Bash', 'cmd //c rmdir //s //q src', 'recursive-delete'], ['Bash', 'cmd //c del //f //s //q src', 'recursive-delete'],
+    ['Bash', 'cmd //c "rd //s//q src"', 'recursive-delete'], ['Bash', 'cmd //c erase //s //a:h src', 'recursive-delete'],
+    ['Bash', 'cmd //c rd //s //q node_modules', null], ['Bash', 'cmd //c rd //q src', null], ['Bash', 'cmd //c del //q src\\a.txt', null],
+    // RD and RMDIR take /S and /Q; DEL and ERASE take /P, /F, /S, /Q and /A with its attributes. A path is no switch of another remover's.
+    ['Bash', 'rmdir /app/s', null], ['Bash', 'rmdir /a/s', null], ['Bash', 'rmdir /srv/q', null], ['Bash', 'cmd /c "rd /a/s src"', null], ['Bash', 'cmd /c "rmdir /f/s src"', null],
+    ['Bash', 'cmd /c "del /p/s src"', 'recursive-delete'], ['Bash', 'cmd /c "erase /f/s/q/a-r src"', 'recursive-delete'], ['Bash', 'cmd /c "del /ah/s src"', 'recursive-delete'],
+    ['Bash', 'cmd /c "del /as src"', null],                                                                     // /AS: system files, not /S
+    // cmd starts a remover's switch at any `/`, even within a word: rd src/s/q is rd src /s /q. A path whose steps are no switches stays a path.
+    ['Bash', 'cmd /c "rd src/s/q"', 'recursive-delete'], ['Bash', 'cmd /c "rmdir C:\\proj/S"', 'recursive-delete'], ['Bash', 'cmd /c "del src/s/q"', 'recursive-delete'],
+    ['Bash', 'cmd /c "erase src/f/s"', 'recursive-delete'], ['Bash', 'cmd //c rd src//s//q', 'recursive-delete'],
+    ['Bash', 'cmd /c "rd node_modules/s/q"', null], ['Bash', 'cmd /c "del build/logs/a.txt"', null], ['Bash', 'cmd /c "del src/q"', null], ['Bash', 'cmd /c "rd C:/proj/src"', null],
+    ['Bash', 'cmd /c "rd src/sq"', null], ['Bash', 'rmdir build/logs', null], ['Bash', 'cmd /c "del docs/a.txt/s"', null],
+    ['Bash', 'rmdir docs/s', 'recursive-delete'],             // the same names outside cmd are read so too: a last step named like a switch asks
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  // long lines of each are read in time linear in their length
+  const shapes = (n) => ({ unknown: [`Remove-Item ${'-Force:$f '.repeat(n / 10)}-Recurse src`, 'PowerShell', 'recursive-delete'], spaced: [`Remove-Item -Recurse src ${'-Force: $f '.repeat(n / 11)}`, 'PowerShell', 'recursive-delete'],
+    number: [`Remove-Item src -Recurse:${'1'.repeat(n)}e-${'9'.repeat(n)}`, 'PowerShell', 'recursive-delete'], midword: [`cmd /c "rd src${'/q'.repeat(n / 2)}/s"`, 'Bash', 'recursive-delete'],
+    slashes: [`cmd //c rd ${'//q'.repeat(n / 3)}//s src`, 'Bash', 'recursive-delete'] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [command, tool, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][0], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
   }
 });
 

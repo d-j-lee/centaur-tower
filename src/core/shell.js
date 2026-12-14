@@ -1842,20 +1842,27 @@ define('go', (c) => {
   return kind === 'test' && c.rest.some((w) => GO_COMPILES.test(w) || GO_LISTS.test(w)) ? 'other' : kind;
 });
 define('cargo', (c) => (c.sub === 'nextest' ? (c.rest[0] === 'list' ? 'other' : 'test') : CARGO.get(c.sub) ?? 'other'));
-define('dotnet', bySub({ test: 'test', build: 'build' }));
 // PowerShell's Pester tests (whether its exit status says how they went: reported()).
 define('invoke-pester', 'test');
 // MSBuild builds the targets it is told to (-t:, /t:, -target:, any case, `,` or `;` between them; `//t:` as Git Bash has it
 // written) or the project's default ones: Clean and Restore alone build nothing, and neither do its version, its help, the
-// preprocessed project (-pp) or the list of targets (-ts).
+// preprocessed project (-pp) or the list of targets (-ts). -getProperty and -getItem write out values after evaluating the
+// project and build nothing, unless a target is built as well (-t, or -getTargetResult, which builds the targets it reports on).
 const MSBUILD_TARGETS = /^(?:--?|\/\/?)t(?:arget)?:(.*)$/is;
 const MSBUILD_NO_BUILD = set('clean restore');
 const MSBUILD_STOPS = /^(?:--?|\/\/?)(?:ver(?:sion)?|h(?:elp)?|\?|pp|preprocess|ts|targets)(?::.*)?$/is;
-define('msbuild', (c) => {
-  if (c.argv.some((w) => MSBUILD_STOPS.test(w))) return 'other';
-  const targets = c.argv.flatMap((w) => { const m = MSBUILD_TARGETS.exec(w); return m ? m[1].split(/[,;]/).filter(Boolean) : []; });
+const MSBUILD_EVALUATES = /^(?:--?|\/\/?)get(?:property|item)(?::.*)?$/is;
+const MSBUILD_BUILDS = /^(?:--?|\/\/?)(?:t(?:arget)?|gettargetresult):/is;
+/** What MSBuild does with these words (its own, after the name or after `dotnet msbuild`). */
+function msbuild(words) {
+  if (words.some((w) => MSBUILD_STOPS.test(w))) return 'other';
+  if (words.some((w) => MSBUILD_EVALUATES.test(w)) && !words.some((w) => MSBUILD_BUILDS.test(w))) return 'other';
+  const targets = words.flatMap((w) => { const m = MSBUILD_TARGETS.exec(w); return m ? m[1].split(/[,;]/).filter(Boolean) : []; });
   return targets.length && targets.every((t) => MSBUILD_NO_BUILD.has(t.toLowerCase())) ? 'other' : 'build';
-});
+}
+define('msbuild', (c) => msbuild(c.argv.slice(1)));
+const dotnetSub = bySub({ test: 'test', build: 'build' });
+define('dotnet', (c) => (c.sub === 'msbuild' ? msbuild(c.rest) : dotnetSub(c)));   // dotnet msbuild runs MSBuild with the words after it
 define('swift', (c) => (c.sub === 'test' ? (c.rest[0] === 'list' ? 'other' : 'test') : c.sub === 'build' ? 'build' : 'other'));   // swift test list: the names only
 define('bazel mix flutter', bySub({ test: 'test' }));
 define('deno', bySub({ test: 'test', check: 'typecheck', lint: 'lint' }));
@@ -1908,12 +1915,37 @@ define('apt apt-get brew dnf winget choco', bySub({ install: 'install' }));
  * Does a check's exit status say how it went? Pester's Invoke-Pester sets $LASTEXITCODE to the number of failed tests and exits
  * or throws on them only when told to: -CI (which sets Run.Exit), -EnableExit (any start only it has), or a configuration's
  * Run.Exit or Run.Throw, which is not read here. Otherwise the line's exit status is not the tests': pwsh -Command ends on the
- * last command's $?, not on $LASTEXITCODE (about_Pwsh).
+ * last command's $?, not on $LASTEXITCODE (about_Pwsh). A switch given a value is on only when switchValue() knows it is true.
  */
 function reported(seg) {
   const argv = resolve(seg.argv);
   if (toolName(argv[0] ?? '') !== 'invoke-pester') return true;
-  return argv.some((w) => { const m = /^-([a-z]+)(?::\$true)?$/i.exec(w); const name = m?.[1].toLowerCase(); return name === 'ci' || (name?.length >= 2 && 'enableexit'.startsWith(name)); });
+  return argv.some((w) => {
+    const m = /^-([a-z]+)(?::(.*))?$/is.exec(w);
+    const name = m?.[1].toLowerCase();
+    return (name === 'ci' || (name?.length >= 2 && 'enableexit'.startsWith(name))) && (m[2] === undefined || switchValue(m[2]) === true);
+  });
+}
+
+// PowerShell's numeric literals (about_Numeric_Literals): decimal, 0x or 0b digits; a fraction and an exponent; a type suffix
+// (y uy s us l ul u n d); a multiplier (kb mb gb tb pb); any case.
+const PS_NUMBER = /^[+-]?(?:0x([0-9a-f]+)|0b([01]+)|(\d+(?:\.\d*)?|\.\d+)(e[+-]?\d+)?)(?:[lsynd]|u[lsy]?)?(kb|mb|gb|tb|pb)?$/i;
+/**
+ * The value PowerShell gives a switch written `-Name:value`, read from a literal: true for `$true` and a number not zero, false for
+ * `$false` and a zero, null when it cannot be known here — a variable, an expression, a literal it does not take, nothing at all.
+ * PowerShell binds a switch only to a Boolean or a number ("Boolean parameters accept only Boolean values and numbers"), whatever
+ * gives it; a malformed number is a parse error or a bare string, which it refuses. A number with a fraction or an exponent is known
+ * to be true only from 1 up: the long suffix makes 1.2345e-5L the integer 0, and 1e-400 is 0 as a double (about_Numeric_Literals).
+ */
+export function switchValue(value) {
+  if (/^\$true$/i.test(value)) return true;
+  if (/^\$false$/i.test(value)) return false;
+  const m = PS_NUMBER.exec(value);
+  if (m === null) return null;
+  if (/^[0.]*$/.test(m[1] ?? m[2] ?? m[3])) return false;
+  if (m[3] === undefined || (!m[3].includes('.') && m[4] === undefined)) return true;
+  const times = m[5] ? 1024 ** ' kmgtp'.indexOf(m[5][0].toLowerCase()) : 1;
+  return Math.abs(Number(m[3] + (m[4] ?? ''))) * times >= 1 ? true : null;
 }
 
 /** The category of a tool call — of words resolve() has been through. `env`: what its environment says to make (makeEnvOf). */
