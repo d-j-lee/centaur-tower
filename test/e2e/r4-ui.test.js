@@ -515,6 +515,9 @@ test('U8: an empty board says which projects directory was not found', async (t)
   const text = await page.locator('.rack-pane').innerText();
   assert.ok(text.includes(path.join(root, 'projects')), text);
   assert.doesNotMatch(text, /Claude Code를 실행하면 여기에 스트립이 생깁니다/);
+  // The usual cause first — Claude Code has not run here yet — then the other config directory.
+  const first = text.indexOf('Claude Code를 한 번 실행하면 생깁니다');
+  assert.ok(first > 0 && first < text.indexOf('--root'), text);
 });
 
 test('U8: when every session is archived the board says so and lists them; opening one loads its deck', async (t) => {

@@ -3,7 +3,7 @@
 // the decisions; a tab that needs more (the commands, the subagents) asks its own route when it is opened.
 import { html, cx, store, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
-import { ago, clock, compact, count, dur, explain, legible, legibleText, marked, since } from './format.js';
+import { ago, clock, compact, count, dur, explain, heldFor, legible, legibleText, marked, since } from './format.js';
 import { COMMANDS_PAGE, api, commandsReader, isSnapshot } from './api.js';
 import { Face, Fuel, Pieces, SessionName, nameOf, nowText, stripNow } from './rack.js';
 import { branchWords, compactionWords, metaWords, sinceWords } from './words.js';
@@ -742,7 +742,7 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
         ? refButton
         : html`<span translate=${false}>${nowText(line)}</span>${ref && html`${line.text ? ' · ' : ' '}${refButton}`}`}</span>
       <span class="basis" title=${t(`basis.${d.status.basis}.tip`)}>${d.status.basis === 'inferred' ? t('wd.inferred') : t('basis.observed')}</span>
-      <span class="muted">${state === 'idle' ? since(d.status.since, now) : t('deck.since', { t: ago(d.status.since, now) })}</span>
+      <span class="muted">${heldFor(d.status.since, now, { idle: state === 'idle' })}</span>
       ${!isSnapshot && html`<${StopPlace} d=${d} now=${now} offline=${offline} onChanged=${onChanged} opener=${stopper} />`}
     </div>
     ${d.error && html`<div class="notice is-alarm" role="status">${t('deck.error')} <span class="mono" translate=${false}>${d.error}</span></div>`}
