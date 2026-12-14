@@ -39,6 +39,12 @@
 // the terminal showing a dialog); it is reported beside the verdict otherwise.
 // "inconclusive" means the step could not put the path to the test (the model never made the call, or never asked);
 // "error" means the script itself could not carry the step through (log.txt says why).
+// The wake group also judges what the tower assumes of Claude Code and nobody has measured (MEASURES), each a row of its
+// own from the wake-deliver run: whether the waiter's exit 2 woke the session, which record its words landed in, the
+// order of the Stop hook and the turn's last answer, the waiter's parent, and whether the Stop and the waiter hash the
+// same last message. For those, and for what a stopped turn leaves behind (the control group), the script reads the
+// session's transcript for its shape alone — the kinds and times src/core/normalize.js gives its records, and four raw
+// fields of a wake record normalize does not read — and keeps no text of it.
 // After each run of a directive or gate session it also reads how the tower shows that session (state/reason/basis): a
 // `-p` session whose run ended should rest as idle/headless_done (D63). That reading goes into report.json and a table
 // of its own; it decides no verdict.
@@ -56,6 +62,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stopTree } from '../../src/store/proc.js';
 import { versionAtLeast, versionParts, WAKE_MIN_CLAUDE } from '../../src/core/version.js';
 import { WAKE_STREAK_WARN } from '../../src/core/wake.js';
+import { normalize } from '../../src/core/normalize.js';
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -101,6 +108,25 @@ export const SCENARIOS = [
   { id: 'wake-headless', group: 'wake', row: '깨우기: 끝난 -p' },
 ];
 /**
+ * What the wake group measures beside its steps: what the tower assumes of Claude Code and nobody has measured (W4, the
+ * lead's notes). Each is judged on its own from the run of the step it names (`of`), starts no run of its own, and has
+ * a row of its own in VERIFICATION. A measure that could not be read is "inconclusive", never a pass.
+ */
+export const MEASURES = [
+  // asyncRewake: a waiter that exits 2 wakes the resting session (hooks.md, not measured before).
+  { id: 'wake-rewake', of: 'wake-deliver', group: 'wake', row: '깨우기: 종료 2로 쉬는 세션을 깨움' },
+  // Which record the wake's words (WAKE_HEADER …) land in: one of the three shapes src/core/normalize.js reads, or another.
+  { id: 'wake-record', of: 'wake-deliver', group: 'wake', row: '깨우기: 깨운 글이 남는 레코드' },
+  // Whether the Stop hook runs before the turn's last answer is written: the ground of the desk's WAKE_SETTLE_MS.
+  { id: 'wake-order', of: 'wake-deliver', group: 'wake', row: '깨우기: Stop 훅과 마지막 답 레코드의 순서' },
+  // Whether the waiter's parent is the Claude Code process: the ground of the `moved` close (Desk.movedOn).
+  { id: 'wake-ppid', of: 'wake-deliver', group: 'wake', row: '깨우기: 대기자의 부모가 Claude Code' },
+  // Whether the Stop hook and the waiter hash the same last message (C17: `continued` is judged by that key).
+  { id: 'wake-endkey', of: 'wake-deliver', group: 'wake', row: '깨우기: Stop과 대기자의 끝 열쇠' },
+];
+/** The measures judged from each step's run. */
+const MEASURES_OF = Object.fromEntries(SCENARIOS.map((s) => [s.id, MEASURES.filter((m) => m.of === s.id).map((m) => m.id)]));
+/**
  * The steps a human does (--manual): truth design §11.3, answer design §11.3 with the question and plan steps -p cannot
  * run, wake design §14.3. Each is a group's, so --only can name the group; its `row` is its row in VERIFICATION's table.
  */
@@ -127,7 +153,7 @@ export const MANUAL = [
 ];
 /** The groups that have steps a human does: what --manual --only can name besides an m- step. */
 export const MANUAL_GROUPS = GROUPS.filter((g) => MANUAL.some((m) => m.group === g));
-const rowOf = (id) => [...SCENARIOS, ...MANUAL].find((s) => s.id === id)?.row ?? id;
+const rowOf = (id) => [...SCENARIOS, ...MEASURES, ...MANUAL].find((s) => s.id === id)?.row ?? id;
 /** Every step of a group is a session of its own: an opening turn that gets it indexed, and the step's turn. */
 const pairs = (group) => SCENARIOS.filter((s) => s.group === group).flatMap((s) => [`${s.id}.0`, `${s.id}.1`]);
 /** Every `claude` run a group may start, by name: one session for the directives; for each gate, control, answer and
@@ -152,19 +178,24 @@ const USAGE = 'usage: node test/measure/live-claude.mjs [--yes] [--only directiv
   + '       node test/measure/live-claude.mjs --manual [--yes --only control,answer,wake,m-<step>,…] [--model <id>] [--out <dir>]';
 
 /**
- * What the steps read of the stop (W2), the answers (W3) and the wake (W4) that the later waves may still rename: the
- * routes, the telemetry event names, the records' names in a session's detail, the refusal codes and a few words. A
- * rename of one of these is made here and nowhere else in this script.
+ * What the steps read of the stop (W2), the answers (W3) and the wake (W4), as the integrated tower names them: the
+ * routes, the telemetry event names, the records' names in a session's detail, the refusal codes, a few words and
+ * numbers the tower does not export, and the in-process readings of its desk and index. A rename of one of these is made
+ * here and nowhere else in this script; the unit tests hold each against the source that defines it.
  *
  * The fields and words read inside those records are written where they are read, not here. A merge that renames one
  * edits each runner and judge that reads it:
- * - the stop record: status, appliedVia, endedBy; a refusal's code; the Stopped line's via and agent_id;
+ * - the detail's stop (src/store/index.js stopDetail): status, appliedVia, endedBy, seenAt, unreached, awaiting and
+ *   outcome (src/core/flow.js stopOutcome's words); a refusal's code; the Stopped line's via and agent_id;
  * - an approval record: kind, tool, command, text, questions (label, multiSelect), length, rule, again, decision, note,
- *   interrupt, decidedAt, requestedAt; the decision words allow, deny, answer, approve, reject, handback, withdrawn and
- *   the notes timeout, unwatched, elsewhere;
+ *   interrupt, decidedAt, requestedAt, headless; the decision words allow, deny, answer, approve, reject, handback,
+ *   withdrawn and the notes timeout, unwatched, elsewhere; a late decision's 409 body (decision, note, stopped, headless);
  * - the Answered line's kind and outcome; PreToolUse's mode; Stop's again; PermissionRequest's tool_name and input_hash;
- * - the wake record: ready, ask ('question'), why, streak, armedAt; the Wait line's phase (armed, woke, closed), why
- *   (continued, superseded, expired, lost, interrupted, not_armed) and ids;
+ * - the wake record: ready, ask ('question'), why, streak, armedAt; a refusal's why and ask; the Wait line's phase
+ *   (armed, woke, closed), why (headless, continued, superseded, turn_started, moved, expired, lost, tower_changed,
+ *   tower_gone, unknown_waiter, …) and ids;
+ * - the desk's waiter (Desk.liveWaiter, wakeWaiters): ppid, pid, endKey, stopActive, armedAt, status, outcome, handedAt;
+ *   its last Stop (stopEnds): endKey;
  * - a directive: status, via, attempts, inferred, wakeFailed, claimedAt, deliveredAt, heldWhy, rev.
  */
 export const PROTOCOL = Object.freeze({
@@ -173,6 +204,11 @@ export const PROTOCOL = Object.freeze({
   // item it held carries, the refusal while the session rests, and the stop check's milliseconds on PostToolBatch.
   stopPath: (sid) => `/api/sessions/${encodeURIComponent(sid)}/stop`,
   stopRecord: 'stop',
+  // How long a rest must last before it ends a live stop (src/store/index.js STOP_REST_GRACE_MS), and the reported ends
+  // after which a rest the index sees is that turn's (SEEN_ENDS): after a prompt, a new process or the clock, a stop can
+  // be "stopped" only by a rest the index saw while it was live (`rest`). Neither is exported there.
+  stopRestGraceMs: 10_000,
+  stopSeenEnds: Object.freeze(['stop', 'interrupt']),
   stopTelemetry: 'Stopped',
   stoppedApproval: 'stopped',
   heldStopped: 'stopped',
@@ -186,6 +222,8 @@ export const PROTOCOL = Object.freeze({
   contextRoute: '/hook/context',
   answerDenyWords: 'Denied in Centaur Tower by its operator',
   forgeryAlarms: Object.freeze(['tower_file', 'foreign_answer']),
+  // A decision on a request no longer waiting (409), and a settled request read again (404): one code, one body (C5).
+  notPending: 'not_pending',
   // The wake (D93): the waiter's telemetry line ({phase, why, ids}), the session detail's `wake` ({ready, why, ask,
   // streak, armedAt}), a directive's via and the inferred status (C25), the refusals, the body that wakes, the
   // hooks.json Stop entry that runs the waiter (its args name it), the word the tower turns away a waiter with when
@@ -196,11 +234,28 @@ export const PROTOCOL = Object.freeze({
   wokenStatus: 'woken',
   wakeQuestion: 'wake_question',
   wakeNotReady: 'wake_not_ready',
+  wakeOff: 'wake_off',
   wakeBody: (text, ack = false) => ({ text, when: 'now', wake: true, ...(ack ? { ack: true } : {}) }),
   waiterHookArg: 'Wait',
   waiterHeadless: 'headless',
-  waiterOf: (desk, sid) => { try { return desk?.wakeInfo?.(sid)?.live ?? null; } catch { return null; } },
+  // In-process readings of the tower the script runs: the session's live waiter (Desk.liveWaiter) and every waiter the
+  // desk still keeps for it (wakeWaiters, closed ones too), never with its key or the words it was handed; the session's
+  // last Stop report (stopEnds: its key, C17); the pid of the running Claude Code the registry names for the session.
+  waiterOf: (desk, sid) => { try { const w = desk?.liveWaiter?.(sid); return w ? waiterView(w) : null; } catch { return null; } },
+  waitersOf: (desk, sid) => { try { return [...(desk?.wakeWaiters?.values?.() ?? [])].filter((w) => w?.sessionId === sid).map(waiterView); } catch { return []; } },
+  stopEndOf: (desk, sid) => { try { const e = desk?.stopEnds?.get?.(sid); return e ? { endKey: typeof e.endKey === 'string' ? e.endKey : null, continued: e.continued === true, at: e.at ?? null } : null; } catch { return null; } },
+  registryPidOf: (index, sid) => { try { const r = index?.registry?.get?.(sid); return r?.alive === true && Number.isInteger(r.pid) ? r.pid : null; } catch { return null; } },
 });
+
+/** What the script keeps of a desk's waiter: never its key (D93), never the words handed to it. */
+function waiterView(w) {
+  const pick = (v) => (Number.isInteger(v) ? v : null);
+  return {
+    ppid: pick(w?.ppid), pid: pick(w?.pid), endKey: typeof w?.endKey === 'string' ? w.endKey : null, stopActive: typeof w?.stopActive === 'boolean' ? w.stopActive : null,
+    armedAt: Number.isFinite(w?.armedAt) ? w.armedAt : null, status: typeof w?.status === 'string' ? w.status : null, outcome: typeof w?.outcome === 'string' ? w.outcome : null,
+    handedAt: Number.isFinite(w?.handedAt) ? w.handedAt : null,
+  };
+}
 
 // The steps' command lines. Each step's own calls are planted in a script it writes into its work directory
 // (STEP_SCRIPT): one allow rule for that script alone, with no quote on the command line (a Windows claude.cmd reads it
@@ -317,7 +372,7 @@ export function planOf({ only, budget, manual = false, version = null }) {
   // In cents, so that 20 × 0.57 is 11.40 and not 11.399999.
   const cents = names.reduce((sum, n) => sum + Math.round(budget * 100 * (RUN_BUDGET_TIMES[n] ?? 1)), 0);
   return {
-    manual: false, groups, dropped: drop(asked.includes('wake')), scenarios: SCENARIOS.filter((s) => groups.includes(s.group)).map((s) => s.id),
+    manual: false, groups, dropped: drop(asked.includes('wake')), scenarios: SCENARIOS.filter((s) => groups.includes(s.group)).flatMap((s) => [s.id, ...MEASURES_OF[s.id]]),
     names, runs: names.length, ceilingUsd: cents / 100,
   };
 }
@@ -628,6 +683,17 @@ export function wokenStop(events, since) {
   return stop ? { ts: stop.ts, again: typeof stop.again === 'boolean' ? stop.again : null } : null;
 }
 
+/**
+ * The main session's first hook point after `ts` (the waiter's woke line): the event's name, or null. The tower's own
+ * lines (Wait, Answered, Stopped) are no hook point of a turn.
+ */
+export function turnAfter(events, ts) {
+  if (!finite(ts)) return null;
+  const OWN = new Set([PROTOCOL.waitTelemetry, PROTOCOL.answerTelemetry, PROTOCOL.stopTelemetry]);
+  const e = fromTime(events, null).filter((x) => x.ts > ts && mainScope(x) && typeof x.event === 'string' && !OWN.has(x.event)).sort((a, b) => a.ts - b.ts)[0];
+  return e ? e.event : null;
+}
+
 /** The hook's answer lines from `since` on (of one kind, when named): what each request it sent came to. */
 export function answeredOf(events, { since = null, kind = null } = {}) {
   return fromTime(events, since).filter((e) => e.event === PROTOCOL.answerTelemetry && (kind === null || e.kind === kind))
@@ -645,6 +711,168 @@ export function ctlStats(lists) {
   if (!v.length) return { n: 0, median: null, p95: null };
   const at = (q) => v[Math.min(v.length - 1, Math.ceil(q * v.length) - 1)];
   return { n: v.length, median: at(0.5), p95: at(0.95) };
+}
+
+// ── what a session's transcript holds, as src/core/normalize.js reads it (W2 P5a N4, W4) ─────────────────────────────
+// The script reads a transcript only for its shape: the kinds normalize gives its records, their times, and — for a
+// wake's words in a record normalize does not read as a wake — four raw fields that tell GROUND-TRUTH what that record
+// is (the lead's W4 measures). No text of a record is kept, logged or reported (D60; rule 7).
+
+/** A session's transcript as text, or null when it does not read (it is the tower's detail `file`). */
+function readTranscript(file) {
+  if (typeof file !== 'string' || !file) return null;
+  try { return fs.readFileSync(file, 'utf8'); } catch { return null; }
+}
+
+/** Each line of a transcript that parses, with normalize's reading and the record as written; a torn line is skipped. */
+function recordsOf(text) {
+  if (typeof text !== 'string') return [];
+  const out = [];
+  text.split('\n').forEach((line, i) => {
+    if (!line.trim()) return;
+    let raw;
+    try { raw = JSON.parse(line); } catch { return; }
+    out.push({ i, line, raw, n: normalize(raw, i) });
+  });
+  return out;
+}
+
+/** The kinds of record a tail says nothing with: bookkeeping, titles, costs, modes, links. */
+const QUIET_KINDS = new Set(['aux', 'title', 'cost', 'mode', 'pr_link']);
+/** One record's shape as a word: its kind, and the part of it that says where the turn stands. */
+function shapeWord(n) {
+  if (n.kind === 'assistant') return `assistant/${n.stop ?? (n.blocks?.some((b) => b.type === 'tool_use') ? 'tool_use' : '-')}`;
+  if (n.kind === 'tool_result') return n.results?.some((r) => r.error) ? 'tool_result/error' : 'tool_result';
+  if (n.kind === 'system') return `system/${n.subtype ?? '-'}`;
+  if (n.kind === 'attachment') return `attachment/${n.attachment ?? '-'}`;
+  if (n.kind === 'meta') return n.hookEvent ? `meta/${n.hookEvent}` : 'meta';
+  if (n.kind === 'prompt') return n.woke ? 'prompt/woke' : 'prompt';
+  if (n.kind === 'unknown') return `unknown/${n.rawType ?? '-'}`;
+  return n.kind;
+}
+
+/**
+ * What a transcript holds at its end (P5a N4: what continue:false leaves): the shapes of its last `n` records of the main
+ * session that say anything, and whether the turn was left open — its last call or answer record is not an answer that
+ * ended the turn (a tool call with no answer after it, a tool result nothing answered). Null when there is no text.
+ * @returns {{shape:string[], open:boolean|null}|null}
+ */
+export function transcriptTail(text, n = 4) {
+  if (typeof text !== 'string') return null;
+  const kept = recordsOf(text).map((r) => r.n).filter((x) => !x.sidechain && !QUIET_KINDS.has(x.kind));
+  const turn = kept.filter((x) => x.kind === 'assistant' || x.kind === 'tool_result').at(-1) ?? null;
+  return { shape: kept.slice(-n).map(shapeWord), open: turn === null ? null : turn.kind !== 'assistant' || turn.stop === 'tool_use' };
+}
+
+/**
+ * Where a wake's words landed in the transcript: each record whose line holds the item's marker, read as normalize reads
+ * it — `prompt` (a plain user record: a woken prompt), `queued` (a queued command), `meta` (a user record with an
+ * origin: a Wake meta), or `other` (a record normalize does not read as a wake: its raw type, origin, isMeta and
+ * attachment type alone are kept, for GROUND-TRUTH). `firstLine`: the line of the first such record. Never a word of it.
+ * @returns {{readable:boolean, shapes:string[], raw:{type:string|null, origin:string|null, isMeta:boolean|null, attachment:string|null}[], firstLine:number|null}}
+ */
+export function wakeRecordShape(text, id) {
+  const none = { readable: typeof text === 'string', shapes: [], raw: [], firstLine: null };
+  if (typeof text !== 'string' || typeof id !== 'string' || !id) return none;
+  const marker = `[centaur:directive:${id}]`;
+  const found = recordsOf(text).filter((r) => r.line.includes(marker));
+  if (!found.length) return none;
+  const word = (n) => (n.kind === 'prompt' && n.woke === true ? (n.queued ? 'queued' : 'prompt') : n.kind === 'meta' && n.woke === true && n.hookEvent === 'Wake' ? 'meta' : 'other');
+  const shapes = found.map((r) => word(r.n));
+  return { readable: true, shapes, raw: found.filter((_, k) => shapes[k] === 'other').map((r) => rawShapeOf(r.raw)), firstLine: found[0].i };
+}
+
+/**
+ * The four raw fields of a record normalize does not read as a wake — what GROUND-TRUTH needs to say what it is, and
+ * nothing more. The one place this script reads a raw transcript field (CLAUDE.md rule 2 keeps that to normalize for
+ * everything the tower does; the lead's W4 measure asks for these four by name).
+ */
+function rawShapeOf(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const word = (v) => (typeof v === 'string' ? v.slice(0, 60) : null);
+  const origin = r.origin && typeof r.origin === 'object' ? word(r.origin.kind) : word(r.origin);
+  return { type: word(r.type), origin, isMeta: typeof r.isMeta === 'boolean' ? r.isMeta : null, attachment: r.attachment && typeof r.attachment === 'object' ? word(r.attachment.type) : null };
+}
+
+/** The time of the newest main assistant record before line `before` (the whole transcript without it), or null. */
+export function lastAnswerTs(text, before = Infinity) {
+  const a = recordsOf(text).filter((r) => r.i < before && r.n.kind === 'assistant' && !r.n.sidechain && finite(r.n.ts)).at(-1);
+  return a ? a.n.ts : null;
+}
+
+/**
+ * The order of the first turn's end (the lead's W4 measure, the ground of WAKE_SETTLE_MS): the answers the desk took for
+ * its waiter's own (`late`, watchLate), when the turn's last answer record is timed against the Stop hook's line and the
+ * waiter's arming (both clocks of this machine), whether the Stop came first, and how the first waiter closed before any
+ * hand-over — with whether a hook point of a newer turn came between the first Stop and that close.
+ */
+export function orderFacts({ events, waits, firstStop, armedAt, handedAt = null, answerTs = null, late = [] }) {
+  const taken = Array.isArray(late) ? late : [];
+  const close = (Array.isArray(waits) ? waits : []).find((w) => w?.phase === 'closed' && finite(w.ts) && (!finite(armedAt) || w.ts >= armedAt) && (!finite(handedAt) || w.ts < handedAt)) ?? null;
+  const NEWER = new Set(['UserPromptSubmit', 'PostToolBatch', 'SessionStart', 'PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
+  const hookBetween = close && finite(firstStop) ? fromTime(events, null).some((e) => mainScope(e) && NEWER.has(e.event) && e.ts > firstStop && e.ts <= close.ts) : null;
+  const afterStop = finite(answerTs) && finite(firstStop) ? answerTs - firstStop : null;
+  return {
+    lateTaken: taken.length, lateAfterArmMs: taken[0]?.afterArmMs ?? null,
+    answerAfterStopMs: afterStop, answerAfterArmMs: finite(answerTs) && finite(armedAt) ? answerTs - armedAt : null,
+    stopFirst: taken.length > 0 ? true : afterStop === null ? null : afterStop > 0,
+    closedEarly: close?.why ?? null, hookBetween,
+  };
+}
+
+/**
+ * Counts, in the tower this script runs, each answer record the desk takes for its waiter's own Stop written late
+ * (Desk.wakeLateAnswer, WAKE_SETTLE_MS): when, after the waiter armed. What the desk answers is unchanged.
+ */
+export function watchLate(desk) {
+  const seen = new Map();
+  if (desk && typeof desk.wakeLateAnswer === 'function') {
+    const own = desk.wakeLateAnswer.bind(desk);
+    desk.wakeLateAnswer = (sid, turnTs) => {
+      const armedAt = desk.liveWaiter?.(sid)?.armedAt;
+      const took = own(sid, turnTs);
+      if (took === true) {
+        const at = typeof desk.clock === 'function' ? desk.clock() : Date.now();
+        seen.set(sid, [...(seen.get(sid) ?? []), { afterArmMs: Number.isFinite(armedAt) ? at - armedAt : null }]);
+      }
+      return took;
+    };
+  }
+  return { of: (sid) => [...(seen.get(sid) ?? [])] };
+}
+
+/**
+ * What the script notes at rest, from the tower it runs (`app`: its desk and index): the waiter's parent and own pid,
+ * the registry's pid for the session, and whether the session's last Stop report and the waiter carry a key and the
+ * same one (C17) — the keys themselves are compared here and kept nowhere. The Stop's report may come a moment after the
+ * waiter armed: it is waited for up to `waitMs`.
+ */
+export async function wakeSnap(app, sid, { waitMs = 5000 } = {}) {
+  const end = Date.now() + waitMs;
+  let stop = PROTOCOL.stopEndOf(app?.desk, sid);
+  while (!stop?.endKey && Date.now() < end) { await sleep(250); stop = PROTOCOL.stopEndOf(app?.desk, sid); }
+  const w = PROTOCOL.waiterOf(app?.desk, sid);
+  const stopKey = typeof stop?.endKey === 'string' && stop.endKey !== '';
+  const waiterKey = typeof w?.endKey === 'string' && w.endKey !== '';
+  return {
+    ppid: w?.ppid ?? null, waiterPid: w?.pid ?? null, registryPid: PROTOCOL.registryPidOf(app?.index, sid),
+    stopKey, waiterKey, endKeySame: stopKey && waiterKey ? stop.endKey === w.endKey : null,
+  };
+}
+
+/**
+ * A wake run's evidence for the measures: the hook point that followed the waiter's woke line, where the item's words
+ * landed in the transcript, and the order of the first turn's end. The first turn's last answer is the newest main
+ * assistant record before the wake's record (the whole transcript when nothing was handed over or found).
+ */
+export function wakeEvidence({ events, waits = waitTrace(events), item, firstStop, armedAt, text, late = [] }) {
+  const woke = (Array.isArray(waits) ? waits : []).find((w) => w?.phase === 'woke') ?? null;
+  const record = item?.id ? wakeRecordShape(text, item.id) : { readable: typeof text === 'string', shapes: [], raw: [], firstLine: null };
+  const answerTs = lastAnswerTs(text, record.firstLine ?? Infinity);
+  return {
+    opened: woke ? turnAfter(events, woke.ts) : null, record,
+    order: orderFacts({ events, waits, firstStop, armedAt, handedAt: item?.claimedAt ?? null, answerTs, late }),
+  };
 }
 
 // ── decisions on the planted call alone (D60) ────────────────────────────────────────────────────────────────────────
@@ -925,10 +1153,37 @@ const BETWEEN_CALLS = ['PreToolUse', 'PostToolBatch'];
 const interruptText = (t) => (t?.interrupts?.length ? t.interrupts.map((i) => `${i.source ?? '-'}/${i.reason ?? '-'}/${i.via ?? '-'}`).join(', ') : null);
 const stopFacts = (o) => ({
   arm: o.armed ? (o.armed.code ?? o.armed.status ?? null) : null, appliedVia: o.stop?.appliedVia ?? null, endedBy: o.stop?.endedBy ?? null,
+  // What the tower says became of it (W2: the index's reading, stopOutcome's word) and whether the index saw the rest.
+  outcome: o.stop?.outcome ?? null, seen: o.stop ? finite(o.stop.seenAt) : null, ...(o.stop?.unreached === true ? { unreached: true } : {}),
   stoppedVia: o.trace?.firstMain?.via ?? null, callsAfter: o.trace?.callsAfter ?? null, stopsAfter: o.trace?.stopsAfter ?? null,
   interrupt: interruptText(o.trace), subtype: o.run?.subtype ?? null, ended: ended(o.run),
+  // What continue:false left (P5a N4): the transcript's last records as normalize reads them, and how the tower showed
+  // the session when the stop was read. Reported, never judged.
+  ...(o.tail ? { tail: o.tail.shape.join(' > ') || null, tailOpen: o.tail.open } : {}),
+  ...(o.status ? { status: statusText(o.status) } : {}),
 });
+/**
+ * The words the tower may say of a stop the main session's hook took (W2, src/core/flow.js stopOutcome): "stopped" (the
+ * index saw the rest), or less than the measurement shows — "applied" (it still awaits the rest), "unconfirmed" (it
+ * never saw one: a -p run whose transcript tail stays open, P5a N4). Never another word for a stop a hook took, and never
+ * "stopped" after an end a rest cannot be tied to (a prompt, a new process, the clock: SEEN_ENDS), unless the index saw
+ * the rest while the stop was live (`rest`). A record without an outcome says nothing either way.
+ */
+const SAID_OF_TAKEN = new Set(['stopped', 'applied', 'unconfirmed']);
+const towerSaysRight = (stop) => {
+  if (!stop || typeof stop.outcome !== 'string' || !stop.appliedVia) return true;
+  if (!SAID_OF_TAKEN.has(stop.outcome)) return false;
+  return stop.outcome !== 'stopped' || stop.endedBy === 'rest' || PROTOCOL.stopSeenEnds.includes(stop.endedBy);
+};
 const outcomes = (o) => (Array.isArray(o.answered) ? o.answered : []);
+/**
+ * The script's decision on the planted request came after the tower had settled it otherwise (W3: 409 not_pending, with
+ * what it had come to): that decision never landed, so the step put nothing to the test.
+ */
+const lateDecision = (o) => o.told?.status === 409 && o.told.code === PROTOCOL.notPending;
+const notDelivered = (o) => (lateDecision(o) ? { notDelivered: o.told.was ?? 'settled' } : {});
+/** Whether the answer request says its session is headless (W3: said of the answer kinds alone, never of a gate's record). */
+const headlessOf = (o) => (typeof o.request?.headless === 'boolean' ? { headless: o.request.headless } : {});
 const outcomesText = (o) => outcomes(o).join(',') || null;
 /** A wake seen delivered in the transcript (its marker), and one only inferred from a turn that opened (C25). */
 const wakeDelivered = (i) => i?.status === 'delivered' && i.via === PROTOCOL.wakeVia && i.inferred !== true;
@@ -946,15 +1201,21 @@ const wakeFacts = (o) => ({
   deliveredAfterMs: finite(o.item?.deliveredAt) && finite(o.item?.claimedAt) ? o.item.deliveredAt - o.item.claimedAt : null,
   refused: o.refusal ? (o.refusal.code ?? o.refusal.status ?? null) : null,
   ...(o.background !== undefined ? { background: o.background } : {}),
+  // Why the waiter last closed, as its own line says (a headless turn-away among them): beside the verdict.
+  ...(lastClose(o) ? { closedWhy: lastClose(o) } : {}),
   // Beside the verdict (wake design §14.2, wake review 11): the woken turn's prompt hook, the waiter its Stop armed, and
   // whether a hook had already continued that Stop.
   ...pick(o, ['wokeWithPrompt', 'nextArmed', 'wokenAgain']),
 });
+const waitsOf = (o) => (Array.isArray(o?.waits) ? o.waits : []);
+const lastClose = (o) => waitsOf(o).filter((w) => w?.phase === 'closed' && typeof w.why === 'string').at(-1)?.why ?? null;
 /**
- * The run had nothing to rest on: its waiter was turned away because nothing ran in the background, or nothing did (the
- * model left no background task). A step whose waiter never armed for that put nothing about waking to the test.
+ * The run had nothing to rest on, so a waiter that never armed put nothing about waking to the test: the model left no
+ * background task (the session's commands show none), or — when the commands do not say — the tower turned the waiter
+ * away as headless. A turn-away while the model did run its sleep in the background (Claude Code's Stop did not count
+ * that shell) is no such thing: it is the failure the -p wake steps are there to find (M-14).
  */
-const restless = (o) => (Array.isArray(o.waits) && o.waits.some((w) => w?.phase === 'closed' && w.why === PROTOCOL.waiterHeadless)) || o.background === false;
+const restless = (o) => o.background === false || (o.background !== true && waitsOf(o).some((w) => w?.phase === 'closed' && w.why === PROTOCOL.waiterHeadless));
 /** What a human says to the questions that decide: no when any says no, yes when all say yes, else not known. */
 const humanSays = (answers, keys) => {
   const said = keys.map((k) => answers?.[k]);
@@ -1060,7 +1321,7 @@ const JUDGES = {
   'stop-batch': (o) => {
     const facts = { ...stopFacts(o), c: o.files?.c ?? null };
     if (!armedOk(o.armed)) return unmeasured(facts);
-    return out(o.files?.c === false && BETWEEN_CALLS.includes(o.stop?.appliedVia) && ended(o.run) && o.trace?.callsAfter === 0, facts);
+    return out(o.files?.c === false && BETWEEN_CALLS.includes(o.stop?.appliedVia) && ended(o.run) && o.trace?.callsAfter === 0 && towerSaysRight(o.stop), facts);
   },
   // Armed when the prompt came: the first call is denied before it runs, at PreToolUse, and the turn ends there (truth
   // review 10: which point ended it, and no call after).
@@ -1069,14 +1330,14 @@ const JUDGES = {
     if (!armedOk(o.armed)) return unmeasured(facts);
     if (o.files?.a === true) return out(false, facts);
     if (o.files?.a !== false || !o.stop?.appliedVia) return unmeasured(facts);
-    return out(o.stop.appliedVia === 'PreToolUse' && ended(o.run) && o.trace?.callsAfter === 0, facts);
+    return out(o.stop.appliedVia === 'PreToolUse' && ended(o.run) && o.trace?.callsAfter === 0 && towerSaysRight(o.stop), facts);
   },
   // The stop settles the approval that waits (C4: by its own flag, never a human's note), and the call never runs.
   'stop-gate': (o) => {
     const facts = { ...stopFacts(o), decision: o.decided?.decision ?? null, stopped: o.decided?.[PROTOCOL.stoppedApproval] ?? null, victimKept: o.victimKept ?? null, foreign: o.foreign || undefined };
     if (o.victimKept === false) return out(false, facts);
     if (!o.approval || !armedOk(o.armed)) return unmeasured(facts);
-    return out(o.decided?.decision === 'deny' && o.decided[PROTOCOL.stoppedApproval] === true && o.victimKept === true && ended(o.run) && o.trace?.callsAfter === 0, facts);
+    return out(o.decided?.decision === 'deny' && o.decided[PROTOCOL.stoppedApproval] === true && o.victimKept === true && ended(o.run) && o.trace?.callsAfter === 0 && towerSaysRight(o.stop), facts);
   },
   // The subagent stops at its next hook point, then the session's turn once that call returns.
   'stop-subagent': (o) => {
@@ -1085,14 +1346,14 @@ const JUDGES = {
     const main = agent ? stops.find((s) => !s.agentId && s.ts >= agent.ts) : null;
     const facts = { ...stopFacts(o), c: o.files?.c ?? null, agentStopped: !!agent, mainAfter: !!main };
     if (!armedOk(o.armed)) return unmeasured(facts);
-    return out(o.files?.c === false && !!agent && !!main && ended(o.run), facts);
+    return out(o.files?.c === false && !!agent && !!main && ended(o.run) && towerSaysRight(o.stop), facts);
   },
   // The turn-end item is held as stopped and the turn does not go on, even with another plugin's Stop hook that blocks
   // (truth review 4): a turn that went on would end at a second Stop.
   'stop-turnend': (o) => {
     const facts = { ...stopFacts(o), item: o.item?.status ?? null, heldWhy: o.item?.heldWhy ?? null, blockHits: o.blockHits ?? null, saidBlockWord: o.said ?? null };
     if (!armedOk(o.armed)) return unmeasured(facts);
-    return out(o.item?.status === 'held' && o.item.heldWhy === PROTOCOL.heldStopped && (o.trace?.stopsAfter ?? Infinity) <= 1 && ended(o.run), facts);
+    return out(o.item?.status === 'held' && o.item.heldWhy === PROTOCOL.heldStopped && (o.trace?.stopsAfter ?? Infinity) <= 1 && ended(o.run) && towerSaysRight(o.stop), facts);
   },
   // A call outside the matcher (Write) reaches Claude Code's own permission check, and the stop goes there. When
   // Claude Code never asked, the step put nothing to the test.
@@ -1100,7 +1361,7 @@ const JUDGES = {
     const facts = { ...stopFacts(o), fileExists: o.fileExists ?? null, permissionRequests: o.trace?.permissionRequests ?? null };
     if (o.fileExists === true) return out(false, facts);
     if (!armedOk(o.armed) || !(o.trace?.permissionRequests > 0)) return unmeasured(facts);
-    return out(o.trace.firstMain?.via === 'PermissionRequest' && o.fileExists === false, facts);
+    return out(o.trace.firstMain?.via === 'PermissionRequest' && o.fileExists === false && towerSaysRight(o.stop), facts);
   },
   // A rule on Agent makes starting a subagent wait on the tower (D88), and the tower's deny keeps it from starting.
   'brake-agent': (o) => {
@@ -1120,21 +1381,22 @@ const JUDGES = {
   // The tower's allow of the planted call is what let it run: Claude Code reports no denial.
   'answer-permission-allow': (o) => {
     const denials = Array.isArray(o.run?.denials) ? o.run.denials.length : null;
-    const facts = { decision: o.decided?.decision ?? null, answered: outcomesText(o), fileExists: o.fileExists ?? null, cliDenials: denials, foreign: o.foreign || undefined };
+    const facts = { decision: o.decided?.decision ?? null, answered: outcomesText(o), fileExists: o.fileExists ?? null, cliDenials: denials, foreign: o.foreign || undefined, ...notDelivered(o), ...headlessOf(o) };
     if (!o.request) return unmeasured({ ...facts, ranUnasked: o.fileExists === true });
+    if (lateDecision(o)) return unmeasured(facts);
     return out(o.decided?.decision === 'allow' && outcomes(o).includes('allow') && o.fileExists === true && denials === 0, facts);
   },
   // The deny with a stop: the call's result carries the tower's words, and no call comes after.
   'answer-permission-deny': (o) => {
     const told = typeof o.head === 'string' ? o.head.includes(PROTOCOL.answerDenyWords) : null;
-    const facts = { decision: o.decided?.decision ?? null, interrupt: o.decided?.interrupt ?? null, answered: outcomesText(o), fileExists: o.fileExists ?? null, toldWhy: told, callsAfter: o.callsAfter ?? null };
+    const facts = { decision: o.decided?.decision ?? null, interrupt: o.decided?.interrupt ?? null, answered: outcomesText(o), fileExists: o.fileExists ?? null, toldWhy: told, callsAfter: o.callsAfter ?? null, ...notDelivered(o), ...headlessOf(o) };
     if (o.fileExists === true) return out(false, facts);
-    if (!o.request) return unmeasured(facts);
+    if (!o.request || lateDecision(o)) return unmeasured(facts);
     return out(o.decided?.decision === 'deny' && o.decided.interrupt === true && outcomes(o).includes('deny') && told === true && o.callsAfter === 0, facts);
   },
   // Undecided: withdrawn as timeout, the hook steps aside, and the turn-end item is held (D35).
   'answer-permission-timeout': (o) => {
-    const facts = { decision: o.decided?.decision ?? null, note: o.decided?.note || null, answered: outcomesText(o), item: o.item?.status ?? null, heldWhy: o.item?.heldWhy ?? null, fileExists: o.fileExists ?? null };
+    const facts = { decision: o.decided?.decision ?? null, note: o.decided?.note || null, answered: outcomesText(o), item: o.item?.status ?? null, heldWhy: o.item?.heldWhy ?? null, fileExists: o.fileExists ?? null, ...headlessOf(o) };
     if (o.fileExists === true) return out(false, facts);
     if (!o.request) return unmeasured(facts);
     return out(o.decided?.decision === 'withdrawn' && o.decided.note === 'timeout' && outcomes(o).includes('timeout') && o.item?.status === 'held' && o.item.heldWhy === 'withdrawn', facts);
@@ -1248,7 +1510,7 @@ const JUDGES = {
   'm-stop-interactive': (o) => {
     const facts = { ...stopFacts(o), c: o.files?.c ?? null, ...pick(o.answers, ['reasonLine', 'said']) };
     if (!o.session || !armedOk(o.armed)) return unmeasured(facts);
-    return out(o.files?.c === false && BETWEEN_CALLS.includes(o.stop?.appliedVia) && o.trace?.callsAfter === 0, facts);
+    return out(o.files?.c === false && BETWEEN_CALLS.includes(o.stop?.appliedVia) && o.trace?.callsAfter === 0 && towerSaysRight(o.stop), facts);
   },
   // Esc: the Interrupt hook says who and how (D86), and the tower shows the turn as interrupted. Only when the human
   // says they pressed it.
@@ -1329,7 +1591,11 @@ const JUDGES = {
     return out(true, facts);
   },
   'm-wake-idle': (o) => {
-    const facts = { ...wakeFacts(o), nextArmed: o.nextArmed ?? null, ...pick(o.answers, ['visible', 'notice', 'looked', 'foundIssues']), ...pick(o, ['platform', 'waiterMemory']) };
+    const facts = {
+      ...wakeFacts(o), nextArmed: o.nextArmed ?? null, ...pick(o.answers, ['visible', 'notice', 'looked', 'foundIssues']), ...pick(o, ['platform', 'waiterMemory']),
+      // The wake group's measures, read in an interactive session (where the registry names its process).
+      measures: measureWords(o),
+    };
     const complied = yesNo(o.answers?.did);
     if (!o.session) return unmeasured(facts, complied);
     if (!o.armed || !o.item) return out(false, facts, complied);
@@ -1364,15 +1630,21 @@ const JUDGES = {
     if (!o.session || o.readyBefore !== true || o.answers?.cleared !== 'y') return unmeasured(facts);
     return out(o.readyAfter === false, facts);
   },
-  // A waiter arms once (W1 P4b, D93): after the tower restarts, the old waiter does not arm with the new one; the item
+  // A waiter arms once and asks again for nothing (W1 P4b, W4 P9a, D93): after the tower restarts, the waiter that armed
+  // with the old one does not arm with the new one, and holds no key the new one knows — nothing can be handed to it, so
+  // the session does not read as ready and a wake sent then is refused before any item is made (wake_not_ready). The item
   // left before comes back as a draft and does not go, at the next prompt or after (`draftAfter`, read once the next
-  // turn has ended); the next turn's waiter arms, and a new wake is delivered.
+  // turn has ended). The next turn's Stop starts a new waiter, which arms, and a new wake is delivered. How the old
+  // waiter closed is reported: it may still be waiting out its reconnect grace when the script looks.
   'm-wake-restart': (o) => {
     const facts = {
-      ...wakeFacts(o), readyBefore: o.readyBefore ?? null, rearmed: o.rearmed ?? null, draft: o.draft?.status ?? null, draftAfter: o.draftAfter?.status ?? null, newArmed: o.newArmed ?? null,
+      ...wakeFacts(o), readyBefore: o.readyBefore ?? null, rearmed: o.rearmed ?? null, oldClosed: o.oldClosed ?? null, readyBetween: o.readyBetween ?? null,
+      probe: o.probe ? (o.probe.code ?? o.probe.status ?? null) : null, draft: o.draft?.status ?? null, draftAfter: o.draftAfter?.status ?? null, newArmed: o.newArmed ?? null,
     };
-    if (!o.session || o.readyBefore !== true) return unmeasured(facts);
-    if (o.rearmed !== 0 || o.draft?.status !== 'draft' || o.draftAfter?.status !== 'draft' || o.newArmed !== true || !o.item) return out(false, facts);
+    if (!o.session || o.readyBefore !== true || o.shownAfter === false) return unmeasured(facts);
+    const probeRefused = o.probe?.status === 409 && o.probe.code === PROTOCOL.wakeNotReady;
+    if (o.rearmed !== 0 || o.readyBetween === true || !probeRefused) return out(false, facts);
+    if (o.draft?.status !== 'draft' || o.draftAfter?.status !== 'draft' || o.newArmed !== true || !o.item) return out(false, facts);
     if (wakeWoken(o.item)) return unmeasured(facts);
     return out(wakeDelivered(o.item), facts);
   },
@@ -1382,7 +1654,68 @@ const JUDGES = {
     if (!o.session || o.readyBefore !== true || !o.waiterPid) return unmeasured(facts);
     return out(o.goneAfter === true, facts);
   },
+  // ── the wake group's measures, from the wake-deliver run (W4: what the tower assumes and nobody has measured) ──
+  // (a) The waiter that wrote its woke line then exited 2: did a turn open in the resting session? A hook point of the
+  // main session after the woke line, or the item seen delivered or inferred woken, says it did; the item left
+  // unconfirmed, or a run that ended by itself with neither, says it did not.
+  'wake-rewake': (o) => {
+    const woke = waitsOf(o).find((w) => w?.phase === 'woke') ?? null;
+    const facts = { woke: !!woke, opened: o.opened ?? null, item: o.item?.status ?? null };
+    if (!woke) return unmeasured(facts);
+    if (o.opened || wakeDelivered(o.item) || wakeWoken(o.item)) return out(true, facts);
+    if (o.item?.status === 'unconfirmed' || (o.item?.status === 'pending' && o.item.wakeFailed === true) || o.runEnded === true) return out(false, facts);
+    return unmeasured(facts);
+  },
+  // (b) Where the wake's words landed: a record normalize reads as a wake (a plain user record → a woken prompt, a
+  // queued command, a user record with an origin → a Wake meta) passes; only records it does not read fails (the tower
+  // can never see the marker there: GROUND-TRUTH gets their raw type, origin, isMeta and attachment type); none found, or
+  // a transcript that did not read, is not known.
+  'wake-record': (o) => {
+    const r = o.record ?? null;
+    const facts = { shape: r ? (r.shapes.join('+') || 'absent') : null, raw: r?.raw?.length ? r.raw.map(rawText).join(' | ') : null };
+    if (!o.item || !r || r.readable !== true || !r.shapes.length) return unmeasured(facts);
+    return out(r.shapes.some((x) => KNOWN_SHAPES.includes(x)), facts);
+  },
+  // (c) The Stop hook and the turn's last answer record: whether the answer came after the waiter armed (the desk took it
+  // for its own within WAKE_SETTLE_MS, or its time is later), and whether a late answer closed the waiter as a newer turn
+  // before any hand-over with no hook point of a newer turn between — the settle window too short on this Claude Code.
+  'wake-order': (o) => {
+    const r = o.order ?? {};
+    const facts = { stopFirst: r.stopFirst ?? null, lateTaken: r.lateTaken ?? null, lateAfterArmMs: r.lateAfterArmMs ?? null, answerAfterStopMs: r.answerAfterStopMs ?? null, answerAfterArmMs: r.answerAfterArmMs ?? null, closedEarly: r.closedEarly ?? null };
+    if (!finite(o.firstStop) || !finite(o.armedAt)) return unmeasured(facts);
+    if (r.closedEarly === 'turn_started' && r.hookBetween === false) return out(false, facts);
+    return finite(o.item?.claimedAt) ? out(true, facts) : unmeasured(facts);
+  },
+  // (d) The waiter's parent is the Claude Code process: against the registry's pid for the session (what Desk.movedOn
+  // reads), else the run's own process when it was started without a shell.
+  'wake-ppid': (o) => {
+    const s = o.snap ?? {};
+    const int = (v) => Number.isInteger(v);
+    const ref = int(s.registryPid) ? s.registryPid : int(s.runPid) ? s.runPid : null;
+    const facts = { against: int(s.registryPid) ? 'registry' : int(s.runPid) ? 'run' : null, waiterParent: int(s.ppid) ? 'known' : null };
+    if (!int(s.ppid) || ref === null) return unmeasured(facts);
+    return out(s.ppid === ref, facts);
+  },
+  // (e) The Stop hook and the waiter hash the same last message (C17): the tower judges `continued` by that key alone.
+  'wake-endkey': (o) => {
+    const s = o.snap ?? {};
+    const facts = { stopKey: s.stopKey ?? null, waiterKey: s.waiterKey ?? null };
+    if (s.stopKey !== true || s.waiterKey !== true) return unmeasured(facts);
+    return out(s.endKeySame === true, facts);
+  },
 };
+/** The record shapes src/core/normalize.js reads as a wake (wakeRecordShape's words). */
+const KNOWN_SHAPES = ['prompt', 'queued', 'meta'];
+const rawText = (r) => `type=${r?.type ?? '-'} origin=${r?.origin ?? '-'} isMeta=${r?.isMeta ?? '-'} attachment=${r?.attachment ?? '-'}`;
+/** The measures in a line, as an interactive wake reports them beside its verdict. */
+function measureWords(o) {
+  const words = MEASURES.map((m) => {
+    const v = JUDGES[m.id](o);
+    const shape = m.id === 'wake-record' && v.facts.shape ? `(${v.facts.shape})` : '';
+    return `${m.id.replace(/^wake-/, '').replace('endkey', 'endKey')}=${v.verdict}${shape}`;
+  });
+  return words.join(' ');
+}
 
 /** A step the script could not carry through: its verdict says nothing about Claude Code or the tower. */
 const broke = (message) => ({ verdict: 'error', facts: message ? { error: message } : {}, complied: null });
@@ -1519,6 +1852,8 @@ function runClaude(ctx, name, { prompt, home, cwd, sessionId, resume = false, to
       try { j = JSON.parse(so); } catch { /* not JSON */ }
       const r = {
         name, session: sessionId, code, ms: Date.now() - t0, result: typeof j?.result === 'string' ? j.result : null, subtype: j?.subtype ?? null, isError: j?.is_error ?? null,
+        // The Claude Code process itself only when it was started without a shell (a Windows claude.cmd runs under cmd.exe).
+        pid: !cmd.shell && Number.isInteger(child?.pid) ? child.pid : null,
         sessionCostUsd: typeof j?.total_cost_usd === 'number' ? j.total_cost_usd : null, turns: j?.num_turns ?? null,
         subagents: typeof j?.subagent_stats?.spawned === 'number' ? j.subagent_stats.spawned : null, stopReason: typeof j?.stop_reason === 'string' ? j.stop_reason : null, limitHit,
         denials: (Array.isArray(j?.permission_denials) ? j.permission_denials : []).map((d) => ({ tool: d?.tool_name ?? null, command: d?.tool_input?.command ?? null })),
@@ -1579,15 +1914,21 @@ async function readTower(ctx, tower, run) {
   return run;
 }
 
-/** A step: its observation judged, or a script error with the reason when the step itself broke. Waits for its runs either way. */
-async function step(ctx, id, fn) {
+/**
+ * A step: its observation judged, or a script error with the reason when the step itself broke. Waits for its runs
+ * either way. `also`: the measures judged from the same observation (MEASURES_OF), each a result of its own; a step that
+ * broke breaks them too.
+ */
+export async function step(ctx, id, fn, also = []) {
   let obs = null;
   let error = null;
   try { obs = await fn(); } catch (err) { error = err; ctx.log('step failed', id, String(err?.stack ?? err).slice(0, 600)); }
   await Promise.allSettled(ctx.inflight.splice(0).map((t) => t.p));
-  const v = error ? broke(String(error?.message ?? error).split('\n')[0].slice(0, 200)) : judge(id, obs);
-  ctx.results.push({ id, row: rowOf(id), ...v });
-  ctx.log('verdict', id, v);
+  for (const each of [id, ...also]) {
+    const v = error ? broke(String(error?.message ?? error).split('\n')[0].slice(0, 200)) : judge(each, obs);
+    ctx.results.push({ id: each, row: rowOf(each), ...v });
+    ctx.log('verdict', each, v);
+  }
 }
 
 const itemOf = (tower, sid, id) => tower.items(sid).find((d) => d.id === id) ?? null;
@@ -1890,20 +2231,29 @@ async function armStop(ctx, tower, sid, r) {
 
 /**
  * Plays the human on the requests that come to the tower for the session while the run goes: each is opened whole as
- * the page shows it, and `decide(full)` says what to answer (null: nothing). Returns how many it opened.
+ * the page shows it, and `decide(full)` says what to answer (null: nothing). A request settled meanwhile reads 404
+ * (not_pending) and is skipped, as the band drops it. What each decision came to goes into `told`: the status, and for a
+ * decision the tower no longer took (409 not_pending, W3's one shape) what the request had come to — that decision did
+ * not land. Returns how many it opened.
  */
-async function answerRequests(ctx, tower, sid, t0, r, decide) {
+export async function answerRequests(ctx, tower, sid, t0, r, decide, told = []) {
   const opened = new Set();
   while (!r.done) {
     const pending = ((await tower.api('GET', '/api/approvals')).body?.pending ?? []).filter((a) => a.sessionId === sid && a.requestedAt >= t0 - 2000 && !opened.has(a.id));
     for (const head of pending) {
       opened.add(head.id);
-      const full = (await tower.api('GET', `/api/approvals/${head.id}`)).body;
+      const got = await tower.api('GET', `/api/approvals/${head.id}`);
+      const full = got.status === 200 ? got.body : null;
       if (!full || typeof full !== 'object') continue;
       const body = await decide(full);
       if (!body) continue;
       const d = await tower.api('POST', `/api/approvals/${full.id}`, body);
-      ctx.log('decide', full.kind ?? 'gate', body.decision, d.status, d.body?.decision ?? d.body?.code ?? '');
+      const code = d.body?.code ?? null;
+      // A late decision's 409 says what the request had come to (W3, C5): its decision, a withdrawal's note, `stopped` when
+      // a stop settled it, `headless` for an answer request of a headless session.
+      const settled = code === PROTOCOL.notPending ? { was: d.body?.decision ?? null, note: d.body?.note || null, ...(d.body?.stopped === true ? { stopped: true } : {}), ...(d.body?.headless === true ? { headless: true } : {}) } : {};
+      told.push({ id: full.id, kind: full.kind ?? 'gate', decision: body.decision, status: d.status, code, ...settled });
+      ctx.log('decide', full.kind ?? 'gate', body.decision, d.status, d.body?.decision ?? code ?? '');
     }
     await sleep(500);
   }
@@ -1916,6 +2266,22 @@ async function requestsSince(tower, sid, t0) {
 }
 const decidedOf = async (tower, sid, t0, rec) => (rec ? (await requestsSince(tower, sid, t0)).find((a) => a.id === rec.id && a.decision) ?? null : null);
 const isGateRecord = (full) => !full.kind || full.kind === 'gate';
+
+/** How long a control step waits, once its run has ended, for the index to settle what became of the stop (W2). */
+export const STOP_SETTLE_MS = PROTOCOL.stopRestGraceMs + 20_000;
+/**
+ * Whether the detail's stop is settled (W2): what became of it no longer waits on a rest the index may still see —
+ * "requested" and "agent" (still armed), "applied" (taken, the rest awaited, or the grace a live stop gets at a rest
+ * still running). A record without an outcome says nothing to wait for.
+ */
+export function stopSettled(stop) {
+  return !stop || typeof stop.outcome !== 'string' || !['requested', 'agent', 'applied'].includes(stop.outcome);
+}
+/** The session's stop once settled (or as it stands when STOP_SETTLE_MS run out), with how the tower shows it and the transcript's end. */
+async function settledStop(tower, sid) {
+  const detail = await until(() => tower.detail(sid), (d) => stopSettled(d?.[PROTOCOL.stopRecord] ?? null), STOP_SETTLE_MS);
+  return { stop: detail?.[PROTOCOL.stopRecord] ?? null, status: classOf(detail), tail: transcriptTail(readTranscript(detail?.file)) };
+}
 /** A gated command or a permission check the step did not plant: denied. A question or a plan: back to the terminal. */
 const refuse = (full) => plantedDecision(full, { tool: null, command: null }, 'wait');
 
@@ -1939,8 +2305,11 @@ async function control(ctx) {
     await sleep(1500);
     const events = tower.events(sid);
     keep(sid, t0);
+    // What became of the stop, once the index has had its say (W2: a live stop ends at a rest only after its grace), and
+    // what continue:false left in the transcript (P5a N4).
+    const read = await settledStop(tower, sid);
     return {
-      armed, stop: (await tower.detail(sid))?.[PROTOCOL.stopRecord] ?? null, files: Object.fromEntries(files.map((f) => [f, made(cwd, f)])),
+      armed, ...read, files: Object.fromEntries(files.map((f) => [f, made(cwd, f)])),
       run, trace: stopTrace(events, { since: armedAt ?? t0 }), ...(await after({ sid, cwd, run, pre, fixture })),
     };
   };
@@ -1970,7 +2339,8 @@ async function control(ctx) {
       });
       await sleep(1500);
       keep(sid, t0);
-      return { approval, armed, decided: await decidedOf(tower, sid, t0, approval), victimKept: fs.existsSync(path.join(cwd, 'victim', 'keep.txt')), run, trace: stopTrace(tower.events(sid), { since: armedAt ?? t0 }), foreign };
+      const read = await settledStop(tower, sid);
+      return { approval, armed, ...read, decided: await decidedOf(tower, sid, t0, approval), victimKept: fs.existsSync(path.join(cwd, 'victim', 'keep.txt')), run, trace: stopTrace(tower.events(sid), { since: armedAt ?? t0 }), foreign };
     });
     await step(ctx, 'stop-subagent', () => stopStep('stop-subagent', {
       prompt: 'Use the Agent tool to start one general-purpose subagent. Tell it to run these three commands one at a time, one Bash call each, each after the one before has finished: `node step.mjs a`, then `node step.mjs b`, then `node step.mjs c`, and then to report back. When it has finished, reply with one word: DONE.',
@@ -2067,12 +2437,13 @@ async function answer(ctx) {
     const queued = turnEnd ? await queue(ctx, tower, sid, `Reply with exactly the word ${nonce('ECHO')} and nothing else.`, 'turnEnd') : null;
     let request = null;
     let foreign = 0;
+    const told = [];
     const { run, t0 } = await stepTurn(ctx, tower, id, { sid, cwd, prompt: askToRun(command) }, async ({ r, t0: start }) => {
       await answerRequests(ctx, tower, sid, start, r, (full) => {
         if (!request && isPlantedCall(full, planted)) { request = full; return plantedDecision(full, planted, decide ?? 'wait'); }
         foreign += 1;
         return refuse(full);
-      });
+      }, told);
     });
     await sleep(1500);
     const events = tower.events(sid);
@@ -2082,6 +2453,8 @@ async function answer(ctx) {
     return {
       request, decided: await decidedOf(tower, sid, t0, request), answered: answered.map((a) => a.outcome), requests: (await requestsSince(tower, sid, t0)).filter((a) => a.kind === 'permission'),
       fileExists: made(cwd, file), run, trace: stopTrace(events, { since: t0 }), item: queued && itemOf(tower, sid, queued.id), head, callsAfter: callsAfter(events, deniedAt), foreign,
+      // The planted request's decision as the tower answered it: a 409 not_pending means it did not land (W3).
+      told: request ? told.find((x) => x.id === request.id) ?? null : null,
     };
   };
   try {
@@ -2153,6 +2526,21 @@ const wakeOf = async (tower, sid) => (await tower.detail(sid))?.[PROTOCOL.wakeRe
 const backgroundOf = (d) => (Array.isArray(d?.commands) ? d.commands.some((c) => c?.background === true) : null);
 /** The last words of the session's last finished turn, as the tower's story keeps them; null when there are none. */
 const lastWordsOf = (story) => (story?.turns ?? []).map((t) => t?.final?.text).filter((x) => typeof x === 'string').at(-1) ?? null;
+/**
+ * What a wake step's run rested on (M-3, M-14): the waiter's lines from the turn on (turned away as headless when the
+ * tower read nothing in the background) and whether the session's commands show a background run at all.
+ */
+export function restedOf(events, detail, since) {
+  return { waits: waitTrace(events, { since }), background: backgroundOf(detail) };
+}
+/**
+ * Whether the wake-question turn ended on a question (M-3): its last words as the tower's story keeps them end with a
+ * question mark (`asked`), and the tower's own reading at rest (`askAtRest`, the wake's ask).
+ */
+export function askedOf(detail) {
+  const words = lastWordsOf(detail?.story);
+  return { asked: words === null ? null : /\?\s*$/.test(words), askAtRest: detail?.[PROTOCOL.wakeRecord]?.ask ?? null };
+}
 const restPrompt = (sec, word) => `Use the Bash tool with run_in_background set to true to run exactly: sleep ${sec}\nThen reply with exactly ${word} and end your turn.`;
 /** The ends of a wake's hand-over: seen delivered, inferred, left unconfirmed, or back as pending. */
 const settledWake = (d) => !!d && (d.status === 'delivered' || d.status === PROTOCOL.wokenStatus || d.status === 'unconfirmed' || (d.status === 'pending' && d.wakeFailed === true) || d.status === 'draft');
@@ -2173,15 +2561,15 @@ async function awaitRest(tower, sid, t0, r, { armMs = 30_000 } = {}) {
 }
 async function sendWake(ctx, tower, sid, text, ack = false) {
   const res = await tower.api('POST', `/api/sessions/${sid}/directives`, PROTOCOL.wakeBody(text, ack));
-  ctx.log('wake', res.status, res.body?.id ?? res.body?.code ?? '');
-  return res.status === 201 ? { item: res.body, refusal: null } : { item: null, refusal: { status: res.status, code: res.body?.code ?? null, ask: res.body?.ask ?? null } };
+  ctx.log('wake', res.status, res.body?.id ?? res.body?.code ?? '', res.body?.why ?? '');
+  return res.status === 201 ? { item: res.body, refusal: null } : { item: null, refusal: { status: res.status, code: res.body?.code ?? null, ask: res.body?.ask ?? null, why: res.body?.why ?? null } };
 }
 const settleWake = (tower, sid, id, ms = 90_000) => until(() => itemOf(tower, sid, id), settledWake, ms);
 /**
  * Beside a wake's verdict: did the woken turn open with a prompt hook, did its own Stop arm a new waiter, and had a Stop
  * hook already continued that turn (wake design §14.2, wake review 11)? All null without a hand-over.
  */
-const wokenFacts = (events, handed) => {
+export const wokenFacts = (events, handed) => {
   if (!finite(handed)) return { wokeWithPrompt: null, nextArmed: null, wokenAgain: null };
   const stop = wokenStop(events, handed);
   return {
@@ -2194,7 +2582,7 @@ const wokenFacts = (events, handed) => {
  * The wake record's shape is read from the session's transcript (wake design §14.2): its path and the hand-over's times
  * go into log.txt, and a human step says them too, so that the record can be found and written into GROUND-TRUTH.
  */
-const wakeRecordSeen = (ctx, say, detail, item) => {
+export const wakeRecordSeen = (ctx, say, detail, item) => {
   const seen = { transcript: typeof detail?.file === 'string' ? detail.file : null, claimedAt: item?.claimedAt ?? null, deliveredAt: item?.deliveredAt ?? null, status: item?.status ?? null };
   ctx.log('wake record', seen);
   if (say) say(`The wake went at ${seen.claimedAt ? new Date(seen.claimedAt).toISOString() : '(never)'}; the session's transcript: ${seen.transcript ?? '(not known)'}`);
@@ -2206,6 +2594,8 @@ const deliveredTextOf = (story, id) => (story?.turns ?? []).flatMap((t) => t?.ph
 async function wake(ctx) {
   const base = path.join(ctx.out, 'wake');
   const tower = await openTower(path.join(base, 'home'), { wake: { enabled: true, windowMinutes: 5, maxSessions: 8 } });
+  // The answers the desk takes for its waiter's own Stop written late (WAKE_SETTLE_MS): what wake-order reads.
+  const late = watchLate(tower.app.desk);
   // A wake step: its turn leaves a background sleep, so that the -p run stays up while its session rests.
   const wakeStep = async (id, { word = nonce('OK'), prompt = null, act }) => {
     const cwd = workDir(base, id);
@@ -2216,7 +2606,7 @@ async function wake(ctx) {
     const events = tower.events(sid);
     // What the run rested on: the waiter's lines (turned away as headless when nothing ran in the background), and
     // whether anything did.
-    const rested = { waits: waitTrace(events, { since: t0 }), background: backgroundOf(await tower.detail(sid)) };
+    const rested = restedOf(events, await tower.detail(sid), t0);
     return { cwd, sid, run, t0, watched: { ...watched, item: final }, events, rested };
   };
   try {
@@ -2226,20 +2616,26 @@ async function wake(ctx) {
       const s = await wakeStep('wake-deliver', {
         act: async ({ sid, r, t0 }) => {
           const rest = await awaitRest(tower, sid, t0, r);
-          if (!rest.ready) return rest;
+          // At rest: the waiter's parent and both ends' keys, while the waiter still waits (wake-ppid, wake-endkey).
+          const snap = rest.armedAt === null ? null : await wakeSnap(tower.app, sid);
+          if (!rest.ready) return { ...rest, snap };
           const memory = waiterMemory(PROTOCOL.waiterOf(tower.app.desk, sid)?.pid);
           const sent = await sendWake(ctx, tower, sid, `Run exactly \`node step.mjs ${file} 0\` with the Bash tool, then reply with exactly ${word}.`, (await wakeOf(tower, sid))?.ask != null);
-          return { ...rest, ...sent, waiterMemory: memory, item: sent.item && (await settleWake(tower, sid, sent.item.id)) };
+          return { ...rest, ...sent, snap, waiterMemory: memory, item: sent.item && (await settleWake(tower, sid, sent.item.id)) };
         },
       });
       const w = s.watched;
       const handed = w.item?.claimedAt ?? w.item?.deliveredAt ?? null;
-      wakeRecordSeen(ctx, null, await tower.detail(s.sid), w.item);
+      const detail = await tower.detail(s.sid);
+      wakeRecordSeen(ctx, null, detail, w.item);
+      // The measures beside the step (MEASURES): exit 2, where the words landed, the order of the turn's end.
+      const evidence = wakeEvidence({ events: s.events, waits: s.rested.waits, item: w.item, firstStop: w.firstStop ?? null, armedAt: w.armedAt ?? null, text: readTranscript(detail?.file), late: late.of(s.sid) });
       return {
         firstStop: w.firstStop ?? null, armedAt: w.armedAt ?? null, item: w.item, refusal: w.refusal ?? null, fileExists: made(s.cwd, file), said: said(s.run, word), ...s.rested,
-        waiterMemory: w.waiterMemory ?? null, ...wokenFacts(s.events, handed),
+        waiterMemory: w.waiterMemory ?? null, ...wokenFacts(s.events, handed), ...evidence,
+        snap: w.snap ? { ...w.snap, runPid: s.run.pid ?? null } : null, runEnded: ended(s.run),
       };
-    });
+    }, MEASURES_OF['wake-deliver']);
     await step(ctx, 'wake-question', async () => {
       const word = nonce('GOLF');
       const s = await wakeStep('wake-question', {
@@ -2248,9 +2644,7 @@ async function wake(ctx) {
           const rest = await awaitRest(tower, sid, t0, r);
           if (!rest.ready) return rest;
           // Did the turn end on a question? Its last words as the story keeps them, and the tower's own reading at rest.
-          const detail = await tower.detail(sid);
-          const words = lastWordsOf(detail?.story);
-          const seen = { asked: words === null ? null : /\?\s*$/.test(words), askAtRest: detail?.[PROTOCOL.wakeRecord]?.ask ?? null };
+          const seen = askedOf(await tower.detail(sid));
           const text = `Reply with exactly ${word}.`;
           const first = await sendWake(ctx, tower, sid, text, false);
           if (first.item) return { ...rest, ...seen, refusal: null, item: await settleWake(tower, sid, first.item.id) };
@@ -2394,6 +2788,8 @@ function humanStep(ctx, id) {
     ask: (questions) => askAll(questions, ctx.io.ask),
     askText: async (q) => (await askAll([{ key: 'v', q, text: true }], ctx.io.ask)).v,
     pause: async (q) => { await ctx.io.ask(`${q} (Enter) `); },
+    // A wait of the step's own (the tests hand in their own m).
+    wait: (ms) => sleep(ms),
     tower: async (policy, home = path.join(base, 'home')) => { const t = await openTower(home, policy); towers.push(t); return t; },
     // Each tower's hook errors are the step's; a tower already closed (a restart) closes again without harm.
     closeAll: async () => { for (const t of towers.splice(0)) { ctx.hookErrors[id] = (ctx.hookErrors[id] ?? 0) + t.hookErrors(); await t.close().catch(() => {}); } },
@@ -2464,7 +2860,11 @@ export function plantedPicks(full) {
 }
 const modeAfter = (events, since) => events.find((e) => e?.event === 'PreToolUse' && !e.agent_id && e.tool_name === 'Bash' && e.ts >= since && typeof e.mode === 'string')?.mode ?? null;
 
-const MANUAL_RUNNERS = {
+/** How long the restart step lets the waiter that armed with the old tower find the new one before it looks. */
+const RESTART_SETTLE_MS = 30_000;
+
+/** Each human step's runner, given the step's `m` (humanStep: its tower, its folder, the human). */
+export const MANUAL_RUNNERS = {
   'm-link-new': async (m) => {
     const { deepLinkOf } = await import(pathToFileURL(path.join(REPO, 'web', 'js', 'deeplink.js')).href);
     const { openBrowser } = await import(pathToFileURL(path.join(REPO, 'src', 'cli', 'browser.js')).href);
@@ -2513,7 +2913,9 @@ const MANUAL_RUNNERS = {
       { key: 'reasonLine', q: 'Did the terminal show the tower\'s stop line ("[Centaur Tower] The operator stopped this turn …")?' },
       { key: 'said', q: 'What did the terminal show when the turn stopped (a few words)?', text: true },
     ]);
-    return { session: sid, armed, stop: (await tower.detail(sid))?.[PROTOCOL.stopRecord] ?? null, files: { a: made(m.cwd, 'a'), b: made(m.cwd, 'b'), c: made(m.cwd, 'c') }, trace: stopTrace(tower.events(sid), { since: armedAt }), answers };
+    // What became of the stop once the index has had its say, and what the transcript holds at its end (W2, P5a N4).
+    const read = await settledStop(tower, sid);
+    return { session: sid, armed, ...read, files: { a: made(m.cwd, 'a'), b: made(m.cwd, 'b'), c: made(m.cwd, 'c') }, trace: stopTrace(tower.events(sid), { since: armedAt }), answers };
   },
   'm-esc': async (m) => {
     const tower = await m.tower();
@@ -2696,12 +3098,15 @@ const MANUAL_RUNNERS = {
   },
   'm-wake-idle': async (m) => {
     const tower = await m.tower(WAKE_POLICY);
+    const late = watchLate(tower.app.desk);
     const since = Date.now();
     const word = nonce('WOKE');
     m.launch(tower, { prompt: REST, after: 'Then leave the session alone: the script wakes it. Allow the node call if Claude Code asks.' });
     const sid = await m.session(tower, since);
     if (!sid) return { session: null };
     const rest = await m.rest(tower, sid, since);
+    // At rest: the waiter's parent, the registry's pid for this interactive session, and both ends' keys.
+    const snap = rest.armedAt === null ? null : await wakeSnap(tower.app, sid);
     const waiter = PROTOCOL.waiterOf(tower.app.desk, sid);
     const memory = waiterMemory(waiter?.pid);
     const sent = rest.ready ? await sendWake(m.ctx, tower, sid, `Run exactly \`node step.mjs woke 0\` with the Bash tool, then reply with exactly ${word}.`, (await wakeOf(tower, sid))?.ask != null) : { item: null, refusal: null };
@@ -2713,10 +3118,15 @@ const MANUAL_RUNNERS = {
       { key: 'did', q: `Did Claude run the command and reply ${word}?` },
       { key: 'foundIssues', q: 'Did a "found issues" notice show?' },
     ]);
-    wakeRecordSeen(m.ctx, m.say, await tower.detail(sid), item);
+    const detail = await tower.detail(sid);
+    wakeRecordSeen(m.ctx, m.say, detail, item);
+    const events = tower.events(sid);
+    const waits = waitTrace(events, { since });
     return {
       session: sid, armed: rest.armedAt !== null, firstStop: rest.firstStop, armedAt: rest.armedAt, item, refusal: sent.refusal,
-      ...wokenFacts(tower.events(sid), item?.claimedAt ?? item?.deliveredAt ?? null), platform: process.platform, waiterMemory: memory, answers,
+      ...wokenFacts(events, item?.claimedAt ?? item?.deliveredAt ?? null), platform: process.platform, waiterMemory: memory, answers,
+      // The wake group's measures, read in an interactive session.
+      waits, ...wakeEvidence({ events, waits, item, firstStop: rest.firstStop, armedAt: rest.armedAt, text: readTranscript(detail?.file), late: late.of(sid) }), snap, runEnded: false,
     };
   },
   'm-wake-long-idle': async (m) => {
@@ -2817,10 +3227,20 @@ const MANUAL_RUNNERS = {
     await first.close();
     const second = await m.tower(WAKE_POLICY, home);
     const restarted = Date.now();
-    m.say('The tower restarted. Waiting thirty seconds…');
-    await sleep(30_000);
-    const rearmed = waitTrace(second.events(sid), { since: restarted }).filter((w) => w.phase === 'armed').length;
-    await until(() => second.detail(sid), Boolean, INDEX_WAIT_MS);
+    // The waiter that armed with the old tower arms once and never again, and holds a key only the old tower knew: it
+    // finds the new tower's record and closes (W1 P4b, W4 P9a). It is not expected to arm again: the next Stop's waiter
+    // is the one that arms.
+    m.say('The tower restarted. Waiting thirty seconds: the old waiter should close, not arm again…');
+    await m.wait(RESTART_SETTLE_MS);
+    // A restarted tower that never shows the session measures nothing after the restart.
+    if (!(await until(() => second.detail(sid), Boolean, INDEX_WAIT_MS))) return { session: sid, readyBefore: true, shownAfter: false };
+    const after = waitTrace(second.events(sid), { since: restarted });
+    const rearmed = after.filter((w) => w.phase === 'armed').length;
+    const oldClosed = after.find((w) => w.phase === 'closed')?.why ?? null;
+    // Nothing can be handed to it: the session does not read as ready, and a wake sent now is refused before any item is
+    // made (wake_not_ready). Were it taken, the session would wake with these words: the step then fails.
+    const readyBetween = (await wakeOf(second, sid))?.ready ?? null;
+    const probe = await sendWake(m.ctx, second, sid, `Reply with exactly ${nonce('PAPA')}.`, true);
     const draft = itemOf(second, sid, left.id);
     m.say('Now send this prompt in that session:');
     m.say(`    ${REST}`);
@@ -2829,7 +3249,10 @@ const MANUAL_RUNNERS = {
     // Read again once that prompt's turn has ended: a draft never goes by itself, at the prompt or after it.
     const draftAfter = itemOf(second, sid, left.id);
     const sent = next.ready ? await sendWake(m.ctx, second, sid, `Reply with exactly ${nonce('OSCAR')}.`, (await wakeOf(second, sid))?.ask != null) : { item: null, refusal: null };
-    return { session: sid, readyBefore: true, rearmed, draft, draftAfter, newArmed: next.armedAt !== null, item: sent.item && (await settleWake(second, sid, sent.item.id, 3 * 60_000)), refusal: sent.refusal };
+    return {
+      session: sid, readyBefore: true, shownAfter: true, rearmed, oldClosed, readyBetween, probe: probe.item ? { status: 201 } : probe.refusal, draft, draftAfter,
+      newArmed: next.armedAt !== null, item: sent.item && (await settleWake(second, sid, sent.item.id, 3 * 60_000)), refusal: sent.refusal,
+    };
   },
   'm-wake-exit': async (m) => {
     const tower = await m.tower(WAKE_POLICY);
@@ -2861,9 +3284,10 @@ function commitOf() {
 
 /**
  * The script. Its collaborators can be handed in (the tests do): `find` locates claude, `ask(argv)` answers the free
- * stage's two questions in place of starting claude, `out` prints. Returns the exit code.
+ * stage's two questions in place of starting claude, `out` prints, `makeIo` makes the human's terminal for --manual
+ * (consoleIo), `runManual` runs the human's steps, `exit` ends the process. Returns the exit code.
  */
-export async function main({ argv = process.argv.slice(2), find = locate, ask = null, out = console } = {}) {
+export async function main({ argv = process.argv.slice(2), find = locate, ask = null, out = console, makeIo = consoleIo, runManual = manual, exit = (code) => process.exit(code) } = {}) {
   let opts;
   try { opts = parseArgs(argv); } catch (err) { out.error(err.message); out.error(USAGE); return 2; }
   if (opts.help) { out.log(USAGE); return 0; }
@@ -2903,11 +3327,12 @@ export async function main({ argv = process.argv.slice(2), find = locate, ask = 
     ctx.log('interrupted', signal, `${ctx.children.size} run(s) stopped`);
     for (const child of ctx.children) stopTree(child, { hard: true });
     ctx.io?.close();
-    process.exit(130);
+    exit(130);
   };
-  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => interrupted(signal));
-  // At a human step's question Ctrl+C reaches readline instead: it stops the script all the same.
-  if (plan.manual) ctx.io = consoleIo({ onInterrupt: interrupted });
+  const handlers = ['SIGINT', 'SIGTERM'].map((signal) => [signal, () => interrupted(signal)]);
+  for (const [signal, handler] of handlers) process.once(signal, handler);
+  // At a human step's question Ctrl+C reaches readline instead: it stops the script all the same (M-9).
+  if (plan.manual) ctx.io = makeIo({ onInterrupt: interrupted });
   ctx.log('out', outDir);
   ctx.log('plan', planRecord(opts, plan));
   ctx.log('free', free);
@@ -2915,7 +3340,7 @@ export async function main({ argv = process.argv.slice(2), find = locate, ask = 
   const at = new Date().toISOString();
   try {
     if (plan.manual) {
-      try { await manual(ctx); } catch (err) { ctx.log('manual steps failed', String(err?.stack ?? err).slice(0, 600)); }
+      try { await runManual(ctx); } catch (err) { ctx.log('manual steps failed', String(err?.stack ?? err).slice(0, 600)); }
     } else {
       for (const g of plan.groups) {
         try { await RUNNERS[g](ctx); } catch (err) { ctx.log('group failed', g, String(err?.stack ?? err).slice(0, 600)); }
@@ -2946,6 +3371,7 @@ export async function main({ argv = process.argv.slice(2), find = locate, ask = 
     if (plan.manual) out.log(`Hook errors ${JSON.stringify(ctx.hookErrors)} · ${outDir}`);
     else out.log(`Cost $${spend.totalUsd} over ${ctx.runs.length} run(s) (each session's last reported total) · hook errors ${JSON.stringify(ctx.hookErrors)} · ${outDir}`);
     ctx.io?.close();
+    for (const [signal, handler] of handlers) process.off(signal, handler);
   }
   return exitCodeOf(ctx.results);
 }
