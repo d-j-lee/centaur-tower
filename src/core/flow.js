@@ -192,16 +192,19 @@ const STOP_STATUS = new Set(['armed', 'applied', 'ended', 'cancelled', 'expired'
  * then that subagent stopped on it and the main turn ended without it (`agentFirst`), never "the turn ended before the
  * stop reached it", since a stop a subagent obeyed has gone to the session and cannot be taken back (D46, Desk.cancelStop).
  * For the same reason one that ran out after a subagent's hook took it (`agentExpired`) was not withdrawn: the session's
- * own turn reached no hook point of its own in fifteen minutes, and the tower no longer waits for one.
+ * own turn reached no hook point of its own in fifteen minutes, and the tower no longer waits for one. Nor was one that
+ * denied the approval request waiting for the session when it was asked for (`settled`, `deniedExpired`): that denial
+ * went to the hook (taking it back is refused, Desk.cancelStop), and what is known is only that it denied the request and
+ * no hook point came in fifteen minutes, so the tower no longer waits. A subagent's taking is said first where both happened.
  * @param {object|null} stop the detail's `stop` (the desk's last record for the session, with the index's readings)
- * @returns {'requested'|'agent'|'applied'|'stopped'|'first'|'agentFirst'|'failed'|'unconfirmed'|'cancelled'|'expired'|'agentExpired'|null}
+ * @returns {'requested'|'agent'|'applied'|'stopped'|'first'|'agentFirst'|'failed'|'unconfirmed'|'cancelled'|'expired'|'agentExpired'|'deniedExpired'|null}
  *   null: no stop, or a record of a shape not known here
  */
 export function stopOutcome(stop) {
   if (!isObj(stop) || !STOP_STATUS.has(stop.status)) return null;
   const agent = finite(stop.agentHits) && stop.agentHits > 0;
   if (stop.status === 'armed') return agent ? 'agent' : 'requested';
-  if (stop.status === 'expired') return agent ? 'agentExpired' : 'expired';
+  if (stop.status === 'expired') return agent ? 'agentExpired' : finite(stop.settled) && stop.settled > 0 ? 'deniedExpired' : 'expired';
   if (stop.status !== 'ended') return stop.status;
   if (stop.endedBy === 'stopFailure') return 'failed';
   if (!finite(stop.appliedAt)) return stop.endedBy === 'timeout' ? 'unconfirmed' : agent ? 'agentFirst' : 'first';

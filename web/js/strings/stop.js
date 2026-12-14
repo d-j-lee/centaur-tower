@@ -28,6 +28,9 @@ export const ko = {
   // A subagent's hook took it, and the session's own turn reached no hook point of its own in those fifteen minutes: it
   // went to the session (taking it back is refused), so it was not withdrawn; whether the turn stopped is not known.
   'stop.expired.agent': '서브에이전트의 훅이 멈춤을 받아 갔고, 세션의 턴은 15분 동안 자기 훅 지점에 오지 않아 관제탑이 더 기다리지 않습니다',
+  // It denied the approval request waiting for the session when it was asked for, and no hook point came in fifteen
+  // minutes: that denial went to the session (taking it back is refused), so it was not withdrawn either.
+  'stop.expired.denied': '멈춤이 기다리던 승인 요청을 거부했고, 15분 동안 훅 지점이 오지 않아 관제탑이 더 기다리지 않습니다',
   'stop.unreached': '멈춤이 세션에 닿지 않습니다 — 훅이 관제탑에 묻지 않고 있습니다. 터미널에서 Esc로 멈추세요',
   // The cockpit's row C says it short, beside the session's name and state, with what to do kept (src/cli/cockpit/footer.js);
   // so does the terminal's alarm line where it has no room for the whole sentence (src/cli/lines.js, the watch at 80 columns).
@@ -76,6 +79,7 @@ export const en = {
   'stop.ended.failed': 'The turn the stop was for ended on an error',
   'stop.expired': 'No hook point came in 15 minutes; the stop request was withdrawn',
   'stop.expired.agent': 'A subagent\'s hook took the stop; the session\'s own turn reached no hook point of its own in 15 minutes, so the tower no longer waits for it',
+  'stop.expired.denied': 'The stop denied the approval request that was waiting; no hook point came in 15 minutes, so the tower no longer waits',
   'stop.unreached': 'The stop is not reaching the session — its hooks are not asking the tower. Press Esc in its terminal',
   'stop.unreached.row': '■ Stop not reaching · press Esc in its terminal',
   'stop.flag': 'A stop request is pending',

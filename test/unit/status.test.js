@@ -442,6 +442,12 @@ test('interrupted: a cut only the Interrupt hook reported reads as the same cut 
     // checked has none for it. The Interrupt report is Claude Code's own word that the human cut the turn (D46, D86).
     'its process gone: it reported its end after the cut': (cut) => ({ hook: { endedAt: cut + 1000 } }),
     'its process gone: no registry entry where every one can be checked': () => ({ registryKnown: true, registry: null }),
+    // Its end reported after the open tail's last record but stamped before the Interrupt report: two hook processes of
+    // one exit stamp their own clocks, and SessionEnd may land first. A SessionEnd after the last record with no new
+    // SessionStart means the process is gone, whatever the order of the two lines — so the recorded Esc reads it gone too
+    // (its end at the cut), and it is told as the end after the cut is, background work open or not.
+    'its process gone: it reported its end between the last record and the cut': (cut, last) => ({ hook: { endedAt: last + Math.floor((cut - last) / 2) } }),
+    'its process gone between the last record and the cut, background work open': (cut, last) => ({ hook: { endedAt: last + Math.floor((cut - last) / 2) }, backgroundRunning: 1 }),
   };
   // What both read: without a registry the human's turn until twelve hours after the cut, then parked from it — unless
   // background work is still open (at work through it) or a desk approval waits (the human's, since it was asked), at any
@@ -456,6 +462,8 @@ test('interrupted: a cut only the Interrupt hook reported reads as the same cut 
     'registry waiting': { 7: ['needs_you', 'waiting', 'observed'], 13: ['needs_you', 'waiting', 'observed'], 72: ['needs_you', 'waiting', 'observed'] },
     'its process gone: it reported its end after the cut': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['idle', 'parked', 'observed'], 72: ['idle', 'parked', 'observed'] },
     'its process gone: no registry entry where every one can be checked': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['idle', 'parked', 'observed'], 72: ['idle', 'parked', 'observed'] },
+    'its process gone: it reported its end between the last record and the cut': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['idle', 'parked', 'observed'], 72: ['idle', 'parked', 'observed'] },
+    'its process gone between the last record and the cut, background work open': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['idle', 'parked', 'observed'], 72: ['idle', 'parked', 'observed'] },
   };
   for (const [tail, build] of Object.entries(tails)) {
     const hookOnly = load(build(fake()));
@@ -467,9 +475,10 @@ test('interrupted: a cut only the Interrupt hook reported reads as the same cut 
     for (const [name, ctxOf] of Object.entries(contexts)) {
       for (const hours of [7, 13, 72]) {
         const now = cut + hours * H;
-        const ctx = ctxOf(cut);
+        const ctx = ctxOf(cut, hookOnly.lastTs);
         const reported = inferStatus(hookOnly, { now, ...ctx, hook: { ...ctx.hook, interruptedAt: cut } });
-        const recorded = inferStatus(esc, { now, ...ctx });
+        // The same cut recorded: an end reported after the open tail's last record is no older than the Esc record.
+        const recorded = inferStatus(esc, { now, ...ctx, ...(ctx.hook ? { hook: { ...ctx.hook, endedAt: Math.max(ctx.hook.endedAt, cut) } } : {}) });
         const cell = `${tail}, ${name}, +${hours} h`;
         assert.deepEqual(pick(reported), pick(recorded), `${cell}: the hook-only cut against the transcript's Esc`);
         assert.equal(reported.since, recorded.since, `${cell}: the same since`);

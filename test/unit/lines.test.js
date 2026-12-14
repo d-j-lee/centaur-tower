@@ -27,7 +27,7 @@ for (const lang of ['ko', 'en']) {
     const beat = (step, extra = {}) => ({ kind: 'stop', sid: 'x', id: 'stp_1', step, via: null, by: 'human', ts: T, at: 0, ...extra });
     const words = { requested: 'f.stop.requested', agent: 'f.stop.agent', applied: 'f.stop.applied', stopped: 'f.stop.stopped', first: 'f.stop.first',
       agentFirst: 'f.stop.agentFirst', failed: 'f.stop.failed', unconfirmed: 'f.stop.unconfirmed', cancelled: 'f.stop.cancelled', expired: 'f.stop.expired',
-      agentExpired: 'f.stop.agentExpired', unreached: 'f.stop.unreached' };
+      agentExpired: 'f.stop.agentExpired', deniedExpired: 'f.stop.deniedExpired', unreached: 'f.stop.unreached' };
     for (const [step, key] of Object.entries(words)) assert.ok(text(linesOf(beat(step))).includes(t(key)), `${step}: ${text(linesOf(beat(step)))}`);
     // The hook point a hook took it at, in the words the flow window says it with (f.via.*); one not known, as it is.
     assert.ok(text(linesOf(beat('applied', { via: 'PostToolBatch' }))).includes(t('f.via.PostToolBatch')));
@@ -41,6 +41,9 @@ for (const lang of ['ko', 'en']) {
     // Nor is a subagent's taking, then fifteen minutes with no hook point of the session's own, a withdrawn request (D46).
     assert.ok(!text(linesOf(beat('agentExpired'))).includes(t('f.stop.expired')));
     assert.ok(styles(linesOf(beat('agentExpired'))).includes('yellow'), 'not known to have stopped the turn: a warning, as an expired request');
+    // Nor is one that denied the waiting approval request, then fifteen minutes with no hook point (D46).
+    assert.ok(!text(linesOf(beat('deniedExpired'))).includes(t('f.stop.expired')));
+    assert.ok(styles(linesOf(beat('deniedExpired'))).includes('yellow'));
   });
 
   test(`a stop not reaching the session, on a line too narrow for the whole sentence, keeps what to do — Esc in its terminal — in the cockpit's row C words (${lang}, D85, D46)`, () => {
@@ -57,8 +60,47 @@ for (const lang of ['ko', 'en']) {
       assert.ok(styles(lines).includes('red'), 'still the alarm');
       assert.ok(cells(text(lines)) <= width, `${width}: fits — ${cells(text(lines))}`);
     }
-    // Any other step says its own words whatever the width: only the alarm has a short form.
-    assert.ok(text(linesOf({ ...beat, step: 'expired' }, { width: 30 })).includes(t('f.stop.expired')));
+    // A step whose sentence fits the watch at 80 columns has no short form: it says its own words whatever the width.
+    assert.ok(text(linesOf({ ...beat, step: 'requested' }, { width: 30 })).includes(t('f.stop.requested')));
+  });
+
+  test(`every stop step says what became of the stop whole in the watch at 80 columns, one session followed (79 cells) and several (62, after the 17-cell tag): a sentence with no room gives its short form, never a cut one (${lang}, D85, D46)`, () => {
+    setLang(lang);
+    const beat = (step) => ({ kind: 'stop', sid: 'x', id: 'stp_1', step, via: step === 'applied' ? 'PostToolBatch' : null, by: 'human', ts: T, at: 0 });
+    const whole = { requested: 'f.stop.requested', agent: 'f.stop.agent', applied: 'f.stop.applied', stopped: 'f.stop.stopped', first: 'f.stop.first',
+      agentFirst: 'f.stop.agentFirst', failed: 'f.stop.failed', unconfirmed: 'f.stop.unconfirmed', cancelled: 'f.stop.cancelled', expired: 'f.stop.expired',
+      agentExpired: 'f.stop.agentExpired', deniedExpired: 'f.stop.deniedExpired', unreached: 'f.stop.unreached' };
+    const short = { agent: 'f.stop.agent.short', agentFirst: 'f.stop.agentFirst.short', unconfirmed: 'f.stop.unconfirmed.short', expired: 'f.stop.expired.short',
+      agentExpired: 'f.stop.agentExpired.short', deniedExpired: 'f.stop.deniedExpired.short', unreached: 'stop.unreached.row' };
+    // The watch's tag of a session among several: its name in 14 cells, then " │ " (src/cli/watch.js tagOf).
+    const tag = [['cyan', `${'shop-api'.padEnd(14)} │ `]];
+    const wrong = [];
+    for (const [step, key] of Object.entries(whole)) {
+      for (const [width, tagged] of [[79, null], [62, tag]]) {
+        const line = text(linesOf(beat(step), { tag: tagged, width }));
+        const room = width + (tagged ? cells(tagged[0][1]) : 0);
+        // What the screen keeps of the line (one cell short of the terminal, tty/screen.js): the words end inside it.
+        const kept = (words) => line.includes(words) && cells(line.slice(0, line.indexOf(words) + words.length)) <= room;
+        if (kept(t(key))) continue;
+        if (Object.hasOwn(short, step) && kept(t(short[step]))) continue;
+        wrong.push(`${step} at ${width}: ${line}`);
+      }
+    }
+    assert.deepEqual(wrong, []);
+    // The short forms keep what became of the stop: taken by a subagent, the turn ended without it, the tower no longer
+    // waits (not withdrawn) after it denied the waiting request or after a subagent took it, withdrawn, not confirmed.
+    const [took, ended, waits, denied, withdrawn, notWithdrawn, notSeen] = lang === 'ko'
+      ? [/받아 감/, /끝남/, /더 기다리지 않음/, /거부/, /거둠/, /거둠|거뒀/, /확인/]
+      : [/took/, /ended/, /no longer wait/, /denied/i, /withdrawn/, /withdrawn/, /not seen|not in the transcript/];
+    assert.match(t('f.stop.agent.short'), took);
+    assert.match(t('f.stop.agentFirst.short'), took); assert.match(t('f.stop.agentFirst.short'), ended);
+    for (const k of ['f.stop.agentExpired.short', 'f.stop.deniedExpired.short']) { assert.match(t(k), waits, k); assert.match(t(k), /15/, k); assert.doesNotMatch(t(k), notWithdrawn, k); }
+    assert.match(t('f.stop.agentExpired.short'), took);
+    assert.match(t('f.stop.deniedExpired.short'), denied);
+    assert.match(t('f.stop.expired.short'), withdrawn); assert.match(t('f.stop.expired.short'), /15/);
+    assert.match(t('f.stop.unconfirmed.short'), notSeen);
+    // With room enough, the whole sentence (the short form is for a narrow line only).
+    for (const step of Object.keys(short)) assert.ok(text(linesOf(beat(step), { width: 200 })).includes(t(whole[step])), step);
   });
 
   test(`an approval a stop denied, and a headless session's request handed back, as the page's ledger says them (${lang}, D85, H8)`, () => {

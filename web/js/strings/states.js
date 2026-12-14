@@ -26,7 +26,13 @@ export const ko = {
   'f.stop.failed': '멈춤을 건 턴이 오류로 끝남', 'f.stop.unconfirmed': '멈춤이 끝났지만 턴이 멈췄는지 기록으로 확인되지 않음',
   'f.stop.cancelled': '멈춤 요청을 취소함', 'f.stop.expired': '15분 동안 훅 지점이 오지 않아 멈춤 요청을 거둠',
   'f.stop.agentExpired': '서브에이전트가 멈춤을 받아 감 · 세션의 턴은 15분 동안 자기 훅 지점에 오지 않아 더 기다리지 않음',
+  'f.stop.deniedExpired': '멈춤이 기다리던 승인을 거부함 · 15분 동안 훅 지점이 오지 않아 더 기다리지 않음',
   'f.stop.unreached': '멈춤이 세션에 닿지 않음 — 훅이 관제탑에 묻지 않고 있습니다. 터미널에서 Esc로 멈추세요',
+  // The same steps where the line has no room for the whole sentence (the watch at 80 columns, several sessions followed):
+  // short, what became of the stop kept (src/cli/lines.js STOP_NARROW).
+  'f.stop.agent.short': '■ 서브에이전트가 받아 감 · 턴은 그 호출 뒤 멈춤', 'f.stop.agentFirst.short': '서브에이전트가 받아 감 · 턴은 멈춤 없이 끝남',
+  'f.stop.unconfirmed.short': '멈춤이 끝남 · 턴이 멈췄는지 확인 안 됨', 'f.stop.expired.short': '15분 동안 훅 지점 없음 · 멈춤 요청을 거둠',
+  'f.stop.agentExpired.short': '서브에이전트가 받아 감 · 15분 뒤 더 기다리지 않음', 'f.stop.deniedExpired.short': '기다리던 승인을 거부함 · 15분 뒤 더 기다리지 않음',
   'f.ap.stopped': '멈춤으로 거부됨',
 };
 
@@ -44,6 +50,10 @@ export const en = {
   'f.stop.failed': 'The turn the stop was for ended on an error', 'f.stop.unconfirmed': 'The stop ended, but the transcript does not show the turn stopped',
   'f.stop.cancelled': 'Stop request cancelled', 'f.stop.expired': 'No hook point came in 15 minutes; the stop request was withdrawn',
   'f.stop.agentExpired': 'A subagent took the stop · the session\'s own turn reached no hook point in 15 minutes; the tower no longer waits',
+  'f.stop.deniedExpired': 'The stop denied the waiting approval · no hook point came in 15 minutes; the tower no longer waits',
   'f.stop.unreached': 'The stop is not reaching the session — its hooks are not asking the tower. Press Esc in its terminal',
+  'f.stop.agent.short': '■ A subagent took the stop · the turn stops after it', 'f.stop.agentFirst.short': 'A subagent took the stop · the turn ended without it',
+  'f.stop.unconfirmed.short': 'The stop ended · the turn stopping not seen', 'f.stop.expired.short': 'No hook point in 15 min · stop request withdrawn',
+  'f.stop.agentExpired.short': 'A subagent took it · 15 min on, no longer waiting', 'f.stop.deniedExpired.short': 'Denied the approval · 15 min on, no longer waiting',
   'f.ap.stopped': 'denied by a stop',
 };

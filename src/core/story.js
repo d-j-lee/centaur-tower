@@ -82,6 +82,10 @@ function addTool(turn, phase, ev, session) {
   if (step.items.length < ITEMS_KEPT) {
     const item = { l: ev.l, rl: ev.rl, t: ev.t, name: ev.name, label: ev.label, detail: ev.detail, err: ev.err, done: ev.done, orphan: !!ev.orphan, ms: ev.ms, head: ev.head };
     if (ev.cls === 'edit') item.cwd = cwd;
+    // A question's or a plan's tool call keeps its id: the ledger ties it to the tower's answer by that id alone (src/core/
+    // flow.js decisionsOf, D91), never by comparing the desk's clock with the transcript's. Only these: every other item
+    // stays as it was, and so do the bytes of a session with no such call.
+    if (askKind(ev.name) && typeof ev.id === 'string' && ev.id) item.id = ev.id;
     step.items.push(item);
   }
   else step.itemsMore += 1;

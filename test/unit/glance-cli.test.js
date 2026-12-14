@@ -139,7 +139,7 @@ test('glanceFileOf: each session\'s stop as its detail has it — what became of
   const { stop } = e.desk.armStop(f.id, { by: '페이지' });
   await e.index.scan();
   const said = entry(glanceFileOf({ index: e.index, desk: e.desk, state: e.state, now: clock.t }).file, f.id).stop;
-  assert.deepEqual(said, { id: stop.id, status: 'armed', outcome: 'requested', unreached: false, awaiting: false, appliedVia: null, agentHits: 0,
+  assert.deepEqual(said, { id: stop.id, status: 'armed', outcome: 'requested', unreached: false, awaiting: false, appliedVia: null, agentHits: 0, settled: 0,
     requestedAt: stop.requestedAt, appliedAt: null, endedAt: null, endedBy: null, seenAt: null, by: '페이지' });
   const { stop: detail } = await e.index.detail(f.id);
   for (const k of Object.keys(said)) assert.deepEqual(said[k], detail[k], `${k} as the detail has it`);
@@ -165,10 +165,10 @@ test('the glance\'s stop is bounded as every glance field is: known words and fi
   assert.equal(glanceStopOf({ id: 'st-1', status: 'teleported' }), null, 'a status not known is no stop');
   assert.equal(glanceStopOf({ status: 'armed' }), null, 'nor one with no id');
   const planted = glanceStopOf({ id: `st-${'x'.repeat(200)}`, status: 'applied', outcome: 'exploded', unreached: 'yes', awaiting: 1, appliedVia: 'PreToolUse; rm -rf /',
-    agentHits: -3, requestedAt: 'now', appliedAt: Infinity, endedAt: null, endedBy: '\u001b[2J', seenAt: NaN, by: `${'페이지'.repeat(60)}`, command: 'git push --force' });
-  assert.deepEqual(Object.keys(planted).sort(), ['agentHits', 'appliedAt', 'appliedVia', 'awaiting', 'by', 'endedAt', 'endedBy', 'id', 'outcome', 'requestedAt', 'seenAt', 'status', 'unreached']);
-  assert.deepEqual([planted.status, planted.outcome, planted.unreached, planted.awaiting, planted.appliedVia, planted.agentHits, planted.requestedAt, planted.appliedAt, planted.endedBy, planted.seenAt],
-    ['applied', null, false, false, null, 0, null, null, null, null]);
+    agentHits: -3, settled: 'all', requestedAt: 'now', appliedAt: Infinity, endedAt: null, endedBy: '\u001b[2J', seenAt: NaN, by: `${'페이지'.repeat(60)}`, command: 'git push --force' });
+  assert.deepEqual(Object.keys(planted).sort(), ['agentHits', 'appliedAt', 'appliedVia', 'awaiting', 'by', 'endedAt', 'endedBy', 'id', 'outcome', 'requestedAt', 'seenAt', 'settled', 'status', 'unreached']);
+  assert.deepEqual([planted.status, planted.outcome, planted.unreached, planted.awaiting, planted.appliedVia, planted.agentHits, planted.settled, planted.requestedAt, planted.appliedAt, planted.endedBy, planted.seenAt],
+    ['applied', null, false, false, null, 0, 0, null, null, null, null]);
   assert.ok(planted.id.length <= 64 && planted.by.length <= 80, 'cut');
 });
 

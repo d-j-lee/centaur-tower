@@ -175,15 +175,21 @@ function approvalLines(beat, time) {
 const STOP_WORDS = {
   requested: ['yellow', 'f.stop.requested'], agent: ['yellow', 'f.stop.agent'], applied: ['yellow', 'f.stop.applied'], stopped: ['', 'f.stop.stopped'],
   first: ['dim', 'f.stop.first'], agentFirst: ['dim', 'f.stop.agentFirst'], failed: ['red', 'f.stop.failed'], unconfirmed: ['yellow', 'f.stop.unconfirmed'], cancelled: ['dim', 'f.stop.cancelled'],
-  expired: ['yellow', 'f.stop.expired'], agentExpired: ['yellow', 'f.stop.agentExpired'], unreached: ['red', 'f.stop.unreached'],
+  expired: ['yellow', 'f.stop.expired'], agentExpired: ['yellow', 'f.stop.agentExpired'], deniedExpired: ['yellow', 'f.stop.deniedExpired'], unreached: ['red', 'f.stop.unreached'],
 };
 
 /**
- * A step's words for a line with no room for its whole sentence: not reaching the session keeps what to do — Esc in its
- * terminal — in the cockpit's row C words (stop.unreached.row, src/cli/cockpit/footer.js: the same fact, D46), so the watch
- * in a narrow split beside the session's own terminal, the tag of several sessions before it, still says it whole.
+ * A step's words for a line with no room for its whole sentence, so the watch at 80 columns — one session followed, or
+ * several with their 17-cell tag before each line — still says whole what became of the stop instead of cutting it off
+ * before it (D85, D46): not reaching the session keeps what to do — Esc in its terminal — in the cockpit's row C words
+ * (stop.unreached.row, src/cli/cockpit/footer.js: the same fact); the others keep their outcome — taken by a subagent, the
+ * turn ended without it, the tower no longer waits (after a subagent took it, or after it denied the waiting request),
+ * withdrawn, not confirmed. A step whose sentence fits there in both languages needs none.
  */
-const STOP_NARROW = { unreached: 'stop.unreached.row' };
+const STOP_NARROW = {
+  unreached: 'stop.unreached.row', agent: 'f.stop.agent.short', agentFirst: 'f.stop.agentFirst.short', unconfirmed: 'f.stop.unconfirmed.short',
+  expired: 'f.stop.expired.short', agentExpired: 'f.stop.agentExpired.short', deniedExpired: 'f.stop.deniedExpired.short',
+};
 
 /** "■ 훅이 멈춤을 받아 감 · 도구 묶음 직후": a stop's step, with the hook point a hook took it at. */
 function stopLines(beat, time, width = Infinity) {

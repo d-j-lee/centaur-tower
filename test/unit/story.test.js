@@ -174,3 +174,16 @@ test('an edit step carries the directory the session was in for its calls, past 
   assert.deepEqual(edits[2].items.map((i) => i.cwd), ['/work/shop/pkg', '/work/other'], 'each kept item still has its own');
   assert.ok(steps.filter((s) => s.cls !== 'edit').every((s) => !Object.hasOwn(s, 'cwd')), 'only an edit step carries one');
 });
+
+test('the items of the tools a human answers carry their tool call\'s id, so the ledger ties a question or a plan to the tower\'s answer (D91); no other item does', () => {
+  const f = fake().prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' })
+    .tool('AskUserQuestion', { questions: [{ question: 'A or B?', header: 'Pick', options: [{ label: 'A' }, { label: 'B' }], multiSelect: false }] }, { text: 'A' })
+    .tool('Bash', { command: 'npm test' }, { text: 'ok' })
+    .pending('ExitPlanMode', { plan: '1. do it' });
+  const uses = f.records.flatMap((r) => r.message?.content ?? []).filter((b) => b?.type === 'tool_use');
+  const items = buildStory(load(f)).turns.flatMap((t) => t.phases.flatMap((p) => p.steps.flatMap((st) => st.items)));
+  const byName = Object.fromEntries(items.map((it) => [it.name, it]));
+  assert.equal(byName.AskUserQuestion.id, uses.find((b) => b.name === 'AskUserQuestion').id);
+  assert.equal(byName.ExitPlanMode.id, uses.find((b) => b.name === 'ExitPlanMode').id, 'a plan still waiting too');
+  for (const name of ['Read', 'Bash']) assert.equal(Object.hasOwn(byName[name], 'id'), false, `${name}: no id, so a session without questions keeps its bytes`);
+});
