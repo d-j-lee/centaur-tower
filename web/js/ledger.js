@@ -143,23 +143,48 @@ export function wakeRefusal(code, why, rowWake) {
 export const WAKE_STREAK_WARN = 7;
 /** The rests a wake may end (src/core/wake.js resting): a test holds them equal. */
 const RESTING = { your_turn: ['turn_done'], idle: ['reviewed', 'parked'], working: ['background'] };
+/** The Claude Code a wake needs (src/core/version.js WAKE_MIN_CLAUDE: a test holds them equal). */
+export const WAKE_MIN_CLAUDE = '2.1.345';
+/** A version exactly as Claude Code writes it (src/core/version.js): major.minor.patch in plain digits, no leading zero. */
+const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const VERSION_MAX = 32;
+/** The three numbers of a version as src/core/version.js versionParts reads them, or null: a form not seen is not known. */
+function versionParts(v) {
+  if (typeof v !== 'string' || v.length > VERSION_MAX) return null;
+  const m = VERSION.exec(v);
+  const parts = m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  return parts && parts.every(Number.isSafeInteger) ? parts : null;
+}
+/**
+ * Whether a version is known to be WAKE_MIN_CLAUDE or newer — src/core/version.js versionAtLeast(v, WAKE_MIN_CLAUDE) ===
+ * true, which the page cannot import (a test holds them equal): not known is not new enough.
+ */
+function wakesOn(v) {
+  const x = versionParts(v);
+  const min = versionParts(WAKE_MIN_CLAUDE);
+  if (!x) return false;
+  for (let i = 0; i < 3; i += 1) if (x[i] !== min[i]) return x[i] > min[i];
+  return true;
+}
 
 /**
- * Whether waking would apply to a session were the policy on: hooked, not headless, its process seen alive, resting —
- * what src/core/wake.js wakeState asks before it looks for a waiter. Only such a session's composer says that waking is
- * off (the lead's rule for wake.why.off: not a working, a closed or a headless one — D80, D100).
+ * Whether waking would reach a session were the policy on: hooked, not headless, its process seen alive, resting, and its
+ * Claude Code known to be new enough (the row's `version`, the transcript's) — what src/core/wake.js wakeState asks
+ * before it looks for a waiter. Only such a session's composer says that waking is off (the lead's rule for wake.why.off:
+ * not a working, a closed or a headless one — D80, D100 —, nor one turning the key on would only tell it is too old, or
+ * whose version is not known: then nothing is said).
  */
 function wakeApplies(s) {
   const alive = s.alive === true || (s.alive === undefined && s.live === true);
   const reasons = RESTING[s.status?.state];
-  return s.hooked === true && s.headless !== true && alive && Array.isArray(reasons) && reasons.includes(s.status.reason);
+  return s.hooked === true && s.headless !== true && alive && Array.isArray(reasons) && reasons.includes(s.status.reason) && wakesOn(s.version);
 }
 
 /**
  * What a session's composer adds about waking to its line on when a directive goes, adding no line (D80): the row's
  * `wake` as the tower judged it (src/core/wake.js wakeState), said, never judged again here (D46, C7).
  *   ready, woken many times without a prompt of the human's     the streak (wake.streak {n}): Claude Code may stop such wakes
- *   not ready, the policy off, a session waking would apply to  that waking is off, and the key that turns it on (wake.why.off)
+ *   not ready, the policy off, a session waking would reach     that waking is off, and the key that turns it on (wake.why.off)
  *   not ready for a reason                                      "cannot be woken", the reason as its title ({v} {min} {n})
  *   anything else (no `wake`: a snapshot, an older tower)       nothing
  * @param {object|null} s the session row or detail

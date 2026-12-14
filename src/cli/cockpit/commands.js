@@ -90,10 +90,10 @@ export function deliverOf(kind, when, entry, { session = entry, now = NaN } = {}
   if (kind === 'directive' || kind === 'next') {
     if (!session || typeof session !== 'object') return [...who, ['dim', t(WHEN_UNKNOWN[when] ?? WHEN_UNKNOWN.now)]];
     const dl = deliveryOf(session, when, { now });
-    // What it adds about waking comes first after the name: the row is cut at its end, and the line on when it goes is
-    // the longer and the older news.
+    // Where it goes first, as the page's line says it (D84): what it adds about waking follows, so the row's cut at its
+    // end takes that, never where the directive goes — at 80 columns the sentence is still there.
     const wake = when === 'now' ? wakeWords(session) : [];
-    return [...who, ...wake, ...(wake.length ? [['dim', ' · ']] : []), [dl.alarm ? 'yellow' : 'dim', t(dl.key, dl.vars)]];
+    return [...who, [dl.alarm ? 'yellow' : 'dim', t(dl.key, dl.vars)], ...(wake.length ? [['dim', ' · '], ...wake] : [])];
   }
   const key = `ck.deliver.${kind}`;
   if (kind === 'memoAll') return [['dim', t(key)]];

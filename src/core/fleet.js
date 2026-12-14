@@ -222,6 +222,11 @@ export function fleetOf(entries, prev) {
 const ASK_END = new Set(['askWithdrawn', 'handback', 'unwatched', 'terminal', 'expired']);
 const PERMISSION_END = { handback: 'denied', unwatched: 'denied', terminal: 'ended' };
 const ANSWER_KIND = new Set(['question', 'plan', 'permission']);
+/**
+ * The directive steps the away recap counts, each under its count (an explicit map): the last one a directive took in the
+ * window. A step not here (queued, waking, a draft, a copy) counts nothing: it is not news of where the words went.
+ */
+const DIRECTIVE_COUNT = { delivered: 'delivered', woken: 'woken', unconfirmed: 'unconfirmed', held: 'held' };
 
 /**
  * What happened while the human was away, from the beats told meanwhile (a cockpit keeps them): how many sessions asked
@@ -233,13 +238,17 @@ const ANSWER_KIND = new Set(['question', 'plan', 'permission']);
  * the terminal and a headless session's that ended with no terminal to ask (`asks`, `asksEnded`: not approvals), answer
  * requests whose session's turn or process ended before an answer (`gone`, the desk's note 'ended': none of those, in any
  * session), subagents that ended and failed, queued words delivered and held, warnings — and those a wake handed over
- * (D93): woken (a turn opened, its marker not seen: inferred, never counted as delivered, C25) and unconfirmed. An answer
+ * (D93): woken (a turn opened, its marker not seen: inferred, never counted as delivered, C25) and unconfirmed. A
+ * directive counts once, by the last step it was seen to take in the window (its session and id): one handed to a wake,
+ * woken and then seen in the record is one delivered, as the feed tells each step of one item (DIRECTIVE_COUNT). An answer
  * request's other ends count as ASK_END and PERMISSION_END say (K4). Counts only.
  * @param {object[]} beats @param {{since:number, now?:number}} opts
  */
 export function awayDigest(beats, { since = -Infinity } = {}) {
   const out = { waiting: 0, reports: 0, withdrawn: 0, denied: 0, ended: 0, asks: 0, asksEnded: 0, gone: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, woken: 0, unconfirmed: 0, held: 0, health: 0 };
   const asked = new Set();
+  // Each directive's last step in the window, by its session and id, in the order the beats were told.
+  const lastStep = new Map();
   for (const b of Array.isArray(beats) ? beats : []) {
     if (!b || !(finite(b.ts) ? b.ts >= since : false)) continue;
     const answer = b.kind === 'approval' && ANSWER_KIND.has(b.apKind);
@@ -255,11 +264,10 @@ export function awayDigest(beats, { since = -Infinity } = {}) {
     else if (b.kind === 'approval' && b.step === 'passed') out.passed += 1;
     else if (b.kind === 'agent' && b.step === 'end') {
       for (const a of b.agents ?? []) { if (a.status === 'failed') out.agentsFailed += 1; else out.agentsEnded += 1; }
-    } else if (b.kind === 'directive' && b.step === 'delivered') out.delivered += 1;
-    else if (b.kind === 'directive' && b.step === 'woken') out.woken += 1;
-    else if (b.kind === 'directive' && b.step === 'unconfirmed') out.unconfirmed += 1;
-    else if (b.kind === 'directive' && b.step === 'held') out.held += 1;
+    } else if (b.kind === 'directive' && typeof b.did === 'string' && b.did) lastStep.set(`${b.sid}\u0000${b.did}`, b.step);
+    else if (b.kind === 'directive' && Object.hasOwn(DIRECTIVE_COUNT, b.step)) out[DIRECTIVE_COUNT[b.step]] += 1;
   }
+  for (const step of lastStep.values()) if (Object.hasOwn(DIRECTIVE_COUNT, step)) out[DIRECTIVE_COUNT[step]] += 1;
   out.waiting = asked.size;
   return out;
 }

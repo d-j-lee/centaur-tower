@@ -96,7 +96,9 @@ test('lines: woken says the session was woken and a turn opened, inferred — ne
 
 test('away recap: a woken directive is counted apart from the delivered ones, with its inference said; an unconfirmed one apart again', () => {
   const since = 1_000;
-  const b = (step, o = {}) => ({ kind: 'directive', sid: 'x', step, via: 'Wake', ts: 5_000, ...o });
+  // Six directives, each its own id (a directive's steps count once, by its last: rest-screens.test.js B3).
+  let n = 0;
+  const b = (step, o = {}) => ({ kind: 'directive', sid: 'x', did: `dw${(n += 1)}`, step, via: 'Wake', ts: 5_000, ...o });
   const d = awayDigest([b('woken'), b('woken'), b('delivered'), b('delivered', { via: 'PostToolBatch' }), b('unconfirmed'), b('waking')], { since });
   assert.deepEqual([d.delivered, d.woken, d.unconfirmed], [2, 2, 1]);
   try {
