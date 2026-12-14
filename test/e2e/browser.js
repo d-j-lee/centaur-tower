@@ -4,7 +4,8 @@
 // ERR_NO_BUFFER_SPACE (docs/VERIFICATION.md, 흔들린 테스트; D71). Chromium keeps only the last --disable-features switch,
 // and Playwright sends its own, so the feature joins Playwright's list in one switch and Playwright's is left out.
 // The tests' console checks stay as they are: this turns a suspected cause off, it does not hide the error.
-// passOn(route) is how a route handler asks the tower for the answer it edits, without throwing once the tower is gone.
+// passOn(route) is how a route handler asks the tower for the answer it edits, without throwing once the tower is gone;
+// bodyOf(res) reads that answer's body, without throwing once the page is gone.
 import { createRequire } from 'node:module';
 
 const DISABLE = '--disable-features=';
@@ -61,11 +62,21 @@ export async function launchBrowser(options = {}, { platform = process.platform 
  * ended, failed a Windows run (docs/VERIFICATION.md, 흔들린 테스트). Any failure is let go, not only that one: a tower
  * that drops a connection or answers too late mid-test also gives null, and the page sees its request fail
  * (net::ERR_FAILED), which a test that asserts its page's problems reports. A 5xx is an answer, not a failure. A
- * handler that edits the tower's answer takes it from here and returns when it is null; reading the answer's body
- * after the page has closed is not covered.
+ * handler that edits the tower's answer takes it from here and returns when it is null, and reads its body with bodyOf.
  * @param {import('playwright').Route} route
  * @returns {Promise<import('playwright').APIResponse|null>}
  */
 export async function passOn(route) {
   try { return await route.fetch(); } catch { await route.abort().catch(() => {}); return null; }
+}
+
+/**
+ * The JSON body of an answer passOn() gave, or null once it cannot be read: a test that ended closes its page while a
+ * route handler still reads an answer it fetched (Playwright: "Response has been disposed"), and that rejection, after
+ * the test ended, failed the test file. A handler returns when it is null — the page that asked is gone.
+ * @param {import('playwright').APIResponse} res
+ * @returns {Promise<any|null>}
+ */
+export async function bodyOf(res) {
+  try { return await res.json(); } catch { return null; }
 }

@@ -503,9 +503,10 @@ function useCard(a, kind, { settled, onDecide, onSettled, onDismiss }) {
       // 409: the hook stopped waiting, or another tab decided first. This click decided nothing, and the human must be told —
       // unless what the request had come to is this very decision (not a stop's): then it was not "not delivered" (V3C-5) —
       // known only for a decision that is its word alone (NF1). Any other failure, once the request has left the list
-      // meanwhile, is told the same way: what it had come to, from the tower's record (N1).
+      // meanwhile, says what it had come to from the tower's record — under a head that claims nothing of delivery: a lost
+      // answer does not say whether the tower took the decision (N1, N3).
       if (e.status === 409 && e.code === 'not_pending' && onSettled) await onSettled(a, e, { same: sameDecision(decision, e) });
-      else if (kept.left.has(a.id) && onSettled) await onSettled(a, e);
+      else if (kept.left.has(a.id) && onSettled) await onSettled(a, e, { how: 'left' });
       else setError(refused(kind, e));
     } finally { kept.sending.delete(a.id); setBusy(false); }
   };
@@ -1042,15 +1043,16 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
    * until the tower's record says whose it was: a stop's (C4: `stopped`) is never shown, even for a moment, as a person's
    * (W2 words F9); until then, and when that record cannot be had, the card says only that the request stopped waiting.
    * A refusal that says nothing is said the same way. `same`: what it had come to is the decision this press sent (not a
-   * stop's) — said as decided the same way, never as not delivered (V3C-5). Resolves once the record was asked.
+   * stop's) — said as decided the same way, never as not delivered (V3C-5). `how`: the head to say instead — 'left' for a
+   * failure that does not say whether the decision arrived (N3). Resolves once the record was asked.
    */
-  const onSettled = (a, e, { same = false } = {}) => {
+  const onSettled = (a, e, { same = false, how: given = null } = {}) => {
     const said = e && typeof e.decision === 'string' ? { outcome: e.decision, by: e.decidedBy ?? null, stopped: e.stopped === true, note: e.note ?? null, headless: e.headless === true } : null;
-    const how = same ? 'same' : 'pressed';
+    const how = given ?? (same ? 'same' : 'pressed');
     if (said && (said.stopped || said.outcome !== 'deny')) { put(a, said, how); return Promise.resolve(); }
-    put(a, { outcome: null, by: null });
+    put(a, { outcome: null, by: null }, how);
     return api.approvals().then((r) => (r.decided ?? []).find((d) => d.id === a.id) ?? null, () => null).then((was) => {
-      if (was?.decision) fill(a, settledFrom(was), same && was.stopped !== true ? 'same' : 'pressed');
+      if (was?.decision) fill(a, settledFrom(was), given ?? (same && was.stopped !== true ? 'same' : 'pressed'));
     });
   };
   const dismiss = (id) => { kept.left.delete(id); setSettled((list) => list.filter((s) => s.a.id !== id)); putAway((n) => n + 1); };

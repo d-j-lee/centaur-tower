@@ -24,7 +24,7 @@ import { inputHash } from '../../src/core/answer.js';
 import { routes } from '../../src/server/routes/desk.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser, passOn } from './browser.js';
+import { launchBrowser, passOn, bodyOf } from './browser.js';
 
 let browser;
 test.before(async () => { browser = await launchBrowser(); });
@@ -196,7 +196,8 @@ async function open(ctx, app, { answer = { questions: true, plans: true, permiss
   // refuseNext: the next decision is answered with this response instead (a tower restarting, say), once.
   // leaveWhileSent: {id, note, status?} — that request leaves without the decision sent for it (withdrawn, `note`) while
   // the decision is in flight; its answer waits for answerLate, then is the tower's (409) — or `status`, a failure.
-  const fx = { page, seen, sent, waiting, decided, hold: null, holdBoard: null, answerLate: null, refuseNext: null, leaveWhileSent: null, failing: false, withdraw, quiet: new Set(quiet), bandLate: new Set() };
+  // failAfterTake: {id, status} — the tower takes that decision, but its answer is lost (`status`): the page cannot know.
+  const fx = { page, seen, sent, waiting, decided, hold: null, holdBoard: null, answerLate: null, refuseNext: null, leaveWhileSent: null, failAfterTake: null, failing: false, withdraw, quiet: new Set(quiet), bandLate: new Set() };
   /** One leaves the list without the human's decision: withdrawn at the tower (`note`), and the board told, as the tower tells it. */
   fx.leave = (id, note) => { const h = waiting.get(id); withdraw(id, note); waiting.delete(id); app.tower.broadcast('change', { ids: [h.sessionId] }); };
   /** One decided at the tower by another surface (as the decide route takes it, by `page`), the page not told. */
@@ -245,6 +246,7 @@ async function open(ctx, app, { answer = { questions: true, plans: true, permiss
     const done = await decide(id, body);
     if (done.decided) { waiting.delete(id); decided.push(done.decided); }
     if (fx.answerLate && done.decided && asked) { app.tower.broadcast('change', { ids: [asked.sessionId] }); await fx.answerLate; }
+    if (fx.failAfterTake?.id === id && done.decided) { const { status } = fx.failAfterTake; fx.failAfterTake = null; await route.fulfill({ status, json: { error: 'restarting' } }); return; }
     await route.fulfill({ status: done.status, json: done.json });
   });
   // GET /api/approvals: the tower's list, with this file's requests — waiting, and as the tower keeps the settled ones.
@@ -252,7 +254,8 @@ async function open(ctx, app, { answer = { questions: true, plans: true, permiss
     if (route.request().method() !== 'GET') { await route.fallback(); return; }
     const res = await passOn(route);
     if (!res) return;
-    const o = await res.json();
+    const o = await bodyOf(res);
+    if (o === null) return;
     const settled = Object.keys(whole).map((id) => record(id)).filter(Boolean);
     await route.fulfill({ response: res, json: { ...o, pending: [...(o.pending ?? []), ...waiting.values()], decided: [...(o.decided ?? []), ...settled] } });
   });
@@ -260,7 +263,8 @@ async function open(ctx, app, { answer = { questions: true, plans: true, permiss
     if (fx.holdBoard) await fx.holdBoard;
     const res = await passOn(route);
     if (!res) return;
-    const o = await res.json();
+    const o = await bodyOf(res);
+    if (o === null) return;
     // A row says a request of its session waits at the band (`answering`, design-answer §5) — unless its record is late.
     const row = (s) => {
       const at = [...waiting.values()].find((h) => h.sessionId === s.id);
@@ -272,13 +276,15 @@ async function open(ctx, app, { answer = { questions: true, plans: true, permiss
   await page.route((u) => u.pathname === '/api/health', async (route) => {
     const res = await passOn(route);
     if (!res) return;
-    const h = await res.json();
+    const h = await bodyOf(res);
+    if (h === null) return;
     await route.fulfill({ response: res, json: { ...h, answer } });
   });
   await page.route((u) => /^\/api\/sessions\/[^/]+\/lite$/.test(u.pathname), async (route) => {
     const res = await passOn(route);
     if (!res) return;
-    const d = await res.json();
+    const d = await bodyOf(res);
+    if (d === null) return;
     const at = [...waiting.values()].find((h) => h.sessionId === d.id);
     const mine = decided.filter((x) => x.sessionId === d.id);
     await route.fulfill({ response: res, json: { ...d, answering: at ? { id: at.id, kind: at.kind } : null, answerable: !!at, approvalsDecided: [...(d.approvalsDecided ?? []), ...mine] } });
@@ -935,7 +941,7 @@ test('a card the person decided never stays as one that left without their decis
   assert.deepEqual(fx.seen.problems, []);
 });
 
-test('a card whose request leaves for another reason while its decision is in flight stays where it is, with what was written there, and says how it ended once the decision comes back: refused by the tower (409), or failed (N1)', { timeout: 120_000 }, async (ctx) => {
+test('a card whose request leaves for another reason while its decision is in flight stays where it is, with what was written there, and says how it ended once the decision comes back: refused by the tower (409), or failed — never claiming a failed decision was not delivered (N1, N3)', { timeout: 120_000 }, async (ctx) => {
   setLang('ko');
   const app = await tower(ctx);
   const fx = await open(ctx, app, { kinds: ['plan', 'permission'] });
@@ -980,9 +986,30 @@ test('a card whose request leaves for another reason while its decision is in fl
   release2();
   fx2.answerLate = null;
   const failed = await goneText(fx2.page, 'ans-q1');
-  assert.ok(failed.startsWith(t('approval.gone')), `failed after it left: not delivered — ${failed}`);
+  // A failure says nothing of whether the answer arrived (N3): no longer waiting, kept, and what the tower's record says.
+  assert.ok(failed.startsWith(t('ans.gone.left')) && !failed.includes(t('approval.gone')), `failed after it left: ${failed}`);
+  assert.ok(failed.includes(t('approval.was.withdrawn.question')), `what it came to: ${failed}`);
   assert.ok(await q.locator('.ans-q input[type="radio"]:checked').count() === 1, 'the picks stay');
-  assert.deepEqual([...fx.seen.problems, ...fx2.seen.problems].filter((x) => !x.includes('409') && !x.includes('503')), []);
+  // The tower took the answer, but its answer was lost (503): never "not delivered" — the record says it was answered here.
+  const fx3 = await open(ctx, app, { kinds: ['question'] });
+  await unfold(fx3.page);
+  await ready(fx3.page, 'ans-q1');
+  const q3 = card(fx3.page, 'ans-q1');
+  await q3.locator('fieldset:nth-of-type(1) input[type="radio"]').first().check();
+  await q3.locator('fieldset:nth-of-type(2) input[type="checkbox"]').first().check();
+  let release3;
+  fx3.answerLate = new Promise((resolve) => { release3 = resolve; });
+  fx3.failAfterTake = { id: 'ans-q1', status: 503 };
+  const reread3 = fx3.page.waitForResponse((r) => new URL(r.url()).pathname === '/api/overview' && !fx3.waiting.has('ans-q1'));
+  await q3.locator('.btn.is-primary').click();
+  await reread3;
+  release3();
+  fx3.answerLate = null;
+  const lost = await goneText(fx3.page, 'ans-q1');
+  assert.equal(fx3.decided.length, 1, 'the tower took it');
+  assert.ok(lost.startsWith(t('ans.gone.left')) && !lost.includes(t('approval.gone')), `never "not delivered": ${lost}`);
+  assert.ok(lost.includes(t('pg.ap.by', { by: 'page' })), `the record's account: ${lost}`);
+  assert.deepEqual([...fx.seen.problems, ...fx2.seen.problems, ...fx3.seen.problems].filter((x) => !x.includes('409') && !x.includes('503')), []);
 });
 
 test('a decision the tower refused (503) can be sent again from the same card, and is delivered (N2)', { timeout: 120_000 }, async (ctx) => {
