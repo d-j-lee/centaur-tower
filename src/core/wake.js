@@ -32,9 +32,10 @@ export const isWakeText = (text) => typeof text === 'string' && text.startsWith(
  * explicit map, C7): the policy is off; no Centaur hook seen; Claude Code older than WAKE_MIN_CLAUDE, or its version not
  * known; a usage limit stopped the turn, or lifted after it; the turn was interrupted, or failed on an API error (no
  * Stop hook ran, so no waiter came); the process cannot be checked from here; a stop is armed; the waiter's window
- * closed, it stopped answering, it was let go for another, or its process moved on; no waiter came at all.
+ * closed, it stopped answering, it was let go for another, or its process moved on; the waiter took the human's message
+ * and the session waits for the turn it woke (handed: that turn's Stop arms the next waiter); no waiter came at all.
  */
-export const WAKE_WHY = ['off', 'nohook', 'old_claude', 'unknown_claude', 'limited', 'limit', 'interrupted', 'failed', 'unknown_process', 'stopping', 'expired', 'lost', 'evicted', 'moved', 'not_armed'];
+export const WAKE_WHY = ['off', 'nohook', 'old_claude', 'unknown_claude', 'limited', 'limit', 'interrupted', 'failed', 'unknown_process', 'stopping', 'expired', 'lost', 'evicted', 'moved', 'handed', 'not_armed'];
 
 // Turns that ended with no Stop hook (an Esc, an API error, a usage limit: hooks.md, Stop), so no new waiter came and a
 // waiter still alive belongs to an earlier turn — a wake through it would judge the question guard, and tell Claude, by
@@ -43,8 +44,10 @@ const NO_STOP = { rate_limited: 'limited', limit_lifted: 'limit', interrupted: '
 // The rests a wake may end: a turn that finished, an old rest, a finished turn that left only background work. Any other
 // state, and any reason this module was not shown, is not one.
 const RESTING = { your_turn: ['turn_done'], idle: ['reviewed', 'parked'], working: ['background'] };
-// How a waiter's last close reads on the screen; any other close (superseded, turn_started, …) reads as no waiter.
-const CLOSED = { expired: 'expired', deadline: 'expired', lost: 'lost', parent_gone: 'lost', evicted: 'evicted', moved: 'moved' };
+// How a waiter's last close reads on the screen; any other close (superseded, turn_started, …) reads as no waiter. A
+// waiter that took the human's message (handed) and the close that follows it (woke: the turn it woke came, or its
+// hand-over aged) say the session waits for that turn — never that no waiter came (W4-WAKE-3, S1).
+const CLOSED = { expired: 'expired', deadline: 'expired', lost: 'lost', parent_gone: 'lost', evicted: 'evicted', moved: 'moved', handed: 'handed', woke: 'handed' };
 // The ids a directive marker carries (normalize's DIRECTIVE_MARK), no longer than a desk id can be.
 const ITEM_ID = /^[A-Za-z0-9_.-]{1,128}$/;
 
@@ -103,6 +106,7 @@ export function wakeAsk(endsOnQuestion) {
  *   stopping                                             a stop is armed for the session (C19)
  *   ready                                                a waiter polls, inside its window
  *   expired {min} · lost · evicted {n} · moved           how the waiter stopped waiting
+ *   handed                                               the waiter took the human's message: the turn it woke is awaited
  *   not_armed                                            no waiter came for this rest
  * @param {object} o
  * @param {{wake?:{enabled?:unknown, windowMinutes?:number, maxSessions?:number}}|null} o.policy

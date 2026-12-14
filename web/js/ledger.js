@@ -99,6 +99,7 @@ export const WAKE_WHY_WORDS = {
   limited: 'wake.why.limited', limit: 'wake.why.limit', interrupted: 'wake.why.interrupted', failed: 'wake.why.failed',
   unknown_process: 'wake.why.unknown_process', stopping: 'wake.why.stopping', expired: 'wake.why.expired', lost: 'wake.why.lost',
   evicted: 'wake.why.evicted', moved: 'wake.why.moved', not_armed: 'wake.why.not_armed',
+  handed: 'wake.why.handed',
 };
 
 /** The reasons whose words carry a figure of the row's (src/core/wake.js wakeState vars: {v} {min} {n}). */

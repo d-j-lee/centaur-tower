@@ -1889,11 +1889,17 @@ export class Index extends EventEmitter {
     return [wake.enabled === true, wake.windowMinutes ?? '', wake.maxSessions ?? ''].join(',');
   }
 
-  /** What the desk needs to arm a session's waiter: whether the tower shows it, a finished -p, its version, and the transcript's last turn as read now. */
+  /**
+   * What the desk needs to arm a session's waiter: whether the tower shows it, a finished -p, its version, and the
+   * transcript's last turn as read now — its last answer, the human's last prompt, and the prompt that opened the newest
+   * turn (`openTs`: the human's or a wake's; null when a notification opened it, which the desk never takes for the
+   * prompt the waiter's Stop answered — the cautious side, W4-WAKE-1).
+   */
   wakeArmFacts(id) {
     const e = this.entries.get(id);
-    if (!e) return { known: false, headless: false, version: null, turnTs: null, promptTs: null };
-    return { known: true, headless: e.session.headless === true, version: this.versionOf(e), turnTs: num(e.session.lastAssistantTs), promptTs: this.humanPromptTs(e) };
+    if (!e) return { known: false, headless: false, version: null, turnTs: null, promptTs: null, openTs: null };
+    const s = e.session;
+    return { known: true, headless: s.headless === true, version: this.versionOf(e), turnTs: num(s.lastAssistantTs), promptTs: this.humanPromptTs(e), openTs: s.lastTurnOpenBy === 'prompt' ? num(s.lastTurnOpenTs) : null };
   }
 
   /**
@@ -1922,15 +1928,17 @@ export class Index extends EventEmitter {
   /**
    * What the transcript tells the desk of a session's wake (review-wake 2, 5, 6; C25), after each read of it: a turn newer
    * than the one its waiter's Stop ended — an assistant record or a human prompt later than at arming, the transcript's
-   * clock against itself — closes the waiter; a directive handed to it is woken or unconfirmed as wakeConfirm reads the
-   * waiter's word, the transcript and whether the session rests again. Costs nothing for a session with neither.
+   * clock against itself — closes the waiter; an answer the desk takes for its Stop's own, written late, does not
+   * (wakeLateAnswer, with the time of the newest record that opened a turn: W4-WAKE-1). A directive handed to it, or one
+   * whose wake went unconfirmed, is woken or unconfirmed as wakeConfirm reads the waiter's word, the transcript and
+   * whether the session rests again (F2). Costs nothing for a session with none of these.
    * @returns {boolean} whether anything changed
    */
   observeWake(e) {
     const desk = this.desk;
     if (desk.readOnly || typeof desk.liveWaiter !== 'function') return false;
     const w = desk.liveWaiter(e.id);
-    const handed = (desk.directives.get(e.id) ?? []).some((d) => d.via === 'Wake' && d.status === 'claimed');
+    const handed = (desk.directives.get(e.id) ?? []).some((d) => d.via === 'Wake' && (d.status === 'claimed' || d.status === 'unconfirmed'));
     if (!w && !handed) return false;
     const s = e.session;
     const turnTs = num(s.lastAssistantTs);
@@ -1938,7 +1946,7 @@ export class Index extends EventEmitter {
     const newer = (now, then) => now !== null && (then === null || now > then);
     let changed = false;
     // A human prompt is a newer turn at once. An answer alone may be the waiter's own Stop's, written after it armed.
-    if (w && (newer(promptTs, w.promptTs) || (newer(turnTs, w.turnTs) && !desk.wakeLateAnswer(e.id, turnTs)))) changed = desk.wakeTurnStarted(e.id) || changed;
+    if (w && (newer(promptTs, w.promptTs) || (newer(turnTs, w.turnTs) && !desk.wakeLateAnswer(e.id, turnTs, num(s.lastTurnOpenTs))))) changed = desk.wakeTurnStarted(e.id) || changed;
     if (handed) {
       let rests = false;
       try { rests = resting(inferStatus(s, this.statusCtx(e, this.agentRows(e)))); } catch { rests = false; }

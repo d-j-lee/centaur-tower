@@ -728,8 +728,9 @@ test('arming facts: known, headless, the version, and the transcript\'s last ass
   const e = await wakeIndex([f]);
   const facts = e.index.wakeArmFacts(f.id);
   const s = e.index.entries.get(f.id).session;
-  assert.deepEqual(facts, { known: true, headless: false, version: '2.1.346', turnTs: s.lastAssistantTs, promptTs: s.lastPromptTs });
-  assert.deepEqual(e.index.wakeArmFacts('no-such-session'), { known: false, headless: false, version: null, turnTs: null, promptTs: null });
+  // openTs: the prompt that opened the newest turn — here the human's (W4-WAKE-1: the prompt the waiter's Stop answered).
+  assert.deepEqual(facts, { known: true, headless: false, version: '2.1.346', turnTs: s.lastAssistantTs, promptTs: s.lastPromptTs, openTs: s.lastPromptTs });
+  assert.deepEqual(e.index.wakeArmFacts('no-such-session'), { known: false, headless: false, version: null, turnTs: null, promptTs: null, openTs: null });
 });
 
 test('a newer turn in the transcript closes the waiter (turn_started): an assistant record or a human prompt newer than at arming — the transcript\'s clock against itself', async () => {

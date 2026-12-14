@@ -18,6 +18,9 @@ export const ko = {
   'wake.why.lost': '깨우기 대기자가 응답하지 않습니다 — 세션이 닫혔거나 Claude Code가 그것을 멈췄습니다',
   'wake.why.evicted': '깨울 수 있는 세션 수(wake.maxSessions {n})를 넘어, 가장 오래 쉰 이 세션의 대기자를 풀었습니다',
   'wake.why.moved': '이 세션의 프로세스가 다른 대화로 옮겨 갔습니다(/clear나 /resume)',
+  // The waiter took the human's message and the session waits for the turn it woke: that turn's Stop arms the next
+  // waiter (W4-WAKE-3, S1) — not "no waiter came".
+  'wake.why.handed': '깨운 턴을 기다리는 중 — 그 턴이 끝나면 다시 깨울 수 있습니다',
   // A waiter arms with the tower once, as the turn ends, under a key that tower made then (W1 P4b): not only an older
   // plugin or a tower started later — waking off then, the tower not up or restarted since, all leave this rest with none.
   'wake.why.not_armed': '이 쉼에는 깨우기 대기자가 없습니다 — 대기자는 턴이 끝날 때 관제탑에 한 번만 겁니다(그때 관제탑이 없었거나 그 뒤에 다시 떴거나, 깨우기가 꺼져 있었거나, 플러그인이 대기자 없는 판). 다음 턴이 끝나면 다시 겁니다',
@@ -47,6 +50,7 @@ export const en = {
   'wake.why.lost': 'The wake waiter is not answering — the session closed, or Claude Code stopped it',
   'wake.why.evicted': 'Over the number of sessions that can be woken (wake.maxSessions {n}), this longest-resting session\'s waiter was let go',
   'wake.why.moved': 'This session\'s process moved on to another conversation (/clear or /resume)',
+  'wake.why.handed': 'waiting for the turn it woke — it can be woken again once that turn ends',
   'wake.why.not_armed': 'No wake waiter is armed for this rest — a waiter arms with the tower once, as the turn ends (the tower was not up then or has restarted since, waking was off, or the plugin is a version without one). The next turn\'s end arms one again',
   'wake.streak.short': 'woken {n} times without a prompt',
   'wake.streak': 'Woken {n} times without a prompt of yours — Claude Code may stop turns that go on with no tool call after 8 in a row (docs); that count starts again when Claude calls a tool',

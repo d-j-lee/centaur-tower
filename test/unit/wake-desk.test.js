@@ -8,8 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir, growth } from '../helpers.js';
 import { State } from '../../src/store/state.js';
-import { Desk, DeskError, WAKE_HAND_MS } from '../../src/store/desk.js';
-import { wakeUntil, WAKE_LOST_MS, WAKE_BUDGET } from '../../src/core/wake.js';
+import { Desk, DeskError, WAKE_HAND_MS, WAKE_SETTLE_MS } from '../../src/store/desk.js';
+import { wakeUntil, wakeState, WAKE_LOST_MS, WAKE_BUDGET, WAKE_CONFIRM_MS } from '../../src/core/wake.js';
 
 const T0 = Date.parse('2026-12-01T09:00:00.000Z');
 const SID = '11111111-aaaa-4bbb-8ccc-0000000000a1';
@@ -434,4 +434,206 @@ test('sweep grows with the waiters as a line does (growth)', () => {
   });
   const r = growth(new Array(64).fill(desks[1]), new Array(16).fill(desks[0]), (list) => { for (let i = 0; i < 50; i += 1) list[0].sweep(); });
   assert.ok(r.ok, r.detail);
+});
+
+// ── the settle window and the arm, against a newer turn (W4-WAKE-1); the hand-over's own reason (W4-WAKE-3, S1); woken
+// items and the open-item limit (F2); and the behaviours the mutations M3 left untested (F6) ───────────────────────────
+
+test('the settle window takes a late answer for the waiter\'s own only while no record that opens a turn is newer than its mark — except the prompt its Stop answered (W4-WAKE-1)', () => {
+  // Armed at the transcript's turnTs 1000 (its last answer then) after the human's prompt at 500.
+  const own = env();
+  armed(own);
+  own.clock.t += 1_000;
+  assert.equal(own.desk.wakeLateAnswer(SID, 2_000, 500), true, 'the newest opener is older than its mark: its own answer, written late');
+  assert.equal(own.desk.liveWaiter(SID).turnTs, 2_000, 'which becomes its mark');
+  // A turn Claude Code opened by itself (a notification) after its mark: the answer is that turn's, not the waiter's.
+  const auto = env();
+  armed(auto);
+  auto.clock.t += 1_000;
+  assert.equal(auto.desk.wakeLateAnswer(SID, 2_000, 1_500), false);
+  assert.equal(auto.desk.liveWaiter(SID).turnTs, 1_000, 'its mark is not moved');
+  // A one-message turn: its prompt (1200) came after the answer before it (1000) and its only answer is written late.
+  const one = env();
+  armed(one, {}, { turnTs: 1_000, promptTs: 1_200 });
+  one.clock.t += 1_000;
+  assert.equal(one.desk.wakeLateAnswer(SID, 1_300, 1_200), true, 'the opener is the prompt its Stop answered');
+  // The same for a turn the tower woke: the wake's reminder (1200) is the prompt its Stop answered.
+  const woke = env();
+  armed(woke, {}, { turnTs: 1_000, promptTs: 500, openTs: 1_200 });
+  woke.clock.t += 1_000;
+  assert.equal(woke.desk.wakeLateAnswer(SID, 1_300, 1_200), true, 'a woken one-message turn');
+  // Past the settle window, nothing is taken.
+  const late = env();
+  armed(late);
+  late.clock.t += WAKE_SETTLE_MS;
+  assert.equal(late.desk.wakeLateAnswer(SID, 2_000, 500), false);
+});
+
+test('a handed waiter takes no late answer: the woken turn\'s first answer, however soon, closes it as woke (M3)', async () => {
+  const e = env();
+  const { poll } = armed(e);
+  e.clock.t += 1;
+  const d = now(e);
+  e.desk.authorizeWake(SID, d.id, { rev: d.rev });
+  e.desk.tryWake(SID, { resting: true, turnTs: 1_000 });
+  await poll;
+  e.clock.t += 500;
+  assert.equal(e.desk.wakeLateAnswer(SID, 2_000, 500), false, 'within the settle window, but handed');
+  assert.equal(e.desk.liveWaiter(SID).status, 'handed');
+});
+
+test('the arm guard: a waiter of a Stop whose report came, followed by a hook point of a newer turn, is not left ready (W4-WAKE-1)', () => {
+  // The Stop reported its key, the human typed (UserPromptSubmit), then the Stop's waiter armed: refused as turn_started.
+  const e = env();
+  e.desk.noteStopEnd(SID, { endKey: END, continued: false });
+  e.desk.noteHookPoint(SID);
+  assert.deepEqual(e.desk.armWake(arm(), e.facts()), { exit: 'turn_started' });
+  assert.equal(e.desk.wakeOf(SID).waiter, null);
+  assert.equal(e.desk.wakeOf(SID).last.outcome, 'turn_started');
+  // The hook point came before the Stop's report (the prompt of the turn that Stop ended): armed.
+  const before = env();
+  before.desk.noteHookPoint(SID);
+  before.desk.noteStopEnd(SID, { endKey: END, continued: false });
+  assert.ok(before.desk.armWake(arm(), before.facts()).key);
+  // Another Stop's report (another key): not this waiter's Stop — nothing judged.
+  const other = env();
+  other.desk.noteStopEnd(SID, { endKey: 'ffffffffffffffff', continued: false });
+  other.desk.noteHookPoint(SID);
+  assert.ok(other.desk.armWake(arm(), other.facts()).key);
+  // No key on the waiter, or no report yet: the guard judges nothing (two clocks are never mixed).
+  const keyless = env();
+  keyless.desk.noteStopEnd(SID, { endKey: END, continued: false });
+  keyless.desk.noteHookPoint(SID);
+  assert.ok(keyless.desk.armWake(arm({ endKey: null }), keyless.facts()).key);
+  const early = env();
+  early.desk.noteHookPoint(SID);
+  assert.ok(early.desk.armWake(arm(), early.facts()).key);
+});
+
+test('after a hand-over the session\'s wake says it waits for the turn it woke (handed), not that no waiter came — until that turn\'s Stop arms a new one (W4-WAKE-3, S1)', async () => {
+  const e = env();
+  const { poll } = armed(e);
+  e.clock.t += 1;
+  const d = now(e);
+  e.desk.authorizeWake(SID, d.id, { rev: d.rev });
+  e.desk.tryWake(SID, { resting: true, turnTs: 1_000 });
+  await poll;
+  const why = () => {
+    const info = e.desk.wakeOf(SID);
+    return wakeState({ policy: ON, hooked: true, version: '2.1.346', status: { state: 'your_turn', reason: 'turn_done' }, alive: true, waiter: info.waiter, last: info.last, now: e.clock.t }).why;
+  };
+  assert.equal(why(), 'handed', 'handed, the woken turn not seen yet');
+  // The woken turn's hook point closes the handed waiter as woke: still waiting for that turn.
+  e.desk.noteHookPoint(SID);
+  assert.equal(e.desk.wakeOf(SID).last.outcome, 'woke');
+  assert.equal(why(), 'handed');
+  // Let go by the sweep with no turn seen: the same.
+  const g = env();
+  const w = armed(g);
+  g.clock.t += 1;
+  const x = now(g);
+  g.desk.authorizeWake(SID, x.id, { rev: x.rev });
+  g.desk.tryWake(SID, { resting: true, turnTs: 1_000 });
+  await w.poll;
+  g.clock.t += WAKE_CONFIRM_MS;
+  g.desk.sweep();
+  assert.equal(g.desk.wakeOf(SID).last.outcome, 'woke');
+  // That turn's Stop arms a new waiter: ready again.
+  const next = armed(e);
+  assert.equal(why(), null);
+  e.desk.wakeDone(next.a.waiter, 'deadline');
+  await next.poll;
+});
+
+test('woken items do not count against the open-item limit: they stand with the finished ones, and their marker still delivers them — after a restart too (F2)', async () => {
+  const e = env();
+  const limited = new Desk({ state: e.state, clock: () => e.clock.t, policy: () => ON, limits: { items: 3, wakeHandMs: 40 } });
+  const ids = [];
+  for (let i = 0; i < 5; i += 1) {
+    const a = arm();
+    limited.armWake(a, e.facts());
+    const p = limited.pollWake(a.waiter, 25_000, { policy: ON });
+    e.clock.t += 1;
+    const d = limited.queueDirective(SID, `깨운 글 ${i}`, { when: 'now' });
+    limited.authorizeWake(SID, d.id, { rev: d.rev });
+    limited.tryWake(SID, { resting: true, turnTs: 1_000 + i });
+    await p;
+    e.clock.t += 1;
+    limited.confirmWake(SID, { woke: new Set([d.id]), turnTs: 2_000 + i, resting: false });
+    assert.equal(limited.getDirective(SID, d.id).status, 'woken');
+    ids.push(d.id);
+  }
+  // Five woken, the limit three: a new directive is still taken.
+  const more = limited.queueDirective(SID, '하나 더', { when: 'now' });
+  assert.equal(more.status, 'pending');
+  limited.queueDirective(SID, '둘 더', { when: 'now' });
+  limited.queueDirective(SID, '셋 더', { when: 'now' });
+  assert.throws(() => limited.queueDirective(SID, '넷 더', { when: 'now' }), (err) => err.code === 'item_limit', 'the items that wait still count');
+  // A woken item's marker still delivers it.
+  limited.observeDelivered(SID, new Set([ids[0]]));
+  assert.equal(limited.getDirective(SID, ids[0]).status, 'delivered');
+  // Read back after a restart, the woken ones still do not count; and their marker still delivers them.
+  const again = new Desk({ state: e.state, clock: () => e.clock.t, policy: () => ON, limits: { items: 4 } });
+  assert.deepEqual(ids.slice(1).map((id) => again.getDirective(SID, id).status), ['woken', 'woken', 'woken', 'woken']);
+  assert.equal(again.queueDirective(SID, '다시 뜬 뒤', { when: 'now' }).status, 'pending', 'three drafts and one new: four, the woken not counted');
+  again.observeDelivered(SID, new Set([ids[1]]));
+  assert.equal(again.getDirective(SID, ids[1]).status, 'delivered');
+});
+
+test('the history keeps woken items as finished ones: past HISTORY the oldest go, the items that wait never (F2)', async () => {
+  const e = env();
+  const desk = new Desk({ state: e.state, clock: () => e.clock.t, policy: () => ON, limits: { wakeHandMs: 40 } });
+  const woken = [];
+  for (let i = 0; i < 52; i += 1) {
+    const a = arm();
+    desk.armWake(a, e.facts());
+    const p = desk.pollWake(a.waiter, 25_000, { policy: ON });
+    e.clock.t += 1;
+    const d = desk.queueDirective(SID, `w${i}`, { when: 'now' });
+    desk.authorizeWake(SID, d.id, { rev: d.rev });
+    desk.tryWake(SID, { resting: true, turnTs: 1_000 + i });
+    await p;
+    e.clock.t += 1;
+    desk.confirmWake(SID, { woke: new Set([d.id]), turnTs: 5_000 + i, resting: false });
+    woken.push(d.id);
+  }
+  const waiting = desk.queueDirective(SID, '기다리는 것', { when: 'turnEnd' });
+  const list = desk.listDirectives(SID).map((d) => d.id);
+  assert.ok(list.includes(waiting.id));
+  assert.equal(list.filter((id) => woken.includes(id)).length, 50, 'the newest fifty woken kept, as finished items are');
+  assert.ok(!list.includes(woken[0]) && !list.includes(woken[1]));
+});
+
+test('an unconfirmed wake comes to woken once the turn shows after all — the waiter\'s word and a newer turn — and to delivered by its marker (F2, W4-WAKE-2)', async () => {
+  const e = env();
+  const { poll } = armed(e);
+  e.clock.t += 1;
+  const d = now(e);
+  e.desk.authorizeWake(SID, d.id, { rev: d.rev });
+  e.desk.tryWake(SID, { resting: true, turnTs: 1_000 });
+  await poll;
+  e.clock.t += WAKE_CONFIRM_MS;
+  e.desk.confirmWake(SID, { woke: new Set(), turnTs: 1_000, resting: true });
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'unconfirmed');
+  // A newer turn alone, without the waiter's word, may be the human's: not enough.
+  e.desk.confirmWake(SID, { woke: new Set(), turnTs: 3_000, resting: false });
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'unconfirmed');
+  // The waiter said it woke with it, and a newer turn: woken (inferred).
+  assert.equal(e.desk.confirmWake(SID, { woke: new Set([d.id]), turnTs: 3_000, resting: false }), true);
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'woken');
+  // Its marker delivers it.
+  e.desk.observeDelivered(SID, new Set([d.id]));
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'delivered');
+  // An unconfirmed item's marker delivers it straight away, too.
+  const f = env();
+  const w = armed(f);
+  f.clock.t += 1;
+  const x = now(f);
+  f.desk.authorizeWake(SID, x.id, { rev: x.rev });
+  f.desk.tryWake(SID, { resting: true, turnTs: 1_000 });
+  await w.poll;
+  f.clock.t += WAKE_CONFIRM_MS;
+  f.desk.confirmWake(SID, { woke: new Set(), turnTs: 1_000, resting: true });
+  f.desk.observeDelivered(SID, new Set([x.id]));
+  assert.equal(f.desk.getDirective(SID, x.id).status, 'delivered');
 });
