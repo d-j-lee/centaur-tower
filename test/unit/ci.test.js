@@ -149,8 +149,8 @@ function report(script, logs) {
 }
 
 // The deployment the tower is written for is Windows (README), and the basics have been checked on both runners up to
-// 0.5.0. So CI runs on Windows runners alone (D101): check and render on both Node lines (D59), e2e on Node 26. Linux runs
-// in the container that runs `npm run check` before every commit.
+// 0.5.0. So CI runs on Windows runners alone (D101): check and render on both Node lines (D59), e2e on Node 26. CI does not
+// run Linux.
 test('CI runs on Windows runners only (D101): check and render on Node 22 and 26, e2e on Node 26', () => {
   const matrices = {};
   let job = null;
@@ -250,13 +250,23 @@ const ZONE_NAMES = FAR_ZONES.map(([zone]) => zone);
 /**
  * Bash stubs for running the far-zone step here: `pwsh` sets $ZONE to the IANA zone of the Windows id it is given (and
  * appends the id to zones.txt); a zone in `untaken` stays in UTC, as a Set-TimeZone that did not take. `node -p` runs the
- * step's own expression in the real Node under TZ=$ZONE (Node reads TZ on Linux and Windows alike), and any other `node`
- * call runs `body`.
+ * step's own expression in the real Node, with Date's getTimezoneOffset answering for $ZONE through Intl (an explicit
+ * timeZone): TZ is not how the zone reaches it, since Git Bash did not hand TZ to a Windows Node (526479a's CI). Any
+ * other `node` call runs `body`.
  */
+const OFFSET_IN = [
+  'const zone = process.argv[2];',
+  'Date.prototype.getTimezoneOffset = function () {',
+  "  const name = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'longOffset' }).formatToParts(this).find((p) => p.type === 'timeZoneName').value;",
+  "  const m = /GMT([+-])(\\d{2}):(\\d{2})/.exec(name);",
+  "  return (m ? (m[1] === '+' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) : 0) || 0;",
+  '};',
+  'console.log(eval(process.argv[3]));',
+].join('\n');
 const zoneStubs = ({ untaken = [], body }) => {
   const ids = FAR_ZONES.map(([zone, id]) => `'${id}') ZONE='${untaken.includes(zone) ? 'Etc/UTC' : zone}';;`).join(' ');
   return `pwsh() { local id; id="$(printf %s "$*" | sed -n "s/.*Set-TimeZone -Id '\\([^']*\\)'.*/\\1/p")"; printf '%s\\n' "$id" >> zones.txt; case "$id" in ${ids} UTC) ZONE='Etc/UTC';; *) ZONE="?$id";; esac; }\n`
-    + `node() { if [ "$1" = -p ]; then TZ="\${ZONE:-Etc/UTC}" command node -p "$2"; return; fi; ${body}; }\n`;
+    + `node() { if [ "$1" = -p ]; then command node offset-in.cjs "\${ZONE:-Etc/UTC}" "$2"; return; fi; ${body}; }\n`;
 };
 test('the check jobs run the unit tests again in far time zones on Windows, after the unit tests: the zone is set and checked, each run decides the step, and the report quotes what it wrote', { skip: BASH ? false : 'no bash here' }, () => {
   const steps = JOBS.check;
@@ -273,10 +283,15 @@ test('the check jobs run the unit tests again in far time zones on Windows, afte
   assert.match(run, /\btee -a ci-unit-tz\.log\b/, 'it writes a log of its own');
   assert.doesNotMatch(run, /\bci-unit\.log\b/, 'not the UTC run\'s, whose tail the report quotes');
   assert.ok(REPORTS.check.includes('ci-unit-tz.log'), 'the report quotes it');
+  // The zone is checked on a fixed day in the far zones' summer, not today (which passes only part of the year), and it
+  // reaches Node through the runner's own zone, never TZ (D101): TZ appears only in the label line naming the zone.
+  assert.match(run, /node -p "new Date\(Date\.UTC\(2026, 11, 14\)\)\.getTimezoneOffset\(\)"/, 'the offset Node reads on 2026-12-14');
+  assert.doesNotMatch(run.replace(/^.*echo "--- TZ=.*$/m, ''), /\bTZ\b/, 'the step sets no TZ');
   // As GitHub runs it, with the stubs: `node` says which zone it ran in and fails in one of them, or in none.
   const runIn = ({ failIn = 'none', untaken = [], script = run } = {}) => {
     const dir = tmpDir('centaur-ci-');
     const body = `printf 'ran %s in %s\\n' "$*" "$ZONE"; if [ "$ZONE" = "${failIn}" ]; then echo 'not ok 7 - expected 01:00'; return 1; fi; echo '# fail 0'`;
+    fs.writeFileSync(path.join(dir, 'offset-in.cjs'), OFFSET_IN);
     fs.writeFileSync(path.join(dir, 'step.sh'), zoneStubs({ untaken, body }) + script);
     const env = { ...process.env };
     delete env.TZ;
@@ -331,6 +346,7 @@ test('the far-zone runs write a log of their own, quoted in a section of its own
   const job = (utc, zones) => {
     const dir = tmpDir('centaur-ci-');
     fs.writeFileSync(path.join(dir, 'ci-report.log'), '  ok   syntax  231 files\n');
+    fs.writeFileSync(path.join(dir, 'offset-in.cjs'), OFFSET_IN);
     fs.writeFileSync(path.join(dir, 'utc.tap'), utc.tap);
     for (const [zone, z] of Object.entries(zones)) fs.writeFileSync(path.join(dir, `${zone.replace('/', '_')}.tap`), z.tap);
     const node = zoneStubs({ body: `if [ -n "$ZONE" ]; then f="$(printf %s "$ZONE" | tr / _).tap"; cat "$f"; case "$ZONE" in ${Object.entries(zones).map(([z, v]) => `'${z}') return ${v.status};;`).join(' ')} esac; fi; cat utc.tap; return ${utc.status}` });

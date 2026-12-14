@@ -58,10 +58,10 @@ jobs:
       # summer (UTC+13) and UTC-12. A test that expects a bare "01:00" where the code rightly prints "12/14 01:00" fails
       # only there, and this runner's zone is UTC. The step sets the runner's own zone (Set-TimeZone, the Windows id of
       # each zone) rather than TZ, so the tests go through the path a Windows user's machine takes: the system zone,
-      # detected and mapped from its Windows id. It runs the tests in a zone only once Node reads that zone's offset for
-      # 2026-12-14 (a zone that did not take fails the step rather than passing in UTC), fails on a zone it has no Windows
-      # id for, and leaves the runner in UTC. Under
-      # the unit tests' own condition; each run streamed, under a line naming its zone, to a log of their own
+      # detected and mapped from its Windows id (a TZ set in this bash step did not reach a Windows Node, D101). It runs
+      # the tests in a zone only once Node reads that zone's offset for 2026-12-14 (a zone that did not take fails the
+      # step rather than passing in UTC), fails on a zone it has no Windows id for, and leaves the runner in UTC. It runs
+      # under the unit tests' own condition; each run streamed, under a line naming its zone, to a log of their own
       # (ci-unit-tz.log), so the tail of ci-unit.log the report quotes still shows where the UTC run stopped; each run's
       # exit status decides the step, not tee's (test/unit/ci.test.js).
       - name: unit tests in far time zones
