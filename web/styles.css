@@ -13,13 +13,13 @@
   --park: #9aa3a7; --park-ink: #5e686e;
   --alarm: #c93b2a; --alarm-ink: #a8301f; --alarm-wash: #fbe3de;
   --tab-ink: #ffffff; --tab-ink-strong: #1b2226;
-  /* the accent's place (D98): the focus ring, a link's underline, a markdown link's letters, the outline of what is chosen.
+  /* the accent's places are D98's list: the focus ring, a link's underline, a markdown link's letters, the marks of what is chosen.
      The tower's own value is the ink of the palette shown, and so is the accent of a theme that sets none. The dj bridge
      laid on today (web/dj/theme.css) sets its own --accent and --accent-ink, and that is what the page shows. With the
      tower's value alone the ring and the outline of what is chosen are drawn as in 0.4.0; a link's underline is the ink,
      and so are a markdown link's letters where the text around them is the pencil, as in a quote (0.4.0: the text's own
-     colour). Declared here once: the dark blocks change --ink, and the accent follows it. Never a fill, a band, a wash or
-     a state's mark (D78). */
+     colour). Declared here once: the dark blocks change --ink, and the accent follows it. Never a fill, a state's band, a
+     wash or a state's mark (D78). */
   --accent: var(--ink); --accent-ink: var(--ink);
   --font: "B612", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Noto Sans CJK KR", system-ui, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", "D2Coding", Consolas, "Noto Sans Mono CJK KR", monospace;

@@ -163,6 +163,8 @@ test('CI runs on Windows runners only (D101): check and render on Node 22 and 26
   assert.deepEqual(matrices.check, { os: ['windows-latest'], node: ['22', '26'] });
   assert.deepEqual(matrices.render, { os: ['windows-latest'], node: ['22', '26'] });
   assert.deepEqual(matrices.e2e, { os: ['windows-latest'] });
+  const setup = JOBS.e2e.find((st) => /actions\/setup-node/.test(st[0]));
+  assert.equal(setup && setup.map((l) => /^\s*node-version: (.*)$/.exec(l)?.[1]).find(Boolean), '26', 'e2e on Node 26');
   assert.doesNotMatch(YML, /ubuntu|macos/i, 'no other runner anywhere in the workflow');
 });
 
@@ -238,22 +240,23 @@ test('the unit tests run after the static checks whether those passed or failed,
 // between a fixture's now and the hours after it, and CI's own zone is UTC: the third time that class came back. So the
 // check jobs run the unit tests again under two far zones, after the unit tests and under the same condition, with a time
 // limit of their own, each run's exit status deciding the step (not tee's), and written to a log of their own the report
-// quotes (ci-unit-tz.log), each under a line naming the zone. CI runs on Windows (D101), which does not read TZ: the step
-// sets the runner's own zone (Set-TimeZone, with the Windows id of each zone), checks that Node reads the offset of that
-// zone for 2026-12-14 before it runs the tests there (a zone that did not take fails the step, rather than passing in
-// UTC), and leaves the runner in UTC.
+// quotes (ci-unit-tz.log), each under a line naming the zone. CI runs on Windows (D101). There the step sets the
+// runner's own zone (Set-TimeZone, with the Windows id of each zone) rather than TZ, so the tests go through the path a
+// Windows user's machine takes: the system zone, detected and mapped from its Windows id. It checks that Node reads the
+// offset of that zone for 2026-12-14 before it runs the tests there (a zone that did not take fails the step, rather
+// than passing in UTC), fails on a zone it has no Windows id for, and leaves the runner in UTC.
 const FAR_ZONES = [['Pacific/Auckland', 'New Zealand Standard Time', -780], ['Etc/GMT+12', 'Dateline Standard Time', 720]];
 const ZONE_NAMES = FAR_ZONES.map(([zone]) => zone);
 /**
- * Bash stubs for running the far-zone step here: `pwsh` sets $ZONE from the Windows id it is given (and appends the id
- * to zones.txt), `node -p` answers the offset of $ZONE (`offsets` may give a wrong one for a zone), and any other `node`
+ * Bash stubs for running the far-zone step here: `pwsh` sets $ZONE to the IANA zone of the Windows id it is given (and
+ * appends the id to zones.txt); a zone in `untaken` stays in UTC, as a Set-TimeZone that did not take. `node -p` runs the
+ * step's own expression in the real Node under TZ=$ZONE (Node reads TZ on Linux and Windows alike), and any other `node`
  * call runs `body`.
  */
-const zoneStubs = ({ offsets = {}, body }) => {
-  const ids = FAR_ZONES.map(([zone, id]) => `'${id}') ZONE='${zone}';;`).join(' ');
-  const offs = FAR_ZONES.map(([zone, , off]) => `'${zone}') echo ${offsets[zone] ?? off};;`).join(' ');
-  return `pwsh() { local id; id="$(printf %s "$*" | sed -n "s/.*Set-TimeZone -Id '\\([^']*\\)'.*/\\1/p")"; printf '%s\\n' "$id" >> zones.txt; case "$id" in ${ids} UTC) ZONE='';; *) ZONE="?$id";; esac; }\n`
-    + `node() { if [ "$1" = -p ]; then case "$ZONE" in ${offs} *) echo 0;; esac; return 0; fi; ${body}; }\n`;
+const zoneStubs = ({ untaken = [], body }) => {
+  const ids = FAR_ZONES.map(([zone, id]) => `'${id}') ZONE='${untaken.includes(zone) ? 'Etc/UTC' : zone}';;`).join(' ');
+  return `pwsh() { local id; id="$(printf %s "$*" | sed -n "s/.*Set-TimeZone -Id '\\([^']*\\)'.*/\\1/p")"; printf '%s\\n' "$id" >> zones.txt; case "$id" in ${ids} UTC) ZONE='Etc/UTC';; *) ZONE="?$id";; esac; }\n`
+    + `node() { if [ "$1" = -p ]; then TZ="\${ZONE:-Etc/UTC}" command node -p "$2"; return; fi; ${body}; }\n`;
 };
 test('the check jobs run the unit tests again in far time zones on Windows, after the unit tests: the zone is set and checked, each run decides the step, and the report quotes what it wrote', { skip: BASH ? false : 'no bash here' }, () => {
   const steps = JOBS.check;
@@ -271,10 +274,10 @@ test('the check jobs run the unit tests again in far time zones on Windows, afte
   assert.doesNotMatch(run, /\bci-unit\.log\b/, 'not the UTC run\'s, whose tail the report quotes');
   assert.ok(REPORTS.check.includes('ci-unit-tz.log'), 'the report quotes it');
   // As GitHub runs it, with the stubs: `node` says which zone it ran in and fails in one of them, or in none.
-  const runIn = ({ failIn = 'none', offsets = {} } = {}) => {
+  const runIn = ({ failIn = 'none', untaken = [], script = run } = {}) => {
     const dir = tmpDir('centaur-ci-');
     const body = `printf 'ran %s in %s\\n' "$*" "$ZONE"; if [ "$ZONE" = "${failIn}" ]; then echo 'not ok 7 - expected 01:00'; return 1; fi; echo '# fail 0'`;
-    fs.writeFileSync(path.join(dir, 'step.sh'), zoneStubs({ offsets, body }) + run);
+    fs.writeFileSync(path.join(dir, 'step.sh'), zoneStubs({ untaken, body }) + script);
     const env = { ...process.env };
     delete env.TZ;
     const r = spawnSync(BASH, ['--noprofile', '--norc', '-eo', 'pipefail', 'step.sh'], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
@@ -284,21 +287,32 @@ test('the check jobs run the unit tests again in far time zones on Windows, afte
   const clean = runIn();
   assert.equal(clean.status, 0, clean.log);
   assert.deepEqual(clean.zones, [...FAR_ZONES.map(([, id]) => id), 'UTC'], 'each zone set in turn, then the runner back in UTC');
-  for (const zone of ZONE_NAMES) {
+  for (const [zone, , offset] of FAR_ZONES) {
     assert.ok(clean.log.includes(`ran scripts/test.js unit in ${zone}`), `${zone}: ${clean.log}`);
+    assert.ok(clean.log.includes(`Node reads offset ${offset} in ${zone}`), `the log shows the offset Node read in ${zone}: ${clean.log}`);
     assert.ok(clean.log.includes(`--- TZ=${zone}`) && clean.log.indexOf(`--- TZ=${zone}`) < clean.log.indexOf(`unit in ${zone}`), `a line names ${zone} before its run`);
     const failed = runIn({ failIn: zone });
     assert.notEqual(failed.status, 0, `${zone} failed: the step fails`);
     assert.ok(failed.log.includes('not ok 7 - expected 01:00'), 'and the log the report quotes shows the failure');
     assert.ok(ZONE_NAMES.every((z) => failed.log.includes(`unit in ${z}`)), 'the other zone still runs');
     // The zone did not take (Node still reads UTC there): the step fails, says so in the log, and runs no tests in it.
-    const untaken = runIn({ offsets: { [zone]: 0 } });
+    const untaken = runIn({ untaken: [zone] });
     assert.notEqual(untaken.status, 0, `${zone} did not take: the step fails`);
     assert.ok(!untaken.log.includes(`unit in ${zone}`), `no tests run in ${zone} while the runner is not in it: ${untaken.log}`);
+    assert.equal(untaken.log.split('ran scripts/test.js unit').length - 1, ZONE_NAMES.length - 1, `one run for each zone that took, none in UTC in its place: ${untaken.log}`);
     assert.match(untaken.log, new RegExp(`${zone.replace(/[/+]/g, '\\$&')}[^\\n]*offset 0`), 'the log names the zone and the offset Node read');
     assert.ok(ZONE_NAMES.filter((z) => z !== zone).every((z) => untaken.log.includes(`unit in ${z}`)), 'the other zone still runs');
     assert.equal(untaken.zones.at(-1), 'UTC', 'and the runner is left in UTC');
   }
+  // A zone added to the list with no Windows id: the step fails and names it, and runs no tests under its name.
+  const loop = /for zone in ([^;\n]+); do/.exec(run);
+  assert.ok(loop, 'the step loops over its zones');
+  const unknown = runIn({ script: run.replace(loop[0], `for zone in ${loop[1]} Mars/Base; do`) });
+  assert.notEqual(unknown.status, 0, 'a zone with no Windows id fails the step');
+  assert.match(unknown.log, /Mars\/Base/, 'and the log names it');
+  assert.ok(!unknown.log.includes('unit in Mars/Base') && !/in Mars\/Base/.test(unknown.log.replace(/[^\n]*no Windows[^\n]*/g, '')), `no tests run under its name: ${unknown.log}`);
+  assert.ok(ZONE_NAMES.every((z) => unknown.log.includes(`unit in ${z}`)), 'the known zones still run');
+  assert.equal(unknown.log.split('ran scripts/test.js unit').length - 1, ZONE_NAMES.length, `one run for each known zone, none for the unknown: ${unknown.log}`);
 });
 
 // The far-zone runs come after the UTC run. Appended to the UTC run's log, their passing summaries took the tail the

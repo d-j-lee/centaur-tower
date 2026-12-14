@@ -126,7 +126,7 @@ claude plugin install centaur@centaur-tower
 
 - 설정 디렉터리는 `~/.claude`, 상태 디렉터리는 `~/.centaur`다. 다른 상태 디렉터리를 쓰면 `export CENTAUR_HOME=/path/to/state`를 Claude Code를 띄우는 셸에도 준다.
 - WSL 안에서 Claude Code를 돌리면 관제탑도 WSL 안에서 띄운다. 훅이 WSL의 상태 디렉터리로 관제탑을 찾기 때문이다.
-- macOS와 WSL에서는 아무것도 돌려 보지 않았다. CI는 Windows 러너뿐이고([D101](docs/DECISIONS.md#d101-ci는-windows-러너에서만-돈다)), Linux에서는 커밋 전의 검사가 돈다.
+- macOS와 WSL에서는 아무것도 돌려 보지 않았다. CI는 Windows 러너뿐이다([D101](docs/DECISIONS.md#d101-ci는-windows-러너에서만-돈다)).
 
 </details>
 

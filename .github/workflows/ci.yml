@@ -13,8 +13,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Windows runners only (D101): the deployment the tower is written for. Linux runs in the container that runs
-# `npm run check` before every commit.
+# Windows runners only (D101): the deployment the tower is written for. CI does not run Linux.
 jobs:
   check:
     name: check (${{ matrix.os }}, node ${{ matrix.node }})
@@ -57,9 +56,11 @@ jobs:
           exit "${PIPESTATUS[0]}"
       # The unit tests again where local midnight falls between a fixture's now and the hours after it: New Zealand in its
       # summer (UTC+13) and UTC-12. A test that expects a bare "01:00" where the code rightly prints "12/14 01:00" fails
-      # only there, and this runner's zone is UTC. Windows does not read TZ, so the step sets the runner's own zone
-      # (Set-TimeZone, the Windows id of each zone) and runs the tests there only once Node reads that zone's offset for
-      # 2026-12-14: a zone that did not take fails the step rather than passing in UTC. The runner is left in UTC. Under
+      # only there, and this runner's zone is UTC. The step sets the runner's own zone (Set-TimeZone, the Windows id of
+      # each zone) rather than TZ, so the tests go through the path a Windows user's machine takes: the system zone,
+      # detected and mapped from its Windows id. It runs the tests in a zone only once Node reads that zone's offset for
+      # 2026-12-14 (a zone that did not take fails the step rather than passing in UTC), fails on a zone it has no Windows
+      # id for, and leaves the runner in UTC. Under
       # the unit tests' own condition; each run streamed, under a line naming its zone, to a log of their own
       # (ci-unit-tz.log), so the tail of ci-unit.log the report quotes still shows where the UTC run stopped; each run's
       # exit status decides the step, not tee's (test/unit/ci.test.js).
@@ -74,6 +75,7 @@ jobs:
             case "$zone" in
               Pacific/Auckland) id='New Zealand Standard Time'; offset=-780 ;;
               Etc/GMT+12) id='Dateline Standard Time'; offset=720 ;;
+              *) echo "no Windows zone id for $zone" | tee -a ci-unit-tz.log; status=1; continue ;;
             esac
             echo "--- TZ=$zone" | tee -a ci-unit-tz.log
             pwsh -NoProfile -Command "Set-TimeZone -Id '$id'"
@@ -83,6 +85,7 @@ jobs:
               status=1
               continue
             fi
+            echo "Node reads offset $got in $zone" | tee -a ci-unit-tz.log
             node scripts/test.js unit 2>&1 | tee -a ci-unit-tz.log
             [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
           done

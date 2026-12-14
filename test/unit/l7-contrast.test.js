@@ -177,7 +177,7 @@ test('lab() and deltaE76: white is L* 100, black 0, and a colour is 0 from itsel
   assert.equal(deltaE76('#5db3a0', '#45be9b').toFixed(1), '13.1');
 });
 
-test('the dj theme\'s accent stands apart from the state signals in colour (D98, dj C-069): CIE76 ΔE ≥ 10, lightness included, from --hold, --air, --land and --alarm in each mode, for typical colour vision. Its brightness is close to --land and --air in dark mode, so for other eyes what keeps it from reading as a state is where it is drawn: a ring, an outline, an underline, a link\'s letters, the chosen row\'s edge, never a fill, a wash or a state\'s mark (D78)', () => {
+test('the dj theme\'s accent stands apart from the state signals in colour (D98, dj C-069): CIE76 ΔE ≥ 10, lightness included, from --hold, --air, --land and --alarm in each mode, for typical colour vision. Its brightness is close to --land and --air in dark mode, so for other eyes what keeps it from reading as a state is where it is drawn: D98\'s places, never a fill, a state\'s band, a wash or a state\'s mark (D78)', () => {
   const wrong = [];
   for (const [name, theme, k] of THEMES.filter(([name]) => name.includes('theme.css'))) {
     for (const signal of ['hold', 'air', 'land', 'alarm']) {
