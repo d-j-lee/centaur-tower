@@ -1672,6 +1672,8 @@ export class Index extends EventEmitter {
       northStar: pin ? headline(this.masked(pin.text), 160) : (fallback ? headline(fallback.text, 160) : null),
       unread: status.state === 'your_turn' && e.seen < (s.lastTs ?? 0),
       directivesPending: this.desk.pendingCount(e.id), memos: this.memoCount(e.id), hooked: e.hook.count > 0, live: reg?.alive === true,
+      // Of those, the now-items no hook has taken yet: what goes right after an answer given at the band (the question card says so).
+      directivesNow: typeof this.desk.nowWaiting === 'function' ? this.desk.nowWaiting(e.id) : 0,
       // live, and beside it whether "not live" was seen (false) or only not seen (null): aliveOf.
       alive: this.aliveOf(e),
       // Key metadata: the permission mode the human last prompted under (unless the default), when that was, the

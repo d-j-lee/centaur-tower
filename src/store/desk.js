@@ -115,6 +115,17 @@ const revOf = (value) => (Number.isInteger(value) && value > 0 ? value : 1);
 const grantsOf = (value) => (value === true || value === false ? value : null);
 const wordOf = (value, re) => (typeof value === 'string' && re.test(value) ? value : null);
 const kindOf = (value) => (ANSWER_KINDS.includes(value) ? value : 'gate');
+/**
+ * What a decision that came too late is told of how its request was settled (409 not_pending): the decision, who made it
+ * when known, `stopped` when a stop settled it (C4: a field of its own, never the note), the withdrawal's note — why the
+ * hook stopped waiting, or that the session moved on without the tower — and `headless` for a request of a headless
+ * session, which has no terminal to go back to. The band and the cockpit word it by these (C5: one shape).
+ */
+const settledOf = (a) => ({
+  ...(a.decidedBy ? { decidedBy: a.decidedBy } : {}), decision: a.decision,
+  ...(a.stopped === true ? { stopped: true } : {}), ...(a.decision === 'withdrawn' ? { note: typeof a.note === 'string' ? a.note : '' } : {}),
+  ...(a.headless === true ? { headless: true } : {}),
+});
 /** A text a human wrote with its line breaks made plain: a pasted CRLF or CR is a line feed, not a control character. */
 const plainBreaks = (text) => (typeof text === 'string' ? text.replace(/\r\n?/g, '\n') : text);
 /** The picks as the desk keeps them: one {options, other} per question, nothing else. */
@@ -516,6 +527,11 @@ export class Desk {
   listDirectives(sessionId) { return (this.directives.get(sessionId) ?? []).map((d) => ({ ...d })); }
   /** Items still waiting to reach the session: queued, on their way, or held at a turn's end. */
   pendingCount(sessionId) { return (this.directives.get(sessionId) ?? []).filter((d) => d.when !== 'hold' && (d.status === 'pending' || d.status === 'claimed' || d.status === 'held')).length; }
+  /**
+   * The now-items still waiting for a hook to take them (none a hook already took): those the next hook point that takes
+   * now-items hands over — after a question's answer, the tool batch it ends (claim()). The row carries it (directivesNow).
+   */
+  nowWaiting(sessionId) { return Desk.inboxOf(this.directives.get(sessionId) ?? []).pending; }
 
   /**
    * The claim table, the only way an item leaves the desk for a session:
@@ -899,12 +915,14 @@ export class Desk {
    * @param {{by?:string|null, shownLength?:number|null, picks?:unknown, interrupt?:unknown}} [o] by: the actor the door attributed the decision to;
    *   shownLength: how many characters (UTF-16 code units, as JavaScript counts them) of the text were on screen.
    *   Left out (undefined) it is not checked — the route leaves it out only for the page, until the page sends it
-   * @throws {DeskError} not_pending (with the `decision` it has, and `decidedBy` when known), shown_unknown (no whole number from 0 to the text's
-   *   length), not_shown (an affirmative decision on less than the whole text), bad_decision, bad_picks, too_long (`limit`), bad_note
+   * @throws {DeskError} not_pending (with the `decision` it has, `decidedBy` when known, and what a late decision must be told
+   *   of how it was settled: `stopped` when a stop settled it (C4), the withdrawal's `note`, `headless` for a request of a
+   *   headless session), shown_unknown (no whole number from 0 to the text's length), not_shown (an affirmative decision on
+   *   less than the whole text), bad_decision, bad_picks, too_long (`limit`), bad_note
    */
   decideApproval(id, decision, note = '', { by = null, shownLength, picks, interrupt = false } = {}) {
     const a = this.approvals.get(id);
-    if (!a || a.decision !== null) throw new DeskError('not_pending', `approval ${id} is not pending`, a ? { ...(a.decidedBy ? { decidedBy: a.decidedBy } : {}), decision: a.decision } : {});
+    if (!a || a.decision !== null) throw new DeskError('not_pending', `approval ${id} is not pending`, a ? settledOf(a) : {});
     const kind = kindOf(a.kind);
     if (!DECISIONS[kind].includes(decision)) throw new DeskError('bad_decision', `decision must be ${DECISIONS[kind].join(', ')}`);
     if (interrupt !== false && interrupt !== undefined && !(kind === 'permission' && decision === 'deny' && interrupt === true)) throw new DeskError('bad_decision', 'only a denied permission check can also stop the turn');

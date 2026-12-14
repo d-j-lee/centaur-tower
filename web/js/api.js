@@ -15,10 +15,11 @@ export const PRESENCE_TIMEOUT_MS = 10_000;
 
 export class ApiError extends Error {
   /**
-   * @param {{code?:string, why?:string, limit?:number, decision?:string, decidedBy?:string, stopped?:boolean}} [said] what else
-   *   the tower's answer carried: a code for the refusal, why (a word: the workspace says why a path is not opened), the limit
-   *   it is about, and for a request no longer pending (not_pending) what it was decided as, by whom, and whether a stop
-   *   settled it (C4: a refusal that does not say leaves `stopped` false, and the band asks the record)
+   * @param {{code?:string, why?:string, limit?:number, decision?:string, decidedBy?:string, stopped?:boolean, note?:string, headless?:boolean}} [said]
+   *   what else the tower's answer carried: a code for the refusal, why (a word: the workspace says why a path is not
+   *   opened), the limit it is about, and for a request no longer pending (not_pending) what it was decided as, by whom,
+   *   whether a stop settled it (C4: a refusal that does not say leaves `stopped` false, and the band asks the record), a
+   *   withdrawal's note (null when not said) and whether the request was a headless session's
    */
   constructor(status, message, said) {
     super(message);
@@ -29,6 +30,8 @@ export class ApiError extends Error {
     this.decision = typeof said?.decision === 'string' ? said.decision : null;
     this.decidedBy = typeof said?.decidedBy === 'string' ? said.decidedBy : null;
     this.stopped = said?.stopped === true;
+    this.note = typeof said?.note === 'string' ? said.note : null;
+    this.headless = said?.headless === true;
   }
 }
 

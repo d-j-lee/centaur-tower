@@ -415,7 +415,8 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .ans-options label { display: inline-flex; gap: 6px; align-items: baseline; cursor: pointer; overflow-wrap: anywhere; }
 .ans-options input, .ans-interrupt input { accent-color: var(--ink); }
 .ans-other { display: block; margin: 4px 0 0 22px; width: min(48ch, calc(100% - 22px)); }
-.ans-note { display: block; width: 100%; min-height: 3.2em; margin-top: 6px; resize: vertical; }
+/* The plan's feedback is a note field of the band's one weight: the gate's and the permission card's notes (.search). */
+.ans-note { display: block; width: 100%; min-height: 3.2em; margin-top: 6px; padding: 5px 10px; border: 1px solid var(--rail); background: var(--paper); border-radius: 3px; resize: vertical; line-height: 1.5; }
 .ans-interrupt { display: inline-flex; gap: 6px; align-items: baseline; margin-top: 6px; font-size: 12px; color: var(--pencil); }
 .ans-again { font-size: 13px; color: var(--hold-ink); }
 

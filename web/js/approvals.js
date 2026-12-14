@@ -33,6 +33,11 @@ import { nameText } from './rack.js';
 // small window, starts as one bar that opens on request.
 const FEW = 2;
 const ROOMY = '(min-width: 981px) and (min-height: 621px)';
+// The one-line row of a gate request starts at this width (K12). Narrower, the session's north star after the command has
+// next to no room: measured with the fonts CI has, the English north star of the demo's request showed 0 of 37 characters
+// at 1200 px, 5 at 1240 and 12 at 1280 (Korean 2, 8, 14). Below it the request is the card, where the north star has a
+// line's room — as it already was below 1200 (test/e2e/band.test.js prints the counts).
+const ROW_FROM = '(min-width: 1280px)';
 // Beyond this many, the rest are one row each, which opens the card.
 const CARDS_SHOWN = 5;
 const NOTE_MAX = 500;      // what the tower keeps of a note
@@ -50,7 +55,10 @@ const OPEN_KEY = 'centaur.band';
 // happened to be on screen, so neither goes when cards are re-drawn, folded away or joined by others. Kept with them,
 // so that re-drawing the whole page (a change of language) is not taken for news: how the band started this time it
 // appeared, and which requests have been on this page before. Their own fold or unfold is kept in the browser.
-const kept = { notes: new Map(), picks: new Map(), interrupt: new Map(), start: null, seen: new Set(), opened: new Set(), dismissed: new Set() };
+// `decided`: the decision each card delivered, by request — the card stays closed as decided until its request leaves the
+// list (V3C-5), and that request leaving is not taken for one that left without the human's decision (V3C-4). `left`: the
+// requests that did leave so while the human had written or picked something on their card, kept until closed (V3C-4).
+const kept = { notes: new Map(), picks: new Map(), interrupt: new Map(), decided: new Map(), left: new Map(), start: null, seen: new Set(), opened: new Set(), dismissed: new Set() };
 /** Whole commands as the tower gave them, by request: asked for once. */
 const wholes = new Map();
 /** Requests whose command did not fit one line of the compact row: they keep the card. */
@@ -103,17 +111,101 @@ const WAS = {
   plan: { approve: 'approve', reject: 'reject', handback: 'handback', withdrawn: 'withdrawn.plan' },
   permission: { allow: 'allow', deny: 'deny', handback: 'handback', withdrawn: 'withdrawn' },
 };
+/** The kinds answered from the tower (D91): the desk settles their withdrawals with a note of why (the 409 contract). */
+const ANSWERED = new Set(['question', 'plan', 'permission']);
+/**
+ * A withdrawal of a request answered from the tower, by its note (explicit, C7): answered in the terminal first
+ * ('elsewhere': a question's or a plan's tool result came, a permission check's scope went on), or the session's turn or
+ * process ended before an answer ('ended': SessionEnd, a SessionStart that is not a compaction, StopFailure — the ENDED
+ * contract). Any other note (timeout, error) keeps the kind's own words: the hook stopped waiting and it went back.
+ */
+const WITHDRAWN_BY_NOTE = { elsewhere: 'approval.was.elsewhere', ended: 'approval.was.ended' };
+/**
+ * The same in a headless session (`claude -p`), which has no terminal: nothing went back to one. Answered "elsewhere" there
+ * is Claude Code settling it; an ended turn or process is said as everywhere else (the same words, headless or not).
+ */
+const HEADLESS_BY_NOTE = { elsewhere: 'approval.was.headless.elsewhere', ended: 'approval.was.ended' };
+/**
+ * A headless session's outcomes that name a terminal elsewhere, by kind (explicit, C10): a question or a plan the tower did
+ * not answer went unanswered here — never called a denial (review-answer 8); a permission check, and a gate request whose
+ * ask had nobody to ask, ended as a denial (GROUND-TRUTH §3). Outcomes not listed keep the kind's words (WAS).
+ */
+const HEADLESS_WAS = {
+  gate: { withdrawn: 'approval.was.headless.denied' },
+  question: { handback: 'approval.was.headless.handback', withdrawn: 'approval.was.headless.unanswered' },
+  plan: { handback: 'approval.was.headless.handback', withdrawn: 'approval.was.headless.unanswered' },
+  permission: { handback: 'approval.was.headless.handbackDenied', withdrawn: 'approval.was.headless.denied' },
+};
 /**
  * What a card says after "더 이상 기다리지 않음" of a request that stopped waiting under the human's hand: what it had come
  * to, in its kind's words, and by whom. A denial a stop settled (C4: `stopped`, never the note) is the stop's — said as a
- * stop, naming nobody: the stop's actor did not deny it (D85, W2 words F9). '' when there is nothing more to say.
- * @param {string} kind kindOf() · @param {{outcome:string|null, by?:string|null, stopped?:boolean}|null} settled
+ * stop, naming nobody: the stop's actor did not deny it (D85, W2 words F9). A withdrawal is said by its note where the
+ * note changes what happened (WITHDRAWN_BY_NOTE), and a headless session's request without a terminal (HEADLESS_WAS) —
+ * the note and `headless` as the tower's 409 or its record carries them (C5: one shape). '' when there is nothing more.
+ * @param {string} kind kindOf()
+ * @param {{outcome:string|null, by?:string|null, stopped?:boolean, note?:string|null, headless?:boolean}|null} settled
  */
 export function settledWords(kind, settled) {
   if (!settled) return '';
   if (settled.stopped === true) return t('approval.was.stopped');
-  const was = Object.hasOwn(WAS, kind) && Object.hasOwn(WAS[kind], settled.outcome ?? '') ? t(`approval.was.${WAS[kind][settled.outcome]}`) : '';
-  return [was, settled.by ? t('pg.ap.by', { by: settled.by }) : ''].filter(Boolean).join(' ');
+  const outcome = settled.outcome ?? '';
+  const headless = settled.headless === true;
+  const note = typeof settled.note === 'string' ? settled.note : '';
+  const byNote = headless ? HEADLESS_BY_NOTE : WITHDRAWN_BY_NOTE;
+  let key = null;
+  if (outcome === 'withdrawn' && ANSWERED.has(kind) && Object.hasOwn(byNote, note)) key = byNote[note];
+  else if (headless && Object.hasOwn(HEADLESS_WAS, kind) && Object.hasOwn(HEADLESS_WAS[kind], outcome)) key = HEADLESS_WAS[kind][outcome];
+  else if (Object.hasOwn(WAS, kind) && Object.hasOwn(WAS[kind], outcome)) key = `approval.was.${WAS[kind][outcome]}`;
+  return [key ? t(key) : '', settled.by ? t('pg.ap.by', { by: settled.by }) : ''].filter(Boolean).join(' ');
+}
+
+/**
+ * How a card that stopped waiting begins, by how it came to (explicit): a decision pressed that met a request already
+ * settled (409 not_pending) was not delivered; one that met the very decision it sent was — said as decided the same way,
+ * never as not delivered (V3C-5); and a request that left the band without the human's decision while they had written or
+ * picked something on its card is kept to copy from, until they close it (V3C-4).
+ */
+const GONE_HEAD = { pressed: 'approval.gone', same: 'ans.gone.same', left: 'ans.gone.left' };
+export const goneHead = (how) => GONE_HEAD[how] ?? GONE_HEAD.pressed;
+
+/**
+ * What the countdown's title says comes when it runs out, by kind and headless (explicit, F2): a permission check, and the
+ * gate's request, go back to the terminal's permission prompt; a question to the question there, a plan to the plan
+ * approval. A headless session has no terminal: a question or a plan goes unanswered here and Claude Code goes its usual way;
+ * a permission check, or the gate's ask, is a denial (GROUND-TRUTH §3). The timer sits in the card's heading, and this title
+ * is part of the heading's name: it is kept true rather than taken out of it.
+ */
+const CLOCK_TITLE = { gate: 'pg.ap.deadline', permission: 'pg.ap.deadline', question: 'ans.deadline.question', plan: 'ans.deadline.plan' };
+const CLOCK_TITLE_HEADLESS = { gate: 'ans.deadline.headlessDenied', permission: 'ans.deadline.headlessDenied', question: 'ans.deadline.headless', plan: 'ans.deadline.headless' };
+export const clockTitle = (kind, headless) => (headless === true ? CLOCK_TITLE_HEADLESS : CLOCK_TITLE)[kind] ?? 'pg.ap.deadline';
+
+/**
+ * What a card says while its whole record is on its way, and when it could not be had, by kind (explicit, V3C-2): the gate
+ * cannot be allowed before its command is here and can then only be denied; a question cannot be answered, and meanwhile
+ * only "터미널에서 답하기" (in a headless session "여기서 답하지 않기") takes a press; a plan cannot be approved, and can be
+ * rejected or sent back; a permission check cannot be allowed, and can be denied or sent back.
+ */
+const WAITING = {
+  gate: { loading: 'pg.ap.loading', failed: 'pg.ap.failed' },
+  question: { loading: 'ans.wait.question', failed: 'ans.fail.question' },
+  plan: { loading: 'ans.wait.plan', failed: 'ans.fail.plan' },
+  permission: { loading: 'ans.wait.permission', failed: 'ans.fail.permission' },
+};
+export const waitKey = (kind, failed) => (WAITING[kind] ?? WAITING.gate)[failed ? 'failed' : 'loading'];
+
+/** What a question card says it sends, headless or not (explicit, F6): a headless session has no terminal question to replace. */
+const QUESTION_DOES = { terminal: 'ans.q.does', headless: 'ans.q.does.headless' };
+export const questionDoes = (headless) => QUESTION_DOES[headless === true ? 'headless' : 'terminal'];
+
+/**
+ * What a question card says of the now-items that wait for its session (K11): the row's `directivesNow` — now-items no hook
+ * has taken yet, never the turn-end ones. A hook point that takes now-items comes right after the answer: the tool batch it
+ * ends (PostToolBatch; PreToolUse, where the answer is given, takes none). Null when none waits.
+ * @param {{directivesNow?:number}|null|undefined} row @returns {{key:string, n:number}|null}
+ */
+export function queuedLine(row) {
+  const n = row?.directivesNow;
+  return Number.isInteger(n) && n > 0 ? { key: 'ans.q.queued', n } : null;
 }
 
 /** The refusal of an allow, an answer or an approval made on less than the whole (409 not_shown), in its kind's words (C10). */
@@ -122,10 +214,13 @@ export const notShownKey = (kind) => NOT_SHOWN[kind] ?? 'err.code.not_shown';
 /** A refused decision in words: the kind's for not_shown, else as every refusal is said. */
 const refused = (kind, e) => t('approval.err', { why: e?.code === 'not_shown' ? t(notShownKey(kind)) : explain(e) });
 
-/** The band's title and what a screen reader hears: the gate's words while only its requests wait, else those for a mixed band. */
+/**
+ * The band's title, what a screen reader hears, and the band's name as a landmark: the gate's words while only its requests
+ * wait, else those for a mixed band (V3C-8: the landmark too).
+ */
 export function dockWords(approvals) {
   const mixed = (Array.isArray(approvals) ? approvals : []).some((a) => { const k = kindOf(a); return k !== null && k !== 'gate'; });
-  return mixed ? { title: 'dock.h.mixed', live: 'dock.live.mixed' } : { title: 'dock.h', live: 'dock.live' };
+  return mixed ? { title: 'dock.h.mixed', live: 'dock.live.mixed', label: 'dock.label.mixed' } : { title: 'dock.h', live: 'dock.live', label: 'dock.label' };
 }
 
 /**
@@ -279,8 +374,11 @@ function useWhole(a, kind = 'gate') {
   return got;
 }
 
-/** The seconds left, ticking: a fixed-width clock, so its ticking moves nothing beside it. */
-function Clock({ deadline }) {
+/**
+ * The seconds left, ticking: a fixed-width clock, so its ticking moves nothing beside it. Its title says what comes when it
+ * runs out, by the request's kind and whether its session is headless (clockTitle).
+ */
+function Clock({ deadline, kind = 'gate', headless = false }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (!Number.isFinite(deadline)) return undefined;
@@ -289,7 +387,7 @@ function Clock({ deadline }) {
   }, [deadline]);
   const left = countdown(deadline, now);
   if (!left) return null;
-  return html`<span class=${cx('approval-clock', deadline - now < 30_000 && 'is-short')} title=${t('pg.ap.deadline')} role="timer">${t('pg.ap.left', { t: left })}</span>`;
+  return html`<span class=${cx('approval-clock', deadline - now < 30_000 && 'is-short')} title=${t(clockTitle(kind, headless))} role="timer">${t('pg.ap.left', { t: left })}</span>`;
 }
 
 /**
@@ -361,7 +459,8 @@ export function useSettle(card) {
  * What every card does with its whole record and its outcome: asks for the record (useWhole), starts the moment again when
  * it comes, tells the band when the request was gone before it could be asked for, and sends a decision — refused with the
  * kind's words (C10), or, a 409 not_pending, told to the band, which says what had become of it (the band asks the tower
- * before it says so: onSettled resolves once it knows).
+ * before it says so: onSettled resolves once it knows). A decision delivered closes the card as decided until its request
+ * leaves the list (V3C-5): a second press decides nothing and asks nothing. `guard` is useSettle's, closed so.
  */
 function useCard(a, kind, { settled, onDecide, onSettled }) {
   const got = useWhole(a, kind);
@@ -369,6 +468,7 @@ function useCard(a, kind, { settled, onDecide, onSettled }) {
   const settle = useSettle(card);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [done, setDone] = useState(() => kept.decided.has(a.id));
   const whole = got?.whole ?? null;
   const gone = got?.failed === 'gone';
   // The whole record arriving is the card coming on screen as it will be decided on: its moment starts again.
@@ -377,28 +477,46 @@ function useCard(a, kind, { settled, onDecide, onSettled }) {
   useEffect(() => { if (gone && onSettled && !settled) onSettled(a, got.error); }, [gone]);
   /** Sends `decision` when the press may decide and `can` holds; `shown` is how much of the record was on the card. */
   const send = async (decision, can, shown, note = '', extra = undefined) => {
-    if (!settle.take() || !can) return;
+    if (!settle.take() || !can || kept.decided.has(a.id)) return;
     setBusy(true); setError('');
-    try { await onDecide(a.id, decision, note, shown, extra); } catch (e) {
-      // 409: the hook stopped waiting, or another tab decided first. This click decided nothing, and the human must be told.
-      if (e.status === 409 && e.code === 'not_pending' && onSettled) await onSettled(a, e);
+    try {
+      await onDecide(a.id, decision, note, shown, extra);
+      kept.decided.set(a.id, decision);
+      setDone(true);
+    } catch (e) {
+      // 409: the hook stopped waiting, or another tab decided first. This click decided nothing, and the human must be told —
+      // unless what the request had come to is this very decision (not a stop's): then it was not "not delivered" (V3C-5).
+      if (e.status === 409 && e.code === 'not_pending' && onSettled) await onSettled(a, e, { same: e.stopped !== true && e.decision === decision });
       else setError(refused(kind, e));
     } finally { setBusy(false); }
   };
-  return { got, whole, gone, card, settle, busy, error, send };
+  const guard = (can) => settle.guard(can && !done);
+  return { got, whole, gone, card, settle, guard, busy, error, send };
 }
 
-/** The line a card says when its request stopped waiting before the human's decision arrived, and the button that puts it away. */
-const Gone = ({ kind, settled, onDismiss, id }) => {
-  const more = settledWords(kind, settled);
-  return html`<div class="approval-gone" role="alert"><p>${t('approval.gone')}${more ? ` ${more}` : ''}</p><button class="btn is-small" onClick=${() => onDismiss(id)}>${t('act.close')}</button></div>`;
+/**
+ * The line a card says when its request stopped waiting before the human's decision arrived, and the button that puts it
+ * away: how it came to (goneHead), then what it had come to (settledWords) — for a headless session's request (the
+ * tower's word, or the session's) without a terminal.
+ */
+const Gone = ({ kind, settled, headless = false, onDismiss, id }) => {
+  const said = settled ? { ...settled, headless: settled.headless === true || headless === true } : settled;
+  // Decided the same way: what it came to is what was pressed; only who decided it is said.
+  const more = settled?.how === 'same' ? (settled.by ? t('pg.ap.by', { by: settled.by }) : '') : settledWords(kind, said);
+  return html`<div class="approval-gone" role="alert"><p>${t(goneHead(settled?.how))}${more ? ` ${more}` : ''}</p><button class="btn is-small" onClick=${() => onDismiss(id)}>${t('act.close')}</button></div>`;
 };
 
-/** A card's head: its title, the session it asks for, the clock to the deadline. */
-const CardHead = ({ title, a, session }) => html`<h2>${title}${session && html` <a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${who(session)}</a>`}<${Clock} deadline=${a.deadline} /></h2>`;
+/** A card's head: its title, the session it asks for, the clock to the deadline (its title by the kind, F2). */
+const CardHead = ({ title, a, session, kind = 'gate', headless = false }) => html`<h2>${title}${session && html` <a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${who(session)}</a>`}<${Clock} deadline=${a.deadline} kind=${kind} headless=${headless} /></h2>`;
 
-/** What a card says while its whole record is on its way, or could not be had (then it is asked for again). */
-const Waiting = ({ got }) => html`<p><span class="muted approval-wait" role="status">${got?.failed === 'error' ? t('pg.ap.failed', { why: explain(got.error) }) : t('pg.ap.loading')}</span></p>`;
+/**
+ * What a card of a kind answered from the tower says while its whole record is on its way, or could not be had (then it is
+ * asked for again), in its kind's words (waitKey, V3C-2); `back` names its "터미널에서 답하기" as the card does.
+ */
+const Waiting = ({ got, kind, back }) => {
+  const failed = got?.failed === 'error';
+  return html`<p><span class="muted approval-wait" role="status">${failed ? t(waitKey(kind, true), { why: explain(got.error), back: t(back) }) : t(waitKey(kind, false))}</span></p>`;
+};
 
 /** Where and for whom: the tool, a subagent's ask, the working directory, when it was asked. */
 const metaOf = (a, whole, now, { tool = true } = {}) => {
@@ -429,7 +547,7 @@ const handbackWords = (headless) => (headless ? { label: 'ans.handback.headless'
 function GateCard({ a, session, now, offline, compact = false, approveGrants = false, settled, onDecide, onSettled, onDismiss, onWide }) {
   const [note, setNoteText] = useState(() => kept.notes.get(a.id) ?? '');
   const [scrolls, setScrolls] = useState(false);
-  const { got, whole, gone, card, settle, busy, error, send } = useCard(a, 'gate', { settled, onDecide, onSettled });
+  const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'gate', { settled, onDecide, onSettled });
   const box = useRef(null);
   // What is on the card: the whole command once it came; until then the head (the whole of a short one).
   const command = whole ? whole.command : a.command ?? a.head ?? '';
@@ -463,10 +581,10 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
   const meta = html`${t('approval.rule')} <code translate=${false}>${a.rule}</code> · ${ago(a.requestedAt, now)}${a.agentId ? ` · ${t('approval.agent')}` : ''}${a.tool && html` · <span translate=${false}>${a.tool}</span>`}${cwd && html` · <span class="mono" translate=${false}>${legible(cwd)}</span>`}${compact ? asksAgain : ''}`;
   const waiting = !complete && !gone && html`<span class="muted approval-wait" role="status">${got?.failed === 'error' ? t('pg.ap.failed', { why: explain(got.error) }) : t('pg.ap.loading')}</span>`;
   const controls = settled
-    ? html`<${Gone} kind="gate" settled=${settled} onDismiss=${onDismiss} id=${a.id} />`
+    ? html`<${Gone} kind="gate" settled=${settled} headless=${session?.headless === true} onDismiss=${onDismiss} id=${a.id} />`
     : !isSnapshot && html`<div class="row approval-act">
-        <button class="btn is-primary" disabled=${busy || offline} ...${settle.guard(canAllow)} title=${compact ? allowSays : undefined} onClick=${() => decide('allow')}>${t(allow.label)}</button>
-        <button class="btn is-deny" disabled=${busy || offline} ...${settle.guard(canDeny)} onClick=${() => decide('deny')}>${t('act.deny')}</button>
+        <button class="btn is-primary" disabled=${busy || offline} ...${guard(canAllow)} title=${compact ? allowSays : undefined} onClick=${() => decide('allow')}>${t(allow.label)}</button>
+        <button class="btn is-deny" disabled=${busy || offline} ...${guard(canDeny)} onClick=${() => decide('deny')}>${t('act.deny')}</button>
         <input class="search approval-note" placeholder=${t('approval.note')} aria-label=${t('approval.note')} maxlength=${NOTE_MAX} value=${note} onInput=${(e) => setNote(e.target.value)} />
       </div>`;
   if (compact) {
@@ -478,14 +596,14 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
           ${!settled && html`<${NorthLine} star=${whole?.northStar} short=${true} />`}
         </div>
       </div>
-      <${Clock} deadline=${a.deadline} />
+      <${Clock} deadline=${a.deadline} kind="gate" headless=${session?.headless === true} />
       ${controls}
       ${(offline || error || (waiting && got?.failed)) && html`<div class="approval-notes">${waiting}${offline && html`<span class="form-error">${t('offline.held')}</span>`}${error && html`<span class="form-error" role="alert">${error}</span>`}</div>`}
       ${waiting && !got?.failed && html`<span class="sr" role="status">${t('pg.ap.loading')}</span>`}
     </div>`;
   }
   return html`<div class="sheet approval st-needs_you" data-approval=${a.id} data-kind="gate" ref=${card}>
-    <${CardHead} title=${t('approval.h')} a=${a} session=${session} />
+    <${CardHead} title=${t('approval.h')} a=${a} session=${session} kind="gate" headless=${session?.headless === true} />
     ${builtIn ? html`<p class="approval-why">${builtIn}</p>` : a.why && html`<p class="approval-why" translate=${false}>${a.why}</p>`}
     <p class="approval-meta">${meta}</p>
     ${part && html`<div class="approval-label">${t('approval.part')}</div><code class="approval-segment" translate=${false}>${legible(part)}</code>`}
@@ -516,7 +634,7 @@ const CardNotes = ({ offline, error, says }) => html`${offline && html`<p class=
  * of the question text the card drew — all of it. "터미널에서 답하기" sends it back.
  */
 function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, onDismiss }) {
-  const { got, whole, gone, card, settle, busy, error, send } = useCard(a, 'question', { settled, onDecide, onSettled });
+  const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'question', { settled, onDecide, onSettled });
   const [choices, setChoicesState] = useState(() => kept.picks.get(a.id) ?? []);
   const setChoice = (i, c) => { const next = [...choices]; next[i] = c; kept.picks.set(a.id, next); setChoicesState(next); };
   const questions = whole?.questions ?? [];
@@ -525,9 +643,16 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
   const picks = whole ? picksOf(questions, questions.map((_, i) => { const c = choiceOf(i); return { options: c.options, other: c.otherOn ? c.text : null }; })) : null;
   const headless = session?.headless === true || a.headless === true;
   const back = handbackWords(headless);
+  // The now-items waiting for this session go right after this answer (K11): said only while some wait.
+  const queued = queuedLine(session);
   const head = a.head ?? '';
   const label = `approval-q-${a.id}`;
-  const off = busy || offline || isSnapshot;
+  // Choosing is not a decision: offline, only the decision buttons wait (V3C-1). Switched off, a field under the focus
+  // would drop it to the page, whose next keys would run its shortcuts — as the gate's, plan's and permission's notes
+  // never are. While a decision is out (busy) and in a snapshot they are off, as before.
+  const off = busy || isSnapshot;
+  // Stopped waiting: what was picked stays as it was, and the own words in their field, read-only, to copy (V3C-4).
+  const frozen = !!settled;
   const pick = (i, q, j) => {
     const c = choiceOf(i);
     if (q.multiSelect === true) setChoice(i, { ...c, options: c.options.includes(j) ? c.options.filter((x) => x !== j) : [...c.options, j] });
@@ -538,15 +663,15 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
     setChoice(i, q.multiSelect === true ? { ...c, otherOn: !c.otherOn } : { ...c, options: [], otherOn: true });
   };
   const controls = settled
-    ? html`<${Gone} kind="question" settled=${settled} onDismiss=${onDismiss} id=${a.id} />`
+    ? html`<${Gone} kind="question" settled=${settled} headless=${headless} onDismiss=${onDismiss} id=${a.id} />`
     : !isSnapshot && html`<div class="row approval-act">
-        <button class="btn is-primary" disabled=${busy || offline} ...${settle.guard(picks !== null)} title=${picks === null ? t('ans.q.need') : undefined}
+        <button class="btn is-primary" disabled=${busy || offline} ...${guard(picks !== null)} title=${picks === null ? t('ans.q.need') : undefined}
           onClick=${() => send('answer', picks !== null, length, '', { picks })}>${t('ans.q.send')}</button>
-        <button class="btn ans-back" disabled=${busy || offline} ...${settle.guard(!!whole || got?.failed === 'error')} title=${t(back.tip)}
+        <button class="btn ans-back" disabled=${busy || offline} ...${guard(!!whole || got?.failed === 'error')} title=${t(back.tip)}
           onClick=${() => send('handback', !!whole || got?.failed === 'error', whole ? length : Math.min(head.length, length))}>${t(back.label)}</button>
       </div>`;
   return html`<div class="sheet approval is-question st-needs_you" data-approval=${a.id} data-kind="question" ref=${card}>
-    <${CardHead} title=${t('ans.q.h')} a=${a} session=${session} />
+    <${CardHead} title=${t('ans.q.h')} a=${a} session=${session} kind="question" headless=${headless} />
     <p class="approval-meta">${metaOf(a, whole, now, { tool: false })}</p>
     <div class="approval-label approval-labelline">
       <span class="approval-labeltext" id=${label}>${t('ans.q.full', { n: whole ? questions.length : a.questions ?? '…', chars: count(length) })}</span>
@@ -560,17 +685,17 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
       return html`<fieldset class="ans-q" key=${i} disabled=${off}>
         <legend><span translate=${false}>${q.header ? html`[${marked(q.header)}] ` : ''}${marked(q.question)}</span>${multi && html` <span class="muted ans-multi">${t('ans.q.multi')}</span>`}</legend>
         <ul class="ans-options">
-          ${(q.options ?? []).map((o, j) => html`<li key=${j}><label><input type=${type} name=${name} checked=${c.options.includes(j)} onChange=${() => pick(i, q, j)} />
+          ${(q.options ?? []).map((o, j) => html`<li key=${j}><label><input type=${type} name=${name} checked=${c.options.includes(j)} disabled=${frozen} onChange=${() => pick(i, q, j)} />
             <span translate=${false}>${marked(o.label)}${o.description ? html`<span class="muted"> — ${marked(o.description)}</span>` : ''}</span></label></li>`)}
-          <li><label><input type=${type} name=${name} checked=${c.otherOn} onChange=${() => pickOther(i, q)} /> <span>${t('ans.q.other')}</span></label>
+          <li><label><input type=${type} name=${name} checked=${c.otherOn} disabled=${frozen} onChange=${() => pickOther(i, q)} /> <span>${t('ans.q.other')}</span></label>
             ${c.otherOn && html`<input class="search ans-other" type="text" maxlength=${OTHER_MAX} placeholder=${t('ans.q.otherPh')} aria-label=${t('ans.q.otherPh')}
-              value=${c.text} onInput=${(e) => setChoice(i, { ...choiceOf(i), text: e.target.value })} />`}</li>
+              readOnly=${frozen} value=${c.text} onInput=${(e) => setChoice(i, { ...choiceOf(i), text: e.target.value })} />`}</li>
         </ul>
       </fieldset>`;
     })}</div>` : html`<p class="ans-preview" translate=${false}>${marked(head)}${head.length < length ? '…' : ''}</p>`}
-    ${!whole && !gone && html`<${Waiting} got=${got} />`}
+    ${!whole && !gone && html`<${Waiting} got=${got} kind="question" back=${back.label} />`}
     ${controls}
-    ${!settled && !isSnapshot && html`<${CardNotes} offline=${offline} error=${error} says=${[t('ans.q.does'), !headless && t('ans.held')]} />`}
+    ${!settled && !isSnapshot && html`<${CardNotes} offline=${offline} error=${error} says=${[queued && t(queued.key, { n: queued.n }), t(questionDoes(headless)), !headless && t('ans.held')]} />`}
   </div>`;
 }
 
@@ -582,7 +707,7 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
  * the plan, since the mode after an approval is not documented (review-answer 3).
  */
 function PlanCard({ a, session, now, offline, settled, onDecide, onSettled, onDismiss }) {
-  const { got, whole, gone, card, settle, busy, error, send } = useCard(a, 'plan', { settled, onDecide, onSettled });
+  const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'plan', { settled, onDecide, onSettled });
   const [note, setNoteText] = useState(() => kept.notes.get(a.id) ?? '');
   const setNote = (text) => { kept.notes.set(a.id, text); setNoteText(text); };
   const text = whole ? whole.text : a.head ?? '';
@@ -596,23 +721,27 @@ function PlanCard({ a, session, now, offline, settled, onDecide, onSettled, onDi
   const label = `approval-plan-${a.id}`;
   const canBack = !!whole || got?.failed === 'error';
   const controls = settled
-    ? html`<${Gone} kind="plan" settled=${settled} onDismiss=${onDismiss} id=${a.id} />`
+    ? html`<${Gone} kind="plan" settled=${settled} headless=${headless} onDismiss=${onDismiss} id=${a.id} />`
     : !isSnapshot && html`<div class="row approval-act">
-        <button class="btn is-primary" disabled=${busy || offline} ...${settle.guard(!!whole)} onClick=${() => send('approve', !!whole, length)}>${t('ans.plan.approve')}</button>
-        <button class="btn is-deny" disabled=${busy || offline} ...${settle.guard(canBack)} onClick=${() => send('reject', canBack, drawn, note)}>${t('ans.plan.reject')}</button>
-        <button class="btn ans-back" disabled=${busy || offline} ...${settle.guard(canBack)} title=${t(back.tip)} onClick=${() => send('handback', canBack, drawn)}>${t(back.label)}</button>
-      </div>
-      <textarea class="ans-note" maxlength=${PLAN_NOTE_MAX} placeholder=${t('ans.plan.notePh')} aria-label=${t('ans.plan.notePh')} value=${note} onInput=${(e) => setNote(e.target.value)}></textarea>`;
+        <button class="btn is-primary" disabled=${busy || offline} ...${guard(!!whole)} onClick=${() => send('approve', !!whole, length)}>${t('ans.plan.approve')}</button>
+        <button class="btn is-deny" disabled=${busy || offline} ...${guard(canBack)} onClick=${() => send('reject', canBack, drawn, note)}>${t('ans.plan.reject')}</button>
+        <button class="btn ans-back" disabled=${busy || offline} ...${guard(canBack)} title=${t(back.tip)} onClick=${() => send('handback', canBack, drawn)}>${t(back.label)}</button>
+      </div>`;
+  // The feedback stays where it is when the request stops waiting — the same field, read-only, its text there to copy and
+  // the focus where it was (V3C-4) — and goes only when nothing was written in it.
+  const field = !isSnapshot && (!settled || note) && html`<textarea class="ans-note" maxlength=${PLAN_NOTE_MAX} placeholder=${t('ans.plan.notePh')} aria-label=${t('ans.plan.notePh')}
+    readOnly=${!!settled} value=${note} onInput=${(e) => setNote(e.target.value)}></textarea>`;
   return html`<div class="sheet approval is-plan st-needs_you" data-approval=${a.id} data-kind="plan" ref=${card}>
-    <${CardHead} title=${t('ans.plan.h')} a=${a} session=${session} />
+    <${CardHead} title=${t('ans.plan.h')} a=${a} session=${session} kind="plan" headless=${headless} />
     <p class="approval-meta">${metaOf(a, whole, now, { tool: false })}${file ? html` · ${t('ans.plan.file')} <span class="mono" translate=${false}>${legible(file)}</span>` : ''}</p>
     <div class="approval-label approval-labelline">
       <span class="approval-labeltext" id=${label}>${t('ans.plan.full', { n: count(length) })}</span>
       ${!settled && html`<${NorthLine} star=${whole?.northStar} />`}
     </div>
     <pre class="plan" tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${marked(text)}${!whole && text.length < length ? '…' : ''}</pre>
-    ${!whole && !gone && html`<${Waiting} got=${got} />`}
+    ${!whole && !gone && html`<${Waiting} got=${got} kind="plan" back=${back.label} />`}
     ${controls}
+    ${field}
     ${!settled && !isSnapshot && html`<${CardNotes} offline=${offline} error=${error} says=${[t('ans.plan.does'), whole && mode, !headless && t('ans.plan.held')]} />`}
   </div>`;
 }
@@ -625,7 +754,7 @@ function PlanCard({ a, session, now, offline, settled, onDecide, onSettled, onDi
  * same call was just allowed at the gate (`again`, H4), and in a headless session that no answer here is a denial.
  */
 function PermissionCard({ a, session, now, offline, settled, onDecide, onSettled, onDismiss }) {
-  const { got, whole, gone, card, settle, busy, error, send } = useCard(a, 'permission', { settled, onDecide, onSettled });
+  const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'permission', { settled, onDecide, onSettled });
   const [note, setNoteText] = useState(() => kept.notes.get(a.id) ?? '');
   const [interrupt, setInterruptState] = useState(() => kept.interrupt.get(a.id) === true);
   const setNote = (text) => { kept.notes.set(a.id, text); setNoteText(text); };
@@ -638,17 +767,18 @@ function PermissionCard({ a, session, now, offline, settled, onDecide, onSettled
   const again = a.again === true || whole?.again === true;
   const label = `approval-perm-${a.id}`;
   const canBack = !!whole || got?.failed === 'error';
-  const controls = settled
-    ? html`<${Gone} kind="permission" settled=${settled} onDismiss=${onDismiss} id=${a.id} />`
-    : !isSnapshot && html`<div class="row approval-act">
-        <button class="btn is-primary" disabled=${busy || offline} ...${settle.guard(!!whole)} onClick=${() => send('allow', !!whole, length)}>${t('act.allow')}</button>
-        <button class="btn is-deny" disabled=${busy || offline} ...${settle.guard(canBack)} onClick=${() => send('deny', canBack, drawn, note, interrupt ? { interrupt: true } : undefined)}>${t('act.deny')}</button>
-        <button class="btn ans-back" disabled=${busy || offline} ...${settle.guard(canBack)} title=${t(back.tip)} onClick=${() => send('handback', canBack, drawn)}>${t(back.label)}</button>
-        <input class="search approval-note" placeholder=${t('approval.note')} aria-label=${t('approval.note')} maxlength=${NOTE_MAX} value=${note} onInput=${(e) => setNote(e.target.value)} />
-      </div>
-      <label class="ans-interrupt"><input type="checkbox" checked=${interrupt} disabled=${busy || offline} onChange=${(e) => setInterrupt(e.target.checked)} /> ${t('ans.perm.interrupt')}</label>`;
+  // When the request stops waiting, the reason written and the box ticked stay where they are — the reason in the same
+  // field, read-only, to copy, the focus where it was (V3C-4) — and the buttons give way to the line that says so.
+  const goneLine = settled && html`<${Gone} kind="permission" settled=${settled} headless=${headless} onDismiss=${onDismiss} id=${a.id} />`;
+  const controls = !isSnapshot && (!settled || note) && html`<div class="row approval-act">
+        ${!settled && html`<button class="btn is-primary" disabled=${busy || offline} ...${guard(!!whole)} onClick=${() => send('allow', !!whole, length)}>${t('act.allow')}</button>`}
+        ${!settled && html`<button class="btn is-deny" disabled=${busy || offline} ...${guard(canBack)} onClick=${() => send('deny', canBack, drawn, note, interrupt ? { interrupt: true } : undefined)}>${t('act.deny')}</button>`}
+        ${!settled && html`<button class="btn ans-back" disabled=${busy || offline} ...${guard(canBack)} title=${t(back.tip)} onClick=${() => send('handback', canBack, drawn)}>${t(back.label)}</button>`}
+        <input class="search approval-note" placeholder=${t('approval.note')} aria-label=${t('approval.note')} maxlength=${NOTE_MAX} readOnly=${!!settled} value=${note} onInput=${(e) => setNote(e.target.value)} />
+      </div>`;
+  const stop = !isSnapshot && (!settled || interrupt) && html`<label class="ans-interrupt"><input type="checkbox" checked=${interrupt} disabled=${busy || !!settled} onChange=${(e) => setInterrupt(e.target.checked)} /> ${t('ans.perm.interrupt')}</label>`;
   return html`<div class="sheet approval is-permission st-needs_you" data-approval=${a.id} data-kind="permission" ref=${card}>
-    <${CardHead} title=${t('ans.perm.h')} a=${a} session=${session} />
+    <${CardHead} title=${t('ans.perm.h')} a=${a} session=${session} kind="permission" headless=${headless} />
     <p class="approval-meta">${metaOf(a, whole, now)}</p>
     ${again && html`<p class="approval-why ans-again">${t('ans.perm.again')}</p>`}
     <div class="approval-label approval-labelline">
@@ -656,8 +786,10 @@ function PermissionCard({ a, session, now, offline, settled, onDecide, onSettled
       ${!settled && html`<${NorthLine} star=${whole?.northStar} />`}
     </div>
     <pre class="cmd" tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${legible(text)}${!whole && text.length < length ? '…' : ''}</pre>
-    ${!whole && !gone && html`<${Waiting} got=${got} />`}
+    ${!whole && !gone && html`<${Waiting} got=${got} kind="permission" back=${back.label} />`}
+    ${goneLine}
     ${controls}
+    ${stop}
     ${!settled && !isSnapshot && html`<${CardNotes} offline=${offline} error=${error} says=${[t('ans.perm.does'), headless && t('ans.perm.headless')]} />`}
   </div>`;
 }
@@ -669,12 +801,13 @@ const CARD = { gate: GateCard, question: QuestionCard, plan: PlanCard, permissio
 const ListRow = ({ a, session, now, onOpen }) => {
   const kind = kindOf(a);
   const said = headWords(a);
+  const headless = session?.headless === true || a.headless === true;
   return html`<li class="approval-row" data-approval=${a.id}>
     <button class="linkish" onClick=${() => onOpen(a.id)}>
       ${KIND_WORD[kind] && html`<span class="muted">${t(KIND_WORD[kind])}</span> `}${session && html`<b translate=${false}>${who(session)}</b> `}${said.command
         ? html`<code translate=${false}>${legible(said.text)}${headIsWhole(a) ? '' : '…'}</code>`
         : html`<span translate=${false}>${marked(said.text)}${headIsWhole(a) ? '' : '…'}</span>`}
-      <span class="muted"> · ${ago(a.requestedAt, now)}</span></button><${Clock} deadline=${a.deadline} /></li>`;
+      <span class="muted"> · ${ago(a.requestedAt, now)}</span></button><${Clock} deadline=${a.deadline} kind=${kind} headless=${headless} /></li>`;
 };
 
 /** Why a request did not wait for the tower's decision, from its record: handed back, withdrawn (its note), or expired. */
@@ -714,8 +847,26 @@ export function gaveBackOf(d, now) {
   return back.slice(-1).map((x) => ({ ...x, headless: d?.headless === true }));
 }
 
+/**
+ * Whether the human wrote or picked something on a request's card (V3C-4): a question's choice or own words, a plan's
+ * feedback, a permission check's reason or its "stop this turn too". The gate's card is as it was (answering off, the band
+ * is as it was): its request leaves with its note, as before.
+ */
+function touched(a) {
+  const kind = kindOf(a);
+  const wrote = (kept.notes.get(a.id) ?? '').trim() !== '';
+  if (kind === 'question') return (kept.picks.get(a.id) ?? []).some((c) => !!c && ((c.options?.length ?? 0) > 0 || c.otherOn === true || (c.text ?? '').trim() !== ''));
+  if (kind === 'plan') return wrote;
+  if (kind === 'permission') return wrote || kept.interrupt.get(a.id) === true;
+  return false;
+}
+
+/** A card's first control, where the focus goes when it is given the card (V3C-6): what is to be read first, else what is to be pressed. */
+const FIRST_CONTROL = 'input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [tabindex="0"]';
+const firstControl = (card) => card?.querySelector(FIRST_CONTROL) ?? null;
+
 /** What a settled request had come to, from the tower's record of it (GET /api/approvals' decided). */
-const settledFrom = (was) => ({ outcome: was.decision, by: was.decidedBy ?? null, stopped: was.stopped === true });
+const settledFrom = (was) => ({ outcome: was.decision, by: was.decidedBy ?? null, stopped: was.stopped === true, note: typeof was.note === 'string' ? was.note : null, headless: was.headless === true });
 
 /**
  * Every pending request, above the pane: a bar with the count and what the first one asks for,
@@ -736,9 +887,25 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
   const [, putAway] = useState(0);
   const band = useRef(null);
   const order = useRef([]);                         // ids as they came on screen
+  const heads = useRef(new Map());                  // the requests on the list at the last drawing, by id
+  const drawn = useRef([]);                         // the cards on screen at the last drawing, in order
+  const focusFrom = useRef(null);                   // the request whose card last took the focus, while it has gone nowhere else
+  const focusTo = useRef(null);                     // a request opened from the list: its card takes the focus once drawn
   const none = approvals.length === 0;
   const ids = approvals.map((a) => a.id).join(' ');
-  const gone = settled.filter((s) => !approvals.some((a) => a.id === s.a.id));
+  const present = new Set(approvals.map((a) => a.id));
+  // A request that left the list without the human's decision — withdrawn, answered first in the terminal, settled by a
+  // stop, ended — while they had written or picked something on its card stays, as no longer waiting, with what they wrote
+  // there to copy, until they close it (V3C-4). Seen as it leaves, in this very drawing, so that its card is the same card
+  // — the field the focus is in stays where it is. An untouched card leaves as before; one the human decided too.
+  for (const id of kept.left.keys()) if (present.has(id)) kept.left.delete(id);
+  for (const [id, a] of heads.current) {
+    if (present.has(id) || kept.left.has(id) || kept.decided.has(id) || settled.some((s) => s.a.id === id) || !touched(a)) continue;
+    kept.left.set(id, { a, outcome: null, by: null, stopped: false, note: null, headless: a.headless === true, how: 'left', asked: false });
+  }
+  heads.current = new Map(approvals.map((a) => [a.id, a]));
+  const settledAll = [...settled, ...[...kept.left.values()].filter((l) => !settled.some((s) => s.a.id === l.a.id))];
+  const gone = settledAll.filter((s) => !present.has(s.a.id));
   const back = gaveBack.filter((x) => !kept.dismissed.has(x.id));
   const shown = !none || gone.length > 0 || back.length > 0;
   // How the band starts depends on the room and on how many are waiting, and is settled once, when it
@@ -755,7 +922,9 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
   const asCard = order.current.filter((id, i) => i < CARDS_SHOWN || kept.opened.has(id) || gone.some((s) => s.a.id === id));
   const asRow = order.current.filter((id) => !asCard.includes(id));
   const listed = `${asCard.join(' ')}|${asRow.join(' ')}`;
-  const row = open && asCard.length === 1 && !asRow.length && wide && oneLine(cards.get(asCard[0])) && !gone.length;
+  // `wide` (the page's width class, from 1200 px) and room for the row's north star (ROW_FROM): the one-line row.
+  const rowWide = wide && (!window.matchMedia || window.matchMedia(ROW_FROM).matches);
+  const row = open && asCard.length === 1 && !asRow.length && rowWide && oneLine(cards.get(asCard[0])) && !gone.length;
 
   useEffect(() => {
     const fresh = approvals.some((a) => !kept.seen.has(a.id));
@@ -763,7 +932,7 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
     // A folded bar stays folded when a request arrives. It says so where it is: the count, and a mark that draws the eye.
     if (none) setNews(0);
     else if (fresh && !open) setNews((n) => n + 1);
-    for (const map of [kept.notes, kept.picks, kept.interrupt]) for (const id of map.keys()) if (!cards.has(id)) map.delete(id);
+    for (const map of [kept.notes, kept.picks, kept.interrupt, kept.decided]) for (const id of map.keys()) if (!cards.has(id)) map.delete(id);
     for (const id of kept.opened) if (!cards.has(id)) kept.opened.delete(id);
   }, [ids]);
   // The band stays at the top of the window while the page scrolls under it. The page is told how
@@ -782,42 +951,96 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
     window.addEventListener('resize', relaid);
     return () => { watch?.disconnect(); window.removeEventListener('resize', relaid); root.style.removeProperty('--dock-h'); };
   }, [shown, open, listed, row]);
+  // Why a request that left so did: the tower's record of it, asked once (its note, a stop's, headless — C5: one shape).
+  useEffect(() => {
+    const ask = [...kept.left.values()].filter((l) => !l.asked);
+    if (!ask.length || isSnapshot) return;
+    for (const l of ask) l.asked = true;
+    api.approvals().then((r) => {
+      let more = false;
+      for (const l of ask) {
+        const was = (r.decided ?? []).find((d) => d.id === l.a.id);
+        if (was?.decision && kept.left.get(l.a.id) === l) { kept.left.set(l.a.id, { ...l, ...settledFrom(was) }); more = true; }
+      }
+      if (more) putAway((n) => n + 1);
+    }, () => {});
+  });
+  // Where the focus was, for when the card that held it leaves (V3C-6). Kept while the focus has gone nowhere else since:
+  // a control switched off under it (busy, offline) drops it to the page, which is not "elsewhere" — and there it stays
+  // while the card does, so that the page's keys are the page's (as a switched-off control always left them).
+  useEffect(() => {
+    const onFocus = (e) => { const c = e.target?.closest?.('.dock .approval[data-approval]'); focusFrom.current = c ? c.dataset.approval : null; };
+    const onPress = (e) => { if (!e.target?.closest?.('.dock')) focusFrom.current = null; };
+    document.addEventListener('focusin', onFocus);
+    document.addEventListener('pointerdown', onPress, true);
+    return () => { document.removeEventListener('focusin', onFocus); document.removeEventListener('pointerdown', onPress, true); };
+  }, []);
+  // After every drawing: a card opened from the list takes the focus; a card the focus was in that now says it stopped
+  // waiting gives it to its Close; one that left gives it to the card that took its place (else the one above it), to its
+  // first control, or to the band's head when no card is left — never to nothing (V3C-6).
+  useLayoutEffect(() => {
+    const el = band.current;
+    const before = drawn.current;
+    const onScreen = el ? [...el.querySelectorAll('.approval[data-approval]')].map((c) => c.dataset.approval) : [];
+    drawn.current = onScreen;
+    const cardOf = (id) => (el ? [...el.querySelectorAll('.approval[data-approval]')].find((c) => c.dataset.approval === id) ?? null : null);
+    if (focusTo.current) {
+      const opened = cardOf(focusTo.current);
+      if (opened) { focusTo.current = null; firstControl(opened)?.focus({ preventScroll: true }); }
+      return;
+    }
+    const id = focusFrom.current;
+    const active = document.activeElement;
+    if (!id || (active && active !== document.body && active.isConnected)) return;
+    const still = cardOf(id);
+    if (still) { still.querySelector('.approval-gone .btn')?.focus({ preventScroll: true }); return; }
+    const at = before.indexOf(id);
+    const next = onScreen.length ? onScreen[Math.min(Math.max(at, 0), onScreen.length - 1)] : null;
+    focusFrom.current = null;
+    (next ? firstControl(cardOf(next)) : el?.querySelector('.dock-head'))?.focus({ preventScroll: true });
+  });
   if (!shown) return null;
 
   const byId = Object.fromEntries(sessions.map((s) => [s.id, s]));
   const first = approvals[0];
   const toggle = () => { store(OPEN_KEY, open ? '0' : '1'); setChoice(!open); setNews(0); };
-  const put = (a, said) => setSettled((list) => [...list.filter((s) => s.a.id !== a.id), { a, outcome: said.outcome ?? null, by: said.by ?? null, stopped: said.stopped === true }]);
+  /** What the band keeps of how a request was settled: the outcome, by whom, a stop's (C4), a withdrawal's note and headless (the 409 contract). */
+  const settledOf = (said) => ({ outcome: said.outcome ?? null, by: said.by ?? null, stopped: said.stopped === true, note: typeof said.note === 'string' ? said.note : null, headless: said.headless === true });
+  const put = (a, said, how = 'pressed') => setSettled((list) => [...list.filter((s) => s.a.id !== a.id), { a, ...settledOf(said), how }]);
   /** The same for a card the band already says stopped waiting, while it is still there (one put away stays away). */
-  const fill = (a, said) => setSettled((list) => list.map((s) => (s.a.id === a.id ? { a: s.a, outcome: said.outcome ?? null, by: said.by ?? null, stopped: said.stopped === true } : s)));
+  const fill = (a, said, how) => setSettled((list) => list.map((s) => (s.a.id === a.id ? { ...s, ...settledOf(said), how } : s)));
   /**
    * The request stopped waiting under the human's hand (a 409 not_pending, or gone before its record came): the card says
    * so at once, where it is — kept among the cards, so that it neither leaves the band when the board no longer lists it
    * nor comes back below the others —, and what had become of it and by whom as the tower knows it. A denial is not said
    * until the tower's record says whose it was: a stop's (C4: `stopped`) is never shown, even for a moment, as a person's
    * (W2 words F9); until then, and when that record cannot be had, the card says only that the request stopped waiting.
-   * A refusal that says nothing is said the same way. Resolves once the record was asked.
+   * A refusal that says nothing is said the same way. `same`: what it had come to is the decision this press sent (not a
+   * stop's) — said as decided the same way, never as not delivered (V3C-5). Resolves once the record was asked.
    */
-  const onSettled = (a, e) => {
-    const said = e && typeof e.decision === 'string' ? { outcome: e.decision, by: e.decidedBy ?? null, stopped: e.stopped === true } : null;
-    if (said && (said.stopped || said.outcome !== 'deny')) { put(a, said); return Promise.resolve(); }
+  const onSettled = (a, e, { same = false } = {}) => {
+    const said = e && typeof e.decision === 'string' ? { outcome: e.decision, by: e.decidedBy ?? null, stopped: e.stopped === true, note: e.note ?? null, headless: e.headless === true } : null;
+    const how = same ? 'same' : 'pressed';
+    if (said && (said.stopped || said.outcome !== 'deny')) { put(a, said, how); return Promise.resolve(); }
     put(a, { outcome: null, by: null });
     return api.approvals().then((r) => (r.decided ?? []).find((d) => d.id === a.id) ?? null, () => null).then((was) => {
-      if (was?.decision) fill(a, settledFrom(was));
+      if (was?.decision) fill(a, settledFrom(was), same && was.stopped !== true ? 'same' : 'pressed');
     });
   };
-  const dismiss = (id) => setSettled((list) => list.filter((s) => s.a.id !== id));
-  const openCard = (id) => { kept.opened.add(id); laidOut((n) => n + 1); };
+  const dismiss = (id) => { kept.left.delete(id); setSettled((list) => list.filter((s) => s.a.id !== id)); putAway((n) => n + 1); };
+  const openCard = (id) => { kept.opened.add(id); focusTo.current = id; laidOut((n) => n + 1); };
   const card = (a, compact) => {
     const Card = CARD[kindOf(a)] ?? GateCard;
     return html`<${Card} key=${a.id} a=${a} session=${byId[a.sessionId]} now=${now} offline=${offline} compact=${compact} approveGrants=${approveGrants}
-      settled=${settled.find((s) => s.a.id === a.id) ?? null} onDecide=${onDecide} onSettled=${onSettled} onDismiss=${dismiss} onWide=${() => laidOut((n) => n + 1)} />`;
+      settled=${settledAll.find((s) => s.a.id === a.id) ?? null} onDecide=${onDecide} onSettled=${onSettled} onDismiss=${dismiss} onWide=${() => laidOut((n) => n + 1)} />`;
   };
   const flagged = !open && news > 0;
   const words = dockWords(approvals);
+  // The band's name as a landmark: a mixed band's while any card on it is of a kind answered from the tower (V3C-8).
+  const label = dockWords([...approvals, ...gone.map((s) => s.a)]).label;
   const firstKind = first ? kindOf(first) : null;
   const firstSaid = first ? headWords(first) : null;
-  return html`<section ref=${band} class=${cx('dock st-needs_you', open && 'is-open', row && 'is-row')} aria-label=${t('dock.label')}>
+  return html`<section ref=${band} class=${cx('dock st-needs_you', open && 'is-open', row && 'is-row')} aria-label=${t(label)}>
     <span class="sr" role="status">${first ? t(words.live, { n: approvals.length }) : ''}</span>
     ${first && html`<button class=${cx('dock-head', flagged && 'is-news')} aria-expanded=${open} onClick=${toggle}>
       ${flagged && html`<i class="dock-pulse" key=${news} aria-hidden="true"></i>`}
@@ -836,7 +1059,7 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
       ${!row && html`<span class="hint">${open ? t('bay.hide') : t('dock.show')}</span>`}
     </button>`}
     ${open && (asCard.length > 0 || asRow.length > 0) && html`<div class="dock-body">
-      ${asCard.map((id) => card(cards.get(id), wide && oneLine(cards.get(id)) && !gone.some((s) => s.a.id === id)))}
+      ${asCard.map((id) => card(cards.get(id), rowWide && oneLine(cards.get(id)) && !gone.some((s) => s.a.id === id)))}
       ${asRow.length > 0 && html`<ul class="approval-rows" aria-label=${t('pg.ap.more', { n: asRow.length })}>${asRow.map((id) => html`<${ListRow} key=${id} a=${cards.get(id)} session=${byId[cards.get(id).sessionId]} now=${now} onOpen=${openCard} />`)}</ul>`}
     </div>`}
     ${back.map((x) => html`<${GaveBack} key=${x.id} x=${x} now=${now} onDismiss=${(id) => { kept.dismissed.add(id); putAway((n) => n + 1); }} />`)}
