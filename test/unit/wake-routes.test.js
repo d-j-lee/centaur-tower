@@ -588,3 +588,28 @@ test('an unconfirmed wake stays unconfirmed when the turn that shows is the huma
   const gone = await e.api('DELETE', `${dirs(f.id)}/${sent.body.id}?rev=${item.rev}`);
   assert.equal(gone.status, 200, gone.text);
 });
+
+test('a wake still on its way is not woken by the human\'s own turn inside the confirm time: their prompt\'s hook point and its answer say nothing of the wake, and it comes to unconfirmed for them to send again (FA-N1)', async (t) => {
+  const f = resting();
+  const e = await towerEnv(t, [f]);
+  const w = await e.ready(f);
+  const sent = await e.api('POST', dirs(f.id), { text: '테스트부터 돌려줘', wake: true });
+  await w.poll;
+  e.state.appendEvent(f.id, { event: 'Wait', phase: 'woke', ids: [sent.body.id] });
+  // Claude Code never opens the woken turn; twenty seconds on the human types in the terminal. Their prompt's hook point
+  // and a tool call of their turn come before the transcript shows the prompt: the route tells the desk which was the
+  // human's (noteHookPoint's via), so neither is taken for the woken turn.
+  e.clock.t += 20_000;
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'UserPromptSubmit', want: { directives: true, control: true } });
+  e.clock.t += 1_000;
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'PreToolUse', want: { directives: true, control: true } });
+  await e.index.touch(f.id);
+  assert.equal(e.desk.getDirective(f.id, sent.body.id).status, 'claimed', 'hook points of the human\'s turn, the transcript not written yet');
+  f.tick(20_000).prompt('README 오타만 고쳐줘').end('고쳤습니다.');
+  e.rewrite();
+  await e.index.scan();
+  assert.equal(e.desk.getDirective(f.id, sent.body.id).status, 'claimed', 'not woken: the page would say the words went by waking');
+  e.clock.t += 61_000;
+  await e.index.touch(f.id);
+  assert.equal(e.desk.getDirective(f.id, sent.body.id).status, 'unconfirmed');
+});

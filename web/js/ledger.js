@@ -171,10 +171,10 @@ function wakesOn(v) {
 
 /**
  * Whether waking would reach a session were the policy on: hooked, not headless, its process seen alive, resting, and its
- * Claude Code known to be new enough (the row's `version`, the transcript's) — what src/core/wake.js wakeState asks
- * before it looks for a waiter. Only such a session's composer says that waking is off (the lead's rule for wake.why.off:
- * not a working, a closed or a headless one — D80, D100 —, nor one turning the key on would only tell it is too old, or
- * whose version is not known: then nothing is said).
+ * Claude Code known to be new enough (the row's `version`: the one wakeState judged, Index.versionOf) — what
+ * src/core/wake.js wakeState asks before it looks for a waiter. Only such a session's composer says that waking is off
+ * (the lead's rule for wake.why.off: not a working, a closed or a headless one — D80, D100 —, nor one turning the key on
+ * would only tell it is too old, or whose version is not known: then nothing is said).
  */
 function wakeApplies(s) {
   const alive = s.alive === true || (s.alive === undefined && s.live === true);

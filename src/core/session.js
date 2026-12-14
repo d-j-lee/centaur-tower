@@ -4,6 +4,7 @@ import { normalize } from './normalize.js';
 import { northStarOf, runsLocally, slashAfter } from './northstar.js';
 import { keptId, sealOf, sealed } from './redact.js';
 import { namesLargeWindow } from './metrics.js';
+import { tailOpenOf } from './status.js';
 import { VERIFYING, analyzeCommand, changedAfter, checkOf } from './shell.js';
 import { asText, clip, countLines, firstLine, headline, isScratchPath, relPath, resolveDots } from './text.js';
 import { AGENT_TOOLS, EDIT_TOOLS, FILE_TOOLS, SHELL_TOOLS, checkOutput, describeTool, filePathOf, isObj, toolClass } from './tools.js';
@@ -539,12 +540,6 @@ function onAssistant(s, rec) {
   s.lastAssistantTs = rec.ts ?? s.lastTs;
 }
 
-/**
- * Whether the main turn has not ended: calls still waiting, or the last record one that the model has not answered (a
- * prompt, a wake, a tool result, a call). The rule src/core/status.js reads a turn's open tail by.
- */
-const turnRunning = (s) => s.pending.size > 0 || s.last.kind === 'prompt' || s.last.kind === 'wake' || s.last.kind === 'tool_result' || (s.last.kind === 'assistant' && s.last.stop === 'tool_use');
-
 function onPrompt(s, rec, t) {
   // A wake's reminder (normalize marks it, isWakeText; never the human's prompt), whatever record it came in (W4 A3): the
   // directives it hands over were delivered, and the story tells them from here, each in full — the text below is cut at
@@ -561,7 +556,7 @@ function onPrompt(s, rec, t) {
   // A wake's reminder that came as context (a queued command, a meta record, a hook's output) goes into the turn that has
   // not ended, if one has not; once that turn has ended — and always as a record that opens a turn — it opens the tower's
   // (W4 A4: whether the turn ended, not whether there is one). A message the human typed mid-turn stays in the turn.
-  const queued = rec.woke === true ? rec.queued === true && turnRunning(s) : rec.queued === true;
+  const queued = rec.woke === true ? rec.queued === true && tailOpenOf(s) : rec.queued === true;
   const text = clip(shown(s, rec.text), TEXT_KEEP);
   const ev = { k: 'P', l: rec.line, t, text, human: rec.human, mode: rec.mode, queued, ...(rec.command ? { slash: true } : {}) };
   if (handed) Object.assign(ev, { woke: true, directives: handed.map((d) => ({ id: kept(s, d.id, WORD_KEEP), text: clip(shown(s, d.text), TEXT_KEEP) })) });

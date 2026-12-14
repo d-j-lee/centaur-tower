@@ -80,8 +80,15 @@ function reportedCut(s, ctx) {
   const interruptedAt = finite(ctx?.hook?.interruptedAt) && ctx.hook.interruptedAt >= (s.lastTs ?? 0) ? ctx.hook.interruptedAt : null;
   return tailOpenOf(s) && interruptedAt !== null ? interruptedAt : null;
 }
-/** Whether the turn's tail is open: calls still waiting, or a turn not yet answered. */
-const tailOpenOf = (s) => s.pending.size > 0 || s.last.kind === 'prompt' || s.last.kind === 'wake' || s.last.kind === 'tool_result' || (s.last.kind === 'assistant' && s.last.stop === 'tool_use');
+/**
+ * Whether the main turn's tail is open — the turn has not ended: calls still waiting, or the last record one the model
+ * has not answered (a prompt, a wake, a tool result, a call). The one rule for it: the session model files a wake's
+ * reminder by it (src/core/session.js), and the index asks it of reports (src/store/index.js reportsMatter).
+ */
+export const tailOpenOf = (s) => {
+  const last = s.last ?? {};
+  return s.pending.size > 0 || last.kind === 'prompt' || last.kind === 'wake' || last.kind === 'tool_result' || (last.kind === 'assistant' && last.stop === 'tool_use');
+};
 
 /**
  * The session as inferStatus() reads it: with a cut only the Interrupt report says, as though Claude Code had recorded it

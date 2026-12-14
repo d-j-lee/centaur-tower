@@ -604,6 +604,53 @@ test('the history keeps woken items as finished ones: past HISTORY the oldest go
   assert.ok(!list.includes(woken[0]) && !list.includes(woken[1]));
 });
 
+test('a wake still on its way is not woken by the human\'s own turn: their prompt\'s hook point, or a turn the transcript says a prompt opened, since the hand-over says nothing of the wake (FA-N1)', async () => {
+  const handed = () => {
+    const e = env();
+    const { poll } = armed(e);
+    e.clock.t += 1;
+    const d = now(e);
+    e.desk.authorizeWake(SID, d.id, { rev: d.rev });
+    e.desk.tryWake(SID, { resting: true, turnTs: 1_000 });
+    return { e, d, poll };
+  };
+  // The human typed (UserPromptSubmit) after the hand-over: neither that hook point, the tool calls of their turn after
+  // it, nor their turn's answer is the woken turn — even with the waiter's word, which it writes for every hand-over.
+  const typed = handed();
+  await typed.poll;
+  typed.e.clock.t += 20_000;
+  typed.e.desk.noteHookPoint(SID, 'UserPromptSubmit');
+  typed.e.desk.noteHookPoint(SID, 'PreToolUse');
+  typed.e.desk.confirmWake(SID, { woke: new Set([typed.d.id]), turnTs: 1_000, resting: false });
+  assert.equal(typed.e.desk.getDirective(SID, typed.d.id).status, 'claimed', 'hook points of the human\'s turn');
+  typed.e.desk.confirmWake(SID, { woke: new Set([typed.d.id]), turnTs: 3_000, openTs: 2_500, resting: false });
+  assert.equal(typed.e.desk.getDirective(SID, typed.d.id).status, 'claimed', 'their turn\'s answer');
+  // It stays for the human to send again: unconfirmed once the session rests again past the confirm time.
+  typed.e.clock.t += WAKE_CONFIRM_MS;
+  typed.e.desk.confirmWake(SID, { woke: new Set([typed.d.id]), turnTs: 3_000, openTs: 2_500, resting: true });
+  assert.equal(typed.e.desk.getDirective(SID, typed.d.id).status, 'unconfirmed');
+  // A turn a record opened after the hand-over's mark (a prompt, a notification) explains a newer answer, hook points
+  // of that turn included.
+  const opener = handed();
+  await opener.poll;
+  opener.e.clock.t += 1;
+  opener.e.desk.noteHookPoint(SID, 'PreToolUse');
+  opener.e.desk.confirmWake(SID, { woke: new Set([opener.d.id]), turnTs: 3_000, openTs: 2_500, resting: false });
+  assert.equal(opener.e.desk.getDirective(SID, opener.d.id).status, 'claimed');
+  // The woken turn itself, as before: no human prompt and no opener since the mark — a tool call of that turn, or its
+  // answer, makes the item woken (inferred).
+  const woke = handed();
+  await woke.poll;
+  woke.e.clock.t += 1;
+  woke.e.desk.noteHookPoint(SID, 'PreToolUse');
+  woke.e.desk.confirmWake(SID, { woke: new Set([woke.d.id]), turnTs: 1_000, openTs: 500, resting: false });
+  assert.equal(woke.e.desk.getDirective(SID, woke.d.id).status, 'woken', 'a hook point of the woken turn');
+  const answered = handed();
+  await answered.poll;
+  answered.e.desk.confirmWake(SID, { woke: new Set([answered.d.id]), turnTs: 3_000, openTs: 500, resting: false });
+  assert.equal(answered.e.desk.getDirective(SID, answered.d.id).status, 'woken', 'its answer');
+});
+
 test('an unconfirmed wake comes to woken once the turn shows after all — the waiter\'s word and a newer turn — and to delivered by its marker (F2, W4-WAKE-2)', async () => {
   const e = env();
   const { poll } = armed(e);

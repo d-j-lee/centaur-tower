@@ -294,6 +294,7 @@ export class Desk {
     this.wakeHandWaits = new Map();     // session → hand-overs waiting for its waiter's next poll
     this.wakeHands = new Map();         // session → when it was woken (the desk's clock), the newest last: the streak
     this.wakeOpened = new Map();        // session → when a main hook point other than Stop last came (the desk's clock)
+    this.wakeTyped = new Map();         // session → when the human's prompt (UserPromptSubmit) last came (the desk's clock)
     this.stopEnds = new Map();          // session → { endKey, continued, stopActive, at }: its last Stop's key, whether it continued the turn (C17), and whether it followed one
     this.notes = new Notes({ state, clock, readOnly });
     this.stamps = new Map();            // read-only: what each journal was when last read (reread())
@@ -1615,14 +1616,20 @@ export class Desk {
   }
 
   /**
-   * A hook point of the session's main turn other than its Stop: a turn after the Stop its waiter came from — the human
-   * typed, Claude Code opened one, the woken turn itself (review-wake 2). The waiter closes (`turn_started`, or `woke` for
-   * one already handed), and a wake handed before now has a sign of its turn (confirmWake). @returns {boolean} whether a waiter closed
+   * A hook point of the session's main turn other than its Stop (`via`, the hook event): a turn after the Stop its waiter
+   * came from — the human typed, Claude Code opened one, the woken turn itself (review-wake 2). The waiter closes
+   * (`turn_started`, or `woke` for one already handed), and a wake handed before now has a sign of its turn
+   * (confirmWake) — unless the human's prompt (UserPromptSubmit) came since the hand-over (FA-N1).
+   * @returns {boolean} whether a waiter closed
    */
-  noteHookPoint(sessionId) {
-    this.wakeOpened.delete(sessionId);
-    this.wakeOpened.set(sessionId, this.clock());
-    if (this.wakeOpened.size > MAX_PROMPTS) this.wakeOpened.delete(this.wakeOpened.keys().next().value);
+  noteHookPoint(sessionId, via = null) {
+    const at = this.clock();
+    for (const [map, yes] of [[this.wakeOpened, true], [this.wakeTyped, via === 'UserPromptSubmit']]) {
+      if (!yes) continue;
+      map.delete(sessionId);
+      map.set(sessionId, at);
+      if (map.size > MAX_PROMPTS) map.delete(map.keys().next().value);
+    }
     // The session's last Stop report is now followed by a newer turn: a waiter of that Stop that arms after this is not
     // left waiting (armWake, W4-WAKE-1). The order the two came in, not their times.
     const end = this.stopEnds.get(sessionId);
@@ -1662,11 +1669,12 @@ export class Desk {
    * than at the hand-over (`turnTs`, the transcript's clock against itself) or a hook point of the main session since; no
    * sign of either, the session resting again and WAKE_CONFIRM_MS gone by — unconfirmed, for the human to send again,
    * never by itself. A marker seen delivers it, here or not (observeDelivered).
-   * An unconfirmed one comes to woken only on the transcript's sign of the woken turn itself (F2, FA-2): the waiter's
-   * word — which it writes for every hand-over, acted on or not — and a newer answer than at the hand-over that no
-   * record the transcript names opened since (`openTs`: the newest record that opened a turn, src/core/session.js
-   * lastTurnOpenTs — the human's prompt, a notification; a wake's own reminder delivers by its marker instead). A hook
-   * point alone (the human's UserPromptSubmit) is no such sign. The times are the transcript's, compared with each other.
+   * The waiter's word is written for every hand-over, acted on or not, so the turn must be the woken one (FA-2, FA-N1):
+   * no record the transcript names opened a turn since the hand-over's mark (`openTs`: the newest record that opened a
+   * turn, src/core/session.js lastTurnOpenTs — the human's prompt, a notification; a wake's own reminder delivers by
+   * its marker instead), and the human's prompt (UserPromptSubmit, noteHookPoint) did not come since the hand-over: their
+   * own turn's hook points and answer say nothing of the wake. An unconfirmed one comes to woken only on the newer answer
+   * (F2), never on a hook point alone. The transcript's times are compared with each other, the desk's with the desk's.
    * @param {{woke?:Set<string>, turnTs?:number|null, openTs?:number|null, resting?:boolean}} o
    * @returns {boolean} whether anything changed
    */
@@ -1679,9 +1687,11 @@ export class Desk {
       if (d.via !== 'Wake' || (d.status !== 'claimed' && d.status !== 'unconfirmed')) continue;
       const handedTurnTs = Number.isFinite(d.wakeTurnTs) ? d.wakeTurnTs : null;
       const late = d.status === 'unconfirmed';
-      if (late && Number.isFinite(openTs) && (handedTurnTs === null || openTs > handedTurnTs)) continue;
-      const opened = !late && (this.wakeOpened.get(sessionId) ?? -Infinity) > d.claimedAt;
-      const verdict = wakeConfirm({ marked: false, woke: woke.has(d.id), handedTurnTs, turnTs, opened, resting, handedAt: d.claimedAt, now });
+      const explained = (Number.isFinite(openTs) && (handedTurnTs === null || openTs > handedTurnTs)) || (this.wakeTyped.get(sessionId) ?? -Infinity) > d.claimedAt;
+      if (late && explained) continue;
+      // Another turn explains what shows: no sign of the woken one, and only the confirm time may still say unconfirmed.
+      const opened = !late && !explained && (this.wakeOpened.get(sessionId) ?? -Infinity) > d.claimedAt;
+      const verdict = wakeConfirm({ marked: false, woke: !explained && woke.has(d.id), handedTurnTs, turnTs, opened, resting, handedAt: d.claimedAt, now });
       if (verdict === 'woken') { d.status = 'woken'; changed = true; }
       else if (verdict === 'unconfirmed' && d.status === 'claimed') { d.status = 'unconfirmed'; delete d.wakeAt; delete d.wakeAck; changed = true; }
     }

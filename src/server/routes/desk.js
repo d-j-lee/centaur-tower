@@ -475,7 +475,7 @@ function hookRoutes() {
           // Whether this Stop itself followed a continuation (stop_hook_active): what tells it from a waiter's Stop of the same words.
           stopActive: typeof body.stopActive === 'boolean' ? body.stopActive : null,
         });
-      } else if (!agentId && NEWER_TURN.has(via) && typeof desk.noteHookPoint === 'function') wakeClosed = desk.noteHookPoint(id);
+      } else if (!agentId && NEWER_TURN.has(via) && typeof desk.noteHookPoint === 'function') wakeClosed = desk.noteHookPoint(id, via);
       if (directives.length || held.length || stop || ended || restEnded || wakeClosed) ctx.broadcast('change', { ids: [id] });
       return { status: 200, body: { directives, northStar: star, watching: desk.watching(), held, control: { stop } } };
     },

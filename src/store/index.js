@@ -14,7 +14,7 @@ import { envOf, outputBytes, outputOf } from './workspace.js';
 import { intakeApplies } from '../core/intake.js';
 import { createSession, cwdAt, ingestLine, sessionTitle, tally } from '../core/session.js';
 import { buildStory } from '../core/story.js';
-import { TIMING, asRead, backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
+import { TIMING, asRead, backgroundOpen, inferStatus, promptAnswered, tailOpenOf } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
 import { coversTree, evidenceFor, inTree, otherCheckout } from '../core/evidence.js';
 import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
@@ -994,8 +994,7 @@ export class Index extends EventEmitter {
     const last = s.last ?? {};
     const limit = last.kind === 'assistant' && last.rateLimited === true && s.rateLimit ? s.rateLimit : null;
     if (limit && now - Math.max(s.lastTs ?? 0, Number.isFinite(limit.resetsAt) ? limit.resetsAt : 0) < TIMING.parkMs) return true;
-    const tailOpen = s.pending.size > 0 || last.kind === 'prompt' || last.kind === 'wake' || last.kind === 'tool_result' || (last.kind === 'assistant' && last.stop === 'tool_use');
-    if (tailOpen && now - (s.lastTs ?? 0) < TIMING.blockedMs) return true;
+    if (tailOpenOf(s) && now - (s.lastTs ?? 0) < TIMING.blockedMs) return true;
     if (e.hook.elicitSince !== null) return true;
     // A subagent's permission prompt or its MCP server's dialog comes on this session's events with nothing new in the main
     // transcript, whose turn may be long over (D86): watched while a subagent is not done (the ones agentsMoved() looks
@@ -1727,10 +1726,13 @@ export class Index extends EventEmitter {
       // detail carries this same field).
       resume: { command: `claude --resume ${e.id}`, cwd: s.cwdNow ?? s.cwd },
       // Key metadata: the permission mode the human last prompted under (unless the default), when that was, the
-      // Claude Code that wrote the transcript, and the checkout by the name a person knows it. When is the human's prompt,
+      // Claude Code it runs, and the checkout by the name a person knows it. When is the human's prompt,
       // never a woken turn's words (humanPromptTs, I6): the page's chain note and "since" count from it as the desk's
       // release guard counts from facts() (lesson 9).
-      mode: s.promptMode && s.promptMode !== 'default' ? s.promptMode : null, lastPromptTs: this.humanPromptTs(e), version: s.version,
+      mode: s.promptMode && s.promptMode !== 'default' ? s.promptMode : null, lastPromptTs: this.humanPromptTs(e),
+      // The Claude Code it runs, the version its wake is judged by (versionOf): the page reads it to know whether "waking is
+      // off" applies to this session (web/js/ledger.js wakeApplies, FB-1).
+      version: this.versionOf(e),
       jobs: jobCounts(jobs),
       // The cost as Claude Code's status line counts it while it speaks for the running session (live); else the
       // transcript's own record, else the last one the status line reported — neither of them live.
@@ -2100,7 +2102,7 @@ export class Index extends EventEmitter {
       hookErrorsGrew: this.hookErrorsGrew(),
       // How far the next compaction is, read from the session's history (D66): beside the context, never instead of it.
       compaction: summary.context?.compaction ?? null,
-      file: this.fileOf(e), version: s.version, lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
+      file: this.fileOf(e), lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
       intents: s.intents, story: this.storyOf(s),
       files: this.filesOf(s),
       commands: s.commands, agents, tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,

@@ -718,9 +718,14 @@ test('the version a wake is judged by is the running process\'s (registry), befo
   assert.equal(e.index.registry.get(f.id).version, '2.1.346');
   assert.equal(e.index.wakeArmFacts(f.id).version, '2.1.346');
   assert.equal(rowOf(e.index, f.id).wake.why, 'not_armed', 'not old_claude: the process that runs is new enough');
+  // The row says the version its wake was judged by (FB-1): the page reads row.version to know whether "waking is off"
+  // applies (web/js/ledger.js wakeApplies), and the detail inherits it.
+  assert.equal(rowOf(e.index, f.id).version, '2.1.346');
+  assert.equal((await e.index.detail(f.id)).version, '2.1.346');
   const g = fake({ version: '2.1.340' }).prompt('go').end('done').live('idle', { version: undefined });
   const e2 = await wakeIndex([g]);
   assert.deepEqual([rowOf(e2.index, g.id).wake.why, rowOf(e2.index, g.id).wake.vars], ['old_claude', { v: '2.1.340' }]);
+  assert.equal(rowOf(e2.index, g.id).version, '2.1.340', 'no live version: the transcript\'s');
 });
 
 test('arming facts: known, headless, the version, and the transcript\'s last assistant record and human prompt as read now', async () => {
