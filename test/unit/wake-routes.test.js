@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { fake, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
-import { Desk } from '../../src/store/desk.js';
+import { Desk, WAKE_SETTLE_MS } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower, loadRoutes } from '../../src/server/http.js';
 import { routes as wakeRoutes, WAKE_HARD_SEC as ROUTE_HARD_SEC, POLL_MS as ROUTE_POLL_MS } from '../../src/server/routes/wake.js';
@@ -347,12 +347,14 @@ test('the arm\'s race (lesson 10): the Stop\'s own last record, not read yet whe
   e.clock.t += 2_000;
   await e.index.scan();
   assert.notEqual(e.desk.wakeOf(f.id).waiter, null, 'still waiting: the record it ended on is no newer turn');
-  // Against the order: armed with the facts as last scanned, the same record reads as a newer turn and closes it.
+  // Against the order: armed with the facts as last scanned, the same record is the Stop's own answer only within the
+  // settle time (WAKE_SETTLE_MS); a next look that comes later reads it as a newer turn and closes the waiter.
   const g = fake({ version: '2.1.346' }).prompt('README를 고쳐줘').say('고치는 중입니다.').live('idle');
   const e2 = await towerEnv(t, [g]);
   g.tick(4_000).end('고쳤습니다.');
   e2.rewrite();
   e2.desk.armWake({ sessionId: g.id, waiter: hex(), endsOnQuestion: false, endKey: null, background: 0, ppid: 7100, pid: 7101, hardSec: 43_500 }, { ...e2.index.wakeArmFacts(g.id), policy: ON });
+  e2.clock.t += WAKE_SETTLE_MS;
   await e2.index.scan();
   assert.equal(e2.desk.wakeOf(g.id).last?.outcome, 'turn_started');
 });

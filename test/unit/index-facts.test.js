@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { fake, tmpDir, T0 } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
-import { Desk } from '../../src/store/desk.js';
+import { Desk, WAKE_SETTLE_MS } from '../../src/store/desk.js';
 import { Index, SYNTHETIC_EVENTS } from '../../src/store/index.js';
 import { glanceEntries } from '../../src/core/fleet.js';
 import { autoContinueReader, useManagedSettingsDir } from '../../src/store/claudeSettings.js';
@@ -747,6 +747,37 @@ test('a newer turn in the transcript closes the waiter (turn_started): an assist
   await e.index.scan();
   assert.deepEqual(await poll, { exit: 'turn_started' });
   assert.equal(e.desk.wakeOf(f.id).last.outcome, 'turn_started');
+});
+
+test('the Stop\'s own last answer, written after its waiter armed, is no newer turn: within the settle time an answer alone moves the waiter\'s mark; a human prompt still closes it, and past that time an answer does', async () => {
+  // Armed while the turn's last answer is not on disk yet (Claude Code may write it after its Stop hooks start).
+  const f = fake({ version: '2.1.346' }).prompt('README를 고쳐줘').say('고치는 중입니다.').live('idle');
+  const e = await wakeIndex([f]);
+  const { waiter } = e.arm(f);
+  const poll = e.desk.pollWake(waiter, 25_000, { policy: e.state.config() });
+  const armedTs = e.desk.wakeWaiters.get(waiter).turnTs;
+  f.tick(300).end('고쳤습니다.');
+  e.rewrite();
+  e.clock.t += 1_000;
+  await e.index.scan();
+  assert.notEqual(e.desk.wakeOf(f.id).waiter, null, 'still waiting: that is the answer its Stop ended on');
+  assert.ok(e.desk.wakeWaiters.get(waiter).turnTs > armedTs, 'and the waiter\'s mark is that answer now');
+  // Past the settle time an answer alone is a newer turn (one Claude Code opened itself).
+  e.clock.t += WAKE_SETTLE_MS;
+  f.tick(10_000).say('알림을 받았습니다.');
+  e.rewrite();
+  await e.index.scan();
+  assert.deepEqual(await poll, { exit: 'turn_started' });
+  // Within the settle time a human prompt closes it at once.
+  const g = resting();
+  const e2 = await wakeIndex([g]);
+  const w2 = e2.arm(g);
+  const poll2 = e2.desk.pollWake(w2.waiter, 25_000, { policy: e2.state.config() });
+  g.tick(300).prompt('하나 더 고쳐줘').say('네.');
+  e2.rewrite();
+  e2.clock.t += 500;
+  await e2.index.scan();
+  assert.deepEqual(await poll2, { exit: 'turn_started' });
 });
 
 test('the waiter\'s woke ids are kept per session: woke then the next waiter\'s armed in one read still confirms the wake (review-wake 6)', async () => {

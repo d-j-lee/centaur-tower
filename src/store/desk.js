@@ -91,6 +91,12 @@ const WAKE_CLOSED_KEPT = 256;
 const WAKE_HANDED_KEEP_MS = WAKE_CONFIRM_MS;
 /** How long the Stop that continued a turn is remembered for its waiter (C17) — a bound on two parallel processes, not a judgement. */
 const WAKE_END_MS = 60_000;
+/**
+ * How long after a waiter arms an assistant record alone is still read as its Stop's own last answer, not a newer turn:
+ * Claude Code starts the Stop's hooks, and so the waiter, perhaps before that record is on disk (not measured). A bound on
+ * a write racing a process start, not a judgement; a human prompt is a newer turn at any time.
+ */
+export const WAKE_SETTLE_MS = 5_000;
 /** The callers one session's hand-over may have waiting for its waiter's next poll at once. */
 const WAKE_HAND_WAITERS = 16;
 /** Hand-overs remembered per session, for the streak. */
@@ -1602,6 +1608,19 @@ export class Desk {
     this.wakeOpened.set(sessionId, this.clock());
     if (this.wakeOpened.size > MAX_PROMPTS) this.wakeOpened.delete(this.wakeOpened.keys().next().value);
     return this.wakeTurnStarted(sessionId);
+  }
+
+  /**
+   * The index saw an assistant record newer than the waiter's mark and no newer human prompt. Within WAKE_SETTLE_MS of
+   * arming, a waiting waiter takes it for its Stop's own last answer written late, and that record becomes its mark;
+   * otherwise it is a newer turn (wakeTurnStarted). `turnTs` is the transcript's clock, compared only with itself.
+   * @returns {boolean} whether the waiter took it as its own (nothing closed)
+   */
+  wakeLateAnswer(sessionId, turnTs) {
+    const w = this.liveWaiter(sessionId);
+    if (!w || w.status !== 'waiting' || !Number.isFinite(turnTs) || this.clock() - w.armedAt >= WAKE_SETTLE_MS) return false;
+    w.turnTs = turnTs;
+    return true;
   }
 
   /** The index saw a newer turn in the transcript than the one the waiter's Stop ended: it closes. @returns {boolean} */

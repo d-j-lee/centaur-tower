@@ -1942,7 +1942,8 @@ export class Index extends EventEmitter {
     const promptTs = this.humanPromptTs(e);
     const newer = (now, then) => now !== null && (then === null || now > then);
     let changed = false;
-    if (w && (newer(turnTs, w.turnTs) || newer(promptTs, w.promptTs))) changed = desk.wakeTurnStarted(e.id) || changed;
+    // A human prompt is a newer turn at once. An answer alone may be the waiter's own Stop's, written after it armed.
+    if (w && (newer(promptTs, w.promptTs) || (newer(turnTs, w.turnTs) && !desk.wakeLateAnswer(e.id, turnTs)))) changed = desk.wakeTurnStarted(e.id) || changed;
     if (handed) {
       let rests = false;
       try { rests = resting(inferStatus(s, this.statusCtx(e, this.agentRows(e)))); } catch { rests = false; }
