@@ -744,6 +744,72 @@ test('gate: Windows spellings of a recursive delete (0.5.1): cmd\'s glued switch
   }
 });
 
+test('gate: what PowerShell and cmd do not read as commands is all that is skipped: block comments, braced names, the stop-parsing token, cmd\'s own quoting, switches and if/for prefixes', () => {
+  const rows = [
+    // [tool, command, rule or null]
+    // PowerShell's block comment `<# … #>` begins wherever a token may begin and runs to the next `#>` (an unclosed one to the end);
+    // an apostrophe in it opens nothing. Inside a word `<`, `>` and `#` are characters (about_Parsing: special only at a token's start).
+    ['PowerShell', "<#\nDon’t run twice\n#>\nRemove-Item -Recurse -Force src\nWrite-Output 'done'", 'recursive-delete'],
+    ['PowerShell', "<#\nIt’s the cleanup\n#>\ngit push -f\n# that’s all", 'force-push'],
+    ['PowerShell', "<#\nDon't run twice\n#>\nRemove-Item -Recurse -Force src\nWrite-Output 'done'", 'recursive-delete'],
+    ['PowerShell', '<# cleanup #> Remove-Item -Recurse -Force src', 'recursive-delete'], ['PowerShell', 'Write-Output 1 <# x #> ; Remove-Item src -Recurse', 'recursive-delete'],
+    ['PowerShell', 'Write-Output a<# ; Remove-Item -Recurse -Force src', 'recursive-delete'], ['PowerShell', 'Write-Output a>#; Remove-Item -Recurse -Force src', 'recursive-delete'],
+    ['PowerShell', 'Write-Output x <# Remove-Item -Recurse -Force src', null],
+    ['PowerShell', '<#\n.SYNOPSIS\n  Don’t delete anything; it’s a dry run\n#>\nGet-ChildItem src', null], ['PowerShell', '<# git push -f #> git status', null],
+    ['PowerShell', 'Remove-Item -Recurse -Force node_modules <# it’s rebuilt #>', null], ['PowerShell', 'Remove-Item -Recurse node_modules *> $null', null],
+    // `${…}` is one name up to its `}`, quotes and all, at the top level and in a double-quoted string
+    ['PowerShell', '${a’b} = 1; git push -f; ${c’d}', 'force-push'], ['PowerShell', '"${a"}"; Remove-Item -Recurse -Force src; "x"', 'recursive-delete'],
+    ['PowerShell', 'Write-Output ${env:PATH}', null], ['PowerShell', 'Write-Output "${env:USERPROFILE}’s files"', null],
+    // after a bare `--%` PowerShell hands the rest of the line to the program as written, up to a newline or a `|` outside double quotes
+    ['PowerShell', 'cmd --% /c echo ’ & git push -f & echo ’', 'force-push'], ['PowerShell', 'cmd /c --% "echo a | rd /s /q src"', 'recursive-delete'],
+    ['PowerShell', 'git push --% "--force"', 'force-push'], ['PowerShell', 'icacls x --% /grant a:(F) && Remove-Item -Recurse -Force src', 'recursive-delete'],
+    ['PowerShell', 'cmd --% /c echo a | Remove-Item -Recurse -Force src', 'recursive-delete'],
+    ['PowerShell', 'icacls X:\\VMS --% /grant Dom\\HVAdmin:(CI)(OI)F', null], ['PowerShell', 'cmd --% /c echo "a|b"', null], ['PowerShell', 'cmd /c --% echo it’s fine; ok', null],
+    ['PowerShell', 'git log --% --format="%H %s"', null],
+    // cmd quotes only with `"`, escapes with `^`, and has no `'`, `\` escapes, backticks or `#` comments; `;` separates words, not commands
+    ['PowerShell', 'cmd /c "echo #x & rd /s /q src"', 'recursive-delete'], ['PowerShell', 'cmd /c "echo it\'s & rd /s /q src & echo \'x"', 'recursive-delete'],
+    ['Bash', 'cmd //c "echo #x & rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "echo it\'s & rd /s /q src & echo \'x"', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "robocopy empty node_modules/a\\..\\.. /MIR"', 'recursive-delete'], ['Bash', 'cmd //c \'echo "a\\" & rd /s /q src & echo "\'', 'recursive-delete'],
+    ['Bash', 'cmd //c \'echo ` & rd/s/q src & echo `\'', 'recursive-delete'], ['PowerShell', 'cmd /c "r^d /s /q src"', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "echo a | echo b ^& rd /s /q src"', 'recursive-delete'], ['PowerShell', 'cmd /c "rd /s/q node_modules;src"', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "rd /s/q node_modules\\.cache"', null], ['Bash', 'cmd //c "dir \\"C:\\\\Users\\\\me\\\\it\'s mine\\" & echo #done"', null],
+    ['Bash', 'cmd //c "rd /s /q \\"node_modules\\\\it\'s\\""', null], ['PowerShell', 'cmd /c "echo it’s 100% ^& done"', null],
+    // cmd's own switches before /c, /k or /r, one slash or two; quotes around the whole line are cmd's to take off
+    ['Bash', 'cmd /d /s /c "rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd.exe /d /c "rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //d //s //c "rd /s /q src"', 'recursive-delete'],
+    ['PowerShell', 'cmd /s /c "rd /s /q src"', 'recursive-delete'], ['PowerShell', 'cmd --% /c rd /s /q src', 'recursive-delete'], ['Bash', 'cmd /e:on /v:off /c "rd /s /q src"', 'recursive-delete'],
+    ['Bash', 'cmd /d/c "rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd /r "rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c \'"rd /s /q src"\'', 'recursive-delete'],
+    ['Bash', 'cmd /d /c "rd /s /q node_modules"', null], ['Bash', 'cmd /?', null],
+    // cmd's `if [/i] [not] <condition>` and `for … do` stand before the command they run
+    ['PowerShell', 'cmd /c "if exist src rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "if exist src rmdir /s /q src"', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "if not exist x rd /s /q src"', 'recursive-delete'], ['PowerShell', 'cmd /c "for %d in (src) do rd /s/q %d"', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "if exist src (rd /s/q src)"', 'recursive-delete'], ['PowerShell', 'cmd /c \'if "%X%"=="" rd /s /q src\'', 'recursive-delete'],
+    ['Bash', 'cmd //c "if /i not a==b rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "if %errorlevel% equ 0 rd /s /q src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "if a == b rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "if exist x (echo x) else rd /s /q src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "for /f %a in (\'rd /s /q src\') do echo %a"', 'recursive-delete'], ['Bash', 'cmd //c "if defined X if exist src rd/s/q src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "if exist node_modules rd /s /q node_modules"', null], ['Bash', 'cmd //c "for %f in (*.log) do echo %f"', null],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  // the words the rules read
+  const argv = (command, shell) => splitCommand(command, { shell }).map((s) => s.argv);
+  assert.deepEqual(argv('<# a’b #> git push -f', 'powershell'), [['git', 'push', '-f']]);
+  assert.deepEqual(argv('${a b} = 1', 'powershell'), [['${a b}', '=', '1']]);
+  assert.deepEqual(argv('git push --% "--force" x\\"y', 'powershell'), [['git', 'push', '--%', '--force', 'x"y']]);   // what the program's C runtime makes of it
+  assert.deepEqual(argv('cmd --% /c echo "a | b" ; x', 'powershell'), [['cmd', '--%', '/c', 'echo', '"a', '|', 'b"', ';', 'x'], ['echo', 'a | b', 'x']]);   // cmd: the line as written
+  assert.deepEqual(argv('cmd /c "if exist src rd /s /q src"', 'powershell').at(-1), ['rd', '/s', '/q', 'src']);
+  assert.deepEqual(argv('cmd /c "for %d in (src) do @rd/s/q %d"', 'powershell').at(-1), ['rd', '/s/q', '%d']);
+  // long lines of each are read in time linear in their length
+  const shapes = (n) => ({ comments: ['PowerShell', `${'<# a’b #> '.repeat(n / 10)}git push -f`, 'force-push'], open: ['PowerShell', `git status ${'<# '.repeat(n / 3)}`, null],
+    braced: ['PowerShell', `${'${a’b} '.repeat(n / 7)}; git push -f`, 'force-push'], unbraced: ['PowerShell', `${'${a '.repeat(n / 4)}; git push -f`, 'force-push'],
+    verbatim: ['PowerShell', `cmd --% /c ${'echo "a|b" & '.repeat(n / 13)}rd /s /q src`, 'recursive-delete'], cmdline: ['Bash', `cmd //c "${'if exist a '.repeat(n / 11)}rd /s /q src"`, 'recursive-delete'] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
 test('gate: a path step of dots and spaces is no rebuildable target: Windows trims them, so `node_modules\\.. ` is the project (answer.js\'s TRIMMED keeps such steps out too)', () => {
   for (const [tool, command] of [['PowerShell', 'Remove-Item -Recurse -Force "node_modules\\.. "'], ['PowerShell', 'Remove-Item -Recurse -Force "node_modules\\.. \\.. "'],
     ['PowerShell', 'Remove-Item -Recurse "node_modules\\..."'], ['PowerShell', 'Remove-Item -Recurse "node_modules\\. .\\x"'], ['Bash', "rm -rf 'node_modules/.. '"], ['Bash', 'rm -rf node_modules/...'],
