@@ -297,6 +297,43 @@ test('a newer turn closes the waiter: a hook point of the main session (the huma
   assert.deepEqual((await w.poll).body, { exit: 'turn_started' });
 });
 
+test('every other hook point of the main turn closes the waiter too (review-wake 2): a tool batch, a tool call, a permission check, an interrupt, the gate\'s request — no subagent\'s', async (t) => {
+  for (const via of ['PostToolBatch', 'PreToolUse', 'PermissionRequest', 'Interrupt']) {
+    const f = resting();
+    const e = await towerEnv(t, [f]);
+    const w = await e.ready(f);
+    const ended = via === 'Interrupt' ? { ended: { by: 'interrupt', source: 'user' } } : {};
+    await e.hook('POST', '/hook/context', { sessionId: f.id, via, agentId: 'agent-7', want: { directives: true }, ...ended });
+    assert.notEqual(e.desk.wakeOf(f.id).waiter, null, `${via} of a subagent is no new turn of the session`);
+    await e.hook('POST', '/hook/context', { sessionId: f.id, via, want: { directives: true, control: true }, ...ended });
+    assert.deepEqual((await w.poll).body, { exit: 'turn_started' }, via);
+  }
+  // The gate files its request from a turn at work (nobody watches here: it is withdrawn at once, and the waiter still goes).
+  const f = resting();
+  const e = await towerEnv(t, [f]);
+  const w = await e.ready(f);
+  const gate = { sessionId: f.id, tool: 'Bash', command: 'git push -f', rule: 'force-push', timeoutSec: 60 };
+  assert.equal((await e.hook('POST', '/hook/approval', { ...gate, agentId: 'agent-7' })).status, 200);
+  assert.notEqual(e.desk.wakeOf(f.id).waiter, null, 'a subagent\'s gate request is no new turn of the session');
+  assert.equal((await e.hook('POST', '/hook/approval', gate)).status, 200);
+  assert.deepEqual((await w.poll).body, { exit: 'turn_started' });
+  assert.equal(e.index.wakeFor(f.id).why, 'not_armed');
+});
+
+test('moved, as the waiter asks (review-wake 20): a waiter whose Claude Code process the registry names for another session is closed by its poll', async (t) => {
+  const f = resting();
+  const g = resting().live('idle', { pid: 7123 });
+  const e = await towerEnv(t, [f, g]);
+  // After /clear the process runs g; the old session's waiter arms with it as its parent (no other waiter names it yet).
+  const armed = await e.arm(f, { ppid: 7123 });
+  assert.equal(armed.status, 201, armed.text);
+  assert.deepEqual((await e.poll(armed.waiter, 10)).body, { exit: 'moved' });
+  assert.equal(e.index.wakeFor(f.id).why, 'moved');
+  // A waiter whose process runs its own session polls as any other.
+  const own = await e.arm(g, { ppid: 7123 });
+  assert.deepEqual((await e.poll(own.waiter, 10)).body, { key: own.body.key, wake: null });
+});
+
 test('the arm\'s race (lesson 10): the Stop\'s own last record, not read yet when its waiter arms, is read first — and is no newer turn', async (t) => {
   const f = fake({ version: '2.1.346' }).prompt('README를 고쳐줘').say('고치는 중입니다.').live('idle');
   const e = await towerEnv(t, [f]);
@@ -381,4 +418,20 @@ test('health carries wake and launch (I4): the policy and its limits, the waiter
   const e3 = await towerEnv(t, [resting()], { deepLinkHandler: async () => { throw new Error('reg.exe timed out'); } });
   await new Promise((r) => { setTimeout(r, 20); });
   assert.equal((await e3.api('GET', '/api/health')).body.launch.handler, 'unknown');
+});
+
+test('runTower takes a link handler check of its own (I4): what health says of the handler can be fixed, the demo\'s too', async (t) => {
+  const { runTower } = await import('../../src/cli/tower.js');
+  const health = async (app) => (await (await fetch(`${app.base}/api/health`, { headers: { 'x-centaur-token': app.token } })).json()).launch;
+  const settled = async (app, word) => { for (let i = 0; i < 100 && (await health(app)).handler !== word; i += 1) await new Promise((r) => { setTimeout(r, 10); }); return health(app); };
+  const asked = [];
+  const demo = await runTower({ port: 0, demo: true, home: tmpDir('centaur-home-'), quiet: true, log: () => {}, deepLinkHandler: async (o) => { asked.push(o.platform); return 'registered'; } });
+  t.after(() => demo.stop());
+  assert.equal((await settled(demo, 'registered')).handler, 'registered', 'the demo asks the check it was given');
+  assert.deepEqual(asked, [process.platform]);
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [resting()]);
+  const real = await runTower({ port: 0, root: [root], home: tmpDir('centaur-home-'), quiet: true, log: () => {}, deepLinkHandler: async () => 'missing' });
+  t.after(() => real.stop());
+  assert.equal((await settled(real, 'missing')).handler, 'missing', 'so does a tower on real sessions, instead of this computer\'s');
 });

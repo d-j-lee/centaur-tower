@@ -308,7 +308,8 @@ function refuseSecondTower(state) {
  * that fails — or is stopped half-way — undoes what it began (the demo's scratch directory included).
  * @param {{port?:string|number, host?:string, allowHost?:string[], root?:string[], home?:string, auth?:boolean, open?:boolean, days?:string|number, demo?:boolean, quiet?:boolean,
  *          launch?:(url:string)=>void, onStop?:(stop:()=>Promise<void>)=>void, heartbeatMs?:number, log?:(...parts:any[])=>void, input?:import('node:stream').Readable|null,
- *          clock?:()=>number, foreground?:()=>boolean, glanceMs?:number, onGlance?:(what:string)=>void, raise?:(entry:object)=>void}} opts
+ *          clock?:()=>number, foreground?:()=>boolean, glanceMs?:number, onGlance?:(what:string)=>void, raise?:(entry:object)=>void,
+ *          deepLinkHandler?:(o:{env:object, platform:string, exists:Function, run:Function})=>Promise<string>}} opts
  *   allowHost: further names a request's Host may carry (a tunnel, a proxy)
  *   launch: what `open` hands the address to, instead of the system's browser launcher
  *   onStop: called before anything is created, with the function that undoes whatever exists by the time it is called
@@ -318,6 +319,8 @@ function refuseSecondTower(state) {
  *   foreground: whether the input may be read now (default: for stdin, whether this is the terminal's foreground job)
  *   glanceMs: how often the glance file is looked at (tests) · onGlance: told what each look did (tests)
  *   raise: where the heartbeat's tower_file alarm goes instead of the door's list (tests: a first beat's alarm too)
+ *   deepLinkHandler: the link handler check health's launch.handler is asked from (I4, I5), instead of this computer's —
+ *     in the demo too, which otherwise asks none (tests)
  * @returns the running tower. `url` reads as a fresh one-time page link each time; `token` is the run token, for this
  *   process only. Neither is an enumerable field, so printing the object shows neither.
  */
@@ -391,8 +394,10 @@ export async function runTower(opts = {}) {
     const outside = wide ? outsideAddresses() : [];
     const allowHosts = [...(wide ? outside : [host]), ...(isLoopback(host) ? [] : [os.hostname()]), ...(opts.allowHost ?? [])];
     // The demo's sessions are made up: whether Claude Code's link handler is on this computer says nothing of them, and
-    // the demo asks nothing of the machine it runs on.
-    const deepLinkHandler = !opts.demo && typeof claudeSettings.deepLinkHandler === 'function' ? claudeSettings.deepLinkHandler : null;
+    // the demo asks nothing of the machine it runs on. A check the caller gives comes first, demo or not (I4: a test fixes
+    // what health says of the handler).
+    const deepLinkHandler = typeof opts.deepLinkHandler === 'function' ? opts.deepLinkHandler
+      : !opts.demo && typeof claudeSettings.deepLinkHandler === 'function' ? claudeSettings.deepLinkHandler : null;
     tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler });
     await tower.ready;
     stillWanted();
