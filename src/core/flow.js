@@ -120,12 +120,15 @@ export function turnIndex(story, { commands = [], seenAt = null } = {}) {
  * Consecutive automatic turns (two or more) as one row: what started them, by kind — a background task's by how it ended,
  * under the key of its words (story.js wakeKeyOf: 'task_done.failed'), so a fold never counts a failed task's turn as a
  * finished one's — and what a reader must not miss: their errors and edits, and whether any moved since the human last
- * looked. Human turns and a lone automatic turn stay.
+ * looked. Human turns, turns the tower woke (D93: they hold the human's directives, never folded away — feed.js smallWake)
+ * and a lone automatic turn stay.
  * @returns {object[]} rows, some of them { auto: true, from, to, count, byKind, stats, unread, start, end, state, turns }
  */
 export function foldAuto(rows) {
   const out = [];
   let run = [];
+  // A turn the tower woke stands as a human turn does: a row of its own that cuts a run.
+  const stands = (r) => r.human || r.wake === 'tower';
   const flush = () => {
     if (run.length >= 2) {
       const byKind = {};
@@ -146,9 +149,9 @@ export function foldAuto(rows) {
   };
   for (const r of list(rows)) {
     // A compaction before a turn is a row of its own on the page: an automatic run does not swallow it.
-    if (!r.human && !(r.compactBefore && run.length)) { run.push(r); continue; }
+    if (!stands(r) && !(r.compactBefore && run.length)) { run.push(r); continue; }
     flush();
-    if (!r.human) run.push(r); else out.push(r);
+    if (!stands(r)) run.push(r); else out.push(r);
   }
   flush();
   return out;

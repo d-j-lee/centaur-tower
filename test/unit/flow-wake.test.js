@@ -11,7 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fake, load } from '../helpers.js';
 import { buildStory } from '../../src/core/story.js';
-import { turnIndex, decisionsOf, sinceOf, fleetSince, liteOf } from '../../src/core/flow.js';
+import { turnIndex, foldAuto, decisionsOf, sinceOf, fleetSince, liteOf } from '../../src/core/flow.js';
 import { wakeText } from '../../src/core/wake.js';
 
 const P = '/work/shop-api/';
@@ -73,4 +73,26 @@ test('decisionsOf: a wake\'s reminder is no prompt row of the human\'s, even whe
   assert.deepEqual(rows.filter((r) => r.kind === 'prompt').map((r) => r.text), ['결제 고쳐줘']);
   const dir = rows.filter((r) => r.kind === 'directive');
   assert.deepEqual(dir.map((r) => [r.id, r.outcome, r.ref]), [['dw1', 'woken', 2]], 'one row, the desk\'s word, in the turn the wake opened');
+});
+
+test('foldAuto: a turn the tower woke is never folded into a run of automatic turns — it holds the human\'s directives — and it breaks a run as a human turn does', () => {
+  const wake = (f, id) => f.promptRaw(wakeText([{ id, text: `지시 ${id}` }], null)).end(`${id} 했습니다.`);
+  // A CI review's turn, then a turn the tower woke: neither is folded (the lone CI turn stays, as any lone one does).
+  const one = fake().prompt('a').end('b').wake('remote').end('c');
+  wake(one.tick(MIN), 'dA');
+  const s1 = load(one);
+  const rows1 = foldAuto(turnIndex(buildStory(s1), { commands: s1.commands }));
+  assert.deepEqual(rows1.map((r) => (r.auto ? ['auto', r.byKind] : [r.n, r.wake])), [[1, null], [2, 'ci_review'], [3, 'tower']]);
+  // Two automatic turns, a turn the tower woke, two more: the run is cut there, as by a human turn, and no fold counts it.
+  const two = fake().prompt('a').end('b').wake('remote').end('c').wake('task').end('d');
+  wake(two.tick(MIN), 'dB').wake('remote').end('e').wake('peer').end('f');
+  const s2 = load(two);
+  const rows2 = foldAuto(turnIndex(buildStory(s2), { commands: s2.commands }));
+  assert.deepEqual(rows2.map((r) => (r.auto ? ['auto', r.from, r.to] : [r.n, r.wake])), [[1, null], ['auto', 2, 3], [4, 'tower'], ['auto', 5, 6]]);
+  assert.ok(rows2.every((r) => !r.auto || !Object.hasOwn(r.byKind, 'tower')), 'no fold counts a turn the tower woke');
+  // Two the tower woke in a row: each its own row.
+  const three = fake().prompt('a').end('b');
+  wake(wake(three.tick(MIN), 'dC').tick(MIN), 'dD');
+  const s3 = load(three);
+  assert.deepEqual(foldAuto(turnIndex(buildStory(s3), { commands: s3.commands })).map((r) => (r.auto ? 'auto' : [r.n, r.wake])), [[1, null], [2, 'tower'], [3, 'tower']]);
 });
