@@ -11,11 +11,12 @@ import {
   cardShape, isPlantedCall, plantedDecision, fakeTowerAnswer, startFakeTower, manualCommand, parseAnswer, askAll, runOptionsOf, capOf,
   PLANTED_PLAN, isPlantedPlan, planDecision, wokenStop, startOf, refusalReport, runArgv, consoleIo, plantedPicks, main,
   MEASURES, restedOf, askedOf, wokenFacts, wakeRecordSeen, MANUAL_RUNNERS, stopSettled, transcriptTail, wakeRecordShape, lastAnswerTs, orderFacts,
-  turnAfter, watchLate, answerRequests, wakeSnap, wakeEvidence, step, stopStepper, stopGateStep, permissionStepper, wakeStepper, WAKE_STEPS,
+  turnAfter, watchLate, answerRequests, wakeSnap, wakeEvidence, step, stopStepper, stopGateStep, permissionStepper, wakeStepper, WAKE_STEPS, wakeGroup,
 } from '../measure/live-claude.mjs';
 import { WAKE_MIN_CLAUDE, versionAtLeast } from '../../src/core/version.js';
 import { WAKE_STREAK_WARN, WAKE_HEADER, wakeText } from '../../src/core/wake.js';
-import { WAKE_SETTLE_MS } from '../../src/store/desk.js';
+import { Desk, WAKE_SETTLE_MS } from '../../src/store/desk.js';
+import { State } from '../../src/store/state.js';
 import { permissionCard } from '../../src/core/answer.js';
 
 const read = (p) => fs.readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
@@ -1950,30 +1951,37 @@ test('what a transcript holds at its end, as normalize reads it: kinds and shape
 
 // ── what the wake group measures beside its steps (W4: what the tower assumes and nobody has measured) ──────────────
 
-test('where the wake\'s words land in the transcript: one of the three shapes normalize reads, or another, told by its raw type, origin, isMeta and attachment type alone', () => {
+test('where the wake\'s words land in the transcript: a shape normalize reads as a wake, or another — each told by its raw type, origin, isMeta and attachment type alone', () => {
   const words = wakeText([{ id: 'd-9', text: 'Reply with exactly OK.' }], null);
   assert.ok(words.startsWith(WAKE_HEADER));
   const line = (o) => JSON.stringify({ timestamp: '2026-12-14T00:00:10.000Z', uuid: 'x', ...o });
   const opening = line({ type: 'user', message: { role: 'user', content: 'go' } });
   const shapeOf = (rec, id = 'd-9') => wakeRecordShape([opening, line(rec)].join('\n'), id);
   const plain = shapeOf({ type: 'user', message: { role: 'user', content: words } });
-  assert.deepEqual([plain.readable, plain.shapes, plain.firstLine], [true, ['prompt'], 1]);
-  assert.deepEqual(shapeOf({ type: 'attachment', attachment: { type: 'queued_command', prompt: words, origin: { kind: 'human' } } }).shapes, ['queued']);
+  assert.deepEqual([plain.readable, plain.shapes, plain.firstLine, plain.raw], [true, ['prompt'], 1, [{ type: 'user', origin: null, isMeta: null, attachment: null }]]);
+  assert.deepEqual(shapeOf({ type: 'attachment', attachment: { type: 'queued_command', prompt: words, origin: { kind: 'hook' } } }).shapes, ['queued']);
+  // A queued command with the human's origin is a message they typed (measured): never the wake's record (FA-5).
+  assert.deepEqual(shapeOf({ type: 'attachment', attachment: { type: 'queued_command', prompt: words, origin: { kind: 'human' } } }).shapes, ['other']);
   assert.deepEqual(shapeOf({ type: 'user', origin: { kind: 'hook' }, message: { role: 'user', content: words } }).shapes, ['meta']);
-  // Shapes normalize does not read as a wake: a reminder around the words, an attachment of another type, a record that
-  // starts a turn of its own (origin and turnOrigin).
+  // The shapes normalize reads as a wake besides those (W4fix A3): a record that starts a turn of its own (origin and
+  // turnOrigin) is a woken prompt; a reminder around the words is a woke meta; a hook's attachment, in any field, is 'hook'.
+  // Each keeps its raw fields, so the record tells which of them Claude Code wrote.
+  const turnOpening = shapeOf({ type: 'user', origin: { kind: 'hook' }, turnOrigin: 'hook', message: { role: 'user', content: words } });
+  assert.deepEqual([turnOpening.shapes, turnOpening.raw], [['prompt'], [{ type: 'user', origin: 'hook', isMeta: null, attachment: null }]]);
   const wrapped = shapeOf({ type: 'user', isMeta: true, message: { role: 'user', content: `<system-reminder>\n${words}\n</system-reminder>` } });
-  assert.deepEqual([wrapped.shapes, wrapped.raw], [['other'], [{ type: 'user', origin: null, isMeta: true, attachment: null }]]);
+  assert.deepEqual([wrapped.shapes, wrapped.raw], [['meta'], [{ type: 'user', origin: null, isMeta: true, attachment: null }]]);
+  const hook = shapeOf({ type: 'attachment', attachment: { type: 'hook_async_rewake', hookEvent: 'Stop', stderr: words } });
+  assert.deepEqual([hook.shapes, hook.raw], [['hook'], [{ type: 'attachment', origin: null, isMeta: null, attachment: 'hook_async_rewake' }]]);
+  // A shape normalize does not read as a wake: an attachment of another type.
   const att = shapeOf({ type: 'attachment', attachment: { type: 'async_hook_response', stderr: words } });
   assert.deepEqual([att.shapes, att.raw], [['other'], [{ type: 'attachment', origin: null, isMeta: null, attachment: 'async_hook_response' }]]);
-  assert.deepEqual(shapeOf({ type: 'user', origin: { kind: 'hook' }, turnOrigin: 'hook', message: { role: 'user', content: words } }).raw, [{ type: 'user', origin: 'hook', isMeta: null, attachment: null }]);
   // Another item's wake is not this one's; nothing found; a transcript that does not read.
   assert.deepEqual(shapeOf({ type: 'user', message: { role: 'user', content: words } }, 'd-1').shapes, []);
   assert.deepEqual(wakeRecordShape(opening, 'd-9'), { readable: true, shapes: [], raw: [], firstLine: null });
   assert.deepEqual(wakeRecordShape(null, 'd-9'), { readable: false, shapes: [], raw: [], firstLine: null });
   assert.deepEqual(wakeRecordShape(opening, null).shapes, []);
   // Its words never leave: only shape words come back.
-  for (const r of [plain, wrapped, att]) {
+  for (const r of [plain, turnOpening, wrapped, hook, att]) {
     const j = JSON.stringify(r);
     assert.ok(!j.includes('Reply with exactly') && !j.includes(WAKE_HEADER.trim()), j);
   }
@@ -2016,6 +2024,34 @@ test('the late answer the desk takes for its waiter\'s own is counted where it i
   assert.deepEqual(late.of('s2'), []);
   assert.deepEqual(watchLate({}).of('s1'), [], 'a desk without it is left as it is');
   assert.ok(WAKE_SETTLE_MS >= 1000);
+});
+
+test('watchLate hands every argument on: a real desk answers through the watch what it answers without it — a newer turn\'s opener included (FA-1)', (t) => {
+  const SID = '11111111-aaaa-4bbb-8ccc-0000000000a1';
+  const ON = { wake: { enabled: true, windowMinutes: 60, maxSessions: 8 } };
+  /** A real desk whose waiter armed on the transcript's last answer at 1000, its prompt and newest opener at 500, a second ago. */
+  const armedDesk = () => {
+    const clock = { t: Date.parse('2026-12-01T09:00:00.000Z') };
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'live-late-'));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const desk = new Desk({ state: new State(home, () => clock.t), clock: () => clock.t, policy: () => ON });
+    const arm = { sessionId: SID, waiter: '0'.repeat(31) + '1', endsOnQuestion: false, endKey: null, background: 0, ppid: 900, pid: 901, hardSec: 43_500 };
+    assert.ok(desk.armWake(arm, { policy: ON, known: true, headless: false, version: WAKE_MIN_CLAUDE, turnTs: 1_000, promptTs: 500, openTs: 500 }).key);
+    clock.t += 1_000;
+    return desk;
+  };
+  // A turn Claude Code opened by itself at 1500, answered at 2000: not the waiter's late answer, with the watch or without.
+  const bare = armedDesk();
+  const watched = armedDesk();
+  const late = watchLate(watched);
+  assert.equal(bare.wakeLateAnswer(SID, 2_000, 1_500), false);
+  assert.equal(watched.wakeLateAnswer(SID, 2_000, 1_500), false, 'the watch keeps the newer opener');
+  assert.deepEqual([watched.liveWaiter(SID).turnTs, late.of(SID)], [1_000, []], 'its mark unmoved, nothing counted as taken');
+  // Its own answer written late (no opener newer than its mark): taken both ways, and counted once.
+  const own = armedDesk();
+  const ownLate = watchLate(own);
+  assert.equal(own.wakeLateAnswer(SID, 2_000, 500), true);
+  assert.deepEqual(ownLate.of(SID), [{ afterArmMs: 1_000 }]);
 });
 
 test('the Stop hook and the turn\'s last answer: when the answer came, and whether it closed the waiter it came after', () => {
@@ -2111,6 +2147,7 @@ test('the wake group\'s measures are judged each on its own, from the wake-deliv
   table('wake-record', base, [
     ['a queued command', { record: { ...base.record, shapes: ['queued'] } }, 'pass'],
     ['a reminder with an origin', { record: { ...base.record, shapes: ['meta'] } }, 'pass'],
+    ['a hook\'s attachment', { record: { ...base.record, shapes: ['hook'] } }, 'pass'],
     ['only a shape normalize does not read', { record: other }, 'fail'],
     ['a shape it reads beside one it does not', { record: { ...other, shapes: ['other', 'prompt'] } }, 'pass'],
     ['not in the transcript', { record: { readable: true, shapes: [], raw: [], firstLine: null } }, 'inconclusive'],
@@ -2336,14 +2373,18 @@ test('a permission step keeps what its decision came to: a 409 not_pending reads
 });
 
 /** A tower whose session rests after a background sleep, takes a wake, and shows it delivered (the wake steps' fake). */
-const wakeTower = ({ file, events, item, story = { turns: [] }, ask = null, registry = new Map(), askFirst = false }) => {
+const wakeTower = ({ file, events, item, story = { turns: [] }, ask = null, registry = new Map(), askFirst = false, lateAt = null }) => {
   const posts = [];
+  const desk = {
+    liveWaiter: (sid) => (sid === 's1' ? { ppid: 4242, pid: null, endKey: 'abcdef0123456789', stopActive: false, armedAt: 1200, status: 'waiting' } : undefined), stopEnds: new Map([['s1', { endKey: 'abcdef0123456789', continued: false, at: 1150 }]]),
+    // The desk takes an answer for its waiter's own Stop written late (Desk.wakeLateAnswer), as the tower's index asks it
+    // on a read of the transcript: here once, at the step's first read of the detail (`lateAt`, N2).
+    clock: () => 1500, wakeLateAnswer: (sid) => sid === 's1',
+  };
+  let lateAsked = false;
   return {
     posts,
-    app: {
-      desk: { liveWaiter: (sid) => (sid === 's1' ? { ppid: 4242, pid: null, endKey: 'abcdef0123456789', stopActive: false, armedAt: 1200, status: 'waiting' } : undefined), stopEnds: new Map([['s1', { endKey: 'abcdef0123456789', continued: false, at: 1150 }]]) },
-      index: { registry },
-    },
+    app: { desk, index: { registry } },
     api: async (method, p, body) => {
       if (method === 'POST' && p === '/api/sessions/s1/directives' && body?.wake === true) {
         posts.push(body);
@@ -2354,7 +2395,10 @@ const wakeTower = ({ file, events, item, story = { turns: [] }, ask = null, regi
       return { status: 404, body: {} };
     },
     events: () => events,
-    detail: async () => ({ id: 's1', file, story, commands: [{ cmd: 'sleep 150', background: true, ok: true, exit: 0 }], [PROTOCOL.wakeRecord]: { ready: true, ask, why: null } }),
+    detail: async () => {
+      if (lateAt !== null && !lateAsked) { lateAsked = true; desk.wakeLateAnswer('s1', lateAt); }
+      return { id: 's1', file, story, commands: [{ cmd: 'sleep 150', background: true, ok: true, exit: 0 }], [PROTOCOL.wakeRecord]: { ready: true, ask, why: null } };
+    },
     items: () => [{ ...item }],
   };
 };
@@ -2454,6 +2498,38 @@ test('the interactive wake step carries the woken turn, the wake record\'s log l
   const v = judge('m-wake-idle', o);
   assert.equal(v.verdict, 'pass');
   assert.equal(v.facts.measures, 'rewake=pass record=pass(prompt) order=pass ppid=pass endKey=pass');
+});
+
+test('the wake-deliver step reads the late answers the desk took for its waiter\'s own (watchLate): one taken is the Stop first (N2)', async (t) => {
+  const base = stepTmp(t);
+  const file = wokenTranscript(path.join(base, 's1.jsonl'));
+  const item = { id: 'd1', status: 'delivered', via: PROTOCOL.wakeVia, attempts: 1, claimedAt: 2000, deliveredAt: 2200 };
+  const tower = wakeTower({ file, events: wokenRun, item, lateAt: 1095 });
+  const ctx = { log: () => {} };
+  // The group's own `w`, as wake() builds it: its late list watches the tower's desk (FA-3).
+  const o = await WAKE_STEPS['wake-deliver'](wakeGroup({ ctx, tower, base, kit: fakeKit() }));
+  assert.deepEqual([o.order.lateTaken, o.order.lateAfterArmMs, o.order.stopFirst], [1, 300, true]);
+  assert.equal(judge('wake-order', o).verdict, 'pass');
+  // wake() runs its steps with that very `w`.
+  assert.match(read('test/measure/live-claude.mjs'), /const w = wakeGroup\(\{ ctx, tower, base \}\);\n  try \{\n    \/\/ [^\n]*\n    for \(const id of Object\.keys\(WAKE_STEPS\)\) await step\(ctx, id, \(\) => WAKE_STEPS\[id\]\(w\)/);
+});
+
+test('the interactive wake step reads the late answers the desk took, through the watch it puts on the tower\'s own desk (N2)', async (t) => {
+  const base = stepTmp(t);
+  const file = wokenTranscript(path.join(base, 's1.jsonl'));
+  const T = Date.now() + 60_000;
+  const at = (ms) => T + ms - 1000;
+  const events = wokenRun.map((e) => ({ ...e, ts: at(e.ts) }));
+  jsonl(file, fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => { const r = JSON.parse(l); return { ...r, timestamp: iso(at(Date.parse(r.timestamp))) }; }));
+  const item = { id: 'd1', status: 'delivered', via: PROTOCOL.wakeVia, attempts: 1, claimedAt: at(2000), deliveredAt: at(2200) };
+  const tower = wakeTower({ file, events, item, registry: new Map([['s1', { pid: 4242, alive: true }]]), lateAt: at(1095) });
+  const m = {
+    ctx: { log: () => {} }, say: () => {}, launch: () => {},
+    tower: async () => tower, session: async () => 's1', rest: async () => ({ firstStop: at(1100), armedAt: at(1200), ready: true }),
+    ask: async () => ({ visible: 'y', did: 'y' }),
+  };
+  const o = await MANUAL_RUNNERS['m-wake-idle'](m);
+  assert.deepEqual([o.order.lateTaken, o.order.stopFirst], [1, true]);
 });
 
 test('where the wake\'s record is found, the first turn\'s last answer is the newest record before it — even one timed after the hand-over (N1)', () => {

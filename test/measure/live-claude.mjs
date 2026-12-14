@@ -62,7 +62,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stopTree } from '../../src/store/proc.js';
 import { versionAtLeast, versionParts, WAKE_MIN_CLAUDE } from '../../src/core/version.js';
 import { WAKE_STREAK_WARN } from '../../src/core/wake.js';
-import { normalize } from '../../src/core/normalize.js';
+import { normalize, rawShapeOf } from '../../src/core/normalize.js';
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -115,7 +115,7 @@ export const SCENARIOS = [
 export const MEASURES = [
   // asyncRewake: a waiter that exits 2 wakes the resting session (hooks.md, not measured before).
   { id: 'wake-rewake', of: 'wake-deliver', group: 'wake', row: '깨우기: 종료 2로 쉬는 세션을 깨움' },
-  // Which record the wake's words (WAKE_HEADER …) land in: one of the three shapes src/core/normalize.js reads, or another.
+  // Which record the wake's words (WAKE_HEADER …) land in: one of the shapes src/core/normalize.js reads, or another.
   { id: 'wake-record', of: 'wake-deliver', group: 'wake', row: '깨우기: 깨운 글이 남는 레코드' },
   // Whether the Stop hook runs before the turn's last answer is written: the ground of the desk's WAKE_SETTLE_MS.
   { id: 'wake-order', of: 'wake-deliver', group: 'wake', row: '깨우기: Stop 훅과 마지막 답 레코드의 순서' },
@@ -774,9 +774,11 @@ export function transcriptTail(text, n = 4) {
 
 /**
  * Where a wake's words landed in the transcript: each record whose line holds the item's marker, read as normalize reads
- * it — `prompt` (a plain user record: a woken prompt), `queued` (a queued command), `meta` (a user record with an
- * origin: a Wake meta), or `other` (a record normalize does not read as a wake: its raw type, origin, isMeta and
- * attachment type alone are kept, for GROUND-TRUTH). `firstLine`: the line of the first such record. Never a word of it.
+ * it — `prompt` (a woken prompt: a plain user record, or one that starts a turn of its own), `queued` (a queued
+ * command), `meta` (a reminder: a user record with an origin, an injected record, one wrapped in a system reminder),
+ * `hook` (a hook's attachment, in any field), or `other` (a record normalize does not read as a wake) — and for each its
+ * raw type, origin, isMeta and attachment type alone (normalize.js rawShapeOf, CLAUDE.md rule 2), so that GROUND-TRUTH
+ * can say which of the shapes Claude Code wrote. `firstLine`: the line of the first such record. Never a word of it.
  * @returns {{readable:boolean, shapes:string[], raw:{type:string|null, origin:string|null, isMeta:boolean|null, attachment:string|null}[], firstLine:number|null}}
  */
 export function wakeRecordShape(text, id) {
@@ -785,21 +787,12 @@ export function wakeRecordShape(text, id) {
   const marker = `[centaur:directive:${id}]`;
   const found = recordsOf(text).filter((r) => r.line.includes(marker));
   if (!found.length) return none;
-  const word = (n) => (n.kind === 'prompt' && n.woke === true ? (n.queued ? 'queued' : 'prompt') : n.kind === 'meta' && n.woke === true && n.hookEvent === 'Wake' ? 'meta' : 'other');
-  const shapes = found.map((r) => word(r.n));
-  return { readable: true, shapes, raw: found.filter((_, k) => shapes[k] === 'other').map((r) => rawShapeOf(r.raw)), firstLine: found[0].i };
-}
-
-/**
- * The four raw fields of a record normalize does not read as a wake — what GROUND-TRUTH needs to say what it is, and
- * nothing more. The one place this script reads a raw transcript field (CLAUDE.md rule 2 keeps that to normalize for
- * everything the tower does; the lead's W4 measure asks for these four by name).
- */
-function rawShapeOf(raw) {
-  const r = raw && typeof raw === 'object' ? raw : {};
-  const word = (v) => (typeof v === 'string' ? v.slice(0, 60) : null);
-  const origin = r.origin && typeof r.origin === 'object' ? word(r.origin.kind) : word(r.origin);
-  return { type: word(r.type), origin, isMeta: typeof r.isMeta === 'boolean' ? r.isMeta : null, attachment: r.attachment && typeof r.attachment === 'object' ? word(r.attachment.type) : null };
+  const word = (n) => {
+    if (n.woke !== true) return 'other';
+    if (n.kind === 'prompt') return n.queued ? 'queued' : 'prompt';
+    return n.kind === 'meta' ? 'meta' : n.kind === 'attachment' ? 'hook' : 'other';
+  };
+  return { readable: true, shapes: found.map((r) => word(r.n)), raw: found.map((r) => rawShapeOf(r.raw)), firstLine: found[0].i };
 }
 
 /**
@@ -842,9 +835,11 @@ export function watchLate(desk) {
   const seen = new Map();
   if (desk && typeof desk.wakeLateAnswer === 'function') {
     const own = desk.wakeLateAnswer.bind(desk);
-    desk.wakeLateAnswer = (sid, turnTs) => {
+    // Every argument goes on as it came (the answer's time, the newest opener's: Desk.wakeLateAnswer, W4-WAKE-1), so the
+    // desk answers here what it answers without the watch (FA-1).
+    desk.wakeLateAnswer = (sid, ...rest) => {
       const armedAt = desk.liveWaiter?.(sid)?.armedAt;
-      const took = own(sid, turnTs);
+      const took = own(sid, ...rest);
       if (took === true) {
         const at = typeof desk.clock === 'function' ? desk.clock() : Date.now();
         seen.set(sid, [...(seen.get(sid) ?? []), { afterArmMs: Number.isFinite(armedAt) ? at - armedAt : null }]);
@@ -1706,10 +1701,10 @@ const JUDGES = {
     if (wakeDelivered(item) || wakeWoken(item)) return unmeasured(facts);
     return o.runEnded === true ? out(false, facts) : unmeasured(facts);
   },
-  // (b) Where the wake's words landed: a record normalize reads as a wake (a plain user record → a woken prompt, a
-  // queued command, a user record with an origin → a Wake meta) passes; only records it does not read fails (the tower
-  // can never see the marker there: GROUND-TRUTH gets their raw type, origin, isMeta and attachment type); none found, or
-  // a transcript that did not read, is not known.
+  // (b) Where the wake's words landed: a record normalize reads as a wake (a woken prompt, a queued command, a reminder,
+  // a hook's attachment: wakeRecordShape's words) passes; only records it does not read fails (the tower can never see
+  // the marker there). Either way GROUND-TRUTH gets each record's raw type, origin, isMeta and attachment type; none
+  // found, or a transcript that did not read, is not known.
   'wake-record': (o) => {
     const r = o.record ?? null;
     const facts = { shape: r ? (r.shapes.join('+') || 'absent') : null, raw: r?.raw?.length ? r.raw.map(rawText).join(' | ') : null };
@@ -1747,7 +1742,7 @@ const JUDGES = {
   },
 };
 /** The record shapes src/core/normalize.js reads as a wake (wakeRecordShape's words). */
-const KNOWN_SHAPES = ['prompt', 'queued', 'meta'];
+const KNOWN_SHAPES = ['prompt', 'queued', 'meta', 'hook'];
 const rawText = (r) => `type=${r?.type ?? '-'} origin=${r?.origin ?? '-'} isMeta=${r?.isMeta ?? '-'} attachment=${r?.attachment ?? '-'}`;
 /** The measures in a line, as an interactive wake reports them beside its verdict. */
 function measureWords(o) {
@@ -2792,11 +2787,19 @@ export const WAKE_STEPS = {
   },
 };
 
+/**
+ * The wake group's `w` for its steps (WAKE_STEPS): the tower, the answers its desk takes for its waiter's own Stop written
+ * late (watchLate on the tower's own desk, WAKE_SETTLE_MS: what wake-order reads), and the stepper. A test hands in a
+ * fake tower and a kit that starts no claude.
+ */
+export function wakeGroup({ ctx, tower, base, kit }) {
+  return { ctx, tower, late: watchLate(tower?.app?.desk), wakeStep: wakeStepper({ ctx, tower, base, ...(kit ? { kit } : {}) }) };
+}
+
 async function wake(ctx) {
   const base = path.join(ctx.out, 'wake');
   const tower = await openTower(path.join(base, 'home'), { wake: { enabled: true, windowMinutes: 5, maxSessions: 8 } });
-  // The answers the desk takes for its waiter's own Stop written late (WAKE_SETTLE_MS): what wake-order reads.
-  const w = { ctx, tower, late: watchLate(tower.app.desk), wakeStep: wakeStepper({ ctx, tower, base }) };
+  const w = wakeGroup({ ctx, tower, base });
   try {
     // The wake-deliver step's measures are judged from its run (MEASURES); the other steps have none.
     for (const id of Object.keys(WAKE_STEPS)) await step(ctx, id, () => WAKE_STEPS[id](w), MEASURES_OF[id]);

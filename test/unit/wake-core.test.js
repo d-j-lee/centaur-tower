@@ -90,6 +90,10 @@ test('wakeState: the reason table (C18, C19), first match from the top', () => {
     [{ waiter: null, last: { outcome: 'parent_gone' } }, 'lost'],
     [{ waiter: null, last: { outcome: 'evicted' } }, 'evicted', { n: 8 }],
     [{ waiter: null, last: { outcome: 'moved' } }, 'moved'],
+    // The waiter took the human's message (handed), or closed as the turn it woke came or its hand-over aged (woke): the
+    // session waits for the turn it woke — never "no waiter came" (W4-WAKE-3, S1). The turn's own Stop arms anew.
+    [{ waiter: null, last: { outcome: 'handed' } }, 'handed'],
+    [{ waiter: null, last: { outcome: 'woke' } }, 'handed'],
     [{ waiter: null, last: { outcome: 'superseded' } }, 'not_armed'],
     [{ waiter: null, last: { outcome: 'turn_started' } }, 'not_armed'],
     [{ waiter: null, last: null }, 'not_armed'],

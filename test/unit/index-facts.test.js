@@ -728,8 +728,9 @@ test('arming facts: known, headless, the version, and the transcript\'s last ass
   const e = await wakeIndex([f]);
   const facts = e.index.wakeArmFacts(f.id);
   const s = e.index.entries.get(f.id).session;
-  assert.deepEqual(facts, { known: true, headless: false, version: '2.1.346', turnTs: s.lastAssistantTs, promptTs: s.lastPromptTs });
-  assert.deepEqual(e.index.wakeArmFacts('no-such-session'), { known: false, headless: false, version: null, turnTs: null, promptTs: null });
+  // openTs: the prompt that opened the newest turn — here the human's (W4-WAKE-1: the prompt the waiter's Stop answered).
+  assert.deepEqual(facts, { known: true, headless: false, version: '2.1.346', turnTs: s.lastAssistantTs, promptTs: s.lastPromptTs, openTs: s.lastPromptTs });
+  assert.deepEqual(e.index.wakeArmFacts('no-such-session'), { known: false, headless: false, version: null, turnTs: null, promptTs: null, openTs: null });
 });
 
 test('a newer turn in the transcript closes the waiter (turn_started): an assistant record or a human prompt newer than at arming — the transcript\'s clock against itself', async () => {
@@ -836,8 +837,9 @@ test('a woken turn is not the human\'s prompt (I6): a prompt record that opens w
   const seenAt = e.desk.prompts.get(f.id)?.ts;
   const text = wakeText([{ id: 'd-1', text: '테스트부터 돌려줘' }], null);
   assert.ok(text.startsWith(WAKE_HEADER));
-  // Where a woken turn's words land is not measured: here, as a prompt record (estimated, design-wake §1.2).
-  f.tick(5_000).prompt(text).end('돌렸습니다.');
+  // Where a woken turn's words land is not measured: here, as a plain user record (estimated, design-wake §1.2) — a
+  // prompt the human typed (origin.kind human) is the human's whatever it begins with (W4 F3).
+  f.tick(5_000).promptRaw(text).end('돌렸습니다.');
   e.rewrite();
   e.clock.t += 10_000;
   await e.index.scan();
@@ -858,8 +860,8 @@ test('a woken turn\'s record is the tower\'s everywhere (I6): the row\'s intent 
   await poll;
   const before = await e.index.detail(f.id);
   assert.equal(rowOf(e.index, f.id).intent, 'README를 고쳐줘');
-  // The woken turn's words (where they land is not measured: here, as a prompt record — estimated, design-wake §1.2).
-  f.tick(3_000).prompt(wakeText([{ id: d.id, text: '테스트부터 돌려줘' }], null)).end('통과했습니다.');
+  // The woken turn's words (where they land is not measured: here, as a plain user record — estimated, design-wake §1.2).
+  f.tick(3_000).promptRaw(wakeText([{ id: d.id, text: '테스트부터 돌려줘' }], null)).end('통과했습니다.');
   e.rewrite();
   e.clock.t += 5_000;
   await e.index.scan();
@@ -906,8 +908,8 @@ test('a woken turn is not the human\'s prompt on the row and the detail either (
   const e = await wakeIndex([f]);
   const human = e.index.facts(f.id).lastPromptTs;
   assert.equal(rowOf(e.index, f.id).since.filesChanged, 1, 'the human\'s turn changed README since they last spoke');
-  // The woken turn's words (where they land is not measured: here, as a prompt record — estimated, design-wake §1.2).
-  f.tick(5_000).prompt(wakeText([{ id: 'd-1', text: '테스트부터 돌려줘' }], null)).end('돌렸습니다.');
+  // The woken turn's words (where they land is not measured: here, as a plain user record — estimated, design-wake §1.2).
+  f.tick(5_000).promptRaw(wakeText([{ id: 'd-1', text: '테스트부터 돌려줘' }], null)).end('돌렸습니다.');
   e.rewrite();
   e.clock.t += 10_000;
   await e.index.scan();

@@ -304,7 +304,7 @@ test('what moves an item, and the head of each delivery time\'s group, say where
 
 // ── waking a resting session (D93, D94) and opening one in a terminal (D89): the page says what the tower judged ──
 const { WAKE_WHY, WAKE_STREAK_WARN: CORE_STREAK_WARN, wakeState, resting: coreResting } = await import('../../src/core/wake.js');
-const { WAKE_WHY_WORDS, WAKE_STREAK_WARN, wakeNotes } = await import('../../web/js/ledger.js');
+const { WAKE_WHY_WORDS, WAKE_STREAK_WARN, wakeNotes, wakeRefusal } = await import('../../web/js/ledger.js');
 const { tOr } = await import('../../web/js/i18n.js');
 
 /**
@@ -315,9 +315,9 @@ const WAKE_POLICY = { wake: { enabled: true, windowMinutes: 60, maxSessions: 8 }
 const wakeOf = (o = {}) => wakeState({ policy: WAKE_POLICY, hooked: true, version: '2.1.346', status: { state: 'your_turn', reason: 'turn_done' }, alive: true, now: NOW, ...o });
 const POLLING = { armedAt: NOW - 60_000, until: NOW + 30 * 60_000, lastPollAt: NOW - 5_000, endsOnQuestion: false };
 
-test('every reason wakeState gives has its words, in both languages, by an explicit map — the 15 of WAKE_WHY, unknown_claude and stopping too', () => {
+test('every reason wakeState gives has its words, in both languages, by an explicit map — the 16 of WAKE_WHY, unknown_claude, stopping and handed too', () => {
   assert.deepEqual(Object.keys(WAKE_WHY_WORDS).sort(), [...WAKE_WHY].sort(), 'the map covers WAKE_WHY exactly');
-  assert.equal(WAKE_WHY.length, 15);
+  assert.equal(WAKE_WHY.length, 16);
   for (const lang of ['ko', 'en']) {
     setLang(lang);
     for (const [why, key] of Object.entries(WAKE_WHY_WORDS)) {
@@ -336,6 +336,26 @@ test('every reason wakeState gives has its words, in both languages, by an expli
   setLang('en');
   try { assert.match(t('wake.why.not_armed'), /once/); } finally { setLang('ko'); }
   assert.equal(WAKE_STREAK_WARN, CORE_STREAK_WARN, 'the page warns from the same count as the core');
+});
+
+test('handed: the words say the session waits for the turn it woke, and that it can be woken again once that turn ends (W4-WAKE-3, S1)', () => {
+  setLang('ko');
+  assert.equal(t(WAKE_WHY_WORDS.handed), '깨운 턴을 기다리는 중 — 그 턴이 끝나면 다시 깨울 수 있습니다');
+  setLang('en');
+  try { assert.equal(t(WAKE_WHY_WORDS.handed), 'waiting for the turn it woke — it can be woken again once that turn ends'); } finally { setLang('ko'); }
+  // The composer says it from the row's wake, as any other reason.
+  assert.deepEqual(wakeNotes(S('your_turn', 'turn_done', { wake: wakeOf({ last: { outcome: 'handed' } }) })), { kind: 'no', key: 'wake.why.handed' });
+});
+
+test('wakeRefusal words a refusal by its why only when its code is wake_not_ready: no other code\'s why is a wake reason (M15)', () => {
+  setLang('en');
+  try {
+    assert.equal(wakeRefusal('wake_not_ready', 'lost', null), t('wake.why.lost'));
+    assert.equal(wakeRefusal('wake_not_ready', 'handed', null), t('wake.why.handed'));
+    for (const code of ['wake_question', 'wake_off', 'not_pending', 'stale', null, undefined]) assert.equal(wakeRefusal(code, 'lost', null), null, String(code));
+    assert.equal(wakeRefusal('wake_not_ready', 'no-such-why', null), null);
+    assert.equal(wakeRefusal('wake_not_ready', null, null), null);
+  } finally { setLang('ko'); }
 });
 
 test('wakeNotes: what the composer adds about waking — said from the row\'s wake, never judged again (D46); no line is added (D80)', () => {

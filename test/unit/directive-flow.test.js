@@ -118,8 +118,9 @@ test('a woken turn is not the human\'s prompt: the turn-end chain counts on from
     await index.scan();
     return guard();
   };
-  // Woken: its words open with the wake header (estimated — where they land is not measured: design-wake §1.2).
-  assert.deepEqual(await run((f) => f.tick(2_000).prompt(wakeText([{ id: 'd-1', text: '깨워서 미안' }], null))), { ok: false, why: 'chain' }, 'the chain is spent: a wake is no prompt of the human\'s');
+  // Woken: its words open with the wake header, in a plain user record (estimated — where they land is not measured:
+  // design-wake §1.2; a prompt the human typed, origin.kind human, is the human's whatever it begins with: W4 F3).
+  assert.deepEqual(await run((f) => f.tick(2_000).promptRaw(wakeText([{ id: 'd-1', text: '깨워서 미안' }], null))), { ok: false, why: 'chain' }, 'the chain is spent: a wake is no prompt of the human\'s');
   // Typed by the human: the chain starts again.
   assert.deepEqual(await run((f) => f.tick(2_000).prompt('계속해줘')), { ok: true });
 });

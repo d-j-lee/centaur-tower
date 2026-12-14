@@ -19,6 +19,7 @@ import { routes as wakeRoutes, WAKE_HARD_SEC as ROUTE_HARD_SEC, POLL_MS as ROUTE
 import { WAKE_HARD_SEC, POLL_MS } from '../../src/hooks/waiter.js';
 import { langKeys } from '../../web/js/i18n.js';
 import { WAKE_MIN_CLAUDE } from '../../src/core/version.js';
+import { wakeText } from '../../src/core/wake.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const { ko, en } = Object.fromEntries(Object.entries(langKeys()).map(([lang, keys]) => [lang, Object.fromEntries(keys.map((k) => [k, true]))]));
@@ -436,4 +437,154 @@ test('runTower takes a link handler check of its own (I4): what health says of t
   const real = await runTower({ port: 0, root: [root], home: tmpDir('centaur-home-'), quiet: true, log: () => {}, deepLinkHandler: async () => 'missing' });
   t.after(() => real.stop());
   assert.equal((await settled(real, 'missing')).handler, 'missing', 'so does a tower on real sessions, instead of this computer\'s');
+});
+
+// ── a newer turn against the settle window and the arm (W4-WAKE-1), the hand-over's own reason (W4-WAKE-3, S1), and an
+// unconfirmed wake whose turn shows after all (F2) — through the tower, as the verifier's probes drove it ──────────────
+
+const STOP_KEY = 'a1b2c3d4e5f60718';
+/** The Stop's report as the hook sends it at a turn's end that hands nothing out (C17). */
+const stopReport = (e, f, endKey = STOP_KEY) => e.hook('POST', '/hook/context', { sessionId: f.id, via: 'Stop', want: { directives: true, control: true }, ended: { by: 'stop' }, stopActive: false, endsOnQuestion: false, endKey });
+
+test('(a) a turn Claude Code opens by itself within the settle window, ending on a question, is no late answer of the waiter\'s: it closes, and the wake is refused (W4-WAKE-1)', async (t) => {
+  const f = resting();
+  const e = await towerEnv(t, [f]);
+  const w = await e.ready(f, { endsOnQuestion: false });
+  e.clock.t += 1_500;
+  f.wake('task', { taskId: 'b123', status: 'completed', summary: 'build failed' }).end('빌드가 실패했습니다. 다시 돌릴까요?');
+  e.rewrite();
+  await e.index.touch(f.id);
+  assert.deepEqual((await w.poll).body, { exit: 'turn_started' });
+  const wake = e.index.wakeFor(f.id);
+  assert.deepEqual([wake.ready, wake.ask], [false, null]);
+  const r = await e.api('POST', dirs(f.id), { text: '그래 다시 돌려', wake: true });
+  assert.deepEqual([r.status, r.body.code], [409, 'wake_not_ready']);
+  assert.equal(e.desk.listDirectives(f.id).length, 0, 'nothing made, nothing handed');
+});
+
+test('(a\') a turn Claude Code opened by itself before the waiter armed is never taken for the prompt its Stop answered: that turn\'s quick answer closes it (W4-WAKE-1)', async (t) => {
+  // The notification's record is on disk and read when the waiter arms (no Stop report: the arm guard judges nothing).
+  const f = resting();
+  const e = await towerEnv(t, [f]);
+  f.tick(500).wake('task', { taskId: 'b9', status: 'completed', summary: 'build failed' });
+  e.rewrite();
+  await e.index.touch(f.id);
+  const w = await e.ready(f, { endsOnQuestion: false });
+  assert.equal(e.desk.wakeWaiters.get(w.waiter).openTs, null, 'a notification opened the newest turn: no prompt to except');
+  e.clock.t += 1_000;
+  f.end('빌드가 실패했습니다. 다시 돌릴까요?');
+  e.rewrite();
+  await e.index.touch(f.id);
+  assert.deepEqual((await w.poll).body, { exit: 'turn_started' });
+  assert.equal(e.index.wakeFor(f.id).ready, false);
+});
+
+test('(b) the human types right after the turn ends, before its waiter arms: the Stop\'s report, then the prompt\'s hook point — that waiter is refused at arming (W4-WAKE-1)', async (t) => {
+  const f = resting();
+  const e = await towerEnv(t, [f]);
+  await stopReport(e, f);
+  f.prompt('그럼 배포 스크립트도 봐줘');
+  e.rewrite();
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'UserPromptSubmit', want: { control: true }, ended: { by: 'prompt' } });
+  e.clock.t += 300;
+  const armed = await e.arm(f, { endKey: STOP_KEY, endsOnQuestion: false });
+  assert.deepEqual([armed.status, armed.body], [200, { exit: 'turn_started' }], 'the waiter ends with 0: nothing waits');
+  e.clock.t += 2_000;
+  f.end('스크립트를 봤습니다. 프로덕션에 바로 배포할까요?');
+  e.rewrite();
+  await e.index.touch(f.id);
+  assert.equal(e.index.wakeFor(f.id).ready, false);
+  const r = await e.api('POST', dirs(f.id), { text: '응', wake: true });
+  assert.deepEqual([r.status, r.body.code], [409, 'wake_not_ready']);
+});
+
+test('the waiter\'s own Stop answer written late is still its own: a turn of one message — its prompt read, its only answer not yet — stays ready (W4-WAKE-1)', async (t) => {
+  // The prompt is on disk and read when the waiter arms; the answer is written after (the race WAKE_SETTLE_MS is for).
+  const f = resting();
+  const e = await towerEnv(t, [f]);
+  f.prompt('한 줄로 답해');
+  e.rewrite();
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'UserPromptSubmit', want: { control: true }, ended: { by: 'prompt' } });
+  await e.index.touch(f.id);
+  await stopReport(e, f);
+  const w = await e.ready(f, { endKey: STOP_KEY });
+  e.clock.t += 1_000;
+  f.end('네.');
+  e.rewrite();
+  await e.index.touch(f.id);
+  assert.equal(e.desk.liveWaiter(f.id)?.waiter, w.waiter, 'still waiting: the answer is its own Stop\'s');
+  assert.equal(e.index.wakeFor(f.id).ready, true);
+  // The same for a turn the tower woke: the wake's reminder opened it, and its one answer comes late.
+  const g = resting();
+  const e2 = await towerEnv(t, [g]);
+  g.tick(2_000).promptRaw(wakeText([{ id: 'dw1', text: '세금은 따로' }], null));
+  e2.rewrite();
+  await e2.index.touch(g.id);
+  const w2 = await e2.ready(g);
+  e2.clock.t += 1_000;
+  g.end('나눴습니다.');
+  e2.rewrite();
+  await e2.index.touch(g.id);
+  assert.equal(e2.desk.liveWaiter(g.id)?.waiter, w2.waiter, 'a woken turn\'s late answer is its own too');
+});
+
+test('after a hand-over the row says the waiter took the message (handed), and a second wake of the same session is refused with that why; the woken turn\'s Stop arms anew (W4-WAKE-3, S1)', async (t) => {
+  const f = resting();
+  const e = await towerEnv(t, [f]);
+  const w = await e.ready(f);
+  const sent = await e.api('POST', dirs(f.id), { text: '테스트부터 돌려줘', wake: true });
+  assert.equal(sent.status, 201, sent.text);
+  await w.poll;
+  assert.equal(e.index.wakeFor(f.id).why, 'handed');
+  const again = await e.api('POST', dirs(f.id), { text: '하나 더', wake: true });
+  assert.deepEqual([again.status, again.body.code, again.body.why], [409, 'wake_not_ready', 'handed']);
+  // The woken turn opens and ends; its Stop's waiter arms: ready again.
+  f.tick(2_000).promptRaw(wakeText([{ id: sent.body.id, text: '테스트부터 돌려줘' }], null)).end('돌렸습니다.');
+  e.rewrite();
+  await e.index.touch(f.id);
+  assert.equal(e.index.wakeFor(f.id).why, 'handed', 'the woken turn closed the handed waiter as woke: still that turn\'s');
+  await e.ready(f);
+  assert.equal(e.index.wakeFor(f.id).ready, true);
+});
+
+test('an unconfirmed wake comes to woken once the index sees the turn after all — the waiter\'s woke line and a newer answer (F2, W4-WAKE-2)', async (t) => {
+  const f = resting();
+  const e = await towerEnv(t, [f]);
+  const w = await e.ready(f);
+  const sent = await e.api('POST', dirs(f.id), { text: '테스트부터 돌려줘', wake: true });
+  await w.poll;
+  // A minute passes with no sign of a turn: unconfirmed.
+  e.clock.t += 61_000;
+  await e.index.touch(f.id);
+  assert.equal(e.desk.getDirective(f.id, sent.body.id).status, 'unconfirmed');
+  // The waiter's line says it woke with it, and a turn shows whose record the index does not read as the wake's.
+  e.state.appendEvent(f.id, { event: 'Wait', phase: 'woke', ids: [sent.body.id] });
+  f.tick(70_000).say('이어서 테스트를 돌립니다.').end('끝났습니다.');
+  e.rewrite();
+  await e.index.scan();
+  assert.equal(e.desk.getDirective(f.id, sent.body.id).status, 'woken');
+});
+
+test('an unconfirmed wake stays unconfirmed when the turn that shows is the human\'s own: the waiter\'s woke line is there for every hand-over, so a later prompt is no sign of the woken turn (FA-2)', async (t) => {
+  const f = resting();
+  const e = await towerEnv(t, [f]);
+  const w = await e.ready(f);
+  const sent = await e.api('POST', dirs(f.id), { text: '테스트부터 돌려줘', wake: true });
+  await w.poll;
+  // The waiter notes it woke with the item as it hands over, whether or not Claude Code acts on it.
+  e.state.appendEvent(f.id, { event: 'Wait', phase: 'woke', ids: [sent.body.id] });
+  e.clock.t += 61_000;
+  await e.index.touch(f.id);
+  assert.equal(e.desk.getDirective(f.id, sent.body.id).status, 'unconfirmed');
+  // Twenty minutes on the human types in the terminal: their prompt's hook point, then the prompt and its answer.
+  e.clock.t += 20 * 60_000;
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'UserPromptSubmit', want: { directives: true, control: true } });
+  f.tick(20 * 60_000).prompt('README 오타만 고쳐줘').end('고쳤습니다.');
+  e.rewrite();
+  await e.index.scan();
+  assert.equal(e.desk.getDirective(f.id, sent.body.id).status, 'unconfirmed', 'the human\'s own turn says nothing of the wake');
+  // Still the human's to send again or take back.
+  const item = e.desk.getDirective(f.id, sent.body.id);
+  const gone = await e.api('DELETE', `${dirs(f.id)}/${sent.body.id}?rev=${item.rev}`);
+  assert.equal(gone.status, 200, gone.text);
 });

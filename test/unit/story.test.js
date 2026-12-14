@@ -239,7 +239,7 @@ test('a wake\'s reminder is known by its first words only: a human prompt that q
 
 test('a wake\'s reminder that arrives while a turn runs is filed in that turn, in the human\'s words: it opens nothing', () => {
   const f = fake().prompt('importer를 만들어줘').tool('Read', { file_path: `${P}a.js` }, { text: 'x' });
-  f.raw({ type: 'attachment', timestamp: new Date(f.clock).toISOString(), attachment: { type: 'queued_command', prompt: woke([{ id: 'd9', text: 'CSV만 지원하면 돼' }]), origin: { kind: 'human' } } });
+  f.raw({ type: 'attachment', timestamp: new Date(f.clock).toISOString(), attachment: { type: 'queued_command', prompt: woke([{ id: 'd9', text: 'CSV만 지원하면 돼' }]), origin: { kind: 'hook' } } });
   f.tool('Write', { file_path: `${P}importer.js`, content: 'x' }).end('끝');
   const { turns } = buildStory(load(f));
   assert.equal(turns.length, 1);

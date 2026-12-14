@@ -134,6 +134,12 @@ test('wake and send: the line says how long it can be woken, the main button wak
   assert.deepEqual(sent, [{ text: '사이드바 링크도 확인해줘', when: 'now', wake: true }], 'sent by waking, no question to read');
   const flag = () => page.locator('.compose li[data-item="dwake001"] .flag').textContent();
   assert.equal(await flag(), t('nt.st.waking'));
+  // The waiter took it: the row's wake says the session waits for the turn it woke (handed) — not that no waiter came
+  // (W4-WAKE-3, S1). The turn's own Stop arms the next waiter.
+  fx.wake[id] = wakeState({ policy: ON, hooked: true, version: '2.1.346', status: { state: 'your_turn', reason: 'turn_done' }, alive: true, now, last: { outcome: 'handed' } });
+  app.index.emit('change', [id]);
+  await page.waitForFunction((want) => document.querySelector('.compose .wake-no')?.getAttribute('title') === want, t('wake.why.handed'));
+  assert.equal((await line(page)).note, ` · ${t('wake.no')}`);
   // A turn opened after the hand-over, its marker not seen yet: woken — inferred, not delivered.
   fx.items = [{ ...fx.items[0], status: 'woken', rev: 3 }];
   app.index.emit('change', [id]);

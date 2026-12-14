@@ -14,7 +14,9 @@
 //   when 'hold'     never handed out by a hook: the human copies it and pastes it themselves
 // A now item the human sent by waking (D93) goes to the session's wake waiter instead, if that session rests and its
 // waiter armed before the human said so (wakeAt): pending → claimed (via Wake) → woken (a turn opened, its marker not
-// seen yet) → delivered, or unconfirmed (no sign of a turn: for the human to send again, never sent again by itself).
+// seen yet) → delivered, or unconfirmed (no sign of a turn: for the human to send again, never sent again by itself; it
+// comes to woken if the turn shows after all). A woken item stands with the finished ones for the open-item limit and the
+// history: only its marker, which may never be seen, is left to wait for.
 // The claim table in claim() is the only place an item leaves the desk for a session.
 //
 // An approval request is the gate's (it carries no kind, D7) or, when the human turned answering on (D91), a question, a plan or
@@ -112,6 +114,13 @@ export const WHEN = ['now', 'turnEnd', 'hold'];
  * be delivered (its marker seen); an unconfirmed one waits for the human to send it again.
  */
 const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied', 'woken', 'unconfirmed']);
+/**
+ * The open items that count against the open-item limit and are kept beside the history: all but woken (W4 F2). A woken
+ * item went to the session as far as anyone can tell — it waits for nothing but its marker, which may never be seen (a
+ * wake whose reminder lands where normalize finds no marker) — so it stands with the finished ones; its marker still
+ * delivers it while it is kept (observeDelivered reads OPEN).
+ */
+const LIMITED = new Set([...OPEN].filter((status) => status !== 'woken'));
 /** Statuses the human may still change (claimed and woken are on their way; the others are finished). */
 const EDITABLE = new Set(['pending', 'held', 'draft', 'copied', 'unconfirmed']);
 /**
@@ -400,9 +409,9 @@ export class Desk {
   /** Keeps every open item and the newest finished ones, in memory and in the journal. */
   trim(sessionId) {
     const list = this.directives.get(sessionId) ?? [];
-    let finished = list.reduce((n, d) => n + (OPEN.has(d.status) ? 0 : 1), 0);
+    let finished = list.reduce((n, d) => n + (LIMITED.has(d.status) ? 0 : 1), 0);
     if (finished <= HISTORY) return list;
-    const kept = list.filter((d) => OPEN.has(d.status) || (finished-- <= HISTORY));
+    const kept = list.filter((d) => LIMITED.has(d.status) || (finished-- <= HISTORY));
     this.directives.set(sessionId, kept);
     return kept;
   }
@@ -447,7 +456,7 @@ export class Desk {
     Desk.text(text);
     const had = this.directives.has(sessionId);
     const list = this.directives.get(sessionId) ?? [];
-    if (list.filter((d) => OPEN.has(d.status)).length >= this.limits.items) throw new DeskError('item_limit', `${this.limits.items} items already wait for this session`);
+    if (list.filter((d) => LIMITED.has(d.status)).length >= this.limits.items) throw new DeskError('item_limit', `${this.limits.items} items already wait for this session`);
     const now = this.clock();
     const d = { id: newId(now), sessionId, text, when, status: 'pending', origin, by: label(by), rev: 1, queuedAt: now, attempts: 0, via: null };
     list.push(d);
@@ -1376,14 +1385,20 @@ export class Desk {
    * newer waiter of the session supersedes the older; one
    * whose Claude Code process (`ppid`) another session's waiter now names moved on (/clear, /resume); past
    * wake.maxSessions the one that armed first is evicted. The window is the policy's, cut short by the hook's timeout.
+   * A waiter whose Stop's report came (the same key) and was followed by a hook point of the main session's newer turn
+   * (noteHookPoint: the human typed, a tool ran) is that newer turn's past: refused as turn_started, so it never waits
+   * with the earlier Stop's end (W4-WAKE-1). With no key, or no report yet, this judges nothing — by the order the desk
+   * heard the two, never by a clock.
    * `turnTs`, `promptTs`: the session's newest assistant record and human prompt as the index read them just now — the
-   * transcript's own clock, which the index compares with itself only to see a newer turn (wakeTurnStarted).
+   * transcript's own clock, which the index compares with itself only to see a newer turn (wakeTurnStarted). `openTs`:
+   * when the prompt that opened the transcript's newest turn was written (the human's or a wake's), null when a
+   * notification opened it — the prompt the waiter's Stop answered, for wakeLateAnswer.
    * @param {{sessionId:string, waiter:string, endsOnQuestion:boolean|null, endKey:string|null, stopActive?:boolean|null,
    *   background:number, ppid:number|null, pid:number|null, hardSec:number}} arm the route checked its shape
-   * @param {{policy?:object, known?:boolean, headless?:boolean, version?:string|null, turnTs?:number|null, promptTs?:number|null}} [facts]
+   * @param {{policy?:object, known?:boolean, headless?:boolean, version?:string|null, turnTs?:number|null, promptTs?:number|null, openTs?:number|null}} [facts]
    * @returns {{until:number, pollMs:number, key:string}|{exit:string}}
    */
-  armWake(arm, { policy = this.policy(), known = false, headless = false, version = null, turnTs = null, promptTs = null } = {}) {
+  armWake(arm, { policy = this.policy(), known = false, headless = false, version = null, turnTs = null, promptTs = null, openTs = null } = {}) {
     const { sessionId } = arm;
     const wake = policy?.wake ?? {};
     const refuse = (exit) => { if (exit !== 'off') this.noteWakeLast(sessionId, exit); return { exit }; };
@@ -1396,6 +1411,7 @@ export class Desk {
     if (END_KEY.test(arm.endKey ?? '')) {
       const end = this.stopEnds.get(sessionId);
       if (end && end.continued && end.endKey === arm.endKey && !Desk.afterContinuation(end, arm) && now - end.at < WAKE_END_MS) { this.stopEnds.delete(sessionId); return refuse('continued'); }
+      if (end && end.endKey === arm.endKey && end.newer === true) return refuse('turn_started');
     }
     if (!WAITER_ID.test(arm.waiter) || this.wakeWaiters.has(arm.waiter)) return { exit: 'known_waiter' };
     const older = this.liveWaiter(sessionId);
@@ -1416,7 +1432,7 @@ export class Desk {
       endsOnQuestion: arm.endsOnQuestion === true || arm.endsOnQuestion === false ? arm.endsOnQuestion : null,
       endKey: END_KEY.test(arm.endKey ?? '') ? arm.endKey : null, stopActive: typeof arm.stopActive === 'boolean' ? arm.stopActive : null,
       background: arm.background, ppid: arm.ppid ?? null, pid: arm.pid ?? null,
-      turnTs: Number.isFinite(turnTs) ? turnTs : null, promptTs: Number.isFinite(promptTs) ? promptTs : null,
+      turnTs: Number.isFinite(turnTs) ? turnTs : null, promptTs: Number.isFinite(promptTs) ? promptTs : null, openTs: Number.isFinite(openTs) ? openTs : null,
       lastPollAt: now, status: 'waiting', outcome: null, closedAt: null, handed: null, handedAt: null,
     };
     this.wakeWaiters.set(w.waiter, w);
@@ -1587,7 +1603,7 @@ export class Desk {
    */
   noteStopEnd(sessionId, { endKey, continued, stopActive = null } = {}) {
     if (typeof endKey !== 'string' || !END_KEY.test(endKey)) return false;
-    const end = { endKey, continued: continued === true, stopActive: typeof stopActive === 'boolean' ? stopActive : null, at: this.clock() };
+    const end = { endKey, continued: continued === true, stopActive: typeof stopActive === 'boolean' ? stopActive : null, at: this.clock(), newer: false };
     this.stopEnds.delete(sessionId);
     this.stopEnds.set(sessionId, end);
     if (this.stopEnds.size > MAX_PROMPTS) this.stopEnds.delete(this.stopEnds.keys().next().value);
@@ -1607,18 +1623,29 @@ export class Desk {
     this.wakeOpened.delete(sessionId);
     this.wakeOpened.set(sessionId, this.clock());
     if (this.wakeOpened.size > MAX_PROMPTS) this.wakeOpened.delete(this.wakeOpened.keys().next().value);
+    // The session's last Stop report is now followed by a newer turn: a waiter of that Stop that arms after this is not
+    // left waiting (armWake, W4-WAKE-1). The order the two came in, not their times.
+    const end = this.stopEnds.get(sessionId);
+    if (end) end.newer = true;
     return this.wakeTurnStarted(sessionId);
   }
 
   /**
-   * The index saw an assistant record newer than the waiter's mark and no newer human prompt. Within WAKE_SETTLE_MS of
-   * arming, a waiting waiter takes it for its Stop's own last answer written late, and that record becomes its mark;
-   * otherwise it is a newer turn (wakeTurnStarted). `turnTs` is the transcript's clock, compared only with itself.
+   * The index saw an assistant record newer than the waiter's mark and no newer human prompt. A waiting waiter takes it
+   * for its Stop's own last answer written late — that record becomes its mark — only within WAKE_SETTLE_MS of arming,
+   * and only while no record that opens a turn (`openTs`: the transcript's newest, src/core/session.js lastTurnOpenTs) is
+   * newer than its mark, unless that record is the prompt its Stop answered (its promptTs or openTs at arming: a turn of
+   * one message, the human's or the tower's, whose answer is written late). Otherwise the answer is a newer turn's
+   * (wakeTurnStarted): one Claude Code opened by itself, or one the human typed before the waiter armed (W4-WAKE-1).
+   * The times are the transcript's, compared only with each other.
+   * @param {number|null} turnTs @param {number|null} [openTs]
    * @returns {boolean} whether the waiter took it as its own (nothing closed)
    */
-  wakeLateAnswer(sessionId, turnTs) {
+  wakeLateAnswer(sessionId, turnTs, openTs = null) {
     const w = this.liveWaiter(sessionId);
     if (!w || w.status !== 'waiting' || !Number.isFinite(turnTs) || this.clock() - w.armedAt >= WAKE_SETTLE_MS) return false;
+    const opened = Number.isFinite(openTs) && (w.turnTs === null || openTs > w.turnTs) && openTs !== w.promptTs && openTs !== w.openTs;
+    if (opened) return false;
     w.turnTs = turnTs;
     return true;
   }
@@ -1635,18 +1662,28 @@ export class Desk {
    * than at the hand-over (`turnTs`, the transcript's clock against itself) or a hook point of the main session since; no
    * sign of either, the session resting again and WAKE_CONFIRM_MS gone by — unconfirmed, for the human to send again,
    * never by itself. A marker seen delivers it, here or not (observeDelivered).
-   * @param {{woke?:Set<string>, turnTs?:number|null, resting?:boolean}} o
+   * An unconfirmed one comes to woken only on the transcript's sign of the woken turn itself (F2, FA-2): the waiter's
+   * word — which it writes for every hand-over, acted on or not — and a newer answer than at the hand-over that no
+   * record the transcript names opened since (`openTs`: the newest record that opened a turn, src/core/session.js
+   * lastTurnOpenTs — the human's prompt, a notification; a wake's own reminder delivers by its marker instead). A hook
+   * point alone (the human's UserPromptSubmit) is no such sign. The times are the transcript's, compared with each other.
+   * @param {{woke?:Set<string>, turnTs?:number|null, openTs?:number|null, resting?:boolean}} o
    * @returns {boolean} whether anything changed
    */
-  confirmWake(sessionId, { woke = new Set(), turnTs = null, resting = false } = {}) {
+  confirmWake(sessionId, { woke = new Set(), turnTs = null, openTs = null, resting = false } = {}) {
     const now = this.clock();
     let changed = false;
     for (const d of this.directives.get(sessionId) ?? []) {
-      if (d.via !== 'Wake' || d.status !== 'claimed') continue;
-      const opened = (this.wakeOpened.get(sessionId) ?? -Infinity) > d.claimedAt;
-      const verdict = wakeConfirm({ marked: false, woke: woke.has(d.id), handedTurnTs: Number.isFinite(d.wakeTurnTs) ? d.wakeTurnTs : null, turnTs, opened, resting, handedAt: d.claimedAt, now });
+      // An unconfirmed wake whose turn shows after all comes to woken (above); one read from disk is a draft by then,
+      // which nothing here touches.
+      if (d.via !== 'Wake' || (d.status !== 'claimed' && d.status !== 'unconfirmed')) continue;
+      const handedTurnTs = Number.isFinite(d.wakeTurnTs) ? d.wakeTurnTs : null;
+      const late = d.status === 'unconfirmed';
+      if (late && Number.isFinite(openTs) && (handedTurnTs === null || openTs > handedTurnTs)) continue;
+      const opened = !late && (this.wakeOpened.get(sessionId) ?? -Infinity) > d.claimedAt;
+      const verdict = wakeConfirm({ marked: false, woke: woke.has(d.id), handedTurnTs, turnTs, opened, resting, handedAt: d.claimedAt, now });
       if (verdict === 'woken') { d.status = 'woken'; changed = true; }
-      else if (verdict === 'unconfirmed') { d.status = 'unconfirmed'; delete d.wakeAt; delete d.wakeAck; changed = true; }
+      else if (verdict === 'unconfirmed' && d.status === 'claimed') { d.status = 'unconfirmed'; delete d.wakeAt; delete d.wakeAck; changed = true; }
     }
     if (changed) { try { this.persist(sessionId); } catch { /* in memory: the journal says so once it can be written */ } }
     return changed;
