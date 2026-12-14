@@ -191,7 +191,9 @@ async function open(ctx, app, { answer = { questions: true, plans: true, permiss
   // bandLate: sessions whose rows do not say yet that a request waits at the band (the desk's record comes an overview late).
   // failing: the whole records of this file's requests are refused (503) while set — the tower restarting, say.
   // holdBoard: while set, the board (GET /api/overview) is not read again until it settles.
-  const fx = { page, seen, sent, waiting, decided, hold: null, holdBoard: null, failing: false, withdraw, quiet: new Set(quiet), bandLate: new Set() };
+  // answerLate: while set, a decision the tower took is answered only when it settles — the board told first, as when an
+  // overview read is served while the decide route still awaits its own (routes/desk.js approval.decide).
+  const fx = { page, seen, sent, waiting, decided, hold: null, holdBoard: null, answerLate: null, failing: false, withdraw, quiet: new Set(quiet), bandLate: new Set() };
   /** One leaves the list without the human's decision: withdrawn at the tower (`note`), and the board told, as the tower tells it. */
   fx.leave = (id, note) => { const h = waiting.get(id); withdraw(id, note); waiting.delete(id); app.tower.broadcast('change', { ids: [h.sessionId] }); };
   /** One decided at the tower by another surface (as the decide route takes it, by `page`), the page not told. */
@@ -228,8 +230,10 @@ async function open(ctx, app, { answer = { questions: true, plans: true, permiss
     const body = JSON.parse(route.request().postData() ?? '{}');
     sent.push({ id, ...body });
     if (!waiting.has(id) && !record(id)) { await route.fulfill({ status: 409, json: { error: `approval ${id} is not pending`, code: 'not_pending' } }); return; }
+    const asked = waiting.get(id);
     const done = await decide(id, body);
     if (done.decided) { waiting.delete(id); decided.push(done.decided); }
+    if (fx.answerLate && done.decided && asked) { app.tower.broadcast('change', { ids: [asked.sessionId] }); await fx.answerLate; }
     await route.fulfill({ status: done.status, json: done.json });
   });
   // GET /api/approvals: the tower's list, with this file's requests — waiting, and as the tower keeps the settled ones.
@@ -851,7 +855,7 @@ test('a request that leaves without the human\'s decision while they wrote or pi
   assert.deepEqual(fx.seen.problems, []);
 });
 
-test('a decision delivered closes its card as decided until the request leaves: a second press sends nothing and never says the decision was not delivered; a 409 that meets the very decision pressed says it was decided the same way (V3C-5)', { timeout: 120_000 }, async (ctx) => {
+test('a decision delivered closes its card as decided until the request leaves: a second press sends nothing and never says the decision was not delivered; a 409 that meets the very decision pressed says it was decided the same way (V3C-5) — only for a decision that is its word alone: an answer met by another answer was not delivered (NF1)', { timeout: 120_000 }, async (ctx) => {
   setLang('ko');
   const app = await tower(ctx);
   const fx = await open(ctx, app, { kinds: ['plan'] });
@@ -881,10 +885,46 @@ test('a decision delivered closes its card as decided until the request leaves: 
   await card(fx2.page, 'ans-p1').locator('.btn.is-primary').click();
   assert.equal(await goneText(fx2.page, 'ans-p1'), `${t('ans.gone.same')} ${t('pg.ap.by', { by: 'page' })}`);
   assert.ok(!(await goneText(fx2.page, 'ans-p1')).includes(t('approval.gone')), 'never "not delivered"');
-  assert.deepEqual([...fx.seen.problems, ...fx2.seen.problems].filter((p) => !p.includes('409')), []);
+  // Answered differently elsewhere, then answered here: the 409 says only "answer", so this answer was not delivered (NF1).
+  const fx3 = await open(ctx, app, { kinds: ['question'] });
+  await unfold(fx3.page);
+  await ready(fx3.page, 'ans-q1');
+  const q = card(fx3.page, 'ans-q1');
+  assert.equal((await fx3.decideElsewhere('ans-q1', { decision: 'answer', shownLength: QTEXT.length, picks: [{ options: [1], other: null }, { options: [2], other: null }] })).status, 200);
+  await q.locator('fieldset:nth-of-type(1) input[type="radio"]').first().check();
+  await q.locator('fieldset:nth-of-type(2) input[type="checkbox"]').first().check();
+  await q.locator('.btn.is-primary').click();
+  const told = await goneText(fx3.page, 'ans-q1');
+  assert.ok(told.startsWith(t('approval.gone')), `not delivered: ${told}`);
+  assert.ok(!told.includes(t('ans.gone.same')), 'never "decided the same way"');
+  assert.deepEqual([...fx.seen.problems, ...fx2.seen.problems, ...fx3.seen.problems].filter((p) => !p.includes('409')), []);
 });
 
-test('the focus never falls to nothing on the band (V3C-6): a question answered from the keyboard gives it to the next card\'s first control, and Tab goes on to that card\'s decision; a card that stopped waiting under a press gives it to its Close, and closed, to the next card; a row past five opened takes it into its card', { timeout: 120_000 }, async (ctx) => {
+test('a card the person decided never stays as one that left without their decision, when the board drops its request before the decision\'s answer arrives (NF2)', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  const fx = await open(ctx, app, { kinds: ['question'] });
+  const { page } = fx;
+  await unfold(page);
+  await ready(page, 'ans-q1');
+  const q = card(page, 'ans-q1');
+  await q.locator('fieldset:nth-of-type(1) input[type="radio"]').first().check();
+  await q.locator('fieldset:nth-of-type(2) input[type="checkbox"]').first().check();
+  let release;
+  fx.answerLate = new Promise((resolve) => { release = resolve; });
+  const reread = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/overview' && !fx.waiting.has('ans-q1'));
+  await q.locator('.btn.is-primary').click();
+  await reread;
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator('.approval[data-approval="ans-q1"] .approval-gone').count(), 0, 'never "no longer waiting… stays here until you close it"');
+  release();
+  fx.answerLate = null;
+  await page.waitForFunction(() => !document.querySelector('.approval[data-approval="ans-q1"]'));
+  assert.equal(fx.decided.length, 1, 'the answer reached the tower');
+  assert.deepEqual(fx.seen.problems, []);
+});
+
+test('the focus never falls to nothing on the band (V3C-6): a question answered from the keyboard gives it to the next card\'s first control, and Tab goes on to that card\'s decision; a card that stopped waiting under a press gives it to its Close, and closed, to the next card; a row past five opened takes it into its card; the last card leaving gives it to the pane below the band (NF3)', { timeout: 120_000 }, async (ctx) => {
   setLang('ko');
   const app = await tower(ctx);
   const fx = await open(ctx, app, { viewport: { width: 1440, height: 1400 } });
@@ -940,4 +980,21 @@ test('the focus never falls to nothing on the band (V3C-6): a question answered 
   await fx2.page.waitForFunction(() => document.activeElement?.closest?.('.approval')?.dataset.approval === 'ans-p1');
   assert.equal((await fx2.page.evaluate(() => document.activeElement.tagName)).toLowerCase(), 'pre', 'into the opened card, at what is to be read');
   assert.deepEqual(fx2.seen.problems, []);
+
+  // The last request answered from the keyboard: the band goes with it, and the focus goes to the pane it stood above (NF3).
+  const fx3 = await open(ctx, await tower(ctx), { kinds: ['question'] });
+  await unfold(fx3.page);
+  await ready(fx3.page, 'ans-q1');
+  const last = card(fx3.page, 'ans-q1');
+  await last.locator('fieldset:nth-of-type(1) input[type="radio"]').first().focus();
+  await fx3.page.keyboard.press('Space');
+  await last.locator('fieldset:nth-of-type(2) input[type="checkbox"]').first().focus();
+  await fx3.page.keyboard.press('Space');
+  await last.locator('.btn.is-primary').focus();
+  await fx3.page.waitForFunction(() => document.querySelector('.approval[data-approval="ans-q1"] .btn.is-primary')?.getAttribute('aria-disabled') !== 'true');
+  await fx3.page.keyboard.press('Enter');
+  await fx3.page.waitForFunction(() => !document.querySelector('.dock'));
+  await fx3.page.waitForFunction(() => document.activeElement !== document.body, null, { timeout: 3_000 }).catch(() => {});
+  assert.equal(await fx3.page.evaluate(() => (document.activeElement === document.body ? 'body' : document.activeElement?.matches('main.deck-pane') ? 'pane' : document.activeElement?.tagName)), 'pane', 'never to nothing: the pane');
+  assert.deepEqual(fx3.seen.problems, []);
 });

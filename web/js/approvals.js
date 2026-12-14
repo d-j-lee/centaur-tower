@@ -58,7 +58,7 @@ const OPEN_KEY = 'centaur.band';
 // `decided`: the decision each card delivered, by request — the card stays closed as decided until its request leaves the
 // list (V3C-5), and that request leaving is not taken for one that left without the human's decision (V3C-4). `left`: the
 // requests that did leave so while the human had written or picked something on their card, kept until closed (V3C-4).
-const kept = { notes: new Map(), picks: new Map(), interrupt: new Map(), decided: new Map(), left: new Map(), start: null, seen: new Set(), opened: new Set(), dismissed: new Set() };
+const kept = { notes: new Map(), picks: new Map(), interrupt: new Map(), decided: new Map(), sending: new Set(), left: new Map(), start: null, seen: new Set(), opened: new Set(), dismissed: new Set() };
 /** Whole commands as the tower gave them, by request: asked for once. */
 const wholes = new Map();
 /** Requests whose command did not fit one line of the compact row: they keep the card. */
@@ -167,6 +167,15 @@ export function settledWords(kind, settled) {
  */
 const GONE_HEAD = { pressed: 'approval.gone', same: 'ans.gone.same', left: 'ans.gone.left' };
 export const goneHead = (how) => GONE_HEAD[how] ?? GONE_HEAD.pressed;
+
+/**
+ * The decisions that are their word alone (explicit): what Claude gets from them is the word. An answer's picks, a plan's
+ * rejection with its feedback and a denial with its reason or its stopped turn carry more, and the 409 says only the word
+ * (NF1): a matching word there may be another surface's different decision, so it is never said to be this one.
+ */
+const WORD_ALONE = new Set(['allow', 'approve', 'handback']);
+/** Whether a 409's settled request (`e`: its decision, `stopped`) came to the very decision this press sent (V3C-5, NF1). */
+export const sameDecision = (pressed, e) => WORD_ALONE.has(pressed) && e?.stopped !== true && e?.decision === pressed;
 
 /**
  * What the countdown's title says comes when it runs out, by kind and headless (explicit, F2): a permission check, and the
@@ -477,18 +486,22 @@ function useCard(a, kind, { settled, onDecide, onSettled }) {
   useEffect(() => { if (gone && onSettled && !settled) onSettled(a, got.error); }, [gone]);
   /** Sends `decision` when the press may decide and `can` holds; `shown` is how much of the record was on the card. */
   const send = async (decision, can, shown, note = '', extra = undefined) => {
-    if (!settle.take() || !can || kept.decided.has(a.id)) return;
+    if (!settle.take() || !can || kept.decided.has(a.id) || kept.sending.has(a.id)) return;
     setBusy(true); setError('');
+    // Being decided from this card from the moment it is sent: a board read served before the decision's answer, which no
+    // longer lists the request, must not take it for one that left without the human's decision (V3C-4, NF2).
+    kept.sending.add(a.id);
     try {
       await onDecide(a.id, decision, note, shown, extra);
       kept.decided.set(a.id, decision);
       setDone(true);
     } catch (e) {
       // 409: the hook stopped waiting, or another tab decided first. This click decided nothing, and the human must be told —
-      // unless what the request had come to is this very decision (not a stop's): then it was not "not delivered" (V3C-5).
-      if (e.status === 409 && e.code === 'not_pending' && onSettled) await onSettled(a, e, { same: e.stopped !== true && e.decision === decision });
+      // unless what the request had come to is this very decision (not a stop's): then it was not "not delivered" (V3C-5) —
+      // known only for a decision that is its word alone (NF1).
+      if (e.status === 409 && e.code === 'not_pending' && onSettled) await onSettled(a, e, { same: sameDecision(decision, e) });
       else setError(refused(kind, e));
-    } finally { setBusy(false); }
+    } finally { kept.sending.delete(a.id); setBusy(false); }
   };
   const guard = (can) => settle.guard(can && !done);
   return { got, whole, gone, card, settle, guard, busy, error, send };
@@ -865,6 +878,9 @@ function touched(a) {
 const FIRST_CONTROL = 'input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [tabindex="0"]';
 const firstControl = (card) => card?.querySelector(FIRST_CONTROL) ?? null;
 
+/** The pane the band stands above (main.js), focusable from script only, as the page's own keys make it (NF3). */
+const paneBelow = () => { const pane = document.querySelector('main.deck-pane'); if (pane) pane.tabIndex = -1; return pane; };
+
 /** What a settled request had come to, from the tower's record of it (GET /api/approvals' decided). */
 const settledFrom = (was) => ({ outcome: was.decision, by: was.decidedBy ?? null, stopped: was.stopped === true, note: typeof was.note === 'string' ? was.note : null, headless: was.headless === true });
 
@@ -897,10 +913,11 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
   // A request that left the list without the human's decision — withdrawn, answered first in the terminal, settled by a
   // stop, ended — while they had written or picked something on its card stays, as no longer waiting, with what they wrote
   // there to copy, until they close it (V3C-4). Seen as it leaves, in this very drawing, so that its card is the same card
-  // — the field the focus is in stays where it is. An untouched card leaves as before; one the human decided too.
+  // — the field the focus is in stays where it is. An untouched card leaves as before; one the human decided too, or is
+  // deciding (its decision sent, its answer not yet back).
   for (const id of kept.left.keys()) if (present.has(id)) kept.left.delete(id);
   for (const [id, a] of heads.current) {
-    if (present.has(id) || kept.left.has(id) || kept.decided.has(id) || settled.some((s) => s.a.id === id) || !touched(a)) continue;
+    if (present.has(id) || kept.left.has(id) || kept.decided.has(id) || kept.sending.has(id) || settled.some((s) => s.a.id === id) || !touched(a)) continue;
     kept.left.set(id, { a, outcome: null, by: null, stopped: false, note: null, headless: a.headless === true, how: 'left', asked: false });
   }
   heads.current = new Map(approvals.map((a) => [a.id, a]));
@@ -977,7 +994,8 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
   }, []);
   // After every drawing: a card opened from the list takes the focus; a card the focus was in that now says it stopped
   // waiting gives it to its Close; one that left gives it to the card that took its place (else the one above it), to its
-  // first control, or to the band's head when no card is left — never to nothing (V3C-6).
+  // first control, or to the band's head when no card is left — and when the band went with it, or has no head (only a
+  // trace left), to the pane the band stands above (NF3): never to nothing (V3C-6).
   useLayoutEffect(() => {
     const el = band.current;
     const before = drawn.current;
@@ -997,7 +1015,7 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
     const at = before.indexOf(id);
     const next = onScreen.length ? onScreen[Math.min(Math.max(at, 0), onScreen.length - 1)] : null;
     focusFrom.current = null;
-    (next ? firstControl(cardOf(next)) : el?.querySelector('.dock-head'))?.focus({ preventScroll: true });
+    (next ? firstControl(cardOf(next)) : el?.querySelector('.dock-head') ?? paneBelow())?.focus({ preventScroll: true });
   });
   if (!shown) return null;
 

@@ -17,7 +17,7 @@ globalThis.localStorage ??= { getItem: () => null, setItem: noop, removeItem: no
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
-const { settledWords, clockTitle, waitKey, questionDoes, queuedLine, dockWords, goneHead } = await import('../../web/js/approvals.js');
+const { settledWords, clockTitle, waitKey, questionDoes, queuedLine, dockWords, goneHead, sameDecision } = await import('../../web/js/approvals.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 
 const KINDS = ['gate', 'question', 'plan', 'permission'];
@@ -161,4 +161,15 @@ test('how a card that stopped waiting begins (V3C-4, V3C-5): a press that met a 
       assert.ok(notDelivered && !t(key).includes(notDelivered), `${lang}: ${key} never says the decision was not delivered: ${t(key)}`);
     }
   }
+});
+
+test('a 409 is decided "the same way" only for a decision that is its word alone (NF1): allow, approve, hand back — an answer\'s picks, a rejection\'s feedback, a denial\'s reason or its stopped turn are not in the 409, so a matching word there was not this decision, and the card says it was not delivered', () => {
+  for (const decision of ['allow', 'approve', 'handback']) {
+    assert.equal(sameDecision(decision, { decision }), true, `${decision}: the word is the whole decision`);
+    assert.equal(sameDecision(decision, { decision, stopped: true }), false, `${decision}: a stop's is never the person's`);
+  }
+  for (const decision of ['answer', 'reject', 'deny']) assert.equal(sameDecision(decision, { decision }), false, `${decision}: what it carried is not in the 409`);
+  assert.equal(sameDecision('allow', { decision: 'deny' }), false);
+  assert.equal(sameDecision('allow', { decision: 'withdrawn' }), false);
+  assert.equal(sameDecision('allow', null), false);
 });
