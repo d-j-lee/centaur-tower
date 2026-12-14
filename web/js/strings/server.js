@@ -12,6 +12,16 @@ export const ko = {
   'err.code.answer_kind': '관제탑이 답하는 것은 질문, 계획, 권한 확인뿐입니다.',
   'err.code.unshowable': '카드에 다 보일 수 없는 요청이라 관제탑에 올리지 않았습니다. 터미널에서 답하세요.',
   'err.code.input_mismatch': '훅이 보낸 입력이 훅이 셈한 것과 달라 요청을 받지 않았습니다. 터미널에서 답하세요.',
+  // Waking a resting session (D93, src/server/routes/wake.js and the directive routes). The page words wake_not_ready by
+  // its `why` (wake.why.*); these words are for the surfaces that have only the code.
+  'err.code.wake_off': '깨우기가 꺼져 있습니다(정책 wake.enabled).',
+  'err.code.wake_not_ready': '지금은 이 세션을 깨울 수 없습니다. 깨우기 창이 닫혔거나, 대기자가 응답하지 않거나, 세션이 다시 일하기 시작했습니다. 보낸 글은 그대로 남아 있습니다.',
+  'err.code.wake_question': '마지막 응답이 질문으로 끝났거나 알 수 없습니다. 읽었다고 표시하고 보내세요.',
+  'err.code.wake_when': '깨워서 보낼 수 있는 것은 「지금」 지시뿐입니다.',
+  // Only a waiter meets these (it ends with 0 on them, and the session is not woken).
+  'err.code.bad_waiter': '깨우기 대기자의 id가 32자리 16진수가 아닙니다.',
+  'err.code.unknown_waiter': '관제탑이 이 깨우기 대기자를 모릅니다. 관제탑이 다시 시작했거나 대기자가 닫혔습니다.',
+  'err.code.bad_outcome': '깨우기 대기자가 알린 끝을 관제탑이 모릅니다.',
 };
 
 export const en = {
@@ -24,4 +34,11 @@ export const en = {
   'err.code.answer_kind': 'The tower answers questions, plans and permission checks only.',
   'err.code.unshowable': 'A card could not show this request whole, so it was not sent to the tower. Answer it in the terminal.',
   'err.code.input_mismatch': 'The input the hook sent is not the one it hashed, so the request was not taken. Answer it in the terminal.',
+  'err.code.wake_off': 'Waking is off (policy wake.enabled).',
+  'err.code.wake_not_ready': 'This session cannot be woken right now: its wake window closed, its waiter is not answering, or it started working again. What you sent is still where it was.',
+  'err.code.wake_question': 'The last reply ended on a question, or that cannot be told. Mark it read, then send.',
+  'err.code.wake_when': 'Only a "now" directive can be sent by waking.',
+  'err.code.bad_waiter': 'The wake waiter\'s id is not 32 hex digits.',
+  'err.code.unknown_waiter': 'The tower does not know this wake waiter: it restarted, or the waiter was closed.',
+  'err.code.bad_outcome': 'The tower does not know the end the wake waiter reported.',
 };

@@ -20,12 +20,15 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isSafeId } from '../store/state.js';
 import { ReadOnlyError } from '../store/desk.js';
 import { createAuth, AuthError, ownOrigin, PAGE, HOOK, ANONYMOUS } from './auth.js';
 import { hookKnowsStop } from './routes/desk.js';
+import { WAKE_MIN_CLAUDE } from '../core/version.js';
 
 export const ROUTES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'routes');
 
@@ -36,6 +39,25 @@ const RESCAN_MS = 2000;
 /** The most sessions an overview of some sessions (`?ids=`) answers for; a longer list gets the whole overview. */
 const OVERVIEW_IDS_MAX = 64;
 const LOOPBACK = ['localhost', '127.0.0.1', '[::1]'];
+/** How often the tower asks again whether Claude Code's link handler is registered on this computer (D89). */
+const LAUNCH_LOOK_MS = 5 * 60_000;
+/** What a link handler check may say (src/store/claudeSettings.js deepLinkHandler, I5); anything else is not known. */
+const HANDLER_WORDS = new Set(['registered', 'missing', 'disabled', 'unknown']);
+
+/**
+ * Runs a program as a link handler check asks (I5): the file itself, no shell, with a time limit — its exit status, or a
+ * rejection when it did not start or ran out of time.
+ * @returns {Promise<{status:number}>}
+ */
+function runFile(cmd, args = [], { timeoutMs = 2_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { timeout: timeoutMs, windowsHide: true, shell: false }, (err) => {
+      if (!err) { resolve({ status: 0 }); return; }
+      if (err.killed || typeof err.code !== 'number') { reject(err); return; }
+      resolve({ status: err.code });
+    });
+  });
+}
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.md': 'text/plain; charset=utf-8' };
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
@@ -185,8 +207,12 @@ const worthTelling = (times) => !times || (times & (times - 1)) === 0;
  *   clock: the time used for the limits below (how often an unknown session is looked for), and by an authority made here
  *   log: where the tower's own news goes (a failed scan, an internal error, an alarm): the console unless the caller has a better place
  *   routes: routes added to those of `routesDir` (tests)
+ *   deepLinkHandler: whether Claude Code's link handler is registered on this computer, as
+ *     src/store/claudeSettings.js deepLinkHandler({ env, platform, exists, run }) says it (I5): asked when the tower starts
+ *     and every five minutes, and health carries the last answer (launch.handler, D89). Without one it is not known. The
+ *     tower passes the real one (src/cli/tower.js); a test passes its own (I4).
  */
-export function createTower({ index, state, desk, webDir, token, auth, noAuth = false, allowHosts = [], clock = Date.now, log = (...parts) => console.error(...parts), routes: extra = [], routesDir = ROUTES_DIR }) {
+export function createTower({ index, state, desk, webDir, token, auth, noAuth = false, allowHosts = [], clock = Date.now, log = (...parts) => console.error(...parts), routes: extra = [], routesDir = ROUTES_DIR, deepLinkHandler = null }) {
   const open = noAuth === true || auth === false;
   const door = auth && typeof auth === 'object' ? auth : createAuth({ clock, ...(typeof token === 'string' && token ? { token } : {}) });
   const streams = new Map();            // res → { actor, release }
@@ -220,6 +246,20 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
   index.on('change', onChange);
   const beat = setInterval(() => broadcast('tick', { at: Date.now() }), 15_000);
   beat.unref?.();
+
+  // Whether Claude Code's link handler is registered on the tower's computer (D89, design-truth §8.3): the handler check
+  // runs a program on Windows (reg.exe, two seconds at most), so it is asked at the start and every five minutes, never per
+  // request, and health says its last answer. The handler is this computer's: a page on another one is told so (`local`).
+  let launchHandler = 'unknown';
+  const lookForHandler = () => {
+    if (typeof deepLinkHandler !== 'function') return;
+    Promise.resolve()
+      .then(() => deepLinkHandler({ env: process.env, platform: process.platform, exists: (p) => { try { return fs.existsSync(p); } catch { return false; } }, run: runFile }))
+      .then((word) => { launchHandler = HANDLER_WORDS.has(word) ? word : 'unknown'; }, () => { launchHandler = 'unknown'; });
+  };
+  lookForHandler();
+  const launchTimer = typeof deepLinkHandler === 'function' ? setInterval(lookForHandler, LAUNCH_LOOK_MS) : null;
+  launchTimer?.unref?.();
 
   /** Ends the streams of whoever `drop` names: a revoked terminal, or everybody after a rotation. They come back with what they hold now. */
   const endStreams = (drop) => {
@@ -322,6 +362,13 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
         // composer say. The tower's own reading, one for every reader (D46): with authentication off it files no request
         // whatever the policy says (no_auth, routes/answer.js), so every kind is off here too — the console says why.
         answer: { questions: !open && config.answer?.questions === true, plans: !open && config.answer?.plans === true, permissions: !open && config.answer?.permissions === true, timeoutSec: config.answer?.timeoutSec ?? 120 },
+        // Waking a resting session (D93, I4): whether the policy allows it, its window and its limit, how many waiters wait
+        // now, and the Claude Code it needs. Each session's own reading is its row's `wake`.
+        wake: { enabled: config.wake?.enabled === true, windowMinutes: config.wake?.windowMinutes ?? 60, maxSessions: config.wake?.maxSessions ?? 8, waiting: desk.wakeWaiting?.() ?? 0, minClaude: WAKE_MIN_CLAUDE },
+        // Opening a terminal by Claude Code's link (D89, I4): whether this request can only have come from this computer
+        // (a link opens on the computer of the browser that follows it), the tower's platform, the link handler there,
+        // and whether the policy turned it off (terminal.launch "off").
+        launch: { local: loopbackOnly(req), platform: os.platform(), handler: launchHandler, off: config.terminal?.launch === 'off' },
       });
     }
     if (is('GET', 'archive')) return send(res, 200, index.archive());
@@ -531,6 +578,7 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     clients: () => streams.size,
     close: () => new Promise((resolve) => {
       clearInterval(beat);
+      if (launchTimer) clearInterval(launchTimer);
       index.off('change', onChange);
       for (const off of offs) off();
       for (const [res, s] of streams) { s.release(); res.end(); }

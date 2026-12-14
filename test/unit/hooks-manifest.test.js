@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isGatedTool } from '../../src/core/gate.js';
+import { WAKE_HARD_SEC } from '../../src/hooks/waiter.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks;
@@ -71,9 +72,37 @@ test('Interrupt is registered for every interruption, observed only, at a short 
   assert.deepEqual([hook.type, hook.command, hook.args, hook.timeout], ['command', 'node', ['${CLAUDE_PLUGIN_ROOT}/bin/centaur.js', 'hook', 'Interrupt'], 5]);
 });
 
-test('Stop runs one hook: the waiter comes in with its handler, not before — two would run Stop twice (D93)', () => {
-  const { hook } = only('Stop');
-  assert.equal(hook.args.at(-1), 'Stop');
+/** The waiter's hook (D93): the one that runs `hook Wait`, wherever it is registered. */
+const isWaiter = (h) => Array.isArray(h.args) && h.args[2] === 'Wait';
+
+test('Stop runs two hooks: the Stop hook as it was, then the wake waiter in the background — registered with its handler (C1, D93)', () => {
+  assert.ok(Array.isArray(manifest.Stop) && manifest.Stop.length === 1, 'Stop: one group');
+  const [group] = manifest.Stop;
+  assert.equal(group.matcher, undefined);
+  assert.equal(group.hooks.length, 2, 'the Stop hook and the waiter');
+  const [stop, waiter] = group.hooks;
+  assert.deepEqual(stop, { type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/bin/centaur.js', 'hook', 'Stop'], timeout: 10 }, 'the Stop hook as it was');
+  assert.equal(stop.asyncRewake, undefined, 'the Stop hook stays in the foreground: it continues a turn with a directive');
+  // exec form, so a path with spaces needs no quoting (errors.md) and Windows runs node.exe itself.
+  assert.deepEqual([waiter.type, waiter.command, waiter.args.slice(0, 3)], ['command', 'node', ['${CLAUDE_PLUGIN_ROOT}/bin/centaur.js', 'hook', 'Wait']]);
+  assert.equal(waiter.asyncRewake, true, 'Claude Code leaves it in the background and wakes the session when it exits with 2');
+  assert.equal(waiter.timeout, WAKE_HARD_SEC, 'the longest window (720 min) and room to end before it');
+  // --hard tells the waiter when Claude Code would kill it, so it ends first: the same number as the timeout. The line
+  // ends with the event it waits behind, as every hook's line ends with its event (scripts/check.js, manifests).
+  assert.deepEqual(waiter.args.slice(3), ['--hard', String(waiter.timeout), '--after', 'Stop']);
+});
+
+test('no other event starts a waiter, and no other hook runs in the background', () => {
+  for (const [event, groups] of Object.entries(manifest)) {
+    for (const group of groups) {
+      for (const h of group.hooks) {
+        if (event === 'Stop' && isWaiter(h)) continue;
+        assert.ok(!isWaiter(h), `${event} starts no waiter`);
+        assert.equal(h.asyncRewake, undefined, `${event}: in the foreground`);
+        assert.equal(h.async, undefined, `${event}: in the foreground`);
+      }
+    }
+  }
 });
 
 test('every hook is the plugin\'s own exec-form command, named for its event, with a timeout', () => {
@@ -81,6 +110,7 @@ test('every hook is the plugin\'s own exec-form command, named for its event, wi
     for (const group of groups) {
       for (const h of group.hooks) {
         assert.deepEqual([h.type, h.command, h.args.slice(0, 2), h.args.at(-1)], ['command', 'node', ['${CLAUDE_PLUGIN_ROOT}/bin/centaur.js', 'hook'], event], event);
+        if (event === 'Stop' && isWaiter(h)) continue;     // its timeout is the waiter's own (above)
         assert.ok(Number.isInteger(h.timeout) && h.timeout > 0 && h.timeout <= 600, `${event}: ${h.timeout}`);
       }
     }

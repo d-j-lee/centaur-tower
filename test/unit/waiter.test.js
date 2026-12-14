@@ -433,7 +433,7 @@ test('a poll answered at once waits a moment before the next, so a busy tower is
 
 // ── as a process, with its real input and output ─────────────────────────────────────────────────────────
 const waiterUrl = pathToFileURL(path.join(ROOT, 'src', 'hooks', 'waiter.js')).href;
-/** Runs the waiter as Claude Code would (without the bin entry, which W4 wires): stdin in, exit code and output out. */
+/** Runs the waiter's module in a process of its own: stdin in, exit code and output out (the bin entry: wake-hook.test.js). */
 function runProcess(home, input, argv = []) {
   return new Promise((resolve) => {
     const p = spawn(process.execPath, ['--input-type=module', '-e', `import { runWaiter } from ${JSON.stringify(waiterUrl)}; await runWaiter(${JSON.stringify(argv)});`], { env: { ...process.env, CENTAUR_HOME: home } });

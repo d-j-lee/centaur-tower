@@ -9,6 +9,7 @@ import { Index, SYNTHETIC_EVENTS } from '../../src/store/index.js';
 import { glanceEntries } from '../../src/core/fleet.js';
 import { autoContinueReader, useManagedSettingsDir } from '../../src/store/claudeSettings.js';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 
 const MIN = 60_000;
@@ -664,4 +665,210 @@ test('the seen mark is never later than the tower\'s clock: an Interrupt report 
   await index.scan();
   index.markSeen(f.id);
   assert.ok(state.seen(f.id) <= clock.t, `seen ${state.seen(f.id) - clock.t} ms ahead of the clock`);
+});
+
+// ── waking (D93): what the index tells the desk and what rows carry ─────────────────────────────────────────────────
+const WAKE_ON = { wake: { enabled: true, windowMinutes: 60, maxSessions: 8 } };
+/** A tower's desk with waking on, on a tree of resting live sessions of a Claude Code that wakes; hooked by default. */
+async function wakeIndex(sessions, { now = Math.max(...sessions.map((s) => s.clock)) + 30_000, hooked = sessions, policy = WAKE_ON } = {}) {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, sessions);
+  const clock = { t: now };
+  const state = new State(tmpDir('centaur-home-'), () => clock.t);
+  fs.writeFileSync(state.configFile(), JSON.stringify(policy));
+  for (const s of hooked) state.appendEvent(s.id, { event: 'UserPromptSubmit', ts: s.clock - 1000 });
+  const desk = new Desk({ state, clock: () => clock.t });
+  const index = new Index({ roots: [root], state, desk, now: () => clock.t, isAlive: () => true });
+  await index.scan();
+  const arm = (f, o = {}) => {
+    const waiter = (o.waiter ?? crypto.randomBytes(16).toString('hex'));
+    const r = desk.armWake({ sessionId: f.id, waiter, endsOnQuestion: false, endKey: null, background: 0, ppid: o.ppid ?? 7000, pid: 7001, hardSec: 43_500 }, { ...index.wakeArmFacts(f.id), policy: state.config() });
+    return { waiter, r };
+  };
+  return { root, clock, state, desk, index, arm, rewrite: () => writeTree(root, sessions) };
+}
+const resting = (o = {}) => fake({ version: '2.1.346', ...o }).prompt('README를 고쳐줘').end('고쳤습니다.').live('idle');
+
+test('a row and a detail carry the session\'s wake as src/core/wake.js wakeState says it; off by default, and a read-only desk carries none', async () => {
+  const f = resting();
+  const off = await wakeIndex([f], { policy: {} });
+  assert.deepEqual(rowOf(off.index, f.id).wake, { ready: false, until: null, armedAt: null, ask: null, why: 'off', vars: null, streak: 0 });
+  const on = await wakeIndex([f]);
+  assert.equal(rowOf(on.index, f.id).wake.why, 'not_armed');
+  const { waiter, r } = on.arm(f);
+  const poll = on.desk.pollWake(waiter, 25_000, { policy: on.state.config() });
+  const row = rowOf(on.index, f.id);
+  assert.deepEqual(row.wake, { ready: true, until: r.until, armedAt: on.clock.t, ask: null, why: null, vars: null, streak: 0 });
+  assert.deepEqual((await on.index.detail(f.id)).wake, row.wake, 'the detail says what the row says');
+  assert.deepEqual(on.index.wakeFor(f.id), row.wake, 'and so does what the routes ask');
+  on.desk.wakeDone(waiter, 'deadline');
+  await poll;
+  // A watch's or a snapshot's index (its desk only shows the journals) has no waiters to tell of.
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const ro = new Index({ roots: [root], state: new State(tmpDir('centaur-home-'), () => on.clock.t), now: () => on.clock.t, isAlive: () => true });
+  await ro.scan();
+  assert.equal(ro.desk.readOnly, true);
+  assert.equal(Object.hasOwn(rowOf(ro, f.id), 'wake'), false);
+});
+
+test('the version a wake is judged by is the running process\'s (registry), before the transcript\'s; the registry\'s version is read', async () => {
+  const f = fake({ version: '2.1.340' }).prompt('go').end('done').live('idle', { version: '2.1.346' });
+  const e = await wakeIndex([f]);
+  assert.equal(e.index.registry.get(f.id).version, '2.1.346');
+  assert.equal(e.index.wakeArmFacts(f.id).version, '2.1.346');
+  assert.equal(rowOf(e.index, f.id).wake.why, 'not_armed', 'not old_claude: the process that runs is new enough');
+  const g = fake({ version: '2.1.340' }).prompt('go').end('done').live('idle', { version: undefined });
+  const e2 = await wakeIndex([g]);
+  assert.deepEqual([rowOf(e2.index, g.id).wake.why, rowOf(e2.index, g.id).wake.vars], ['old_claude', { v: '2.1.340' }]);
+});
+
+test('arming facts: known, headless, the version, and the transcript\'s last assistant record and human prompt as read now', async () => {
+  const f = resting();
+  const e = await wakeIndex([f]);
+  const facts = e.index.wakeArmFacts(f.id);
+  const s = e.index.entries.get(f.id).session;
+  assert.deepEqual(facts, { known: true, headless: false, version: '2.1.346', turnTs: s.lastAssistantTs, promptTs: s.lastPromptTs });
+  assert.deepEqual(e.index.wakeArmFacts('no-such-session'), { known: false, headless: false, version: null, turnTs: null, promptTs: null });
+});
+
+test('a newer turn in the transcript closes the waiter (turn_started): an assistant record or a human prompt newer than at arming — the transcript\'s clock against itself', async () => {
+  const f = resting();
+  const e = await wakeIndex([f]);
+  const { waiter } = e.arm(f);
+  const poll = e.desk.pollWake(waiter, 25_000, { policy: e.state.config() });
+  // A rescan with nothing new keeps it.
+  await e.index.scan();
+  assert.notEqual(e.desk.wakeOf(f.id).waiter, null);
+  // The human typed in the terminal: a new prompt and its answer.
+  f.tick(5_000).prompt('하나 더 고쳐줘').say('고칩니다.');
+  e.rewrite();
+  e.clock.t += 10_000;
+  await e.index.scan();
+  assert.deepEqual(await poll, { exit: 'turn_started' });
+  assert.equal(e.desk.wakeOf(f.id).last.outcome, 'turn_started');
+});
+
+test('the waiter\'s woke ids are kept per session: woke then the next waiter\'s armed in one read still confirms the wake (review-wake 6)', async () => {
+  const f = resting();
+  const e = await wakeIndex([f]);
+  const { waiter } = e.arm(f);
+  const poll = e.desk.pollWake(waiter, 25_000, { policy: e.state.config() });
+  const d = e.desk.queueDirective(f.id, '테스트부터 돌려줘', { when: 'now' });
+  e.desk.authorizeWake(f.id, d.id, { rev: d.rev });
+  const turnTs = e.index.entries.get(f.id).session.lastAssistantTs;
+  assert.deepEqual(e.desk.tryWake(f.id, { resting: true, turnTs }), [d.id]);
+  await poll;
+  // The woken turn: an answer in the transcript, then the waiter's word and the next Stop's waiter, read together.
+  f.tick(3_000).say('테스트를 돌립니다.').end('통과했습니다.');
+  e.rewrite();
+  e.state.appendEvent(f.id, { event: 'Wait', phase: 'woke', ids: [d.id], ts: f.clock - 2_000 });
+  e.state.appendEvent(f.id, { event: 'Wait', phase: 'armed', ts: f.clock });
+  e.clock.t += 5_000;
+  await e.index.scan();
+  assert.equal(e.desk.getDirective(f.id, d.id).status, 'woken');
+});
+
+test('moved: a waiter whose Claude Code process the registry now names for another session is closed at the next look', async () => {
+  const f = resting();
+  const g = resting().live('idle', { pid: 7123 });
+  const e = await wakeIndex([f, g]);
+  const { waiter } = e.arm(f, { ppid: 7123 });
+  const poll = e.desk.pollWake(waiter, 25_000, { policy: e.state.config() });
+  await e.index.scan();
+  assert.deepEqual(await poll, { exit: 'moved' });
+  assert.equal(rowOf(e.index, f.id).wake.why, 'moved');
+});
+
+test('the signature moves when a waiter arms and when its window closes, never with a poll; the scan reports it', async () => {
+  const f = resting();
+  const e = await wakeIndex([f]);
+  const sig = () => e.index.signature(e.index.entries.get(f.id));
+  const before = sig();
+  const { waiter } = e.arm(f);
+  const armed = sig();
+  assert.notEqual(armed, before);
+  assert.deepEqual(await e.index.scan(), [f.id], 'the scan says the session changed');
+  e.clock.t += 10_000;
+  await e.desk.pollWake(waiter, 1, { policy: e.state.config() });
+  assert.equal(sig(), armed, 'a poll is no change');
+  assert.deepEqual(await e.index.scan(), []);
+  e.clock.t += 45_000;
+  assert.notEqual(sig(), armed, 'no poll for 40 s: no longer ready');
+});
+
+test('a woken turn is not the human\'s prompt (I6): a prompt record that opens with the wake header moves neither the last prompt nor the desk\'s', async () => {
+  const { WAKE_HEADER, wakeText } = await import('../../src/core/wake.js');
+  const f = resting();
+  const e = await wakeIndex([f]);
+  const human = e.index.facts(f.id).lastPromptTs;
+  const seenAt = e.desk.prompts.get(f.id)?.ts;
+  const text = wakeText([{ id: 'd-1', text: '테스트부터 돌려줘' }], null);
+  assert.ok(text.startsWith(WAKE_HEADER));
+  // Where a woken turn's words land is not measured: here, as a prompt record (estimated, design-wake §1.2).
+  f.tick(5_000).prompt(text).end('돌렸습니다.');
+  e.rewrite();
+  e.clock.t += 10_000;
+  await e.index.scan();
+  assert.equal(e.index.facts(f.id).lastPromptTs, human, 'the human\'s last prompt is still the one they typed');
+  assert.equal(e.desk.prompts.get(f.id)?.ts, seenAt, 'the desk was not told of a prompt');
+  assert.equal(e.index.wakeArmFacts(f.id).promptTs, human);
+});
+
+test('a change of the wake policy reaches every row: the next tick reports it with the sweep\'s, so a page reads the new wake (review-wake 15)', async () => {
+  const f = resting();
+  const e = await wakeIndex([f], { policy: {} });
+  const tick = async () => (await e.index.tick()).filter((id) => id === f.id);
+  assert.equal(rowOf(e.index, f.id).wake.why, 'off');
+  await tick();
+  assert.deepEqual(await tick(), []);
+  // The human turns waking on: every row's wakeState changes, and nothing else about the session did.
+  fs.writeFileSync(e.state.configFile(), JSON.stringify(WAKE_ON));
+  assert.deepEqual(await e.index.scan(), [], 'the session itself did not change');
+  assert.deepEqual(await tick(), [f.id]);
+  assert.equal(rowOf(e.index, f.id).wake.why, 'not_armed');
+  assert.deepEqual(await tick(), [], 'once');
+  // The window and the limit are the wake's words too (expired {min}, evicted {n}).
+  fs.writeFileSync(e.state.configFile(), JSON.stringify({ wake: { ...WAKE_ON.wake, windowMinutes: 120 } }));
+  assert.deepEqual(await tick(), [f.id]);
+  fs.writeFileSync(e.state.configFile(), JSON.stringify({ wake: { ...WAKE_ON.wake, windowMinutes: 120, maxSessions: 16 } }));
+  assert.deepEqual(await tick(), [f.id]);
+  // A key that is not the wake's moves no row.
+  fs.writeFileSync(e.state.configFile(), JSON.stringify({ wake: { ...WAKE_ON.wake, windowMinutes: 120, maxSessions: 16 }, directives: { chain: 2 } }));
+  assert.deepEqual(await tick(), []);
+  // And back off: a ready row would offer a wake the server refuses (wake_off) until something else moved it.
+  const { waiter } = e.arm(f);
+  await e.index.scan();
+  assert.equal(rowOf(e.index, f.id).wake.why, null);
+  fs.writeFileSync(e.state.configFile(), '{}');
+  assert.deepEqual(await tick(), [f.id]);
+  assert.equal(rowOf(e.index, f.id).wake.why, 'off');
+  e.desk.wakeDone(waiter, 'deadline');
+});
+
+test('a woken turn is not the human\'s prompt on the row and the detail either (I6, lesson 9): their lastPromptTs and the "since" baseline stay at the human\'s', async () => {
+  const { wakeText } = await import('../../src/core/wake.js');
+  const f = fake({ version: '2.1.346' }).prompt('README를 고쳐줘').tool('Edit', { file_path: '/work/shop-api/README.md', old_string: 'a', new_string: 'b' }, { text: 'ok' }).end('고쳤습니다.').live('idle');
+  const e = await wakeIndex([f]);
+  const human = e.index.facts(f.id).lastPromptTs;
+  assert.equal(rowOf(e.index, f.id).since.filesChanged, 1, 'the human\'s turn changed README since they last spoke');
+  // The woken turn's words (where they land is not measured: here, as a prompt record — estimated, design-wake §1.2).
+  f.tick(5_000).prompt(wakeText([{ id: 'd-1', text: '테스트부터 돌려줘' }], null)).end('돌렸습니다.');
+  e.rewrite();
+  e.clock.t += 10_000;
+  await e.index.scan();
+  const row = rowOf(e.index, f.id);
+  const detail = await e.index.detail(f.id);
+  assert.equal(row.lastPromptTs, human, 'the row\'s last prompt is the one the human typed');
+  assert.equal(detail.lastPromptTs, human, 'and so is the detail\'s: the page\'s chain note and "since" read it');
+  assert.equal(row.since.filesChanged, 1, 'the "since" baseline did not move to the woken turn');
+  assert.equal(detail.since.filesChanged, 1);
+  // The human types again: their prompt is the last one everywhere.
+  f.tick(5_000).prompt('고마워').end('네.');
+  e.rewrite();
+  e.clock.t += 10_000;
+  await e.index.scan();
+  const typed = e.index.entries.get(f.id).session.lastPromptTs;
+  assert.ok(typed > human);
+  assert.deepEqual([rowOf(e.index, f.id).lastPromptTs, e.index.facts(f.id).lastPromptTs, (await e.index.detail(f.id)).lastPromptTs], [typed, typed, typed]);
 });

@@ -12,6 +12,9 @@
 //                   ended on a question (or the hook could not tell), after a denial or a withdrawal, past
 //                   `directives.chain` such items since the human last prompted
 //   when 'hold'     never handed out by a hook: the human copies it and pastes it themselves
+// A now item the human sent by waking (D93) goes to the session's wake waiter instead, if that session rests and its
+// waiter armed before the human said so (wakeAt): pending → claimed (via Wake) → woken (a turn opened, its marker not
+// seen yet) → delivered, or unconfirmed (no sign of a turn: for the human to send again, never sent again by itself).
 // The claim table in claim() is the only place an item leaves the desk for a session.
 //
 // An approval request is the gate's (it carries no kind, D7) or, when the human turned answering on (D91), a question, a plan or
@@ -23,6 +26,8 @@ import { isSafeId } from './state.js';
 import { Notes, DeskError, ReadOnlyError, ORIGINS } from './notes.js';
 import { HELD_WHY, SELF_LIFTING } from '../core/release.js';
 import { ANSWER_KINDS, answerCard, answersFrom, textProblem, MAX_SHOWN, MAX_OTHER, MAX_PLAN_NOTE, MAX_DENY_NOTE } from '../core/answer.js';
+import { WAKE_BUDGET, WAKE_LOST_MS, WAKE_CONFIRM_MS, wakeUntil, wakeConfirm } from '../core/wake.js';
+import { versionAtLeast, WAKE_MIN_CLAUDE } from '../core/version.js';
 
 export { DeskError, ReadOnlyError };
 
@@ -75,11 +80,34 @@ const TOOL_USE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const MODE = /^[A-Za-z]{1,20}$/;                // a permission mode as Claude Code names it (rule 7: a word, never more)
 const FLAGS = new Set(['unsandboxed', 'background', 'unknown']);
 
+// ── waking (D93) ────────────────────────────────────────────────────────────────────────────────
+/** How long a hand-over waits for the waiter's next poll when none hangs (between two polls), before it is refused. */
+export const WAKE_HAND_MS = 2_000;
+/** What one poll asks the waiter to wait (it asks for this, and the route cuts it at 30 s). */
+const WAKE_POLL_MS = 25_000;
+/** Closed waiters kept, to answer a late poll with how they closed; the oldest go first. */
+const WAKE_CLOSED_KEPT = 256;
+/** A handed waiter is let go this long after its hand-over: it exited with 2, and its answer was taken. */
+const WAKE_HANDED_KEEP_MS = WAKE_CONFIRM_MS;
+/** How long the Stop that continued a turn is remembered for its waiter (C17) — a bound on two parallel processes, not a judgement. */
+const WAKE_END_MS = 60_000;
+/** The callers one session's hand-over may have waiting for its waiter's next poll at once. */
+const WAKE_HAND_WAITERS = 16;
+/** Hand-overs remembered per session, for the streak. */
+const WAKE_HANDS_KEPT = 64;
+const WAITER_ID = /^[0-9a-f]{32}$/;
+const END_KEY = /^[0-9a-f]{16}$/;
+/** The order of what the human confirmed of the turn's end before a wake (D35): a question above a turn nobody could read. */
+const ACK_RANK = { question: 2, unknown: 1 };
+
 export const WHEN = ['now', 'turnEnd', 'hold'];
-/** Statuses of an item that is not finished: it may still be delivered, edited, copied or cancelled. */
-const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied']);
-/** Statuses the human may still change (claimed is on its way; the others are finished). */
-const EDITABLE = new Set(['pending', 'held', 'draft', 'copied']);
+/**
+ * Statuses of an item that is not finished: it may still be delivered, edited, copied or cancelled. A woken item may still
+ * be delivered (its marker seen); an unconfirmed one waits for the human to send it again.
+ */
+const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied', 'woken', 'unconfirmed']);
+/** Statuses the human may still change (claimed and woken are on their way; the others are finished). */
+const EDITABLE = new Set(['pending', 'held', 'draft', 'copied', 'unconfirmed']);
 /**
  * How human the source of an item's words is: the assisting session's least, a memo's or the pool's next, the human's
  * own typing most. The page orders the words in its composer the same way (web/js/notes.js HUMAN).
@@ -207,14 +235,15 @@ export class Desk {
    *   policy: the policy in force, read when it matters (watching(): gate.waitForNotified) — injected as the clock is;
    *     the state directory's policy file when left out
    *   readOnly: show journals without taking ownership (used by snapshot, watch and doctor)
-   *   limits.items: open items per session (tests raise it to measure growth)
+   *   limits.items: open items per session (tests raise it to measure growth); limits.wakeHandMs: how long a hand-over
+   *     waits for a waiter's next poll (WAKE_HAND_MS; tests shorten it)
    */
   constructor({ state, clock = Date.now, policy = null, readOnly = false, limits = {} }) {
     this.state = state;
     this.clock = clock;
     this.policy = typeof policy === 'function' ? policy : () => state.config();
     this.readOnly = readOnly;
-    this.limits = { items: OPEN_ITEMS, ...limits };
+    this.limits = { items: OPEN_ITEMS, wakeHandMs: WAKE_HAND_MS, ...limits };
     this.startedAt = clock();
     // This run's own word, written into the tower's record (tower.json) by the heartbeat and carried back by a hook's
     // Answered line: what tells this tower's answers from those of an earlier run or another process (D92). Not a secret:
@@ -241,6 +270,16 @@ export class Desk {
     // session → { ts, at }: the latest human prompt's time in its transcript, and when this desk first saw it on its own
     // clock. Only `at` is compared with claims and decisions (notePrompt()).
     this.prompts = new Map();
+    // Waking (D93), in memory only (D6): a restarted tower knows no waiter, and the waiters it knew end with 0 at their next
+    // poll (a 404). waiter id → its record (live, and the last closed ones: a late poll hears how it closed).
+    this.wakeWaiters = new Map();
+    this.wakeLive = new Map();          // session → the id of its waiter that waits or was handed directives
+    this.wakeLast = new Map();          // session → { outcome, at }: how its last waiter closed, or the last arming refused
+    this.wakePolls = new Map();         // waiter id → the poll that hangs: { resolve, timer }
+    this.wakeHandWaits = new Map();     // session → hand-overs waiting for its waiter's next poll
+    this.wakeHands = new Map();         // session → when it was woken (the desk's clock), the newest last: the streak
+    this.wakeOpened = new Map();        // session → when a main hook point other than Stop last came (the desk's clock)
+    this.stopEnds = new Map();          // session → { endKey, continued, stopActive, at }: its last Stop's key, whether it continued the turn (C17), and whether it followed one
     this.notes = new Notes({ state, clock, readOnly });
     this.stamps = new Map();            // read-only: what each journal was when last read (reread())
     for (const id of state.sessionIds()) this.readSession(id);
@@ -262,9 +301,12 @@ export class Desk {
     // What a previous tower run left is shown, never delivered: whatever was waiting comes back as a
     // draft the human sends again or not, and nothing from disk carries a hold reason. Nor does anything from disk
     // become delivered by what the transcripts show (observeDelivered(), observePrompts()) until the human acts on it.
+    // A wake's permission (wakeAt) is never read back (D6): an item a waiter was to take comes back a draft like any other
+    // that waited, and so does one whose wake was never confirmed. A woken item stays woken — it went to the session as far
+    // as anyone can tell — and its marker, seen later, still delivers it (observeDelivered).
     this.directives.set(id, this.readOnly ? kept : kept.map((d) => {
       const x = { ...d, fromDisk: true };
-      if ((x.when === 'now' || x.when === 'turnEnd') && (x.status === 'pending' || x.status === 'claimed' || x.status === 'held')) {
+      if ((x.when === 'now' || x.when === 'turnEnd') && (x.status === 'pending' || x.status === 'claimed' || x.status === 'held' || x.status === 'unconfirmed')) {
         x.status = 'draft';
         delete x.heldWhy;
       }
@@ -426,7 +468,7 @@ export class Desk {
   getDirective(sessionId, id) { const d = (this.directives.get(sessionId) ?? []).find((x) => x.id === id); return d ? { ...d } : null; }
 
   static assertEditable(d) {
-    if (d.status === 'claimed' || d.status === 'delivered') throw new DeskError('already_delivered', 'it is already on its way to the session', { item: { ...d } });
+    if (d.status === 'claimed' || d.status === 'delivered' || d.status === 'woken') throw new DeskError('already_delivered', 'it is already on its way to the session', { item: { ...d } });
     if (!EDITABLE.has(d.status)) throw new DeskError('not_editable', `an item that is ${d.status} cannot be changed`, { item: { ...d } });
   }
   /** The human acts on what they saw: the revision they name must be the item's (no_rev when they name none). */
@@ -538,17 +580,20 @@ export class Desk {
    *   PostToolBatch, UserPromptSubmit (any via but Stop)  the now items, oldest first, within `budget`
    *   Stop, stopActive false   the now items if there are any; otherwise the first turn-end item alone, if released
    *   Stop, stopActive true    never a now item; the first turn-end item alone, if released
-   *   any                      hold, draft and copied items: never
+   *   Wake                     the now items the human sent by waking after the waiter armed (`only`: wakeAt ≥ its
+   *                            armedAt), oldest first, within WAKE_BUDGET (tryWake, D93)
+   *   any                      hold, draft and copied items: never; turn-end items: never but at a Stop
    * "Released" is what `release` says — the guard's answer (src/core/release.js), or a function of the
    * item giving it. Without a guard no turn-end item goes. When the guard says no, the first turn-end
    * item is held with the reason; one held for a spent chain or `chain: 0` is asked about again at the
    * next `Stop`, one held for the human (question, unknown end, denial, withdrawal) waits for their release, which
    * puts it back to be asked about at the next `Stop` like any other.
    * @param {{via?:string, stopActive?:boolean, release?:{ok:boolean, why?:string}|((item:object)=>{ok:boolean, why?:string}),
-   *          budget?:number, held?:Array<{id:string, why:string}>}} [o] held: receives the items this call held
+   *          budget?:number, held?:Array<{id:string, why:string}>, only?:(item:object)=>boolean}} [o] held: receives the
+   *   items this call held; only: which now items may go (a wake's)
    * @returns {Array<{id:string, text:string, when:string}>}
    */
-  claim(sessionId, { via, stopActive = false, release, budget = CLAIM_BUDGET, held = null } = {}) {
+  claim(sessionId, { via, stopActive = false, release, budget = CLAIM_BUDGET, held = null, only = null } = {}) {
     const list = this.directives.get(sessionId) ?? [];
     const now = this.clock();
     const out = [];
@@ -562,6 +607,7 @@ export class Desk {
       let used = 0;
       for (const d of list) {
         if (d.status !== 'pending' || d.when !== 'now') continue;
+        if (typeof only === 'function' && !only(d)) continue;
         if (out.length && used + itemCost(d) > budget) break;
         take(d);
         used += itemCost(d);
@@ -657,12 +703,13 @@ export class Desk {
   /**
    * Marks items delivered once their marker has been seen in the session's transcript (observed: only a hook puts it
    * there). Never an item read from disk that the human has not acted on in this run: a file and a transcript line
-   * together could otherwise show words the human never queued as delivered.
+   * together could otherwise show words the human never queued as delivered. A woken item is the exception (I1): it says
+   * already that it went to the session, and its marker only says it was seen there.
    */
   observeDelivered(sessionId, ids) {
     let changed = false;
     for (const d of this.directives.get(sessionId) ?? []) {
-      if (OPEN.has(d.status) && d.fromDisk !== true && ids.has(d.id)) { d.status = 'delivered'; d.deliveredAt = this.clock(); changed = true; }
+      if (OPEN.has(d.status) && (d.fromDisk !== true || d.status === 'woken') && ids.has(d.id)) { d.status = 'delivered'; d.deliveredAt = this.clock(); changed = true; }
     }
     if (changed) this.persist(sessionId);
     return changed;
@@ -1090,7 +1137,9 @@ export class Desk {
     const changed = new Set();
     for (const [sessionId, list] of this.directives) {
       for (const d of list) {
-        if (d.status !== 'claimed' || now - d.claimedAt < CLAIM_RETRY_MS) continue;
+        // A wake's hand-over is never handed out again by a clock: the index says what became of it (confirmWake), and
+        // a turn that is slow to show must not take the same words twice (review-wake 7).
+        if (d.status !== 'claimed' || d.via === 'Wake' || now - d.claimedAt < CLAIM_RETRY_MS) continue;
         d.status = d.attempts >= MAX_ATTEMPTS ? 'undelivered' : 'pending';
         changed.add(sessionId);
       }
@@ -1100,6 +1149,7 @@ export class Desk {
       if (a.decision === null && now > a.expiresAt) { this.settle(a, 'expired', ''); changed.add(a.sessionId); }
     }
     for (const id of this.sweepStops()) changed.add(id);
+    for (const id of this.sweepWake()) changed.add(id);
     return [...changed];
   }
 
@@ -1263,6 +1313,391 @@ export class Desk {
       if (s.status === 'armed' && now - s.requestedAt >= STOP_TTL_MS) { s.status = 'expired'; s.endedAt = now; this.dropNote(sessionId, s.id); changed.push(sessionId); }
       else if (s.status === 'applied' && now - s.appliedAt >= STOP_TTL_MS) { s.status = 'ended'; s.endedAt = now; s.endedBy = 'timeout'; changed.push(sessionId); }
     }
+    return changed;
+  }
+
+  // ── waking (D93; off by default, D94) ─────────────────────────────────────────────────────────
+  // A resting session's Stop starts a waiter in the background (src/hooks/waiter.js), which arms here once and then
+  // long-polls. The desk hands it the now items the human sent by waking after it armed, under the key it gave at arming
+  // (memory only, like everything here: D6), and the waiter writes them to stderr and exits 2 for Claude Code to wake the
+  // session. Every other end is a close the waiter hears as a word: off, superseded (a newer waiter of the session),
+  // turn_started (a newer turn: the human typed, or Claude Code opened one), continued (the Stop it came from continued the
+  // turn: C17), evicted (wake.maxSessions), moved (its Claude Code runs another session now), expired, lost, woke, and its
+  // own (deadline, parent_gone, error). Its reports reach the tower without a token (D16): a forged one can close or
+  // supersede a waiter — a wake lost — and never hand over words the human did not send.
+
+  /** The record of a waiter, or undefined. */
+  liveWaiter(sessionId) {
+    const id = this.wakeLive.get(sessionId);
+    const w = id === undefined ? undefined : this.wakeWaiters.get(id);
+    return w && w.status !== 'closed' ? w : undefined;
+  }
+
+  /** Closes a waiter with the word its poll is answered with, and keeps that word for the session's screen. */
+  closeWaiter(w, outcome) {
+    if (w.status === 'closed') return false;
+    w.status = 'closed';
+    w.outcome = outcome;
+    w.closedAt = this.clock();
+    if (this.wakeLive.get(w.sessionId) === w.waiter) this.wakeLive.delete(w.sessionId);
+    this.noteWakeLast(w.sessionId, outcome);
+    const poll = this.wakePolls.get(w.waiter);
+    if (poll) { this.wakePolls.delete(w.waiter); poll.done({ exit: outcome }); }
+    // A closed waiter is kept to answer a late poll; past WAKE_CLOSED_KEPT the oldest are let go (a poll then gets a 404,
+    // which the waiter ends on as well).
+    let closed = 0;
+    for (const x of this.wakeWaiters.values()) if (x.status === 'closed') closed += 1;
+    for (const [id, x] of this.wakeWaiters) {
+      if (closed <= WAKE_CLOSED_KEPT) break;
+      if (x.status === 'closed') { this.wakeWaiters.delete(id); closed -= 1; }
+    }
+    return true;
+  }
+
+  /** How the session's last waiter closed, or why the last arming was refused (review-wake 10). */
+  noteWakeLast(sessionId, outcome) {
+    this.wakeLast.delete(sessionId);
+    this.wakeLast.set(sessionId, { outcome, at: this.clock() });
+    if (this.wakeLast.size > MAX_PROMPTS) this.wakeLast.delete(this.wakeLast.keys().next().value);
+  }
+
+  /**
+   * A waiter arms, once (src/hooks/waiter.js), for the Stop it was started at. In this order: the policy is off; the
+   * session is not one the tower shows; its Claude Code is older than WAKE_MIN_CLAUDE or its version is not known (lead
+   * decision: not known is not woken); a finished `claude -p` with no background work (its waiter dies with it); the
+   * Stop it came from handed a directive out and so continued the turn (C17: the same key, whichever came first —
+   * never a clock — unless afterContinuation tells the two Stops apart); a replay of a waiter id already seen. Then a
+   * newer waiter of the session supersedes the older; one
+   * whose Claude Code process (`ppid`) another session's waiter now names moved on (/clear, /resume); past
+   * wake.maxSessions the one that armed first is evicted. The window is the policy's, cut short by the hook's timeout.
+   * `turnTs`, `promptTs`: the session's newest assistant record and human prompt as the index read them just now — the
+   * transcript's own clock, which the index compares with itself only to see a newer turn (wakeTurnStarted).
+   * @param {{sessionId:string, waiter:string, endsOnQuestion:boolean|null, endKey:string|null, stopActive?:boolean|null,
+   *   background:number, ppid:number|null, pid:number|null, hardSec:number}} arm the route checked its shape
+   * @param {{policy?:object, known?:boolean, headless?:boolean, version?:string|null, turnTs?:number|null, promptTs?:number|null}} [facts]
+   * @returns {{until:number, pollMs:number, key:string}|{exit:string}}
+   */
+  armWake(arm, { policy = this.policy(), known = false, headless = false, version = null, turnTs = null, promptTs = null } = {}) {
+    const { sessionId } = arm;
+    const wake = policy?.wake ?? {};
+    const refuse = (exit) => { if (exit !== 'off') this.noteWakeLast(sessionId, exit); return { exit }; };
+    if (wake.enabled !== true) return refuse('off');
+    if (known !== true) return { exit: 'unknown_session' };
+    const recent = versionAtLeast(version, WAKE_MIN_CLAUDE);
+    if (recent !== true) return refuse(recent === false ? 'old_claude' : 'unknown_claude');
+    if (headless === true && !(arm.background > 0)) return refuse('headless');
+    const now = this.clock();
+    if (END_KEY.test(arm.endKey ?? '')) {
+      const end = this.stopEnds.get(sessionId);
+      if (end && end.continued && end.endKey === arm.endKey && !Desk.afterContinuation(end, arm) && now - end.at < WAKE_END_MS) { this.stopEnds.delete(sessionId); return refuse('continued'); }
+    }
+    if (!WAITER_ID.test(arm.waiter) || this.wakeWaiters.has(arm.waiter)) return { exit: 'known_waiter' };
+    const older = this.liveWaiter(sessionId);
+    if (older) this.closeWaiter(older, older.status === 'handed' ? 'woke' : 'superseded');
+    if (Number.isInteger(arm.ppid)) {
+      for (const w of [...this.wakeWaiters.values()]) if (w.status !== 'closed' && w.sessionId !== sessionId && w.ppid === arm.ppid) this.closeWaiter(w, 'moved');
+    }
+    const max = Number.isInteger(wake.maxSessions) && wake.maxSessions > 0 ? wake.maxSessions : 8;
+    for (;;) {
+      const waiting = [...this.wakeWaiters.values()].filter((w) => w.status === 'waiting');
+      if (waiting.length < max) break;
+      this.closeWaiter(waiting.reduce((a, b) => (b.armedAt < a.armedAt ? b : a)), 'evicted');
+    }
+    const windowMinutes = Number.isFinite(wake.windowMinutes) && wake.windowMinutes > 0 ? wake.windowMinutes : 60;
+    const w = {
+      waiter: arm.waiter, sessionId, key: crypto.randomBytes(16).toString('base64url'), armedAt: now,
+      until: wakeUntil({ armedAt: now, windowMinutes, hardSec: arm.hardSec }),
+      endsOnQuestion: arm.endsOnQuestion === true || arm.endsOnQuestion === false ? arm.endsOnQuestion : null,
+      endKey: END_KEY.test(arm.endKey ?? '') ? arm.endKey : null, stopActive: typeof arm.stopActive === 'boolean' ? arm.stopActive : null,
+      background: arm.background, ppid: arm.ppid ?? null, pid: arm.pid ?? null,
+      turnTs: Number.isFinite(turnTs) ? turnTs : null, promptTs: Number.isFinite(promptTs) ? promptTs : null,
+      lastPollAt: now, status: 'waiting', outcome: null, closedAt: null, handed: null, handedAt: null,
+    };
+    this.wakeWaiters.set(w.waiter, w);
+    this.wakeLive.set(sessionId, w.waiter);
+    this.wakeLast.delete(sessionId);
+    return { until: w.until, pollMs: WAKE_POLL_MS, key: w.key };
+  }
+
+  /**
+   * A waiter's long poll. Unknown: null (the route's 404, after which the waiter never arms again). Closed: the word it
+   * closed with. The policy off, or its Claude Code running another session (`owner`: the registry's word for a pid):
+   * closed so now. Handed: the same directives under the same key, at once — its last answer may have been lost on the
+   * way (review-wake 8). Past its window: expired. Otherwise it waits `ms` for a hand-over and is answered with nothing to
+   * do; a newer poll answers the older. Every answer that is not a close carries the key (D93).
+   * @param {{policy?:object, owner?:((pid:number)=>string|null|undefined)|null}} [o]
+   * @returns {Promise<null|{exit:string}|{key:string, wake:null|{items:object[], ack:string|null}}>}
+   */
+  pollWake(waiter, ms, { policy = this.policy(), owner = null } = {}) {
+    const w = this.wakeWaiters.get(waiter);
+    if (!w) return Promise.resolve(null);
+    if (w.status === 'closed') return Promise.resolve({ exit: w.outcome });
+    if (policy?.wake?.enabled !== true) { this.closeWaiter(w, 'off'); return Promise.resolve({ exit: 'off' }); }
+    if (this.movedOn(w, owner)) { this.closeWaiter(w, 'moved'); return Promise.resolve({ exit: 'moved' }); }
+    if (w.status === 'handed') return Promise.resolve({ key: w.key, wake: w.handed });
+    const now = this.clock();
+    if (!(now < w.until)) { this.closeWaiter(w, 'expired'); return Promise.resolve({ exit: 'expired' }); }
+    w.lastPollAt = now;
+    const before = this.wakePolls.get(waiter);
+    if (before) { this.wakePolls.delete(waiter); before.done({ key: w.key, wake: null }); }
+    const wait = Math.max(0, Math.min(Number.isFinite(ms) ? ms : 0, 30_000));
+    const answer = new Promise((resolve) => {
+      let timer = null;
+      const done = (value) => {
+        clearTimeout(timer);
+        if (this.wakePolls.get(waiter)?.done === done) this.wakePolls.delete(waiter);
+        resolve(value);
+      };
+      // A timer that holds the process, as an approval's wait does: the waiter's request is open meanwhile.
+      timer = setTimeout(() => done({ key: w.key, wake: null }), wait);
+      this.wakePolls.set(waiter, { done });
+    });
+    // Whoever waited for this session's next poll to hand over to it may now (review-wake 8).
+    for (const done of [...(this.wakeHandWaits.get(w.sessionId) ?? [])]) done(true);
+    return answer;
+  }
+
+  /** Whether the registry says the waiter's Claude Code process (`ppid`) now runs another session (/clear, /resume). */
+  movedOn(w, owner) {
+    if (typeof owner !== 'function' || !Number.isInteger(w.ppid)) return false;
+    let at = null;
+    try { at = owner(w.ppid); } catch { at = null; }
+    return typeof at === 'string' && at !== '' && at !== w.sessionId;
+  }
+
+  /** The waiter ends by itself and says so (deadline, parent_gone, error). @returns {string|null} its session, when it closed */
+  wakeDone(waiter, outcome) {
+    const w = this.wakeWaiters.get(waiter);
+    return w && this.closeWaiter(w, outcome) ? w.sessionId : null;
+  }
+
+  /** Whether the session's waiter is waiting with a poll that hangs now: a hand-over reaches it at once. */
+  wakeHanging(sessionId) {
+    const w = this.liveWaiter(sessionId);
+    return !!w && w.status === 'waiting' && this.wakePolls.has(w.waiter);
+  }
+
+  /**
+   * Waits up to `ms` for the session's waiter to poll, when no poll hangs: between two polls there is a gap (the round
+   * trip, at least 500 ms after a quick answer), and a wake the screen offered must not be refused for falling in it
+   * (review-wake 8, lesson 7). @returns {Promise<boolean>} whether a poll hangs
+   */
+  awaitWakePoll(sessionId, ms = this.limits.wakeHandMs) {
+    if (this.wakeHanging(sessionId)) return Promise.resolve(true);
+    const set = this.wakeHandWaits.get(sessionId) ?? new Set();
+    if (!this.liveWaiter(sessionId) || set.size >= WAKE_HAND_WAITERS) return Promise.resolve(false);
+    this.wakeHandWaits.set(sessionId, set);
+    return new Promise((resolve) => {
+      let timer = null;
+      const done = (ok) => {
+        clearTimeout(timer);
+        set.delete(done);
+        if (!set.size && this.wakeHandWaits.get(sessionId) === set) this.wakeHandWaits.delete(sessionId);
+        resolve(ok === true && this.wakeHanging(sessionId));
+      };
+      timer = setTimeout(() => done(false), Math.max(0, ms));
+      set.add(done);
+    });
+  }
+
+  /**
+   * The human sends a now item by waking (D93): it may go to this rest's waiter (tryWake), and only to a waiter armed
+   * before this moment (wakeAt). What the human confirmed of the turn's end before sending (D35) is kept with it, for the
+   * wake's text (wakeText). An unconfirmed wake may be sent so again.
+   * @param {{ack?:'question'|'unknown'|null, by?:string|null, rev:number}} o rev: the revision the human saw
+   * @throws {DeskError} no_rev, stale, unknown, wake_when (not a now item), not_pending (on its way, finished, a draft…)
+   */
+  authorizeWake(sessionId, id, { ack = null, by = null, rev } = {}) {
+    this.assertWritable();
+    const d = this.find(sessionId, id);
+    Desk.assertRev(d, rev);
+    if (d.when !== 'now') throw new DeskError('wake_when', 'only a "now" item can be sent by waking', { item: { ...d } });
+    if (d.status !== 'pending' && d.status !== 'unconfirmed') throw new DeskError('not_pending', `an item that is ${d.status} cannot be sent by waking`, { item: { ...d } });
+    return this.commit(sessionId, d, (x) => {
+      x.status = 'pending';
+      x.wakeAt = this.clock();
+      if (ack === 'question' || ack === 'unknown') x.wakeAck = ack; else delete x.wakeAck;
+      x.rev += 1;
+      x.by = label(by) ?? x.by;
+      delete x.fromDisk;
+    });
+  }
+
+  /**
+   * Hands the session's waiter what the human sent by waking, when everything still holds: it waits, its poll hangs, it
+   * polled within WAKE_LOST_MS and its window is open, the session rests (`resting`, as the index judges it just now), no
+   * stop is armed (C19), and there are items it may take (claim's Wake row). Its poll is answered with them and the
+   * strongest ack, under its key; it is `handed`, and the session counts one wake. `turnTs`: the session's newest
+   * assistant record now (the transcript's clock), against which a newer turn tells the wake opened one (confirmWake).
+   * @returns {string[]} the ids handed over
+   */
+  tryWake(sessionId, { resting = false, turnTs = null } = {}) {
+    const w = this.liveWaiter(sessionId);
+    if (!w || w.status !== 'waiting' || resting !== true) return [];
+    const poll = this.wakePolls.get(w.waiter);
+    const now = this.clock();
+    if (!poll || !(now < w.until) || !(now - w.lastPollAt < WAKE_LOST_MS)) return [];
+    if (this.stopState(sessionId) !== null) return [];
+    const items = this.claim(sessionId, { via: 'Wake', budget: WAKE_BUDGET, only: (d) => typeof d.wakeAt === 'number' && d.wakeAt >= w.armedAt });
+    if (!items.length) return [];
+    let ack = null;
+    for (const item of items) {
+      const d = this.find(sessionId, item.id);
+      d.wakeTurnTs = Number.isFinite(turnTs) ? turnTs : null;
+      if ((ACK_RANK[d.wakeAck] ?? 0) > (ACK_RANK[ack] ?? 0)) ack = d.wakeAck;
+    }
+    w.status = 'handed';
+    w.handed = { items: items.map(({ id, text }) => ({ id, text })), ack };
+    w.handedAt = now;
+    const hands = this.wakeHands.get(sessionId) ?? [];
+    hands.push(now);
+    if (hands.length > WAKE_HANDS_KEPT) hands.shift();
+    this.wakeHands.delete(sessionId);
+    this.wakeHands.set(sessionId, hands);
+    if (this.wakeHands.size > MAX_PROMPTS) this.wakeHands.delete(this.wakeHands.keys().next().value);
+    this.wakePolls.delete(w.waiter);
+    poll.done({ key: w.key, wake: w.handed });
+    return items.map((d) => d.id);
+  }
+
+  /**
+   * Whether a waiter (`waiter`, its arming) came from a later Stop than the Stop report `stop`, although the two carry the
+   * same key (the same last words): the report's Stop followed no continuation and the waiter's Stop followed one
+   * (stop_hook_active, GROUND-TRUTH §3: the Stop that ends a continued turn says so). A Stop that continued the turn
+   * was then not the waiter's — the waiter's is the continued turn's own end, or one after it. Anything else, both
+   * following a continuation (a chain) or either not saying, cannot be told apart, and C17 judges by the key alone: the
+   * cautious side, a rest with no waiter rather than a wake into a turn at work.
+   * @param {{stopActive?:boolean|null}} stop @param {{stopActive?:boolean|null}} waiter @returns {boolean}
+   */
+  static afterContinuation(stop, waiter) {
+    return stop?.stopActive === false && waiter?.stopActive === true;
+  }
+
+  /**
+   * The session's Stop reported its key, whether it handed a directive out — a turn the hook continued (C17) — and
+   * whether it followed a continuation itself (`stopActive`). A waiter of that Stop (the same key, and not told apart by
+   * afterContinuation) is closed `continued`, whether it armed before this or arms after it (armWake); a Stop without a
+   * key judges nothing (I8). @returns {boolean} whether a waiter closed
+   */
+  noteStopEnd(sessionId, { endKey, continued, stopActive = null } = {}) {
+    if (typeof endKey !== 'string' || !END_KEY.test(endKey)) return false;
+    const end = { endKey, continued: continued === true, stopActive: typeof stopActive === 'boolean' ? stopActive : null, at: this.clock() };
+    this.stopEnds.delete(sessionId);
+    this.stopEnds.set(sessionId, end);
+    if (this.stopEnds.size > MAX_PROMPTS) this.stopEnds.delete(this.stopEnds.keys().next().value);
+    if (continued !== true) return false;
+    const w = this.liveWaiter(sessionId);
+    if (!w || w.status !== 'waiting' || w.endKey !== endKey || Desk.afterContinuation(end, w)) return false;
+    this.stopEnds.delete(sessionId);
+    return this.closeWaiter(w, 'continued');
+  }
+
+  /**
+   * A hook point of the session's main turn other than its Stop: a turn after the Stop its waiter came from — the human
+   * typed, Claude Code opened one, the woken turn itself (review-wake 2). The waiter closes (`turn_started`, or `woke` for
+   * one already handed), and a wake handed before now has a sign of its turn (confirmWake). @returns {boolean} whether a waiter closed
+   */
+  noteHookPoint(sessionId) {
+    this.wakeOpened.delete(sessionId);
+    this.wakeOpened.set(sessionId, this.clock());
+    if (this.wakeOpened.size > MAX_PROMPTS) this.wakeOpened.delete(this.wakeOpened.keys().next().value);
+    return this.wakeTurnStarted(sessionId);
+  }
+
+  /** The index saw a newer turn in the transcript than the one the waiter's Stop ended: it closes. @returns {boolean} */
+  wakeTurnStarted(sessionId) {
+    const w = this.liveWaiter(sessionId);
+    return !!w && this.closeWaiter(w, w.status === 'handed' ? 'woke' : 'turn_started');
+  }
+
+  /**
+   * What became of the directives handed to the session's waiter, as far as the index can tell now (wakeConfirm, C25):
+   * woken when the waiter's telemetry names it (`woke`) and a turn opened after the hand-over — a newer assistant record
+   * than at the hand-over (`turnTs`, the transcript's clock against itself) or a hook point of the main session since; no
+   * sign of either, the session resting again and WAKE_CONFIRM_MS gone by — unconfirmed, for the human to send again,
+   * never by itself. A marker seen delivers it, here or not (observeDelivered).
+   * @param {{woke?:Set<string>, turnTs?:number|null, resting?:boolean}} o
+   * @returns {boolean} whether anything changed
+   */
+  confirmWake(sessionId, { woke = new Set(), turnTs = null, resting = false } = {}) {
+    const now = this.clock();
+    let changed = false;
+    for (const d of this.directives.get(sessionId) ?? []) {
+      if (d.via !== 'Wake' || d.status !== 'claimed') continue;
+      const opened = (this.wakeOpened.get(sessionId) ?? -Infinity) > d.claimedAt;
+      const verdict = wakeConfirm({ marked: false, woke: woke.has(d.id), handedTurnTs: Number.isFinite(d.wakeTurnTs) ? d.wakeTurnTs : null, turnTs, opened, resting, handedAt: d.claimedAt, now });
+      if (verdict === 'woken') { d.status = 'woken'; changed = true; }
+      else if (verdict === 'unconfirmed') { d.status = 'unconfirmed'; delete d.wakeAt; delete d.wakeAck; changed = true; }
+    }
+    if (changed) { try { this.persist(sessionId); } catch { /* in memory: the journal says so once it can be written */ } }
+    return changed;
+  }
+
+  /**
+   * Closes every waiter whose Claude Code process the registry says now runs another session (`owner`): after /clear or
+   * a /resume inside it, an old waiter would hold a place under wake.maxSessions for its whole window (review-wake 20).
+   * @returns {string[]} the sessions whose waiter closed
+   */
+  closeMovedWaiters(owner) {
+    const out = [];
+    if (typeof owner !== 'function') return out;
+    for (const w of [...this.wakeWaiters.values()]) if (w.status !== 'closed' && this.movedOn(w, owner) && this.closeWaiter(w, 'moved')) out.push(w.sessionId);
+    return out;
+  }
+
+  /**
+   * What src/core/wake.js wakeState needs of the desk for a session: its waiter while it waits (its window, its last
+   * poll, how its Stop ended), how the last one closed (or a refusal), and the wakes since the human last prompted — on
+   * the desk's clock, as turnFacts times everything (review-wake 12).
+   */
+  wakeOf(sessionId) {
+    const w = this.liveWaiter(sessionId);
+    const waiter = w && w.status === 'waiting' ? { armedAt: w.armedAt, until: w.until, lastPollAt: w.lastPollAt, endsOnQuestion: w.endsOnQuestion } : null;
+    const last = w && w.status === 'handed' ? { outcome: 'handed' } : this.wakeLast.get(sessionId) ?? null;
+    return { waiter, last: last ? { outcome: last.outcome } : null, streak: this.wakeStreak(sessionId) };
+  }
+
+  /** The wakes since the human last prompted (Desk.notePrompt, the desk's clock) — wakes, not the items they carried. */
+  wakeStreak(sessionId) {
+    const since = this.prompts.get(sessionId)?.at ?? this.startedAt;
+    return (this.wakeHands.get(sessionId) ?? []).filter((at) => at >= since).length;
+  }
+
+  /**
+   * The session's wake as a word for the index's signature: its waiter and whether it is inside its window and polling
+   * (what moves with time alone), how the last closed, the streak — never the time of a poll (review-wake 15).
+   */
+  wakeSignature(sessionId) {
+    const w = this.liveWaiter(sessionId);
+    const now = this.clock();
+    const live = w ? `${w.waiter.slice(0, 8)}:${w.status}:${now < w.until && now - w.lastPollAt < WAKE_LOST_MS}` : '';
+    return `${live}/${this.wakeLast.get(sessionId)?.outcome ?? ''}/${this.wakeStreak(sessionId)}`;
+  }
+
+  /** How many waiters wait now (health). */
+  wakeWaiting() {
+    let n = 0;
+    for (const w of this.wakeWaiters.values()) if (w.status === 'waiting') n += 1;
+    return n;
+  }
+
+  /**
+   * Housekeeping (sweep): a waiting waiter past its window is expired; one that has not polled for WAKE_LOST_MS and has no
+   * poll hanging is lost; a handed one is let go once its hand-over is old (it exited with 2). The Stop keys kept for
+   * C17 go after WAKE_END_MS. @returns {string[]} the sessions whose waiter closed
+   */
+  sweepWake() {
+    const now = this.clock();
+    const changed = [];
+    for (const w of [...this.wakeWaiters.values()]) {
+      if (w.status === 'waiting') {
+        if (!(now < w.until)) { if (this.closeWaiter(w, 'expired')) changed.push(w.sessionId); }
+        else if (!(now - w.lastPollAt < WAKE_LOST_MS) && !this.wakePolls.has(w.waiter)) { if (this.closeWaiter(w, 'lost')) changed.push(w.sessionId); }
+      } else if (w.status === 'handed' && now - w.handedAt >= WAKE_HANDED_KEEP_MS) {
+        if (this.closeWaiter(w, 'woke')) changed.push(w.sessionId);
+      }
+    }
+    for (const [id, end] of this.stopEnds) if (!(now - end.at < WAKE_END_MS)) this.stopEnds.delete(id);
     return changed;
   }
 }
