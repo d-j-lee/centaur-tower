@@ -287,3 +287,27 @@ test('rawShapeOf: a record\'s four raw fields as short words — what the measur
   for (const v of [null, undefined, 3, 'user', []]) assert.deepEqual(rawShapeOf(v), { type: null, origin: null, isMeta: null, attachment: null });
   assert.ok(!JSON.stringify(rawShapeOf({ type: 'user', message: { content: text } })).includes('Wake'), 'no words of the record');
 });
+
+test('a record nobody typed that holds the tower\'s wake text with its markers, behind other words, is the wake: its markers can only be there because the tower handed them over — not a task notice that quotes one, not a plain record (FA-N1, verifier probe A)', () => {
+  const ts = '2026-12-14T00:00:00.000Z';
+  const read = (o) => normalize({ type: 'user', uuid: 'u', timestamp: ts, ...o }, 0);
+  const prefixed = `Stop hook blocking error from command "centaur hook Wait": ${text}`;
+  const opener = read({ message: { role: 'user', content: prefixed }, origin: { kind: 'hook' }, turnOrigin: 'hook' });
+  assert.deepEqual([opener.kind, opener.human, opener.woke, opener.directives.map((d) => [d.id, d.text])], ['prompt', false, true, [[ID, WORDS]]]);
+  const taskOpener = read({ message: { role: 'user', content: prefixed }, origin: { kind: 'task-notification' }, turnOrigin: 'task-notification' });
+  assert.deepEqual([taskOpener.kind, taskOpener.woke], ['prompt', true]);
+  const meta = read({ message: { role: 'user', content: prefixed }, isMeta: true });
+  assert.deepEqual([meta.kind, meta.woke, meta.directives.map((d) => d.id)], ['meta', true, [ID]]);
+  const context = read({ message: { role: 'user', content: prefixed }, origin: { kind: 'hook' } });
+  assert.deepEqual([context.kind, context.woke], ['meta', true]);
+  // A task notice that quotes a wake is a notice; a plain record is the human's (the lead: not broadened, F3); the
+  // header with no marker is talk about the tower.
+  const notice = read({ message: { role: 'user', content: `<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>${prefixed}</summary>\n</task-notification>` }, origin: { kind: 'task-notification' }, turnOrigin: 'task-notification' });
+  assert.equal(notice.woke ?? null, null);
+  assert.equal(read({ message: { role: 'user', content: prefixed } }).woke ?? null, null);
+  assert.equal(read({ message: { role: 'user', content: `Note: ${WAKE_HEADER}x` }, origin: { kind: 'hook' }, turnOrigin: 'hook' }).woke ?? null, null);
+  // A record whose origin is the human's is theirs whatever else it says of itself (F3): an injected copy of what they
+  // typed (isMeta with their origin), or the `claude -p` prompt's shape.
+  assert.equal(read({ message: { role: 'user', content: prefixed }, isMeta: true, origin: { kind: 'human' } }).woke ?? null, null);
+  assert.equal(read({ message: { role: 'user', content: prefixed }, isMeta: true, turnOrigin: 'sdk' }).woke ?? null, null);
+});

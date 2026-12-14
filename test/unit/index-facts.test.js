@@ -726,6 +726,13 @@ test('the version a wake is judged by is the running process\'s (registry), befo
   const e2 = await wakeIndex([g]);
   assert.deepEqual([rowOf(e2.index, g.id).wake.why, rowOf(e2.index, g.id).wake.vars], ['old_claude', { v: '2.1.340' }]);
   assert.equal(rowOf(e2.index, g.id).version, '2.1.340', 'no live version: the transcript\'s');
+  // An entry whose process is gone says nothing of what runs now: the transcript's.
+  const h = fake({ version: '2.1.340' }).prompt('go').end('done').live('idle', { version: '2.1.346' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [h]);
+  const gone = new Index({ roots: [root], state: new State(tmpDir('centaur-home-')), isAlive: () => false });
+  await gone.scan();
+  assert.equal(rowOf(gone, h.id).version, '2.1.340');
 });
 
 test('arming facts: known, headless, the version, and the transcript\'s last assistant record and human prompt as read now', async () => {

@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fake, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
-import { runDoctor, claudeCodeCheck } from '../../src/cli/doctor.js';
+import { runDoctor, claudeCodeCheck, transcriptVersions } from '../../src/cli/doctor.js';
+import { Index } from '../../src/store/index.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { INTERRUPT_MIN_CLAUDE, WAKE_MIN_CLAUDE } from '../../src/core/version.js';
@@ -307,4 +308,14 @@ test('claudeCodeCheck: the two thresholds — the Interrupt hook from 2.1.335, w
   assert.match(at('2.1.345').detail, /the Interrupt hook \(2\.1\.335\+\) and waking a resting session \(2\.1\.345\+\)/);
   assert.match(at('2.2.0').detail, /and waking a resting session \(2\.1\.345\+\)/, 'compared as numbers, not as text');
   assert.match(at('2.1.1000').detail, /and waking a resting session/);
+});
+
+test('transcriptVersions: the version each recent transcript wrote, not the one its row says runs now (a live registry entry\'s): doctor labels it the transcript\'s', async () => {
+  const f = fake({ version: '2.1.340' }).prompt('go').end('done').live('idle', { version: '2.1.346' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const index = new Index({ roots: [root], state: new State(tmpDir('centaur-home-')), isAlive: () => true });
+  await index.scan();
+  assert.equal(index.overview().sessions[0].version, '2.1.346', 'the row: what runs');
+  assert.deepEqual(transcriptVersions(index).map((v) => [v.version, v.from]), [['2.1.340', 'transcript']]);
 });

@@ -5,7 +5,7 @@
 // the reducer relies on, and it never throws. A transcript is input, not something to trust.
 import { NAME_KEEP, clip } from './text.js';
 import { keptId } from './redact.js';
-import { isWakeText, WAKE_HEADER } from './wake.js';
+import { holdsWakeText, isWakeText, WAKE_HEADER } from './wake.js';
 
 const AUX_TYPES = new Set(['last-prompt', 'tools-used', 'atis-latch', 'file-history-snapshot', 'queue-operation', 'progress', 'tag', 'agent-name', 'api-request-route']);
 /** How long a pull request's URL is kept: as long as any real one is, and never a megabyte of anything. */
@@ -283,9 +283,13 @@ function normalizeUser(raw, base, mask) {
   // "sdk", measured: below) — the tower wakes no headless session (Desk.armWake), so no wake comes there (FA-5).
   const typed = origin === 'human' || (!origin && raw.turnOrigin === 'sdk');
   const woke = !typed && wakeIn(text);
+  // In a record nobody can have typed — one with an origin of its own, or one Claude Code injected — the wake's text with
+  // its markers is the wake whatever words stand before it (a hook's framing; FA-N1): a marker is there only because the
+  // tower handed it over. Not in a task notice that quotes one, and not in a plain record, which may be the human's (F3).
+  const handed = woke || (!typed && !NOTICE_START.test(text) && holdsWakeText(text));
   if (origin && origin !== 'human' && str(raw.turnOrigin) && !base.sidechain) {
     // A turn nobody typed that a wake's reminder opened (not measured): the tower's turn, its directives delivered.
-    if (woke) return { ...base, kind: 'prompt', human: false, text, mode, headless: false, ...wokeOf(text) };
+    if (handed) return { ...base, kind: 'prompt', human: false, text, mode, headless: false, ...wokeOf(text) };
     const notice = fromTask ? taskNotice(text, true) : null;
     return { ...base, kind: 'wake', wake: wakeKind(origin, notice, text), origin, notice };
   }
@@ -293,7 +297,7 @@ function normalizeUser(raw, base, mask) {
   // Code's own harness writes it (rowSource "harness", no origin); a skill body or a hook's text that says the same is not one.
   if (raw.isMeta && !(origin && origin !== 'human')) {
     // A wake's reminder injected as Claude Code injects its own (isMeta, the harness's, inside a system reminder: not measured).
-    if (woke) return { ...base, kind: 'meta', text, ...wokeMeta(text) };
+    if (handed) return { ...base, kind: 'meta', text, ...wokeMeta(text) };
     if (!origin && raw.rowSource === 'harness' && RESTARTED.test(text)) return { ...base, kind: 'meta', text, notice: restartNotice(text) };
     // A hook's feedback (measured: a Stop hook's reason, rowSource "hook", hookText true — on 2.1.334 the only record
     // besides the stop_hook_summary): what the model was handed, so a directive marker in it was delivered (GROUND-TRUTH §2).
@@ -305,7 +309,7 @@ function normalizeUser(raw, base, mask) {
   if (origin && origin !== 'human') {
     // A wake's reminder written with an origin of its own (not measured, isWakeText): its markers still say the
     // directives reached the session, as a hook's output does.
-    if (woke) return { ...base, kind: 'meta', text, origin, notice: null, ...wokeMeta(text) };
+    if (handed) return { ...base, kind: 'meta', text, origin, notice: null, ...wokeMeta(text) };
     return { ...base, kind: 'meta', text, origin, notice: fromTask ? taskNotice(text, true) : null };
   }
   // The prompt of `claude -p` (measured 2.1.332–2.1.337, GROUND-TRUTH §2): no origin and turnOrigin "sdk". A cloud

@@ -651,6 +651,36 @@ test('a wake still on its way is not woken by the human\'s own turn: their promp
   assert.equal(answered.e.desk.getDirective(SID, answered.d.id).status, 'woken', 'its answer');
 });
 
+test('the woken turn\'s own prompt (UserPromptSubmit holding the tower\'s wake text, noteHookPoint \'Wake\') is its sign, whatever else the transcript shows: a turn-opening record after the mark is then that turn\'s own (FA-N1)', async () => {
+  const e = env();
+  const { poll } = armed(e);
+  e.clock.t += 1;
+  const d = now(e);
+  e.desk.authorizeWake(SID, d.id, { rev: d.rev });
+  e.desk.tryWake(SID, { resting: true, turnTs: 1_000 });
+  await poll;
+  e.clock.t += 1;
+  e.desk.noteHookPoint(SID, 'Wake');
+  assert.equal(e.desk.wakeTyped.has(SID), false);
+  e.desk.confirmWake(SID, { woke: new Set([d.id]), turnTs: 1_000, openTs: 2_500, resting: false });
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'woken');
+  // An unconfirmed one, too, when the woken turn's prompt comes late.
+  const f = env();
+  const w = armed(f);
+  f.clock.t += 1;
+  const x = now(f);
+  f.desk.authorizeWake(SID, x.id, { rev: x.rev });
+  f.desk.tryWake(SID, { resting: true, turnTs: 1_000 });
+  await w.poll;
+  f.clock.t += WAKE_CONFIRM_MS;
+  f.desk.confirmWake(SID, { woke: new Set(), turnTs: 1_000, resting: true });
+  assert.equal(f.desk.getDirective(SID, x.id).status, 'unconfirmed');
+  f.clock.t += 1;
+  f.desk.noteHookPoint(SID, 'Wake');
+  f.desk.confirmWake(SID, { woke: new Set([x.id]), turnTs: 1_000, openTs: 2_500, resting: false });
+  assert.equal(f.desk.getDirective(SID, x.id).status, 'woken');
+});
+
 test('an unconfirmed wake comes to woken once the turn shows after all — the waiter\'s word and a newer turn — and to delivered by its marker (F2, W4-WAKE-2)', async () => {
   const e = env();
   const { poll } = armed(e);

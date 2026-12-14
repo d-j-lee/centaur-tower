@@ -613,3 +613,21 @@ test('a wake still on its way is not woken by the human\'s own turn inside the c
   await e.index.touch(f.id);
   assert.equal(e.desk.getDirective(f.id, sent.body.id).status, 'unconfirmed');
 });
+
+test('the woken turn\'s own prompt is not the human\'s: its UserPromptSubmit says it holds the tower\'s wake text, and with the waiter\'s word and its answer the item is woken though the transcript holds no record normalize reads as the wake (FA-N1, verifier probe D)', async (t) => {
+  const f = resting();
+  const e = await towerEnv(t, [f]);
+  const w = await e.ready(f);
+  const sent = await e.api('POST', dirs(f.id), { text: '테스트부터 돌려줘', wake: true });
+  await w.poll;
+  e.state.appendEvent(f.id, { event: 'Wait', phase: 'woke', ids: [sent.body.id] });
+  e.clock.t += 2_000;
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'UserPromptSubmit', want: { directives: true, control: true }, ended: { by: 'prompt' }, towerPrompt: true });
+  e.clock.t += 1_000;
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'PreToolUse', want: { control: true } });
+  // Claude Code wrote the reminder in a shape normalize does not read (a turn opened by a task-like record, the header not first).
+  f.tick(3_000).raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: 'Background work finished.' }, origin: { kind: 'task-notification' }, turnOrigin: 'task-notification' }).end('테스트를 돌렸습니다.');
+  e.rewrite();
+  await e.index.scan();
+  assert.equal(e.desk.getDirective(f.id, sent.body.id).status, 'woken');
+});

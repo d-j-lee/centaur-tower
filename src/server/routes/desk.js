@@ -467,7 +467,9 @@ function hookRoutes() {
       }
       // Waking (D93): the main session's Stop reports its key and whether it handed a directive out — the turn goes on, and
       // a waiter of that Stop is closed whichever comes first (C17); any other hook point of the main session is a turn
-      // after that Stop, whose waiter goes (review-wake 2). Anything local may send this (D16): it can only close a wait.
+      // after that Stop, whose waiter goes (review-wake 2). A UserPromptSubmit says whether its prompt holds the tower's wake
+      // text (`towerPrompt`, a yes or no): the woken turn's own prompt (FA-N1). Anything local may send this (D16): it can
+      // only close a wait, or make a wake read as woken (inferred).
       let wakeClosed = false;
       if (!agentId && via === 'Stop' && typeof desk.noteStopEnd === 'function') {
         wakeClosed = desk.noteStopEnd(id, {
@@ -475,7 +477,7 @@ function hookRoutes() {
           // Whether this Stop itself followed a continuation (stop_hook_active): what tells it from a waiter's Stop of the same words.
           stopActive: typeof body.stopActive === 'boolean' ? body.stopActive : null,
         });
-      } else if (!agentId && NEWER_TURN.has(via) && typeof desk.noteHookPoint === 'function') wakeClosed = desk.noteHookPoint(id, via);
+      } else if (!agentId && NEWER_TURN.has(via) && typeof desk.noteHookPoint === 'function') wakeClosed = desk.noteHookPoint(id, via === 'UserPromptSubmit' && body.towerPrompt === true ? 'Wake' : via);
       if (directives.length || held.length || stop || ended || restEnded || wakeClosed) ctx.broadcast('change', { ids: [id] });
       return { status: 200, body: { directives, northStar: star, watching: desk.watching(), held, control: { stop } } };
     },

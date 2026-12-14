@@ -398,6 +398,15 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
  *   nodeVersion: the Node.js version to judge in place of this process's (tests)
  * @returns {Promise<number>} process exit code: 1 if any check failed
  */
+/**
+ * The Claude Code each recent transcript wrote (its record's version), when it last wrote: what doctor names "the
+ * transcript". Not the row's `version`, which is what runs now — a live registry entry's first (Index.versionOf).
+ * @returns {{version:string|null, at:number|null, from:'transcript'}[]}
+ */
+export function transcriptVersions(index) {
+  return index.overview().sessions.map((row) => ({ version: index.entries.get(row.id)?.session.version ?? null, at: row.lastTs ?? null, from: 'transcript' }));
+}
+
 export async function runDoctor(opts = {}, io = {}) {
   const roots = opts.root?.length ? opts.root.map((r) => path.resolve(r)) : [claudeRoot()];
   const home = path.resolve(opts.home ?? centaurHome());
@@ -428,8 +437,7 @@ export async function runDoctor(opts = {}, io = {}) {
   const h = index.health();
   add('ok', 'Sessions', `${h.sessions} recent, ${h.archived} archived`);
   // Which Claude Code wrote here, against the versions 0.5.0's hooks need (C12): read, never run.
-  const transcripts = index.overview().sessions.map((row) => ({ version: row.version, at: row.lastTs ?? null, from: 'transcript' }));
-  const versions = [...registryVersions(roots), ...transcripts];
+  const versions = [...registryVersions(roots), ...transcriptVersions(index)];
   const claude = claudeCodeCheck(versions);
   add(claude.level, 'Claude Code', claude.detail);
   const kinds = Object.entries(h.drift);

@@ -30,6 +30,7 @@ import { normalize } from '../core/normalize.js';
 import { gateCheck, isGatedTool } from '../core/gate.js';
 import { endsOnQuestion } from '../core/release.js';
 import { answerKindOf, answerCard, answerOutput, inputHash } from '../core/answer.js';
+import { holdsWakeText } from '../core/wake.js';
 import { northStarOf, reinjected, watchHead } from '../core/northstar.js';
 import { sequenceFor, allowListed } from './signals.js';
 
@@ -549,7 +550,7 @@ export async function handleHook(input, env = {}) {
   };
   const stopCheck = async () => ((await askStop()).control.stop ? stopped(event) : null);
   // A turn's end the session reached, reported to a running tower so that a stop it holds ends with it (D85). The answer is not read.
-  const report = async (ended, want = {}) => { if (main && state.towerAlive()) await fromTower(state, sessionId, event, want, { ended }, { timeoutMs: CONTROL_TIMEOUT_MS }); };
+  const report = async (ended, want = {}, more = {}) => { if (main && state.towerAlive()) await fromTower(state, sessionId, event, want, { ended, ...more }, { timeoutMs: CONTROL_TIMEOUT_MS }); };
 
   switch (event) {
     case 'SessionStart': {
@@ -578,10 +579,12 @@ export async function handleHook(input, env = {}) {
       const due = meta.reanchor === true || (prompts > 1 && every > 0 && prompts % every === 0);
       state.setMeta(sessionId, { prompts, reanchor: false });
       const waiting = state.inbox(sessionId).pending > 0;
+      // Whether this prompt is the woken turn's — it holds the tower's wake text: a yes or no, never the words (FA-N1).
+      const told = holdsWakeText(input.prompt) ? { towerPrompt: true } : {};
       // A new prompt ends a stop a hook took: the stop was that turn's (D85). Reported to a running tower however empty the
       // inbox: the stop is none of the inbox's business. A prompt is never stopped here (that would refuse the prompt).
-      if (!due && !waiting) { await report({ by: 'prompt' }, { control: true }); return null; }
-      const got = await fromTower(state, sessionId, event, { directives: waiting, northStar: due, control: true }, { ended: { by: 'prompt' } });
+      if (!due && !waiting) { await report({ by: 'prompt' }, { control: true }, told); return null; }
+      const got = await fromTower(state, sessionId, event, { directives: waiting, northStar: due, control: true }, { ended: { by: 'prompt' }, ...told });
       const parts = [];
       if (due) {
         const star = towerStar(got.northStar) ?? transcriptStar(state, sessionId, input.transcript_path);

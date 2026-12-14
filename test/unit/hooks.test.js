@@ -11,6 +11,7 @@ import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
 import { handleHook, call } from '../../src/hooks/hook.js';
+import { wakeText } from '../../src/core/wake.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SID = '11111111-aaaa-4bbb-8ccc-000000000001';
@@ -504,4 +505,16 @@ test('Stop: a hook that fails inside prints nothing and exits 0 (CLAUDE.md rule 
     const r = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'hook', 'Stop'], { input: JSON.stringify(input), env: { ...process.env, CENTAUR_HOME: home }, encoding: 'utf8' });
     assert.deepEqual([r.status, r.stdout], [0, ''], JSON.stringify(input));
   }
+});
+
+test('UserPromptSubmit tells the tower whether its prompt holds the tower\'s wake text — a yes or no, never the words: the woken turn\'s own prompt is not the human\'s (FA-N1)', async (t) => {
+  const e = await env(t, { tower: true });
+  await e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'README 오타만 고쳐줘' });
+  assert.deepEqual([e.desk.wakeTyped.has(SID), e.desk.wakeTold.has(SID)], [true, false], 'a prompt of the human\'s');
+  e.desk.wakeTyped.clear();
+  await e.run({ hook_event_name: 'UserPromptSubmit', prompt: `Stop hook feedback:\n${wakeText([{ id: 'd-1', text: '린트도 돌려' }], null)}` });
+  assert.deepEqual([e.desk.wakeTyped.has(SID), e.desk.wakeTold.has(SID)], [false, true], 'the woken turn\'s prompt');
+  // The header alone, without the tower's markers, is somebody's words about the tower.
+  await e.run({ hook_event_name: 'UserPromptSubmit', prompt: '[Centaur Tower] Wake: 이 말은 무슨 뜻이야?' });
+  assert.equal(e.desk.wakeTyped.has(SID), true);
 });

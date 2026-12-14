@@ -28,6 +28,15 @@ export const WAKE_HEADER = '[Centaur Tower] Wake: ';
 export const isWakeText = (text) => typeof text === 'string' && text.startsWith(WAKE_HEADER);
 
 /**
+ * Whether a text holds the tower's wake text anywhere — its header and a directive marker (wakeText writes both). Only
+ * for words nobody typed (a hook's prompt, a record Claude Code wrote): a directive marker reaches the session only when
+ * the tower hands it over, so there it says the wake's words came, whatever stands before them (FA-N1). The header alone
+ * is somebody's words about the tower.
+ * @param {unknown} text @returns {boolean}
+ */
+export const holdsWakeText = (text) => typeof text === 'string' && text.includes(WAKE_HEADER) && text.includes('[centaur:directive:');
+
+/**
  * Every reason wakeState gives when a session cannot be woken, so the screen maps each to its words by name (an
  * explicit map, C7): the policy is off; no Centaur hook seen; Claude Code older than WAKE_MIN_CLAUDE, or its version not
  * known; a usage limit stopped the turn, or lifted after it; the turn was interrupted, or failed on an API error (no
