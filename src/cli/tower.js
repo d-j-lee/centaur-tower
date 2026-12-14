@@ -21,6 +21,9 @@ import { killAll } from '../assist/run.js';
 import { glanceFileOf } from './glance.js';
 import { openBrowser } from './browser.js';
 import { autoContinueReader } from '../store/claudeSettings.js';
+// The link handler check (deepLinkHandler, I5) by name from the module, so the tower runs whether or not it is there: none
+// is a handler not known (health launch.handler, D89).
+import * as claudeSettings from '../store/claudeSettings.js';
 
 export const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
 const HEARTBEAT_MS = 5000;
@@ -387,7 +390,10 @@ export async function runTower(opts = {}) {
     const wide = Object.hasOwn(WILDCARDS, host);
     const outside = wide ? outsideAddresses() : [];
     const allowHosts = [...(wide ? outside : [host]), ...(isLoopback(host) ? [] : [os.hostname()]), ...(opts.allowHost ?? [])];
-    tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log });
+    // The demo's sessions are made up: whether Claude Code's link handler is on this computer says nothing of them, and
+    // the demo asks nothing of the machine it runs on.
+    const deepLinkHandler = !opts.demo && typeof claudeSettings.deepLinkHandler === 'function' ? claudeSettings.deepLinkHandler : null;
+    tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler });
     await tower.ready;
     stillWanted();
 

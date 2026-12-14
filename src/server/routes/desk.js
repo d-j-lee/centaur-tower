@@ -12,6 +12,7 @@ import { ORIGINS } from '../../store/notes.js';
 import { releaseFor } from '../../core/release.js';
 import { northStarOf, reinjected, NORTH_STAR_KEEP } from '../../core/northstar.js';
 import { versionAtLeast } from '../../core/version.js';
+import { handOver } from './wake.js';
 
 const MAX_DIRECTIVE = 4000;
 const MAX_NOTE = 500;
@@ -43,7 +44,13 @@ const STATUS = {
   item_limit: 429, memo_limit: 429, pool_limit: 429, memo_too_long: 429, unknown: 404, no_rev: 400,
   // An answer's decision (D91): picks that do not fit, a note too long for its kind or holding a control character.
   bad_picks: 400, too_long: 400, bad_note: 400,
+  // A wake (D93): only a now item is sent by waking.
+  wake_when: 400,
 };
+/** The hook points of a session's main turn that come after its Stop only in a newer turn: a waiter of that Stop closes (D93). */
+const NEWER_TURN = new Set(['UserPromptSubmit', 'PostToolBatch', 'SessionStart', 'PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
+/** A Stop's key (src/hooks/hook.js endKeyOf, C17): 16 hex digits, or nothing. */
+const END_KEY = /^[0-9a-f]{16}$/;
 // Refusals of the desk that no surface provokes (the page's and the cockpit's controls do not allow them): plain words,
 // no code to word. routes.test.js lists why for each, with every other refusal a route makes without a code.
 export const UNCODED = new Set(['empty', 'bad_origin', 'bad_scope', 'bad_decision']);
@@ -115,6 +122,20 @@ function itemRoutes() {
       originIn(ctx, body.origin);
       // What the body did not say is the desk's default (now, typed): only what it said is passed on.
       const opts = { ...(when === undefined ? {} : { when }), ...(body.origin === undefined ? {} : { origin: body.origin }), by: byOf(ctx) };
+      // Sent by waking (D93, routes/wake.js handOver): a now item only, refused before it is made — off, not ready, a
+      // question the human has not confirmed (`ack`) — and handed to the session's waiter as it is made (201: claimed, via Wake).
+      if (body.wake === true) {
+        if (when !== undefined && when !== 'now') throw new ctx.HttpError(400, 'only a "now" directive can be sent by waking', { code: 'wake_when' });
+        const d = await handOver(ctx, id, {
+          ack: body.ack === true,
+          make: (ask) => {
+            const made = act(ctx, () => ctx.desk.queueDirective(id, text, opts));
+            return act(ctx, () => ctx.desk.authorizeWake(id, made.id, { ack: ask, by: byOf(ctx), rev: made.rev }));
+          },
+        });
+        await ctx.changed(id);
+        return { status: 201, body: d };
+      }
       const d = act(ctx, () => ctx.desk.queueDirective(id, text, opts));
       await ctx.changed(id);
       return { status: 201, body: d };
@@ -140,7 +161,8 @@ function itemRoutes() {
       const done = act(ctx, () => ctx.desk.cancelDirective(id, req.params.did, { rev, by: byOf(ctx) }));
       if (!done) {
         const d = ctx.desk.getDirective(id, req.params.did);
-        if (d && (d.status === 'claimed' || d.status === 'delivered')) throw new ctx.HttpError(409, `an item that is ${d.status} cannot be cancelled`, { code: 'already_delivered', item: d });
+        // A woken item (C25) went to the session as far as anyone can tell: refused as a delivered one is (I1).
+        if (d && (d.status === 'claimed' || d.status === 'delivered' || d.status === 'woken')) throw new ctx.HttpError(409, `an item that is ${d.status} cannot be cancelled`, { code: 'already_delivered', item: d });
         return { status: 404, body: { ok: false, code: 'not_editable' } };
       }
       await ctx.changed(id);
@@ -443,7 +465,14 @@ function hookRoutes() {
         const budget = want.northStar ? budgetBeside(star) : undefined;
         directives = desk.claim(id, { via, stopActive, release, held, budget });
       }
-      if (directives.length || held.length || stop || ended || restEnded) ctx.broadcast('change', { ids: [id] });
+      // Waking (D93): the main session's Stop reports its key and whether it handed a directive out — the turn goes on, and
+      // a waiter of that Stop is closed whichever comes first (C17); any other hook point of the main session is a turn
+      // after that Stop, whose waiter goes (review-wake 2). Anything local may send this (D16): it can only close a wait.
+      let wakeClosed = false;
+      if (!agentId && via === 'Stop' && typeof desk.noteStopEnd === 'function') {
+        wakeClosed = desk.noteStopEnd(id, { endKey: typeof body.endKey === 'string' && END_KEY.test(body.endKey) ? body.endKey : null, continued: directives.length > 0 });
+      } else if (!agentId && NEWER_TURN.has(via) && typeof desk.noteHookPoint === 'function') wakeClosed = desk.noteHookPoint(id);
+      if (directives.length || held.length || stop || ended || restEnded || wakeClosed) ctx.broadcast('change', { ids: [id] });
       return { status: 200, body: { directives, northStar: star, watching: desk.watching(), held, control: { stop } } };
     },
   }, {
@@ -470,6 +499,8 @@ function hookRoutes() {
         inputHash: typeof body.inputHash === 'string' ? body.inputHash : null,
       };
       const { desk } = ctx;
+      // A gate's request comes from a turn at work: a waiter of the session's last Stop goes (D93, review-wake 2).
+      if (!request.agentId && typeof desk.noteHookPoint === 'function' && desk.noteHookPoint(body.sessionId)) ctx.broadcast('change', { ids: [body.sessionId] });
       // A stop is live: nothing is filed for the human to decide, the gate is told to stop the turn, and the stop is taken
       // here — this request is the gate's stop check (D85). Only for a hook that reads `stop`: an older one's request is
       // filed as before, for the human to decide (hookKnowsStop).

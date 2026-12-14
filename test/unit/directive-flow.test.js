@@ -79,3 +79,47 @@ test('releaseFor: a turn stopped since the human last prompted holds as `stopped
   assert.ok(HELD_WHY.includes('stopped'), 'a desk item may be held for it');
   assert.ok(!SELF_LIFTING.has('stopped'), 'the human lifts it, item by item');
 });
+
+// ── a woken turn and the chain (D93, design-wake §6.3(3), I6) ─────────────────────────────────────────────────────────
+test('a woken turn is not the human\'s prompt: the turn-end chain counts on from the human\'s last prompt, as the release guard reads it', async () => {
+  const fs = await import('node:fs');
+  const { tmpDir } = await import('../helpers.js');
+  const { writeTree } = await import('../../src/demo/fabricate.js');
+  const { State } = await import('../../src/store/state.js');
+  const { Desk } = await import('../../src/store/desk.js');
+  const { Index } = await import('../../src/store/index.js');
+  const { wakeText } = await import('../../src/core/wake.js');
+  const { releaseFor } = await import('../../src/core/release.js');
+  const run = async (next) => {
+    const f = fake({ version: '2.1.346' }).prompt('결제 버그 고쳐줘').end('고쳤습니다.').live('idle');
+    const root = tmpDir('centaur-claude-');
+    writeTree(root, [f]);
+    const clock = { t: f.clock + 10_000 };
+    const state = new State(tmpDir('centaur-home-'), () => clock.t);
+    fs.writeFileSync(state.configFile(), JSON.stringify({ directives: { chain: 1 } }));
+    const desk = new Desk({ state, clock: () => clock.t });
+    const index = new Index({ roots: [root], state, desk, now: () => clock.t, isAlive: () => true });
+    await index.scan();
+    // The turn ends; the first turn-end item goes as the session's next prompt (the chain's one).
+    desk.queueDirective(f.id, '테스트도 돌려줘', { when: 'turnEnd' });
+    desk.queueDirective(f.id, '문서도 고쳐줘', { when: 'turnEnd' });
+    const guard = () => {
+      const facts = desk.turnFacts(f.id, { lastPromptTs: index.facts(f.id).lastPromptTs });
+      return releaseFor({ chain: 1, chainUsed: facts.chainUsed, stoppedSince: false, endsOnQuestion: false, deniedSince: false, withdrawnSince: false, passedOnly: false });
+    };
+    clock.t += 1_000;
+    assert.equal(desk.claim(f.id, { via: 'Stop', release: guard() }).length, 1);
+    // Then a turn opens: `next` writes what opened it.
+    clock.t += 5_000;
+    next(f);
+    f.end('했습니다.');
+    writeTree(root, [f]);
+    clock.t += 5_000;
+    await index.scan();
+    return guard();
+  };
+  // Woken: its words open with the wake header (estimated — where they land is not measured: design-wake §1.2).
+  assert.deepEqual(await run((f) => f.tick(2_000).prompt(wakeText([{ id: 'd-1', text: '깨워서 미안' }], null))), { ok: false, why: 'chain' }, 'the chain is spent: a wake is no prompt of the human\'s');
+  // Typed by the human: the chain starts again.
+  assert.deepEqual(await run((f) => f.tick(2_000).prompt('계속해줘')), { ok: true });
+});

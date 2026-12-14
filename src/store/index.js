@@ -28,6 +28,7 @@ import { NAME_KEEP, asText, baseName, clip, headline, isScratchPath, resolveDots
 import { normalize } from '../core/normalize.js';
 import { EDIT_TOOLS, filePathOf } from '../core/tools.js';
 import { canonicalPath, inClaudeDir, insideDir, isNetworkPath, maskKindOf, maskValues, policyWhy, rootKind } from '../core/pathpolicy.js';
+import { WAKE_HEADER, resting, wakeState } from '../core/wake.js';
 
 const STATE_ORDER = { needs_you: 0, working: 1, your_turn: 2, idle: 3 };
 const HOT_MS = 15 * 60_000;
@@ -320,7 +321,17 @@ export const SYNTHETIC_EVENTS = new Set(['Stopped', 'Answered', 'Wait']);
  * (D86). Telemetry is written by anything local (D16): all of it is shown and inferred from, never trusted to decide.
  */
 const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null, version: null, elicit: new Map(), elicitSince: null, quota: null, interruptedAt: null, stoppedAt: null,
-  priorMode: null, moves: [], moveN: 0, answered: [], answeredN: 0 });
+  priorMode: null, moves: [], moveN: 0, answered: [], answeredN: 0, wait: null, woke: [] });
+/**
+ * The directive ids a session's wake waiters said they woke with (their Wait lines, phase `woke`), the newest kept: read
+ * by the confirmation of a wake (Index.observeWake) — all of them, not only the last line's, since the next Stop's waiter
+ * writes its `armed` line right after a short woken turn (review-wake 6). Telemetry anyone local may write (D16): it
+ * only keeps a handed directive from being called unconfirmed.
+ */
+const WOKE_KEEP = 64;
+const WOKE_ID = /^[A-Za-z0-9_.-]{1,128}$/;
+/** A prompt record whose words open with the wake's header is a woken turn, not the human's prompt (I6, design-wake §6.3(3)). */
+const wokenPrompt = (text) => typeof text === 'string' && text.startsWith(WAKE_HEADER);
 /**
  * The events after which a session has gone on from an answer request it showed (D91), kept in the order they came
  * (`moves`: {n, scope, kind}) and never timed — the desk's clock and the hooks' are not compared (settleElsewhere):
@@ -479,6 +490,14 @@ function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
     case 'StopFailure': if (!ev.agent_id) { hook.perms.clear(); hook.elicit.delete(scope); } break;
     // The main turn was interrupted (Esc, a denial, a rewind): its prompts and waits go with it.
     case 'Interrupt': if (!ev.agent_id) { hook.interruptedAt = ts; hook.perms.clear(); hook.elicit.clear(); } break;
+    // A wake waiter's phase (its own line, D93): the last one, and the ids of every wake it reported.
+    case 'Wait':
+      hook.wait = { phase: typeof ev.phase === 'string' ? ev.phase.slice(0, 20) : null, ts };
+      if (ev.phase === 'woke' && Array.isArray(ev.ids)) {
+        for (const id of ev.ids.slice(0, WOKE_KEEP)) if (typeof id === 'string' && WOKE_ID.test(id) && !hook.woke.includes(id)) hook.woke.push(id);
+        if (hook.woke.length > WOKE_KEEP) hook.woke.splice(0, hook.woke.length - WOKE_KEEP);
+      }
+      break;
     // The tower stopped a turn (its own line, D85): the main one is kept; one at a permission check answered that
     // check — with a denial — so the prompt of that scope is not left open waiting for the terminal.
     case 'Stopped':
@@ -804,7 +823,8 @@ export class Index extends EventEmitter {
         // `cwd`: the folder the process runs in, as written (GROUND-TRUTH §2, the registry) — never shown, only the folder
         // Claude Code's project settings are asked of (autoContinueOf, D87); a path longer than any folder is no folder.
         const cwd = typeof r.cwd === 'string' && r.cwd && r.cwd.length <= REGISTRY_CWD_MAX ? r.cwd : null;
-        const entry = { pid, status: this.kept(r.status) || null, waitingFor: this.kept(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (this.shown(r.name) || null), kind: this.kept(r.kind) || null, alive, checked, startedAt, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt), liveSince: alive === true ? startedAt : null, cwd };
+        // `version`: the Claude Code the process runs (GROUND-TRUTH §1, the registry) — what a wake is judged by (D93).
+        const entry = { pid, status: this.kept(r.status) || null, waitingFor: this.kept(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (this.shown(r.name) || null), kind: this.kept(r.kind) || null, alive, checked, startedAt, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt), liveSince: alive === true ? startedAt : null, cwd, version: this.kept(r.version, 40) || null };
         const prev = this.registry.get(r.sessionId);
         const kept = !prev || rank(entry) > rank(prev) || (rank(entry) === rank(prev) && entry.startedAt > prev.startedAt) ? entry : prev;
         // More than one live process can hold a session (a second `--resume` while the first still runs).
@@ -915,8 +935,10 @@ export class Index extends EventEmitter {
     const intents = e.session.intents;
     if (e.prompted > intents.length) e.prompted = 0;                   // the transcript was read again from the start
     if (e.prompted === intents.length || typeof this.desk.observePrompts !== 'function') { e.prompted = intents.length; return; }
-    const fresh = intents.slice(Math.max(e.prompted, intents.length - PROMPTS_OBSERVED)).map((i) => ({ text: i.text, ts: i.ts }));
+    // A woken turn's words are not the human's prompt (I6): the chain counts from the human's last one (design-wake §6.3(3)).
+    const fresh = intents.slice(Math.max(e.prompted, intents.length - PROMPTS_OBSERVED)).filter((i) => !wokenPrompt(i.text)).map((i) => ({ text: i.text, ts: i.ts }));
     e.prompted = intents.length;
+    if (!fresh.length) return;
     try { this.desk.observePrompts(e.id, fresh); } catch { /* the desk's own failure is its own: reading goes on */ }
   }
 
@@ -1021,7 +1043,9 @@ export class Index extends EventEmitter {
     // line moves stoppedAt and may close a permission prompt. The desk's stop, and what the index sees of it, too (D85).
     const gave = typeof this.desk.lastGaveBack === 'function' ? this.desk.lastGaveBack(e.id) ?? '' : '';
     return [e.session.rev, agents, r?.status, r?.alive, unchecked, r?.checked, r?.updatedAt, e.hook.count, tasks, num(this.desk.approvalsFor(e.id)) ?? 0, e.seen, num(pin.updatedAt) ?? '', pin.confirmed === true, directives, e.stub, e.error, e.runs.signature(), e.intakeStamp ?? '',
-      e.hook.stoppedAt ?? '', e.hook.permissionSince ?? '', gave, this.stopSignature(e), e.appliedN ?? 0, e.hook.answeredN].join('|');
+      e.hook.stoppedAt ?? '', e.hook.permissionSince ?? '', gave, this.stopSignature(e), e.appliedN ?? 0, e.hook.answeredN,
+      // The desk's wake for it (D93): armed, closed, its window or its polls gone quiet — never a poll (review-wake 15).
+      typeof this.desk.wakeSignature === 'function' ? this.desk.wakeSignature(e.id) : ''].join('|');
   }
 
   /** The desk's stop for this session as a view shows it, folded into a word for signature(). */
@@ -1285,6 +1309,9 @@ export class Index extends EventEmitter {
       if (!hotOnly) this.discover();
       const now = this.now();
       const changed = [];
+      // A waiter whose Claude Code now runs another session (/clear, /resume) is let go (review-wake 20): a session it
+      // closed changes by its signature (the desk's wake), like any other.
+      if (typeof this.desk.closeMovedWaiters === 'function' && !this.desk.readOnly) this.desk.closeMovedWaiters((pid) => this.pidOwner(pid));
       for (const e of this.entries.values()) {
         // Whatever goes wrong with one entry is that entry's: it is recorded there, and the scan goes on to the next session.
         try {
@@ -1339,6 +1366,7 @@ export class Index extends EventEmitter {
     if (live || !e.intakeRead) this.readIntakeOf(e);
     this.noteStop(e);
     this.noteAnswers(e);
+    this.observeWake(e);
     const sig = this.signature(e);
     if (sig === e.sig) return false;
     e.sig = sig;
@@ -1715,6 +1743,10 @@ export class Index extends EventEmitter {
         const answering = typeof this.desk.answeringFor === 'function' && num(this.desk.approvalsFor(e.id)) > 0 ? this.desk.answeringFor(e.id) : null;
         return { answering, answerable: answering !== null };
       })(),
+      // Whether it can be woken now, and when not why (src/core/wake.js wakeState, D93) — the one reading the composer's
+      // button and the routes' hand-over share (lesson 7). Only on a tower's index: a desk that only shows the journals
+      // (a watch, a snapshot) has no waiter, and says nothing of waking.
+      ...(() => { const wake = this.wakeOf(e, status); return wake ? { wake } : {}; })(),
       error: e.error ?? null,
     };
   }
@@ -1788,7 +1820,104 @@ export class Index extends EventEmitter {
     const e = this.entries.get(id);
     if (!e) return null;
     const s = e.session;
-    return { lastPromptTs: s.lastPromptTs, mode: s.promptMode, alive: this.registry.get(id)?.alive === true, cwd: s.cwdNow ?? s.cwd ?? null };
+    return { lastPromptTs: this.humanPromptTs(e), mode: s.promptMode, alive: this.registry.get(id)?.alive === true, cwd: s.cwdNow ?? s.cwd ?? null };
+  }
+
+  /**
+   * When the human last prompted, by the transcript's clock: the session's last prompt unless it was a woken turn's words
+   * (wokenPrompt, I6) — then the human's one before it. What the release guard counts the chain from (design-wake §6.3(3)).
+   */
+  humanPromptTs(e) {
+    const s = e.session;
+    const intents = s.intents;
+    if (!intents.length || !wokenPrompt(intents.at(-1).text)) return s.lastPromptTs ?? null;
+    for (let i = intents.length - 1; i >= 0; i -= 1) if (!wokenPrompt(intents[i].text)) return num(intents[i].ts);
+    return null;
+  }
+
+  // ── waking (D93) ──────────────────────────────────────────────────────────────────────────────
+  /** The session a live process runs, by its pid, as the registry says: what tells a waiter whose Claude Code moved on. */
+  pidOwner(pid) {
+    for (const [id, r] of this.registry) if (r.alive === true && r.pid === pid) return id;
+    return null;
+  }
+
+  /** The Claude Code a session runs: its live registry entry's version, else the transcript's last (src/core/version.js reads it). */
+  versionOf(e) {
+    const reg = this.registry.get(e.id);
+    return (reg?.alive === true ? reg.version : null) || e.session.version || null;
+  }
+
+  /**
+   * The policy, read again only when its file changed (one stat): every row asks it of wakeState, and the file is read
+   * and parsed whole each time otherwise.
+   */
+  wakePolicy() {
+    let st = null;
+    try { st = fs.statSync(this.state.configFile()); } catch { st = null; }
+    const key = st ? `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}` : 'none';
+    if (this.policyKey !== key || this.policyKey === undefined) {
+      this.policyKey = key;
+      try { this.policyRead = this.state.config(); } catch { this.policyRead = null; }
+    }
+    return this.policyRead;
+  }
+
+  /** What the desk needs to arm a session's waiter: whether the tower shows it, a finished -p, its version, and the transcript's last turn as read now. */
+  wakeArmFacts(id) {
+    const e = this.entries.get(id);
+    if (!e) return { known: false, headless: false, version: null, turnTs: null, promptTs: null };
+    return { known: true, headless: e.session.headless === true, version: this.versionOf(e), turnTs: num(e.session.lastAssistantTs), promptTs: this.humanPromptTs(e) };
+  }
+
+  /**
+   * A session's `wake` (src/core/wake.js wakeState), with the status given (the row's) — null on a desk that only shows
+   * the journals. Its clock is the desk's: the waiter's times are.
+   */
+  wakeOf(e, status) {
+    const desk = this.desk;
+    if (desk.readOnly || typeof desk.wakeOf !== 'function') return null;
+    const info = desk.wakeOf(e.id);
+    return wakeState({
+      policy: this.wakePolicy(), hooked: e.hook.count > 0, version: this.versionOf(e), status, alive: this.aliveOf(e),
+      stopping: typeof desk.stopState === 'function' && desk.stopState(e.id) !== null, waiter: info.waiter, last: info.last,
+      now: typeof desk.clock === 'function' ? desk.clock() : this.now(), streak: info.streak,
+    });
+  }
+
+  /** The session's `wake` as its row has it now, for the routes (null for a session not known). */
+  wakeFor(id) {
+    const e = this.entries.get(id);
+    if (!e) return null;
+    const status = inferStatus(e.session, this.statusCtx(e, this.agentRows(e)));
+    return this.wakeOf(e, status);
+  }
+
+  /**
+   * What the transcript tells the desk of a session's wake (review-wake 2, 5, 6; C25), after each read of it: a turn newer
+   * than the one its waiter's Stop ended — an assistant record or a human prompt later than at arming, the transcript's
+   * clock against itself — closes the waiter; a directive handed to it is woken or unconfirmed as wakeConfirm reads the
+   * waiter's word, the transcript and whether the session rests again. Costs nothing for a session with neither.
+   * @returns {boolean} whether anything changed
+   */
+  observeWake(e) {
+    const desk = this.desk;
+    if (desk.readOnly || typeof desk.liveWaiter !== 'function') return false;
+    const w = desk.liveWaiter(e.id);
+    const handed = (desk.directives.get(e.id) ?? []).some((d) => d.via === 'Wake' && d.status === 'claimed');
+    if (!w && !handed) return false;
+    const s = e.session;
+    const turnTs = num(s.lastAssistantTs);
+    const promptTs = this.humanPromptTs(e);
+    const newer = (now, then) => now !== null && (then === null || now > then);
+    let changed = false;
+    if (w && (newer(turnTs, w.turnTs) || newer(promptTs, w.promptTs))) changed = desk.wakeTurnStarted(e.id) || changed;
+    if (handed) {
+      let rests = false;
+      try { rests = resting(inferStatus(s, this.statusCtx(e, this.agentRows(e)))); } catch { rests = false; }
+      changed = desk.confirmWake(e.id, { woke: new Set(e.hook.woke), turnTs, resting: rests }) || changed;
+    }
+    return changed;
   }
 
   /**
@@ -2221,7 +2350,7 @@ export class Index extends EventEmitter {
     const e = this.entries.get(id);
     if (!e) return;
     e.stub = false;
-    await this.refresh(e); this.noteStop(e); this.noteAnswers(e); e.sig = this.signature(e);
+    await this.refresh(e); this.noteStop(e); this.noteAnswers(e); this.observeWake(e); e.sig = this.signature(e);
   }
 
   /**
