@@ -42,6 +42,25 @@ test('the closure is the entry, the hook, every module the hook imports or loads
   ]);
 });
 
+test('the wake waiter is a root of its own (D93, D62): it and what it loads join the closure, and a change to it changes the hash', () => {
+  const withWaiter = {
+    ...BASE,
+    'src/hooks/waiter.js': "import { a } from '../core/a.js';\nimport { w } from '../core/w.js';\nexport function runWaiter() {}\n",
+    'src/core/w.js': "import { v } from './v.js';\nexport const w = 1;\n",
+    'src/core/v.js': "export const v = 1;\n",
+  };
+  assert.deepEqual(hookClosure(tree(withWaiter)).map((f) => f.path), [
+    'bin/centaur.js', 'hooks/hooks.json', 'src/core/a.js', 'src/core/b.js', 'src/core/late.js', 'src/core/v.js', 'src/core/w.js', 'src/hooks/hook.js', 'src/hooks/signals.js', 'src/hooks/waiter.js',
+  ]);
+  const at = (over) => closureHash(hookClosure(tree({ ...withWaiter, ...over })));
+  const base = at({});
+  assert.notEqual(at({ 'src/hooks/waiter.js': `${withWaiter['src/hooks/waiter.js']}// one more line\n` }), base, 'the waiter itself');
+  assert.notEqual(at({ 'src/core/v.js': 'export const v = 2;\n' }), base, 'a module only the waiter loads');
+  // A waiter the closure cannot follow fails the verdict as the hook's modules do.
+  const gaps = closureGaps(hookClosure(tree({ ...withWaiter, 'src/hooks/waiter.js': "const m = await import(`../core/${'w'}.js`);\n" })));
+  assert.deepEqual(gaps.map((g) => g.path), ['src/hooks/waiter.js']);
+});
+
 test('a quoted relative path that names a folder, in a comment or a string, is not read: only a regular file joins the closure', () => {
   const files = hookClosure(tree({
     ...BASE,
@@ -93,6 +112,8 @@ test('the verdict: the same code passes; changed code fails until the version mo
 test('this repository: the closure holds the hook and what it reads, and the recorded release matches the code or the version moved on', () => {
   const files = hookClosure(ROOT).map((f) => f.path);
   for (const rel of ['bin/centaur.js', 'hooks/hooks.json', 'src/hooks/hook.js', 'src/core/normalize.js', 'src/store/state.js', 'src/store/paths.js']) assert.ok(files.includes(rel), rel);
+  // The wake waiter's root (D93): it, the pure wake module and the version comparison it reads through it.
+  for (const rel of ['src/hooks/waiter.js', 'src/core/wake.js', 'src/core/version.js']) assert.ok(files.includes(rel), rel);
   for (const rel of ['src/cli/tower.js', 'src/server/http.js', 'web/js/main.js']) assert.ok(!files.includes(rel), rel);
   const record = JSON.parse(fs.readFileSync(path.join(ROOT, RECORD), 'utf8'));
   const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8'));

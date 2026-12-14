@@ -34,8 +34,9 @@
 // remaining risk).
 //
 // It reaches the tower as the hook does (src/hooks/hook.js towerOrigin, call). Its telemetry is a phase, a reason word
-// and directive ids, never the message or the directives' words (rule 7). Registering it in hooks.json and in the
-// bin's hook branch is for the package that serves its routes; until then nothing runs it.
+// and directive ids, never the message or the directives' words (rule 7). hooks.json runs it as the second hook on Stop
+// (`hook Wait --hard <timeout>`, asyncRewake), and bin/centaur.js sends that line here, never to the Stop hook's handler
+// (C1); the tower's side is src/server/routes/wake.js and the desk's waking (src/store/desk.js).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
