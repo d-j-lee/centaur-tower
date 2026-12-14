@@ -1,8 +1,10 @@
 // A believable fleet for `centaur demo`: ten sessions across seven projects (one also in a worktree), one in every state the
 // tower distinguishes. All content is invented.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FakeSession, encodeCwd, writeTree } from './fabricate.js';
+import { wakeText } from '../core/wake.js';
 
 const MIN = 60_000;
 const id = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
@@ -259,9 +261,10 @@ export function buildDemo(now = Date.now(), opts = {}) {
     .endAt(now - 45_000).live('busy');
   sessions.push(s4);
 
-  // 5 ── your turn: finished, but edited after the last check ───────────────────────────────────
+  // 5 ── your turn: finished, but edited after the last check — its terminal still open, a resting session the live demo
+  // can wake (D93): hooked, on a Claude Code that can be woken (2.1.345 or newer), its process alive by the registry ────
   const docs = '/work/docs-site';
-  const s5 = S(5, docs, { branch: 'docs/v2-spec', name: 'api-docs-v2' })
+  const s5 = S(5, docs, { branch: 'docs/v2-spec', name: 'api-docs-v2', version: '2.1.346' })
     .prompt('API 문서를 v2 스펙에 맞춰 갱신해줘.')
     .say('스펙 파일과 현재 문서의 차이를 뽑습니다.')
     .tool('Bash', { command: 'node scripts/diff-spec.mjs v1 v2' }, { text: '14 endpoints changed', ms: 3000 })
@@ -271,7 +274,7 @@ export function buildDemo(now = Date.now(), opts = {}) {
     .tool('Edit', { file_path: `${docs}/docs/api/webhooks.md`, old_string: 'v1/hooks', new_string: 'v2/webhooks\n\n서명 헤더가 바뀌었습니다.' })
     .tool('Edit', { file_path: `${docs}/sidebars.js`, old_string: "'api/hooks'", new_string: "'api/webhooks'" })
     .end('v2 스펙의 14개 엔드포인트 변경을 문서에 반영했습니다. 웹훅 문서는 파일명이 바뀌어 사이드바도 수정했습니다.')
-    .endAt(now - 58 * MIN);
+    .endAt(now - 58 * MIN).live('idle');
   sessions.push(s5);
 
   // 6 ── needs you: an irreversible command waiting at the gate ─────────────────────────────────
@@ -342,17 +345,116 @@ export function buildDemo(now = Date.now(), opts = {}) {
     desk.queueDirective(s4.id, '같은 테스트를 반복하지 말고 docker compose의 healthcheck 설정부터 확인해줘.');
     state.markSeen(s8.id, Date.parse(s8.records.at(-1).timestamp));
     state.appendEvent(s2.id, { event: 'SessionStart', source: 'startup' });
+    state.appendEvent(s5.id, { event: 'SessionStart', source: 'startup' });
   };
-  return { sessions, after, pulse: s2 };
+  return { sessions, after, pulse: s2, waking: s5 };
 }
 
-/** Writes the demo fleet into `root` (a fake Claude config dir) and seeds what the human "already did". */
+/**
+ * Writes the demo fleet into `root` (a fake Claude config dir) and seeds what the human "already did". The resting
+ * session a live demo can wake rides with the pulse (`pulse.alongside`): startPulse starts its fake waiter and stops it
+ * with the pulse, so a demo that runs no pulse (a snapshot, `--once`) has none, and its policy is left as it was.
+ */
 export function writeDemo(root, desk, state, now = Date.now()) {
   // Background commands write their output under the demo's own temporary directory, inside the tree.
   const demo = buildDemo(now, { tmp: path.join(root, 'tmp') });
   writeTree(root, demo.sessions);
   demo.after(desk, state);
+  demo.pulse.alongside = () => startWaiter({ root, desk, state, session: demo.waking });
   return demo;
+}
+
+/** How long each of the fake waiter's polls waits: inside the 40 s a waiter that stops polling is taken for gone (src/core/wake.js WAKE_LOST_MS). */
+export const DEMO_POLL_MS = 20_000;
+/** The fake waiter's hook timeout, as a waiter's window is cut by it (src/core/wake.js wakeUntil). */
+const DEMO_HARD_SEC = 3600;
+
+/**
+ * The live demo's fake waiter (D93, I7): what a real one (src/hooks/waiter.js) does at a resting session's Stop, done
+ * through the desk itself — arms with it (armWake), keeps polling it more often than a waiter is taken for gone
+ * (pollWake), and when the desk hands it directives, does what a woken Claude Code would leave behind: the waiter's
+ * telemetry line that it woke with them (`Wait`, phase `woke`), a turn that opens — woken (inferred) — and then the hook
+ * output with their markers (the shape a wake's text takes in a transcript is not measured: inferred, I6) and the
+ * turn's end, which arms the next waiter. It arms with the transcript as it stands — its newest assistant record, and no
+ * prompt newer than its newest user record — as the tower's own route arms a real waiter (the index's wakeArmFacts):
+ * armed with none, the tower's first read would take the rest for a new turn and close the waiter. Waking is turned on in
+ * the demo's own policy (its scratch home; D94 keeps it off everywhere else). A desk without armWake (a tower before the
+ * wake server) starts none. Never throws; the timers hold no process open and are cleared by what it returns.
+ * @param {{root:string, desk:object, state:object, session:FakeSession, pollMs?:number, stepMs?:number}} o
+ * @returns {() => void} stop
+ */
+export function startWaiter({ root, desk, state, session, pollMs = DEMO_POLL_MS, stepMs = 1000 }) {
+  if (!session || typeof desk?.armWake !== 'function' || typeof desk?.pollWake !== 'function' || desk.readOnly === true) return () => {};
+  let stopped = false;
+  let waiter = null;
+  const timers = new Set();
+  const later = (ms, fn) => { const tm = setTimeout(() => { timers.delete(tm); if (!stopped) fn(); }, ms); tm.unref?.(); timers.add(tm); };
+  try {
+    const file = state.configFile();
+    let config = {};
+    try { config = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none yet */ }
+    fs.writeFileSync(file, JSON.stringify({ ...config, wake: { ...(config.wake ?? {}), enabled: true } }, null, 2));
+  } catch { return () => {}; }
+  const transcript = path.join(root, 'projects', encodeCwd(session.cwd), `${session.id}.jsonl`);
+  const append = (work) => {
+    const before = session.records.length;
+    session.clock = Math.max(session.clock, Date.now());
+    session.openMsg = null;
+    work(session);
+    try { fs.appendFileSync(transcript, `${session.records.slice(before).map((r) => JSON.stringify(r)).join('\n')}\n`); } catch { /* demo dir removed */ }
+  };
+  const woke = (items, ack) => {
+    try { state.appendEvent(session.id, { event: 'Wait', phase: 'woke', ids: items.map((d) => d.id) }); } catch { /* observed nothing */ }
+    // The turn opens: woken (inferred), its marker not seen yet.
+    later(stepMs, () => append((s) => s.say('관제탑에서 온 지시를 확인했습니다. 진행합니다.')));
+    // The hook output with the markers, then the turn's end: delivered, and the session rests again with a new waiter.
+    later(stepMs * 4, () => {
+      append((s) => {
+        const a = s.base('attachment');
+        a.attachment = { type: 'hook_async_rewake', hookEvent: 'Stop', hookName: 'Stop', content: wakeText(items, ack) };
+        s.records.push(a);
+        s.end('지시대로 정리했습니다. 다음 지시를 기다립니다.');
+      });
+      later(stepMs, arm);
+    });
+  };
+  const poll = async (id) => {
+    while (!stopped && waiter === id) {
+      let answer;
+      try { answer = await desk.pollWake(id, pollMs, { policy: state.config() }); } catch { return; }
+      if (stopped || waiter !== id || !answer || typeof answer !== 'object' || answer.exit !== undefined) return;
+      const items = Array.isArray(answer.wake?.items) ? answer.wake.items : [];
+      if (items.length) { waiter = null; woke(items, answer.wake.ack ?? null); return; }
+    }
+  };
+  // The newest time of the session's main records of a type, in the transcript's own clock (null: none).
+  const newest = (type) => {
+    let ts = null;
+    for (const r of session.records) {
+      const at = r.type === type && !r.isSidechain ? Date.parse(r.timestamp) : NaN;
+      if (Number.isFinite(at) && (ts === null || at > ts)) ts = at;
+    }
+    return ts;
+  };
+  function arm() {
+    const id = crypto.randomBytes(16).toString('hex');
+    let armed;
+    try {
+      armed = desk.armWake({ sessionId: session.id, waiter: id, endsOnQuestion: false, background: 0, stopActive: false, ppid: null, pid: null, hardSec: DEMO_HARD_SEC, endKey: null },
+        { policy: state.config(), known: true, headless: false, version: session.version, turnTs: newest('assistant'), promptTs: newest('user') });
+    } catch { return; }
+    if (!armed || typeof armed !== 'object' || armed.exit !== undefined) return;
+    waiter = id;
+    poll(id);
+  }
+  arm();
+  return () => {
+    stopped = true;
+    for (const tm of timers) clearTimeout(tm);
+    timers.clear();
+    if (waiter) { try { desk.wakeDone?.(waiter, 'deadline'); } catch { /* it ends either way */ } }
+    waiter = null;
+  };
 }
 
 /**
@@ -360,6 +462,9 @@ export function writeDemo(root, desk, state, now = Date.now()) {
  * @returns {() => void} stop function
  */
 export function startPulse(root, session, intervalMs = 6000) {
+  // What rides with the pulse (writeDemo: the fake waiter of the resting session the demo can wake) starts and stops with it.
+  let along = () => {};
+  try { along = typeof session.alongside === 'function' ? session.alongside() ?? (() => {}) : () => {}; } catch { /* the pulse goes on alone */ }
   const file = path.join(root, 'projects', encodeCwd(session.cwd), `${session.id}.jsonl`);
   const steps = [
     (s) => s.tool('Read', { file_path: `${s.cwd}/src/dashboard/SalesChart.tsx` }, { text: '…' }),
@@ -378,5 +483,5 @@ export function startPulse(root, session, intervalMs = 6000) {
     try { fs.appendFileSync(file, session.records.slice(before).map((r) => JSON.stringify(r)).join('\n') + '\n'); } catch { /* demo dir removed */ }
   }, intervalMs);
   timer.unref?.();
-  return () => clearInterval(timer);
+  return () => { clearInterval(timer); try { along(); } catch { /* stopped either way */ } };
 }

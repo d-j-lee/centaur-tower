@@ -87,7 +87,9 @@ const memoBase = (scope) => (scope === '*' ? '/api/memos' : `${session(scope)}/m
 function actsOver(send) {
   return {
     decide: (aid, decision, { note = '', shownLength } = {}) => send('POST', `/api/approvals/${enc(aid)}`, { decision, note, ...(shownLength === undefined ? {} : { shownLength }) }),
-    directive: (sid, { text, when, origin } = {}) => send('POST', `${session(sid)}/directives`, { text, ...(when ? { when } : {}), ...(origin ? { origin } : {}) }),
+    // wake: sent by waking the resting session (D93); ack: the question its waiter's Stop asked about was read (D35).
+    directive: (sid, { text, when, origin, wake, ack } = {}) => send('POST', `${session(sid)}/directives`, { text, ...(when ? { when } : {}), ...(origin ? { origin } : {}),
+      ...(wake === true ? { wake: true } : {}), ...(ack === true ? { ack: true } : {}) }),
     editDirective: (sid, did, { text, when, rev } = {}) => send('PATCH', `${session(sid)}/directives/${enc(did)}`, { ...(text === undefined ? {} : { text }), ...(when ? { when } : {}), ...(rev === undefined ? {} : { rev }) }),
     cancelDirective: (sid, did, rev) => send('DELETE', `${session(sid)}/directives/${enc(did)}${rev === undefined ? '' : `?rev=${enc(rev)}`}`),
     release: (sid, did, rev) => send('POST', `${session(sid)}/directives/${enc(did)}/release`, rev === undefined ? {} : { rev }),

@@ -92,6 +92,8 @@ export const ko = {
   'health.watch': '감시 중', 'health.sessions': '세션 {n}개 · 보관 {a}개', 'health.hooks': '훅이 보인 세션 {n}개', 'health.drift': '포맷 드리프트: 모르는 레코드 종류 {kinds}', 'health.nodrift': '포맷 드리프트 없음',
   'health.archived': '보관 {a}개',
   'health.noroot': 'projects 디렉터리가 없습니다', 'health.errors': '읽지 못한 세션 {n}개', 'health.records': '해석하지 못한 레코드 {n}개. 그 세션의 요약에 빠진 것이 있을 수 있습니다.',
+  // A directive handed to a wake (C25): inferred, never "delivered" (P4).
+  'flow.out.woken': '깨움(추정)', 'flow.out.unconfirmed': '깨움 확인 못 함',
 };
 export const en = {
   'pg.loading': 'Loading…', 'pg.copy': 'Copy', 'pg.copy.failed': 'Could not copy — select it and copy by hand',
@@ -178,4 +180,5 @@ export const en = {
   'health.watch': 'Watching', 'health.sessions': '{n} session(s) · {a} archived', 'health.hooks': '{n} session(s) where hooks were seen', 'health.drift': 'Format drift: unknown record kinds {kinds}', 'health.nodrift': 'No format drift',
   'health.archived': '{a} archived',
   'health.noroot': 'no projects directory here', 'health.errors': '{n} session(s) could not be read', 'health.records': '{n} record(s) could not be interpreted. Something may be missing from the summaries of those sessions.',
+  'flow.out.woken': 'woken (inferred)', 'flow.out.unconfirmed': 'wake not confirmed',
 };

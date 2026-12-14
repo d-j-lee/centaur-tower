@@ -252,3 +252,60 @@ test('the module is pure and in the forms the snapshot bundler takes (CLAUDE.md 
   assert.doesNotMatch(src, /^import /m, 'it imports nothing');
   assert.doesNotMatch(src, /\b(?:window|document|navigator|location|fetch|localStorage)\b/, 'and touches no browser state');
 });
+
+// ── whether a terminal link is drawn at all: one predicate for the page and the cockpit (D89, lesson 7) ──
+const { LAUNCH_WHY, LAUNCH_WORDS, REFUSAL_WORDS, launchWhy, systemOf } = await import('../../web/js/deeplink.js');
+
+/** The tower's health as P9a gives it (I4, assumed until it merges): loopback, its system, the handler, the policy. */
+const LAUNCH = { local: true, platform: 'linux', handler: 'registered', off: false };
+const CLOSED = { status: { state: 'your_turn', reason: 'turn_done' }, alive: false, headless: false, entrypoint: 'cli', hooked: true };
+const viewer = { sameComputer: true, platform: 'linux' };
+
+test('launchWhy: a link only where the tower says it may launch, the viewer said "same computer", and the session is closed', () => {
+  assert.equal(launchWhy(LAUNCH, { ...viewer, session: CLOSED }), null, 'a closed session on the tower\'s own computer: a link');
+  assert.equal(launchWhy(LAUNCH, viewer), null, 'a new session (the pool): no session to ask about');
+  const rows = [
+    ['no launch in the health (a snapshot, an older tower)', undefined, viewer, CLOSED, 'none'],
+    ['null launch', null, viewer, CLOSED, 'none'],
+    ['the policy is off', { ...LAUNCH, off: true }, viewer, CLOSED, 'off'],
+    ['the policy is off, the switch off too: the policy says it', { ...LAUNCH, off: true }, { platform: 'linux' }, CLOSED, 'off'],
+    ['the viewer did not turn the switch on (off by default)', LAUNCH, { platform: 'linux' }, CLOSED, 'switch'],
+    ['the switch is something else than true', LAUNCH, { sameComputer: 'yes', platform: 'linux' }, CLOSED, 'switch'],
+    ['not a loopback request', { ...LAUNCH, local: false }, viewer, CLOSED, 'remote'],
+    ['local not said', { ...LAUNCH, local: undefined }, viewer, CLOSED, 'remote'],
+    ['a Windows browser and a Linux tower (WSL, a container): another computer', LAUNCH, { sameComputer: true, platform: 'win32' }, CLOSED, 'remote'],
+    ['a browser whose system is not known: the switch decides', LAUNCH, { sameComputer: true, platform: null }, CLOSED, null],
+    ['a tower whose system is not said: the switch decides', { ...LAUNCH, platform: undefined }, { sameComputer: true, platform: 'darwin' }, CLOSED, null],
+    ['headless', LAUNCH, viewer, { ...CLOSED, headless: true }, 'headless'],
+    ['opened in the Claude app', LAUNCH, viewer, { ...CLOSED, entrypoint: 'remote' }, 'app'],
+    ['its process lives: type in its terminal', LAUNCH, viewer, { ...CLOSED, alive: true }, 'open'],
+    ['not known whether it lives: no link', LAUNCH, viewer, { ...CLOSED, alive: null }, 'open'],
+    ['an older tower\'s row with live only, true', LAUNCH, viewer, { ...CLOSED, alive: undefined, live: true }, 'open'],
+    ['an older tower\'s row with live only, false: not known', LAUNCH, viewer, { ...CLOSED, alive: undefined, live: false }, 'open'],
+    ['the handler is not registered on the tower\'s computer', { ...LAUNCH, handler: 'missing' }, viewer, CLOSED, 'missing'],
+    ['the handler was turned off', { ...LAUNCH, handler: 'disabled' }, viewer, CLOSED, 'disabled'],
+    ['the handler not known (reg.exe failed): a link, said with doubt', { ...LAUNCH, handler: 'unknown' }, viewer, CLOSED, null],
+    ['a live session with no handler: open first — no words about a handler no link needs', { ...LAUNCH, handler: 'missing' }, viewer, { ...CLOSED, alive: true }, 'open'],
+  ];
+  for (const [name, launch, who, session, want] of rows) assert.equal(launchWhy(launch, { ...who, session }), want, name);
+  for (const [, launch, who, session] of rows) assert.ok([null, ...LAUNCH_WHY].includes(launchWhy(launch, { ...who, session })));
+});
+
+test('launchWhy: every reason is a listed word; the ones the screen says have their words by an explicit map, the rest draw nothing (D80)', () => {
+  assert.deepEqual([...LAUNCH_WHY].sort(), ['app', 'disabled', 'headless', 'missing', 'none', 'off', 'open', 'remote', 'switch']);
+  assert.deepEqual(Object.keys(LAUNCH_WORDS).sort(), ['app', 'disabled', 'headless', 'missing', 'off', 'remote']);
+  for (const key of Object.values(LAUNCH_WORDS)) assert.match(key, /^launch\.why\.[a-z]+$/);
+  // Every refusal of a link has its words, named whole (no key is built from the word: C7).
+  assert.deepEqual(Object.keys(REFUSAL_WORDS).sort(), [...DEEP_LINK_REFUSALS].sort());
+  for (const key of Object.values(REFUSAL_WORDS)) assert.match(key, /^launch\.[a-z]+(?:\.[a-z]+)?$/);
+});
+
+test('systemOf: the browser\'s system as the tower names its own (os.platform), or null when it cannot be told', () => {
+  const rows = [
+    [{ userAgentData: { platform: 'Windows' } }, 'win32'], [{ userAgentData: { platform: 'macOS' } }, 'darwin'], [{ userAgentData: { platform: 'Linux' } }, 'linux'],
+    [{ platform: 'Win32' }, 'win32'], [{ platform: 'MacIntel' }, 'darwin'], [{ platform: 'Linux x86_64' }, 'linux'],
+    [{ userAgentData: { platform: '' }, platform: 'Win32' }, 'win32'],
+    [{ platform: 'iPhone' }, null], [{ platform: '' }, null], [{}, null], [null, null], [undefined, null],
+  ];
+  for (const [agent, want] of rows) assert.equal(systemOf(agent), want, JSON.stringify(agent));
+});

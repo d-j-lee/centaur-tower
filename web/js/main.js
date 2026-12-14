@@ -17,13 +17,14 @@ import { RawDrawer } from './drawer.js';
 import { currentRoute, navigate, onRoute, sessionHash } from './route.js';
 import { keyOf } from './keys.js';
 import { Rail } from './pending.js';
-import { answerPolicyIs } from './notes.js';
+import { answerPolicyIs, launchIs } from './notes.js';
 import { FleetJobs } from './jobs.js';
 import { ClientsSheet, alarmWords } from './clients.js';
 import { useModal } from './modal.js';
 import { freshNeeds, notify, notifyState, presenceOf } from './notify.js';
 import { showFavicon } from './favicon.js';
-import { FACES_KEY, ViewMenu, facesOnFrom } from './view.js';
+import { FACES_KEY, ViewMenu, facesOnFrom, keepSameComputer, sameComputerKept } from './view.js';
+import { systemOf } from './deeplink.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const KEPT_DECKS = 8;
@@ -169,6 +170,8 @@ function App() {
   // Session faces (D95): on unless the viewer turned them off in this browser (storage that refuses keeps them on), never
   // in a snapshot; the kit's faces — undefined while they come, null when they did not —; and the tower's own face (D96).
   const [facesOn, setFacesOn] = useState(() => !isSnapshot && facesOnFrom(store(FACES_KEY)));
+  // Whether the viewer said this browser is on the tower's computer (D89, D97): off unless said, never in a snapshot.
+  const [sameComputer, setSameComputer] = useState(() => !isSnapshot && sameComputerKept());
   const [loadedFaces, setFaces] = useState(undefined);
   const [ToolFace, setToolFace] = useState(null);
   const routeRef = useRef(route);
@@ -407,6 +410,7 @@ function App() {
   }, [facesOn]);
   const faces = !facesOn ? null : loadedFaces === undefined ? FACES_COMING : loadedFaces;
   const switchFaces = (on) => { store(FACES_KEY, on ? '1' : '0'); setFacesOn(on); };
+  const switchSameComputer = (on) => setSameComputer(keepSameComputer(on));
   // The tower's own face comes and goes with the switch; it needs none of the kit's data.
   useEffect(() => {
     setToolFace(null);
@@ -435,6 +439,10 @@ function App() {
   // The composer's line reads the answer policy the page last read (notes.js answerPolicyIs, C8): set before the deck is
   // drawn with this health.
   answerPolicyIs(health?.answer ?? null);
+  // Where a link that opens a terminal may stand (D89): the tower's word (its health's launch, I4), the viewer's switch and
+  // the browser's system — what the deck's reopen link and the pool's new-session link ask (web/js/deeplink.js launchWhy).
+  const viewer = { sameComputer, platform: systemOf(globalThis.navigator) };
+  launchIs({ launch: health?.launch ?? null, ...viewer });
 
   // Every shortcut reads keyOf(e): under a Korean IME the key a letter is on, not the jamo it types.
   const keyState = useRef({});
@@ -534,7 +542,7 @@ function App() {
   else if (mine && mine.unloaded) pane = html`<div class="empty"><h2>${t('err.unloaded.h')}</h2><p>${t('err.unloaded.p')}</p><a class="ghost" href="#/">${t('act.back')}</a></div>`;
   else if (mine && route.agentId && agent && agent.agentId === route.agentId) pane = html`<${AgentDeck} a=${agent} parentId=${route.id} onRaw=${onRaw} />`;
   // Keyed by session: a draft typed for one session must not follow the human into another.
-  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} faces=${faces} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} health=${health} />`;
+  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} faces=${faces} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} health=${health} viewer=${viewer} />`;
   else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} news=${news} assisted=${assisted} ToolFace=${ToolFace} />`;
   const rail = deckOn && (docked || drawer) && html`<${Rail} key=${mine.id} d=${mine} now=${now} offline=${offline} drawer=${!docked} onClose=${() => (docked ? toggleRail() : setDrawer(false))} openers=${openers} unfold=${unfold} assisted=${assisted} health=${health} news=${news} />`;
 
@@ -561,7 +569,7 @@ function App() {
         <a class="ghost" href="#/jobs" aria-pressed=${route.view === 'jobs'}>${t('pg.nav.jobs')}</a>
         ${!isSnapshot && html`<button class="ghost top-clients" onClick=${() => setSheet('clients')}>${t('pg.nav.clients')}</button>`}
         <button class="ghost" onClick=${() => setSheet('keys')} title=${t('pg.keys.h')} aria-label=${t('pg.keys.h')}>?</button>
-        <${ViewMenu} faces=${facesOn} onFaces=${switchFaces} snapshot=${isSnapshot} />
+        <${ViewMenu} faces=${facesOn} onFaces=${switchFaces} snapshot=${isSnapshot} local=${health?.launch && typeof health.launch === 'object' && health.launch.off !== true ? sameComputer : null} onLocal=${switchSameComputer} />
         <button class="ghost" onClick=${toggleLang} lang=${lang === 'ko' ? 'en' : 'ko'} translate=${false}>${t('nav.lang')}</button>
         <span class=${cx('live', offline && 'is-off')} title=${isSnapshot ? '' : t('watch.tip')}><i></i>${isSnapshot ? t('live.snapshot') : link === 'down' ? t('live.off') : unanswered ? t('live.unanswered') : link === 'live' ? t('live.on') : t('live.connecting')}</span>
       </div>
