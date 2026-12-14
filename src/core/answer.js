@@ -18,6 +18,12 @@ import { splitCommand, readsStdin, launchers, substituted, cutShort } from './sh
 export const ANSWER_KINDS = Object.freeze(['question', 'plan', 'permission']);
 /** What a card shows whole: the gate's command limit. A longer text is asked about in the terminal. */
 export const MAX_SHOWN = 60_000;
+/**
+ * How deep a tool input may nest, arrays and objects alike, to be drawn on a card or hashed. Past it the input is
+ * unreadable on every machine: JSON.stringify would otherwise refuse it only where the stack runs out, which differs by
+ * platform (a Windows runner wrote out an input a Linux one overflowed on), and the same call must get the same answer.
+ */
+export const MAX_DEPTH = 100;
 /** A question card's bounds: past them it is not one a card draws. */
 export const MAX_QUESTIONS = 8;
 export const MAX_OPTIONS = 12;
@@ -499,7 +505,7 @@ function criticalRemoval(command, ps, base, depth = 0) {
  * - 'removal': a removal not in the plain form (above), or a line that may run one this reading does not see. A relative
  *   target counts from `where.cwd`, and `where.home` says which paths above it are the human's own: without both, as
  *   absolute paths, no removal is plain.
- * - 'bad_tool', 'bad_input', 'unreadable' (cannot be written out), 'too_long' (past MAX_SHOWN).
+ * - 'bad_tool', 'bad_input', 'unreadable' (cannot be written out, or nested past MAX_DEPTH), 'too_long' (past MAX_SHOWN).
  * @param {unknown} tool @param {unknown} input tool_input
  * @param {{cwd?:unknown, home?:unknown}} [where] the hook input's cwd, and the home the caller is handed (no clock, no environment here)
  * @returns {{ok:true, text:string, length:number, flags:string[]}|{ok:false, why:string}}
@@ -509,6 +515,7 @@ export function permissionCard(tool, input, where) {
   if (answerKindOf(tool)) return no('answer_tool');
   if (tool.startsWith('mcp__')) return no('mcp');
   if (!isObj(input)) return no('bad_input');
+  if (deeperThan(input, MAX_DEPTH)) return no('unreadable');
   const shell = SHELLS.has(tool) && typeof input.command === 'string' && input.command !== '';
   let card;
   try {
@@ -549,7 +556,20 @@ const sortKeys = (key, value) => (isObj(value) ? Object.fromEntries(Object.keys(
  * @param {unknown} value @returns {string|null}
  */
 export function inputHash(value) {
+  if (deeperThan(value, MAX_DEPTH)) return null;
   try { return sha256(JSON.stringify(value ?? null, sortKeys)).slice(0, 16); } catch { return null; }
+}
+
+/** Whether `value` nests arrays and objects more than `max` deep — walked without recursion, so its own depth costs no stack. */
+function deeperThan(value, max) {
+  const stack = [[value, 1]];
+  while (stack.length > 0) {
+    const [v, depth] = stack.pop();
+    if (v === null || typeof v !== 'object') continue;
+    if (depth > max) return true;
+    for (const child of Array.isArray(v) ? v : Object.values(v)) if (child !== null && typeof child === 'object') stack.push([child, depth + 1]);
+  }
+  return false;
 }
 
 /**

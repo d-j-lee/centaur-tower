@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
-  ANSWER_KINDS, MAX_SHOWN, MAX_QUESTIONS, MAX_OPTIONS, MAX_OTHER, MAX_PLAN_NOTE, MAX_DENY_NOTE,
+  ANSWER_KINDS, MAX_SHOWN, MAX_DEPTH, MAX_QUESTIONS, MAX_OPTIONS, MAX_OTHER, MAX_PLAN_NOTE, MAX_DENY_NOTE,
   answerKindOf, checkQuestions, questionText, answersFrom, questionCard, planCard, permissionCard, permissionText,
   answerCard, inputHash, textProblem, answerOutput, posixNameExpands, psWordAssigns,
 } from '../../src/core/answer.js';
@@ -1240,7 +1240,10 @@ test('a deep input costs in proportion to its size: a card written as indented J
     return { length: depth * (width + 1), input: { content: v } };
   };
   assert.equal(permissionCard('Write', comb(5).input, HERE).ok, true);
-  assert.equal(permissionCard('Write', comb(2000).input, HERE).why, 'too_long');
+  // Within the depth a card may nest (MAX_DEPTH), the indented text is still past the card limit long before.
+  assert.equal(permissionCard('Write', comb(MAX_DEPTH - 1).input, HERE).why, 'too_long');
+  // Deeper, it is refused at the depth, whatever the stack (CI windows-latest at 3ff1808).
+  assert.equal(permissionCard('Write', comb(2000).input, HERE).why, 'unreadable');
   assert.ok(JSON.stringify(comb(2000).input).length < 256 * 1024);
   const r = growth(comb(2000), comb(500), (c) => permissionCard('Write', c.input, HERE));
   assert.ok(r.ok, r.detail);
@@ -1274,4 +1277,25 @@ test('a deep input costs in proportion to its size: a card written as indented J
     assert.equal(permissionCard('Write', { ...shape, pad: 'x'.repeat(room) }, HERE).ok, true, JSON.stringify(shape));
     assert.equal(permissionCard('Write', { ...shape, pad: 'x'.repeat(room + 1) }, HERE).why, 'too_long', JSON.stringify(shape));
   }
+});
+
+test('how deep an input may be is a number, not the platform\'s stack: past MAX_DEPTH a card is never drawn and the input has no hash, the same on every machine — at it, both are as usual (CI windows-latest at 3ff1808)', () => {
+  const nested = (n) => { let v = {}; for (let i = 1; i < n; i += 1) v = { v }; return v; };
+  // Deep enough to be past the limit, and shallow enough that JSON.stringify writes it out everywhere: the limit, not a
+  // stack overflow, is what refuses it.
+  const deep = nested(MAX_DEPTH + 1);
+  assert.doesNotThrow(() => JSON.stringify(deep));
+  assert.deepEqual(permissionCard('Write', deep), { ok: false, why: 'unreadable' });
+  assert.deepEqual(permissionCard('Bash', { command: 'ls', description: deep }), { ok: false, why: 'unreadable' }, 'a shell call\'s other field too');
+  assert.equal(inputHash(deep), null);
+  assert.deepEqual(answerCard('permission', 'Write', deep), { ok: false, why: 'unreadable' }, 'the card the hook sends');
+  // A question's or a plan's input is refused by its shape before any hash: none of its fields may hold an object that deep.
+  assert.equal(answerCard('question', 'AskUserQuestion', { ...Q_INPUT, extra: deep }).ok, false);
+  // At the limit: drawn and hashed.
+  const atLimit = nested(MAX_DEPTH);
+  assert.equal(permissionCard('Write', atLimit).ok, true);
+  assert.equal(typeof inputHash(atLimit), 'string');
+  // Arrays count as objects do.
+  let list = []; for (let i = 1; i <= MAX_DEPTH; i += 1) list = [list];
+  assert.equal(inputHash(list), null);
 });
