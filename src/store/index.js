@@ -1722,6 +1722,10 @@ export class Index extends EventEmitter {
       directivesNow: typeof this.desk.nowWaiting === 'function' ? this.desk.nowWaiting(e.id) : 0,
       // live, and beside it whether "not live" was seen (false) or only not seen (null): aliveOf.
       alive: this.aliveOf(e),
+      // How to pick it up again: the directory it is in now — after a `cd` or a move into a worktree, that is where its
+      // work is (cwdNow) —, the folder the page's reopen link and the cockpit's t both open (D89, D46: one source; the
+      // detail carries this same field).
+      resume: { command: `claude --resume ${e.id}`, cwd: s.cwdNow ?? s.cwd },
       // Key metadata: the permission mode the human last prompted under (unless the default), when that was, the
       // Claude Code that wrote the transcript, and the checkout by the name a person knows it. When is the human's prompt,
       // never a woken turn's words (humanPromptTs, I6): the page's chain note and "since" count from it as the desk's
@@ -2111,8 +2115,7 @@ export class Index extends EventEmitter {
       // The desk's last stop for it, with whether it is not reaching the session (D85).
       stop: this.stopDetail(e),
       drift: s.drift.unknown, thinkingMs: s.counts.thinkingMs,
-      // The directory the session is in now: after a `cd` or a move into a worktree, that is where its work is.
-      resume: { command: `claude --resume ${id}`, cwd: s.cwdNow ?? s.cwd },
+      // `resume` comes with the summary: the row's own, so the page and the cockpit reopen the same folder.
     };
   }
 

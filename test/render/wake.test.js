@@ -184,7 +184,7 @@ test('t on a closed session: where the tower lets a link stand, the confirm line
     await r.later(CONFIRM_QUIET_MS + 100);
     const code = r.cockpit.view().confirm.code;
     for (const d of code) await r.keys(d, 300);
-    assert.deepEqual(r.opened, [reopenLink({ cwd: row.cwd, id: sid }).url]);
+    assert.deepEqual(r.opened, [reopenLink({ cwd: row.resume.cwd, id: sid }).url], 'the folder it is in now, the page\'s link\'s (D46)');
     assert.ok(rowC(r).includes(t('ck.sent.open', { label: '' }).slice(0, 6)), rowC(r));
   } finally { await r.stop(); }
 });
