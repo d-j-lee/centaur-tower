@@ -1014,18 +1014,19 @@ test('gate: cmd parts words at , ; = only where it reads them itself — before 
   assert.deepEqual(argv('cmd //c "if a==b x a=b c==d"', 'posix').at(-1), ['x', 'a=b', 'c==d']);
   assert.deepEqual(argv('Remove-Item -Path:"src"-Recurse', 'powershell'), [['remove-item', '-Path:src', '-Recurse']]);
   assert.deepEqual(argv("git push @'\n-f\n'@", 'powershell'), [['git', 'push', '-f']]);
-  // what the line is evidence of: masking is read over every reading (if any masks, the check is masked); a command every reading runs counts once
+  // what the line is evidence of: what a --% text's divergent span runs (from its && to where 5.1's text ends) counts for nothing, in
+  // either reading, and a check on a line that has such a span is masked — which of the two results the line ends with cannot be told
   const ev = (command) => analyzeCommand(command, 'C:\\proj', { shell: 'powershell' });
   assert.equal(ev('npm test && git --% log && Write-Output x; exit 0').masked, true);       // PowerShell 7: `exit 0` is a statement of its own
   assert.equal(ev('npm test && dotnet --% build && echo ok; exit 0').masked, true);
-  assert.equal(ev('npm test && git --% log && Write-Output x').masked, false);
+  assert.equal(ev('npm test && git --% log && Write-Output x').masked, true);
   assert.equal(ev('npm test && git --% log && Write-Output x; exit 0').category, 'test');
   const push = { kind: 'push', remote: 'origin', branch: 'main', force: false };
-  assert.deepEqual(ev('cmd /c --% echo hi && git push origin main').outbound, [push]);
-  assert.deepEqual(ev('cmd /c --% echo hi && gh pr create --fill').outbound, [{ kind: 'pr_create' }]);
-  assert.deepEqual(ev('cmd --% /c echo a && Write-Output $(git push origin main)').outbound, [push]);
-  assert.deepEqual(ev('cmd /c --% git push origin main && git push origin main').outbound, [push, push]);
-  assert.deepEqual(ev('cmd /c --% echo hi && git push origin main && git push origin main').outbound, [push, push]);
+  assert.deepEqual(ev('cmd /c --% echo hi && git push origin main').outbound, []);
+  assert.deepEqual(ev('cmd /c --% echo hi && gh pr create --fill').outbound, []);
+  assert.deepEqual(ev('cmd --% /c echo a && Write-Output $(git push origin main)').outbound, []);
+  assert.deepEqual(ev('cmd /c --% git push origin main && git push origin main').outbound, [push]);   // the first: cmd's line in both readings
+  assert.deepEqual(ev('cmd /c --% echo hi && git push origin main && git push origin main').outbound, []);
   assert.deepEqual(ev('cmd /c --% npm ci && npm test; git push --force origin main').outbound, []);   // 5.1: cmd hands `test;` and the rest to npm
   assert.deepEqual(ev('git --% log && git push origin main').outbound, []);                      // 5.1: git is handed `&& git push …` as words
   // long lines of each are read in time linear in their length, by the gate and by analyzeCommand
@@ -1045,6 +1046,134 @@ test('gate: cmd parts words at , ; = only where it reads them itself — before 
     const read = growth(command, small[name][1], (c) => analyzeCommand(c, '/work/app', opts));
     assert.ok(read.ok, `${name} (analyzeCommand): ${read.detail}`);
   }
+});
+
+test('gate: in a line cmd runs a program\'s name ends at , ; or = and its C runtime takes the rest of that first word as argv[0], whatever the program; a NAME=value there is no assignment to cmd, and a POSIX reading of it still asks', () => {
+  const rows = [
+    // [tool, command, rule or null] — cmd ends the command token at a delimiter (cmd /?), then hands the program the whole line, whose C runtime
+    // takes argv[0] up to the first blank (Microsoft Learn: Parsing C command-line arguments): `git, push -f` runs git with push -f
+    ['Bash', 'cmd //c "git; push --force origin main"', 'force-push'], ['Bash', 'cmd //c "echo a & git; push -f"', 'force-push'], ['Bash', 'cmd //c "git, push -f"', 'force-push'],
+    ['Bash', 'cmd //c "git= reset --hard"', 'discard-changes'], ['Bash', 'cmd //c "rm, -rf /"', 'recursive-delete'], ['Bash', 'cmd //c "terraform, destroy -auto-approve"', 'infra-destroy'],
+    ['Bash', 'cmd //c "npm, publish"', 'publish'], ['Bash', 'cmd //c "cmd, /c git push -f"', 'force-push'], ['Bash', 'cmd //c "powershell, -c Remove-Item -Recurse src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "call git, push -f"', 'force-push'], ['Bash', 'cmd //c "if exist x git, push -f"', 'force-push'], ['Bash', 'cmd //c "@git, push -f"', 'force-push'],
+    ['Bash', 'cmd //c "echo a | git, push -f"', 'force-push'], ['PowerShell', 'cmd /c "git, push -f"', 'force-push'], ['PowerShell', 'cmd /c --% git, push -f', 'force-push'],
+    ['Bash', 'cmd //c "git=x push -f"', 'force-push'], ['Bash', 'cmd //c "git;x push -f"', 'force-push'], ['Bash', 'cmd //c "npx=1 git push -f"', 'force-push'],
+    // cmd has no NAME=value before a name (it looks for a program named A); a POSIX shell would run git: that reading is read too, and asks
+    ['Bash', 'cmd //c "A=1 git push -f"', 'force-push'], ['Bash', 'cmd //c "NODE_ENV=production npm publish"', 'publish'], ['Bash', 'cmd //c "if exist x A=1 rd /s /q src"', 'recursive-delete'],
+    ['PowerShell', `cmd /c 'Q="DELETE FROM users; SELECT 1 WHERE true" printenv Q | psql -qX'`, 'drop-data'],   // … and what it pipes on comes from it
+    // … and a remover still reads its own words, parted at , ; =
+    ['Bash', 'cmd //c "rd, /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "rd,/s/q src"', 'recursive-delete'], ['Bash', 'cmd //c "rd, /s /q node_modules"', null],
+    ['Bash', 'cmd //c "git,push --force origin main"', null], ['Bash', 'cmd //c "gitx, push -f"', null], ['Bash', 'cmd //c "git , push -f"', null],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  // the words the rules read
+  const argv = (command, shell) => splitCommand(command, { shell }).map((s) => s.argv);
+  assert.deepEqual(argv('cmd //c "git, push -f"', 'posix').at(-1), ['git', 'push', '-f']);
+  assert.deepEqual(argv('cmd //c "git,push -f"', 'posix').at(-1), ['git', '-f']);                  // argv[0] is all of `git,push`
+  assert.deepEqual(argv('cmd //c "git==x push -f"', 'posix').at(-1), ['git', 'push', '-f']);
+  assert.deepEqual(argv('cmd //c "git , push -f"', 'posix').at(-1), ['git', ',', 'push', '-f']);    // a `,` alone between blanks is a word of git's
+  assert.deepEqual(argv('cmd //c "A=1 git push -f"', 'posix').slice(1), [['git', 'push', '-f'], ['a', 'git', 'push', '-f']]);   // the POSIX reading, held right before cmd's
+  // what the line is evidence of: cmd's own reading, never the POSIX one
+  assert.deepEqual(analyzeCommand('cmd //c "git=x push origin main"', '/work/app').outbound, [{ kind: 'push', remote: 'origin', branch: 'main', force: false }]);
+  assert.deepEqual(analyzeCommand('cmd //c "A=1 git push origin main"', '/work/app').outbound, []);
+  // long lines of each are read in time linear in their length
+  const shapes = (n) => ({ names: ['Bash', `cmd //c "${'git, status & '.repeat(n / 14)}git, push -f"`, 'force-push'], glued: ['Bash', `cmd //c "git${',a'.repeat(n / 2)} push -f"`, 'force-push'],
+    assigned: ['Bash', `cmd //c "${'A=1 echo & '.repeat(n / 11)}A=1 git push -f"`, 'force-push'] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+    const read = growth(command, small[name][1], (c) => analyzeCommand(c, '/work/app'));
+    assert.ok(read.ok, `${name} (analyzeCommand): ${read.detail}`);
+  }
+});
+
+test('gate: in a line cmd runs, an unquoted {…,…} in a program\'s word is expanded — from Git Bash cmd finds MSYS programs, whose runtime expands braces — so it is never a harmless target', () => {
+  const rows = [
+    ['Bash', 'cmd //c "rm -rf node_modules/{,../src}"', 'recursive-delete'], ['Bash', 'cmd //c "rm -rf node_modules/{.,..}"', 'recursive-delete'],
+    ['Bash', 'cmd //c "find node_modules/{,../src} -delete"', 'recursive-delete'], ['Bash', 'cmd //c "rsync -a --delete src/ dist/{,../src}"', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "rm -rf node_modules/{,../src}"', 'recursive-delete'], ['PowerShell', 'cmd /c --% rm -rf node_modules/{.,..}', 'recursive-delete'],
+    ['PowerShell', "cmd /c 'find node_modules/{,../src} -delete'", 'recursive-delete'], ['PowerShell', 'cmd /c "rsync -a --delete src/ dist/{,../src}"', 'recursive-delete'],
+    ['Bash', 'cmd //c "rm -rf node_modules/{,\\"../src\\"}"', 'recursive-delete'],
+    // quoted, the runtime leaves the braces as they are: a name inside node_modules
+    ['PowerShell', `cmd /c 'rm -rf "node_modules/{,../src}"'`, null], ['Bash', 'cmd //c "rm -rf node_modules/x"', null], ['Bash', 'cmd //c "rm -rf node_modules/{x}"', null],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  const shapes = (n) => ({ braces: ['Bash', `cmd //c "rm -rf ${'node_modules/{a,b} '.repeat(n / 20)}node_modules/{,../src}"`, 'recursive-delete'],
+    open: ['Bash', `cmd //c "rm -rf node_modules/${'{,'.repeat(n / 2)}"`, null] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('gate: cmd\'s start runs the program behind its switches, one slash or two, and an optional quoted title', () => {
+  const rows = [
+    ['Bash', 'cmd //c "start /b git push -f"', 'force-push'], ['Bash', 'cmd //c "start, git push -f"', 'force-push'], ['Bash', 'cmd //c "start \\"\\" git push -f"', 'force-push'],
+    ['Bash', 'cmd //c "start \\"deploy\\" /wait git push -f"', 'force-push'], ['Bash', 'cmd //c "start /min /d C:\\\\work /affinity 3 /node 0 git push -f"', 'force-push'],
+    ['Bash', 'cmd //c "start //b //wait \\"\\" rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "@start /high cmd /c git push -f"', 'force-push'],
+    ['PowerShell', 'cmd /c "start /b git push -f"', 'force-push'], ['PowerShell', 'cmd /c --% start "" /b git push -f', 'force-push'], ['Bash', 'cmd //c "start /dC:\\\\work git push -f"', 'force-push'],
+    ['Bash', 'cmd //c "start /b git status"', null], ['Bash', 'cmd //c "start \\"git push -f\\" notepad"', null], ['Bash', 'cmd //c "start /b"', null],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  const argv = (command, shell) => splitCommand(command, { shell }).map((s) => s.argv);
+  assert.deepEqual(argv('cmd /c --% start "title" /b /machine amd64 git push -f', 'powershell').at(-1), ['git', 'push', '-f']);
+  const shapes = (n) => ({ switches: ['Bash', `cmd //c "start ${'/min '.repeat(n / 5)}git push -f"`, 'force-push'], titles: ['Bash', `cmd //c "start ${'\\"\\" '.repeat(n / 5)}git push -f"`, null] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('gate: PowerShell\'s @"…"@ runs each $(…) in it as "…" does — a backtick escapes, ${…} is a name, it ends at the first line that begins with "@ outside them —; @\'…\'@ runs nothing (the 7.4.6 parser)', () => {
+  const rows = [
+    ['PowerShell', 'git commit -m @"\n$(Remove-Item -Recurse src)\n"@', 'recursive-delete'], ['PowerShell', 'Write-Output @"\n$(git push -f)\n"@', 'force-push'],
+    ['PowerShell', 'Write-Output @"\nx $("a" + $(git push -f)) y\n"@', 'force-push'], ['PowerShell', 'Write-Output @"\n""$(git push -f)\n"@', 'force-push'],
+    ['PowerShell', 'Write-Output @"\n$($(git push -f))\n"@', 'force-push'], ['PowerShell', 'Write-Output @"\n$(Write-Output @"\ninner\n"@)\n"@; git push -f', 'force-push'],
+    ['PowerShell', 'Write-Output @“\n$(git push -f)\n”@', 'force-push'], ['PowerShell', '@"\n$(git push -f)\n"@ | Out-Null', 'force-push'],
+    ['PowerShell', "Write-Output @'\n$(git push -f)\n'@", null], ['PowerShell', 'Write-Output @"\n`$(git push -f)\n"@', null],
+    ['PowerShell', 'Write-Output @"\n${a$(git push -f)}\n"@', null], ['PowerShell', 'Write-Output @"\na`\n"@\ngit push -f\n"@', null],   // the escaped line break keeps it open
+    ['PowerShell', 'Write-Output @"\n$(Get-Date)\n"@; git push -f', 'force-push'],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  const argv = (command) => splitCommand(command, { shell: 'powershell' }).map((s) => s.argv);
+  assert.deepEqual(argv('Write-Output @"\n$(git push -f) a\n"@'), [['git', 'push', '-f'], ['write-output', '$(git push -f) a']]);
+  const shapes = (n) => ({ many: ['PowerShell', `Write-Output @"\n${'$(Get-Date) '.repeat(n / 12)}\n"@; git push -f`, 'force-push'],
+    strings: ['PowerShell', `${'Write-Output @"\n$(Get-Date)\n"@\n'.repeat(n / 33)}git push -f`, 'force-push'],
+    open: ['PowerShell', `Write-Output @"\n$(Get-Date\n${'Get-Date\n'.repeat(n / 9)}git push -f`, 'force-push'],
+    unended: ['PowerShell', `${'Write-Output @"\n$(Get-Date)\n'.repeat(n / 30)}git push -f`, 'force-push'] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+    const read = growth(command, small[name][1], (c) => analyzeCommand(c, 'C:\\proj', { shell: 'powershell' }));
+    assert.ok(read.ok, `${name} (analyzeCommand): ${read.detail}`);
+  }
+});
+
+test('evidence: what a --% text\'s divergent span runs counts for nothing — cmd\'s reading of 5.1\'s line reads more than cmd runs, and not where cmd runs it — and a check on a line that has such a span is masked', () => {
+  const ev = (command) => { const a = analyzeCommand(command, 'C:\\proj', { shell: 'powershell' }); return [a.category, a.masked, a.elsewhere, a.outbound.length]; };
+  assert.deepEqual(ev('cmd --% /c echo a && Write-Output $(git push origin main)'), ['other', false, false, 0]);
+  assert.deepEqual(ev('cmd /c --% if exist nothing echo hi && git push origin main'), ['other', false, false, 0]);
+  assert.deepEqual(ev('cmd /c --% cd .. && npm test'), ['other', false, false, 0]);
+  assert.deepEqual(ev('cmd /c --% rem x && npm test'), ['other', false, false, 0]);
+  assert.deepEqual(ev('cmd /c --% exit 0 && npm test'), ['other', false, false, 0]);
+  assert.deepEqual(ev("cmd /c --% echo hi && npm test && Write-Output 'a & exit 0 & rem'"), ['other', false, false, 0]);
+  assert.deepEqual(ev('npm test && cmd /c --% echo a && Write-Output b'), ['test', true, false, 0]);
+  assert.deepEqual(ev('npm test --% --silent'), ['test', false, false, 0]);                   // no && behind it: no span
+  // the gate still reads every reading
+  assert.equal(gateAs('PowerShell', 'cmd /c --% echo hi && git push -f'), 'force-push');
+  assert.equal(gateAs('PowerShell', 'cmd --% /c echo a && Write-Output $(git push -f)'), 'force-push');
 });
 
 test('gate: a path step of dots and spaces is no rebuildable target: Windows trims them, so `node_modules\\.. ` is the project (answer.js\'s TRIMMED keeps such steps out too)', () => {
