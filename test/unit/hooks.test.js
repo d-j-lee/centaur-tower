@@ -510,16 +510,17 @@ test('Stop: a hook that fails inside prints nothing and exits 0 (CLAUDE.md rule 
 test('UserPromptSubmit tells the tower which items its prompt\'s wake text names — the ids the tower made, never the words: the woken turn\'s own prompt is not the human\'s (FA-N1)', async (t) => {
   const e = await env(t, { tower: true });
   const told = () => [...(e.desk.wakeTold.get(SID)?.keys() ?? [])];
-  const typed = async (prompt) => { e.desk.wakeTyped.clear(); await e.run({ hook_event_name: 'UserPromptSubmit', prompt }); return e.desk.wakeTyped.has(SID); };
-  assert.equal(await typed('README 오타만 고쳐줘'), true, 'a prompt of the human\'s');
+  const prompt = async (text) => { e.desk.wakeTyped.clear(); await e.run({ hook_event_name: 'UserPromptSubmit', prompt: text }); return e.desk.wakeTyped.has(SID); };
+  // Every prompt is a turn: the tower hears of each one.
+  assert.equal(await prompt('README 오타만 고쳐줘'), true, 'a prompt of the human\'s');
   assert.deepEqual(told(), []);
   const wake = wakeText([{ id: 'd-1', text: '린트도 돌려' }, { id: 'd-2', text: '테스트도' }], null);
-  assert.equal(await typed(`Stop hook feedback:\n${wake}`), false, 'the woken turn\'s prompt');
-  assert.deepEqual(told(), ['d-1', 'd-2']);
+  assert.equal(await prompt(`Stop hook feedback:\n${wake}`), true, 'the woken turn\'s prompt is a turn, too');
+  assert.deepEqual(told(), ['d-1', 'd-2'], 'and it names the items it carries');
   // The header alone, a marker before the header (a directive's words that quote it), or a task notice that quotes a wake
-  // text are other turns' prompts.
-  assert.equal(await typed('[Centaur Tower] Wake: 이 말은 무슨 뜻이야?'), true);
-  assert.equal(await typed('[centaur:directive:d-9]\n헤더는 [Centaur Tower] Wake: 로 시작해'), true);
-  assert.equal(await typed(`<task-notification>\n<task-id>m1</task-id>\n<event>${wake}</event>\n</task-notification>`), true);
+  // text name nothing.
+  await prompt('[Centaur Tower] Wake: 이 말은 무슨 뜻이야?');
+  await prompt('[centaur:directive:d-9]\n헤더는 [Centaur Tower] Wake: 로 시작해');
+  await prompt(`<task-notification>\n<task-id>m1</task-id>\n<event>${wake.replaceAll('d-', 'e-')}</event>\n</task-notification>`);
   assert.deepEqual(told(), ['d-1', 'd-2']);
 });

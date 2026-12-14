@@ -664,7 +664,6 @@ test('the woken turn\'s own prompt (UserPromptSubmit holding the tower\'s wake t
   e.desk.confirmWake(SID, { woke: new Set([d.id]), turnTs: 1_000, openTs: 2_500, resting: false });
   assert.equal(e.desk.getDirective(SID, d.id).status, 'claimed', 'a prompt naming other items is no sign of this one');
   e.desk.noteHookPoint(SID, 'Wake', [d.id]);
-  assert.equal(e.desk.wakeTyped.has(SID), false);
   e.desk.confirmWake(SID, { woke: new Set([d.id]), turnTs: 1_000, openTs: 2_500, resting: false });
   assert.equal(e.desk.getDirective(SID, d.id).status, 'woken');
   // An unconfirmed one, too, when the woken turn's prompt comes late.
@@ -682,6 +681,22 @@ test('the woken turn\'s own prompt (UserPromptSubmit holding the tower\'s wake t
   f.desk.noteHookPoint(SID, 'Wake', [x.id]);
   f.desk.confirmWake(SID, { woke: new Set([x.id]), turnTs: 1_000, openTs: 2_500, resting: false });
   assert.equal(f.desk.getDirective(SID, x.id).status, 'woken');
+});
+
+test('a prompt that names other items is still another turn for the item it does not name: its hook points and answer say nothing of that wake (verifier ad5d764 probe G)', async () => {
+  const e = env();
+  const { poll } = armed(e);
+  e.clock.t += 1;
+  const a = now(e);
+  e.desk.authorizeWake(SID, a.id, { rev: a.rev });
+  e.desk.tryWake(SID, { resting: true, turnTs: 1_000 });
+  await poll;
+  e.clock.t += 1;
+  // The human pastes an old wake text into their prompt: it names an item that is not this one.
+  e.desk.noteHookPoint(SID, 'Wake', ['lx0abc-0011223344']);
+  e.desk.noteHookPoint(SID, 'PreToolUse');
+  e.desk.confirmWake(SID, { woke: new Set([a.id]), turnTs: 1_000, resting: false });
+  assert.equal(e.desk.getDirective(SID, a.id).status, 'claimed');
 });
 
 test('one wake\'s own prompt is a sign of its items only: an earlier wake left unconfirmed stays the human\'s to send again (FA-N1, verifier probe E)', async () => {

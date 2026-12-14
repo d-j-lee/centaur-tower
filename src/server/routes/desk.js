@@ -47,9 +47,9 @@ const STATUS = {
   // A wake (D93): only a now item is sent by waking.
   wake_when: 400,
 };
-/** The hook points of a session's main turn that come after its Stop only in a newer turn: a waiter of that Stop closes (D93). */
 /** An item id a wake's prompt may name (the directive marker's word, src/core/wake.js wakeIdsIn). */
 const WAKE_ID = /^[A-Za-z0-9_.-]{1,64}$/;
+/** The hook points of a session's main turn that come after its Stop only in a newer turn: a waiter of that Stop closes (D93). */
 const NEWER_TURN = new Set(['UserPromptSubmit', 'PostToolBatch', 'SessionStart', 'PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
 /** A Stop's key (src/hooks/hook.js endKeyOf, C17): 16 hex digits, or nothing. */
 const END_KEY = /^[0-9a-f]{16}$/;

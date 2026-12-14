@@ -1624,7 +1624,7 @@ export class Desk {
    * (confirmWake). `via` 'Wake' is a UserPromptSubmit whose prompt holds the tower's wake text, with the items it names
    * (`ids`, the hook reads them: wakeIdsIn): the woken turn's own prompt, a sign of those items alone. Any other
    * UserPromptSubmit — the human's, or a turn a notification opened (measured: it fires there too) — is another turn's,
-   * and says nothing of the wake (FA-N1).
+   * and says nothing of the wake (FA-N1); so is a woken turn's, for the items it does not name.
    * @returns {boolean} whether a waiter closed
    */
   noteHookPoint(sessionId, via = null, ids = []) {
@@ -1635,7 +1635,8 @@ export class Desk {
       if (map.size > MAX_PROMPTS) map.delete(map.keys().next().value);
     };
     keep(this.wakeOpened, at);
-    if (via === 'UserPromptSubmit') keep(this.wakeTyped, at);
+    // Every prompt is a turn of its own — the woken turn's, too, for every item its wake text does not name.
+    if (via === 'UserPromptSubmit' || via === 'Wake') keep(this.wakeTyped, at);
     if (via === 'Wake' && ids.length) {
       const told = this.wakeTold.get(sessionId) ?? new Map();
       for (const id of ids) { told.delete(id); told.set(id, at); }
