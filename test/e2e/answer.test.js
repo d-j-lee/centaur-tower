@@ -197,7 +197,8 @@ async function open(ctx, app, { answer = { questions: true, plans: true, permiss
   // leaveWhileSent: {id, note, status?} — that request leaves without the decision sent for it (withdrawn, `note`) while
   // the decision is in flight; its answer waits for answerLate, then is the tower's (409) — or `status`, a failure.
   // failAfterTake: {id, status} — the tower takes that decision, but its answer is lost (`status`): the page cannot know.
-  const fx = { page, seen, sent, waiting, decided, hold: null, holdBoard: null, answerLate: null, refuseNext: null, leaveWhileSent: null, failAfterTake: null, failing: false, withdraw, quiet: new Set(quiet), bandLate: new Set() };
+  // holdList: while set, the tower's list (GET /api/approvals) is not answered until it settles.
+  const fx = { page, seen, sent, waiting, decided, hold: null, holdBoard: null, holdList: null, answerLate: null, refuseNext: null, leaveWhileSent: null, failAfterTake: null, failing: false, withdraw, quiet: new Set(quiet), bandLate: new Set() };
   /** One leaves the list without the human's decision: withdrawn at the tower (`note`), and the board told, as the tower tells it. */
   fx.leave = (id, note) => { const h = waiting.get(id); withdraw(id, note); waiting.delete(id); app.tower.broadcast('change', { ids: [h.sessionId] }); };
   /** One decided at the tower by another surface (as the decide route takes it, by `page`), the page not told. */
@@ -252,9 +253,10 @@ async function open(ctx, app, { answer = { questions: true, plans: true, permiss
   // GET /api/approvals: the tower's list, with this file's requests — waiting, and as the tower keeps the settled ones.
   await page.route((u) => u.pathname === '/api/approvals', async (route) => {
     if (route.request().method() !== 'GET') { await route.fallback(); return; }
+    if (fx.holdList) await fx.holdList;
     const res = await passOn(route);
     if (!res) return;
-    const o = await bodyOf(res);
+    const o = await bodyOf(res, route);
     if (o === null) return;
     const settled = Object.keys(whole).map((id) => record(id)).filter(Boolean);
     await route.fulfill({ response: res, json: { ...o, pending: [...(o.pending ?? []), ...waiting.values()], decided: [...(o.decided ?? []), ...settled] } });
@@ -263,7 +265,7 @@ async function open(ctx, app, { answer = { questions: true, plans: true, permiss
     if (fx.holdBoard) await fx.holdBoard;
     const res = await passOn(route);
     if (!res) return;
-    const o = await bodyOf(res);
+    const o = await bodyOf(res, route);
     if (o === null) return;
     // A row says a request of its session waits at the band (`answering`, design-answer §5) — unless its record is late.
     const row = (s) => {
@@ -276,14 +278,14 @@ async function open(ctx, app, { answer = { questions: true, plans: true, permiss
   await page.route((u) => u.pathname === '/api/health', async (route) => {
     const res = await passOn(route);
     if (!res) return;
-    const h = await bodyOf(res);
+    const h = await bodyOf(res, route);
     if (h === null) return;
     await route.fulfill({ response: res, json: { ...h, answer } });
   });
   await page.route((u) => /^\/api\/sessions\/[^/]+\/lite$/.test(u.pathname), async (route) => {
     const res = await passOn(route);
     if (!res) return;
-    const d = await bodyOf(res);
+    const d = await bodyOf(res, route);
     if (d === null) return;
     const at = [...waiting.values()].find((h) => h.sessionId === d.id);
     const mine = decided.filter((x) => x.sessionId === d.id);
@@ -979,16 +981,26 @@ test('a card whose request leaves for another reason while its decision is in fl
   fx2.answerLate = new Promise((resolve) => { release2 = resolve; });
   fx2.leaveWhileSent = { id: 'ans-q1', note: 'timeout', status: 503 };
   const reread2 = fx2.page.waitForResponse((r) => new URL(r.url()).pathname === '/api/overview' && !fx2.waiting.has('ans-q1'));
+  // The band asks the tower's record of the card it holds as left, while the answer is still out.
+  const recorded = fx2.page.waitForResponse(async (r) => new URL(r.url()).pathname === '/api/approvals' && r.request().method() === 'GET'
+    && ((await r.json().catch(() => null))?.decided ?? []).some((d) => d.id === 'ans-q1'));
   await q.locator('.btn.is-primary').click();
   await reread2;
-  await fx2.page.waitForTimeout(400);
+  await recorded;
+  await fx2.page.waitForTimeout(200);
   assert.equal(await q.count(), 1, 'kept while the answer is out');
+  // The answer fails; the tower's list is held, so only what the band already knew can be said.
+  let releaseList;
+  fx2.holdList = new Promise((resolve) => { releaseList = resolve; });
   release2();
   fx2.answerLate = null;
+  // A failure says nothing of whether the answer arrived (N3): no longer waiting, kept, and what the tower's record says —
+  // known already, so said at once, not after another round (T1).
   const failed = await goneText(fx2.page, 'ans-q1');
-  // A failure says nothing of whether the answer arrived (N3): no longer waiting, kept, and what the tower's record says.
+  releaseList();
+  fx2.holdList = null;
   assert.ok(failed.startsWith(t('ans.gone.left')) && !failed.includes(t('approval.gone')), `failed after it left: ${failed}`);
-  assert.ok(failed.includes(t('approval.was.withdrawn.question')), `what it came to: ${failed}`);
+  assert.ok(failed.includes(t('approval.was.withdrawn.question')), `what it came to, at once: ${failed}`);
   assert.ok(await q.locator('.ans-q input[type="radio"]:checked').count() === 1, 'the picks stay');
   // The tower took the answer, but its answer was lost (503): never "not delivered" — the record says it was answered here.
   const fx3 = await open(ctx, app, { kinds: ['question'] });
@@ -1005,6 +1017,8 @@ test('a card whose request leaves for another reason while its decision is in fl
   await reread3;
   release3();
   fx3.answerLate = null;
+  // What it came to arrives with the tower's record; the head never says it was not delivered meanwhile.
+  await fx3.page.waitForFunction(([x, by]) => document.querySelector(`.approval[data-approval="${x}"] .approval-gone p`)?.textContent.includes(by), ['ans-q1', t('pg.ap.by', { by: 'page' })]);
   const lost = await goneText(fx3.page, 'ans-q1');
   assert.equal(fx3.decided.length, 1, 'the tower took it');
   assert.ok(lost.startsWith(t('ans.gone.left')) && !lost.includes(t('approval.gone')), `never "not delivered": ${lost}`);

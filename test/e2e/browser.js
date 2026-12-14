@@ -71,12 +71,14 @@ export async function passOn(route) {
 }
 
 /**
- * The JSON body of an answer passOn() gave, or null once it cannot be read: a test that ended closes its page while a
- * route handler still reads an answer it fetched (Playwright: "Response has been disposed"), and that rejection, after
- * the test ended, failed the test file. A handler returns when it is null — the page that asked is gone.
- * @param {import('playwright').APIResponse} res
+ * The JSON body of an answer passOn() gave, or null once it cannot be read — and then the request is let go (aborted), as
+ * passOn lets one go: a test that ended closes its page while a route handler still reads an answer it fetched
+ * (Playwright: "Response has been disposed"), and that rejection, after the test ended, failed the test file. Mid-test, a
+ * body that is not JSON fails the page's request (net::ERR_FAILED), which a test that asserts its page's problems
+ * reports, instead of leaving it waiting. A handler returns when it is null.
+ * @param {import('playwright').APIResponse} res @param {import('playwright').Route} route
  * @returns {Promise<any|null>}
  */
-export async function bodyOf(res) {
-  try { return await res.json(); } catch { return null; }
+export async function bodyOf(res, route) {
+  try { return await res.json(); } catch { await route.abort().catch(() => {}); return null; }
 }

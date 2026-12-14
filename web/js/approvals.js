@@ -1050,7 +1050,9 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
     const said = e && typeof e.decision === 'string' ? { outcome: e.decision, by: e.decidedBy ?? null, stopped: e.stopped === true, note: e.note ?? null, headless: e.headless === true } : null;
     const how = given ?? (same ? 'same' : 'pressed');
     if (said && (said.stopped || said.outcome !== 'deny')) { put(a, said, how); return Promise.resolve(); }
-    put(a, { outcome: null, by: null }, how);
+    // A card the band held as left already asked the tower's record of it (V3C-4): said at once, not after another round (T1).
+    const known = given ? kept.left.get(a.id) : null;
+    put(a, known?.outcome ? known : { outcome: null, by: null }, how);
     return api.approvals().then((r) => (r.decided ?? []).find((d) => d.id === a.id) ?? null, () => null).then((was) => {
       if (was?.decision) fill(a, settledFrom(was), given ?? (same && was.stopped !== true ? 'same' : 'pressed'));
     });
