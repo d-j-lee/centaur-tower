@@ -1,6 +1,7 @@
 // "연결": who holds a way into this tower (D31, D32). This tab — what the tower calls it, who watches now, its
-// notifications, and what happens while nobody watches (D80) —; the terminals let in, each with its own "끊기"; the links and tickets still waiting; the alarms the
-// door raised. From here a terminal ticket is made (shown this once, with a countdown and a copy button: closing the
+// notifications, and what happens while nobody watches (D80), answering from the tower among it (D91) —; the terminals let in, each with its own "끊기"; the links and tickets still waiting; the alarms the
+// door raised; and what this tower reads (D100: where it looks, how many sessions it holds and hooks it has seen, whether
+// a record kind is new to it — always so, said here rather than on the briefing). From here a terminal ticket is made (shown this once, with a countdown and a copy button: closing the
 // sheet forgets it), and "모두 끊고 새 토큰" — behind a confirmation — cuts off other browsers and every terminal while
 // this tab, and the other tabs opened at this same address (which read the token it stores; localhost, 127.0.0.1 and
 // [::1] are different addresses), go on with the new token.
@@ -13,8 +14,26 @@ import { useModal } from './modal.js';
 
 const ALARMS_SHOWN = 10;
 
-/** An alarm of the door, in the interface's words (the same words as the page's banner). */
-function alarmWords(a) {
+/**
+ * The alarms of answering from the tower (D92), each with its own words and the facts it carries, picked from explicit maps
+ * (no key is built from an alarm): another process's pid and port for a tower file it wrote (`tower_file`), and for an
+ * answer the tower did not give (`foreign_answer`) the request's kind — a question, a plan or a permission check, never the
+ * client kind the door's alarms carry in `kind`: the answer server's foreign_answer names it in `kind` too, read here by its
+ * `what` (src/server/auth.js raise). A kind not known claims none. The sentences are the door's own (auth.alarm.*, D92).
+ */
+const ANSWER_ALARM = { tower_file: 'auth.alarm.tower_file', foreign_answer: 'auth.alarm.foreign_answer' };
+const ANSWER_KIND = { question: 'ans.kind.question', plan: 'ans.kind.plan', permission: 'ans.kind.permission' };
+const fact = (v) => (Number.isInteger(v) ? String(v) : '?');
+
+/**
+ * An alarm the tower raised, in the interface's words — the page's banner and the connection sheet say it alike (main.js
+ * imports it). The door's (a link opened twice, too many tickets, the token rotated) as before; answering's by ANSWER_ALARM.
+ */
+export function alarmWords(a) {
+  if (Object.hasOwn(ANSWER_ALARM, a?.what ?? '')) {
+    const kind = Object.hasOwn(ANSWER_KIND, a.kind ?? '') ? t(ANSWER_KIND[a.kind]) : '?';
+    return t(ANSWER_ALARM[a.what], { pid: fact(a.pid), port: fact(a.port), kind });
+  }
   const kind = tOr(`pg.alarm.kind.${a.kind}`, t('pg.alarm.kind.other'));
   const n = a.what === 'ticket_limit' ? a.limit : a.what === 'throttled' ? a.fails : a.times;
   return tOr(`auth.alarm.${a.what}`, t('pg.alarm.other'), { kind, first: a.first?.peer || '?', again: a.again?.peer || '?', n: n ?? '?', by: a.by || '?' });
@@ -64,9 +83,63 @@ export function awayFacts(health) {
   return out;
 }
 
+/**
+ * What the gate does beside where a request goes, each a line only where it changes what the human does (D80, C23): while
+ * a hidden tab with notifications counts as watching (`gate.waitForNotified`, D90), that a request then waits in the tower
+ * for the gate's time and notifies — and, if nobody comes, that the session waits that long before its terminal asks —;
+ * and, while the gate is on, which tools it sees and which it does not (D88: file edits and web requests are Claude Code's
+ * permission mode's). Nothing while the gate is off, or with no gate in the health (a snapshot's).
+ * @param {{gate?:{enabled?:boolean, waitForNotified?:boolean, timeoutSec?:number}}|null} health
+ * @returns {Array<{key:string, s?:number}>}
+ */
+export function gateFacts(health) {
+  const gate = health?.gate;
+  if (!gate || gate.enabled !== true) return [];
+  const out = [];
+  if (gate.waitForNotified === true && Number.isFinite(gate.timeoutSec)) out.push({ key: 'cl.away.notified', s: gate.timeoutSec });
+  out.push({ key: 'cl.away.scope' });
+  return out;
+}
+
+/**
+ * Answering from the tower (D91), a line only while any kind is on (C23, D80): which kinds the tower answers, and — while
+ * questions or plans are on — that they come to the tower only while someone watches this page (or a hidden tab with
+ * notifications, under gate.waitForNotified: C6); with only a terminal watching, or nobody, the terminal asks them.
+ * Permission checks come as approvals do, whoever watches (the gate's lines say where they go then). Nothing while all
+ * are off or the health carries no answer policy (a tower before it, a snapshot).
+ * @param {{gate?:{waitForNotified?:boolean}, answer?:{questions?:boolean, plans?:boolean, permissions?:boolean}}|null} health
+ * @returns {Array<{key:string, q?:string, p?:string, r?:string}>}
+ */
+export function answerFacts(health) {
+  const a = health?.answer;
+  if (!a || typeof a !== 'object') return [];
+  const on = (v) => t(v === true ? 'conn.on' : 'conn.off');
+  if (a.questions !== true && a.plans !== true && a.permissions !== true) return [];
+  const out = [{ key: 'conn.answer', q: on(a.questions), p: on(a.plans), r: on(a.permissions) }];
+  if (a.questions === true || a.plans === true) out.push({ key: health?.gate?.waitForNotified === true ? 'cl.away.answer.notified' : 'cl.away.answer' });
+  return out;
+}
+
 /** Those facts, always, in the connection sheet. */
 function AwayFacts({ health }) {
-  return html`<div class="cl-away">${awayFacts(health).map((f) => html`<p key=${f.key}>${t(f.key, f)}</p>`)}</div>`;
+  return html`<div class="cl-away">${[...awayFacts(health), ...gateFacts(health), ...answerFacts(health)].map((f) => html`<p key=${f.key}>${t(f.key, f)}</p>`)}</div>`;
+}
+
+/**
+ * What this tower reads, always (D100): each directory it watches (and whether it is there), its sessions and those
+ * archived, the sessions where hooks were seen, and the format drift — none, or the record kinds it does not know. The
+ * briefing says a line of it only when the human has something to do about it. Nothing before the health has come.
+ * @param {{health:object|null}} props
+ */
+function Reads({ health }) {
+  if (!health) return null;
+  const roots = Array.isArray(health.roots) ? health.roots : [];
+  const drift = Object.keys(health.drift ?? {});
+  return html`<div class="cl-reads">
+    ${roots.map((r) => html`<p key=${r.root}>${t('health.watch')} <span class="mono" translate=${false}>${r.root}</span>${r.exists === false && html` <span class="form-error">— ${t('health.noroot')}</span>`}</p>`)}
+    <p>${t('health.sessions', { n: health.sessions, a: health.archived })} · ${t('health.hooks', { n: health.hooked })}</p>
+    <p>${drift.length ? t('health.drift', { kinds: drift.join(', ') }) : t('health.nodrift')}</p>
+  </div>`;
 }
 
 /**
@@ -143,6 +216,9 @@ export function ClientsSheet({ now, onClose }) {
 
       <h3>${t('cl.alarms.h')}</h3>
       ${alarms.length ? html`<ul class="cl-alarms">${alarms.map((a, i) => html`<li key=${i}>${alarmWords(a)}</li>`)}</ul>` : html`<p class="muted">${t('cl.alarms.none')}</p>`}
+
+      <h3>${t('cl.health.h')}</h3>
+      <${Reads} health=${health} />
 
       <div class="cl-rotate-box">
         ${rotated ? html`<p class="cl-rotated" role="status">${t('cl.rotate.done')}</p>`

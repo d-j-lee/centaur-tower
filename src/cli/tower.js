@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import { Index, pidAlive } from '../store/index.js';
 import { State } from '../store/state.js';
@@ -20,6 +20,10 @@ import { writeGlance, removeGlance } from '../store/glance.js';
 import { killAll } from '../assist/run.js';
 import { glanceFileOf } from './glance.js';
 import { openBrowser } from './browser.js';
+import { autoContinueReader } from '../store/claudeSettings.js';
+// The link handler check (deepLinkHandler, I5) by name from the module, so the tower runs whether or not it is there: none
+// is a handler not known (health launch.handler, D89).
+import * as claudeSettings from '../store/claudeSettings.js';
 
 export const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
 const HEARTBEAT_MS = 5000;
@@ -155,12 +159,54 @@ function consoleKeys(input, { page, terminal, say, hint, clock, foreground }) {
 }
 
 /**
+ * Each session's face for the glance (D99), read once here from its whole overview row with the page's own rules — the
+ * kit's data and rules (web/cast: cast.json, cast.js classify) and the page's faceMaker (web/js/faces.js, D46) — so that
+ * `centaur statusline --face` shows the character the page shows for the same session. A glance entry could not say it:
+ * it has no north star, no shape of the work and keeps no short title, and the page reads the kind from all of them. Only
+ * the kind and the character go into the glance (src/core/fleet.js glanceOf), never the words they were read from. Like
+ * the page, it keeps a kind read before through a moment with nothing to read, for as long as this tower runs: the status
+ * line agrees with a page whose faces were on and drew this session's face before such a moment. Any other page (loaded
+ * after it, a strip that drew no face for a blank title, faces switched off and on again) or a tower started after it reads
+ * the kind afresh and may draw another, as two pages loaded at different times may (D99's cost).
+ * The kit is loaded with import(): an install without web/cast still starts, its glance without faces.
+ * @param {{web?:string, read?:(file:string)=>string}} [o] web: where the kit is (the page's own folder unless a test says
+ *   otherwise); both its data and its rules come from there, the page's faceMaker from the tower's own web/js
+ * @returns {Promise<((row:object) => {kind:string, character:string}|null) | null>} null without a kit that reads
+ */
+export async function glanceFaces({ web = WEB_DIR, read = (p) => fs.readFileSync(p, 'utf8') } = {}) {
+  try {
+    const cast = JSON.parse(read(path.join(web, 'cast', 'cast.json')));
+    if (!cast || typeof cast !== 'object' || typeof cast.characters !== 'object' || cast.characters === null || !Array.isArray(cast.roles)) return null;
+    const kit = await import(pathToFileURL(path.join(web, 'cast', 'cast.js')).href);
+    if (typeof kit.classify !== 'function' || !kit.BASIS || typeof kit.BASIS !== 'object') return null;
+    const { faceMaker } = await import('../../web/js/faces.js');
+    const faces = faceMaker(cast, { BASIS: kit.BASIS, classify: kit.classify });
+    return (row) => { const f = faces.of(row); return f ? { kind: f.kind, character: f.character } : null; };
+  } catch { return null; }
+}
+
+/**
+ * The glance file (src/cli/glance.js glanceFileOf) with each session's face (glanceFaces) read from its overview row: the
+ * overview is made once, and each row goes to the glance with its face beside it. Without faces, the glance as it is.
+ * @param {{index:object, faces?:Function|null}} o and what glanceFileOf takes
+ */
+export function glanceFileWithFaces({ index, faces = null, ...rest }) {
+  const faced = !faces ? index : {
+    overview: () => { const view = index.overview(); return { ...view, sessions: view.sessions.map((row) => ({ ...row, face: faces(row) })) }; },
+    account: (now) => index.account(now),
+    stopDetailOf: (id) => index.stopDetailOf(id),
+  };
+  return glanceFileOf({ index: faced, ...rest });
+}
+
+/**
  * The glance file (D44): made from the index and the desk when a session changed (the index says so) or every
  * GLANCE_REMAKE_MS, handed to writeGlance every tick — which writes it when what it says changed and otherwise only keeps
  * it fresh — and removed while the policy says glance.write: false. A failure to write is said once, until it is written.
+ * Each session's face is read as the glance is made (glanceFileWithFaces, D99).
  * @returns the timer
  */
-function startGlance({ index, desk, state, home, log, wrote, onTick = () => {} }, everyMs) {
+function startGlance({ index, desk, state, home, log, wrote, faces = null, onTick = () => {} }, everyMs) {
   let prev = null;
   let made = null;
   let madeAt = -Infinity;
@@ -182,7 +228,7 @@ function startGlance({ index, desk, state, home, log, wrote, onTick = () => {} }
       if (!made || changed || now - madeAt >= GLANCE_REMAKE_MS || now < madeAt) {
         changed = false;
         madeAt = now;
-        const next = glanceFileOf({ index, desk, state, now, prev });
+        const next = glanceFileWithFaces({ index, faces, desk, state, now, prev });
         prev = next.fleet;
         made = next.file;
       }
@@ -202,6 +248,51 @@ function startGlance({ index, desk, state, home, log, wrote, onTick = () => {} }
   return timer;
 }
 
+/** What an address in a record can be: an IP literal or a name, of the characters those have. Anything else is not said. */
+const ADDRESS = /^[A-Za-z0-9.:[\]%_-]{1,255}$/;
+
+/**
+ * The heartbeat's look at tower.json before it writes it again (D92). Hooks find the tower by that file alone (D16, D17):
+ * a process that writes its own record there — a fake tower, the supervised session itself — gets the hooks' requests,
+ * and with answering on (D91) its answers are applied as the tower's. The whole record read is compared with the one this
+ * tower last wrote, a random token of this run (`nonce`) among it: a record that differs in anything was written by
+ * another process, even one that kept this tower's pid and port and moved only the host to another loopback address
+ * (review-answer issue 4). What is said of it is its pid, its port and its host — the same record told once however
+ * often it comes back, another record told again. Nothing is compared before this tower first wrote: a record found at
+ * start is a predecessor's (a second live tower is refused before this one starts), never another process's at work.
+ * A stale record, or none, is no alarm: a hook takes a stale heartbeat for no tower and asks nobody.
+ * It only sees what is there at a beat: a process that puts this tower's record back before each beat is not seen.
+ * @returns {{look:(found:object|null) => ({what:'tower_file', pid:number|null, port:number|null, host:string|null}|null),
+ *   wrote:(record:object) => void}} look: tower.json as read now (fresh, else null); wrote: the record this tower wrote,
+ *   heartbeat time and all
+ */
+export function towerFileWatch() {
+  let wrote = null;           // the text of the record this tower last wrote
+  let told = null;            // the other record last told, by its pid, port, host and token
+  return {
+    look(found) {
+      if (wrote === null || found === null || typeof found !== 'object' || Array.isArray(found)) return null;
+      if (JSON.stringify(found) === wrote) return null;
+      const pid = Number.isSafeInteger(found.pid) && found.pid > 0 ? found.pid : null;
+      const port = Number.isInteger(found.port) && found.port > 0 && found.port <= 65535 ? found.port : null;
+      const host = typeof found.host === 'string' && ADDRESS.test(found.host) ? found.host : null;
+      const key = JSON.stringify([found.pid ?? null, found.port ?? null, found.host ?? null, found.nonce ?? null]);
+      if (key === told) return null;
+      told = key;
+      return { what: 'tower_file', pid, port, host };
+    },
+    wrote(record) { wrote = JSON.stringify(record); },
+  };
+}
+
+/** Whether any kind of answering from the tower is on (D91), in the policy as read now; an unreadable one is off. */
+function answeringOn(state) {
+  try {
+    const a = state.config().answer;
+    return a?.questions === true || a?.plans === true || a?.permissions === true;
+  } catch { return false; }
+}
+
 /**
  * Two towers on one state directory would each rewrite the other's journals and answer each
  * other's hooks, so the second one does not start. Another --home is another tower: no conflict.
@@ -217,7 +308,8 @@ function refuseSecondTower(state) {
  * that fails — or is stopped half-way — undoes what it began (the demo's scratch directory included).
  * @param {{port?:string|number, host?:string, allowHost?:string[], root?:string[], home?:string, auth?:boolean, open?:boolean, days?:string|number, demo?:boolean, quiet?:boolean,
  *          launch?:(url:string)=>void, onStop?:(stop:()=>Promise<void>)=>void, heartbeatMs?:number, log?:(...parts:any[])=>void, input?:import('node:stream').Readable|null,
- *          clock?:()=>number, foreground?:()=>boolean, glanceMs?:number, onGlance?:(what:string)=>void}} opts
+ *          clock?:()=>number, foreground?:()=>boolean, glanceMs?:number, onGlance?:(what:string)=>void, raise?:(entry:object)=>void,
+ *          deepLinkHandler?:(o:{env:object, platform:string, exists:Function, run:Function})=>Promise<string>}} opts
  *   allowHost: further names a request's Host may carry (a tunnel, a proxy)
  *   launch: what `open` hands the address to, instead of the system's browser launcher
  *   onStop: called before anything is created, with the function that undoes whatever exists by the time it is called
@@ -226,6 +318,9 @@ function refuseSecondTower(state) {
  *   clock: the time tickets expire and the console's digit times out by (tests)
  *   foreground: whether the input may be read now (default: for stdin, whether this is the terminal's foreground job)
  *   glanceMs: how often the glance file is looked at (tests) · onGlance: told what each look did (tests)
+ *   raise: where the heartbeat's tower_file alarm goes instead of the door's list (tests: a first beat's alarm too)
+ *   deepLinkHandler: the link handler check health's launch.handler is asked from (I4, I5), instead of this computer's —
+ *     in the demo too, which otherwise asks none (tests)
  * @returns the running tower. `url` reads as a fresh one-time page link each time; `token` is the run token, for this
  *   process only. Neither is an enumerable field, so printing the object shows neither.
  */
@@ -278,9 +373,14 @@ export async function runTower(opts = {}) {
     refuseSecondTower(state);
     state.assertUsable();
     const desk = new Desk({ state });
+    // This run's word in tower.json (D92) is the desk's: the one the index checks a hook's Answered line against, so the
+    // hook carries back what the heartbeat wrote. One word for the run — two made every genuine answer look forged. A desk
+    // that has none is given one here. No secret: the file is the user's to read; only a mark of which run wrote it.
+    if (typeof desk.nonce !== 'string' || !desk.nonce) desk.nonce = crypto.randomBytes(16).toString('base64url');
     if (opts.demo) stopPulse = startPulse(roots[0], writeDemo(roots[0], desk, state).pulse);
 
-    index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...(isAlive ? { isAlive, procStartOf: () => null } : {}) });
+    // Whether a session continues by itself after a usage limit is its Claude Code settings' to say (D87); not the demo's.
+    index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...(isAlive ? { isAlive, procStartOf: () => null } : {}), ...(opts.demo ? {} : { autoContinue: autoContinueReader() }) });
     await index.scan();
     stillWanted();
     const authOn = opts.auth !== false;
@@ -293,7 +393,12 @@ export async function runTower(opts = {}) {
     const wide = Object.hasOwn(WILDCARDS, host);
     const outside = wide ? outsideAddresses() : [];
     const allowHosts = [...(wide ? outside : [host]), ...(isLoopback(host) ? [] : [os.hostname()]), ...(opts.allowHost ?? [])];
-    tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log });
+    // The demo's sessions are made up: whether Claude Code's link handler is on this computer says nothing of them, and
+    // the demo asks nothing of the machine it runs on. A check the caller gives comes first, demo or not (I4: a test fixes
+    // what health says of the handler).
+    const deepLinkHandler = typeof opts.deepLinkHandler === 'function' ? opts.deepLinkHandler
+      : !opts.demo && typeof claudeSettings.deepLinkHandler === 'function' ? claudeSettings.deepLinkHandler : null;
+    tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler });
     await tower.ready;
     stillWanted();
 
@@ -325,16 +430,34 @@ export async function runTower(opts = {}) {
     desk.takeOwnership();
     index.on('error', (err) => log('[centaur] scan failed:', err.message));
     index.start();
-    // The address goes into the record because hooks have nothing else to find the tower by.
+    // The address goes into the record because hooks have nothing else to find the tower by. While answering from the
+    // tower is on (D91), the record carries the run's word, and before each write the record there is looked at (D92):
+    // one another process wrote is raised as an alarm, through the door's list as its other alarms are (opts.raise in
+    // tests, to hear a first beat too), and written over. With every kind of it off, the record is written as it was
+    // before answering, and nothing is looked at (W3: off is as it was). The policy is read at each beat, as the hooks
+    // read it at each call: turned on, the next beat writes the word.
+    const watch = towerFileWatch();
+    const raise = typeof opts.raise === 'function' ? opts.raise : (entry) => auth.raise?.(entry);
     const beat = () => {
-      try { state.writeTower({ pid: process.pid, port: actual, host: reach, watchingAt: desk.watchingAt, demo: !!opts.demo }); } catch { /* remembered by the state: /api/health shows it */ }
+      const now = Date.now();
+      const answering = answeringOn(state);
+      if (answering) {
+        try {
+          const found = watch.look(state.towerAlive(now));
+          if (found) raise({ ...found, at: now });
+        } catch { /* the look is the alarm's; the beat is the hooks' and goes on */ }
+      }
+      const record = { pid: process.pid, port: actual, host: reach, watchingAt: desk.watchingAt, demo: !!opts.demo, ...(answering ? { nonce: desk.nonce } : {}) };
+      try { state.writeTower(record, now); watch.wrote({ ...record, heartbeatAt: now }); } catch { /* remembered by the state: /api/health shows it */ }
       desk.flushJournal();      // what the approvals journal could not take earlier is tried again
     };
     announced = true;
     beat();
     heartbeat = setInterval(beat, opts.heartbeatMs ?? HEARTBEAT_MS);
     heartbeat.unref?.();
-    glancing = startGlance({ index, desk, state, home, log, wrote: (on) => { glanced = on; }, onTick: opts.onGlance }, opts.glanceMs ?? GLANCE_TICK_MS);
+    const faces = await glanceFaces();
+    stillWanted();
+    glancing = startGlance({ index, desk, state, home, log, faces, wrote: (on) => { glanced = on; }, onTick: opts.onGlance }, opts.glanceMs ?? GLANCE_TICK_MS);
 
     const input = opts.quiet ? null : opts.input !== undefined ? opts.input : process.stdin.isTTY ? process.stdin : null;
     const keysLine = '  keys    t, then the digit it shows (each with Enter): a page link or a terminal ticket · Ctrl-C: stop';
@@ -379,7 +502,7 @@ export async function runTower(opts = {}) {
         foreground: opts.foreground ?? (input === process.stdin ? inForeground : () => true),
       });
     }
-    const app = { base, port: actual, host: reach, auth, index, state, desk, tower, stop };
+    const app = { base, port: actual, host: reach, nonce: desk.nonce, auth, index, state, desk, tower, stop };
     Object.defineProperty(app, 'url', { get: () => link(reach), enumerable: false });
     Object.defineProperty(app, 'token', { get: () => auth.token, enumerable: false });
     return app;

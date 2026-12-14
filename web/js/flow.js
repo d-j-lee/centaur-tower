@@ -9,8 +9,9 @@ import { clock, compact, dur, explain, legible, marked } from './format.js';
 import { api } from './api.js';
 import { Turn } from './story.js';
 import { Markdown } from './markdown.js';
-import { gaveBackWhy } from './pending.js';
+import { kindWord as ledgerKind, approvalOutcome, askOutcome, directiveOutcome, reasonWords } from './ledger.js';
 import { outboundWords, wakeGlyph, wakeLabel } from './words.js';
+import { stopWords } from './delivery.js';
 
 const sig = (row) => JSON.stringify(row ?? null);
 const KINDS_SHOWN = 3;
@@ -137,20 +138,55 @@ function FoldRow({ fold, unread, open, holds = false, onToggle }) {
 
 const CompactRow = ({ c }) => html`<div class="trow-compact" role="separator">${c.preTokens ? t('flow.compact', { n: compact(c.preTokens) }) : t('flow.compact.plain')}</div>`;
 
-/** What a ledger entry came to, in words; never a code. */
-function outcomeOf(x) {
-  if (x.kind === 'approval') return tOr(`flow.ap.${x.outcome}`, x.outcome ?? '');
-  if (x.kind === 'directive' || x.kind === 'queued') return tOr(`flow.out.${x.outcome}`, tOr(`dir.${x.outcome}`, ''));
-  if (x.kind === 'question' || x.kind === 'plan') return tOr(`flow.out.${x.outcome}`, '');
+
+/**
+ * A ledger entry's kind in a word: an approval request that was Claude Code's own permission check (`apKind`, D91) is
+ * named as one; every other by its kind — the words the cockpit's flow window says them in (web/js/ledger.js, D46).
+ */
+export function kindWord(x) {
+  return ledgerKind(x);
+}
+
+/**
+ * What a ledger entry came to, in words; never a code. An approval request, a question and a plan in the words every
+ * surface shares (web/js/ledger.js, D46): in a headless session a request given back to the terminal had none to ask in
+ * and was denied (GROUND-TRUTH §3); one that expired ended with no terminal to ask, as the watch line and the cockpit's
+ * away recap say it; one nobody answered at the tower — its session's turn or process ended first (ENDED), or, headless,
+ * Claude Code settled it as the session went on (K5) — says so; a question or a plan the tower decided says it was
+ * (AT_TOWER). A directive a wake waiter holds is waking, as the composer and the watch say it (directiveOutcome, D93). A
+ * stop says what became of it (stopWords); an approval a stop denied, that (`stopped`, C4) — an outcome of a shape not
+ * known here claims nothing.
+ * @param {object} x the entry · @param {boolean} [headless] the session is headless
+ */
+export function ledgerOutcome(x, headless = false) {
+  if (x.kind === 'stop') return stopWords(x);
+  if (x.kind === 'approval') return approvalOutcome(x, headless);
+  if (x.kind === 'directive' || x.kind === 'queued') return directiveOutcome(x);
+  if (x.kind === 'question' || x.kind === 'plan') return askOutcome(x);
   if (x.kind === 'compact' && x.n > 1) return t('flow.compact.run', { n: x.n, from: clock(x.ts), to: clock(x.to) });
   if (x.kind === 'compact') return x.tokens ? t('flow.compact', { n: compact(x.tokens) }) : t('flow.compact.plain');
   return outboundWords(x);
 }
-function reasonOf(x) {
-  if (!x.reason) return '';
-  if (x.kind === 'approval') return gaveBackWhy(x.reason);
-  if (x.kind === 'directive' || x.kind === 'queued') return tOr(`item.held.${x.reason}`, '');
-  return '';
+/**
+ * The words of a turn's in-turn decisions row: each decision's kind and, when it has any, what it came to in the ledger's
+ * words (ledgerOutcome), joined by " · ". In a headless session an approval given back says it was denied, as the
+ * ledger does (D84).
+ * @param {object[]} decisions the turn's decisions · @param {boolean} [headless] the session is headless
+ * @returns {string}
+ */
+export function inTurnDecisions(decisions, headless = false) {
+  return decisions.map((x) => {
+    const outcome = ledgerOutcome(x, headless);
+    return `${kindWord(x)}${outcome ? ` · ${outcome}` : ''}`;
+  }).join(' · ');
+}
+/**
+ * Why a ledger entry came to what it did, in words (web/js/ledger.js reasonWords): an approval request's reason, said
+ * without a terminal in a headless session (K5); a queued item's hold. '' for anything else.
+ * @param {object} x the entry · @param {boolean} [headless] the session is headless
+ */
+export function ledgerReason(x, headless = false) {
+  return reasonWords(x, headless);
 }
 
 /**
@@ -198,11 +234,11 @@ function Ledger({ d, rows, onPick }) {
   if (!all.length) return html`<p class="muted">${t('flow.ledger.none')}</p>`;
   return html`<button class="ghost ledger-order" aria-pressed=${newest} onClick=${flip}>${t('flow.ledger.newest')}</button>
     <ol class="ledger flow-ledger">${all.map((x, i) => {
-    const outcome = outcomeOf(x);
-    const reason = reasonOf(x);
+    const outcome = ledgerOutcome(x, d.headless === true);
+    const reason = ledgerReason(x, d.headless === true);
     return html`<li key=${`${x.kind}-${x.line ?? i}-${i}`} data-kind=${x.kind}>
       <span class="muted">${clock(x.ts, true)}</span>
-      <span class="flag">${t(`flow.kind.d.${x.kind}`)}</span>
+      <span class="flag">${kindWord(x)}</span>
       <span class="text"><span class=${cx(x.kind === 'approval' && 'mono')} translate=${false}>${x.kind === 'approval' ? legible(x.text ?? '') : marked(x.text ?? '')}</span>
         ${(outcome || reason) && html`<span class="ledger-out">${marked(outcome)}${reason ? ` — ${reason}` : ''}</span>`}</span>
       ${x.ref && onPick ? html`<button class="linkish" onClick=${() => onPick(x.ref)}>${t('flow.goto', { n: x.ref })}</button>` : html`<span></span>`}
@@ -242,7 +278,7 @@ function ReportBlock({ d, n, final, latest, onRaw, whole = false, arrive = false
  * What this turn touched: the files it changed (paths the session chose, drawn with the marks of their hidden characters,
  * marked()), the checks it ran (a hidden result stays hidden), what was decided in it.
  */
-function InThisTurn({ row, decisions }) {
+export function InThisTurn({ row, decisions, headless = false }) {
   const checks = row?.checks ?? [];
   const changed = row?.changed ?? [];
   if (!checks.length && !changed.length && !decisions.length) return null;
@@ -250,7 +286,7 @@ function InThisTurn({ row, decisions }) {
     <h3>${t('flow.inTurn')}</h3>
     ${changed.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.files')}</b><span class="mono" translate=${false}>${changed.map((file, i) => [i > 0 && ', ', marked(file)])}</span>${row.changedMore > 0 && html` <span class="muted">${t('items.more', { n: row.changedMore })}</span>`}</div>`}
     ${checks.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.checks')}</b>${checks.map((c) => html`<span class=${cx('chk', `ck-${c.outcome}`)}>${t(`ev.check.${CHECK_WORDS.has(c.outcome) ? c.outcome : 'masked'}`, { what: tOr(`ev.what.${c.cat}`, tOr(`cat.${c.cat}`, c.cat)) })}${c.elsewhere ? ` (${t('flow.elsewhere')})` : ''}</span>`)}</div>`}
-    ${decisions.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.decisions')}</b><span>${marked(decisions.map((x) => `${t(`flow.kind.d.${x.kind}`)}${outcomeOf(x) ? ` · ${outcomeOf(x)}` : ''}`).join(' · '))}</span></div>`}
+    ${decisions.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.decisions')}</b><span>${marked(inTurnDecisions(decisions, headless))}</span></div>`}
   </section>`;
 }
 
@@ -440,7 +476,7 @@ export function FlowTab({ d, lookedAt, onRaw, keys, reportWhole = null, goTo = n
                   report=${whole.final ? html`<${ReportBlock} d=${d} n=${n} final=${whole.final} latest=${n === lastN} onRaw=${onRaw}
                     whole=${reportWhole === n} arrive=${arrive === n} onArrived=${() => setArrive(null)} />` : null} />`
               : html`<div class="turn is-loading" aria-busy="true"><p class="turn-prompt" translate=${false}>${row ? marked(rowLabel(row)) : ''}</p><p class="muted">${t('pg.loading')}</p></div>`}
-            <${InThisTurn} row=${row} decisions=${inTurn} />`}
+            <${InThisTurn} row=${row} decisions=${inTurn} headless=${d.headless === true} />`}
     </div>
   </div>`;
 }

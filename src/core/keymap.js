@@ -21,7 +21,7 @@ export const COMMANDS = Object.freeze({
   'overlay.close': 'view', copy: 'view', repaint: 'view',
   'edit.directive': 'open', 'edit.next': 'open', 'edit.memo': 'open', 'edit.memoAll': 'open', 'edit.northStar': 'open',
   'edit.when': 'view', 'edit.close': 'view', 'edit.send': 'outward',
-  seen: 'outward', page: 'outward', brief: 'outward', 'policy.ack': 'outward', ticket: 'outward', quit: 'outward',
+  seen: 'outward', page: 'outward', brief: 'outward', 'policy.ack': 'outward', ticket: 'outward', quit: 'outward', 'session.stop': 'outward', 'session.open': 'outward',
   'approve.allow': 'decide', 'approve.deny': 'decide', 'approve.denyNote': 'decide', 'approve.reason': 'open', 'approve.page': 'outward',
   'approve.next': 'view', 'approve.prev': 'view',
   'scroll.down': 'view', 'scroll.up': 'view', 'scroll.pageDown': 'view', 'scroll.pageUp': 'view', 'scroll.top': 'view', 'scroll.bottom': 'view',
@@ -45,6 +45,13 @@ export const KEYMAP = Object.freeze({
     bind('s', 'overlay.sessions'), bind('?', 'overlay.help'), bind('y', 'copy'), bind('C-l', 'repaint'),
     bind('i', 'edit.directive'), bind('n', 'edit.next'), bind('m', 'edit.memo'), bind('M', 'edit.memoAll'), bind('e', 'edit.northStar'),
     bind('c', 'seen'), bind('o', 'page'), bind('b', 'brief'), bind('P', 'policy.ack'), bind('T', 'ticket'), bind('q', 'quit'), bind('C-c', 'quit'),
+    // X stops the focused session's turn at its next hook point (D85): an act outside the cockpit, so after the confirm
+    // code. The same key as the page's (web/js/main.js KEYS, where x unfolds the markdown: C21) — one stop key on both
+    // surfaces, and Shift besides, which prose typed into the wrong pane seldom holds.
+    bind('X', 'session.stop'),
+    // t reopens the focused closed session in a new terminal through Claude Code's deep link (D89): a link opened outside
+    // the cockpit, so after the confirm code — and only where the page would draw that link (web/js/deeplink.js launchWhy).
+    bind('t', 'session.open'),
   ]),
   edit: Object.freeze([bind('tab', 'edit.when'), bind('escape', 'edit.close')]),
   approval: Object.freeze([

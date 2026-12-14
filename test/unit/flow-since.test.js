@@ -11,7 +11,7 @@ import { evidenceFor } from '../../src/core/evidence.js';
 const P = '/work/shop-api/';
 const MIN = 60_000;
 const HOUR = 60 * MIN;
-const AUTO = { ci_review: 0, monitor: 0, restart: 0, task_done: 0, peer: 0, other: 0 };
+const AUTO = { ci_review: 0, monitor: 0, restart: 0, task_done: 0, peer: 0, tower: 0, other: 0 };
 const edit = (file) => ({ file_path: `${P}${file}`, old_string: 'a', new_string: 'b' });
 /** A command the session ran, found by the start of its text. */
 const command = (s, head) => s.commands.find((c) => c.cmd.startsWith(head));

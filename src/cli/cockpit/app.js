@@ -40,12 +40,13 @@ import { hostPort, attachPort, readOnlyPort, PortError } from './port.js';
 import { findTower, parseTicket, claimTicket, readTicket } from './attach.js';
 import { footerRows, lineOf, fleetNamed, FOOTER_HINT_ROWS } from './footer.js';
 import { fitHints } from './hints.js';
-import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, whatOf, remember, refusalOf, pasteRefusal, KNOWN_MAX } from './commands.js';
+import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, editorWhen, whatOf, remember, refusalOf, pasteRefusal, stopRefusal, editorWakes, openRefusal, reopenOf, KNOWN_MAX } from './commands.js';
 import { openBrowser } from '../browser.js';
 import { readingOf, megabytes } from '../scope.js';
 import { overlayFor } from './overlays/index.js';
 import { fitRow } from './overlays/frame.js';
 import { createApprovalWindow } from './overlays/approval.js';
+import { autoContinueReader } from '../../store/claudeSettings.js';
 
 const TICK_MS = 1000;
 /** A session that is neither live nor this recent is not followed by default. */
@@ -77,7 +78,7 @@ const GUTTER_WIDE = 100;
 const NARROW_LABEL_CELLS = 6;
 const BELLS = ['needs', 'all', 'off'];
 /** Acts that need a credential: refused at the confirm line when this cockpit cannot act, with why. */
-const NEEDS_ACT = new Set(['edit.send', 'seen', 'page', 'brief', 'policy.ack', 'ticket', 'approve.page']);
+const NEEDS_ACT = new Set(['edit.send', 'seen', 'page', 'brief', 'policy.ack', 'ticket', 'approve.page', 'session.stop']);
 /** Acts that mint a page link or a terminal ticket: only the console and the page may (D32); a terminal is refused at once. */
 const MINTS = new Set(['page', 'ticket', 'approve.page']);
 /** How many assisting-session runs one session's watch keeps; how many keys the windows keep things under. */
@@ -121,7 +122,7 @@ async function openReader({ roots, home, demo = false, pulse = false, now, days,
     if (pulse) stopPulse = startPulse(readRoots[0], made.pulse, 4000);
     extra = { isAlive: () => true, procStartOf: () => null };
   }
-  const index = new Index({ roots: readRoots, state, desk, recentDays: Number(days ?? 30), now, uptime, ...extra });
+  const index = new Index({ roots: readRoots, state, desk, recentDays: Number(days ?? 30), now, uptime, ...extra, ...(demo ? {} : { autoContinue: autoContinueReader() }) });
   await index.scan();
   const port = readOnlyPort({ index, desk, state, home: readHome, now, why, ...(demo ? { isAlive: () => true } : {}) });
   return {
@@ -146,6 +147,20 @@ function lastReport(story) {
 
 /** A tower's log line as the stream tells it: the tower's own words, without its prefix. */
 const logText = (parts) => parts.map((p) => (p instanceof Error ? p.message : String(p ?? ''))).join(' ').replace(/^\[centaur\]\s*/, '').replace(/^!\s*/, '');
+
+/**
+ * The alarms of answering from the tower (D92) in the words the page says them (web/js/clients.js alarmWords, D46), from
+ * the same explicit maps: another process's pid and port for a tower file it wrote, the kind of an answer the tower did
+ * not give. Any other alarm by its name, as before.
+ */
+const ANSWER_ALARM = { tower_file: 'auth.alarm.tower_file', foreign_answer: 'auth.alarm.foreign_answer' };
+const ANSWER_KIND = { question: 'ans.kind.question', plan: 'ans.kind.plan', permission: 'ans.kind.permission' };
+export function alarmText(a) {
+  if (!Object.hasOwn(ANSWER_ALARM, a?.what ?? '')) return String(a?.what ?? 'alarm');
+  const fact = (v) => (Number.isInteger(v) ? String(v) : '?');
+  const kind = Object.hasOwn(ANSWER_KIND, a.kind ?? '') ? t(ANSWER_KIND[a.kind]) : '?';
+  return t(ANSWER_ALARM[a.what], { pid: fact(a.pid), port: fact(a.port), kind });
+}
 
 /**
  * Starts the cockpit. Resolves once the first look is on screen (with `frame`, once that frame is printed and the cockpit
@@ -282,6 +297,7 @@ export async function runCockpit(opts = {}) {
   const assistLast = new Map();   // sid → { runId, at }: the run b opens on (the last one started or heard of)
   const assistLost = new Set();   // runs given up: not listed by the time they must have ended (ctx.assistLost)
   let assistInfo = null;          // the assisting session as the tower's health says it: { enabled, reachable }
+  let launchInfo = null;          // what the tower's health says of opening terminals (D89, I4): { local, platform, handler, off }
   let watchers = [];
   let you = null;
   let gate = state.config().gate ?? null;   // the gate policy in force, as the tower's health says it: footer row B words nobody watching by it
@@ -310,6 +326,11 @@ export async function runCockpit(opts = {}) {
   const done = new Promise((resolve) => { resolveDone = resolve; });
 
   const can = () => port.can ?? { act: false, why: 'read_only', brief: false };
+  /**
+   * Who asks t to open a terminal (commands.js openRefusal): a cockpit that hosts the tower is on the tower's computer;
+   * a read-only one has no tower behind it, and says so in its own words.
+   */
+  const openFrom = () => ({ host: port.mode === 'host', platform: process.platform, readOnly: port.mode === 'read-only' });
   const entryOf = (id) => fleet.entries.find((e) => e.id === id) ?? null;
   const labelOf = (id) => entryOf(id)?.label ?? (id ? String(id).slice(0, 8) : '');
   /** Lets settle() wait for work on its way: a request, a refresh, a decision. */
@@ -375,6 +396,8 @@ export async function runCockpit(opts = {}) {
     decide: (id, decision, o) => port.act.decide(id, decision, o),
     fetch: (id) => port.approval(id),
     now, rand, approveGrants: state.config().gate?.approveGrants === true, label: (sid) => (sid ? entryOf(sid)?.label ?? null : null),
+    // Whether a request's session is headless (claude -p), from its row: what the window says a request nobody allows comes to (F8).
+    headless: (sid) => (sid ? rowById.get(sid)?.headless === true : false),
     onChange: () => redraw(),
     repaint: () => { if (overlay?.id === 'approval') { screen?.repaint(); drawOverlay(); } },
     track,
@@ -409,7 +432,7 @@ export async function runCockpit(opts = {}) {
       screen.print([[['bold yellow', text]]]);
       redraw();
     }));
-    if (p.mode === 'attach') offs.push(p.on('alarm', (a) => { screen.print([[['bold red', t('ck.alarm', { text: String(a?.what ?? 'alarm') })]]]); }));
+    if (p.mode === 'attach') offs.push(p.on('alarm', (a) => { screen.print([[['bold red', t('ck.alarm', { text: alarmText(a) })]]]); }));
   }
   wire(port);
 
@@ -611,6 +634,7 @@ export async function runCockpit(opts = {}) {
     watchers = Array.isArray(h.watchers) ? h.watchers : [];
     you = h.you ?? null;
     if (h.assist && typeof h.assist === 'object') assistInfo = { enabled: h.assist.enabled === true, reachable: h.assist.reachable === true };
+    launchInfo = h.launch && typeof h.launch === 'object' ? h.launch : null;
     if (Number.isFinite(h.console?.presenceMinutes)) presenceMinutes = h.console.presenceMinutes;
     // For a request that does not say what its allow does, the window words it from the policy in force; a change starts
     // the window again while such a request is the card under review (nothing armed survives it; grants() says so). Row C
@@ -676,7 +700,8 @@ export async function runCockpit(opts = {}) {
     if (kind !== 'memoAll' && !target) { setHint(t('ck.noFocus')); resolve?.(null); return; }
     const dk = `${kind}:${target ?? '*'}`;
     const draft = drafts.get(dk);
-    const when = draft?.when ?? EDITORS[kind].when;
+    // A resting session's next prompt starts at now (editorWhen, D84): the session as the tower's row says it stands.
+    const when = draft?.when ?? editorWhen(kind, target ? rowById.get(target) ?? null : null);
     const ed = createEditor({ prompt: promptOf(kind, when), text: prefill ?? draft?.text ?? '', history: history.get(kind) ?? [], review: { name: 's', ctrl: true } });
     editor = { kind, ed, when, sid: target, dk, resolve };
   }
@@ -698,7 +723,12 @@ export async function runCockpit(opts = {}) {
     const label = labelOf(e.sid);
     let p;
     let sent;
-    if (e.kind === 'directive' || e.kind === 'next') { p = port.act.directive(e.sid, { text, when: e.when }); sent = t('ck.sent.directive', { label, when: tOr(`f.when.${e.when}`, e.when) }); }
+    // Sent now to a session the tower says can be woken, it goes by waking it (D93): the confirm line said so, and its code
+    // was the human's word that the question the waiter's Stop asked about was read (D35).
+    // What the confirm line said when it opened (e.wake), not what the row says now: the code confirmed that send.
+    const wakes = Object.hasOwn(e, 'wake') ? e.wake : editorWakes(e, rowById.get(e.sid) ?? null);
+    if (wakes) { p = port.act.directive(e.sid, { text, when: e.when, wake: true, ...(wakes.ack ? { ack: true } : {}) }); sent = t('ck.sent.wake', { label }); }
+    else if (e.kind === 'directive' || e.kind === 'next') { p = port.act.directive(e.sid, { text, when: e.when }); sent = t('ck.sent.directive', { label, when: tOr(`f.when.${e.when}`, e.when) }); }
     else if (e.kind === 'memo') { p = port.act.memo(e.sid, text); sent = t('ck.sent.memo', { label }); }
     else if (e.kind === 'memoAll') { p = port.act.memo('*', text); sent = t('ck.sent.memoAll'); }
     else if (e.kind === 'northStar') { p = port.act.pin(e.sid, text); sent = t('ck.sent.northStar', { label }); }
@@ -713,7 +743,7 @@ export async function runCockpit(opts = {}) {
       if (e.sid) dirty.add(e.sid);
       setHint(sent);
       redraw();
-    }, (err) => { setHint(t('ck.failed', { why: refusalOf(err) })); redraw(); }));
+    }, (err) => { setHint(t('ck.failed', { why: refusalOf(err, String, rowById.get(e.sid) ?? null) })); redraw(); }));
   }
 
   // ── the ticket a person types to attach again (A)
@@ -890,7 +920,7 @@ export async function runCockpit(opts = {}) {
       // A window that quotes a text gives its words in parts too, so row C cuts the quote, not the line count (C10).
       const what = asked && asked.id === p.id ? asked.parts ?? asked.text
         : whatOf(p.id, { entry: entryOf(p.id === 'approve.page' ? win.current()?.sessionId : editor?.sid ?? focus), editor, host: port.mode === 'host',
-          approvals: approvals.length, queued: allRows.reduce((n, r) => n + (Number(r.directivesPending) || 0), 0) });
+          approvals: approvals.length, queued: allRows.reduce((n, r) => n + (Number(r.directivesPending) || 0), 0), session: rowById.get(editor?.sid ?? focus) ?? null });
       return { kind: 'confirm', what, code: p.code, ready: p.ready, entered: p.entered, wait: p.wait, left: p.left };
     }
     if (editor) { const r = editor.ed.render(cols); return { kind: 'editor', pieces: r.pieces, caret: r.caret }; }
@@ -901,10 +931,11 @@ export async function runCockpit(opts = {}) {
   function model(at, cols) {
     const line = lineNow(at, cols);
     const busyHint = editor && hint && hint.until > at ? [['yellow', hint.text]] : null;
-    const deliver = editor && EDITORS[editor.kind]?.send ? busyHint ?? deliverOf(editor.kind, editor.when, entryOf(editor.sid)) : busyHint;
+    const deliver = editor && EDITORS[editor.kind]?.send ? busyHint ?? deliverOf(editor.kind, editor.when, entryOf(editor.sid), { session: editor.sid ? rowById.get(editor.sid) ?? null : null, now: at }) : busyHint;
     return {
       fleet, focus, approvals, live: followed.get(focus)?.live ?? null, queued: Number(rowById.get(focus)?.directivesPending) || 0,
       compaction: rowById.get(focus)?.context?.compaction ?? null,
+      stop: rowById.get(focus)?.stop ?? null, stopNote: rowById.get(focus)?.stopNote ?? null,
       watchers, you, gate, can: can(), line, deliver,
     };
   }
@@ -978,8 +1009,14 @@ export async function runCockpit(opts = {}) {
           return openOverlay('brief', at);
         }
         if (NEEDS_ACT.has(out.id) && !can().act) return refuse(cantText());
+        // Whether the editor's send wakes the session is decided as its confirm line opens: the code confirms that.
+        if (out.id === 'edit.send' && editor) editor.wake = editorWakes(editor, rowById.get(editor.sid) ?? null);
         if (MINTS.has(out.id) && !can().tickets) return refuse(t('ck.cant.tickets'));
-        if ((out.id === 'seen' || out.id === 'page') && !focus) return refuse(t('ck.noFocus'));
+        if ((out.id === 'seen' || out.id === 'page' || out.id === 'session.stop') && !focus) return refuse(t('ck.noFocus'));
+        // X where no stop can reach (D85): why, in the page's words, and no confirm line.
+        if (out.id === 'session.stop') { const why = stopRefusal(rowById.get(focus) ?? null); if (why) return refuse(why); }
+        // t where the page would draw no link to reopen the session (D89, lesson 7): why, and no confirm line.
+        if (out.id === 'session.open') { const why = openRefusal(focus ? rowById.get(focus) ?? null : null, launchInfo, openFrom()); if (why) return refuse(why); }
         return;
       }
       case 'act': return act(out.id);
@@ -1035,6 +1072,18 @@ export async function runCockpit(opts = {}) {
       case 'edit.send': return sendEditor();
       case 'quit': stop(); return undefined;
       case 'seen': track(port.act.seen(sid).then(() => { dirty.add(sid); setHint(t('ck.sent.seen', { label })); redraw(); }, fail)); return undefined;
+      case 'session.stop': track(port.act.stop(sid).then(() => { dirty.add(sid); setHint(t('ck.sent.stop', { label })); redraw(); }, fail)); return undefined;
+      case 'session.open': {
+        // Asked again as the code came: the session may have changed since the confirm line opened.
+        const row = rowById.get(sid) ?? null;
+        const why = openRefusal(row, launchInfo, openFrom());
+        if (why) { setHint(why); return undefined; }
+        // The link goes to the system's launcher (src/cli/browser.js, which reaches Claude Code's handler the same way),
+        // in the folder the page's link opens (reopenOf: the row's resume.cwd, D46).
+        const link = reopenOf(row);
+        setHint(link.url && launch(link.url) ? t('ck.sent.open', { label }) : t('ck.page.failed'));
+        return undefined;
+      }
       case 'page': case 'approve.page': {
         const target = id === 'approve.page' ? win.current()?.sessionId ?? sid : sid;
         const name = labelOf(target);

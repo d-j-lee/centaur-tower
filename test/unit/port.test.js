@@ -225,6 +225,41 @@ test('read-only: a waiting request from the glance a tower beside it writes keep
   } finally { port.close(); index.stop(); }
 });
 
+test('read-only: the stop a tower beside it holds comes from its glance — row C and the strip from the row, the decisions overlay from the detail (D85, D46)', { timeout: 30_000 }, async () => {
+  const root = tmpDir('centaur-claude-');
+  const home = tmpDir('centaur-home-');
+  const at = Date.now();
+  const mk = (n) => fake({ start: at - (10 + n) * 60_000 }).prompt(`작업 ${n}`).say('시작합니다.');
+  const [unreached, agent, ended, planted, none] = [1, 2, 3, 4, 5].map(mk);
+  writeTree(root, [unreached, agent, ended, planted, none]);
+  const stop = (o) => ({ id: `st-${o.status}-${o.agentHits ?? 0}`, requestedAt: at - 30_000, by: 'console', agentHits: 0, unreached: false, awaiting: false, ...o });
+  writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, tower: { watching: true, gate: 'on' }, fleet: {}, rate: null,
+    sessions: [
+      { id: unreached.id, label: 'a', state: 'working', approvals: [], stop: stop({ status: 'armed', outcome: 'requested', unreached: true }) },
+      { id: agent.id, label: 'b', state: 'working', approvals: [], stop: stop({ status: 'armed', outcome: 'agent', agentHits: 2 }) },
+      { id: ended.id, label: 'c', state: 'your_turn', approvals: [], stop: stop({ status: 'ended', outcome: 'stopped', appliedAt: at - 20_000, endedAt: at - 10_000, endedBy: 'stop', seenAt: at - 9_000 }) },
+      // A planted stop the glance writer's rule would not write (glanceStopOf): none.
+      { id: planted.id, label: 'd', state: 'working', approvals: [], stop: { id: 'x', status: 'running', unreached: true } },
+      { id: none.id, label: 'e', state: 'working', approvals: [] },
+    ] }, { now: at });
+  const state = new State(home);
+  const desk = new Desk({ state, readOnly: true });
+  const index = new Index({ roots: [root], state, desk, recentDays: 30 });
+  await index.scan();
+  const port = readOnlyPort({ index, desk, state, home });
+  try {
+    const { sessions } = await port.rows();
+    const row = (f) => sessions.find((r) => r.id === f.id);
+    assert.deepEqual([unreached, agent, ended, planted, none].map((f) => [row(f).stop, row(f).stopNote]),
+      [['armed', 'unreached'], ['armed', 'agent'], [null, null], [null, null], [null, null]]);
+    const d = await port.detail(unreached.id);
+    assert.deepEqual([d.stop?.status, d.stop?.outcome, d.stop?.unreached], ['armed', 'requested', true]);
+    assert.equal((await port.detail(ended.id)).stop?.outcome, 'stopped');
+    assert.equal((await port.detail(planted.id)).stop, null);
+    assert.equal((await port.detail(none.id)).stop, null);
+  } finally { port.close(); index.stop(); }
+});
+
 /** A request as the hook makes it: no Origin, the hook's header. */
 function hookCall(port, method, url, body) {
   return new Promise((resolve, reject) => {

@@ -46,6 +46,7 @@ Options (statusline)
   --setup               Print the settings.json entry that runs it (nothing is written)
   --rows <1|2>          A second row: the fleet and the rate limits (default 1)
   --then <command>      Your existing status line command: its lines first, then centaur's
+  --face                Put the face of the session's kind of work first (dj kit, no colour)
   --home <dir>          As for tower
 
 Options (glance)
@@ -90,7 +91,7 @@ Options (brief)
 
 Options (doctor)
   --json                Print the checks as JSON
-  --integrations        Also report the status line, the tab ring and the glance on this machine
+  --integrations        Also report the status line, the tab ring, the glance and the terminal colours on this machine
   --days <n>            As for tower
 
   -h, --help            Print this help and do nothing else
@@ -122,6 +123,15 @@ async function main() {
   // The hook entry point reads nothing but the event name: whatever else is on its line, it must not fail a session.
   // Help asked for in place of an event name (Claude Code always names one) is a person at a terminal: no stdin is read.
   if (command === 'hook' && (rest[0] === '-h' || rest[0] === '--help')) { process.stdout.write(HELP); return; }
+  // The wake waiter (D93): the second hook on Stop, in the background (asyncRewake). It reads the same Stop input, so it
+  // must never reach the Stop hook's handler — the Stop would be handled twice (C1). It ends the process itself: 0, or 2
+  // after a wake; a module that does not load ends it with 0, logged as the hook's are (CLAUDE.md rule 4).
+  if (command === 'hook' && rest[0] === 'Wait') {
+    let runWaiter;
+    try { ({ runWaiter } = await import('../src/hooks/waiter.js')); } catch (err) { logHookLoadFailure('Wait', err); return; }
+    await runWaiter(rest.slice(1));
+    return;
+  }
   if (command === 'hook') {
     let runHook;
     try { ({ runHook } = await import('../src/hooks/hook.js')); } catch (err) { logHookLoadFailure(rest[0], err); return; }

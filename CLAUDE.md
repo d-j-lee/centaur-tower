@@ -11,7 +11,7 @@ npm run render       # watch·관제 터미널의 바이트를 헤드리스 터�
 npm run e2e          # 실제 서버 + Chromium (playwright 필요)
 node bin/centaur.js demo      # 가짜 함대로 관제탑 실행
 node bin/centaur.js doctor    # 설치 상태와 포맷 드리프트
-node test/measure/live-claude.mjs   # 실제 claude로 실측 시나리오. --yes 없이는 `claude --version`과 계획, 지출 상한만. 돈이 들어 사람이 돌린다 (D60)
+node test/measure/live-claude.mjs   # 실제 claude로 실측 시나리오. --yes 없이는 `claude --version`, `claude plugin validate`, 계획과 지출 상한만 내고 2로 끝난다. 돈이 들어 사람이 돌린다 (D60)
 ```
 
 검사 명령은 파이프 없이 돌린다. `npm test | tail`의 종료 코드는 `tail`의 것이다.
@@ -21,9 +21,9 @@ node test/measure/live-claude.mjs   # 실제 claude로 실측 시나리오. --ye
 1. **런타임 의존성 0, 빌드 단계 없음.** `package.json`에 `dependencies`를 추가하지 않는다. UI는 `web/js`의 ES 모듈 그대로다. (D1)
 2. **원시 트랜스크립트 필드는 `src/core/normalize.js`에서만 읽는다.** 다른 모듈은 정규 레코드만 본다. (D3)
 3. **`src/core`는 입출력을 하지 않는다.** 파일·네트워크·시계는 `src/store`, `src/server`, `src/hooks` 같은 바깥 모듈의 일이다. 시계는 주입받는다.
-4. **훅은 세션을 망가뜨리지 않는다.** `src/hooks/hook.js`는 예외를 밖으로 내보내지 않고 항상 0으로 끝난다. 오류가 나도 세션을 막거나 묻지 않는데, 유일한 예외는 관제탑이 떠 있을 때 게이트가 규칙에 걸린 뒤의 오류이며, 그때는 `ask`를 낸다. `handleHook` 밖으로 나온 예외는 상태 디렉터리의 `hook-errors.log`에 남고 doctor가 알려 준다. 안에서 잡은 예외는 기록되지 않는다.
+4. **훅은 세션을 망가뜨리지 않는다.** `src/hooks/hook.js`는 예외를 밖으로 내보내지 않고 항상 0으로 끝난다. 오류가 나도 세션을 막거나 묻지 않는데, 유일한 예외는 관제탑이 떠 있을 때 게이트가 규칙에 걸린 뒤의 오류이며, 그때는 `ask`를 낸다. `handleHook` 밖으로 나온 예외는 상태 디렉터리의 `hook-errors.log`에 남고 doctor가 알려 준다. 안에서 잡은 예외는 기록되지 않는다. 깨우기 대기자(`src/hooks/waiter.js`)만 다르게 끝난다: 깨울 때만 2로 끝나고(D93), 그 밖에는 0이며, 예외는 같은 `hook-errors.log`에 남는다.
 5. **사람이 남긴 것의 권위는 데스크다.** 훅이 상태 디렉터리의 파일을 읽어 지시·승인으로 취급하게 만들지 않는다. (D6)
-6. **게이트는 권한을 늘리지 않는다.** 기본 동작에서 `permissionDecision: "allow"`를 내지 않는다. (D7)
+6. **게이트는 권한을 늘리지 않는다.** 기본 동작에서(`gate.approveGrants`와 `answer.*`가 꺼져 있을 때) 허용을 내지 않는다: `PreToolUse`의 `permissionDecision: "allow"`도, `PermissionRequest`의 `decision.behavior: "allow"`도. (D7, D91)
 7. **텔레메트리에 프롬프트·명령 본문을 넣지 않는다.** 길이와 해시까지만.
 8. **UI는 문자열을 HTML로 넣지 않는다.** `dangerouslySetInnerHTML`·`innerHTML` 금지. 트랜스크립트 내용은 신뢰할 수 없는 입력이다.
 9. **UI 모듈의 import/export는 스냅샷 번들러(`src/snapshot/bundle.js`)가 아는 형태만.** 한 줄로 쓴 `import { a } from './x.js';`, `export function`/`const`/`class`. 기본 내보내기와 `export { }`는 쓰지 않는다. (D10)

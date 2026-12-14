@@ -20,11 +20,15 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isSafeId } from '../store/state.js';
 import { ReadOnlyError } from '../store/desk.js';
 import { createAuth, AuthError, ownOrigin, PAGE, HOOK, ANONYMOUS } from './auth.js';
+import { hookKnowsStop } from './routes/desk.js';
+import { WAKE_MIN_CLAUDE } from '../core/version.js';
 
 export const ROUTES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'routes');
 
@@ -35,6 +39,25 @@ const RESCAN_MS = 2000;
 /** The most sessions an overview of some sessions (`?ids=`) answers for; a longer list gets the whole overview. */
 const OVERVIEW_IDS_MAX = 64;
 const LOOPBACK = ['localhost', '127.0.0.1', '[::1]'];
+/** How often the tower asks again whether Claude Code's link handler is registered on this computer (D89). */
+const LAUNCH_LOOK_MS = 5 * 60_000;
+/** What a link handler check may say (src/store/claudeSettings.js deepLinkHandler, I5); anything else is not known. */
+const HANDLER_WORDS = new Set(['registered', 'missing', 'disabled', 'unknown']);
+
+/**
+ * Runs a program as a link handler check asks (I5): the file itself, no shell, with a time limit — its exit status, or a
+ * rejection when it did not start or ran out of time.
+ * @returns {Promise<{status:number}>}
+ */
+function runFile(cmd, args = [], { timeoutMs = 2_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { timeout: timeoutMs, windowsHide: true, shell: false }, (err) => {
+      if (!err) { resolve({ status: 0 }); return; }
+      if (err.killed || typeof err.code !== 'number') { reject(err); return; }
+      resolve({ status: err.code });
+    });
+  });
+}
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.md': 'text/plain; charset=utf-8' };
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
@@ -184,8 +207,12 @@ const worthTelling = (times) => !times || (times & (times - 1)) === 0;
  *   clock: the time used for the limits below (how often an unknown session is looked for), and by an authority made here
  *   log: where the tower's own news goes (a failed scan, an internal error, an alarm): the console unless the caller has a better place
  *   routes: routes added to those of `routesDir` (tests)
+ *   deepLinkHandler: whether Claude Code's link handler is registered on this computer, as
+ *     src/store/claudeSettings.js deepLinkHandler({ env, platform, exists, run }) says it (I5): asked when the tower starts
+ *     and every five minutes, and health carries the last answer (launch.handler, D89). Without one it is not known. The
+ *     tower passes the real one (src/cli/tower.js); a test passes its own (I4).
  */
-export function createTower({ index, state, desk, webDir, token, auth, noAuth = false, allowHosts = [], clock = Date.now, log = (...parts) => console.error(...parts), routes: extra = [], routesDir = ROUTES_DIR }) {
+export function createTower({ index, state, desk, webDir, token, auth, noAuth = false, allowHosts = [], clock = Date.now, log = (...parts) => console.error(...parts), routes: extra = [], routesDir = ROUTES_DIR, deepLinkHandler = null }) {
   const open = noAuth === true || auth === false;
   const door = auth && typeof auth === 'object' ? auth : createAuth({ clock, ...(typeof token === 'string' && token ? { token } : {}) });
   const streams = new Map();            // res → { actor, release }
@@ -196,6 +223,14 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
   // Requests wait for the table. A tower whose routes cannot be built does not start: runTower awaits this before listening.
   const ready = loadRoutes(routesDir).then((loaded) => { table = registry([...loaded, ...extra]); });
   ready.catch(() => {});
+  // Answering on with authentication off: the routes file no answer request then (anything that reaches /api could decide
+  // its own), so the person starting the tower is told both at once (D91).
+  try {
+    const on = state.config().answer;
+    if (open && (on?.questions === true || on?.plans === true || on?.permissions === true)) {
+      log('[centaur] ! answering from the tower is on (answer.*) but authentication is off (--no-auth): no question, plan or permission check is sent to the tower until it runs with authentication — anything that reaches the port could answer them');
+    }
+  } catch { /* an unreadable policy has its own warning */ }
 
   const send = (res, status, body, headers = {}) => {
     const payload = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
@@ -211,6 +246,20 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
   index.on('change', onChange);
   const beat = setInterval(() => broadcast('tick', { at: Date.now() }), 15_000);
   beat.unref?.();
+
+  // Whether Claude Code's link handler is registered on the tower's computer (D89, design-truth §8.3): the handler check
+  // runs a program on Windows (reg.exe, two seconds at most), so it is asked at the start and every five minutes, never per
+  // request, and health says its last answer. The handler is this computer's: a page on another one is told so (`local`).
+  let launchHandler = 'unknown';
+  const lookForHandler = () => {
+    if (typeof deepLinkHandler !== 'function') return;
+    Promise.resolve()
+      .then(() => deepLinkHandler({ env: process.env, platform: process.platform, exists: (p) => { try { return fs.existsSync(p); } catch { return false; } }, run: runFile }))
+      .then((word) => { launchHandler = HANDLER_WORDS.has(word) ? word : 'unknown'; }, () => { launchHandler = 'unknown'; });
+  };
+  lookForHandler();
+  const launchTimer = typeof deepLinkHandler === 'function' ? setInterval(lookForHandler, LAUNCH_LOOK_MS) : null;
+  launchTimer?.unref?.();
 
   /** Ends the streams of whoever `drop` names: a revoked terminal, or everybody after a rotation. They come back with what they hold now. */
   const endStreams = (drop) => {
@@ -229,9 +278,16 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     if (a.what === 'ticket_limit') return `! ${a.limit} tickets were made within ten minutes (the last asked for by ${a.by || '?'}): no more are made until the oldest is ten minutes old. If that was not you, someone holds the access token: rotate it from the page, or stop the tower`;
     if (a.what === 'throttled') return `! ${a.fails} wrong tickets within a minute: tickets nobody was given are refused for a minute`;
     if (a.what === 'rotated') return `! the access token was rotated (${a.by || '?'}): every terminal${a.by === 'page' ? ', and every browser but the one that rotated it,' : ' and every tab'} has to be let in again`;
+    // D92: what the tower cannot prevent, it shows. Both name what was seen and accuse nobody.
+    if (a.what === 'tower_file') return `! another process (pid ${a.pid ?? '?'}, port ${a.port ?? '?'}) wrote this tower's record (tower.json): hooks may be sent to a fake tower, and while answering from the tower is on, a fake tower's answers take effect. The tower wrote its own record back`;
+    if (a.what === 'foreign_answer') return `! a hook applied an answer this tower never gave (${a.kind || '?'}, session ${a.sessionId || '?'}): another process of your user may have posed as the tower. Check that session's last decision in its terminal`;
     return `! ${a.what}`;
   };
+  // What the index finds that the tower did not do — a hook's answer this tower never gave (D92) — is the door's alarm.
+  const onIndexAlarm = (entry) => { try { door.raise?.(entry); } catch { /* not an alarm the door raises */ } };
+  index.on('alarm', onIndexAlarm);
   const offs = [
+    () => index.off('alarm', onIndexAlarm),
     door.on('alarm', (a) => { if (!worthTelling(a.times)) return; broadcast('alarm', a); log(`[centaur] ${said(a)}`); }),
     door.on('revoke', (r) => endStreams((actor) => actor.kind !== 'page' && actor.id === r.id)),
     door.on('rotate', () => endStreams(() => true)),
@@ -302,6 +358,17 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
         // Whether the assisting session is on, and whether this caller could reach its routes (assist.remote): what a
         // page or a cockpit says about it before anyone asks for a preview.
         assist: { enabled: config.assist?.enabled === true, reachable: remoteAllowed('assist.remote', req) },
+        // Which kinds the tower takes for its answer, and how long a hook waits (D91): what the connection sheet and the
+        // composer say. The tower's own reading, one for every reader (D46): with authentication off it files no request
+        // whatever the policy says (no_auth, routes/answer.js), so every kind is off here too — the console says why.
+        answer: { questions: !open && config.answer?.questions === true, plans: !open && config.answer?.plans === true, permissions: !open && config.answer?.permissions === true, timeoutSec: config.answer?.timeoutSec ?? 120 },
+        // Waking a resting session (D93, I4): whether the policy allows it, its window and its limit, how many waiters wait
+        // now, and the Claude Code it needs. Each session's own reading is its row's `wake`.
+        wake: { enabled: config.wake?.enabled === true, windowMinutes: config.wake?.windowMinutes ?? 60, maxSessions: config.wake?.maxSessions ?? 8, waiting: desk.wakeWaiting?.() ?? 0, minClaude: WAKE_MIN_CLAUDE },
+        // Opening a terminal by Claude Code's link (D89, I4): whether this request can only have come from this computer
+        // (a link opens on the computer of the browser that follows it), the tower's platform, the link handler there,
+        // and whether the policy turned it off (terminal.launch "off").
+        launch: { local: loopbackOnly(req), platform: os.platform(), handler: launchHandler, off: config.terminal?.launch === 'off' },
       });
     }
     if (is('GET', 'archive')) return send(res, 200, index.archive());
@@ -319,7 +386,13 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       req.on('close', () => { entry.release(); streams.delete(res); });
       return undefined;
     }
-    if (is('POST', 'presence')) { await readJson(req); desk.markWatching(actor); return send(res, 200, { ok: true }); }
+    if (is('POST', 'presence')) {
+      // A tab in view beats; a hidden one says so only with notifications on (D90), and that beat counts as watching only
+      // under gate.waitForNotified (Desk.watching). A hidden tab without them is not watching: it says nothing.
+      const body = await readJson(req);
+      if (body.hidden === true) { if (body.notify === true) desk.markWatching(actor, { notified: true }); } else desk.markWatching(actor);
+      return send(res, 200, { ok: true });
+    }
     if (is('POST', 'policy', 'ack')) { await readJson(req); policyBaseline = state.configHash(); return send(res, 200, { ok: true }); }
     if (seg[0] !== 'sessions' || !seg[1]) throw new HttpError(404, 'not found');
     const id = requireSession(seg[1]);
@@ -373,7 +446,21 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       const wait = Math.min(MAX_WAIT_MS, Math.max(0, Number(url.searchParams.get('wait') ?? 0) || 0));
       const a = await desk.waitApproval(seg[1], wait);
       if (!a) throw new HttpError(404, 'unknown approval');
-      return send(res, 200, { id: a.id, decision: a.decision, note: a.note });
+      // `stop`: a stop from the tower settled this request (a field of its own, never the note a human writes: C4) and is
+      // still live. The hook that waited on it stops the turn there, and so takes the stop (D85). A stop that has ended
+      // since leaves a plain denial; a hook that does not read `stop` (hookKnowsStop) hears the denial and takes nothing.
+      const taken = a.stopped === true && hookKnowsStop(req.headers) && typeof desk.stopFor === 'function' ? desk.stopFor(a.sessionId, { via: 'approval', agentId: a.agentId }) : null;
+      if (taken) broadcast('change', { ids: [a.sessionId] });
+      // One shape for every kind (C5): the gate's answer as it was with its kind added (an older hook ignores it); an answer
+      // request's with what the hook checks the decision against — the tool call and the input's hash it posted — and what
+      // it builds the answer from: a question's picks, whether a permission's denial also stops the turn (D91).
+      const kind = a.kind ?? 'gate';
+      return send(res, 200, {
+        id: a.id, decision: a.decision, note: a.note, kind, stop: !!taken,
+        ...(kind === 'gate' ? {} : { toolUseId: a.toolUseId ?? null, inputHash: a.inputHash ?? null }),
+        ...(kind === 'question' ? { picks: a.picks ?? null } : {}),
+        ...(kind === 'permission' ? { interrupt: a.interrupt === true } : {}),
+      });
     }
     if (is('POST', 'approval', '*', 'withdraw')) {
       const body = await readJson(req);
@@ -408,6 +495,8 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     if (!remoteAllowed(route.remote, req)) throw new HttpError(403, 'this works only while the tower can be reached from this machine alone', { code: 'loopback_only' });
     const ctx = {
       index, desk, state, auth: door, actor, loopback: loopbackOnly(req), now: () => clock(), policy: () => state.config(),
+      // --no-auth: anything that reaches /api acts as the page, so no request whose decision would grant anything is filed (D91).
+      authOpen: open,
       readJson: (limit) => readJson(req, limit), changed, broadcast, requireSession, knownSession, isSafeId, HttpError, tooLong, log,
     };
     const address = String(req.socket.remoteAddress ?? '').replace(/^::ffff:/i, '');
@@ -471,6 +560,12 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     });
   });
 
+  // Where this tower listens, for the desk: a hook's Answered line must name it to be one of this tower's answers (D92).
+  server.on('listening', () => {
+    const at = server.address();
+    if (at && typeof at === 'object') desk.identify?.({ pid: process.pid, port: at.port, host: at.address });
+  });
+
   return {
     server,
     /** Settles once the routes are loaded; rejects when they cannot be (two routes for one method and path, a broken module). */
@@ -483,6 +578,7 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     clients: () => streams.size,
     close: () => new Promise((resolve) => {
       clearInterval(beat);
+      if (launchTimer) clearInterval(launchTimer);
       index.off('change', onChange);
       for (const off of offs) off();
       for (const [res, s] of streams) { s.release(); res.end(); }

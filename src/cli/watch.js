@@ -9,7 +9,9 @@
 // A request the tower waits on is not in any file this watch reads (D30); the tower's glance (glance.json) says
 // which session waits, by which rule, until when — that much is shown, and decided at the tower. A session it names
 // waits on the human for as long as the glance says so, in the header, the live line and the counts: the cockpit's rule
-// (src/cli/cockpit/footer.js waitingOf), so the two terminals tell one story beside the approval (D46).
+// (src/cli/cockpit/footer.js waitingOf), so the two terminals tell one story beside the approval (D46). A stop the
+// human asked for lives only in the tower's memory too (D85): the glance carries each session's as its detail has it,
+// and a followed session's is told from there — each step once, and once that it is not reaching the session.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,9 +23,10 @@ import { newMemory, observe, liveOf, liveCountsKey } from '../core/feed.js';
 import { isWithin } from '../core/text.js';
 import { writeDemo, startPulse } from '../demo/scenarios.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
-import { liveLine, stateLabel, sinceWords, dur, ago, signalWords, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../web/js/words.js';
+import { liveLine, stateLabel, sinceWords, dur, ago, signalWords, waitingWord, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
 import { readGlance } from '../store/glance.js';
+import { glanceStopOf, glanceKind } from '../core/fleet.js';
 import { linesOf, viewOf, clockMovesAgents } from './lines.js';
 import { UsageError } from './args.js';
 import { remember, KNOWN_MAX } from './cockpit/commands.js';
@@ -31,6 +34,7 @@ import { fit, cells } from './term.js';
 import { createScreen } from './tty/screen.js';
 import { waitingOf, besideContext } from './cockpit/footer.js';
 import { projectsOf, projectsHolding, readingOf, megabytes } from './scope.js';
+import { autoContinueReader } from '../store/claudeSettings.js';
 
 const TICK_MS = 1000;
 /** A session in scope that is neither live nor this recent is not followed (the latest one of the folder always is). */
@@ -66,6 +70,20 @@ export function watchFolder(given, { pathMod = path, here = () => process.cwd() 
  *          now?:()=>number, onStop?:(stop:()=>Promise<void>)=>void, screen?:typeof createScreen}} opts
  *   screen: what draws (tests wrap createScreen to see what was printed)
  */
+/** An answer request's kind in the watch's words (D91), by an explicit map: no key is built. */
+const KIND_WORD = { question: 'f.ans.kind.question', plan: 'f.ans.kind.plan', permission: 'f.ans.kind.permission' };
+/**
+ * The live line's head: how many wait, and the first named by its rule — or, for a request answered from the tower, by its
+ * kind. Gate requests alone are approvals, as before answering; a list with any request answered from the tower is counted
+ * as requests waiting, so a question or a plan is never counted as an approval (K9, N1).
+ */
+export function waitsHead(list) {
+  const kindOf = (w) => (w?.kind && Object.hasOwn(KIND_WORD, w.kind) ? w.kind : null);
+  if (!list.some((w) => kindOf(w))) return t('ck.w.waits', { n: list.length, rule: list[0].rule });
+  const first = kindOf(list[0]);
+  return t('ck.w.waits.ask', { n: list.length, what: first ? t(KIND_WORD[first]) : list[0].rule });
+}
+
 export async function runWatch(opts = {}) {
   setLang(opts.lang ?? process.env.CENTAUR_LANG ?? 'ko');
   if (opts.checks !== undefined && opts.checks !== 'proof' && opts.checks !== 'all') throw new UsageError(`option --checks takes proof or all, not "${opts.checks}"`);
@@ -136,7 +154,7 @@ export async function runWatch(opts = {}) {
       // this folder's and the folders under it (its worktrees) — none there, the nearest folder's above that has some,
       // short of a root (scope.js projectsOf). None found: every one, so a session that starts here later is found too.
       const projects = opts.all ? null : pinned ? projectsHolding(roots, pinned) : projectsOf(roots, cwd);
-      index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), now, uptime: opts.uptime, projects });
+      index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), now, uptime: opts.uptime, projects, autoContinue: autoContinueReader() });
       // While a large read goes on, the live row says what is read rather than nothing.
       if (live) {
         const r = readingOf(roots, { now: now(), days: Number(opts.days ?? 30), projects });
@@ -200,7 +218,8 @@ export async function runWatch(opts = {}) {
       if (followed.has(String(s?.id))) continue;
       const a = (Array.isArray(s?.approvals) ? s.approvals : [])[0];
       const since = (v) => (Number.isFinite(v) ? v : null);
-      if (a) waiting.set(String(s.id), { label: String(s.label ?? ''), why: `${t('sig.approval')} ${String(a.rule ?? '')}`.trim(), since: since(a.since) });
+      // A request answered from the tower is named by its kind, as the status line names it (K9); the gate's by its rule.
+      if (a) waiting.set(String(s.id), { label: String(s.label ?? ''), why: glanceKind(a) ? waitingWord({ kind: glanceKind(a) }) : `${t('sig.approval')} ${String(a.rule ?? '')}`.trim(), since: since(a.since) });
       else if (s.state === 'needs_you') waiting.set(String(s.id), { label: String(s.label ?? ''), why: s.signal?.code ? signalWords(s.signal, now()) : '', since: since(s.since) });
     }
     for (const e of index.entries.values()) {
@@ -227,20 +246,39 @@ export async function runWatch(opts = {}) {
     ...list.flatMap((x, i) => [...(i ? [['dim', ' · ']] : []), ['bold', x.label], ...(x.why ? [['yellow', ` ${x.why}`]] : []),
       ...(x.since !== null && x.since <= now() ? [['dim', ` ${ago(now() - x.since)}`]] : [])])];
 
-  // A request the tower waits on (D30): only what the tower's glance says — the session, the rule, the times — of every
-  // session it names. A followed session's are told as its own; another's count it among the others that wait.
-  let waits = [];                      // [{ sid, rule, since, deadline }] of followed sessions
+  // A request the tower waits on (D30): only what the tower's glance says — the session, the rule or the kind of a request
+  // answered from the tower (a known word: glanceKind, K9), the times — of every session it names. A followed session's are
+  // told as its own; another's count it among the others that wait.
+  let waits = [];                      // [{ sid, rule, kind, since, deadline }] of followed sessions
   const waitsTold = new Set();         // at most KNOWN_MAX: a request adds one (I11)
   const glanceWaits = (sessions) => {
     const list = [];
     for (const s of sessions) {
       for (const a of Array.isArray(s.approvals) ? s.approvals : []) {
-        list.push({ sid: String(s.id), rule: String(a?.rule ?? ''), since: Number.isFinite(a?.since) ? a.since : null, deadline: Number.isFinite(a?.deadline) ? a.deadline : null });
+        list.push({ sid: String(s.id), rule: String(a?.rule ?? ''), kind: glanceKind(a), since: Number.isFinite(a?.since) ? a.since : null, deadline: Number.isFinite(a?.deadline) ? a.deadline : null });
       }
     }
     return list;
   };
   const untilOf = (w) => (w.deadline === null ? [] : [['dim', ' · '], w.deadline > now() ? ['yellow', t('arm.left', { t: dur(w.deadline - now()) })] : ['red', t('arm.over')]]);
+  /**
+   * A waiting request's line, as the attached cockpit says it from the desk's heads (D46, K9): a question or a plan waits to
+   * be answered on the tower's page (ck.answer.page's account), a permission check to be decided at the tower; the gate's by
+   * its rule. An explicit map: no key is built.
+   */
+  const WAIT_LINE = { question: 'ck.w.ask.question', plan: 'ck.w.ask.plan', permission: 'ck.w.ask.permission' };
+  const waitLine = (w) => (w.kind && Object.hasOwn(WAIT_LINE, w.kind) ? t(WAIT_LINE[w.kind]) : t('ck.w.approval', { rule: w.rule }));
+  /**
+   * The stop the tower holds for each session its glance names (D85), held to the glance writer's rule (glanceStopOf: the
+   * file can be planted). This watch's own desk is read-only and holds none, so while a fresh glance names one, it is the
+   * followed session's stop (feed.js tellStop); a glance that names none, or none at all, leaves the detail's.
+   */
+  const glanceStops = (sessions) => {
+    const stops = new Map();
+    for (const s of sessions) { const stop = glanceStopOf(s?.stop); if (stop) stops.set(String(s.id), stop); }
+    return stops;
+  };
+  const stopKey = (stop) => (stop ? [stop.id, stop.status, stop.outcome, stop.unreached, stop.awaiting, stop.agentHits, stop.appliedAt, stop.seenAt].join(',') : '');
 
   let firstLook = true;
   const look = async (changed = []) => {
@@ -268,6 +306,7 @@ export async function runWatch(opts = {}) {
     const glanced = readGlance(home, { now: now() })?.file?.sessions ?? [];
     const asked = glanceWaits(glanced);
     waits = asked.filter((w) => followed.has(w.sid));
+    const stops = glanceStops(glanced);
     for (const [id, f] of followed) {
       const e = index.entries.get(id);
       if (!e) continue;
@@ -275,8 +314,9 @@ export async function runWatch(opts = {}) {
       f.basis = row.status.basis ?? null;
       f.label = row.label;
       f.compaction = row.context?.compaction ?? null;
+      const stop = stops.get(id) ?? null;
       const key = [e.session.rev, row.status.state, row.status.reason, row.status.since, row.evidence, liveCountsKey(row), row.directivesPending,
-        row.attention.map((a) => `${a.code}${a.level}@${a.since}`).join(',')].join('|');
+        row.attention.map((a) => `${a.code}${a.level}@${a.since}`).join(','), stopKey(stop)].join('|');
       const atWork = clockMovesAgents(f.view) && now() - (f.readAt ?? 0) >= AT_WORK_EVERY_MS;
       if (key === f.key && !changed.includes(id) && !atWork) {
         // Nothing new in the story: the live line still follows the clock and the registry.
@@ -288,6 +328,7 @@ export async function runWatch(opts = {}) {
       if (!d) continue;
       f.readAt = now();
       const view = viewOf(d);
+      if (stop) view.stop = stop;
       f.view = view; f.title = view.title;
       f.live = liveOf(view);
       const tag = many ? [tagOf(id, f)] : null;
@@ -312,10 +353,10 @@ export async function runWatch(opts = {}) {
       if (bell) rang = true;
     }
     for (const w of waits) {
-      const key = `${w.sid}|${w.since}|${w.rule}`;
+      const key = `${w.sid}|${w.since}|${w.rule}|${w.kind ?? ''}`;
       if (!remember(waitsTold, key, KNOWN_MAX)) continue;
       const f = followed.get(w.sid);
-      lines.push([...(many && f ? [tagOf(w.sid, f)] : []), ['bold yellow', t('ck.w.approval', { rule: w.rule })], ...untilOf(w)]);
+      lines.push([...(many && f ? [tagOf(w.sid, f)] : []), ['bold yellow', waitLine(w)], ...untilOf(w)]);
       if (bell) rang = true;
     }
     write(lines);
@@ -348,7 +389,7 @@ export async function runWatch(opts = {}) {
     const at = now();
     const all = [...followed.entries()].filter(([, f]) => f.live);
     let pieces;
-    const head = waits.length ? [['bold yellow', `${t('ck.w.waits', { n: waits.length, rule: waits[0].rule })}`], ...untilOf(waits[0]), ['dim', '  │  ']] : [];
+    const head = waits.length ? [['bold yellow', waitsHead(waits)], ...untilOf(waits[0]), ['dim', '  │  ']] : [];
     if (!all.length) pieces = [['dim', t('w.waiting.short')]];
     else if (all.length === 1) pieces = liveOfF(all[0][0], all[0][1], at);
     else {

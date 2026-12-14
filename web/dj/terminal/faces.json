@@ -1,0 +1,123 @@
+{
+ "$comment": "터미널 한 줄 얼굴. 모든 글자는 좁은 너비(East Asian Width N · Na · H)라야 한다 — 모호한 너비(•, ·, ° 같은 것)는 한국어 환경 터미널에서 두 칸으로 그려져 줄이 밀린다. 색은 cast.json 의 캐릭터 theme 색. 빌드가 color_dark · color_light 와 palette 를 더했다. 모두 글자라 그 모드의 모든 테마 바탕 위 4.5:1 이상이다.",
+ "faces": {
+  "gyeot": {
+   "face": "(ᵔᴗᵔ)",
+   "say": "곁에 있어요",
+   "color_dark": "#3c9280",
+   "color_light": "#2c6a5d"
+  },
+  "samgye": {
+   "face": "<(ᵔөᵔ)>",
+   "say": "인삼 하나, 대추 하나",
+   "color_dark": "#dc584c",
+   "color_light": "#ce3528"
+  },
+  "dudeo": {
+   "face": "ᕦ(ᵒᴥᵒ)ᕤ",
+   "say": "크게 파 볼게요",
+   "color_dark": "#a17c64",
+   "color_light": "#6e5443"
+  },
+  "bungeo": {
+   "face": "><(((ᵒ>",
+   "say": "금방 구워요",
+   "color_dark": "#d99a4c",
+   "color_light": "#996321"
+  },
+  "daram": {
+   "face": "(ᵔᴥᵔ)ϕ",
+   "say": "살펴보는 중",
+   "color_dark": "#c4773a",
+   "color_light": "#9f602f"
+  },
+  "somi": {
+   "face": "(ᵕᴗᵕ)*",
+   "say": "가볍게 돌려 봐요",
+   "color_dark": "#f096bb",
+   "color_light": "#d41e69"
+  },
+  "mandu": {
+   "face": "(ᵔᵕᵔ)",
+   "say": "이것저것 다 넣었어요",
+   "color_dark": "#c2ab84",
+   "color_light": "#836a41"
+  },
+  "gotgami": {
+   "face": "(ᵒᴗᵒ)✓",
+   "say": "꼼꼼히 봤어요",
+   "color_dark": "#e2622b",
+   "color_light": "#be4b1a"
+  },
+  "nurungi": {
+   "face": "~(ᵔᴗᵔ)~",
+   "say": "탄 데가 고소해요",
+   "color_dark": "#b47533",
+   "color_light": "#94602a"
+  },
+  "noknogi": {
+   "face": "*(ᵒᴗᵒ)*",
+   "say": "아직 안 녹았어요",
+   "color_dark": "#5fa8d3",
+   "color_light": "#2c75a0"
+  },
+  "neuru": {
+   "face": "@(ᵔᴗᵔ)_",
+   "say": "천천히, 꼭 전해요",
+   "color_dark": "#5d84c2",
+   "color_light": "#34558a"
+  },
+  "kkongi": {
+   "face": "((ᵔᵕᵔ))",
+   "say": "끝까지 챙길게요",
+   "color_dark": "#7a8b2e",
+   "color_light": "#687627"
+  },
+  "bupuri": {
+   "face": "^(ᵒoᵒ)^",
+   "say": "단단히 잠갔어요",
+   "color_dark": "#bf60b2",
+   "color_light": "#9b3f8f"
+  },
+  "danbi": {
+   "face": "(ᵔᴗᵔ)/",
+   "say": "이끌어 볼게요",
+   "color_dark": "#d9577a",
+   "color_light": "#ce2f5a"
+  },
+  "mungchi": {
+   "face": "(-ᴗ-)",
+   "say": "뭉쳐서 가요",
+   "color_dark": "#5884c5",
+   "color_light": "#3f6fb5"
+  },
+  "ttoli": {
+   "face": "(ᵒᴗᵒ)ง",
+   "say": "똑부러지게",
+   "color_dark": "#d39a00",
+   "color_light": "#8e6800"
+  },
+  "boksil": {
+   "face": "U(ᵔᴥᵔ)U",
+   "say": "꼬리 흔드는 중",
+   "color_dark": "#c2793a",
+   "color_light": "#9b612e"
+  },
+  "chorong": {
+   "face": "(ᵒᵕᵒ)✧",
+   "say": "반짝",
+   "color_dark": "#4f9e35",
+   "color_light": "#3e7c29"
+  }
+ },
+ "palette": {
+  "dark": {
+   "faint": "#ada294",
+   "rule": "#ada294"
+  },
+  "light": {
+   "faint": "#6e6458",
+   "rule": "#6e6458"
+  }
+ }
+}

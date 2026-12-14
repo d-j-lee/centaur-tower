@@ -3,6 +3,7 @@
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { Tail } from './tail.js';
@@ -13,20 +14,21 @@ import { envOf, outputBytes, outputOf } from './workspace.js';
 import { intakeApplies } from '../core/intake.js';
 import { createSession, cwdAt, ingestLine, sessionTitle, tally } from '../core/session.js';
 import { buildStory } from '../core/story.js';
-import { backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
+import { TIMING, asRead, backgroundOpen, inferStatus, promptAnswered, tailOpenOf } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
 import { coversTree, evidenceFor, inTree, otherCheckout } from '../core/evidence.js';
 import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
 import { northStarOf } from '../core/northstar.js';
 import { cardNorthStar } from '../core/cardnorth.js';
 import { contextInfo } from '../core/metrics.js';
-import { fleetSince, sinceBaseline, sinceOf } from '../core/flow.js';
+import { fleetSince, sinceBaseline, sinceOf, stopOutcome } from '../core/flow.js';
 import { accountBand } from '../core/fleet.js';
 import { MASK, keptId, redact, sealed } from '../core/redact.js';
 import { NAME_KEEP, asText, baseName, clip, headline, isScratchPath, resolveDots } from '../core/text.js';
 import { normalize } from '../core/normalize.js';
 import { EDIT_TOOLS, filePathOf } from '../core/tools.js';
 import { canonicalPath, inClaudeDir, insideDir, isNetworkPath, maskKindOf, maskValues, policyWhy, rootKind } from '../core/pathpolicy.js';
+import { resting, wakeState } from '../core/wake.js';
 
 const STATE_ORDER = { needs_you: 0, working: 1, your_turn: 2, idle: 3 };
 const HOT_MS = 15 * 60_000;
@@ -51,6 +53,7 @@ const FLEET_SINCE_MS = 24 * 60 * 60_000; // the fleet's jobs: ended work this re
 const FLEET_SESSIONS = 200;              // …sessions listed
 const FLEET_EACH = 50;                   // …ended runs, shells and monitors listed per session, the newest (running and unknown: all)
 const OUTPUTS_SIZED = 16;                // open background shells whose output's size the detail asks the disk for, the newest
+const REGISTRY_CWD_MAX = 4096;           // a registry entry's cwd longer than this is not taken as a folder
 let TEMP = null;
 /** The tower's temp directory as given and as the disk spells it (macOS's /var is /private/var), asked once. */
 const tempDirs = () => (TEMP ??= (async () => {
@@ -120,12 +123,18 @@ function liveFields(sub, meta, status, now) {
  * and the start of the command as it is shown (masked, then cut). Not the working directory or the rest of the command.
  * An export (`centaur snapshot`) drops the human's note as well: only a hand-back's reason leaves this machine.
  */
-function decidedHead(a, show) {
+function decidedHead(a, show, applied = null) {
   const command = asText(show(a.command));
+  const kind = a.kind === 'question' || a.kind === 'plan' || a.kind === 'permission' ? a.kind : null;
   return {
     id: a.id ?? null, sessionId: a.sessionId ?? null, tool: a.tool ?? null, rule: a.rule ?? null,
+    // An answer request (D91): its kind and the tool call it answered, and whether the hook's own line says it applied this
+    // tower's decision (`applied`, D46: the index judges, every screen says it). None of it for the gate's: as it was.
+    ...(kind ? { kind, toolUseId: a.toolUseId ?? null, applied: applied === true, ...(kind === 'permission' ? { interrupt: a.interrupt === true } : {}) } : {}),
     decision: a.decision ?? null, decidedBy: a.decidedBy ?? null, requestedAt: a.requestedAt ?? null, decidedAt: a.decidedAt ?? null,
     grants: a.grants === true || a.grants === false ? a.grants : null,
+    // A deny a stop from the tower settled (D85): a field of its own, never the note (C4).
+    stopped: a.stopped === true,
     head: clip(command, APPROVAL_HEAD), length: command.length, lines: command ? command.split('\n').length : 0,
     why: clip(asText(show(a.why)), APPROVAL_WORDS) || null, note: clip(asText(show(a.note)), APPROVAL_WORDS) || null,
   };
@@ -297,8 +306,89 @@ function agentFiles(dir) {
   return out;
 }
 
-const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null, version: null });
+/**
+ * The telemetry lines the tower's own code writes beside Claude Code's hook events (D86): a stop it carried out
+ * (`Stopped`), an answer it handed over (`Answered`), a waiter's phase (`Wait`). They are no hook event of Claude
+ * Code's, so they are read and folded like any line but not counted: hook.count and hook.last — "the hooks run", the
+ * info row's last hook — are Claude Code's alone. Because hook.count does not move for them, whatever one of them is
+ * folded into must enter signature() of its own, or no view hears of it.
+ */
+export const SYNTHETIC_EVENTS = new Set(['Stopped', 'Answered', 'Wait']);
+/**
+ * A session's hook state. Beside the permission prompts: the MCP input waits per scope (`elicit`, from Notification's
+ * elicitation types; `elicitSince` the oldest open), the last quota notification (`quota`: {kind, ts}), when the main
+ * turn was last interrupted (`interruptedAt`) and when the tower last stopped it (`stoppedAt`, from its own Stopped line)
+ * (D86). Telemetry is written by anything local (D16): all of it is shown and inferred from, never trusted to decide.
+ */
+const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null, version: null, elicit: new Map(), elicitSince: null, quota: null, interruptedAt: null, stoppedAt: null,
+  priorMode: null, moves: [], moveN: 0, answered: [], answeredN: 0, wait: null, woke: [] });
+/**
+ * The directive ids a session's wake waiters said they woke with (their Wait lines, phase `woke`), the newest kept: read
+ * by the confirmation of a wake (Index.observeWake) — all of them, not only the last line's, since the next Stop's waiter
+ * writes its `armed` line right after a short woken turn (review-wake 6). Telemetry anyone local may write (D16): it
+ * only keeps a handed directive from being called unconfirmed.
+ */
+const WOKE_KEEP = 64;
+const WOKE_ID = /^[A-Za-z0-9_.-]{1,128}$/;
+/** A prompt record whose words open with the wake's header is a woken turn, not the human's prompt (I6, design-wake §6.3(3)). */
+/**
+ * The events after which a session has gone on from an answer request it showed (D91), kept in the order they came
+ * (`moves`: {n, scope, kind}) and never timed — the desk's clock and the hooks' are not compared (settleElsewhere):
+ * - MOVES_SCOPE, in its scope ('scope'): a tool batch ended, the turn ended, a prompt came. A permission check of that
+ *   scope was answered elsewhere.
+ * - MOVES_ALL, in the main scope ('all'): an interrupt moves every scope's permission check, a subagent's included.
+ *   Whether a background subagent outlives an Esc and goes on to raise a prompt is not measured (D60): settling its check
+ *   errs toward the terminal and grants nothing (S3, lead decision). A subagent's own interrupt moves nothing.
+ * - SESSION_ENDS, in the main scope ('end'): the session's end, a new process (a SessionStart that is no compaction), a
+ *   failed turn. Every waiting request of the session ended with nobody answering it, a question's and a plan's too
+ *   (ENDED: settled 'ended', never 'elsewhere').
+ * The first move after a request was filed that reaches it says how the request ended (noteAnswers).
+ */
+const MOVES_SCOPE = new Set(['PostToolBatch', 'UserPromptSubmit', 'Stop']);
+const MOVES_ALL = new Set(['Interrupt']);
+const SESSION_ENDS = new Set(['StopFailure', 'SessionEnd', 'SessionStart']);
+/** The moves a session's hook state keeps, the newest: far more than come between two looks while a request waits. */
+const MOVES_KEEP = 64;
+/** The Answered lines a session's hook state keeps, the newest (each is read once by noteAnswers). */
+const ANSWERED_KEEP = 64;
+const ANSWER_KINDS = new Set(['question', 'plan', 'permission']);
+/** The outcomes of an Answered line after which the hook wrote the tower's decision into Claude Code's answer (D92). */
+const APPLIED = new Set(['answer', 'approve', 'reject', 'allow', 'deny']);
+const MODE_WORD = /^[A-Za-z]{1,20}$/;
+/** "Every address", and the one a hook on this machine reaches it by (src/cli/tower.js WILDCARDS); no address is loopback. */
+const WILD = { '0.0.0.0': '127.0.0.1', '::': '::1' };
+const reachedAt = (host) => (typeof host === 'string' && net.isIP(host) ? WILD[host] ?? host : '127.0.0.1');
+/** The hook state's last Answered line as a detail carries it: {n, id, kind, outcome, ts}, or null when none was read. */
+const lastAnsweredOf = (hook) => {
+  const l = hook.answered.at(-1);
+  return l ? { n: l.n, id: l.id, kind: l.kind, outcome: l.outcome, ts: l.ts } : null;
+};
+/** The Notification types that open and close an MCP server's request for input (hooks.md, document grade). */
+const ELICIT_OPEN = new Set(['elicitation_dialog', 'elicitation_url_dialog']);
+const ELICIT_CLOSE = new Set(['elicitation_complete', 'elicitation_response']);
+/** The Notification types of Claude Code's own wait for a usage limit to lift, and the word each is kept as (D87). */
+const QUOTA = { quota_auto_resume_fired: 'fired', quota_auto_resume_stale: 'stale', quota_auto_resume_disabled: 'disabled' };
 const HOOK_VERSION_KEEP = 40;
+/** How long after a stop ended by a hook's report the index still looks for the rest that would show it (a turn whose tail stays open shows none). */
+const SEEN_WINDOW_MS = 15 * 60_000;
+/**
+ * How long the main turn must be seen at rest before that rest ends a live stop, armed or taken by a hook (C19). The
+ * turn's last answer is written before its Stop hook asks the tower; a rest the index happens to see in between would end
+ * the stop and let the Stop hand out an item the human's stop was to hold — a now item, which the hook answers with a
+ * block, and the stopped turn goes on. The hook's own budget at Stop is a few seconds (HTTP_TIMEOUT_MS).
+ */
+const STOP_REST_GRACE_MS = 10_000;
+/**
+ * The reported ends of a turn after which a rest the index sees is that turn's: a Stop, an interrupt. After the human's
+ * next prompt or a new process, a rest is another turn's; after the clock ran out, nothing ties one to the stop.
+ */
+const SEEN_ENDS = new Set(['stop', 'interrupt']);
+/**
+ * Whether a status is a rest the transcript or the process shows (C19, D85): the human's turn — a closed turn in the
+ * transcript, or the registry's word — or idle, but not the idle inferred from an open tail gone quiet (`abandoned`):
+ * that is also a call to the model that takes longer than two minutes.
+ */
+const shownAtRest = (status) => status?.state === 'your_turn' || (status?.state === 'idle' && status.reason !== 'abandoned');
 /**
  * The session models whose story and sorted file list a detail keeps (storyOf, filesOf): the last ones looked at. What
  * reads a detail of this index: the page, for the session it opens (and its flow, jobs and workspace routes); a cockpit
@@ -341,14 +431,37 @@ const sameState = (a, c) => a.ok === c.ok && a.ms === c.ms && a.exit === c.exit 
  * reads by (Index#sealed) — a subagent's id names one of the session's subagents, which are kept under it.
  */
 function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
-  hook.count += 1;
+  const counted = !SYNTHETIC_EVENTS.has(ev?.event);
+  if (counted) hook.count += 1;
   // Times and sizes from the spool are compared and divided by in every view: a number, or not used.
   const ts = num(ev.ts) ?? hook.last?.ts ?? 0;
-  hook.last = { event: show(ev.event), ts };
+  if (counted) hook.last = { event: show(ev.event), ts };
   const scope = seal(short(ev.agent_id)) || 'main';
+  const main = !ev.agent_id;
+  const move = MOVES_SCOPE.has(ev.event) ? 'scope' : main && MOVES_ALL.has(ev.event) ? 'all'
+    : main && SESSION_ENDS.has(ev.event) && !(ev.event === 'SessionStart' && ev.source === 'compact') ? 'end' : null;
+  if (move) {
+    hook.moveN += 1;
+    hook.moves.push({ n: hook.moveN, scope, kind: move });
+    if (hook.moves.length > MOVES_KEEP) hook.moves.shift();
+  }
   switch (ev.event) {
     case 'PreToolUse':
       if (ev.tool_use_id) { hook.pre.set(ev.tool_use_id, { name: ev.tool_name, hash: ev.input_hash ?? null, scope }); if (hook.pre.size > 64) hook.pre.delete(hook.pre.keys().next().value); }
+      // The last permission mode the main turn ran under that was not plan mode: what an approved plan's card says it may
+      // return to (review: the mode after a PreToolUse-path approval is not documented). A word, or nothing.
+      if (scope === 'main' && typeof ev.mode === 'string' && MODE_WORD.test(ev.mode) && ev.mode !== 'plan') hook.priorMode = ev.mode;
+      break;
+    // The tower's own line of an answer a hook handed over or tried to (D91): what it says is read by noteAnswers, against the desk (D92).
+    case 'Answered':
+      hook.answeredN += 1;
+      hook.answered.push({
+        n: hook.answeredN, ts, scope, kind: ANSWER_KINDS.has(ev.kind) ? ev.kind : null, outcome: typeof ev.outcome === 'string' ? ev.outcome.slice(0, 20) : null,
+        id: typeof ev.id === 'string' ? ev.id.slice(0, 128) : null,
+        towerPid: Number.isInteger(ev.towerPid) ? ev.towerPid : null, towerPort: Number.isInteger(ev.towerPort) ? ev.towerPort : null,
+        towerHost: typeof ev.towerHost === 'string' ? ev.towerHost.slice(0, 64) : null, towerNonce: typeof ev.towerNonce === 'string' ? ev.towerNonce.slice(0, 128) : null,
+      });
+      if (hook.answered.length > ANSWERED_KEEP) hook.answered.shift();
       break;
     case 'PermissionRequest': {
       const match = [...hook.pre].reverse().find(([, p]) => p.name === ev.tool_name && p.scope === scope && (!ev.input_hash || p.hash === ev.input_hash));
@@ -357,6 +470,9 @@ function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
     }
     case 'Notification':
       if (ev.notification_type === 'permission_prompt' && ![...hook.perms.keys()].some((k) => !k.startsWith('ask:'))) hook.perms.set(`ask:${scope}`, { ts, scope });
+      else if (ELICIT_OPEN.has(ev.notification_type)) { if (!hook.elicit.has(scope)) hook.elicit.set(scope, ts); }
+      else if (ELICIT_CLOSE.has(ev.notification_type)) hook.elicit.delete(scope);
+      else if (Object.hasOwn(QUOTA, ev.notification_type ?? '')) hook.quota = { kind: QUOTA[ev.notification_type], ts };
       break;
     case 'PostToolUse': case 'PostToolUseFailure': case 'PermissionDenied': case 'PostToolBatch': {
       const ids = ev.tool_use_ids ?? (ev.tool_use_id ? [ev.tool_use_id] : []);
@@ -364,12 +480,33 @@ function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
       // A prompt that could not be tied to a tool call is cleared by anything finishing in the same scope.
       if (!answered && ![...hook.perms.keys()].some((k) => !k.startsWith('ask:'))) hook.perms.delete(`ask:${scope}`);
       for (const id of ids) hook.pre.delete(id);
+      // A tool finished in this scope: the MCP input it waited on was given.
+      hook.elicit.delete(scope);
       break;
     }
-    case 'UserPromptSubmit': case 'Stop': if (!ev.agent_id) hook.perms.clear(); break;
+    case 'UserPromptSubmit': case 'Stop': if (!ev.agent_id) { hook.perms.clear(); hook.elicit.delete(scope); } break;
+    // The turn ended on an API error: whatever it waited on in the main scope is over with it.
+    case 'StopFailure': if (!ev.agent_id) { hook.perms.clear(); hook.elicit.delete(scope); } break;
+    // The main turn was interrupted (Esc, a denial, a rewind): its prompts and waits go with it.
+    case 'Interrupt': if (!ev.agent_id) { hook.interruptedAt = ts; hook.perms.clear(); hook.elicit.clear(); } break;
+    // A wake waiter's phase (its own line, D93): the last one, and the ids of every wake it reported.
+    case 'Wait':
+      hook.wait = { phase: typeof ev.phase === 'string' ? ev.phase.slice(0, 20) : null, ts };
+      if (ev.phase === 'woke' && Array.isArray(ev.ids)) {
+        for (const id of ev.ids.slice(0, WOKE_KEEP)) if (typeof id === 'string' && WOKE_ID.test(id) && !hook.woke.includes(id)) hook.woke.push(id);
+        if (hook.woke.length > WOKE_KEEP) hook.woke.splice(0, hook.woke.length - WOKE_KEEP);
+      }
+      break;
+    // The tower stopped a turn (its own line, D85): the main one is kept; one at a permission check answered that
+    // check — with a denial — so the prompt of that scope is not left open waiting for the terminal.
+    case 'Stopped':
+      if (!ev.agent_id) hook.stoppedAt = ts;
+      if (ev.via === 'PermissionRequest') for (const [key, p] of hook.perms) if (p.scope === scope) hook.perms.delete(key);
+      break;
     case 'SessionEnd': hook.perms.clear(); hook.endedAt = ts; break;
     case 'SessionStart':
       hook.endedAt = null;
+      if (!ev.agent_id) { hook.interruptedAt = null; hook.quota = null; }
       // Which hooks started the session (`v`, D62): shown, never decided by — telemetry is written by anything local (D16).
       // None from a hook older than the report.
       if (!ev.agent_id) hook.version = typeof ev.v === 'string' && ev.v ? clip(asText(show(ev.v)), HOOK_VERSION_KEEP) || null : null;
@@ -377,13 +514,20 @@ function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
     default: break;
   }
   hook.permissionSince = hook.perms.size ? Math.min(...[...hook.perms.values()].map((p) => p.ts)) : null;
+  hook.elicitSince = hook.elicit.size ? Math.min(...hook.elicit.values()) : null;
 }
 
 export class Index extends EventEmitter {
   /**
    * @param {{roots:string[], state:import('./state.js').State, desk?:Desk, now?:()=>number, recentDays?:number,
    *          isAlive?:(pid:number)=>boolean, procStartOf?:(pid:number)=>string|null, pidNamespace?:()=>string|null,
-   *          uptime?:(()=>number)|null, mask?:((value:any)=>any)|null, projects?:((name:string)=>boolean)|null}} o
+   *          uptime?:(()=>number)|null, mask?:((value:any)=>any)|null, projects?:((name:string)=>boolean)|null,
+   *          autoContinue?:((cwd:string|null, root:string)=>boolean|null)|null}} o
+   *   autoContinue: whether Claude Code continues by itself once a usage limit lifts, for a session started where `cwd`
+   *   is and found under the config root `root` (Claude Code's autoContinueAtUsageLimit as its settings files say — the
+   *   user's are that root's: src/store/claudeSettings.js autoContinueReader, given as it is, D87). Asked only of a
+   *   session a usage limit stopped (autoContinueOf).
+   *   Without it nobody here knows (null).
    *   projects: which project folders (`projects/<name>`, by name) are discovered; null for every one. A `watch` pane
    *   reads only its folder's (src/cli/scope.js projectsOf): the tower and the page read every one.
    *   uptime: seconds since the machine whose process table `isAlive` reads was booted. With it, a pid
@@ -396,8 +540,9 @@ export class Index extends EventEmitter {
    *   session names read here, a pinned north star, a raw record — is masked before it is cut, so
    *   that no cut can leave part of a secret behind. The live tower passes none.
    */
-  constructor({ roots, state, desk, now = Date.now, isAlive = pidAlive, procStartOf: startOf = procStartOf, pidNamespace: namespace = pidNamespace, uptime, recentDays = 30, mask = null, projects = null }) {
+  constructor({ roots, state, desk, now = Date.now, isAlive = pidAlive, procStartOf: startOf = procStartOf, pidNamespace: namespace = pidNamespace, uptime, recentDays = 30, mask = null, projects = null, autoContinue = null }) {
     super();
+    this.autoContinue = typeof autoContinue === 'function' ? autoContinue : null;
     this.roots = roots;
     this.projects = typeof projects === 'function' ? projects : null;
     this.mask = mask;
@@ -422,6 +567,7 @@ export class Index extends EventEmitter {
     this.editsReading = new Map();       // fileEdits: the readings running, by (session, path, env)
     this.hookErrorsBase = this.hookErrorsLook();   // the hooks' error log as it was when this index started
     this.hookErrorsSaid = false;                     // …and whether the rows said it grew, as the last scan saw it
+    this.wakeSaid = null;                            // what the policy said of waking, as the last tick saw it (wakeWord)
     // What the clock does not change, built once per revision of what it is read from (D68): by session model
     // (a transcript read again from its start is a new model, whatever its revision), and how often each was built. A
     // detail's story and file list are kept for the last sessions looked at (Recent); what every row reads (the work,
@@ -431,6 +577,9 @@ export class Index extends EventEmitter {
     this.models = new WeakMap();         // session model → its number here, for a key that tells two models apart
     this.modelCount = 0;
     this.reading = crypto.randomBytes(4).toString('hex');   // this index's own: a revision it hands out is never another's
+    // Whether the first scan is done: an Answered line read before then was written before this tower ran, and is not this
+    // tower's to judge (noteAnswers, D92).
+    this.scanned = false;
     this.builds = { story: 0, work: 0, evidence: 0, files: 0, since: 0 };
   }
 
@@ -493,7 +642,8 @@ export class Index extends EventEmitter {
    * runs' readings, which the key holds. Its evidence as it stood then is a walk of the whole history.
    */
   sinceFor(e, jobs, memo) {
-    const baseline = sinceBaseline(e.seen, e.session);
+    // The human's last prompt, not a woken turn's words (humanPromptTs, I6): one reading of it on every surface (lesson 9).
+    const baseline = sinceBaseline(e.seen, { lastPromptTs: this.humanPromptTs(e) });
     let key = `${memo.key}|${baseline}|`;
     for (const r of Array.isArray(jobs?.runs) ? jobs.runs : []) key += `${r?.status}:${r?.endTs ?? ''},`;
     if (e.sinceMemo?.key === key) return e.sinceMemo.value;
@@ -636,11 +786,21 @@ export class Index extends EventEmitter {
     for (const root of this.roots) {
       const dir = path.join(root, 'sessions');
       if (!fs.existsSync(dir)) continue;
+      // A root is checkable only if all of it was read: a folder that does not list, or an entry that does not read as
+      // one (torn mid-write, in a form not seen here, or not readable by this process), may be a running session's own,
+      // and then a missing entry proves nothing gone. An entry listed and then gone before it is read (ENOENT) is a
+      // session that just ended and removed it: that is a missing entry like any other, not one that did not read.
+      let listed;
+      try { listed = fs.readdirSync(dir, { withFileTypes: true }); } catch { this.registryRoots.set(root, false); continue; }
       let checkableRoot = true;
-      for (const d of listDir(dir)) {
+      for (const d of listed) {
         if (!d.name.endsWith('.json')) continue;
-        const r = obj(readJson(path.join(dir, d.name)));
-        if (typeof r.sessionId !== 'string' || !r.sessionId) continue;
+        let text;
+        try { text = fs.readFileSync(path.join(dir, d.name), 'utf8'); } catch (err) { if (err?.code !== 'ENOENT') checkableRoot = false; continue; }
+        let parsed = null;
+        try { parsed = JSON.parse(text); } catch { /* torn mid-write: read below as an entry that does not read */ }
+        const r = obj(parsed);
+        if (typeof r.sessionId !== 'string' || !r.sessionId) { checkableRoot = false; continue; }
         const pid = Number.isInteger(r.pid) && r.pid > 0 ? r.pid : null;
         // An entry from another pid namespace cannot be checked here. Where this process has no
         // namespace to compare (no /proc: Windows, macOS), any entry written inside Linux is one of those.
@@ -649,9 +809,10 @@ export class Index extends EventEmitter {
         const startedAt = num(r.startedAt) ?? 0;
         let alive = null;
         let checked = true;
-        if (foreign) checkableRoot = false;
+        // No pid to check (none, or not written as a number) is an entry that cannot be checked, like a foreign one.
+        if (foreign || pid === null) checkableRoot = false;
         else {
-          alive = pid !== null && this.isAlive(pid);
+          alive = this.isAlive(pid);
           const started = alive && r.procStart != null ? this.procStartOf(pid) : null;
           if (started != null && String(started) !== asText(r.procStart)) alive = false;   // the pid was reused by another process
           else if (alive && started == null && bootedAt !== null) {
@@ -660,7 +821,11 @@ export class Index extends EventEmitter {
             else checked = false;                                                           // …and otherwise nobody can tell
           }
         }
-        const entry = { pid, status: this.kept(r.status) || null, waitingFor: this.kept(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (this.shown(r.name) || null), kind: this.kept(r.kind) || null, alive, checked, startedAt, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt), liveSince: alive === true ? startedAt : null };
+        // `cwd`: the folder the process runs in, as written (GROUND-TRUTH §2, the registry) — never shown, only the folder
+        // Claude Code's project settings are asked of (autoContinueOf, D87); a path longer than any folder is no folder.
+        const cwd = typeof r.cwd === 'string' && r.cwd && r.cwd.length <= REGISTRY_CWD_MAX ? r.cwd : null;
+        // `version`: the Claude Code the process runs (GROUND-TRUTH §1, the registry) — what a wake is judged by (D93).
+        const entry = { pid, status: this.kept(r.status) || null, waitingFor: this.kept(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (this.shown(r.name) || null), kind: this.kept(r.kind) || null, alive, checked, startedAt, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt), liveSince: alive === true ? startedAt : null, cwd, version: this.kept(r.version, 40) || null };
         const prev = this.registry.get(r.sessionId);
         const kept = !prev || rank(entry) > rank(prev) || (rank(entry) === rank(prev) && entry.startedAt > prev.startedAt) ? entry : prev;
         // More than one live process can hold a session (a second `--resume` while the first still runs).
@@ -749,8 +914,13 @@ export class Index extends EventEmitter {
       .sort((a, b) => Number(a.id) - Number(b.id));
     e.tasks = tasks.length ? tasks : null;
     try {
+      const first = !e.events;
       e.events ??= new Tail(this.state.eventsFile(e.id));
-      await e.events.readNew((text) => { try { foldHookEvent(e.hook, JSON.parse(text), (v) => this.shown(v), (v) => this.sealed(v)); } catch { /* skip a torn line */ } }, () => { e.hook = newHook(); });
+      await e.events.readNew((text) => { try { foldHookEvent(e.hook, JSON.parse(text), (v) => this.shown(v), (v) => this.sealed(v)); } catch { /* skip a torn line */ } }, () => { e.hook = newHook(); e.answersRead = 0; });
+      // The Answered lines already in the file when this tower first reads it are an earlier run's, whenever that read
+      // comes — a session found after the first scan, an archived one resumed: only noted (noteAnswers, D92). A line
+      // this run's hooks write comes after it: a hook files its request first, and the tower reads the session then.
+      if (first) e.answersRead = e.hook.answeredN;
       e.seen = num(this.state.seen(e.id)) ?? 0;
     } catch { /* an id that is not safe as a file name simply has no tower-side state */ }
     if (e.session.deliveredDirectives.size) this.desk.observeDelivered(e.id, e.session.deliveredDirectives);
@@ -766,8 +936,10 @@ export class Index extends EventEmitter {
     const intents = e.session.intents;
     if (e.prompted > intents.length) e.prompted = 0;                   // the transcript was read again from the start
     if (e.prompted === intents.length || typeof this.desk.observePrompts !== 'function') { e.prompted = intents.length; return; }
+    // A woken turn's words are no intent of the human's (normalize marks them, I6): the chain counts from the human's last one.
     const fresh = intents.slice(Math.max(e.prompted, intents.length - PROMPTS_OBSERVED)).map((i) => ({ text: i.text, ts: i.ts }));
     e.prompted = intents.length;
+    if (!fresh.length) return;
     try { this.desk.observePrompts(e.id, fresh); } catch { /* the desk's own failure is its own: reading goes on */ }
   }
 
@@ -796,6 +968,52 @@ export class Index extends EventEmitter {
   }
 
   /**
+   * Has the session's tower-side events file changed since it was last read? Asked of a cold session only where a hook's
+   * report can still change what it shows (reportsMatter): one stat for such a session, none for any other (D86).
+   * Claude Code's quota notice comes at the reset of a usage limit, after a quiet wait longer than HOT_MS; an MCP
+   * server's dialog or an interrupt can come after a long quiet tool, and a subagent's permission prompt or its MCP
+   * server's dialog while the subagent or background work is still at it, though the main turn is long over — each with
+   * nothing new in the main transcript. So can the report that ends a stop's turn (D85).
+   */
+  eventsMoved(e, now) {
+    if (!e.events || !this.reportsMatter(e, now)) return false;
+    try { const st = fs.statSync(e.events.file); return st.size !== e.events.size || st.mtimeMs !== e.events.mtime; } catch { return false; }
+  }
+
+  /**
+   * Whether a report of the session's hooks can change what it shows (D86), as cheaply as the session model tells it: its
+   * process is not known gone, and it has a usage-limit stop whose wait is not over — the stop src/core/status.js reads,
+   * until it rests twelve hours after the reset (rate_limited, resuming, limit_lifted: a quota notice, D87) — or an open
+   * tail of a turn (the tail status.js reads, within the blocked window: interrupted, maybe_blocked, an MCP dialog), or an
+   * MCP dialog open, or work a subagent still does (written within the parking threshold) or the background still does
+   * (launched within it) — a subagent's permission prompt or MCP dialog — or a stop that is live or still awaited (D85).
+   */
+  reportsMatter(e, now) {
+    if (this.aliveOf(e) === false) return false;
+    const s = e.session;
+    const last = s.last ?? {};
+    const limit = last.kind === 'assistant' && last.rateLimited === true && s.rateLimit ? s.rateLimit : null;
+    if (limit && now - Math.max(s.lastTs ?? 0, Number.isFinite(limit.resetsAt) ? limit.resetsAt : 0) < TIMING.parkMs) return true;
+    if (tailOpenOf(s) && now - (s.lastTs ?? 0) < TIMING.blockedMs) return true;
+    if (e.hook.elicitSince !== null) return true;
+    // A subagent's permission prompt or its MCP server's dialog comes on this session's events with nothing new in the main
+    // transcript, whose turn may be long over (D86): watched while a subagent is not done (the ones agentsMoved() looks
+    // at) and has written within the parking threshold, or background work is open as status.js counts it with no live
+    // process to ask (backgroundOpen: launched within the parking threshold). A subagent asks as it goes, right after its
+    // last record, so the bound loses no prompt — and a crashed session whose subagent never finished costs no events stat
+    // after it. Its own transcript is still stat'ed on every full scan (agentsMoved, which no bound may take: a subagent's
+    // tool can run longer than twelve hours and then write), so what it writes later is read. Its last activity is its
+    // records' time, the file's only where no record carries one (as status.js reads the main transcript). A session with
+    // a live registry entry is hot and never asked this.
+    const quietSince = (a) => a.session.lastTs ?? a.tail.mtime ?? 0;
+    for (const a of e.agents.values()) if (agentState(a.session, now) !== 'completed' && now - quietSince(a) < TIMING.parkMs) return true;
+    const open = (b) => b.endTs === null && backgroundOpen(b.startTs, { now });
+    if (s.background.some(open) || s.agents.some((a) => a.background === true && open(a))) return true;
+    const stop = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
+    return !!stop && (stop.status === 'armed' || stop.status === 'applied' || this.awaiting(e));
+  }
+
+  /**
    * refreshEntry() for callers that have other sessions to think of: a failure is recorded on the
    * entry — and cleared by the next refresh that works — instead of ending the scan for everyone.
    */
@@ -815,7 +1033,257 @@ export class Index extends EventEmitter {
     const listed = this.desk.listDirectives(e.id);
     const directives = (Array.isArray(listed) ? listed : []).map((d) => asText(obj(d).status)[0] ?? '-').join('');
     const pin = obj(this.desk.northStar(e.id));
-    return [e.session.rev, agents, r?.status, r?.alive, r?.checked, r?.updatedAt, e.hook.count, tasks, num(this.desk.approvalsFor(e.id)) ?? 0, e.seen, num(pin.updatedAt) ?? '', pin.confirmed === true, directives, e.stub, e.error, e.runs.signature(), e.intakeStamp ?? ''].join('|');
+    // With no entry of its own, a session's alive (aliveOf) turns from false to null when its root comes to hold what
+    // cannot be checked here — another pid namespace's entry, one that does not read — and back when that goes: the
+    // direction in which a view left behind would call a running session closed (H7). A registry folder that appears
+    // only tells more (null to false; the view catches up at the session's next change), and Claude Code does not
+    // remove it.
+    const unchecked = !r && this.registryRoots.get(e.root) === false;
+    // What the tower's own lines fold (SYNTHETIC_EVENTS: not counted in hook.count) enters here by itself: a Stopped
+    // line moves stoppedAt and may close a permission prompt. The desk's stop, and what the index sees of it, too (D85).
+    const gave = typeof this.desk.lastGaveBack === 'function' ? this.desk.lastGaveBack(e.id) ?? '' : '';
+    return [e.session.rev, agents, r?.status, r?.alive, unchecked, r?.checked, r?.updatedAt, e.hook.count, tasks, num(this.desk.approvalsFor(e.id)) ?? 0, e.seen, num(pin.updatedAt) ?? '', pin.confirmed === true, directives, e.stub, e.error, e.runs.signature(), e.intakeStamp ?? '',
+      e.hook.stoppedAt ?? '', e.hook.permissionSince ?? '', gave, this.stopSignature(e), e.appliedN ?? 0, e.hook.answeredN,
+      // The desk's wake for it (D93): armed, closed, its window or its polls gone quiet — never a poll (review-wake 15).
+      typeof this.desk.wakeSignature === 'function' ? this.desk.wakeSignature(e.id) : ''].join('|');
+  }
+
+  /** The desk's stop for this session as a view shows it, folded into a word for signature(). */
+  stopSignature(e) {
+    const s = typeof this.desk.stopOf === 'function' ? obj(this.desk.stopOf(e.id)) : {};
+    return s.id ? [s.id, s.status, s.appliedAt !== null, s.agentHits, s.seenAt !== null, this.unreached(e), this.awaiting(e)].join(',') : '';
+  }
+
+  /**
+   * The model messages of the session's main transcript so far: one per call to the model, however many records it
+   * was written in. Each tool batch is one, and so is a turn's last answer. Counted, not timed: the desk's clock and the
+   * transcript's are never compared (D85 unreached).
+   */
+  batchesOf(e) { return num(e.session.usage?.messages) ?? 0; }
+
+  /**
+   * What the index tells the desk of a session a stop was asked for, and the marks unreached() counts from (D85): the
+   * model messages there were when it first saw the stop armed, when it last saw it armed, and from when a hook took it
+   * — as near as the index knows: when it last saw it armed before that, so that the calls between count as after.
+   * While a stop is live — or a hook's report ended one it took, unseen — a main turn shown at rest tells the desk the
+   * turn is over (restSeen, C19), and seen as stopped only when the transcript shows at most one call to the model after
+   * the hook took it: more, and the session went on — a report anyone could send applied it, or the session did not
+   * honour it — so it ends unconfirmed and still not reached (review 2). The calls are counted from the take to the look
+   * that sees the rest, whatever ended the stop meanwhile: any look that shows more than one marks the stop run-on for
+   * good, so that a Stop report sent before the session runs on (anyone may send one, D16) cannot hide the calls after it.
+   * Only a Stop or an interrupt leaves a stop to be seen (SEEN_ENDS), so a human's next turn counts only when its calls
+   * come before the index's look — and then it says unconfirmed, never stopped. A live stop, armed or taken, ends at a
+   * rest only once the rest has lasted STOP_REST_GRACE_MS: the turn's own Stop hook asks first. A call to the model while
+   * it is armed is the main turn seen at work, which a prompt does not end (Desk.noteActive, review 3).
+   * Called after each refresh of the entry and on every scan; it costs a status only while such a stop is there, and for
+   * one already ended only while it could still be seen. `grace: false` (restSeenNow) skips the grace: for when the
+   * turn's own Stop can no longer come first. @returns {boolean} whether the stop changed
+   */
+  noteStop(e, { grace = true } = {}) {
+    const s = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
+    if (!s) return false;
+    const live = s.status === 'armed' || s.status === 'applied';
+    const unseen = s.status === 'ended' && s.appliedAt !== null && s.seenAt === null && SEEN_ENDS.has(s.endedBy);
+    if (!live && !unseen) return false;
+    const n = this.batchesOf(e);
+    if (e.stopMark?.id !== s.id) e.stopMark = { id: s.id, armed: n, lastArmed: n, applied: null, ranOn: false, restAt: null };
+    const mark = e.stopMark;
+    if (s.status === 'armed') {
+      mark.lastArmed = n;
+      if (n > mark.armed && s.activeSeen === false && typeof this.desk.noteActive === 'function') this.desk.noteActive(e.id);
+    }
+    if (s.appliedAt !== null && mark.applied === null) mark.applied = mark.lastArmed;
+    const since = mark.applied === null ? 0 : n - mark.applied;
+    // The session went on after a hook took the stop (D85, review 2): never to be seen, and it did not reach the session.
+    if (since > 1) mark.ranOn = true;
+    if (unseen && (mark.ranOn || !this.seeable(s))) return false;
+    if (!this.atRest(e)) { mark.restAt = null; return false; }
+    // A live stop, armed or taken, ends at a rest only once the rest has lasted (C19): the turn's own Stop hook asks
+    // first, and finds the stop live (no now item, the turn-end item held). One a report ended is seen at once.
+    if (live) {
+      mark.restAt ??= this.now();
+      if (grace && this.now() - mark.restAt < STOP_REST_GRACE_MS) return false;
+    }
+    return this.desk.restSeen(e.id, { seen: !mark.ranOn }) === true;
+  }
+
+  /**
+   * What the human's prompt asks of the session's stop when the main turn is shown at rest (src/server/routes/desk.js
+   * hook.context step (0), D85, C19): noteStop's reading without the grace — the turn's own Stop has had its say by the
+   * time the human types, so the race the grace guards is gone. Armed, the stop ends as a rest ends it (no hook took it);
+   * taken by a hook, it ends seen unless the session ran on past the take (noteStop's ranOn); one a report ended is
+   * seen on the same terms while it still could be (SEEN_WINDOW_MS). At work, nothing changes. The entry as last read:
+   * the caller touches it first. @returns {boolean} whether the stop changed
+   */
+  restSeenNow(id) {
+    const e = this.entries.get(id);
+    return !!e && this.noteStop(e, { grace: false });
+  }
+
+  /** Whether the entry's main turn is shown at rest as it was last read (shownAtRest); no status is no rest. */
+  atRest(e) {
+    try { return shownAtRest(inferStatus(e.session, this.statusCtx(e, this.agentRows(e)))); } catch { return false; }
+  }
+
+  /**
+   * Whether the session's main turn is shown at rest now, by the rule noteStop ends a stop by (shownAtRest: the human's
+   * turn, or idle but not an open tail gone quiet) — the entry as last read: the caller touches it first. What the human's
+   * prompt asks of a live stop (src/server/routes/desk.js hook.context, D85, C19): at rest, the turn the stop was asked
+   * for is over, though its end never reached the tower (an Esc on a Claude Code without the Interrupt hook, a Stop report
+   * lost), and it ends as that rest ends it (restSeenNow) — left armed it would cut the human's new turn. At work, the
+   * prompt may be one Claude Code opened mid-turn, and step (0) leaves the stop to the turn's end the prompt reports.
+   */
+  mainAtRest(id) {
+    const e = this.entries.get(id);
+    return !!e && this.atRest(e);
+  }
+
+  /** Whether a stop a report ended could still be seen at rest: within SEEN_WINDOW_MS of its end. */
+  seeable(s) { return this.now() - (s.endedAt ?? 0) < SEEN_WINDOW_MS; }
+
+  /**
+   * Whether a stop a hook took and a turn's reported end (SEEN_ENDS) ended is still awaited (D85): not yet seen at rest,
+   * not seen to run on, and still in time to be. Until then the screens say it as taken; after, as unconfirmed (src/core/flow.js stopOutcome).
+   */
+  awaiting(e) {
+    const s = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
+    if (!s || s.status !== 'ended' || s.appliedAt === null || s.seenAt !== null || !SEEN_ENDS.has(s.endedBy)) return false;
+    const mark = e.stopMark;
+    if (mark?.id === s.id && mark.ranOn === true) return false;
+    return this.seeable(s);
+  }
+
+  /**
+   * Whether a stop is not reaching the session: since the index first saw it armed — or since a hook took it, by a report
+   * that may be anyone's (D16) — the main transcript shows two more calls to the model. One more may be the batch that
+   * was already on its way; a second means a hook point went by without the stop (its hooks are not asking the tower).
+   * One that ended at a rest after the session went on so (noteStop) never reached it, and still says so.
+   */
+  unreached(e) {
+    const s = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
+    const mark = e.stopMark;
+    if (!s || !mark || mark.id !== s.id) return false;
+    if (s.status === 'ended') return mark.ranOn === true;
+    const from = s.status === 'applied' ? mark.applied ?? mark.lastArmed : s.status === 'armed' ? mark.armed : null;
+    return from !== null && this.batchesOf(e) - from >= 2;
+  }
+
+  /**
+   * The detail's stop: the desk's last record for the session, with whether it is not reaching it and still awaited, and
+   * what became of it (`outcome`, stopOutcome's reading of all that: the one every screen says, D46), or null.
+   */
+  stopDetail(e) {
+    const s = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
+    if (!s) return null;
+    const out = { ...s, unreached: this.unreached(e), awaiting: this.awaiting(e) };
+    return { ...out, outcome: stopOutcome(out) };
+  }
+
+  /**
+   * Whether the session waits on a prompt in its terminal — a permission prompt or an MCP server's input dialog the hooks
+   * reported open. A stop asked for while such a prompt has been open for hours (maybe a session killed with it on
+   * screen) ends at the next prompt (src/server/routes/stop.js, review 3); a long tool that only looks blocked does not.
+   */
+  dialogOpen(id) {
+    const e = this.entries.get(id);
+    return !!e && (this.openPermission(e) !== null || e.hook.elicitSince !== null);
+  }
+
+  /**
+   * What the index tells the desk of a session's answer requests, and what it judges of the hooks' answers (D91, D92):
+   * - The session's moves after a request was filed (markAnswer), read in order: the first that reaches the request says
+   *   how it ended. The session's end (SESSION_ENDS) reaches every request: it ended before an answer (`ended`). A move of
+   *   its scope or an interrupt (MOVES_SCOPE, MOVES_ALL) reaches a permission check: answered elsewhere (`movedOn`). A
+   *   question or a plan whose tool call has its result in the transcript was answered elsewhere too, whatever came after
+   *   (`resolvedToolUseIds`). The desk settles them (settleElsewhere). Ordered, never timed: the desk's clock and the
+   *   hooks' are not compared.
+   * - Each Answered line read since the last look is judged once: one whose outcome wrote a decision into Claude Code's
+   *   answer (APPLIED) is this tower's when the desk holds that request of this session, of that kind, decided so, and the
+   *   line names this tower — its pid, port and address, and its nonce when the line has one. Then the request is `applied`
+   *   (the ledger's "answered in the tower" says only that, D46). Otherwise the hook applied an answer this tower never gave,
+   *   and the index raises `foreign_answer` (an 'alarm' event the door hears). A line already in the session's telemetry
+   *   when the index first read it (refreshEntry), or read in the first scan, was written before this tower ran, and is
+   *   only noted; so is every line while the tower does not know where it listens.
+   * Cheap when nothing waits and no line is new. @returns {boolean} whether anything changed
+   */
+  noteAnswers(e) {
+    let changed = false;
+    const desk = this.desk;
+    // (1) Answered elsewhere.
+    if (typeof desk.settleElsewhere === 'function' && typeof desk.answeringFor === 'function' && desk.answeringFor(e.id)) {
+      const waiting = desk.pendingApprovals().filter((a) => a.sessionId === e.id && ANSWER_KINDS.has(a.kind));
+      const resolved = [];
+      const movedOn = [];
+      const ended = [];
+      e.answerMarks ??= new Map();
+      for (const a of waiting) {
+        if (a.kind !== 'permission' && a.toolUseId && e.session.events.findLast((ev) => ev.k === 'U' && ev.id === a.toolUseId)?.done === true) { resolved.push(a.toolUseId); continue; }
+        const mark = e.answerMarks.get(a.id);
+        // A request the route did not mark at filing is marked at the first look: only what comes after counts.
+        if (mark === undefined) { e.answerMarks.set(a.id, e.hook.moveN); continue; }
+        const scope = a.agentId ? this.sealed(short(a.agentId)) || 'main' : 'main';
+        const first = e.hook.moves.find((m) => m.n > mark && (m.kind === 'end' || (a.kind === 'permission' && (m.kind === 'all' || (m.kind === 'scope' && m.scope === scope)))));
+        if (first?.kind === 'end') ended.push(a.id);
+        else if (first) movedOn.push(a.id);
+      }
+      for (const id of e.answerMarks.keys()) if (!waiting.some((a) => a.id === id)) e.answerMarks.delete(id);
+      if (resolved.length || movedOn.length || ended.length) changed = desk.settleElsewhere(e.id, { resolvedToolUseIds: resolved, movedOn, ended }).length > 0 || changed;
+    }
+    // (2) The hooks' own lines of what they applied.
+    const lines = e.hook.answered;
+    if (!lines.length || lines.at(-1).n <= (e.answersRead ?? 0)) return changed;
+    const fresh = lines.filter((l) => l.n > (e.answersRead ?? 0));
+    e.answersRead = lines.at(-1).n;
+    const self = desk.self;
+    if (!this.scanned || !self?.port) return changed;
+    e.applied ??= new Set();
+    e.alarmed ??= new Set();
+    for (const l of fresh) {
+      if (!APPLIED.has(l.outcome)) continue;
+      const a = l.id ? desk.getApproval(l.id) : null;
+      const ours = l.towerPid === self.pid && l.towerPort === self.port && reachedAt(l.towerHost) === reachedAt(self.host)
+        && (l.towerNonce === null || l.towerNonce === desk.nonce);
+      if (ours && a && a.sessionId === e.id && a.kind === l.kind && a.decision === l.outcome) {
+        if (!e.applied.has(a.id)) { e.applied.add(a.id); e.appliedN = (e.appliedN ?? 0) + 1; changed = true; }
+        if (e.applied.size > ANSWERED_KEEP) e.applied.delete(e.applied.values().next().value);
+        continue;
+      }
+      // The line as written, but where the file put it: a line read again after its file was cut short is the same line.
+      const key = JSON.stringify([l.id, l.kind, l.outcome, l.ts, l.towerPid, l.towerPort, l.towerHost, l.towerNonce]);
+      if (e.alarmed.has(key)) continue;
+      e.alarmed.add(key);
+      if (e.alarmed.size > ANSWERED_KEEP) e.alarmed.delete(e.alarmed.values().next().value);
+      this.emit('alarm', { what: 'foreign_answer', sessionId: e.id, kind: l.kind, outcome: l.outcome, id: l.id });
+    }
+    return changed;
+  }
+
+  /**
+   * Marks where a waiting answer request was filed among the session's moves (S1; design-answer §5.1: a move after the
+   * request). The route touched the session just before filing it, with nothing awaited between, so the moves read then
+   * are the ones before the request, and one written after it settles it at the next look however soon that comes — not
+   * only after the index's first look at the request. One the route did not mark is marked at that look (noteAnswers).
+   */
+  markAnswer(id, requestId) {
+    const e = this.entries.get(id);
+    if (!e || e.stub || typeof requestId !== 'string') return;
+    (e.answerMarks ??= new Map()).set(requestId, e.hook.moveN);
+  }
+
+  /** Whether every prompt the session was given came from `claude -p` (D63): what an answer card says of a headless session. */
+  headlessOf(id) { return this.entries.get(id)?.session.headless === true; }
+
+  /**
+   * The last permission mode the session's main turn ran under, other than plan mode, as far as the tower saw it: the hooks'
+   * PreToolUse lines (`mode`), else the human's last prompt (D91). What a plan card says an approval may return to — the
+   * mode after an approval on this path is not documented (review). A word, or null.
+   */
+  priorModeOf(id) {
+    const e = this.entries.get(id);
+    if (!e) return null;
+    if (e.hook.priorMode) return e.hook.priorMode;
+    const mode = e.session.promptMode;
+    return typeof mode === 'string' && MODE_WORD.test(mode) && mode !== 'plan' ? mode : null;
   }
 
   /**
@@ -841,6 +1309,9 @@ export class Index extends EventEmitter {
       if (!hotOnly) this.discover();
       const now = this.now();
       const changed = [];
+      // A waiter whose Claude Code now runs another session (/clear, /resume) is let go (review-wake 20): a session it
+      // closed changes by its signature (the desk's wake), like any other.
+      if (typeof this.desk.closeMovedWaiters === 'function' && !this.desk.readOnly) this.desk.closeMovedWaiters((pid) => this.pidOwner(pid));
       for (const e of this.entries.values()) {
         // Whatever goes wrong with one entry is that entry's: it is recorded there, and the scan goes on to the next session.
         try {
@@ -859,6 +1330,7 @@ export class Index extends EventEmitter {
         this.hookErrorsSaid = grew;
         for (const e of this.entries.values()) if (this.isRow(e) && !changed.includes(e.id)) changed.push(e.id);
       }
+      if (!hotOnly) this.scanned = true;
       return changed.sort();
     })().finally(() => { this.scanning = null; });
     return this.scanning;
@@ -884,13 +1356,17 @@ export class Index extends EventEmitter {
     let moved = hot || e.fresh || retry;
     if (!moved) {
       // A cold session costs one stat; it is re-read only if its transcript actually changed —
-      // or that of a subagent which was still at work.
+      // or that of a subagent which was still at work — or, for one a hook's report can still change, its events file.
       try { const st = fs.statSync(e.file); moved = st.size !== e.size || st.mtimeMs !== e.mtime; } catch { moved = false; }
       moved ||= this.agentsMoved(e, now);
+      moved ||= this.eventsMoved(e, now);
     }
     if (moved) await this.refresh(e, { hot: hotOnly });
     // What the status line reports, for a live session one stat per scan (and once for any session): never a hook signal.
     if (live || !e.intakeRead) this.readIntakeOf(e);
+    this.noteStop(e);
+    this.noteAnswers(e);
+    this.observeWake(e);
     const sig = this.signature(e);
     if (sig === e.sig) return false;
     e.sig = sig;
@@ -949,14 +1425,31 @@ export class Index extends EventEmitter {
   async tick() {
     this.ticks += 1;
     const swept = this.desk.readOnly ? [] : this.desk.sweep();
+    const told = [...swept, ...this.wakeMoved()];
     const full = this.ticks % 10 === 0 || this.fullOwed;
     if (this.scanning) {
       this.fullOwed = full;
-      return swept;
+      return [...new Set(told)];
     }
     this.fullOwed = false;
     const changed = await this.scan({ hotOnly: !full });
-    return [...new Set([...swept, ...changed])];
+    return [...new Set([...told, ...changed])];
+  }
+
+  /**
+   * Every row, when what the policy says of waking changed since the last look (D93): each row's wake reads it
+   * (wakeState), so when the human turns waking on or off or changes its window or limit, a page that kept the old
+   * reading would offer a wake the server refuses, or hide one it allows (review-wake 15, lesson 7). Told with the
+   * sweep's, between scans: one stat of the policy file a tick (wakePolicy), which a scan does not pay (D86). The first
+   * look only notes it: every row read until then read the policy as it is.
+   * @returns {string[]}
+   */
+  wakeMoved() {
+    const word = this.wakeWord();
+    const before = this.wakeSaid;
+    this.wakeSaid = word;
+    if (before === null || word === before) return [];
+    return [...this.entries.values()].filter((e) => this.isRow(e)).map((e) => e.id);
   }
 
   stop() { clearInterval(this.timer); this.timer = null; }
@@ -1003,12 +1496,28 @@ export class Index extends EventEmitter {
     return jobs;
   }
 
+  /**
+   * Whether the session's process runs, as the registry read here tells it (D84, D93). True for a live entry. False
+   * where it proves the process gone: an entry whose pid is dead or reused, or no entry in a registry every entry of
+   * which can be checked from this process. Null where it cannot tell: an entry from another pid namespace (or written
+   * inside Linux and read where there is no namespace to compare) or with no pid to check, no entry in a root that holds
+   * such entries or an entry that does not read (torn, or in a form not seen here), a registry folder that does not
+   * list, or no registry at all. The status reads the same answer (statusCtx): a row's alive and its status never
+   * disagree on whether the process is gone. signature() carries its turn from false to null and back (see there).
+   * @returns {true|false|null}
+   */
+  aliveOf(e) {
+    const reg = this.registry.get(e.id);
+    if (reg) return reg.alive === true ? true : reg.alive === false ? false : null;
+    // "No live entry" proves the process is gone only where pids can be checked from this process.
+    return this.registryRoots.get(e.root) === true ? false : null;
+  }
+
   statusCtx(e, agentRows, jobs = this.jobsFor(e)) {
     const now = this.now();
     const reg = this.registry.get(e.id);
-    // "No live entry" proves the process is gone only where pids can be checked from this process.
-    const checkable = this.registryRoots.get(e.root) === true;
-    const alive = reg?.alive === true;
+    const known = this.aliveOf(e);
+    const alive = known === true;
     const open = (startTs) => backgroundOpen(startTs, { now, alive, startedAt: alive ? reg.liveSince : null });
     // A container restart takes with it whatever was launched before it and has not reported back (GROUND-TRUTH §2).
     const restart = e.session.restart;
@@ -1017,7 +1526,7 @@ export class Index extends EventEmitter {
     // here at all — has not thereby finished: it counts until its notice arrives, for as long as backgroundOpen() allows.
     // Each row carries what this found (atWork), so every count (agentCounts) counts what makes the session work; a quiet
     // one is not open once the session's process is gone, as inferStatus() reads it.
-    const gone = !!(e.hook.endedAt && e.hook.endedAt >= (e.session.lastTs ?? 0)) || (!alive && (reg ? reg.alive === false : checkable));
+    const gone = !!(e.hook.endedAt && e.hook.endedAt >= (e.session.lastTs ?? 0)) || known === false;
     for (const a of agentRows) {
       a.atWork = agentAtWork(a, { open: (t) => !gone && open(t), lost });
       // A row says what the counts count: "running" with no transcript of its own is what the launch said, and once nothing
@@ -1035,12 +1544,17 @@ export class Index extends EventEmitter {
       if (a.workflow || (a.meta?.toolUseId && !e.session.pending.has(a.meta.toolUseId)) || agentState(a.session, now) === 'completed') continue;
       agentTs = Math.max(agentTs, a.session.lastTs ?? 0);
     }
-    const approvals = this.desk.approvalsFor(e.id);
+    // The gate's requests only: an answer request (D91) is the question, plan or permission prompt the session shows, held
+    // at the band, which the transcript and the hooks' lines already say — the band's, not the gate's approval (C4).
+    const approvals = this.gateRequestsFor(e.id);
     return {
       now, mtime: e.mtime <= now ? e.mtime : 0,
       registry: alive ? { alive: true, status: reg.status, waitingFor: reg.waitingFor, updatedAt: reg.updatedAt, checked: reg.checked !== false } : null,
-      registryKnown: reg ? reg.alive === false : checkable,
-      hook: { permissionSince: this.openPermission(e), endedAt: e.hook.endedAt }, seenTs: e.seen, approvals,
+      registryKnown: known === false,
+      // The observation hooks, folded (D86): an MCP server's request for input, Claude Code's own wait for a usage limit,
+      // the main turn interrupted.
+      hook: { permissionSince: this.openPermission(e), endedAt: e.hook.endedAt, elicitSince: e.hook.elicitSince, quota: e.hook.quota, interruptedAt: e.hook.interruptedAt }, seenTs: e.seen, approvals,
+      autoContinue: this.autoContinueOf(e),
       // The session waits for its approval request since the request was made: a subagent's command can be gated while
       // the main transcript has been quiet for an hour. Asked of the desk only while one waits.
       approvalSince: approvals > 0 ? this.approvalSince(e.id) : null,
@@ -1049,12 +1563,51 @@ export class Index extends EventEmitter {
     };
   }
 
-  /** When the oldest of the session's waiting approval requests was made (the desk holds `requestedAt`), or null. */
+  /**
+   * Whether the session continues by itself once a usage limit lifts (D87): asked only of a session whose last turn a
+   * usage limit stopped — the stop src/core/status.js reads — and whose process is not known gone; for any other the
+   * answer is of no use, so it is not known (null) and no settings file is read for it. Never a headless one; not known
+   * for one not started at a terminal (`claude -p` aside: the desktop app, the remote) or when no setting reader was
+   * given; else what its settings say, for where it runs. Shown and inferred from only (§6 of the design: the result is
+   * an estimate).
+   * @returns {true|false|null}
+   */
+  autoContinueOf(e) {
+    const s = e.session;
+    if (!(s.last?.kind === 'assistant' && s.last.rateLimited === true && s.rateLimit)) return null;
+    if (s.headless === true) return false;
+    // A process known gone continues nothing (status.js reads no `auto` then): no settings file is read for it either.
+    if (this.aliveOf(e) === false || (e.hook.endedAt && e.hook.endedAt >= (s.lastTs ?? 0))) return null;
+    if (s.entrypoint !== 'cli' || !this.autoContinue) return null;
+    // Claude Code reads a project's settings from the folder it started in. A `cd` in the session moves the folder its
+    // later records carry (cwdNow), not that one: the running process's own folder where its live registry entry says
+    // it (a session resumed from another folder runs there), else where the session started. Its user settings are those
+    // of the config folder it ran with: the root it was found under (another account's, with --root: D64).
+    const reg = this.registry.get(e.id);
+    const where = (reg?.alive === true ? reg.cwd : null) ?? s.cwd ?? s.cwdNow ?? null;
+    try {
+      const v = this.autoContinue(where, e.root);
+      return v === true || v === false ? v : null;
+    } catch { return null; }
+  }
+
+  /**
+   * How many of the gate's approval requests wait for this session: what the status reads as its approval (statusCtx). An
+   * answer request (D91) is not counted: it is what the session's terminal would ask, and the status says that (C4).
+   */
+  gateRequestsFor(id) {
+    const all = this.desk.approvalsFor(id);
+    if (!(all > 0) || typeof this.desk.pendingApprovals !== 'function') return all;
+    const pending = this.desk.pendingApprovals();
+    return all - (Array.isArray(pending) ? pending : []).filter((a) => obj(a).sessionId === id && ANSWER_KINDS.has(a.kind)).length;
+  }
+
+  /** When the oldest of the session's waiting gate requests was made (the desk holds `requestedAt`), or null. */
   approvalSince(id) {
     let oldest = null;
     const pending = this.desk.pendingApprovals();
     for (const a of Array.isArray(pending) ? pending : []) {
-      const at = obj(a).sessionId === id ? num(a.requestedAt) : null;
+      const at = obj(a).sessionId === id && !ANSWER_KINDS.has(a.kind) ? num(a.requestedAt) : null;
       if (at !== null && (oldest === null || at < oldest)) oldest = at;
     }
     return oldest;
@@ -1156,7 +1709,7 @@ export class Index extends EventEmitter {
       counts: { prompts: s.counts.prompts, tools: s.counts.tools, errors: s.counts.toolErrors, edits: s.counts.edits, files: [...s.files.values()].filter((f) => f.edits + f.writes > 0).length, compactions: s.counts.compactions },
       taskProgress: { done: tasks.filter((t) => t.status === 'completed').length, total: tasks.length, active: activeTask?.subject ?? null },
       // failed: the subagents that failed since the human last spoke — an older failure is history, not news.
-      agents: agentCounts(agentRows, { since: s.lastPromptTs }),
+      agents: agentCounts(agentRows, { since: this.humanPromptTs(e) }),
       // editsAfter: the changes since the check that decides the evidence, so a glance built from rows counts what the detail does.
       evidence: evidence.state, editsAfter: evidence.editsAfter,
       intent: s.intents.length ? headline(s.intents.at(-1).text, 140) : null,
@@ -1164,9 +1717,22 @@ export class Index extends EventEmitter {
       northStar: pin ? headline(this.masked(pin.text), 160) : (fallback ? headline(fallback.text, 160) : null),
       unread: status.state === 'your_turn' && e.seen < (s.lastTs ?? 0),
       directivesPending: this.desk.pendingCount(e.id), memos: this.memoCount(e.id), hooked: e.hook.count > 0, live: reg?.alive === true,
+      // Of those, the now-items no hook has taken yet: what goes right after an answer given at the band (the question card says so).
+      directivesNow: typeof this.desk.nowWaiting === 'function' ? this.desk.nowWaiting(e.id) : 0,
+      // live, and beside it whether "not live" was seen (false) or only not seen (null): aliveOf.
+      alive: this.aliveOf(e),
+      // How to pick it up again: the directory it is in now — after a `cd` or a move into a worktree, that is where its
+      // work is (cwdNow) —, the folder the page's reopen link and the cockpit's t both open (D89, D46: one source; the
+      // detail carries this same field).
+      resume: { command: `claude --resume ${e.id}`, cwd: s.cwdNow ?? s.cwd },
       // Key metadata: the permission mode the human last prompted under (unless the default), when that was, the
-      // Claude Code that wrote the transcript, and the checkout by the name a person knows it.
-      mode: s.promptMode && s.promptMode !== 'default' ? s.promptMode : null, lastPromptTs: s.lastPromptTs, version: s.version,
+      // Claude Code it runs, and the checkout by the name a person knows it. When is the human's prompt,
+      // never a woken turn's words (humanPromptTs, I6): the page's chain note and "since" count from it as the desk's
+      // release guard counts from facts() (lesson 9).
+      mode: s.promptMode && s.promptMode !== 'default' ? s.promptMode : null, lastPromptTs: this.humanPromptTs(e),
+      // The Claude Code it runs, the version its wake is judged by (versionOf): the page reads it to know whether "waking is
+      // off" applies to this session (web/js/ledger.js wakeApplies, FB-1).
+      version: this.versionOf(e),
       jobs: jobCounts(jobs),
       // The cost as Claude Code's status line counts it while it speaks for the running session (live); else the
       // transcript's own record, else the last one the status line reported — neither of them live.
@@ -1182,8 +1748,45 @@ export class Index extends EventEmitter {
       since: this.sinceFor(e, jobs, memo),
       // The version of the hooks its last SessionStart reported (D62), for display only.
       hookVersion: e.hook.version ?? null,
+      // A stop from the tower that may still reach it: 'armed' or 'applied', else null (D85).
+      stop: typeof this.desk.stopState === 'function' ? this.desk.stopState(e.id) ?? null : null,
+      // What only the index knows of that stop while it stands, for the surfaces that have the row alone (the cockpit's
+      // row C, the strip's ■): 'unreached' while it is not reaching the session (unreached(), the alarm), 'agent' while
+      // only a subagent's hook took it (armed, agentHits), else null — as the detail's stop says them (D85, D46).
+      stopNote: (() => {
+        const s = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
+        if (!s || (s.status !== 'armed' && s.status !== 'applied')) return null;
+        if (this.unreached(e)) return 'unreached';
+        return s.status === 'armed' && num(s.agentHits) > 0 ? 'agent' : null;
+      })(),
+      // When its last approval request went back to the terminal because nobody watched (the desk's clock), or null:
+      // what a desktop notification says of the wait that follows (H9).
+      gaveBackAt: typeof this.desk.lastGaveBack === 'function' ? this.desk.lastGaveBack(e.id) ?? null : null,
+      // The question, plan or permission check its hook holds at the tower's band for the human's answer (D91), or null;
+      // and whether there is one. What the composer, the stop button (it can be stopped: stop.where.band, C4) and the
+      // waking say of a session that waits on the tower rather than on its terminal.
+      ...(() => {
+        const answering = typeof this.desk.answeringFor === 'function' && num(this.desk.approvalsFor(e.id)) > 0 ? this.desk.answeringFor(e.id) : null;
+        return { answering, answerable: answering !== null };
+      })(),
+      // Whether it can be woken now, and when not why (src/core/wake.js wakeState, D93) — the one reading the composer's
+      // button and the routes' hand-over share (lesson 7). Only on a tower's index: a desk that only shows the journals
+      // (a watch, a snapshot) has no waiter, and says nothing of waking.
+      ...(() => { const wake = this.wakeOf(e, status); return wake ? { wake } : {}; })(),
       error: e.error ?? null,
     };
+  }
+
+  /** One session's row as the overview has it (summary), or null for a session not known: what a route decides by. */
+  rowOf(id) {
+    const e = this.entries.get(id);
+    return e ? this.row(e) : null;
+  }
+
+  /** One session's stop as its detail has it (stopDetail), or null: what the tower's glance carries for a watch (D85). */
+  stopDetailOf(id) {
+    const e = this.entries.get(id);
+    return e ? this.stopDetail(e) : null;
   }
 
   /** The session's cost: live from a current intake, else the last known (the transcript's record, the last intake). */
@@ -1243,7 +1846,120 @@ export class Index extends EventEmitter {
     const e = this.entries.get(id);
     if (!e) return null;
     const s = e.session;
-    return { lastPromptTs: s.lastPromptTs, mode: s.promptMode, alive: this.registry.get(id)?.alive === true, cwd: s.cwdNow ?? s.cwd ?? null };
+    return { lastPromptTs: this.humanPromptTs(e), mode: s.promptMode, alive: this.registry.get(id)?.alive === true, cwd: s.cwdNow ?? s.cwd ?? null };
+  }
+
+  /**
+   * When the human last prompted, by the transcript's clock: a woken turn's words are never the human's prompt (normalize
+   * marks them, I6), so the session's last prompt is. What the release guard counts the chain from (design-wake §6.3(3)).
+   */
+  humanPromptTs(e) {
+    return e.session.lastPromptTs ?? null;
+  }
+
+  // ── waking (D93) ──────────────────────────────────────────────────────────────────────────────
+  /** The session a live process runs, by its pid, as the registry says: what tells a waiter whose Claude Code moved on. */
+  pidOwner(pid) {
+    for (const [id, r] of this.registry) if (r.alive === true && r.pid === pid) return id;
+    return null;
+  }
+
+  /** The Claude Code a session runs: its live registry entry's version, else the transcript's last (src/core/version.js reads it). */
+  versionOf(e) {
+    const reg = this.registry.get(e.id);
+    return (reg?.alive === true ? reg.version : null) || e.session.version || null;
+  }
+
+  /**
+   * The policy, read again only when its file changed (one stat): every row asks it of wakeState, and the file is read
+   * and parsed whole each time otherwise.
+   */
+  wakePolicy() {
+    let st = null;
+    try { st = fs.statSync(this.state.configFile()); } catch { st = null; }
+    const key = st ? `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}` : 'none';
+    if (this.policyKey !== key || this.policyKey === undefined) {
+      this.policyKey = key;
+      try { this.policyRead = this.state.config(); } catch { this.policyRead = null; }
+    }
+    return this.policyRead;
+  }
+
+  /**
+   * What the policy says of waking, as every row's wake reads it (wakeState: whether it is on, the window, the limit),
+   * folded into a word for wakeMoved(); nothing on a desk that only shows the journals (no row carries a wake there).
+   */
+  wakeWord() {
+    if (this.desk.readOnly || typeof this.desk.wakeOf !== 'function') return '';
+    const wake = obj(obj(this.wakePolicy()).wake);
+    return [wake.enabled === true, wake.windowMinutes ?? '', wake.maxSessions ?? ''].join(',');
+  }
+
+  /**
+   * What the desk needs to arm a session's waiter: whether the tower shows it, a finished -p, its version, and the
+   * transcript's last turn as read now — its last answer, the human's last prompt, and the prompt that opened the newest
+   * turn (`openTs`: the human's or a wake's; null when a notification opened it, which the desk never takes for the
+   * prompt the waiter's Stop answered — the cautious side, W4-WAKE-1).
+   */
+  wakeArmFacts(id) {
+    const e = this.entries.get(id);
+    if (!e) return { known: false, headless: false, version: null, turnTs: null, promptTs: null, openTs: null };
+    const s = e.session;
+    return { known: true, headless: s.headless === true, version: this.versionOf(e), turnTs: num(s.lastAssistantTs), promptTs: this.humanPromptTs(e), openTs: s.lastTurnOpenBy === 'prompt' ? num(s.lastTurnOpenTs) : null };
+  }
+
+  /**
+   * A session's `wake` (src/core/wake.js wakeState), with the status given (the row's) — null on a desk that only shows
+   * the journals. Its clock is the desk's: the waiter's times are.
+   */
+  wakeOf(e, status) {
+    const desk = this.desk;
+    if (desk.readOnly || typeof desk.wakeOf !== 'function') return null;
+    const info = desk.wakeOf(e.id);
+    return wakeState({
+      policy: this.wakePolicy(), hooked: e.hook.count > 0, version: this.versionOf(e), status, alive: this.aliveOf(e),
+      stopping: typeof desk.stopState === 'function' && desk.stopState(e.id) !== null, waiter: info.waiter, last: info.last,
+      now: typeof desk.clock === 'function' ? desk.clock() : this.now(), streak: info.streak,
+    });
+  }
+
+  /** The session's `wake` as its row has it now, for the routes (null for a session not known). */
+  wakeFor(id) {
+    const e = this.entries.get(id);
+    if (!e) return null;
+    const status = inferStatus(e.session, this.statusCtx(e, this.agentRows(e)));
+    return this.wakeOf(e, status);
+  }
+
+  /**
+   * What the transcript tells the desk of a session's wake (review-wake 2, 5, 6; C25), after each read of it: a turn newer
+   * than the one its waiter's Stop ended — an assistant record or a human prompt later than at arming, the transcript's
+   * clock against itself — closes the waiter; an answer the desk takes for its Stop's own, written late, does not
+   * (wakeLateAnswer, with the time of the newest record that opened a turn: W4-WAKE-1). A directive handed to it, or one
+   * whose wake went unconfirmed, is woken or unconfirmed as wakeConfirm reads the waiter's word, the transcript and
+   * whether the session rests again (F2) — an unconfirmed one only on a newer answer no named record opened (FA-2).
+   * Costs nothing for a session with none of these.
+   * @returns {boolean} whether anything changed
+   */
+  observeWake(e) {
+    const desk = this.desk;
+    if (desk.readOnly || typeof desk.liveWaiter !== 'function') return false;
+    const w = desk.liveWaiter(e.id);
+    const handed = (desk.directives.get(e.id) ?? []).some((d) => d.via === 'Wake' && (d.status === 'claimed' || d.status === 'unconfirmed'));
+    if (!w && !handed) return false;
+    const s = e.session;
+    const turnTs = num(s.lastAssistantTs);
+    const promptTs = this.humanPromptTs(e);
+    const newer = (now, then) => now !== null && (then === null || now > then);
+    let changed = false;
+    // A human prompt is a newer turn at once. An answer alone may be the waiter's own Stop's, written after it armed.
+    if (w && (newer(promptTs, w.promptTs) || (newer(turnTs, w.turnTs) && !desk.wakeLateAnswer(e.id, turnTs, num(s.lastTurnOpenTs))))) changed = desk.wakeTurnStarted(e.id) || changed;
+    if (handed) {
+      let rests = false;
+      try { rests = resting(inferStatus(s, this.statusCtx(e, this.agentRows(e)))); } catch { rests = false; }
+      changed = desk.confirmWake(e.id, { woke: new Set(e.hook.woke), turnTs, openTs: num(s.lastTurnOpenTs), resting: rests }) || changed;
+    }
+    return changed;
   }
 
   /**
@@ -1336,7 +2052,8 @@ export class Index extends EventEmitter {
   approvalsDecided(id) {
     if (typeof this.desk.recentApprovals !== 'function') return [];
     const list = this.desk.recentApprovals(Infinity);
-    return (Array.isArray(list) ? list : []).filter((a) => a?.sessionId === id).slice(-DECIDED_KEPT).map((a) => decidedHead(a, (v) => this.masked(v)));
+    const applied = this.entries.get(id)?.applied;
+    return (Array.isArray(list) ? list : []).filter((a) => a?.sessionId === id).slice(-DECIDED_KEPT).map((a) => decidedHead(a, (v) => this.masked(v), applied?.has(a.id) === true));
   }
 
   /**
@@ -1385,7 +2102,7 @@ export class Index extends EventEmitter {
       hookErrorsGrew: this.hookErrorsGrew(),
       // How far the next compaction is, read from the session's history (D66): beside the context, never instead of it.
       compaction: summary.context?.compaction ?? null,
-      file: this.fileOf(e), version: s.version, lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
+      file: this.fileOf(e), lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
       intents: s.intents, story: this.storyOf(s),
       files: this.filesOf(s),
       commands: s.commands, agents, tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
@@ -1401,10 +2118,15 @@ export class Index extends EventEmitter {
       northStarFull: pin ?? (first ? { text: first.text, source: 'first-prompt', updatedAt: first.ts } : null),
       seenAt: e.seen || null, approvalsDecided: this.approvalsDecided(id),
       directives: this.desk.listDirectives(id), approvals: this.desk.pendingApprovals().filter((a) => a.sessionId === id),
-      hook: { count: e.hook.count, last: e.hook.last, permissionSince: this.openPermission(e), endedAt: e.hook.endedAt },
+      hook: { count: e.hook.count, last: e.hook.last, permissionSince: this.openPermission(e), endedAt: e.hook.endedAt, elicitSince: e.hook.elicitSince, quota: e.hook.quota, interruptedAt: e.hook.interruptedAt, stoppedAt: e.hook.stoppedAt,
+        // The session's last Answered line (D91), as the watch tells it: a request that went to the terminal because nobody
+        // watched has no record on the desk, and only this line says so (src/cli/lines.js viewOf). No tower identity. None
+        // while no hook wrote one (answering off): the detail is as it was.
+        ...(e.hook.answered.length ? { lastAnswered: lastAnsweredOf(e.hook) } : {}) },
+      // The desk's last stop for it, with whether it is not reaching the session (D85).
+      stop: this.stopDetail(e),
       drift: s.drift.unknown, thinkingMs: s.counts.thinkingMs,
-      // The directory the session is in now: after a `cd` or a move into a worktree, that is where its work is.
-      resume: { command: `claude --resume ${id}`, cwd: s.cwdNow ?? s.cwd },
+      // `resume` comes with the summary: the row's own, so the page and the cockpit reopen the same folder.
     };
   }
 
@@ -1644,19 +2366,32 @@ export class Index extends EventEmitter {
     return { since: from, now, sessions: [...open.slice(0, openKept), ...ended.slice(0, endedKept)], more: moreOf.open + moreOf.ended, moreOf };
   }
 
+  /**
+   * The human saw the session as it reads (G-N3): a turn only Claude Code's Interrupt report says was cut was seen up to
+   * the cut, as the same turn with its Esc recorded is — so its review, its unread and its rest are cleared by opening it.
+   * Never later than now: a report stamped ahead of the tower's clock must not hide the next report (V-9a).
+   */
   markSeen(id) {
     const e = this.entries.get(id);
     if (!e) return false;
-    e.seen = e.session.lastTs ?? this.now();
+    const now = this.now();
+    e.seen = Math.min(asRead(e.session, { hook: { interruptedAt: e.hook.interruptedAt } }).lastTs ?? now, now);
     this.state.markSeen(id, e.seen);
     e.sig = this.signature(e);
     return true;
   }
 
-  /** Re-reads one session right after the API changed something about it. */
+  /**
+   * Re-reads one session right after the API changed something about it. An archived entry is woken first, as detail()
+   * wakes one: a hook or a human acting on a session says it is live, and a stub is never read (refreshEntry). So the
+   * touch a route makes before it files an answer request is the tower's first read of the session, and the Answered
+   * lines already there are an earlier run's while the hook's line for this request comes after it (D92, P7a N1).
+   */
   async touch(id) {
     const e = this.entries.get(id);
-    if (e) { await this.refresh(e); e.sig = this.signature(e); }
+    if (!e) return;
+    e.stub = false;
+    await this.refresh(e); this.noteStop(e); this.noteAnswers(e); this.observeWake(e); e.sig = this.signature(e);
   }
 
   /**

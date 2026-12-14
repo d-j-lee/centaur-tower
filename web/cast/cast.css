@@ -1,5 +1,6 @@
 /* 캐스트 키트 — 아바타 한 칸: 몸(그림 · 깜빡임 · 명찰)이 상태에 맞춰 움직이고, 머리 위 표시는 따로 뛴다.
-   크기는 --cast-size 하나로 정한다. 움직임 줄이기 설정과 data-motion="off" 에서는 멈춘다.
+   크기는 --cast-size 하나로 정한다. 기본은 조용하고(아래 '상태별 움직임'), data-motion="on" 이면 끝없이 움직인다.
+   움직임 줄이기 설정과 data-motion="off" 에서는 멈춘다.
 
    <span class="cast" data-state="working" style="--cast-size:96px">
      <span class="cast-body"><img class="cast-frame"><img class="cast-blink"><span class="cast-tag">결제</span></span>
@@ -81,23 +82,37 @@
   transform: translate(-50%, 0.2em);
 }
 
-/* ── 상태별 움직임: 표정이 상태를 말하고, 움직임은 그것을 거든다(새 정보를 만들지 않는다) ── */
-.cast[data-state="idle"] .cast-body { animation: cast-breathe 5s ease-in-out infinite; }
-.cast[data-state="working"] .cast-body { animation: cast-bob 1.3s ease-in-out infinite; }
-.cast[data-state="needs_you"] .cast-body { animation: cast-hop 2.6s ease-out infinite; }
-.cast[data-state="your_turn"] .cast-body { animation: cast-cheer 1.4s ease-out 1, cast-sway 4.5s ease-in-out 1.4s infinite; }
-.cast[data-state="alarm"] .cast-body { animation: cast-shake 2.4s linear infinite; }
-.cast[data-state="needs_you"] .cast-mark,
-.cast[data-state="alarm"] .cast-mark { animation: cast-pulse 1.3s ease-in-out infinite; }
+/* ── 상태별 움직임: 표정이 상태를 말하고, 움직임은 그것을 거든다(새 정보를 만들지 않는다) ──
+   기본은 조용하다(공용 어휘 motion): 일하는 중만 끝없이 숨쉬고(breathe 2.4초), 부름 · 끝남 · 경보의 몸과 머리 위 표시는
+   그 상태가 될 때 세 번(pulse 의 횟수) 움직이고 선다. 쉼은 멈춘다. 움직임 이름이 바뀔 때 다시 시작하므로 상태가 바뀔 때마다,
+   그리고 요소가 새로 생길 때 한 번씩이다. */
+.cast[data-state="working"] .cast-body { animation: cast-breathe 2.4s ease-in-out infinite; }
+.cast[data-state="needs_you"] .cast-body { animation: cast-hop 2.6s ease-out 3; }
+.cast[data-state="your_turn"] .cast-body { animation: cast-cheer 1.4s ease-out 3; }
+.cast[data-state="alarm"] .cast-body { animation: cast-shake 2.4s linear 3; }
+/* 두 표시는 같은 박동이지만 이름이 다르다: 부름에서 경보로 바뀔 때 이름이 같으면 다시 뛰지 않는다 */
+.cast[data-state="needs_you"] .cast-mark { animation: cast-pulse 0.7s ease-in-out 3; }
+.cast[data-state="alarm"] .cast-mark { animation: cast-pulse-alarm 0.7s ease-in-out 3; }
 
+/* data-motion="on": 상태마다 끝없이 움직인다(v0.6까지의 기본과 같은 모습). :where 로 특이도를 올리지 않아 끄기 · 움직임 줄이기가 이긴다.
+   깡충 · 떨기는 키프레임을 앞당겼으므로 음수 지연(길이 × 쉼이 시작하는 자리)으로 v0.6처럼 쉼부터 시작한다 */
+.cast[data-state="idle"]:where([data-motion="on"]) .cast-body { animation: cast-breathe 5s ease-in-out infinite; }
+.cast[data-state="working"]:where([data-motion="on"]) .cast-body { animation: cast-bob 1.3s ease-in-out infinite; }
+.cast[data-state="needs_you"]:where([data-motion="on"]) .cast-body { animation: cast-hop 2.6s ease-out -0.988s infinite; }
+.cast[data-state="your_turn"]:where([data-motion="on"]) .cast-body { animation: cast-cheer 1.4s ease-out 1, cast-sway 4.5s ease-in-out 1.4s infinite; }
+.cast[data-state="alarm"]:where([data-motion="on"]) .cast-body { animation: cast-shake 2.4s linear -0.576s infinite; }
+.cast[data-state="needs_you"]:where([data-motion="on"]) .cast-mark { animation: cast-pulse 1.3s ease-in-out infinite; }
+.cast[data-state="alarm"]:where([data-motion="on"]) .cast-mark { animation: cast-pulse-alarm 1.3s ease-in-out infinite; }
+
+/* 움직이는 부분이 앞에 온다: 세 번만 뛸 때 상태가 바뀌자마자 움직인다 */
 @keyframes cast-breathe { 0%, 100% { transform: scale(1, 1); } 50% { transform: scale(1.012, 0.986); } }
 @keyframes cast-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3%); } }
 @keyframes cast-hop {
-  0%, 62%, 100% { transform: translateY(0) scale(1, 1); }
-  68% { transform: translateY(0) scale(1.05, 0.93); }
-  76% { transform: translateY(-9%) scale(0.97, 1.04); }
-  84% { transform: translateY(0) scale(1.04, 0.95); }
-  90% { transform: translateY(-3%) scale(1, 1); }
+  0%, 38%, 100% { transform: translateY(0) scale(1, 1); }
+  6% { transform: translateY(0) scale(1.05, 0.93); }
+  14% { transform: translateY(-9%) scale(0.97, 1.04); }
+  22% { transform: translateY(0) scale(1.04, 0.95); }
+  28% { transform: translateY(-3%) scale(1, 1); }
 }
 @keyframes cast-cheer {
   0% { transform: translateY(0) rotate(0); }
@@ -108,14 +123,15 @@
 }
 @keyframes cast-sway { 0%, 100% { transform: rotate(-2deg); } 50% { transform: rotate(2deg); } }
 @keyframes cast-shake {
-  0%, 76%, 100% { transform: translateX(0); }
-  79% { transform: translateX(-3%) rotate(-2deg); }
-  83% { transform: translateX(3%) rotate(2deg); }
-  87% { transform: translateX(-3%) rotate(-1deg); }
-  91% { transform: translateX(2%); }
-  95% { transform: translateX(-1%); }
+  0%, 24%, 100% { transform: translateX(0); }
+  3% { transform: translateX(-3%) rotate(-2deg); }
+  7% { transform: translateX(3%) rotate(2deg); }
+  11% { transform: translateX(-3%) rotate(-1deg); }
+  15% { transform: translateX(2%); }
+  19% { transform: translateX(-1%); }
 }
 @keyframes cast-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.14); } }
+@keyframes cast-pulse-alarm { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.14); } }
 
 /* 끄기: 상태별 규칙(.cast[data-state=…] .cast-body)보다 특이도가 높아야 이긴다 */
 .cast[data-state][data-motion="off"] .cast-body,

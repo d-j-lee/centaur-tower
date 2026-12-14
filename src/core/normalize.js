@@ -5,6 +5,7 @@
 // the reducer relies on, and it never throws. A transcript is input, not something to trust.
 import { NAME_KEEP, clip } from './text.js';
 import { keptId } from './redact.js';
+import { holdsWakeText, isWakeText, WAKE_HEADER } from './wake.js';
 
 const AUX_TYPES = new Set(['last-prompt', 'tools-used', 'atis-latch', 'file-history-snapshot', 'queue-operation', 'progress', 'tag', 'agent-name', 'api-request-route']);
 /** How long a pull request's URL is kept: as long as any real one is, and never a megabyte of anything. */
@@ -22,6 +23,8 @@ const EXIT_DIGITS = 10;
 const RESTARTED = /^\s*<system-reminder>\s*The container was restarted\b/;
 /** What a hook's feedback, written back to the session as an isMeta record, starts with (measured: "Stop hook feedback:"). */
 const HOOK_FEEDBACK = /^\s*(\w+) hook feedback:/;
+/** What names the hook before its words in a hook's feedback (measured: "[command hook]: " on its own line). */
+const HOOK_NAMED = /^\s*\[[^\]\n]{0,400}\]:\s*/;
 /** A record that is a task notice starts with it: every copy Claude Code writes does (measured). Text that only quotes one does not. */
 const NOTICE_START = /^\s*<task-notification>/;
 const TITLE_FIELDS = { 'custom-title': 'customTitle', 'ai-title': 'aiTitle', summary: 'summary' };
@@ -32,6 +35,9 @@ const LOCAL_OUTPUT = /^\s*<local-command-(stdout|stderr)>/;
 const COMMAND_WRAPPER = /^\s*<command-(name|message)>/;
 const SCHEDULER = /schedul|cron|trigger|timer/i;
 const NOTIFICATIONS_READ = 64;
+/** A system reminder's wrapper around a text, as Claude Code writes its own reminders: the opening tag first, the closing one last. */
+const REMINDER_OPEN = /^\s*<system-reminder>\s*/;
+const REMINDER_CLOSE = /\s*<\/system-reminder>\s*$/;
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const obj = (v) => (isObj(v) ? v : {});
@@ -60,6 +66,41 @@ function contentText(content) {
   if (!Array.isArray(content)) return '';
   return content.map((b) => (typeof b === 'string' ? b : b?.type === 'text' && typeof b.text === 'string' ? b.text : '')).filter(Boolean).join('\n');
 }
+
+/** A text without the system reminder's wrapper it may come in (its opening tag the first thing in it); else the text. */
+function unwrapped(text) {
+  if (!REMINDER_OPEN.test(text)) return text;
+  return text.replace(REMINDER_OPEN, '').replace(REMINDER_CLOSE, '');
+}
+
+/**
+ * Whether a text is a wake's reminder (isWakeText) as it came: on its own, or inside a system reminder's wrapper. Only
+ * its first words count — never a header somewhere in it (a prompt that quotes one is the human's).
+ */
+const wakeIn = (text) => typeof text === 'string' && isWakeText(unwrapped(text));
+
+/**
+ * The text of a wake's reminder that a hook's attachment carries in any of its fields, a few levels down: the first
+ * that is one (wakeIn), or null.
+ */
+function wakeField(value, depth = 0) {
+  if (typeof value === 'string') return wakeIn(value) ? value : null;
+  if (value === null || typeof value !== 'object' || depth >= 6) return null;
+  for (const v of Object.values(value)) {
+    const found = wakeField(v, depth + 1);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/**
+ * A wake's reminder (D93) as a record that is not the human's own typing carries it (I6: where it lands is not measured,
+ * so every shape below is read — A3): the woke mark and the directives its markers name, each with the words behind it.
+ * The session model files it as a turn the tower woke, or into a turn that has not ended (src/core/session.js).
+ */
+const wokeOf = (text) => ({ woke: true, directives: directivesIn(text) });
+/** The same for a record that is context, not a prompt: what it was handed through is the wake (hookEvent 'Wake'). */
+const wokeMeta = (text) => ({ ...wokeOf(text), hookEvent: 'Wake' });
 
 // The three readers below walk the text with indexOf instead of one lazy regex: a prompt or a
 // notification can be a megabyte of anything, and `[\s\S]*?` between two tags backtracks for minutes.
@@ -239,22 +280,43 @@ function normalizeUser(raw, base, mask) {
   // Without it the same text is only context put in front of the model — it starts nothing.
   // Only a record with the task-notification origin is a notice: a peer's message (a subagent's hand-back) can quote one.
   const fromTask = origin === 'task-notification';
+  // A wake's reminder, read in every shape that is not the human's own typing: a record whose origin is the human's is
+  // one they typed (measured), whatever it begins with (W4 F3); so is the prompt of `claude -p` (no origin, turnOrigin
+  // "sdk", measured: below). A headless session gets a waiter only while background work is left (Desk.armWake), and a
+  // woken turn written in that shape is then not read as one — the cautious side, measured shapes first (FA-5, D93).
+  const typed = origin === 'human' || (!origin && raw.turnOrigin === 'sdk');
+  const woke = !typed && wakeIn(text);
+  // In a record nobody can have typed — one with an origin of its own, or one Claude Code injected — the wake's text with
+  // the markers after its header is the wake whatever words stand before it (a hook's framing; FA-N1): a marker is there
+  // only because the tower handed it over. Not in a task notice that quotes one (holdsWakeText), and not in a plain
+  // record, which may be the human's (F3).
+  const handed = woke || (!typed && holdsWakeText(text));
   if (origin && origin !== 'human' && str(raw.turnOrigin) && !base.sidechain) {
+    // A turn nobody typed that a wake's reminder opened (not measured): the tower's turn, its directives delivered.
+    if (handed) return { ...base, kind: 'prompt', human: false, text, mode, headless: false, ...wokeOf(text) };
     const notice = fromTask ? taskNotice(text, true) : null;
     return { ...base, kind: 'wake', wake: wakeKind(origin, notice, text), origin, notice };
   }
   // A container restart is also told as a system reminder (measured): the background work it lists has stopped. Claude
   // Code's own harness writes it (rowSource "harness", no origin); a skill body or a hook's text that says the same is not one.
   if (raw.isMeta && !(origin && origin !== 'human')) {
-    if (!origin && raw.rowSource === 'harness' && RESTARTED.test(text)) return { ...base, kind: 'meta', text, notice: restartNotice(text) };
     // A hook's feedback (measured: a Stop hook's reason, rowSource "hook", hookText true — on 2.1.334 the only record
     // besides the stop_hook_summary): what the model was handed, so a directive marker in it was delivered (GROUND-TRUTH §2).
     const fed = !origin && (raw.rowSource === 'hook' || raw.hookText === true) ? HOOK_FEEDBACK.exec(text) : null;
+    // A wake's reminder injected as Claude Code injects its own (isMeta, the harness's, inside a system reminder: not
+    // measured). In a hook's feedback, only when the hook's own words begin with it: a turn-end directive may quote it.
+    if (fed ? wakeIn(text.slice(fed[0].length).replace(HOOK_NAMED, '')) && !typed : handed) return { ...base, kind: 'meta', text, ...wokeMeta(text) };
+    if (!origin && raw.rowSource === 'harness' && RESTARTED.test(text)) return { ...base, kind: 'meta', text, notice: restartNotice(text) };
     return fed ? { ...base, kind: 'meta', text, hookEvent: fed[1], directives: directivesIn(text) } : { ...base, kind: 'meta', text };
   }
   if (LOCAL_OUTPUT.test(text)) return { ...base, kind: 'meta', text, local: true };
   // Not typed by the human and starting no turn — but a task notice kept for the transcript still says a task ended.
-  if (origin && origin !== 'human') return { ...base, kind: 'meta', text, origin, notice: fromTask ? taskNotice(text, true) : null };
+  if (origin && origin !== 'human') {
+    // A wake's reminder written with an origin of its own (not measured, isWakeText): its markers still say the
+    // directives reached the session, as a hook's output does.
+    if (handed) return { ...base, kind: 'meta', text, origin, notice: null, ...wokeMeta(text) };
+    return { ...base, kind: 'meta', text, origin, notice: fromTask ? taskNotice(text, true) : null };
+  }
   // The prompt of `claude -p` (measured 2.1.332–2.1.337, GROUND-TRUTH §2): no origin and turnOrigin "sdk". A cloud
   // session's prompt says "sdk" too, but in promptSource, beside origin "human" — that one is not read here.
   const headless = !origin && raw.turnOrigin === 'sdk';
@@ -266,7 +328,12 @@ function normalizeUser(raw, base, mask) {
     const local = raw.rowSource === 'local' && !origin && raw.turnOrigin == null;
     return { ...base, kind: 'prompt', human: !base.sidechain, text: args ? `${command} ${args}` : command, mode, command, headless, ...(local ? { local: true } : {}) };
   }
+  // A wake's reminder inside a system reminder's wrapper, in a plain user record (not measured): context, as a reminder is.
+  if (!origin && woke && REMINDER_OPEN.test(text)) return { ...base, kind: 'meta', text, ...wokeMeta(text) };
   if (!origin && SYNTHETIC.test(text)) return { ...base, kind: 'meta', text };
+  // A wake's reminder as a plain user record (where it lands is not measured: design-wake §1.2, isWakeText): it opens a
+  // turn, the tower's — never the human's prompt — and hands over the directives its markers name.
+  if (woke) return { ...base, kind: 'prompt', human: false, text, mode, headless: false, ...wokeOf(text) };
   return { ...base, kind: 'prompt', human: !base.sidechain, text, mode, headless };
 }
 
@@ -324,6 +391,7 @@ const FRAMING = /\n\n\[Centaur Tower\] /;
  */
 function directivesIn(value, depth = 0, found = []) {
   if (typeof value === 'string') {
+    value = unwrapped(value);
     const marks = [...value.matchAll(DIRECTIVE_MARK)];
     marks.forEach((m, i) => {
       const words = value.slice(m.index + m[0].length, marks[i + 1]?.index ?? value.length);
@@ -332,6 +400,44 @@ function directivesIn(value, depth = 0, found = []) {
     });
   } else if (value !== null && typeof value === 'object' && depth < 6) for (const v of Object.values(value)) directivesIn(v, depth + 1, found);
   return found;
+}
+
+/** A field that holds a hook's raw JSON answer as written (hook_success `stdout`, measured: GROUND-TRUTH §2). */
+const JSON_ANSWER = /^\s*\{/;
+const MARK_TEXT = '[centaur:directive:';
+
+/**
+ * A hook attachment's fields, for its markers and a wake's reminder: the measured ones that hold what the model was
+ * handed (`content`, `blockingError`, GROUND-TRUTH §3) first, then the rest (W4 A3) — and a field that holds the hook's
+ * raw JSON answer (`stdout`) read as that JSON, so the words come as the hook wrote them, never JSON-escaped (FA-4).
+ */
+function hookFields(a) {
+  const decoded = (v) => {
+    if (typeof v !== 'string' || !JSON_ANSWER.test(v) || (!v.includes(MARK_TEXT) && !v.includes(WAKE_HEADER))) return v;
+    try { return JSON.parse(v); } catch { return v; }
+  };
+  return [a.content, a.blockingError, ...Object.entries(a).filter(([k]) => k !== 'content' && k !== 'blockingError').map(([, v]) => decoded(v))];
+}
+
+/** The directives of `value` (directivesIn), each id once — the first copy: a hook may write the same words to two fields. */
+function onceEach(list) {
+  const seen = new Set();
+  return list.filter((d) => !seen.has(d.id) && seen.add(d.id));
+}
+
+/**
+ * A record's four raw fields as short words — its type, its origin (origin.kind, or an origin written as a word), isMeta
+ * and its attachment's type — and nothing of its text: what the measure script (test/measure/live-claude.mjs) keeps of
+ * the record a wake's words landed in, to say in GROUND-TRUTH which shape Claude Code wrote. Raw fields are read here
+ * and nowhere else (CLAUDE.md rule 2).
+ * @param {unknown} raw a parsed transcript record
+ * @returns {{type:string|null, origin:string|null, isMeta:boolean|null, attachment:string|null}}
+ */
+export function rawShapeOf(raw) {
+  const r = isObj(raw) ? raw : {};
+  const word = (v) => (typeof v === 'string' ? v.slice(0, 60) : null);
+  const origin = isObj(r.origin) ? word(r.origin.kind) : word(r.origin);
+  return { type: word(r.type), origin, isMeta: typeof r.isMeta === 'boolean' ? r.isMeta : null, attachment: isObj(r.attachment) ? word(r.attachment.type) : null };
 }
 
 /**
@@ -371,14 +477,24 @@ export function normalize(record, line, mask = null) {
     const a = obj(raw.attachment);
     const kind = str(a.type);
     // A message typed while the model was busy is delivered as a queued command (shape partly inferred, see GROUND-TRUTH §2).
-    if (kind === 'queued_command' && typeof a.prompt === 'string' && obj(a.origin).kind === 'human') {
-      return { ...base, kind: 'prompt', human: !base.sidechain, queued: true, text: a.prompt, mode: null, headless: false, ts: base.ts ?? toMs(a.timestamp) };
+    // A wake's reminder may come so as well under any other origin (not measured): queued, the tower's (session.js). One
+    // with the human's origin is their typing (measured), whatever it begins with (FA-5, as F3 for a prompt).
+    const queuedWake = kind === 'queued_command' && obj(a.origin).kind !== 'human' && wakeIn(a.prompt);
+    if (kind === 'queued_command' && typeof a.prompt === 'string' && (obj(a.origin).kind === 'human' || queuedWake)) {
+      const by = queuedWake ? { human: false, ...wokeOf(a.prompt) } : { human: !base.sidechain };
+      return { ...base, kind: 'prompt', ...by, queued: true, text: a.prompt, mode: null, headless: false, ts: base.ts ?? toMs(a.timestamp) };
     }
     // Only hook output can carry a delivery marker. The text sits in `content` (additional context)
-    // or in `blockingError` (a Stop-hook continuation) — both measured, see GROUND-TRUTH §3.
+    // or in `blockingError` (a Stop-hook continuation) — both measured, see GROUND-TRUTH §3 — and is read in any of the
+    // attachment's fields (W4 A3: where a wake's reminder lands is not measured). One that carries a wake's reminder is
+    // the tower's wake (wakeField), filed by the session model as a woken prompt is.
     // A task notice delivered to a busy session arrives as a queued command; it closes its task like the queue record does.
     const notice = kind === 'queued_command' && typeof a.prompt === 'string' && obj(a.origin).kind === 'task-notification' ? taskNotice(a.prompt, true) : null;
-    return { ...base, kind: 'attachment', attachment: kind ?? 'unknown', hookEvent: str(a.hookEvent), directives: kind?.startsWith('hook_') ? directivesIn([a.content, a.blockingError]) : [], notice };
+    const hook = kind?.startsWith('hook_') === true;
+    const fields = hook ? hookFields(a) : null;
+    const wake = hook ? wakeField(fields) : null;
+    const out = { ...base, kind: 'attachment', attachment: kind ?? 'unknown', hookEvent: str(a.hookEvent), directives: hook ? onceEach(directivesIn(fields)) : [], notice };
+    return wake === null ? out : { ...out, woke: true, text: wake };
   }
   if (type === 'cost-state') {
     return { ...base, kind: 'cost', usd: num(raw.totalCostUSD) ?? 0, apiMs: num(raw.totalAPIDuration), toolMs: num(raw.totalToolDuration), linesAdded: num(raw.totalLinesAdded), linesRemoved: num(raw.totalLinesRemoved) };

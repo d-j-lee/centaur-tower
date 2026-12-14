@@ -10,7 +10,8 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
-import { handleHook } from '../../src/hooks/hook.js';
+import { handleHook, call } from '../../src/hooks/hook.js';
+import { wakeText } from '../../src/core/wake.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SID = '11111111-aaaa-4bbb-8ccc-000000000001';
@@ -188,6 +189,137 @@ test('gate: it can be switched off, and telemetry still records the call for per
   assert.ok(!JSON.stringify(pre).includes('git push'), 'the command itself stays out of the spool');
 });
 
+// ── what reaches the gate (D88) ──────────────────────────────────────────────────────────────────────────
+const AGENT_RULES = { gate: { extraRules: [{ id: 'agent-spawn', tool: 'Agent|Workflow', pattern: '.', why: '에이전트 시작' }] } };
+const STARTS = [['Agent', { description: '배포', prompt: '스테이징에 배포해', subagent_type: 'general-purpose' }], ['Workflow', { name: 'release', input: { tag: 'v2' } }]];
+const ANSWERS = [['AskUserQuestion', { questions: [{ question: '어느 쪽으로 할까요?', header: '방향', options: [{ label: 'A' }, { label: 'B' }], multiSelect: false }] }], ['ExitPlanMode', { plan: '1. 고친다\n2. 시험한다' }]];
+
+test('gate: a rule the human wrote for agent and workflow starts asks the tower, reading the start\'s input, and a denial blocks it (D88)', async (t) => {
+  for (const [tool, input] of STARTS) {
+    const e = await env(t, { tower: true, config: AGENT_RULES });
+    e.desk.markWatching(); e.beat();
+    const pending = e.run({ hook_event_name: 'PreToolUse', tool_name: tool, tool_use_id: 'a1', tool_input: input });
+    await waitFor(() => e.desk.pendingApprovals().length === 1);
+    const a = e.desk.pendingApprovals()[0];
+    assert.deepEqual([a.tool, a.rule, a.command], [tool, 'agent-spawn', JSON.stringify(input)], tool);
+    e.desk.decideApproval(a.id, 'deny', '지금은 띄우지 마세요');
+    const out = await pending;
+    assert.equal(decision(out), 'deny', tool);
+    assert.match(out.hookSpecificOutput.permissionDecisionReason, /지금은 띄우지 마세요/);
+  }
+});
+
+test('gate: an allowed agent start only steps aside (rule 6), and with no rule for it the start passes untouched', async (t) => {
+  const e = await env(t, { tower: true, config: AGENT_RULES });
+  e.desk.markWatching(); e.beat();
+  const pending = e.run({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: 'a2', tool_input: STARTS[0][1] });
+  await waitFor(() => e.desk.pendingApprovals().length === 1);
+  e.desk.decideApproval(e.desk.pendingApprovals()[0].id, 'allow');
+  assert.equal(await pending, null, 'Claude Code\'s own permission rules still decide');
+
+  const f = await env(t, { tower: true });
+  f.desk.markWatching(); f.beat();
+  for (const [tool, input] of STARTS) assert.equal(await f.run({ hook_event_name: 'PreToolUse', tool_name: tool, tool_use_id: 'a3', tool_input: input }), null, tool);
+  assert.equal(f.desk.recentApprovals().length + f.desk.pendingApprovals().length, 0, 'no built-in rule reads an agent start (D15)');
+});
+
+test('gate: the question and plan tools never reach the gate, even under a rule that names every tool — recorded, and nothing asked', async (t) => {
+  const every = { gate: { timeoutSec: 1, extraRules: [{ id: 'everything', tool: '.*', pattern: '.', why: '모두' }] } };   // a short wait, should a request be filed
+  const e = await env(t, { tower: true, config: every });
+  e.desk.markWatching(); e.beat();
+  for (const [tool, input] of ANSWERS) assert.equal(await e.run({ hook_event_name: 'PreToolUse', tool_name: tool, tool_use_id: `q-${tool}`, tool_input: input }), null, tool);
+  assert.equal(e.desk.recentApprovals().length + e.desk.pendingApprovals().length, 0, 'no approval request was filed');
+  const pre = events(e.state).filter((x) => x.event === 'PreToolUse');
+  assert.deepEqual(pre.map((x) => [x.tool_name, x.tool_use_id, typeof x.input_hash]), ANSWERS.map(([tool]) => [tool, `q-${tool}`, 'string']), 'each call is still recorded');
+  assert.ok(!JSON.stringify(pre).includes('어느 쪽으로') && !JSON.stringify(pre).includes('고친다'), 'never the question or the plan (rule 7)');
+  // The same rule still reaches a tool the gate sees: the guard is the tool, not the rule.
+  const pending = e.run({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: 'a4', tool_input: STARTS[0][1] });
+  await waitFor(() => e.desk.pendingApprovals().length === 1);
+  assert.equal(e.desk.pendingApprovals()[0].rule, 'everything');
+  e.desk.decideApproval(e.desk.pendingApprovals()[0].id, 'deny');
+  assert.equal(decision(await pending), 'deny');
+});
+
+test('gate: the hook stops the question and plan tools before the gate, not only gateCheck — the gate\'s policy is never read for them (D88)', async (t) => {
+  // gateCheck refuses these tools too; this pins handleHook's own dispatch, the seam the stop check and answer() join later.
+  const e = await env(t, { config: { gate: { extraRules: [{ id: 'everything', tool: '.*', pattern: '.' }] } } });
+  const read = e.state.config.bind(e.state);
+  const gateReads = [];
+  let calling = null;
+  e.state.config = () => new Proxy(read(), { get: (cfg, key) => { if (key === 'gate') gateReads.push(calling); return Reflect.get(cfg, key); } });
+  for (const [tool, input] of [...ANSWERS, ...STARTS, ['Bash', { command: 'ls' }]]) {
+    calling = tool;
+    assert.equal(await e.run({ hook_event_name: 'PreToolUse', tool_name: tool, tool_use_id: `d-${tool}`, tool_input: input }), null, tool);
+  }
+  assert.deepEqual(gateReads, ['Agent', 'Workflow', 'Bash'], 'only the tools the gate sees reach gate(), which reads the gate policy first');
+});
+
+test('gate: with a tower up and no one watching, the dispatch still keeps the question and plan tools from gate() — the gated ones are asked at once (D88)', async (t) => {
+  // The tower-up state is the only one where the gate decides anything, so the dispatch is pinned there too.
+  const e = await env(t, { tower: true, config: { gate: { extraRules: [{ id: 'everything', tool: '.*', pattern: '.' }] } } });
+  const read = e.state.config.bind(e.state);
+  const gateReads = [];
+  let calling = null;
+  e.state.config = () => new Proxy(read(), { get: (cfg, key) => { if (key === 'gate') gateReads.push(calling); return Reflect.get(cfg, key); } });
+  for (const [tool, input] of [...ANSWERS, ...STARTS, ['Bash', { command: 'ls' }]]) {
+    calling = tool;
+    const out = await e.run({ hook_event_name: 'PreToolUse', tool_name: tool, tool_use_id: `u-${tool}`, tool_input: input });
+    assert.equal(decision(out), ANSWERS.some(([name]) => name === tool) ? null : 'ask', tool);
+  }
+  // The tower in this process shares the State and reads the gate policy again for each gated call.
+  assert.deepEqual([...new Set(gateReads)], ['Agent', 'Workflow', 'Bash'], 'only the tools the gate sees reach gate()');
+});
+
+test('gate: with no tower running, agent starts and the answer tools pass as before, whatever the rules say', async (t) => {
+  const e = await env(t, { config: { gate: { extraRules: [{ id: 'everything', tool: '.*', pattern: '.' }] } } });
+  for (const [tool, input] of [...STARTS, ...ANSWERS, ['Bash', { command: 'git push --force origin main' }]]) {
+    assert.equal(await e.run({ hook_event_name: 'PreToolUse', tool_name: tool, tool_use_id: 't1', tool_input: input }), null, tool);
+  }
+  assert.equal(events(e.state).filter((x) => x.event === 'PreToolUse').length, 5, 'every call recorded');
+});
+
+// ── Interrupt: newly registered, observed only (D86) ─────────────────────────────────────────────────────
+test('Interrupt is recorded with its plain words only and answers nothing, with or without a tower', async (t) => {
+  for (const tower of [false, true]) {
+    const e = await env(t, { tower });
+    assert.equal(await e.run({ hook_event_name: 'Interrupt', source: 'user', reason: 'stop', via: 'terminal' }), null);
+    assert.equal(await e.run({ hook_event_name: 'Interrupt', source: 'system', reason: 'permission_denied', via: 'client', agent_id: 'sub1' }), null);
+    assert.equal(await e.run({ hook_event_name: 'Interrupt', source: 'the user pressed Esc', reason: { why: 'x' }, via: 'sk-ant-secret', message: 'Interrupted by the user while editing secrets.txt' }), null);
+    assert.equal(await e.run({ hook_event_name: 'Interrupt' }), null);
+    const log = events(e.state).filter((x) => x.event === 'Interrupt');
+    assert.deepEqual(log.map(({ event, agent_id, source, reason, via }) => ({ event, agent_id, source, reason, via })), [
+      { event: 'Interrupt', agent_id: undefined, source: 'user', reason: 'stop', via: 'terminal' },
+      { event: 'Interrupt', agent_id: 'sub1', source: 'system', reason: 'permission_denied', via: 'client' },
+      { event: 'Interrupt', agent_id: undefined, source: null, reason: null, via: null },
+      { event: 'Interrupt', agent_id: undefined, source: null, reason: null, via: null },
+    ], `tower ${tower}`);
+    const text = JSON.stringify(log);
+    assert.ok(!text.includes('secret') && !text.includes('Esc') && !text.includes('message'), 'nothing but the listed words (rule 7)');
+  }
+});
+
+test('Interrupt through the command line: exits 0 and prints nothing, even when the state directory cannot be written (rule 4)', () => {
+  const home = tmpDir('centaur-home-');
+  const blocked = path.join(tmpDir('centaur-home-'), 'not-a-directory');
+  fs.writeFileSync(blocked, 'a file where the state directory should be');
+  for (const dir of [home, blocked]) {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'hook', 'Interrupt'], { input: JSON.stringify({ session_id: SID, hook_event_name: 'Interrupt', source: 'user', reason: 'stop', via: 'terminal' }), env: { ...process.env, CENTAUR_HOME: dir }, encoding: 'utf8' });
+    assert.deepEqual([r.status, r.stdout], [0, ''], dir);
+  }
+  assert.equal(events(new State(home)).at(-1).event, 'Interrupt');
+});
+
+// ── the hook's HTTP call, shared with the waiter (D93) ────────────────────────────────────────────────────
+test('call is exported: it reaches the tower the record names, with the hook\'s header, and refuses a record with no usable port', async (t) => {
+  const e = await env(t, { tower: true });
+  const tower = e.state.towerAlive();
+  e.desk.queueDirective(SID, '테스트부터 돌려줘');
+  const got = await call(tower, 'POST', '/hook/context', { sessionId: SID, via: 'PostToolBatch', want: { directives: true } });
+  assert.deepEqual(got.directives.map((d) => d.text), ['테스트부터 돌려줘'], 'the hook\'s route answered: the call carried x-centaur-hook');
+  await assert.rejects(call({ port: 0 }, 'GET', '/hook/approval/x'), /no usable port/);
+  await assert.rejects(call(tower, 'GET', '/hook/approval/nope?wait=0'), (err) => err.status === 404);
+});
+
 test('the command-line entry point survives garbage input and exits 0 with no output', () => {
   const home = tmpDir('centaur-home-');
   for (const input of ['', 'not json', '{"session_id": 5}', '[]']) {
@@ -312,7 +444,7 @@ test('Stop: a now item is never delivered under stop_hook_active — the hook do
   const e = await deskEnv(t);
   const d = e.desk.queueDirective(SID, '지금 할 것');
   assert.equal(await e.run(stop(true)), null);
-  assert.equal(e.desk.getDirective(SID, d.id).status, 'pending', 'the tower was not asked');
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'pending', 'the tower was not asked for it (only whether to stop, D85)');
 
   // A tower of another version that hands out now items whatever the hook says.
   const http = await import('node:http');
@@ -327,9 +459,9 @@ test('Stop: a now item is never delivered under stop_hook_active — the hook do
   e.state.writeTower({ pid: process.pid, port: legacy.address().port });
   e.state.setInbox(SID, { pending: 1, turnEnd: 1 });
   assert.equal(await e.run(stop(true)), null, 'only a turn-end item may continue a continuation');
-  assert.deepEqual(asked[0].want, { directives: false, turnEnd: true }, 'a tower that knows no turn-end items is not asked for now items: it would claim them for nothing');
+  assert.deepEqual(asked[0].want, { control: true, directives: false, turnEnd: true }, 'a tower that knows no turn-end items is not asked for now items: it would claim them for nothing');
   assert.equal((await e.run(stop(false))).decision, 'block', 'at the end of a human turn a now item still goes, as today');
-  assert.deepEqual(asked[1].want, { directives: true, turnEnd: true });
+  assert.deepEqual(asked[1].want, { control: true, directives: true, turnEnd: true });
 });
 
 test('Stop: under stop_hook_active the desk is asked for turn-end items only, and never claims a now item', async (t) => {
@@ -373,4 +505,22 @@ test('Stop: a hook that fails inside prints nothing and exits 0 (CLAUDE.md rule 
     const r = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'hook', 'Stop'], { input: JSON.stringify(input), env: { ...process.env, CENTAUR_HOME: home }, encoding: 'utf8' });
     assert.deepEqual([r.status, r.stdout], [0, ''], JSON.stringify(input));
   }
+});
+
+test('UserPromptSubmit tells the tower which items its prompt\'s wake text names — the ids the tower made, never the words: the woken turn\'s own prompt is not the human\'s (FA-N1)', async (t) => {
+  const e = await env(t, { tower: true });
+  const told = () => [...(e.desk.wakeTold.get(SID)?.keys() ?? [])];
+  const prompt = async (text) => { e.desk.wakeTyped.clear(); await e.run({ hook_event_name: 'UserPromptSubmit', prompt: text }); return e.desk.wakeTyped.has(SID); };
+  // Every prompt is a turn: the tower hears of each one.
+  assert.equal(await prompt('README 오타만 고쳐줘'), true, 'a prompt of the human\'s');
+  assert.deepEqual(told(), []);
+  const wake = wakeText([{ id: 'd-1', text: '린트도 돌려' }, { id: 'd-2', text: '테스트도' }], null);
+  assert.equal(await prompt(`Stop hook feedback:\n${wake}`), true, 'the woken turn\'s prompt is a turn, too');
+  assert.deepEqual(told(), ['d-1', 'd-2'], 'and it names the items it carries');
+  // The header alone, a marker before the header (a directive's words that quote it), or a task notice that quotes a wake
+  // text name nothing.
+  await prompt('[Centaur Tower] Wake: 이 말은 무슨 뜻이야?');
+  await prompt('[centaur:directive:d-9]\n헤더는 [Centaur Tower] Wake: 로 시작해');
+  await prompt(`<task-notification>\n<task-id>m1</task-id>\n<event>${wake.replaceAll('d-', 'e-')}</event>\n</task-notification>`);
+  assert.deepEqual(told(), ['d-1', 'd-2']);
 });

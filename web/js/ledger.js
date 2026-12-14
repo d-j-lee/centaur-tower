@@ -1,0 +1,203 @@
+// The words of what became of a request the tower did not decide and of a decision in the ledger, shared by the page —
+// the rail and the band's trace (web/js/pending.js), the decisions ledger and a turn's decisions row (web/js/flow.js) —
+// and the cockpit's flow window (src/cli/cockpit/overlays/flow.js): one account of one decision on every surface (D46). And
+// what a resting session's composer says of waking it (D93, D94), which the cockpit's editor says alike (wakeNotes).
+// Words only: no DOM, no I/O, so a terminal loads it as the page does. Each key comes from an explicit map or a prefix the
+// strings already build (C7): nothing here names a key a check could not see.
+import { t, tOr } from './i18n.js';
+
+/**
+ * A reason said the same way in every session (explicit): an answer request still waiting when its session's turn or
+ * process ended (SessionEnd, a new process, StopFailure) — the desk's note 'ended' (D91, the ENDED contract).
+ */
+const WHY = { ended: 'f.ans.ended' };
+/**
+ * A reason said its own way in a headless session (explicit: no key is built). One the human sent back with "여기서 답하지
+ * 않기" went to no terminal — the human did not answer it here (D91, H8); one settled because the session went on
+ * (`elsewhere`) was settled by Claude Code before an answer — no terminal answered it first (K5).
+ */
+const HEADLESS_WHY = { handback: 'pg.gaveBack.handback.headless', elsewhere: 'f.ans.elsewhere.headless' };
+
+/**
+ * Why a request went back to the terminal, or why the tower answered none, in words; never a code. In a headless session
+ * (`headless`) a reason that names a terminal is said without one.
+ * @param {string|null} why @param {{headless?:boolean}} [o]
+ */
+export function gaveBackWhy(why, { headless = false } = {}) {
+  if (Object.hasOwn(WHY, why ?? '')) return t(WHY[why]);
+  if (headless === true && Object.hasOwn(HEADLESS_WHY, why ?? '')) return t(HEADLESS_WHY[why]);
+  return why ? tOr(`f.ap.why.${why}`, tOr(`pg.gaveBack.${why}`, t('pg.gaveBack.other'))) : t('pg.gaveBack.other');
+}
+
+/**
+ * Whether a withdrawal is one nobody answered at the tower and nothing else is known to have answered: its session's turn
+ * or process ended first (ENDED), or — in a headless session — Claude Code settled it as the session went on (K5). Such a
+ * request did not go back to a terminal and is not known to have been denied.
+ */
+export function unanswered(why, headless = false) {
+  return why === 'ended' || (headless === true && why === 'elsewhere');
+}
+
+/**
+ * A question or a plan the tower decided (D91): the flow core marks its entry `via: 'tower'` only where the hook applied
+ * the tower's answer (review-answer 12); its words say it was decided at the tower, by its outcome (an explicit map).
+ */
+export const AT_TOWER = { answered: 'flow.ap.answer', approved: 'flow.ap.approve', rejected: 'flow.ap.reject' };
+
+/**
+ * A ledger entry's kind in a word: an approval request that was Claude Code's own permission check (`apKind`, D91) is
+ * named as one; every other by its kind, and one this version does not know as another decision.
+ */
+export function kindWord(x) {
+  if (x?.kind === 'approval' && x.apKind === 'permission') return t('flow.kind.d.permission');
+  return tOr(`flow.kind.d.${x?.kind}`, t('flow.kind.other'));
+}
+
+/**
+ * What an approval request in the ledger came to (src/core/flow.js decisionsOf: the desk's decision, `stopped`, `passed`,
+ * or none), in words; never a code. One nobody answered at the tower (unanswered()) says so, in any session. In a
+ * headless session a request given back to the terminal had none to ask in and was denied (GROUND-TRUTH §3), one that
+ * expired ended with no terminal to ask, and a permission check not answered here was denied (H8). An outcome of a shape
+ * not known here claims nothing.
+ * @param {{outcome?:string|null, reason?:string|null}} x @param {boolean} [headless]
+ */
+export function approvalOutcome(x, headless = false) {
+  const o = x?.outcome;
+  if (!o) return '';
+  if (o === 'withdrawn' && unanswered(x.reason, headless)) return t('f.ans.unanswered');
+  if (headless === true && o === 'withdrawn') return t('flow.ap.withdrawn.headless');
+  if (headless === true && o === 'expired') return t('flow.ap.expired.headless');
+  if (headless === true && o === 'handback') return t('flow.ap.handback.headless');
+  return tOr(`flow.ap.${o}`, '');
+}
+
+/** What a question or a plan the session asked came to: decided at the tower where the hook applied it (AT_TOWER), else as the transcript says. */
+export function askOutcome(x) {
+  const o = x?.outcome;
+  if (x?.via === 'tower' && Object.hasOwn(AT_TOWER, o ?? '')) return t(AT_TOWER[o]);
+  return o ? tOr(`flow.out.${o}`, '') : '';
+}
+
+/**
+ * Whether a desk item (its status) or a ledger entry (its outcome) is a wake in flight: claimed by a wake waiter (via
+ * 'Wake', D93; src/core/flow.js decisionsOf keeps the via for it). Every surface calls it the same: waking.
+ * @param {unknown} status @param {unknown} via @returns {boolean}
+ */
+export function waking(status, via) {
+  return status === 'claimed' && via === 'Wake';
+}
+
+/**
+ * What a directive or a queued item in the ledger came to, in words: one a wake waiter holds is waking — the word the
+ * composer's item, the watch and the rail say (dir.waking, the status word beside the other outcomes; D46) —, any other
+ * by its outcome. '' with none.
+ * @param {{outcome?:string|null, via?:string|null}} x
+ */
+export function directiveOutcome(x) {
+  const o = x?.outcome;
+  if (waking(o, x?.via)) return t('dir.waking');
+  return o ? tOr(`flow.out.${o}`, tOr(`dir.${o}`, '')) : '';
+}
+
+/**
+ * Why, in words: the reason an approval request went back to the terminal or was answered by none (gaveBackWhy, headless
+ * said as such), or why a queued item waits. '' for anything else.
+ * @param {{kind?:string, reason?:string|null}} x @param {boolean} [headless]
+ */
+export function reasonWords(x, headless = false) {
+  if (!x?.reason) return '';
+  if (x.kind === 'approval') return gaveBackWhy(x.reason, { headless });
+  if (x.kind === 'directive' || x.kind === 'queued') return tOr(`item.held.${x.reason}`, '');
+  return '';
+}
+
+/**
+ * Each reason a session cannot be woken (src/core/wake.js WAKE_WHY, the server's one judgement: D46) with its words: an
+ * explicit map (C7), no key built from the word. A reason this version does not know says nothing.
+ */
+export const WAKE_WHY_WORDS = {
+  off: 'wake.why.off', nohook: 'wake.why.nohook', old_claude: 'wake.why.old_claude', unknown_claude: 'wake.why.unknown_claude',
+  limited: 'wake.why.limited', limit: 'wake.why.limit', interrupted: 'wake.why.interrupted', failed: 'wake.why.failed',
+  unknown_process: 'wake.why.unknown_process', stopping: 'wake.why.stopping', expired: 'wake.why.expired', lost: 'wake.why.lost',
+  evicted: 'wake.why.evicted', moved: 'wake.why.moved', not_armed: 'wake.why.not_armed',
+  handed: 'wake.why.handed',
+};
+
+/** The reasons whose words carry a figure of the row's (src/core/wake.js wakeState vars: {v} {min} {n}). */
+const WAKE_WHY_FIGURE = { old_claude: 'v', expired: 'min', evicted: 'n' };
+/**
+ * A wake the tower would not take now (409 wake_not_ready), in the words the composer's line has for the reason it gave
+ * (`why`, I3) — never the list of guesses its code alone allows (lesson 8). The page and the cockpit say it alike (D46).
+ * A reason whose words carry a figure takes the row's (`rowWake`, the session's `wake` as the screen has it) where the
+ * row says the same reason. Null where the answer names no reason these words know, or a figure neither carries: the
+ * tower's code says it then.
+ * @param {string|null|undefined} code @param {unknown} why @param {{why?:string, vars?:object}|null|undefined} rowWake
+ * @returns {string|null}
+ */
+export function wakeRefusal(code, why, rowWake) {
+  if (code !== 'wake_not_ready' || typeof why !== 'string' || !Object.hasOwn(WAKE_WHY_WORDS, why)) return null;
+  const vars = rowWake?.why === why && rowWake.vars && typeof rowWake.vars === 'object' ? rowWake.vars : null;
+  const figure = WAKE_WHY_FIGURE[why];
+  if (figure && (vars?.[figure] === undefined || vars[figure] === null)) return null;
+  return t(WAKE_WHY_WORDS[why], vars ?? undefined);
+}
+/** From this many wakes without a prompt of the human's the composer warns (src/core/wake.js WAKE_STREAK_WARN: a test holds them equal). */
+export const WAKE_STREAK_WARN = 7;
+/** The rests a wake may end (src/core/wake.js resting): a test holds them equal. */
+const RESTING = { your_turn: ['turn_done'], idle: ['reviewed', 'parked'], working: ['background'] };
+/** The Claude Code a wake needs (src/core/version.js WAKE_MIN_CLAUDE: a test holds them equal). */
+export const WAKE_MIN_CLAUDE = '2.1.345';
+/** A version exactly as Claude Code writes it (src/core/version.js): major.minor.patch in plain digits, no leading zero. */
+const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const VERSION_MAX = 32;
+/** The three numbers of a version as src/core/version.js versionParts reads them, or null: a form not seen is not known. */
+function versionParts(v) {
+  if (typeof v !== 'string' || v.length > VERSION_MAX) return null;
+  const m = VERSION.exec(v);
+  const parts = m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  return parts && parts.every(Number.isSafeInteger) ? parts : null;
+}
+/**
+ * Whether a version is known to be WAKE_MIN_CLAUDE or newer — src/core/version.js versionAtLeast(v, WAKE_MIN_CLAUDE) ===
+ * true, which the page cannot import (a test holds them equal): not known is not new enough.
+ */
+function wakesOn(v) {
+  const x = versionParts(v);
+  const min = versionParts(WAKE_MIN_CLAUDE);
+  if (!x) return false;
+  for (let i = 0; i < 3; i += 1) if (x[i] !== min[i]) return x[i] > min[i];
+  return true;
+}
+
+/**
+ * Whether waking would reach a session were the policy on: hooked, not headless, its process seen alive, resting, and its
+ * Claude Code known to be new enough (the row's `version`: the one wakeState judged, Index.versionOf) — what
+ * src/core/wake.js wakeState asks before it looks for a waiter. Only such a session's composer says that waking is off
+ * (the lead's rule for wake.why.off: not a working, a closed or a headless one — D80, D100 —, nor one turning the key on
+ * would only tell it is too old, or whose version is not known: then nothing is said).
+ */
+function wakeApplies(s) {
+  const alive = s.alive === true || (s.alive === undefined && s.live === true);
+  const reasons = RESTING[s.status?.state];
+  return s.hooked === true && s.headless !== true && alive && Array.isArray(reasons) && reasons.includes(s.status.reason) && wakesOn(s.version);
+}
+
+/**
+ * What a session's composer adds about waking to its line on when a directive goes, adding no line (D80): the row's
+ * `wake` as the tower judged it (src/core/wake.js wakeState), said, never judged again here (D46, C7).
+ *   ready, woken many times without a prompt of the human's     the streak (wake.streak {n}): Claude Code may stop such wakes
+ *   not ready, the policy off, a session waking would reach     that waking is off, and the key that turns it on (wake.why.off)
+ *   not ready for a reason                                      "cannot be woken", the reason as its title ({v} {min} {n})
+ *   anything else (no `wake`: a snapshot, an older tower)       nothing
+ * @param {object|null} s the session row or detail
+ * @returns {{kind:'streak'|'off'|'no', key:string, vars?:object}|null}
+ */
+export function wakeNotes(s) {
+  const wake = s && typeof s === 'object' && s.wake && typeof s.wake === 'object' ? s.wake : null;
+  if (!wake) return null;
+  if (wake.ready === true) return Number.isInteger(wake.streak) && wake.streak >= WAKE_STREAK_WARN ? { kind: 'streak', key: 'wake.streak', vars: { n: wake.streak } } : null;
+  if (wake.why === 'off') return wakeApplies(s) ? { kind: 'off', key: WAKE_WHY_WORDS.off } : null;
+  if (typeof wake.why !== 'string' || !Object.hasOwn(WAKE_WHY_WORDS, wake.why)) return null;
+  const vars = wake.vars && typeof wake.vars === 'object' ? wake.vars : null;
+  return vars ? { kind: 'no', key: WAKE_WHY_WORDS[wake.why], vars } : { kind: 'no', key: WAKE_WHY_WORDS[wake.why] };
+}

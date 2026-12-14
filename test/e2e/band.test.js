@@ -1,4 +1,4 @@
-// End-to-end: the approval band as it shrinks. From 1200 px a request whose whole command fits one line is one row
+// End-to-end: the approval band as it shrinks. From 1280 px a request whose whole command fits one line is one row
 // of at most 72 px; the overview carries only the head of each command and the card asks for the whole; Allow waits
 // until the whole command is on the card and has been there 0.8 s (D19), and says how much was shown; more than five
 // requests are five cards and a row each; a request given back to the open session's terminal leaves a trace, and one the
@@ -99,9 +99,9 @@ const refusal = (problem, status, pathname) => problem.startsWith(`Failed to loa
 
 // ── one row ─────────────────────────────────────────────────────────────────────────────────────
 
-test('from 1200 px a request whose whole command fits one line is one row of at most 72 px, its session\'s north star after the command on its line; below 1200, or longer than the row, or over more lines, it is the card', async (t) => {
+test('from 1280 px a request whose whole command fits one line is one row of at most 72 px, its session\'s north star after the command on its line; below 1280 (K12), or longer than the row, or over more lines, it is the card', async (t) => {
   const app = await start(t);
-  const sizes = [[1920, 1080, true], [1440, 900, true], [1200, 800, true], [1199, 800, false], [1024, 768, false]];
+  const sizes = [[1920, 1080, true], [1440, 900, true], [1280, 800, true], [1279, 800, false], [1200, 800, false], [1199, 800, false], [1024, 768, false]];
   for (const [width, height, row] of sizes) {
     const { page, problems } = await open(t, app.url, { viewport: { width, height } });
     await deck(page, DEMO(3));
@@ -351,6 +351,8 @@ test('a decision that came too late says it was not delivered, and what had beco
   await page.locator(`.approval[data-approval="${a.id}"] .btn.is-primary`).click();
   const gone = page.locator(`.approval[data-approval="${a.id}"] .approval-gone`);
   await gone.waitFor();
+  // The card says at once that it stopped waiting; whose denial it was, once the tower's record says (W2 words F9).
+  await page.waitForFunction((x) => /이미 거부로 결정돼 있었습니다/.test(document.querySelector(`.approval[data-approval="${x}"] .approval-gone`)?.textContent ?? ''), a.id);
   assert.match(await gone.innerText(), /방금 누른 결정은 전달되지 않았습니다[\s\S]*이미 거부로 결정돼 있었습니다[\s\S]*\(cockpit\)/);
   assert.doesNotMatch(await gone.innerText(), /not_pending/, 'never a code');
   assert.equal(app.desk.approvals.get(a.id).decision, 'deny', 'the terminal\'s decision stands');
@@ -552,7 +554,7 @@ for (const [locale, lang] of [['ko-KR', 'ko'], ['en-US', 'en']]) {
  * one where it is cut, and the ellipsis takes the room of about one), of all of them; its title; and whether the pointer
  * over each point of the line, the label and the source too, is over the element that carries the title.
  */
-const northShown = (page) => page.locator('.approval.is-compact .approval-north').evaluate((line) => {
+const northShown = (page, where = '.approval.is-compact .approval-north') => page.locator(where).evaluate((line) => {
   const box = line.getBoundingClientRect();
   const end = box.right - (line.scrollWidth > line.clientWidth + 1 ? 12 : 0);
   let shown = 0;
@@ -588,10 +590,34 @@ test('in the one-line row at 1280×601 — 1920×1080 at 150 % — the demo\'s r
     await ready(page, pending);
     assert.equal(await page.locator(`.approval.is-compact[data-approval="${pending.id}"]`).count(), 1, `${lang}: the one-line row`);
     const got = await northShown(page);
+    // Said in every run, as each machine's fonts draw it: the allow button's words share this line's room.
+    t.diagnostic(`${lang} 1280×601: ${got.shown} of the north star's ${got.of} characters drawn in a ${got.width} px line`);
     assert.ok(got.shown > 0, `${lang}: some of the north star's text is drawn (${JSON.stringify(got)})`);
     assert.ok(got.title.startsWith(`${NORTH} · ${FIRST_FULL} · `) && got.title.length > `${NORTH} · ${FIRST_FULL} · `.length, `${lang}: the title says it in full: ${got.title}`);
     assert.ok(got.everywhere, `${lang}: wherever the pointer is on the line, it is over what carries the title`);
     assert.deepEqual(problems, []);
+  }
+});
+
+test('from 1200 to 1280 px the demo\'s request shows its session\'s north star in Korean and English (K12): the card below 1280, where the north star has a line\'s room, and from 1280 the one-line row', async (t) => {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  const [pending] = app.desk.pendingApprovals();
+  assert.ok(pending, 'the demo has a request at the gate');
+  for (const width of [1200, 1240, 1279, 1280]) {
+    for (const locale of ['ko-KR', 'en-US']) {
+      const { page, problems } = await open(t, app.url, { viewport: { width, height: 800 }, locale });
+      if (await page.locator('.dock-head[aria-expanded="false"]').count()) await page.click('.dock-head');
+      await ready(page, pending);
+      const row = width >= 1280;
+      assert.equal(await page.locator(`.approval.is-compact[data-approval="${pending.id}"]`).count(), row ? 1 : 0, `${locale} ${width}: ${row ? 'the one-line row' : 'the card'}`);
+      const got = await northShown(page, row ? '.approval.is-compact .approval-north' : `.approval[data-approval="${pending.id}"] .approval-north`);
+      const band = Math.round((await page.locator('.dock').boundingBox()).height);
+      // Said in every run, as each machine's fonts draw it.
+      t.diagnostic(`${locale} ${width}×800 ${row ? 'row' : 'card'}: ${got.shown} of the north star's ${got.of} characters drawn in a ${got.width} px line; the band ${band} px`);
+      assert.ok(got.shown > 0, `${locale} ${width}: some of the north star's text is drawn (${JSON.stringify(got)})`);
+      assert.deepEqual(problems, []);
+    }
   }
 });
 

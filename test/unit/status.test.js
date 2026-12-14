@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { T0, fake, load } from '../helpers.js';
-import { inferStatus } from '../../src/core/status.js';
+import { inferStatus, approvalStatus } from '../../src/core/status.js';
 import { attentionFor } from '../../src/core/attention.js';
 import { contextInfo } from '../../src/core/metrics.js';
 
@@ -227,18 +227,18 @@ test('a claude -p run that failed or hit a rate limit is not done: only a turn t
   const resetsAt = T0 + 3_600_000;
   const limited = load(fake().headless().prompt('nightly audit').rateLimited('seven_day', resetsAt));
   assert.deepEqual(inferStatus(limited, { now: at(limited, MIN), ...gone }), { state: 'your_turn', reason: 'rate_limited', basis: 'observed', since: limited.lastTs, until: resetsAt });
-  // After the limit lifted it is still a run that did not finish.
-  assert.deepEqual(pick(inferStatus(limited, { now: resetsAt + MIN, ...gone })), ['your_turn', 'turn_failed', 'observed']);
+  // After the limit lifted it is still a run that did not finish: the limit lifted, and nobody continued it (D87).
+  assert.deepEqual(pick(inferStatus(limited, { now: resetsAt + MIN, ...gone })), ['your_turn', 'limit_lifted', 'observed']);
 });
 
-test('a rate limit that has lifted waits no more: the turn it stopped is a failed one, the human\'s to take up', () => {
+test('a rate limit that has lifted waits no more: the turn it stopped is the human\'s to take up — a lifted limit, not a failed turn (D87)', () => {
   const resetsAt = T0 + 3_600_000;
   const s = load(fake().prompt('go').rateLimited('seven_day', resetsAt));
   assert.equal(inferStatus(s, { now: resetsAt - 1 }).reason, 'rate_limited');
   const lifted = inferStatus(s, { now: resetsAt });
-  assert.deepEqual(pick(lifted), ['your_turn', 'turn_failed', 'inferred']);
+  assert.deepEqual(pick(lifted), ['your_turn', 'limit_lifted', 'inferred']);
   assert.equal(lifted.until, undefined, 'no reset time that has passed is shown');
-  assert.deepEqual(pick(inferStatus(s, { now: resetsAt + 4 * 3_600_000, registry: { alive: true, status: 'idle' }, registryKnown: true })), ['your_turn', 'turn_failed', 'observed']);
+  assert.deepEqual(pick(inferStatus(s, { now: resetsAt + 4 * 3_600_000, registry: { alive: true, status: 'idle' }, registryKnown: true })), ['your_turn', 'limit_lifted', 'observed']);
   // A stop that does not say when it lifts waits until a later turn says otherwise.
   const unknown = load(fake().prompt('go').rateLimited('seven_day', Number.NaN));
   assert.equal(unknown.rateLimit.resetsAt, null);
@@ -255,8 +255,8 @@ test('a rate-limit stop rests 12 hours after its limit lifts, not after its last
   assert.deepEqual(inferStatus(s, { now: at(s, 30 * H), ...gone }), waiting, 'with the process gone too');
   assert.deepEqual(inferStatus(s, { now: at(s, 30 * H), hook: { endedAt: s.lastTs + 1 } }), waiting, 'and with the hook having seen it end');
   assert.deepEqual(attentionFor(s, inferStatus(s, { now: at(s, 30 * H) }), { now: at(s, 30 * H) }).map((a) => a.code), ['rate_limited', 'review']);
-  // Once it has lifted it is a failed turn for twelve hours, then it rests like any other.
-  assert.deepEqual(pick(inferStatus(s, { now: resetsAt + H, ...gone })), ['your_turn', 'turn_failed', 'observed']);
+  // Once it has lifted it is the human's for twelve hours (a lifted limit), then it rests like any other.
+  assert.deepEqual(pick(inferStatus(s, { now: resetsAt + H, ...gone })), ['your_turn', 'limit_lifted', 'observed']);
   assert.deepEqual(pick(inferStatus(s, { now: resetsAt + 12 * H, ...gone })), ['idle', 'parked', 'observed']);
   // A stop that does not say when it lifts rests twelve hours after its record, as any finished turn does.
   const unknown = load(fake().prompt('go').rateLimited('seven_day', Number.NaN));
@@ -273,11 +273,11 @@ test('a rate-limit stop whose reset is further off than the longest period a lim
   assert.deepEqual(pick(inferStatus(s, { now: month + 12 * H, ...gone })), ['idle', 'parked', 'observed']);
   assert.deepEqual(pick(inferStatus(s, { now: at(s, 100 * D), ...gone })), ['idle', 'parked', 'observed'], 'not still the human\'s a hundred days on');
   // A reset further off than a week, within a month (a monthly spend limit's), is waited for: still the human's after a
-  // week and twelve hours, a failed turn once it lifts, at rest twelve hours after that.
+  // week and twelve hours, a lifted limit once it lifts, at rest twelve hours after that.
   const later = load(fake().prompt('go').rateLimited('seven_day', T0 + 20 * D));
   const lifts = later.rateLimit.resetsAt;
   assert.deepEqual(inferStatus(later, { now: later.rateLimit.t + 7 * D + 12 * H, ...gone }), { state: 'your_turn', reason: 'rate_limited', basis: 'observed', since: later.lastTs, until: lifts });
-  assert.deepEqual(pick(inferStatus(later, { now: lifts + H, ...gone })), ['your_turn', 'turn_failed', 'observed']);
+  assert.deepEqual(pick(inferStatus(later, { now: lifts + H, ...gone })), ['your_turn', 'limit_lifted', 'observed']);
   assert.deepEqual(pick(inferStatus(later, { now: lifts + 12 * H, ...gone })), ['idle', 'parked', 'observed']);
 });
 
@@ -302,4 +302,291 @@ test('attention: a check that failed in a session that changed nothing is check_
   assert.deepEqual(attentionFor(s, st, { now: at(s, MIN), seenTs: s.lastTs }).map((a) => a.code), ['check_failed']);
   // While the session works, nothing is told yet.
   assert.deepEqual(attentionFor(s, inferStatus(s, { now: at(s, MIN), backgroundRunning: 1 }), { now: at(s, MIN) }).map((a) => a.code), []);
+});
+
+test('delegating: a session at work only through its subagents says so — by its tail and by a busy registry — and nothing else changes (D84)', () => {
+  // The main transcript waits on a foreground Agent call; its subagent is still at it.
+  const s = load(fake().prompt('리뷰해줘').agent({ type: 'reviewer', description: 'review the diff', running: true, build: (sub) => sub.say('보는 중') }));
+  const tail = inferStatus(s, { now: at(s, 30_000) });
+  assert.deepEqual([...pick(tail), tail.delegating], ['working', 'recent_activity', 'inferred', true]);
+  // Quiet in its own transcript, but its subagent wrote a moment ago: still working, still delegating.
+  const quiet = inferStatus(s, { now: at(s, 10 * MIN), agentTs: at(s, 10 * MIN) - 5_000 });
+  assert.deepEqual([...pick(quiet), quiet.delegating], ['working', 'recent_activity', 'inferred', true]);
+  // A live registry that says busy is the better evidence of the state; what it waits on is still its subagents.
+  const busy = inferStatus(s, { now: at(s, MIN), registry: { alive: true, status: 'busy' } });
+  assert.deepEqual([...pick(busy), busy.delegating], ['working', 'busy', 'observed', true]);
+  // A shell call open beside the agent: the session is not only delegating.
+  const both = load(fake().prompt('go').agent({ type: 'reviewer', description: 'review', running: true, build: (sub) => sub.say('보는 중') }).pending('Bash', { command: 'npm test' }));
+  assert.equal(inferStatus(both, { now: at(both, 30_000) }).delegating, undefined);
+  assert.equal(inferStatus(both, { now: at(both, MIN), registry: { alive: true, status: 'busy' } }).delegating, undefined);
+  // Nothing open, or a shell call only: no flag at all, the status as it always was.
+  assert.equal(Object.hasOwn(inferStatus(running(), { now: at(running(), 30_000) }), 'delegating'), false);
+  assert.equal(Object.hasOwn(inferStatus(done(), { now: at(done(), MIN), registry: { alive: true, status: 'busy' } }), 'delegating'), false);
+  // Its subagent quiet too, past the window: not working any more, so not delegating either.
+  const stale = inferStatus(s, { now: at(s, 20 * MIN) });
+  assert.deepEqual([stale.state, stale.delegating], ['needs_you', undefined]);
+});
+
+// ── an MCP server's input dialog, an interrupted turn (D86) ─────────────────────────────────────────────────────────────
+// What the hooks saw comes in as the index folds it (src/store/index.js): hook.elicitSince, the oldest elicitation dialog
+// still open; hook.interruptedAt, when Claude Code last reported the main turn interrupted. Built by hand here.
+const H = 60 * MIN;
+const mcpCall = () => load(fake().prompt('예약 잡아줘').pending('mcp__calendar__book', { title: '회의' }));
+
+test('elicitation: an MCP server waiting on the human\'s input is needs_you · elicitation, observed since the dialog opened', () => {
+  const s = mcpCall();
+  const since = s.lastTs + 2000;
+  const hook = { elicitSince: since };
+  assert.deepEqual(inferStatus(s, { now: at(s, MIN), hook }), { state: 'needs_you', reason: 'elicitation', basis: 'observed', since });
+  // With a live registry: waiting, or an entry not rewritten since the dialog opened, says nothing against it.
+  for (const registry of [{ alive: true, status: 'waiting' }, { alive: true, status: 'busy', updatedAt: since - 1 }, { alive: true, status: 'idle', updatedAt: since }]) {
+    assert.deepEqual(inferStatus(s, { now: at(s, MIN), hook, registry, registryKnown: true }), { state: 'needs_you', reason: 'elicitation', basis: 'observed', since }, JSON.stringify(registry));
+  }
+  // An entry written after it opened knows better: the dialog was answered.
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), hook, registry: { alive: true, status: 'busy', updatedAt: since + 1 }, registryKnown: true })), ['working', 'busy', 'observed']);
+  // It comes before a permission prompt that is open at the same time.
+  assert.equal(inferStatus(s, { now: at(s, MIN), hook: { elicitSince: since, permissionSince: since - 1 } }).reason, 'elicitation');
+  // Its process gone, nobody waits: the open tail is an interrupted, idle session as before.
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), hook, registryKnown: true, registry: null })), ['idle', 'interrupted', 'observed']);
+  // Nothing moved for the blocked threshold with no registry to say: perhaps a session killed with the dialog open.
+  assert.deepEqual(pick(inferStatus(s, { now: since + 6 * H, hook })), ['needs_you', 'maybe_blocked', 'inferred']);
+  // No dialog open (the index cleared it when the tool finished): as before.
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), hook: { elicitSince: null } })), ['working', 'recent_activity', 'inferred']);
+});
+
+const escRecord = (f) => f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '[Request interrupted by user]' } });
+
+test('interrupted: a turn the transcript shows interrupted (Esc) is your turn · interrupted, observed — not a report', () => {
+  const s = load(escRecord(fake().prompt('리팩터해줘').say('시작합니다.').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).tick(2000)));
+  assert.equal(s.last.kind, 'interrupt');
+  assert.deepEqual(inferStatus(s, { now: at(s, MIN) }), { state: 'your_turn', reason: 'interrupted', basis: 'observed', since: s.lastTs });
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), registry: { alive: true, status: 'idle' }, registryKnown: true })), ['your_turn', 'interrupted', 'observed']);
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), registryKnown: true, registry: null })), ['your_turn', 'interrupted', 'observed']);
+  // Seen with its process gone it is reviewed, and twelve hours on it rests, as any turn the human has seen.
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), seenTs: s.lastTs, registryKnown: true, registry: null })), ['idle', 'reviewed', 'observed']);
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, 12 * H) })), ['idle', 'parked', 'inferred']);
+  // A new prompt after it is a new turn.
+  const again = load(escRecord(fake().prompt('리팩터해줘').tick(2000)).tick(MIN).prompt('다시 해줘').end('했습니다.'));
+  assert.deepEqual(pick(inferStatus(again, { now: at(again, MIN) })), ['your_turn', 'turn_done', 'inferred']);
+});
+
+test('interrupted: an open tail that Claude Code\'s Interrupt hook reported interrupted after its last record is your turn · interrupted, observed', () => {
+  const s = running();
+  const interruptedAt = s.lastTs + 3000;
+  const hook = { interruptedAt };
+  assert.deepEqual(inferStatus(s, { now: at(s, 30_000), hook }), { state: 'your_turn', reason: 'interrupted', basis: 'observed', since: interruptedAt });
+  // A registry gone idle says the same; one not rewritten since the interrupt is older news.
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, 30_000), hook, registry: { alive: true, status: 'idle' }, registryKnown: true })), ['your_turn', 'interrupted', 'observed']);
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, 30_000), hook, registry: { alive: true, status: 'busy', updatedAt: interruptedAt - 1 }, registryKnown: true })), ['your_turn', 'interrupted', 'observed']);
+  // A registry busy since then: the next turn is under way.
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, 30_000), hook, registry: { alive: true, status: 'busy', updatedAt: interruptedAt + 1 }, registryKnown: true })), ['working', 'busy', 'observed']);
+  // A question that was open: interrupted too.
+  const q = load(fake().prompt('go').pending('AskUserQuestion', { questions: [{ question: 'A or B?' }] }));
+  assert.deepEqual(pick(inferStatus(q, { now: at(q, MIN), hook: { interruptedAt: q.lastTs + 1 } })), ['your_turn', 'interrupted', 'observed']);
+  // An interrupt older than the last record is over: the session went on.
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, 30_000), hook: { interruptedAt: s.lastTs - 1 } })), ['working', 'recent_activity', 'inferred']);
+  // Its process gone after the report: still the cut the human made, read as that Esc recorded (D46, D86). The same open
+  // tail with no report of a cut is an interrupted, idle session: a process that ended mid-turn, not an Esc.
+  assert.deepEqual(inferStatus(s, { now: at(s, 30_000), hook, registryKnown: true, registry: null }), { state: 'your_turn', reason: 'interrupted', basis: 'observed', since: interruptedAt });
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, 30_000), registryKnown: true, registry: null })), ['idle', 'interrupted', 'observed']);
+  // A finished turn is not made interrupted by a stale report.
+  const d = done();
+  assert.deepEqual(pick(inferStatus(d, { now: at(d, MIN), hook: { interruptedAt: d.lastTs + 1 } })), ['your_turn', 'turn_done', 'inferred']);
+});
+
+test('interrupted: a turn only the Interrupt hook reported cut rests as the same Esc in the transcript does — parked twelve hours after it (D86)', () => {
+  const H12 = 12 * H;
+  const s = running();
+  const interruptedAt = s.lastTs + 3000;
+  const hook = { interruptedAt };
+  // Seven hours on (past the six after which a quiet open tail is given up on), still the human's turn, as an Esc in the
+  // transcript is.
+  assert.deepEqual(pick(inferStatus(s, { now: interruptedAt + 7 * H, hook })), ['your_turn', 'interrupted', 'observed']);
+  assert.deepEqual(pick(inferStatus(s, { now: interruptedAt + H12 - 1, hook })), ['your_turn', 'interrupted', 'observed']);
+  // Twelve hours after the cut it rests, from the cut, as the transcript's Esc does from its record.
+  assert.deepEqual(inferStatus(s, { now: interruptedAt + H12, hook }), { state: 'idle', reason: 'parked', basis: 'inferred', since: interruptedAt });
+  assert.deepEqual(pick(inferStatus(s, { now: interruptedAt + 72 * H, hook })), ['idle', 'parked', 'inferred']);
+  const esc = load(escRecord(fake().prompt('go').pending('Bash', { command: 'npm run build' }).tick(3000)));
+  assert.deepEqual(pick(inferStatus(esc, { now: at(esc, 72 * H) })), ['idle', 'parked', 'inferred'], 'the same Esc recorded in the transcript');
+  // A question that was open and cut: the same.
+  const q = load(fake().prompt('go').pending('AskUserQuestion', { questions: [{ question: 'A or B?' }] }));
+  const qCut = q.lastTs + 1;
+  assert.deepEqual(pick(inferStatus(q, { now: qCut + 7 * H, hook: { interruptedAt: qCut } })), ['your_turn', 'interrupted', 'observed']);
+  assert.deepEqual(pick(inferStatus(q, { now: qCut + H12, hook: { interruptedAt: qCut } })), ['idle', 'parked', 'inferred']);
+  // Its process gone: parked from the cut too, observed, as the Esc of a process known gone is; with no report of a cut
+  // the open tail of a process that is gone stays interrupted, idle (a crash is not an Esc). A live registry not rewritten
+  // since the cut: what it says.
+  assert.deepEqual(inferStatus(s, { now: interruptedAt + 72 * H, hook, registryKnown: true, registry: null }), { state: 'idle', reason: 'parked', basis: 'observed', since: interruptedAt });
+  assert.deepEqual(pick(inferStatus(s, { now: interruptedAt + 72 * H, registryKnown: true, registry: null })), ['idle', 'interrupted', 'observed']);
+  assert.deepEqual(pick(inferStatus(s, { now: interruptedAt + 72 * H, hook, registry: { alive: true, status: 'busy', updatedAt: interruptedAt - 1 }, registryKnown: true })), ['your_turn', 'interrupted', 'observed']);
+});
+
+test('interrupted: a cut only the Interrupt hook reported reads as the same cut recorded in the transcript, whatever the live registry says — parked only where none says otherwise (D86, C19)', () => {
+  // One cut, two sources: Claude Code's Interrupt report after the open tail's last record, and the transcript's own Esc
+  // record at the same instant, which closes the tail. Both are observations of the cut, and the registry is the same in
+  // both, so the evidence words come out the same too: they differ only where the sources differ, and in this table the
+  // sources differ in nothing but who told of the cut.
+  const tails = {
+    'a pending question': (f) => f.prompt('go').pending('AskUserQuestion', { questions: [{ question: 'A or B?' }] }),
+    'a pending Bash call': (f) => f.prompt('go').pending('Bash', { command: 'npm run build' }),
+    'a pending Agent call': (f) => f.prompt('go').pending('Agent', { description: 'audit', prompt: 'audit the orders', subagent_type: 'general-purpose' }),
+  };
+  const contexts = {
+    'no registry': () => ({}),
+    'no registry, background work open': () => ({ backgroundRunning: 1 }),
+    'no registry, a desk approval waiting since just before the cut': (cut) => ({ approvals: 1, approvalSince: cut - 10 }),
+    'registry idle, rewritten after the cut': (cut) => ({ registry: { alive: true, status: 'idle', updatedAt: cut + 1 }, registryKnown: true }),
+    'registry busy, not rewritten since the cut': (cut) => ({ registry: { alive: true, status: 'busy', updatedAt: cut - 1 }, registryKnown: true }),
+    'registry waiting': (cut) => ({ registry: { alive: true, status: 'waiting', updatedAt: cut + 1 }, registryKnown: true }),
+    // The process known gone after the cut: it reported its end (SessionEnd), or a registry every entry of which can be
+    // checked has none for it. The Interrupt report is Claude Code's own word that the human cut the turn (D46, D86).
+    'its process gone: it reported its end after the cut': (cut) => ({ hook: { endedAt: cut + 1000 } }),
+    'its process gone: no registry entry where every one can be checked': () => ({ registryKnown: true, registry: null }),
+    // Its end reported after the open tail's last record but stamped before the Interrupt report: two hook processes of
+    // one exit stamp their own clocks, and SessionEnd may land first. A SessionEnd after the last record with no new
+    // SessionStart means the process is gone, whatever the order of the two lines — so the recorded Esc reads it gone too
+    // (its end at the cut), and it is told as the end after the cut is, background work open or not.
+    'its process gone: it reported its end between the last record and the cut': (cut, last) => ({ hook: { endedAt: last + Math.floor((cut - last) / 2) } }),
+    'its process gone between the last record and the cut, background work open': (cut, last) => ({ hook: { endedAt: last + Math.floor((cut - last) / 2) }, backgroundRunning: 1 }),
+  };
+  // What both read: without a registry the human's turn until twelve hours after the cut, then parked from it — unless
+  // background work is still open (at work through it) or a desk approval waits (the human's, since it was asked), at any
+  // age; with a live registry what it says, at any age — a busy entry older than the cut says nothing about the turn
+  // going on; its process known gone, the human's turn until twelve hours after the cut, then parked from it, observed.
+  const want = {
+    'no registry': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['idle', 'parked', 'inferred'], 72: ['idle', 'parked', 'inferred'] },
+    'no registry, background work open': { 7: ['working', 'background', 'inferred'], 13: ['working', 'background', 'inferred'], 72: ['working', 'background', 'inferred'] },
+    'no registry, a desk approval waiting since just before the cut': { 7: ['needs_you', 'approval', 'observed'], 13: ['needs_you', 'approval', 'observed'], 72: ['needs_you', 'approval', 'observed'] },
+    'registry idle, rewritten after the cut': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['your_turn', 'interrupted', 'observed'], 72: ['your_turn', 'interrupted', 'observed'] },
+    'registry busy, not rewritten since the cut': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['your_turn', 'interrupted', 'observed'], 72: ['your_turn', 'interrupted', 'observed'] },
+    'registry waiting': { 7: ['needs_you', 'waiting', 'observed'], 13: ['needs_you', 'waiting', 'observed'], 72: ['needs_you', 'waiting', 'observed'] },
+    'its process gone: it reported its end after the cut': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['idle', 'parked', 'observed'], 72: ['idle', 'parked', 'observed'] },
+    'its process gone: no registry entry where every one can be checked': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['idle', 'parked', 'observed'], 72: ['idle', 'parked', 'observed'] },
+    'its process gone: it reported its end between the last record and the cut': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['idle', 'parked', 'observed'], 72: ['idle', 'parked', 'observed'] },
+    'its process gone between the last record and the cut, background work open': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['idle', 'parked', 'observed'], 72: ['idle', 'parked', 'observed'] },
+  };
+  for (const [tail, build] of Object.entries(tails)) {
+    const hookOnly = load(build(fake()));
+    const esc = load(escRecord(build(fake()).tick(3000)));
+    assert.equal(esc.last.kind, 'interrupt');
+    // The hook reports the cut at the instant the record is written, after the open tail's last record.
+    const cut = esc.lastTs;
+    assert.ok(cut > hookOnly.lastTs);
+    for (const [name, ctxOf] of Object.entries(contexts)) {
+      for (const hours of [7, 13, 72]) {
+        const now = cut + hours * H;
+        const ctx = ctxOf(cut, hookOnly.lastTs);
+        const reported = inferStatus(hookOnly, { now, ...ctx, hook: { ...ctx.hook, interruptedAt: cut } });
+        // The same cut recorded: an end reported after the open tail's last record is no older than the Esc record.
+        const recorded = inferStatus(esc, { now, ...ctx, ...(ctx.hook ? { hook: { ...ctx.hook, endedAt: Math.max(ctx.hook.endedAt, cut) } } : {}) });
+        const cell = `${tail}, ${name}, +${hours} h`;
+        assert.deepEqual(pick(reported), pick(recorded), `${cell}: the hook-only cut against the transcript's Esc`);
+        assert.equal(reported.since, recorded.since, `${cell}: the same since`);
+        assert.deepEqual(pick(recorded), want[name][hours], cell);
+      }
+    }
+  }
+});
+
+// ── after a usage limit: Claude Code waits in the open session and continues on its own (D87) ──────────────────────────
+// ctx.autoContinue is what the index read of the settings (src/store/claudeSettings.js autoContinueSetting): true, false,
+// or null when not known. hook.quota is Claude Code's last notice about such a wait (Notification quota_auto_resume_*).
+function stopped(resetsIn, o = {}) {
+  const f = fake(o);
+  if (o.headless) f.headless();
+  f.prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  return load(f.rateLimited('five_hour', f.clock + resetsIn));
+}
+
+test('before a usage limit lifts, a session Claude Code will continue says so (auto) — and only one it will (D87)', () => {
+  const s = stopped(2 * H);
+  const until = s.rateLimit.resetsAt;
+  const live = { registry: { alive: true, status: 'idle' }, registryKnown: true };
+  assert.deepEqual(inferStatus(s, { now: at(s, MIN), ...live, autoContinue: true }), { state: 'your_turn', reason: 'rate_limited', basis: 'observed', since: s.lastTs, until, auto: true });
+  assert.equal(inferStatus(s, { now: at(s, MIN), autoContinue: true }).auto, true, 'nothing says the process is gone');
+  // Not when the setting is off or not known, or the process is gone.
+  for (const ctx of [{ autoContinue: false }, { autoContinue: null }, {}, { autoContinue: true, registryKnown: true, registry: null }, { autoContinue: true, hook: { endedAt: s.lastTs } }]) {
+    const st = inferStatus(s, { now: at(s, MIN), ...ctx });
+    assert.deepEqual([st.reason, Object.hasOwn(st, 'auto')], ['rate_limited', false], JSON.stringify(ctx));
+  }
+  // Nor for the cases Claude Code's documents name: a headless run, a cloud session, a limit that lifts more than a day after the stop.
+  const cases = { headless: stopped(2 * H, { headless: true }), remote: stopped(2 * H, { entrypoint: 'remote' }), weekly: stopped(3 * 24 * H) };
+  for (const [name, x] of Object.entries(cases)) assert.equal(Object.hasOwn(inferStatus(x, { now: at(x, MIN), autoContinue: true }), 'auto'), false, name);
+  // A limit that lifts exactly a day after the stop is still waited for.
+  const day = stopped(24 * H);
+  assert.equal(inferStatus(day, { now: at(day, MIN), autoContinue: true }).auto, true);
+  // A stop that does not say when it lifts: no time to continue at.
+  const unknown = load(fake().prompt('go').rateLimited('five_hour', Number.NaN));
+  assert.equal(Object.hasOwn(inferStatus(unknown, { now: at(unknown, MIN), autoContinue: true }), 'auto'), false);
+});
+
+test('after a usage limit lifts: continuing for a while where Claude Code is expected to, else a lifted limit for the human — never a failed turn (D87)', () => {
+  const s = stopped(2 * H);
+  const lifts = s.rateLimit.resetsAt;
+  const grace = 10 * MIN;
+  assert.deepEqual(inferStatus(s, { now: lifts + MIN, autoContinue: true }), { state: 'working', reason: 'resuming', basis: 'inferred', since: lifts });
+  assert.deepEqual(pick(inferStatus(s, { now: lifts + grace - 1, autoContinue: true })), ['working', 'resuming', 'inferred']);
+  assert.deepEqual(pick(inferStatus(s, { now: lifts + grace, autoContinue: true })), ['your_turn', 'limit_lifted', 'inferred']);
+  // Where Claude Code is not expected to continue there is no grace.
+  for (const ctx of [{}, { autoContinue: false }]) assert.deepEqual(pick(inferStatus(s, { now: lifts + MIN, ...ctx })), ['your_turn', 'limit_lifted', 'inferred']);
+  const weekly = stopped(3 * 24 * H);
+  assert.deepEqual(pick(inferStatus(weekly, { now: weekly.rateLimit.resetsAt + MIN, autoContinue: true })), ['your_turn', 'limit_lifted', 'inferred']);
+  // The continued turn's records decide from then on.
+  const f = fake().prompt('go');
+  f.rateLimited('five_hour', f.clock + 2 * H).tick(2 * H + MIN).prompt('Continue from where you left off.').pending('Bash', { command: 'npm test' });
+  const went = load(f);
+  assert.deepEqual(pick(inferStatus(went, { now: at(went, 10_000), autoContinue: true })), ['working', 'recent_activity', 'inferred']);
+  // A turn that ended on any other API error is still a failed turn.
+  const e = fake().prompt('go');
+  e.raw({ type: 'assistant', isApiErrorMessage: true, timestamp: new Date(e.clock).toISOString(), message: { id: 'err1', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'API Error: 529 Overloaded' }] } });
+  const failed = load(e);
+  assert.equal(inferStatus(failed, { now: at(failed, MIN), autoContinue: true }).reason, 'turn_failed');
+});
+
+test('Claude Code\'s notice about the wait (quota_auto_resume_*) is observed and outranks the clock (D86, D87)', () => {
+  const s = stopped(2 * H);
+  const lifts = s.rateLimit.resetsAt;
+  const stopT = s.rateLimit.t;
+  const q = (kind, ts) => ({ hook: { quota: { kind, ts } } });
+  // Asleep through the reset: Claude Code waits for Enter in its terminal.
+  assert.deepEqual(inferStatus(s, { now: lifts + H, autoContinue: true, ...q('stale', lifts + 40 * MIN) }), { state: 'needs_you', reason: 'quota_enter', basis: 'observed', since: lifts + 40 * MIN });
+  // It continued: at work, observed, until the continued turn's records say more.
+  assert.deepEqual(inferStatus(s, { now: lifts + MIN, autoContinue: true, ...q('fired', lifts + 5000) }), { state: 'working', reason: 'resuming', basis: 'observed', since: lifts + 5000 });
+  // Early, with usage credits: before the reset.
+  assert.deepEqual(pick(inferStatus(s, { now: lifts - H, autoContinue: true, ...q('fired', lifts - H - MIN) })), ['working', 'resuming', 'observed']);
+  // It ended its wait without continuing: the human's, at once and observed, grace or not.
+  assert.deepEqual(pick(inferStatus(s, { now: lifts + MIN, autoContinue: true, ...q('disabled', lifts + 1000) })), ['your_turn', 'limit_lifted', 'observed']);
+  const before = inferStatus(s, { now: lifts - H, autoContinue: true, ...q('disabled', stopT + MIN) });
+  assert.deepEqual([before.reason, Object.hasOwn(before, 'auto')], ['rate_limited', false], 'a wait that ended promises nothing');
+  // A notice from before this stop, or of a kind not known, says nothing about it.
+  assert.deepEqual(pick(inferStatus(s, { now: lifts + MIN, autoContinue: true, ...q('stale', stopT - 1) })), ['working', 'resuming', 'inferred']);
+  assert.deepEqual(pick(inferStatus(s, { now: lifts + MIN, ...q('teleported', lifts + 1) })), ['your_turn', 'limit_lifted', 'inferred']);
+  // No stop, no notice to read.
+  const d = done();
+  assert.deepEqual(pick(inferStatus(d, { now: at(d, MIN), ...q('stale', d.lastTs) })), ['your_turn', 'turn_done', 'inferred']);
+});
+
+test('a notice about the wait says nothing once the process is known gone: nothing continues and nothing waits for Enter', () => {
+  const s = stopped(2 * H);
+  const lifts = s.rateLimit.resetsAt;
+  const gone = { registryKnown: true, registry: null };
+  for (const kind of ['fired', 'stale']) assert.deepEqual(pick(inferStatus(s, { now: lifts + MIN, ...gone, hook: { quota: { kind, ts: lifts + 1 } } })), ['your_turn', 'limit_lifted', 'observed'], kind);
+});
+
+test('the attention signals read a turn only the Interrupt report says was cut as the state reads it — as the same cut recorded in the transcript (D86, G-N3): what is newer than the human saw is to review from the cut, and a call the cut ended asks nothing', () => {
+  const s = running();
+  const cut = s.lastTs + 3000;
+  const ctx = { now: at(s, 30_000), hook: { interruptedAt: cut }, seenTs: s.lastTs + 1000 };
+  const status = inferStatus(s, ctx);
+  assert.deepEqual([status.state, status.reason, status.since], ['your_turn', 'interrupted', cut]);
+  const codes = attentionFor(s, status, ctx).map((a) => a.code);
+  assert.ok(codes.includes('review'), `seen before the cut: the cut is to review, as a recorded Esc at the cut makes it — ${codes}`);
+  assert.ok(codes.includes('interrupted'), String(codes));
+  assert.ok(!attentionFor(s, status, { ...ctx, seenTs: cut }).some((a) => a.code === 'review'), 'seen after the cut: nothing to review');
+  // A question the cut ended is not what a session the desk holds for an approval asks.
+  const q = load(fake().prompt('go').pending('AskUserQuestion', { questions: [{ question: 'A or B?' }] }));
+  const qcut = q.lastTs + 2000;
+  const held = attentionFor(q, approvalStatus(qcut + 1000), { now: at(q, 30_000), hook: { interruptedAt: qcut } });
+  assert.equal(held[0].code, 'approval');
+  assert.ok(!(held[0].text ?? '').includes('A or B?'), `the cut question is not what it asks: ${JSON.stringify(held[0])}`);
 });

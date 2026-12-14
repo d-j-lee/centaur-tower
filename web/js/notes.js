@@ -7,14 +7,20 @@ import { t, tOr } from './i18n.js';
 import { ago, count, explain, hiddenIn, legibleText, marked } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { nameText } from './rack.js';
+import { composeActions, ctrlEnterOf, deliveryOf, resumeAid, waitingWords } from './delivery.js';
+import { wakeNotes, wakeRefusal, waking } from './ledger.js';
+import { REFUSAL_WORDS, deepLinkOf, launchWhy } from './deeplink.js';
 
 // The tower's own limit (MAX_TEXT in src/store/desk.js). The memo and pool fields never hold more than a save can carry.
 // The composer may: no path into it cuts words (a seed, a save that came back, the human's own paste), and it says by
 // how much its field is over (overBy) — sent as it is, the desk refuses it as too long.
 const DIRECTIVE_MAX = 4000;
 const MEMO_MAX = 4000;
-/** Items the human has not let go of: each can still be withdrawn, and some sent again. */
-const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied']);
+/**
+ * Items the human has not let go of: each can still be withdrawn, and some sent again — and one whose wake was not
+ * confirmed (C25), which waits for the human to wake it or queue it again: it is never sent again by itself.
+ */
+const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied', 'unconfirmed']);
 /** What the desk lets the human change (src/store/desk.js EDITABLE): everything open but what a hook has taken. */
 const EDITABLE = new Set(['pending', 'held', 'draft', 'copied']);
 const WHEN = ['now', 'turnEnd', 'hold'];
@@ -26,6 +32,8 @@ const MEMOS_SHOWN = 50;
 const SELF_LIFTING = new Set(['chain', 'off']);
 /** How long the memo field waits after the last key before it saves. */
 const MEMO_SAVE_MS = 900;
+/** Each button of the send row (web/js/delivery.js composeActions) by what it sends: an explicit map, no class is built. */
+const SEND_CLASS = { now: 'send-now', afterAnswer: 'send-now', nowNoWake: 'send-now', turnEnd: 'send-turnEnd', hold: 'send-hold', wake: 'send-wake', wakeAck: 'send-wake' };
 
 // What the human was writing, per session, for as long as the page lives (memory only). A deck is drawn anew for
 // every session opened, so a draft kept only in its components would be gone after one look at another session.
@@ -150,6 +158,45 @@ export function seedCompose(sessionId, text, origin = 'typed') {
   drafts.set(`${sessionId}/compose.open`, true);
 }
 
+/**
+ * What the reopen link does with the composer's words in the same click (D89, design-truth §8.2): they go to the desk as
+ * a held item and onto the clipboard, to be pasted and sent in the terminal the link opens — once pasted they read as
+ * delivered by hand (D35). The clipboard is written first, inside the click, before anything is awaited: the link's
+ * protocol dialog takes the focus next, and a write after it fails (review-truth 15). The held item is made whether the
+ * clipboard took the words or not; marked copied only when it did. Only the words that went out leave the field
+ * (afterSent). Nothing is done with an empty field, one being edited, or one whose words are still on their way.
+ * @param {string} sessionId
+ * @returns {Promise<'copied'|'unclipped'|'none'|'failed'>} unclipped: held, but the clipboard refused — the words are in the held item
+ */
+export function holdForReopen(sessionId) {
+  const f = fieldOf(sessionId);
+  const text = f.text();
+  if (!text.trim() || f.editing() || sending.has(sessionId)) return Promise.resolve('none');
+  let clip;
+  try { clip = Promise.resolve(navigator.clipboard.writeText(text)).then(() => true, () => false); } catch { clip = Promise.resolve(false); }
+  const origin = f.origin();
+  const meanwhile = { origin: 'typed' };
+  sending.set(sessionId, meanwhile);
+  return (async () => {
+    let copied = false;
+    try {
+      const item = await api.directive(sessionId, text, { when: 'hold', ...(origin !== 'typed' ? { origin } : {}) });
+      copied = await clip;
+      if (copied) await api.copied(sessionId, item.id, item.rev);
+    } catch (e) {
+      fieldOf(sessionId).fail(t('compose.err', { why: explain(e) }));
+      return 'failed';
+    } finally {
+      if (sending.get(sessionId) === meanwhile) sending.delete(sessionId);
+    }
+    const g = fieldOf(sessionId);
+    const left = afterSent({ text: g.text(), origin: g.origin() }, text, meanwhile.origin, null);
+    if (left) { g.setText(left.text); g.setOrigin(left.origin); }
+    g.changed(); g.redraw();
+    return copied ? 'copied' : 'unclipped';
+  })();
+}
+
 /** A field cannot draw the marks of hidden characters: one line under it says which it holds, when it holds any. */
 function HiddenNote({ text, cls }) {
   const found = hiddenIn(text);
@@ -167,13 +214,120 @@ function itemsShown(directives) {
 /** The hook event an item went with, in words (never the event's name). */
 const viaWords = (via) => (via ? tOr(`f.via.${via}`, '—') : '—');
 
-/** How an item stands, in the interface's words: a held one says why, a waiting one when it goes. */
-function standing(x) {
-  if (x.status === 'held') return x.heldWhy ? tOr(`item.held.${x.heldWhy}`, t('dir.held')) : t('dir.held');
-  if (x.status === 'pending') return t(x.when === 'turnEnd' ? 'nt.st.turnEnd' : x.when === 'hold' ? 'nt.st.hold' : 'nt.st.now');
-  if (x.status === 'delivered') return x.via === 'hand' ? t('item.delivered.hand') : t('nt.st.delivered', { via: viaWords(x.via) });
-  if (x.status === 'claimed') return t('nt.st.claimed', { via: viaWords(x.via) });
-  return tOr(`dir.${x.status}`, x.status);
+/**
+ * How an item stands, in the interface's words: a held one says why; a waiting one when it goes in the session's state
+ * (web/js/delivery.js waitingWords, D84) — its sentence as the title, an unseen hook as an alarm.
+ * @param {object} d the session · @param {object} x the item · @param {number} now
+ * @returns {{text:string, title?:string, alarm?:boolean}}
+ */
+export function itemStanding(d, x, now) {
+  if (x.status === 'held') return { text: x.heldWhy ? tOr(`item.held.${x.heldWhy}`, t('dir.held')) : t('dir.held') };
+  if (x.status === 'pending') return x.when === 'hold' ? { text: t('nt.st.hold') } : waitingWords(d, x, now);
+  if (x.status === 'delivered') return { text: x.via === 'hand' ? t('item.delivered.hand') : t('nt.st.delivered', { via: viaWords(x.via) }) };
+  // Handed to a wake (D93, C25): to the waiter, then a turn that opened — inferred, never "delivered" until the transcript
+  // shows its marker (CHARTER P4) —, or nothing seen once the session rested again: the human's to act on.
+  if (waking(x.status, x.via)) return { text: t('nt.st.waking') };
+  if (x.status === 'claimed') return { text: t('nt.st.claimed', { via: viaWords(x.via) }) };
+  if (x.status === 'woken') return { text: t('nt.st.woken') };
+  if (x.status === 'unconfirmed') return { text: t('nt.st.unconfirmed'), alarm: true };
+  return { text: tOr(`dir.${x.status}`, x.status) };
+}
+
+/**
+ * Why a send or a wake was refused, in words: a wake the tower would not take now by the reason it gave (web/js/ledger.js
+ * wakeRefusal, I3), any other refusal by the tower's code (explain).
+ * @param {Error & {code?:string|null, why?:string|null}} e @param {object|null} d the session as the page has it
+ * @returns {string}
+ */
+export function refusalWords(e, d) {
+  return wakeRefusal(e?.code, e?.why, d?.wake) ?? explain(e);
+}
+
+/** The item's wake button by what the human must have read of the turn's end first (an explicit map, C7). */
+const ITEM_WAKE_ACK = { question: 'item.wake.ack.question', unknown: 'item.wake.ack.unknown' };
+/**
+ * The wake an item offers, or null: only what the tower would take (lesson 7) — a now item at the desk while the session
+ * can be woken (its row's `wake.ready`, the tower's judgement: design-wake §6.4), hooked. One left before this rest began
+ * (pending, no `wakeAt`) does not wake the session by itself (design-wake §6.3): it offers to; one whose wake was not
+ * confirmed offers to wake it again — never by itself (C25). Where the waiter's Stop asked a question, or nobody could
+ * tell, the button says it was read and sends `ack` (D35).
+ * @param {object} d the session · @param {object} x the item
+ * @returns {{label:string, ack:boolean}|null}
+ */
+export function itemWake(d, x) {
+  const wake = d?.wake;
+  if (isSnapshot || d?.hooked !== true || wake?.ready !== true || x?.when !== 'now') return null;
+  const fresh = x.status === 'pending' && !x.wakeAt;
+  if (!fresh && x.status !== 'unconfirmed') return null;
+  const ack = Object.hasOwn(ITEM_WAKE_ACK, wake.ask ?? '') ? wake.ask : null;
+  if (ack) return { label: ITEM_WAKE_ACK[ack], ack: true };
+  return { label: fresh ? 'item.wake' : 'item.wake.again', ack: false };
+}
+
+/** How many folders the pool offers for a new session. */
+const POOL_FOLDERS = 12;
+/** How the pool's "보낼 세션" menu tells a folder for a new session from a session (a session id never holds a colon). */
+const FOLDER = 'cwd:';
+/**
+ * What a draft's "보낼 세션" pick names now: a session, a folder offered for a new session — or nothing, once the folder it
+ * named is no longer offered (the switch turned off, the handler gone): then nothing is picked, and "give to a session"
+ * offers nothing it would not do (lesson 7).
+ * @param {string|null|undefined} value the pick as kept @param {string[]} folders the folders offered now
+ * @returns {{value:string, session:string|null, folder:string|null}} value: what the menu shows
+ */
+export function poolChoice(value, folders) {
+  const v = typeof value === 'string' ? value : '';
+  if (!v.startsWith(FOLDER)) return { value: v, session: v || null, folder: null };
+  const cwd = v.slice(FOLDER.length);
+  return folders.includes(cwd) ? { value: v, session: null, folder: cwd } : { value: '', session: null, folder: null };
+}
+/**
+ * The folders the pool offers a new session in (design-truth §8.4): the fleet's, each once, the most recent first, at most
+ * POOL_FOLDERS — and only one a link can carry (an absolute local path, plainly written and short enough: deep-links.md).
+ * @param {object[]|null} sessions the board's rows @returns {string[]}
+ */
+export function poolFolders(sessions) {
+  const rows = (Array.isArray(sessions) ? sessions : []).filter((s) => typeof s?.cwd === 'string' && s.cwd !== '');
+  rows.sort((a, b) => (b.lastTs ?? 0) - (a.lastTs ?? 0));
+  const out = [];
+  for (const s of rows) {
+    if (out.includes(s.cwd) || deepLinkOf({ cwd: s.cwd, q: 'x' }).error) continue;
+    out.push(s.cwd);
+    if (out.length >= POOL_FOLDERS) break;
+  }
+  return out;
+}
+
+/**
+ * The link that starts a new session in a folder with a draft filled in (D89), or why there is none, in words: the
+ * deep link's refusal by its explicit map (web/js/deeplink.js REFUSAL_WORDS), a draft too long by how much.
+ * @param {string} cwd @param {string} text @returns {{url:string}|{key:string, vars?:object}}
+ */
+export function newSessionLink(cwd, text) {
+  const link = deepLinkOf({ cwd, q: text });
+  if (link.url) return { url: link.url };
+  if (link.error === 'q_too_long' || link.error === 'q_url_too_long') return Number.isInteger(link.over) ? { key: 'launch.over', vars: { over: link.over } } : { key: 'launch.cwd.long' };
+  return { key: REFUSAL_WORDS[link.error] ?? 'launch.cwd.relative' };
+}
+
+/**
+ * Where the page says links that open a terminal may stand (D89): the tower's health's `launch` (I4), the viewer's "same
+ * computer" switch (view.js, D97) and the browser's system. main.js sets it whenever either changes; the pool reads it
+ * (the briefing hands the pool no health). Null until then: no link.
+ */
+let launchHere = null;
+/** @param {{launch:object|null, sameComputer:boolean, platform:string|null}|null} here */
+export function launchIs(here) { launchHere = here && typeof here === 'object' ? here : null; }
+
+/**
+ * What moving an item to a delivery time, or that time's group under the composer, says on hover (D84): where it would
+ * go in this session's state — the sentence the item's flag and the send row say (web/js/delivery.js). Moving an item
+ * never wakes the session. The general words of each time (item.when.<when>.tip) stay where no session is known: the pool.
+ * @param {object} d the session · @param {'now'|'turnEnd'|'hold'} w · @param {number} now
+ */
+export function whenTip(d, w, now) {
+  const dl = deliveryOf(d, w, { now, item: {} });
+  return t(dl.key, dl.vars);
 }
 
 /** A failure of the clipboard, told apart from a refusal of the desk. */
@@ -204,16 +358,30 @@ function Item({ d, x, now, off, run, onEdit, editing, adopt }) {
   const go = (work) => () => { if (!editing) work(); };
   const goTip = (tip) => (editing ? t('nt.edit.goWait') : tip);
   const back = x.when === 'hold' ? 'now' : x.when;
+  const st = itemStanding(d, x, now);
+  const alarm = st.alarm || x.status === 'stale' || x.status === 'undelivered';
+  // Its wake, where the tower would take one (itemWake: the session can be woken now); and for one whose wake was not
+  // confirmed, queueing it again as a now item — both the human's click, never done by themselves (C25) — or withdrawing
+  // it, as any item the human has not let go of (the desk's EDITABLE holds it).
+  const wakes = itemWake(d, x);
+  const wake = go(() => run(() => api.wakeDirective(d.id, x.id, { rev: x.rev, ack: wakes.ack })));
+  const unconfirmed = x.status === 'unconfirmed';
   return html`<li key=${x.id} data-item=${x.id} data-status=${x.status} data-when=${x.when} class=${cx(x.status === 'held' && 'is-held', editing && 'is-editing')}>
     <span class="when">${ago(x.queuedAt, now)}</span><span class="body" translate=${false}>${marked(x.text)}</span>
-    <span class=${cx('flag', (x.status === 'pending' || x.status === 'claimed' || x.status === 'held') && 'is-hold', (x.status === 'stale' || x.status === 'undelivered') && 'is-alarm')}>${standing(x)}</span>
+    <span class=${cx('flag', !alarm && (x.status === 'pending' || x.status === 'claimed' || x.status === 'held') && 'is-hold', alarm && 'is-alarm')} title=${st.title}>${st.text}</span>
     ${(x.origin && x.origin !== 'typed') || x.fromDisk ? html`<span class="item-notes muted">${x.origin && x.origin !== 'typed' ? tOr(`item.origin.${x.origin}`, '') : ''}${x.fromDisk ? html` <span class="from-disk">${t('item.fromDisk')}</span>` : ''}</span>` : ''}
+    ${unconfirmed && html`<span class="item-acts">
+      ${wakes && act('wake', t(wakes.label), wake, goTip(t('item.wake.tip')), 'linkish', editing)}
+      ${act('requeue', t('item.requeue'), go(move('now')), goTip(whenTip(d, 'now', now)), 'linkish', editing)}
+      ${act('cancel', t('act.cancel'), () => run(() => api.cancelDirective(d.id, x.id, x.rev)))}
+    </span>`}
     ${editable && html`<span class="item-acts">
-      ${again && act('requeue', t('item.requeue'), go(move(back)), goTip(t(`item.when.${back}.tip`)), 'linkish', editing)}
+      ${wakes && act('wake', t(wakes.label), wake, goTip(t('item.wake.tip')), 'linkish', editing)}
+      ${again && act('requeue', t('item.requeue'), go(move(back)), goTip(whenTip(d, back, now)), 'linkish', editing)}
       ${releasable && act('release', t('item.release'), go(() => moved(() => api.release(d.id, x.id, x.rev))), goTip(t('item.release.tip')), 'linkish', editing)}
       ${!dropped && WHEN.filter((w) => w !== x.when).map((w) => (w === 'hold'
-        ? act(`move-${w}`, t(`nt.move.${w}`), move(w), t(`item.when.${w}.tip`), 'item-act')
-        : act(`move-${w}`, t(`nt.move.${w}`), go(move(w)), goTip(t(`item.when.${w}.tip`)), 'item-act', editing)))}
+        ? act(`move-${w}`, t(`nt.move.${w}`), move(w), whenTip(d, w, now), 'item-act')
+        : act(`move-${w}`, t(`nt.move.${w}`), go(move(w)), goTip(whenTip(d, w, now)), 'item-act', editing)))}
       ${act('edit', t('act.edit'), () => onEdit(x), undefined, 'item-act')}
       ${act('copy', t('item.copy'), copy, editing ? t('nt.edit.copyWait') : t('item.when.hold.tip'), 'item-act', editing)}
       ${act('cancel', t('act.cancel'), () => run(() => api.cancelDirective(d.id, x.id, x.rev)))}
@@ -222,15 +390,15 @@ function Item({ d, x, now, off, run, onEdit, editing, adopt }) {
 }
 
 /** The items under the composer, by delivery time, and the last few that are done. */
-function Queue({ shown, ...rest }) {
+function Queue({ shown, d, now, ...rest }) {
   const open = shown.filter((x) => OPEN.has(x.status));
   const done = shown.filter((x) => !OPEN.has(x.status));
   const group = (key, head, tip, xs) => xs.length > 0 && html`<div class="when-group" data-group=${key} key=${key}>
     <h3 class="when-head" title=${tip}>${head}</h3>
-    <ul class="directives">${xs.map((x) => html`<${Item} key=${x.id} x=${x} editing=${rest.editingId === x.id} ...${rest} />`)}</ul>
+    <ul class="directives">${xs.map((x) => html`<${Item} key=${x.id} x=${x} d=${d} now=${now} editing=${rest.editingId === x.id} ...${rest} />`)}</ul>
   </div>`;
   return html`<div class="queue-by-when">
-    ${WHEN.map((w) => group(w, t(`item.when.${w}`), t(`item.when.${w}.tip`), open.filter((x) => x.when === w)))}
+    ${WHEN.map((w) => group(w, t(`item.when.${w}`), whenTip(d, w, now), open.filter((x) => x.when === w)))}
     ${group('done', t('nt.group.done'), '', done)}
   </div>`;
 }
@@ -241,24 +409,81 @@ const ANSWERED = {
   remote: ['compose.waiting.remote', 'compose.waiting.remote.if'],
   other: ['compose.waiting.other', 'compose.waiting.other.if'],
 };
+/** The same while the tower answers questions (C8): without the tail that says it answers none. */
+const ANSWERED_ON = {
+  cli: ['compose.waiting.cli.on', 'compose.waiting.cli.if.on'],
+  remote: ['compose.waiting.remote.on', 'compose.waiting.remote.if.on'],
+  other: ['compose.waiting.other.on', 'compose.waiting.other.if.on'],
+};
+/** A request waiting at the tower's band (the row's `answering`, D91), by its kind: answered there. */
+const AT_BAND = { question: 'compose.waiting.band.question', plan: 'compose.waiting.band.plan', permission: 'compose.waiting.band.permission' };
+/**
+ * The same in a headless session (`claude -p`, H8): the card's button that gives a question or a plan up is 'Do not answer
+ * here' (ans.handback.headless), and there is no terminal to name (D91, F1). A permission check's words name neither.
+ */
+const AT_BAND_HEADLESS = { question: 'compose.waiting.band.question.headless', plan: 'compose.waiting.band.plan.headless', permission: 'compose.waiting.band.permission' };
 
 /**
- * What the composer of a session waiting for the human says in the delivery hint's place (compose.p), as compose.idle
- * speaks for a session at rest, adding no line (D80): where it is answered, since the tower answers no question (D2) — its
- * terminal, the Claude app a cloud session was opened in, else where it was opened —, starting "if it is waiting" where
- * the wait is an estimate (P4). A headless session (`claude -p`) has nowhere to answer; the tower's own approval is decided
- * in the band above. Never that a directive goes after the answer: a held one, or one that waits for the next prompt,
- * does not. Null for a session that does not wait for the human.
- * @param {{status?:{state?:string, reason?:string, basis?:string}, entrypoint?:string, headless?:boolean}|null} d
+ * The answer policy as the page last read the tower's health (`answer`: questions, plans, permissions, timeoutSec), for
+ * the composer's line: main.js sets it whenever the health comes (the deck hands the composer only the turn-end policy).
+ * Null until then, and for a tower whose health carries none: the words are then as before answering existed.
+ */
+let answerPolicy = null;
+/** @param {{questions?:boolean, plans?:boolean, permissions?:boolean, timeoutSec?:number}|null} answer the health's `answer` */
+export function answerPolicyIs(answer) { answerPolicy = answer && typeof answer === 'object' ? answer : null; }
+
+/**
+ * What the composer of a session waiting for the human says in the delivery hint's place (composeLine), adding no line
+ * (D80): a request the hook holds at the tower's band (`answering`, D91) is answered there, whatever else the row says;
+ * else where it is answered — its terminal, the Claude app a cloud session was opened in, else where it was opened —,
+ * starting "if it is waiting" where the wait is an estimate (P4), and adding that the tower answers no question unless the
+ * policy has it answer them (`answer.questions`, C8). An MCP server's input (`elicitation`, D86) is answered there as a
+ * question is. A headless session (`claude -p`) has nowhere to answer; the tower's own approval is decided in the band
+ * above, and a question or a plan at the band is answered there or given up with the card's own button (F1). A limit lifted while Claude Code waits for Enter in its terminal (`quota_enter`, D87) asks no answer: Enter sends
+ * the prompt that goes on, and a directive sent now goes with it — the line on when it goes says that (null here). Never
+ * that a directive goes after the answer: a held one, or one that waits for the next prompt, does not. Null for a session
+ * that does not wait for the human.
+ * @param {{status?:{state?:string, reason?:string, basis?:string}, entrypoint?:string, headless?:boolean, answering?:{kind?:string}|null}|null} d
+ * @param {{answer?:{questions?:boolean}|null}} [o] answer: the health's answer policy
  * @returns {string|null}
  */
-export function waitingKey(d) {
+export function waitingKey(d, { answer = null } = {}) {
+  const atBand = d?.headless === true ? AT_BAND_HEADLESS : AT_BAND;
+  const band = d?.answering && typeof d.answering === 'object' && Object.hasOwn(atBand, d.answering.kind ?? '') ? atBand[d.answering.kind] : null;
+  if (band) return band;
   const status = d?.status;
   if (status?.state !== 'needs_you') return null;
   if (status.reason === 'approval') return 'compose.waiting.approval';
-  if (d.headless === true) return 'compose.waiting.headless';
-  const where = typeof d.entrypoint === 'string' && Object.hasOwn(ANSWERED, d.entrypoint) ? ANSWERED[d.entrypoint] : ANSWERED.other;
+  if (status.reason === 'quota_enter') return null;
+  const on = answer?.questions === true;
+  if (d.headless === true) return on ? 'compose.waiting.headless.on' : 'compose.waiting.headless';
+  const table = on ? ANSWERED_ON : ANSWERED;
+  const where = typeof d.entrypoint === 'string' && Object.hasOwn(table, d.entrypoint) ? table[d.entrypoint] : table.other;
   return where[status.basis === 'inferred' ? 1 : 0];
+}
+
+/**
+ * The open composer's first line (D84): where a session that waits for the human is answered (waitingKey, under the answer
+ * policy the deck hands it from the tower's health — `answer`, K8 —, else the one the page last read: answerPolicyIs); else when a
+ * directive written now goes in this session's state, as every surface says it (web/js/delivery.js). With no hook seen
+ * from the session it keeps the general rule (compose.p), and the line under it (compose.nohook) says that none was seen.
+ * @param {object} d the session · @param {number} now
+ * @param {{answer?:{questions?:boolean}|null}} [o] answer: the health's answer policy (null: a health without one); left out,
+ *   the policy the page last read
+ * @returns {{key:string, vars?:object}}
+ */
+export function composeLine(d, now, { answer } = {}) {
+  const wait = waitingKey(d, { answer: answer === undefined ? answerPolicy : answer });
+  if (wait) return { key: wait };
+  const dl = deliveryOf(d, 'now', { now });
+  if (dl.path === 'none') return { key: 'compose.p' };
+  return dl.vars ? { key: dl.key, vars: dl.vars } : { key: dl.key };
+}
+
+/** The closed composer's words after its name: when a directive sent now would go, in few words (D84). */
+export function closedWords(d, now) {
+  const dl = deliveryOf(d, 'now', { now });
+  return t('compose.short', { short: t(dl.short, dl.vars) });
 }
 
 /**
@@ -272,7 +497,9 @@ export function waitingKey(d) {
  * whatever the chain. Null within the chain, or when the policy is not known (a tower without it in its health).
  * @param {{directives?:object[], lastPromptTs?:number|null}|null} d
  * @param {{chain?:number, onStop?:boolean}|null|undefined} policy the health's `directives`
- * @returns {{key:'compose.chain', n:number}|{key:'compose.chain.off'}|{key:'compose.chain.onStop'}|null}
+ * The chain itself rides along (`chain`): the words say how many go per human prompt, whatever the session's state — when
+ * the first one goes is the line on when it goes above (design-truth §2.6 H2).
+ * @returns {{key:'compose.chain', n:number, chain:number}|{key:'compose.chain.off'}|{key:'compose.chain.onStop'}|null}
  */
 export function chainNote(d, policy) {
   const chain = policy?.chain;
@@ -287,18 +514,30 @@ export function chainNote(d, policy) {
     if (typeof x.claimedAt === 'number' && x.claimedAt >= since) ahead += 1;
     else if (x.status === 'pending' || x.status === 'held') ahead += 1;
   }
-  return ahead >= chain ? { key: 'compose.chain', n: chain + 1 } : null;
+  return ahead >= chain ? { key: 'compose.chain', n: chain + 1, chain } : null;
+}
+
+/**
+ * The composer line's words about waking (wakeNotes): that the session cannot be woken, its reason on hover; that waking
+ * is off, and the policy key that turns it on, said whole; how many wakes went without a prompt, the whole warning on hover.
+ */
+function WakeNote({ note }) {
+  if (note.kind === 'off') return html`<span class="muted wake-no wake-off"> · ${t(note.key)}</span>`;
+  if (note.kind === 'streak') return html`<span class="muted wake-no wake-streak" title=${t(note.key, note.vars)}> · ${t('wake.streak.short', note.vars)}</span>`;
+  return html`<span class="muted wake-no" title=${t(note.key, note.vars)}> · ${t('wake.no')}</span>`;
 }
 
 /**
  * The composer: a directive for this session — now (Send, Ctrl+Enter), at the turn end (Alt+Enter) or kept on hold —
  * and the items still at the desk under it. Closed, it is one line that opens it; `n` opens it from anywhere on the
  * deck (opener.current). Editing an item happens in this same field.
- * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, opener?:{current:Function|null}, resume?:any, turnEnd?:object|null}} props
+ * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, opener?:{current:Function|null}, resume?:any, turnEnd?:object|null,
+ *   answer?:object|null}} props
  *   resume: what to show when the session is not running (the resume line and its copy button) · turnEnd: the policy's
- *   `directives` as the tower's health says them (`{ chain, onStop }`: chainNote)
+ *   `directives` as the tower's health says them (`{ chain, onStop }`: chainNote) · answer: the health's `answer` policy
+ *   (composeLine, K8); left out, the one the page last read
  */
-export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnEnd = null }) {
+export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnEnd = null, answer }) {
   const directives = Array.isArray(d.directives) ? d.directives : [];
   const waiting = directives.some((x) => OPEN.has(x.status));
   const [open, setOpen] = useDraft(`${d.id}/compose.open`, false);
@@ -345,7 +584,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
   const run = async (work) => {
     setBusy(true); setError('');
     try { await work(); onChanged(); return true; } catch (e) {
-      setError(e instanceof ClipboardError ? t('nt.copy.failed') : t('compose.err', { why: explain(e) }));
+      setError(e instanceof ClipboardError ? t('nt.copy.failed') : t('compose.err', { why: refusalWords(e, d) }));
       onChanged(); return false;
     } finally { setBusy(false); }
   };
@@ -356,7 +595,8 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
   // are in: what was typed or put into it meanwhile (seedCompose: a memo, a snippet, the assisting session's answer)
   // stays.
   // The origin of the words saved in an edit goes with them: the desk keeps the less human of it and the item's own.
-  const send = async (when) => {
+  // `how`: a button of the send row (composeActions) — whether it wakes the session, and with the question read (D93).
+  const send = async (when, how = null) => {
     if (!text.trim() || busy || offline || sending.has(d.id)) return;
     const sent = text;
     const was = editing;
@@ -366,9 +606,9 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
     let done = false;
     try {
       if (was) await api.editDirective(d.id, was.id, { text: sent, rev: was.rev, ...(origin !== 'typed' ? { origin } : {}) });
-      else await api.directive(d.id, sent, { when, ...(origin !== 'typed' ? { origin } : {}) });
+      else await api.directive(d.id, sent, { when, ...(how?.wake ? { wake: true } : {}), ...(how?.ack ? { ack: true } : {}), ...(origin !== 'typed' ? { origin } : {}) });
       done = true;
-    } catch (e) { fieldOf(d.id).fail(t('compose.err', { why: explain(e) })); } finally {
+    } catch (e) { fieldOf(d.id).fail(t('compose.err', { why: refusalWords(e, d) })); } finally {
       if (sending.get(d.id) === meanwhile) sending.delete(d.id);
       setBusy(false);
     }
@@ -401,14 +641,24 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
   // A field cleared to empty holds nothing from anywhere: what is typed into it next is the human's — or, for an item
   // being edited, as human as the item was (the desk never makes an item more human).
   const onInput = (e) => { setText(e.target.value); if (!e.target.value.trim()) setOrigin(editing ? editing.origin ?? 'typed' : 'typed'); };
+  // The send row and what Ctrl+Enter does are the session's (web/js/delivery.js, D84): now, by waking where that is the
+  // way; never past a question the human has to read first — the key then puts the focus on the button that says so.
+  const actions = composeActions(d, { now });
+  const keys = ctrlEnterOf(d);
   const onKey = (e) => {
     if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
-    if (e.ctrlKey || e.metaKey) { e.preventDefault(); send('now'); } else if (e.altKey && !editing) { e.preventDefault(); send('turnEnd'); }
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      if (editing) { send('now'); return; }
+      if (keys.focus) { e.currentTarget.closest('.compose')?.querySelector(`.compose-send [data-act="${keys.focus}"]`)?.focus(); return; }
+      const a = actions.find((x) => x.id === keys.send);
+      send(a?.when ?? 'now', a);
+    } else if (e.altKey && !editing) { e.preventDefault(); send('turnEnd'); }
   };
-  const resting = d.status.state === 'your_turn' || d.status.state === 'idle';
   const shown = itemsShown(directives);
   if (!open && !waiting && !editing) {
-    return html`<button class="sheet compose-closed" title=${t('compose.h')} onClick=${() => setOpen(true)}><span>✎</span> <span class="compose-word">${t('compose.h')}</span><span class="muted"> — ${t('compose.short')}</span><kbd class="key-hint">n</kbd></button>`;
+    const said = closedWords(d, now);
+    return html`<button class="sheet compose-closed" title=${t('compose.h')} onClick=${() => setOpen(true)}><span>✎</span> <span class="compose-word">${t('compose.h')}</span><span class="muted"> — ${said}</span><kbd class="key-hint">n</kbd></button>`;
   }
   const off = busy || out || offline || !text.trim();
   // The field may hold more than a directive takes (a seed, a save that came back, a paste: none is cut). While it does,
@@ -417,22 +667,31 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
   // As the human chooses when it goes: a turn-end directive past the chain waits for their next prompt, and none goes
   // while turn-end delivery is off (not while an item is edited: its place in the queue is already its own).
   const chained = editing ? null : chainNote(d, turnEnd);
+  // One line on when it goes, the same sentence every surface says (a long one is cut in the deck's strip: whole on hover).
+  const line = composeLine(d, now, { answer });
+  const lineText = t(line.key, line.vars);
+  // What it adds about waking, at the line's end, kept whole where the line is cut (D80: no line is added; never in a
+  // snapshot, whose rows carry no wake): the tower's judgement said (web/js/ledger.js wakeNotes).
+  const note = isSnapshot ? null : wakeNotes(d);
+  // A resting session: typed into the terminal it is open in (a second terminal on it can lose messages), or the
+  // resume command when it is closed, headless or not known; nothing more when waking it is the way.
+  const aid = resumeAid(d);
   return html`<section class="sheet compose">
     <h2>${t('compose.h')}</h2>
-    <p>${t(waitingKey(d) ?? 'compose.p')}</p>
+    <p title=${lineText} class=${cx(note && 'compose-line')}>${note ? html`<span class="compose-said">${lineText}</span><${WakeNote} note=${note} />` : lineText}</p>
     ${!d.hooked && html`<p style="color:var(--hold-ink)">${t('compose.nohook')}</p>`}
-    ${resting && resume && html`<p>${t('compose.idle')}</p>${resume}`}
+    ${aid === 'open' && html`<p class="compose-open">${t('compose.idle')}</p>`}
+    ${aid === 'resume' && resume}
     ${editing && html`<p class="compose-editing" role="status">${t('nt.edit.h')}</p>`}
     ${origin !== 'typed' && text.trim() && html`<p class="muted compose-origin">${t('nt.draft.from', { from: tOr(`item.origin.${origin}`, origin) })}</p>`}
     <${HiddenNote} text=${text} cls="compose-hidden" />
     <textarea ref=${field} placeholder=${t('compose.ph')} aria-label=${t('compose.h')} value=${text} onInput=${onInput} onKeyDown=${onKey}></textarea>
     ${over > 0 && html`<p class="compose-over" role="status" data-over=${over}>${t('nt.compose.over', { over: count(over), limit: count(DIRECTIVE_MAX) })}</p>`}
     <div class="row compose-send">
-      <button class="btn is-primary" disabled=${off} title=${editing ? '' : t('item.when.now.tip')} onClick=${() => send('now')}>${editing ? t('nt.edit.save') : t('act.send')}</button>
-      ${editing ? html`<button class="btn compose-stop" disabled=${busy || out} onClick=${stopEdit}>${t('nt.edit.stop')}</button>`
-        : html`<button class="btn send-turnEnd" disabled=${off} title=${t('item.when.turnEnd.tip')} onClick=${() => send('turnEnd')}>${t('nt.send.turnEnd')}</button>
-          <button class="btn send-hold" disabled=${off} title=${t('item.when.hold.tip')} onClick=${() => send('hold')}>${t('nt.send.hold')}</button>
-          <span class="muted compose-keys">${t('nt.send.keys')}</span>`}
+      ${editing ? html`<button class="btn is-primary" disabled=${off} onClick=${() => send('now')}>${t('nt.edit.save')}</button>
+          <button class="btn compose-stop" disabled=${busy || out} onClick=${stopEdit}>${t('nt.edit.stop')}</button>`
+        : html`${actions.map((a) => html`<button key=${a.id} class=${cx('btn', a.primary && 'is-primary', SEND_CLASS[a.id])} data-act=${a.id} disabled=${off} title=${t(a.title, a.vars)} onClick=${() => send(a.when, a)}>${t(a.label)}</button>`)}
+          <span class="muted compose-keys">${t(keys.hint)}</span>`}
     </div>
     ${chained && html`<p class="muted compose-chain" role="status">${t(chained.key, chained)}</p>`}
     ${(offline || error) && html`<div class="row compose-notes">${offline && html`<span class="form-error">${t('offline.held')}</span>`}${error && html`<span class="form-error" role="alert">${error}</span>`}</div>`}
@@ -684,7 +943,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const add = async () => { const sent = text; if (await run(() => api.poolAdd(sent, { snippet })) && typed.current === sent) { setText(''); setSnippet(false); } };
   // A draft being edited is not given to a session: the desk would send its stored words, not the ones in the field.
   const assign = (p) => {
-    const sid = to[p.id];
+    const sid = poolChoice(to[p.id], folders).session;
     const s = sessions.find((x) => x.id === sid);
     if (!s || editing?.id === p.id) return;
     run(() => api.poolAssign(p.id, sid, when[p.id] ?? 'now', p.rev), naming('nt.pool.sent', sessionName(s)));
@@ -721,6 +980,18 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
     const e = editing;
     setError('');
     try { await navigator.clipboard.writeText(e.text); setEditing((x) => (x === e ? { ...x, copied: true } : x)); } catch { setError(t('nt.copy.failed')); }
+  };
+  // A new session in a folder of the fleet's, through a deep link with the draft filled in (D89, design-truth §8.4): offered
+  // only where a link may stand — the one predicate the deck's reopen link asks (web/js/deeplink.js launchWhy) —, and
+  // otherwise not at all (no line is added: D80). The draft stays in the pool; Enter is the human's, in the terminal.
+  const here = launchHere;
+  const folders = !isSnapshot && here && launchWhy(here.launch, { sameComputer: here.sameComputer === true, platform: here.platform ?? null }) === null ? poolFolders(sessions) : [];
+  const doubt = here?.launch?.handler === 'unknown' ? ` — ${t('launch.unknown')}` : '';
+  const folderOf = (p) => poolChoice(to[p.id], folders).folder;
+  const launchFor = (p, cwd) => {
+    const link = newSessionLink(cwd, p.text);
+    return link.url ? html`<a class="btn is-small pool-launch" href=${link.url} title=${`${t('launch.new.tip')}${doubt}`}>${t('launch.new')}</a>`
+      : html`<span class="muted launch-no" title=${t(link.key, link.vars)}>${t('launch.no')}</span>`;
   };
   // The row being edited stays on the board even when newer drafts push it past the ones shown.
   const shown = list.slice(0, POOL_SHOWN);
@@ -762,14 +1033,16 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
           <button class="linkish" data-act="stop" onClick=${() => setEditing(null)}>${t('act.cancel')}</button>`
         : html`<${PoolText} p=${p} />`}
       <span class="item-acts">
-        <select class="pool-to" aria-label=${t('nt.pool.to')} value=${to[p.id] ?? ''} disabled=${editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onChange=${(e) => setTo({ ...to, [p.id]: e.target.value })}>
+        <select class="pool-to" aria-label=${t('nt.pool.to')} value=${poolChoice(to[p.id], folders).value} disabled=${editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onChange=${(e) => setTo({ ...to, [p.id]: e.target.value })}>
           <option value="">${t('nt.pool.pick')}</option>
           ${sessions.map((s) => html`<option value=${s.id} key=${s.id}>${legibleText(sessionName(s))}</option>`)}
+          ${folders.length > 0 && html`<optgroup label=${t('launch.group')}>${folders.map((cwd) => html`<option value=${FOLDER + cwd} key=${FOLDER + cwd}>${legibleText(cwd)}</option>`)}</optgroup>`}
         </select>
-        <select class="pool-when" aria-label=${t('nt.pool.when')} value=${when[p.id] ?? 'now'} disabled=${editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onChange=${(e) => setWhen({ ...when, [p.id]: e.target.value })}>
+        <select class="pool-when" aria-label=${t('nt.pool.when')} value=${when[p.id] ?? 'now'} disabled=${editing?.id === p.id || folderOf(p) !== null} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onChange=${(e) => setWhen({ ...when, [p.id]: e.target.value })}>
           ${WHEN.map((w) => html`<option value=${w}>${t(`item.when.${w}`)}</option>`)}
         </select>
-        <button class="btn is-small pool-assign" disabled=${busy || offline || !to[p.id] || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => assign(p)}>${t('pool.assign')}</button>
+        ${folderOf(p) !== null && editing?.id !== p.id ? launchFor(p, folderOf(p))
+          : html`<button class="btn is-small pool-assign" disabled=${busy || offline || !poolChoice(to[p.id], folders).session || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => assign(p)}>${t('pool.assign')}</button>`}
         ${editing?.id !== p.id && html`<button class="linkish" data-act="edit" disabled=${busy || offline} onClick=${() => startEdit(p)}>${t('act.edit')}</button>`}
         <button class="linkish" data-act="snippet" disabled=${busy || offline} onClick=${() => toggle(p)}>${p.snippet ? `− ${t('nt.pool.snippetMark')}` : `+ ${t('nt.pool.snippetMark')}`}</button>
         <button class="linkish" data-act="drop" disabled=${busy || offline || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => run(() => api.poolDrop(p.id, p.rev))}>${t('nt.pool.drop')}</button>

@@ -464,3 +464,51 @@ test('a lift time outside what a clock can show is left out, never "NaN": a plan
   const said = signalWords({ code: 'rate_limited', until: 1e20 }, now);
   assert.ok(!/NaN/.test(said) && said === t('sig.rate_limited'), said);
 });
+
+test('accountWords for the page\'s head (D100): told not to say "unknown", a band that knows neither a stop nor a limit is no words at all; what it knows is said as before', async () => {
+  const { accountWords } = await import('../../web/js/words.js');
+  const now = Date.UTC(2026, 11, 5, 12);
+  const said = (pieces) => pieces.map((p) => p[1]).join('');
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      for (const account of [null, undefined, {}, { stopped: null, intake: null }, { intake: { fiveHourPct: null, sevenDayPct: null } }]) {
+        assert.deepEqual(accountWords(account, now, { head: true, unknown: false }), [], `${lang} ${JSON.stringify(account)}`);
+        // Unchanged where nothing says otherwise: the status line, glance and the cockpit still say it.
+        assert.deepEqual(accountWords(account, now, { head: true }), [['dim', t('acct.unknown.head')]], `${lang} ${JSON.stringify(account)}: the default says it`);
+        assert.deepEqual(accountWords(account, now), [['dim', t('acct.unknown')]]);
+      }
+      // A limit known: the same pieces with or without the option.
+      const intake = { fiveHourPct: 41.4, fiveHourResetsAt: now + 3_600_000, sevenDayPct: 90, sevenDayResetsAt: now + 86_400_000 };
+      assert.deepEqual(accountWords({ intake }, now, { head: true, unknown: false }), accountWords({ intake }, now, { head: true }), lang);
+      assert.ok(said(accountWords({ intake }, now, { head: true, unknown: false })).length > 0);
+      // A stop known and no limit: the stop as before (a warning is never what goes), its words unchanged.
+      const stopped = { sessionId: 'a', resetsAt: now + 3_600_000, type: 'five_hour' };
+      assert.deepEqual(accountWords({ stopped }, now, { head: true, unknown: false }), accountWords({ stopped }, now, { head: true }), `${lang}: a stop`);
+    }
+  } finally { setLang('ko'); }
+});
+
+test('a turn the tower woke (wake \'tower\', D93) has a glyph and words of its own on every surface — never a notification\'s, and never in the legend\'s table of what a transcript can wake a turn with', async () => {
+  const { WAKE_GLYPH, wakeGlyph, wakeLabel, isWakePrompt, sinceWords } = await import('../../web/js/words.js');
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      assert.equal(wakeLabel({ wake: 'tower' }), t('turn.wake.tower'), lang);
+      assert.notEqual(wakeLabel({ wake: 'tower' }), t('turn.wake.other'), `${lang}: not "started automatically"`);
+      assert.notEqual(wakeLabel({ wake: 'tower' }), t('turn.wake.peer'), `${lang}: not another session's message`);
+    }
+  } finally { setLang('ko'); }
+  const glyph = wakeGlyph('tower');
+  assert.equal(glyph, '⇢');
+  assert.equal(cells(glyph), 1, 'one terminal cell');
+  assert.ok(!Object.values(WAKE_GLYPH).includes(glyph), 'a glyph no transcript wake draws');
+  // WAKE_GLYPH stays the kinds a transcript's own wake records name (normalize.js wakeKind): the legend lists those.
+  assert.ok(!Object.hasOwn(WAKE_GLYPH, 'tower'));
+  // The story's stand-in prompt for it is a stand-in, as the others are: a surface says its own words instead.
+  assert.equal(isWakePrompt('woken by the tower'), true);
+  // Since the human last looked: the tower's wakes are counted under their own glyph, not under other's.
+  setLang('ko');
+  const said = sinceWords({ turns: { human: 0, auto: { tower: 2, other: 1 } } }).map((p) => p[1]).join('');
+  assert.ok(said.includes('⇢2') && said.includes('⟲1'), said);
+});

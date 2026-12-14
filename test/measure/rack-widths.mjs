@@ -10,12 +10,13 @@
 // a few pages that are not the rack: the timeline's names, the jobs page's overlapping words, the deck's small
 // targets. And what the rack's width costs the deck (P1): where every demo deck's first turn row starts on the first
 // screen, beside the same deck of another checkout (--base) opened at the same moment — a wider rack narrows the deck,
-// its title and chips wrap, and the flow drops. With --faces, the rack and the deck's head with the viewer's session faces
-// off and on (D83), side by side: whether a face cuts a name or a project the strip shows whole without it, or grows a
-// strip or the head, and how much of the now-line, the intent and the deck's line of facts it takes. The strip's face is
-// drawn at every width of the widest layout, its own width threshold (styles.css) set aside: it is what the threshold is
-// chosen from. Each page with faces on is also read with its faces put away in the same frame, so the clock cannot move
-// what is compared: each strip's height, the boxes of its name, project, now-line and age, and the deck's head.
+// its title and chips wrap, and the flow drops. Every page but --faces' is read with the session faces off (D95: on unless
+// turned off), so the D79 tables keep their baseline. With --faces, the rack and the deck's head with the faces off and on,
+// side by side: whether a face cuts a name or a project the strip shows whole without it, or grows a strip or the head,
+// and how much of the now-line (D79's measure: the characters drawn), the intent and the deck's line of facts it takes —
+// from 1200 px the strips' tab column is 4 px wider for the face's disc and their words start where they do without it.
+// Each page with faces on is also read with its faces put away in the same frame, so the clock cannot move what is
+// compared: each strip's height, the boxes of its name, project, now-line and age, and the deck's head.
 //
 //   node test/measure/rack-widths.mjs [--repo <checkout>] [--base <checkout>] [--quick | --other | --decks | --faces] [--table] [--shots <dir>]
 //   --repo <dir>   the towers of another checkout (`git archive <commit> | tar -x -C <dir>`), measured the same way:
@@ -50,11 +51,11 @@ const DECK = '11111111-de00-4000-8000-000000000001';   // the demo's first strip
 /** The widths whose decks' first turn rows are measured: every width the rack is not at its widest, and 1440. */
 const DECK_WIDTHS = [981, 1024, 1199, 1200, 1280, 1366, 1440, 1536, 1599];
 /**
- * The widths the faces are measured at: the middle layouts from their first width (981 px), where the deck's head draws
- * one, and the widest (from 1600 px), where a strip may draw one too — its threshold, the widths below and above it, and
- * past 2091 px, where the rack stops growing.
+ * The widths the faces are measured at (D95): from 981 px, where the deck's head draws one; 1199 and 1200 on each side of
+ * where the strips start to draw theirs; the screens people use (1280, 1366, 1536); either side of the widest layout
+ * (1599, 1600); and 1920 and 2560, past where the rack stops growing.
  */
-const FACE_WIDTHS = [981, 1024, 1366, 1600, 1680, 1760, 1800, 1840, 1920, 1999, 2048, 2560];
+const FACE_WIDTHS = [981, 1024, 1199, 1200, 1280, 1366, 1536, 1599, 1600, 1920, 2560];
 /** The id of the n-th demo session (src/demo/scenarios.js); the demo's decks are those of the board's strips and the tenth. */
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -120,7 +121,7 @@ function readRack() {
     return {
       id: s.dataset.session, state: [...s.classList].find((c) => c.startsWith('st-')).slice(3), cocked: s.classList.contains('is-cocked'),
       name: name?.textContent ?? '', nameState: stateOf(name), nameLines: lines(name), nameShown: name ? visible(name) : 0,
-      project: stateOf(project), now: stateOf(now), nowWidth: shown(now) ? Math.round(now.getBoundingClientRect().width) : 0, time: s.querySelector('.strip-time')?.textContent ?? '',
+      project: stateOf(project), now: stateOf(now), nowWidth: shown(now) ? Math.round(now.getBoundingClientRect().width) : 0, nowShown: shown(now) ? visible(now) : 0, time: s.querySelector('.strip-time')?.textContent ?? '',
       intent: shown(intent), intentState: stateOf(intent), intentWidth: shown(intent) ? Math.round(intent.getBoundingClientRect().width) : 0,
       fuel: shown(s.querySelector('.fuel-bar')), height: Math.round(b.height),
       // the boxes a face must not move, to a hundredth of a pixel: the strip, the name, the project, the now-line, the age
@@ -246,10 +247,10 @@ async function readPage(page, face) {
 /** Every [width, height] of `widths` at each of `heights`. */
 const sizesOf = (widths, heights) => heights.flatMap((h) => widths.map((w) => [w, h]));
 
-/** Whether the page's faces are in: no place still waiting for its picture, and every picture drawn loaded. */
+/** Whether the page's faces are in: no place still waiting for its picture (a disc holds an img once it has one), and every picture drawn loaded. */
 function facesIn() {
   const places = [...document.querySelectorAll('.strip-face, .deck-face')];
-  return places.length > 0 && places.every((f) => f.tagName === 'IMG' && (f.getClientRects().length === 0 || (f.complete && f.naturalWidth > 0)));
+  return places.length > 0 && places.every((f) => { const img = f.querySelector('img'); return !!img && (f.getClientRects().length === 0 || (img.complete && img.naturalWidth > 0)); });
 }
 
 async function measureTower(browser, url, { sizes, decks, shots, label, faces = [false] }) {
@@ -263,19 +264,10 @@ async function measureTower(browser, url, { sizes, decks, shots, label, faces = 
       page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
       page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
       if (rail) await page.addInitScript(() => { try { localStorage.setItem('centaur.rail.l', '1'); } catch { /* no storage */ } });
-      if (face) await page.addInitScript(() => { try { localStorage.setItem('centaur.faces', '1'); } catch { /* no storage */ } });
+      // Faces on ('1') or off ('0'): off is D79's baseline, the condition its tables were measured in.
+      await page.addInitScript((v) => { try { localStorage.setItem('centaur.faces', v); } catch { /* no storage */ } }, face ? '1' : '0');
       await page.goto(url());
       await page.waitForSelector('.rack-pane a.strip', { timeout: 15_000 });
-      // The strip's face at any width of the widest layout: its rules (the face, and the strip's column for it) again, out
-      // of the @media that sets its threshold.
-      if (face) {
-        await page.evaluate(() => {
-          const rules = [...document.styleSheets].flatMap((sheet) => { try { return [...sheet.cssRules]; } catch { return []; } });
-          const inner = rules.filter((r) => r.conditionText?.includes('min-width')).flatMap((r) => [...r.cssRules]).filter((r) => /\.strip-face|\.has-face/.test(r.selectorText ?? ''));
-          const sheet = document.head.appendChild(document.createElement('style')).sheet;
-          for (const r of inner) sheet.insertRule(r.cssText, sheet.cssRules.length);
-        });
-      }
       // The faces' places come with the switch, their pictures with the kit: every place holds its picture, and each picture
       // drawn has loaded (one not drawn is not fetched, loading="lazy").
       if (face) await page.waitForFunction(facesIn, null, { timeout: 15_000 });
@@ -411,6 +403,8 @@ function facesAgainst(rows) {
       grew: grew.length,
       nowCut: `${b.strips.filter((s) => s.now === 'cut').length}→${r.strips.filter((s) => s.now === 'cut').length}`,
       nowMin: `${Math.min(...b.strips.map((s) => s.nowWidth))}→${Math.min(...r.strips.map((s) => s.nowWidth))}`,
+      // D79's measure: the now-lines' characters drawn, all strips together
+      nowChars: `${b.strips.reduce((n, s) => n + s.nowShown, 0)}→${r.strips.reduce((n, s) => n + s.nowShown, 0)}`,
       intentCut: `${b.strips.filter((s) => s.intentState === 'cut').length}→${r.strips.filter((s) => s.intentState === 'cut').length}`,
       head: r.deckHead && b.deckHead ? `${b.deckHead.head}→${r.deckHead.head} (title ${b.deckHead.title}→${r.deckHead.title}, facts over ${b.deckHead.over}→${r.deckHead.over})` : '-',
       // in the same frame, faces put away: the strips whose height or whose name, project, now-line or age box moved, and
@@ -489,7 +483,7 @@ async function main() {
       // The faces only: the widest layout, each width with faces off and on; the demo's deck head too, and the long names
       // at every age (the age ends the now-line's row, which the strip's face column lies under).
       const sizes = sizesOf(FACE_WIDTHS, [737]);
-      const report = { at: new Date().toISOString(), repo: o.repo, scrollbars: 'drawn', widths: FACE_WIDTHS, heights: [737], locales: LOCALES, stripFace: 'drawn at every width (threshold set aside)' };
+      const report = { at: new Date().toISOString(), repo: o.repo, scrollbars: 'drawn', widths: FACE_WIDTHS, heights: [737], locales: LOCALES, stripFace: 'from 1200 px (styles.css), the deck head\'s from 981 px' };
       report.demo = await measureTower(browser, () => demo.url, { sizes, decks: true, label: 'demo', faces: [false, true] });
       report.long = [];
       for (const { age, tower } of longs) report.long.push(...await measureTower(browser, () => tower.url, { sizes, decks: false, label: `long-${age.en}`, faces: [false, true] }));

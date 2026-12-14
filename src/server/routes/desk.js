@@ -11,6 +11,8 @@ import { DeskError, ReadOnlyError, ApprovalLimitError, WHEN, CLAIM_BUDGET } from
 import { ORIGINS } from '../../store/notes.js';
 import { releaseFor } from '../../core/release.js';
 import { northStarOf, reinjected, NORTH_STAR_KEEP } from '../../core/northstar.js';
+import { versionAtLeast } from '../../core/version.js';
+import { handOver } from './wake.js';
 
 const MAX_DIRECTIVE = 4000;
 const MAX_NOTE = 500;
@@ -20,14 +22,37 @@ const MAX_SEGMENT = 4000;
 const MAX_APPROVAL_BODY = 256 * 1024;
 const MAX_GATE_SEC = 600;
 // The hook events that ask for context. `via` ends up in the UI, so nothing else is stored.
-const CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'PostToolBatch', 'Stop', 'SessionStart']);
+const CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'PostToolBatch', 'Stop', 'SessionStart', 'PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
+// The points that only ask whether to stop or report a turn's end: no directive is handed out at them (the claim table).
+const NO_CLAIM = new Set(['PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
+/**
+ * A turn's end a hook reports (`ended.by`), the point it reports it at, and the words an Interrupt may add
+ * (hooks.md "Interrupt", document grade): anything else ends nothing (D85, D86).
+ */
+const ENDED_AT = { stop: 'Stop', stopFailure: 'StopFailure', interrupt: 'Interrupt', prompt: 'UserPromptSubmit', start: 'SessionStart' };
+const INTERRUPT_SOURCES = new Set(['user', 'session', 'system']);
+/** The SessionStart sources that are a new process for the session (hooks.md): a compaction mid-turn is not one. */
+const NEW_PROCESS = new Set(['startup', 'resume', 'clear']);
+/** The first version of the hooks that reads `stop` on /hook/approval (D85): an older one reads its answer as before (D62). */
+const STOP_HOOK_MIN = '0.5.0';
+const MAX_AGENT_ID = 200;
 const HUMANS = ['page', 'console', 'terminal'];
 
 /** The status each refusal of the desk is answered with. */
 const STATUS = {
   not_pending: 409, not_shown: 409, shown_unknown: 409, stale: 409, already_delivered: 409, not_editable: 409, not_held: 409, not_releasable: 409,
   item_limit: 429, memo_limit: 429, pool_limit: 429, memo_too_long: 429, unknown: 404, no_rev: 400,
+  // An answer's decision (D91): picks that do not fit, a note too long for its kind or holding a control character.
+  bad_picks: 400, too_long: 400, bad_note: 400,
+  // A wake (D93): only a now item is sent by waking.
+  wake_when: 400,
 };
+/** An item id a wake's prompt may name (the directive marker's word, src/core/wake.js wakeIdsIn). */
+const WAKE_ID = /^[A-Za-z0-9_.-]{1,64}$/;
+/** The hook points of a session's main turn that come after its Stop only in a newer turn: a waiter of that Stop closes (D93). */
+const NEWER_TURN = new Set(['UserPromptSubmit', 'PostToolBatch', 'SessionStart', 'PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
+/** A Stop's key (src/hooks/hook.js endKeyOf, C17): 16 hex digits, or nothing. */
+const END_KEY = /^[0-9a-f]{16}$/;
 // Refusals of the desk that no surface provokes (the page's and the cockpit's controls do not allow them): plain words,
 // no code to word. routes.test.js lists why for each, with every other refusal a route makes without a code.
 export const UNCODED = new Set(['empty', 'bad_origin', 'bad_scope', 'bad_decision']);
@@ -99,6 +124,20 @@ function itemRoutes() {
       originIn(ctx, body.origin);
       // What the body did not say is the desk's default (now, typed): only what it said is passed on.
       const opts = { ...(when === undefined ? {} : { when }), ...(body.origin === undefined ? {} : { origin: body.origin }), by: byOf(ctx) };
+      // Sent by waking (D93, routes/wake.js handOver): a now item only, refused before it is made — off, not ready, a
+      // question the human has not confirmed (`ack`) — and handed to the session's waiter as it is made (201: claimed, via Wake).
+      if (body.wake === true) {
+        if (when !== undefined && when !== 'now') throw new ctx.HttpError(400, 'only a "now" directive can be sent by waking', { code: 'wake_when' });
+        const d = await handOver(ctx, id, {
+          ack: body.ack === true,
+          make: (ask) => {
+            const made = act(ctx, () => ctx.desk.queueDirective(id, text, opts));
+            return act(ctx, () => ctx.desk.authorizeWake(id, made.id, { ack: ask, by: byOf(ctx), rev: made.rev }));
+          },
+        });
+        await ctx.changed(id);
+        return { status: 201, body: d };
+      }
       const d = act(ctx, () => ctx.desk.queueDirective(id, text, opts));
       await ctx.changed(id);
       return { status: 201, body: d };
@@ -124,7 +163,8 @@ function itemRoutes() {
       const done = act(ctx, () => ctx.desk.cancelDirective(id, req.params.did, { rev, by: byOf(ctx) }));
       if (!done) {
         const d = ctx.desk.getDirective(id, req.params.did);
-        if (d && (d.status === 'claimed' || d.status === 'delivered')) throw new ctx.HttpError(409, `an item that is ${d.status} cannot be cancelled`, { code: 'already_delivered', item: d });
+        // A woken item (C25) went to the session as far as anyone can tell: refused as a delivered one is (I1).
+        if (d && (d.status === 'claimed' || d.status === 'delivered' || d.status === 'woken')) throw new ctx.HttpError(409, `an item that is ${d.status} cannot be cancelled`, { code: 'already_delivered', item: d });
         return { status: 404, body: { ok: false, code: 'not_editable' } };
       }
       await ctx.changed(id);
@@ -264,16 +304,27 @@ function approvalRoutes() {
       name: 'approval.decide', method: 'POST', path: '/api/approvals/:aid', scope: 'decide', actors: HUMANS, remote: true,
       run: async (ctx, req) => {
         const body = await ctx.readJson();
-        if (body.decision !== 'allow' && body.decision !== 'deny') throw new ctx.HttpError(400, 'decision must be allow or deny');
-        // A decision names how much of the command was on screen: the desk takes an allow only when that was all of it,
-        // a deny on whatever part was shown (D41, Desk.decideApproval).
-        // Every actor says, the page too: a decision that does not is refused (shown_unknown).
-        const said = { by: byOf(ctx), shownLength: body.shownLength === undefined ? null : body.shownLength };
+        const asked = ctx.desk.getApproval(req.params.aid);
+        const kind = asked?.kind ?? 'gate';
+        // The gate's request takes allow or deny; an answer request (D91) its kind's own words, which the desk checks.
+        if (kind === 'gate' && body.decision !== 'allow' && body.decision !== 'deny') throw new ctx.HttpError(400, 'decision must be allow or deny');
+        // A decision names how much of the text was on screen: the desk takes an affirmative one only when that was all of
+        // it, a refusal or a hand-back on whatever part was shown (D41, Desk.decideApproval).
+        // Every actor says, the page too: a decision that does not is refused (shown_unknown). A question's answer carries
+        // the picks, a permission's denial whether it also stops the turn.
+        const said = {
+          by: byOf(ctx), shownLength: body.shownLength === undefined ? null : body.shownLength,
+          ...(kind === 'question' ? { picks: body.picks } : {}), ...(kind === 'permission' ? { interrupt: body.interrupt ?? false } : {}),
+        };
         // A decision is timed against the session's last human prompt (a denial holds the turn-end items queued after
         // it): the desk sees that prompt first.
-        const asked = ctx.desk.getApproval(req.params.aid);
         if (asked && ctx.isSafeId(asked.sessionId)) await refresh(ctx, asked.sessionId);
-        const done = act(ctx, () => ctx.desk.decideApproval(req.params.aid, body.decision, String(body.note ?? '').slice(0, MAX_NOTE), said));
+        // The gate's note is cut to its length as it always was; an answer's note is the human's words to Claude, refused
+        // past its kind's limit rather than cut (the desk's too_long). It goes to the desk as sent — the body's own bound
+        // limits it — since the desk counts it only once its line breaks are plain: a cut here would drop a pasted CRLF
+        // text's tail that fits.
+        const note = kind === 'gate' ? String(body.note ?? '').slice(0, MAX_NOTE) : typeof body.note === 'string' ? body.note : '';
+        const done = act(ctx, () => ctx.desk.decideApproval(req.params.aid, body.decision, note, said));
         await ctx.changed(done.sessionId);
         return { status: 200, body: done };
       },
@@ -328,50 +379,118 @@ const budgetBeside = (star) => Math.max(0, CLAIM_BUDGET - (star ? star.text.leng
 /** Whether the request says which version of the hooks sent it (src/hooks/hook.js pluginVersion). */
 const reportsVersion = (headers) => typeof headers?.['x-centaur-hook-version'] === 'string' && /^[0-9A-Za-z.+-]{1,40}$/.test(headers['x-centaur-hook-version']);
 
+/**
+ * Whether the hook that sent this request reads `stop` in /hook/approval's answers (D85): it says a version, and that
+ * is STOP_HOOK_MIN or newer. An older one reads `{id: null}` as nobody watching — and under gate.whenUnwatched "pass"
+ * steps aside — and a stop's denial as a plain denial that ends no turn (D62): it is never told to stop, and no stop is
+ * taken on its behalf. Anything local can claim a version (D16): one that claims too new a version only stops its turn.
+ */
+export function hookKnowsStop(headers) {
+  return reportsVersion(headers) && versionAtLeast(headers['x-centaur-hook-version'], STOP_HOOK_MIN) === true;
+}
+
+/**
+ * The turn's end a hook reports, read as words only and taken only at the point that reports it: `{by, source}` or null.
+ * An Interrupt's source is one of its listed words, else null. A SessionStart ends a turn only as a new process for the
+ * session (started, resumed, cleared): anything else, a compaction among them, reports nothing.
+ */
+function endedOf(value, via) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value) || ENDED_AT[value.by] !== via) return null;
+  if (via === 'SessionStart') return NEW_PROCESS.has(value.source) ? { by: value.by, source: value.source } : null;
+  return { by: value.by, source: via === 'Interrupt' && INTERRUPT_SOURCES.has(value.source) ? value.source : null };
+}
+
 function hookRoutes() {
   return [{
+    // What a hook may collect at one of its points, in this order (D85): (1) whether to stop — `want.control` — taken at
+    // a tool call, a tool batch's end or a permission check, only read at a turn's end; (2) the turn's end it reports
+    // (`ended`), which ends a live stop; (3) the items it may hand out, none of them for a subagent and none over a stop
+    // that was live at this point: at a Stop the first turn-end item is held as `stopped` instead, even for a hook that
+    // asked for no control (an older one), and the release guard holds for a turn stopped since the human prompted.
     name: 'hook.context', method: 'POST', path: '/hook/context', scope: 'hook', actors: ['hook'], remote: true,
     run: async (ctx, { headers } = {}) => {
       const body = await ctx.readJson();
       if (!ctx.isSafeId(body.sessionId)) throw new ctx.HttpError(400, 'invalid session id');
       const id = body.sessionId;
       const { desk } = ctx;
-      // The human can only leave things for sessions the tower shows, so for any other id there is nothing to hand out.
+      // The human can only leave things for sessions the tower shows, so for any other id there is nothing to hand out —
+      // nor any stop: the answer is the one it always was (no `control` is no stop to a hook).
       if (ctx.index?.entries?.has?.(id) !== true) return { status: 200, body: { directives: [], northStar: null, watching: desk.watching(), held: [] } };
       const want = body.want !== null && typeof body.want === 'object' ? body.want : {};
       const via = CONTEXT_EVENTS.has(body.via) ? body.via : 'unknown';
+      const agentId = typeof body.agentId === 'string' && body.agentId && body.agentId.length <= MAX_AGENT_ID ? body.agentId : null;
       const policy = (typeof ctx.policy === 'function' ? ctx.policy() : null) ?? ctx.state.config();
       const held = [];
       let directives = [];
       const star = want.northStar ? northStarFor(ctx, id, reportsVersion(headers)) : null;
+      // (0) The human's prompt while a stop is live: if the transcript now shows the main turn at rest, the turn it was
+      // asked for is over though its end never reached the tower (an Esc on a Claude Code without the Interrupt hook, a
+      // lost Stop report, no Stop after continue:false). It ends as the rest the index sees ends it, with noteStop's
+      // reading but not its grace (Index.restSeenNow, C19): the turn's own Stop has had its say by now. Armed, no hook took
+      // it (outcome "first"); taken, the turn is seen stopped unless the session ran on past the take. Before the prompt is
+      // handled, so the prompt's now items go and the new turn is not cut. At work, a prompt Claude Code opened mid-turn (or
+      // input the human queued) leaves it to the turn's end the prompt reports (D85, review 3). Anything local may send
+      // this (D16): it can only end a stop early, a limit lost, and "stopped" still needs the rest the transcript shows.
+      let restEnded = false;
+      if (via === 'UserPromptSubmit' && !agentId && typeof desk.stopState === 'function' && desk.stopState(id) !== null) {
+        await refresh(ctx, id);
+        if (desk.stopState(id) !== null && ctx.index?.mainAtRest?.(id) === true) restEnded = ctx.index.restSeenNow?.(id) === true;
+      }
+      // (1) The stop, for a hook that asks; (2) the turn's end it reports.
+      const stop = want.control === true && typeof desk.stopFor === 'function' ? desk.stopFor(id, { via, agentId }) : null;
+      const live = () => !agentId && typeof desk.stopState === 'function' && desk.stopState(id) !== null;
+      const liveAtEnd = via === 'Stop' && live();
+      const ended = endedOf(body.ended, via);
+      if (ended && typeof desk.turnEnded === 'function') desk.turnEnded(id, { via, source: ended.source });
+      // Live at this point: at a Stop, before the report ended it (the turn ended under it); elsewhere, after — the
+      // human's next prompt that ended a stop a hook took carries the items that waited.
+      const stopped = via === 'Stop' ? liveAtEnd : live();
       // The switches hold at the tower too: a hook from another version cannot get round them.
       const off = (via === 'Stop' && policy.directives?.onStop === false) || (via === 'PostToolBatch' && policy.directives?.midTurn === false);
       // `want.directives`: now items (and a turn-end item at Stop); `want.turnEnd` alone: a turn-end item only.
-      const wantsNow = want.directives === true;
-      const wantsTurnEnd = via === 'Stop' && (wantsNow || want.turnEnd === true);
-      if ((wantsNow || wantsTurnEnd) && !off) {
+      const wantsNow = want.directives === true && !stopped;
+      const wantsTurnEnd = via === 'Stop' && (want.directives === true || want.turnEnd === true);
+      if ((wantsNow || wantsTurnEnd) && !off && !agentId && !NO_CLAIM.has(via)) {
         const stopActive = body.stopActive === true || !wantsNow;
         let release;
-        if (via === 'Stop') {
+        if (via === 'Stop' && stopped) release = { ok: false, why: 'stopped' };
+        else if (via === 'Stop') {
           // The human's last prompt as the transcript shows it now, not as the index last polled it.
           await refresh(ctx, id);
           const facts = desk.turnFacts(id, { lastPromptTs: ctx.index.facts?.(id)?.lastPromptTs ?? null });
           // Only an explicit "not a question" releases; a hook that does not say holds for `unknown_end`.
           const question = endOf(body.endsOnQuestion);
-          release = () => releaseFor({ chain: policy.directives?.chain, chainUsed: facts.chainUsed, endsOnQuestion: question, deniedSince: facts.deniedSince, withdrawnSince: facts.withdrawnSince, passedOnly: facts.passedOnly });
+          const stoppedSince = typeof desk.stoppedSince === 'function' && desk.stoppedSince(id);
+          release = () => releaseFor({ chain: policy.directives?.chain, chainUsed: facts.chainUsed, stoppedSince, endsOnQuestion: question, deniedSince: facts.deniedSince, withdrawnSince: facts.withdrawnSince, passedOnly: facts.passedOnly });
         }
         // The items and the star share the hook's one context: the star's room comes off the items' budget.
         const budget = want.northStar ? budgetBeside(star) : undefined;
         directives = desk.claim(id, { via, stopActive, release, held, budget });
       }
-      if (directives.length || held.length) ctx.broadcast('change', { ids: [id] });
-      return { status: 200, body: { directives, northStar: star, watching: desk.watching(), held } };
+      // Waking (D93): the main session's Stop reports its key and whether it handed a directive out — the turn goes on, and
+      // a waiter of that Stop is closed whichever comes first (C17); any other hook point of the main session is a turn
+      // after that Stop, whose waiter goes (review-wake 2). A UserPromptSubmit names the items its prompt's wake text carries
+      // (`wakeIds`, the tower's own ids): the woken turn's own prompt (FA-N1). Anything local may send this (D16): it can
+      // only close a wait, or make a wake it names read as woken (inferred).
+      let wakeClosed = false;
+      if (!agentId && via === 'Stop' && typeof desk.noteStopEnd === 'function') {
+        wakeClosed = desk.noteStopEnd(id, {
+          endKey: typeof body.endKey === 'string' && END_KEY.test(body.endKey) ? body.endKey : null, continued: directives.length > 0,
+          // Whether this Stop itself followed a continuation (stop_hook_active): what tells it from a waiter's Stop of the same words.
+          stopActive: typeof body.stopActive === 'boolean' ? body.stopActive : null,
+        });
+      } else if (!agentId && NEWER_TURN.has(via) && typeof desk.noteHookPoint === 'function') {
+        const told = via === 'UserPromptSubmit' && Array.isArray(body.wakeIds) ? body.wakeIds.filter((x) => typeof x === 'string' && WAKE_ID.test(x)).slice(0, 50) : [];
+        wakeClosed = desk.noteHookPoint(id, told.length ? 'Wake' : via, told);
+      }
+      if (directives.length || held.length || stop || ended || restEnded || wakeClosed) ctx.broadcast('change', { ids: [id] });
+      return { status: 200, body: { directives, northStar: star, watching: desk.watching(), held, control: { stop } } };
     },
   }, {
     // The gate files an approval request. The record's `deadline` is the end the hook really waits for: requestedAt plus
     // the `timeoutSec` it sent (gate.timeoutSec, 1–540), never floored, so a countdown to it ends when the hook gives up.
     name: 'hook.approval', method: 'POST', path: '/hook/approval', scope: 'hook', actors: ['hook'], remote: true,
-    run: async (ctx) => {
+    run: async (ctx, { headers } = {}) => {
       const body = await ctx.readJson(MAX_APPROVAL_BODY);
       if (!ctx.isSafeId(body.sessionId)) throw new ctx.HttpError(400, 'invalid session id');
       // The human decides on what the card shows. A clipped command would be a different command,
@@ -386,8 +505,21 @@ function hookRoutes() {
         sessionId: body.sessionId, tool: str(body.tool, 200), command: str(body.command, MAX_COMMAND), segment: str(body.segment, MAX_SEGMENT), rule: str(body.rule, 100), why: str(body.why, 500),
         cwd: str(body.cwd, 1000) || null, agentId: str(body.agentId, 200) || null, timeoutSec: Number.isFinite(sec) && sec > 0 ? Math.min(MAX_GATE_SEC, Math.max(1, sec)) : 120,
         grants: grantsOf(body.grants),
+        // The tool input's hash as the hook took it: what tells a permission check of the same call that follows an allow
+        // here (`again`, D91). The desk keeps only a hash's form; an older hook sends none.
+        inputHash: typeof body.inputHash === 'string' ? body.inputHash : null,
       };
       const { desk } = ctx;
+      // A gate's request comes from a turn at work: a waiter of the session's last Stop goes (D93, review-wake 2).
+      if (!request.agentId && typeof desk.noteHookPoint === 'function' && desk.noteHookPoint(body.sessionId)) ctx.broadcast('change', { ids: [body.sessionId] });
+      // A stop is live: nothing is filed for the human to decide, the gate is told to stop the turn, and the stop is taken
+      // here — this request is the gate's stop check (D85). Only for a hook that reads `stop`: an older one's request is
+      // filed as before, for the human to decide (hookKnowsStop).
+      if (typeof desk.stopState === 'function' && desk.stopState(body.sessionId) !== null && hookKnowsStop(headers)) {
+        desk.stopFor(body.sessionId, { via: 'PreToolUse', agentId: request.agentId });
+        ctx.broadcast('change', { ids: [body.sessionId] });
+        return { status: 200, body: { id: null, watching: desk.watching(), stop: true } };
+      }
       if (!desk.watching()) {
         // Nobody is looking at the tower: record that it was asked (while there is room), and hand the question back at once.
         // Under gate.whenUnwatched "pass" the hook asks nothing in the terminal: the gate steps aside to Claude Code's own

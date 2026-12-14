@@ -15,12 +15,12 @@ const DIRECTIVES_KEPT = 8;
 const LABELS_KEPT = 4;
 const ITEMS_KEPT = 40;
 /**
- * What a turn nobody typed is called, by what woke it (normalize.js wakeKind). The interface words it from `wake`; this is
- * the plain-English fallback.
+ * What a turn nobody typed is called, by what woke it (normalize.js wakeKind; `tower`: the tower's wake waiter, D93, known
+ * by its record: normalize.js marks it `woke`, isWakeText). The interface words it from `wake`; this is the plain-English fallback.
  */
 const WAKE_LABELS = {
   ci_review: 'PR or CI event', monitor: 'monitor event', restart: 'container restarted', task_done: 'background task finished',
-  peer: 'message from another agent', schedule: 'scheduled check-in', other: 'notification',
+  peer: 'message from another agent', schedule: 'scheduled check-in', tower: 'woken by the tower', other: 'notification',
 };
 /** The same for a background task's notice that does not say the task finished. */
 const TASK_END_LABELS = { 'task_done.failed': 'background task failed', 'task_done.update': 'background task update' };
@@ -82,6 +82,10 @@ function addTool(turn, phase, ev, session) {
   if (step.items.length < ITEMS_KEPT) {
     const item = { l: ev.l, rl: ev.rl, t: ev.t, name: ev.name, label: ev.label, detail: ev.detail, err: ev.err, done: ev.done, orphan: !!ev.orphan, ms: ev.ms, head: ev.head };
     if (ev.cls === 'edit') item.cwd = cwd;
+    // A question's or a plan's tool call keeps its id: the ledger ties it to the tower's answer by that id alone (src/core/
+    // flow.js decisionsOf, D91), never by comparing the desk's clock with the transcript's. Only these: every other item
+    // stays as it was, and so do the bytes of a session with no such call.
+    if (askKind(ev.name) && typeof ev.id === 'string' && ev.id) item.id = ev.id;
     step.items.push(item);
   }
   else step.itemsMore += 1;
@@ -125,9 +129,36 @@ export function buildStory(session) {
     turn._text = null; phase = null;
   };
 
+  /**
+   * What the human queued, handed over by a hook (`hook`: the hook point) or a wake (`Wake`): the session goes on in the
+   * same turn — but these are the human's words, not a report or an intention: each directive is a phase of its own, in
+   * the order handed over, and what the session says next answers the last.
+   */
+  const handOver = (directives, ev, hook) => {
+    fileReport();
+    const list = (Array.isArray(directives) ? directives : []).filter((d) => d !== null && typeof d === 'object').slice(0, DIRECTIVES_KEPT);
+    for (const d of list) {
+      const text = directiveText(d.text);
+      const id = typeof d.id === 'string' && d.id ? d.id : null;
+      phase = { ...newPhase(text ? headline(text) : null, 'directive', ev), text: text || null, directives: id ? [id] : [], hook };
+      turn.phases.push(phase);
+    }
+    if (list.length) turn._text = null;
+    turn.interrupted = false;
+  };
+
   for (const ev of session.events) {
     if (ev.k === 'P') {
       if (ev.local) continue;
+      if (ev.woke === true) {
+        // A wake's reminder (D93), whatever record it came in: the tower woke the session with the human's directives. It
+        // opens a turn of its own, as any wake does — unless it came as context into a turn that had not ended, where it
+        // is filed in that turn: the session model says which (`queued`: whether that turn had ended, not whether there
+        // was one — W4 A4). Never the human's prompt.
+        if (!(ev.queued && turn)) open({ k: 'W', l: ev.l, t: ev.t, wake: 'tower' });
+        handOver(Array.isArray(ev.directives) ? ev.directives : [], ev, 'Wake');
+        continue;
+      }
       if (ev.queued && turn) {                      // typed while the model was busy: a steer inside the running turn
         fileReport();
         phase = { ...newPhase(headline(ev.text), 'steer', ev), text: ev.text ?? null }; turn.phases.push(phase); turn._text = null;
@@ -140,18 +171,7 @@ export function buildStory(session) {
     if (ev.k === 'D') {
       // What the human queued, handed over by a hook — a Stop hook's continuation at the turn's end, as session.js reads
       // it from the records that carry the directive's marker: { k: 'D', l, t, hook, directives: [{ id, text }] }.
-      // The session goes on in the same turn — but these are the human's words, not a report or an intention: each
-      // directive is a phase of its own, in the order handed over, and what the session says next answers the last.
-      fileReport();
-      const list = (Array.isArray(ev.directives) ? ev.directives : []).filter((d) => d !== null && typeof d === 'object').slice(0, DIRECTIVES_KEPT);
-      for (const d of list) {
-        const text = directiveText(d.text);
-        const id = typeof d.id === 'string' && d.id ? d.id : null;
-        phase = { ...newPhase(text ? headline(text) : null, 'directive', ev), text: text || null, directives: id ? [id] : [], hook: typeof ev.hook === 'string' ? ev.hook : null };
-        turn.phases.push(phase);
-      }
-      if (list.length) turn._text = null;
-      turn.interrupted = false;
+      handOver(ev.directives, ev, typeof ev.hook === 'string' ? ev.hook : null);
     } else if (ev.k === 'A') { if (!ev.cont) fileReport(); turn._text = ev; turn.interrupted = false; }
     else if (ev.k === 'H') turn.stats.thinkingMs += ev.ms ?? 0;
     else if (ev.k === 'I') turn.interrupted = true;

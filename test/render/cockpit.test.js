@@ -17,6 +17,7 @@ import { paint } from '../../src/cli/term.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import * as words from '../../web/js/words.js';
 import { fake, tmpDir } from '../helpers.js';
+import { t, setLang } from '../../web/js/i18n.js';
 import { FakeTTY, MODELS, linesOf, screenOf, rowsOf, compareHistory, wrapsOf } from './harness.js';
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -316,4 +317,33 @@ for (const model of Object.keys(MODELS)) {
       assert.deepEqual(problems, []);
     });
   }
+}
+
+// Row B with an editor open says when what is written would arrive, in the page's own sentence for that session
+// (web/js/delivery.js, D84): a session held at the tower's approval gets it after that approval and its command —
+// not "right after the next tool batch".
+for (const [model, cols] of [['wt', 120], ['vscode', 80], ['wt', 60]]) {
+  test(`${model} ${cols}: row B under an open editor — the session's own delivery sentence, cut to the width, the footer exact`, async () => {
+    const r = await rig({ model, cols, rows: 30 });
+    try {
+      setLang('ko');
+      // The focused session: its hook seen, and a command of it held at the tower's approval.
+      const held = r.list.find((x) => x.id === r.cockpit.view().focus);
+      r.cockpit.tower.index.state.appendEvent(held.id, { event: 'SessionStart', source: 'startup' });
+      await ask(r.cockpit.tower.port, { sessionId: held.id, tool: 'Bash', command: COMMAND, segment: COMMAND, rule: 'force-push', timeoutSec: 600 });
+      await r.cockpit.tower.index.scan();
+      await r.cockpit.refresh();
+      await r.settle();
+      assert.equal(r.cockpit.view().focus, held.id);
+      await r.keys('i');
+      assert.equal(r.cockpit.view().editor?.kind, 'directive');
+      const [rowA, rowB] = r.cockpit.view().footer.map(trim);
+      assert.ok(rowA.startsWith('⚑'), rowA);
+      const sentence = t('dl.now.approval');
+      assert.ok(rowB.startsWith('▶'), rowB);
+      assert.ok(rowB.includes(sentence.slice(0, Math.min(sentence.length, Math.max(4, Math.floor((cols - 24) / 2))))), `${rowB}\nwant: ${sentence}`);
+      assert.ok(!rowB.includes('다음 도구 묶음 직후에 들어갑니다'), 'not the words of a session at work');
+      assert.deepEqual(checkMain(r, { tag: `${model} ${cols} editing`, exact: exactOf(model, true), editing: true }), []);
+    } finally { await r.stop(); }
+  });
 }

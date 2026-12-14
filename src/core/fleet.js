@@ -1,9 +1,10 @@
 // The fleet at a glance, computed once for every surface that shows it (D46): the cockpit's footer and title, the
 // status line, `centaur glance`, the page's rack. A glance entry is one session in numbers and short words — its state
-// and how that is known, its loudest signal, its own intention, the tool running, the evidence state, the desk's counts
-// — and never a command, a tool's input or anything a hook could take for the human's word: the glance is for display
-// only (D44). What it keeps of a transcript (a title, the session's own words, a tool's name) is masked before it is cut,
-// as every text that is persisted from a session is. No I/O and no clock: the time is the caller's.
+// and how that is known, its loudest signal, its own intention, the tool running, the evidence state, the desk's counts,
+// the ids of its face (D99), in the tower's glance file the stop the tower holds for it (D85, glanceStopOf) — and never a
+// command, a tool's input or anything a hook could take for the human's word: the glance is for display only (D44). What
+// it keeps of a transcript (a title, the session's own words, a tool's name) is masked before it is cut, as every text
+// that is persisted from a session is. No I/O and no clock: the time is the caller's.
 import { redact } from './redact.js';
 
 const ORDER = { needs_you: 0, your_turn: 1, working: 2, idle: 3 };
@@ -12,11 +13,12 @@ const TITLE_MAX = 80;
 const INTENT_MAX = 120;
 const RULE_MAX = 100;
 /**
- * The signals that call for the human, and the failures worth a bell (a turn that failed, a loop of failures, a failing
- * check) — with a turn a usage limit stopped, which nothing will take up until the human does.
+ * The signals that call for the human (an MCP input dialog and a lifted limit waiting for Enter among them, D86, D87), and
+ * the failures worth a bell (a turn that failed, a loop of failures, a failing check) — with a turn a usage limit stopped,
+ * and one whose limit lifted with nobody continuing it (D87), which nothing will take up until the human does.
  */
-const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked']);
-const FAILURES = new Set(['turn_failed', 'rate_limited', 'error_loop', 'failing', 'check_failed']);
+const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked', 'elicitation', 'quota_enter']);
+const FAILURES = new Set(['turn_failed', 'rate_limited', 'limit_lifted', 'error_loop', 'failing', 'check_failed']);
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const count = (v) => (finite(v) && v > 0 ? Math.floor(v) : 0);
 /** Text cut to `max` UTF-16 units with "…", never through a surrogate pair. */
@@ -30,6 +32,68 @@ function clip(text, max) {
 const letters = (s) => (typeof s === 'string' ? (s.match(/\p{L}/gu) ?? []).length : 0);
 /** A session's text as the glance keeps it: masked first, then cut — a cut first could keep the head of a secret. */
 const shown = (text, max) => clip(typeof text === 'string' ? redact(text) : '', max);
+/** An id of the face kit (a kind of work, a character): a short word, nothing a reader could take for a path or a control. */
+const FACE_ID = /^[A-Za-z0-9][\w-]{0,31}$/;
+/**
+ * A session's face as the tower's glance writer read it from the whole overview row, with the page's own rules (D99,
+ * D46: src/cli/tower.js): the kind of work and its character, two ids — never the name, title or north star it was read
+ * from. Anything else is none. A reader of the glance file holds an entry's face to the same rule (the file can be planted).
+ */
+export const faceOf = (f) => (f && typeof f === 'object' && typeof f.kind === 'string' && FACE_ID.test(f.kind) && typeof f.character === 'string' && FACE_ID.test(f.character)
+  ? { kind: f.kind, character: f.character } : null);
+
+/** A stop's statuses and outcomes as the desk and the core say them (src/store/desk.js, src/core/flow.js stopOutcome, D85). */
+const STOP_STATUS = new Set(['armed', 'applied', 'ended', 'cancelled', 'expired']);
+const STOP_OUTCOME = new Set(['requested', 'agent', 'applied', 'stopped', 'first', 'agentFirst', 'failed', 'unconfirmed', 'cancelled', 'expired', 'agentExpired', 'deniedExpired']);
+/** A hook point a hook took a stop at (PreToolUse, approval), or how a stop ended (stop, rest, timeout): one plain word. */
+const STOP_WORD = /^[A-Za-z]{1,32}$/;
+const ID_MAX = 64;
+const BY_MAX = 80;
+/**
+ * The kinds of a request answered from the tower (D91): a question, a plan, Claude Code's own permission check. A glance
+ * entry's waiting request carries its kind as one of these words only (K9) — a word, like its rule, never its text (D44,
+ * rule 7) — so every surface that reads the glance words it as the attached cockpit does; a gate request carries none.
+ */
+const GLANCE_KINDS = new Set(['question', 'plan', 'permission']);
+/** A waiting request's kind as a glance keeps it and a reader takes it (the file can be planted): one of GLANCE_KINDS, else null. */
+export const glanceKind = (a) => (a && typeof a.kind === 'string' && GLANCE_KINDS.has(a.kind) ? a.kind : null);
+/**
+ * The waiting requests a fleet's counts tell apart from its approvals (K9): a question and a plan, answered on the tower's
+ * page, as the attached cockpit counts them (ck.answer.page) — a permission check is among the approvals, as its approval
+ * window's tab counts it. A gate request has no kind, so with answering off the counts are as they were.
+ */
+const ON_PAGE = new Set(['question', 'plan']);
+/**
+ * How many requests of an entry wait (`all`) and how many of them are answered on the page (`asks`). The glance file's
+ * `approvals` stays the total, as before K9, and `asks` the part of it a reader that knows it counts apart (N2): a status
+ * line of an older version, which knows no `asks`, still counts a question at the band as something waiting.
+ */
+export function waitsOf(e) {
+  const list = Array.isArray(e?.approvals) ? e.approvals : [];
+  return { all: list.length, asks: list.filter((a) => ON_PAGE.has(glanceKind(a))).length };
+}
+/**
+ * A session's stop as the glance carries it (D85): the detail's stop as the index gives it (src/store/index.js
+ * stopDetail) — what became of it (`outcome`, the one reading every surface says, D46), whether it is not reaching the
+ * session and whether it is still awaited, its hook point, its times and who asked — for the readers that cannot ask the
+ * tower, `centaur watch` first: the stop lives only in the tower's memory. Known words and finite times only, else null
+ * (or 0): the tower's glance writer bounds it so, and a reader holds an entry's stop to the same rule (the file can be
+ * planted; display only, D44). Null for anything that is not a stop.
+ * @param {object|null} s
+ */
+export function glanceStopOf(s) {
+  if (!s || typeof s !== 'object' || !STOP_STATUS.has(s.status) || typeof s.id !== 'string' || !s.id) return null;
+  const time = (v) => (finite(v) ? v : null);
+  const word = (v) => (typeof v === 'string' && STOP_WORD.test(v) ? v : null);
+  return {
+    id: clip(s.id, ID_MAX), status: s.status, outcome: STOP_OUTCOME.has(s.outcome) ? s.outcome : null,
+    // How many waiting requests it denied (`settled`) travels with it: a reader of the glance reads the record as the index
+    // does (stopOutcome: deniedExpired, D46).
+    unreached: s.unreached === true, awaiting: s.awaiting === true, appliedVia: word(s.appliedVia), agentHits: count(s.agentHits), settled: count(s.settled),
+    requestedAt: time(s.requestedAt), appliedAt: time(s.appliedAt), endedAt: time(s.endedAt), endedBy: word(s.endedBy), seenAt: time(s.seenAt),
+    by: typeof s.by === 'string' && s.by ? clip(s.by, BY_MAX) : null,
+  };
+}
 
 /**
  * One session at a glance, from an index row (src/store/index.js summary) and its waiting approval requests. Every number
@@ -38,7 +102,7 @@ const shown = (text, max) => clip(typeof text === 'string' ? redact(text) : '', 
  * rows builds the same one: the glance file and the cockpit do it through glanceEntries().
  * @param {object} row
  * @param {{approvals?:object[]}} [ctx] approvals: this session's waiting requests (only their rule, times and `grants`, what its
- *   allow does as its hook filed it, are kept)
+ *   allow does as its hook filed it, are kept — and the kind of a request answered from the tower, as a word: glanceKind)
  */
 export function glanceOf(row, { approvals = [] } = {}) {
   const status = row.status ?? {};
@@ -52,8 +116,10 @@ export function glanceOf(row, { approvals = [] } = {}) {
     label: shown(row.name || row.label || row.project || String(row.id ?? '').slice(0, 8), TITLE_MAX),
     title: title ? shown(title, TITLE_MAX) : null,
     state: status.state ?? 'idle', basis: status.basis === 'observed' ? 'observed' : 'inferred', reason: status.reason ?? null, since: finite(status.since) ? status.since : null,
-    // A count it carries (n), and when a rate-limit stop lifts (until): numbers the surfaces word.
-    signal: top ? { code: String(top.code), level: finite(top.level) ? top.level : 0, ...(finite(top.n) ? { n: top.n } : {}), ...(finite(top.until) ? { until: top.until } : {}) } : null,
+    // A count it carries (n), when a rate-limit stop lifts (until) and whether Claude Code is expected to continue then
+    // (auto, D87): numbers and a flag the surfaces word.
+    signal: top ? { code: String(top.code), level: finite(top.level) ? top.level : 0, ...(finite(top.n) ? { n: top.n } : {}), ...(finite(top.until) ? { until: top.until } : {}),
+      ...(top.auto === true ? { auto: true } : {}) } : null,
     // The session's own words for what it is doing (its task, else what it said last), never the human's prompt.
     intent: shown(row.activity?.task || row.activity?.said || '', INTENT_MAX) || null,
     // A tool's name and how long it has run: its input (a command, a path) stays out.
@@ -65,11 +131,13 @@ export function glanceOf(row, { approvals = [] } = {}) {
     approvals: (Array.isArray(approvals) ? approvals : []).filter((a) => a && (a.decision === null || a.decision === undefined)).slice(0, 8)
       // What its allow does, as its hook filed it (`grants`, D7): true or false, null when the request does not say.
       .map((a) => ({ rule: clip(String(a.rule ?? ''), RULE_MAX), since: finite(a.requestedAt) ? a.requestedAt : null, deadline: finite(a.deadline) ? a.deadline : null,
-        grants: a.grants === true || a.grants === false ? a.grants : null })),
+        grants: a.grants === true || a.grants === false ? a.grants : null, ...(glanceKind(a) ? { kind: glanceKind(a) } : {}) })),
     queued: count(row.directivesPending), memos: count(row.memos),
     cost: { usd: finite(row.cost?.usd) ? row.cost.usd : null, live: finite(row.cost?.usd) && row.cost.live === true },
     mode: typeof row.mode === 'string' ? clip(row.mode, 32) : null,
     unread: row.unread === true, score: finite(row.score) ? row.score : 0, rank: 0,
+    // The face the glance writer read for the session (`centaur statusline --face` draws it): its kind and character only.
+    face: faceOf(row.face),
   };
 }
 
@@ -127,37 +195,79 @@ export function fleetOf(entries, prev) {
     e.badge = free; taken.add(free);
   }
   const counts = { needs_you: 0, working: 0, your_turn: 0, idle: 0, approvals: 0, queued: 0 };
+  let asks = 0;
   list.forEach((e, i) => {
     e.rank = i + 1;
     if (Object.hasOwn(ORDER, e.state)) counts[e.state] += 1;
-    counts.approvals += Array.isArray(e.approvals) ? e.approvals.length : 0;
+    const waits = waitsOf(e);
+    counts.approvals += waits.all;
+    asks += waits.asks;
     counts.queued += count(e.queued);
   });
+  // The questions and plans at the band, the part of `approvals` counted apart (K9, N2): only when some wait, so a glance
+  // with answering off is as it was.
+  if (asks) counts.asks = asks;
   return { entries: list, counts, top: list[0]?.id ?? null };
 }
 
 /**
+ * How an answer request's end (D91, src/core/feed.js answerStep) counts, by its step, as the watch line says it (K4). A
+ * question or a plan is not an approval — the attached cockpit counts them apart (ck.answer.page, K9) —: one handed to the
+ * terminal (withdrawn by the hook, sent back, gone unwatched, answered there first, expired) counts as such (`asks`); in a
+ * headless session it ended with no terminal to ask, whether as a denial not known (`asksEnded`). A permission check counts
+ * as the gate's approval does: to the terminal (`withdrawn`), or in a headless session denied when nobody answered it (-p
+ * denies an ask, H8) and ended when Claude Code settled it before an answer (K5). A permission check's withdrawal and
+ * expiry are the gate's own steps. Explicit maps.
+ */
+const ASK_END = new Set(['askWithdrawn', 'handback', 'unwatched', 'terminal', 'expired']);
+const PERMISSION_END = { handback: 'denied', unwatched: 'denied', terminal: 'ended' };
+const ANSWER_KIND = new Set(['question', 'plan', 'permission']);
+/**
+ * The directive steps the away recap counts, each under its count (an explicit map): the last one a directive took in the
+ * window. A step not here (queued, waking, a draft, a copy) counts nothing: it is not news of where the words went.
+ */
+const DIRECTIVE_COUNT = { delivered: 'delivered', woken: 'woken', unconfirmed: 'unconfirmed', held: 'held' };
+
+/**
  * What happened while the human was away, from the beats told meanwhile (a cockpit keeps them): how many sessions asked
- * for the human, reports, approvals handed back to the terminal, approvals the gate stepped aside from because nobody
- * watched (`passed`: not handed to the terminal — Claude Code's own rules asked or ran them — so counted apart),
- * subagents that ended and failed, queued words delivered and held, warnings. Counts only.
+ * for the human, reports, approvals handed back to the terminal, approvals a headless session's hook handed back
+ * (`denied`: no terminal to ask, and claude -p denies an ask — counted apart, as the page's ledger says them, H8), a
+ * headless session's approvals that expired (`ended`: no terminal to ask either, and whether as a denial is not known —
+ * apart again, as the page's band says them), approvals the gate stepped aside from because nobody watched (`passed`: not
+ * handed to the terminal — Claude Code's own rules asked or ran them — so counted apart), questions and plans handed to
+ * the terminal and a headless session's that ended with no terminal to ask (`asks`, `asksEnded`: not approvals), answer
+ * requests whose session's turn or process ended before an answer (`gone`, the desk's note 'ended': none of those, in any
+ * session), subagents that ended and failed, queued words delivered and held, warnings — and those a wake handed over
+ * (D93): woken (a turn opened, its marker not seen: inferred, never counted as delivered, C25) and unconfirmed. A
+ * directive counts once, by the last step it was seen to take in the window (its session and id): one handed to a wake,
+ * woken and then seen in the record is one delivered, as the feed tells each step of one item (DIRECTIVE_COUNT). An answer
+ * request's other ends count as ASK_END and PERMISSION_END say (K4). Counts only.
  * @param {object[]} beats @param {{since:number, now?:number}} opts
  */
 export function awayDigest(beats, { since = -Infinity } = {}) {
-  const out = { waiting: 0, reports: 0, withdrawn: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 };
+  const out = { waiting: 0, reports: 0, withdrawn: 0, denied: 0, ended: 0, asks: 0, asksEnded: 0, gone: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, woken: 0, unconfirmed: 0, held: 0, health: 0 };
   const asked = new Set();
+  // Each directive's last step in the window, by its session and id, in the order the beats were told.
+  const lastStep = new Map();
   for (const b of Array.isArray(beats) ? beats : []) {
     if (!b || !(finite(b.ts) ? b.ts >= since : false)) continue;
+    const answer = b.kind === 'approval' && ANSWER_KIND.has(b.apKind);
     if ((b.kind === 'signal' && b.needsYou) || (b.kind === 'approval' && b.step === 'requested')) asked.add(b.sid);
     else if (b.kind === 'signal' && b.level >= 2) out.health += 1;
     else if ((b.kind === 'end' && (b.yourTurn || b.report)) || (b.kind === 'wake' && b.yourTurn)) out.reports += 1;
+    else if (answer && (b.step === 'withdrawn' || b.step === 'askWithdrawn') && b.reason === 'ended') out.gone += 1;
+    else if (answer && b.apKind !== 'permission' && ASK_END.has(b.step)) out[b.headless === true ? 'asksEnded' : 'asks'] += 1;
+    else if (answer && Object.hasOwn(PERMISSION_END, b.step)) out[b.headless === true ? PERMISSION_END[b.step] : 'withdrawn'] += 1;
+    else if (b.kind === 'approval' && b.step === 'withdrawn' && b.headless === true) out.denied += 1;
+    else if (b.kind === 'approval' && b.step === 'expired' && b.headless === true) out.ended += 1;
     else if (b.kind === 'approval' && (b.step === 'withdrawn' || b.step === 'expired')) out.withdrawn += 1;
     else if (b.kind === 'approval' && b.step === 'passed') out.passed += 1;
     else if (b.kind === 'agent' && b.step === 'end') {
       for (const a of b.agents ?? []) { if (a.status === 'failed') out.agentsFailed += 1; else out.agentsEnded += 1; }
-    } else if (b.kind === 'directive' && b.step === 'delivered') out.delivered += 1;
-    else if (b.kind === 'directive' && b.step === 'held') out.held += 1;
+    } else if (b.kind === 'directive' && typeof b.did === 'string' && b.did) lastStep.set(`${b.sid}\u0000${b.did}`, b.step);
+    else if (b.kind === 'directive' && Object.hasOwn(DIRECTIVE_COUNT, b.step)) out[DIRECTIVE_COUNT[b.step]] += 1;
   }
+  for (const step of lastStep.values()) if (Object.hasOwn(DIRECTIVE_COUNT, step)) out[DIRECTIVE_COUNT[step]] += 1;
   out.waiting = asked.size;
   return out;
 }

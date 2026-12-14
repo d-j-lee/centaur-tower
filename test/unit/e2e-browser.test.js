@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchOptions } from '../e2e/browser.js';
+import { launchOptions, bodyOf } from '../e2e/browser.js';
 import { jsPieces } from '../../scripts/string-use.js';
 import { tmpDir } from '../helpers.js';
 
@@ -185,4 +185,15 @@ test('only test/e2e/browser.js loads Playwright; every e2e file launches through
     }
   }
   assert.ok(launching.length >= 20, `only ${launching.length} e2e files launch a browser`);
+});
+
+test('bodyOf reads an answer\'s JSON body; a body it cannot read gives null and lets the request go, as passOn does — the page sees it fail rather than wait (T2)', async () => {
+  const aborted = [];
+  const route = { abort: async () => { aborted.push(true); } };
+  assert.deepEqual(await bodyOf({ json: async () => ({ ok: 1 }) }, route), { ok: 1 });
+  assert.deepEqual(aborted, []);
+  assert.equal(await bodyOf({ json: async () => { throw new Error('Response has been disposed'); } }, route), null);
+  assert.deepEqual(aborted, [true], 'let go');
+  // An abort that fails too (the page is gone) is let go as well.
+  assert.equal(await bodyOf({ json: async () => { throw new SyntaxError('not JSON'); } }, { abort: async () => { throw new Error('closed'); } }), null);
 });

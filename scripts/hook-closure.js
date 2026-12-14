@@ -2,8 +2,9 @@
 // The code a hook runs, and whether it changed under a released version. A marketplace install takes a new copy of
 // the plugin only when `version` in .claude-plugin/plugin.json changes (GROUND-TRUTH §3, 플러그인 갱신), so hook code
 // changed under the version people already have never reaches them. The closure is bin/centaur.js (the entry
-// hooks.json calls) and what it imports statically before it loads the hook, src/hooks/hook.js and every module it
-// imports or loads by a quoted relative specifier, a package.json in their folders, and hooks/hooks.json. A module of
+// hooks.json calls) and what it imports statically before it loads a hook, the hooks — src/hooks/hook.js, and the wake
+// waiter src/hooks/waiter.js (D93) — and every module they import or load by a quoted relative specifier, a package.json
+// in their folders, and hooks/hooks.json. A module of
 // the closure that loads another any other way, or that is not an ES module (closureGaps), fails the check, since a
 // change to what it loads would go unseen. RECORD holds the version
 // and hash of the last release; `npm run check` fails when the hash differs while the version is still that one.
@@ -20,7 +21,8 @@ import { jsPieces } from './string-use.js';
 
 export const RECORD = 'scripts/hook-closure.json';
 const ENTRY = 'bin/centaur.js';
-const HOOK = 'src/hooks/hook.js';
+/** The modules hooks.json runs through the entry: the hook, and the wake waiter on Stop (D93, D62). */
+const HOOKS = ['src/hooks/hook.js', 'src/hooks/waiter.js'];
 const MANIFEST = 'hooks/hooks.json';
 // The loaders an ES module can reach by name, said as a string or a template: a property key
 // (`process['getBuiltinModule']`, `Reflect.get(process, 'getBuiltinModule')`).
@@ -84,19 +86,19 @@ export function hookClosure(root) {
   const add = (rel) => { if (!seen.has(rel) && isFile(root, rel)) seen.set(rel, text(root, rel)); };
   add(ENTRY);
   add(MANIFEST);
-  const todo = [HOOK];
+  const todo = [...HOOKS];
   /** Where a quoted relative specifier of `rel` leads, or null (not relative, or out of the checkout). */
   const target = (rel, spec) => {
     if (!/^\.{1,2}\//.test(spec ?? '')) return null;
     const next = posix(path.normalize(path.join(path.dirname(rel), spec)));
     return next.startsWith('..') ? null : next;
   };
-  // What the entry imports statically runs before it loads the hook, with every hook; what it loads dynamically is the
-  // rest of the command line.
+  // What the entry imports statically runs before it loads a hook, with every hook; what it loads dynamically is the rest
+  // of the command line — the hooks among it are roots above.
   if (seen.has(ENTRY)) for (const l of readModule(seen.get(ENTRY)).loads) if (!l.dynamic) { const next = target(ENTRY, l.spec); if (next) todo.push(next); }
   while (todo.length) {
     const rel = todo.pop();
-    if (seen.has(rel) && rel !== HOOK) continue;
+    if (seen.has(rel) && !HOOKS.includes(rel)) continue;
     if (!isFile(root, rel)) continue;
     add(rel);
     // A file of another kind (JSON, CommonJS) is hashed; only an ES module is read for what it loads.

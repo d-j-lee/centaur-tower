@@ -16,7 +16,7 @@ export const OPTIONS = {
   watch: { booleans: ['all', 'once', 'color', 'bell', 'demo'], values: ['session', 'lang', 'root', 'home', 'days', 'checks'], repeatable: ['root'], whole: WHOLE },
   doctor: { booleans: ['json', 'integrations'], values: ['root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },
   brief: { booleans: ['fleet', 'demo', 'color'], values: ['session', 'kind', 'ask', 'lang', 'root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },
-  statusline: { booleans: ['setup'], values: ['rows', 'then', 'home'], whole: { rows: 2 } },
+  statusline: { booleans: ['setup', 'face'], values: ['rows', 'then', 'home'], whole: { rows: 2 } },
   glance: { booleans: ['all', 'json', 'plain', 'color'], values: ['root', 'home', 'days', 'lang'], repeatable: ['root'], whole: WHOLE },
   cockpit: { booleans: ['all', 'here', 'attach', 'color', 'footer', 'demo', 'frame'], values: ['session', 'lang', 'bell', 'away', 'checks', 'port', 'root', 'home', 'days'], repeatable: ['root'], whole: { ...WHOLE, away: 1440 } },
 };

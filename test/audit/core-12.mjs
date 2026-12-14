@@ -210,8 +210,8 @@ try {
   const slash = await board(typed('<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>결제 모듈</command-args>'));
   control(slash.prompts === 2 && slash.intents[1] === '/review 결제 모듈' && slash.turns.length === 2 && slash.turns[1].tools === 1, `a real slash-command record must read "/review 결제 모듈" and open the turn (got ${say(slash)})`);
   const local = await board((f) => {
-    f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), sessionId: f.id, message: { role: 'user', content: '<command-name>/model</command-name><command-message>model</command-message><command-args>opus</command-args>' } });
-    f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), sessionId: f.id, message: { role: 'user', content: '<local-command-stdout>Set model to opus</local-command-stdout>' } });
+    f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), sessionId: f.id, message: { role: 'user', content: '<command-name>/model</command-name><command-message>model</command-message><command-args>model-a</command-args>' } });
+    f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), sessionId: f.id, message: { role: 'user', content: '<local-command-stdout>Set model to model-a</local-command-stdout>' } });
   }, { acts: false });
   control(local.prompts === 1 && local.intents.length === 1 && local.turns.length === 1 && local.state.startsWith('your_turn'), `a real local command (/model and its local output) must be neither a prompt nor a turn (got ${say(local)}, ${local.state})`);
 
@@ -230,8 +230,8 @@ try {
     ['quotes <command-name>/clear</command-name> mid-sentence', await board(typed(`방금 <command-name>/clear</command-name> 를 쳤는데, ${ASK}`))],
     ['quotes <command-message>model</command-message> mid-sentence', await board(typed(`로그의 <command-message>model</command-message> 줄은 무시하고 ${ASK}`))],
     ['the prompt begins with a pasted <command-message>model</command-message>', await board(typed(`<command-message>model</command-message> 라는 줄이 보이는데, ${ASK}`))],
-    ['quotes <local-command-stdout>…</local-command-stdout> mid-sentence', await board(typed(`출력에 <local-command-stdout>Set model to opus</local-command-stdout> 이 보이는데, ${ASK}`))],
-    ['the prompt begins with a pasted <local-command-stdout>…</local-command-stdout>', await board(typed(`<local-command-stdout>Set model to opus</local-command-stdout> 라는 출력이 나왔는데, ${ASK}`))],
+    ['quotes <local-command-stdout>…</local-command-stdout> mid-sentence', await board(typed(`출력에 <local-command-stdout>Set model to model-a</local-command-stdout> 이 보이는데, ${ASK}`))],
+    ['the prompt begins with a pasted <local-command-stdout>…</local-command-stdout>', await board(typed(`<local-command-stdout>Set model to model-a</local-command-stdout> 라는 출력이 나왔는데, ${ASK}`))],
     ['the finding\'s prompt as a list of text blocks', await board(typedAsBlocks(`로그에 <command-name>/model</command-name> 이 찍혀 있는데, ${ASK}`))],
   ];
 

@@ -4,7 +4,14 @@ import assert from 'node:assert/strict';
 import { KEYMAP, COMMANDS, newKeys, step, ask, pending, bindings, keyOf, label, QUIET_VIEW_MS, QUIET_ACT_MS, CONFIRM_QUIET_MS, CONFIRM_MAX_MS, LOCK_STRAYS, LOCK_WINDOW_MS } from '../../src/core/keymap.js';
 import { CODE_LENGTH } from '../../src/core/arming.js';
 import { decode, newDecoder, BURST_MS } from '../../src/cli/tty/input.js';
-import { ko, en } from '../../web/js/strings/keys.js';
+import { ko as keysKo, en as keysEn } from '../../web/js/strings/keys.js';
+import { ko as stopKo, en as stopEn } from '../../web/js/strings/stop.js';
+import { ko as launchKo, en as launchEn } from '../../web/js/strings/launch.js';
+
+// A command's words live with its feature's strings (C16): most in keys.js, the stop's in stop.js (D85), opening a
+// terminal's in launch.js (D89).
+const ko = { ...keysKo, ...stopKo, ...launchKo };
+const en = { ...keysEn, ...stopEn, ...launchEn };
 
 // Keys as the key decoder (src/cli/tty/input.js) hands them over.
 const key = (name, at, extra = {}) => ({ name, text: '', ctrl: false, meta: false, shift: false, at, burst: false, paste: false, escape: false, hangul: null, latin: null, ...extra });
@@ -62,6 +69,36 @@ test('KEYMAP: no key is bound twice in a mode, every bound command has a class a
   assert.equal(at('approval', 'd'), 'approve.deny');
   for (const k of ['return', 'space', 'y', '1']) for (const mode of ['edit', 'approval', 'overlay']) assert.notEqual(COMMANDS[at(mode, k)], 'decide', `${mode}: ${k}`);
   for (const id of new Set(Object.values(KEYMAP).flatMap((x) => (Array.isArray(x) ? x.map((b) => b.id) : [])))) assert.ok(id in COMMANDS, id);
+});
+
+test('X stops the focused session\'s turn (D85, C21): the page\'s key, a command that acts outside the cockpit — after a pause and through the confirm code; the help lists it', () => {
+  const at = (mode, k) => KEYMAP[mode].find((b) => b.key === k)?.id;
+  assert.equal(at('normal', 'X'), 'session.stop');
+  assert.equal(at('normal', 'x'), undefined, 'x stays no command: the tests of text typed into the wrong pane type it');
+  assert.equal(COMMANDS['session.stop'], 'outward');
+  for (const mode of ['edit', 'approval', 'overlay']) assert.equal(at(mode, 'X'), undefined, `${mode}: X is not the stop there`);
+  const { outs, s } = run([ch('X', 5000)], {}, newKeys({ rand: fixed(0.3) }));
+  assert.deepEqual(outs[0], { kind: 'confirm', id: 'session.stop', code: same('4'), entered: 0 });
+  assert.deepEqual(code(s, same('4'), 5000 + CONFIRM_QUIET_MS), { kind: 'act', id: 'session.stop' });
+  assert.deepEqual(run([ch('v', 5000), ch('X', 5000 + QUIET_ACT_MS - 1)]).last, { kind: 'hint', id: 'quiet' }, 'X right after typing is a stray, never a stop');
+  assert.notEqual(run([jamo('ㅌ', 'X', 5000)]).last?.kind, 'confirm', 'a lone jamo on the X key never stops');
+  assert.deepEqual(bindings('normal').find((r) => r.id === 'session.stop'), { id: 'session.stop', cls: 'outward', keys: ['X'] });
+  assert.ok(ko['key.session.stop'] && en['key.session.stop']);
+});
+
+test('t reopens the focused closed session in a terminal (D89): it acts outside the cockpit — a link opened —, so after a pause and through the confirm code; the help lists it', () => {
+  const at = (mode, k) => KEYMAP[mode].find((b) => b.key === k)?.id;
+  assert.equal(at('normal', 't'), 'session.open');
+  assert.equal(at('normal', 'T'), 'ticket', 'T stays the terminal ticket');
+  assert.equal(COMMANDS['session.open'], 'outward');
+  for (const mode of ['edit', 'approval', 'overlay']) assert.equal(at(mode, 't'), undefined, `${mode}: t is not the reopening there`);
+  const { outs, s } = run([ch('t', 5000)], {}, newKeys({ rand: fixed(0.3) }));
+  assert.deepEqual(outs[0], { kind: 'confirm', id: 'session.open', code: same('4'), entered: 0 });
+  assert.deepEqual(code(s, same('4'), 5000 + CONFIRM_QUIET_MS), { kind: 'act', id: 'session.open' });
+  assert.deepEqual(run([ch('e', 5000), ch('t', 5000 + QUIET_ACT_MS - 1)]).last, { kind: 'hint', id: 'quiet' }, 't right after typing is a stray, never a link');
+  assert.notEqual(run([jamo('ㅅ', 't', 5000)]).last?.kind, 'confirm', 'a lone jamo on the t key never opens anything');
+  assert.deepEqual(bindings('normal').find((r) => r.id === 'session.open'), { id: 'session.open', cls: 'outward', keys: ['t'] });
+  assert.ok(ko['key.session.open'] && en['key.session.open']);
 });
 
 test('help is generated from KEYMAP: every bound command in every mode, with key labels', () => {

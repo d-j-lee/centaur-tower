@@ -5,6 +5,8 @@
 // (decisionsOf). A record is drawn in the steady alphabet: what a transcript holds never reaches the terminal as a control.
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { hhmm, outboundWords, wakeGlyph, wakeLabel, STATE_STYLE, STATE_GLYPH } from '../../../../web/js/words.js';
+import { stopWords } from '../../../../web/js/delivery.js';
+import { kindWord, approvalOutcome, askOutcome, directiveOutcome, reasonWords } from '../../../../web/js/ledger.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
 import { wrap } from '../../brief.js';
 import { createList, loader, refusal, letter, fitRow } from './frame.js';
@@ -42,22 +44,22 @@ function leadOf(d, flat) {
   return [northRow, [['bold', `▸ ${t('ov.fl.intent')}: `], ['', titles.join(' → ') || '—']]];
 }
 
-/** What a decision came to, in the page's words (web/js/flow.js outcomeOf): never a code. */
-function outcomeWords(x) {
+/**
+ * What a decision came to, in the page's words (web/js/flow.js ledgerOutcome): never a code. An approval request, a
+ * question and a plan in the words the page's ledger takes from the same place (web/js/ledger.js, D46): in a headless
+ * session nobody sits at the terminal, so a request given back to it was denied, and one that expired ended with no
+ * terminal to ask (D84); one nobody answered at the tower says so (ENDED, K5); a question or a plan the tower answered
+ * says it was (AT_TOWER, K7); a directive a wake waiter holds is waking (directiveOutcome, D93).
+ */
+function outcomeWords(x, headless = false) {
   const o = x.outcome;
-  if (x.kind === 'approval') return o ? tOr(`flow.ap.${o}`, '') : '';
-  if (x.kind === 'directive' || x.kind === 'queued') return o ? tOr(`flow.out.${o}`, tOr(`dir.${o}`, '')) : '';
-  if (x.kind === 'question' || x.kind === 'plan') return o ? tOr(`flow.out.${o}`, '') : '';
+  if (x.kind === 'approval') return approvalOutcome(x, headless);
+  if (x.kind === 'directive' || x.kind === 'queued') return directiveOutcome(x);
+  if (x.kind === 'question' || x.kind === 'plan') return askOutcome(x);
   if (x.kind === 'compact') return Number.isFinite(x.tokens) && x.tokens > 0 ? t('flow.compact', { n: x.tokens.toLocaleString() }) : t('flow.compact.plain');
   if (x.kind === 'north') return o === 'first-prompt' ? t('deck.north.first') : o ? t('deck.north.human') : '';
+  if (x.kind === 'stop') return stopWords(x);
   return outboundWords(x);
-}
-/** Why, in words: the reason an approval went back to the terminal, or why a queued item waits (web/js/flow.js reasonOf). */
-function reasonWords(x) {
-  if (!x.reason) return '';
-  if (x.kind === 'approval') return tOr(`f.ap.why.${x.reason}`, tOr(`pg.gaveBack.${x.reason}`, t('pg.gaveBack.other')));
-  if (x.kind === 'directive' || x.kind === 'queued') return tOr(`item.held.${x.reason}`, '');
-  return '';
 }
 
 /** "◆ 새로": a turn read after the human last looked, in your turn's glyph and colour (D78). */
@@ -127,12 +129,13 @@ export function createFlow(ctx) {
     // The page's ledger from the same inputs (liteOf, D46): what left the machine comes from the commands, the subagents'
     // sending commands and the PR links.
     const all = decisionsOf({ intents: v.intents ?? [], story: v.story ?? null, directives: v.directives ?? [], approvalsDecided: v.approvalsDecided ?? [], northStar: v.northStarFull ?? null,
-      commands: v.commands ?? [], prs: v.prs ?? [], sentByAgents: v.sentByAgents ?? [] });
+      commands: v.commands ?? [], prs: v.prs ?? [], sentByAgents: v.sentByAgents ?? [], stop: v.stop ?? null });
     const body = [{ pieces: [['bold', t('ov.fl.decisions', { n: all.length })]] }];
     for (const x of all) {
-      const came = outcomeWords(x);
-      const why = reasonWords(x);
-      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', tOr(`flow.kind.d.${x.kind}`, t('flow.kind.other'))], ['', x.text ? ` ${firstLine(x.text)}` : ''],
+      const came = outcomeWords(x, v.headless === true);
+      // Why, in the page's words (web/js/flow.js ledgerReason): said without a terminal in a headless session (K5).
+      const why = reasonWords(x, v.headless === true);
+      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''],
         ['dim', came ? ` · ${came}` : ''], ['dim', why ? ` — ${why}` : ''], ['dim', Number.isFinite(x.ref) ? ` · T${x.ref}` : '']] });
     }
     return body;

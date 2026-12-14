@@ -11,6 +11,19 @@ export const TIMING = { activeMs: 120_000, parkMs: 12 * 3_600_000, blockedMs: 6 
  * 31 days: no limit lifts later than this after the stop, whatever its record says.
  */
 const LONGEST_PERIOD_MS = 31 * 24 * 3_600_000;
+/**
+ * Claude Code waits for a usage limit and continues on its own only for a reset at most this far from the stop: a weekly
+ * limit days away it leaves to the human (docs, not measured; D87).
+ */
+const AUTO_WAIT_MS = 24 * 3_600_000;
+/**
+ * After a limit Claude Code is expected to continue past lifts, the session reads as continuing for this long before it is
+ * the human's: no notice says it continued until its records do (D87). Only where it is expected to continue.
+ */
+export const RESUME_GRACE_MS = 10 * 60_000;
+/** Claude Code's notices about a wait for a usage limit (Notification quota_auto_resume_fired, _stale, _disabled; D86). */
+const QUOTA_KINDS = new Set(['fired', 'stale', 'disabled']);
+const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 
 /**
  * Does background work that has stopped writing still count as running? Quiet is not finished: a
@@ -53,10 +66,46 @@ export function approvalStatus(since) {
 }
 
 /**
+ * The session as its transcript reads once Claude Code has recorded the cut it reported at `at` (D86): an Esc record at
+ * that instant, the last one, which ends every call still waiting (src/core/session.js orphanPending). Only what
+ * inferStatus() reads of it differs from `s`.
+ */
+const cutRecorded = (s, at) => ({ ...s, pending: new Map(), lastTs: at, last: { kind: 'interrupt', ts: at, stop: null, line: s.last?.line ?? null, apiError: false } });
+
+/**
+ * When Claude Code's Interrupt hook reported the open tail of the main turn cut after the transcript's last record (D86),
+ * else null: the open tail (calls still waiting, or the turn not yet answered) and the report no older than that record.
+ */
+function reportedCut(s, ctx) {
+  const interruptedAt = finite(ctx?.hook?.interruptedAt) && ctx.hook.interruptedAt >= (s.lastTs ?? 0) ? ctx.hook.interruptedAt : null;
+  return tailOpenOf(s) && interruptedAt !== null ? interruptedAt : null;
+}
+/**
+ * Whether the main turn's tail is open — the turn has not ended: calls still waiting, or the last record one the model
+ * has not answered (a prompt, a wake, a tool result, a call). The one rule for it: the session model files a wake's
+ * reminder by it (src/core/session.js), and the index asks it of reports (src/store/index.js reportsMatter).
+ */
+export const tailOpenOf = (s) => {
+  const last = s.last ?? {};
+  return s.pending.size > 0 || last.kind === 'prompt' || last.kind === 'wake' || last.kind === 'tool_result' || (last.kind === 'assistant' && last.stop === 'tool_use');
+};
+
+/**
+ * The session as inferStatus() reads it: with a cut only the Interrupt report says, as though Claude Code had recorded it
+ * (cutRecorded); else `s` itself. The attention signals and what the human saw (Index#markSeen) read this too (G-N3), so
+ * that there the report and the Esc record say the same. The story and the row's current tool still read the transcript.
+ */
+export function asRead(s, ctx) {
+  const cut = reportedCut(s, ctx);
+  return cut === null ? s : cutRecorded(s, cut);
+}
+
+/**
  * @param {object} s session model
  * @param {{now:number, mtime?:number, registry?:{alive:boolean,status?:string,waitingFor?:string,updatedAt?:number|null,checked?:boolean}|null, registryKnown?:boolean,
- *          hook?:{permissionSince?:number|null, endedAt?:number|null}|null, approvals?:number, approvalSince?:number|null, seenTs?:number|null,
- *          backgroundRunning?:number, agentTs?:number|null}} ctx
+ *          hook?:{permissionSince?:number|null, endedAt?:number|null, elicitSince?:number|null, interruptedAt?:number|null,
+ *          quota?:{kind:string, ts:number}|null}|null, approvals?:number, approvalSince?:number|null, seenTs?:number|null,
+ *          backgroundRunning?:number, agentTs?:number|null, autoContinue?:boolean|null}} ctx
  *   now: the time to judge at — the caller's clock; the core reads none of its own.
  *   registryKnown: the config root has a session registry *and* its process ids can be checked from here,
  *   so a missing entry really means "no process".
@@ -67,8 +116,17 @@ export function approvalStatus(since) {
  *   approvalSince: when the oldest of the session's pending approval requests was made. A subagent's command can be
  *   gated while the main transcript has been quiet for an hour: the wait is the request's, not the transcript's.
  *   agentTs: the newest activity of the subagents the session's pending Agent calls are waiting for.
- * @returns {{state:string, reason:string, basis:string, since:number|null, until?:number|null}} until: when a rate limit
- *   that stopped the turn lifts (reason rate_limited)
+ *   hook.elicitSince: the oldest MCP input dialog still open (Notification elicitation_*; the caller drops the ones a tool's
+ *   end or the next turn closed). hook.interruptedAt: when Claude Code last reported the main turn interrupted (Interrupt).
+ *   hook.quota: its last notice about a wait for a usage limit — fired (it continued), stale (it waits for Enter), disabled
+ *   (it ended the wait without continuing) — and when. All three are what hooks reported (D86): what they say is observed.
+ *   autoContinue: whether Claude Code's settings let it wait for a usage limit and continue on its own — true, false, or
+ *   null when not known (src/store/claudeSettings.js reads them; the caller passes what it read). An estimate: a
+ *   --settings flag or server-managed settings are not seen.
+ * @returns {{state:string, reason:string, basis:string, since:number|null, until?:number|null, delegating?:true, auto?:true}}
+ *   until: when a rate limit that stopped the turn lifts (reason rate_limited) · delegating: working, and every call the
+ *   main transcript waits on is a subagent's — a directive goes in only after that call returns (web/js/delivery.js, D84) ·
+ *   auto: stopped by a usage limit that Claude Code is expected to wait for and continue past on its own (D87)
  */
 export function inferStatus(s, ctx) {
   const now = ctx?.now;
@@ -85,14 +143,60 @@ export function inferStatus(s, ctx) {
   // What a live registry entry says is observed — unless the pid could not be tied to the session.
   const seen = reg && reg.checked === false ? 'inferred' : 'observed';
   // A finished turn. One the API refused for a rate limit (GROUND-TRUTH §2) failed on nothing the human can fix: it waits
-  // until the limit lifts, which the record itself says (observed). Once that time has passed it waits no more: it is a
-  // turn that failed, for the human to take up. A stop that does not say when it lifts waits until a later turn, or until it rests.
+  // until the limit lifts, which the record itself says (observed). A stop that does not say when it lifts waits until a
+  // later turn, or until it rests. An interactive session Claude Code is expected to continue past the limit says so
+  // (`auto`, D87): its settings allow it, its process is not known gone, nobody runs it headless or from the cloud, and
+  // the reset is at most a day after the stop — the cases Claude Code's documents name as waiting on its own.
   const stop = s.last.kind === 'assistant' && s.last.rateLimited === true && s.rateLimit ? s.rateLimit : null;
-  const limited = stop && !(typeof stop.resetsAt === 'number' && now >= stop.resetsAt) ? stop : null;
-  const yourTurn = (b) => (limited
-    ? { state: 'your_turn', reason: 'rate_limited', basis: 'observed', since: lastActivity, until: limited.resetsAt ?? null }
-    : out('your_turn', s.last.apiError ? 'turn_failed' : 'turn_done', b));
+  const lifted = !!stop && finite(stop.resetsAt) && now >= stop.resetsAt;
+  const limited = stop && !lifted ? stop : null;
+  // Claude Code's notice about this stop's wait (D86): one from before the stop is about another, and a process known to
+  // be gone waits for nothing.
+  const q = ctx.hook?.quota;
+  const quota = stop && !processGone && q && QUOTA_KINDS.has(q.kind) && finite(q.ts) && q.ts >= (stop.t ?? lastActivity) ? q : null;
+  const auto = !!stop && ctx.autoContinue === true && !processGone && s.headless !== true && s.entrypoint !== 'remote'
+    && finite(stop.resetsAt) && stop.resetsAt - (stop.t ?? lastActivity) <= AUTO_WAIT_MS && quota?.kind !== 'disabled';
+  // The open tail of a turn Claude Code's Interrupt hook reported interrupted after the transcript's last record (D86).
+  const tailOpen = tailOpenOf(s);
+  const cut = reportedCut(s, ctx);
+  /**
+   * A turn only that report says was cut, its tail still open, reads exactly as the same cut recorded in the transcript
+   * does, its process gone or not (D46, D86): the report is Claude Code's own word that the human cut the turn, as the Esc
+   * record is. Whatever a live registry says it says of both; with none to say otherwise the human's turn until
+   * TIMING.parkMs after the cut, then parked from it — a process not known to be gone is not known to be alive either, so
+   * the report alone must not keep the session the human's turn for ever — and so too, observed, once its process is
+   * known gone. Only an open tail no such report closed, of a process that is gone, is an interrupted, idle session
+   * (below): a crash is not an Esc. An end reported after the open tail's last record says the process is gone, whatever
+   * the order of that report and the Interrupt report (two hook processes of one exit stamp their own clocks): the
+   * recorded cut is read with that end at the cut at least, so moving the last record to the cut does not undo it.
+   */
+  if (cut !== null) return inferStatus(cutRecorded(s, cut), ended ? { ...ctx, hook: { ...ctx.hook, endedAt: Math.max(ctx.hook.endedAt, cut) } } : ctx);
+  const interrupted = () => out('your_turn', 'interrupted', 'observed');
+  /**
+   * The turn is over and the session waits for the next one (D87). Stopped by a usage limit: waiting for it to lift, then
+   * continuing where Claude Code was expected to — for a while on the clock alone, at once when its notice says so — else
+   * the human's to take up again: a lifted limit, not a failed turn. Claude Code's notices outrank the clock: it continued
+   * (even before the reset, with usage credits), it waits for Enter, it ended its wait. Interrupted: by the transcript's
+   * own record of it (Esc), or by Claude Code's report of an open turn, read as that record (cutRecorded). Else a report,
+   * or a turn an API error ended.
+   */
+  const afterTurn = (b) => {
+    if (stop) {
+      if (quota?.kind === 'fired') return out('working', 'resuming', 'observed', quota.ts);
+      if (quota?.kind === 'stale') return out('needs_you', 'quota_enter', 'observed', quota.ts);
+      if (limited) return { state: 'your_turn', reason: 'rate_limited', basis: 'observed', since: lastActivity, until: limited.resetsAt ?? null, ...(auto ? { auto: true } : {}) };
+      if (quota?.kind === 'disabled') return out('your_turn', 'limit_lifted', 'observed');
+      if (auto && now - stop.resetsAt < RESUME_GRACE_MS) return out('working', 'resuming', 'inferred', stop.resetsAt);
+      return out('your_turn', 'limit_lifted', b);
+    }
+    if (s.last.kind === 'interrupt') return interrupted();
+    return out('your_turn', s.last.apiError ? 'turn_failed' : 'turn_done', b);
+  };
+  // An MCP server's input dialog still open (Notification elicitation_dialog / elicitation_url_dialog, D86).
+  const elicit = finite(ctx.hook?.elicitSince) ? ctx.hook.elicitSince : null;
 
+  // Every call the main transcript waits on is a subagent's: it is at work only through them (and a directive waits for them).
+  const delegating = s.pending.size > 0 && [...s.pending.values()].every((p) => AGENT_TOOLS.has(p.name));
   const asking = [...s.pending.values()].find((p) => askKind(p.name));
   if (asking) {
     if (processGone) return out('idle', 'interrupted', 'observed');
@@ -106,15 +210,26 @@ export function inferStatus(s, ctx) {
   // A live registry entry is the best evidence there is: it outranks hook flags and tail heuristics.
   if (reg) {
     const prompt = ctx.hook?.permissionSince;
-    if (reg.status === 'waiting') return out('needs_you', prompt ? 'permission' : 'waiting', prompt ? 'observed' : seen, prompt ?? lastActivity);
-    // …but only for the moment it was written, and it is written only when the status changes. An entry
-    // that has not moved since a hook saw a permission prompt open says nothing about the prompt being answered.
-    if (prompt && (reg.status === 'busy' || reg.status === 'idle') && (reg.updatedAt ?? 0) <= prompt) return out('needs_you', 'permission', 'observed', prompt);
-    if (reg.status === 'busy') return out('working', 'busy', seen);
+    // An MCP input dialog comes before a permission prompt open at the same time: it is what the session shows.
+    const asked = elicit ?? prompt ?? null;
+    if (reg.status === 'waiting') return out('needs_you', elicit ? 'elicitation' : prompt ? 'permission' : 'waiting', asked ? 'observed' : seen, asked ?? lastActivity);
+    // …but only for the moment it was written, and it is written only when the status changes. An entry that has not
+    // moved since a hook saw a dialog or a permission prompt open says nothing about it being answered — nor, since the
+    // turn was cut (the transcript's Esc record, or Claude Code's report of the cut read as one), about the turn going on.
+    const still = (since) => since && (reg.status === 'busy' || reg.status === 'idle') && (reg.updatedAt ?? 0) <= since;
+    if (still(elicit)) return out('needs_you', 'elicitation', 'observed', elicit);
+    if (still(prompt)) return out('needs_you', 'permission', 'observed', prompt);
+    if (reg.status === 'busy' && s.last.kind === 'interrupt' && (reg.updatedAt ?? 0) <= lastActivity) return interrupted();
+    if (reg.status === 'busy') return delegating ? { ...out('working', 'busy', seen), delegating: true } : out('working', 'busy', seen);
     if (reg.status === 'idle') {
       if (ctx.backgroundRunning > 0) return out('working', 'background', 'inferred');
-      return s.lastTs ? yourTurn(seen) : out('idle', 'empty', seen);
+      return s.lastTs ? afterTurn(seen) : out('idle', 'empty', seen);
     }
+  }
+  if (!processGone && elicit) {
+    // As a permission prompt below: after the blocked threshold it may be a session killed with the dialog on screen.
+    if (now - elicit >= TIMING.blockedMs) return out('needs_you', 'maybe_blocked', 'inferred', elicit);
+    return out('needs_you', 'elicitation', 'observed', elicit);
   }
   if (!processGone && ctx.hook?.permissionSince) {
     const prompt = ctx.hook.permissionSince;
@@ -124,14 +239,13 @@ export function inferStatus(s, ctx) {
     return out('needs_you', 'permission', 'observed', prompt);
   }
 
-  const tailOpen = s.pending.size > 0 || s.last.kind === 'prompt' || s.last.kind === 'wake' || s.last.kind === 'tool_result' || (s.last.kind === 'assistant' && s.last.stop === 'tool_use');
   if (tailOpen) {
+    // Its process gone with the turn open and no report of a cut (that one reads as the Esc, above): it ended mid-turn.
     if (processGone) return out('idle', 'interrupted', 'observed');
     // While all it waits for is its subagents, the session is as active as they are: a foreground
     // agent writes to its own transcript, not to this one.
-    const delegating = s.pending.size > 0 && [...s.pending.values()].every((p) => AGENT_TOOLS.has(p.name));
     const active = delegating ? Math.max(lastActivity, Math.min(ctx.agentTs ?? 0, now)) : lastActivity;
-    if (now - active < TIMING.activeMs) return out('working', 'recent_activity', 'inferred');
+    if (now - active < TIMING.activeMs) return delegating ? { ...out('working', 'recent_activity', 'inferred'), delegating: true } : out('working', 'recent_activity', 'inferred');
     if (s.pending.size > 0 && age < TIMING.blockedMs) return out('needs_you', 'maybe_blocked', 'inferred');
     return out('idle', 'abandoned', 'inferred');
   }
@@ -150,5 +264,5 @@ export function inferStatus(s, ctx) {
   // request or a permission prompt is still the human's, and returned above; a run that ended on an API error or a rate
   // limit did not finish, and nobody watched it fail.
   if (s.headless === true && processGone && !s.last.apiError) return out('idle', 'headless_done', 'observed');
-  return yourTurn(basis);
+  return afterTurn(basis);
 }

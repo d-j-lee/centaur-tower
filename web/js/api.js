@@ -15,9 +15,11 @@ export const PRESENCE_TIMEOUT_MS = 10_000;
 
 export class ApiError extends Error {
   /**
-   * @param {{code?:string, why?:string, limit?:number, decision?:string, decidedBy?:string}} [said] what else the tower's answer
-   *   carried: a code for the refusal, why (a word: the workspace says why a path is not opened), the limit it is about, and for
-   *   a request no longer pending (not_pending) what it was decided as and by whom
+   * @param {{code?:string, why?:string, limit?:number, decision?:string, decidedBy?:string, stopped?:boolean, note?:string, headless?:boolean}} [said]
+   *   what else the tower's answer carried: a code for the refusal, why (a word: the workspace says why a path is not
+   *   opened), the limit it is about, and for a request no longer pending (not_pending) what it was decided as, by whom,
+   *   whether a stop settled it (C4: a refusal that does not say leaves `stopped` false, and the band asks the record), a
+   *   withdrawal's note (null when not said) and whether the request was a headless session's
    */
   constructor(status, message, said) {
     super(message);
@@ -27,6 +29,9 @@ export class ApiError extends Error {
     this.limit = typeof said?.limit === 'number' ? said.limit : null;
     this.decision = typeof said?.decision === 'string' ? said.decision : null;
     this.decidedBy = typeof said?.decidedBy === 'string' ? said.decidedBy : null;
+    this.stopped = said?.stopped === true;
+    this.note = typeof said?.note === 'string' ? said.note : null;
+    this.headless = said?.headless === true;
   }
 }
 
@@ -294,13 +299,25 @@ export const api = {
   confirmNorthStar: (id) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/northstar/confirm`)),
 
   // Items for a session (D35). Every change names the revision the page showed (`rev`): the desk refuses words that changed since.
-  /** @param {{when?:'now'|'turnEnd'|'hold', origin?:string}} [o] */
-  directive: (id, text, o = {}) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/directives`, { text, ...(o.when ? { when: o.when } : {}), ...(o.origin ? { origin: o.origin } : {}) })),
+  /**
+   * @param {{when?:'now'|'turnEnd'|'hold', origin?:string, wake?:boolean, ack?:boolean}} [o] wake: send it by waking the
+   *   resting session (D93; the tower answers with the item handed to the waiter, or refuses wake_off · wake_not_ready ·
+   *   wake_question · wake_when) · ack: the human read the turn's end the waiter's Stop asked about (D35)
+   */
+  directive: (id, text, o = {}) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/directives`, { text, ...(o.when ? { when: o.when } : {}), ...(o.origin ? { origin: o.origin } : {}),
+    ...(o.wake === true ? { wake: true } : {}), ...(o.ack === true ? { ack: true } : {}) })),
+  /** Wakes the session with an item already at the desk (D93: a now item left before the rest began, or one whose wake was not confirmed). */
+  wakeDirective: (id, did, { rev, ack } = {}) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/directives/${enc(did)}/wake`, { rev, ...(ack === true ? { ack: true } : {}) })),
   /** @param {{text?:string, when?:string, rev:number}} change a `when` sends a draft or a held item again */
   editDirective: (id, did, change) => (SNAP ? absent() : byHand('PATCH', `api/sessions/${enc(id)}/directives/${enc(did)}`, change)),
   cancelDirective: (id, did, rev) => (SNAP ? absent() : byHand('DELETE', `api/sessions/${enc(id)}/directives/${enc(did)}${q({ rev })}`)),
   release: (id, did, rev) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/directives/${enc(did)}/release`, { rev })),
   copied: (id, did, rev) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/directives/${enc(did)}/copied`, { rev })),
+
+  // Stopping a turn (D85, design-truth §4.5): the tower answers {stop} — 201 when it was asked now, 200 when one already
+  // stood — or refuses with a code (no_hook, nothing_to_stop, waits_terminal; already_applied for a cancel that came late).
+  stop: (id) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/stop`, {})),
+  unstop: (id, sid) => (SNAP ? absent() : byHand('DELETE', `api/sessions/${enc(id)}/stop/${enc(sid)}`)),
 
   // Memos: a session's (its id), or every session's ('*').
   memos: (id) => (SNAP ? absent() : request('GET', memoBase(id))),
@@ -315,11 +332,21 @@ export const api = {
   poolDrop: (pid, rev) => (SNAP ? absent() : byHand('DELETE', `api/pool/${enc(pid)}${q({ rev })}`)),
   poolAssign: (pid, sessionId, when, rev) => (SNAP ? absent() : byHand('POST', `api/pool/${enc(pid)}/assign`, { sessionId, when, rev })),
 
-  // Approval requests (D41): the overview carries heads; the band fetches each command whole.
+  // Approval requests (D41): the overview carries heads; the band fetches each record whole. A head names its kind
+  // (design-answer §5.1: gate — or none, an older tower's —, question, plan, permission); the whole record of a question,
+  // a plan or a permission check carries its `text` (and a question its `questions`) where the gate's carries `command`.
   approvals: () => (SNAP ? snap({ pending: SNAP.overview?.approvals ?? [], decided: [] }) : request('GET', 'api/approvals')),
   approval: (aid) => (SNAP ? absent() : request('GET', `api/approvals/${enc(aid)}`)),
-  /** @param {number} shownLength how much of the command was on screen: all of it for an allow, what was shown for a deny */
-  decide: (approvalId, decision, note, shownLength) => (SNAP ? absent() : byHand('POST', `api/approvals/${enc(approvalId)}`, { decision, note, shownLength })),
+  /**
+   * A decision on a request: allow · deny for the gate's and a permission check (D91); answer · handback for a question;
+   * approve · reject · handback for a plan; handback for a permission check too.
+   * @param {number} shownLength how much of the record was on screen: all of it for an allow, an answer or an approval,
+   *   what was shown for the rest
+   * @param {{picks?:Array<{options:number[], other:string|null}>, interrupt?:boolean}} [extra] a question's answer
+   *   (approvals.js picksOf) · a permission denial that stops the turn too: each sent only where given
+   */
+  decide: (approvalId, decision, note, shownLength, { picks, interrupt } = {}) => (SNAP ? absent() : byHand('POST', `api/approvals/${enc(approvalId)}`,
+    { decision, note, shownLength, ...(Array.isArray(picks) ? { picks } : {}), ...(interrupt === true ? { interrupt: true } : {}) })),
 
   // Background work: a session's jobs, and the fleet's.
   jobs: (id) => (SNAP ? snap(snapDetail(id)?.jobs) : request('GET', `api/sessions/${enc(id)}/jobs`)),
@@ -351,8 +378,12 @@ export const api = {
   revoke: (clientId) => (SNAP ? absent() : byHand('DELETE', `api/clients/${enc(clientId)}`)),
   rotate: () => (SNAP ? absent() : byHand('POST', 'api/rotate')),
 
-  /** Says the human is here; an answer that does not come within its time (timeoutMs) is no answer (status 0). */
-  presence: (timeoutMs = PRESENCE_TIMEOUT_MS) => (SNAP ? absent() : request('POST', 'api/presence', undefined, false, timeoutMs)),
+  /**
+   * Says the human is here; an answer that does not come within its time (timeoutMs) is no answer (status 0). A hidden tab
+   * with notifications on says so (`{hidden:true, notify:true}`, D90: notify.js presenceOf): the tower counts it as watching
+   * only while gate.waitForNotified is on.
+   */
+  presence: (timeoutMs = PRESENCE_TIMEOUT_MS, body = undefined) => (SNAP ? absent() : request('POST', 'api/presence', body, false, timeoutMs)),
   ackPolicy: () => (SNAP ? absent() : request('POST', 'api/policy/ack')),
 };
 

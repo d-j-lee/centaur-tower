@@ -2,11 +2,12 @@
   "hooks": {
     "SessionStart": [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js", "hook", "SessionStart"], "timeout": 10 }] }],
     "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js", "hook", "UserPromptSubmit"], "timeout": 10 }] }],
-    "PreToolUse": [{ "matcher": "Bash|PowerShell|mcp__.*", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js", "hook", "PreToolUse"], "timeout": 600 }] }],
-    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js", "hook", "PermissionRequest"], "timeout": 5 }] }],
+    "PreToolUse": [{ "matcher": "^(?:Bash|PowerShell|Agent|Workflow|AskUserQuestion|ExitPlanMode)$|^mcp__", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js", "hook", "PreToolUse"], "timeout": 600 }] }],
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js", "hook", "PermissionRequest"], "timeout": 600 }] }],
     "PostToolBatch": [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js", "hook", "PostToolBatch"], "timeout": 10 }] }],
-    "Notification": [{ "matcher": "permission_prompt|idle_prompt|agent_needs_input", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js", "hook", "Notification"], "timeout": 5 }] }],
-    "Stop": [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js", "hook", "Stop"], "timeout": 10 }] }],
+    "Notification": [{ "matcher": "permission_prompt|idle_prompt|agent_needs_input|agent_completed|elicitation_dialog|elicitation_url_dialog|elicitation_complete|elicitation_response|quota_auto_resume_fired|quota_auto_resume_stale|quota_auto_resume_disabled", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js", "hook", "Notification"], "timeout": 5 }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js", "hook", "Stop"], "timeout": 10 }, { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js", "hook", "Wait", "--hard", "43500", "--after", "Stop"], "asyncRewake": true, "timeout": 43500 }] }],
+    "Interrupt": [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js", "hook", "Interrupt"], "timeout": 5 }] }],
     "StopFailure": [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js", "hook", "StopFailure"], "timeout": 5 }] }],
     "PreCompact": [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js", "hook", "PreCompact"], "timeout": 5 }] }],
     "SessionEnd": [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js", "hook", "SessionEnd"], "timeout": 2 }] }]

@@ -1,7 +1,8 @@
-// Session faces (D83): the face of a session's kind of work, drawn only where the viewer turned faces on (the key
-// sheet's switch, kept in this browser) — in a strip of the widest rack beside its intent, under the start of the name,
-// and in the deck's head on its line of facts, before the name (styles.css). This module is loaded only then (main.js
-// asks for it with import()): the page's boot graph holds none of it, and a snapshot never draws a face. The kit —
+// Session faces (D95, which replaced D83's switch and places): the face of a session's kind of work, drawn unless the viewer
+// turned faces off (the view popover's switch, D97, kept in this browser) — from 1200 px in a disc under each strip's tab,
+// and from 981 px in the deck's head on its line of facts, before the name (styles.css); both a 28 px disc of the head,
+// zoomed (faceCrop). This module is loaded only then (main.js asks for it with import()): the page's boot graph holds
+// none of it, and a snapshot never draws a face. The kit —
 // web/cast, from dj-assets, brought by scripts/dj-sync.js --faces and never edited here — reads the kind from what the
 // session is called and asked (cast.js classify: its name, title, north star, branch and project, and how far it grew),
 // and the face is that kind's character (cast.json roles[].cast). What else is on the board, its order and the
@@ -21,6 +22,27 @@ const BASE = 'cast/';
 const KEPT = 1000;
 /** A picture's path as cast.json writes it: <character>/bust/<state>.png, nothing that climbs out of web/cast. */
 const PICTURE = /^[\w-]+\/bust\/[\w-]+\.png$/;
+
+/** The face's box in a strip and in the deck's head (px), and how far its head is zoomed in it — styles.css's 28 px (unit test). */
+export const FACE_BOX = 28;
+export const FACE_ZOOM = 1.4;
+
+/**
+ * Where a character's still picture stands in its box (D95): drawn box × zoom wide, its head (cast.json head.center, a
+ * share of the picture's width and height) as near the box's middle as the picture allows, the box cutting it. Whole
+ * pixels; the picture always covers the box. A head the kit does not place, or places outside the picture, is taken at
+ * the picture's middle, a little high (0.5, 0.4). @returns {{x:number, y:number, z:number}} the picture's left and top in
+ * the box, and its size
+ */
+export function faceCrop(cast, character, box = FACE_BOX, zoom = FACE_ZOOM) {
+  const z = Math.round(box * zoom);
+  const held = cast?.characters && typeof cast.characters === 'object' && Object.hasOwn(cast.characters, character) ? cast.characters[character] : null;
+  const h = held?.head?.center;
+  const ok = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;
+  const [cx, cy] = Array.isArray(h) && ok(h[0]) && ok(h[1]) ? h : [0.5, 0.4];
+  const clamp = (v) => Math.min(0, Math.max(box - z, Math.round(v)));
+  return { x: clamp(box / 2 - cx * z), y: clamp(box / 2 - cy * z), z };
+}
 
 /** The kit's expression for a strip: the session's state, the alarm before it (the strip's now-line in the alarm colour). */
 export function faceState(state, alarm) {
@@ -46,7 +68,7 @@ const readFrom = (s) => JSON.stringify([s.name ?? null, s.title ?? null, s.north
   s.counts?.files ?? null, s.agents?.total ?? null, s.taskProgress?.total ?? null]);
 
 /**
- * The faces of a board. of(row, alarm, state) gives a session's face — { kind, character, state, src, inferred, title } —
+ * The faces of a board. of(row, alarm, state) gives a session's face — { kind, character, state, src, crop, inferred, title } —
  * or null where the kit has no face, the interface no words for its kind, or the kit's data or rules fail (a decoration
  * never takes the board down with it). The kind is read from the row; the expression is `state` (the row's own unless
  * given: the deck gives the state its status line says) with the alarm before it. A kind is read once per change of what
@@ -78,7 +100,7 @@ export function faceMaker(cast, kit = { BASIS, classify }) {
         if (!src || !words) return null;
         // Told, not inferred: a tag the session carries in its name, title or north star ([리뷰], #review).
         const inferred = k.basis !== 'tag' && k.basis !== 'override';
-        return { kind: k.kind, character, state: look, src, inferred, title: inferred ? `${words} ${t('wd.inferred')}` : words };
+        return { kind: k.kind, character, state: look, src, crop: faceCrop(cast, character), inferred, title: inferred ? `${words} ${t('wd.inferred')}` : words };
       } catch { return null; }
     },
   };

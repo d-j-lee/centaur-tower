@@ -11,12 +11,14 @@ import { Story } from './story.js';
 import { sessionHash } from './route.js';
 import { SHELLS, resumeLine, shellOf } from './shellquote.js';
 import { FlowTab, ReportsTab, foldAllIn } from './flow.js';
-import { QuickCompose, recheckText, seedCompose, useDraft } from './notes.js';
+import { QuickCompose, holdForReopen, recheckText, seedCompose, useDraft } from './notes.js';
 import { JobsTab } from './jobs.js';
 import { WorkspaceTab } from './workspace.js';
 import { pendingOf } from './pending.js';
 import { useModal } from './modal.js';
 import { Icon } from './icons.js';
+import { stopOf, stopTakesBack } from './delivery.js';
+import { LAUNCH_WORDS, REFUSAL_WORDS, launchWhy, reopenLink } from './deeplink.js';
 
 const VERIFYING = ['test', 'typecheck', 'lint', 'build'];
 // The tower's own limit (MAX_NORTH_STAR in src/server/http.js): a field never holds more than a save can carry.
@@ -47,6 +49,131 @@ export function lookedAt(id, at) {
     store(LOOKED_KEY, JSON.stringify(all));
   }
   return before;
+}
+
+/** Whether a turn runs that a stop would reach — stopOf()'s answer for the session as if its hook were seen (D85). */
+export const stopRuns = (d) => !!d && typeof d === 'object' && stopOf({ ...d, hooked: true }) !== null;
+/** How long the mark of a stop that ended stays in the deck's stop place (design-truth §4.6). */
+export const STOP_SHOWN_MS = 10 * 60_000;
+/** How long the stop button's confirm place stays open: the second press within it asks the tower (D85). */
+export const STOP_CONFIRM_MS = 5000;
+/**
+ * How long the confirm takes no press after it opens, as long as the approval cards' moment (D19): it opens where the
+ * button was, so the second click of a double click, or an Enter on its way, would otherwise be the second press.
+ */
+export const STOP_SETTLE_MS = 800;
+/** What the deck says of a stop that ended or ran out, by what became of it (the detail's `outcome`, stopOutcome's). */
+const STOP_ENDED = { stopped: 'stop.ended', first: 'stop.ended.first', agentFirst: 'stop.ended.agentFirst', failed: 'stop.ended.failed', unconfirmed: 'stop.ended.unconfirmed',
+  expired: 'stop.expired', agentExpired: 'stop.expired.agent', deniedExpired: 'stop.expired.denied' };
+/** The hook point a stop went out at, in the words a directive's is said with (`f.via.*`); one with none, as it came. */
+const viaWords = (via) => (typeof via === 'string' && via ? tOr(`f.via.${via}`, via) : '');
+
+/**
+ * What the deck's stop place shows (D85), from the stop the tower holds for the session (the detail's `stop`, design-truth
+ * §4.5) and what a stop would do now (web/js/delivery.js stopOf, the routes' own conditions). A stop that stands takes the
+ * button's place: requested (with cancel, where the desk would take it back: delivery.js stopTakesBack), taken by the
+ * hook — which is not yet a stopped turn (review-truth 2) —, taken by a subagent's hook, or, where the tower sees it is
+ * not reaching the session (`unreached`), the alarm and Esc in its terminal. A stop that ended is said for STOP_SHOWN_MS as the index made of it (the detail's `outcome`, src/core/flow.js
+ * stopOutcome — the reading the ledger and the terminals say, D46; the deck does not read the record a second way): the
+ * turn stopped (the index saw it at rest after the hook took it, with no further call to the model; review-truth 2);
+ * taken, while the index may still see that (said as taken); no hook took it: the turn ended before the stop reached it
+ * (review-truth 3) — or, where a subagent's hook took it, that, and the turn ended without it; the turn it was for failed;
+ * not confirmed; withdrawn after fifteen minutes with no hook point — or, where a subagent's hook took it, that, and the
+ * session's own turn reached no hook point of its own in that time; where it denied the waiting approval request, that,
+ * and no hook point came in that time (never "withdrawn": either went to the session, D46). A
+ * record with no outcome the deck knows claims nothing. A new turn then has the button beside it. A stop taken back says nothing. Where
+ * nothing runs that a stop would reach (stopOf says so of the session as if its hook were seen) there is no button, hook
+ * or none: a finished deck of a session without the plugin carries no switched-off stop (D100).
+ * @param {object|null} d the lite detail · @param {number} now
+ * @returns {{mark:{key:string, vars?:object, alarm:boolean, cancel:boolean}|null, button:{can:boolean, key:string}|null, stop:object|null}}
+ */
+export function stopView(d, now) {
+  const rec = d?.stop && typeof d.stop === 'object' ? d.stop : null;
+  const button = stopRuns(d) ? stopOf(d) : null;
+  const out = (mark, b = null) => ({ mark, button: b, stop: rec });
+  if (!rec) return out(null, button);
+  if (rec.status === 'armed' || rec.status === 'applied') {
+    // Taken back only where the desk would take it back (delivery.js stopTakesBack: not after any hook took it, nor once
+    // it denied a waiting request, A5) — one predicate for every surface that offers it (D46).
+    const cancel = stopTakesBack(rec);
+    if (rec.unreached === true) return out({ key: 'stop.unreached', alarm: true, cancel });
+    if (rec.status === 'applied') return out({ key: 'stop.applied', vars: { via: viaWords(rec.appliedVia), ago: ago(rec.appliedAt, now) }, alarm: false, cancel });
+    if (rec.agentHits > 0) return out({ key: 'stop.applied.agent', alarm: false, cancel });
+    return out({ key: 'stop.armed', alarm: false, cancel });
+  }
+  const shown = Number.isFinite(rec.endedAt) && now - rec.endedAt < STOP_SHOWN_MS;
+  if (!shown || (rec.status !== 'ended' && rec.status !== 'expired')) return out(null, button);
+  const said = (key, vars) => out({ key, ...(vars ? { vars } : {}), alarm: false, cancel: false }, button);
+  if (rec.outcome === 'applied') return said('stop.applied', { via: viaWords(rec.appliedVia), ago: ago(rec.appliedAt, now) });
+  if (rec.outcome === 'stopped') return said('stop.ended', { ago: ago(rec.endedAt, now) });
+  return typeof rec.outcome === 'string' && Object.hasOwn(STOP_ENDED, rec.outcome) ? said(STOP_ENDED[rec.outcome]) : out(null, button);
+}
+
+/**
+ * The deck's stop place, at the end of its status line, where the state it would stop is said (no new line: D80; the
+ * head's line of actions has no room to spare at 1920 px, design-truth §4.6's "행동 자리"). The button asks once and
+ * opens its confirm place for STOP_CONFIRM_MS — [멈춤 확인] [취소] — and the second press asks the tower; X opens that place
+ * from the keyboard (`opener`), and Enter on its confirm button is the second press. The confirm stands where the button
+ * was, so for STOP_SETTLE_MS a press on it counts for nothing — one that began before then, however late it is let go,
+ * nor a key held down from elsewhere — and it says so with aria-disabled (not disabled: that would drop the focus it
+ * takes): a double click on the button is one press, as on the approval cards (D19). A switched-off button says in its
+ * title why no stop can reach the session. Not drawn offline (nothing that writes is offered) nor in a snapshot.
+ * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, opener?:{current:Function|null}}} props
+ */
+function StopPlace({ d, now, offline, onChanged, opener }) {
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [ready, setReady] = useState(false);     // how the confirm looks; readyAt is what it goes by
+  const confirm = useRef(null);
+  const readyAt = useRef(Infinity);
+  const pressAt = useRef(null);                  // when the press now going on the confirm began, if one is
+  const view = stopView(d, now);
+  const can = !offline && !busy && view.button?.can === true;
+  // The confirm takes the focus as it is drawn, before a key can come: Enter on it is the second press — once it settled.
+  useLayoutEffect(() => {
+    if (!asking) return undefined;
+    readyAt.current = performance.now() + STOP_SETTLE_MS;
+    pressAt.current = null;
+    setReady(false);
+    confirm.current?.focus();
+    // A timer can fire a little before its time by the page's clock: the confirm never looks ready before it is.
+    let settle = null;
+    const settled = () => { const left = readyAt.current - performance.now(); if (left > 0) settle = setTimeout(settled, Math.ceil(left)); else setReady(true); };
+    settle = setTimeout(settled, STOP_SETTLE_MS);
+    const timer = setTimeout(() => setAsking(false), STOP_CONFIRM_MS);
+    return () => { clearTimeout(settle); clearTimeout(timer); };
+  }, [asking]);
+  // A press counts from where it begins (approvals.js): one that began before the confirm settled asks nothing.
+  const onPress = (e) => {
+    if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+    if (!e.repeat) pressAt.current = performance.now();
+    else if (pressAt.current === null) pressAt.current = -Infinity;
+    if (e.type === 'keydown' && pressAt.current < readyAt.current) e.preventDefault();
+  };
+  const second = () => {
+    const began = pressAt.current;
+    pressAt.current = null;
+    if (performance.now() < readyAt.current || (began !== null && began < readyAt.current)) return;
+    run(() => api.stop(d.id));
+  };
+  if (opener) opener.current = can ? () => { setError(''); setAsking(true); } : null;
+  useEffect(() => () => { if (opener) opener.current = null; }, []);
+  if (offline || (!view.mark && !view.button)) return null;
+  const run = async (work) => {
+    setBusy(true); setError('');
+    try { await work(); setAsking(false); onChanged(); } catch (e) { setError(explain(e)); } finally { setBusy(false); }
+  };
+  const mark = view.mark;
+  return html`<span class="deck-stop-place">
+    ${mark && html`<span class=${cx('deck-stop-state', mark.alarm && 'is-alarm')} role="status">${t(mark.key, mark.vars)}</span>`}
+    ${mark?.cancel && html`<button class="btn is-small deck-unstop" disabled=${busy} onClick=${() => run(() => api.unstop(d.id, view.stop.id))}>${t('act.cancel')}</button>`}
+    ${view.button && (asking
+      ? html`<button class="btn is-deny is-small deck-stop-confirm" ref=${confirm} disabled=${busy} aria-disabled=${ready ? undefined : 'true'}
+          onPointerDown=${onPress} onKeyDown=${onPress} onClick=${second}>${t('stop.confirm')}</button><button class="btn is-small deck-stop-back" disabled=${busy} onClick=${() => setAsking(false)}>${t('act.cancel')}</button>`
+      : html`<button class="btn is-deny is-small deck-stop" disabled=${!can} title=${t(view.button.key)} onClick=${() => setAsking(true)}>${t('stop.btn')}</button>`)}
+    ${error && html`<span class="form-error" role="alert">${error}</span>`}
+  </span>`;
 }
 
 /** Which shell a resume line is written for: the human's last choice for this kind of path, else the path's own. */
@@ -278,17 +405,50 @@ function ChipDetail({ d, now, what, onRaw, onClose }) {
 }
 
 /**
+ * What a closed session's resume box offers beside its resume command (D89): the link that reopens it in a new terminal
+ * through /resume — the command stays the main way, as /resume goes on in the new session's permission mode where
+ * claude --resume brings back the one it ended in (review-truth 7) —, or why there is none as one short word with the
+ * reason for its title, or nothing. Whether a link may stand is the one predicate the cockpit's t asks too
+ * (web/js/deeplink.js launchWhy, lesson 7); nothing is drawn while the viewer has not said this browser is on the tower's
+ * computer — the policy's "off" included, said only to a viewer whose switch was on, why the link went —, the tower says
+ * nothing of launching, or the session is open: no line is added (D80).
+ * @param {object} d the session · @param {object|null|undefined} launch the health's `launch` (I4)
+ * @param {{sameComputer?:boolean, platform?:string|null}} [viewer]
+ * @returns {{url:string, doubt:boolean}|{no:string}|null} doubt: whether a handler is registered on the tower's computer is not known
+ */
+export function reopenOffer(d, launch, viewer = {}) {
+  const same = viewer.sameComputer === true;
+  const why = launchWhy(launch, { session: d, sameComputer: same, platform: viewer.platform ?? null });
+  if (why === 'off' && !same) return null;
+  if (why !== null) return Object.hasOwn(LAUNCH_WORDS, why) ? { no: LAUNCH_WORDS[why] } : null;
+  const link = reopenLink({ cwd: d.resume?.cwd ?? d.cwd ?? '', id: d.id });
+  if (link.url) return { url: link.url, doubt: launch.handler === 'unknown' };
+  return { no: REFUSAL_WORDS[link.error] ?? REFUSAL_WORDS.cwd_relative };
+}
+
+/** The words of what the reopen link did with the composer's text (holdForReopen): an explicit map. */
+const REOPENED = { copied: ['muted', 'status', 'launch.copied'], unclipped: ['form-error', 'alert', 'nt.copy.failed'] };
+
+/**
  * The resume line exactly as it is copied, for the shell chosen, with what that shell needs to know beside it (never
  * in it). A character that would reorder the text is shown as its code point; what is copied holds the character itself.
+ * Beside the copy button, a closed session's link to reopen it in a terminal, or why there is none (reopenOffer): its
+ * click keeps the composer's text as a held item on the clipboard (holdForReopen) and the link opens as links do.
  */
-function ResumeBox({ line, shell, copied, onCopy }) {
+function ResumeBox({ line, shell, copied, onCopy, reopen = null, sessionId = null }) {
   const forWhom = shell === 'posix' ? '' : t(`pg.resume.for.${shell}`);
+  const [reopened, setReopened] = useState(null);
+  const prepare = () => { setReopened(null); holdForReopen(sessionId).then(setReopened, () => setReopened(null)); };
+  const said = Object.hasOwn(REOPENED, reopened ?? '') ? REOPENED[reopened] : null;
   return html`<div class="resume-box">
     <code class="cmd resume" translate=${false}>${line.text ? legible(line.text) : '—'}</code>
     ${(forWhom || line.note) && html`<span class="muted resume-for">${[forWhom, line.note].filter(Boolean).join(' · ')}</span>`}
     ${onCopy && html`<button class="btn is-small" onClick=${onCopy}>${t('act.copy')}</button>`}
+    ${reopen?.url && html`<a class="btn is-small launch-reopen" href=${reopen.url} title=${reopen.doubt ? `${t('launch.reopen.tip')} — ${t('launch.unknown')}` : t('launch.reopen.tip')} onClick=${prepare}>${t('launch.reopen')}</a>`}
+    ${reopen?.no && html`<span class="muted launch-no" title=${t(reopen.no)}>${t('launch.no')}</span>`}
     ${copied === 'copied' && html`<span class="muted" role="status">${t('act.copied')}</span>`}
     ${copied === 'failed' && html`<span class="form-error" role="alert">${t('resume.failed')}</span>`}
+    ${said && html`<span class=${said[0]} role=${said[1]}>${t(said[2])}</span>`}
   </div>`;
 }
 
@@ -455,12 +615,14 @@ function BranchText({ text, name }) {
  *   d: the lite detail · offline: the tower does not answer, so nothing that writes is offered · onRaw: null where raw
  *   records cannot be fetched (a snapshot) · keys: where the page sends the deck's keys · drawer: the rail is not docked
  *   beside the deck — a drawer here, closed, or put away by Esc — so the head carries its count, which brings it back ·
- *   health: the tower's health (the composer reads from it whether turn-end directives go, and how far they chain) ·
+ *   health: the tower's health (the composer reads from it whether turn-end directives go, and how far they chain, and the
+ *   answer policy its line is said under: K8) ·
  *   faces: the viewer's session faces (D83), null for none (main.js: while the kit comes, faces that draw none, so the
  *   head keeps the face's place from its first paint): the board's row gives the kind, so the face is the strip's; its
- *   expression is the deck's
+ *   expression is the deck's ·
+ *   viewer: whether the viewer said this browser is on the tower's computer, and the browser's system (reopenOffer, D89)
  */
-export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, openers, drawer, onRail, health = null, faces = null }) {
+export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, openers, drawer, onRail, health = null, faces = null, viewer = null }) {
   const [tab, setTab] = useState('flow');
   const [filter, setFilter] = useState(null);         // the Commands tab's first filter, when a chip opened it
   const [detail, setDetail] = useState(null);         // the chip whose detail is open under the strip
@@ -479,6 +641,7 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
   const [looked] = useState(() => { const v = Math.max(d.seenAt ?? 0, lookedAt(d.id) ?? 0); return v > 0 ? v : null; });
   useEffect(() => { lookedAt(d.id, Date.now()); }, [d.id]);
   const flowKeys = useRef(null);
+  const stopper = useRef(null);       // opens the stop place's confirm (X), while a stop can be asked for
   const panel = useRef(null);
   const mine = useRef(null);          // this deck's key handler, while it is the one in place
   const line = stripNow(d, now);
@@ -521,6 +684,8 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
       if (at >= 0 && k.length === 1) { openTab(TABS[at]); return true; }
       if (k === 'i') { setInfo(true); return true; }
       if (k === 'n' && openers?.compose?.current) { openers.compose.current(); return true; }
+      // X opens the stop place's confirm (D85; x unfolds, C21): the stop itself is its button's Enter or click.
+      if (k === 'X') { if (!stopper.current) return false; stopper.current(); return true; }
       if ('[]{}hoODzx'.includes(k) && k.length === 1) {
         if (tab === 'flow') return flowKeys.current ? flowKeys.current(k) !== false : false;
         // z and x fold the markdown of the tab on screen (the reports, say); the other keys move through the flow.
@@ -578,6 +743,7 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
         : html`<span translate=${false}>${nowText(line)}</span>${ref && html`${line.text ? ' · ' : ' '}${refButton}`}`}</span>
       <span class="basis" title=${t(`basis.${d.status.basis}.tip`)}>${d.status.basis === 'inferred' ? t('wd.inferred') : t('basis.observed')}</span>
       <span class="muted">${state === 'idle' ? since(d.status.since, now) : t('deck.since', { t: ago(d.status.since, now) })}</span>
+      ${!isSnapshot && html`<${StopPlace} d=${d} now=${now} offline=${offline} onChanged=${onChanged} opener=${stopper} />`}
     </div>
     ${d.error && html`<div class="notice is-alarm" role="status">${t('deck.error')} <span class="mono" translate=${false}>${d.error}</span></div>`}
     ${d.recordErrors > 0 && html`<div class="notice" role="status">${t('deck.records', { n: d.recordErrors })}${d.firstError && html` <span class="mono" translate=${false}>${d.firstError}</span>`}</div>`}
@@ -586,7 +752,8 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
       <${MetaStrip} d=${d} row=${row} now=${now} onRaw=${onRaw} detail=${detail} onDetail=${(w) => setDetail(detail === w ? null : w)} onTab=${openTab} onInfo=${() => setInfo(true)} />
       ${detail && html`<${ChipDetail} d=${d} now=${now} what=${detail} onRaw=${onRaw} onClose=${() => setDetail(null)} />`}
       ${!isSnapshot && html`<${QuickCompose} d=${d} now=${now} offline=${offline} onChanged=${onChanged} opener=${openers?.compose} turnEnd=${health?.directives ?? null}
-        resume=${html`<${ResumeBox} line=${resume} shell=${shell} copied=${copiedNow} onCopy=${copy} />`} />`}
+        answer=${health ? health.answer ?? null : undefined}
+        resume=${html`<${ResumeBox} line=${resume} shell=${shell} copied=${copiedNow} onCopy=${copy} sessionId=${d.id} reopen=${reopenOffer(d, health?.launch, viewer ?? {})} />`} />`}
     </div>
     <div class="tabs" role="tablist">
       ${TABS.map((k, i) => html`<button class="tab" role="tab" aria-selected=${tab === k} onClick=${() => openTab(k)} title=${t('pg.tab.key', { n: i + 1 })}>${t(TAB_WORDS[k])}${k === 'flow' && html`<span class="n">${d.story?.total ?? rows.length}</span>`}${k === 'commands' && html`<span class="n">${d.commandsTotal ?? 0}</span>`}${k === 'workspace' && html`<span class="n">${d.filesTotal ?? 0}</span>`}${k === 'tasks' && html`<span class="n">${(d.tasks ?? []).length}</span>`}${k === 'jobs' && html`<span class="n">${(d.agents?.running ?? 0) + (d.jobs?.counts?.running ?? 0)}</span>`}</button>`)}

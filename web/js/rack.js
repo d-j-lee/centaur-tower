@@ -8,6 +8,7 @@ import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Icon } from './icons.js';
 import { sessionHash } from './route.js';
+import { deliveryOf } from './delivery.js';
 
 const BAYS = ['needs_you', 'working', 'your_turn', 'idle'];
 const BAY_LIMIT = 7;
@@ -122,8 +123,8 @@ export function isCommand(s, a) {
 export function stripNow(s, now) {
   const state = s.status.state;
   const top = s.attention[0];
-  const told = toldSignal({ state, reason: s.status.reason, until: s.status.until, signal: top });
-  const tag = (a) => words(signalLabel(a.code, a.n, a.level, { until: a.until, now }));
+  const told = toldSignal({ state, reason: s.status.reason, until: s.status.until, auto: s.status.auto, signal: top });
+  const tag = (a) => words(signalLabel(a.code, a.n, a.level, { until: a.until, now, auto: a.auto === true }));
   if (state === 'needs_you') return { tag: tag(told ?? top ?? { code: s.status.reason }), text: top ? top.text : '', command: isCommand(s, top) };
   if (state === 'working') {
     const loop = s.attention.find((a) => a.code === 'error_loop');
@@ -192,31 +193,79 @@ function SinceFlag({ since }) {
   return html`<span class="flag is-since" title=${words}>${`+${n}`}<span class="sr">${words}</span></span>`;
 }
 
-/** The strip's call: the session's name, its project under it (the wide layouts put them on one line). */
-function CallName({ s }) {
-  const { label, project } = nameOf(s);
-  return html`<b>${marked(label)}</b>${project && html`<span><span class="call-sep" aria-hidden="true">· </span>${marked(project)}</span>`}`;
+/** Whether a stop request stands for the session — the row's `stop`, armed or applied (D85): the strip's ■ says it. */
+export const stopStands = (s) => s?.stop === 'armed' || s?.stop === 'applied';
+
+/**
+ * The strip's ■ while a stop stands: news while it may reach the session, the alarm while the index says it does not
+ * (the row's `stopNote`, D85) — its title then the deck's words for it, press Esc in its terminal — as ✎n is an alarm
+ * where no hook was seen (H10). Null when no stop stands.
+ * @param {object} s the row @returns {{cls:'is-hold'|'is-alarm', title:string}|null}
+ */
+export function stopFlag(s) {
+  if (!stopStands(s)) return null;
+  return s.stopNote === 'unreached' ? { cls: 'is-alarm', title: t('stop.unreached') } : { cls: 'is-hold', title: t('stop.flag') };
 }
 
 /**
- * A session's face (D83), where the viewer turned faces on (`faces`, main.js): a still picture of the kind of work the kit
- * read, its expression the state the strip or the deck's status line says (the alarm of its line first), its title the
- * kind — never a name. Decoration only: alt-less for a screen reader, which hears the strip's state and name. A strip's
- * stands beside its intent, under the start of the name (styles.css): out of the rows of the name and the now-line, and
- * gone with the intent while a deck is open.
+ * What ✎n counts, as the delivery model reads an item (web/js/delivery.js deliveryOf `item`): one already waiting at the
+ * desk, left there before a wake was asked for (no `wakeAt`). The row carries no items, and none needs to: one the human
+ * sends by waking is handed to the waiter at once (src/server/routes/wake.js handOver) — it does not wait —, so a waiting
+ * item never wakes the session by itself (design-wake §6.3; web/js/notes.js itemWake only offers to).
+ */
+const WAITING = Object.freeze({ when: 'now' });
+/**
+ * The strip's ✎n: its title says, with how many directives wait, when they go — the sentence every surface says
+ * (web/js/delivery.js, D84) in its few words, for an item already waiting: on a session that can be woken, not by waking
+ * it, as the item itself says (dl.s.noWake) —, and it is an alarm where no hook was seen from the session, so nothing it
+ * holds goes anywhere (H10).
+ * @param {object} s the row · @param {number} [now] @returns {{cls:'is-hold'|'is-alarm', title:string}}
+ */
+export function directiveFlag(s, now) {
+  const dl = deliveryOf(s, 'now', { now, item: WAITING });
+  return { cls: dl.alarm ? 'is-alarm' : 'is-hold', title: `${t('flag.directive', { n: s?.directivesPending ?? 0 })} · ${t(dl.short, dl.vars)}` };
+}
+
+/**
+ * The strip's call: the session's name, its project under it (the wide layouts put them on one line). While a stop stands,
+ * ■ leads the name on that line (C20): on the call's line above the face, in the alarm's colours while it is not reaching
+ * the session (stopFlag), its title what it is.
+ */
+function CallName({ s }) {
+  const { label, project } = nameOf(s);
+  const flag = stopFlag(s);
+  const stop = flag && html`<span class=${`flag ${flag.cls} is-stop`} title=${flag.title}>■<span class="sr">${flag.title}</span></span>`;
+  return html`<b>${stop}${marked(label)}</b>${project && html`<span><span class="call-sep" aria-hidden="true">· </span>${marked(project)}</span>`}`;
+}
+
+/**
+ * A session's face (D95), where faces are on (`faces`, main.js): a still picture of the kind of work the kit read, its
+ * expression the state the strip or the deck's status line says (the alarm of its line first), its title the kind — never
+ * a name. Decoration only: hidden from a screen reader, which hears the strip's state and name. It is a 28 px disc of the
+ * picture's head (faces.js faceCrop: the picture drawn larger and placed in the disc, a style object, no markup): from
+ * 1200 px a strip's stands in its tab's column, under the state's glyph, deck open or not; the deck's head draws it on its
+ * line of facts (styles.css).
  * The place is the switch's, not the picture's: where `room` is set (faces on, the kit still coming or come) the place is
  * drawn empty until a picture stands in it, so nothing moves when one arrives — and a picture that does not load leaves
  * it empty, never the browser's broken-image box. A picture is fetched only where it is drawn (loading="lazy": a face
- * the width or an open deck hides is not fetched).
+ * the width hides is not fetched).
  * @param {{face:object|null, cls:string, room?:boolean}} props face: faces.of()'s · room: keep the face's place
  */
 export function Face({ face, cls, room = false }) {
   const [lost, setLost] = useState(null);   // the picture that did not load
   if (face && face.src !== lost) {
+    const c = face.crop;
+    const place = c ? { left: `${c.x}px`, top: `${c.y}px`, width: `${c.z}px`, height: `${c.z}px` } : { left: '0', top: '0', width: '100%', height: '100%' };
     // loading before src: an image starts to load once it has a source, unless it is lazy by then.
-    return html`<img class=${cls} loading="lazy" src=${face.src} alt="" title=${face.title} data-kind=${face.kind} data-state=${face.state} data-motion="off" draggable=${false} onError=${() => setLost(face.src)} />`;
+    return html`<span class=${cls} aria-hidden="true" title=${face.title} data-kind=${face.kind} data-state=${face.state}><img loading="lazy" src=${face.src} alt="" data-motion="off" draggable=${false} style=${place} onError=${() => setLost(face.src)} /></span>`;
   }
   return room ? html`<i class=${cls} aria-hidden="true"></i>` : null;
+}
+
+/** ✎n as directiveFlag() says it. */
+function DirectiveFlag({ s, now }) {
+  const f = directiveFlag(s, now);
+  return html`<span class=${cx('flag', f.cls, 'is-directive')} title=${f.title}>✎${s.directivesPending}</span>`;
 }
 
 function Strip({ s, selected, now, faces }) {
@@ -226,10 +275,9 @@ function Strip({ s, selected, now, faces }) {
   // The age is drawn twice and shown once (styles.css): from 981 px it ends the now-line's row, in its own width, after the
   // now-line; narrower, the side holds it, in the room of its widest label (D79).
   const age = ago(s.status.since, now);
-  // The face stands beside the intent (styles.css), in that line's height: a title of white space only draws nothing, the
-  // line keeps no more than its padding, and the strip has no place for a face. Any other strip keeps the place while faces
-  // are on, whether its picture has come or not.
-  const room = !!faces && /\S/.test(s.title ?? '');
+  // The face's place is the switch's (D95): every strip keeps it while faces are on, whether its picture has come or not —
+  // it stands in the tab's column, whatever the strip's title.
+  const room = !!faces;
   const face = room ? faces.of(s, line.alarm === true) : null;
   return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread', room && 'has-face')}
       href=${sessionHash(s.id)} aria-current=${selected ? 'true' : undefined} data-session=${s.id}>
@@ -244,7 +292,7 @@ function Strip({ s, selected, now, faces }) {
       <span class="strip-time">${age}</span>
       <span class="strip-flags">
         ${s.error && html`<span class="flag is-alarm" title=${`${t('strip.error')} — ${s.error}`}>!<span class="sr">${t('strip.error')}</span></span>`}
-        ${s.directivesPending > 0 && html`<span class="flag is-hold is-directive" title=${t('flag.directive', { n: s.directivesPending })}>✎${s.directivesPending}</span>`}
+        ${s.directivesPending > 0 && html`<${DirectiveFlag} s=${s} now=${now} />`}
         ${evidence && html`<span class=${cx('flag', evidence === 'failing' ? 'is-alarm' : 'is-hold')} data-evidence=${evidence} title=${t(`ev.${evidence}.mark`)}><${EvidenceMark} state=${evidence} /><span class="sr">${t(`ev.${evidence}`)}</span></span>`}
         <${SinceFlag} since=${s.since} />
         <${Fuel} pct=${s.context.pct} />
@@ -271,10 +319,22 @@ function Bay({ state, sessions, selectedId, now, faces }) {
 /** `<root>/projects` as the tower's own machine would write it. */
 const projectsDir = (root) => `${root.replace(/[\\/]+$/, '')}${root.includes('\\') && !root.includes('/') ? '\\' : '/'}projects`;
 
-/** An empty board says why it is empty, as far as the tower knows. */
-function Empty({ health }) {
+/** Words with a command in the place of {cmd}: the command drawn as code, never the words as HTML (D100). */
+function withCode(text, cmd) {
+  const at = text.indexOf('{cmd}');
+  return at < 0 ? text : html`${text.slice(0, at)}<code translate=${false}>${cmd}</code>${text.slice(at + '{cmd}'.length)}`;
+}
+
+/**
+ * An empty board says why it is empty, as far as the tower knows. Where nothing is wrong (no session yet, or every one
+ * archived) and faces are on, the tower's own face stands first (D96: `ToolFace`, toolface.js, loaded by main.js), at
+ * rest — the screen says nothing works yet; where a projects directory is missing, a problem to fix, none.
+ */
+function Empty({ health, ToolFace = null }) {
   if (health === null) return null;      // not known yet: better nothing for a moment than the wrong reason
-  if (!health) return html`<div class="empty"><h2>${t('empty.h')}</h2><p>${t('empty.p')}</p></div>`;
+  const face = ToolFace && html`<${ToolFace} state="idle" cls="is-rack" />`;
+  const none = html`<div class="empty">${face}<h2>${t('empty.h')}</h2><p>${withCode(t('empty.p'), 'centaur demo')}</p></div>`;
+  if (!health) return none;
   const missing = health.roots.filter((r) => r.exists === false);
   if (missing.length) {
     return html`<div class="empty"><h2>${t('empty.noroot.h')}</h2>
@@ -282,10 +342,10 @@ function Empty({ health }) {
       <p>${t('empty.noroot.p')}</p></div>`;
   }
   if (health.archived > 0) {
-    return html`<div class="empty"><h2>${t('empty.archived.h', { n: health.archived })}</h2><p>${t('empty.archived.p')}</p>
+    return html`<div class="empty">${face}<h2>${t('empty.archived.h', { n: health.archived })}</h2><p>${t('empty.archived.p')}</p>
       ${!isSnapshot && html`<p><a href="#/archive">${t('archive.open')}</a></p>`}</div>`;
   }
-  return html`<div class="empty"><h2>${t('empty.h')}</h2><p>${t('empty.p')}</p></div>`;
+  return none;
 }
 
 /** The marks a strip shows, in the words of the deck: ✎ only where a strip shows ✎n (from 561 px, D79). */
@@ -307,12 +367,13 @@ const TERM_WORDS = { working: 'pg.read.term.none', needs_you: 'pg.read.term.bold
  * How to read the screen (the key sheet's 화면 읽는 법, D80), for the first ten minutes: the four bays with their glyphs and
  * what each holds; a strip's marks as the legend under the rack draws them, and the one for a record that could not be
  * read; what else the first screen draws beside the words — a strip's +n, the dot before a name not yet reviewed (not the
- * working ●), the context's line along a strip's edge, the glyphs of what woke a turn (✓ is not a check that passed) —;
+ * working ●), the context's line along a strip's edge, the round face in a strip's tab where faces are drawn (`faces`:
+ * on, and not a snapshot — D95), the glyphs of what woke a turn (✓ is not a check that passed) —;
  * what the basis words say; what 검증됨 means and does not; and the colours of the terminals, drawn with their own styles
  * (STATE_STYLE, plain yellow apart from the bold yellow of a session waiting). The words are the ones README's 용어, GUIDE
  * and the rest of the page say them with; each wake glyph with the words the flow tab gives its turn.
  */
-export function ReadGuide() {
+export function ReadGuide({ faces = false } = {}) {
   const term = BAYS.flatMap((st, i) => [...(i ? [['dim', ' · ']] : []), [STATE_STYLE[st], `${STATE_GLYPH[st]} ${t(`state.${st}`)}`], ['dim', ` ${t(TERM_WORDS[st])}`]])
     .concat([['dim', ' · '], ['red', t('pg.read.term.red')], ['dim', ' · '], ['yellow', t('pg.read.term.yellow')], ['dim', ' · '], ['bold', t('pg.read.term.bold')]]);
   const wakes = Object.entries(WAKE_GLYPH).map(([kind, glyph], i) => html`${i ? ' · ' : ''}<span key=${kind}>${glyph} ${t(`turn.wake.${kind}`)}</span>`);
@@ -326,9 +387,11 @@ export function ReadGuide() {
       <dt><span class="flag is-alarm">✕</span></dt><dd>${t('ev.failing.mark')}</dd>
       <dt><span class="flag is-hold">✎</span></dt><dd>${t('pg.read.directive')}</dd>
       <dt><span class="flag is-alarm">!</span></dt><dd>${t('strip.error')} — ${t('pg.read.error')}</dd>
+      <dt><span class="flag is-hold">■</span></dt><dd>${t('stop.flag')}</dd>
       <dt><span class="flag is-since">+3</span></dt><dd>${t('pg.read.since')}</dd>
       <dt><span class="read-dot" aria-hidden="true"></span></dt><dd>${t('pg.read.unread')}</dd>
       <dt><span class="read-line" aria-hidden="true"></span></dt><dd>${t('pg.read.context')}</dd>
+      ${faces && html`<dt><span class="read-face" aria-hidden="true"></span></dt><dd>${t('pg.read.face')}</dd>`}
       <dt>${[WAKE_GLYPH.ci_review, WAKE_GLYPH.task_done, WAKE_GLYPH.peer].join(' ')} …</dt><dd>${t('pg.read.wake')}<br />${wakes}</dd>
       ${['observed', 'inferred'].map((b) => html`<dt>${b === 'inferred' ? t('wd.inferred') : t('basis.observed')}</dt><dd>${t(`basis.${b}.tip`)}</dd>`)}
       <dt>${t('ev.verified')}</dt><dd>${t('pg.read.verified')}</dd>
@@ -337,9 +400,12 @@ export function ReadGuide() {
   </section>`;
 }
 
-/** @param {{sessions:object[], selectedId?:string, now:number, health:object|null, faces?:{of:Function}|null}} props faces: the viewer's session faces (D83), null for none */
-export function Rack({ sessions, selectedId, now, health, faces = null }) {
-  if (!sessions.length) return html`<${Empty} health=${health} />`;
+/**
+ * @param {{sessions:object[], selectedId?:string, now:number, health:object|null, faces?:{of:Function}|null, ToolFace?:Function|null}} props
+ *   faces: the board's session faces (D95), null for none · ToolFace: the tower's own face (D96), null while faces are off or it has not come
+ */
+export function Rack({ sessions, selectedId, now, health, faces = null, ToolFace = null }) {
+  if (!sessions.length) return html`<${Empty} health=${health} ToolFace=${ToolFace} />`;
   return html`<nav aria-label=${t('rack.label')}>
     ${BAYS.map((state) => html`<${Bay} key=${state} state=${state} sessions=${sessions.filter((s) => s.status.state === state)} selectedId=${selectedId} now=${now} faces=${faces} />`)}
     <${Legend} />

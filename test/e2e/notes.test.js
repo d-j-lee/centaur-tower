@@ -192,7 +192,7 @@ test('the composer queues by delivery time; a turn-end item reads delivered once
   await page.waitForSelector('.compose li[data-when="turnEnd"]');
   const [item] = app.desk.listDirectives(s.id);
   assert.deepEqual([item.text, item.when, item.status], ['README의 설치 절도 고쳐줘', 'turnEnd', 'pending']);
-  assert.match(await page.locator('.compose li[data-when="turnEnd"]').innerText(), /턴이 끝나면 보냄/);
+  assert.match(await page.locator('.compose li[data-when="turnEnd"]').innerText(), /⧗ 대기 중 · 훅이 없어 가지 않음/, 'no hook seen from it yet: said where the item waits (D84)');
 
   // The Stop hook takes it (the turn did not end on a question), and the next records carry its marker.
   const got = await hook(app, { sessionId: s.id, via: 'Stop', want: { turnEnd: true }, endsOnQuestion: false });

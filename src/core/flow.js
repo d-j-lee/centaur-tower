@@ -120,12 +120,15 @@ export function turnIndex(story, { commands = [], seenAt = null } = {}) {
  * Consecutive automatic turns (two or more) as one row: what started them, by kind — a background task's by how it ended,
  * under the key of its words (story.js wakeKeyOf: 'task_done.failed'), so a fold never counts a failed task's turn as a
  * finished one's — and what a reader must not miss: their errors and edits, and whether any moved since the human last
- * looked. Human turns and a lone automatic turn stay.
+ * looked. Human turns, turns the tower woke (D93: they hold the human's directives, never folded away — feed.js smallWake)
+ * and a lone automatic turn stay.
  * @returns {object[]} rows, some of them { auto: true, from, to, count, byKind, stats, unread, start, end, state, turns }
  */
 export function foldAuto(rows) {
   const out = [];
   let run = [];
+  // A turn the tower woke stands as a human turn does: a row of its own that cuts a run.
+  const stands = (r) => r.human || r.wake === 'tower';
   const flush = () => {
     if (run.length >= 2) {
       const byKind = {};
@@ -146,9 +149,9 @@ export function foldAuto(rows) {
   };
   for (const r of list(rows)) {
     // A compaction before a turn is a row of its own on the page: an automatic run does not swallow it.
-    if (!r.human && !(r.compactBefore && run.length)) { run.push(r); continue; }
+    if (!stands(r) && !(r.compactBefore && run.length)) { run.push(r); continue; }
     flush();
-    if (!r.human) run.push(r); else out.push(r);
+    if (!stands(r)) run.push(r); else out.push(r);
   }
   flush();
   return out;
@@ -174,7 +177,80 @@ function turnAtTime(turns, ts) {
   return found;
 }
 
+// ── a stop (D85) ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A stop's statuses as the desk keeps them (design-truth §4.3). */
+const STOP_STATUS = new Set(['armed', 'applied', 'ended', 'cancelled', 'expired']);
+
+/**
+ * What became of a stop, as the ledger and the terminal say it (D85), from the record alone: the desk's (design-truth
+ * §4.3: status, appliedAt, agentHits, endedBy) with what the index adds of the transcript (src/store/index.js noteStop:
+ * `seenAt` on the desk's record, `unreached` and `awaiting` on the detail's). The index is the one place that judges
+ * whether the turn stopped — by counting the calls to the model after a hook took the stop, never by comparing the desk's
+ * clock with the transcript's — and this only says it. What the record says of the hooks is what anything local could
+ * have told the tower (D16): that a hook took the stop is "applied", never "stopped". The turn stopped where the index saw
+ * it at rest with at most one call to the model after the take (seenAt). Taken and ended by a report, it stays as taken
+ * while the index may still see that (awaiting); seen to run on, or not seen in time, it is unconfirmed. An end on an API
+ * error is a turn that failed; one before any hook took it came first — unless a subagent's hook took it (agentHits):
+ * then that subagent stopped on it and the main turn ended without it (`agentFirst`), never "the turn ended before the
+ * stop reached it", since a stop a subagent obeyed has gone to the session and cannot be taken back (D46, Desk.cancelStop).
+ * For the same reason one that ran out after a subagent's hook took it (`agentExpired`) was not withdrawn: the session's
+ * own turn reached no hook point of its own in fifteen minutes, and the tower no longer waits for one. Nor was one that
+ * denied the approval request waiting for the session when it was asked for (`settled`, `deniedExpired`): that denial
+ * went to the hook (taking it back is refused, Desk.cancelStop), and what is known is only that it denied the request and
+ * no hook point came in fifteen minutes, so the tower no longer waits. A subagent's taking is said first where both happened.
+ * @param {object|null} stop the detail's `stop` (the desk's last record for the session, with the index's readings)
+ * @returns {'requested'|'agent'|'applied'|'stopped'|'first'|'agentFirst'|'failed'|'unconfirmed'|'cancelled'|'expired'|'agentExpired'|'deniedExpired'|null}
+ *   null: no stop, or a record of a shape not known here
+ */
+export function stopOutcome(stop) {
+  if (!isObj(stop) || !STOP_STATUS.has(stop.status)) return null;
+  const agent = finite(stop.agentHits) && stop.agentHits > 0;
+  if (stop.status === 'armed') return agent ? 'agent' : 'requested';
+  if (stop.status === 'expired') return agent ? 'agentExpired' : finite(stop.settled) && stop.settled > 0 ? 'deniedExpired' : 'expired';
+  if (stop.status !== 'ended') return stop.status;
+  if (stop.endedBy === 'stopFailure') return 'failed';
+  if (!finite(stop.appliedAt)) return stop.endedBy === 'timeout' ? 'unconfirmed' : agent ? 'agentFirst' : 'first';
+  if (finite(stop.seenAt)) return 'stopped';
+  return stop.awaiting === true && stop.unreached !== true ? 'applied' : 'unconfirmed';
+}
+
 const askOutcome = (kind, item) => (item.err ? 'rejected' : item.done || item.orphan === false && item.rl != null ? (kind === 'plan' ? 'approved' : 'answered') : 'open');
+
+// ── an answer request (D91) ──────────────────────────────────────────────────────────────────────────────────────────
+
+/** The decisions the human gives at the tower for each kind of answer request (design-answer §5.1). */
+const ANSWER_DECISIONS = { question: ['answer'], plan: ['approve', 'reject'], permission: ['allow', 'deny'] };
+
+/**
+ * What became of an answer request (D91), as the ledger, the watch and the cockpit say it, from the record alone: the
+ * desk's (design-answer §5.1: kind, decision, note, `stopped`) with the index's reading `applied` — the hook's `Answered`
+ * telemetry for the request's id carried the desk's decision as its outcome. The index is the one place that ties the
+ * hook's report to the desk's record, and this only says it (D46). A decision the tower holds is the tower's answer only
+ * once the hook said it applied it (`tower`): the hook may have died before it heard it (Esc, Claude Code's timeout) or
+ * never asked at all — a request any local process can post with a real tool call id read from the transcript (D16,
+ * review-answer issue 12) — and then nothing the tower decided reached Claude Code (`decided`). A denial a stop gave is
+ * the stop's (C4: `stopped`), never the human's. One the transcript resolved first was answered in the terminal
+ * (`terminal`: settleElsewhere's `elsewhere`); one the human sent back is `handback`; one withdrawn for any other reason —
+ * the hook's wait ran out or failed, Claude Code ended the hook, the session's turn or process ended before an answer
+ * (settleElsewhere's `ended`: nobody answered it, in the terminal or here) — is `withdrawn`.
+ * @param {object|null} a the desk's record of a question, a plan or a permission check, with the index's `applied`
+ * @returns {'requested'|'tower'|'decided'|'stopped'|'terminal'|'handback'|'withdrawn'|null} null: not an answer request,
+ *   or a record of a shape not known here
+ */
+export function answerOutcome(a) {
+  if (!isObj(a) || !Object.hasOwn(ANSWER_DECISIONS, a.kind)) return null;
+  const d = a.decision;
+  if (d === null || d === undefined) return 'requested';
+  if (d === 'deny' && a.stopped === true) return 'stopped';
+  if (ANSWER_DECISIONS[a.kind].includes(d)) return a.applied === true ? 'tower' : 'decided';
+  if (d === 'withdrawn') return a.note === 'elsewhere' ? 'terminal' : 'withdrawn';
+  if (d === 'expired') return 'withdrawn';
+  if (d === 'handback') return 'handback';
+  return null;
+}
+/** Whether a record is one of the answer requests, a question, a plan or a permission check (not the gate's). */
+const isAnswer = (a) => isObj(a) && Object.hasOwn(ANSWER_DECISIONS, a.kind);
 
 // ── what left the machine ────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -252,16 +328,29 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
  * became of them), the approval requests they settled or that went back to the terminal (with the reason, as a code
  * the page words), north stars they pinned, the questions and plans the session put to them, compactions, and what left
  * the machine (outwardOf): pushes (`push`, with the branch as its text) and pull requests opened and merged (`pr`, with
- * its number).
+ * its number), and the human's stop of a turn (`stop`, D85: what became of it, stopOutcome, at the time it was asked;
+ * the desk keeps the last one only). An approval a stop denied came to `stopped` (the desk's `stopped`), never to the
+ * human's denial.
+ * An answer request (D91) is no row of its own when it was a question or a plan: the transcript's row says what came of
+ * it, and where the tower's answer was the one the hook applied (answerOutcome `tower`), that row says so (`via: 'tower'`,
+ * by whom, and the request's id) — one decision, one row. A permission check is an approval row of its kind
+ * (`apKind: 'permission'`), with the desk's decision as its outcome, and `via: 'tower'` where the hook applied it; one the
+ * tower decided that no hook said it applied has no outcome (answerOutcome `decided`: nothing says it was allowed).
  * @param {{intents?:object[], story?:{turns:object[]}, directives?:object[], approvalsDecided?:object[], northStar?:object|null,
- *   commands?:object[], prs?:object[], sentByAgents?:object[]}} o commands: the session's (src/core/session.js) · prs: its
- *   pull-request links · sentByAgents: its subagents' commands that sent something, {ts, ok, denied, outbound, agentId}
+ *   commands?:object[], prs?:object[], sentByAgents?:object[], stop?:object|null}} o commands: the
+ *   session's (src/core/session.js) · prs: its pull-request links · sentByAgents: its subagents' commands that sent
+ *   something, {ts, ok, denied, outbound, agentId} · stop: the detail's stop (the desk's last of the session, with the index's readings)
  * @returns {{ts:number|null, kind:string, line:number|null, text:string|null, outcome:string|null, ref:number|null, reason?:string|null, id?:string, agentId?:string}[]}
  */
-export function decisionsOf({ intents = [], story = null, directives = [], approvalsDecided = [], northStar = null, commands = [], prs = [], sentByAgents = [] } = {}) {
+export function decisionsOf({ intents = [], story = null, directives = [], approvalsDecided = [], northStar = null, commands = [], prs = [], sentByAgents = [], stop = null } = {}) {
   const turns = list(story?.turns);
   const out = [];
   const linked = firstLinks(prs).length > 0;
+  // The questions and plans the tower answered, by the tool call each answered: the transcript's row of that call says so.
+  const atTower = new Map();
+  for (const a of list(approvalsDecided)) {
+    if (isAnswer(a) && a.kind !== 'permission' && typeof a.toolUseId === 'string' && a.toolUseId && answerOutcome(a) === 'tower') atTower.set(a.toolUseId, a);
+  }
   for (const i of list(intents)) {
     if (!isObj(i)) continue;
     out.push({ ts: finite(i.ts) ? i.ts : null, kind: i.queued ? 'steer' : 'prompt', line: finite(i.line) ? i.line : null, text: clip(i.text, DECISION_TEXT), outcome: null, ref: turnAtLine(turns, i.line) });
@@ -282,7 +371,10 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
       const kind = askKind(item.name);
       if (!kind) continue;
       const text = kind === 'plan' ? firstLine(item.detail, DECISION_TEXT) : clip(item.label, DECISION_TEXT);
-      out.push({ ts: finite(item.t) ? item.t : null, kind, line: finite(item.l) ? item.l : null, text, outcome: askOutcome(kind, item), ref: t.n });
+      const row = { ts: finite(item.t) ? item.t : null, kind, line: finite(item.l) ? item.l : null, text, outcome: askOutcome(kind, item), ref: t.n };
+      const tower = typeof item.id === 'string' && item.id ? atTower.get(item.id) : undefined;
+      if (tower && tower.kind === kind) Object.assign(row, { via: 'tower', by: tower.decidedBy ?? null, id: tower.id ?? undefined });
+      out.push(row);
     }
   }
   for (const d of list(directives)) {
@@ -290,21 +382,39 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
     const at = landed.get(d.id);
     landed.delete(d.id);
     const ts = finite(d.deliveredAt) ? d.deliveredAt : finite(d.queuedAt) ? d.queuedAt : at?.ts ?? null;
-    out.push({ ts, kind: d.when === 'turnEnd' ? 'queued' : 'directive', line: at?.line ?? null, text: clip(d.text, DECISION_TEXT), outcome: asText(d.status) || null, ref: at?.ref ?? null, reason: asText(d.heldWhy) || null, id: d.id });
+    // The desk's word is the outcome: one handed to a wake waiter (via 'Wake', D93) says so, and comes to 'woken' while
+    // its marker is not seen in the record (inferred, C25) or 'unconfirmed' — never 'delivered' until the record shows it.
+    out.push({ ts, kind: d.when === 'turnEnd' ? 'queued' : 'directive', line: at?.line ?? null, text: clip(d.text, DECISION_TEXT), outcome: asText(d.status) || null, ref: at?.ref ?? null, reason: asText(d.heldWhy) || null, id: d.id,
+      ...(d.via === 'Wake' ? { via: 'Wake' } : {}) });
   }
   for (const [id, at] of landed) out.push({ ts: at.ts, kind: 'directive', line: at.line, text: clip(at.text, DECISION_TEXT), outcome: 'delivered', ref: at.ref, id });
   for (const a of list(approvalsDecided)) {
     if (!isObj(a)) continue;
+    // A question or a plan is told by the transcript's row of its tool call (above).
+    if (isAnswer(a) && a.kind !== 'permission') continue;
     const ts = finite(a.decidedAt) ? a.decidedAt : finite(a.requestedAt) ? a.requestedAt : null;
     // A withdrawal's note is the tower's or the hook's reason (a code the page words); a denial's is the human's own words.
     // One the gate stepped aside from because nobody watched (`passed`) did not go back to the terminal: its own outcome.
     const back = a.decision === 'withdrawn' || a.decision === 'expired';
-    const outcome = a.decision === 'withdrawn' && a.note === 'passed' ? 'passed' : asText(a.decision) || null;
-    out.push({ ts, kind: 'approval', line: null, text: clip(a.head ?? a.command, DECISION_TEXT), outcome, ref: turnAtTime(turns, a.requestedAt ?? ts), reason: back ? asText(a.note) || null : null, id: a.id ?? undefined, rule: a.rule ?? null, by: a.decidedBy ?? null });
+    // A permission check the tower decided that no hook said it applied (answerOutcome 'decided') claims no outcome: the
+    // decision may never have reached Claude Code, and the watch says nothing of it either (D46). Who decided stays.
+    const unapplied = isAnswer(a) && answerOutcome(a) === 'decided';
+    const outcome = unapplied ? null : a.decision === 'deny' && a.stopped === true ? 'stopped' : a.decision === 'withdrawn' && a.note === 'passed' ? 'passed' : asText(a.decision) || null;
+    const row = { ts, kind: 'approval', line: null, text: clip(a.head ?? a.command ?? (isAnswer(a) ? a.text : undefined), DECISION_TEXT), outcome, ref: turnAtTime(turns, a.requestedAt ?? ts), reason: back ? asText(a.note) || null : null, id: a.id ?? undefined, rule: a.rule ?? null, by: a.decidedBy ?? null };
+    // Claude Code's own permission check, answered at the tower (D91): its kind, and whether the hook applied the decision.
+    if (isAnswer(a)) Object.assign(row, { apKind: 'permission', ...(answerOutcome(a) === 'tower' ? { via: 'tower' } : {}) });
+    out.push(row);
   }
   if (isObj(northStar) && northStar.source !== 'first-prompt' && asText(northStar.text)) {
     const ts = finite(northStar.updatedAt) ? northStar.updatedAt : null;
     out.push({ ts, kind: 'north', line: null, text: clip(northStar.text, DECISION_TEXT), outcome: asText(northStar.source) || null, ref: turnAtTime(turns, ts) });
+  }
+  const stopped = stopOutcome(stop);
+  if (stopped) {
+    const at = finite(stop.requestedAt) ? stop.requestedAt : null;
+    const open = stop.status === 'armed' || stop.status === 'applied';
+    out.push({ ts: at, kind: 'stop', line: null, text: null, outcome: stopped, ref: turnAtTime(turns, at), via: asText(stop.appliedVia) || null, by: asText(stop.by) || null,
+      id: asText(stop.id) || undefined, ...(open && stop.unreached === true ? { unreached: true } : {}) });
   }
   out.push(...outwardOf(turns, commands, prs, sentByAgents));
   // In time order; what has no time keeps its place among its own kind, at the start.
@@ -436,7 +546,8 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
   // A prompt whose row is on this page is in the ledger as that row (the page puts the human rows in it): the ledger
   // carries the prompts of older turns only, and everything else. The row and the ledger clip a prompt at different
   // lengths, so the two are the same prompt when one clipped text starts the other.
-  const decisions = decisionsOf({ intents, story, directives: detail.directives, approvalsDecided: detail.approvalsDecided, northStar: detail.northStarFull, commands, prs: detail.prs, sentByAgents })
+  const decisions = decisionsOf({ intents, story, directives: detail.directives, approvalsDecided: detail.approvalsDecided, northStar: detail.northStarFull, commands, prs: detail.prs, sentByAgents,
+    stop: detail.stop ?? null })
     .filter((d) => !(d.kind === 'prompt' && d.ref !== null && shown.has(d.ref) && samePrompt(shown.get(d.ref), d.text))).map(slimDecision);
   const ev = isObj(evidenceDetail) ? evidenceDetail : {};
   const filesList = list(files);
@@ -497,8 +608,11 @@ export function turnOf(detail, n) {
 
 // ── since the human last looked ──────────────────────────────────────────────────────────────────────────────────────
 
-/** What wakes a turn nobody typed, as the field contract names it (normalize.js wakeKind). */
-const AUTO_KINDS = ['ci_review', 'monitor', 'restart', 'task_done', 'peer', 'other'];
+/**
+ * What wakes a turn nobody typed, as the field contract names it (normalize.js wakeKind), and the tower's wake waiter
+ * (`tower`, D93: story.js knows its reminder by its words).
+ */
+const AUTO_KINDS = ['ci_review', 'monitor', 'restart', 'task_done', 'peer', 'tower', 'other'];
 /** The kinds before those six (task, peer, schedule, other): a task that reported back is one that is done; the rest are other. */
 const WAKE_BEFORE = { task: 'task_done' };
 const wakeKey = (kind) => (AUTO_KINDS.includes(kind) ? kind : Object.hasOwn(WAKE_BEFORE, kind) ? WAKE_BEFORE[kind] : 'other');
@@ -571,7 +685,10 @@ export function sinceOf(session, baseline, { jobs = null, evidence = null, extra
     if (!isObj(ev)) continue;
     if (from !== null && finite(ev.t) && ev.t <= from) break;
     if (!after(ev.t)) continue;
-    if (ev.k === 'P') { if (ev.human === true && !ev.local && !ev.queued) out.turns.human += 1; }
+    // A wake's reminder opens a turn of the tower's, never the human's (story.js): counted as such — but not one that
+    // came queued into a turn that had not ended, which opens none (the session model's `queued`, W4 A4).
+    if (ev.k === 'P' && ev.woke === true) { if (!ev.queued) out.turns.auto.tower += 1; }
+    else if (ev.k === 'P') { if (ev.human === true && !ev.local && !ev.queued) out.turns.human += 1; }
     else if (ev.k === 'W') out.turns.auto[wakeKey(ev.wake)] += 1;
     else if (ev.k === 'C') out.compactions += 1;
     else if (ev.k === 'U') {

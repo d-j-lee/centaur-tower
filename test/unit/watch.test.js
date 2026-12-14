@@ -255,6 +255,122 @@ test('a request the tower waits on shows as the tower\'s glance tells it — the
   });
 });
 
+test('a stop the tower holds shows as the tower\'s glance tells it: each step once, and that it is not reaching the session — press Esc in its terminal — once (D85, D46)', { timeout: 60_000 }, async () => {
+  const f = fake().prompt('결제 모듈을 리팩터링해줘').say('시작합니다.');
+  f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  const out = fakeTTY(160);
+  // The watch reads the glance by its own clock: the machine's, as the tower writes it.
+  await live({ root: [root], home, session: f.id, out, lang: 'ko' }, async ({ told, until }) => {
+    const at = Date.now();
+    // As the tower writes it (glanceFileOf): the detail's stop, on the session's entry. The watch's own desk never holds one.
+    const stop = (o) => ({ id: 'st-1', status: 'armed', outcome: 'requested', unreached: false, awaiting: false, appliedVia: null, agentHits: 0,
+      requestedAt: at, appliedAt: null, endedAt: null, endedBy: null, seenAt: null, by: '페이지', ...o });
+    const glance = (s, n) => writeGlance(home, { schema: GLANCE_SCHEMA, at: at + n, writer: { pid: process.pid, kind: 'tower' }, sessions: [{ id: f.id, label: 'shop-api', state: 'working', stop: s }] }, { now: at + n });
+    const asked = (r) => r.includes(t('f.stop.requested'));
+    const alarm = (r) => r.includes(t('f.stop.unreached'));
+    glance(stop({}), 0);
+    await until(asked);
+    assert.ok(told().some(asked), told().join('\n'));
+    assert.ok(!told().some(alarm), 'reaching it, as far as the tower knows');
+    glance(stop({ unreached: true }), 1);
+    await until(alarm);
+    // The tower keeps saying so: the alarm is told once.
+    glance(stop({ unreached: true, agentHits: 0 }), 2);
+    await new Promise((resolve) => { setTimeout(resolve, 2200); });
+    assert.equal(told().filter(alarm).length, 1, told().join('\n'));
+    assert.equal(told().filter(asked).length, 1, told().join('\n'));
+    // A hook takes it: told, with its hook point.
+    glance(stop({ status: 'applied', outcome: 'applied', appliedVia: 'PostToolBatch', appliedAt: at + 3, unreached: true }), 3);
+    const taken = (r) => r.includes(t('f.stop.applied')) && r.includes(t('f.via.PostToolBatch'));
+    await until(taken);
+    assert.ok(told().some(taken), told().join('\n'));
+    assert.equal(told().filter(alarm).length, 1, 'still once');
+  });
+});
+
+test('watch --once tells a stop the tower\'s glance holds for the session it follows, and nothing of a stop without a glance (D85)', async () => {
+  const f = fake().prompt('결제 모듈을 리팩터링해줘').say('시작합니다.').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const at = Date.parse(f.records.at(-1).timestamp) + 1000;
+  const home = tmpDir('centaur-home-');
+  let text = '';
+  const out = { isTTY: false, write: (x, cb) => { text += x; cb?.(); return true; }, on() {}, off() {} };
+  const once = () => runWatch({ root: [root], home, session: f.id, once: true, lang: 'en', color: false, now: () => at, out });
+  await once();
+  assert.ok(!rows(text).some((r) => r.includes('■')), text);
+  text = '';
+  writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [{ id: f.id, label: 'shop', state: 'working',
+    stop: { id: 'st-9', status: 'armed', outcome: 'requested', unreached: true, awaiting: false, appliedVia: null, agentHits: 0, requestedAt: at - 5000, appliedAt: null, endedAt: null, endedBy: null, seenAt: null, by: 'page' } }] }, { now: at });
+  await once();
+  setLang('en');
+  const shown = rows(text);
+  assert.equal(shown.filter((r) => r.includes(t('f.stop.requested'))).length, 1, shown.join('\n'));
+  assert.equal(shown.filter((r) => r.includes(t('f.stop.unreached'))).length, 1, shown.join('\n'));
+  setLang('ko');
+});
+
+test('watch at 80 columns keeps what to do in the alarm of a stop not reaching the session — Esc in its terminal — after the time, and after the session\'s tag when several are followed: the cockpit\'s row C words (D85, D46)', async () => {
+  const a = fake({ cwd: '/work/shop-api' }).prompt('결제 모듈을 리팩터링해줘').say('시작합니다.').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const b = fake({ cwd: '/work/shop-api' }).prompt('환불 API를 추가해줘').say('시작합니다.').tool('Read', { file_path: '/work/shop-api/b.js' }, { text: 'y' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [a, b]);
+  const at = Math.max(...[a, b].map((f) => Date.parse(f.records.at(-1).timestamp))) + 1000;
+  const unreached = { id: 'st-9', status: 'armed', outcome: 'requested', unreached: true, awaiting: false, appliedVia: null, agentHits: 0, requestedAt: at - 5000, appliedAt: null,
+    endedAt: null, endedBy: null, seenAt: null, by: 'page' };
+  const home = tmpDir('centaur-home-');
+  writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [{ id: a.id, label: 'shop-api', state: 'working', stop: unreached }] }, { now: at });
+  const shown = async (lang, columns, followed) => {
+    let text = '';
+    const out = { isTTY: true, columns, rows: 40, write: (x, cb) => { text += x; cb?.(); return true; }, on() {}, off() {} };
+    await runWatch({ root: [root], home, ...followed, once: true, lang, color: false, now: () => at, out });
+    return rows(text);
+  };
+  try {
+    for (const lang of ['ko', 'en']) {
+      for (const [many, followed] of [[false, { session: a.id }], [true, { cwd: '/work/shop-api' }]]) {
+        setLang(lang);
+        const at80 = await shown(lang, 80, followed);
+        const alarm = at80.filter((r) => r.includes(t('stop.unreached.row')));
+        assert.equal(alarm.length, 1, `${lang} ${many ? 'several' : 'one'}: the row's short form, whole\n${at80.join('\n')}`);
+        assert.ok(alarm[0].includes('Esc') && cells(alarm[0]) <= 79, `${lang}: ${alarm[0]}`);
+        if (many) assert.ok(alarm[0].startsWith('shop-api'), `the session's tag first: ${alarm[0]}`);
+        assert.ok(!at80.some((r) => r.includes('…') && r.includes(t('f.stop.unreached').slice(0, 8))), `no alarm cut short: ${at80.join('\n')}`);
+        // Where the line has room, the whole sentence, as before.
+        const at160 = await shown(lang, 160, followed);
+        assert.equal(at160.filter((r) => r.includes(t('f.stop.unreached'))).length, 1, `${lang} 160:\n${at160.join('\n')}`);
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
+test('watch holds a planted glance\'s stop to the glance writer\'s rule: a hook point that is no word is not told, nor an alarm that is not true (D85, D44)', async () => {
+  const f = fake().prompt('결제 모듈을 리팩터링해줘').say('시작합니다.').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const at = Date.parse(f.records.at(-1).timestamp) + 1000;
+  const home = tmpDir('centaur-home-');
+  // Anyone who can write the home can write the glance: a stop with a hook point of 300 letters, a long `by`, an alarm
+  // that is not true but a word.
+  const planted = 'x'.repeat(300);
+  writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [{ id: f.id, label: 'shop', state: 'working',
+    stop: { id: 'st-p', status: 'applied', outcome: 'applied', unreached: 'yes', awaiting: false, appliedVia: planted, agentHits: 0, requestedAt: at - 5000, appliedAt: at - 4000, endedAt: null, endedBy: null, seenAt: null, by: 'b'.repeat(120) } }] }, { now: at });
+  let text = '';
+  const out = { isTTY: false, write: (x, cb) => { text += x; cb?.(); return true; }, on() {}, off() {} };
+  await runWatch({ root: [root], home, session: f.id, once: true, lang: 'en', color: false, now: () => at, out });
+  setLang('en');
+  const shown = rows(text);
+  const taken = shown.filter((r) => r.includes(t('f.stop.applied')));
+  assert.equal(taken.length, 1, shown.join('\n'));
+  assert.ok(!taken[0].includes('xxxxxxxx'), `the planted hook point is not told: ${taken[0]}`);
+  assert.ok(!text.includes('xxxxxxxx') && !text.includes('bbbbbbbb'), text);
+  assert.ok(!shown.some((r) => r.includes(t('f.stop.unreached'))), `"yes" is not true: no alarm — ${shown.join('\n')}`);
+  setLang('ko');
+});
+
 test('watch --once tells a session the tower holds an approval for as waiting on the human, in its header and its live line (D46)', async () => {
   const f = fake().prompt('배포해줘').pending('Bash', { command: 'git push --force origin main' });
   const root = tmpDir('centaur-claude-');

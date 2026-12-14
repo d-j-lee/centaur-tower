@@ -1119,7 +1119,18 @@ const MCP_RULE = { id: 'mcp-destructive', why: 'The name of this tool says it de
 export const GATE_RULE_IDS = [...new Set(SHELL_RULES.map((r) => r.id)), MCP_RULE.id];
 
 /**
- * Total over anything a policy file or a hook payload can hold: malformed parts are ignored, never thrown on.
+ * The tools the gate sees (D88): the two shells, agent and workflow starts, and MCP tools — whole names, as the anchored
+ * PreToolUse matcher in hooks/hooks.json names them. The two must stay one pair (test/unit/hooks-manifest.test.js): that
+ * matcher also hands the hook the question and plan tools, which are never the gate's, whatever a policy rule names. File
+ * edits and web requests are not seen: Claude Code's permission mode decides those.
+ */
+const GATED_TOOL = /^(?:Bash|PowerShell|Agent|Workflow)$|^mcp__/;
+/** @param {unknown} name a tool name @returns {boolean} */
+export const isGatedTool = (name) => typeof name === 'string' && GATED_TOOL.test(name);
+
+/**
+ * Total over anything a policy file or a hook payload can hold: malformed parts are ignored, never thrown on. A tool the
+ * gate does not see (isGatedTool) is never matched. A shell is read by its command; any other tool by its input's JSON.
  * @param {string} tool tool name (e.g. "Bash")
  * @param {object} input tool input
  * @param {{disable?:string[], extraRules?:{id:string, tool:string, pattern:string, flags?:string, why?:string}[]}} [cfg]
@@ -1127,6 +1138,7 @@ export const GATE_RULE_IDS = [...new Set(SHELL_RULES.map((r) => r.id)), MCP_RULE
  */
 export function gateCheck(tool, input, cfg) {
   const name = typeof tool === 'string' ? tool : '';
+  if (!isGatedTool(name)) return null;                    // not the gate's tool, whatever a policy rule names (`"tool": ".*"`)
   const policy = cfg !== null && typeof cfg === 'object' ? cfg : {};
   const off = new Set(Array.isArray(policy.disable) ? policy.disable : typeof policy.disable === 'string' ? [policy.disable] : []);
   const shell = name === 'Bash' || name === 'PowerShell';

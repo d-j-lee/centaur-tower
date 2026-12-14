@@ -339,9 +339,13 @@ export function parts(a, cast, opts = {}) {
 /**
  * 맨 DOM 에 아바타를 그리거나 고친다(Preact · React 쪽은 parts() 로 직접 그린다).
  * 글자는 textContent 로만 넣는다(세션 제목은 사람이 쓴 글이다).
+ * opts.motion: 없으면 조용한 기본, 'on' 이면 상태마다 끝없이, false 면 멈춤.
+ * title 은 캐릭터 이름 · 갈래 · 명찰, 그림의 alt 는 캐릭터 이름 · 갈래다. opts.named === false 면 캐릭터 이름을 부르지 않는다:
+ * title 은 갈래 · 명찰만, alt 는 비운다(세션을 이름 하나로 부르는 호스트에서 옆 글이 이미 세션을 부르는 자리).
  */
 export function mount(el, a, cast, opts = {}) {
   const p = parts(a, cast, opts);
+  const named = opts.named !== false;
   if (!p) { el.replaceChildren(); return el; }
   const doc = el.ownerDocument;
   el.classList.add('cast');
@@ -351,7 +355,8 @@ export function mount(el, a, cast, opts = {}) {
   el.dataset.state = STATES.includes(opts.state) ? opts.state : 'idle';
   el.dataset.size = opts.size === 'full' ? 'full' : 'bust';
   el.dataset.tagpos = ['side', 'below'].includes(opts.tagPos) ? opts.tagPos : 'chest';
-  if (opts.motion === false) el.dataset.motion = 'off'; else delete el.dataset.motion;
+  // 움직임: 기본은 조용히(cast.css 의 기본), 'on' 은 상태마다 끝없이, false 는 멈춤
+  if (opts.motion === false) el.dataset.motion = 'off'; else if (opts.motion === 'on') el.dataset.motion = 'on'; else delete el.dataset.motion;
   let body = el.querySelector(':scope > .cast-body');
   if (!body) { body = doc.createElement('span'); body.className = 'cast-body'; el.prepend(body); }
   const img = (parent, cls, src) => {
@@ -362,7 +367,7 @@ export function mount(el, a, cast, opts = {}) {
     return n;
   };
   const frame = img(body, 'cast-frame', p.frame);
-  frame.alt = [p.name, a.roleLabel].filter(Boolean).join(' · ');
+  frame.alt = named ? [p.name, a.roleLabel].filter(Boolean).join(' · ') : '';
   img(body, 'cast-blink', p.blink);
   let tag = body.querySelector(':scope > .cast-tag');
   if (p.tag && opts.tag !== false) {
@@ -377,7 +382,7 @@ export function mount(el, a, cast, opts = {}) {
   } else tag?.remove();
   const mk = img(el, 'cast-mark', opts.mark === false ? null : p.mark);
   if (mk) mk.dataset.at = p.markAt;
-  el.title = [p.name, a.roleLabel, a.keyword].filter(Boolean).join(' · ');
+  el.title = [named && p.name, a.roleLabel, a.keyword].filter(Boolean).join(' · ');
   return el;
 }
 

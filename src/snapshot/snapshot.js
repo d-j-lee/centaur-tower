@@ -15,6 +15,7 @@ import { writeDemo } from '../demo/scenarios.js';
 import { turnIndex, foldAuto, decisionsOf, fleetSince } from '../core/flow.js';
 import { WEB_DIR } from '../cli/tower.js';
 import { resolveSession } from '../cli/scope.js';
+import { autoContinueReader } from '../store/claudeSettings.js';
 
 const TIMELINE_HOURS = 6;
 /** A row or a detail without the count of the human's memos. */
@@ -153,7 +154,7 @@ export async function runSnapshot(opts = {}) {
     const one = opts.session ? resolveSession(roots, String(opts.session)) : null;
     const projects = one ? (name) => one.projects.includes(name) : null;
     // Read as written, show masked: the model reads each record as the live tower does, and masks the text it shows before it shortens it.
-    const index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...extra, projects, mask: redact ? (value) => redactDeep(value, { emails }) : null });
+    const index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...extra, projects, mask: redact ? (value) => redactDeep(value, { emails }) : null, ...(opts.demo ? {} : { autoContinue: autoContinueReader() }) });
     await index.scan();
     const data = await buildSnapshot(index, { sessionId: one?.id, redact, redactEmails: emails });
     const out = path.resolve(opts.out ?? 'centaur-snapshot.html');

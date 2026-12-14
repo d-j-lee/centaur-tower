@@ -13,15 +13,16 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Windows runners only (D101): the deployment the tower is written for. CI does not run Linux.
 jobs:
   check:
     name: check (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20   # a hang fails here in minutes rather than after GitHub's six hours
+    timeout-minutes: 45   # a hang fails here in minutes rather than after GitHub's six hours
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [windows-latest]
         node: [22, 26]
     steps:
       - uses: actions/checkout@v7
@@ -53,6 +54,43 @@ jobs:
           set +e
           node scripts/test.js unit 2>&1 | tee ci-unit.log
           exit "${PIPESTATUS[0]}"
+      # The unit tests again where local midnight falls between a fixture's now and the hours after it: New Zealand in its
+      # summer (UTC+13) and UTC-12. A test that expects a bare "01:00" where the code rightly prints "12/14 01:00" fails
+      # only there, and this runner's zone is UTC. The step sets the runner's own zone (Set-TimeZone, the Windows id of
+      # each zone) rather than TZ, so the tests go through the path a Windows user's machine takes: the system zone,
+      # detected and mapped from its Windows id (a TZ set in this bash step did not reach a Windows Node, D101). It runs
+      # the tests in a zone only once Node reads that zone's offset for 2026-12-14 (a zone that did not take fails the
+      # step rather than passing in UTC), fails on a zone it has no Windows id for, and leaves the runner in UTC. It runs
+      # under the unit tests' own condition; each run streamed, under a line naming its zone, to a log of their own
+      # (ci-unit-tz.log), so the tail of ci-unit.log the report quotes still shows where the UTC run stopped; each run's
+      # exit status decides the step, not tee's (test/unit/ci.test.js).
+      - name: unit tests in far time zones
+        if: ${{ runner.os == 'Windows' && !cancelled() && (steps.check.outcome == 'success' || steps.check.outcome == 'failure') }}
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set +e
+          status=0
+          for zone in Pacific/Auckland Etc/GMT+12; do
+            case "$zone" in
+              Pacific/Auckland) id='New Zealand Standard Time'; offset=-780 ;;
+              Etc/GMT+12) id='Dateline Standard Time'; offset=720 ;;
+              *) echo "no Windows zone id for $zone" | tee -a ci-unit-tz.log; status=1; continue ;;
+            esac
+            echo "--- TZ=$zone" | tee -a ci-unit-tz.log
+            pwsh -NoProfile -Command "Set-TimeZone -Id '$id'"
+            got="$(node -p "new Date(Date.UTC(2026, 11, 14)).getTimezoneOffset()")"
+            if [ "$got" != "$offset" ]; then
+              echo "the runner is not in $zone: Node read offset $got, not $offset" | tee -a ci-unit-tz.log
+              status=1
+              continue
+            fi
+            echo "Node reads offset $got in $zone" | tee -a ci-unit-tz.log
+            node scripts/test.js unit 2>&1 | tee -a ci-unit-tz.log
+            [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
+          done
+          pwsh -NoProfile -Command "Set-TimeZone -Id 'UTC'"
+          exit $status
       # GitHub runs a bash step under -e and pipefail: a grep that finds no failure (1) or is cut off by head (141)
       # would end the report before it is posted, so nothing in it may end it (set +e). test/unit/ci.test.js runs it.
       - name: report the failure on the pull request
@@ -72,6 +110,9 @@ jobs:
             tail -c 3000 ci-report.log
             # The failing tests with their reasons, a subtest's too (indented), and where the run stopped if it never ended.
             if [ -f ci-unit.log ]; then printf '\n--- unit tests\n'; grep -n -A 14 -E '^[[:space:]]*not ok' ci-unit.log | head -c 4000; printf '\n---\n'; tail -n 12 ci-unit.log; fi
+            # The far zones' runs in a section of their own: each zone's line, then the failures under it with their
+            # reasons, and where the last run stopped.
+            if [ -f ci-unit-tz.log ]; then printf '\n--- unit tests in far time zones\n'; awk '/^--- TZ=/ { print NR ": " $0; next } /^[[:space:]]*not ok/ { n = 15 } n > 0 { print NR ": " $0; n-- }' ci-unit-tz.log | head -c 3000; printf '\n---\n'; tail -n 6 ci-unit-tz.log; fi
             printf '\n```\n'
           } > ci-comment.md
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ci-comment.md
@@ -87,7 +128,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [windows-latest]
         node: [22, 26]
     steps:
       - uses: actions/checkout@v7
@@ -129,7 +170,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [windows-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

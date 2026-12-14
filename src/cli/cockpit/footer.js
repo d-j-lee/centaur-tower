@@ -2,10 +2,12 @@
 // words (web/js/words.js). Pure: a model in, rows of pieces out; the screen (src/cli/tty/screen.js) draws them.
 //   A — the first waiting approval, while one waits: who asks, the rule, the head of the command, the countdown to the
 //       hook's deadline. A read-only cockpit only knows the rule and the times (glance.json, D30) and says where it is decided.
+//       Claude Code's own permission check is one of them (D91); questions and plans waiting are counted, as answered on
+//       the tower's page.
 //   B — the fleet (badges, glyphs, ages, tags) and who watches — nobody, and where an approval goes then by the gate policy;
 //       a cockpit that cannot act says why here, and how to get the act back. While an editor is open: when what is written
 //       would be delivered.
-//   C — the focused session's live line, or the editor, a confirm line, the lock line, a hint.
+//   C — the focused session's live line (and a stop that stands for it, D85), or the editor, a confirm line, the lock line, a hint.
 //   D — key hints, only from FOOTER_HINT_ROWS rows: it gives way first.
 // Every row is drawn as the screen draws it, in the steady alphabet (term.js steady()), and cut one cell short of the window:
 // a row is measured after steady(), so a control character from a transcript (shown as ⟨U+001B⟩) is counted at the width it
@@ -83,16 +85,36 @@ function deadlineOf(a) {
   return Number.isFinite(a?.expiresAt) ? a.expiresAt : null;
 }
 
-/** Row A: the first waiting approval. */
+/**
+ * The requests the approval window takes — the gate's and Claude Code's own permission check —, and the questions and
+ * plans it does not: those are answered on the tower's page (D91, design-answer §7). A request that names no kind is the
+ * gate's (an older tower's).
+ */
+const ON_PAGE = new Set(['question', 'plan']);
+const onPage = (a) => ON_PAGE.has(a?.kind);
+
+/** Row A's end while questions or plans wait: how many, and that they are answered on the page. */
+const pageNote = (n) => (n > 0 ? [['dim', ' · '], ['yellow', t('ck.answer.page', { n })]] : []);
+
+/**
+ * Row A: the first waiting request the window takes, with the count of questions and plans waiting on the page; only
+ * that count when none the window takes waits.
+ */
 function approvalRow(m, max, now) {
-  const list = m.approvals ?? [];
+  const all = m.approvals ?? [];
+  const list = all.filter((a) => !onPage(a));
+  const page = all.length - list.length;
+  if (!list.length) return clip([['bold yellow', t('ck.answer.page', { n: page })]], max);
   const a = list[0];
   const entry = (m.fleet?.entries ?? []).find((e) => e.id === a.sessionId) ?? null;
   const left = [['bold yellow', `${t('arm.tab', { n: list.length })}  `]];
   if (entry) left.push(['', `${entry.badge ?? ''} `], [STATE_STYLE[entry.state] ?? '', entry.label ?? '']);
   else if (a.sessionId) left.push(['dim', String(a.sessionId).slice(0, 8)]);
-  if (a.rule) left.push(['dim', ' · '], ['yellow', String(a.rule)]);
   const command = typeof a.command === 'string' ? a.command : typeof a.head === 'string' ? a.head : '';
+  if (a.rule) left.push(['dim', ' · '], ['yellow', String(a.rule)]);
+  // Claude Code's own permission check (D91) names no rule: what it is stands where a rule would, in both cockpits — the
+  // read-only one, which has no head of it from the glance, and the attached one, which shows its head after (K9, D46).
+  else if (a.kind === 'permission') left.push(['dim', ' · '], ['yellow', t('arm.kind.permission')]);
   if (command) {
     const [first, more] = oneLine(command, { max: 300 });
     left.push(['dim', ' · '], ['', exact(textOf(first))]);
@@ -105,6 +127,7 @@ function approvalRow(m, max, now) {
   if (a.glance || !m.can?.act) right.push(['dim', a.glance ? t('ck.footer.atTower') : t('ck.footer.look')]);
   else right.push(['dim', t('ck.footer.look')]);
   if (clock) right.push(['dim', ' · '], [leftMs > 0 ? 'yellow' : 'red', clock]);
+  right.push(...pageNote(page));
   return split(left, right, max);
 }
 
@@ -191,15 +214,38 @@ export function besideContext(pieces, compaction) {
   return at < 0 ? pieces : [...pieces.slice(0, at + 1), ['dim', ' · '], ...words, ...pieces.slice(at + 1)];
 }
 
+/** What row C says of a stop that stands for the focused session (the tower's row: armed or applied, D85): an explicit map. */
+const STOP_ROW = { armed: 'stop.armed', applied: 'stop.applied.row' };
+
+/**
+ * Row C's words for the stop that stands, with their style: what only the index knows comes first (the row's `stopNote`)
+ * — not reaching the session, the alarm, armed or taken: a short form of the deck's words (stop.unreached.row, as
+ * stop.applied.row stands beside stop.applied) that keeps what to do — Esc in its terminal — and leaves the session's
+ * name and state room at 80 columns, the deck and the strip's title keeping the whole sentence; taken by a subagent's
+ * hook only, that — else the row's own word. Asked for or taken is news, not an alarm, as the deck and the terminal's
+ * stop lines say it (D85, D46). Null when no stop stands.
+ * @param {string|null} stop the row's stop · @param {string|null} note the row's stopNote
+ * @returns {[string, string]|null}
+ */
+function stopWords(stop, note) {
+  if (!Object.hasOwn(STOP_ROW, stop ?? '')) return null;
+  if (note === 'unreached') return ['bold red', t('stop.unreached.row')];
+  if (note === 'agent' && stop === 'armed') return ['bold yellow', t('stop.applied.agent')];
+  return ['bold yellow', t(STOP_ROW[stop])];
+}
+
 /**
  * Row C, when nothing else takes it: the focused session's live line. Its state is drawn by stateLabel(), as everywhere a
- * state is drawn: an inferred one says so.
+ * state is drawn: an inferred one says so. A stop that stands for it is said after it, kept whole where the row has room
+ * (the live line gives way first), as the queued count is.
  */
 function liveRow(m, max, now) {
   const entries = m.fleet?.entries ?? [];
   const entry = entries.find((e) => e.id === m.focus) ?? null;
   if (!entry) return clip([['dim', entries.length ? t('ck.noFocus') : t('ck.noSessions')]], max);
-  const queued = Number.isFinite(m.queued) && m.queued > 0 ? [['dim', ' · '], ['cyan', `⏎${m.queued}`]] : [];
+  const said = stopWords(m.stop, m.stopNote ?? null);
+  const stop = said ? [['dim', ' · '], said] : [];
+  const queued = [...(Number.isFinite(m.queued) && m.queued > 0 ? [['dim', ' · '], ['cyan', `⏎${m.queued}`]] : []), ...stop];
   const pieces = m.live ? besideContext([...stateLabel(m.live.state, entry.basis), ...liveLine(m.live, now).slice(1)], m.compaction ?? null) : stateLabel(entry.state, entry.basis);
   const suffix = clip(queued, Math.max(0, max - 8));
   const room = Math.max(1, max - widthOf(suffix));
@@ -314,7 +360,9 @@ function hintRow(m, max) {
  * The footer's rows, top to bottom.
  * @param {{fleet:object, focus:string|null, approvals:object[], live:object|null, queued:number, watchers:object[], you:object|null,
  *   gate?:{enabled?:boolean, whenUnwatched?:string}|null, can:{act:boolean, why:string|null}, line:null|{kind:string},
- *   deliver:Array|null}} m gate: the gate policy in force (the tower's health), for what row B says while nobody watches
+ *   deliver:Array|null, stop?:'armed'|'applied'|null, stopNote?:'unreached'|'agent'|null}} m gate: the gate policy in force (the
+ *   tower's health), for what row B says while nobody watches · stop: the stop the tower's row says stands for the focused
+ *   session · stopNote: what only the index knows of it, from the same row (not reaching the session, taken by a subagent only)
  * @param {{cols:number, rows:number, now:number}} size
  * @returns {Array<Array<[string,string]>>}
  */

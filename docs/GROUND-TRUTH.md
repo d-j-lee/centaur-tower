@@ -22,6 +22,8 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 
 모두 [VERIFICATION](VERIFICATION.md)이 정의한 측정 컨테이너(Linux 클라우드 컨테이너)에서 쟀다. 항목에 판 번호가 붙지 않은 판에서는 그 항목을 다시 보지 않았다. 포맷 드리프트를 마지막으로 본 것은 2026-12-05에 2.1.337의 세션을 `centaur doctor`로 읽은 때이고, 모르는 종류는 `api-request-route` 하나였다. 지금은 그것을 보조 레코드로 읽는다(§2). 2.1.334의 `claude -p`는 측정 컨테이너의 환경 변수(`CLAUDE_CODE_REMOTE` 등)를 물려받아 레지스트리에 `kind: interactive`, `entrypoint: remote`로 올랐고, 사용자 수준의 다른 훅과 플러그인이 함께 돌았다. 2.1.337의 `claude -p`는 `--setting-sources local --tools Bash --strict-mcp-config --disable-slash-commands`로 사용자 수준의 설정을 싣지 않게 돌렸다. 그 트랜스크립트의 `entrypoint`는 `remote`였고, 레지스트리 항목은 보지 않았다. 깨끗한 사용자 환경의 `claude -p`는 재지 못했다. Windows와 macOS의 Claude Code는 재지 못했다. Centaur 자신을 Windows에서 확인한 범위는 [VERIFICATION](VERIFICATION.md)에 있다.
 
+멈춤·답하기·깨우기·터미널 열기가 기대는 사실(§3의 `Interrupt`, `Notification`의 MCP 입력과 사용 한도 유형, `continue: false`, 답의 모양, `asyncRewake`, §4의 깨움, §7의 딥 링크)은 모두 2026-12-12에 읽은 문서(문서 판 2.1.346)의 것이고(hooks.md, deep-links.md, interactive-mode.md의 사용 한도 절은 2026-12-14에 다시 읽었고, §7의 이어 간 세션의 권한 모드는 그날 sessions.md에서 읽었다) 돌려 보지 않았다. 아직 재지 않은 것과 그것을 잴 실측 단계는 §3의 [아직 재지 않은 것](#아직-재지-않은-것)에 모았고, 딥 링크의 것은 §7의 마지막 줄에 있다.
+
 ## 1. 온디스크 레이아웃
 
 설정 루트는 `CLAUDE_CONFIG_DIR`, 없으면 `~/.claude` (문서). 아래에서 세션 폴더는 `projects/<encoded-cwd>/<session-id>/`다.
@@ -61,8 +63,10 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | `peerProtocol`, `peerFeatures`, `nameSince`, `messagingSocketPath` | 있다. 읽지 않는다 | 실측 332·334 |
 | 옆의 `<pid>.<hash>.key` 파일 | 항목마다 하나 있다. 읽지 않는다 | 실측 334 |
 | `asksForConvertedSkills` | 334에서 새로 생겼다. 읽지 않는다 | 실측 334 |
-| 갱신 | 상태가 바뀔 때만 쓴다. 하트비트가 아니다(40분간 busy인 동안 mtime 불변) | 실측 332 |
+| 갱신 | 상태가 바뀔 때만 쓴다. 하트비트가 아니다(40분간 busy인 동안 mtime 불변). Esc로 끊긴 턴 뒤에 다시 쓰는지는 재지 않았다 | 실측 332 |
 | 수명 | 세션이 끝나면 지워지고, 크래시로 남은 파일은 다음 실행 때 치워진다 | 문서. `claude -p`가 끝난 뒤 사라진 것은 실측 332·333 |
+
+관제탑은 살아 있는 항목의 `version`을 그 세션이 지금 도는 Claude Code의 판으로 읽는다(없으면 트랜스크립트의 마지막 `version`). 깨우기의 판 문턱(§3의 대기자 줄)은 이 판에 견준다. `cwd`는 사용 한도 뒤 스스로 이어 가는 설정(§3 문서의 `autoContinueAtUsageLimit`)의 프로젝트·로컬 파일을 찾는 폴더로 쓴다. 이 `cwd`가 프로세스가 시작한 폴더인지, 세션 안의 Bash `cd`를 따라가는지는 재지 않았다. Claude Code가 `cd` 뒤에도 시작한 폴더의 프로젝트 설정을 읽는다는 것은 문서에서 읽은 것이고 재지 않았다.
 
 ### 서브에이전트 메타 (`agent-<id>.meta.json`)
 
@@ -131,6 +135,8 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 
 파서의 `wake`는 위 표의 레코드를 이렇게 이름 짓는다: 기다리는 원격 알림은 `ci_review`(뒤따른 `ReadNotifications` 결과가 `trigger_fire`면 `schedule`), `<event>`를 단 `Monitor`의 알림(흐름이 끝났다는 알림도)은 `monitor`, 재시작으로 끊긴 작업의 알림은 `restart`, 작업이 어떻게 끝났는지 말하는 알림은 `task_done`, 다른 에이전트의 메시지는 `peer`, 스케줄러를 뜻하는 출처는 `schedule`(추론), 그 밖은 `other`다. 337의 클라우드 세션 하나에서 깨어난 턴은 모두 `other`가 아닌 이름을 받았다.
 
+**깨운 글이 남는 레코드**(추론, 재지 않았다): 깨우기 대기자(§3)가 넘긴 글은 `[Centaur Tower] Wake: `로 시작하고, Claude Code는 그것을 시스템 리마인더로 Claude에게 준다(문서). 그 글이 트랜스크립트의 어느 레코드로 남는지는 재지 않았다. normalize는 사람이 친 레코드(`origin.kind: "human"`인 `user` 레코드와 `queued_command`, 그리고 `claude -p` 프롬프트 모양) 밖의 모든 모양에서 깨운 글을 읽는다. 글이 그 머리말로 시작해야 하고(앞의 `<system-reminder>` 감싸개 하나는 벗긴다), `hook_`으로 시작하는 첨부는 어느 필드든 본다. 다만 사람이 친 것일 수 없는 레코드(제 출처가 있는 레코드, `isMeta`)에서는 머리말 뒤에 지시 표식이 있으면 앞에 다른 말이 있어도 깨운 글로 읽는다. 작업 알림과 출처 없는 일반 레코드는 그렇게 읽지 않고, 훅 피드백 레코드는 훅의 말이 깨운 글로 시작할 때만 읽는다. 모양마다의 규칙은 [ARCHITECTURE](ARCHITECTURE.md#원시-필드는-normalize만-읽는다)에, 모양 목록과 각 모양의 읽기는 `test/unit/wake-shapes.test.js`에 있다. 실측 스크립트의 `wake-record`가 찾은 레코드마다 모양 낱말(`prompt`·`queued`·`meta`·`hook`·`other`)과 원시 필드 넷(`type`, `origin.kind`, `isMeta`, `attachment.type`)을 남긴다([VERIFICATION](VERIFICATION.md#실측-시나리오)).
+
 ### 도구 결과의 `toolUseResult`
 
 | 도구 | 키 | 등급 |
@@ -185,16 +191,16 @@ GitHub MCP 서버의 PR 도구는 Claude Code에서 `mcp__github__create_pull_re
 
 ### `attachment`
 
-`attachment.type`의 종류는 많고 버전마다 늘어난다. 파서는 `hook_`으로 시작하는 종류의 `content`·`blockingError`에서 지시 표식을 찾고 `queued_command`를 읽는다. 아래는 그 종류들의 실측이다. 나머지 종류는 읽지 않는다. 예를 들어 `prompt_snapshot`에는 시스템 프롬프트 전체가 들어 있다.
+`attachment.type`의 종류는 많고 버전마다 늘어난다. 파서는 `hook_`으로 시작하는 종류의 어느 필드에서든 지시 표식과 깨운 글을 찾고(실측한 자리는 `content`·`blockingError`) `queued_command`를 읽는다. `{`로 시작하고 표식이나 깨운 글의 머리말을 담은 필드는 훅의 JSON 답이 그대로 든 것으로 보고 JSON으로 풀어 읽는다. `hook_success`의 `stdout`이 그런 필드일 것으로 보지만 그 값은 재지 않았다(추론). 아래는 그 종류들의 실측이다. 나머지 종류는 읽지 않는다. 예를 들어 `prompt_snapshot`에는 시스템 프롬프트 전체가 들어 있다.
 
 | `attachment.type` | 키 | 등급 |
 |---|---|---|
 | `hook_additional_context` | `hookEvent`, `hookName`, `toolUseID`, `content`(문자열 배열). `PostToolBatch`의 것에는 `accountMemoryBatch`도 있었다(333) | 실측 332·333 |
 | `hook_blocking_error` | `hookEvent`, `hookName`, `toolUseID`, `blockingError`(객체: `blockingError` 문자열, `command`) | 실측 332·333 (안쪽 객체의 모양은 332) |
 | `hook_success` | `hookEvent`, `hookName`, `toolUseID`, `command`, `exitCode`, `durationMs`, `stdout`, `stderr`, `content`. `PostToolBatch`의 것에는 `accountMemoryBatch`도 있었다(333) | 실측 332·333 |
-| `queued_command` | `prompt`, `origin`, `commandMode`(`prompt` \| `task-notification`), `source_uuid`, `delivery_id`, `rowSource`, `runId`, `timestamp`. 바쁜 세션에 전달된 대기열 항목이다. `origin.kind`는 `peer`와 `task-notification`을 봤다 | 실측 332, 키는 333도(서브에이전트 트랜스크립트에서) |
+| `queued_command` | `prompt`, `origin`, `commandMode`(`prompt` \| `task-notification`), `source_uuid`, `delivery_id`, `rowSource`, `runId`, `timestamp`. 바쁜 세션에 전달된 대기열 항목이다. `origin.kind`는 `peer`와 `task-notification`(332), `human`(334·335)을 봤다 | 실측 332, 키는 333도(서브에이전트 트랜스크립트에서). `human`은 실측 334·335 |
 
-추론: 사람이 턴 중간에 입력한 메시지는 `queued_command`에 `origin.kind: "human"`으로 올 것으로 보고 처리한다. `queued_command`의 형태는 실측이지만 그 출처의 레코드는 본 적이 없다.
+사람이 턴 중간에 입력한 메시지는 `origin.kind: "human"`인 `queued_command`로 전달됐다(334·335에서 2번, 위 [`queue-operation` 문단](#백그라운드-작업-알림)). 관제탑은 이것을 사람의 프롬프트로 읽고, 깨운 글의 머리말로 시작해도 깨운 글로 읽지 않는다.
 
 ### `system`
 
@@ -223,17 +229,19 @@ GitHub MCP 서버의 PR 도구는 Claude Code에서 `mcp__github__create_pull_re
 
 ### 플러그인이 등록하는 훅 (`hooks/hooks.json`)
 
-모두 exec 형식의 command 훅이다: `{"type":"command","command":"node","args":["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js","hook","<이벤트>"],"timeout":<초>}`(이 형식이 동작하는 것은 실측 332·333). 입력은 stdin의 JSON 객체 하나다. Centaur의 훅은 답을 stdout의 JSON 객체 하나로만 내고(답이 없으면 아무것도 쓰지 않는다) 0으로 끝난다. 모든 이벤트에서 `session_id`, `hook_event_name`, `agent_id`를 읽는다. `session_id`는 실측이다(텔레메트리 파일 이름이 `--session-id`로 준 값과 같았다, 332·333). `hook_event_name`은 334에서 모든 이벤트의 입력에 있었다. 없으면 명령줄의 이벤트 이름을 쓴다. `agent_id`는 서브에이전트가 실행한 호출의 입력에 있었다(334). 334의 입력에는 읽지 않는 키도 있다. 모든 이벤트에 `transcript_path`, `cwd`, `scratchpad_dir`, `UserPromptSubmit`·`PreToolUse`·`PostToolBatch`·`Stop`·`SessionEnd`에 `prompt_id`, 그중 `SessionEnd`를 뺀 넷에 `permission_mode`, `PreToolUse`·`PostToolBatch`·`Stop`에 `effort`가 있었다(실측 334). `Stop`에는 `background_tasks`와 `session_crons`도 있었다(실측 334, 아래 실측표의 `Stop` 연쇄).
+모두 exec 형식의 command 훅이다: `{"type":"command","command":"node","args":["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js","hook","<이벤트>"],"timeout":<초>}`(이 형식이 동작하는 것은 실측 332·333). 입력은 stdin의 JSON 객체 하나다. Centaur의 훅은 답을 stdout의 JSON 객체 하나로만 내고(답이 없으면 아무것도 쓰지 않는다) 0으로 끝난다. 예외는 `Stop`의 둘째 훅인 깨우기 대기자 하나다. 인자가 `hook <이벤트>`가 아니라 `hook Wait --hard 43500 --after Stop`이고, `asyncRewake: true`라 백그라운드에서 돈다. 깨울 때만 stderr에 깨운 글, stdout에 `centaur-wake <n>` 한 줄을 쓰고 2로 끝난다. 그 밖에는 아무것도 쓰지 않고 0으로 끝난다(아래 표의 대기자 줄). 모든 이벤트에서 `session_id`, `hook_event_name`, `agent_id`를 읽는다. `session_id`는 실측이다(텔레메트리 파일 이름이 `--session-id`로 준 값과 같았다, 332·333). `hook_event_name`은 334에서 모든 이벤트의 입력에 있었다. 없으면 명령줄의 이벤트 이름을 쓴다. `agent_id`는 서브에이전트가 실행한 호출의 입력에 있었다(334). 334의 입력에는 이런 키도 있었다. 모든 이벤트에 `transcript_path`, `cwd`, `scratchpad_dir`, `UserPromptSubmit`·`PreToolUse`·`PostToolBatch`·`Stop`·`SessionEnd`에 `prompt_id`, 그중 `SessionEnd`를 뺀 넷에 `permission_mode`, `PreToolUse`·`PostToolBatch`·`Stop`에 `effort`가 있었다(실측 334). `Stop`에는 `background_tasks`와 `session_crons`도 있었다(실측 334, 아래 실측표의 `Stop` 연쇄). 이 가운데 읽는 것은 아래 표의 것뿐이다: `permission_mode`는 `PreToolUse`·`PermissionRequest`에서 낱말일 때만, `background_tasks`는 대기자가 그 길이만 읽는다.
 
 | 이벤트 | 매처 · `timeout`(초) | 읽는 입력 | 답 | 등급 |
 |---|---|---|---|---|
 | `SessionStart` | 없음 · 10 | `source`, `model`, `transcript_path` | `hookSpecificOutput.additionalContext` | 발화와 `source`의 `startup`·`resume`은 실측 332·333·334·337, `compact`는 실측 334. `clear`·`fork`는 문서 |
-| `UserPromptSubmit` | 없음 · 10 | `prompt`, `transcript_path` | `hookSpecificOutput.additionalContext` | 실측 332·333·334·337 |
-| `PreToolUse` | `Bash\|PowerShell\|mcp__.*` · 600 | `tool_name`, `tool_input`(셸은 `command`), `tool_use_id`, `cwd` | `hookSpecificOutput.permissionDecision`(`deny`, `ask`. `allow`는 설정 `gate.approveGrants`를 켰을 때만)과 `permissionDecisionReason` | `Bash`에서 실측 332·333·334·337. `allow`는 그 효과가 실측 337이고, 훅이 `allow`를 냈다는 것은 설정과 코드에서 도출했다(아래 표). `PowerShell`과 MCP 도구는 재지 못함 |
-| `PermissionRequest` | 없음 · 5 | `tool_name`, `tool_input` | 없음 | Claude Code 자신의 권한 확인이 물을 때 `claude -p`에서 발화(실측 337). 그 밖은 문서 |
-| `PostToolBatch` | 없음 · 10 | `tool_calls[].tool_use_id` | `hookSpecificOutput.additionalContext` | 실측 332·333·334·337 |
-| `Notification` | `permission_prompt\|idle_prompt\|agent_needs_input` · 5 | `notification_type` | 없음 | 문서 |
-| `Stop` | 없음 · 10 | `stop_hook_active`, `last_assistant_message`(사람에게 묻는 말로 끝나는지만 계산하고 글은 어디에도 남기거나 보내지 않는다. 문자열이 아니면 턴 끝 지시는 `unknown_end`로 보류된다) | `{decision:"block", reason}` | 실측 332·333·334·337. `last_assistant_message`는 실측 334, 337에서는 질문으로 끝난 턴의 지시가 `question`으로 보류된 것에서 도출 |
+| `UserPromptSubmit` | 없음 · 10 | `prompt`(길이, 그리고 관제탑의 깨운 글이 들었으면 그 글이 이름 댄 항목 id만. 글은 보내지 않는다), `transcript_path` | `hookSpecificOutput.additionalContext` | 실측 332·333·334·337 |
+| `PreToolUse` | `^(?:Bash\|PowerShell\|Agent\|Workflow\|AskUserQuestion\|ExitPlanMode)$\|^mcp__` · 600 | `tool_name`, `tool_input`(게이트는 셸이면 `command`, 그 밖의 도구면 입력 전체의 JSON을 본다), `tool_use_id`, `cwd`, `agent_id`, `permission_mode`(낱말일 때만) | 게이트가 보는 도구(`Bash`, `PowerShell`, `Agent`, `Workflow`, `mcp__…`)에는 `hookSpecificOutput.permissionDecision`(`deny`, `ask`. `allow`는 설정 `gate.approveGrants`를 켰을 때만)과 `permissionDecisionReason`. `AskUserQuestion`·`ExitPlanMode`는 게이트에 가지 않고, `answer.questions`·`answer.plans`를 켰을 때만 답한다: 질문은 `allow`와 `updatedInput`(받은 입력에 `answers`를 더한 것), 계획 승인은 `allow`와 `updatedInput`(받은 입력에서 `allowedPrompts`를 뺀 것), 계획 거부는 `deny`와 사유. 질문과 계획 승인에는 관제탑에서 답했다는 한 줄을 `additionalContext`로, 세 답 모두에 경고 줄 `systemMessage`를 붙인다. 멈춤은 `continue: false`, `stopReason`과 `deny` | `Bash`에서 실측 332·333·334·337. `allow`는 그 효과가 실측 337이고, 훅이 `allow`를 냈다는 것은 설정과 코드에서 도출했다(아래 표). `Agent`·`Workflow`·두 답 도구에서의 발화, 답의 모양(`additionalContext`·`systemMessage`도), `continue: false`는 문서. `PowerShell`과 MCP 도구는 재지 못함 |
+| `PermissionRequest` | 없음 · 600 | `tool_name`, `tool_input`, `cwd`, `agent_id`, `permission_mode`(낱말일 때만) | `answer.permissions`를 켰을 때만 `hookSpecificOutput.decision`: 허용은 `{behavior: "allow"}`(`updatedInput`·`updatedPermissions` 없이), 거부는 `{behavior: "deny", message}`(`interrupt: true`가 붙기도 한다). 둘 다 `systemMessage`도 붙인다. `AskUserQuestion`·`ExitPlanMode`의 확인에는 답하지 않는다. 멈춤은 `{behavior: "deny", message, interrupt: true}` | Claude Code 자신의 권한 확인이 물을 때 `claude -p`에서 발화(실측 337). `decision`과 그 밖은 문서 |
+| `PostToolBatch` | 없음 · 10 | `tool_calls[].tool_use_id` | `hookSpecificOutput.additionalContext`. 멈춤은 `continue: false`와 `stopReason`(서브에이전트 안에서는 그 서브에이전트만 멈춘다) | 실측 332·333·334·337. `continue: false`는 문서 |
+| `Notification` | `permission_prompt\|idle_prompt\|agent_needs_input\|agent_completed\|elicitation_dialog\|elicitation_url_dialog\|elicitation_complete\|elicitation_response\|quota_auto_resume_fired\|quota_auto_resume_stale\|quota_auto_resume_disabled` · 5 | `notification_type`(소문자와 `_`로 된 40자 이하의 낱말일 때만). `elicitation_dialog`·`elicitation_url_dialog`는 MCP 서버의 입력 창이 열린 것, `elicitation_complete`·`elicitation_response`는 닫힌 것, `quota_auto_resume_*`는 사용 한도 뒤 스스로 이어 가기의 알림(아래 문서)으로 읽는다. `agent_completed`는 텔레메트리에 남기기만 한다 | 탭의 진행 표시만(§5. `permission_prompt`·`agent_needs_input`·`idle_prompt`) | 문서 |
+| `Stop` | 없음 · 10 | `stop_hook_active`, `last_assistant_message`(사람에게 묻는 말로 끝나는지와 SHA-256의 앞 16자(`endKey`)만 계산하고 글은 어디에도 남기거나 보내지 않는다. 문자열이 아니면 턴 끝 지시는 `unknown_end`로 보류된다) | `{decision:"block", reason}`. 멈춤은 `continue: false`와 `stopReason` | 실측 332·333·334·337. `last_assistant_message`는 실측 334, 337에서는 질문으로 끝난 턴의 지시가 `question`으로 보류된 것에서 도출. `continue: false`는 문서 |
+| `Stop`(깨우기 대기자) | 없음 · 43500, `asyncRewake: true`. 인자는 `hook Wait --hard 43500 --after Stop` | `session_id`, `agent_id`(있으면 아무것도 묻지 않고 0으로 끝난다), `last_assistant_message`(질문으로 끝나는지와 `endKey`만), `background_tasks`(길이만), `stop_hook_active`. 정책 `wake.enabled`가 꺼져 있으면(기본) 아무것도 묻지 않고 0으로 끝난다 | 깨울 때만 stderr에 깨운 글, stdout에 `centaur-wake <n>` 한 줄, 종료 코드 2. 그 밖에는 0 | 문서. 관제탑은 Claude Code가 2.1.345 이상이라고 읽힐 때만 대기자를 받는다(판이 낮거나 모르면 걸지 않는다) |
+| `Interrupt` | 없음 · 5 | `source`(`user`·`session`·`system`), `reason`(`stop`·`permission_denied`·`rewind`·`other`), `via`(`terminal`·`client`). 이 낱말 밖은 null로 남긴다 | 없음. 출력과 종료 코드는 `terminalSequence` 말고 버려진다 | 문서 |
 | `StopFailure` | 없음 · 5 | `error`(오류의 종류. 소문자와 `_`로 된 40자 이하의 낱말일 때만 텔레메트리에 남긴다. `error_details`와 `last_assistant_message`는 읽지 않는다) | 탭의 진행 표시만(§5). 출력과 종료 코드는 그것만 빼고 버려진다 | 문서 |
 | `PreCompact` | 없음 · 5 | `trigger`(`manual` \| `auto`) | 없음 | `manual`은 실측 334. `auto`는 문서 |
 | `SessionEnd` | 없음 · 2 | `reason` | 없음 | 발화는 실측 332·333·334·337. `claude -p`가 끝날 때 `reason: "other"`는 실측 333·334·337 |
@@ -270,11 +278,11 @@ GitHub MCP 서버의 PR 도구는 Claude Code에서 `mcp__github__create_pull_re
 
 ### 문서 (돌려 보지 못함)
 
-- `PermissionRequest`는 권한 프롬프트를 띄우려는 순간 발화한다. 입력에는 `permission_suggestions`도 있고 **`tool_use_id`가 없다**. `claude -p`에서 발화한 때는 위 실측표에 있다.
-- `Notification`의 `permission_prompt`는 프롬프트가 약 6초 기다린 뒤에야 발화한다. `idle_prompt`는 응답이 끝나고 약 60초 동안 입력이 없을 때, `agent_needs_input`은 터미널에 에이전트 뷰가 열려 있는 동안 백그라운드 세션이 입력을 기다리기 시작할 때 발화한다.
+- `PermissionRequest`는 권한 프롬프트를 띄우려는 순간(`claude -p`에서는 물을 수 없어 거부하려는 순간) 발화한다. 입력에는 `permission_suggestions`도 있고 **`tool_use_id`가 없다**. 그 도구가 사람의 입력을 요구하는 도구(`requiresUserInteraction`)인지 말하는 표시도 없다. 답은 `decision.behavior`의 `allow`·`deny`이고, `deny`에는 `message`와 `interrupt`(참이면 Claude를 멈춘다)를 붙인다. 종료 코드 2는 결정이 아니다. `--permission-prompt-tool`·`canUseTool` 호스트와는 함께 돌고 먼저 정한 쪽을 따른다. 이 답과 터미널의 권한 대화상자의 관계(대화상자를 막는지, 함께 뜨는지)는 문서에 없다. `claude -p`에서 발화한 때는 위 실측표에 있다. 출처: hooks.md "PermissionRequest"(2026-12-12에 읽음, 문서 판 2.1.346).
+- `Notification`의 `permission_prompt`는 프롬프트가 약 6초 기다린 뒤에야 발화한다. `idle_prompt`는 응답이 끝나고 약 60초 동안 입력이 없을 때, `agent_needs_input`은 터미널에 에이전트 뷰가 열려 있는 동안 백그라운드 세션이 입력을 기다리기 시작할 때 발화하고, 터미널 세션이 에이전트 팀 팀원의 터미널 설정 질문이나 자동 모드 분류기 요금 안내를 보이고 약 6초 동안 입력이 없을 때도 발화한다. `agent_completed`는 에이전트 뷰가 열려 있는 동안 백그라운드 세션이 끝나거나 실패할 때만 발화한다. 출처: hooks.md "Notification"(2026-12-14에 다시 읽음).
 - 서브에이전트 안에서 발화한 훅의 입력에는 `agent_type`도 붙는다(`agent_id`와 부모의 `session_id`는 위 실측표).
 - `transcript_path`의 파일은 비동기로 쓰여서, 훅이 발화한 시점에 그 턴의 최근 메시지가 아직 없을 수 있다.
-- `additionalContext`는 시스템 리마인더로 감싸여 훅이 발화한 자리에 들어간다(`UserPromptSubmit`은 프롬프트 옆, `PostToolBatch`는 도구 결과 옆). 10,000자를 넘으면 파일로 저장되고 Claude에게는 그 경로와 앞 2,000자까지의 미리보기가 간다. 문서는 이 텍스트를 사실 문장으로 쓰라고 하고, 시스템 명령처럼 쓴 텍스트는 프롬프트 주입 방어에 걸려 사용자에게 그대로 되보여질 수 있다고 적는다.
+- `additionalContext`는 시스템 리마인더로 감싸여 훅이 발화한 자리에 들어간다(`UserPromptSubmit`은 프롬프트 옆, `PreToolUse`·`PostToolBatch`는 도구 결과 옆). 10,000자를 넘으면 파일로 저장되고 Claude에게는 그 경로와 앞 2,000자까지의 미리보기가 간다. 문서는 이 텍스트를 사실 문장으로 쓰라고 하고, 시스템 명령처럼 쓴 텍스트는 프롬프트 주입 방어에 걸려 사용자에게 그대로 되보여질 수 있다고 적는다.
 - `PostToolBatch`는 배치의 모든 호출이 끝난 뒤 다음 모델 요청 전에 한 번 발화하고 매처가 없다. `PostToolUse`는 호출이 성공했을 때만 발화한다. `PermissionDenied`는 자동 모드 분류기가 거부했을 때 발화하고, 사람이 권한 대화상자에서 거부했을 때나 `PreToolUse` 훅이 막았을 때는 발화하지 않는다.
 - 여러 `PreToolUse` 훅의 결정이 다르면 `deny > defer > ask > allow`. `claude -p`에서 물어야 하는 호출은 승인해 주는 것이 없으면 거부된다.
 - 권한 모드마다 `PreToolUse`의 `permissionDecision: "ask"`가 하는 일. 문서에 있는 것: `"ask"`는 사용자에게 확인을 묻는다. 자동 모드에서는 훅의 `"ask"`가 대개 호출을 권한 프롬프트로 보내고 분류기가 정하지 않는다(보호 경로에 쓰기나 샌드박스 밖 재시도처럼 Claude Code 자신의 검사에도 걸리는 호출은 분류기가 프롬프트 전에 거부할 수 있다). `dontAsk`에서는 물을 것이 모두 거부되므로 훅의 `"ask"`도 거부가 될 것이다(문서에서 미룸). `claude -p`에서 무엇이 되는지는 위 줄과 표에 있다. 훅의 결정은 설정의 권한 규칙을 넘지 못한다: 맞는 deny 규칙은 막고, 맞는 ask 규칙은 훅이 `"allow"`나 `"ask"`를 내도 묻는다. 설정의 deny 규칙은 `bypassPermissions`에서도 막는다. 읽은 범위에서 찾지 못한 것: `bypassPermissions`(`--dangerously-skip-permissions`), `acceptEdits`, `plan`에서 훅의 `"ask"`가 어떻게 되는지, 훅의 `"deny"`가 `bypassPermissions`에서도 막는지. 문서는 `bypassPermissions`가 권한 프롬프트와 안전 검사를 끈다고 하면서, 명시한 ask 규칙과 어느 모드도 자동 허용하지 않는 동작(중요 경로의 `rm` 따위)은 여전히 묻거나 거부된다고 적는다. 출처: https://code.claude.com/docs/en/hooks, https://code.claude.com/docs/en/permissions, https://code.claude.com/docs/en/permission-modes (2026-12-07에 읽음. 뽑아낸 글로 읽었고, hooks 페이지는 `PreToolUse` 절까지만 읽었다).
@@ -283,15 +291,61 @@ GitHub MCP 서버의 PR 도구는 Claude Code에서 `mcp__github__create_pull_re
 - 시간: `timeout`은 초 단위이고 command 훅의 기본은 600초, `UserPromptSubmit`에서는 30초다. `UserPromptSubmit` 훅이 타임아웃되면 출력은 버려지고 프롬프트는 그대로 간다. `PreToolUse` 훅이 타임아웃되거나 실패해도 호출은 막히지 않고 평소 권한 흐름으로 간다(`onFailure: "block"`을 주지 않았을 때. 플러그인은 주지 않는다). `SessionEnd` 훅들은 1.5초 예산을 나눠 쓰고, 플러그인 훅의 `timeout`은 이 예산을 늘리지 않는다.
 - 종료 코드: 0 = 성공(stdout이 JSON 객체 하나일 때만 JSON으로 읽는다), 2 = 차단, 그 외 = 비차단 오류. `onFailure: "block"`으로 비차단 오류를 차단으로 바꿀 수 있다(2.1.295+).
 
+아래 글머리는 모두 2026-12-12에 읽은 문서(문서 판 2.1.346)의 것이다.
+
+- 매처는 글자에 따라 정확히 같은 이름의 목록이거나 앵커 없는 정규식이다. 낱말 문자 밖의 글자가 든 매처는 JavaScript 정규식으로 읽힌다. 그래서 `PreToolUse` 매처는 `^…$`로 앵커를 달아 `TaskCreate`·`ListAgents` 같은 이름에 걸리지 않게 했다. 출처: hooks.md "Matcher patterns".
+- 턴을 멈추는 답(`continue: false`와 `stopReason`). `PreToolUse`에서는 그 훅 뒤에 턴이 끝나지만 호출 자체는 막지 않으므로 `permissionDecision: "deny"`를 같이 낸다(권한 검사가 이미 거부한 호출에는 적용되지 않는다). `PostToolBatch`에서는 다음 모델 호출 전에 에이전트 루프를 멈추고, 이유가 경고 줄로 보이고 대화에 남는다. `PermissionRequest`는 `continue`가 아니라 `decision: {behavior: "deny", message, interrupt: true}`로 멈춘다. `Stop`에서는 `continue: false`가 다른 훅의 차단보다 먼저 턴을 끝낸다. 서브에이전트 안의 훅이 내면 그 서브에이전트만 멈춘다. `Notification`·`StopFailure`·`Interrupt`·`PreCompact` 같은 이벤트는 출력을 버린다. 출처: hooks.md "JSON output", "PostToolBatch decision control", "PermissionRequest decision control", "Exit code 2".
+- `Interrupt`는 턴이 끊길 때(Esc, 거부, 되감기) 발화하고, 2.1.335부터 있다. 그런 턴에는 `Stop`이 돌지 않는다(§5의 표). 입력의 낱말은 위 표에 있다. `source`는 사람(`user`. 누가 보냈는지 말하지 않는 요청도), 다른 세션의 Claude(`session`), 훅·플러그인·권한 확인·서비스(`system`. `interrupt: true`를 낸 `PermissionRequest` 훅도)를 가른다. 훅 입력의 공통 필드에는 Claude Code의 판이 없다. 그래서 Centaur는 판을 레지스트리나 트랜스크립트의 `version`(§1)으로 읽고, 2.1.335를 `Interrupt`의 문턱으로 둔다(`src/core/version.js`의 `INTERRUPT_MIN_CLAUDE`). 출처: hooks.md "Interrupt", 공통 입력 필드(2026-12-14에 다시 읽음).
+- `PreToolUse`는 `AskUserQuestion`·`ExitPlanMode`에도 걸리고, 그 입력에도 `tool_name`, `tool_input`, `tool_use_id`가 있다. 두 도구는 `allow`만으로는 답이 되지 않고 `updatedInput`과 함께여야 한다. 질문은 받은 `questions`를 그대로 두고 `answers`(질문 글을 열쇠로, 고른 라벨을 값으로)를 더한다. 여럿을 고르면 라벨을 `, `로 잇고, 라벨이 아닌 사람의 글(직접 쓴 답)도 값이 될 수 있다. Claude는 `answers`를 스스로 채우지 않는다. `updatedInput`은 Claude의 입력처럼 검증된다(모르는 키는 버리고, 도구가 거절하면 호출이 거부된다). 공통 출력의 `systemMessage`는 사용자에게 보이는 경고 줄이다. 출처: hooks.md "AskUserQuestion", "Tools that require user interaction", "JSON output", agent-sdk의 user-input.md "Support free-text input"과 typescript.md, changelog.
+- `ExitPlanMode`의 입력에는 Claude Code가 `plan`(마크다운)과 `planFilePath`를 넣어 준다. `allowedPrompts`는 더는 쓰이지 않지만 v2.1.205 전에는 프롬프트로 Bash 권한을 청했다. 계획 모드에서도 `ExitPlanMode`의 `allow`와 `updatedInput`은 프롬프트 없이 돈다. 승인하면 계획 전의 권한 모드로 돌아간다는 문장은 `PermissionRequest` 길의 것이고, `PreToolUse` 길에서 승인한 뒤의 모드는 문서에 없다. 훅의 길에는 대화를 비우는 선택이 없다. 자동 모드에서 스킬·명령·서브에이전트의 훅이 낸 `allow`는 무시되지만 두 도구의 `allow`와 `updatedInput`은 2.1.345부터 동작하고, 플러그인 `hooks/hooks.json`의 훅은 그 제한 밖이다. 출처: hooks.md "ExitPlanMode", hooks-guide.md "Auto-approve specific permission prompts", permissions.md "Hook approvals in plan mode"·"Hook approvals in auto mode", agent-sdk typescript.md.
+- 어떤 allow 규칙도, `PreToolUse`의 `allow`도 Claude Code가 알아본 중요 경로의 `rm`·`rmdir`을 승인하지 못한다. 중요 경로의 목록은 permission-modes.md의 "Which paths are critical", "Other targets", "The mounted drive prompt"에 있고, 상대 경로는 작업 디렉터리에서 센다. `PermissionRequest`의 `allow`가 그것을 승인하는지는 문서에 없다. 사람의 입력을 요구하는 도구의 프롬프트도 훅의 `allow`가 건너뛰지 못한다. 출처: permission-modes.md "Critical paths", hooks.md "Tools that require user interaction", permissions.md.
+- `Bash`의 입력 필드는 `command`, `timeout`, `description`, `run_in_background`, `dangerouslyDisableSandbox`다. 출처: agent-sdk typescript.md `BashInput`.
+- `asyncRewake: true`인 command 훅은 백그라운드에서 돌고, 종료 코드 2로 끝나면 Claude를 깨운다. stderr(비면 stdout)가 시스템 리마인더(사람이 보낸 메시지가 아니라 하네스가 대화에 넣는 맥락)로 Claude에게 간다. 세션이 쉬고 있어도 바로 깨운다(그냥 async 훅의 JSON 답은 다음 입력까지 기다린다). 실행마다 별도 프로세스가 생기고, 한 이벤트에 맞는 훅들은 병렬로 돈다. `asyncRewake`에는 `timeout`이 강제되고 그 최대값은 적혀 있지 않다. 시간이 다 된 훅은 취소되고 출력은 버려진다. `claude -p`는 끝날 때 아직 도는 async 훅을 죽이고 `cancelled`로 마감한다. `Interrupt`에서는 무시되고, `onFailure`는 백그라운드 훅에 효과가 없다. `Stop` 훅의 stdout이 비고 stderr에 `No such file`이나 `can't open`이 있으면 스크립트가 없는 것으로 보고 2를 비차단 오류로 읽는다. 출처: hooks.md "Command hook fields", "Limitations", "Timeouts"(2026-12-14에 다시 읽음), errors.md.
+- changelog의 `asyncRewake` 줄: 2.1.287에서 스크립트가 없는 `asyncRewake` 훅이 계속 깨우던 것을 고쳤다. 2.1.333부터 빨리 2로 끝나기를 되풀이하는 훅의 깨움은 연달아 8번에서 멈춘다(`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`). 2.1.345에서 백그라운드 훅이 조용히 실패하던 것을 고쳐, 실패가 보이고 2로 끝난 async 훅의 메시지가 Claude에게 간다. Centaur는 이 2.1.345를 깨우기의 문턱으로 둔다(`src/core/version.js`의 `WAKE_MIN_CLAUDE`).
+- 사용 한도 뒤 스스로 이어 가기: 2.1.234 이상, claude.ai 구독으로 로그인한 대화형 세션은 사용 한도로 멈추면 열린 세션에서 기다렸다가 한도가 풀릴 때 스스로 이어 간다. 기본은 켜짐이다. `autoContinueAtUsageLimit`은 관리 설정, `--settings` 플래그, 사용자 설정에서만 읽고, 그 셋이 정하지 않았는데 프로젝트나 로컬 설정이 이 키를 적으면 꺼진다. 이어 갈 때 Claude Code가 Claude에게 프롬프트를 넣고, 그 이어 감은 `UserPromptSubmit` 훅을 지난다(그 훅이 막으면 기다림이 끝난다). 알림은 `quota_auto_resume_fired`(이어 감), `quota_auto_resume_stale`(30분 넘게 잤으면 Enter를 기다림), `quota_auto_resume_disabled`(이어 가지 않고 기다림이 끝남)이고, 세 번 이어 간 뒤에는 멈춘다. Esc나 Ctrl+C로 기다림을 끊거나 이어 가지 않기를 고르면 알림이 오지 않는다. 풀림이 24시간 넘게 남았을 때(주간 한도 같은), Remote Control과 에이전트 팀 팀원 세션, 한 모델 계열의 한도에 걸렸는데 다른 계열의 모델로 도는 동안에는 스스로 기다리기 시작하지 않는다(사람이 `/rate-limit-options`에서 기다림을 고를 수 있다). `claude -p`와 백그라운드 세션에는 해당이 없다. 관제탑은 이 24시간을 스스로 이어 간다고 보는 조건으로 쓴다(`src/core/status.js`의 `AUTO_WAIT_MS`). 관제탑은 설정 파일만 읽으므로(§5의 관리 설정 파일과 같은 자리) `--settings` 플래그와 서버 관리 설정은 보지 못한다. 출처: interactive-mode.md "Wait for a usage limit to reset"·"Cancel the wait"·"Start a wait yourself", hooks.md "Notification"(셋 다 2026-12-14에 다시 읽음), settings-reference.md `autoContinueAtUsageLimit`.
+
+### 아직 재지 않은 것
+
+관제탑이 기대지만 아무도 재지 않은 Claude Code의 동작이다. 잴 단계는 `test/measure/live-claude.mjs`의 것이고, 결과가 들어오면 이 표의 줄을 실측으로 옮긴다([VERIFICATION](VERIFICATION.md#실측-시나리오)).
+
+| 무엇 | 관제탑이 그동안 하는 것 | 잴 단계 |
+|---|---|---|
+| 깨운 글이 트랜스크립트의 어느 레코드로 남는지 | 사람이 친 모양 밖의 모든 모양에서 읽는다(§2의 깨운 글이 남는 레코드, 추론) | `wake-record` |
+| 대기자의 종료 2가 쉬는 세션에 새 턴을 여는지. `claude -p`가 백그라운드 작업을 기다리는 동안에도 그런지 | 문서대로 연다고 본다 | `wake-rewake`(`-p`), `m-wake-idle`(대화형) |
+| 깨운 턴에서 `UserPromptSubmit`이 도는지, 돈다면 그 `prompt`에 깨운 글이 있는지 | 훅이 `prompt`의 깨운 글이 이름 댄 항목 id를 보내면, 넘겨준 뒤 온 그 id를 그 항목의 깨운 턴이 열린 증거로 본다. 그 밖의 `UserPromptSubmit`(사람의 것, 알림이 연 턴의 것. 위 실측표)은 모두 다른 턴의 것으로 보아, 그 뒤의 응답이나 훅 지점을 깨움의 증거로 쓰지 않는다. 그래서 깨운 턴의 `UserPromptSubmit`에 깨운 글이 없거나, 깨운 턴이 그것을 내지 않는데 그 턴의 흔적보다 사람의 프롬프트가 먼저 오면, normalize가 트랜스크립트에서 깨운 글을 읽지 못하는 한 넘긴 지시는 넘긴 지 1분(`WAKE_CONFIRM_MS`)이 지나고 세션이 다시 쉴 때 미확인으로 돌아온다 | `wake-deliver`·`m-wake-idle`이 곁에 남기는 `wokeWithPrompt`(도는지만). `prompt`에 깨운 글이 있는지는 따로 재지 않는다 |
+| `Stop` 훅이 그 턴의 마지막 답 레코드가 디스크에 쓰이기 전에 시작할 수 있는지. 문서는 훅이 발화한 때 `transcript_path`에 그 턴의 최근 메시지가 아직 없을 수 있다고 한다(위) | 걸린 때보다 새 답 레코드를 보면 대기자를 닫는데, 걸린 뒤 5초(`WAKE_SETTLE_MS`) 안에 새 턴을 여는 레코드(그 `Stop`이 답한 프롬프트는 빼고) 없이 보인 답은 그 `Stop`의 늦게 쓰인 답으로 본다 | `wake-order` |
+| 대기자의 부모 프로세스(`process.ppid`)가 Claude Code 프로세스인지 | 레지스트리의 `pid`에 견주어, 그 프로세스가 다른 세션으로 옮겨 간(`/clear`, `/resume`) 대기자를 닫는다 | `wake-ppid` |
+| 같은 `Stop`의 두 훅(병렬로 돈다)이 같은 `last_assistant_message`를 받는지 | 두 `endKey`로, 대기자가 온 `Stop`이 지시를 내줘 턴을 이어 간 그 `Stop`인지 가른다 | `wake-endkey` |
+| 43,500초의 `timeout`을 받아들이는지, 시간이 다 돼 취소된 대기자가 터미널에 실패 줄을 남기는지, 연달아 8번의 상한이 몇 분 기다렸다 2로 끝나는 대기자에도 세어지는지, stderr로 넘긴 긴 글이 잘리는지, `/clear` 뒤에 옛 대기자가 살아 있는지 | 대기자는 시간이 다 되기 전에 스스로 0으로 끝나고, 한 번에 4,500자까지만 넘기며, 사람의 프롬프트 없이 깨움이 7번 이어지면 화면이 경고한다 | `wake-long`, `wake-eight`, `m-wake-window`, `m-wake-long-idle`, `m-wake-clear` |
+| `continue: false` 뒤에 `Stop` 훅이 도는지, 레지스트리의 `idle`과 그 `Stop` 가운데 무엇이 먼저인지, 그 뒤 트랜스크립트에 무엇이 남는지, 결과 JSON의 `stop_reason` | 둘 다인 경우에 맞게 판정한다. 라이브 레지스트리 없이는 효과가 있었던 멈춤도 보통 확인하지 못한다 | `stop-batch`, `stop-pretool`, `m-stop-interactive` |
+| 관제탑의 멈춤 뒤에 `Interrupt`가 오는지, 온다면 `source: "system"`인지(문서는 `interrupt: true`를 낸 `PermissionRequest` 훅의 멈춤을 `system`이라 한다) | 멈춤이 걸려 있으면 `source`와 상관없이 그 턴을 멈춘 턴으로 본다. 그 밖에는 `source: "user"`인 것만 그렇게 본다 | `stop-permission` |
+| 프롬프트 레코드나 레지스트리의 `busy`가 `UserPromptSubmit` 훅보다 먼저 쓰이는지 | 턴 끝 보고가 닿지 않은 멈춤은 사람의 다음 프롬프트가 쉼 위에서 오면 끝낸다. 프롬프트가 먼저 쓰이면 이 규칙은 발동하지 않는다 | 따로 없음 |
+| 앵커를 단 `PreToolUse` 매처에 `Monitor`의 명령이 걸리는지, `Agent`·`Workflow` 호출에서 `PreToolUse`가 발화하는지와 그 `tool_input`의 모양, 2.1.335보다 낮은 Claude Code가 `Interrupt`를 적은 `hooks.json`을 받아들이는지 | 게이트는 셸이 아닌 도구를 입력 전체의 JSON으로 읽는다 | `brake-agent`, 무료 단계의 `claude plugin validate` |
+| 자동 모드에서도 Claude Code가 사람에게 남기는 확인(명시한 ask 규칙, 중요 경로의 `rm`, 샌드박스 밖 재시도, 보호 경로, `requiresUserInteraction` MCP 도구, 조직 커넥터의 ask)에 `PermissionRequest` 훅의 `allow`가 존중되는지 | MCP 도구 전부와 중요 경로의 `rm`으로 읽히는 지우기는 카드에 올리지 않고 터미널에 둔다 | `--manual`의 답하기 단계 |
+| `PreToolUse` 길에서 계획을 승인한 뒤의 실제 권한 모드 낱말, `PermissionRequest`의 답과 터미널 대화상자의 관계 | 계획 카드는 승인 뒤의 모드를 단정하지 않는다 | `m-answer-plan-approve`, `m-answer-permission-dialog` |
+
+### 플러그인 배포
+
+이 플러그인을 마켓플레이스로 받아 오는 길이다. 모두 2026-12-14에 code.claude.com의 plugins/cli-reference, plugins/install, plugins/org, plugins/loading, github-enterprise-server를 읽은 것이고 돌려 보지 않았다.
+
+| 사실 | 등급 |
+|---|---|
+| `claude plugin marketplace add`는 GitHub 저장소를 `owner/repo`로 받는다. `owner/repo#ref`(또는 `owner/repo@ref`)는 그 ref에 고정하고, 가지나 태그의 ref면 갱신이 그 ref의 최신 커밋까지만 간다. git URL(`https://…/<repo>.git#ref`, SSH `user@host:path#ref`), 로컬 디렉터리나 `marketplace.json` 파일, 호스팅된 JSON의 https URL도 받는다 | 문서(plugins/cli-reference, plugins/install) |
+| `owner/repo` 줄임은 언제나 github.com을 가리킨다. GitHub Enterprise Server에 둔 마켓플레이스는 전체 git URL(`https://<호스트>/<owner>/<repo>.git`)로 더한다 | 문서(github-enterprise-server) |
+| 비공개 저장소는 그 기기에 이미 있는 git 자격으로 받고 묻지 않는다. HTTPS는 자격 도우미가, SSH는 암호 없는 키와 `known_hosts`가 있어야 한다 | 문서(plugins/install) |
+| 저장소의 `.claude/settings.json`에 `extraKnownMarketplaces`와 `enabledPlugins`를 두면 그 저장소에서 일하는 사람들에게 플러그인을 권한다. `extraKnownMarketplaces`는 그 사람이 믿은 폴더에서만 든다. 대화형 세션은 작업 공간 신뢰 대화상자를 받아들인 뒤에 마켓플레이스를 등록하고, `claude -p`는 이미 대화형으로 믿었거나 `~/.claude.json`에 신뢰 표시를 둔 폴더에서만 든다. 믿지 않은 폴더에서는 말없이 무시한다(클라우드 세션은 아래 [클라우드 세션의 플러그인](#클라우드-세션의-플러그인)). 저장소의 `enabledPlugins`는 플러그인을 설치하지 않는다. 마켓플레이스가 등록된 뒤 각자 `claude plugin install <플러그인>@<마켓플레이스> --scope project`를 쳐야 하고, 그 전에는 `/plugin`의 Errors 탭에 `isn't installed here`로 끝나는 줄이 보일 수 있다. 이 설치는 클론마다 다시 하고, `--scope user`로 하면 그 사람의 모든 프로젝트에 든다. `--scope`는 명령이 쓰는 설정 파일을 정한다(`user`는 `~/.claude/settings.json`, `project`는 `.claude/settings.json`, `local`은 `.claude/settings.local.json`). 저장소를 받는 모두에게 나누려면 `--scope project`로 설치하고 `.claude/settings.json`을 커밋한다. 이렇게 저장소로 나눈 플러그인은 그 폴더를 믿은 뒤에야 실리고, 상위 폴더를 믿거나 `-p`로 도는 것으로는 모자란다 | 문서(plugins/org "Require plugins per repository", plugins/cli-reference "plugin install", plugins/loading "Find where a plugin is enabled"·"Enabled in project settings but not installed"·"Trust check and component limits for repository plugins") |
+| 관리 설정의 `strictKnownMarketplaces`(별칭 `allowedMarketplaces`)는 플러그인을 받아 올 수 있는 마켓플레이스 원천의 허용 목록이다. `[]`는 공식 마켓플레이스까지 모든 원천을 막고, `github` 원천은 언제나 github.com으로 센다. 목록에 맞지 않는 원천은 더할 수 없고, 이미 설치한 플러그인도 원천이 맞지 않으면 세션을 시작할 때 실리지 않는다. 막을 원천은 `blockedMarketplaces`에 적고, 허용 목록보다 먼저 본다. 관리 설정은 서버 관리 설정, MDM, `managed-settings.json`으로 온다 | 문서(plugins/org) |
+
 ### 플러그인 갱신
 
 설치한 플러그인의 사본이 놓이는 자리는 §1의 `plugins/cache/…`다.
 
 | 사실 | 등급 |
 |---|---|
+| 이 저장소 같은 제3자 마켓플레이스는 자동 갱신이 기본으로 꺼져 있다. `/plugin`의 Marketplaces 탭에서 켜거나 `extraKnownMarketplaces` 항목에 `"autoUpdate": true`를 둔다. 관리 설정의 항목이 이 값을 정하면 사용자는 바꾸지 못한다. 모든 플러그인을 한 번에 올리는 명령은 없다 | 문서(plugins/install, plugins/loading, plugins/org, 2026-12-14에 읽음). 돌려 보지 않았다 |
 | `claude plugin update --help`는 갱신을 적용하려면 다시 시작해야 한다고 말한다(`restart required to apply`) | 실측 337 (도움말) |
 | 실행 파일에 `Start a new session or run /reload-plugins`라는 문구가 있다 | 337 실행 파일의 문자열. 돌려 보지 않았다 |
-| 매니페스트가 `"version"`을 고정하면 그 문자열이 바뀔 때까지 갱신은 사본을 바꾸지 않는다(`<name> is already at the latest version (<version>).`). 이 플러그인은 `.claude-plugin/plugin.json`에 판을 적으므로, 판을 올린 커밋이 나가야 사용자가 새 훅을 받는다 | 문서(code.claude.com plugins/loading, 2026-12-05에 읽음) |
+| 매니페스트가 `"version"`을 고정하면 그 문자열이 바뀔 때까지 갱신은 사본을 바꾸지 않는다(`<name> is already at the latest version (<version>).`). 이 플러그인은 `.claude-plugin/plugin.json`에 판을 적으므로, 판을 올린 커밋이 나가야 사용자가 새 훅을 받는다 | 문서(code.claude.com plugins/loading, 2026-12-05에 읽고 2026-12-14에 plugins/install과 함께 다시 읽음) |
 | 열린 세션에서 `/reload-plugins`가 훅을 새 사본의 경로로 바꾼다(모니터는 세션을 다시 시작해야 한다) | 문서(같은 곳). 돌려 보지 않았다 |
 | `/reload-plugins` 뒤에 `SessionStart`가 다시 발화하는지 | 재지 못함 |
 | `claude plugin uninstall <플러그인>@<마켓플레이스>`가 한 범위(기본 `user`)에서 플러그인을 지운다. `claude plugin marketplace remove <마켓플레이스>`를 마지막 범위에서 치면 그 마켓플레이스의 캐시를 지우고 거기서 설치한 플러그인도 모두 지운다 | 문서(code.claude.com plugins/cli-reference, 2026-12-07에 읽음). 돌려 보지 않았다 |
@@ -317,13 +371,14 @@ claude.ai/code의 클라우드 세션(Anthropic이 띄우는 컨테이너)에 �
 
 | 길 | 보내는 쪽 | 조건 | 등급 |
 |---|---|---|---|
-| 훅의 컨텍스트 주입 | 세션이 훅 지점에서 실행하는 프로세스 | 컨텍스트를 받는 훅(`SessionStart`, `UserPromptSubmit`, `PostToolBatch`)이나 차단 사유를 받는 `Stop`이 발화할 때만. 턴이 끝나 쉬는 세션에서는 다음 프롬프트가 들어올 때까지 그런 훅이 발화하지 않는다 | 실측 (§3). 쉬는 세션의 한계는 문서 |
+| 훅의 컨텍스트 주입 | 세션이 훅 지점에서 실행하는 프로세스 | 컨텍스트를 받는 훅(`SessionStart`, `UserPromptSubmit`, `PostToolBatch`)이나 차단 사유를 받는 `Stop`이 발화할 때만. 턴이 끝나 쉬는 세션에서는 다음 프롬프트가 들어올 때까지 이런 훅이 발화하지 않는다. 훅 가운데 쉬는 세션에 턴을 여는 것은 다음 줄의 깨움뿐이다 | 실측 (§3). 쉬는 세션의 한계는 문서 |
+| `asyncRewake` 훅의 종료 코드 2 | 세션이 `Stop`에서 띄운 백그라운드 훅 프로세스(Centaur의 깨우기 대기자) | `Stop`으로 끝난 턴 뒤, 그 훅의 `timeout` 안. 대화형 세션, 또는 `claude -p`가 백그라운드 작업을 기다리는 동안. stderr(비면 stdout)가 시스템 리마인더로 Claude에게 가고 새 턴이 열린다. 2로 끝난 백그라운드 훅의 메시지가 Claude에게 가는 것은 2.1.345부터다 | 문서(§3). 재지 않았다(§3의 [아직 재지 않은 것](#아직-재지-않은-것)) |
 | 세션의 inbox 소켓 | 같은 머신의 다른 Claude Code 세션(`SendMessage`), 그리고 세션 자신의 자식 프로세스(훅, Bash 명령). 소켓 경로는 훅과 Bash에 `CLAUDE_CODE_MESSAGING_SOCKET`으로 주어진다 | 2.1.224 이상(네이티브 Windows는 2.1.234 이상). 턴 중이면 도구 호출 사이에, 쉬는 중이면 새 턴으로 전달된다. 다른 세션의 메시지와 자식으로 확인되지 않은 프로세스의 메시지는 수신 설정 `crossSessionInbound`(전달·보류·거부)를 거친다. 본문의 `/compact` 같은 명령은 실행되지 않는다 | 문서. 남는 레코드는 재지 못했다(§2의 `peer`는 서브에이전트의 보고에서 본 것) |
 | 채널 (`--channels`) | 세션에 붙인 MCP 서버 | 리서치 프리뷰. 세션을 `--channels`로 시작해야 하고 Anthropic 인증이 필요하다. Team·Enterprise는 조직이 켜야 한다 | 문서 |
 | `claude --resume <session> "prompt"` | 셸 | 대상이 아직 도는 백그라운드 세션이면 프롬프트가 그 세션의 다음 턴으로 가고 터미널이 그 세션에 붙는다. 입출력을 파이프로 잇거나 `--output-format json`, `--max-turns` 같은 플래그가 있으면 아무것도 보내지 않고 상태 1로 끝난다 | 문서 |
 | `claude --cloud <session-id> -p "message"` | 셸 | 클라우드 세션의 대기열에 메시지를 넣는다 | 문서 |
 
-Centaur의 지시는 이 가운데 훅 주입만 쓴다([DECISIONS](DECISIONS.md) D2).
+Centaur의 지시는 이 가운데 훅 주입과, 깨우기를 켰을 때(`wake.enabled`, 기본 꺼짐) `asyncRewake`의 깨움만 쓴다([DECISIONS](DECISIONS.md) D2, D93, D94). 닫힌 세션을 다시 여는 길은 §7의 딥 링크다.
 
 ## 5. 상태 줄과 터미널 신호
 
@@ -389,3 +444,18 @@ Centaur의 지시는 이 가운데 훅 주입만 쓴다([DECISIONS](DECISIONS.md
 | `--permission-prompts`는 2.1.259부터 있다 | 그보다 낮은 버전은 모르는 플래그로 실패해 끝날 것이다 | 문서. 실패하는 모양은 추론 |
 | `--bare`는 OAuth 토큰을 읽지 않는다 | 구독으로 로그인한 사용자는 돌릴 수 없다. 그래서 보좌 세션은 쓰지 않는다(D43) | 문서 |
 | Windows의 `claude.cmd` | Node 18.20.2·20.12.2 이후로 `.cmd`는 `shell: true` 없이 띄우면 `EINVAL`이다(CVE-2024-27980의 수정). `shell: true`에서는 빈 인자(`--tools ""`)가 따옴표 없이는 사라진다. Node 24는 `shell: true`에 인자 목록을 같이 주면 DEP0190 경고를 낸다(인자는 이스케이프 없이 이어 붙을 뿐이다). 그래서 따옴표를 친 명령줄 한 줄로 넘긴다 | Node 문서. DEP0190은 Linux의 Node 24에서 재었다(목록이면 경고, 한 줄이면 없음). Windows에서 `claude`로는 재지 못했다 |
+
+## 7. 딥 링크
+
+터미널 열기([DECISIONS](DECISIONS.md) D89)가 기대는 `claude-cli://` 링크의 사실이다. 실행 중인 세션에 말을 넣는 길(§4)이 아니라, 새 터미널에서 새 세션이나 닫힌 세션을 여는 길이다. 문서는 따로 적지 않으면 deep-links.md다(2026-12-12에 읽고 2026-12-14에 다시 읽음).
+
+| 사실 | 등급 |
+|---|---|
+| 링크의 꼴은 `claude-cli://open`과 선택 쿼리다. `q`는 프롬프트 칸에 채워 둘 글로, URL 인코딩하고 줄바꿈은 `%0A`, 최대 5,000자다. 사람이 Enter를 눌러야 간다. `cwd`는 절대 경로이고, 네트워크·UNC 경로, `..` 조각, 보이지 않는 문자나 양방향 제어 문자가 든 경로는 거절된다. 세션을 다시 여는 인자는 없다. 그래서 Centaur는 닫힌 세션을 `q`에 `/resume <id>`를 채워 연다 | 문서 |
+| 처리기는 대화형 `claude`에서 무엇이든 한 번 보내야(또는 신뢰한 폴더에서 `claude agents`) 등록된다. 자리는 Linux `$XDG_DATA_HOME/applications/claude-code-url-handler.desktop`(없으면 `~/.local/share/applications`), macOS `~/Applications/Claude Code URL Handler.app`, Windows `HKCU\Software\Classes\claude-cli`다. 설정에 `disableDeepLinkRegistration: "disable"`이 있으면 등록하지 않고, 관리 설정에 두면 사용자가 되돌릴 수 없다 | 문서 |
+| 링크가 여는 터미널: Windows는 Windows Terminal, 없으면 PowerShell, 없으면 cmd. macOS는 마지막 대화형 세션의 터미널. Linux는 `$TERMINAL`, 없으면 `x-terminal-emulator`, 없으면 흔한 터미널들 | 문서 |
+| 링크로 연 세션은 입력 칸 아래에 `Prompt from an external link`를 보인다(1,000자가 넘으면 글자 수와 끝까지 읽으라는 말도). 권한 규칙, CLAUDE.md, 작업 공간 신뢰 프롬프트는 여느 세션과 같다 | 문서 |
+| `claude --resume <id> "query"`는 프롬프트를 바로 보낸다. 채워 두기만 하는 CLI 플래그는 없다. `/resume [session]`은 세션 안에서 다른 대화를 연다. 같은 세션을 두 터미널에서 이으면 한 기록에 둘이 쓰고 메시지가 빠질 수 있다 | 문서(cli-reference.md, commands.md, sessions.md, 2026-12-12에 읽음) |
+| 이어 간 세션의 권한 모드는 잇는 길에 달렸다. 터미널에서 `-p` 없이 `claude --continue`나 `claude --resume <id>`(한 세션에만 맞는 이름도)로 이으면 세션이 끝날 때의 모드를 되살린다. 문서의 표가 예외를 둔다. 이를테면 `bypassPermissions`는 새 세션이 시작할 모드로 돌아가고, `auto`는 계정이 자동 모드의 조건을 아직 갖출 때만 되살아나고, 수동(Manual)으로 끝난 세션은 설정 파일의 `defaultMode`가 효력이 있으면 그 모드로 시작한다. `--permission-mode`나 `--dangerously-skip-permissions`는 되살린 모드를 덮는다. 세션 안의 `/resume`(인자가 있든 없든)으로 옮겨 간 대화는 지금 세션의 모드로 이어지고, 고르기 창에서 고른 세션은 같은 명령줄로 새 세션이 시작할 모드로 시작한다. 이 두 길에서 되살아나는 것은 계획 모드뿐이다(조건이 붙는다). 아직 도는 백그라운드 세션을 여는 것이면 그 세션의 모드 그대로다. 그래서 관제탑이 `q`에 `/resume <id>`를 채워 연 터미널에서는 대화가 그 새 세션의 모드로 가고, 끝날 때의 모드를 되살리는 길은 재개 명령 `claude --resume <id>`다 | 문서(sessions.md "What a resumed session restores"·"Permission mode on resume", 2026-12-14에 읽음) |
+| 관제탑이 처리기를 보는 법: 관리 설정과 사용자 설정에서 이 키를 적은 첫 파일이 `"disable"`이면 `disabled`(프로젝트 설정은 읽지 않는다). Linux·macOS는 위 파일이 있으면 `registered`, 없으면 `missing`. Windows는 `SystemRoot`의 `System32\reg.exe`로 `query HKCU\Software\Classes\claude-cli`를 2초 안에 돌려, 종료 코드 0이면 `registered`, 그 밖은 모두 `unknown`이다. `reg query`의 종료 코드 1은 키가 없는 것을 포함한 어떤 실패든 뜻하므로 없다고 말할 수 없다. 그래서 `missing`은 Linux·macOS에서만 나온다. 다른 플랫폼도 `unknown`이다 | 자리와 키는 문서. `reg query`의 종료 코드는 Windows 문서. 진짜 처리기로는 재지 않았다 |
+| 진짜 처리기가 `claude-cli://` 링크를 여는 것, Windows에서 `rundll32`로 넘긴 링크, Firefox·Safari가 등록되지 않은 스킴을 다루는 법 | 재지 않았다. 진짜 처리기로 여는 것은 실측 스크립트의 `--manual` 단계 `m-link-new`·`m-link-resume`이 잰다([VERIFICATION](VERIFICATION.md#실측-시나리오)) |

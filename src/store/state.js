@@ -22,12 +22,17 @@ const MAX_LINK_HOPS = 40;                 // as many links on the way to the pol
 export const DEFAULT_CONFIG = {
   northStar: { everyPrompts: 5, onCompact: true, onResume: true },
   directives: { midTurn: true, onStop: true, chain: 1 },                     // chain: turn-end items per human prompt, 0–8; 0 = none
-  gate: { enabled: true, timeoutSec: 120, whenUnwatched: 'ask', approveGrants: false, disable: [], extraRules: [] },
+  // waitForNotified (D90): a hidden tab with notifications on counts as watching. On, a gated command may wait out timeoutSec for nobody.
+  gate: { enabled: true, timeoutSec: 120, whenUnwatched: 'ask', waitForNotified: false, approveGrants: false, disable: [], extraRules: [] },
+  // Answering from the tower (D91): each kind is off until the human turns it on. On, a forged tower's answer takes effect too.
+  answer: { questions: false, plans: false, permissions: false, timeoutSec: 120 },
+  // Waking a resting session (D93, D94): off, as nothing measured yet; on, a waiter process stays per resting session.
+  wake: { enabled: false, windowMinutes: 60, maxSessions: 8 },
   console: { presenceMinutes: 2 },                                            // a terminal counts as watching this long after a key or focus-in
   workspace: { enabled: true, remote: false, maxFileKiB: 1024 },
   assist: { enabled: false, remote: false, model: '', maxUsdPerRun: 0.5, maxRunsPerHour: 6, timeoutSec: 120, settingSources: 'user' },
   glance: { write: true },
-  terminal: { progress: 'auto' },
+  terminal: { progress: 'auto', launch: 'auto' },                              // launch (D89): 'off' draws no link that opens a terminal
 };
 
 export const isSafeId = (id) => typeof id === 'string' && SAFE_ID.test(id) && !id.includes('..');
@@ -153,19 +158,23 @@ function endsMidLine(file) {
 // Ids that gate.disable may name. 'mcp-destructive' is accepted whether or not this build's rule table lists it.
 const KNOWN_RULE_IDS = [...new Set([...GATE_RULE_IDS, 'mcp-destructive'])];
 const SWITCHES = [['northStar', 'onCompact'], ['northStar', 'onResume'], ['directives', 'midTurn'], ['directives', 'onStop'], ['gate', 'enabled'], ['gate', 'approveGrants'],
+  ['gate', 'waitForNotified'], ['answer', 'questions'], ['answer', 'plans'], ['answer', 'permissions'], ['wake', 'enabled'],
   ['workspace', 'enabled'], ['workspace', 'remote'], ['assist', 'enabled'], ['assist', 'remote'], ['glance', 'write']];
 /** The longest time limit an assisting-session run may be given (assist.timeoutSec): what a reader that does not know a run's own waits for. */
 export const ASSIST_TIMEOUT_MAX_SEC = 600;
 // Whole numbers in a range: [section, key, least, most].
-const WHOLES = [['directives', 'chain', 0, 8], ['console', 'presenceMinutes', 0, 60], ['workspace', 'maxFileKiB', 64, 16384], ['assist', 'maxRunsPerHour', 1, 60], ['assist', 'timeoutSec', 10, ASSIST_TIMEOUT_MAX_SEC]];
+// answer.timeoutSec shares the gate's limit (the hooks are given 600 seconds) but, unlike the gate's, takes whole seconds only.
+const WHOLES = [['directives', 'chain', 0, 8], ['answer', 'timeoutSec', 1, MAX_GATE_SEC], ['wake', 'windowMinutes', 5, 720], ['wake', 'maxSessions', 1, 64],
+  ['console', 'presenceMinutes', 0, 60], ['workspace', 'maxFileKiB', 64, 16384], ['assist', 'maxRunsPerHour', 1, 60], ['assist', 'timeoutSec', 10, ASSIST_TIMEOUT_MAX_SEC]];
 // Numbers in a range: [section, key, least, most].
 const NUMBERS = [['assist', 'maxUsdPerRun', 0.01, 10]];
 // One of a few words: [section, key, words].
-const CHOICES = [['assist', 'settingSources', ['user', 'user,project', 'local']], ['terminal', 'progress', ['auto', 'off']]];
+const CHOICES = [['assist', 'settingSources', ['user', 'user,project', 'local']], ['terminal', 'progress', ['auto', 'off']], ['terminal', 'launch', ['auto', 'off']]];
 // A model name goes on the assisting session's command line: letters, digits and . [ ] _ - only; empty means Claude Code's default.
 const MODEL = /^[A-Za-z0-9.[\]_-]{0,64}$/;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const shown = (v) => { const text = JSON.stringify(v) ?? String(v); return text.length > 60 ? `${text.slice(0, 60)}…` : text; };
+// JSON prints a number too large for it (1e309, read as Infinity) as null, which the file does not hold.
+const shown = (v) => { const text = (typeof v === 'number' && !Number.isFinite(v) ? String(v) : JSON.stringify(v)) ?? String(v); return text.length > 60 ? `${text.slice(0, 60)}…` : text; };
 
 /** Why the gate could not apply a rule the user wrote, or null when it can. */
 function ruleFlaw(rule) {

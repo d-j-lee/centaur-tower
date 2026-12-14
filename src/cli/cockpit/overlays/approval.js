@@ -2,7 +2,8 @@
 // here the waiting requests come from the port, a head is replaced by the whole command as soon as it is fetched (nothing is
 // decided on a head, D41), and a decision goes to the door with the length of the command the window had on screen — the
 // whole of it for an allow, what the drawn rows covered for a deny — exactly as the window computes it. A request decided
-// elsewhere first comes back as the door says it was settled (409 not_pending with decision and decidedBy). What allow does
+// elsewhere first comes back as the door says it was settled (409 not_pending with decision and decidedBy, and — the 409
+// contract, K2 — stopped when a stop settled it, note when it was withdrawn, headless when its session is). What allow does
 // is the request's own: `grants`, the gate.approveGrants its hook read when it filed the request and will act on, so a later
 // change of the policy changes nothing here. A request that does not say (a hook of an older version) is worded from the
 // policy in force: the cockpit hands it in with every health it reads (grants()). A change takes the new words to every
@@ -16,17 +17,28 @@ import { refusalOf } from '../commands.js';
 
 /** Is this request's whole command here, or only a head of it? */
 const isWhole = (a) => typeof a?.command === 'string' && (!Number.isFinite(a.length) || a.length === a.command.length);
+/**
+ * The requests the window takes (design-answer §7, D91): the gate's — an older tower's name no kind — and Claude Code's own
+ * permission check, which it shows and decides as it does a command (the whole request on screen before an allow, D41;
+ * drawn in the exact alphabet, D50). A question and a plan are chosen and read on the page: the footer counts them there.
+ */
+const WINDOWED = new Set(['gate', 'permission']);
+const kindOf = (a) => (a?.kind === undefined || a?.kind === null ? 'gate' : a.kind);
+export const windowed = (a) => WINDOWED.has(kindOf(a));
+/** A permission check's record as the window draws it: its text is the command the window shows and measures. */
+const asCard = (a) => (a && kindOf(a) === 'permission' && typeof a.text === 'string' && typeof a.command !== 'string' ? { ...a, command: a.text } : a);
 /** Is what allow does for this request worded from the policy now? Only when the request does not say (no boolean `grants`). */
 const fromPolicy = (a) => typeof a?.grants !== 'boolean';
 
 /**
  * @param {{decide:(id:string, decision:string, o:{note:string, shownLength:number})=>Promise<any>, fetch:(id:string)=>Promise<object|null>,
- *   now:()=>number, rand?:()=>number, approveGrants?:boolean, label?:(sid:string)=>string|null, onChange?:()=>void,
- *   repaint?:()=>void, track?:(p:Promise<any>)=>Promise<any>}} o
+ *   now:()=>number, rand?:()=>number, approveGrants?:boolean, label?:(sid:string)=>string|null, headless?:(sid:string)=>boolean,
+ *   onChange?:()=>void, repaint?:()=>void, track?:(p:Promise<any>)=>Promise<any>}} o
  *   decide: the port's act (it throws a PortError on a refusal) · fetch: the whole record of a waiting request, or null ·
- *   track: lets the cockpit wait for a decision on its way (settle())
+ *   headless: whether a session is `claude -p` (its row's `headless`), for a request whose record does not say — the gate's
+ *   (F8, H8) · track: lets the cockpit wait for a decision on its way (settle())
  */
-export function createApprovalWindow({ decide, fetch, now, rand = Math.random, approveGrants = false, label = () => null, onChange = () => {}, repaint = () => {}, track = (p) => p }) {
+export function createApprovalWindow({ decide, fetch, now, rand = Math.random, approveGrants = false, label = () => null, headless = () => false, onChange = () => {}, repaint = () => {}, track = (p) => p }) {
   const whole = new Map();       // approval id → its whole record, once fetched
   const notes = new Map();       // approval id → the reason for denying it handed to the window (it keeps its own; these outlive a rebuild)
   let latest = [];
@@ -47,6 +59,8 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
         // Said as the rest of the cockpit says a refusal (refusalOf): the port's own reason in the footer's words, the
         // tower's by its code; only what came from outside is drawn exactly.
         ok: false, code: err?.code ?? null, decidedBy: err?.extra?.decidedBy ?? null, decision: err?.extra?.decision ?? null,
+        // How the door says it was settled (the 409 contract, K2): a stop's (C4), a withdrawal's note, a headless session's.
+        stopped: err?.extra?.stopped === true, note: typeof err?.extra?.note === 'string' ? err.extra.note : null, headless: err?.extra?.headless === true,
         message: err?.message ?? String(err), said: refusalOf(err, exact),
       }),
     )),
@@ -65,7 +79,9 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
     const cards = latest.map((a) => {
       const card = cardOf(a);
       const name = label(card.sessionId);
-      return { ...card, ...(name ? { label: name } : {}), ...(fromPolicy(card) ? { grants } : {}) };
+      // A request whose record does not say whether its session is headless (the gate's) takes it from the session's row (F8).
+      const bare = card.headless !== true && headless(card.sessionId) === true;
+      return { ...card, ...(name ? { label: name } : {}), ...(fromPolicy(card) ? { grants } : {}), ...(bare ? { headless: true } : {}) };
     });
     for (const id of [...notes.keys()]) if (!latest.some((a) => a.id === id)) notes.delete(id);   // as the window forgets them
     ap.cards(cards);
@@ -90,15 +106,16 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
     title: () => ap.title(),
     /**
      * The waiting requests, oldest first, as the port lists them (only those with an id: a read-only cockpit's glance
-     * entries have none and are not decided here). Resolves once every head has its whole record or is known to be gone.
+     * entries have none and are not decided here; only those the window takes: windowed()). Resolves once every head has
+     * its whole record or is known to be gone.
      */
     async load(list) {
-      latest = (Array.isArray(list) ? list : []).filter((a) => a && typeof a.id === 'string');
+      latest = (Array.isArray(list) ? list : []).filter((a) => a && typeof a.id === 'string' && windowed(a)).map(asCard);
       for (const id of [...whole.keys()]) if (!latest.some((a) => a.id === id)) whole.delete(id);
       show();
       const heads = latest.filter((a) => !isWhole(a) && !whole.has(a.id));
       if (!heads.length) return;
-      const got = await Promise.all(heads.map((a) => Promise.resolve().then(() => fetch(a.id)).catch(() => null)));
+      const got = (await Promise.all(heads.map((a) => Promise.resolve().then(() => fetch(a.id)).catch(() => null)))).map(asCard);
       let more = false;
       heads.forEach((a, i) => { if (got[i] && isWhole(got[i]) && latest.some((x) => x.id === a.id)) { whole.set(a.id, got[i]); more = true; } });
       if (more) show();

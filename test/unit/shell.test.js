@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeCommand, splitCommand, assignments, launchers, splitOut, lineOf } from '../../src/core/shell.js';
-import { gateCheck } from '../../src/core/gate.js';
+import { analyzeCommand, splitCommand, assignments, launchers, splitOut, lineOf, cutShort } from '../../src/core/shell.js';
+import { gateCheck, isGatedTool } from '../../src/core/gate.js';
 import { growth } from '../helpers.js';
 
 const cat = (cmd) => analyzeCommand(cmd, '/work/app').category;
@@ -559,6 +559,44 @@ test('what a command stood behind is told apart: the assignments (and which a la
   for (const [command, want] of rows) assert.deepEqual(read(command), want, command);
 });
 
+test('cutShort tells a line splitCommand stopped reading: text nested past its depth, or a string past its hops, that would run as commands', () => {
+  const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+  const times = (n, wrap, inner) => Array.from({ length: n }).reduce(wrap, inner);
+  const rows = [
+    // [command, shell, cut]
+    ['rm -rf build && npm test', 'posix', false],
+    [times(3, (s) => `sh -c ${q(s)}`, 'ls'), 'posix', false],                   // three strings deep: read
+    [times(4, (s) => `sh -c ${q(s)}`, 'ls'), 'posix', true],
+    [times(4, (s) => `eval ${q(s)}`, 'ls'), 'posix', true],
+    [times(4, (s) => `cmd /c ${s}`, 'dir'), 'posix', true],
+    [times(4, (s) => `pwsh -c '${s.replace(/'/g, "''")}'`, 'Get-Date'), 'powershell', true],
+    [times(3, (s) => `echo \`${s.replace(/[\\`$]/g, '\\$&')}\``, 'date'), 'posix', false],
+    [times(4, (s) => `echo \`${s.replace(/[\\`$]/g, '\\$&')}\``, 'date'), 'posix', true],
+    [`trap ${q(times(3, (s) => `sh -c ${q(s)}`, 'ls'))} EXIT`, 'posix', true],
+    [times(3, (s) => `sh -c ${q(s)}`, "cat <<< 'ls' | sh"), 'posix', true],   // a here-string piped into a shell, one string too deep
+    [times(3, (s) => `sh -c ${q(s)}`, 'cat x.sh | sh'), 'posix', false],         // … but a pipe carries no text the line holds
+    [times(16, (s) => `echo $(${s})`, 'date'), 'posix', false],                 // sixteen levels deep: read
+    [times(17, (s) => `echo $(${s})`, 'date'), 'posix', true],
+    [times(17, (s) => `echo "$(${s})"`, 'date'), 'posix', true],
+    [times(16, (s) => `( ${s} )`, 'ls'), 'posix', false],
+    [times(17, (s) => `( ${s} )`, 'ls'), 'posix', true],
+    [times(17, (s) => `{ ${s}; }`, 'ls'), 'posix', true],
+    [times(15, (s) => `echo $(${s})`, "cat <<EOF\n$(date)\nEOF\n"), 'posix', false],
+    [times(16, (s) => `echo $(${s})`, "cat <<EOF\n$(date)\nEOF\n"), 'posix', true],   // a heredoc body's own substitution
+    [times(17, (s) => `& { ${s} }`, 'Get-Date'), 'powershell', true],
+    [times(17, (s) => `(${s})`, 'Get-Date'), 'powershell', true],
+    // What is quoted or literal is no command, however deep it looks.
+    [`echo '${'$('.repeat(20)}'`, 'posix', false],
+    ['echo {a,b} "((((((((((((((((((("', 'posix', false],
+  ];
+  for (const [command, shell, cut] of rows) {
+    const segments = splitCommand(command, { shell });
+    assert.equal(cutShort(segments), cut, command);
+  }
+  assert.equal(cutShort([]), false, 'a list splitCommand did not make');
+  assert.equal(cutShort(null), false);
+});
+
 const gate = (command) => gateCheck('Bash', { command }, {})?.id ?? null;
 
 test('gate: destructive commands are caught in their common spellings', () => {
@@ -633,6 +671,23 @@ test('gate: rules can be disabled and extended from configuration, and only appl
   assert.equal(gateCheck('mcp__db__execute', { sql: 'delete from t' }, extra).id, 'mcp-write');
   assert.equal(gateCheck('Read', { file_path: 'git push -f' }, extra), null);
   assert.equal(gateCheck('Bash', { command: 'x' }, { extraRules: [{ id: 'bad', tool: 'Bash', pattern: '(' }] }), null, 'a broken user pattern never throws');
+});
+
+test('gate: the tools it sees are whole names — Bash, PowerShell, Agent, Workflow and MCP tools; never the answer tools, edits or the task list (D88)', () => {
+  const seen = ['Bash', 'PowerShell', 'Agent', 'Workflow', 'mcp__s__t', 'mcp__github__delete_repository'];
+  const unseen = ['AskUserQuestion', 'ExitPlanMode', 'TaskCreate', 'TaskUpdate', 'Task', 'ListAgents', 'SubagentHandback', 'Read', 'Write', 'Edit', 'MultiEdit',
+    'NotebookEdit', 'WebFetch', 'Agents', 'SubAgent', 'Workflows', 'BashTool', 'xmcp__s__t', 'mcp_s_t', '', null, undefined, 5, {}, ['Bash']];
+  for (const name of seen) assert.equal(isGatedTool(name), true, name);
+  for (const name of unseen) assert.equal(isGatedTool(name), false, JSON.stringify(name) ?? String(name));
+  // A policy rule that names every tool still reaches only the tools the gate sees: the answer tools are not the gate's.
+  const all = { extraRules: [{ id: 'everything', tool: '.*', pattern: '.' }] };
+  for (const name of ['AskUserQuestion', 'ExitPlanMode', 'Read', 'Edit']) assert.equal(gateCheck(name, { questions: [{ question: 'x' }], file_path: 'a' }, all), null, name);
+  for (const name of ['Agent', 'Workflow', 'mcp__s__t']) assert.equal(gateCheck(name, { prompt: 'x' }, all)?.id, 'everything', name);
+  // An agent or workflow start is read as its input's JSON, as an MCP tool's is.
+  const agents = { extraRules: [{ id: 'agent-spawn', tool: 'Agent|Workflow', pattern: '"subagent_type":"deploy', why: '배포 에이전트' }] };
+  assert.deepEqual(gateCheck('Agent', { description: 'd', prompt: 'p', subagent_type: 'deploy-bot' }, agents), { id: 'agent-spawn', why: '배포 에이전트', segment: '{"description":"d","prompt":"p","subagent_type":"deploy-bot"}' });
+  assert.equal(gateCheck('Agent', { description: 'd', prompt: 'p', subagent_type: 'reader' }, agents), null);
+  assert.equal(gateCheck('Agent', { prompt: 'git push --force' }, {}), null, 'no built-in rule reads an agent start (D15)');
 });
 
 test('gate: the verdict carries the full matching segment, not a clipped label', () => {

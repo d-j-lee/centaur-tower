@@ -10,6 +10,7 @@ import { EventEmitter } from 'node:events';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runCockpit } from '../../src/cli/cockpit/app.js';
+import { attachPort } from '../../src/cli/cockpit/port.js';
 import { runTower } from '../../src/cli/tower.js';
 import { State } from '../../src/store/state.js';
 import { UsageError } from '../../src/cli/args.js';
@@ -19,12 +20,23 @@ import { writeIntake } from '../../src/store/intake.js';
 import { cells, steady } from '../../src/cli/term.js';
 import { createScreen } from '../../src/cli/tty/screen.js';
 import { LAUNCHER_TICKET_MS } from '../../src/server/auth.js';
-import { remember } from '../../src/cli/cockpit/commands.js';
+import { remember, deliverOf, editorWhen, whatOf, refusalOf, editorWakes, openRefusal } from '../../src/cli/cockpit/commands.js';
+import { wakeState } from '../../src/core/wake.js';
 import { SETTLE_MS, CODE_QUIET_MS, CODE_MAX_MS } from '../../src/core/arming.js';
 import { readGlance } from '../../src/store/glance.js';
 import { handleHook } from '../../src/hooks/hook.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
+import { footerRows } from '../../src/cli/cockpit/footer.js';
+import { glanceOf, fleetOf } from '../../src/core/fleet.js';
 import { setLang, t } from '../../web/js/i18n.js';
+import { useManagedSettingsDir } from '../../src/store/claudeSettings.js';
 import { fake, tmpDir } from '../helpers.js';
+
+// A cockpit that hosts a tower reads Claude Code's settings for a session a usage limit stopped: its managed settings come
+// from a folder of this file's own, never this machine's (the user's: the test that has such a session gives a HOME).
+test.before(() => useManagedSettingsDir(tmpDir('centaur-managed-')));
+test.after(() => useManagedSettingsDir(null));
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI = path.join(ROOT, 'bin', 'centaur.js');
@@ -482,34 +494,43 @@ test('the cockpit\'s head says the account\'s band, what happened across the fle
   const { groupsOf } = await import('../../src/cli/groups.js');
   const { paint: painted } = await import('../../src/cli/term.js');
   const stopped = fake({ start: Date.now() - 20 * 60_000, cwd: '/work/mobile-app' }).prompt('빌드해줘').rateLimited('five_hour', Date.now() + 90 * 60_000);
-  const { cockpit, out, c, home } = await over([workedOn(), stopped]);
+  // The limited session makes the tower ask Claude Code's user settings, by this process's HOME: one of the test's own.
+  const keys = ['HOME', 'USERPROFILE', 'CLAUDE_CONFIG_DIR'];
+  const was = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  const userHome = tmpDir('centaur-userhome-');
+  Object.assign(process.env, { HOME: userHome, USERPROFILE: userHome, CLAUDE_CONFIG_DIR: path.join(userHome, '.claude') });
   try {
-    const head = shown(out.text);
-    const o = cockpit.tower.index.overview();
-    // The account's own band (no session named): the stop in the signal's words, the limit it met, the limits unknown.
-    const band = groupsOf(accountWords(o.account, c.now())).map((g) => painted(g));
-    assert.ok(band[0].startsWith('사용 한도로 멈춤 · ') || band[0].startsWith('사용 한도로 멈춤'), band.join(' | '));
-    for (const g of band) assert.ok(head.some((r) => r.includes(g)), `${g}:\n${head.join('\n')}`);
-    const bandRow = head.find((r) => r.includes(band[0]) && r.includes(band.at(-1))) ?? '';
-    assert.doesNotMatch(bandRow, /\(추정\)/, 'the account\'s band says the stop as observed');
-    // What happened since the human last looked, summed over the fleet, under its head word.
-    const since = sinceWords(o.fleetSince);
-    assert.ok(since, JSON.stringify(o.fleetSince));
-    const at = head.findIndex((r) => r.startsWith('마지막으로 본 뒤'));
-    assert.ok(at >= 0, head.join('\n'));
-    for (const g of groupsOf(since)) assert.ok(head.slice(at, at + 3).join(' ').includes(painted(g)), `${painted(g)}:\n${head.join('\n')}`);
-    assert.match(head[at], /세션 \d+개에서/);
-    assert.ok(!head.some((r) => r.includes('훅 오류')), 'the log has not grown');
-    // The hooks log an error after the tower started: said once, pointing at doctor.
-    fs.appendFileSync(path.join(home, 'hook-errors.log'), '2026-12-05T10:00:00.000Z hook failed\n');
-    const before = out.text.length;
-    await cockpit.tower.index.scan();
-    await cockpit.refresh();
-    await cockpit.refresh();
-    await cockpit.settle();
-    const grew = shown(out.text.slice(before)).filter((r) => r.includes('훅 오류 기록이 늘었습니다'));
-    assert.deepEqual(grew, ['⚠ 관제탑이 시작한 뒤 훅 오류 기록이 늘었습니다 · centaur doctor'], shown(out.text.slice(before)).join('\n'));
-  } finally { await cockpit.stop(); }
+    const { cockpit, out, c, home } = await over([workedOn(), stopped]);
+    try {
+      const head = shown(out.text);
+      const o = cockpit.tower.index.overview();
+      // The account's own band (no session named): the stop in the signal's words, the limit it met, the limits unknown.
+      const band = groupsOf(accountWords(o.account, c.now())).map((g) => painted(g));
+      assert.ok(band[0].startsWith('사용 한도로 멈춤 · ') || band[0].startsWith('사용 한도로 멈춤'), band.join(' | '));
+      for (const g of band) assert.ok(head.some((r) => r.includes(g)), `${g}:\n${head.join('\n')}`);
+      const bandRow = head.find((r) => r.includes(band[0]) && r.includes(band.at(-1))) ?? '';
+      assert.doesNotMatch(bandRow, /\(추정\)/, 'the account\'s band says the stop as observed');
+      // What happened since the human last looked, summed over the fleet, under its head word.
+      const since = sinceWords(o.fleetSince);
+      assert.ok(since, JSON.stringify(o.fleetSince));
+      const at = head.findIndex((r) => r.startsWith('마지막으로 본 뒤'));
+      assert.ok(at >= 0, head.join('\n'));
+      for (const g of groupsOf(since)) assert.ok(head.slice(at, at + 3).join(' ').includes(painted(g)), `${painted(g)}:\n${head.join('\n')}`);
+      assert.match(head[at], /세션 \d+개에서/);
+      assert.ok(!head.some((r) => r.includes('훅 오류')), 'the log has not grown');
+      // The hooks log an error after the tower started: said once, pointing at doctor.
+      fs.appendFileSync(path.join(home, 'hook-errors.log'), '2026-12-05T10:00:00.000Z hook failed\n');
+      const before = out.text.length;
+      await cockpit.tower.index.scan();
+      await cockpit.refresh();
+      await cockpit.refresh();
+      await cockpit.settle();
+      const grew = shown(out.text.slice(before)).filter((r) => r.includes('훅 오류 기록이 늘었습니다'));
+      assert.deepEqual(grew, ['⚠ 관제탑이 시작한 뒤 훅 오류 기록이 늘었습니다 · centaur doctor'], shown(out.text.slice(before)).join('\n'));
+    } finally { await cockpit.stop(); }
+  } finally {
+    for (const k of keys) { if (was[k] === undefined) delete process.env[k]; else process.env[k] = was[k]; }
+  }
 });
 
 test('the cockpit\'s head starts a line with the account\'s band: in English with a capital, as a line starts', { timeout: 30_000 }, async () => {
@@ -1107,6 +1128,36 @@ async function until(ok, ms = 5000) {
   return true;
 }
 
+test('the approval window of a running cockpit says a headless session\'s gate request is denied when nobody allows it here, and an interactive session\'s is not — whether a session is headless comes from its row, which the cockpit hands the window (F8, C-N3, V-C3a)', { timeout: 30_000 }, async () => {
+  setLang('ko');
+  for (const headless of [true, false]) {
+    const root = tmpDir('centaur-claude-');
+    const f = fake({ start: Date.now() - 20 * 60_000, cwd: '/work/proj-h' }).prompt('작업을 시작해줘').say('시작합니다.');
+    f.tool('Read', { file_path: '/work/proj-h/a.js' }, { text: 'x' });
+    if (headless) {
+      // Started by `claude -p`: its first prompt has no origin and came from the SDK (GROUND-TRUTH §2, normalize.js `headless`).
+      const first = f.records.find((r) => r.type === 'user');
+      delete first.origin;
+      Object.assign(first, { promptSource: 'sdk', turnOrigin: 'sdk' });
+    }
+    writeTree(root, [f]);
+    const rec = recording();
+    const c = clock();
+    const cockpit = await runCockpit({ root: [root], home: tmpDir('centaur-home-'), port: 0, out: terminal(140, 40), inp: keyboard(), now: c.now, tickMs: 0, lang: 'ko', env: {}, screen: rec.screen });
+    try {
+      await cockpit.settle();
+      assert.equal((await rmrf(cockpit, f.id, 'rm -rf build')).status, 201);
+      await cockpit.refresh();
+      await cockpit.settle();
+      cockpit.press(k('v', c.at(2000)));
+      await cockpit.settle();
+      cockpit.redraw();
+      assert.ok(rec.has('rm -rf build'), `the window shows the request: ${rec.last().join('\n')}`);
+      assert.equal(rec.has(t('ans.perm.headless')), headless, `${headless ? 'headless' : 'interactive'}: ${rec.last().join('\n')}`);
+    } finally { await cockpit.stop(); }
+  }
+});
+
 test('the window words allow from the request as the hook filed it: a policy change while it waits moves neither the words nor what is armed, and the hook does what the window said', { timeout: 30_000 }, async () => {
   for (const [before, after] of [[true, false], [false, true]]) {
     const rec = recording();
@@ -1637,4 +1688,460 @@ test('what a request can add to the cockpit\'s memory is capped: the oldest goes
   assert.deepEqual([...set], Array.from({ length: 10 }, (_, i) => `a${40 + i}`));
   assert.equal(remember(set, 'a49', 10), false, 'already known');
   assert.equal(set.size, 10);
+});
+
+// Row B while an editor is open says when what is written would arrive, in the page's words for the same session
+// (web/js/delivery.js, D84): the cockpit no longer says "after the next tool batch" of a session that waits on a
+// question, nor "with the next prompt" of one whose turn-end directive waits a turn more.
+const said = (pieces) => pieces.map((p) => p[1]).join('');
+test('row B: when a directive or a next prompt would arrive, by the session\'s state — the page\'s sentence, an unseen hook in yellow', () => {
+  setLang('ko');
+  const asking = { status: { state: 'needs_you', reason: 'question' }, hooked: true };
+  assert.equal(said(deliverOf('directive', 'now', asking)), t('dl.now.answer'));
+  assert.equal(said(deliverOf('next', 'turnEnd', { status: { state: 'your_turn', reason: 'turn_done' }, hooked: true, live: true })), t('dl.turnEnd.resting'));
+  assert.equal(said(deliverOf('directive', 'now', { status: { state: 'working', reason: 'busy' }, hooked: true })), t('dl.now.working'));
+  assert.equal(said(deliverOf('directive', 'now', { status: { state: 'working', reason: 'recent_activity', delegating: true }, hooked: true })), t('dl.now.agent'));
+  assert.equal(said(deliverOf('directive', 'now', { status: { state: 'your_turn', reason: 'turn_done' }, hooked: true, alive: false })), t('dl.now.closed'));
+  assert.equal(said(deliverOf('directive', 'hold', asking)), t('dl.hold'));
+  const nohook = deliverOf('directive', 'now', { status: { state: 'working', reason: 'busy' }, hooked: false });
+  assert.deepEqual(nohook.at(-1), ['yellow', t('dl.nohook')], 'no hook seen: said in the warning colour');
+  assert.equal(deliverOf('directive', 'now', asking).at(-1)[0], 'dim');
+  // The fleet's entry names the session; the tower's row says how it stands (the glance entry carries no status).
+  const entry = { id: 's1', badge: '2', label: 'shop-api', state: 'needs_you' };
+  assert.equal(said(deliverOf('directive', 'now', entry, { session: asking })), `▶2 shop-api · ${t('dl.now.answer')}`);
+  // Waking says the minutes left, from the cockpit's clock.
+  const now = Date.parse('2026-12-13T09:00:00.000Z');
+  const resting = { status: { state: 'your_turn', reason: 'turn_done' }, hooked: true, alive: true, wake: { ready: true, until: now + 3 * 60_000, ask: null } };
+  assert.equal(said(deliverOf('directive', 'now', null, { session: resting, now })), t('dl.now.wake', { min: 3 }));
+  // No row for the session (it left the tower's overview while the editor was open): how it stands is not known — the
+  // general words of each delivery time, never the no-hook alarm.
+  assert.deepEqual(deliverOf('directive', 'now', entry, { session: null, now }), [['bold', '▶2 shop-api'], ['dim', ' · '], ['dim', t('item.when.now.tip')]]);
+  assert.equal(said(deliverOf('next', 'turnEnd', entry, { session: null, now })), `▶2 shop-api · ${t('item.when.turnEnd.tip')}`);
+  assert.equal(said(deliverOf('directive', 'hold', entry, { session: null, now })), `▶2 shop-api · ${t('item.when.hold.tip')}`);
+  assert.deepEqual(deliverOf('directive', 'now', null).at(-1), ['dim', t('item.when.now.tip')], 'neither entry nor row: not known either');
+  // What is not a directive keeps its own words.
+  assert.equal(said(deliverOf('memo', null, entry)), `▶2 shop-api · ${t('ck.deliver.memo')}`);
+  assert.equal(said(deliverOf('memoAll', null, null)), t('ck.deliver.memoAll'));
+});
+
+// Waking from the cockpit (D93): the editor's row B says what the composer's line says of the same row — its wake as the
+// tower judged it (src/core/wake.js wakeState, I2: assumed on the rows until P9a merges) —, and the confirm line says the
+// send wakes the session, with the question read where the waiter's Stop asked one (D35).
+const WAKE_NOW = Date.parse('2026-12-13T09:00:00.000Z');
+const wakeRow = (o = {}) => ({ status: { state: 'your_turn', reason: 'turn_done' }, hooked: true, alive: true,
+  wake: wakeState({ policy: { wake: { enabled: true, windowMinutes: 60, maxSessions: 8 } }, hooked: true, version: '2.1.346', status: { state: 'your_turn', reason: 'turn_done' }, alive: true, now: WAKE_NOW, ...o }) });
+const POLL = { armedAt: WAKE_NOW - 60_000, until: WAKE_NOW + 10 * 60_000, lastPollAt: WAKE_NOW - 1000, endsOnQuestion: false };
+test('row B and the confirm line when waking: the composer\'s words for the same row (D46) — why it cannot be woken, that waking is off, that the send wakes it', () => {
+  setLang('ko');
+  const entry = { id: 's1', badge: '1', label: 'docs' };
+  // Ready: the minutes left; the editor's send wakes it, and the confirm line says so (with the question read when asked).
+  assert.equal(said(deliverOf('directive', 'now', null, { session: wakeRow({ waiter: POLL }), now: WAKE_NOW })), t('dl.now.wake', { min: 10 }));
+  assert.deepEqual(editorWakes({ kind: 'directive', when: 'now' }, wakeRow({ waiter: POLL })), { ack: false });
+  assert.deepEqual(editorWakes({ kind: 'next', when: 'now' }, wakeRow({ waiter: { ...POLL, endsOnQuestion: true } })), { ack: true });
+  assert.deepEqual(editorWakes({ kind: 'next', when: 'now' }, wakeRow({ waiter: { ...POLL, endsOnQuestion: null } })), { ack: true });
+  assert.equal(editorWakes({ kind: 'directive', when: 'turnEnd' }, wakeRow({ waiter: POLL })), null, 'only now is sent by waking (wake_when)');
+  assert.equal(editorWakes({ kind: 'directive', when: 'hold' }, wakeRow({ waiter: POLL })), null);
+  assert.equal(editorWakes({ kind: 'memo', when: null }, wakeRow({ waiter: POLL })), null);
+  assert.equal(editorWakes({ kind: 'directive', when: 'now' }, wakeRow()), null, 'not ready: the tower would refuse (lesson 7)');
+  assert.equal(editorWakes({ kind: 'directive', when: 'now' }, { ...wakeRow({ waiter: POLL }), hooked: false }), null);
+  assert.equal(editorWakes({ kind: 'directive', when: 'now' }, null), null);
+  assert.equal(whatOf('edit.send', { entry, editor: { kind: 'directive', when: 'now' }, session: wakeRow({ waiter: POLL }) }), t('ck.do.wake', { label: '▶1 docs' }));
+  assert.equal(whatOf('edit.send', { entry, editor: { kind: 'directive', when: 'now' }, session: wakeRow({ waiter: { ...POLL, endsOnQuestion: true } }) }), t('ck.do.wake.ack', { label: '▶1 docs' }));
+  assert.equal(whatOf('edit.send', { entry, editor: { kind: 'directive', when: 'turnEnd' }, session: wakeRow({ waiter: POLL }) }), t('ck.do.send.directive', { label: '▶1 docs', when: t('f.when.turnEnd') }));
+  // Not ready for a reason: the page's "cannot be woken" and the reason, whole (a terminal has no hover) — after where the
+  // directive goes, as the page's line has it (D84): row B's cut at its end takes it before that sentence.
+  const cannot = deliverOf('directive', 'now', entry, { session: wakeRow({ last: { outcome: 'expired' } }), now: WAKE_NOW });
+  assert.equal(said(cannot), `▶1 docs · ${t('dl.now.open')} · ${t('wake.no')}: ${t('wake.why.expired', { min: 60 })}`);
+  assert.equal(cannot.at(-1)[0], 'yellow');
+  // Off, for a session waking would reach once on (its Claude Code known to be new enough): the short words with the
+  // policy key, after the sentence; for a working one, nothing.
+  const off = { ...wakeRow(), version: '2.1.346', wake: wakeState({ policy: { wake: { enabled: false } }, hooked: true, version: '2.1.346', status: { state: 'your_turn', reason: 'turn_done' }, alive: true, now: WAKE_NOW }) };
+  assert.equal(said(deliverOf('directive', 'now', null, { session: off, now: WAKE_NOW })), `${t('dl.now.open')} · ${t('wake.why.off')}`);
+  assert.equal(said(deliverOf('directive', 'now', null, { session: { ...off, status: { state: 'working', reason: 'busy' } }, now: WAKE_NOW })), t('dl.now.working'));
+  // At the turn end or on hold, nothing about waking: the line is about another time.
+  assert.equal(said(deliverOf('directive', 'hold', null, { session: off, now: WAKE_NOW })), t('dl.hold'));
+});
+
+test('the port carries a waking send as the tower\'s route takes it (I3): wake, and ack, in the directive\'s body only where said', { timeout: 10_000 }, async () => {
+  const bodies = [];
+  const srv = http.createServer((req, res) => {
+    let text = '';
+    req.on('data', (b) => { text += b; });
+    req.on('end', () => {
+      bodies.push([req.method, req.url, JSON.parse(text || 'null')]);
+      res.writeHead(201, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+  });
+  await new Promise((resolve) => { srv.listen(0, '127.0.0.1', resolve); });
+  const port = attachPort({ base: `http://127.0.0.1:${srv.address().port}`, credential: 'c', stream: false });
+  try {
+    await port.act.directive('s1', { text: '읽었으니 깨워서', when: 'now', wake: true, ack: true });
+    await port.act.directive('s1', { text: '깨워서', when: 'now', wake: true });
+    await port.act.directive('s1', { text: '그냥', when: 'now' });
+  } finally { port.close(); srv.close(); }
+  assert.deepEqual(bodies, [
+    ['POST', '/api/sessions/s1/directives', { text: '읽었으니 깨워서', when: 'now', wake: true, ack: true }],
+    ['POST', '/api/sessions/s1/directives', { text: '깨워서', when: 'now', wake: true }],
+    ['POST', '/api/sessions/s1/directives', { text: '그냥', when: 'now' }],
+  ]);
+});
+
+test('i, words, Ctrl+S, the code on a session the tower says can be woken: the confirm line says the send wakes it, and the code sends it so — as the confirm line said, whatever the row says by then', { timeout: 30_000 }, async () => {
+  const { cockpit, c, list } = await hosting();
+  try {
+    setLang('ko');
+    const sid = list[0].id;
+    const sent = [];
+    cockpit.port.act.directive = async (id, body) => { sent.push([id, body]); return { id: `d${sent.length}`, sessionId: id, text: body.text, when: body.when, status: 'claimed', via: 'Wake', rev: 1 }; };
+    const resting = (wake) => ({ hooked: true, alive: true, status: STATUS('your_turn', 'turn_done'), wake });
+    const ready = (endsOnQuestion) => wakeState({ policy: { wake: { enabled: true, windowMinutes: 60, maxSessions: 8 } }, hooked: true, version: '2.1.346', status: { state: 'your_turn', reason: 'turn_done' }, alive: true, now: c.now(),
+      waiter: { armedAt: c.now() - 60_000, until: c.now() + 30 * 60_000, lastPollAt: c.now() - 1000, endsOnQuestion } });
+    const gone = wakeState({ policy: { wake: { enabled: true, windowMinutes: 60, maxSessions: 8 } }, hooked: true, version: '2.1.346', status: { state: 'your_turn', reason: 'turn_done' }, alive: true, now: c.now(), last: { outcome: 'expired' } });
+    const write = async (words) => {
+      cockpit.press(k('i', c.at(2000)));
+      assert.deepEqual([cockpit.view().editor?.kind, cockpit.view().editor?.when], ['directive', 'now']);
+      for (const ch of words) cockpit.press(k(ch, c.at(100), { name: ch }));
+      cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
+      assert.equal(cockpit.view().confirm?.id, 'edit.send');
+    };
+    const label = () => { const e = cockpit.view().fleet.find((x) => x.id === sid); return `▶${e.badge} ${e.label}`; };
+    // The Stop it rests after asked a question: the confirm line says it was to be read, and the code sends ack.
+    await rowAs(cockpit, sid, resting(ready(true)))();
+    await write('원장 기준으로');
+    assert.ok(cockpit.view().footer.some((r) => r.includes(t('ck.do.wake.ack', { label: label() }).slice(0, 20))), cockpit.view().footer.join('\n'));
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.deepEqual(sent, [[sid, { text: '원장 기준으로', when: 'now', wake: true, ack: true }]]);
+    assert.equal(cockpit.view().editor, null, 'sent: the editor closed');
+    // No question: wake alone. The window closes while the confirm line is open: the code sends what it confirmed.
+    await rowAs(cockpit, sid, resting(ready(false)))();
+    await write('표도 고쳐줘');
+    assert.ok(cockpit.view().footer.some((r) => r.includes(t('ck.do.wake', { label: label() }).slice(0, 12))), cockpit.view().footer.join('\n'));
+    await rowAs(cockpit, sid, resting(gone))();
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.deepEqual(sent.at(-1), [sid, { text: '표도 고쳐줘', when: 'now', wake: true }], 'the send the confirm line said: the tower refuses it if the window closed (wake_not_ready)');
+    // Not ready when the confirm line opens: an ordinary now directive, no wake.
+    await write('다음에');
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.deepEqual(sent.at(-1), [sid, { text: '다음에', when: 'now' }]);
+    assert.equal(sent.length, 3);
+  } finally { await cockpit.stop(); }
+});
+
+// t reopens a closed session in a terminal (D89) only where the page would draw its link: the one predicate
+// (web/js/deeplink.js launchWhy, lesson 7), with "same computer" known only for a cockpit that hosts the tower — an
+// attached one, even over loopback through ssh -L, cannot tell (review-truth 6).
+test('openRefusal: why t opens no terminal, in words — the page\'s predicate; a hosting cockpit on the tower\'s computer opens a closed one', () => {
+  setLang('ko');
+  const LAUNCH = { local: true, platform: 'linux', handler: 'registered', off: false };
+  const closed = { id: '11111111-aaaa-4bbb-8ccc-000000000001', cwd: '/work/app', status: { state: 'your_turn', reason: 'turn_done' }, hooked: true, alive: false, headless: false, entrypoint: 'cli' };
+  const host = { host: true, platform: 'linux' };
+  assert.equal(openRefusal(closed, LAUNCH, host), null);
+  assert.equal(openRefusal(closed, { ...LAUNCH, handler: 'unknown' }, host), null, 'a handler not known: opened all the same');
+  assert.equal(openRefusal(closed, LAUNCH, { host: false, platform: 'linux' }), t('launch.ck.attached'), 'an attached cockpit cannot tell it is the same computer');
+  assert.equal(openRefusal(closed, undefined, host), t('launch.ck.none'), 'a tower that says nothing of launching');
+  assert.equal(openRefusal({ ...closed, alive: true }, LAUNCH, host), t('launch.ck.open'));
+  assert.equal(openRefusal({ ...closed, alive: null }, LAUNCH, host), t('launch.ck.open'));
+  assert.equal(openRefusal(closed, { ...LAUNCH, off: true }, host), t('launch.why.off'));
+  assert.equal(openRefusal(closed, { ...LAUNCH, handler: 'missing' }, host), t('launch.why.missing'));
+  assert.equal(openRefusal(closed, { ...LAUNCH, handler: 'disabled' }, host), t('launch.why.disabled'));
+  assert.equal(openRefusal({ ...closed, headless: true }, LAUNCH, host), t('launch.why.headless'));
+  assert.equal(openRefusal({ ...closed, entrypoint: 'remote' }, LAUNCH, host), t('launch.why.app'));
+  assert.equal(openRefusal({ ...closed, cwd: 'relative' }, LAUNCH, host), t('launch.cwd.relative'));
+  assert.equal(openRefusal({ ...closed, id: 'a b' }, LAUNCH, host), t('launch.id.bad'));
+  assert.equal(openRefusal(null, LAUNCH, host), t('ck.noFocus'));
+  assert.equal(whatOf('session.open', { entry: { badge: '3', label: 'app' } }), t('ck.do.open', { label: '▶3 app' }));
+});
+
+test('the next-prompt editor (n) starts at now for a resting session: its turn end would wait one turn more (D84); Tab still moves it', () => {
+  for (const state of ['your_turn', 'idle']) assert.equal(editorWhen('next', { status: { state, reason: 'turn_done' } }), 'now', state);
+  for (const state of ['working', 'needs_you']) assert.equal(editorWhen('next', { status: { state, reason: 'busy' } }), 'turnEnd', state);
+  assert.equal(editorWhen('next', null), 'turnEnd', 'a session not known: the editor\'s own');
+  assert.equal(editorWhen('directive', { status: { state: 'working' } }), 'now');
+  assert.equal(editorWhen('memo', { status: { state: 'idle' } }), null);
+});
+
+test('n on a resting, hooked session: the editor opens at now, and row B says the sentence the page says; Tab to the turn end says that one', { timeout: 30_000 }, async () => {
+  const { cockpit, c, home, list } = await hosting();
+  try {
+    setLang('ko');
+    new State(home).appendEvent(list[0].id, { event: 'SessionStart', source: 'startup' });
+    await cockpit.tower.index.scan();
+    await cockpit.refresh();
+    await cockpit.settle();
+    const row = cockpit.tower.index.overview().sessions.find((r) => r.id === list[0].id);
+    assert.equal(row.hooked, true);
+    assert.ok(['your_turn', 'idle'].includes(row.status.state), `resting: ${row.status.state} ${row.status.reason}`);
+    cockpit.press(k('n', c.at(2000)));
+    assert.deepEqual([cockpit.view().editor?.kind, cockpit.view().editor?.when], ['next', 'now']);
+    const rowB = () => cockpit.view().footer[0];
+    const sentence = (key) => t(key).slice(0, 16);
+    assert.ok(rowB().includes(sentence('dl.now.unknown')), `${rowB()}\nwant: ${t('dl.now.unknown')}`);
+    cockpit.press(k('tab', c.at(300)));
+    assert.equal(cockpit.view().editor.when, 'turnEnd');
+    assert.ok(rowB().includes(sentence('dl.turnEnd.resting')), rowB());
+    cockpit.press(k('escape', c.at(300)));
+  } finally { await cockpit.stop(); }
+});
+
+/**
+ * The tower's rows with one session as a case gives it (its status, its hook, the stop the desk holds for it): the shape
+ * design-truth §4.5 gives a row (`stop`: armed, applied or null), laid over the index's own overview — a fixture for the
+ * stop until the stop routes and the desk's record are this tower's (the server wave's).
+ */
+function rowAs(cockpit, sid, over) {
+  const index = cockpit.tower.index;
+  const own = index.overview.bind(index);
+  index.overview = () => { const o = own(); return { ...o, sessions: o.sessions.map((r) => (r.id === sid ? { ...r, ...over } : r)) }; };
+  return async () => { await cockpit.refresh(); await cockpit.settle(); };
+}
+const STATUS = (state, reason) => ({ state, reason, basis: 'observed', since: Date.now() - 30_000 });
+
+test('X on the focused session: the confirm line says where the stop reaches it, the code sends it, and row C says it stands (D85)', { timeout: 30_000 }, async () => {
+  const { cockpit, c, list } = await hosting();
+  try {
+    setLang('ko');
+    const sid = list[0].id;
+    const sent = [];
+    cockpit.port.act.stop = async (id) => { sent.push(id); return { stop: { id: 'st-1', sessionId: id, status: 'armed' } }; };
+    await rowAs(cockpit, sid, { hooked: true, status: STATUS('working', 'busy'), stop: null })();
+    cockpit.press(k('X', c.at(2000)));
+    assert.equal(cockpit.view().confirm?.id, 'session.stop');
+    const label = cockpit.view().fleet[0].label;
+    const what = whatOf('session.stop', { entry: cockpit.view().fleet[0], session: { hooked: true, status: STATUS('working', 'busy') } });
+    assert.equal(what, t('ck.do.stop', { label: `▶${cockpit.view().fleet[0].badge} ${label}`, where: t('stop.where.working') }));
+    assert.ok(cockpit.view().footer.some((r) => r.includes(t('stop.where.working').slice(0, 12))), cockpit.view().footer.join('\n'));
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.deepEqual(sent, [sid], 'the stop is asked for that session, once');
+    const head = t('ck.sent.stop', { label: '\u0000' }).split('\u0000')[0];
+    assert.ok(cockpit.view().footer.some((r) => r.includes(head)), cockpit.view().footer.join('\n'));
+    // The tower's row says a stop stands: row C says so beside the live line, once the hint is gone.
+    await rowAs(cockpit, sid, { hooked: true, status: STATUS('working', 'busy'), stop: 'armed' })();
+    c.at(10_000);
+    cockpit.redraw();
+    assert.ok(cockpit.view().footer.some((r) => r.includes(t('stop.armed').slice(0, 8))), cockpit.view().footer.join('\n'));
+    await rowAs(cockpit, sid, { hooked: true, status: STATUS('working', 'busy'), stop: 'applied' })();
+    cockpit.redraw();
+    assert.ok(cockpit.view().footer.some((r) => r.includes(t('stop.applied.row').slice(0, 8))), cockpit.view().footer.join('\n'));
+    // What only the index knows of it (the row's stopNote, D85): not reaching the session is said in the row's short form
+    // of the deck's alarm — press Esc in its terminal —, armed or taken; taken by a subagent's hook only, that.
+    const rowC = () => cockpit.view().footer.join('\n');
+    for (const stop of ['armed', 'applied']) {
+      await rowAs(cockpit, sid, { hooked: true, status: STATUS('working', 'busy'), stop, stopNote: 'unreached' })();
+      cockpit.redraw();
+      assert.ok(rowC().includes(t('stop.unreached.row').slice(0, 14)), `${stop}: ${rowC()}`);
+      assert.ok(!rowC().includes(t('stop.armed').slice(0, 8)) && !rowC().includes(t('stop.applied.row').slice(0, 8)), rowC());
+    }
+    await rowAs(cockpit, sid, { hooked: true, status: STATUS('working', 'busy'), stop: 'armed', stopNote: 'agent' })();
+    cockpit.redraw();
+    assert.ok(rowC().includes(t('stop.applied.agent').slice(0, 14)), rowC());
+    assert.ok(!rowC().includes(t('stop.armed').slice(0, 8)), rowC());
+  } finally { await cockpit.stop(); }
+});
+
+test('row C says a stop that is not reaching the session as the alarm, in a short form of the deck\'s words; one asked for, taken, or taken by a subagent only, as news (D85, D46)', () => {
+  const NOW = Date.parse('2026-12-13T10:00:00Z');
+  const row = { id: 's1', label: 'shop-api', project: 'shop-api', status: { state: 'working', basis: 'observed', since: NOW - 60_000, reason: 'busy' }, attention: [], activity: { tool: null, task: null, said: null }, evidence: 'na', context: { pct: 20 } };
+  const fleet = fleetOf([glanceOf(row)], null);
+  const live = { sid: 's1', state: 'working', since: NOW - 60_000, turnStart: NOW - 60_000, phase: null, tool: null, evidence: null, context: 20, agents: { running: 0, failed: 0 }, jobs: { running: 0, unknown: 0 } };
+  const model = (stop, stopNote) => ({ fleet, focus: 's1', approvals: [], live, queued: 0, stop, stopNote, watchers: [], you: null, can: { act: true, why: null }, line: null, deliver: null });
+  const said = (stop, stopNote, cols = 220) => footerRows(model(stop, stopNote), { cols, rows: 24, now: NOW }).at(-1);
+  const pieceOf = (pieces, text) => pieces.find((p) => Array.isArray(p) && String(p[1]).startsWith(text.slice(0, 10)));
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const cases = [['armed', null, 'stop.armed'], ['applied', null, 'stop.applied.row'], ['armed', 'agent', 'stop.applied.agent'],
+      ['armed', 'unreached', 'stop.unreached.row'], ['applied', 'unreached', 'stop.unreached.row']];
+    for (const [stop, note, key] of cases) {
+      const piece = pieceOf(said(stop, note), t(key));
+      assert.ok(piece, `${lang} ${stop}/${note}: ${JSON.stringify(said(stop, note))}`);
+      assert.equal(piece[1], t(key), `${lang} ${stop}/${note}: said whole where the row has room`);
+      assert.equal(/\bred\b/.test(piece[0]), key === 'stop.unreached.row', `${lang} ${stop}/${note}: the alarm's colour only where it does not reach (${piece[0]})`);
+    }
+    // No stop standing (the row's stop null), whatever note: nothing is said of one.
+    assert.equal(pieceOf(said(null, 'unreached'), t('stop.unreached.row')), undefined);
+    // At 80 columns what a person acts on survives — Esc in its terminal — and so do the session's name and state.
+    for (const stop of ['armed', 'applied']) {
+      const text = said(stop, 'unreached', 80).map((p) => (Array.isArray(p) ? p[1] : p)).join('');
+      assert.ok(text.includes('Esc'), `${lang} ${stop} 80: ${text}`);
+      assert.ok(text.includes(t('stop.unreached.row')), `${lang} ${stop} 80: whole: ${text}`);
+      assert.ok(text.includes('shop-api') && text.includes(t('state.working')), `${lang} ${stop} 80: the name and state: ${text}`);
+    }
+  }
+  setLang('ko');
+});
+
+test('the row says what only the index knows of a stop that stands — not reaching the session, or taken by a subagent\'s hook only — and the scan that learns it says the row changed (D85)', async () => {
+  const working = (cwd) => fake({ cwd }).prompt('결제 모듈을 리팩터링해줘').tool('Read', { file_path: `${cwd}/a.js` }, { text: 'x' }).tool('Grep', { pattern: 'charge' }, { text: 'a.js' });
+  const f = working('/work/shop-api');
+  const g = working('/work/docs');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f, g]);
+  const clock = { t: Math.max(f.clock, g.clock) + 20_000 };
+  const state = new State(tmpDir('centaur-home-'), () => clock.t);
+  const desk = new Desk({ state, clock: () => clock.t });
+  const index = new Index({ roots: [root], state, desk, now: () => clock.t, isAlive: () => true });
+  await index.scan();
+  const row = (id) => index.overview().sessions.find((r) => r.id === id);
+  assert.equal(row(f.id).stopNote, null, 'no stop: nothing to say');
+  desk.armStop(f.id, { by: 'page' });
+  await index.scan();
+  assert.deepEqual([row(f.id).stop, row(f.id).stopNote], ['armed', null]);
+  // One more call to the model may be the batch already on its way; a second, and a hook point went by without the stop.
+  f.tool('Bash', { command: 'npm test' }, { text: 'ok' });
+  writeTree(root, [f, g]); clock.t = f.clock + 1000;
+  await index.scan();
+  assert.equal(row(f.id).stopNote, null);
+  f.tool('Bash', { command: 'npm run lint' }, { text: 'ok' });
+  writeTree(root, [f, g]); clock.t = f.clock + 1000;
+  assert.ok((await index.scan()).includes(f.id), 'the scan says the row changed');
+  assert.deepEqual([row(f.id).stop, row(f.id).stopNote], ['armed', 'unreached'], 'the row\'s own stop stays as it was');
+  // A subagent's hook took it, the session's has not: that, until the session's hook takes it too.
+  desk.armStop(g.id, { by: 'page' });
+  await index.scan();
+  desk.stopFor(g.id, { via: 'PostToolBatch', agentId: 'a1b2' });
+  assert.ok((await index.scan()).includes(g.id), 'the scan says the row changed');
+  assert.deepEqual([row(g.id).stop, row(g.id).stopNote], ['armed', 'agent']);
+  desk.stopFor(g.id, { via: 'PostToolBatch' });
+  await index.scan();
+  assert.deepEqual([row(g.id).stop, row(g.id).stopNote], ['applied', null]);
+});
+
+test('X where no stop can reach: the reason in the footer and no confirm line — a question in the terminal, no hook seen, nothing running (D85)', { timeout: 30_000 }, async () => {
+  const { cockpit, c, list } = await hosting();
+  try {
+    setLang('ko');
+    const sid = list[0].id;
+    let sent = 0;
+    cockpit.port.act.stop = async () => { sent += 1; return {}; };
+    const cases = [
+      [{ hooked: true, status: STATUS('needs_you', 'question') }, t('stop.where.answer')],
+      [{ hooked: false, status: STATUS('working', 'busy') }, t('stop.nohook')],
+      [{ hooked: true, status: STATUS('your_turn', 'turn_done') }, refusalOf({ code: 'nothing_to_stop' })],
+      [{ hooked: true, status: STATUS('working', 'background') }, refusalOf({ code: 'nothing_to_stop' })],
+      [{ hooked: false, status: STATUS('your_turn', 'turn_done') }, refusalOf({ code: 'nothing_to_stop' })],
+    ];
+    for (const [over, said] of cases) {
+      await rowAs(cockpit, sid, over)();
+      cockpit.press(k('X', c.at(2000)));
+      assert.equal(cockpit.view().confirm, null, `${over.status.state} ${over.status.reason}: no confirm line`);
+      assert.ok(cockpit.view().footer.some((r) => r.includes(String(said).slice(0, 14))), `${said}\n${cockpit.view().footer.join('\n')}`);
+    }
+    assert.equal(sent, 0, 'nothing was sent');
+  } finally { await cockpit.stop(); }
+});
+
+test('a cockpit that cannot act refuses X before its confirm line, as every act; a refused stop says the tower\'s reason (D85)', { timeout: 30_000 }, async () => {
+  const { cockpit, c, list } = await hosting();
+  try {
+    setLang('ko');
+    const sid = list[0].id;
+    await rowAs(cockpit, sid, { hooked: true, status: STATUS('working', 'busy'), stop: null })();
+    const refused = Object.assign(new Error('nothing to stop'), { status: 409, code: 'nothing_to_stop' });
+    cockpit.port.act.stop = async () => { throw refused; };
+    cockpit.press(k('X', c.at(2000)));
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.ok(cockpit.view().footer.some((r) => r.includes(t('ck.failed', { why: refusalOf(refused) }).slice(0, 20))), cockpit.view().footer.join('\n'));
+    // Its credential gone: X is refused at once, with why, before any confirm line.
+    Object.assign(cockpit.port.can, { act: false, why: 'revoked' });
+    cockpit.press(k('X', c.at(2000)));
+    assert.equal(cockpit.view().confirm, null, 'no confirm line');
+    assert.ok(cockpit.view().footer.some((r) => r.includes(t('ck.why.revoked.short').slice(0, 10))), cockpit.view().footer.join('\n'));
+  } finally { await cockpit.stop(); }
+});
+
+// ── answering from the tower in the cockpit (D91, D92, design-answer §7) ──────────────────────────────────────────
+test('footer row A: the window\'s requests first — a permission check among them —; questions and plans waiting are counted where they are answered, the page (ck.answer.page)', () => {
+  const NOW = Date.parse('2026-12-13T10:00:00Z');
+  const row = { id: 's1', label: 'shop-api', project: 'shop-api', status: { state: 'needs_you', basis: 'observed', since: NOW - 60_000, reason: 'question' }, attention: [], activity: { tool: null, task: null, said: null }, evidence: 'na', context: { pct: 20 } };
+  const fleet = fleetOf([glanceOf(row)], null);
+  const model = (approvals) => ({ fleet, focus: 's1', approvals, live: null, queued: 0, watchers: [], you: null, can: { act: true, why: null }, line: null, deliver: null });
+  const q = { id: 'q1', sessionId: 's1', kind: 'question', tool: 'AskUserQuestion', head: '[Colour] Which colour?', length: 40, requestedAt: NOW - 5000, deadline: NOW + 100_000 };
+  const p = { id: 'p1', sessionId: 's1', kind: 'plan', tool: 'ExitPlanMode', head: '# Plan', length: 300, requestedAt: NOW - 4000, deadline: NOW + 100_000 };
+  const r = { id: 'r1', sessionId: 's1', kind: 'permission', tool: 'Write', head: '{"file_path":"/w/a.txt"}', length: 24, requestedAt: NOW - 3000, deadline: NOW + 100_000 };
+  const g = { id: 'g1', sessionId: 's1', kind: 'gate', tool: 'Bash', rule: 'force-push', head: 'git push --force', length: 16, requestedAt: NOW - 2000, deadline: NOW + 100_000 };
+  const text = (pieces) => pieces.map((x) => (Array.isArray(x) ? x[1] : x)).join('');
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const only = text(footerRows(model([q, p]), { cols: 160, rows: 24, now: NOW })[0]);
+    assert.ok(only.includes(t('ck.answer.page', { n: 2 })), `${lang}: ${only}`);
+    assert.ok(!only.includes('Which colour?') && !only.includes(t('arm.tab', { n: 2 })), `${lang}: no question text and no window count for what the window does not take: ${only}`);
+    const mixed = text(footerRows(model([q, r, p, g]), { cols: 200, rows: 24, now: NOW })[0]);
+    assert.ok(mixed.startsWith(t('arm.tab', { n: 2 })), `${lang}: the window holds the permission check and the gate request: ${mixed}`);
+    assert.ok(mixed.includes('{"file_path":"/w/a.txt"}'), `${lang}: the first the window holds, the permission check: ${mixed}`);
+    assert.ok(mixed.includes(t('ck.answer.page', { n: 2 })), `${lang}: ${mixed}`);
+    for (const cols of [40, 60, 80, 120]) for (const row2 of footerRows(model([q, r, p, g]), { cols, rows: 24, now: NOW })) assert.ok(cells(steady(text(row2))) <= cols - 1, `${lang} ${cols}: ${text(row2)}`);
+    const gateOnly = text(footerRows(model([g]), { cols: 160, rows: 24, now: NOW })[0]);
+    assert.ok(!gateOnly.includes(t('ck.answer.page', { n: 0 }).slice(0, 6)), `${lang}: with none waiting, nothing said of them: ${gateOnly}`);
+  }
+  setLang('ko');
+});
+
+test('the cockpit\'s alarm line says answering\'s alarms in the page\'s words (D92, D46); the door\'s alarms as before, by their name', async () => {
+  const noop = () => {};
+  globalThis.window ??= { preact: { h: noop, render: noop }, htm: { bind: () => noop }, preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop } };
+  globalThis.window.addEventListener ??= noop;
+  globalThis.localStorage ??= { getItem: () => null, setItem: noop };
+  globalThis.location ??= { hash: '' };
+  globalThis.document ??= { addEventListener: noop };
+  const { alarmText } = await import('../../src/cli/cockpit/app.js');
+  const { alarmWords } = await import('../../web/js/clients.js');
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const a of [{ what: 'tower_file', pid: 4242, port: 51234 }, { what: 'foreign_answer', sessionId: 's1', kind: 'question' }, { what: 'foreign_answer', kind: 'permission' }]) {
+      assert.equal(alarmText(a), alarmWords(a), `${lang} ${a.what}: the page's words`);
+      assert.ok(!/{\w+}/.test(alarmText(a)), alarmText(a));
+    }
+    assert.equal(alarmText({ what: 'ticket_used', kind: 'page' }), 'ticket_used', `${lang}: the door's alarm by its name, as before`);
+    assert.equal(alarmText({}), 'alarm');
+  }
+  setLang('ko');
+});
+
+test('an attached cockpit prints answering\'s alarm as the tower raises it, in the page\'s words with its facts (D92, D46): the alarm handler says alarmText, not the alarm\'s name', { timeout: 30_000 }, async () => {
+  const { root } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+  // With a clock of its own (tickMs) the cockpit reads the tower's stream, where alarms come.
+  const { cockpit, out } = await attached(tower, { root, home, tickMs: 60_000, cols: 400 });
+  try {
+    setLang('ko');
+    const want = t('auth.alarm.tower_file', { pid: '4242', port: '51234' });
+    // The stream is open once the tower counts this cockpit's connection among its listeners.
+    for (let i = 0; i < 250 && !(tower.tower.clients?.() ?? 1); i += 1) await new Promise((resolve) => { setTimeout(resolve, 20); });
+    await new Promise((resolve) => { setTimeout(resolve, 200); });
+    const before = out.text.length;
+    tower.tower.broadcast('alarm', { what: 'tower_file', pid: 4242, port: 51234, at: Date.now() });
+    const said = () => shown(out.text.slice(before)).find((r) => r.includes(want));
+    for (let i = 0; i < 250 && !said(); i += 1) { await new Promise((resolve) => { setTimeout(resolve, 20); }); await cockpit.settle(); }
+    assert.ok(said(), `the alarm line in the page's words: ${shown(out.text.slice(before)).join('\n')}`);
+    assert.ok(said().includes(t('ck.alarm', { text: want })), said());
+    assert.ok(!shown(out.text.slice(before)).some((r) => r.includes(t('ck.alarm', { text: 'tower_file' }))), 'never the alarm\'s bare name');
+  } finally { await cockpit.stop(); await tower.stop(); }
+});
+
+test('refusalOf: a wake the tower would not take now is said by the reason it gave, as the page says it (I3, D46) — the row\'s figure where the row says the same reason', () => {
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const notReady = (why) => ({ status: 409, code: 'wake_not_ready', message: 'this session cannot be woken right now', extra: { code: 'wake_not_ready', why } });
+    assert.equal(refusalOf(notReady('lost')), t('wake.why.lost'), lang);
+    assert.equal(refusalOf(notReady('stopping')), t('wake.why.stopping'));
+    assert.notEqual(refusalOf(notReady('lost')), t('err.code.wake_not_ready'), 'not the list of guesses the code alone allows');
+    // A reason whose words carry a figure: the row's, where the row says it; else the tower's code.
+    assert.equal(refusalOf(notReady('expired'), String, { wake: { why: 'expired', vars: { min: 60 } } }), t('wake.why.expired', { min: 60 }));
+    assert.equal(refusalOf(notReady('expired')), t('err.code.wake_not_ready'));
+    assert.equal(refusalOf(notReady('a_word_from_later')), t('err.code.wake_not_ready'));
+    // The port's own reason still comes first.
+    assert.equal(refusalOf({ why: 'unreachable', message: 'x', extra: { why: 'lost' }, code: 'wake_not_ready' }), t('ck.why.unreachable.short'));
+  }
+  setLang('ko');
 });

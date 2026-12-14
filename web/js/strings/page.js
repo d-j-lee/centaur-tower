@@ -1,6 +1,6 @@
-// Strings of the page package: the shell (width classes, rail, key sheet, connections), the band (heads, countdown, the
-// trace of a request given back), the deck's header, meta strip and info sheet, and the Flow and Reports tabs.
-// Korean is the source language; English mirrors it key for key.
+// Strings of the page package: the shell (width classes, head, rail, key sheet, connections), the empty rack and the
+// briefing's health lines, the band (heads, countdown, the trace of a request given back), the deck's header, meta strip
+// and info sheet, and the Flow and Reports tabs. Korean is the source language; English mirrors it key for key.
 export const ko = {
   'pg.loading': '불러오는 중…', 'pg.copy': '복사', 'pg.copy.failed': '복사하지 못했습니다 — 직접 선택해 복사하세요',
   'pg.nav.jobs': '작업', 'pg.nav.clients': '연결',
@@ -38,6 +38,7 @@ export const ko = {
   'pg.ap.left': '{t} 남음', 'pg.ap.deadline': '이 시간이 지나면 요청은 터미널의 권한 프롬프트로 돌아갑니다', 'pg.ap.more': '그 밖의 요청 {n}개', 'pg.ap.by': '({by})',
   'pg.ap.north.first': '첫 프롬프트', 'pg.ap.north.human': '직접 고정',
   'pg.keys.h': '키보드', 'pg.keys.p': '어느 키도 결정하지 않습니다. 허용·거부는 버튼으로만 합니다. 한글 입력 상태에서도 같은 자리의 키로 동작합니다.',
+  'pg.keys.view': '밝기와 얼굴은 머리의 보기(◑)에서 바꿉니다.', 'pg.keys.view.snap': '밝기는 머리의 보기(◑)에서 바꿉니다.',
   'brief.away.headless': '보는 사람이 없으면 헤드리스 세션의 승인은 거부가 됩니다.', 'brief.away.notify': '알림이 꺼져 있습니다.',
   'pg.read.h': '화면 읽는 법',
   'pg.read.zone.needs_you': '사람이 답해야 계속할 수 있습니다.', 'pg.read.zone.working': '일하고 있습니다.',
@@ -52,10 +53,9 @@ export const ko = {
   'pg.read.context': '스트립 아래 가장자리의 3px 선(981–1599px)이나 표식 곁의 막대(1600px 이상, 561–980px)는 컨텍스트를 쓴 몫입니다. 70%부터 곁에 숫자가 붙고(1200–1599px에서도. 981–1199px에는 없습니다), 80%부터 주황, 92%부터 빨강입니다. 몇 %인지는 마우스를 올리면 나옵니다. 560px 이하에서는 스트립에 없고 덱에 있습니다.',
   'pg.read.directive': '전달을 기다리는 지시. 560px 이하에서는 스트립에 없고 덱의 지시 칸에 있습니다.',
   'pg.read.wake': '사람이 치지 않은 턴(자동 턴)은 무엇이 깨웠는지를 기호로 답니다. 브리핑의 "마지막으로 본 뒤" 줄, 덱의 탭 곁, 흐름 탭에 나옵니다. ✓는 검사가 통과했다는 뜻이 아닙니다.',
-  'pg.faces.h': '얼굴', 'pg.faces': '얼굴 보이기',
-  'pg.faces.p': '세션의 이름 · 제목 · 북극성 · 브랜치 · 프로젝트와 세션이 자란 정도(바뀐 파일 · 에이전트 · 할 일의 수)에서 읽은 일의 갈래를 얼굴로 그립니다. 창이 980px보다 넓으면 덱 머리의 이름 앞에, 1920px 이상이면 스트립의 흐린 제목 줄 앞에도 섭니다(덱을 연 동안에는 그 줄과 함께 빠집니다). [리뷰] · #review 같은 표지가 없으면 갈래는 추정이고(마우스를 올리면 "(추정)"), 표정은 화면이 말한 상태를 따를 뿐 새 신호가 아니며, 움직이지 않습니다. 이 브라우저에만 남습니다.',
-  'cast.role.build': '대규모 개발', 'cast.role.quick': '간단한 대응', 'cast.role.review': '검증 · 리뷰', 'cast.role.recover': '디버그 · 복구',
-  'cast.role.secure': '보안 · 비밀', 'cast.role.relay': '전달 · 대기', 'cast.role.assist': '비서 · 마무리', 'cast.role.scout': '스카우트 관리',
+  'pg.read.face': '스트립 왼쪽 띠의 동그란 그림(1200px 이상, 덱 머리에는 981px 이상)은 그 세션의 일 갈래 얼굴입니다. 마우스를 올리면 갈래가 보이고, [리뷰] · #review 같은 표지가 없으면 (추정)입니다. 표정은 그 스트립의 상태를 비출 뿐 새 신호가 아니며, 움직이지 않습니다.',
+  'cast.role.build': '대규모 개발', 'cast.role.quick': '간단한 대응', 'cast.role.review': '리뷰 · 교차 점검', 'cast.role.recover': '디버그 · 복구',
+  'cast.role.secure': '보안 · 비밀', 'cast.role.relay': '중계 · 정기 작업', 'cast.role.assist': '비서 · 마무리', 'cast.role.scout': '스카우트 관리',
   'cast.role.care': '환경개선', 'cast.role.play': '가벼운 시도 · 자유주제', 'cast.role.misc': '기타',
   'pg.key.search': '검색', 'pg.key.esc': '이 덱에서 레일 치우기 → 브리핑으로', 'pg.key.urgent': '가장 급한 세션', 'pg.key.unseen': '다음 확인 안 한 보고', 'pg.key.seen': '보고를 확인함으로 표시', 'pg.key.timeline': '타임라인', 'pg.key.next': '다음 세션', 'pg.key.prev': '이전 세션', 'pg.key.keys': '이 목록',
   'pg.key.rail': '오른쪽 레일 열기·닫기', 'pg.key.tabs': '덱의 탭 (흐름 · 보고 · 작업 공간 · 명령 · 에이전트·작업 · 할 일)', 'pg.key.turnPrev': '이전 턴', 'pg.key.turnNext': '다음 턴',
@@ -69,7 +69,7 @@ export const ko = {
   'flow.kind.d.prompt': '프롬프트', 'flow.kind.d.steer': '방향 전환', 'flow.kind.d.directive': '지시', 'flow.kind.d.queued': '턴 끝 프롬프트', 'flow.kind.d.compact': '압축',
   'flow.kind.d.question': '질문', 'flow.kind.d.plan': '계획', 'flow.kind.d.approval': '승인 요청', 'flow.kind.d.north': '북극성',
   'flow.kind.d.push': '푸시', 'flow.kind.d.pr': 'PR', 'flow.push.to': '→ {remote}', 'flow.push.force': '강제', 'flow.push.times': '{n}번', 'flow.pr.opened': '열림', 'flow.pr.merged': '합침',
-  'flow.ap.allow': '허용함', 'flow.ap.deny': '거부함', 'flow.ap.withdrawn': '터미널로 돌아감', 'flow.ap.passed': '관제탑이 결정하지 않음', 'flow.ap.expired': '시간 지남',
+  'flow.ap.allow': '허용함', 'flow.ap.deny': '거부함', 'flow.ap.withdrawn': '터미널로 돌아감', 'flow.ap.passed': '관제탑이 결정하지 않음', 'flow.ap.expired': '시간 지남', 'flow.ap.expired.headless': '시간 지나 끝남(물을 터미널 없음)',
   'flow.out.delivered': '전달됨', 'flow.out.claimed': '전달 중', 'flow.out.answered': '답함', 'flow.out.approved': '승인함', 'flow.out.rejected': '거절함', 'flow.out.open': '답 없음',
   'flow.ledger.none': '이 세션에서 내린 결정이 아직 없습니다.', 'flow.goto': '턴 {n}로',
   'flow.inTurn': '이 턴에서', 'flow.inTurn.files': '바꾼 파일', 'flow.inTurn.checks': '검사', 'flow.inTurn.decisions': '결정', 'flow.elsewhere': '다른 곳에서',
@@ -85,6 +85,15 @@ export const ko = {
   // The head's word while the stream is open but the tower answers nothing: it agrees with the offline banner.
   'live.unanswered': '응답 없음',
   'g.cost.record': '대화 기록', 'g.cost.record.tip': 'Claude Code가 트랜스크립트에 남긴 추정치입니다. 남긴 그때의 값입니다',
+  // The empty rack's line ({cmd}: the command, drawn as code), and the lines on what the tower reads: the connection sheet's
+  // (cl.health.h), and the briefing's where the human has something to do about them (D100).
+  'empty.p': 'Claude Code를 실행하면 여기에 스트립이 생깁니다. 먼저 둘러보려면 {cmd}를 실행하세요.',
+  'cl.health.h': '이 관제탑이 읽는 곳',
+  'health.watch': '감시 중', 'health.sessions': '세션 {n}개 · 보관 {a}개', 'health.hooks': '훅이 보인 세션 {n}개', 'health.drift': '포맷 드리프트: 모르는 레코드 종류 {kinds}', 'health.nodrift': '포맷 드리프트 없음',
+  'health.archived': '보관 {a}개',
+  'health.noroot': 'projects 디렉터리가 없습니다', 'health.errors': '읽지 못한 세션 {n}개', 'health.records': '해석하지 못한 레코드 {n}개. 그 세션의 요약에 빠진 것이 있을 수 있습니다.',
+  // A directive handed to a wake (C25): inferred, never "delivered" (P4).
+  'flow.out.woken': '깨움(추정)', 'flow.out.unconfirmed': '깨움 확인 못 함',
 };
 export const en = {
   'pg.loading': 'Loading…', 'pg.copy': 'Copy', 'pg.copy.failed': 'Could not copy — select it and copy by hand',
@@ -123,6 +132,7 @@ export const en = {
   'pg.ap.left': '{t} left', 'pg.ap.deadline': 'After this the request goes back to the permission prompt in the terminal', 'pg.ap.more': '{n} more request(s)', 'pg.ap.by': '({by})',
   'pg.ap.north.first': 'first prompt', 'pg.ap.north.human': 'pinned',
   'pg.keys.h': 'Keyboard', 'pg.keys.p': 'No key decides anything: allow and deny are buttons only. With a Korean input method on, the keys work by their place.',
+  'pg.keys.view': 'Brightness and faces are in the header\'s View (◑).', 'pg.keys.view.snap': 'Brightness is in the header\'s View (◑).',
   'brief.away.headless': 'While nobody watches, a headless session\'s approvals end up denied.', 'brief.away.notify': 'Notifications are off.',
   'pg.read.h': 'Reading the screen',
   'pg.read.zone.needs_you': 'It cannot go on until you answer.', 'pg.read.zone.working': 'It is at work.',
@@ -137,10 +147,9 @@ export const en = {
   'pg.read.context': 'The 3px line along a strip\'s bottom edge (981–1599px), or the bar beside its marks (1600px and up, 561–980px), is the share of the context in use. From 70% a figure stands beside the marks (at 1200–1599px too; not at 981–1199px), from 80% it is orange, from 92% red. Hover for the percentage. At 560px and below it is not on the strip but in the deck.',
   'pg.read.directive': 'A directive waiting to be delivered. At 560px and below it is not on the strip but in the deck\'s directive box.',
   'pg.read.wake': 'A turn nobody typed (an automatic turn) carries a glyph for what woke it, in the briefing\'s "Since you last looked" line, beside the deck\'s tabs and in the Flow tab. ✓ does not mean a check passed.',
-  'pg.faces.h': 'Faces', 'pg.faces': 'Show faces',
-  'pg.faces.p': 'Draws a face for the kind of work read from the session\'s name, title, north star, branch and project, and how far it grew (its changed files, agents and tasks): before the name in the deck\'s head on windows wider than 980 px, and from 1920 px also before each strip\'s dim title line (it leaves with that line while a deck is open). Without a tag such as [review] or #review the kind is a guess (hover: "(inferred)"); the expression follows the state the screen shows and is never a new signal; it does not move. Kept in this browser only.',
-  'cast.role.build': 'Big build', 'cast.role.quick': 'Quick reply', 'cast.role.review': 'Review & verify', 'cast.role.recover': 'Debug & recover',
-  'cast.role.secure': 'Security & secrets', 'cast.role.relay': 'Relay & wait', 'cast.role.assist': 'Secretary & wrap-up', 'cast.role.scout': 'Scouting',
+  'pg.read.face': 'The round picture in a strip\'s left band (from 1200 px; in the deck\'s head from 981 px) is the face of the session\'s kind of work. Hover to see the kind; without a tag such as [review] or #review it is (inferred). Its expression mirrors the strip\'s state, is never a new signal, and does not move.',
+  'cast.role.build': 'Big build', 'cast.role.quick': 'Quick reply', 'cast.role.review': 'Review & second look', 'cast.role.recover': 'Debug & recover',
+  'cast.role.secure': 'Security & secrets', 'cast.role.relay': 'Relay & routine runs', 'cast.role.assist': 'Secretary & wrap-up', 'cast.role.scout': 'Scouting',
   'cast.role.care': 'Workspace care', 'cast.role.play': 'Light try · free topic', 'cast.role.misc': 'Other',
   'pg.key.search': 'Search', 'pg.key.esc': 'Put the rail away on this deck → back to the briefing', 'pg.key.urgent': 'The most urgent session', 'pg.key.unseen': 'The next report not yet reviewed', 'pg.key.seen': 'Mark the report as reviewed', 'pg.key.timeline': 'Timeline', 'pg.key.next': 'Next session', 'pg.key.prev': 'Previous session', 'pg.key.keys': 'This list',
   'pg.key.rail': 'Open or close the rail', 'pg.key.tabs': 'The deck\'s tabs (Flow · Reports · Workspace · Commands · Agents & jobs · Tasks)', 'pg.key.turnPrev': 'Previous turn', 'pg.key.turnNext': 'Next turn',
@@ -154,7 +163,7 @@ export const en = {
   'flow.kind.d.prompt': 'Prompt', 'flow.kind.d.steer': 'Steer', 'flow.kind.d.directive': 'Directive', 'flow.kind.d.queued': 'Turn-end prompt', 'flow.kind.d.compact': 'Compaction',
   'flow.kind.d.question': 'Question', 'flow.kind.d.plan': 'Plan', 'flow.kind.d.approval': 'Approval request', 'flow.kind.d.north': 'North star',
   'flow.kind.d.push': 'Push', 'flow.kind.d.pr': 'PR', 'flow.push.to': '→ {remote}', 'flow.push.force': 'forced', 'flow.push.times': '{n} times', 'flow.pr.opened': 'opened', 'flow.pr.merged': 'merged',
-  'flow.ap.allow': 'allowed', 'flow.ap.deny': 'denied', 'flow.ap.withdrawn': 'back to the terminal', 'flow.ap.passed': 'not decided at the tower', 'flow.ap.expired': 'timed out',
+  'flow.ap.allow': 'allowed', 'flow.ap.deny': 'denied', 'flow.ap.withdrawn': 'back to the terminal', 'flow.ap.passed': 'not decided at the tower', 'flow.ap.expired': 'timed out', 'flow.ap.expired.headless': 'timed out, ended (no terminal to ask)',
   'flow.out.delivered': 'delivered', 'flow.out.claimed': 'delivering', 'flow.out.answered': 'answered', 'flow.out.approved': 'approved', 'flow.out.rejected': 'rejected', 'flow.out.open': 'unanswered',
   'flow.ledger.none': 'Nothing has been decided in this session yet.', 'flow.goto': 'to turn {n}',
   'flow.inTurn': 'In this turn', 'flow.inTurn.files': 'Files changed', 'flow.inTurn.checks': 'Checks', 'flow.inTurn.decisions': 'Decisions', 'flow.elsewhere': 'elsewhere',
@@ -166,4 +175,10 @@ export const en = {
   'cmd.verify.held': 'Checks in the latest: {n}', 'cmd.failed.held': 'Failed in the latest: {n}',
   'live.unanswered': 'Not answering',
   'g.cost.record': 'transcript', 'g.cost.record.tip': 'The estimate Claude Code wrote into the transcript, as of when it wrote it',
+  'empty.p': 'Start Claude Code and its strip appears here. To look around first, run {cmd}.',
+  'cl.health.h': 'What this tower reads',
+  'health.watch': 'Watching', 'health.sessions': '{n} session(s) · {a} archived', 'health.hooks': '{n} session(s) where hooks were seen', 'health.drift': 'Format drift: unknown record kinds {kinds}', 'health.nodrift': 'No format drift',
+  'health.archived': '{a} archived',
+  'health.noroot': 'no projects directory here', 'health.errors': '{n} session(s) could not be read', 'health.records': '{n} record(s) could not be interpreted. Something may be missing from the summaries of those sessions.',
+  'flow.out.woken': 'woken (inferred)', 'flow.out.unconfirmed': 'wake not confirmed',
 };

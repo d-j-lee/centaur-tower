@@ -22,7 +22,7 @@ import { fitHints } from '../../src/cli/cockpit/hints.js';
 import { newMemory, observe } from '../../src/core/feed.js';
 import { linesOf } from '../../src/cli/lines.js';
 import { buildStory } from '../../src/core/story.js';
-import { decisionsOf, liteOf } from '../../src/core/flow.js';
+import { decisionsOf, liteOf, stopOutcome } from '../../src/core/flow.js';
 import { evidenceFor } from '../../src/core/evidence.js';
 import { sectionsOf, answerRows } from '../../src/cli/brief.js';
 import { runCockpit } from '../../src/cli/cockpit/app.js';
@@ -525,6 +525,62 @@ test('flow: r reads the selected turn\'s raw records through the port, d lists t
   fits(w.rows({ cols: 60, rows: 18 }), 60, 'decisions 60');
 });
 
+test('flow: d in a headless session says a request given back was denied, as the page\'s ledger does (D84, D46)', async () => {
+  const f = flowSession();
+  const decided = {
+    headless: true,
+    approvalsDecided: [{ id: 'ap1', head: 'git push --force origin main', decision: 'withdrawn', note: 'timeout', requestedAt: T0 + 5_000, decidedAt: T0 + 65_000 },
+      { id: 'ap3', head: 'git push -f origin hotfix', decision: 'withdrawn', note: 'passed', requestedAt: T0 + 7_500, decidedAt: T0 + 7_500 },
+      { id: 'ap4', head: 'npm publish', decision: 'expired', requestedAt: T0 + 8_000, decidedAt: T0 + 128_000 }],
+  };
+  const w = await open('overlay.flow', rig({ detail: detailOf(f, decided) }));
+  w.win.key(key('d'));
+  const decisions = w.draw().join('\n');
+  assert.match(decisions, /승인 요청 git push --force origin main · 거부됨\(헤드리스\)/);
+  assert.doesNotMatch(decisions, /터미널로 돌아감/, 'nobody sits at a headless session\'s terminal');
+  // One the gate stepped aside from was never given back: it says so, headless or not.
+  assert.match(decisions, /승인 요청 git push -f origin hotfix · 관제탑이 결정하지 않음/);
+  // One that expired ended with no terminal to ask, in the page ledger's words — as the watch line and the away recap
+  // say it (D46): never "timed out", which is an interactive session's handing back.
+  assert.ok(decisions.includes(`승인 요청 npm publish · ${t('flow.ap.expired.headless')}`), decisions);
+  assert.ok(!decisions.includes(`npm publish · ${t('flow.ap.expired')}`), decisions);
+  assert.match(decisions, /npm publish · 시간 지나 끝남\(물을 터미널 없음\)/);
+});
+
+test('flow: d words an answer request as the page\'s ledger does — a permission check by its kind, a question the tower answered as such, one nobody answered at the tower as such (K7, ENDED, K5, D46)', async () => {
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('색을 골라줘')
+    .tool('AskUserQuestion', { questions: [{ question: 'Which colour?', header: 'Colour', options: [{ label: 'Red' }, { label: 'Blue' }], multiSelect: false }] }, { text: 'Red' });
+  f.end('빨강으로 했습니다.');
+  const use = f.records.flatMap((r) => r.message?.content ?? []).find((b) => b?.type === 'tool_use' && b.name === 'AskUserQuestion');
+  // The story's row of that call carries its id, as the flow core reads it (src/core/flow.js decisionsOf: via 'tower').
+  const story = buildStory(load(f));
+  for (const turn of story.turns) for (const p of turn.phases ?? []) for (const step of p.steps ?? []) for (const item of step.items ?? []) if (item.name === 'AskUserQuestion') item.id = use.id;
+  const ask = { kind: 'question', tool: 'AskUserQuestion', toolUseId: use.id, decision: 'answer', applied: true, decidedBy: 'page', requestedAt: T0 + 1_000, decidedAt: T0 + 2_000, text: 'Which colour?', head: 'Which colour?' };
+  const perm = (id, o) => ({ id, kind: 'permission', tool: 'Bash', requestedAt: T0 + 3_000, decidedAt: T0 + 4_000, ...o });
+  const decided = (headless) => ({
+    story, headless,
+    approvalsDecided: [{ id: 'q1', ...ask }, perm('p1', { decision: 'allow', applied: true, decidedBy: 'page', head: 'rm -rf build', text: 'rm -rf build' }),
+      perm('p2', { decision: 'withdrawn', note: 'ended', head: 'npm publish', text: 'npm publish' }),
+      perm('p3', { decision: 'withdrawn', note: 'elsewhere', head: 'git tag v1', text: 'git tag v1' })],
+  });
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const headless of [false, true]) {
+      const w = await open('overlay.flow', rig({ detail: detailOf(f, decided(headless)) }));
+      w.win.key(key('d'));
+      const shown = w.draw().join('\n');
+      const tag = `${lang}${headless ? ', headless' : ''}: ${shown}`;
+      assert.ok(shown.includes(`${t('flow.kind.d.question')} Which colour? · ${t('flow.ap.answer')}`), `a question the tower answered says so (AT_TOWER): ${tag}`);
+      assert.ok(shown.includes(`${t('flow.kind.d.permission')} rm -rf build · ${t('flow.ap.allow')}`), `a permission check is named as one (kindWord): ${tag}`);
+      assert.ok(!shown.includes(`${t('flow.kind.d.approval')} rm -rf build`), tag);
+      assert.ok(shown.includes(`${t('flow.kind.d.permission')} npm publish · ${t('f.ans.unanswered')} — ${t('f.ans.ended')}`), `its session ended first, headless or not: ${tag}`);
+      if (headless) assert.ok(shown.includes(`git tag v1 · ${t('f.ans.unanswered')} — ${t('f.ans.elsewhere.headless')}`), `settled as the headless session went on: no terminal, no denial: ${tag}`);
+      else assert.ok(shown.includes(`git tag v1 · ${t('flow.ap.withdrawn')} — ${t('pg.gaveBack.elsewhere')}`), tag);
+    }
+  }
+  setLang('ko');
+});
+
 test('flow: d lists what left the machine — the pushes and the pull requests — from the detail\'s commands and links, as the page\'s ledger does (C2, D46)', async () => {
   const f = fake({ start: T0, cwd: '/work/shop' }).prompt('환불 고쳐서 올려')
     .tool('Bash', { command: 'git push origin fix/refund' }, { text: '' })
@@ -584,6 +640,72 @@ test('queue: grouped by when it is delivered, turn-end items in sending order, h
   assert.doesNotMatch(rows.join('\n'), /heldWhy|question|chain/, 'a code is never the reason shown');
   assert.deepEqual(r.calls.filter(([n]) => n === 'memos').map(([, s]) => s).sort(), [SID, '*'].sort());
   for (const [cols, h] of [[80, 23], [120, 39]]) fits(w.rows({ cols, rows: h }), cols, `queue ${cols}`);
+});
+
+test('queue: an item handed to a wake says woken (inferred, C25) among what ended — never delivered (P4) —, and one not confirmed stands with the open ones', async () => {
+  const handed = [
+    { id: 'w1', sessionId: SID, text: '깨워서 보낸 것', when: 'now', status: 'woken', via: 'Wake', rev: 3, queuedAt: NOW - 70_000, claimedAt: NOW - 65_000 },
+    { id: 'w2', sessionId: SID, text: '확인 못 한 깨움', when: 'now', status: 'unconfirmed', via: 'Wake', rev: 4, queuedAt: NOW - 60_000, claimedAt: NOW - 59_000 },
+  ];
+  const r = rig({ detail: detailOf(fake({ start: T0 }).prompt('x'), { directives: handed }), memos: MEMOS });
+  const w = await open('overlay.queue', r);
+  const rows = w.draw();
+  const at = (s) => rows.findIndex((x) => x.includes(s));
+  assert.match(rows[at('깨워서 보낸 것')], /깨움\(추정\)/);
+  assert.doesNotMatch(rows[at('깨워서 보낸 것')], /전달됨/);
+  assert.match(rows[at('확인 못 한 깨움')], /깨움 확인 못 함/);
+  assert.ok(at('확인 못 한 깨움') < at('최근에 끝난 것') && at('최근에 끝난 것') < at('깨워서 보낸 것'), rows.join('\n'));
+  // The one not confirmed is the human's, as the desk lets it be (EDITABLE): withdrawn with Del, or queued again with t —
+  // each after the confirm code, with the revision the window saw. The woken one has gone: nothing to change.
+  select(w, '확인 못 한 깨움');
+  w.win.key(key('delete'));
+  await r.settle();
+  assert.deepEqual(r.acts().at(-1), ['cancelDirective', SID, 'w2', 4]);
+  w.win.key(key('t'));
+  await r.settle();
+  assert.deepEqual(r.acts().at(-1), ['editDirective', SID, 'w2', { when: 'turnEnd', rev: 4 }]);
+  select(w, '깨워서 보낸 것');
+  w.win.key(key('delete'));
+  await r.settle();
+  assert.equal(r.acts().length, 2, 'a woken item is not withdrawn');
+  assert.match(w.draw().join('\n'), /깨움\(추정\)/);
+});
+
+test('queue and flow: a directive a wake waiter holds is waking — the composer\'s, the watch\'s and the rail\'s word —, never "on its way" or "delivering" (D46, D93)', async () => {
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    try {
+      const items = [
+        { id: 'k1', sessionId: SID, text: '깨우는 중인 것', when: 'now', status: 'claimed', via: 'Wake', rev: 2, queuedAt: NOW - 60_000, claimedAt: NOW - 50_000 },
+        { id: 'k2', sessionId: SID, text: '훅이 가져간 것', when: 'now', status: 'claimed', via: 'PostToolBatch', rev: 2, queuedAt: NOW - 40_000, claimedAt: NOW - 30_000 },
+      ];
+      const r = rig({ detail: detailOf(fake({ start: T0 }).prompt('x'), { directives: items }), memos: MEMOS });
+      const q = await open('overlay.queue', r);
+      const rows = q.draw();
+      const at = (s) => rows.findIndex((x) => x.includes(s));
+      // The status word, not the watch's line: '깨우는 중' in Korean as everywhere, a lowercase word in English that sits
+      // in the row's status slot and in the refusal's {status} as the other statuses do (dir.waking).
+      assert.ok(rows[at('깨우는 중인 것')].includes(t('dir.waking')), `${lang} queue: ${rows[at('깨우는 중인 것')]}`);
+      assert.ok(!rows[at('깨우는 중인 것')].includes('Waking the session'), `${lang} queue: not the watch's sentence`);
+      assert.ok(!rows[at('깨우는 중인 것')].includes(t('ov.q.st.claimed')), `${lang} queue: not "on its way"`);
+      assert.ok(rows[at('훅이 가져간 것')].includes(t('ov.q.st.claimed')), `${lang} queue: a hook point's claim as before`);
+      // Not editable while a waiter holds it: the refusal names it by the same word.
+      select(q, '깨우는 중인 것');
+      q.win.key(key('t'));
+      await r.settle();
+      assert.ok(q.draw().join('\n').includes(t('ov.q.cant.edit', { status: t('dir.waking') })), q.draw().join('\n'));
+      assert.ok(q.draw().join('\n').includes(lang === 'ko' ? '깨우는 중 항목은 바꿀 수 없습니다' : 'An item that is waking cannot be changed'), q.draw().join('\n'));
+      const f = await open('overlay.flow', rig({ detail: detailOf(fake({ start: T0 }).prompt('x').end('y'), { directives: items }) }));
+      f.draw();
+      f.win.key(key('d'));
+      const ledger = f.draw();
+      const row = ledger.find((x) => x.includes('깨우는 중인 것'));
+      assert.ok(row?.includes(` · ${t('dir.waking')}`), `${lang} flow: ${row}`);
+      assert.ok(!row.includes('Waking the session'), `${lang} flow: an outcome word like 'delivering', not the watch's sentence`);
+      assert.ok(!row.includes(t('flow.out.claimed')), `${lang} flow: not "delivering"`);
+      assert.ok(ledger.find((x) => x.includes('훅이 가져간 것'))?.includes(` · ${t('flow.out.claimed')}`), `${lang} flow: a hook point's claim as before`);
+    } finally { setLang('ko'); }
+  }
 });
 
 test('queue: t, r, Del and c each act only after the confirm code, with the revision the window saw', async () => {
@@ -2283,4 +2405,110 @@ test('cockpit: the sessions list picks a Korean label an IME commits with its En
       }
     } finally { await cockpit.stop(); }
   }
+});
+
+test('flow: d lists the human\'s stop with what became of it, in the words of the page\'s ledger (D85, D46)', async () => {
+  const f = flowSession();
+  const base = { id: 'stp_1', sessionId: SID, by: 'human', requestedAt: T0 + 5_000, appliedAt: T0 + 6_000, appliedVia: 'PostToolBatch', agentHits: 0, endedAt: T0 + 7_000, unreached: false, awaiting: false };
+  const shown = async (stop) => {
+    const r = rig({ detail: detailOf(f, { stop: { ...stop, outcome: stopOutcome(stop) } }) });
+    const w = await open('overlay.flow', r);
+    w.win.key(key('d'));
+    return w.draw().join('\n');
+  };
+  const via = t('f.via.PostToolBatch');
+  const stopped = await shown({ ...base, status: 'ended', endedBy: 'stop', seenAt: T0 + 7_500 });
+  assert.ok(stopped.includes(`${t('flow.kind.d.stop')}`) && stopped.includes(t('flow.stopped', { via })), stopped);
+  const unseen = await shown({ ...base, status: 'ended', endedBy: 'prompt', seenAt: null });
+  assert.ok(unseen.includes(t('stop.ended.unconfirmed')), unseen);
+  assert.ok(!unseen.includes(t('flow.stopped.plain')), 'no claim that the tower stopped the turn');
+  assert.doesNotMatch(stopped + unseen, /\bstopped\b|unconfirmed|PostToolBatch/);
+  // A subagent's hook took it and the session's own turn reached no hook point of its own in fifteen minutes: that, as the
+  // page's ledger says it — never "no hook point came; withdrawn" (D46).
+  const ran = { ...base, appliedAt: null, appliedVia: null, agentHits: 1, status: 'expired', endedAt: T0 + 5_000 + 15 * 60_000 };
+  const w = await open('overlay.flow', rig({ detail: detailOf(f, { stop: { ...ran, outcome: stopOutcome(ran) } }) }));
+  w.win.key(key('d'));
+  const agentRanOut = w.draw({ cols: 220, rows: 39 }).join('\n');
+  assert.ok(agentRanOut.includes(t('stop.expired.agent')), agentRanOut);
+  assert.ok(!agentRanOut.includes(t('stop.expired')), agentRanOut);
+});
+
+// ── the approval window and answering from the tower (D91, design-answer §7) ──────────────────────────────────────
+// The window takes Claude Code's own permission check as it takes a gate request — the same arming, the whole request on
+// screen before an allow, drawn in the exact alphabet — and says it in its own words; a question and a plan are not in
+// it (they are chosen and read on the page). The heads and records are in the shape design-answer §5.1 gives them (the
+// server package of this wave builds them).
+const { createApprovalWindow } = await import('../../src/cli/cockpit/overlays/approval.js');
+const { renderApproval } = await import('../../src/cli/tty/approve.js');
+const AP = NOW;
+const apHeads = () => [
+  { id: 'g1', sessionId: SID, kind: 'gate', tool: 'Bash', rule: 'force-push', head: 'git push --force', length: 16, lines: 1, requestedAt: AP, deadline: AP + 120_000, grants: false },
+  { id: 'q1', sessionId: SID, kind: 'question', tool: 'AskUserQuestion', head: '[Colour] Which colour?', length: 40, lines: 3, questions: 1, requestedAt: AP + 1, deadline: AP + 120_000 },
+  { id: 'p1', sessionId: SID, kind: 'plan', tool: 'ExitPlanMode', head: '# Plan', length: 300, lines: 9, requestedAt: AP + 2, deadline: AP + 120_000 },
+  { id: 'r1', sessionId: SID, kind: 'permission', tool: 'Write', head: '{"file_path":"/w/a.txt"}', length: 24, lines: 1, again: true, requestedAt: AP + 3, deadline: AP + 120_000 },
+];
+const apWhole = {
+  g1: { ...apHeads()[0], command: 'git push --force', segment: 'git push --force', why: '', cwd: '/w', decision: null },
+  r1: { ...apHeads()[3], text: '{"file_path":"/w/a.txt"}', length: 24, cwd: '/w', decision: null },
+};
+const toCommand = (win, at) => win.key({ name: '', text: '', at }, { kind: 'command', id: 'approve.next' });
+
+test('the approval window takes a permission check as a gate request, whole before allow, in its own words; questions and plans are not in it (D91)', async () => {
+  setLang('ko');
+  const fetched = [];
+  const win = createApprovalWindow({ decide: async () => ({}), fetch: async (id) => { fetched.push(id); return apWhole[id] ?? null; }, now: () => AP + 1000, label: () => 'shop-api' });
+  await win.load(apHeads());
+  assert.equal(win.count(), 2, 'the gate request and the permission check');
+  assert.deepEqual(fetched.sort(), ['g1', 'r1'], 'a question\'s or a plan\'s record is never asked for here');
+  win.open(AP + 1000);
+  const gate = plain(win.render({ cols: 100, rows: 30 }));
+  assert.ok(gate.some((r) => r.startsWith(t('arm.rule', { rule: 'force-push' }))), gate.join('\n'));
+  toCommand(win, AP + 1100);
+  assert.equal(win.current()?.id, 'r1');
+  const rows = plain(win.render({ cols: 100, rows: 30 }));
+  const all = rows.join('\n');
+  assert.ok(rows.some((r) => r.startsWith(t('arm.kind.permission'))), `the rule's row names Claude Code's check: ${all}`);
+  assert.ok(all.includes(t('arm.permission.allow')), 'what an allow does: this one call');
+  assert.ok(all.includes(t('arm.permission.again')), 'the same call the gate just allowed (again)');
+  assert.ok(all.includes('{"file_path":"/w/a.txt"}'), 'the whole request, as Claude Code would run it');
+  assert.ok(!all.includes(t('approval.restrict')) && !all.includes(t('arm.grants')) && !rows.some((r) => r.startsWith(t('arm.rule', { rule: '' }).trim())), `no gate words: ${all}`);
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const cols of [40, 60, 80]) for (const r of win.render({ cols, rows: 24 })) assert.ok(cells(text(r)) <= cols - 1, `${lang} ${cols}: ${text(r)}`);
+  }
+  setLang('ko');
+});
+
+test('a permission check decided on the page first is said as decided elsewhere, a handback in its words; the window\'s own decision on one is allow, with the whole request shown, after the pause and the code', async () => {
+  setLang('ko');
+  const card = { ...apWhole.r1, command: apWhole.r1.text, kind: 'permission' };
+  const back = plain(renderApproval({ ...card, decision: 'handback', decidedBy: 'page' }, { now: AP }, { cols: 100, rows: 24 }).rows).join('\n');
+  assert.ok(back.includes(t('arm.elsewhere', { decision: t('arm.decision.handback'), by: 'page' })), back);
+  const { newKeys, step } = await import('../../src/core/keymap.js');
+  const { CODE_QUIET_MS } = await import('../../src/core/arming.js');
+  const calls = [];
+  let clock = AP + 1000;
+  const win = createApprovalWindow({ decide: async (...args) => { calls.push(args); return {}; }, fetch: async (id) => apWhole[id] ?? null, now: () => clock, rand: () => 0.5 });
+  await win.load([apHeads()[3]]);
+  let keys = newKeys({ rand: () => 0.5 });
+  const size = { cols: 100, rows: 30 };
+  const press = (c) => {
+    const r = step(keys, { name: c, text: c, ctrl: false, meta: false, shift: false, at: clock, burst: false, paste: false, escape: false, hangul: null, latin: null }, { now: clock, mode: 'overlay', overlay: 'approval', armed: win.armed() });
+    keys = r.s;
+    const res = win.key({ name: c, text: c, at: clock }, r.out);
+    win.render(size);
+    return res;
+  };
+  win.open(clock);
+  win.render(size);
+  clock += 2000;
+  win.render(size);
+  assert.equal(press('a').armed, 'allow', 'the whole request was on screen: allow arms');
+  clock += CODE_QUIET_MS + 200;
+  win.render(size);
+  const { code } = win.state();
+  assert.match(String(code), /^\d+$/);
+  for (const c of String(code)) { clock += 300; press(c); }
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.deepEqual(calls, [['r1', 'allow', { note: '', shownLength: apWhole.r1.text.length }]]);
 });

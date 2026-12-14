@@ -52,7 +52,19 @@ const DJ = () => tree({
   'dist/public/marks/notes.txt': 'not a mark\n',
   'dist/public/extra.js': 'export const x = 1;\n',
   'dist/cast/cast.test.js': 'test\n',
+  'dist/terminal/ansi.json': '{"mosi":{"dark":{"name":"dj 모시 어둠"}}}\n',
+  'dist/terminal/windows-terminal/dj-assets.json': '{"schemes":[{"name":"dj 모시 어둠"}]}\n',
+  'dist/terminal/windows-terminal/mosi-dark.json': '{"name":"dj 모시 어둠"}\n',
+  'dist/terminal/faces.json': '{"faces":{"dudeo":{"face":"(o_o)"}}}\n',
+  'dist/terminal/statusline.mjs': 'export {};\n',
 });
+/** The terminal's materials, as a sync always brings them: the 16 colours, the Windows Terminal fragment, the one-line faces. */
+const TERMINAL = [
+  'dist/terminal/ansi.json → web/dj/terminal/ansi.json',
+  'dist/terminal/windows-terminal/dj-assets.json → web/dj/terminal/dj-assets.json',
+  'dist/terminal/faces.json → web/dj/terminal/faces.json',
+];
+const TERMINAL_TO = ['web/dj/terminal/ansi.json', 'web/dj/terminal/dj-assets.json', 'web/dj/terminal/faces.json'];
 /** A tower checkout as far as the sync writes it: its own web/dj/README.md, and whatever an earlier sync left. */
 const TOWER = (extra = {}) => tree({ 'web/dj/README.md': '# 관제탑이 쓴 글\n', 'web/styles.css': ':root { --board: #e2e6e0; }\n', ...extra }, 'centaur-djsync-tower-');
 
@@ -75,11 +87,12 @@ test('hashOf: sha256 of the content, a text file\'s CRLF read as LF (a Windows c
   assert.notEqual(hashOf('web/cast/marks/alarm.png', PNG), sha(Buffer.from(PNG.toString('latin1').replace('\r\n', '\n'), 'latin1')));
 });
 
-test('planOf: the theme\'s bridge as web/dj/theme.css; with faces, the kit\'s code, its README and every bust and mark picture under web/cast at the same path — no full-size pictures, nothing else', () => {
+test('planOf: the theme\'s bridge as web/dj/theme.css, then always the terminal\'s three materials under web/dj/terminal (D99); with faces, the kit\'s code, its README and every bust and mark picture under web/cast at the same path — no full-size pictures, nothing else', () => {
   const dj = DJ();
-  assert.deepEqual(planOf(dj, { theme: 'mosi', faces: false }), [{ from: 'dist/bridges/centaur-tower/mosi.css', to: 'web/dj/theme.css' }]);
+  assert.deepEqual(planOf(dj, { theme: 'mosi', faces: false }).map((p) => `${p.from} → ${p.to}`), ['dist/bridges/centaur-tower/mosi.css → web/dj/theme.css', ...TERMINAL]);
   assert.deepEqual(planOf(dj, { theme: 'jjok', faces: true }).map((p) => `${p.from} → ${p.to}`), [
     'dist/bridges/centaur-tower/jjok.css → web/dj/theme.css',
+    ...TERMINAL,
     'dist/public/README.md → web/cast/README.md',
     'dist/public/cast.css → web/cast/cast.css',
     'dist/public/cast.js → web/cast/cast.js',
@@ -103,26 +116,33 @@ test('themeProblems: a bridge sets custom properties in the tower\'s three root 
   assert.match(themeProblems(':root { --a: 1;')[0], /does not read as CSS/);
 });
 
-test('sync: copies the theme, writes SOURCE.json (commit, CHANGELOG version, theme, faces, each file\'s hash by sorted path) and keeps the tower\'s own README', () => {
+test('sync: copies the theme and the terminal\'s materials, writes SOURCE.json (commit, CHANGELOG version, theme, faces, each file\'s hash by sorted path) and keeps the tower\'s own README', () => {
   const dj = DJ();
   const root = TOWER();
   const out = sync({ dj, root, theme: 'mosi', faces: false, state: CLEAN });
   assert.equal(fs.readFileSync(path.join(root, 'web/dj/theme.css'), 'utf8'), THEME('#f6f3ed'));
   const source = JSON.parse(fs.readFileSync(path.join(root, 'web/dj/SOURCE.json'), 'utf8'));
+  const body = (rel) => fs.readFileSync(path.join(dj, rel));
   assert.deepEqual(source, {
     from: 'dj-assets', commit: COMMIT, version: 'v0.6.2', theme: 'mosi', faces: false,
     hash: source.hash,
-    files: { 'web/dj/theme.css': hashOf('web/dj/theme.css', Buffer.from(THEME('#f6f3ed'))) },
+    files: {
+      'web/dj/terminal/ansi.json': hashOf('web/dj/terminal/ansi.json', body('dist/terminal/ansi.json')),
+      'web/dj/terminal/dj-assets.json': hashOf('web/dj/terminal/dj-assets.json', body('dist/terminal/windows-terminal/dj-assets.json')),
+      'web/dj/terminal/faces.json': hashOf('web/dj/terminal/faces.json', body('dist/terminal/faces.json')),
+      'web/dj/theme.css': hashOf('web/dj/theme.css', Buffer.from(THEME('#f6f3ed'))),
+    },
   });
   assert.match(source.hash, /sha256/);
   assert.equal(fs.readFileSync(path.join(root, 'web/dj/README.md'), 'utf8'), '# 관제탑이 쓴 글\n');
-  assert.deepEqual(out.written, ['web/dj/theme.css']);
-  assert.deepEqual(files(root, 'web/dj'), ['web/dj/README.md', 'web/dj/SOURCE.json', 'web/dj/theme.css']);
+  assert.deepEqual(out.written, ['web/dj/theme.css', ...TERMINAL_TO]);
+  assert.deepEqual(files(root, 'web/dj'), ['web/dj/README.md', 'web/dj/SOURCE.json', ...TERMINAL_TO, 'web/dj/theme.css']);
+  for (const [i, to] of TERMINAL_TO.entries()) assert.deepEqual(fs.readFileSync(path.join(root, to)), body(TERMINAL[i].split(' → ')[0]), `${to} byte for byte`);
 });
 
 test('sync --faces: every listed file lands under web/cast byte for byte; a file of an earlier sync no longer listed goes, and without --faces web/cast goes whole', () => {
   const dj = DJ();
-  const root = TOWER({ 'web/cast/old/bust/gone.png': PNG, 'web/cast/cast.js': 'stale\n', 'web/dj/stray.css': 'x\n' });
+  const root = TOWER({ 'web/cast/old/bust/gone.png': PNG, 'web/cast/cast.js': 'stale\n', 'web/dj/stray.css': 'x\n', 'web/dj/terminal/mosi-dark.json': 'x\n' });
   const out = sync({ dj, root, theme: 'jjok', faces: true, state: CLEAN });
   assert.deepEqual(files(root, 'web/cast'), [
     'web/cast/README.md', 'web/cast/cast.css', 'web/cast/cast.js', 'web/cast/cast.json',
@@ -131,18 +151,18 @@ test('sync --faces: every listed file lands under web/cast byte for byte; a file
   assert.deepEqual(fs.readFileSync(path.join(root, 'web/cast/marks/alarm.png')), PNG);
   assert.equal(fs.readFileSync(path.join(root, 'web/cast/cast.js'), 'utf8'), 'export const STATES = [];\n');
   assert.ok(!fs.existsSync(path.join(root, 'web/cast/old')), 'an emptied folder goes with its files');
-  assert.deepEqual(out.removed, ['web/cast/old/bust/gone.png', 'web/dj/stray.css']);
+  assert.deepEqual(out.removed, ['web/cast/old/bust/gone.png', 'web/dj/stray.css', 'web/dj/terminal/mosi-dark.json']);
   const source = JSON.parse(fs.readFileSync(path.join(root, 'web/dj/SOURCE.json'), 'utf8'));
   assert.equal(source.theme, 'jjok');
   assert.equal(source.faces, true);
   assert.deepEqual(Object.keys(source.files), [...Object.keys(source.files)].sort());
-  assert.equal(Object.keys(source.files).length, 9);
+  assert.equal(Object.keys(source.files).length, 12);
   // jjok.css has CRLF line ends in this checkout: the hash is the one an LF checkout gives.
   assert.equal(source.files['web/dj/theme.css'], hashOf('x.css', Buffer.from(THEME('#eef2f6'))));
 
   sync({ dj, root, theme: 'mosi', faces: false, state: CLEAN });
   assert.ok(!fs.existsSync(path.join(root, 'web/cast')), 'without --faces nothing is left under web/cast');
-  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(root, 'web/dj/SOURCE.json'), 'utf8')).files), ['web/dj/theme.css']);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(root, 'web/dj/SOURCE.json'), 'utf8')).files), [...TERMINAL_TO, 'web/dj/theme.css']);
 });
 
 test('sync refuses, writing nothing: a dirty checkout, a theme it does not know or the checkout lacks, a bridge that sets more than the root blocks\' properties, a CHANGELOG with no version', () => {
@@ -165,13 +185,21 @@ test('sync refuses, writing nothing: a dirty checkout, a theme it does not know 
   const faceless = DJ();
   fs.rmSync(path.join(faceless, 'dist/public/cast.json'));
   refuse({ faces: true }, /dist\/public\/cast\.json/, faceless);
+  // The terminal's materials come with every sync, faces or not: one missing, and nothing is written (D99).
+  for (const from of TERMINAL.map((p) => p.split(' → ')[0])) {
+    for (const faces of [false, true]) {
+      const lacking = DJ();
+      fs.rmSync(path.join(lacking, from));
+      refuse({ faces }, new RegExp(`${from.replace(/[/.]/g, '\\$&')} is not in the checkout`), lacking);
+    }
+  }
 });
 
 test('sync refuses a symbolic link on the way to or under web/dj and web/cast, writing and removing nothing: it never reaches outside the tower', (t) => {
   const link = (target, at) => {
     try { fs.symlinkSync(target, at, 'junction'); return true; } catch { return false; }
   };
-  for (const where of ['web/cast', 'web/dj', 'web/cast/dudeo', 'web/cast/dudeo/bust', 'web']) {
+  for (const where of ['web/cast', 'web/dj', 'web/cast/dudeo', 'web/cast/dudeo/bust', 'web/dj/terminal', 'web']) {
     const dj = DJ();
     const root = TOWER({ 'web/cast/cast.js': 'stale\n' });
     const precious = tree({ 'a.txt': 'keep\n', 'sub/b.png': PNG }, 'centaur-djsync-precious-');

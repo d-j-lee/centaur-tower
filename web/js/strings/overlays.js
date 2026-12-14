@@ -103,6 +103,7 @@ export const ko = {
 
   'ov.assist.ready': '{kind} 답이 왔습니다 — b로 봅니다',
   'ov.assist.failed': '{kind}이(가) 답 없이 끝났습니다 — {why}',
+  'ov.q.st.woken': '깨움(추정)', 'ov.q.st.unconfirmed': '깨움 확인 못 함',
 };
 
 export const en = {
@@ -207,4 +208,5 @@ export const en = {
 
   'ov.assist.ready': 'The {kind} answer is in — b to read it',
   'ov.assist.failed': 'The {kind} ended without an answer — {why}',
+  'ov.q.st.woken': 'woken (inferred)', 'ov.q.st.unconfirmed': 'wake not confirmed',
 };

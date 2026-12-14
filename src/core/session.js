@@ -4,6 +4,7 @@ import { normalize } from './normalize.js';
 import { northStarOf, runsLocally, slashAfter } from './northstar.js';
 import { keptId, sealOf, sealed } from './redact.js';
 import { namesLargeWindow } from './metrics.js';
+import { tailOpenOf } from './status.js';
 import { VERIFYING, analyzeCommand, changedAfter, checkOf } from './shell.js';
 import { asText, clip, countLines, firstLine, headline, isScratchPath, relPath, resolveDots } from './text.js';
 import { AGENT_TOOLS, EDIT_TOOLS, FILE_TOOLS, SHELL_TOOLS, checkOutput, describeTool, filePathOf, isObj, toolClass } from './tools.js';
@@ -79,6 +80,11 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     restartLost: new Map(),   // task id → time of the restart that first named it as lost: a copy of a restart names only these (see onRestart)
     promptMode: null,         // the permission mode the human's last prompt was written under, as written ("default", "auto", …)
     lastPromptTs: null,       // when the human last spoke to it: a prompt, or a message typed mid-turn
+    // When the newest record that opens a turn was written, and what it was: 'prompt' (the human's, or a wake's reminder —
+    // the tower's turn; a slash command that ran locally is none) or 'wake' (a turn Claude Code opened on a notification,
+    // a message or a schedule). Its clock is the transcript's: the index compares it with the transcript's own times only,
+    // to tell a waiter's late Stop answer from a newer turn's (src/store/desk.js wakeLateAnswer, W4-WAKE-1).
+    lastTurnOpenTs: null, lastTurnOpenBy: null,
     headless: false,          // every prompt the human gave it came from `claude -p` (GROUND-TRUTH §2): nobody sits at it
     effort: null,             // the effort its latest response ran at (perTurnEffort, 2.1.337)
     rateLimit: null,          // the latest response the API refused for a rate limit: {type, status, resetsAt, t}
@@ -535,10 +541,29 @@ function onAssistant(s, rec) {
 }
 
 function onPrompt(s, rec, t) {
+  // A wake's reminder (normalize marks it, isWakeText; never the human's prompt), whatever record it came in (W4 A3): the
+  // directives it hands over were delivered, and the story tells them from here, each in full — the text below is cut at
+  // TEXT_KEEP, a wake's may run past. A directive already told since the model last spoke is not told again (M9): a
+  // reminder written twice, in two shapes, is one wake — its copy tells nothing and opens nothing.
+  let handed = null;
+  if (rec.woke === true) {
+    const carried = (Array.isArray(rec.directives) ? rec.directives : []).slice(0, DIRECTIVES_KEPT);
+    for (const d of carried) s.deliveredDirectives.add(d.id);
+    handed = carried.filter((d) => !s.toldDirectives.has(d.id));
+    if (carried.length && !handed.length) return;
+    for (const d of handed) s.toldDirectives.add(d.id);
+  }
+  // A wake's reminder that came as context (a queued command, a meta record, a hook's output) goes into the turn that has
+  // not ended, if one has not; once that turn has ended — and always as a record that opens a turn — it opens the tower's
+  // (W4 A4: whether the turn ended, not whether there is one). A message the human typed mid-turn stays in the turn.
+  const queued = rec.woke === true ? rec.queued === true && tailOpenOf(s) : rec.queued === true;
   const text = clip(shown(s, rec.text), TEXT_KEEP);
-  const ev = { k: 'P', l: rec.line, t, text, human: rec.human, mode: rec.mode, queued: rec.queued === true, ...(rec.command ? { slash: true } : {}) };
+  const ev = { k: 'P', l: rec.line, t, text, human: rec.human, mode: rec.mode, queued, ...(rec.command ? { slash: true } : {}) };
+  if (handed) Object.assign(ev, { woke: true, directives: handed.map((d) => ({ id: kept(s, d.id, WORD_KEEP), text: clip(shown(s, d.text), TEXT_KEEP) })) });
   s.events.push(ev);
-  const prevPrompt = { ts: s.lastPromptTs, mode: s.promptMode, headless: s.headless };
+  const prevPrompt = { ts: s.lastPromptTs, mode: s.promptMode, headless: s.headless, openTs: s.lastTurnOpenTs, openBy: s.lastTurnOpenBy };
+  s.lastTurnOpenTs = t;
+  s.lastTurnOpenBy = 'prompt';
   if (rec.human) {
     // Headless while every prompt it was given is a `claude -p` one: a human-origin prompt after them (the session was
     // resumed at a terminal) makes it a session somebody sits at, for good.
@@ -546,7 +571,7 @@ function onPrompt(s, rec, t) {
     s.lastPromptTs = t;
     if (rec.mode) s.promptMode = kept(s, rec.mode, WORD_KEEP);
   }
-  if (rec.queued) {                                         // a steer typed mid-turn: the turn keeps running
+  if (queued) {                                             // a steer typed mid-turn: the turn keeps running
     if (rec.human) s.intents.push({ n: s.intents.length + 1, line: rec.line, ts: t, text, queued: true });
     return;
   }
@@ -577,6 +602,7 @@ function markLocal(s) {
   }
   s.last = prevLast;
   s.lastPromptTs = prevPrompt.ts; s.promptMode = prevPrompt.mode; s.headless = prevPrompt.headless;
+  s.lastTurnOpenTs = prevPrompt.openTs; s.lastTurnOpenBy = prevPrompt.openBy;
   // Only its name is kept (a word: never its arguments), and only to tell which command a local_command record is.
   s.lastLocal = { command: COMMAND_NAME.test(command ?? '') ? command : null, line: ev.l };
 }
@@ -689,7 +715,10 @@ export function apply(s, rec) {
     case 'meta':
       s.counts.meta += 1;
       if (rec.notice) closeBackground(s, rec.notice, t, rec);
-      if (rec.directives?.length) onDirectives(s, rec, t);
+      // A wake's reminder injected as context (W4 A3): filed as a woken prompt is, into a turn that has not ended or as the
+      // tower's turn (onPrompt).
+      if (rec.woke === true) onPrompt(s, { ...rec, human: false, queued: true, mode: null }, t);
+      else if (rec.directives?.length) onDirectives(s, rec, t);
       break;
     case 'interrupt':
       s.counts.interrupts += 1;
@@ -714,6 +743,8 @@ export function apply(s, rec) {
       s.counts.wakes += 1;
       s.wake = { k: 'W', l: rec.line, t, wake: rec.wake, status: rec.notice?.status ? kept(s, rec.notice.status, WORD_KEEP) : null };
       s.events.push(s.wake);
+      s.lastTurnOpenTs = t;
+      s.lastTurnOpenBy = 'wake';
       if (rec.notice) closeBackground(s, rec.notice, t, rec);
       s.last = { kind: 'wake', ts: t, stop: null, line: rec.line, apiError: false };
       break;
@@ -724,7 +755,9 @@ export function apply(s, rec) {
     case 'system': if (rec.level === 'error' || rec.subtype === 'api_error') s.events.push({ k: 'S', l: rec.line, t, text: clip(shown(s, rec.text || rec.subtype || 'error'), 300) }); break;
     case 'attachment':
       tally(s.drift.attachments, rec.attachment);
-      if (rec.directives?.length) onDirectives(s, rec, t);
+      // A hook's output that carries a wake's reminder (W4 A3): filed as a woken prompt is (onPrompt).
+      if (rec.woke === true) onPrompt(s, { ...rec, human: false, queued: true, mode: null }, t);
+      else if (rec.directives?.length) onDirectives(s, rec, t);
       if (rec.notice) closeBackground(s, rec.notice, t, rec);
       break;
     case 'unknown': tally(s.drift.unknown, shown(s, rec.rawType)); break;      // a key, shown: see onToolUse

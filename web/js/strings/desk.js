@@ -7,6 +7,7 @@ export const ko = {
   'item.when.hold.tip': '훅이 전달하지 않습니다. 복사해서 직접 붙여 넣으면, 같은 글이 프롬프트로 보일 때 전달됨으로 바뀝니다.',
   'item.held.question': '보류: 세션이 질문으로 끝남', 'item.held.denied': '보류: 승인 요청이 거부됨', 'item.held.withdrawn': '보류: 승인 요청이 터미널로 돌아감', 'item.held.passed': '보류: 관제탑이 결정하지 않은 승인 요청 뒤',
   'item.held.unknown_end': '보류: 턴이 어떻게 끝났는지 훅이 알 수 없음',
+  'item.held.stopped': '보류: 이 턴에 멈춤이 걸렸거나 Esc로 끊김',
   'item.held.chain': '대기: 다음 사람 프롬프트 뒤에 갑니다 (연속 전달 한도)', 'item.held.off': '대기: 턴 끝 전달이 꺼져 있음 (directives.chain 0)',
   'item.release': '보내기 허용', 'item.release.tip': '대기열로 되돌립니다. 다음 턴 끝에 다시 확인해 보냄: 그 턴도 질문으로 끝나거나 승인이 거부·회수됐으면 다시 보류됩니다. 연속 전달 한도와 꺼진 전달은 이것으로 풀리지 않습니다.',
   'item.copy': '복사', 'item.requeue': '다시 넣기', 'item.delivered.hand': '전달됨 · 직접 붙여 넣음 (기록에서 확인)',
@@ -24,11 +25,22 @@ export const ko = {
   'err.code.not_releasable': '이 대기는 저절로 풀립니다. 연속 전달 한도는 다음 사람 프롬프트 뒤에, 꺼진 전달은 정책을 바꾸면 풀립니다.',
   'err.code.not_shown': '허용은 명령 전체가 화면에 보인 뒤에만 할 수 있습니다.',
   'err.code.shown_unknown': '명령이 화면에 얼마나 보였는지 알 수 없어 결정을 받지 않았습니다. 명령을 다시 연 뒤 결정하세요.',
+  'err.code.bad_picks': '고른 답이 질문과 맞지 않습니다. 질문마다 답을 하나씩(여럿 고를 수 있는 질문은 하나 이상) 고르세요.',
+  'err.code.bad_note': '글에 보이지 않는 제어 문자가 들어 있어 받지 않았습니다. 지우고 다시 보내세요.',
   'err.code.item_limit': '이 세션에 기다리는 항목이 너무 많습니다. 먼저 있는 것을 처리하세요.',
   'err.code.memo_limit': '메모가 너무 많습니다. 오래된 메모를 지운 뒤 다시 하세요.',
   'err.code.pool_limit': '프롬프트 풀이 가득 찼습니다. 쓰지 않는 초안을 지운 뒤 다시 하세요.',
   'err.code.memo_too_long': '메모가 너무 깁니다. 20,000자까지 남길 수 있습니다.',
   'err.code.unsafe_id': '이 세션의 id는 관제탑이 파일 이름으로 쓰지 않는 꼴(글자나 길이)이라, 관제탑이 이 세션의 것을 아무것도 적어 두지 못합니다: 지시나 메모를 남기거나, 북극성을 고정하거나, 읽음으로 표시하거나, 보좌 세션에 맡길 수 없습니다.',
+  // A directive handed to a wake (D93, C25): a turn opened, its marker not seen yet — inferred, never "delivered" (P4);
+  // or nothing seen at all once the session rested again, never sent again by itself.
+  'dir.woken': '깨움(추정) · 새 턴이 열림, 표식은 아직 못 봄', 'dir.unconfirmed': '깨움 확인 못 함 — 저절로 다시 보내지 않음',
+  // A directive a wake waiter holds, as a status word (web/js/ledger.js waking): the rail, the ledger and the cockpit's
+  // queue say it where the other statuses go — the watch's line (f.dir.waking) is a sentence of its own.
+  'dir.waking': '깨우는 중',
+  // An item's wake (web/js/notes.js Item): a now item left before the rest began, or one whose wake was not confirmed.
+  'item.wake': '깨우기', 'item.wake.again': '다시 깨우기', 'item.wake.tip': '세션을 깨워 이 지시를 바로 전합니다',
+  'item.wake.ack.question': '질문을 읽음 · 깨우기', 'item.wake.ack.unknown': '읽음 · 깨우기',
 };
 export const en = {
   'item.when.now': 'Now', 'item.when.turnEnd': 'Turn end', 'item.when.hold': 'Hold',
@@ -37,6 +49,7 @@ export const en = {
   'item.when.hold.tip': 'No hook delivers it. Copy it and paste it yourself; it reads delivered once the same text shows up as a prompt.',
   'item.held.question': 'Held: the session ended on a question', 'item.held.denied': 'Held: an approval was denied', 'item.held.withdrawn': 'Held: an approval went back to the terminal', 'item.held.passed': 'Held: after an approval the tower did not decide',
   'item.held.unknown_end': 'Held: the hook could not tell how the turn ended',
+  'item.held.stopped': 'Held: a stop was asked for this turn, or it was cut with Esc',
   'item.held.chain': 'Waiting: goes after your next prompt (chain limit)', 'item.held.off': 'Waiting: turn-end delivery is off (directives.chain 0)',
   'item.release': 'Allow sending', 'item.release.tip': 'Puts it back in the queue. Checked again at the next turn end: if that turn also ends on a question, or an approval is denied or withdrawn, it is held again. It does not lift the chain limit or delivery that is off.',
   'item.copy': 'Copy', 'item.requeue': 'Queue again', 'item.delivered.hand': 'Delivered · pasted by hand (seen in the transcript)',
@@ -54,9 +67,15 @@ export const en = {
   'err.code.not_releasable': 'This wait lifts by itself: the chain limit after your next prompt, delivery that is off when the policy changes.',
   'err.code.not_shown': 'You can allow only once the whole command has been on screen.',
   'err.code.shown_unknown': 'The decision did not say how much of the command was on screen, so it was not taken. Open the command again, then decide.',
+  'err.code.bad_picks': 'The picks do not answer these questions. Pick one answer for each question (one or more where several may be chosen).',
+  'err.code.bad_note': 'The text holds a control character you cannot see, so it was not taken. Remove it and send again.',
   'err.code.item_limit': 'Too many items already wait for this session. Deal with those first.',
   'err.code.memo_limit': 'There are too many memos. Delete old ones, then try again.',
   'err.code.pool_limit': 'The prompt pool is full. Delete drafts you do not use, then try again.',
   'err.code.memo_too_long': 'The memo is too long: up to 20,000 characters.',
   'err.code.unsafe_id': 'This session\'s id is not one the tower uses as a file name (its characters or its length), so the tower can keep nothing for it: no item, no memo, no north star, no mark that you have seen it, no answer of the assisting session.',
+  'dir.woken': 'woken (inferred) · a turn opened, its marker not seen yet', 'dir.unconfirmed': 'wake not confirmed — not sent again by itself',
+  'dir.waking': 'waking',
+  'item.wake': 'Wake', 'item.wake.again': 'Wake again', 'item.wake.tip': 'Wakes the session and hands it this directive now',
+  'item.wake.ack.question': 'Read the question · wake', 'item.wake.ack.unknown': 'Read it · wake',
 };

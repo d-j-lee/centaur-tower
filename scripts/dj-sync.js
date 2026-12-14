@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Brings the dj-assets materials into the tower: the bridge of a dj theme (dist/bridges/centaur-tower/<theme>.css) as
-// web/dj/theme.css, which web/index.html links right after styles.css, and with --faces the session-face kit
-// (dist/public/: cast.js, cast.css, cast.json, README.md, every <character>/bust/*.png and marks/*.png) under web/cast/
-// at the same paths. Only from a clean git checkout, so that the commit it records is what was copied. It writes
+// web/dj/theme.css, which web/index.html links right after styles.css; always the terminal's materials (D99) under
+// web/dj/terminal/ — the 16 colours of each scheme (ansi.json), the Windows Terminal fragment of the four schemes
+// (dj-assets.json) and the one-line faces (faces.json); and with --faces the session-face kit (dist/public/: cast.js,
+// cast.css, cast.json, README.md, every <character>/bust/*.png and marks/*.png) under web/cast/ at the same paths.
+// Only from a clean git checkout, so that the commit it records is what was copied. It writes
 // web/dj/SOURCE.json: the commit, the version of CHANGELOG.md's first versioned heading, the theme, whether faces came,
 // and each file's sha256 (test/unit/dj-vendor.test.js holds the files to it). A file under web/cast/ or web/dj/ it did
 // not copy goes, except the tower's own web/dj/README.md. The bridge must set only colour tokens in the tower's three
@@ -21,6 +23,12 @@ const SOURCE_TO = 'web/dj/SOURCE.json';
 /** What the tower wrote itself under the synced folders: never removed. */
 const OWN = new Set(['web/dj/README.md', SOURCE_TO]);
 const SYNCED = ['web/dj', 'web/cast'];
+/** The terminal's materials (D99): with every sync, whatever the theme and --faces say. */
+const TERMINAL = [
+  ['dist/terminal/ansi.json', 'web/dj/terminal/ansi.json'],
+  ['dist/terminal/windows-terminal/dj-assets.json', 'web/dj/terminal/dj-assets.json'],
+  ['dist/terminal/faces.json', 'web/dj/terminal/faces.json'],
+];
 const PUBLIC = 'dist/public';
 const KIT = ['README.md', 'cast.css', 'cast.js', 'cast.json'];
 const TEXT = /\.(css|js|mjs|json|md|txt|svg|html)$/i;
@@ -57,13 +65,14 @@ export function hashOf(rel, body) {
 }
 
 /**
- * What a sync copies from the checkout `dj`, in order: the bridge first, then with faces the kit's files by their path.
+ * What a sync copies from the checkout `dj`, in order: the bridge first, then the terminal's three materials, then with
+ * faces the kit's files by their path.
  * @param {string} dj @param {{theme:string, faces:boolean}} o
  * @returns {{from:string, to:string}[]} paths from the checkout and from the tower, with forward slashes
  */
 export function planOf(dj, { theme, faces }) {
   if (!THEMES.includes(theme)) throw new Error(`theme "${theme}": the bridges for the tower are ${THEMES.join(', ')}`);
-  const plan = [{ from: BRIDGE(theme), to: THEME_TO }];
+  const plan = [{ from: BRIDGE(theme), to: THEME_TO }, ...TERMINAL.map(([from, to]) => ({ from, to }))];
   if (!faces) return plan;
   const kit = KIT.map((name) => `${PUBLIC}/${name}`);
   const pictures = (dir) => (isDir(path.join(dj, dir)) ? fs.readdirSync(path.join(dj, dir)).filter((n) => n.endsWith('.png') && isFile(path.join(dj, dir, n))).map((n) => `${dir}/${n}`) : []);
@@ -229,8 +238,9 @@ export function sync({ dj, root, theme = 'mosi', faces = false, state = undefine
 }
 
 const USAGE = `Usage: node scripts/dj-sync.js <dj-assets checkout> [--theme mosi|jjok] [--faces]
-  Copies the dj theme's bridge to web/dj/theme.css (default theme: mosi) and, with --faces, the session-face kit to
-  web/cast/, from a clean checkout, and records the commit, version and hashes in web/dj/SOURCE.json.`;
+  Copies the dj theme's bridge to web/dj/theme.css (default theme: mosi), the terminal's colours, Windows Terminal
+  fragment and one-line faces to web/dj/terminal/ and, with --faces, the session-face kit to web/cast/, from a clean
+  checkout, and records the commit, version and hashes in web/dj/SOURCE.json.`;
 
 /** The command line: { dj, theme, faces, help, wrong } (wrong: what it does not take). */
 function parseArgs(argv) {
@@ -268,6 +278,7 @@ if (ran && ran === realFile(fileURLToPath(import.meta.url))) {
       const { written, removed, source } = sync({ dj, root, theme: args.theme, faces: args.faces });
       console.log(`dj-assets ${source.commit.slice(0, 7)} ${source.version} · theme ${source.theme} · faces ${source.faces ? 'on' : 'off'}`);
       console.log(`  ${THEME_TO}  ← ${BRIDGE(source.theme)}`);
+      for (const [from, to] of TERMINAL) console.log(`  ${to}  ← ${from}`);
       const cast = written.filter((f) => f.startsWith('web/cast/'));
       if (cast.length) console.log(`  web/cast/  ← ${PUBLIC}/ (${cast.length} files)`);
       if (removed.length) console.log(`  removed, no longer listed: ${removed.length > 10 ? `${removed.slice(0, 10).join(', ')} and ${removed.length - 10} more` : removed.join(', ')}`);

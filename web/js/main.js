@@ -17,21 +17,28 @@ import { RawDrawer } from './drawer.js';
 import { currentRoute, navigate, onRoute, sessionHash } from './route.js';
 import { keyOf } from './keys.js';
 import { Rail } from './pending.js';
+import { answerPolicyIs, launchIs } from './notes.js';
 import { FleetJobs } from './jobs.js';
-import { ClientsSheet } from './clients.js';
+import { ClientsSheet, alarmWords } from './clients.js';
 import { useModal } from './modal.js';
-import { freshNeeds, notify } from './notify.js';
+import { freshNeeds, notify, notifyState, presenceOf } from './notify.js';
 import { showFavicon } from './favicon.js';
+import { FACES_KEY, ViewMenu, facesOnFrom, keepSameComputer, sameComputerKept } from './view.js';
+import { systemOf } from './deeplink.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const KEPT_DECKS = 8;
 /** Every this many ticks of the stream (15 s each), the page reads the whole board, the open deck and the tower's health again. */
 const SLOW_TICKS = 4;
 const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
-/** The page's keys, in the order the key sheet lists them (none of them decides anything: D19). */
-const KEYS = [['/', 'search'], ['Esc', 'esc'], ['0', 'urgent'], ['u', 'unseen'], ['c', 'seen'], ['t', 'timeline'], ['j', 'next'], ['k', 'prev'], ['?', 'keys'], ['\\', 'rail'], ['1–6', 'tabs'],
+/**
+ * The page's keys, in the order the key sheet lists them (none of them decides anything: D19). X opens the stop place's
+ * confirm (D85), beside x, which unfolds the markdown (C21); the stop is that place's second press. The cockpit's stop is
+ * X too (src/core/keymap.js).
+ */
+export const KEYS = [['/', 'search'], ['Esc', 'esc'], ['0', 'urgent'], ['u', 'unseen'], ['c', 'seen'], ['t', 'timeline'], ['j', 'next'], ['k', 'prev'], ['?', 'keys'], ['\\', 'rail'], ['1–6', 'tabs'],
   ['[', 'turnPrev'], [']', 'turnNext'], ['{', 'humanPrev'], ['}', 'humanNext'], ['h', 'humanOnly'], ['o', 'phases'], ['O', 'steps'], ['D', 'ledger'],
-  ['i', 'info'], ['n', 'compose'], ['m', 'memo'], ['z', 'fold'], ['x', 'unfold'], ['J', 'jobs'], ['b', 'brief']];
+  ['i', 'info'], ['n', 'compose'], ['m', 'memo'], ['z', 'fold'], ['x', 'unfold'], ['X', 'stop'], ['J', 'jobs'], ['b', 'brief']];
 
 /** The width class of a window this wide. */
 export function widthOf(px) {
@@ -44,13 +51,14 @@ export function widthOf(px) {
  */
 const tally = (st, n, width) => html`<span class=${`st-${st}`} title=${`${t(`state.${st}`)} ${n}`}><i class="tally-glyph" aria-hidden="true">${STATE_GLYPH[st]}</i><b>${n}</b><span class=${width === 'xl' ? undefined : 'sr'}>${t(`state.${st}`)}</span></span>`;
 
-/** This browser's key for the viewer's switch of session faces (D83): '1' on; off unless turned on. */
-const FACES_KEY = 'centaur.faces';
 /**
- * The board's faces (./faces.js, the kit's data from web/cast), asked for only once the viewer turned them on: the page's
- * boot graph holds none of it. Null when either does not come — the board is drawn as before, and nothing is said.
+ * The board's faces (./faces.js, the kit's data from web/cast), asked for only while faces are on (D95: unless the viewer
+ * turned them off, view.js): the page's boot graph holds none of it. Null when either does not come — the board is drawn
+ * as before, and nothing is said.
  */
 const loadFaces = () => import('./faces.js').then((m) => m.loadFaces(), () => null);
+/** The tower's own face (D96, ./toolface.js), asked for with the faces and like them never part of the boot graph or a snapshot; null when it does not come. */
+const loadToolFace = () => import('./toolface.js').then((m) => m.ToolFace, () => null);
 /** The faces while the kit comes: they draw no picture, but the strips and the deck's head keep the faces' places. */
 const FACES_COMING = { of: () => null };
 
@@ -77,14 +85,15 @@ document.addEventListener('mousedown', (e) => {
 }, true);
 
 /**
- * Keys are text right now (focus is in a field), a dialog owns the keyboard, or a write the human started is
+ * Keys are text right now (focus is in a field), a dialog owns the keyboard (a modal sheet, or the head's view while it
+ * is open, wherever the focus is: view.js), or a write the human started is
  * still out and the focus is on the control that started it, or fell from it to the page: the single-key
  * shortcuts stand down. The keys typed then were meant for that control, from the click on: the stand-down
  * begins with the request and ends with its answer or its failure, online or not. (Only a control that
  * switches itself off while its write is out counts: Seen and Acknowledge stay on, with the focus on them,
  * and the keys stay the page's — see api.js.)
  */
-const keysAreTaken = (target) => !!target?.closest?.(EDITABLE) || !!document.querySelector('[aria-modal="true"]')
+const keysAreTaken = (target) => !!target?.closest?.(EDITABLE) || !!document.querySelector('[aria-modal="true"], .view-menu')
   || writesOutFrom().some((from) => target === from || (target === document.body && fell === from));
 const deckKey = (route) => `${route.id}/${route.agentId ?? ''}`;
 
@@ -100,33 +109,25 @@ function intoRack(strip) {
 }
 
 /**
- * The key sheet (`?`): every key of the page and what it does — none of them decides anything —, then how to read the screen,
- * and the switch of session faces (D83: the viewer's own, off unless turned on; never in a snapshot, which draws none).
+ * The key sheet (`?`): how to read the screen first — what a first look needs (D97) —, then every key of the page and what it
+ * does (none of them decides anything), and where the brightness and the faces are changed: the head's view (view.js; in a
+ * snapshot, which draws no face, the brightness only). `faces`: faces are drawn, so the guide says what a strip's face is.
  */
-function KeySheet({ onClose, faces, onFaces }) {
+function KeySheet({ onClose, faces }) {
   const box = useRef(null);
   useModal(box, onClose);
   return html`<div class="sheet-backdrop" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>
     <section class="sheet modal key-sheet" role="dialog" aria-modal="true" aria-label=${t('pg.keys.h')} tabindex="-1" ref=${box}
       onKeyDown=${(e) => { if (keyOf(e) === '?') { e.stopPropagation(); e.preventDefault(); onClose(); } }}>
       <header class="modal-head"><h2>${t('pg.keys.h')}</h2><button class="btn is-small" onClick=${onClose}>${t('act.close')}</button></header>
-      <p class="muted">${t('pg.keys.p')}</p>
-      <dl class="key-list">${KEYS.map(([k, id]) => html`<dt><kbd>${k}</kbd></dt><dd>${t(`pg.key.${id}`)}</dd>`)}</dl>
-      <${ReadGuide} />
-      ${!isSnapshot && html`<section class="face-switch">
-        <h3>${t('pg.faces.h')}</h3>
-        <label class="row"><input type="checkbox" class="face-toggle" checked=${faces} onChange=${(e) => onFaces(e.target.checked)} /> ${t('pg.faces')}</label>
-        <p class="muted">${t('pg.faces.p')}</p>
-      </section>`}
+      <${ReadGuide} faces=${faces} />
+      <section class="key-guide">
+        <p class="muted">${t('pg.keys.p')}</p>
+        <dl class="key-list">${KEYS.map(([k, id]) => html`<dt><kbd>${k}</kbd></dt><dd>${t(`pg.key.${id}`)}</dd>`)}</dl>
+        <p class="muted key-view">${t(isSnapshot ? 'pg.keys.view.snap' : 'pg.keys.view')}</p>
+      </section>
     </section>
   </div>`;
-}
-
-/** An alarm of the door (a link opened twice, too many tickets, the token rotated), in the interface's words. */
-function alarmWords(a) {
-  const kind = tOr(`pg.alarm.kind.${a.kind}`, t('pg.alarm.kind.other'));
-  const n = a.what === 'ticket_limit' ? a.limit : a.what === 'throttled' ? a.fails : a.times;
-  return tOr(`auth.alarm.${a.what}`, t('pg.alarm.other'), { kind, first: a.first?.peer || '?', again: a.again?.peer || '?', n: n ?? '?', by: a.by || '?' });
 }
 
 /**
@@ -166,14 +167,19 @@ function App() {
   const [assisted, setAssisted] = useState(null);       // the last run of the assisting session that started or ended: {sessionId, runId, state, gap?}
   const [news, setNews] = useState({ notes: null, pool: 0 });   // the last memo frame ({scope, n}) and how many pool frames came
   const [claim, setClaim] = useState(() => document.documentElement.dataset.claim || null);
-  // Session faces (D83): the viewer's switch, kept in this browser, and the kit's faces — undefined while they come, null
-  // when they did not.
-  const [facesOn, setFacesOn] = useState(() => !isSnapshot && store(FACES_KEY) === '1');
+  // Session faces (D95): on unless the viewer turned them off in this browser (storage that refuses keeps them on), never
+  // in a snapshot; the kit's faces — undefined while they come, null when they did not —; and the tower's own face (D96).
+  const [facesOn, setFacesOn] = useState(() => !isSnapshot && facesOnFrom(store(FACES_KEY)));
+  // Whether the viewer said this browser is on the tower's computer (D89, D97): off unless said, never in a snapshot.
+  const [sameComputer, setSameComputer] = useState(() => !isSnapshot && sameComputerKept());
   const [loadedFaces, setFaces] = useState(undefined);
+  const [ToolFace, setToolFace] = useState(null);
   const routeRef = useRef(route);
   routeRef.current = route;
   const overviewRef = useRef(overview);
   overviewRef.current = overview;
+  const healthRef = useRef(health);    // the beat's presence reads the gate's policy from the health (D90)
+  healthRef.current = health;
   const linkRef = useRef(link);
   const searchRef = useRef(null);
   const deckRef = useRef(null);
@@ -372,8 +378,19 @@ function App() {
     });
     const poll = isSnapshot ? null : setInterval(() => { setNow(Date.now()); }, 15000);
     // Presence that gets no answer in its time (a tower that hangs with its stream open) is said as no answer; an
-    // answer says the tower answers again.
-    const presence = () => { if (!isSnapshot && linkRef.current !== 'locked' && document.visibilityState === 'visible') api.presence().then(() => setUnanswered(false), noteFailure); };
+    // answer says the tower answers again. A hidden tab says nothing — unless the policy counts a hidden tab with
+    // notifications on as watching (gate.waitForNotified, D90) and this one has them on: then it says so, every 30 s at
+    // most (notify.js presenceOf). Its answer says nothing of the link: a hidden tab's timers are slowed.
+    let hiddenAt = -Infinity;
+    const presence = () => {
+      if (isSnapshot || linkRef.current === 'locked') return;
+      const visible = document.visibilityState === 'visible';
+      const body = presenceOf({ visible, gate: healthRef.current?.gate ?? null, notifyOn: notifyState().on, now: Date.now(), lastHidden: hiddenAt });
+      if (!body) return;
+      if (visible) { api.presence().then(() => setUnanswered(false), noteFailure); return; }
+      hiddenAt = Date.now();
+      api.presence(undefined, body).catch(() => {});
+    };
     presence();
     const beat = isSnapshot ? null : setInterval(presence, 10000);
     document.addEventListener('visibilitychange', presence);
@@ -393,6 +410,15 @@ function App() {
   }, [facesOn]);
   const faces = !facesOn ? null : loadedFaces === undefined ? FACES_COMING : loadedFaces;
   const switchFaces = (on) => { store(FACES_KEY, on ? '1' : '0'); setFacesOn(on); };
+  const switchSameComputer = (on) => setSameComputer(keepSameComputer(on));
+  // The tower's own face comes and goes with the switch; it needs none of the kit's data.
+  useEffect(() => {
+    setToolFace(null);
+    if (!facesOn) return undefined;
+    let gone = false;
+    loadToolFace().then((f) => { if (!gone && f) setToolFace(() => f); });
+    return () => { gone = true; };
+  }, [facesOn]);
 
   const locked = link === 'locked';
   const sessions = overview ? overview.sessions : [];
@@ -407,8 +433,16 @@ function App() {
     if (!overview || isSnapshot || locked) return;
     const { seen, fresh } = freshNeeds(needsSeen.current, overview.sessions);
     needsSeen.current = seen;
-    notify(fresh);
+    notify(fresh, { faces, gate: health?.gate ?? null, answer: health?.answer ?? null });
   }, [overview]);
+
+  // The composer's line reads the answer policy the page last read (notes.js answerPolicyIs, C8): set before the deck is
+  // drawn with this health.
+  answerPolicyIs(health?.answer ?? null);
+  // Where a link that opens a terminal may stand (D89): the tower's word (its health's launch, I4), the viewer's switch and
+  // the browser's system — what the deck's reopen link and the pool's new-session link ask (web/js/deeplink.js launchWhy).
+  const viewer = { sameComputer, platform: systemOf(globalThis.navigator) };
+  launchIs({ launch: health?.launch ?? null, ...viewer });
 
   // Every shortcut reads keyOf(e): under a Korean IME the key a letter is on, not the jamo it types.
   const keyState = useRef({});
@@ -472,13 +506,9 @@ function App() {
   const refresh = () => { loadBoard(); loadDetail(); };
   refreshRef.current = refresh;
   // Whatever the tower answered, the board is asked again: a refusal means the board is not what this page thought.
-  const decide = async (id, decision, note, shownLength) => { try { await api.decide(id, decision, note, shownLength); } finally { refresh(); } };
+  // A question's picks and a permission denial's interrupt go with the decision (D91).
+  const decide = async (id, decision, note, shownLength, extra) => { try { await api.decide(id, decision, note, shownLength, extra); } finally { refresh(); } };
   const toggleLang = () => { const next = lang === 'ko' ? 'en' : 'ko'; setLang(next); store('centaur.lang', next); setLangState(next); };
-  const toggleTheme = () => {
-    const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-    document.documentElement.dataset.theme = dark ? 'light' : 'dark';
-    store('centaur.theme', dark ? 'light' : 'dark');
-  };
   // Why the link this page was opened with did not let it in (boot.js): said once, until the human puts it away.
   const claimNote = claim && html`<div class="banner is-claim" role="alert">${tOr(`auth.claim.${claim}`, t('auth.claim.unknown'))}
     <button class="linkish" onClick=${() => { delete document.documentElement.dataset.claim; setClaim(null); }}>${t('act.close')}</button></div>`;
@@ -486,7 +516,8 @@ function App() {
   if (locked) {
     // Also when a board is on screen: its token no longer works (the tower restarted, or the token was rotated), and its
     // controls would do nothing.
-    return html`<div class="empty locked" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}${lockedKeys({ restarted: !!overview, claim }).map((k) => html`<p key=${k}>${t(k)}</p>`)}</div>`;
+    // The tower's own face first where faces are on (D96), at rest: the page says what to do, the face says nothing more.
+    return html`<div class="empty locked" style="margin:12vh auto">${ToolFace && html`<${ToolFace} state="idle" cls="is-locked" />`}<h2>Centaur Tower</h2>${claimNote}${lockedKeys({ restarted: !!overview, claim }).map((k) => html`<p key=${k}>${t(k)}</p>`)}</div>`;
   }
   if (error && !overview) {
     return html`<div class="empty" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}<p>${t('err.load', { m: explain(error) })}</p></div>`;
@@ -511,8 +542,8 @@ function App() {
   else if (mine && mine.unloaded) pane = html`<div class="empty"><h2>${t('err.unloaded.h')}</h2><p>${t('err.unloaded.p')}</p><a class="ghost" href="#/">${t('act.back')}</a></div>`;
   else if (mine && route.agentId && agent && agent.agentId === route.agentId) pane = html`<${AgentDeck} a=${agent} parentId=${route.id} onRaw=${onRaw} />`;
   // Keyed by session: a draft typed for one session must not follow the human into another.
-  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} faces=${faces} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} health=${health} />`;
-  else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} news=${news} assisted=${assisted} />`;
+  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} faces=${faces} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} health=${health} viewer=${viewer} />`;
+  else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} news=${news} assisted=${assisted} ToolFace=${ToolFace} />`;
   const rail = deckOn && (docked || drawer) && html`<${Rail} key=${mine.id} d=${mine} now=${now} offline=${offline} drawer=${!docked} onClose=${() => (docked ? toggleRail() : setDrawer(false))} openers=${openers} unfold=${unfold} assisted=${assisted} health=${health} news=${news} />`;
 
   // The account's band takes the room the head leaves and gives way first, all of it in its title. One that warns (a stop,
@@ -521,7 +552,8 @@ function App() {
   // the five hours). Inline, what it says up to the warning is kept whole; the rest gives way by whole groups (D70): a
   // group the room cannot hold goes to a line nobody sees (styles.css), so a band with no room for its first group is not
   // drawn at all, never a fragment of it. A chip of its own, it starts its own line of text: its first words are a line's head.
-  const band = accountWords(overview.account ?? null, now, { head: true });
+  // A band that knows neither a stop nor a limit says nothing (D100): it is not drawn, and has no title.
+  const band = accountWords(overview.account ?? null, now, { head: true, unknown: false });
   const warnAt = band.findIndex(([style]) => /\b(red|yellow)\b/.test(style ?? ''));
   const bandRow = width !== 'xl' && warnAt >= 0;
   const bandRest = bandGroups(band.slice(warnAt + 1));
@@ -529,7 +561,7 @@ function App() {
     <header class=${cx('top', bandRow && 'has-band-row')}>
       <a class="brand" href="#/">Centaur <span>Tower</span></a>
       <div class="tally">${STATES.map((st) => tally(st, sessions.filter((s) => s.status.state === st).length, width))}</div>
-      <span class=${cx('account-band', warnAt >= 0 && 'is-kept')} title=${band.map((p) => p[1]).join('')}>${warnAt >= 0 && html`<${Pieces} cls="band-kept" pieces=${band.slice(0, warnAt + 1)} />`}${bandRest.map((g, i) => html`<${Pieces} key=${i} cls="band-group" pieces=${g} />`)}</span>
+      ${band.length > 0 && html`<span class=${cx('account-band', warnAt >= 0 && 'is-kept')} title=${band.map((p) => p[1]).join('')}>${warnAt >= 0 && html`<${Pieces} cls="band-kept" pieces=${band.slice(0, warnAt + 1)} />`}${bandRest.map((g, i) => html`<${Pieces} key=${i} cls="band-group" pieces=${g} />`)}</span>`}
       <div class="top-tools">
         ${!isSnapshot && html`<input ref=${searchRef} class="search" type="search" placeholder=${t('nav.search')} aria-label=${t('nav.search')} onKeyDown=${(e) => { if (e.key === 'Enter' && e.target.value.trim()) navigate(`#/search/${encodeURIComponent(e.target.value.trim())}`); }} />`}
         <a class="ghost" href="#/" aria-pressed=${route.view === 'home'}>${t('nav.board')}</a>
@@ -537,7 +569,7 @@ function App() {
         <a class="ghost" href="#/jobs" aria-pressed=${route.view === 'jobs'}>${t('pg.nav.jobs')}</a>
         ${!isSnapshot && html`<button class="ghost top-clients" onClick=${() => setSheet('clients')}>${t('pg.nav.clients')}</button>`}
         <button class="ghost" onClick=${() => setSheet('keys')} title=${t('pg.keys.h')} aria-label=${t('pg.keys.h')}>?</button>
-        <button class="ghost" onClick=${toggleTheme} title=${t('nav.theme')} aria-label=${t('nav.theme')}><svg viewBox="0 0 16 16" width="14" height="14" style="vertical-align:-2px" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" /></svg></button>
+        <${ViewMenu} faces=${facesOn} onFaces=${switchFaces} snapshot=${isSnapshot} local=${health?.launch && typeof health.launch === 'object' && health.launch.off !== true ? sameComputer : null} onLocal=${switchSameComputer} />
         <button class="ghost" onClick=${toggleLang} lang=${lang === 'ko' ? 'en' : 'ko'} translate=${false}>${t('nav.lang')}</button>
         <span class=${cx('live', offline && 'is-off')} title=${isSnapshot ? '' : t('watch.tip')}><i></i>${isSnapshot ? t('live.snapshot') : link === 'down' ? t('live.off') : unanswered ? t('live.unanswered') : link === 'live' ? t('live.on') : t('live.connecting')}</span>
       </div>
@@ -552,14 +584,14 @@ function App() {
       <${ApprovalDock} approvals=${overview.approvals} sessions=${sessions} now=${now} offline=${offline} wide=${width === 'xl' || width === 'l'}
         gaveBack=${mine && !mine.missing && !mine.unloaded ? gaveBackOf(mine, now) : []} approveGrants=${health?.gate?.approveGrants === true} onDecide=${decide} />
       <div class=${cx('layout', selected && 'has-selection', docked && 'has-rail')}>
-        <div class="rack-pane"><${Rack} sessions=${sessions} selectedId=${route.id} now=${now} health=${health} faces=${faces} /></div>
+        <div class="rack-pane"><${Rack} sessions=${sessions} selectedId=${route.id} now=${now} health=${health} faces=${faces} ToolFace=${ToolFace} /></div>
         <main class="deck-pane" ref=${deckRef}>${pane}</main>
         ${docked && rail}
       </div>
     </div>
     ${!docked && rail}
     ${raw && html`<${RawDrawer} raw=${raw} onClose=${() => setRaw(null)} />`}
-    ${sheet === 'keys' && html`<${KeySheet} onClose=${() => setSheet(null)} faces=${facesOn} onFaces=${switchFaces} />`}
+    ${sheet === 'keys' && html`<${KeySheet} onClose=${() => setSheet(null)} faces=${!!faces} />`}
     ${sheet === 'clients' && html`<${ClientsSheet} now=${now} onClose=${() => setSheet(null)} />`}
   </div>`;
 }

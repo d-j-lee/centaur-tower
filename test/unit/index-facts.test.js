@@ -4,9 +4,13 @@ import assert from 'node:assert/strict';
 import { fake, tmpDir, T0 } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
-import { Desk } from '../../src/store/desk.js';
-import { Index } from '../../src/store/index.js';
+import { Desk, WAKE_SETTLE_MS } from '../../src/store/desk.js';
+import { Index, SYNTHETIC_EVENTS } from '../../src/store/index.js';
 import { glanceEntries } from '../../src/core/fleet.js';
+import { autoContinueReader, useManagedSettingsDir } from '../../src/store/claudeSettings.js';
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+import path from 'node:path';
 
 const MIN = 60_000;
 
@@ -118,7 +122,7 @@ test('a snapshot carries a decided approval\'s rule and why, decision, actor and
     const html = (await import('node:fs')).readFileSync(out, 'utf8');
     const data = JSON.parse(/window\.__CENTAUR_SNAPSHOT__ = (.*?);<\/script>/s.exec(html)[1]);
     const [decided, handed] = Object.values(data.sessions)[0].approvalsDecided;
-    assert.deepEqual(Object.keys(decided).sort(), ['decidedAt', 'decidedBy', 'decision', 'grants', 'head', 'id', 'length', 'lines', 'requestedAt', 'rule', 'sessionId', 'tool', 'why'], `redact: ${redact}`);
+    assert.deepEqual(Object.keys(decided).sort(), ['decidedAt', 'decidedBy', 'decision', 'grants', 'head', 'id', 'length', 'lines', 'requestedAt', 'rule', 'sessionId', 'stopped', 'tool', 'why'], `redact: ${redact}`);
     assert.deepEqual([decided.rule, decided.decision, decided.lines, decided.why], ['network', 'deny', 1, 'network call']);
     assert.deepEqual([handed.decision, handed.note], ['withdrawn', 'unwatched'], 'the reason a request went back to the terminal is the tower\'s word, not the human\'s: it goes');
     assert.ok(!html.includes('010-1234-5678') && !html.includes('call Kim'), 'the note stays on this machine');
@@ -176,4 +180,763 @@ test('a row carries the edits after the last check and the subagents that failed
   assert.deepEqual([rowOf(index, stale.id).editsAfter, s.editsAfter], [2, 2], 'the row and its glance entry say the two edits after the passing check');
   assert.deepEqual([rowOf(index, failing.id).agents.failed, f.agents.failed], [1, 1], 'the subagent that failed in this turn counts; the one from the turn before does not');
   assert.deepEqual([rowOf(index, stale.id).agents.failed, s.agents.failed], [0, 0]);
+});
+
+// ── whether the session's process runs: true, false, or not known (D84) ──────────────────────────────────────────────
+// `live` stays the boolean it was (true only for a live registry entry); `alive` says, beside it, whether "not live" was
+// seen or only not seen: false where the registry can be read here and proves the process gone, null where it cannot.
+const NS = 'pid:[4026531836]';
+const here = `linux:abc123:${NS}`;
+const elsewhere = 'linux:def456:pid:[4026532999]';
+const liveness = (index, id) => { const r = rowOf(index, id); return [r.alive, r.live]; };
+
+test('a session with a live registry entry is alive (true) — remote or headless alike: the entrypoint does not decide', async () => {
+  const cli = fake().prompt('go').say('working').live('busy', { pidDomain: here });
+  const remote = fake({ entrypoint: 'remote' }).prompt('환불 API를 만들어줘').say('만듭니다.').live('busy', { pidDomain: here });
+  const headless = fake().headless().prompt('README 요약해줘').say('요약합니다.').live('busy', { pidDomain: here });
+  const { index } = await indexOf([cli, remote, headless], { pidNamespace: () => NS });
+  for (const f of [cli, remote, headless]) assert.deepEqual(liveness(index, f.id), [true, true], f.id);
+  const d = await index.detail(remote.id);
+  assert.deepEqual([d.alive, d.live, d.entrypoint], [true, true, 'remote'], 'the detail carries what the row carries');
+});
+
+test('where the registry can be read here, no entry or a dead pid proves the process gone (false): a finished `claude -p`, a closed terminal', async () => {
+  const running = fake().prompt('go').say('working').live('busy', { pidDomain: here });   // the registry folder is there and readable
+  const done = fake().headless().prompt('README 요약해줘').end('요약했습니다.');           // `-p` exited: its entry went with it
+  const closed = fake({ entrypoint: 'remote' }).prompt('환불 API').end('만들었습니다.');   // a remote session whose process ended
+  const { index } = await indexOf([running, done, closed], { pidNamespace: () => NS });
+  assert.deepEqual(liveness(index, done.id), [false, false]);
+  assert.deepEqual(liveness(index, closed.id), [false, false]);
+  assert.equal((await index.detail(done.id)).alive, false);
+  // An entry whose pid no longer answers is gone too.
+  const dead = await indexOf([fake().prompt('go').end('ok').live('idle', { pidDomain: here })], { pidNamespace: () => NS, isAlive: () => false });
+  assert.deepEqual(dead.index.overview().sessions.map((r) => [r.alive, r.live]), [[false, false]]);
+});
+
+test('where the registry cannot be seen from here, alive is not known (null) and live stays false: no registry, another pid namespace, no /proc', async () => {
+  // No registry folder at all (a tree with no live session, an older Claude Code, another machine's copy).
+  const bare = fake().prompt('go').end('ok');
+  const none = await indexOf([bare], { pidNamespace: () => NS });
+  assert.deepEqual(liveness(none.index, bare.id), [null, false]);
+  assert.equal((await none.index.detail(bare.id)).alive, null);
+  assert.equal(none.index.health().roots[0].registry, false, 'the health says there is no registry to read');
+  // A remote session whose entry was written in another pid namespace (a container): its pid cannot be checked here,
+  // and nothing in that root proves another session gone either.
+  const remote = fake({ entrypoint: 'remote' }).prompt('환불 API').say('만듭니다.').live('busy', { pidDomain: elsewhere });
+  const other = fake().prompt('또').end('ok');
+  const foreign = await indexOf([remote, other], { pidNamespace: () => NS });
+  assert.deepEqual(liveness(foreign.index, remote.id), [null, false]);
+  assert.deepEqual(liveness(foreign.index, other.id), [null, false]);
+  // No pid namespace to compare (Windows, macOS): an entry written inside Linux cannot be checked.
+  const linux = fake().headless().prompt('README 요약해줘').say('요약합니다.').live('busy', { pidDomain: here });
+  const noProc = await indexOf([linux], { pidNamespace: () => null });
+  assert.deepEqual(liveness(noProc.index, linux.id), [null, false]);
+});
+
+test('alive and the status read the registry the same way: a finished `claude -p` rests as done only where its process is known gone', async () => {
+  const done = fake().headless().prompt('README 요약해줘').end('요약했습니다.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [done]);
+  const state = new State(tmpDir('centaur-home-'), () => T0 + 30 * MIN);
+  const make = () => new Index({ roots: [root], state, desk: new Desk({ state, clock: () => T0 + 30 * MIN }), now: () => T0 + 30 * MIN, isAlive: () => true, pidNamespace: () => NS });
+  const unknown = make();
+  await unknown.scan();
+  // An empty registry folder can be read: then no entry proves the process gone.
+  fs.mkdirSync(path.join(root, 'sessions'));
+  const known = make();
+  await known.scan();
+  const [u, k] = [rowOf(unknown, done.id), rowOf(known, done.id)];
+  assert.deepEqual([u.alive, u.status.basis], [null, 'inferred']);
+  assert.notEqual(u.status.reason, 'headless_done', 'not seen is not gone');
+  assert.deepEqual([k.alive, k.status.state, k.status.reason, k.status.basis], [false, 'idle', 'headless_done', 'observed']);
+});
+
+test('a registry entry that does not read, or a registry folder that does not list, proves nothing gone: alive is null, not false', async () => {
+  const at = T0 + 30 * MIN;
+  // Each case: a running session whose own entry cannot be read here, beside one whose entry reads.
+  const cases = [
+    ['an entry torn mid-write', (id) => `{"pid":4242,"sessionId":"${id}","status":"bu`],
+    ['an entry that names its session another way', (id) => JSON.stringify({ pid: 4242, session_id: id, status: 'busy', pidDomain: here })],
+    ['an entry with no pid to check', (id) => JSON.stringify({ pid: '4242', sessionId: id, status: 'busy', pidDomain: here })],
+    ['an entry that is not an object', () => '[]'],
+  ];
+  for (const [what, entry] of cases) {
+    const running = fake().prompt('go').say('working');
+    const readable = fake().prompt('또').say('working').live('busy', { pidDomain: here });
+    const root = tmpDir('centaur-claude-');
+    writeTree(root, [running, readable]);
+    fs.writeFileSync(path.join(root, 'sessions', '4242.json'), entry(running.id));
+    const state = new State(tmpDir('centaur-home-'), () => at);
+    const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => at }), now: () => at, isAlive: () => true, pidNamespace: () => NS });
+    await index.scan();
+    assert.deepEqual(liveness(index, running.id), [null, false], what);
+    assert.equal(rowOf(index, running.id).status.basis, 'inferred', `${what}: the status does not observe it gone either`);
+    assert.equal((await index.detail(running.id)).alive, null, what);
+    assert.deepEqual(liveness(index, readable.id), [true, true], `${what}: an entry that reads is read as before`);
+  }
+  // A `sessions` that is there but cannot be listed (here a file; a folder this process may not read is the same).
+  const quiet = fake().prompt('go').say('working');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [quiet]);
+  fs.writeFileSync(path.join(root, 'sessions'), '');
+  const state = new State(tmpDir('centaur-home-'), () => at);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => at }), now: () => at, isAlive: () => true, pidNamespace: () => NS });
+  await index.scan();
+  assert.deepEqual(liveness(index, quiet.id), [null, false], 'a registry folder that does not list');
+  assert.equal(rowOf(index, quiet.id).status.basis, 'inferred');
+});
+
+test('when a root turns from checkable to not (or back), the sessions without an entry there change: the scan reports them', async () => {
+  const closed = fake().prompt('go').end('ok');
+  const running = fake().prompt('또').say('working').live('busy', { pidDomain: here });   // its own entry decides it: unchanged
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [closed, running]);
+  const at = T0 + 30 * MIN;
+  const state = new State(tmpDir('centaur-home-'), () => at);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => at }), now: () => at, isAlive: () => true, pidNamespace: () => NS });
+  await index.scan();
+  assert.deepEqual([rowOf(index, closed.id).alive, rowOf(index, running.id).alive], [false, true], 'a registry every entry of which reads: no entry proves it gone');
+  // A session in another pid namespace (a container sharing the config folder) writes its entry: nothing here can be
+  // checked against that root any more.
+  const foreign = path.join(root, 'sessions', '77.json');
+  fs.writeFileSync(foreign, JSON.stringify({ pid: 77, sessionId: 'someone-else', status: 'busy', pidDomain: elsewhere }));
+  assert.deepEqual(await index.scan(), [closed.id]);
+  assert.equal(rowOf(index, closed.id).alive, null);
+  fs.rmSync(foreign);
+  assert.deepEqual(await index.scan(), [closed.id]);
+  assert.equal(rowOf(index, closed.id).alive, false);
+});
+
+test('an entry removed between listing and reading is a session that ended, not one that did not read: the root stays checkable and nothing flaps', async (t) => {
+  const closed = fake().prompt('go').end('ok');
+  const running = fake().prompt('또').say('working').live('busy', { pidDomain: here });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [closed, running]);
+  const ending = path.join(root, 'sessions', '9999.json');
+  fs.writeFileSync(ending, JSON.stringify({ pid: 9999, sessionId: 'just-ended', status: 'idle', pidDomain: here }));
+  const at = T0 + 30 * MIN;
+  const state = new State(tmpDir('centaur-home-'), () => at);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => at }), now: () => at, isAlive: () => true, pidNamespace: () => NS });
+  await index.scan();
+  assert.equal(rowOf(index, closed.id).alive, false);
+  // The session ends while the registry is being read: its entry is listed, then gone before it is read (ENOENT).
+  const read = fs.readFileSync;
+  const gone = (file, ...rest) => {
+    if (path.resolve(String(file)) === path.resolve(ending)) throw Object.assign(new Error(`ENOENT: no such file or directory, open '${file}'`), { code: 'ENOENT' });
+    return read.call(fs, file, ...rest);
+  };
+  t.mock.method(fs, 'readFileSync', gone);
+  assert.deepEqual(await index.scan(), [], 'no session changed');
+  assert.deepEqual([rowOf(index, closed.id).alive, rowOf(index, running.id).alive], [false, true]);
+  t.mock.restoreAll();
+  // An entry that is there but cannot be read (here EACCES) still proves nothing gone.
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => {
+    if (path.resolve(String(file)) === path.resolve(ending)) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    return read.call(fs, file, ...rest);
+  });
+  assert.deepEqual(await index.scan(), [closed.id]);
+  assert.equal(rowOf(index, closed.id).alive, null);
+});
+
+// ── the tower's own telemetry lines are not Claude Code's hooks (D86) ───────────────────────────────────────────────
+test('the tower\'s own telemetry lines (Stopped, Answered, Wait) are read but not counted: hook.count, hook.last and hooked skip them', async () => {
+  assert.deepEqual([...SYNTHETIC_EVENTS].sort(), ['Answered', 'Stopped', 'Wait']);
+  const f = fake().prompt('go').say('working');
+  const quiet = fake().prompt('또').say('working');
+  const { index } = await indexOf([f, quiet], { now: f.clock + MIN });
+  const at = f.clock;
+  index.state.appendEvent(f.id, { ts: at, event: 'UserPromptSubmit' });
+  index.state.appendEvent(f.id, { ts: at + 1000, event: 'Stopped', via: 'PreToolUse' });
+  index.state.appendEvent(f.id, { ts: at + 2000, event: 'Answered', kind: 'question' });
+  index.state.appendEvent(f.id, { ts: at + 3000, event: 'Wait', phase: 'armed' });
+  // A session the tower wrote lines for but where no hook of Claude Code's ran is not hooked.
+  index.state.appendEvent(quiet.id, { ts: at, event: 'Wait', phase: 'armed' });
+  index.state.appendEvent(quiet.id, { ts: at, event: 'Stopped', via: 'Stop' });
+  await index.scan();
+  const d = await index.detail(f.id);
+  assert.deepEqual([d.hook.count, d.hook.last], [1, { event: 'UserPromptSubmit', ts: at }]);
+  assert.equal(rowOf(index, f.id).hooked, true);
+  const q = await index.detail(quiet.id);
+  assert.deepEqual([q.hook.count, q.hook.last, q.hooked], [0, null, false]);
+  assert.equal(index.health().hooked, 1);
+  // A line of Claude Code's after them is counted as before, and the lines between change nothing it folds.
+  index.state.appendEvent(f.id, { ts: at + 4000, event: 'SessionEnd' });
+  await index.scan();
+  const after = await index.detail(f.id);
+  assert.deepEqual([after.hook.count, after.hook.last, after.hook.endedAt], [2, { event: 'SessionEnd', ts: at + 4000 }, at + 4000]);
+});
+
+// ── the observation hooks, folded (D86) ─────────────────────────────────────────────────────────────────────────────
+test('Notification\'s elicitation types open an MCP input wait per scope, closed by its end, by the tool finishing in that scope, and by an Interrupt', async () => {
+  const f = fake().prompt('go').say('working');
+  const { index } = await indexOf([f], { now: f.clock + MIN });
+  const at = f.clock;
+  const ev = (ts, event, extra = {}) => index.state.appendEvent(f.id, { ts: at + ts, event, ...extra });
+  const hook = async () => { await index.scan(); return (await index.detail(f.id)).hook; };
+  ev(1000, 'Notification', { notification_type: 'elicitation_dialog' });
+  ev(2000, 'Notification', { notification_type: 'elicitation_url_dialog', agent_id: 'a1' });
+  assert.equal((await hook()).elicitSince, at + 1000, 'the earliest open wait');
+  ev(3000, 'Notification', { notification_type: 'elicitation_complete' });
+  assert.equal((await hook()).elicitSince, at + 2000, 'the main wait closed; the subagent\'s is still open');
+  ev(4000, 'PostToolBatch', { tool_use_ids: [], agent_id: 'a1' });
+  assert.equal((await hook()).elicitSince, null, 'the subagent\'s tool finished in its scope');
+  ev(5000, 'Notification', { notification_type: 'elicitation_dialog' });
+  ev(6000, 'Notification', { notification_type: 'elicitation_response' });
+  assert.equal((await hook()).elicitSince, null, 'a response closes it too');
+  ev(7000, 'Notification', { notification_type: 'elicitation_dialog' });
+  ev(8000, 'PostToolUse', { tool_use_id: 't1', agent_id: 'other' });
+  assert.equal((await hook()).elicitSince, at + 7000, 'a tool finishing in another scope does not');
+  ev(9000, 'UserPromptSubmit');
+  assert.equal((await hook()).elicitSince, null);
+  ev(10000, 'Notification', { notification_type: 'elicitation_dialog' });
+  ev(11000, 'Interrupt', { source: 'user', reason: 'stop', via: 'terminal' });
+  assert.equal((await hook()).elicitSince, null);
+});
+
+test('the quota notifications are kept as the last one with its time; an Interrupt of the main session is kept and clears its permission prompts; SessionStart forgets both', async () => {
+  const f = fake().prompt('go').say('working');
+  const { index } = await indexOf([f], { now: f.clock + MIN });
+  const at = f.clock;
+  const ev = (ts, event, extra = {}) => index.state.appendEvent(f.id, { ts: at + ts, event, ...extra });
+  const hook = async () => { await index.scan(); return (await index.detail(f.id)).hook; };
+  for (const [i, kind] of ['fired', 'stale', 'disabled'].entries()) {
+    ev(1000 + i, 'Notification', { notification_type: `quota_auto_resume_${kind}` });
+    assert.deepEqual((await hook()).quota, { kind, ts: at + 1000 + i }, kind);
+  }
+  ev(2000, 'Notification', { notification_type: 'quota_auto_resume_something_new' });
+  assert.equal((await hook()).quota.kind, 'disabled', 'a type not known here changes nothing');
+  ev(3000, 'PreToolUse', { tool_name: 'Bash', tool_use_id: 't1', input_hash: 'h' });
+  ev(3100, 'PermissionRequest', { tool_name: 'Bash', input_hash: 'h' });
+  assert.equal((await hook()).permissionSince, at + 3100);
+  ev(4000, 'Interrupt', { source: 'user', reason: 'stop', via: 'terminal', agent_id: 'a1' });
+  assert.deepEqual([(await hook()).interruptedAt, (await hook()).permissionSince], [null, at + 3100], 'a subagent\'s interrupt is not the session\'s');
+  ev(5000, 'Interrupt', { source: 'user', reason: 'stop', via: 'terminal' });
+  const h = await hook();
+  assert.deepEqual([h.interruptedAt, h.permissionSince], [at + 5000, null]);
+  ev(6000, 'SessionStart', { source: 'resume' });
+  const s = await hook();
+  assert.deepEqual([s.interruptedAt, s.quota], [null, null]);
+});
+
+test('a StopFailure of the main session ends its turn as the hooks saw it: its permission prompts and MCP input waits close', async () => {
+  const f = fake().prompt('go').say('working');
+  const { index } = await indexOf([f], { now: f.clock + MIN });
+  const at = f.clock;
+  const ev = (ts, event, extra = {}) => index.state.appendEvent(f.id, { ts: at + ts, event, ...extra });
+  ev(1000, 'Notification', { notification_type: 'permission_prompt' });
+  ev(1100, 'Notification', { notification_type: 'elicitation_dialog' });
+  await index.scan();
+  assert.ok((await index.detail(f.id)).hook.permissionSince !== null);
+  ev(2000, 'StopFailure', { error: 'rate_limit', agent_id: 'a1' });
+  await index.scan();
+  assert.ok((await index.detail(f.id)).hook.permissionSince !== null, 'a subagent\'s failure is not the session\'s');
+  ev(3000, 'StopFailure', { error: 'rate_limit' });
+  await index.scan();
+  const h = (await index.detail(f.id)).hook;
+  assert.deepEqual([h.permissionSince, h.elicitSince, h.count], [null, null, 4]);
+});
+
+test('the tower\'s Stopped line: the main session\'s is kept as stoppedAt, one at a permission check closes that scope\'s prompts — not counted, so it enters the signature itself (D86)', async () => {
+  const f = fake().prompt('go').say('working');
+  const { index } = await indexOf([f], { now: f.clock + MIN });
+  const at = f.clock;
+  const ev = (ts, event, extra = {}) => index.state.appendEvent(f.id, { ts: at + ts, event, ...extra });
+  ev(1000, 'PreToolUse', { tool_name: 'Write', tool_use_id: 't1', input_hash: 'h' });
+  ev(1100, 'PermissionRequest', { tool_name: 'Write', input_hash: 'h' });
+  await index.scan();
+  assert.equal((await index.detail(f.id)).hook.permissionSince, at + 1100);
+  ev(1200, 'Stopped', { via: 'PermissionRequest' });
+  assert.deepEqual(await index.scan(), [f.id], 'the scan reports the change though hook.count did not move');
+  const h = (await index.detail(f.id)).hook;
+  assert.deepEqual([h.count, h.stoppedAt, h.permissionSince], [2, at + 1200, null]);
+  ev(1300, 'Stopped', { via: 'PostToolBatch', agent_id: 'a1' });
+  await index.scan();
+  assert.equal((await index.detail(f.id)).hook.stoppedAt, at + 1200, 'a subagent stopped is not the session stopped');
+});
+
+/** A session whose last turn a usage limit stopped (GROUND-TRUTH §2), the reset an hour on. */
+const limitedBy = (f) => { f.prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }); return f.rateLimited('five_hour', f.clock + 60 * MIN); };
+
+test('the settings reader is asked only of a session whose last turn a usage limit stopped: every other one costs nothing and is not known (D87)', async () => {
+  const plain = fake({ cwd: '/work/plain' }).prompt('go').say('working');
+  const limited = limitedBy(fake({ cwd: '/work/limited' }));
+  // A limit that stopped an earlier turn: the human took the session up again, and its last turn is an ordinary one.
+  const before = limitedBy(fake({ cwd: '/work/before' })).prompt('again').end('done');
+  const headless = limitedBy(fake({ cwd: '/work/headless' }).headless());
+  const remote = limitedBy(fake({ cwd: '/work/remote', entrypoint: 'remote' }));
+  const asked = [];
+  const { index } = await indexOf([plain, limited, before, headless, remote], { now: limited.clock + MIN, autoContinue: (cwd) => { asked.push(cwd); return true; } });
+  index.overview();
+  const ctxOf = (f) => { const e = index.entries.get(f.id); return index.statusCtx(e, index.agentRows(e)).autoContinue; };
+  assert.deepEqual([plain, limited, before, headless, remote].map(ctxOf), [null, true, null, false, null]);
+  assert.deepEqual([...new Set(asked)], ['/work/limited'], 'asked of the limited interactive session alone');
+  assert.equal(rowOf(index, limited.id).status.auto, true);
+});
+
+test('the status is given the folded observations and whether the session continues by itself after a usage limit: injected, not known by default (D87)', async () => {
+  const cli = limitedBy(fake());
+  const remote = limitedBy(fake({ entrypoint: 'remote' }));
+  const headless = limitedBy(fake().headless());
+  const { index } = await indexOf([cli, remote, headless]);
+  const ctxOf = (idx, f) => { const e = idx.entries.get(f.id); return idx.statusCtx(e, idx.agentRows(e)); };
+  assert.deepEqual([cli, remote, headless].map((f) => ctxOf(index, f).autoContinue), [null, null, false], 'without the setting reader: not known, but a headless session never waits');
+  const asked = [];
+  const told = await indexOf([cli, remote, headless], { now: cli.clock + MIN, autoContinue: (cwd) => { asked.push(cwd); return true; } });
+  assert.deepEqual([cli, remote, headless].map((f) => ctxOf(told.index, f).autoContinue), [true, null, false]);
+  assert.ok(asked.length > 0 && asked.every((cwd) => cwd === '/work/shop-api'), 'asked for the interactive session alone, with where it runs');
+  const broken = await indexOf([cli], { autoContinue: () => { throw new Error('unreadable'); } });
+  assert.equal(ctxOf(broken.index, cli).autoContinue, null);
+  const at = cli.clock;
+  told.index.state.appendEvent(cli.id, { ts: at, event: 'Notification', notification_type: 'elicitation_dialog' });
+  told.index.state.appendEvent(cli.id, { ts: at + 1, event: 'Notification', notification_type: 'quota_auto_resume_stale' });
+  told.index.state.appendEvent(cli.id, { ts: at + 2, event: 'Interrupt', source: 'user' });
+  told.index.state.appendEvent(cli.id, { ts: at + 3, event: 'Notification', notification_type: 'elicitation_dialog' });
+  await told.index.scan();
+  const { hook } = ctxOf(told.index, cli);
+  assert.deepEqual([hook.elicitSince, hook.quota, hook.interruptedAt], [at + 3, { kind: 'stale', ts: at + 1 }, at + 2]);
+});
+
+test('a row carries when its last approval request went back to the terminal unwatched, and its stop state; a change to either is reported by the scan', async () => {
+  const f = fake().prompt('배포해줘').say('준비합니다.');
+  const now = f.clock + MIN;   // at work: a resting session ends an armed stop (C19)
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const state = new State(tmpDir('centaur-home-'), () => now);
+  const desk = new Desk({ state, clock: () => now });
+  const index = new Index({ roots: [root], state, desk, now: () => now, isAlive: () => true });
+  await index.scan();
+  assert.equal(rowOf(index, f.id).status.state, 'working');
+  assert.deepEqual([rowOf(index, f.id).gaveBackAt, rowOf(index, f.id).stop], [null, null]);
+  desk.withdrawApproval(desk.requestApproval({ sessionId: f.id, tool: 'Bash', command: 'git push -f', rule: 'force-push' }).id, 'unwatched');
+  assert.deepEqual(await index.scan(), [f.id]);
+  assert.equal(rowOf(index, f.id).gaveBackAt, now);
+  desk.armStop(f.id, { by: '페이지' });
+  assert.deepEqual(await index.scan(), [f.id]);
+  assert.equal(rowOf(index, f.id).stop, 'armed');
+  desk.stopFor(f.id, { via: 'PostToolBatch' });
+  assert.deepEqual(await index.scan(), [f.id]);
+  assert.equal(rowOf(index, f.id).stop, 'applied');
+});
+
+test('a decided approval\'s head says when a stop settled it', async () => {
+  const f = fake().prompt('배포해줘').say('준비합니다.');
+  const { index } = await indexOf([f]);
+  index.desk.requestApproval({ sessionId: f.id, tool: 'Bash', command: 'git push -f', rule: 'force-push' });
+  index.desk.armStop(f.id, { by: '페이지' });
+  index.desk.decideApproval(index.desk.requestApproval({ sessionId: f.id, tool: 'Bash', command: 'rm -rf build', rule: 'rm-recursive' }).id, 'deny', 'stopped');
+  const [stopped, denied] = (await index.detail(f.id)).approvalsDecided;
+  assert.deepEqual([stopped.decision, stopped.stopped, denied.decision, denied.stopped], ['deny', true, 'deny', false]);
+});
+
+test('a main Stopped line read in a later scan than its tool batch\'s line changes nothing counted but stoppedAt: the scan still reports it (F8)', async () => {
+  const f = fake().prompt('go').say('working');
+  const { index } = await indexOf([f], { now: f.clock + MIN });
+  const at = f.clock;
+  index.state.appendEvent(f.id, { ts: at + 1000, event: 'PostToolBatch', tool_use_ids: [] });
+  await index.scan();
+  index.state.appendEvent(f.id, { ts: at + 1100, event: 'Stopped', via: 'PostToolBatch' });
+  assert.deepEqual(await index.scan(), [f.id]);
+  const h = (await index.detail(f.id)).hook;
+  assert.deepEqual([h.count, h.stoppedAt, h.permissionSince], [1, at + 1100, null]);
+});
+
+test('Claude Code\'s settings reader plugs into the index as it is: asked with the session\'s folder, its answer is what the status is given (D87)', async () => {
+  const cli = limitedBy(fake());
+  const ctxOf = (idx, f) => { const e = idx.entries.get(f.id); return idx.statusCtx(e, idx.agentRows(e)); };
+  const files = { managedDir: '/nonexistent-managed', list: () => [], env: { HOME: '/nonexistent-home' }, platform: 'linux' };
+  const on = await indexOf([cli], { autoContinue: autoContinueReader({ ...files, read: () => null }) });
+  assert.equal(ctxOf(on.index, cli).autoContinue, true, 'no settings file names it: on, as Claude Code\'s default');
+  const off = await indexOf([cli], { autoContinue: autoContinueReader({ ...files, read: () => ({ autoContinueAtUsageLimit: false }) }) });
+  assert.equal(ctxOf(off.index, cli).autoContinue, false);
+});
+
+test('the settings are asked of the folder the running process started in: its live registry entry\'s, else where the session started — not where a `cd` took it (D87)', async () => {
+  // Claude Code reads a project's settings from the folder it was started in; a `cd` in the session moves the folder its
+  // later records carry (session.cwdNow), not that one.
+  const moved = (o = {}) => {
+    const f = fake({ cwd: '/work/shop-api', ...o }).prompt('go');
+    f.cwd = '/work/shop-api/packages/api';
+    limitedBy(f);
+    f.cwd = '/work/shop-api';   // the transcript stays in the start folder's project folder
+    return f;
+  };
+  // No registry here: nothing says where its process started, nor that it is gone.
+  const quiet = moved();
+  // Resumed from another folder: that process started there, and its registry entry says so (GROUND-TRUTH §2, the registry).
+  const resumed = moved().live('idle', { cwd: '/work/elsewhere' });
+  let asked = null;
+  const reader = { now: quiet.clock + MIN, autoContinue: (cwd) => { asked = cwd; return true; } };
+  const askedOf = async (f) => { const { index } = await indexOf([f], reader); asked = null; index.autoContinueOf(index.entries.get(f.id)); return [index.entries.get(f.id).session.cwdNow, asked]; };
+  assert.deepEqual(await askedOf(quiet), ['/work/shop-api/packages/api', '/work/shop-api'], 'the session did move; asked where it started');
+  assert.deepEqual(await askedOf(resumed), ['/work/shop-api/packages/api', '/work/elsewhere']);
+});
+
+test('a limited session whose process is known gone is not asked either: nothing continues it, so the answer is of no use (D87)', async () => {
+  // Its registry entry's pid is dead; another's process reported its end (SessionEnd) after its last record.
+  const dead = limitedBy(fake({ cwd: '/work/dead' })).live('idle', { pid: 999_999 });
+  const ended = limitedBy(fake({ cwd: '/work/ended' })).live('idle');
+  const waiting = limitedBy(fake({ cwd: '/work/waiting' })).live('idle');
+  const asked = [];
+  const { index } = await indexOf([dead, ended, waiting], { now: waiting.clock + MIN, isAlive: (pid) => pid !== 999_999, autoContinue: (cwd) => { asked.push(cwd); return true; } });
+  index.state.appendEvent(ended.id, { ts: ended.clock + 1000, event: 'SessionEnd' });
+  await index.scan();
+  asked.length = 0;
+  index.overview();
+  const ctxOf = (f) => { const e = index.entries.get(f.id); return index.statusCtx(e, index.agentRows(e)).autoContinue; };
+  assert.deepEqual([dead, ended, waiting].map(ctxOf), [null, null, true]);
+  assert.deepEqual([...new Set(asked)], ['/work/waiting']);
+});
+
+test('a session found under another account\'s config root (--root, D64) has its settings asked with that root: Claude Code read its user settings from the folder it ran with (D87)', async () => {
+  // Two config roots, a limited session under each, started in the same folder. Temporary folders only: this process's
+  // own config folder (CLAUDE_CONFIG_DIR) says off, the first root on, the second off; the managed folder is the test's.
+  const dir = tmpDir('centaur-claude-roots-');
+  const rootOf = (name, value) => {
+    const root = path.join(dir, name);
+    fs.mkdirSync(root);
+    if (value !== undefined) fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ autoContinueAtUsageLimit: value }));
+    return root;
+  };
+  const own = rootOf('own', false);
+  const on = rootOf('on', true);
+  const off = rootOf('off', false);
+  const cwd = path.join(dir, 'shop-api');
+  const a = limitedBy(fake({ cwd }));
+  const b = limitedBy(fake({ cwd }));
+  writeTree(on, [a]);
+  writeTree(off, [b]);
+  const now = Math.max(a.clock, b.clock) + MIN;
+  const indexOver = async (autoContinue) => {
+    const state = new State(tmpDir('centaur-home-'), () => now);
+    const index = new Index({ roots: [on, off], state, desk: new Desk({ state, clock: () => now }), now: () => now, isAlive: () => true, autoContinue });
+    await index.scan();
+    return index;
+  };
+  const ctxOf = (index, f) => { const e = index.entries.get(f.id); return index.statusCtx(e, index.agentRows(e)).autoContinue; };
+  // The reader is told the root each session was found under, with its folder.
+  const asked = [];
+  const told = await indexOver((where, root) => { asked.push([where, root]); return true; });
+  assert.deepEqual([ctxOf(told, a), ctxOf(told, b)], [true, true]);
+  assert.deepEqual(new Set(asked.map((x) => x.join(' | '))), new Set([`${cwd} | ${on}`, `${cwd} | ${off}`]));
+  // Claude Code's settings reader as the live readers build it: each session reads its own root's.
+  useManagedSettingsDir(path.join(dir, 'managed'));
+  try {
+    const index = await indexOver(autoContinueReader({ env: { CLAUDE_CONFIG_DIR: own, HOME: dir } }));
+    assert.deepEqual([ctxOf(index, a), ctxOf(index, b)], [true, false], 'the on root\'s session on, the off root\'s off: neither this process\'s own nor the other\'s');
+    assert.deepEqual([rowOf(index, a.id).status.auto, rowOf(index, b.id).status.auto], [true, undefined]);
+  } finally { useManagedSettingsDir(null); }
+});
+
+test('opening a session whose turn only the Interrupt report says was cut clears its review, as opening the same turn with the Esc recorded does: what the human saw is the session as it reads, the cut (G-N3, V-G3a)', async () => {
+  const esc = (f) => f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '[Request interrupted by user]' } });
+  const reported = fake().prompt('run the suite').say('Running.').pending('Bash', { command: 'npm test' });
+  const recorded = esc(fake().prompt('run the suite').say('Running.').pending('Bash', { command: 'npm test' }).tick(3000));
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [reported, recorded]);
+  const clock = { t: reported.clock + 3000 };
+  const state = new State(tmpDir('centaur-home-'), () => clock.t);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => clock.t }), now: () => clock.t, isAlive: () => true });
+  await index.scan();
+  state.appendEvent(reported.id, { ts: clock.t, event: 'Interrupt', source: 'user' });
+  clock.t += MIN;
+  await index.scan();
+  const codes = (f) => rowOf(index, f.id).attention.map((a) => a.code);
+  for (const f of [reported, recorded]) assert.deepEqual(codes(f), ['review', 'interrupted'], `before it is opened: ${f === reported ? 'reported' : 'recorded'}`);
+  index.markSeen(reported.id);
+  index.markSeen(recorded.id);
+  clock.t += MIN;
+  await index.scan();
+  for (const f of [reported, recorded]) {
+    const r = rowOf(index, f.id);
+    assert.deepEqual([r.status.state, r.status.reason, r.unread, codes(f)], ['your_turn', 'interrupted', false, ['interrupted']], `opened: ${f === reported ? 'reported' : 'recorded'}`);
+  }
+});
+
+test('the seen mark is never later than the tower\'s clock: an Interrupt report stamped ahead of it is seen up to now, so the next report is still news (V-9a)', async () => {
+  const f = fake().prompt('run the suite').say('Running.').pending('Bash', { command: 'npm test' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const clock = { t: f.clock + 3000 };
+  const state = new State(tmpDir('centaur-home-'), () => clock.t);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => clock.t }), now: () => clock.t, isAlive: () => true });
+  await index.scan();
+  state.appendEvent(f.id, { ts: clock.t + 60 * MIN, event: 'Interrupt', source: 'user' });
+  clock.t += MIN;
+  await index.scan();
+  index.markSeen(f.id);
+  assert.ok(state.seen(f.id) <= clock.t, `seen ${state.seen(f.id) - clock.t} ms ahead of the clock`);
+});
+
+// ── waking (D93): what the index tells the desk and what rows carry ─────────────────────────────────────────────────
+const WAKE_ON = { wake: { enabled: true, windowMinutes: 60, maxSessions: 8 } };
+/** A tower's desk with waking on, on a tree of resting live sessions of a Claude Code that wakes; hooked by default. */
+async function wakeIndex(sessions, { now = Math.max(...sessions.map((s) => s.clock)) + 30_000, hooked = sessions, policy = WAKE_ON } = {}) {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, sessions);
+  const clock = { t: now };
+  const state = new State(tmpDir('centaur-home-'), () => clock.t);
+  fs.writeFileSync(state.configFile(), JSON.stringify(policy));
+  for (const s of hooked) state.appendEvent(s.id, { event: 'UserPromptSubmit', ts: s.clock - 1000 });
+  const desk = new Desk({ state, clock: () => clock.t });
+  const index = new Index({ roots: [root], state, desk, now: () => clock.t, isAlive: () => true });
+  await index.scan();
+  const arm = (f, o = {}) => {
+    const waiter = (o.waiter ?? crypto.randomBytes(16).toString('hex'));
+    const r = desk.armWake({ sessionId: f.id, waiter, endsOnQuestion: false, endKey: null, background: 0, ppid: o.ppid ?? 7000, pid: 7001, hardSec: 43_500 }, { ...index.wakeArmFacts(f.id), policy: state.config() });
+    return { waiter, r };
+  };
+  return { root, clock, state, desk, index, arm, rewrite: () => writeTree(root, sessions) };
+}
+const resting = (o = {}) => fake({ version: '2.1.346', ...o }).prompt('README를 고쳐줘').end('고쳤습니다.').live('idle');
+
+test('a row and a detail carry the session\'s wake as src/core/wake.js wakeState says it; off by default, and a read-only desk carries none', async () => {
+  const f = resting();
+  const off = await wakeIndex([f], { policy: {} });
+  assert.deepEqual(rowOf(off.index, f.id).wake, { ready: false, until: null, armedAt: null, ask: null, why: 'off', vars: null, streak: 0 });
+  const on = await wakeIndex([f]);
+  assert.equal(rowOf(on.index, f.id).wake.why, 'not_armed');
+  const { waiter, r } = on.arm(f);
+  const poll = on.desk.pollWake(waiter, 25_000, { policy: on.state.config() });
+  const row = rowOf(on.index, f.id);
+  assert.deepEqual(row.wake, { ready: true, until: r.until, armedAt: on.clock.t, ask: null, why: null, vars: null, streak: 0 });
+  assert.deepEqual((await on.index.detail(f.id)).wake, row.wake, 'the detail says what the row says');
+  assert.deepEqual(on.index.wakeFor(f.id), row.wake, 'and so does what the routes ask');
+  on.desk.wakeDone(waiter, 'deadline');
+  await poll;
+  // A watch's or a snapshot's index (its desk only shows the journals) has no waiters to tell of.
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const ro = new Index({ roots: [root], state: new State(tmpDir('centaur-home-'), () => on.clock.t), now: () => on.clock.t, isAlive: () => true });
+  await ro.scan();
+  assert.equal(ro.desk.readOnly, true);
+  assert.equal(Object.hasOwn(rowOf(ro, f.id), 'wake'), false);
+});
+
+test('the version a wake is judged by is the running process\'s (registry), before the transcript\'s; the registry\'s version is read', async () => {
+  const f = fake({ version: '2.1.340' }).prompt('go').end('done').live('idle', { version: '2.1.346' });
+  const e = await wakeIndex([f]);
+  assert.equal(e.index.registry.get(f.id).version, '2.1.346');
+  assert.equal(e.index.wakeArmFacts(f.id).version, '2.1.346');
+  assert.equal(rowOf(e.index, f.id).wake.why, 'not_armed', 'not old_claude: the process that runs is new enough');
+  // The row says the version its wake was judged by (FB-1): the page reads row.version to know whether "waking is off"
+  // applies (web/js/ledger.js wakeApplies), and the detail inherits it.
+  assert.equal(rowOf(e.index, f.id).version, '2.1.346');
+  assert.equal((await e.index.detail(f.id)).version, '2.1.346');
+  const g = fake({ version: '2.1.340' }).prompt('go').end('done').live('idle', { version: undefined });
+  const e2 = await wakeIndex([g]);
+  assert.deepEqual([rowOf(e2.index, g.id).wake.why, rowOf(e2.index, g.id).wake.vars], ['old_claude', { v: '2.1.340' }]);
+  assert.equal(rowOf(e2.index, g.id).version, '2.1.340', 'no live version: the transcript\'s');
+  // An entry whose process is gone says nothing of what runs now: the transcript's.
+  const h = fake({ version: '2.1.340' }).prompt('go').end('done').live('idle', { version: '2.1.346' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [h]);
+  const gone = new Index({ roots: [root], state: new State(tmpDir('centaur-home-')), isAlive: () => false });
+  await gone.scan();
+  assert.equal(rowOf(gone, h.id).version, '2.1.340');
+});
+
+test('arming facts: known, headless, the version, and the transcript\'s last assistant record and human prompt as read now', async () => {
+  const f = resting();
+  const e = await wakeIndex([f]);
+  const facts = e.index.wakeArmFacts(f.id);
+  const s = e.index.entries.get(f.id).session;
+  // openTs: the prompt that opened the newest turn — here the human's (W4-WAKE-1: the prompt the waiter's Stop answered).
+  assert.deepEqual(facts, { known: true, headless: false, version: '2.1.346', turnTs: s.lastAssistantTs, promptTs: s.lastPromptTs, openTs: s.lastPromptTs });
+  assert.deepEqual(e.index.wakeArmFacts('no-such-session'), { known: false, headless: false, version: null, turnTs: null, promptTs: null, openTs: null });
+});
+
+test('a newer turn in the transcript closes the waiter (turn_started): an assistant record or a human prompt newer than at arming — the transcript\'s clock against itself', async () => {
+  const f = resting();
+  const e = await wakeIndex([f]);
+  const { waiter } = e.arm(f);
+  const poll = e.desk.pollWake(waiter, 25_000, { policy: e.state.config() });
+  // A rescan with nothing new keeps it.
+  await e.index.scan();
+  assert.notEqual(e.desk.wakeOf(f.id).waiter, null);
+  // The human typed in the terminal: a new prompt and its answer.
+  f.tick(5_000).prompt('하나 더 고쳐줘').say('고칩니다.');
+  e.rewrite();
+  e.clock.t += 10_000;
+  await e.index.scan();
+  assert.deepEqual(await poll, { exit: 'turn_started' });
+  assert.equal(e.desk.wakeOf(f.id).last.outcome, 'turn_started');
+});
+
+test('the Stop\'s own last answer, written after its waiter armed, is no newer turn: within the settle time an answer alone moves the waiter\'s mark; a human prompt still closes it, and past that time an answer does', async () => {
+  // Armed while the turn's last answer is not on disk yet (Claude Code may write it after its Stop hooks start).
+  const f = fake({ version: '2.1.346' }).prompt('README를 고쳐줘').say('고치는 중입니다.').live('idle');
+  const e = await wakeIndex([f]);
+  const { waiter } = e.arm(f);
+  const poll = e.desk.pollWake(waiter, 25_000, { policy: e.state.config() });
+  const armedTs = e.desk.wakeWaiters.get(waiter).turnTs;
+  f.tick(300).end('고쳤습니다.');
+  e.rewrite();
+  e.clock.t += 1_000;
+  await e.index.scan();
+  assert.notEqual(e.desk.wakeOf(f.id).waiter, null, 'still waiting: that is the answer its Stop ended on');
+  assert.ok(e.desk.wakeWaiters.get(waiter).turnTs > armedTs, 'and the waiter\'s mark is that answer now');
+  // Past the settle time an answer alone is a newer turn (one Claude Code opened itself).
+  e.clock.t += WAKE_SETTLE_MS;
+  f.tick(10_000).say('알림을 받았습니다.');
+  e.rewrite();
+  await e.index.scan();
+  assert.deepEqual(await poll, { exit: 'turn_started' });
+  // Within the settle time a human prompt closes it at once.
+  const g = resting();
+  const e2 = await wakeIndex([g]);
+  const w2 = e2.arm(g);
+  const poll2 = e2.desk.pollWake(w2.waiter, 25_000, { policy: e2.state.config() });
+  g.tick(300).prompt('하나 더 고쳐줘').say('네.');
+  e2.rewrite();
+  e2.clock.t += 500;
+  await e2.index.scan();
+  assert.deepEqual(await poll2, { exit: 'turn_started' });
+});
+
+test('the waiter\'s woke ids are kept per session: woke then the next waiter\'s armed in one read still confirms the wake (review-wake 6)', async () => {
+  const f = resting();
+  const e = await wakeIndex([f]);
+  const { waiter } = e.arm(f);
+  const poll = e.desk.pollWake(waiter, 25_000, { policy: e.state.config() });
+  const d = e.desk.queueDirective(f.id, '테스트부터 돌려줘', { when: 'now' });
+  e.desk.authorizeWake(f.id, d.id, { rev: d.rev });
+  const turnTs = e.index.entries.get(f.id).session.lastAssistantTs;
+  assert.deepEqual(e.desk.tryWake(f.id, { resting: true, turnTs }), [d.id]);
+  await poll;
+  // The woken turn: an answer in the transcript, then the waiter's word and the next Stop's waiter, read together.
+  f.tick(3_000).say('테스트를 돌립니다.').end('통과했습니다.');
+  e.rewrite();
+  e.state.appendEvent(f.id, { event: 'Wait', phase: 'woke', ids: [d.id], ts: f.clock - 2_000 });
+  e.state.appendEvent(f.id, { event: 'Wait', phase: 'armed', ts: f.clock });
+  e.clock.t += 5_000;
+  await e.index.scan();
+  assert.equal(e.desk.getDirective(f.id, d.id).status, 'woken');
+});
+
+test('moved: a waiter whose Claude Code process the registry now names for another session is closed at the next look', async () => {
+  const f = resting();
+  const g = resting().live('idle', { pid: 7123 });
+  const e = await wakeIndex([f, g]);
+  const { waiter } = e.arm(f, { ppid: 7123 });
+  const poll = e.desk.pollWake(waiter, 25_000, { policy: e.state.config() });
+  await e.index.scan();
+  assert.deepEqual(await poll, { exit: 'moved' });
+  assert.equal(rowOf(e.index, f.id).wake.why, 'moved');
+});
+
+test('the signature moves when a waiter arms and when its window closes, never with a poll; the scan reports it', async () => {
+  const f = resting();
+  const e = await wakeIndex([f]);
+  const sig = () => e.index.signature(e.index.entries.get(f.id));
+  const before = sig();
+  const { waiter } = e.arm(f);
+  const armed = sig();
+  assert.notEqual(armed, before);
+  assert.deepEqual(await e.index.scan(), [f.id], 'the scan says the session changed');
+  e.clock.t += 10_000;
+  await e.desk.pollWake(waiter, 1, { policy: e.state.config() });
+  assert.equal(sig(), armed, 'a poll is no change');
+  assert.deepEqual(await e.index.scan(), []);
+  e.clock.t += 45_000;
+  assert.notEqual(sig(), armed, 'no poll for 40 s: no longer ready');
+});
+
+test('a woken turn is not the human\'s prompt (I6): a prompt record that opens with the wake header moves neither the last prompt nor the desk\'s', async () => {
+  const { WAKE_HEADER, wakeText } = await import('../../src/core/wake.js');
+  const f = resting();
+  const e = await wakeIndex([f]);
+  const human = e.index.facts(f.id).lastPromptTs;
+  const seenAt = e.desk.prompts.get(f.id)?.ts;
+  const text = wakeText([{ id: 'd-1', text: '테스트부터 돌려줘' }], null);
+  assert.ok(text.startsWith(WAKE_HEADER));
+  // Where a woken turn's words land is not measured: here, as a plain user record (estimated, design-wake §1.2) — a
+  // prompt the human typed (origin.kind human) is the human's whatever it begins with (W4 F3).
+  f.tick(5_000).promptRaw(text).end('돌렸습니다.');
+  e.rewrite();
+  e.clock.t += 10_000;
+  await e.index.scan();
+  assert.equal(e.index.facts(f.id).lastPromptTs, human, 'the human\'s last prompt is still the one they typed');
+  assert.equal(e.desk.prompts.get(f.id)?.ts, seenAt, 'the desk was not told of a prompt');
+  assert.equal(e.index.wakeArmFacts(f.id).promptTs, human);
+});
+
+test('a woken turn\'s record is the tower\'s everywhere (I6): the row\'s intent and the prompt counts stay the human\'s, and its markers deliver what it carried', async () => {
+  const { wakeText } = await import('../../src/core/wake.js');
+  const f = resting();
+  const e = await wakeIndex([f]);
+  const { waiter } = e.arm(f);
+  const poll = e.desk.pollWake(waiter, 25_000, { policy: e.state.config() });
+  const d = e.desk.queueDirective(f.id, '테스트부터 돌려줘', { when: 'now' });
+  e.desk.authorizeWake(f.id, d.id, { rev: d.rev });
+  assert.deepEqual(e.desk.tryWake(f.id, { resting: true, turnTs: e.index.entries.get(f.id).session.lastAssistantTs }), [d.id]);
+  await poll;
+  const before = await e.index.detail(f.id);
+  assert.equal(rowOf(e.index, f.id).intent, 'README를 고쳐줘');
+  // The woken turn's words (where they land is not measured: here, as a plain user record — estimated, design-wake §1.2).
+  f.tick(3_000).promptRaw(wakeText([{ id: d.id, text: '테스트부터 돌려줘' }], null)).end('통과했습니다.');
+  e.rewrite();
+  e.clock.t += 5_000;
+  await e.index.scan();
+  const detail = await e.index.detail(f.id);
+  assert.equal(rowOf(e.index, f.id).intent, 'README를 고쳐줘', 'the row\'s intent is still what the human asked');
+  assert.deepEqual([detail.counts.prompts, detail.intents.length], [before.counts.prompts, before.intents.length], 'no prompt of the human\'s was added');
+  assert.equal(e.desk.getDirective(f.id, d.id).status, 'delivered', 'its marker says it reached the session');
+});
+
+test('a change of the wake policy reaches every row: the next tick reports it with the sweep\'s, so a page reads the new wake (review-wake 15)', async () => {
+  const f = resting();
+  const e = await wakeIndex([f], { policy: {} });
+  const tick = async () => (await e.index.tick()).filter((id) => id === f.id);
+  assert.equal(rowOf(e.index, f.id).wake.why, 'off');
+  await tick();
+  assert.deepEqual(await tick(), []);
+  // The human turns waking on: every row's wakeState changes, and nothing else about the session did.
+  fs.writeFileSync(e.state.configFile(), JSON.stringify(WAKE_ON));
+  assert.deepEqual(await e.index.scan(), [], 'the session itself did not change');
+  assert.deepEqual(await tick(), [f.id]);
+  assert.equal(rowOf(e.index, f.id).wake.why, 'not_armed');
+  assert.deepEqual(await tick(), [], 'once');
+  // The window and the limit are the wake's words too (expired {min}, evicted {n}).
+  fs.writeFileSync(e.state.configFile(), JSON.stringify({ wake: { ...WAKE_ON.wake, windowMinutes: 120 } }));
+  assert.deepEqual(await tick(), [f.id]);
+  fs.writeFileSync(e.state.configFile(), JSON.stringify({ wake: { ...WAKE_ON.wake, windowMinutes: 120, maxSessions: 16 } }));
+  assert.deepEqual(await tick(), [f.id]);
+  // A key that is not the wake's moves no row.
+  fs.writeFileSync(e.state.configFile(), JSON.stringify({ wake: { ...WAKE_ON.wake, windowMinutes: 120, maxSessions: 16 }, directives: { chain: 2 } }));
+  assert.deepEqual(await tick(), []);
+  // And back off: a ready row would offer a wake the server refuses (wake_off) until something else moved it.
+  const { waiter } = e.arm(f);
+  await e.index.scan();
+  assert.equal(rowOf(e.index, f.id).wake.why, null);
+  fs.writeFileSync(e.state.configFile(), '{}');
+  assert.deepEqual(await tick(), [f.id]);
+  assert.equal(rowOf(e.index, f.id).wake.why, 'off');
+  e.desk.wakeDone(waiter, 'deadline');
+});
+
+test('a woken turn is not the human\'s prompt on the row and the detail either (I6, lesson 9): their lastPromptTs and the "since" baseline stay at the human\'s', async () => {
+  const { wakeText } = await import('../../src/core/wake.js');
+  const f = fake({ version: '2.1.346' }).prompt('README를 고쳐줘').tool('Edit', { file_path: '/work/shop-api/README.md', old_string: 'a', new_string: 'b' }, { text: 'ok' }).end('고쳤습니다.').live('idle');
+  const e = await wakeIndex([f]);
+  const human = e.index.facts(f.id).lastPromptTs;
+  assert.equal(rowOf(e.index, f.id).since.filesChanged, 1, 'the human\'s turn changed README since they last spoke');
+  // The woken turn's words (where they land is not measured: here, as a plain user record — estimated, design-wake §1.2).
+  f.tick(5_000).promptRaw(wakeText([{ id: 'd-1', text: '테스트부터 돌려줘' }], null)).end('돌렸습니다.');
+  e.rewrite();
+  e.clock.t += 10_000;
+  await e.index.scan();
+  const row = rowOf(e.index, f.id);
+  const detail = await e.index.detail(f.id);
+  assert.equal(row.lastPromptTs, human, 'the row\'s last prompt is the one the human typed');
+  assert.equal(detail.lastPromptTs, human, 'and so is the detail\'s: the page\'s chain note and "since" read it');
+  assert.equal(row.since.filesChanged, 1, 'the "since" baseline did not move to the woken turn');
+  assert.equal(detail.since.filesChanged, 1);
+  // The human types again: their prompt is the last one everywhere.
+  f.tick(5_000).prompt('고마워').end('네.');
+  e.rewrite();
+  e.clock.t += 10_000;
+  await e.index.scan();
+  const typed = e.index.entries.get(f.id).session.lastPromptTs;
+  assert.ok(typed > human);
+  assert.deepEqual([rowOf(e.index, f.id).lastPromptTs, e.index.facts(f.id).lastPromptTs, (await e.index.detail(f.id)).lastPromptTs], [typed, typed, typed]);
 });

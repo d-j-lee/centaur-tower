@@ -15,9 +15,10 @@
  * Why a turn-end item is held: the reasons a human lifts with "release" first, then the ones only policy or a new
  * prompt lift. `unknown_end`: the hook could not say how the turn ended (no last message in its input). `passed`: every
  * request withdrawn since was one the gate stepped aside from because nobody watched (gate.whenUnwatched "pass"), so
- * Claude Code's own rules asked or ran it; `withdrawn` says one went back to the terminal.
+ * Claude Code's own rules asked or ran it; `withdrawn` says one went back to the terminal. `stopped`: the turn was
+ * stopped since the human last prompted — a stop from the tower that a hook took, or Esc (D85).
  */
-export const HELD_WHY = ['question', 'unknown_end', 'denied', 'withdrawn', 'passed', 'chain', 'off'];
+export const HELD_WHY = ['question', 'unknown_end', 'denied', 'withdrawn', 'passed', 'stopped', 'chain', 'off'];
 /** Holds that lift by themselves: a spent chain at the next human prompt, `off` when the policy changes. */
 export const SELF_LIFTING = new Set(['chain', 'off']);
 
@@ -166,17 +167,20 @@ const whole = (n) => typeof n === 'number' && Number.isInteger(n) && n >= 0;
 
 /**
  * Whether the first turn-end item may go out now. Nothing lifts a hold here: an item the human released is checked
- * again like any other at the next turn end.
- * @param {{chain?:number, chainUsed?:number, endsOnQuestion?:boolean|null, deniedSince?:boolean, withdrawnSince?:boolean, passedOnly?:boolean}} [facts]
+ * again like any other at the next turn end. In this order: off, chain, stopped, question, unknown end, denied, withdrawn.
+ * @param {{chain?:number, chainUsed?:number, stoppedSince?:boolean, endsOnQuestion?:boolean|null, deniedSince?:boolean, withdrawnSince?:boolean, passedOnly?:boolean}} [facts]
  *   chain: policy `directives.chain` (0 = turn-end delivery off); chainUsed: turn-end items claimed since the
- *   human's last prompt; endsOnQuestion: `true` a question, `false` not one, anything else not known
- *   (`unknown_end`); deniedSince and withdrawnSince: only `false` says "no", anything else holds; passedOnly: only
- *   `true` words a withdrawal hold as `passed` (every withdrawal since was the gate stepping aside), never lifts one
- * @returns {{ok:true} | {ok:false, why:'off'|'chain'|'question'|'unknown_end'|'denied'|'withdrawn'|'passed'}}
+ *   human's last prompt; stoppedSince: only `true` holds — the turn was stopped since that prompt (a stop a hook took, a
+ *   request the stop settled, or Esc: Desk.turnFacts), so the session does not go on until the human speaks (D85);
+ *   endsOnQuestion: `true` a question, `false` not one, anything else not known (`unknown_end`); deniedSince and
+ *   withdrawnSince: only `false` says "no", anything else holds; passedOnly: only `true` words a withdrawal hold as
+ *   `passed` (every withdrawal since was the gate stepping aside), never lifts one
+ * @returns {{ok:true} | {ok:false, why:'off'|'chain'|'stopped'|'question'|'unknown_end'|'denied'|'withdrawn'|'passed'}}
  */
-export function releaseFor({ chain, chainUsed, endsOnQuestion: question, deniedSince, withdrawnSince, passedOnly } = {}) {
+export function releaseFor({ chain, chainUsed, stoppedSince, endsOnQuestion: question, deniedSince, withdrawnSince, passedOnly } = {}) {
   if (!whole(chain) || chain === 0) return { ok: false, why: 'off' };
   if (!whole(chainUsed) || chainUsed >= chain) return { ok: false, why: 'chain' };
+  if (stoppedSince === true) return { ok: false, why: 'stopped' };
   if (question === true) return { ok: false, why: 'question' };
   if (question !== false) return { ok: false, why: 'unknown_end' };
   if (deniedSince !== false) return { ok: false, why: 'denied' };
