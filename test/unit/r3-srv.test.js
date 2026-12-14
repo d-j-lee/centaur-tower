@@ -13,7 +13,7 @@ import { State, DEFAULT_CONFIG } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
-import { runTower } from '../../src/cli/tower.js';
+import { runTower, portRefusal } from '../../src/cli/tower.js';
 import { redact } from '../../src/core/redact.js';
 import { buildSnapshot, runSnapshot } from '../../src/snapshot/snapshot.js';
 
@@ -165,6 +165,29 @@ test('S2: a second start on a port in use leaves the running tower\'s journals a
   assert.deepEqual(files(home, ['tower.json']), before);
   assert.equal(first.state.towerAlive()?.port, first.port, 'the failed start did not remove the running tower\'s record');
   assert.deepEqual([first.state.inboxCount(id), first.desk.claim(id, { via: 'Stop' }).length], [1, 1]);
+});
+
+test('a port the system refuses (EACCES: on Windows a range Hyper-V, WSL2 or Docker reserved) is said like a port in use, with where to look', async () => {
+  // How each refusal reads, on Windows and elsewhere; any other error passes as it was.
+  const refused = (code) => Object.assign(new Error(`listen ${code}: 127.0.0.1:7373`), { code });
+  assert.equal(portRefusal(refused('EADDRINUSE'), 7373, 'linux').message, 'port 7373 is in use — pick another with --port');
+  assert.equal(portRefusal(refused('EADDRINUSE'), 7373, 'win32').message, 'port 7373 is in use — pick another with --port');
+  assert.equal(portRefusal(refused('EACCES'), 7373, 'win32').message,
+    'port 7373 cannot be used here — another program holds it, or Windows reserves it (netsh interface ipv4 show excludedportrange protocol=tcp lists the reserved ranges) — pick another with --port');
+  assert.equal(portRefusal(refused('EACCES'), 80, 'linux').message, 'port 80 cannot be used here (permission denied) — pick another with --port');
+  const other = refused('EADDRNOTAVAIL');
+  assert.equal(portRefusal(other, 7373, 'win32'), other);
+  // A start whose listen is refused so says it, and leaves nothing behind.
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, one());
+  const home = tmpDir('centaur-home-');
+  const original = http.Server.prototype.listen;
+  http.Server.prototype.listen = function listen() { process.nextTick(() => this.emit('error', refused('EACCES'))); return this; };
+  try {
+    await refusesToStart({ home, root: [root], port: 7373 }, (err) => { assert.match(err.message, /^port 7373 cannot be used here .*pick another with --port$/); return true; });
+  } finally { delete http.Server.prototype.listen; }
+  assert.equal(http.Server.prototype.listen, original);
+  assert.ok(!fs.existsSync(path.join(home, 'tower.json')), 'it never announced itself');
 });
 
 test('S2: the tower takes ownership of the journals once it is listening', async (t) => {
@@ -469,6 +492,33 @@ test('S5: a demo that fails to start removes its scratch directory', async (t) =
   const tmp = tmpDir('centaur-tmp-');
   await withTmp(tmp, () => refusesToStart({ demo: true, port: blocker.address().port }, /in use/));
   assert.deepEqual(fs.readdirSync(tmp), []);
+});
+
+test('SIGBREAK (Ctrl+Break in a Windows console) stops a demo tower as cleanly as SIGINT does, and every command that stops on a signal listens to the same ones', async (t) => {
+  // No platform here can send SIGBREAK to another process (on Windows process.kill ends it outright): the demo is handed
+  // the signal as its own listeners receive it, through a module loaded first that emits it when the test asks.
+  const tmp = tmpDir('centaur-tmp-');
+  const relay = `data:text/javascript,${encodeURIComponent("process.on('message', (m) => { if (m === 'SIGBREAK') process.emit('SIGBREAK', 'SIGBREAK'); });")}`;
+  const child = spawn(process.execPath, ['--import', relay, BIN, 'demo', '--port', '0'], { env: { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  t.after(() => child.kill('SIGKILL'));
+  const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+  let out = '';
+  await new Promise((resolve, reject) => {
+    child.stdout.on('data', (chunk) => { out += chunk; if (out.includes('found ')) resolve(); });
+    exited.then(() => reject(new Error(`the demo exited before it was ready: ${out}`)));
+  });
+  assert.equal(fs.readdirSync(tmp).length, 1, 'the demo runs on a scratch directory');
+  child.send('SIGBREAK');
+  let timer;
+  const ended = await Promise.race([exited, new Promise((resolve) => { timer = setTimeout(() => resolve('still running 15 s after SIGBREAK'), 15_000); })]);
+  clearTimeout(timer);
+  assert.deepEqual(ended, { code: 0, signal: null });
+  assert.deepEqual(fs.readdirSync(tmp), []);
+  // tower, demo, watch, brief and cockpit stop on one list of signals: no command's list lacks SIGBREAK.
+  const source = fs.readFileSync(BIN, 'utf8');
+  assert.deepEqual(source.match(/\[[^\]]*'SIGINT'[^\]]*\]/g), ["['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']"], 'one list');
+  const listeners = source.match(/for \(const signal of [^)]+\) process\.on\(signal, quit\)/g) ?? [];
+  assert.deepEqual([listeners.length, listeners.every((l) => l.includes('of STOP_SIGNALS'))], [4, true], listeners.join('\n'));
 });
 
 test('S5: SIGHUP stops a demo tower as cleanly as SIGINT does', { skip: process.platform === 'win32' }, async (t) => {

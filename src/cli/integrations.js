@@ -27,8 +27,9 @@ const winEnv = (env, name) => { const key = Object.keys(env ?? {}).find((k) => k
 /**
  * The terminal's colours (D99, D78: the tower's terminal colours are the terminal's own scheme): whether Windows Terminal
  * has dj's schemes — the fragment Centaur carries (web/dj/terminal/dj-assets.json) copied under %LOCALAPPDATA% — and, when
- * not, the two PowerShell lines that copy it. Nothing is written: choosing a scheme is the human's. Only on Windows; from
- * WSL (WT_SESSION on another platform) the fragments are Windows', so it says to look from there.
+ * not, the two PowerShell lines that copy it, then to restart Windows Terminal, which reads its fragments when it starts
+ * (one copied while it runs is not in its Settings yet), and choose. Nothing is written: choosing a scheme is the human's.
+ * Only on Windows; from WSL (WT_SESSION on another platform) the fragments are Windows', so it says to look from there.
  * @returns {{check:{level:'ok'|'info', name:string, detail:string}|null, wtSchemes:boolean|null}}
  */
 function terminalColours({ env, platform, wt, isFile, packageDir }) {
@@ -41,7 +42,7 @@ function terminalColours({ env, platform, wt, isFile, packageDir }) {
   const local = winEnv(env, 'LOCALAPPDATA');
   if (!local) return { check: { level: 'info', name, detail: 'LOCALAPPDATA is not set: where Windows Terminal reads its fragments is not known' }, wtSchemes: null };
   const w = path.win32;
-  if (isFile(w.join(local, ...FRAGMENT_DIR, 'dj-assets.json'))) return { check: { level: 'ok', name, detail: `dj schemes are installed (Fragments\\dj-assets) — ${choose}` }, wtSchemes: true };
+  if (isFile(w.join(local, ...FRAGMENT_DIR, 'dj-assets.json'))) return { check: { level: 'ok', name, detail: `dj schemes are installed (Fragments\\dj-assets) — ${choose}; if they are not listed, restart Windows Terminal` }, wtSchemes: true };
   const source = w.join(packageDir, 'web', 'dj', 'terminal', 'dj-assets.json');
   const follow = 'the tower\'s terminal colours follow the terminal\'s scheme (D78)';
   if (!isFile(source)) return { check: { level: 'info', name, detail: `${follow}; dj's schemes are not in this install (web\\dj\\terminal\\dj-assets.json)` }, wtSchemes: false };
@@ -50,8 +51,10 @@ function terminalColours({ env, platform, wt, isFile, packageDir }) {
   const quoted = quoteFor('pwsh', source);
   // -LiteralPath: Copy-Item's -Path reads [ ] in the source as wildcards, and a folder named so would copy nothing.
   const lines = quoted ? [`New-Item -ItemType Directory -Force ${target} | Out-Null`, `Copy-Item -LiteralPath ${quoted} -Destination ${target}`] : [];
-  const detail = `${follow}. dj's four schemes come with Centaur: copy ${shownSource} to %LOCALAPPDATA%\\${FRAGMENT_DIR.join('\\')}\\ and ${choose}${lines.length ? ' — in PowerShell:' : ''}`;
-  return { check: { level: 'info', name, detail: [detail, ...lines.map((l) => `${UNDER}${l}`)].join('\n') }, wtSchemes: false };
+  const restart = `restart Windows Terminal (it reads fragments when it starts) and ${choose}`;
+  const copy = `${follow}. dj's four schemes come with Centaur: copy ${shownSource} to %LOCALAPPDATA%\\${FRAGMENT_DIR.join('\\')}\\`;
+  const detail = lines.length ? [`${copy} — in PowerShell:`, ...lines, `then ${restart}`] : [`${copy}, then ${restart}`];
+  return { check: { level: 'info', name, detail: detail.map((l, i) => (i ? `${UNDER}${l}` : l)).join('\n') }, wtSchemes: false };
 }
 
 // Claude Code's settings files are read in src/store/claudeSettings.js; this module hands the status-line reading on.

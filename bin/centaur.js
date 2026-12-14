@@ -5,6 +5,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+/**
+ * The signals that stop tower, demo, watch, brief and cockpit as cleanly as Ctrl-C: closing the terminal (SIGHUP), and
+ * Ctrl+Break in a Windows console (SIGBREAK), which would otherwise end the process without stop() and leave the demo's
+ * scratch directory, tower.json and glance.json behind. Listening to one a platform never sends costs nothing.
+ */
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'];
+
 const HELP = `centaur — human-scale control tower for Claude Code sessions
 
 Usage
@@ -163,7 +170,7 @@ async function main() {
       let stop = async () => {};
       let quitting = false;
       const quit = () => { quitting = true; stop().catch(() => {}).finally(() => process.exit(0)); };
-      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, quit);
+      for (const signal of STOP_SIGNALS) process.on(signal, quit);
       const { runTower } = await import('../src/cli/tower.js');
       try { await runTower({ ...opts, demo: command === 'demo' || opts.demo, onStop: (fn) => { stop = fn; } }); } catch (err) { if (!quitting) throw err; }
       break;
@@ -173,7 +180,7 @@ async function main() {
       // Stopping waits until the terminal has taken the last write; then the process ends by itself. Exiting at once can
       // cut that write off where a TTY is written asynchronously (Windows). Whatever still holds it is ended 2 s later.
       const quit = () => { stop().catch(() => {}).finally(() => { setTimeout(() => process.exit(), 2000).unref(); }); };
-      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, quit);
+      for (const signal of STOP_SIGNALS) process.on(signal, quit);
       const { runWatch } = await import('../src/cli/watch.js');
       try { await runWatch({ ...opts, onStop: (fn) => { stop = fn; } }); } catch (err) {
         if (!(err instanceof UsageError)) throw err;
@@ -187,7 +194,7 @@ async function main() {
       // outside ends it the same way, then the process ends by itself once the terminal has taken the last write.
       let stop = async () => {};
       const quit = () => { stop().catch(() => {}).finally(() => { setTimeout(() => process.exit(), 2000).unref(); }); };
-      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, quit);
+      for (const signal of STOP_SIGNALS) process.on(signal, quit);
       const { runBrief } = await import('../src/cli/brief.js');
       process.exitCode = await runBrief({ ...opts, onStop: (fn) => { stop = fn; } });
       break;
@@ -195,7 +202,7 @@ async function main() {
     case 'cockpit': {
       let stop = async () => {};
       const quit = () => { stop().catch(() => {}).finally(() => { setTimeout(() => process.exit(), 2000).unref(); }); };
-      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, quit);
+      for (const signal of STOP_SIGNALS) process.on(signal, quit);
       const { runCockpit } = await import('../src/cli/cockpit/app.js');
       try {
         const cockpit = await runCockpit({ ...opts, onStop: (fn) => { stop = fn; } });

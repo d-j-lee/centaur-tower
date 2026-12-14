@@ -304,6 +304,21 @@ function refuseSecondTower(state) {
 }
 
 /**
+ * What a refused listen says: a port in use, and one the system will not give (EACCES), each with the way out. On Windows
+ * EACCES is mostly a port in one of the ranges Hyper-V, WSL2 or Docker reserve (or one another program holds for itself
+ * alone), and netsh lists those ranges; elsewhere it is a port that needs privileges. Any other error is passed as it was.
+ * @param {Error & {code?:string}} err @param {number} port @param {string} [platform]
+ * @returns {Error}
+ */
+export function portRefusal(err, port, platform = process.platform) {
+  if (err?.code === 'EADDRINUSE') return new Error(`port ${port} is in use — pick another with --port`);
+  if (err?.code !== 'EACCES') return err;
+  return new Error(platform === 'win32'
+    ? `port ${port} cannot be used here — another program holds it, or Windows reserves it (netsh interface ipv4 show excludedportrange protocol=tcp lists the reserved ranges) — pick another with --port`
+    : `port ${port} cannot be used here (permission denied) — pick another with --port`);
+}
+
+/**
  * Starts a tower. Until it is listening it changes nothing a running tower relies on, and a start
  * that fails — or is stopped half-way — undoes what it began (the demo's scratch directory included).
  * @param {{port?:string|number, host?:string, allowHost?:string[], root?:string[], home?:string, auth?:boolean, open?:boolean, days?:string|number, demo?:boolean, quiet?:boolean,
@@ -403,7 +418,7 @@ export async function runTower(opts = {}) {
     stillWanted();
 
     await new Promise((resolve, reject) => {
-      tower.server.once('error', (err) => reject(err.code === 'EADDRINUSE' ? new Error(`port ${port} is in use — pick another with --port`) : err));
+      tower.server.once('error', (err) => reject(portRefusal(err, port)));
       tower.server.listen(port, host, resolve);
     });
     stillWanted();
