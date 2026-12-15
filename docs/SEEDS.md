@@ -100,7 +100,7 @@
 
 ## S18. Windows와 macOS에서의 실측
 
-- **왜**: 주 사용 환경에 Windows가 있는데([DECISIONS](DECISIONS.md) D1) 실제 Claude Code 세션과의 연동은 Linux에서만 돌려 봤다(VERIFICATION). `/proc`가 없는 곳에서는 레지스트리의 pid가 그 세션의 것인지 확인하지 못해, 레지스트리가 말하는 상태(작업 중, 내 차례)가 "관측"이 아니라 "추론"으로 표시된다.
+- **왜**: 주 사용 환경에 Windows가 있는데([DECISIONS](DECISIONS.md) D1) 실제 Claude Code 세션과의 연동은 Linux에서 실측 스크립트로, Windows에서는 첫 파일럿 PC의 `claude -p`로만 돌려 봤다(VERIFICATION의 [Windows 데스크톱 파일럿](VERIFICATION.md#windows-데스크톱-파일럿)). `/proc`가 없는 곳에서는 레지스트리의 pid가 그 세션의 것인지 확인하지 못해, 레지스트리가 말하는 상태(작업 중, 내 차례)가 "관측"이 아니라 "추론"으로 표시된다.
 - **붙는 곳**: VERIFICATION의 실측 시나리오를 `test/measure/live-claude.mjs`(D60)로 Windows와 macOS의 실제 세션에서 그대로 돌리고, 본 것을 GROUND-TRUTH에 등급과 함께 적는다. 스크립트는 `src/assist/locate.js`로 `claude`를 찾는다: Path 어디든 `claude.exe`가 있으면 그것을 그대로 띄우고, `claude.cmd`만 있으면 cmd.exe를 거친다. Windows에서는 체크아웃 경로에 `%`나 `"`가 있으면 스크립트가 시작하지 않는다. 사람이 터미널을 띄우는 단계(`--manual`)도 Windows의 대화형 실행에 같고, 깨우기 단계는 대기자의 메모리를 그 플랫폼의 셈(Linux는 PSS, Windows는 작업 집합)으로 적는다.
 - **먼저 확인할 것**: `/proc` 없이 프로세스 시작 시각을 읽는 방법. 그래야 그 상태를 "관측"으로 올릴 수 있다.
 
@@ -394,7 +394,7 @@
 
 ## S71. Windows에서 훅을 띄우는 횟수
 
-- **왜**: 세션의 Bash · PowerShell · MCP 도구 호출마다 `node bin/centaur.js hook PreToolUse`가 뜨고, 도구 묶음마다 `PostToolBatch`가 뜬다(`hooks/hooks.json`, `PostToolBatch`에는 매처가 없다). 실제 Windows 11 데스크톱에서 훅 한 번은 중앙값 150–200 ms였고 그 가운데 `node -e ""` 하나가 120 ms다([훅 한 번](VERIFICATION.md#훅-한-번)의 Windows 표). `NODE_COMPILE_CACHE`를 켜도 중앙값은 잡음 안에서만 움직였다. 측정 컨테이너에서 캐시가 줄인 15 ms(평균 64 → 49 ms, 0.5.1 점검의 보고)는 Windows에서는 프로세스를 띄우는 비용에 묻힌다. 도구를 백 번 묶어 쓰는 세션이면 `PostToolBatch`만으로 15초쯤이 더해진다.
+- **왜**: 세션의 Bash · PowerShell · MCP 도구 호출마다 `node bin/centaur.js hook PreToolUse`가 뜨고, 도구 묶음마다 `PostToolBatch`가 뜬다(`hooks/hooks.json`, `PostToolBatch`에는 매처가 없다). 실제 Windows 11 데스크톱에서 Claude Code가 잰 훅 한 번은 수백 ms에서 2초를 넘었고, Claude Code 밖에서 재도 그 대부분이 node 프로세스를 띄우는 비용이었다([훅 한 번](VERIFICATION.md#훅-한-번)의 Windows 표). `NODE_COMPILE_CACHE`는 Windows에서 중앙값을 잡음 밖으로 움직이지 않았다. 측정 컨테이너에서 캐시가 줄인 15 ms(평균 64 → 49 ms, 0.5.1 점검의 보고)는 Windows에서는 프로세스를 띄우는 비용에 묻힌다. 도구를 많이 묶어 쓰는 세션일수록 `PostToolBatch`만으로 더해지는 시간이 사람에게 보인다.
 - **붙는 곳**: 훅을 띄우는 횟수. `PostToolBatch`를 멈춤과 지시가 닿아야 하는 도구 뒤로 좁히거나, 관제탑이 없을 때 할 일이 없는 이벤트를 매니페스트에서 덜어 낸다. `test/measure/windows-kit.mjs`에 훅 한 번을 재는 걸음.
 - **먼저 확인할 것**: `PostToolBatch`가 매처를 받는지(Claude Code 문서). 좁히면 멈춤이 늦게 닿는 도구가 생긴다(D85의 멈춤 지점). 매니페스트를 바꾸면 훅 닫힘이 바뀌므로 판을 올린다(D62). 캐시는 Windows의 수로는 들일 까닭이 없다.
 
@@ -436,7 +436,7 @@
 
 ## S78. Claude Code 2.1.347의 새 기록 종류
 
-- **왜**: 첫 Windows 파일럿 PC의 실제 기록(최근 세션 420개)에서 doctor가 모르는 기록 종류 여덟 가지를 셌다: `api-request`(38,127), `api-request-blob`(32,863), `permission-mode`(26,530), `session-owner`(25,476), `file-history-delta`(3,794), `api-request-shape`(850), `continued-in`(7), `agent-setting`(3). 관제탑은 모르는 종류를 건너뛴다. 그 가운데 권한 모드와 이어진 세션(`continued-in`)은 화면이 쓸 수 있는 신호일 수 있다.
+- **왜**: 첫 Windows 파일럿 PC의 실제 기록에서 doctor가 모르는 기록 종류 여덟 가지를 셌다(이름과 수는 [GROUND-TRUTH](GROUND-TRUTH.md) 머리의 측정 환경 문단). 관제탑은 모르는 종류를 건너뛴다. 그 가운데 권한 모드와 이어진 세션(`continued-in`)은 화면이 쓸 수 있는 신호일 수 있다.
 - **붙는 곳**: GROUND-TRUTH §2의 레코드 표, `normalize.js`(D3), `measured.test.js`.
 - **먼저 확인할 것**: 각 종류의 실제 키와 값(CLAUDE.md의 "포맷이 달라 보이면" 차례). 어느 판부터 생겼는지.
 
@@ -448,12 +448,12 @@
 
 ## S80. 플러그인 사본에 개발용 패키지가 설치되지 않게
 
-- **왜**: Claude Code는 플러그인 루트에 `package.json`과 잠금 파일이 함께 있으면 사본에 의존성을 설치하고, 사용자는 그것을 끌 수 없다([GROUND-TRUTH의 플러그인 배포](GROUND-TRUTH.md#플러그인-배포)). 이 플러그인은 런타임 의존성이 없는데(D1) 개발용 패키지 22 MB가 모든 사용자의 사본에 깔리고, 설치와 갱신마다 npm 레지스트리에 닿는다. 닿지 않는 PC에서는 60초 뒤 실패로 넘어가고 플러그인은 그대로 실린다(문서).
-- **붙는 곳**: 개발 도구의 `package.json`과 잠금 파일을 플러그인 루트 밖(`test/` 같은 하위 폴더)으로 옮기거나, 마켓플레이스의 `source`를 플러그인에 필요한 파일만 든 하위 폴더로 둔다. 둘째 길은 훅에 필요 없는 `test/` · `docs/`(사본 39 MB 가운데 12 MB)도 사본에서 덜어 낸다.
+- **왜**: Claude Code는 플러그인 루트에 `package.json`과 잠금 파일이 함께 있으면 사본에 의존성을 설치하고, 사용자는 그것을 끌 수 없다([GROUND-TRUTH의 플러그인 배포](GROUND-TRUTH.md#플러그인-배포)). 이 플러그인은 런타임 의존성이 없는데(D1) 개발용 패키지가 모든 사용자의 사본에 깔리고, 설치와 갱신마다 npm 레지스트리에 닿는다. 닿지 않는 PC에서는 그 설치가 실패하거나 60초 상한에 걸려 실패로 넘어가고, 플러그인은 그대로 실린다(문서).
+- **붙는 곳**: 개발 도구의 `package.json`과 잠금 파일을 플러그인 루트 밖(`test/` 같은 하위 폴더)으로 옮기거나, 마켓플레이스의 `source`를 플러그인에 필요한 파일만 든 하위 폴더로 둔다. 둘째 길은 훅에 필요 없는 `test/` · `docs/`도 사본에서 덜어 낸다.
 - **먼저 확인할 것**: `npm ci`, CI 잡, `npm run render` · `e2e`가 기대는 `node_modules`의 자리. `package.json`만 두고 잠금 파일을 빼면 설치가 돌지 않는지(문서는 둘이 함께 있어야 돈다고 한다). 사본의 경로를 바꾸면 `${CLAUDE_PLUGIN_ROOT}`가 가리키는 곳과 상태 줄의 안내가 함께 바뀐다(D62의 판 올림도).
 
 ## S81. `claude -p`의 끝에 남는 `SessionEnd` 취소 줄
 
-- **왜**: Windows에서 `claude -p`가 끝날 때 `SessionEnd` 훅이 취소되어 stderr에 `… failed: Hook cancelled`가 남을 때가 있다(다섯 번 가운데 한 번, [GROUND-TRUTH §3](GROUND-TRUTH.md#실측-claude--p---plugin-dir)). 훅의 기록은 남았다. stderr를 오류로 읽는 자동화에는 거짓 경보가 된다.
+- **왜**: Windows에서 `claude -p`가 끝날 때 `SessionEnd` 훅이 취소되어 stderr에 `… failed: Hook cancelled`가 남을 때가 있다([GROUND-TRUTH §3](GROUND-TRUTH.md#실측-마켓플레이스로-설치-windows)). 훅의 기록은 남았다. stderr를 오류로 읽는 자동화에는 거짓 경보가 된다.
 - **붙는 곳**: `SessionEnd`에서는 다른 모듈을 불러오기 전에 텔레메트리 한 줄부터 쓰고 끝낸다.
 - **먼저 확인할 것**: 취소의 빈도와 조건(PC의 부하, 다른 `SessionEnd` 훅과 나누는 1.5초 예산). 그 훅의 기록이 없을 때 관제탑이 세션의 끝을 얼마나 늦게 아는지(레지스트리와 트랜스크립트로 안다).
