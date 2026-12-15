@@ -68,7 +68,7 @@ claude plugin install centaur@centaur-tower
     open    http://127.0.0.1:7373/#ticket=…   one use · until 11:21:20
   ```
 
-- **플러그인.** **마켓플레이스**는 Claude Code가 플러그인을 받아 오는 목록이고, 여기서는 이 GitHub 저장소다. 북극성, 지시, 승인 게이트, 멈춤은 훅이 있어야 하고, 훅은 설치한 뒤에 여는 세션에서 돈다(열려 있던 세션에서는 `/reload-plugins`). Download ZIP이나 `git clone`으로 받았으면 위의 두 줄 그대로 치고, Releases의 ZIP으로 받았으면 플러그인도 그 판(`v0.5.1`)에 고정해 넣는다. 고정하는 줄은 GUIDE의 [플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면) 표에 있다. 이 마켓플레이스 설치 길은 우리가 돌려 보지 않았다([이 판을 믿어도 되나](docs/VERIFICATION.md#이-판을-믿어도-되나)). 설치가 안 되면 [막히면](#막히면)의 표를 본다.
+- **플러그인.** **마켓플레이스**는 Claude Code가 플러그인을 받아 오는 목록이고, 여기서는 이 GitHub 저장소다. 북극성, 지시, 승인 게이트, 멈춤은 훅이 있어야 하고, 훅은 설치한 뒤에 여는 세션에서 돈다(열려 있던 세션에서는 `/reload-plugins`). Download ZIP이나 `git clone`으로 받았으면 위의 두 줄 그대로 치고, Releases의 ZIP으로 받았으면 플러그인도 그 판(`v0.5.1`)에 고정해 넣는다. 고정하는 줄은 GUIDE의 [플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면) 표에 있다. 위의 두 줄은 실제 Windows 11 데스크톱에서 돌려 봤고, 판을 고정하는 길은 돌려 보지 않았다([이 판을 믿어도 되나](docs/VERIFICATION.md#이-판을-믿어도-되나)). 설치할 때 Claude Code가 이 저장소의 개발용 패키지(약 22 MB)를 npm에서 받아 플러그인 사본에 둔다. 관제탑과 훅은 그것 없이 돌고, Claude Code 문서는 그 받기가 실패해도 플러그인은 실린다고 적는다([GROUND-TRUTH](docs/GROUND-TRUTH.md#플러그인-배포)). 다른 훅이나 `claude -p` 자동화를 이미 쓰는 PC라면 넣기 전에 GUIDE의 [다른 훅 · 자동화와 함께](docs/GUIDE.md#다른-훅--자동화와-함께)를 본다. 설치가 안 되면 [막히면](#막히면)의 표를 본다.
 - **점검.** 플러그인을 넣기 전에는 Hooks 줄이 warn이다. Claude Code 줄은 세션이 남긴 판을 읽어 이 플러그인이 기대하는 판(2.1.335 이상, 깨우기는 2.1.345 이상)과 견준다. `claude`를 띄우지는 않는다.
 - **말.** 명령줄의 안내(`--help`, 관제탑을 띄울 때의 글, `doctor`의 줄)는 영어로 나온다. 페이지는 브라우저의 언어를 따라 열리고(한국어가 아니면 영어) 머리글의 `EN` · `한국어` 단추로 바꾼다. `watch` · `cockpit` · 상태 줄은 한국어가 기본이고, 영어는 `--lang en`(상태 줄은 환경 변수 `CENTAUR_LANG=en`)이다.
 - **어느 폴더에서나.** 받은 폴더에서 `npm i -g .`를 치면(npm은 Node.js와 함께 온다) `node bin/centaur.js` 대신 어느 폴더에서나 `centaur`로 친다. 그 설치는 받은 폴더를 가리키는 링크다. PowerShell이 `npm`이나 `centaur`를 스크립트라며 막으면 `npm.cmd`, `centaur.cmd`로 친다([막히면](#막히면)).
@@ -112,7 +112,7 @@ claude plugin install centaur@centaur-tower
 | 이 PC의 터미널 (Windows, macOS, Linux) | 같은 PC | 브라우저, 그리고 Claude Code 곁의 터미널 창 |
 | WSL 안 | WSL 안. 그 `~/.claude`를 읽어야 한다 | WSL의 터미널과 브라우저. WSL에서는 아무것도 돌려 보지 않았다 |
 | 다른 기계나 컨테이너 (SSH, Docker) | 세션이 도는 그 기계 안 | 포트를 전달해 내 브라우저로, 또는 그 기계의 터미널에서 `watch` · `cockpit` ([아래](#환경마다-다른-것)) |
-| claude.ai의 클라우드 세션 | 띄울 수 없다 | 플러그인을 claude.ai 계정에 더한 뒤(클라우드 세션은 저장소 설정의 마켓플레이스를 더하지 않는다) 새 세션에서 `glance` · `snapshot` 스킬. 이 길은 돌려 보지 않았다([어디에 보이나](docs/GUIDE.md#어디에-보이나)) |
+| claude.ai의 클라우드 세션 | 띄울 수 없다 | 플러그인을 claude.ai 계정에 더한 뒤(클라우드 세션은 저장소 설정의 마켓플레이스를 더하지 않는다) 새 세션에서 `glance` · `snapshot` 스킬. 이 길은 돌려 보지 않았고, `claude plugin validate`는 claude.ai가 `bin/`에 파일이 든 플러그인을 거절한다고 경고한다([어디에 보이나](docs/GUIDE.md#어디에-보이나)) |
 
 ### 환경마다 다른 것
 
@@ -170,7 +170,7 @@ d-j-lee/centaur-tower 저장소의 README "시작하기"를 따라 이 PC에 Cen
 
 넓게 닿는 기능은 꺼진 채로 온다. 꺼 둔 까닭은 아래 표의 끝 칸에 있다.
 
-이 판의 훅은 실제 Claude Code에서 돌려 보지 않았다. 켜져 있는 멈춤도 꺼져 있는 답하기 · 깨우기, 그리고 터미널 열기 링크와 함께 실제 Claude Code에서 한 번도 돌지 않았다. 켜져 있는 북극성 · 지시 · 승인 게이트도 이 판의 훅으로는 재지 않았고, 마지막 실측은 0.3.0 전의 코드로 지시와 게이트를 본 것이다([이 판을 믿어도 되나](docs/VERIFICATION.md#이-판을-믿어도-되나)).
+이 판의 훅을 실제 Claude Code에서 돌린 것은 Windows 11 데스크톱의 `claude -p` 여섯 번뿐이다: 훅의 발화, 보는 사람이 없을 때의 승인 게이트, 폴더 설정으로 빼기. 켜져 있는 멈춤 · 지시 · 북극성과 관제탑에서 사람이 내린 게이트 결정, 꺼져 있는 답하기 · 깨우기와 터미널 열기 링크는 이 판의 훅으로 실제 Claude Code에서 돌지 않았다. 지시와 게이트 결정의 마지막 실측은 0.3.0 전의 코드다([이 판을 믿어도 되나](docs/VERIFICATION.md#이-판을-믿어도-되나)).
 
 켜고 끄는 것은 상태 디렉터리의 정책 파일 `config.json`(Windows `%USERPROFILE%\.centaur\config.json`, 그 밖 `~/.centaur/config.json`)이다. 처음에는 없으니 만들고, 바꿀 키만 적는다. Windows PowerShell에서 `notepad $env:USERPROFILE\.centaur\config.json`을 치면 메모장이 새 파일을 만들지 묻는다(폴더는 관제탑이나 `doctor`를 한 번 돌린 뒤에 생긴다). 표의 `answer.questions`는 파일에서 `answer` 안의 `questions`다(아래 예). 훅이 다음에 돌 때부터 따른다. 키마다의 뜻과 범위는 GUIDE의 [정책](docs/GUIDE.md#정책)에 있다.
 
@@ -650,7 +650,7 @@ Centaur Tower is a local control tower for one person supervising Claude Code: m
 1. **Get the code**, either as a ZIP — Code → Download ZIP on this page, or the source zip of the v0.5.1 release once Releases lists it (until then, Download ZIP); nothing else to install, as there are no runtime dependencies — or with `git clone https://github.com/d-j-lee/centaur-tower.git`.
 2. **Demo**: `node bin/centaur.js demo --open` for a generated fleet. Stop it with Ctrl-C: it uses the same port as your own tower.
 3. **Your sessions**: `node bin/centaur.js tower --open`.
-4. **Plugin**: `claude plugin marketplace add d-j-lee/centaur-tower` followed by `claude plugin install centaur@centaur-tower` for the hooks (as Claude Code's documents give it; we have not run this install path, and every live run used `--plugin-dir`).
+4. **Plugin**: `claude plugin marketplace add d-j-lee/centaur-tower` followed by `claude plugin install centaur@centaur-tower` for the hooks (we ran these two lines on a real Windows 11 desktop; pinning to a tag we have not run). Installing, Claude Code also fetches this repository's development packages (about 22 MB) from npm into its copy of the plugin; the tower and the hooks do not need them.
 5. **Check**: `node bin/centaur.js doctor --integrations`.
 
 If you took the release zip, pin the plugin to the same version: that line, with updating and removing, is in the guide's [plugin section](docs/GUIDE.md#플러그인-세션에-개입하려면). A pinned install stays on its tag when you update it; to move, remove the marketplace, add it again with the new tag and install again. A release zip's folder carries the version in its name, so to keep the old place, rename the new folder to the old one's name. With the tower running, the plugin pauses commands that match the ten built-in rules before they run; with nobody watching, the terminal asks instead, and a headless `claude -p` session gets a denial. Run the tower on the machine or container where the sessions run, since it reads that `~/.claude` and the hooks find it through that state directory: inside WSL for WSL sessions, and on a remote machine reached with `ssh -L 7373:127.0.0.1:7373` (start it without `--open` and open the printed link). A claude.ai cloud session cannot host it; there the plugin's glance and snapshot skills stand in, untested. The page opens in the browser's language (English unless that is Korean) and switches in its header; `watch`, `cockpit` and the status line default to Korean, so give them `--lang en` (the status line reads `CENTAUR_LANG=en`). The tables under [Start](#시작하기) and [Troubleshooting](#막히면) give the expected result of each step and what to do when one fails, in Korean.

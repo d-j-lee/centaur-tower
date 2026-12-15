@@ -54,6 +54,20 @@ claude --plugin-dir <받은 폴더>
 - 관제탑이 꺼져 있어도 훅은 재개 · 압축 뒤와 정해 둔 프롬프트 수마다 세션의 첫 요청을 다시 넣는다. 그때 훅은 트랜스크립트를 32 MiB까지 읽어 첫 요청을 찾는다. 트랜스크립트가 압축 뒤에서 시작하면 그 글이 이 트랜스크립트의 첫 요청이고 시작은 압축으로 잃었다고 함께 말한다([D61](DECISIONS.md)). 지시, 승인 게이트, 멈춤, 답하기, 깨우기는 관제탑이 떠 있을 때만 일한다.
 - 0.5.0보다 옛 판의 훅으로 시작한 세션은 관제탑에 멈춤을 묻지 않고, 답 요청을 올리지 않고, 깨우기 대기자를 띄우지 않는다. `centaur doctor`가 그 세션을 Hook version 줄에서, 답하기나 깨우기를 켰으면 Policy · Wake 줄에서도 알린다.
 
+### 다른 훅 · 자동화와 함께
+
+사용자 범위로 넣은 플러그인은 그 PC의 모든 세션에 훅을 단다. 다른 훅이나 `claude -p` 자동화를 이미 쓰는 PC라면 넣기 전에 이것을 본다.
+
+- **자동화에서 빼기.** `claude -p` · `--bg` · `--resume`으로 도는 자동화에도 훅이 붙고, 관제탑이 꺼져 있어도 북극성이 재개 · 압축 뒤 · 정해 둔 프롬프트 수마다 들어간다(위). 같은 대화를 `--resume`으로 거듭 깨우는 자동화는 깨울 때마다 첫 요청을 다시 받는다. 그 자동화가 도는 폴더의 `.claude/settings.json`에 아래를 두면 그 폴더에서 연 세션에서 플러그인이 빠진다. 대화형으로 믿은 적이 없는 폴더의 `claude -p`에서도 빠졌다([GROUND-TRUTH §3](GROUND-TRUTH.md#실측-claude--p---plugin-dir)). 폴더가 정해지지 않은 실행은 그 실행의 `--settings`에 같은 키를 준다(이 길은 재지 않았다). `disableAllHooks`는 다른 훅까지 끄므로 이 일에 쓰지 않는다.
+
+  ```json
+  { "enabledPlugins": { "centaur@centaur-tower": false } }
+  ```
+
+- **권한 창에 답하는 다른 도구.** 기본 정책에서 Centaur의 `PermissionRequest` 훅은 멈춤이 걸렸을 때만 결정한다. [관제탑에서 답하기](#관제탑에서-답하기)(`answer.*`)를 켜면 그런 도구와 같은 권한 창에 함께 답하려고 기다린다. 여러 `PermissionRequest` 훅의 결정을 Claude Code가 어떻게 합치는지는 문서에 없고 재지 않았다. 그런 도구를 쓰는 동안은 `answer.*`를 꺼 둔다.
+- **다른 가드와 겹치는 명령.** 여러 `PreToolUse` 훅의 결정은 `deny > defer > ask > allow`로 합쳐진다(문서). 관제탑의 허용은 브레이크만 풀므로(`gate.approveGrants: false`) 다른 가드가 같은 명령에 낸 `ask`는 남아, 같은 명령을 관제탑과 터미널에서 두 번 승인하게 된다. 설정의 ask 규칙(`"ask": ["Bash(git push:*)"]` 같은)에도 맞는 명령은 Claude Code가 스스로 다시 묻고, 그때 `claude -p`의 거부에는 게이트의 사유가 실리지 않는다([GROUND-TRUTH §3](GROUND-TRUTH.md#실측-claude--p---plugin-dir)).
+- **시간.** 훅은 Bash · PowerShell · MCP 호출마다, 그리고 도구 묶음마다 한 번씩 뜬다. Windows에서는 한 번에 150–200 ms이고 그 대부분이 node를 띄우는 비용이다([VERIFICATION의 훅 한 번](VERIFICATION.md#훅-한-번)).
+
 ### 지우기
 
 관제탑과 데모는 띄운 터미널에서 Ctrl-C로 멈춘다. 플러그인과 마켓플레이스 등록을 지우는 명령은 [위의 표](#플러그인-세션에-개입하려면)에 있다([GROUND-TRUTH](GROUND-TRUTH.md#플러그인-갱신)). 상태 줄은 [상태 줄](#상태-줄)의 조각을 넣은 설정 파일에서 지운다. 조각이 `--then`으로 쓰던 상태 줄을 감쌌으면 `command`를 `--then` 뒤의 값(따옴표가 있으면 그 안)으로 되돌리고, `refreshInterval`과 다른 키는 쓰던 항목의 값으로 되돌린다(없었으면 뺀다). 아니면 그 `statusLine` 항목을 뺀다. `npm i -g .`로 올렸으면 `npm rm -g centaur-tower`로 그 링크를 지운다. 받은 폴더와 상태 디렉터리(`CENTAUR_HOME`, 없으면 `~/.centaur`)는 손으로 지운다. 세션이 쓴 인계서와 내보낸 스냅샷은 놓인 자리에 남는다.
