@@ -178,7 +178,7 @@ test('versionPins: this repository\'s archive, tree, blob, .git# and @ forms nam
 // GitHub ends an address before the marks that close a sentence (GFM autolinks: a trailing ? ! . , : * _ ~ is not part of
 // the link), so a bare address followed by `:` and the text, or closed by `_`, `__` or `~~` emphasis, still names the
 // release at that segment. Inside the segment, or before a word, the mark is part of it, and the segment is not a version.
-test('versionPins: a version segment ends before trailing : _ ~ marks at the end of the line or a blank, as GitHub ends the address', () => {
+test('versionPins: a version segment ends before trailing : _ ~ marks at the end of the line, a blank or a closer, as GitHub ends the address', () => {
   const pins = (md) => versionPins(md).map((p) => p.version);
   const rows = [
     ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0: 여기', ['0.4.0']],
@@ -191,6 +191,14 @@ test('versionPins: a version segment ends before trailing : _ ~ marks at the end
     ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:x https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:/x', []],
     ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_beta https://github.com/d-j-lee/centaur-tower/tree/v0.4.0~1', []],
     ['https://github.com/other/thing/tree/v1.2.3: 여기, https://github.com/d-j-lee/centaur-tower-extras/tree/v1.2.3: 저기', []],
+    // … and before a closer that follows such marks: `,` `;` `)` `<` (GFM drops the marks there too).
+    ['__https://github.com/d-j-lee/centaur-tower/tree/v0.4.0__, 그리고', ['0.4.0']],
+    ['_https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_, 그리고', ['0.4.0']],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:, 그리고', ['0.4.0']],
+    ['(_https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_)', ['0.4.0']],
+    ['(https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:)', ['0.4.0']],
+    ['~~https://github.com/d-j-lee/centaur-tower/tree/v0.4.0~~; 지난 판', ['0.4.0']],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:<br>', ['0.4.0']],
   ];
   for (const row of rows) {
     const want = row.pop();
