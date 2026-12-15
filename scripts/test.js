@@ -26,7 +26,8 @@ const reporters = own
   ? [`--test-reporter=${process.stdout.isTTY ? 'spec' : 'tap'}`, '--test-reporter-destination=stdout', '--test-reporter=tap', `--test-reporter-destination=${tap}`]
   : [];
 // The tests run in the same environment on every machine. These are the variables a person's shell may set that the
-// product (src, bin) or its measuring kit (test/measure) reads — Windows Terminal sets WT_SESSION in every tab, and a
+// product (src, bin) or its measuring kit (test/measure) reads, with WT_PROFILE_ID that Windows Terminal sets beside
+// WT_SESSION — Windows Terminal sets WT_SESSION in every tab, and a
 // person who keeps the state elsewhere has CENTAUR_HOME — so without this a run in a Windows Terminal tab fails where
 // CI passes, and a test could reach the person's own state directory. A test that needs one of them passes it explicitly.
 const LOCAL_ENV = [
