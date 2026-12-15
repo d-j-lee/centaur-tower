@@ -199,6 +199,13 @@ test('versionPins: a version segment ends before trailing : _ ~ marks at the end
     ['(https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:)', ['0.4.0']],
     ['~~https://github.com/d-j-lee/centaur-tower/tree/v0.4.0~~; 지난 판', ['0.4.0']],
     ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:<br>', ['0.4.0']],
+    // `?` is one of those marks too; a mark that a letter or another closer follows stays inside the address (GFM keeps it).
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_?', ['0.4.0']],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:? 저기', ['0.4.0']],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0.?', ['0.4.0']],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_!x https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_*x', []],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0~;x https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_]', []],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_>', []],
   ];
   for (const row of rows) {
     const want = row.pop();

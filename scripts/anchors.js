@@ -66,9 +66,9 @@ const PRE_RELEASE = String.raw`(?:-(?:\d[0-9A-Za-z]*|(?:alpha|beta|rc|pre|previe
 const REF = String.raw`\d+(?:\.\d+)*${PRE_RELEASE}`;
 const FULL = String.raw`\d+\.\d+\.\d+(?:\.\d+)*${PRE_RELEASE}`;
 // Where a path segment ends: the address does, or the next segment, query or fragment starts, or an archive's extension,
-// or a full stop that ends the sentence, or the marks GitHub leaves off an address's end (GFM autolinks: a trailing `.`,
-// `:`, `_` or `~`, one or more) before the end of the line, a blank or a closer (`)` `]` `>` quotes `<` `,` `;` `!` `|` `*`).
-const SEGMENT_END = String.raw`(?=$|[/?#\s)\]>"'\x60<,;!|*]|\.(?:zip|tar\.gz|tgz)(?![\p{L}\p{N}])|\.(?=$|[\s)\]>"'\x60<,;!|*])|[.:_~]+(?=$|[\s)\]>"'\x60<,;!|*]))`;
+// or a full stop that ends the sentence, or the run of marks GitHub leaves off an address's end (GFM autolinks: trailing
+// `.` `:` `_` `~` `?` `!` `,` `;` `*`, and a `)`) before the end of the line, a blank or `<`. A mark a letter follows stays in.
+const SEGMENT_END = String.raw`(?=$|[/?#\s)\]>"'\x60<,;!|*]|\.(?:zip|tar\.gz|tgz)(?![\p{L}\p{N}])|\.(?=$|[\s)\]>"'\x60<,;!|*])|[.:_~?!,;*)]*[.:_~?!,;*](?=$|\s|<)|[.:_~?!,;*]*\)(?=$|\s|<))`;
 const OWN_PIN = new RegExp(String.raw`(?<![\p{L}\p{N}_-])centaur-tower(?:(?:\.git)?[#@]v(${REF})|/releases/(?:tag|download)/v(${REF})|(?:/[^\s/?#()<>\[\]"'\x60]+){0,6}?/v(${FULL})${SEGMENT_END})`, 'gu');
 const TEXT_PIN = new RegExp(String.raw`(?<![\p{L}\p{N}_.\-/@#=:\\+~%&?$])v(${FULL})`, 'gu');
 // What is not the text: a URL and a link's target, to the first `)`. A URL is looked for once in each run of letters,
