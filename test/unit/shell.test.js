@@ -781,6 +781,12 @@ test('gate: Windows spellings of a recursive delete (0.5.1): cmd\'s glued switch
     ['PowerShell', 'robocopy empty src /MIR /L', null], ['PowerShell', 'robocopy empty src /l /purge', null], ['PowerShell', 'robocopy src dist /MIR', null],
     ['PowerShell', 'robocopy src C:\\Users\\me\\AppData\\Local\\Temp\\x /MIR', null], ['PowerShell', 'robocopy src backup /E', null], ['PowerShell', 'robocopy src backup', null],
     ['Bash', 'robocopy src /tmp/x //MIR', null],
+    // robocopy takes its switches after a dash as well (`-MIR`, `-L`). In Git Bash a bare `/MIR` is turned into a path and
+    // robocopy fails, so `-MIR` is the spelling that runs there
+    ['Bash', 'robocopy empty src -MIR', 'recursive-delete'], ['PowerShell', 'robocopy empty src -mir', 'recursive-delete'], ['PowerShell', 'robocopy empty src -E -PURGE', 'recursive-delete'],
+    ['PowerShell', 'robocopy.exe C:\\empty C:\\proj\\src -MIR -R:1 -W:1', 'recursive-delete'], ['PowerShell', 'robocopy -XD node_modules empty src -MIR', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "robocopy empty src -MIR"', 'recursive-delete'], ['Bash', 'cmd //c "robocopy empty src -MIR"', 'recursive-delete'],
+    ['PowerShell', 'robocopy empty src -MIR -L', null], ['PowerShell', 'robocopy empty src /MIR -l', null], ['PowerShell', 'robocopy src dist -MIR', null],
     // PowerShell reads ‘ ’ ‚ ‛ as single quotes and “ ” „ as double quotes, a closing one of either kind for an opening one,
     // and – — ― before a letter as the dash of a parameter (its tokenizer, CharTraits.cs: IsSingleQuote, IsDoubleQuote, IsDash)
     ['PowerShell', 'git push ‘--force’', 'force-push'], ['PowerShell', 'git push origin “--force”', 'force-push'], ['PowerShell', 'git reset “--hard”', 'discard-changes'],

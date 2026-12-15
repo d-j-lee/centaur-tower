@@ -204,7 +204,7 @@ function listed({ argv }, ps) {
 
 /**
  * rsync --delete removes whatever the source does not have; `-n` only reports. A rebuildable destination can be made again.
- * robocopy's /MIR (/E with /PURGE) and /PURGE do the same; /L only lists (mirrors()).
+ * robocopy's /MIR (/E with /PURGE) and /PURGE do the same, spelled with a dash too; /L only lists (mirrors()).
  */
 function syncDeletes({ name, argv, expanded }) {
   if (name !== 'rsync' || !argv.some((w) => /^--del(?:ete[\w-]*)?$/.test(w)) || dryRun(argv) || letters(argv).includes('n')) return false;
@@ -213,8 +213,9 @@ function syncDeletes({ name, argv, expanded }) {
   return at < 1 || expanded.has(at) || !harmless(argv[at]);
 }
 
-// robocopy's switches: `/X` (`//X`, as Git Bash has it written), any case, with `:value`, `+:value` or `-:value` (`/R:3`, `/A+:R`)
-const ROBO_SWITCH = /^\/\/?([a-z0-9]+)(?:[+-]?:.*)?$/is;
+// robocopy's switches: `/X` (`//X`, as Git Bash has it written) or `-X`, any case, with `:value`, `+:value` or `-:value`
+// (`/R:3`, `/A+:R`). robocopy reads `-MIR` as `/MIR`, and in Git Bash it is the spelling that runs (a bare `/MIR` becomes a path).
+const ROBO_SWITCH = /^(?:\/\/?|-)([a-z0-9]+)(?:[+-]?:.*)?$/is;
 const ROBO_LISTS = set('xf xd if');                                         // they take the words after them, up to the next switch
 /**
  * robocopy <source> <destination> [<file>…] [/switches]: the destination is the second word that is no switch and no value of
