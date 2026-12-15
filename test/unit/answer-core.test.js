@@ -1251,7 +1251,15 @@ test('a deep input costs in proportion to its size: a card written as indented J
   assert.equal(permissionCard('Write', comb(MAX_DEPTH - 1).input, HERE).why, 'too_long');
   // Deeper, it is refused at the depth, whatever the stack (CI windows-latest at 3ff1808).
   assert.equal(permissionCard('Write', comb(2000).input, HERE).why, 'unreadable');
-  assert.ok(JSON.stringify(comb(2000).input).length < 256 * 1024);
+  // The same text JSON.stringify writes, built level by level: stringify itself recurses once a level and runs out of
+  // stack on some Node 22 releases on Windows (22.17), which would fail this line before it says anything.
+  const combText = (depth, width = 15) => {
+    let s = '0';
+    for (let i = 0; i < depth; i += 1) s = `[${Array(width).fill(i).join(',')},${s}]`;
+    return `{"content":${s}}`;
+  };
+  assert.equal(combText(5), JSON.stringify(comb(5).input));
+  assert.ok(combText(2000).length < 256 * 1024);
   const r = growth(comb(2000), comb(500), (c) => permissionCard('Write', c.input, HERE));
   assert.ok(r.ok, r.detail);
   // Just under and just over the limit, the verdict is the length of the text as JSON.stringify writes it.

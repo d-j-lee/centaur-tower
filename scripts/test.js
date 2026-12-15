@@ -25,7 +25,17 @@ const tap = join(tmpdir(), `centaur-test-${process.pid}.tap`);
 const reporters = own
   ? [`--test-reporter=${process.stdout.isTTY ? 'spec' : 'tap'}`, '--test-reporter-destination=stdout', '--test-reporter=tap', `--test-reporter-destination=${tap}`]
   : [];
-const res = spawnSync(process.execPath, ['--test', ...reporters, ...extra, ...files], { stdio: 'inherit', cwd: root });
+// The tests run in the same environment on every machine. These are the variables the product reads that a person's
+// shell may set — Windows Terminal sets WT_SESSION in every tab, and a person who keeps the state elsewhere has
+// CENTAUR_HOME — so without this a run in a Windows Terminal tab fails where CI passes, and a test could reach the
+// person's own state directory. A test that needs one of them passes it explicitly.
+const LOCAL_ENV = [
+  'WT_SESSION', 'WT_PROFILE_ID', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION', 'COLUMNS', 'NO_COLOR', 'WSL_DISTRO_NAME', 'XDG_DATA_HOME',
+  'CENTAUR_HOME', 'CENTAUR_LANG', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_PLUGIN_CACHE_DIR', 'CLAUDE_CODE_REMOTE',
+];
+const env = { ...process.env };
+for (const name of Object.keys(env)) if (LOCAL_ENV.includes(name.toUpperCase())) delete env[name];
+const res = spawnSync(process.execPath, ['--test', ...reporters, ...extra, ...files], { stdio: 'inherit', cwd: root, env });
 let status = res.status ?? 1;
 if (own) {
   let ran = null;
