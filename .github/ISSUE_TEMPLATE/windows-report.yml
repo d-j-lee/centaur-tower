@@ -1,0 +1,72 @@
+name: Windows 보고 · Windows report
+description: Windows 데스크톱에서 돌린 측정 도구의 결과와 본 것 · What the measurement kit printed on a Windows desktop, and what you saw
+title: "Windows 보고 · Windows report: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        CI는 Windows 러너에서만 돌고, 실제 Windows 데스크톱에서는 아무도 돌려 보지 않은 것이 많다([플랫폼](https://github.com/d-j-lee/centaur-tower/blob/main/docs/VERIFICATION.md#플랫폼)). 결과를 올려 주면 그 빈 곳이 채워진다. `claude`도 npm 설치도 필요 없다.
+        CI runs on Windows runners only, and much has never been run on a real Windows desktop ([플랫폼 (Platforms)](https://github.com/d-j-lee/centaur-tower/blob/main/docs/VERIFICATION.md#플랫폼)). Your results fill that gap. You need neither `claude` nor an npm install.
+
+        **어떻게 · How:** 받은 폴더에서 `node test/measure/windows-kit.mjs`를 Windows Terminal에서 한 번, VS Code의 터미널에서 한 번 돌린다. 몇 가지를 물은 뒤 JSON 하나를 찍는다(영어로 물으려면 `$env:CENTAUR_LANG = 'en'`을 먼저 친다).
+        In the folder you downloaded, run `node test/measure/windows-kit.mjs` once in Windows Terminal and once in VS Code's terminal. It asks a few things and then prints one JSON document (for English prompts, run `$env:CENTAUR_LANG = 'en'` first).
+
+        **올리기 전에 · Before you post:** 측정 도구의 JSON에는 파일 이름, 사용자 이름, 경로가 들지 않는다. `{`부터 `}`까지만 복사한다. JSON 뒤의 줄은 같은 내용을 `%TEMP%`의 파일에 저장했다고 그 경로를 찍는데, 그 경로에는 사용자 이름이 들어 있다(다 올렸으면 그 파일은 지워도 된다). `doctor`의 출력에도 사용자 이름이 든 경로(`C:\Users\<이름>`)가 찍히니, 붙이기 전에 그 이름을 `<me>`처럼 바꾼다.
+        The kit's JSON holds no file name, user name or path: copy only from `{` to `}`. The line after it says the same was saved to a file under `%TEMP%`, and that path contains your user name (you may delete the file once you have posted). `doctor` also prints paths that contain your user name (`C:\Users\<name>`): replace the name, for example with `<me>`, before you paste.
+  - type: textarea
+    id: kit-wt
+    attributes:
+      label: Windows Terminal에서 찍힌 JSON · The JSON printed in Windows Terminal
+      render: json
+  - type: textarea
+    id: kit-vscode
+    attributes:
+      label: VS Code의 터미널에서 찍힌 JSON · The JSON printed in VS Code's terminal
+      render: json
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`node bin/centaur.js doctor --integrations`의 출력 · its output"
+      description: 사용자 이름은 바꾼다 · Replace your user name
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows
+      options:
+        - Windows 11
+        - Windows 10
+    validations:
+      required: true
+  - type: dropdown
+    id: shell
+    attributes:
+      label: 셸 · Shell
+      multiple: true
+      options:
+        - Windows PowerShell 5.1
+        - PowerShell 7 (pwsh)
+        - Git Bash
+        - cmd.exe
+  - type: input
+    id: node
+    attributes:
+      label: Node.js (`node --version`)
+      placeholder: v22.x.x
+    validations:
+      required: true
+  - type: input
+    id: claude
+    attributes:
+      label: Claude Code (`claude --version`)
+      description: Claude Code가 없으면 비워 둔다 · Leave empty if Claude Code is not installed
+      placeholder: 2.1.x
+  - type: textarea
+    id: seen
+    attributes:
+      label: 본 것 · What you saw
+      description: |
+        눈으로만 볼 수 있는 것: 측정 도구가 보이라고 한 것(작업 표시줄의 진행 표시, 링크), 관제탑 페이지를 개발자 도구의 콘솔을 연 채 여러 번 새로 고쳤을 때 `ERR_NO_BUFFER_SPACE`가 보였는지, `watch`와 `cockpit`의 글자가 깨지는지.
+        What only a person can see: what the kit asked you to look at (the taskbar progress, a link), whether `ERR_NO_BUFFER_SPACE` showed in the DevTools console when you reloaded the tower's page a few times, and whether `watch` and `cockpit` draw any broken characters.

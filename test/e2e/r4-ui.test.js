@@ -14,6 +14,7 @@ import { FakeSession, encodeCwd, writeTree } from '../../src/demo/fabricate.js';
 import { buildDemo } from '../../src/demo/scenarios.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
+import { setLang, t as word } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser, passOn } from './browser.js';
 
@@ -515,6 +516,9 @@ test('U8: an empty board says which projects directory was not found', async (t)
   const text = await page.locator('.rack-pane').innerText();
   assert.ok(text.includes(path.join(root, 'projects')), text);
   assert.doesNotMatch(text, /Claude Code를 실행하면 여기에 스트립이 생깁니다/);
+  // The usual cause first — Claude Code has not run here yet — then the other config directory.
+  const first = text.indexOf('Claude Code를 한 번 실행하면 생깁니다');
+  assert.ok(first > 0 && first < text.indexOf('--root'), text);
 });
 
 test('U8: when every session is archived the board says so and lists them; opening one loads its deck', async (t) => {
@@ -702,5 +706,39 @@ test('U10: every interface string exists in both languages, and English mode lea
   await page.keyboard.press('Escape');
   await page.click('.tab:has-text("Agents")');
   await clean('agents tab');
+  assert.deepEqual(problems, []);
+});
+
+// ── the page's words where a reader stumbled (0.5.1) ─────────────────────────────────────────────
+
+test('U10: a state just begun reads 방금 / just now on the deck\'s status line, Korean wraps between words and English as before, and the deny reason\'s field names the deny and says whole what it is for', async (t) => {
+  const app = await start(t);
+  const { page, problems, seen } = await open(t, app.url, { viewport: { width: 1600, height: 900 } });
+  await waitOrTell(page, '.strip', seen);
+  // The demo's freshest state began as the demo was built: well inside the 45 seconds that read as 방금 / just now.
+  const fresh = app.index.overview().sessions.filter((s) => s.status.since).sort((a, b) => b.status.since - a.status.since)[0];
+  assert.ok(Date.now() - fresh.status.since < 15_000, `the demo has a state just begun: ${fresh.status.state} ${Date.now() - fresh.status.since} ms`);
+  await deck(page, fresh.id);
+  const held = page.locator('.deck .statusline > span.muted');
+  const words = (lang) => { setLang(lang); return { justNow: word('deck.justNow'), note: word('approval.note'), label: word('approval.note.label') }; };
+  const ko = words('ko');
+  assert.equal(await page.evaluate(() => document.documentElement.lang), 'ko');
+  assert.equal(await held.innerText(), ko.justNow, 'plain 방금, never 방금째');
+  assert.equal(ko.justNow, '방금');
+  const wrap = () => page.evaluate(() => { const s = getComputedStyle(document.body); return [s.wordBreak, s.overflowWrap]; });
+  assert.deepEqual(await wrap(), ['keep-all', 'break-word'], 'Korean wraps between words, and a word longer than its line still breaks');
+  // The gate's cards: the placeholder may be cut in a narrow field, the accessible name is not.
+  const note = page.locator('.approval-note').first();
+  await note.waitFor({ state: 'attached' });
+  assert.deepEqual([await note.getAttribute('placeholder'), await note.getAttribute('aria-label')], [ko.note, ko.label]);
+
+  await english(page);
+  const en = words('en');
+  await deck(page, fresh.id);
+  assert.equal(await held.innerText(), en.justNow, 'plain just now, never "for now"');
+  assert.equal(en.justNow, 'just now');
+  assert.deepEqual(await wrap(), ['normal', 'normal'], 'English wraps as it always did');
+  assert.deepEqual([await note.getAttribute('placeholder'), await note.getAttribute('aria-label')], [en.note, en.label]);
+  assert.match(en.note, /deny/i, 'the short English placeholder still names the deny');
   assert.deepEqual(problems, []);
 });

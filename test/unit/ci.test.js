@@ -10,8 +10,15 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpDir } from '../helpers.js';
-import { gitBashFor } from '../../src/cli/statusline.js';
+import { gitBashFor, setupText } from '../../src/cli/statusline.js';
+import { integrations } from '../../src/cli/integrations.js';
 import { E2E_RATE } from '../../scripts/sockets.js';
+import { SESSION_NAME, ascii, claudeShell, run as runProgram, snippetCommand } from '../../scripts/install-smoke.js';
+import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
+import { createTower } from '../../src/server/http.js';
+import { WEB_DIR } from '../../src/cli/tower.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const YML = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
@@ -86,6 +93,21 @@ function jobKeys(yml) {
   }
   return out;
 }
+/**
+ * A job's lines as written, comments too: the comment just above its name (which is the job's own), then everything to
+ * the next job's comment or name, or the end. Empty when there is no such job.
+ */
+function jobText(yml, name) {
+  const lines = yml.split('\n');
+  const at = lines.findIndex((l) => l === `  ${name}:`);
+  if (at < 0) return '';
+  let start = at;
+  while (start > 0 && /^ {2}#/.test(lines[start - 1])) start--;
+  const end = lines.findIndex((l, i) => i > at && (/^ {2}[A-Za-z0-9_-]+:\s*$/.test(l) || /^\S/.test(l)));
+  let stop = end < 0 ? lines.length : end;
+  while (stop > at + 1 && /^ {2}#/.test(lines[stop - 1])) stop--;
+  return lines.slice(start, stop).join('\n');
+}
 /** An `if:` as GitHub reads it: without the ${{ }} that YAML needs around an expression starting with `!`. */
 const condOf = (step) => (field(step, 'if') ?? '').replace(/^\$\{\{\s*(.*?)\s*\}\}$/, '$1');
 const JOBS = jobsOf(YML);
@@ -134,24 +156,45 @@ const ENDINGS = {
   },
   'the job failed before anything ran': { shows: ['failed before'] },
 };
+/**
+ * How the install job ends, as the log its steps write (ci-install.log): each step's name as it starts, what it proved,
+ * and the reason it failed. A step stopped at its time limit leaves its name last.
+ */
+const INSTALL_ENDINGS = {
+  'a step failed and said why': { log: '--- unpack the ZIP as a colleague does\nok: unpacked\n--- doctor in Windows PowerShell 5.1\nFAILED: doctor exited 1\n', shows: ['--- doctor in Windows PowerShell 5.1', 'FAILED: doctor exited 1'] },
+  'a step reached its time limit (the log ends at its name)': { log: '--- unpack the ZIP as a colleague does\nok: unpacked\n--- demo answers GET / with 200\n', shows: ['--- demo answers GET / with 200'] },
+  'a long log (more than the pipe holds)': { log: `${Array.from({ length: 2000 }, (_, i) => `ok: line ${i} ${'x'.repeat(100)}`).join('\n')}\n--- npm\nFAILED: the last reason\n`, shows: ['FAILED: the last reason'] },
+  'the job failed before the walk began': { shows: ['failed before'] },
+};
+/** The logs a job's report reads, as a job that ended so leaves them. */
+const logsOf = (job, ending) => {
+  if (job === 'check') return { 'ci-report.log': ending.static, 'ci-unit.log': ending.tap, 'ci-unit-tz.log': ending.tz };
+  if (job === 'install') return { 'ci-install.log': ending.log };
+  return { 'ci-report.log': ending.tap };
+};
 
-/** Runs a report as GitHub would, in a directory holding these logs; `gh` is a stub that keeps what it was asked. */
-function report(script, logs) {
+/**
+ * Runs a report as GitHub would, in a directory holding these logs; `gh` is a stub that keeps what it was asked. `before`
+ * is bash run ahead of the report (a stub of its own). The Node running the tests is on the PATH, as setup-node puts one.
+ */
+function report(script, logs, { before = '' } = {}) {
   const dir = tmpDir('centaur-ci-');
   for (const [name, text] of Object.entries(logs)) if (typeof text === 'string') fs.writeFileSync(path.join(dir, name), text);
   // A function comes before any gh on the PATH: the real one is never run.
   const stub = 'gh() { printf \'%s\\n\' "$*" >> gh.calls; while [ $# -gt 0 ]; do if [ "$1" = --body-file ]; then cat "$2" > gh.body; fi; shift; done; }\n';
-  fs.writeFileSync(path.join(dir, 'step.sh'), stub + script);
+  fs.writeFileSync(path.join(dir, 'step.sh'), stub + before + script);
   const env = { ...process.env, GH_TOKEN: 'x', TITLE: 'check (windows-latest, node 22)', HEAD_SHA: '0123456789abcdef', PR_NUMBER: '7', GITHUB_REPOSITORY: 'o/r' };
+  const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  env[pathKey] = `${path.dirname(process.execPath)}${path.delimiter}${env[pathKey] ?? ''}`;
   const r = spawnSync(BASH, ['--noprofile', '--norc', '-eo', 'pipefail', 'step.sh'], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
   const read = (f) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf8') : null);
   return { status: r.status, stderr: r.stderr, calls: read('gh.calls'), body: read('gh.body') ?? '' };
 }
 
 // The deployment the tower is written for is Windows (README), and the basics have been checked on both runners up to
-// 0.5.0. So CI runs on Windows runners alone (D101): check and render on both Node lines (D59), e2e on Node 26. CI does not
-// run Linux.
-test('CI runs on Windows runners only (D101): check and render on Node 22 and 26, e2e on Node 26', () => {
+// 0.5.0. So CI runs on Windows runners alone (D101): check and render on both Node lines (D59), e2e on Node 26, and the
+// README's install path from a ZIP on Node 22, the README's minimum. CI does not run Linux.
+test('CI runs on Windows runners only (D101): check and render on Node 22 and 26, e2e on Node 26, the install walk on Node 22', () => {
   const matrices = {};
   let job = null;
   for (const line of YML.split('\n')) {
@@ -165,25 +208,30 @@ test('CI runs on Windows runners only (D101): check and render on Node 22 and 26
   assert.deepEqual(matrices.e2e, { os: ['windows-latest'] });
   const setup = JOBS.e2e.find((st) => /actions\/setup-node/.test(st[0]));
   assert.equal(setup && setup.map((l) => /^\s*node-version: (.*)$/.exec(l)?.[1]).find(Boolean), '26', 'e2e on Node 26');
+  // The install walk: one Windows runner, no matrix, on the lowest Node the README admits (package.json's engines).
+  assert.equal(jobKeys(YML).install?.['runs-on'], 'windows-latest');
+  assert.equal(jobKeys(YML).install?.strategy, undefined, 'no matrix');
+  const min = /^>=(\d+)$/.exec(JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).engines.node)?.[1];
+  const installSetup = JOBS.install?.find((st) => /actions\/setup-node/.test(st[0]));
+  assert.equal(installSetup && installSetup.map((l) => /^\s*node-version: (.*)$/.exec(l)?.[1]).find(Boolean), min, `the install walk on Node ${min}`);
   assert.doesNotMatch(YML, /ubuntu|macos/i, 'no other runner anywhere in the workflow');
 });
 
 test('every job of the workflow has a report step that posts its failure on the pull request', () => {
-  assert.deepEqual(Object.keys(JOBS), ['check', 'render', 'e2e']);
+  assert.deepEqual(Object.keys(JOBS), ['check', 'render', 'e2e', 'install']);
   for (const [job, script] of Object.entries(REPORTS)) assert.ok(script, `${job}: no step runs gh pr comment`);
 });
 
 test('a report is posted however the job ended: no line of it ends the step first under -e and pipefail', { skip: BASH ? false : 'no bash here' }, () => {
   const wrong = [];
   for (const [job, script] of Object.entries(REPORTS)) {
-    for (const [how, ending] of Object.entries(ENDINGS)) {
-      const logs = job === 'check' ? { 'ci-report.log': ending.static, 'ci-unit.log': ending.tap, 'ci-unit-tz.log': ending.tz } : { 'ci-report.log': ending.tap };
-      const r = report(script, logs);
+    for (const [how, ending] of Object.entries(job === 'install' ? INSTALL_ENDINGS : ENDINGS)) {
+      const r = report(script, logsOf(job, ending));
       const what = `${job}, ${how}`;
       if (r.status !== 0) wrong.push(`${what}: the step ended with ${r.status}`);
       if (r.calls !== 'pr comment 7 --repo o/r --body-file ci-comment.md\n') { wrong.push(`${what}: gh was not asked to post the report`); continue; }
       // The static checks' failure is the check job's alone; the others' tests are their whole log.
-      const shows = job === 'check' ? ending.shows : ending.shows.filter((s) => s !== 'sl.setup.x has no English' && !/TZ=|far /.test(s));
+      const shows = job === 'check' || job === 'install' ? ending.shows : ending.shows.filter((s) => s !== 'sl.setup.x has no English' && !/TZ=|far /.test(s));
       for (const s of shows) if (!r.body.includes(s)) wrong.push(`${what}: the report does not show "${s.trim()}"`);
       if (!(r.body.startsWith('**check (windows-latest, node 22)** failed at `0123456`') && r.body.endsWith('```\n'))) wrong.push(`${what}: not a whole report: ${r.body.slice(0, 120)}`);
     }
@@ -191,10 +239,37 @@ test('a report is posted however the job ended: no line of it ends the step firs
   assert.deepEqual(wrong, []);
 });
 
+// The install log's paths have Korean letters, and what a step quotes from PowerShell (Out-String) ends its lines with
+// CRLF. A cut 4000 bytes from the end can fall inside a letter (a U+FFFD at the top of the report), and the CRs came
+// through into the comment (16 in bf994a1's report). So the report starts the cut at a letter and drops the CRs; if node
+// fails, it still posts tail's bytes, the CRs dropped.
+test('the install report quotes the log from the start of a letter, without CRs, and is posted when node fails too', { skip: BASH ? false : 'no bash here' }, () => {
+  const head = `--- npm global install under a Restricted policy, and npm rm -g\n${Array.from({ length: 150 }, (_, i) => `FAILED: centaur : File D:\\a\\_temp\\ct\\Users\\\uD64D \uAE38\uB3D9\\AppData ${i}\r\n`).join('')}`;
+  const last = 'FAILED: the last reason\r\n';
+  const cutsInLetter = (s) => { const b = Buffer.from(s); return (b[b.length - 4000] & 0xc0) === 0x80; };
+  const pad = Array.from({ length: 100 }, (_, n) => n).find((n) => cutsInLetter(`${head}${'.'.repeat(n)}\n${last}`));
+  assert.ok(pad !== undefined, 'a log whose last 4000 bytes start inside a letter');
+  const log = `${head}${'.'.repeat(pad)}\n${last}`;
+  const quoted = (body) => body.slice(body.indexOf('```\n') + 4, body.lastIndexOf('\n```\n'));
+  const r = report(REPORTS.install, { 'ci-install.log': log });
+  assert.equal(r.calls, 'pr comment 7 --repo o/r --body-file ci-comment.md\n', r.stderr);
+  assert.ok(!r.body.includes('\uFFFD'), `no broken letter: ${JSON.stringify(quoted(r.body).slice(0, 80))}`);
+  assert.ok(!r.body.includes('\r'), 'no CR');
+  const q = quoted(r.body);
+  assert.ok(log.replace(/\r/g, '').endsWith(q) && q.endsWith('FAILED: the last reason\n'), `the end of the log: ${JSON.stringify(q.slice(-80))}`);
+  assert.ok(Buffer.byteLength(q) <= 4000 && Buffer.byteLength(q) > 3800, `about its last 4000 bytes: ${Buffer.byteLength(q)}`);
+  // node missing or failing: the report is posted all the same, with tail's bytes and no CR.
+  const bare = report(REPORTS.install, { 'ci-install.log': log }, { before: 'node() { return 127; }\n' });
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.equal(bare.calls, 'pr comment 7 --repo o/r --body-file ci-comment.md\n', bare.stderr);
+  assert.ok(bare.body.includes('FAILED: the last reason\n') && !bare.body.includes('\r'), bare.body.slice(-200));
+});
+
 // A job that reaches its own timeout-minutes is cancelled, and a report under `if: failure()` does not run on a cancelled
 // job; a step that reaches its own fails, and the report runs. So the report shows where a run that never ended stopped
 // only when every step writing a log it quotes has a limit of its own — and those limits, used up one after another,
-// still end before the job's.
+// still end before the job's. A bash step writes its log with > or tee; a PowerShell step (the install job's) appends to
+// it with [IO.File]::AppendAllText.
 test('every step that writes a log a report quotes has a time limit of its own, below its job\'s, so a run that never ends fails the step and the report still posts', () => {
   const limits = jobLimits(YML);
   const wrong = [];
@@ -205,7 +280,8 @@ test('every step that writes a log a report quotes has a time limit of its own, 
     assert.ok(logs.length, `${job}: its report quotes a log`);
     const writers = new Set();
     for (const log of logs) {
-      const writes = new RegExp(`(?:>|\\btee(?:\\s+-a)?)\\s*${log.replace('.', '\\.')}\\b`);
+      const name = log.replace('.', '\\.');
+      const writes = new RegExp(`(?:>|\\btee(?:\\s+-a)?)\\s*${name}\\b|AppendAllText\\("[^"]*\\\\${name}"`);
       const found = steps.filter((s) => { const run = runOf(s); return run && !run.includes('gh pr comment') && writes.test(run); });
       if (!found.length) wrong.push(`${job}: no step writes ${log}`);
       for (const s of found) writers.add(s);
@@ -420,8 +496,10 @@ test('on Windows the e2e job samples the socket table around the e2e step, and n
 // A job that reaches its own timeout-minutes is cancelled before its report runs. The steps without a limit of their
 // own (checkout, setup-node, npm ci, playwright install, and the report's few seconds) are given the most they have taken,
 // with some room: before the first step with a limit, the Windows e2e job took 2.5 to 4.1 minutes in the 44 jobs whose
-// logs were read (Dec 3 to 5), and the check and render jobs well under a minute on Windows (run 47582432577).
-const UNLIMITED = { check: 1, render: 1, e2e: 4.5 };
+// logs were read (Dec 3 to 5), and the check and render jobs well under a minute on Windows (run 47582432577). In the
+// install job checkout and setup-node took 18 s in run 49350269858 (job 151869325152) and 10 s in run 49353371945, and the
+// report 6 s in the first: it is given a minute and a half.
+const UNLIMITED = { check: 1, render: 1, e2e: 4.5, install: 1.5 };
 test('in every job, the steps\' own limits, used up one after another, and the steps without one, as long as they have taken, end before the job\'s own limit', () => {
   const limits = jobLimits(YML);
   assert.deepEqual(Object.keys(UNLIMITED), Object.keys(JOBS), 'a time for the steps without a limit, in every job');
@@ -496,4 +574,406 @@ test('the lab ends within ten minutes, and the probe\'s time budget ends inside 
   assert.ok(param('PerArm') * E2E_RATE >= 10, `${param('PerArm')} connects per arm expect ${param('PerArm') * E2E_RATE}`);
   // It writes what it has every few seconds, so a step stopped at its limit still leaves counts.
   assert.ok(param('WriteEverySec') > 0 && param('WriteEverySec') <= 10, `writes every ${param('WriteEverySec')} s`);
+});
+
+// The README's path as a colleague walks it, on a Windows runner (the install job): a ZIP made as GitHub's Download ZIP
+// makes it (git archive), unpacked with Expand-Archive one folder deeper under a profile whose name has Korean letters
+// and a space; --help and doctor in Windows PowerShell 5.1; the demo answering GET / with 200; doctor --integrations'
+// Windows Terminal lines run in both PowerShells; statusline --setup's snippet run the way Claude Code runs a status line;
+// npm's global install under a Restricted policy, and npm rm -g. The job cannot run here, and no PowerShell either: what
+// can be checked without Windows is checked below, against the code whose output the job reads.
+const INSTALL = JOBS.install ?? [];
+const INSTALL_TEXT = jobText(YML, 'install');
+const walkRun = (name) => runOf(INSTALL.find((s) => field(s, 'name') === name) ?? []) ?? '';
+/** The walk's steps in order: each one's name, the shell it names (null: the job's pwsh), and what its script must do. */
+const WALK = [
+  ['unpack the ZIP as a colleague does', null, [/git archive --format=zip --prefix=centaur-tower-main\/ /, /Expand-Archive -LiteralPath /, /'bin\\centaur\.js', 'docs', 'README\.md'/, /IndexOf\(\$bytes, \[byte\]13\)/, /GITHUB_ENV/]],
+  ['help in Windows PowerShell 5.1', 'powershell', [/node bin\/centaur\.js --help/, /node "\$env:CT_DIR\\bin\\centaur\.js" --help/, /Set-Location -LiteralPath \$env:CT_OUTER/, /Cannot find module/]],
+  ['demo answers GET / with 200', null, [/Start-Process -FilePath node/, /'demo', '--port'/, /Invoke-WebRequest/, /-ne 200/, /Stop-Process -Id \$p\.Id/]],
+  ['doctor in Windows PowerShell 5.1', 'powershell', [/node bin\/centaur\.js doctor/, / FAIL /, /\\\.centaur\\sessions/, /\$env:CENTAUR_HOME = /, /\$env:CENTAUR_HOME\\sessions/]],
+  ['Windows Terminal colours, by the lines doctor prints', null, [/capture node bin\/centaur\.js doctor --integrations/, /foreach \(\$shell in 'powershell', 'pwsh'\)/, /-EncodedCommand/, /Get-FileHash/, /dj schemes are installed/]],
+  ['status line snippet, run as Claude Code runs it', null, [/setup node bin\/centaur\.js statusline --setup/, /foreach \(\$how in 'bash', 'powershell', 'pwsh'\)/, /statusline \$how /, /'\$0\.42'/]],
+  ['npm global install under a Restricted policy, and npm rm -g', null, [/npm\.cmd i -g \./, /NPM_CONFIG_REGISTRY = 'http:\/\/127\.0\.0\.1:9\/'/, /'centaur', 'centaur\.cmd', 'centaur\.ps1'/, /LinkType/, /Restricted 'centaur\.cmd'/, /Restricted 'centaur'/, /RemoteSigned 'centaur'/, /setup centaur\.cmd statusline --setup/, /npm\.cmd rm -g centaur-tower/, /foreach \(\$s in 'centaur', 'centaur\.cmd', 'centaur\.ps1', 'node_modules\\centaur-tower'\) \{ if \(Test-Path -LiteralPath "\$prefix\\\$s"\)/]],
+  ['watch and cockpit print a frame', null, [/'watch', '--demo', '--once'/, /'cockpit', '--demo', '--frame'/, /refund-api/]],
+];
+/**
+ * What stops each step of the walk from passing without proving what it logs: each condition as the step writes it after
+ * `if (`, whose block throws, as many times as it is listed. A check removed, or its condition weakened, is missing.
+ */
+const GUARDS = {
+  'unpack the ZIP as a colleague does': [
+    '$LASTEXITCODE -ne 0',                                                        // git archive made the ZIP
+    '-not (Test-Path -LiteralPath (Join-Path $dir $p))',                          // with what the README names
+    '[Array]::IndexOf($bytes, [byte]13) -ge 0',                                   // with LF line endings
+  ],
+  'help in Windows PowerShell 5.1': [
+    '$PSVersionTable.PSVersion.Major -ne 5',
+    "$LASTEXITCODE -ne 0 -or $out -notmatch 'centaur doctor'",                    // from the folder
+    "$LASTEXITCODE -ne 0 -or $out -notmatch 'centaur doctor'",                    // by its path
+    "$LASTEXITCODE -eq 0 -or $out -notmatch 'Cannot find module'",                // from the folder above
+  ],
+  'demo answers GET / with 200': [
+    '$code -ne 200',
+    "-not $page.Contains('<title>Centaur Tower</title>')",                        // the page is the tower's
+    '$made.Count -ne 1',                                                          // one folder under TEMP
+    'Test-Path -LiteralPath (Join-Path $env:CT_PROF $d)',                         // nothing in ~\.claude or ~\.centaur
+    '-not $p.WaitForExit(15000)',
+  ],
+  'doctor in Windows PowerShell 5.1': [
+    '$PSVersionTable.PSVersion.Major -ne 5',
+    "$code -ne 0 -or $out -match ' FAIL '",
+    '-not (Test-Path -LiteralPath "$env:CT_PROF\\.centaur\\sessions" -PathType Container)',
+    'Test-Path -LiteralPath "$env:CT_PROF\\.claude"',
+    '$LASTEXITCODE -ne 0',                                                        // with CENTAUR_HOME
+    '-not (Test-Path -LiteralPath "$env:CENTAUR_HOME\\sessions" -PathType Container)',
+  ],
+  'Windows Terminal colours, by the lines doctor prints': [
+    '$r.code -ne 0',
+    '$lines.Count -ne 2',
+    '-not $lines[1].Contains($env:CT_DIR)',
+    '$LASTEXITCODE -ne 0',                                                        // each shell ran the lines
+    '-not (Test-Path -LiteralPath $frag -PathType Leaf)',
+    '(Get-FileHash -LiteralPath $frag).Hash -ne (Get-FileHash -LiteralPath $src).Hash',
+    "$r.code -ne 0 -or $r.out -notmatch 'dj schemes are installed'",
+  ],
+  'status line snippet, run as Claude Code runs it': [
+    '$r.code -ne 0',
+    '$r.command -cne $want',
+    'Test-Path -LiteralPath "$env:CT_PROF\\.claude"',
+    "$s.code -ne 0 -or -not $s.out.Contains($mark) -or -not $s.out.Contains('$0.42')", // each shell's line names the session
+  ],
+  'npm global install under a Restricted policy, and npm rm -g': [
+    '$LASTEXITCODE -ne 0',                                                        // npm.cmd i -g .
+    '-not (Test-Path -LiteralPath "$prefix\\$s" -PathType Leaf)',                 // the three shims
+    '-not $link.LinkType',                                                        // a link, not a copy
+    'Test-Path -LiteralPath "$env:CT_DIR\\node_modules"',
+    '$LASTEXITCODE -eq 3',                                                        // the policy the probe asked for took
+    "$r.code -ne 0 -or $r.said -notmatch 'centaur doctor'",                       // centaur.cmd under Restricted
+    "$r.code -eq 0 -or $r.said -notmatch 'UnauthorizedAccess'",                   // centaur refused under Restricted
+    "$r.code -ne 0 -or $r.said -notmatch 'centaur doctor'",                       // centaur under RemoteSigned
+    '$r.code -ne 0',                                                              // centaur.cmd statusline --setup
+    '$r.command -cne $want',
+    '$LASTEXITCODE -ne 0',                                                        // npm.cmd rm -g
+    'Test-Path -LiteralPath "$prefix\\$s"',                                       // nothing left
+    '-not (Test-Path -LiteralPath "$env:CT_DIR\\bin\\centaur.js")',               // the folder kept
+  ],
+  'watch and cockpit print a frame': [
+    "$r.code -ne 0 -or -not $r.out.Contains('refund-api')",
+    '$left.Count',
+  ],
+};
+/**
+ * The conditions a step's script throws on: each `if (<condition>) {` whose block holds a throw, the condition as written.
+ * Lines that are comments are not read.
+ */
+function guardsOf(script) {
+  const text = script.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  const closing = (at, open, close) => { let depth = 1; let i = at; for (; i < text.length && depth; i++) { if (text[i] === open) depth++; else if (text[i] === close) depth--; } return i; };
+  const out = [];
+  for (const m of text.matchAll(/\bif \(/g)) {
+    const from = m.index + m[0].length;
+    const to = closing(from, '(', ')');
+    const brace = text.indexOf('{', to);
+    if (brace < 0 || text.slice(to, brace).trim()) continue;
+    if (/\bthrow\b/.test(text.slice(brace + 1, closing(brace + 1, '{', '}') - 1))) out.push(text.slice(from, to - 1));
+  }
+  return out;
+}
+/** The snippet the job expects from statusline --setup for the folder it unpacked, as its PowerShell builds it. */
+const WANT = '$want = "node \'" + ($env:CT_DIR -replace \'\\\\\', \'/\') + "/bin/centaur.js\' statusline"';
+/** A folder as the job makes it: under a profile named with Korean letters and a space, one folder deeper. */
+const UNPACKED = 'D:\\a\\_temp\\ct\\Users\\\uD64D \uAE38\uB3D9\\Downloads\\centaur-tower-main\\centaur-tower-main';
+
+// The refusal under a Restricted policy, as Windows PowerShell 5.1 printed it on the runner (run 49350269858): Out-String
+// wraps the error at the console width, so the sentence comes back with runs of spaces ('running scripts is   disabled'),
+// and its words follow the system's language. The step recognises the refusal by its error id (UnauthorizedAccess, a
+// PSSecurityException), which neither the width nor the language changes.
+const REFUSED_51 = [
+  'centaur : File D:\\a\\_temp\\ct\\Users\\\uD64D', '\uAE38\uB3D9\\AppData\\Roaming\\npm\\centaur.ps1 cannot be loaded because running scripts is   disabled on this system. For',
+  'more information, see about_Execution_Policies at   https:/go.microsoft.com/fwlink/?LinkID=135170.  At line:1',
+  "char:103  + ... ffective policy: ' + (Get-ExecutionPolicy); exit 3 }; centaur --help; ...  +",
+  '~~~~~~~      + CategoryInfo          : SecurityError: (:) [], PSSecurityException      + FullyQualifiedErrorId :', 'UnauthorizedAccess',
+].join('\n');
+test('the install job recognises the Restricted refusal by its error id, not by the wrapped English sentence', () => {
+  const run = walkRun('npm global install under a Restricted policy, and npm rm -g');
+  const m = /Probe \$shell Restricted 'centaur'\s*\n(?:\s*#.*\n)*\s*if \(\$r\.code -eq 0 -or \$r\.said -notmatch '([^']+)'\)/.exec(run);
+  assert.ok(m, 'the refusal check is a -notmatch on what the shell said');
+  const refused = new RegExp(m[1], 'i');
+  assert.ok(refused.test(REFUSED_51), `the check matches the refusal as the runner printed it: ${m[1]}`);
+  assert.ok(refused.test(REFUSED_51.replace(/running scripts is\s+disabled on this system/, 'l\u2019ex\u00E9cution de scripts est d\u00E9sactiv\u00E9e')), 'and in another language');
+  assert.ok(!refused.test('centaur doctor   check the setup\nusage: centaur <command>'), 'but not a help text that ran');
+  // PowerShell 7's default error view (ConciseView) prints the message alone, without the error id (run 49352315427):
+  // the probe asks both shells for the full record.
+  assert.match(run, /\$script = "`\$ErrorView = 'NormalView'; /, 'the probe sets the full error view before it runs anything');
+});
+
+test('the install job walks the README\'s path in order, each step in the shell it names, after checkout and setup-node and before its report', () => {
+  assert.ok(INSTALL.length, 'the workflow has an install job');
+  assert.match(INSTALL_TEXT, /^ {4}defaults:\n {6}run:\n {8}shell: pwsh$/m, 'its steps run in PowerShell 7 unless they name another shell');
+  const named = INSTALL.map((s) => field(s, 'name') ?? field(s, 'uses'));
+  assert.deepEqual(named, ['actions/checkout@v7', 'actions/setup-node@v7', ...WALK.map(([name]) => name), 'report the failure on the pull request']);
+  const wrong = [];
+  for (const [name, shell, does] of WALK) {
+    const step = INSTALL.find((s) => field(s, 'name') === name);
+    if (field(step, 'shell') !== shell) wrong.push(`${name}: shell ${field(step, 'shell')}, not ${shell ?? "the job's pwsh"}`);
+    const run = runOf(step) ?? '';
+    for (const re of does) if (!re.test(run)) wrong.push(`${name}: does not ${re}`);
+  }
+  assert.equal(field(INSTALL.at(-1), 'shell'), 'bash', 'the report is bash, as in the other jobs');
+  assert.deepEqual(wrong, []);
+});
+
+// The job cannot run here, so what keeps a step from passing without proving its claim is read from its script: each
+// check whose failure throws (GUARDS). One removed, or its condition replaced by one that never holds, is named.
+test('each step of the walk throws on every check that stands between it and what it logs: none removed or weakened', () => {
+  assert.deepEqual(Object.keys(GUARDS), WALK.map(([name]) => name), 'a list of checks for each step of the walk');
+  const wrong = [];
+  for (const [name, conditions] of Object.entries(GUARDS)) {
+    const found = guardsOf(walkRun(name));
+    for (const c of conditions) {
+      const at = found.indexOf(c);
+      if (at < 0) wrong.push(`${name}: no throw on ${c}`); else found.splice(at, 1);
+    }
+  }
+  assert.deepEqual(wrong, []);
+  // What the reading sees: a check commented out, or one whose block does not throw, is no check.
+  assert.deepEqual(guardsOf('if ($a) { throw "x" }\n# if ($b) { throw "y" }\nif ($c) { Note "z" }\nif ($d) {\n  netsh x\n  throw "w"\n}\n'), ['$a', '$d']);
+});
+
+// A Group Policy over the execution policy would make -ExecutionPolicy Restricted a no-op, and centaur's refusal a check
+// of nothing: the probe's script first sees the policy it was started under take, and an exit 3 fails the step.
+test('the policy probe sees the policy it asked for take before it runs the command, and a policy that did not take fails the step', () => {
+  const run = walkRun('npm global install under a Restricted policy, and npm rm -g');
+  const script = /^ *\$script = "(.*)"$/m.exec(run)?.[1] ?? '';
+  const check = "if ((Get-ExecutionPolicy) -ne '$policy') { 'effective policy: ' + (Get-ExecutionPolicy); exit 3 }";
+  assert.ok(script.includes(check), `the probe checks the policy: ${script}`);
+  assert.ok(script.indexOf(check) < script.indexOf('$name --help'), 'before it runs the command');
+  assert.match(run, /\$said = & \$shell -NoProfile -NonInteractive -ExecutionPolicy \$policy -EncodedCommand \$b64 /, 'in a shell started under that policy');
+  assert.ok(guardsOf(run).includes('$LASTEXITCODE -eq 3'), 'and its exit 3 throws');
+});
+
+// A step's script reaches the runner as a file whose encoding the runner chooses, and Windows PowerShell 5.1 reads a
+// file without a byte order mark in the ANSI code page. So the job is ASCII, and every Korean letter in it is made from
+// its code point: the profile's name (with its space), TEMP, CENTAUR_HOME, and the session the status line names.
+test('the install job is ASCII: every Korean letter it uses is made from its code point, and the session it looks for is the one the harness sends', () => {
+  assert.ok(INSTALL_TEXT, 'the workflow has an install job');
+  const off = INSTALL_TEXT.split('\n').filter((l) => /[^\x20-\x7e]/.test(l));
+  assert.deepEqual(off, [], 'no character outside printable ASCII');
+  const made = [...INSTALL_TEXT.matchAll(/-join \[char\[\]\]\(([^)]*)\)/g)].map((m) => String.fromCharCode(...m[1].split(',').map((x) => Number(x.trim()))));
+  assert.ok(made.length >= 4, `Korean made from code points in the profile, TEMP, CENTAUR_HOME and the session: ${made.length}`);
+  for (const s of made) assert.match(s, /^[\uAC00-\uD7A3 ]+$/, `${JSON.stringify(s)}: Hangul syllables (and a space) alone`);
+  const user = /\$user = -join \[char\[\]\]\(([^)]*)\)/.exec(INSTALL_TEXT);
+  assert.ok(user && String.fromCharCode(...user[1].split(',').map(Number)).includes(' '), 'the profile\'s name has a space');
+  const marks = [...INSTALL_TEXT.matchAll(/'smoke-' \+ \(-join \[char\[\]\]\(([^)]*)\)\)/g)].map((m) => `smoke-${String.fromCharCode(...m[1].split(',').map(Number))}`);
+  assert.ok(marks.length, 'the status line steps look for a session by its name');
+  for (const m of marks) assert.equal(m, SESSION_NAME, 'the name the harness sends on the status line\'s stdin');
+});
+
+// D60: nothing in CI runs the real claude.
+test('the install job and its harness never run claude, and name no runner but windows-latest', () => {
+  const runs = INSTALL.map((s) => (runOf(s) ?? '').replace(/#.*$/gm, '')).join('\n');
+  // A command word: not a folder (~\.claude), not a variable (CLAUDE_CONFIG_DIR), not the product's name in a message.
+  assert.doesNotMatch(runs, /(?<![\w.$\\/-])claude(?:\.(?:exe|cmd|ps1))?(?![\w-])/);
+  const harness = fs.readFileSync(path.join(ROOT, 'scripts', 'install-smoke.js'), 'utf8');
+  assert.doesNotMatch(harness, /['"`]claude\b/, 'the harness names no claude to spawn');
+  assert.doesNotMatch(INSTALL_TEXT, /ubuntu|macos/i);
+  assert.deepEqual([...INSTALL_TEXT.matchAll(/runs-on: (.*)/g)].map((m) => m[1].trim()), ['windows-latest']);
+});
+
+// Each step appends to the log its report quotes (ci-install.log): its name as it starts, what it proved, and, through a
+// trap that then fails the step, why it failed. A step stopped at its time limit leaves its name last. The runner ends a
+// PowerShell step with the last native exit code unless it exits first, so each step ends with `exit 0` after its checks.
+// Windows PowerShell 5.1 turns a native command's stderr into an error, which Stop would end the step at: its steps say
+// Continue, and say which PowerShell they ran in, so a runner that gave them PowerShell 7 does not pass for 5.1.
+test('each step of the walk logs its name, what it proved and why it failed, fails loudly, and ends 0 only after its checks', () => {
+  const wrong = [];
+  for (const [name, shell] of WALK) {
+    const run = walkRun(name);
+    const say = (what) => wrong.push(`${name}: ${what}`);
+    if (!/^\$ErrorActionPreference = '(?:Stop|Continue)'/.test(run)) say('does not start by setting $ErrorActionPreference');
+    if (shell === 'powershell' && !/^\$ErrorActionPreference = 'Continue'/.test(run)) say('Windows PowerShell 5.1 with Stop ends at a native command\'s first line of stderr');
+    if (shell === 'powershell' && !/\$PSVersionTable\.PSVersion\.Major -ne 5\) \{ throw/.test(run)) say('does not check that it runs in Windows PowerShell 5.1');
+    if (!run.includes('function Note([string]$s) { [IO.File]::AppendAllText("$env:GITHUB_WORKSPACE\\ci-install.log", "$s`n", (New-Object Text.UTF8Encoding $false)) }')) say('does not append to ci-install.log in UTF-8');
+    if (!run.includes('trap { Note "FAILED: $_"; break }')) say('has no trap that logs the failure and then fails the step');
+    if (!run.includes(`Note '--- ${name}'`)) say('does not log its name as it starts');
+    if (!/\bthrow\b/.test(run)) say('throws on nothing');
+    if (!/Note ["']ok: /.test(run)) say('logs nothing it proved');
+    if (!/\nexit 0\n$/.test(run)) say('does not end with exit 0');
+    if ((run.match(/\bexit 0\b/g) ?? []).length !== 1) say('exits 0 before the end, past checks it has not made');
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// Ctrl-C into the demo's own console needs a harness that attaches to it (FreeConsole, AttachConsole,
+// GenerateConsoleCtrlEvent), which can fail on the runner for reasons of its own. Stop-Process ends it without its
+// handlers, so what the demo leaves in TEMP after it is not the README's claim and is not checked.
+test('the demo is stopped with Stop-Process, and what a kill leaves in TEMP is not asserted', () => {
+  const run = walkRun('demo answers GET / with 200');
+  assert.doesNotMatch(run, /AttachConsole|GenerateConsoleCtrlEvent|FreeConsole/);
+  const stop = run.indexOf('Stop-Process -Id $p.Id');
+  assert.ok(stop > 0, 'it stops the demo');
+  assert.match(run, /^# .*graceful.*not exercised/im, 'a comment says the graceful stop is not exercised');
+  assert.doesNotMatch(run.slice(stop), /Get-ChildItem -LiteralPath \$tmp/, 'nothing lists TEMP after the kill');
+  // Before the kill: one centaur-demo-* folder under that TEMP, and nothing in ~\.claude or ~\.centaur.
+  assert.match(run.slice(0, stop), /Get-ChildItem -LiteralPath \$tmp -Directory -Filter 'centaur-demo-\*'/);
+  assert.match(run.slice(0, stop), /foreach \(\$d in '\.claude', '\.centaur'\)/);
+});
+
+// Any program listening on the demo's port answers GET / with 200 as well as the demo does. So the step takes the 200 as
+// the demo's only when the page that came with it holds what the tower serves at GET / (web/index.html): asked here of a
+// tower started on the demo's web folder.
+test('the demo step takes a 200 as the demo\'s only when the page that came with it is the one the tower serves at GET /', async (t) => {
+  const run = walkRun('demo answers GET / with 200');
+  assert.match(run, /\$code = \$got\.StatusCode; \$page = \[string\]\$got\.Content\b/, 'the status and the page from one answer');
+  const want = /\bif \(-not \$page\.Contains\('([^']+)'\)\) \{ throw\b/.exec(run)?.[1];
+  assert.ok(want, 'the step throws on a page without the tower\'s mark');
+  assert.ok(run.indexOf(want) > run.indexOf('if ($code -ne 200)') && run.indexOf(want) < run.indexOf('Note "ok: '), 'after the 200, before the step logs what it proved');
+  const root = tmpDir('centaur-ci-');
+  const now = () => Date.parse('2026-12-14T00:00:00Z');
+  const state = new State(path.join(root, 'home'), now);
+  const desk = new Desk({ state, clock: now });
+  const index = new Index({ roots: [path.join(root, 'claude')], state, desk, now, isAlive: () => true });
+  const tower = createTower({ index, state, desk, webDir: WEB_DIR, token: 'ci-test-token', log: () => {} });
+  await new Promise((resolve) => tower.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => tower.close());
+  const res = await fetch(`http://127.0.0.1:${tower.server.address().port}/`);
+  assert.equal(res.status, 200);
+  assert.ok((await res.text()).includes(want), `the tower's GET / holds ${want}`);
+  assert.ok(!'<html><head><title>Directory listing for /</title></head></html>'.includes(want), 'not what any server\'s page holds');
+});
+
+// The job picks doctor's two PowerShell lines out of `doctor --integrations` by their indent (doctor prints a detail's
+// further lines under its first: the mark, the name padded to 18, a space each) and runs them. Here doctor's own check,
+// for Windows and the folder the job unpacks, printed as doctor prints it, and the job's own pattern.
+test('the lines the job picks out of doctor --integrations are the two that copy dj\'s fragment from the unpacked folder', () => {
+  const run = walkRun('Windows Terminal colours, by the lines doctor prints');
+  const pick = /Where-Object \{ \$_ -match '([^']+)' \}/.exec(run);
+  assert.ok(pick, 'the step picks lines by a pattern');
+  const home = tmpDir('centaur-ci-');
+  const source = `${UNPACKED}\\web\\dj\\terminal\\dj-assets.json`;
+  const { checks } = integrations({ env: { LOCALAPPDATA: `${UNPACKED}\\..\\..\\..\\AppData\\Local`, PATH: '' }, platform: 'win32', home, packageDir: UNPACKED, isFile: (p) => p === source, read: () => null });
+  const mark = { ok: '  ok  ', warn: ' warn ', fail: ' FAIL ', info: ' info ' };
+  const printed = checks.map((c) => `${mark[c.level]} ${c.name.padEnd(18)} ${c.detail}`).join('\n').split('\n');
+  const lines = printed.filter((l) => new RegExp(pick[1]).test(l)).map((l) => l.trim());
+  assert.equal(lines.length, 2, printed.join('\n'));
+  assert.match(lines[0], /^New-Item -ItemType Directory -Force "\$env:LOCALAPPDATA\\Microsoft\\Windows Terminal\\Fragments\\dj-assets"/);
+  assert.ok(lines[1].startsWith('Copy-Item -LiteralPath ') && lines[1].includes(source), lines[1]);
+  // The step checks that the copy came from that folder, and that each shell's copy is the file itself.
+  assert.match(run, /\$lines\[1\]\.Contains\(\$env:CT_DIR\)/);
+  assert.match(run, /\(Get-FileHash -LiteralPath \$frag\)\.Hash -ne \(Get-FileHash -LiteralPath \$src\)\.Hash/);
+});
+
+// statusline --setup prints the node form with the folder's path (forward slashes, single quotes) on Windows: before
+// npm i -g, and (src/cli/statusline.js on Windows) after it too, where `centaur` would resolve to npm's centaur.ps1.
+// The job expects that form both times; the harness reads it out of the printed text.
+test('the snippet the job expects is the one statusline --setup prints on Windows for the unpacked folder, before and after npm i -g', () => {
+  for (const name of ['status line snippet, run as Claude Code runs it', 'npm global install under a Restricted policy, and npm rm -g']) {
+    const run = walkRun(name);
+    assert.ok(run.includes(WANT), `${name}: expects ${WANT}`);
+    assert.match(run, /\$r\.command -cne \$want\b/, `${name}: compares the printed command with it, case and all`);
+  }
+  const printed = setupText({ platform: 'win32', found: [], binPath: `${UNPACKED}\\bin\\centaur.js` });
+  assert.equal(snippetCommand(printed), `node '${UNPACKED.replace(/\\/g, '/')}/bin/centaur.js' statusline`);
+  assert.equal(snippetCommand('  nothing here\n'), null);
+  assert.equal(snippetCommand('  {\n    "statusLine": {\n  }\n'), null, 'a block that does not parse');
+});
+
+// The frames step looks for the demo fleet's first session by its name.
+test('the frames the job checks name a session the demo fleet has', () => {
+  const run = walkRun('watch and cockpit print a frame');
+  const name = /Contains\('([a-z-]+)'\)/.exec(run)?.[1];
+  assert.equal(name, 'refund-api');
+  assert.match(fs.readFileSync(path.join(ROOT, 'src', 'demo', 'scenarios.js'), 'utf8'), new RegExp(`name: '${name}'`));
+});
+
+// The harness (scripts/install-smoke.js) prints what a program wrote as JSON in ASCII alone, so no console code page or
+// shell's decoding stands between those bytes and the step that checks them; and runs a status line command as Claude
+// Code runs one, with a status line's JSON on stdin. Here through bash, where there is one (on Windows, Git Bash where
+// Claude Code finds it first).
+const HARNESS = path.join(ROOT, 'scripts', 'install-smoke.js');
+const harness = (args, env = {}) => {
+  const home = tmpDir('centaur-ci-');
+  const r = spawnSync(process.execPath, [HARNESS, ...args], { cwd: home, encoding: 'utf8', timeout: 60_000, env: { ...process.env, HOME: home, USERPROFILE: home, CENTAUR_HOME: path.join(home, 'state'), CLAUDE_CONFIG_DIR: path.join(home, 'claude'), ...env } });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, home };
+};
+const [HARNESS_BASH] = (() => { try { return claudeShell('bash', process.platform); } catch { return [null]; } })();
+const harnessBash = HARNESS_BASH && (HARNESS_BASH === 'bash' ? BASH : fs.existsSync(HARNESS_BASH));
+
+test('the harness prints what a program wrote, exit code and all, as JSON in ASCII alone', () => {
+  assert.equal(ascii({ s: '\uD64D \uAE38\uB3D9 \u00e9 \u{1F600}' }), '{"s":"\\ud64d \\uae38\\ub3d9 \\u00e9 \\ud83d\\ude00"}');
+  assert.deepEqual(JSON.parse(ascii({ s: '\uD64D\n' })), { s: '\uD64D\n' });
+  const r = harness(['capture', process.execPath, '-e', "process.stdout.write('out \\uD64D\\n'); process.stderr.write('err \\uAE38'); process.exit(3)"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^[\x20-\x7e]*\n$/, `ASCII alone: ${r.stdout}`);
+  assert.deepEqual(JSON.parse(r.stdout), { code: 3, out: 'out \uD64D\n', err: 'err \uAE38' });
+  // What statusline --setup prints on Windows for the unpacked folder, read back. A child prints the text here: run as a
+  // command, --setup would read this machine's settings (integrations.test.js).
+  const printed = setupText({ platform: 'win32', found: [], binPath: `${UNPACKED}\\bin\\centaur.js` });
+  const s = harness(['setup', process.execPath, '-e', `process.stdout.write(${JSON.stringify(printed)})`]);
+  assert.match(s.stdout, /^[\x20-\x7e]*\n$/, `ASCII alone: ${s.stdout}`);
+  const got = JSON.parse(s.stdout);
+  assert.equal(got.code, 0, got.err);
+  assert.equal(got.command, `node '${UNPACKED.replace(/\\/g, '/')}/bin/centaur.js' statusline`);
+  // What it cannot do, it says, and ends 2: nothing for the step to read as a result.
+  const bad = harness(['nothing']);
+  assert.equal(bad.status, 2);
+  assert.equal(bad.stdout, '');
+  assert.match(bad.stderr, /usage/);
+});
+
+test('the harness runs a status line command as Claude Code runs it, with the session\'s JSON on stdin, and its line comes back with the Korean intact', { skip: harnessBash ? false : 'no bash here' }, () => {
+  const dir = tmpDir('centaur-ci-');
+  const file = path.join(dir, 'snippet.txt');
+  const bin = path.join(ROOT, 'bin', 'centaur.js').replace(/\\/g, '/');
+  assert.ok(!bin.includes("'"), 'the checkout\'s path can be single-quoted');
+  fs.writeFileSync(file, `node '${bin}' statusline\n`);
+  const r = harness(['statusline', 'bash', file]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^[\x20-\x7e]*\n$/, `ASCII alone: ${r.stdout}`);
+  const got = JSON.parse(r.stdout);
+  assert.equal(got.code, 0, got.err);
+  assert.ok(got.out.includes(SESSION_NAME) && got.out.includes('$0.42'), got.out);
+  // A shell that is not there, or not one Claude Code runs a status line in, is no result.
+  const none = harness(['statusline', 'zsh', file]);
+  assert.equal(none.status, 2);
+  assert.match(none.stderr, /usage/);
+});
+
+// Where Claude Code finds each shell on Windows, and what it gives it before the command (GROUND-TRUTH §5, code 334): the
+// harness runs the status line in each exactly so. The section itself is read too, so the two cannot drift apart.
+test('on Windows the harness runs a status line at the paths and with the arguments GROUND-TRUTH §5 records', () => {
+  const gt = fs.readFileSync(path.join(ROOT, 'docs', 'GROUND-TRUTH.md'), 'utf8');
+  const s5 = gt.slice(gt.indexOf('\n## 5. '), gt.indexOf('\n## 6. '));
+  const ps = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command'];
+  const want = {
+    bash: ['C:\\Program Files\\Git\\bin\\bash.exe', ['-c']],
+    powershell: ['C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ps],
+    pwsh: ['C:\\Program Files\\PowerShell\\7\\pwsh.exe', ps],
+  };
+  for (const [exe] of Object.values(want)) assert.ok(s5.includes(`\`${exe}\``), `§5 records ${exe}`);
+  assert.ok(s5.includes(`\`${ps.join(' ')}\`로 준다`), '§5 records the PowerShell arguments');
+  assert.ok(s5.includes('명령은 `-c`로 준다'), '§5 records -c for Git Bash');
+  for (const [how, w] of Object.entries(want)) assert.deepEqual(claudeShell(how, 'win32'), w, how);
+  // Off Windows bash alone, to test the harness with; no other shell anywhere.
+  assert.deepEqual(claudeShell('bash', 'linux'), ['bash', ['-c']]);
+  for (const [how, platform] of [['powershell', 'linux'], ['pwsh', 'darwin'], ['zsh', 'win32'], ['cmd', 'win32']]) {
+    assert.throws(() => claudeShell(how, platform), /to run a status line in here/, `${how} on ${platform}`);
+  }
+});
+
+// The step reads a 0 as passing. So a program that ran out of time, or that the harness would not run, is -1, never the 0
+// a missing exit status could read as. A .cmd runs through cmd.exe, which reads the line itself (%, ^, quotes, spaces,
+// letters past ASCII): the harness runs one only when each word is one cmd.exe takes as it is.
+test('the harness gives a run that ran out of time, or a .cmd line cmd.exe would read its own way, the exit code -1', () => {
+  const slow = runProgram(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { timeout: 300 });
+  assert.equal(slow.code, -1, JSON.stringify(slow));
+  assert.match(slow.err, /^ran out of 0\.3 s/);
+  for (const odd of ['a b', '%PATH%', '"x"', '^x', '!x!', '(x)', '\uD64D']) {
+    const r = runProgram('no-such-centaur.cmd', ['statusline', odd], { platform: 'win32' });
+    assert.deepEqual(r, { code: -1, out: '', err: `not run: cmd.exe would read ${JSON.stringify(odd)} its own way` }, odd);
+  }
+  assert.equal(runProgram('C:\\Program Files\\npm\\centaur.CMD', ['--help'], { platform: 'win32' }).code, -1, 'the program\'s own path too, any case');
+  assert.equal(runProgram('centaur.bat', ['a b'], { platform: 'win32' }).code, -1, 'a .bat too');
+  // Words of letters, digits and _ . : \ / = - (as the job's centaur.cmd and its two arguments are) are run.
+  assert.doesNotMatch(runProgram('no-such-centaur.cmd', ['statusline', '--once', 'D:\\a\\_temp\\x.json', 'k=v'], { platform: 'win32' }).err, /^not run/);
 });

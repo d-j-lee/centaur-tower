@@ -51,6 +51,9 @@
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 body { margin: 0; background: var(--board); color: var(--ink); font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; }
+/* Korean wraps between words, not between syllables ("남습니|다"); a word longer than its line still breaks, and a
+   command keeps its own break-all */
+:root:lang(ko) body { word-break: keep-all; overflow-wrap: break-word; }
 button, input, textarea { font: inherit; color: inherit; }
 /* a link keeps its text's colour; its underline is the accent's (D98) */
 a { color: inherit; text-decoration-color: var(--accent); }

@@ -226,3 +226,318 @@ jobs:
           # The failing tests with their reasons, a subtest's too (indented), not the whole stream.
           { printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"; grep -n -A 14 -E '^[[:space:]]*not ok' ci-report.log | head -c 5000; printf '\n---\n'; tail -n 12 ci-report.log; printf '\n```\n'; } > ci-comment.md
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ci-comment.md
+
+  # The README's start as a colleague walks it from a ZIP: GitHub's Download ZIP is git archive, unpacked with
+  # Expand-Archive one folder deeper (as Explorer's Extract All does) under a profile whose name has Korean letters and a
+  # space; --help and doctor in Windows PowerShell 5.1, the shell Explorer's address bar opens; the demo; doctor's Windows
+  # Terminal lines in both PowerShells; the status line snippet run the way Claude Code runs a status line; npm's global
+  # install under a Restricted policy, and npm rm -g. Node 22, the README's minimum. No claude (D60). The job is ASCII and
+  # makes each Korean letter from its code point: Windows PowerShell 5.1 reads a script file without a byte order mark in
+  # the ANSI code page. What a program prints with Korean in it comes back through scripts/install-smoke.js as ASCII JSON,
+  # so no console code page decides a check. Each step appends its name, what it proved and why it failed to
+  # ci-install.log, which the report quotes, and ends with `exit 0` after its checks: the runner otherwise ends a
+  # PowerShell step with the last native exit code (test/unit/ci.test.js).
+  install:
+    name: install (windows-latest, node 22)
+    runs-on: windows-latest
+    timeout-minutes: 30   # a hang fails here in minutes rather than after GitHub's six hours
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      # The ZIP holds what the README's first step names, with LF line endings (.gitattributes) whatever the runner's git
+      # does with line endings; unpacked into <profile>\Downloads\centaur-tower-main it is the folder in a folder the
+      # README warns of. The paths go to the later steps through GITHUB_ENV.
+      - name: unpack the ZIP as a colleague does
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+          function Note([string]$s) { [IO.File]::AppendAllText("$env:GITHUB_WORKSPACE\ci-install.log", "$s`n", (New-Object Text.UTF8Encoding $false)) }
+          trap { Note "FAILED: $_"; break }
+          Note '--- unpack the ZIP as a colleague does'
+          $user = -join [char[]](0xD64D, 0x20, 0xAE38, 0xB3D9)
+          $root = Join-Path $env:RUNNER_TEMP 'ct'
+          $prof = Join-Path $root "Users\$user"
+          New-Item -ItemType Directory -Force "$prof\Downloads", "$prof\AppData\Local", "$prof\AppData\Roaming" | Out-Null
+          git archive --format=zip --prefix=centaur-tower-main/ -o "$root\centaur-tower-main.zip" HEAD
+          if ($LASTEXITCODE -ne 0) { throw "git archive exited $LASTEXITCODE" }
+          $outer = Join-Path $prof 'Downloads\centaur-tower-main'
+          Expand-Archive -LiteralPath "$root\centaur-tower-main.zip" -DestinationPath $outer
+          $dir = Join-Path $outer 'centaur-tower-main'
+          foreach ($p in 'bin\centaur.js', 'docs', 'README.md', 'web\dj\terminal\dj-assets.json') {
+            if (-not (Test-Path -LiteralPath (Join-Path $dir $p))) { throw "not in the unpacked ZIP: $p" }
+          }
+          $bytes = [IO.File]::ReadAllBytes("$dir\bin\centaur.js")
+          if ([Array]::IndexOf($bytes, [byte]13) -ge 0) { throw 'the ZIP carries CRLF line endings' }
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "CT_ROOT=$root`nCT_PROF=$prof`nCT_OUTER=$outer`nCT_DIR=$dir`n", (New-Object Text.UTF8Encoding $false))
+          Note "ok: git archive's ZIP unpacked one folder deeper, into $dir, with LF line endings"
+          exit 0
+      # The README's first check in Windows PowerShell 5.1: --help prints the commands and ends 0, from the folder and by
+      # its path (Korean letters and a space in it); from the folder above it, it fails with the "Cannot find module" of
+      # the troubleshooting table.
+      - name: help in Windows PowerShell 5.1
+        shell: powershell
+        timeout-minutes: 2
+        run: |
+          $ErrorActionPreference = 'Continue'
+          function Note([string]$s) { [IO.File]::AppendAllText("$env:GITHUB_WORKSPACE\ci-install.log", "$s`n", (New-Object Text.UTF8Encoding $false)) }
+          trap { Note "FAILED: $_"; break }
+          Note '--- help in Windows PowerShell 5.1'
+          if ($PSVersionTable.PSVersion.Major -ne 5) { throw "not Windows PowerShell 5.1 but $($PSVersionTable.PSVersion)" }
+          Note "PowerShell $($PSVersionTable.PSVersion), node $(node --version)"
+          $env:USERPROFILE = $env:CT_PROF
+          Set-Location -LiteralPath $env:CT_DIR
+          $out = node bin/centaur.js --help 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0 -or $out -notmatch 'centaur doctor') { throw "--help from the folder: exit $LASTEXITCODE`n$out" }
+          $out = node "$env:CT_DIR\bin\centaur.js" --help 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0 -or $out -notmatch 'centaur doctor') { throw "--help by the folder's path: exit $LASTEXITCODE`n$out" }
+          Set-Location -LiteralPath $env:CT_OUTER
+          $out = node bin/centaur.js --help 2>&1 | Out-String
+          if ($LASTEXITCODE -eq 0 -or $out -notmatch 'Cannot find module') { throw "from the folder above: exit $LASTEXITCODE`n$out" }
+          Note 'ok: --help prints the commands from the folder and by its path; from the folder above, Cannot find module'
+          exit 0
+      # The README's demo, and its table of what stays on this PC: the demo answers GET / with 200 and the tower's page on
+      # a port of its own, keeps its one folder under a TEMP whose path has Korean letters and a space, and writes nothing
+      # in ~\.claude or ~\.centaur.
+      - name: demo answers GET / with 200
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+          function Note([string]$s) { [IO.File]::AppendAllText("$env:GITHUB_WORKSPACE\ci-install.log", "$s`n", (New-Object Text.UTF8Encoding $false)) }
+          trap { Note "FAILED: $_"; break }
+          Note '--- demo answers GET / with 200'
+          $env:USERPROFILE = $env:CT_PROF
+          $tmp = Join-Path $env:CT_ROOT ((-join [char[]](0xC784, 0xC2DC)) + ' temp')
+          New-Item -ItemType Directory -Force $tmp | Out-Null
+          New-Item -ItemType File -Force "$env:CT_ROOT\demo.in" | Out-Null
+          $port = 47391
+          $env:TEMP = $tmp; $env:TMP = $tmp
+          $p = Start-Process -FilePath node -ArgumentList @("`"$env:CT_DIR\bin\centaur.js`"", 'demo', '--port', "$port") -WorkingDirectory $env:CT_DIR -NoNewWindow -PassThru -RedirectStandardInput "$env:CT_ROOT\demo.in" -RedirectStandardOutput "$env:CT_ROOT\demo.out" -RedirectStandardError "$env:CT_ROOT\demo.err"
+          $null = $p.Handle                                          # held, so HasExited and WaitForExit answer once it has ended
+          $env:TEMP = $env:RUNNER_TEMP; $env:TMP = $env:RUNNER_TEMP
+          $code = 0; $page = ''
+          for ($i = 0; $i -lt 60 -and $code -ne 200 -and -not $p.HasExited; $i++) {
+            try { $got = Invoke-WebRequest "http://127.0.0.1:$port/" -UseBasicParsing -TimeoutSec 2; $code = $got.StatusCode; $page = [string]$got.Content } catch { Start-Sleep -Milliseconds 500 }
+          }
+          if ($code -ne 200) {
+            netsh interface ipv4 show excludedportrange protocol=tcp
+            $said = ((Get-Content -Raw -LiteralPath "$env:CT_ROOT\demo.out", "$env:CT_ROOT\demo.err") -join "`n") -replace '#ticket=\S+', '#ticket=<redacted>'
+            throw "GET / did not answer 200 (the demo has ended: $($p.HasExited)):`n$said"
+          }
+          # Any program on the port answers 200 as well: the page has to be the one the tower serves at GET /.
+          if (-not $page.Contains('<title>Centaur Tower</title>')) { throw "GET / answered 200 with a page that is not the tower's (another program on port ${port}?):`n$($page.Substring(0, [Math]::Min(400, $page.Length)))" }
+          $made = @(Get-ChildItem -LiteralPath $tmp -Directory -Filter 'centaur-demo-*')
+          if ($made.Count -ne 1) { throw "expected one centaur-demo-* folder under $tmp, found $($made.Count)" }
+          foreach ($d in '.claude', '.centaur') { if (Test-Path -LiteralPath (Join-Path $env:CT_PROF $d)) { throw "the demo wrote ~\$d" } }
+          Note "ok: the demo answered GET / with 200 and the tower's page, and keeps its one folder under $tmp; nothing in ~\.claude or ~\.centaur"
+          # Stop-Process ends the demo without its handlers (TerminateProcess), so its folder stays in TEMP and is not
+          # checked: the graceful stop on Windows (Ctrl-C in its console, after which it removes the folder) is not exercised.
+          Stop-Process -Id $p.Id -Force
+          if (-not $p.WaitForExit(15000)) { throw 'the demo did not end within 15 s of Stop-Process' }
+          exit 0
+      # The README's check step and its table of what stays on this PC, in Windows PowerShell 5.1: doctor ends 0 on a fresh
+      # profile with no FAIL, makes ~\.centaur\sessions and nothing in ~\.claude; with CENTAUR_HOME set the README's way
+      # ($env:, a path with Korean letters and a space) it makes its state directory there.
+      - name: doctor in Windows PowerShell 5.1
+        shell: powershell
+        timeout-minutes: 2
+        run: |
+          $ErrorActionPreference = 'Continue'
+          function Note([string]$s) { [IO.File]::AppendAllText("$env:GITHUB_WORKSPACE\ci-install.log", "$s`n", (New-Object Text.UTF8Encoding $false)) }
+          trap { Note "FAILED: $_"; break }
+          Note '--- doctor in Windows PowerShell 5.1'
+          if ($PSVersionTable.PSVersion.Major -ne 5) { throw "not Windows PowerShell 5.1 but $($PSVersionTable.PSVersion)" }
+          $env:USERPROFILE = $env:CT_PROF
+          Remove-Item Env:CENTAUR_HOME, Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
+          Set-Location -LiteralPath $env:CT_DIR
+          $out = node bin/centaur.js doctor 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Output $out
+          if ($code -ne 0 -or $out -match ' FAIL ') { throw "doctor exited $code`n$out" }
+          if (-not (Test-Path -LiteralPath "$env:CT_PROF\.centaur\sessions" -PathType Container)) { throw 'doctor made no ~\.centaur\sessions' }
+          if (Test-Path -LiteralPath "$env:CT_PROF\.claude") { throw 'doctor wrote ~\.claude' }
+          $env:CENTAUR_HOME = Join-Path $env:CT_ROOT ((-join [char[]](0xC0C1, 0xD0DC)) + ' state')
+          $out = node bin/centaur.js doctor 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "doctor with CENTAUR_HOME exited $LASTEXITCODE`n$out" }
+          if (-not (Test-Path -LiteralPath "$env:CENTAUR_HOME\sessions" -PathType Container)) { throw "doctor made no sessions folder in CENTAUR_HOME`n$out" }
+          Note 'ok: doctor ends 0 with no FAIL, makes ~\.centaur\sessions and no ~\.claude, and takes CENTAUR_HOME set with $env:'
+          exit 0
+      # doctor --integrations' "Terminal colours" line on Windows: the two PowerShell lines it prints copy dj's fragment
+      # (from the unpacked folder: Korean letters and a space) into %LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments,
+      # run as printed in Windows PowerShell 5.1 and in PowerShell 7 (-EncodedCommand carries them unchanged); doctor then
+      # says the schemes are installed. Whether Windows Terminal reads the fragment is not exercised.
+      - name: Windows Terminal colours, by the lines doctor prints
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Note([string]$s) { [IO.File]::AppendAllText("$env:GITHUB_WORKSPACE\ci-install.log", "$s`n", (New-Object Text.UTF8Encoding $false)) }
+          trap { Note "FAILED: $_"; break }
+          Note '--- Windows Terminal colours, by the lines doctor prints'
+          $env:USERPROFILE = $env:CT_PROF; $env:LOCALAPPDATA = "$env:CT_PROF\AppData\Local"
+          Remove-Item Env:WT_SESSION -ErrorAction SilentlyContinue
+          Set-Location -LiteralPath $env:CT_DIR
+          $smoke = "$env:GITHUB_WORKSPACE\scripts\install-smoke.js"
+          $r = node $smoke capture node bin/centaur.js doctor --integrations | ConvertFrom-Json
+          if ($r.code -ne 0) { throw "doctor --integrations exited $($r.code)`n$($r.out)$($r.err)" }
+          $lines = @($r.out -split "`n" | Where-Object { $_ -match '^ {26}(New-Item|Copy-Item) ' } | ForEach-Object { $_.Trim() })
+          if ($lines.Count -ne 2) { throw "expected doctor's two PowerShell lines, found $($lines.Count)`n$($r.out)" }
+          if (-not $lines[1].Contains($env:CT_DIR)) { throw "the Copy-Item line does not copy from the unpacked folder: $($lines[1])" }
+          $b64 = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($lines -join "`n"))
+          $src = "$env:CT_DIR\web\dj\terminal\dj-assets.json"
+          $frag = "$env:LOCALAPPDATA\Microsoft\Windows Terminal\Fragments\dj-assets\dj-assets.json"
+          foreach ($shell in 'powershell', 'pwsh') {
+            Remove-Item -LiteralPath "$env:LOCALAPPDATA\Microsoft" -Recurse -Force -ErrorAction SilentlyContinue
+            $said = & $shell -NoProfile -NonInteractive -EncodedCommand $b64 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { throw "${shell}: doctor's lines exited $LASTEXITCODE`n$said" }
+            if (-not (Test-Path -LiteralPath $frag -PathType Leaf)) { throw "${shell}: doctor's lines copied nothing to $frag`n$said" }
+            if ((Get-FileHash -LiteralPath $frag).Hash -ne (Get-FileHash -LiteralPath $src).Hash) { throw "${shell}: the copy is not $src" }
+            Note "ok: ${shell} ran doctor's two lines, and they copied the fragment"
+          }
+          $r = node $smoke capture node bin/centaur.js doctor --integrations | ConvertFrom-Json
+          if ($r.code -ne 0 -or $r.out -notmatch 'dj schemes are installed') { throw "doctor does not see the fragment:`n$($r.out)" }
+          Note 'ok: doctor then says the dj schemes are installed'
+          exit 0
+      # The README's status line from the unpacked folder: --setup ends 0, writes no settings file, and prints
+      # node '<the folder, with />/bin/centaur.js' statusline. Run the way Claude Code runs a status line (Git Bash -c;
+      # Windows PowerShell 5.1 and PowerShell 7 with -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command,
+      # GROUND-TRUTH section 5), that command ends 0 and prints the line of the session named in the JSON on its stdin,
+      # Korean intact: the path reaches node through each shell, so does stdin, and node's UTF-8 comes back unchanged. How
+      # Claude Code itself quotes the command, holds stdin and draws the line is not exercised.
+      - name: status line snippet, run as Claude Code runs it
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Note([string]$s) { [IO.File]::AppendAllText("$env:GITHUB_WORKSPACE\ci-install.log", "$s`n", (New-Object Text.UTF8Encoding $false)) }
+          trap { Note "FAILED: $_"; break }
+          Note '--- status line snippet, run as Claude Code runs it'
+          $env:USERPROFILE = $env:CT_PROF
+          Set-Location -LiteralPath $env:CT_DIR
+          $smoke = "$env:GITHUB_WORKSPACE\scripts\install-smoke.js"
+          $want = "node '" + ($env:CT_DIR -replace '\\', '/') + "/bin/centaur.js' statusline"
+          $r = node $smoke setup node bin/centaur.js statusline --setup | ConvertFrom-Json
+          Write-Output $r.out
+          if ($r.code -ne 0) { throw "statusline --setup exited $($r.code)`n$($r.err)" }
+          if ($r.command -cne $want) { throw "statusline --setup printed the command`n  $($r.command)`nnot`n  $want" }
+          if (Test-Path -LiteralPath "$env:CT_PROF\.claude") { throw 'statusline --setup wrote under ~\.claude' }
+          Note "ok: statusline --setup prints $want"
+          [IO.File]::WriteAllText("$env:CT_ROOT\snippet.txt", $r.command, (New-Object Text.UTF8Encoding $false))
+          $mark = 'smoke-' + (-join [char[]](0xC7A5, 0xBD80))
+          foreach ($how in 'bash', 'powershell', 'pwsh') {
+            $s = node $smoke statusline $how "$env:CT_ROOT\snippet.txt" | ConvertFrom-Json
+            if ($s.code -ne 0 -or -not $s.out.Contains($mark) -or -not $s.out.Contains('$0.42')) { throw "${how}: no status line for the session on its stdin: exit $($s.code)`nout: $($s.out)`nerr: $($s.err)" }
+            Note "ok: ${how} ran it: $($s.out.Trim())"
+          }
+          exit 0
+      # The README's "from any folder" and the troubleshooting row: npm.cmd i -g . under the profile needs no registry,
+      # links the folder (no copy, nothing installed into it) and makes centaur, centaur.cmd and centaur.ps1. In Windows
+      # PowerShell 5.1 and PowerShell 7 under a Restricted policy, `centaur` is refused (PowerShell picks npm's centaur.ps1)
+      # and `centaur.cmd` works; under RemoteSigned `centaur` works, so the refusal is the policy's. Each check first sees
+      # the policy take, so a Group Policy over it fails the step instead of passing it unchecked. With centaur on the
+      # PATH, statusline --setup (run through centaur.cmd, from another folder) still prints the folder's node form.
+      # npm.cmd rm -g leaves no shim and keeps the folder (GUIDE, uninstalling).
+      - name: npm global install under a Restricted policy, and npm rm -g
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Note([string]$s) { [IO.File]::AppendAllText("$env:GITHUB_WORKSPACE\ci-install.log", "$s`n", (New-Object Text.UTF8Encoding $false)) }
+          trap { Note "FAILED: $_"; break }
+          Note '--- npm global install under a Restricted policy, and npm rm -g'
+          $env:USERPROFILE = $env:CT_PROF
+          $prefix = "$env:CT_PROF\AppData\Roaming\npm"
+          $env:NPM_CONFIG_PREFIX = $prefix; $env:NPM_CONFIG_CACHE = "$env:CT_PROF\AppData\Local\npm-cache"
+          $env:NPM_CONFIG_REGISTRY = 'http://127.0.0.1:9/'
+          $env:PATH = "$prefix;$env:PATH"
+          Set-Location -LiteralPath $env:CT_DIR
+          npm.cmd i -g .
+          if ($LASTEXITCODE -ne 0) { throw "npm.cmd i -g . exited $LASTEXITCODE" }
+          foreach ($s in 'centaur', 'centaur.cmd', 'centaur.ps1') { if (-not (Test-Path -LiteralPath "$prefix\$s" -PathType Leaf)) { throw "npm made no $s in $prefix" } }
+          $link = Get-Item -LiteralPath "$prefix\node_modules\centaur-tower" -Force
+          if (-not $link.LinkType) { throw 'npm copied the folder: the README says the install is a link to it' }
+          if (Test-Path -LiteralPath "$env:CT_DIR\node_modules") { throw 'npm i -g . installed packages into the folder' }
+          Note "ok: npm.cmd i -g . made centaur, centaur.cmd and centaur.ps1, and a $($link.LinkType) to the folder"
+          function Probe([string]$shell, [string]$policy, [string]$name) {
+            # NormalView: PowerShell 7's default ConciseView prints a refusal without its error id (run 49352315427).
+            $script = "`$ErrorView = 'NormalView'; if ((Get-ExecutionPolicy) -ne '$policy') { 'effective policy: ' + (Get-ExecutionPolicy); exit 3 }; $name --help; if (-not `$?) { exit 1 }; exit `$LASTEXITCODE"
+            $b64 = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+            $said = & $shell -NoProfile -NonInteractive -ExecutionPolicy $policy -EncodedCommand $b64 2>&1 | Out-String
+            if ($LASTEXITCODE -eq 3) { throw "${shell}: -ExecutionPolicy $policy did not take (a Group Policy?), so this checks nothing`n$said" }
+            @{ code = $LASTEXITCODE; said = $said }
+          }
+          Set-Location -LiteralPath $env:CT_ROOT
+          foreach ($shell in 'powershell', 'pwsh') {
+            $r = Probe $shell Restricted 'centaur.cmd'
+            if ($r.code -ne 0 -or $r.said -notmatch 'centaur doctor') { throw "${shell}, Restricted: centaur.cmd --help exited $($r.code)`n$($r.said)" }
+            $r = Probe $shell Restricted 'centaur'
+            # By the error id: Windows PowerShell 5.1 wraps the sentence at the console width, and its words follow the
+            # system's language (run 49350269858).
+            if ($r.code -eq 0 -or $r.said -notmatch 'UnauthorizedAccess') { throw "${shell}, Restricted: centaur was not refused: exit $($r.code)`n$($r.said)" }
+            $r = Probe $shell RemoteSigned 'centaur'
+            if ($r.code -ne 0 -or $r.said -notmatch 'centaur doctor') { throw "${shell}, RemoteSigned: centaur --help exited $($r.code)`n$($r.said)" }
+            Note "ok: ${shell}: under Restricted centaur is refused and centaur.cmd works; under RemoteSigned centaur works"
+          }
+          $smoke = "$env:GITHUB_WORKSPACE\scripts\install-smoke.js"
+          $want = "node '" + ($env:CT_DIR -replace '\\', '/') + "/bin/centaur.js' statusline"
+          $r = node $smoke setup centaur.cmd statusline --setup | ConvertFrom-Json
+          if ($r.code -ne 0) { throw "centaur.cmd statusline --setup exited $($r.code)`n$($r.err)" }
+          if ($r.command -cne $want) { throw "with centaur on the PATH, statusline --setup printed the command`n  $($r.command)`nnot`n  $want" }
+          Note 'ok: with centaur on the PATH, centaur.cmd statusline --setup still prints the folder''s node form'
+          npm.cmd rm -g centaur-tower
+          if ($LASTEXITCODE -ne 0) { throw "npm.cmd rm -g centaur-tower exited $LASTEXITCODE" }
+          foreach ($s in 'centaur', 'centaur.cmd', 'centaur.ps1', 'node_modules\centaur-tower') { if (Test-Path -LiteralPath "$prefix\$s") { throw "npm.cmd rm -g left $s" } }
+          if (-not (Test-Path -LiteralPath "$env:CT_DIR\bin\centaur.js")) { throw 'npm.cmd rm -g removed the downloaded folder' }
+          Note 'ok: npm.cmd rm -g removed the shims and the link and kept the folder'
+          exit 0
+      # The checks the README's hand-off prompt gives Claude Code: watch --demo --once and cockpit --demo --frame print a
+      # frame of the demo fleet and end 0 with no terminal, and leave nothing in TEMP.
+      - name: watch and cockpit print a frame
+        timeout-minutes: 2
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Note([string]$s) { [IO.File]::AppendAllText("$env:GITHUB_WORKSPACE\ci-install.log", "$s`n", (New-Object Text.UTF8Encoding $false)) }
+          trap { Note "FAILED: $_"; break }
+          Note '--- watch and cockpit print a frame'
+          $env:USERPROFILE = $env:CT_PROF
+          $tmp = Join-Path $env:CT_ROOT 'frame temp'
+          New-Item -ItemType Directory -Force $tmp | Out-Null
+          Set-Location -LiteralPath $env:CT_DIR
+          $smoke = "$env:GITHUB_WORKSPACE\scripts\install-smoke.js"
+          $env:TEMP = $tmp; $env:TMP = $tmp
+          foreach ($cli in @('watch', '--demo', '--once'), @('cockpit', '--demo', '--frame')) {
+            $r = node $smoke capture node bin/centaur.js @cli | ConvertFrom-Json
+            if ($r.code -ne 0 -or -not $r.out.Contains('refund-api')) { throw "$($cli -join ' '): exit $($r.code), no frame of the demo fleet`n$($r.out)`n$($r.err)" }
+            Note "ok: $($cli -join ' ') printed a frame of the demo fleet"
+          }
+          $env:TEMP = $env:RUNNER_TEMP; $env:TMP = $env:RUNNER_TEMP
+          $left = @(Get-ChildItem -LiteralPath $tmp -Force)
+          if ($left.Count) { throw "left in TEMP: $($left.Name -join ', ')" }
+          Note 'ok: they left nothing in TEMP'
+          exit 0
+      # The log the steps wrote: each one's name as it started, what it proved, and why the last one failed (a step that
+      # reached its time limit is the last name in it). Its last 4000 bytes, from the start of a letter (its paths have
+      # Korean letters), without the CR of each CRLF PowerShell's Out-String leaves in what a step quotes; if node fails,
+      # tail's bytes with the CRs dropped. Nothing in the report may end it before it is posted (set +e), as in the check
+      # job's (test/unit/ci.test.js).
+      - name: report the failure on the pull request
+        if: failure() && github.event_name == 'pull_request'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: install (windows-latest, node 22)
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set +e
+          [ -f ci-install.log ] || echo "the job failed before the walk began" > ci-install.log
+          {
+            printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"
+            node -e "const b = require('fs').readFileSync(process.argv[1]); let i = Math.max(0, b.length - 4000); while (i < b.length && (b[i] & 192) === 128) i++; process.stdout.write(b.subarray(i).toString().replace(/\r/g, ''))" ci-install.log || tail -c 4000 ci-install.log | tr -d '\r'
+            printf '\n```\n'
+          } > ci-comment.md
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ci-comment.md

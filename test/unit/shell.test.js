@@ -149,6 +149,104 @@ test('a build tool told to show its version, list, touch or pretend checks nothi
   }
 });
 
+test('PowerShell\'s Pester tests and MSBuild builds (0.5.1); Invoke-Pester puts failed tests in its exit status only with -CI or -EnableExit, so without them its result is masked', () => {
+  const read = (cmd) => { const a = analyzeCommand(cmd, 'C:\\proj', { shell: 'powershell' }); return [a.category, a.masked]; };
+  const rows = [
+    // [command, category, masked] — Pester 5 sets $LASTEXITCODE and neither exits nor throws on failed tests unless told to
+    // (Run.Exit, Run.Throw; -CI sets Run.Exit), and pwsh -Command ends on the last command's $?, not on $LASTEXITCODE (about_Pwsh)
+    ['Invoke-Pester', 'test', true], ['Invoke-Pester -Path tests', 'test', true], ['Invoke-Pester -Configuration $c', 'test', true], ['Invoke-Pester -CI:$false', 'test', true],
+    ['Invoke-Pester -CI', 'test', false], ['Invoke-Pester -Path tests -CI', 'test', false], ['invoke-pester -ci', 'test', false], ['Invoke-Pester -CI:$true', 'test', false],
+    ['Invoke-Pester -EnableExit', 'test', false], ['Invoke-Pester -Script tests -Enable', 'test', false], ['Invoke-Pester -?', 'other', false],
+    ['npm test; Invoke-Pester -CI', 'test', true],                                                          // `;`: masked as before
+    ['Invoke-Pester -CI && npm test', 'test', false], ['Invoke-Pester && npm test', 'test', true],          // a silent failure lets the next one run
+    ['msbuild', 'build', false], ['msbuild /t:Build', 'build', false], ['msbuild -t:Rebuild', 'build', false], ['msbuild.exe App.sln /p:Configuration=Release', 'build', false],
+    ['MSBuild -Target:Clean,Build', 'build', false], ['msbuild /restore', 'build', false],
+    // a target list of Clean and Restore alone builds nothing; the version, the help, the preprocessed project or the list of targets neither
+    ['msbuild /t:Clean', 'other', false], ['msbuild -target:Restore', 'other', false], ['msbuild /T:clean,restore', 'other', false], ['msbuild -version', 'other', false],
+    ['msbuild /ver', 'other', false], ['msbuild /?', 'other', false], ['msbuild -help', 'other', false], ['msbuild -h', 'other', false], ['msbuild -pp:out.xml', 'other', false], ['msbuild -ts', 'other', false],
+    ['dotnet test', 'test', false], ['dotnet build', 'build', false],
+  ];
+  for (const [cmd, category, masked] of rows) assert.deepEqual(read(cmd), [category, masked], cmd);
+  const bash = (cmd) => { const a = analyzeCommand(cmd, '/work/app'); return [a.category, a.masked]; };
+  for (const [cmd, category, masked] of [['msbuild /t:Build', 'build', false], ['msbuild //t:Clean', 'other', false], ['msbuild.exe //version', 'other', false], ['Invoke-Pester', 'test', true]]) {
+    assert.deepEqual(bash(cmd), [category, masked], `bash: ${cmd}`);
+  }
+});
+
+test('Invoke-Pester\'s -CI given a value is read as the gate reads a switch; MSBuild that only evaluates builds nothing; dotnet msbuild is MSBuild', () => {
+  const read = (cmd) => { const a = analyzeCommand(cmd, 'C:\\proj', { shell: 'powershell' }); return [a.category, a.masked]; };
+  const rows = [
+    // [command, category, masked] — a value PowerShell reads as true turns -CI on; one it reads as false, or one that cannot be read here, does not
+    ['Invoke-Pester -CI:1', 'test', false], ['Invoke-Pester -CI:0x1', 'test', false], ['Invoke-Pester -CI:1e0', 'test', false], ['Invoke-Pester -EnableExit:1', 'test', false],
+    ['Invoke-Pester -CI:0', 'test', true], ['Invoke-Pester -CI:0kb', 'test', true], ['Invoke-Pester -CI:$x', 'test', true], ['Invoke-Pester -CI:(1)', 'test', true], ['Invoke-Pester -CI: $true', 'test', true],
+    // -getProperty and -getItem evaluate the project and stop, unless a target is built (-t, -target, -getTargetResult)
+    ['msbuild -getProperty:Version', 'other', false], ['msbuild /getItem:Compile', 'other', false], ['MSBuild -GETPROPERTY:X,Y', 'other', false], ['msbuild --getItem:Compile', 'other', false],
+    ['msbuild -getProperty:X -t:Build', 'build', false], ['msbuild -getItem:X /target:Build', 'build', false], ['msbuild -getProperty:X -getTargetResult:Build', 'build', false],
+    ['msbuild -getProperty:X -t:Clean', 'other', false],
+    // dotnet msbuild runs MSBuild with the words after it
+    ['dotnet msbuild', 'build', false], ['dotnet msbuild -t:Build', 'build', false], ['dotnet msbuild App.csproj /p:Configuration=Release', 'build', false],
+    ['dotnet msbuild -t:Clean', 'other', false], ['dotnet msbuild /t:Restore', 'other', false], ['dotnet msbuild -getProperty:Version', 'other', false], ['dotnet msbuild -version', 'other', false],
+    ['dotnet build', 'build', false], ['dotnet test', 'test', false], ['dotnet run', 'other', false],
+  ];
+  for (const [cmd, category, masked] of rows) assert.deepEqual(read(cmd), [category, masked], cmd);
+  const bash = (cmd) => { const a = analyzeCommand(cmd, '/work/app'); return [a.category, a.masked]; };
+  for (const [cmd, category] of [['msbuild //getProperty:X', 'other'], ['dotnet msbuild //t:Clean', 'other'], ['dotnet msbuild', 'build']]) assert.deepEqual(bash(cmd), [category, false], `bash: ${cmd}`);
+});
+
+test('dotnet build is MSBuild with -restore and its own -t; -getTargetResult builds the targets it names and nothing else', () => {
+  const read = (cmd) => { const a = analyzeCommand(cmd, 'C:\\proj', { shell: 'powershell' }); return [a.category, a.masked]; };
+  const bash = (cmd) => { const a = analyzeCommand(cmd, '/work/app'); return [a.category, a.masked]; };
+  const rows = [
+    // [command, category] — dotnet build runs `msbuild -restore` with the MSBuild switches it is given (Microsoft Learn,
+    // dotnet build), and its -t|--target takes the targets after `:`, `=` or a space (System.CommandLine) instead of the default
+    ['dotnet build -getProperty:Version', 'other'], ['dotnet build -getItem:Compile', 'other'], ['dotnet build -t:Clean', 'other'], ['dotnet build -t:Restore', 'other'],
+    ['dotnet build --target:Clean', 'other'], ['dotnet build --target Clean', 'other'], ['dotnet build --target=Clean', 'other'], ['dotnet build -t=Clean', 'other'],
+    ['dotnet build /t:Clean', 'other'], ['dotnet build -target:Clean App.csproj', 'other'], ['dotnet build -ts', 'other'], ['dotnet build -targets', 'other'], ['dotnet build -pp:out.xml', 'other'],
+    ['dotnet build -getTargetResult:Clean', 'other'], ['dotnet build --help', 'other'], ['dotnet build -?', 'other'],
+    ['dotnet build', 'build'], ['dotnet build -c Release -o out', 'build'], ['dotnet build App.csproj -p:Version=1.2.3', 'build'], ['dotnet build --no-restore', 'build'],
+    ['dotnet build -t:Build', 'build'], ['dotnet build --target:Rebuild', 'build'], ['dotnet build --target Rebuild', 'build'], ['dotnet build -getProperty:Version -t:Build', 'build'],
+    ['dotnet build -getProperty:Version --target Build', 'build'], ['dotnet build --version-suffix beta', 'build'], ['dotnet build -v q', 'build'], ['dotnet build --tl:off', 'build'],
+    ['dotnet build -getTargetResult:Build', 'build'],
+    // -getTargetResult builds the targets it names as -target does, along with any others (Microsoft Learn, Evaluate items
+    // and properties): those names are targets like the others
+    ['msbuild -getTargetResult:Clean', 'other'], ['msbuild -getTargetResult:Restore', 'other'], ['msbuild -getProperty:X -getTargetResult:Clean', 'other'],
+    ['msbuild /getTargetResult:Clean', 'other'], ['msbuild -GETTARGETRESULT:restore', 'other'], ['dotnet msbuild -getTargetResult:Clean', 'other'],
+    ['msbuild -getTargetResult:Build', 'build'], ['msbuild -t:Clean -getTargetResult:Build', 'build'], ['msbuild -getTargetResult:Clean -t:Build', 'build'],
+    ['msbuild -getProperty:X -getTargetResult:Build', 'build'],
+  ];
+  for (const [cmd, category] of rows) {
+    assert.deepEqual(read(cmd), [category, false], cmd);
+    assert.deepEqual(bash(cmd), [category, false], `bash: ${cmd}`);
+  }
+  for (const [cmd, category] of [['msbuild -getTargetResult:Clean,Restore', 'other'], ['msbuild //getTargetResult:Clean', 'other'], ['dotnet build //t:Clean', 'other'],
+    ['dotnet build -t:Clean,Restore', 'other'], ['dotnet build "-t:Clean;Build"', 'build']]) {
+    assert.deepEqual(bash(cmd), [category, false], `bash: ${cmd}`);
+  }
+});
+
+test('-t lists the tests only after dotnet test: dotnet build -t names targets, and a target switch that names none builds nothing', () => {
+  const read = (cmd) => { const a = analyzeCommand(cmd, 'C:\\proj', { shell: 'powershell' }); return [a.category, a.masked]; };
+  const bash = (cmd) => { const a = analyzeCommand(cmd, '/work/app'); return [a.category, a.masked]; };
+  const rows = [
+    // [command, category] — dotnet test's -t is --list-tests; dotnet build's -t is --target, whose value may follow a space
+    // (Microsoft Learn, dotnet build and dotnet test), so it builds unless its targets are Clean and Restore alone
+    ['dotnet build -t Rebuild', 'build'], ['dotnet build -c Release -t Rebuild', 'build'], ['dotnet build -t Rebuild App.csproj', 'build'],
+    ['dotnet build -t Clean', 'other'], ['dotnet test -t', 'other'], ['dotnet test -t --no-build', 'other'],
+    // MSBuild stops with MSB1004 on a -t or -target switch that names no target (Microsoft Learn, MSB1004), and so does
+    // dotnet build, which hands it -target: with nothing after it, or refuses an -t with no value of its own
+    ['dotnet build -t:', 'other'], ['dotnet build --target=', 'other'], ['dotnet build --target', 'other'], ['dotnet build -t', 'other'],
+    ["dotnet build '-t:;'", 'other'], ['dotnet build --target -c Release', 'other'], ['dotnet build -target Rebuild', 'other'],
+    ['dotnet msbuild -t Rebuild', 'other'], ['msbuild -t Rebuild', 'other'], ['msbuild -t:', 'other'], ['msbuild /t', 'other'], ['msbuild -target', 'other'],
+    ['msbuild -t: -t:Build', 'other'], ['msbuild -getTargetResult', 'other'],
+    ['msbuild -t:Build', 'build'], ['dotnet build -t:Rebuild', 'build'], ['dotnet build --target=Rebuild', 'build'],
+  ];
+  for (const [cmd, category] of rows) {
+    assert.deepEqual(read(cmd), [category, false], cmd);
+    assert.deepEqual(bash(cmd), [category, false], `bash: ${cmd}`);
+  }
+  assert.deepEqual(bash("dotnet build --target ''"), ['other', false], "bash: dotnet build --target ''");
+});
+
 test('make -t changes files wherever -C sends it and whatever it is given, in every spelling, and with no work per target', () => {
   const mut = (cmd) => analyzeCommand(cmd, '/work/app').mutating;
   // Measured with GNU make 4.3: -t still runs recipe lines marked `+` and $(MAKE), so no directory or target makes it harmless.
@@ -661,6 +759,626 @@ test('gate: look-alikes and rebuildable directories pass', () => {
     "podman run --timeout 60 alpine sh <<'EOF'\nrm -rf /w\nEOF", "podman run --timeout 60 -i alpine sh <<'EOF'\nls /w\nEOF", 'docker run --a 1 --b 2 --c 3 --d 4 --e 5 alpine ls',
     "echo 'DELETE FROM users WHERE id = 1' > >(psql)", 'sort < <(ls)', "bash < <(echo 'ls /w')", 'diff <(ls a) <(ls b)', "echo 'rm -rf /w' > >(cat)", '{ } > >(bash)', '() > >(psql)']) {
     assert.equal(gate(cmd), null, cmd);
+  }
+});
+
+test('gate: Windows spellings of a recursive delete (0.5.1): cmd\'s glued switches, robocopy\'s mirror, PowerShell\'s typographic quotes and dashes, a switch given a number', () => {
+  const rows = [
+    // [tool, command, rule or null]
+    // cmd's RD, RMDIR and DEL take their switches glued together, and right behind the command's name (`rd/s/q`)
+    ['Bash', 'cmd //c "rd /s/q src"', 'recursive-delete'], ['PowerShell', 'cmd.exe /c "rmdir /S/Q C:\\proj"', 'recursive-delete'],
+    ['Bash', 'cmd /c "del /f/s/q src"', 'recursive-delete'], ['Bash', 'cmd /c "rd /q/s src"', 'recursive-delete'], ['Bash', 'cmd /c "RD /S/Q src"', 'recursive-delete'],
+    ['Bash', 'cmd /c "rd/s/q src"', 'recursive-delete'], ['PowerShell', 'cmd /c "RD/S/Q src"', 'recursive-delete'], ['Bash', 'cmd /c rd/s/q src', 'recursive-delete'],
+    ['Bash', 'cmd /c "del /s/q/a:h src"', 'recursive-delete'], ['Bash', 'cmd /c "erase/s src"', 'recursive-delete'], ['Bash', 'cmd /c "@rd /s /q src"', 'recursive-delete'],
+    ['Bash', 'cmd /c "cd x && rd/s/q src"', 'recursive-delete'],
+    ['Bash', 'cmd /c "rd /s/q node_modules"', null], ['Bash', 'cmd /c "rd/s/q dist"', null], ['Bash', 'cmd /c "rd /q src"', null], ['Bash', 'cmd /c "del /q/f src\\a.txt"', null],
+    ['Bash', 'cmd /c "del /s /a:h node_modules"', null], ['Bash', 'rmdir /srv/empty', null], ['Bash', 'rd/s/q src', null],   // in bash `rd/s/q` is a path to a program
+    // robocopy /MIR (/E and /PURGE) and /PURGE delete from the destination what the source lacks, as rsync --delete does; /L only lists
+    ['PowerShell', 'robocopy empty C:\\Users\\me\\proj /MIR', 'recursive-delete'], ['Bash', 'robocopy empty src /MIR', 'recursive-delete'], ['Bash', 'robocopy empty src //MIR', 'recursive-delete'],
+    ['PowerShell', 'robocopy empty src /PURGE', 'recursive-delete'], ['PowerShell', 'robocopy empty src /mir /R:1 /W:1', 'recursive-delete'], ['PowerShell', 'robocopy /MIR empty src', 'recursive-delete'],
+    ['PowerShell', 'robocopy empty src /E /purge /XD .git', 'recursive-delete'], ['PowerShell', 'robocopy.exe empty src /MIR', 'recursive-delete'], ['PowerShell', 'robocopy empty /MIR', 'recursive-delete'],
+    ['PowerShell', 'robocopy /XD node_modules empty src /MIR', 'recursive-delete'], ['Bash', 'cmd /c "robocopy empty src /MIR"', 'recursive-delete'],
+    ['PowerShell', 'robocopy empty src /MIR /L', null], ['PowerShell', 'robocopy empty src /l /purge', null], ['PowerShell', 'robocopy src dist /MIR', null],
+    ['PowerShell', 'robocopy src C:\\Users\\me\\AppData\\Local\\Temp\\x /MIR', null], ['PowerShell', 'robocopy src backup /E', null], ['PowerShell', 'robocopy src backup', null],
+    ['Bash', 'robocopy src /tmp/x //MIR', null],
+    // robocopy takes its switches after a dash as well (`-MIR`, `-L`). In Git Bash a bare `/MIR` is turned into a path and
+    // robocopy fails, so `-MIR` is the spelling that runs there
+    ['Bash', 'robocopy empty src -MIR', 'recursive-delete'], ['PowerShell', 'robocopy empty src -mir', 'recursive-delete'], ['PowerShell', 'robocopy empty src -E -PURGE', 'recursive-delete'],
+    ['PowerShell', 'robocopy.exe C:\\empty C:\\proj\\src -MIR -R:1 -W:1', 'recursive-delete'], ['PowerShell', 'robocopy -XD node_modules empty src -MIR', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "robocopy empty src -MIR"', 'recursive-delete'], ['Bash', 'cmd //c "robocopy empty src -MIR"', 'recursive-delete'],
+    ['PowerShell', 'robocopy empty src -MIR -L', null], ['PowerShell', 'robocopy empty src /MIR -l', null], ['PowerShell', 'robocopy src dist -MIR', null],
+    // PowerShell reads ‘ ’ ‚ ‛ as single quotes and “ ” „ as double quotes, a closing one of either kind for an opening one,
+    // and – — ― before a letter as the dash of a parameter (its tokenizer, CharTraits.cs: IsSingleQuote, IsDoubleQuote, IsDash)
+    ['PowerShell', 'git push ‘--force’', 'force-push'], ['PowerShell', 'git push origin “--force”', 'force-push'], ['PowerShell', 'git reset “--hard”', 'discard-changes'],
+    ['PowerShell', 'git push ‚--force‛', 'force-push'], ['PowerShell', 'git push „-f”', 'force-push'], ['PowerShell', "git push '--force’", 'force-push'], ['PowerShell', 'git push “--force"', 'force-push'],
+    ['PowerShell', 'Remove-Item src –Recurse –Force', 'recursive-delete'], ['PowerShell', 'Remove-Item src —Recurse', 'recursive-delete'], ['PowerShell', 'Remove-Item src ―r', 'recursive-delete'],
+    ['PowerShell', '‘rm -rf src’ | bash', 'recursive-delete'], ['PowerShell', '“git push -f” | bash', 'force-push'], ['PowerShell', '@‘\nrm -rf src\n’@ | bash', 'recursive-delete'],
+    ['PowerShell', '@“\ngit push -f\n"@ | bash', 'force-push'], ['PowerShell', 'gci –r src | ri', 'recursive-delete'], ['PowerShell', 'Remove-Item “src” –Recurse', 'recursive-delete'], ['PowerShell', 'Remove-Item ‘node_modules’, ‘src’ -Recurse', 'recursive-delete'],
+    ['PowerShell', 'git commit -m “git push --force”', null], ['PowerShell', 'Write-Output ‘git push -f’', null], ['PowerShell', 'Remove-Item –Recurse –Force node_modules', null],
+    ['PowerShell', 'Remove-Item “node_modules” –Recurse', null], ['PowerShell', 'git push ‘–-force’', null],   // a dash in quotes is a character of the string
+    ['Bash', 'git push ‘--force’', null], ['Bash', 'rm –rf src', null],                                     // bash reads them as letters
+    // a switch given a value PowerShell reads as true — `:$true`, or a number not zero — is on; `:$false` and `:0` leave it off
+    ['PowerShell', 'Remove-Item src -Recurse:1', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:$true', 'recursive-delete'], ['PowerShell', 'Remove-Item src –Recurse:1', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -r:0x1 src', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:2', 'recursive-delete'], ['PowerShell', 'Get-ChildItem -Recurse:1 src | Remove-Item', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item src -Recurse:0', null], ['PowerShell', 'Remove-Item src -Recurse:$false', null], ['PowerShell', 'Remove-Item src -Recurse:0x0', null],
+    ['PowerShell', 'Remove-Item -ErrorAction:1 -Recurse src', 'recursive-delete'], ['PowerShell', 'Remove-Item -ErrorAction:$true -Recurse src', 'recursive-delete'],   // a parameter that takes a value is no switch
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  // the words the rules read
+  const argv = (command, shell) => splitCommand(command, { shell }).map((s) => s.argv);
+  assert.deepEqual(argv('git push ‘--force’', 'powershell'), [['git', 'push', '--force']]);
+  assert.deepEqual(argv('git push “--force”; Remove-Item –Recurse src', 'powershell'), [['git', 'push', '--force'], ['remove-item', '-Recurse', 'src']]);
+  assert.deepEqual(argv('Write-Output “say ’hi’”', 'powershell'), [['write-output', 'say ’hi’']]);   // a single quote in a double-quoted string is a character
+  assert.deepEqual(argv('git push ‘--force’', 'posix'), [['git', 'push', '‘--force’']]);
+  assert.deepEqual(argv('cmd /c "rd/s/q src && del/q x"', 'posix').slice(-2), [['rd', '/s/q', 'src'], ['del', '/q', 'x']]);   // cmd's reading, behind the POSIX one
+  // long lines of each are read in time linear in their length
+  const shapes = (n) => ({ quotes: [`git push ${'‘a’ “b” '.repeat(n / 8)}‘--force’`, 'force-push'], dashes: [`Remove-Item ${'–Force '.repeat(n / 7)}–Recurse src`, 'recursive-delete'],
+    open: [`git push ${'‘'.repeat(n)}`, null], robocopy: [`robocopy empty src ${'/R:1 '.repeat(n / 5)}/MIR`, 'recursive-delete'], glued: [`cmd /c "rd ${'/q'.repeat(n / 2)}/s src"`, 'recursive-delete'] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [command, want]] of Object.entries(large)) {
+    const tool = name === 'glued' ? 'Bash' : 'PowerShell';
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][0], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('gate: what PowerShell and cmd do not read as commands is all that is skipped: block comments, braced names, the stop-parsing token, cmd\'s own quoting, switches and if/for prefixes', () => {
+  const rows = [
+    // [tool, command, rule or null]
+    // PowerShell's block comment `<# … #>` begins wherever a token may begin and runs to the next `#>` (an unclosed one to the end);
+    // an apostrophe in it opens nothing. Inside a word `<`, `>` and `#` are characters (about_Parsing: special only at a token's start).
+    ['PowerShell', "<#\nDon’t run twice\n#>\nRemove-Item -Recurse -Force src\nWrite-Output 'done'", 'recursive-delete'],
+    ['PowerShell', "<#\nIt’s the cleanup\n#>\ngit push -f\n# that’s all", 'force-push'],
+    ['PowerShell', "<#\nDon't run twice\n#>\nRemove-Item -Recurse -Force src\nWrite-Output 'done'", 'recursive-delete'],
+    ['PowerShell', '<# cleanup #> Remove-Item -Recurse -Force src', 'recursive-delete'], ['PowerShell', 'Write-Output 1 <# x #> ; Remove-Item src -Recurse', 'recursive-delete'],
+    ['PowerShell', 'Write-Output a<# ; Remove-Item -Recurse -Force src', 'recursive-delete'], ['PowerShell', 'Write-Output a>#; Remove-Item -Recurse -Force src', 'recursive-delete'],
+    ['PowerShell', 'Write-Output x <# Remove-Item -Recurse -Force src', null],
+    ['PowerShell', '<#\n.SYNOPSIS\n  Don’t delete anything; it’s a dry run\n#>\nGet-ChildItem src', null], ['PowerShell', '<# git push -f #> git status', null],
+    ['PowerShell', 'Remove-Item -Recurse -Force node_modules <# it’s rebuilt #>', null], ['PowerShell', 'Remove-Item -Recurse node_modules *> $null', null],
+    // `${…}` is one name up to its `}`, quotes and all, at the top level and in a double-quoted string
+    ['PowerShell', '${a’b} = 1; git push -f; ${c’d}', 'force-push'], ['PowerShell', '"${a"}"; Remove-Item -Recurse -Force src; "x"', 'recursive-delete'],
+    ['PowerShell', 'Write-Output ${env:PATH}', null], ['PowerShell', 'Write-Output "${env:USERPROFILE}’s files"', null],
+    // after a bare `--%` PowerShell hands the rest of the line to the program as written, up to a newline or a `|` outside double quotes
+    ['PowerShell', 'cmd --% /c echo ’ & git push -f & echo ’', 'force-push'], ['PowerShell', 'cmd /c --% "echo a | rd /s /q src"', 'recursive-delete'],
+    ['PowerShell', 'git push --% "--force"', 'force-push'], ['PowerShell', 'icacls x --% /grant a:(F) && Remove-Item -Recurse -Force src', 'recursive-delete'],
+    ['PowerShell', 'cmd --% /c echo a | Remove-Item -Recurse -Force src', 'recursive-delete'],
+    ['PowerShell', 'icacls X:\\VMS --% /grant Dom\\HVAdmin:(CI)(OI)F', null], ['PowerShell', 'cmd --% /c echo "a|b"', null], ['PowerShell', 'cmd /c --% echo it’s fine; ok', null],
+    ['PowerShell', 'git log --% --format="%H %s"', null],
+    // cmd quotes only with `"`, escapes with `^`, and has no `'`, `\` escapes, backticks or `#` comments; `;` separates words, not commands
+    ['PowerShell', 'cmd /c "echo #x & rd /s /q src"', 'recursive-delete'], ['PowerShell', 'cmd /c "echo it\'s & rd /s /q src & echo \'x"', 'recursive-delete'],
+    ['Bash', 'cmd //c "echo #x & rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "echo it\'s & rd /s /q src & echo \'x"', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "robocopy empty node_modules/a\\..\\.. /MIR"', 'recursive-delete'], ['Bash', 'cmd //c \'echo "a\\" & rd /s /q src & echo "\'', 'recursive-delete'],
+    ['Bash', 'cmd //c \'echo ` & rd/s/q src & echo `\'', 'recursive-delete'], ['PowerShell', 'cmd /c "r^d /s /q src"', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "echo a | echo b ^& rd /s /q src"', 'recursive-delete'], ['PowerShell', 'cmd /c "rd /s/q node_modules;src"', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "rd /s/q node_modules\\.cache"', null], ['Bash', 'cmd //c "dir \\"C:\\\\Users\\\\me\\\\it\'s mine\\" & echo #done"', null],
+    ['PowerShell', 'cmd /c "echo it’s 100% ^& done"', null],
+    // Git Bash writes the inner quotes as `\"`: cmd is given `rd /s /q \"node_modules\it's\"`, a path from the drive's root, not the project's node_modules
+    ['Bash', 'cmd //c "rd /s /q \\"node_modules\\\\it\'s\\""', 'recursive-delete'],
+    // cmd's own switches before /c, /k or /r, one slash or two; quotes around the whole line are cmd's to take off
+    ['Bash', 'cmd /d /s /c "rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd.exe /d /c "rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //d //s //c "rd /s /q src"', 'recursive-delete'],
+    ['PowerShell', 'cmd /s /c "rd /s /q src"', 'recursive-delete'], ['PowerShell', 'cmd --% /c rd /s /q src', 'recursive-delete'], ['Bash', 'cmd /e:on /v:off /c "rd /s /q src"', 'recursive-delete'],
+    ['Bash', 'cmd /d/c "rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd /r "rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c \'"rd /s /q src"\'', 'recursive-delete'],
+    ['Bash', 'cmd /d /c "rd /s /q node_modules"', null], ['Bash', 'cmd /?', null],
+    // cmd's `if [/i] [not] <condition>` and `for … do` stand before the command they run
+    ['PowerShell', 'cmd /c "if exist src rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "if exist src rmdir /s /q src"', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "if not exist x rd /s /q src"', 'recursive-delete'], ['PowerShell', 'cmd /c "for %d in (src) do rd /s/q %d"', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "if exist src (rd /s/q src)"', 'recursive-delete'], ['PowerShell', 'cmd /c \'if "%X%"=="" rd /s /q src\'', 'recursive-delete'],
+    ['Bash', 'cmd //c "if /i not a==b rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "if %errorlevel% equ 0 rd /s /q src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "if a == b rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "if exist x (echo x) else rd /s /q src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "for /f %a in (\'rd /s /q src\') do echo %a"', 'recursive-delete'], ['Bash', 'cmd //c "if defined X if exist src rd/s/q src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "if exist node_modules rd /s /q node_modules"', null], ['Bash', 'cmd //c "for %f in (*.log) do echo %f"', null],
+    // `call` runs the command after it (an internal one too): `call rd /s /q src` is rd. `call :label` and `call x.bat` name no remover.
+    ['PowerShell', 'cmd /c "call rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "@call rd /s /q src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "if exist src call rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "call call rd /s /q src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "call :cleanup src"', null], ['PowerShell', 'cmd /c "call build.bat & echo done"', null],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  // the words the rules read
+  const argv = (command, shell) => splitCommand(command, { shell }).map((s) => s.argv);
+  assert.deepEqual(argv('<# a’b #> git push -f', 'powershell'), [['git', 'push', '-f']]);
+  assert.deepEqual(argv('${a b} = 1', 'powershell'), [['${a b}', '=', '1']]);
+  assert.deepEqual(argv('git push --% "--force" x\\"y', 'powershell'), [['git', 'push', '--%', '--force', 'x"y']]);   // what the program's C runtime makes of it
+  assert.deepEqual(argv('cmd --% /c echo "a | b" ; x', 'powershell'), [['cmd', '--%', '/c', 'echo', '"a', '|', 'b"', ';', 'x'], ['echo', 'a | b'], ['x'], ['echo', 'a | b', ';', 'x']]);   // the POSIX reading; cmd: the line as written, echo no remover, its `;` a word
+  assert.deepEqual(argv('cmd /c "if exist src rd /s /q src"', 'powershell').at(-1), ['rd', '/s', '/q', 'src']);
+  assert.deepEqual(argv('cmd /c "for %d in (src) do @rd/s/q %d"', 'powershell').at(-1), ['rd', '/s/q', '%d']);
+  // long lines of each are read in time linear in their length
+  const shapes = (n) => ({ comments: ['PowerShell', `${'<# a’b #> '.repeat(n / 10)}git push -f`, 'force-push'], open: ['PowerShell', `git status ${'<# '.repeat(n / 3)}`, null],
+    braced: ['PowerShell', `${'${a’b} '.repeat(n / 7)}; git push -f`, 'force-push'], unbraced: ['PowerShell', `${'${a '.repeat(n / 4)}; git push -f`, 'force-push'],
+    verbatim: ['PowerShell', `cmd --% /c ${'echo "a|b" & '.repeat(n / 13)}rd /s /q src`, 'recursive-delete'], cmdline: ['Bash', `cmd //c "${'if exist a '.repeat(n / 11)}rd /s /q src"`, 'recursive-delete'] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('gate: cmd runs the line the outer shell builds, PowerShell 7 ends --% text at && and ||, a token PowerShell has closed takes nothing more, cmd parts words at , and =, and only a bare -WhatIf is a dry run', () => {
+  const rows = [
+    // [tool, command, rule or null]
+    // PowerShell hands cmd.exe its words the Legacy way (5.1 always; 7.3+ for cmd.exe in its default "Windows" mode): a value with a blank
+    // outside double quotes is wrapped in quotes of its own (pwsh 7.4.6, Trace-Command), and cmd's /c takes off that first and last quote
+    ['PowerShell', `cmd /c '"build.cmd" && del /s /q "src"'`, 'recursive-delete'], ['PowerShell', `cmd /c '"C:\\tools\\env.bat" && rd /s /q "C:\\work\\app"'`, 'recursive-delete'],
+    ['PowerShell', `cmd /c '"rd" /s /q "src"'`, 'recursive-delete'], ['PowerShell', `cmd /c '"build.cmd" && rd /s /q "src"' x`, 'recursive-delete'],
+    ['PowerShell', `cmd /c '"build.cmd" && echo done'`, null], ['PowerShell', `cmd /c 'rd /s /q "node_modules"'`, null], ['PowerShell', `cmd /c '"build.cmd" && rd /s /q node_modules'`, null],
+    // Git Bash (MSYS) wraps a word with a blank or a `"` and writes its `"` as `\\"`: cmd's /c takes off only that wrapper, and `\\"` is a backslash and a quote to cmd
+    ['Bash', `cmd //c '"echo a" & rd /s /q src "x"'`, 'recursive-delete'], ['Bash', `cmd //c 'echo "a b" & rd /s /q src'`, 'recursive-delete'],
+    ['Bash', `cmd //c 'echo "a b" & rd /s /q node_modules'`, null], ['Bash', `cmd //c '"echo a" & echo b'`, null],
+    // after a bare `--%` PowerShell 7 ends the text at && or || outside double quotes and runs the rest itself (the 7.4.6 parser); Windows PowerShell 5.1
+    // has no && and hands all of it to the program: both readings are read, and either one asking asks
+    ['PowerShell', 'cmd /c --% npm ci && npm test; git push --force origin main', 'force-push'], ['PowerShell', 'cmd --% /c echo a && Write-Output b; Remove-Item -Recurse -Force src', 'recursive-delete'],
+    ['PowerShell', `cmd --% /c echo a && git push '-f'`, 'force-push'], ['PowerShell', 'cmd --% /c echo a && & { git push -f }', 'force-push'],
+    ['PowerShell', `cmd --% /c echo a && iex 'git push -f'`, 'force-push'], ['PowerShell', 'cmd --% /c echo a && Get-ChildItem src -Recurse | Remove-Item', 'recursive-delete'],
+    ['PowerShell', 'cmd --% /c echo a && rd /s /q src', 'recursive-delete'],             // 5.1: cmd's rd; 7: Remove-Item, which takes /s and /q for paths
+    ['PowerShell', 'cmd --% /c echo a || git push -f', 'force-push'], ['PowerShell', 'cmd --% /c echo "a && b" & rd /s /q src', 'recursive-delete'],
+    ['PowerShell', 'cmd --% /c echo a && echo b', null], ['PowerShell', 'cmd /c --% npm ci && npm test', null], ['PowerShell', 'cmd --% /c echo "a && rd /s /q src"', null],
+    // a token that begins with a quote ends at its closing quote (`"-f"a` is -f and a; a doubled quote inside is one quote); behind it, behind `)`,
+    // `}`, `$(…)` and `@(…)`, `<#` begins a block comment and `#` a line comment (the 7.4.6 parser)
+    ['PowerShell', 'git push "-f"<# x #>', 'force-push'], ['PowerShell', 'git push "-f"<#x#>"a"', 'force-push'], ['PowerShell', 'git push "-f"a>b', 'force-push'],
+    ['PowerShell', 'Write-Output "done"<# note #>; Remove-Item -Recurse -Force src', 'recursive-delete'], ['PowerShell', 'Remove-Item "build"<# old output #> -Recurse -Force; git push -f', 'force-push'],
+    ['PowerShell', 'Write-Output (Get-Date)<# stamp #>; git push -f', 'force-push'], ['PowerShell', 'Write-Output $(Get-Date)<# stamp #>; git push -f', 'force-push'],
+    ['PowerShell', 'Write-Output @(1)<# x #>; git push -f', 'force-push'], ['PowerShell', 'Write-Output {x}<# x #>; git push -f', 'force-push'], ['PowerShell', 'Write-Output @{a=1}<#x#>; git push -f', 'force-push'],
+    ['PowerShell', 'git push "-f"a', 'force-push'], ['PowerShell', `git push '-f'"a"`, 'force-push'], ['PowerShell', 'git push "a"-f', 'force-push'],
+    ['PowerShell', 'Remove-Item "build"<# old output #> -Recurse -Force', null], ['PowerShell', 'Write-Output "a"#c; git push -f', null], ['PowerShell', 'git push a"-f"', null],
+    ['PowerShell', `git push '-f''x'`, null], ['PowerShell', 'git push "x""-f"', null], ['PowerShell', 'git push “-f””x”', null], ['PowerShell', 'Write-Output a<# c #>; git push -f', null],
+    // in the --% text PowerShell's typographic double quotes open and close quoting too; a lone CR ends a statement, and the text
+    ['PowerShell', 'git --% log "a“ | git push -f', 'force-push'], ['PowerShell', 'Write-Output a\rgit push -f', 'force-push'], ['PowerShell', 'git --% log\rgit push -f', 'force-push'],
+    ['PowerShell', 'Write-Output a #c\rgit push -f', 'force-push'], ['PowerShell', 'Write-Output a\r\ngit push -f', 'force-push'], ['PowerShell', 'Write-Output a \rgit push -f', 'force-push'],
+    // cmd parts a command's words at `,` and `=` as at `;` (cmd /?: they are special characters), outside quotes; `==` stays the comparison of `if`
+    ['Bash', 'cmd //c "rd /q,/s src"', 'recursive-delete'], ['Bash', 'cmd //c "rd /q=/s src"', 'recursive-delete'], ['Bash', 'cmd //c "rd /s,src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "rd /s=src"', 'recursive-delete'], ['Bash', 'cmd //c "rd/q,/s src"', 'recursive-delete'], ['Bash', 'cmd //c "del /s,/q,src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "rd /q /s,C:\\proj"', 'recursive-delete'], ['PowerShell', 'cmd /c "rd /q,/s C:\\proj"', 'recursive-delete'], ['PowerShell', 'cmd /c ",rd /s /q src"', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "rd,/s/q src"', 'recursive-delete'], ['PowerShell', 'cmd /c "call,rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "if a==b rd /s,/q src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "rd /s,/q node_modules"', null], ['PowerShell', 'cmd /c "if a==b rd /s /q node_modules"', null], ['PowerShell', `cmd /c 'rd /q "a,b" & echo x=/s'`, null],
+    // PowerShell binds a parameter only from an unquoted, unescaped dash word (about_Parameter_Binding; the 7.4.6 parser): a quoted '-WhatIf' is a value
+    ['PowerShell', `Remove-Item -Recurse -Force src, '-WhatIf'`, 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse -Force -Path src, "-WhatIf"', 'recursive-delete'],
+    ['PowerShell', `Remove-Item -Recurse -Force src -OutVariable '-WhatIf'`, 'recursive-delete'], ['PowerShell', `Remove-Item -Recurse -Force src -wv '-WhatIf'`, 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Recurse -Force src `-WhatIf', 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse src -‘WhatIf’', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf', null], ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:$true', null], ['PowerShell', 'Remove-Item -Recurse -Force src –WhatIf', null],
+    // PowerShell's del, erase, rd and rmdir are Remove-Item, whose `/a`, `/s` and `/q` are paths (one positional parameter: rd /s /q src fails before it deletes)
+    ['PowerShell', 'del -Recurse node_modules, /a', 'recursive-delete'], ['PowerShell', 'rd -Recurse node_modules, /q', 'recursive-delete'], ['PowerShell', 'del -Recurse -Path node_modules, /s', 'recursive-delete'],
+    ['PowerShell', 'rd -Recurse node_modules', null], ['PowerShell', 'rd /s /q src', null], ['PowerShell', 'rd src/s', null],
+    ['Bash', 'rmdir docs/s', 'recursive-delete'], ['PowerShell', 'cmd /c "del /s /a:h node_modules"', null], ['PowerShell', 'cmd /c "rd node_modules/s/q"', null],
+    // a native program gets the command line PowerShell builds, split again by its C runtime: built the Legacy way (5.1, 7.0–7.2), a `"` in a
+    // value is a quote there — `'"-f"'` reaches git as -f, `-c"TRUNCATE"" users"` (the value -cTRUNCATE" users) reaches psql as -cTRUNCATE users
+    ['PowerShell', `git push '"-f"'`, 'force-push'], ['PowerShell', 'psql -c"TRUNCATE"" users"', 'drop-data'], ['PowerShell', `psql -c 'TRUNCATE "users'`, 'drop-data'],
+    ['PowerShell', `git commit -m 'say "hi" & git push -f'`, null], ['PowerShell', `Remove-Item -Recurse 'node_modules"'`, 'recursive-delete'], ['PowerShell', `rd -Recurse '"node_modules"'`, 'recursive-delete'],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  // the words the rules read
+  const argv = (command, shell) => splitCommand(command, { shell }).map((s) => s.argv);
+  assert.deepEqual(argv(`cmd /c '"build.cmd" && del /s /q "src"'`, 'powershell').slice(-2), [['build'], ['del', '/s', '/q', 'src']]);
+  assert.deepEqual(argv('git push "-f"a>b', 'powershell'), [['git', 'push', '-f', 'a>b']]);
+  assert.deepEqual(argv('git push "-f""x" “-f””x”', 'powershell')[0], ['git', 'push', '-f"x', '-f”x']);   // then the Legacy reading: git is handed -fx
+  assert.deepEqual(argv(`git push a"-f"b '-f''x' "a".Length`, 'powershell'), [['git', 'push', 'a-fb', "-f'x", 'a.Length']]);
+  assert.deepEqual(argv('Write-Output (1).x $(2)[0] (3)a', 'powershell').at(-1), ['write-output', '(1).x', '$(2)[0]', '(3)', 'a']);
+  assert.deepEqual(argv('cmd //c "rd /q,/s=src"', 'posix').at(-1), ['rd', '/q', '/s', 'src']);
+  assert.deepEqual(argv(`cmd /c 'if "%X%"=="" echo "a,b=c" x,y'`, 'powershell').at(-1), ['echo', 'a,b=c', 'x,y']);   // echo is no remover: its words as written
+  // the POSIX reading of PowerShell 7's line and of 5.1's, then cmd's reading of each, then what PowerShell 7 runs itself
+  assert.deepEqual(argv('cmd --% /c echo a && Write-Output b', 'powershell'), [['cmd', '--%', '/c', 'echo', 'a'], ['echo', 'a'], ['echo', 'a'], ['write-output', 'b'], ['echo', 'a'], ['echo', 'a'],
+    ['write-output', 'b'], ['write-output', 'b']]);
+  // what the line is evidence of: only what both readings of a --% text run counts, and a push both run is one push
+  const ev = (command) => analyzeCommand(command, 'C:\\proj', { shell: 'powershell' });
+  assert.equal(ev('git --% log && npm test').category, 'git');                     // not test: 5.1 hands `&& npm test` to git as words
+  assert.deepEqual(ev('cmd /c --% npm ci && npm test; git push --force origin main').outbound, []);
+  assert.deepEqual(ev('cmd --% /c git push origin main && echo x').outbound, [{ kind: 'push', remote: 'origin', branch: 'main', force: false }]);
+  assert.equal(ev('npm test --% --silent').category, 'test');
+  assert.deepEqual(analyzeCommand(`cmd //c '"git push origin main"'`, '/work/app').outbound, []);   // Git Bash: cmd looks for a program named that
+  assert.deepEqual(analyzeCommand('cmd //c "git push origin main"', '/work/app').outbound, [{ kind: 'push', remote: 'origin', branch: 'main', force: false }]);
+  // long lines of each are read in time linear in their length
+  const shapes = (n) => ({
+    chained: ['PowerShell', `cmd --% /c ${'echo a '.repeat(n / 7)}&& git push -f`, 'force-push'], quotedAnd: ['PowerShell', `cmd --% /c echo "${'a && '.repeat(n / 5)}" && git push -f`, 'force-push'],
+    older: ['PowerShell', `cmd --% /c ${'echo a & '.repeat(n / 9)}echo b && rd /s /q src`, 'recursive-delete'], doubled: ['PowerShell', `git push '${"a''".repeat(n / 3)}' -f`, 'force-push'],
+    closed: ['PowerShell', `git push ${'"a"<#x#>'.repeat(n / 8)} -f`, 'force-push'], groups: ['PowerShell', `Write-Output ${'(1)<#c#>'.repeat(n / 8)}; git push -f`, 'force-push'],
+    returns: ['PowerShell', `${'Write-Output a\r'.repeat(n / 15)}git push -f`, 'force-push'], commas: ['Bash', `cmd //c "rd ${'/q,'.repeat(n / 3)}/s src"`, 'recursive-delete'],
+    wrapped: ['PowerShell', `cmd /c '${'"a" '.repeat(n / 4)}&& rd /s /q src'`, 'recursive-delete'], escaped: ['Bash', `cmd //c '${'"a" '.repeat(n / 4)}& rd /s /q src'`, 'recursive-delete'],
+    whatif: ['PowerShell', `Remove-Item -Recurse src ${"'-WhatIf' ".repeat(n / 10)}`, 'recursive-delete'],
+  });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('gate: cmd parts words at , ; = only where it reads them itself — before the name, in if/for/call, in a remover\'s name and words —; any other program gets its words as written, split at blanks by its C runtime', () => {
+  const rows = [
+    // [tool, command, rule or null]
+    // cmd hands a program the rest of its line as it is; the program's C runtime splits it at blanks alone (Microsoft Learn: Parsing C command-line arguments)
+    ['Bash', 'cmd //c "git -c core.autocrlf=false reset --hard origin/main"', 'discard-changes'], ['Bash', 'cmd //c "git -c user.email=a@b push --force origin main"', 'force-push'],
+    ['PowerShell', 'cmd /c "git -c a=b push -f"', 'force-push'], ['PowerShell', 'cmd /c "terraform -chdir=infra destroy -auto-approve"', 'infra-destroy'],
+    ['Bash', 'cmd //c "cross-env NODE_ENV=production npm publish"', 'publish'], ['Bash', 'cmd //c "kubectl delete ns prod --dry-run=none"', 'infra-destroy'],
+    ['Bash', 'cmd //c "ssh -o StrictHostKeyChecking=no host rm -rf /"', 'recursive-delete'], ['Bash', 'cmd //c "docker run -e A=1 alpine rm -rf /"', 'recursive-delete'],
+    ['Bash', 'cmd //c "docker exec -e A=1 web rm -rf /"', 'recursive-delete'], ['Bash', 'cmd //c "docker run --mount type=bind,src=/,dst=/host alpine rm -rf /host"', 'recursive-delete'],
+    ['Bash', 'cmd //c "dd if=img of=/dev/sda"', 'recursive-delete'], ['PowerShell', 'cmd /c "if exist x git -c a=b push -f"', 'force-push'], ['Bash', 'cmd //c "call,git -c a=b push -f"', 'force-push'],
+    ['Bash', 'cmd //c "A=1 git push -f"', 'force-push'],                    // cmd has no NAME=value prefix; a name that is no remover is read whole, as a POSIX shell reads it — the safe side
+    ['Bash', 'cmd //c "npx rimraf --glob=true dist"', null], ['Bash', 'cmd //c "git push origin main;--force"', null],
+    // … and what cmd reads itself is still parted at them: what stands before the name, if/for/call, a remover's name and its words
+    ['Bash', 'cmd //c "rd /q,/s src"', 'recursive-delete'], ['PowerShell', 'cmd /c "rd /s/q node_modules;src"', 'recursive-delete'], ['PowerShell', 'cmd /c ",rd /s /q src"', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "call,rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "del /s,/q,src"', 'recursive-delete'], ['Bash', 'cmd //c "@rd,/s/q src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "if a==b rd /s,/q src"', 'recursive-delete'], ['PowerShell', 'cmd /c \'if "%X%"=="" rd /s /q src\'', 'recursive-delete'], ['Bash', 'cmd //c "rd /s,/q node_modules"', null],
+    // a native program that pipes on, or whose name has a dash but is no Verb-Noun cmdlet, is read the Legacy way as well (one level in, the pipe left as it was)
+    ['PowerShell', 'git push origin main "--""force" | Write-Host', 'force-push'], ['PowerShell', 'git push origin main "-""f" 2>&1 | Out-String', 'force-push'],
+    ['PowerShell', 'psql -c"TRUNCATE"" users" | Out-Null', 'drop-data'], ['PowerShell', 'docker-compose exec db psql -c"TRUNCATE"" users"', 'drop-data'],
+    ['PowerShell', '& { git push origin main "-""f" | Out-String }', 'force-push'], ['PowerShell', 'Write-Output \'"git push -f"\' | bash', null],
+    // a quoted value, `(…)`, `$(…)` or `@(…)` behind a `-Name:` parameter ends its token where it closes (the 7.4.6 parser: -Path:"src" and -Recurse)
+    ['PowerShell', 'Remove-Item -Path:"src"-Recurse', 'recursive-delete'], ['PowerShell', 'git push -o:"a"-f', 'force-push'], ['PowerShell', "Remove-Item -Path:'src'-Recurse", 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Path:("src")-Recurse', 'recursive-delete'], ['PowerShell', 'Remove-Item -Path:$("src")-Recurse', 'recursive-delete'], ['PowerShell', 'Remove-Item -Path:@("src")-Recurse', 'recursive-delete'],
+    ['PowerShell', 'git push -o:a"-f"', null], ['PowerShell', 'Remove-Item -Path:src"-Recurse"', null],
+    // a here-string's value is the argument, without the `@` that opens it
+    ['PowerShell', "git push @'\n-f\n'@", 'force-push'], ['PowerShell', '@‘\nrm -rf src\n’@ | bash', 'recursive-delete'],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  // the words the rules read
+  const argv = (command, shell) => splitCommand(command, { shell }).map((s) => s.argv);
+  assert.deepEqual(argv('cmd //c "git -c a=b push -f"', 'posix').at(-1), ['git', '-c', 'a=b', 'push', '-f']);
+  assert.deepEqual(argv('cmd //c "x a, , b,c ,d e,"', 'posix').at(-1), ['x', 'a,', ',', 'b,c', ',d', 'e,']);
+  assert.deepEqual(argv('cmd //c "rd,/q,/s=src"', 'posix').at(-1), ['rd', '/q', '/s', 'src']);
+  assert.deepEqual(argv('cmd //c "if a==b x a=b c==d"', 'posix').at(-1), ['x', 'a=b', 'c==d']);
+  assert.deepEqual(argv('Remove-Item -Path:"src"-Recurse', 'powershell'), [['remove-item', '-Path:src', '-Recurse']]);
+  assert.deepEqual(argv("git push @'\n-f\n'@", 'powershell'), [['git', 'push', '-f']]);
+  // what the line is evidence of: what a --% text's divergent span runs (from its && to where 5.1's text ends) counts for nothing, in
+  // either reading, and a check on a line that has such a span is masked — which of the two results the line ends with cannot be told
+  const ev = (command) => analyzeCommand(command, 'C:\\proj', { shell: 'powershell' });
+  assert.equal(ev('npm test && git --% log && Write-Output x; exit 0').masked, true);       // PowerShell 7: `exit 0` is a statement of its own
+  assert.equal(ev('npm test && dotnet --% build && echo ok; exit 0').masked, true);
+  assert.equal(ev('npm test && git --% log && Write-Output x').masked, true);
+  assert.equal(ev('npm test && git --% log && Write-Output x; exit 0').category, 'test');
+  const push = { kind: 'push', remote: 'origin', branch: 'main', force: false };
+  assert.deepEqual(ev('cmd /c --% echo hi && git push origin main').outbound, []);
+  assert.deepEqual(ev('cmd /c --% echo hi && gh pr create --fill').outbound, []);
+  assert.deepEqual(ev('cmd --% /c echo a && Write-Output $(git push origin main)').outbound, []);
+  assert.deepEqual(ev('cmd /c --% git push origin main && git push origin main').outbound, [push]);   // the first: cmd's line in both readings
+  assert.deepEqual(ev('cmd /c --% echo hi && git push origin main && git push origin main').outbound, []);
+  assert.deepEqual(ev('cmd /c --% npm ci && npm test; git push --force origin main').outbound, []);   // 5.1: cmd hands `test;` and the rest to npm
+  assert.deepEqual(ev('git --% log && git push origin main').outbound, []);                      // 5.1: git is handed `&& git push …` as words
+  // long lines of each are read in time linear in their length, by the gate and by analyzeCommand
+  const shapes = (n) => ({
+    psChain: ['PowerShell', `${'git --% a && '.repeat(n / 13)}git push -f`, 'force-push'], cmdChain: ['PowerShell', `${'cmd --% /c a && '.repeat(n / 16)}git push -f`, 'force-push'],
+    cmdSlashChain: ['PowerShell', `${'cmd /c --% a && '.repeat(n / 16)}git push -f`, 'force-push'], cmdEquals: ['Bash', `cmd //c "git ${'-c a=b '.repeat(n / 7)}push -f"`, 'force-push'],
+    cmdGlued: ['Bash', `cmd //c "git push ${'a,'.repeat(n / 2)} -f"`, 'force-push'], cmdLone: ['Bash', `cmd //c "git push ${', '.repeat(n / 2)}-f"`, 'force-push'], piped: ['PowerShell', `${'git log "a""b" | Out-Null; '.repeat(n / 27)}git push -f`, 'force-push'],
+    colons: ['PowerShell', `Remove-Item ${'-Path:"a"'.repeat(n / 9)}-Recurse`, 'recursive-delete'],
+  });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+    const opts = tool === 'PowerShell' ? { shell: 'powershell' } : {};
+    const read = growth(command, small[name][1], (c) => analyzeCommand(c, '/work/app', opts));
+    assert.ok(read.ok, `${name} (analyzeCommand): ${read.detail}`);
+  }
+});
+
+test('gate: in a line cmd runs a program\'s name ends at , ; or = and its C runtime takes the rest of that first word as argv[0], whatever the program; a NAME=value there is no assignment to cmd, and a POSIX reading of it still asks', () => {
+  const rows = [
+    // [tool, command, rule or null] — cmd ends the command token at a delimiter (cmd /?), then hands the program the whole line, whose C runtime
+    // takes argv[0] up to the first blank (Microsoft Learn: Parsing C command-line arguments): `git, push -f` runs git with push -f
+    ['Bash', 'cmd //c "git; push --force origin main"', 'force-push'], ['Bash', 'cmd //c "echo a & git; push -f"', 'force-push'], ['Bash', 'cmd //c "git, push -f"', 'force-push'],
+    ['Bash', 'cmd //c "git= reset --hard"', 'discard-changes'], ['Bash', 'cmd //c "rm, -rf /"', 'recursive-delete'], ['Bash', 'cmd //c "terraform, destroy -auto-approve"', 'infra-destroy'],
+    ['Bash', 'cmd //c "npm, publish"', 'publish'], ['Bash', 'cmd //c "cmd, /c git push -f"', 'force-push'], ['Bash', 'cmd //c "powershell, -c Remove-Item -Recurse src"', 'recursive-delete'],
+    ['Bash', 'cmd //c "call git, push -f"', 'force-push'], ['Bash', 'cmd //c "if exist x git, push -f"', 'force-push'], ['Bash', 'cmd //c "@git, push -f"', 'force-push'],
+    ['Bash', 'cmd //c "echo a | git, push -f"', 'force-push'], ['PowerShell', 'cmd /c "git, push -f"', 'force-push'], ['PowerShell', 'cmd /c --% git, push -f', 'force-push'],
+    ['Bash', 'cmd //c "git=x push -f"', 'force-push'], ['Bash', 'cmd //c "git;x push -f"', 'force-push'], ['Bash', 'cmd //c "npx=1 git push -f"', 'force-push'],
+    // cmd has no NAME=value before a name (it looks for a program named A); a POSIX shell would run git: the POSIX reading of the whole line, read
+    // beside cmd's, asks — and what it pipes on comes from it
+    ['Bash', 'cmd //c "A=1 git push -f"', 'force-push'], ['Bash', 'cmd //c "NODE_ENV=production npm publish"', 'publish'],
+    ['PowerShell', `cmd /c 'Q="DELETE FROM users; SELECT 1 WHERE true" printenv Q | psql -qX'`, 'drop-data'],
+    // … but behind cmd's `if` no reading runs rd: cmd looks for a program named A, and a POSIX shell refuses `if` with no `then` and runs nothing
+    ['Bash', 'cmd //c "if exist x A=1 rd /s /q src"', null],
+    // … and a remover still reads its own words, parted at , ; =
+    ['Bash', 'cmd //c "rd, /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "rd,/s/q src"', 'recursive-delete'], ['Bash', 'cmd //c "rd, /s /q node_modules"', null],
+    ['Bash', 'cmd //c "git,push --force origin main"', null], ['Bash', 'cmd //c "gitx, push -f"', null], ['Bash', 'cmd //c "git , push -f"', null],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  // the words the rules read
+  const argv = (command, shell) => splitCommand(command, { shell }).map((s) => s.argv);
+  assert.deepEqual(argv('cmd //c "git, push -f"', 'posix').at(-1), ['git', 'push', '-f']);
+  assert.deepEqual(argv('cmd //c "git,push -f"', 'posix').at(-1), ['git', '-f']);                  // argv[0] is all of `git,push`
+  assert.deepEqual(argv('cmd //c "git==x push -f"', 'posix').at(-1), ['git', 'push', '-f']);
+  assert.deepEqual(argv('cmd //c "git , push -f"', 'posix').at(-1), ['git', ',', 'push', '-f']);    // a `,` alone between blanks is a word of git's
+  assert.deepEqual(argv('cmd //c "A=1 git push -f"', 'posix').slice(1), [['git', 'push', '-f'], ['a', 'git', 'push', '-f']]);   // the POSIX reading of the line, then cmd's
+  // what the line is evidence of: never the POSIX reading, and never a name the cmd rule shortened at , ; = (the rule is not measured on cmd.exe)
+  assert.deepEqual(analyzeCommand('cmd //c "git=x push origin main"', '/work/app').outbound, []);
+  assert.deepEqual(analyzeCommand('cmd //c "git, push origin main"', '/work/app').outbound, []);
+  assert.deepEqual(analyzeCommand('cmd //c "A=1 git push origin main"', '/work/app').outbound, []);
+  assert.deepEqual(analyzeCommand('cmd //c "git push origin main"', '/work/app').outbound, [{ kind: 'push', remote: 'origin', branch: 'main', force: false }]);
+  // long lines of each are read in time linear in their length
+  const shapes = (n) => ({ names: ['Bash', `cmd //c "${'git, status & '.repeat(n / 14)}git, push -f"`, 'force-push'], glued: ['Bash', `cmd //c "git${',a'.repeat(n / 2)} push -f"`, 'force-push'],
+    assigned: ['Bash', `cmd //c "${'A=1 echo & '.repeat(n / 11)}A=1 git push -f"`, 'force-push'] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+    const read = growth(command, small[name][1], (c) => analyzeCommand(c, '/work/app'));
+    assert.ok(read.ok, `${name} (analyzeCommand): ${read.detail}`);
+  }
+});
+
+test('gate: a line cmd runs is read twice at the same hop — as cmd reads it, and by the POSIX reader as 0.5.0 read it (from Git Bash cmd often starts MSYS programs, whose runtime takes \' as a quote too) —; under /c, exactly two quotes around a blank are kept and name the program (cmd /?)', () => {
+  const rows = [
+    // [tool, command, rule or null] — what the POSIX reading of the same text asks, asks, as it did in 0.5.0
+    ['Bash', `cmd //c "sh -c 'rm -rf src'"`, 'recursive-delete'], ['Bash', `cmd //c "rm '-rf' src"`, 'recursive-delete'], ['Bash', `cmd //c "'rm' -rf src"`, 'recursive-delete'],
+    ['Bash', `cmd //c "timeout 60 bash -c 'git push -f'"`, 'force-push'], ['Bash', `cmd //c "ssh prod 'rm -rf /srv/app'"`, 'recursive-delete'],
+    ['Bash', `cmd //c "printf '%s\\\\n' 'rm -rf src' | sh"`, 'recursive-delete'], ['Bash', `cmd //c "env -S 'rm -rf' /home/u"`, 'recursive-delete'],
+    ['Bash', `cmd //c "bash -c 'gcloud compute instances \\"delete\\" x'"`, 'infra-destroy'], ['PowerShell', `cmd /c "sh -c 'rm -rf src'"`, 'recursive-delete'],
+    ['PowerShell', `cmd /c --% sh -c 'git push -f'`, 'force-push'], ['Bash', `cmd //k "rm '-rf' src"`, 'recursive-delete'],
+    // cmd /c keeps the quotes when there are exactly two, with a blank and none of & < > ( ) @ ^ | between them, no /s, and they enclose a program's name
+    ['Bash', `cmd //c '"C:\\Program Files\\Git\\bin\\git.exe" push --force'`, 'force-push'], ['Bash', `cmd //c "\\"C:\\\\Program Files\\\\Git\\\\cmd\\\\git.exe\\" push origin main --force"`, 'force-push'],
+    ['Bash', `cmd //c '"C:\\Program Files\\nodejs\\npx.cmd" rimraf src'`, 'recursive-delete'], ['Bash', `cmd //c '"C:\\Program Files\\Git\\usr\\bin\\rm.exe" -rf src'`, 'recursive-delete'],
+    ['PowerShell', 'cmd /c --% "C:\\Program Files\\Git\\bin\\git.exe" push --force', 'force-push'], ['PowerShell', 'cmd /c --% "C:\\Program Files\\Git\\usr\\bin\\rm.exe" -rf src', 'recursive-delete'],
+    ['PowerShell', 'cmd --% /c "C:\\Program Files\\Git\\bin\\git.exe" push --force', 'force-push'], ['PowerShell', 'cmd /d /c --% "C:\\Program Files\\Git\\bin\\git.exe" push --force', 'force-push'],
+    // … as the outer shell builds the line too: PowerShell and Git Bash wrap a path with a blank in a pair of quotes of their own
+    ['PowerShell', 'cmd /c "C:\\Program Files\\Git\\bin\\git.exe" push --force', 'force-push'], ['Bash', 'cmd //c "C:\\\\Program Files\\\\Git\\\\bin\\\\git.exe" push --force', 'force-push'],
+    ['PowerShell', 'cmd /s /c "C:\\Program Files\\Git\\bin\\git.exe" push --force', null], ['PowerShell', 'cmd /c "C:\\Program Files\\Git\\bin\\git.exe" status', null],
+    // … and otherwise takes off the first and the last: under /s, with a special character between them, with more than two
+    ['PowerShell', 'cmd /s /c --% "C:\\Program Files\\Git\\bin\\git.exe" push --force', null], ['PowerShell', 'cmd /c --% "C:\\Program Files (x86)\\Git\\bin\\git.exe" push --force', null],
+    ['PowerShell', 'cmd /c --% "C:\\Program Files\\Git\\bin\\git.exe" push "--force"', null], ['PowerShell', 'cmd /c --% "C:\\Program Files\\Git\\bin\\git.exe" push origin main', null],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  const argv = (command, shell) => splitCommand(command, { shell }).map((s) => s.argv);
+  assert.deepEqual(argv('cmd /c --% "C:\\Program Files\\Git\\bin\\git.exe" push --force', 'powershell').slice(-2), [['program', 'Files\\Git\\bin\\git.exe', 'push', '--force'], ['git', 'push', '--force']]);   // cmd: quotes off, quotes kept
+  // what the line is evidence of: never the POSIX reading, nor the kept quotes — cmd keeps them only when the program exists
+  const push = { kind: 'push', remote: 'origin', branch: 'main', force: false };
+  assert.deepEqual(analyzeCommand(`cmd //c "sh -c 'git push origin main'"`, '/work/app').outbound, []);
+  assert.equal(analyzeCommand(`cmd //c "sh -c 'npm test'"`, '/work/app').category, 'other');
+  assert.deepEqual(analyzeCommand('cmd /c --% "C:\\Program Files\\Git\\bin\\git.exe" push origin main', 'C:\\proj', { shell: 'powershell' }).outbound, []);
+  assert.deepEqual(analyzeCommand('cmd //c "git push origin main && sh -c \'echo x\'"', '/work/app').outbound, [push]);
+  // long lines of each are read in time linear in their length, by the gate and by analyzeCommand
+  const shapes = (n) => ({ posix: ['Bash', `cmd //c "${'echo a & '.repeat(n / 9)}sh -c 'rm -rf src'"`, 'recursive-delete'],
+    nested: ['Bash', `cmd //c "cmd /c cmd /c ${'echo a & '.repeat(n / 9)}rm '-rf' src"`, 'recursive-delete'],
+    kept: ['PowerShell', `cmd /c --% "C:\\Program Files\\Git\\bin\\git.exe" push ${'a '.repeat(n / 2)}--force`, 'force-push'],
+    quotes: ['Bash', `cmd //c '${'"a b" '.repeat(n / 6)}& rd /s /q src'`, 'recursive-delete'] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+    const opts = tool === 'PowerShell' ? { shell: 'powershell' } : {};
+    const read = growth(command, small[name][1], (c) => analyzeCommand(c, '/work/app', opts));
+    assert.ok(read.ok, `${name} (analyzeCommand): ${read.detail}`);
+  }
+});
+
+test('gate: in a line cmd runs, an unquoted {…,…} in a program\'s word is expanded — from Git Bash cmd finds MSYS programs, whose runtime expands braces — so it is never a harmless target', () => {
+  const rows = [
+    ['Bash', 'cmd //c "rm -rf node_modules/{,../src}"', 'recursive-delete'], ['Bash', 'cmd //c "rm -rf node_modules/{.,..}"', 'recursive-delete'],
+    ['Bash', 'cmd //c "find node_modules/{,../src} -delete"', 'recursive-delete'], ['Bash', 'cmd //c "rsync -a --delete src/ dist/{,../src}"', 'recursive-delete'],
+    ['PowerShell', 'cmd /c "rm -rf node_modules/{,../src}"', 'recursive-delete'], ['PowerShell', 'cmd /c --% rm -rf node_modules/{.,..}', 'recursive-delete'],
+    ['PowerShell', "cmd /c 'find node_modules/{,../src} -delete'", 'recursive-delete'], ['PowerShell', 'cmd /c "rsync -a --delete src/ dist/{,../src}"', 'recursive-delete'],
+    ['Bash', 'cmd //c "rm -rf node_modules/{,\\"../src\\"}"', 'recursive-delete'],
+    // quoted, the runtime leaves the braces as they are: a name inside node_modules
+    ['PowerShell', `cmd /c 'rm -rf "node_modules/{,../src}"'`, null], ['Bash', 'cmd //c "rm -rf node_modules/x"', null], ['Bash', 'cmd //c "rm -rf node_modules/{x}"', null],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  const shapes = (n) => ({ braces: ['Bash', `cmd //c "rm -rf ${'node_modules/{a,b} '.repeat(n / 20)}node_modules/{,../src}"`, 'recursive-delete'],
+    open: ['Bash', `cmd //c "rm -rf node_modules/${'{,'.repeat(n / 2)}"`, null] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('gate: cmd\'s start runs the program behind its switches, one slash or two, and an optional quoted title', () => {
+  const rows = [
+    ['Bash', 'cmd //c "start /b git push -f"', 'force-push'], ['Bash', 'cmd //c "start, git push -f"', 'force-push'], ['Bash', 'cmd //c "start \\"\\" git push -f"', 'force-push'],
+    ['Bash', 'cmd //c "start \\"deploy\\" /wait git push -f"', 'force-push'], ['Bash', 'cmd //c "start /min /d C:\\\\work /affinity 3 /node 0 git push -f"', 'force-push'],
+    ['Bash', 'cmd //c "start //b //wait \\"\\" rd /s /q src"', 'recursive-delete'], ['Bash', 'cmd //c "@start /high cmd /c git push -f"', 'force-push'],
+    ['PowerShell', 'cmd /c "start /b git push -f"', 'force-push'], ['PowerShell', 'cmd /c --% start "" /b git push -f', 'force-push'], ['Bash', 'cmd //c "start /dC:\\\\work git push -f"', 'force-push'],
+    ['Bash', 'cmd //c "start /b git status"', null], ['Bash', 'cmd //c "start \\"git push -f\\" notepad"', null], ['Bash', 'cmd //c "start /b"', null],
+    // start takes any word that begins with `/` as a switch — /w is /wait, and /D and /I match on their first letter (ReactOS start.c) —, and cmd
+    // ends an internal command's name at a `/`: `start/b` is start /b
+    ['Bash', 'cmd //c "start /w git push -f"', 'force-push'], ['Bash', 'cmd //c "start /W rd /s /q src"', 'recursive-delete'], ['PowerShell', 'cmd /c start /w git push -f', 'force-push'],
+    ['PowerShell', 'cmd /c "start /w /b git push -f"', 'force-push'], ['Bash', 'cmd //c "start/b git push -f"', 'force-push'], ['Bash', 'cmd //c "start/w git push -f"', 'force-push'],
+    ['Bash', 'cmd //c "start /Dir git push -f"', 'force-push'], ['Bash', 'cmd //c "start /i /abovenormal git push -f"', 'force-push'], ['Bash', 'cmd //c "start/d C:\\\\work git push -f"', 'force-push'],
+    ['Bash', 'cmd //c "@start/b/wait git push -f"', 'force-push'], ['Bash', 'cmd //c "start /w git status"', null], ['Bash', 'cmd //c "start/b git status"', null],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  const argv = (command, shell) => splitCommand(command, { shell }).map((s) => s.argv);
+  assert.deepEqual(argv('cmd /c --% start "title" /b /machine amd64 git push -f', 'powershell').at(-1), ['git', 'push', '-f']);
+  assert.deepEqual(argv('cmd //c "start/d C:\\\\work /x git push -f"', 'posix').at(-1), ['git', 'push', '-f']);
+  const shapes = (n) => ({ switches: ['Bash', `cmd //c "start ${'/min '.repeat(n / 5)}git push -f"`, 'force-push'], titles: ['Bash', `cmd //c "start ${'\\"\\" '.repeat(n / 5)}git push -f"`, null],
+    unknown: ['Bash', `cmd //c "start ${'/w '.repeat(n / 3)}git push -f"`, 'force-push'], glued: ['Bash', `cmd //c "${'start/b '.repeat(n / 8)}git push -f"`, 'force-push'] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('gate: PowerShell\'s @"…"@ runs each $(…) in it as "…" does — a backtick escapes, ${…} is a name, it ends at the first line that begins with "@ outside them —; @\'…\'@ runs nothing (the 7.4.6 parser)', () => {
+  const rows = [
+    ['PowerShell', 'git commit -m @"\n$(Remove-Item -Recurse src)\n"@', 'recursive-delete'], ['PowerShell', 'Write-Output @"\n$(git push -f)\n"@', 'force-push'],
+    ['PowerShell', 'Write-Output @"\nx $("a" + $(git push -f)) y\n"@', 'force-push'], ['PowerShell', 'Write-Output @"\n""$(git push -f)\n"@', 'force-push'],
+    ['PowerShell', 'Write-Output @"\n$($(git push -f))\n"@', 'force-push'], ['PowerShell', 'Write-Output @"\n$(Write-Output @"\ninner\n"@)\n"@; git push -f', 'force-push'],
+    ['PowerShell', 'Write-Output @“\n$(git push -f)\n”@', 'force-push'], ['PowerShell', '@"\n$(git push -f)\n"@ | Out-Null', 'force-push'],
+    ['PowerShell', "Write-Output @'\n$(git push -f)\n'@", null], ['PowerShell', 'Write-Output @"\n`$(git push -f)\n"@', null],
+    ['PowerShell', 'Write-Output @"\n${a$(git push -f)}\n"@', null], ['PowerShell', 'Write-Output @"\na`\n"@\ngit push -f\n"@', null],   // the escaped line break keeps it open
+    ['PowerShell', 'Write-Output @"\n$(Get-Date)\n"@; git push -f', 'force-push'],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  const argv = (command) => splitCommand(command, { shell: 'powershell' }).map((s) => s.argv);
+  assert.deepEqual(argv('Write-Output @"\n$(git push -f) a\n"@'), [['git', 'push', '-f'], ['write-output', '$(git push -f) a']]);
+  const shapes = (n) => ({ many: ['PowerShell', `Write-Output @"\n${'$(Get-Date) '.repeat(n / 12)}\n"@; git push -f`, 'force-push'],
+    strings: ['PowerShell', `${'Write-Output @"\n$(Get-Date)\n"@\n'.repeat(n / 33)}git push -f`, 'force-push'],
+    open: ['PowerShell', `Write-Output @"\n$(Get-Date\n${'Get-Date\n'.repeat(n / 9)}git push -f`, 'force-push'],
+    unended: ['PowerShell', `${'Write-Output @"\n$(Get-Date)\n'.repeat(n / 30)}git push -f`, 'force-push'] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+    const read = growth(command, small[name][1], (c) => analyzeCommand(c, 'C:\\proj', { shell: 'powershell' }));
+    assert.ok(read.ok, `${name} (analyzeCommand): ${read.detail}`);
+  }
+});
+
+test('gate: a here-string\'s header ends, and its closing line begins, at a lone CR as at a line feed or CR LF — @"…"@ and @\'…\'@ alike (the 7.4.6 parser) —, so its body hides nothing behind it', () => {
+  const rows = [
+    ['PowerShell', '$m = @"\nmsg\r"@\rRemove-Item -Recurse -Force src\r$n = @"\nend\n"@', 'recursive-delete'], ['PowerShell', 'Write-Output @"\na\r"@; git push -f; Write-Output @"\nb\n"@', 'force-push'],
+    ['PowerShell', "Write-Output @'\na\r'@; Remove-Item -Recurse -Force src; Write-Output @'\nb\n'@", 'recursive-delete'], ['PowerShell', 'Write-Output @"\r"\n”@\ngit push -f\nWrite-Output @"\nz\n"@', 'force-push'],
+    ['PowerShell', 'Write-Output @"\rabc\r"@\rgit push -f', 'force-push'], ['PowerShell', "Write-Output @'\rabc\r'@\rgit push -f", 'force-push'],
+    ['PowerShell', 'Write-Output @" \t\rabc\r\n"@\r\ngit push -f', 'force-push'], ['PowerShell', 'Write-Output @"\r\r"@\rgit push -f', 'force-push'], ['PowerShell', "Write-Output @'\r'@\rgit push -f", 'force-push'],
+    ['PowerShell', 'Write-Output @"\n$(git push -f)\r"@', 'force-push'], ['PowerShell', "Write-Output @'\r$(git push -f)\r'@", null], ['PowerShell', 'Write-Output @"\rgit push -f\r"@', null],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  const argv = (command) => splitCommand(command, { shell: 'powershell' }).map((s) => s.argv);
+  assert.deepEqual(argv('Write-Output @"\rabc\r"@\rgit push -f'), [['write-output', 'abc'], ['git', 'push', '-f']]);
+  assert.deepEqual(argv("git push @'\r-f\r\n'@"), [['git', 'push', '-f']]);
+  const shapes = (n) => ({ returns: ['PowerShell', `${'Write-Output @"\ra\r"@\r'.repeat(n / 19)}git push -f`, 'force-push'],
+    singles: ['PowerShell', `${"Write-Output @'\ra\r'@\r".repeat(n / 19)}git push -f`, 'force-push'], body: ['PowerShell', `Write-Output @"\r${'a\r'.repeat(n / 2)}"@\rgit push -f`, 'force-push'] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+    const read = growth(command, small[name][1], (c) => analyzeCommand(c, 'C:\\proj', { shell: 'powershell' }));
+    assert.ok(read.ok, `${name} (analyzeCommand): ${read.detail}`);
+  }
+});
+
+test('evidence: what a --% text\'s divergent span runs counts for nothing — cmd\'s reading of 5.1\'s line reads more than cmd runs, and not where cmd runs it — and a check on a line that has such a span is masked', () => {
+  const ev = (command) => { const a = analyzeCommand(command, 'C:\\proj', { shell: 'powershell' }); return [a.category, a.masked, a.elsewhere, a.outbound.length]; };
+  assert.deepEqual(ev('cmd --% /c echo a && Write-Output $(git push origin main)'), ['other', false, false, 0]);
+  assert.deepEqual(ev('cmd /c --% if exist nothing echo hi && git push origin main'), ['other', false, false, 0]);
+  assert.deepEqual(ev('cmd /c --% cd .. && npm test'), ['other', false, false, 0]);
+  assert.deepEqual(ev('cmd /c --% rem x && npm test'), ['other', false, false, 0]);
+  assert.deepEqual(ev('cmd /c --% exit 0 && npm test'), ['other', false, false, 0]);
+  assert.deepEqual(ev("cmd /c --% echo hi && npm test && Write-Output 'a & exit 0 & rem'"), ['other', false, false, 0]);
+  assert.deepEqual(ev('npm test && cmd /c --% echo a && Write-Output b'), ['test', true, false, 0]);
+  assert.deepEqual(ev('npm test --% --silent'), ['test', false, false, 0]);                   // no && behind it: no span
+  // a construct opened in the span that closes on a later line — a script block, $(…), (…), "…", an if body, @"…"@ — is PowerShell 7's alone:
+  // 5.1 hands its opening to the program with the rest of the line. What it runs counts for nothing either, and nor does what follows its close there.
+  for (const command of ['git --% log && Write-Output @"\n$(git push origin main)\n"@', 'git --% log && & {\ngit push origin main\n}', 'git --% log && Write-Output $(\ngit push origin main\n)',
+    'git --% log && if ($true) {\ngit push origin main\n}', 'git --% log && Write-Output (\n(git push origin main))', 'git --% log && Write-Output "\n$(git push origin main)"',
+    'git --% log && Write-Output $(\nGet-Date\n); git push origin main', 'git --% log && & {\nGet-Date\n} | git push origin main', 'cmd /c --% echo a && & {\ngit push origin main\n}']) {
+    assert.equal(analyzeCommand(command, 'C:\\proj', { shell: 'powershell' }).outbound.length, 0, JSON.stringify(command));
+  }
+  // the gate still reads every reading
+  assert.equal(gateAs('PowerShell', 'cmd /c --% echo hi && git push -f'), 'force-push');
+  assert.equal(gateAs('PowerShell', 'cmd --% /c echo a && Write-Output $(git push -f)'), 'force-push');
+  assert.equal(gateAs('PowerShell', 'git --% log && & {\ngit push -f\n}'), 'force-push');
+  const shapes = (n) => ({ blocks: ['PowerShell', `git --% log && ${'Write-Output $(\nGet-Date\n)\n'.repeat(n / 26)}git push -f`, 'force-push'],
+    spans: ['PowerShell', `${'git --% log && & {\nGet-Date\n}\n'.repeat(n / 30)}git push -f`, 'force-push'] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+    const read = growth(command, small[name][1], (c) => analyzeCommand(c, 'C:\\proj', { shell: 'powershell' }));
+    assert.ok(read.ok, `${name} (analyzeCommand): ${read.detail}`);
+  }
+});
+
+test('gate: a path step of dots and spaces is no rebuildable target: Windows trims them, so `node_modules\\.. ` is the project (answer.js\'s TRIMMED keeps such steps out too)', () => {
+  for (const [tool, command] of [['PowerShell', 'Remove-Item -Recurse -Force "node_modules\\.. "'], ['PowerShell', 'Remove-Item -Recurse -Force "node_modules\\.. \\.. "'],
+    ['PowerShell', 'Remove-Item -Recurse "node_modules\\..."'], ['PowerShell', 'Remove-Item -Recurse "node_modules\\. .\\x"'], ['Bash', "rm -rf 'node_modules/.. '"], ['Bash', 'rm -rf node_modules/...'],
+    ['Bash', "rm -rf '/tmp/x/.. '"], ['Bash', "rm -rf 'node_modules. '"], ['Bash', "find 'dist/.. ' -delete"], ['Bash', "rsync -a --delete src/ 'dist/.. '"]]) {
+    assert.equal(gateAs(tool, command), 'recursive-delete', `${tool}: ${command}`);
+  }
+  // `.` and `..` themselves are resolved as before; a name that only ends in a dot or a space trims to a name, not to `..`
+  for (const [tool, command] of [['PowerShell', 'Remove-Item -Recurse .\\node_modules\\.cache'], ['Bash', 'rm -rf ./dist/./assets'], ['Bash', 'rm -rf node_modules/../dist'], ['Bash', 'rm -rf /tmp/x/../y'],
+    ['PowerShell', 'Remove-Item -Recurse "dist\\x. "'], ['Bash', 'rm -rf "node_modules/{,../src}"'], ['Bash', 'rm -rf node_modules/a.']]) {
+    assert.equal(gateAs(tool, command), null, `${tool}: ${command}`);
+  }
+});
+
+test('gate: an unquoted glob in a path step that begins with `.`, or one a further step follows, is never a harmless target — dash and the MSYS runtime expand `node_modules/.?/src` to `node_modules/../src`', () => {
+  const rows = [
+    ['Bash', 'rm -rf node_modules/.?/src', 'recursive-delete'], ['Bash', `sh -c 'rm -rf node_modules/.*/src'`, 'recursive-delete'], ['Bash', 'cmd //c "rm -rf node_modules/.?/src"', 'recursive-delete'],
+    ['Bash', 'rm -rf node_modules/.[.]/src', 'recursive-delete'], ['Bash', 'find node_modules/.* -delete', 'recursive-delete'], ['Bash', 'rsync -a --delete src/ dist/.?/src', 'recursive-delete'],
+    ['Bash', 'rm -rf node_modules/*/../../src', 'recursive-delete'], ['Bash', 'rm -rf dist/?/x', 'recursive-delete'], ['Bash', 'rm -rf "node_modules"/.?/src', 'recursive-delete'],
+    ['PowerShell', 'cmd /c --% rm -rf node_modules/.?/src', 'recursive-delete'],
+    // a glob in the last step, not begun with `.`, matches no `..`; quoted, it is no glob at all
+    ['Bash', 'rm -rf node_modules/.cache', null], ['Bash', 'rm -rf node_modules/*', null], ['Bash', 'rm -rf dist/*.js', null], ['Bash', "rm -rf 'node_modules/.?/src'", null],
+    ['Bash', 'rm -rf "node_modules/.*/src"', null], ['Bash', 'rm -rf node_modules/.cache/*', null],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  const shapes = (n) => ({ globs: ['Bash', `rm -rf ${'node_modules/.cache/* '.repeat(n / 22)}node_modules/.?/src`, 'recursive-delete'],
+    steps: ['Bash', `rm -rf node_modules/${'a/'.repeat(n / 2)}*`, null] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [tool, command, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][1], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('gate: a switch value it cannot read is the dangerous one, and each cmd remover takes only its own switches, with Git Bash\'s `//` and mid-word', () => {
+  const rows = [
+    // [tool, command, rule or null]
+    // A value that is no literal PowerShell reads as true or false — a variable, an expression, a literal it does not take, or a bare `-Name:`
+    // whose value is the next word — may be either: -WhatIf is then no dry run, and any other switch is given.
+    ['PowerShell', 'Remove-Item -Recurse src -WhatIf:$x', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:$r', 'recursive-delete'],
+    ['PowerShell', '$dry = $false; Remove-Item -Recurse -Force src -WhatIf:$dry', 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:($env:DRY -eq "1")', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:(0)', 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf: $false', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:', 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:$null', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Recurse src -WhatIfNot', 'recursive-delete'],                                // only -WhatIf itself is the dry run
+    ['PowerShell', '$r = $true; Remove-Item src -Recurse:$r', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:(1)', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item src -Recurse: $true', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse: $false', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:', 'recursive-delete'],
+    ['PowerShell', 'Get-ChildItem -Recurse:$r src | Remove-Item', 'recursive-delete'], ['PowerShell', 'Get-ChildItem -Depth:2 src | Remove-Item', 'recursive-delete'],
+    // PowerShell's numeric literals (about_Numeric_Literals): an exponent, a type suffix, a multiplier, 0x and 0b; zero is false, any other number true
+    ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:0e0', 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:0kb', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:0L', 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:0b0', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:0x0', 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:0.0d', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:0.4L', 'recursive-delete'], ['PowerShell', 'Remove-Item -Recurse -Force src -WhatIf:1e-400', 'recursive-delete'],   // they round or underflow to 0
+    ['PowerShell', 'Remove-Item src -Recurse:1e0', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:1kb', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:1L', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item src -Recurse:0b1', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:1.5', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:2ul', 'recursive-delete'],
+    ['PowerShell', 'Remove-Item src -Recurse:0.4L', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:1n', 'recursive-delete'], ['PowerShell', 'Remove-Item src -Recurse:0x1F', 'recursive-delete'],
+    // no new asks: a dry run read as one, a switch read as off, a parameter that takes a value left as it was
+    ['PowerShell', 'Remove-Item -Recurse src -WhatIf', null], ['PowerShell', 'Remove-Item -Recurse src -WhatIf:$true', null], ['PowerShell', 'Remove-Item -Recurse src -WhatIf:1', null],
+    ['PowerShell', 'Remove-Item -Recurse src -WhatIf:1e0', null], ['PowerShell', 'Remove-Item -Recurse src -WhatIf:1kb', null], ['PowerShell', 'Remove-Item -Recurse src -WhatIf:0x1', null],
+    ['PowerShell', 'Remove-Item -Recurse src -WhatIf:1L', null], ['PowerShell', 'Remove-Item -Recurse src -WhatIf:0b1', null], ['PowerShell', 'Remove-Item -Recurse src -WhatIf:0.5kb', null],
+    ['PowerShell', 'Remove-Item src -Recurse:$false', null], ['PowerShell', 'Remove-Item src -Recurse:0', null], ['PowerShell', 'Remove-Item src -Recurse:0e0', null],
+    ['PowerShell', 'Remove-Item src -Recurse:0kb', null], ['PowerShell', 'Remove-Item src -Recurse:0L', null], ['PowerShell', 'Remove-Item src -Recurse:0b0', null],
+    ['PowerShell', 'Remove-Item src -Recurse:0.0', null], ['PowerShell', 'Remove-Item src -Recurse:-0', null], ['PowerShell', 'Remove-Item src -Recurse:.0e5d', null],
+    ['PowerShell', 'Remove-Item -Recurse node_modules -ErrorAction:SilentlyContinue', null], ['PowerShell', 'Remove-Item -Recurse node_modules -ErrorAction: SilentlyContinue', null],
+    ['PowerShell', 'Remove-Item -Recurse node_modules -ErrorAction SilentlyContinue', null], ['PowerShell', 'Remove-Item -Force:$f -Recurse node_modules', null],
+    ['PowerShell', 'Get-ChildItem -Recurse:$false src | Remove-Item', null],
+    // Git Bash hands cmd `//s` as `/s`: cmd //c rd //s //q src runs rd /s /q src
+    ['Bash', 'cmd //c rd //s //q src', 'recursive-delete'], ['Bash', 'cmd //c rmdir //s //q src', 'recursive-delete'], ['Bash', 'cmd //c del //f //s //q src', 'recursive-delete'],
+    ['Bash', 'cmd //c "rd //s//q src"', 'recursive-delete'], ['Bash', 'cmd //c erase //s //a:h src', 'recursive-delete'],
+    ['Bash', 'cmd //c rd //s //q node_modules', null], ['Bash', 'cmd //c rd //q src', null], ['Bash', 'cmd //c del //q src\\a.txt', null],
+    // RD and RMDIR take /S and /Q; DEL and ERASE take /P, /F, /S, /Q and /A with its attributes. A path is no switch of another remover's.
+    ['Bash', 'rmdir /app/s', null], ['Bash', 'rmdir /a/s', null], ['Bash', 'rmdir /srv/q', null], ['Bash', 'cmd /c "rd /a/s src"', null], ['Bash', 'cmd /c "rmdir /f/s src"', null],
+    ['Bash', 'cmd /c "del /p/s src"', 'recursive-delete'], ['Bash', 'cmd /c "erase /f/s/q/a-r src"', 'recursive-delete'], ['Bash', 'cmd /c "del /ah/s src"', 'recursive-delete'],
+    ['Bash', 'cmd /c "del /as src"', null],                                                                     // /AS: system files, not /S
+    // cmd starts a remover's switch at any `/`, even within a word: rd src/s/q is rd src /s /q. A path whose steps are no switches stays a path.
+    ['Bash', 'cmd /c "rd src/s/q"', 'recursive-delete'], ['Bash', 'cmd /c "rmdir C:\\proj/S"', 'recursive-delete'], ['Bash', 'cmd /c "del src/s/q"', 'recursive-delete'],
+    ['Bash', 'cmd /c "erase src/f/s"', 'recursive-delete'], ['Bash', 'cmd //c rd src//s//q', 'recursive-delete'],
+    ['Bash', 'cmd /c "rd node_modules/s/q"', null], ['Bash', 'cmd /c "del build/logs/a.txt"', null], ['Bash', 'cmd /c "del src/q"', null], ['Bash', 'cmd /c "rd C:/proj/src"', null],
+    ['Bash', 'cmd /c "rd src/sq"', null], ['Bash', 'rmdir build/logs', null], ['Bash', 'cmd /c "del docs/a.txt/s"', null],
+    ['Bash', 'rmdir docs/s', 'recursive-delete'],             // the same names outside cmd are read so too: a last step named like a switch asks
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateAs(tool, command), want, `${tool}: ${command}`);
+  // long lines of each are read in time linear in their length
+  const shapes = (n) => ({ unknown: [`Remove-Item ${'-Force:$f '.repeat(n / 10)}-Recurse src`, 'PowerShell', 'recursive-delete'], spaced: [`Remove-Item -Recurse src ${'-Force: $f '.repeat(n / 11)}`, 'PowerShell', 'recursive-delete'],
+    number: [`Remove-Item src -Recurse:${'1'.repeat(n)}e-${'9'.repeat(n)}`, 'PowerShell', 'recursive-delete'], midword: [`cmd /c "rd src${'/q'.repeat(n / 2)}/s"`, 'Bash', 'recursive-delete'],
+    slashes: [`cmd //c rd ${'//q'.repeat(n / 3)}//s src`, 'Bash', 'recursive-delete'] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [command, tool, want]] of Object.entries(large)) {
+    assert.equal(gateAs(tool, command), want, name);
+    const took = growth(command, small[name][0], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
   }
 });
 

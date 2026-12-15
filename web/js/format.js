@@ -68,6 +68,19 @@ export function ago(ts, now) {
   return t('t.d', { n: Math.round(s / 86400) });
 }
 
+/**
+ * How long a session has been in its state, as the deck's status line says it: "7분째" / "for 7m", or for a session at
+ * rest how long ago it came to rest, "7분 전" / "7m ago" — and for the first 45 seconds plain "방금" / "just now", never
+ * wrapped in either ("방금째" is no word, and "for now" says "for the time being").
+ * @param {number|null} ts @param {number} now @param {{idle?:boolean}} [o]
+ */
+export function heldFor(ts, now, { idle = false } = {}) {
+  if (!ts) return '';
+  const text = ago(ts, now);
+  if (text === t('t.now')) return t('deck.justNow');
+  return idle ? t('deck.ago', { t: text }) : t('deck.since', { t: text });
+}
+
 /** ago() as a phrase: "7분 전" — and plain "방금" for something that just happened. */
 export function since(ts, now) {
   if (!ts) return '';

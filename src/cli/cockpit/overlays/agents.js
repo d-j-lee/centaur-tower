@@ -71,14 +71,17 @@ function whyOf(x) {
 /** The states whose clock runs: what still moves. */
 const MOVING = new Set(['running', 'quiet']);
 /**
- * How long: for one that runs, since when; for one that ended, how long it took. Nothing else has a running clock: not
- * one whose state is unknown or queued, nor one that ended with no end time of its own (an agent stopped with its run).
+ * How long: for one that runs, since when — plain "방금" / "just now" under a second, never wrapped ("1초 미만째" is no
+ * word), as the deck's status line says it (format.js heldFor); for one that ended, how long it took. Nothing else has a
+ * running clock: not one whose state is unknown or queued, nor one that ended with no end time of its own (an agent
+ * stopped with its run).
  */
 function timeOf(startTs, endTs, now, state = null) {
   if (!finite(startTs)) return '';
   if (finite(endTs)) return t('ov.took', { t: dur(Math.max(0, endTs - startTs)) });
   if (state !== null && !MOVING.has(state)) return '';
-  return t('deck.since', { t: dur(Math.max(0, now - startTs)) });
+  const ran = dur(Math.max(0, now - startTs));
+  return ran === t('t.lt1s') ? t('deck.justNow') : t('deck.since', { t: ran });
 }
 const byOrder = (order, of) => (a, b) => (order[of(a)] ?? 9) - (order[of(b)] ?? 9);
 

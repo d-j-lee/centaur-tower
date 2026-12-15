@@ -527,10 +527,15 @@ export function quoteFor(shell, word, { pwsh = false } = {}) {
 /**
  * The settings.json entry that runs this status line, for this machine; nothing is written. On Windows Claude Code
  * runs it in Git Bash when installed and in PowerShell otherwise, so the path is written with forward slashes and
- * quoted the way both read alike (single quotes), as is every value put in. The warnings are in the language set
- * (setLang); the command is not words.
- * @param {{platform:string, binPath?:string, onPath?:boolean, existing?:string|null,
+ * quoted the way both read alike (single quotes), as is every value put in. There the entry is always `node <path>`,
+ * even with centaur on the PATH: that `centaur` is npm's shim, in PowerShell centaur.ps1, and the -ExecutionPolicy Bypass
+ * Claude Code gives PowerShell (GROUND-TRUTH §5) is dropped under CLAUDE_CODE_POWERSHELL_RESPECT_EXECUTION_POLICY and
+ * overruled by a policy set through Group Policy (Microsoft's documented order; not measured) — a refused script leaves
+ * the line blank. The path is centaur.js's own (BIN, which node has already followed through npm's link). The warnings
+ * are in the language set (setLang); the command is not words.
+ * @param {{platform:string, binPath?:string, onPath?:'centaur.cmd'|'centaur'|boolean|null, existing?:string|null,
  *   carry?:{vars?:[string, string][], rows?:string|null, home?:string|null, face?:boolean}|null, cacheRoot?:string|null}} o
+ *   onPath: the name centaur runs by from the PATH (centaurOnPath), null or false when it is not there; true: there, as `centaur` ·
  *   carry: what centaur's own entry in effect gave the line besides --then (ownEntry), put in this one as it was there ·
  *   cacheRoot: the plugins root CLAUDE_CODE_PLUGIN_CACHE_DIR names, whose cache a path moves out of with each update
  * @returns {{command:string|null, json:string|null, warnings:string[], kept:boolean, left:string[], vars:string[]}}
@@ -548,11 +553,15 @@ export function setupSnippet({ platform, binPath = BIN, onPath = false, existing
   // a word with no $, ` or " in it, the characters PowerShell would expand there. On Windows a word with a typographic
   // quote is not written at all: PowerShell takes it for a quote of its own.
   const quote = (word) => quoteFor('bash', word, { pwsh: platform === 'win32' });
-  if (!onPath) {
+  if (!onPath || platform === 'win32') {
     const quoted = quote(bin);
-    if (!quoted) return { command: null, json: null, warnings: [t('sl.setup.unquotable', { path: bin })], kept: false, left, vars };
+    // On Windows npm's link leads node back to this same folder, so a PATH install is no way round it there.
+    if (!quoted) return { command: null, json: null, warnings: [t(platform === 'win32' ? 'sl.setup.unquotableWin' : 'sl.setup.unquotable', { path: bin })], kept: false, left, vars };
     base = `node ${quoted} statusline`;
-    if (inPluginCache(bin, cacheRoot)) warnings.push(t('sl.setup.pluginCache'));
+    // A path in the plugin cache moves with each update. With centaur on the PATH (Windows only, here), the PATH's
+    // centaur names the folder npm installed from: running --setup from it is the way out, not the install already done.
+    // It is named as the PATH has it: centaur.cmd, or else centaur.
+    if (inPluginCache(bin, cacheRoot)) warnings.push(t(!onPath ? 'sl.setup.pluginCache' : onPath === 'centaur.cmd' ? 'sl.setup.pluginCacheOnPath' : 'sl.setup.pluginCacheOnPathBare'));
   }
   const words = [];
   for (const [name, value] of carry?.vars ?? []) {
@@ -580,13 +589,18 @@ export function setupSnippet({ platform, binPath = BIN, onPath = false, existing
   return { command, json, warnings, kept: then !== null, left, vars };
 }
 
-/** Whether `centaur` itself is a command on the PATH. */
-function centaurOnPath(env, platform) {
+/**
+ * The name `centaur` runs by from the PATH, or null when no folder there has it. On Windows that is centaur.cmd when any
+ * folder has one — typed by that name, it runs where an execution policy refuses npm's centaur.ps1 — and otherwise
+ * `centaur`, the name a centaur.exe, a centaur.ps1 or npm's sh script for Git Bash answers to. Elsewhere it is `centaur`.
+ * @returns {'centaur.cmd'|'centaur'|null}
+ */
+export function centaurOnPath(env, platform) {
   const names = platform === 'win32' ? ['centaur.cmd', 'centaur.ps1', 'centaur.exe', 'centaur'] : ['centaur'];
-  for (const dir of String(env.PATH ?? env.Path ?? '').split(path.delimiter).filter(Boolean)) {
-    for (const n of names) { try { if (fs.statSync(path.join(dir, n)).isFile()) return true; } catch { /* not there */ } }
-  }
-  return false;
+  const dirs = String(env.PATH ?? env.Path ?? '').split(path.delimiter).filter(Boolean);
+  const has = (n) => dirs.some((dir) => { try { return fs.statSync(path.join(dir, n)).isFile(); } catch { return false; } });
+  if (platform === 'win32' && has('centaur.cmd')) return 'centaur.cmd';
+  return names.some(has) ? 'centaur' : null;
 }
 
 /** A word that sets a variable for the command it stands before: its name, `=` (or bash's `+=`, which adds), its value. */
@@ -692,16 +706,18 @@ function ownEntry(command) {
  * precedence would not take effect. When managed settings set it, no file of the user's takes effect over them: it says
  * so first, offers the entry to whoever manages them, and says nothing is kept. Its sentences are in the language set
  * (CENTAUR_LANG, as the line's own words); the entry printed is the same in every language.
- * @param {{platform:string, onPath?:boolean, found:{file:string, scope:string, command:string|null, ours:boolean}[], binPath?:string,
- *   cacheRoot?:string|null, userFile?:string, given?:{rows?:string|number|null, home?:string|null, face?:boolean|null, then?:string|null}|null}} o cacheRoot:
+ * @param {{platform:string, onPath?:'centaur.cmd'|'centaur'|boolean|null, found:{file:string, scope:string, command:string|null, ours:boolean}[], binPath?:string,
+ *   cacheRoot?:string|null, userFile?:string|null, given?:{rows?:string|number|null, home?:string|null, face?:boolean|null, then?:string|null}|null}} o cacheRoot:
  *   CLAUDE_CODE_PLUGIN_CACHE_DIR, as setupSnippet() takes it · userFile: the user's settings file, named when no file sets
- *   the status line · given: --rows, --home and --face typed with --setup, which go before an own entry's (face false: --no-face,
+ *   the status line; null for the default folder, as the platform writes it (Windows PowerShell does not expand `~` for
+ *   the programs it starts: %USERPROFILE%\.claude\settings.json there) · given: --rows, --home and --face typed with --setup, which go before an own entry's (face false: --no-face,
  *   which takes out the --face of the entry in effect; null: neither typed); a --then typed with it
  *   is not put in the entry (the line in effect is what --then keeps), and a warning says so
  * @returns {string}
  */
-export function setupText({ platform, onPath = false, found, binPath, cacheRoot = null, userFile = '~/.claude/settings.json', given = null }) {
+export function setupText({ platform, onPath = false, found, binPath, cacheRoot = null, userFile = null, given = null }) {
   const [inEffect = null] = found;
+  const userSettings = userFile ?? (platform === 'win32' ? '%USERPROFILE%\\.claude\\settings.json' : '~/.claude/settings.json');
   const ours = found.find((s) => s.ours) ?? null;
   const theirs = inEffect && inEffect.command && !inEffect.ours ? inEffect : null;
   const own = inEffect?.ours ? ownEntry(inEffect.command) : null;
@@ -726,8 +742,10 @@ export function setupText({ platform, onPath = false, found, binPath, cacheRoot 
   if (json) {
     if (managed) lines.push(`  ${t('sl.setup.forAdmin', { file: inEffect.file })}`, '');
     else if (inEffect) lines.push(`  ${t('sl.setup.putIn', { file: inEffect.file })}`, '');
-    else lines.push(`  ${t('sl.setup.add', { file: userFile })}`, '');
+    else lines.push(`  ${t('sl.setup.add', { file: userSettings })}`, '');
     lines.push(...json.split('\n').map((l) => `  ${l}`), '');
+    // Pasted whole as a second object into a file that has settings already, the entry would make it no JSON at all.
+    lines.push(`  ${t('sl.setup.merge')}`);
   }
   if (kept && !managed) lines.push(`  ${t(theirs ? 'sl.setup.kept' : 'sl.setup.keptThen', { file: inEffect.file })}`);
   // A variable set before the command is read by Git Bash, not by PowerShell: the entry no longer reads alike in both.
@@ -776,8 +794,9 @@ export async function runStatusline(opts = {}, io = {}) {
     try {
       const { statusLineSettings } = await import('./integrations.js');
       const cacheRoot = typeof env.CLAUDE_CODE_PLUGIN_CACHE_DIR === 'string' && env.CLAUDE_CODE_PLUGIN_CACHE_DIR ? env.CLAUDE_CODE_PLUGIN_CACHE_DIR : null;
-      // The user's own settings file is where Claude Code reads it: under CLAUDE_CONFIG_DIR when that is set.
-      const userFile = env.CLAUDE_CONFIG_DIR ? path.join(claudeRoot(env), 'settings.json') : '~/.claude/settings.json';
+      // The user's own settings file is where Claude Code reads it: under CLAUDE_CONFIG_DIR when that is set, else the
+      // default folder as setupText names it for the platform.
+      const userFile = env.CLAUDE_CONFIG_DIR ? path.join(claudeRoot(env), 'settings.json') : null;
       // A --home typed here is resolved now: the status line runs wherever Claude Code is, and the snippet, like its path to centaur, uses forward slashes.
       const given = { rows: opts.rows ?? null, home: typeof opts.home === 'string' && opts.home ? path.resolve(opts.home).replace(/\\/g, '/') : null, face: typeof opts.face === 'boolean' ? opts.face : null, then: typeof opts.then === 'string' ? opts.then : null };
       out.write(setupText({ platform, onPath: centaurOnPath(env, platform), cacheRoot, userFile, given, found: statusLineSettings({ env, cwd: process.cwd(), platform, ...(io.read ? { read: io.read } : {}), ...(io.list ? { list: io.list } : {}) }) }));

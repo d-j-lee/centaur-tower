@@ -440,8 +440,8 @@ function scriptOf(argv) {
     if (k < 0 || argv[k + 1] === '-') return 'stdin';
     return 'inline';
   }
-  // cmd's own script language (^ escapes, no single quotes, call/if/for/start) is not read here, and splitCommand would
-  // read its script by POSIX rules: so no cmd script is trusted, `cmd /c dir` included (verifier V2-4).
+  // cmd's own script language (^ escapes, no single quotes, call/if/for/start) is not read here, and splitCommand reads
+  // only as much of it as the gate needs: so no cmd script is trusted, `cmd /c dir` included (verifier V2-4).
   if (name === 'cmd') return 'unseen';
   return null;
 }

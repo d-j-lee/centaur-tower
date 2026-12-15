@@ -605,7 +605,7 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
     : !isSnapshot && html`<div class="row approval-act">
         <button class="btn is-primary" disabled=${busy || offline} ...${guard(canAllow)} title=${compact ? allowSays : undefined} onClick=${() => decide('allow')}>${t(allow.label)}</button>
         <button class="btn is-deny" disabled=${busy || offline} ...${guard(canDeny)} onClick=${() => decide('deny')}>${t('act.deny')}</button>
-        <input class="search approval-note" placeholder=${t('approval.note')} aria-label=${t('approval.note')} maxlength=${NOTE_MAX} value=${note} onInput=${(e) => setNote(e.target.value)} />
+        <input class="search approval-note" placeholder=${t('approval.note')} aria-label=${t('approval.note.label')} maxlength=${NOTE_MAX} value=${note} onInput=${(e) => setNote(e.target.value)} />
       </div>`;
   if (compact) {
     return html`<div class="sheet approval is-compact st-needs_you" data-approval=${a.id} data-kind="gate" ref=${card}>
@@ -794,7 +794,7 @@ function PermissionCard({ a, session, now, offline, settled, onDecide, onSettled
         ${!settled && html`<button class="btn is-primary" disabled=${busy || offline} ...${guard(!!whole)} onClick=${() => send('allow', !!whole, length)}>${t('act.allow')}</button>`}
         ${!settled && html`<button class="btn is-deny" disabled=${busy || offline} ...${guard(canBack)} onClick=${() => send('deny', canBack, drawn, note, interrupt ? { interrupt: true } : undefined)}>${t('act.deny')}</button>`}
         ${!settled && html`<button class="btn ans-back" disabled=${busy || offline} ...${guard(canBack)} title=${t(back.tip)} onClick=${() => send('handback', canBack, drawn)}>${t(back.label)}</button>`}
-        <input class="search approval-note" placeholder=${t('approval.note')} aria-label=${t('approval.note')} maxlength=${NOTE_MAX} readOnly=${!!settled} value=${note} onInput=${(e) => setNote(e.target.value)} />
+        <input class="search approval-note" placeholder=${t('approval.note')} aria-label=${t('approval.note.label')} maxlength=${NOTE_MAX} readOnly=${!!settled} value=${note} onInput=${(e) => setNote(e.target.value)} />
       </div>`;
   const stop = !isSnapshot && (!settled || interrupt) && html`<label class="ans-interrupt"><input type="checkbox" checked=${interrupt} disabled=${busy || !!settled} onChange=${(e) => setInterrupt(e.target.checked)} /> ${t('ans.perm.interrupt')}</label>`;
   return html`<div class="sheet approval is-permission st-needs_you" data-approval=${a.id} data-kind="permission" ref=${card}>
