@@ -38,7 +38,7 @@ node <받은 폴더>/bin/centaur.js watch
 - 지우기는 한 범위에서만 지운다(기본은 `user`, [GROUND-TRUTH](GROUND-TRUTH.md#플러그인-갱신)). README의 [팀 저장소에서 권하기](../README.md#팀-저장소에서-권하기)대로 `--scope project`로 넣었으면 그 저장소의 클론에서 같은 범위(`--scope project`)를 준다. 그 범위의 설정 파일은 팀이 커밋한 `.claude/settings.json`이다. 지우기가 그 파일을 고쳤으면 그 변경을 커밋할지는 팀과 정한다. 커밋하면 팀 모두의 권하기가 바뀐다. 갱신 명령이 범위를 받는지는 확인하지 않았다.
 - 마켓플레이스는 플러그인을 받아 오는 목록이고, 이 저장소가 그 목록이다. 판을 고정하는 것은 관제탑을 Releases의 ZIP으로 받았을 때뿐이고, Download ZIP이나 `git clone`으로 받았으면 표의 설치 줄로 넣는다(Releases에 그 판이 아직 없을 때의 받기는 [설치와 첫 실행](../README.md#설치와-첫-실행)). 태그 `v0.5.1`에 고정한 등록은 갱신해도 그 태그에 머문다. 다른 판으로 옮기려면 마켓플레이스 등록을 지우고, 새 태그로 다시 더한 뒤, 다시 설치한다. 이 절차는 표의 명령을 이어 짠 것이고 돌려 보지 않았다.
 - 저절로 갱신하게 하려면 Claude Code의 `/plugin`에서 Marketplaces 탭으로 켠다. 모든 플러그인을 한 번에 올리는 명령은 없으므로 손으로는 표의 갱신 두 줄을 친다. `centaur doctor`의 판 경고는 새 세션이 새 판으로 시작할 때까지 남을 수 있다.
-- ref를 준 등록이 무엇을 따르는지, 제3자 마켓플레이스의 자동 갱신과 받아 둔 사본이 언제 바뀌는지는 Claude Code 쪽 사실이라 근거와 함께 [GROUND-TRUTH](GROUND-TRUTH.md#플러그인-갱신)에 있다. 표의 명령도 Claude Code의 문서에서 읽은 것이고 돌려 보지 않았다([VERIFICATION](VERIFICATION.md)).
+- ref를 준 등록이 무엇을 따르는지, 제3자 마켓플레이스의 자동 갱신과 받아 둔 사본이 언제 바뀌는지는 Claude Code 쪽 사실이라 근거와 함께 [GROUND-TRUTH](GROUND-TRUTH.md#플러그인-갱신)에 있다. 표의 명령은 Claude Code의 문서에서 읽은 것이다. 설치 두 줄은 실제 Windows 데스크톱에서 돌렸고, 나머지 줄은 돌려 보지 않았다([VERIFICATION](VERIFICATION.md#windows-데스크톱-파일럿)).
 
 `centaur doctor`는 최근 세션이 이 관제탑과 다른 판의 훅으로 시작했으면 Hook version 줄에서 경고한다. 상태 줄 명령이 플러그인 캐시(`…/plugins/cache/`, `CLAUDE_CODE_PLUGIN_CACHE_DIR`가 정해져 있으면 그 디렉터리 아래의 `cache/`도)의 파일을 부르면 Status line path 줄에서 두 경우에 경고한다. 그 경로가 갱신으로 사라졌을 때, 그리고 그 판의 디렉터리를 Claude Code가 갱신으로 대체했을 때다. 대체된 디렉터리가 언제 지워지고 그동안 상태 줄이 무엇을 부르는지는 Claude Code 쪽 사실이라 근거와 함께 [GROUND-TRUTH](GROUND-TRUTH.md#1-온디스크-레이아웃)의 플러그인 캐시 줄에 있다.
 
@@ -53,6 +53,20 @@ claude --plugin-dir <받은 폴더>
 - 세션의 훅이 관제탑의 상태 디렉터리에 기록을 남기면 그 세션의 덱 머리 줄에 "훅 연결됨"이 붙고, 같은 `--home`으로 돌린 `doctor`의 Hooks 줄이 ok가 된다. 훅은 관제탑이 꺼져 있어도 기록하므로, 이 표시는 관제탑과 이어졌다는 뜻이 아니라 훅이 그 상태 디렉터리를 쓴다는 뜻이다.
 - 관제탑이 꺼져 있어도 훅은 재개 · 압축 뒤와 정해 둔 프롬프트 수마다 세션의 첫 요청을 다시 넣는다. 그때 훅은 트랜스크립트를 32 MiB까지 읽어 첫 요청을 찾는다. 트랜스크립트가 압축 뒤에서 시작하면 그 글이 이 트랜스크립트의 첫 요청이고 시작은 압축으로 잃었다고 함께 말한다([D61](DECISIONS.md)). 지시, 승인 게이트, 멈춤, 답하기, 깨우기는 관제탑이 떠 있을 때만 일한다.
 - 0.5.0보다 옛 판의 훅으로 시작한 세션은 관제탑에 멈춤을 묻지 않고, 답 요청을 올리지 않고, 깨우기 대기자를 띄우지 않는다. `centaur doctor`가 그 세션을 Hook version 줄에서, 답하기나 깨우기를 켰으면 Policy · Wake 줄에서도 알린다.
+
+### 다른 훅 · 자동화와 함께
+
+사용자 범위로 넣은 플러그인은 그 PC의 모든 세션에 훅을 단다. 다른 훅이나 `claude -p` 자동화를 이미 쓰는 PC라면 넣기 전에 이것을 본다.
+
+- **자동화에서 빼기.** `claude -p` · `--bg` · `--resume`으로 도는 자동화에도 훅이 붙고, 관제탑이 꺼져 있어도 북극성이 재개 · 압축 뒤 · 정해 둔 프롬프트 수마다 들어간다(위). 같은 대화를 `--resume`으로 거듭 깨우는 자동화는 깨울 때마다 첫 요청을 다시 받는다. 그 자동화가 도는 폴더의 `.claude/settings.json`에 아래를 두면 그 폴더에서 연 세션에서 플러그인이 빠진다. 대화형으로 연 적이 없는 폴더의 `claude -p`에서도 빠졌다([GROUND-TRUTH §3](GROUND-TRUTH.md#실측-마켓플레이스로-설치-windows)). 그 폴더가 여럿이 받는 저장소라면 `.claude/settings.json`은 저장소를 받는 모두에게 들므로, 커밋하지 않는 `.claude/settings.local.json`에 둔다(이 파일로는 재지 않았다). 폴더가 정해지지 않은 실행은 그 실행의 `--settings`에 같은 키를 준다(이 길은 재지 않았다). `disableAllHooks`는 다른 훅까지 끄므로 이 일에 쓰지 않는다.
+
+  ```json
+  { "enabledPlugins": { "centaur@centaur-tower": false } }
+  ```
+
+- **권한 창에 답하는 다른 도구.** 기본 정책에서 Centaur의 `PermissionRequest` 훅은 멈춤이 걸렸을 때만 결정한다. [관제탑에서 답하기](#관제탑에서-답하기)(`answer.*`)를 켜면 그런 도구와 같은 권한 창에 함께 답하려고 기다린다. 여러 `PermissionRequest` 훅의 결정을 Claude Code가 어떻게 합치는지는 문서에 없고 재지 않았다. 그런 도구를 쓰는 동안은 `answer.*`를 꺼 둔다.
+- **다른 가드와 겹치는 명령.** 여러 `PreToolUse` 훅의 결정은 `deny > defer > ask > allow`로 합쳐진다(문서). 관제탑의 허용은 브레이크만 풀므로(`gate.approveGrants: false`) 다른 가드가 같은 명령에 낸 `ask`는 남아, 같은 명령을 관제탑과 터미널에서 두 번 승인하게 된다. 설정의 ask 규칙(`"ask": ["Bash(git push:*)"]` 같은)에도 맞는 명령은 Claude Code가 스스로 다시 묻고, 그때 `claude -p`의 거부에는 게이트의 사유가 실리지 않는다([GROUND-TRUTH §3](GROUND-TRUTH.md#실측-마켓플레이스로-설치-windows)).
+- **시간.** 훅은 Bash · PowerShell · MCP 호출마다, 그리고 도구 묶음마다 한 번씩 뜬다. Windows에서는 node를 띄우는 비용이 커서 훅 한 번이 Linux의 몇 배이고, 관제탑이 떠 있으면 관제탑에 묻는 만큼 더 길다. Claude Code가 잰 값은 [VERIFICATION의 훅 한 번](VERIFICATION.md#훅-한-번)에 있다.
 
 ### 지우기
 
