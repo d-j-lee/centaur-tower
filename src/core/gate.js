@@ -140,10 +140,14 @@ function cmdSwitches(name, w) {
  * a target written so is never harmless, whatever its first word says. `quoted`: the argv words with a quoted or escaped part —
  * PowerShell binds no parameter from one, so only a bare -WhatIf is the dry run. `dialect`: PowerShell's del, erase, rd and rmdir
  * are Remove-Item, whose `/s` is a path: cmd's switches (and its `/` within a word) are read only in a line cmd runs, and in bash.
+ * In the POSIX reading of a line cmd runs ('beside') they are read by cmd's reading alone: cmd runs its removers itself (they are
+ * built into it), no POSIX shell or MSYS runtime has rd, del or erase, and rmdir there removes only empty directories — the
+ * POSIX reading of their words (`node_modules\.cache` as node_modules.cache) is no word cmd reads.
  */
 function recursiveDelete({ name, argv, listing, expanded, quoted, dialect }) {
   if (name === 'find') return findDeletes(argv, expanded);
   if (name !== 'rimraf' && !DELETERS.has(name)) return false;
+  if (dialect === 'beside' && CMD_REMOVERS.has(name)) return false;
   let recursive = name === 'rimraf';
   let literal = false;
   let spread = false;                                                       // a target is a brace expansion
@@ -909,11 +913,11 @@ function composed(words) {
 /** A word as the other side's shell would have to be given it. What needs no quoting stays bare. */
 const quoted = (w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`);
 /**
- * A word whose braces the shell here expands (`node_modules/{,../src}`): what reaches the other side is the words it
- * expands to, which nobody here sees. Handed on with its braces, commas and dots bare and the rest quoted, the reading
- * there sees an expansion too, and takes the word for unknown as it would here.
+ * A word whose braces or globs the shell here expands (`node_modules/{,../src}`, `node_modules/.?/src`: braced()): what reaches
+ * the other side is the words it expands to, which nobody here sees. Handed on with its braces, commas, dots and glob characters
+ * bare and the rest quoted, the reading there sees an expansion too, and takes the word for unknown as it would here.
  */
-const spreadOut = (w) => w.split(/([{},.]+)/).map((part, k) => (k % 2 ? part : part && quoted(part))).join('');
+const spreadOut = (w) => w.split(/([{},.*?[\]]+)/).map((part, k) => (k % 2 ? part : part && quoted(part))).join('');
 
 // docker run's options: the short ones that take a value, and the long ones that take one or none (podman's too). An
 // option not named here may take the next word or not: both readings are kept (see images()).
