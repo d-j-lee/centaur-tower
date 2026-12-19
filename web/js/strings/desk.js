@@ -2,7 +2,7 @@
 // Korean is the source language; English mirrors it key for key.
 export const ko = {
   'item.when.now': '지금', 'item.when.turnEnd': '턴 끝', 'item.when.hold': '보류',
-  'item.when.now.tip': '다음 훅 지점(셸이나 PowerShell 명령, MCP 호출, 서브에이전트 시작)이나 턴 끝에 세션 컨텍스트로 들어갑니다. 쉬는 세션은 다음 프롬프트와 함께 받습니다.',
+  'item.when.now.tip': '다음 훅 지점(셸이나 PowerShell 명령, MCP 호출, 서브에이전트 · 워크플로 시작, 답하기를 끈 질문 · 계획)이나 턴 끝에 세션 컨텍스트로 들어갑니다. 쉬는 세션은 다음 프롬프트와 함께 받습니다.',
   'item.when.turnEnd.tip': '턴이 끝날 때 다음 프롬프트로 들어가 세션을 이어 갑니다. 한 번에 하나씩, 사람의 프롬프트 하나에 정책의 directives.chain개까지입니다. 턴이 질문으로 끝나거나 승인이 거부·회수됐으면 보류됩니다.',
   'item.when.hold.tip': '훅이 전달하지 않습니다. 복사해서 직접 붙여 넣으면, 같은 글이 프롬프트로 보일 때 전달됨으로 바뀝니다.',
   'item.held.question': '보류: 세션이 질문으로 끝남', 'item.held.denied': '보류: 승인 요청이 거부됨', 'item.held.withdrawn': '보류: 승인 요청이 터미널로 돌아감', 'item.held.passed': '보류: 관제탑이 결정하지 않은 승인 요청 뒤',
@@ -44,7 +44,7 @@ export const ko = {
 };
 export const en = {
   'item.when.now': 'Now', 'item.when.turnEnd': 'Turn end', 'item.when.hold': 'Hold',
-  'item.when.now.tip': 'Goes into the session\'s context at the next hook point (a shell or PowerShell command, an MCP call, a subagent start) or at the turn\'s end. A resting session gets it with its next prompt.',
+  'item.when.now.tip': 'Goes into the session\'s context at the next hook point (a shell or PowerShell command, an MCP call, a subagent or workflow start, a question or plan while answering is off) or at the turn\'s end. A resting session gets it with its next prompt.',
   'item.when.turnEnd.tip': 'Goes in as the next prompt when the turn ends and keeps the session going. One at a time, at most directives.chain per human prompt. Held when the turn ends on a question or an approval was denied or withdrawn.',
   'item.when.hold.tip': 'No hook delivers it. Copy it and paste it yourself; it reads delivered once the same text shows up as a prompt.',
   'item.held.question': 'Held: the session ended on a question', 'item.held.denied': 'Held: an approval was denied', 'item.held.withdrawn': 'Held: an approval went back to the terminal', 'item.held.passed': 'Held: after an approval the tower did not decide',

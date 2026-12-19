@@ -58,7 +58,7 @@ export const ko = {
   'nf.answer.headless': '헤드리스 세션이라 답할 자리가 없음',
   // The composer's general rule (its line where no hook was seen; elsewhere web/js/delivery.js says when it goes), the
   // closed composer's words around delivery.js's few words, and a resting session whose terminal is still open.
-  'compose.p': '다음 훅 지점(셸이나 PowerShell 명령, MCP 호출, 서브에이전트 시작, 턴이 끝날 때, 다음 프롬프트)에 세션 컨텍스트로 전달됩니다.',
+  'compose.p': '다음 훅 지점(셸이나 PowerShell 명령, MCP 호출, 서브에이전트 · 워크플로 시작, 답하기를 끈 질문 · 계획, 턴이 끝날 때, 다음 프롬프트)에 세션 컨텍스트로 전달됩니다.',
   'compose.short': '지금 보내면 {short}',
   'compose.idle': '이 세션은 열려 있는 터미널에서 돌고 있습니다. 그 터미널에 치세요 — 같은 세션을 다른 터미널에서 또 열면 두 프로세스가 한 기록에 써서 메시지가 빠질 수 있습니다(Claude Code 문서).',
   'compose.waiting.cli': '답은 이 세션의 터미널에서 합니다. 관제탑은 질문에 답하지 않습니다.',
@@ -161,7 +161,7 @@ export const en = {
   'nf.title': '{who} · Centaur Tower',
   'nf.answer': 'answer it in that session',
   'nf.answer.headless': 'a headless session: nowhere to answer it',
-  'compose.p': 'Delivered into the session context at the next hook point: a shell or PowerShell command, an MCP call, a subagent start, the end of the turn, or the next prompt.',
+  'compose.p': 'Delivered into the session context at the next hook point: a shell or PowerShell command, an MCP call, a subagent or workflow start, a question or plan while answering is off, the end of the turn, or the next prompt.',
   'compose.short': 'sent now: {short}',
   'compose.idle': 'This session runs in a terminal that is still open. Type there — opening the same session in another terminal makes two processes write one transcript, and messages can go missing (Claude Code docs).',
   'compose.waiting.cli': 'Answer it in this session\'s terminal. The tower does not answer questions.',

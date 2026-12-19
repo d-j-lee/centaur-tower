@@ -762,7 +762,7 @@ sequenceDiagram
 - **알림**: 띠에 붙든 요청이 있으면 알림의 키에 그 요청(행의 `answering.id`)도 든다. 데스크의 기록이 보드에 닿기 전에 보인 질문은 그 기록이 닿을 때 한 번 더 `nf.answer.request`(`answer.timeoutSec`과 함께)로 알리고, 같은 세션 태그라 앞의 알림을 바꾼다. 띠의 요청이 끝나도 필요가 그대로면 다시 알리지 않는다.
 - **행과 건강**: 행은 `answering`(띠에서 기다리는 가장 오래된 답 요청의 `{id, kind}`, 없으면 `null`)과 `answerable`(`answering !== null`)을 싣는다. 상태 추론의 "승인 대기"는 게이트 요청만 센다([순서](#순서)): 띠의 답 요청은 세션이 터미널에서 묻는 것과 같고, 질문·계획은 트랜스크립트의 질문 행이, 권한 확인은 Claude Code의 권한 프롬프트 행이 말한다. 그래서 띠의 권한 확인은 `needs_you·permission`이고, 멈춤 단추는 `stop.where.band`, 지시 칸은 `dl.now.answer.band`를 말한다. 한눈·상태 줄·watch의 대기 수는 데스크의 요청 목록에서 오므로 모든 종류를 센다([관제탑이 쓴다](#관제탑이-쓴다)). `/api/health`의 `answer`는 정책의 스위치가 아니라 관제탑이 실제로 받는 종류(`--no-auth`면 모두 거짓)와 `timeoutSec`이고, 조합기와 연결 시트는 그것을 그대로 말한다(D46).
 - **장부**: 관제탑에서 답한 질문·계획은 줄을 따로 세우지 않고 트랜스크립트의 그 도구 호출 줄에 `via: "tower"`·누가·요청 id를 단다. 훅이 적용했다고 말한 요청에만 단다(`answerOutcome`의 `tower`). 이야기의 항목 가운데 `AskUserQuestion`·`ExitPlanMode`만 그 이음을 위해 도구 호출의 `id`를 싣는다. 권한 확인은 `apKind: "permission"`인 승인 줄이고, 훅이 적용했을 때만 데스크의 결정을 결과로 단다(`via: "tower"`). 관제탑이 정했으나 적용했다는 말이 없으면(`decided`) 결과가 없다: 호출이 허용됐다고 말할 것이 없다. 터미널에서 먼저 답한 권한 확인은 `withdrawn`·`elsewhere`다. `src/core/flow.js`의 `answerOutcome`(`requested`·`tower`·`decided`·`stopped`·`terminal`·`handback`·`withdrawn`)을 장부와 watch가 함께 쓴다.
-- **한계**: `directives.midTurn`이 꺼져 있으면 지금 지시는 턴의 `Stop`까지 기다리는데, 질문 카드의 "이 답 바로 뒤"와 지시 칸의 `dl.now.answer.band`는 켜져 있다고 가정한다(건강의 `directives`는 `midTurn`을 싣지 않는다, [SEEDS](SEEDS.md) S59). 켜져 있어도 "이 답 바로 뒤"는 다음 훅 지점이 와야 맞고, 읽기·편집만 이어지면 턴 끝이다.
+- **한계**: `directives.midTurn`이 꺼져 있으면 지금 지시는 턴의 `Stop`까지 기다리는데, 질문 카드의 `ans.q.queued`("답한 뒤 다음 훅 지점이나 턴 끝에")와 지시 칸의 `dl.now.answer.band`는 켜져 있다고 가정한다(건강의 `directives`는 `midTurn`을 싣지 않는다, [SEEDS](SEEDS.md) S59).
 
 ### 멈춤
 
