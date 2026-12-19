@@ -339,8 +339,8 @@ test('an entry removed between listing and reading is a session that ended, not 
 });
 
 // ── the tower's own telemetry lines are not Claude Code's hooks (D86) ───────────────────────────────────────────────
-test('the tower\'s own telemetry lines (Stopped, Answered, Wait) are read but not counted: hook.count, hook.last and hooked skip them', async () => {
-  assert.deepEqual([...SYNTHETIC_EVENTS].sort(), ['Answered', 'Stopped', 'Wait']);
+test('the tower\'s own telemetry lines (Stopped, Answered, Wait, NorthStar) are read but not counted: hook.count, hook.last and hooked skip them', async () => {
+  assert.deepEqual([...SYNTHETIC_EVENTS].sort(), ['Answered', 'NorthStar', 'Stopped', 'Wait']);
   const f = fake().prompt('go').say('working');
   const quiet = fake().prompt('또').say('working');
   const { index } = await indexOf([f, quiet], { now: f.clock + MIN });
@@ -349,9 +349,11 @@ test('the tower\'s own telemetry lines (Stopped, Answered, Wait) are read but no
   index.state.appendEvent(f.id, { ts: at + 1000, event: 'Stopped', via: 'PreToolUse' });
   index.state.appendEvent(f.id, { ts: at + 2000, event: 'Answered', kind: 'question' });
   index.state.appendEvent(f.id, { ts: at + 3000, event: 'Wait', phase: 'armed' });
+  index.state.appendEvent(f.id, { ts: at + 3500, event: 'NorthStar', via: 'SessionStart', trigger: 'compact', chars: 9, pinAt: at - 1000 });
   // A session the tower wrote lines for but where no hook of Claude Code's ran is not hooked.
   index.state.appendEvent(quiet.id, { ts: at, event: 'Wait', phase: 'armed' });
   index.state.appendEvent(quiet.id, { ts: at, event: 'Stopped', via: 'Stop' });
+  index.state.appendEvent(quiet.id, { ts: at, event: 'NorthStar', via: 'UserPromptSubmit', trigger: 'every', chars: 9, pinAt: at - 1000 });
   await index.scan();
   const d = await index.detail(f.id);
   assert.deepEqual([d.hook.count, d.hook.last], [1, { event: 'UserPromptSubmit', ts: at }]);

@@ -639,3 +639,75 @@ test('as a process: a signal while it waits ends it with 0 and says nothing', { 
     assert.ok(!fs.existsSync(path.join(home, 'hook-errors.log')), sig);
   }
 });
+
+// ── the lean exit (D104): the waiter runs behind every Stop, and waking is off by default (D94) ─────────────────
+/** The modules a run of the waiter needs only once waking is on and a tower is recorded: none may load before that. */
+const WAIT_ONLY = ['src/hooks/hook.js', 'src/core/release.js', 'src/core/wake.js', 'src/core/version.js', 'src/core/normalize.js', 'src/core/answer.js', 'src/core/northstar.js', 'src/hooks/signals.js'];
+/** A module's static import and re-export specifiers, as this repository writes them (one per line). */
+const staticSpecifiers = (text) => [...text.matchAll(/^(?:import|export)\s+(?:[^'";]*?\s+from\s+)?['"]([^'"]+)['"];?\s*$/gm)].map((m) => m[1]);
+/** Every repository module a module loads statically, itself included, by repository path. */
+function staticClosure(rel) {
+  const seen = new Set();
+  const todo = [rel];
+  while (todo.length) {
+    const cur = todo.pop();
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    for (const spec of staticSpecifiers(fs.readFileSync(path.join(ROOT, cur), 'utf8'))) if (spec.startsWith('.')) todo.push(path.posix.normalize(path.posix.join(path.posix.dirname(cur), spec)));
+  }
+  return seen;
+}
+
+test('the lean exit: the waiter\'s static imports are the state directory\'s reader and Node\'s own modules, and nothing a wait needs is among what they load', () => {
+  assert.deepEqual(staticSpecifiers(fs.readFileSync(path.join(ROOT, 'src', 'hooks', 'waiter.js'), 'utf8')).sort(), ['../store/paths.js', '../store/state.js', 'node:crypto', 'node:fs', 'node:path']);
+  const loaded = staticClosure('src/hooks/waiter.js');
+  for (const rel of WAIT_ONLY) assert.ok(!loaded.has(rel), `${rel} loads before the waiter knows waking is on`);
+});
+
+/** A module that records every module URL the process loads, into the file RECORD names (Node's own module hooks). */
+const RECORDER = `import { registerHooks } from 'node:module';
+import fs from 'node:fs';
+registerHooks({ load(url, context, next) { fs.appendFileSync(process.env.CENTAUR_TEST_RECORD, url + '\\n'); return next(url, context); } });
+`;
+const { registerHooks } = await import('node:module');
+
+test('as a process: waking off, or on with no tower recorded — exit 0, nothing on stdout or stderr, and none of the wait\'s modules loads; with a tower they do', { skip: typeof registerHooks !== 'function' && 'this Node.js has no module.registerHooks' }, async (t) => {
+  const dir = tmpDir('centaur-recorder-');
+  const recorder = path.join(dir, 'record.mjs');
+  fs.writeFileSync(recorder, RECORDER);
+  /** Runs `centaur hook Wait` as hooks.json does, with the recorder; resolves with its exit, output and loaded repository modules. */
+  const run = (home) => new Promise((resolve) => {
+    const record = path.join(dir, `loaded-${crypto.randomBytes(4).toString('hex')}.txt`);
+    const p = spawn(process.execPath, ['--import', pathToFileURL(recorder).href, path.join(ROOT, 'bin', 'centaur.js'), 'hook', 'Wait', '--hard', String(WAKE_HARD_SEC), '--after', 'Stop'], { env: { ...process.env, CENTAUR_HOME: home, CENTAUR_TEST_RECORD: record } });
+    let stdout = ''; let stderr = '';
+    p.stdout.on('data', (c) => { stdout += c; });
+    p.stderr.on('data', (c) => { stderr += c; });
+    p.on('close', (status) => {
+      const urls = fs.existsSync(record) ? fs.readFileSync(record, 'utf8').trim().split('\n') : [];
+      const root = pathToFileURL(ROOT).href;
+      resolve({ status, stdout, stderr, loaded: urls.filter((u) => u.startsWith(`${root}/`)).map((u) => u.slice(root.length + 1)) });
+    });
+    p.stdin.end(JSON.stringify(STOP));
+  });
+  const off = await run(tmpDir('centaur-home-'));
+  assert.deepEqual([off.status, off.stdout, off.stderr], [0, '', ''], 'off (the default)');
+  assert.ok(off.loaded.includes('src/hooks/waiter.js') && off.loaded.includes('src/store/state.js'), `the recorder saw the waiter run: ${off.loaded}`);
+  for (const rel of WAIT_ONLY) assert.ok(!off.loaded.includes(rel), `off: ${rel} was loaded`);
+
+  const lonely = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(lonely, 'config.json'), JSON.stringify({ wake: { enabled: true } }));
+  const none = await run(lonely);
+  assert.deepEqual([none.status, none.stdout, none.stderr], [0, '', ''], 'on, with no tower recorded');
+  for (const rel of WAIT_ONLY) assert.ok(!none.loaded.includes(rel), `no tower: ${rel} was loaded`);
+
+  // A tower that turns the waiter away at its arm: the wait's modules load, and it still ends 0 and quietly.
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ wake: { enabled: true } }));
+  const srv = http.createServer((req, res) => { req.resume(); req.on('end', () => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ exit: 'off' })); }); });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  t.after(() => srv.close());
+  new State(home).writeTower({ pid: process.pid, port: srv.address().port });
+  const armed = await run(home);
+  assert.deepEqual([armed.status, armed.stdout, armed.stderr], [0, '', '']);
+  for (const rel of ['src/hooks/hook.js', 'src/core/release.js', 'src/core/wake.js']) assert.ok(armed.loaded.includes(rel), `with a tower: ${rel} loads`);
+});

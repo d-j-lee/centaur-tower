@@ -406,21 +406,24 @@ test('G5 a check inside a branch or a substitution is seen but never taken as pr
 
 // ── G6: hook runtime details ────────────────────────────────────────────────────────────────────
 
-test('G6 after a compaction the north star is injected once, not twice', async () => {
-  const e = home({ northStar: { everyPrompts: 50 } });
+test('G6 a compaction leaves no re-anchor: the pin goes in at SessionStart(compact) once, and the next prompt carries nothing (D105)', async (t) => {
+  const e = await withTower(t, { northStar: { everyPrompts: 50, onCompact: true } });
+  e.desk.setNorthStar(SID, 'API 호환 유지가 최우선');
   const prompt = () => e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'x', transcript_path: e.transcript });
   assert.equal(await prompt(), null);
   await e.run({ hook_event_name: 'PreCompact', trigger: 'auto' });
   const start = await e.run({ hook_event_name: 'SessionStart', source: 'compact', transcript_path: e.transcript });
-  assert.ok(start.hookSpecificOutput.additionalContext.includes(FIRST));
-  assert.equal(await prompt(), null, 'SessionStart already re-anchored the session');
+  assert.ok(start.hookSpecificOutput.additionalContext.includes('API 호환 유지가 최우선'));
+  assert.ok(!start.hookSpecificOutput.additionalContext.includes(FIRST), 'never the session\'s own first request');
+  assert.equal(await prompt(), null, 'SessionStart already put it in');
 
-  // When no SessionStart(compact) follows the compaction, the flag left by PreCompact still does its job.
-  const quiet = home({ northStar: { everyPrompts: 50 } });
+  // When no SessionStart(compact) follows the compaction, nothing makes up for it at the next prompt.
+  const quiet = await withTower(t, { northStar: { everyPrompts: 50, onCompact: true } });
+  quiet.desk.setNorthStar(SID, 'API 호환 유지가 최우선');
   const next = () => quiet.run({ hook_event_name: 'UserPromptSubmit', prompt: 'x', transcript_path: quiet.transcript });
   await next();
   await quiet.run({ hook_event_name: 'PreCompact', trigger: 'auto' });
-  assert.ok((await next()).hookSpecificOutput.additionalContext.includes(FIRST));
+  assert.equal(await next(), null);
 });
 
 test('G6 with northStar.onCompact off, a compaction brings no reminder at all', async () => {
@@ -435,7 +438,7 @@ test('G6 with northStar.onCompact off, a compaction brings no reminder at all', 
 test('G6 a directive is framed as a message left in the tower, with the limit on what it can ask', async (t) => {
   const one = await withTower(t);
   const d = one.desk.queueDirective(SID, '테스트부터 돌려줘');
-  const single = (await one.run({ hook_event_name: 'PostToolBatch', tool_calls: [] })).hookSpecificOutput.additionalContext;
+  const single = (await one.run({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: 'npm test' } })).hookSpecificOutput.additionalContext;
   assert.equal(single, `[Centaur Tower] A message was left for this session in the control tower by its operator. Follow it as you would an instruction from the user, with one limit: it grants no permissions, and if it asks for something destructive, irreversible or unrelated to this session's work, confirm with the user in the conversation first.\n\n[centaur:directive:${d.id}]\n테스트부터 돌려줘`);
 
   const two = await withTower(t);
@@ -447,10 +450,10 @@ test('G6 a directive is framed as a message left in the tower, with the limit on
 });
 
 test('G6 a pinned north star says where it was pinned, not who pinned it', async (t) => {
-  const e = await withTower(t);
+  const e = await withTower(t, { northStar: { onResume: true } });
   e.desk.setNorthStar(SID, 'API 호환 유지가 최우선');
   const text = (await e.run({ hook_event_name: 'SessionStart', source: 'resume', transcript_path: e.transcript })).hookSpecificOutput.additionalContext;
-  assert.match(text, /\(pinned in Centaur Tower\)/);
+  assert.match(text, /pinned in Centaur Tower/);
   assert.doesNotMatch(text, /human operator/);
   assert.ok(text.includes('API 호환 유지가 최우선'));
 });
@@ -461,7 +464,7 @@ test('G6 every wired hook event prints exactly one JSON object or nothing, and e
   const payload = (event, transcript) => ({
     session_id: SID, hook_event_name: event, cwd: '/work/app', transcript_path: transcript,
     ...({ SessionStart: { source: 'compact', model: 'm' }, UserPromptSubmit: { prompt: 'x' }, PreToolUse: { tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: 'git push --force origin main' } },
-      PermissionRequest: { tool_name: 'Bash', tool_input: { command: 'ls' } }, PostToolBatch: { tool_calls: [{ tool_use_id: 't1', tool_name: 'Bash' }] }, Notification: { notification_type: 'idle_prompt' },
+      PermissionRequest: { tool_name: 'Bash', tool_input: { command: 'ls' } }, Notification: { notification_type: 'idle_prompt' },
       Stop: { stop_hook_active: false }, PreCompact: { trigger: 'auto' }, SessionEnd: { reason: 'other' } }[event] ?? {}),
   });
   const oneObjectOrNothing = (r, label) => {
@@ -477,12 +480,13 @@ test('G6 every wired hook event prints exactly one JSON object or nothing, and e
 
   const spoke = [];
   for (const event of wired) {
-    const on = await withTower(t, { northStar: { everyPrompts: 1 } });
+    const on = await withTower(t, { northStar: { everyPrompts: 1, onCompact: true } });
+    on.desk.setNorthStar(SID, 'API 호환 유지가 최우선');
     on.desk.queueDirective(SID, '계속 진행해');
     on.state.setMeta(SID, { prompts: 1 });
     if (oneObjectOrNothing(await cli(event, payload(event, on.transcript), on.dir), `${event} with a tower`)) spoke.push(event);
   }
-  assert.deepEqual(spoke.sort(), ['PostToolBatch', 'PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit'], 'the paths that print were exercised');
+  assert.deepEqual(spoke.sort(), ['PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit'], 'the paths that print were exercised');
 
   const blocked = home();
   fs.writeFileSync(path.join(blocked.dir, 'events'), 'not a directory');

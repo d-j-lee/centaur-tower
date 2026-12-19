@@ -13,7 +13,7 @@ import { fake, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { handleHook, pluginVersion } from '../../src/hooks/hook.js';
-import { runDoctor, packageVersion } from '../../src/cli/doctor.js';
+import { runDoctor, packageVersion, hookVersionCheck } from '../../src/cli/doctor.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
@@ -36,6 +36,7 @@ test('every /hook request carries the hook\'s version in x-centaur-hook-version,
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   t.after(() => new Promise((r) => srv.close(r)));
   const state = new State(tmpDir('centaur-home-'));
+  fs.writeFileSync(state.configFile(), JSON.stringify({ northStar: { onCompact: true } }));   // so that SessionStart(compact) asks
   state.writeTower({ pid: process.pid, port: srv.address().port });
   const run = (input) => handleHook({ session_id: SID, cwd: '/work/app', ...input }, { state });
   await run({ hook_event_name: 'SessionStart', source: 'compact' });
@@ -95,14 +96,53 @@ test('doctor: hooks of this version say so, and the check sits before the UI bun
   assert.equal(d.status, 0);
 });
 
-test('doctor: the newest session started under hooks of another version is a warning that names both and how to update', async () => {
+test('doctor: the newest session started under hooks older than this tower is a warning that names both and how to update the plugin', async () => {
   const d = await doctor(homeWith([[id(1), VERSION, 1000], [id(2), '0.0.9', 2000]]));
   const [c] = d.check('Hook version');
   assert.equal(c.level, 'warn');
   assert.ok(c.detail.includes('0.0.9') && c.detail.includes(VERSION), c.detail);
+  assert.match(c.detail, /older than this tower/);
   assert.match(c.detail, /claude plugin update/);
   assert.match(c.detail, /\/reload-plugins/);
+  assert.doesNotMatch(c.detail, /Release folder/, 'the folder doctor runs from is not the older side');
   assert.equal(d.status, 0, 'display only: it never fails doctor');
+});
+
+test('doctor: hooks newer than this tower name the downloaded folder as the older side — get the newer Release folder and restart the tower', async () => {
+  const [major] = VERSION.split('.');
+  const newer = `${Number(major) + 1}.0.0`;
+  const d = await doctor(homeWith([[id(1), newer, 1000]]));
+  const [c] = d.check('Hook version');
+  assert.equal(c.level, 'warn');
+  assert.ok(c.detail.includes(newer) && c.detail.includes(VERSION), c.detail);
+  assert.match(c.detail, /newer than this tower/);
+  assert.match(c.detail, /the tower, doctor and the status line/);
+  assert.match(c.detail, /newer Release folder/);
+  assert.match(c.detail, /restart the tower/);
+  assert.doesNotMatch(c.detail, /claude plugin update|reload-plugins/, 'updating the plugin does not move the older side');
+  assert.equal(d.status, 0, 'display only: it never fails doctor');
+});
+
+test('doctor: a hook version that cannot be compared says both remedies, since which side is older is not known', async () => {
+  for (const odd of ['0.6.0-beta', 'v0.5.3', 'nightly']) {
+    const [c] = (await doctor(homeWith([[id(1), odd, 1000]]))).check('Hook version');
+    assert.equal(c.level, 'warn', odd);
+    assert.match(c.detail, /cannot be compared/, odd);
+    assert.match(c.detail, /claude plugin update/, odd);
+    assert.match(c.detail, /newer Release folder/, odd);
+  }
+  // This checkout's own version unread (null): nothing can be compared either.
+  const none = hookVersionCheck([{ ts: 1, v: '0.5.3' }], null);
+  assert.equal(none.level, 'warn');
+  assert.match(none.detail, /cannot be compared/);
+  assert.match(none.detail, /claude plugin update/);
+  assert.match(none.detail, /newer Release folder/);
+});
+
+test('doctor: a hook version planted with control characters is shown marked, never printed raw', () => {
+  const c = hookVersionCheck([{ ts: 1, v: '9.9\u001b]0;pwned\u0007' }], VERSION);
+  assert.equal(c.level, 'warn');
+  assert.ok(!/[\u0000-\u001f\u007f]/.test(c.detail), JSON.stringify(c.detail));
 });
 
 test('doctor: hooks from before the version was reported are named as older', async () => {
@@ -110,6 +150,8 @@ test('doctor: hooks from before the version was reported are named as older', as
   assert.equal(c.level, 'warn');
   assert.match(c.detail, /no version/);
   assert.ok(c.detail.includes(VERSION));
+  assert.match(c.detail, /claude plugin update/);
+  assert.doesNotMatch(c.detail, /Release folder/, 'hooks that report no version are older than reporting itself');
 });
 
 test('doctor: when the newest start is this version, earlier ones under another are told, not warned about', async () => {

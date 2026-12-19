@@ -186,7 +186,7 @@ test('V1: a tower started on another address is reached by its hooks there', asy
   await assert.rejects(fetch(`http://127.0.0.1:${app.port}/`), 'nothing listens on 127.0.0.1');
   const run = (input) => handleHook({ session_id: SID, cwd: '/work/app', ...input }, { state: new State(dir) });
   const d = app.desk.queueDirective(SID, '테스트부터 돌려줘');
-  const out = await run({ hook_event_name: 'PostToolBatch', tool_calls: [] });
+  const out = await run({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: 'npm test' } });
   assert.ok(out?.hookSpecificOutput.additionalContext.includes(`[centaur:directive:${d.id}]`), 'the directive was delivered');
   app.desk.markWatching();
   const pending = run(push);
@@ -202,7 +202,7 @@ test('V1: a tower started on another address is reached by its hooks there', asy
   t.after(() => byName.stop());
   assert.equal(byName.state.towerAlive().host, '127.0.0.2');
   const again = byName.desk.queueDirective(SID, '이름으로 띄운 관제탑');
-  assert.ok((await run({ hook_event_name: 'PostToolBatch', tool_calls: [] }))?.hookSpecificOutput.additionalContext.includes(again.id), 'the hook was answered at the address it used');
+  assert.ok((await run({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't2', tool_input: { command: 'npm test' } }))?.hookSpecificOutput.additionalContext.includes(again.id), 'the hook was answered at the address it used');
 });
 
 // ── V2: --open does not put the token in a process's arguments ──────────────────────────────────
@@ -849,34 +849,34 @@ test('V9c hook: a decision is reported as made in Centaur Tower — the channel 
 });
 
 // ── V10: what the hooks do with no tower running, and what is said about it ─────────────────────
-test('V10: with no tower running the hooks record telemetry and still remind a session of its own first prompt; directives and the gate do nothing', async () => {
-  const e = home({ northStar: { everyPrompts: 3 } });
+test('V10: with no tower running the hooks record telemetry only: no north star, even switched on, and directives and the gate do nothing', async () => {
+  const e = home({ northStar: { everyPrompts: 3, onCompact: true, onResume: true } });
   new Desk({ state: e.state }).queueDirective(SID, '테스트부터 돌려줘');     // left by a tower that has since stopped
   assert.deepEqual([e.state.inboxCount(SID), e.state.towerAlive()], [1, null]);
   const prompt = () => e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'x', transcript_path: e.transcript });
-  assert.deepEqual([await prompt(), await prompt()], [null, null]);
-  const third = (await prompt()).hookSpecificOutput.additionalContext;
-  assert.ok(third.includes(FIRST) && third.includes('(the first request of this session)'), third);
-  assert.ok(!third.includes('테스트부터'), 'the directive is not delivered with it');
-  const resumed = await e.run({ hook_event_name: 'SessionStart', source: 'resume', transcript_path: e.transcript });
-  assert.ok(resumed.hookSpecificOutput.additionalContext.includes(FIRST));
+  assert.deepEqual([await prompt(), await prompt(), await prompt()], [null, null, null], 'the session\'s own first request is never put back (D105)');
+  assert.equal(await e.run({ hook_event_name: 'SessionStart', source: 'resume', transcript_path: e.transcript }), null);
+  assert.equal(await e.run({ hook_event_name: 'SessionStart', source: 'compact', transcript_path: e.transcript }), null);
   assert.equal(await e.run({ hook_event_name: 'SessionStart', source: 'startup', transcript_path: e.transcript }), null);
-  assert.equal(await e.run({ hook_event_name: 'PostToolBatch', tool_calls: [] }), null);
+  assert.equal(await e.run({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: 'npm test' } }), null);
   assert.equal(await e.run({ hook_event_name: 'Stop' }), null);
   assert.equal(await e.run(push), null, 'a force-push is not gated');
   assert.equal(e.state.read(SID, 'directives')[0].status, 'pending', 'the directive was never handed out');
   const log = fs.readFileSync(e.state.eventsFile(SID), 'utf8').trim().split('\n').map((line) => JSON.parse(line).event);
-  assert.deepEqual(log, ['UserPromptSubmit', 'UserPromptSubmit', 'UserPromptSubmit', 'SessionStart', 'SessionStart', 'PostToolBatch', 'Stop', 'PreToolUse']);
+  assert.deepEqual(log, ['UserPromptSubmit', 'UserPromptSubmit', 'UserPromptSubmit', 'SessionStart', 'SessionStart', 'SessionStart', 'PreToolUse', 'Stop', 'PreToolUse']);
 });
 
 test('V10: doctor and the hook\'s own header describe the tower-off state as it is', () => {
   const tower = JSON.parse(cli(['doctor', '--json']).out).checks.find((c) => c.name === 'Tower');
   assert.match(tower.detail, /^not running — /);
-  assert.doesNotMatch(tower.detail, /only observe/);
-  assert.ok(tower.detail.includes('first prompt') && tower.detail.includes('directives and the gate'), tower.detail);
+  // D105: with no tower the hooks put nothing into a session — not its first prompt, not a pinned goal.
+  assert.doesNotMatch(tower.detail, /only observe|first prompt|remind/);
+  assert.match(tower.detail, /hooks record telemetry only/);
+  assert.match(tower.detail, /the north star, directives and the gate do nothing until you start it/);
   const header = fs.readFileSync(path.join(ROOT, 'src', 'hooks', 'hook.js'), 'utf8').split('\nimport ')[0].replace(/\n\/\/ ?/g, ' ');
-  assert.doesNotMatch(header, /only observe/);
-  assert.ok(header.includes('first prompt') && /directives and the gate do nothing/i.test(header), header);
+  assert.doesNotMatch(header, /only observe|first prompt/);
+  assert.match(header, /record telemetry and nothing else/);
+  assert.match(header, /the north star, directives and the gate do nothing/i);
 });
 
 // ── V11: the skill says what the hook says ──────────────────────────────────────────────────────

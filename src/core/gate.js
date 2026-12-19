@@ -2,6 +2,7 @@
 // A list of known-dangerous spellings, not a sandbox — anything not listed passes.
 // Rules read a command's real words (argv), never its text: `git push "--force"` is a force push,
 // `git commit -m "git push --force"` is not.
+import { isGatedTool } from './hooktools.js';
 import { splitCommand, splitReadings, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, quotedWords, readAs, stepped, holds, substituted, cutFrom, CMD_REMOVERS, switchValue } from './shell.js';
 
 const set = (names) => new Set(names.split(' '));
@@ -1206,15 +1207,8 @@ const MCP_RULE = { id: 'mcp-destructive', why: 'The name of this tool says it de
 
 export const GATE_RULE_IDS = [...new Set(SHELL_RULES.map((r) => r.id)), MCP_RULE.id];
 
-/**
- * The tools the gate sees (D88): the two shells, agent and workflow starts, and MCP tools — whole names, as the anchored
- * PreToolUse matcher in hooks/hooks.json names them. The two must stay one pair (test/unit/hooks-manifest.test.js): that
- * matcher also hands the hook the question and plan tools, which are never the gate's, whatever a policy rule names. File
- * edits and web requests are not seen: Claude Code's permission mode decides those.
- */
-const GATED_TOOL = /^(?:Bash|PowerShell|Agent|Workflow)$|^mcp__/;
-/** @param {unknown} name a tool name @returns {boolean} */
-export const isGatedTool = (name) => typeof name === 'string' && GATED_TOOL.test(name);
+// The tools the gate sees (D88), said once in the hook's leaf (src/core/hooktools.js) and re-exported here.
+export { isGatedTool };
 
 /**
  * Total over anything a policy file or a hook payload can hold: malformed parts are ignored, never thrown on. A tool the

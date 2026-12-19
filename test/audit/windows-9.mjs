@@ -8,7 +8,8 @@
 // (`node -r …`) whose dns.lookup answers "localhost" with a second loopback address — ::1 when this
 // machine has IPv6 loopback, otherwise 127.0.0.2 (all of 127/8 is loopback on Linux). Everything
 // else is the checkout's own command line: `centaur tower --host localhost --port 0`, then
-// `centaur hook PostToolBatch` and `centaur hook PreToolUse` as Claude Code would start them.
+// `centaur hook PostToolBatch` (on 0.5.3 and later, a `centaur hook PreToolUse` the gate lets pass: the checkout's own
+// mid-turn point, read from its hooks.json) and `centaur hook PreToolUse` as Claude Code would start them.
 // The human's side (queue a directive, be "watching", deny the request) goes through the tower's
 // HTTP API at whatever address it listens on, with the Host a browser on the printed link sends.
 //
@@ -27,6 +28,17 @@ import { pathToFileURL } from 'node:url';
 
 const root = path.resolve(process.argv[2] ?? '');
 const bin = path.join(root, 'bin', 'centaur.js');
+/**
+ * The checkout's own mid-turn hook point for directives, as its hooks.json registers it: the end of a tool batch on
+ * checkouts that register PostToolBatch (up to 0.5.2), else a tool call the gate lets pass (0.5.3 on).
+ */
+const midTurnHook = () => {
+  let events = [];
+  try { events = Object.keys(JSON.parse(fs.readFileSync(path.join(root, 'hooks', 'hooks.json'), 'utf8')).hooks ?? {}); } catch { /* read as a checkout without it */ }
+  return events.includes('PostToolBatch') || !events.length
+    ? ['PostToolBatch', { tool_calls: [{ tool_use_id: 'toolu_ledger_mid', tool_name: 'Bash' }] }]
+    : ['PreToolUse', { tool_name: 'Bash', tool_use_id: 'toolu_ledger_mid', tool_input: { command: 'npm test' } }];
+};
 let tmp = null;
 const children = new Set();
 const done = (verdict, text) => {
@@ -148,7 +160,7 @@ try {
       const mark = `stop and report (ledger ${trials})`;
       const queued = await api(at, port, token, 'POST', `sessions/${SID}/directives`, { text: mark });
       if (queued.status !== 201) throw new Error(`queueing a directive answered ${queued.status}`);
-      const batch = await hook('PostToolBatch', { tool_calls: [] });
+      const batch = await hook(...midTurnHook());
       const delivered = batch.out.includes(mark);
 
       // The human is watching; a gated call has to wait for them, and their "deny" has to come back.

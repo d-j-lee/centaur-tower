@@ -92,17 +92,84 @@ test('Stop runs two hooks: the Stop hook as it was, then the wake waiter in the 
   assert.deepEqual(waiter.args.slice(3), ['--hard', String(waiter.timeout), '--after', 'Stop']);
 });
 
-test('no other event starts a waiter, and no other hook runs in the background', () => {
+test('no other event starts a waiter, and only the async groups below run in the background', () => {
   for (const [event, groups] of Object.entries(manifest)) {
     for (const group of groups) {
       for (const h of group.hooks) {
         if (event === 'Stop' && isWaiter(h)) continue;
         assert.ok(!isWaiter(h), `${event} starts no waiter`);
-        assert.equal(h.asyncRewake, undefined, `${event}: in the foreground`);
-        assert.equal(h.async, undefined, `${event}: in the foreground`);
+        assert.equal(h.asyncRewake, undefined, `${event}: no rewake`);
+        if (h.async !== undefined) assert.equal(h.async, true, `${event}: async is true or absent`);
       }
     }
   }
+});
+
+// Which handlers run in the background (D103; hooks.md "Run hooks in the background", document grade): an async hook
+// decides nothing, its additionalContext and systemMessage reach Claude only on the next turn and are never shown, and
+// Claude Code writes its terminalSequence for no background hook (hooks.md "terminalSequence"). So async only where the
+// hook's answer is nothing: SessionStart other than a compaction or a resume, and SessionEnd where the process lives on.
+/** The handlers that run in the background, as `<event> <matcher>`. */
+const asyncGroups = () => Object.entries(manifest).flatMap(([event, groups]) => groups.filter((g) => g.hooks.some((h) => h.async === true)).map((g) => `${event} ${g.matcher ?? '*'}`));
+/** The groups of an event a value (a source, a reason) reaches, as Claude Code picks them (hooks.md "Matcher patterns"). */
+const reached = (event, value) => manifest[event].filter((g) => g.matcher === undefined || g.matcher === '' || g.matcher === '*' || matchesValue(g.matcher, value));
+/** hooks.md: letters, digits, `_`, `-`, spaces, `,` and `|` only is a list of exact values; anything else an unanchored regular expression. */
+const matchesValue = (matcher, value) => (/^[A-Za-z0-9_\-, |]*$/.test(matcher) ? matcher.split(/[|,]/).map((s) => s.trim()).includes(value) : new RegExp(matcher).test(value));
+const isAsync = (g) => g.hooks.every((h) => h.async === true);
+
+test('PostToolBatch is not registered: it spawned a hook after every tool batch, and its duties moved (D103)', () => {
+  assert.equal(manifest.PostToolBatch, undefined);
+});
+
+test('exactly two groups run in the background: SessionStart but compact and resume, SessionEnd at clear and resume', () => {
+  assert.deepEqual(asyncGroups(), ['SessionStart ^(?!(?:compact|resume)$)', 'SessionEnd clear|resume']);
+  for (const [event, groups] of Object.entries(manifest)) for (const g of groups) assert.ok(g.hooks.every((h) => h.async === true) || g.hooks.every((h) => h.async === undefined), `${event}: a group is all in the background or none of it`);
+});
+
+test('SessionStart: each source reaches one group — compact and resume the foreground one (they hand the north star), every other source the background one', () => {
+  assert.equal(manifest.SessionStart.length, 2);
+  for (const g of manifest.SessionStart) {
+    assert.equal(g.hooks.length, 1);
+    assert.deepEqual([g.hooks[0].type, g.hooks[0].command, g.hooks[0].args, g.hooks[0].timeout], ['command', 'node', ['${CLAUDE_PLUGIN_ROOT}/bin/centaur.js', 'hook', 'SessionStart'], 10]);
+  }
+  for (const source of ['compact', 'resume']) {
+    const groups = reached('SessionStart', source);
+    assert.equal(groups.length, 1, source);
+    assert.equal(isAsync(groups[0]), false, `${source}: in the foreground, so its context reaches the first prompt`);
+  }
+  // Every source hooks.md lists, a source Claude Code may add later, and none at all.
+  for (const source of ['startup', 'clear', 'fork', 'something_new', 'compactx', 'xresume', '']) {
+    const groups = reached('SessionStart', source);
+    assert.equal(groups.length, 1, JSON.stringify(source));
+    assert.equal(isAsync(groups[0]), true, `${JSON.stringify(source)}: in the background`);
+  }
+});
+
+test('SessionEnd: clear and resume in the background (the process lives on), every other reason in the foreground (exit: the tab ring is cleared)', () => {
+  assert.equal(manifest.SessionEnd.length, 2);
+  for (const g of manifest.SessionEnd) {
+    assert.equal(g.hooks.length, 1);
+    assert.deepEqual([g.hooks[0].type, g.hooks[0].command, g.hooks[0].args, g.hooks[0].timeout], ['command', 'node', ['${CLAUDE_PLUGIN_ROOT}/bin/centaur.js', 'hook', 'SessionEnd'], 2]);
+  }
+  for (const reason of ['clear', 'resume']) {
+    const groups = reached('SessionEnd', reason);
+    assert.equal(groups.length, 1, reason);
+    assert.equal(isAsync(groups[0]), true, `${reason}: in the background`);
+  }
+  for (const reason of ['logout', 'prompt_input_exit', 'other', 'something_new', '']) {
+    const groups = reached('SessionEnd', reason);
+    assert.equal(groups.length, 1, JSON.stringify(reason));
+    assert.equal(isAsync(groups[0]), false, `${JSON.stringify(reason)}: in the foreground`);
+  }
+});
+
+test('no handler that answers with context, a decision or the tab ring runs in the background', () => {
+  // The events whose answer the hook gives in full or in part: context or a decision (the gate, a stop, a directive, an
+  // answer, the north star), or the tab ring (terminalSequence, never written for a background hook).
+  for (const event of ['UserPromptSubmit', 'PreToolUse', 'PermissionRequest', 'Stop', 'PreCompact', 'Notification', 'Interrupt', 'StopFailure']) {
+    for (const g of manifest[event] ?? []) for (const h of g.hooks) assert.equal(h.async, undefined, `${event} stays in the foreground`);
+  }
+  for (const source of ['compact', 'resume']) for (const g of reached('SessionStart', source)) assert.equal(isAsync(g), false, `SessionStart ${source}`);
 });
 
 test('every hook is the plugin\'s own exec-form command, named for its event, with a timeout', () => {

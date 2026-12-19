@@ -294,10 +294,10 @@ test('a stop that denied the approval request waiting for the session, then fift
 
 // ── the tab ring of an answer that ends the turn ─────────────────────────────────────────────────────────────────────
 
-test('the tab ring: an answer that ends the turn (continue:false, or a permission check\'s denial with interrupt) clears it — at a tool batch\'s end, a tool call and a permission check — never the busy ring (Windows Terminal)', () => {
+test('the tab ring: an answer that ends the turn (continue:false, or a permission check\'s denial with interrupt) clears it — at a tool call, a permission check and a Stop — never the busy ring (Windows Terminal)', () => {
   const WT = { WT_SESSION: 'x' };
   const input = { session_id: '77777777-aaaa-4bbb-8ccc-000000000007' };
-  for (const event of ['PostToolBatch', 'PreToolUse', 'Stop']) {
+  for (const event of ['PreToolUse', 'Stop']) {
     const out = withSignals(stopOutput(event), { ...input, hook_event_name: event }, event, WT, DEFAULT_CONFIG);
     assert.equal(out.continue, false, event);
     assert.equal(out.terminalSequence, RING.clear, `${event}: the turn ends here`);
@@ -310,12 +310,11 @@ test('the tab ring: an answer that ends the turn (continue:false, or a permissio
   assert.equal(withSignals(deny, { ...input, hook_event_name: 'PermissionRequest' }, 'PermissionRequest', WT, DEFAULT_CONFIG).terminalSequence, undefined);
   assert.equal(withSignals({ hookSpecificOutput: { ...deny.hookSpecificOutput, decision: { behavior: 'deny', message: 'no', interrupt: false } } }, { ...input, hook_event_name: 'PermissionRequest' }, 'PermissionRequest', WT, DEFAULT_CONFIG).terminalSequence, undefined);
   assert.equal(withSignals(stopOutput('PermissionRequest'), { ...input, agent_id: 'a1', hook_event_name: 'PermissionRequest' }, 'PermissionRequest', WT, DEFAULT_CONFIG).terminalSequence, undefined, 'a subagent\'s: no ring');
-  // Not a stop: a tool batch's end goes on working, a tool call says nothing, a subagent's stop moves no ring.
-  assert.equal(withSignals(null, { ...input, hook_event_name: 'PostToolBatch' }, 'PostToolBatch', WT, DEFAULT_CONFIG).terminalSequence, RING.busy);
-  assert.equal(withSignals(null, { ...input, hook_event_name: 'PreToolUse' }, 'PreToolUse', WT, DEFAULT_CONFIG), null);
-  assert.equal(withSignals(stopOutput('PostToolBatch'), { ...input, agent_id: 'a1', hook_event_name: 'PostToolBatch' }, 'PostToolBatch', WT, DEFAULT_CONFIG).terminalSequence, undefined);
+  // Not a stop: a main-session tool call that passes goes on working (D103), a subagent's stop moves no ring.
+  assert.equal(withSignals(null, { ...input, hook_event_name: 'PreToolUse' }, 'PreToolUse', WT, DEFAULT_CONFIG).terminalSequence, RING.busy);
+  assert.equal(withSignals(stopOutput('PreToolUse'), { ...input, agent_id: 'a1', hook_event_name: 'PreToolUse' }, 'PreToolUse', WT, DEFAULT_CONFIG).terminalSequence, undefined);
   // Off by policy, or outside Windows Terminal: no ring, stop or not.
-  assert.equal(withSignals(stopOutput('PostToolBatch'), { ...input, hook_event_name: 'PostToolBatch' }, 'PostToolBatch', {}, DEFAULT_CONFIG).terminalSequence, undefined);
+  assert.equal(withSignals(stopOutput('PreToolUse'), { ...input, hook_event_name: 'PreToolUse' }, 'PreToolUse', {}, DEFAULT_CONFIG).terminalSequence, undefined);
   assert.equal(withSignals(stopOutput('PreToolUse'), { ...input, hook_event_name: 'PreToolUse' }, 'PreToolUse', WT, { ...DEFAULT_CONFIG, terminal: { progress: 'off' } }).terminalSequence, undefined);
 });
 

@@ -202,7 +202,7 @@ test('the strip: ■ while a stop stands (the row\'s armed or applied); ✎n say
   }
   setLang('ko');
   const hooked = directiveFlag(S('working', 'busy', { directivesPending: 2 }), NOW);
-  assert.deepEqual(hooked, { cls: 'is-hold', title: `${t('flag.directive', { n: 2 })} · ${t('dl.s.batch')}` });
+  assert.deepEqual(hooked, { cls: 'is-hold', title: `${t('flag.directive', { n: 2 })} · ${t('dl.s.point')}` });
   const bare = directiveFlag(S('working', 'busy', { hooked: false, directivesPending: 1 }), NOW);
   assert.deepEqual(bare, { cls: 'is-alarm', title: `${t('flag.directive', { n: 1 })} · ${t('dl.s.nohook')}` });
   assert.equal(directiveFlag(S('your_turn', 'turn_done', { directivesPending: 1, alive: true }), NOW).title, `${t('flag.directive', { n: 1 })} · ${t('dl.s.prompt')}`);

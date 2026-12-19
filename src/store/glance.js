@@ -16,7 +16,8 @@ const GLANCE_STALE_MS = 15_000;
 const GLANCE_GONE_MS = 60_000;
 /** While nothing changes, the file's time is moved this often, so readers see the writer is still there. */
 const TOUCH_MS = 5_000;
-const MAX_SESSIONS = 200;
+/** How many sessions the glance carries, at most: the tower reads faces for these only (src/cli/tower.js glanceFileWithFaces). */
+export const MAX_SESSIONS = 200;
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
 

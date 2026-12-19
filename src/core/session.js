@@ -6,8 +6,9 @@ import { keptId, sealOf, sealed } from './redact.js';
 import { namesLargeWindow } from './metrics.js';
 import { tailOpenOf } from './status.js';
 import { VERIFYING, analyzeCommand, changedAfter, checkOf } from './shell.js';
-import { asText, clip, countLines, firstLine, headline, isScratchPath, relPath, resolveDots } from './text.js';
+import { asText, clip, countLines, firstLine, headline, isScratchPath, own, relPath, resolveDots } from './text.js';
 import { AGENT_TOOLS, EDIT_TOOLS, FILE_TOOLS, SHELL_TOOLS, checkOutput, describeTool, filePathOf, isObj, toolClass } from './tools.js';
+import { runsPreToolUse } from './hookpoints.js';
 
 const TEXT_KEEP = 4000;
 const EVENT_KEEP = 300;           // a Monitor event, as it is shown
@@ -57,7 +58,10 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     lastAssistantTs: null,    // when the main transcript's last assistant record was written: Claude Code runs the status line after one (GROUND-TRUTH §5)
     errors: 0, firstError: null,   // records the reducer could not digest (see ingestLine), and the first reason
     events: [],
-    counts: { prompts: 0, assistant: 0, tools: 0, toolErrors: 0, edits: 0, thinkingMs: 0, compactions: 0, meta: 0, interrupts: 0, sidechain: 0, wakes: 0 },
+    // hookPoints: the model messages that held a call Centaur's PreToolUse hook runs for (src/core/hookpoints.js) — the
+    // hook points a turn passed, as a stop reads them (src/store/index.js unreached, D85); hookPointMsg: the last one counted.
+    counts: { prompts: 0, assistant: 0, tools: 0, toolErrors: 0, edits: 0, thinkingMs: 0, compactions: 0, meta: 0, interrupts: 0, sidechain: 0, wakes: 0, hookPoints: 0 },
+    hookPointMsg: null,
     usage: { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, context: 0, contextPeak: 0, messages: 0 },
     usageByMsg: new Map(),
     tools: {},
@@ -175,7 +179,8 @@ const seal = (s, value) => sealed(asText(value), s.mask);
  */
 const AGENT_ID = /agentId: ([a-zA-Z0-9]+)/;
 function agentIdIn(s, written, shownText) {
-  const id = AGENT_ID.exec(written)?.[1];
+  // A capture of the agent's whole report: kept as a string of its own, not as a pointer into the report (D109).
+  const id = own(AGENT_ID.exec(written)?.[1] ?? '');
   if (!id) return null;
   return s.mask && AGENT_ID.exec(shownText)?.[1] !== id ? sealOf(id) : seal(s, id);
 }
@@ -473,7 +478,8 @@ function onToolResult(s, rec, result) {
   const a = s.agentByTool.get(result.id);
   if (a) {
     // readId: the id as the unmasked model reads it — what its notice and its transcript are matched by (never shown).
-    a.readId = clip(asText(st.agentId), WORD_KEEP) || (AGENT_ID.exec(result.text)?.[1] ?? null);
+    // The id read from the result's text is a capture of that text: clip() makes it a string of its own (D109).
+    a.readId = clip(asText(st.agentId), WORD_KEEP) || clip(AGENT_ID.exec(asText(result.text))?.[1], WORD_KEEP) || null;
     a.agentId = kept(s, st.agentId, WORD_KEEP) || agentIdIn(s, result.text, text);
     a.status = result.error ? 'failed' : (kept(s, st.status, WORD_KEEP) || 'completed');
     a.endTs = a.status === 'async_launched' ? null : rec.ts;
@@ -534,6 +540,12 @@ function onAssistant(s, rec) {
     } else if (b.type === 'thinking') {
       s.events.push({ k: 'H', l: rec.line, t: rec.ts ?? s.lastTs, ms: rec.thinkingMs });
     } else if (b.type === 'tool_use') onToolUse(s, rec, b);
+  }
+  // A message that held a call our PreToolUse runs for passed a hook point, once however many of its records or calls
+  // say so: a message's records come one after another. Counted as its usage is (a message Claude Code wrote itself has none).
+  if (rec.msgId && !rec.synthetic && rec.msgId !== s.hookPointMsg && rec.blocks.some((b) => b.type === 'tool_use' && runsPreToolUse(b.name))) {
+    s.counts.hookPoints += 1;
+    s.hookPointMsg = rec.msgId;
   }
   // rateLimited: the response is the API's refusal for a rate limit (s.rateLimit says which): the turn waits for it to lift.
   s.last = { kind: 'assistant', ts: rec.ts ?? s.lastTs, stop: rec.stop, line: rec.line, apiError: rec.apiError === true, ...(rec.rateLimit ? { rateLimited: true } : {}) };
@@ -699,9 +711,8 @@ export function apply(s, rec) {
   // The first record of the conversation's chain: does the file hold the record it follows? (GROUND-TRUTH §2)
   if (s.chainHead === null && rec.uuid !== null) s.chainHead = typeof rec.parent === 'string' ? 'orphan' : 'root';
   const t = rec.ts ?? s.lastTs;
-  // What this record says of a slash command still pending (slashAfter, the rule the hook's watchHead reads by too): it
-  // ran locally, or the conversation went on past it and it stands as the human's prompt. A local_command record is
-  // its own case below: it also says which command ran.
+  // What this record says of a slash command still pending (slashAfter): it ran locally, or the conversation went on past
+  // it and it stands as the human's prompt. A local_command record is its own case below: it also says which command ran.
   const after = s.slash ? slashAfter(rec) : null;
   if (after === 'local' && rec.kind !== 'local_command') markLocal(s);
   else if (after === 'sent') s.slash = null;

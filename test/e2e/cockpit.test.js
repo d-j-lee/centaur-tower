@@ -1,11 +1,12 @@
 // End-to-end: `centaur cockpit --demo` in a real pseudo-terminal, driven key by key as a person would, with the real
-// hooks (`centaur hook PreToolUse`, `centaur hook PostToolBatch`) standing in for a Claude Code session. Linux only: the
+// hook (`centaur hook PreToolUse`) standing in for a Claude Code session. Linux only: the
 // terminal is opened by Python's `pty` module, and what the program writes is read back through xterm.js headless (the
 // terminal of VS Code), whose answers (cursor reports, DECRPM) go back to the program as a terminal's would.
 //   1. a gated command waits → the footer and the fleet show it → v, a, the code → the hook is let through and the
 //      session leaves needs-you;
-//   2. a directive written in the cockpit is queued → shown pending → delivered at the session's next tool batch (the
-//      hook hands it over; the test then writes the attachment Claude Code writes, and the tower sees the mark in it);
+//   2. a directive written in the cockpit is queued → shown pending → delivered at the session's next tool call that
+//      passes (the hook hands it over; the test then writes the attachment Claude Code writes, and the tower sees the
+//      mark in it);
 //   3. an overlay opens over the stream and closes with the stream whole, what came meanwhile after it;
 //   4. q and its code end the cockpit, the tower with it, and leave the terminal as it was.
 import test from 'node:test';
@@ -205,7 +206,7 @@ test('the cockpit on a real terminal: an approval allowed, a directive queued an
       // ("외 n" — how much room is left depends on the waits' ages drawn before it).
       await tty.until(() => { const g = glyph(); return g === null ? /외 \d+/.test(foot().b) : g !== '⚑'; }, `${label} out of needs-you`);
 
-      // ── 2. a directive: written, sent with its code, shown pending, delivered at the session's next tool batch
+      // ── 2. a directive: written, sent with its code, shown pending, delivered at the session's next tool call that passes
       await sleep(1100);
       tty.type(badge);
       await tty.until(() => foot().c.startsWith(`▶${badge} ${label}`), `the focus on ${label}`);
@@ -226,15 +227,16 @@ test('the cockpit on a real terminal: an approval allowed, a directive queued an
       await sleep(1100);
       tty.type('?');
       await tty.until(() => tty.alternate(), 'the help overlay');
-      const batch = await hook('PostToolBatch', { ...input, tool_calls: [{ tool_use_id: 'toolu_e2e_2' }] }, hookEnv);
+      const batch = await hook('PreToolUse', { ...input, tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_use_id: 'toolu_e2e_2' }, hookEnv);
       assert.equal(batch.code, 0);
       assert.ok(batch.out.includes(DIRECTIVE) && batch.out.includes('[centaur:directive:'), `the hook handed the directive to the session: ${batch.out}`);
-      // What Claude Code then writes in the transcript (GROUND-TRUTH §3, measured): the context as a `hook_additional_context`
-      // attachment of the PostToolBatch hook. The tower sees the directive's mark there: delivered.
+      // What Claude Code then writes in the transcript: the context as a `hook_additional_context` attachment of the hook
+      // (GROUND-TRUTH §3, measured for PostToolBatch; for PreToolUse the same shape is assumed). The tower sees the
+      // directive's mark there: delivered.
       const context = JSON.parse(batch.out).hookSpecificOutput.additionalContext;
       fs.appendFileSync(transcript, `${JSON.stringify({
         type: 'attachment', uuid: randomUUID(), parentUuid: null, isSidechain: false, sessionId: s.id, cwd: s.cwd, timestamp: new Date().toISOString(),
-        attachment: { type: 'hook_additional_context', hookEvent: 'PostToolBatch', hookName: 'PostToolBatch', toolUseID: 'toolu_e2e_2', content: [context] },
+        attachment: { type: 'hook_additional_context', hookEvent: 'PreToolUse', hookName: 'PreToolUse:Bash', toolUseID: 'toolu_e2e_2', content: [context] },
       })}\n`);
       await sleep(1500);
       tty.type('\u001b');

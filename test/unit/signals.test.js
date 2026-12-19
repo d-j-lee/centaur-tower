@@ -6,10 +6,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { fake, tmpDir, T0 } from '../helpers.js';
+import { fake, load, tmpDir, T0 } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { sequenceFor, allowListed, ringApplies, RING } from '../../src/hooks/signals.js';
-import { handleHook, withSignals, firstHumanPrompt } from '../../src/hooks/hook.js';
+import { handleHook, withSignals } from '../../src/hooks/hook.js';
+import { northStarOf } from '../../src/core/northstar.js';
 import { State, DEFAULT_CONFIG } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
@@ -28,7 +29,15 @@ test('sequenceFor: the table of event, input, terminal and policy', () => {
   const rows = [
     // event, input, env, policy, answer → ring
     ['UserPromptSubmit', {}, WT, AUTO, null, 'busy'],
-    ['PostToolBatch', {}, WT, AUTO, null, 'busy'],
+    // A main-session tool call that passes says the session works again (after a permission prompt it is "needs" until
+    // then), what a tool batch's end said up to 0.5.2 (D103). A decision for the terminal or a denial moves nothing.
+    ['PreToolUse', { tool_name: 'Bash' }, WT, AUTO, null, 'busy'],
+    ['PreToolUse', { tool_name: 'Bash' }, WT, AUTO, { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: 'x' } }, 'busy'],
+    ['PreToolUse', { tool_name: 'Bash' }, WT, AUTO, { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'x' } }, 'busy'],
+    ['PreToolUse', { tool_name: 'Bash' }, WT, AUTO, { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'x' } }, null],
+    ['PreToolUse', { tool_name: 'Bash', agent_id: 'a1' }, WT, AUTO, null, null],
+    // PostToolBatch is no longer registered: a hook still handed it moves nothing.
+    ['PostToolBatch', {}, WT, AUTO, null, null],
     ['Stop', {}, WT, AUTO, { decision: 'block', reason: 'x' }, 'busy'],
     ['Stop', {}, WT, AUTO, null, 'clear'],
     ['Stop', { stop_hook_active: true }, WT, AUTO, null, 'clear'],
@@ -38,6 +47,11 @@ test('sequenceFor: the table of event, input, terminal and policy', () => {
     ['Notification', { notification_type: 'auth_success' }, WT, AUTO, null, null],
     ['Notification', {}, WT, AUTO, null, null],
     ['SessionEnd', { reason: 'other' }, WT, AUTO, null, 'clear'],
+    ['SessionEnd', { reason: 'logout' }, WT, AUTO, null, 'clear'],
+    ['SessionEnd', { reason: 'prompt_input_exit' }, WT, AUTO, null, 'clear'],
+    // At /clear and /resume the hook runs in the background (hooks/hooks.json), where Claude Code writes no sequence.
+    ['SessionEnd', { reason: 'clear' }, WT, AUTO, null, null],
+    ['SessionEnd', { reason: 'resume' }, WT, AUTO, null, null],
     // A turn that ended on an API error ends as a turn: the tab stops spinning, as at a Stop.
     ['StopFailure', { error: 'rate_limit' }, WT, AUTO, null, 'clear'],
     ['StopFailure', { error: 'server_error', agent_id: 'a1' }, WT, AUTO, null, null],
@@ -213,6 +227,31 @@ async function towerEnv(t) {
   return { home, state, desk };
 }
 
+test('a hook that runs in the background answers nothing: every source and reason hooks.json runs async prints nothing, with a tower, a pinned goal and every reminder on (D103)', async (t) => {
+  // hooks.md "Run hooks in the background": an async hook's additionalContext and systemMessage reach Claude only on the
+  // next turn and are never shown, its decisions do nothing, and its terminalSequence is not written. So it must have none.
+  const e = await towerEnv(t);
+  fs.writeFileSync(path.join(e.home, 'config.json'), JSON.stringify({ northStar: { everyPrompts: 1, onCompact: true, onResume: true } }));
+  e.desk.setNorthStar(SID, 'API 호환 유지가 최우선');
+  e.desk.queueDirective(SID, '테스트부터 돌려줘');
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks;
+  const field = { SessionStart: 'source', SessionEnd: 'reason' };
+  const listed = { SessionStart: ['startup', 'resume', 'clear', 'compact', 'fork'], SessionEnd: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other'] };
+  const seen = [];
+  for (const [event, groups] of Object.entries(manifest)) {
+    for (const g of groups) {
+      if (!g.hooks.some((h) => h.async === true)) continue;
+      assert.ok(field[event], `${event}: a background group this test knows how to run`);
+      for (const value of listed[event].filter((v) => new RegExp(/^[A-Za-z0-9_|]*$/.test(g.matcher) ? `^(?:${g.matcher})$` : g.matcher).test(v))) {
+        const r = await hook(event, { session_id: SID, hook_event_name: event, cwd: '/work/app', [field[event]]: value }, { CENTAUR_HOME: e.home, ...WT });
+        assert.deepEqual([r.status, r.out], [0, ''], `${event} ${value}: ${r.err}`);
+        seen.push(`${event} ${value}`);
+      }
+    }
+  }
+  assert.deepEqual(seen, ['SessionStart startup', 'SessionStart clear', 'SessionStart fork', 'SessionEnd clear', 'SessionEnd resume']);
+});
+
 test('hook decisions are identical with and without glance.json', async (t) => {
   const e = await towerEnv(t);
   e.desk.queueDirective(SID, '테스트를 먼저 돌려');
@@ -246,14 +285,8 @@ test('hook decisions are identical with and without glance.json', async (t) => {
   assert.ok(!JSON.stringify(withGlance).includes('"allow"'), 'nothing reads the planted word');
 });
 
-test('the hook falls back on the north star the index shows: the first prompt that says what the work is', () => {
-  const transcript = (f) => {
-    const root = tmpDir('centaur-claude-');
-    writeTree(root, [f]);
-    const rel = fs.readdirSync(path.join(root, 'projects'), { recursive: true }).find((p) => String(p).endsWith(`${SID}.jsonl`));
-    return path.join(root, 'projects', String(rel));
-  };
+test('the north star the index shows when nothing is pinned is the first prompt that says what the work is (shown, never put back: D105)', () => {
   const f = fake({ id: SID, cwd: '/work/app' }).prompt('/review src').say('x').prompt('계속').say('y').prompt('결제 모듈의 반올림 오류를 고쳐줘').say('z');
-  assert.equal(firstHumanPrompt(transcript(f)), '결제 모듈의 반올림 오류를 고쳐줘');
-  assert.equal(firstHumanPrompt(transcript(fake({ id: SID, cwd: '/work/app' }).prompt('ok').say('x'))), null);
+  assert.equal(northStarOf(load(f).intents).text, '결제 모듈의 반올림 오류를 고쳐줘');
+  assert.equal(northStarOf(load(fake({ id: SID, cwd: '/work/app' }).prompt('ok').say('x')).intents), null);
 });

@@ -10,8 +10,8 @@
 import { DeskError, ReadOnlyError, ApprovalLimitError, WHEN, CLAIM_BUDGET } from '../../store/desk.js';
 import { ORIGINS } from '../../store/notes.js';
 import { releaseFor } from '../../core/release.js';
-import { northStarOf, reinjected, NORTH_STAR_KEEP } from '../../core/northstar.js';
 import { versionAtLeast } from '../../core/version.js';
+import { DEFAULT_CONFIG } from '../../store/state.js';
 import { handOver } from './wake.js';
 
 const MAX_DIRECTIVE = 4000;
@@ -21,10 +21,15 @@ const MAX_COMMAND = 60_000;
 const MAX_SEGMENT = 4000;
 const MAX_APPROVAL_BODY = 256 * 1024;
 const MAX_GATE_SEC = 600;
-// The hook events that ask for context. `via` ends up in the UI, so nothing else is stored.
+// The hook events that ask for context. `via` ends up in the UI, so nothing else is stored. PostToolBatch is registered by
+// hooks up to 0.5.2 only, and still taken from them (D103).
 const CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'PostToolBatch', 'Stop', 'SessionStart', 'PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
 // The points that only ask whether to stop or report a turn's end: no directive is handed out at them (the claim table).
-const NO_CLAIM = new Set(['PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
+// A main-session tool call (PreToolUse) is not one of them: the hook asks for now items there on a call that passes, as a
+// 0.5.2 hook did at a tool batch's end (MID_TURN).
+const NO_CLAIM = new Set(['PermissionRequest', 'StopFailure', 'Interrupt']);
+/** The mid-turn points, switched by directives.midTurn: a tool call that passes (0.5.3 hooks), a tool batch's end (0.5.2). */
+const MID_TURN = new Set(['PreToolUse', 'PostToolBatch']);
 /**
  * A turn's end a hook reports (`ended.by`), the point it reports it at, and the words an Interrupt may add
  * (hooks.md "Interrupt", document grade): anything else ends nothing (D85, D86).
@@ -345,36 +350,28 @@ const endOf = (value) => (value === true || value === false ? value : null);
 const grantsOf = (value) => (value === true || value === false ? value : null);
 
 /**
- * The north star a hook re-injects (D18). Only a pin the human set or confirmed in this run is theirs. Otherwise it is
- * the session's own first request as the index reads it from the whole transcript (northStarOf, the rule the deck shows),
- * said to be that and nothing more: `source: 'first-prompt'`, and `afterCompaction` when the transcript starts after a
- * compaction, so that its first request is not the session's. It comes from the transcript, not from a file in the state
- * directory, so it is no one's word but the session's (D6). Null when no prompt states the work: the hook then reads the
- * transcript itself.
- * `tellsSource`: the hook reports its version (x-centaur-hook-version), so it reads `source`. A hook from before that
- * calls whatever star it gets the human's pin, so it is given the pin only and finds the first request itself, as it
- * always did. The header decides nothing else: anything local can send it (D16).
- * The route takes no token, so while the tower can be reached beyond loopback (`ctx.loopback` false) it hands out no
- * first request: anyone who could reach it and name a session would read it. The hook then reads its own transcript (D61).
- * @returns {{text:string, source:'human', confirmed:true}|{text:string, source:'first-prompt', afterCompaction:boolean}|null}
+ * The north star a hook may put into a session (D105): only a pin the human set or confirmed in this run, which
+ * is theirs. Nothing else — never the session's own first request, whatever version the hook reports and wherever the
+ * tower can be reached: a pin read from disk that nobody confirmed is no one's word (D6), and the first request already
+ * sits in the session (and in its compaction summary). A hook of 0.5.2 or older that gets none reads its own transcript
+ * head instead, until the session reloads its plugins; its policy's three northStar keys switch that off too.
+ * @returns {{text:string, source:'human', confirmed:true, updatedAt:number}|null}
  */
-function northStarFor(ctx, id, tellsSource) {
+function northStarFor(ctx, id) {
   const pin = ctx.desk.northStar(id);
-  if (pin?.confirmed) return pin;
-  if (!tellsSource || ctx.loopback !== true) return null;
-  const session = ctx.index?.entries?.get?.(id)?.session;
-  const first = northStarOf(session?.intents);
-  return first ? { text: reinjected(first.text), source: 'first-prompt', afterCompaction: session.headLost === true } : null;
+  return pin?.confirmed ? pin : null;
 }
 
-/** The hook's words around a north star (src/hooks/hook.js northStarText, the longest origin) and the blank line after it. */
+/** The hook's words around a north star (src/hooks/hook.js northStarText) and the blank line after it, with room to spare. */
 const STAR_FRAME = 300;
+/** The room a hook of 0.5.2 or older fills from its own transcript read when the tower hands it no north star (cut to 1,500 characters). */
+const OLDER_HOOK_STAR = 1500;
 /**
  * The room the now items may take when a north star goes in the same context (UserPromptSubmit): the claim's budget less
- * the star and its frame. Without a star from the tower the hook reads the session's own from its transcript, cut to
- * NORTH_STAR_KEEP.
+ * the star and its frame. With no pin from the tower, the room an older hook's own star takes, so that its context too
+ * stays under Claude Code's 10,000 characters.
  */
-const budgetBeside = (star) => Math.max(0, CLAIM_BUDGET - (star ? star.text.length : NORTH_STAR_KEEP) - STAR_FRAME);
+const budgetBeside = (star) => Math.max(0, CLAIM_BUDGET - (star ? star.text.length : OLDER_HOOK_STAR) - STAR_FRAME);
 
 /** Whether the request says which version of the hooks sent it (src/hooks/hook.js pluginVersion). */
 const reportsVersion = (headers) => typeof headers?.['x-centaur-hook-version'] === 'string' && /^[0-9A-Za-z.+-]{1,40}$/.test(headers['x-centaur-hook-version']);
@@ -403,8 +400,9 @@ function endedOf(value, via) {
 function hookRoutes() {
   return [{
     // What a hook may collect at one of its points, in this order (D85): (1) whether to stop — `want.control` — taken at
-    // a tool call, a tool batch's end or a permission check, only read at a turn's end; (2) the turn's end it reports
-    // (`ended`), which ends a live stop; (3) the items it may hand out, none of them for a subagent and none over a stop
+    // a tool call, a tool batch's end (hooks up to 0.5.2) or a permission check, only read at a turn's end; (2) the turn's
+    // end it reports (`ended`), which ends a live stop; (3) the items it may hand out — now items at a tool call that
+    // passes, a tool batch's end and a prompt, a turn-end item at a Stop — none of them for a subagent and none over a stop
     // that was live at this point: at a Stop the first turn-end item is held as `stopped` instead, even for a hook that
     // asked for no control (an older one), and the release guard holds for a turn stopped since the human prompted.
     name: 'hook.context', method: 'POST', path: '/hook/context', scope: 'hook', actors: ['hook'], remote: true,
@@ -422,7 +420,7 @@ function hookRoutes() {
       const policy = (typeof ctx.policy === 'function' ? ctx.policy() : null) ?? ctx.state.config();
       const held = [];
       let directives = [];
-      const star = want.northStar ? northStarFor(ctx, id, reportsVersion(headers)) : null;
+      const star = want.northStar ? northStarFor(ctx, id) : null;
       // (0) The human's prompt while a stop is live: if the transcript now shows the main turn at rest, the turn it was
       // asked for is over though its end never reached the tower (an Esc on a Claude Code without the Interrupt hook, a
       // lost Stop report, no Stop after continue:false). It ends as the rest the index sees ends it, with noteStop's
@@ -446,7 +444,7 @@ function hookRoutes() {
       // human's next prompt that ended a stop a hook took carries the items that waited.
       const stopped = via === 'Stop' ? liveAtEnd : live();
       // The switches hold at the tower too: a hook from another version cannot get round them.
-      const off = (via === 'Stop' && policy.directives?.onStop === false) || (via === 'PostToolBatch' && policy.directives?.midTurn === false);
+      const off = (via === 'Stop' && policy.directives?.onStop === false) || (MID_TURN.has(via) && policy.directives?.midTurn === false);
       // `want.directives`: now items (and a turn-end item at Stop); `want.turnEnd` alone: a turn-end item only.
       const wantsNow = want.directives === true && !stopped;
       const wantsTurnEnd = via === 'Stop' && (want.directives === true || want.turnEnd === true);
@@ -503,7 +501,7 @@ function hookRoutes() {
       const sec = Number(body.timeoutSec);
       const request = {
         sessionId: body.sessionId, tool: str(body.tool, 200), command: str(body.command, MAX_COMMAND), segment: str(body.segment, MAX_SEGMENT), rule: str(body.rule, 100), why: str(body.why, 500),
-        cwd: str(body.cwd, 1000) || null, agentId: str(body.agentId, 200) || null, timeoutSec: Number.isFinite(sec) && sec > 0 ? Math.min(MAX_GATE_SEC, Math.max(1, sec)) : 120,
+        cwd: str(body.cwd, 1000) || null, agentId: str(body.agentId, 200) || null, timeoutSec: Number.isFinite(sec) && sec > 0 ? Math.min(MAX_GATE_SEC, Math.max(1, sec)) : DEFAULT_CONFIG.gate.timeoutSec,
         grants: grantsOf(body.grants),
         // The tool input's hash as the hook took it: what tells a permission check of the same call that follows an allow
         // here (`again`, D91). The desk keeps only a hash's form; an older hook sends none.

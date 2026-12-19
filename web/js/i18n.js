@@ -43,7 +43,7 @@ const KO = {
   'empty.h': '아직 보이는 세션이 없습니다',
   'act.open': '열기', 'act.allow': '허용', 'act.deny': '거부', 'act.seen': '확인함으로 표시', 'act.copy': '재개 명령 복사', 'act.copied': '복사됨', 'act.back': '← 목록',
   'act.send': '지시 남기기', 'act.cancel': '취소', 'act.edit': '고치기', 'act.save': '저장', 'act.raw': '원본', 'act.more': '더 보기', 'act.less': '접기', 'act.close': '닫기',
-  'deck.north': '북극성', 'deck.north.first': '첫 프롬프트에서 가져옴', 'deck.north.human': '직접 고정함', 'deck.north.tip': '이 세션이 끝까지 붙들어야 할 의도입니다. 훅이 설치돼 있으면 주기적으로 세션에 다시 주입됩니다.',
+  'deck.north': '북극성', 'deck.north.first': '첫 프롬프트에서 가져옴', 'deck.north.human': '직접 고정함', 'deck.north.tip': '이 세션이 붙들어야 할 의도입니다. 첫 프롬프트에서 가져온 것은 보여 주기만 합니다. 정책 northStar를 켜면 관제탑이 떠 있는 동안 여기서 고정한 글만, 켠 때에(압축 뒤 · 재개 뒤 · 정해 둔 프롬프트마다) 사실로 세션에 넣고 그때마다 알립니다.',
   'deck.since': '{t}째', 'deck.ago': '{t} 전', 'deck.justNow': '방금',
   'g.context': '컨텍스트', 'g.context.of': '{used} / {window} (창 크기 가정)', 'g.context.exact': '{used} / {window}', 'g.context.measured': '창 {window} · Claude Code가 잰 사용률', 'g.evidence': '검증', 'g.changes': '변경', 'g.changes.v': '파일 {files}개', 'g.agents.v': '에이전트 {run}/{total} 실행 중',
   'g.cost': '비용',
@@ -85,6 +85,9 @@ const KO = {
   'live.connecting': '연결 중', 'rack.label': '세션', 'act.confirm': '확인',
   'offline.banner': '관제탑이 응답하지 않습니다. {at}에 마지막으로 받은 상태를 보여 주고 있습니다. 지시, 북극성, 승인은 다시 연결될 때까지 보낼 수 없습니다. 연결되면 이 화면은 저절로 돌아옵니다.',
   'offline.held': '관제탑이 응답하지 않아 지금은 보낼 수 없습니다. 다시 연결되면 보낼 수 있습니다.',
+  // Hooks skipped this tower after it did not answer in time (health.hooks.unanswered; approvals.js skippedWords).
+  'pg.hooks.skipped': '훅이 {at}부터 {s}초 동안 이 관제탑을 건너뛰었습니다: 제때 답하지 않았습니다. 그동안 게이트에 걸린 명령은 터미널에서 물었고, 멈춤과 지시는 세션에 닿지 않았습니다.',
+  'pg.hooks.skipped.control': '훅이 {at}부터 {s}초 동안 이 관제탑을 건너뛰었습니다: 제때 답하지 않았습니다. 그동안 멈춤과 지시는 세션에 닿지 않았습니다.',
   'err.restarted': '이 화면의 접근 토큰이 더 이상 통하지 않아 잠겼습니다. 관제탑이 다시 시작되었거나 토큰이 바뀌었습니다. 다시 시작했다면 터미널에 새로 출력된 링크를 여세요.',
   'err.locked.how': '링크를 이 탭의 주소창에 붙여 넣어도 됩니다. 접근 토큰은 관제탑이 시작할 때와 토큰을 바꿀 때 새로 만들어집니다.',
   'err.unreachable': '관제탑이 응답하지 않습니다. 다시 연결된 뒤에 한 번 더 시도하세요.', 'err.internal': '관제탑 안에서 오류가 났습니다. 관제탑을 실행한 터미널의 출력을 확인하세요.', 'err.refused': '관제탑이 요청을 받지 않았습니다: {m}',
@@ -92,6 +95,7 @@ const KO = {
   'dock.label': '승인 요청', 'dock.h': '승인을 기다리는 명령', 'dock.live': '승인을 기다리는 명령 {n}건', 'dock.show': '검토하기',
   'approval.part': '규칙에 걸린 부분', 'approval.scroll': '상자 안에서 스크롤하면 끝까지 볼 수 있습니다', 'approval.agent': '서브에이전트가 요청',
   'approval.gone': '이 요청은 더 이상 기다리고 있지 않습니다. 방금 누른 결정은 전달되지 않았습니다.',
+  'approval.left': '여기서 {s}초 안에 결정이 나지 않았습니다.',
   'approval.was.withdrawn': '세션이 기다리기를 멈추고 터미널의 권한 프롬프트로 돌아갔습니다.', 'approval.was.allow': '이미 허용으로 결정돼 있었습니다.', 'approval.was.deny': '이미 거부로 결정돼 있었습니다.',
   'approval.err': '결정을 전하지 못했습니다. {why}',
   'gate.why.force-push': '원격 이력을 덮어씁니다.', 'gate.why.delete-remote': '원격의 브랜치, 저장소 또는 릴리스를 지웁니다.', 'gate.why.discard-changes': '커밋하지 않은 변경이나 브랜치가 사라집니다.',
@@ -131,29 +135,6 @@ const KO = {
   'w.waiting': '{dir}에서 세션을 기다립니다. 이 폴더에서 Claude Code를 시작하면 여기에 나타납니다.', 'w.waiting.all': '최근 세션이 없습니다. Claude Code를 시작하면 여기에 나타납니다.', 'w.waiting.short': '세션을 기다리는 중',
   'w.hint': '모든 세션을 따라가려면 centaur watch --all, 한 세션만 보려면 --session <id>', 'w.noSession': '세션 {id}를 찾지 못했습니다.',
   'w.following': '── 여기부터 실시간 · 세션 {n}개 · 끝내려면 Ctrl+C ──', 'w.error': '읽다가 오류가 났습니다',
-  ...feedKo,
-  ...ttyKo,
-  ...jobsKo,
-  ...authKo,
-  ...deskKo,
-  ...keysKo,
-  ...mdKo,
-  ...assistKo,
-  ...glanceKo,
-  ...pageKo,
-  ...cockpitKo,
-  ...panelsKo,
-  ...notesKo,
-  ...overlaysKo,
-  ...infoKo,
-  ...serverKo,
-  ...deliveryKo,
-  ...statesKo,
-  ...stopKo,
-  ...answerKo,
-  ...wakeKo,
-  ...launchKo,
-  ...viewKo,
 };
 
 const EN = {
@@ -177,7 +158,7 @@ const EN = {
   'empty.h': 'No sessions yet',
   'act.open': 'Open', 'act.allow': 'Allow', 'act.deny': 'Deny', 'act.seen': 'Mark as reviewed', 'act.copy': 'Copy resume command', 'act.copied': 'Copied', 'act.back': '← All sessions',
   'act.send': 'Leave directive', 'act.cancel': 'Cancel', 'act.edit': 'Edit', 'act.save': 'Save', 'act.raw': 'Raw', 'act.more': 'Show more', 'act.less': 'Show less', 'act.close': 'Close',
-  'deck.north': 'North star', 'deck.north.first': 'taken from the first prompt', 'deck.north.human': 'pinned by you', 'deck.north.tip': 'The intent this session must hold on to. With hooks installed it is re-injected into the session periodically.',
+  'deck.north': 'North star', 'deck.north.first': 'taken from the first prompt', 'deck.north.human': 'pinned by you', 'deck.north.tip': 'The intent this session holds on to. One taken from the first prompt is only shown. Turned on in the northStar policy, while the tower runs, only a goal pinned here goes into the session, as a fact, at the points it was turned on for (after compaction, on resume, every N prompts), and each time is shown.',
   'deck.since': 'for {t}', 'deck.ago': '{t} ago', 'deck.justNow': 'just now',
   'g.context': 'Context', 'g.context.of': '{used} of {window} (assumed window)', 'g.context.exact': '{used} of {window}', 'g.context.measured': '{window} window · as Claude Code measured it', 'g.evidence': 'Verification', 'g.changes': 'Changes', 'g.changes.v': '{files} file(s)', 'g.agents.v': 'agents {run} of {total} running',
   'g.cost': 'Cost',
@@ -219,6 +200,8 @@ const EN = {
   'live.connecting': 'Connecting', 'rack.label': 'Sessions', 'act.confirm': 'Confirm',
   'offline.banner': 'The tower is not answering. This is the last known state, from {at}. Directives, the north star and approvals cannot be sent until it is back; the page reconnects by itself.',
   'offline.held': 'The tower is not answering, so this cannot be sent right now. It can be once the tower is back.',
+  'pg.hooks.skipped': 'Hooks skipped this tower for {s} s from {at}: it did not answer in time; gated commands asked in the terminal, and stops and directives did not reach the sessions.',
+  'pg.hooks.skipped.control': 'Hooks skipped this tower for {s} s from {at}: it did not answer in time; stops and directives did not reach the sessions meanwhile.',
   'err.restarted': 'This page\'s access token no longer works, so the page is locked: the tower was restarted, or its token was rotated. If it was restarted, open the link it printed this time.',
   'err.locked.how': 'Pasting the link into this tab works too. The access token is new each time the tower starts and each time it is rotated.',
   'err.unreachable': 'The tower is not answering. Try again once it is back.', 'err.internal': 'The tower hit an internal error. Check the output of the terminal it runs in.', 'err.refused': 'The tower refused the request: {m}',
@@ -226,6 +209,7 @@ const EN = {
   'dock.label': 'Approval requests', 'dock.h': 'waiting for your approval', 'dock.live': '{n} command(s) waiting for your approval', 'dock.show': 'Review',
   'approval.part': 'The part that matched the rule', 'approval.scroll': 'scroll inside the box to read all of it', 'approval.agent': 'asked by a subagent',
   'approval.gone': 'This request is no longer waiting. The decision you just made was not delivered.',
+  'approval.left': 'No decision here within {s}s.',
   'approval.was.withdrawn': 'The session stopped waiting and went back to the permission prompt in its terminal.', 'approval.was.allow': 'It had already been allowed.', 'approval.was.deny': 'It had already been denied.',
   'approval.err': 'The decision was not delivered. {why}',
   'gate.why.force-push': 'Overwrites history on the remote.', 'gate.why.delete-remote': 'Deletes a branch, repository or release on the remote.', 'gate.why.discard-changes': 'Uncommitted changes or a branch would be lost.',
@@ -265,32 +249,16 @@ const EN = {
   'w.waiting': 'Waiting for a session in {dir}. Start Claude Code in this folder and it shows up here.', 'w.waiting.all': 'No recent session. Start Claude Code and it shows up here.', 'w.waiting.short': 'Waiting for a session',
   'w.hint': 'To follow every session: centaur watch --all. To follow one: --session <id>', 'w.noSession': 'No session {id}.',
   'w.following': '── Live from here · {n} session(s) · Ctrl+C to quit ──', 'w.error': 'Reading failed',
-  ...feedEn,
-  ...ttyEn,
-  ...jobsEn,
-  ...authEn,
-  ...deskEn,
-  ...keysEn,
-  ...mdEn,
-  ...assistEn,
-  ...glanceEn,
-  ...pageEn,
-  ...cockpitEn,
-  ...panelsEn,
-  ...notesEn,
-  ...overlaysEn,
-  ...infoEn,
-  ...serverEn,
-  ...deliveryEn,
-  ...statesEn,
-  ...stopEn,
-  ...answerEn,
-  ...wakeEn,
-  ...launchEn,
-  ...viewEn,
 };
 
-const TABLES = { ko: KO, en: EN };
+// What t() reads: i18n.js's own words above, then each feature file's (no key is in two). One Object.assign per language
+// and no spreads in the literals above: V8 builds an object literal with two dozen spreads key by key, about 40 ms at
+// import (measured, D108), which every surface and every status line run paid. KO and EN stay plain literals
+// because the strings check reads them as text (scripts/string-use.js).
+const TABLES = {
+  ko: Object.assign({}, KO, feedKo, ttyKo, jobsKo, authKo, deskKo, keysKo, mdKo, assistKo, glanceKo, pageKo, cockpitKo, panelsKo, notesKo, overlaysKo, infoKo, serverKo, deliveryKo, statesKo, stopKo, answerKo, wakeKo, launchKo, viewKo),
+  en: Object.assign({}, EN, feedEn, ttyEn, jobsEn, authEn, deskEn, keysEn, mdEn, assistEn, glanceEn, pageEn, cockpitEn, panelsEn, notesEn, overlaysEn, infoEn, serverEn, deliveryEn, statesEn, stopEn, answerEn, wakeEn, launchEn, viewEn),
+};
 // In a page the document says the language. A terminal (centaur watch) has no document and sets it with setLang().
 const page = globalThis.document?.documentElement ?? null;
 let current = page?.lang === 'en' ? 'en' : 'ko';
@@ -300,15 +268,15 @@ export function setLang(lang) {
   current = lang === 'en' ? 'en' : 'ko';
   if (page) page.lang = current;
 }
-export function langKeys() { return { ko: Object.keys(KO), en: Object.keys(EN) }; }
+export function langKeys() { return { ko: Object.keys(TABLES.ko), en: Object.keys(TABLES.en) }; }
 
 /** Looks up a string and fills `{name}` placeholders. Unknown keys are returned as-is so they are easy to spot. */
 export function t(key, vars) {
-  const text = TABLES[current][key] ?? KO[key] ?? key;
+  const text = TABLES[current][key] ?? TABLES.ko[key] ?? key;
   return vars ? text.replace(/\{(\w+)\}/g, (_, name) => (vars[name] ?? '')) : text;
 }
 
 /** t() for a key built from data (a rule id, a status the tower reported): `fallback` when the interface has no string for it. */
 export function tOr(key, fallback, vars) {
-  return Object.hasOwn(KO, key) ? t(key, vars) : fallback;
+  return Object.hasOwn(TABLES.ko, key) ? t(key, vars) : fallback;
 }

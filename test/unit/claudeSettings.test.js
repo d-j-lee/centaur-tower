@@ -238,3 +238,15 @@ test('runQuiet, the run deepLinkHandler uses by default: a program\'s exit statu
   await assert.rejects(runQuiet(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { timeoutMs: 200 }), 'ended when its time ran out');
   await assert.rejects(runQuiet(path.join(tmpDir('centaur-no-reg-'), 'reg.exe'), ['query']), 'a program that is not there');
 });
+
+test('statusLineSettings: the refreshInterval each entry sets, a number, or null when it sets none (or not a number)', () => {
+  const files = { '/c/settings.json': null };
+  const read = (file) => files[file] ?? null;
+  const env = { CLAUDE_CONFIG_DIR: '/c' };
+  const got = (line) => { files[path.join('/c', 'settings.json')] = { statusLine: { type: 'command', command: 'centaur statusline', ...line } }; return statusLineSettings({ env, cwd: null, platform: 'linux', read, list: () => [] }).map((s) => s.refreshInterval); };
+  assert.deepEqual(got({ refreshInterval: 5 }), [5]);
+  assert.deepEqual(got({ refreshInterval: 10 }), [10]);
+  assert.deepEqual(got({}), [null]);
+  assert.deepEqual(got({ refreshInterval: '5' }), [null]);
+  assert.deepEqual(got({ refreshInterval: Infinity }), [null]);
+});

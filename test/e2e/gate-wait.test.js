@@ -1,0 +1,152 @@
+// End-to-end: the gate's card after its wait, and the page's word when hooks skipped the tower. When the hook stops waiting
+// (withdrawn, note "timeout") the card stays in the band, closed, with the wait's real length — "No decision here within
+// 20s." — and what became of the request: the terminal's permission prompt, or, in a headless session, a denial for want
+// of a terminal (band.test.js has the rest: every deck, no trace beside it, Close). The countdown is in the alarm colour
+// only in the last half of the wait, at most its last 30 s. While the tower's health says hooks skipped it
+// (health.hooks.unanswered), a banner says from when and what that did to gated commands; Close puts that one away.
+// Run with `npm run e2e`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { runTower } from '../../src/cli/tower.js';
+import { t as word, setLang } from '../../web/js/i18n.js';
+import { watchPage, waitOrTell } from './page-watch.js';
+import { launchBrowser, passOn, bodyOf } from './browser.js';
+
+const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
+const PUSH = { sessionId: DEMO(4), command: 'git push --force origin main', rule: 'force-push', cwd: '/work/infra' };
+
+let browser;
+test.before(async () => { browser = await launchBrowser(); });
+test.after(async () => { await browser?.close(); });
+test.afterEach(() => setLang('ko'));
+
+/** A demo tower with nothing waiting at the gate, stopped when the test ends. */
+async function start(t) {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  for (const a of app.desk.pendingApprovals()) app.desk.withdrawApproval(a.id, 'test');
+  return app;
+}
+
+/**
+ * A page on the tower. `fx.headless`: the sessions the board says are headless; `fx.unanswered`: what the health says of
+ * hooks that skipped the tower (undefined: the health as the tower gives it).
+ */
+async function open(t, app, { locale = 'ko-KR', fx = {} } = {}) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale });
+  t.after(() => context.close());
+  context.setDefaultTimeout(8000);
+  const page = await context.newPage();
+  const seen = watchPage(page);
+  await page.route((u) => u.pathname === '/api/overview', async (route) => {
+    const response = await passOn(route);
+    const body = response && await bodyOf(response, route);
+    if (!body) return;
+    const sessions = (body.sessions ?? []).map((s) => (fx.headless?.has(s.id) ? { ...s, headless: true } : s));
+    await route.fulfill({ response, json: { ...body, sessions } });
+  });
+  await page.route((u) => u.pathname === '/api/health', async (route) => {
+    const response = await passOn(route);
+    const body = response && await bodyOf(response, route);
+    if (!body) return;
+    await route.fulfill({ response, json: fx.unanswered === undefined ? body : { ...body, hooks: { ...(body.hooks ?? {}), unanswered: fx.unanswered } } });
+  });
+  await page.goto(app.url);
+  await waitOrTell(page, '.strip', seen);
+  return { page, problems: seen.problems };
+}
+
+function ask(app, request) {
+  const a = app.desk.requestApproval({ tool: 'Bash', segment: request.command, why: '', ...request });
+  app.tower.broadcast('approval', { id: a.id, sessionId: a.sessionId });
+  app.tower.broadcast('change', { ids: [a.sessionId] });
+  return a;
+}
+function withdraw(app, a, why) {
+  app.desk.withdrawApproval(a.id, why);
+  app.tower.broadcast('change', { ids: [a.sessionId] });
+}
+const ready = (page, a) => page.locator(`.approval[data-approval="${a.id}"] .btn.is-primary:not([disabled]):not([aria-disabled="true"])`).waitFor();
+const goneText = (page, a, want) => page.waitForFunction(([id, text]) => document.querySelector(`.approval[data-approval="${id}"] .approval-gone p`)?.textContent === text, [a.id, want]);
+
+test('after a 20 s wait the card says, in English, that there was no decision here within 20s and the session went back to its terminal\'s permission prompt; a headless session\'s, that it was denied with no terminal (ko too)', async (t) => {
+  const app = await start(t);
+  const fx = { headless: new Set([DEMO(2)]) };
+  const en = await open(t, app, { locale: 'en-US', fx });
+  const a = ask(app, { ...PUSH, timeoutSec: 20 });
+  await ready(en.page, a);
+  withdraw(app, a, 'timeout');
+  await goneText(en.page, a, 'No decision here within 20s. The session stopped waiting and went back to the permission prompt in its terminal.');
+  const h = ask(app, { ...PUSH, sessionId: DEMO(2), timeoutSec: 45 });
+  await ready(en.page, h);
+  withdraw(app, h, 'timeout');
+  await goneText(en.page, h, 'No decision here within 45s. The hook stopped waiting, and with no terminal to ask in (a headless session) it was denied.');
+  assert.deepEqual(en.problems, []);
+
+  const ko = await open(t, app, { fx });
+  const b = ask(app, { ...PUSH, sessionId: DEMO(2), timeoutSec: 30 });
+  await ready(ko.page, b);
+  withdraw(app, b, 'timeout');
+  await goneText(ko.page, b, `${word('approval.left', { s: 30 })} ${word('approval.was.headless.denied')}`);
+  // A page opened after they left keeps none of them: only what it saw leave stays.
+  assert.equal(await ko.page.locator(`.approval[data-approval="${a.id}"], .approval[data-approval="${h.id}"]`).count(), 0);
+  assert.deepEqual(ko.problems, []);
+});
+
+test('a card the tower settled any other way while it was on screen goes as before: an ended turn, a decision from another page', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app);
+  const a = ask(app, PUSH);
+  const b = ask(app, { ...PUSH, sessionId: DEMO(2) });
+  await ready(page, a);
+  await ready(page, b);
+  withdraw(app, a, 'ended');
+  app.desk.decideApproval(b.id, 'deny', '', { by: 'other tab' });
+  app.tower.broadcast('change', { ids: [b.sessionId] });
+  await page.waitForFunction(([x, y]) => !document.querySelector(`.approval[data-approval="${x}"]`) && !document.querySelector(`.approval[data-approval="${y}"]`), [a.id, b.id]);
+  assert.equal(await page.locator('.approval-gone').count(), 0);
+  assert.deepEqual(problems, []);
+});
+
+test('the countdown is in the alarm colour only in the last half of the wait (at most its last 30 s)', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app);
+  const long = ask(app, { ...PUSH, sessionId: DEMO(2), timeoutSec: 120 });
+  const short = ask(app, { ...PUSH, timeoutSec: 8 });
+  await ready(page, long);
+  await ready(page, short);
+  const clock = (a) => page.locator(`.approval[data-approval="${a.id}"] .approval-clock`);
+  assert.doesNotMatch(await clock(long).getAttribute('class'), /is-short/, '120 s: not before its last 30 s');
+  const early = await clock(short).evaluate((el) => ({ short: el.classList.contains('is-short'), text: el.textContent }));
+  assert.equal(early.short, false, `8 s: not in its first half (${early.text})`);
+  await page.waitForFunction((id) => document.querySelector(`.approval[data-approval="${id}"] .approval-clock`)?.classList.contains('is-short'), short.id, { timeout: 8000 });
+  const left = Number(/0:0(\d)/.exec(await clock(short).innerText())?.[1]);
+  assert.ok(left <= 4, `alarm with ${left} s of 8 left`);
+  withdraw(app, long, 'test');
+  withdraw(app, short, 'test');
+  assert.deepEqual(problems, []);
+});
+
+test('while the health says hooks skipped the tower, a banner says from when and that gated commands asked in the terminal; Close puts it away, and a health that says null shows none', async (t) => {
+  const app = await start(t);
+  const at = Date.now() - 4000;
+  const fx = { unanswered: { at, cause: 'approval' } };
+  const { page, problems } = await open(t, app, { locale: 'en-US', fx });
+  const banner = page.locator('.banner.is-skipped');
+  await banner.waitFor();
+  const hms = await page.evaluate((ms) => { const d = new Date(ms); return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':'); }, at);
+  assert.equal(await banner.evaluate((el) => el.firstChild.textContent.trim()), `Hooks skipped this tower for 15 s from ${hms}: it did not answer in time; gated commands asked in the terminal, and stops and directives did not reach the sessions.`);
+  await banner.locator('button').click();
+  await page.waitForFunction(() => !document.querySelector('.banner.is-skipped'));
+  // A stop check that timed out: the banner does not say gated commands asked in the terminal.
+  fx.unanswered = { at: at + 1000, cause: 'control' };
+  await page.reload();
+  await banner.waitFor();
+  assert.doesNotMatch(await banner.innerText(), /gated commands/);
+  fx.unanswered = null;
+  await page.reload();
+  await page.locator('.strip').first().waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await banner.count(), 0);
+  assert.deepEqual(problems, []);
+});

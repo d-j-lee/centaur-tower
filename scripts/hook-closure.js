@@ -116,6 +116,30 @@ export function hookClosure(root) {
   return [...seen].map(([p, t]) => ({ path: p, text: t })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
+/**
+ * What a module loads before any of its code runs: it and every module it, and they, import or re-export statically by a
+ * quoted relative specifier, read as hookClosure reads them (readModule) — never what they load with import(). The hook's
+ * fast path is pinned by this (D104): what every event pays for.
+ * @param {string} root @param {string} entry a repository path ('src/hooks/hook.js')
+ * @returns {string[]} repository paths, sorted
+ */
+export function staticImports(root, entry) {
+  const seen = new Set();
+  const todo = [entry];
+  while (todo.length) {
+    const rel = todo.pop();
+    if (seen.has(rel) || !isFile(root, rel)) continue;
+    seen.add(rel);
+    if (!/\.m?js$/.test(rel)) continue;
+    for (const l of readModule(text(root, rel)).loads) {
+      if (l.dynamic || !/^\.{1,2}\//.test(l.spec ?? '')) continue;
+      const next = posix(path.normalize(path.join(path.dirname(rel), l.spec)));
+      if (!next.startsWith('..')) todo.push(next);
+    }
+  }
+  return [...seen].sort();
+}
+
 /** One SHA-256 over the paths and texts of a closure, in order. */
 export function closureHash(files) {
   const h = crypto.createHash('sha256');

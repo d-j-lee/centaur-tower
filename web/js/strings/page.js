@@ -94,6 +94,9 @@ export const ko = {
   'health.noroot': 'projects 디렉터리가 없습니다', 'health.errors': '읽지 못한 세션 {n}개', 'health.records': '해석하지 못한 레코드 {n}개. 그 세션의 요약에 빠진 것이 있을 수 있습니다.',
   // A directive handed to a wake (C25): inferred, never "delivered" (P4).
   'flow.out.woken': '깨움(추정)', 'flow.out.unconfirmed': '깨움 확인 못 함',
+  // The deck's note under the north star (web/js/deck.js northStarNote): when the pinned goal last went into the session,
+  // or what the policy does with it. The first request shown as the default north star is never said to go in.
+  'deck.north.sent': '세션에 넣음 · {when} · {ago}', 'deck.north.pinOnly': '고정한 글만 세션에 넣습니다', 'deck.north.off': '세션에 넣지 않음 · 정책 northStar에서 켭니다',
 };
 export const en = {
   'pg.loading': 'Loading…', 'pg.copy': 'Copy', 'pg.copy.failed': 'Could not copy — select it and copy by hand',
@@ -181,4 +184,5 @@ export const en = {
   'health.archived': '{a} archived',
   'health.noroot': 'no projects directory here', 'health.errors': '{n} session(s) could not be read', 'health.records': '{n} record(s) could not be interpreted. Something may be missing from the summaries of those sessions.',
   'flow.out.woken': 'woken (inferred)', 'flow.out.unconfirmed': 'wake not confirmed',
+  'deck.north.sent': 'Put into the session · {when} · {ago}', 'deck.north.pinOnly': 'Only a pinned goal goes into the session', 'deck.north.off': 'Not put into the session · turn it on in the northStar policy',
 };

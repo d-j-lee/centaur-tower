@@ -13,6 +13,7 @@ import { Index } from '../../src/store/index.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { INTERRUPT_MIN_CLAUDE, WAKE_MIN_CLAUDE } from '../../src/core/version.js';
+import { noteTimeout } from '../../src/store/unanswered.js';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -318,4 +319,105 @@ test('transcriptVersions: the version each recent transcript wrote, not the one 
   await index.scan();
   assert.equal(index.overview().sessions[0].version, '2.1.346', 'the row: what runs');
   assert.deepEqual(transcriptVersions(index).map((v) => [v.version, v.from]), [['2.1.340', 'transcript']]);
+});
+
+// ── a tower that did not answer in time (D106) ──────────────────────────────────────────────────────────────────────
+// A hook that waited out a request to the running tower leaves tower-unanswered.json, and the hooks skip that tower for
+// 15 s. doctor says so where the mark names the tower that runs now — read through src/store/unanswered.js, the hooks'
+// own reader: a warning while the tower would show it (under an hour), information after. Another tower's mark, a first
+// note ('once', not a mark), or none: no line. Display only.
+
+/** doctor over a state directory where a tower runs now (its record, with a fresh heartbeat) and `mark` writes the mark. */
+async function doctorMarked({ mark = null, tower = true, config = null } = {}) {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, []);
+  const home = tmpDir('centaur-home-');
+  const state = new State(home);
+  if (config) fs.writeFileSync(state.configFile(), JSON.stringify(config));
+  if (tower) state.writeTower({ pid: process.pid, port: 7373, host: '127.0.0.1' });
+  if (mark) mark(state, state.towerAlive() ?? { pid: process.pid, port: 7373, host: '127.0.0.1' });
+  const lines = [];
+  const log = console.log;
+  console.log = (...args) => lines.push(args.map(String).join(' '));
+  let code;
+  try { code = await runDoctor({ root: [root], home, json: true }, { env: {} }); } finally { console.log = log; }
+  const { checks } = JSON.parse(lines.join('\n'));
+  return { code, checks, named: (name) => checks.filter((c) => c.name === name) };
+}
+const clock = (ms) => { const d = new Date(ms); return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':'); };
+
+test('doctor warns of a mark that names the running tower while it is under an hour old: its cause and its time', async () => {
+  const at = Date.now() - 5 * MIN;
+  const approval = await doctorMarked({ mark: (state, tower) => noteTimeout(state, tower, 'approval', at) });
+  const [line] = approval.named('Tower unanswered');
+  assert.equal(line?.level, 'warn', JSON.stringify(approval.checks));
+  assert.match(line.detail, /a hook waited out an approval or answer request to this tower/);
+  assert.ok(line.detail.includes(clock(at)), line.detail);
+  assert.match(line.detail, /5 min ago/);
+  assert.match(line.detail, /for 15 s after that the hooks skip this tower: no stop checks or directives, and gated commands ask in the terminal/);
+  assert.equal(approval.code, 0, 'display only');
+  // A control mark: the second control check within 10 s.
+  const control = await doctorMarked({ mark: (state, tower) => { noteTimeout(state, tower, 'control', at - 5000); noteTimeout(state, tower, 'control', at); } });
+  const [c] = control.named('Tower unanswered');
+  assert.equal(c?.level, 'warn', JSON.stringify(control.checks));
+  assert.match(c.detail, /two hooks in a row waited out a stop check on this tower/);
+  assert.match(c.detail, /no stop checks or directives; gated commands still come here/);
+});
+
+test('doctor tells of an older mark on the running tower as information, and of one dated ahead of this clock', async () => {
+  const old = await doctorMarked({ mark: (state, tower) => noteTimeout(state, tower, 'approval', Date.now() - 2 * HOUR) });
+  const [line] = old.named('Tower unanswered');
+  assert.equal(line?.level, 'info', JSON.stringify(old.checks));
+  assert.match(line.detail, /a hook waited out an approval or answer request to this tower 2 h ago/);
+  assert.equal(old.code, 0);
+  const ahead = await doctorMarked({ mark: (state, tower) => noteTimeout(state, tower, 'approval', Date.now() + HOUR) });
+  const [a] = ahead.named('Tower unanswered');
+  assert.equal(a?.level, 'info', JSON.stringify(ahead.checks));
+  assert.match(a.detail, /dated ahead of this machine's clock, so the hooks ignore it/);
+});
+
+test('doctor says nothing of a mark that names another tower, of a first note, of a mark with no tower running, or of none', async () => {
+  const at = Date.now() - MIN;
+  const cases = {
+    other: await doctorMarked({ mark: (state, tower) => noteTimeout(state, { ...tower, port: tower.port + 1 }, 'approval', at) }),
+    once: await doctorMarked({ mark: (state, tower) => noteTimeout(state, tower, 'control', at) }),
+    stopped: await doctorMarked({ tower: false, mark: (state, tower) => noteTimeout(state, tower, 'approval', at) }),
+    none: await doctorMarked(),
+  };
+  for (const [name, run] of Object.entries(cases)) {
+    assert.deepEqual(run.named('Tower unanswered'), [], name);
+    assert.equal(run.code, 0, name);
+  }
+});
+
+// ── values a 0.5.3 default changed, kept by the file (D105, D107) ───────────────────────────────────────────────────
+test('doctor tells, as information, of each value config.json itself holds that was a default before 0.5.3', async () => {
+  const kept = await doctorWith({ config: { gate: { timeoutSec: 120 }, northStar: { everyPrompts: 5, onCompact: true, onResume: true } } });
+  const infos = kept.named('Policy').filter((c) => c.level === 'info');
+  assert.deepEqual(infos.map((c) => c.detail.split(' ')[0]), ['gate.timeoutSec', 'northStar.everyPrompts', 'northStar.onCompact', 'northStar.onResume'], JSON.stringify(infos));
+  assert.match(infos[0].detail, /^gate\.timeoutSec 120 in .*config\.json was the default before 0\.5\.3; 0\.5\.3's default is 20 — the file keeps 120/);
+  assert.match(infos[1].detail, /^northStar\.everyPrompts 5 in .* 0\.5\.3's default is 0 — the file keeps 5/);
+  assert.match(infos[2].detail, /^northStar\.onCompact true in .* 0\.5\.3's default is false — the file keeps true/);
+  assert.match(infos[3].detail, /^northStar\.onResume true in .* 0\.5\.3's default is false — the file keeps true/);
+  assert.equal(kept.code, 0, 'information never changes the exit code');
+});
+
+test('doctor reads the old defaults from the file as written, not from the policy in effect: other values, other keys, or no file say nothing', async () => {
+  for (const config of [null, { gate: { timeoutSec: 30 } }, { northStar: { everyPrompts: 3, onCompact: false } }, { gate: { timeoutSec: '120' } }, { timeoutSec: 120, everyPrompts: 5 }, { answer: { timeoutSec: 120 } }]) {
+    const run = await doctorWith({ config });
+    assert.deepEqual(run.named('Policy').filter((c) => c.level === 'info'), [], JSON.stringify(config));
+  }
+  // One of them alone is one line.
+  const one = await doctorWith({ config: { northStar: { onResume: true } } });
+  assert.deepEqual(one.named('Policy').filter((c) => c.level === 'info').map((c) => c.detail.split(' ')[0]), ['northStar.onResume']);
+});
+
+// ── the north star on the policy line (D105) ────────────────────────────────────────────────────────────────────────
+test('doctor\'s policy line names the north star when the human switched it on, and reads as before while it is off', async () => {
+  const off = await doctorWith();
+  assert.doesNotMatch(off.named('Policy')[0].detail, /north star/);
+  const on = await doctorWith({ config: { northStar: { everyPrompts: 4, onCompact: true } } });
+  assert.match(on.named('Policy')[0].detail, /; north star: every 4 prompts · after a compaction \(a goal pinned at the tower, while it runs\)$/);
+  const resume = await doctorWith({ config: { northStar: { onResume: true }, answer: { plans: true } } });
+  assert.match(resume.named('Policy')[0].detail, /; north star: on resume \(a goal pinned at the tower, while it runs\); answering from the tower: /);
 });

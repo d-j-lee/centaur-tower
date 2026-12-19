@@ -24,13 +24,6 @@ function tableKeys(file, root = ROOT) {
   return Object.fromEntries(tablesIn(file, src).map(({ lang, start, end }) => [lang, start === -1 ? null : keysOf(src.slice(start, end))]));
 }
 
-/** The text of i18n.js's own table for `lang`, its spreads included. */
-function i18nTable(lang) {
-  const src = read('web/js/i18n.js');
-  const { start, end } = tablesIn('web/js/i18n.js', src).find((x) => x.lang === lang);
-  return src.slice(start, end);
-}
-
 test('each feature has a strings file of the shape the strings check reads: a Korean and an English table with the same keys', async () => {
   for (const name of FEATURES) {
     const file = `web/js/strings/${name}.js`;
@@ -44,7 +37,7 @@ test('each feature has a strings file of the shape the strings check reads: a Ko
   }
 });
 
-test('i18n.js loads each feature file in the one-line form the snapshot bundler knows, and spreads it into both tables', async () => {
+test('i18n.js loads each feature file in the one-line form the snapshot bundler knows, and merges it into both tables', async () => {
   const src = read('web/js/i18n.js');
   const served = langKeys();
   for (const name of FEATURES) {
@@ -52,8 +45,10 @@ test('i18n.js loads each feature file in the one-line form the snapshot bundler 
     assert.equal(lines.length, 1, `${name}: imported once`);
     const m = /^import \{ ko as (\w+), en as (\w+) \} from '\.\/strings\/[\w-]+\.js';$/.exec(lines[0]);
     assert.ok(m, `${name}: a one-line import of ko and en (CLAUDE.md rule 9): ${lines[0]}`);
-    assert.ok(i18nTable('ko').includes(`...${m[1]},`), `${name}: its Korean table is spread into KO`);
-    assert.ok(i18nTable('en').includes(`...${m[2]},`), `${name}: its English table is spread into EN`);
+    // One Object.assign per language builds what t() reads (test/unit/i18n-tables.test.js): the feature's table is named in it.
+    const merged = (lang) => (src.split('\n').find((l) => l.startsWith(`  ${lang}: Object.assign({}, ${lang.toUpperCase()}, `)) ?? '').split(/[(),\s]+/);
+    assert.ok(merged('ko').includes(m[1]), `${name}: its Korean table is merged into the Korean one t() reads`);
+    assert.ok(merged('en').includes(m[2]), `${name}: its English table is merged into the English one t() reads`);
     const mod = await import(`../../web/js/strings/${name}.js`);
     for (const lang of ['ko', 'en']) for (const key of Object.keys(mod[lang])) assert.ok(served[lang].includes(key), `${name}: ${lang} ${key} is served`);
   }
