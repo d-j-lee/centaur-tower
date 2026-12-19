@@ -13,6 +13,13 @@ import { readOwnFile, decodeText } from './state.js';
 import { claudeRoot } from './paths.js';
 
 const RUNS_CENTAUR = /centaur(?:\.js)?['"]?\s+statusline\b/;
+/** Whether a status line command runs centaur's own (`centaur statusline`, `node …/centaur.js statusline`): its `ours`. */
+export const runsCentaur = (command) => typeof command === 'string' && RUNS_CENTAUR.test(command);
+/**
+ * How often an entry re-runs its line besides Claude Code's own events, in seconds: its `refreshInterval` when that is a
+ * finite number, else null (it re-runs on the events only, as Claude Code's documentation says of an entry without one).
+ */
+export const refreshIntervalOf = (line) => (typeof line?.refreshInterval === 'number' && Number.isFinite(line.refreshInterval) ? line.refreshInterval : null);
 /** Claude Code's key for waiting out a usage limit and continuing the task after the reset (docs, v2.1.234+). */
 const AUTO_CONTINUE = 'autoContinueAtUsageLimit';
 /** How long what the files say of a working folder is taken as still said: they are read again after this. */
@@ -78,7 +85,8 @@ export function settingsFiles({ env = process.env, cwd = process.cwd(), platform
  * @param {{env?:object, cwd?:string, platform?:string, managedDir?:string, read?:(file:string)=>any, list?:(dir:string)=>string[]}} o
  *   managedDir: the folder of the managed settings (default: this platform's, managedSettingsDir, or the one a test named:
  *   useManagedSettingsDir)
- * @returns {{file:string, scope:'managed'|'local'|'project'|'user', command:string|null, ours:boolean}[]}
+ * @returns {{file:string, scope:'managed'|'local'|'project'|'user', command:string|null, ours:boolean, refreshInterval:number|null}[]}
+ *   refreshInterval: refreshIntervalOf() the entry
  */
 export function statusLineSettings({ env = process.env, cwd = process.cwd(), platform = process.platform, managedDir = managedDefault(platform), read = readSettings, list = jsonFilesIn } = {}) {
   const out = [];
@@ -87,7 +95,7 @@ export function statusLineSettings({ env = process.env, cwd = process.cwd(), pla
     const line = s && typeof s === 'object' ? s.statusLine : null;
     if (!line || typeof line !== 'object' || Array.isArray(line)) continue;
     const command = typeof line.command === 'string' ? line.command : null;
-    out.push({ file, scope, command, ours: !!command && RUNS_CENTAUR.test(command) });
+    out.push({ file, scope, command, ours: runsCentaur(command), refreshInterval: refreshIntervalOf(line) });
   }
   return out;
 }

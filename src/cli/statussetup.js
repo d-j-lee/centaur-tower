@@ -18,6 +18,13 @@ import { t, setLang } from '../../web/js/i18n.js';
 export { shellFor } from './statusline.js';
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'centaur.js');
+/**
+ * The snippet's refreshInterval, in seconds (D_NEW_statusline). Claude Code re-runs the line on each assistant message
+ * already; the interval adds runs while the session is idle or a hook holds the turn — the only time this line can show
+ * a tower approval waiting for this session (its documentation, statusline.md; not measured). 10 s shows one within
+ * half the watched gate wait (about 20 s) and halves the idle runs that 5 s made.
+ */
+export const STATUS_REFRESH_SEC = 10;
 
 /** The quotes PowerShell takes for its single quote (' and U+2018–U+201B), and its typographic quotes of either kind. */
 const PS_SINGLE = /['‘-‛]/g;
@@ -103,7 +110,7 @@ export function setupSnippet({ platform, binPath = BIN, onPath = false, existing
   if (then) words.push(then);
   else if (existing) warnings.push(t('sl.setup.thenUnquotable'));
   const command = words.join(' ');
-  const json = JSON.stringify({ statusLine: { type: 'command', command, refreshInterval: 5 } }, null, 2);
+  const json = JSON.stringify({ statusLine: { type: 'command', command, refreshInterval: STATUS_REFRESH_SEC } }, null, 2);
   return { command, json, warnings, kept: then !== null, left, vars };
 }
 
@@ -224,7 +231,7 @@ function ownEntry(command) {
  * precedence would not take effect. When managed settings set it, no file of the user's takes effect over them: it says
  * so first, offers the entry to whoever manages them, and says nothing is kept. Its sentences are in the language set
  * (CENTAUR_LANG, as the line's own words); the entry printed is the same in every language.
- * @param {{platform:string, onPath?:'centaur.cmd'|'centaur'|boolean|null, found:{file:string, scope:string, command:string|null, ours:boolean}[], binPath?:string,
+ * @param {{platform:string, onPath?:'centaur.cmd'|'centaur'|boolean|null, found:{file:string, scope:string, command:string|null, ours:boolean, refreshInterval?:number|null}[], binPath?:string,
  *   cacheRoot?:string|null, userFile?:string|null, given?:{rows?:string|number|null, home?:string|null, face?:boolean|null, then?:string|null}|null}} o cacheRoot:
  *   CLAUDE_CODE_PLUGIN_CACHE_DIR, as setupSnippet() takes it · userFile: the user's settings file, named when no file sets
  *   the status line; null for the default folder, as the platform writes it (Windows PowerShell does not expand `~` for
@@ -264,6 +271,11 @@ export function setupText({ platform, onPath = false, found, binPath, cacheRoot 
     lines.push(...json.split('\n').map((l) => `  ${l}`), '');
     // Pasted whole as a second object into a file that has settings already, the entry would make it no JSON at all.
     lines.push(`  ${t('sl.setup.merge')}`);
+    // How often the entry in effect re-runs, when that is not what this one does: a refreshInterval of its own (null:
+    // it sets none, so it re-runs on Claude Code's events only; left out: not known here, nothing is said).
+    const every = inEffect?.refreshInterval;
+    if (typeof every === 'number' && every !== STATUS_REFRESH_SEC) lines.push(`  ${t('sl.setup.refresh', { n: every, m: STATUS_REFRESH_SEC })}`);
+    else if (inEffect && every === null) lines.push(`  ${t('sl.setup.refreshEvents', { m: STATUS_REFRESH_SEC })}`);
   }
   if (kept && !managed) lines.push(`  ${t(theirs ? 'sl.setup.kept' : 'sl.setup.keptThen', { file: inEffect.file })}`);
   // A variable set before the command is read by Git Bash, not by PowerShell: the entry no longer reads alike in both.

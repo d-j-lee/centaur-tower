@@ -11,7 +11,7 @@ import { fake, tmpDir, growth, T0 } from '../helpers.js';
 import { running, pidIn, leftovers } from '../procs.js';
 import { statusLineInput } from '../../src/demo/fabricate.js';
 import { statusRows, runStatusline, shellFor, runThen, refuseStatusline } from '../../src/cli/statusline.js';
-import { setupSnippet, setupText, quoteFor, centaurOnPath } from '../../src/cli/statussetup.js';
+import { setupSnippet, setupText, quoteFor, centaurOnPath, STATUS_REFRESH_SEC } from '../../src/cli/statussetup.js';
 import { paint, cells, strip } from '../../src/cli/term.js';
 import { setLang, t } from '../../web/js/i18n.js';
 import { accountWords, fleetLine, fleetPlan, STATE_GLYPH } from '../../web/js/words.js';
@@ -802,8 +802,9 @@ test('the real command: stdin fed by Node, a C:/ transcript path, COLUMNS honour
   assert.equal(readIntake(new State(home), SID).context.window, 200_000, 'the intake was kept');
 });
 
-test('--setup: the settings.json entry for each shell, with forward slashes and refreshInterval 5', () => {
+test('--setup: the settings.json entry for each shell, with forward slashes and refreshInterval 10', () => {
   setLang('en');
+  assert.equal(STATUS_REFRESH_SEC, 10);
   const CACHED = 'C:\\Users\\me\\.claude\\plugins\\cache\\centaur\\centaur\\0.5.1\\bin\\centaur.js';
   const CACHED_POSIX = '/home/me/.claude/plugins/cache/centaur/centaur/0.5.1/bin/centaur.js';
   const table = [
@@ -833,7 +834,7 @@ test('--setup: the settings.json entry for each shell, with forward slashes and 
     const got = setupSnippet({ platform, binPath, onPath, existing });
     assert.equal(got.command, command, `${platform} ${binPath}`);
     assert.deepEqual(got.warnings, warned.map((key) => t(key)), `${platform} ${binPath} onPath ${onPath}: the warnings`);
-    assert.deepEqual(JSON.parse(got.json), { statusLine: { type: 'command', command, refreshInterval: 5 } });
+    assert.deepEqual(JSON.parse(got.json), { statusLine: { type: 'command', command, refreshInterval: STATUS_REFRESH_SEC } });
     assert.ok(!got.command.includes('\\'), 'forward slashes only');
   }
   // That warning names the command to run, not the install already done, in each language: centaur.cmd, which Windows
@@ -1307,7 +1308,7 @@ test('--setup prints the entry for the status line in effect, read through the f
     return out;
   };
   const none = await run({});
-  assert.match(none, /"refreshInterval": 5/);
+  assert.match(none, /"refreshInterval": 10/);
   assert.ok(none.includes(`Add this to ${user} (or .claude/settings.json in a project)`), `the user file is where CLAUDE_CONFIG_DIR puts it: ${none}`);
   assert.match(none, /Nothing was changed/);
   assert.ok(!strip(none).includes('\\\\'), 'no backslashes in the snippet');
@@ -1524,4 +1525,21 @@ test('--setup does not name as left behind what was typed with it: the printed e
     assert.equal(entryOf(said), entry, `${command} ${JSON.stringify(given)}`);
     assert.equal(leftOf(said), left, `${command} ${JSON.stringify(given)}\n${said}`);
   }
+});
+
+test('--setup says how often the entry in effect re-runs, when that is not what the snippet writes (10 s)', () => {
+  const file = '/home/me/.claude/settings.json';
+  const at = (o) => ({ file, scope: 'user', command: 'centaur statusline', ours: true, ...o });
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const said = (found) => setupText({ platform: 'linux', onPath: true, found });
+    assert.ok(said([at({ refreshInterval: 5 })]).includes(t('sl.setup.refresh', { n: 5, m: 10 })), `${lang}: a 0.5.2 entry re-runs every 5 s`);
+    assert.ok(said([at({ refreshInterval: 2, ours: false, command: '~/line.sh' })]).includes(t('sl.setup.refresh', { n: 2, m: 10 })), `${lang}: another line's entry too`);
+    assert.ok(said([at({ refreshInterval: null })]).includes(t('sl.setup.refreshEvents', { m: 10 })), `${lang}: an entry that re-runs on Claude Code's events only`);
+    for (const quiet of [[at({ refreshInterval: 10 })], []]) {
+      const text = said(quiet);
+      assert.ok(!text.includes(t('sl.setup.refresh', { n: 10, m: 10 })) && !text.includes(t('sl.setup.refreshEvents', { m: 10 })), `${lang}: nothing to say for ${JSON.stringify(quiet)}`);
+    }
+  }
+  setLang('ko');
 });
