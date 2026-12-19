@@ -1426,6 +1426,15 @@ test('gate: PowerShell\'s whitespace is its tokenizer\'s — tab, VT, FF, U+0085
     assert.equal(gateAs('PowerShell', `az ${stop} vm list & rd /s /q C:\\work`), 'recursive-delete', `az ${stop}`);
   }
   assert.deepEqual(argv('cmd /c --`% echo a')[0], ['cmd', '/c', '--%', 'echo', 'a']);
+  // … but not where a line continuation stays in the token (its value is `--%` and a line break: the 7.4.6 parser), nor as the
+  // argument of a colon parameter (`-x: --%` is CommandParameter[-x: --%]): PowerShell reads on, and so does the gate
+  for (const stop of ['--%', '-`-%', "-'-%'"]) {
+    assert.equal(gateAs('PowerShell', `git status ${stop}\`\n; Remove-Item -Recurse -Force C:\\work`), 'recursive-delete', `${stop} LF`);
+    assert.equal(gateAs('PowerShell', `git status ${stop}\`\r\n; Remove-Item -Recurse -Force C:\\work`), 'recursive-delete', `${stop} CRLF`);
+    assert.equal(gateAs('PowerShell', `git -x: ${stop} x ; Remove-Item -Recurse -Force C:\\work`), 'recursive-delete', `-x: ${stop}`);
+  }
+  assert.equal(gateAs('PowerShell', 'git status --%`\n,x; Remove-Item -Recurse -Force C:\\work'), 'recursive-delete');
+  assert.equal(analyzeCommand('npm test --%`\n; exit 0', 'C:\\proj', { shell: 'powershell' }).masked, true);
   for (const word of ["'--%'", "'-'-%", '"-"-%', '–-%', '--%`,echo']) {
     assert.equal(gateAs('PowerShell', `cmd /c ${word} echo a; Remove-Item -Recurse -Force src`), 'recursive-delete', word);
   }
@@ -1434,6 +1443,8 @@ test('gate: PowerShell\'s whitespace is its tokenizer\'s — tab, VT, FF, U+0085
   assert.equal(gateAs('PowerShell', 'cmd ,/c rd /s /q C:\\work'), 'recursive-delete');
   assert.equal(gateAs('PowerShell', "cmd '=;/c' rd /s /q C:\\work"), 'recursive-delete');   // in PowerShell a bare `;` ends the statement
   assert.equal(gateAs('Bash', 'cmd ,/c rd /s /q src'), 'recursive-delete');
+  // … and the line read as before, without that switch, is read as well: `=/rd` may be /r, or nothing, before `/c rd …`
+  assert.equal(gateAs('PowerShell', 'cmd =/rd /c rd /s /q C:\\work'), 'recursive-delete');
   assert.deepEqual(argv('Write-Output @"\u3000\nabc\n"@\ngit push -f'), [['write-output', 'abc'], ['git', 'push', '-f']]);
   // a character that is no whitespace to it (U+200B, U+180E) leaves the header unended: no here-string, as before
   assert.equal(gateAs('PowerShell', 'Write-Output @"\u200b\ngit push -f\n"@'), null);

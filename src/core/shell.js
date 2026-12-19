@@ -488,7 +488,9 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
      */
     // PowerShell reads the stop-parsing token by its value: a token that does not begin with a quote is one with escapes or quotes
     // inside (`` `--% ``, `-''-%`); `'--%'` is a string (the 7.4.6 parser) — and so is `'-'-%`, which ends at its closing quote.
-    const stops = () => ps && word === '--%' && !whole && args.length && !skip && (i >= n || PS_TOKEN_ENDS.test(src[i]));
+    // It ends where the word does (end): a line continuation stays in the token (`` --%`<LF> `` is no stop), and the argument of a
+    // colon parameter is that parameter's value (`-x: --%`).
+    const stops = () => ps && word === '--%' && !whole && end === i && args.length && !colonParam(args.at(-1), false) && !skip && (i >= n || PS_TOKEN_ENDS.test(src[i]));
     const verbatim = () => {
       const toCmd = args.some((w) => commandName(w) === 'cmd');
       endWord();
@@ -1519,26 +1521,32 @@ function cmdLine(argv, ps) {
   const stop = ps ? argv.indexOf('--%') : -1;
   const words = stop > 0 ? [...argv.slice(0, stop), ...argv.slice(stop + 1)] : argv;
   const asWritten = stop > 0 ? stop : words.length;                       // the words from here on are text PowerShell hands over as written
-  let strips = false;                                                      // a /s stood before: /c takes the quotes off whatever they enclose
-  for (let k = 1; k < words.length; k += 1) {
-    const w = words[k];
-    const lead = /^[,;=]*/.exec(w)[0].length;                               // cmd's delimiters before a switch (`cmd ,/c …`: ReactOS cmd.c looks for the `/`)
-    for (let j = w[lead] === '/' ? lead : -1; j >= 0;) {
-      j += w[j + 1] === '/' ? 2 : 1;
-      if (/^[ckr]$/i.test(w[j] ?? '')) {
-        const built = (wrap) => [w.slice(j + 1), ...words.slice(k + 1).map((x, m) => (k + 1 + m < asWritten ? wrap(x) : x))].join(' ');
-        const lines = [];
-        for (const line of ps ? [built(legacyArg)] : [built(msysArg), built((x) => x)]) {
-          lines.push(unquoted(line));
-          if (!strips && kept(line)) lines.push(line.trimStart());
+  // cmd also takes a switch behind its delimiters (`cmd ,/c …`: ReactOS cmd.c looks for the `/` in the line), and whether a word
+  // that holds one is a switch to cmd.exe was not measured: the line read without that is read too (D102: `cmd =/rd /c rd …`).
+  const scan = (delimited) => {
+    let strips = false;                                                    // a /s stood before: /c takes the quotes off whatever they enclose
+    for (let k = 1; k < words.length; k += 1) {
+      const w = words[k];
+      const lead = delimited ? /^[,;=]*/.exec(w)[0].length : 0;
+      for (let j = w[lead] === '/' ? lead : -1; j >= 0;) {
+        j += w[j + 1] === '/' ? 2 : 1;
+        if (/^[ckr]$/i.test(w[j] ?? '')) {
+          const built = (wrap) => [w.slice(j + 1), ...words.slice(k + 1).map((x, m) => (k + 1 + m < asWritten ? wrap(x) : x))].join(' ');
+          const lines = [];
+          for (const line of ps ? [built(legacyArg)] : [built(msysArg), built((x) => x)]) {
+            lines.push(unquoted(line));
+            if (!strips && kept(line)) lines.push(line.trimStart());
+          }
+          return lines;
         }
-        return [...new Set(lines)];
+        if ((w[j] === 's' || w[j] === 'S') && (j + 1 === w.length || w[j + 1] === '/')) strips = true;
+        j = w.indexOf('/', j);
       }
-      if ((w[j] === 's' || w[j] === 'S') && (j + 1 === w.length || w[j + 1] === '/')) strips = true;
-      j = w.indexOf('/', j);
     }
-  }
-  return null;
+    return [];
+  };
+  const lines = [...new Set([...scan(true), ...scan(false)])];
+  return lines.length ? lines : null;
 }
 
 /** cmd's /c: a line that begins with `"` loses that quote and its last one. */
