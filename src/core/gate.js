@@ -2,7 +2,7 @@
 // A list of known-dangerous spellings, not a sandbox — anything not listed passes.
 // Rules read a command's real words (argv), never its text: `git push "--force"` is a force push,
 // `git commit -m "git push --force"` is not.
-import { splitCommand, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, quotedWords, readAs, stepped, holds, substituted, cutFrom, CMD_REMOVERS, switchValue } from './shell.js';
+import { splitCommand, splitReadings, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, quotedWords, readAs, stepped, holds, substituted, cutFrom, CMD_REMOVERS, switchValue } from './shell.js';
 
 const set = (names) => new Set(names.split(' '));
 const NONE = new Set();
@@ -140,14 +140,13 @@ function cmdSwitches(name, w) {
  * a target written so is never harmless, whatever its first word says. `quoted`: the argv words with a quoted or escaped part —
  * PowerShell binds no parameter from one, so only a bare -WhatIf is the dry run. `dialect`: PowerShell's del, erase, rd and rmdir
  * are Remove-Item, whose `/s` is a path: cmd's switches (and its `/` within a word) are read only in a line cmd runs, and in bash.
- * In the POSIX reading of a line cmd runs ('beside') they are read by cmd's reading alone: cmd runs its removers itself (they are
- * built into it), no POSIX shell or MSYS runtime has rd, del or erase, and rmdir there removes only empty directories — the
- * POSIX reading of their words (`node_modules\.cache` as node_modules.cache) is no word cmd reads.
+ * In the POSIX reading of a line cmd runs ('beside') they are read as 0.5.0 read them: a lone `/X` is a switch and `/s` makes the
+ * remover recursive, any other word is a target — so that the gate on a cmd line asks wherever 0.5.0 asked (`rd /s /q
+ * node_modules^& src` is the target node_modules^ there), and asks wrongly where it did (`node_modules\.cache` is node_modules.cache).
  */
 function recursiveDelete({ name, argv, listing, expanded, quoted, dialect }) {
   if (name === 'find') return findDeletes(argv, expanded);
   if (name !== 'rimraf' && !DELETERS.has(name)) return false;
-  if (dialect === 'beside' && CMD_REMOVERS.has(name)) return false;
   let recursive = name === 'rimraf';
   let literal = false;
   let spread = false;                                                       // a target is a brace expansion
@@ -160,7 +159,8 @@ function recursiveDelete({ name, argv, listing, expanded, quoted, dialect }) {
     if (w === null) continue;
     if (literal) { targets.push(w); spread ||= expanded.has(i); }
     else if (w === '--') literal = true;
-    else if (CMD_REMOVERS.has(name) && dialect !== 'powershell' && (cut = cmdSwitches(name, w)) !== null) {
+    else if (CMD_REMOVERS.has(name) && dialect === 'beside' && /^\/[A-Za-z?]$/.test(w)) recursive ||= w === '/s' || w === '/S';
+    else if (CMD_REMOVERS.has(name) && dialect !== 'powershell' && dialect !== 'beside' && (cut = cmdSwitches(name, w)) !== null) {
       recursive ||= cut.switches.split(/\/+/).some((s) => s === 's' || s === 'S');
       if (cut.path !== '') { targets.push(cut.path); spread ||= expanded.has(i); }
     } else if (/^-./.test(w)) {
@@ -914,11 +914,11 @@ function composed(words) {
 /** A word as the other side's shell would have to be given it. What needs no quoting stays bare. */
 const quoted = (w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`);
 /**
- * A word whose braces or globs the shell here expands (`node_modules/{,../src}`, `node_modules/.?/src`: braced()): what reaches
- * the other side is the words it expands to, which nobody here sees. Handed on with its braces, commas, dots and glob characters
- * bare and the rest quoted, the reading there sees an expansion too, and takes the word for unknown as it would here.
+ * A word whose braces the shell here expands (`node_modules/{,../src}`): what reaches the other side is the words it
+ * expands to, which nobody here sees. Handed on with its braces, commas and dots bare and the rest quoted, the reading
+ * there sees an expansion too, and takes the word for unknown as it would here.
  */
-const spreadOut = (w) => w.split(/([{},.*?[\]]+)/).map((part, k) => (k % 2 ? part : part && quoted(part))).join('');
+const spreadOut = (w) => w.split(/([{},.]+)/).map((part, k) => (k % 2 ? part : part && quoted(part))).join('');
 
 // docker run's options: the short ones that take a value, and the long ones that take one or none (podman's too). An
 // option not named here may take the next word or not: both readings are kept (see images()).
@@ -1113,16 +1113,28 @@ function depths(segs) {
 /**
  * The first built-in rule a command line breaks, or null. `ps`: it is PowerShell · `off`: the rule ids
  * switched off · `hops`: how many carriers it has come through · `memo`: what the texts read for the line hold (wipes(),
- * and tmuxText() per depth).
+ * and tmuxText() per depth), and each line's verdict at each hop (verdicts): a line several readings carry on is judged once.
  */
 function shellVerdict(command, ps, off, hops, memo) {
+  const key = `${hops}${ps ? 'p' : 's'}\0${command}`;
+  if (memo.verdicts.has(key)) return memo.verdicts.get(key);
+  let verdict = null;
+  for (const segs of splitReadings(command, { shell: ps ? 'powershell' : 'posix' })) {   // the gate asks if any reading of the line asks (D102)
+    verdict = readingVerdict(segs, ps, off, hops, memo);
+    if (verdict) break;
+  }
+  memo.verdicts.set(key, verdict);
+  return verdict;
+}
+
+/** shellVerdict() for one reading of the line: its segments. */
+function readingVerdict(segs, ps, off, hops, memo) {
   // The command whose output is piped into the next one, and the recursive listing further up that pipeline —
   // kept for each depth: the commands of the line, those inside an argument or a block, those inside one of theirs.
   const feeder = [];
   const listing = [];
   const source = [];                                                        // … and where what is piped on ends: a command, or the last command of a group
   let handedOn = null;                                                      // the commands whose output was read as a script through a process substitution
-  const segs = splitCommand(command, { shell: ps ? 'powershell' : 'posix' });
   const depth = depths(segs);
   const cuts = tmuxCuts(segs, depth);
   for (let n = 0; n < segs.length; n += 1) {
@@ -1221,7 +1233,7 @@ export function gateCheck(tool, input, cfg) {
   const command = shell && typeof input?.command === 'string' ? input.command : '';
   if (shell) {
     const ps = name === 'PowerShell';
-    const memo = { texts: new Map(), own: new Map(), held: new Map(), lists: new Map(), tmux: Array.from({ length: TMUX_NESTING + 1 }, () => new Map()) };
+    const memo = { texts: new Map(), own: new Map(), held: new Map(), lists: new Map(), tmux: Array.from({ length: TMUX_NESTING + 1 }, () => new Map()), verdicts: new Map() };
     const verdict = shellVerdict(command, ps, off, 0, memo);
     if (verdict) return verdict;
   } else if (name.startsWith('mcp__') && !off.has(MCP_RULE.id) && MCP_RULE.test(name)) return { id: MCP_RULE.id, why: MCP_RULE.why, segment: name };

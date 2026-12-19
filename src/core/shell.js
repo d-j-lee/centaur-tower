@@ -13,11 +13,15 @@ const PREFIXES = /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|sudo|time|nice|command|exec|
 const MAX_DEPTH = 16;                                    // nesting followed into ( ) and { }; deeper text stays opaque
 const MAX_HOPS = 3;                                      // command lines read out of a string: `…`, sh -c "…", eval "…"
 const PLAIN = /[^\s;&|()<>'"`\\#{}$]+/y;                 // a run with nothing to decide in it
+// PowerShell's whitespace (its tokenizer, and the 7.4.6 parser: ParseInput): tab, VT, FF, space, U+0085, NBSP and the other space
+// separators (U+1680, U+2000–U+200A, U+202F, U+205F, U+3000), U+2028 and U+2029 — not JavaScript's \s, which leaves out U+0085 and
+// takes U+FEFF. It parts tokens and may end a here-string's header; a CR or a line feed ends the line.
+const PS_SPACE = '\\t\\v\\f \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
 // PowerShell reads ‘ ’ ‚ ‛ as single quotes and “ ” „ as double quotes, a closing one of either kind for an opening one, and
 // – — ― as the dash that begins a parameter when a letter, `_` or `?` follows (its tokenizer: CharTraits.cs IsSingleQuote,
 // IsDoubleQuote, IsDash; tokenizer.cs NextToken). A cmdlet binds such a parameter by its name; a native program is handed
 // it as written, so reading the dash as `-` asks about an option the program may not take — the safe side.
-const PS_PLAIN = /[^\s;&|()<>'"`\\#{}$\u2018-\u201e]+/y;
+const PS_PLAIN = new RegExp(`[^\\r\\n${PS_SPACE};&|()<>'"\`\\\\#{}$\\u2018-\\u201e]+`, 'y');
 const PS_SINGLES = /['\u2018-\u201b]/g;
 const PS_SINGLE = /['\u2018-\u201b]/;
 const PS_SINGLE_PAIR = /['\u2018-\u201b](['\u2018-\u201b])/g;                  // in '…' two in a row are one, the second
@@ -28,8 +32,11 @@ const PS_DASHED = /^[\u2013-\u2015][\p{L}_?]/u;
 // PowerShell: inside a word `<`, `>` and `#` are characters (about_Parsing: they are special only where a token begins) —
 // but for the stream of a redirection, `2>`, `*>`: a word that is nothing else.
 const PS_STREAM = /^(?:\d+|\*)$/;
-// PowerShell's `--%` ends its token at a blank or at one of these (CharTraits: ForceStartNewToken); a quote, `<`, `>` or `#` goes on with it.
-const PS_TOKEN_ENDS = /[\s;&|(){},]/;
+// PowerShell's `--%` ends its token at its whitespace (PS_SPACE: U+0085 does, U+FEFF does not — the 7.4.6 parser), a line break or one
+// of these (CharTraits: ForceStartNewToken); a quote, `<`, `>` or `#` goes on with it.
+const PS_TOKEN_ENDS = new RegExp(`[\\r\\n${PS_SPACE};&|(){},]`);
+// .NET's char.IsWhiteSpace — PowerShell's whitespace and the line breaks —, where PowerShell's Legacy passing wraps a value (legacyArg).
+const NET_SPACE = new RegExp(`[\\r\\n${PS_SPACE}]`);
 // PowerShell: a parameter token that ends in a colon (`-Path:`): a quoted value, `(…)`, `$(…)` or `@(…)` right behind it is a token of its
 // own, which ends where it closes — `-Path:"src"-Recurse` is -Path:src and -Recurse (the 7.4.6 parser).
 const PS_COLON = /^-[\p{L}_?][^:]*:$/u;
@@ -39,19 +46,19 @@ const PS_COLON = /^-[\p{L}_?][^:]*:$/u;
  */
 const colonParam = (w, sigil) => { const end = sigil && (w.endsWith('$') || w.endsWith('@')) ? w.length - 1 : w.length; return w[end - 1] === ':' && PS_COLON.test(end === w.length ? w : w.slice(0, end)); };
 // … and a here-string begins `@'` or `@"` at the end of its line
-const PS_HERE_START = /^@['"\u2018-\u201e][ \t]*[\r\n]/;
+const PS_HERE_START = new RegExp(`^@['"\\u2018-\\u201e][${PS_SPACE}]*[\\r\\n]`);
 // The line `cmd /c` runs: cmd quotes only with `"` and escapes with `^`; `'`, `\`, `` ` ``, `$`, `#`, `{` and `}` are
 // characters to it, and `;`, `,` and `=` separate the words cmd reads itself, not commands (cmd /?: they are among its special
 // characters) — but for the `==` of `if`, which stays a word of its own. The reader parts every word at them and keeps what it
 // parted (gaps): cmdName joins the words again where cmd hands them to a program as they are written (cmdWords).
 const CMD_PLAIN = /[^\s;,=&|()<>"^]+/y;
 const BLANK = /[^\S\n]+/y;
-const PS_BLANK = /[^\S\r\n]+/y;                          // PowerShell: a CR ends a statement as a line break does (its tokenizer, and the 7.4.6 parser)
+const PS_BLANK = new RegExp(`[${PS_SPACE}]+`, 'y');      // PowerShell: a CR ends a statement as a line break does (its tokenizer, and the 7.4.6 parser)
 const PS_LINE_END = /[\r\n]/g;
 // A heredoc's delimiter is any word — quoted ('END-NOTES', "a b"), escaped (\EOF) or bare (E.O.F) — and its body ends at the line that is that word.
 const HEREDOC_WORD = /-?[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|(\\?)([^\s;&|()<>'"`]+))/y;
 const HEREDOC_END = /^[ \t]*(\S(?:.*\S)?)?[ \t\r]*$/;   // the line without its blanks at either end — greedy, so that a line of blanks costs no more than its length
-const HERE_STRING = /[ \t]*(?:\r\n?|\n)/y;              // PowerShell: @" … "@ opens at the end of a line — a line feed, CR LF or a lone CR (the 7.4.6 parser)
+const HERE_STRING = new RegExp(`[${PS_SPACE}]*(?:\\r\\n?|\\n)`, 'y');   // PowerShell: @" … "@ opens at the end of a line — a line feed, CR LF or a lone CR (the 7.4.6 parser)
 const KEYWORDS = new Set(['then', 'else', 'do']);        // at command position: what follows is a command of its own
 const WINDOWS_ROOT = /^(?:\.\.?|[A-Za-z]:)$/;            // what a Windows path has before its first backslash
 const PATH_PART = /[\p{L}\p{N}_.]/u;                     // … and what a name after that backslash starts with
@@ -181,8 +188,34 @@ function cutHere(src, ps, i, fn, at, start, prev, group, leapt) {
  */
 export function splitCommand(command, opts = {}) {
   const out = [];
-  read(String(command ?? ''), opts?.shell === 'powershell', 0, false, out, { up: null, at: null }, null);
+  const was = { ...STOPS };
+  STOPS.mode = opts?.stop ?? ''; STOPS.seen = 0; STOPS.stopped = 0;
+  try {
+    read(String(command ?? ''), opts?.shell === 'powershell', 0, false, out, { up: null, at: null }, null);
+  } finally {
+    if (STOPS.seen) SAW_STOP.set(out, { seen: STOPS.seen, stopped: STOPS.stopped });
+    Object.assign(STOPS, was);
+  }
   return out;
+}
+
+// How a splitCommand call reads a word whose value is `--%` (splitReadings), and how many such words it met and stopped at.
+const STOPS = { mode: '', seen: 0, stopped: 0 };
+const SAW_STOP = new WeakMap();
+/**
+ * The readings of a line the gate checks: splitCommand's, and — for a line whose PowerShell text holds a word whose value is `--%` —
+ * the line read as if no such word stopped parsing and as if every one did (D102). Whether PowerShell stops there turns on
+ * context the reader may model wrong (a colon parameter waiting for its value, a line continuation inside the token, a quoted
+ * word); the gate asks if any reading asks. What the line is evidence of is read once, by the reader's own decision.
+ */
+export function splitReadings(command, opts = {}) {
+  const main = splitCommand(command, opts);
+  const met = SAW_STOP.get(main);                                           // PowerShell's words only, nested ones too (`pwsh -c '…'` from Bash, a carrier)
+  if (!met) return [main];
+  const readings = [main];
+  if (met.stopped > 0) readings.push(splitCommand(command, { ...opts, stop: 'never' }));             // … unless it is that reading already
+  if (met.stopped < met.seen) readings.push(splitCommand(command, { ...opts, stop: 'always' }));
+  return readings;
 }
 
 // The lists splitCommand made where read() stopped at MAX_DEPTH or MAX_HOPS (see cutShort).
@@ -387,8 +420,10 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
     let tail = -1;
     let braced = null;             // the arguments whose unquoted braces the shell expands (`node_modules/{,../src}`), by index
     let quotes = null;             // the arguments that hold a quoted or escaped part, by index
+    let exprs = null;              // PowerShell: the arguments that began with `(…)`, `$(…)`, `@(…)`, `{…}`, `@{…}` or `${…}`, by index — their value is no text on the line
     let feds = null;               // the here-strings of the command, one by one
     let open = false;              // a word is being read (it may still be empty: "")
+    let began = false;             // … and it began with one of those
     let bare = true;               // … and nothing in it was quoted or escaped so far
     let path = false;              // … and it is a Windows path: its backslashes separate, they do not escape
     let whole = false;             // … and it is one quoted string and nothing else: PowerShell ends that token at its closing quote
@@ -414,11 +449,15 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
     // header body() counts · split — the definition or statement it stands behind on its line, cut off from it · sinks — the
     // heads of the commands that read its output through `> >(…)` · sources — the segments of each `< <(…)` it reads, [from, to) by twos.
     let more = null;
+    let contd = false;             // PowerShell: a line continuation stood inside the word — it stays in the token's value
+    let awaits = false;            // PowerShell: the argument before is a bare `-Name:` that has not taken its value yet
+    let dashdash = false;          // PowerShell: a bare `--` stood before — what follows it is no parameter
+    let stopped = -1;              // PowerShell: where in args the `--%` stands that stopped parsing (verbatim)
     let ended = null;              // cmd: the arguments that end in a quoted part (`"%X%"==""` holds its right side, empty as it is), by index
     let gaps = null;               // cmd: for each argument, what stood between it and the one before — its `,`, `;` and `=`, and a space for each blank —, and behind the last
     let between = '';              // cmd: … what has stood since the last argument ended
     let skels = null;              // cmd: each argument as a program's runtime still reads it, each quoted part one \0 — where its braces may expand (cmdWords)
-    let skel = '';                 // … that of the word being read — kept in a POSIX shell too, a quoted run between slashes one \0: where it globs (reaches())
+    let skel = '';                 // … that of the word being read
     let leds = null;               // cmd: the arguments that begin with a `"`, by index — start takes the first such as its title
     let led = false;               // … the word being read began with one
 
@@ -429,14 +468,14 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
       begin();
       if (ps && !open && PS_DASHED.test(s)) s = `-${s.slice(1)}`;              // PowerShell: `–Recurse` is the parameter -Recurse
       if (!open) dashed = s[0] === '-';
-      if (!ps) skel += s;
+      if (cmd) skel += s;
       text += s; word += s; open = true; whole = false; i += s.length; end = i;
     };
     /** A quoted or escaped part: the shell reads nothing in it — and, for a word with an unquoted brace, where it stands. */
     const opaque = (blank, value, to) => {
       begin(); text += blank; whole = !open;
       if (!ps) { tail = word.length + value.length; if (curly >= 0) { (spans ??= [])[quoted] = word.length; spans[quoted + 1] = tail; quoted += 2; } }
-      if (!ps) skel += cmd ? '\0' : value.replace(/[^/]+/g, '\0');
+      if (cmd) skel += '\0';
       word += value; open = true; bare = false; i = to; end = to;
     };
     const endWord = () => {
@@ -444,16 +483,22 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
       if (skip) { (redirects ??= []).push({ op: skip, target: word }); if (skip === '<<<') { fed += word; (feds ??= []).push(word); } skip = ''; if (cmd) between = ' '; }
       else if (bare && !args.length && KEYWORDS.has(word)) { start = -1; text = ''; }   // the command starts after the keyword
       else {
-        if ((curly >= 0 && expands(skeleton(word, curly, spans, quoted))) || (!ps && reaches(skel))) (braced ??= new Set()).add(args.length);
+        if (curly >= 0 && expands(skeleton(word, curly, spans, quoted))) (braced ??= new Set()).add(args.length);
         if (cmd) {
           if (tail === word.length) (ended ??= new Set()).add(args.length);
           (gaps ??= [])[args.length] = between; between = ''; (skels ??= [])[args.length] = skel;
           if (led) (leds ??= new Set()).add(args.length);
         }
         if (!bare) (quotes ??= new Set()).add(args.length);
+        if (began) (exprs ??= new Set()).add(args.length);
+        if (ps) {                                                            // a colon parameter waits for the next argument (`-x: v`), but not as a value itself
+          const param = bare && dashed && !dashdash && !awaits && colonParam(word, false);
+          if (bare && word === '--' && !awaits) dashdash = true;
+          awaits = param;
+        }
         args.push(word);
       }
-      word = ''; curly = -1; quoted = 0; tail = -1; open = false; bare = true; path = false; whole = false; dashed = false; skel = ''; led = false;
+      word = ''; curly = -1; quoted = 0; tail = -1; open = false; bare = true; path = false; whole = false; dashed = false; skel = ''; led = false; began = false; contd = false;
     };
     /**
      * PowerShell: a token that began with a quoted string, `(…)`, `$(…)`, `@(…)`, `{…}` or `@{…}` ends where that closes — `"-f"a` is -f
@@ -472,11 +517,27 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
      * hands on is no command under 5.1.
      * `--%` stays one of the words (a program is not handed it: cmdLine passes over it). cmd reads that text itself (cmdLine, then
      * this reader in cmd's way): its words are the text split at blanks. Any other program gets the words its C runtime makes of
-     * it (programWords). Each text is looked through once: PowerShell 7's to its end, 5.1's end from legacyEnd.
+     * it (programWords) — and, as it may be a batch shim, the text as written (more.shim, read in flush): 5.1's whole text, or PowerShell
+     * 7's for a command that stands in a stretch 5.1 already hands on. The text begins behind all the whitespace that follows `--%`
+     * (the 7.4.6 parser). Each text is looked through once: PowerShell 7's to its end, 5.1's end from legacyEnd.
      */
+    // PowerShell reads the stop-parsing token by its value: a token that does not begin with a quote is one with escapes or quotes
+    // inside (`` `--% ``, `-''-%`); `'--%'` is a string (the 7.4.6 parser) — and so is `'-'-%`, which ends at its closing quote.
+    // A line continuation stays in the token (`` --%`<LF> ``, `` --`<LF>% `` are no stop), and the argument of a colon parameter
+    // that waits for its value is that value (`-x: --%`). splitReadings may ask for a reading where none or every one stops.
+    const stops = () => {
+      if (!ps || word !== '--%' || !args.length || skip || !(i >= n || PS_TOKEN_ENDS.test(src[i]))) return false;
+      STOPS.seen += 1;
+      const stop = STOPS.mode ? STOPS.mode === 'always' : !whole && !contd && end === i && !awaits;
+      if (stop) STOPS.stopped += 1;
+      return stop;
+    };
     const verbatim = () => {
       const toCmd = args.some((w) => commandName(w) === 'cmd');
       endWord();
+      stopped = args.length - 1;
+      PS_BLANK.lastIndex = i;
+      if (PS_BLANK.test(src)) i = PS_BLANK.lastIndex;
       let stop = i;                // where PowerShell 7 ends the text: a line break, or a | or the first && outside double quotes (a || is a | already)
       let inside = false;
       for (; stop < n; stop += 1) {
@@ -490,6 +551,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
       const words = toCmd ? raw : programWords(rest);
       for (const w of words) args.push(w);
       if (raw.length) { text += ` ${raw.join(' ')}`; end = i + rest.length; }
+      (more ??= {}).shim = only && i < only.to ? rest : src.slice(i, legacyEnd(i)).trimEnd();
       if (src[stop] === '&') {
         const to = legacyEnd(i);
         if (only && stop < only.to) only.to = Math.max(only.to, to);           // inside a stretch 5.1 hands on already
@@ -508,13 +570,16 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
       if (start >= 0) {
         const raw = src.slice(start, end);
         let shortened = false;     // cmd: the program's name is a first word cmd ended at a `,`, `;` or `=` (cmdWords)
-        if (cmd) { (gaps ??= [])[args.length] = between; ({ args, braced, quotes, shortened } = cmdName(args, braced, quotes, { ended, gaps, skels, leds })); }
+        let unsure = false;        // … or the command stands behind a start switch start /? does not name, or a name cmd ended at a `/` (cmdName)
+        if (cmd) { (gaps ??= [])[args.length] = between; ({ args, braced, quotes, shortened, unsure } = cmdName(args, braced, quotes, { ended, gaps, skels, leds })); }
         const words = ps && raw[0] === '$' ? behind(raw, args) : args;
-        if (quotes && words !== args) { const by = args.length - words.length; quotes = new Set([...quotes].filter((k) => k >= by).map((k) => k - by)); }
-        const seg = segment(raw, text, words, sep, heredoc, sub, redirects ?? [], fed, notes, { ps, cmd, beside, braced, feds, quotes });
+        const by = args.length - words.length;
+        if (quotes && words !== args) quotes = new Set([...quotes].filter((k) => k >= by).map((k) => k - by));
+        if (exprs && words !== args) exprs = new Set([...exprs].filter((k) => k >= by).map((k) => k - by));
+        const seg = segment(raw, text, words, sep, heredoc, sub, redirects ?? [], fed, notes, { ps, cmd, beside, braced, feds, quotes, exprs, stop: stopped >= 0 ? stopped - by : -1 });
         LINES.set(seg, lineAt(start));
-        // That rule is read from cmd /?, not measured on cmd.exe: what such a command runs is read, and claimed by no reading (ONE).
-        if (shortened) ONE.add(seg);
+        // Those rules are read from cmd /? and ReactOS, not measured on cmd.exe: what such a command runs is read, and claimed by no reading (ONE).
+        if (shortened || unsure) ONE.add(seg);
         if (more?.split) { seen(seg).after = more.split; if (!ps) seg.cond = true; }
         if (out.length > opened) seen(seg).holds = out.slice(opened);
         if (docs) for (const doc of docs) { if (doc.body === null) doc.seg = seg; else feed(seg, doc.body); }
@@ -544,7 +609,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
             if (head.stdin) read(head.stdin, false, hops + 1, true, out, script, notes, '', LINES.get(head), true);
           }
         }
-        const handed = inline(seg.argv, ps);
+        const handed = inline(seg.argv, ps, stopAt(seg));
         if (handed && hops >= MAX_HOPS) CUT.add(out);
         else if (handed && !handed.cmd) read(handed.src, handed.ps, hops + 1, true, out, notes && !handed.same ? { up: own, at: null } : own, notes, handed.same ? prev : '', LINES.get(seg), true);
         else if (handed) {
@@ -554,7 +619,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
           // runtime takes `'` as a quote as well, and another host may hand the line to a POSIX shell. So the gate asks wherever 0.5.0
           // asked and wherever any reading asks; what the line is evidence of is cmd's reading of the likeliest line alone (ONE).
           const lines = [handed.src, ...handed.alts];
-          const whole = more?.verbatim && cmdLine([...seg.argv.slice(0, seg.argv.length - more.verbatim.count), ...more.verbatim.whole], ps);
+          const whole = more?.verbatim && cmdLine([...seg.argv.slice(0, seg.argv.length - more.verbatim.count), ...more.verbatim.whole], ps, stopAt(seg));
           if (whole) for (const line of whole) if (!lines.includes(line)) lines.push(line);
           const texts = handed.legacy === null ? [] : [handed.legacy];
           for (const line of lines) if (!texts.includes(line)) texts.push(line);
@@ -572,17 +637,35 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
         // an approved verb, or an alias of one, a statement), nor for cmd (cmdLine builds its line); a script block or an expression is
         // no text the program is handed. The command holds what that reading runs, one level in, so that a pipe it stands at the head
         // of still runs from it to the next command. 7.3+ hands most programs their values as they are.
+        // A native program may also be a batch shim (az.cmd, gcloud.cmd, npm.cmd) — a name says nothing about that —, whose command
+        // line cmd reads again (Microsoft Learn, "Considerations for running the Azure CLI in a PowerShell scripting language"): there a
+        // `<`, `>`, `&`, `|` or `^` the Legacy line holds outside its quotes is cmd's (`az group delete>out.txt` redirects, `az 'a&b'`
+        // runs b). That line is the name, the values before a `--%` as Legacy writes them — but for an expression's, which is no text
+        // on the line (exprs) — and the text behind it as written (more.shim): where a value or that text holds one, the line is read as
+        // cmd reads it too, at the same hop (ONE), held like the other. Whether a check's status reaches the end is not read there:
+        // the line does not say whether a batch file runs, and a filter's `|` (`dotnet test --filter "A|B"`) would mask ordinary runs.
         const name = seg.argv[0] ?? '';
         if (ps && !cmd && hops < MAX_HOPS && !PS_OWN.has(name) && !/^[?%]$/.test(name) && !verbNoun(name) && !PS_STATEMENT.test(name)) {
-          const stop = seg.argv.indexOf('--%');                                // the words behind a `--%` are the program's already
+          const stop = stopAt(seg);                                            // the words behind a `--%` are the program's already
           const values = stop > 0 ? seg.argv.slice(1, stop) : seg.argv.slice(1);
-          if (values.some((w) => w.includes('"') && !/^[$@]?[({]/.test(w))) {
+          const other = (text, asCmd, beside = false) => {
+            const was = out.length;
+            read(text, false, hops + 1, true, out, notes ? { up: own, at: null } : own, notes, '', LINES.get(seg), true, asCmd, beside);
+            const held = seen(seg).holds;
+            for (let k = was; k < out.length; k += 1) { ONE.add(out[k]); held.push(out[k]); }
+          };
+          const exprs = SEEN.get(seg)?.exprs ?? NONE;
+          const texts = exprs.size ? values.filter((w, k) => !exprs.has(k + 1)) : values;
+          if (texts.some((w) => w.includes('"'))) {
             const words = programWords(values.map(legacyArg).join(' '));
-            if (words.length !== values.length || words.some((w, k) => w !== values[k])) {
-              const was = out.length;
-              read([name, ...words, ...(stop > 0 ? seg.argv.slice(stop) : [])].map((w) => `'${w.replace(/'/g, "'\\''")}'`).join(' '), false, hops + 1, true, out, notes ? { up: own, at: null } : own, notes, '', LINES.get(seg), true);
-              const held = seen(seg).holds;
-              for (let k = was; k < out.length; k += 1) { ONE.add(out[k]); held.push(out[k]); }
+            if (words.length !== values.length || words.some((w, k) => w !== values[k])) other([name, ...words, ...(stop > 0 ? seg.argv.slice(stop) : [])].map((w) => `'${w.replace(/'/g, "'\\''")}'`).join(' '), false);
+          }
+          const shim = more?.shim ?? '';
+          if (texts.some((w) => CMD_META.test(w)) || CMD_META.test(shim)) {
+            const line = (shim ? [...texts.map(legacyArg), shim] : texts.map(legacyArg)).join(' ');
+            if (bareMeta(line)) {
+              if (shim) other(`"${name}" ${line}`, false, true);             // a line with a --% text is read beside as well, as every line `cmd --%` is given
+              other(`"${name}" ${line}`, true);
             }
           }
         }
@@ -606,17 +689,21 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
         if (sep === '&' && notes && out.length > since) { const lists = notes.back.get(out[since]); if (lists) lists.push(own, out.at(-1)); else notes.back.set(out[since], [own, out.at(-1)]); }
         since = out.length;
       }
-      start = -1; text = ''; args = []; heredoc = false; skip = ''; redirects = null; fed = ''; feds = null; braced = null; quotes = null; ended = null; gaps = null; between = ''; skels = null; leds = null; docs = null; group = -1;
+      start = -1; text = ''; args = []; awaits = false; dashdash = false; stopped = -1; heredoc = false; skip = ''; redirects = null; fed = ''; feds = null; braced = null; quotes = null; exprs = null; ended = null; gaps = null; between = ''; skels = null; leds = null; docs = null; group = -1;
       more = null;
       opened = out.length;
     };
 
     while (i < limit) {
+      if (stops()) { verbatim(); continue; }                                 // a `--%` that an escape or a quote ended (`` --`% ``, `--'%'`)
       runs.lastIndex = i;
       const run = runs.exec(src);
       if (run) {
-        plain(run[0]);
-        if (ps && word === '--%' && bare && args.length && !skip && src.slice(i - 3, i) === '--%' && (i >= n || PS_TOKEN_ENDS.test(src[i]))) verbatim();
+        // PowerShell ends `--%` at a `,` too (PS_TOKEN_ENDS), where its text begins (`--%,echo a & …`, `` `--%,echo a & … ``)
+        const need = 3 - word.length;
+        const cut = ps && !whole && need > 0 && '--%'.startsWith(word) && run[0][need] === ',' && run[0].startsWith('--%'.slice(word.length));
+        plain(cut ? run[0].slice(0, need) : run[0]);
+        if (stops()) verbatim();
         continue;
       }
       const c = src[i];
@@ -727,6 +814,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
             // `a > >(b)`, `b < <(a)`: a process substitution that is the target of a redirection stands where a pipe would.
             const into = !ps && skip !== '' && open && bare && (word === '>' ? skip.includes('>') : word === '<' && skip === '<');
             const lead = ps && (!open || (bare && (word === '$' || word === '@' || (dashed && colonParam(word, true)))));   // PowerShell: `(…)`, `$(…)`, `@(…)` began the token, or is the value of a `-Name:`
+            if (ps && (!open || (bare && (word === '$' || word === '@')))) began = true;
             const from = i;
             const fn = !ps && defining(src, start, i, more?.headed);
             body();
@@ -752,6 +840,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
           const literal = ps ? src[i - 1] === '$' || src[i - 1] === '@' : (open && !header) || !(next === undefined || /\s/.test(next));
           if (literal || level >= MAX_DEPTH) {
             if (!literal) CUT.add(out);
+            if (ps && bare && (!open || word === '@' || word === '$')) began = true;          // `@{ … }`, `${` with no end, or a script block read no further
             if (ps) { if (literal && src[i - 1] === '@' && bare && word === '@') (hashes ??= []).push(braces); braces += 1; }   // `@{ … }` began the token
             else if (curly < 0) {
               curly = Math.max(word.length - 1, 0);
@@ -763,6 +852,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
           else {                                                               // a script block handed to a command, a function's body
             if (header) endWord();
             const lead = ps && !open;                                          // PowerShell: the script block began the token, which ends at its `}`
+            if (lead) began = true;
             const from = i;
             const fn = !ps && defining(src, start, i, more?.headed);
             body();
@@ -870,7 +960,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
         case '$':
           if (ps && next === '{' && !dead.has('${')) {                         // PowerShell: `${…}` is one name up to its `}`, whatever stands in it (a backtick escapes)
             const close = closing(i + 2, '}', '`');
-            if (close >= 0) { begin(); const name = src.slice(i, close + 1); text += name.replace(/\s+/g, ' '); word += name; open = true; whole = false; i = close + 1; end = i; break; }
+            if (close >= 0) { if (!open) began = true; begin(); const name = src.slice(i, close + 1); text += name.replace(/\s+/g, ' '); word += name; open = true; whole = false; i = close + 1; end = i; break; }
             dead.add('${');
           }
           if (!ps && next === "'" && !dead.has("$'")) {                        // $'…' is a quote that takes backslash escapes
@@ -882,7 +972,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
           break;
         case '`': {
           if (ps) {                                                            // PowerShell's escape character
-            if (next === '\n' || (next === '\r' && src[i + 2] === '\n')) { if (start >= 0) text += ' '; i += next === '\n' ? 2 : 3; }
+            if (next === '\n' || (next === '\r' && src[i + 2] === '\n')) { if (start >= 0) text += ' '; if (open) contd = true; i += next === '\n' ? 2 : 3; }
             else if (next === undefined) plain(c);
             else { begin(); text += c + next; word += next; open = true; bare = false; whole = false; i += 2; end = i; }
             break;
@@ -902,7 +992,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
             begin(); text += c + next;
             tail = word.length + 1;
             if (curly >= 0) { (spans ??= [])[quoted] = word.length; spans[quoted + 1] = tail; quoted += 2; }
-            word += next; skel += '\0'; open = true; bare = false; i += 2; end = i;
+            word += next; open = true; bare = false; i += 2; end = i;
           }
           break;
         case '^':                                                              // cmd's escape (only cmd's words stop at it)
@@ -948,7 +1038,8 @@ function behind(raw, args) {
  * `notes`: the reader's notes for analyzeCommand, or null — a segment whose command a launcher runs without waiting for it goes into notes.detached.
  * `more`: what the reader saw that the segment's fields do not hold — ps: PowerShell · cmd: a line cmd runs, read as cmd reads
  * it · braced: the arguments whose braces the shell expands · feds: the here-strings one by one · quotes: the arguments that hold
- * a quoted or escaped part. Kept apart for the gate (see bodies(), braced(), printed(), quotedWords(), readAs()).
+ * a quoted or escaped part · exprs: PowerShell's arguments that began with an expression (`(…)`, `$(…)`, `@(…)`, `{…}`, `@{…}`, `${…}`).
+ * Kept apart for the gate (see bodies(), braced(), printed(), quotedWords(), readAs()) and for the Legacy reading (flush).
  */
 function segment(raw, plain, args, sep, heredoc, sub, redirects, stdin, notes, more) {
   // The reader writes every blank as one space, so a text without a space is a single word with no prefix to strip.
@@ -973,6 +1064,12 @@ function segment(raw, plain, args, sep, heredoc, sub, redirects, stdin, notes, m
     for (let k = 0; k < from.length; k += 1) if (more.quotes.has(from[k])) marks.add(k);
     if (marks.size) seen(seg).quoted = marks;
   }
+  if (more.exprs) {
+    const marks = new Set();
+    for (let k = 0; k < from.length; k += 1) if (more.exprs.has(from[k])) marks.add(k);
+    if (marks.size) seen(seg).exprs = marks;
+  }
+  if (more.stop >= 0) { const k = from.indexOf(more.stop); if (k > 0) seen(seg).stop = k; }
   if (more.cmd) READ_AS.set(seg, 'cmd'); else if (more.ps) READ_AS.set(seg, 'powershell'); else if (more.beside) READ_AS.set(seg, 'beside');
   // PowerShell: a string standing alone in a pipeline (`'…' | bash`, a here-string, whose value has no `@` left) is what it hands on, one line for each item.
   if (more.ps && /^@?['"\u2018-\u201e]/.test(raw)) {
@@ -995,15 +1092,12 @@ export const lineOf = (seg) => LINES.get(seg) ?? null;
 
 // What the reader saw of a segment beyond its fields — kept apart, so that a segment has the same fields for everyone who reads it.
 const SEEN = new WeakMap();
-const seen = (seg) => { let s = SEEN.get(seg); if (!s) { s = { bodies: [], braced: NONE, quoted: NONE, said: null, stepped: [], assigned: NO_LISTS, launchers: NO_LISTS, split: NONE, holds: [], fed: null, after: null }; SEEN.set(seg, s); } return s; };
+const seen = (seg) => { let s = SEEN.get(seg); if (!s) { s = { bodies: [], braced: NONE, quoted: NONE, exprs: NONE, said: null, stepped: [], assigned: NO_LISTS, launchers: NO_LISTS, split: NONE, holds: [], fed: null, after: null }; SEEN.set(seg, s); } return s; };
 /** A heredoc body reaches its command: in its stdin, and as a body of its own. */
 const feed = (seg, body) => { seg.stdin += body; seen(seg).bodies.push(body); };
 /** The heredoc bodies and here-strings a command is handed, each on its own (its stdin is all of them run together). */
 export const bodies = (seg) => SEEN.get(seg)?.bodies ?? (seg?.stdin ? [seg.stdin] : []);
-/**
- * The indexes of the argv words the shell expands into other words that may lie outside what they name: unquoted braces
- * (`node_modules/{,../src}`), an unquoted glob that may reach `..` (`node_modules/.?/src`, reaches()).
- */
+/** The indexes of the argv words whose unquoted braces the shell expands into other words: `node_modules/{,../src}`. */
 export const braced = (seg) => SEEN.get(seg)?.braced ?? NONE;
 /**
  * The indexes of the argv words that hold a quoted or escaped part (`'-WhatIf'`, `` `-WhatIf ``, `-‘WhatIf’`). PowerShell binds a
@@ -1022,12 +1116,15 @@ export const readAs = (seg) => READ_AS.get(seg) ?? 'posix';
  * than the likeliest one, or with the quotes /c may keep (cmdLine), the POSIX reading of every line cmd is given (flush), a command
  * whose name cmd's rule ended at a `,`, `;` or `=` (cmdWords), the divergent span of a --% text — what only PowerShell 7 runs as
  * commands, and all that a construct opened in it reads (claimed()) — and the whole text Windows PowerShell 5.1 hands to cmd
- * (verbatim), the words a native program's C runtime makes of the line PowerShell's Legacy passing builds (flush). The gate reads them all and
+ * (verbatim), the words a native program's C runtime makes of the line PowerShell's Legacy passing builds, and that line as a batch shim's cmd
+ * reads it — with a --% text, by the POSIX reader as well (flush). The gate reads them all and
  * asks if any asks; what the line is evidence of — the checks it ran, what it sent — leaves them out (analyzeCommand), so that it
  * never claims what one reading alone runs. What one changes still counts as a change, and whether a check is masked is read over
- * every reading — and a line with a divergent span masks its check (analyzeCommand).
+ * every reading but a batch shim's cmd reading (flush says why) — and a line with a divergent span masks its check (analyzeCommand).
  */
 const ONE = new WeakSet();
+/** Where in argv the PowerShell `--%` stands that stopped parsing, or -1: the words after it are the program's as written. A `--%` that did not stop (`'--%'`, `-x: --%`) is a word like any other. */
+const stopAt = (seg) => SEEN.get(seg)?.stop ?? -1;
 /** The words written before the command that argv leaves out — assignments, launchers and their options (`Q=… sudo -u x`) —, quoting removed. */
 export const stepped = (seg) => SEEN.get(seg)?.stepped ?? [];
 /**
@@ -1080,21 +1177,6 @@ function expands(skel) {
     else if (c === '}') { if (param > 0) param -= 1; else if (state === 2) return true; }
     else if (state === 1 && param === 0 && (c === ',' || (c === '.' && skel[k + 1] === '.'))) state = 2;
   }
-  return false;
-}
-
-const GLOBS = /[*?[]/;
-/**
- * A word as a POSIX shell, or the runtime of an MSYS program cmd starts, globs it (`skel`: the word with each quoted run \0):
- * whether an unquoted glob stands in a step that begins with `.` — dash and the MSYS runtime match `.?` and `.*` to `..` — or in
- * a step another follows. What it expands to may then lie outside what it names: `node_modules/.?/src` is node_modules/../src.
- */
-function reaches(skel) {
-  if (!GLOBS.test(skel)) return false;
-  const steps = skel.split('/');
-  let last = steps.length - 1;
-  while (last > 0 && steps[last] === '') last -= 1;
-  for (let k = 0; k <= last; k += 1) if (GLOBS.test(steps[k]) && (steps[k][0] === '.' || k < last)) return true;
   return false;
 }
 
@@ -1153,6 +1235,8 @@ const PS_VERBS = set('add approve assert backup block build checkpoint clear clo
 const verbNoun = (name) => { const dash = name.indexOf('-'); return dash > 0 && dash < name.length - 1 && PS_VERBS.has(name.slice(0, dash)); };
 /** cmd's built-in removers. They take their switches glued together (`/s/q`), and right behind the name (`rd/s/q`). */
 export const CMD_REMOVERS = set('del erase rd rmdir');
+// Where cmd ends an internal command's name, besides a blank, `,`, `;` and `=` (cmd /?, and what `cd..`, `cd\` and `echo.` do)
+const CMD_NAME_ENDS = /[/.\\:+[\]]/;
 
 const CMD_TESTS = set('exist errorlevel defined cmdextversion');      // `if exist X`, `if errorlevel 1`: the test and one word
 const CMD_COMPARES = set('equ neq lss leq gtr geq');
@@ -1178,21 +1262,25 @@ function cmdCondition(args, k, ended) {
 // — /w is /wait, /D and /I match on their first letter (`/Dir` is /D with the path ir) —, one slash or two; /d, /node, /affinity and
 // /machine written alone take the next word
 const START_VALUED = /^\/\/?(?:d|node|affinity|machine)$/i;
+// … and those start /? names: the rest (`/w`, `/x`, `/install`) are read from ReactOS's start.c alone, not measured on cmd.exe
+const START_NAMED = /^\/\/?(?:d.*|i|min|max|separate|shared|low|normal|high|realtime|abovenormal|belownormal|node|affinity|wait|b|machine)$/is;
 /**
- * Behind cmd's `start` at `from`: where the program it runs stands, past its switches and its title — the first word that begins
- * with a `"` (`leds`), before or among the switches —, or -1 when it names none (`start /b` opens a cmd of its own).
+ * Behind cmd's `start` at `from`: {at, unsure} — where the program it runs stands, past its switches and its title — the first word
+ * that begins with a `"` (`leds`), before or among the switches —, or -1 when it names none (`start /b` opens a cmd of its own);
+ * unsure: it stands behind a switch start /? does not name.
  */
 function started(args, from, leds) {
   let titled = false;
+  let unsure = false;
   for (let j = from; j < args.length; j += 1) {
     const w = args[j];
     const led = leds?.has(j) ?? false;
     if (!led && START_VALUED.test(w)) { j += 1; continue; }
     if (!titled && led) { titled = true; continue; }
-    if (!led && w[0] === '/') continue;
-    return j;
+    if (!led && w[0] === '/') { unsure ||= !START_NAMED.test(w); continue; }
+    return { at: j, unsure };
   }
-  return -1;
+  return { at: -1, unsure };
 }
 
 /**
@@ -1201,17 +1289,21 @@ function started(args, from, leds) {
  * before the one they run — cmd ends such a name at a `/` too: `start/b`, `if/i`, `for/f` —; an `@` before the name only keeps it
  * from being echoed; a
  * `'` or a backtick before it is the quote of `for /f … in ('…')`, whose text is a command; a caret left in it is one a side of a
- * pipe takes off when it reads its words again; and a built-in remover's switches may follow its name with no blank — `rd/s/q src`
- * is `rd /s/q src`. `braced`, `quotes`: argument indexes, moved with the words. In bash and PowerShell `rd/s/q` is a path to a
- * program, and nothing is split. `marks`: what the reader kept of the words (read()) — ended: the indexes of the words that end
+ * pipe takes off when it reads its words again; and a built-in remover's name ends where cmd ends an internal command's name, at
+ * `/`, `.`, `\`, `:`, `+`, `[` or `]` (`cd..`, `cd\`, `echo.`), what follows being its first word — `rd/s/q src` is `rd /s/q src`,
+ * `rd..\src` is `rd ..\src` (that rule beyond `/` is read from cmd's documented behaviour, not measured on cmd.exe). `braced`,
+ * `quotes`: argument indexes, moved with the words. In bash and PowerShell `rd/s/q` and `rd..\src` are paths to a program, and
+ * nothing is split. `marks`: what the reader kept of the words (read()) — ended: the indexes of the words that end
  * in a quoted part (see cmdCondition) · gaps: what it parted them at · skels: each as a program's runtime reads it · leds: those
  * that begin with a `"`. `,`, `;` and `=` part only the words cmd reads itself — those before the name, and a remover's name and
  * words —; any other name is cmd's up to its first `,`, `;` or `=`, and its words are as written (cmdWords). shortened: the name
- * was ended so (cmdWords).
+ * was ended so (cmdWords). unsure: the command stands behind a start switch start /? does not name (`start /x`, `start /w`), or
+ * behind a built-in name cmd ended at a `/` (`start/b`, `if/i`, `for/f`) — rules read from ReactOS and cmd /?, not measured.
  */
 function cmdName(args, braced, quotes, marks) {
   const { ended, gaps, skels, leds } = marks;
   let k = 0;
+  let unsure = false;              // the command stands behind a start switch start /? does not name, or a name cmd ended at a `/`
   for (;;) {
     const word = args[k]?.replace(/^@+/, '').toLowerCase();
     const slash = word === undefined ? -1 : word.indexOf('/');
@@ -1224,29 +1316,39 @@ function cmdName(args, braced, quotes, marks) {
     } else if (head === 'for' && (glued === '' || /^\/\/?[dlrf]$/.test(glued))) {
       for (let j = k + 1; j < args.length; j += 1) if (CMD_DO.test(args[j])) { to = j + 1; break; }
     } else if (head === 'call' && glued === '' && k + 1 < args.length) to = k + 1;  // `call rd /s /q src` runs rd: call runs an internal command too
-    else if (head === 'start') to = started(args, k + 1 + (START_VALUED.test(`/${glued.slice(glued.lastIndexOf('/') + 1)}`) ? 1 : 0), leds);
+    else if (head === 'start') {
+      const at = started(args, k + 1 + (START_VALUED.test(`/${glued.slice(glued.lastIndexOf('/') + 1)}`) ? 1 : 0), leds);
+      to = at.at;
+      unsure ||= at.unsure;
+    }
     if (to < 0) break;
+    unsure ||= glued !== '';
     k = to;
   }
   let shortened = false;
   if (gaps) {
     let j = k;
     while (j < args.length - 1 && args[j].replace(/^[@'`]+/, '').replace(/\^/g, '') === '') j += 1;   // `@ rd …`
-    const name = args[j]?.replace(/^[@'`]+/, '').replace(/\^/g, '').split('/')[0].toLowerCase();
+    const name = args[j]?.replace(/^[@'`]+/, '').replace(/\^/g, '').split(CMD_NAME_ENDS)[0].toLowerCase();
     if (name !== undefined && !CMD_REMOVERS.has(name)) ({ args, braced, quotes, shortened } = cmdWords(args, gaps, j, braced, quotes, skels));
   }
   // the indexes moved with the words: `by` words fewer in front, or one more behind the name (index 0 stays the name's)
   const move = (set, by) => set && new Set([...set].filter((j) => j + by >= 0).map((j) => (j > 0 || by < 0 ? j + by : j)));
-  const shift = (by) => ({ braced: move(braced, by), quotes: move(quotes, by), shortened });
+  const shift = (by) => ({ braced: move(braced, by), quotes: move(quotes, by), shortened, unsure });
   if (k > 0) { args = args.slice(k); ({ braced, quotes } = shift(-k)); }
+  let at = 0;                      // `@ rd …`: the words of `@` alone before the name, dropped at once
+  while (at < args.length - 1 && args[at] !== '' && args[at].replace(/^[@'`]+/, '').replace(/\^/g, '') === '') at += 1;
+  if (at > 0) { args = args.slice(at); ({ braced, quotes } = shift(-at)); k += at; }
   const first = args[0];
-  if (first === undefined) return { args, braced, quotes, shortened };
+  if (first === undefined) return { args, braced, quotes, shortened, unsure };
   const bare = first.replace(/^[@'`]+/, '').replace(/\^/g, '');
-  const slash = bare.indexOf('/');
-  if (slash > 0 && CMD_REMOVERS.has(bare.slice(0, slash).toLowerCase())) return { args: [bare.slice(0, slash), bare.slice(slash), ...args.slice(1)], ...shift(1) };
-  if (bare === first) return { args, braced, quotes, shortened };
-  if (bare !== '') return { args: [bare, ...args.slice(1)], braced, quotes, shortened };
-  return { args: args.slice(1), ...shift(-1) };   // `@ rd …`
+  // a remover's name ends where cmd ends an internal command's name — at `/`, `.`, `\`, `:`, `+`, `[` or `]` (`rd/s/q src`,
+  // `rd..\src`) —, and what follows is its first word; unless the word began with a `"` (a quoted name names a program)
+  const cut = leds?.has(k) ? -1 : bare.search(CMD_NAME_ENDS);
+  if (cut > 0 && CMD_REMOVERS.has(bare.slice(0, cut).toLowerCase())) return { args: [bare.slice(0, cut), bare.slice(cut), ...args.slice(1)], ...shift(1) };
+  if (bare === first) return { args, braced, quotes, shortened, unsure };
+  if (bare !== '') return { args: [bare, ...args.slice(1)], braced, quotes, shortened, unsure };
+  return { args: args.slice(1), ...shift(-1) };   // `@`
 }
 
 /**
@@ -1430,15 +1532,15 @@ export function readsStdin(argv) {
  * lines cmd may run (cmdLine), read as well · legacy: the words behind a bare /c or /k joined, the text 0.5.0 handed the POSIX
  * reader as cmd's line (null where that text would begin with PowerShell's --%, whose text cmdLine already hands on as written).
  */
-function inline(argv, ps) {
+function inline(argv, ps, stop = -1) {
   const name = argv[0];
   if (name === 'eval') return { src: argv.slice(1).join(' '), ps: false, same: true };
   if (name === 'trap') return ps ? null : handler(argv);
   if (EVALS.has(name)) return { src: argv.slice(1).join(' '), ps: true, same: true };
   if (name === 'cmd') {
-    const lines = cmdLine(argv, ps);
+    const lines = cmdLine(argv, ps, stop);
     if (lines === null) return null;
-    const legacy = /^\/\/?[ck]$/i.test(argv[1] ?? '') && !(ps && argv.includes('--%')) ? argv.slice(2).join(' ') : null;
+    const legacy = /^\/\/?[ck]$/i.test(argv[1] ?? '') && !(ps && stop >= 0) ? argv.slice(2).join(' ') : null;
     return { src: lines[0], ps: false, cmd: true, alts: lines.slice(1), legacy };
   }
   if (SHELLS.has(name)) { const k = argv.findIndex((w, j) => j > 0 && /^-[A-Za-z]*c$/.test(w)); return k > 0 && k + 1 < argv.length ? { src: argv[k + 1], ps: false } : null; }
@@ -1460,29 +1562,36 @@ function inline(argv, ps) {
  * so that /c takes off only its own quotes; a Bash line is also read with its words handed over as they are, as another host
  * may hand them (and as asks where Git Bash's line would run nothing: `cmd //c '"rd /s /q src"'`).
  */
-function cmdLine(argv, ps) {
-  const stop = ps ? argv.indexOf('--%') : -1;
+function cmdLine(argv, ps, at = -1) {
+  const stop = ps ? at : -1;
   const words = stop > 0 ? [...argv.slice(0, stop), ...argv.slice(stop + 1)] : argv;
   const asWritten = stop > 0 ? stop : words.length;                       // the words from here on are text PowerShell hands over as written
-  let strips = false;                                                      // a /s stood before: /c takes the quotes off whatever they enclose
-  for (let k = 1; k < words.length; k += 1) {
-    const w = words[k];
-    for (let j = w[0] === '/' ? 0 : -1; j >= 0;) {
-      j += w[j + 1] === '/' ? 2 : 1;
-      if (/^[ckr]$/i.test(w[j] ?? '')) {
-        const built = (wrap) => [w.slice(j + 1), ...words.slice(k + 1).map((x, m) => (k + 1 + m < asWritten ? wrap(x) : x))].join(' ');
-        const lines = [];
-        for (const line of ps ? [built(legacyArg)] : [built(msysArg), built((x) => x)]) {
-          lines.push(unquoted(line));
-          if (!strips && kept(line)) lines.push(line.trimStart());
+  // cmd also takes a switch behind its delimiters (`cmd ,/c …`: ReactOS cmd.c looks for the `/` in the line), and whether a word
+  // that holds one is a switch to cmd.exe was not measured: the line read without that is read too (D102: `cmd =/rd /c rd …`).
+  const scan = (delimited) => {
+    let strips = false;                                                    // a /s stood before: /c takes the quotes off whatever they enclose
+    for (let k = 1; k < words.length; k += 1) {
+      const w = words[k];
+      const lead = delimited ? /^[,;=]*/.exec(w)[0].length : 0;
+      for (let j = w[lead] === '/' ? lead : -1; j >= 0;) {
+        j += w[j + 1] === '/' ? 2 : 1;
+        if (/^[ckr]$/i.test(w[j] ?? '')) {
+          const built = (wrap) => [w.slice(j + 1), ...words.slice(k + 1).map((x, m) => (k + 1 + m < asWritten ? wrap(x) : x))].join(' ');
+          const lines = [];
+          for (const line of ps ? [built(legacyArg)] : [built(msysArg), built((x) => x)]) {
+            lines.push(unquoted(line));
+            if (!strips && kept(line)) lines.push(line.trimStart());
+          }
+          return lines;
         }
-        return [...new Set(lines)];
+        if ((w[j] === 's' || w[j] === 'S') && (j + 1 === w.length || w[j + 1] === '/')) strips = true;
+        j = w.indexOf('/', j);
       }
-      if ((w[j] === 's' || w[j] === 'S') && (j + 1 === w.length || w[j + 1] === '/')) strips = true;
-      j = w.indexOf('/', j);
     }
-  }
-  return null;
+    return [];
+  };
+  const lines = [...new Set([...scan(true), ...scan(false)])];
+  return lines.length ? lines : null;
 }
 
 /** cmd's /c: a line that begins with `"` loses that quote and its last one. */
@@ -1508,16 +1617,27 @@ function kept(line) {
 
 /**
  * One word as PowerShell's Legacy passing writes it on a native command line (NativeCommandParameterBinder; pwsh 7.4.6,
- * Trace-Command): wrapped in double quotes when it holds a blank outside them — a `"` right after a backslash does not count —,
- * a run of backslashes at its end doubled then; an empty word adds nothing.
+ * Trace-Command): wrapped in double quotes when it holds .NET's whitespace outside them (NET_SPACE: U+0085 is, U+FEFF is not) —
+ * a `"` right after a backslash does not count —, a run of backslashes at its end doubled then; an empty word adds nothing.
  */
 function legacyArg(w) {
   let count = 0;
   for (let k = 0; k < w.length; k += 1) {
     if (w[k] === '"' && w[k - 1] !== '\\') count += 1;
-    else if (count % 2 === 0 && /\s/.test(w[k])) return `"${w.replace(/\\+$/, (m) => m + m)}"`;
+    else if (count % 2 === 0 && NET_SPACE.test(w[k])) return `"${w.replace(/\\+$/, (m) => m + m)}"`;
   }
   return w;
+}
+
+const CMD_META = /[<>&|^]/;
+/** Whether a command line holds a `<`, `>`, `&`, `|` or `^` outside its double quotes, where cmd reads it as its own (each `"` opens or closes). */
+function bareMeta(line) {
+  let inside = false;
+  for (let k = 0; k < line.length; k += 1) {
+    if (line[k] === '"') inside = !inside;
+    else if (!inside && CMD_META.test(line[k])) return true;
+  }
+  return false;
 }
 
 /** One word as Git Bash's runtime (MSYS, Cygwin's spawn) writes it on a Windows command line: wrapped when empty or holding a blank or a `"`, each `"` written `\"` and the backslashes before it or before the end doubled. */
@@ -2171,7 +2291,7 @@ function makeEnvs(command, segments, notes, ps, bodies) {
       else if (set && sure && (!was || !(was.names & ~set.clears))) own.set(shell, noFlags());
       // A shell, or a handed line, started with MAKEFLAGS before it: what it runs finds it. eval runs it in this shell.
       const handed = !ps && seg.argv.length ? prefixFlags(seg, true) : null;
-      if (handed && (inline(seg.argv, ps) || (SHELLS.has(seg.argv[0]) && readsStdin(seg.argv)))) {
+      if (handed && (inline(seg.argv, ps, stopAt(seg)) || (SHELLS.has(seg.argv[0]) && readsStdin(seg.argv)))) {
         const next = notes.shells[k + 1];
         const there = next && (next === shell || next.up === shell) ? found(next) : undefined;
         if (there !== undefined) own.set(next, next === shell ? (there ? both(there, handed) : handed) : replaced(there, handed));
@@ -3801,7 +3921,7 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
     if (writes && wrote && functions.bodies.has(seg)) wrote[k] = 1;
     if (checks?.has(seg)) { elsewhere = (elsewhere || unplaced === checks.size) && ranElsewhere(seg, place) && (k < lost || ranElsewhere(seg, as)); unplaced -= 1; }
     // A shell started by env -C or sudo -D (`env -C ../other sh -c 'npm test'`): what it runs starts there.
-    if (place !== here && (inline(seg.argv, ps) || (SHELLS.has(seg.argv[0]) && readsStdin(seg.argv)))) {
+    if (place !== here && (inline(seg.argv, ps, stopAt(seg)) || (SHELLS.has(seg.argv[0]) && readsStdin(seg.argv)))) {
       const next = notes.shells[k + 1];
       if (next && next.up === own && next.at === null) next.at = { cwd, dir: place.dir, vars: null, up: here, nest: 0, of: next, now };
     }

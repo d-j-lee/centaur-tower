@@ -199,11 +199,39 @@ test('versionPins: a version segment ends before trailing : _ ~ marks at the end
     ['(https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:)', ['0.4.0']],
     ['~~https://github.com/d-j-lee/centaur-tower/tree/v0.4.0~~; 지난 판', ['0.4.0']],
     ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:<br>', ['0.4.0']],
+    // `?` is one of those marks too; a mark that a letter or another closer follows stays inside the address (GFM keeps it).
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_?', ['0.4.0']],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:? 저기', ['0.4.0']],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0.?', ['0.4.0']],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_!x https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_*x', []],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0~;x https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_]', []],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_>', []],
+    // cmark-gfm's autolink_delim also leaves off `'` and `"`, and every `)` the address did not open; a table cell ends the address at its `|`.
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:"', ['0.4.0']],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_" 여기', ['0.4.0']],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0~"<br>', ['0.4.0']],
+    ["https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:'", ['0.4.0']],
+    ["https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_' 여기", ['0.4.0']],
+    ["https://github.com/d-j-lee/centaur-tower/tree/v0.4.0~'<br>", ['0.4.0']],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:))', ['0.4.0']],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_)) 여기', ['0.4.0']],
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:)_)<br>', ['0.4.0']],
+    ['| x | https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:|', ['0.4.0']],
+    ['| x | https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_| y |', ['0.4.0']],
+    ['| x | https://github.com/d-j-lee/centaur-tower/tree/v0.4.0~|', ['0.4.0']],
+    ['"https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:"', ['0.4.0']],
+    ['(https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:))', ['0.4.0']],
+    // … but a mark a letter follows still stays in the address
+    ['https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:"x https://github.com/d-j-lee/centaur-tower/tree/v0.4.0_\'x https://github.com/d-j-lee/centaur-tower/tree/v0.4.0:)x', []],
   ];
   for (const row of rows) {
     const want = row.pop();
     assert.deepEqual(pins(row.join('\n')), want, row.join(' / '));
   }
+  // a run of such marks before a letter is looked through once: a long one costs its length
+  const run = (n) => `https://github.com/d-j-lee/centaur-tower/tree/v0.4.0${':)\'"_|'.repeat(n / 6)}x`;
+  const took = growth(run(240_000), run(60_000), versionPins);
+  assert.ok(took.ok, took.detail);
 });
 
 // The masking of addresses in the text looks for a URL's scheme only where a run of letters, digits and + . - starts, and
