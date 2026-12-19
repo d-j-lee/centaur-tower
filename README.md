@@ -41,7 +41,7 @@ Claude Code로 일하는 사람이면 직군과 상관없이 쓴다. Claude Code
 | 단계 | 명령 | 확인 |
 |---|---|---|
 | 0. Node.js | `node --version` | `v22` 이상. 없거나 낮으면 Windows는 `winget install OpenJS.NodeJS.LTS`, 아니면 [nodejs.org](https://nodejs.org)의 LTS 설치 파일. 둘 다 관리자 권한을 물을 수 있다. 권한이 없으면 표 아래의 "관리자 권한 없이" 순서대로 한다. 설치한 뒤 터미널을 새로 연다 |
-| 1. 받기 | 둘 중 하나. **ZIP**: 저장소 첫 화면의 초록 Code 단추 → Download ZIP을 받아 푼다. 첫 화면 오른쪽의 Releases에 v0.5.2이 있으면 거기 붙은 Source code (zip)을 받아도 된다. 없으면 아직 그 판을 내놓기 전이니 Download ZIP으로 받는다. 터미널은 `bin`, `docs`, `README.md`가 바로 보이는 폴더에서 연다(Windows 탐색기에서는 그 폴더의 주소 표시줄에 `powershell`). 압축 풀기가 같은 이름의 폴더를 한 겹 더 만들었으면 그 안이다. **git**: `git clone https://github.com/d-j-lee/centaur-tower.git` 뒤 `cd centaur-tower` | `node bin/centaur.js --help`가 명령 목록을 찍는다 |
+| 1. 받기 | 둘 중 하나. **ZIP**: 저장소 첫 화면의 초록 Code 단추 → Download ZIP을 받아 푼다. 첫 화면 오른쪽의 Releases에 v0.5.2가 있으면 거기 붙은 Source code (zip)을 받아도 된다. 없으면 아직 그 판을 내놓기 전이니 Download ZIP으로 받는다. 터미널은 `bin`, `docs`, `README.md`가 바로 보이는 폴더에서 연다(Windows 탐색기에서는 그 폴더의 주소 표시줄에 `powershell`). 압축 풀기가 같은 이름의 폴더를 한 겹 더 만들었으면 그 안이다. **git**: `git clone https://github.com/d-j-lee/centaur-tower.git` 뒤 `cd centaur-tower` | `node bin/centaur.js --help`가 명령 목록을 찍는다 |
 | 2. 데모 | `node bin/centaur.js demo --open` | 브라우저에 이 README 맨 위와 같은 화면이 뜬다. 터미널에서 Ctrl-C로 끈다 |
 | 3. 내 세션 | `node bin/centaur.js tower --open` | 이 PC의 Claude Code 세션들이 랙에 선다. 개입하는 동안 이 창은 켜 둔다 |
 | 4. 플러그인 | 다른 터미널에서 아래 두 줄 | 새로 연 Claude Code 세션에 프롬프트를 하나 보내면, 페이지에서 그 세션의 덱(세션 하나를 펼친 화면) 머리 줄에 "훅 연결됨"이 붙고 5단계의 Hooks 줄이 ok가 된다 |

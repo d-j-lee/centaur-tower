@@ -1350,6 +1350,17 @@ test('gate: a native program PowerShell starts may be a batch shim (az.cmd, gclo
     // a quoted or escaped `&` is a value to PowerShell and an operator to cmd
     ['PowerShell', "az group list '&' az group delete -n x --yes", 'infra-destroy'], ['PowerShell', 'az group list `& az group delete -n x --yes', 'infra-destroy'],
     ['PowerShell', "az 'x&rd' /s /q C:\\work", 'recursive-delete'], ['PowerShell', 'npm run build `| rd /s /q C:\\work', 'recursive-delete'],
+    // … however the string begins: an expression's value is no text on the line, but a quoted `(`, `{` or `$(` is a character
+    ['PowerShell', "az '(x)&rd' /s /q C:\\work", 'recursive-delete'], ['PowerShell', "az '{x}&rd' /s /q C:\\work", 'recursive-delete'],
+    ['PowerShell', "az '$(x)&rd' /s /q C:\\work", 'recursive-delete'], ['PowerShell', 'az "(x)&rd" /s /q C:\\work', 'recursive-delete'],
+    // Legacy wraps a value at .NET's whitespace (char.IsWhiteSpace: U+0085 yes, U+FEFF no — Trace-Command, pwsh 7.4.6)
+    ['PowerShell', "az 'x\uFEFF&rd' /s /q C:\\work", 'recursive-delete'], ['PowerShell', "az 'x\u0085&rd' /s /q C:\\work", null],
+    // the text behind a `--%` reaches the program as written — Windows PowerShell 5.1 hands it on past `&&` too —: cmd reads it with the line
+    ['PowerShell', 'az --% vm list & rd /s /q C:\\work', 'recursive-delete'], ['PowerShell', 'npm --% test & git push --force origin main', 'force-push'],
+    ['PowerShell', 'gcloud --% compute instances list & gcloud projects delete p --quiet', 'infra-destroy'], ['PowerShell', 'az --% vm list && rd /s /q C:\\work', 'recursive-delete'],
+    ['PowerShell', "az 'x&rd' --% /s /q C:\\work", 'recursive-delete'], ['PowerShell', 'az --% group update -n x --tags "a & rd /s /q C:\\work"', null],
+    // cmd's reading takes `^&` for `&`: a batch file's `%*` hands its arguments to cmd's parse again, the caret gone (as each side of a pipe)
+    ['PowerShell', 'az --% vm list ^& rd /s /q C:\\work', 'recursive-delete'],
     // a value with a blank is wrapped in quotes, where cmd reads `&` as a character; a cmdlet is PowerShell's own; no such character, no other reading
     ['PowerShell', 'az group update -n x --tags "company name=Contoso & Sons"', null], ['PowerShell', "Write-Output 'x&rd' /s /q C:\\work", null],
     ['PowerShell', 'az group list -o table', null], ['PowerShell', 'git log --format=%h|%s', null], ['PowerShell', "az group list --query '[0]'>out.txt", null],
@@ -1359,9 +1370,22 @@ test('gate: a native program PowerShell starts may be a batch shim (az.cmd, gclo
   const ev = (command) => { const a = analyzeCommand(command, 'C:\\proj', { shell: 'powershell' }); return [a.category, a.masked, a.outbound]; };
   assert.deepEqual(ev('git push origin main>out.txt'), ['git', false, [{ kind: 'push', remote: 'origin', branch: 'main>out.txt', force: false }]]);
   assert.deepEqual(ev('npm test>out.txt'), ['other', false, []]);
-  assert.deepEqual(ev("npm run build '&' npm test"), ['build', false, []]);
+  assert.deepEqual(ev("az group list '&' npm test"), ['other', false, []]);
+  // … but whether a check's status reaches the end is read over every reading: cmd's line `mvn test & echo done` (mvn is mvn.cmd) ends on echo
+  assert.deepEqual(ev("mvn test '&' echo done"), ['test', true, []]);
+  assert.deepEqual(ev("mvn test '|' findstr BUILD"), ['test', true, []]);
+  assert.deepEqual(ev("./gradlew.bat test '&' echo done"), ['test', true, []]);
+  assert.deepEqual(ev('mvn --% test & echo done'), ['test', true, []]);
+  // npm is often npm.ps1, which no cmd reads again — nobody can tell from the line, so cmd's reading masks its check here too
+  assert.deepEqual(ev("npm run build '&' npm test"), ['build', true, []]);
+  assert.deepEqual(ev("mvn test '&&' echo done"), ['test', false, []]);
+  assert.deepEqual(ev("mvn test '>' out.txt"), ['test', false, []]);
   const shapes = (n) => ({ redirects: ['PowerShell', `az group delete${'>a'.repeat(n / 2)} -n x --yes`, 'infra-destroy'],
-    commands: ['PowerShell', `az group list ${"'&' az group list ".repeat(n / 18)}'&' az group delete -n x --yes`, 'infra-destroy'] });
+    commands: ['PowerShell', `az group list ${"'&' az group list ".repeat(n / 18)}'&' az group delete -n x --yes`, 'infra-destroy'],
+    verbatim: ['PowerShell', `az --% ${'x & '.repeat(n / 4)}rd /s /q C:\\work`, 'recursive-delete'],
+    stretch: ['PowerShell', `az --% a && ${'npm --% b & c && '.repeat(n / 17)}npm --% x & rd /s /q C:\\work`, 'recursive-delete'],
+    quoted: ['PowerShell', `az ${"'(x)&y' ".repeat(n / 9)}'(x)&rd' /s /q C:\\work`, 'recursive-delete'],
+    masks: ['PowerShell', `mvn test ${"'&' echo ".repeat(n / 9)}'&' rd /s /q C:\\work`, 'recursive-delete'] });
   const large = shapes(200_000);
   const small = shapes(50_000);
   for (const [name, [tool, command, want]] of Object.entries(large)) {
@@ -1385,6 +1409,11 @@ test('gate: PowerShell\'s whitespace is its tokenizer\'s — tab, VT, FF, U+0085
   assert.equal(gateAs('PowerShell', 'git push\u0085-f'), 'force-push');
   const argv = (command) => splitCommand(command, { shell: 'powershell' }).map((s) => s.argv);
   assert.deepEqual(argv('git push\u0085-f'), [['git', 'push', '-f']]);
+  // … and ends the stop-parsing `--%`, whose text begins behind all of it; U+FEFF does neither (`--%<U+FEFF>echo` is one word)
+  assert.equal(gateAs('PowerShell', 'cmd /c --%\u0085echo a & rd /s /q C:\\work'), 'recursive-delete');
+  assert.equal(gateAs('PowerShell', 'cmd /c --%\u0085\u00a0 rd /s /q C:\\work'), 'recursive-delete');
+  assert.deepEqual(argv('cmd /c --%\u0085\u3000echo a')[0], ['cmd', '/c', '--%', 'echo', 'a']);
+  assert.deepEqual(argv('cmd /c --%\uFEFFecho a')[0], ['cmd', '/c', '--%\uFEFFecho', 'a']);
   assert.deepEqual(argv('Write-Output @"\u3000\nabc\n"@\ngit push -f'), [['write-output', 'abc'], ['git', 'push', '-f']]);
   // a character that is no whitespace to it (U+200B, U+180E) leaves the header unended: no here-string, as before
   assert.equal(gateAs('PowerShell', 'Write-Output @"\u200b\ngit push -f\n"@'), null);
