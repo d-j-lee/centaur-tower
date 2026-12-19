@@ -294,15 +294,18 @@ function agentState(sub, now) {
   return now - (sub.lastTs ?? 0) < AGENT_LIVE_MS ? 'running' : 'quiet';
 }
 
-/** The subagent transcripts of a session: its own, and those of each workflow run (subagents/workflows/<run>/). */
-function agentFiles(dir) {
+/**
+ * The subagent transcripts of a session: its own, and those of each workflow run (subagents/workflows/<run>/).
+ * `settled(run)`: a run whose folder is not listed (a hot look leaves a settled run, see refreshEntry).
+ */
+function agentFiles(dir, settled = () => false) {
   const own = path.join(dir, 'subagents');
   const out = [];
   const collect = (from, workflow) => {
     for (const f of listDir(from)) if (f.name.startsWith('agent-') && f.name.endsWith('.jsonl')) out.push({ agentId: f.name.slice(6, -6), file: path.join(from, f.name), workflow });
   };
   collect(own, null);
-  for (const run of listDir(path.join(own, 'workflows'))) if (run.isDirectory()) collect(path.join(own, 'workflows', run.name), run.name);
+  for (const run of listDir(path.join(own, 'workflows'))) if (run.isDirectory() && !settled(run.name)) collect(path.join(own, 'workflows', run.name), run.name);
   return out;
 }
 
@@ -874,7 +877,11 @@ export class Index extends EventEmitter {
    * Reads what is new in a session's files: its transcript, its subagents', its workflow runs', its tasks, its telemetry.
    * `hot`: a hot tick's look (D68). It reads again only the subagents that may still write — not done, or of a
    * workflow run still open, which can start more — and leaves the finished ones to the full look every tenth tick, as a
-   * cold session's are left (agentsMoved).
+   * cold session's are left (agentsMoved). It also leaves a settled workflow run (D_NEW_settled): one whose run record
+   * this index read on an earlier look and that no launch still holds open. Claude Code writes the record only when the
+   * run ends (GROUND-TRUTH §1), so nothing more is added to it; a run resumed under the same id is launched again, and
+   * its open launch makes it unsettled. Its folder is not listed and its record and journal are not looked at, and the
+   * full look reads them as before: a file written into it late shows at the next full look.
    */
   async refreshEntry(e, { hot = false } = {}) {
     if (e.stub) return;
@@ -885,14 +892,17 @@ export class Index extends EventEmitter {
     let failure = null;
     const now = this.now();
     let open = null;
+    let settled = () => false;
     if (hot) {
       const recorded = e.runs.recorded();
-      open = new Set(e.session.background.filter((b) => b.endTs === null && !recorded.has(b.runId)).map((b) => b.runId));
+      const launched = new Set(e.session.background.filter((b) => b.endTs === null && b.runId !== null).map((b) => b.runId));
+      open = new Set([...launched].filter((id) => !recorded.has(id)));
+      settled = (written) => { const id = this.sealed(written); return recorded.has(id) && !launched.has(id); };
     }
     // A subagent is kept under its id as it is shown: as written, or — masked, where its file's name holds a secret — its
     // stand-in, under which its row and the export name it too. `written` is what it is matched with the session's records
     // by, as unmasked. The workflow run it belongs to is named the way the session's record of the run is.
-    for (const { agentId: written, file, workflow } of agentFiles(e.dir)) {
+    for (const { agentId: written, file, workflow } of agentFiles(e.dir, settled)) {
       const agentId = this.sealed(written);
       let a = e.agents.get(agentId);
       if (a && hot && agentState(a.session, now) === 'completed' && !(a.workflow !== null && open.has(a.workflow))) continue;
@@ -907,7 +917,7 @@ export class Index extends EventEmitter {
       } catch (err) { failure ??= err; }
     }
     // The workflow runs' records and journals: what ended a run, and the agents of one that is still going.
-    try { await e.runs.refresh(); } catch (err) { failure ??= err; }
+    try { await e.runs.refresh({ settled }); } catch (err) { failure ??= err; }
     const tasks = listDir(path.join(e.root, 'tasks', e.id)).filter((d) => /^\d+\.json$/.test(d.name))
       .map((d) => readJson(path.join(e.root, 'tasks', e.id, d.name))).filter(isObj)
       .map((t) => ({ id: this.kept(t.id), subject: this.shown(t.subject), activeForm: this.shown(t.activeForm) || null, status: this.kept(t.status) || 'pending', blockedBy: Array.isArray(t.blockedBy) ? t.blockedBy.map((b) => this.kept(b)).filter(Boolean) : [] }))

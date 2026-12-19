@@ -174,13 +174,18 @@ export class RunFiles {
     return [...names].filter((n) => RUN_NAME.test(n) && n !== '.' && n !== '..').sort().slice(0, RUNS_MAX);
   }
 
-  /** Reads what changed since the last call. A run whose files are gone is dropped. */
-  async refresh() {
+  /**
+   * Reads what changed since the last call. A run whose files are gone is dropped. `settled(name)`: a run whose record
+   * was read before and whose record and journal are not looked at this time (a hot look's, see Index#refreshEntry); the
+   * runs are still listed, so one that comes or goes is seen at once.
+   */
+  async refresh({ settled = () => false } = {}) {
     const names = this.names();
     for (const gone of [...this.runs.keys()].filter((n) => !names.includes(n))) this.runs.delete(gone);
     for (const name of names) {
       let run = this.runs.get(name);
       if (!run) { run = { record: null, recordKey: '', recordDrift: {}, journal: newJournal(), view: null, tail: null, journalMtime: 0 }; this.runs.set(name, run); }
+      if (run.record && settled(name)) continue;
       this.readRecord(name, run);
       await this.readJournal(name, run);
     }
