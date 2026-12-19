@@ -9,7 +9,7 @@ import { statusLineSettings } from '../store/claudeSettings.js';
 import { readGlance } from '../store/glance.js';
 import { safe } from './term.js';
 import { ringApplies } from '../hooks/signals.js';
-import { quoteFor } from './statusline.js';
+import { quoteFor } from './statussetup.js';
 
 const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const isFileOnDisk = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };

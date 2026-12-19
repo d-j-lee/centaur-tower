@@ -35,7 +35,7 @@ test('doctor reads the path an option carries after "=" (--then=<path>), not the
 });
 
 test('doctor reads a word with a space as one path, as statusline --setup writes it — only a --then value is a command of its own (spaced, non-ASCII and Windows paths)', async () => {
-  const { setupSnippet } = await import('../../src/cli/statusline.js');
+  const { setupSnippet } = await import('../../src/cli/statussetup.js');
   const slashed = (p) => p.replaceAll('\\', '/');
   const entry = (command) => [{ file: 'settings.json', scope: 'user', command }];
   const homes = [

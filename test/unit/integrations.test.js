@@ -55,8 +55,8 @@ test('the status line: ours wherever a settings file runs centaur statusline; an
     [project]: { statusLine: { type: 'command', command: '~/.claude/my-line.sh' } },
     [local]: { theme: 'dark' },
   }) }), [
-    { file: project, scope: 'project', command: '~/.claude/my-line.sh', ours: false },
-    { file: user, scope: 'user', command: 'node "/opt/centaur/bin/centaur.js" statusline --rows 2', ours: true },
+    { file: project, scope: 'project', command: '~/.claude/my-line.sh', ours: false, refreshInterval: null },
+    { file: user, scope: 'user', command: 'node "/opt/centaur/bin/centaur.js" statusline --rows 2', ours: true, refreshInterval: null },
   ]);
   for (const command of ['centaur statusline', "centaur statusline --then 'my-line.sh'", 'npx centaur statusline']) {
     assert.equal(statusLineSettings({ env: { CLAUDE_CONFIG_DIR: CLAUDE }, cwd: CWD, list: () => [], read: files({ [user]: { statusLine: { command } } }) })[0].ours, true, command);

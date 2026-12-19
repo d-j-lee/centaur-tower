@@ -14,7 +14,8 @@ import { safe } from './term.js';
 import { bundleModules } from '../snapshot/bundle.js';
 import { WEB_DIR } from './tower.js';
 import { inPluginCache } from './plugincache.js';
-import { statuslineAt } from './statusline.js';
+import { statuslineAt, STATUS_REFRESH_SEC } from './statussetup.js';
+import { runsCentaur, refreshIntervalOf } from '../store/claudeSettings.js';
 
 export const NODE_MIN = 22;
 
@@ -389,6 +390,64 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
 }
 
 /**
+ * Entries of centaur's own status line that re-run it more often than the snippet does (STATUS_REFRESH_SEC): Claude Code
+ * re-runs a line on each assistant message, and its refreshInterval adds a run every so many seconds in every open
+ * session, idle or not (its documentation, statusline.md; not measured). The 0.5.2 snippet wrote 5. Centaur never edits
+ * settings: this only says so.
+ * @param {{file:string, command:string|null, refreshInterval?:number|null}[]} entries
+ * @returns {{level:'warn', name:string, detail:string}[]}
+ */
+export function statusLineRefresh(entries) {
+  const out = [];
+  for (const s of entries) {
+    const every = s.refreshInterval;
+    if (!runsCentaur(s.command) || typeof every !== 'number' || !(every < STATUS_REFRESH_SEC)) continue;
+    out.push({ level: 'warn', name: 'Status line refresh', detail: `${s.file}: refreshInterval ${every} re-runs the status line every ${every} s in every open session, idle or not, besides the run at each message — \`centaur statusline --setup\` now writes ${STATUS_REFRESH_SEC}; change it in that file` });
+  }
+  return out;
+}
+
+/** A version read from a package.json: a plain version string, else null. Regular files only (a FIFO is refused). */
+function versionIn(file) {
+  try {
+    const bytes = readOwnFile(file, { follow: true });
+    const v = bytes === null ? null : JSON.parse(decodeText(bytes))?.version;
+    return typeof v === 'string' && /^[0-9A-Za-z.+-]{1,40}$/.test(v) ? v : null;
+  } catch { return null; }
+}
+
+/**
+ * Entries that run centaur's status line from a folder of another version than this doctor: the package.json beside the
+ * bin/centaur.js they run (`node '<folder>/bin/centaur.js' statusline`, as --setup writes it where centaur is not on the
+ * PATH, and always on Windows). Updating the plugin does not move that folder, so the line keeps that folder's code.
+ * Centaur from the PATH, or a folder whose version cannot be read, says nothing here.
+ * @param {{file:string, scope?:string, command:string|null}[]} entries
+ * @param {{mine?:string|null, home?:string}} [o] mine: this doctor's version (packageVersion) · home: what `~` and `$HOME` name
+ * @returns {{level:'warn', name:string, detail:string}[]}
+ */
+export function statusLineVersion(entries, { mine = packageVersion(), home = os.homedir() } = {}) {
+  const out = [];
+  if (!mine) return out;
+  for (const s of entries) {
+    if (typeof s.command !== 'string') continue;
+    let segments;
+    try { segments = splitCommand(s.command); } catch { continue; }
+    for (const seg of segments) {
+      const at = statuslineAt(seg.argv);
+      const word = at > 0 ? seg.argv[at - 1] : '';
+      if (!/^centaur\.js$/i.test(path.win32.basename(word))) continue;
+      const bin = onDisk(word, home);
+      if (bin === null) continue;
+      const dir = path.dirname(path.dirname(bin));
+      const theirs = versionIn(path.join(dir, 'package.json'));
+      if (theirs === null || theirs === mine) continue;
+      out.push({ level: 'warn', name: 'Status line version', detail: `${s.scope ? `${s.scope} settings (${s.file})` : s.file} run the status line from ${safe(dir)}, which is ${shownVersion(theirs)}, and this doctor is ${mine}: the line runs that folder's code — point the entry at this folder (\`centaur statusline --setup\` run from it prints the entry) or put ${mine} in that folder` });
+    }
+  }
+  return out;
+}
+
+/**
  * The Claude Code each recent transcript wrote (its record's version), when it last wrote: what doctor names "the
  * transcript". Not the row's `version`, which is what runs now — a live registry entry's first (Index.versionOf).
  * @returns {{version:string|null, at:number|null, from:'transcript'}[]}
@@ -505,9 +564,11 @@ export async function runDoctor(opts = {}, io = {}) {
     if (logged !== null) add('warn', 'Hook errors', `${(logged.toString('utf8').match(/^\d{4}-\d\d-\d\dT/gm) ?? []).length} logged in ${errors}`);
   } catch (e) { add('warn', 'Hook errors', `${errors} cannot be read: ${e.message}`); }
 
-  // A status line left pointing at a plugin copy an update removed, in the user's settings of each root (where
-  // `centaur statusline --setup` and most people put it). Read as a regular file only, as Claude Code's settings are read
-  // in src/store/claudeSettings.js. A warning, never a failure. --integrations also reads the other settings files.
+  // A status line left pointing at a plugin copy an update removed, one of centaur's that re-runs more often than the
+  // snippet (statusLineRefresh), or one that runs centaur from a folder of another version (statusLineVersion), in the
+  // user's settings of each root (where `centaur statusline --setup` and most people put it). Read as a regular file
+  // only, as Claude Code's settings are read in src/store/claudeSettings.js. Warnings, never a failure. --integrations
+  // also reads the other settings files.
   const userHome = io.userHome ?? os.homedir();
   // The plugins root Claude Code keeps its cache under when CLAUDE_CODE_PLUGIN_CACHE_DIR is set (else ~/.claude/plugins).
   const env = io.env ?? io.integrations?.env ?? process.env;
@@ -519,7 +580,8 @@ export async function runDoctor(opts = {}, io = {}) {
     try { const bytes = readOwnFile(file, { follow: true }); line = bytes === null ? null : JSON.parse(decodeText(bytes))?.statusLine; } catch { continue; }
     userSettings.push(file);
     if (line && typeof line === 'object' && typeof line.command === 'string') {
-      for (const c of staleStatusLines([{ file, scope: 'user', command: line.command }], { home: userHome, cacheRoot })) add(c.level, c.name, c.detail);
+      const entries = [{ file, scope: 'user', command: line.command, refreshInterval: refreshIntervalOf(line) }];
+      for (const c of [...staleStatusLines(entries, { home: userHome, cacheRoot }), ...statusLineRefresh(entries), ...statusLineVersion(entries, { home: userHome })]) add(c.level, c.name, c.detail);
     }
   }
 
@@ -533,7 +595,8 @@ export async function runDoctor(opts = {}, io = {}) {
     const o = io.integrations ?? {};
     try {
       const entries = statusLineSettings({ ...(o.env ? { env: o.env } : {}), ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.platform ? { platform: o.platform } : {}), ...(o.read ? { read: o.read, list: () => [] } : {}) });
-      found.checks.push(...staleStatusLines(entries.filter((e) => !userSettings.includes(e.file)), { home: userHome, cacheRoot }));
+      const others = entries.filter((e) => !userSettings.includes(e.file));
+      found.checks.push(...staleStatusLines(others, { home: userHome, cacheRoot }), ...statusLineRefresh(others), ...statusLineVersion(others, { home: userHome }));
     } catch (e) { found.checks.push({ level: 'warn', name: 'Status line path', detail: `could not be checked: ${e.message}` }); }
     return found;
   }).catch((e) => ({ checks: [{ level: 'warn', name: 'Integrations', detail: e.message }], facts: null })) : null;
