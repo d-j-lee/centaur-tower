@@ -1,8 +1,9 @@
 // End-to-end: the gate's card after its wait, and the page's word when hooks skipped the tower. When the hook stops waiting
 // (withdrawn, note "timeout") the card stays in the band, closed, with the wait's real length — "No decision here within
 // 20s." — and what became of the request: the terminal's permission prompt, or, in a headless session, a denial for want
-// of a terminal (band.test.js has the rest: every deck, no trace beside it, Close). The countdown is in the alarm colour
-// only in the last half of the wait, at most its last 30 s. While the tower's health says hooks skipped it
+// of a terminal (band.test.js has the rest: every deck, no trace beside it, Close). Such cards take no card place of a
+// request still waiting, and of several only the last to leave stays a card, the rest one line (V2-1). The countdown is in
+// the alarm colour only in the last half of the wait, at most its last 30 s. While the tower's health says hooks skipped it
 // (health.hooks.unanswered), a banner says from when and what that did to gated commands; Close puts that one away.
 // Run with `npm run e2e`.
 import test from 'node:test';
@@ -91,6 +92,57 @@ test('after a 20 s wait the card says, in English, that there was no decision he
   // A page opened after they left keeps none of them: only what it saw leave stays.
   assert.equal(await ko.page.locator(`.approval[data-approval="${a.id}"], .approval[data-approval="${h.id}"]`).count(), 0);
   assert.deepEqual(ko.problems, []);
+});
+
+test('closed cards take no card place of a waiting request (V2-1): after five waits ran out a new request is a card with Allow, the last to leave stays a closed card and the rest are one line; the band stays low; Close puts the line away, Show unfolds it', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app, { locale: 'en-US' });
+  const sids = [1, 2, 3, 4, 5, 6, 7, 8].map(DEMO);
+  const asked = [];
+  for (let i = 0; i < 5; i += 1) {
+    const a = ask(app, { ...PUSH, sessionId: sids[i], command: `git push --force origin b${i}`, timeoutSec: 20 });
+    await ready(page, a);
+    asked.push(a);
+  }
+  for (const a of asked) withdraw(app, a, 'timeout');
+  const six = ask(app, { ...PUSH, sessionId: sids[5], command: 'git push --force origin six', timeoutSec: 20 });
+  await ready(page, six);
+  const line = page.locator('.dock .approval-waited');
+  await page.waitForFunction(() => document.querySelector('.dock .approval-waited')?.firstChild?.textContent.trim() === '4 more request(s) whose wait ran out');
+  const seen = await page.evaluate((id) => {
+    const band = document.querySelector('.dock').getBoundingClientRect();
+    const body = document.querySelector('.dock-body').getBoundingClientRect();
+    const allow = document.querySelector(`.approval[data-approval="${id}"] .btn.is-primary`).getBoundingClientRect();
+    return {
+      closed: [...document.querySelectorAll('.dock .approval[data-approval]')].filter((c) => c.querySelector('.approval-gone')).map((c) => c.dataset.approval),
+      rows: document.querySelectorAll('.approval-row').length,
+      band: Math.round(band.height), viewport: window.innerHeight,
+      allowInSight: allow.top >= body.top && allow.bottom <= body.bottom,
+    };
+  }, six.id);
+  assert.deepEqual(seen.closed, [asked[4].id], 'one closed card: the last to leave');
+  assert.equal(seen.rows, 0, 'the new request is not a row');
+  assert.ok(seen.allowInSight, 'its Allow is in sight without scrolling the band');
+  // On 0.5.3 before this the five closed cards kept the places: the new request was a row without Allow, the band 509 px of 900.
+  assert.ok(seen.band <= seen.viewport * 0.4, `the band stays low: ${seen.band} px of ${seen.viewport}`);
+  // Close puts away what the line stands for, and only that: the closed card and the waiting request stay.
+  await line.locator('button', { hasText: 'Close' }).click();
+  await page.waitForFunction(() => !document.querySelector('.dock .approval-waited'));
+  assert.equal(await page.locator('.dock .approval .approval-gone').count(), 1);
+  await page.waitForFunction((id) => document.activeElement?.closest('.approval')?.dataset.approval === id, asked[4].id); // the focus goes to the card that stays, never to nothing
+  await ready(page, six);
+  // Two more waits run out: the last to leave is the closed card, the two before it the line; Show makes them cards again.
+  const more = [ask(app, { ...PUSH, sessionId: sids[6], command: 'git push --force origin b6', timeoutSec: 20 }), ask(app, { ...PUSH, sessionId: sids[7], command: 'git push --force origin b7', timeoutSec: 20 })];
+  for (const a of more) await ready(page, a);
+  for (const a of more) withdraw(app, a, 'timeout');
+  await page.waitForFunction(() => document.querySelector('.dock .approval-waited')?.firstChild?.textContent.trim() === '2 more request(s) whose wait ran out');
+  const bandNow = Math.round((await page.locator('.dock').boundingBox()).height);
+  assert.ok(Math.abs(bandNow - seen.band) <= 2, `two closed cards in the line take the band the room four did: ${seen.band} px with four, ${bandNow} px with two`);
+  await line.locator('button', { hasText: 'Show' }).click();
+  await page.waitForFunction(() => !document.querySelector('.dock .approval-waited') && document.querySelectorAll('.dock .approval .approval-gone').length === 3);
+  await page.waitForFunction((id) => document.activeElement?.closest('.approval')?.dataset.approval === id, asked[4].id); // to the first of those unfolded
+  await ready(page, six);
+  assert.deepEqual(problems, []);
 });
 
 test('a card the tower settled any other way while it was on screen goes as before: an ended turn, a decision from another page', async (t) => {

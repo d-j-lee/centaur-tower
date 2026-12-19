@@ -871,6 +871,10 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .approval-row:first-child { border-top: 0; }
 .approval-row .linkish { flex: 1; min-width: 0; text-align: left; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 .approval-row .linkish:hover code { text-decoration: underline; }
+/* the gate's closed cards beyond the one that stays: one line, at the foot of the cards (approvals.js bandPlaces) */
+.approval-waited { display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: baseline; margin: 0; padding: 6px 22px 6px 16px; border-top: 1px solid var(--rule); font-size: 13px; color: var(--pencil); background: var(--paper); }
+.approval-waited .linkish { font-size: 12px; }
+.approval-waited .linkish:first-of-type { margin-left: auto; }
 .approval-wait { font-size: 12px; }
 .dock-back { display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: baseline; padding: 6px 22px 6px 16px; border-top: 1px solid var(--rule); background: var(--paper); font-size: 13px; }
 .dock-back code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60ch; min-width: 0; }
@@ -957,7 +961,7 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
   .deck-tools { max-width: none; }
   .meta-strip { height: auto; flex-wrap: wrap; overflow: visible; }
   .meta-strip .gauge { flex: 1 1 auto; padding: 4px 10px; }
-  .approval-row, .dock-back { padding-left: 10px; padding-right: 16px; }
+  .approval-row, .approval-waited, .dock-back { padding-left: 10px; padding-right: 16px; }
 }
 @media (max-width: 560px) {
   /* the title alone on its line, the facts under it, the tools under those */
