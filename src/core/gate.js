@@ -2,7 +2,7 @@
 // A list of known-dangerous spellings, not a sandbox — anything not listed passes.
 // Rules read a command's real words (argv), never its text: `git push "--force"` is a force push,
 // `git commit -m "git push --force"` is not.
-import { splitCommand, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, quotedWords, readAs, stepped, holds, substituted, cutFrom, CMD_REMOVERS, switchValue } from './shell.js';
+import { splitCommand, splitReadings, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, quotedWords, readAs, stepped, holds, substituted, cutFrom, CMD_REMOVERS, switchValue } from './shell.js';
 
 const set = (names) => new Set(names.split(' '));
 const NONE = new Set();
@@ -1116,13 +1116,21 @@ function depths(segs) {
  * and tmuxText() per depth).
  */
 function shellVerdict(command, ps, off, hops, memo) {
+  for (const segs of splitReadings(command, { shell: ps ? 'powershell' : 'posix' })) {   // the gate asks if any reading of the line asks (D102)
+    const verdict = readingVerdict(segs, ps, off, hops, memo);
+    if (verdict) return verdict;
+  }
+  return null;
+}
+
+/** shellVerdict() for one reading of the line: its segments. */
+function readingVerdict(segs, ps, off, hops, memo) {
   // The command whose output is piped into the next one, and the recursive listing further up that pipeline —
   // kept for each depth: the commands of the line, those inside an argument or a block, those inside one of theirs.
   const feeder = [];
   const listing = [];
   const source = [];                                                        // … and where what is piped on ends: a command, or the last command of a group
   let handedOn = null;                                                      // the commands whose output was read as a script through a process substitution
-  const segs = splitCommand(command, { shell: ps ? 'powershell' : 'posix' });
   const depth = depths(segs);
   const cuts = tmuxCuts(segs, depth);
   for (let n = 0; n < segs.length; n += 1) {

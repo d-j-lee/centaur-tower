@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeCommand, splitCommand, assignments, launchers, splitOut, lineOf, cutShort } from '../../src/core/shell.js';
+import { analyzeCommand, splitCommand, splitReadings, assignments, launchers, splitOut, lineOf, cutShort } from '../../src/core/shell.js';
 import { gateCheck, isGatedTool } from '../../src/core/gate.js';
 import { growth } from '../helpers.js';
 
@@ -1435,6 +1435,25 @@ test('gate: PowerShell\'s whitespace is its tokenizer\'s — tab, VT, FF, U+0085
   }
   assert.equal(gateAs('PowerShell', 'git status --%`\n,x; Remove-Item -Recurse -Force C:\\work'), 'recursive-delete');
   assert.equal(analyzeCommand('npm test --%`\n; exit 0', 'C:\\proj', { shell: 'powershell' }).masked, true);
+  // … nor one inside the token (`` --`<LF>% `` is `--`, a line break and `%`; with CR LF the token ends at the CR) …
+  for (const split of ['--`\n%', '-`\n-%', '--`\r\n%']) {
+    assert.equal(gateAs('PowerShell', `git status ${split} ; Remove-Item -Recurse -Force C:\\work`), 'recursive-delete', JSON.stringify(split));
+  }
+  assert.equal(analyzeCommand('npm test --`\n% ; exit 0', 'C:\\proj', { shell: 'powershell' }).masked, true);
+  // … and a colon parameter waits for its value only when PowerShell read it as one: a quoted or escaped `-x:`, one that took a
+  // value already (`-x:''`), the value of another (`-y: -x:`) or a word after `--` is no parameter, and `--%` stops behind it
+  for (const before of ["'-x:'", '"-x:"', '-`x:', '-y: -x:', '-- -x:', "-x:''"]) {
+    assert.equal(gateAs('PowerShell', `cmd /c echo ${before} --% & rd /s /q C:\\work`), 'recursive-delete', before);
+  }
+  assert.equal(gateAs('PowerShell', "az '-x:' --% x & rd /s /q C:\\work"), 'recursive-delete');
+  // Whichever way the reader decides, the gate also reads the line as if no `--%` stopped parsing and as if every one did (D102):
+  // whether PowerShell stops there turns on context the reader may model wrong
+  assert.equal(splitReadings('git status', { shell: 'powershell' }).length, 1);
+  assert.equal(splitReadings('git log --% x & y', { shell: 'powershell' }).length, 2);   // … and once more where the reader stopped at every one
+  assert.equal(splitReadings('git -x: --% y & z', { shell: 'powershell' }).length, 2);   // … or at none
+  assert.equal(splitReadings('git -x: --% y; git log --% z', { shell: 'powershell' }).length, 3);
+  assert.equal(splitReadings("git log '--%' x & y", { shell: 'powershell' }).length, 1);   // a quoted one is a string, no candidate
+  assert.equal(splitReadings('git log --% x & y').length, 1);
   for (const word of ["'--%'", "'-'-%", '"-"-%', '–-%', '--%`,echo']) {
     assert.equal(gateAs('PowerShell', `cmd /c ${word} echo a; Remove-Item -Recurse -Force src`), 'recursive-delete', word);
   }
