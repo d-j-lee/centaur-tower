@@ -1,10 +1,11 @@
 // The gate's card after its wait runs out, without a browser. When the hook stops waiting (its record: withdrawn, note
 // "timeout"), the card stays in the band, closed, and says so with the wait's real length: "No decision here within 20s."
 // and what became of the request — back to the terminal's permission prompt, or, in a headless session with no terminal,
-// denied. It goes on Close or ten minutes after it left. The countdown turns to the alarm colour only in the last half of
-// the wait, and at most in its last 30 s (D98: a colour red for a whole 20 s wait says nothing). While the tower's health
-// says hooks skipped it (health.hooks.unanswered, produced by the tower), the page says when and why in a banner. The
-// browser globals the page's modules bind to at import are stubbed; nothing here renders.
+// denied. It goes on Close or ten minutes after it left. It takes no card place of a waiting request, and of several such
+// cards only the last to leave stays one: the rest are a line that says how many (V2-1). The countdown turns to the alarm
+// colour only in the last half of the wait, and at most in its last 30 s (D98: a colour red for a whole 20 s wait says
+// nothing). While the tower's health says hooks skipped it (health.hooks.unanswered, produced by the tower), the page says
+// when and why in a banner. The browser globals the page's modules bind to at import are stubbed; nothing here renders.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SKIP_MS } from '../../src/store/unanswered.js';
@@ -19,7 +20,7 @@ globalThis.localStorage ??= { getItem: () => null, setItem: noop, removeItem: no
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
-const { shortClock, goneHead, settledWords, afterWait, waitedSec, waitedStays, skippedWords, SKIP_SEC, hms } = await import('../../web/js/approvals.js');
+const { shortClock, goneHead, settledWords, afterWait, waitedSec, waitedStays, skippedWords, SKIP_SEC, hms, bandPlaces } = await import('../../web/js/approvals.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 
 const LANGS = ['ko', 'en'];
@@ -87,6 +88,37 @@ test('the card after the wait stays ten minutes from when it left, then goes', (
   assert.equal(waitedStays({ since }, R + 10 * 60_000 - 1), true);
   assert.equal(waitedStays({ since }, R + 10 * 60_000), false);
   assert.equal(waitedStays({}, R), false, 'no time it left: not kept');
+});
+
+test('waiting requests take the card places first; a closed card takes none of them; of the cards kept after their wait the last to leave stays a card and the rest are one line (V2-1)', () => {
+  const places = (order, { live = [], waited = {}, opened = [] } = {}) => bandPlaces(order, { live: new Set(live), waited: new Map(Object.entries(waited)), opened: new Set(opened) });
+  // The verifier's scene: five cards kept after their wait, then a new request. It is a card; one closed card stays.
+  assert.deepEqual(places(['c1', 'c2', 'c3', 'c4', 'c5', 'n'], { live: ['n'], waited: { c1: 5, c2: 5, c3: 5, c4: 5, c5: 5 } }),
+    { asCard: ['c5', 'n'], asRow: [], folded: ['c1', 'c2', 'c3', 'c4'] }, 'left in the same drawing: the last of them to come stays');
+  assert.deepEqual(places(['c1', 'c2', 'c3', 'n'], { live: ['n'], waited: { c1: 3, c2: 9, c3: 4 } }).asCard, ['c2', 'n'], 'the one that left last, by when it left');
+  // Without closed cards: five cards and the rest one row each, as before.
+  const seven = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  assert.deepEqual(places(seven, { live: seven }), { asCard: ['a', 'b', 'c', 'd', 'e'], asRow: ['f', 'g'], folded: [] });
+  // Closed cards between and before waiting requests take none of their places.
+  assert.deepEqual(places(['c1', 'a', 'c2', 'b', 'c', 'd', 'e', 'f'], { live: ['a', 'b', 'c', 'd', 'e', 'f'], waited: { c1: 1, c2: 2 } }),
+    { asCard: ['a', 'c2', 'b', 'c', 'd', 'e'], asRow: ['f'], folded: ['c1'] });
+  // A card that stopped waiting under the human's hand, or whose wait is still being asked about (not in `waited`), stays a
+  // card where it is, folds into nothing and takes no place either.
+  assert.deepEqual(places(['h', 'a', 'b', 'c', 'd', 'e', 'f'], { live: ['a', 'b', 'c', 'd', 'e', 'f'] }),
+    { asCard: ['h', 'a', 'b', 'c', 'd', 'e'], asRow: ['f'], folded: [] });
+  // What the human opened is a card: a row from the list, a closed card unfolded from the line.
+  assert.deepEqual(places([...seven, 'c1', 'c2', 'c3'], { live: seven, waited: { c1: 1, c2: 2, c3: 3 }, opened: ['g', 'c1'] }),
+    { asCard: ['a', 'b', 'c', 'd', 'e', 'g', 'c1', 'c3'], asRow: ['f'], folded: ['c2'] });
+  // One closed card alone is a card, with no line.
+  assert.deepEqual(places(['c1'], { waited: { c1: 1 } }), { asCard: ['c1'], asRow: [], folded: [] });
+  assert.deepEqual(places([]), { asCard: [], asRow: [], folded: [] });
+});
+
+test('the line of closed cards says how many (ko, en)', () => {
+  setLang('en');
+  assert.equal(t('approval.waited.more', { n: 4 }), '4 more request(s) whose wait ran out');
+  setLang('ko');
+  assert.equal(t('approval.waited.more', { n: 4 }), '기다림이 끝난 요청 4개 더');
 });
 
 test('while the tower\'s health says hooks skipped it, the banner says from when, why, and what that did to the gate — gone when the health says null (ko, en)', () => {

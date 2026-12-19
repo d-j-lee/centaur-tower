@@ -38,7 +38,7 @@ const ROOMY = '(min-width: 981px) and (min-height: 621px)';
 // at 1200 px, 5 at 1240 and 12 at 1280 (Korean 2, 8, 14). Below it the request is the card, where the north star has a
 // line's room — as it already was below 1200 (test/e2e/band.test.js prints the counts).
 const ROW_FROM = '(min-width: 1280px)';
-// Beyond this many, the rest are one row each, which opens the card.
+// Beyond this many waiting requests, the rest are one row each, which opens the card (bandPlaces).
 const CARDS_SHOWN = 5;
 const NOTE_MAX = 500;      // what the tower keeps of a note
 const PLAN_NOTE_MAX = 4000; // what the tower keeps of a plan's feedback (design-answer §5.1)
@@ -186,6 +186,30 @@ export function waitedSec(a) {
 }
 /** Whether a card kept after the gate's wait (its `since`: when it left the list, by this page's clock) is still shown. */
 export const waitedStays = (l, now) => Number.isFinite(l?.since) && now - l.since < GIVEN_BACK_MS;
+
+/**
+ * Where each card of the band stands (V2-1). The requests still waiting take the card places first, in the order they came:
+ * the first CARDS_SHOWN of them are cards, and any the human opened from the list; the rest are one row each. A card that
+ * stopped waiting takes none of their places. One that stopped under the human's hand, or whose wait the band is still
+ * asking about (not in `waited`), stays a card where it is. Of the gate's cards kept after their wait (`waited`: when each
+ * left the list), the one that left last stays a card — the one the human may have been reaching for —, and any they
+ * unfolded; the rest are one line that says how many, so that waits running out while nobody watched do not grow the band.
+ * Every list keeps the order the cards came in, so a card that stays does not move past another.
+ * @param {string[]} order ids as they came on screen
+ * @param {{live:Set<string>, waited:Map<string, number>, opened:Set<string>}} where
+ * @returns {{asCard:string[], asRow:string[], folded:string[]}}
+ */
+export function bandPlaces(order, { live, waited, opened }) {
+  let last = null;
+  for (const id of order) if (waited.has(id) && (last === null || waited.get(id) >= waited.get(last))) last = id;
+  const places = { asCard: [], asRow: [], folded: [] };
+  let n = 0;
+  for (const id of order) {
+    if (live.has(id)) places[n++ < CARDS_SHOWN || opened.has(id) ? 'asCard' : 'asRow'].push(id);
+    else places[!waited.has(id) || id === last || opened.has(id) ? 'asCard' : 'folded'].push(id);
+  }
+  return places;
+}
 
 /**
  * Whether the countdown is in the alarm colour: in the last half of the wait, and at most in its last 30 s — a colour
@@ -1021,10 +1045,11 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
   // Cards stay in the order they came on screen and a new one goes below them, so none of those already there moves.
   const cards = new Map([...approvals.map((a) => [a.id, a]), ...gone.map((s) => [s.a.id, s.a])]);
   order.current = [...order.current.filter((id) => cards.has(id)), ...[...cards.keys()].filter((id) => !order.current.includes(id))];
-  // The first five are cards, and any the human opened from the list; the rest are one row each.
-  const asCard = order.current.filter((id, i) => i < CARDS_SHOWN || kept.opened.has(id) || gone.some((s) => s.a.id === id));
-  const asRow = order.current.filter((id) => !asCard.includes(id));
-  const listed = `${asCard.join(' ')}|${asRow.join(' ')}`;
+  // The first five waiting are cards, and any the human opened; the rest are one row each. Closed cards take no place of
+  // theirs, and those kept after the gate's wait are one card and a line (bandPlaces).
+  const waited = new Map(left.filter((l) => l.how === 'timeout' && l.outcome && !present.has(l.a.id)).map((l) => [l.a.id, l.since]));
+  const { asCard, asRow, folded } = bandPlaces(order.current, { live: present, waited, opened: kept.opened });
+  const listed = `${asCard.join(' ')}|${asRow.join(' ')}|${folded.length}`;
   // `wide` (the page's width class, from 1200 px) and room for the row's north star (ROW_FROM): the one-line row.
   const rowWide = wide && (!window.matchMedia || window.matchMedia(ROW_FROM).matches);
   const row = open && asCard.length === 1 && !asRow.length && rowWide && oneLine(cards.get(asCard[0])) && !gone.length;
@@ -1103,6 +1128,8 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
     if (focusTo.current) {
       const opened = cardOf(focusTo.current);
       if (opened) { focusTo.current = null; firstControl(opened)?.focus({ preventScroll: true }); }
+      // One whose request is no longer in the band will not be drawn: it holds the focus's other moves no longer.
+      else if (!cards.has(focusTo.current)) focusTo.current = null;
       return;
     }
     const id = focusFrom.current;
@@ -1151,6 +1178,14 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
     kept.left.delete(id); setSettled((list) => list.filter((s) => s.a.id !== id)); putAway((n) => n + 1);
   };
   const openCard = (id) => { kept.opened.add(id); focusTo.current = id; laidOut((n) => n + 1); };
+  // The line of closed cards: Show makes them cards again, the focus going to the first of them; Close puts them away as
+  // each card's Close does, the focus going to the closed card that stays (V3C-6: never to nothing).
+  const unfold = () => { for (const id of folded) kept.opened.add(id); focusTo.current = folded[0]; laidOut((n) => n + 1); };
+  const putAwayFolded = () => {
+    for (const id of folded) { kept.dismissed.add(id); kept.left.delete(id); }
+    focusTo.current = asCard.find((id) => waited.has(id)) ?? null;
+    putAway((n) => n + 1);
+  };
   const card = (a, compact) => {
     const Card = CARD[kindOf(a)] ?? GateCard;
     return html`<${Card} key=${a.id} a=${a} session=${byId[a.sessionId]} now=${now} offline=${offline} compact=${compact} approveGrants=${approveGrants}
@@ -1183,6 +1218,7 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
     ${open && (asCard.length > 0 || asRow.length > 0) && html`<div class="dock-body">
       ${asCard.map((id) => card(cards.get(id), rowWide && oneLine(cards.get(id)) && !gone.some((s) => s.a.id === id)))}
       ${asRow.length > 0 && html`<ul class="approval-rows" aria-label=${t('pg.ap.more', { n: asRow.length })}>${asRow.map((id) => html`<${ListRow} key=${id} a=${cards.get(id)} session=${byId[cards.get(id).sessionId]} now=${now} onOpen=${openCard} />`)}</ul>`}
+      ${folded.length > 0 && html`<p class="approval-waited" role="status">${t('approval.waited.more', { n: folded.length })}<button class="linkish" onClick=${unfold}>${t('bay.show')}</button><button class="linkish" onClick=${putAwayFolded}>${t('act.close')}</button></p>`}
     </div>`}
     ${back.map((x) => html`<${GaveBack} key=${x.id} x=${x} now=${now} onDismiss=${(id) => { kept.dismissed.add(id); putAway((n) => n + 1); }} />`)}
   </section>`;
