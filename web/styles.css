@@ -838,6 +838,8 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 
 /* banners the door raises */
 .banner.is-alarm, .banner.is-claim { background: var(--alarm-wash); color: var(--ink); border-left: 6px solid var(--alarm); padding-left: 16px; display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: baseline; }
+/* hooks skipped the tower for a while (health.hooks.unanswered): said, not an alarm — the hooks asked in the terminal meanwhile */
+.banner.is-skipped { display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: baseline; }
 .banner .linkish { font-size: 12px; }
 
 /* the band: a clock on every request, one 64 px row for a single one-line command, a row each beyond five */

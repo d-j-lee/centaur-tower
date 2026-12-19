@@ -299,12 +299,44 @@ test('the clock counts down to the deadline, in hours when it is that far', asyn
 
 // ── given back, decided elsewhere ───────────────────────────────────────────────────────────────
 
-test('a request the gate gave back to the open session\'s terminal stays in the band with its reason, for that session only, until put away', async (t) => {
+test('a request whose gate wait ran out stays in the band as a closed card that says so, for every session\'s deck and without the open session\'s trace, until put away', async (t) => {
   const app = await start(t);
   const { page, problems } = await open(t, app.url, { viewport: { width: 1440, height: 900 } });
   await deck(page, DEMO(4));
   const a = ask(app, PUSH);
   await ready(page, a);
+  withdraw(app, a, 'timeout');
+  const card = page.locator(`.approval[data-approval="${a.id}"]`);
+  const want = `${word('approval.left', { s: a.timeoutSec })} ${word('approval.was.withdrawn')}`;
+  await page.waitForFunction(([id, text]) => document.querySelector(`.approval[data-approval="${id}"] .approval-gone p`)?.textContent === text, [a.id, want]);
+  assert.match(want, /^여기서 120초 안에 결정이 나지 않았습니다\. 세션이 기다리기를 멈추고 터미널의 권한 프롬프트로 돌아갔습니다\.$/);
+  assert.equal(await card.locator('.approval-act .btn').count(), 0, 'nothing to decide any more');
+  assert.equal(await card.locator('.approval-clock').count(), 0, 'no clock runs on it');
+  assert.equal(await page.locator(`.dock-back[data-gave-back="${a.id}"]`).count(), 0, 'the card says it: no trace beside it');
+  await deck(page, DEMO(3));
+  await card.locator('.approval-gone').waitFor();
+  assert.equal(await page.locator('.dock-back').count(), 0);
+  await deck(page, DEMO(4));
+  await card.locator('.approval-gone').waitFor();
+  assert.equal(await page.locator(`.dock-back[data-gave-back="${a.id}"]`).count(), 0);
+  await card.locator('.approval-gone button').click();
+  await page.waitForFunction((id) => !document.querySelector(`.approval[data-approval="${id}"]`), a.id);
+  // Put away, it does not come back as the open session's trace either.
+  await deck(page, DEMO(3));
+  await deck(page, DEMO(4));
+  assert.equal(await page.locator('.dock-back').count(), 0);
+  assert.equal(await page.locator('.dock').count(), 0, 'nothing left in the band');
+  assert.deepEqual(problems, []);
+});
+
+test('a request that left while the band was folded, or for another reason than the wait, leaves the open session\'s trace as before, and no card', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1440, height: 900 } });
+  await deck(page, DEMO(4));
+  const a = ask(app, PUSH);
+  await ready(page, a);
+  await page.locator('.dock-head').click();                    // folded: no card on screen
+  await page.waitForFunction(() => !document.querySelector('.approval[data-approval]'));
   withdraw(app, a, 'timeout');
   const trace = page.locator(`.dock-back[data-gave-back="${a.id}"]`);
   await trace.waitFor();
@@ -316,6 +348,13 @@ test('a request the gate gave back to the open session\'s terminal stays in the 
   await trace.waitFor();
   await trace.locator('button').click();
   await page.waitForFunction(() => !document.querySelector('.dock-back'));
+  // Unfolded again, a request withdrawn for an error leaves as before: the trace, no card.
+  const b = ask(app, PUSH);
+  await page.locator('.dock-head[aria-expanded="false"]').click();
+  await ready(page, b);
+  withdraw(app, b, 'error');
+  await page.locator(`.dock-back[data-gave-back="${b.id}"]`).waitFor();
+  await page.waitForFunction((id) => !document.querySelector(`.approval[data-approval="${id}"]`), b.id);
   assert.deepEqual(problems, []);
 });
 

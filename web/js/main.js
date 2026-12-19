@@ -9,7 +9,7 @@ import { api, isSnapshot, mergeLite, mergeOverview, snapshotMeta, subscribe, wri
 import { Pieces, Rack, ReadGuide, nextUnseen, urgentOf } from './rack.js';
 import { STATE_GLYPH, accountWords } from './words.js';
 import { Briefing } from './briefing.js';
-import { ApprovalDock, gaveBackOf } from './approvals.js';
+import { ApprovalDock, SkippedBanner, gaveBackOf } from './approvals.js';
 import { AgentDeck, Deck } from './deck.js';
 import { TimelineView } from './timeline.js';
 import { ArchiveView, SearchResults } from './panes.js';
@@ -577,6 +577,7 @@ function App() {
     <div class="shell">
       ${isSnapshot && html`<div class="banner">${t('snapshot.banner', { at: clock(snapshotMeta.generatedAt, true) })}</div>`}
       ${offline && html`<div class="banner is-offline" role="status">${t('offline.banner', { at: clock(updatedAt, true) })}</div>`}
+      ${health?.hooks?.unanswered && html`<${SkippedBanner} unanswered=${health.hooks.unanswered} />`}
       ${claimNote}
       ${alarms.map((a) => html`<div class="banner is-alarm" role="alert" key=${a.key}>${alarmWords(a)}
         <button class="linkish" onClick=${() => setSheet('clients')}>${t('pg.nav.clients')}</button>
