@@ -420,6 +420,18 @@ test('the quota notifications are kept as the last one with its time; an Interru
   assert.deepEqual([s.interruptedAt, s.quota], [null, null]);
 });
 
+test('a SessionStart written after the session\'s SessionEnd does not erase that end when it ran in the background (startup, clear, fork: D103) or mid-session (compact); a resume does, and so does an older line that names no source (V2-4)', async () => {
+  for (const [source, erases] of [['startup', false], ['clear', false], ['fork', false], ['compact', false], ['resume', true], [null, true], [undefined, true]]) {
+    const f = fake().prompt('go').end('done');
+    const { index } = await indexOf([f], { now: f.clock + MIN });
+    const at = f.clock;
+    index.state.appendEvent(f.id, { ts: at + 1000, event: 'SessionEnd', reason: 'other' });
+    index.state.appendEvent(f.id, { ts: at + 1200, event: 'SessionStart', ...(source === undefined ? {} : { source }) });
+    await index.scan();
+    assert.equal((await index.detail(f.id)).hook.endedAt, erases ? null : at + 1000, String(source));
+  }
+});
+
 test('a StopFailure of the main session ends its turn as the hooks saw it: its permission prompts and MCP input waits close', async () => {
   const f = fake().prompt('go').say('working');
   const { index } = await indexOf([f], { now: f.clock + MIN });

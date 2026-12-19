@@ -524,7 +524,11 @@ function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
       break;
     case 'SessionEnd': hook.perms.clear(); hook.elicit.clear(); hook.endedAt = ts; break;
     case 'SessionStart':
-      hook.endedAt = null;
+      // A new process for the session erases its recorded end only as a resume (synchronous, and the one start that takes
+      // up a session id already used) or as an older line that names no source. startup, clear and fork run in the
+      // background (hooks/hooks.json, D103), so their line may be written after a short session's SessionEnd; a compaction
+      // is mid-session (V2-4).
+      if (ev.source === 'resume' || ev.source === null || ev.source === undefined) hook.endedAt = null;
       if (!ev.agent_id) { hook.interruptedAt = null; hook.quota = null; }
       // Which hooks started the session (`v`, D62): shown, never decided by — telemetry is written by anything local (D16).
       // None from a hook older than the report.
@@ -1151,6 +1155,22 @@ export class Index extends EventEmitter {
   }
 
   /**
+   * An item a tool call of this session took (Desk.awaitsTurnOver, V1-1) waits for that call's result to show its marker,
+   * however long the call takes. When the main turn has been shown at rest for STOP_REST_GRACE_MS since such an item
+   * waits — a stop's rest, read by the same rule (shownAtRest) and with the same grace, so that a rest read for a moment
+   * (a turn whose new records or busy registry are not seen yet) says nothing — the turn is over and the desk is told so
+   * (Desk.noteTurnOver): with no marker seen soon after, the item goes back to the queue. Called after each refresh of the
+   * entry, which has already handed the desk the markers it read; it costs a status only while such an item waits.
+   * @returns {boolean} whether the desk marked one
+   */
+  noteHandedOver(e) {
+    const desk = this.desk;
+    if (desk.readOnly || typeof desk.awaitsTurnOver !== 'function' || !desk.awaitsTurnOver(e.id) || !this.atRest(e)) { e.handRestAt = null; return false; }
+    e.handRestAt ??= this.now();
+    return this.now() - e.handRestAt >= STOP_REST_GRACE_MS && desk.noteTurnOver(e.id) === true;
+  }
+
+  /**
    * What the human's prompt asks of the session's stop when the main turn is shown at rest (src/server/routes/desk.js
    * hook.context step (0), D85, C19): noteStop's reading without the grace — the turn's own Stop has had its say by the
    * time the human types, so the race the grace guards is gone. Armed, the stop ends as a rest ends it (no hook took it);
@@ -1415,6 +1435,7 @@ export class Index extends EventEmitter {
     // What the status line reports, for a live session one stat per scan (and once for any session): never a hook signal.
     if (live || !e.intakeRead) this.readIntakeOf(e);
     this.noteStop(e);
+    this.noteHandedOver(e);
     this.noteAnswers(e);
     this.observeWake(e);
     const sig = this.signature(e);
@@ -2460,7 +2481,7 @@ export class Index extends EventEmitter {
     const e = this.entries.get(id);
     if (!e) return;
     e.stub = false;
-    await this.refresh(e); this.noteStop(e); this.noteAnswers(e); this.observeWake(e); e.sig = this.signature(e);
+    await this.refresh(e); this.noteStop(e); this.noteHandedOver(e); this.noteAnswers(e); this.observeWake(e); e.sig = this.signature(e);
   }
 
   /**
