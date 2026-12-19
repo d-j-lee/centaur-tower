@@ -629,6 +629,19 @@ export function statusLineVersion(entries, { mine = packageVersion(), home = os.
 }
 
 /**
+ * Whether an entry's status line shows nothing because a file it runs is not there: what a "Status line path" warning of
+ * staleStatusLines (a plugin-cache path no longer there) or of statusLineVersion (a bin/centaur.js not there) says of it.
+ * An orphaned cache copy, or a folder of another version, still runs, and is not this. --integrations then does not call
+ * that entry, when it is the status line in effect, fine.
+ * @param {{file:string, scope?:string, command:string|null}} entry
+ * @param {{home?:string, cacheRoot?:string|null, exists?:(p:string) => boolean}} [o]
+ */
+export function statusLineDark(entry, { home = os.homedir(), cacheRoot = null, exists = fs.existsSync } = {}) {
+  return staleStatusLines([entry], { home, cacheRoot, exists, orphaned: () => false }).length > 0
+    || statusLineVersion([entry], { home, cacheRoot, exists, mine: null }).length > 0;
+}
+
+/**
  * The Claude Code each recent transcript wrote (its record's version), when it last wrote: what doctor names "the
  * transcript". Not the row's `version`, which is what runs now — a live registry entry's first (Index.versionOf).
  * @returns {{version:string|null, at:number|null, from:'transcript'}[]}
@@ -785,7 +798,7 @@ export async function runDoctor(opts = {}, io = {}) {
   // The other settings Claude Code reads here (managed, the project's, local) are read only here, from what the
   // integrations are given (tests: never this machine's); a file read above is not said twice.
   const shows = opts.integrations ? await import('./integrations.js').then(({ integrations, statusLineSettings }) => {
-    const found = integrations({ ...io.integrations, home });
+    const found = integrations({ ...io.integrations, home, dark: (entry) => statusLineDark(entry, { home: userHome, cacheRoot }) });
     const o = io.integrations ?? {};
     try {
       const entries = statusLineSettings({ ...(o.env ? { env: o.env } : {}), ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.platform ? { platform: o.platform } : {}), ...(o.read ? { read: o.read, list: () => [] } : {}) });
