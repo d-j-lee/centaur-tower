@@ -18,7 +18,10 @@
 // seen yet) → delivered, or unconfirmed (no sign of a turn: for the human to send again, never sent again by itself; it
 // comes to woken if the turn shows after all). A woken item stands with the finished ones for the open-item limit and the
 // history: only its marker, which may never be seen, is left to wait for.
-// The claim table in claim() is the only place an item leaves the desk for a session.
+// The claim table in claim() is the only place an item leaves the desk for a session. An item a hook took is on its way
+// (claimed) until its marker shows in the transcript; one that never shows is tried again (sweep): after two minutes, but
+// one a passing tool call took only once its turn is seen over (noteTurnOver), since it reaches the model beside that
+// call's result, however long the call takes.
 //
 // An approval request is the gate's (it carries no kind, D7) or, when the human turned answering on (D91), a question, a plan or
 // a permission check a hook holds for the tower's answer: one map, one set of limits, one way to settle. The desk rebuilds
@@ -34,7 +37,21 @@ import { versionAtLeast, WAKE_MIN_CLAUDE } from '../core/version.js';
 
 export { DeskError, ReadOnlyError };
 
+/** How long an item a prompt, a Stop or a tool batch's end (0.5.2 hooks) handed over waits for its marker before it is tried again. */
 const CLAIM_RETRY_MS = 120_000;
+/**
+ * The point whose hand-over goes with a call it lets pass (0.5.3 hooks, D103): Claude reads it beside that call's result
+ * (GROUND-TRUTH §3), and the call may wait on the human (a question, a plan, a permission prompt) or run long (a long
+ * command, an MCP call, a foreground subagent or workflow) for any time. No clock alone tries it again (V1-1): an item put
+ * back while the call still runs could be edited or cancelled by the human, and the old words would still arrive — or go
+ * twice. It is tried again once the turn is seen over (noteTurnOver: a turn's end a hook reported, a rest the index saw)
+ * and CLAIM_READ_GRACE_MS has passed with no marker, or CLAIM_STALE_MS after the hand-over with no end seen at all.
+ */
+const AFTER_CALL = 'PreToolUse';
+/** The turn seen over, how long the index has to read the marker its last records hold before the item is tried again. */
+const CLAIM_READ_GRACE_MS = 10_000;
+/** A tool call's hand-over whose turn is never seen over — a session gone without a word — is tried again after this. */
+const CLAIM_STALE_MS = 6 * 60 * 60_000;
 const MAX_ATTEMPTS = 3;
 /**
  * What the now items handed out at once may take of the hook's context, which Claude Code caps at 10,000 characters
@@ -624,7 +641,7 @@ export class Desk {
     let changed = false;
     const take = (d) => {
       d.status = 'claimed'; d.claimedAt = now; d.via = via ?? null; d.attempts += 1;
-      delete d.heldWhy; delete d.heldAt;
+      delete d.heldWhy; delete d.heldAt; delete d.overSeenAt;
       out.push({ id: d.id, text: d.text, when: d.when });
     };
     const nowItems = () => {
@@ -1155,7 +1172,11 @@ export class Desk {
     };
   }
 
-  /** Housekeeping: retry items whose delivery was never observed, expire orphaned approvals. */
+  /**
+   * Housekeeping: retry items whose delivery was never observed, expire orphaned approvals. A hand-over at a passing tool
+   * call is retried only after its turn was seen over and the index had CLAIM_READ_GRACE_MS to read its marker, or after
+   * CLAIM_STALE_MS (AFTER_CALL); any other after CLAIM_RETRY_MS.
+   */
   sweep() {
     const now = this.clock();
     const changed = new Set();
@@ -1163,8 +1184,13 @@ export class Desk {
       for (const d of list) {
         // A wake's hand-over is never handed out again by a clock: the index says what became of it (confirmWake), and
         // a turn that is slow to show must not take the same words twice (review-wake 7).
-        if (d.status !== 'claimed' || d.via === 'Wake' || now - d.claimedAt < CLAIM_RETRY_MS) continue;
+        if (d.status !== 'claimed' || d.via === 'Wake') continue;
+        const due = d.via === AFTER_CALL
+          ? (typeof d.overSeenAt === 'number' && now - d.overSeenAt >= CLAIM_READ_GRACE_MS) || now - d.claimedAt >= CLAIM_STALE_MS
+          : now - d.claimedAt >= CLAIM_RETRY_MS;
+        if (!due) continue;
         d.status = d.attempts >= MAX_ATTEMPTS ? 'undelivered' : 'pending';
+        delete d.overSeenAt;
         changed.add(sessionId);
       }
       if (changed.has(sessionId)) this.persist(sessionId);
@@ -1295,6 +1321,9 @@ export class Desk {
   turnEnded(sessionId, { via, source = null } = {}) {
     const endedBy = ENDS_A_STOP[via];
     if (!endedBy) return false;
+    // The turn a tool call's hand-over went with is over (V1-1) — but at a new process only on a resume: startup, clear and
+    // fork run in the background and may land after the new process's first call (D103), a compaction is mid-turn.
+    if (via !== 'SessionStart' || source === 'resume') this.noteTurnOver(sessionId);
     const s = this.stops.get(sessionId);
     const live = !!s && LIVE_STOP.has(s.status);
     if (via === 'Interrupt' && (source === 'user' || live)) this.noteStopped(sessionId, live ? s.id : null);
@@ -1311,6 +1340,7 @@ export class Desk {
    * is marked seen, on the same terms. @param {{seen?:boolean}} [o] @returns {boolean} whether anything changed
    */
   restSeen(sessionId, { seen = true } = {}) {
+    this.noteTurnOver(sessionId);
     const s = this.stops.get(sessionId);
     if (!s) return false;
     const now = this.clock();
@@ -1318,6 +1348,28 @@ export class Desk {
     if (s.status === 'applied') { s.status = 'ended'; s.endedAt = now; s.endedBy = 'rest'; if (seen) s.seenAt = now; return true; }
     if (seen && s.status === 'ended' && s.appliedAt !== null && s.seenAt === null) { s.seenAt = now; return true; }
     return false;
+  }
+
+  /**
+   * The session's turn is over as far as the tower can tell (V1-1): a turn's end a hook reported (turnEnded), or a rest the
+   * index saw (Index#noteHandedOver, restSeen). An item a tool call took before now (AFTER_CALL) — its call has returned or
+   * was cut, and its marker, if any, is written — is tried again unless that marker is seen within CLAIM_READ_GRACE_MS
+   * (sweep). Only the first such word after a hand-over counts; one before it says nothing of its call. Never read back
+   * from a journal: an item on its way comes back from disk as a draft. @returns {boolean} whether an item was marked
+   */
+  noteTurnOver(sessionId) {
+    let marked = false;
+    for (const d of this.directives.get(sessionId) ?? []) {
+      if (d.status !== 'claimed' || d.via !== AFTER_CALL || typeof d.overSeenAt === 'number') continue;
+      d.overSeenAt = this.clock();
+      marked = true;
+    }
+    return marked;
+  }
+
+  /** Whether an item a tool call of the session took waits for its turn to be seen over (noteTurnOver): what the index looks for. */
+  awaitsTurnOver(sessionId) {
+    return (this.directives.get(sessionId) ?? []).some((d) => d.status === 'claimed' && d.via === AFTER_CALL && typeof d.overSeenAt !== 'number');
   }
 
   /**

@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tmpDir, growth } from '../helpers.js';
+import { tmpDir, growth, fake } from '../helpers.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { Index } from '../../src/store/index.js';
 import { State } from '../../src/store/state.js';
 import { Desk, DeskError } from '../../src/store/desk.js';
 import { stopText } from '../../src/hooks/hook.js';
@@ -523,6 +525,171 @@ test('claim: turn-end items go in the order they became turn-end items, not thei
   const order = [];
   for (let i = 0; i < 3; i += 1) order.push(...after.claim(SID, { via: 'Stop', stopActive: true, release: () => ok }).map((d) => d.text));
   assert.deepEqual(order, ['X (재시작 뒤)', 'Y', 'D (재시작 전)']);
+});
+
+// ── a hand-over at a passing tool call: tried again after the turn, not after two minutes (V1-1) ────────
+// The hook hands a now item over with the call it lets pass (PreToolUse, 0.5.3 hooks), and Claude reads it beside that
+// call's result (ARCHITECTURE 지시 5): only then can its marker be in the transcript. A call that waits on the human (a
+// question, a plan, a permission prompt) or runs long (a long command, an MCP call, a foreground subagent or workflow)
+// takes as long as it takes, so the item stays on its way — never edited, cancelled or handed out again — until the turn
+// is seen over and the index has had a moment to read the marker.
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const RETRY = 120_000;              // the other points' retry (src/store/desk.js CLAIM_RETRY_MS)
+const READ_GRACE = 10_000;          // the turn over, the index's time to read the marker (CLAIM_READ_GRACE_MS)
+const STALE = 6 * HOUR;             // no end ever seen (CLAIM_STALE_MS)
+/** What says the turn is over: the turn ends the hooks report (Desk.turnEnded), and a rest the index sees. */
+const TURN_OVER = [
+  ['Stop', (desk) => desk.turnEnded(SID, { via: 'Stop' })],
+  ['StopFailure', (desk) => desk.turnEnded(SID, { via: 'StopFailure' })],
+  ['Interrupt', (desk) => desk.turnEnded(SID, { via: 'Interrupt', source: 'user' })],
+  ['UserPromptSubmit', (desk) => desk.turnEnded(SID, { via: 'UserPromptSubmit' })],
+  ['SessionStart resume', (desk) => desk.turnEnded(SID, { via: 'SessionStart', source: 'resume' })],
+  ['a rest the index sees', (desk) => desk.noteTurnOver(SID)],
+  ['a rest the index sees for a stop', (desk) => desk.restSeen(SID)],
+];
+
+test('sweep: an item handed over at a passing tool call stays on its way past two minutes while that call runs — the human can neither edit nor cancel it, and it is not handed out again (V1-1)', () => {
+  const { desk, now } = mk();
+  const d = desk.queueDirective(SID, '스테이징에 배포해줘');
+  assert.deepEqual(texts(desk.claim(SID, { via: 'PreToolUse' })), ['스테이징에 배포해줘']);
+  for (const step of [RETRY, 30 * MIN, 2 * HOUR]) {
+    now.t += step; desk.sweep();
+    assert.equal(statusOf(desk, d.id), 'claimed', `${now.t - T} ms after the hand-over`);
+  }
+  assert.throws(() => desk.editDirective(SID, d.id, { text: '배포하지 마', rev: revOf(desk, d.id) }), (err) => err.code === 'already_delivered');
+  assert.equal(desk.cancelDirective(SID, d.id, { rev: revOf(desk, d.id) }), false);
+  assert.deepEqual(desk.claim(SID, { via: 'PreToolUse' }), [], 'never handed out twice');
+  assert.deepEqual(desk.claim(SID, { via: 'UserPromptSubmit' }), []);
+});
+
+test('sweep: once the turn is seen over — a turn end a hook reports, the human\'s prompt, a resume, a rest the index sees — and the marker is still not seen 10 seconds later, the item goes back to the queue and the next point takes it again', () => {
+  for (const [name, over] of TURN_OVER) {
+    const { desk, now } = mk();
+    const d = desk.queueDirective(SID, 'x');
+    desk.claim(SID, { via: 'PreToolUse' });
+    now.t += 5 * MIN;
+    over(desk);
+    now.t += READ_GRACE - 1; desk.sweep();
+    assert.equal(statusOf(desk, d.id), 'claimed', `${name}: the index may still read the marker`);
+    now.t += 1; desk.sweep();
+    assert.equal(statusOf(desk, d.id), 'pending', name);
+    assert.deepEqual(texts(desk.claim(SID, { via: 'PreToolUse' })), ['x'], name);
+    assert.equal(desk.getDirective(SID, d.id).attempts, 2, name);
+  }
+});
+
+test('sweep: a marker seen before then — while the call runs, or within 10 seconds of the turn\'s end — delivers the item, and no sweep takes it back', () => {
+  const { desk, now } = mk();
+  const during = desk.queueDirective(SID, 'a');
+  desk.claim(SID, { via: 'PreToolUse' });
+  now.t += 10 * MIN;
+  desk.observeDelivered(SID, new Set([during.id]));
+  const after = desk.queueDirective(SID, 'b');
+  desk.claim(SID, { via: 'PreToolUse' });
+  now.t += 3 * MIN;
+  desk.turnEnded(SID, { via: 'Stop' });
+  now.t += READ_GRACE - 1;
+  desk.observeDelivered(SID, new Set([after.id]));
+  now.t += STALE; desk.sweep();
+  assert.deepEqual([statusOf(desk, during.id), statusOf(desk, after.id)], ['delivered', 'delivered']);
+});
+
+test('sweep: what came before the hand-over is not its turn\'s end — a turn end, a rest, an earlier hand-over\'s end — and with no end ever seen (the session gone) it goes back six hours after the hand-over', () => {
+  const { desk, now } = mk();
+  desk.turnEnded(SID, { via: 'Stop' });
+  desk.noteTurnOver(SID);
+  now.t += 1000;
+  const d = desk.queueDirective(SID, 'x');
+  desk.claim(SID, { via: 'PreToolUse' });
+  now.t += STALE - 1; desk.sweep();
+  assert.equal(statusOf(desk, d.id), 'claimed', 'ends from before the hand-over say nothing of its call');
+  now.t += 1; desk.sweep();
+  assert.equal(statusOf(desk, d.id), 'pending', 'six hours: given up on as the session gone');
+  // Taken again: the end seen for the first hand-over is not the second's.
+  desk.claim(SID, { via: 'PreToolUse' });
+  now.t += HOUR; desk.sweep();
+  assert.equal(statusOf(desk, d.id), 'claimed');
+  // Another session's end is not this one's.
+  desk.turnEnded('sess-2', { via: 'Stop' });
+  desk.noteTurnOver('sess-2');
+  now.t += READ_GRACE; desk.sweep();
+  assert.equal(statusOf(desk, d.id), 'claimed');
+});
+
+test('sweep: a new process\'s startup, clear or fork is no end of a hand-over — those SessionStarts run in the background and may land after the new process\'s first call (D103) — nor is a compaction', () => {
+  for (const source of ['startup', 'clear', 'fork', 'compact', null]) {
+    const { desk, now } = mk();
+    const d = desk.queueDirective(SID, 'x');
+    desk.claim(SID, { via: 'PreToolUse' });
+    now.t += 1000;
+    desk.turnEnded(SID, { via: 'SessionStart', source });
+    now.t += HOUR; desk.sweep();
+    assert.equal(statusOf(desk, d.id), 'claimed', String(source));
+  }
+});
+
+test('sweep: the turn\'s end gives up on a hand-over after the third as before — undelivered, not handed out again', () => {
+  const { desk, now } = mk();
+  const d = desk.queueDirective(SID, 'x');
+  for (let i = 1; i <= 3; i += 1) {
+    assert.equal(desk.claim(SID, { via: 'PreToolUse' }).length, 1, `attempt ${i}`);
+    now.t += MIN;
+    desk.turnEnded(SID, { via: 'Stop' });
+    now.t += READ_GRACE; desk.sweep();
+  }
+  assert.equal(statusOf(desk, d.id), 'undelivered');
+  assert.deepEqual(desk.claim(SID, { via: 'PreToolUse' }), []);
+});
+
+test('sweep: what a prompt, a Stop or a 0.5.2 hook\'s tool batch end handed over is tried again after two minutes, as before — its marker is written with the prompt or the next call to the model', () => {
+  for (const via of ['UserPromptSubmit', 'Stop', 'PostToolBatch']) {
+    const { desk, now } = mk();
+    const d = desk.queueDirective(SID, 'x');
+    assert.equal(desk.claim(SID, { via, release: () => ok }).length, 1, via);
+    now.t += RETRY - 1; desk.sweep();
+    assert.equal(statusOf(desk, d.id), 'claimed', via);
+    now.t += 1; desk.sweep();
+    assert.equal(statusOf(desk, d.id), 'pending', via);
+  }
+});
+
+test('hook context: an item a passing tool call took goes back once the turn\'s Stop is reported and 10 seconds pass with no marker — not two minutes into the call (V1-1)', async () => {
+  const e = door();
+  const d = e.desk.queueDirective(SID, '스테이징에 배포해줘');
+  e.now.t += 1000;
+  const took = await e.context({ via: 'PreToolUse', want: { directives: true, control: true } });
+  assert.deepEqual(took.body.directives.map((x) => x.id), [d.id]);
+  e.now.t += 10 * MIN; e.desk.sweep();
+  assert.equal(statusOf(e.desk, d.id), 'claimed', 'the call still runs (a question, a permission prompt, a long command)');
+  await e.context({ via: 'Stop', stopActive: false, endsOnQuestion: false, ended: { by: 'stop' }, want: { control: true } });
+  e.now.t += READ_GRACE; e.desk.sweep();
+  assert.equal(statusOf(e.desk, d.id), 'pending');
+});
+
+test('index: a main turn it sees at rest for 10 seconds tells the desk the turn is over, so an item a passing tool call took goes back when no marker shows; a rest seen for a moment, or a turn still at work, does not', async () => {
+  const at = fake().prompt('결제 모듈을 고쳐줘').end('고쳤습니다.');
+  const busy = fake().prompt('테스트를 돌려줘').tool('Bash', { command: 'npm test' }, { text: 'ok' }).pending('Bash', { command: 'npm run lint' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [at, busy]);
+  const now = { t: Math.max(at.clock, busy.clock) + 20_000 };
+  const state = new State(tmpDir('centaur-home-'), () => now.t);
+  const desk = new Desk({ state, clock: () => now.t });
+  const index = new Index({ roots: [root], state, desk, now: () => now.t, isAlive: () => true });
+  await index.scan();
+  const a = desk.queueDirective(at.id, 'a');
+  const b = desk.queueDirective(busy.id, 'b');
+  desk.claim(at.id, { via: 'PreToolUse' });
+  desk.claim(busy.id, { via: 'PreToolUse' });
+  now.t += 1000;
+  await index.scan();
+  now.t += READ_GRACE; desk.sweep();
+  assert.deepEqual([statusOf(desk, a.id, at.id), statusOf(desk, b.id, busy.id)], ['claimed', 'claimed'], 'a rest seen once is not yet the turn over');
+  await index.scan();
+  now.t += READ_GRACE - 1; desk.sweep();
+  assert.equal(statusOf(desk, a.id, at.id), 'claimed', 'the rest lasted: the index has its moment to read the marker');
+  now.t += 1; desk.sweep();
+  assert.deepEqual([statusOf(desk, a.id, at.id), statusOf(desk, b.id, busy.id)], ['pending', 'claimed']);
 });
 
 // ── from disk: shown, never delivered on its own (security F7) ────────────────────────────────────
