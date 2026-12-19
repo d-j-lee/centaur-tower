@@ -1113,14 +1113,18 @@ function depths(segs) {
 /**
  * The first built-in rule a command line breaks, or null. `ps`: it is PowerShell · `off`: the rule ids
  * switched off · `hops`: how many carriers it has come through · `memo`: what the texts read for the line hold (wipes(),
- * and tmuxText() per depth).
+ * and tmuxText() per depth), and each line's verdict at each hop (verdicts): a line several readings carry on is judged once.
  */
 function shellVerdict(command, ps, off, hops, memo) {
+  const key = `${hops}${ps ? 'p' : 's'}\0${command}`;
+  if (memo.verdicts.has(key)) return memo.verdicts.get(key);
+  let verdict = null;
   for (const segs of splitReadings(command, { shell: ps ? 'powershell' : 'posix' })) {   // the gate asks if any reading of the line asks (D102)
-    const verdict = readingVerdict(segs, ps, off, hops, memo);
-    if (verdict) return verdict;
+    verdict = readingVerdict(segs, ps, off, hops, memo);
+    if (verdict) break;
   }
-  return null;
+  memo.verdicts.set(key, verdict);
+  return verdict;
 }
 
 /** shellVerdict() for one reading of the line: its segments. */
@@ -1229,7 +1233,7 @@ export function gateCheck(tool, input, cfg) {
   const command = shell && typeof input?.command === 'string' ? input.command : '';
   if (shell) {
     const ps = name === 'PowerShell';
-    const memo = { texts: new Map(), own: new Map(), held: new Map(), lists: new Map(), tmux: Array.from({ length: TMUX_NESTING + 1 }, () => new Map()) };
+    const memo = { texts: new Map(), own: new Map(), held: new Map(), lists: new Map(), tmux: Array.from({ length: TMUX_NESTING + 1 }, () => new Map()), verdicts: new Map() };
     const verdict = shellVerdict(command, ps, off, 0, memo);
     if (verdict) return verdict;
   } else if (name.startsWith('mcp__') && !off.has(MCP_RULE.id) && MCP_RULE.test(name)) return { id: MCP_RULE.id, why: MCP_RULE.why, segment: name };

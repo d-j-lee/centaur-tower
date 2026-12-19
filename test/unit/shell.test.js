@@ -1459,6 +1459,23 @@ test('gate: PowerShell\'s whitespace is its tokenizer\'s — tab, VT, FF, U+0085
   assert.equal(gateAs('Bash', "pwsh -NoProfile -Command 'git -a`: --% ; Remove-Item -Recurse x'"), 'recursive-delete');
   assert.equal(gateAs('Bash', "pwsh -Command 'git log a, --% ; git push --force origin main'"), 'force-push');
   assert.equal(gateAs('PowerShell', `ssh h "pwsh -c 'git log a, --% ; Remove-Item -Recurse -Force /w'"`), 'recursive-delete');
+  // … and a carried line is judged once per check, whichever reading hands it on: at every hop below the line holds PowerShell
+  // text whose `--%` the readings split (`-x: --%` waits, `log --%` stops), so three readings at each of three hops would read the
+  // innermost text dozens of times; a harmless tail makes every reading go to the end
+  const pq = (x) => x.replace(/'/g, "''");
+  const sq = (x) => x.replace(/'/g, "'\\''");
+  const both = (n) => 'git -x: --% y\ngit log --% z\n'.repeat(Math.max(1, Math.ceil(n / 30)));
+  const chain = (n, via) => {
+    const p3 = `${both(n)}Write-Output done`;
+    const p2 = `${both(1)}${via} pwsh -c '${pq(p3)}'`;
+    const p1 = `${both(1)}${via} pwsh -c '${pq(p2)}'`;
+    return `pwsh -c 'git log --% z\ngit -x: --% y'; ${via} pwsh -c '${sq(p1)}'`;
+  };
+  for (const via of ['docker exec c', 'wsl']) {
+    assert.equal(gateAs('Bash', chain(200_000, via)), null, via);
+    const took = growth(chain(200_000, via), chain(50_000, via), (c) => gateCheck('Bash', { command: c }, {}));
+    assert.ok(took.ok, `${via}: ${took.detail}`);
+  }
   for (const word of ["'--%'", "'-'-%", '"-"-%', '–-%', '--%`,echo']) {
     assert.equal(gateAs('PowerShell', `cmd /c ${word} echo a; Remove-Item -Recurse -Force src`), 'recursive-delete', word);
   }
