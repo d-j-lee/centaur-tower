@@ -131,29 +131,6 @@ const KO = {
   'w.waiting': '{dir}에서 세션을 기다립니다. 이 폴더에서 Claude Code를 시작하면 여기에 나타납니다.', 'w.waiting.all': '최근 세션이 없습니다. Claude Code를 시작하면 여기에 나타납니다.', 'w.waiting.short': '세션을 기다리는 중',
   'w.hint': '모든 세션을 따라가려면 centaur watch --all, 한 세션만 보려면 --session <id>', 'w.noSession': '세션 {id}를 찾지 못했습니다.',
   'w.following': '── 여기부터 실시간 · 세션 {n}개 · 끝내려면 Ctrl+C ──', 'w.error': '읽다가 오류가 났습니다',
-  ...feedKo,
-  ...ttyKo,
-  ...jobsKo,
-  ...authKo,
-  ...deskKo,
-  ...keysKo,
-  ...mdKo,
-  ...assistKo,
-  ...glanceKo,
-  ...pageKo,
-  ...cockpitKo,
-  ...panelsKo,
-  ...notesKo,
-  ...overlaysKo,
-  ...infoKo,
-  ...serverKo,
-  ...deliveryKo,
-  ...statesKo,
-  ...stopKo,
-  ...answerKo,
-  ...wakeKo,
-  ...launchKo,
-  ...viewKo,
 };
 
 const EN = {
@@ -265,32 +242,16 @@ const EN = {
   'w.waiting': 'Waiting for a session in {dir}. Start Claude Code in this folder and it shows up here.', 'w.waiting.all': 'No recent session. Start Claude Code and it shows up here.', 'w.waiting.short': 'Waiting for a session',
   'w.hint': 'To follow every session: centaur watch --all. To follow one: --session <id>', 'w.noSession': 'No session {id}.',
   'w.following': '── Live from here · {n} session(s) · Ctrl+C to quit ──', 'w.error': 'Reading failed',
-  ...feedEn,
-  ...ttyEn,
-  ...jobsEn,
-  ...authEn,
-  ...deskEn,
-  ...keysEn,
-  ...mdEn,
-  ...assistEn,
-  ...glanceEn,
-  ...pageEn,
-  ...cockpitEn,
-  ...panelsEn,
-  ...notesEn,
-  ...overlaysEn,
-  ...infoEn,
-  ...serverEn,
-  ...deliveryEn,
-  ...statesEn,
-  ...stopEn,
-  ...answerEn,
-  ...wakeEn,
-  ...launchEn,
-  ...viewEn,
 };
 
-const TABLES = { ko: KO, en: EN };
+// What t() reads: i18n.js's own words above, then each feature file's (no key is in two). One Object.assign per language
+// and no spreads in the literals above: V8 builds an object literal with two dozen spreads key by key, about 40 ms at
+// import (measured, D_NEW_statusline), which every surface and every status line run paid. KO and EN stay plain literals
+// because the strings check reads them as text (scripts/string-use.js).
+const TABLES = {
+  ko: Object.assign({}, KO, feedKo, ttyKo, jobsKo, authKo, deskKo, keysKo, mdKo, assistKo, glanceKo, pageKo, cockpitKo, panelsKo, notesKo, overlaysKo, infoKo, serverKo, deliveryKo, statesKo, stopKo, answerKo, wakeKo, launchKo, viewKo),
+  en: Object.assign({}, EN, feedEn, ttyEn, jobsEn, authEn, deskEn, keysEn, mdEn, assistEn, glanceEn, pageEn, cockpitEn, panelsEn, notesEn, overlaysEn, infoEn, serverEn, deliveryEn, statesEn, stopEn, answerEn, wakeEn, launchEn, viewEn),
+};
 // In a page the document says the language. A terminal (centaur watch) has no document and sets it with setLang().
 const page = globalThis.document?.documentElement ?? null;
 let current = page?.lang === 'en' ? 'en' : 'ko';
@@ -300,15 +261,15 @@ export function setLang(lang) {
   current = lang === 'en' ? 'en' : 'ko';
   if (page) page.lang = current;
 }
-export function langKeys() { return { ko: Object.keys(KO), en: Object.keys(EN) }; }
+export function langKeys() { return { ko: Object.keys(TABLES.ko), en: Object.keys(TABLES.en) }; }
 
 /** Looks up a string and fills `{name}` placeholders. Unknown keys are returned as-is so they are easy to spot. */
 export function t(key, vars) {
-  const text = TABLES[current][key] ?? KO[key] ?? key;
+  const text = TABLES[current][key] ?? TABLES.ko[key] ?? key;
   return vars ? text.replace(/\{(\w+)\}/g, (_, name) => (vars[name] ?? '')) : text;
 }
 
 /** t() for a key built from data (a rule id, a status the tower reported): `fallback` when the interface has no string for it. */
 export function tOr(key, fallback, vars) {
-  return Object.hasOwn(KO, key) ? t(key, vars) : fallback;
+  return Object.hasOwn(TABLES.ko, key) ? t(key, vars) : fallback;
 }
