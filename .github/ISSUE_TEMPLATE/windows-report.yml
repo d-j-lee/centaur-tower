@@ -13,6 +13,29 @@ body:
 
         **올리기 전에 · Before you post:** 측정 도구의 JSON에는 파일 이름, 사용자 이름, 경로가 들지 않는다. `{`부터 `}`까지만 복사한다. JSON 뒤의 줄은 같은 내용을 `%TEMP%`의 파일에 저장했다고 그 경로를 찍는데, 그 경로에는 사용자 이름이 들어 있다(다 올렸으면 그 파일은 지워도 된다). `doctor`의 출력에도 사용자 이름이 든 경로(`C:\Users\<이름>`)가 찍히니, 붙이기 전에 그 이름을 `<me>`처럼 바꾼다.
         The kit's JSON holds no file name, user name or path: copy only from `{` to `}`. The line after it says the same was saved to a file under `%TEMP%`, and that path contains your user name (you may delete the file once you have posted). `doctor` also prints paths that contain your user name (`C:\Users\<name>`): replace the name, for example with `<me>`, before you paste.
+
+        **느리면 · If it is slow:** [느릴 때 재 보기](https://github.com/d-j-lee/centaur-tower/blob/main/docs/GUIDE.md#느릴-때-재-보기)대로 받은 폴더에서 `node test/measure/perf-kit.mjs`를 돌리고, `----- paste from here -----`부터 `----- to here -----`까지를 아래 "속도" 칸에 붙인다. 그 덩어리에는 경로도 사용자 이름도 없다(디버그 로그는 받은 파일 이름만 적는다). 디버그 로그 파일 자체는 올리지 않는다: 대화 조각과 경로가 들 수 있다.
+        Follow [느릴 때 재 보기 (Measuring when it is slow)](https://github.com/d-j-lee/centaur-tower/blob/main/docs/GUIDE.md#느릴-때-재-보기): in the folder you downloaded, run `node test/measure/perf-kit.mjs` and paste everything from `----- paste from here -----` to `----- to here -----` into the "Speed" field below. That block holds no path and no user name (a debug log is named by its file name alone). Do not attach the debug log files themselves: they can hold parts of your conversation and paths.
+  - type: textarea
+    id: perf
+    attributes:
+      label: 속도 도구가 찍은 덩어리 · Speed — what the speed kit printed
+      description: "`node test/measure/perf-kit.mjs` (예전 판과 견주려면 `--tree <그 판을 푼 폴더>` · to compare with an older release, `--tree <its unzipped folder>`)"
+  - type: textarea
+    id: debug
+    attributes:
+      label: 디버그 로그 비교 · Debug log comparison
+      description: "`node test/measure/perf-kit.mjs --parse-debug <켠 로그> <끈 로그>`의 덩어리. 로그 파일 자체는 올리지 않는다 · The block of `--parse-debug <on log> <off log>`. Do not attach the log files"
+  - type: textarea
+    id: sample
+    attributes:
+      label: 프로세스 표본 · Process sample
+      description: "`node test/measure/perf-kit.mjs --sample 300`의 덩어리 · The block of `--sample 300`"
+  - type: textarea
+    id: feel
+    attributes:
+      label: 플러그인을 켰을 때와 껐을 때의 느낌 · How it felt with the plugin on and off
+      description: 한두 줄 · A line or two
   - type: textarea
     id: kit-wt
     attributes:
