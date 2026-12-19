@@ -14,7 +14,7 @@ import { safe } from './term.js';
 import { bundleModules } from '../snapshot/bundle.js';
 import { WEB_DIR } from './tower.js';
 import { inPluginCache } from './plugincache.js';
-import { statuslineAt } from './statusline.js';
+import { statuslineAt } from './statussetup.js';
 
 export const NODE_MIN = 22;
 

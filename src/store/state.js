@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { GATE_RULE_IDS } from '../core/gate.js';
+import { RULE_IDS as GATE_RULE_IDS } from '../core/ruleids.js';
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 export const HEARTBEAT_STALE_MS = 20_000;

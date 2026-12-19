@@ -12,7 +12,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, T0 } from '../helpers.js';
 import { statusLineInput } from '../../src/demo/fabricate.js';
-import { runStatusline } from '../../src/cli/statusline.js';
+import { runStatusline, refuseStatusline } from '../../src/cli/statusline.js';
+import { parseArgs, OPTIONS as COMMAND_OPTIONS } from '../../src/cli/args.js';
 import { writeGlance, GLANCE_SCHEMA } from '../../src/store/glance.js';
 import { setLang } from '../../web/js/i18n.js';
 
@@ -93,6 +94,19 @@ function badOption(args) {
   return JSON.stringify({ status: r.status, stdout: r.stdout, stderr: r.stderr.split(ROOT).join('<root>') });
 }
 
+/**
+ * A wrong option typed beside --setup, as bin/centaur.js meets it: a usage error on stderr, exit 2. In this process (a
+ * child given --setup could read this machine's settings: test/unit/integrations.test.js keeps tests from that).
+ */
+function badOptionTyped() {
+  let stderr = '';
+  try { parseArgs(['--setup', '--nope'], COMMAND_OPTIONS.statusline); } catch (err) {
+    const status = refuseStatusline(err.message, { typed: true, err: { write: (s) => { stderr += s; } } });
+    return JSON.stringify({ status, stdout: '', stderr });
+  }
+  return 'accepted';
+}
+
 async function everything() {
   const got = {};
   for (const lang of ['ko', 'en']) {
@@ -104,7 +118,7 @@ async function everything() {
     for (const settings of Object.keys(SETTINGS)) got[`${lang} setup ${settings}`] = await setup(settings, lang);
   }
   got['bad option'] = badOption(['--rows']);
-  got['bad option typed with --setup'] = badOption(['--setup', '--nope']);
+  got['bad option typed with --setup'] = badOptionTyped();
   setLang('ko');
   return got;
 }
