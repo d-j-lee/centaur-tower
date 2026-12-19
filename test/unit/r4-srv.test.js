@@ -869,8 +869,10 @@ test('V10: with no tower running the hooks record telemetry only: no north star,
 test('V10: doctor and the hook\'s own header describe the tower-off state as it is', () => {
   const tower = JSON.parse(cli(['doctor', '--json']).out).checks.find((c) => c.name === 'Tower');
   assert.match(tower.detail, /^not running — /);
-  assert.doesNotMatch(tower.detail, /only observe/);
-  assert.ok(tower.detail.includes('first prompt') && tower.detail.includes('directives and the gate'), tower.detail);
+  // D105: with no tower the hooks put nothing into a session — not its first prompt, not a pinned goal.
+  assert.doesNotMatch(tower.detail, /only observe|first prompt|remind/);
+  assert.match(tower.detail, /hooks record telemetry only/);
+  assert.match(tower.detail, /the north star, directives and the gate do nothing until you start it/);
   const header = fs.readFileSync(path.join(ROOT, 'src', 'hooks', 'hook.js'), 'utf8').split('\nimport ')[0].replace(/\n\/\/ ?/g, ' ');
   assert.doesNotMatch(header, /only observe|first prompt/);
   assert.match(header, /record telemetry and nothing else/);
