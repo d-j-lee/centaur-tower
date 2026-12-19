@@ -322,8 +322,10 @@ test('a stop (killAll) ends a run at once: the child, its directory, its pid fil
   // Its pid file names this process as the index would judge it: pid, start and pid namespace.
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, 'assist', `run-${uuid}.pid`), 'utf8')), { pid: process.pid, procStart: procStartOf(process.pid), pidNamespace: pidNamespace() });
   killAll();
-  // Nothing is awaited between the stop and these checks: a process that exits right after killAll leaves nothing.
-  assert.equal(fs.existsSync(seen.cwd), false, 'the run directory');
+  // Nothing is awaited between the stop and these checks: a process that exits right after killAll leaves nothing — but for
+  // the run directory on Windows, which the dying child may still hold past removeRun's retries (its working directory): its
+  // pid file goes last all the same, so the next run removes it (below).
+  if (process.platform !== 'win32') assert.equal(fs.existsSync(seen.cwd), false, 'the run directory');
   assert.equal(fs.existsSync(path.join(home, 'assist', `run-${uuid}.pid`)), false, 'its pid file');
   assert.equal(fs.existsSync(path.join(home, 'sessions', uuid)), false, 'sessions/<uuid>');
   assert.equal(fs.existsSync(path.join(home, 'events', `${uuid}.jsonl`)), false, 'events/<uuid>.jsonl');
@@ -333,6 +335,12 @@ test('a stop (killAll) ends a run at once: the child, its directory, its pid fil
   assert.equal(result.error, 'stopped');
   assert.equal(kept.length, 1, 'kept once, not again when the child is reaped');
   await until(() => liveRuns() === 0, 'the child to go');
+  if (fs.existsSync(seen.cwd)) {
+    assert.equal(process.platform, 'win32', 'only on Windows does the run directory outlast killAll');
+    await assistOnce({ home, stdin: 'digest\n', system: 's\n', policy: policy(), claude: FAKE, timeoutMs: 20_000,
+      env: { ...process.env, FAKE_CLAUDE_LOG: path.join(tmpDir('centaur-log-'), 'log.json'), FAKE_CLAUDE_MODE: 'ok' } });
+    assert.equal(fs.existsSync(seen.cwd), false, 'the next run removed the run directory a dying child held');
+  }
 });
 
 test('the next run removes a run directory whose owner is gone — with its pid file and the state its id left — and keeps one whose owner lives or cannot be judged from here', async () => {
