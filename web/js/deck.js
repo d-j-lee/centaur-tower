@@ -250,13 +250,17 @@ function NorthStar({ d, offline, onChanged, health = null, now = Date.now() }) {
     else if (document.activeElement === document.body) field.current?.focus();
   };
   const confirm = () => run(() => api.confirmNorthStar(d.id));
+  // Whether the pin goes into the session, said on the label's own row: a line of its own would push the flow down the
+  // first screen (layout budget, P1). Cut with an ellipsis where the row is narrow; the whole sentence is its title.
+  const note = !editing && northStarNote(d, health);
+  const noteText = note ? northStarNoteText(note, now) : '';
   return html`<section class="sheet north">
     <div class="north-label" title=${t('deck.north.tip')}><b>${t('deck.north')}</b>
       ${pin && !unconfirmed && html`<span>${t(pin.source === 'human' ? 'deck.north.human' : 'deck.north.first')}</span>`}
+      ${note && html`<span class="muted north-note" title=${noteText}>${noteText}</span>`}
       ${!isSnapshot && !editing && !unconfirmed && html`<button class="linkish" style="margin-left:auto" onClick=${edit}>${t('act.edit')}</button>`}
       ${!editing && pin && (full || cut) && html`<button class=${cx('north-more', (isSnapshot || unconfirmed) && 'is-alone')} aria-expanded=${full} onClick=${() => setFull(!full)}>${full ? t('act.less') : t('act.more')}</button>`}
     </div>
-    ${!editing && (() => { const note = northStarNote(d, health); return note && html`<p class="muted north-note">${northStarNoteText(note, now)}</p>`; })()}
     ${unconfirmed && !editing && html`<div class="north-hold" role="status"><span>${t('deck.north.unconfirmed')}</span>
       <button class="btn is-small is-primary" disabled=${busy || offline} onClick=${confirm}>${t('act.confirm')}</button><button class="btn is-small" onClick=${edit}>${t('act.edit')}</button></div>`}
     ${editing

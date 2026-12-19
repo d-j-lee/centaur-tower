@@ -135,7 +135,7 @@ test('while the health says hooks skipped the tower, a banner says from when and
   const banner = page.locator('.banner.is-skipped');
   await banner.waitFor();
   const hms = await page.evaluate((ms) => { const d = new Date(ms); return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':'); }, at);
-  assert.equal(await banner.evaluate((el) => el.firstChild.textContent.trim()), `Hooks skipped this tower for 15 s from ${hms}: it did not answer in time; gated commands asked in the terminal.`);
+  assert.equal(await banner.evaluate((el) => el.firstChild.textContent.trim()), `Hooks skipped this tower for 15 s from ${hms}: it did not answer in time; gated commands asked in the terminal, and stops and directives did not reach the sessions.`);
   await banner.locator('button').click();
   await page.waitForFunction(() => !document.querySelector('.banner.is-skipped'));
   // A stop check that timed out: the banner does not say gated commands asked in the terminal.

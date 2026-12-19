@@ -317,7 +317,7 @@ p.form-error { margin-top: 6px; }
 .field-count { font-size: 12px; }
 /* a pin read from disk: shown, not in force until the human confirms it */
 /* Whether and when the pinned goal goes into the session (web/js/deck.js northStarNote). */
-.north-note { font-size: 12px; margin-top: 3px; }
+.north-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .north-hold { margin-top: 8px; padding: 8px 10px; background: var(--hold-wash); color: var(--hold-ink); border-left: 3px solid var(--hold); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
 .north-hold > span { flex: 1; min-width: 22ch; }
 .north-hold .btn:not(.is-primary) { color: var(--ink); }

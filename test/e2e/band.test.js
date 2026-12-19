@@ -309,7 +309,7 @@ test('a request whose gate wait ran out stays in the band as a closed card that 
   const card = page.locator(`.approval[data-approval="${a.id}"]`);
   const want = `${word('approval.left', { s: a.timeoutSec })} ${word('approval.was.withdrawn')}`;
   await page.waitForFunction(([id, text]) => document.querySelector(`.approval[data-approval="${id}"] .approval-gone p`)?.textContent === text, [a.id, want]);
-  assert.match(want, /^여기서 120초 안에 결정이 나지 않았습니다\. 세션이 기다리기를 멈추고 터미널의 권한 프롬프트로 돌아갔습니다\.$/);
+  assert.match(want, /^여기서 20초 안에 결정이 나지 않았습니다\. 세션이 기다리기를 멈추고 터미널의 권한 프롬프트로 돌아갔습니다\.$/, 'the wait is the request\'s own, gate.timeoutSec\'s default 20 s (D107)');
   assert.equal(await card.locator('.approval-act .btn').count(), 0, 'nothing to decide any more');
   assert.equal(await card.locator('.approval-clock').count(), 0, 'no clock runs on it');
   assert.equal(await page.locator(`.dock-back[data-gave-back="${a.id}"]`).count(), 0, 'the card says it: no trace beside it');
