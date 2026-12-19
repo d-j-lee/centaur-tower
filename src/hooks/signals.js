@@ -57,7 +57,7 @@ const BACKGROUND_END = new Set(['clear', 'resume']);
  * @param {{terminal?:{progress?:string}}|null} policy the policy in force (terminal.progress: 'auto' | 'off')
  * @param {object|null} [answer] what the hook answers: a Stop that blocks keeps the session working, and so does a tool
  *   call that passes (after a permission prompt the ring says "needs you" until then; a tool batch's end said it up to
- *   0.5.2, D_NEW_hooks); one that ends the turn (endsTurn: the tower's stop at a tool call or a permission check, D85)
+ *   0.5.2, D103); one that ends the turn (endsTurn: the tower's stop at a tool call or a permission check, D85)
  *   leaves it waiting for the human
  * @returns {string|null}
  */

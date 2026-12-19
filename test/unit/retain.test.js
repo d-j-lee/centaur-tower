@@ -1,4 +1,4 @@
-// What the index keeps of a transcript does not keep the transcript (D_NEW_memory). V8 keeps a piece cut from a longer
+// What the index keeps of a transcript does not keep the transcript (D109). V8 keeps a piece cut from a longer
 // string — slice, trim, split, a regex capture, `${piece}…` — as a pointer into the whole string, so a 160-character
 // head kept from a megabyte tool result kept the megabyte, in every process that indexes. Measured without milliseconds
 // and without exact bytes: each shape runs in a child of its own with --expose-gc, indexes one session whose 48 records

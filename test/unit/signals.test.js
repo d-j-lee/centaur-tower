@@ -30,7 +30,7 @@ test('sequenceFor: the table of event, input, terminal and policy', () => {
     // event, input, env, policy, answer → ring
     ['UserPromptSubmit', {}, WT, AUTO, null, 'busy'],
     // A main-session tool call that passes says the session works again (after a permission prompt it is "needs" until
-    // then), what a tool batch's end said up to 0.5.2 (D_NEW_hooks). A decision for the terminal or a denial moves nothing.
+    // then), what a tool batch's end said up to 0.5.2 (D103). A decision for the terminal or a denial moves nothing.
     ['PreToolUse', { tool_name: 'Bash' }, WT, AUTO, null, 'busy'],
     ['PreToolUse', { tool_name: 'Bash' }, WT, AUTO, { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: 'x' } }, 'busy'],
     ['PreToolUse', { tool_name: 'Bash' }, WT, AUTO, { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'x' } }, 'busy'],
@@ -227,7 +227,7 @@ async function towerEnv(t) {
   return { home, state, desk };
 }
 
-test('a hook that runs in the background answers nothing: every source and reason hooks.json runs async prints nothing, with a tower, a pinned goal and every reminder on (D_NEW_hooks)', async (t) => {
+test('a hook that runs in the background answers nothing: every source and reason hooks.json runs async prints nothing, with a tower, a pinned goal and every reminder on (D103)', async (t) => {
   // hooks.md "Run hooks in the background": an async hook's additionalContext and systemMessage reach Claude only on the
   // next turn and are never shown, its decisions do nothing, and its terminalSequence is not written. So it must have none.
   const e = await towerEnv(t);
@@ -285,7 +285,7 @@ test('hook decisions are identical with and without glance.json', async (t) => {
   assert.ok(!JSON.stringify(withGlance).includes('"allow"'), 'nothing reads the planted word');
 });
 
-test('the north star the index shows when nothing is pinned is the first prompt that says what the work is (shown, never put back: D_NEW_northstar)', () => {
+test('the north star the index shows when nothing is pinned is the first prompt that says what the work is (shown, never put back: D105)', () => {
   const f = fake({ id: SID, cwd: '/work/app' }).prompt('/review src').say('x').prompt('계속').say('y').prompt('결제 모듈의 반올림 오류를 고쳐줘').say('z');
   assert.equal(northStarOf(load(f).intents).text, '결제 모듈의 반올림 오류를 고쳐줘');
   assert.equal(northStarOf(load(fake({ id: SID, cwd: '/work/app' }).prompt('ok').say('x')).intents), null);

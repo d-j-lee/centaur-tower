@@ -33,7 +33,7 @@ const envWith = (vars) => {
 const entries = (file) => (fs.readFileSync(file, 'utf8').match(/^\d{4}-\d\d-\d\dT[^\n]*/gm) ?? []);
 
 test('a module of the hook that does not load: exit 0, nothing printed, one entry in hook-errors.log', () => {
-  // What every event loads up front (D_NEW_lean): a module loaded where it is used is the next test's.
+  // What every event loads up front (D104): a module loaded where it is used is the next test's.
   for (const broken of ['src/hooks/hook.js', 'src/store/paths.js', 'src/store/state.js', 'src/hooks/signals.js', 'src/core/ruleids.js', 'src/core/hooktools.js']) {
     const dir = brokenCopy(broken);
     const home = path.join(tmpDir('centaur-home-'), 'state');

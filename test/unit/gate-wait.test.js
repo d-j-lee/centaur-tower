@@ -1,4 +1,4 @@
-// How long a gated call waits for the human in the tower (D_NEW_gatewait, owner decision 2): 20 s by default, then Claude
+// How long a gated call waits for the human in the tower (D107, owner decision 2): 20 s by default, then Claude
 // Code's own prompt in the terminal. One number in one place: every fallback that used to say 120 reads the policy's
 // default (src/store/state.js DEFAULT_CONFIG). Answering from the tower keeps its own 120 s (answer.timeoutSec).
 import test from 'node:test';

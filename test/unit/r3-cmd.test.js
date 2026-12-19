@@ -406,7 +406,7 @@ test('G5 a check inside a branch or a substitution is seen but never taken as pr
 
 // ── G6: hook runtime details ────────────────────────────────────────────────────────────────────
 
-test('G6 a compaction leaves no re-anchor: the pin goes in at SessionStart(compact) once, and the next prompt carries nothing (D_NEW_northstar)', async (t) => {
+test('G6 a compaction leaves no re-anchor: the pin goes in at SessionStart(compact) once, and the next prompt carries nothing (D105)', async (t) => {
   const e = await withTower(t, { northStar: { everyPrompts: 50, onCompact: true } });
   e.desk.setNorthStar(SID, 'API 호환 유지가 최우선');
   const prompt = () => e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'x', transcript_path: e.transcript });

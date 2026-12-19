@@ -253,7 +253,7 @@ const EN = {
 
 // What t() reads: i18n.js's own words above, then each feature file's (no key is in two). One Object.assign per language
 // and no spreads in the literals above: V8 builds an object literal with two dozen spreads key by key, about 40 ms at
-// import (measured, D_NEW_statusline), which every surface and every status line run paid. KO and EN stay plain literals
+// import (measured, D108), which every surface and every status line run paid. KO and EN stay plain literals
 // because the strings check reads them as text (scripts/string-use.js).
 const TABLES = {
   ko: Object.assign({}, KO, feedKo, ttyKo, jobsKo, authKo, deskKo, keysKo, mdKo, assistKo, glanceKo, pageKo, cockpitKo, panelsKo, notesKo, overlaysKo, infoKo, serverKo, deliveryKo, statesKo, stopKo, answerKo, wakeKo, launchKo, viewKo),

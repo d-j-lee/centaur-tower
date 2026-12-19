@@ -57,7 +57,7 @@ test('graphemesOf: a long text costs its length (handed whole to Node 20\'s segm
 });
 
 // The characters that stand alone (ALONE): one grapheme each, whatever stands beside them. A text of them alone never
-// builds a segmenter (10–18 ms to construct, D_NEW_statusline), which most status line runs then do without. Each one
+// builds a segmenter (10–18 ms to construct, D108), which most status line runs then do without. Each one
 // is set between two of every grapheme class among them — 'a' (any other), U+00AD (a control), 가 and 각 (Hangul LV and
 // LVT), ☀ and ● (pictographs), ⑂ — so a character that joined with what comes before it (a mark, a vowel or final jamo)
 // or with what follows it (a prepended sign, a leading jamo) would be cut otherwise by the segmenter.

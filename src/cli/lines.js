@@ -221,7 +221,7 @@ const STOP_NARROW = {
   expired: 'f.stop.expired.short', agentExpired: 'f.stop.agentExpired.short', deniedExpired: 'f.stop.deniedExpired.short',
 };
 
-/** "■ 훅이 멈춤을 받아 감 · 도구 묶음 직후": a stop's step, with the hook point a hook took it at. */
+/** "■ 훅이 멈춤을 받아 감 · 도구 호출 전": a stop's step, with the hook point a hook took it at. */
 function stopLines(beat, time, width = Infinity) {
   const words = Object.hasOwn(STOP_WORDS, beat.step) ? STOP_WORDS[beat.step] : null;
   if (!words) return [];

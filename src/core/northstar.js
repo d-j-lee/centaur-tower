@@ -1,7 +1,7 @@
 // The north star a session shows when the human has pinned none (D18, D46): the first thing the human asked of it that
 // says what the work is. Not a slash command, not a word to carry on, not a mark of impatience — "?", "ok", "계속" say
 // nothing about the work. The index reads it, and the deck, the approval card, the digest and the watch show it; it is
-// never put back into the session (D_NEW_northstar: only a goal the human pinned goes in).
+// never put back into the session (D105: only a goal the human pinned goes in).
 
 /** Letters and digits a prompt must hold to say what the work is. A Hangul syllable is one letter. */
 const MIN_WORDISH = 8;

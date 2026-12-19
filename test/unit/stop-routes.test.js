@@ -438,7 +438,7 @@ test('a stop that denied a waiting request cannot be taken back — the denial h
   assert.deepEqual([plain.body.decision, plain.body.stop, h.desk.stopOf(g.id).status], ['deny', false, 'expired']);
 });
 
-test('/hook/context: no directive is handed out at the points that only ask whether to stop or report a turn\'s end, whatever a hook asks; a tool call takes the now items and never a turn-end item (D_NEW_hooks)', async (t) => {
+test('/hook/context: no directive is handed out at the points that only ask whether to stop or report a turn\'s end, whatever a hook asks; a tool call takes the now items and never a turn-end item (D103)', async (t) => {
   const f = working();
   const e = await towerEnv(t, [f]);
   const d = e.desk.queueDirective(f.id, '테스트도 돌려줘');

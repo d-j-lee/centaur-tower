@@ -640,7 +640,7 @@ test('as a process: a signal while it waits ends it with 0 and says nothing', { 
   }
 });
 
-// ── the lean exit (D_NEW_waiter): the waiter runs behind every Stop, and waking is off by default (D94) ─────────────────
+// ── the lean exit (D104): the waiter runs behind every Stop, and waking is off by default (D94) ─────────────────
 /** The modules a run of the waiter needs only once waking is on and a tower is recorded: none may load before that. */
 const WAIT_ONLY = ['src/hooks/hook.js', 'src/core/release.js', 'src/core/wake.js', 'src/core/version.js', 'src/core/normalize.js', 'src/core/answer.js', 'src/core/northstar.js', 'src/hooks/signals.js'];
 /** A module's static import and re-export specifiers, as this repository writes them (one per line). */

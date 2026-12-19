@@ -1,6 +1,6 @@
 // Graphemes: what is drawn, measured and edited as one character, for a text of any length (D51).
 
-/** The segmenter, built when a text first needs one: it takes 10–18 ms to build (D_NEW_statusline). Null without Intl.Segmenter. */
+/** The segmenter, built when a text first needs one: it takes 10–18 ms to build (D108). Null without Intl.Segmenter. */
 let built;
 const segmenter = () => {
   if (built === undefined) built = typeof Intl === 'object' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;

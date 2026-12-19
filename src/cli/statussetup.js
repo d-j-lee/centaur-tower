@@ -2,7 +2,7 @@
 // the status line that quotes words for a shell, reads an entry of Claude Code's settings with the shell parser
 // (src/core/shell.js, CLAUDE.md rule 11) and centaur's own command line (args.js), and prints the snippet. Only --setup,
 // doctor and integrations load it: the line itself (statusline.js) is a new process at every refresh of every open
-// session, and loads none of this (D_NEW_statusline). Nothing here writes a file.
+// session, and loads none of this (D108). Nothing here writes a file.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +19,7 @@ export { shellFor } from './statusline.js';
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'centaur.js');
 /**
- * The snippet's refreshInterval, in seconds (D_NEW_statusline). Claude Code re-runs the line on each assistant message;
+ * The snippet's refreshInterval, in seconds (D108). Claude Code re-runs the line on each assistant message;
  * the interval re-runs it every so many seconds besides, which is all that keeps it current while the session is idle
  * or a hook holds the turn, when no event comes — the only way this line shows a tower approval waiting for this
  * session (Claude Code's documentation, statusline.md; not measured). 10 s shows one within half the watched gate wait

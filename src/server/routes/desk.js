@@ -22,7 +22,7 @@ const MAX_SEGMENT = 4000;
 const MAX_APPROVAL_BODY = 256 * 1024;
 const MAX_GATE_SEC = 600;
 // The hook events that ask for context. `via` ends up in the UI, so nothing else is stored. PostToolBatch is registered by
-// hooks up to 0.5.2 only, and still taken from them (D_NEW_hooks).
+// hooks up to 0.5.2 only, and still taken from them (D103).
 const CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'PostToolBatch', 'Stop', 'SessionStart', 'PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
 // The points that only ask whether to stop or report a turn's end: no directive is handed out at them (the claim table).
 // A main-session tool call (PreToolUse) is not one of them: the hook asks for now items there on a call that passes, as a
@@ -350,7 +350,7 @@ const endOf = (value) => (value === true || value === false ? value : null);
 const grantsOf = (value) => (value === true || value === false ? value : null);
 
 /**
- * The north star a hook may put into a session (D_NEW_northstar): only a pin the human set or confirmed in this run, which
+ * The north star a hook may put into a session (D105): only a pin the human set or confirmed in this run, which
  * is theirs. Nothing else — never the session's own first request, whatever version the hook reports and wherever the
  * tower can be reached: a pin read from disk that nobody confirmed is no one's word (D6), and the first request already
  * sits in the session (and in its compaction summary). A hook of 0.5.2 or older that gets none reads its own transcript

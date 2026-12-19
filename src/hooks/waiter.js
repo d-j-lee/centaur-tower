@@ -39,7 +39,7 @@
 // (C1); the tower's side is src/server/routes/wake.js and the desk's waking (src/store/desk.js).
 //
 // It runs behind every Stop of every session, and waking is off by default (D94), so it is lean until it knows it will
-// wait (D_NEW_waiter): it loads up front only the state directory's reader, and the modules a wait needs (the hook's
+// wait (D104): it loads up front only the state directory's reader, and the modules a wait needs (the hook's
 // call, the release guard's question test, the wake's words) by quoted relative import() once waking is on and a tower is
 // recorded. Off or with no tower it has loaded nothing else, asked nothing and said nothing.
 import fs from 'node:fs';
@@ -221,7 +221,7 @@ async function wait(argv, io) {
     if (io.config()?.wake?.enabled !== true) return null;         // off (D94): nothing is asked, nothing is read
     tower = io.tower();
     if (!tower) return null;                                      // nobody to wake it (D18)
-    // Only now what a wait needs (D_NEW_waiter): a module that does not load is an exception like any other here.
+    // Only now what a wait needs (D104): a module that does not load is an exception like any other here.
     const [{ endsOnQuestion }, { wakeItems, wakeMargin, wakeText }, { towerOrigin }] = await Promise.all([import('../core/release.js'), import('../core/wake.js'), import('./hook.js')]);
     if (!towerOrigin(tower)) return null;                         // a record with no usable port
     const note = (event) => { try { io.appendEvent(sessionId, { event: 'Wait', ...event }); } catch { /* observed nothing */ } };

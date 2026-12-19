@@ -854,7 +854,7 @@ test('V10: with no tower running the hooks record telemetry only: no north star,
   new Desk({ state: e.state }).queueDirective(SID, '테스트부터 돌려줘');     // left by a tower that has since stopped
   assert.deepEqual([e.state.inboxCount(SID), e.state.towerAlive()], [1, null]);
   const prompt = () => e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'x', transcript_path: e.transcript });
-  assert.deepEqual([await prompt(), await prompt(), await prompt()], [null, null, null], 'the session\'s own first request is never put back (D_NEW_northstar)');
+  assert.deepEqual([await prompt(), await prompt(), await prompt()], [null, null, null], 'the session\'s own first request is never put back (D105)');
   assert.equal(await e.run({ hook_event_name: 'SessionStart', source: 'resume', transcript_path: e.transcript }), null);
   assert.equal(await e.run({ hook_event_name: 'SessionStart', source: 'compact', transcript_path: e.transcript }), null);
   assert.equal(await e.run({ hook_event_name: 'SessionStart', source: 'startup', transcript_path: e.transcript }), null);

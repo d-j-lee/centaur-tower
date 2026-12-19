@@ -1,5 +1,5 @@
 // Which tools go where, by name alone, as a leaf: the hook routes each PreToolUse by these before it knows whether it needs
-// the gate's rules or the answer cards, both of which load the shell parser (D_NEW_lean). src/core/gate.js and
+// the gate's rules or the answer cards, both of which load the shell parser (D104). src/core/gate.js and
 // src/core/answer.js re-export them, so each rule is said once.
 
 /**

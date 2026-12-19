@@ -9,7 +9,7 @@
 // It always prints something and always exits 0, since Claude Code shows nothing for a failure. What it prints is
 // display only (D44): a line, never a decision. Each refresh is a new process, so this module loads only what drawing
 // the line needs: --setup's half (the shell parser, the settings reader, the snippet) is statussetup.js, loaded only
-// for --setup (D_NEW_statusline).
+// for --setup (D108).
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn as nodeSpawn } from 'node:child_process';

@@ -1,4 +1,4 @@
-// The mark of a running tower that did not answer in time (D_NEW_unanswered, D85 → 보충): <state>/tower-unanswered.json,
+// The mark of a running tower that did not answer in time (D106, D85 → 보충): <state>/tower-unanswered.json,
 // {at, pid, port, host, nonce, cause}. A hook writes it after waiting out a request to a tower whose heartbeat is fresh —
 // an approval or an answer request's 4 s ('approval'), or the 1.5 s control check a second time within PAIR_MS
 // ('control'; the first is only a note, cause 'once') — and for SKIP_MS the hooks that follow, in any process, skip asking

@@ -1,4 +1,4 @@
-// The hook's fast path (D_NEW_lean): every event loads only what every event needs — the state directory's reader, where
+// The hook's fast path (D104): every event loads only what every event needs — the state directory's reader, where
 // it is, the tab ring, the rule ids and which tools go where — and the rest where it is used. The gate's rules (and the
 // shell parser behind them) load only once a tower is known to be running: with none the gate answers nothing whatever
 // its rules say. A module loaded on demand that fails keeps rule 4: exit 0, logged; the gate's own load failure while a

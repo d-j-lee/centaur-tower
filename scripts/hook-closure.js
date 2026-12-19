@@ -119,7 +119,7 @@ export function hookClosure(root) {
 /**
  * What a module loads before any of its code runs: it and every module it, and they, import or re-export statically by a
  * quoted relative specifier, read as hookClosure reads them (readModule) — never what they load with import(). The hook's
- * fast path is pinned by this (D_NEW_lean): what every event pays for.
+ * fast path is pinned by this (D104): what every event pays for.
  * @param {string} root @param {string} entry a repository path ('src/hooks/hook.js')
  * @returns {string[]} repository paths, sorted
  */

@@ -371,7 +371,7 @@ test('hook context: a now item is never handed out under stop_hook_active, even 
   assert.equal(statusOf(e.desk, now.id), 'pending');
 });
 
-test('hook context: a main-session PreToolUse is the mid-turn claim point (D_NEW_hooks), under directives.midTurn as PostToolBatch was — which the tower still takes from 0.5.2 hooks', async () => {
+test('hook context: a main-session PreToolUse is the mid-turn claim point (D103), under directives.midTurn as PostToolBatch was — which the tower still takes from 0.5.2 hooks', async () => {
   const e = door();
   const a = e.desk.queueDirective(SID, '지금 할 것');
   assert.deepEqual((await e.context({ via: 'PreToolUse', agentId: 'agent-1', want: { control: true, directives: true } })).body.directives, [], 'never for a subagent');

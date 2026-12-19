@@ -1,4 +1,4 @@
-// A kept piece is a copy of its own (D_NEW_memory, test/unit/retain.test.js measures the memory): the copy keeps every
+// A kept piece is a copy of its own (D109, test/unit/retain.test.js measures the memory): the copy keeps every
 // UTF-16 code unit it was given, a lone surrogate that a cut leaves included, so nothing that reads a kept piece reads
 // anything different from what it read before.
 import test from 'node:test';

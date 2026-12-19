@@ -1,4 +1,4 @@
-// The north star the hook puts into a session (D_NEW_northstar, issue #20): off by default; switched on, only a goal the
+// The north star the hook puts into a session (D105, issue #20): off by default; switched on, only a goal the
 // human pinned or confirmed in the tower in this run goes in — never the session's own first request, from the tower or
 // from the transcript, and nothing with no tower — as one factual sentence with its source and when it was pinned. After a
 // compaction the human gave a focus (`/compact <focus>`) nothing goes in, and PreCompact prints nothing. Every injection

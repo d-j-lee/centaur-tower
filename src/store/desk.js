@@ -6,7 +6,8 @@
 // a directive or an approval (D6).
 //
 // An item is what the human queued for a session (ARCHITECTURE: 지시, D35):
-//   when 'now'      handed to the next hook point: after a tool batch, or with the next prompt
+//   when 'now'      handed to the next hook point: the main session's next tool call that passes (0.5.3 hooks; a
+//                   tool batch's end with 0.5.2 hooks), or the next prompt
 //   when 'turnEnd'  handed out by a `Stop` as the session's next prompt, one per stop, in the order they
 //                   became turn-end items, under the release guard (src/core/release.js): held when the turn
 //                   ended on a question (or the hook could not tell), after a denial or a withdrawal, past
@@ -592,13 +593,15 @@ export class Desk {
   pendingCount(sessionId) { return (this.directives.get(sessionId) ?? []).filter((d) => d.when !== 'hold' && (d.status === 'pending' || d.status === 'claimed' || d.status === 'held')).length; }
   /**
    * The now-items still waiting for a hook to take them (none a hook already took): those the next hook point that takes
-   * now-items hands over — after a question's answer, the tool batch it ends (claim()). The row carries it (directivesNow).
+   * now-items hands over — after a question's answer, the next tool call that passes (0.5.3 hooks) or the tool batch the
+   * answer ends (0.5.2 hooks) (claim()). The row carries it (directivesNow).
    */
   nowWaiting(sessionId) { return Desk.inboxOf(this.directives.get(sessionId) ?? []).pending; }
 
   /**
    * The claim table, the only way an item leaves the desk for a session:
-   *   PostToolBatch, UserPromptSubmit (any via but Stop)  the now items, oldest first, within `budget`
+   *   PreToolUse, PostToolBatch, UserPromptSubmit (any via but Stop)  the now items, oldest first, within `budget` — the
+   *                            route offers them only at those points (src/server/routes/desk.js MID_TURN, NO_CLAIM)
    *   Stop, stopActive false   the now items if there are any; otherwise the first turn-end item alone, if released
    *   Stop, stopActive true    never a now item; the first turn-end item alone, if released
    *   Wake                     the now items the human sent by waking after the waiter armed (`only`: wakeAt ≥ its

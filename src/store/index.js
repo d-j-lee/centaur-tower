@@ -340,13 +340,14 @@ const WOKE_ID = /^[A-Za-z0-9_.-]{1,128}$/;
 /**
  * The events after which a session has gone on from an answer request it showed (D91), kept in the order they came
  * (`moves`: {n, scope, kind}) and never timed — the desk's clock and the hooks' are not compared (settleElsewhere):
- * - MOVES_SCOPE, in its scope ('scope'): a tool batch ended, the turn ended, a prompt came. A permission check of that
- *   scope was answered elsewhere.
+ * - MOVES_SCOPE, in its scope ('scope'): the turn ended, a prompt came, or a tool batch ended (a line only 0.5.2 hooks
+ *   write; 0.5.3 hooks register no PostToolBatch, D103). A permission check of that scope was answered elsewhere.
  * - MOVES_ALL, in the main scope ('all'): an interrupt moves every scope's permission check, a subagent's included.
  *   Whether a background subagent outlives an Esc and goes on to raise a prompt is not measured (D60): settling its check
  *   errs toward the terminal and grants nothing (S3, lead decision). A subagent's own interrupt moves nothing.
- * - SESSION_ENDS, in the main scope ('end'): the session's end, a new process (a SessionStart that is no compaction), a
- *   failed turn. Every waiting request of the session ended with nobody answering it, a question's and a plan's too
+ * - SESSION_ENDS, in the main scope ('end'): the session's end, a resumed process (SessionStart from 'resume' only:
+ *   startup, clear and fork begin a new session id with nothing waiting, and their hook runs in the background since
+ *   0.5.3, so its line can land after the new session's first request — D103), a failed turn. Every waiting request of the session ended with nobody answering it, a question's and a plan's too
  *   (ENDED: settled 'ended', never 'elsewhere').
  * The first move after a request was filed that reaches it says how the request ended (noteAnswers).
  */
@@ -450,7 +451,7 @@ function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
   const scope = seal(short(ev.agent_id)) || 'main';
   const main = !ev.agent_id;
   const move = MOVES_SCOPE.has(ev.event) ? 'scope' : main && MOVES_ALL.has(ev.event) ? 'all'
-    : main && SESSION_ENDS.has(ev.event) && !(ev.event === 'SessionStart' && ev.source === 'compact') ? 'end' : null;
+    : main && SESSION_ENDS.has(ev.event) && (ev.event !== 'SessionStart' || ev.source === 'resume') ? 'end' : null;
   if (move) {
     hook.moveN += 1;
     hook.moves.push({ n: hook.moveN, scope, kind: move });
@@ -892,7 +893,7 @@ export class Index extends EventEmitter {
    * Reads what is new in a session's files: its transcript, its subagents', its workflow runs', its tasks, its telemetry.
    * `hot`: a hot tick's look (D68). It reads again only the subagents that may still write — not done, or of a
    * workflow run still open, which can start more — and leaves the finished ones to the full look every tenth tick, as a
-   * cold session's are left (agentsMoved). It also leaves a settled workflow run (D_NEW_settled): one whose run record
+   * cold session's are left (agentsMoved). It also leaves a settled workflow run (D109): one whose run record
    * this index read on an earlier look and that no launch still holds open. Claude Code writes the record only when the
    * run ends (GROUND-TRUTH §1), so nothing more is added to it; a run resumed under the same id is launched again, and
    * its open launch makes it unsettled. Its folder is not listed and its record and journal are not looked at, and the

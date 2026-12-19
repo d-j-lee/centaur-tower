@@ -179,7 +179,7 @@ const seal = (s, value) => sealed(asText(value), s.mask);
  */
 const AGENT_ID = /agentId: ([a-zA-Z0-9]+)/;
 function agentIdIn(s, written, shownText) {
-  // A capture of the agent's whole report: kept as a string of its own, not as a pointer into the report (D_NEW_memory).
+  // A capture of the agent's whole report: kept as a string of its own, not as a pointer into the report (D109).
   const id = own(AGENT_ID.exec(written)?.[1] ?? '');
   if (!id) return null;
   return s.mask && AGENT_ID.exec(shownText)?.[1] !== id ? sealOf(id) : seal(s, id);
@@ -478,7 +478,7 @@ function onToolResult(s, rec, result) {
   const a = s.agentByTool.get(result.id);
   if (a) {
     // readId: the id as the unmasked model reads it — what its notice and its transcript are matched by (never shown).
-    // The id read from the result's text is a capture of that text: clip() makes it a string of its own (D_NEW_memory).
+    // The id read from the result's text is a capture of that text: clip() makes it a string of its own (D109).
     a.readId = clip(asText(st.agentId), WORD_KEEP) || clip(AGENT_ID.exec(asText(result.text))?.[1], WORD_KEEP) || null;
     a.agentId = kept(s, st.agentId, WORD_KEEP) || agentIdIn(s, result.text, text);
     a.status = result.error ? 'failed' : (kept(s, st.status, WORD_KEEP) || 'completed');

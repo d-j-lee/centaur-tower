@@ -310,7 +310,7 @@ test('the tab ring: an answer that ends the turn (continue:false, or a permissio
   assert.equal(withSignals(deny, { ...input, hook_event_name: 'PermissionRequest' }, 'PermissionRequest', WT, DEFAULT_CONFIG).terminalSequence, undefined);
   assert.equal(withSignals({ hookSpecificOutput: { ...deny.hookSpecificOutput, decision: { behavior: 'deny', message: 'no', interrupt: false } } }, { ...input, hook_event_name: 'PermissionRequest' }, 'PermissionRequest', WT, DEFAULT_CONFIG).terminalSequence, undefined);
   assert.equal(withSignals(stopOutput('PermissionRequest'), { ...input, agent_id: 'a1', hook_event_name: 'PermissionRequest' }, 'PermissionRequest', WT, DEFAULT_CONFIG).terminalSequence, undefined, 'a subagent\'s: no ring');
-  // Not a stop: a main-session tool call that passes goes on working (D_NEW_hooks), a subagent's stop moves no ring.
+  // Not a stop: a main-session tool call that passes goes on working (D103), a subagent's stop moves no ring.
   assert.equal(withSignals(null, { ...input, hook_event_name: 'PreToolUse' }, 'PreToolUse', WT, DEFAULT_CONFIG).terminalSequence, RING.busy);
   assert.equal(withSignals(stopOutput('PreToolUse'), { ...input, agent_id: 'a1', hook_event_name: 'PreToolUse' }, 'PreToolUse', WT, DEFAULT_CONFIG).terminalSequence, undefined);
   // Off by policy, or outside Windows Terminal: no ring, stop or not.

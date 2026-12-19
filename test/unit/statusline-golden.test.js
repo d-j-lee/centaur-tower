@@ -1,6 +1,6 @@
 // The status line's bytes, pinned: what `centaur statusline` prints for this session known to the tower or not, with a
 // glance or none, with --rows 2, --face and --then, in both languages; what --setup prints; and what a wrong option
-// prints. Its run cost is cut by loading less (D_NEW_statusline), and none of that may change a byte it prints. When
+// prints. Its run cost is cut by loading less (D108), and none of that may change a byte it prints. When
 // the line's words or layout change on purpose, write the file again and read the diff before committing it:
 //   CENTAUR_GOLDEN=write node --test test/unit/statusline-golden.test.js
 import test from 'node:test';

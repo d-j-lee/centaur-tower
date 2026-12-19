@@ -105,7 +105,7 @@ test('no other event starts a waiter, and only the async groups below run in the
   }
 });
 
-// Which handlers run in the background (D_NEW_hooks; hooks.md "Run hooks in the background", document grade): an async hook
+// Which handlers run in the background (D103; hooks.md "Run hooks in the background", document grade): an async hook
 // decides nothing, its additionalContext and systemMessage reach Claude only on the next turn and are never shown, and
 // Claude Code writes its terminalSequence for no background hook (hooks.md "terminalSequence"). So async only where the
 // hook's answer is nothing: SessionStart other than a compaction or a resume, and SessionEnd where the process lives on.
@@ -117,7 +117,7 @@ const reached = (event, value) => manifest[event].filter((g) => g.matcher === un
 const matchesValue = (matcher, value) => (/^[A-Za-z0-9_\-, |]*$/.test(matcher) ? matcher.split(/[|,]/).map((s) => s.trim()).includes(value) : new RegExp(matcher).test(value));
 const isAsync = (g) => g.hooks.every((h) => h.async === true);
 
-test('PostToolBatch is not registered: it spawned a hook after every tool batch, and its duties moved (D_NEW_hooks)', () => {
+test('PostToolBatch is not registered: it spawned a hook after every tool batch, and its duties moved (D103)', () => {
   assert.equal(manifest.PostToolBatch, undefined);
 });
 

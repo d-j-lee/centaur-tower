@@ -363,7 +363,7 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
         // composer say. The tower's own reading, one for every reader (D46): with authentication off it files no request
         // whatever the policy says (no_auth, routes/answer.js), so every kind is off here too — the console says why.
         answer: { questions: !open && config.answer?.questions === true, plans: !open && config.answer?.plans === true, permissions: !open && config.answer?.permissions === true, timeoutSec: config.answer?.timeoutSec ?? DEFAULT_CONFIG.answer.timeoutSec },
-        // The north star in effect (D_NEW_northstar): after a compaction, on resume, every N prompts — a goal pinned here only.
+        // The north star in effect (D105): after a compaction, on resume, every N prompts — a goal pinned here only.
         northStar: { everyPrompts: config.northStar?.everyPrompts ?? 0, onCompact: config.northStar?.onCompact === true, onResume: config.northStar?.onResume === true },
         // Whether the hooks skip this tower because one of them waited out a request to it (src/store/unanswered.js): the mark
         // that names this tower — this process, this port — within the hour, as {at, cause}, else null. Display only: anything

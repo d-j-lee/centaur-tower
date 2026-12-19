@@ -1,6 +1,6 @@
 // Whether a transcript's first request is the session's (the session model's headLost, GROUND-TRUTH §2): the file starts
 // mid-chain and a compaction comes before any prompt of the human's. The hook no longer reads transcripts or puts the
-// first request back into a session (D_NEW_northstar: test/unit/northstar-pin.test.js); the index still says this of the
+// first request back into a session (D105: test/unit/northstar-pin.test.js); the index still says this of the
 // first request it shows (the deck's "첫 프롬프트에서 가져옴").
 import test from 'node:test';
 import assert from 'node:assert/strict';

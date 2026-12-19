@@ -20,10 +20,10 @@ const MAX_LINK_HOPS = 40;                 // as many links on the way to the pol
 // Every key anything reads (docs/GUIDE.md#정책). A value of the wrong type or out of range falls back to the default
 // here and is reported, so each default is the careful choice: off where a switch reaches further.
 export const DEFAULT_CONFIG = {
-  // The north star (D_NEW_northstar): off until the human turns it on; on, only a goal they pinned in the tower goes in.
+  // The north star (D105): off until the human turns it on; on, only a goal they pinned in the tower goes in.
   northStar: { everyPrompts: 0, onCompact: false, onResume: false },
   directives: { midTurn: true, onStop: true, chain: 1 },                     // chain: turn-end items per human prompt, 0–8; 0 = none
-  // timeoutSec (D_NEW_gatewait): how long a gated call waits for the human in the tower before Claude Code's own prompt asks.
+  // timeoutSec (D107): how long a gated call waits for the human in the tower before Claude Code's own prompt asks.
   // waitForNotified (D90): a hidden tab with notifications on counts as watching. On, a gated command may wait out timeoutSec for nobody.
   gate: { enabled: true, timeoutSec: 20, whenUnwatched: 'ask', waitForNotified: false, approveGrants: false, disable: [], extraRules: [] },
   // Answering from the tower (D91): each kind is off until the human turns it on. On, a forged tower's answer takes effect too.

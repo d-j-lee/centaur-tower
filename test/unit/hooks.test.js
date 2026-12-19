@@ -56,11 +56,11 @@ test('a session id that is not safe as a file name is ignored without failing th
   assert.equal(await handleHook({ hook_event_name: 'Stop' }, { state }), null);
 });
 
-// What the hook puts in as the north star, and when: test/unit/northstar-pin.test.js (D_NEW_northstar).
+// What the hook puts in as the north star, and when: test/unit/northstar-pin.test.js (D105).
 
 const npmTest = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npm test' } };
 
-test('a directive reaches the main loop at its next tool call that passes, carrying its marker, as context alone (D_NEW_hooks)', async (t) => {
+test('a directive reaches the main loop at its next tool call that passes, carrying its marker, as context alone (D103)', async (t) => {
   const e = await env(t, { tower: true });
   const d = e.desk.queueDirective(SID, '테스트부터 돌려줘');
   assert.equal(await e.run({ ...npmTest, agent_id: 'sub1', tool_use_id: 't0' }), null, 'subagents never receive the human\'s directives');
@@ -414,7 +414,7 @@ test('the context a hook hands over stays under Claude Code\'s 10,000 characters
   assert.ok(text.includes('★'.repeat(4000)) && text.includes(`[centaur:directive:${a.id}]`), 'the star and the first item go');
   assert.deepEqual([a, b].map((d) => f.desk.getDirective(SID, d.id).status), ['claimed', 'pending'], 'the second waits for the next hook');
 
-  // Due with nothing pinned: no star goes in (D_NEW_northstar), and the items still leave the room a hook of 0.5.2 or older
+  // Due with nothing pinned: no star goes in (D105), and the items still leave the room a hook of 0.5.2 or older
   // fills from its own transcript read, so its context too stays under the limit.
   const g = await deskEnv(t, { config: { northStar: { everyPrompts: 2 } } });
   assert.equal(await g.run({ hook_event_name: 'UserPromptSubmit', prompt: 'p1' }), null);

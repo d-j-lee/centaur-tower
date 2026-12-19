@@ -1,6 +1,6 @@
 // What t() reads (web/js/i18n.js): i18n.js's own words, then each feature file's, merged with one Object.assign per
 // language. Every surface and every status line run imports i18n.js, and an object literal with two dozen spreads costs
-// V8 about 40 ms to build at import (measured, D_NEW_statusline): the own tables stay plain literals, which the strings
+// V8 about 40 ms to build at import (measured, D108): the own tables stay plain literals, which the strings
 // check reads as text (scripts/string-use.js tablesIn), and the merge is a call. The table served is the one the spreads
 // made: the same keys, in the same order, with the same words.
 import test from 'node:test';

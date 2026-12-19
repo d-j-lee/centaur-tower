@@ -2,7 +2,7 @@
 // says, and when a stop is live it answers that event's documented stop (hooks.md, document grade): a tool call denied
 // and the turn ended, a permission check denied with interrupt, a Stop ended. It never fails the session (CLAUDE.md
 // rule 4): a slow or broken tower is no stop, and an error inside exits 0. PostToolBatch is no longer registered
-// (D_NEW_hooks): a hook that is still handed it records it and does nothing else.
+// (D103): a hook that is still handed it records it and does nothing else.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -193,7 +193,7 @@ test('Stop carries the stop_hook_active flag and the last message\'s key — the
   assert.deepEqual(g.asked[0].body.want, { control: true, directives: false, turnEnd: false });
 });
 
-test('PostToolBatch, which 0.5.3 does not register, is telemetry only: the tower is asked nothing, nothing is said, no tool ids are kept (D_NEW_hooks)', async (t) => {
+test('PostToolBatch, which 0.5.3 does not register, is telemetry only: the tower is asked nothing, nothing is said, no tool ids are kept (D103)', async (t) => {
   const f = await fakeTower(t, () => STOP);
   f.state.setInbox(SID, { pending: 2, turnEnd: 1 });
   assert.equal(await f.run({ hook_event_name: 'PostToolBatch', tool_calls: [{ tool_use_id: 't1' }] }), null);
@@ -276,7 +276,7 @@ test('the command line against a tower with a live stop prints the stop and exit
   assert.deepEqual(JSON.parse(out.text), preStop);
 });
 
-test('SessionStart reports a resume — a session taken up again — so that a stop the tower holds ends with the turn it was asked for; a compaction mid-turn reports nothing (review 3), nor does a source that runs in the background (D_NEW_hooks)', async (t) => {
+test('SessionStart reports a resume — a session taken up again — so that a stop the tower holds ends with the turn it was asked for; a compaction mid-turn reports nothing (review 3), nor does a source that runs in the background (D103)', async (t) => {
   // startup, clear and fork are a session id of their own, so no stop can be waiting for them; and their hook runs in the
   // background (hooks/hooks.json), so a report could reach the tower after the first prompt and end a stop armed for it.
   const f = await fakeTower(t, () => NONE);

@@ -1,5 +1,5 @@
 // Claude Code starts `centaur statusline` anew for every refresh of every open session, so what its run loads up front is
-// paid each time (D_NEW_statusline). The --setup half (quoting, reading an entry with the shell parser, the snippet) lives
+// paid each time (D108). The --setup half (quoting, reading an entry with the shell parser, the snippet) lives
 // in src/cli/statussetup.js, which only --setup, doctor and integrations load; the store reads the gate's rule ids from a
 // leaf (src/core/ruleids.js), not from the rule table, which pulls in the shell parser.
 import test from 'node:test';

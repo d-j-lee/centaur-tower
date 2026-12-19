@@ -270,8 +270,9 @@ export const questionDoes = (headless) => QUESTION_DOES[headless === true ? 'hea
 
 /**
  * What a question card says of the now-items that wait for its session (K11): the row's `directivesNow` — now-items no hook
- * has taken yet, never the turn-end ones. A hook point that takes now-items comes right after the answer: the tool batch it
- * ends (PostToolBatch; PreToolUse, where the answer is given, takes none). Null when none waits.
+ * has taken yet, never the turn-end ones. A hook point that takes now-items comes after the answer: the next tool call that
+ * passes (PreToolUse, 0.5.3 hooks; the call the answer is given at takes none) or, with 0.5.2 hooks, the tool batch the
+ * answer ends. Null when none waits.
  * @param {{directivesNow?:number}|null|undefined} row @returns {{key:string, n:number}|null}
  */
 export function queuedLine(row) {

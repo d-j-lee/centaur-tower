@@ -3,7 +3,7 @@
 // Four jobs, in order of how much they may interfere with the session:
 //   observe   append one telemetry line (always; never blocks, never fails the session)
 //   inform    hand the session what the human left for it: directives, at the end of a turn the prompt they queued for
-//             it (D35), and the goal they pinned where they switched that on (D_NEW_northstar)
+//             it (D35), and the goal they pinned where they switched that on (D105)
 //   stop      end the turn at this point when the human stopped it from the tower (D85): asked at every point while
 //             the tower runs, whatever the session's inbox says, within CONTROL_TIMEOUT_MS; no answer is no stop
 //   brake     ask the human before a hard-to-undo command runs
@@ -26,7 +26,7 @@ import { State, isSafeId, DEFAULT_CONFIG, appendOwnFile } from '../store/state.j
 import { centaurHome } from '../store/paths.js';
 import { answerKindOf, isGatedTool } from '../core/hooktools.js';
 import { sequenceFor, allowListed } from './signals.js';
-// Loaded where they are used (D_NEW_lean), each by a quoted relative import() the hook closure follows
+// Loaded where they are used (D104), each by a quoted relative import() the hook closure follows
 // (scripts/hook-closure.js): the gate's rules (src/core/gate.js, and the shell parser behind them) once a tower is known to
 // run and the gate is on; the answer cards (src/core/answer.js) when answering is on or an approval is filed; the release
 // guard's question test (src/core/release.js) and the wake's ids (src/core/wake.js) only with a tower. Every event pays
@@ -156,7 +156,7 @@ const timedOut = (err) => err?.name === 'TimeoutError' || err?.name === 'AbortEr
 
 let unansweredModule;
 /**
- * The mark of a tower that did not answer in time (src/store/unanswered.js, D_NEW_unanswered), loaded only once a tower is
+ * The mark of a tower that did not answer in time (src/store/unanswered.js, D106), loaded only once a tower is
  * known to run. Null when it cannot be loaded (logged): then no mark is known and none is left, and the hooks ask the
  * tower as they did before marks.
  */
@@ -203,7 +203,7 @@ const permission = (decision, reason) => ({ hookSpecificOutput: { hookEventName:
 /**
  * The goal the human pinned, as the tower handed it out, or null: a pin only when the tower says it is the human's
  * (`source: 'human'`: set or confirmed in this run, routes/desk.js northStarFor) and it has words. Anything else — the
- * session's own first request, as a tower of 0.5.2 or older hands out — never goes in (D_NEW_northstar). `at`: when it
+ * session's own first request, as a tower of 0.5.2 or older hands out — never goes in (D105). `at`: when it
  * was pinned (ms), when the tower says.
  * @returns {{text:string, at:number|null}|null}
  */
@@ -296,7 +296,7 @@ async function waitDecision(state, tower, id, timeoutSec, eventName) {
  * before. A call the gate sends to the terminal without asking the tower (a policy it cannot read, a command too long to
  * show) asks the tower nothing: Claude Code's prompt that follows is a hook point of its own (PermissionRequest), where
  * the stop is checked.
- * In this order (D_NEW_lean, D_NEW_unanswered): the policy; no tower, no answer (the rules are not even loaded); the rules,
+ * In this order (D104, D106): the policy; no tower, no answer (the rules are not even loaded); the rules,
  * loaded now — one that cannot be loaded asks, as a policy that cannot be read does; no rule matched, the stop check;
  * a mark of an approval that timed out on this tower a moment ago, the terminal at once; else the approval request.
  */
@@ -495,7 +495,7 @@ export async function handleHook(input, env = {}) {
   const askStop = (want = { control: true }, extra = {}) => fromTower(state, sessionId, event, want, { ...agent, ...extra }, { timeoutMs: want.directives === true || want.turnEnd === true ? HTTP_TIMEOUT_MS : CONTROL_TIMEOUT_MS });
   const stopCheck = async () => ((await askStop()).control.stop ? stopped(event) : null);
   // A main-session tool call that passes (no gate verdict, no answer held): the stop check, and the session's mid-turn
-  // directives in the same request while directives.midTurn is on (D_NEW_hooks; what PostToolBatch did up to 0.5.2). The
+  // directives in the same request while directives.midTurn is on (D103; what PostToolBatch did up to 0.5.2). The
   // tower hands none out over a live stop, and a stop wins over any it did. Only additionalContext goes with it, never a
   // decision (rule 6): the call goes on, and Claude reads the items next to its result. A policy or inbox that cannot be
   // read asks for none, and the stop check still goes.
@@ -506,7 +506,7 @@ export async function handleHook(input, env = {}) {
     if (got.control.stop) return stopped(event);
     return main && got.directives.length ? context(event, directiveText(got.directives)) : null;
   };
-  // The hook's own line of a north star it put in (D_NEW_northstar): which point, why, how long and when the pin was set —
+  // The hook's own line of a north star it put in (D105): which point, why, how long and when the pin was set —
   // never its words (rule 7). Not one of Claude Code's events (D86): the index folds it as its own.
   const starLine = (trigger, star) => {
     try { state.appendEvent(sessionId, { event: 'NorthStar', via: event, trigger, chars: star.text.length, pinAt: star.at }); } catch { /* observed nothing */ }
@@ -520,7 +520,7 @@ export async function handleHook(input, env = {}) {
       record({ source: input.source ?? null, model: input.model ?? null, v: pluginVersion() });
       // A resume — the session taken up again in a new process — tells a running tower, so that a stop it holds ends with
       // the turn it was asked for instead of cutting this one (D85). startup, clear and fork are a session id of their own
-      // that no stop can be waiting for, and run in the background (hooks/hooks.json, D_NEW_hooks): a late report could end
+      // that no stop can be waiting for, and run in the background (hooks/hooks.json, D103): a late report could end
       // a stop armed for the new session's first turn. A compaction is mid-turn.
       const ended = main && input.source === 'resume' ? { by: 'start', source: 'resume' } : null;
       if (!main) return null;

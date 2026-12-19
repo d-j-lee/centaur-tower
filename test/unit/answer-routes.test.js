@@ -438,9 +438,13 @@ test('a session that ends after a request was filed settles every waiting reques
     [{ event: 'Interrupt', source: 'user' }, 'elsewhere', false],
     [{ event: 'StopFailure', error: 'overloaded' }, 'ended', true],
     [{ event: 'SessionEnd', reason: 'other' }, 'ended', true],
-    [{ event: 'SessionStart', source: 'startup' }, 'ended', true],
+    // Only a resume ends what a session's earlier process left waiting. Startup, clear and fork start a new session id with
+    // nothing waiting, and since 0.5.3 their hook runs in the background (D103), so its line can land after this
+    // session's first request was filed: it must not end that request.
+    [{ event: 'SessionStart', source: 'startup' }, null, false],
     [{ event: 'SessionStart', source: 'resume' }, 'ended', true],
-    [{ event: 'SessionStart', source: 'clear' }, 'ended', true],
+    [{ event: 'SessionStart', source: 'clear' }, null, false],
+    [{ event: 'SessionStart', source: 'fork' }, null, false],
     [{ event: 'SessionStart', source: 'compact' }, null, false],
     // A subagent's (it carries agent_id): its own end, not the session's — the main scope's requests wait on (H-N1).
     [{ event: 'StopFailure', error: 'overloaded', agent_id: 'agent-9' }, null, false],

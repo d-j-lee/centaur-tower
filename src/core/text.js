@@ -7,7 +7,7 @@
 export const asText = (v) => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : '');
 
 /**
- * The same characters in memory of their own (D_NEW_memory). V8 keeps a piece cut from a longer string — slice,
+ * The same characters in memory of their own (D109). V8 keeps a piece cut from a longer string — slice,
  * substring, trim, split, a regex capture, and `${piece}…` too — as a pointer into the whole string, so a short head kept
  * from a megabyte tool result keeps the megabyte alive as long as the head lives, in every process that indexes. A
  * string decoded from bytes cannot point back into anything, whatever the engine does with slices. Not chosen, though
