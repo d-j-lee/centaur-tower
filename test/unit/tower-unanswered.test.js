@@ -271,14 +271,23 @@ test('the running tower prints one line when it first sees a mark that names it,
   const logged = [];
   const app = await runTower({ home, root: [root], port: 0, quiet: true, heartbeatMs: 25, log: (...parts) => { logged.push(parts.join(' ')); } });
   t.after(() => app.stop());
-  const waitBeats = () => new Promise((r) => { setTimeout(r, 150); });
+  // Waits for the heartbeat to write tower.json `n` more times: each beat looks at the mark before the next is written.
+  const beats = async (n) => {
+    const at = () => { try { return JSON.parse(fs.readFileSync(path.join(home, 'tower.json'), 'utf8')).heartbeatAt; } catch { return null; } };
+    for (let seen = 0, last = at(), until = Date.now() + 10_000; seen < n;) {
+      assert.ok(Date.now() < until, 'the heartbeat stopped');
+      await new Promise((r) => { setTimeout(r, 10); });
+      const now = at();
+      if (now !== last) { seen += 1; last = now; }
+    }
+  };
   const lines = () => logged.filter((l) => /did not answer|waited out/.test(l));
   fs.writeFileSync(path.join(home, MARK), JSON.stringify({ at: Date.now(), pid: process.pid, port: app.port + 1, host: app.host, nonce: null, cause: 'approval' }));
-  await waitBeats();
+  await beats(3);
   assert.deepEqual(lines(), [], 'another tower\'s mark');
   fs.writeFileSync(path.join(home, MARK), JSON.stringify({ at: Date.now(), pid: process.pid, port: app.port, host: app.host, nonce: null, cause: 'approval' }));
-  await waitBeats();
+  await beats(3);
   assert.equal(lines().length, 1, logged.join('\n'));
-  await waitBeats();
+  await beats(3);
   assert.equal(lines().length, 1, 'told once');
 });
