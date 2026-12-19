@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import { Index, pidAlive } from '../store/index.js';
 import { State } from '../store/state.js';
+import { shownMark, SKIP_MS } from '../store/unanswered.js';
 import { Desk } from '../store/desk.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 import { createTower } from '../server/http.js';
@@ -285,6 +286,23 @@ export function towerFileWatch() {
   };
 }
 
+/**
+ * The line the tower's terminal prints when it first sees a mark that names it (src/store/unanswered.js): a hook waited
+ * out a request to this tower, and for a while the hooks skip asking it. Once per mark — a mark is told by its time — and
+ * nothing for no mark. The mark is anything local's to write (D16): this line is how a forged one is seen too.
+ * @returns {(mark:{at:number, cause:'approval'|'control'}|null) => string|null}
+ */
+export function unansweredWatch() {
+  let told = null;
+  return (mark) => {
+    if (!mark || !Number.isFinite(mark.at) || mark.at === told) return null;
+    told = mark.at;
+    const what = mark.cause === 'approval' ? 'a hook waited out an approval request to this tower' : 'two hooks in a row waited out a stop check on this tower';
+    const skip = mark.cause === 'approval' ? 'no stop checks or directives, and gated commands ask in the terminal' : 'no stop checks or directives; gated commands still come here';
+    return `[centaur] ! ${what} at ${clockTime(mark.at)}; for ${SKIP_MS / 1000} s after that the hooks skip this tower: ${skip}`;
+  };
+}
+
 /** Whether any kind of answering from the tower is on (D91), in the policy as read now; an unreadable one is off. */
 function answeringOn(state) {
   try {
@@ -452,6 +470,7 @@ export async function runTower(opts = {}) {
     // before answering, and nothing is looked at (W3: off is as it was). The policy is read at each beat, as the hooks
     // read it at each call: turned on, the next beat writes the word.
     const watch = towerFileWatch();
+    const sawMark = unansweredWatch();
     const raise = typeof opts.raise === 'function' ? opts.raise : (entry) => auth.raise?.(entry);
     const beat = () => {
       const now = Date.now();
@@ -464,6 +483,8 @@ export async function runTower(opts = {}) {
       }
       const record = { pid: process.pid, port: actual, host: reach, watchingAt: desk.watchingAt, demo: !!opts.demo, ...(answering ? { nonce: desk.nonce } : {}) };
       try { state.writeTower(record, now); watch.wrote({ ...record, heartbeatAt: now }); } catch { /* remembered by the state: /api/health shows it */ }
+      // A hook waited out a request to this tower (src/store/unanswered.js): said once, where the person who started it looks.
+      try { const line = sawMark(shownMark(state, { pid: process.pid, port: actual }, now)); if (line) log(line); } catch { /* the mark is shown, never relied on */ }
       desk.flushJournal();      // what the approvals journal could not take earlier is tried again
     };
     announced = true;

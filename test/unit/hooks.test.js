@@ -56,28 +56,7 @@ test('a session id that is not safe as a file name is ignored without failing th
   assert.equal(await handleHook({ hook_event_name: 'Stop' }, { state }), null);
 });
 
-test('the north star is re-injected every few prompts, taken from the transcript when nothing is pinned', async (t) => {
-  const e = await env(t, { tower: true, config: { northStar: { everyPrompts: 3 } } });
-  const prompt = (n) => e.run({ hook_event_name: 'UserPromptSubmit', prompt: `p${n}`, transcript_path: e.transcript });
-  assert.equal(await prompt(1), null);
-  assert.equal(await prompt(2), null);
-  const third = await prompt(3);
-  assert.equal(third.hookSpecificOutput.hookEventName, 'UserPromptSubmit');
-  assert.match(third.hookSpecificOutput.additionalContext, /결제 모듈을 리팩터링해줘\. \/charge 응답 형식은 유지\./);
-  e.desk.setNorthStar(SID, 'API 호환 유지가 최우선');
-  await prompt(4); await prompt(5);
-  assert.match((await prompt(6)).hookSpecificOutput.additionalContext, /API 호환 유지가 최우선/);
-});
-
-test('compaction and resume re-anchor the session', async (t) => {
-  const e = await env(t, { tower: true });
-  const start = await e.run({ hook_event_name: 'SessionStart', source: 'compact', transcript_path: e.transcript });
-  assert.match(start.hookSpecificOutput.additionalContext, /결제 모듈을 리팩터링해줘/);
-  assert.equal(await e.run({ hook_event_name: 'SessionStart', source: 'startup', transcript_path: e.transcript }), null);
-  await e.run({ hook_event_name: 'PreCompact', trigger: 'auto' });
-  const next = await e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'x', transcript_path: e.transcript });
-  assert.match(next.hookSpecificOutput.additionalContext, /결제 모듈을 리팩터링해줘/);
-});
+// What the hook puts in as the north star, and when: test/unit/northstar-pin.test.js (D_NEW_northstar).
 
 const npmTest = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npm test' } };
 
@@ -425,27 +404,25 @@ test('the context a hook hands over stays under Claude Code\'s 10,000 characters
   assert.ok(batch.length <= 10_000, `${batch.length} characters`);
   assert.ok(given > 1 && given < 50 && batch.split('[centaur:directive:').length - 1 === given, `${given} given`);
 
-  // A prompt due for the north star (here: after a compaction) with a 4,000-character pin and two 4,000-character items.
-  const f = await deskEnv(t);
+  // A prompt due for the north star (every second prompt, switched on) with a 4,000-character pin and two 4,000-character items.
+  const f = await deskEnv(t, { config: { northStar: { everyPrompts: 2 } } });
   f.desk.setNorthStar(SID, '★'.repeat(4000));
+  assert.equal(await f.run({ hook_event_name: 'UserPromptSubmit', prompt: 'p1' }), null);
   const [a, b] = ['가', '나'].map((c) => f.desk.queueDirective(SID, c.repeat(4000)));
-  f.state.setMeta(SID, { reanchor: true });
-  const text = (await f.run({ hook_event_name: 'UserPromptSubmit', prompt: 'x' })).hookSpecificOutput.additionalContext;
+  const text = (await f.run({ hook_event_name: 'UserPromptSubmit', prompt: 'p2' })).hookSpecificOutput.additionalContext;
   assert.ok(text.length <= 10_000, `${text.length} characters`);
   assert.ok(text.includes('★'.repeat(4000)) && text.includes(`[centaur:directive:${a.id}]`), 'the star and the first item go');
   assert.deepEqual([a, b].map((d) => f.desk.getDirective(SID, d.id).status), ['claimed', 'pending'], 'the second waits for the next hook');
 
-  // Due for the north star with none at the tower: the hook reads the session's own from its transcript (up to
-  // NORTH_STAR_KEEP), and the items leave room for it.
-  const g = await deskEnv(t);
-  const root = tmpDir('centaur-claude-');
-  writeTree(root, [fake({ id: SID, cwd: '/work/app' }).prompt(`결제 모듈을 리팩터링해줘. ${'/charge 응답 형식은 그대로 두고 환불 경로를 고친다. '.repeat(60)}`).tool('Read', { file_path: '/work/app/a.js' }, { text: 'x' })]);
+  // Due with nothing pinned: no star goes in (D_NEW_northstar), and the items still leave the room a hook of 0.5.2 or older
+  // fills from its own transcript read, so its context too stays under the limit.
+  const g = await deskEnv(t, { config: { northStar: { everyPrompts: 2 } } });
+  assert.equal(await g.run({ hook_event_name: 'UserPromptSubmit', prompt: 'p1' }), null);
   for (let i = 0; i < 50; i += 1) g.desk.queueDirective(SID, String(i % 10).repeat(180));
-  g.state.setMeta(SID, { reanchor: true });
-  const own = (await g.run({ hook_event_name: 'UserPromptSubmit', prompt: 'x', transcript_path: path.join(root, 'projects', encodeCwd('/work/app'), `${SID}.jsonl`) })).hookSpecificOutput.additionalContext;
+  const own = (await g.run({ hook_event_name: 'UserPromptSubmit', prompt: 'p2' })).hookSpecificOutput.additionalContext;
   const items = g.desk.listDirectives(SID).filter((d) => d.status === 'claimed').length;
-  assert.ok(own.includes('결제 모듈을 리팩터링해줘. /charge 응답 형식은 그대로 두고') && items > 1, `the transcript's star and ${items} items go`);
-  assert.ok(own.length <= 10_000, `${own.length} characters`);
+  assert.ok(!own.includes('pinned in Centaur Tower') && items > 1, `no star, and ${items} items go`);
+  assert.ok(own.length <= 10_000 - 1500, `${own.length} characters: room is left for an older hook's own star`);
 });
 
 test('Stop: a releasable turn-end item continues the session as the human\'s next prompt, framed as such', async (t) => {

@@ -19,9 +19,9 @@ function policy(value) {
 
 test('policy: the defaults are the careful ones, and every section is there', () => {
   assert.deepEqual(DEFAULT_CONFIG, {
-    northStar: { everyPrompts: 5, onCompact: true, onResume: true },
+    northStar: { everyPrompts: 0, onCompact: false, onResume: false },
     directives: { midTurn: true, onStop: true, chain: 1 },
-    gate: { enabled: true, timeoutSec: 120, whenUnwatched: 'ask', waitForNotified: false, approveGrants: false, disable: [], extraRules: [] },
+    gate: { enabled: true, timeoutSec: 20, whenUnwatched: 'ask', waitForNotified: false, approveGrants: false, disable: [], extraRules: [] },
     answer: { questions: false, plans: false, permissions: false, timeoutSec: 120 },
     wake: { enabled: false, windowMinutes: 60, maxSessions: 8 },
     console: { presenceMinutes: 2 },

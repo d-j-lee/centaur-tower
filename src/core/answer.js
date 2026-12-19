@@ -13,6 +13,7 @@
 //   hash, tool call), or does not fit it, gives no output. So no tower, real or forged, changes what runs — only whether.
 // - Telemetry gets lengths and the input's hash, never its text (CLAUDE.md rule 7).
 import { sha256 } from './redact.js';
+import { answerKindOf } from './hooktools.js';
 import { splitCommand, readsStdin, launchers, substituted, cutShort } from './shell.js';
 
 export const ANSWER_KINDS = Object.freeze(['question', 'plan', 'permission']);
@@ -32,9 +33,6 @@ export const MAX_OTHER = 2000;
 export const MAX_PLAN_NOTE = 4000;
 export const MAX_DENY_NOTE = 500;
 
-// The tools the tower answers at PreToolUse, by their whole names — the same pair tools.js `askKind` names (a test holds them
-// together; tools.js is not loaded by the hook).
-const ANSWERED_BY_TOOL = { AskUserQuestion: 'question', ExitPlanMode: 'plan' };
 const DECISIONS = { question: ['answer'], plan: ['approve', 'reject'], permission: ['allow', 'deny'] };
 const SETTLED_ELSEWHERE = { handback: 'handback', withdrawn: 'withdrawn', expired: 'withdrawn' };
 const NOTE_MAX = { plan: MAX_PLAN_NOTE, permission: MAX_DENY_NOTE };
@@ -49,8 +47,8 @@ const own = (o, k) => Object.hasOwn(o, k);
 const blank = (s) => typeof s !== 'string' || s.trim() === '';
 const no = (why) => ({ ok: false, why });
 
-/** The kind of answer a tool's call asks for ('question' | 'plan'), or null: whole names, a tool called "toString" is none. */
-export const answerKindOf = (tool) => (typeof tool === 'string' && own(ANSWERED_BY_TOOL, tool) ? ANSWERED_BY_TOOL[tool] : null);
+// The tools the tower answers at PreToolUse ('question' | 'plan'), said once in the hook's leaf (src/core/hooktools.js).
+export { answerKindOf };
 
 // ── questions (AskUserQuestion) ─────────────────────────────────────────────────────────────────────────────────────
 

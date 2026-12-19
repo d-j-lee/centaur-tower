@@ -288,7 +288,7 @@ test('SessionStart reports a resume — a session taken up again — so that a s
   await f.run({ hook_event_name: 'SessionStart', source: 'resume', agent_id: 'a1' });
   assert.deepEqual(f.asked.filter((a) => a.body.ended).map((a) => [a.body.via, a.body.ended]), [['SessionStart', { by: 'start', source: 'resume' }]]);
   // A resume that re-anchors carries the report in the same request.
-  const g = await fakeTower(t, () => ({ ...NONE, northStar: { text: '결제 모듈을 리팩터링', source: 'pin', updatedAt: 1 } }));
+  const g = await fakeTower(t, () => ({ ...NONE, northStar: { text: '결제 모듈을 리팩터링', source: 'human', updatedAt: 1 } }));
   fs.writeFileSync(g.state.configFile(), JSON.stringify({ northStar: { onResume: true } }));
   const out = await g.run({ hook_event_name: 'SessionStart', source: 'resume' });
   assert.match(out.hookSpecificOutput.additionalContext, /결제 모듈을 리팩터링/);

@@ -36,6 +36,7 @@ test('every /hook request carries the hook\'s version in x-centaur-hook-version,
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   t.after(() => new Promise((r) => srv.close(r)));
   const state = new State(tmpDir('centaur-home-'));
+  fs.writeFileSync(state.configFile(), JSON.stringify({ northStar: { onCompact: true } }));   // so that SessionStart(compact) asks
   state.writeTower({ pid: process.pid, port: srv.address().port });
   const run = (input) => handleHook({ session_id: SID, cwd: '/work/app', ...input }, { state });
   await run({ hook_event_name: 'SessionStart', source: 'compact' });

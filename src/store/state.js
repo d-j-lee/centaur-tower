@@ -1,13 +1,13 @@
 // Centaur's state directory: the part of it that both sides touch.
-// Hooks (AI side) append telemetry, keep a little per-session bookkeeping (prompt count, re-anchor
-// flag) and read the policy and the tower's record here. Everything a human authored —
+// Hooks (AI side) append telemetry, keep a little per-session bookkeeping (a prompt count while the north star is
+// set to go in every N prompts, whether the last compaction had a focus) and read the policy and the tower's record here. Everything a human authored —
 // directives, pinned north stars, approval decisions — is owned by the tower's Desk and reaches
 // hooks over HTTP on the address the tower bound, so editing these files cannot put words in the
 // human's mouth.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { GATE_RULE_IDS } from '../core/gate.js';
+import { RULE_IDS } from '../core/ruleids.js';
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 export const HEARTBEAT_STALE_MS = 20_000;
@@ -20,10 +20,12 @@ const MAX_LINK_HOPS = 40;                 // as many links on the way to the pol
 // Every key anything reads (docs/GUIDE.md#정책). A value of the wrong type or out of range falls back to the default
 // here and is reported, so each default is the careful choice: off where a switch reaches further.
 export const DEFAULT_CONFIG = {
-  northStar: { everyPrompts: 5, onCompact: true, onResume: true },
+  // The north star (D_NEW_northstar): off until the human turns it on; on, only a goal they pinned in the tower goes in.
+  northStar: { everyPrompts: 0, onCompact: false, onResume: false },
   directives: { midTurn: true, onStop: true, chain: 1 },                     // chain: turn-end items per human prompt, 0–8; 0 = none
+  // timeoutSec (D_NEW_gatewait): how long a gated call waits for the human in the tower before Claude Code's own prompt asks.
   // waitForNotified (D90): a hidden tab with notifications on counts as watching. On, a gated command may wait out timeoutSec for nobody.
-  gate: { enabled: true, timeoutSec: 120, whenUnwatched: 'ask', waitForNotified: false, approveGrants: false, disable: [], extraRules: [] },
+  gate: { enabled: true, timeoutSec: 20, whenUnwatched: 'ask', waitForNotified: false, approveGrants: false, disable: [], extraRules: [] },
   // Answering from the tower (D91): each kind is off until the human turns it on. On, a forged tower's answer takes effect too.
   answer: { questions: false, plans: false, permissions: false, timeoutSec: 120 },
   // Waking a resting session (D93, D94): off, as nothing measured yet; on, a waiter process stays per resting session.
@@ -156,7 +158,7 @@ function endsMidLine(file) {
 
 // ── the policy file ─────────────────────────────────────────────────────────────────────────────
 // Ids that gate.disable may name. 'mcp-destructive' is accepted whether or not this build's rule table lists it.
-const KNOWN_RULE_IDS = [...new Set([...GATE_RULE_IDS, 'mcp-destructive'])];
+const KNOWN_RULE_IDS = [...new Set([...RULE_IDS, 'mcp-destructive'])];
 const SWITCHES = [['northStar', 'onCompact'], ['northStar', 'onResume'], ['directives', 'midTurn'], ['directives', 'onStop'], ['gate', 'enabled'], ['gate', 'approveGrants'],
   ['gate', 'waitForNotified'], ['answer', 'questions'], ['answer', 'plans'], ['answer', 'permissions'], ['wake', 'enabled'],
   ['workspace', 'enabled'], ['workspace', 'remote'], ['assist', 'enabled'], ['assist', 'remote'], ['glance', 'write']];
@@ -444,22 +446,14 @@ export class State {
   }
   write(sessionId, name, value) { writeAtomic(path.join(this.sessionDir(sessionId), `${name}.json`), JSON.stringify(value)); }
 
-  /** Hook-side counters (how many prompts so far, whether a re-anchor is due, where the first request was found). */
+  /**
+   * Hook-side bookkeeping: `prompts`, how many prompts so far (kept only while northStar.everyPrompts is above 0), and
+   * `compactFocus`, whether the compaction under way had a focus (PreCompact writes it, the SessionStart after it reads and
+   * clears it). The session can write this file (D6): all it can do is put a north star in a prompt early or late, or keep
+   * one out after a compaction. A key set to undefined is dropped.
+   */
   meta(sessionId) { return this.read(sessionId, 'meta') ?? {}; }
   setMeta(sessionId, patch) { const next = { ...this.meta(sessionId), ...patch }; this.write(sessionId, 'meta', next); return next; }
-  /**
-   * Where the hook last found this session's own first request in its transcript (D18): the byte offset of that line in
-   * the file whose path hashes to `file`, and whether the transcript starts after a compaction. Never the words: a hook
-   * reads the line again at that offset and takes it only if it still states the work (src/hooks/hook.js). Anything
-   * else in the meta file is no place at all.
-   * @returns {{file:string, offset:number, afterCompaction:boolean}|null}
-   */
-  northStarAt(sessionId) {
-    const at = this.meta(sessionId).northStarAt;
-    if (!at || typeof at !== 'object' || typeof at.file !== 'string' || !/^[0-9a-f]{1,64}$/.test(at.file)) return null;
-    if (!Number.isSafeInteger(at.offset) || at.offset < 0) return null;
-    return { file: at.file, offset: at.offset, afterCompaction: at.afterCompaction === true };
-  }
 
   /**
    * What waits for this session, as counts — the only thing a hook reads before calling the tower.

@@ -24,7 +24,7 @@
 // an answer's card from the tool input with the hook's own functions (src/core/answer.js), takes each kind's own decisions
 // on exactly what was shown (D41), and journals the new kinds' heads only: a plan or a file's content is never on disk.
 import crypto from 'node:crypto';
-import { isSafeId } from './state.js';
+import { isSafeId, DEFAULT_CONFIG } from './state.js';
 import { Notes, DeskError, ReadOnlyError, ORIGINS } from './notes.js';
 import { HELD_WHY, SELF_LIFTING } from '../core/release.js';
 import { ANSWER_KINDS, answerCard, answersFrom, textProblem, MAX_SHOWN, MAX_OTHER, MAX_PLAN_NOTE, MAX_DENY_NOTE } from '../core/answer.js';
@@ -835,10 +835,10 @@ export class Desk {
    *   when the desk gives up on a hook that never came back (a grace later)
    * @throws {ApprovalLimitError} when too many requests are already waiting
    */
-  requestApproval({ sessionId, tool, command, segment = '', rule, why = '', cwd = null, agentId = null, timeoutSec = 120, grants = null, inputHash = null }) {
+  requestApproval({ sessionId, tool, command, segment = '', rule, why = '', cwd = null, agentId = null, timeoutSec = DEFAULT_CONFIG.gate.timeoutSec, grants = null, inputHash = null }) {
     this.assertRoom(sessionId);
     const now = this.clock();
-    const sec = typeof timeoutSec === 'number' && Number.isFinite(timeoutSec) && timeoutSec > 0 ? timeoutSec : 120;
+    const sec = typeof timeoutSec === 'number' && Number.isFinite(timeoutSec) && timeoutSec > 0 ? timeoutSec : DEFAULT_CONFIG.gate.timeoutSec;
     // The command is kept whole: the human decides on exactly what they are shown.
     const a = {
       id: newId(now), sessionId, tool, command: String(command ?? ''), segment: String(segment ?? ''), rule, why, cwd, agentId,

@@ -5,7 +5,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import http from 'node:http';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpDir } from '../helpers.js';
 
@@ -32,7 +33,8 @@ const envWith = (vars) => {
 const entries = (file) => (fs.readFileSync(file, 'utf8').match(/^\d{4}-\d\d-\d\dT[^\n]*/gm) ?? []);
 
 test('a module of the hook that does not load: exit 0, nothing printed, one entry in hook-errors.log', () => {
-  for (const broken of ['src/core/northstar.js', 'src/hooks/hook.js', 'src/store/paths.js', 'src/store/state.js']) {
+  // What every event loads up front (D_NEW_lean): a module loaded where it is used is the next test's.
+  for (const broken of ['src/hooks/hook.js', 'src/store/paths.js', 'src/store/state.js', 'src/hooks/signals.js', 'src/core/ruleids.js', 'src/core/hooktools.js']) {
     const dir = brokenCopy(broken);
     const home = path.join(tmpDir('centaur-home-'), 'state');
     const r = hook(dir, envWith({ CENTAUR_HOME: home }));
@@ -44,6 +46,33 @@ test('a module of the hook that does not load: exit 0, nothing printed, one entr
     assert.equal(again.status, 0);
     assert.equal(entries(path.join(home, 'hook-errors.log')).length, 2, `${broken}: appended, not replaced`);
   }
+});
+
+test('a module the hook loads only with a tower (the release guard\'s question test) that does not load: with no tower nothing fails; with one, exit 0, nothing printed, one entry', async (t) => {
+  const dir = brokenCopy('src/core/release.js');
+  const input = JSON.stringify({ session_id: SID, hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: 'done?' });
+  const run = (home) => new Promise((resolve) => {
+    const p = spawn(process.execPath, [path.join(dir, 'bin', 'centaur.js'), 'hook', 'Stop'], { env: envWith({ CENTAUR_HOME: home }) });
+    let stdout = ''; let stderr = '';
+    p.stdout.on('data', (c) => { stdout += c; });
+    p.stderr.on('data', (c) => { stderr += c; });
+    p.on('close', (status) => resolve({ status, stdout, stderr }));
+    p.stdin.end(input);
+  });
+  const lonely = tmpDir('centaur-home-');
+  const off = await run(lonely);
+  assert.deepEqual([off.status, off.stdout], [0, ''], off.stderr);
+  assert.equal(fs.existsSync(path.join(lonely, 'hook-errors.log')), false, 'with no tower the question test is never loaded');
+  const srv = http.createServer((req, res) => { req.resume(); req.on('end', () => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); }); });
+  await new Promise((r) => { srv.listen(0, '127.0.0.1', r); });
+  t.after(() => new Promise((r) => { srv.closeAllConnections?.(); srv.close(r); }));
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'tower.json'), JSON.stringify({ pid: process.pid, port: srv.address().port, heartbeatAt: Date.now() }));
+  const on = await run(home);
+  assert.deepEqual([on.status, on.stdout], [0, ''], on.stderr);
+  const logged = entries(path.join(home, 'hook-errors.log'));
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], / Stop /);
 });
 
 test('doctor still runs when a module of the hook does not load, and reports what the hook logged', () => {
@@ -69,7 +98,7 @@ test('the hook does not need the command line\'s other modules: a broken argumen
 });
 
 test('the state directory the failure is logged in is the one src/store/paths.js names, with CENTAUR_HOME and without it', () => {
-  const dir = brokenCopy('src/core/northstar.js');
+  const dir = brokenCopy('src/core/hooktools.js');
   const user = tmpDir('centaur-user-');
   const cases = [
     envWith({ CENTAUR_HOME: path.join(user, 'custom-state') }),
@@ -90,7 +119,7 @@ test('the state directory the failure is logged in is the one src/store/paths.js
 test('where the log should be is not a regular file: still exit 0, and nothing is waited on', async () => {
   if (process.platform === 'win32') return;
   const { execFileSync } = await import('node:child_process');
-  const dir = brokenCopy('src/core/northstar.js');
+  const dir = brokenCopy('src/core/hooktools.js');
   const home = tmpDir('centaur-home-');
   try { execFileSync('mkfifo', [path.join(home, 'hook-errors.log')]); } catch { return; }
   const r = hook(dir, envWith({ CENTAUR_HOME: home }));

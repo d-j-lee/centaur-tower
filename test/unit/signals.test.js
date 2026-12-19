@@ -6,10 +6,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { fake, tmpDir, T0 } from '../helpers.js';
+import { fake, load, tmpDir, T0 } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { sequenceFor, allowListed, ringApplies, RING } from '../../src/hooks/signals.js';
-import { handleHook, withSignals, firstHumanPrompt } from '../../src/hooks/hook.js';
+import { handleHook, withSignals } from '../../src/hooks/hook.js';
+import { northStarOf } from '../../src/core/northstar.js';
 import { State, DEFAULT_CONFIG } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
@@ -284,14 +285,8 @@ test('hook decisions are identical with and without glance.json', async (t) => {
   assert.ok(!JSON.stringify(withGlance).includes('"allow"'), 'nothing reads the planted word');
 });
 
-test('the hook falls back on the north star the index shows: the first prompt that says what the work is', () => {
-  const transcript = (f) => {
-    const root = tmpDir('centaur-claude-');
-    writeTree(root, [f]);
-    const rel = fs.readdirSync(path.join(root, 'projects'), { recursive: true }).find((p) => String(p).endsWith(`${SID}.jsonl`));
-    return path.join(root, 'projects', String(rel));
-  };
+test('the north star the index shows when nothing is pinned is the first prompt that says what the work is (shown, never put back: D_NEW_northstar)', () => {
   const f = fake({ id: SID, cwd: '/work/app' }).prompt('/review src').say('x').prompt('계속').say('y').prompt('결제 모듈의 반올림 오류를 고쳐줘').say('z');
-  assert.equal(firstHumanPrompt(transcript(f)), '결제 모듈의 반올림 오류를 고쳐줘');
-  assert.equal(firstHumanPrompt(transcript(fake({ id: SID, cwd: '/work/app' }).prompt('ok').say('x'))), null);
+  assert.equal(northStarOf(load(f).intents).text, '결제 모듈의 반올림 오류를 고쳐줘');
+  assert.equal(northStarOf(load(fake({ id: SID, cwd: '/work/app' }).prompt('ok').say('x')).intents), null);
 });

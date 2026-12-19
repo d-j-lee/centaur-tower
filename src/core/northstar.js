@@ -1,12 +1,7 @@
-// The north star a session falls back on when the human has pinned none (D18): the first thing the human asked of
-// it that says what the work is. Not a slash command, not a word to carry on, not a mark of impatience — "?", "ok",
-// "계속" say nothing about the work. The hook and the index read it alike.
-import { clip } from './text.js';
-
-/** How much of the session's own first request is put back into it: the tower and the hook cut it alike. */
-export const NORTH_STAR_KEEP = 1500;
-/** A first request's words as they are re-injected (a big paste is cut, not carried every few prompts). */
-export const reinjected = (text) => clip(String(text ?? '').trim(), NORTH_STAR_KEEP);
+// The north star a session shows when the human has pinned none (D18, D46): the first thing the human asked of it that
+// says what the work is. Not a slash command, not a word to carry on, not a mark of impatience — "?", "ok", "계속" say
+// nothing about the work. The index reads it, and the deck, the approval card, the digest and the watch show it; it is
+// never put back into the session (D_NEW_northstar: only a goal the human pinned goes in).
 
 /** Letters and digits a prompt must hold to say what the work is. A Hangul syllable is one letter. */
 const MIN_WORDISH = 8;
@@ -45,7 +40,7 @@ const LOCAL_COMMANDS = new Set(['/model', '/clear', '/help', '/config', '/cost',
 /**
  * Whether a prompt record (normalized) is a slash command that never reached the model, as the record itself says: a
  * wrapper written as local (rowSource "local", 2.1.337: normalize's `local`), whatever its name, or a command that always
- * runs locally. Not the human's request: the session model drops it from the request ledger, and watchHead does not count it.
+ * runs locally. Not the human's request: the session model drops it from the request ledger.
  */
 export function runsLocally(rec) {
   return typeof rec?.command === 'string' && rec.command !== '' && (rec.local === true || LOCAL_COMMANDS.has(rec.command.split(/\s/)[0]));
@@ -56,7 +51,7 @@ export function runsLocally(rec) {
  * command's local output (the local_command record, or a meta record written as local output), so the command never
  * reached the model; 'sent' — the conversation went on past it (another prompt, or anything but an attachment, an
  * auxiliary record or a PR link), so it stands as the human's prompt; null — nothing yet (a prompt typed mid-turn neither).
- * The session model (src/core/session.js) and the hook's watchHead read a slash command by this one rule.
+ * The session model (src/core/session.js) reads a slash command by this one rule.
  * @returns {'local'|'sent'|null}
  */
 export function slashAfter(rec) {
@@ -64,36 +59,4 @@ export function slashAfter(rec) {
   if (rec.kind === 'local_command' || (rec.kind === 'meta' && rec.local === true)) return 'local';
   if (rec.kind === 'prompt') return rec.queued === true ? null : 'sent';
   return rec.kind === 'attachment' || rec.kind === 'aux' || rec.kind === 'pr_link' ? null : 'sent';
-}
-
-/**
- * Whether a transcript's first request is not the session's, watched record by record (normalized records, oldest
- * first): the file starts mid-chain — the first record that carries the chain (`uuid`) names a `parent`, which the file
- * cannot hold before it — and a compaction comes before any prompt of the human's. A slash command that never reached
- * the model is no prompt (runsLocally, slashAfter): the one rule by which the session model's `headLost`
- * (src/core/session.js) says the same of the whole file; the hook, reading only as far as the first work prompt, says it
- * with this. Measured once (GROUND-TRUTH §2).
- * @returns {{see:(rec:object)=>void, readonly lost:boolean}}
- */
-export function watchHead() {
-  let head = null;                 // 'orphan' | 'root', from the first record that carries the chain
-  let prompted = false;
-  let slash = false;               // the human's slash command, until a record after it says whether it ran locally
-  let lost = false;
-  return {
-    see(rec) {
-      if (!rec || typeof rec !== 'object') return;
-      if (head === null && typeof rec.uuid === 'string') head = typeof rec.parent === 'string' ? 'orphan' : 'root';
-      if (slash) {
-        const after = slashAfter(rec);
-        if (after) { prompted ||= after === 'sent'; slash = false; }
-      }
-      if (rec.kind === 'prompt' && rec.human) {
-        // A prompt typed mid-turn is a request whatever it says; a slash command waits for what follows it.
-        if (!rec.command || rec.queued === true) prompted = true;
-        else if (!runsLocally(rec)) slash = true;
-      } else if (rec.kind === 'compact' && head === 'orphan' && !prompted) lost = true;
-    },
-    get lost() { return lost; },
-  };
 }

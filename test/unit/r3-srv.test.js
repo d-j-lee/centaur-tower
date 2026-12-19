@@ -565,9 +565,9 @@ test('S6 state: a wrong type in the policy file is corrected instead of silently
   assert.deepEqual(gate({ extraRules: [rule] }).extraRules, [rule]);
   for (const wrong of ['rm', { id: 'x' }, 5, null]) assert.deepEqual(gate({ extraRules: wrong }).extraRules, [], JSON.stringify(wrong));
   assert.deepEqual(gate({ extraRules: [null, 'x', { id: 'a', tool: 'Bash' }, { id: 'b', tool: 'Bash', pattern: '(' }, rule] }).extraRules, [rule], 'a rule the gate could not apply is dropped, the rest stay');
-  for (const [given, want] of [[30, 30], [1, 1], [540, 540], [0.5, 1], [0, 1], [-5, 1], [9999, 540], ['60', 120], [null, 120], [true, 120], [[30], 120]]) assert.equal(gate({ timeoutSec: given }).timeoutSec, want, `timeoutSec ${JSON.stringify(given)}`);
+  for (const [given, want] of [[30, 30], [1, 1], [540, 540], [0.5, 1], [0, 1], [-5, 1], [9999, 540], ['60', 20], [null, 20], [true, 20], [[30], 20]]) assert.equal(gate({ timeoutSec: given }).timeoutSec, want, `timeoutSec ${JSON.stringify(given)}`);
   for (const [given, want] of [['pass', 'pass'], ['ask', 'ask'], ['allow', 'ask'], ['PASS', 'ask'], [true, 'ask'], [null, 'ask']]) assert.equal(gate({ whenUnwatched: given }).whenUnwatched, want, `whenUnwatched ${JSON.stringify(given)}`);
-  for (const [given, want] of [[0, 0], [3, 3], [-1, 5], [2.5, 5], ['3', 5], [null, 5], [true, 5]]) assert.equal(policy({ northStar: { everyPrompts: given } }).config().northStar.everyPrompts, want, `everyPrompts ${JSON.stringify(given)}`);
+  for (const [given, want] of [[0, 0], [3, 3], [-1, 0], [2.5, 0], ['3', 0], [null, 0], [true, 0]]) assert.equal(policy({ northStar: { everyPrompts: given } }).config().northStar.everyPrompts, want, `everyPrompts ${JSON.stringify(given)}`);
   assert.deepEqual([gate({ approveGrants: 'false' }).approveGrants, gate({ approveGrants: true }).approveGrants, gate({ enabled: 'no' }).enabled, gate({ enabled: false }).enabled], [false, true, true, false], 'a switch is on or off only when it says true or false');
   for (const broken of ['{ not json', '[]', '"gate"', 'null', JSON.stringify({ gate: 'off', northStar: 5, directives: [] })]) assert.deepEqual(policy(broken).config(), DEFAULT_CONFIG, broken);
   assert.deepEqual(policy().config(), DEFAULT_CONFIG);

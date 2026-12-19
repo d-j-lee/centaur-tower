@@ -699,9 +699,8 @@ export function apply(s, rec) {
   // The first record of the conversation's chain: does the file hold the record it follows? (GROUND-TRUTH §2)
   if (s.chainHead === null && rec.uuid !== null) s.chainHead = typeof rec.parent === 'string' ? 'orphan' : 'root';
   const t = rec.ts ?? s.lastTs;
-  // What this record says of a slash command still pending (slashAfter, the rule the hook's watchHead reads by too): it
-  // ran locally, or the conversation went on past it and it stands as the human's prompt. A local_command record is
-  // its own case below: it also says which command ran.
+  // What this record says of a slash command still pending (slashAfter): it ran locally, or the conversation went on past
+  // it and it stands as the human's prompt. A local_command record is its own case below: it also says which command ran.
   const after = s.slash ? slashAfter(rec) : null;
   if (after === 'local' && rec.kind !== 'local_command') markLocal(s);
   else if (after === 'sent') s.slash = null;

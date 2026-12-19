@@ -130,7 +130,7 @@ test('/hook/approval: the deadline is what the hook really waits for — request
   const e = mk();
   const body = (extra = {}) => ({ sessionId: SID, tool: 'Bash', command: 'git push --force origin main', segment: 'git push --force', rule: 'force-push', why: '원격 이력을 덮어씁니다', cwd: '/work/app', ...extra });
   e.desk.markWatching(PAGE);
-  for (const [sent, waited] of [[3, 3], [1, 1], [9, 9], [90, 90], [540, 540], [undefined, 120], [0, 120], ['x', 120], [-5, 120], [5000, 600]]) {
+  for (const [sent, waited] of [[3, 3], [1, 1], [9, 9], [90, 90], [540, 540], [undefined, 20], [0, 20], ['x', 20], [-5, 20], [5000, 600]]) {
     const res = await e.call('POST', '/hook/approval', { body: body({ timeoutSec: sent }), actor: HOOK });
     assert.equal(res.status, 201, String(sent));
     const a = e.desk.getApproval(res.body.id);

@@ -1,0 +1,72 @@
+// How long a gated call waits for the human in the tower (D_NEW_gatewait, owner decision 2): 20 s by default, then Claude
+// Code's own prompt in the terminal. One number in one place: every fallback that used to say 120 reads the policy's
+// default (src/store/state.js DEFAULT_CONFIG). Answering from the tower keeps its own 120 s (answer.timeoutSec).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fake, tmpDir } from '../helpers.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { State, DEFAULT_CONFIG } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
+import { createTower } from '../../src/server/http.js';
+import { handleHook } from '../../src/hooks/hook.js';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const SID = '12121212-aaaa-4bbb-8ccc-0000000000g1';
+const PUSH = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: 'git push --force origin main' } };
+
+test('the gate waits 20 s by default, and answering keeps its 120 s', () => {
+  assert.equal(DEFAULT_CONFIG.gate.timeoutSec, 20);
+  assert.equal(DEFAULT_CONFIG.answer.timeoutSec, 120);
+});
+
+test('the approval request a gated call files says the wait it will keep: the default when the policy says none', async (t) => {
+  const bodies = [];
+  const srv = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    if (req.url === '/hook/approval') bodies.push(JSON.parse(body));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(req.url === '/hook/approval' ? { id: null, watching: false } : {}));
+  });
+  await new Promise((r) => { srv.listen(0, '127.0.0.1', r); });
+  t.after(() => new Promise((r) => { srv.close(r); }));
+  const state = new State(tmpDir('centaur-home-'));
+  state.writeTower({ pid: process.pid, port: srv.address().port });
+  await handleHook({ session_id: SID, cwd: '/work/app', ...PUSH }, { state });
+  fs.writeFileSync(state.configFile(), JSON.stringify({ gate: { timeoutSec: 45 } }));
+  await handleHook({ session_id: SID, cwd: '/work/app', ...PUSH, tool_use_id: 't2' }, { state });
+  assert.deepEqual(bodies.map((b) => b.timeoutSec), [20, 45]);
+});
+
+test('a request that names no usable wait is held for the default gate wait, at the route and at the desk', async (t) => {
+  const state = new State(tmpDir('centaur-home-'));
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [fake({ id: SID, cwd: '/work/app' }).prompt('결제 모듈을 리팩터링해줘').end('ok')]);
+  const desk = new Desk({ state });
+  const at = desk.requestApproval({ sessionId: SID, tool: 'Bash', command: 'x', rule: 'r' });
+  assert.equal(at.timeoutSec, 20);
+  assert.equal(at.deadline - at.requestedAt, 20_000);
+  const index = new Index({ roots: [root], state, desk, isAlive: () => true });
+  await index.scan();
+  const srv = createTower({ index, state, desk, webDir: path.join(ROOT, 'web'), token: 'tok' });
+  await new Promise((resolve) => { srv.server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => srv.close());
+  desk.markWatching({ kind: 'page', id: 'p1', label: '페이지' });
+  for (const timeoutSec of [undefined, 'soon', 0, -3]) {
+    const res = await fetch(`http://127.0.0.1:${srv.server.address().port}/hook/approval`, {
+      method: 'POST', headers: { 'x-centaur-hook': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: SID, tool: 'Bash', command: 'git push --force origin main', segment: 'git push --force origin main', rule: 'force-push', timeoutSec }),
+    });
+    assert.ok(res.ok, `${res.status}`);
+    const { id } = await res.json();
+    assert.ok(id, JSON.stringify(timeoutSec));
+    const a = desk.getApproval(id);
+    assert.equal(a.timeoutSec, 20, JSON.stringify(timeoutSec));
+    desk.withdrawApproval(id, 'test');
+  }
+});
