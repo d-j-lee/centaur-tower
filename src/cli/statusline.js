@@ -7,7 +7,9 @@
 // It reads its stdin, its session's intake file (and writes it when it changed), the glance and tower.json, and never a
 // transcript (it only looks at the transcript's time): it runs on every message of every session.
 // It always prints something and always exits 0, since Claude Code shows nothing for a failure. What it prints is
-// display only (D44): a line, never a decision.
+// display only (D44): a line, never a decision. Each refresh is a new process, so this module loads only what drawing
+// the line needs: --setup's half (the shell parser, the settings reader, the snippet) is statussetup.js, loaded only
+// for --setup (D_NEW_statusline).
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn as nodeSpawn } from 'node:child_process';
