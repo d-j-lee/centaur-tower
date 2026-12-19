@@ -8,6 +8,7 @@ import { tailOpenOf } from './status.js';
 import { VERIFYING, analyzeCommand, changedAfter, checkOf } from './shell.js';
 import { asText, clip, countLines, firstLine, headline, isScratchPath, relPath, resolveDots } from './text.js';
 import { AGENT_TOOLS, EDIT_TOOLS, FILE_TOOLS, SHELL_TOOLS, checkOutput, describeTool, filePathOf, isObj, toolClass } from './tools.js';
+import { runsPreToolUse } from './hookpoints.js';
 
 const TEXT_KEEP = 4000;
 const EVENT_KEEP = 300;           // a Monitor event, as it is shown
@@ -57,7 +58,10 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     lastAssistantTs: null,    // when the main transcript's last assistant record was written: Claude Code runs the status line after one (GROUND-TRUTH §5)
     errors: 0, firstError: null,   // records the reducer could not digest (see ingestLine), and the first reason
     events: [],
-    counts: { prompts: 0, assistant: 0, tools: 0, toolErrors: 0, edits: 0, thinkingMs: 0, compactions: 0, meta: 0, interrupts: 0, sidechain: 0, wakes: 0 },
+    // hookPoints: the model messages that held a call Centaur's PreToolUse hook runs for (src/core/hookpoints.js) — the
+    // hook points a turn passed, as a stop reads them (src/store/index.js unreached, D85); hookPointMsg: the last one counted.
+    counts: { prompts: 0, assistant: 0, tools: 0, toolErrors: 0, edits: 0, thinkingMs: 0, compactions: 0, meta: 0, interrupts: 0, sidechain: 0, wakes: 0, hookPoints: 0 },
+    hookPointMsg: null,
     usage: { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, context: 0, contextPeak: 0, messages: 0 },
     usageByMsg: new Map(),
     tools: {},
@@ -534,6 +538,12 @@ function onAssistant(s, rec) {
     } else if (b.type === 'thinking') {
       s.events.push({ k: 'H', l: rec.line, t: rec.ts ?? s.lastTs, ms: rec.thinkingMs });
     } else if (b.type === 'tool_use') onToolUse(s, rec, b);
+  }
+  // A message that held a call our PreToolUse runs for passed a hook point, once however many of its records or calls
+  // say so: a message's records come one after another. Counted as its usage is (a message Claude Code wrote itself has none).
+  if (rec.msgId && !rec.synthetic && rec.msgId !== s.hookPointMsg && rec.blocks.some((b) => b.type === 'tool_use' && runsPreToolUse(b.name))) {
+    s.counts.hookPoints += 1;
+    s.hookPointMsg = rec.msgId;
   }
   // rateLimited: the response is the API's refusal for a rate limit (s.rateLimit says which): the turn waits for it to lift.
   s.last = { kind: 'assistant', ts: rec.ts ?? s.lastTs, stop: rec.stop, line: rec.line, apiError: rec.apiError === true, ...(rec.rateLimit ? { rateLimited: true } : {}) };

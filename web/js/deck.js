@@ -183,7 +183,42 @@ function shellFor(cwd) {
   return SHELLS.includes(kept) ? kept : shellOf({ cwd });
 }
 
-function NorthStar({ d, offline, onChanged }) {
+/** The words of each point at which a hook puts a pinned north star into the session, named whole (no prefix built). */
+const STAR_WHEN = { compact: 'w.north.compact', resume: 'w.north.resume', every: 'w.north.every' };
+
+/**
+ * What the deck says under the north star of its going into the session (0.5.3, owner decision 4), one short note or none.
+ * While the policy puts a pin in at some point: when the hook last put it in, and at which point (`sent`: the hook's own
+ * NorthStar line, detail.hook.lastNorthStar); else, while no goal is pinned here, that only a pinned goal goes in — the
+ * first request the deck shows by default is never put in. While the policy is off, a pinned goal does not go in. Nothing
+ * for a pin not yet confirmed while the policy is on (the hold under it says so), for the first request while it is off,
+ * and when the health carries no north-star policy (an older tower, a snapshot).
+ * @param {object} d the lite detail @param {{northStar?:{everyPrompts?:number, onCompact?:boolean, onResume?:boolean}}|null} health
+ * @returns {{key:string, when?:string, ts?:number|null}|null} when: the point it went in at (compact, resume, every)
+ */
+export function northStarNote(d, health) {
+  const ns = health?.northStar;
+  if (!ns || typeof ns !== 'object') return null;
+  const on = ns.onCompact === true || ns.onResume === true || (Number.isInteger(ns.everyPrompts) && ns.everyPrompts > 0);
+  const pinned = d?.northStarFull?.source === 'human';
+  if (!on) return pinned ? { key: 'deck.north.off' } : null;
+  const last = d?.hook?.lastNorthStar;
+  if (last && typeof last === 'object' && Object.hasOwn(STAR_WHEN, last.trigger)) return { key: 'deck.north.sent', when: last.trigger, ts: Number.isFinite(last.ts) ? last.ts : null };
+  return pinned ? null : { key: 'deck.north.pinOnly' };
+}
+
+/**
+ * A northStarNote in words: "세션에 넣음 · 압축 뒤 · 3분 전" ("방금" within the first 45 seconds).
+ * @param {{key:string, when?:string, ts?:number|null}} note @param {number} now
+ */
+export function northStarNoteText(note, now) {
+  if (note.key !== 'deck.north.sent') return t(note.key);
+  const was = Number.isFinite(note.ts) ? ago(note.ts, now) : '';
+  const when = !was ? '' : was === t('t.now') ? t('deck.justNow') : t('deck.ago', { t: was });
+  return t('deck.north.sent', { when: t(STAR_WHEN[note.when] ?? 'w.north.every'), ago: when });
+}
+
+function NorthStar({ d, offline, onChanged, health = null, now = Date.now() }) {
   const pin = d.northStarFull;
   const [editing, setEditing] = useDraft(`${d.id}/north.open`, false);
   const [full, setFull] = useState(false);
@@ -221,6 +256,7 @@ function NorthStar({ d, offline, onChanged }) {
       ${!isSnapshot && !editing && !unconfirmed && html`<button class="linkish" style="margin-left:auto" onClick=${edit}>${t('act.edit')}</button>`}
       ${!editing && pin && (full || cut) && html`<button class=${cx('north-more', (isSnapshot || unconfirmed) && 'is-alone')} aria-expanded=${full} onClick=${() => setFull(!full)}>${full ? t('act.less') : t('act.more')}</button>`}
     </div>
+    ${!editing && (() => { const note = northStarNote(d, health); return note && html`<p class="muted north-note">${northStarNoteText(note, now)}</p>`; })()}
     ${unconfirmed && !editing && html`<div class="north-hold" role="status"><span>${t('deck.north.unconfirmed')}</span>
       <button class="btn is-small is-primary" disabled=${busy || offline} onClick=${confirm}>${t('act.confirm')}</button><button class="btn is-small" onClick=${edit}>${t('act.edit')}</button></div>`}
     ${editing
@@ -747,7 +783,7 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
     </div>
     ${d.error && html`<div class="notice is-alarm" role="status">${t('deck.error')} <span class="mono" translate=${false}>${d.error}</span></div>`}
     ${d.recordErrors > 0 && html`<div class="notice" role="status">${t('deck.records', { n: d.recordErrors })}${d.firstError && html` <span class="mono" translate=${false}>${d.firstError}</span>`}</div>`}
-    <div class="deck-brief"><${NorthStar} d=${d} offline=${offline} onChanged=${onChanged} /><${LatestCard} d=${d} /></div>
+    <div class="deck-brief"><${NorthStar} d=${d} offline=${offline} onChanged=${onChanged} health=${health} now=${now} /><${LatestCard} d=${d} /></div>
     <div class="deck-strip">
       <${MetaStrip} d=${d} row=${row} now=${now} onRaw=${onRaw} detail=${detail} onDetail=${(w) => setDetail(detail === w ? null : w)} onTab=${openTab} onInfo=${() => setInfo(true)} />
       ${detail && html`<${ChipDetail} d=${d} now=${now} what=${detail} onRaw=${onRaw} onClose=${() => setDetail(null)} />`}

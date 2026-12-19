@@ -308,12 +308,15 @@ function agentFiles(dir) {
 
 /**
  * The telemetry lines the tower's own code writes beside Claude Code's hook events (D86): a stop it carried out
- * (`Stopped`), an answer it handed over (`Answered`), a waiter's phase (`Wait`). They are no hook event of Claude
- * Code's, so they are read and folded like any line but not counted: hook.count and hook.last — "the hooks run", the
- * info row's last hook — are Claude Code's alone. Because hook.count does not move for them, whatever one of them is
- * folded into must enter signature() of its own, or no view hears of it.
+ * (`Stopped`), an answer it handed over (`Answered`), a waiter's phase (`Wait`), a north star it put into the session
+ * (`NorthStar`: the point and the size, never the words). They are no hook event of Claude Code's, so they are read and
+ * folded like any line but not counted: hook.count and hook.last — "the hooks run", the info row's last hook — are Claude
+ * Code's alone. Because hook.count does not move for them, whatever one of them is folded into must enter signature() of
+ * its own, or no view hears of it.
  */
-export const SYNTHETIC_EVENTS = new Set(['Stopped', 'Answered', 'Wait']);
+export const SYNTHETIC_EVENTS = new Set(['Stopped', 'Answered', 'Wait', 'NorthStar']);
+/** The points at which a hook puts a pinned north star into the session (its NorthStar line's `trigger`, 0.5.3). */
+const STAR_TRIGGERS = new Set(['compact', 'resume', 'every']);
 /**
  * A session's hook state. Beside the permission prompts: the MCP input waits per scope (`elicit`, from Notification's
  * elicitation types; `elicitSince` the oldest open), the last quota notification (`quota`: {kind, ts}), when the main
@@ -321,7 +324,7 @@ export const SYNTHETIC_EVENTS = new Set(['Stopped', 'Answered', 'Wait']);
  * (D86). Telemetry is written by anything local (D16): all of it is shown and inferred from, never trusted to decide.
  */
 const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null, version: null, elicit: new Map(), elicitSince: null, quota: null, interruptedAt: null, stoppedAt: null,
-  priorMode: null, moves: [], moveN: 0, answered: [], answeredN: 0, wait: null, woke: [] });
+  priorMode: null, moves: [], moveN: 0, answered: [], answeredN: 0, wait: null, woke: [], northStar: null, northStarN: 0 });
 /**
  * The directive ids a session's wake waiters said they woke with (their Wait lines, phase `woke`), the newest kept: read
  * by the confirmation of a wake (Index.observeWake) — all of them, not only the last line's, since the next Stop's waiter
@@ -389,6 +392,11 @@ const SEEN_ENDS = new Set(['stop', 'interrupt']);
  * that is also a call to the model that takes longer than two minutes.
  */
 const shownAtRest = (status) => status?.state === 'your_turn' || (status?.state === 'idle' && status.reason !== 'abandoned');
+/**
+ * Whether a status shows the main turn itself at work (D85 → 보충): working, but not only background work after the turn
+ * ended. What keeps an armed stop from running out (noteStop, Desk.noteWorking).
+ */
+const atWork = (status) => status?.state === 'working' && status.reason !== 'background';
 /**
  * The session models whose story and sorted file list a detail keeps (storyOf, filesOf): the last ones looked at. What
  * reads a detail of this index: the page, for the session it opens (and its flow, jobs and workspace routes); a cockpit
@@ -484,9 +492,11 @@ function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
       hook.elicit.delete(scope);
       break;
     }
-    case 'UserPromptSubmit': case 'Stop': if (!ev.agent_id) { hook.perms.clear(); hook.elicit.delete(scope); } break;
-    // The turn ended on an API error: whatever it waited on in the main scope is over with it.
-    case 'StopFailure': if (!ev.agent_id) { hook.perms.clear(); hook.elicit.delete(scope); } break;
+    case 'UserPromptSubmit': if (!ev.agent_id) { hook.perms.clear(); hook.elicit.delete(scope); } break;
+    // The main turn ended — at its end, or on an API error: whatever it waited on is over with it, and with no tool batch's
+    // end to close a subagent's MCP dialog any more (0.5.3), every scope's wait goes too. A background subagent's dialog
+    // still open then is lost, not left to read "needs you" for ever; its own transcript says the rest (openElicit).
+    case 'Stop': case 'StopFailure': if (!ev.agent_id) { hook.perms.clear(); hook.elicit.clear(); } break;
     // The main turn was interrupted (Esc, a denial, a rewind): its prompts and waits go with it.
     case 'Interrupt': if (!ev.agent_id) { hook.interruptedAt = ts; hook.perms.clear(); hook.elicit.clear(); } break;
     // A wake waiter's phase (its own line, D93): the last one, and the ids of every wake it reported.
@@ -497,13 +507,18 @@ function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
         if (hook.woke.length > WOKE_KEEP) hook.woke.splice(0, hook.woke.length - WOKE_KEEP);
       }
       break;
+    // The hook put the pinned north star into the main session (its own line): the last one, counted. A line that says it
+    // put nothing in (`skipped`: a compaction the human gave a focus), a subagent's, or one of a point not known is none.
+    case 'NorthStar':
+      if (main && !ev.skipped && STAR_TRIGGERS.has(ev.trigger)) { hook.northStarN += 1; hook.northStar = { n: hook.northStarN, trigger: ev.trigger, ts }; }
+      break;
     // The tower stopped a turn (its own line, D85): the main one is kept; one at a permission check answered that
     // check — with a denial — so the prompt of that scope is not left open waiting for the terminal.
     case 'Stopped':
       if (!ev.agent_id) hook.stoppedAt = ts;
       if (ev.via === 'PermissionRequest') for (const [key, p] of hook.perms) if (p.scope === scope) hook.perms.delete(key);
       break;
-    case 'SessionEnd': hook.perms.clear(); hook.endedAt = ts; break;
+    case 'SessionEnd': hook.perms.clear(); hook.elicit.clear(); hook.endedAt = ts; break;
     case 'SessionStart':
       hook.endedAt = null;
       if (!ev.agent_id) { hook.interruptedAt = null; hook.quota = null; }
@@ -995,7 +1010,7 @@ export class Index extends EventEmitter {
     const limit = last.kind === 'assistant' && last.rateLimited === true && s.rateLimit ? s.rateLimit : null;
     if (limit && now - Math.max(s.lastTs ?? 0, Number.isFinite(limit.resetsAt) ? limit.resetsAt : 0) < TIMING.parkMs) return true;
     if (tailOpenOf(s) && now - (s.lastTs ?? 0) < TIMING.blockedMs) return true;
-    if (e.hook.elicitSince !== null) return true;
+    if (this.openElicit(e) !== null) return true;
     // A subagent's permission prompt or its MCP server's dialog comes on this session's events with nothing new in the main
     // transcript, whose turn may be long over (D86): watched while a subagent is not done (the ones agentsMoved() looks
     // at) and has written within the parking threshold, or background work is open as status.js counts it with no live
@@ -1043,7 +1058,7 @@ export class Index extends EventEmitter {
     // line moves stoppedAt and may close a permission prompt. The desk's stop, and what the index sees of it, too (D85).
     const gave = typeof this.desk.lastGaveBack === 'function' ? this.desk.lastGaveBack(e.id) ?? '' : '';
     return [e.session.rev, agents, r?.status, r?.alive, unchecked, r?.checked, r?.updatedAt, e.hook.count, tasks, num(this.desk.approvalsFor(e.id)) ?? 0, e.seen, num(pin.updatedAt) ?? '', pin.confirmed === true, directives, e.stub, e.error, e.runs.signature(), e.intakeStamp ?? '',
-      e.hook.stoppedAt ?? '', e.hook.permissionSince ?? '', gave, this.stopSignature(e), e.appliedN ?? 0, e.hook.answeredN,
+      e.hook.stoppedAt ?? '', e.hook.permissionSince ?? '', gave, this.stopSignature(e), e.appliedN ?? 0, e.hook.answeredN, e.hook.northStarN,
       // The desk's wake for it (D93): armed, closed, its window or its polls gone quiet — never a poll (review-wake 15).
       typeof this.desk.wakeSignature === 'function' ? this.desk.wakeSignature(e.id) : ''].join('|');
   }
@@ -1062,9 +1077,19 @@ export class Index extends EventEmitter {
   batchesOf(e) { return num(e.session.usage?.messages) ?? 0; }
 
   /**
+   * The hook points the session's main transcript shows passed so far: the model messages that held a call Centaur's
+   * PreToolUse hook runs for (src/core/hookpoints.js, counted by the session model). A read, an edit, a search or a file
+   * write passes none (D85 → 보충, 0.5.3: no PostToolBatch). Counted, not timed, as batchesOf.
+   */
+  pointsOf(e) { return num(e.session.counts?.hookPoints) ?? 0; }
+
+  /**
    * What the index tells the desk of a session a stop was asked for, and the marks unreached() counts from (D85): the
    * model messages there were when it first saw the stop armed, when it last saw it armed, and from when a hook took it
-   * — as near as the index knows: when it last saw it armed before that, so that the calls between count as after.
+   * — as near as the index knows: when it last saw it armed before that, so that the calls between count as after —
+   * and the hook points passed when it first saw it armed (pointsOf). While it is armed, a look that sees the main turn
+   * at work (a call to the model since the last look, or a working status) tells the desk so (Desk.noteWorking): an armed
+   * stop runs out only fifteen minutes after the session was last seen at work (D85 → 보충).
    * While a stop is live — or a hook's report ended one it took, unseen — a main turn shown at rest tells the desk the
    * turn is over (restSeen, C19), and seen as stopped only when the transcript shows at most one call to the model after
    * the hook took it: more, and the session went on — a report anyone could send applied it, or the session did not
@@ -1086,8 +1111,10 @@ export class Index extends EventEmitter {
     const unseen = s.status === 'ended' && s.appliedAt !== null && s.seenAt === null && SEEN_ENDS.has(s.endedBy);
     if (!live && !unseen) return false;
     const n = this.batchesOf(e);
-    if (e.stopMark?.id !== s.id) e.stopMark = { id: s.id, armed: n, lastArmed: n, applied: null, ranOn: false, restAt: null };
+    if (e.stopMark?.id !== s.id) e.stopMark = { id: s.id, armed: n, lastArmed: n, applied: null, ranOn: false, restAt: null, points: this.pointsOf(e) };
     const mark = e.stopMark;
+    // A call to the model since the last look is work, whatever the status reads at this one.
+    const called = s.status === 'armed' && n > mark.lastArmed;
     if (s.status === 'armed') {
       mark.lastArmed = n;
       if (n > mark.armed && s.activeSeen === false && typeof this.desk.noteActive === 'function') this.desk.noteActive(e.id);
@@ -1097,7 +1124,12 @@ export class Index extends EventEmitter {
     // The session went on after a hook took the stop (D85, review 2): never to be seen, and it did not reach the session.
     if (since > 1) mark.ranOn = true;
     if (unseen && (mark.ranOn || !this.seeable(s))) return false;
-    if (!this.atRest(e)) { mark.restAt = null; return false; }
+    const status = this.mainStatus(e);
+    // An armed stop does not run out while the session is seen at work (D85 → 보충): with a hook point only at a call our
+    // PreToolUse runs for, a permission prompt or the turn's end, a long stretch of reads and edits passes none. The desk
+    // counts its time from the last look that saw the main turn at work.
+    if (s.status === 'armed' && (called || atWork(status)) && typeof this.desk.noteWorking === 'function') this.desk.noteWorking(e.id);
+    if (!shownAtRest(status)) { mark.restAt = null; return false; }
     // A live stop, armed or taken, ends at a rest only once the rest has lasted (C19): the turn's own Stop hook asks
     // first, and finds the stop live (no now item, the turn-end item held). One a report ended is seen at once.
     if (live) {
@@ -1120,10 +1152,13 @@ export class Index extends EventEmitter {
     return !!e && this.noteStop(e, { grace: false });
   }
 
-  /** Whether the entry's main turn is shown at rest as it was last read (shownAtRest); no status is no rest. */
-  atRest(e) {
-    try { return shownAtRest(inferStatus(e.session, this.statusCtx(e, this.agentRows(e)))); } catch { return false; }
+  /** The entry's main status as it was last read, or null when it cannot be read. */
+  mainStatus(e) {
+    try { return inferStatus(e.session, this.statusCtx(e, this.agentRows(e))); } catch { return null; }
   }
+
+  /** Whether the entry's main turn is shown at rest as it was last read (shownAtRest); no status is no rest. */
+  atRest(e) { return shownAtRest(this.mainStatus(e)); }
 
   /**
    * Whether the session's main turn is shown at rest now, by the rule noteStop ends a stop by (shownAtRest: the human's
@@ -1154,18 +1189,22 @@ export class Index extends EventEmitter {
   }
 
   /**
-   * Whether a stop is not reaching the session: since the index first saw it armed — or since a hook took it, by a report
-   * that may be anyone's (D16) — the main transcript shows two more calls to the model. One more may be the batch that
-   * was already on its way; a second means a hook point went by without the stop (its hooks are not asking the tower).
-   * One that ended at a rest after the session went on so (noteStop) never reached it, and still says so.
+   * Whether a stop is not reaching the session. Armed: since the index first saw it armed, the main transcript shows two
+   * more hook points passed (pointsOf: model messages that held a call our PreToolUse runs for) — one more may be the call
+   * that was already on its way; a second means a hook point went by without taking the stop (its hooks are not asking
+   * the tower). Reads, edits, searches and file writes pass no hook point, so however many of them come, they say nothing
+   * of it (D85 → 보충). Taken by a hook — by a report that may be anyone's (D16) — the turn ends there, so two more calls
+   * to the model of any kind say it did not. One that ended at a rest after the session went on so (noteStop) never
+   * reached it, and still says so.
    */
   unreached(e) {
     const s = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
     const mark = e.stopMark;
     if (!s || !mark || mark.id !== s.id) return false;
     if (s.status === 'ended') return mark.ranOn === true;
-    const from = s.status === 'applied' ? mark.applied ?? mark.lastArmed : s.status === 'armed' ? mark.armed : null;
-    return from !== null && this.batchesOf(e) - from >= 2;
+    if (s.status === 'armed') return this.pointsOf(e) - (mark.points ?? 0) >= 2;
+    if (s.status !== 'applied') return false;
+    return this.batchesOf(e) - (mark.applied ?? mark.lastArmed) >= 2;
   }
 
   /**
@@ -1186,7 +1225,7 @@ export class Index extends EventEmitter {
    */
   dialogOpen(id) {
     const e = this.entries.get(id);
-    return !!e && (this.openPermission(e) !== null || e.hook.elicitSince !== null);
+    return !!e && (this.openPermission(e) !== null || this.openElicit(e) !== null);
   }
 
   /**
@@ -1553,7 +1592,7 @@ export class Index extends EventEmitter {
       registryKnown: known === false,
       // The observation hooks, folded (D86): an MCP server's request for input, Claude Code's own wait for a usage limit,
       // the main turn interrupted.
-      hook: { permissionSince: this.openPermission(e), endedAt: e.hook.endedAt, elicitSince: e.hook.elicitSince, quota: e.hook.quota, interruptedAt: e.hook.interruptedAt }, seenTs: e.seen, approvals,
+      hook: { permissionSince: this.openPermission(e), endedAt: e.hook.endedAt, elicitSince: this.openElicit(e), quota: e.hook.quota, interruptedAt: e.hook.interruptedAt }, seenTs: e.seen, approvals,
       autoContinue: this.autoContinueOf(e),
       // The session waits for its approval request since the request was made: a subagent's command can be gated while
       // the main transcript has been quiet for an hour. Asked of the desk only while one waits.
@@ -1633,6 +1672,22 @@ export class Index extends EventEmitter {
   openPermission(e) {
     let oldest = null;
     for (const { ts, scope } of e.hook.perms.values()) {
+      const where = scope === 'main' ? e.session : e.agents.get(scope)?.session;
+      if (where && promptAnswered(where, ts)) continue;
+      if (oldest === null || ts < oldest) oldest = ts;
+    }
+    return oldest;
+  }
+
+  /**
+   * The oldest MCP input dialog a hook reported open that is still open (D86). Its close notifications are document grade
+   * and no tool batch's end closes one any more (0.5.3), so as with a permission prompt (openPermission) a dialog is
+   * dropped once the transcript of the scope it opened in — the session's, or a subagent's — shows the conversation went
+   * on after it (promptAnswered: written on, and no call issued before it still waiting).
+   */
+  openElicit(e) {
+    let oldest = null;
+    for (const [scope, ts] of e.hook.elicit) {
       const where = scope === 'main' ? e.session : e.agents.get(scope)?.session;
       if (where && promptAnswered(where, ts)) continue;
       if (oldest === null || ts < oldest) oldest = ts;
@@ -2118,11 +2173,14 @@ export class Index extends EventEmitter {
       northStarFull: pin ?? (first ? { text: first.text, source: 'first-prompt', updatedAt: first.ts } : null),
       seenAt: e.seen || null, approvalsDecided: this.approvalsDecided(id),
       directives: this.desk.listDirectives(id), approvals: this.desk.pendingApprovals().filter((a) => a.sessionId === id),
-      hook: { count: e.hook.count, last: e.hook.last, permissionSince: this.openPermission(e), endedAt: e.hook.endedAt, elicitSince: e.hook.elicitSince, quota: e.hook.quota, interruptedAt: e.hook.interruptedAt, stoppedAt: e.hook.stoppedAt,
+      hook: { count: e.hook.count, last: e.hook.last, permissionSince: this.openPermission(e), endedAt: e.hook.endedAt, elicitSince: this.openElicit(e), quota: e.hook.quota, interruptedAt: e.hook.interruptedAt, stoppedAt: e.hook.stoppedAt,
         // The session's last Answered line (D91), as the watch tells it: a request that went to the terminal because nobody
         // watched has no record on the desk, and only this line says so (src/cli/lines.js viewOf). No tower identity. None
         // while no hook wrote one (answering off): the detail is as it was.
-        ...(e.hook.answered.length ? { lastAnswered: lastAnsweredOf(e.hook) } : {}) },
+        ...(e.hook.answered.length ? { lastAnswered: lastAnsweredOf(e.hook) } : {}),
+        // The last time the hook put the pinned north star into the session, and at which point ({n, trigger, ts}): what the
+        // watch, the cockpit and the deck say of it. None while it never did: the detail is as it was.
+        ...(e.hook.northStar ? { lastNorthStar: { ...e.hook.northStar } } : {}) },
       // The desk's last stop for it, with whether it is not reaching the session (D85).
       stop: this.stopDetail(e),
       drift: s.drift.unknown, thinkingMs: s.counts.thinkingMs,

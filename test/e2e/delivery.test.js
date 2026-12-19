@@ -108,7 +108,7 @@ for (const lang of ['ko', 'en']) test(`the composer says where a directive goes,
   assert.ok(Object.keys(sessions).every((name) => name === 'open' || wakeSaid(name) === null), 'only the open resting session is one waking would apply to');
 
   const work = await composer(page, sessions.working.id);
-  assert.equal(work.lines[0], t('dl.now.working'), 'working: right after the next tool batch');
+  assert.equal(work.lines[0], t('dl.now.working'), 'working: at the next hook point, or at the turn\'s end');
   assert.equal(work.wake, null, 'working: nothing about waking');
   assert.equal(work.first, t('dl.now.working'), 'and the whole sentence on hover, where the strip cuts it');
   assert.deepEqual(acts(work), ['*now', 'turnEnd', 'hold']);
@@ -193,7 +193,7 @@ test('a directive left for a resting session waits "with the next prompt" — it
   // Closed, the composer of a session with nothing waiting says when "now" would go, in few words.
   await page.evaluate((h) => { location.hash = h; }, `#/s/${sessions.working.id}`);
   await page.waitForFunction((title) => document.querySelector('.deck h1')?.textContent === title && document.querySelector('.compose-closed'), TITLE[1]);
-  assert.equal(await page.locator('.compose-closed .muted').textContent(), ` — ${t('compose.short', { short: t('dl.s.batch') })}`);
+  assert.equal(await page.locator('.compose-closed .muted').textContent(), ` — ${t('compose.short', { short: t('dl.s.point') })}`);
   assert.deepEqual(seen.problems, []);
 });
 

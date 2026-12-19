@@ -27,11 +27,11 @@ const NOW_ROWS = [
   [3, 'background work only and can be woken: waking comes before row 5', S('working', 'background', { wake: ready() }), ['wake', 'dl.now.wake', 'dl.s.wake', false]],
   [4, 'working, its open calls all subagents', S('working', 'recent_activity', { status: { delegating: true } }), ['agent', 'dl.now.agent', 'dl.s.agent', false]],
   [5, 'working on background work only', S('working', 'background'), ['prompt', 'dl.now.background', 'dl.s.prompt', false]],
-  [6, 'working', S('working', 'busy'), ['batch', 'dl.now.working', 'dl.s.batch', false]],
-  [6, 'working by its tail, no delegating said (an older tower)', S('working', 'recent_activity'), ['batch', 'dl.now.working', 'dl.s.batch', false]],
-  [6, 'continuing after a limit', S('working', 'resuming'), ['batch', 'dl.now.working', 'dl.s.batch', false]],
-  [7, 'waiting for the tower\'s approval', S('needs_you', 'approval'), ['batch', 'dl.now.approval', 'dl.s.batch', false]],
-  [7, 'a call that has not finished (estimate)', S('needs_you', 'maybe_blocked'), ['batch', 'dl.now.maybe', 'dl.s.batch', false]],
+  [6, 'working', S('working', 'busy'), ['point', 'dl.now.working', 'dl.s.point', false]],
+  [6, 'working by its tail, no delegating said (an older tower)', S('working', 'recent_activity'), ['point', 'dl.now.working', 'dl.s.point', false]],
+  [6, 'continuing after a limit', S('working', 'resuming'), ['point', 'dl.now.working', 'dl.s.point', false]],
+  [7, 'waiting for the tower\'s approval', S('needs_you', 'approval'), ['point', 'dl.now.approval', 'dl.s.point', false]],
+  [7, 'a call that has not finished (estimate)', S('needs_you', 'maybe_blocked'), ['point', 'dl.now.maybe', 'dl.s.point', false]],
   [8, 'a question waiting in the band', S('needs_you', 'question', { answering: { id: 'a1', kind: 'question' } }), ['answer', 'dl.now.answer.band', 'dl.s.answer', false]],
   [8, 'a permission check waiting in the band', S('needs_you', 'permission', { answering: { id: 'a2', kind: 'permission' } }), ['answer', 'dl.now.answer.band', 'dl.s.answer', false]],
   [9, 'a question', S('needs_you', 'question'), ['answer', 'dl.now.answer', 'dl.s.answer', false]],
@@ -55,7 +55,7 @@ const NOW_ROWS = [
   [14, 'the limit lifted: rows 13–16 now', S('your_turn', 'limit_lifted'), ['prompt', 'dl.now.open', 'dl.s.prompt', false]],
   [14, 'interrupted: rows 13–16 now', S('your_turn', 'interrupted'), ['prompt', 'dl.now.open', 'dl.s.prompt', false]],
   // An item that does not wake it (left without waking, or before the wait began) goes at the next hook point: the next
-  // prompt, or the first tool batch of a turn another wake opens — not only "the next prompt you type" (review-wake 17).
+  // prompt, or the first hook point of a turn another wake opens — not only "the next prompt you type" (review-wake 17).
   [14, 'can be woken, but this item was left before the wait (no wakeAt)', S('your_turn', 'turn_done', { wake: ready() }), ['prompt', 'dl.now.noWake', 'dl.s.noWake', false], { item: { id: 'x', when: 'now' } }],
   [14, 'can be woken from the Claude app, an item that does not wake it', S('your_turn', 'turn_done', { entrypoint: 'remote', wake: ready() }), ['prompt', 'dl.now.noWake', 'dl.s.noWake', false], { item: {} }],
   [3, 'can be woken, and this item asked to be sent by waking', S('your_turn', 'turn_done', { wake: ready() }), ['wake', 'dl.now.wake', 'dl.s.wake', false], { item: { id: 'x', when: 'now', wakeAt: NOW } }],
@@ -136,7 +136,7 @@ test('deliveryOf: no row is lost to what a session does not carry (a null, an em
   assert.deepEqual(pick(deliveryOf(null, 'now')), ['none', 'dl.nohook', 'dl.s.nohook', true]);
   assert.deepEqual(pick(deliveryOf({ hooked: true }, 'now')), ['prompt', 'dl.now.unknown', 'dl.s.prompt', false], 'no status, alive not known: resting, softly');
   assert.deepEqual(pick(deliveryOf(S('needs_you', 'something_new'), 'now')), ['answer', 'dl.now.answer', 'dl.s.answer', false], 'a wait the page does not know: answered where the session runs');
-  assert.deepEqual(pick(deliveryOf(S('working', 'busy'), 'sometime')), ['batch', 'dl.now.working', 'dl.s.batch', false], 'an unknown delivery time reads as now');
+  assert.deepEqual(pick(deliveryOf(S('working', 'busy'), 'sometime')), ['point', 'dl.now.working', 'dl.s.point', false], 'an unknown delivery time reads as now');
 });
 
 test('resumeAid: a resting session whose terminal is open is typed into there; one closed, not known or headless gets the resume command; waking needs neither', () => {

@@ -207,7 +207,7 @@ test('the composer\'s first line: where a waiting session is answered, else when
   assert.deepEqual(composeLine(S('your_turn', 'turn_done', { wake: { ready: true, until: NOW + 4 * 60_000, ask: null } }), NOW), { key: 'dl.now.wake', vars: { min: 4 } });
   // Closed, it is one line: when a directive sent now would go, in few words.
   assert.equal(closedWords(S('your_turn', 'turn_done'), NOW), t('compose.short', { short: t('dl.s.prompt') }));
-  assert.equal(closedWords(S('working', 'busy'), NOW), '지금 보내면 다음 도구 묶음에');
+  assert.equal(closedWords(S('working', 'busy'), NOW), '지금 보내면 다음 훅 지점에');
   assert.equal(closedWords(S('needs_you', 'question'), NOW), '지금 보내면 답한 뒤');
   assert.equal(closedWords(S('working', 'busy', { hooked: false }), NOW), '지금 보내면 훅이 없어 가지 않음');
   setLang('en');
