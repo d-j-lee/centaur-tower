@@ -1371,21 +1371,20 @@ test('gate: a native program PowerShell starts may be a batch shim (az.cmd, gclo
   assert.deepEqual(ev('git push origin main>out.txt'), ['git', false, [{ kind: 'push', remote: 'origin', branch: 'main>out.txt', force: false }]]);
   assert.deepEqual(ev('npm test>out.txt'), ['other', false, []]);
   assert.deepEqual(ev("az group list '&' npm test"), ['other', false, []]);
-  // … but whether a check's status reaches the end is read over every reading: cmd's line `mvn test & echo done` (mvn is mvn.cmd) ends on echo
-  assert.deepEqual(ev("mvn test '&' echo done"), ['test', true, []]);
-  assert.deepEqual(ev("mvn test '|' findstr BUILD"), ['test', true, []]);
-  assert.deepEqual(ev("./gradlew.bat test '&' echo done"), ['test', true, []]);
-  assert.deepEqual(ev('mvn --% test & echo done'), ['test', true, []]);
-  // npm is often npm.ps1, which no cmd reads again — nobody can tell from the line, so cmd's reading masks its check here too
-  assert.deepEqual(ev("npm run build '&' npm test"), ['build', true, []]);
-  assert.deepEqual(ev("mvn test '&&' echo done"), ['test', false, []]);
-  assert.deepEqual(ev("mvn test '>' out.txt"), ['test', false, []]);
+  assert.deepEqual(ev("npm run build '&' npm test"), ['build', false, []]);
+  // … nor does it mask a check: the line does not say whether a batch file runs, and a filter's `|` or `&` (.NET, Go, Jest) would
+  // mask ordinary runs of programs that never are one. So `mvn test '&' echo done` with an mvn.cmd goes unmasked (VERIFICATION).
+  assert.deepEqual(ev('dotnet test --filter "Priority=1|Priority=2"'), ['test', false, []]);
+  assert.deepEqual(ev('dotnet test --filter "Category=A&Category=B"'), ['test', false, []]);
+  assert.deepEqual(ev('go test -run "TestA|TestB" ./...'), ['test', false, []]);
+  assert.deepEqual(ev("npx jest -t 'adds|removes'"), ['test', false, []]);
+  assert.deepEqual(ev("mvn test '&' echo done"), ['test', false, []]);
   const shapes = (n) => ({ redirects: ['PowerShell', `az group delete${'>a'.repeat(n / 2)} -n x --yes`, 'infra-destroy'],
     commands: ['PowerShell', `az group list ${"'&' az group list ".repeat(n / 18)}'&' az group delete -n x --yes`, 'infra-destroy'],
     verbatim: ['PowerShell', `az --% ${'x & '.repeat(n / 4)}rd /s /q C:\\work`, 'recursive-delete'],
     stretch: ['PowerShell', `az --% a && ${'npm --% b & c && '.repeat(n / 17)}npm --% x & rd /s /q C:\\work`, 'recursive-delete'],
     quoted: ['PowerShell', `az ${"'(x)&y' ".repeat(n / 9)}'(x)&rd' /s /q C:\\work`, 'recursive-delete'],
-    masks: ['PowerShell', `mvn test ${"'&' echo ".repeat(n / 9)}'&' rd /s /q C:\\work`, 'recursive-delete'] });
+    operators: ['PowerShell', `mvn test ${"'&' echo ".repeat(n / 9)}'&' rd /s /q C:\\work`, 'recursive-delete'] });
   const large = shapes(200_000);
   const small = shapes(50_000);
   for (const [name, [tool, command, want]] of Object.entries(large)) {
@@ -1414,6 +1413,11 @@ test('gate: PowerShell\'s whitespace is its tokenizer\'s — tab, VT, FF, U+0085
   assert.equal(gateAs('PowerShell', 'cmd /c --%\u0085\u00a0 rd /s /q C:\\work'), 'recursive-delete');
   assert.deepEqual(argv('cmd /c --%\u0085\u3000echo a')[0], ['cmd', '/c', '--%', 'echo', 'a']);
   assert.deepEqual(argv('cmd /c --%\uFEFFecho a')[0], ['cmd', '/c', '--%\uFEFFecho', 'a']);
+  // a `,` ends it too, and the text begins at the `,` (the 7.4.6 parser: `--%` then `,echo a & …`); cmd and a batch shim read on
+  assert.equal(gateAs('PowerShell', 'cmd /c --%,echo a & rd /s /q C:\\work'), 'recursive-delete');
+  assert.equal(gateAs('PowerShell', 'az --%,vm list & rd /s /q C:\\work'), 'recursive-delete');
+  assert.deepEqual(argv('git log --%,x')[0], ['git', 'log', '--%', ',x']);
+  assert.deepEqual(argv('git log a--%,x')[0], ['git', 'log', 'a--%,x']);
   assert.deepEqual(argv('Write-Output @"\u3000\nabc\n"@\ngit push -f'), [['write-output', 'abc'], ['git', 'push', '-f']]);
   // a character that is no whitespace to it (U+200B, U+180E) leaves the header unended: no here-string, as before
   assert.equal(gateAs('PowerShell', 'Write-Output @"\u200b\ngit push -f\n"@'), null);

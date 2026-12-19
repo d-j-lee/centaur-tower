@@ -595,24 +595,17 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
         // `<`, `>`, `&`, `|` or `^` the Legacy line holds outside its quotes is cmd's (`az group delete>out.txt` redirects, `az 'a&b'`
         // runs b). That line is the name, the values before a `--%` as Legacy writes them — but for an expression's, which is no text
         // on the line (exprs) — and the text behind it as written (more.shim): where a value or that text holds one, the line is read as
-        // cmd reads it too, at the same hop (ONE), held like the other. Whether the program's status reaches the end of that line is
-        // kept for analyzeCommand (SHIMS): if cmd's reading of it masks a check, the check is masked.
+        // cmd reads it too, at the same hop (ONE), held like the other. Whether a check's status reaches the end is not read there:
+        // the line does not say whether a batch file runs, and a filter's `|` (`dotnet test --filter "A|B"`) would mask ordinary runs.
         const name = seg.argv[0] ?? '';
         if (ps && !cmd && hops < MAX_HOPS && !PS_OWN.has(name) && !/^[?%]$/.test(name) && !verbNoun(name) && !PS_STATEMENT.test(name)) {
           const stop = seg.argv.indexOf('--%');                                // the words behind a `--%` are the program's already
           const values = stop > 0 ? seg.argv.slice(1, stop) : seg.argv.slice(1);
           const other = (text, asCmd, beside = false) => {
             const was = out.length;
-            const inner = notes ? { up: own, at: null } : own;
-            read(text, false, hops + 1, true, out, inner, notes, '', LINES.get(seg), true, asCmd, beside);
+            read(text, false, hops + 1, true, out, notes ? { up: own, at: null } : own, notes, '', LINES.get(seg), true, asCmd, beside);
             const held = seen(seg).holds;
             for (let k = was; k < out.length; k += 1) { ONE.add(out[k]); held.push(out[k]); }
-            // … the reading's own commands, without what each holds or hands on: those stand in the shell it runs in
-            if (asCmd && notes && out.length > was) {
-              const list = out.slice(was).filter((s, k) => notes.shells[was + k] === inner);
-              const lists = SHIMS.get(seg);
-              if (list.length) { if (lists) lists.push(list); else SHIMS.set(seg, [list]); }
-            }
           };
           const exprs = SEEN.get(seg)?.exprs ?? NONE;
           const texts = exprs.size ? values.filter((w, k) => !exprs.has(k + 1)) : values;
@@ -658,7 +651,8 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
       runs.lastIndex = i;
       const run = runs.exec(src);
       if (run) {
-        plain(run[0]);
+        // PowerShell ends `--%` at a `,` too (PS_TOKEN_ENDS), where its text begins (`--%,echo a & …`, the 7.4.6 parser)
+        plain(ps && !open && run[0].startsWith('--%,') ? '--%' : run[0]);
         if (ps && word === '--%' && bare && args.length && !skip && src.slice(i - 3, i) === '--%' && (i >= n || PS_TOKEN_ENDS.test(src[i]))) verbatim();
         continue;
       }
@@ -1078,10 +1072,6 @@ export const readAs = (seg) => READ_AS.get(seg) ?? 'posix';
  * every reading — and a line with a divergent span masks its check (analyzeCommand).
  */
 const ONE = new WeakSet();
-/** For a native PowerShell command, the commands of each reading of its line as a batch shim's cmd reads it (flush), its own first: analyzeCommand reads whether its status reaches the end there. */
-const SHIMS = new WeakMap();
-/** Whether a list of commands, the first one's status to be reported, ends on another's: anything but `&&` after it, or `&` at its end. */
-const masks = (list) => list.slice(0, -1).some((s) => s.sep !== '&&') || list.at(-1).sep === '&';
 /** The words written before the command that argv leaves out — assignments, launchers and their options (`Q=… sudo -u x`) —, quoting removed. */
 export const stepped = (seg) => SEEN.get(seg)?.stepped ?? [];
 /**
@@ -3790,8 +3780,7 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
   read(line, ps, 0, false, segments, shell, notes);
   // What runs inside an argument (`echo $(npm test)`, a function body) is not what the command's exit status reports. What one
   // reading alone runs is no check and no push (ONE) — but whether a check's status reaches the end is read over every reading:
-  // if any masks it, it is masked (`npm test && git --% log && x; exit 0`: in PowerShell 7 `exit 0` is a statement of its own), and a batch
-  // shim's cmd reading of the check's own line too (SHIMS: `mvn test '&' echo done`).
+  // if any masks it, it is masked (`npm test && git --% log && x; exit 0`: in PowerShell 7 `exit 0` is a statement of its own).
   // A line with a divergent span (a --% text PowerShell 7 ends at && and 5.1 hands on whole) masks its check: which of the two
   // lines ran, and so what its exit status says, cannot be told.
   const every = segments.filter((s) => !s.sub);
@@ -3815,7 +3804,6 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
     // A setsid that does not wait may exit 0 at once and leave the check running, as `&` would; a trap's handler may exit with a status of its own.
     masked = every.slice(from, -1).some((s) => (s.sep === '|' ? !pipefail : s.sep !== '&&')) || every.at(-1).sep === '&' || notes.detached.has(top[at]) || (!ps && trapped(segments, top[at], functions))
       || top.some((s, i) => kinds[i] === category && !reported(s))                // a check of the line's kind whose failure its exit status does not carry
-      || top.some((s, i) => kinds[i] === category && SHIMS.get(s)?.some(masks))   // … or whose line a batch shim's cmd ends on another command (`mvn test '&' echo done`)
       || notes.diverges;
     checked = last;
     while (top[last].sep === '|' && last + 1 < top.length) last += 1;      // what the check is piped into runs beside it
