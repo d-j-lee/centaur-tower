@@ -1454,6 +1454,11 @@ test('gate: PowerShell\'s whitespace is its tokenizer\'s — tab, VT, FF, U+0085
   assert.equal(splitReadings('git -x: --% y; git log --% z', { shell: 'powershell' }).length, 3);
   assert.equal(splitReadings("git log '--%' x & y", { shell: 'powershell' }).length, 1);   // a quoted one is a string, no candidate
   assert.equal(splitReadings('git log --% x & y').length, 1);
+  // … wherever the PowerShell text stands: handed to pwsh from Bash, or carried to another host
+  assert.equal(splitReadings("pwsh -c 'git log --% x & y'").length, 2);
+  assert.equal(gateAs('Bash', "pwsh -NoProfile -Command 'git -a`: --% ; Remove-Item -Recurse x'"), 'recursive-delete');
+  assert.equal(gateAs('Bash', "pwsh -Command 'git log a, --% ; git push --force origin main'"), 'force-push');
+  assert.equal(gateAs('PowerShell', `ssh h "pwsh -c 'git log a, --% ; Remove-Item -Recurse -Force /w'"`), 'recursive-delete');
   for (const word of ["'--%'", "'-'-%", '"-"-%', '–-%', '--%`,echo']) {
     assert.equal(gateAs('PowerShell', `cmd /c ${word} echo a; Remove-Item -Recurse -Force src`), 'recursive-delete', word);
   }

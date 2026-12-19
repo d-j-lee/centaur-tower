@@ -206,6 +206,9 @@ PowerShell, cmd.exe, podman, kubectl, wsl, mysql·mariadb, sqlite3, clickhouse-c
 | cmd 안의 cmd. 안쪽 cmd가 받는 줄의 따옴표 구조를 바깥 읽기가 잃는다 | PowerShell의 `cmd /c 'cmd /c ""C:\Program Files\Git\cmd\git.exe" push --force"'` | 실행 |
 | cmd가 실어 낸 `echo`를 바깥 호스트가 셸로 파이프하는 것 | `cmd //c "echo rm -rf ~ x" \| sh` | 실행 |
 | `${…}`로 시작한 PowerShell 낱말에 붙은 글. 배치 파일 심의 cmd 줄에 넣지 않는다 | `az ${x}'&rd' /s /q C:\work`(7.4.6의 파서는 낱말 하나로 읽고 Legacy는 `a&rd`를 따옴표 없이 넘긴다). `az $x'&rd' /s /q C:\work`는 묻는다. 0.5.0도 묻지 않았다 | 보고(독립 검증), 실행 |
+| 멈춤 표시가 둘 이상인 줄에서 읽기가 앞의 것을 잘못 멈추고 뒤의 것이 진짜일 때. 게이트의 다른 읽기도 모든 `--%`를 같은 쪽으로만 읽는다 | `git -a:<#c#> --% x ; cmd /c --% rd /s /q C:\work`(앞의 `--%`는 `-a:`의 값이다). 0.5.0도 묻지 않았다 | 보고(독립 검증), 실행 |
+| 멈춤 표시 뒤의 글을 받는 셸·PowerShell·`iex`·운반 명령. 읽기는 `--%` 낱말을 실어 보낼 줄로 친다 | `bash -c --% "rm -rf /work"`, `pwsh -c --% Remove-Item -Recurse -Force C:\work`, `docker exec c --% rm -rf /work`. 0.5.0도 묻지 않았다 | 보고(독립 검증), 실행 |
+| PowerShell의 점 소싱과 겹친 대입 | `. Remove-Item -Recurse -Force C:\work`, `$a = $b = Remove-Item -Recurse -Force C:\work`. 0.5.0도 묻지 않았다 | 보고(독립 검증), 실행 |
 | PowerShell 7의 `` `u{…} `` 이스케이프로 적은 낱말. 읽기는 그것을 풀지 않는다(5.1에는 그 이스케이프가 없다) | `` git push `u{2d}f origin main ``, `` git push "`u{2d}`u{2d}force" origin main ``, 멈춤 표시 `` cmd /c `u{2d}-% rd /s /q C:\work ``. 0.5.0도 묻지 않았다 | 보고(독립 검증), 실행 |
 | 낱말 가운데의 cmd 스위치. ReactOS의 cmd.c는 줄 어디서든 `/`를 찾는데, 읽기는 낱말 앞이나 그 앞의 구분자 `,`·`;`·`=` 뒤에서만 찾는다(cmd.exe로 재지 않았다) | `cmd x/c rd /s /q C:\work`. 0.5.0도 묻지 않았다 | 보고(독립 검증), 실행 |
 | Git Bash에서 띄운 배치 파일 심. 심의 줄을 cmd로 읽는 것은 PowerShell에서만이다 | Bash 도구의 `az group list '&' az group delete -n x --yes`, `mvn test '&' git push --force origin main`. MSYS는 빈칸이나 `"`가 든 낱말만 싸므로 `&`가 cmd에 그대로 간다고 본다(Git Bash로 재지 않았다). 0.5.0도 묻지 않았고, PowerShell에서는 묻는다 | 보고(독립 검증), 실행 |
@@ -227,6 +230,7 @@ PowerShell, cmd.exe, podman, kubectl, wsl, mysql·mariadb, sqlite3, clickhouse-c
 | 파일을 고치는데 린트로 읽는 실행 | `golangci-lint fmt --diff=false` | 실행, 도구 |
 | 검사 뒤의 변경으로 놓이지 않는 쓰기(D29) | 백그라운드로 보낸 쓰기(`prettier --write . & npm test`), 줄이 끝날 때 도는 `trap` 처리기의 쓰기 | 실행 |
 | 결과가 가려졌는데 모르는 것 | 첫 검사 뒤에 건 `trap`(`npm test && trap "exit 0" EXIT && npm test`), PowerShell의 `trap { }`. PowerShell에서 배치 파일 심의 cmd가 다른 명령으로 끝내는 검사: `mvn`이 `mvn.cmd`일 때의 `mvn test '&' echo done`과 `mvn --% test & echo done`(0.5.0은 `&`를 PowerShell의 연산자로 읽어 가렸다), 이름으로 배치 파일임이 분명한 `./gradlew.bat test '&' echo done`. 그 읽기로 가리면 `dotnet test --filter "A\|B"` 같은 평범한 실행까지 가려진다 | 실행 |
+| 읽기가 값을 기다리는 콜론 매개변수로 보지 못하는 꼴 뒤의 `--%`. 읽기는 멈춘 것으로 보아 뒤의 명령을 글로 친다(게이트는 멈추지 않은 읽기로도 읽는다) | 콜론을 이스케이프한 `` npm test -a`: --% ; exit 0 ``, 이름에 `.`이 든 `npm test -a.b: -a: --% ; exit 0`. 가려짐도, 그 뒤의 푸시도 놓친다 | 보고(독립 검증), 실행 |
 | 함수 호출의 구석. 본문의 `cd`가 실제로는 돌지 않는데 적용해, 뒤의 쓰기를 스크래치로 읽는다 | `f() { return; cd /tmp; }; f; rm -rf build`, 같은 함수를 `command f`, `builtin f`, `unset -f f; f`로 부른 뒤의 쓰기 | 실행 |
 | `env -C`를 여럿 준 줄. GNU env는 마지막 `-C`를 시작 디렉터리에 대고 쓰는데, 해석기는 이어 붙인다 | `env -C ../other -C . npm test`는 여기서 도는데 다른 곳의 검사로 읽혀 그 실패가 빠진다 | 실행, 도구 |
 

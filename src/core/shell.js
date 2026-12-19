@@ -203,14 +203,14 @@ export function splitCommand(command, opts = {}) {
 const STOPS = { mode: '', seen: 0, stopped: 0 };
 const SAW_STOP = new WeakMap();
 /**
- * The readings of a line the gate checks: splitCommand's, and — for a PowerShell line that holds a word whose value is `--%` —
+ * The readings of a line the gate checks: splitCommand's, and — for a line whose PowerShell text holds a word whose value is `--%` —
  * the line read as if no such word stopped parsing and as if every one did (D102). Whether PowerShell stops there turns on
  * context the reader may model wrong (a colon parameter waiting for its value, a line continuation inside the token, a quoted
  * word); the gate asks if any reading asks. What the line is evidence of is read once, by the reader's own decision.
  */
 export function splitReadings(command, opts = {}) {
   const main = splitCommand(command, opts);
-  const met = opts?.shell === 'powershell' ? SAW_STOP.get(main) : null;
+  const met = SAW_STOP.get(main);                                           // PowerShell's words only, nested ones too (`pwsh -c '…'` from Bash, a carrier)
   if (!met) return [main];
   const readings = [main];
   if (met.stopped > 0) readings.push(splitCommand(command, { ...opts, stop: 'never' }));             // … unless it is that reading already
