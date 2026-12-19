@@ -1,6 +1,6 @@
 // doctor's status line lines beside "Status line path": an entry of centaur's that re-runs more often than the snippet's
-// 10 s ("Status line refresh"), and an entry that runs centaur from a folder of another version than doctor's own
-// ("Status line version"). Read from the settings doctor already reads (each root's settings.json, and with
+// 10 s ("Status line refresh"), an entry that runs centaur from a folder of another version than doctor's own
+// ("Status line version"), and one whose bin/centaur.js is not there outside the plugin cache ("Status line path"). Read from the settings doctor already reads (each root's settings.json, and with
 // --integrations the other files); warnings only, never doctor's exit code. Centaur never edits settings.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -55,6 +55,34 @@ test('statusLineVersion: a warning when the entry runs centaur from a folder who
   assert.equal(statusLineVersion([entry(`node "$HOME/centaur tower/bin/centaur.js" statusline`)], { mine: '0.5.3', home }).length, 1, '$HOME');
 });
 
+test('statusLineVersion: a warning when the entry runs centaur from a bin/centaur.js that is not there — a release folder deleted after the next one was unzipped — and none for a path in the plugin cache, which "Status line path" of staleStatusLines judges', () => {
+  const gone = path.join(tmpDir('centaur-sl-gone-'), 'centaur-tower-0.5.2');   // never made
+  const said = statusLineVersion([entry(`node '${bin(gone)}' statusline --rows 2`)], { mine: '0.5.3' });
+  assert.equal(said.length, 1, JSON.stringify(said));
+  assert.equal(said[0].level, 'warn');
+  assert.equal(said[0].name, 'Status line path');
+  for (const part of [FILE, bin(gone)]) assert.ok(said[0].detail.replace(/\\/g, '/').includes(part), `${part}: ${said[0].detail}`);
+  assert.match(said[0].detail, /not there/);
+  assert.match(said[0].detail, /centaur statusline --setup/);
+  assert.deepEqual(statusLineVersion([entry(`node '${bin(gone)}' statusline`)], { mine: null }).map((c) => c.name), ['Status line path'], 'whatever doctor\'s own version');
+  // The folder is there and its bin/centaur.js is not.
+  const half = folder('0.5.3');
+  fs.rmSync(path.join(half, 'bin', 'centaur.js'));
+  assert.deepEqual(statusLineVersion([entry(`node '${bin(half)}' statusline`)], { mine: '0.5.3' }).map((c) => c.name), ['Status line path']);
+  // `~` and $HOME name the home given.
+  const home = path.dirname(gone);
+  assert.equal(statusLineVersion([entry('node ~/centaur-tower-0.5.2/bin/centaur.js statusline')], { mine: '0.5.3', home }).length, 1, '~');
+  // A path in Claude Code's plugin cache, under the default root or the one CLAUDE_CODE_PLUGIN_CACHE_DIR names: said there, not twice.
+  const cached = path.join(tmpDir('centaur-sl-cache-'), '.claude', 'plugins', 'cache', 'centaur-tower', 'centaur', '0.5.2');
+  assert.deepEqual(statusLineVersion([entry(`node '${bin(cached)}' statusline`)], { mine: '0.5.3' }), [], 'in the plugin cache');
+  const root = tmpDir('centaur-sl-root-');
+  const inRoot = path.join(root, 'cache', 'centaur-tower', 'centaur', '0.5.2');
+  assert.deepEqual(statusLineVersion([entry(`node '${bin(inRoot)}' statusline`)], { mine: '0.5.3', cacheRoot: root }), [], 'in CLAUDE_CODE_PLUGIN_CACHE_DIR\'s cache');
+  // A path the shell would find relative to where the line runs, or not as written: not judged here.
+  assert.deepEqual(statusLineVersion([entry('node centaur-tower-0.5.2/bin/centaur.js statusline')], { mine: '0.5.3' }), [], 'relative');
+  assert.deepEqual(statusLineVersion([entry('node "$CENTAUR_DIR/bin/centaur.js" statusline')], { mine: '0.5.3' }), [], 'a variable');
+});
+
 /** doctor --json over a root whose settings.json holds `settings`: its exit code and its checks. */
 async function doctorWith(settings) {
   const root = tmpDir('centaur-claude-');
@@ -86,4 +114,14 @@ test('doctor warns in "Status line refresh" for the 0.5.2 snippet\'s refreshInte
   assert.equal(said.length, 1, JSON.stringify(version.checks));
   assert.ok(said[0].detail.includes('0.0.1') && said[0].detail.includes(packageVersion()), said[0].detail);
   assert.equal(version.code, quiet.code);
+});
+
+test('doctor warns in "Status line path" for an entry whose bin/centaur.js is gone with its release folder — not "ok", and never in its exit code', async () => {
+  const quiet = await doctorWith(null);
+  const gone = path.join(tmpDir('centaur-sl-gone-'), 'centaur-tower-0.5.2');
+  const r = await doctorWith({ statusLine: { type: 'command', command: `node '${bin(gone)}' statusline`, refreshInterval: 10 } });
+  const said = r.checks.filter((c) => c.name.startsWith('Status line'));
+  assert.deepEqual(said.map((c) => [c.level, c.name]), [['warn', 'Status line path']], JSON.stringify(r.checks));
+  assert.ok(said[0].detail.replace(/\\/g, '/').includes(bin(gone)), said[0].detail);
+  assert.equal(r.code, quiet.code, 'the exit code is the same as without it');
 });
