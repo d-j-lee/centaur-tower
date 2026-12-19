@@ -1,7 +1,8 @@
 // The hook's side of a stop (D85, C3, C17): while the tower runs it asks at every point, whatever the session's inbox
 // says, and when a stop is live it answers that event's documented stop (hooks.md, document grade): a tool call denied
-// and the turn ended, a permission check denied with interrupt, a tool batch or a Stop ended. It never fails the
-// session (CLAUDE.md rule 4): a slow or broken tower is no stop, and an error inside exits 0.
+// and the turn ended, a permission check denied with interrupt, a Stop ended. It never fails the session (CLAUDE.md
+// rule 4): a slow or broken tower is no stop, and an error inside exits 0. PostToolBatch is no longer registered
+// (D_NEW_hooks): a hook that is still handed it records it and does nothing else.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -66,7 +67,7 @@ const preStop = { continue: false, stopReason: STOP_REASON, hookSpecificOutput: 
 const permStop = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: STOP_DENY, interrupt: true } } };
 const turnStop = { continue: false, stopReason: STOP_REASON };
 
-test('a live stop: each event answers its own documented stop — a tool call (shell, agent, question, a gated command), a permission check, a tool batch (main and subagent), the turn\'s end', async (t) => {
+test('a live stop: each event answers its own documented stop — a tool call (shell, agent, question, a gated command; main and subagent), a permission check, the turn\'s end', async (t) => {
   const e = await towerEnv(t, { config: { gate: { extraRules: [{ id: 'agent-spawn', tool: 'Agent', pattern: '.' }] } } });
   e.desk.armStop(SID, { by: '페이지' });
   const cases = [
@@ -75,14 +76,13 @@ test('a live stop: each event answers its own documented stop — a tool call (s
     [{ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: 't3', tool_input: { description: '배포', prompt: 'x', subagent_type: 'general-purpose' } }, preStop],
     [{ hook_event_name: 'PreToolUse', tool_name: 'AskUserQuestion', tool_use_id: 't4', tool_input: { questions: [] } }, preStop],
     [{ hook_event_name: 'PermissionRequest', tool_name: 'Write', tool_input: { file_path: '/work/app/a.js' } }, permStop],
-    [{ hook_event_name: 'PostToolBatch', tool_calls: [] }, turnStop],
-    [{ hook_event_name: 'PostToolBatch', agent_id: 'a1b2', tool_calls: [] }, turnStop],
+    [{ hook_event_name: 'PreToolUse', agent_id: 'a1b2', tool_name: 'Bash', tool_use_id: 't5', tool_input: { command: 'npm test' } }, preStop],
     [{ hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: '끝났습니다.' }, turnStop],
   ];
   for (const [input, want] of cases) assert.deepEqual(await e.run(input), want, `${input.hook_event_name} ${input.tool_name ?? input.agent_id ?? ''}`);
   assert.equal(e.desk.pendingApprovals().length + e.desk.recentApprovals(Infinity).length, 0, 'nothing was filed for the human: the stop came first');
   const stopped = events(e.state).filter((x) => x.event === 'Stopped');
-  assert.deepEqual(stopped.map((x) => [x.via, x.agent_id]), [['PreToolUse', undefined], ['PreToolUse', undefined], ['PreToolUse', undefined], ['PreToolUse', undefined], ['PermissionRequest', undefined], ['PostToolBatch', undefined], ['PostToolBatch', 'a1b2'], ['Stop', undefined]], 'a Stopped line for each, the tower\'s own (D86)');
+  assert.deepEqual(stopped.map((x) => [x.via, x.agent_id]), [['PreToolUse', undefined], ['PreToolUse', undefined], ['PreToolUse', undefined], ['PreToolUse', undefined], ['PermissionRequest', undefined], ['PreToolUse', 'a1b2'], ['Stop', undefined]], 'a Stopped line for each, the tower\'s own (D86)');
   assert.deepEqual([e.desk.stopOf(SID).appliedVia, e.desk.stopOf(SID).agentHits, e.desk.stopOf(SID).status, e.desk.stopOf(SID).endedBy], ['PreToolUse', 1, 'ended', 'stop']);
 });
 
@@ -104,8 +104,7 @@ test('the hook asks at every point while the tower runs, whatever the inbox says
   const inputs = [
     { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: 'npm test' } },
     { hook_event_name: 'PermissionRequest', tool_name: 'Write', tool_input: {} },
-    { hook_event_name: 'PostToolBatch', tool_calls: [] },
-    { hook_event_name: 'PostToolBatch', agent_id: 'a1', tool_calls: [] },
+    { hook_event_name: 'PreToolUse', agent_id: 'a1', tool_name: 'Bash', tool_use_id: 't2', tool_input: { command: 'npm test' } },
     { hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: '끝' },
     { hook_event_name: 'UserPromptSubmit', prompt: 'x' },
     { hook_event_name: 'StopFailure', error: 'rate_limit' },
@@ -116,8 +115,7 @@ test('the hook asks at every point while the tower runs, whatever the inbox says
   assert.deepEqual(asked, [
     ['PreToolUse', null, true, null],
     ['PermissionRequest', null, true, null],
-    ['PostToolBatch', null, true, null],
-    ['PostToolBatch', 'a1', true, null],
+    ['PreToolUse', 'a1', true, null],
     ['Stop', null, true, 'stop'],
     ['UserPromptSubmit', null, true, 'prompt'],
     ['StopFailure', null, false, 'stopFailure'],
@@ -137,7 +135,6 @@ test('with no tower running nothing is asked, and nothing stops', async () => {
   for (const input of [
     { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: 'npm test' } },
     { hook_event_name: 'PermissionRequest', tool_name: 'Write', tool_input: {} },
-    { hook_event_name: 'PostToolBatch', tool_calls: [] },
     { hook_event_name: 'Stop', stop_hook_active: false },
   ]) assert.equal(await run(input), null, input.hook_event_name);
   assert.ok(!events(state).some((x) => x.event === 'Stopped'));
@@ -147,13 +144,13 @@ test('a tower that does not answer in time is no stop: the request is cut off, n
   let held = 0;
   let cut = 0;
   const f = await fakeTower(t, (url, body, req) => { held += 1; req.socket.on('close', () => { cut += 1; }); return undefined; });
-  assert.equal(await f.run({ hook_event_name: 'PostToolBatch', tool_calls: [] }), null);
+  assert.equal(await f.run({ hook_event_name: 'PermissionRequest', tool_name: 'Write', tool_input: {} }), null);
   assert.equal(await f.run({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: 'npm test' } }), null);
   await new Promise((r) => setTimeout(r, 50));
   assert.deepEqual([held, cut], [2, 2], 'both requests were cut off by the hook, not answered');
   // And one that answers with an error or with nonsense.
   const g = await fakeTower(t, () => ({ control: 'stop' }));
-  assert.equal(await g.run({ hook_event_name: 'PostToolBatch', tool_calls: [] }), null);
+  assert.equal(await g.run({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: 'npm test' } }), null);
   const h = await fakeTower(t, () => ({ control: { stop: 'yes' } }));
   assert.equal(await h.run({ hook_event_name: 'PermissionRequest', tool_name: 'Write', tool_input: {} }), null, 'a stop that is not a record is none');
 });
@@ -196,28 +193,59 @@ test('Stop carries the stop_hook_active flag and the last message\'s key — the
   assert.deepEqual(g.asked[0].body.want, { control: true, directives: false, turnEnd: false });
 });
 
-test('PostToolBatch notes how long the stop check took (ctl, whole ms) and that it stopped; telemetry words are checked (rule 7)', async (t) => {
-  const f = await fakeTower(t, (url, body) => (body.via === 'PostToolBatch' && body.agentId ? STOP : NONE));
-  await f.run({ hook_event_name: 'PostToolBatch', tool_calls: [{ tool_use_id: 't1' }] });
-  await f.run({ hook_event_name: 'PostToolBatch', agent_id: 'a1', tool_calls: [] });
-  await f.run({ hook_event_name: 'Notification', notification_type: 'elicitation_dialog' });
-  await f.run({ hook_event_name: 'Notification', notification_type: 'needs your OK: rm -rf /' });
-  const log = events(f.state);
-  const batches = log.filter((x) => x.event === 'PostToolBatch');
-  assert.ok(batches.every((x) => Number.isInteger(x.ctl) && x.ctl >= 0), JSON.stringify(batches));
-  assert.deepEqual(batches.map((x) => [x.stopped ?? false, x.tool_use_ids]), [[false, ['t1']], [true, []]]);
-  assert.deepEqual(log.filter((x) => x.event === 'Notification').map((x) => x.notification_type), ['elicitation_dialog', null]);
-  const none = new State(tmpDir('centaur-home-'));
-  await handleHook({ session_id: SID, hook_event_name: 'PostToolBatch', tool_calls: [] }, { state: none });
-  assert.equal(events(none)[0].ctl, undefined, 'no tower: nothing was checked');
+test('PostToolBatch, which 0.5.3 does not register, is telemetry only: the tower is asked nothing, nothing is said, no tool ids are kept (D_NEW_hooks)', async (t) => {
+  const f = await fakeTower(t, () => STOP);
+  f.state.setInbox(SID, { pending: 2, turnEnd: 1 });
+  assert.equal(await f.run({ hook_event_name: 'PostToolBatch', tool_calls: [{ tool_use_id: 't1' }] }), null);
+  assert.equal(await f.run({ hook_event_name: 'PostToolBatch', agent_id: 'a1', tool_calls: [{ tool_use_id: 't2' }] }), null);
+  assert.equal(f.asked.length, 0, 'not a stop point any more, nor a claim point');
+  assert.deepEqual(events(f.state).map(({ ts, ...x }) => x), [{ event: 'PostToolBatch' }, { event: 'PostToolBatch', agent_id: 'a1' }]);
+  assert.ok(!events(f.state).some((x) => x.event === 'Stopped'));
 });
 
-test('a mid-turn directive still goes after a tool batch with the stop check in the same request; a subagent never gets one', async (t) => {
+test('Notification telemetry keeps the type as a plain word only (rule 7)', async (t) => {
+  const f = await fakeTower(t, () => NONE);
+  await f.run({ hook_event_name: 'Notification', notification_type: 'elicitation_dialog' });
+  await f.run({ hook_event_name: 'Notification', notification_type: 'needs your OK: rm -rf /' });
+  assert.deepEqual(events(f.state).filter((x) => x.event === 'Notification').map((x) => x.notification_type), ['elicitation_dialog', null]);
+});
+
+test('a mid-turn directive goes at a main-session tool call that passes, with the stop check in the same request; a subagent never gets one', async (t) => {
   const e = await towerEnv(t);
   const d = e.desk.queueDirective(SID, '테스트부터 돌려줘');
-  assert.equal(await e.run({ hook_event_name: 'PostToolBatch', agent_id: 'sub1', tool_calls: [] }), null);
-  const out = await e.run({ hook_event_name: 'PostToolBatch', tool_calls: [] });
+  const call = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npm test' } };
+  assert.equal(await e.run({ ...call, agent_id: 'sub1', tool_use_id: 't1' }), null);
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'pending', 'a subagent takes nothing');
+  const out = await e.run({ ...call, tool_use_id: 't2' });
+  assert.deepEqual(Object.keys(out), ['hookSpecificOutput']);
+  assert.deepEqual(Object.keys(out.hookSpecificOutput).sort(), ['additionalContext', 'hookEventName']);
+  assert.equal(out.hookSpecificOutput.hookEventName, 'PreToolUse');
   assert.ok(out.hookSpecificOutput.additionalContext.includes(`[centaur:directive:${d.id}]`));
+  assert.deepEqual([e.desk.getDirective(SID, d.id).status, e.desk.getDirective(SID, d.id).via], ['claimed', 'PreToolUse']);
+});
+
+test('the passing path asks for directives only for the main session, only with items waiting and directives.midTurn on — and a stop wins over items handed with it', async (t) => {
+  const items = { ...NONE, directives: [{ id: 'x1', text: '테스트부터' }] };
+  const call = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: 'npm test' } };
+  const f = await fakeTower(t, () => items);
+  f.state.setInbox(SID, { pending: 1, turnEnd: 0 });
+  const out = await f.run(call);
+  assert.deepEqual([f.asked[0].body.via, f.asked[0].body.want], ['PreToolUse', { control: true, directives: true }]);
+  assert.equal(out.hookSpecificOutput.hookEventName, 'PreToolUse');
+  assert.match(out.hookSpecificOutput.additionalContext, /\[centaur:directive:x1\]\n테스트부터/);
+  assert.equal(await f.run({ ...call, agent_id: 'a1' }), null, 'a subagent says nothing of what any tower hands it');
+  assert.equal(f.asked[1].body.want.directives, false);
+  f.state.setInbox(SID, { pending: 0, turnEnd: 1 });
+  await f.run(call);
+  assert.equal(f.asked[2].body.want.directives, false, 'no now item waiting: the stop check alone (1.5 s)');
+  const off = await fakeTower(t, () => NONE);
+  fs.writeFileSync(off.state.configFile(), JSON.stringify({ directives: { midTurn: false } }));
+  off.state.setInbox(SID, { pending: 1, turnEnd: 0 });
+  await off.run(call);
+  assert.equal(off.asked[0].body.want.directives, false, 'directives.midTurn off');
+  const g = await fakeTower(t, () => ({ ...STOP, directives: [{ id: 'x2', text: '다음' }] }));
+  g.state.setInbox(SID, { pending: 1, turnEnd: 0 });
+  assert.deepEqual(await g.run(call), preStop);
 });
 
 test('the command line: every event exits 0 and prints at most one JSON object, even when the state directory cannot be written (rule 4)', () => {
@@ -226,7 +254,6 @@ test('the command line: every event exits 0 and prints at most one JSON object, 
   for (const input of [
     { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: 'npm test' } },
     { hook_event_name: 'PermissionRequest', tool_name: 'Write', tool_input: {} },
-    { hook_event_name: 'PostToolBatch', tool_calls: [] },
     { hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: '끝' },
     { hook_event_name: 'StopFailure', error: 'server_error' },
     { hook_event_name: 'UserPromptSubmit', prompt: 'x' },
@@ -240,25 +267,26 @@ test('the command line against a tower with a live stop prints the stop and exit
   const e = await towerEnv(t);
   e.desk.armStop(SID, { by: '페이지' });
   const out = await new Promise((resolve) => {
-    const p = spawn(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'hook', 'PostToolBatch'], { env: { ...process.env, CENTAUR_HOME: e.home } });
+    const p = spawn(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'hook', 'PreToolUse'], { env: { ...process.env, CENTAUR_HOME: e.home, WT_SESSION: '' } });
     let text = ''; p.stdout.on('data', (c) => { text += c; });
     p.on('close', (status) => resolve({ status, text }));
-    p.stdin.end(JSON.stringify({ session_id: SID, hook_event_name: 'PostToolBatch', tool_calls: [] }));
+    p.stdin.end(JSON.stringify({ session_id: SID, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: 'npm test' } }));
   });
   assert.equal(out.status, 0);
-  assert.deepEqual(JSON.parse(out.text), turnStop);
+  assert.deepEqual(JSON.parse(out.text), preStop);
 });
 
-test('SessionStart reports a new process — started, resumed or cleared — so that a stop the tower holds ends with the turn it was asked for; a compaction mid-turn reports nothing (review 3)', async (t) => {
+test('SessionStart reports a resume — a session taken up again — so that a stop the tower holds ends with the turn it was asked for; a compaction mid-turn reports nothing (review 3), nor does a source that runs in the background (D_NEW_hooks)', async (t) => {
+  // startup, clear and fork are a session id of their own, so no stop can be waiting for them; and their hook runs in the
+  // background (hooks/hooks.json), so a report could reach the tower after the first prompt and end a stop armed for it.
   const f = await fakeTower(t, () => NONE);
-  for (const source of ['startup', 'resume', 'clear', 'compact']) await f.run({ hook_event_name: 'SessionStart', source });
+  for (const source of ['startup', 'clear', 'fork', 'something new']) {
+    assert.equal(await f.run({ hook_event_name: 'SessionStart', source }), null, source);
+    assert.equal(f.asked.length, 0, `${source}: the tower is asked nothing`);
+  }
+  for (const source of ['resume', 'compact']) await f.run({ hook_event_name: 'SessionStart', source });
   await f.run({ hook_event_name: 'SessionStart', source: 'resume', agent_id: 'a1' });
-  await f.run({ hook_event_name: 'SessionStart', source: 'something new' });
-  assert.deepEqual(f.asked.filter((a) => a.body.ended).map((a) => [a.body.via, a.body.ended]), [
-    ['SessionStart', { by: 'start', source: 'startup' }],
-    ['SessionStart', { by: 'start', source: 'resume' }],
-    ['SessionStart', { by: 'start', source: 'clear' }],
-  ]);
+  assert.deepEqual(f.asked.filter((a) => a.body.ended).map((a) => [a.body.via, a.body.ended]), [['SessionStart', { by: 'start', source: 'resume' }]]);
   // A resume that re-anchors carries the report in the same request.
   const g = await fakeTower(t, () => ({ ...NONE, northStar: { text: '결제 모듈을 리팩터링', source: 'pin', updatedAt: 1 } }));
   fs.writeFileSync(g.state.configFile(), JSON.stringify({ northStar: { onResume: true } }));
@@ -271,7 +299,12 @@ test('SessionStart reports a new process — started, resumed or cleared — so 
   const resumed = await e.run({ hook_event_name: 'SessionStart', source: 'resume' });
   assert.equal(resumed?.continue, undefined, 'a SessionStart is never stopped');
   assert.deepEqual([e.desk.stopOf(SID).status, e.desk.stopOf(SID).endedBy], ['ended', 'start']);
-  assert.equal(await e.run({ hook_event_name: 'PostToolBatch', tool_calls: [] }), null);
+  assert.equal(await e.run({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: 'npm test' } }), null);
+  // A stop armed after a background source started the session is not ended by it.
+  const g2 = await towerEnv(t);
+  g2.desk.armStop(SID, { by: '페이지' });
+  for (const source of ['startup', 'clear', 'fork']) assert.equal(await g2.run({ hook_event_name: 'SessionStart', source }), null, source);
+  assert.equal(g2.desk.stopOf(SID).status, 'armed');
 });
 
 test('a Stop under a continuation asks for a turn-end item: it waits as long as any request for items does, not the stop check\'s 1.5 s (F5)', async (t) => {

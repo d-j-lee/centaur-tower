@@ -438,16 +438,20 @@ test('a stop that denied a waiting request cannot be taken back — the denial h
   assert.deepEqual([plain.body.decision, plain.body.stop, h.desk.stopOf(g.id).status], ['deny', false, 'expired']);
 });
 
-test('/hook/context: no directive is handed out at the points that only ask whether to stop or report a turn\'s end, whatever a hook asks', async (t) => {
+test('/hook/context: no directive is handed out at the points that only ask whether to stop or report a turn\'s end, whatever a hook asks; a tool call takes the now items and never a turn-end item (D_NEW_hooks)', async (t) => {
   const f = working();
   const e = await towerEnv(t, [f]);
   const d = e.desk.queueDirective(f.id, '테스트도 돌려줘');
   const end = e.desk.queueDirective(f.id, '끝나면 문서도', { when: 'turnEnd' });
-  for (const via of ['PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']) {
-    const res = await e.hook('POST', '/hook/context', { sessionId: f.id, via, want: { directives: true, turnEnd: true, control: true }, stopActive: false, endsOnQuestion: false });
+  const ask = (via) => e.hook('POST', '/hook/context', { sessionId: f.id, via, want: { directives: true, turnEnd: true, control: true }, stopActive: false, endsOnQuestion: false });
+  for (const via of ['PermissionRequest', 'StopFailure', 'Interrupt']) {
+    const res = await ask(via);
     assert.deepEqual([res.body.directives, res.body.held], [[], []], via);
   }
   assert.deepEqual([e.desk.getDirective(f.id, d.id).status, e.desk.getDirective(f.id, end.id).status], ['pending', 'pending']);
+  const call = await ask('PreToolUse');
+  assert.deepEqual([call.body.directives.map((x) => x.id), call.body.held], [[d.id], []]);
+  assert.deepEqual([e.desk.getDirective(f.id, d.id).status, e.desk.getDirective(f.id, end.id).status], ['claimed', 'pending']);
 });
 
 test('the turn\'s last answer written and an index tick before its Stop hook asks: the armed stop is still there for the Stop — its first turn-end item held as stopped; with no Stop asking, the rest ends it once it has lasted (C19)', async (t) => {

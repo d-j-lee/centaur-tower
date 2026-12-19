@@ -39,11 +39,15 @@ export function ringApplies(env, policy) {
 }
 
 /**
- * Whether a hook's answer ends the turn (D85): `continue: false` (a tool call, a tool batch's end, a turn's end), or a
- * permission check's denial with interrupt, which reads no `continue` (src/hooks/hook.js stopOutput).
+ * Whether a hook's answer ends the turn (D85): `continue: false` (a tool call, a turn's end), or a permission check's
+ * denial with interrupt, which reads no `continue` (src/hooks/hook.js stopOutput).
  * @param {object|null} answer
  */
 const endsTurn = (answer) => answer?.continue === false || answer?.hookSpecificOutput?.decision?.interrupt === true;
+/** Whether a tool call goes ahead on the hook's answer: no decision (context at most), or an allow. */
+const passes = (answer) => { const d = answer?.hookSpecificOutput?.permissionDecision; return d === undefined || d === 'allow'; };
+/** The SessionEnd reasons at which the hook runs in the background (hooks/hooks.json): Claude Code writes no sequence there. */
+const BACKGROUND_END = new Set(['clear', 'resume']);
 
 /**
  * The ring for one hook event, or null to leave the tab as it is.
@@ -51,9 +55,10 @@ const endsTurn = (answer) => answer?.continue === false || answer?.hookSpecificO
  * @param {object} input what Claude Code passed on stdin
  * @param {Record<string, string|undefined>} env the hook's environment (WT_SESSION, CLAUDE_CODE_REMOTE: ringApplies)
  * @param {{terminal?:{progress?:string}}|null} policy the policy in force (terminal.progress: 'auto' | 'off')
- * @param {object|null} [answer] what the hook answers: a Stop that blocks keeps the session working; one that ends the
- *   turn (endsTurn: the tower's stop at a tool call, a tool batch's end or a permission check, D85) leaves it waiting
- *   for the human
+ * @param {object|null} [answer] what the hook answers: a Stop that blocks keeps the session working, and so does a tool
+ *   call that passes (after a permission prompt the ring says "needs you" until then; a tool batch's end said it up to
+ *   0.5.2, D_NEW_hooks); one that ends the turn (endsTurn: the tower's stop at a tool call or a permission check, D85)
+ *   leaves it waiting for the human
  * @returns {string|null}
  */
 export function sequenceFor(event, input, env, policy, answer = null) {
@@ -64,14 +69,16 @@ export function sequenceFor(event, input, env, policy, answer = null) {
     // An answer that ends the turn clears the ring wherever it is given: whether a Stop follows (and clears it there) is
     // not known (hooks.md does not say), so "working" must not be left on the tab (D85).
     case 'ends': ring = 'clear'; break;
-    case 'UserPromptSubmit': case 'PostToolBatch': ring = 'busy'; break;
+    case 'UserPromptSubmit': ring = 'busy'; break;
+    case 'PreToolUse': ring = passes(answer) ? 'busy' : null; break;
     case 'Stop': ring = answer?.decision === 'block' ? 'busy' : 'clear'; break;
     case 'Notification': {
       const type = input?.notification_type;
       ring = type === 'permission_prompt' || type === 'agent_needs_input' ? 'needs' : type === 'idle_prompt' ? 'clear' : null;
       break;
     }
-    case 'StopFailure': case 'SessionEnd': ring = 'clear'; break;
+    case 'StopFailure': ring = 'clear'; break;
+    case 'SessionEnd': ring = BACKGROUND_END.has(input?.reason) ? null : 'clear'; break;
     default: ring = null;
   }
   const seq = ring ? RING[ring] : null;

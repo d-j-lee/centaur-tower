@@ -35,7 +35,7 @@ async function env(t, { tower = false, config = null } = {}) {
   t.after(() => srv.close());
   const beat = () => state.writeTower({ pid: process.pid, port: srv.server.address().port, watchingAt: desk.watchingAt });
   beat();
-  return { ...out, desk, index, beat, port: srv.server.address().port, transcript: path.join(root, 'projects', encodeCwd('/work/app'), `${SID}.jsonl`) };
+  return { ...out, desk, index, beat, root, f, port: srv.server.address().port, transcript: path.join(root, 'projects', encodeCwd('/work/app'), `${SID}.jsonl`) };
 }
 
 test('every event leaves one telemetry line and never the prompt text', async (t) => {
@@ -79,15 +79,63 @@ test('compaction and resume re-anchor the session', async (t) => {
   assert.match(next.hookSpecificOutput.additionalContext, /결제 모듈을 리팩터링해줘/);
 });
 
-test('a directive reaches the main loop after a tool batch, carrying its marker', async (t) => {
+const npmTest = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npm test' } };
+
+test('a directive reaches the main loop at its next tool call that passes, carrying its marker, as context alone (D_NEW_hooks)', async (t) => {
   const e = await env(t, { tower: true });
   const d = e.desk.queueDirective(SID, '테스트부터 돌려줘');
-  assert.equal(await e.run({ hook_event_name: 'PostToolBatch', agent_id: 'sub1', tool_calls: [] }), null, 'subagents never receive the human\'s directives');
-  const out = await e.run({ hook_event_name: 'PostToolBatch', tool_calls: [{ tool_use_id: 't1', tool_name: 'Read' }] });
+  assert.equal(await e.run({ ...npmTest, agent_id: 'sub1', tool_use_id: 't0' }), null, 'subagents never receive the human\'s directives');
+  const out = await e.run({ ...npmTest, tool_use_id: 't1' });
+  assert.deepEqual(out, { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: out.hookSpecificOutput.additionalContext } }, 'no decision: the call goes on (rule 6)');
   const text = out.hookSpecificOutput.additionalContext;
   assert.ok(text.includes(`[centaur:directive:${d.id}]`) && text.includes('테스트부터 돌려줘'));
-  assert.equal(e.desk.listDirectives(SID)[0].status, 'claimed');
-  assert.equal(await e.run({ hook_event_name: 'PostToolBatch', tool_calls: [] }), null, 'it is handed out once');
+  assert.deepEqual([e.desk.listDirectives(SID)[0].status, e.desk.listDirectives(SID)[0].via], ['claimed', 'PreToolUse']);
+  assert.equal(await e.run({ ...npmTest, tool_use_id: 't2' }), null, 'it is handed out once');
+  // Any call that passes takes them: a subagent's start, an MCP call, a question while answering is off.
+  for (const [i, input] of [
+    { hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { description: 'x', prompt: 'y', subagent_type: 'general-purpose' } },
+    { hook_event_name: 'PreToolUse', tool_name: 'mcp__github__get_me', tool_input: {} },
+    { hook_event_name: 'PreToolUse', tool_name: 'AskUserQuestion', tool_input: { questions: [] } },
+  ].entries()) {
+    const next = e.desk.queueDirective(SID, `그다음 ${i}`);
+    const got = await e.run({ ...input, tool_use_id: `u${i}` });
+    assert.equal(got?.hookSpecificOutput?.permissionDecision, undefined, input.tool_name);
+    assert.ok(got.hookSpecificOutput.additionalContext.includes(`[centaur:directive:${next.id}]`), input.tool_name);
+  }
+});
+
+test('a call the gate asks about takes no directive: a decision never carries context, and the items wait for a call that passes', async (t) => {
+  const e = await env(t, { tower: true });
+  const d = e.desk.queueDirective(SID, '테스트부터 돌려줘');
+  const out = await e.run({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't9', tool_input: { command: 'git push --force origin main' } });
+  assert.equal(out.hookSpecificOutput.permissionDecision, 'ask', 'nobody watches: back to the terminal');
+  assert.equal(out.hookSpecificOutput.additionalContext, undefined);
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'pending');
+  assert.ok((await e.run({ ...npmTest, tool_use_id: 't10' })).hookSpecificOutput.additionalContext.includes(d.id));
+});
+
+test('directives.midTurn off: a tool call takes no directive, and the next prompt does', async (t) => {
+  const e = await env(t, { tower: true, config: { directives: { midTurn: false } } });
+  const d = e.desk.queueDirective(SID, '테스트부터 돌려줘');
+  assert.equal(await e.run({ ...npmTest, tool_use_id: 't1' }), null);
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'pending');
+  const next = await e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'x', transcript_path: e.transcript });
+  assert.ok(next.hookSpecificOutput.additionalContext.includes(d.id));
+});
+
+test('a directive claimed at a tool call is delivered only when its marker shows in the transcript: one that never lands stays claimed (PreToolUse context is documented, not measured)', async (t) => {
+  const e = await env(t, { tower: true });
+  const d = e.desk.queueDirective(SID, '테스트부터 돌려줘');
+  assert.ok((await e.run({ ...npmTest, tool_use_id: 't1' })).hookSpecificOutput.additionalContext.includes(d.id));
+  e.f.tool('Bash', { command: 'npm test' }, { text: 'ok' });
+  writeTree(e.root, [e.f]);
+  await e.index.scan();
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'claimed', 'no marker in the transcript: claimed, never delivered');
+  // The shape a context-giving hook leaves (GROUND-TRUTH §2, measured for PostToolBatch; for PreToolUse inferred).
+  e.f.raw({ type: 'attachment', attachment: { type: 'hook_additional_context', hookEvent: 'PreToolUse', content: [`[centaur:directive:${d.id}]\n테스트부터 돌려줘`] } });
+  writeTree(e.root, [e.f]);
+  await e.index.scan();
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'delivered');
 });
 
 test('a directive waiting when the turn ends keeps the session going', async (t) => {
@@ -372,7 +420,7 @@ const stop = (active, last = '테스트를 모두 통과했습니다.') => ({ ho
 test('the context a hook hands over stays under Claude Code\'s 10,000 characters: many short items, and long ones beside a long north star', async (t) => {
   const e = await deskEnv(t);
   for (let i = 0; i < 50; i += 1) e.desk.queueDirective(SID, String(i % 10).repeat(180));
-  const batch = (await e.run({ hook_event_name: 'PostToolBatch', tool_calls: [] })).hookSpecificOutput.additionalContext;
+  const batch = (await e.run({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command: 'npm test' } })).hookSpecificOutput.additionalContext;
   const given = e.desk.listDirectives(SID).filter((d) => d.status === 'claimed').length;
   assert.ok(batch.length <= 10_000, `${batch.length} characters`);
   assert.ok(given > 1 && given < 50 && batch.split('[centaur:directive:').length - 1 === given, `${given} given`);

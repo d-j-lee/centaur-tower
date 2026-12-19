@@ -28,7 +28,15 @@ test('sequenceFor: the table of event, input, terminal and policy', () => {
   const rows = [
     // event, input, env, policy, answer → ring
     ['UserPromptSubmit', {}, WT, AUTO, null, 'busy'],
-    ['PostToolBatch', {}, WT, AUTO, null, 'busy'],
+    // A main-session tool call that passes says the session works again (after a permission prompt it is "needs" until
+    // then), what a tool batch's end said up to 0.5.2 (D_NEW_hooks). A decision for the terminal or a denial moves nothing.
+    ['PreToolUse', { tool_name: 'Bash' }, WT, AUTO, null, 'busy'],
+    ['PreToolUse', { tool_name: 'Bash' }, WT, AUTO, { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: 'x' } }, 'busy'],
+    ['PreToolUse', { tool_name: 'Bash' }, WT, AUTO, { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'x' } }, 'busy'],
+    ['PreToolUse', { tool_name: 'Bash' }, WT, AUTO, { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'x' } }, null],
+    ['PreToolUse', { tool_name: 'Bash', agent_id: 'a1' }, WT, AUTO, null, null],
+    // PostToolBatch is no longer registered: a hook still handed it moves nothing.
+    ['PostToolBatch', {}, WT, AUTO, null, null],
     ['Stop', {}, WT, AUTO, { decision: 'block', reason: 'x' }, 'busy'],
     ['Stop', {}, WT, AUTO, null, 'clear'],
     ['Stop', { stop_hook_active: true }, WT, AUTO, null, 'clear'],
@@ -38,6 +46,11 @@ test('sequenceFor: the table of event, input, terminal and policy', () => {
     ['Notification', { notification_type: 'auth_success' }, WT, AUTO, null, null],
     ['Notification', {}, WT, AUTO, null, null],
     ['SessionEnd', { reason: 'other' }, WT, AUTO, null, 'clear'],
+    ['SessionEnd', { reason: 'logout' }, WT, AUTO, null, 'clear'],
+    ['SessionEnd', { reason: 'prompt_input_exit' }, WT, AUTO, null, 'clear'],
+    // At /clear and /resume the hook runs in the background (hooks/hooks.json), where Claude Code writes no sequence.
+    ['SessionEnd', { reason: 'clear' }, WT, AUTO, null, null],
+    ['SessionEnd', { reason: 'resume' }, WT, AUTO, null, null],
     // A turn that ended on an API error ends as a turn: the tab stops spinning, as at a Stop.
     ['StopFailure', { error: 'rate_limit' }, WT, AUTO, null, 'clear'],
     ['StopFailure', { error: 'server_error', agent_id: 'a1' }, WT, AUTO, null, null],
@@ -212,6 +225,31 @@ async function towerEnv(t) {
   state.writeTower({ pid: process.pid, port: srv.server.address().port, watchingAt: desk.watchingAt });
   return { home, state, desk };
 }
+
+test('a hook that runs in the background answers nothing: every source and reason hooks.json runs async prints nothing, with a tower, a pinned goal and every reminder on (D_NEW_hooks)', async (t) => {
+  // hooks.md "Run hooks in the background": an async hook's additionalContext and systemMessage reach Claude only on the
+  // next turn and are never shown, its decisions do nothing, and its terminalSequence is not written. So it must have none.
+  const e = await towerEnv(t);
+  fs.writeFileSync(path.join(e.home, 'config.json'), JSON.stringify({ northStar: { everyPrompts: 1, onCompact: true, onResume: true } }));
+  e.desk.setNorthStar(SID, 'API 호환 유지가 최우선');
+  e.desk.queueDirective(SID, '테스트부터 돌려줘');
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks;
+  const field = { SessionStart: 'source', SessionEnd: 'reason' };
+  const listed = { SessionStart: ['startup', 'resume', 'clear', 'compact', 'fork'], SessionEnd: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other'] };
+  const seen = [];
+  for (const [event, groups] of Object.entries(manifest)) {
+    for (const g of groups) {
+      if (!g.hooks.some((h) => h.async === true)) continue;
+      assert.ok(field[event], `${event}: a background group this test knows how to run`);
+      for (const value of listed[event].filter((v) => new RegExp(/^[A-Za-z0-9_|]*$/.test(g.matcher) ? `^(?:${g.matcher})$` : g.matcher).test(v))) {
+        const r = await hook(event, { session_id: SID, hook_event_name: event, cwd: '/work/app', [field[event]]: value }, { CENTAUR_HOME: e.home, ...WT });
+        assert.deepEqual([r.status, r.out], [0, ''], `${event} ${value}: ${r.err}`);
+        seen.push(`${event} ${value}`);
+      }
+    }
+  }
+  assert.deepEqual(seen, ['SessionStart startup', 'SessionStart clear', 'SessionStart fork', 'SessionEnd clear', 'SessionEnd resume']);
+});
 
 test('hook decisions are identical with and without glance.json', async (t) => {
   const e = await towerEnv(t);

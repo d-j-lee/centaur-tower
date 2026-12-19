@@ -16,7 +16,7 @@
 // queues a directive. Then it runs that checkout's real hooks (`bin/centaur.js hook <Event>`):
 //   PreToolUse with `git push --force origin main`  → right: a request appears in the tower; it is
 //       denied there and the hook answers "deny" · wrong: the hook answers "ask … could not be reached"
-//   PostToolBatch                                   → right: the directive is handed over (its
+//   PostToolBatch (PreToolUse that passes on 0.5.3+) → right: the directive is handed over (its
 //       [centaur:directive:<id>] marker is in the hook's output) · wrong: nothing printed
 //   Stop, with a second directive queued            → right: {"decision":"block"} carrying it · wrong: nothing
 //
@@ -54,6 +54,17 @@ import { spawn } from 'node:child_process';
 
 const EXIT = { FIXED: 0, OPEN: 1, UNDECIDED: 2, PARTIAL: 3 };
 const root = path.resolve(process.argv[2] ?? '.');
+/**
+ * The checkout's own mid-turn hook point for directives, as its hooks.json registers it: the end of a tool batch on
+ * checkouts that register PostToolBatch (up to 0.5.2), else a tool call the gate lets pass (0.5.3 on).
+ */
+const midTurnHook = () => {
+  let events = [];
+  try { events = Object.keys(JSON.parse(fs.readFileSync(path.join(root, 'hooks', 'hooks.json'), 'utf8')).hooks ?? {}); } catch { /* read as a checkout without it */ }
+  return events.includes('PostToolBatch') || !events.length
+    ? ['PostToolBatch', { tool_calls: [{ tool_use_id: 'toolu_ledger_mid', tool_name: 'Bash' }] }]
+    : ['PreToolUse', { tool_name: 'Bash', tool_use_id: 'toolu_ledger_mid', tool_input: { command: 'npm test' } }];
+};
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-'));
 const claudeDir = path.join(tmp, 'claude');
 const SID = '0000b012-0000-4000-8000-000000000001';
@@ -198,9 +209,9 @@ async function scenario(name, hostArg, address) {
       : answer?.permissionDecision === 'ask' ? `ask in the terminal (${reason.slice(0, 80)})`
         : answer ? `${answer.permissionDecision ?? '?'} (${reason.slice(0, 80)})` : 'nothing printed';
 
-    // 2 — a directive, picked up after a tool batch
+    // 2 — a directive, picked up at the checkout's mid-turn hook point (after a tool batch, or at a tool call that passes)
     const first = await queue('Ledger directive one: stop after this step and report.');
-    const batch = await hook('PostToolBatch', { tool_calls: [{ tool_use_id: 'toolu_ledger_12b', tool_name: 'Bash' }] }).closed;
+    const batch = await hook(...midTurnHook()).closed;
     const batchOk = batch.out.includes(`[centaur:directive:${first}]`);
     // 3 — a second one, picked up when the turn stops
     const second = await queue('Ledger directive two: also list what is left.');
@@ -212,10 +223,10 @@ async function scenario(name, hostArg, address) {
 
     const wrong = [];
     if (gate !== 'card') wrong.push(`the force push got ${gate}`);
-    if (!batchOk) wrong.push('PostToolBatch handed over nothing');
+    if (!batchOk) wrong.push(`${midTurnHook()[0]} handed over nothing`);
     if (!stopOk) wrong.push('Stop handed over nothing');
     const out = { bound: onDefault ? 'also answers on 127.0.0.1' : 'does not answer on 127.0.0.1', gate, batch: batchOk, stop: stopOk, statuses, right: wrong.length === 0, wrong };
-    verbose(`[--host ${hostArg ?? '(default)'}] reached at ${origin}, ${out.bound} · gate: ${gate} · PostToolBatch delivers: ${batchOk} · Stop delivers: ${stopOk} · directives in the tower: ${statuses}`);
+    verbose(`[--host ${hostArg ?? '(default)'}] reached at ${origin}, ${out.bound} · gate: ${gate} · ${midTurnHook()[0]} delivers: ${batchOk} · Stop delivers: ${stopOk} · directives in the tower: ${statuses}`);
     return out;
   } finally {
     try { tower.child.kill('SIGTERM'); } catch { /* gone */ }
@@ -253,7 +264,7 @@ async function main() {
 
   // Every address that could be tried counts the same: each is "an address other than 127.0.0.1".
   if (!ran.length) return ['UNDECIDED', `no address other than 127.0.0.1 can be bound on this machine (${skipped.join(', ')}), so a tower started with --host cannot be tried${aside}`];
-  const tell = (c) => `--host ${c.host}: ${c.right ? `a card in the tower (denied there → hook "deny"), PostToolBatch and Stop hand the directives over (in the tower: ${c.statuses})` : `${c.wrong.join(', ')}; directives in the tower: ${c.statuses}`}`;
+  const tell = (c) => `--host ${c.host}: ${c.right ? `a card in the tower (denied there → hook "deny"), ${midTurnHook()[0]} and Stop hand the directives over (in the tower: ${c.statuses})` : `${c.wrong.join(', ')}; directives in the tower: ${c.statuses}`}`;
   const bad = ran.filter((c) => !c.right);
   if (!bad.length) return ['FIXED', `the hooks reach a tower that listens somewhere else than 127.0.0.1 — ${ran.map(tell).join(' | ')}.${left}${aside}`];
   if (bad.length === ran.length) return ['OPEN', `the hooks do not reach a tower started with --host — ${ran.map(tell).join(' | ')}.${left}${aside}`];

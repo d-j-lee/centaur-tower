@@ -346,13 +346,13 @@ test('release: a hold that lifts by itself is not released; release needs the re
   assert.deepEqual([(await s.release(notHeld.id)).status, (await s.release(notHeld.id)).body.code], [409, 'not_held']);
 });
 
-test('hook context: PostToolBatch and UserPromptSubmit never release a turn-end item, and memos and the pool never appear', async () => {
+test('hook context: PreToolUse, PostToolBatch and UserPromptSubmit never release a turn-end item, and memos and the pool never appear', async () => {
   const e = door();
   e.desk.queueDirective(SID, '다음 프롬프트', { when: 'turnEnd' });
   e.desk.memo(SID, '내 메모: 결제 키는 넣지 말 것', { by: '페이지' });
   e.desk.memo('*', '전체 메모', { by: '페이지' });
   e.desk.poolAdd('풀의 초안', { by: '페이지' });
-  for (const via of ['PostToolBatch', 'UserPromptSubmit', 'SessionStart']) {
+  for (const via of ['PreToolUse', 'PostToolBatch', 'UserPromptSubmit', 'SessionStart']) {
     const res = await e.context({ via, want: { directives: true, northStar: true } });
     assert.deepEqual([res.status, res.body.directives, res.body.held], [200, [], []], via);
     assert.ok(!/메모|풀의/.test(JSON.stringify(res.body)), via);
@@ -369,6 +369,28 @@ test('hook context: a now item is never handed out under stop_hook_active, even 
   e.now.t += 1000;
   assert.deepEqual((await e.stop(true)).body.directives.map((d) => [d.id, d.when]), [[end.id, 'turnEnd']]);
   assert.equal(statusOf(e.desk, now.id), 'pending');
+});
+
+test('hook context: a main-session PreToolUse is the mid-turn claim point (D_NEW_hooks), under directives.midTurn as PostToolBatch was — which the tower still takes from 0.5.2 hooks', async () => {
+  const e = door();
+  const a = e.desk.queueDirective(SID, '지금 할 것');
+  assert.deepEqual((await e.context({ via: 'PreToolUse', agentId: 'agent-1', want: { control: true, directives: true } })).body.directives, [], 'never for a subagent');
+  const got = await e.context({ via: 'PreToolUse', want: { control: true, directives: true } });
+  assert.deepEqual(got.body.directives.map((d) => [d.id, d.when]), [[a.id, 'now']]);
+  assert.deepEqual([statusOf(e.desk, a.id), e.desk.getDirective(SID, a.id).via], ['claimed', 'PreToolUse']);
+  assert.deepEqual((await e.context({ via: 'PreToolUse', want: { control: true, directives: true } })).body.directives, [], 'handed out once');
+  // A 0.5.2 hook's tool batch still takes the now items.
+  const b = e.desk.queueDirective(SID, '그다음 할 것');
+  assert.deepEqual((await e.context({ via: 'PostToolBatch', want: { control: true, directives: true } })).body.directives.map((d) => d.id), [b.id]);
+  assert.equal(e.desk.getDirective(SID, b.id).via, 'PostToolBatch');
+  // The other points that only ask whether to stop still hand out nothing.
+  e.desk.queueDirective(SID, '또 할 것');
+  for (const via of ['PermissionRequest', 'StopFailure', 'Interrupt']) assert.deepEqual((await e.context({ via, want: { control: true, directives: true } })).body.directives, [], via);
+  // directives.midTurn off: neither the tool call nor a 0.5.2 tool batch takes them; the next prompt does.
+  const off = door({ config: { directives: { midTurn: false } } });
+  off.desk.queueDirective(SID, '지금 할 것');
+  for (const via of ['PreToolUse', 'PostToolBatch']) assert.deepEqual((await off.context({ via, want: { control: true, directives: true } })).body.directives, [], `${via}: directives.midTurn is off`);
+  assert.equal((await off.context({ via: 'UserPromptSubmit' })).body.directives.length, 1);
 });
 
 test('hook context: an unknown session gets today\'s empty answer; a bad id is refused; the policy switches are honoured at the tower too', async () => {

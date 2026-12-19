@@ -21,10 +21,15 @@ const MAX_COMMAND = 60_000;
 const MAX_SEGMENT = 4000;
 const MAX_APPROVAL_BODY = 256 * 1024;
 const MAX_GATE_SEC = 600;
-// The hook events that ask for context. `via` ends up in the UI, so nothing else is stored.
+// The hook events that ask for context. `via` ends up in the UI, so nothing else is stored. PostToolBatch is registered by
+// hooks up to 0.5.2 only, and still taken from them (D_NEW_hooks).
 const CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'PostToolBatch', 'Stop', 'SessionStart', 'PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
 // The points that only ask whether to stop or report a turn's end: no directive is handed out at them (the claim table).
-const NO_CLAIM = new Set(['PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
+// A main-session tool call (PreToolUse) is not one of them: the hook asks for now items there on a call that passes, as a
+// 0.5.2 hook did at a tool batch's end (MID_TURN).
+const NO_CLAIM = new Set(['PermissionRequest', 'StopFailure', 'Interrupt']);
+/** The mid-turn points, switched by directives.midTurn: a tool call that passes (0.5.3 hooks), a tool batch's end (0.5.2). */
+const MID_TURN = new Set(['PreToolUse', 'PostToolBatch']);
 /**
  * A turn's end a hook reports (`ended.by`), the point it reports it at, and the words an Interrupt may add
  * (hooks.md "Interrupt", document grade): anything else ends nothing (D85, D86).
@@ -403,8 +408,9 @@ function endedOf(value, via) {
 function hookRoutes() {
   return [{
     // What a hook may collect at one of its points, in this order (D85): (1) whether to stop — `want.control` — taken at
-    // a tool call, a tool batch's end or a permission check, only read at a turn's end; (2) the turn's end it reports
-    // (`ended`), which ends a live stop; (3) the items it may hand out, none of them for a subagent and none over a stop
+    // a tool call, a tool batch's end (hooks up to 0.5.2) or a permission check, only read at a turn's end; (2) the turn's
+    // end it reports (`ended`), which ends a live stop; (3) the items it may hand out — now items at a tool call that
+    // passes, a tool batch's end and a prompt, a turn-end item at a Stop — none of them for a subagent and none over a stop
     // that was live at this point: at a Stop the first turn-end item is held as `stopped` instead, even for a hook that
     // asked for no control (an older one), and the release guard holds for a turn stopped since the human prompted.
     name: 'hook.context', method: 'POST', path: '/hook/context', scope: 'hook', actors: ['hook'], remote: true,
@@ -446,7 +452,7 @@ function hookRoutes() {
       // human's next prompt that ended a stop a hook took carries the items that waited.
       const stopped = via === 'Stop' ? liveAtEnd : live();
       // The switches hold at the tower too: a hook from another version cannot get round them.
-      const off = (via === 'Stop' && policy.directives?.onStop === false) || (via === 'PostToolBatch' && policy.directives?.midTurn === false);
+      const off = (via === 'Stop' && policy.directives?.onStop === false) || (MID_TURN.has(via) && policy.directives?.midTurn === false);
       // `want.directives`: now items (and a turn-end item at Stop); `want.turnEnd` alone: a turn-end item only.
       const wantsNow = want.directives === true && !stopped;
       const wantsTurnEnd = via === 'Stop' && (want.directives === true || want.turnEnd === true);

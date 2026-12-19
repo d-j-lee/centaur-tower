@@ -62,8 +62,6 @@ const INTERRUPT_SOURCES = new Set(['user', 'session', 'system']);
 const INTERRUPT_REASONS = new Set(['stop', 'permission_denied', 'rewind', 'other']);
 const INTERRUPT_VIAS = new Set(['terminal', 'client']);
 const oneOf = (value, words) => (typeof value === 'string' && words.has(value) ? value : null);
-/** The SessionStart sources that are a new process for the session (hooks.md, document grade): not a compaction. */
-const NEW_PROCESS = new Set(['startup', 'resume', 'clear']);
 /** A Notification's type, a plain word or nothing (rule 7: never a message that came in its place). */
 const plainWord = (value) => (typeof value === 'string' && /^[a-z_]{1,40}$/.test(value) ? value : null);
 /** A permission mode as Claude Code names it ("default", "plan", "acceptEdits", …), or nothing (rule 7). */
@@ -86,9 +84,9 @@ const answerId = (id) => (isSafeId(id) ? id : null);
 /**
  * The answer that ends the turn at this event (hooks.md, document grade; D85). A tool call is denied as well, since
  * `continue: false` does not stop the call itself; a permission check denies with `interrupt` (it reads no `continue`);
- * a tool batch's end and a Stop end the turn (at a Stop, `continue: false` comes before any hook's block). In a
- * subagent the same answer stops that subagent only.
- * @param {'PreToolUse'|'PermissionRequest'|'PostToolBatch'|'Stop'} event
+ * a Stop ends the turn (`continue: false` comes before any hook's block). In a subagent the same answer stops that
+ * subagent only.
+ * @param {'PreToolUse'|'PermissionRequest'|'Stop'} event
  */
 export function stopOutput(event) {
   if (event === 'PreToolUse') return { continue: false, stopReason: STOP_REASON, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: STOP_DENY } };
@@ -540,7 +538,7 @@ export async function handleHook(input, env = {}) {
   const agent = agentId ? { agentId } : {};
   const stopped = (via) => {
     try { state.appendEvent(sessionId, { event: 'Stopped', via, ...(agentId ? { agent_id: agentId } : {}) }); } catch { /* observed nothing */ }
-    return stopOutput(event === 'PreToolUse' || event === 'PermissionRequest' || event === 'PostToolBatch' ? event : 'Stop');
+    return stopOutput(event === 'PreToolUse' || event === 'PermissionRequest' ? event : 'Stop');
   };
   const askStop = async (want = { control: true }, extra = {}) => {
     const started = Date.now();
@@ -549,6 +547,18 @@ export async function handleHook(input, env = {}) {
     return { ...got, asked, ms: asked ? Math.max(0, Math.round(Date.now() - started)) : null };
   };
   const stopCheck = async () => ((await askStop()).control.stop ? stopped(event) : null);
+  // A main-session tool call that passes (no gate verdict, no answer held): the stop check, and the session's mid-turn
+  // directives in the same request while directives.midTurn is on (D_NEW_hooks; what PostToolBatch did up to 0.5.2). The
+  // tower hands none out over a live stop, and a stop wins over any it did. Only additionalContext goes with it, never a
+  // decision (rule 6): the call goes on, and Claude reads the items next to its result. A policy or inbox that cannot be
+  // read asks for none, and the stop check still goes.
+  const passCheck = async () => {
+    let directives = false;
+    try { directives = main && state.config().directives.midTurn === true && state.inbox(sessionId).pending > 0; } catch { /* the stop check alone */ }
+    const got = await askStop({ control: true, directives });
+    if (got.control.stop) return stopped(event);
+    return main && got.directives.length ? context(event, directiveText(got.directives)) : null;
+  };
   // A turn's end the session reached, reported to a running tower so that a stop it holds ends with it (D85). The answer is not read.
   const report = async (ended, want = {}, more = {}) => { if (main && state.towerAlive()) await fromTower(state, sessionId, event, want, { ended, ...more }, { timeoutMs: CONTROL_TIMEOUT_MS }); };
 
@@ -556,9 +566,11 @@ export async function handleHook(input, env = {}) {
     case 'SessionStart': {
       // `v`: which version of the hooks started this session, for doctor and the tower to compare with their own.
       record({ source: input.source ?? null, model: input.model ?? null, v: pluginVersion() });
-      // A new process for the session — started, resumed or cleared, never a compaction mid-turn — tells a running tower,
-      // so that a stop it holds ends with the turn it was asked for instead of cutting this one (D85).
-      const ended = main && NEW_PROCESS.has(input.source) ? { by: 'start', source: input.source } : null;
+      // A resume — the session taken up again in a new process — tells a running tower, so that a stop it holds ends with
+      // the turn it was asked for instead of cutting this one (D85). startup, clear and fork are a session id of their own
+      // that no stop can be waiting for, and run in the background (hooks/hooks.json, D_NEW_hooks): a late report could end
+      // a stop armed for the new session's first turn. A compaction is mid-turn.
+      const ended = main && input.source === 'resume' ? { by: 'start', source: 'resume' } : null;
       const cfg = state.config().northStar;
       const due = (input.source === 'compact' && cfg.onCompact) || (input.source === 'resume' && cfg.onResume);
       if (!main || !due) { if (ended) await report(ended); return null; }
@@ -598,12 +610,13 @@ export async function handleHook(input, env = {}) {
       // The matcher also hands over the question and plan tools: recorded (with the permission mode, a word), never the
       // gate's (D88). Then whether to stop, first (C3): a question or a plan is answered from the tower when the human turned
       // that on — its request is the stop check — or else the stop check alone; a call the gate sees, gate() checks — with
-      // the approval request when it files one; any other call, here.
+      // the approval request when it files one; any other call, here. Wherever the call passes, the stop check also takes
+      // the main session's mid-turn directives (passCheck).
       record({ tool_name: input.tool_name, tool_use_id: input.tool_use_id ?? null, input_hash: hash(input.tool_input), mode: modeWord(input.permission_mode) });
       const kind = answerKindOf(input.tool_name);
-      if (kind) return answer(input, state, sessionId, kind, { event, stopCheck, stopped, agentId });
-      if (isGatedTool(input.tool_name)) return gate(input, state, sessionId, stopCheck, stopped);
-      return stopCheck();
+      if (kind) return answer(input, state, sessionId, kind, { event, stopCheck: passCheck, stopped, agentId });
+      if (isGatedTool(input.tool_name)) return gate(input, state, sessionId, passCheck, stopped);
+      return passCheck();
     }
     case 'PermissionRequest':
       record({ tool_name: input.tool_name, input_hash: hash(input.tool_input) });
@@ -612,22 +625,6 @@ export async function handleHook(input, env = {}) {
       // Code's own prompt stands.
       if (answerKindOf(input.tool_name)) return stopCheck();
       return answer(input, state, sessionId, 'permission', { event, stopCheck, stopped, agentId });
-    case 'PostToolBatch': {
-      // Main and subagents alike ask whether to stop (a subagent's stop ends that subagent); the main session also takes
-      // its mid-turn directives in the same request, whatever the stop says — the tower hands none over a live stop.
-      const ids = (Array.isArray(input.tool_calls) ? input.tool_calls : []).map((c) => c?.tool_use_id).filter(Boolean);
-      let got = null;
-      try {
-        const directives = main && state.config().directives.midTurn && state.inbox(sessionId).pending > 0;
-        got = await askStop({ control: true, directives });
-      } finally {
-        // How long the stop check took (`ctl`, whole ms; none with no tower) and whether it stopped the turn: measured
-        // here, never asserted (live-claude reports it).
-        record({ tool_use_ids: ids, ...(got?.asked ? { ctl: got.ms } : {}), ...(got?.control.stop ? { stopped: true } : {}) });
-      }
-      if (got.control.stop) return stopped(event);
-      return got.directives.length ? context(event, directiveText(got.directives)) : null;
-    }
     case 'Notification':
       record({ notification_type: plainWord(input.notification_type) });
       return null;
