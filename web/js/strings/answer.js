@@ -11,7 +11,7 @@ export const ko = {
   'ans.q.full': '질문 {n}개 · {chars}자',
   'ans.q.does': '보내면 이 답이 터미널의 질문 대신 Claude에게 갑니다. 대화에는 관제탑에서 답했다는 표지가 남습니다.',
   'ans.q.does.headless': '보내면 이 답이 Claude에게 갑니다. 대화에는 관제탑에서 답했다는 표지가 남습니다.',
-  'ans.q.queued': '지금 지시 {n}개가 기다립니다. 이 답 바로 뒤에 갑니다.',
+  'ans.q.queued': '지금 지시 {n}개가 기다립니다. 답한 뒤 다음 훅 지점이나 턴 끝에 갑니다.',
   'ans.held': '기다리는 동안 터미널에는 이 질문이 뜨지 않습니다.',
   // What the countdown's title says comes when it runs out, by kind and headless (approvals.js clockTitle, F2).
   'ans.deadline.question': '이 시간이 지나면 질문이 터미널로 돌아갑니다', 'ans.deadline.plan': '이 시간이 지나면 계획 승인이 터미널로 돌아갑니다',
@@ -86,7 +86,7 @@ export const en = {
   'ans.q.full': '{n} question(s) · {chars} characters',
   'ans.q.does': 'Sending gives Claude this answer in place of the question in the terminal. The conversation records that it came from the tower.',
   'ans.q.does.headless': 'Sending gives Claude this answer. The conversation records that it came from the tower.',
-  'ans.q.queued': '{n} directive(s) are waiting and go right after this answer.',
+  'ans.q.queued': '{n} directive(s) are waiting and go in at the next hook point after this answer, or at the turn\'s end.',
   'ans.held': 'While this waits, the terminal does not show the question.',
   'ans.deadline.question': 'After this the question comes back in the terminal', 'ans.deadline.plan': 'After this the plan approval comes back in the terminal',
   'ans.deadline.headless': 'After this it goes unanswered here and Claude Code goes its usual way. A headless session has no terminal to ask in',

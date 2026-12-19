@@ -342,7 +342,7 @@ for (const [model, cols] of [['wt', 120], ['vscode', 80], ['wt', 60]]) {
       const sentence = t('dl.now.approval');
       assert.ok(rowB.startsWith('▶'), rowB);
       assert.ok(rowB.includes(sentence.slice(0, Math.min(sentence.length, Math.max(4, Math.floor((cols - 24) / 2))))), `${rowB}\nwant: ${sentence}`);
-      assert.ok(!rowB.includes('시작)에 들어갑니다'), 'not the words of a session at work (dl.now.working)');
+      assert.ok(!rowB.includes('계획)에 들어갑니다'), 'not the words of a session at work (dl.now.working)');
       assert.deepEqual(checkMain(r, { tag: `${model} ${cols} editing`, exact: exactOf(model, true), editing: true }), []);
     } finally { await r.stop(); }
   });

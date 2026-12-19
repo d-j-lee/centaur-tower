@@ -494,10 +494,13 @@ export function aggregateSamples(ticks) {
 /**
  * Windows PowerShell 5.1 that prints one JSON line a second for `seconds`: the processes the kit cares about, read by the
  * kit alone. Nothing newer than 5.1: [DateTime]::UtcNow for the clock (TickCount64 is .NET Core only), Get-CimInstance,
- * try/catch around a protected process's CPU time (MsMpEng refuses it), ConvertTo-Json -Compress.
+ * try/catch around a protected process's CPU time (MsMpEng refuses it), ConvertTo-Json -Compress. Its output is UTF-8
+ * with no byte order mark, set first: 5.1 writes in the console's code page otherwise, and the kit reads UTF-8 — in cp932
+ * or Big5 a character's second byte can be 0x5C, a backslash, and a command line holding one would not parse.
  */
 export const PS_SAMPLER = (seconds) => [
   '$ErrorActionPreference = "SilentlyContinue"',
+  'try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }',
   `for ($i = 0; $i -le ${seconds}; $i++) {`,
   '  $t = [long]([DateTime]::UtcNow.Ticks / 10000)',
   "  $ps = Get-CimInstance Win32_Process -Filter \"Name='node.exe' OR Name='claude.exe' OR Name='bash.exe' OR Name='pwsh.exe' OR Name='powershell.exe' OR Name='MsMpEng.exe' OR Name='WindowsTerminal.exe' OR Name='OpenConsole.exe' OR Name='conhost.exe'\"",
@@ -721,7 +724,7 @@ export async function main(argv = process.argv.slice(2), io = { log: (s) => cons
       const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', PS_SAMPLER(o.seconds)], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
       ps.on('error', () => {});
       const rl = readline.createInterface({ input: ps.stdout });
-      for await (const line of rl) { try { const j = JSON.parse(line); ticks.push({ t: j.t, procs: [].concat(j.procs ?? []) }); } catch { /* a partial line */ } }
+      for await (const line of rl) { try { const j = JSON.parse(line.replace(/^\uFEFF/, '')); ticks.push({ t: j.t, procs: [].concat(j.procs ?? []) }); } catch { /* a partial line */ } }
     } else if (fs.existsSync('/proc/self/stat')) {
       for (let i = 0; i <= o.seconds; i += 1) { ticks.push(procLook()); io.err(`  ${i}/${o.seconds} s`); await sleep(1000); }
     } else { io.err('perf-kit: --sample reads processes on Windows and Linux only'); return 1; }

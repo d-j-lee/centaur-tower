@@ -273,15 +273,25 @@ test('doctor: CLAUDE_CODE_PLUGIN_CACHE_DIR names the plugins root — a status l
       assert.ok(o?.detail.includes('.orphaned_at'), `orphaned (integrations: ${integrations}): ${JSON.stringify(o)}`);
       assert.deepEqual(await at(fresh), [], 'the version in use');
     }
-    // Without the variable, a path there is not one of Claude Code's caches: nothing is said of it.
-    assert.deepEqual((await statusLinesWith({ statusLine: { command: `node ${gone} statusline` } }, { integrations })).named('Status line path'), []);
+    // Without the variable, a path there is not one of Claude Code's caches: nothing is said of a cache. Its file is not
+    // there, which statusLineVersion says (the status line shows nothing) — not that a plugin update moved it.
+    const plain = (await statusLinesWith({ statusLine: { command: `node ${gone} statusline` } }, { integrations })).named('Status line path');
+    assert.equal(plain.length, 1, JSON.stringify(plain));
+    assert.match(plain[0].detail, /which is not there/);
+    assert.doesNotMatch(plain[0].detail, /plugin updated|orphaned/);
+    assert.deepEqual((await statusLinesWith({ statusLine: { command: `node ${fresh} statusline` } }, { integrations })).named('Status line path'), [], 'a file that is there');
   }
 });
 
-test('doctor: a plugin-cache path that is there, or a status line outside the cache, or none, says nothing of the kind', async () => {
+test('doctor: a plugin-cache path that is there, or a status line outside the cache whose file is there, or none, says nothing of the kind', async () => {
   const there = cached(tmpDir('centaur-cache-'), '0.1.0', true);
   assert.deepEqual((await statusLinesWith({ statusLine: { command: `node "${there}" statusline` } })).named('Status line path'), []);
-  assert.deepEqual((await statusLinesWith({ statusLine: { command: 'node /opt/nowhere/bin/centaur.js statusline' } })).named('Status line path'), []);
+  const outside = path.join(tmpDir('centaur-release-'), 'bin', 'centaur.js');
+  fs.mkdirSync(path.dirname(outside), { recursive: true });
+  fs.writeFileSync(outside, '');
+  assert.deepEqual((await statusLinesWith({ statusLine: { command: `node "${outside}" statusline` } })).named('Status line path'), []);
+  // Outside the cache and not there (a release folder deleted): test/unit/doctor-statusline.test.js.
+  assert.equal((await statusLinesWith({ statusLine: { command: `node "${path.join(path.dirname(path.dirname(outside)), 'gone', 'bin', 'centaur.js')}" statusline` } })).named('Status line path').length, 1);
   assert.deepEqual((await statusLinesWith({ theme: 'dark' })).named('Status line path'), []);
   assert.deepEqual((await statusLinesWith(null)).named('Status line path'), []);
 });

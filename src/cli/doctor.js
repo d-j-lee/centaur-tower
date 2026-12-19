@@ -581,31 +581,48 @@ export async function hookModulesCheck({ pluginsRoots, mine = packageVersion(), 
 }
 
 /**
+ * A path the shell finds as written, wherever the line runs: absolute, and on Windows from a drive letter or a share (a
+ * Git Bash `/c/…` is not where Node would look).
+ */
+const absoluteHere = (p, platform = process.platform) => (platform === 'win32' ? /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(p) : path.isAbsolute(p));
+
+/**
  * Entries that run centaur's status line from a folder of another version than this doctor: the package.json beside the
  * bin/centaur.js they run (`node '<folder>/bin/centaur.js' statusline`, as --setup writes it where centaur is not on the
  * PATH, and always on Windows). Updating the plugin does not move that folder, so the line keeps that folder's code.
- * Centaur from the PATH, or a folder whose version cannot be read, says nothing here.
+ * Centaur from the PATH, or a folder whose version cannot be read, says nothing here. A bin/centaur.js that is not there
+ * at all — a release folder deleted after the next one was unzipped beside it — is a "Status line path" warning, whatever
+ * this doctor's version: Claude Code shows nothing of a status line command that fails. One in Claude Code's plugin
+ * cache is left to staleStatusLines, which says why it moved; a relative path, or one a variable names, is not judged.
  * @param {{file:string, scope?:string, command:string|null}[]} entries
- * @param {{mine?:string|null, home?:string}} [o] mine: this doctor's version (packageVersion) · home: what `~` and `$HOME` name
+ * @param {{mine?:string|null, home?:string, cacheRoot?:string|null, exists?:(p:string) => boolean}} [o] mine: this
+ *   doctor's version (packageVersion) · home: what `~` and `$HOME` name · cacheRoot: the plugins root
+ *   CLAUDE_CODE_PLUGIN_CACHE_DIR names, when it is set
  * @returns {{level:'warn', name:string, detail:string}[]}
  */
-export function statusLineVersion(entries, { mine = packageVersion(), home = os.homedir() } = {}) {
+export function statusLineVersion(entries, { mine = packageVersion(), home = os.homedir(), cacheRoot = null, exists = fs.existsSync } = {}) {
   const out = [];
-  if (!mine) return out;
+  const root = typeof cacheRoot === 'string' && cacheRoot ? onDisk(cacheRoot, home) : null;
   for (const s of entries) {
     if (typeof s.command !== 'string') continue;
     let segments;
     try { segments = splitCommand(s.command); } catch { continue; }
+    const where = s.scope ? `${s.scope} settings (${s.file})` : s.file;
     for (const seg of segments) {
       const at = statuslineAt(seg.argv);
       const word = at > 0 ? seg.argv[at - 1] : '';
       if (!/^centaur\.js$/i.test(path.win32.basename(word))) continue;
       const bin = onDisk(word, home);
       if (bin === null) continue;
+      if (absoluteHere(bin) && inPluginCache(bin, root) === null && !exists(bin)) {
+        out.push({ level: 'warn', name: 'Status line path', detail: `${where} run the status line from ${safe(bin)}, which is not there, so this status line shows nothing — point the entry at the folder centaur is in now (\`centaur statusline --setup\` run from it prints the entry)` });
+        continue;
+      }
+      if (!mine) continue;
       const dir = path.dirname(path.dirname(bin));
       const theirs = versionIn(path.join(dir, 'package.json'));
       if (theirs === null || theirs === mine) continue;
-      out.push({ level: 'warn', name: 'Status line version', detail: `${s.scope ? `${s.scope} settings (${s.file})` : s.file} run the status line from ${safe(dir)}, which is ${shownVersion(theirs)}, and this doctor is ${mine}: the line runs that folder's code — point the entry at this folder (\`centaur statusline --setup\` run from it prints the entry) or put ${mine} in that folder` });
+      out.push({ level: 'warn', name: 'Status line version', detail: `${where} run the status line from ${safe(dir)}, which is ${shownVersion(theirs)}, and this doctor is ${mine}: the line runs that folder's code — point the entry at this folder (\`centaur statusline --setup\` run from it prints the entry) or put ${mine} in that folder` });
     }
   }
   return out;
@@ -758,7 +775,7 @@ export async function runDoctor(opts = {}, io = {}) {
     userSettings.push(file);
     if (line && typeof line === 'object' && typeof line.command === 'string') {
       const entries = [{ file, scope: 'user', command: line.command, refreshInterval: refreshIntervalOf(line) }];
-      for (const c of [...staleStatusLines(entries, { home: userHome, cacheRoot }), ...statusLineRefresh(entries), ...statusLineVersion(entries, { home: userHome })]) add(c.level, c.name, c.detail);
+      for (const c of [...staleStatusLines(entries, { home: userHome, cacheRoot }), ...statusLineRefresh(entries), ...statusLineVersion(entries, { home: userHome, cacheRoot })]) add(c.level, c.name, c.detail);
     }
   }
 
@@ -773,7 +790,7 @@ export async function runDoctor(opts = {}, io = {}) {
     try {
       const entries = statusLineSettings({ ...(o.env ? { env: o.env } : {}), ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.platform ? { platform: o.platform } : {}), ...(o.read ? { read: o.read, list: () => [] } : {}) });
       const others = entries.filter((e) => !userSettings.includes(e.file));
-      found.checks.push(...staleStatusLines(others, { home: userHome, cacheRoot }), ...statusLineRefresh(others), ...statusLineVersion(others, { home: userHome }));
+      found.checks.push(...staleStatusLines(others, { home: userHome, cacheRoot }), ...statusLineRefresh(others), ...statusLineVersion(others, { home: userHome, cacheRoot }));
     } catch (e) { found.checks.push({ level: 'warn', name: 'Status line path', detail: `could not be checked: ${e.message}` }); }
     return found;
   }).catch((e) => ({ checks: [{ level: 'warn', name: 'Integrations', detail: e.message }], facts: null })) : null;

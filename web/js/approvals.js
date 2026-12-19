@@ -754,7 +754,8 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
   const picks = whole ? picksOf(questions, questions.map((_, i) => { const c = choiceOf(i); return { options: c.options, other: c.otherOn ? c.text : null }; })) : null;
   const headless = session?.headless === true || a.headless === true;
   const back = handbackWords(headless);
-  // The now-items waiting for this session go right after this answer (K11): said only while some wait.
+  // The now-items waiting for this session go at the next hook point after this answer, or at the turn's end (K11): said
+  // only while some wait.
   const queued = queuedLine(session);
   const head = a.head ?? '';
   const label = `approval-q-${a.id}`;
