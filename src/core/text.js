@@ -6,9 +6,24 @@
  */
 export const asText = (v) => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : '');
 
+/**
+ * The same characters in memory of their own (D_NEW_memory). V8 keeps a piece cut from a longer string — slice,
+ * substring, trim, split, a regex capture, and `${piece}…` too — as a pointer into the whole string, so a short head kept
+ * from a megabyte tool result keeps the megabyte alive as long as the head lives, in every process that indexes. A
+ * string decoded from bytes cannot point back into anything, whatever the engine does with slices. Not chosen, though
+ * each was measured: `+ ''`, `.repeat(1)`, `.normalize()`, `.toWellFormed()`, `.padEnd()` and a replace that matches
+ * nothing hand back the same string, parent and all; a concatenation trick (`(' ' + s).slice(1)`) works only for as long
+ * as the engine flattens strings the way it does today; structuredClone may return the same primitive (the spec allows
+ * it); TextEncoder/TextDecoder drops a lone surrogate and costs about ten times as much. UTF-16 both ways keeps every
+ * code unit, the lone surrogate a cut leaves included. Buffer is Node's, as the core is (the page never imports it);
+ * `JSON.parse(JSON.stringify(s))` gives the same guarantee in plain ECMAScript. No input or output: rule 3 holds.
+ */
+export const own = (s) => (s === '' ? s : Buffer.from(s, 'utf16le').toString('utf16le'));
+
+/** The text cut to `max` characters with "…" — always a copy of its own (own()), whether it was cut or not. */
 export const clip = (s, max) => {
   const t = asText(s);
-  return t.length > max ? `${t.slice(0, Math.max(0, max - 1))}…` : t;
+  return own(t.length > max ? `${t.slice(0, Math.max(0, max - 1))}…` : t);
 };
 
 /** How much of a name or an id is kept — a tool name, a tool id, a branch, a model, a version. None is ever this long; a megabyte in its place must not travel through the model. */
