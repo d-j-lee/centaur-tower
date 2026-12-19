@@ -309,7 +309,29 @@ test('the Defender query is a child like the others: it runs in the scratch envi
 });
 
 test("the commit is read from the checkout's .git, a worktree's too, and is null for a ZIP", () => {
-  assert.match(commitOf(repo) ?? '', /^[0-9a-f]{7}$/);
+  // Checkouts built here, so the test passes in a folder that is not one (a ZIP or Release folder, README's way to get it).
+  const A = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+  const B = 'b1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+  const C = 'c1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+  const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+  const loose = tmpDir('perf-kit-git-');
+  write(path.join(loose, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  write(path.join(loose, '.git', 'refs', 'heads', 'main'), `${A}\n`);
+  assert.equal(commitOf(loose), A.slice(0, 7), 'a branch\'s loose ref');
+  const packed = tmpDir('perf-kit-git-');
+  write(path.join(packed, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  write(path.join(packed, '.git', 'packed-refs'), `# pack-refs with: peeled fully-peeled sorted\n${B} refs/heads/main\n`);
+  assert.equal(commitOf(packed), B.slice(0, 7), 'a packed ref');
+  const detached = tmpDir('perf-kit-git-');
+  write(path.join(detached, '.git', 'HEAD'), `${C}\n`);
+  assert.equal(commitOf(detached), C.slice(0, 7), 'a detached HEAD');
+  // A worktree: .git is a file naming its git dir, whose commondir leads to the main .git where the branch's ref is.
+  const tree = tmpDir('perf-kit-worktree-');
+  const own = path.join(loose, '.git', 'worktrees', 'w');
+  write(path.join(own, 'HEAD'), 'ref: refs/heads/main\n');
+  write(path.join(own, 'commondir'), '../..\n');
+  write(path.join(tree, '.git'), `gitdir: ${own}\n`);
+  assert.equal(commitOf(tree), A.slice(0, 7), 'a worktree\'s');
   assert.equal(commitOf(tmpDir('perf-kit-zip-')), null);
 });
 
@@ -331,6 +353,16 @@ test('the Windows sampler runs on Windows PowerShell 5.1: none of the newer oper
   const ps = PS_SAMPLER(10);
   assert.match(ps, /\$PID/);
   for (const newer of ['TickCount64', '??', '?.', ' && ', ' || ', '-Parallel', 'ForEach-Object -Parallel', '-AsHashtable']) assert.ok(!ps.includes(newer), newer);
+});
+
+test('the Windows sampler writes UTF-8 without a byte order mark, set before its first line: the kit reads its output as UTF-8', () => {
+  // Windows PowerShell 5.1 writes stdout in the console's code page. In cp932 or Big5 a character's second byte can be
+  // 0x5C (a backslash), and a command line holding one (C:\Users\表\…) is a JSON line the kit cannot parse and drops.
+  const ps = PS_SAMPLER(10);
+  const set = ps.indexOf('[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false');
+  assert.ok(set >= 0, ps);
+  assert.ok(set < ps.indexOf('[Console]::Out.WriteLine'), 'before the first line it writes');
+  assert.ok(set < ps.indexOf('for ('), 'once, before the loop');
 });
 
 test('the summary counts only the hooks a turn waits for: none that runs in the background', () => {

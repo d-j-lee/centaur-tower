@@ -7,7 +7,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { tmpDir } from '../helpers.js';
 import {
   GROUPS, PROBE_GROUPS, IF_QUESTIONS, IF_PROBE, parseArgs, planOf, planLines, startOf, claudeArgs, exitCodeOf, tableOf,
@@ -319,8 +318,16 @@ test('the paste block holds the answers, between the markers, and no path or use
 });
 
 test('a work folder inside a git repository is found before any run: git push there would reach a real remote', () => {
-  const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-  assert.ok(repoAbove(path.join(repoRoot, 'test', 'unit')));
+  // A repository built here, so the test passes in a folder that is not one (a ZIP or Release folder).
+  const repo = tmpDir('if-probe-repo-');
+  fs.mkdirSync(path.join(repo, '.git'));
+  fs.mkdirSync(path.join(repo, 'test', 'unit'), { recursive: true });
+  assert.equal(repoAbove(path.join(repo, 'test', 'unit')), path.resolve(repo));
+  // A worktree's or a submodule's .git is a file: still a repository.
+  const tree = tmpDir('if-probe-worktree-');
+  fs.writeFileSync(path.join(tree, '.git'), 'gitdir: /elsewhere/.git/worktrees/w\n');
+  fs.mkdirSync(path.join(tree, 'work'));
+  assert.equal(repoAbove(path.join(tree, 'work')), path.resolve(tree));
   assert.equal(repoAbove(tmpDir('if-probe-free-')), null);
 });
 
