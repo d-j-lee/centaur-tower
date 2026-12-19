@@ -771,6 +771,8 @@ make 호출이 받는 MAKEFLAGS는 그 호출보다 먼저, 같은 셸이나 그
 
 → 보충(0.5.1): 기록은 이제 0.5.1의 것이다. 게이트(`src/core/shell.js`, `src/core/gate.js`)와 `bin/centaur.js`가 바뀌어 판을 올렸고, 그 판을 낸 커밋에서 다시 쟀다.
 
+→ 보충(0.5.2): 기록은 이제 0.5.2의 것이다. 0.5.1을 낸 뒤의 확인 검증이 게이트 읽기에서 0.5.0이 묻던 줄을 지나치는 곳을 찾아, 게이트(`src/core/shell.js`, `src/core/gate.js`)를 고치고 판을 올렸다. 그 판을 낸 커밋에서 다시 쟀다.
+
 ## D63. 헤드리스 세션
 
 사람의 프롬프트가 모두 `claude -p`의 것인 세션(`origin`이 없고 `turnOrigin`이 `sdk`인 프롬프트. `promptSource`는 보지 않는다, GROUND-TRUTH §2)은 헤드리스다. `-p`가 아닌 사람의 프롬프트가 한 번 오면 그 세션은 끝까지 헤드리스가 아니다. 헤드리스 세션의 프로세스가 사라졌고 마지막 턴이 오류 없이 끝났으면, 내 차례가 아니라 쉬는 중 · -p 실행 끝남(`headless_done`, 관측)이다. API 오류(`turn_failed`)나 속도 제한(`rate_limited`)으로 끝난 실행은 내 차례로 남고, 나를 기다림은 접지 않는다. 순서는 [ARCHITECTURE의 상태 추론](ARCHITECTURE.md#순서)에 있다.
