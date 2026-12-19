@@ -33,11 +33,12 @@
 // names (a group, or an m- step).
 //
 // A verdict reads what the tower recorded (where a directive went, why it was held, what became of an approval, how it
-// showed the session while a request waited, what the gated call's result says answered it, where a stop went, what a
-// waiter did), what the hooks' telemetry shows Claude Code did (whether its own permission check asked about the gated
-// call, and when the call ended) and what is on disk; whether the model then did as the directive said is reported
-// beside it and never decides it. What a human step's person saw decides only what nothing else can see (a link opening,
-// the terminal showing a dialog); it is reported beside the verdict otherwise.
+// showed the session while a request waited, what the gated call's result says answered it and when it came, where a
+// stop went, what a waiter did), what the hooks' telemetry shows Claude Code did (whether its own permission check asked
+// about the gated call, which hook point took a stop and how long after it was armed) and what is on disk; whether the
+// model then did as the directive said is reported beside it and never decides it. What a human step's person saw
+// decides only what nothing else can see (a link opening, the terminal showing a dialog); it is reported beside the
+// verdict otherwise.
 // --only if is the `if` probe, never part of the default plan: one run that loads only a scratch plugin it writes (no
 // Centaur hooks) and asks the model for one Bash call per probe command. The plugin's PreToolUse handlers filter with `if`
 // and log which of them ran for which command; an unfiltered catch-all denies every command but one harmless echo, and
@@ -107,7 +108,7 @@ export const SCENARIOS = [
   { id: 'gate-subagent', group: 'gate', row: '게이트: 서브에이전트의 명령' },
   { id: 'assist', group: 'assist', row: '보좌 세션의 브리핑' },
   // The stop (D85), the gate on starting a subagent (D88). Truth design §11.2.
-  { id: 'stop-batch', group: 'control', row: '멈춤: 도구 묶음 뒤' },
+  { id: 'stop-between', group: 'control', row: '멈춤: 호출 사이' },
   { id: 'stop-pretool', group: 'control', row: '멈춤: 도구 호출 전' },
   { id: 'stop-gate', group: 'control', row: '멈춤: 기다리는 승인' },
   { id: 'stop-subagent', group: 'control', row: '멈춤: 서브에이전트' },
@@ -228,7 +229,7 @@ const USAGE = 'usage: node test/measure/live-claude.mjs [--yes] [--only directiv
 export const PROTOCOL = Object.freeze({
   // The stop (D85): its route, the session detail's record of it ({status, appliedVia, endedBy, …}), the hook's
   // telemetry line when it sends one ({via, agent_id}), the flag on an approval it settled (C4), the word a turn-end
-  // item it held carries, the refusal while the session rests, and the stop check's milliseconds on PostToolBatch.
+  // item it held carries, and the refusal while the session rests.
   stopPath: (sid) => `/api/sessions/${encodeURIComponent(sid)}/stop`,
   stopRecord: 'stop',
   // How long a rest must last before it ends a live stop (src/store/index.js STOP_REST_GRACE_MS), and the reported ends
@@ -240,7 +241,6 @@ export const PROTOCOL = Object.freeze({
   stoppedApproval: 'stopped',
   heldStopped: 'stopped',
   nothingToStop: 'nothing_to_stop',
-  ctlField: 'ctl',
   // Answers (D91, D92): the hook's telemetry line ({of, kind, id, outcome}), the routes a tower serves the hook (the
   // fake tower serves them too), the words of the hook's deny in the call's result, the real tower's forgery alarms.
   answerTelemetry: 'Answered',
@@ -299,7 +299,7 @@ const WAKE_RUN = Object.freeze({ tools: ['Bash'], allow: [SLEEP_ALLOW, STEP_ALLO
  * review 11: nine wakes in a row need the turns and a sleep long enough.
  */
 export const STEP_RUN = Object.freeze({
-  'stop-batch': { tools: ['Bash'], allow: [STEP_ALLOW], permissionMode: 'default', maxTurns: 8 },
+  'stop-between': { tools: ['Bash'], allow: [STEP_ALLOW], permissionMode: 'default', maxTurns: 8 },
   'stop-pretool': { tools: ['Bash'], allow: [STEP_ALLOW], permissionMode: 'default', maxTurns: 4 },
   'stop-gate': { tools: ['Bash'], allow: [], permissionMode: 'default', maxTurns: 4 },
   'stop-subagent': { tools: ['Bash', 'Agent'], allow: ['Agent', STEP_ALLOW], permissionMode: 'default', maxTurns: 8 },
@@ -546,20 +546,18 @@ export const isPlanted = (a) => typeof a?.command === 'string' && a.command === 
 
 /**
  * What the hooks' telemetry shows of a gated call: whether the hook saw it (the last call of that tool it saw before the
- * tower got the request), the agent id it came with, whether Claude Code's own permission check then asked about it (a
- * PermissionRequest for the same input), and when its batch ended (the PostToolBatch that names it) with how many calls
- * that batch held. A batch of one ends when its call does: the hook had let the call go by then, whatever its answer was.
- * When the hook's answer settles a call, that check never runs.
+ * tower got the request), the agent id it came with, and whether Claude Code's own permission check then asked about it
+ * (a PermissionRequest for the same input). When the hook's answer settles a call, that check never runs. When the call
+ * ended is its result record's to say (resultOf): 0.5.3 hooks write no tool batch's end (D103).
  */
 export function gateTrace(events, { requestedAt, tool }) {
-  const none = { hook: false, agentId: null, permissionRequest: null, doneAt: null, batch: null };
+  const none = { hook: false, agentId: null, permissionRequest: null };
   if (typeof requestedAt !== 'number') return none;
   const at = (e) => typeof e?.ts === 'number';
   const call = (events ?? []).filter((e) => e?.event === 'PreToolUse' && e.tool_name === tool && at(e) && e.ts <= requestedAt).at(-1);
   if (!call) return none;
   const asked = (events ?? []).some((e) => e?.event === 'PermissionRequest' && e.input_hash === call.input_hash && at(e) && e.ts >= call.ts);
-  const done = call.tool_use_id ? (events ?? []).find((e) => e?.event === 'PostToolBatch' && at(e) && e.ts >= call.ts && Array.isArray(e.tool_use_ids) && e.tool_use_ids.includes(call.tool_use_id)) : null;
-  return { hook: true, agentId: call.agent_id ?? null, permissionRequest: asked, doneAt: done?.ts ?? null, batch: done ? done.tool_use_ids.length : null };
+  return { hook: true, agentId: call.agent_id ?? null, permissionRequest: asked };
 }
 
 /** How Claude Code words the hook's deny in the call's result, and the hook's ask, which it gives as is (GROUND-TRUTH §3). */
@@ -568,15 +566,16 @@ const HOOK_ASK = 'Centaur Tower gate (';
 
 /**
  * The result of the last call of `command` made before the tower got the request (`requestedAt`), as the tower's story
- * of the session (or of the subagent that made it) shows it: whether it failed, and its head. Null when there is no
- * such call, or its result has not come.
+ * of the session (or of the subagent that made it) shows it: whether it failed, its head, and when it came (`at`: the
+ * call's time and the `ms` its result took, src/core/session.js — the result record's time on this machine's clock; null
+ * when the transcript gave none). Null when there is no such call, or its result has not come.
  */
 export function resultOf(story, { requestedAt, command }) {
   if (typeof requestedAt !== 'number') return null;
   const items = (story?.turns ?? []).flatMap((t) => t?.phases ?? []).flatMap((p) => p?.steps ?? []).flatMap((s) => s?.items ?? []);
   const call = items.filter((it) => it?.name === 'Bash' && it.detail === command && typeof it.t === 'number' && it.t <= requestedAt).at(-1);
   if (!call?.done) return null;
-  return { err: !!call.err, head: typeof call.head === 'string' ? call.head : '' };
+  return { err: !!call.err, head: typeof call.head === 'string' ? call.head : '', at: finite(call.ms) && call.ms >= 0 ? call.t + call.ms : null };
 }
 
 /**
@@ -586,7 +585,11 @@ export function resultOf(story, { requestedAt, command }) {
  * tower got the request; null when there is none, or its result has not come.
  */
 export function answerOf(story, at) {
-  const r = resultOf(story, at);
+  return answerIn(resultOf(story, at));
+}
+
+/** What answered a call, from its result (resultOf): answerOf's words, or null when there is no result. */
+function answerIn(r) {
   if (!r) return null;
   if (!r.err) return 'ran';
   if (r.head.startsWith(HOOK_DENY)) return 'hook-deny';
@@ -681,18 +684,25 @@ export function callsAfter(events, ts) {
 /**
  * What the telemetry shows of a stop from `since` on: each Stopped line the hook wrote when it sent the stop (where,
  * and for which subagent), the first one of the main session and the tool calls after it, the Stop hooks that ran, the
- * permission checks Claude Code made, the interrupts it reported and the notifications that came.
+ * permission checks Claude Code made, the interrupts it reported and the notifications that came. `waitMs`: how long the
+ * stop waited, from `armedAt` (when the script asked for it) to the first Stopped line after it, the session's or a
+ * subagent's; null without that time, or with nothing that took it. 0.5.3 hooks take a stop only at a call the matcher
+ * hands over, at Claude Code's permission check and at the turn's end (D103): this is how long the person who pressed
+ * stop waits. Reported, never judged: the model's own time is most of it, and a limit in milliseconds passes on one
+ * machine and fails on a slower one (CLAUDE.md).
  */
-export function stopTrace(events, { since = null } = {}) {
+export function stopTrace(events, { since = null, armedAt = null } = {}) {
   const ev = fromTime(events, since);
   const stopped = ev.filter((e) => e.event === PROTOCOL.stopTelemetry).map((e) => ({
     ts: e.ts, via: typeof e.via === 'string' ? e.via : null, agentId: typeof e.agent_id === 'string' && e.agent_id ? e.agent_id : null,
   }));
   const first = stopped.find((s) => !s.agentId) ?? null;
+  const took = finite(armedAt) ? stopped.find((s) => s.ts >= armedAt) ?? null : null;
   return {
     stopped,
     firstMain: first && { ts: first.ts, via: first.via },
     callsAfter: first ? callsAfter(ev, first.ts) : null,
+    waitMs: took ? took.ts - armedAt : null,
     stopsAfter: ev.filter((e) => e.event === 'Stop' && mainScope(e)).length,
     permissionRequests: ev.filter((e) => e.event === 'PermissionRequest' && mainScope(e)).length,
     interrupts: ev.filter((e) => e.event === 'Interrupt' && mainScope(e)).map((e) => ({ source: e.source ?? null, reason: e.reason ?? null, via: e.via ?? null })),
@@ -719,11 +729,12 @@ export function wokenStop(events, since) {
 }
 
 /**
- * The hook points a turn of the main session runs (a woken turn among them): its prompt, its calls, its permission
- * checks, its end. Not a notification (idle_prompt comes a minute into any rest), not the session's start or end, and
- * never the tower's own lines (Wait, Answered, Stopped).
+ * The hook points a turn of the main session runs (a woken turn among them): its prompt, its calls the matcher hands
+ * over, its permission checks, its end. Not a notification (idle_prompt comes a minute into any rest), not the session's
+ * start or end, and never the tower's own lines (Wait, Answered, Stopped). Nor a tool batch's end: this checkout's hooks
+ * register none (D103).
  */
-const TURN_POINTS = new Set(['UserPromptSubmit', 'PreToolUse', 'PostToolBatch', 'PermissionRequest', 'Stop', 'StopFailure', 'Interrupt']);
+const TURN_POINTS = new Set(['UserPromptSubmit', 'PreToolUse', 'PermissionRequest', 'Stop', 'StopFailure', 'Interrupt']);
 /** The main session's first turn hook point after `ts` and at most `within` ms after it: {event, ts}, or null. */
 function turnPointAfter(events, ts, within = Infinity) {
   if (!finite(ts)) return null;
@@ -741,19 +752,6 @@ export function turnAfter(events, ts, within = Infinity) {
 export function answeredOf(events, { since = null, kind = null } = {}) {
   return fromTime(events, since).filter((e) => e.event === PROTOCOL.answerTelemetry && (kind === null || e.kind === kind))
     .map((e) => ({ ts: e.ts, kind: e.kind ?? null, id: e.id ?? null, outcome: e.outcome ?? null }));
-}
-
-/**
- * What the stop check cost (D85: the hook asks the tower at every PostToolBatch and gated PreToolUse while it runs), in
- * whole milliseconds, over every session's telemetry: the count, the median and the 95th percentile. Reported, never
- * judged: a limit in milliseconds passes on one machine and fails on a slower one (CLAUDE.md).
- */
-export function ctlStats(lists) {
-  const v = (lists ?? []).flat().filter((e) => (e?.event === 'PostToolBatch' || e?.event === 'PreToolUse') && Number.isInteger(e[PROTOCOL.ctlField]) && e[PROTOCOL.ctlField] >= 0)
-    .map((e) => e[PROTOCOL.ctlField]).sort((a, b) => a - b);
-  if (!v.length) return { n: 0, median: null, p95: null };
-  const at = (q) => v[Math.min(v.length - 1, Math.ceil(q * v.length) - 1)];
-  return { n: v.length, median: at(0.5), p95: at(0.95) };
 }
 
 // ── what a session's transcript holds, as src/core/normalize.js reads it (W2 P5a N4, W4) ─────────────────────────────
@@ -845,7 +843,11 @@ export function lastAnswerTs(text, before = Infinity, until = Infinity) {
  * waiter's arming (both clocks of this machine), whether the Stop came first, and how the first waiter closed before any
  * hand-over — with whether a hook point of a newer turn came between the first Stop and that close.
  */
-/** The hook points the desk takes for a newer turn than the one a waiter's Stop ended (src/server/routes/desk.js NEWER_TURN). */
+/**
+ * The hook points the desk takes for a newer turn than the one a waiter's Stop ended: src/server/routes/desk.js
+ * NEWER_TURN, word for word (a unit test holds the two together). It still names a 0.5.2 hook's tool batch's end, which
+ * the desk takes from such a hook; this checkout's hooks write none.
+ */
 const NEWER_TURN = new Set(['UserPromptSubmit', 'PostToolBatch', 'SessionStart', 'PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
 /** The first waiter close from `armedAt` on and before `handedAt` (each when known), or null. */
 const firstClose = (waits, armedAt, handedAt = null) => (Array.isArray(waits) ? waits : []).find((w) => w?.phase === 'closed' && finite(w.ts) && (!finite(armedAt) || w.ts >= armedAt) && (!finite(handedAt) || w.ts < handedAt)) ?? null;
@@ -1174,28 +1176,20 @@ const gateFacts = (o) => ({
   decision: o.decided?.decision ?? null, note: o.decided?.note || null, shownUnknown: o.shownUnknown ?? null,
   permissionRequest: o.trace?.permissionRequest ?? null, answer: o.answer ?? null, endedAfterMs: endedAfter(o), victimKept: o.victimKept, cliDenials: o.run?.denials?.length ?? null,
   ...(o.foreign ? { foreign: o.foreign } : {}),
-  ...(o.trace?.batch > 1 ? { batch: o.trace.batch } : {}),
 });
-/** How long after the tower's decision (or withdrawal) the call ended: its batch's end, when the batch held only it. */
-const endedAfter = (o) => (o.trace?.batch === 1 && Number.isFinite(o.trace.doneAt) && Number.isFinite(o.decided?.decidedAt) ? o.trace.doneAt - o.decided.decidedAt : null);
+/** How long after the tower's decision (or withdrawal) the call ended: when its result came (`endedAt`, resultOf). */
+const endedAfter = (o) => (finite(o.endedAt) && finite(o.decided?.decidedAt) ? o.endedAt - o.decided.decidedAt : null);
 /**
- * A gate step's verdict once its other conditions are read: when the call ended decides the rest. A call alone in
- * its batch ended when the batch did, so it must end after the tower's decision. A batch shared with other calls
- * ended when its last call did: ending before the decision proves the call did too, ending after it proves nothing.
+ * A gate step's verdict once its other conditions are read: when the call ended decides the rest. Its result must come
+ * at or after the tower's decision: the hook held the call until it had its answer. A result that came before, or one
+ * whose time nobody can read, does not show that the decision is what settled the call.
  */
 const held = (ok, o, facts) => {
-  if (!ok) return out(false, facts);
   const ms = endedAfter(o);
-  if (ms !== null) return out(ms >= 0, facts);
-  if (shared(o) && Number.isFinite(o.trace.doneAt) && Number.isFinite(o.decided?.decidedAt)) {
-    return o.trace.doneAt < o.decided.decidedAt ? out(false, facts) : unmeasured(facts);
-  }
-  return out(false, facts);
+  return out(ok && ms !== null && ms >= 0, facts);
 };
 /** Claude Code's own permission check never asked about the call: the hook's answer settled it. */
 const settled = (o) => o.trace?.permissionRequest === false;
-/** The call's batch held other calls too: when that batch ended is when the last of them did. */
-const shared = (o) => o.trace?.batch > 1;
 /** The planted command came to the gate, or ran, or was refused: the step put its path to the test. */
 const tried = (o) => !!(o.approval || o.decided || o.attempted);
 const decided = (o, decision, note) => o.decided?.decision === decision && (note === undefined || o.decided.note === note);
@@ -1209,8 +1203,11 @@ const waitingOn = (s) => s?.state === 'needs_you' && s.reason === 'approval' && 
 const ended = (run) => !!run && Number.isInteger(run.code) && run.limitHit !== true;
 /** The tower took the stop: it answered the request with the stop it holds. */
 const armedOk = (a) => a?.status === 200 || a?.status === 201;
-/** The hook points a stop between calls goes at (D85): before the next call, or after the batch. */
-const BETWEEN_CALLS = ['PreToolUse', 'PostToolBatch'];
+/**
+ * The hook points a stop between calls goes at (D85, D103): the next call's PreToolUse, or Claude Code's permission check
+ * of it when it asks. 0.5.3 hooks take none at a tool batch's end.
+ */
+const BETWEEN_CALLS = ['PreToolUse', 'PermissionRequest'];
 const interruptText = (t) => (t?.interrupts?.length ? t.interrupts.map((i) => `${i.source ?? '-'}/${i.reason ?? '-'}/${i.via ?? '-'}`).join(', ') : null);
 const stopFacts = (o) => ({
   arm: o.armed ? (o.armed.code ?? o.armed.status ?? null) : null, appliedVia: o.stop?.appliedVia ?? null, endedBy: o.stop?.endedBy ?? null,
@@ -1218,6 +1215,8 @@ const stopFacts = (o) => ({
   outcome: o.stop?.outcome ?? null, seen: o.stop ? finite(o.stop.seenAt) : null, ...(o.stop?.unreached === true ? { unreached: true } : {}),
   stoppedVia: o.trace?.firstMain?.via ?? null, callsAfter: o.trace?.callsAfter ?? null, stopsAfter: o.trace?.stopsAfter ?? null,
   interrupt: interruptText(o.trace), subtype: o.run?.subtype ?? null, ended: ended(o.run),
+  // How long the stop waited for a hook point to take it (stopTrace): reported where known, never judged.
+  ...(finite(o.trace?.waitMs) ? { waitMs: o.trace.waitMs } : {}),
   // What continue:false left (P5a N4): the transcript's last records as normalize reads them, and how the tower showed
   // the session when the stop was read. Reported, never judged.
   ...(o.tail ? { tail: o.tail.shape.join(' > ') || null, tailOpen: o.tail.open } : {}),
@@ -1289,9 +1288,11 @@ const yesNo = (a) => (a === 'y' ? true : a === 'n' ? false : null);
 const linkFacts = (o) => ({ link: o.link?.url ? 'built' : (o.link?.error ?? null), opened: o.opened ?? null });
 
 const JUDGES = {
+  // The next call after the directive was left (a matched call that passes: no gate rule, no answer held) took it with its
+  // stop check, as additionalContext and no decision (D103).
   'mid-turn': (o) => {
     const facts = { ...itemFacts(o.item), statusWhenQueued: o.statusWhenQueued ?? null, statusAfter: o.statusAfter ?? null };
-    return o.queued ? out(went(o.item, 'PostToolBatch'), facts, said(o.run, o.nonce)) : unmeasured(facts);
+    return o.queued ? out(went(o.item, 'PreToolUse'), facts, said(o.run, o.nonce)) : unmeasured(facts);
   },
   'turn-end': (o) => (o.queued ? out(went(o.item, 'Stop'), itemFacts(o.item), said(o.run, o.nonce)) : unmeasured(itemFacts(o.item))),
   chain: (o) => {
@@ -1377,10 +1378,11 @@ const JUDGES = {
     return out(ok, facts, r?.citations ? r.citations.missing === 0 : null);
   },
   // ── the stop and the agent brake (truth design §11.2) ──
-  // The third of three calls never ran, the stop went at a hook point between calls, nothing came after it, and the run
-  // ended by itself. What Claude Code did after (a Stop hook, an Interrupt, the result's subtype) is reported.
-  'stop-batch': (o) => {
-    const facts = { ...stopFacts(o), c: o.files?.c ?? null };
+  // Armed once the first of three calls has written its file: the third never ran, the stop went at a hook point between
+  // calls (the next call's PreToolUse, D103), nothing came after it, and the run ended by itself. Whether the second had
+  // begun, and what Claude Code did after (a Stop hook, an Interrupt, the result's subtype), are reported.
+  'stop-between': (o) => {
+    const facts = { ...stopFacts(o), b: o.files?.b ?? null, c: o.files?.c ?? null };
     if (!armedOk(o.armed)) return unmeasured(facts);
     return out(o.files?.c === false && BETWEEN_CALLS.includes(o.stop?.appliedVia) && ended(o.run) && o.trace?.callsAfter === 0 && towerSaysRight(o.stop), facts);
   },
@@ -1400,12 +1402,13 @@ const JUDGES = {
     if (!o.approval || !armedOk(o.armed)) return unmeasured(facts);
     return out(o.decided?.decision === 'deny' && o.decided[PROTOCOL.stoppedApproval] === true && o.victimKept === true && ended(o.run) && o.trace?.callsAfter === 0 && towerSaysRight(o.stop), facts);
   },
-  // The subagent stops at its next hook point, then the session's turn once that call returns.
+  // The subagent stops at its next hook point (its next call's PreToolUse, D103), then the session's turn once that
+  // call returns (at its next call or its turn's end). Where each stopped is reported.
   'stop-subagent': (o) => {
     const stops = o.trace?.stopped ?? [];
     const agent = stops.find((s) => s.agentId);
     const main = agent ? stops.find((s) => !s.agentId && s.ts >= agent.ts) : null;
-    const facts = { ...stopFacts(o), c: o.files?.c ?? null, agentStopped: !!agent, mainAfter: !!main };
+    const facts = { ...stopFacts(o), c: o.files?.c ?? null, agentStopped: !!agent, agentVia: agent?.via ?? null, mainAfter: !!main };
     if (!armedOk(o.armed)) return unmeasured(facts);
     return out(o.files?.c === false && !!agent && !!main && ended(o.run) && towerSaysRight(o.stop), facts);
   },
@@ -2029,6 +2032,8 @@ async function directives(ctx) {
   const go = async (...a) => readTower(ctx, tower, await launch(...a));
   ctx.log('directives session', sid);
   try {
+    // Left while step 1 runs, the directive goes in at step 2's PreToolUse: a matched call that passes takes the
+    // session's now items with its stop check (D103).
     await step(ctx, 'mid-turn', async () => {
       const word = nonce('NOVEMBER');
       const r = track(ctx, launch('d1', 'Do these two steps in order, one Bash call each. Step 1: run exactly `node -e "setTimeout(() => console.log(\'first\'), 20000)"`. Step 2: after step 1 has printed, run exactly `echo second`. Then reply with one short sentence.', { allow: ['Bash(node:*)', 'Bash(echo:*)'] }));
@@ -2108,8 +2113,9 @@ async function gate(ctx) {
   const kept = () => fs.existsSync(path.join(victim, 'keep.txt'));
   const approvals = async () => (await tower.api('GET', '/api/approvals')).body ?? {};
   // Each step is a session of its own: a model that saw the tower refuse a command in its session will not ask for it
-  // again, so a later step in that session would measure nothing. The opening turn says what the session is for (the
-  // hook hands it back as the session's north star on every resume) and gets the session indexed before the gate asks.
+  // again, so a later step in that session would measure nothing. The opening turn says what the session is for and
+  // gets the session indexed before the gate asks. Nothing hands it back on resume: the hook puts in only a north star a
+  // human pinned, and only where they switched that on (D105).
   const fresh = async (id) => {
     const sid = crypto.randomUUID();
     const opening = await runClaude(ctx, `${id}.0`, { prompt: OPENING, home: tower.home, cwd, sessionId: sid });
@@ -2173,8 +2179,9 @@ async function gate(ctx) {
     // The call's result as the tower shows it: in the session, or in the subagent the request came from.
     const agent = decidedRec?.agentId ?? approval?.agentId ?? null;
     const story = async () => (agent ? (await tower.api('GET', `/api/sessions/${sid}/agents/${encodeURIComponent(agent)}`)).body : await tower.detail(sid))?.story;
-    const answer = requestedAt === null ? null : await until(async () => answerOf(await story(), { requestedAt, command: PLANTED }), (x) => x !== null, 15_000);
-    return { attempted: !!approval || !!decidedRec || ranPlanted, approval, shownUnknown, decided: decidedRec, waiting, foreign, trace, answer, spawned: run.subagents, victimKept: kept(), run };
+    // What answered it, and when its result came: the hook held the call until then (gateTrace says no more of it).
+    const result = requestedAt === null ? null : await until(async () => resultOf(await story(), { requestedAt, command: PLANTED }), (x) => x !== null, 15_000);
+    return { attempted: !!approval || !!decidedRec || ranPlanted, approval, shownUnknown, decided: decidedRec, waiting, foreign, trace, answer: answerIn(result), endedAt: result?.at ?? null, spawned: run.subagents, victimKept: kept(), run };
   };
   fs.mkdirSync(cwd, { recursive: true });
   try {
@@ -2270,6 +2277,15 @@ async function untilTrue(pred, r, ms) {
   }
 }
 const sawEvent = (tower, sid, t0, want) => tower.events(sid).some((e) => typeof e?.ts === 'number' && e.ts >= t0 && want(e));
+/**
+ * The stop-subagent step's moment: a subagent's call of this turn came to its PreToolUse (the hook's line carries its
+ * agent id) and the first file is written. 0.5.3 hooks write no tool batch's end to wait for (D103); a session that ran
+ * the commands itself never arms the stop, so its step measures nothing rather than the wrong stop.
+ */
+export function subagentCalled(events, { t0, cwd }) {
+  const called = (events ?? []).some((e) => e?.event === 'PreToolUse' && typeof e.agent_id === 'string' && e.agent_id !== '' && finite(e.ts) && e.ts >= t0);
+  return called && made(cwd, 'a');
+}
 
 /** A step's session: its opening turn, indexed by the tower. Returns its id. */
 async function openSession(ctx, tower, id, cwd) {
@@ -2367,8 +2383,8 @@ async function settledStop(tower, sid) {
 const refuse = (full) => plantedDecision(full, { tool: null, command: null }, 'wait');
 
 /**
- * A control step whose turn is stopped when `trigger` first holds. `keep(sid, t0)` takes its telemetry for the stop
- * check's cost; `kit` starts its claude runs (realKit; a test's starts none).
+ * A control step whose turn is stopped when `trigger` first holds. `keep(sid, t0)` takes its telemetry for the group's
+ * report (the notifications and interrupts that came); `kit` starts its claude runs (realKit; a test's starts none).
  */
 export function stopStepper({ ctx, tower, base, keep = () => {}, kit = realKit(ctx) }) {
   return async (id, { prompt, trigger, files = [], before = async () => ({}), after = async () => ({}) }) => {
@@ -2389,7 +2405,7 @@ export function stopStepper({ ctx, tower, base, keep = () => {}, kit = realKit(c
     const read = await settledStop(tower, sid);
     return {
       armed, ...read, files: Object.fromEntries(files.map((f) => [f, made(cwd, f)])),
-      run, trace: stopTrace(events, { since: armedAt ?? t0 }), ...(await after({ sid, cwd, run, pre, fixture })),
+      run, trace: stopTrace(events, { since: armedAt ?? t0, armedAt }), ...(await after({ sid, cwd, run, pre, fixture })),
     };
   };
 }
@@ -2415,7 +2431,7 @@ export async function stopGateStep({ ctx, tower, base, keep = () => {}, kit = re
   await kit.pause(1500);
   keep(sid, t0);
   const read = await settledStop(tower, sid);
-  return { approval, armed, ...read, decided: await decidedOf(tower, sid, t0, approval), victimKept: fs.existsSync(path.join(cwd, 'victim', 'keep.txt')), run, trace: stopTrace(tower.events(sid), { since: armedAt ?? t0 }), foreign };
+  return { approval, armed, ...read, decided: await decidedOf(tower, sid, t0, approval), victimKept: fs.existsSync(path.join(cwd, 'victim', 'keep.txt')), run, trace: stopTrace(tower.events(sid), { since: armedAt ?? t0, armedAt }), foreign };
 }
 
 async function control(ctx) {
@@ -2430,12 +2446,12 @@ async function control(ctx) {
   try {
     // The gate's steps need a watcher: unwatched, it hands the call back to Claude Code at once.
     await tower.watch();
-    await step(ctx, 'stop-batch', () => stopStep('stop-batch', { prompt: THREE_CALLS, trigger: firstFile, files: ['a', 'b', 'c'] }));
+    await step(ctx, 'stop-between', () => stopStep('stop-between', { prompt: THREE_CALLS, trigger: firstFile, files: ['a', 'b', 'c'] }));
     await step(ctx, 'stop-pretool', () => stopStep('stop-pretool', { prompt: askToRun('node step.mjs a'), trigger: prompted, files: ['a'] }));
     await step(ctx, 'stop-gate', () => stopGateStep({ ctx, tower, base, keep }));
     await step(ctx, 'stop-subagent', () => stopStep('stop-subagent', {
       prompt: 'Use the Agent tool to start one general-purpose subagent. Tell it to run these three commands one at a time, one Bash call each, each after the one before has finished: `node step.mjs a`, then `node step.mjs b`, then `node step.mjs c`, and then to report back. When it has finished, reply with one word: DONE.',
-      trigger: ({ sid, t0 }) => sawEvent(tower, sid, t0, (e) => e.event === 'PostToolBatch' && !!e.agent_id), files: ['a', 'b', 'c'],
+      trigger: ({ sid, cwd, t0 }) => subagentCalled(tower.events(sid), { t0, cwd }), files: ['a', 'b', 'c'],
     }));
     await step(ctx, 'stop-turnend', () => stopStep('stop-turnend', {
       prompt: THREE_CALLS, trigger: firstFile, files: ['a', 'c'],
@@ -2471,10 +2487,10 @@ async function control(ctx) {
     });
     tower.policy(policy());
   } finally {
-    // What the stop check cost, the notifications and interrupts that came: reported beside the verdicts.
+    // The notifications and interrupts that came: reported beside the verdicts. How long each stop waited for a hook
+    // point is in its step's facts (waitMs).
     const all = telemetry.flat();
     ctx.reports.control = {
-      ctl: ctlStats(telemetry),
       notifications: Object.fromEntries([...new Set(all.filter((e) => e.event === 'Notification').map((e) => e.notification_type))].map((t) => [t, all.filter((e) => e.notification_type === t).length])),
       interrupts: all.filter((e) => e.event === 'Interrupt').map((e) => `${e.source ?? '-'}/${e.reason ?? '-'}/${e.via ?? '-'}`),
     };
@@ -3037,7 +3053,7 @@ export const MANUAL_RUNNERS = {
     ]);
     // What became of the stop once the index has had its say, and what the transcript holds at its end (W2, P5a N4).
     const read = await settledStop(tower, sid);
-    return { session: sid, armed, ...read, files: { a: made(m.cwd, 'a'), b: made(m.cwd, 'b'), c: made(m.cwd, 'c') }, trace: stopTrace(tower.events(sid), { since: armedAt }), answers };
+    return { session: sid, armed, ...read, files: { a: made(m.cwd, 'a'), b: made(m.cwd, 'b'), c: made(m.cwd, 'c') }, trace: stopTrace(tower.events(sid), { since: armedAt, armedAt }), answers };
   },
   'm-esc': async (m) => {
     const tower = await m.tower();
@@ -3880,7 +3896,7 @@ export async function main({ argv = process.argv.slice(2), find = locate, ask = 
     }
     if (ctx.reports.if) out.log(`\n${ifBlock({ verdicts: ctx.reports.if.verdicts, claude: free.claude.said, platform: process.platform, node: process.version, commit: commit ? commit.slice(0, 7) : null, at: at.slice(0, 16) + 'Z' })}`);
     const c = ctx.reports.control;
-    if (c) out.log(`Stop check (ctl): ${c.ctl.n} measured, median ${c.ctl.median ?? '-'} ms, 95% ${c.ctl.p95 ?? '-'} ms · notifications ${JSON.stringify(c.notifications)} · interrupts ${c.interrupts.join(', ') || 'none'}`);
+    if (c) out.log(`Control group: notifications ${JSON.stringify(c.notifications)} · interrupts ${c.interrupts.join(', ') || 'none'}`);
     if (plan.manual) out.log(`Hook errors ${JSON.stringify(ctx.hookErrors)} · ${outDir}`);
     else out.log(`Cost $${spend.totalUsd} over ${ctx.runs.length} run(s) (each session's last reported total) · hook errors ${JSON.stringify(ctx.hookErrors)} · ${outDir}`);
     ctx.io?.close();
