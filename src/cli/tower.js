@@ -17,7 +17,8 @@ import { centaurHome, claudeRoot } from '../store/paths.js';
 import { createTower } from '../server/http.js';
 import { createAuth, pageLink, LAUNCHER_TICKET_MS } from '../server/auth.js';
 import { startPulse, writeDemo } from '../demo/scenarios.js';
-import { writeGlance, removeGlance } from '../store/glance.js';
+import { writeGlance, removeGlance, MAX_SESSIONS } from '../store/glance.js';
+import { faceOf } from '../core/fleet.js';
 import { killAll } from '../assist/run.js';
 import { glanceFileOf } from './glance.js';
 import { openBrowser } from './browser.js';
@@ -165,10 +166,11 @@ function consoleKeys(input, { page, terminal, say, hint, clock, foreground }) {
  * `centaur statusline --face` shows the character the page shows for the same session. A glance entry could not say it:
  * it has no north star, no shape of the work and keeps no short title, and the page reads the kind from all of them. Only
  * the kind and the character go into the glance (src/core/fleet.js glanceOf), never the words they were read from. Like
- * the page, it keeps a kind read before through a moment with nothing to read, for as long as this tower runs: the status
- * line agrees with a page whose faces were on and drew this session's face before such a moment. Any other page (loaded
- * after it, a strip that drew no face for a blank title, faces switched off and on again) or a tower started after it reads
- * the kind afresh and may draw another, as two pages loaded at different times may (D99's cost).
+ * the page, it keeps a kind read before through a moment with nothing to read, while this tower runs and the session
+ * stays in its fleet: the status line agrees with a page whose faces were on and drew this session's face before such a
+ * moment. Any other page (loaded after it, a strip that drew no face for a blank title, faces switched off and on again),
+ * a tower started after it, or this tower once the session left its fleet and came back reads the kind afresh and may
+ * draw another, as two pages loaded at different times may (D99's cost).
  * The kit is loaded with import(): an install without web/cast still starts, its glance without faces.
  * @param {{web?:string, read?:(file:string)=>string}} [o] web: where the kit is (the page's own folder unless a test says
  *   otherwise); both its data and its rules come from there, the page's faceMaker from the tower's own web/js
@@ -181,23 +183,28 @@ export async function glanceFaces({ web = WEB_DIR, read = (p) => fs.readFileSync
     const kit = await import(pathToFileURL(path.join(web, 'cast', 'cast.js')).href);
     if (typeof kit.classify !== 'function' || !kit.BASIS || typeof kit.BASIS !== 'object') return null;
     const { faceMaker } = await import('../../web/js/faces.js');
-    const faces = faceMaker(cast, { BASIS: kit.BASIS, classify: kit.classify });
-    return (row) => { const f = faces.of(row); return f ? { kind: f.kind, character: f.character } : null; };
+    // One kind per session of the fleet, with no cap below it, and the sessions that left forgotten (keepOnly).
+    const faces = faceMaker(cast, { BASIS: kit.BASIS, classify: kit.classify }, { kept: Infinity });
+    const of = (row) => { const f = faces.of(row); return f ? { kind: f.kind, character: f.character } : null; };
+    of.keepOnly = (ids) => faces.keepOnly(ids);
+    return of;
   } catch { return null; }
 }
 
 /**
  * The glance file (src/cli/glance.js glanceFileOf) with each session's face (glanceFaces) read from its overview row: the
- * overview is made once, and each row goes to the glance with its face beside it. Without faces, the glance as it is.
+ * overview is made once, and only the sessions the file carries (the first MAX_SESSIONS, in the fleet's order) are read
+ * a face. The faces forget the sessions that left the fleet. Without faces, the glance as it is.
  * @param {{index:object, faces?:Function|null}} o and what glanceFileOf takes
  */
 export function glanceFileWithFaces({ index, faces = null, ...rest }) {
-  const faced = !faces ? index : {
-    overview: () => { const view = index.overview(); return { ...view, sessions: view.sessions.map((row) => ({ ...row, face: faces(row) })) }; },
-    account: (now) => index.account(now),
-    stopDetailOf: (id) => index.stopDetailOf(id),
-  };
-  return glanceFileOf({ index: faced, ...rest });
+  if (!faces) return glanceFileOf({ index, ...rest });
+  let rows = [];
+  const made = glanceFileOf({ index: { overview: () => { const view = index.overview(); rows = view.sessions; return view; }, account: (now) => index.account(now), stopDetailOf: (id) => index.stopDetailOf(id) }, ...rest });
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  faces.keepOnly?.(new Set(byId.keys()));
+  made.file.sessions.slice(0, MAX_SESSIONS).forEach((e) => { const row = byId.get(e.id); if (row) e.face = faceOf(faces(row)); });
+  return made;
 }
 
 /**

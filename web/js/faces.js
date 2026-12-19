@@ -74,11 +74,17 @@ const readFrom = (s) => JSON.stringify([s.name ?? null, s.title ?? null, s.north
  * given: the deck gives the state its status line says) with the alarm before it. A kind is read once per change of what
  * it is read from; a moment with nothing to read (the kit falls to its default) keeps a kind read before from words or
  * shape, as the kit's own assign() does with its `prev`, and a tag the session is given is followed at once.
+ * A page keeps the kinds of KEPT sessions. The tower's glance writer (src/cli/tower.js glanceFaces) passes `kept: Infinity`
+ * and, once per pass over its whole fleet, keepOnly(the fleet's ids): it keeps one kind per session of its fleet and
+ * forgets the sessions that left it. A cap below the fleet made every pass in the fleet's order read every session again.
  * @param {object} cast cast.json @param {{classify:Function, BASIS:object}} [kit] the kit's rules (cast.js)
+ * @param {{kept?:number}} [o] how many sessions' kinds are kept (the one read longest ago goes first)
  */
-export function faceMaker(cast, kit = { BASIS, classify }) {
+export function faceMaker(cast, kit = { BASIS, classify }, { kept = KEPT } = {}) {
   const known = new Map();
   return {
+    /** Forgets the kind of every session not in `ids` (a Set of session ids). */
+    keepOnly(ids) { for (const id of known.keys()) if (!ids.has(id)) known.delete(id); },
     of(s, alarm = false, state = s?.status?.state) {
       if (!s || typeof s.id !== 'string') return null;
       try {
@@ -86,12 +92,12 @@ export function faceMaker(cast, kit = { BASIS, classify }) {
         let k = known.get(s.id);
         if (!k || k.from !== from) {
           let read = kit.classify(s, cast);
-          const kept = k && kit.BASIS[k.basis] > kit.BASIS.default && kit.BASIS[k.basis] < kit.BASIS.tag;
-          if (read.basis === 'default' && kept) read = { role: k.kind, basis: k.basis };
+          const held = k && kit.BASIS[k.basis] > kit.BASIS.default && kit.BASIS[k.basis] < kit.BASIS.tag;
+          if (read.basis === 'default' && held) read = { role: k.kind, basis: k.basis };
           k = { from, kind: read.role, basis: read.basis };
           known.delete(s.id);
           known.set(s.id, k);
-          if (known.size > KEPT) known.delete(known.keys().next().value);
+          if (known.size > kept) known.delete(known.keys().next().value);
         }
         const character = faceCharacter(cast, k.kind);
         const look = faceState(state, alarm);
