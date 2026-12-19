@@ -11,7 +11,7 @@ import { growth, tmpDir } from '../helpers.js';
 import {
   parseArgs, manifestsOf, hooksOf, casesOf, manifestLine, INPUTS, matcherAccepts, statsOf, parseDebugLine, centaurKind, centaurVersion,
   summarizeDebug, debugTable, roleOf, aggregateSamples, PS_SAMPLER, pasteBlock, machineOf, KIT, shapeOf, summaryOf, treeOf, loadSetup,
-  scratchEnv, logName, commitOf, MARK_OPEN, MARK_CLOSE,
+  scratchEnv, logName, commitOf, MARK_OPEN, MARK_CLOSE, defenderState,
 } from '../measure/perf-kit.mjs';
 
 const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -287,10 +287,25 @@ test('the paste block carries the kit and the machine, and no home, user or temp
 });
 
 test('every child is given a home, app data, state, Claude config and temp folder of the scratch folder', () => {
-  const dirs = Object.fromEntries(['home', 'appdata', 'local', 'tmp', 'claude', 'work'].map((k) => [k, path.join('/scratch', k)]));
-  const env = scratchEnv(dirs, '/scratch/state');
-  for (const k of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TMPDIR', 'TEMP', 'TMP', 'CLAUDE_CONFIG_DIR', 'CENTAUR_HOME']) assert.ok(env[k]?.startsWith('/scratch'), k);
+  const scratch = path.join('/scratch');                         // '\\scratch' on Windows: compare in the platform's own form
+  const dirs = Object.fromEntries(['home', 'appdata', 'local', 'tmp', 'claude', 'work'].map((k) => [k, path.join(scratch, k)]));
+  const env = scratchEnv(dirs, path.join(scratch, 'state'));
+  for (const k of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TMPDIR', 'TEMP', 'TMP', 'CLAUDE_CONFIG_DIR', 'CENTAUR_HOME']) assert.ok(env[k]?.startsWith(scratch), k);
   for (const k of Object.keys(env)) assert.ok(!/TOKEN|KEY|SECRET|ANTHROPIC/i.test(k), k);
+});
+
+test('the Defender query is a child like the others: it runs in the scratch environment, and only on Windows', () => {
+  const scratch = path.join('/scratch');
+  const dirs = Object.fromEntries(['home', 'appdata', 'local', 'tmp', 'claude', 'work'].map((k) => [k, path.join(scratch, k)]));
+  const env = scratchEnv(dirs, path.join(scratch, 'state'));
+  const calls = [];
+  const run = (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { stdout: 'False\r\n' }; };
+  // Windows PowerShell expands its user folders from %USERPROFILE%: run with the human's, it writes AppData there.
+  assert.equal(defenderState({ env, platform: 'win32', run }), 'on');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].opts.env, env, 'the scratch environment, not the parent\'s');
+  assert.equal(defenderState({ env, platform: 'linux', run }), null);
+  assert.equal(calls.length, 1, 'nothing runs off Windows');
 });
 
 test("the commit is read from the checkout's .git, a worktree's too, and is null for a ZIP", () => {

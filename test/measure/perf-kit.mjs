@@ -681,11 +681,16 @@ async function stopAndWait(child, stopTree) {
   if (child.exitCode === null && !child.signalCode) { try { stopTree(child, { hard: true }); } catch { /* gone */ } await Promise.race([gone, sleep(2000)]); }
 }
 
-/** Windows Defender's real-time protection, as Get-MpPreference says, best effort: 'on', 'off' or null. */
-function defenderState() {
-  if (process.platform !== 'win32') return null;
+/**
+ * Windows Defender's real-time protection, as Get-MpPreference says, best effort: 'on', 'off' or null. A child like the
+ * others, so it runs in the scratch environment (`env`, scratchEnv): Windows PowerShell expands its user folders from
+ * %USERPROFILE%, and run with the human's it leaves AppData behind in whatever home it was handed.
+ * @param {{env:object, platform?:string, run?:Function}} o
+ */
+export function defenderState({ env, platform = process.platform, run = spawnSync }) {
+  if (platform !== 'win32') return null;
   try {
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-MpPreference).DisableRealtimeMonitoring'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
+    const r = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-MpPreference).DisableRealtimeMonitoring'], { env, encoding: 'utf8', timeout: 5000, windowsHide: true });
     const v = String(r.stdout ?? '').trim();
     return v === 'False' ? 'on' : v === 'True' ? 'off' : null;
   } catch { return null; }
@@ -792,7 +797,7 @@ export async function main(argv = process.argv.slice(2), io = { log: (s) => cons
     const slow = [...first.slow];
     const notes = sides.map((side) => `${side.tag ? `${side.tag}: ` : ''}${manifestLine(side.hooks)}; status line setup: refreshInterval ${side.refresh ?? 'none'}${side.setupProblem ? ` (its setup did not load: ${side.setupProblem})` : ''}`);
     if (node.node !== 'node') notes.push(`"node" on the PATH is ${node.kind}.`);
-    const defender = defenderState();
+    const defender = defenderState({ env: scratchEnv(dirs, dirs['state-none']) });
     if (defender) notes.push(`Defender real-time protection: ${defender}.`);
 
     if (o.tower) {
