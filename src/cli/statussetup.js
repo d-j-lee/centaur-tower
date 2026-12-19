@@ -19,10 +19,11 @@ export { shellFor } from './statusline.js';
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'centaur.js');
 /**
- * The snippet's refreshInterval, in seconds (D_NEW_statusline). Claude Code re-runs the line on each assistant message
- * already; the interval adds runs while the session is idle or a hook holds the turn — the only time this line can show
- * a tower approval waiting for this session (its documentation, statusline.md; not measured). 10 s shows one within
- * half the watched gate wait (about 20 s) and halves the idle runs that 5 s made.
+ * The snippet's refreshInterval, in seconds (D_NEW_statusline). Claude Code re-runs the line on each assistant message;
+ * the interval re-runs it every so many seconds besides, which is all that keeps it current while the session is idle
+ * or a hook holds the turn, when no event comes — the only way this line shows a tower approval waiting for this
+ * session (Claude Code's documentation, statusline.md; not measured). 10 s shows one within half the watched gate wait
+ * (about 20 s) and makes half the runs 5 s made.
  */
 export const STATUS_REFRESH_SEC = 10;
 
