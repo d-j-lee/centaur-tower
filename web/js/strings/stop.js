@@ -5,7 +5,7 @@
 export const ko = {
   // Where a stop would reach the session, or why it cannot (web/js/delivery.js stopOf).
   'stop.nohook': '이 세션에서 Centaur 훅이 보이지 않아 멈출 수 없습니다.',
-  'stop.where.working': '다음 훅 지점(셸이나 PowerShell 명령, MCP 호출, 서브에이전트 시작, 권한 프롬프트)이나 턴 끝에서 멈춥니다. 이미 도는 명령 하나는 끝까지 가고, 파일 읽기와 편집은 그 지점이 올 때까지 이어집니다.',
+  'stop.where.working': '다음 훅 지점(셸이나 PowerShell 명령, MCP 호출, 서브에이전트 · 워크플로 시작, 질문 · 계획, 권한 프롬프트)이나 턴 끝에서 멈춥니다. 이미 도는 명령 하나는 끝까지 가고, 파일 읽기와 편집은 그 지점이 올 때까지 이어집니다.',
   'stop.where.agent': '서브에이전트가 도는 중입니다 — 그 서브에이전트를 다음 훅 지점에서 멈추고, 그 호출이 돌아오면 세션의 턴을 멈춥니다.',
   'stop.where.approval': '기다리는 승인 요청을 거부하고 턴을 멈춥니다.',
   'stop.where.answer': '터미널의 질문이나 권한 프롬프트에 답하기 전에는 훅 지점이 없습니다 — 그 터미널에서 Esc로 멈추세요.',
@@ -61,7 +61,7 @@ export const ko = {
 
 export const en = {
   'stop.nohook': 'No Centaur hook has been seen from this session, so it cannot be stopped.',
-  'stop.where.working': 'Stops at the next hook point (a shell or PowerShell command, an MCP call, a subagent start, a permission prompt) or at the turn\'s end. A command already running runs to the end, and file reads and edits go on until such a point comes.',
+  'stop.where.working': 'Stops at the next hook point (a shell or PowerShell command, an MCP call, a subagent or workflow start, a question or a plan, a permission prompt) or at the turn\'s end. A command already running runs to the end, and file reads and edits go on until such a point comes.',
   'stop.where.agent': 'A subagent is running — it stops at its next hook point, and the session\'s turn stops when that call returns.',
   'stop.where.approval': 'Denies the waiting approval and stops the turn.',
   'stop.where.answer': 'No hook point until the question or permission prompt is answered — press Esc in that terminal.',

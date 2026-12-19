@@ -87,6 +87,17 @@ test('a working session: the stop and a directive sent now say the hook points �
   } finally { setLang('ko'); }
 });
 
+test('a stop asked of a working session names every hook point it is taken at — each tool the PreToolUse matcher hands the hook (a question or a plan whether or not answering is on) and a permission prompt — in both languages', () => {
+  try {
+    for (const [lang, i, prompt] of [['ko', 0, '권한 프롬프트'], ['en', 1, 'permission prompt']]) {
+      setLang(lang);
+      const words = t(stopOf(S('working', 'busy')).key);
+      for (const [tool, pair] of Object.entries(WORDS_OF)) assert.ok(words.includes(pair[i]), `${lang} ${tool} (${pair[i]}): ${words}`);
+      assert.ok(words.includes(prompt), `${lang}: ${words}`);
+    }
+  } finally { setLang('ko'); }
+});
+
 test('the path a directive sent now takes into a working session is the next hook point, in its few words too', () => {
   const d = deliveryOf(S('working', 'busy'), 'now');
   assert.deepEqual([d.path, d.key, d.short], ['point', 'dl.now.working', 'dl.s.point']);
