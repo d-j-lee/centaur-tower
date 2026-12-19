@@ -209,7 +209,7 @@ test('B4: on a session that can be woken, the strip\'s ✎n does not say its wai
     // Not ready: as before.
     const open = S('your_turn', 'turn_done', { directivesPending: 2, wake: wakeOf({ last: { outcome: 'expired' } }) });
     assert.equal(directiveFlag(open, NOW).title, `${t('flag.directive', { n: 2 })} · ${t('dl.s.prompt')}`);
-    assert.equal(directiveFlag(S('working', 'busy', { directivesPending: 1 }), NOW).title, `${t('flag.directive', { n: 1 })} · ${t('dl.s.batch')}`);
+    assert.equal(directiveFlag(S('working', 'busy', { directivesPending: 1 }), NOW).title, `${t('flag.directive', { n: 1 })} · ${t('dl.s.point')}`);
     assert.equal(directiveFlag(S('working', 'busy', { directivesPending: 1, hooked: false }), NOW).cls, 'is-alarm');
   }
   setLang('ko');

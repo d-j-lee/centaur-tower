@@ -89,6 +89,7 @@ export function newMemory() {
     approvalStands: false,         // an "approval" signal told the session's wait before any request of it was in view
     stop: null,                    // the stop last told: {id, step, unreached} (tellStop)
     answered: null,                // the hook's last Answered line looked at, as a key (tellUnwatched)
+    northStar: null,               // the hook's last NorthStar line looked at, as a key (tellNorthStar)
     toldEvidence: undefined,       // the evidence (evidenceKey) the human last saw — at the first look, then each end line — to see a turn move it
   };
 }
@@ -546,6 +547,22 @@ function tellUnwatched(mem, view, first, beats) {
   });
 }
 
+/** The points at which a hook puts a pinned north star into the session (its NorthStar line's `trigger`). */
+const STAR_TRIGGERS = new Set(['compact', 'resume', 'every']);
+/**
+ * The hook put the goal the human pinned into the session (0.5.3: only a pin, only where the policy turned it on), from
+ * its own NorthStar line as the index folded it (view.northStarSent: {n, trigger, ts}; `n` counts the lines). Told once
+ * per line, with the point it went in at; a line the first look finds is history.
+ */
+function tellNorthStar(mem, view, first, beats) {
+  const s = view.northStarSent;
+  if (s === null || typeof s !== 'object' || !STAR_TRIGGERS.has(s.trigger)) return;
+  const key = `${finite(s.n) ? s.n : ''}|${finite(s.ts) ? s.ts : ''}|${s.trigger}`;
+  if (mem.northStar === key) return;
+  mem.northStar = key;
+  if (!first) beats.push({ kind: 'north', sid: view.id, trigger: s.trigger, ts: finite(s.ts) ? s.ts : null, at: LAST });
+}
+
 /** When each of a stop's steps happened, by its record: what was asked, what a hook took, how it ended. */
 const STOP_TIME = { requested: 'requestedAt', agent: 'requestedAt', applied: 'appliedAt' };
 
@@ -641,6 +658,7 @@ export function observe(mem, view, { depth = 'phase', checks = 'proof', extraRul
   const stands = mem.approvalStands && (view.attention ?? []).some((a) => a?.code === 'approval');
   const waiting = tellApprovals(mem, view, first, beats, stands);
   tellUnwatched(mem, view, first, beats);
+  tellNorthStar(mem, view, first, beats);
   mem.approvalStands = stands && !waiting;
   const now = new Map();
   const promised = promisedLift(mem, view);

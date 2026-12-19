@@ -320,8 +320,8 @@ for (const model of Object.keys(MODELS)) {
 }
 
 // Row B with an editor open says when what is written would arrive, in the page's own sentence for that session
-// (web/js/delivery.js, D84): a session held at the tower's approval gets it after that approval and its command —
-// not "right after the next tool batch".
+// (web/js/delivery.js, D84): a session held at the tower's approval gets it after that approval is decided — not in
+// the words of a session at work ("at the next hook point …").
 for (const [model, cols] of [['wt', 120], ['vscode', 80], ['wt', 60]]) {
   test(`${model} ${cols}: row B under an open editor — the session's own delivery sentence, cut to the width, the footer exact`, async () => {
     const r = await rig({ model, cols, rows: 30 });
@@ -342,7 +342,7 @@ for (const [model, cols] of [['wt', 120], ['vscode', 80], ['wt', 60]]) {
       const sentence = t('dl.now.approval');
       assert.ok(rowB.startsWith('▶'), rowB);
       assert.ok(rowB.includes(sentence.slice(0, Math.min(sentence.length, Math.max(4, Math.floor((cols - 24) / 2))))), `${rowB}\nwant: ${sentence}`);
-      assert.ok(!rowB.includes('다음 도구 묶음 직후에 들어갑니다'), 'not the words of a session at work');
+      assert.ok(!rowB.includes('시작)에 들어갑니다'), 'not the words of a session at work (dl.now.working)');
       assert.deepEqual(checkMain(r, { tag: `${model} ${cols} editing`, exact: exactOf(model, true), editing: true }), []);
     } finally { await r.stop(); }
   });

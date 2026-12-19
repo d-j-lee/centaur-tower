@@ -120,9 +120,27 @@ export function answerFacts(health) {
   return out;
 }
 
+/**
+ * The north-star policy in force (0.5.3, owner decision 4: every switch that touches session quality visible), always one
+ * line: off, or the points at which a goal pinned in the tower goes into a session — only a pin, never the first request.
+ * Nothing when the health carries no north-star policy (an older tower, a snapshot).
+ * @param {{northStar?:{everyPrompts?:number, onCompact?:boolean, onResume?:boolean}}|null} health
+ * @returns {Array<{key:string, when?:string}>}
+ */
+export function northStarFacts(health) {
+  const ns = health?.northStar;
+  if (!ns || typeof ns !== 'object') return [];
+  const when = [
+    ns.onCompact === true && t('w.north.compact'),
+    ns.onResume === true && t('w.north.resume'),
+    Number.isInteger(ns.everyPrompts) && ns.everyPrompts > 0 && t('cl.north.every', { n: ns.everyPrompts }),
+  ].filter(Boolean);
+  return [when.length ? { key: 'cl.north.on', when: when.join(' · ') } : { key: 'cl.north.off' }];
+}
+
 /** Those facts, always, in the connection sheet. */
 function AwayFacts({ health }) {
-  return html`<div class="cl-away">${[...awayFacts(health), ...gateFacts(health), ...answerFacts(health)].map((f) => html`<p key=${f.key}>${t(f.key, f)}</p>`)}</div>`;
+  return html`<div class="cl-away">${[...awayFacts(health), ...gateFacts(health), ...answerFacts(health), ...northStarFacts(health)].map((f) => html`<p key=${f.key}>${t(f.key, f)}</p>`)}</div>`;
 }
 
 /**

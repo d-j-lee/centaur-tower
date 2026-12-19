@@ -51,7 +51,10 @@ const WATCHING_MS = 30_000;
  * a browser slows a hidden tab's timers to one a minute, so a 30-second beat comes late.
  */
 const NOTIFIED_MS = 150_000;
-/** How long a stop waits for a hook point (armed), or for the turn's end once a hook took it (applied) (D85). */
+/**
+ * How long a stop waits for a hook point (armed) once the session is no longer seen at work, or for the turn's end once a
+ * hook took it (applied) (D85, → 보충: an armed one does not run out while the index sees the session at work, noteWorking).
+ */
 const STOP_TTL_MS = 15 * 60_000;
 const MAX_STOPS = 1000;             // sessions whose last stop the desk remembers
 const HISTORY = 50;                 // finished items kept per session, besides the open ones
@@ -1174,7 +1177,8 @@ export class Desk {
   // ── stops (D85) ───────────────────────────────────────────────────────────────────────────────
   // armed → applied (a hook took it at a tool call, a tool batch's end, a permission check or a gate that waited) →
   // ended (a turn end a hook reported, a new process for the session, a rest the index saw, or 15 minutes). Armed, it may
-  // be cancelled — unless it already denied a waiting request — or expire after 15 minutes. Whether the turn really
+  // be cancelled — unless it already denied a waiting request — or expire 15 minutes after the index last saw the session
+  // at work (noteWorking): a stretch of reads and edits passes no hook point and must not wear it out. Whether the turn really
   // stopped is the transcript's to say: `seenAt`, when the index saw the main turn at rest after a hook took it with no
   // further call to the model (restSeen). Every report of a hook is unauthenticated (D16): it can end a stop early, which
   // loses a limit and grants nothing; it never makes the screen say the turn stopped.
@@ -1201,7 +1205,7 @@ export class Desk {
     const live = this.stops.get(sessionId);
     if (live && LIVE_STOP.has(live.status)) return { stop: { ...live }, created: false };
     const now = this.clock();
-    const stop = { id: newId(now), sessionId, by: label(by), requestedAt: now, status: 'armed', appliedAt: null, appliedVia: null, agentHits: 0, endedAt: null, endedBy: null, seenAt: null, activeSeen: active !== false, settled: 0 };
+    const stop = { id: newId(now), sessionId, by: label(by), requestedAt: now, status: 'armed', appliedAt: null, appliedVia: null, agentHits: 0, endedAt: null, endedBy: null, seenAt: null, activeSeen: active !== false, workingAt: null, settled: 0 };
     this.stops.delete(sessionId);
     this.stops.set(sessionId, stop);
     if (this.stops.size > MAX_STOPS) {
@@ -1224,6 +1228,18 @@ export class Desk {
     const s = this.stops.get(sessionId);
     if (!s || s.status !== 'armed' || s.activeSeen === true) return false;
     s.activeSeen = true;
+    return true;
+  }
+
+  /**
+   * The index saw the session's main turn at work while its stop is armed (a call to the model since its last look, or a
+   * working status): the stop's time to run out counts from now (`workingAt`, sweepStops). Never a view change.
+   * @returns {boolean} whether an armed stop was there to note it on
+   */
+  noteWorking(sessionId) {
+    const s = this.stops.get(sessionId);
+    if (!s || s.status !== 'armed') return false;
+    s.workingAt = this.clock();
     return true;
   }
 
@@ -1323,12 +1339,15 @@ export class Desk {
     if (this.stopNotes.get(sessionId)?.stopId === stopId) this.stopNotes.delete(sessionId);
   }
 
-  /** Armed for STOP_TTL_MS: expired. Applied for STOP_TTL_MS with no turn end seen: ended as a timeout. @returns {string[]} */
+  /**
+   * Armed for STOP_TTL_MS since it was asked for and since the session was last seen at work (noteWorking): expired.
+   * Applied for STOP_TTL_MS with no turn end seen: ended as a timeout. @returns {string[]}
+   */
   sweepStops() {
     const now = this.clock();
     const changed = [];
     for (const [sessionId, s] of this.stops) {
-      if (s.status === 'armed' && now - s.requestedAt >= STOP_TTL_MS) { s.status = 'expired'; s.endedAt = now; this.dropNote(sessionId, s.id); changed.push(sessionId); }
+      if (s.status === 'armed' && now - Math.max(s.requestedAt, Number.isFinite(s.workingAt) ? s.workingAt : 0) >= STOP_TTL_MS) { s.status = 'expired'; s.endedAt = now; this.dropNote(sessionId, s.id); changed.push(sessionId); }
       else if (s.status === 'applied' && now - s.appliedAt >= STOP_TTL_MS) { s.status = 'ended'; s.endedAt = now; s.endedBy = 'timeout'; changed.push(sessionId); }
     }
     return changed;
