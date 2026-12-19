@@ -1418,6 +1418,22 @@ test('gate: PowerShell\'s whitespace is its tokenizer\'s — tab, VT, FF, U+0085
   assert.equal(gateAs('PowerShell', 'az --%,vm list & rd /s /q C:\\work'), 'recursive-delete');
   assert.deepEqual(argv('git log --%,x')[0], ['git', 'log', '--%', ',x']);
   assert.deepEqual(argv('git log a--%,x')[0], ['git', 'log', 'a--%,x']);
+  // it is read by its value: a token that does not begin with a quote is one with escapes or quotes inside (`` `--% ``, `-''-%`);
+  // a quoted one (`'--%'`, `'-'-%`), an en dash (`–-%`) and an escaped `,` (`` --%`, ``) are not (the 7.4.6 parser)
+  for (const stop of ['`--%', '-`-%', '--`%', '`-`-`%', "-''-%", "-'-%'", "--'%'", '-"-%"']) {
+    assert.equal(gateAs('PowerShell', `cmd /c ${stop} echo a & rd /s /q C:\\work`), 'recursive-delete', stop);
+    assert.equal(gateAs('PowerShell', `cmd /c ${stop},echo a & rd /s /q C:\\work`), 'recursive-delete', `${stop},`);
+    assert.equal(gateAs('PowerShell', `az ${stop} vm list & rd /s /q C:\\work`), 'recursive-delete', `az ${stop}`);
+  }
+  assert.deepEqual(argv('cmd /c --`% echo a')[0], ['cmd', '/c', '--%', 'echo', 'a']);
+  for (const word of ["'--%'", "'-'-%", '"-"-%', '–-%', '--%`,echo']) {
+    assert.equal(gateAs('PowerShell', `cmd /c ${word} echo a; Remove-Item -Recurse -Force src`), 'recursive-delete', word);
+  }
+  // cmd takes a switch behind its delimiters too (`cmd ,/c …`: ReactOS cmd.c looks for the `/`): PowerShell's `--%,` hands it `,/c`
+  assert.equal(gateAs('PowerShell', 'cmd --%,/c echo a & rd /s /q C:\\work'), 'recursive-delete');
+  assert.equal(gateAs('PowerShell', 'cmd ,/c rd /s /q C:\\work'), 'recursive-delete');
+  assert.equal(gateAs('PowerShell', "cmd '=;/c' rd /s /q C:\\work"), 'recursive-delete');   // in PowerShell a bare `;` ends the statement
+  assert.equal(gateAs('Bash', 'cmd ,/c rd /s /q src'), 'recursive-delete');
   assert.deepEqual(argv('Write-Output @"\u3000\nabc\n"@\ngit push -f'), [['write-output', 'abc'], ['git', 'push', '-f']]);
   // a character that is no whitespace to it (U+200B, U+180E) leaves the header unended: no here-string, as before
   assert.equal(gateAs('PowerShell', 'Write-Output @"\u200b\ngit push -f\n"@'), null);

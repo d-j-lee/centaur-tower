@@ -224,7 +224,7 @@ PowerShell, cmd.exe, podman, kubectl, wsl, mysql·mariadb, sqlite3, clickhouse-c
 | 검사로 읽지만 아무것도 확인하지 않을 수 있는 실행 | `docker build -t shop-api .`, `npm run build:docs`(빌드). 환경 변수로 준 옵션(`PYTEST_ADDOPTS=--collect-only pytest`, `MAVEN_ARGS`, `GOFLAGS`). 종료 코드를 0으로 고정한 린트(`ruff check --exit-zero`, `golangci-lint run --issues-exit-code=0`). `go test -run=^$`, `go test -exec=/bin/true`. `sudo -l npm test`. `\|\|` 뒤라 돌지 않은 검사(`true \|\| npm test`) | 감사 core-5, 실행, 도구 |
 | 파일을 고치는데 린트로 읽는 실행 | `golangci-lint fmt --diff=false` | 실행, 도구 |
 | 검사 뒤의 변경으로 놓이지 않는 쓰기(D29) | 백그라운드로 보낸 쓰기(`prettier --write . & npm test`), 줄이 끝날 때 도는 `trap` 처리기의 쓰기 | 실행 |
-| 결과가 가려졌는데 모르는 것 | 첫 검사 뒤에 건 `trap`(`npm test && trap "exit 0" EXIT && npm test`), PowerShell의 `trap { }`. `mvn`이 `mvn.cmd`일 때 PowerShell의 `mvn test '&' echo done`: 그 줄을 cmd는 `echo`로 끝내지만, 배치 파일인지는 줄로 알 수 없고 그 읽기로 가리면 `dotnet test --filter "A\|B"` 같은 평범한 실행까지 가려진다 | 실행 |
+| 결과가 가려졌는데 모르는 것 | 첫 검사 뒤에 건 `trap`(`npm test && trap "exit 0" EXIT && npm test`), PowerShell의 `trap { }`. PowerShell에서 배치 파일 심의 cmd가 다른 명령으로 끝내는 검사: `mvn`이 `mvn.cmd`일 때의 `mvn test '&' echo done`과 `mvn --% test & echo done`(0.5.0은 `&`를 PowerShell의 연산자로 읽어 가렸다), 이름으로 배치 파일임이 분명한 `./gradlew.bat test '&' echo done`. 그 읽기로 가리면 `dotnet test --filter "A\|B"` 같은 평범한 실행까지 가려진다 | 실행 |
 | 함수 호출의 구석. 본문의 `cd`가 실제로는 돌지 않는데 적용해, 뒤의 쓰기를 스크래치로 읽는다 | `f() { return; cd /tmp; }; f; rm -rf build`, 같은 함수를 `command f`, `builtin f`, `unset -f f; f`로 부른 뒤의 쓰기 | 실행 |
 | `env -C`를 여럿 준 줄. GNU env는 마지막 `-C`를 시작 디렉터리에 대고 쓰는데, 해석기는 이어 붙인다 | `env -C ../other -C . npm test`는 여기서 도는데 다른 곳의 검사로 읽혀 그 실패가 빠진다 | 실행, 도구 |
 

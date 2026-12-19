@@ -486,6 +486,9 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
      * 7's for a command that stands in a stretch 5.1 already hands on. The text begins behind all the whitespace that follows `--%`
      * (the 7.4.6 parser). Each text is looked through once: PowerShell 7's to its end, 5.1's end from legacyEnd.
      */
+    // PowerShell reads the stop-parsing token by its value: a token that does not begin with a quote is one with escapes or quotes
+    // inside (`` `--% ``, `-''-%`); `'--%'` is a string (the 7.4.6 parser) — and so is `'-'-%`, which ends at its closing quote.
+    const stops = () => ps && word === '--%' && !whole && args.length && !skip && (i >= n || PS_TOKEN_ENDS.test(src[i]));
     const verbatim = () => {
       const toCmd = args.some((w) => commandName(w) === 'cmd');
       endWord();
@@ -648,12 +651,15 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
     };
 
     while (i < limit) {
+      if (stops()) { verbatim(); continue; }                                 // a `--%` that an escape or a quote ended (`` --`% ``, `--'%'`)
       runs.lastIndex = i;
       const run = runs.exec(src);
       if (run) {
-        // PowerShell ends `--%` at a `,` too (PS_TOKEN_ENDS), where its text begins (`--%,echo a & …`, the 7.4.6 parser)
-        plain(ps && !open && run[0].startsWith('--%,') ? '--%' : run[0]);
-        if (ps && word === '--%' && bare && args.length && !skip && src.slice(i - 3, i) === '--%' && (i >= n || PS_TOKEN_ENDS.test(src[i]))) verbatim();
+        // PowerShell ends `--%` at a `,` too (PS_TOKEN_ENDS), where its text begins (`--%,echo a & …`, `` `--%,echo a & … ``)
+        const need = 3 - word.length;
+        const cut = ps && !whole && need > 0 && '--%'.startsWith(word) && run[0][need] === ',' && run[0].startsWith('--%'.slice(word.length));
+        plain(cut ? run[0].slice(0, need) : run[0]);
+        if (stops()) verbatim();
         continue;
       }
       const c = src[i];
@@ -1069,7 +1075,7 @@ export const readAs = (seg) => READ_AS.get(seg) ?? 'posix';
  * reads it — with a --% text, by the POSIX reader as well (flush). The gate reads them all and
  * asks if any asks; what the line is evidence of — the checks it ran, what it sent — leaves them out (analyzeCommand), so that it
  * never claims what one reading alone runs. What one changes still counts as a change, and whether a check is masked is read over
- * every reading — and a line with a divergent span masks its check (analyzeCommand).
+ * every reading but a batch shim's cmd reading (flush says why) — and a line with a divergent span masks its check (analyzeCommand).
  */
 const ONE = new WeakSet();
 /** The words written before the command that argv leaves out — assignments, launchers and their options (`Q=… sudo -u x`) —, quoting removed. */
@@ -1516,7 +1522,8 @@ function cmdLine(argv, ps) {
   let strips = false;                                                      // a /s stood before: /c takes the quotes off whatever they enclose
   for (let k = 1; k < words.length; k += 1) {
     const w = words[k];
-    for (let j = w[0] === '/' ? 0 : -1; j >= 0;) {
+    const lead = /^[,;=]*/.exec(w)[0].length;                               // cmd's delimiters before a switch (`cmd ,/c …`: ReactOS cmd.c looks for the `/`)
+    for (let j = w[lead] === '/' ? lead : -1; j >= 0;) {
       j += w[j + 1] === '/' ? 2 : 1;
       if (/^[ckr]$/i.test(w[j] ?? '')) {
         const built = (wrap) => [w.slice(j + 1), ...words.slice(k + 1).map((x, m) => (k + 1 + m < asWritten ? wrap(x) : x))].join(' ');
