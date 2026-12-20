@@ -31,6 +31,7 @@ import crypto from 'node:crypto';
 import { isSafeId, DEFAULT_CONFIG } from './state.js';
 import { Notes, DeskError, ReadOnlyError, ORIGINS } from './notes.js';
 import { HELD_WHY, SELF_LIFTING } from '../core/release.js';
+import { PILOT_POINTS } from '../core/pilot/release.js';
 import { ANSWER_KINDS, answerCard, answersFrom, textProblem, MAX_SHOWN, MAX_OTHER, MAX_PLAN_NOTE, MAX_DENY_NOTE } from '../core/answer.js';
 import { WAKE_BUDGET, WAKE_LOST_MS, WAKE_CONFIRM_MS, wakeUntil, wakeConfirm } from '../core/wake.js';
 import { versionAtLeast, WAKE_MIN_CLAUDE } from '../core/version.js';
@@ -635,17 +636,20 @@ export class Desk {
    *   Wake                     the now items the human sent by waking after the waiter armed (`only`: wakeAt ≥ its
    *                            armedAt), oldest first, within WAKE_BUDGET (tryWake, D93)
    *   any                      hold, draft and copied items: never; turn-end items: never but at a Stop
+   *   a pilot's item (origin pilot, D111): only at PreToolUse, PostToolBatch or Stop; a now item only past `guard`
+   *                            (none: it waits; a no: it waits and goes in `held`); a turn-end item past `release` as any other
    * "Released" is what `release` says — the guard's answer (src/core/release.js), or a function of the
    * item giving it. Without a guard no turn-end item goes. When the guard says no, the first turn-end
    * item is held with the reason; one held for a spent chain or `chain: 0` is asked about again at the
    * next `Stop`, one held for the human (question, unknown end, denial, withdrawal) waits for their release, which
    * puts it back to be asked about at the next `Stop` like any other.
    * @param {{via?:string, stopActive?:boolean, release?:{ok:boolean, why?:string}|((item:object)=>{ok:boolean, why?:string}),
-   *          budget?:number, held?:Array<{id:string, why:string}>, only?:(item:object)=>boolean}} [o] held: receives the
-   *   items this call held; only: which now items may go (a wake's)
-   * @returns {Array<{id:string, text:string, when:string}>}
+   *          budget?:number, held?:Array<{id:string, why:string}>, only?:(item:object)=>boolean,
+   *          guard?:(item:object)=>{ok:boolean, why?:string}}} [o] held: receives the items this call held; only: which
+   *   now items may go (a wake's); guard: whether a pilot's now item may go at this point (pilotRelease, src/core/pilot/release.js)
+   * @returns {Array<{id:string, text:string, when:string, origin:string}>} origin: where the item's words came from (ORIGINS)
    */
-  claim(sessionId, { via, stopActive = false, release, budget = CLAIM_BUDGET, held = null, only = null } = {}) {
+  claim(sessionId, { via, stopActive = false, release, budget = CLAIM_BUDGET, held = null, only = null, guard = null } = {}) {
     const list = this.directives.get(sessionId) ?? [];
     const now = this.clock();
     const out = [];
@@ -653,13 +657,23 @@ export class Desk {
     const take = (d) => {
       d.status = 'claimed'; d.claimedAt = now; d.via = via ?? null; d.attempts += 1;
       delete d.heldWhy; delete d.heldAt; delete d.overSeenAt;
-      out.push({ id: d.id, text: d.text, when: d.when });
+      out.push({ id: d.id, text: d.text, when: d.when, origin: d.origin });
+    };
+    // A pilot's now item (D111): only at PILOT_POINTS, and only past `guard`. Without one it waits as it is; past a no it
+    // waits too — pending, so the next point asks again and the human can still edit or cancel it — and says why.
+    const pilotPasses = (d) => {
+      if (!PILOT_POINTS.includes(via) || typeof guard !== 'function') return false;
+      const verdict = guard({ ...d });
+      if (verdict?.ok === true) return true;
+      held?.push({ id: d.id, why: HELD_WHY.includes(verdict?.why) ? verdict.why : 'off' });
+      return false;
     };
     const nowItems = () => {
       let used = 0;
       for (const d of list) {
         if (d.status !== 'pending' || d.when !== 'now') continue;
         if (typeof only === 'function' && !only(d)) continue;
+        if (d.origin === 'pilot' && !pilotPasses(d)) continue;
         if (out.length && used + itemCost(d) > budget) break;
         take(d);
         used += itemCost(d);

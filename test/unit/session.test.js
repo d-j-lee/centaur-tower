@@ -11,6 +11,14 @@ test('only human prompts enter the intent ledger', () => {
   assert.equal(s.counts.meta, 1);
 });
 
+test('an item a Stop hook handed back, whoever wrote it, is neither an intent nor the human\'s last prompt (D111)', () => {
+  const f = fake().prompt('결제 모듈을 고쳐줘').end('끝');
+  const promptTs = load(f).lastPromptTs;
+  f.stopFeedback('p-1', '조종사가 남긴 다음 걸음').say('이어 갑니다.').end('계속했습니다.');
+  const s = load(f);
+  assert.deepEqual([s.intents.length, s.lastPromptTs], [1, promptTs]);
+});
+
 test('usage is counted once per API message even when it is split across records', () => {
   const f = fake({ context: 1000 }).prompt('go');
   f.say('먼저 파일을 읽겠습니다').tool('Read', { file_path: '/work/shop-api/a.js' }); // text + tool_use share one message

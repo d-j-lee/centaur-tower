@@ -9,6 +9,7 @@
 // deadline the hook really waits for.
 import { DeskError, ReadOnlyError, ApprovalLimitError, CLAIM_BUDGET } from '../../store/desk.js';
 import { releaseFor } from '../../core/release.js';
+import { pilotRelease } from '../../core/pilot/release.js';
 import { versionAtLeast } from '../../core/version.js';
 import { DEFAULT_CONFIG } from '../../store/state.js';
 import { HUMANS } from '../auth.js';
@@ -390,6 +391,15 @@ function endedOf(value, via) {
   return { by: value.by, source: via === 'Interrupt' && INTERRUPT_SOURCES.has(value.source) ? value.source : null };
 }
 
+/** What the release guard reads about this session since the human last prompted (Desk.turnFacts, Desk.stoppedSince), as releaseFor takes it. */
+function guardFacts(ctx, id, body, policy) {
+  const facts = ctx.desk.turnFacts(id, { lastPromptTs: ctx.index.facts?.(id)?.lastPromptTs ?? null });
+  const stoppedSince = typeof ctx.desk.stoppedSince === 'function' && ctx.desk.stoppedSince(id);
+  return { chain: policy.directives?.chain, chainUsed: facts.chainUsed, stoppedSince, endsOnQuestion: endOf(body.endsOnQuestion), deniedSince: facts.deniedSince, withdrawnSince: facts.withdrawnSince, passedOnly: facts.passedOnly };
+}
+/** Whether a pilot's now item waits for this session (D111): only then does a mid-turn point read the guard's facts. */
+const pilotWaits = (desk, id) => typeof desk.listDirectives === 'function' && desk.listDirectives(id).some((d) => d.origin === 'pilot' && d.when === 'now' && d.status === 'pending');
+
 function hookRoutes() {
   return [{
     // What a hook may collect at one of its points, in this order (D85): (1) whether to stop — `want.control` — taken at
@@ -398,6 +408,8 @@ function hookRoutes() {
     // passes, a tool batch's end and a prompt, a turn-end item at a Stop — none of them for a subagent and none over a stop
     // that was live at this point: at a Stop the first turn-end item is held as `stopped` instead, even for a hook that
     // asked for no control (an older one), and the release guard holds for a turn stopped since the human prompted.
+    // (3') a pilot's item goes only past its own guard (D111): at a Stop the release guard, mid-turn the guard less the
+    // chain and the question; never at a prompt.
     name: 'hook.context', method: 'POST', path: '/hook/context', scope: 'hook', actors: ['hook'], remote: true,
     run: async (ctx, { headers } = {}) => {
       const body = await ctx.readJson();
@@ -444,19 +456,23 @@ function hookRoutes() {
       if ((wantsNow || wantsTurnEnd) && !off && !agentId && !NO_CLAIM.has(via)) {
         const stopActive = body.stopActive === true || !wantsNow;
         let release;
+        let guard;
         if (via === 'Stop' && stopped) release = { ok: false, why: 'stopped' };
         else if (via === 'Stop') {
           // The human's last prompt as the transcript shows it now, not as the index last polled it.
           await refresh(ctx, id);
-          const facts = desk.turnFacts(id, { lastPromptTs: ctx.index.facts?.(id)?.lastPromptTs ?? null });
           // Only an explicit "not a question" releases; a hook that does not say holds for `unknown_end`.
-          const question = endOf(body.endsOnQuestion);
-          const stoppedSince = typeof desk.stoppedSince === 'function' && desk.stoppedSince(id);
-          release = () => releaseFor({ chain: policy.directives?.chain, chainUsed: facts.chainUsed, stoppedSince, endsOnQuestion: question, deniedSince: facts.deniedSince, withdrawnSince: facts.withdrawnSince, passedOnly: facts.passedOnly });
+          const facts = guardFacts(ctx, id, body, policy);
+          release = () => releaseFor(facts);
+          guard = () => pilotRelease({ via, ...facts });
+        } else if (MID_TURN.has(via) && pilotWaits(desk, id)) {
+          // Mid-turn, the facts as last read: a prompt the index has not read yet only leaves an older window, which holds more, never less.
+          const facts = guardFacts(ctx, id, body, policy);
+          guard = () => pilotRelease({ via, ...facts });
         }
         // The items and the star share the hook's one context: the star's room comes off the items' budget.
         const budget = want.northStar ? budgetBeside(star) : undefined;
-        directives = desk.claim(id, { via, stopActive, release, held, budget });
+        directives = desk.claim(id, { via, stopActive, release, held, budget, guard });
       }
       // Waking (D93): the main session's Stop reports its key and whether it handed a directive out — the turn goes on, and
       // a waiter of that Stop is closed whichever comes first (C17); any other hook point of the main session is a turn
