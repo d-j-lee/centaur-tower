@@ -127,7 +127,7 @@ export function afterSent(field, sent, meanwhile, stash) {
 }
 /**
  * How many characters the composer's field holds past a directive's limit, in the desk's measure: the words the route
- * keeps (trimmed, src/server/routes/desk.js itemText), in UTF-16 units (String.length) — 0 when the desk takes them.
+ * keeps (trimmed, src/server/validate.js itemText), in UTF-16 units (String.length) — 0 when the desk takes them.
  * Over it, the composer says so under the field, before Send.
  * @param {string} text
  */

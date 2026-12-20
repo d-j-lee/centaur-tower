@@ -272,9 +272,9 @@ const UNCODED_ROUTE_REFUSALS = [
   ['authority.js', "400, 'launcher must be true or false'", 'only the cockpit sends `launcher`, and only as true'],
   ['authority.js', "400, 'only a page link goes to a browser launcher'", 'only the cockpit sends `launcher`, and only with a page link'],
   ['desk.js', '400, err.message', "the desk's refusals in UNCODED, each with its reason in UNCODED_DESK_REFUSALS"],
-  ['desk.js', "400, 'directive text is empty'", 'the page and the cockpit send a text only when it has more than spaces: their send controls are off otherwise'],
-  ['desk.js', "400, `origin must be one of ${ORIGINS.join(', ')}`", 'the page sends only an origin it knows (typed, pool, memo, assistant: web/js/notes.js HUMAN), and the cockpit\'s client passes one only when a caller gives it, and none does (a new directive or an edit of one)'],
-  ['desk.js', "400, `origin must be one of ${ORIGINS.join(', ')}`", 'no surface chooses an origin: the page\'s and the cockpit\'s clients pass one only when a caller gives it, and none does (a draft for the pool)'],
+  ['validate.js', "400, 'directive text is empty'", 'the page and the cockpit send a text only when it has more than spaces: their send controls are off otherwise'],
+  ['validate.js', "400, `origin must be one of ${ORIGINS.join(', ')}`", 'the page sends only an origin it knows (typed, pool, memo, assistant: web/js/notes.js HUMAN), and the cockpit\'s client passes one only when a caller gives it, and none does (a new directive, an edit of one, a draft for the pool)'],
+  ['validate.js', "400, 'north star text is empty'", 'the page\'s Save is off for a blank text (deck.js), and the cockpit\'s editor sends none (the \'empty\' hint, src/core/keymap.js)'],
   ['desk.js', "400, 'decision must be allow or deny'", 'the page\'s buttons and the cockpit\'s keys send allow or deny, nothing else'],
   ['desk.js', "400, 'invalid session id'", 'only the hook calls /hook/context'],
   ['desk.js', "400, 'invalid session id'", 'only the hook calls /hook/approval'],
@@ -311,14 +311,19 @@ const UNCODED_TOWER_REFUSALS = [
 ];
 
 test('every refusal a route makes carries a code the page words, but those listed with the reason no surface meets them (CLAUDE.md rule 10)', async () => {
+  // The route modules, and the checks they share with the pilot's routes (src/server/validate.js), whose refusals are theirs.
+  const sources = [
+    ...fs.readdirSync(ROUTES_DIR).filter((n) => n.endsWith('.js')).sort().map((name) => [name, path.join(ROUTES_DIR, name)]),
+    ['validate.js', path.join(ROUTES_DIR, '..', 'validate.js')],
+  ];
   const found = [];
-  for (const name of fs.readdirSync(ROUTES_DIR).filter((n) => n.endsWith('.js')).sort()) {
-    for (const args of httpErrorCalls(fs.readFileSync(path.join(ROUTES_DIR, name), 'utf8'))) if (!coded(args)) found.push(`${name} ${args}`);
+  for (const [name, file] of sources) {
+    for (const args of httpErrorCalls(fs.readFileSync(file, 'utf8'))) if (!coded(args)) found.push(`${name} ${args}`);
   }
   const listed = UNCODED_ROUTE_REFUSALS.map(([file, args]) => `${file} ${args}`);
   assert.deepEqual(found.sort(), listed.sort(), 'a refusal without a code that is not listed (give it a code and its words), or one listed that is gone');
   // The scan itself finds the coded ones too: it is reading the calls, not missing them.
-  const all = fs.readdirSync(ROUTES_DIR).filter((n) => n.endsWith('.js')).flatMap((n) => httpErrorCalls(fs.readFileSync(path.join(ROUTES_DIR, n), 'utf8')));
+  const all = sources.flatMap(([, file]) => httpErrorCalls(fs.readFileSync(file, 'utf8')));
   assert.ok(all.length >= 30 && all.some((a) => a.includes("code: 'assist_off'")), `${all.length} calls`);
   const { UNCODED } = await import('../../src/server/routes/desk.js');
   assert.ok(UNCODED instanceof Set, 'routes/desk.js exports the desk refusals it passes on without a code');

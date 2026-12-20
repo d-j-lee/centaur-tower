@@ -7,15 +7,14 @@
 // existing tests make they answer with the same status and the same fields, except where this module says otherwise:
 // every change to an item, memo or draft names the revision the human saw (`rev`), and `/hook/approval` records the
 // deadline the hook really waits for.
-import { DeskError, ReadOnlyError, ApprovalLimitError, WHEN, CLAIM_BUDGET } from '../../store/desk.js';
-import { ORIGINS } from '../../store/notes.js';
+import { DeskError, ReadOnlyError, ApprovalLimitError, CLAIM_BUDGET } from '../../store/desk.js';
 import { releaseFor } from '../../core/release.js';
 import { versionAtLeast } from '../../core/version.js';
 import { DEFAULT_CONFIG } from '../../store/state.js';
 import { HUMANS } from '../auth.js';
 import { handOver } from './wake.js';
+import { itemText, whenOf, originIn, revIn, safeId } from '../validate.js';
 
-const MAX_DIRECTIVE = 4000;
 const MAX_NOTE = 500;
 // An approval request: a command the card shows whole, or none (the hook asks in the terminal instead).
 const MAX_COMMAND = 60_000;
@@ -61,11 +60,6 @@ const END_KEY = /^[0-9a-f]{16}$/;
 // Refusals of the desk that no surface provokes (the page's and the cockpit's controls do not allow them): plain words,
 // no code to word. routes.test.js lists why for each, with every other refusal a route makes without a code.
 export const UNCODED = new Set(['empty', 'bad_origin', 'bad_scope', 'bad_decision']);
-/**
- * A session the tower shows under an id it does not use as a file name (a transcript named so): nothing can be kept
- * for it, and the page says why in its own words.
- */
-const unsafeId = (ctx, what) => new ctx.HttpError(400, `this session id cannot ${what}`, { code: 'unsafe_id' });
 
 const byOf = (ctx) => ctx.actor?.label || ctx.actor?.kind || null;
 
@@ -80,32 +74,6 @@ function act(ctx, run) {
   }
 }
 
-function whenOf(ctx, value, fallback) {
-  if (value === undefined) return fallback;
-  if (!WHEN.includes(value)) throw new ctx.HttpError(400, `when must be one of ${WHEN.join(', ')}`, { code: 'bad_when' });
-  return value;
-}
-function itemText(ctx, value) {
-  const text = String(value ?? '').trim();
-  if (!text) throw new ctx.HttpError(400, 'directive text is empty');
-  if (text.length > MAX_DIRECTIVE) throw ctx.tooLong(400, 'directive', MAX_DIRECTIVE);
-  return text;
-}
-/** Where an item's words came from, when the body says (no surface sends another: plain words, no code). */
-function originIn(ctx, value) {
-  if (value !== undefined && !ORIGINS.includes(value)) throw new ctx.HttpError(400, `origin must be one of ${ORIGINS.join(', ')}`);
-  return value;
-}
-/**
- * The revision the human saw, from a body or a query string. Every change but a creation names one: a surface that
- * showed an older version of the words cannot act on the newer ones (409 stale, from the desk), and one that names
- * none is refused here (400 no_rev).
- */
-function revIn(ctx, value) {
-  const rev = typeof value === 'string' && value.trim() ? Number(value) : value;
-  if (!Number.isInteger(rev) || rev < 1) throw new ctx.HttpError(400, 'say which revision you saw (rev)', { code: 'no_rev' });
-  return rev;
-}
 /**
  * Reads the session's transcript up to now, so that the desk has seen every human prompt before it times anything
  * against the last one (Desk.notePrompt): a Stop, an approval request, a decision. What cannot be read leaves the
@@ -124,7 +92,7 @@ function itemRoutes() {
       const id = ctx.requireSession(req.params.id);
       const body = await ctx.readJson();
       const text = itemText(ctx, body.text);
-      if (!ctx.isSafeId(id)) throw unsafeId(ctx, 'receive directives');
+      safeId(ctx, id, 'receive directives');
       const when = whenOf(ctx, body.when, undefined);
       originIn(ctx, body.origin);
       // What the body did not say is the desk's default (now, typed): only what it said is passed on.
@@ -199,7 +167,7 @@ function memoRoutes() {
   for (const [prefix, base, scopeOf] of [
     ['memo', '/api/sessions/:id/memos', (ctx, req) => {
       const id = ctx.requireSession(req.params.id);
-      if (!ctx.isSafeId(id)) throw unsafeId(ctx, 'keep memos');
+      safeId(ctx, id, 'keep memos');
       return id;
     }],
     ['memo.global', '/api/memos', () => '*'],
@@ -253,8 +221,7 @@ function poolRoutes() {
     route('pool.add', 'POST', '/api/pool', 'act', async (ctx) => {
       const body = await ctx.readJson();
       const text = itemText(ctx, body.text);
-      const origin = body.origin ?? 'typed';
-      if (!ORIGINS.includes(origin)) throw new ctx.HttpError(400, `origin must be one of ${ORIGINS.join(', ')}`);
+      const origin = originIn(ctx, body.origin ?? undefined) ?? 'typed';
       const p = act(ctx, () => ctx.desk.poolAdd(text, { origin, snippet: body.snippet === true, by: byOf(ctx) }));
       told(ctx);
       return { status: 201, body: p };
@@ -277,7 +244,7 @@ function poolRoutes() {
     route('pool.assign', 'POST', '/api/pool/:pid/assign', 'act', async (ctx, req) => {
       const body = await ctx.readJson();
       const id = ctx.requireSession(typeof body.sessionId === 'string' ? body.sessionId : '');
-      if (!ctx.isSafeId(id)) throw unsafeId(ctx, 'receive directives');
+      safeId(ctx, id, 'receive directives');
       const when = whenOf(ctx, body.when, 'now');
       const rev = revIn(ctx, body.rev);
       const d = act(ctx, () => ctx.desk.poolAssign(req.params.pid, id, { when, rev, by: byOf(ctx) }));
