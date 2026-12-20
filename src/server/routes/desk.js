@@ -3,10 +3,8 @@
 // The door (http.js) names the actor; the label it gives is written into every record a route creates or settles (`by`),
 // and a `by` in a body is never read.
 //
-// Where http.js still has a handler of its own for the same path, these come first; for the requests the
-// existing tests make they answer with the same status and the same fields, except where this module says otherwise:
-// every change to an item, memo or draft names the revision the human saw (`rev`), and `/hook/approval` records the
-// deadline the hook really waits for.
+// Every change to an item, memo or draft names the revision the human saw (`rev`), and `/hook/approval` records the
+// deadline the hook really waits for. No handler left in http.js answers a path these answer (routes.test.js).
 import { DeskError, ReadOnlyError, ApprovalLimitError, CLAIM_BUDGET } from '../../store/desk.js';
 import { releaseFor } from '../../core/release.js';
 import { pilotRelease } from '../../core/pilot/release.js';
