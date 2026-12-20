@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { liveLine, oneLine, stateLabel, evidenceLabel, signalLabel, signalWords, toldSignal, glanceLine, fleetLine, dur, ago, hhmm, left } from '../../web/js/words.js';
+import { liveLine, oneLine, stateLabel, evidenceLabel, signalLabel, signalWords, toldSignal, glanceLine, fleetLine, dur, ago, hhmm, left, pilotWords, LEVEL_WORD } from '../../web/js/words.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { paint, cells } from '../../src/cli/term.js';
 import { bundleModules } from '../../src/snapshot/bundle.js';
@@ -511,4 +511,29 @@ test('a turn the tower woke (wake \'tower\', D93) has a glyph and words of its o
   setLang('ko');
   const said = sinceWords({ turns: { human: 0, auto: { tower: 2, other: 1 } } }).map((p) => p[1]).join('');
   assert.ok(said.includes('⇢2') && said.includes('⟲1'), said);
+});
+
+test('pilotWords: off draws nothing; on, AP 0 끔 on the widest windows and AP 0 below; two accounts at 3 and 2 read AP 3·2 with no name; a lowering the tower made unasked is in the attention style (D78)', () => {
+  setLang('ko');
+  assert.deepEqual(pilotWords({ enabled: false, parts: [], levels: [] }, { wide: true }), []);
+  assert.deepEqual(pilotWords(null), []);
+  const on = { enabled: true, parts: [{ id: 'a', level: 0, by: 'tower', why: 'restart' }], levels: [0] };
+  assert.deepEqual(pilotWords(on, { wide: true }), [['', 'AP 0 끔']]);
+  assert.deepEqual(pilotWords(on), [['', 'AP 0']]);
+  assert.deepEqual(pilotWords({ ...on, levels: [3, 2] }, { wide: true }), [['', 'AP 3·2']]);
+  assert.deepEqual(pilotWords({ ...on, parts: [{ id: 'a', level: 0, by: 'tower', why: 'chain' }] }), [['yellow', 'AP 0']]);
+  assert.deepEqual(pilotWords({ ...on, parts: [{ id: 'a', level: 0, by: 'human', why: 'off' }] }), [['', 'AP 0']]);
+  setLang('en');
+  assert.deepEqual(pilotWords(on, { wide: true }), [['', 'AP 0 Off']]);
+  setLang('ko');
+});
+
+test('ap.level: the five levels\' names, Korean and English, each picked by LEVEL_WORD', () => {
+  assert.ok(Object.isFrozen(LEVEL_WORD));
+  assert.deepEqual([0, 1, 2, 3, 4].map((n) => LEVEL_WORD[n]), [0, 1, 2, 3, 4].map((n) => `ap.level.${n}`));
+  for (const [lang, names] of [['ko', ['끔', '제안만', '묻고 함', '알아서 함', '맡김']], ['en', ['Off', 'Suggests', 'Asks first', 'Acts on its own', 'Delegated']]]) {
+    setLang(lang);
+    assert.deepEqual([0, 1, 2, 3, 4].map((n) => t(`ap.level.${n}`)), names, lang);
+  }
+  setLang('ko');
 });

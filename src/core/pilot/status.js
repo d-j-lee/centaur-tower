@@ -1,6 +1,43 @@
-// The autopilot's status: where the one state its screens tell is made (D46). For now it holds the predicate that
-// decides whether the autopilot is on at all (D112) — the journal, the account folders, the pilot's routes and the
-// chip all ask this and nothing else, and whatever else comes to turn the autopilot on joins it here. No input or output.
+// The autopilot's status: the one state its screens tell, made here and nowhere else — every screen reads only this
+// (D46). It also holds the predicate that decides whether the autopilot is on at all (D112): the journal, the account
+// folders, the pilot's routes and the chip all ask this and nothing else, and whatever else comes to turn the
+// autopilot on joins it here. No input or output; the time is the caller's.
+import { restartGauge, loweredCount } from './gauge.js';
 
 /** Whether the autopilot stands: only where the policy says `pilot.enabled` is true. @param {object|null} config */
 export function standing(config) { return config?.pilot?.enabled === true; }
+
+/** `map[key]` when `map` is an object that has `key` as its own, else undefined: a key never reaches a prototype. */
+const own = (map, key) => (map !== null && typeof map === 'object' && Object.hasOwn(map, key) ? map[key] : undefined);
+
+/**
+ * The autopilot's status as the screens tell it. Off, it says it is off and nothing more. On, each account (the
+ * desk's partitions, in their order, each spread as it is) carries what its gauge holds: its level, how many kinds and
+ * sessions are held below it, its rest, who set it, when and why — an account with no gauge yet is a restarted one,
+ * AP 0 set by the tower —, the first 8 digits of its journal's last hash and the line its chain broke at. `levels` are
+ * the accounts' levels in their order, each once; with no account, AP 0.
+ * @param {{enabled:boolean, partitions?:object[], gauges?:Record<string, object>, heads?:Record<string, {seq:number, h:string}>,
+ *   broken?:Record<string, number>, now:number}} input on only when `enabled` is `true`
+ * @returns {{enabled:boolean, at:number, parts:object[], levels:number[]}}
+ */
+export function pilotStatus({ enabled, partitions = [], gauges = {}, heads = {}, broken = {}, now }) {
+  if (enabled !== true) return { enabled: false, at: now, parts: [], levels: [] };
+  if (typeof now !== 'number' || !Number.isFinite(now)) throw new TypeError('pilotStatus needs now: the time is the caller\'s to give');
+  const parts = partitions.map((p) => {
+    const gauge = own(gauges, p.id) ?? restartGauge(now);
+    const h = own(heads, p.id)?.h;
+    return {
+      ...p,
+      level: gauge.level,
+      lowered: loweredCount(gauge),
+      rest: gauge.rest,
+      by: gauge.by,
+      at: gauge.at,
+      why: gauge.why,
+      head8: typeof h === 'string' ? h.slice(0, 8) : null,
+      brokenAt: own(broken, p.id) ?? null,
+    };
+  });
+  const levels = parts.length > 0 ? [...new Set(parts.map((p) => p.level))] : [0];
+  return { enabled: true, at: now, parts, levels };
+}

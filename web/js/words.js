@@ -892,3 +892,25 @@ export function jobBasisWord(basis) {
   const word = basis === 'notice' || basis === 'transcript' ? t('basis.transcript') : tOr(`job.basis.${basis}`, String(basis));
   return OBSERVED_JOB_BASES.has(basis) ? word : `${word} ${t('wd.inferred')}`;
 }
+
+/** The name of each autopilot level, AP 0 … AP 4: the key that says it, picked by this map and never built from data. */
+export const LEVEL_WORD = Object.freeze({ 0: 'ap.level.0', 1: 'ap.level.1', 2: 'ap.level.2', 3: 'ap.level.3', 4: 'ap.level.4' });
+
+/**
+ * The autopilot's chip, in one place for every surface (src/core/pilot/status.js pilotStatus, D46). Off, nothing: no
+ * chip. On, "AP" and the accounts' levels — "AP 3·2" for two accounts at 3 and 2 —, and on the widest windows (`wide`)
+ * a single level's name after it. Where the tower lowered an account without anyone asking (set by the tower, for a
+ * reason other than its restart) the chip is in the attention style; otherwise it has no style, for the chip borrows no
+ * state's colour (D78).
+ * @param {{enabled?:boolean, parts?:{by?:string, why?:string}[], levels?:number[]}|null} status
+ * @param {{wide?:boolean}} [o]
+ * @returns {[string,string][]}
+ */
+export function pilotWords(status, { wide = false } = {}) {
+  if (status?.enabled !== true) return [];
+  const levels = Array.isArray(status.levels) && status.levels.length > 0 ? status.levels : [0];
+  const parts = Array.isArray(status.parts) ? status.parts : [];
+  const name = wide && levels.length === 1 && Object.hasOwn(LEVEL_WORD, levels[0]) ? ` ${t(LEVEL_WORD[levels[0]])}` : '';
+  const unasked = parts.some((p) => p?.by === 'tower' && p.why !== 'restart');
+  return [[unasked ? 'yellow' : '', `AP ${levels.join('·')}${name}`]];
+}
