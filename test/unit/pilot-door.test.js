@@ -29,6 +29,25 @@ test('registry: a route outside /api/pilot that lists the pilot or takes its sco
   assert.doesNotThrow(() => registry([pilotRoute(), pilotRoute({ name: 'test.read', method: 'GET', path: '/api/pilot/read/fleet' })]));
 });
 
+test('registry: an /api route whose second segment is a parameter refuses to start — it would answer the /api/pilot paths at run time (D111)', () => {
+  for (const p of ['/api/:area/echo', '/api/:area', '/api/:area/:id/x']) {
+    assert.throws(() => registry([route({ path: p })]), /second segment/, p);
+    assert.throws(() => registry([route({ path: p, method: 'GET', scope: 'read' })]), /second segment/, `GET ${p}`);
+  }
+  const ok = registry([route({ path: '/api/test/:id' }), route({ name: 'test.hook', path: '/hook/:what', scope: 'hook', actors: ['hook'] })]);
+  assert.equal(ok.match('POST', ['api', 'pilot', 'echo']), null, 'no route of a person answers a pilot path');
+});
+
+test('registry: each route\'s actors are frozen as it is registered — a list changed after start cannot let anyone else in (D111)', async () => {
+  const actors = ['page', 'console'];
+  const table = registry([route({ actors })]);
+  assert.ok(Object.isFrozen(actors));
+  assert.throws(() => actors.push('pilot'), TypeError);
+  assert.deepEqual(table.match('POST', ['api', 'test', 'echo']).route.actors, ['page', 'console']);
+  const real = registry(await loadRoutes(ROUTES_DIR)).routes;
+  assert.deepEqual(real.filter((r) => !Object.isFrozen(r.actors)).map((r) => r.name), []);
+});
+
 test('a tower whose routes give the pilot a path outside /api/pilot does not start, and says why (D111)', async () => {
   const root = tmpDir('centaur-claude-');
   writeTree(root, [fake().prompt('결제 모듈을 고쳐줘').end('끝')]);
@@ -40,7 +59,7 @@ test('a tower whose routes give the pilot a path outside /api/pilot does not sta
   await tower.close();
 });
 
-test('every route module takes its human kinds from auth.js (HUMANS): no copy of the list can grow a pilot unseen', () => {
+test('a route that takes all three human kinds takes them from auth.js (HUMANS): no copy of that list can grow a pilot unseen', () => {
   assert.deepEqual([...HUMANS], ['page', 'console', 'terminal']);
   assert.ok(Object.isFrozen(HUMANS));
   for (const name of fs.readdirSync(ROUTES_DIR).filter((n) => n.endsWith('.js'))) {

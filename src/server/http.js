@@ -168,8 +168,12 @@ export function registry(list) {
     const isPilot = parts[0] === 'api' && parts[1] === 'pilot';
     const pilotOnly = r.actors.length === 1 && r.actors[0] === 'pilot';
     if (isPilot !== (r.scope === 'pilot') || isPilot !== pilotOnly || (!isPilot && r.actors.includes('pilot')) || (isPilot && r.remote !== false)) throw fault('a route under /api/pilot has the scope pilot, the pilot actor alone and remote false; no other route has the scope or the actor');
+    // A parameter there would answer /api/pilot/… at run time: the pilot's paths are its routes' alone.
+    if (parts[0] === 'api' && parts[1]?.startsWith(':')) throw fault('an /api route names its second segment: a parameter there would answer /api/pilot paths');
     if (!(r.remote === true || r.remote === false || (typeof r.remote === 'string' && POLICY_KEY.test(r.remote)))) throw fault('remote must be true, false or a policy key such as "workspace.remote"');
     if (typeof r.run !== 'function') throw fault('it has no run function');
+    // Who may call it is settled here: run() reads this list, so nothing can add to it once the tower has started.
+    Object.freeze(r.actors);
     const key = `${r.method} /${parts.map((p) => (p.startsWith(':') ? ':' : p)).join('/')}`;
     if (byKey.has(key)) throw new Error(`two routes answer ${r.method} ${r.path}: ${byKey.get(key)} and ${r.name}`);
     byKey.set(key, r.name);
