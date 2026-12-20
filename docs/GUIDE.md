@@ -877,7 +877,8 @@ Claude Code가 느려지거나 PC가 무거워졌을 때 볼 것이다. Centaur�
     "settingSources": "user"
   },
   "glance": { "write": true },
-  "terminal": { "progress": "auto", "launch": "auto" }
+  "terminal": { "progress": "auto", "launch": "auto" },
+  "pilot": { "enabled": false }
 }
 ```
 
@@ -917,8 +918,9 @@ Claude Code가 느려지거나 PC가 무거워졌을 때 볼 것이다. Centaur�
 | `glance.write` | `true` | 관제탑이 상태 디렉터리의 `glance.json`(상태 줄과 `centaur glance`가 읽는 한눈)을 1초마다 보고 바뀌었을 때 쓰며, 멈출 때 지운다. `false`면 쓰지 않고 있던 것을 지운다. 그러면 상태 줄은 "한눈 파일 없음"을 말하고 `centaur glance`는 세션 파일을 직접 읽는다. 관제탑을 다시 띄우지 않아도 1초 안에 따른다 |
 | `terminal.progress` | `"auto"` | `"auto"`면 Windows Terminal(`WT_SESSION`이 있는 터미널)에서 훅이 탭에 진행 표시를 낸다([탭 진행 표시](#탭-진행-표시)). `"off"`면 내지 않는다. 다음 훅부터 따른다 |
 | `terminal.launch` | `"auto"` | 닫힌 세션을 새 터미널에서 다시 열거나 새 세션을 시작하는 링크. 관제탑은 브라우저가 같은 컴퓨터에 있는지 스스로 알 수 없다(`ssh -L`이나 WSL을 거친 요청도 루프백으로 온다). 그래서 `"auto"`여도 페이지는 보는 사람이 보기 팝오버에서 "같은 컴퓨터"(이 브라우저가 관제탑 컴퓨터에 있음)를 켰을 때만 링크를 그린다. 이 스위치는 보는 사람마다 따로이고 기본은 꺼짐이다. Claude Code의 링크 처리기가 있는지는 관제탑 컴퓨터에서 본다. 관제 터미널의 `t`는 이 스위치를 보지 않고, 관제탑을 품은 관제 터미널에서만 연다. 링크는 터미널을 열 뿐이고 Enter는 사람이 누른다. 재개 명령 복사가 여전히 주된 길이다. `"off"`면 페이지와 관제 터미널 어디에도 그리지 않고, 보기에 스위치도 없다([터미널 열기](#터미널-열기), [D89](DECISIONS.md)) |
+| `pilot.enabled` | `false` | `true`이면 오토파일럿을 화면에 내놓는다: 머리의 칩(`AP 0 끔`), 칸 선언, 칸마다의 결정 일지(`<상태 디렉터리>/pilot/<칸>/`)와 타임라인의 [결정]. 이 판은 AP 0만 연다: 켜도 모델을 부르지 않고 세션에 아무것도 넣지 않는다. 단을 올리는 것은 데스크에서 사람만 하고, 정책 파일에는 단도 실행기도 없다 |
 
-`northStar`, `directives`, `gate`는 훅이 읽고(관제탑도 화면에 말하려고 읽는다), `answer.*`는 훅과 관제탑이 읽는다(관제탑은 켠 종류인지와 그 종류에 답할 사람이 보는지를 본다). `wake.*`는 관제탑과, 턴이 끝날 때 훅이 띄우는 깨우기 대기자가 읽는다. `console`, `workspace`, `assist`, `glance`는 관제 터미널, 작업 공간 보기, 보좌 세션, 한눈 파일이 읽는다. `terminal.progress`는 훅의 탭 진행 표시가, `terminal.launch`는 페이지와 관제 터미널의 링크가 읽는다.
+`northStar`, `directives`, `gate`는 훅이 읽고(관제탑도 화면에 말하려고 읽는다), `answer.*`는 훅과 관제탑이 읽는다(관제탑은 켠 종류인지와 그 종류에 답할 사람이 보는지를 본다). `wake.*`는 관제탑과, 턴이 끝날 때 훅이 띄우는 깨우기 대기자가 읽는다. `console`, `workspace`, `assist`, `glance`는 관제 터미널, 작업 공간 보기, 보좌 세션, 한눈 파일이 읽는다. `terminal.progress`는 훅의 탭 진행 표시가, `terminal.launch`는 페이지와 관제 터미널의 링크가 읽는다. `pilot`은 관제탑과 페이지가 읽는다(훅은 읽지 않는다).
 
 `extraRules`의 규칙은 `id`, `tool`, `pattern`이 있어야 하고 `flags`와 `why`는 골라 쓴다.
 
