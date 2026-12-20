@@ -692,6 +692,12 @@ test('Index#noteHandedOver tells the desk only of hand-overs at least 10 s older
   t += REST_GRACE;
   assert.equal(Index.prototype.noteHandedOver.call(self, e), true);
   assert.deepEqual(calls, [[SID, { claimedBy: t - REST_GRACE }]]);
+  // While the rest goes on, each later look tells of hand-overs 10 s older than that look: a hand-over taken 5 s into
+  // the rest is told 15 s into it, not never (a bound held at the rest's start would never reach it — verify3 F2).
+  t += 5000;
+  assert.equal(Index.prototype.noteHandedOver.call(self, e), true);
+  assert.deepEqual(calls[1], [SID, { claimedBy: t - REST_GRACE }]);
+  assert.notEqual(calls[1][1].claimedBy, e.handRestAt, 'the bound moves with the look, not with the rest\'s start');
 });
 
 test('sweep: a new process\'s startup, clear or fork is no end of a hand-over — those SessionStarts run in the background and may land after the new process\'s first call (D103) — nor is a compaction', () => {

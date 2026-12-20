@@ -20,24 +20,25 @@ const ASYNC = ['open', 'stat', 'lstat', 'readdir', 'readFile'];
 /** Every path the file system is asked about while it is watched (sync calls and fs.promises, which Tail reads with). */
 function watchFs(t) {
   const asked = [];
-  const note = (name, p) => asked.push({ name, p: String(p instanceof URL ? p.pathname : p).replace(/\\/g, '/') });
+  // whole: a stat asked as a bigint, which a Tail asks again only where a file's id does not fit a double.
+  const note = (name, p, o) => asked.push({ name, p: String(p instanceof URL ? p.pathname : p).replace(/\\/g, '/'), whole: o?.bigint === true });
   for (const name of SYNC) {
     const real = fs[name];
-    t.mock.method(fs, name, function watched(p, ...rest) { note(name, p); return real.call(this, p, ...rest); });
+    t.mock.method(fs, name, function watched(p, ...rest) { note(name, p, rest[0]); return real.call(this, p, ...rest); });
   }
   for (const name of ASYNC) {
     const real = fs.promises[name];
-    t.mock.method(fs.promises, name, function watched(p, ...rest) { note(`promises.${name}`, p); return real.call(this, p, ...rest); });
+    t.mock.method(fs.promises, name, function watched(p, ...rest) { note(`promises.${name}`, p, rest[0]); return real.call(this, p, ...rest); });
   }
   return {
     /** How many calls named one of the run's files or its folder. */
     naming: (runId) => asked.filter(({ p }) => p.includes(`/${runId}`)).length,
     /**
-     * How many kinds of look the run's files and folder got: one per call and path, however often it was made. A Tail
-     * asks a file's stat again, as a bigint, where its id does not fit a double (src/store/tail.js wholeId), and on
-     * Windows that depends on the id each file happened to get: a count of calls would move with it, not with the runs.
+     * How many calls named the run's files or folder, leaving out a stat asked as a bigint: a Tail asks a file's stat
+     * again, whole, where its id does not fit a double (src/store/tail.js wholeId), and on Windows that depends on the id
+     * each file happened to get, not on the runs. Every other call counts, so a look repeated more often still shows.
      */
-    kinds: (runId) => new Set(asked.filter(({ p }) => p.includes(`/${runId}`)).map(({ name, p }) => `${name} ${p}`)).size,
+    counted: (runId) => asked.filter(({ p, whole }) => !whole && p.includes(`/${runId}`)).length,
     reset: () => { asked.length = 0; },
   };
 }
@@ -109,7 +110,7 @@ test('what a hot look does with workflow runs does not grow with the runs that a
     const fsCalls = watchFs(t);
     await index.scan({ hotOnly: true });
     const closedCalls = closedRuns.reduce((sum, run) => sum + fsCalls.naming(run), 0);
-    const n = [...closedRuns, openRun].reduce((sum, run) => sum + fsCalls.kinds(run), 0);
+    const n = [...closedRuns, openRun].reduce((sum, run) => sum + fsCalls.counted(run), 0);
     t.mock.restoreAll();
     return { closedCalls, n };
   };
@@ -117,5 +118,5 @@ test('what a hot look does with workflow runs does not grow with the runs that a
   const forty = await calls(40);
   assert.deepEqual([ten.closedCalls, forty.closedCalls], [0, 0], 'a run that is over was looked at');
   assert.ok(ten.n > 0);
-  assert.equal(forty.n, ten.n, `${forty.n} kinds of look with 40 runs over against ${ten.n} with 10`);
+  assert.equal(forty.n, ten.n, `${forty.n} calls with 40 runs over against ${ten.n} with 10`);
 });

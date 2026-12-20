@@ -684,10 +684,15 @@ async function stopAndWait(child, stopTree) {
   if (child.exitCode === null && !child.signalCode) { try { stopTree(child, { hard: true }); } catch { /* gone */ } await Promise.race([gone, sleep(2000)]); }
 }
 
+// Said in the report when Windows gave no answer, so a missing line is not read as "nothing to say" (it runs in the scratch
+// environment, without the human's warm profile, and has 5 s).
+const UNREAD = 'not read (PowerShell gave no answer in 5 s from the scratch environment)';
+
 /**
- * Windows Defender's real-time protection, as Get-MpPreference says, best effort: 'on', 'off' or null. A child like the
- * others, so it runs in the scratch environment (`env`, scratchEnv): Windows PowerShell expands its user folders from
- * %USERPROFILE%, and run with the human's it leaves AppData behind in whatever home it was handed.
+ * Windows Defender's real-time protection, as Get-MpPreference says, best effort: 'on', 'off', or UNREAD on Windows when
+ * no such answer came; null off Windows. A child like the others, so it runs in the scratch environment (`env`,
+ * scratchEnv): Windows PowerShell expands its user folders from %USERPROFILE%, and run with the human's it leaves AppData
+ * behind in whatever home it was handed.
  * @param {{env:object, platform?:string, run?:Function}} o
  */
 export function defenderState({ env, platform = process.platform, run = spawnSync }) {
@@ -695,8 +700,8 @@ export function defenderState({ env, platform = process.platform, run = spawnSyn
   try {
     const r = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-MpPreference).DisableRealtimeMonitoring'], { env, encoding: 'utf8', timeout: 5000, windowsHide: true });
     const v = String(r.stdout ?? '').trim();
-    return v === 'False' ? 'on' : v === 'True' ? 'off' : null;
-  } catch { return null; }
+    return v === 'False' ? 'on' : v === 'True' ? 'off' : UNREAD;
+  } catch { return UNREAD; }
 }
 
 // ── main ─────────────────────────────────────────────────────────────────────────────────────────

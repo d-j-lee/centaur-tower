@@ -308,6 +308,16 @@ test('the Defender query is a child like the others: it runs in the scratch envi
   assert.equal(calls.length, 1, 'nothing runs off Windows');
 });
 
+test('a Defender query that gives no answer on Windows says so in the report rather than leaving the line out (verify3 F4)', () => {
+  const env = {};
+  // Timed out (spawnSync gives an error and no output), no such command, or a word PowerShell did not print as asked.
+  for (const r of [{ error: new Error('ETIMEDOUT'), stdout: '' }, { stdout: '', stderr: 'Get-MpPreference : not recognized' }, { stdout: 'Nope\r\n' }]) {
+    assert.equal(defenderState({ env, platform: 'win32', run: () => r }), 'not read (PowerShell gave no answer in 5 s from the scratch environment)', JSON.stringify(r));
+  }
+  assert.equal(defenderState({ env, platform: 'win32', run: () => { throw new Error('spawn EPERM'); } }), 'not read (PowerShell gave no answer in 5 s from the scratch environment)');
+  assert.equal(defenderState({ env, platform: 'win32', run: () => ({ stdout: 'True' }) }), 'off');
+});
+
 test("the commit is read from the checkout's .git, a worktree's too, and is null for a ZIP", () => {
   // Checkouts built here, so the test passes in a folder that is not one (a ZIP or Release folder, README's way to get it).
   const A = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';

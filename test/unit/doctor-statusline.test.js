@@ -191,3 +191,29 @@ test('a file another program reads through centaur\'s --then being gone does not
     assert.equal(r.all.filter((c) => c.name === 'Status line path').length, 1, `${then}: the gone file is still named`);
   }
 });
+
+test('"Status line path" for a file centaur\'s own --then runs says only that part goes dark: centaur\'s line still shows, and the fix it names is the path --then points at (verify3 F1)', async () => {
+  const { staleStatusLines } = await import('../../src/cli/doctor.js');
+  const bin = '/home/me/centaur/bin/centaur.js';
+  const old = '/home/me/.claude/plugins/cache/mkt/other/1.0.0/line.sh';
+  const dir = '/home/me/.claude/plugins/cache/mkt/other/1.0.0';
+  const o = (there, orphan) => ({ exists: (p) => p === bin || (there && p === old), orphaned: (d) => orphan && d === dir, home: '/home/me' });
+  for (const then of [`--then '${old}'`, `--then 'bash ${old}'`, `--then='${old}'`, `--then='bash ${old}'`]) {
+    const command = `node '${bin}' statusline ${then}`;
+    const [gone, ...more] = staleStatusLines([entry(command)], o(false, false));
+    assert.deepEqual(more, [], command);
+    assert.ok(gone.detail.includes(`${old}, which is no longer there`), gone.detail);
+    assert.doesNotMatch(gone.detail, /so this status line shows nothing/, `${command}: centaur's line still prints`);
+    assert.match(gone.detail, /centaur's line still shows/, command);
+    assert.match(gone.detail, /point --then at/, command);
+    assert.doesNotMatch(gone.detail, /--setup/, `${command}: the fix it names is --then's path`);
+    const [orphaned] = staleStatusLines([entry(command)], o(true, true));
+    assert.match(orphaned.detail, /orphaned/, command);
+    assert.match(orphaned.detail, /then only centaur's line shows/, command);
+    assert.doesNotMatch(orphaned.detail, /then it shows nothing/, command);
+  }
+  // Another program's --then, or a path the entry runs outside any --then, keeps the words for a line that goes dark.
+  const plain = staleStatusLines([entry(`bash '${old}'`)], o(false, false));
+  assert.match(plain[0].detail, /so this status line shows nothing/);
+  assert.match(plain[0].detail, /--setup/);
+});

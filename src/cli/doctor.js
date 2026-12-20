@@ -435,6 +435,10 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
       for (const part of parts) for (const w of part.argv) look(w);
       return true;
     };
+    // True while the words of centaur's own --then are looked at: a file gone there takes only the lines --then printed
+    // (runThen gives nothing on a failure) and centaur's own line still shows; what to fix is the path --then names.
+    let ownPart = false;
+    const thenFix = 'point --then at where that file is now (the plugin\'s version is in the path)';
     const look = (word) => {
       // An option's value after "=" (`--file=<path>`) is the path, not the whole word. bash leaves a `~` there as it is.
       const eq = /^--?[A-Za-z][\w-]*=/.exec(word);
@@ -444,9 +448,12 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
       const cached = inPluginCache(p, root);
       if (!cached) return;
       if (!exists(p)) {
-        out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, which is no longer there — the path moved when the plugin updated, so this status line shows nothing; ${setup}` });
+        out.push({ level: 'warn', name: 'Status line path', detail: ownPart
+          ? `${s.scope} settings (${s.file}) run ${word}, which is no longer there — the path moved when the plugin updated, so the lines centaur's --then printed are gone; centaur's line still shows; ${thenFix}`
+          : `${s.scope} settings (${s.file}) run ${word}, which is no longer there — the path moved when the plugin updated, so this status line shows nothing; ${setup}` });
       } else if (cached.dir && orphaned(cached.dir)) {
-        out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, from a plugin version Claude Code marked orphaned (${cached.dir} holds .orphaned_at, left when the plugin was updated or uninstalled); its cleanup deletes such a directory 14 days later, while any plugin is still installed — until then this status line runs that old copy's code, then it shows nothing; ${setup}` });
+        const fate = ownPart ? `until then centaur's --then runs that old copy's code, then only centaur's line shows; ${thenFix}` : `until then this status line runs that old copy's code, then it shows nothing; ${setup}`;
+        out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, from a plugin version Claude Code marked orphaned (${cached.dir} holds .orphaned_at, left when the plugin was updated or uninstalled); its cleanup deletes such a directory 14 days later, while any plugin is still installed — ${fate}` });
       }
     };
     for (const seg of segments) {
@@ -456,8 +463,15 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
         const word = words[i];
         const own = at >= 0 && i >= at;
         // ownThen false (statusLineDark): what centaur's own --then runs is left out — its failure leaves centaur's line.
-        if (own && word === '--then' && i + 1 < words.length) { i += 1; if (ownThen && !thenWords(words[i])) look(words[i]); continue; }
-        if (own && word.startsWith('--then=')) { if (!ownThen || thenWords(word.slice('--then='.length))) continue; }
+        if (own && word === '--then' && i + 1 < words.length) {
+          i += 1;
+          if (ownThen) { ownPart = true; if (!thenWords(words[i])) look(words[i]); ownPart = false; }
+          continue;
+        }
+        if (own && word.startsWith('--then=')) {
+          if (ownThen) { ownPart = true; if (!thenWords(word.slice('--then='.length))) look(word); ownPart = false; }
+          continue;
+        }
         // Another program's --then: a value that starts like a path is one path, spaces and all, unless it is no file and
         // runs one in the cache; one that does not start like a path (a command such as `node "<path>"`) is read as a
         // command line, so the file it runs is what is looked at (otherThen).
