@@ -1,8 +1,9 @@
 // What the page reads of a session on every change, and what it reads only when asked (D38): the lite detail with the
 // turn index, one whole turn, the commands, the subagents and background work. The projection lives in src/core/flow.js; these routes only carry it.
 import { liteOf, turnOf, INDEX_PAGE } from '../../core/flow.js';
+import { HUMANS } from '../auth.js';
 
-const READ = { scope: 'read', actors: ['page', 'console', 'terminal'], remote: true };
+const READ = { scope: 'read', actors: HUMANS, remote: true };
 
 /** The session's full detail, from the index (which keeps it), or 404 for a session the tower does not know. */
 async function detailOf(ctx, req) {

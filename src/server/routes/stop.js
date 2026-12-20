@@ -5,8 +5,8 @@
 // (web/js/delivery.js stopOf), so the button and these refusals never disagree.
 import { DeskError, ReadOnlyError } from '../../store/desk.js';
 import { stopOf } from '../../../web/js/delivery.js';
+import { HUMANS } from '../auth.js';
 
-const HUMANS = ['page', 'console', 'terminal'];
 const byOf = (ctx) => ctx.actor?.label || ctx.actor?.kind || null;
 
 /**

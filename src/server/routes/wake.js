@@ -6,8 +6,8 @@
 // to hand over — never decide anything. What a wake hands over is the human's, sent from /api alone, after the same
 // reading of the session the composer's button is drawn from (src/core/wake.js wakeState: lesson 7).
 import { DeskError, ReadOnlyError, WAKE_HAND_MS } from '../../store/desk.js';
+import { HUMANS } from '../auth.js';
 
-const HUMANS = ['page', 'console', 'terminal'];
 const WAITER = /^[0-9a-f]{32}$/;
 const END_KEY = /^[0-9a-f]{16}$/;
 /** What a waiter may report of its own end (src/hooks/waiter.js done). */

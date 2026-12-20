@@ -12,6 +12,7 @@ import { ORIGINS } from '../../store/notes.js';
 import { releaseFor } from '../../core/release.js';
 import { versionAtLeast } from '../../core/version.js';
 import { DEFAULT_CONFIG } from '../../store/state.js';
+import { HUMANS } from '../auth.js';
 import { handOver } from './wake.js';
 
 const MAX_DIRECTIVE = 4000;
@@ -41,7 +42,6 @@ const NEW_PROCESS = new Set(['startup', 'resume', 'clear']);
 /** The first version of the hooks that reads `stop` on /hook/approval (D85): an older one reads its answer as before (D62). */
 const STOP_HOOK_MIN = '0.5.0';
 const MAX_AGENT_ID = 200;
-const HUMANS = ['page', 'console', 'terminal'];
 
 /** The status each refusal of the desk is answered with. */
 const STATUS = {

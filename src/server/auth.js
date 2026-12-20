@@ -48,6 +48,8 @@ const MAX_PEER = 120;
 export const PAGE = Object.freeze({ kind: 'page', id: 'page', label: 'page' });
 export const HOOK = Object.freeze({ kind: 'hook', id: 'hook', label: 'hook' });
 export const ANONYMOUS = Object.freeze({ kind: 'anonymous', id: 'anonymous', label: 'anonymous' });
+/** The kinds of actor that are a person: what a human route lists (D31, D111). */
+export const HUMANS = Object.freeze(['page', 'console', 'terminal']);
 
 /** A refusal with the status the door answers and a code the page words (CLAUDE.md rule 10). */
 export class AuthError extends Error {

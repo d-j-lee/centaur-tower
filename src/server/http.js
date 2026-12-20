@@ -16,7 +16,9 @@
 // Routes: every module in src/server/routes declares its routes (`routes()`: method, path, scope, the kinds of actor
 // that may call it, whether it may run while the tower can be reached beyond loopback). They are loaded once, in
 // file-name order, and two routes for one method and path stop the tower from starting. A request no route answers
-// goes to the handlers below, which predate the registry; they get the same actor.
+// goes to the handlers below, which predate the registry; they get the same actor. A route under /api/pilot has the
+// scope pilot, the pilot actor alone and remote false, and no other route lists the pilot: the registry refuses either
+// at start (D111).
 import http from 'node:http';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -116,14 +118,14 @@ async function readJson(req, limit = MAX_BODY) {
 /**
  * @typedef {{name:string, method:string, path:string, scope:string, actors:string[], remote:boolean|string,
  *   run:(ctx:object, req:{params:Record<string,string>, query:URLSearchParams, headers:object, peer:{address:string}})=>Promise<{status?:number, body?:any, headers?:object}|undefined>}} Route
- *   scope: what the route does, for the reader and the checker: read, read-sensitive, act, decide, spend, admin, hook
- *   actors: the kinds of actor that may call it: page, console, terminal; hook for a /hook route; anonymous for a route
- *     that takes no credential (the claim)
+ *   scope: what the route does, for the reader and the checker: read, read-sensitive, act, decide, spend, admin, hook, pilot
+ *   actors: the kinds of actor that may call it: page, console, terminal; hook for a /hook route; pilot for a route under
+ *     /api/pilot, and only there; anonymous for a route that takes no credential (the claim)
  *   remote: true; false (403 loopback_only while the tower can be reached beyond loopback); or a policy key such as
  *     "workspace.remote", whose value true lets it run beyond loopback too
  */
-const SCOPES = new Set(['read', 'read-sensitive', 'act', 'decide', 'spend', 'admin', 'hook']);
-const KINDS = new Set(['page', 'console', 'terminal', 'hook', 'anonymous']);
+const SCOPES = new Set(['read', 'read-sensitive', 'act', 'decide', 'spend', 'admin', 'hook', 'pilot']);
+const KINDS = new Set(['page', 'console', 'terminal', 'hook', 'anonymous', 'pilot']);
 const METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 const POLICY_KEY = /^[A-Za-z]+\.[A-Za-z]+$/;
 
@@ -164,6 +166,9 @@ export function registry(list) {
     const isHook = parts[0] === 'hook';
     const hookOnly = r.actors.length === 1 && r.actors[0] === 'hook';
     if (isHook !== (r.scope === 'hook') || isHook !== hookOnly) throw fault('a /hook route has the scope hook and the hook actor alone, and no other route has either');
+    const isPilot = parts[0] === 'api' && parts[1] === 'pilot';
+    const pilotOnly = r.actors.length === 1 && r.actors[0] === 'pilot';
+    if (isPilot !== (r.scope === 'pilot') || isPilot !== pilotOnly || (!isPilot && r.actors.includes('pilot')) || (isPilot && r.remote !== false)) throw fault('a route under /api/pilot has the scope pilot, the pilot actor alone and remote false; no other route has the scope or the actor');
     if (!(r.remote === true || r.remote === false || (typeof r.remote === 'string' && POLICY_KEY.test(r.remote)))) throw fault('remote must be true, false or a policy key such as "workspace.remote"');
     if (typeof r.run !== 'function') throw fault('it has no run function');
     const key = `${r.method} /${parts.map((p) => (p.startsWith(':') ? ':' : p)).join('/')}`;
