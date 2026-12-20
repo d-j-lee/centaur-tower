@@ -19,7 +19,8 @@
 // next line tries again. No retry waits.
 //
 // The lines that pages read are kept with the size and time of the file they came from, read again when either
-// differs, and go on with each line this store appends: the tower is the one writer.
+// differs, and go on with each line this store appends: the tower is the one writer. Each kept line is built from the
+// text in the file and frozen whole, so nothing a caller does to a line it was given makes a page disagree with the file.
 //
 // Nothing is made on disk until a line is written, and a read-only journal writes nothing.
 import fs from 'node:fs';
@@ -68,6 +69,20 @@ function parsed(text) {
 function headOf(text) {
   const line = parsed(text);
   return line && Number.isSafeInteger(line.seq) && typeof line.h === 'string' ? { seq: line.seq, h: line.h } : null;
+}
+/**
+ * A value frozen at every depth, without recursion: a line read from the file may be nested deeper than the stack goes.
+ * @template T @param {T} value @returns {T}
+ */
+function frozen(value) {
+  const stack = [value];
+  while (stack.length) {
+    const v = stack.pop();
+    if (v === null || typeof v !== 'object' || Object.isFrozen(v)) continue;
+    Object.freeze(v);
+    for (const item of Object.values(v)) stack.push(item);
+  }
+  return value;
 }
 /** Whether anything is at that name, a link included. */
 function taken(file) {
@@ -136,9 +151,9 @@ export class PilotJournal {
     return bytes === null ? { texts: [], st: null } : { texts: linesOf(bytes.toString('utf8')), st };
   }
 
-  /** Keeps the lines of the texts read, with the size and time of the file they came from. @returns {object[]} */
+  /** Keeps the lines of the texts read, frozen, with the size and time of the file they came from. @returns {object[]} */
   remember(st, texts) {
-    const lines = texts.map((text) => readLine(parsed(text))).filter(Boolean);
+    const lines = texts.map((text) => readLine(parsed(text))).filter(Boolean).map(frozen);
     this.cache = st ? { size: st.size, mtimeMs: st.mtimeMs, lines } : null;
     return lines;
   }
@@ -238,7 +253,7 @@ export class PilotJournal {
       appendOwnFile(this.file, `${cutShort ? '\n' : ''}${text}`);
       if (size === 0 || this.first === null) this.first = line.seq;
       this.top = { seq: line.seq, h: line.h };
-      this.extend(size === 0 ? null : st, line);
+      this.extend(size === 0 ? null : st, text);
       this.state.noteWrite(this.what);
       return line;
     } catch (err) {
@@ -250,16 +265,16 @@ export class PilotJournal {
   /**
    * Moves the current file aside as journal-<its first seq>.jsonl. Not when its first seq is unknown, nor over anything
    * already at that name, nor when the system refuses: the file then grows on rather than a file moved aside or a line
-   * being lost. A refusal stands in the state's write health as "<file> (moving aside)" until a move works.
+   * being lost, and why stands in the state's write health as "<file> (moving aside)" until a move works.
    * @returns {boolean} whether it moved
    */
   moveAside() {
     const name = `journal-${this.first}.jsonl`;
-    if (!Number.isSafeInteger(this.first) || !MOVED.test(name)) return false;
-    const aside = path.join(this.dir, name);
     const what = `${this.what} (moving aside)`;
     try {
-      if (taken(aside)) return false;
+      if (!Number.isSafeInteger(this.first) || !MOVED.test(name)) throw new Error(`the first line of ${this.file} carries no seq to name it by: it grows past its limit`);
+      const aside = path.join(this.dir, name);
+      if (taken(aside)) throw new Error(`${aside} is already there: ${this.file} grows past its limit rather than write over it`);
       fs.renameSync(this.file, aside);
     } catch (err) {
       this.state.noteWrite(what, err);
@@ -271,10 +286,10 @@ export class PilotJournal {
   }
 
   /**
-   * After a line is appended: the kept lines go on with it when they were the whole file before (`before`: its lstat,
-   * or null when the line began the file), and are let go otherwise.
+   * After a line is appended: the kept lines go on with it, read from the text written, when they were the whole file
+   * before (`before`: its lstat, or null when the line began the file), and are let go otherwise.
    */
-  extend(before, line) {
+  extend(before, text) {
     let st = null;
     try { st = fs.lstatSync(this.file); } catch { /* read again next time */ }
     const held = before === null || (this.cache !== null && this.cache.size === before.size && this.cache.mtimeMs === before.mtimeMs);
@@ -282,13 +297,14 @@ export class PilotJournal {
       this.cache = null;
       return;
     }
-    if (before === null) this.cache = { size: st.size, mtimeMs: st.mtimeMs, lines: [readLine(line)] };
-    else Object.assign(this.cache, { size: st.size, mtimeMs: st.mtimeMs }).lines.push(readLine(line));
+    const line = frozen(readLine(JSON.parse(text)));
+    if (before === null) this.cache = { size: st.size, mtimeMs: st.mtimeMs, lines: [line] };
+    else Object.assign(this.cache, { size: st.size, mtimeMs: st.mtimeMs }).lines.push(line);
   }
 
   /**
    * The current file's lines that read, in file order (readLine's): the kept ones while the file is as it was. They are
-   * the store's own, here and in what page and recent give: read them, never change them.
+   * the store's own and frozen, here and in what page and recent give: a change throws.
    */
   lines() {
     let st;

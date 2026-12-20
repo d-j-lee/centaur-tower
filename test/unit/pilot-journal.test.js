@@ -135,6 +135,7 @@ test('journal: the file moved aside last is the one whose first seq is largest a
   assert.equal(fs.readFileSync(path.join(dir, `journal-${first}.jsonl`), 'utf8'), 'keep\n');
   assert.equal(JSON.parse(fs.readFileSync(current, 'utf8').split('\n')[0]).seq, first);
   assert.ok(fs.statSync(current).size > 1500);
+  assert.match(state.writeHealth().lastError, new RegExp(`journal\\.jsonl \\(moving aside\\): .*journal-${first}\\.jsonl is already there`), 'a file growing past the limit is seen');
 });
 
 test('journal: a last line taken away while the tower runs — the next line follows the head the store holds, so the next start finds the gap', () => {
@@ -218,4 +219,31 @@ test('journal: pages read the file once while it stays as it was; a line appende
   reads.mock.restore();
   fs.writeFileSync(file, `${fs.readFileSync(file, 'utf8').split('\n').slice(0, 2).join('\n')}\n`);
   assert.deepEqual([first, once, appended, still, k.page().lines.map((l) => l.seq)], [[3, 2, 1], 1, [4, 3, 2, 1], 1, [2, 1]]);
+});
+
+test('journal: a file whose first line carries no seq to name it by grows past the limit, and that is seen in the health', () => {
+  const { open, state, file } = setup();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ seq: -3, h: 'x' })}\n`);
+  const j = open({ maxBytes: 600 });
+  const two = [j.append(body()), j.append(body())];
+  assert.deepEqual(two.map((l) => l?.seq), [-2, -1]);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ['journal.jsonl']);
+  assert.match(state.writeHealth().lastError, /journal\.jsonl \(moving aside\): .*no seq to name it by/);
+});
+
+test('journal: the lines a page gives cannot be changed, and changing the line append gave back changes no page', () => {
+  const { open } = setup();
+  const j = open();
+  const line = j.append(body());
+  line.situation.facts.rule = 'changed';
+  line.choice.params.x = 1;
+  const [entry] = j.page().lines;
+  assert.deepEqual([entry.situation.facts, entry.choice.params], [{}, {}], 'kept apart from the line handed back');
+  assert.throws(() => { entry.choice.action = 'allow'; }, TypeError);
+  assert.throws(() => { entry.situation.refs.push('x'); }, TypeError);
+  assert.throws(() => { entry.situation.facts.rule = 'x'; }, TypeError);
+  assert.throws(() => { j.recent()[0].impact.sessions.push('x'); }, TypeError);
+  assert.throws(() => { open().page().lines[0].situation.facts.rule = 'x'; }, TypeError, 'read from the file, too');
+  assert.deepEqual([j.page().lines[0].choice.action, j.page().lines[0].situation.refs], ['deny', ['a-1']]);
 });
