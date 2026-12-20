@@ -1130,8 +1130,25 @@ test('routes: an edit may carry the origin of its words, checked as a new item\'
   const back = await patch({ text: '내가 다시 씀', origin: 'typed', rev: 2 });
   assert.deepEqual([back.status, back.body.origin, back.body.text], [200, 'assistant', '내가 다시 씀'], 'the sent origin cannot make the item more human');
   const bad = await patch({ text: 'x', origin: 'robot', rev: 3 });
-  assert.deepEqual([bad.status, bad.body.error], [400, 'origin must be one of typed, pool, memo, assistant, pilot']);
+  assert.deepEqual([bad.status, bad.body.error], [400, 'origin must be one of typed, pool, memo, assistant']);
   assert.deepEqual([e.desk.getDirective(SID, made.body.id).text, e.desk.getDirective(SID, made.body.id).rev], ['내가 다시 씀', 3], 'a refused edit changes nothing');
+});
+
+test('routes: a person cannot give the origin pilot — a new item, one sent by waking, an edit and a draft for the pool are refused as in 0.5.3, in its words and without a code (D111)', async () => {
+  for (const actor of [PAGE, CONSOLE, TERMINAL]) {
+    const e = door();
+    const mine = e.desk.queueDirective(SID, '사람의 글', { when: 'hold' });
+    const answers = {
+      create: await e.call('POST', `/api/sessions/${SID}/directives`, { body: { text: '조종사라고 적은 글', origin: 'pilot' }, actor }),
+      turnEnd: await e.call('POST', `/api/sessions/${SID}/directives`, { body: { text: '조종사라고 적은 글', when: 'turnEnd', origin: 'pilot' }, actor }),
+      wake: await e.call('POST', `/api/sessions/${SID}/directives`, { body: { text: '조종사라고 적은 글', wake: true, origin: 'pilot' }, actor }),
+      edit: await e.call('PATCH', `/api/sessions/${SID}/directives/${mine.id}`, { body: { text: '조종사라고 고친 글', origin: 'pilot', rev: mine.rev }, actor }),
+      pool: await e.call('POST', '/api/pool', { body: { text: '조종사라고 적은 초안', origin: 'pilot' }, actor }),
+    };
+    for (const [what, r] of Object.entries(answers)) assert.deepEqual([r.status, r.body], [400, { error: 'origin must be one of typed, pool, memo, assistant' }], `${actor.kind} ${what}`);
+    assert.deepEqual(e.desk.listDirectives(SID).map((d) => [d.text, d.origin, d.rev]), [['사람의 글', 'typed', 1]], 'nothing was made or changed');
+    assert.deepEqual(e.desk.pool(), []);
+  }
 });
 
 test('routes: what is refused says why in a code the page words (CLAUDE.md rule 10)', async () => {

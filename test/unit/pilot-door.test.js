@@ -118,6 +118,21 @@ test('the pilot cannot beat, acknowledge a policy change or pin a north star; th
   assert.equal((await health()).policyChanged, false);
 });
 
+test('through the real door, a person who says the origin pilot is refused as in 0.5.3 — a new item, an edit, a draft for the pool — and nothing is made (D111)', async (t) => {
+  const b = await boot(t);
+  const mine = b.desk.queueDirective(b.id, '사람의 글', { when: 'hold' });
+  const asked = [
+    ['POST', `/api/sessions/${b.id}/directives`, { text: '조종사라고 적은 글', origin: 'pilot' }],
+    ['PATCH', `/api/sessions/${b.id}/directives/${mine.id}`, { text: '조종사라고 고친 글', origin: 'pilot', rev: mine.rev }],
+    ['POST', '/api/pool', { text: '조종사라고 적은 초안', origin: 'pilot' }],
+  ];
+  for (const [method, p, body] of asked) {
+    const r = await b.call('page', method, p, body);
+    assert.deepEqual([r.status, await r.json()], [400, { error: 'origin must be one of typed, pool, memo, assistant' }], `${method} ${p}`);
+  }
+  assert.deepEqual([b.desk.listDirectives(b.id).map((d) => [d.text, d.origin, d.rev]), b.desk.pool()], [[['사람의 글', 'typed', 1]], []]);
+});
+
 test('the desk counts a beat as watching only from a person: a pilot, a hook or a kind it does not know watches nobody, however it beats (D90, D111)', () => {
   const now = { t: T0 };
   const state = new State(tmpDir('centaur-home-'), () => now.t);

@@ -1,5 +1,6 @@
-// The input checks the human routes and the pilot's routes both call, so that the two doors give the same refusals with
-// the same status, words and code (D111). The desk does not check what a route hands it (D31): the routes do, here.
+// The input checks the human routes call, and the pilot's routes call too once there are any, so that the two doors give
+// the same refusals with the same status, words and code (D111). The desk does not check what a route hands it (D31):
+// the routes do, here.
 // `ctx` is the one a route is given (http.js run()); its HttpError and tooLong live inside http.js, so they come with it.
 import { WHEN } from '../store/desk.js';
 import { ORIGINS } from '../store/notes.js';
@@ -25,9 +26,15 @@ export function northStarText(ctx, value) {
   if (text.length > MAX_NORTH_STAR) throw ctx.tooLong(400, 'north star', MAX_NORTH_STAR);
   return text;
 }
-/** Where an item's words came from, when the body says (no surface sends another: plain words, no code). */
+/** The origins a person may give: all the desk keeps but the pilot's, which the pilot actor alone gives (D111). */
+const PERSON_ORIGINS = Object.freeze(ORIGINS.filter((o) => o !== 'pilot'));
+/**
+ * Where an item's words came from, when the body says (no surface sends another: plain words, no code). A person who
+ * says pilot is refused as before the pilot was an origin, in the same words; only the pilot actor's call takes it.
+ */
 export function originIn(ctx, value) {
-  if (value !== undefined && !ORIGINS.includes(value)) throw new ctx.HttpError(400, `origin must be one of ${ORIGINS.join(', ')}`);
+  const known = ctx.actor?.kind === 'pilot' ? ORIGINS : PERSON_ORIGINS;
+  if (value !== undefined && !known.includes(value)) throw new ctx.HttpError(400, `origin must be one of ${known.join(', ')}`);
   return value;
 }
 /**

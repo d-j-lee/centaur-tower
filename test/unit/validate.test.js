@@ -1,5 +1,5 @@
-// The input checks the human routes and the pilot's routes share (src/server/validate.js, D31, D111): one set of
-// refusals for both doors, with the same status, words and code. The desk does not check; the routes do, through these.
+// The input checks the human routes call, and the pilot's routes will once there are any (src/server/validate.js, D31,
+// D111): one set of refusals for both doors, with the same status, words and code.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,6 +7,7 @@ import path from 'node:path';
 import { HttpError } from '../desk-door.js';
 import { isSafeId } from '../../src/store/state.js';
 import { ROUTES_DIR } from '../../src/server/http.js';
+import { HUMANS } from '../../src/server/auth.js';
 import { MAX_DIRECTIVE, MAX_NORTH_STAR, itemText, northStarText, whenOf, originIn, revIn, safeId, requireSession } from '../../src/server/validate.js';
 
 const ctx = {
@@ -41,14 +42,25 @@ test('revIn: a whole number of 1 or more, also as a string; anything else is no_
   assert.equal(revIn(ctx, 7), 7);
   for (const bad of [0, -1, 1.5, '', ' ', 'x', undefined, null]) assert.deepEqual(refusal(() => revIn(ctx, bad)), [400, 'say which revision you saw (rev)', 'no_rev', null], String(bad));
 });
-test('originIn: undefined passes as it is; an origin it does not know is refused without a code', () => {
-  assert.equal(originIn(ctx, undefined), undefined);
-  assert.equal(originIn(ctx, 'assistant'), 'assistant');
-  const r = refusal(() => originIn(ctx, 'robot'));
-  assert.deepEqual([r[0], r[2]], [400, null]);
-  assert.match(r[1], /^origin must be one of typed, pool, memo, assistant/);
+// What 0.5.3 said to an origin a person's route did not take (862d271 routes/desk.js): a person is answered so still.
+const PERSON_ORIGINS = 'origin must be one of typed, pool, memo, assistant';
+const as = (kind) => ({ ...ctx, actor: { kind, id: kind, label: kind } });
+test('originIn: undefined passes as it is; an origin it does not know is refused without a code, in 0.5.3\'s words for a person', () => {
+  for (const kind of HUMANS) {
+    assert.equal(originIn(as(kind), undefined), undefined);
+    assert.equal(originIn(as(kind), 'assistant'), 'assistant');
+    for (const bad of ['robot', null]) assert.deepEqual(refusal(() => originIn(as(kind), bad)), [400, PERSON_ORIGINS, null, null], `${kind} ${bad}`);
+  }
 });
-test('originIn: pilot is an origin', () => assert.equal(originIn(ctx, 'pilot'), 'pilot'));
+test('originIn: only the pilot actor gives the origin pilot; a person who sends it is refused as in 0.5.3, in the same words and without a code (D111)', () => {
+  for (const kind of HUMANS) assert.deepEqual(refusal(() => originIn(as(kind), 'pilot')), [400, PERSON_ORIGINS, null, null], kind);
+  assert.deepEqual(refusal(() => originIn(ctx, 'pilot')), [400, PERSON_ORIGINS, null, null], 'a ctx that names no actor is not the pilot');
+  assert.equal(originIn(as('pilot'), 'pilot'), 'pilot');
+  assert.equal(originIn(as('pilot'), undefined), undefined);
+  const r = refusal(() => originIn(as('pilot'), 'robot'));
+  assert.deepEqual([r[0], r[2]], [400, null]);
+  assert.match(r[1], /^origin must be one of .*\bpilot\b/);
+});
 test('safeId and requireSession: an unsafe id is unsafe_id in the route\'s words; an unknown session is unknown_session', () => {
   assert.equal(safeId(ctx, 'sess-1', 'be pinned'), 'sess-1');
   assert.deepEqual(refusal(() => safeId(ctx, 'odd id', 'be pinned')), [400, 'this session id cannot be pinned', 'unsafe_id', null]);
