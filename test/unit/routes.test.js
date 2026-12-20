@@ -201,6 +201,17 @@ test('every authority route is registered with its actors, and the module list m
   });
 });
 
+test('presence, policy ack and the north star are routes for people, with their scope and remote (D111)', async () => {
+  const names = ['presence.beat', 'policy.ack', 'northstar.pin', 'northstar.confirm'];
+  const table = Object.fromEntries((await loadRoutes(ROUTES_DIR)).filter((r) => names.includes(r.name)).map((r) => [`${r.method} ${r.path}`, [r.name, r.scope, [...r.actors].sort().join(','), r.remote]]));
+  assert.deepEqual(table, {
+    'POST /api/presence': ['presence.beat', 'act', 'console,page,terminal', true],
+    'POST /api/policy/ack': ['policy.ack', 'act', 'console,page,terminal', true],
+    'PUT /api/sessions/:id/northstar': ['northstar.pin', 'act', 'console,page,terminal', true],
+    'POST /api/sessions/:id/northstar/confirm': ['northstar.confirm', 'act', 'console,page,terminal', true],
+  });
+});
+
 test('every code a refusal of the tower carries is worded in Korean and in English (CLAUDE.md rule 10)', async () => {
   const { langKeys } = await import('../../web/js/i18n.js');
   const { ko, en } = langKeys();
@@ -282,7 +293,7 @@ const UNCODED_ROUTE_REFUSALS = [
 // The desk's own refusals the desk routes pass on without a code (routes/desk.js UNCODED), and why none is met.
 const UNCODED_DESK_REFUSALS = {
   empty: 'as "directive text is empty": the page and the cockpit send no blank text (an item, a memo, a draft)',
-  bad_origin: 'as the origin refusals above: no surface sends an origin the desk does not know',
+  bad_origin: 'as the origin refusal above: no surface sends an origin the desk does not know',
   bad_scope: 'the memo routes pass "*" or a session id they have already checked (unsafe_id)',
   bad_decision: 'the route refuses any decision but allow or deny before the desk sees it',
 };
@@ -299,7 +310,6 @@ const UNCODED_TOWER_REFUSALS = [
   ['http.js', "404, 'not found'", 'a static file that is not there: the browser fetches the page\'s files, and nothing words what it gets'],
   ['http.js', "404, 'not found'", 'an /api path outside sessions/ that no route or handler answers: the clients ask only for paths this tower answers'],
   ['http.js', "404, 'not found'", 'a sessions/ path no handler answers: the clients ask only for paths this tower answers'],
-  ['http.js', "400, 'north star text is empty'", 'the page\'s Save is off for a blank text (deck.js), and the cockpit\'s editor sends none (the \'empty\' hint, src/core/keymap.js)'],
   ['http.js', "404, 'unknown approval'", 'only the hook asks /hook/approval/<id>'],
   ['http.js', "404, 'not found'", 'a /hook path no handler answers: only the hook calls /hook'],
   ['http.js', "403, 'hook endpoints are not available to browsers'", 'only the hook calls /hook, with its header and no Origin'],
@@ -343,7 +353,7 @@ test('every refusal src/server/http.js makes itself carries a code the page word
   assert.deepEqual(found.sort(), listed.sort(), 'a refusal without a code that is not listed (give it a code and its words), or one listed that is gone');
   assert.ok(UNCODED_TOWER_REFUSALS.every(([, , why]) => why.length > 20), 'each with its reason');
   // The scan finds the coded ones too: it is reading the calls, not missing them.
-  assert.ok(calls.length >= 20 && calls.some((a) => a.includes("code: 'origin_refused'")) && calls.some((a) => a.includes("code: 'not_pinned'")), `${calls.length} calls`);
+  assert.ok(calls.length >= 20 && calls.some((a) => a.includes("code: 'origin_refused'")) && calls.some((a) => a.includes("code: 'unsafe_id'")), `${calls.length} calls`);
 });
 
 test('a session the tower shows under an id it does not use as a file name: an item, a memo, a draft or a north star for it is refused as unsafe_id, in the page\'s words', async (t) => {
@@ -358,7 +368,7 @@ test('a session the tower shows under an id it does not use as a file name: an i
   assert.deepEqual(await said(`/api/sessions/${sid}/memos`), [400, 'unsafe_id']);
   const draft = b.desk.poolAdd('초안');
   assert.deepEqual(await post(`/api/pool/${draft.id}/assign`, { sessionId: 'odd id', when: 'now', rev: draft.rev }), [400, 'unsafe_id']);
-  // The north star, pinned from the page's editor or the cockpit's (both PUT it): src/server/http.js's own handler.
+  // The north star, pinned from the page's editor or the cockpit's (both PUT it): the route northstar.pin.
   assert.deepEqual(await said(`/api/sessions/${sid}/northstar`, { method: 'PUT', body: JSON.stringify({ text: '목표' }) }), [400, 'unsafe_id']);
   const { langKeys, setLang, getLang, tOr } = await import('../../web/js/i18n.js');
   const { ko, en } = langKeys();

@@ -21,7 +21,7 @@ import { stopOf, stopTakesBack } from './delivery.js';
 import { LAUNCH_WORDS, REFUSAL_WORDS, launchWhy, reopenLink } from './deeplink.js';
 
 const VERIFYING = ['test', 'typecheck', 'lint', 'build'];
-// The tower's own limit (MAX_NORTH_STAR in src/server/http.js): a field never holds more than a save can carry.
+// The tower's own limit (MAX_NORTH_STAR in src/server/validate.js): a field never holds more than a save can carry.
 const NORTH_STAR_MAX = 2000;
 /** The tabs, in the order of their keys 1–6. */
 export const TABS = ['flow', 'reports', 'workspace', 'commands', 'jobs', 'tasks'];

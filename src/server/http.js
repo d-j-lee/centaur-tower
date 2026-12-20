@@ -16,9 +16,9 @@
 // Routes: every module in src/server/routes declares its routes (`routes()`: method, path, scope, the kinds of actor
 // that may call it, whether it may run while the tower can be reached beyond loopback). They are loaded once, in
 // file-name order, and two routes for one method and path stop the tower from starting. A request no route answers
-// goes to the handlers below, which predate the registry; they get the same actor. A route under /api/pilot has the
-// scope pilot, the pilot actor alone and remote false, and no other route lists the pilot: the registry refuses either
-// at start (D111).
+// goes to the handlers below, which predate the registry; they get the same actor and refuse the pilot (D111). A route
+// under /api/pilot has the scope pilot, the pilot actor alone and remote false, and no other route lists the pilot: the
+// registry refuses either at start (D111).
 import http from 'node:http';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -36,7 +36,6 @@ import { WAKE_MIN_CLAUDE } from '../core/version.js';
 export const ROUTES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'routes');
 
 const MAX_BODY = 64 * 1024;
-const MAX_NORTH_STAR = 2000;
 const MAX_WAIT_MS = 30_000;
 const RESCAN_MS = 2000;
 /** The most sessions an overview of some sessions (`?ids=`) answers for; a longer list gets the whole overview. */
@@ -334,6 +333,7 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
 
   // ── /api: the human, through an actor the door attached ───────────────────────────────────────
   async function api(req, res, url, seg, actor) {
+    if (actor.kind === 'pilot') throw new HttpError(403, 'the pilot may not do this', { code: 'not_allowed' });
     const method = req.method;
     const is = (m, ...shape) => method === m && seg.length === shape.length && shape.every((s, i) => s === '*' || s === seg[i]);
     const by = { by: actor.label };       // what a handler writes into a record it creates or settles: the door's word, never the body's
@@ -398,14 +398,6 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       req.on('close', () => { entry.release(); streams.delete(res); });
       return undefined;
     }
-    if (is('POST', 'presence')) {
-      // A tab in view beats; a hidden one says so only with notifications on (D90), and that beat counts as watching only
-      // under gate.waitForNotified (Desk.watching). A hidden tab without them is not watching: it says nothing.
-      const body = await readJson(req);
-      if (body.hidden === true) { if (body.notify === true) desk.markWatching(actor, { notified: true }); } else desk.markWatching(actor);
-      return send(res, 200, { ok: true });
-    }
-    if (is('POST', 'policy', 'ack')) { await readJson(req); policyBaseline = state.configHash(); return send(res, 200, { ok: true }); }
     if (seg[0] !== 'sessions' || !seg[1]) throw new HttpError(404, 'not found');
     const id = requireSession(seg[1]);
 
@@ -430,23 +422,6 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       if (!isSafeId(id)) throw new HttpError(400, 'this session id cannot be marked seen', { code: 'unsafe_id' });
       index.markSeen(id, by);
       return send(res, 200, { ok: true });
-    }
-    if (is('PUT', 'sessions', '*', 'northstar')) {
-      const text = String((await readJson(req)).text ?? '').trim();
-      if (!text) throw new HttpError(400, 'north star text is empty');
-      if (text.length > MAX_NORTH_STAR) throw tooLong(400, 'north star', MAX_NORTH_STAR);
-      if (!isSafeId(id)) throw new HttpError(400, 'this session id cannot be pinned', { code: 'unsafe_id' });
-      const pin = desk.setNorthStar(id, text, by);
-      await changed(id);
-      return send(res, 200, pin);
-    }
-    if (is('POST', 'sessions', '*', 'northstar', 'confirm')) {
-      // A pin that was on disk when the tower started is only shown until the human says it is theirs.
-      await readJson(req);
-      const pin = desk.confirmNorthStar(id, by);
-      if (!pin) throw new HttpError(404, 'nothing is pinned for this session', { code: 'not_pinned' });
-      await changed(id);
-      return send(res, 200, pin);
     }
     throw new HttpError(404, 'not found');
   }
@@ -510,6 +485,8 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       // --no-auth: anything that reaches /api acts as the page, so no request whose decision would grant anything is filed (D91).
       authOpen: open,
       readJson: (limit) => readJson(req, limit), changed, broadcast, requireSession, knownSession, isSafeId, HttpError, tooLong, log,
+      // The person has seen the policy as it is now: health's policyChanged is measured from here on (routes/presence.js).
+      ackPolicy: () => { policyBaseline = state.configHash(); },
     };
     const address = String(req.socket.remoteAddress ?? '').replace(/^::ffff:/i, '');
     const out = (await route.run(ctx, { params, query: url.searchParams, headers: req.headers, peer: { address } })) ?? {};

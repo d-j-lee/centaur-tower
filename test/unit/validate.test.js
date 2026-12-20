@@ -27,6 +27,7 @@ test('northStarText: trimmed; a blank text is refused without a code; past 2000 
   assert.equal(MAX_NORTH_STAR, 2000);
   assert.equal(northStarText(ctx, ' API 호환 유지 '), 'API 호환 유지');
   assert.deepEqual(refusal(() => northStarText(ctx, '  ')), [400, 'north star text is empty', null, null]);
+  assert.equal(northStarText(ctx, 'x'.repeat(2000)).length, 2000);
   assert.deepEqual(refusal(() => northStarText(ctx, 'x'.repeat(2001))), [400, 'north star is longer than 2000 characters', 'too_long', 2000]);
 });
 test('whenOf: undefined is the fallback; anything but now, turnEnd or hold is bad_when', () => {

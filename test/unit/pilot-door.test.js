@@ -47,3 +47,64 @@ test('every route module takes its human kinds from auth.js (HUMANS): no copy of
     assert.doesNotMatch(fs.readFileSync(path.join(ROUTES_DIR, name), 'utf8'), /\['page', 'console', 'terminal'\]/, name);
   }
 });
+
+const PILOT = Object.freeze({ kind: 'pilot', id: 'p-test', label: 'pilot·A·개인' });
+/** The real door, with one actor more for tests: x-test-pilot: 1 is the pilot. Nothing in the product mints one yet. */
+const withPilot = (real) => ({ ...real, who: (h) => (h['x-test-pilot'] === '1' ? PILOT : real.who(h)) });
+
+async function boot(t) {
+  const root = tmpDir('centaur-claude-');
+  const sessions = [fake().prompt('결제 모듈을 고쳐줘').end('끝')];
+  writeTree(root, sessions);
+  const now = () => T0 + 10 * 60_000;
+  const state = new State(tmpDir('centaur-home-'), now);
+  const desk = new Desk({ state, clock: now });
+  const index = new Index({ roots: [root], state, desk, now, isAlive: () => true });
+  await index.scan();
+  const real = createAuth();
+  const tower = createTower({ index, state, desk, webDir: WEB, auth: withPilot(real) });
+  await tower.ready;
+  await new Promise((resolve) => tower.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => tower.close());
+  const base = `http://127.0.0.1:${tower.server.address().port}`;
+  const as = { pilot: { 'x-test-pilot': '1' }, page: { 'x-centaur-token': real.token } };
+  const call = (who, method, p, body) => fetch(base + p, { method, headers: { ...as[who], ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
+  return { call, desk, state, id: sessions[0].id };
+}
+/** The /api paths of the handlers that predate the registry, read from http.js's api() as routes.test.js reads them. */
+function legacyApiPaths() {
+  const src = fs.readFileSync(path.join(ROUTES_DIR, '..', 'http.js'), 'utf8');
+  const start = src.indexOf('async function api(');
+  const body = src.slice(start, src.indexOf('\n  }\n', start));
+  return [...body.matchAll(/\bis\('([A-Z]+)'((?:, '[^']*')*)\)/g)].map((m) => [m[1], `/api/${[...m[2].matchAll(/'([^']*)'/g)].map((s) => (s[1] === '*' ? 'x' : s[1])).join('/')}`]);
+}
+
+test('the pilot gets 403 not_allowed from every registered /api route, every handler that predates the registry and an unknown path, before anything looks at the session (D111)', async (t) => {
+  const b = await boot(t);
+  const registered = registry(await loadRoutes(ROUTES_DIR)).routes.filter((r) => r.path.startsWith('/api/')).map((r) => [r.method, r.path.replace(/:\w+/g, 'nobody')]);
+  const legacy = legacyApiPaths();
+  assert.ok(legacy.some(([m, p]) => m === 'GET' && p === '/api/overview'), 'the legacy handlers were found');
+  for (const [method, p] of [...registered, ...legacy, ['GET', '/api/test/nothing-here']]) {
+    const r = await b.call('pilot', method, p, method === 'GET' ? undefined : {});
+    assert.deepEqual([r.status, (await r.json()).code], [403, 'not_allowed'], `${method} ${p}`);
+  }
+  assert.deepEqual([b.desk.watching(), b.desk.northStar(b.id), b.desk.listDirectives(b.id)], [false, null, []]);
+  // The door refuses the pilot alone: the page is answered as before.
+  assert.equal((await b.call('page', 'GET', '/api/overview')).status, 200);
+  assert.equal((await b.call('page', 'GET', '/api/test/nothing-here')).status, 404);
+});
+
+test('the pilot cannot beat, acknowledge a policy change or pin a north star; the page still can (D111, D90)', async (t) => {
+  const b = await boot(t);
+  fs.writeFileSync(b.state.configFile(), JSON.stringify({ gate: { timeoutSec: 30 } }));
+  const health = async () => (await b.call('page', 'GET', '/api/health')).json();
+  assert.equal((await health()).policyChanged, true);
+  for (const [method, p, body] of [['POST', '/api/presence', {}], ['POST', '/api/presence', { hidden: true, notify: true }], ['POST', '/api/policy/ack', {}], ['PUT', `/api/sessions/${b.id}/northstar`, { text: '조종사의 목표' }], ['POST', `/api/sessions/${b.id}/northstar/confirm`, {}]]) {
+    const r = await b.call('pilot', method, p, body);
+    assert.deepEqual([r.status, (await r.json()).code], [403, 'not_allowed'], `${method} ${p}`);
+  }
+  const h = await health();
+  assert.deepEqual([h.policyChanged, h.watching, h.watchers, b.desk.northStar(b.id)], [true, false, [], null]);
+  assert.equal((await b.call('page', 'POST', '/api/policy/ack', {})).status, 200);
+  assert.equal((await health()).policyChanged, false);
+});

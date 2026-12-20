@@ -1,7 +1,7 @@
 // The desk's routes (ARCHITECTURE: 지시, 승인 요청): everything the human leaves for their sessions — items with a
-// delivery time, memos, pool drafts — the approval decisions, and what a hook may collect. The door
-// (http.js) names the actor; the label it gives is written into every record a route creates or
-// settles (`by`), and a `by` in a body is never read.
+// delivery time, memos, pool drafts, the north star they pin — the approval decisions, and what a hook may collect.
+// The door (http.js) names the actor; the label it gives is written into every record a route creates or settles (`by`),
+// and a `by` in a body is never read.
 //
 // Where http.js still has a handler of its own for the same path, these come first; for the requests the
 // existing tests make they answer with the same status and the same fields, except where this module says otherwise:
@@ -13,7 +13,7 @@ import { versionAtLeast } from '../../core/version.js';
 import { DEFAULT_CONFIG } from '../../store/state.js';
 import { HUMANS } from '../auth.js';
 import { handOver } from './wake.js';
-import { itemText, whenOf, originIn, revIn, safeId } from '../validate.js';
+import { itemText, northStarText, whenOf, originIn, revIn, safeId, requireSession } from '../validate.js';
 
 const MAX_NOTE = 500;
 // An approval request: a command the card shows whole, or none (the hook asks in the terminal instead).
@@ -304,6 +304,32 @@ function approvalRoutes() {
   ];
 }
 
+// ── the north star ────────────────────────────────────────────────────────────────────────────────
+// The checks come in the order the handlers they replace made them, so one input gets one refusal: the session, the body,
+// the words, an id that can be kept.
+function northStarRoutes() {
+  const route = (name, method, path, run) => ({ name, method, path, scope: 'act', actors: HUMANS, remote: true, run });
+  return [
+    route('northstar.pin', 'PUT', '/api/sessions/:id/northstar', async (ctx, req) => {
+      const id = requireSession(ctx, req.params.id);
+      const text = northStarText(ctx, (await ctx.readJson()).text);
+      safeId(ctx, id, 'be pinned');
+      const pin = ctx.desk.setNorthStar(id, text, { by: byOf(ctx) });
+      await ctx.changed(id);
+      return { status: 200, body: pin };
+    }),
+    // A pin that was on disk when the tower started is only shown until the human says it is theirs.
+    route('northstar.confirm', 'POST', '/api/sessions/:id/northstar/confirm', async (ctx, req) => {
+      const id = requireSession(ctx, req.params.id);
+      await ctx.readJson();
+      const pin = ctx.desk.confirmNorthStar(id, { by: byOf(ctx) });
+      if (!pin) throw new ctx.HttpError(404, 'nothing is pinned for this session', { code: 'not_pinned' });
+      await ctx.changed(id);
+      return { status: 200, body: pin };
+    }),
+  ];
+}
+
 // ── what a hook may collect, and the approvals it files ───────────────────────────────────────────
 const str = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
 /** How the turn ended, as the hook said: `true` a question, `false` not one, anything else not known (`unknown_end`). */
@@ -505,5 +531,5 @@ function hookRoutes() {
 
 /** @returns {Array<{name:string, method:string, path:string, scope:string, actors:string[], remote:boolean|string, run:Function}>} */
 export function routes() {
-  return [...itemRoutes(), ...memoRoutes(), ...poolRoutes(), ...approvalRoutes(), ...hookRoutes()];
+  return [...itemRoutes(), ...memoRoutes(), ...poolRoutes(), ...approvalRoutes(), ...northStarRoutes(), ...hookRoutes()];
 }
