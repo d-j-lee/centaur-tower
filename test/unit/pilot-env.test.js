@@ -48,13 +48,46 @@ test('env: a session the autopilot makes keeps the tower\'s environment, less th
   assert.equal(w.GH_TOKEN, 'gho_x', 'a made session works as a person\'s does');
 });
 
-test('env: the value of a credential variable nobody declared is never read — the allow list refuses and the subtraction drops it by its name alone', () => {
+test('env: the value of a credential variable nobody declared is never read — the allow list refuses and the subtraction drops it by its name alone; an own __proto__ key brings none in through the output\'s prototype', () => {
   const env = new Proxy({ ...LINUX, ANTHROPIC_API_KEY: 'k', claude_code_oauth_token: 't' }, {
     get(target, key) { if (/^(anthropic_api_key|claude_code_oauth_token)$/i.test(String(key))) throw new Error(`read ${String(key)}`); return target[key]; },
   });
   assert.deepEqual(allowListEnv(env, { platform: 'win32', ...where }), { refused: 'pilot_env_credential', names: ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'] });
   const made = subtractEnv(env, { platform: 'win32', configDir: '/c' });
   assert.deepEqual(Object.keys(made).filter((k) => /token|api_key/i.test(k)), ['GH_TOKEN']);
+  const smuggled = JSON.parse('{"__proto__":{"ANTHROPIC_API_KEY":"leak"},"HOME":"/h"}');
+  for (const out of [subtractEnv(smuggled, { platform: 'linux', configDir: '/c' }), allowListEnv(smuggled, { platform: 'linux', ...where }).env]) {
+    assert.equal(Object.getPrototypeOf(out), Object.prototype);
+    const walked = [];
+    for (const key in out) walked.push(key); // what spawn walks: inherited keys too
+    assert.deepEqual(walked.filter((key) => CREDENTIAL_VARS.includes(key)), [], walked.join(' '));
+  }
+});
+
+test('env: a platform is required — without one, or with one that is not a name, each function throws rather than match letter for letter (a Windows caller would pass on anthropic_api_key)', () => {
+  for (const platform of [undefined, null, '', 32]) {
+    assert.throws(() => credentialNames({ anthropic_api_key: 'x' }, { platform }), TypeError);
+    assert.throws(() => allowListEnv(LINUX, { platform, ...where }), TypeError);
+    assert.throws(() => subtractEnv({ anthropic_api_key: 'x' }, { platform, configDir: '/c' }), TypeError);
+  }
+  assert.throws(() => credentialNames({ anthropic_api_key: 'x' }), TypeError);
+  assert.throws(() => allowListEnv(LINUX, null), TypeError);
+  assert.throws(() => subtractEnv(LINUX, null), TypeError);
+});
+
+test('env: the account\'s folder is required — a configDir (and, for the allow list, a centaurHome) that is missing or empty throws, so a child never falls back to another account\'s ~/.claude', () => {
+  for (const bad of [undefined, null, '', 7]) {
+    assert.throws(() => subtractEnv({ CLAUDE_CONFIG_DIR: '/work' }, { platform: 'linux', configDir: bad }), TypeError);
+    assert.throws(() => allowListEnv(LINUX, { platform: 'linux', configDir: bad, centaurHome: '/h' }), TypeError);
+    assert.throws(() => allowListEnv(LINUX, { platform: 'linux', configDir: '/c', centaurHome: bad }), TypeError);
+  }
+});
+
+test('env: on Windows the list\'s own spelling wins over an earlier key in another case; elsewhere the subtraction matches letter for letter', () => {
+  const w = allowListEnv({ ...WIN, https_proxy: 'http://lower:1', HTTPS_PROXY: 'http://upper:2', PATH: 'C:\\Upper' }, { platform: 'win32', configDir: 'C:\\c', centaurHome: 'C:\\h' });
+  assert.deepEqual([w.env.HTTPS_PROXY, w.env.https_proxy, w.env.PATH, w.env.Path], ['http://upper:2', undefined, 'C:\\Upper', undefined]);
+  const made = subtractEnv({ ...LINUX, anthropic_api_key: 'x', claude_config_dir: 'y' }, { platform: 'linux', configDir: '/c' });
+  assert.deepEqual([made.anthropic_api_key, made.claude_config_dir, made.CLAUDE_CONFIG_DIR], ['x', 'y', '/c']);
 });
 
 test('env: a declaration passes credential variables only, under the list\'s spelling on Windows, and gives one spelling of each name it sets', () => {

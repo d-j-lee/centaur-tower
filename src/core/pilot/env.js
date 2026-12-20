@@ -17,6 +17,12 @@
 // spellings was not measured; the subtraction passes on the spellings the tower's environment has, less every
 // spelling of CLAUDE_CONFIG_DIR and of a credential variable it drops.
 //
+// It fails closed, because it is where one account's credentials stop. With no platform it would match letter for
+// letter and miss anthropic_api_key on Windows; with no configDir a child would fall back to the default config folder,
+// another account's. So each throws a TypeError when the platform, the account's folder or, for the allow list,
+// CENTAUR_HOME is not a non-empty string. An output holds own properties only: an own __proto__ key in the tower's
+// environment stays a key and never becomes the output's prototype, whose variables spawn would pass on too.
+//
 // Pure: it imports nothing, does no input or output and reads no clock. The platform is the caller's.
 
 /** The credential and provider variables: the three cloud providers' switches, then the tokens, the key, the profile and the gateway. */
@@ -29,6 +35,11 @@ export const OS_VARS = Object.freeze({
 /** The proxy variables in both cases, and the extra CA certificates a company's proxy needs Node to trust. */
 export const PROXY_VARS = Object.freeze(['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy', 'NODE_EXTRA_CA_CERTS']);
 
+/** `value` itself when it is a non-empty string; a TypeError naming `what` otherwise. */
+function required(value, what) {
+  if (typeof value !== 'string' || value === '') throw new TypeError(`env: ${what} must be a non-empty string`);
+  return value;
+}
 /** Whether two names are one variable on a platform: without case on Windows, letter for letter elsewhere. */
 const sameName = (platform) => (platform === 'win32' ? (a, b) => a.toUpperCase() === b.toUpperCase() : (a, b) => a === b);
 /** Whether `name` is among the declared names. */
@@ -36,11 +47,12 @@ const isDeclared = (declared, name, same) => Array.isArray(declared) && declared
 
 /**
  * The credential and provider variables an environment holds, by their names alone: no value is read.
- * @param {object} env @param {{platform?:string}} [options]
+ * @param {object} env @param {{platform:string}} options
  * @returns {string[]} in CREDENTIAL_VARS's spelling and order
+ * @throws {TypeError} when the platform is not a non-empty string
  */
 export function credentialNames(env, options) {
-  const same = sameName(options?.platform);
+  const same = sameName(required(options?.platform, 'platform'));
   const keys = Object.keys(env ?? {});
   return CREDENTIAL_VARS.filter((name) => keys.some((key) => same(key, name)));
 }
@@ -49,40 +61,44 @@ export function credentialNames(env, options) {
  * The allow list for an account, or why there is none: a credential variable in `env` the account has not declared.
  * Refused, it has read no value.
  * @param {object} env the tower's environment
- * @param {{platform?:string, configDir:string, centaurHome:string, declared?:string[]}} options
+ * @param {{platform:string, configDir:string, centaurHome:string, declared?:string[]}} options
  * @returns {{env:object}|{refused:'pilot_env_credential', names:string[]}}
+ * @throws {TypeError} when the platform, configDir or centaurHome is not a non-empty string
  */
 export function allowListEnv(env, options) {
-  const { platform, configDir, centaurHome, declared } = options ?? {};
+  const platform = required(options?.platform, 'platform');
+  const configDir = required(options.configDir, 'configDir');
+  const centaurHome = required(options.centaurHome, 'centaurHome');
+  const { declared } = options;
   const same = sameName(platform);
   const present = credentialNames(env, { platform });
   const names = present.filter((name) => !isDeclared(declared, name, same));
   if (names.length) return { refused: 'pilot_env_credential', names };
   const keys = Object.keys(env ?? {});
-  const out = {};
+  const pairs = [];
   for (const name of [...(platform === 'win32' ? OS_VARS.win32 : OS_VARS.other), ...PROXY_VARS, ...present]) {
-    if (Object.keys(out).some((taken) => same(taken, name))) continue;
+    if (pairs.some(([taken]) => same(taken, name))) continue;
     const key = keys.includes(name) ? name : keys.find((k) => same(k, name));
-    if (key !== undefined) out[name] = env[key];
+    if (key !== undefined) pairs.push([name, env[key]]);
   }
-  out.CENTAUR_HOME = centaurHome;
-  out.CLAUDE_CONFIG_DIR = configDir;
-  return { env: out };
+  pairs.push(['CENTAUR_HOME', centaurHome], ['CLAUDE_CONFIG_DIR', configDir]);
+  return { env: Object.fromEntries(pairs) };
 }
 
 /**
  * The subtraction for an account: every variable of `env` but the credential variables the account has not declared,
  * whose values are not read, and CLAUDE_CONFIG_DIR, which becomes `configDir`.
  * @param {object} env the tower's environment
- * @param {{platform?:string, configDir:string, declared?:string[]}} options
+ * @param {{platform:string, configDir:string, declared?:string[]}} options
  * @returns {object}
+ * @throws {TypeError} when the platform or configDir is not a non-empty string
  */
 export function subtractEnv(env, options) {
-  const { platform, configDir, declared } = options ?? {};
+  const platform = required(options?.platform, 'platform');
+  const configDir = required(options.configDir, 'configDir');
   const same = sameName(platform);
-  const drop = [...credentialNames(env, { platform }).filter((name) => !isDeclared(declared, name, same)), 'CLAUDE_CONFIG_DIR'];
-  const out = {};
-  for (const key of Object.keys(env ?? {})) if (!drop.some((name) => same(key, name))) out[key] = env[key];
-  out.CLAUDE_CONFIG_DIR = configDir;
-  return out;
+  const drop = [...credentialNames(env, { platform }).filter((name) => !isDeclared(options.declared, name, same)), 'CLAUDE_CONFIG_DIR'];
+  const pairs = Object.keys(env ?? {}).filter((key) => !drop.some((name) => same(key, name))).map((key) => [key, env[key]]);
+  pairs.push(['CLAUDE_CONFIG_DIR', configDir]);
+  return Object.fromEntries(pairs);
 }
