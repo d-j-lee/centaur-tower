@@ -2,9 +2,10 @@
 // (withdrawn, note "timeout") the card stays in the band, closed, with the wait's real length — "No decision here within
 // 20s." — and what became of the request: the terminal's permission prompt, or, in a headless session, a denial for want
 // of a terminal (band.test.js has the rest: every deck, no trace beside it, Close). Such cards take no card place of a
-// request still waiting, and of several only the last to leave stays a card, the rest one line (V2-1). The countdown is in
-// the alarm colour only in the last half of the wait, at most its last 30 s. While the tower's health says hooks skipped it
-// (health.hooks.unanswered), a banner says from when and what that did to gated commands; Close puts that one away.
+// request still waiting, and of several only the last to leave stays a card, the rest one line (V2-1) — never the one the
+// human's focus is in, which stays a card where it is (C4). The countdown is in the alarm colour only in the last half of
+// the wait, at most its last 30 s. While the tower's health says hooks skipped it (health.hooks.unanswered), a banner says
+// from when and what that did to gated commands; Close puts that one away.
 // Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -131,6 +132,8 @@ test('closed cards take no card place of a waiting request (V2-1): after five wa
   assert.equal(await page.locator('.dock .approval .approval-gone').count(), 1);
   await page.waitForFunction((id) => document.activeElement?.closest('.approval')?.dataset.approval === id, asked[4].id); // the focus goes to the card that stays, never to nothing
   await ready(page, six);
+  // The human goes back to the board: the focus leaves the closed card (one the focus is in does not fold, C4 — the next test).
+  await page.locator('.strip').first().focus();
   // Two more waits run out: the last to leave is the closed card, the two before it the line; Show makes them cards again.
   const more = [ask(app, { ...PUSH, sessionId: sids[6], command: 'git push --force origin b6', timeoutSec: 20 }), ask(app, { ...PUSH, sessionId: sids[7], command: 'git push --force origin b7', timeoutSec: 20 })];
   for (const a of more) await ready(page, a);
@@ -142,6 +145,43 @@ test('closed cards take no card place of a waiting request (V2-1): after five wa
   await page.waitForFunction(() => !document.querySelector('.dock .approval-waited') && document.querySelectorAll('.dock .approval .approval-gone').length === 3);
   await page.waitForFunction((id) => document.activeElement?.closest('.approval')?.dataset.approval === id, asked[4].id); // to the first of those unfolded
   await ready(page, six);
+  assert.deepEqual(problems, []);
+});
+
+test('a closed card the human\'s focus is in does not fold when another card\'s wait runs out (C4): the focus stays on its Close, and the card stays once they tab on', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app, { locale: 'en-US' });
+  const asked = [];
+  for (const [i, name] of ['A', 'LIVE', 'B'].entries()) {
+    const a = ask(app, { ...PUSH, sessionId: DEMO(i + 1), command: `git push --force origin ${name}`, timeoutSec: 20 });
+    await ready(page, a); // one by one, so that the band opens on the first and stays open
+    asked.push(a);
+  }
+  const [A, L, B] = asked;
+  // The card says the wait ran out once the tower's record came: the drawing that puts it among the cards kept after their wait.
+  const said = 'No decision here within 20s. The session stopped waiting and went back to the permission prompt in its terminal.';
+  withdraw(app, A, 'timeout');
+  await goneText(page, A, said);
+  const close = page.locator(`.approval[data-approval="${A.id}"] .approval-gone .btn`).first();
+  await close.focus();
+  const where = () => page.evaluate(() => ({
+    focus: document.activeElement?.closest('.approval')?.dataset.approval ?? null,
+    onClose: !!document.activeElement?.closest('.approval-gone'),
+    closed: [...document.querySelectorAll('.dock .approval[data-approval]')].filter((c) => c.querySelector('.approval-gone')).map((c) => c.dataset.approval),
+    line: document.querySelector('.dock .approval-waited')?.firstChild?.textContent.trim() ?? null,
+  }));
+  // B left after A, so B is the closed card that stays by the rule; A holds the focus and stays too, where it is.
+  withdraw(app, B, 'timeout');
+  await goneText(page, B, said); // the drawing that would fold A
+  await page.waitForTimeout(1200); // and a drawing of the page's clock after it
+  // On 0.5.3 before this A folded into the line under the human's hand and the focus went to the live card's command.
+  assert.deepEqual(await where(), { focus: A.id, onClose: true, closed: [A.id, B.id], line: null });
+  // The human tabs on: A stays a card, as one they unfolded, and nothing moves behind them.
+  await page.keyboard.press('Tab');
+  await page.waitForFunction((id) => document.activeElement?.closest('.approval')?.dataset.approval !== id, A.id);
+  await page.waitForTimeout(1500);
+  assert.deepEqual((await where()).closed, [A.id, B.id]);
+  await ready(page, L);
   assert.deepEqual(problems, []);
 });
 

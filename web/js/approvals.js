@@ -194,19 +194,24 @@ export const waitedStays = (l, now) => Number.isFinite(l?.since) && now - l.sinc
  * asking about (not in `waited`), stays a card where it is. Of the gate's cards kept after their wait (`waited`: when each
  * left the list), the one that left last stays a card — the one the human may have been reaching for —, and any they
  * unfolded; the rest are one line that says how many, so that waits running out while nobody watched do not grow the band.
+ * The one the human's focus is in (`focused`) does not fold either (C4): it would take the focus with it, into another
+ * request's card, under their hand (D19). `held` names it when the focus is all that keeps it a card, for the band to keep
+ * it one after the focus moves on, as one they unfolded. The focus in a waiting request's card changes no place.
  * Every list keeps the order the cards came in, so a card that stays does not move past another.
  * @param {string[]} order ids as they came on screen
- * @param {{live:Set<string>, waited:Map<string, number>, opened:Set<string>}} where
- * @returns {{asCard:string[], asRow:string[], folded:string[]}}
+ * @param {{live:Set<string>, waited:Map<string, number>, opened:Set<string>, focused?:string|null}} where
+ * @returns {{asCard:string[], asRow:string[], folded:string[], held:string|null}}
  */
-export function bandPlaces(order, { live, waited, opened }) {
+export function bandPlaces(order, { live, waited, opened, focused = null }) {
   let last = null;
   for (const id of order) if (waited.has(id) && (last === null || waited.get(id) >= waited.get(last))) last = id;
-  const places = { asCard: [], asRow: [], folded: [] };
+  const places = { asCard: [], asRow: [], folded: [], held: null };
   let n = 0;
   for (const id of order) {
     if (live.has(id)) places[n++ < CARDS_SHOWN || opened.has(id) ? 'asCard' : 'asRow'].push(id);
-    else places[!waited.has(id) || id === last || opened.has(id) ? 'asCard' : 'folded'].push(id);
+    else if (!waited.has(id) || id === last || opened.has(id)) places.asCard.push(id);
+    else if (id === focused) { places.asCard.push(id); places.held = id; }
+    else places.folded.push(id);
   }
   return places;
 }
@@ -1047,9 +1052,12 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
   const cards = new Map([...approvals.map((a) => [a.id, a]), ...gone.map((s) => [s.a.id, s.a])]);
   order.current = [...order.current.filter((id) => cards.has(id)), ...[...cards.keys()].filter((id) => !order.current.includes(id))];
   // The first five waiting are cards, and any the human opened; the rest are one row each. Closed cards take no place of
-  // theirs, and those kept after the gate's wait are one card and a line (bandPlaces).
+  // theirs, and those kept after the gate's wait are one card and a line — but not the one the focus is in (bandPlaces).
+  // One kept a card for the focus alone stays one once the focus moves on, as one unfolded: a card the human just left
+  // does not fold behind them, moving the cards below it under their hand (C4).
   const waited = new Map(left.filter((l) => l.how === 'timeout' && l.outcome && !present.has(l.a.id)).map((l) => [l.a.id, l.since]));
-  const { asCard, asRow, folded } = bandPlaces(order.current, { live: present, waited, opened: kept.opened });
+  const { asCard, asRow, folded, held } = bandPlaces(order.current, { live: present, waited, opened: kept.opened, focused: focusFrom.current });
+  if (held) kept.opened.add(held);
   const listed = `${asCard.join(' ')}|${asRow.join(' ')}|${folded.length}`;
   // `wide` (the page's width class, from 1200 px) and room for the row's north star (ROW_FROM): the one-line row.
   const rowWide = wide && (!window.matchMedia || window.matchMedia(ROW_FROM).matches);
