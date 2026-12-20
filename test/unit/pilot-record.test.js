@@ -13,7 +13,7 @@ const human = (over = {}) => lineBody({
 const chain = (bodies) => { let prev = GENESIS; return bodies.map((b, i) => { const line = sealLine(b, { seq: i + 1, at: T0 + i, prev }); prev = line.h; return line; }); };
 const pick = (v) => ({ ok: v.ok, brokeAt: v.brokeAt, index: v.index, why: v.why });
 
-test('record: the shape of 5.7 — kinds, actors and verdicts as the design lists them, v 1, and the first prev is 64 zeros', () => {
+test('record: the shape of a line — every kind, actor and verdict there will be, v 1, and the first prev is 64 zeros', () => {
   assert.deepEqual([...LINE_KINDS], ['act', 'shadow', 'ask', 'draft', 'gauge', 'direction', 'runtime', 'rest', 'sample', 'human', 'codex']);
   assert.deepEqual([...ACTOR_KINDS], ['human', 'pilot', 'tower', 'session']);
   assert.deepEqual([...VERDICTS], ['apply', 'ask', 'draft', 'refuse', 'shadow']);
@@ -23,11 +23,12 @@ test('record: the shape of 5.7 — kinds, actors and verdicts as the design list
   assert.deepEqual([line.v, line.seq, line.prev, line.seen, line.why, line.verdict, line.outcome], [1, 1, GENESIS, { recommendation: false, followed: null }, { quote: null, directionRev: null, text: null }, null, null]);
 });
 
-test('record: h = sha256 of prev, a line break and the line without h and prev as JSON with its keys sorted at every depth — the order of keys does not move it (G5)', () => {
+test('record: h = sha256 of prev, a line break and the line without h and prev as JSON with its keys sorted at every depth — the order of keys does not move it', () => {
   const [line] = chain([human()]);
   const { h, prev, ...rest } = line;
   assert.equal(h, sha256(`${prev}\n${canonicalJson(rest)}`));
   assert.equal(canonicalJson({ b: 1, a: { d: [2, { z: 1, y: 0 }], c: undefined } }), '{"a":{"d":[2,{"y":0,"z":1}]},"b":1}');
+  assert.equal(canonicalJson({ 10: 1, 9: 2 }), '{"10":1,"9":2}', 'sorted as text, where an object keeps the keys that look like numbers in numeric order');
   // The same line with the keys of every object, at every depth, in reverse order. (A list of keys as JSON.stringify's
   // replacer would keep only those names at every depth, and drop the fields inside actor, trigger and the rest.)
   const shuffled = JSON.parse(JSON.stringify(line, (key, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).reverse()) : v)));
@@ -49,20 +50,24 @@ test('record: verifyChain names the first break and why — a changed letter (ha
   assert.deepEqual(pick(verifyChain([texts[0], '{"v":1,', texts[2]])), { ok: false, brokeAt: 2, index: 1, why: 'parse' });
   assert.equal(verifyChain(texts.slice(1), { prev: lines[0].h, seq: 2 }).ok, true, 'a file that goes on from an earlier one');
   assert.equal(verifyChain([JSON.stringify({ ...lines[0], later: 'a field this version does not know' })]).ok, false, 'a field added after sealing is a change');
+  const deep = `{"v":1,"seq":1,"at":${T0},"prev":"${GENESIS}","h":"${'0'.repeat(64)}","situation":{"facts":${'{"d":'.repeat(100_000)}{}${'}'.repeat(100_000)}}}`;
+  assert.deepEqual(pick(verifyChain([deep])), { ok: false, brokeAt: 1, index: 0, why: 'hash' }, 'a line nested deeper than it can be hashed is a break, not a throw');
 });
 
 test('record: readLine takes a line as its fields, and drops one whose kind, actor or verdict it does not know', () => {
   const [line] = chain([human()]);
   assert.deepEqual(readLine(line), line);
   for (const bad of [{ ...line, kind: 'robot' }, { ...line, actor: { ...line.actor, kind: 'page' } }, { ...line, verdict: 'maybe' }, { ...line, seq: '1' }, null, 'x']) assert.equal(readLine(bad), null, JSON.stringify(bad));
+  assert.equal(readLine({ ...line, why: { ...line.why, text: 'x'.repeat(700) } }).why.text.length, WHY_MAX, 'why.text no longer than a sealed line keeps it');
 });
 
-test('record: lineBody refuses a kind or an actor the shape does not have', () => {
+test('record: lineBody refuses a kind, an actor or a verdict the shape does not have', () => {
   assert.throws(() => human({ kind: 'robot' }), TypeError);
   assert.throws(() => human({ actor: { kind: 'page', label: 'x', runtime: null } }), TypeError);
+  assert.throws(() => human({ verdict: 'maybe' }), TypeError);
 });
 
-test('record: a text parameter is its masked head, its length and its hash — never the secret, never the mail address (768, G8)', () => {
+test('record: a text parameter is its masked head, its length and its hash — never the secret, never the mail address', () => {
   const text = `배포 토큰 sk_live_51H8abcdefghijklmnopqrstuv 으로 올려 줘 ${'가'.repeat(300)}`;
   const p = textParam(text);
   assert.ok(!p.head.includes('sk_live_51H8abcdefghijklmnopqrstuv'));
@@ -78,14 +83,14 @@ const actWith = (text) => lineBody({ kind: 'act', partition: P, actor: { kind: '
   situation: { refs: [], facts: {}, gauge: { level: 3, cls: 'reversible' } }, choice: { action: 'note', params: {} }, impact: { reversible: true, sessions: ['s1'], spend: null },
   verdict: 'apply', why: { quote: null, directionRev: null, text } });
 
-test('record: why.text is masked and then cut to 600 characters (770)', () => {
+test('record: why.text is masked and then cut to 600 characters', () => {
   const [line] = chain([actWith(`password=hunter2hunter2 ${'x'.repeat(700)}`)]);
   assert.ok(line.why.text.length <= WHY_MAX);
   assert.ok(!line.why.text.includes('hunter2hunter2'));
   assert.match(line.why.text, /‹redacted›/);
 });
 
-test('record: a secret that runs across the cut is masked before the cut — no piece of it is left in a text parameter\'s head or in why.text (768, 770, rule 7)', () => {
+test('record: a secret that runs across the cut is masked before the cut — no piece of it is left in a text parameter\'s head or in why.text (rule 7)', () => {
   const key = 'sk_live_51H8abcdefghijklmnopqrstuv';
   assert.ok(!textParam(`${'가'.repeat(110)} ${key} 뒤`).head.includes('sk_live'), 'cut first, redact no longer knows the piece');
   const [line] = chain([actWith(`${'x'.repeat(590)} ${key}`)]);
@@ -106,6 +111,10 @@ test('record: tallyOf counts people\'s lines by action, rule × decision and the
   assert.deepEqual(t, { lines: 4, human: 4, byAction: { deny: 1, allow: 1, queue: 1, off: 1 }, byRule: { 'force-push': { deny: 1, allow: 1 } }, waited: { n: 2, p50: 2000, p90: 4000 }, gauge: 1 });
   assert.ok(!JSON.stringify(t).includes(secret));
   assert.equal(tallyOf(lines, { since: T0 + 2 }).lines, 2);
+  assert.equal(tallyOf(lines, { until: T0 + 1 }).lines, 1, 'the window ends before until');
+  const pilot = sealLine(lineBody({ kind: 'act', partition: P, actor: { kind: 'pilot', label: 'pilot·A·개인', runtime: 'a' }, trigger: { kind: 'turn_back', sessionId: 's1', ref: 'x' },
+    situation: { refs: [], facts: { rule: 'force-push', waitedMs: 1 }, gauge: { level: 0, cls: 'reversible' } }, choice: { action: 'note', params: {} }, impact: { reversible: true, sessions: ['s1'], spend: null }, verdict: 'apply' }), { seq: 5, at: T0 + 4, prev: lines[3].h });
+  assert.deepEqual(tallyOf([...lines, pilot]).waited, t.waited, 'only people take time to decide');
   assert.deepEqual(tallyOf([]).waited, { n: 0, p50: null, p90: null });
 });
 

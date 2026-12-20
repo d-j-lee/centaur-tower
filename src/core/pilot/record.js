@@ -1,11 +1,11 @@
-// One line of the decision journal and the hash chain that binds an account's lines (design 5.7, D113).
+// One line of the decision journal and the hash chain that binds an account's lines (D113).
 //
 // The tower is the one writer (src/store/pilotjournal.js); the hook never reads the journal, and nobody reads it as an
 // order or a grant (D6). Each line carries the hash of the line before it: h = hash(prev + "\n" + the line without h and
 // prev, as JSON with its keys sorted at every depth), and the first line's prev is 64 zeros. The hash is redact.js's
 // SHA-256 of UTF-16 code units; the store may pass a faster one that gives the same digest. What the chain cannot keep:
-// a file written over whole, its chain computed again, while the tower was not running (design 778) — D92's kind of
-// limit, taken at the same price.
+// a file written over whole, its chain computed again, while the tower was not running — D92's kind of limit, taken at
+// the same price.
 //
 // No line holds what a person or a session wrote. A text parameter is its head masked (mail addresses too), its length
 // and the start of its hash (textParam); why.text is masked and cut to WHY_MAX. Both are masked whole and then cut: cut
@@ -19,15 +19,15 @@ import { redact, sha256 } from '../redact.js';
 export const RECORD_V = 1;
 /** The prev of an account's first line. */
 export const GENESIS = '0'.repeat(64);
-/** What a line records (design 765). All of them now: a kind added later would make earlier journals unreadable to this version. */
+/** What a line records. All of them now: a kind added later would make earlier journals unreadable to this version. */
 export const LINE_KINDS = Object.freeze(['act', 'shadow', 'ask', 'draft', 'gauge', 'direction', 'runtime', 'rest', 'sample', 'human', 'codex']);
 /** Who a line is about, as the door named them: a body's own "by" is never read. */
 export const ACTOR_KINDS = Object.freeze(['human', 'pilot', 'tower', 'session']);
-/** What came of an action (design 769). A person's line has none: null. */
+/** What came of an action. A person's line has none: null. */
 export const VERDICTS = Object.freeze(['apply', 'ask', 'draft', 'refuse', 'shadow']);
-/** How much of why.text a line keeps, masked first (design 770). */
+/** How much of why.text a line keeps, masked first. */
 export const WHY_MAX = 600;
-/** How much of a text parameter's head a line keeps, masked first (design 768). */
+/** How much of a text parameter's head a line keeps, masked first. */
 export const PARAM_HEAD = 120;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -35,12 +35,13 @@ const isHigh = (unit) => unit >= 0xd800 && unit <= 0xdbff;
 /** What JSON gives back of a value: a line is sealed as the file will give it back, and holds no piece of a longer string its caller still has (D109). */
 const asJson = (value) => JSON.parse(JSON.stringify(value));
 
-/** The text masked, mail addresses too, and then cut to `max` characters — never on half a surrogate pair. */
-function maskedHead(text, max) {
-  const masked = redact(text, { emails: true });
-  if (masked.length <= max) return masked;
-  return masked.slice(0, max > 0 && isHigh(masked.charCodeAt(max - 1)) ? max - 1 : max);
+/** The first `max` characters of a text, never ending on half a surrogate pair. */
+function cut(text, max) {
+  if (text.length <= max) return text;
+  return text.slice(0, max > 0 && isHigh(text.charCodeAt(max - 1)) ? max - 1 : max);
 }
+/** The text masked, mail addresses too, and then cut to `max` characters. */
+const maskedHead = (text, max) => cut(redact(text, { emails: true }), max);
 
 /**
  * A value as JSON with the keys of every object in sorted order, at every depth. Otherwise as JSON.stringify writes it:
@@ -110,8 +111,9 @@ export function sealLine(body, { seq, at, prev, hash = sha256 }) {
   const b = lineBody(body);
   const text = typeof b.why.text === 'string' ? maskedHead(b.why.text, WHY_MAX) : null;
   const { v, seq: n, at: when, ...fields } = asJson({ v: RECORD_V, seq, at, ...b, why: { ...b.why, text } });
-  const rest = { v, seq: n, at: when, ...fields };
-  return { v, seq: n, at: when, prev, h: hash(`${prev}\n${canonicalJson(rest)}`), ...fields };
+  const line = { v, seq: n, at: when, prev, h: '', ...fields };
+  line.h = lineHash(line, { hash });
+  return line;
 }
 
 /** A text as JSON gives it back, or null where it is no object. */
@@ -137,7 +139,7 @@ function carriesHash(line, hash) {
 /**
  * Checks a file's lines in order — read, seq, prev, h — and names the first break. Each line is hashed as it was read,
  * so a field a later version added breaks nothing, and a field added after sealing does. The head is the last line that
- * reads, as written, break or none: the next line follows it (G14).
+ * reads, as written: the next line follows the last line as written, whether the chain broke or not.
  * @param {string[]} texts the file's lines, without the empty piece after its last line break
  * @param {{prev?:string, seq?:number, hash?:(text:string)=>string}} [o] where the file goes on from: the last line of the file before it
  * @returns {{ok:boolean, head:{seq:number, h:string}|null, brokeAt:number|null, index:number|null, why:'parse'|'seq'|'prev'|'hash'|null, count:number}}
@@ -173,8 +175,9 @@ const objectOr = (v) => (isObject(v) ? v : {});
 const kept = (v) => (v === undefined ? null : v);
 
 /**
- * A line from a file as its own fields and nothing else (desk.js's approvalFrom). A line whose kind, actor or verdict
- * (null is one) this version does not know, or whose seq is no integer, is no line: null.
+ * A line from a file as its own fields and nothing else (desk.js's approvalFrom); why.text no longer than a sealed line
+ * keeps it. A line whose kind, actor or verdict (null is one) this version does not know, or whose seq is no integer, is
+ * no line: null.
  * @param {unknown} value @returns {object|null}
  */
 export function readLine(value) {
@@ -197,7 +200,7 @@ export function readLine(value) {
     situation: { refs: strings(situation.refs), facts: objectOr(situation.facts), gauge: { level: int(gauge.level), cls: str(gauge.cls) } },
     choice: { action: str(choice.action), params: objectOr(choice.params) },
     verdict, floor: kept(value.floor), code: str(value.code),
-    why: { quote: kept(why.quote), directionRev: int(why.directionRev), text: str(why.text) },
+    why: { quote: kept(why.quote), directionRev: int(why.directionRev), text: typeof why.text === 'string' ? cut(why.text, WHY_MAX) : null },
     impact: { reversible: bool(impact.reversible), sessions: strings(impact.sessions), spend: kept(impact.spend) },
     seen: { recommendation: seen.recommendation === true, followed: bool(seen.followed) },
     outcome: kept(value.outcome),

@@ -435,14 +435,37 @@ test('X4: the core reads no clock of its own: status and attention take `now` fr
   for (const file of files) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Date\.now\s*\(|new Date\s*\(\s*\)|performance\.now/, `${path.relative(CORE, file)} reads the clock`);
 });
 
-test('X4b: the autopilot\'s core modules import no node: module and nothing outside src/core (rule 3)', () => {
+// What a core module of the autopilot loads that it may not, as sentences; none is what it may. Every `from '…'` and
+// `import '…'` is read as scripts/hook-closure.js reads them (either quote, over line breaks, `export … from` too), and
+// only a relative path inside src/core passes: a bare name ('crypto', 'fs') is the platform's or a package's, whatever
+// path.resolve would make of it. A load at run time (`import(…)`) is refused outright.
+function strayLoads(file, src) {
+  const name = path.relative(CORE, file);
+  const out = [];
+  for (const [, from] of src.matchAll(/(?<![\w$.])(?:from|import)\s*['"]([^'"]+)['"]/g)) {
+    if (!/^\.{1,2}\//.test(from)) out.push(`${name} loads ${from}, which is no relative path`);
+    else if (!path.resolve(path.dirname(file), from).startsWith(CORE + path.sep)) out.push(`${name} imports ${from} from outside src/core`);
+  }
+  if (/(?<![\w$.])import\s*\(/.test(src)) out.push(`${name} imports at run time`);
+  return out;
+}
+
+test('X4b: the autopilot\'s core modules load nothing but a relative path inside src/core — no node: module, no bare name, no load at run time (rule 3)', () => {
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : e.name.endsWith('.js') ? [path.join(dir, e.name)] : []));
   const files = [...walk(path.join(CORE, 'pilot')), path.join(CORE, 'partition.js')];
   assert.ok(files.some((f) => f.endsWith(path.join('pilot', 'record.js'))), 'the walk reaches src/core/pilot/record.js');
-  for (const file of files) {
-    for (const [, from] of fs.readFileSync(file, 'utf8').matchAll(/^import .* from '([^']+)';$/gm)) {
-      assert.ok(!from.startsWith('node:'), `${path.relative(CORE, file)} imports ${from}`);
-      assert.ok(path.resolve(path.dirname(file), from).startsWith(CORE + path.sep), `${path.relative(CORE, file)} imports ${from} from outside src/core`);
-    }
-  }
+  for (const file of files) assert.deepEqual(strayLoads(file, fs.readFileSync(file, 'utf8')), []);
+});
+
+test('X4b: the check refuses every way a module loads another that it may not, and passes a relative path inside src/core', () => {
+  const file = path.join(CORE, 'pilot', 'example.js');
+  for (const src of [
+    "import { createHash } from 'crypto';",
+    'import fs from "node:fs";',
+    "import 'node:fs';",
+    "export { State } from '../../store/state.js';",
+    "import {\n  createTower,\n} from '../../server/http.js'",
+    "const { sha256 } = await import('../redact.js');",
+  ]) assert.notDeepEqual(strayLoads(file, src), [], src);
+  assert.deepEqual(strayLoads(file, "import { sha256 } from '../redact.js';\nimport { KINDS } from \"./gauge.js\";"), []);
 });
