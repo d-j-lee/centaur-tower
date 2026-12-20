@@ -125,3 +125,58 @@ test('doctor warns in "Status line path" for an entry whose bin/centaur.js is go
   assert.ok(said[0].detail.replace(/\\/g, '/').includes(bin(gone)), said[0].detail);
   assert.equal(r.code, quiet.code, 'the exit code is the same as without it');
 });
+
+/**
+ * doctor --integrations --json over a root whose user settings hold `settings`, and a working folder whose project
+ * settings hold `project`: its checks and the integrations' checks. Nothing of this machine's is read.
+ */
+async function doctorShowing(settings, { project = null } = {}) {
+  const root = tmpDir('centaur-claude-');
+  fs.mkdirSync(path.join(root, 'projects'), { recursive: true });
+  if (settings) fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify(settings));
+  const cwd = tmpDir('centaur-cwd-');
+  const projectFile = path.join(cwd, '.claude', 'settings.json');
+  const read = (file) => (file === projectFile ? project : file === path.join(root, 'settings.json') ? settings : null);
+  const lines = [];
+  const log = console.log;
+  console.log = (...args) => lines.push(args.map(String).join(' '));
+  let code;
+  try {
+    code = await runDoctor({ root: [root], home: tmpDir('centaur-home-'), json: true, integrations: true },
+      { userHome: tmpDir('centaur-userhome-'), integrations: { env: { CLAUDE_CONFIG_DIR: root, PATH: '' }, cwd, read } });
+  } finally { console.log = log; }
+  const out = JSON.parse(lines.join('\n'));
+  return { code, file: path.join(root, 'settings.json'), projectFile, all: [...out.checks, ...out.integrations.checks], shown: out.integrations.checks };
+}
+
+test('doctor --integrations does not call the status line in effect fine when "Status line path" says it shows nothing: the row is a warning that says why (C7)', async () => {
+  const gone = path.join(tmpDir('centaur-sl-gone-'), 'centaur-tower-0.5.2');   // never made
+  const inCache = path.join(tmpDir('centaur-sl-cache-'), '.claude', 'plugins', 'cache', 'centaur-tower', 'centaur', '0.0.9');   // never made
+  for (const [what, dir] of [['a release folder deleted', gone], ['a plugin-cache version gone', inCache]]) {
+    const r = await doctorShowing({ statusLine: { type: 'command', command: `node '${bin(dir)}' statusline` } });
+    const path_ = r.all.filter((c) => c.name === 'Status line path');
+    assert.equal(path_.length, 1, `${what}: ${JSON.stringify(r.all)}`);
+    const [row] = r.shown.filter((c) => c.name === 'Status line');
+    assert.equal(row.level, 'warn', `${what}: ${JSON.stringify(row)}`);
+    assert.ok(row.detail.includes(r.file), row.detail);
+    assert.match(row.detail, /not there/, what);
+    assert.match(row.detail, /shows nothing/, what);
+    assert.match(row.detail, /Status line path/, `${what}: points at the line that names the file`);
+  }
+  // The project's settings in effect, read only by --integrations: the same.
+  const project = await doctorShowing({ statusLine: { command: 'centaur statusline' } }, { project: { statusLine: { command: `node '${bin(gone)}' statusline` } } });
+  const [row] = project.shown.filter((c) => c.name === 'Status line');
+  assert.equal(row.level, 'warn', JSON.stringify(project.shown));
+  assert.ok(row.detail.includes(project.projectFile) && /not there/.test(row.detail), row.detail);
+  // A file that is there, an old version's folder, or an orphaned cache copy: the line runs, and the row says so as before.
+  const there = folder('0.0.1');
+  const cached = path.join(tmpDir('centaur-sl-cache-'), '.claude', 'plugins', 'cache', 'centaur-tower', 'centaur', '0.1.0');
+  fs.mkdirSync(path.join(cached, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(cached, 'bin', 'centaur.js'), '');
+  fs.writeFileSync(path.join(cached, '.orphaned_at'), '1796000000000');
+  for (const dir of [there, cached]) {
+    const r = await doctorShowing({ statusLine: { command: `node '${bin(dir)}' statusline` } });
+    const [ok] = r.shown.filter((c) => c.name === 'Status line');
+    assert.deepEqual([ok.level, ok.detail], ['ok', `user settings (${r.file}) run centaur statusline — the status line in effect`], dir);
+  }
+});
