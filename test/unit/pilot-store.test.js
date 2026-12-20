@@ -4,9 +4,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { tmpDir } from '../helpers.js';
-import { State, DEFAULT_CONFIG } from '../../src/store/state.js';
+import { tmpDir, T0 } from '../helpers.js';
+import { State, DEFAULT_CONFIG, ACCOUNT_ID } from '../../src/store/state.js';
 import { standing } from '../../src/core/pilot/status.js';
+import { PilotDesk, PilotError, openPilot } from '../../src/store/pilotdesk.js';
+import { PilotJournal } from '../../src/store/pilotjournal.js';
+import { PARTITION_ID, partitionId, declarationFacts } from '../../src/core/partition.js';
+import { restartGauge, offGauge, selfLowering } from '../../src/core/pilot/gauge.js';
+import { lineBody, textParam } from '../../src/core/pilot/record.js';
+import { sha256 } from '../../src/core/redact.js';
 
 const P = '0a1b2c3d';
 
@@ -15,6 +21,7 @@ test('state: an account folder is <home>/pilot/<8 hex digits>, the owner\'s alon
   assert.equal(state.pilotDir(P), path.join(state.home, 'pilot', P));
   for (const bad of ['0A1B2C3D', '0a1b2c3', '0a1b2c3d0', '../x', '', null, undefined]) assert.throws(() => state.pilotDir(bad), /invalid account id/, String(bad));
   assert.equal(state.readPilot(P, 'state'), null);
+  assert.equal(fs.existsSync(path.join(state.home, 'pilot')), false, 'a read makes no folder');
   state.writePilot(P, 'state', { v: 1, name: '개인' });
   assert.deepEqual(state.readPilot(P, 'state'), { v: 1, name: '개인' });
   if (process.platform !== 'win32') {
@@ -24,8 +31,268 @@ test('state: an account folder is <home>/pilot/<8 hex digits>, the owner\'s alon
   }
 });
 
+test('state: an account folder holds state.json and points.json by name and nothing else — any other name is refused before anything is read or written', () => {
+  const home = tmpDir('centaur-home-');
+  const state = new State(home);
+  for (const bad of ['../../escaped', '../escaped', 'journal', 'State', 'state.json', '', null, undefined]) {
+    assert.throws(() => state.writePilot(P, bad, { v: 1 }), /invalid account file/, String(bad));
+    assert.throws(() => state.readPilot(P, bad), /invalid account file/, String(bad));
+  }
+  assert.deepEqual(fs.readdirSync(home), [], 'nothing written, no folder made');
+  state.writePilot(P, 'points', { v: 1, days: {} });
+  assert.deepEqual(state.readPilot(P, 'points'), { v: 1, days: {} });
+});
+
+test('state: the account id state.js checks a folder by is the one partition.js makes — a hook loads state.js, so it keeps its own copy', () => {
+  assert.deepEqual([ACCOUNT_ID.source, ACCOUNT_ID.flags], [PARTITION_ID.source, PARTITION_ID.flags]);
+});
+
 test('standing: the autopilot stands only where the policy says pilot.enabled true, and the default says false', () => {
   assert.equal(standing(DEFAULT_CONFIG), false);
   assert.equal(standing({ ...DEFAULT_CONFIG, pilot: { enabled: true } }), true);
   for (const odd of [null, undefined, {}, { pilot: null }, { pilot: { enabled: 'yes' } }, { pilot: { enabled: 1 } }]) assert.equal(standing(odd), false, JSON.stringify(odd));
+});
+
+// ── the desk ───────────────────────────────────────────────────────────────────────────────────
+
+const WIN = process.platform === 'win32';
+const ON = () => ({ ...DEFAULT_CONFIG, pilot: { enabled: true } });
+const OFF = () => DEFAULT_CONFIG;
+const refused = (code) => (err) => err instanceof PilotError && err.code === code;
+const desk = (o = {}) => { const state = o.state ?? new State(tmpDir('centaur-home-')); const root = o.root ?? tmpDir('centaur-claude-'); return { state, root, id: partitionId(root, { win: WIN }), make: (more = {}) => new PilotDesk({ state, roots: [root], clock: () => T0, policy: ON, ...more }) }; };
+const DISK = (root) => ({ v: 1, root, name: '개인', declared: 'personal', gauge: { level: 3, lower: {}, sessions: {}, rest: null, by: 'human', at: 1, why: 'set' }, rev: 9, directions: { all: { text: 'P3의 필드' } } });
+/** A person's line on an approval, as the routes write one. */
+const approvalLine = (partition, action) => lineBody({ kind: 'human', partition, actor: { kind: 'human', label: 'page', runtime: null }, trigger: { kind: 'approval', sessionId: 's1', ref: 'a' },
+  situation: { refs: [], facts: {}, gauge: { level: 0, cls: 'irreversible' } }, choice: { action, params: {} }, impact: { reversible: false, sessions: ['s1'], spend: null } });
+/** Two lines in an account's journal, the second changed afterwards in the file: the chain breaks at line 2. */
+function breakJournal(state, id) {
+  const j = new PilotJournal({ state, partition: id, clock: () => T0 });
+  j.append(approvalLine(id, 'deny')); j.append(approvalLine(id, 'allow'));
+  const file = path.join(state.pilotDir(id), 'journal.jsonl');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"action":"allow"', '"action":"deny"'));
+}
+
+test('pilotdesk: what state.json says of a level is not believed — a new desk has every account at AP 0 by the tower, and shows the declaration it read as from disk, not in effect (D6)', () => {
+  const { state, root, id, make } = desk();
+  state.writePilot(id, 'state', DISK(root));
+  const d = make();
+  assert.deepEqual(d.gauge(id), restartGauge(T0));
+  assert.deepEqual(d.partitions(), [{ id, root, name: '개인', kind: 'work', declared: 'personal', confirmed: false, fromDisk: true, rev: 1, diskCheck: null }]);
+});
+
+test('pilotdesk: nothing is written before takeOwnership, nothing read-only, nothing with pilot.enabled off; once it owns the directory, state.json is written and keeps the fields it does not know', () => {
+  const { state, root, id, make } = desk();
+  state.writePilot(id, 'state', DISK(root));
+  make().off();
+  const ro = make({ readOnly: true }); ro.takeOwnership(); ro.off();
+  const off = make({ policy: OFF }); off.takeOwnership(); off.off();
+  assert.deepEqual(state.readPilot(id, 'state'), DISK(root), 'untouched');
+  const fresh = desk(); const f = fresh.make({ policy: OFF }); f.takeOwnership(); f.off();
+  assert.equal(fs.existsSync(path.join(fresh.state.home, 'pilot')), false, 'off: no new file');
+  const d = make(); d.takeOwnership();
+  const written = state.readPilot(id, 'state');
+  assert.deepEqual([written.gauge.level, written.gauge.why, written.directions, written.name, written.declared], [0, 'restart', { all: { text: 'P3의 필드' } }, '개인', 'personal']);
+});
+
+test('pilotdesk: off puts every account at AP 0 by a person, at once, with no confirmation, and says which', () => {
+  const state = new State(tmpDir('centaur-home-'));
+  const roots = [tmpDir('centaur-claude-'), tmpDir('centaur-claude-')];
+  const d = new PilotDesk({ state, roots, clock: () => T0, policy: ON });
+  const ids = roots.map((r) => partitionId(r, { win: WIN }));
+  assert.deepEqual(d.off(), ids);
+  for (const id of ids) assert.deepEqual(d.gauge(id), offGauge(T0));
+  assert.deepEqual(d.partitions().map((p) => p.rev), [2, 2]);
+});
+
+test('pilotdesk: raising is refused past this version\'s open level and AP 4 always; a stale revision, a gauge that is not one, an account it does not have are refused; the same level goes', () => {
+  const { id, make } = desk();
+  const d = make();
+  assert.throws(() => d.setGauge('ffffffff', restartGauge(T0), { rev: 1 }), refused('unknown_partition'));
+  assert.throws(() => d.setGauge(id, restartGauge(T0), { rev: 7 }), refused('stale'));
+  assert.throws(() => d.setGauge(id, { level: 'x' }, { rev: 1 }), refused('bad_gauge'));
+  assert.throws(() => d.setGauge(id, { ...restartGauge(T0), level: 1 }, { rev: 1 }), refused('level_locked'));
+  assert.throws(() => d.setGauge(id, { ...restartGauge(T0), level: 4 }, { rev: 1 }), refused('level_locked'));
+  const same = d.setGauge(id, { ...restartGauge(T0), why: 'set' }, { rev: 1 });
+  assert.deepEqual([same.level, same.by, same.why, d.partitions()[0].rev], [0, 'human', 'set', 2]);
+});
+
+test('pilotdesk: an account nobody declared is work; one declared now is what it says; one read from disk is work until confirmed', () => {
+  const { id, make } = desk();
+  const d = make();
+  assert.deepEqual([d.partitions()[0].kind, d.partitions()[0].declared], ['work', null]);
+  assert.throws(() => d.declare(id, { kind: 'home', rev: 1 }), refused('bad_partition_kind'));
+  assert.throws(() => d.declare(id, { name: 'x'.repeat(41), kind: 'work', rev: 1 }), refused('bad_partition_name'));
+  assert.throws(() => d.declare(id, { name: 'a\u202eb', kind: 'work', rev: 1 }), refused('bad_partition_name'));
+  assert.throws(() => d.declare(id, { kind: 'work', rev: 3 }), refused('stale'));
+  assert.throws(() => d.confirm(id, { rev: 1 }), refused('nothing_to_confirm'));
+  const p = d.declare(id, { name: ' 개인 ', kind: 'personal', rev: 1 });
+  assert.deepEqual([p.name, p.kind, p.confirmed, p.fromDisk, p.rev], ['개인', 'personal', true, false, 2]);
+  const disk = desk();
+  disk.state.writePilot(disk.id, 'state', DISK(disk.root));
+  const e = disk.make();
+  const c = e.confirm(disk.id, { rev: 1 });
+  assert.deepEqual([c.kind, c.confirmed, c.fromDisk], ['personal', true, false]);
+  assert.throws(() => e.confirm(disk.id, { rev: 2 }), refused('nothing_to_confirm'));
+});
+
+test('pilotdesk: a session\'s account is its root\'s; a root it was not given is in none; two roots whose ids meet are no account', () => {
+  const { root, id, make } = desk();
+  const d = make();
+  assert.deepEqual([d.partitionFor(root), d.partitionFor(tmpDir('centaur-claude-')), d.partitionFor(null)], [id, null, null]);
+  const a = tmpDir('centaur-claude-'); const b = tmpDir('centaur-claude-');
+  const meet = new PilotDesk({ state: new State(tmpDir('centaur-home-')), roots: [a, b], clock: () => T0, policy: ON, hash: () => 'e'.repeat(64) });
+  assert.deepEqual([meet.partitions(), meet.collisions()], [[], [[a, b]]]);
+});
+
+test('openPilot: a journal whose chain broke puts its account at AP 0 by the tower, why chain, and says the line; status carries it', () => {
+  const { state, root, id } = desk();
+  breakJournal(state, id);
+  const { desk: d, journals, broken } = openPilot({ state, roots: [root], clock: () => T0, policy: ON });
+  assert.deepEqual(broken, [{ partition: id, line: 2 }]);
+  const g = d.gauge(id);
+  assert.deepEqual([g.level, g.by, g.why], [0, 'tower', 'chain']);
+  assert.deepEqual([d.status({ journals, now: T0 }).parts[0].brokenAt, journals.size], [2, 1]);
+});
+
+test('pilotdesk: what no person could have declared is not read from disk — a kind outside personal and work, a name declare refuses — so nothing of it can be confirmed (D6)', () => {
+  const seen = (over) => { const { state, root, id, make } = desk(); state.writePilot(id, 'state', { ...DISK(root), ...over }); const d = make(); return { d, id, p: d.partitions()[0] }; };
+  const robot = seen({ declared: 'robot' });
+  assert.deepEqual([robot.p.name, robot.p.declared, robot.p.kind], ['개인', null, 'work']);
+  assert.throws(() => robot.d.confirm(robot.id, { rev: 1 }), refused('nothing_to_confirm'));
+  for (const name of ['x'.repeat(41), 'a\u202eb']) assert.equal(seen({ name }).p.name, null, JSON.stringify(name));
+  assert.equal(seen({ name: 'a\u202eb' }).p.declared, 'personal', 'a name refused leaves the kind as it was read');
+});
+
+test('openPilot: a declaration read from disk is set beside the last confirmed record in the journal — its kind and name the same, changed, or not recorded; a broken chain is not believed', () => {
+  const declared = (action, kind, name, partition = P) => lineBody({ kind: 'human', partition, actor: { kind: 'human', label: 'page', runtime: null }, trigger: { kind: 'partition', sessionId: null, ref: partition },
+    situation: { refs: [], facts: {}, gauge: { level: 0, cls: 'scope' } }, choice: { action, params: { name: name == null ? null : textParam(name), kind } }, impact: { reversible: true, sessions: [], spend: null } });
+  const numbered = (bodies) => bodies.map((b, i) => ({ ...b, seq: i + 1 }));
+  assert.equal(declarationFacts({ disk: null, lines: [] }), null);
+  assert.equal(declarationFacts({ disk: { name: '개인', declared: null }, lines: [] }), null, 'nothing declared, nothing to confirm');
+  assert.deepEqual(declarationFacts({ disk: { name: '개인', declared: 'personal' }, lines: [] }), { kind: 'unrecorded', name: 'unrecorded' });
+  const record = numbered([declared('declare', 'work', '회사'), declared('confirm_partition', 'personal', '개인')]);
+  assert.deepEqual(declarationFacts({ disk: { name: '개인', declared: 'personal' }, lines: record }), { kind: 'same', name: 'same' });
+  assert.deepEqual(declarationFacts({ disk: { name: '개인 2', declared: 'personal' }, lines: record.slice(0, 1) }), { kind: 'changed', name: 'changed' }, 'planted while no tower ran');
+  assert.deepEqual(declarationFacts({ disk: { name: '개인', declared: 'personal' }, lines: record, broken: true }), { kind: 'unrecorded', name: 'unrecorded' });
+  const { state, root, id } = desk();
+  new PilotJournal({ state, partition: id, clock: () => T0 }).append(declared('declare', 'work', '개인', id));
+  state.writePilot(id, 'state', DISK(root));
+  const { desk: d } = openPilot({ state, roots: [root], clock: () => T0, policy: ON });
+  assert.deepEqual(d.partitions()[0].diskCheck, { kind: 'changed', name: 'same' }, 'disk says personal, the last record says work');
+  d.confirm(id, { rev: 1 });
+  assert.equal(d.partitions()[0].diskCheck, null, 'confirmed: nothing from disk is left to set beside the record');
+});
+
+test('declarationFacts: of the record\'s names, none and none are the same, one and none are not; the newest record by seq is the one set beside the disk, whatever order the lines come in', () => {
+  const rec = (seq, action, params) => ({ seq, kind: 'human', choice: { action, params } });
+  assert.deepEqual(declarationFacts({ disk: { name: null, declared: 'work' }, lines: [rec(1, 'declare', { name: null, kind: 'work' })] }), { kind: 'same', name: 'same' });
+  assert.deepEqual(declarationFacts({ disk: { name: null, declared: 'work' }, lines: [rec(1, 'declare', { name: textParam('회사'), kind: 'work' })] }), { kind: 'same', name: 'changed' });
+  assert.deepEqual(declarationFacts({ disk: { name: '회사', declared: 'work' }, lines: [rec(1, 'declare', { name: null, kind: 'work' })] }), { kind: 'same', name: 'changed' });
+  const lines = [rec(3, 'confirm_partition', { name: textParam('개인'), kind: 'personal' }), rec(1, 'declare', { name: textParam('회사'), kind: 'work' }), rec(4, 'deny', {}), { ...rec(5, 'declare', { kind: 'work' }), kind: 'gauge' }];
+  assert.deepEqual(declarationFacts({ disk: { name: '개인', declared: 'personal' }, lines }), { kind: 'same', name: 'same' });
+});
+
+// ── what earlier reviews bound the desk to ─────────────────────────────────────────────────────
+
+test('pilotdesk: what a person changes moves the account\'s revision by one — a level, a declaration, a confirmation, off; what the tower sets beside them does not — a lowering, the check against the journal', () => {
+  const { state, root, id, make } = desk();
+  state.writePilot(id, 'state', DISK(root));
+  const d = make();
+  const rev = () => d.partitions()[0].rev;
+  d.applyLowering(id, selfLowering({ chainBroken: true }));
+  d.setDiskCheck(id, { kind: 'same', name: 'same' });
+  assert.equal(rev(), 1);
+  d.confirm(id, { rev: 1 });
+  assert.equal(rev(), 2);
+  d.setGauge(id, { ...restartGauge(T0), why: 'set' }, { rev: 2 });
+  assert.equal(rev(), 3);
+  d.declare(id, { kind: 'work', rev: 3 });
+  assert.equal(rev(), 4);
+  d.off();
+  assert.equal(rev(), 5);
+});
+
+test('pilotdesk: what it hands out is a copy — a screen that changes an account, a gauge or a pair it was given changes nothing in the desk', () => {
+  const { state, root, id, make } = desk();
+  state.writePilot(id, 'state', DISK(root));
+  const d = make();
+  d.setDiskCheck(id, { kind: 'changed', name: 'same' });
+  const before = d.partitions();
+  const [p] = d.partitions();
+  Object.assign(p, { kind: 'personal', confirmed: true, rev: 9 });
+  p.diskCheck.kind = 'same';
+  const g = d.gauge(id);
+  Object.assign(g, { level: 3 });
+  g.lower.steer = 1;
+  g.sessions.s1 = 1;
+  d.status({ now: T0 }).parts[0].declared = 'work';
+  assert.deepEqual(d.partitions(), before);
+  assert.deepEqual(d.gauge(id), restartGauge(T0));
+  const a = tmpDir('centaur-claude-'); const b = tmpDir('centaur-claude-');
+  const meet = new PilotDesk({ state, roots: [a, b], clock: () => T0, policy: ON, hash: () => 'e'.repeat(64) });
+  meet.collisions()[0][1] = 'elsewhere';
+  assert.deepEqual(meet.collisions(), [[a, b]]);
+});
+
+test('pilotdesk: a level written in the policy is read by nobody — every account starts at AP 0 whatever pilot.level says', () => {
+  const { id, make } = desk();
+  const d = make({ policy: () => ({ ...DEFAULT_CONFIG, pilot: { enabled: true, level: 3, runtime: 'b' } }) });
+  assert.deepEqual(d.gauge(id), restartGauge(T0));
+  assert.deepEqual(d.status({ now: T0 }).levels, [0]);
+});
+
+test('pilotdesk: an account\'s id is the one partition.js gives — hashed over UTF-16 code units, and folded to lower case only on Windows', () => {
+  const parent = path.join(tmpDir('centaur-claude-'), '클로드');
+  const state = new State(tmpDir('centaur-home-'));
+  const d = new PilotDesk({ state, roots: [path.join(parent, 'Claude')], clock: () => T0, policy: ON });
+  assert.deepEqual(d.partitions().map((p) => p.id), [partitionId(path.join(parent, 'Claude'), { win: WIN, hash: sha256 })]);
+  const two = new PilotDesk({ state, roots: [path.join(parent, 'Claude'), path.join(parent, 'claude')], clock: () => T0, policy: ON });
+  assert.equal(two.partitions().length, WIN ? 1 : 2, 'two folders that differ only in case are one account on Windows, two elsewhere');
+});
+
+test('pilotdesk: a folder given as a relative path or through .. is the folder it names; one that is no folder even so is dropped and said, not left out unsaid', () => {
+  const state = new State(tmpDir('centaur-home-'));
+  const base = tmpDir('centaur-claude-');
+  const rel = path.relative(process.cwd(), path.join(base, 'a'));
+  const through = [base, 'b', '..', 'c'].join(path.sep);
+  const long = path.join(base, 'x'.repeat(1100));
+  const d = new PilotDesk({ state, roots: [rel, through, long], clock: () => T0, policy: ON });
+  assert.deepEqual(d.partitions().map((p) => p.root), [path.join(base, 'a'), path.join(base, 'c')]);
+  assert.deepEqual(d.partitionFor(path.join(base, 'c')), partitionId(path.join(base, 'c'), { win: WIN }));
+  assert.deepEqual(d.dropped(), [long]);
+  assert.deepEqual(desk().make().dropped(), []);
+});
+
+test('pilotdesk: an account\'s name refuses the characters a label drops in auth.js — the store does not load the server, so it keeps its own copy of the set', () => {
+  const set = (file) => {
+    const m = /const UNSAFE = \/(\[[^\]]+\])\/g?;/.exec(fs.readFileSync(new URL(file, import.meta.url), 'utf8'));
+    assert.ok(m, file);
+    return m[1];
+  };
+  assert.equal(set('../../src/store/pilotdesk.js'), set('../../src/server/auth.js'));
+});
+
+test('openPilot: one journal per account, built here and handed out, that the tower writes through; one broken before its first line (0) is broken too', () => {
+  const { state, root, id } = desk();
+  const first = openPilot({ state, roots: [root], clock: () => T0, policy: ON });
+  assert.deepEqual([[...first.journals.keys()], first.broken], [[id], []]);
+  assert.ok(first.journals.get(id) instanceof PilotJournal);
+  first.journals.get(id).append(approvalLine(id, 'deny'));
+  assert.deepEqual(openPilot({ state, roots: [root], clock: () => T0, policy: ON }).broken, [], 'the line written through it chains');
+  assert.equal(openPilot({ state, roots: [root], clock: () => T0, policy: ON, readOnly: true }).journals.get(id).readOnly, true);
+  const lost = desk();
+  fs.mkdirSync(lost.state.pilotDir(lost.id), { recursive: true });
+  fs.writeFileSync(path.join(lost.state.pilotDir(lost.id), 'journal-1.jsonl'), 'not a line\n');
+  const { desk: d, journals, broken } = openPilot({ state: lost.state, roots: [lost.root], clock: () => T0, policy: ON });
+  assert.deepEqual(broken, [{ partition: lost.id, line: 0 }]);
+  assert.deepEqual([d.gauge(lost.id).why, d.status({ journals, now: T0 }).parts[0].brokenAt], ['chain', 0]);
+});
+
+test('openPilot: reading makes no pilot folder — the desk, its status and the journals read, and only a write makes one', () => {
+  const { state, root } = desk();
+  const { desk: d, journals } = openPilot({ state, roots: [root], clock: () => T0, policy: ON });
+  d.partitions();
+  d.status({ journals, now: T0 });
+  for (const j of journals.values()) { j.head(); j.page(); j.recent(); }
+  assert.equal(fs.existsSync(path.join(state.home, 'pilot')), false);
 });

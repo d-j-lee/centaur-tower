@@ -1,0 +1,365 @@
+// The autopilot's desk (D112): each account's authority — its level, the kinds and sessions held below it, its rest,
+// and the person's declaration of it (its name, and whether it is personal or work) — lives in the tower's memory and
+// nowhere else. <state>/pilot/<account>/state.json is a journal for the screens and for a restart, never authority: a
+// file cannot vouch for itself, so when the tower starts every account is at AP 0 set by the tower, whatever the file
+// says, and a declaration read from it is only shown until a person confirms it (D6). What no person could have
+// declared — a kind outside personal and work, a name declare refuses — is not read at all.
+//
+// With pilot.enabled off nothing is written: no file, no folder (src/core/pilot/status.js standing decides, read again
+// at every write). A desk that does not own the state directory yet, or only shows it, writes nothing either. A level is
+// read from this desk alone: the policy holds none, and a `pilot.level` someone writes there is read by nobody.
+//
+// Later parts of the autopilot add the directions, the runtime, the limits and Codex's declaration to this class.
+import path from 'node:path';
+import { PilotJournal, utf16Hash } from './pilotjournal.js';
+import { PARTITION_KINDS, DEFAULT_KIND, pathKey, partitionsOf, partitionOfRoot, declarationFacts } from '../core/partition.js';
+import { LEVELS, OPEN_LEVEL, LOCKED_LEVEL, restartGauge, offGauge, checkGauge, widens, selfLowering } from '../core/pilot/gauge.js';
+import { standing, pilotStatus } from '../core/pilot/status.js';
+
+/** The version of state.json's shape. */
+const STATE_V = 1;
+/** The fields of state.json this version knows. Any other is carried over as it was read, so a later version's field
+ * is not lost to an earlier one. */
+const KNOWN = Object.freeze(['v', 'root', 'name', 'declared', 'gauge', 'rev', 'at']);
+/** An account's name: at most this many characters. */
+const NAME_MAX = 40;
+// Characters that would steer a terminal or reorder a line: C0, DEL, C1, zero-width and direction controls, line and
+// paragraph separators, the byte-order mark. The same set as src/server/auth.js's (a test holds them the same): the
+// store does not load the server.
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/;
+
+/** What the desk refuses, by a code the routes turn into an answer. */
+export class PilotError extends Error {
+  /**
+   * @param {'unknown_partition'|'stale'|'bad_gauge'|'level_locked'|'bad_partition_kind'|'bad_partition_name'|'nothing_to_confirm'} code
+   * @param {string} [message]
+   */
+  constructor(code, message = code) {
+    super(message);
+    this.name = 'PilotError';
+    this.code = code;
+  }
+}
+
+const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * A name as a person may declare it: none (null, or a text that is empty once trimmed), or a trimmed text of 1–40
+ * characters with no character UNSAFE holds. A declaration read from disk is read by the same rule.
+ * @param {unknown} value @returns {{ok:true, name:string|null}|{ok:false}}
+ */
+function nameOf(value) {
+  if (value === null) return { ok: true, name: null };
+  if (typeof value !== 'string') return { ok: false };
+  const name = value.trim();
+  if (name === '') return { ok: true, name: null };
+  if ([...name].length > NAME_MAX || UNSAFE.test(name)) return { ok: false };
+  return { ok: true, name };
+}
+
+/**
+ * What state.json says of an account that this desk takes: the name and the kind a person could have declared — what
+ * else is there is none — and the fields this version does not know, as they were read.
+ * @param {unknown} raw @returns {{name:string|null, declared:'personal'|'work'|null, extra:object}}
+ */
+function fromDisk(raw) {
+  if (!isMap(raw)) return { name: null, declared: null, extra: {} };
+  const read = nameOf(raw.name);
+  return {
+    name: read.ok ? read.name : null,
+    declared: PARTITION_KINDS.includes(raw.declared) ? raw.declared : null,
+    extra: Object.fromEntries(Object.entries(raw).filter(([key]) => !KNOWN.includes(key))),
+  };
+}
+
+/** A gauge as the desk hands it out: a copy at every depth. */
+function copyGauge(g) {
+  return { ...g, lower: { ...g.lower }, sessions: { ...g.sessions }, rest: g.rest === null ? null : { ...g.rest } };
+}
+
+/** The entries of a level map held below `level`: what a gauge may still hold once its level is `level`. */
+const below = (map, level) => Object.fromEntries(Object.entries(map).filter(([, v]) => v < level));
+
+/** An account as the desk hands it out: a new object, its kind work until a person has declared or confirmed it. */
+function view(p) {
+  return {
+    id: p.id,
+    root: p.root,
+    name: p.name,
+    kind: p.confirmed && p.declared !== null ? p.declared : DEFAULT_KIND,
+    declared: p.declared,
+    confirmed: p.confirmed,
+    fromDisk: p.fromDisk,
+    rev: p.rev,
+    diskCheck: p.fromDisk && p.diskCheck !== null ? { kind: p.diskCheck.kind, name: p.diskCheck.name } : null,
+  };
+}
+
+/** Whether the autopilot stands by the policy in force now; a policy that cannot be read stands for nothing. */
+function standsNow(desk) {
+  try { return standing(desk.policy()); } catch { return false; }
+}
+
+/**
+ * Whether the desk may write now: it is not read-only, it owns the state directory, and the autopilot stands. Every
+ * write of the desk asks this and nothing else.
+ * @param {PilotDesk} desk @returns {boolean}
+ */
+function writable(desk) {
+  return !desk.readOnly && desk.owned && standsNow(desk);
+}
+
+/** What the desk holds of the account `id`, or a refusal. @param {PilotDesk} desk */
+function known(desk, id) {
+  const p = typeof id === 'string' ? desk.parts.get(id) : undefined;
+  if (!p) throw new PilotError('unknown_partition', `no account ${typeof id === 'string' ? JSON.stringify(id) : typeof id}`);
+  return p;
+}
+
+/** A revision that is not the account's now comes from a page that has not seen what changed since: a refusal. */
+function fresh(p, rev) {
+  if (rev !== p.rev) throw new PilotError('stale', `account ${p.id} is at revision ${p.rev}, not ${typeof rev === 'number' ? rev : typeof rev}`);
+}
+
+export class PilotDesk {
+  /**
+   * Reads each account's state.json and writes nothing: a desk writes only after takeOwnership().
+   * @param {{state:import('./state.js').State, roots:string[], clock?:() => number, policy?:(() => object)|null,
+   *   readOnly?:boolean, win?:boolean, hash?:(text:string) => string}} o
+   *   roots: the config folders (`--root`), each resolved to its absolute path here; one that is no folder even so is
+   *     dropped and said (dropped())
+   *   policy: the policy in force, read when it matters; the state directory's policy file when left out
+   *   win: whether a folder's name has no case of its own (Windows); hash: the hash of an account id, node:crypto's
+   *     SHA-256 over UTF-16LE when left out, which gives what src/core/partition.js gives
+   */
+  constructor({ state, roots, clock = Date.now, policy = null, readOnly = false, win = process.platform === 'win32', hash = utf16Hash }) {
+    this.state = state;
+    this.policy = typeof policy === 'function' ? policy : () => state.config();
+    this.clock = clock;
+    this.win = win;
+    this.hash = hash;
+    this.readOnly = readOnly;
+    this.owned = false;
+    this.disk = new Map();          // account id → state.json as it was read (null where there was none)
+    this.parts = new Map();         // account id → what the desk holds of it
+    this.unplaced = [];             // the roots given that are no folder
+    const folders = [];
+    for (const root of Array.isArray(roots) ? roots : []) {
+      const abs = typeof root === 'string' ? path.resolve(root) : null;
+      if (abs === null || pathKey(abs, { win }) === null) this.unplaced.push(String(root));
+      else folders.push(abs);
+    }
+    const { list, collisions } = partitionsOf(folders, { win, hash });
+    this.list = list;
+    this.pairs = collisions;
+    const at = clock();
+    for (const { id, root } of list) {
+      const raw = state.readPilot(id, 'state');
+      this.disk.set(id, raw);
+      const { name, declared, extra } = fromDisk(raw);
+      this.parts.set(id, {
+        id, root, name, declared,
+        confirmed: false,
+        fromDisk: name !== null || declared !== null,
+        rev: 1,
+        gauge: restartGauge(at),
+        diskCheck: null,
+        extra,
+      });
+    }
+  }
+
+  /** Makes this desk the one that writes the account folders, and writes each once where it may. */
+  takeOwnership() {
+    if (this.readOnly) return;
+    this.owned = true;
+    for (const id of this.parts.keys()) this.persist(id);
+  }
+
+  /**
+   * Writes an account's state.json where the desk may (writable): what it holds, and the fields it does not know as
+   * they were read. A failure stands in the state's write health; nothing is thrown.
+   * @param {string} id
+   */
+  persist(id) {
+    const p = this.parts.get(id);
+    if (!p || !writable(this)) return;
+    const what = `pilot/${id}/state.json`;
+    try {
+      this.state.writePilot(id, 'state', { v: STATE_V, root: p.root, name: p.name, declared: p.declared, gauge: p.gauge, rev: p.rev, at: this.clock(), ...p.extra });
+      this.state.noteWrite(what);
+    } catch (err) {
+      this.state.noteWrite(what, err);
+    }
+  }
+
+  /**
+   * The accounts, in the order their roots were given, each a new object. An account nobody declared, or whose
+   * declaration was read from disk and not yet confirmed, is work. diskCheck: how a declaration read from disk stands
+   * beside the journal's last record of one (declarationFacts), while it is still the one from disk.
+   * @returns {{id:string, root:string, name:string|null, kind:'personal'|'work', declared:'personal'|'work'|null,
+   *   confirmed:boolean, fromDisk:boolean, rev:number, diskCheck:{kind:string, name:string}|null}[]}
+   */
+  partitions() { return [...this.parts.values()].map(view); }
+
+  /** Sets how an account's declaration from disk stands beside the journal (openPilot's). The revision stays. */
+  setDiskCheck(id, facts) {
+    const p = this.parts.get(id);
+    if (p) p.diskCheck = isMap(facts) ? { kind: facts.kind, name: facts.name } : null;
+  }
+
+  /** The account a session's root is in, or null: a root it was not given, or whose id met another's, is in none. */
+  partitionFor(root) { return partitionOfRoot(root, this.list, { win: this.win, hash: this.hash }); }
+
+  /** The pairs of folders whose ids met, the first of that id and a later one: neither is an account. */
+  collisions() { return this.pairs.map(([a, b]) => [a, b]); }
+
+  /** The roots given that are no folder even resolved (a spelling canonicalPath refuses): no account, and to be said. */
+  dropped() { return [...this.unplaced]; }
+
+  /** An account's gauge, a copy; null for an account it does not have. */
+  gauge(id) {
+    const p = typeof id === 'string' ? this.parts.get(id) : undefined;
+    return p ? copyGauge(p.gauge) : null;
+  }
+
+  /**
+   * The status every screen tells (pilotStatus): off where the autopilot does not stand; on, each account with its
+   * gauge, its journal's head and where its chain broke.
+   * @param {{journals?:Map<string, PilotJournal>, now?:number}} [o]
+   */
+  status({ journals = new Map(), now = this.clock() } = {}) {
+    if (!standsNow(this)) return pilotStatus({ enabled: false, now });
+    const gauges = {};
+    const heads = {};
+    const broken = {};
+    for (const p of this.parts.values()) {
+      gauges[p.id] = copyGauge(p.gauge);
+      const journal = journals.get(p.id);
+      if (!journal) continue;
+      const head = journal.head();
+      if (head) heads[p.id] = head;
+      const at = journal.brokenAt();
+      if (at !== null) broken[p.id] = at;
+    }
+    return pilotStatus({ enabled: true, partitions: this.partitions(), gauges, heads, broken, now });
+  }
+
+  /** Every account at AP 0, set by a person, at once and with no confirmation. @returns {string[]} the accounts */
+  off() {
+    const at = this.clock();
+    const ids = [];
+    for (const p of this.parts.values()) {
+      p.gauge = offGauge(at);
+      p.rev += 1;
+      this.persist(p.id);
+      ids.push(p.id);
+    }
+    return ids;
+  }
+
+  /**
+   * A person's gauge for an account. Refused, in this order: an account it does not have, a stale revision, a gauge
+   * that is not one, and a level this version does not open — AP 4 always, and any raise above OPEN_LEVEL (a lowering
+   * lifted is a raise).
+   * @param {string} id @param {object} next @param {{rev?:number}} [o] @returns {import('../core/pilot/gauge.js').Gauge}
+   */
+  setGauge(id, next, { rev } = {}) {
+    const p = known(this, id);
+    fresh(p, rev);
+    const checked = checkGauge(next);
+    if (!checked.ok) throw new PilotError('bad_gauge', `not a gauge: its ${checked.why}`);
+    const { gauge } = checked;
+    if (gauge.level >= LOCKED_LEVEL || (widens(p.gauge, gauge) && gauge.level > OPEN_LEVEL)) {
+      throw new PilotError('level_locked', `this version opens no level above AP ${OPEN_LEVEL}, and AP ${LOCKED_LEVEL} never`);
+    }
+    p.gauge = { ...gauge, by: 'human', at: this.clock() };
+    p.rev += 1;
+    this.persist(id);
+    return copyGauge(p.gauge);
+  }
+
+  /**
+   * A person's declaration of an account: its kind, and its name where `name` is given (null or empty: none). It holds
+   * from now on: confirmed, and no longer the one from disk.
+   * @param {string} id @param {{name?:string|null, kind?:string, rev?:number}} [o]
+   */
+  declare(id, { name, kind, rev } = {}) {
+    const p = known(this, id);
+    fresh(p, rev);
+    if (!PARTITION_KINDS.includes(kind)) throw new PilotError('bad_partition_kind', `an account is ${PARTITION_KINDS.join(' or ')}`);
+    let named = p.name;
+    if (name !== undefined) {
+      const read = nameOf(name);
+      if (!read.ok) throw new PilotError('bad_partition_name', `an account's name is at most ${NAME_MAX} characters, with no control characters`);
+      named = read.name;
+    }
+    Object.assign(p, { name: named, declared: kind, confirmed: true, fromDisk: false, diskCheck: null });
+    p.rev += 1;
+    this.persist(id);
+    return view(p);
+  }
+
+  /**
+   * A person's confirmation of the declaration read from disk: from now on it holds. The tower cannot tell whether the
+   * sheet was shown; the page's sheet points at what differs from the journal and waits before "personal" can be
+   * pressed.
+   * @param {string} id @param {{rev?:number}} [o]
+   */
+  confirm(id, { rev } = {}) {
+    const p = known(this, id);
+    fresh(p, rev);
+    if (!p.fromDisk || p.declared === null) throw new PilotError('nothing_to_confirm', `account ${id} holds no declaration read from disk`);
+    Object.assign(p, { confirmed: true, fromDisk: false, diskCheck: null });
+    p.rev += 1;
+    this.persist(id);
+    return view(p);
+  }
+
+  /**
+   * Lowers an account where the facts say so (selfLowering's rows; this version knows the account's own): its level is
+   * the lower of the two, what it held below that level stays, set by the tower for the row's reason. The revision
+   * stays: no person changed anything.
+   * @param {string} id @param {{scope:string, key:string|null, level:number, why:string}[]} rows
+   */
+  applyLowering(id, rows) {
+    const p = known(this, id);
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (row?.scope !== 'partition' || !LEVELS.includes(row.level)) continue;
+      const level = Math.min(p.gauge.level, row.level);
+      p.gauge = { ...p.gauge, level, lower: below(p.gauge.lower, level), sessions: below(p.gauge.sessions, level), by: 'tower', why: row.why, at: this.clock() };
+    }
+    this.persist(id);
+    return copyGauge(p.gauge);
+  }
+}
+
+/**
+ * The autopilot's desk and journals as the tower and the tests assemble them: one journal per account, the only one
+ * that writes it — two writers would fork its chain. Each journal's chain is checked; an account whose chain broke is
+ * lowered to AP 0 by the tower. A declaration read from disk is then set beside the journal's last record of one. It
+ * reads and does not write, whatever the policy says.
+ * @param {{state:import('./state.js').State, roots:string[], clock?:() => number, policy?:(() => object)|null,
+ *   readOnly?:boolean, win?:boolean, hash?:(text:string) => string}} o as PilotDesk takes them
+ * @returns {{desk:PilotDesk, journals:Map<string, PilotJournal>, broken:{partition:string, line:number|null}[]}}
+ */
+export function openPilot({ state, roots, clock = Date.now, policy = null, readOnly = false, win, hash }) {
+  const desk = new PilotDesk({ state, roots, clock, policy, readOnly, win, hash });
+  const journals = new Map();
+  const broken = [];
+  for (const { id } of desk.partitions()) {
+    const journal = new PilotJournal({ state, partition: id, clock, readOnly });
+    journals.set(id, journal);
+    journal.verify();
+    const line = journal.brokenAt();
+    if (line === null) continue;
+    broken.push({ partition: id, line });
+    desk.applyLowering(id, selfLowering({ chainBroken: true }));
+  }
+  for (const p of desk.partitions()) {
+    if (!p.fromDisk || p.declared === null) continue;
+    const journal = journals.get(p.id);
+    desk.setDiskCheck(p.id, declarationFacts({ disk: { name: p.name, declared: p.declared }, lines: journal.recent(), broken: journal.brokenAt() !== null }));
+  }
+  return { desk, journals, broken };
+}

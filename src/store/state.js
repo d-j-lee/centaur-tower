@@ -10,8 +10,16 @@ import crypto from 'node:crypto';
 import { RULE_IDS } from '../core/ruleids.js';
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
-// An account id: src/core/partition.js defines it. A hook loads this file, so it does not import that one.
-const ACCOUNT_ID = /^[0-9a-f]{8}$/;
+// An account id: src/core/partition.js defines it (PARTITION_ID). A hook loads this file, so it does not import that
+// one; a test holds the two the same.
+export const ACCOUNT_ID = /^[0-9a-f]{8}$/;
+/** The files an account folder holds by name: the desk's journal and the count of its decision points. */
+const ACCOUNT_FILES = Object.freeze(['state', 'points']);
+/** `<name>.json` for a name an account folder holds; any other name ('../x' among them) is refused. */
+function accountFile(name) {
+  if (!ACCOUNT_FILES.includes(name)) throw new Error(`invalid account file: ${JSON.stringify(name)}`);
+  return `${name}.json`;
+}
 export const HEARTBEAT_STALE_MS = 20_000;
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
@@ -515,8 +523,11 @@ export class State {
     if (typeof partition !== 'string' || !ACCOUNT_ID.test(partition)) throw new Error(`invalid account id: ${JSON.stringify(partition)}`);
     return path.join(this.home, 'pilot', partition);
   }
-  /** `<pilotDir>/<name>.json` as JSON, or null when it is not there or cannot be read. */
-  readPilot(partition, name) { return readJson(path.join(this.pilotDir(partition), `${name}.json`)); }
+  /**
+   * `<pilotDir>/<name>.json` as JSON, or null when it is not there or cannot be read.
+   * @param {string} partition @param {'state'|'points'} name @throws {Error} on any other account id or name, before anything is read
+   */
+  readPilot(partition, name) { return readJson(path.join(this.pilotDir(partition), accountFile(name))); }
   /** Writes `<pilotDir>/<name>.json` for the owner alone (folders 0700, the file 0600). A failure is thrown: the caller notes it. */
-  writePilot(partition, name, value) { writeAtomic(path.join(this.pilotDir(partition), `${name}.json`), JSON.stringify(value)); }
+  writePilot(partition, name, value) { writeAtomic(path.join(this.pilotDir(partition), accountFile(name)), JSON.stringify(value)); }
 }
