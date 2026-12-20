@@ -1,7 +1,9 @@
 // The input checks the human routes call, and the pilot's routes call too once there are any, so that the two doors give
-// the same refusals with the same status, words and code (D111). The desk does not do these again: it keeps only what
-// its records must hold (the delivery times and origins it knows, a text that is not blank, its length and count
-// limits, the revision seen), and leaves to the routes who may say what and whether the session is known (D31).
+// the same refusals with the same status, words and code (D111). The desk keeps what its own records must hold (the
+// delivery times and origins it knows, a text that is not blank, its length and count limits, the revision seen, an
+// item's or a decision's state) by itself, but refuses in its own words and codes (bad_when, bad_origin, empty,
+// too_long, item_limit, no_rev, stale, already_delivered…), and does not look at who may say what or whether the
+// session is known (D31).
 // `ctx` is the one a route is given (http.js run()); its HttpError and tooLong live inside http.js, so they come with it.
 import { WHEN } from '../store/desk.js';
 import { ORIGINS } from '../store/notes.js';

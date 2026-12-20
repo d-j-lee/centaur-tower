@@ -564,7 +564,7 @@ PowerShell의 파일 cmdlet은 `Set-Content`·`Add-Content`·`Clear-Content`·`O
 
 ### 데스크와 상태 디렉터리
 
-사람이 세션에 남긴 것(전달 시점이 붙은 지시, 메모, 프롬프트 풀, 고정한 북극성, 승인과 답 요청의 결정, 멈춤)과 지금 누가 보고 있는지, 그리고 깨우기 대기자는 관제탑 프로세스의 **데스크**(`desk.js`, 메모와 풀은 `notes.js`)가 메모리에 들고 있다. 훅은 상태 디렉터리의 파일을 사람의 말로 받지 않고, 관제탑이 듣는 주소로 묻는다(D6). 파일은 화면과 재시작을 위한 저널이다. 사람이 데스크에 쓰는 요청은 모두 `src/server/routes/`의 경로를 지나고(지시·메모·풀·승인 결정·북극성은 `desk.js`, 멈춤은 `stop.js`, 깨워서 보내기는 `wake.js`, 관제 신호는 `presence.js`), 문(`http.js`)이 붙인 행위자의 이름이 기록의 `by`가 된다. 요청 본문의 `by`는 읽지 않는다. 훅도 데스크에 쓴다. 받아 가기와 승인 요청(`/hook/context`·`/hook/approval`, `desk.js`), 답 요청(`/hook/answer`, `answer.js`), 대기자(`/hook/wake`, `wake.js`)는 경로이고, 승인 조회가 멈춤을 가져가는 것(`stopFor`)과 승인 거두기(`withdrawApproval`)는 `http.js`의 예전 `/hook` 처리기다.
+사람이 세션에 남긴 것(전달 시점이 붙은 지시, 메모, 프롬프트 풀, 고정한 북극성, 승인과 답 요청의 결정, 멈춤)과 지금 누가 보고 있는지, 그리고 깨우기 대기자는 관제탑 프로세스의 **데스크**(`desk.js`, 메모와 풀은 `notes.js`)가 메모리에 들고 있다. 훅은 상태 디렉터리의 파일을 사람의 말로 받지 않고, 관제탑이 듣는 주소로 묻는다(D6). 파일은 화면과 재시작을 위한 저널이다. 사람이 데스크에 쓰는 요청은 모두 `src/server/routes/`의 경로를 지나고(지시·메모·풀·승인 결정·북극성과 지시를 만들며 깨워서 보내기는 `desk.js`, 멈춤은 `stop.js`, 남긴 지시를 깨워서 보내기(`directive.wake`)는 `wake.js`, 관제 신호는 `presence.js`. 깨워서 보내는 둘 다 `wake.js`의 `handOver`를 지난다), 문(`http.js`)이 붙인 행위자의 이름이 기록의 `by`가 된다. 요청 본문의 `by`는 읽지 않는다. 훅도 데스크에 쓴다. 받아 가기와 승인 요청(`/hook/context`·`/hook/approval`, `desk.js`), 답 요청(`/hook/answer`, `answer.js`), 대기자(`/hook/wake`, `wake.js`)는 경로이고, 승인 조회가 멈춤을 가져가는 것(`stopFor`)과 승인 거두기(`withdrawApproval`)는 `http.js`의 예전 `/hook` 처리기다.
 
 | 상태 디렉터리의 파일 | 쓰는 쪽 | 읽는 쪽 |
 |---|---|---|
