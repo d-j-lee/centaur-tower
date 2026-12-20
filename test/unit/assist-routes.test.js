@@ -149,6 +149,20 @@ test('preview: the exact bytes, masked, with their size, mask count, sha, model 
   if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 });
 
+test('preview: a mail address in the session, the question and a memo goes as ‹email› — the policy\'s pilot switch on or off (J48, D114)', async (t) => {
+  for (const pilot of [false, true]) {
+    const b = await boot(t, { policy: { ...on(), pilot: { enabled: pilot } }, sessions: [fake().prompt('kim.lee@example.co.kr 에게 결제 오류를 알려줘').end('보냈습니다')] });
+    assert.equal((await b.call(`/api/sessions/${b.id}/memos`, { method: 'POST', body: JSON.stringify({ text: 'park@example.com 과 상의할 것' }) })).status, 201);
+    const p = await preview(b, `?kind=brief&memos=1&ask=${encodeURIComponent('lee@example.org 은 누구?')}`);
+    assert.equal(p.status, 200);
+    for (const address of ['kim.lee@example.co.kr', 'park@example.com', 'lee@example.org']) assert.ok(!p.body.stdin.includes(address), `${pilot}: ${address}`);
+    assert.ok(p.body.stdin.includes('‹email›'), String(pilot));
+    const fleet = await b.call('/api/assist/fleet/preview?ask=x').then(json);
+    assert.equal(fleet.status, 200);
+    assert.ok(!fleet.body.stdin.includes('kim.lee@example.co.kr'), `${pilot}: the fleet's digest too`);
+  }
+});
+
 test('a preview this tower did not show for this in the last ten minutes — a sha it never gave, one for the fleet, one older than ten minutes, one from before a restart — is 409 preview_unknown, not stale_preview: nothing it was shown under changed', async (t) => {
   let at = Date.now();
   const b = await boot(t, { policy: on(), clock: () => at });

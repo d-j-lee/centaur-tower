@@ -293,6 +293,25 @@ test('the masked count counts masked values, not the fixed line that explains th
   }
 });
 
+test('digest: a mail address in a prompt or in the ask goes as ‹email›, and the masked count counts it (J48, D114)', () => {
+  const detail = { id: 'x', story: { turns: [{ n: 1, human: true, prompt: 'kim.lee@example.co.kr 에게 결제 오류를 알려줘', start: 0 }] } };
+  for (const lang of ['ko', 'en']) {
+    const p = previewOf({ detail, kind: 'brief', lang, now: NOW, policy: DEFAULT_CONFIG.assist, ask: 'park@example.com 은 누구?' });
+    assert.ok(!p.stdin.includes('kim.lee@example.co.kr') && !p.stdin.includes('park@example.com'), lang);
+    assert.ok(p.stdin.includes('‹email›'), lang);
+    assert.equal(p.masked, 2, `${lang}: the prompt's and the ask's`);
+  }
+});
+
+test('digest: what it does not hold says that mail addresses are masked as ‹email›, in both languages; that line is not counted', () => {
+  const plain = { id: 'x', story: { turns: [{ n: 1, human: true, prompt: 'hello world', start: 0 }] } };
+  const ko = previewOf({ detail: plain, kind: 'brief', lang: 'ko', now: NOW, policy: DEFAULT_CONFIG.assist });
+  const en = previewOf({ detail: plain, kind: 'brief', lang: 'en', now: NOW, policy: DEFAULT_CONFIG.assist });
+  assert.ok(ko.stdin.includes('- ‹email›로 가린 메일 주소 — 누구의 주소였는지는 이 다이제스트로 알 수 없다'));
+  assert.ok(en.stdin.includes('- mail addresses masked as ‹email› — whose they were cannot be known from this digest'));
+  assert.deepEqual([ko.masked, en.masked], [0, 0]);
+});
+
 test('markers: every marker the digest shows, outside its quotes — not one only the human\'s ask or a quote holds', () => {
   // The state section names the last lint run (C1); the checks list keeps only the newest runs, so C1 is not among them.
   const runs = [{ category: 'lint', outcome: 'masked', exit: null, line: 1, cmd: 'npm run lint | tail' },

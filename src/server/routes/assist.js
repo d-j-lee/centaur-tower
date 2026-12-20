@@ -188,7 +188,7 @@ export function routes() {
           const detail = await maskedSession({ ...sourceOf(ctx), id });
           if (!detail) throw new ctx.HttpError(404, 'unknown session', { code: 'unknown_session' });
           // The human's memos go along only when asked for, masked as the rest is.
-          const memos = withMemos && typeof ctx.desk.memos === 'function' ? redactDeep(ctx.desk.memos(id) ?? []) : [];
+          const memos = withMemos && typeof ctx.desk.memos === 'function' ? redactDeep(ctx.desk.memos(id) ?? [], { emails: true }) : [];
           return { scope: sessionScope(id), sessionId: id, p: previewOf({ detail, kind, ask, lang, now: ctx.now(), policy, memos }) };
         });
       },

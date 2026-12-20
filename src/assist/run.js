@@ -287,8 +287,8 @@ export async function assistOnce({ home, stdin, system, policy, claude, env = pr
 
 // ── what a run is sent ─────────────────────────────────────────────────────────
 
-/** Masks as the snapshot does: every string of a value, its keys too. */
-const mask = (value) => redactDeep(value, { emails: false });
+/** Masks as the snapshot does with --redact-emails: every string of a value, its keys too, mail addresses included (J48). */
+const mask = (value) => redactDeep(value, { emails: true });
 
 /**
  * The desk as a masked index may see it: what it reads, and nothing it would do. Observing prompts and deliveries,
@@ -349,7 +349,7 @@ export function systemPrompt(kind, lang = 'ko') {
  */
 export function previewOf({ detail, kind, ask = '', lang = 'ko', now, policy, memos }) {
   const fence = crypto.randomBytes(6).toString('hex');
-  const asked = redact(String(ask ?? '').slice(0, ASK_MAX * 2));
+  const asked = redact(String(ask ?? '').slice(0, ASK_MAX * 2), { emails: true });
   const d = digestOf(detail, { now, kind, ask: asked, fence, lang: lang === 'en' ? 'en' : 'ko', include: { memos } });
   const stdin = d.text;
   const run = runValues(policy);

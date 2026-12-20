@@ -513,7 +513,7 @@ function keyedValues(text) {
 }
 
 const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;   // starts where the name starts, never mid-run
-const EMAIL_MASK = '‹email›';
+export const EMAIL_MASK = '‹email›';
 
 // ── reading the rules together ──────────────────────────────────────────────────────────────────
 // The rules are read one after another, each on the text the ones before it left: what a rule finds in a
