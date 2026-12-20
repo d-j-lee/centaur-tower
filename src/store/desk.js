@@ -44,8 +44,9 @@ const CLAIM_RETRY_MS = 120_000;
  * (GROUND-TRUTH §3), and the call may wait on the human (a question, a plan, a permission prompt) or run long (a long
  * command, an MCP call, a foreground subagent or workflow) for any time. No clock alone tries it again (V1-1): an item put
  * back while the call still runs could be edited or cancelled by the human, and the old words would still arrive — or go
- * twice. It is tried again once the turn is seen over (noteTurnOver: a turn's end a hook reported, a rest the index saw)
- * and CLAIM_READ_GRACE_MS has passed with no marker, or CLAIM_STALE_MS after the hand-over with no end seen at all.
+ * twice. It is tried again once the turn is seen over (noteTurnOver: a Stop, StopFailure or Interrupt a hook reported, a
+ * rest the index saw last) and CLAIM_READ_GRACE_MS has passed with no marker, or CLAIM_STALE_MS after the hand-over with
+ * no end seen at all.
  */
 const AFTER_CALL = 'PreToolUse';
 /** The turn seen over, how long the index has to read the marker its last records hold before the item is tried again. */
@@ -165,6 +166,13 @@ const TURN_ENDS = { Stop: 'stop', StopFailure: 'stopFailure', Interrupt: 'interr
  * was asked for is over then. Nothing is handed out there.
  */
 const ENDS_A_STOP = { ...TURN_ENDS, SessionStart: 'start' };
+/**
+ * The turn ends a hook reports that say the turn a tool call's hand-over went with is over (V1-1, noteTurnOver): its
+ * Stop, StopFailure or Interrupt. Not a prompt — Claude Code opens prompts of its own mid-turn (a background subagent's
+ * report), while that call may still run (C1) — nor a new process: a resume may be the same session in another terminal,
+ * and startup, clear and fork run in the background and may land after the new process's first call (D103).
+ */
+const TURN_OVER_WORDS = new Set(['Stop', 'StopFailure', 'Interrupt']);
 
 /** Too many approvals are already waiting for the human; the hook asks in the terminal instead. */
 export class ApprovalLimitError extends Error {}
@@ -1314,16 +1322,15 @@ export class Desk {
    * since (`activeSeen`): Claude Code opens prompts of its own mid-turn (a background subagent's report) that must not
    * wipe a stop that has not reached a working turn yet, while one left armed on a session killed with a call pending
    * would cut the human's next turn (review 3). An Interrupt from the user (Esc), or one while a stop was live, is a
-   * stopped turn (noteStopped); a new process (SessionStart) is not.
+   * stopped turn (noteStopped); a new process (SessionStart) is not. A tool call's hand-over hears only a Stop, a
+   * StopFailure or an Interrupt as its turn's end (TURN_OVER_WORDS, C1).
    * @param {{via?:string, source?:string|null}} [o]
    * @returns {boolean} whether a stop ended
    */
   turnEnded(sessionId, { via, source = null } = {}) {
     const endedBy = ENDS_A_STOP[via];
     if (!endedBy) return false;
-    // The turn a tool call's hand-over went with is over (V1-1) — but at a new process only on a resume: startup, clear and
-    // fork run in the background and may land after the new process's first call (D103), a compaction is mid-turn.
-    if (via !== 'SessionStart' || source === 'resume') this.noteTurnOver(sessionId);
+    if (TURN_OVER_WORDS.has(via)) this.noteTurnOver(sessionId);
     const s = this.stops.get(sessionId);
     const live = !!s && LIVE_STOP.has(s.status);
     if (via === 'Interrupt' && (source === 'user' || live)) this.noteStopped(sessionId, live ? s.id : null);
@@ -1337,10 +1344,11 @@ export class Desk {
    * would cut the human's next turn. An applied one ends, and is seen — the transcript shows the turn over after a hook
    * took it — only with `seen`: the index says not when the transcript shows the session calling the model again after
    * that (a report anyone could send applied it, or the session did not honour it: review 2). One a hook's report ended
-   * is marked seen, on the same terms. @param {{seen?:boolean}} [o] @returns {boolean} whether anything changed
+   * is marked seen, on the same terms. It says nothing of a tool call's hand-over (C6): a stop's rest may be read with no
+   * grace (Index#noteStop), and only a rest the index saw last (Index#noteHandedOver) is that turn over.
+   * @param {{seen?:boolean}} [o] @returns {boolean} whether anything changed
    */
   restSeen(sessionId, { seen = true } = {}) {
-    this.noteTurnOver(sessionId);
     const s = this.stops.get(sessionId);
     if (!s) return false;
     const now = this.clock();
@@ -1351,8 +1359,8 @@ export class Desk {
   }
 
   /**
-   * The session's turn is over as far as the tower can tell (V1-1): a turn's end a hook reported (turnEnded), or a rest the
-   * index saw (Index#noteHandedOver, restSeen). An item a tool call took before now (AFTER_CALL) — its call has returned or
+   * The session's turn is over as far as the tower can tell (V1-1): a turn's end a hook reported (turnEnded,
+   * TURN_OVER_WORDS), or a rest the index saw last for STOP_REST_GRACE_MS (Index#noteHandedOver). An item a tool call took before now (AFTER_CALL) — its call has returned or
    * was cut, and its marker, if any, is written — is tried again unless that marker is seen within CLAIM_READ_GRACE_MS
    * (sweep). Only the first such word after a hand-over counts; one before it says nothing of its call. Never read back
    * from a journal: an item on its way comes back from disk as a draft. @returns {boolean} whether an item was marked
