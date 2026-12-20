@@ -2,7 +2,8 @@
 // a recognised secret — also where an id, a status or a model id holds one, whatever its length (X1);
 // where a subagent's id is taken from the text of its result (X2); and in what the model keeps without
 // cutting it through the mask: the hook's last event, the project and the transcript's path, the keys of
-// the agents map, and a token glued to a name by "_" (X3). The core takes its clock from its caller (X4).
+// the agents map, and a token glued to a name by "_" (X3). The core takes its clock from its caller (X4), and the
+// autopilot's core takes nothing from the platform or from outside src/core (X4b).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -432,4 +433,16 @@ test('X4: the core reads no clock of its own: status and attention take `now` fr
   const files = walk(CORE);
   assert.ok(files.some((f) => f.endsWith(path.join('pilot', 'release.js'))), 'the walk reaches src/core/pilot/');
   for (const file of files) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Date\.now\s*\(|new Date\s*\(\s*\)|performance\.now/, `${path.relative(CORE, file)} reads the clock`);
+});
+
+test('X4b: the autopilot\'s core modules import no node: module and nothing outside src/core (rule 3)', () => {
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : e.name.endsWith('.js') ? [path.join(dir, e.name)] : []));
+  const files = [...walk(path.join(CORE, 'pilot')), path.join(CORE, 'partition.js')];
+  assert.ok(files.some((f) => f.endsWith(path.join('pilot', 'record.js'))), 'the walk reaches src/core/pilot/record.js');
+  for (const file of files) {
+    for (const [, from] of fs.readFileSync(file, 'utf8').matchAll(/^import .* from '([^']+)';$/gm)) {
+      assert.ok(!from.startsWith('node:'), `${path.relative(CORE, file)} imports ${from}`);
+      assert.ok(path.resolve(path.dirname(file), from).startsWith(CORE + path.sep), `${path.relative(CORE, file)} imports ${from} from outside src/core`);
+    }
+  }
 });
