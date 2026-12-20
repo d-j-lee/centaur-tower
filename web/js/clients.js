@@ -20,16 +20,24 @@ const ALARMS_SHOWN = 10;
  * answer the tower did not give (`foreign_answer`) the request's kind — a question, a plan or a permission check, never the
  * client kind the door's alarms carry in `kind`: the answer server's foreign_answer names it in `kind` too, read here by its
  * `what` (src/server/auth.js raise). A kind not known claims none. The sentences are the door's own (auth.alarm.*, D92).
+ * And a decision journal whose chain broke (`journal_chain`, D113): the account and the line, or, for one that could not be
+ * read at all, the account alone — it broke before its first line.
  */
 const ANSWER_ALARM = { tower_file: 'auth.alarm.tower_file', foreign_answer: 'auth.alarm.foreign_answer' };
 const ANSWER_KIND = { question: 'ans.kind.question', plan: 'ans.kind.plan', permission: 'ans.kind.permission' };
 const fact = (v) => (Number.isInteger(v) ? String(v) : '?');
+/** A broken journal's alarm: the cockpit says it with the same keys and facts (src/cli/cockpit/app.js alarmText, D46). */
+function chainWords(a) {
+  const partition = typeof a.partition === 'string' ? a.partition : '?';
+  return a.why === 'unreadable' ? t('auth.alarm.journal_unreadable', { partition }) : t('auth.alarm.journal_chain', { partition, line: fact(a.line) });
+}
 
 /**
  * An alarm the tower raised, in the interface's words — the page's banner and the connection sheet say it alike (main.js
  * imports it). The door's (a link opened twice, too many tickets, the token rotated) as before; answering's by ANSWER_ALARM.
  */
 export function alarmWords(a) {
+  if (a?.what === 'journal_chain') return chainWords(a);
   if (Object.hasOwn(ANSWER_ALARM, a?.what ?? '')) {
     const kind = Object.hasOwn(ANSWER_KIND, a.kind ?? '') ? t(ANSWER_KIND[a.kind]) : '?';
     return t(ANSWER_ALARM[a.what], { pid: fact(a.pid), port: fact(a.port), kind });

@@ -14,13 +14,14 @@ const own = (map, key) => (map !== null && typeof map === 'object' && Object.has
  * The autopilot's status as the screens tell it. Off, it says it is off and nothing more. On, each account (the
  * desk's partitions, in their order, each spread as it is) carries what its gauge holds: its level, how many kinds and
  * sessions are held below it, its rest, who set it, when and why — an account with no gauge yet is a restarted one,
- * AP 0 set by the tower —, the first 8 digits of its journal's last hash and the line its chain broke at. `levels` are
- * the accounts' levels in their order, each once; with no account, AP 0.
+ * AP 0 set by the tower —, the first 8 digits of its journal's last hash, the line its chain broke at and why it broke
+ * there (`brokenWhy`: 'unreadable' for a journal that could not be read, which broke before its first line, 0; else
+ * 'parse', 'seq', 'prev' or 'hash'). `levels` are the accounts' levels in their order, each once; with no account, AP 0.
  * @param {{enabled:boolean, partitions?:object[], gauges?:Record<string, object>, heads?:Record<string, {seq:number, h:string}>,
- *   broken?:Record<string, number>, now:number}} input on only when `enabled` is `true`
+ *   broken?:Record<string, number>, brokenWhy?:Record<string, string>, now:number}} input on only when `enabled` is `true`
  * @returns {{enabled:boolean, at:number, parts:object[], levels:number[]}}
  */
-export function pilotStatus({ enabled, partitions = [], gauges = {}, heads = {}, broken = {}, now }) {
+export function pilotStatus({ enabled, partitions = [], gauges = {}, heads = {}, broken = {}, brokenWhy = {}, now }) {
   if (enabled !== true) return { enabled: false, at: now, parts: [], levels: [] };
   if (typeof now !== 'number' || !Number.isFinite(now)) throw new TypeError('pilotStatus needs now: the time is the caller\'s to give');
   const parts = partitions.map((p) => {
@@ -36,6 +37,7 @@ export function pilotStatus({ enabled, partitions = [], gauges = {}, heads = {},
       why: gauge.why,
       head8: typeof h === 'string' ? h.slice(0, 8) : null,
       brokenAt: own(broken, p.id) ?? null,
+      brokenWhy: own(brokenWhy, p.id) ?? null,
     };
   });
   const levels = parts.length > 0 ? [...new Set(parts.map((p) => p.level))] : [0];

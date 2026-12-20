@@ -13,6 +13,8 @@ import { Index, pidAlive } from '../store/index.js';
 import { State } from '../store/state.js';
 import { shownMark, SKIP_MS } from '../store/unanswered.js';
 import { Desk } from '../store/desk.js';
+import { openPilot } from '../store/pilotdesk.js';
+import { standing } from '../core/pilot/status.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 import { createTower } from '../server/http.js';
 import { createAuth, pageLink, LAUNCHER_TICKET_MS } from '../server/auth.js';
@@ -438,7 +440,25 @@ export async function runTower(opts = {}) {
     // what health says of the handler).
     const deepLinkHandler = typeof opts.deepLinkHandler === 'function' ? opts.deepLinkHandler
       : !opts.demo && typeof claudeSettings.deepLinkHandler === 'function' ? claudeSettings.deepLinkHandler : null;
-    tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler });
+    // The autopilot's desk and journals (D112, D113), opened once for the run: one journal per account, and what the
+    // routes, health and anything else of this run get is this one set — a second writer would fork a journal's chain.
+    // Opening reads and writes nothing, whatever the policy says.
+    const opened = openPilot({ state, roots });
+    const pilot = { desk: opened.desk, journals: opened.journals };
+    tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler, pilot });
+    // What the autopilot has to tell of this run — two config folders whose account ids met (neither is an account), a
+    // root that is no folder, a journal whose chain broke — is told only while the autopilot is on: off, health says off
+    // and nothing says otherwise. Told once: now, the door listening (its alarm reaches the console too), or at the first
+    // beat that finds the policy turned on. Until then each beat reads the policy; after, nothing.
+    let untold = true;
+    const tellPilot = () => {
+      if (!untold || !standing(state.config())) return;
+      untold = false;
+      for (const [a, b] of opened.desk.collisions()) log(`[centaur] ! two config folders share an account id: ${a} and ${b} — neither is an autopilot account (rename one of the folders)`);
+      for (const root of opened.desk.dropped()) log(`[centaur] ! ${root} cannot be an autopilot account: the tower cannot read its path as one folder`);
+      for (const { partition, line, why } of opened.broken) auth.raise({ what: 'journal_chain', partition, line, why });
+    };
+    tellPilot();
     await tower.ready;
     stillWanted();
 
@@ -468,6 +488,7 @@ export async function runTower(opts = {}) {
 
     // Listening: from here on this is the tower for this state directory, and the journals are its to write.
     desk.takeOwnership();
+    pilot.desk.takeOwnership();
     index.on('error', (err) => log('[centaur] scan failed:', err.message));
     index.start();
     // The address goes into the record because hooks have nothing else to find the tower by. While answering from the
@@ -493,6 +514,7 @@ export async function runTower(opts = {}) {
       // A hook waited out a request to this tower (src/store/unanswered.js): said once, where the person who started it looks.
       try { const line = sawMark(shownMark(state, { pid: process.pid, port: actual }, now)); if (line) log(line); } catch { /* the mark is shown, never relied on */ }
       desk.flushJournal();      // what the approvals journal could not take earlier is tried again
+      try { tellPilot(); } catch { /* told at a later beat; the beat is the hooks' and goes on */ }
     };
     announced = true;
     beat();
@@ -545,7 +567,7 @@ export async function runTower(opts = {}) {
         foreground: opts.foreground ?? (input === process.stdin ? inForeground : () => true),
       });
     }
-    const app = { base, port: actual, host: reach, nonce: desk.nonce, auth, index, state, desk, tower, stop };
+    const app = { base, port: actual, host: reach, nonce: desk.nonce, auth, index, state, desk, pilot, tower, stop };
     Object.defineProperty(app, 'url', { get: () => link(reach), enumerable: false });
     Object.defineProperty(app, 'token', { get: () => auth.token, enumerable: false });
     return app;

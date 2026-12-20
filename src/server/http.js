@@ -32,6 +32,7 @@ import { ReadOnlyError } from '../store/desk.js';
 import { createAuth, AuthError, ownOrigin, PAGE, HOOK, ANONYMOUS } from './auth.js';
 import { hookKnowsStop } from './routes/desk.js';
 import { WAKE_MIN_CLAUDE } from '../core/version.js';
+import { pilotStatus } from '../core/pilot/status.js';
 
 export const ROUTES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'routes');
 
@@ -220,8 +221,10 @@ const worthTelling = (times) => !times || (times & (times - 1)) === 0;
  *     src/store/claudeSettings.js deepLinkHandler({ env, platform, exists, run }) says it (I5): asked when the tower starts
  *     and every five minutes, and health carries the last answer (launch.handler, D89). Without one it is not known. The
  *     tower passes the real one (src/cli/tower.js); a test passes its own (I4).
+ *   pilot: the autopilot's desk and journals (src/store/pilotdesk.js openPilot: { desk, journals }), or null: its routes
+ *     then answer as if the policy were off, and health says it is off
  */
-export function createTower({ index, state, desk, webDir, token, auth, noAuth = false, allowHosts = [], clock = Date.now, log = (...parts) => console.error(...parts), routes: extra = [], routesDir = ROUTES_DIR, deepLinkHandler = null }) {
+export function createTower({ index, state, desk, webDir, token, auth, noAuth = false, allowHosts = [], clock = Date.now, log = (...parts) => console.error(...parts), routes: extra = [], routesDir = ROUTES_DIR, deepLinkHandler = null, pilot = null }) {
   const open = noAuth === true || auth === false;
   const door = auth && typeof auth === 'object' ? auth : createAuth({ clock, ...(typeof token === 'string' && token ? { token } : {}) });
   const streams = new Map();            // res → { actor, release }
@@ -290,6 +293,9 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     // D92: what the tower cannot prevent, it shows. Both name what was seen and accuse nobody.
     if (a.what === 'tower_file') return `! another process (pid ${a.pid ?? '?'}, port ${a.port ?? '?'}) wrote this tower's record (tower.json): hooks may be sent to a fake tower, and while answering from the tower is on, a fake tower's answers take effect. The tower wrote its own record back`;
     if (a.what === 'foreign_answer') return `! a hook applied an answer this tower never gave (${a.kind || '?'}, session ${a.sessionId || '?'}): another process of your user may have posed as the tower. Check that session's last decision in its terminal`;
+    // D113: a journal that could not be read broke before its first line, so it is told by that, not by a line.
+    if (a.what === 'journal_chain' && a.why === 'unreadable') return `! the decision journal of account ${a.partition || '?'} could not be read: that account is at AP 0. No line is written to it until it can be read again`;
+    if (a.what === 'journal_chain') return `! the decision journal of account ${a.partition || '?'} breaks at line ${a.line ?? '?'}: that account is at AP 0. Someone may have rewritten it while no tower ran; the lines after it go on from its last line as written`;
     return `! ${a.what}`;
   };
   // What the index finds that the tower did not do — a hook's answer this tower never gave (D92) — is the door's alarm.
@@ -385,6 +391,8 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
         // (a link opens on the computer of the browser that follows it), the tower's platform, the link handler there,
         // and whether the policy turned it off (terminal.launch "off").
         launch: { local: loopbackOnly(req), platform: os.platform(), handler: launchHandler, off: config.terminal?.launch === 'off' },
+        // The autopilot (D112, D46): the one status every surface says, the desk's alone; off, it says off and nothing more.
+        pilot: pilot ? pilot.desk.status({ journals: pilot.journals, now: clock() }) : pilotStatus({ enabled: false, now: clock() }),
       });
     }
     if (is('GET', 'archive')) return send(res, 200, index.archive());
@@ -486,6 +494,8 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     if (!remoteAllowed(route.remote, req)) throw new HttpError(403, 'this works only while the tower can be reached from this machine alone', { code: 'loopback_only' });
     const ctx = {
       index, desk, state, auth: door, actor, loopback: loopbackOnly(req), now: () => clock(), policy: () => state.config(),
+      // The autopilot's desk and journals, the tower's one set (null: its routes answer as if the policy were off).
+      pilot,
       // --no-auth: anything that reaches /api acts as the page, so no request whose decision would grant anything is filed (D91).
       authOpen: open,
       readJson: (limit) => readJson(req, limit), changed, broadcast, requireSession, knownSession, isSafeId, HttpError, tooLong, log,

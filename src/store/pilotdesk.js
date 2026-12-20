@@ -225,7 +225,7 @@ export class PilotDesk {
 
   /**
    * The status every screen tells (pilotStatus): off where the autopilot does not stand; on, each account with its
-   * gauge, its journal's head and where its chain broke.
+   * gauge, its journal's head, where its chain broke and why (a journal that could not be read broke at 0, 'unreadable').
    * @param {{journals?:Map<string, PilotJournal>, now?:number}} [o]
    */
   status({ journals = new Map(), now = this.clock() } = {}) {
@@ -233,6 +233,7 @@ export class PilotDesk {
     const gauges = {};
     const heads = {};
     const broken = {};
+    const brokenWhy = {};
     for (const p of this.parts.values()) {
       gauges[p.id] = copyGauge(p.gauge);
       const journal = journals.get(p.id);
@@ -240,9 +241,11 @@ export class PilotDesk {
       const head = journal.head();
       if (head) heads[p.id] = head;
       const at = journal.brokenAt();
-      if (at !== null) broken[p.id] = at;
+      if (at === null) continue;
+      broken[p.id] = at;
+      brokenWhy[p.id] = journal.verify().why;
     }
-    return pilotStatus({ enabled: true, partitions: this.partitions(), gauges, heads, broken, now });
+    return pilotStatus({ enabled: true, partitions: this.partitions(), gauges, heads, broken, brokenWhy, now });
   }
 
   /** Every account at AP 0, set by a person, at once and with no confirmation. @returns {string[]} the accounts */
@@ -345,11 +348,12 @@ export class PilotDesk {
 /**
  * The autopilot's desk and journals as the tower and the tests assemble them: one journal per account, the only one
  * that writes it — two writers would fork its chain. Each journal's chain is checked; an account whose chain broke is
- * lowered to AP 0 by the tower. A declaration read from disk is then set beside the journal's last record of one. It
- * reads and does not write, whatever the policy says.
+ * lowered to AP 0 by the tower, and `broken` says where and why (a journal that could not be read broke at 0,
+ * 'unreadable'). A declaration read from disk is then set beside the journal's last record of one. It reads and does not
+ * write, whatever the policy says.
  * @param {{state:import('./state.js').State, roots:string[], clock?:() => number, policy?:(() => object)|null,
  *   readOnly?:boolean, win?:boolean, hash?:(text:string) => string}} o as PilotDesk takes them
- * @returns {{desk:PilotDesk, journals:Map<string, PilotJournal>, broken:{partition:string, line:number|null}[]}}
+ * @returns {{desk:PilotDesk, journals:Map<string, PilotJournal>, broken:{partition:string, line:number, why:string}[]}}
  */
 export function openPilot({ state, roots, clock = Date.now, policy = null, readOnly = false, win, hash }) {
   const desk = new PilotDesk({ state, roots, clock, policy, readOnly, win, hash });
@@ -358,10 +362,9 @@ export function openPilot({ state, roots, clock = Date.now, policy = null, readO
   for (const { id } of desk.partitions()) {
     const journal = new PilotJournal({ state, partition: id, clock, readOnly });
     journals.set(id, journal);
-    journal.verify();
-    const line = journal.brokenAt();
-    if (line === null) continue;
-    broken.push({ partition: id, line });
+    const { brokeAt, why } = journal.verify();
+    if (brokeAt === null) continue;
+    broken.push({ partition: id, line: brokeAt, why });
     desk.applyLowering(id, selfLowering({ chainBroken: true }));
   }
   for (const p of desk.partitions()) {

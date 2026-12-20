@@ -2086,7 +2086,7 @@ test('footer row A: the window\'s requests first — a permission check among th
   setLang('ko');
 });
 
-test('the cockpit\'s alarm line says answering\'s alarms in the page\'s words (D92, D46); the door\'s alarms as before, by their name', async () => {
+test('the cockpit\'s alarm line says answering\'s alarms and a broken decision journal\'s in the page\'s words (D92, D113, D46); the door\'s alarms as before, by their name', async () => {
   const noop = () => {};
   globalThis.window ??= { preact: { h: noop, render: noop }, htm: { bind: () => noop }, preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop } };
   globalThis.window.addEventListener ??= noop;
@@ -2097,10 +2097,17 @@ test('the cockpit\'s alarm line says answering\'s alarms in the page\'s words (D
   const { alarmWords } = await import('../../web/js/clients.js');
   for (const lang of ['ko', 'en']) {
     setLang(lang);
-    for (const a of [{ what: 'tower_file', pid: 4242, port: 51234 }, { what: 'foreign_answer', sessionId: 's1', kind: 'question' }, { what: 'foreign_answer', kind: 'permission' }]) {
+    const chain = { what: 'journal_chain', partition: '0a1b2c3d', line: 7, why: 'hash' };
+    const unreadable = { what: 'journal_chain', partition: '0a1b2c3d', line: 0, why: 'unreadable' };
+    for (const a of [{ what: 'tower_file', pid: 4242, port: 51234 }, { what: 'foreign_answer', sessionId: 's1', kind: 'question' }, { what: 'foreign_answer', kind: 'permission' },
+      { what: 'journal_chain', partition: '0a1b2c3d', line: 7 }, chain, unreadable, { what: 'journal_chain' }]) {
       assert.equal(alarmText(a), alarmWords(a), `${lang} ${a.what}: the page's words`);
       assert.ok(!/{\w+}/.test(alarmText(a)), alarmText(a));
     }
+    assert.match(alarmWords({ what: 'journal_chain', partition: '0a1b2c3d', line: 7 }), /0a1b2c3d[\s\S]*7/, lang);
+    // A journal that could not be read has no line it broke at: its words say so, not "line 0".
+    assert.equal(alarmWords(unreadable), t('auth.alarm.journal_unreadable', { partition: '0a1b2c3d' }), lang);
+    assert.notEqual(alarmWords(unreadable), alarmWords(chain), lang);
     assert.equal(alarmText({ what: 'ticket_used', kind: 'page' }), 'ticket_used', `${lang}: the door's alarm by its name, as before`);
     assert.equal(alarmText({}), 'alarm');
   }

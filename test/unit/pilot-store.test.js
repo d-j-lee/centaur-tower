@@ -148,10 +148,11 @@ test('openPilot: a journal whose chain broke puts its account at AP 0 by the tow
   const { state, root, id } = desk();
   breakJournal(state, id);
   const { desk: d, journals, broken } = openPilot({ state, roots: [root], clock: () => T0, policy: ON });
-  assert.deepEqual(broken, [{ partition: id, line: 2 }]);
+  assert.deepEqual(broken, [{ partition: id, line: 2, why: 'hash' }]);
   const g = d.gauge(id);
   assert.deepEqual([g.level, g.by, g.why], [0, 'tower', 'chain']);
-  assert.deepEqual([d.status({ journals, now: T0 }).parts[0].brokenAt, journals.size], [2, 1]);
+  const part = d.status({ journals, now: T0 }).parts[0];
+  assert.deepEqual([part.brokenAt, part.brokenWhy, journals.size], [2, 'hash', 1]);
 });
 
 test('pilotdesk: what no person could have declared is not read from disk — a kind outside personal and work, a name declare refuses — so nothing of it can be confirmed (D6)', () => {
@@ -327,8 +328,13 @@ test('openPilot: one journal per account, built here and handed out, that the to
   fs.mkdirSync(lost.state.pilotDir(lost.id), { recursive: true });
   fs.writeFileSync(path.join(lost.state.pilotDir(lost.id), 'journal-1.jsonl'), 'not a line\n');
   const { desk: d, journals, broken } = openPilot({ state: lost.state, roots: [lost.root], clock: () => T0, policy: ON });
-  assert.deepEqual(broken, [{ partition: lost.id, line: 0 }]);
-  assert.deepEqual([d.gauge(lost.id).why, d.status({ journals, now: T0 }).parts[0].brokenAt], ['chain', 0]);
+  assert.deepEqual(broken, [{ partition: lost.id, line: 0, why: 'prev' }]);
+  assert.deepEqual([d.gauge(lost.id).why, d.status({ journals, now: T0 }).parts[0].brokenAt, d.status({ journals, now: T0 }).parts[0].brokenWhy], ['chain', 0, 'prev']);
+  const unread = desk();
+  fs.mkdirSync(path.join(unread.state.pilotDir(unread.id), 'journal.jsonl'), { recursive: true });
+  const opened = openPilot({ state: unread.state, roots: [unread.root], clock: () => T0, policy: ON });
+  assert.deepEqual(opened.broken, [{ partition: unread.id, line: 0, why: 'unreadable' }], 'a journal that cannot be read is broken, and says why');
+  assert.deepEqual([opened.desk.gauge(unread.id).why, opened.desk.status({ journals: opened.journals, now: T0 }).parts[0].brokenWhy], ['chain', 'unreadable']);
 });
 
 test('openPilot: reading makes no pilot folder — the desk, its status and the journals read, and only a write makes one', () => {

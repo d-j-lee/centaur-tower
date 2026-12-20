@@ -30,11 +30,14 @@ export const REMEMBER_MS = TICKET_MS;
 export const MAX_ALARMS = 50;
 /**
  * The alarms raised from outside the door (raise), and the fields each keeps (D92): another process wrote the tower's
- * record (`tower_file`, the heartbeat), a hook applied an answer this tower never gave (`foreign_answer`, the index).
+ * record (`tower_file`, the heartbeat), a hook applied an answer this tower never gave (`foreign_answer`, the index), a
+ * decision journal whose hash chain broke at start (`journal_chain`, the tower, D113: the account, the line it broke at
+ * and why — `unreadable` when the file could not be read at all, which is line 0).
  */
 const RAISED = {
   tower_file: { pid: 'int', port: 'int', host: 'text' },
   foreign_answer: { sessionId: 'text', kind: 'kind', outcome: 'word', id: 'text' },
+  journal_chain: { partition: 'text', line: 'int', why: 'word' },
 };
 const ANSWER_KIND = new Set(['question', 'plan', 'permission']);
 /** Wrong claims: this many within the window, and claims of tickets nobody minted answer 429 for `blockMs`. */
