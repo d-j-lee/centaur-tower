@@ -146,3 +146,76 @@ test('journal: a last line taken away while the tower runs — the next line fol
   assert.deepEqual([four.seq, four.prev], [4, three[2].h]);
   assert.deepEqual([open().verify().why, open().brokenAt()], ['seq', 3]);
 });
+
+test('journal: a new journal on a file that has lines appends after its last line — the check runs before the first line is written', () => {
+  const { open } = setup();
+  const j = open();
+  const two = [j.append(body()), j.append(body())];
+  const next = open().append(body());
+  assert.deepEqual([next.seq, next.prev], [3, two[1].h]);
+});
+
+test('journal: a move aside the system refuses (a file held open on Windows) loses no line — the line goes into the current file, the refusal stands in the health under its own name, and the next line tries again', (t) => {
+  const { open, state, file } = setup();
+  const j = open({ maxBytes: 1500 });
+  const busy = t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('EBUSY: resource busy or locked, rename'), { code: 'EBUSY' }); });
+  const four = Array.from({ length: 4 }, () => j.append(body()));
+  const [tried, health] = [busy.mock.callCount(), state.writeHealth().lastError];
+  busy.mock.restore();
+  assert.deepEqual(four.map((l) => l?.seq), [1, 2, 3, 4]);
+  assert.ok(tried >= 1, 'the move was tried');
+  assert.deepEqual([verifyChain(fs.readFileSync(file, 'utf8').trim().split('\n')).ok, fs.readFileSync(file, 'utf8').trim().split('\n').length], [true, 4]);
+  assert.match(health, /pilot\/0a1b2c3d\/journal\.jsonl \(moving aside\): EBUSY/);
+  assert.ok(j.append(body()));
+  assert.ok(fs.existsSync(path.join(state.pilotDir(P), 'journal-1.jsonl')), 'moved once the system lets it');
+  assert.equal(state.writeHealth().writable, true);
+});
+
+test('journal: a line that fails after its file was moved aside, leaving a piece behind, does not leave the new file under the old file\'s first seq', (t) => {
+  const { open, state } = setup();
+  const dir = state.pilotDir(P);
+  const j = open({ maxBytes: 1500 });
+  j.append(body());
+  j.append(body());
+  const real = fs.appendFileSync;
+  const full = t.mock.method(fs, 'appendFileSync', (f, text, o) => { real(f, text.slice(0, 10), o); throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); });
+  const [lost, health] = [j.append(body()), state.writeHealth().lastError];
+  full.mock.restore();
+  assert.deepEqual([lost, fs.existsSync(path.join(dir, 'journal-1.jsonl'))], [null, true]);
+  assert.match(health, /pilot\/0a1b2c3d\/journal\.jsonl: ENOSPC/);
+  const more = Array.from({ length: 4 }, () => j.append(body()));
+  assert.deepEqual(more.map((l) => l?.seq), [3, 4, 5, 6]);
+  assert.ok(fs.existsSync(path.join(dir, 'journal-3.jsonl')), fs.readdirSync(dir).join(' '));
+});
+
+test('journal: while the file cannot be read, no line is written from a guessed head — the check runs again, and once the file reads the line follows its last line; the break found first stands', (t) => {
+  const { open, state, file } = setup();
+  const j = open();
+  const two = [j.append(body()), j.append(body())];
+  const eio = t.mock.method(fs, 'readFileSync', () => { throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }); });
+  const k = open();
+  const [why, refused, health] = [k.verify().why, k.append(body()), state.writeHealth().lastError];
+  eio.mock.restore();
+  assert.deepEqual([why, refused, fs.readFileSync(file, 'utf8').trim().split('\n').length], ['unreadable', null, 2]);
+  assert.match(health, /pilot\/0a1b2c3d\/journal\.jsonl: EIO/);
+  const next = k.append(body());
+  assert.deepEqual([next.seq, next.prev, k.brokenAt(), k.head()], [3, two[1].h, 0, { seq: 3, h: next.h }]);
+});
+
+test('journal: pages read the file once while it stays as it was; a line appended is in the next page without reading the file again; a file changed from outside is read again', (t) => {
+  const { open, file } = setup();
+  const j = open();
+  for (let i = 0; i < 3; i += 1) j.append(body());
+  const reads = t.mock.method(fs, 'readFileSync');
+  const k = open();
+  const first = k.page().lines.map((l) => l.seq);
+  k.page();
+  k.recent();
+  const once = reads.mock.callCount();
+  k.append(body());
+  const appended = k.page().lines.map((l) => l.seq);
+  const still = reads.mock.callCount();
+  reads.mock.restore();
+  fs.writeFileSync(file, `${fs.readFileSync(file, 'utf8').split('\n').slice(0, 2).join('\n')}\n`);
+  assert.deepEqual([first, once, appended, still, k.page().lines.map((l) => l.seq)], [[3, 2, 1], 1, [4, 3, 2, 1], 1, [2, 1]]);
+});

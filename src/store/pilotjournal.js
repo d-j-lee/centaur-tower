@@ -9,9 +9,17 @@
 //
 // The check runs once, before anything else is read or written: the whole current file, going on from the last line
 // that reads in the file moved aside most recently. A break stands for as long as this store does (brokenAt); the next
-// line follows the last line as written, broken or not, on a line of its own. The head is held in memory, so a line
-// taken away while the tower runs is found at the next start once a line follows it. A last line taken away with
+// line follows the last line as written, broken or not, on a line of its own. While the file cannot be read no line is
+// written: there is no head to follow, and a guessed one would start a second chain. The head is held in memory, so a
+// line taken away while the tower runs is found at the next start once a line follows it. A last line taken away with
 // nothing after it is not: the file alone cannot tell (D92's kind of limit, as record.js says of a file written over).
+//
+// A move aside the system refuses (on Windows, a file another program holds open) loses no line: the line goes into the
+// current file, which grows past the limit, the refusal stands in the state's write health under its own name, and the
+// next line tries again. No retry waits.
+//
+// The lines that pages read are kept with the size and time of the file they came from, read again when either
+// differs, and go on with each line this store appends: the tower is the one writer.
 //
 // Nothing is made on disk until a line is written, and a read-only journal writes nothing.
 import fs from 'node:fs';
@@ -82,9 +90,11 @@ export class PilotJournal {
     this.maxBytes = maxBytes;
     this.hash = hash;
     this.checked = null;     // what the check found, held
+    this.unread = false;     // the file could not be read at the last check: no line follows a head not seen
     this.from = FRESH;       // where the next line goes when the chain has no head
     this.top = null;         // the head: {seq, h} of the last line written or read
     this.first = null;       // the seq of the current file's first line: the name it is moved aside under
+    this.cache = null;       // {size, mtimeMs, lines}: the current file's lines (readLine's) and the file they came from
   }
 
   /**
@@ -115,37 +125,68 @@ export class PilotJournal {
   }
 
   /**
-   * Checks the chain once and holds what it found. A file not there is an empty journal; one that cannot be read is
-   * broken before its first line (seq 0, 'unreadable'). When the end of the file moved aside cannot be read, the current
-   * file's first line has nothing to point at: the break is there, 'prev', at the seq that line carries.
-   * @returns {{ok:boolean, head:{seq:number, h:string}|null, brokeAt:number|null, why:string|null, lines:number}}
+   * The current file's line texts and the lstat taken before they were read; `err` when the file cannot be read.
+   * @returns {{texts:string[], st:fs.Stats|null, err?:Error}}
    */
-  verify() {
-    if (this.checked) return this.checked;
-    const start = this.goesOnFrom();
+  readCurrent() {
+    let st = null;
+    try { st = fs.lstatSync(this.file); } catch (err) { if (err.code !== 'ENOENT') return { texts: [], st: null, err }; }
     let bytes;
-    try { bytes = readOwnFile(this.file); } catch {
-      this.from = start ?? FRESH;
-      this.top = this.from.head;
-      return this.hold({ ok: false, head: this.top, brokeAt: 0, why: 'unreadable', lines: 0 });
+    try { bytes = readOwnFile(this.file); } catch (err) { return { texts: [], st: null, err }; }
+    return bytes === null ? { texts: [], st: null } : { texts: linesOf(bytes.toString('utf8')), st };
+  }
+
+  /** Keeps the lines of the texts read, with the size and time of the file they came from. @returns {object[]} */
+  remember(st, texts) {
+    const lines = texts.map((text) => readLine(parsed(text))).filter(Boolean);
+    this.cache = st ? { size: st.size, mtimeMs: st.mtimeMs, lines } : null;
+    return lines;
+  }
+
+  /**
+   * Checks the chain over the file as it now is: what it found, where the next line goes, and the read error if any.
+   * A file not there is an empty journal; one that cannot be read is broken before its first line (seq 0,
+   * 'unreadable'). When the end of the file moved aside cannot be read, the current file's first line has nothing to
+   * point at: the break is there, 'prev', at the seq that line carries.
+   */
+  check() {
+    const start = this.goesOnFrom();
+    const { texts, st, err } = this.readCurrent();
+    if (err) {
+      const from = start ?? FRESH;
+      return { result: { ok: false, head: from.head, brokeAt: 0, why: 'unreadable', lines: 0 }, from, top: from.head, first: null, err };
     }
-    const texts = bytes === null ? [] : linesOf(bytes.toString('utf8'));
+    this.remember(st, texts);
     const firstHead = texts.length ? headOf(texts[0]) : null;
     if (start) {
       const r = verifyChain(texts, { prev: start.prev, seq: start.seq, hash: this.hash });
-      this.from = start;
-      this.top = r.head ?? start.head;
-      this.first = texts.length ? (firstHead?.seq ?? start.seq) : null;
-      return this.hold({ ok: r.ok, head: this.top, brokeAt: r.brokeAt, why: r.why, lines: texts.length });
+      const top = r.head ?? start.head;
+      return { result: { ok: r.ok, head: top, brokeAt: r.brokeAt, why: r.why, lines: texts.length }, from: start, top, first: texts.length ? (firstHead?.seq ?? start.seq) : null };
     }
     // Nothing says where this file should start: a journal with no lines starts afresh, and the break stays named.
     const first = parsed(texts[0] ?? '');
     const seq = Number.isSafeInteger(first?.seq) ? first.seq : 0;
     const r = verifyChain(texts, { prev: typeof first?.prev === 'string' ? first.prev : GENESIS, seq, hash: this.hash });
-    this.from = FRESH;
-    this.top = r.head;
-    this.first = firstHead?.seq ?? null;
-    return this.hold({ ok: false, head: this.top, brokeAt: seq, why: 'prev', lines: texts.length });
+    return { result: { ok: false, head: r.head, brokeAt: seq, why: 'prev', lines: texts.length }, from: FRESH, top: r.head, first: firstHead?.seq ?? null };
+  }
+
+  /** Takes where the next line goes from a check. */
+  adopt({ from, top, first, err }) {
+    this.from = from;
+    this.top = top;
+    this.first = first;
+    this.unread = Boolean(err);
+  }
+
+  /**
+   * Checks the chain once (check) and holds what it found.
+   * @returns {{ok:boolean, head:{seq:number, h:string}|null, brokeAt:number|null, why:string|null, lines:number}}
+   */
+  verify() {
+    if (this.checked) return this.checked;
+    const found = this.check();
+    this.adopt(found);
+    return this.hold(found.result);
   }
 
   /** Holds what the check found, frozen. */
@@ -164,8 +205,9 @@ export class PilotJournal {
   brokenAt() { return this.verify().brokeAt; }
 
   /**
-   * Seals a line after the head and appends it. Past maxBytes the current file is first moved aside, unless something
-   * is already at that name. A file that ends inside a line gets a line break first. Never throws: a failure stands in
+   * Seals a line after the head and appends it. While the file could not be read the check runs again first, and no
+   * line is written until it reads; the break the first check found stands. Past maxBytes the current file is first
+   * moved aside (moveAside). A file that ends inside a line gets a line break first. Never throws: a failure stands in
    * the state's write health. Read-only, nothing is written.
    * @param {object} body record.js's lineBody, or what it takes
    * @returns {object|null} the line as written, or null when nothing was
@@ -173,6 +215,14 @@ export class PilotJournal {
   append(body) {
     if (this.readOnly) return null;
     this.verify();
+    if (this.unread) {
+      const again = this.check();
+      if (again.err) {
+        this.state.noteWrite(this.what, again.err);
+        return null;
+      }
+      this.adopt(again);
+    }
     try {
       const [seq, prev] = this.top ? [this.top.seq + 1, this.top.h] : [this.from.seq, this.from.prev];
       const line = sealLine(body, { seq, prev, at: this.clock(), hash: this.hash });
@@ -186,8 +236,9 @@ export class PilotJournal {
       const tail = size > 0 ? readOwnTail(this.file, 1) : null;
       const cutShort = tail !== null && tail.bytes.length === 1 && tail.bytes[0] !== 0x0a;
       appendOwnFile(this.file, `${cutShort ? '\n' : ''}${text}`);
-      if (size === 0) this.first = line.seq;
+      if (size === 0 || this.first === null) this.first = line.seq;
       this.top = { seq: line.seq, h: line.h };
+      this.extend(size === 0 ? null : st, line);
       this.state.noteWrite(this.what);
       return line;
     } catch (err) {
@@ -198,24 +249,60 @@ export class PilotJournal {
 
   /**
    * Moves the current file aside as journal-<its first seq>.jsonl. Not when its first seq is unknown, nor over anything
-   * already at that name: the file then grows on rather than a file moved aside being lost.
+   * already at that name, nor when the system refuses: the file then grows on rather than a file moved aside or a line
+   * being lost. A refusal stands in the state's write health as "<file> (moving aside)" until a move works.
    * @returns {boolean} whether it moved
    */
   moveAside() {
     const name = `journal-${this.first}.jsonl`;
     if (!Number.isSafeInteger(this.first) || !MOVED.test(name)) return false;
     const aside = path.join(this.dir, name);
-    if (taken(aside)) return false;
-    fs.renameSync(this.file, aside);
+    const what = `${this.what} (moving aside)`;
+    try {
+      if (taken(aside)) return false;
+      fs.renameSync(this.file, aside);
+    } catch (err) {
+      this.state.noteWrite(what, err);
+      return false;
+    }
+    this.state.noteWrite(what);
+    this.first = null;
     return true;
   }
 
-  /** The current file's lines that read, in file order (readLine's). */
+  /**
+   * After a line is appended: the kept lines go on with it when they were the whole file before (`before`: its lstat,
+   * or null when the line began the file), and are let go otherwise.
+   */
+  extend(before, line) {
+    let st = null;
+    try { st = fs.lstatSync(this.file); } catch { /* read again next time */ }
+    const held = before === null || (this.cache !== null && this.cache.size === before.size && this.cache.mtimeMs === before.mtimeMs);
+    if (!st || !held) {
+      this.cache = null;
+      return;
+    }
+    if (before === null) this.cache = { size: st.size, mtimeMs: st.mtimeMs, lines: [readLine(line)] };
+    else Object.assign(this.cache, { size: st.size, mtimeMs: st.mtimeMs }).lines.push(readLine(line));
+  }
+
+  /**
+   * The current file's lines that read, in file order (readLine's): the kept ones while the file is as it was. They are
+   * the store's own, here and in what page and recent give: read them, never change them.
+   */
   lines() {
-    let bytes;
-    try { bytes = readOwnFile(this.file); } catch { return []; }
-    if (bytes === null) return [];
-    return linesOf(bytes.toString('utf8')).map((text) => readLine(parsed(text))).filter(Boolean);
+    let st;
+    try { st = fs.lstatSync(this.file); } catch {
+      this.cache = null;
+      return [];
+    }
+    if (this.cache && st.isFile() && this.cache.size === st.size && this.cache.mtimeMs === st.mtimeMs) return this.cache.lines;
+    const read = this.readCurrent();
+    if (read.err) {
+      this.cache = null;
+      return [];
+    }
+    return this.remember(read.st, read.texts);
   }
 
   /**
