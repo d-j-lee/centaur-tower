@@ -428,7 +428,8 @@ test('X4: the core reads no clock of its own: status and attention take `now` fr
   assert.throws(() => attentionScore([]), TypeError);
   assert.equal(inferStatus(s, { now: s.lastTs + 1000 }).state, 'your_turn');
   assert.equal(attentionScore([{ code: 'review', level: 1, since: 0 }], 60_000), 1001);
-  for (const file of fs.readdirSync(CORE).filter((f) => f.endsWith('.js'))) {
-    assert.doesNotMatch(fs.readFileSync(path.join(CORE, file), 'utf8'), /Date\.now\s*\(|new Date\s*\(\s*\)|performance\.now/, `${file} reads the clock`);
-  }
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : e.name.endsWith('.js') ? [path.join(dir, e.name)] : []));
+  const files = walk(CORE);
+  assert.ok(files.some((f) => f.endsWith(path.join('pilot', 'release.js'))), 'the walk reaches src/core/pilot/');
+  for (const file of files) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Date\.now\s*\(|new Date\s*\(\s*\)|performance\.now/, `${path.relative(CORE, file)} reads the clock`);
 });
