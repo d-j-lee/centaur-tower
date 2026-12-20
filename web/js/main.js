@@ -19,7 +19,7 @@ import { keyOf } from './keys.js';
 import { Rail } from './pending.js';
 import { answerPolicyIs, launchIs } from './notes.js';
 import { FleetJobs } from './jobs.js';
-import { ClientsSheet, alarmWords } from './clients.js';
+import { ClientsSheet, alarmWords, heardAlarm, alarmsShown } from './clients.js';
 import { useModal } from './modal.js';
 import { freshNeeds, notify, notifyState, presenceOf } from './notify.js';
 import { showFavicon } from './favicon.js';
@@ -336,7 +336,7 @@ function App() {
     const unsubscribe = subscribe((ev) => {
       // An alarm of the door is said where the human looks, until they put it away. It is not news of a session.
       if (ev.type === 'alarm') {
-        if (typeof ev.what === 'string') setAlarms((list) => [...list.filter((x) => x.what !== ev.what || x.kind !== ev.kind), { ...ev, key: `${ev.what}:${ev.kind ?? ''}:${Date.now()}` }].slice(-3));
+        if (typeof ev.what === 'string') setAlarms((list) => heardAlarm(list, ev, Date.now()));
         return;
       }
       // A run of the assisting session started or ended: news for its card, not of any session (a run changes none).
@@ -579,7 +579,7 @@ function App() {
       ${offline && html`<div class="banner is-offline" role="status">${t('offline.banner', { at: clock(updatedAt, true) })}</div>`}
       ${health?.hooks?.unanswered && html`<${SkippedBanner} unanswered=${health.hooks.unanswered} />`}
       ${claimNote}
-      ${alarms.map((a) => html`<div class="banner is-alarm" role="alert" key=${a.key}>${alarmWords(a)}
+      ${alarmsShown(alarms, health).map((a) => html`<div class="banner is-alarm" role="alert" key=${a.key}>${alarmWords(a)}
         <button class="linkish" onClick=${() => setSheet('clients')}>${t('pg.nav.clients')}</button>
         <button class="linkish" onClick=${() => setAlarms((list) => list.filter((x) => x.key !== a.key))}>${t('act.close')}</button></div>`)}
       <${ApprovalDock} approvals=${overview.approvals} sessions=${sessions} now=${now} offline=${offline} wide=${width === 'xl' || width === 'l'}

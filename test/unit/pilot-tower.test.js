@@ -8,7 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fake, tmpDir, T0 } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
-import { runTower } from '../../src/cli/tower.js';
+import { runTower, WEB_DIR } from '../../src/cli/tower.js';
+import { createTower } from '../../src/server/http.js';
+import { Index } from '../../src/store/index.js';
+import { Desk } from '../../src/store/desk.js';
 import { State } from '../../src/store/state.js';
 import { PilotDesk } from '../../src/store/pilotdesk.js';
 import { PilotJournal, utf16Hash } from '../../src/store/pilotjournal.js';
@@ -17,7 +20,7 @@ import { lineBody } from '../../src/core/pilot/record.js';
 
 const WIN = process.platform === 'win32';
 const ON = { pilot: { enabled: true } };
-async function tower(t, { policy = null, before = () => {}, heartbeatMs, more = [] } = {}) {
+async function tower(t, { policy = null, before = () => {}, heartbeatMs, glanceMs, more = [] } = {}) {
   const root = tmpDir('centaur-claude-');
   writeTree(root, [fake().prompt('결제 모듈을 고쳐줘').end('끝')]);
   const home = tmpDir('centaur-home-');
@@ -25,10 +28,11 @@ async function tower(t, { policy = null, before = () => {}, heartbeatMs, more = 
   const id = partitionId(path.resolve(root), { win: WIN });
   before({ home, root, id });
   const logged = [];
-  const app = await runTower({ root: [root, ...more], home, port: 0, quiet: true, log: (...a) => logged.push(a.join(' ')), ...(heartbeatMs ? { heartbeatMs } : {}) });
+  const app = await runTower({ root: [root, ...more], home, port: 0, quiet: true, log: (...a) => logged.push(a.join(' ')), ...(heartbeatMs ? { heartbeatMs } : {}), ...(glanceMs ? { glanceMs } : {}) });
   t.after(() => app.stop());
-  const health = async () => (await fetch(`${app.base}/api/health`, { headers: { 'x-centaur-token': app.token } })).json();
-  return { app, home, root, id, logged, health };
+  const get = async (p) => (await fetch(`${app.base}${p}`, { headers: { 'x-centaur-token': app.token } })).json();
+  const health = () => get('/api/health');
+  return { app, home, root, id, logged, health, get };
 }
 
 const line = (id, action) => lineBody({ kind: 'human', partition: id, actor: { kind: 'human', label: 'page', runtime: null }, trigger: { kind: 'approval', sessionId: 's1', ref: 'a' },
@@ -145,4 +149,91 @@ test('tower: with pilot.enabled off the start line says nothing of accounts; tur
   await until(() => told().length > 0);
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(told().length, 2, b.logged.join('\n'));
+});
+
+/** Counts what is called on `obj[name]` from now on; the method does what it did. */
+function count(t, obj, name) {
+  const calls = { n: 0 };
+  const was = obj[name];
+  obj[name] = function counted(...args) { calls.n += 1; return was.apply(this, args); };
+  t.after(() => { obj[name] = was; });
+  return calls;
+}
+
+test('tower: the autopilot adds no read of the policy to a beat — with nothing to tell, and with a break to tell while it is off, a beat reads it once, as answering already did (D112)', async (t) => {
+  for (const before of [() => {}, breakJournal]) {
+    const b = await tower(t, { before, heartbeatMs: 40, glanceMs: 600_000 });
+    const reads = count(t, b.app.state, 'config');
+    const beats = count(t, b.app.state, 'writeTower');
+    await new Promise((r) => setTimeout(r, 400));
+    assert.ok(beats.n >= 3, `beats: ${beats.n}`);
+    assert.ok(reads.n <= beats.n, `${before.name || 'nothing to tell'}: ${reads.n} reads of the policy in ${beats.n} beats`);
+  }
+});
+
+test('tower: a raised journal_chain is not reported while the autopilot is off — the door\'s list and the connection list leave it out beside a health that says off — and is reported again, not raised again, once it is on (D112, D113)', async (t) => {
+  const b = await tower(t, { policy: ON, before: breakJournal });
+  const chain = (list) => list.filter((a) => a.what === 'journal_chain');
+  assert.equal(chain(b.app.auth.alarms()).length, 1);
+  assert.equal(chain((await b.get('/api/clients')).alarms).length, 1);
+  fs.writeFileSync(path.join(b.home, 'config.json'), JSON.stringify({ pilot: { enabled: false } }));
+  assert.equal((await b.health()).pilot.enabled, false);
+  assert.deepEqual([chain(b.app.auth.alarms()), chain((await b.get('/api/clients')).alarms)], [[], []]);
+  fs.writeFileSync(path.join(b.home, 'config.json'), JSON.stringify(ON));
+  assert.deepEqual(chain(b.app.auth.alarms()).map((a) => [a.partition, a.line, a.why]), [[b.id, 2, 'hash']]);
+  assert.equal(chain((await b.get('/api/clients')).alarms).length, 1);
+  assert.equal(b.logged.filter((l) => l.includes('decision journal')).length, 1, 'said once');
+});
+
+test('tower: a tower built without the autopilot\'s desk says it is off in health, whatever the policy says (D112)', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [fake().prompt('결제 모듈을 고쳐줘').end('끝')]);
+  const state = new State(tmpDir('centaur-home-'));
+  fs.writeFileSync(state.configFile(), JSON.stringify(ON));
+  const desk = new Desk({ state, clock: () => T0 });
+  const index = new Index({ roots: [root], state, desk, now: () => T0, isAlive: () => true });
+  await index.scan();
+  const srv = createTower({ index, state, desk, webDir: WEB_DIR, token: 'tok', clock: () => T0 + 7, log: () => {} });
+  await new Promise((resolve) => srv.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => srv.close());
+  const h = await (await fetch(`http://127.0.0.1:${srv.server.address().port}/api/health`, { headers: { 'x-centaur-token': 'tok' } })).json();
+  assert.deepEqual(h.pilot, { enabled: false, at: T0 + 7, parts: [], levels: [] });
+});
+
+// ── the page's banners ────────────────────────────────────────────────────────────────────────────
+// The browser globals the page's modules bind to at import are stubbed; nothing here renders.
+async function pageAlarms() {
+  const noop = () => {};
+  globalThis.window ??= { preact: { h: noop, render: noop }, htm: { bind: () => noop }, preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop } };
+  globalThis.window.addEventListener ??= noop;
+  globalThis.localStorage ??= { getItem: () => null, setItem: noop };
+  globalThis.location ??= { hash: '' };
+  globalThis.document ??= { addEventListener: noop };
+  return import('../../web/js/clients.js');
+}
+
+test('page: every broken account keeps a banner of its own — a journal_chain is one per account, the door\'s alarms one per kind as before, and the broken journals are not pushed out by others (D113)', async () => {
+  const { heardAlarm } = await pageAlarms();
+  const chain = (partition, line) => ({ type: 'alarm', what: 'journal_chain', partition, line, why: 'hash' });
+  let list = [];
+  for (const [i, a] of [chain('0a1b2c3d', 2), chain('9f8e7d6c', 5), chain('11223344', 1), chain('55667788', 3)].entries()) list = heardAlarm(list, a, T0 + i);
+  assert.deepEqual(list.map((a) => a.partition), ['0a1b2c3d', '9f8e7d6c', '11223344', '55667788'], 'four broken accounts, four banners');
+  list = heardAlarm(list, chain('9f8e7d6c', 6), T0 + 9);
+  assert.deepEqual(list.map((a) => [a.partition, a.line]), [['0a1b2c3d', 2], ['11223344', 1], ['55667788', 3], ['9f8e7d6c', 6]], 'the same account again takes its own place');
+  assert.equal(new Set(list.map((a) => a.key)).size, list.length, 'each its own key');
+  for (const [i, kind] of ['page', 'terminal', 'page', 'page', 'terminal'].entries()) list = heardAlarm(list, { type: 'alarm', what: 'ticket_used', kind }, T0 + 20 + i);
+  assert.deepEqual(list.filter((a) => a.what === 'ticket_used').map((a) => a.kind), ['page', 'terminal'], 'one per what and kind, as before');
+  list = heardAlarm(list, { type: 'alarm', what: 'rotated', by: 'page' }, T0 + 30);
+  list = heardAlarm(list, { type: 'alarm', what: 'throttled', fails: 20 }, T0 + 31);
+  assert.deepEqual(list.filter((a) => a.what !== 'journal_chain').map((a) => a.what), ['ticket_used', 'rotated', 'throttled'], 'the others: the last three');
+  assert.equal(list.filter((a) => a.what === 'journal_chain').length, 4, 'no broken account pushed out');
+});
+
+test('page: a broken journal\'s banner shows only while health says the autopilot is on — put away while it is off, back once on again (D112)', async () => {
+  const { heardAlarm, alarmsShown } = await pageAlarms();
+  let list = heardAlarm([], { type: 'alarm', what: 'journal_chain', partition: '0a1b2c3d', line: 2, why: 'hash' }, T0);
+  list = heardAlarm(list, { type: 'alarm', what: 'rotated', by: 'page' }, T0 + 1);
+  const shown = (health) => alarmsShown(list, health).map((a) => a.what);
+  assert.deepEqual(shown({ pilot: { enabled: true } }), ['journal_chain', 'rotated']);
+  for (const off of [{ pilot: { enabled: false } }, {}, null]) assert.deepEqual(shown(off), ['rotated'], JSON.stringify(off));
 });

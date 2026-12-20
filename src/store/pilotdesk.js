@@ -240,10 +240,10 @@ export class PilotDesk {
       if (!journal) continue;
       const head = journal.head();
       if (head) heads[p.id] = head;
-      const at = journal.brokenAt();
-      if (at === null) continue;
-      broken[p.id] = at;
-      brokenWhy[p.id] = journal.verify().why;
+      const { brokeAt, why } = journal.verify();
+      if (brokeAt === null) continue;
+      broken[p.id] = brokeAt;
+      brokenWhy[p.id] = why;
     }
     return pilotStatus({ enabled: true, partitions: this.partitions(), gauges, heads, broken, brokenWhy, now });
   }

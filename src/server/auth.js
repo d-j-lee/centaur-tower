@@ -91,10 +91,13 @@ export function ownOrigin(origin, host) {
 }
 
 /**
- * @param {{clock?:()=>number, random?:(n:number)=>Buffer, token?:string}} [o]
+ * @param {{clock?:()=>number, random?:(n:number)=>Buffer, token?:string, shown?:((alarm:object)=>boolean)|null}} [o]
  *   token: the run token to use (a tower built the old way, with a `token` argument); otherwise one is made
+ *   shown: whether an alarm is reported now, asked of each at every alarms(): one it says no to is kept, and reported
+ *     again once it says yes (a broken decision journal while the autopilot is off, src/cli/tower.js). One that throws
+ *     is reported: no alarm is lost to the question
  */
-export function createAuth({ clock = Date.now, random = (n) => crypto.randomBytes(n), token: given } = {}) {
+export function createAuth({ clock = Date.now, random = (n) => crypto.randomBytes(n), token: given, shown = null } = {}) {
   // sha256(ticket) hex → { kind, label, by, at, until, used: null | { at, peer }, reused: alarm | null, how?, spentAt? }
   const waiting = new Map();        // claimable, oldest first: at most MAX_WAITING
   const spent = new Map();          // used, retired or expired, in the order spent: kept REMEMBER_MS after spentAt
@@ -274,7 +277,7 @@ export function createAuth({ clock = Date.now, random = (n) => crypto.randomByte
       return token;
     },
 
-    alarms: () => alarms.map((a) => ({ ...a })),
+    alarms: () => alarms.filter((a) => { try { return typeof shown !== 'function' || shown({ ...a }) !== false; } catch { return true; } }).map((a) => ({ ...a })),
 
     /**
      * An alarm the door did not see happen, raised by what did (D92): one of RAISED, with only its own fields, each a whole

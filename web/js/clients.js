@@ -47,6 +47,33 @@ export function alarmWords(a) {
   return tOr(`auth.alarm.${a.what}`, t('pg.alarm.other'), { kind, first: a.first?.peer || '?', again: a.again?.peer || '?', n: n ?? '?', by: a.by || '?' });
 }
 
+/** The page's alarm banners at once, besides the broken journals' (one per account, and accounts are few). */
+const BANNERS_MAX = 3;
+/**
+ * Which banner an alarm takes: one per kind of alarm and client kind — a newer one puts the older away — and one per
+ * account for a broken decision journal (D113), which carries no kind: every broken account keeps a banner of its own.
+ */
+const bannerOf = (a) => (a?.what === 'journal_chain' ? `journal_chain:${typeof a.partition === 'string' ? a.partition : ''}` : `${a?.what}:${a?.kind ?? ''}`);
+/**
+ * The page's banners once an alarm is heard (main.js): it takes its banner's place, with a key of its own made from the
+ * time it was heard (`at`). Of the others the last BANNERS_MAX stay; no broken journal's is pushed out by them.
+ * @param {object[]} list @param {object} a the alarm as the stream gave it @param {number} at @returns {object[]}
+ */
+export function heardAlarm(list, a, at) {
+  const slot = bannerOf(a);
+  const next = [...list.filter((x) => bannerOf(x) !== slot), { ...a, key: `${slot}:${at}` }];
+  const others = new Set(next.filter((x) => x.what !== 'journal_chain').slice(-BANNERS_MAX));
+  return next.filter((x) => x.what === 'journal_chain' || others.has(x));
+}
+/**
+ * The banners to show now: a broken journal's only while health says the autopilot is on (D112) — put away while it is
+ * off, and back once it is on again, unless the person closed it.
+ * @param {object[]} list @param {object|null} health @returns {object[]}
+ */
+export function alarmsShown(list, health) {
+  return list.filter((a) => a.what !== 'journal_chain' || health?.pilot?.enabled === true);
+}
+
 /** "m:ss" until a moment. */
 const left = (until, now) => { const s = Math.max(0, Math.round((until - now) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 

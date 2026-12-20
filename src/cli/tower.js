@@ -313,11 +313,13 @@ export function unansweredWatch() {
 }
 
 /** Whether any kind of answering from the tower is on (D91), in the policy as read now; an unreadable one is off. */
-function answeringOn(state) {
-  try {
-    const a = state.config().answer;
-    return a?.questions === true || a?.plans === true || a?.permissions === true;
-  } catch { return false; }
+function answeringOn(config) {
+  const a = config?.answer;
+  return a?.questions === true || a?.plans === true || a?.permissions === true;
+}
+/** The policy in force, or null where it cannot be read: a beat reads it once, for every check it makes. */
+function policyOf(state) {
+  try { return state.config(); } catch { return null; }
 }
 
 /**
@@ -428,7 +430,9 @@ export async function runTower(opts = {}) {
     const authOn = opts.auth !== false;
     // The token is never written to disk or printed: a process that can read your files or your scrollback must not
     // be able to act as you. It lives in the authority, in this process.
-    const auth = createAuth(opts.clock ? { clock: opts.clock } : {});
+    // A broken decision journal's alarm is reported only while the autopilot is on (D113): turned off, the door's list
+    // leaves it out; turned on again, it is there again. The policy is read only when there is such an alarm to report.
+    const auth = createAuth({ ...(opts.clock ? { clock: opts.clock } : {}), shown: (a) => a.what !== 'journal_chain' || standing(policyOf(state)) });
     // Requests are answered only under a name the tower knows itself by (the defence against DNS
     // rebinding). On "every address" those are this machine's addresses; a name a tunnel or a proxy
     // adds has to be given.
@@ -442,23 +446,24 @@ export async function runTower(opts = {}) {
       : !opts.demo && typeof claudeSettings.deepLinkHandler === 'function' ? claudeSettings.deepLinkHandler : null;
     // The autopilot's desk and journals (D112, D113), opened once for the run: one journal per account, and what the
     // routes, health and anything else of this run get is this one set — a second writer would fork a journal's chain.
-    // Opening reads and writes nothing, whatever the policy says.
+    // Opening reads; it writes nothing, whatever the policy says.
     const opened = openPilot({ state, roots });
     const pilot = { desk: opened.desk, journals: opened.journals };
     tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler, pilot });
     // What the autopilot has to tell of this run — two config folders whose account ids met (neither is an account), a
     // root that is no folder, a journal whose chain broke — is told only while the autopilot is on: off, health says off
     // and nothing says otherwise. Told once: now, the door listening (its alarm reaches the console too), or at the first
-    // beat that finds the policy turned on. Until then each beat reads the policy; after, nothing.
-    let untold = true;
-    const tellPilot = () => {
-      if (!untold || !standing(state.config())) return;
+    // beat that finds the policy turned on. The beat hands over the policy it read anyway, so telling adds no read; and
+    // with nothing to tell, as for nearly everyone, it is told already.
+    let untold = opened.desk.collisions().length > 0 || opened.desk.dropped().length > 0 || opened.broken.length > 0;
+    const tellPilot = (config) => {
+      if (!untold || !standing(config)) return;
       untold = false;
       for (const [a, b] of opened.desk.collisions()) log(`[centaur] ! two config folders share an account id: ${a} and ${b} — neither is an autopilot account (rename one of the folders)`);
       for (const root of opened.desk.dropped()) log(`[centaur] ! ${root} cannot be an autopilot account: the tower cannot read its path as one folder`);
       for (const { partition, line, why } of opened.broken) auth.raise({ what: 'journal_chain', partition, line, why });
     };
-    tellPilot();
+    if (untold) tellPilot(policyOf(state));
     await tower.ready;
     stillWanted();
 
@@ -502,7 +507,8 @@ export async function runTower(opts = {}) {
     const raise = typeof opts.raise === 'function' ? opts.raise : (entry) => auth.raise?.(entry);
     const beat = () => {
       const now = Date.now();
-      const answering = answeringOn(state);
+      const policy = policyOf(state);
+      const answering = answeringOn(policy);
       if (answering) {
         try {
           const found = watch.look(state.towerAlive(now));
@@ -514,7 +520,7 @@ export async function runTower(opts = {}) {
       // A hook waited out a request to this tower (src/store/unanswered.js): said once, where the person who started it looks.
       try { const line = sawMark(shownMark(state, { pid: process.pid, port: actual }, now)); if (line) log(line); } catch { /* the mark is shown, never relied on */ }
       desk.flushJournal();      // what the approvals journal could not take earlier is tried again
-      try { tellPilot(); } catch { /* told at a later beat; the beat is the hooks' and goes on */ }
+      try { tellPilot(policy); } catch { /* told at a later beat; the beat is the hooks' and goes on */ }
     };
     announced = true;
     beat();
