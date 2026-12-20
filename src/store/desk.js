@@ -149,10 +149,11 @@ const LIMITED = new Set([...OPEN].filter((status) => status !== 'woken'));
 /** Statuses the human may still change (claimed and woken are on their way; the others are finished). */
 const EDITABLE = new Set(['pending', 'held', 'draft', 'copied', 'unconfirmed']);
 /**
- * How human the source of an item's words is: the assisting session's least, a memo's or the pool's next, the human's
- * own typing most. The page orders the words in its composer the same way (web/js/notes.js HUMAN).
+ * How human the source of an item's words is: the autopilot's least (D111), the assisting session's next, a memo's or
+ * the pool's next, the human's own typing most. The page orders the words in its composer the same way
+ * (web/js/notes.js HUMAN).
  */
-const ORIGIN_HUMAN = { assistant: 0, memo: 1, pool: 1, typed: 2 };
+const ORIGIN_HUMAN = { pilot: 0, assistant: 1, memo: 2, pool: 2, typed: 3 };
 
 const newId = (now) => `${now.toString(36)}-${crypto.randomBytes(5).toString('hex')}`;
 
@@ -479,7 +480,7 @@ export class Desk {
   // ── items ─────────────────────────────────────────────────────────────────────────────────────
   /**
    * Queues what the human left for a session.
-   * @param {{when?:'now'|'turnEnd'|'hold', origin?:'typed'|'pool'|'memo'|'assistant', by?:string|null}} [o]
+   * @param {{when?:'now'|'turnEnd'|'hold', origin?:'typed'|'pool'|'memo'|'assistant'|'pilot', by?:string|null}} [o]
    *   by: the actor the door attributed the request to — never a name from a request body
    * @throws {DeskError} bad_when, bad_origin, empty, too_long, item_limit; {ReadOnlyError}
    */
@@ -808,14 +809,14 @@ export class Desk {
 
   /**
    * Gives a pool draft to a session as an item with a delivery time. A snippet stays in the pool to be
-   * used again; any other draft moves. The item's origin stays where the words came from: an
+   * used again; any other draft moves. The item's origin stays where the words came from: the autopilot's, an
    * assisting session's or a memo's draft is still theirs, a draft the human typed into the pool is 'pool'.
    */
   poolAssign(pid, sessionId, { when = 'now', by = null, rev } = {}) {
     this.assertWritable();
     const p = this.notes.poolFind(pid);
     if (rev !== undefined) Notes.checkRev(p, rev);
-    const origin = p.origin === 'assistant' || p.origin === 'memo' ? p.origin : 'pool';
+    const origin = p.origin === 'pilot' || p.origin === 'assistant' || p.origin === 'memo' ? p.origin : 'pool';
     const d = this.queueDirective(sessionId, p.text, { when, origin, by });
     if (!p.snippet) {
       try { this.notes.poolDrop(pid); } catch (err) {

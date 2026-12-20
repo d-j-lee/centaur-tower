@@ -284,7 +284,7 @@ const UNCODED_ROUTE_REFUSALS = [
   ['authority.js', "400, 'only a page link goes to a browser launcher'", 'only the cockpit sends `launcher`, and only with a page link'],
   ['desk.js', '400, err.message', "the desk's refusals in UNCODED, each with its reason in UNCODED_DESK_REFUSALS"],
   ['validate.js', "400, 'directive text is empty'", 'the page and the cockpit send a text only when it has more than spaces: their send controls are off otherwise'],
-  ['validate.js', "400, `origin must be one of ${ORIGINS.join(', ')}`", 'the page sends only an origin it knows (typed, pool, memo, assistant: web/js/notes.js HUMAN), and the cockpit\'s client passes one only when a caller gives it, and none does (a new directive, an edit of one, a draft for the pool)'],
+  ['validate.js', "400, `origin must be one of ${ORIGINS.join(', ')}`", 'the page sends only an origin it knows (typed, pool, memo, assistant, pilot: web/js/notes.js HUMAN), and the cockpit\'s client passes one only when a caller gives it, and none does (a new directive, an edit of one, a draft for the pool)'],
   ['validate.js', "400, 'north star text is empty'", 'the page\'s Save is off for a blank text (deck.js), and the cockpit\'s editor sends none (the \'empty\' hint, src/core/keymap.js)'],
   ['desk.js', "400, 'decision must be allow or deny'", 'the page\'s buttons and the cockpit\'s keys send allow or deny, nothing else'],
   ['desk.js', "400, 'invalid session id'", 'only the hook calls /hook/context'],

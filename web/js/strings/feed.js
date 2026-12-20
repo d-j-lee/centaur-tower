@@ -23,7 +23,7 @@ export const ko = {
   'f.via.PreToolUse': '도구 호출 전', 'f.via.PermissionRequest': '권한 확인', 'f.via.approval': '기다리던 승인 요청',
   // The hook put the goal pinned in the tower into the session (src/cli/lines.js, the north beat), at which point.
   'w.north.sent': '북극성을 세션에 넣음 · {when}', 'w.north.compact': '압축 뒤', 'w.north.resume': '재개 뒤', 'w.north.every': '정해 둔 프롬프트 차례',
-  'f.origin.pool': '프롬프트 풀에서', 'f.origin.memo': '메모에서', 'f.origin.assistant': '보좌 세션 초안',
+  'f.origin.pool': '프롬프트 풀에서', 'f.origin.memo': '메모에서', 'f.origin.assistant': '보좌 세션 초안', 'f.origin.pilot': '오토파일럿 초안',
   'f.ap.requested': '승인 대기', 'f.ap.allowed': '승인됨', 'f.ap.denied': '거부됨', 'f.ap.withdrawn': '터미널 질문으로 넘어감', 'f.ap.passed': '관제탑이 결정하지 않음', 'f.ap.expired': '기한이 지나 넘어감',
   'f.ap.why.timeout': '훅이 기다리다 시간이 다 됨', 'f.ap.why.error': '훅 오류', 'f.ap.why.unwatched': '관제탑을 보는 사람이 없음', 'f.ap.why.passed': '보는 사람이 없어 게이트가 비켜섬: Claude Code가 제 권한 규칙대로 묻거나 돌림',
   // An answer request (D91): its kind, and what became of it.
@@ -70,7 +70,7 @@ export const en = {
   'ck.away.woken': 'directives sent by waking {n} (inferred)', 'ck.away.unconfirmed': 'directives whose wake was not confirmed {n}',
   'f.via.PreToolUse': 'before a tool call', 'f.via.PermissionRequest': 'at a permission check', 'f.via.approval': 'at the approval it waited on',
   'w.north.sent': 'North star put into the session · {when}', 'w.north.compact': 'after compaction', 'w.north.resume': 'on resume', 'w.north.every': 'on its every-N prompt',
-  'f.origin.pool': 'from the prompt pool', 'f.origin.memo': 'from a memo', 'f.origin.assistant': 'the assisting session\'s draft',
+  'f.origin.pool': 'from the prompt pool', 'f.origin.memo': 'from a memo', 'f.origin.assistant': 'the assisting session\'s draft', 'f.origin.pilot': 'the autopilot\'s draft',
   'f.ap.requested': 'Approval waiting', 'f.ap.allowed': 'Allowed', 'f.ap.denied': 'Denied', 'f.ap.withdrawn': 'handed to the terminal prompt', 'f.ap.passed': 'not decided at the tower', 'f.ap.expired': 'expired and handed on',
   'f.ap.why.timeout': 'the hook stopped waiting', 'f.ap.why.error': 'a hook error', 'f.ap.why.unwatched': 'nobody was watching the tower', 'f.ap.why.passed': 'nobody was watching, so the gate stepped aside: Claude Code asks or runs it by its own permission rules',
   'f.ans.kind.question': 'question', 'f.ans.kind.plan': 'plan', 'f.ans.kind.permission': 'Claude Code\'s permission check',

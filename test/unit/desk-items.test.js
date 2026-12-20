@@ -1038,6 +1038,16 @@ test('edit: words of a less human origin make the item theirs; an edit never mak
   assert.deepEqual([desk.getDirective(SID, memo.id).origin, desk.getDirective(SID, memo.id).rev], ['memo', 3], 'a refused edit changes nothing');
 });
 
+test('edit and the pool: pilot is the least human origin — no edit makes a pilot item more human, and a pilot draft stays the pilot\'s (D57, D111)', () => {
+  const { desk } = mk();
+  const a = desk.queueDirective(SID, '보좌 세션 초안', { origin: 'assistant' });
+  assert.equal(desk.editDirective(SID, a.id, { origin: 'pilot', rev: a.rev }).origin, 'pilot');
+  const p = desk.queueDirective(SID, '조종사 초안', { origin: 'pilot' });
+  assert.equal(desk.editDirective(SID, p.id, { text: '사람이 고친 글', origin: 'typed', rev: p.rev }).origin, 'pilot');
+  const draft = desk.poolAdd('조종사가 남긴 초안', { origin: 'pilot' });
+  assert.equal(desk.poolAssign(draft.id, SID, { rev: draft.rev }).origin, 'pilot');
+});
+
 test('routes: an edit may carry the origin of its words, checked as a new item\'s is; it never makes the item more human', async () => {
   const e = door();
   const made = await e.call('POST', `/api/sessions/${SID}/directives`, { body: { text: '테스트를 더해줘', when: 'hold' } });
@@ -1047,7 +1057,7 @@ test('routes: an edit may carry the origin of its words, checked as a new item\'
   const back = await patch({ text: '내가 다시 씀', origin: 'typed', rev: 2 });
   assert.deepEqual([back.status, back.body.origin, back.body.text], [200, 'assistant', '내가 다시 씀'], 'the sent origin cannot make the item more human');
   const bad = await patch({ text: 'x', origin: 'robot', rev: 3 });
-  assert.deepEqual([bad.status, bad.body.error], [400, 'origin must be one of typed, pool, memo, assistant']);
+  assert.deepEqual([bad.status, bad.body.error], [400, 'origin must be one of typed, pool, memo, assistant, pilot']);
   assert.deepEqual([e.desk.getDirective(SID, made.body.id).text, e.desk.getDirective(SID, made.body.id).rev], ['내가 다시 씀', 3], 'a refused edit changes nothing');
 });
 

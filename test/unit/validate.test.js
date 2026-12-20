@@ -48,6 +48,7 @@ test('originIn: undefined passes as it is; an origin it does not know is refused
   assert.deepEqual([r[0], r[2]], [400, null]);
   assert.match(r[1], /^origin must be one of typed, pool, memo, assistant/);
 });
+test('originIn: pilot is an origin', () => assert.equal(originIn(ctx, 'pilot'), 'pilot'));
 test('safeId and requireSession: an unsafe id is unsafe_id in the route\'s words; an unknown session is unknown_session', () => {
   assert.equal(safeId(ctx, 'sess-1', 'be pinned'), 'sess-1');
   assert.deepEqual(refusal(() => safeId(ctx, 'odd id', 'be pinned')), [400, 'this session id cannot be pinned', 'unsafe_id', null]);

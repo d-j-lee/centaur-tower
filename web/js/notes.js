@@ -60,8 +60,8 @@ export function useOpener(opener, focus) {
   });
 }
 
-/** How human the source of a draft's words is: the assisting session's least, a memo's or the pool's next, the human's own typing most. */
-const HUMAN = { assistant: 0, memo: 1, pool: 1, typed: 2 };
+/** How human the source of a draft's words is, as on the desk: the autopilot's least, the assisting session's next, a memo's or the pool's next, the human's own typing most. */
+const HUMAN = { pilot: 0, assistant: 1, memo: 2, pool: 2, typed: 3 };
 /** The less human of two sources (an equal one: the first); one this page does not know counts as the least human. */
 const lessHuman = (a, b) => ((HUMAN[b] ?? 0) < (HUMAN[a] ?? 0) ? b : a);
 /**
@@ -73,9 +73,9 @@ export function originAfter(text, origin, from) {
   if (!String(text ?? '').trim()) return from;
   return lessHuman(origin, from);
 }
-/** The origin a pool draft carries into a field, as the desk gives it when the draft goes to a session: the assisting session's and a memo's stay theirs, any other is the pool's. */
+/** The origin a pool draft carries into a field, as the desk gives it when the draft goes to a session: the autopilot's, the assisting session's and a memo's stay theirs, any other is the pool's. */
 export function poolOrigin(p) {
-  return p?.origin === 'assistant' || p?.origin === 'memo' ? p.origin : 'pool';
+  return p?.origin === 'pilot' || p?.origin === 'assistant' || p?.origin === 'memo' ? p.origin : 'pool';
 }
 
 // The composer of each session on screen: what puts a draft into it (a memo, a snippet, the evidence chip), and what a
@@ -145,7 +145,7 @@ const appended = (was, more) => (was.trim() ? `${was}\n\n${more}` : more);
  * it as too long if it is sent as it is. The field's origin becomes the less human of the two (originAfter).
  * @param {string} sessionId
  * @param {string} text
- * @param {'typed'|'pool'|'memo'|'assistant'} [origin] where the draft came from (said beside the field, and kept with the item)
+ * @param {'typed'|'pool'|'memo'|'assistant'|'pilot'} [origin] where the draft came from (said beside the field, and kept with the item)
  */
 export function seedCompose(sessionId, text, origin = 'typed') {
   const out = sending.get(sessionId);

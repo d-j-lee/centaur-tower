@@ -161,6 +161,13 @@ test('poolOrigin: a pool draft carries its own origin into a field, as the desk 
   assert.equal(poolOrigin({}), 'pool');
 });
 
+test('originAfter and poolOrigin: the pilot is the least human origin the page knows, as on the desk (D111)', () => {
+  assert.equal(originAfter('ok', 'assistant', 'pilot'), 'pilot');
+  assert.equal(originAfter('from the pilot', 'pilot', 'assistant'), 'pilot');
+  assert.equal(originAfter('from the pilot', 'pilot', 'typed'), 'pilot');
+  assert.equal(poolOrigin({ origin: 'pilot' }), 'pilot');
+});
+
 test('hiddenIn: the hidden characters the marks show, each once, in order; a line break is not one of them', () => {
   assert.deepEqual(hiddenIn('run \u202egit\u202c and \u202e again'), ['U+202E', 'U+202C']);
   assert.deepEqual(hiddenIn('a\r\nb\nc'), [], 'CRLF and LF are line breaks');
