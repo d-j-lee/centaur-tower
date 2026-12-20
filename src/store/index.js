@@ -1169,7 +1169,9 @@ export class Index extends EventEmitter {
     const desk = this.desk;
     if (desk.readOnly || typeof desk.awaitsTurnOver !== 'function' || !desk.awaitsTurnOver(e.id) || !this.atRest(e)) { e.handRestAt = null; return false; }
     e.handRestAt ??= this.now();
-    return this.now() - e.handRestAt >= STOP_REST_GRACE_MS && desk.noteTurnOver(e.id) === true;
+    // Each hand-over needs the rest seen 10 s after it: one taken while this rest went on is told only once the rest has
+    // lasted that long past it (claimedBy), never by a clock that began before it.
+    return this.now() - e.handRestAt >= STOP_REST_GRACE_MS && desk.noteTurnOver(e.id, { claimedBy: this.now() - STOP_REST_GRACE_MS }) === true;
   }
 
   /**

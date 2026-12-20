@@ -1362,13 +1362,14 @@ export class Desk {
    * The session's turn is over as far as the tower can tell (V1-1): a turn's end a hook reported (turnEnded,
    * TURN_OVER_WORDS), or a rest the index saw last for STOP_REST_GRACE_MS (Index#noteHandedOver). An item a tool call took before now (AFTER_CALL) — its call has returned or
    * was cut, and its marker, if any, is written — is tried again unless that marker is seen within CLAIM_READ_GRACE_MS
-   * (sweep). Only the first such word after a hand-over counts; one before it says nothing of its call. Never read back
-   * from a journal: an item on its way comes back from disk as a draft. @returns {boolean} whether an item was marked
+   * (sweep). Only the first such word after a hand-over counts; one before it says nothing of its call. `claimedBy`: only
+   * items taken at or before then (the index's rest says nothing of a hand-over until it has lasted 10 s past it). Never
+   * read back from a journal: an item on its way comes back from disk as a draft. @returns {boolean} whether an item was marked
    */
-  noteTurnOver(sessionId) {
+  noteTurnOver(sessionId, { claimedBy = Infinity } = {}) {
     let marked = false;
     for (const d of this.directives.get(sessionId) ?? []) {
-      if (d.status !== 'claimed' || d.via !== AFTER_CALL || typeof d.overSeenAt === 'number') continue;
+      if (d.status !== 'claimed' || d.via !== AFTER_CALL || typeof d.overSeenAt === 'number' || !(d.claimedAt <= claimedBy)) continue;
       d.overSeenAt = this.clock();
       marked = true;
     }

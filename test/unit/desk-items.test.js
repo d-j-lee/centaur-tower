@@ -538,6 +538,7 @@ const HOUR = 60 * MIN;
 const RETRY = 120_000;              // the other points' retry (src/store/desk.js CLAIM_RETRY_MS)
 const READ_GRACE = 10_000;          // the turn over, the index's time to read the marker (CLAIM_READ_GRACE_MS)
 const STALE = 6 * HOUR;             // no end ever seen (CLAIM_STALE_MS)
+const REST_GRACE = 10_000;          // how long the index sees the rest before it counts (src/store/index.js STOP_REST_GRACE_MS)
 /**
  * What says the turn is over: the turn ends the hooks report (Desk.turnEnded: Stop, StopFailure, Interrupt), and a rest
  * the index saw last (Index#noteHandedOver → Desk.noteTurnOver). Not a prompt nor a resume (C1), nor a stop's rest (C6).
@@ -656,6 +657,41 @@ test('sweep: what came before the hand-over is not its turn\'s end — a turn en
   desk.noteTurnOver('sess-2');
   now.t += READ_GRACE; desk.sweep();
   assert.equal(statusOf(desk, d.id), 'claimed');
+});
+
+test('a rest the index saw says nothing of an item handed over after that rest began: noteTurnOver({claimedBy}) marks only items taken by then, and the index passes the moment 10 s ago, so each hand-over needs 10 s of rest after it (confirm2 N-new-4)', () => {
+  const { desk, now } = mk();
+  const x = desk.queueDirective(SID, 'X');
+  assert.deepEqual(texts(desk.claim(SID, { via: 'PreToolUse' })), ['X']);
+  const restBegan = now.t;
+  now.t += 9_000;
+  const y = desk.queueDirective(SID, 'Y');
+  assert.deepEqual(texts(desk.claim(SID, { via: 'PreToolUse' })), ['Y']);
+  now.t = restBegan + READ_GRACE;
+  assert.equal(desk.noteTurnOver(SID, { claimedBy: now.t - READ_GRACE }), true);
+  now.t += READ_GRACE; desk.sweep();
+  assert.deepEqual([statusOf(desk, x.id), statusOf(desk, y.id)], ['pending', 'claimed'], 'Y was taken 1 s before the rest had lasted 10 s: the rest said nothing of it yet');
+  assert.equal(desk.awaitsTurnOver(SID), true, 'Y still waits for its turn to be seen over');
+  // The rest goes on: 10 s past Y's hand-over it counts for Y too.
+  now.t = restBegan + 9_000 + READ_GRACE;
+  assert.equal(desk.noteTurnOver(SID, { claimedBy: now.t - READ_GRACE }), true);
+  now.t += READ_GRACE; desk.sweep();
+  assert.equal(statusOf(desk, y.id), 'pending');
+});
+
+test('Index#noteHandedOver tells the desk only of hand-overs at least 10 s older than the look, once the rest has lasted 10 s (confirm2 N-new-4)', () => {
+  const calls = [];
+  let t = 1_000_000;
+  const self = {
+    desk: { readOnly: false, awaitsTurnOver: () => true, noteTurnOver: (id, o) => { calls.push([id, o]); return true; } },
+    atRest: () => true,
+    now: () => t,
+  };
+  const e = { id: SID, handRestAt: null };
+  assert.equal(Index.prototype.noteHandedOver.call(self, e), false, 'the first look starts the rest');
+  t += REST_GRACE;
+  assert.equal(Index.prototype.noteHandedOver.call(self, e), true);
+  assert.deepEqual(calls, [[SID, { claimedBy: t - REST_GRACE }]]);
 });
 
 test('sweep: a new process\'s startup, clear or fork is no end of a hand-over — those SessionStarts run in the background and may land after the new process\'s first call (D103) — nor is a compaction', () => {

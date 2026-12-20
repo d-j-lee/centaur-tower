@@ -391,7 +391,7 @@ const startsLikePath = (value) => /^(?:[\\/]|~|\$HOME\b|\$\{HOME\}|%USERPROFILE%
  *   home: what `~` and `$HOME` name · cacheRoot: the plugins root CLAUDE_CODE_PLUGIN_CACHE_DIR names, when it is set
  * @returns {{level:'warn', name:string, detail:string}[]}
  */
-export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (dir) => isFile(path.join(dir, '.orphaned_at')), home = os.homedir(), cacheRoot = null } = {}) {
+export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (dir) => isFile(path.join(dir, '.orphaned_at')), home = os.homedir(), cacheRoot = null, ownThen = true } = {}) {
   const out = [];
   const root = typeof cacheRoot === 'string' && cacheRoot ? onDisk(cacheRoot, home) : null;
   const setup = '`centaur statusline --setup` prints the entry to use now';
@@ -455,8 +455,9 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
       for (let i = 0; i < words.length; i += 1) {
         const word = words[i];
         const own = at >= 0 && i >= at;
-        if (own && word === '--then' && i + 1 < words.length) { i += 1; if (!thenWords(words[i])) look(words[i]); continue; }
-        if (own && word.startsWith('--then=') && thenWords(word.slice('--then='.length))) continue;
+        // ownThen false (statusLineDark): what centaur's own --then runs is left out — its failure leaves centaur's line.
+        if (own && word === '--then' && i + 1 < words.length) { i += 1; if (ownThen && !thenWords(words[i])) look(words[i]); continue; }
+        if (own && word.startsWith('--then=')) { if (!ownThen || thenWords(word.slice('--then='.length))) continue; }
         // Another program's --then: a value that starts like a path is one path, spaces and all, unless it is no file and
         // runs one in the cache; one that does not start like a path (a command such as `node "<path>"`) is read as a
         // command line, so the file it runs is what is looked at (otherThen).
@@ -631,13 +632,14 @@ export function statusLineVersion(entries, { mine = packageVersion(), home = os.
 /**
  * Whether an entry's status line shows nothing because a file it runs is not there: what a "Status line path" warning of
  * staleStatusLines (a plugin-cache path no longer there) or of statusLineVersion (a bin/centaur.js not there) says of it.
- * An orphaned cache copy, or a folder of another version, still runs, and is not this. --integrations then does not call
- * that entry, when it is the status line in effect, fine.
+ * An orphaned cache copy, or a folder of another version, still runs, and is not this; nor is a file centaur's own --then
+ * runs (a failed --then adds nothing, and centaur's line still prints). --integrations then does not call that entry, when it
+ * is the status line in effect, fine.
  * @param {{file:string, scope?:string, command:string|null}} entry
  * @param {{home?:string, cacheRoot?:string|null, exists?:(p:string) => boolean}} [o]
  */
 export function statusLineDark(entry, { home = os.homedir(), cacheRoot = null, exists = fs.existsSync } = {}) {
-  return staleStatusLines([entry], { home, cacheRoot, exists, orphaned: () => false }).length > 0
+  return staleStatusLines([entry], { home, cacheRoot, exists, orphaned: () => false, ownThen: false }).length > 0
     || statusLineVersion([entry], { home, cacheRoot, exists, mine: null }).length > 0;
 }
 

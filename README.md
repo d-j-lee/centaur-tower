@@ -479,7 +479,7 @@ sequenceDiagram
   participant K as 훅 (세션 안)
   participant S as Claude Code 세션
   H->>T: 지시를 남긴다 (지금 · 턴 끝 · 보류)
-  S->>K: 훅 지점 (셸이나 PowerShell 명령, MCP 호출, 서브에이전트 · 워크플로 시작, 질문 · 계획의 직전, 턴이 끝날 때, 다음 프롬프트)
+  S->>K: 훅 지점 (셸이나 PowerShell 명령, MCP 호출, 서브에이전트 · 워크플로 시작, 답하기를 끈 질문 · 계획의 직전, 턴이 끝날 때, 다음 프롬프트)
   K->>T: 받을 것이 있나?
   T-->>K: 기다리는 지시 (보류는 내주지 않는다)
   K->>S: 표식과 함께 세션 컨텍스트에 넣는다

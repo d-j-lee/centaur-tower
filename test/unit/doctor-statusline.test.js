@@ -180,3 +180,14 @@ test('doctor --integrations does not call the status line in effect fine when "S
     assert.deepEqual([ok.level, ok.detail], ['ok', `user settings (${r.file}) run centaur statusline — the status line in effect`], dir);
   }
 });
+
+test('a file another program reads through centaur\'s --then being gone does not make the status line in effect dark: centaur\'s own line still prints (runThen gives nothing on a failure), so the row stays ok; Status line path still names the file (confirm2 N-new-1)', async () => {
+  const there = folder('0.0.1');
+  const other = path.join(tmpDir('centaur-sl-other-'), '.claude', 'plugins', 'cache', 'mkt', 'other', '1.0.0', 'line.sh');   // never made
+  for (const then of [`'${other}'`, `'bash ${other}'`]) {
+    const r = await doctorShowing({ statusLine: { command: `node '${bin(there)}' statusline --then ${then}` } });
+    const [row] = r.shown.filter((c) => c.name === 'Status line');
+    assert.deepEqual([row.level, row.detail], ['ok', `user settings (${r.file}) run centaur statusline — the status line in effect`], then);
+    assert.equal(r.all.filter((c) => c.name === 'Status line path').length, 1, `${then}: the gone file is still named`);
+  }
+});
