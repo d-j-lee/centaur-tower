@@ -88,6 +88,8 @@ const MAX_WAITERS = 100;
 const MAX_UNWRITTEN = 100;          // decisions the journal could not take yet; past that the oldest is given up
 const NO_FILES = 'null|null';      // what sessionStamp() says of a session with no journal and no pin
 const MAX_WATCHERS = 32;
+/** The kinds whose beat says a person watches (D90, D111). The door's HUMANS (src/server/auth.js) is the same list: the store does not import the server, and a test keeps the two alike. */
+export const WATCHER_KINDS = Object.freeze(['page', 'console', 'terminal']);
 const MAX_PROMPTS = 10_000;         // sessions whose latest human prompt the desk remembers
 const WAKE_TOLD_KEPT = 50;          // items a session's woken turns' prompts named that the desk remembers (the newest)
 /**
@@ -1079,14 +1081,16 @@ export class Desk {
   // ── presence ──────────────────────────────────────────────────────────────────────────────────
   /**
    * An actor says the human is looking. Each actor beats for itself; a caller that names none is the page.
+   * Only a person's beat counts: any other kind changes nothing (WATCHER_KINDS, D111).
    * `notified`: the beat of a hidden tab with notifications on (D90). It is not looking: it counts as watching only under
    * gate.waitForNotified, and only for NOTIFIED_MS (watching()).
    * @param {{kind?:string, id?:string, label?:string}} [actor] @param {{notified?:boolean}} [o]
    */
   markWatching(actor = {}, { notified = false } = {}) {
+    const kind = typeof actor?.kind === 'string' && actor.kind ? actor.kind.slice(0, 20) : 'page';
+    if (!WATCHER_KINDS.includes(kind)) return;
     const now = this.clock();
     if (notified === true) this.notifiedAt = now; else this.watchingAt = now;
-    const kind = typeof actor?.kind === 'string' && actor.kind ? actor.kind.slice(0, 20) : 'page';
     const name = label(actor?.label);
     const key = `${kind}:${typeof actor?.id === 'string' ? actor.id.slice(0, 80) : name ?? ''}`;
     const was = this.presence.get(key);

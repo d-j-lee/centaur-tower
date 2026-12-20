@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, T0 } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
-import { Desk } from '../../src/store/desk.js';
+import { Desk, WATCHER_KINDS } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower, registry, loadRoutes, ROUTES_DIR } from '../../src/server/http.js';
 import { createAuth, HUMANS } from '../../src/server/auth.js';
@@ -81,11 +81,20 @@ function legacyApiPaths() {
 
 test('the pilot gets 403 not_allowed from every registered /api route, every handler that predates the registry and an unknown path, before anything looks at the session (D111)', async (t) => {
   const b = await boot(t);
-  const registered = registry(await loadRoutes(ROUTES_DIR)).routes.filter((r) => r.path.startsWith('/api/')).map((r) => [r.method, r.path.replace(/:\w+/g, 'nobody')]);
+  const routes = registry(await loadRoutes(ROUTES_DIR)).routes.filter((r) => r.path.startsWith('/api/'));
+  const registered = routes.map((r) => [r.method, r.path.replace(/:\w+/g, 'nobody')]);
   const legacy = legacyApiPaths();
   assert.ok(legacy.some(([m, p]) => m === 'GET' && p === '/api/overview'), 'the legacy handlers were found');
-  for (const [method, p] of [...registered, ...legacy, ['GET', '/api/test/nothing-here']]) {
-    const r = await b.call('pilot', method, p, method === 'GET' ? undefined : {});
+  // The session routes once more with the real session and a body a person's call is taken with, so the end check below
+  // would see a directive or a north star that got through.
+  const text = { text: '조종사가 보낸 글' };
+  const onSession = [
+    ...routes.filter((r) => r.path.startsWith('/api/sessions/:id/')).map((r) => [r.method, r.path.replace(':id', b.id).replace(/:\w+/g, 'nobody'), text]),
+    ...legacy.filter(([, p]) => p.startsWith('/api/sessions/x')).map(([m, p]) => [m, p.replace('/api/sessions/x', `/api/sessions/${b.id}`), text]),
+  ];
+  assert.ok(onSession.some(([m, p]) => m === 'POST' && p === `/api/sessions/${b.id}/directives`), 'the session routes were found');
+  for (const [method, p, body = {}] of [...registered, ...legacy, ...onSession, ['GET', '/api/test/nothing-here']]) {
+    const r = await b.call('pilot', method, p, method === 'GET' ? undefined : body);
     assert.deepEqual([r.status, (await r.json()).code], [403, 'not_allowed'], `${method} ${p}`);
   }
   assert.deepEqual([b.desk.watching(), b.desk.northStar(b.id), b.desk.listDirectives(b.id)], [false, null, []]);
@@ -107,4 +116,23 @@ test('the pilot cannot beat, acknowledge a policy change or pin a north star; th
   assert.deepEqual([h.policyChanged, h.watching, h.watchers, b.desk.northStar(b.id)], [true, false, [], null]);
   assert.equal((await b.call('page', 'POST', '/api/policy/ack', {})).status, 200);
   assert.equal((await health()).policyChanged, false);
+});
+
+test('the desk counts a beat as watching only from a person: a pilot, a hook or a kind it does not know watches nobody, however it beats (D90, D111)', () => {
+  const now = { t: T0 };
+  const state = new State(tmpDir('centaur-home-'), () => now.t);
+  fs.writeFileSync(state.configFile(), JSON.stringify({ gate: { waitForNotified: true } }));
+  const desk = new Desk({ state, clock: () => now.t });
+  for (const actor of [PILOT, { kind: 'hook', id: 'hook', label: 'hook' }, { kind: 'robot', id: 'r', label: 'r' }]) {
+    desk.markWatching(actor);
+    desk.markWatching(actor, { notified: true });
+  }
+  assert.deepEqual([desk.watching(), desk.watchedFor('gate'), desk.watchedFor('question'), desk.watchers()], [false, false, false, []]);
+  desk.markWatching();
+  assert.deepEqual([desk.watching(), desk.watchers().map((w) => w.kind)], [true, ['page']], 'a caller that names no actor is still the page');
+});
+
+test('the desk\'s watcher kinds are the door\'s human kinds', () => {
+  assert.deepEqual([...WATCHER_KINDS].sort(), [...HUMANS].sort());
+  assert.ok(Object.isFrozen(WATCHER_KINDS));
 });
