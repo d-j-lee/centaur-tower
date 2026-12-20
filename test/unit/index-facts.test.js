@@ -432,6 +432,21 @@ test('a SessionStart written after the session\'s SessionEnd does not erase that
   }
 });
 
+test('a SessionStart that ran in the background (startup, clear, fork: D103) or mid-session (compact) and was written after an Esc or a usage-limit notice keeps them, as it keeps an end: an Esc in the first moment of a session still reads as the human\'s turn, interrupted; a resume and an older line that names no source erase them (C3)', async () => {
+  for (const [source, erases] of [['startup', false], ['clear', false], ['fork', false], ['compact', false], ['resume', true], [null, true], [undefined, true]]) {
+    const f = fake().prompt('요약해줘').say('읽는 중');
+    const { index } = await indexOf([f], { now: f.clock + 5000 });
+    const at = f.clock;
+    index.state.appendEvent(f.id, { ts: at + 5, event: 'Notification', notification_type: 'quota_auto_resume_stale' });
+    index.state.appendEvent(f.id, { ts: at + 10, event: 'Interrupt', source: 'user', reason: null });
+    index.state.appendEvent(f.id, { ts: at + 20, event: 'SessionStart', ...(source === undefined ? {} : { source }) });
+    await index.scan();
+    const d = await index.detail(f.id);
+    assert.deepEqual([d.hook.interruptedAt, d.hook.quota], erases ? [null, null] : [at + 10, { kind: 'stale', ts: at + 5 }], String(source));
+    if (!erases) assert.deepEqual([d.status.state, d.status.reason], ['your_turn', 'interrupted'], String(source));
+  }
+});
+
 test('a StopFailure of the main session ends its turn as the hooks saw it: its permission prompts and MCP input waits close', async () => {
   const f = fake().prompt('go').say('working');
   const { index } = await indexOf([f], { now: f.clock + MIN });

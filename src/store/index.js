@@ -524,12 +524,14 @@ function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
       break;
     case 'SessionEnd': hook.perms.clear(); hook.elicit.clear(); hook.endedAt = ts; break;
     case 'SessionStart':
-      // A new process for the session erases its recorded end only as a resume (synchronous, and the one start that takes
-      // up a session id already used) or as an older line that names no source. startup, clear and fork run in the
-      // background (hooks/hooks.json, D103), so their line may be written after a short session's SessionEnd; a compaction
-      // is mid-session (V2-4).
-      if (ev.source === 'resume' || ev.source === null || ev.source === undefined) hook.endedAt = null;
-      if (!ev.agent_id) { hook.interruptedAt = null; hook.quota = null; }
+      // A new process for the session erases its recorded end, Esc and usage-limit notice only as a resume (synchronous,
+      // and the one start that takes up a session id already used) or as an older line that names no source. startup,
+      // clear and fork run in the background (hooks/hooks.json, D103), so their line may be written after a short
+      // session's SessionEnd (V2-4) or after an Esc in its first moment (C3); a compaction is mid-session.
+      if (ev.source === 'resume' || ev.source === null || ev.source === undefined) {
+        hook.endedAt = null;
+        if (!ev.agent_id) { hook.interruptedAt = null; hook.quota = null; }
+      }
       // Which hooks started the session (`v`, D62): shown, never decided by — telemetry is written by anything local (D16).
       // None from a hook older than the report.
       if (!ev.agent_id) hook.version = typeof ev.v === 'string' && ev.v ? clip(asText(show(ev.v)), HOOK_VERSION_KEEP) || null : null;
