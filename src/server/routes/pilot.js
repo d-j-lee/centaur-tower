@@ -1,0 +1,221 @@
+// The autopilot's human routes (/api/autopilot/*) and the helper that leaves a person's decision in an account's
+// decision journal (D112, D113). The pilot's own routes (/api/pilot/*) come into this module with the part of the
+// autopilot that gives the pilot a door; none is here.
+//
+// Every route here is people's (HUMANS). What widens the autopilot — a level, an account's declaration and the
+// confirmation of one read from disk — is this machine's alone (remote false) and refused while authentication is off
+// (--no-auth: anything that reaches the port acts as the page). Off and the journal are not. With pilot.enabled off,
+// or no autopilot in this tower, every route is 403 pilot_off: src/core/pilot/status.js standing decides, read at every
+// request. The desk checks no input (D31): the revision is src/server/validate.js's, the form of an account id
+// PARTITION_ID's, and what the desk refuses comes back by its code through REFUSAL. A person's line is written after
+// the desk took the decision, and one that cannot be written leaves the decision standing.
+import { HUMANS } from '../auth.js';
+import { revIn } from '../validate.js';
+import { PilotError } from '../../store/pilotdesk.js';
+import { PARTITION_ID } from '../../core/partition.js';
+import { standing } from '../../core/pilot/status.js';
+import { lineBody, textParam, tallyOf } from '../../core/pilot/record.js';
+
+const HOUR = 3_600_000;
+/** The hours the journal's tally counts back from now: 1–168, a day unless asked (the timeline's bounds). */
+const HOURS_DEFAULT = 24;
+const HOURS_MAX = 168;
+/** A page of the journal: 1–200 lines, 100 unless asked (as PilotJournal#page takes them). */
+const PAGE_DEFAULT = 100;
+const PAGE_MAX = 200;
+
+/**
+ * Every refusal of these routes, by the code the page words (CLAUDE.md rule 10): the two gates, and each code the desk
+ * refuses with (PilotError), which `act` turns into its answer. A code the desk throws that is not here is the tower's
+ * error, not a refusal.
+ */
+const REFUSAL = {
+  pilot_off: (ctx, m = 'the autopilot is off: set pilot.enabled in the policy to use it') => new ctx.HttpError(403, m, { code: 'pilot_off' }),
+  pilot_needs_auth: (ctx, m = 'with authentication off (--no-auth) the autopilot\'s level and accounts cannot be changed') => new ctx.HttpError(403, m, { code: 'pilot_needs_auth' }),
+  unknown_partition: (ctx, m = 'this tower has no such account') => new ctx.HttpError(404, m, { code: 'unknown_partition' }),
+  stale: (ctx, m) => new ctx.HttpError(409, m, { code: 'stale' }),
+  bad_gauge: (ctx, m) => new ctx.HttpError(400, m, { code: 'bad_gauge' }),
+  level_locked: (ctx, m) => new ctx.HttpError(409, m, { code: 'level_locked' }),
+  bad_partition_kind: (ctx, m) => new ctx.HttpError(400, m, { code: 'bad_partition_kind' }),
+  bad_partition_name: (ctx, m) => new ctx.HttpError(400, m, { code: 'bad_partition_name' }),
+  nothing_to_confirm: (ctx, m) => new ctx.HttpError(409, m, { code: 'nothing_to_confirm' }),
+};
+
+/** Whether the autopilot stands by the policy in force now; a policy that cannot be read stands for nothing. */
+function stands(ctx) {
+  try { return standing(ctx.policy()); } catch { return false; }
+}
+
+/**
+ * The tower's autopilot, its desk and journals, while it stands; 403 pilot_off otherwise. What widens it is refused
+ * while authentication is off.
+ * @param {{widens?:boolean}} [o] @returns {{desk:import('../../store/pilotdesk.js').PilotDesk, journals:Map<string, import('../../store/pilotjournal.js').PilotJournal>}}
+ */
+function pilotOf(ctx, { widens = false } = {}) {
+  if (!ctx.pilot || !stands(ctx)) throw REFUSAL.pilot_off(ctx);
+  if (widens && ctx.authOpen === true) throw REFUSAL.pilot_needs_auth(ctx);
+  return ctx.pilot;
+}
+
+/** An account id in the form the desk gives them; anything else is no account of this tower's (404 unknown_partition). */
+function partitionIn(ctx, value) {
+  if (typeof value !== 'string' || !PARTITION_ID.test(value)) throw REFUSAL.unknown_partition(ctx);
+  return value;
+}
+
+/** Runs a desk call and turns what the desk refuses into the answer the door sends. */
+function act(ctx, run) {
+  try { return run(); } catch (err) {
+    if (err instanceof PilotError && Object.hasOwn(REFUSAL, err.code)) throw REFUSAL[err.code](ctx, err.message);
+    throw err;
+  }
+}
+
+/** A person's gauge line for an account: what its gauge holds now that they set it, or turned it off. */
+function noteGauge(ctx, id, action, gauge) {
+  noteHuman(ctx, { kind: 'gauge', partition: id, trigger: { kind: 'gauge' }, action, params: { level: gauge.level, lower: gauge.lower, sessions: gauge.sessions }, cls: 'scope', reversible: true });
+}
+
+/**
+ * A person's line for a declaration or its confirmation: the account as the desk holds it after, not the body — a body
+ * without a name keeps the name it had. The next run sets a declaration read from disk beside this line
+ * (src/core/partition.js declarationFacts).
+ */
+function noteDeclaration(ctx, part, action) {
+  noteHuman(ctx, { partition: part.id, trigger: { kind: 'partition', ref: part.id }, action, params: { name: part.name == null ? null : textParam(part.name), kind: part.declared }, cls: 'scope' });
+}
+
+/** A whole number from a query string, within [min, max]; `fallback` where none is given or it is no number. */
+function wholeIn(raw, { min, max, fallback }) {
+  const n = Number(raw || fallback);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.trunc(n))) : fallback;
+}
+
+/**
+ * A page of lines from the newest back, as PilotJournal#page makes one: those before seq `before`, people's alone when
+ * `who` is 'human', `limit` of them, and whether there are more.
+ * @param {object[]} all the journal's lines, in file order @returns {{lines:object[], more:boolean}}
+ */
+function pageOf(all, { before, limit, who }) {
+  const out = [];
+  for (let i = all.length - 1; i >= 0; i -= 1) {
+    const line = all[i];
+    if (before !== null && !(line.seq < before)) continue;
+    if (who === 'human' && line.actor.kind !== 'human') continue;
+    if (out.length === limit) return { lines: out, more: true };
+    out.push(line);
+  }
+  return { lines: out, more: false };
+}
+
+/**
+ * Leaves a person's decision in the journal of the account it was taken in: the account named, or the one the session's
+ * config folder is (a session whose folder the tower does not know, or that is no account, is in none). The line names
+ * the door's actor, never a body's `by`; whether a person watches is the tower's word, whatever `facts` says; the level
+ * is the account's own, on the desk. Nothing where there is no autopilot, it does not stand, or no account is found.
+ * Never throws: the decision stands whether the line is written or not, and a line the calling code got wrong is said
+ * in the tower's log.
+ * @param {object} ctx a route's (src/server/http.js run())
+ * @param {{kind?:string, partition?:string|null, sessionId?:string|null, trigger?:{kind?:string, ref?:string|null},
+ *   action?:string, params?:object, facts?:object, cls?:string, reversible?:boolean}} [fields]
+ *   kind: the line's (record.js LINE_KINDS), 'human' unless given; trigger.kind: the line's trigger.kind, its sessionId
+ *   the session's; reversible: whether `cls` is 'reversible', unless given
+ * @returns {object|null} the line as written, or null where none was
+ */
+export function noteHuman(ctx, fields = {}) {
+  try {
+    const { kind = 'human', partition = null, sessionId = null, trigger: { kind: triggerKind, ref = null } = {}, action, params = {}, facts = {}, cls, reversible = cls === 'reversible' } = fields;
+    if (!ctx?.pilot || !stands(ctx)) return null;
+    const { desk, journals } = ctx.pilot;
+    const root = sessionId ? ctx.index?.entries?.get(sessionId)?.root : undefined;
+    const id = partition ?? (typeof root === 'string' ? desk.partitionFor(root) : null);
+    const journal = id === null ? undefined : journals.get(id);
+    if (!journal) return null;
+    return journal.append(lineBody({
+      kind,
+      partition: id,
+      actor: { kind: 'human', label: ctx.actor?.label || ctx.actor?.kind || null, runtime: null },
+      trigger: { kind: triggerKind, sessionId, ref },
+      situation: { refs: ref ? [ref] : [], facts: { ...facts, watching: ctx.desk?.watching?.() === true }, gauge: { level: desk.gauge(id)?.level ?? null, cls } },
+      choice: { action, params },
+      impact: { reversible, sessions: sessionId ? [sessionId] : [], spend: null },
+    }));
+  } catch (err) {
+    ctx?.log?.('[centaur] a person\'s line was not written to the decision journal:', err?.message ?? err);
+    return null;
+  }
+}
+
+export function routes() {
+  return [{
+    // Every account at AP 0, at once and with no confirmation: from anywhere a person is, a tunnel and --no-auth too.
+    name: 'autopilot.off', method: 'POST', path: '/api/autopilot/off', scope: 'act', actors: HUMANS, remote: true,
+    run: async (ctx) => {
+      const pilot = pilotOf(ctx);
+      await ctx.readJson();             // a body's `by` is not read: the lines name the door's actor
+      const ids = pilot.desk.off();
+      for (const id of ids) noteGauge(ctx, id, 'off', pilot.desk.gauge(id));
+      if (ids.length) ctx.broadcast('pilot', { ids });
+      return { status: 200, body: { ids } };
+    },
+  }, {
+    // A person's gauge for an account: its level and what it holds below it. The rest is not the body's to change.
+    name: 'autopilot.gauge', method: 'PUT', path: '/api/autopilot/gauge', scope: 'admin', actors: HUMANS, remote: false,
+    run: async (ctx) => {
+      const pilot = pilotOf(ctx, { widens: true });
+      const body = await ctx.readJson();
+      const id = partitionIn(ctx, body.partition);
+      const rev = revIn(ctx, body.rev);
+      const next = { level: body.level, lower: body.lower ?? {}, sessions: body.sessions ?? {}, rest: pilot.desk.gauge(id)?.rest ?? null, by: 'human', at: ctx.now(), why: 'set' };
+      const gauge = act(ctx, () => pilot.desk.setGauge(id, next, { rev }));
+      noteGauge(ctx, id, 'set', gauge);
+      ctx.broadcast('pilot', { ids: [id] });
+      return { status: 200, body: gauge };
+    },
+  }, {
+    // A person's declaration of an account: its kind, and its name where the body gives one.
+    name: 'autopilot.declare', method: 'PUT', path: '/api/autopilot/partitions/:pid', scope: 'admin', actors: HUMANS, remote: false,
+    run: async (ctx, req) => {
+      const pilot = pilotOf(ctx, { widens: true });
+      const id = partitionIn(ctx, req.params.pid);
+      const body = await ctx.readJson();
+      const rev = revIn(ctx, body.rev);
+      const part = act(ctx, () => pilot.desk.declare(id, { name: body.name, kind: body.kind, rev }));
+      noteDeclaration(ctx, part, 'declare');
+      ctx.broadcast('pilot', { ids: [id] });
+      return { status: 200, body: part };
+    },
+  }, {
+    // A person's confirmation of the declaration read from disk at the start: from now on it holds.
+    name: 'autopilot.confirm', method: 'POST', path: '/api/autopilot/partitions/:pid/confirm', scope: 'admin', actors: HUMANS, remote: false,
+    run: async (ctx, req) => {
+      const pilot = pilotOf(ctx, { widens: true });
+      const id = partitionIn(ctx, req.params.pid);
+      const body = await ctx.readJson();
+      const rev = revIn(ctx, body.rev);
+      const part = act(ctx, () => pilot.desk.confirm(id, { rev }));
+      noteDeclaration(ctx, part, 'confirm_partition');
+      ctx.broadcast('pilot', { ids: [id] });
+      return { status: 200, body: part };
+    },
+  }, {
+    // An account's journal a page at a time from the newest, and the tally of its last `hours` (S38): both from one
+    // read of the one journal the tower keeps for that account. A line holds no text a person wrote (CLAUDE.md rule 7).
+    name: 'autopilot.journal', method: 'GET', path: '/api/autopilot/journal', scope: 'read-sensitive', actors: HUMANS, remote: true,
+    run: async (ctx, req) => {
+      const pilot = pilotOf(ctx);
+      const q = req.query;
+      const id = partitionIn(ctx, q.get('partition'));
+      if (pilot.desk.gauge(id) === null) throw REFUSAL.unknown_partition(ctx);
+      const hours = Math.min(HOURS_MAX, Math.max(1, Number(q.get('hours') ?? HOURS_DEFAULT) || HOURS_DEFAULT));
+      const rawBefore = q.get('before');
+      const before = rawBefore !== null && rawBefore.trim() !== '' && Number.isFinite(Number(rawBefore)) ? Number(rawBefore) : null;
+      const limit = wholeIn(q.get('limit'), { min: 1, max: PAGE_MAX, fallback: PAGE_DEFAULT });
+      const journal = pilot.journals.get(id);
+      journal?.verify();
+      const all = journal ? journal.lines() : [];
+      const { lines, more } = pageOf(all, { before, limit, who: q.get('who') === 'human' ? 'human' : null });
+      return { status: 200, body: { partition: id, lines, more, tally: tallyOf(all, { since: ctx.now() - hours * HOUR }) } };
+    },
+  }];
+}

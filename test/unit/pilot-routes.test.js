@@ -1,0 +1,237 @@
+// The autopilot's human routes and a person's lines in the decision journal (D112, D113). The routes are people's: the
+// pilot meets them as it meets every route outside /api/pilot (test/unit/pilot-door.test.js).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fake, tmpDir } from '../helpers.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
+import { createTower } from '../../src/server/http.js';
+import { createAuth } from '../../src/server/auth.js';
+import { openPilot } from '../../src/store/pilotdesk.js';
+import { lineBody, textParam } from '../../src/core/pilot/record.js';
+import { noteHuman } from '../../src/server/routes/pilot.js';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const WEB = path.join(HERE, '..', '..', 'web');
+const ON = { pilot: { enabled: true } };
+const HOUR = 3_600_000;
+const working = () => fake().prompt('결제 모듈을 리팩터링해줘').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).tool('Grep', { pattern: 'charge' }, { text: 'a.js' });
+
+/** A tower with the autopilot's desk and journals, as src/cli/tower.js opens them; the sessions have a hook seen (test/unit/stop-routes.test.js towerEnv). */
+async function boot(t, { policy = ON, noAuth = false, allowHosts = [], sessions = [working()], pilotRoots = null } = {}) {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, sessions);
+  const clock = { t: Math.max(...sessions.map((s) => s.clock)) + 20_000 };
+  const state = new State(tmpDir('centaur-home-'), () => clock.t);
+  if (policy) fs.writeFileSync(state.configFile(), JSON.stringify(policy));
+  for (const s of sessions) state.appendEvent(s.id, { event: 'UserPromptSubmit', chars: 4 });
+  const desk = new Desk({ state, clock: () => clock.t });
+  const index = new Index({ roots: [root], state, desk, now: () => clock.t, isAlive: () => true });
+  await index.scan();
+  // pilotRoots: accounts made for other folders than the one the sessions are in (a session in no account).
+  const pilot = openPilot({ state, roots: pilotRoots ?? [root], clock: () => clock.t });
+  const auth = createAuth();
+  const tower = createTower({ index, state, desk, webDir: WEB, auth, noAuth, allowHosts, clock: () => clock.t, pilot: { desk: pilot.desk, journals: pilot.journals } });
+  await tower.ready;
+  desk.takeOwnership(); pilot.desk.takeOwnership();
+  await new Promise((resolve) => tower.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => tower.close());
+  const base = `http://127.0.0.1:${tower.server.address().port}`;
+  const terminal = auth.claim(auth.mintTicket('terminal', { label: 'WT pane 2' }).ticket, { peer: 'test' });
+  const console_ = auth.mintConsole('관제 터미널');
+  const as = { page: { 'x-centaur-token': auth.token }, terminal: { 'x-centaur-client': terminal.credential }, console: { 'x-centaur-client': console_.credential } };
+  const call = async (who, method, p, body) => {
+    const res = await fetch(base + p, { method, headers: { ...as[who], ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: res.status, body: await res.json() };
+  };
+  const partition = pilot.desk.partitions()[0]?.id ?? null;
+  return { base, as, tower, call, desk, index, state, pilot, clock, partition, id: sessions[0].id, lines: () => (partition ? pilot.journals.get(partition).recent() : []) };
+}
+const code = (r) => [r.status, r.body.code];
+
+test('autopilot: with pilot.enabled off every /api/autopilot route is 403 pilot_off, and no pilot folder is made', async (t) => {
+  const b = await boot(t, { policy: null });
+  for (const [method, p, body] of [['POST', '/api/autopilot/off', {}], ['PUT', '/api/autopilot/gauge', { partition: b.partition, level: 0, rev: 1 }], ['PUT', `/api/autopilot/partitions/${b.partition}`, { kind: 'work', rev: 1 }],
+    ['POST', `/api/autopilot/partitions/${b.partition}/confirm`, { rev: 1 }], ['GET', `/api/autopilot/journal?partition=${b.partition}`]]) {
+    assert.deepEqual(code(await b.call('page', method, p, body)), [403, 'pilot_off'], `${method} ${p}`);
+  }
+  assert.equal(fs.existsSync(path.join(b.state.home, 'pilot')), false);
+});
+
+test('autopilot: off — the page, the cockpit and a terminal each may; every account goes to AP 0 by a person, with one gauge line each in its journal naming the door\'s actor, never the body\'s by', async (t) => {
+  const b = await boot(t);
+  const labels = { page: 'page', console: '관제 터미널', terminal: 'WT pane 2' };
+  for (const who of Object.keys(labels)) {
+    const r = await b.call(who, 'POST', '/api/autopilot/off', { by: '조종사' });
+    assert.deepEqual([r.status, r.body.ids], [200, [b.partition]], who);
+    assert.equal(b.lines().at(-1).actor.label, labels[who], `${who}: the door's name, never the body's`);
+  }
+  assert.deepEqual(b.lines().map((l) => [l.kind, l.actor.kind, l.choice.action, l.situation.gauge.cls]), [['gauge', 'human', 'off', 'scope'], ['gauge', 'human', 'off', 'scope'], ['gauge', 'human', 'off', 'scope']]);
+  const g = b.pilot.desk.gauge(b.partition);
+  assert.deepEqual([g.level, g.by, g.why], [0, 'human', 'off']);
+});
+
+test('autopilot: raising is 409 level_locked in this version and at AP 4 always; a stale rev 409 stale; a gauge that is not one 400 bad_gauge; an unknown account 404 unknown_partition; no rev 400 no_rev; the same level goes, with a gauge line', async (t) => {
+  const b = await boot(t);
+  const put = (body) => b.call('page', 'PUT', '/api/autopilot/gauge', body);
+  const g = { partition: b.partition, level: 0, lower: {}, sessions: {} };
+  assert.deepEqual(code(await put({ ...g })), [400, 'no_rev']);
+  assert.deepEqual(code(await put({ ...g, level: 1, rev: 1 })), [409, 'level_locked']);
+  assert.deepEqual(code(await put({ ...g, level: 4, rev: 1 })), [409, 'level_locked']);
+  assert.deepEqual(code(await put({ ...g, rev: 9 })), [409, 'stale']);
+  assert.deepEqual(code(await put({ ...g, level: 'x', rev: 1 })), [400, 'bad_gauge']);
+  assert.deepEqual(code(await put({ ...g, partition: 'ffffffff', rev: 1 })), [404, 'unknown_partition']);
+  assert.deepEqual(code(await put({ ...g, partition: '../x', rev: 1 })), [404, 'unknown_partition']);
+  const ok = await put({ ...g, rev: 1 });
+  assert.deepEqual([ok.status, ok.body.level, ok.body.by, b.lines().at(-1).choice.action], [200, 0, 'human', 'set']);
+  // The rest, who set it and why are not the body's: a person set it, and what it holds below its level is none when left out.
+  const mine = await put({ partition: b.partition, level: 0, rest: { why: 'budget', until: null }, by: 'pilot', why: 'trusted', rev: 2 });
+  assert.deepEqual([mine.status, mine.body.rest, mine.body.by, mine.body.why, mine.body.lower, mine.body.sessions], [200, null, 'human', 'set', {}, {}]);
+  assert.deepEqual([b.lines().at(-1).kind, b.lines().at(-1).choice.params, b.lines().at(-1).impact.reversible, b.pilot.desk.partitions()[0].rev], ['gauge', { level: 0, lower: {}, sessions: {} }, true, 3]);
+});
+
+test('autopilot: what a person changed is told to every open screen — the accounts it changed, as a pilot event', async (t) => {
+  const b = await boot(t);
+  const ctl = new AbortController();
+  t.after(() => ctl.abort());
+  const stream = await fetch(`${b.base}/api/stream`, { headers: b.as.page, signal: ctl.signal });
+  const reader = stream.body.getReader();
+  await b.call('page', 'POST', '/api/autopilot/off', {});
+  await b.call('page', 'PUT', `/api/autopilot/partitions/${b.partition}`, { kind: 'work', rev: 2 });
+  await b.call('page', 'POST', `/api/autopilot/partitions/${b.partition}/confirm`, { rev: 3 });
+  await b.call('page', 'PUT', '/api/autopilot/gauge', { partition: b.partition, level: 0, rev: 3 });
+  b.tower.broadcast('end', {});        // after every answer above: what they told is all in the stream before this
+  const frame = `event: pilot\ndata: ${JSON.stringify({ ids: [b.partition] })}\n\n`;
+  let text = '';
+  while (!text.includes('event: end\n')) text += new TextDecoder().decode((await reader.read()).value);
+  ctl.abort();
+  assert.equal(text.split(frame).length - 1, 3, 'off, the declaration and the gauge; the refused confirmation told nothing');
+});
+
+test('autopilot: with --no-auth raising, declaring and confirming are 403 pilot_needs_auth; off and the journal still answer', async (t) => {
+  const b = await boot(t, { noAuth: true });
+  assert.deepEqual(code(await b.call('page', 'PUT', '/api/autopilot/gauge', { partition: b.partition, level: 0, lower: {}, sessions: {}, rev: 1 })), [403, 'pilot_needs_auth']);
+  assert.deepEqual(code(await b.call('page', 'PUT', `/api/autopilot/partitions/${b.partition}`, { kind: 'personal', rev: 1 })), [403, 'pilot_needs_auth']);
+  assert.deepEqual(code(await b.call('page', 'POST', `/api/autopilot/partitions/${b.partition}/confirm`, { rev: 1 })), [403, 'pilot_needs_auth']);
+  assert.equal((await b.call('page', 'POST', '/api/autopilot/off', {})).status, 200);
+  assert.equal((await b.call('page', 'GET', `/api/autopilot/journal?partition=${b.partition}`)).status, 200);
+});
+
+test('autopilot: raising, declaring and confirming are this machine\'s alone — through a tunnel 403 loopback_only; off is not', async (t) => {
+  const b = await boot(t, { allowHosts: ['tower.example.dev'] });
+  assert.deepEqual(code(await b.call('page', 'PUT', `/api/autopilot/partitions/${b.partition}`, { kind: 'personal', rev: 1 })), [403, 'loopback_only']);
+  assert.deepEqual(code(await b.call('page', 'PUT', '/api/autopilot/gauge', { partition: b.partition, level: 0, lower: {}, sessions: {}, rev: 1 })), [403, 'loopback_only']);
+  assert.equal((await b.call('page', 'POST', '/api/autopilot/off', {})).status, 200);
+});
+
+test('autopilot: a declaration names the account and its kind, as a person\'s line; a kind or a name it does not take is refused with a code; a confirmation with nothing from disk is 409 nothing_to_confirm', async (t) => {
+  const b = await boot(t);
+  const r = await b.call('page', 'PUT', `/api/autopilot/partitions/${b.partition}`, { name: '개인', kind: 'personal', rev: 1 });
+  assert.deepEqual([r.status, r.body.kind, r.body.name, r.body.rev], [200, 'personal', '개인', 2]);
+  const line = b.lines().at(-1);
+  assert.deepEqual([line.kind, line.choice.action, line.choice.params.kind, line.choice.params.name, line.trigger.kind, line.situation.gauge.cls], ['human', 'declare', 'personal', textParam('개인'), 'partition', 'scope']);
+  assert.deepEqual(code(await b.call('page', 'PUT', `/api/autopilot/partitions/${b.partition}`, { kind: 'home', rev: 2 })), [400, 'bad_partition_kind']);
+  assert.deepEqual(code(await b.call('page', 'PUT', `/api/autopilot/partitions/${b.partition}`, { name: 'x'.repeat(41), kind: 'work', rev: 2 })), [400, 'bad_partition_name']);
+  assert.deepEqual(code(await b.call('page', 'POST', `/api/autopilot/partitions/${b.partition}/confirm`, { rev: 2 })), [409, 'nothing_to_confirm']);
+  assert.deepEqual(code(await b.call('page', 'PUT', '/api/autopilot/partitions/ffffffff', { kind: 'work', rev: 1 })), [404, 'unknown_partition']);
+});
+
+test('autopilot: the journal is read a page at a time from the newest, with a tally of people\'s decisions in its window and no text a person wrote (S38, CLAUDE.md rule 7)', async (t) => {
+  const b = await boot(t);
+  await b.call('page', 'POST', '/api/autopilot/off', {});
+  await b.call('page', 'POST', '/api/autopilot/off', {});
+  const r = await b.call('page', 'GET', `/api/autopilot/journal?partition=${b.partition}&limit=1&hours=6`);
+  assert.deepEqual([r.status, r.body.partition, r.body.lines.length, r.body.more, r.body.tally.byAction, r.body.tally.gauge], [200, b.partition, 1, true, { off: 2 }, 2]);
+  assert.deepEqual(code(await b.call('page', 'GET', '/api/autopilot/journal?partition=ffffffff')), [404, 'unknown_partition']);
+  assert.deepEqual(code(await b.call('page', 'GET', '/api/autopilot/journal')), [404, 'unknown_partition']);
+});
+
+test('autopilot: the journal pages back by seq (before), keeps people\'s lines alone with who=human, and its tally counts the hours asked, 1–168, 24 by default', async (t) => {
+  const b = await boot(t);
+  await b.call('page', 'POST', '/api/autopilot/off', {});
+  await b.call('page', 'PUT', `/api/autopilot/partitions/${b.partition}`, { name: '개인', kind: 'personal', rev: 2 });
+  // A line by the tower, as a broken chain's lowering would leave one: not a person's.
+  b.pilot.journals.get(b.partition).append(lineBody({ kind: 'gauge', partition: b.partition, actor: { kind: 'tower' }, choice: { action: 'lower', params: {} } }));
+  const get = async (q) => (await b.call('page', 'GET', `/api/autopilot/journal?partition=${b.partition}${q}`)).body;
+  assert.deepEqual((await get('')).lines.map((l) => [l.seq, l.actor.kind, l.choice.action]), [[3, 'tower', 'lower'], [2, 'human', 'declare'], [1, 'human', 'off']]);
+  assert.deepEqual((await get('&who=human')).lines.map((l) => l.seq), [2, 1]);
+  const back = await get('&before=3&limit=1');
+  assert.deepEqual([back.lines.map((l) => l.seq), back.more], [[2], true]);
+  assert.deepEqual([(await get('&before=2')).lines.map((l) => l.seq), (await get('&before=2')).more], [[1], false]);
+  // Seven hours on: the lines are still there, but six hours count none of them, and the day (the default) counts all.
+  b.clock.t += 7 * HOUR;
+  const six = await get('&hours=6');
+  assert.deepEqual([six.lines.length, six.tally.lines, six.tally.human, six.tally.byAction], [3, 0, 0, {}]);
+  const day = await get('');
+  assert.deepEqual([day.tally.lines, day.tally.human, day.tally.byAction, day.tally.gauge], [3, 2, { off: 1, declare: 1 }, 2]);
+  assert.deepEqual([(await get('&hours=0')).tally.lines, (await get('&hours=x')).tally.lines, (await get('&hours=0.5')).tally.lines], [3, 3, 0], 'no hours is the day; half an hour is one');
+  // Past the week the window is the week: lines eight days old are counted by no number of hours.
+  b.clock.t += 8 * 24 * HOUR;
+  assert.equal((await get('&hours=100000')).tally.lines, 0);
+});
+
+test('autopilot: the journal route reads the account\'s one journal — the one the tower opened — once a request: the page and the tally come from the same lines', async (t) => {
+  const b = await boot(t);
+  await b.call('page', 'POST', '/api/autopilot/off', {});
+  const journal = b.pilot.journals.get(b.partition);
+  const reads = [];
+  for (const m of ['lines', 'page', 'recent']) {
+    const real = journal[m].bind(journal);
+    journal[m] = (...a) => { reads.push(m); return real(...a); };
+  }
+  const r = await b.call('page', 'GET', `/api/autopilot/journal?partition=${b.partition}`);
+  assert.deepEqual([r.status, r.body.lines.length, r.body.tally.lines, reads], [200, 1, 1, ['lines']]);
+});
+
+test('autopilot: every code the desk refuses with is a coded refusal of the routes, worded for the page (CLAUDE.md rule 10)', () => {
+  const desk = fs.readFileSync(path.join(HERE, '..', '..', 'src', 'store', 'pilotdesk.js'), 'utf8');
+  const routes = fs.readFileSync(path.join(HERE, '..', '..', 'src', 'server', 'routes', 'pilot.js'), 'utf8');
+  const thrown = [...new Set([...desk.matchAll(/new PilotError\('([a-z_]+)'/g)].map((m) => m[1]))].sort();
+  assert.deepEqual(thrown, ['bad_gauge', 'bad_partition_kind', 'bad_partition_name', 'level_locked', 'nothing_to_confirm', 'stale', 'unknown_partition']);
+  assert.deepEqual(thrown.filter((c) => !routes.includes(`code: '${c}'`)), []);
+});
+
+test('noteHuman: a person\'s line in the account the session is in — the door\'s name, whether a person watches as the tower knows it, the account\'s level — and the session in impact (D113)', async (t) => {
+  const b = await boot(t);
+  const ctx = (over = {}) => ({ pilot: b.pilot, policy: () => b.state.config(), index: b.index, desk: b.desk, actor: { kind: 'terminal', id: 'c1', label: 'WT pane 2' }, log: () => {}, ...over });
+  const line = noteHuman(ctx(), { sessionId: b.id, trigger: { kind: 'approval', ref: 'a1' }, action: 'allow', params: { tool: 'Bash' }, facts: { waitedMs: 1200, watching: true }, cls: 'irreversible' });
+  assert.deepEqual(
+    [line.partition, line.kind, line.actor, line.trigger, line.situation, line.choice, line.impact, line.seen],
+    [b.partition, 'human', { kind: 'human', label: 'WT pane 2', runtime: null }, { kind: 'approval', sessionId: b.id, ref: 'a1' },
+      { refs: ['a1'], facts: { waitedMs: 1200, watching: false }, gauge: { level: 0, cls: 'irreversible' } }, { action: 'allow', params: { tool: 'Bash' } },
+      { reversible: false, sessions: [b.id], spend: null }, { recommendation: false, followed: null }],
+  );
+  assert.equal(b.lines().at(-1).h, line.h, 'the line as written');
+  b.desk.markWatching();
+  const watched = noteHuman(ctx({ actor: { kind: 'console' } }), { sessionId: b.id, trigger: { kind: 'stop' }, action: 'stop', cls: 'reversible' });
+  assert.deepEqual([watched.situation.facts.watching, watched.actor.label, watched.impact.reversible, watched.situation.refs], [true, 'console', true, []]);
+  assert.equal(noteHuman(ctx({ actor: null }), { partition: b.partition, trigger: { kind: 'gauge' }, action: 'off', cls: 'scope' }).actor.label, null);
+});
+
+test('noteHuman: a line with no trigger is still a line; none where the session is in no account or unknown, the autopilot is off or absent — and it never throws', async (t) => {
+  const b = await boot(t);
+  const ctx = (over = {}) => ({ pilot: b.pilot, policy: () => b.state.config(), index: b.index, desk: b.desk, actor: { kind: 'page', id: 'page', label: 'page' }, log: () => {}, ...over });
+  const bare = noteHuman(ctx(), { partition: b.partition, action: 'off', cls: 'scope' });
+  assert.deepEqual([bare.trigger, bare.situation.refs, bare.impact.sessions, bare.impact.reversible], [{ kind: null, sessionId: null, ref: null }, [], [], false]);
+  const before = b.lines().length;
+  assert.equal(noteHuman(ctx(), { sessionId: 'nobody', trigger: { kind: 'stop' }, action: 'stop', cls: 'reversible' }), null, 'a session the tower does not know is in no account');
+  assert.equal(noteHuman(ctx({ pilot: null }), { partition: b.partition, action: 'off', cls: 'scope' }), null, 'no autopilot');
+  assert.equal(noteHuman(ctx({ policy: () => ({ pilot: { enabled: false } }) }), { partition: b.partition, action: 'off', cls: 'scope' }), null, 'the policy off');
+  assert.equal(noteHuman(ctx({ policy: () => { throw new Error('unreadable'); } }), { partition: b.partition, action: 'off', cls: 'scope' }), null, 'a policy that cannot be read stands for nothing');
+  assert.equal(noteHuman(ctx(), { partition: 'ffffffff', action: 'off', cls: 'scope' }), null, 'an account the tower does not have');
+  const logged = [];
+  assert.equal(noteHuman(ctx({ log: (...a) => logged.push(a.join(' ')) }), { partition: b.partition, kind: 'nonsense', action: 'off', cls: 'scope' }), null, 'a kind the journal does not have');
+  assert.equal(noteHuman(ctx(), { partition: b.partition, trigger: null, action: 'off', cls: 'scope' }), null, 'a trigger that is no object');
+  assert.equal(logged.length, 1, 'what the code got wrong is said, not thrown');
+  assert.equal(b.lines().length, before, 'none of them wrote a line');
+
+  const other = await boot(t, { pilotRoots: [tmpDir('centaur-claude-')] });
+  const none = { pilot: other.pilot, policy: () => other.state.config(), index: other.index, desk: other.desk, actor: { kind: 'page', label: 'page' }, log: () => {} };
+  assert.equal(noteHuman(none, { sessionId: other.id, trigger: { kind: 'stop' }, action: 'stop', cls: 'reversible' }), null, 'the session\'s folder is no account');
+  assert.deepEqual(other.pilot.desk.partitions().map((p) => other.pilot.journals.get(p.id).recent().length), [0]);
+});

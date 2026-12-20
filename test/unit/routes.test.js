@@ -212,6 +212,17 @@ test('presence, policy ack and the north star are routes for people, with their 
   });
 });
 
+test('the autopilot\'s human routes: their scope, the people who may call them, and whether beyond loopback (D112)', async () => {
+  const table = Object.fromEntries((await loadRoutes(ROUTES_DIR)).filter((r) => r.name.startsWith('autopilot.')).map((r) => [`${r.method} ${r.path}`, [r.name, r.scope, [...r.actors].sort().join(','), r.remote]]));
+  assert.deepEqual(table, {
+    'POST /api/autopilot/off': ['autopilot.off', 'act', 'console,page,terminal', true],
+    'PUT /api/autopilot/gauge': ['autopilot.gauge', 'admin', 'console,page,terminal', false],
+    'PUT /api/autopilot/partitions/:pid': ['autopilot.declare', 'admin', 'console,page,terminal', false],
+    'POST /api/autopilot/partitions/:pid/confirm': ['autopilot.confirm', 'admin', 'console,page,terminal', false],
+    'GET /api/autopilot/journal': ['autopilot.journal', 'read-sensitive', 'console,page,terminal', true],
+  });
+});
+
 test('every code a refusal of the tower carries is worded in Korean and in English (CLAUDE.md rule 10)', async () => {
   const { langKeys } = await import('../../web/js/i18n.js');
   const { ko, en } = langKeys();
