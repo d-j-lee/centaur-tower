@@ -55,11 +55,13 @@ test('originIn: undefined passes as it is; an origin it does not know is refused
 test('originIn: only the pilot actor gives the origin pilot; a person who sends it is refused as in 0.5.3, in the same words and without a code (D111)', () => {
   for (const kind of HUMANS) assert.deepEqual(refusal(() => originIn(as(kind), 'pilot')), [400, PERSON_ORIGINS, null, null], kind);
   assert.deepEqual(refusal(() => originIn(ctx, 'pilot')), [400, PERSON_ORIGINS, null, null], 'a ctx that names no actor is not the pilot');
+});
+test('originIn: the pilot actor\'s words have the origin pilot alone — left out it is pilot, any other is refused as pilot_origin: a pilot never makes its words more human (D57, D111)', () => {
   assert.equal(originIn(as('pilot'), 'pilot'), 'pilot');
-  assert.equal(originIn(as('pilot'), undefined), undefined);
-  const r = refusal(() => originIn(as('pilot'), 'robot'));
-  assert.deepEqual([r[0], r[2]], [400, null]);
-  assert.match(r[1], /^origin must be one of .*\bpilot\b/);
+  assert.equal(originIn(as('pilot'), undefined), 'pilot');
+  for (const other of ['typed', 'pool', 'memo', 'assistant', 'robot', null]) {
+    assert.deepEqual(refusal(() => originIn(as('pilot'), other)), [400, 'the origin of the pilot\'s words is pilot', 'pilot_origin', null], String(other));
+  }
 });
 test('safeId and requireSession: an unsafe id is unsafe_id in the route\'s words; an unknown session is unknown_session', () => {
   assert.equal(safeId(ctx, 'sess-1', 'be pinned'), 'sess-1');

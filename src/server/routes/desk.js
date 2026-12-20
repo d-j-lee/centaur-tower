@@ -93,9 +93,10 @@ function itemRoutes() {
       const text = itemText(ctx, body.text);
       safeId(ctx, id, 'receive directives');
       const when = whenOf(ctx, body.when, undefined);
-      originIn(ctx, body.origin);
-      // What the body did not say is the desk's default (now, typed): only what it said is passed on.
-      const opts = { ...(when === undefined ? {} : { when }), ...(body.origin === undefined ? {} : { origin: body.origin }), by: byOf(ctx) };
+      const origin = originIn(ctx, body.origin);
+      // What the body did not say is the desk's default (now, typed): only what it said is passed on. The pilot's words
+      // are the pilot's, said or not (originIn).
+      const opts = { ...(when === undefined ? {} : { when }), ...(origin === undefined ? {} : { origin }), by: byOf(ctx) };
       // Sent by waking (D93, routes/wake.js handOver): a now item only, refused before it is made — off, not ready, a
       // question the human has not confirmed (`ack`) — and handed to the session's waiter as it is made (201: claimed, via Wake).
       if (body.wake === true) {

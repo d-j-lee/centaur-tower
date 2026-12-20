@@ -1,6 +1,7 @@
 // The input checks the human routes call, and the pilot's routes call too once there are any, so that the two doors give
-// the same refusals with the same status, words and code (D111). The desk does not check what a route hands it (D31):
-// the routes do, here.
+// the same refusals with the same status, words and code (D111). The desk does not do these again: it keeps only what
+// its records must hold (the delivery times and origins it knows, a text that is not blank, its length and count
+// limits, the revision seen), and leaves to the routes who may say what and whether the session is known (D31).
 // `ctx` is the one a route is given (http.js run()); its HttpError and tooLong live inside http.js, so they come with it.
 import { WHEN } from '../store/desk.js';
 import { ORIGINS } from '../store/notes.js';
@@ -29,12 +30,18 @@ export function northStarText(ctx, value) {
 /** The origins a person may give: all the desk keeps but the pilot's, which the pilot actor alone gives (D111). */
 const PERSON_ORIGINS = Object.freeze(ORIGINS.filter((o) => o !== 'pilot'));
 /**
- * Where an item's words came from, when the body says (no surface sends another: plain words, no code). A person who
- * says pilot is refused as before the pilot was an origin, in the same words; only the pilot actor's call takes it.
+ * Where an item's words came from. A person's body may say (no surface sends another: plain words, no code), and one
+ * that says pilot is refused as before the pilot was an origin, in the same words; what it leaves out stays left out
+ * (the desk's default). The pilot actor's words are the pilot's whatever its body says: left out, pilot; anything
+ * else, pilot_origin — a pilot never makes its words more human (D57, D111).
  */
 export function originIn(ctx, value) {
-  const known = ctx.actor?.kind === 'pilot' ? ORIGINS : PERSON_ORIGINS;
-  if (value !== undefined && !known.includes(value)) throw new ctx.HttpError(400, `origin must be one of ${known.join(', ')}`);
+  if (ctx.actor?.kind === 'pilot') {
+    if (value === undefined) return 'pilot';
+    if (value !== 'pilot') throw new ctx.HttpError(400, 'the origin of the pilot\'s words is pilot', { code: 'pilot_origin' });
+    return value;
+  }
+  if (value !== undefined && !PERSON_ORIGINS.includes(value)) throw new ctx.HttpError(400, `origin must be one of ${PERSON_ORIGINS.join(', ')}`);
   return value;
 }
 /**
