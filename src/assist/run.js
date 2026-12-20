@@ -349,7 +349,8 @@ export function systemPrompt(kind, lang = 'ko') {
  */
 export function previewOf({ detail, kind, ask = '', lang = 'ko', now, policy, memos }) {
   const fence = crypto.randomBytes(6).toString('hex');
-  const asked = redact(String(ask ?? '').slice(0, ASK_MAX * 2), { emails: true });
+  // Masked whole, then cut: a value that runs across the cut is masked whole, and no piece of it is left.
+  const asked = redact(String(ask ?? ''), { emails: true }).slice(0, ASK_MAX * 2);
   const d = digestOf(detail, { now, kind, ask: asked, fence, lang: lang === 'en' ? 'en' : 'ko', include: { memos } });
   const stdin = d.text;
   const run = runValues(policy);

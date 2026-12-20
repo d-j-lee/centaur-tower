@@ -12,7 +12,7 @@ import { writeTree } from '../../src/demo/fabricate.js';
 import { State, DEFAULT_CONFIG } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
-import { digestOf, citationsOf, staleTurns, FENCE_OPEN, fenceTokens } from '../../src/core/digest.js';
+import { digestOf, citationsOf, staleTurns, FENCE_OPEN, fenceTokens, ASK_MAX } from '../../src/core/digest.js';
 import { maskedSession, maskedFleet, previewOf } from '../../src/assist/run.js';
 import { AssistLog, sessionScope } from '../../src/store/assistlog.js';
 import { buildSnapshot } from '../../src/snapshot/snapshot.js';
@@ -300,6 +300,32 @@ test('digest: a mail address in a prompt or in the ask goes as ‹email›, and 
     assert.ok(!p.stdin.includes('kim.lee@example.co.kr') && !p.stdin.includes('park@example.com'), lang);
     assert.ok(p.stdin.includes('‹email›'), lang);
     assert.equal(p.masked, 2, `${lang}: the prompt's and the ask's`);
+  }
+});
+
+test('digest: the ask is masked whole before it is cut — a mail address that runs across the cut, after a long secret, leaves no fragment (J48, D114)', () => {
+  const detail = { id: 'x', story: { turns: [{ n: 1, human: true, prompt: 'hello world', start: 0 }] } };
+  const address = 'kim.lee@example.co.kr';
+  // The ask as written is cut at twice ASK_MAX; the address starts 14 characters before that. The secret ahead of it
+  // masks to a few characters, so the masked ask is short enough that no later cut falls in the address.
+  const head = `sk_live_51H8${'a'.repeat(2400)} `;
+  const ask = `${head}${'x'.repeat(ASK_MAX * 2 - 14 - 1 - head.length)} ${address} tail`;
+  assert.equal(ask.indexOf(address), ASK_MAX * 2 - 14);
+  for (const lang of ['ko', 'en']) {
+    const p = previewOf({ detail, kind: 'brief', lang, now: NOW, policy: DEFAULT_CONFIG.assist, ask });
+    assert.ok(!/kim\.lee|example\.co/.test(p.stdin), `${lang}: ${p.stdin.slice(p.stdin.indexOf('kim.lee'), p.stdin.indexOf('kim.lee') + 20)}`);
+    assert.ok(p.stdin.includes('‹email›'), lang);
+  }
+});
+
+test('digest: the ask is masked for mail before the digest cuts it to ASK_MAX — an address across that cut leaves no fragment (J48, D114)', () => {
+  const detail = { id: 'x', story: { turns: [{ n: 1, human: true, prompt: 'hello world', start: 0 }] } };
+  // The digest keeps ASK_MAX - 1 characters of the ask: unmasked, 8 of the address would be left, which no rule reads as one.
+  const ask = `${'x'.repeat(ASK_MAX - 10)} kim.lee@example.co.kr tail`;
+  for (const lang of ['ko', 'en']) {
+    const p = previewOf({ detail, kind: 'brief', lang, now: NOW, policy: DEFAULT_CONFIG.assist, ask });
+    assert.ok(!p.stdin.includes('kim.lee@'), lang);
+    assert.ok(p.stdin.includes('‹email›'), lang);
   }
 });
 

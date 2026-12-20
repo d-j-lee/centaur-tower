@@ -163,6 +163,18 @@ test('preview: a mail address in the session, the question and a memo goes as �
   }
 });
 
+test('preview: a mail address that runs across the digest\'s cut of a prompt or a memo (400 characters) leaves no fragment — the session and the memos are masked for mail before they are cut (J48, D114)', async (t) => {
+  // The digest keeps 399 characters of each: unmasked, 14 of the address would be left, which no rule reads as one.
+  const across = (fill) => `${fill.repeat(384)} kim.lee@example.co.kr tail`;
+  const b = await boot(t, { policy: on(), sessions: [fake().prompt(across('a')).end('보냈습니다')] });
+  assert.equal((await b.call(`/api/sessions/${b.id}/memos`, { method: 'POST', body: JSON.stringify({ text: across('m') }) })).status, 201);
+  const p = await preview(b, '?kind=brief&memos=1');
+  assert.equal(p.status, 200);
+  assert.ok(p.body.stdin.includes(`${'a'.repeat(384)} ‹email›`), 'the prompt, with the address masked whole');
+  assert.ok(p.body.stdin.includes(`${'m'.repeat(384)} ‹email›`), 'the memo, with the address masked whole');
+  assert.ok(!p.body.stdin.includes('kim.lee@'));
+});
+
 test('a preview this tower did not show for this in the last ten minutes — a sha it never gave, one for the fleet, one older than ten minutes, one from before a restart — is 409 preview_unknown, not stale_preview: nothing it was shown under changed', async (t) => {
   let at = Date.now();
   const b = await boot(t, { policy: on(), clock: () => at });
