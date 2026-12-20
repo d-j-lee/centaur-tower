@@ -91,7 +91,12 @@ test('the card after the wait stays ten minutes from when it left, then goes', (
 });
 
 test('waiting requests take the card places first; a closed card takes none of them; of the cards kept after their wait the last to leave stays a card and the rest are one line (V2-1)', () => {
-  const places = (order, { live = [], waited = {}, opened = [] } = {}) => bandPlaces(order, { live: new Set(live), waited: new Map(Object.entries(waited)), opened: new Set(opened) });
+  // (`held`: the card kept for the human's focus, the next test's; none here.)
+  const places = (order, { live = [], waited = {}, opened = [] } = {}) => {
+    const { held, ...where } = bandPlaces(order, { live: new Set(live), waited: new Map(Object.entries(waited)), opened: new Set(opened) });
+    assert.equal(held, null);
+    return where;
+  };
   // The verifier's scene: five cards kept after their wait, then a new request. It is a card; one closed card stays.
   assert.deepEqual(places(['c1', 'c2', 'c3', 'c4', 'c5', 'n'], { live: ['n'], waited: { c1: 5, c2: 5, c3: 5, c4: 5, c5: 5 } }),
     { asCard: ['c5', 'n'], asRow: [], folded: ['c1', 'c2', 'c3', 'c4'] }, 'left in the same drawing: the last of them to come stays');
@@ -112,6 +117,26 @@ test('waiting requests take the card places first; a closed card takes none of t
   // One closed card alone is a card, with no line.
   assert.deepEqual(places(['c1'], { waited: { c1: 1 } }), { asCard: ['c1'], asRow: [], folded: [] });
   assert.deepEqual(places([]), { asCard: [], asRow: [], folded: [] });
+});
+
+test('a closed card the human\'s focus is in does not fold when another wait runs out, and says it was kept for the focus (C4)', () => {
+  const places = (order, { live = [], waited = {}, opened = [], focused = null } = {}) => bandPlaces(order, { live: new Set(live), waited: new Map(Object.entries(waited)), opened: new Set(opened), focused });
+  // The verifier's scene: closed A, live L, live B. The human tabs into A's Close, then B's wait runs out: B left last, but A
+  // holds the focus and stays a card where it is, so that the focus does not jump into L. Without the focus there A folds.
+  assert.deepEqual(places(['A', 'L', 'B'], { live: ['L'], waited: { A: 1, B: 2 }, focused: 'A' }), { asCard: ['A', 'L', 'B'], asRow: [], folded: [], held: 'A' });
+  assert.deepEqual(places(['A', 'L', 'B'], { live: ['L'], waited: { A: 1, B: 2 } }), { asCard: ['L', 'B'], asRow: [], folded: ['A'], held: null });
+  // Only the card the focus is in: the others fold as before, and the last to leave stays as before.
+  assert.deepEqual(places(['c1', 'c2', 'c3', 'n'], { live: ['n'], waited: { c1: 1, c2: 2, c3: 3 }, focused: 'c1' }), { asCard: ['c1', 'c3', 'n'], asRow: [], folded: ['c2'], held: 'c1' });
+  // A card that stays a card anyway is not held for the focus: the last to leave, one the human unfolded, one still asked about.
+  assert.equal(places(['c1', 'c2', 'n'], { live: ['n'], waited: { c1: 1, c2: 2 }, focused: 'c2' }).held, null);
+  assert.equal(places(['c1', 'c2', 'n'], { live: ['n'], waited: { c1: 1, c2: 2 }, opened: ['c1'], focused: 'c1' }).held, null);
+  assert.equal(places(['h', 'c2', 'n'], { live: ['n'], waited: { c2: 2 }, focused: 'h' }).held, null);
+  // The focus in a waiting request's card changes nothing: places are the order's, and the focus does not open a row.
+  const seven = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  assert.deepEqual(places([...seven, 'c1', 'c2'], { live: seven, waited: { c1: 1, c2: 2 }, focused: 'g' }), { asCard: ['a', 'b', 'c', 'd', 'e', 'c2'], asRow: ['f', 'g'], folded: ['c1'], held: null });
+  assert.deepEqual(places([...seven, 'c1', 'c2'], { live: seven, waited: { c1: 1, c2: 2 }, focused: 'a' }).folded, ['c1']);
+  // A focus on nothing in the band, or none: as before.
+  assert.deepEqual(places(['c1', 'c2'], { waited: { c1: 1, c2: 2 }, focused: 'gone' }), { asCard: ['c2'], asRow: [], folded: ['c1'], held: null });
 });
 
 test('the line of closed cards says how many (ko, en)', () => {
