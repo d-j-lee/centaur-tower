@@ -318,18 +318,26 @@ export class PilotDesk {
 
   /**
    * Lowers an account where the facts say so (selfLowering's rows; this version knows the account's own): its level is
-   * the lower of the two, what it held below that level stays, set by the tower for the row's reason. The revision
-   * stays: no person changed anything.
+   * the lower of the two, what it held below that level stays, set by the tower for the row's reason. A row that would
+   * leave the gauge as it is (the same level, by the tower for the same reason) changes nothing, not even its time, and
+   * only a change is written: it may be called at every beat. The revision stays: no person changed anything.
    * @param {string} id @param {{scope:string, key:string|null, level:number, why:string}[]} rows
    */
   applyLowering(id, rows) {
     const p = known(this, id);
+    let changed = false;
     for (const row of Array.isArray(rows) ? rows : []) {
       if (row?.scope !== 'partition' || !LEVELS.includes(row.level)) continue;
       const level = Math.min(p.gauge.level, row.level);
-      p.gauge = { ...p.gauge, level, lower: below(p.gauge.lower, level), sessions: below(p.gauge.sessions, level), by: 'tower', why: row.why, at: this.clock() };
+      const lower = below(p.gauge.lower, level);
+      const sessions = below(p.gauge.sessions, level);
+      const same = level === p.gauge.level && p.gauge.by === 'tower' && p.gauge.why === row.why
+        && Object.keys(lower).length === Object.keys(p.gauge.lower).length && Object.keys(sessions).length === Object.keys(p.gauge.sessions).length;
+      if (same) continue;
+      p.gauge = { ...p.gauge, level, lower, sessions, by: 'tower', why: row.why, at: this.clock() };
+      changed = true;
     }
-    this.persist(id);
+    if (changed) this.persist(id);
     return copyGauge(p.gauge);
   }
 }

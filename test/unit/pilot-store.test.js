@@ -60,7 +60,7 @@ const ON = () => ({ ...DEFAULT_CONFIG, pilot: { enabled: true } });
 const OFF = () => DEFAULT_CONFIG;
 const refused = (code) => (err) => err instanceof PilotError && err.code === code;
 const desk = (o = {}) => { const state = o.state ?? new State(tmpDir('centaur-home-')); const root = o.root ?? tmpDir('centaur-claude-'); return { state, root, id: partitionId(root, { win: WIN }), make: (more = {}) => new PilotDesk({ state, roots: [root], clock: () => T0, policy: ON, ...more }) }; };
-const DISK = (root) => ({ v: 1, root, name: '개인', declared: 'personal', gauge: { level: 3, lower: {}, sessions: {}, rest: null, by: 'human', at: 1, why: 'set' }, rev: 9, directions: { all: { text: 'P3의 필드' } } });
+const DISK = (root) => ({ v: 1, root, name: '개인', declared: 'personal', gauge: { level: 3, lower: {}, sessions: {}, rest: null, by: 'human', at: 1, why: 'set' }, rev: 9, directions: { all: { text: '뒤 판의 필드' } } });
 /** A person's line on an approval, as the routes write one. */
 const approvalLine = (partition, action) => lineBody({ kind: 'human', partition, actor: { kind: 'human', label: 'page', runtime: null }, trigger: { kind: 'approval', sessionId: 's1', ref: 'a' },
   situation: { refs: [], facts: {}, gauge: { level: 0, cls: 'irreversible' } }, choice: { action, params: {} }, impact: { reversible: false, sessions: ['s1'], spend: null } });
@@ -91,7 +91,7 @@ test('pilotdesk: nothing is written before takeOwnership, nothing read-only, not
   assert.equal(fs.existsSync(path.join(fresh.state.home, 'pilot')), false, 'off: no new file');
   const d = make(); d.takeOwnership();
   const written = state.readPilot(id, 'state');
-  assert.deepEqual([written.gauge.level, written.gauge.why, written.directions, written.name, written.declared], [0, 'restart', { all: { text: 'P3의 필드' } }, '개인', 'personal']);
+  assert.deepEqual([written.gauge.level, written.gauge.why, written.directions, written.name, written.declared], [0, 'restart', { all: { text: '뒤 판의 필드' } }, '개인', 'personal']);
 });
 
 test('pilotdesk: off puts every account at AP 0 by a person, at once, with no confirmation, and says which', () => {
@@ -232,6 +232,49 @@ test('pilotdesk: what it hands out is a copy — a screen that changes an accoun
   const meet = new PilotDesk({ state, roots: [a, b], clock: () => T0, policy: ON, hash: () => 'e'.repeat(64) });
   meet.collisions()[0][1] = 'elsewhere';
   assert.deepEqual(meet.collisions(), [[a, b]]);
+});
+
+test('pilotdesk: the policy is read at every write and every status, not once — off, nothing is written even after takeOwnership; turned on, the next change is written; off again, nothing more', () => {
+  const { state, id, make } = desk();
+  let on = false;
+  const d = make({ policy: () => ({ ...DEFAULT_CONFIG, pilot: { enabled: on } }) });
+  d.takeOwnership();
+  assert.equal(fs.existsSync(path.join(state.home, 'pilot')), false, 'off at takeOwnership: no folder');
+  on = true;
+  d.setGauge(id, { ...restartGauge(T0), why: 'set' }, { rev: 1 });
+  assert.deepEqual([state.readPilot(id, 'state').rev, d.status({ now: T0 }).enabled], [2, true]);
+  on = false;
+  d.declare(id, { kind: 'personal', rev: 2 });
+  const disk = state.readPilot(id, 'state');
+  assert.deepEqual([disk.rev, disk.declared, d.partitions()[0].rev, d.status({ now: T0 }).enabled], [2, null, 3, false]);
+});
+
+test('pilotdesk: a lowering that changes nothing writes nothing — no row, or the same row again — and one that changes the gauge is written', () => {
+  const { state, id, make } = desk();
+  const d = make();
+  d.takeOwnership();
+  const file = path.join(state.pilotDir(id), 'state.json');
+  fs.rmSync(file);
+  assert.deepEqual(d.applyLowering(id, []), restartGauge(T0));
+  assert.equal(fs.existsSync(file), false, 'no row: nothing written');
+  const chain = selfLowering({ chainBroken: true });
+  d.applyLowering(id, chain);
+  assert.deepEqual([state.readPilot(id, 'state').gauge.why, state.readPilot(id, 'state').rev], ['chain', 1]);
+  fs.rmSync(file);
+  d.applyLowering(id, chain);
+  d.applyLowering(id, [{ scope: 'session', key: 's1', level: 0, why: 'unsafe' }]);
+  assert.equal(fs.existsSync(file), false, 'the same row again, or a row of a scope this version does not lower: nothing written');
+});
+
+test('pilotdesk: AP 4 is refused by itself, not only as a raise — a gauge already at AP 4 asking to stay there, or to hold a kind below it, is refused', () => {
+  const { id, make } = desk();
+  const d = make();
+  const at4 = { level: 4, lower: {}, sessions: {}, rest: null, by: 'human', at: T0, why: 'set' };
+  d.parts.get(id).gauge = { ...at4 };
+  assert.throws(() => d.setGauge(id, { ...at4 }, { rev: 1 }), refused('level_locked'));
+  assert.throws(() => d.setGauge(id, { ...at4, lower: { steer: 1 } }, { rev: 1 }), refused('level_locked'));
+  const down = d.setGauge(id, { ...at4, level: 0 }, { rev: 1 });
+  assert.deepEqual([down.level, d.partitions()[0].rev], [0, 2], 'going down from it goes');
 });
 
 test('pilotdesk: a level written in the policy is read by nobody — every account starts at AP 0 whatever pilot.level says', () => {
