@@ -3,7 +3,7 @@
 // where a subagent's id is taken from the text of its result (X2); and in what the model keeps without
 // cutting it through the mask: the hook's last event, the project and the transcript's path, the keys of
 // the agents map, and a token glued to a name by "_" (X3). The core takes its clock from its caller (X4), and the
-// autopilot's core takes nothing from the platform or from outside src/core (X4b).
+// autopilot's core takes nothing from the platform or from outside src/core (rule 3).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -454,14 +454,14 @@ function strayLoads(file, src) {
   return out;
 }
 
-test('X4b: the autopilot\'s core modules load nothing but a relative path inside src/core — no node: module, no bare name, no load at run time (rule 3)', () => {
+test('the autopilot\'s core: its modules load nothing but a relative path inside src/core — no node: module, no bare name, no load at run time (rule 3)', () => {
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : e.name.endsWith('.js') ? [path.join(dir, e.name)] : []));
   const files = [...walk(path.join(CORE, 'pilot')), path.join(CORE, 'partition.js')];
   assert.ok(files.some((f) => f.endsWith(path.join('pilot', 'record.js'))), 'the walk reaches src/core/pilot/record.js');
   for (const file of files) assert.deepEqual(strayLoads(file, fs.readFileSync(file, 'utf8')), []);
 });
 
-test('X4b: the check refuses every way a module loads another that it may not, and passes a relative path inside src/core', () => {
+test('the autopilot\'s core: the check refuses every way a module loads another that it may not, and passes a relative path inside src/core', () => {
   const file = path.join(CORE, 'pilot', 'example.js');
   for (const src of [
     "import { createHash } from 'crypto';",

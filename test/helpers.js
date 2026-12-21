@@ -37,6 +37,13 @@ export function load(fakeSession, extraLines = []) {
  */
 export function growth(large, small, run, { ceilingMs = 5000, noiseMs = 40, slack = 3, now = () => performance.now() } = {}) {
   const time = (input, times = 1) => { const t0 = now(); for (let i = 0; i < times; i += 1) run(input); return now() - t0; };
+  // The first runs of a function in a fresh process are not yet its compiled code. Timed from the start, the large size
+  // first, the small runs after it could stay three times slower than their later ones in some processes, and
+  // quadratic work read as 21–24x against a limit of 24x. So the work runs once at the small size and then once at the
+  // large one, untimed, before the first timing. A warm-up the other way round, the large size first, left the small
+  // runs as slow as before.
+  run(small);
+  run(large);
   let largeMs = time(large);
   // Fast enough that a ratio would be timer noise: nothing super-linear hides in a few milliseconds at this size.
   if (largeMs < noiseMs) return { ok: true, largeMs, smallMs: 0, detail: `${Math.round(largeMs)} ms` };
