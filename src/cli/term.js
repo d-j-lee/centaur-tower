@@ -2,16 +2,17 @@
 // what it prints: a colour, a cursor move that draws over the lines above, a window title, a write to the
 // clipboard. So no control character from it reaches the terminal as itself: each is shown by its code
 // point, ⟨U+001B⟩. So are the characters that change the order in which the text around them is drawn
-// and those that end a paragraph, as the web interface shows them (D26).
+// and those that end a paragraph, as the web interface shows them (D26), and the tag characters, which the
+// terminals draw as nothing: words spelled in them would reach the screen unseen.
 
 // Built from code points: these characters cannot stand in the source as themselves, and an editor or a
 // tool may turn an escape for them into the character on the way.
 const cp = (...codes) => String.fromCodePoint(...codes);
 const span = (from, to) => `${cp(from)}-${cp(to)}`;
-// C0 except the tab, DEL and C1; the direction controls; the line and paragraph separators.
-const CONTROL_CLASS = `${span(0x00, 0x08)}${span(0x0a, 0x1f)}${span(0x7f, 0x9f)}${cp(0x061c, 0x200e, 0x200f)}${span(0x202a, 0x202e)}${span(0x2066, 0x2069)}${cp(0x2028, 0x2029)}`;
-const CONTROL = new RegExp(`[${CONTROL_CLASS}]`, 'g');
-const IS_CONTROL = new RegExp(`^[${CONTROL_CLASS}]$`);
+// C0 except the tab, DEL and C1; the direction controls; the line and paragraph separators; the tag characters.
+const CONTROL_CLASS = `${span(0x00, 0x08)}${span(0x0a, 0x1f)}${span(0x7f, 0x9f)}${cp(0x061c, 0x200e, 0x200f)}${span(0x202a, 0x202e)}${span(0x2066, 0x2069)}${cp(0x2028, 0x2029)}${span(0xe0000, 0xe007f)}`;
+const CONTROL = new RegExp(`[${CONTROL_CLASS}]`, 'gu');
+const IS_CONTROL = new RegExp(`^[${CONTROL_CLASS}]$`, 'u');
 const codePoint = (c) => `⟨U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}⟩`;
 
 /** Text that is safe to print: a tab becomes a space, every other control character its code point. */
@@ -185,8 +186,9 @@ const STEADY = new RegExp(`^[${[
   [0x1fa90, 0x1fa95], [0x20000, 0x2a6df], [0x2a700, 0x2b81d], [0x2b820, 0x2cead], [0x2ceb0, 0x2ebe0], [0x2ebf0, 0x2ee5d], [0x2f800, 0x2fa1d],
   [0x30000, 0x3134a], [0x31350, 0x33479]
 ].map(([a, b]) => span(a, b)).join('')}]$`, 'u');
-// Not drawn in steady text: they only change how the character before them is drawn, or are not drawn at all.
-const SILENT = new RegExp(`[\\p{M}${span(0x200b, 0x200d)}${cp(0x2060, 0xfeff)}${span(0x1f3fb, 0x1f3ff)}${span(0xe0020, 0xe007f)}]`, 'u');
+// Not drawn in steady text: they only change how the character before them is drawn, or are not drawn at all. Not
+// the tag characters: what they spell is shown by code point, as safe() shows it.
+const SILENT = new RegExp(`[\\p{M}${span(0x200b, 0x200d)}${cp(0x2060, 0xfeff)}${span(0x1f3fb, 0x1f3ff)}]`, 'u');
 const RI_A = 0x1f1e6;
 
 /**
@@ -194,7 +196,8 @@ const RI_A = 0x1f1e6;
  * it, is known in every terminal: what screen.js draws under the stream and climbs back over. Composed first
  * (NFC: NFD Hangul and accented letters become one character); a tab becomes a space; a flag's letters stand
  * for it (🇰🇷 → KR); marks, joiners, selectors and skin tones are left out (⚠️ → ⚠, 👨‍👩‍👧 → 👨👩👧); every other
- * character is shown by its code point, as safe() shows a control character. steady(steady(t)) === steady(t).
+ * character is shown by its code point, as safe() shows a control character — a tag character too, so a flag
+ * spelled with them keeps its letters as marks (🏴 then ⟨U+E0067⟩…). steady(steady(t)) === steady(t).
  */
 export function steady(text) {
   let out = '';
