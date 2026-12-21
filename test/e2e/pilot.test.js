@@ -20,7 +20,7 @@ import { PilotJournal } from '../../src/store/pilotjournal.js';
 import { partitionId } from '../../src/core/partition.js';
 import { lineBody, textParam } from '../../src/core/pilot/record.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
-import { ko as pilotKo } from '../../web/js/strings/pilot.js';
+import { ko as pilotKo, en as pilotEn } from '../../web/js/strings/pilot.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser, passOn } from './browser.js';
 
@@ -138,6 +138,20 @@ const head = (page) => page.evaluate(() => {
   };
 });
 
+/**
+ * The chip as Chromium hands it to a screen reader (its accessibility tree, over CDP, as test/e2e/density.test.js asks
+ * it): its accessible name and what is read after it, its description.
+ */
+async function chipAx(page) {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.top .ap-chip' });
+    const { nodes } = await cdp.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+    return { name: nodes[0]?.name?.value ?? null, description: nodes[0]?.description?.value ?? null };
+  } finally { await cdp.detach(); }
+}
+
 /** The account band's groups on its line (as test/e2e/view.test.js reads them). */
 const bandGroups = (page) => page.evaluate(() => {
   const band = document.querySelector('.top .account-band');
@@ -184,7 +198,7 @@ test('policy off: the head draws no autopilot chip, and is as it is with no poli
   assert.deepEqual(seen.problems, []);
 });
 
-test('policy on: the chip, right after the brand, says AP 0 — its level\'s name read out and in its title — and AP 0 끔 only from the width the page gives that name, at 390, 560, 980, 1200, 1280×601, 1366×633, 1536×737, 1600×900, 1920 and either side of that width; the brand\'s second word gives it its room at every width, read out and not drawn; the head stays one line and grows no row, the queue moves only with the head, and the account band keeps its groups at 1280, 1366, 1600 and that width — with a stop that lifts on another day too — in Korean and English (D80)', { timeout: 300_000 }, async (t) => {
+test('policy on: the chip, right after the brand, says AP 0 — its level\'s name read out once, the tip read after it and not the level again, and where the name is not drawn, in its title for a pointer — and AP 0 끔 only from the width the page gives that name, at 390, 560, 980, 1200, 1280×601, 1366×633, 1536×737, 1600×900, 1920 and either side of that width; the brand\'s second word gives it its room at every width, read out and not drawn; the head stays one line and grows no row, the queue moves only with the head, and the account band keeps its groups at 1280, 1366, 1600 and that width — with a stop that lifts on another day too — in Korean and English (D80)', { timeout: 300_000 }, async (t) => {
   const app = await start(t);
   const sizes = [[390, 800], [560, 800], [980, 800], [1200, 800], [1280, 601], [1366, 633], [1536, 737], [1600, 900], [1920, 1080], [WORD_PX - 1, 1260], [WORD_PX, 1260]];
   const { page, seen } = await open(t, app);
@@ -234,7 +248,11 @@ test('policy on: the chip, right after the brand, says AP 0 — its level\'s nam
     const at = `${w}×${h}: ${JSON.stringify({ on, off: { height: off[w].height, items: off[w].items, queue: off[w].queue } })}`;
     if (!on.chip) { wrong.push(`a chip: ${at}`); continue; }
     if (on.chip.text !== (w >= WORD_PX ? 'AP 0 끔' : 'AP 0')) wrong.push(`its words: ${at}`);
-    if (!on.chip.title.startsWith('AP 0 끔 · ')) wrong.push(`its level's name in its title: ${at}`);
+    // The title carries what is not drawn: the level's name where the chip has no room for it, and the tip. Read out, the
+    // name carries the level and the description the tip alone: the level is heard once.
+    if (on.chip.title !== (w >= WORD_PX ? pilotKo['ap.chip.tip'] : `끔 · ${pilotKo['ap.chip.tip']}`)) wrong.push(`its title, what is not drawn and the tip: ${at}`);
+    const ax = await chipAx(page);
+    if (ax.name !== 'AP 0 끔' || ax.description !== pilotKo['ap.chip.tip']) wrong.push(`read out, the level once and then the tip: ${at} ${JSON.stringify(ax)}`);
     if (!on.chip.next || on.chip.between.length || on.chip.gap < 0) wrong.push(`right after the brand: ${at}`);
     // Read out whole, both: the brand as "Centaur Tower" with its second word not drawn, the chip with its level's name.
     if (on.brand.word || JSON.stringify(await names(page)) !== '[1,1]') wrong.push(`the brand's second word read out and not drawn, the chip's level read out: ${at} ${JSON.stringify(await names(page))}`);
@@ -257,6 +275,19 @@ test('policy on: the chip, right after the brand, says AP 0 — its level\'s nam
     }
     assert.deepEqual(b.seen.problems, [], b.what);
   }
+  // In English, the same: below the width, AP 0 drawn and Off in the title; from it, AP 0 Off drawn and the tip alone.
+  const en = await open(t, app, { locale: 'en-US', ready: '.top .ap-chip' });
+  for (const [w, h] of [[1366, 633], [WORD_PX - 1, 1260], [WORD_PX, 1260]]) {
+    await resize(en.page, w, h);
+    const on = await head(en.page);
+    const ax = await chipAx(en.page);
+    const at = `en ${w}×${h}: ${JSON.stringify({ chip: on.chip, ax })}`;
+    if (on.chip?.text !== (w >= WORD_PX ? 'AP 0 Off' : 'AP 0')) wrong.push(`its words: ${at}`);
+    if (on.chip?.title !== (w >= WORD_PX ? pilotEn['ap.chip.tip'] : `Off · ${pilotEn['ap.chip.tip']}`)) wrong.push(`its title, what is not drawn and the tip: ${at}`);
+    if (ax.name !== 'AP 0 Off' || ax.description !== pilotEn['ap.chip.tip']) wrong.push(`read out, the level once and then the tip: ${at}`);
+    if (await en.page.locator('.top').getByRole('button', { name: 'AP 0 Off', exact: true }).count() !== 1) wrong.push(`the chip found by its name: ${at}`);
+  }
+  assert.deepEqual(en.seen.problems, []);
   assert.deepEqual(wrong, []);
   // Open, the popover stays inside the window: under the chip where there is room, from the head's edges at 390.
   for (const [w, h] of [[390, 800], [1366, 633]]) {

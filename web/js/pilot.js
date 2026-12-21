@@ -210,13 +210,17 @@ export function PilotChip({ status, wide = false, offline = false, onOff, onDecl
   // The sheet takes the popover's place; the focus is on the chip as it opens, so that it goes back there as it closes.
   const toSheet = (opens, part) => { btn.current?.focus(); setOpen(false); opens(part); };
   const [style = '', text = ''] = pilotWords(status, { wide })[0] ?? [];
-  // What the widest chip says (a level's name after it), and what of that this one does not draw: read out, and titled.
+  // What the widest chip says (a level's name after it), and what of that this one does not draw: read out, and in the
+  // title for a pointer. The title is what is not drawn and the tip; read out, the name carries the level and the
+  // description is the tip alone (aria-describedby, which a title never overrides), so the level is heard once.
   const full = pilotWords(status, { wide: true })[0]?.[1] ?? text;
   const unsaid = full.startsWith(text) ? full.slice(text.length) : '';
+  const tip = t('ap.chip.tip');
   const now = new Set(Array.isArray(status.levels) ? status.levels : []);
   const parts = Array.isArray(status.parts) ? status.parts : [];
   return html`<div class="ap" ref=${box}>
-    <button ref=${btn} class=${cx('ap-chip', style && `is-${style}`, boxed && 'ap-boxed')} aria-haspopup="dialog" aria-expanded=${open ? 'true' : 'false'} title=${`${full} · ${t('ap.chip.tip')}`} onClick=${toggle}>${text}${unsaid && html`<span class="sr">${unsaid}</span>`}</button>
+    <button ref=${btn} class=${cx('ap-chip', style && `is-${style}`, boxed && 'ap-boxed')} aria-haspopup="dialog" aria-expanded=${open ? 'true' : 'false'} aria-describedby="ap-chip-tip" title=${unsaid.trim() ? `${unsaid.trim()} · ${tip}` : tip} onClick=${toggle}>${text}${unsaid && html`<span class="sr">${unsaid}</span>`}</button>
+    <span id="ap-chip-tip" hidden>${tip}</span>
     ${open && html`<div class="ap-menu" role="dialog" aria-label=${t('ap.h')}>
       <h2>${t('ap.h')}</h2>
       <ol class="ap-levels">${LEVELS.map((n) => html`<li key=${n} class=${cx('ap-level', now.has(n) && 'is-now')} title=${n === LOCKED ? t('ap.locked') : undefined}>${`${n} ${t(LEVEL_WORD[n])}${n === LOCKED ? ` (${t('ap.locked.short')})` : ''}`}</li>`)}</ol>
