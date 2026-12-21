@@ -59,6 +59,17 @@ test('plan: a verified session long at rest is only counted as resting; a review
   assert.deepEqual([...DONE_IDLE], ['reviewed', 'headless_done']);
 });
 
+test('plan: verified evidence alone is not done — a verified session that asks the human waits, one still at work is in progress, an idle one that ran headless to its end is done', () => {
+  const checked = (f) => edit(f.prompt('go')).tool('Bash', { command: 'npm test' }, { text: 'ok' });
+  const asks = rowOf(checked(fake()).pending('AskUserQuestion', { questions: [{ question: 'A or B?' }] }));
+  const works = rowOf(checked(fake()).pending('Bash', { command: 'ls' }));
+  assert.deepEqual([asks.status.state, asks.evidence, works.status.state, works.evidence], ['needs_you', 'verified', 'working', 'verified']);
+  const headless = { id: 'h1', label: 'h1', partition: 'p1', status: { state: 'idle', reason: 'headless_done', since: T0 }, evidence: 'verified', unread: false };
+  const p = planOf([asks, works, headless], { now: T0 }).p1;
+  assert.deepEqual([p.done.map((d) => d.id), p.working.map((w) => w.id), p.waiting.map((w) => [w.id, w.why, w.reason])],
+    [['h1'], [works.id], [[asks.id, 'needs_you', 'question']]]);
+});
+
 test('plan: each account its own; a row in no account is in none; an empty fleet gives no account', () => {
   const a = rowOf(fake().prompt('go').pending('Bash', { command: 'ls' }), { partition: 'p1' });
   const b = rowOf(fake().prompt('go').pending('Bash', { command: 'ls' }), { partition: 'p2' });
@@ -67,12 +78,26 @@ test('plan: each account its own; a row in no account is in none; an empty fleet
   assert.deepEqual(planOf([], { now: T0 }), {});
 });
 
-test('plan: an account\'s id is its own key, whatever it reads, and a row of a state the skeleton does not place still makes its account', () => {
-  const odd = { id: 'o1', label: 'o1', partition: '__proto__', status: { state: 'unknown', reason: 'x', since: T0 }, evidence: 'na', unread: false };
-  const plan = planOf([odd], { now: T0 });
+test('plan: an account\'s id is its own key, whatever it reads — __proto__ makes an own key and leaves the prototype alone', () => {
+  const row = { id: 'w1', label: 'w1', partition: '__proto__', status: { state: 'working', reason: 'busy', since: T0 }, evidence: 'na', unread: false };
+  const plan = planOf([row], { now: T0 });
   assert.equal(Object.getPrototypeOf(plan), Object.prototype);
   assert.ok(Object.hasOwn(plan, '__proto__'));
-  assert.deepEqual(planCounts(plan.__proto__), { done: 0, working: 0, waiting: 0, resting: 0 });
+  assert.deepEqual(plan.__proto__.working, [{ id: 'w1', label: 'w1' }]);
+});
+
+test('plan: a row of a state the skeleton does not place still makes its account, every column empty', () => {
+  const odd = { id: 'o1', label: 'o1', partition: 'p1', status: { state: 'unknown', reason: 'x', since: T0 }, evidence: 'na', unread: false };
+  const plan = planOf([odd], { now: T0 });
+  assert.deepEqual(Object.keys(plan), ['p1']);
+  assert.deepEqual([plan.p1, planCounts(plan.p1)], [{ at: T0, done: [], working: [], waiting: [], resting: 0 }, { done: 0, working: 0, waiting: 0, resting: 0 }]);
+});
+
+test('plan: an empty-string partition is a string, so its rows make an account keyed by the empty string', () => {
+  const row = { id: 'e1', label: 'e1', partition: '', status: { state: 'working', reason: 'busy', since: T0 }, evidence: 'na', unread: false };
+  const plan = planOf([row], { now: T0 });
+  assert.deepEqual(Object.keys(plan), ['']);
+  assert.deepEqual(plan[''].working, [{ id: 'e1', label: 'e1' }]);
 });
 
 test('plan: it needs now, and says numbers and ids, never words', () => {
