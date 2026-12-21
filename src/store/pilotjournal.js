@@ -71,6 +71,26 @@ function headOf(text) {
   return line && Number.isSafeInteger(line.seq) && typeof line.h === 'string' ? { seq: line.seq, h: line.h } : null;
 }
 /**
+ * A page of a journal's lines from the newest back: those before seq `before`, people's alone when `who` is 'human',
+ * `limit` of them (1–200, 100 unless it is a number), and whether there are more. Pure: a reader that holds the lines
+ * already (the journal route, which counts its tally from the same read) pages them as PilotJournal#page does.
+ * @param {object[]} lines the journal's lines, in file order (PilotJournal#lines)
+ * @param {{before?:number|null, limit?:number, who?:string|null}} [o] before counts only when it is a number
+ * @returns {{lines:object[], more:boolean}}
+ */
+export function pageOf(lines, { before = null, limit = PAGE_DEFAULT, who = null } = {}) {
+  const n = Number.isFinite(limit) ? Math.min(PAGE_MAX, Math.max(1, Math.trunc(limit))) : PAGE_DEFAULT;
+  const out = [];
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
+    if (Number.isFinite(before) && !(line.seq < before)) continue;
+    if (who === 'human' && line.actor.kind !== 'human') continue;
+    if (out.length === n) return { lines: out, more: true };
+    out.push(line);
+  }
+  return { lines: out, more: false };
+}
+/**
  * A value frozen at every depth, without recursion: a line read from the file may be nested deeper than the stack goes.
  * @template T @param {T} value @returns {T}
  */
@@ -322,23 +342,13 @@ export class PilotJournal {
   }
 
   /**
-   * The current file's lines from the newest back: those before seq `before`, people's alone when `who` is 'human'.
-   * @param {{before?:number|null, limit?:number, who?:string|null}} [o] limit: 1–200
+   * The current file's lines from the newest back, a page of them (pageOf).
+   * @param {{before?:number|null, limit?:number, who?:string|null}} [o] as pageOf takes them
    * @returns {{lines:object[], more:boolean}}
    */
-  page({ before = null, limit = PAGE_DEFAULT, who = null } = {}) {
+  page(o = {}) {
     this.verify();
-    const n = Number.isFinite(limit) ? Math.min(PAGE_MAX, Math.max(1, Math.trunc(limit))) : PAGE_DEFAULT;
-    const all = this.lines();
-    const out = [];
-    for (let i = all.length - 1; i >= 0; i -= 1) {
-      const line = all[i];
-      if (Number.isFinite(before) && !(line.seq < before)) continue;
-      if (who === 'human' && line.actor.kind !== 'human') continue;
-      if (out.length === n) return { lines: out, more: true };
-      out.push(line);
-    }
-    return { lines: out, more: false };
+    return pageOf(this.lines(), o);
   }
 
   /**
