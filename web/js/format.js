@@ -14,18 +14,21 @@ import { t, tOr } from './i18n.js';
 // they are (the edits panel says when a line differs only in such characters, and draws them where they end a changed
 // line, web/js/diff.js).
 // And the Unicode tag characters (U+E0000–E007F), which are drawn as nothing: a text can carry words in them that the
-// human never sees. Each is a mark of its own — one for its two UTF-16 units, never one per surrogate — except inside a
-// well-formed emoji tag sequence (EMOJI_TAGS: a subdivision flag such as England's), which is drawn as the emoji it is.
+// human never sees. Each is a mark of its own — one for its two UTF-16 units, never one per surrogate — except in the
+// three subdivision flags Unicode recommends for general use (EMOJI_TAGS: England, Scotland, Wales), each drawn as the
+// emoji it is. Any other run of tags after U+1F3F4 is marked tag by tag, however well formed: seven tags at a time, a
+// row of such "flags" would carry any words unseen.
 const HIDDEN = /([\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\r\u001C-\u001E\u0085\u2028\u2029\u{E0000}-\u{E007F}])/u;
-/** A well-formed emoji tag sequence: U+1F3F4, one to seven tags of U+E0020–E007E, then the cancel tag U+E007F. */
-const EMOJI_TAGS = /\u{1F3F4}[\u{E0020}-\u{E007E}]{1,7}\u{E007F}/gu;
+/** The three recommended subdivision flags: U+1F3F4, the tags of "gbeng", "gbsct" or "gbwls", then the cancel tag U+E007F. */
+const EMOJI_TAGS = /\u{1F3F4}\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F}/gu;
 const LINES = /(\r?\n)/;
 /** A character as its code point, "U+202E": how the page names a character it cannot show. */
 export const codePoint = (c) => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
 
 /**
  * One line split at its hidden characters, as String.split(HIDDEN) splits it — the text between them at even places,
- * each hidden character at an odd one —, with every well-formed emoji tag sequence kept whole in the text around it.
+ * each hidden character at an odd one —, with each of the three recommended subdivision flags kept whole in the text
+ * around it.
  */
 function split(line) {
   const out = [''];
