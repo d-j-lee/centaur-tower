@@ -857,12 +857,17 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .view-row .muted { margin-top: 4px; font-size: 12px; }
 
 /* the autopilot's chip right after the brand, its popover and the account sheet (pilot.js), drawn only while pilot.enabled
-   is on: pencil like the brand's second word, as high as the brand, on one line. It costs the head about 36 px — 6 px
-   from the brand, 10 px to what follows, its words: what the account's band gives up for it at 1280 and 1366 without
-   losing a group (D80). It borrows no state's colour (D78): the attention style only while the tower lowered an account
-   nobody asked it to. A change is boxed for ten seconds, with no movement. The popover stands where the view's does,
-   under its button, and keeps inside the window. */
+   is on: pencil like the brand's second word, as high as the brand, on one line, 6 px from the brand and 10 px from what
+   follows. It borrows no state's colour (D78): the attention style only while the tower lowered an account nobody asked
+   it to. A change is boxed for ten seconds, with no movement. The popover stands where the view's does, under its
+   button, and keeps inside the window. */
 .ap { position: relative; margin-left: calc(6px - var(--top-gap)); margin-right: calc(10px - var(--top-gap)); }
+/* Below the widest windows the chip takes the room of the brand's second word, which is then read out and not drawn:
+   "Tower" frees more than the chip costs (about 50 px for about 36), and both are set in the page's own face (B612: its
+   Latin letters and digits), so the head neither grows a row nor costs the account's band a group for the chip, whatever
+   face the system draws Hangul in (D80). On the widest windows the brand stays whole and the band gives way, as for any
+   item of the head. With the policy off the brand is as ever. */
+.app:not(.w-xl) .top.has-ap .brand span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .ap-chip { border: 1px solid transparent; background: none; padding: 1px 4px; border-radius: 3px; cursor: pointer; color: var(--pencil); font-size: 13px; line-height: 20px; white-space: nowrap; transition: none; }
 .ap-chip:hover, .ap-chip[aria-expanded="true"] { color: var(--ink); }
 .ap-chip.is-yellow { color: var(--hold-ink); }
@@ -873,10 +878,6 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
   .ap-chip { border-color: Canvas; }
   .ap-boxed { border-color: CanvasText; }
 }
-/* at the middle width the head is one row beside a tally that wraps when it has no room, and there may be no account's
-   band to give way: the head's tools draw a little closer while the chip is there, so that the tally keeps its line */
-.app.w-m .top.has-ap .top-tools { gap: 2px; }
-.app.w-m .top.has-ap .top-tools > .ghost { padding-left: 7px; padding-right: 7px; }
 .ap-menu { position: absolute; left: 0; top: calc(100% + 6px); z-index: 20; width: max-content; min-width: 18rem; max-width: min(26rem, calc(100vw - 24px)); padding: 12px 14px;
   background: var(--paper); border: 1px solid var(--rule); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14); font-size: 13px; white-space: normal; }
 .ap-menu h2 { font-size: 14px; font-weight: 700; }

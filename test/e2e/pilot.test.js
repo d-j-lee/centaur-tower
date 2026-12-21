@@ -1,6 +1,6 @@
 // End-to-end, the page's autopilot (web/js/pilot.js), drawn only for a person who turned pilot.enabled on: the chip right
-// after the brand — its words from pilotWords (D46), the head one line and the queue and the account's band where they
-// are with the policy off (D80) —, its popover (the view's kind, D97: not modal, it holds the keyboard while open) with
+// after the brand — its words from pilotWords (D46), its room the brand's second word below 1600 px, so the head grows
+// no row, the queue is no lower and the account's band loses no group (D80) —, its popover (the view's kind, D97: not modal, it holds the keyboard while open) with
 // the one-press off and a row for each account, the account sheet where "personal" waits 0.8 s (D19), the confirmation
 // of a declaration read from disk, a journal whose chain broke, said in its account's row, and the timeline's
 // [활동 | 결정] with the people's decisions of an account's journal (D113). With the policy off the head is as it is with
@@ -119,9 +119,12 @@ const head = (page) => page.evaluate(() => {
   }).map((el) => el.className) : [];
   const queue = box(document.querySelector('.queue .queue-item'));
   const dock = box(document.querySelector('.shell > .dock'))?.height ?? 0;
+  // The brand's second word: drawn, or read out and not drawn (its box a pixel), and what a screen reader reads.
+  const word = box(top.querySelector('.brand span'));
   return {
     height: Math.round(top.getBoundingClientRect().height * 10) / 10,
     items: top.children.length,
+    brand: { width: Math.round(brand.width * 10) / 10, word: word.width > 1, read: top.querySelector('.brand').textContent },
     oneRow: Math.abs(centre(brand) - centre(tools)) < 6 && (!tally || Math.abs(centre(tally) - centre(tools)) < 6) && (!chip || Math.abs(centre(chip) - centre(brand)) < 6),
     chip: chip ? { text: chipEl.textContent, gap: Math.round((chip.left - brand.right) * 10) / 10, next: top.querySelector('.brand').nextElementSibling?.contains(chipEl) === true, between } : null,
     queue: queue ? Math.round((queue.top + window.scrollY - dock) * 10) / 10 : null,
@@ -165,7 +168,7 @@ test('policy off: the head draws no autopilot chip, and is as it is with no poli
     await resize(page, w, h);
     const now = await head(page);
     assert.equal(await page.locator('.ap-chip, .ap-menu').count(), 0, `no chip with the policy off at ${w}`);
-    assert.deepEqual({ height: now.height, items: now.items, queue: now.queue }, { height: baseline[w].height, items: baseline[w].items, queue: baseline[w].queue }, `the head and the queue as with no policy file at ${w}`);
+    assert.deepEqual({ height: now.height, items: now.items, queue: now.queue, brand: now.brand }, { height: baseline[w].height, items: baseline[w].items, queue: baseline[w].queue, brand: baseline[w].brand }, `the head and the queue as with no policy file at ${w}`);
   }
   // The timeline as it is with no policy file: its lanes, no [활동 | 결정], and nothing asks for a journal.
   await page.evaluate(() => { location.hash = '#/timeline'; });
@@ -175,7 +178,7 @@ test('policy off: the head draws no autopilot chip, and is as it is with no poli
   assert.deepEqual(seen.problems, []);
 });
 
-test('policy on: the chip says AP 0 끔 from 1600 px and AP 0 below, right after the brand, at 390, 560, 980, 1200, 1280×601, 1366×633, 1536×737 and 1920 — the head stays one line, and the queue\'s first row is where it is with the policy off (within 2 px); at 1280 and 1366 the account band keeps its groups (D80)', { timeout: 180_000 }, async (t) => {
+test('policy on: the chip says AP 0 끔 from 1600 px and AP 0 below, right after the brand, at 390, 560, 980, 1200, 1280×601, 1366×633, 1536×737 and 1920 — below 1600 the brand\'s second word gives it its room, read out and not drawn; the head stays one line and grows no row, and the queue\'s first row is no lower than with the policy off (within 2 px); at 1280 and 1366 the account band keeps its groups (D80)', { timeout: 180_000 }, async (t) => {
   const app = await start(t);
   const sizes = [[390, 800], [560, 800], [980, 800], [1200, 800], [1280, 601], [1366, 633], [1536, 737], [1600, 900], [1920, 1080]];
   const { page, seen } = await open(t, app);
@@ -209,19 +212,23 @@ test('policy on: the chip says AP 0 끔 from 1600 px and AP 0 below, right after
     if (!on.chip) { wrong.push(`a chip: ${at}`); continue; }
     if (on.chip.text !== (w >= 1600 ? 'AP 0 끔' : 'AP 0')) wrong.push(`its words: ${at}`);
     if (!on.chip.next || on.chip.between.length || on.chip.gap < 0) wrong.push(`right after the brand: ${at}`);
+    if (on.brand.word !== (w >= 1600) || on.brand.read !== 'Centaur Tower') wrong.push(`the brand whole from 1600 px, its second word read out and not drawn below: ${at}`);
     // One line where the head is one line (from 981 px, beside the tally); narrower, where the head is two rows by design,
-    // the chip adds none: the head is as high as with the policy off.
-    if ((w > 980 && !on.oneRow) || Math.abs(on.height - off[w].height) > 1) wrong.push(`the head on one line: ${at}`);
+    // the chip adds none. The brand's second word frees more than the chip takes, in the same row and the page's own face,
+    // so with the policy on the head is never higher and the queue never lower — it can have a little more room, which
+    // is no row more (D80).
+    if ((w > 980 && !on.oneRow) || on.height > off[w].height + 1) wrong.push(`the head on one line, no row more: ${at}`);
     if (on.wide > on.W) wrong.push(`no sideways scroll: ${at}`);
-    if (on.queue === null || off[w].queue === null || Math.abs(on.queue - off[w].queue) > 2) wrong.push(`the queue's first row where it was: ${at}`);
+    if (on.queue === null || off[w].queue === null || on.queue > off[w].queue + 2) wrong.push(`the queue's first row no lower than it was: ${at}`);
   }
   for (const b of bands) {
     await reload(b.page, b.seen);
     await b.page.waitForSelector('.top .ap-chip');
     for (const [w, h] of [[1280, 601], [1366, 633]]) {
       await resize(b.page, w, h);
+      // Every group the band showed with the policy off is still shown (groups go whole from the right: the same first ones).
       const shown = await bandGroups(b.page);
-      if (JSON.stringify(shown) !== JSON.stringify(b.groups[w])) wrong.push(`the band's groups as with the policy off, ${b.what} ${w}: ${JSON.stringify({ shown, was: b.groups[w] })}`);
+      if (b.groups[w].some((g, i) => shown[i] !== g)) wrong.push(`the band keeps the groups it had with the policy off, ${b.what} ${w}: ${JSON.stringify({ shown, was: b.groups[w] })}`);
     }
     assert.deepEqual(b.seen.problems, [], b.what);
   }
