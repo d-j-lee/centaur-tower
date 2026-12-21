@@ -515,22 +515,29 @@ function keyedValues(text) {
 // A mail address, and whatever has its shape (user@host.tld: an SSH remote, a deploy target), masked all the same.
 // - The name: letters, marks and digits of any script and . _ % + -, starting where such a run starts, never mid-run
 //   (a run is walked once). Or a quoted name ("kim lee", its quotes escaped as inside JSON too), at most 64 characters
-//   between the quotes, like any run here bounded.
+//   between the quotes, like any run here bounded, with a letter or a digit among them, and its opening quote not
+//   right after a letter, a digit or a backslash: so it never reaches across JSON's ":" or "," ({"k":"@app.route"}).
 // - The @: @, URL-encoded %40, fullwidth ＠ (U+FF20) or small ﹫ (U+FE6B).
-// - The domain: a bracketed IPv4 or IPv6 address, or dotted labels of letters, marks, digits and - that end in a
-//   top-level domain: punycode (xn--…) or two letters or more. An ASCII one ends where Hangul, Han or kana start: a
-//   Korean particle or a Japanese or Chinese word written right after the address is not part of it. A label with no
-//   letter at the end (lodash@4.17.21) and a host with no dot (root@localhost) are not an address.
+// - The domain: a bracketed IPv4 or IPv6 address, or dotted labels of letters, marks, digits and - (an empty one too:
+//   a typo such as corp..example still names someone) that end in a top-level domain: punycode (xn--…) or two letters
+//   or more. An ASCII one ends where Hangul, Han or kana start: a Korean particle or a Japanese or Chinese word written
+//   right after the address is not part of it. A label with no letter at the end (lodash@4.17.21) and a host with no
+//   dot (root@localhost) are not an address. Letters of any script glued before an address are taken for its name.
 // - Name characters right after an address start the next name: that address is masked with it, so no name is left
-//   in clear where two are written together.
+//   in clear where two are written together. So is an @ and a domain right after it, where the first domain took the
+//   letters of the next name (a@회사.한국kim@corp.com).
 const MAIL_NAME = String.raw`[\p{L}\p{M}\p{N}._%+-]`;
 const MAIL_AT = String.raw`(?:@|%40|＠|﹫)`;
 const MAIL_TOP = String.raw`(?:[Xx][Nn]--[A-Za-z\d-]+|[A-Za-z]{2,}(?=[\p{sc=Hangul}\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}])|[\p{L}\p{M}]{2,})`;
-const MAIL_DOMAIN = String.raw`(?:\[(?:\d{1,3}(?:\.\d{1,3}){3}|[Ii][Pp][Vv]6:[\dA-Fa-f:.]{2,45})\]|(?:[\p{L}\p{M}\p{N}-]+\.)+${MAIL_TOP})`;
+const MAIL_DOMAIN = String.raw`(?:\[(?:\d{1,3}(?:\.\d{1,3}){3}|[Ii][Pp][Vv]6:[\dA-Fa-f:.]{2,45})\]|(?:[\p{L}\p{M}\p{N}-]*\.)+${MAIL_TOP})`;
+const MAIL_QUOTED = String.raw`(?<![\p{L}\p{M}\p{N}\\])\\?"(?=[^"\\\r\n]{0,63}[\p{L}\p{N}])[^"\\\r\n]{1,64}\\?"`;
 // Built the first time mail is masked: its classes of every script take milliseconds to build, and the hook, which loads
 // this module for sha256 alone, would pay them on every call.
 let email = null;
-const emailRule = () => (email ??= new RegExp(String.raw`(?:\\?"[^"\\\r\n]{1,64}\\?"|(?<!${MAIL_NAME})${MAIL_NAME}+)${MAIL_AT}${MAIL_DOMAIN}(?:${MAIL_NAME}+${MAIL_AT}${MAIL_DOMAIN})*`, 'gu'));
+const emailRule = () => (email ??= new RegExp(String.raw`(?:${MAIL_QUOTED}|(?<!${MAIL_NAME})${MAIL_NAME}+)${MAIL_AT}${MAIL_DOMAIN}(?:${MAIL_NAME}*${MAIL_AT}${MAIL_DOMAIN})*`, 'gu'));
+// Every word of any script may start a name, so the rule reads prose several times slower than the ASCII one did. A text
+// with no @ in any of its spellings holds no address: it is not read at all.
+const mayHoldMail = (text) => text.includes('@') || text.includes('%40') || text.includes('＠') || text.includes('﹫');
 export const EMAIL_MASK = '‹email›';
 
 // ── reading the rules together ──────────────────────────────────────────────────────────────────
@@ -645,8 +652,8 @@ const STEPS = [
 ];
 /** @type {Step} */
 const EMAILS = {
-  read: (text) => spansOf(emailRule(), text).map(([from, to]) => [from, to, EMAIL_MASK]),
-  every: (text) => spansOf(emailRule(), text).map(([from, to]) => [from, to, true]),
+  read: (text) => (mayHoldMail(text) ? spansOf(emailRule(), text).map(([from, to]) => [from, to, EMAIL_MASK]) : []),
+  every: (text) => (mayHoldMail(text) ? spansOf(emailRule(), text).map(([from, to]) => [from, to, true]) : []),
 };
 const STEPS_WITH_EMAILS = [...STEPS, EMAILS];
 

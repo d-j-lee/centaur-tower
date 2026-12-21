@@ -57,6 +57,13 @@ test('mail masking: an address written right after another, with name characters
   assert.equal(masked('a@[10.0.0.1]b@c.com'), EMAIL_MASK);
 });
 
+test('mail masking: an @ and a domain right after an address are masked with it — where the first domain took the next name\'s letters, no second domain is left', () => {
+  assert.equal(masked('a@b.cd@e.fg'), EMAIL_MASK);
+  assert.equal(masked('a@회사.한국kim@corp.com'), EMAIL_MASK);
+  assert.equal(masked('-@.xZ@x.Zb.가 aa가'), `${EMAIL_MASK}.가 aa가`);
+  assert.equal(masked('a@b.cd@'), `${EMAIL_MASK}@`, 'an @ with no domain after it is not a domain');
+});
+
 test('mail masking: what is not an address of that shape is left as written — a host with no dot, a package version, a git ref, a digest, a bracket that holds no address', () => {
   const kept = [
     'root@localhost', 'ssh admin@buildbox', 'npm i lodash@4.17.21 @types/node@20.1.0', 'pkg@1.2.3-rc.1', 'git reflog HEAD@{1}', 'stash@{0}',
@@ -68,6 +75,48 @@ test('mail masking: what is not an address of that shape is left as written — 
 test('mail masking: user@host shapes that are not mail are masked as well — the safe side (an SSH remote, a deploy target)', () => {
   assert.equal(masked('git clone git@github.com:acme/shop-api.git'), `git clone ${EMAIL_MASK}:acme/shop-api.git`);
   assert.equal(masked('ssh deploy@prod.example.com uptime'), `ssh ${EMAIL_MASK} uptime`);
+});
+
+test('mail masking: a domain with an empty label — a typo such as corp..example or @.corp.com — still names someone and goes whole, as before', () => {
+  for (const address of ['kim@corp..example', 'a@.corp.com', 'a@b..com', '홍길동@회사..kr']) {
+    assert.equal(masked(address), EMAIL_MASK, address);
+    assert.equal(masked(`to ${address} now`), `to ${EMAIL_MASK} now`, address);
+  }
+  assert.equal(masked('-._%%@..Zx@__-@'), `${EMAIL_MASK}@__-@`);
+  assert.equal(masked('pkg@1..2'), 'pkg@1..2', 'still no letter at the end: no address');
+});
+
+test('mail masking: a quoted name does not reach across JSON\'s ":" or "," — a decorator, a handle or a package in raw JSON stays readable; a real quoted name is still masked', () => {
+  const kept = [
+    '{"pattern":"@app.route"}', '{"twitter":"@john.doe"}', '{"decorator":"@pytest.mark.parametrize"}', 'curl -d \'{"handle":"@kim.lee"}\'',
+    '{"":"@x.yy"}', '[" ","@x.yy"]', '{"a":"b ", "c":"@d.ee"}', 'tsx ":"@foo.bar',
+  ];
+  for (const text of kept) assert.equal(masked(text), text, text);
+  assert.equal(masked('"kim lee"@corp.example'), EMAIL_MASK);
+  assert.equal(masked('reply to "kim lee"@corp.example'), `reply to ${EMAIL_MASK}`);
+  assert.equal(masked('{"to":"\\"kim lee\\"@corp.example"}'), `{"to":"${EMAIL_MASK}"}`, 'an escaped quoted name at the start of a JSON string');
+  assert.equal(masked('"123"@corp.example'), EMAIL_MASK);
+});
+
+test('mail masking: a text with no @ in any spelling (@, ＠, ﹫, %40) is not read by the mail rule at all — Korean prose costs what it did before the rule read every script', () => {
+  const exec = RegExp.prototype.exec;
+  let reads = 0;
+  RegExp.prototype.exec = function (text) { if (this.source.includes('﹫')) reads += 1; return exec.call(this, text); };
+  try {
+    masked('a@b.example');                      // the rule exists from here on
+    reads = 0;
+    const prose = '이 함수는 입력을 받아 두 배로 만든 뒤 거짓인 값을 걸러 낸다. 日本語のテキスト。 password=hunter2hunter2 ';
+    assert.equal(masked(prose), prose.replace('hunter2hunter2', '‹redacted›'));
+    assert.deepEqual(redactDeep({ 본문: prose, 목록: ['가나다', 'x.y.z'] }, { emails: true }).목록, ['가나다', 'x.y.z']);
+    assert.equal(reads, 0, 'no @ anywhere: the rule never ran');
+    for (const at of ['@', '＠', '﹫', '%40']) {
+      reads = 0;
+      assert.equal(masked(`보낼 곳 kim${at}corp.example 확인`), `보낼 곳 ${EMAIL_MASK} 확인`, at);
+      assert.ok(reads > 0, `${at}: the rule ran`);
+    }
+  } finally {
+    RegExp.prototype.exec = exec;
+  }
 });
 
 test('mail masking: the snapshot\'s --redact-emails reads the same rule — keys and values alike', () => {
@@ -118,6 +167,13 @@ test('mail masking: hostile input does not make it crawl — every new way to wr
     'a long ASCII label that is not followed by Hangul': (n) => `a@b.${'c'.repeat(n)}1`,
     'punycode-like labels': (n) => `a@b.${'xn--'.repeat(n)}`,
     'the shapes it always had': (n) => `a@${'a.'.repeat(n / 2)}${'a@'.repeat(n / 2)}`,
+    'empty labels after @': (n) => `a@${'.'.repeat(n)}`,
+    'empty labels, again and again': (n) => 'a@..'.repeat(n),
+    'empty and full labels, then no top-level domain': (n) => `a@${'.b.'.repeat(n)}1`,
+    'quotes after letters (a JSON key and its value)': (n) => '{"k":"@a.b"}'.repeat(n / 4),
+    'quoted punctuation, again and again': (n) => '",":'.repeat(n),
+    'an @ and a domain after an address, again and again': (n) => `a@b.cd${'@e.fg'.repeat(n)}`,
+    'an @ after an address, again and again': (n) => `a@b.cd${'@'.repeat(n)}`,
   };
   for (const [name, make] of Object.entries(shapes)) {
     const g = growth(make(80_000), make(20_000), masked);
