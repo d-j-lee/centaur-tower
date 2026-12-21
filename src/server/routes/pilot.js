@@ -121,8 +121,11 @@ function noteDirection(ctx, id, action, { scope, key }, dir) {
   noteHuman(ctx, () => ({ kind: 'direction', partition: id, trigger: { kind: 'direction', ref: scope === 'all' ? 'all' : `project:${key}` }, action, params: directionParams({ scope, key, rev: dir.rev, text: dir.text }), cls: 'scope', reversible: true }), { tell: false });
 }
 
-/** The name the door gives its actor: what a direction's `by` says, never a body's. */
-const byOf = (ctx) => ctx.actor?.label || ctx.actor?.kind || null;
+/**
+ * The name the door gives its actor, null for a caller with none: the one a person's line names (noteHuman) and a
+ * direction's `by` says, so the two never differ. Never a body's.
+ */
+const actorLabel = (ctx) => ctx.actor?.label || ctx.actor?.kind || null;
 
 /** Runs a desk call and turns what the desk refuses into the answer the door sends. */
 function act(ctx, run) {
@@ -184,7 +187,7 @@ export function noteHuman(ctx, fields = {}, { tell = true } = {}) {
     const line = journal.append(lineBody({
       kind,
       partition: id,
-      actor: { kind: 'human', label: ctx.actor?.label || ctx.actor?.kind || null, runtime: null },
+      actor: { kind: 'human', label: actorLabel(ctx), runtime: null },
       trigger: { kind: triggerKind, sessionId, ref },
       situation: { refs: ref ? [ref] : [], facts: { ...facts, watching: ctx.desk?.watching?.() === true }, gauge: { level: desk.gauge(id)?.level ?? null, cls } },
       choice: { action, params },
@@ -295,7 +298,7 @@ export function routes() {
       const target = directionTarget(ctx, part, body);
       const text = directionText(ctx, body.text);
       const rev = seenRevIn(ctx, body.rev);
-      const dir = act(ctx, () => pilot.desk.setDirection(part.id, { scope: target.scope, key: target.key, name: target.name, text, rev, by: byOf(ctx) }));
+      const dir = act(ctx, () => pilot.desk.setDirection(part.id, { scope: target.scope, key: target.key, name: target.name, text, rev, by: actorLabel(ctx) }));
       noteDirection(ctx, part.id, 'set_direction', target, dir);
       ctx.broadcast('pilot', { ids: [part.id] });
       return { status: 200, body: dir };

@@ -604,8 +604,9 @@ export class PilotDesk {
    * A person's confirmation of a direction read from disk: from now on it leads. Refused, in this order: an account it
    * does not have, a scope holding no direction read from disk and not yet confirmed, a revision that is not the one
    * read, and a length that is not its text's — the page says how much of the text it showed, and only the whole text
-   * may lead again (D112). Its revision and the saves of this run stay. Who confirmed (`by`) is the journal line's to say.
-   * @param {string} id @param {{scope:string, key?:string|null, rev:number, shownLength:number, by?:string|null}} o
+   * may lead again (D112). Its revision, its `by` (who wrote it) and the saves of this run stay. It takes no `by`: who
+   * confirmed is the journal line's to say.
+   * @param {string} id @param {{scope:string, key?:string|null, rev:number, shownLength:number}} o
    */
   confirmDirection(id, { scope, key = null, rev, shownLength } = {}) {
     const p = known(this, id);

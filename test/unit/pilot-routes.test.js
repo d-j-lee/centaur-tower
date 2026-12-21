@@ -16,7 +16,7 @@ import { openPilot, STATE_MAX_BYTES, STATE_RESERVE } from '../../src/store/pilot
 import { PilotJournal, pageOf, utf16Hash } from '../../src/store/pilotjournal.js';
 import { lineBody, textParam, sealLine } from '../../src/core/pilot/record.js';
 import { noteHuman } from '../../src/server/routes/pilot.js';
-import { partitionId } from '../../src/core/partition.js';
+import { partitionId, pathKey } from '../../src/core/partition.js';
 import { restartGauge } from '../../src/core/pilot/gauge.js';
 import { directionParams } from '../../src/core/pilot/direction.js';
 
@@ -593,7 +593,7 @@ test('directions: the page writes the whole direction and a project\'s; they rea
   const pr = await b.call('terminal', 'PUT', '/api/autopilot/direction', { partition: b.partition, scope: 'project', project: proj.key, text: '공개 타입은 바꾸지 않는다.', rev: 0 });
   assert.deepEqual([pr.status, pr.body.rev, pr.body.by], [200, 1, 'WT pane 2']);
   const line = b.lines().at(-1);
-  assert.deepEqual([line.kind, line.actor.label, line.choice.action, line.trigger.kind, line.trigger.ref, line.situation.gauge.cls], ['direction', 'WT pane 2', 'set_direction', 'direction', `project:${proj.key}`, 'scope']);
+  assert.deepEqual([line.kind, line.actor.label, line.choice.action, line.trigger.kind, line.trigger.ref, line.situation.gauge.cls, line.impact.reversible], ['direction', 'WT pane 2', 'set_direction', 'direction', `project:${proj.key}`, 'scope', true]);
   assert.deepEqual(line.choice.params, directionParams({ scope: 'project', key: proj.key, rev: 1, text: '공개 타입은 바꾸지 않는다.' }));
   assert.equal(b.pilot.desk.directions(b.partition).projects[proj.key].name, 'shop-api', 'the desk keeps the project\'s name, for a project with no session left and for the restart banner');
 });
@@ -612,7 +612,7 @@ test('directions: the same bad input gets the same refusal as elsewhere — too 
   assert.deepEqual(code(await put({ scope: 'project', text: 'x', rev: 0 })), [404, 'unknown_project']);
 });
 
-test('directions: one read from disk at start is shown, not in effect; confirming it at its revision with its whole text shown lets it lead, as a person\'s line; another length is 409 direction_not_shown; then nothing is left to confirm', async (t) => {
+test('directions: one read from disk at start is shown, not in effect; confirming it at its revision with its whole text shown lets it lead, as a person\'s line the next restart reads it by; another length is 409 direction_not_shown; then nothing is left to confirm', async (t) => {
   const TEXT = '디스크의 방향';
   const b = await boot(t, { before: ({ state, root }) => state.writePilot(partitionId(root, { win: WIN }), 'state', { v: 1, root, name: null, declared: null, gauge: restartGauge(1), rev: 1, at: 1,
     directions: { all: { text: TEXT, rev: 4, source: 'typed', at: 1, by: 'page' }, projects: {} } }) });
@@ -625,14 +625,56 @@ test('directions: one read from disk at start is shown, not in effect; confirmin
   assert.deepEqual(code(await confirm({ rev: 3 })), [409, 'stale']);
   assert.deepEqual(code(await confirm({ rev: 0 })), [400, 'no_rev']);
   const ok = await confirm({});
-  assert.deepEqual([ok.status, ok.body.confirmed, ok.body.rev, b.lines().at(-1).choice.action], [200, true, 4, 'confirm_direction']);
+  assert.deepEqual([ok.status, ok.body.confirmed, ok.body.rev, ok.body.text], [200, true, 4, TEXT]);
+  const line = b.lines().at(-1);
+  assert.deepEqual([line.kind, line.actor.label, line.choice.action, line.trigger.kind, line.trigger.ref, line.situation.gauge.cls, line.impact.reversible], ['direction', 'page', 'confirm_direction', 'direction', 'all', 'scope', true]);
+  assert.deepEqual(line.choice.params, directionParams({ scope: 'all', key: null, rev: ok.body.rev, text: ok.body.text }), 'the record the next restart sets the text on disk beside');
   assert.deepEqual(code(await confirm({})), [409, 'nothing_to_confirm']);
+  // The next run reads the direction on disk as the one this line confirmed.
+  const next = await boot(t, { home: b.state.home, root: b.root });
+  const again = (await next.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0];
+  assert.deepEqual([again.all.text, again.all.fromDisk, again.restart], [TEXT, true, { all: { rev: 4 }, projects: 0, matches: true, chain: false, changed: [] }]);
 });
 
 test('directions: a session whose root is no account is in no project list', async (t) => {
   const b = await boot(t, { pilotRoots: [tmpDir('centaur-claude-')] });
   const parts = (await b.call('page', 'GET', '/api/autopilot/directions')).body.partitions;
   assert.deepEqual(parts.flatMap((p) => p.projects), []);
+});
+
+test('directions: a project is its own account\'s — another account refuses its key, 404 unknown_project', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  const b = await boot(t, { root, pilotRoots: [root, tmpDir('centaur-claude-')] });
+  const parts = (await b.call('page', 'GET', '/api/autopilot/directions')).body.partitions;
+  assert.equal(parts.length, 2);
+  const [mine, other] = parts;
+  assert.deepEqual([mine.id, mine.projects.map((p) => p.name), other.projects], [b.partition, ['shop-api'], []]);
+  const put = (partition) => b.call('page', 'PUT', '/api/autopilot/direction', { partition, scope: 'project', project: mine.projects[0].key, text: '공개 타입은 바꾸지 않는다.', rev: 0 });
+  assert.deepEqual(code(await put(other.id)), [404, 'unknown_project']);
+  assert.deepEqual(b.pilot.desk.directions(other.id).projects, {}, 'nothing written there');
+  assert.equal((await put(mine.id)).status, 200, 'the key is its own account\'s');
+});
+
+test('directions: a project whose direction was read from disk and no session is in any more is listed with its name and no session, and confirmed by its key as a person\'s line the next restart reads it by', async (t) => {
+  const GONE = pathKey(path.resolve('/work/gone'), { win: WIN });
+  const TEXT = '옛 프로젝트의 방향';
+  const b = await boot(t, { before: ({ state, root }) => state.writePilot(partitionId(root, { win: WIN }), 'state', { v: 1, root, name: null, declared: null, gauge: restartGauge(1), rev: 1, at: 1,
+    directions: { all: null, projects: { [GONE]: { text: TEXT, rev: 2, source: 'typed', at: 1, by: 'page', name: 'gone-proj' } } } }) });
+  const part = (await b.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0];
+  const gone = part.projects.find((p) => p.key === GONE);
+  assert.deepEqual([gone.name, gone.sessions, gone.direction.text, gone.direction.fromDisk], ['gone-proj', [], TEXT, true]);
+  assert.deepEqual(part.projects.map((p) => p.sessions.length), [1, 0], 'the session\'s project first, then the one with a direction alone');
+  let ok;
+  const told = await heard(t, b, async () => {
+    ok = await b.call('terminal', 'POST', '/api/autopilot/direction/confirm', { partition: b.partition, scope: 'project', project: GONE, rev: 2, shownLength: TEXT.length });
+  });
+  assert.deepEqual([ok.status, ok.body.confirmed, ok.body.name], [200, true, 'gone-proj']);
+  assert.equal(told.split(`event: pilot\ndata: ${JSON.stringify({ ids: [b.partition] })}\n\n`).length - 1, 1, told);
+  const line = b.lines().at(-1);
+  assert.deepEqual([line.actor.label, line.choice.action, line.trigger.ref, line.impact.reversible], ['WT pane 2', 'confirm_direction', `project:${GONE}`, true]);
+  assert.deepEqual(line.choice.params, directionParams({ scope: 'project', key: GONE, rev: 2, text: TEXT }));
+  const next = await boot(t, { home: b.state.home, root: b.root });
+  assert.deepEqual(next.pilot.desk.restart(next.partition), { all: null, projects: 1, matches: true, chain: false, changed: [] });
 });
 
 test('directions: the whole account\'s direction names no project — a body\'s project beside scope all is not read, and its line\'s params carry key null', async (t) => {
@@ -643,7 +685,7 @@ test('directions: the whole account\'s direction names no project — a body\'s 
   const dirs = b.pilot.desk.directions(b.partition);
   assert.deepEqual([dirs.all.text, dirs.all.rev, Object.keys(dirs.projects)], ['칸 전체의 방향', 1, []]);
   const line = b.lines().at(-1);
-  assert.deepEqual([line.trigger.ref, line.choice.params.scope, line.choice.params.key], ['all', 'all', null]);
+  assert.deepEqual([line.trigger.ref, line.choice.params.scope, line.choice.params.key, line.impact.reversible], ['all', 'all', null, true]);
   assert.deepEqual(line.choice.params, directionParams({ scope: 'all', key: null, rev: 1, text: '칸 전체의 방향' }));
 });
 
