@@ -652,7 +652,7 @@ test('directions: a direction read from disk and not confirmed, saved again as i
   assert.deepEqual(code(await put('page', { rev: 6 })), [409, 'stale']);
   assert.deepEqual([b.lines(), b.pilot.desk.directions(b.partition).all.fromDisk, b.pilot.desk.directions(b.partition).all.rev], [[], true, 7]);
   const { ko, en } = await import('../../web/js/strings/pilot.js');
-  assert.deepEqual([ko['err.code.confirm_first'], en['err.code.confirm_first']], ['디스크에서 읽은 방향을 그대로 이끌려면 [방향 다시 켜기]로 확인하세요', 'To let the direction read from disk lead as it is, confirm it with [Let it lead again]']);
+  assert.deepEqual([ko['err.code.confirm_first'], en['err.code.confirm_first']], ['디스크에서 읽은 방향을 그대로 이끌려면 [방향 다시 켜기]로 확인하세요.', 'To let the direction read from disk lead as it is, confirm it with [Let it lead again].']);
   const next = await boot(t, { home: b.state.home, root: b.root });
   assert.deepEqual((await next.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0].restart.changed, [{ scope: 'all', key: null, name: null, lines: null }], 'no person\'s line vouches for it');
   const typed = await next.call('page', 'PUT', '/api/autopilot/direction', { partition: next.partition, scope: 'all', text: `${TEXT}. 단, 테스트를 먼저 돌린다`, rev: 7 });

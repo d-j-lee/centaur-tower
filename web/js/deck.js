@@ -221,8 +221,8 @@ export function northStarNoteText(note, now) {
 /**
  * The session's own north star, the narrowest scope of what the person wants of it. With the autopilot on, the direction
  * of the project it started in (`inherit`, pilot.js inheritOf) is one press away on the label's row — open, its text is
- * drawn under the north star's, as text (marked, CLAUDE.md rule 8); folded, the card is as tall as with the autopilot
- * off. A snapshot draws none.
+ * drawn under the north star's, as text (marked, CLAUDE.md rule 8), and the project's name in its title as legibleText
+ * writes it; folded, the card is as tall as with the autopilot off. A snapshot draws none.
  * @param {{d:object, offline:boolean, onChanged:() => void, health?:object|null, now?:number,
  *   inherit?:{name:string, text:string, rev:number, confirmed:boolean}|null}} props
  */
@@ -269,7 +269,7 @@ function NorthStar({ d, offline, onChanged, health = null, now = Date.now(), inh
   const inheritWords = inherits ? t(inherit.confirmed ? 'ap.dir.inherit' : 'ap.dir.inherit.shown') : '';
   return html`<section class="sheet north">
     <div class="north-label" title=${t('deck.north.tip')}><b>${t('deck.north')}</b>
-      ${inherits && html`<button class="linkish north-inherit" aria-expanded=${inheritOpen ? 'true' : 'false'} title=${`${inheritWords} — ${t('ap.dir.scope.project', { name: inherit.name })} v${inherit.rev}`}
+      ${inherits && html`<button class="linkish north-inherit" aria-expanded=${inheritOpen ? 'true' : 'false'} title=${`${inheritWords} — ${t('ap.dir.scope.project', { name: legibleText(inherit.name) })} v${inherit.rev}`}
         onClick=${() => setInheritOpen(!inheritOpen)}>${inheritWords}</button>`}
       ${pin && !unconfirmed && html`<span>${t(pin.source === 'human' ? 'deck.north.human' : 'deck.north.first')}</span>`}
       ${note && html`<span class="muted north-note" title=${noteText}>${noteText}</span>`}

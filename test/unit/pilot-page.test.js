@@ -23,7 +23,7 @@ globalThis.localStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), 
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
-const { chipChanged, SETTLE_MS, CHIP_WORD_PX, partRow, sheetPlan, whyKey, journalKey, refilled, NAME_MAX, nameLength, offRefusal, journalBanners, journalBreak, dirLine, restartWords, inheritOf, confirmBody, partLabel } = await import('../../web/js/pilot.js');
+const { chipChanged, SETTLE_MS, CHIP_WORD_PX, partRow, sheetPlan, whyKey, journalKey, refilled, NAME_MAX, nameLength, offRefusal, journalBanners, journalBreak, dirLine, restartWords, inheritOf, confirmBody, partLabel, spansWith } = await import('../../web/js/pilot.js');
 const { decisionRows, decisionLine, newestOnto, olderOnto, decisionBand, emptyNote } = await import('../../web/js/timeline.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 const { ko: pilotKo, en: pilotEn } = await import('../../web/js/strings/pilot.js');
@@ -362,3 +362,22 @@ test('partLabel: two listed accounts that would read the same — two nobody dec
   assert.equal(text(dirLine(parts[1], null, { many: true, label: partLabel(parts[1], parts) })), '방향 · 회사 (.claude-work) · 전체 v1 · 끝남 0 · 진행 0 · 기다림 0');
 });
 
+test('spansWith: the parts of a text that have been on screen, put together — where they meet, overlap or are less than the gap apart, one part; apart, each kept, in order', () => {
+  assert.deepEqual(spansWith([], [0, 0.3]), [[0, 0.3]]);
+  assert.deepEqual(spansWith([[0, 0.3]], [0.6, 1]), [[0, 0.3], [0.6, 1]], 'the middle never on screen');
+  assert.deepEqual(spansWith([[0, 0.3], [0.6, 1]], [0.2, 0.7]), [[0, 1]]);
+  assert.deepEqual(spansWith([[0, 0.3]], [0.3, 0.5]), [[0, 0.5]], 'meeting');
+  assert.deepEqual(spansWith([[0, 0.3]], [0.305, 0.5], 0.01), [[0, 0.5]], 'less than the gap apart');
+  assert.deepEqual(spansWith([[0, 0.3]], [0.32, 0.5], 0.01), [[0, 0.3], [0.32, 0.5]], 'more than the gap apart');
+  assert.deepEqual(spansWith([[0.5, 0.6]], [0.1, 0.2]), [[0.1, 0.2], [0.5, 0.6]], 'in order');
+  assert.deepEqual(spansWith([[0.1, 0.2], [0.4, 0.5], [0.7, 0.8]], [0.15, 0.75]), [[0.1, 0.8]]);
+  assert.deepEqual(spansWith([[0.1, 0.9]], [0.3, 0.4]), [[0.1, 0.9]], 'inside what was seen');
+});
+
+test('the words of the autopilot\'s refusals are sentences, each ending with a period, in Korean and English — confirm_first among them', () => {
+  for (const [lang, words] of [['ko', pilotKo], ['en', pilotEn]]) {
+    const codes = Object.entries(words).filter(([key]) => key.startsWith('err.code.'));
+    assert.ok(codes.some(([key]) => key === 'err.code.confirm_first'), lang);
+    assert.deepEqual(codes.filter(([, said]) => !said.endsWith('.')).map(([key]) => key), [], lang);
+  }
+});
