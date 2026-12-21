@@ -25,7 +25,7 @@ import { freshNeeds, notify, notifyState, presenceOf } from './notify.js';
 import { showFavicon } from './favicon.js';
 import { FACES_KEY, ViewMenu, facesOnFrom, keepSameComputer, sameComputerKept } from './view.js';
 import { systemOf } from './deeplink.js';
-import { DeclareSheet, PilotChip } from './pilot.js';
+import { DeclareSheet, PilotChip, refilled } from './pilot.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const KEPT_DECKS = 8;
@@ -230,11 +230,11 @@ function App() {
     return q.busy;
   }, []);
   // The tower's health (the rack's empty board, the briefing's notices, the autopilot) and the briefing's timeline are not
-  // read on every change: with the whole board, and the timeline only while the briefing is on screen. Settles once the
-  // health is in.
+  // read on every change: with the whole board, and the timeline only while the briefing is on screen. Settles with the
+  // health read, or null when none came.
   const loadAside = useCallback(() => {
     // false: asked and not answered — unlike null, which is "not asked yet"
-    const read = api.health().then(setHealth).catch(() => setHealth((h) => h || false));
+    const read = api.health().then((h) => { setHealth(h); return h; }, () => { setHealth((h) => h || false); return null; });
     if (routeRef.current.view === 'home') api.timeline(3).then(setTimeline).catch(() => {});
     return read;
   }, []);
@@ -519,7 +519,9 @@ function App() {
   // before they settle, so the next one, opened from the popover drawn after it, names the revision this page's change
   // left. The account sheet keeps the account as it opened: what it shows, what it plans (sheetPlan) and the revision it
   // sends are what the person saw, so a change made meanwhile elsewhere (another tab, a terminal) is refused, 409 stale,
-  // never saved over. A refusal goes back to where it was asked, which says it (explain).
+  // never saved over: the sheet then fills again with the account as the health has it now, the refusal's words kept on
+  // it (refilled), and the next press names the revision the person now sees. Any other refusal goes back to where it
+  // was asked, which says it (explain).
   const pilot = health?.pilot?.enabled === true ? health.pilot : null;
   const pilotDone = async (ask) => {
     try { await ask(); } catch (e) { noteFailure(e); throw e; }
@@ -530,7 +532,16 @@ function App() {
   // holds (the policy turned off) closes the sheet for good: it does not come back by itself when the account does.
   const held = declaring && pilot?.parts.some((p) => p.id === declaring.part.id) ? declaring.part : null;
   useEffect(() => { if (declaring && !held) setDeclaring(null); }, [declaring, held]);
-  const sheetDone = (ask) => pilotDone(ask).then(() => setDeclaring(null));
+  const sheetDone = async (ask) => {
+    try { await pilotDone(ask); } catch (e) {
+      if (e?.status !== 409 || e.code !== 'stale') throw e;
+      const h = await loadAside();
+      if (!h || typeof h !== 'object') throw e;      // no health came: the words, and the sheet as it is
+      setDeclaring((d) => (d ? refilled(d, h.pilot, explain(e)) : d));
+      return;
+    }
+    setDeclaring(null);
+  };
   // Why the link this page was opened with did not let it in (boot.js): said once, until the human puts it away.
   const claimNote = claim && html`<div class="banner is-claim" role="alert">${tOr(`auth.claim.${claim}`, t('auth.claim.unknown'))}
     <button class="linkish" onClick=${() => { delete document.documentElement.dataset.claim; setClaim(null); }}>${t('act.close')}</button></div>`;
@@ -618,7 +629,7 @@ function App() {
     ${raw && html`<${RawDrawer} raw=${raw} onClose=${() => setRaw(null)} />`}
     ${sheet === 'keys' && html`<${KeySheet} onClose=${() => setSheet(null)} faces=${!!faces} />`}
     ${sheet === 'clients' && html`<${ClientsSheet} now=${now} onClose=${() => setSheet(null)} />`}
-    ${held && html`<${DeclareSheet} key=${held.id} part=${held} confirming=${declaring.confirming} offline=${offline} onClose=${() => setDeclaring(null)}
+    ${held && html`<${DeclareSheet} key=${`${held.id}/${declaring.round ?? 0}`} part=${held} confirming=${declaring.confirming} said=${declaring.said ?? null} offline=${offline} onClose=${() => setDeclaring(null)}
       onSave=${(body) => sheetDone(() => api.declarePartition(held.id, { ...body, rev: held.rev }))} onConfirm=${() => sheetDone(() => api.confirmPartition(held.id, held.rev))} />`}
   </div>`;
 }

@@ -308,10 +308,12 @@ test('after the off, a declaration goes with the revision the off left, not the 
   await page.locator('.ap-sheet .ap-sheet-send').click();
   assert.equal(await page.locator('.ap-sheet .form-error').innerText(), '오토파일럿이 꺼져 있습니다. 정책의 pilot.enabled를 켜야 씁니다.');
   assert.equal(await page.locator('.ap-sheet').count(), 1, 'the sheet stays, with what was typed');
+  await page.locator('.ap-sheet input[name="ap-name"]').fill('회사 계정 2');
+  assert.equal(await page.locator('.ap-sheet .form-error').count(), 0, 'the words go once the person edits');
   assert.deepEqual(seen.problems.filter((p) => !/status of 403/.test(p)), []);
 });
 
-test('a sheet left open while the account is declared elsewhere does not save over that: it keeps what it opened with, and [저장] is refused as changed meanwhile — said in the sheet, which stays', async (t) => {
+test('a sheet left open while the account is declared elsewhere does not save over that: it keeps what it opened with, and [저장] is refused as changed meanwhile — said in the sheet, which then holds the account as it is now; a second press, personal after its wait, saves', async (t) => {
   const app = await start(t);
   await enable(app);
   const [id] = [...app.pilot.journals.keys()];
@@ -328,13 +330,30 @@ test('a sheet left open while the account is declared elsewhere does not save ov
   await page.waitForTimeout(100);
   assert.deepEqual(await page.evaluate(() => ({ name: document.querySelector('.ap-sheet input[name="ap-name"]').value, work: document.querySelector('.ap-sheet input[value="work"]').checked, send: document.querySelector('.ap-sheet .ap-sheet-send').textContent })),
     { name: '', work: true, send: '저장' }, 'the sheet as it opened');
+  const saves = [];
+  page.on('response', (r) => { if (r.request().method() === 'PUT' && new URL(r.url()).pathname.startsWith('/api/autopilot/partitions/')) saves.push(r.status()); });
   await page.locator('.ap-sheet .ap-sheet-send').click();
-  await page.waitForSelector('.ap-sheet .form-error');
-  assert.equal(await page.locator('.ap-sheet .form-error').innerText(), '그사이에 다른 곳에서 바뀌었습니다. 지금 내용을 보고 다시 하세요.');
-  assert.equal(await page.locator('.ap-sheet').count(), 1, 'the sheet stays');
+  // Refused, the sheet says so and fills again with the account as the health has it now: the other tab's name and
+  // kind, and personal's wait from the refill.
+  const refill = await (await page.waitForFunction(() => {
+    const name = document.querySelector('.ap-sheet input[name="ap-name"]')?.value;
+    if (name !== '다른 탭') return false;
+    return { personal: document.querySelector('.ap-sheet input[value="personal"]').checked, disabled: document.querySelector('.ap-sheet .ap-sheet-send').disabled,
+      error: document.querySelector('.ap-sheet .form-error')?.textContent ?? null };
+  })).jsonValue();
+  assert.deepEqual(saves, [409]);
+  assert.deepEqual(refill, { personal: true, disabled: true, error: '그사이에 다른 곳에서 바뀌었습니다. 지금 내용을 보고 다시 하세요.' });
   const now = (await health(app)).pilot.parts[0];
   assert.deepEqual([now.declared, now.name, now.rev], ['personal', '다른 탭', was.rev + 1], 'the declaration made elsewhere stands');
-  assert.equal(lastLine(app, id).choice.params.kind, 'personal', 'no second line');
+  assert.equal(lastLine(app, id).choice.params.kind, 'personal', 'no line for the refused press');
+  await page.waitForFunction(() => !document.querySelector('.ap-sheet .ap-sheet-send').disabled, null, { timeout: 2000 });
+  assert.equal(await page.locator('.ap-sheet .form-error').innerText(), '그사이에 다른 곳에서 바뀌었습니다. 지금 내용을 보고 다시 하세요.', 'the words stay until the person acts');
+  await page.locator('.ap-sheet .ap-sheet-send').click();
+  await page.waitForSelector('.ap-sheet', { state: 'detached' });
+  assert.deepEqual(saves, [409, 200]);
+  const after = (await health(app)).pilot.parts[0];
+  assert.deepEqual([after.declared, after.name, after.rev], ['personal', '다른 탭', was.rev + 2]);
+  assert.equal(lastLine(app, id).choice.action, 'declare');
   assert.deepEqual(seen.problems.filter((p) => !/status of 409/.test(p)), []);
 });
 

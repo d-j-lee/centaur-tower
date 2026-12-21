@@ -111,6 +111,22 @@ export function journalKey(part) {
   return { key: 'ap.journal.none', vars: {} };
 }
 
+/**
+ * The account sheet after the tower refused it as stale (changed meanwhile elsewhere): the account as the health holds it
+ * now — what the sheet then shows, plans with and sends the revision of —, still confirming only while that account has
+ * a declaration read from disk to confirm (partRow), the refusal's words kept on it, and the next round, which draws the
+ * sheet anew (its fields, and personal's wait from the refill). Null where the health no longer holds the account, or
+ * the autopilot is off: the sheet closes.
+ * @param {{part:{id:string}, confirming:boolean, round?:number}} sheet @param {object|null} status the health's `pilot`
+ * @param {string} said the refusal's words @returns {{part:object, confirming:boolean, said:string, round:number}|null}
+ */
+export function refilled(sheet, status, said) {
+  const parts = status?.enabled === true && Array.isArray(status.parts) ? status.parts : [];
+  const part = parts.find((p) => p?.id === sheet.part.id);
+  if (!part) return null;
+  return { part, confirming: sheet.confirming === true && partRow(part).actions.includes('confirm'), said, round: (sheet.round ?? 0) + 1 };
+}
+
 /** One account's row in the popover: what partRow says, why its level, its journal, and the buttons partRow gives it. */
 function PartRow({ part, offline, onDeclare, onConfirm }) {
   const row = partRow(part);
@@ -204,13 +220,15 @@ export function PilotChip({ status, wide = false, offline = false, onOff, onDecl
  * The account sheet: an account's name (40 characters) and kind, a new declaration — or, `confirming`, the one read from
  * disk, filled with what disk says and each field that differs from the journal's last confirmed record marked. Its
  * button is what sheetPlan says: [확인] while the sheet holds what disk says, [저장] once it is changed; "personal" can
- * be pressed only SETTLE_MS after the sheet opened or its kind changed (D19). A refusal is said in the page's words: a
- * change made meanwhile elsewhere among them (409 stale), for the sheet plans and sends from the account it opened with.
- * @param {{part:object, confirming?:boolean, offline?:boolean, onSave:(body:{name:string, kind:string}) => Promise<unknown>,
+ * be pressed only SETTLE_MS after the sheet opened or its kind changed (D19). A refusal is said in the page's words —
+ * a change made meanwhile elsewhere among them (409 stale), for the sheet plans and sends from the account it opened
+ * with — until the person edits or presses again.
+ * @param {{part:object, confirming?:boolean, said?:string|null, offline?:boolean, onSave:(body:{name:string, kind:string}) => Promise<unknown>,
  *   onConfirm:() => Promise<unknown>, onClose:() => void}} props part: the account as the person saw it when the sheet
- *   opened — what it plans with, and what the caller sends the revision of
+ *   opened, or was filled again after a refusal as stale — what it plans with, and what the caller sends the revision of ·
+ *   said: a refusal's words the sheet opens with (refilled)
  */
-export function DeclareSheet({ part, confirming = false, offline = false, onSave, onConfirm, onClose }) {
+export function DeclareSheet({ part, confirming = false, said = null, offline = false, onSave, onConfirm, onClose }) {
   const panel = useRef(null);
   const first = useRef(null);
   useModal(panel, onClose, { first });
@@ -220,7 +238,7 @@ export function DeclareSheet({ part, confirming = false, offline = false, onSave
   const [round, setRound] = useState(0);
   const [readyFor, setReadyFor] = useState(-1);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(said);
   const plan = sheetPlan(part, { name, kind }, { confirming });
   useEffect(() => {
     if (!plan.settle) return undefined;
@@ -228,7 +246,7 @@ export function DeclareSheet({ part, confirming = false, offline = false, onSave
     return () => clearTimeout(timer);
   }, [round, plan.settle]);
   const ready = !plan.settle || readyFor === round;
-  const pick = (k) => { if (k !== kind) { setKind(k); setRound((r) => r + 1); } };
+  const pick = (k) => { if (k !== kind) { setKind(k); setRound((r) => r + 1); setError(null); } };
   const send = async (e) => {
     e.preventDefault();
     if (!ready || busy || offline) return;
@@ -244,7 +262,7 @@ export function DeclareSheet({ part, confirming = false, offline = false, onSave
     <form class="sheet modal ap-sheet" role="dialog" aria-modal="true" aria-label=${head} tabindex="-1" ref=${panel} onSubmit=${send}>
       <header class="modal-head"><h2>${head}</h2><button type="button" class="btn is-small" onClick=${onClose}>${t('act.close')}</button></header>
       <div class="ap-sheet-field ap-sheet-name">
-        <label><span>${t('ap.sheet.name')}</span> <input ref=${first} name="ap-name" maxlength="40" autocomplete="off" value=${name} onInput=${(e) => setName(e.target.value)} /></label>
+        <label><span>${t('ap.sheet.name')}</span> <input ref=${first} name="ap-name" maxlength="40" autocomplete="off" value=${name} onInput=${(e) => { setName(e.target.value); setError(null); }} /></label>
         ${diff(plan.marks.name)}
       </div>
       <fieldset class="ap-sheet-field ap-sheet-kind">

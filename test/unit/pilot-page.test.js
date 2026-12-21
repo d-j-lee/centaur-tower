@@ -18,7 +18,7 @@ globalThis.localStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), 
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
-const { chipChanged, SETTLE_MS, partRow, sheetPlan, whyKey, journalKey } = await import('../../web/js/pilot.js');
+const { chipChanged, SETTLE_MS, partRow, sheetPlan, whyKey, journalKey, refilled } = await import('../../web/js/pilot.js');
 
 test('chipChanged: a level, who set it, why or when, in any account, is a change; the same status read again is not; the first status is not', () => {
   const s = { enabled: true, levels: [0], parts: [{ id: 'a', level: 0, by: 'tower', why: 'restart', at: 1 }] };
@@ -80,4 +80,18 @@ test('journalKey: an account\'s journal in its row — the line its chain broke 
   assert.deepEqual(journalKey({ head8: null, brokenAt: 0, brokenWhy: 'unreadable', why: 'chain' }), { key: 'ap.journal.unreadable', vars: {} });
   assert.deepEqual(journalKey({ head8: 'a3f9c2e1', brokenAt: null, brokenWhy: null }), { key: 'ap.journal', vars: { h: 'a3f9c2e1' } });
   assert.deepEqual(journalKey({ head8: null, brokenAt: null, brokenWhy: null }), { key: 'ap.journal.none', vars: {} });
+});
+
+test('refilled: after a refusal as stale, the sheet holds the account as the health has it now, the refusal\'s words kept and its round the next; it confirms only while that account still has a declaration from disk; an account the health no longer holds closes it', () => {
+  const opened = { id: 'a', name: null, declared: null, fromDisk: false, confirmed: false, rev: 1, diskCheck: null };
+  const now = { ...opened, name: '다른 탭', declared: 'personal', kind: 'personal', confirmed: true, rev: 2 };
+  const status = { enabled: true, levels: [0], parts: [{ id: 'b', rev: 7 }, now] };
+  assert.deepEqual(refilled({ part: opened, confirming: false }, status, '바뀜'), { part: now, confirming: false, said: '바뀜', round: 1 });
+  assert.equal(refilled({ part: opened, confirming: false, round: 3 }, status, '바뀜').round, 4);
+  const disk = { id: 'a', name: '개인', declared: 'personal', fromDisk: true, confirmed: false, rev: 1, diskCheck: { kind: 'changed', name: 'same' } };
+  assert.equal(refilled({ part: disk, confirming: true }, { ...status, parts: [{ ...disk, rev: 2 }] }, '바뀜').confirming, true, 'still a declaration from disk to confirm');
+  assert.equal(refilled({ part: disk, confirming: true }, status, '바뀜').confirming, false, 'confirmed elsewhere meanwhile: nothing from disk is left to confirm');
+  assert.equal(refilled({ part: opened, confirming: false }, { ...status, parts: [{ id: 'b', rev: 7 }] }, '바뀜'), null);
+  assert.equal(refilled({ part: opened, confirming: false }, { enabled: false, at: 1, parts: [], levels: [] }, '바뀜'), null);
+  assert.equal(refilled({ part: opened, confirming: false }, null, '바뀜'), null);
 });
