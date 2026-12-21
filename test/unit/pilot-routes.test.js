@@ -13,7 +13,7 @@ import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
 import { createAuth } from '../../src/server/auth.js';
 import { openPilot } from '../../src/store/pilotdesk.js';
-import { pageOf } from '../../src/store/pilotjournal.js';
+import { PilotJournal, pageOf } from '../../src/store/pilotjournal.js';
 import { lineBody, textParam } from '../../src/core/pilot/record.js';
 import { noteHuman } from '../../src/server/routes/pilot.js';
 
@@ -214,7 +214,7 @@ test('autopilot: the journal route reads the account\'s one journal — the one 
   assert.deepEqual([r.status, r.body.lines.length, r.body.tally.lines, reads], [200, 1, 1, ['lines']]);
 });
 
-test('autopilot: the journal route pages as the journal does — its page is pageOf over the same lines, the route keeps no paging of its own', async (t) => {
+test('autopilot: the journal route pages as the journal does — with nothing moved aside its page is pageOf over the same lines, and the route keeps no paging of its own', async (t) => {
   const b = await boot(t);
   for (let i = 0; i < 3; i += 1) await b.call('page', 'POST', '/api/autopilot/off', {});
   const journal = b.pilot.journals.get(b.partition);
@@ -229,8 +229,38 @@ test('autopilot: the journal route pages as the journal does — its page is pag
     assert.deepEqual(journal.page(o), want, `${q}: PilotJournal#page is the same pageOf`);
   }
   const source = fs.readFileSync(path.join(HERE, '..', '..', 'src', 'server', 'routes', 'pilot.js'), 'utf8');
-  assert.match(source, /^import \{ pageOf \} from '\.\.\/\.\.\/store\/pilotjournal\.js';$/m);
-  assert.doesNotMatch(source, /PAGE_(MAX|DEFAULT)|function pageOf/, 'no copy of the journal\'s paging');
+  assert.match(source, /journal\.pageOver\(all, /, 'the journal pages, the current file and the files moved aside');
+  assert.doesNotMatch(source, /PAGE_(MAX|DEFAULT)|function (pageOf|pager)/, 'no copy of the journal\'s paging');
+});
+
+test('autopilot: a line in the journal nested deeper than a line may be does not make the journal route fail — it is left out of the page', async (t) => {
+  const first = await boot(t);
+  await first.call('page', 'POST', '/api/autopilot/off', {});
+  const depth = 200_000;
+  fs.appendFileSync(path.join(first.state.pilotDir(first.partition), 'journal.jsonl'),
+    `{"v":1,"seq":2,"at":${first.clock.t},"prev":"x","h":"y","kind":"human","actor":{"kind":"human","label":"page"},"choice":{"action":"allow","params":{}},"situation":{"facts":{"rule":"rm-rf","x":${'['.repeat(depth)}${']'.repeat(depth)}}}}\n`);
+  const b = await boot(t, { home: first.state.home, root: first.root });
+  const r = await b.call('page', 'GET', `/api/autopilot/journal?partition=${b.partition}`);
+  assert.deepEqual([r.status, r.body.lines?.map((l) => l.seq), r.body.tally?.lines], [200, [1], 1]);
+});
+
+test('autopilot: the journal route pages on into the files moved aside — [더 보기] reaches the first line — and its tally counts the window\'s lines in every file', async (t) => {
+  const first = await boot(t);
+  // An earlier run's journal, moved aside every two lines.
+  const j = new PilotJournal({ state: first.state, partition: first.partition, clock: () => first.clock.t, maxBytes: 1500 });
+  for (let i = 0; i < 14; i += 1) j.append(lineBody({ kind: 'gauge', partition: first.partition, actor: { kind: 'human', label: 'page' }, trigger: { kind: 'gauge' }, choice: { action: 'off', params: {} } }));
+  const b = await boot(t, { home: first.state.home, root: first.root });
+  const get = async (q) => (await b.call('page', 'GET', `/api/autopilot/journal?partition=${b.partition}${q}`)).body;
+  const top = await get('&limit=5');
+  assert.deepEqual([top.lines.map((l) => l.seq), top.more, top.tally.lines, top.tally.byAction], [[14, 13, 12, 11, 10], true, 14, { off: 14 }]);
+  const seen = [];
+  for (let before = null; ;) {
+    const p = await get(`&limit=4${before === null ? '' : `&before=${before}`}`);
+    seen.push(...p.lines.map((l) => l.seq));
+    if (!p.more) break;
+    before = p.lines.at(-1).seq;
+  }
+  assert.deepEqual(seen, Array.from({ length: 14 }, (_, i) => 14 - i));
 });
 
 test('autopilot: every code the desk refuses with is a coded refusal of the routes, worded for the page (CLAUDE.md rule 10)', () => {

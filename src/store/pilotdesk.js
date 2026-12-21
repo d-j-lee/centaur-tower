@@ -12,7 +12,7 @@
 // Later parts of the autopilot add the directions, the runtime, the limits and Codex's declaration to this class.
 import path from 'node:path';
 import { PilotJournal, utf16Hash } from './pilotjournal.js';
-import { PARTITION_KINDS, DEFAULT_KIND, pathKey, partitionsOf, partitionOfRoot, declarationFacts } from '../core/partition.js';
+import { PARTITION_KINDS, DEFAULT_KIND, pathKey, partitionsOf, partitionOfRoot, declarationFacts, declaring } from '../core/partition.js';
 import { LEVELS, OPEN_LEVEL, LOCKED_LEVEL, restartGauge, offGauge, checkGauge, widens, selfLowering } from '../core/pilot/gauge.js';
 import { standing, pilotStatus } from '../core/pilot/status.js';
 
@@ -349,28 +349,38 @@ export class PilotDesk {
  * The autopilot's desk and journals as the tower and the tests assemble them: one journal per account, the only one
  * that writes it — two writers would fork its chain. Each journal's chain is checked; an account whose chain broke is
  * lowered to AP 0 by the tower, and `broken` says where and why (a journal that could not be read broke at 0,
- * 'unreadable'). A declaration read from disk is then set beside the journal's last record of one. It reads and does not
- * write, whatever the policy says.
+ * 'unreadable'; `file` names a file moved aside the break is in). A declaration read from disk is then set beside the
+ * journal's last record of one. It reads and does not write, whatever the policy says. A journal found changed by
+ * something other than the tower later in the run (PilotJournal#outside) lowers its account the same way, and onBroken
+ * hears of it: the account, the line, and why ('outside').
  * @param {{state:import('./state.js').State, roots:string[], clock?:() => number, policy?:(() => object)|null,
- *   readOnly?:boolean, win?:boolean, hash?:(text:string) => string}} o as PilotDesk takes them
- * @returns {{desk:PilotDesk, journals:Map<string, PilotJournal>, broken:{partition:string, line:number, why:string}[]}}
+ *   readOnly?:boolean, win?:boolean, hash?:(text:string) => string,
+ *   onBroken?:((b:{partition:string, line:number, why:string}) => void)|null}} o as PilotDesk takes them, and onBroken
+ * @returns {{desk:PilotDesk, journals:Map<string, PilotJournal>, broken:{partition:string, line:number, why:string, file?:string}[]}}
  */
-export function openPilot({ state, roots, clock = Date.now, policy = null, readOnly = false, win, hash }) {
+export function openPilot({ state, roots, clock = Date.now, policy = null, readOnly = false, win, hash, onBroken = null }) {
   const desk = new PilotDesk({ state, roots, clock, policy, readOnly, win, hash });
   const journals = new Map();
   const broken = [];
   for (const { id } of desk.partitions()) {
-    const journal = new PilotJournal({ state, partition: id, clock, readOnly });
+    const onBreak = ({ brokeAt, why }) => {
+      desk.applyLowering(id, selfLowering({ chainBroken: true }));
+      onBroken?.({ partition: id, line: brokeAt, why });
+    };
+    const journal = new PilotJournal({ state, partition: id, clock, readOnly, onBreak });
     journals.set(id, journal);
-    const { brokeAt, why } = journal.verify();
+    const { brokeAt, why, file } = journal.verify();
     if (brokeAt === null) continue;
-    broken.push({ partition: id, line: brokeAt, why });
+    broken.push({ partition: id, line: brokeAt, why, ...(file ? { file } : {}) });
     desk.applyLowering(id, selfLowering({ chainBroken: true }));
   }
   for (const p of desk.partitions()) {
     if (!p.fromDisk || p.declared === null) continue;
     const journal = journals.get(p.id);
-    desk.setDiskCheck(p.id, declarationFacts({ disk: { name: p.name, declared: p.declared }, lines: journal.recent(), broken: journal.brokenAt() !== null }));
+    // The last record of a declaration, wherever it is: in the current file, or in a file moved aside since.
+    const chainBroke = journal.brokenAt() !== null;
+    const last = chainBroke ? null : journal.lastWhere(declaring);
+    desk.setDiskCheck(p.id, declarationFacts({ disk: { name: p.name, declared: p.declared }, lines: last ? [last] : [], broken: chainBroke }));
   }
   return { desk, journals, broken };
 }

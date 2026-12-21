@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { T0, growth } from '../helpers.js';
 import { sha256 } from '../../src/core/redact.js';
-import { RECORD_V, GENESIS, LINE_KINDS, ACTOR_KINDS, VERDICTS, WHY_MAX, PARAM_HEAD, canonicalJson, lineHash, sealLine, verifyChain, readLine, textParam, lineBody, tallyOf } from '../../src/core/pilot/record.js';
+import { RECORD_V, GENESIS, LINE_KINDS, ACTOR_KINDS, VERDICTS, WHY_MAX, PARAM_HEAD, LINE_DEPTH, canonicalJson, lineHash, sealLine, verifyChain, readLine, textParam, lineBody, tallyOf } from '../../src/core/pilot/record.js';
 
 const P = '0a1b2c3d';
 const human = (over = {}) => lineBody({
@@ -59,6 +59,22 @@ test('record: readLine takes a line as its fields, and drops one whose kind, act
   assert.deepEqual(readLine(line), line);
   for (const bad of [{ ...line, kind: 'robot' }, { ...line, actor: { ...line.actor, kind: 'page' } }, { ...line, verdict: 'maybe' }, { ...line, seq: '1' }, null, 'x']) assert.equal(readLine(bad), null, JSON.stringify(bad));
   assert.equal(readLine({ ...line, why: { ...line.why, text: 'x'.repeat(700) } }).why.text.length, WHY_MAX, 'why.text no longer than a sealed line keeps it');
+});
+
+test('record: readLine reads a line nested deeper than LINE_DEPTH as no line — a page that held it could not be written out — and keeps one within it', () => {
+  const nest = (n) => { let v = 0; for (let i = 0; i < n; i += 1) v = [v]; return v; };
+  const [line] = chain([human()]);
+  // The line is depth 1, situation 2, facts 3: what facts holds starts at 4.
+  const within = { ...line, situation: { ...line.situation, facts: { x: nest(LINE_DEPTH - 3) } } };
+  assert.deepEqual(readLine(within)?.situation.facts, within.situation.facts, 'as deep as a line may be');
+  const deeper = [
+    { ...line, situation: { ...line.situation, facts: { x: nest(LINE_DEPTH - 2) } } },
+    { ...line, situation: { ...line.situation, facts: { x: nest(200_000) } } },
+    { ...line, choice: { action: 'allow', params: { x: nest(LINE_DEPTH) } } },
+    { ...line, outcome: nest(200_000) },
+  ];
+  for (const deep of deeper) assert.equal(readLine(deep), null);
+  assert.ok(LINE_DEPTH >= 16, String(LINE_DEPTH));
 });
 
 test('record: lineBody refuses a kind, an actor or a verdict the shape does not have', () => {

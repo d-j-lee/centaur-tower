@@ -81,6 +81,15 @@ const DECLARING = Object.freeze(['declare', 'confirm_partition']);
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /**
+ * Whether a journal line is a record of a declaration: a person's line whose action declares an account or confirms one
+ * read from disk, with a seq. What declarationFacts sets beside the disk; the store looks for the last one with it.
+ * @param {unknown} line @returns {boolean}
+ */
+export function declaring(line) {
+  return line?.kind === 'human' && DECLARING.includes(line.choice?.action) && Number.isSafeInteger(line.seq);
+}
+
+/**
  * A declaration read from disk set beside the last record of one in the journal: the person's line, of those whose
  * action is `declare` or `confirm_partition`, with the largest seq. Its kind is `same` where the record's
  * `choice.params.kind` is the one on disk, else `changed`. Its name is `same` where both are none, `changed` where one
@@ -88,15 +97,15 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
  * holds a name's masked head, length and hash, never the name, so only hashes are compared. With no such record, or a
  * chain that broke, nothing is recorded that can be believed: both are `unrecorded`. Nothing declared on disk is
  * nothing to set beside a record: null.
- * @param {{disk:{name:string|null, declared:string|null}|null, lines:object[], broken?:boolean}} o lines: the journal's
- *   (PilotJournal#recent's); broken counts only when `true`
+ * @param {{disk:{name:string|null, declared:string|null}|null, lines:object[], broken?:boolean}} o lines: journal lines
+ *   to look among (the store hands over the last record, PilotJournal#lastWhere's); broken counts only when `true`
  * @returns {{kind:'same'|'changed'|'unrecorded', name:'same'|'changed'|'unrecorded'}|null}
  */
 export function declarationFacts({ disk, lines, broken = false }) {
   if ((disk?.declared ?? null) === null) return null;
   let last = null;
   for (const line of Array.isArray(lines) ? lines : []) {
-    if (line?.kind !== 'human' || !DECLARING.includes(line.choice?.action) || !Number.isSafeInteger(line.seq)) continue;
+    if (!declaring(line)) continue;
     if (last === null || line.seq > last.seq) last = line;
   }
   if (broken === true || last === null) return { kind: 'unrecorded', name: 'unrecorded' };

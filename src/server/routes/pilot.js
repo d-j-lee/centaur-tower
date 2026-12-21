@@ -12,7 +12,6 @@
 import { HUMANS } from '../auth.js';
 import { revIn } from '../validate.js';
 import { PilotError } from '../../store/pilotdesk.js';
-import { pageOf } from '../../store/pilotjournal.js';
 import { PARTITION_ID } from '../../core/partition.js';
 import { standing } from '../../core/pilot/status.js';
 import { lineBody, textParam, tallyOf } from '../../core/pilot/record.js';
@@ -177,9 +176,10 @@ export function routes() {
       return { status: 200, body: part };
     },
   }, {
-    // An account's journal a page at a time from the newest (pageOf, as PilotJournal#page pages it), and the tally of
-    // its last `hours` (S38): both from one read of the one journal the tower keeps for that account. A line holds no
-    // text a person wrote (CLAUDE.md rule 7).
+    // An account's journal a page at a time from the newest, and the tally of its last `hours` (S38): both from one read
+    // of the current file of the one journal the tower keeps for that account, reading on into the files moved aside
+    // where the page or the window reaches them (PilotJournal#pageOver, #tallyOver). A line holds no text a person
+    // wrote (CLAUDE.md rule 7).
     name: 'autopilot.journal', method: 'GET', path: '/api/autopilot/journal', scope: 'read-sensitive', actors: HUMANS, remote: true,
     run: async (ctx, req) => {
       const pilot = pilotOf(ctx);
@@ -189,11 +189,13 @@ export function routes() {
       const hours = Math.min(HOURS_MAX, Math.max(1, Number(q.get('hours') ?? HOURS_DEFAULT) || HOURS_DEFAULT));
       // A parameter left empty is one not given: Number('') would be 0.
       const given = (name) => { const raw = q.get(name); return raw !== null && raw.trim() !== '' ? Number(raw) : undefined; };
+      const since = ctx.now() - hours * HOUR;
       const journal = pilot.journals.get(id);
-      journal?.verify();
-      const all = journal ? journal.lines() : [];
-      const { lines, more } = pageOf(all, { before: given('before'), limit: given('limit'), who: q.get('who') === 'human' ? 'human' : null });
-      return { status: 200, body: { partition: id, lines, more, tally: tallyOf(all, { since: ctx.now() - hours * HOUR }) } };
+      if (!journal) return { status: 200, body: { partition: id, lines: [], more: false, tally: tallyOf([], { since }) } };
+      journal.verify();
+      const all = journal.lines();
+      const { lines, more } = journal.pageOver(all, { before: given('before'), limit: given('limit'), who: q.get('who') === 'human' ? 'human' : null });
+      return { status: 200, body: { partition: id, lines, more, tally: journal.tallyOver(all, { since }) } };
     },
   }];
 }

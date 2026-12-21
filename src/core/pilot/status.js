@@ -18,8 +18,9 @@ const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
  * held below it, its rest (a copy of its own: none where the gauge's is no map), who set it, when and why — an account
  * with no gauge yet is a restarted one, AP 0 set by the tower —, the first 8 digits of its journal's last hash, the
  * line its chain broke at and why it broke there (`brokenWhy`: 'unreadable' for a journal that could not be read, which
- * broke before its first line, 0; else 'parse', 'seq', 'prev' or 'hash'). `levels` are the accounts' levels in their
- * order, each once; with no account, AP 0.
+ * broke before its first line, 0; 'outside' for lines found while the tower ran that it did not write, from that line
+ * on; else 'parse', 'seq', 'prev', 'hash' or 'missing', the last for lines gone before a file's first line, with a file
+ * moved aside). `levels` are the accounts' levels in their order, each once; with no account, AP 0.
  * @param {{enabled:boolean, partitions?:object[], gauges?:Record<string, object>, heads?:Record<string, {seq:number, h:string}>,
  *   broken?:Record<string, number>, brokenWhy?:Record<string, string>, now:number}} input on only when `enabled` is `true`
  * @returns {{enabled:boolean, at:number, parts:object[], levels:number[]}}

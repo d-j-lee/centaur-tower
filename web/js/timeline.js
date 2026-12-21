@@ -188,11 +188,21 @@ export function olderOnto(shown, page, after) {
 }
 
 /**
+ * Whether a line is at or after where its account's journal broke (the health's brokenAt): the chain does not vouch for
+ * it — a line after a break, or one of the lines the tower found it did not write (D113). A journal that could not be
+ * read broke at 0: every line of it.
+ * @param {{seq?:number}} line @param {{brokenAt?:number|null}|null} part @returns {boolean}
+ */
+export function unvouched(line, part) {
+  return Number.isInteger(part?.brokenAt) && Number.isInteger(line?.seq) && line.seq >= part.brokenAt;
+}
+
+/**
  * One decision: when, who, the session (an empty cell for none), what, and what the person wrote, quoted — where the
  * person did not type it, a small mark before the quote says where it came from —; under it its situation, impact and
- * what was seen.
+ * what was seen. A line the chain does not vouch for (unvouched) says so.
  */
-function DecisionLine({ line, sessions }) {
+function DecisionLine({ line, sessions, part }) {
   const said = decisionLine(line, sessions);
   const at = typeof line?.at === 'number' ? line.at : null;
   const today = at !== null && new Date(at).toDateString() === new Date().toDateString();
@@ -208,6 +218,7 @@ function DecisionLine({ line, sessions }) {
       <b>${said.action ? t(said.action) : actionText(line?.choice?.action)}</b>
       ${said.text && said.origin && html`<span class="dec-origin">${t(said.origin)}</span>`}
       ${said.text && html`<span class="dec-text" translate=${false} title=${legibleText(said.text)}>'${marked(said.text)}'</span>`}
+      ${unvouched(line, part) && html`<span class="form-error" title=${t('ap.dec.unvouched.why')}>${t('ap.dec.unvouched')}</span>`}
     </div>
     <p class="dec-meta">
       ${situation.length > 0 && html`<span>${t('ap.dec.situation')} ${situation.join(' · ')}</span>`}
@@ -279,7 +290,7 @@ export function Decisions({ status, sessions = [], hours = 24, onRefused = null 
       <label>${t('ap.dec.kind')} <select name="dec-kind" value=${act ?? ''} onChange=${(e) => setAction(e.target.value || null)}><option value="">${t('ap.dec.any')}</option>${actions.map((a) => html`<option key=${a} value=${a}>${actionText(a)}</option>`)}</select></label>
     </div>
     ${!shown ? alert || html`<p class="muted">${t('pg.loading')}</p>`
-      : html`${note === null ? html`<ol class="dec-lines">${rows.map((line, i) => html`<${DecisionLine} key=${line?.seq ?? i} line=${line} sessions=${sessions} />`)}</ol>` : html`<p class="muted">${t(note)}</p>`}
+      : html`${note === null ? html`<ol class="dec-lines">${rows.map((line, i) => html`<${DecisionLine} key=${line?.seq ?? i} line=${line} sessions=${sessions} part=${part} />`)}</ol>` : html`<p class="muted">${t(note)}</p>`}
         ${alert}
         ${shown.more && html`<p class="dec-tools"><button class="ghost" disabled=${busy} onClick=${more}>${t('ap.dec.more')}</button></p>`}`}
   </div>`;

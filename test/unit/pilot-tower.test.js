@@ -16,7 +16,7 @@ import { State } from '../../src/store/state.js';
 import { PilotDesk } from '../../src/store/pilotdesk.js';
 import { PilotJournal, utf16Hash } from '../../src/store/pilotjournal.js';
 import { partitionId } from '../../src/core/partition.js';
-import { lineBody } from '../../src/core/pilot/record.js';
+import { lineBody, sealLine } from '../../src/core/pilot/record.js';
 
 const WIN = process.platform === 'win32';
 const ON = { pilot: { enabled: true } };
@@ -105,6 +105,40 @@ test('tower: a journal that cannot be read is a break too (before its first line
   assert.ok(!said[0].includes('line 0'), said[0]);
   const part = (await b.health()).pilot.parts[0];
   assert.deepEqual([part.level, part.why, part.by, part.brokenAt, part.brokenWhy], [0, 'chain', 'tower', 0, 'unreadable']);
+});
+
+/** Waits for `ok`, up to ten seconds: long enough for a loaded machine, and it returns as soon as `ok` holds. */
+const soon = async (ok) => { for (let i = 0; i < 400 && !ok(); i += 1) await new Promise((r) => setTimeout(r, 25)); };
+
+test('tower: a line appended from outside while the tower runs is caught at a beat — journal_chain why outside, at that line, in the console and the door\'s alarms; the account is AP 0 by the tower, and a person\'s decision after it writes no line (D113)', async (t) => {
+  const b = await tower(t, { policy: ON, heartbeatMs: 40 });
+  const journal = b.app.pilot.journals.get(b.id);
+  const last = journal.append(line(b.id, 'deny'));
+  const file = path.join(b.home, 'pilot', b.id, 'journal.jsonl');
+  fs.appendFileSync(file, `${JSON.stringify(sealLine(line(b.id, 'allow'), { seq: 2, prev: last.h, at: T0, hash: utf16Hash }))}\n`);
+  const chain = () => b.app.auth.alarms().filter((a) => a.what === 'journal_chain');
+  await soon(() => chain().length > 0);
+  assert.deepEqual(chain().map((a) => [a.partition, a.line, a.why]), [[b.id, 2, 'outside']]);
+  const said = b.logged.filter((l) => l.includes('decision journal'));
+  assert.equal(said.length, 1, b.logged.join('\n'));
+  assert.ok(said[0].includes(`account ${b.id}`) && said[0].includes('line 2') && said[0].includes('not written by this tower'), said[0]);
+  const part = (await b.health()).pilot.parts[0];
+  assert.deepEqual([part.level, part.why, part.by, part.brokenAt, part.brokenWhy], [0, 'chain', 'tower', 2, 'outside']);
+  const off = await fetch(`${b.app.base}/api/autopilot/off`, { method: 'POST', headers: { 'x-centaur-token': b.app.token, 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(off.status, 200, 'the decision stands');
+  assert.deepEqual(fs.readFileSync(file, 'utf8').trim().split('\n').map((x) => JSON.parse(x).seq), [1, 2], 'and no line follows one the tower did not write');
+});
+
+test('tower: a journal whose break is in a file moved aside raises journal_chain naming that file, and the console names it too (D113)', async (t) => {
+  const b = await tower(t, { policy: ON, before: ({ home, id }) => {
+    const j = new PilotJournal({ state: new State(home), partition: id, clock: () => T0, maxBytes: 1500 });
+    for (let i = 0; i < 6; i += 1) j.append(line(id, 'deny'));
+    fs.rmSync(path.join(new State(home).pilotDir(id), 'journal-1.jsonl'));
+  } });
+  const chain = b.app.auth.alarms().filter((a) => a.what === 'journal_chain');
+  assert.deepEqual(chain.map((a) => [a.partition, a.line, a.why, a.file]), [[b.id, 1, 'missing', 'journal-3.jsonl']]);
+  const said = b.logged.filter((l) => l.includes('decision journal'));
+  assert.ok(said.length === 1 && said[0].includes('journal-3.jsonl') && said[0].includes('line 1'), b.logged.join('\n'));
 });
 
 test('tower: with pilot.enabled off a broken journal raises nothing — no alarm beside a health that says off; turned on, the next beat raises it once (D113)', async (t) => {
@@ -236,4 +270,48 @@ test('page: a broken journal\'s banner shows only while health says the autopilo
   const shown = (health) => alarmsShown(list, health).map((a) => a.what);
   assert.deepEqual(shown({ pilot: { enabled: true } }), ['journal_chain', 'rotated']);
   for (const off of [{ pilot: { enabled: false } }, {}, null]) assert.deepEqual(shown(off), ['rotated'], JSON.stringify(off));
+});
+
+test('page and cockpit: a journal changed from outside while the tower ran, and a break in a file moved aside, each have words of their own in both languages, the same in the banner and the cockpit (D46)', async () => {
+  const { alarmWords } = await pageAlarms();
+  const { alarmText } = await import('../../src/cli/cockpit/app.js');
+  const { setLang, t } = await import('../../web/js/i18n.js');
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const outside = { what: 'journal_chain', partition: '0a1b2c3d', line: 7, why: 'outside', file: null };
+    const moved = { what: 'journal_chain', partition: '0a1b2c3d', line: 5, why: 'missing', file: 'journal-7.jsonl' };
+    const chain = { what: 'journal_chain', partition: '0a1b2c3d', line: 7, why: 'hash', file: null };
+    assert.equal(alarmWords(outside), t('auth.alarm.journal_outside', { partition: '0a1b2c3d', line: '7' }), lang);
+    assert.equal(alarmWords(moved), t('auth.alarm.journal_moved', { partition: '0a1b2c3d', line: '5', file: 'journal-7.jsonl' }), lang);
+    assert.ok(alarmWords(moved).includes('journal-7.jsonl') && alarmWords(outside).includes('7'), lang);
+    assert.equal(new Set([outside, moved, chain].map(alarmWords)).size, 3, `${lang}: three different things, three different sentences`);
+    for (const a of [outside, moved, chain]) {
+      assert.equal(alarmText(a), alarmWords(a), `${lang} ${a.why}: the cockpit says what the page says`);
+      assert.ok(!/{\w+}/.test(alarmWords(a)), alarmWords(a));
+    }
+  }
+  setLang('ko');
+});
+
+test('page: an account whose journal holds lines the tower did not write says so in its popover row — why it is at AP 0, and its journal — in both languages', async () => {
+  await pageAlarms();
+  const { whyKey, journalKey } = await import('../../web/js/pilot.js');
+  const { setLang, t } = await import('../../web/js/i18n.js');
+  const part = { why: 'chain', by: 'tower', at: T0, brokenAt: 7, brokenWhy: 'outside', head8: 'abcdef01' };
+  assert.deepEqual(whyKey(part), { key: 'ap.down.outside', vars: { line: 7 } });
+  assert.deepEqual(journalKey(part), { key: 'ap.journal.outside', vars: { line: 7 } });
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const key of ['ap.down.outside', 'ap.journal.outside']) assert.ok(t(key, { line: 7 }).includes('7') && t(key, { line: 7 }) !== key, `${lang} ${key}`);
+    assert.notEqual(t('ap.down.outside', { line: 7 }), t('ap.down.chain', { line: 7 }), lang);
+  }
+  setLang('ko');
+});
+
+test('page: in [결정] a line at or after where the journal broke is marked — the chain does not vouch for it; one before it, or in a journal that holds, is not', async () => {
+  await pageAlarms();
+  const { unvouched } = await import('../../web/js/timeline.js');
+  const line = (seq) => ({ seq });
+  assert.deepEqual([4, 5, 6].map((seq) => unvouched(line(seq), { brokenAt: 5 })), [false, true, true]);
+  assert.deepEqual([unvouched(line(1), { brokenAt: 0 }), unvouched(line(3), { brokenAt: null }), unvouched(line(3), null), unvouched({}, { brokenAt: 1 })], [true, false, false, false]);
 });

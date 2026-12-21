@@ -11,7 +11,7 @@ import { PilotDesk, PilotError, openPilot } from '../../src/store/pilotdesk.js';
 import { PilotJournal } from '../../src/store/pilotjournal.js';
 import { PARTITION_ID, partitionId, declarationFacts } from '../../src/core/partition.js';
 import { restartGauge, offGauge, selfLowering } from '../../src/core/pilot/gauge.js';
-import { lineBody, textParam } from '../../src/core/pilot/record.js';
+import { lineBody, textParam, sealLine } from '../../src/core/pilot/record.js';
 import { sha256 } from '../../src/core/redact.js';
 
 const P = '0a1b2c3d';
@@ -184,6 +184,24 @@ test('openPilot: a declaration read from disk is set beside the last confirmed r
   assert.equal(d.partitions()[0].diskCheck, null, 'confirmed: nothing from disk is left to set beside the record');
 });
 
+test('openPilot: the last record of a declaration is found in a file moved aside too, newest first — a journal moved aside after a declaration still vouches for it', () => {
+  const declared = (action, kind, name, partition) => lineBody({ kind: 'human', partition, actor: { kind: 'human', label: 'page', runtime: null }, trigger: { kind: 'partition', sessionId: null, ref: partition },
+    situation: { refs: [], facts: {}, gauge: { level: 0, cls: 'scope' } }, choice: { action, params: { name: name == null ? null : textParam(name), kind } }, impact: { reversible: true, sessions: [], spend: null } });
+  const { state, root, id } = desk();
+  const j = new PilotJournal({ state, partition: id, clock: () => T0, maxBytes: 1500 });
+  j.append(declared('declare', 'work', '회사', id));
+  j.append(declared('confirm_partition', 'personal', '개인', id));
+  for (let i = 0; i < 8; i += 1) j.append(approvalLine(id, 'deny'));
+  const dir = state.pilotDir(id);
+  assert.ok(fs.readdirSync(dir).some((n) => /^journal-\d+\.jsonl$/.test(n)), fs.readdirSync(dir).join(' '));
+  assert.ok(!fs.readFileSync(path.join(dir, 'journal.jsonl'), 'utf8').includes('confirm_partition'), 'the record is no longer in the current file');
+  state.writePilot(id, 'state', DISK(root));
+  const { desk: d, broken } = openPilot({ state, roots: [root], clock: () => T0, policy: ON });
+  assert.deepEqual([broken, d.partitions()[0].diskCheck], [[], { kind: 'same', name: 'same' }]);
+  state.writePilot(id, 'state', { ...DISK(root), declared: 'work' });
+  assert.deepEqual(openPilot({ state, roots: [root], clock: () => T0, policy: ON }).desk.partitions()[0].diskCheck, { kind: 'changed', name: 'same' }, 'the newest record, not the older one');
+});
+
 test('declarationFacts: of the record\'s names, none and none are the same, one and none are not; the newest record by seq is the one set beside the disk, whatever order the lines come in', () => {
   const rec = (seq, action, params) => ({ seq, kind: 'human', choice: { action, params } });
   assert.deepEqual(declarationFacts({ disk: { name: null, declared: 'work' }, lines: [rec(1, 'declare', { name: null, kind: 'work' })] }), { kind: 'same', name: 'same' });
@@ -328,13 +346,29 @@ test('openPilot: one journal per account, built here and handed out, that the to
   fs.mkdirSync(lost.state.pilotDir(lost.id), { recursive: true });
   fs.writeFileSync(path.join(lost.state.pilotDir(lost.id), 'journal-1.jsonl'), 'not a line\n');
   const { desk: d, journals, broken } = openPilot({ state: lost.state, roots: [lost.root], clock: () => T0, policy: ON });
-  assert.deepEqual(broken, [{ partition: lost.id, line: 0, why: 'prev' }]);
-  assert.deepEqual([d.gauge(lost.id).why, d.status({ journals, now: T0 }).parts[0].brokenAt, d.status({ journals, now: T0 }).parts[0].brokenWhy], ['chain', 0, 'prev']);
+  assert.deepEqual(broken, [{ partition: lost.id, line: 1, why: 'parse', file: 'journal-1.jsonl' }], 'a file moved aside is read too, and named');
+  assert.deepEqual([d.gauge(lost.id).why, d.status({ journals, now: T0 }).parts[0].brokenAt, d.status({ journals, now: T0 }).parts[0].brokenWhy], ['chain', 1, 'parse']);
   const unread = desk();
   fs.mkdirSync(path.join(unread.state.pilotDir(unread.id), 'journal.jsonl'), { recursive: true });
   const opened = openPilot({ state: unread.state, roots: [unread.root], clock: () => T0, policy: ON });
   assert.deepEqual(opened.broken, [{ partition: unread.id, line: 0, why: 'unreadable' }], 'a journal that cannot be read is broken, and says why');
   assert.deepEqual([opened.desk.gauge(unread.id).why, opened.desk.status({ journals: opened.journals, now: T0 }).parts[0].brokenWhy], ['chain', 'unreadable']);
+});
+
+test('openPilot: a journal changed from outside while the tower runs puts its account at AP 0 by the tower, why chain, and tells onBroken the account, the line and why outside; status carries it', () => {
+  const { state, root, id } = desk();
+  const told = [];
+  const { desk: d, journals } = openPilot({ state, roots: [root], clock: () => T0, policy: ON, onBroken: (b) => told.push(b) });
+  d.takeOwnership();
+  const j = journals.get(id);
+  const last = j.append(approvalLine(id, 'deny'));
+  fs.appendFileSync(path.join(state.pilotDir(id), 'journal.jsonl'), `${JSON.stringify(sealLine(approvalLine(id, 'allow'), { seq: 2, prev: last.h, at: T0, hash: sha256 }))}\n`);
+  assert.equal(j.look(), false);
+  assert.deepEqual(told, [{ partition: id, line: 2, why: 'outside' }]);
+  const g = d.gauge(id);
+  assert.deepEqual([g.level, g.by, g.why], [0, 'tower', 'chain']);
+  const part = d.status({ journals, now: T0 }).parts[0];
+  assert.deepEqual([part.brokenAt, part.brokenWhy], [2, 'outside']);
 });
 
 test('openPilot: reading makes no pilot folder — the desk, its status and the journals read, and only a write makes one', () => {

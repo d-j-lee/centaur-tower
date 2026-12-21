@@ -146,23 +146,29 @@ export function sheetPlan(part, form, { confirming = false } = {}) {
 
 /**
  * Why an account is at its level, as the key that says it and its values: a restart, a person's off or setting (when),
- * a broken chain (its line) or a journal that could not be read. Null for a reason this version has no words for.
+ * a broken chain (its line), lines the tower did not write (from which line) or a journal that could not be read. Null
+ * for a reason this version has no words for.
  * @param {{why?:string, at?:number, brokenAt?:number|null, brokenWhy?:string|null}} part @returns {{key:string, vars:object}|null}
  */
 export function whyKey(part) {
   const key = own(WHY_WORD, part?.why);
   if (!key) return null;
-  if (part.why === 'chain') return part.brokenWhy === 'unreadable' ? { key: 'ap.down.unreadable', vars: {} } : { key, vars: { line: part.brokenAt } };
+  if (part.why === 'chain' && part.brokenWhy === 'unreadable') return { key: 'ap.down.unreadable', vars: {} };
+  if (part.why === 'chain' && part.brokenWhy === 'outside') return { key: 'ap.down.outside', vars: { line: part.brokenAt } };
+  if (part.why === 'chain') return { key, vars: { line: part.brokenAt } };
   return { key, vars: { at: clock(part.at) } };
 }
 
 /**
- * An account's journal in its row: the line its chain broke at, or that it could not be read — whatever its level's
- * reason says now: a person may have turned it off since —; else the first 8 digits of its head, or none yet.
+ * An account's journal in its row: the line its chain broke at, the line from which it holds lines the tower did not
+ * write, or that it could not be read — whatever its level's reason says now: a person may have turned it off since —;
+ * else the first 8 digits of its head, or none yet.
  * @param {{head8?:string|null, brokenAt?:number|null, brokenWhy?:string|null}} part @returns {{key:string, vars:object}}
  */
 export function journalKey(part) {
-  if (Number.isInteger(part?.brokenAt)) return part.brokenWhy === 'unreadable' ? { key: 'ap.journal.unreadable', vars: {} } : { key: 'ap.journal.broken', vars: { line: part.brokenAt } };
+  if (Number.isInteger(part?.brokenAt) && part.brokenWhy === 'unreadable') return { key: 'ap.journal.unreadable', vars: {} };
+  if (Number.isInteger(part?.brokenAt) && part.brokenWhy === 'outside') return { key: 'ap.journal.outside', vars: { line: part.brokenAt } };
+  if (Number.isInteger(part?.brokenAt)) return { key: 'ap.journal.broken', vars: { line: part.brokenAt } };
   if (typeof part?.head8 === 'string' && part.head8 !== '') return { key: 'ap.journal', vars: { h: part.head8 } };
   return { key: 'ap.journal.none', vars: {} };
 }

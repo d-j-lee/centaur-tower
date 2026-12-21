@@ -446,8 +446,13 @@ export async function runTower(opts = {}) {
       : !opts.demo && typeof claudeSettings.deepLinkHandler === 'function' ? claudeSettings.deepLinkHandler : null;
     // The autopilot's desk and journals (D112, D113), opened once for the run: one journal per account, and what the
     // routes, health and anything else of this run get is this one set — a second writer would fork a journal's chain.
-    // Opening reads; it writes nothing, whatever the policy says.
-    const opened = openPilot({ state, roots });
+    // Opening reads; it writes nothing, whatever the policy says. A journal found changed by something other than the
+    // tower while it runs (a look at each beat, a page's read, a line about to be written) is raised as its alarm at
+    // once — that is found only while the autopilot is on — and open pages are told to read the health again.
+    const opened = openPilot({ state, roots, onBroken: (b) => {
+      auth.raise({ what: 'journal_chain', ...b });
+      tower?.broadcast?.('pilot', { ids: [b.partition] });
+    } });
     const pilot = { desk: opened.desk, journals: opened.journals };
     tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler, pilot });
     // What the autopilot has to tell of this run — two config folders whose account ids met (neither is an account), a
@@ -461,7 +466,7 @@ export async function runTower(opts = {}) {
       untold = false;
       for (const [a, b] of opened.desk.collisions()) log(`[centaur] ! two config folders share an account id: ${a} and ${b} — neither is an autopilot account (rename one of the folders)`);
       for (const root of opened.desk.dropped()) log(`[centaur] ! ${root} cannot be an autopilot account: the tower cannot read its path as one folder`);
-      for (const { partition, line, why } of opened.broken) auth.raise({ what: 'journal_chain', partition, line, why });
+      for (const b of opened.broken) auth.raise({ what: 'journal_chain', ...b });
     };
     if (untold) tellPilot(policyOf(state));
     await tower.ready;
@@ -521,6 +526,8 @@ export async function runTower(opts = {}) {
       try { const line = sawMark(shownMark(state, { pid: process.pid, port: actual }, now)); if (line) log(line); } catch { /* the mark is shown, never relied on */ }
       desk.flushJournal();      // what the approvals journal could not take earlier is tried again
       try { tellPilot(policy); } catch { /* told at a later beat; the beat is the hooks' and goes on */ }
+      // While the autopilot is on, each journal looks whether its file is as it left it: a look, no read (PilotJournal#look).
+      try { if (standing(policy)) for (const journal of opened.journals.values()) journal.look(); } catch { /* looked at again next beat */ }
     };
     announced = true;
     beat();

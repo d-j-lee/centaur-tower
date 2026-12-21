@@ -6,13 +6,27 @@ import path from 'node:path';
 import { T0, tmpDir } from '../helpers.js';
 import { State } from '../../src/store/state.js';
 import { PilotJournal, JOURNAL_MAX_BYTES, utf16Hash } from '../../src/store/pilotjournal.js';
-import { GENESIS, lineBody, verifyChain } from '../../src/core/pilot/record.js';
+import { GENESIS, lineBody, sealLine, verifyChain } from '../../src/core/pilot/record.js';
 import { sha256 } from '../../src/core/redact.js';
 
 const P = '0a1b2c3d';
 const body = (action = 'deny') => lineBody({ kind: 'human', partition: P, actor: { kind: 'human', label: '페이지', runtime: null }, trigger: { kind: 'approval', sessionId: 's1', ref: 'a-1' },
   situation: { refs: ['a-1'], facts: {}, gauge: { level: 0, cls: 'irreversible' } }, choice: { action, params: {} }, impact: { reversible: false, sessions: ['s1'], spend: null } });
 const setup = () => { const state = new State(tmpDir('centaur-home-')); const clock = { t: T0 }; return { state, clock, file: path.join(state.pilotDir(P), 'journal.jsonl'), open: (o = {}) => new PilotJournal({ state, partition: P, clock: () => clock.t, ...o }) }; };
+/** The files moved aside, by their first seq as a number. */
+const movedFiles = (dir) => fs.readdirSync(dir).filter((n) => /^journal-\d+\.jsonl$/.test(n)).sort((a, b) => Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0]));
+/** The seqs a file holds, in file order. */
+const seqsOf = (file) => fs.readFileSync(file, 'utf8').trim().split('\n').map((x) => JSON.parse(x).seq);
+/**
+ * A journal of `n` lines moved aside every two (journal-1, journal-3, … journal-11 and the current file from 13 on, for
+ * 14): `action` gives each seq's action, a minute apart from T0 unless `at` says otherwise.
+ */
+function rolled({ n = 14, action = () => 'deny', at = (seq) => T0 + seq * 60_000 } = {}) {
+  const s = setup();
+  const j = s.open({ maxBytes: 1500 });
+  const lines = Array.from({ length: n }, (_, i) => { s.clock.t = at(i + 1); return j.append(body(action(i + 1))); });
+  return { ...s, j, lines, dir: s.state.pilotDir(P) };
+}
 
 test('journal: lines go one after another, each pointing at the one before from 64 zeros, in a file that is the owner\'s alone', () => {
   const { open, file } = setup();
@@ -99,7 +113,7 @@ test('journal: who \'human\' leaves out the lines the tower wrote, and a page as
 test('journal: reading makes nothing on disk — a journal not there is empty — and one that cannot be read is broken before its first line', () => {
   const { open, state, file } = setup();
   const j = open();
-  assert.deepEqual(j.verify(), { ok: true, head: null, brokeAt: null, why: null, lines: 0 });
+  assert.deepEqual(j.verify(), { ok: true, head: null, brokeAt: null, why: null, lines: 0, file: null });
   assert.deepEqual([j.head(), j.brokenAt(), j.page(), j.recent()], [null, null, { lines: [], more: false }, []]);
   assert.equal(fs.existsSync(path.join(state.home, 'pilot')), false, 'no folder until a line is written');
   fs.mkdirSync(file, { recursive: true });
@@ -107,16 +121,86 @@ test('journal: reading makes nothing on disk — a journal not there is empty �
   assert.deepEqual([k.verify().ok, k.verify().brokeAt, k.verify().why, k.brokenAt()], [false, 0, 'unreadable', 0]);
 });
 
-test('journal: when the last line of the file moved aside cannot be read, the new file\'s first line has nothing to point at — verify names it, why prev', () => {
+test('journal: a file moved aside whose lines no longer read is a break at its first line, why parse, that file named; the head is still the current file\'s last line', () => {
   const { open, state } = setup();
   const j = open({ maxBytes: 1500 });
   const lines = Array.from({ length: 6 }, () => j.append(body()));
   const dir = state.pilotDir(P);
-  const moved = fs.readdirSync(dir).filter((n) => /^journal-\d+\.jsonl$/.test(n)).sort((a, b) => Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0])).at(-1);
+  const moved = movedFiles(dir).at(-1);
+  const at = Number(moved.match(/\d+/)[0]);
   fs.writeFileSync(path.join(dir, moved), 'not a line\n');
-  const first = JSON.parse(fs.readFileSync(path.join(dir, 'journal.jsonl'), 'utf8').split('\n')[0]);
   const k = open({ maxBytes: 1500 });
-  assert.deepEqual([k.verify().ok, k.verify().why, k.brokenAt(), k.head()], [false, 'prev', first.seq, { seq: 6, h: lines[5].h }]);
+  assert.deepEqual([k.verify().ok, k.verify().why, k.brokenAt(), k.verify().file, k.head()], [false, 'parse', at, moved, { seq: 6, h: lines[5].h }]);
+});
+
+test('journal: the start check reads the files moved aside too — a line changed in one is the break, named by its seq, why hash, and that file; the next line follows the last line as written', () => {
+  const r = rolled({ action: (seq) => (seq === 5 ? 'deny' : 'allow') });
+  const f = path.join(r.dir, 'journal-5.jsonl');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('"action":"deny"', '"action":"allow"'));
+  const k = r.open({ maxBytes: 1500 });
+  const v = k.verify();
+  assert.deepEqual([v.ok, v.brokeAt, v.why, v.file], [false, 5, 'hash', 'journal-5.jsonl']);
+  assert.deepEqual(k.head(), { seq: 14, h: r.lines[13].h });
+  const next = k.append(body());
+  assert.deepEqual([next.seq, next.prev], [15, r.lines[13].h]);
+});
+
+test('journal: a file moved aside that is gone is a break where its lines should start, why missing, naming the file the chain picks up in (none for the current file) — the oldest, one in the middle, the newest, or all of them', () => {
+  for (const [gone, at, file] of [[['journal-1.jsonl'], 1, 'journal-3.jsonl'], [['journal-7.jsonl'], 7, 'journal-9.jsonl'], [['journal-11.jsonl'], 11, null], [null, 1, null]]) {
+    const r = rolled();
+    for (const g of gone ?? movedFiles(r.dir)) fs.rmSync(path.join(r.dir, g));
+    const v = r.open({ maxBytes: 1500 }).verify();
+    assert.deepEqual([v.ok, v.brokeAt, v.why, v.file], [false, at, 'missing', file], (gone ?? ['all']).join(' '));
+  }
+});
+
+test('journal: the link between the files is checked — a file whose first line follows another chain is a break there, why prev; one that starts again at a seq already used, why seq', () => {
+  const r = rolled();
+  const f = path.join(r.dir, 'journal-7.jsonl');
+  const [first, ...rest] = fs.readFileSync(f, 'utf8').trim().split('\n');
+  const { h, prev, v, seq, at, ...fields } = JSON.parse(first);
+  fs.writeFileSync(f, `${JSON.stringify(sealLine(fields, { seq, at, prev: 'f'.repeat(64), hash: utf16Hash }))}\n${rest.join('\n')}\n`);
+  const k = r.open({ maxBytes: 1500 }).verify();
+  assert.deepEqual([k.ok, k.brokeAt, k.why, k.file], [false, 7, 'prev', 'journal-7.jsonl'], 'sealed well, chained elsewhere');
+  const again = rolled();
+  fs.copyFileSync(path.join(again.dir, 'journal-5.jsonl'), path.join(again.dir, 'journal-7.jsonl'));
+  const w = again.open({ maxBytes: 1500 }).verify();
+  assert.deepEqual([w.ok, w.brokeAt, w.why, w.file], [false, 7, 'seq', 'journal-7.jsonl']);
+  const whole = rolled().open({ maxBytes: 1500 }).verify();
+  assert.deepEqual([whole.ok, whole.brokeAt, whole.why, whole.file, whole.head.seq], [true, null, null, null, 14], 'left as written, the whole chain holds');
+});
+
+test('journal: the start check reads the files moved aside a piece at a time, never whole, and holds none of their lines', (t) => {
+  const r = rolled();
+  // Which file each read is of, told at the read: a number a file was opened under is given again once it is closed.
+  const opened = new Map();
+  const [realOpen, realWhole, realPiece] = [fs.openSync, fs.readFileSync, fs.readSync];
+  const of = (x) => (typeof x === 'number' ? opened.get(x) : String(x)) ?? '';
+  const read = { whole: [], pieces: [] };
+  const mocks = [
+    t.mock.method(fs, 'openSync', (...a) => { const fd = realOpen(...a); opened.set(fd, String(a[0])); return fd; }),
+    t.mock.method(fs, 'readFileSync', (...a) => { read.whole.push(of(a[0])); return realWhole(...a); }),
+    t.mock.method(fs, 'readSync', (...a) => { read.pieces.push(of(a[0])); return realPiece(...a); }),
+  ];
+  const k = r.open({ maxBytes: 1500 });
+  const ok = k.verify().ok;
+  for (const m of mocks) m.mock.restore();
+  const [wholeMoved, piecesMoved] = [read.whole, read.pieces].map((list) => list.filter((p) => /journal-\d+\.jsonl$/.test(p)));
+  assert.equal(ok, true);
+  assert.deepEqual(wholeMoved, [], 'no file moved aside is read whole');
+  assert.deepEqual([...new Set(piecesMoved)].map((p) => path.basename(p)), movedFiles(r.dir), 'each is read in pieces, oldest first');
+  assert.deepEqual(k.lines().map((l) => l.seq), [13, 14], 'what it holds is the current file');
+});
+
+test('journal: a file moved aside that cannot be read is a break where its lines should start, why unreadable, that file named — and no line is written in this run', () => {
+  const r = rolled();
+  const f = path.join(r.dir, 'journal-7.jsonl');
+  fs.rmSync(f);
+  fs.mkdirSync(f);
+  const k = r.open({ maxBytes: 1500 });
+  assert.deepEqual([k.verify().ok, k.brokenAt(), k.verify().why, k.verify().file], [false, 7, 'unreadable', 'journal-7.jsonl']);
+  assert.equal(k.append(body()), null);
+  assert.deepEqual(seqsOf(r.file), [13, 14]);
 });
 
 test('journal: the file moved aside last is the one whose first seq is largest as a number, and a name already taken is never written over — the current file grows on', () => {
@@ -138,14 +222,80 @@ test('journal: the file moved aside last is the one whose first seq is largest a
   assert.match(state.writeHealth().lastError, new RegExp(`journal\\.jsonl \\(moving aside\\): .*journal-${first}\\.jsonl is already there`), 'a file growing past the limit is seen');
 });
 
-test('journal: a last line taken away while the tower runs — the next line follows the head the store holds, so the next start finds the gap', () => {
+test('journal: a line appended from outside while the tower runs is caught — still shown, the account broken at it, why outside, said once — and the tower writes no line after it, so no seq is written twice', () => {
+  const { open, state, file } = setup();
+  const breaks = [];
+  const j = open({ onBreak: (b) => breaks.push(b) });
+  j.append(body('deny'));
+  const last = j.append(body('deny'));
+  // Sealed and chained as the tower would: anything of the same user can (D6).
+  const forged = sealLine(body('allow'), { seq: last.seq + 1, prev: last.h, at: T0 + 1, hash: sha256 });
+  fs.appendFileSync(file, `${JSON.stringify(forged)}\n`);
+  assert.deepEqual(j.lines().map((l) => [l.seq, l.choice.action]), [[1, 'deny'], [2, 'deny'], [3, 'allow']], 'still shown');
+  assert.deepEqual([j.verify().ok, j.brokenAt(), j.verify().why], [false, 3, 'outside']);
+  assert.deepEqual(breaks, [{ brokeAt: 3, why: 'outside' }]);
+  assert.equal(j.append(body('deny')), null, 'no line after one the tower did not write');
+  assert.match(state.writeHealth().lastError, /pilot\/0a1b2c3d\/journal\.jsonl: .*something other than the tower/);
+  assert.deepEqual(seqsOf(file), [1, 2, 3]);
+  fs.appendFileSync(file, `${JSON.stringify(sealLine(body('allow'), { seq: 4, prev: forged.h, at: T0 + 2, hash: sha256 }))}\n`);
+  j.lines();
+  j.look();
+  assert.equal(breaks.length, 1, 'said once');
+  assert.deepEqual(j.head(), { seq: 2, h: last.h }, 'the head is the tower\'s own last line');
+});
+
+test('journal: look catches a line appended from outside with no page read and no line written; a file as the tower left it, or only touched, is no break', () => {
+  const { open, file } = setup();
+  const breaks = [];
+  const j = open({ onBreak: (b) => breaks.push(b) });
+  j.append(body());
+  assert.equal(j.look(), true);
+  const later = new Date(T0 + 86_400_000);
+  fs.utimesSync(file, later, later);
+  assert.equal(j.look(), true, 'touched: the same lines');
+  const two = j.append(body());
+  assert.ok(two, 'and the next line is written');
+  fs.appendFileSync(file, `${JSON.stringify(sealLine(body('allow'), { seq: 3, prev: two.h, at: T0, hash: sha256 }))}\n`);
+  assert.equal(j.look(), false);
+  assert.deepEqual([j.brokenAt(), j.verify().why, breaks], [3, 'outside', [{ brokeAt: 3, why: 'outside' }]]);
+  assert.equal(open({ readOnly: true }).look(), true, 'a read-only journal writes nothing, so nothing is outside it');
+});
+
+test('journal: a line taken away while the tower runs is caught — broken at the first line gone, why outside — and no line is written after it', () => {
   const { open, file } = setup();
   const j = open();
-  const three = [j.append(body()), j.append(body()), j.append(body())];
+  [j.append(body()), j.append(body()), j.append(body())];
   fs.writeFileSync(file, `${fs.readFileSync(file, 'utf8').trim().split('\n').slice(0, 2).join('\n')}\n`);
-  const four = j.append(body());
-  assert.deepEqual([four.seq, four.prev], [4, three[2].h]);
-  assert.deepEqual([open().verify().why, open().brokenAt()], ['seq', 3]);
+  assert.equal(j.append(body()), null);
+  assert.deepEqual([j.brokenAt(), j.verify().why, seqsOf(file), j.lines().map((l) => l.seq)], [3, 'outside', [1, 2], [1, 2]]);
+  const gone = setup();
+  const k = gone.open();
+  k.append(body());
+  fs.rmSync(gone.file);
+  assert.deepEqual([k.look(), k.brokenAt(), k.verify().why, k.append(body()), fs.existsSync(gone.file)], [false, 1, 'outside', null, false], 'the file taken away whole');
+});
+
+test('journal: a line changed in place while the tower runs is caught where it changed; a change further up later moves the break up, never down', () => {
+  const { open, file } = setup();
+  const breaks = [];
+  const j = open({ onBreak: (b) => breaks.push(b) });
+  for (let i = 0; i < 3; i += 1) j.append(body('deny'));
+  const edit = (seq) => {
+    const texts = fs.readFileSync(file, 'utf8').split('\n');
+    const i = texts.findIndex((x) => x.includes(`"seq":${seq},`));
+    texts[i] = texts[i].replace('"action":"deny"', '"action":"wait"');      // the same size, its h left as it was
+    fs.writeFileSync(file, texts.join('\n'));
+    const later = new Date(T0 + seq * 86_400_000);
+    fs.utimesSync(file, later, later);
+  };
+  edit(2);
+  assert.deepEqual([j.look(), j.brokenAt(), j.verify().why], [false, 2, 'outside']);
+  edit(3);
+  j.lines();
+  assert.equal(j.brokenAt(), 2, 'not down');
+  edit(1);
+  j.lines();
+  assert.deepEqual([j.brokenAt(), breaks.length], [1, 1], 'up, and not said again');
 });
 
 test('journal: a new journal on a file that has lines appends after its last line — the check runs before the first line is written', () => {
@@ -189,18 +339,38 @@ test('journal: a line that fails after its file was moved aside, leaving a piece
   assert.ok(fs.existsSync(path.join(dir, 'journal-3.jsonl')), fs.readdirSync(dir).join(' '));
 });
 
-test('journal: while the file cannot be read, no line is written from a guessed head — the check runs again, and once the file reads the line follows its last line; the break found first stands', (t) => {
+test('journal: a journal that could not be read at the start gets no line for the rest of the run, even once it reads — the decision stands, the break stays, its lines are shown, and the next start checks it again', (t) => {
   const { open, state, file } = setup();
   const j = open();
   const two = [j.append(body()), j.append(body())];
   const eio = t.mock.method(fs, 'readFileSync', () => { throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }); });
   const k = open();
-  const [why, refused, health] = [k.verify().why, k.append(body()), state.writeHealth().lastError];
+  const [why, refused] = [k.verify().why, k.append(body())];
   eio.mock.restore();
-  assert.deepEqual([why, refused, fs.readFileSync(file, 'utf8').trim().split('\n').length], ['unreadable', null, 2]);
-  assert.match(health, /pilot\/0a1b2c3d\/journal\.jsonl: EIO/);
-  const next = k.append(body());
-  assert.deepEqual([next.seq, next.prev, k.brokenAt(), k.head()], [3, two[1].h, 0, { seq: 3, h: next.h }]);
+  assert.deepEqual([why, refused, seqsOf(file)], ['unreadable', null, [1, 2]]);
+  assert.equal(k.append(body()), null, 'it reads now, and still no line follows a chain the start did not check');
+  assert.deepEqual([seqsOf(file), k.brokenAt(), k.verify().why], [[1, 2], 0, 'unreadable']);
+  assert.match(state.writeHealth().lastError, /pilot\/0a1b2c3d\/journal\.jsonl: .*could not be read when the tower started/);
+  assert.deepEqual(k.lines().map((l) => l.seq), [1, 2], 'shown, every one at or after the break');
+  const next = open().append(body());
+  assert.deepEqual([next.seq, next.prev], [3, two[1].h], 'the next start checks it and goes on');
+});
+
+test('journal: a journal that could not be read at the start and is swapped while the tower runs for a chain made up from 64 zeros is not taken up — no line follows it', () => {
+  const { open, file } = setup();
+  const first = open();
+  first.append(body('deny'));
+  first.append(body('deny'));
+  fs.renameSync(file, `${file}.real`);
+  fs.mkdirSync(file);
+  const k = open();
+  assert.deepEqual([k.verify().brokeAt, k.verify().why], [0, 'unreadable']);
+  fs.rmdirSync(file);
+  const a = sealLine(body('allow'), { seq: 1, prev: GENESIS, at: T0 });
+  const b = sealLine(body('allow'), { seq: 2, prev: a.h, at: T0 + 1 });
+  fs.writeFileSync(file, `${JSON.stringify(a)}\n${JSON.stringify(b)}\n`);
+  assert.equal(k.append(body('deny')), null);
+  assert.deepEqual([seqsOf(file), k.brokenAt(), k.verify().why], [[1, 2], 0, 'unreadable']);
 });
 
 test('journal: pages read the file once while it stays as it was; a line appended is in the next page without reading the file again; a file changed from outside is read again', (t) => {
@@ -230,6 +400,63 @@ test('journal: a file whose first line carries no seq to name it by grows past t
   assert.deepEqual(two.map((l) => l?.seq), [-2, -1]);
   assert.deepEqual(fs.readdirSync(path.dirname(file)), ['journal.jsonl']);
   assert.match(state.writeHealth().lastError, /journal\.jsonl \(moving aside\): .*no seq to name it by/);
+});
+
+test('journal: a line nested deeper than a line may be is no line — its page leaves it out and can still be written out; the chain names the break', () => {
+  const { open, file } = setup();
+  open().append(body());
+  const depth = 200_000;
+  fs.appendFileSync(file, `{"v":1,"seq":2,"at":${T0},"prev":"x","h":"y","kind":"human","actor":{"kind":"human","label":"page"},"choice":{"action":"allow","params":{}},"situation":{"facts":{"rule":"rm-rf","x":${'['.repeat(depth)}${']'.repeat(depth)}}}}\n`);
+  const k = open();
+  assert.deepEqual([k.verify().brokeAt, k.verify().why], [2, 'prev']);
+  assert.deepEqual(k.page().lines.map((l) => l.seq), [1]);
+  assert.doesNotThrow(() => JSON.stringify(k.page()));
+});
+
+const HOUR = 3_600_000;
+/** Which file each open is of, from now on, by its name. */
+function opens(t) {
+  const names = [];
+  const real = fs.openSync;
+  const m = t.mock.method(fs, 'openSync', (...a) => { names.push(path.basename(String(a[0]))); return real(...a); });
+  return { names, done: () => m.mock.restore() };
+}
+
+test('journal: a page reads on into the files moved aside, newest first, as far as it needs — [더 보기] reaches the first line — and says whether more is there', (t) => {
+  const r = rolled();
+  const k = r.open({ maxBytes: 1500 });
+  k.verify();
+  assert.deepEqual([k.page({ limit: 3 }).lines.map((l) => l.seq), k.page({ limit: 3 }).more], [[14, 13, 12], true]);
+  const seen = [];
+  for (let before = null; ;) {
+    const p = k.page({ before, limit: 4 });
+    seen.push(...p.lines.map((l) => l.seq));
+    if (!p.more) break;
+    before = p.lines.at(-1).seq;
+  }
+  assert.deepEqual(seen, Array.from({ length: 14 }, (_, i) => 14 - i));
+  assert.deepEqual([k.page({ before: 3 }).lines.map((l) => l.seq), k.page({ before: 3 }).more], [[2, 1], false]);
+  const o = opens(t);
+  const back = k.page({ before: 13, limit: 2 });
+  o.done();
+  assert.deepEqual([back.lines.map((l) => l.seq), back.more], [[12, 11], true]);
+  assert.deepEqual(o.names, ['journal-11.jsonl', 'journal-9.jsonl'], 'the files it needs and no other: the one the page ends in, and the one that says there is more');
+  assert.deepEqual(k.lines().map((l) => l.seq), [13, 14], 'what it holds is still the current file alone');
+});
+
+test('journal: the tally counts the lines of every file whose time falls in the window — and opens a file whose lines all fall outside it only to read its first and last line', (t) => {
+  const r = rolled({ at: (seq) => T0 + seq * HOUR });
+  const k = r.open({ maxBytes: 1500 });
+  const all = k.lines();
+  const o = opens(t);
+  const tally = k.tallyOver(all, { since: T0 + 6.5 * HOUR, until: T0 + 20 * HOUR });
+  o.done();
+  assert.deepEqual([tally.lines, tally.human, tally.byAction], [8, 8, { deny: 8 }], 'seqs 7 to 14');
+  const count = (name) => o.names.filter((n) => n === name).length;
+  assert.deepEqual(['journal-1.jsonl', 'journal-3.jsonl', 'journal-5.jsonl'].map(count), [1, 1, 1], 'before the window: its ends only');
+  assert.deepEqual(['journal-7.jsonl', 'journal-9.jsonl', 'journal-11.jsonl'].map(count), [2, 2, 2], 'in the window: its ends, then its lines');
+  assert.deepEqual(k.tallyOver(all, { since: T0 }), k.tallyOver(all, { since: T0, until: Infinity }));
+  assert.equal(k.tallyOver(all, { since: T0 }).lines, 14);
 });
 
 test('journal: the lines a page gives cannot be changed, and changing the line append gave back changes no page', () => {

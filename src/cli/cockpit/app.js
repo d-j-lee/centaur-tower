@@ -152,7 +152,8 @@ const logText = (parts) => parts.map((p) => (p instanceof Error ? p.message : St
  * The alarms of answering from the tower (D92) in the words the page says them (web/js/clients.js alarmWords, D46), from
  * the same explicit maps: another process's pid and port for a tower file it wrote, the kind of an answer the tower did
  * not give; and a decision journal whose chain broke (`journal_chain`, D113): the account and the line, or the account
- * alone for one that could not be read. Any other alarm by its name, as before.
+ * alone for one that could not be read; lines found while the tower ran that it did not write; a break in a file moved
+ * aside, that file too. Any other alarm by its name, as before.
  */
 const ANSWER_ALARM = { tower_file: 'auth.alarm.tower_file', foreign_answer: 'auth.alarm.foreign_answer' };
 const ANSWER_KIND = { question: 'ans.kind.question', plan: 'ans.kind.plan', permission: 'ans.kind.permission' };
@@ -160,7 +161,10 @@ const fact = (v) => (Number.isInteger(v) ? String(v) : '?');
 export function alarmText(a) {
   if (a?.what === 'journal_chain') {
     const partition = typeof a.partition === 'string' ? a.partition : '?';
-    return a.why === 'unreadable' ? t('auth.alarm.journal_unreadable', { partition }) : t('auth.alarm.journal_chain', { partition, line: fact(a.line) });
+    if (a.why === 'outside') return t('auth.alarm.journal_outside', { partition, line: fact(a.line) });
+    if (a.why === 'unreadable') return t('auth.alarm.journal_unreadable', { partition });
+    if (typeof a.file === 'string' && a.file !== '') return t('auth.alarm.journal_moved', { partition, line: fact(a.line), file: a.file });
+    return t('auth.alarm.journal_chain', { partition, line: fact(a.line) });
   }
   if (!Object.hasOwn(ANSWER_ALARM, a?.what ?? '')) return String(a?.what ?? 'alarm');
   const kind = Object.hasOwn(ANSWER_KIND, a.kind ?? '') ? t(ANSWER_KIND[a.kind]) : '?';

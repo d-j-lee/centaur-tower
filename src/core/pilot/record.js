@@ -29,8 +29,23 @@ export const VERDICTS = Object.freeze(['apply', 'ask', 'draft', 'refuse', 'shado
 export const WHY_MAX = 600;
 /** How much of a text parameter's head a line keeps, masked first. */
 export const PARAM_HEAD = 120;
+/**
+ * How deep a line read from a file may nest, the line itself at 1, arrays and objects alike. A deeper one is no line
+ * (readLine): written out for a page, it would run out of stack where the machine's stack ends, which differs by machine.
+ */
+export const LINE_DEPTH = 32;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+/** Whether a value nests arrays and objects deeper than `max`, walked without recursion: its own depth costs no stack. */
+function deeperThan(value, max) {
+  const stack = [[value, 1]];
+  while (stack.length > 0) {
+    const [v, depth] = stack.pop();
+    if (depth > max) return true;
+    for (const child of Array.isArray(v) ? v : Object.values(v)) if (child !== null && typeof child === 'object') stack.push([child, depth + 1]);
+  }
+  return false;
+}
 const isHigh = (unit) => unit >= 0xd800 && unit <= 0xdbff;
 /** What JSON gives back of a value: a line is sealed as the file will give it back, and holds no piece of a longer string its caller still has (D109). */
 const asJson = (value) => JSON.parse(JSON.stringify(value));
@@ -137,32 +152,65 @@ function carriesHash(line, hash) {
 }
 
 /**
- * Checks a file's lines in order — read, seq, prev, h — and names the first break. Each line is hashed as it was read,
- * so a field a later version added breaks nothing, and a field added after sealing does. The head is the last line that
- * reads, as written: the next line follows the last line as written, whether the chain broke or not.
+ * A walk along a chain one line at a time, across the files it is kept in — the store reads them a piece at a time and
+ * hands each line over, so no line is held. Each line is checked in order — read, seq, prev, h — and the first break is
+ * named: the seq the broken line should have had, why, and the file it is in. Each line is hashed as it was read, so a
+ * field a later version added breaks nothing, and a field added after sealing does. The first line of a file that skips
+ * ahead is a break of its own, `missing`: the lines before it are gone, a file moved aside with them. A file that could
+ * not be read is a break where its lines should start, `unreadable`. The head is the last line that reads, as written:
+ * the next line follows the last line as written, whether the chain broke or not.
+ * @param {{prev?:string, seq?:number, hash?:(text:string)=>string}} [o] where the walk starts: the line before it
+ * @returns {{file:(name:string|null)=>void, lost:(name:string|null)=>void, take:(text:string)=>void,
+ *   result:()=>{ok:boolean, head:{seq:number, h:string}|null, brokeAt:number|null, index:number|null,
+ *   why:'parse'|'seq'|'prev'|'hash'|'missing'|'unreadable'|null, file:string|null, count:number}}}
+ *   file: the lines that follow are a new file's, named so; lost: the file named could not be read; take: the next line;
+ *   result: what the walk found. index is the broken line's place among the lines taken
+ */
+export function chainWalk({ prev = GENESIS, seq = 1, hash = sha256 } = {}) {
+  let wantPrev = prev;
+  let wantSeq = seq;
+  let head = null;
+  let broke = null;
+  let count = 0;
+  let name = null;
+  let starts = false;              // the next line is the first of a file
+  return {
+    file(next) { name = next ?? null; starts = true; },
+    lost(next) { if (!broke) broke = { brokeAt: wantSeq, index: null, why: 'unreadable', file: next ?? null }; },
+    take(text) {
+      const i = count;
+      count += 1;
+      const first = starts;
+      starts = false;
+      const line = parsed(text);
+      if (line && Number.isSafeInteger(line.seq) && typeof line.h === 'string') head = { seq: line.seq, h: line.h };
+      if (broke) return;
+      const why = !line ? 'parse'
+        : line.seq !== wantSeq ? (first && line.seq > wantSeq ? 'missing' : 'seq')
+          : line.prev !== wantPrev ? 'prev' : !carriesHash(line, hash) ? 'hash' : null;
+      if (why) {
+        broke = { brokeAt: wantSeq, index: i, why, file: name };
+        return;
+      }
+      wantSeq += 1;
+      wantPrev = line.h;
+    },
+    result: () => ({ ok: broke === null, head, brokeAt: broke?.brokeAt ?? null, index: broke?.index ?? null, why: broke?.why ?? null, file: broke?.file ?? null, count }),
+  };
+}
+
+/**
+ * Checks one file's lines in order (chainWalk) and names the first break.
  * @param {string[]} texts the file's lines, without the empty piece after its last line break
  * @param {{prev?:string, seq?:number, hash?:(text:string)=>string}} [o] where the file goes on from: the last line of the file before it
  * @returns {{ok:boolean, head:{seq:number, h:string}|null, brokeAt:number|null, index:number|null, why:'parse'|'seq'|'prev'|'hash'|null, count:number}}
  *   brokeAt is the seq the broken line should have had; index is its place among `texts`
  */
-export function verifyChain(texts, { prev = GENESIS, seq = 1, hash = sha256 } = {}) {
-  let wantPrev = prev;
-  let wantSeq = seq;
-  let head = null;
-  let broke = null;
-  for (let i = 0; i < texts.length; i += 1) {
-    const line = parsed(texts[i]);
-    if (line && Number.isSafeInteger(line.seq) && typeof line.h === 'string') head = { seq: line.seq, h: line.h };
-    if (broke) continue;
-    const why = !line ? 'parse' : line.seq !== wantSeq ? 'seq' : line.prev !== wantPrev ? 'prev' : !carriesHash(line, hash) ? 'hash' : null;
-    if (why) {
-      broke = { brokeAt: wantSeq, index: i, why };
-      continue;
-    }
-    wantSeq += 1;
-    wantPrev = line.h;
-  }
-  return { ok: broke === null, head, brokeAt: broke?.brokeAt ?? null, index: broke?.index ?? null, why: broke?.why ?? null, count: texts.length };
+export function verifyChain(texts, o = {}) {
+  const walk = chainWalk(o);
+  for (const text of texts) walk.take(text);
+  const { ok, head, brokeAt, index, why, count } = walk.result();
+  return { ok, head, brokeAt, index, why, count };
 }
 
 const str = (v) => (typeof v === 'string' ? v : null);
@@ -176,12 +224,13 @@ const kept = (v) => (v === undefined ? null : v);
 
 /**
  * A line from a file as its own fields and nothing else (desk.js's approvalFrom); why.text no longer than a sealed line
- * keeps it. A line whose kind, actor or verdict (null is one) this version does not know, or whose seq is no integer, is
- * no line: null.
+ * keeps it. A line whose kind, actor or verdict (null is one) this version does not know, whose seq is no integer, or
+ * that nests deeper than LINE_DEPTH, is no line: null.
  * @param {unknown} value @returns {object|null}
  */
 export function readLine(value) {
   if (!isObject(value) || !Number.isSafeInteger(value.seq) || !LINE_KINDS.includes(value.kind)) return null;
+  if (deeperThan(value, LINE_DEPTH)) return null;
   if (!isObject(value.actor) || !ACTOR_KINDS.includes(value.actor.kind)) return null;
   const verdict = value.verdict ?? null;
   if (verdict !== null && !VERDICTS.includes(verdict)) return null;
@@ -225,34 +274,49 @@ function bump(map, key) {
 }
 
 /**
+ * tallyOf's count, one line at a time: lines read a piece at a time from several files count as one list of them does.
+ * Only the waits are held, as numbers.
+ * @param {{since?:number, until?:number}} [o]
+ * @returns {{add:(line:object) => void, result:() => ReturnType<typeof tallyOf>}}
+ */
+export function tallier({ since = -Infinity, until = Infinity } = {}) {
+  const out = { lines: 0, human: 0, byAction: {}, byRule: {}, waited: { n: 0, p50: null, p90: null }, gauge: 0 };
+  const waits = [];
+  return {
+    add(line) {
+      if (!isObject(line) || typeof line.at !== 'number' || !(line.at >= since && line.at < until)) return;
+      out.lines += 1;
+      if (line.kind === 'gauge') out.gauge += 1;
+      if (line.actor?.kind !== 'human') return;
+      out.human += 1;
+      const action = str(line.choice?.action);
+      const facts = objectOr(line.situation?.facts);
+      if (action !== null) {
+        bump(out.byAction, action);
+        const rule = str(facts.rule);
+        if (rule !== null) {
+          if (!Object.hasOwn(out.byRule, rule)) Object.defineProperty(out.byRule, rule, { value: {}, enumerable: true, writable: true, configurable: true });
+          bump(out.byRule[rule], action);
+        }
+      }
+      if (Number.isFinite(facts.waitedMs) && facts.waitedMs >= 0) waits.push(facts.waitedMs);
+    },
+    result() {
+      const sorted = [...waits].sort((a, b) => a - b);
+      return { ...out, waited: { n: sorted.length, p50: rank(sorted, 0.5), p90: rank(sorted, 0.9) } };
+    },
+  };
+}
+
+/**
  * What the lines whose `at` falls in [since, until) count to, content-free (S38, rule 7): the lines, people's lines,
  * people's lines by action, by rule × action where a rule decided what they answered, how long people took to decide
  * (situation.facts.waitedMs, nearest-rank p50 and p90), and the gauge lines.
  * @param {object[]} lines @param {{since?:number, until?:number}} [o]
  * @returns {{lines:number, human:number, byAction:Record<string,number>, byRule:Record<string,Record<string,number>>, waited:{n:number, p50:number|null, p90:number|null}, gauge:number}}
  */
-export function tallyOf(lines, { since = -Infinity, until = Infinity } = {}) {
-  const out = { lines: 0, human: 0, byAction: {}, byRule: {}, waited: { n: 0, p50: null, p90: null }, gauge: 0 };
-  const waits = [];
-  for (const line of lines) {
-    if (!isObject(line) || typeof line.at !== 'number' || !(line.at >= since && line.at < until)) continue;
-    out.lines += 1;
-    if (line.kind === 'gauge') out.gauge += 1;
-    if (line.actor?.kind !== 'human') continue;
-    out.human += 1;
-    const action = str(line.choice?.action);
-    const facts = objectOr(line.situation?.facts);
-    if (action !== null) {
-      bump(out.byAction, action);
-      const rule = str(facts.rule);
-      if (rule !== null) {
-        if (!Object.hasOwn(out.byRule, rule)) Object.defineProperty(out.byRule, rule, { value: {}, enumerable: true, writable: true, configurable: true });
-        bump(out.byRule[rule], action);
-      }
-    }
-    if (Number.isFinite(facts.waitedMs) && facts.waitedMs >= 0) waits.push(facts.waitedMs);
-  }
-  waits.sort((a, b) => a - b);
-  out.waited = { n: waits.length, p50: rank(waits, 0.5), p90: rank(waits, 0.9) };
-  return out;
+export function tallyOf(lines, o = {}) {
+  const tally = tallier(o);
+  for (const line of lines) tally.add(line);
+  return tally.result();
 }
