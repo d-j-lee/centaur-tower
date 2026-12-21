@@ -29,7 +29,7 @@ test('partition: what is not an absolute folder has no account, and a root no ac
   assert.equal(partitionOfRoot(null, list, { win: false }), null);
 });
 
-test('partition: the same folder given twice is one account; two folders whose ids meet are no account at all, and said (G12)', () => {
+test('partition: the same folder given twice is one account; two folders whose ids meet are no account at all, and said (D114)', () => {
   assert.deepEqual(partitionsOf(['/a/.claude', '/a/.claude/'], { win: false }).list, [{ id: partitionId('/a/.claude', { win: false }), root: '/a/.claude' }]);
   const meet = () => 'f'.repeat(64);
   assert.deepEqual(partitionsOf(['/a/.claude', '/b/.claude', '/c/x'], { win: false, hash: meet }), { list: [], collisions: [['/a/.claude', '/b/.claude'], ['/a/.claude', '/c/x']] });

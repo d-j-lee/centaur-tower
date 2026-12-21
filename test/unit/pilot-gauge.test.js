@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { T0 } from '../helpers.js';
 import { LEVELS, LOCKED_LEVEL, OPEN_LEVEL, KINDS, ACTION_KIND, CELLS, REST_WHY, DOWN_WHY, cellOf, effectiveLevel, loweredCount, restartGauge, offGauge, widens, checkGauge, selfLowering } from '../../src/core/pilot/gauge.js';
 
-// Design 5.2.2 (lines 403–416), AP 0 … AP 4. "—" refuse; 함 apply; 보임 and 제안 draft; 물음 ask; 결정형만 (AP 0's notify) is the tower's, not the pilot's: refuse.
+// The gauge's table, AP 0 … AP 4, written out once more here: a change to a cell is a change to this file too. At AP 0 the pilot notifies nothing (the tower's deterministic briefing is the tower's, not the pilot's): refuse.
 const TABLE = {
   read: ['refuse', 'apply', 'apply', 'apply', 'apply'],
   notify: ['refuse', 'apply', 'apply', 'apply', 'apply'],
@@ -20,14 +20,14 @@ const TABLE = {
 };
 const g = (over = {}) => ({ ...restartGauge(T0), ...over });
 
-test('gauge: the table of 5.2.2 — twelve kinds × five levels, cell for cell', () => {
+test('gauge: the table — twelve kinds × five levels, cell for cell', () => {
   assert.deepEqual([...KINDS], Object.keys(TABLE));
   assert.deepEqual([...LEVELS], [0, 1, 2, 3, 4]);
   assert.deepEqual([...CELLS], ['refuse', 'shadow', 'draft', 'ask', 'apply']);
   for (const kind of KINDS) for (const level of LEVELS) assert.equal(cellOf(kind, level), TABLE[kind][level], `${kind}@${level}`);
 });
 
-test('gauge: judging is a shadow at AP 1–3 only with the shadow on, refused at AP 4 (locked, J8); waking is on no level\'s menu until P8 opens it', () => {
+test('gauge: judging is a shadow at AP 1–3 only with the shadow on, refused at AP 4 (locked); waking is on no level\'s menu until a version opens it', () => {
   assert.deepEqual(LEVELS.map((l) => cellOf('judge', l, { shadowOn: true })), ['refuse', 'shadow', 'shadow', 'shadow', 'refuse']);
   assert.deepEqual(LEVELS.map((l) => cellOf('steer', l, { action: 'wake' })), ['refuse', 'refuse', 'refuse', 'refuse', 'refuse']);
   assert.deepEqual(LEVELS.map((l) => cellOf('steer', l, { action: 'wake', wakeOpen: true })), TABLE.steer);
@@ -38,7 +38,7 @@ test('gauge: a kind it does not know, a level outside 0–4 or not whole — ref
   for (const [kind, level] of [['robot', 3], ['read', 5], ['read', -1], ['read', 1.5], ['read', '1']]) assert.equal(cellOf(kind, level), 'refuse', `${kind}@${level}`);
 });
 
-test('gauge: every menu action has its kind (5.2.2)', () => {
+test('gauge: every menu action has its kind', () => {
   assert.deepEqual(ACTION_KIND, {
     fleet: 'read', session: 'read', journal: 'read', direction: 'read', brief: 'notify', readback: 'notify', plan: 'notify',
     draft: 'draft', answer: 'draft', hold: 'restrict', halt: 'restrict', stop: 'restrict', note: 'steer', recheck: 'steer', wake: 'steer',
@@ -65,7 +65,7 @@ test('gauge: kinds and sessions only lower — a lowering at or above the level,
   }
 });
 
-test('gauge: a rest leaves the level as it is — six reasons, none of them a level (J9)', () => {
+test('gauge: a rest leaves the level as it is — six reasons, none of them a level', () => {
   assert.deepEqual([...REST_WHY], ['budget', 'limit', 'runtime', 'model', 'switch', 'talk']);
   const x = g({ level: 2, lower: { steer: 1 } });
   const resting = { ...x, rest: { why: 'budget', until: T0 + 3_600_000 } };
@@ -74,7 +74,7 @@ test('gauge: a rest leaves the level as it is — six reasons, none of them a le
   assert.equal(widens(x, resting), false);
 });
 
-test('gauge: a restart puts an account at AP 0 by the tower (J14); off is AP 0 by a person (J29)', () => {
+test('gauge: a restart puts an account at AP 0 by the tower (D112); off is AP 0 by a person, with no confirmation', () => {
   assert.deepEqual(restartGauge(T0), { level: 0, lower: {}, sessions: {}, rest: null, by: 'tower', at: T0, why: 'restart' });
   assert.deepEqual(offGauge(T0), { level: 0, lower: {}, sessions: {}, rest: null, by: 'human', at: T0, why: 'off' });
 });
@@ -85,7 +85,7 @@ test('gauge: widening — a higher level, a lowering lifted, a session\'s loweri
   for (const down of [{ ...base, lower: { steer: 0 } }, { ...base, sessions: { s1: 0, s2: 1 } }, { ...base, rest: { why: 'talk', until: null } }, { ...base, level: 1, lower: { steer: 0 } }]) assert.equal(widens(base, down), false, JSON.stringify(down));
 });
 
-// Named for what it asserts (Pre-flight L10): which level is locked and which this version opens, and the refusals
+// Named for what it asserts: which level is locked and which this version opens, and the refusals
 // the table gives at each. That no path opens AP 4 is the desk's to show (setGauge's `level_locked`), not this file's.
 test('gauge: AP 4 is LOCKED_LEVEL, where judging and allowing are refused even with the shadow on; this version opens up to AP 0 (OPEN_LEVEL), where every kind is refused whatever the options', () => {
   assert.deepEqual([LOCKED_LEVEL, OPEN_LEVEL], [4, 0]);
@@ -93,7 +93,7 @@ test('gauge: AP 4 is LOCKED_LEVEL, where judging and allowing are refused even w
   for (const kind of KINDS) assert.equal(cellOf(kind, OPEN_LEVEL, { shadowOn: true, wakeOpen: true }), 'refuse', `${kind}@${OPEN_LEVEL}`);
 });
 
-test('gauge: a broken journal chain lowers its account to AP 0 (5.2.5); no fact, no lowering', () => {
+test('gauge: a broken journal chain lowers its account to AP 0 (D113); no fact, no lowering', () => {
   assert.deepEqual([...DOWN_WHY], ['rejects', 'unsafe', 'reverted', 'injection', 'partition', 'chain', 'restart']);
   assert.deepEqual(selfLowering({ chainBroken: true }), [{ scope: 'partition', key: null, level: 0, why: 'chain' }]);
   assert.deepEqual([selfLowering({}), selfLowering(null)], [[], []]);

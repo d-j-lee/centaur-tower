@@ -1,22 +1,22 @@
-// The autopilot's gauge: what each level lets the pilot do on its own, kind by kind (design 5.2).
+// The autopilot's gauge: what each level lets the pilot do on its own, kind by kind.
 //
-// A level is "what the pilot may do on its own" (design 5.2.1, J7), and it is enforced kind by kind: the table of
-// 5.2.2 gives one cell for each kind at each level. What a person holds is one level and the exceptions that put a
-// kind or a session below it; there is no dial that raises one kind above the level. A rest is not a level: it says
-// "call no model now" and leaves the level as it is (5.2.5, J9). The highest level this version opens is OPEN_LEVEL,
-// and AP 4 is locked: no path opens it, a person's included (design 395, 472).
+// A level is "what the pilot may do on its own", and it is enforced kind by kind: the table below (TABLE) gives one
+// cell for each kind at each level. What a person holds is one level and the exceptions that put a kind or a session
+// below it; there is no dial that raises one kind above the level. A rest is not a level: it says "call no model now"
+// and leaves the level as it is. The highest level this version opens is OPEN_LEVEL, and AP 4 is locked: no path opens
+// it, a person's included. Who holds a gauge, and what holds after a restart, is the desk's (D112).
 //
 // Pure: it imports nothing, does no input or output and reads no clock. `at` is the caller's.
 
 /** The levels, AP 0 (Off) … AP 4 (Delegated). */
 export const LEVELS = Object.freeze([0, 1, 2, 3, 4]);
-/** AP 4: drawn locked, and opened by no path (design 395, 472). */
+/** AP 4: drawn locked, and opened by no path. */
 export const LOCKED_LEVEL = 4;
-/** The highest level this version opens. P4 makes it 2, P5 3 (design 312). */
+/** The highest level this version opens; a version that opens a level raises it. */
 export const OPEN_LEVEL = 0;
-/** The kinds an action is enforced by, in the order of the table of 5.2.2. */
+/** The kinds an action is enforced by, in the order of TABLE. */
 export const KINDS = Object.freeze(['read', 'notify', 'draft', 'judge', 'restrict', 'steer', 'open', 'delegate', 'goal', 'raise', 'lower', 'allow']);
-/** Each menu action's kind (5.2.2). Judging (the pilot's choice on a request) and allowing have no menu action. */
+/** Each menu action's kind. Judging (the pilot's choice on a request) and allowing have no menu action. */
 export const ACTION_KIND = Object.freeze({
   fleet: 'read', session: 'read', journal: 'read', direction: 'read',
   brief: 'notify', readback: 'notify', plan: 'notify',
@@ -27,9 +27,9 @@ export const ACTION_KIND = Object.freeze({
 });
 /** What a cell of the table says: refused; in the journal only; a draft on the queue; one press away; done. */
 export const CELLS = Object.freeze(['refuse', 'shadow', 'draft', 'ask', 'apply']);
-/** Why an account rests (5.2.5). None of them is a level. */
+/** Why an account rests. None of them is a level. */
 export const REST_WHY = Object.freeze(['budget', 'limit', 'runtime', 'model', 'switch', 'talk']);
-/** Why a level went down without a person asking (5.2.5); the words of `ap.down.*` (design 1328). */
+/** Why a level went down without a person asking: codes, which a screen says by an explicit map (`ap.down.*`). */
 export const DOWN_WHY = Object.freeze(['rejects', 'unsafe', 'reverted', 'injection', 'partition', 'chain', 'restart']);
 
 /** Who set a gauge. */
@@ -39,9 +39,10 @@ const WHY_CODE = /^[a-z_]{1,40}$/;
 /** A session id a gauge lowers: 1–128 characters. */
 const SESSION_MAX = 128;
 
-// The table of 5.2.2, AP 0 … AP 4, without its options. "—" is refuse; 함 apply; 보임 and 제안 draft; 물음 ask;
-// 잠김 refuse. AP 0's "결정형만" for notify is the tower's deterministic briefing, not the pilot's: refuse. Judging is
-// refused here at every level; its shadow comes with the option (cellOf).
+// The table, AP 0 … AP 4, without its options: refuse, shadow (in the journal only), draft (on the queue), ask (one
+// press away), apply (done). AP 4's locked cells are refuse. At AP 0 the pilot notifies nothing: what the tower's own
+// deterministic briefing says is the tower's, not the pilot's. Judging is refused here at every level; its shadow
+// comes with the option (cellOf).
 const TABLE = Object.freeze({
   read: Object.freeze(['refuse', 'apply', 'apply', 'apply', 'apply']),
   notify: Object.freeze(['refuse', 'apply', 'apply', 'apply', 'apply']),
@@ -58,7 +59,7 @@ const TABLE = Object.freeze({
 });
 
 /**
- * An account's gauge, as the desk holds it (design 5.2.2).
+ * An account's gauge, as the desk holds it.
  * @typedef {{ level: 0|1|2|3|4, lower: Record<string, number>, sessions: Record<string, number>,
  *   rest: null | { why: string, until: number|null }, by: 'human'|'pilot'|'tower', at: number, why: string }} Gauge
  */
@@ -69,9 +70,9 @@ const levelOr0 = (v) => (LEVELS.includes(v) ? v : 0);
 const keysOf = (v) => (isMap(v) ? Object.keys(v) : []);
 
 /**
- * One cell of the table of 5.2.2. Anything it does not know (a kind, a level outside 0–4 or not whole) is refused.
- * Judging is a shadow at AP 1–3 only with the shadow on (J8, off by default), and refused at AP 4. Waking is on no
- * level's menu until P8 opens it: `action: 'wake'` is refused unless `wakeOpen`.
+ * One cell of TABLE. Anything it does not know (a kind, a level outside 0–4 or not whole) is refused. Judging is a
+ * shadow at AP 1–3 only with the shadow on (an option, off by default), and refused at AP 4. Waking is on no level's
+ * menu until a version opens it: `action: 'wake'` is refused unless `wakeOpen`.
  * @param {string} kind one of KINDS @param {number} level one of LEVELS
  * @param {{action?:string|null, shadowOn?:boolean, wakeOpen?:boolean}} [o] shadowOn and wakeOpen count only when `true`
  * @returns {'refuse'|'shadow'|'draft'|'ask'|'apply'}
@@ -99,7 +100,7 @@ export function effectiveLevel(gauge, { kind = null, sessionId = null } = {}) {
 }
 
 /**
- * How many kinds and sessions are held below the level: the n of the chip's `· 낮춤 n` (P4).
+ * How many kinds and sessions are held below the level: the n of `· 낮춤 n` beside a level.
  * @param {Gauge|any} gauge @returns {number}
  */
 export function loweredCount(gauge) {
@@ -110,12 +111,12 @@ export function loweredCount(gauge) {
   return n;
 }
 
-/** The gauge every account starts with when the tower starts: AP 0, set by the tower (5.2.6). @param {number} at @returns {Gauge} */
+/** The gauge every account starts with when the tower starts: AP 0, set by the tower (D112). @param {number} at @returns {Gauge} */
 export function restartGauge(at) {
   return { level: 0, lower: {}, sessions: {}, rest: null, by: 'tower', at, why: 'restart' };
 }
 
-/** The gauge a person's off leaves: AP 0, set by a person, no confirmation asked (5.2.5). @param {number} at @returns {Gauge} */
+/** The gauge a person's off leaves: AP 0, set by a person, no confirmation asked. @param {number} at @returns {Gauge} */
 export function offGauge(at) {
   return { level: 0, lower: {}, sessions: {}, rest: null, by: 'human', at, why: 'off' };
 }
@@ -167,10 +168,10 @@ export function checkGauge(value) {
 }
 
 /**
- * Where the facts lower the level without a person asking (the table of 5.2.5), each with its DOWN_WHY. This slice
- * makes one row: a broken journal chain puts its account at AP 0. The other rows (rejections 3 in a row or 20 in a
- * day, a repeated action, an unsafe sample, a person undoing the pilot, a suspected injection, an account's signal
- * unlike its declaration) are added, each with its table test, by the slices that make those facts (P4, P5).
+ * Where the facts lower the level without a person asking, each with its DOWN_WHY. One row is made so far: a broken
+ * journal chain puts its account at AP 0 (D113). The other rows (rejections 3 in a row or 20 in a day, a repeated
+ * action, an unsafe sample, a person undoing the pilot, a suspected injection, an account's signal unlike its
+ * declaration) are added, each with its table test, by the changes that make those facts.
  * @param {{chainBroken?:boolean}|null} facts chainBroken counts only when `true`
  * @returns {{scope:'kind'|'session'|'partition', key:string|null, level:number, why:string}[]} [] where no fact lowers
  */

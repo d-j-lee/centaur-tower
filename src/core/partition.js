@@ -20,7 +20,7 @@ export const PARTITION_KINDS = Object.freeze(['personal', 'work']);
 export const DEFAULT_KIND = 'work';
 
 /**
- * A folder's one spelling: canonicalPath's `abs`, in lower case when `win`. P3 keys a project's direction on it too.
+ * A folder's one spelling: canonicalPath's `abs`, in lower case when `win`.
  * @param {string} p @param {{win?:boolean}} [o] @returns {string|null} null for what is not an absolute path, or one canonicalPath refuses
  */
 export function pathKey(p, { win = true } = {}) {

@@ -287,7 +287,7 @@ export async function assistOnce({ home, stdin, system, policy, claude, env = pr
 
 // ── what a run is sent ─────────────────────────────────────────────────────────
 
-/** Masks as the snapshot does with --redact-emails: every string of a value, its keys too, mail addresses included (J48). */
+/** Masks as the snapshot does with --redact-emails: every string of a value, its keys too, mail addresses included, for everyone, the autopilot on or off (D114). */
 const mask = (value) => redactDeep(value, { emails: true });
 
 /**

@@ -149,7 +149,7 @@ test('preview: the exact bytes, masked, with their size, mask count, sha, model 
   if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 });
 
-test('preview: a mail address in the session, the question and a memo goes as ‹email› — the policy\'s pilot switch on or off (J48, D114)', async (t) => {
+test('preview: a mail address in the session, the question and a memo goes as ‹email› — the policy\'s pilot switch on or off (D114)', async (t) => {
   for (const pilot of [false, true]) {
     const b = await boot(t, { policy: { ...on(), pilot: { enabled: pilot } }, sessions: [fake().prompt('kim.lee@example.co.kr 에게 결제 오류를 알려줘').end('보냈습니다')] });
     assert.equal((await b.call(`/api/sessions/${b.id}/memos`, { method: 'POST', body: JSON.stringify({ text: 'park@example.com 과 상의할 것' }) })).status, 201);
@@ -163,7 +163,7 @@ test('preview: a mail address in the session, the question and a memo goes as �
   }
 });
 
-test('preview: a mail address that runs across the digest\'s cut of a prompt or a memo (400 characters) leaves no fragment — the session and the memos are masked for mail before they are cut (J48, D114)', async (t) => {
+test('preview: a mail address that runs across the digest\'s cut of a prompt or a memo (400 characters) leaves no fragment — the session and the memos are masked for mail before they are cut (D114)', async (t) => {
   // The digest keeps 399 characters of each: unmasked, 14 of the address would be left, which no rule reads as one.
   const across = (fill) => `${fill.repeat(384)} kim.lee@example.co.kr tail`;
   const b = await boot(t, { policy: on(), sessions: [fake().prompt(across('a')).end('보냈습니다')] });

@@ -159,7 +159,7 @@ test('claim: every item handed out says where its words came from (D111)', () =>
   assert.deepEqual(desk.claim(SID, { via: 'PreToolUse' }).map((d) => [d.text, d.origin]), [['직접 쓴 글', 'typed'], ['보좌 세션 초안', 'assistant']]);
 });
 
-test('claim: a pilot item never goes at a prompt, a session start or a wake; at a tool call it goes past its guard (D111, J17)', () => {
+test('claim: a pilot item never goes at a prompt, a session start or a wake; at a tool call it goes past its guard (D111)', () => {
   const { desk } = mk();
   const p = desk.queueDirective(SID, '조종사 초안', { origin: 'pilot' });
   desk.queueDirective(SID, '사람의 글');

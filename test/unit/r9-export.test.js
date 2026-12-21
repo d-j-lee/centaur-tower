@@ -435,10 +435,14 @@ test('X4: the core reads no clock of its own: status and attention take `now` fr
   for (const file of files) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Date\.now\s*\(|new Date\s*\(\s*\)|performance\.now/, `${path.relative(CORE, file)} reads the clock`);
 });
 
-// What a core module of the autopilot loads that it may not, as sentences; none is what it may. Every `from '…'` and
-// `import '…'` is read as scripts/hook-closure.js reads them (either quote, over line breaks, `export … from` too), and
-// only a relative path inside src/core passes: a bare name ('crypto', 'fs') is the platform's or a package's, whatever
-// path.resolve would make of it. A load at run time (`import(…)`) is refused outright.
+// What a core module of the autopilot loads that it may not, as sentences; none is what it may. It reads the raw source
+// text: every `from` or `import` not right after a letter, a digit, `_`, `$` or `.`, then white space or none (line
+// breaks too), then a quote — either quote, `export … from` too — is a load of what the quotes hold, and only a
+// relative path inside src/core passes: a bare name ('crypto', 'fs') is the platform's or a package's, whatever
+// path.resolve would make of it. `import` then white space or none then `(` is refused outright, as a load at run time.
+// That is not how scripts/hook-closure.js reads a module (it blanks comments, strings and regular expressions first):
+// here a comment or a string that reads like a load counts as one, a false alarm, and a comment between the word and
+// the quote (`from /* … */ 'x'`) hides a load, a miss.
 function strayLoads(file, src) {
   const name = path.relative(CORE, file);
   const out = [];

@@ -293,7 +293,7 @@ test('the masked count counts masked values, not the fixed line that explains th
   }
 });
 
-test('digest: a mail address in a prompt or in the ask goes as ‹email›, and the masked count counts it (J48, D114)', () => {
+test('digest: a mail address in a prompt or in the ask goes as ‹email›, and the masked count counts it (D114)', () => {
   const detail = { id: 'x', story: { turns: [{ n: 1, human: true, prompt: 'kim.lee@example.co.kr 에게 결제 오류를 알려줘', start: 0 }] } };
   for (const lang of ['ko', 'en']) {
     const p = previewOf({ detail, kind: 'brief', lang, now: NOW, policy: DEFAULT_CONFIG.assist, ask: 'park@example.com 은 누구?' });
@@ -303,7 +303,7 @@ test('digest: a mail address in a prompt or in the ask goes as ‹email›, and 
   }
 });
 
-test('digest: the ask is masked whole before it is cut — a mail address that runs across the cut, after a long secret, leaves no fragment (J48, D114)', () => {
+test('digest: the ask is masked whole before it is cut — a mail address that runs across the cut, after a long secret, leaves no fragment (D114)', () => {
   const detail = { id: 'x', story: { turns: [{ n: 1, human: true, prompt: 'hello world', start: 0 }] } };
   const address = 'kim.lee@example.co.kr';
   // The ask as written is cut at twice ASK_MAX; the address starts 14 characters before that. The secret ahead of it
@@ -318,7 +318,7 @@ test('digest: the ask is masked whole before it is cut — a mail address that r
   }
 });
 
-test('digest: the ask is masked for mail before the digest cuts it to ASK_MAX — an address across that cut leaves no fragment (J48, D114)', () => {
+test('digest: the ask is masked for mail before the digest cuts it to ASK_MAX — an address across that cut leaves no fragment (D114)', () => {
   const detail = { id: 'x', story: { turns: [{ n: 1, human: true, prompt: 'hello world', start: 0 }] } };
   // The digest keeps ASK_MAX - 1 characters of the ask: unmasked, 8 of the address would be left, which no rule reads as one.
   const ask = `${'x'.repeat(ASK_MAX - 10)} kim.lee@example.co.kr tail`;
