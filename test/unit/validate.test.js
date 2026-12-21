@@ -52,6 +52,13 @@ test('seenRevIn: the revision the human saw, 0 when there was none; anything els
   assert.deepEqual([seenRevIn(ctx, 0), seenRevIn(ctx, '0'), seenRevIn(ctx, 4)], [0, 0, 4]);
   for (const bad of [-1, 1.5, '', ' ', 'x', undefined, null]) assert.deepEqual(refusal(() => seenRevIn(ctx, bad)), [400, 'say which revision you saw (rev)', 'no_rev', null], String(bad));
 });
+test('revIn and seenRevIn: given a most (`max`), a revision above it is no_rev in the same words; at it, it is taken; without one there is none', () => {
+  const max = 2 ** 31 - 1;
+  assert.deepEqual([revIn(ctx, max, { max }), seenRevIn(ctx, String(max), { max }), seenRevIn(ctx, 0, { max }), revIn(ctx, max + 1), seenRevIn(ctx, Number.MAX_SAFE_INTEGER)], [max, max, 0, max + 1, Number.MAX_SAFE_INTEGER]);
+  for (const fn of [revIn, seenRevIn]) {
+    for (const bad of [max + 1, String(max + 1), Number.MAX_SAFE_INTEGER, 2 ** 53]) assert.deepEqual(refusal(() => fn(ctx, bad, { max })), [400, 'say which revision you saw (rev)', 'no_rev', null], `${fn.name} ${bad}`);
+  }
+});
 // What 0.5.3 said to an origin a person's route did not take (862d271 routes/desk.js): a person is answered so still.
 const PERSON_ORIGINS = 'origin must be one of typed, pool, memo, assistant';
 const as = (kind) => ({ ...ctx, actor: { kind, id: kind, label: kind } });

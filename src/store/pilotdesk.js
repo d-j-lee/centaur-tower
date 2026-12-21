@@ -71,7 +71,7 @@ const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u206
 /** What the desk refuses, by a code the routes turn into an answer. */
 export class PilotError extends Error {
   /**
-   * @param {'unknown_partition'|'stale'|'bad_gauge'|'level_locked'|'bad_partition_kind'|'bad_partition_name'|'nothing_to_confirm'|'direction_not_shown'|'state_full'} code
+   * @param {'unknown_partition'|'stale'|'bad_gauge'|'level_locked'|'bad_partition_kind'|'bad_partition_name'|'nothing_to_confirm'|'confirm_first'|'direction_not_shown'|'state_full'} code
    * @param {string} [message]
    */
   constructor(code, message = code) {
@@ -192,6 +192,12 @@ function keptDir(d, project) {
 function stateOf(p, at, dirs = p.dirs) {
   return { v: STATE_V, root: p.root, name: p.name, declared: p.declared, gauge: p.gauge, rev: p.rev, at, directions: dirsOut(dirs, keptDir), ...p.extra };
 }
+
+/**
+ * A direction's text as a screen sends it to be saved: its line breaks as `\n` (a page's text field gives them so), its
+ * ends trimmed (src/server/validate.js directionText).
+ */
+const asSent = (text) => String(text).replace(/\r\n?/g, '\n').trim();
 
 /** How many bytes a value takes in a file as JSON: State#writePilot writes JSON.stringify's text as UTF-8. */
 const bytesOf = (value) => Buffer.byteLength(JSON.stringify(value));
@@ -572,12 +578,15 @@ export class PilotDesk {
   /**
    * A person's direction for an account: the whole account's (`scope` 'all'), or the project's whose key is `key`
    * (projectKey). Refused, in this order: an account it does not have, a revision that is not the scope's now (0 where
-   * it has none), and a save that would make the account's state.json larger than STATE_MAX_BYTES less STATE_RESERVE
-   * and larger than it is now (`state_full`: measured on what persist would write, whether or not it writes now) — a
-   * refusal changes nothing. It is
-   * the scope's next revision and leads from now on; a project's keeps the name it had where none is given. The
-   * account's revision stays — a direction makes no sheet of its level or declaration stale — and the saves of this run
-   * go up by one. What a scope, a key or a text may be is the route's to check (D31).
+   * it has none), the text of the scope's direction read from disk and not confirmed yet (`confirm_first`: the same
+   * text as a screen sends it — its line breaks as `\n`, its ends trimmed; only its confirmation, the whole text shown,
+   * lets a direction read from disk lead, and a save of it would make it a person's without that (D6, D112)), and a
+   * save that would make the account's state.json larger than STATE_MAX_BYTES less STATE_RESERVE and larger than it is
+   * now (`state_full`: measured on what persist would write, whether or not it writes now) — a refusal changes nothing.
+   * Any other text over a direction read from disk is a person's new direction. It is the scope's next revision and
+   * leads from now on; a project's keeps the name it had where none is given. The account's revision stays — a
+   * direction makes no sheet of its level or declaration stale — and the saves of this run go up by one. What a scope, a
+   * key or a text may be is the route's to check (D31).
    * @param {string} id
    * @param {{scope:string, key?:string|null, name?:string|null, text:string, rev:number, by?:string|null, source?:'typed'|'applied'}} o
    */
@@ -586,6 +595,9 @@ export class PilotDesk {
     const was = scope === 'all' ? p.dirs.all : (p.dirs.projects.get(key) ?? null);
     const now = was?.rev ?? 0;
     if (rev !== now) throw new PilotError('stale', `this direction of account ${p.id} is at revision ${now}, not ${typeof rev === 'number' ? rev : typeof rev}`);
+    if (was !== null && was.fromDisk && !was.confirmed && asSent(text) === asSent(was.text)) {
+      throw new PilotError('confirm_first', `this direction of account ${p.id} was read from disk and is not confirmed: confirm it, its whole text shown, to let it lead as it is`);
+    }
     const at = this.clock();
     const made = { text, rev: now + 1, source, at, by, appliedAt: source === 'applied' ? at : null, confirmed: true, fromDisk: false };
     const dir = scope === 'all' ? made : { ...made, name: name ?? was?.name ?? null };
@@ -697,16 +709,18 @@ export class PilotDesk {
  * lowered to AP 0 by the tower, and `broken` says where and why (a journal that could not be read broke at 0,
  * 'unreadable'; `file` names a file moved aside the break is in). A declaration read from disk is then set beside the
  * journal's last record of one, and the directions read from disk beside the last record of each (the desk's restart
- * facts): in the current file, and once checkMoved has run, in the files moved aside too. It reads and does not write,
- * whatever the policy says.
+ * facts): in the current file, and once checkMoved has run, in the files moved aside too. A record is a person's line
+ * alone, and none is believed where the chain broke — a break the read that looks for them finds as well. It reads and
+ * does not write, whatever the policy says.
  * With pilot.enabled off nothing of a journal is read at the opening: a person who turned the autopilot on once and off
  * again does not pay for the journals it left at every start, nor hold their lines. The check is then made the first time
  * anything reads a journal once the autopilot stands — the tower's first beat that finds it on (verify), or a read
  * before it (health's status, a line about to be written) — and does what it does at the opening, a break told to
  * onBroken. A break found later — by checkMoved, which the caller runs once it listens (and once a journal was checked),
  * in the files moved aside the check saw, or in a journal found changed by something other than the tower while it
- * runs (PilotJournal#outside) — lowers its account the same way, and onBroken hears of it: the account, the line, why,
- * and the file where it is one moved aside.
+ * runs (PilotJournal#outside) — lowers its account the same way, sets its declaration and directions from disk beside
+ * no record from then on, and onBroken hears of it after: the account, the line, why, and the file where it is one
+ * moved aside.
  * @param {{state:import('./state.js').State, roots:string[], clock?:() => number, policy?:(() => object)|null,
  *   readOnly?:boolean, win?:boolean, hash?:(text:string) => string,
  *   onBroken?:((b:{partition:string, line:number, why:string, file?:string}) => void)|null}} o as PilotDesk takes them, and onBroken
@@ -719,38 +733,41 @@ export function openPilot({ state, roots, clock = Date.now, policy = null, readO
   const journals = new Map();
   const broken = [];
   let opening = true;
+  // Each check below reads the journal first and asks whether its chain broke after: a read that finds a file changed
+  // by something other than the tower breaks the chain there and then (PilotJournal#outside, #watchMoved), and a line
+  // that read found is then no record. A record is a person's line alone (its actor `human`, as a person's line names
+  // its actor: src/server/routes/pilot.js noteHuman); a session's, the pilot's or the tower's records nothing.
+  /** A record of a declaration: a person's line that declares an account or confirms one read from disk (declaring). */
+  const declared = (line) => line?.actor?.kind === 'human' && declaring(line);
   /**
    * A declaration read from disk set beside the journal's last record of one: in the current file alone when `moved` is
    * false (the check, which may run before the tower listens, reads no file moved aside), in the files moved aside too
-   * once checkMoved has read them. Says whether it changed what the desk holds.
+   * once checkMoved has read them. A broken chain is set beside no record.
    */
   const diskCheck = (id, { moved }) => {
     const p = desk.partitions().find((x) => x.id === id);
-    if (!p || !p.fromDisk || p.declared === null) return false;
+    if (!p || !p.fromDisk || p.declared === null) return;
     const journal = journals.get(id);
+    const last = journal.brokenAt() === null ? journal.lastWhere(declared, { moved }) : null;
     const chainBroke = journal.brokenAt() !== null;
-    const last = chainBroke ? null : journal.lastWhere(declaring, { moved });
-    const facts = declarationFacts({ disk: { name: p.name, declared: p.declared }, lines: last ? [last] : [], broken: chainBroke });
-    if (p.diskCheck?.kind === facts?.kind && p.diskCheck?.name === facts?.name) return false;
-    desk.setDiskCheck(id, facts);
-    return true;
+    const lines = last && !chainBroke ? [last] : [];
+    desk.setDiskCheck(id, declarationFacts({ disk: { name: p.name, declared: p.declared }, lines, broken: chainBroke }));
   };
   /**
    * The directions read from disk set beside the journal's last record of each (restartFacts), for the banner a restart
    * raises: in the current file alone when `moved` is false, in the files moved aside too once checkMoved has read them.
    * The records are gathered in one pass from the journal's end — the first record met of each direction on disk, and
    * the pass stops once each has one — so a direction no line recorded makes the pass read on to the journal's start,
-   * once, and no more. A broken chain is set beside no line. Says whether it changed what the desk holds.
+   * once, and no more. A broken chain is set beside no line.
    */
   const restartCheck = (id, { moved }) => {
     const disk = desk.diskDirections(id);
-    if (disk === null) return false;
+    if (disk === null) return;
     const journal = journals.get(id);
-    const chainBroke = journal.brokenAt() !== null;
     // Each direction on disk by its scope and key, as restartFacts tells a record's apart.
     const wanted = new Set([...(disk.all === null ? [] : ['all\n']), ...Object.keys(disk.projects).map((key) => `project\n${key}`)]);
     const found = new Map();
-    if (!chainBroke && wanted.size > 0) {
+    if (journal.brokenAt() === null && wanted.size > 0) {
       journal.lastWhere((line) => {
         const params = directionRecord(line);
         if (params === null) return false;
@@ -759,30 +776,32 @@ export function openPilot({ state, roots, clock = Date.now, policy = null, readO
         return found.size === wanted.size;
       }, { moved });
     }
-    const facts = restartFacts({ disk, lines: [...found.values()], broken: chainBroke });
-    if (JSON.stringify(desk.restart(id)) === JSON.stringify(facts)) return false;
-    desk.setRestart(id, facts);
-    return true;
+    desk.setRestart(id, restartFacts({ disk, lines: [...found.values()], broken: journal.brokenAt() !== null }));
   };
+  /** What the desk holds of an account set beside its journal — its declaration's check, its restart facts — as one text. */
+  const checked = (id) => JSON.stringify([desk.partitions().find((x) => x.id === id)?.diskCheck ?? null, desk.restart(id)]);
   for (const { id } of desk.partitions()) {
     const told = (b) => { try { onBroken?.(b); } catch { /* the break stands whoever was told */ } };
     const breakOf = ({ brokeAt, why, file = null }) => ({ partition: id, line: brokeAt, why, ...(file ? { file } : {}) });
+    // A break found after the check lowers the account and sets its declaration and directions from disk beside the
+    // journal again — now beside no record — before onBroken hears of it, so a screen it tells reads the broken chain.
     const onBreak = (b) => {
       desk.applyLowering(id, selfLowering({ chainBroken: true }));
-      onBroken?.(breakOf(b));
-    };
-    // What the check found, whenever it runs: the account lowered where the chain broke (named in `broken` at the
-    // opening, told to onBroken after it), and a declaration and the directions read from disk set beside the journal's
-    // last records of them in the current file — the files moved aside are read for them after the tower listens
-    // (checkMoved).
-    const onCheck = (found) => {
-      if (found.brokeAt !== null) {
-        desk.applyLowering(id, selfLowering({ chainBroken: true }));
-        if (opening) broken.push(breakOf(found));
-        else told(breakOf(found));
-      }
       diskCheck(id, { moved: false });
       restartCheck(id, { moved: false });
+      onBroken?.(breakOf(b));
+    };
+    // What the check found, whenever it runs: the account lowered where the chain broke, and a declaration and the
+    // directions read from disk set beside the journal's last records of them in the current file — the files moved
+    // aside are read for them after the tower listens (checkMoved) —; then the break is named in `broken` at the
+    // opening, or told to onBroken after it.
+    const onCheck = (found) => {
+      if (found.brokeAt !== null) desk.applyLowering(id, selfLowering({ chainBroken: true }));
+      diskCheck(id, { moved: false });
+      restartCheck(id, { moved: false });
+      if (found.brokeAt === null) return;
+      if (opening) broken.push(breakOf(found));
+      else told(breakOf(found));
     };
     journals.set(id, new PilotJournal({ state, partition: id, clock, readOnly, onBreak, onCheck }));
   }
@@ -799,15 +818,17 @@ export function openPilot({ state, roots, clock = Date.now, policy = null, readO
   /**
    * The files moved aside of every journal, checked one journal after another (PilotJournal#checkMoved, which checks a
    * journal not checked yet first), and each declaration and the directions read from disk set again beside the last
-   * records of them, the files moved aside read too. Resolves with the accounts whose check against the records changed.
+   * records of them, the files moved aside read too. Resolves with the accounts whose check against the records changed
+   * meanwhile, a break it found among the causes.
    */
   const checkMoved = async () => {
     const changed = [];
     for (const [id, journal] of journals) {
+      const before = checked(id);
       await journal.checkMoved();
-      const declaration = diskCheck(id, { moved: true });
-      const directions = restartCheck(id, { moved: true });
-      if (declaration || directions) changed.push(id);
+      diskCheck(id, { moved: true });
+      restartCheck(id, { moved: true });
+      if (checked(id) !== before) changed.push(id);
     }
     return changed;
   };

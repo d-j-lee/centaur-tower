@@ -237,6 +237,52 @@ test('openPilot: the last record of a declaration is found in a file moved aside
   assert.deepEqual(again.desk.partitions()[0].diskCheck, { kind: 'changed', name: 'same' }, 'the newest record, not the older one');
 });
 
+/** A declaration line as the routes write a person's, `actor` another's in its place. */
+const declarationLine = (action, kind, name, partition, actor = { kind: 'human', label: 'page', runtime: null }) => lineBody({ kind: 'human', partition, actor,
+  trigger: { kind: 'partition', sessionId: null, ref: partition }, situation: { refs: [], facts: {}, gauge: { level: 0, cls: 'scope' } },
+  choice: { action, params: { name: name == null ? null : textParam(name), kind } }, impact: { reversible: true, sessions: [], spend: null } });
+
+test('openPilot: a declaration line appended between the opening and checkMoved — a session\'s, or one forged in a person\'s name — is no record: the read that finds the file changed breaks the chain first, so the declaration from disk stays unrecorded', async () => {
+  for (const actor of [{ kind: 'session', label: 'x', runtime: null }, { kind: 'human', label: 'page', runtime: null }]) {
+    const { state, root, id } = desk();
+    state.writePilot(id, 'state', DISK(root));
+    const o = openPilot({ state, roots: [root], clock: () => T0, policy: ON });
+    o.desk.takeOwnership();
+    assert.deepEqual(o.desk.partitions()[0].diskCheck, { kind: 'unrecorded', name: 'unrecorded' });
+    const forged = { v: 1, seq: 9, at: T0, prev: 'nope', h: 'nope', partition: id, actor, kind: 'human', choice: { action: 'declare', params: { name: textParam('개인'), kind: 'personal' } } };
+    fs.appendFileSync(path.join(state.pilotDir(id), 'journal.jsonl'), `${JSON.stringify(forged)}\n`);
+    await o.checkMoved();
+    assert.deepEqual(o.desk.partitions()[0].diskCheck, { kind: 'unrecorded', name: 'unrecorded' }, actor.kind);
+    assert.notEqual(o.journals.get(id).brokenAt(), null);
+  }
+});
+
+test('openPilot: a declaration line the journal chains but whose actor is no person — a session, the pilot, the tower — is no record of a declaration; a person\'s line is', () => {
+  for (const kind of ['session', 'pilot', 'tower', 'human']) {
+    const { state, root, id } = desk();
+    new PilotJournal({ state, partition: id, clock: () => T0 }).append(declarationLine('declare', 'personal', '개인', id, { kind, label: null, runtime: null }));
+    state.writePilot(id, 'state', DISK(root));
+    const { desk: d } = openPilot({ state, roots: [root], clock: () => T0, policy: ON });
+    assert.deepEqual(d.partitions()[0].diskCheck, kind === 'human' ? { kind: 'same', name: 'same' } : { kind: 'unrecorded', name: 'unrecorded' }, kind);
+  }
+});
+
+test('openPilot: a break found once the tower runs — its journal changed outside it — sets the declaration\'s check again, unrecorded, before onBroken is told', async () => {
+  const { state, root, id } = desk();
+  const last = new PilotJournal({ state, partition: id, clock: () => T0 }).append(declarationLine('confirm_partition', 'personal', '개인', id));
+  state.writePilot(id, 'state', DISK(root));
+  const heard = [];
+  const o = openPilot({ state, roots: [root], clock: () => T0, policy: ON, onBroken: (b) => heard.push([b.why, o.desk.partitions()[0].diskCheck]) });
+  o.desk.takeOwnership();
+  await o.checkMoved();
+  assert.deepEqual(o.desk.partitions()[0].diskCheck, { kind: 'same', name: 'same' });
+  const j = o.journals.get(id);
+  fs.appendFileSync(j.file, `${JSON.stringify(sealLine(approvalLine(id, 'allow'), { seq: last.seq + 1, prev: last.h, at: T0, hash: sha256 }))}\n`);
+  assert.equal(j.look(), false);
+  assert.deepEqual(heard, [['outside', { kind: 'unrecorded', name: 'unrecorded' }]]);
+  assert.deepEqual(o.desk.partitions()[0].diskCheck, { kind: 'unrecorded', name: 'unrecorded' });
+});
+
 test('openPilot: an account that moves a file aside while another account\'s files moved aside are still being checked is no break — each walks only the files that were there at its start', async () => {
   const two = [desk(), desk()];
   const state = two[0].state;
@@ -384,13 +430,14 @@ test('pilotdesk: a folder given as a relative path or through .. is the folder i
   assert.deepEqual(desk().make().dropped(), []);
 });
 
-test('pilotdesk: an account\'s name refuses the characters a label drops in auth.js — the store does not load the server, so it keeps its own copy of the set', () => {
+test('pilotdesk: an account\'s name, and a project\'s name read from disk, refuse the characters a label drops in auth.js — the store and the core do not load the server, so each keeps its own copy of the set', () => {
   const set = (file) => {
     const m = /const UNSAFE = \/(\[[^\]]+\])\/g?;/.exec(fs.readFileSync(new URL(file, import.meta.url), 'utf8'));
     assert.ok(m, file);
     return m[1];
   };
   assert.equal(set('../../src/store/pilotdesk.js'), set('../../src/server/auth.js'));
+  assert.equal(set('../../src/core/pilot/direction.js'), set('../../src/server/auth.js'));
 });
 
 test('openPilot: one journal per account, built here and handed out, that the tower writes through; one broken before its first line (0) is broken too', () => {

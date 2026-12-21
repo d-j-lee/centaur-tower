@@ -22,7 +22,7 @@ import { PilotError } from '../../store/pilotdesk.js';
 import { PARTITION_ID } from '../../core/partition.js';
 import { standing } from '../../core/pilot/status.js';
 import { lineBody, textParam, tallyOf } from '../../core/pilot/record.js';
-import { DIRECTION_SCOPES, directionParams, projectsOf } from '../../core/pilot/direction.js';
+import { DIRECTION_SCOPES, DIRECTION_REV_MAX, directionParams, projectsOf } from '../../core/pilot/direction.js';
 
 const HOUR = 3_600_000;
 /** The hours the journal's tally counts back from now: 1–168, a day unless asked (the timeline's bounds). */
@@ -44,6 +44,7 @@ const REFUSAL = {
   bad_partition_kind: (ctx, m) => new ctx.HttpError(400, m, { code: 'bad_partition_kind' }),
   bad_partition_name: (ctx, m) => new ctx.HttpError(400, m, { code: 'bad_partition_name' }),
   nothing_to_confirm: (ctx, m) => new ctx.HttpError(409, m, { code: 'nothing_to_confirm' }),
+  confirm_first: (ctx, m) => new ctx.HttpError(409, m, { code: 'confirm_first' }),
   direction_not_shown: (ctx, m) => new ctx.HttpError(409, m, { code: 'direction_not_shown' }),
   state_full: (ctx, m) => new ctx.HttpError(413, m, { code: 'state_full' }),
 };
@@ -289,7 +290,9 @@ export function routes() {
       return { status: 200, body: { partitions: pilot.desk.partitions().map((part) => partitionView(ctx, part, rows)) } };
     },
   }, {
-    // A person's direction for an account or a project in it, at the revision they saw (0 where there was none).
+    // A person's direction for an account or a project in it, at the revision they saw (0 where there was none; none
+    // above DIRECTION_REV_MAX). A direction read from disk and not confirmed is not saved again as it is: only its
+    // confirmation, its whole text on screen, lets it lead (409 confirm_first, from the desk).
     name: 'autopilot.direction.set', method: 'PUT', path: '/api/autopilot/direction', scope: 'act', actors: HUMANS, remote: true,
     run: async (ctx) => {
       const pilot = pilotOf(ctx);
@@ -297,7 +300,7 @@ export function routes() {
       const part = partitionOf(ctx, pilot, body.partition);
       const target = directionTarget(ctx, part, body);
       const text = directionText(ctx, body.text);
-      const rev = seenRevIn(ctx, body.rev);
+      const rev = seenRevIn(ctx, body.rev, { max: DIRECTION_REV_MAX });
       const dir = act(ctx, () => pilot.desk.setDirection(part.id, { scope: target.scope, key: target.key, name: target.name, text, rev, by: actorLabel(ctx) }));
       noteDirection(ctx, part.id, 'set_direction', target, dir);
       ctx.broadcast('pilot', { ids: [part.id] });
@@ -312,7 +315,7 @@ export function routes() {
       const body = await ctx.readJson();
       const part = partitionOf(ctx, pilot, body.partition);
       const target = directionTarget(ctx, part, body);
-      const rev = revIn(ctx, body.rev);
+      const rev = revIn(ctx, body.rev, { max: DIRECTION_REV_MAX });
       const shownLength = Number.isInteger(body.shownLength) && body.shownLength >= 0 ? body.shownLength : -1;
       const dir = act(ctx, () => pilot.desk.confirmDirection(part.id, { scope: target.scope, key: target.key, rev, shownLength }));
       noteDirection(ctx, part.id, 'confirm_direction', target, dir);

@@ -57,21 +57,24 @@ export function originIn(ctx, value) {
 /**
  * The revision the human saw, from a body or a query string. Every change but a creation names one: a surface that
  * showed an older version of the words cannot act on the newer ones (409 stale, from the desk), and one that names
- * none is refused here (400 no_rev).
+ * none is refused here (400 no_rev). `max`: the highest a revision of what the route acts on may be (a direction's,
+ * DIRECTION_REV_MAX); one above it is none either.
+ * @param {{max?:number}} [o]
  */
-export function revIn(ctx, value) {
+export function revIn(ctx, value, { max = Infinity } = {}) {
   const rev = typeof value === 'string' && value.trim() ? Number(value) : value;
-  if (!Number.isInteger(rev) || rev < 1) throw new ctx.HttpError(400, 'say which revision you saw (rev)', { code: 'no_rev' });
+  if (!Number.isInteger(rev) || rev < 1 || rev > max) throw new ctx.HttpError(400, 'say which revision you saw (rev)', { code: 'no_rev' });
   return rev;
 }
 /**
  * The revision the human saw of what a save replaces, from a body: 0 where there was none yet (a first save), so a
  * surface that saw nothing cannot write over what another saved meanwhile (409 stale, from the desk). Anything but a
- * whole number from 0, also as a string, is refused in revIn's words (400 no_rev).
+ * whole number from 0 to `max` (as revIn takes it), also as a string, is refused in revIn's words (400 no_rev).
+ * @param {{max?:number}} [o]
  */
-export function seenRevIn(ctx, value) {
+export function seenRevIn(ctx, value, { max = Infinity } = {}) {
   const rev = typeof value === 'string' && value.trim() ? Number(value) : value;
-  if (!Number.isInteger(rev) || rev < 0) throw new ctx.HttpError(400, 'say which revision you saw (rev)', { code: 'no_rev' });
+  if (!Number.isInteger(rev) || rev < 0 || rev > max) throw new ctx.HttpError(400, 'say which revision you saw (rev)', { code: 'no_rev' });
   return rev;
 }
 /**

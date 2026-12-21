@@ -2,7 +2,8 @@
 // a project being the folder its sessions started in. The authority is the desk's memory (D6, D112): what is on disk
 // comes back shown, and leads again only once a person confirms it. This module sets only the rules around it — how a
 // direction read from disk is taken, field by field; what a direction line of the journal carries; which project a
-// session is in; and what a restart can say of the directions on disk against the last direction line of the journal.
+// session is in; and what a restart can say of the directions on disk against the last direction line of the journal
+// a person left.
 // A direction's text is never put into a session: D105 records what putting a goal back in did.
 //
 // A journal line holds no more of a direction than its masked head, its length and the start of its hash (textParam),
@@ -19,10 +20,20 @@ export const DIRECTION_SCOPES = Object.freeze(['all', 'project']);
 export const DIRECTION_SOURCES = Object.freeze(['typed', 'applied']);
 /** How long a direction may be, in characters. */
 export const MAX_DIRECTION = 4000;
+/**
+ * The highest revision a direction may have, far below where a number stops being exact: a revision a file gives above
+ * it is none, and a route refuses one above it. A person's saves count up by one from what was read.
+ */
+export const DIRECTION_REV_MAX = 2 ** 31 - 1;
 
-/** How much of a direction's `by`, and of a project's name, a file may give. */
+/** How much of a direction's `by` a file may give. */
 const BY_MAX = 80;
-const NAME_MAX = 200;
+/** How long a project's name may be, in characters: as long as an account's (src/store/pilotdesk.js). */
+const NAME_MAX = 40;
+// Characters that would steer a terminal or reorder a line: C0, DEL, C1, zero-width and direction controls, line and
+// paragraph separators, the byte-order mark. The same set as src/server/auth.js's (a test holds them the same): the core
+// does not load the server.
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/;
 /** How long a project's key may be. */
 const KEY_MAX = 1024;
 /** How much of a line's hash a direction line keeps, and of the text's hash textParam keeps. */
@@ -72,11 +83,23 @@ export function lineChanges(hashes, text) {
   return Math.max(added, removed);
 }
 
+/**
+ * A project's name as a file gives it, read by the rule an account's name is declared by (src/store/pilotdesk.js): a
+ * text that, trimmed, is 1 to NAME_MAX characters with none UNSAFE holds. Any other is none, and the screens name the
+ * project by its key.
+ * @param {unknown} value @returns {string|null}
+ */
+function nameFrom(value) {
+  if (typeof value !== 'string') return null;
+  const name = value.trim();
+  return name !== '' && [...name].length <= NAME_MAX && !UNSAFE.test(name) ? name : null;
+}
+
 /** One direction as a file gives it, its own fields alone; null where it has no text or no revision. */
 function diskDir(value, { project = false } = {}) {
   if (!isObject(value)) return null;
   const { text, rev } = value;
-  if (typeof text !== 'string' || text === '' || !Number.isSafeInteger(rev) || rev < 1) return null;
+  if (typeof text !== 'string' || text === '' || !Number.isSafeInteger(rev) || rev < 1 || rev > DIRECTION_REV_MAX) return null;
   const dir = {
     text: cut(text, MAX_DIRECTION),
     rev,
@@ -85,16 +108,16 @@ function diskDir(value, { project = false } = {}) {
     by: typeof value.by === 'string' ? cut(value.by, BY_MAX) : null,
     appliedAt: Number.isFinite(value.appliedAt) ? value.appliedAt : null,
   };
-  if (project) dir.name = typeof value.name === 'string' ? cut(value.name, NAME_MAX) : null;
+  if (project) dir.name = nameFrom(value.name);
   return dir;
 }
 
 /**
  * The directions a file gives, each by its own fields alone: an entry whose text is no text or an empty one, or whose
- * revision is no whole number from 1, is not there. A text is cut at MAX_DIRECTION; a source not of DIRECTION_SOURCES
- * is `typed`; a time that is no finite number is 0 (`at`) or null (`appliedAt`); a `by` or a name that is no text is
- * null, and is cut at 80 or 200 characters. A project's key is a text of 1 to 1024 characters. A field it does not know
- * is dropped.
+ * revision is no whole number from 1 to DIRECTION_REV_MAX, is not there. A text is cut at MAX_DIRECTION; a source not
+ * of DIRECTION_SOURCES is `typed`; a time that is no finite number is 0 (`at`) or null (`appliedAt`); a `by` that is no
+ * text is null, and is cut at 80 characters; a project's name is read as an account's is (nameFrom), and is null where
+ * it is not one. A project's key is a text of 1 to 1024 characters. A field it does not know is dropped.
  * @param {unknown} value @returns {{all:DiskDir|null, projects:Record<string, DiskProjectDir>}}
  */
 export function directionsFrom(value) {
@@ -150,12 +173,14 @@ export function projectsOf(rows, { win = true, directions = {} } = {}) {
 }
 
 /**
- * A direction line's params, where they are of directionParams' shape: scope, key, revision, text hash, line hashes;
- * null for any other line. What restartFacts takes as a record, and what the search for the records reads a line by.
+ * A direction line's params, where it is a person's line (its actor `human`, as a person's line names its actor:
+ * src/server/routes/pilot.js noteHuman) and they are of directionParams' shape: scope, key, revision, text hash, line
+ * hashes; null for any other line — a session's, the pilot's or the tower's is no record of a person's direction. What
+ * restartFacts takes as a record, and what the search for the records reads a line by.
  * @param {object|null} line @returns {object|null}
  */
 export function directionRecord(line) {
-  if (line?.kind !== 'direction') return null;
+  if (line?.kind !== 'direction' || line.actor?.kind !== 'human') return null;
   const p = line.choice?.params;
   if (!isObject(p) || !DIRECTION_SCOPES.includes(p.scope)) return null;
   if (p.scope === 'all' ? p.key !== null : typeof p.key !== 'string') return null;
@@ -167,11 +192,11 @@ export function directionRecord(line) {
 
 /**
  * The directions read from disk set beside the journal's records of them, for the banner a restart raises. A record is
- * the last direction line of a scope (and a project's key) among `lines`, oldest first. Each direction on disk — the
- * whole account's first, then the projects' in the order of their keys — matches its record where the record's text
- * hash is that of the text on disk; otherwise it is in `changed`, with how many lines changed (at least 1: the text is
- * what is compared, not the revision), or none where no line recorded it. With the chain broken no line is a record:
- * every direction is in `changed` with none. Nothing on disk is no banner: null.
+ * the last person's direction line of a scope (and a project's key) among `lines`, oldest first (directionRecord). Each
+ * direction on disk — the whole account's first, then the projects' in the order of their keys — matches its record
+ * where the record's text hash is that of the text on disk; otherwise it is in `changed`, with how many lines changed
+ * (at least 1: the text is what is compared, not the revision), or none where no line recorded it. With the chain
+ * broken no line is a record: every direction is in `changed` with none. Nothing on disk is no banner: null.
  * @param {{disk:{all:DiskDir|null, projects:Record<string, DiskProjectDir>}|null, lines:object[], broken?:boolean}} o
  *   broken counts only when `true`
  * @returns {null|{all:{rev:number}|null, projects:number, matches:boolean, chain:boolean,
