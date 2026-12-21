@@ -2,7 +2,9 @@
 // that removes its repeats and the key that counts them.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { T0, growth } from '../helpers.js';
+import { T0, growth, fake, load } from '../helpers.js';
+import { inferStatus } from '../../src/core/status.js';
+import { attentionFor } from '../../src/core/attention.js';
 import { POINT_KINDS, BLOCKED_REASONS, SIGNAL_CODES, SIGNAL_LEVEL, BACK_MINUTES, viewRowOf, pointsOf, dedupKey, triggerKey, mergeByPartition } from '../../src/core/pilot/triggers.js';
 
 const REASON = { your_turn: 'turn_done', needs_you: 'waiting', working: 'busy', idle: 'parked' };
@@ -29,7 +31,11 @@ test('turn_back: working → your_turn raises one point keyed by state, reason a
 test('blocked, not turn_back: a session that turns to wait on a question, a plan, a permission or an MCP dialog raises blocked alone; waiting on the human otherwise is turn_back', () => {
   assert.deepEqual([...BLOCKED_REASONS], ['question', 'plan', 'permission', 'elicitation']);
   const working = view({ rows: [row('s1', 'working')] });
-  for (const reason of BLOCKED_REASONS) assert.deepEqual(kinds(pointsOf(working, view({ rows: [row('s1', 'needs_you', { reason })] }))), ['blocked'], reason);
+  for (const reason of BLOCKED_REASONS) {
+    const asks = view({ rows: [row('s1', 'needs_you', { reason })] });
+    assert.deepEqual(kinds(pointsOf(working, asks)), ['blocked'], reason);
+    assert.deepEqual(pointsOf(asks, asks), [], `${reason}, seen again`);
+  }
   for (const reason of ['waiting', 'maybe_blocked', 'quota_enter']) assert.deepEqual(kinds(pointsOf(working, view({ rows: [row('s1', 'needs_you', { reason })] }))), ['turn_back'], reason);
 });
 
@@ -48,15 +54,60 @@ test('held: an item newly held raises held with its id and time; one already hel
   assert.deepEqual(pointsOf(b, b), []);
 });
 
+test('held: a hold is told by its id and its time together — the same item held again later raises again, another item held at the same time too', () => {
+  const b = view({ rows: [row('s1', 'your_turn')], held: [{ sessionId: 's1', id: 'd-1', why: 'question', at: T0 + 5 }] });
+  const again = view({ rows: [row('s1', 'your_turn')], held: [{ sessionId: 's1', id: 'd-1', why: 'off', at: T0 + 9 }] });
+  assert.deepEqual(pointsOf(b, again).map((p) => p.dedupKey), [`held|s1|d-1:${T0 + 9}`]);
+  const other = view({ rows: [row('s1', 'your_turn')], held: [{ sessionId: 's1', id: 'd-2', why: 'question', at: T0 + 5 }] });
+  assert.deepEqual(pointsOf(b, other).map((p) => p.dedupKey), [`held|s1|d-2:${T0 + 5}`]);
+});
+
 test('signal: error_loop or turn_failed at level 2 newly seen raises signal; context_high, review and a lower level do not', () => {
   assert.deepEqual([[...SIGNAL_CODES], SIGNAL_LEVEL], [['error_loop', 'turn_failed'], 2]);
   const sig = (code, level) => [{ code, level, since: T0 + 7 }];
   const a = view({ rows: [row('s1', 'working')] });
   for (const code of SIGNAL_CODES) {
-    const pts = pointsOf(a, view({ rows: [row('s1', 'working', { attention: sig(code, 2) })] }));
-    assert.deepEqual(pts.map((p) => [p.kind, p.dedupKey]), [['signal', `signal|s1|${code}:${T0 + 7}`]], code);
+    const b = view({ rows: [row('s1', 'working', { attention: sig(code, 2) })] });
+    assert.deepEqual(pointsOf(a, b).map((p) => [p.kind, p.dedupKey]), [['signal', `signal|s1|${code}:${T0 + 7}`]], code);
+    assert.deepEqual(pointsOf(b, b), [], `${code}, seen again`);
   }
   for (const [code, level] of [['context_high', 2], ['review', 1], ['error_loop', 1]]) assert.deepEqual(pointsOf(a, view({ rows: [row('s1', 'working', { attention: sig(code, level) })] })), [], code);
+});
+
+test('signal: one error loop seen across two looks is one signal, though its since moves with every failed call; the loop ending and starting again is a second', () => {
+  const f = fake().prompt('go');
+  const fail = () => f.tool('Bash', { command: 'npm test' }, { error: 'boom' });
+  const look = () => {
+    const s = load(f);
+    const now = f.clock + 1000;
+    const status = inferStatus(s, { now });
+    return view({ at: now, rows: [viewRowOf({ id: f.id, partition: 'p1', status, attention: attentionFor(s, status, { now }), rateLimit: null })] });
+  };
+  const loopOf = (l) => l.rows[0].attention.filter((a) => a.code === 'error_loop');
+  fail(); fail();
+  const two = look();
+  fail();
+  const three = look();
+  fail();
+  const four = look();
+  f.tool('Bash', { command: 'npm test' }, { text: 'ok' });
+  const passed = look();
+  fail(); fail(); fail();
+  const again = look();
+  assert.deepEqual([two, three, four, passed, again].map((l) => [l.rows[0].status.state, loopOf(l).length]), [['working', 0], ['working', 1], ['working', 1], ['working', 0], ['working', 1]]);
+  assert.notEqual(loopOf(three)[0].since, loopOf(four)[0].since);
+  const first = pointsOf(two, three);
+  assert.deepEqual(first.map((p) => [p.kind, p.dedupKey]), [['signal', `signal|${f.id}|error_loop:${loopOf(three)[0].since}`]]);
+  assert.deepEqual([pointsOf(three, four), pointsOf(four, passed)], [[], []]);
+  const second = pointsOf(passed, again);
+  assert.deepEqual(second.map((p) => [p.kind, p.dedupKey]), [['signal', `signal|${f.id}|error_loop:${loopOf(again)[0].since}`]]);
+  assert.equal(second[0].triggerKey, first[0].triggerKey);
+});
+
+test('signal: a code that rises to the level raises signal; one that stays at the level under a new since does not', () => {
+  const at = (level, since) => view({ rows: [row('s1', 'working', { attention: [{ code: 'error_loop', level, since }] })] });
+  assert.deepEqual(pointsOf(at(1, T0), at(2, T0)).map((p) => p.dedupKey), [`signal|s1|error_loop:${T0}`]);
+  assert.deepEqual(pointsOf(at(2, T0), at(2, T0 + 1)), []);
 });
 
 test('lifted: rate_limited → limit_lifted or resuming raises lifted keyed by when it lifts, and no turn_back; rate_limited again raises nothing', () => {
@@ -81,6 +132,14 @@ test('direction: an account whose saved directions rose raises direction there a
   const a = view({ partitions: ['p1', 'p2'], directions: { p1: 1, p2: 0 } });
   const b = view({ partitions: ['p1', 'p2'], directions: { p1: 2, p2: 0 } });
   assert.deepEqual(pointsOf(a, b).map((p) => [p.kind, p.partition, p.dedupKey]), [['direction', 'p1', 'direction|p1|2']]);
+  assert.deepEqual([pointsOf(b, a), pointsOf(b, b)], [[], []]);
+});
+
+test('direction: a count is an own finite number of the look — text or one the record only inherits counts as none', () => {
+  const none = view({ partitions: ['p1'], directions: {} });
+  assert.deepEqual(pointsOf(none, view({ partitions: ['p1'], directions: { p1: '2' } })), []);
+  assert.deepEqual(pointsOf(none, view({ partitions: ['p1'], directions: Object.create({ p1: 3 }) })), []);
+  assert.deepEqual(pointsOf(none, view({ partitions: ['p1'], directions: { p1: 1 } })).map((p) => p.dedupKey), ['direction|p1|1']);
 });
 
 test('bg_state: no bg in the looks, no point; a session whose background state moved raises bg_state (no look carries bg yet)', () => {
@@ -89,9 +148,22 @@ test('bg_state: no bg in the looks, no point; a session whose background state m
   assert.deepEqual(pointsOf(a, view({ rows: [row('s1', 'working')], bg: { s1: 'done' } })).map((p) => [p.kind, p.dedupKey]), [['bg_state', 'bg_state|s1|done']]);
 });
 
+test('bg_state: like every session point, only for a session whose row is in both looks and in an account', () => {
+  const was = { bg: { s1: 'running' } };
+  const now = { bg: { s1: 'done' } };
+  assert.deepEqual(pointsOf(view({ rows: [], ...was }), view({ rows: [row('s1', 'working')], ...now })), [], 'first seen now');
+  assert.deepEqual(pointsOf(view({ rows: [row('s1', 'working')], ...was }), view({ rows: [], ...now })), [], 'gone from the later look');
+  assert.deepEqual(pointsOf(view({ rows: [row('s1', 'working')], ...was }), view({ rows: [row('s1', 'working', { partition: null })], ...now })), [], 'in no account');
+});
+
 test('a row in no account raises nothing; a session first seen now is no change — unlike chime in src/core/fleet.js, which counts it as new', () => {
   assert.deepEqual(pointsOf(view({ rows: [row('s1', 'working', { partition: null })] }), view({ rows: [row('s1', 'your_turn', { partition: null })] })), []);
   assert.deepEqual(pointsOf(view({ rows: [] }), view({ rows: [row('s9', 'your_turn')] })), []);
+});
+
+test('a session\'s point is in its row\'s account, whether or not the look lists that account', () => {
+  const pts = pointsOf(view({ partitions: ['p2'], rows: [row('s1', 'working')] }), view({ partitions: ['p2'], rows: [row('s1', 'your_turn')] }));
+  assert.deepEqual(pts.map((p) => [p.kind, p.partition, p.sessionId]), [['turn_back', 'p1', 's1']]);
 });
 
 test('determinism: the same two looks give the same points, in POINT_KINDS order', () => {

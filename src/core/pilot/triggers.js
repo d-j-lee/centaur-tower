@@ -6,7 +6,9 @@
 // same two looks always give the same points, in POINT_KINDS order.
 //
 // The first look, and a session first seen in a look, is no change: a restart does not raise a burst of points. A
-// request or a hold is told apart by its id, so a new one counts whenever it comes. A session's point is raised only
+// request or a hold is told apart by its id, so a new one counts whenever it comes. A signal is a rise: its code at the
+// level in the later row and not in the earlier one, told by the code alone — an error loop's `since` moves with every
+// record a working session writes, so one loop seen over many looks is one signal. A session's point is raised only
 // while its row is in both looks and the later row is in an account (its partition a string).
 //
 // The thresholds (which signals, from which level; how long away before coming back counts) are first defaults, to be
@@ -21,7 +23,7 @@ export const POINT_KINDS = Object.freeze(['turn_back', 'blocked', 'held', 'signa
 export const BLOCKED_REASONS = Object.freeze(['question', 'plan', 'permission', 'elicitation']);
 /** The attention codes that raise `signal`: the same failure again and again, and a turn that ended in an error. */
 export const SIGNAL_CODES = Object.freeze(['error_loop', 'turn_failed']);
-/** The least level at which one of SIGNAL_CODES raises `signal`. */
+/** The least level at which one of SIGNAL_CODES raises `signal`, when the earlier row did not carry it at this level. */
 export const SIGNAL_LEVEL = 2;
 /** How many minutes without anyone watching make watching again a `back`. */
 export const BACK_MINUTES = 5;
@@ -32,6 +34,8 @@ const NOT_TURN_BACK = new Set([...BLOCKED_REASONS, 'approval', 'rate_limited', '
 /** The reasons a usage limit's stop goes to when it lifts. */
 const LIFTED_TO = new Set(['limit_lifted', 'resuming']);
 const MINUTE_MS = 60_000;
+/** An attention entry that is a signal: one of SIGNAL_CODES at SIGNAL_LEVEL or above. */
+const signalling = (a) => SIGNAL_CODES.includes(a?.code) && a.level >= SIGNAL_LEVEL;
 
 /**
  * @typedef {{state:string|null, reason:string|null, since:number|null}} ViewStatus
@@ -111,9 +115,11 @@ export function pointsOf(prev, next, { backMinutes = BACK_MINUTES } = {}) {
     const moved = was.status?.state !== state || was.status?.reason !== reason;
     if (moved && (state === 'your_turn' || state === 'needs_you') && !NOT_TURN_BACK.has(reason)) raise('turn_back', r.partition, r.id, `${state}:${reason}:${since}`);
     if (moved && state === 'needs_you' && BLOCKED_REASONS.includes(reason)) raise('blocked', r.partition, r.id, `${reason}:${since}`);
-    const seen = new Set((was.attention ?? []).map((a) => `${a?.code}|${a?.since}`));
+    const raised = new Set((was.attention ?? []).filter(signalling).map((a) => a.code));
     for (const a of r.attention ?? []) {
-      if (SIGNAL_CODES.includes(a?.code) && a.level >= SIGNAL_LEVEL && !seen.has(`${a.code}|${a.since}`)) raise('signal', r.partition, r.id, `${a.code}:${a.since}`);
+      if (!signalling(a) || raised.has(a.code)) continue;
+      raised.add(a.code);
+      raise('signal', r.partition, r.id, `${a.code}:${a.since}`);
     }
     if (was.status?.reason === 'rate_limited' && LIFTED_TO.has(reason)) raise('lifted', r.partition, r.id, was.rateLimit?.resetsAt ?? since);
     const bgWas = own(prev.bg, r.id);
