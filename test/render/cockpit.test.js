@@ -9,7 +9,9 @@
 // its own input decoder, as they would from a pty.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { runCockpit } from '../../src/cli/cockpit/app.js';
 import { createScreen } from '../../src/cli/tty/screen.js';
@@ -19,6 +21,7 @@ import * as words from '../../web/js/words.js';
 import { fake, tmpDir } from '../helpers.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { FakeTTY, MODELS, linesOf, screenOf, rowsOf, compareHistory, wrapsOf } from './harness.js';
+import { fitHints, FOOTER_HINTS } from '../../src/cli/cockpit/hints.js';
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const plain = (line) => (Array.isArray(line) ? line.map((p) => (Array.isArray(p) ? p[1] : p)).join('') : String(line ?? ''));
@@ -61,11 +64,12 @@ function ask(port, body) {
  * A hosting cockpit in a headless terminal of a model. `printed` is every stream line the cockpit handed its screen;
  * `draws` every overlay frame, with the width it was drawn for.
  */
-async function rig({ model, cols, rows = 30, names = NAMES }) {
+async function rig({ model, cols, rows = 30, names = NAMES, policy = null }) {
   const root = tmpDir('ck-render-');
   const list = sessions(names);
   writeTree(root, list);
   const home = tmpDir('ck-render-home-');
+  if (policy) fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(policy));
   const inp = new EventEmitter();
   Object.assign(inp, { isTTY: true, setRawMode() {}, resume() {}, pause() {} });
   // The terminal's answers come back on the keyboard's stream, as from a pty.
@@ -345,5 +349,34 @@ for (const [model, cols] of [['wt', 120], ['vscode', 80], ['wt', 60]]) {
       assert.ok(!rowB.includes('계획)에 들어갑니다'), 'not the words of a session at work (dl.now.working)');
       assert.deepEqual(checkMain(r, { tag: `${model} ${cols} editing`, exact: exactOf(model, true), editing: true }), []);
     } finally { await r.stop(); }
+  });
+}
+
+// With the autopilot on, the north star editor's Tab moves through the direction's scopes: row D says so in the editor's
+// own words (Tab 범위, not the delivery time a directive's Tab moves), at every width and in every scope, and row B of a
+// direction leads with what it is now; the footer stays exact and nothing wraps.
+for (const [model, cols] of [['wt', 80], ['vscode', 60], ['wt', 40]]) {
+  test(`${model} ${cols}: the north star editor with the autopilot on — row D says Tab moves the scope, in each scope; the footer exact, nothing wraps`, async () => {
+    const r = await rig({ model, cols, rows: 30, policy: { pilot: { enabled: true } } });
+    const problems = [];
+    try {
+      setLang('ko');
+      const scoped = trim(fitHints(t('ck.hints.edit.scope'), cols - 1, FOOTER_HINTS));
+      const plainHints = trim(fitHints(t('ck.hints.edit'), cols - 1, FOOTER_HINTS));
+      assert.notEqual(scoped, plainHints);
+      await r.keys('e');
+      for (const scope of ['session', 'project', 'all', 'session']) {
+        if (scope !== 'session' || r.cockpit.view().editor?.kind !== 'northStar') await r.keys('\t');
+        const { editor, footer } = r.cockpit.view();
+        assert.equal(editor?.scope, scope, footer.join('\n'));
+        const rows = footer.map(trim);
+        if (!rows.includes(scoped)) problems.push(`${cols} ${scope}: row D is not ${JSON.stringify(scoped)}:\n${rows.join('\n')}`);
+        if (rows.includes(plainHints)) problems.push(`${cols} ${scope}: row D names the delivery time`);
+        if (scope !== 'session' && !rows[0].startsWith(t('ck.dir.none'))) problems.push(`${cols} ${scope}: row B does not lead with the direction now: ${rows[0]}`);
+        problems.push(...checkMain(r, { tag: `${model} ${cols} ${scope}`, exact: exactOf(model, true), editing: true }));
+      }
+      assert.equal(wrapsOf(r.term), 0);
+    } finally { await r.stop(); }
+    assert.deepEqual(problems, []);
   });
 }

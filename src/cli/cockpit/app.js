@@ -42,7 +42,7 @@ import { findTower, parseTicket, claimTicket, readTicket } from './attach.js';
 import { footerRows, lineOf, fleetNamed, FOOTER_HINT_ROWS } from './footer.js';
 import { fitHints } from './hints.js';
 import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, editorWhen, whatOf, remember, refusalOf, pasteRefusal, stopRefusal, editorWakes, openRefusal, reopenOf, KNOWN_MAX,
-  nextScope, scopeWord, directionTarget } from './commands.js';
+  nextScope, scopeWord, directionTarget, withDirection, overlayEditor, staleWords } from './commands.js';
 import { openBrowser } from '../browser.js';
 import { readingOf, megabytes } from '../scope.js';
 import { overlayFor } from './overlays/index.js';
@@ -299,7 +299,7 @@ export async function runCockpit(opts = {}) {
   let filterOn = false;
   let hint = null;                // { text, until }
   let menu = null;                // 'copy' while the copy menu waits for its key
-  let editor = null;              // { kind, ed, when, sid, dk, resolve? }; a direction's also { scope, partition, project, name, rev }
+  let editor = null;              // { kind, ed, when, sid, dk, resolve? }; a direction's also { scope, partition, project, name, seen }
   const drafts = new Map();       // `${kind}:${sid}`, a direction's `direction:${scope}:${sid}` → { text, when }
   const history = new Map();      // kind → texts sent, oldest first
   let overlay = null;             // { id, win, ctx }: ctx is the one the window was made with (ctx.shown)
@@ -749,31 +749,36 @@ export async function runCockpit(opts = {}) {
       redraw();
     }).catch(() => {}));
   }
+  /** Where a direction of `scope` goes for a session, by the directions read and the account its row is in. */
+  function targetOf(sid, scope) { return directionTarget(directionsSeen, sid, scope, { partition: rowById.get(sid)?.partition ?? null }); }
+  /** The north star editor of the session an editor was for, from its draft: what was typed stays as its own draft. */
+  function toNorthStar(e) {
+    keepDraft(e);
+    const dk = `northStar:${e.sid}`;
+    const ed = createEditor({ prompt: promptOf('northStar', null), text: drafts.get(dk)?.text ?? '', history: history.get('northStar') ?? [], review: { name: 's', ctrl: true } });
+    editor = { kind: 'northStar', ed, when: null, sid: e.sid, dk, resolve: e.resolve };
+  }
   /**
    * Tab in the north star editor or a direction's, while the autopilot is on (D34): the next scope — the session's (the
    * north star), its project's direction, its account's whole one — that the directions read list the session under,
    * and back to the session's. What was typed stays as the draft of the scope it was typed in, as closing the editor
    * keeps it; the next editor starts from its own draft, else from its direction as read (revision 0 and nothing where
-   * there is none yet). Nothing is sent, and a save names the revision the editor was made from.
+   * there is none yet). It keeps the direction it was made from (`seen`: revision, text, who wrote it), which row B
+   * shows and a save names. Nothing is sent.
    */
   function switchScope() {
     const e = editor;
     const from = e.kind === 'direction' ? e.scope : 'session';
     let scope = nextScope(from);
     let target = null;
-    while (scope !== 'session' && !(target = directionTarget(directionsSeen, e.sid, scope))) scope = nextScope(scope);
+    while (scope !== 'session' && !(target = targetOf(e.sid, scope))) scope = nextScope(scope);
     if (scope === from) return;
+    if (scope === 'session') { toNorthStar(e); return; }
     keepDraft(e);
-    const review = { name: 's', ctrl: true };
-    if (scope === 'session') {
-      const dk = `northStar:${e.sid}`;
-      const ed = createEditor({ prompt: promptOf('northStar', null), text: drafts.get(dk)?.text ?? '', history: history.get('northStar') ?? [], review });
-      editor = { kind: 'northStar', ed, when: null, sid: e.sid, dk, resolve: e.resolve };
-      return;
-    }
     const dk = `direction:${scope}:${e.sid}`;
-    const ed = createEditor({ prompt: promptOf('direction', null, { scope, name: target.name }), text: drafts.get(dk)?.text ?? target.text, history: history.get('direction') ?? [], review });
-    editor = { kind: 'direction', scope, partition: target.partition, project: target.project, name: target.name, rev: target.rev, sid: e.sid, dk, when: null, ed, resolve: e.resolve };
+    const ed = createEditor({ prompt: promptOf('direction', null, { scope, name: target.name }), text: drafts.get(dk)?.text ?? target.text, history: history.get('direction') ?? [], review: { name: 's', ctrl: true } });
+    editor = { kind: 'direction', scope, partition: target.partition, project: target.project, name: target.name, seen: { rev: target.rev, text: target.text, by: target.by },
+      sid: e.sid, dk, when: null, ed, resolve: e.resolve };
   }
   function sendEditor() {
     const e = editor;
@@ -794,11 +799,13 @@ export async function runCockpit(opts = {}) {
     else if (e.kind === 'direction') {
       // No blank direction is ever sent: the keymap asks for no code for one, and none is sent here either.
       if (!text.trim()) { setHint(t('key.hint.empty')); return; }
-      p = port.act.direction({ partition: e.partition, scope: e.scope, ...(e.project ? { project: e.project } : {}), text, rev: e.rev });
+      p = port.act.direction({ partition: e.partition, scope: e.scope, ...(e.project ? { project: e.project } : {}), text, rev: e.seen.rev });
       sent = t('ck.sent.direction', { scope: scopeWord(e.scope, e.name) });
     } else return;
     track(p.then((item) => {
       drafts.delete(e.dk);
+      // What the tower saved is what the scope now shows, whatever editor Tab has moved to meanwhile.
+      if (e.kind === 'direction' && pilotOn) directionsSeen = withDirection(directionsSeen, e, item);
       const h = history.get(e.kind) ?? [];
       h.push(text);
       history.set(e.kind, h.slice(-50));
@@ -809,10 +816,15 @@ export async function runCockpit(opts = {}) {
       redraw();
     }, (err) => {
       setHint(t('ck.failed', { why: refusalOf(err, String, rowById.get(e.sid) ?? null) }));
-      // Changed elsewhere since it was read: the directions are read again, and the editor still open saves at the
-      // revision now — its text stays — as does the one Tab makes next.
+      // Changed elsewhere since it was read: the directions are read again, and what it is now — its revision, its text,
+      // who wrote it — is what row B shows and the next save names, together; the notice says so. What was typed stays.
       if (e.kind === 'direction' && err?.code === 'stale') {
-        readDirections(() => { const read = directionTarget(directionsSeen, e.sid, e.scope); if (read) e.rev = read.rev; });
+        readDirections(() => {
+          const read = targetOf(e.sid, e.scope);
+          if (!read) return;
+          e.seen = { rev: read.rev, text: read.text, by: read.by };
+          setHint(staleWords(e.seen));
+        });
       }
       redraw();
     }));
@@ -913,7 +925,12 @@ export async function runCockpit(opts = {}) {
       t,
       close: () => { if (overlay?.id === id) closeOverlay(); },
       shown: () => overlay?.ctx === c && !stopped,
-      edit: (prefill, kind) => new Promise((resolve) => { closeOverlay(); openEditor(EDITORS[kind] ? kind : 'directive', { prefill, resolve }); redraw(); }),
+      // A direction is never a window's to open: it is reached from the north star, by Tab, which knows its target.
+      edit: (prefill, kind) => new Promise((resolve) => {
+        const as = overlayEditor(kind);
+        if (!as) { resolve(null); return; }
+        closeOverlay(); openEditor(as, { prefill, resolve }); redraw();
+      }),
       confirm: (cid, text, parts = null) => new Promise((resolve) => {
         const waiting = pending(keys, now());
         if (!c.shown() || editor || (waiting && asked?.by !== c)) { resolve(false); return; }
@@ -1004,14 +1021,16 @@ export async function runCockpit(opts = {}) {
     const line = lineNow(at, cols);
     const busyHint = editor && hint && hint.until > at ? [['yellow', hint.text]] : null;
     // The north star says Tab moves it through the scopes only where the directions read list its session's account.
-    const scopes = editor?.kind === 'northStar' && pilotOn && directionTarget(directionsSeen, editor.sid, 'all') !== null;
+    const scopes = editor?.kind === 'northStar' && pilotOn && targetOf(editor.sid, 'all') !== null;
     const deliver = editor && EDITORS[editor.kind]?.send ? busyHint ?? deliverOf(editor.kind, editor.when, entryOf(editor.sid),
-      { session: editor.sid ? rowById.get(editor.sid) ?? null : null, now: at, scope: editor.scope ?? null, name: editor.name ?? null, scopes }) : busyHint;
+      { session: editor.sid ? rowById.get(editor.sid) ?? null : null, now: at, scope: editor.scope ?? null, name: editor.name ?? null, scopes, seen: editor.seen ?? null }) : busyHint;
     return {
       fleet, focus, approvals, live: followed.get(focus)?.live ?? null, queued: Number(rowById.get(focus)?.directivesPending) || 0,
       compaction: rowById.get(focus)?.context?.compaction ?? null,
       stop: rowById.get(focus)?.stop ?? null, stopNote: rowById.get(focus)?.stopNote ?? null,
       watchers, you, gate, can: can(), line, deliver,
+      // The editor's keys: Tab moves the scope in a direction's editor, and in the north star's while it may.
+      scopeKeys: editor?.kind === 'direction' || scopes,
     };
   }
   function footerNow(at) {
@@ -1117,8 +1136,10 @@ export async function runCockpit(opts = {}) {
       case 'repaint': screen.repaint(); return drawOverlay();
       case 'copy': menu = 'copy'; return undefined;
       case 'edit.when':
-        // While the autopilot is on, the north star editor's Tab moves through the direction's scopes; off, it does nothing.
-        if (editor && (editor.kind === 'northStar' || editor.kind === 'direction') && pilotOn && directionsSeen) switchScope();
+        // While the autopilot is on, the north star editor's Tab moves through the direction's scopes; off, it does nothing
+        // there, and takes a direction's editor back to the north star (as it does with no directions read).
+        if (editor?.kind === 'direction' && (!pilotOn || !directionsSeen)) toNorthStar(editor);
+        else if (editor && (editor.kind === 'northStar' || editor.kind === 'direction') && pilotOn && directionsSeen) switchScope();
         else if (editor && (editor.kind === 'directive' || editor.kind === 'next')) {
           const text = editor.ed.text();
           editor.when = nextWhen(editor.when);

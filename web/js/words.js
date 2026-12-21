@@ -915,6 +915,28 @@ export function pilotWords(status, { wide = false } = {}) {
   return [[unasked ? 'yellow' : '', `AP ${levels.join('·')}${name}`]];
 }
 
+/** An account's kind in words, picked by this map: one nobody declared reads as work. */
+const ACCOUNT_KIND = Object.freeze({ personal: 'ap.part.personal', work: 'ap.part.work' });
+/** An account by its name, else by its kind's word. */
+const accountName = (part) => (typeof part?.name === 'string' && part.name !== '' ? part.name
+  : t(typeof part?.kind === 'string' && Object.hasOwn(ACCOUNT_KIND, part.kind) ? ACCOUNT_KIND[part.kind] : ACCOUNT_KIND.work));
+/** The last segment of a folder's path, at either separator; none for none. */
+const lastSegment = (root) => (typeof root === 'string' ? root.split(/[\\/]+/).filter(Boolean).at(-1) ?? null : null);
+
+/**
+ * An account as every surface names it (D46: the page's direction cards and restart banner, the cockpit's direction
+ * editor): by its name, else by its kind's word (work for one nobody declared) — and, where another account of `parts`
+ * would be named the same (two nobody declared both read "회사"), its folder's last segment after it: "회사 (.claude-work)".
+ * @param {{id?:string, name?:string|null, kind?:string, root?:string}} part
+ * @param {object[]|null} [parts] the accounts listed with it @returns {string}
+ */
+export function accountLabel(part, parts = null) {
+  const label = accountName(part);
+  const twin = Array.isArray(parts) && parts.some((p) => p && p !== part && p.id !== part?.id && accountName(p) === label);
+  const folder = twin ? lastSegment(part?.root) : null;
+  return folder ? t('ap.part.folder', { name: label, folder }) : label;
+}
+
 /**
  * The columns of an account's decision-free skeleton (src/core/pilot/plan.js PLAN_BUCKETS), each with the key that says
  * it: picked by this map, never built from data. The page does not import the core's list; this is its order too.

@@ -8,8 +8,9 @@ import { t, tOr } from '../../../web/js/i18n.js';
 import { deliveryOf, stopOf } from '../../../web/js/delivery.js';
 import { wakeRefusal, wakeNotes } from '../../../web/js/ledger.js';
 import { LAUNCH_WORDS, REFUSAL_WORDS, launchWhy, reopenLink } from '../../../web/js/deeplink.js';
+import { accountLabel } from '../../../web/js/words.js';
 import { WHEN } from '../../store/desk.js';
-import { safe } from '../term.js';
+import { safe, fit } from '../term.js';
 
 /** The editors the cockpit opens, and the delivery time each starts with. */
 export const EDITORS = Object.freeze({
@@ -39,33 +40,89 @@ export const EDIT_SCOPES = Object.freeze(['session', 'project', 'all']);
 export const nextScope = (scope) => EDIT_SCOPES[(EDIT_SCOPES.indexOf(scope) + 1) % EDIT_SCOPES.length];
 /** A direction's scope in the page's words (an explicit map: no key is built); the session's has none. */
 const SCOPE_WORD = { project: 'ap.dir.scope.project', all: 'ap.dir.scope.all' };
-/** "전체", or "프로젝트 <name>": a direction's scope as the page names it; '' for any other. */
-export const scopeWord = (scope, name = null) => (Object.hasOwn(SCOPE_WORD, scope ?? '') ? t(SCOPE_WORD[scope], { name: name ?? '' }) : '');
+/**
+ * "전체", or "프로젝트 <name>": a direction's scope as the page names it; '' for any other. `name` is what the scope names:
+ * the project, or — for the whole one, where the tower lists more than one account — the account ("전체 · 회사").
+ */
+export function scopeWord(scope, name = null) {
+  if (scope === 'all' && typeof name === 'string' && name !== '') return t('ck.dir.allOf', { account: name });
+  return Object.hasOwn(SCOPE_WORD, scope ?? '') ? t(SCOPE_WORD[scope], { name: name ?? '' }) : '';
+}
 
 /**
  * Where a direction of a scope goes for a session, from what the tower answers (GET /api/autopilot/directions): the
- * account and the project whose sessions include it, the project named as the page names it (its key where it has no
- * name), and the direction as it stands — revision 0 and no text where there is none yet, which is what a save then
- * names. Null where no project lists the session, or for a scope that is neither a project's nor the whole account's.
+ * account and the project whose sessions include it — for the whole account's, where no project lists the session (it
+ * started in no folder the tower keys), the account its row is in (`partition`) —, what the scope names (the project as
+ * the page names it, its key where it has no name; the account, as every surface names it, where the tower lists more
+ * than one), and the direction as it stands: its revision, text and who wrote it — revision 0, no text and no one where
+ * there is none yet, which is what a save then names. Null where neither finds the session, or for a scope that is
+ * neither a project's nor the whole account's.
  * @param {{partitions?:object[]}|null} directions @param {string} sessionId @param {string} scope
- * @returns {{partition:string, project:string|null, name:string|null, rev:number, text:string}|null}
+ * @param {{partition?:string|null}} [o] partition: the account the session's row is in
+ * @returns {{partition:string, project:string|null, name:string|null, rev:number, text:string, by:string|null}|null}
  */
-export function directionTarget(directions, sessionId, scope) {
+export function directionTarget(directions, sessionId, scope, { partition = null } = {}) {
   if (scope !== 'project' && scope !== 'all') return null;
-  const parts = Array.isArray(directions?.partitions) ? directions.partitions : [];
-  for (const part of parts) {
-    const project = (Array.isArray(part?.projects) ? part.projects : []).find((p) => Array.isArray(p?.sessions) && p.sessions.includes(sessionId));
-    if (!project || typeof part.id !== 'string' || typeof project.key !== 'string') continue;
-    const dir = scope === 'all' ? part.all : project.direction;
-    return {
-      partition: part.id,
-      project: scope === 'project' ? project.key : null,
-      name: scope === 'project' ? project.name ?? project.key : null,
-      rev: Number.isSafeInteger(dir?.rev) ? dir.rev : 0,
-      text: typeof dir?.text === 'string' ? dir.text : '',
-    };
+  const parts = (Array.isArray(directions?.partitions) ? directions.partitions : []).filter((p) => typeof p?.id === 'string');
+  let part = null;
+  let project = null;
+  for (const p of parts) {
+    project = (Array.isArray(p.projects) ? p.projects : []).find((x) => Array.isArray(x?.sessions) && x.sessions.includes(sessionId) && typeof x.key === 'string') ?? null;
+    if (project) { part = p; break; }
   }
-  return null;
+  if (!part && scope === 'all' && typeof partition === 'string') part = parts.find((p) => p.id === partition) ?? null;
+  if (!part || (scope === 'project' && !project)) return null;
+  const dir = scope === 'all' ? part.all : project.direction;
+  return {
+    partition: part.id,
+    project: scope === 'project' ? project.key : null,
+    name: scope === 'project' ? project.name ?? project.key : parts.length > 1 ? accountLabel(part, parts) : null,
+    rev: Number.isSafeInteger(dir?.rev) ? dir.rev : 0,
+    text: typeof dir?.text === 'string' ? dir.text : '',
+    by: typeof dir?.by === 'string' ? dir.by : null,
+  };
+}
+
+/**
+ * The directions read, with a direction the tower saved (its answer to the save) put where it was saved: the whole
+ * account's, or a project's of the account. A copy; what was read is not changed. As it was where it is not a read.
+ * @param {{partitions?:object[]}|null} directions @param {{partition:string, scope:string, project?:string|null}} where
+ * @param {object} dir
+ */
+export function withDirection(directions, { partition, scope, project = null }, dir) {
+  if (!directions || !Array.isArray(directions.partitions) || !dir || typeof dir !== 'object') return directions;
+  return {
+    ...directions,
+    partitions: directions.partitions.map((part) => {
+      if (part?.id !== partition) return part;
+      if (scope === 'all') return { ...part, all: dir };
+      return { ...part, projects: (Array.isArray(part.projects) ? part.projects : []).map((p) => (p?.key === project ? { ...p, direction: dir } : p)) };
+    }),
+  };
+}
+
+/**
+ * The editor a window may open in the footer (its ctx.edit): the kind it asks for, a directive for a kind the cockpit has
+ * no editor of, and none for a direction — a direction is reached from the north star, by Tab, which knows its target.
+ * @param {string} kind @returns {string|null}
+ */
+export const overlayEditor = (kind) => (kind === 'direction' ? null : Object.hasOwn(EDITORS, kind ?? '') ? kind : 'directive');
+
+/** How many cells of a direction's text row B and a notice show. */
+const DIR_HEAD_CELLS = 40;
+/** A direction's text as one short line: its spaces and line breaks one space each, made safe (D26), cut. */
+const dirHead = (text) => fit(safe(String(text ?? '').replace(/\s+/g, ' ').trim()), DIR_HEAD_CELLS);
+/** The direction an editor was made from, in words: "지금 v3: <head>", or that there is none yet. */
+const dirNow = (seen) => (Number.isSafeInteger(seen?.rev) && seen.rev > 0 ? t('ck.dir.now', { rev: seen.rev, head: dirHead(seen.text) }) : t('ck.dir.none'));
+
+/**
+ * What a direction's save refused as stale says, once the directions are read again: that it changed elsewhere, who
+ * wrote it, what it is now, and that a save writes over it.
+ * @param {{rev:number, text:string, by:string|null}} seen the direction as read again
+ */
+export function staleWords(seen) {
+  const by = typeof seen?.by === 'string' && seen.by !== '' ? fit(safe(seen.by), 20) : t('ck.dir.byUnknown');
+  return t('ck.dir.stale', { by, rev: seen?.rev ?? 0, head: dirHead(seen?.text) });
 }
 
 /** The command that opens each editor. */
@@ -120,15 +177,17 @@ const WHEN_UNKNOWN = { now: 'item.when.now.tip', turnEnd: 'item.when.turnEnd.tip
  * is the page's own sentence for the session (web/js/delivery.js deliveryOf, D84, D46) — from the tower's row, since the
  * fleet's entry carries no status — in the warning colour when no hook was seen and nothing would go. With no row for
  * the session (it left the tower's overview meanwhile) how it stands is not known: the general words of the delivery
- * time, never the no-hook alarm. A direction says its scope and that it goes to the autopilot, never into a session; the
- * north star, while Tab moves through the scopes, says so.
+ * time, never the no-hook alarm. A direction says what it is now (its revision and the head of its text, or that there is
+ * none yet), its scope, and that it goes to the autopilot, never into a session; the north star, while Tab moves through
+ * the scopes, says so.
  * @param {string} kind an EDITORS key · @param {string|null} when · @param {object|null} entry the fleet's entry (badge, label)
  * @param {{session?:object|null, now?:number, scope?:string|null, name?:string|null, scopes?:boolean}} [o] session: the
  *   tower's row for it (status, hooked, alive, …), null when it has none; the entry when not given · now: the cockpit's
- *   clock (the minutes left to wake) · scope, name: a direction's scope and its project's name · scopes: Tab moves the
- *   north star editor through the scopes (the autopilot is on, and the tower listed the session's account)
+ *   clock (the minutes left to wake) · scope, name: a direction's scope and what it names (scopeWord) · scopes: Tab moves
+ *   the north star editor through the scopes (the autopilot is on, and the tower listed the session's account) · seen:
+ *   the direction a direction's editor was made from ({ rev, text, by })
  */
-export function deliverOf(kind, when, entry, { session = entry, now = NaN, scope = null, name = null, scopes = false } = {}) {
+export function deliverOf(kind, when, entry, { session = entry, now = NaN, scope = null, name = null, scopes = false, seen = null } = {}) {
   const who = entry?.badge || entry?.label ? [['bold', named(entry)], ['dim', ' · ']] : [];
   if (kind === 'directive' || kind === 'next') {
     if (!session || typeof session !== 'object') return [...who, ['dim', t(WHEN_UNKNOWN[when] ?? WHEN_UNKNOWN.now)]];
@@ -138,7 +197,8 @@ export function deliverOf(kind, when, entry, { session = entry, now = NaN, scope
     const wake = when === 'now' ? wakeWords(session) : [];
     return [...who, [dl.alarm ? 'yellow' : 'dim', t(dl.key, dl.vars)], ...(wake.length ? [['dim', ' · '], ...wake] : [])];
   }
-  if (kind === 'direction') return [...who, ['dim', t('ck.deliver.direction', { scope: scopeWord(scope, name) })]];
+  // A direction leads with what it is now — what a save writes over —, then what it is for. The session is not its target.
+  if (kind === 'direction') return [['dim', dirNow(seen)], ['dim', ' · '], ['dim', t('ck.deliver.direction', { scope: scopeWord(scope, name) })]];
   const key = `ck.deliver.${kind}`;
   if (kind === 'memoAll') return [['dim', t(key)]];
   if (kind === 'northStar' && scopes) return [...who, ['dim', t(key)], ['dim', ' · '], ['dim', t('ck.dir.tab')]];
@@ -227,9 +287,9 @@ export function stopRefusal(session) {
 /**
  * What a confirm line names: the act, its target, its effect. A stop (X) names where it reaches the session — the page's
  * words for it (stopOf), from the tower's row (`session`); an editor's send that wakes the session says so (editorWakes);
- * a direction's save names its scope.
+ * a direction's save names its scope, and the revision it writes over.
  * @param {string} id the command id
- * @param {{entry?:object|null, editor?:{kind:string, when?:string, scope?:string, name?:string|null}|null, host?:boolean, approvals?:number, queued?:number, session?:object|null}} ctx
+ * @param {{entry?:object|null, editor?:{kind:string, when?:string, scope?:string, name?:string|null, seen?:{rev:number}|null}|null, host?:boolean, approvals?:number, queued?:number, session?:object|null}} ctx
  */
 export function whatOf(id, { entry = null, editor = null, host = false, approvals = 0, queued = 0, session = null } = {}) {
   const label = named(entry);
@@ -240,7 +300,11 @@ export function whatOf(id, { entry = null, editor = null, host = false, approval
       const wakes = editor && Object.hasOwn(editor, 'wake') ? editor.wake : editorWakes(editor, session);
       if (wakes) return t(wakes.ack ? 'ck.do.wake.ack' : 'ck.do.wake', { label });
       if (kind === 'directive' || kind === 'next') return t(`ck.do.send.${kind}`, { label, when: whenWord(editor?.when) });
-      if (kind === 'direction') return t('ck.do.send.direction', { label, scope: scopeWord(editor.scope, editor.name) });
+      if (kind === 'direction') {
+        const scope = scopeWord(editor.scope, editor.name);
+        const rev = editor.seen?.rev;
+        return Number.isSafeInteger(rev) && rev > 0 ? t('ck.do.send.directionOver', { label, scope, rev }) : t('ck.do.send.direction', { label, scope });
+      }
       return t(`ck.do.send.${kind}`, { label });
     }
     case 'quit':

@@ -31,7 +31,7 @@
 import { html, cx, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t } from './i18n.js';
 import { clock, count, explain, marked } from './format.js';
-import { pilotWords, LEVEL_WORD, PLAN_WORD, planWords, tokenEstimate } from './words.js';
+import { pilotWords, LEVEL_WORD, PLAN_WORD, planWords, tokenEstimate, accountLabel } from './words.js';
 import { useModal } from './modal.js';
 import { api, isSnapshot } from './api.js';
 import { Pieces, SessionName } from './rack.js';
@@ -408,23 +408,15 @@ export function DeclareSheet({ part, confirming = false, said = null, offline = 
   </div>`;
 }
 
-/** An account by its name, else by its kind's word (work for one nobody declared). */
-const labelOf = (part) => (typeof part?.name === 'string' && part.name !== '' ? part.name : t(own(KIND_WORD, part?.kind) ?? KIND_WORD.work));
-/** The last segment of a folder's path, at either separator; none for none. */
-const lastSegment = (root) => (typeof root === 'string' ? root.split(/[\\/]+/).filter(Boolean).at(-1) ?? null : null);
-
 /**
- * An account as the direction cards and the restart banner name it: by its name, else by its kind's word (work for one
- * nobody declared) — and, where another account of `parts` would be named the same (two nobody declared both read
- * "회사"), its folder's last segment after it: "회사 (.claude-work)".
+ * An account as the direction cards and the restart banner name it — as every surface does (web/js/words.js
+ * accountLabel, D46): by its name, else by its kind's word, with its folder's last segment where another account of
+ * `parts` would be named the same.
  * @param {{id?:string, name?:string|null, kind?:string, root?:string}} part
  * @param {object[]|null} [parts] the accounts listed with it @returns {string}
  */
 export function partLabel(part, parts = null) {
-  const label = labelOf(part);
-  const twin = Array.isArray(parts) && parts.some((p) => p && p !== part && p.id !== part?.id && labelOf(p) === label);
-  const folder = twin ? lastSegment(part?.root) : null;
-  return folder ? t('ap.part.folder', { name: label, folder }) : label;
+  return accountLabel(part, parts);
 }
 
 /**
