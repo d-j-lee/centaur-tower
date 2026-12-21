@@ -329,6 +329,27 @@ test('digest: the ask is masked for mail before the digest cuts it to ASK_MAX �
   }
 });
 
+test('digest: an address in another script, URL-encoded or with a quoted name leaves nothing in what a run sends — the session read through a masked index, and the ask (D114)', async () => {
+  const s = fake().prompt('메일 josé.garcía@exemple.fr 와 https://app.example/invite?email=kim%40corp.example 그리고 홍길동@회사.kr 확인');
+  const { detail } = await detailOf([s]);
+  for (const lang of ['ko', 'en']) {
+    const p = previewOf({ detail, kind: 'brief', lang, now: NOW, policy: DEFAULT_CONFIG.assist, ask: '"kim lee"@corp.example 이나 alice＠corp.example 에게 답할까?' });
+    for (const piece of ['josé', 'garcía', 'exemple', 'kim%40', 'corp.example', 'kim lee', '홍길동', '회사.kr', 'alice']) assert.ok(!p.stdin.includes(piece), `${lang}: ${piece}`);
+    assert.equal(p.stdin.split('invite?email=‹email›').length - 1, 2, `${lang}: the prompt is shown as the north star's source and as its turn`);
+    assert.equal(p.masked, 8, `${lang}: three in each of the prompt's two showings, two in the ask`);
+  }
+});
+
+test('digest: an address in another script that runs across the cut of the ask is masked whole before the cut (D114)', () => {
+  const detail = { id: 'x', story: { turns: [{ n: 1, human: true, prompt: 'hello world', start: 0 }] } };
+  const ask = `${'x'.repeat(ASK_MAX - 10)} josé.garcía@exemple.fr tail`;
+  for (const lang of ['ko', 'en']) {
+    const p = previewOf({ detail, kind: 'brief', lang, now: NOW, policy: DEFAULT_CONFIG.assist, ask });
+    assert.ok(!/josé|garc/.test(p.stdin), lang);
+    assert.ok(p.stdin.includes('‹email›'), lang);
+  }
+});
+
 test('digest: what it does not hold says that mail addresses are masked as ‹email›, in both languages; that line is not counted', () => {
   const plain = { id: 'x', story: { turns: [{ n: 1, human: true, prompt: 'hello world', start: 0 }] } };
   const ko = previewOf({ detail: plain, kind: 'brief', lang: 'ko', now: NOW, policy: DEFAULT_CONFIG.assist });
