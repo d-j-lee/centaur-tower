@@ -6,7 +6,7 @@ Rules
 - Keep the tower's words. "Verified" means checks passed after the last change; use it only when the digest's evidence line says verified. A check whose exit status was masked does not count as passing.
 - Give every fact its marker: turn T3, check C2, job J1, attention A1. Use only markers the digest holds.
 - End a sentence the digest does not say directly with "(inferred)".
-- ‹redacted› is a masked value. Do not guess what it was.
+- ‹redacted› and ‹email› are masked values. Do not guess what they were.
 - Do not decide for the human. Do not tell them to change course; show why they might.
 
 Format: English, short lines without markdown, at most 15 lines.

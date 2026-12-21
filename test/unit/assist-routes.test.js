@@ -15,7 +15,7 @@ import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
 import { createAuth } from '../../src/server/auth.js';
-import { killAll, liveRuns } from '../../src/assist/run.js';
+import { killAll, liveRuns, systemPrompt } from '../../src/assist/run.js';
 import { AssistLog, KEPT, FLEET, sessionScope } from '../../src/store/assistlog.js';
 import { runDoctor } from '../../src/cli/doctor.js';
 import { getLang, setLang, tOr } from '../../web/js/i18n.js';
@@ -173,6 +173,18 @@ test('preview: a mail address that runs across the digest\'s cut of a prompt or 
   assert.ok(p.body.stdin.includes(`${'a'.repeat(384)} ‹email›`), 'the prompt, with the address masked whole');
   assert.ok(p.body.stdin.includes(`${'m'.repeat(384)} ‹email›`), 'the memo, with the address masked whole');
   assert.ok(!p.body.stdin.includes('kim.lee@'));
+});
+
+test('the system prompts: wherever one tells the model what ‹redacted› is, the same sentence says ‹email› — a mail address is a masked value too, not to be guessed (D114)', () => {
+  const kinds = [...new Set(fs.readdirSync(path.join(HERE, '..', '..', 'src', 'assist', 'prompts')).map((f) => f.split('.')[0]))];
+  assert.deepEqual(kinds.sort(), ['brief', 'decide', 'drift', 'fleet']);
+  for (const kind of kinds) {
+    for (const lang of ['ko', 'en']) {
+      const said = systemPrompt(kind, lang).split('\n').filter((line) => line.includes('‹redacted›'));
+      assert.ok(said.length > 0, `${kind}.${lang} says what ‹redacted› is`);
+      for (const line of said) assert.ok(line.includes('‹email›'), `${kind}.${lang}: ${line}`);
+    }
+  }
 });
 
 test('a preview this tower did not show for this in the last ten minutes — a sha it never gave, one for the fleet, one older than ten minutes, one from before a restart — is 409 preview_unknown, not stale_preview: nothing it was shown under changed', async (t) => {
