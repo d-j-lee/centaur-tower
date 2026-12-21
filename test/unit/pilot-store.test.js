@@ -60,7 +60,7 @@ const ON = () => ({ ...DEFAULT_CONFIG, pilot: { enabled: true } });
 const OFF = () => DEFAULT_CONFIG;
 const refused = (code) => (err) => err instanceof PilotError && err.code === code;
 const desk = (o = {}) => { const state = o.state ?? new State(tmpDir('centaur-home-')); const root = o.root ?? tmpDir('centaur-claude-'); return { state, root, id: partitionId(root, { win: WIN }), make: (more = {}) => new PilotDesk({ state, roots: [root], clock: () => T0, policy: ON, ...more }) }; };
-const DISK = (root) => ({ v: 1, root, name: '개인', declared: 'personal', gauge: { level: 3, lower: {}, sessions: {}, rest: null, by: 'human', at: 1, why: 'set' }, rev: 9, directions: { all: { text: '뒤 판의 필드' } } });
+const DISK = (root) => ({ v: 1, root, name: '개인', declared: 'personal', gauge: { level: 3, lower: {}, sessions: {}, rest: null, by: 'human', at: 1, why: 'set' }, rev: 9, later: { field: '뒤 조각의 필드' } });
 /** A person's line on an approval, as the routes write one. */
 const approvalLine = (partition, action) => lineBody({ kind: 'human', partition, actor: { kind: 'human', label: 'page', runtime: null }, trigger: { kind: 'approval', sessionId: 's1', ref: 'a' },
   situation: { refs: [], facts: {}, gauge: { level: 0, cls: 'irreversible' } }, choice: { action, params: {} }, impact: { reversible: false, sessions: ['s1'], spend: null } });
@@ -91,7 +91,7 @@ test('pilotdesk: nothing is written before takeOwnership, nothing read-only, not
   assert.equal(fs.existsSync(path.join(fresh.state.home, 'pilot')), false, 'off: no new file');
   const d = make(); d.takeOwnership();
   const written = state.readPilot(id, 'state');
-  assert.deepEqual([written.gauge.level, written.gauge.why, written.directions, written.name, written.declared], [0, 'restart', { all: { text: '뒤 판의 필드' } }, '개인', 'personal']);
+  assert.deepEqual([written.gauge.level, written.gauge.why, written.later, written.name, written.declared], [0, 'restart', { field: '뒤 조각의 필드' }, '개인', 'personal']);
 });
 
 test('pilotdesk: off puts every account at AP 0 by a person, at once, with no confirmation, and says which', () => {
@@ -662,20 +662,20 @@ test('openPilot: each break found at the first check after the autopilot was off
 test('pilotdesk: the fields of state.json this version does not know are carried over while together they come to 4 KiB of JSON at most — past it none of them is, the known fields are read as before, and diskProblems says it once', () => {
   const { state, root, id, make } = desk();
   // {"pad":"…"} is the pad's length and 10 bytes: 4086 of them make 4096, the most kept.
-  const at = (n, more = {}) => { state.writePilot(id, 'state', { ...DISK(root), directions: undefined, pad: 'a'.repeat(n), ...more }); const d = make(); d.takeOwnership(); return { d, written: state.readPilot(id, 'state') }; };
+  const at = (n, more = {}) => { state.writePilot(id, 'state', { ...DISK(root), later: undefined, pad: 'a'.repeat(n), ...more }); const d = make(); d.takeOwnership(); return { d, written: state.readPilot(id, 'state') }; };
   const kept = at(4086);
   assert.deepEqual([kept.written.pad.length, kept.d.diskProblems()], [4086, []]);
-  const over = at(4087, { directions: { all: { text: '뒤 판의 필드' } } });
-  assert.deepEqual([Object.hasOwn(over.written, 'pad'), Object.hasOwn(over.written, 'directions')], [false, false], 'past it, none of them');
+  const over = at(4087, { later: { field: '뒤 조각의 필드' } });
+  assert.deepEqual([Object.hasOwn(over.written, 'pad'), Object.hasOwn(over.written, 'later')], [false, false], 'past it, none of them');
   assert.deepEqual([over.written.name, over.written.declared, over.d.partitions()[0].fromDisk, over.d.partitions()[0].declared], ['개인', 'personal', true, 'personal'], 'the known fields as before');
-  assert.deepEqual(over.d.diskProblems(), [{ partition: id, why: 'extra', keys: 2, bytes: Buffer.byteLength(JSON.stringify({ pad: 'a'.repeat(4087), directions: { all: { text: '뒤 판의 필드' } } })) }]);
+  assert.deepEqual(over.d.diskProblems(), [{ partition: id, why: 'extra', keys: 2, bytes: Buffer.byteLength(JSON.stringify({ pad: 'a'.repeat(4087), later: { field: '뒤 조각의 필드' } })) }]);
 });
 
 test('pilotdesk: a state.json larger than 64 KiB is not read — no more than 64 KiB of it comes into memory, the account keeps the restart rule and shows nothing of it, diskProblems says so, and the tower writes it over with its own small file', (t) => {
   const { state, root, id, make } = desk();
   const file = path.join(state.pilotDir(id), 'state.json');
   // A file of exactly `bytes` bytes: the declaration from disk, and a pad that makes up the rest.
-  const head = JSON.stringify({ ...DISK(root), directions: undefined, pad: '' });
+  const head = JSON.stringify({ ...DISK(root), later: undefined, pad: '' });
   const padOf = (bytes) => bytes - Buffer.byteLength(head);
   const sized = (bytes) => `${head.slice(0, -2)}${'a'.repeat(padOf(bytes))}"}`;
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -695,7 +695,7 @@ test('pilotdesk: a state.json larger than 64 KiB is not read — no more than 64
   assert.deepEqual([d.gauge(id), d.diskProblems()], [restartGauge(T0), [{ partition: id, why: 'too_big', bytes: 64 * 1024 }]]);
   d.takeOwnership();
   assert.ok(fs.statSync(file).size < 1024, `written over: ${fs.statSync(file).size} bytes`);
-  assert.deepEqual(Object.keys(state.readPilot(id, 'state')).sort(), ['at', 'declared', 'gauge', 'name', 'rev', 'root', 'v']);
+  assert.deepEqual(Object.keys(state.readPilot(id, 'state')).sort(), ['at', 'declared', 'directions', 'gauge', 'name', 'rev', 'root', 'v']);
 });
 
 /** The page's rule for a line the chain does not vouch for (timeline.js), its modules loaded as the page binds them. */

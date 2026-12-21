@@ -38,6 +38,7 @@ const REFUSAL = {
   bad_partition_kind: (ctx, m) => new ctx.HttpError(400, m, { code: 'bad_partition_kind' }),
   bad_partition_name: (ctx, m) => new ctx.HttpError(400, m, { code: 'bad_partition_name' }),
   nothing_to_confirm: (ctx, m) => new ctx.HttpError(409, m, { code: 'nothing_to_confirm' }),
+  direction_not_shown: (ctx, m) => new ctx.HttpError(409, m, { code: 'direction_not_shown' }),
 };
 
 /** Whether the autopilot stands by the policy in force now; a policy that cannot be read stands for nothing. */

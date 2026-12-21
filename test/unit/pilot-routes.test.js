@@ -377,7 +377,7 @@ test('autopilot: every code the desk refuses with is a coded refusal of the rout
   const desk = fs.readFileSync(path.join(HERE, '..', '..', 'src', 'store', 'pilotdesk.js'), 'utf8');
   const routes = fs.readFileSync(path.join(HERE, '..', '..', 'src', 'server', 'routes', 'pilot.js'), 'utf8');
   const thrown = [...new Set([...desk.matchAll(/new PilotError\('([a-z_]+)'/g)].map((m) => m[1]))].sort();
-  assert.deepEqual(thrown, ['bad_gauge', 'bad_partition_kind', 'bad_partition_name', 'level_locked', 'nothing_to_confirm', 'stale', 'unknown_partition']);
+  assert.deepEqual(thrown, ['bad_gauge', 'bad_partition_kind', 'bad_partition_name', 'direction_not_shown', 'level_locked', 'nothing_to_confirm', 'stale', 'unknown_partition']);
   assert.deepEqual(thrown.filter((c) => !routes.includes(`code: '${c}'`)), []);
 });
 

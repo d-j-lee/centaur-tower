@@ -149,8 +149,12 @@ export function projectsOf(rows, { win = true, directions = {} } = {}) {
   return out;
 }
 
-/** A direction line's params, where they are of directionParams' shape: scope, key, revision, text hash, line hashes. */
-function recorded(line) {
+/**
+ * A direction line's params, where they are of directionParams' shape: scope, key, revision, text hash, line hashes;
+ * null for any other line. What restartFacts takes as a record, and what the search for the records reads a line by.
+ * @param {object|null} line @returns {object|null}
+ */
+export function directionRecord(line) {
   if (line?.kind !== 'direction') return null;
   const p = line.choice?.params;
   if (!isObject(p) || !DIRECTION_SCOPES.includes(p.scope)) return null;
@@ -182,7 +186,7 @@ export function restartFacts({ disk, lines, broken = false }) {
   const records = new Map();                                     // `${scope}\n${key}` → the last params of that scope
   if (!chain) {
     for (const line of Array.isArray(lines) ? lines : []) {
-      const p = recorded(line);
+      const p = directionRecord(line);
       if (p) records.set(`${p.scope}\n${p.key ?? ''}`, p);
     }
   }

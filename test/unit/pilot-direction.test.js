@@ -1,12 +1,17 @@
 // Directions: the whole and the project scopes per account, their revisions, and what a restart can say of them against
-// the journal's last confirmed line (D112). The core rules first, the desk's below.
+// the journal's last confirmed line (D112). The core rules first, the desk's below, with the decision points it counts.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { T0 } from '../helpers.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { T0, tmpDir } from '../helpers.js';
 import { sha256 } from '../../src/core/redact.js';
-import { pathKey } from '../../src/core/partition.js';
-import { textParam } from '../../src/core/pilot/record.js';
-import { DIRECTION_SCOPES, DIRECTION_SOURCES, MAX_DIRECTION, lineHashes, lineChanges, directionsFrom, directionParams, projectsOf, restartFacts } from '../../src/core/pilot/direction.js';
+import { pathKey, partitionId } from '../../src/core/partition.js';
+import { textParam, lineBody } from '../../src/core/pilot/record.js';
+import { DIRECTION_SCOPES, DIRECTION_SOURCES, MAX_DIRECTION, lineHashes, lineChanges, directionsFrom, directionParams, projectsOf, restartFacts, directionRecord } from '../../src/core/pilot/direction.js';
+import { State, DEFAULT_CONFIG } from '../../src/store/state.js';
+import { PilotError, POINT_DAYS, openPilot } from '../../src/store/pilotdesk.js';
+import { PilotJournal } from '../../src/store/pilotjournal.js';
 
 const V4 = '이번 주 결제 리팩터링을 끝낸다.\n/charge 응답은 바꾸지 않는다.\n릴리스 노트는 금요일까지.';
 const K = pathKey('/work/shop-api', { win: false });
@@ -24,6 +29,11 @@ test('lineHashes and lineChanges: a line added, a line changed, a text wholly ot
   const h = lineHashes(V4);
   assert.deepEqual([lineChanges(h, V4), lineChanges(h, `${V4}\n공개 타입은 바꾸지 않는다.`), lineChanges(h, V4.replace('금요일', '목요일')), lineChanges(h, '전혀 다른 글'),
     lineChanges(h, V4.split('\n').reverse().join('\n'))], [0, 1, 1, 3, 0]);
+});
+
+test('lineChanges: the lines on each side are a multiset — a line twice is two lines, and an empty line is a line', () => {
+  assert.deepEqual([lineChanges(lineHashes('a\na'), 'a'), lineChanges(lineHashes('a'), 'a\na'), lineChanges(lineHashes('a\nb'), 'a\nb\n'), lineChanges(lineHashes('a\n\nb'), 'a\nb'),
+    lineChanges(lineHashes('a\na\nb'), 'b\na\na')], [1, 1, 1, 1, 0]);
 });
 
 test('directionsFrom: what a file says, field by field; an entry with no text or no revision is not there, a text past 4000 is cut, a field it does not know is dropped', () => {
@@ -93,4 +103,266 @@ test('restartFacts: a direction line not of a direction\'s shape is no record; t
   const two = directionsFrom({ projects: { [b]: { text: 'b', rev: 1, name: 'b' }, [a]: { text: 'a', rev: 1, name: 'a' } } });
   assert.deepEqual(restartFacts({ disk: two, lines: [] }), { all: null, projects: 2, matches: false, chain: false,
     changed: [{ scope: 'project', key: a, name: 'a', lines: null }, { scope: 'project', key: b, name: 'b', lines: null }] });
+});
+
+test('directionRecord: a direction line\'s params where they are of directionParams\' shape, and null for any other line', () => {
+  const good = directionParams({ scope: 'project', key: K, rev: 2, text: '공개 타입은 바꾸지 않는다.' });
+  assert.deepEqual(directionRecord(record('project', K, 2, '공개 타입은 바꾸지 않는다.')), good);
+  for (const line of [null, { kind: 'human', choice: { params: good } }, { kind: 'direction', choice: { params: { ...good, key: null } } }, { kind: 'direction' }]) {
+    assert.equal(directionRecord(line), null, JSON.stringify(line));
+  }
+});
+
+// ── the desk's directions, restart facts and decision points (src/store/pilotdesk.js) ──────────
+
+const WIN = process.platform === 'win32';
+const ON = () => ({ ...DEFAULT_CONFIG, pilot: { enabled: true } });
+const refused = (code) => (err) => err instanceof PilotError && err.code === code;
+function setup({ policy = ON, roots = 1 } = {}) {
+  const state = new State(tmpDir('centaur-home-'));
+  const list = Array.from({ length: roots }, () => tmpDir('centaur-claude-'));
+  const clock = { t: T0 };
+  return { state, roots: list, id: partitionId(list[0], { win: WIN }), clock, open: () => openPilot({ state, roots: list, clock: () => clock.t, policy }) };
+}
+/** The person's direction line the route writes, as the journal keeps it. */
+const directionLine = (id, { scope = 'all', key = null, rev, text }) => lineBody({ kind: 'direction', partition: id, actor: { kind: 'human', label: 'page', runtime: null },
+  trigger: { kind: 'direction', sessionId: null, ref: scope === 'all' ? 'all' : `project:${key}` }, situation: { refs: [], facts: {}, gauge: { level: 0, cls: 'scope' } },
+  choice: { action: 'set_direction', params: directionParams({ scope, key, rev, text }) }, impact: { reversible: true, sessions: [], spend: null } });
+/** A person's line on an approval: a line of the journal that is no direction. */
+const otherLine = (id) => lineBody({ kind: 'human', partition: id, actor: { kind: 'human', label: 'page', runtime: null }, trigger: { kind: 'approval', sessionId: 's1', ref: 'a' },
+  situation: { refs: [], facts: {}, gauge: { level: 0, cls: 'irreversible' } }, choice: { action: 'deny', params: {} }, impact: { reversible: false, sessions: ['s1'], spend: null } });
+/** A direction as state.json keeps it. */
+const kept = (text, rev, more = {}) => ({ text, rev, source: 'typed', at: T0, by: 'page', appliedAt: null, ...more });
+/** An account's state.json holding these directions and nothing else of note. */
+const onDisk = (a, directions) => a.state.writePilot(a.id, 'state', { v: 1, root: a.roots[0], directions });
+/**
+ * An account's journal written before the tower opens: `bodies`, then lines that are no direction, in files small enough
+ * that the first lines are moved aside and the current file holds no direction line. The files moved aside, by name.
+ */
+function rolled(a, bodies) {
+  const j = new PilotJournal({ state: a.state, partition: a.id, clock: () => T0, maxBytes: 1500 });
+  for (const body of bodies) j.append(body);
+  for (let i = 0; i < 8; i += 1) j.append(otherLine(a.id));
+  const dir = a.state.pilotDir(a.id);
+  const moved = fs.readdirSync(dir).filter((n) => /^journal-\d+\.jsonl$/.test(n));
+  assert.ok(moved.length >= 2, fs.readdirSync(dir).join(' '));
+  assert.ok(!fs.readFileSync(path.join(dir, 'journal.jsonl'), 'utf8').includes('set_direction'), 'no direction line in the current file');
+  return moved;
+}
+
+test('pilotdesk direction: the first save of a scope is v1, typed, in effect, by the name given; each save raises it; a save of an older one is stale; an account it does not have is refused', () => {
+  const { open, id, clock } = setup();
+  const { desk } = open();
+  desk.takeOwnership();
+  assert.deepEqual(desk.setDirection(id, { scope: 'all', text: '이번 주 결제 리팩터링을 끝낸다.', rev: 0, by: 'page' }),
+    { text: '이번 주 결제 리팩터링을 끝낸다.', rev: 1, source: 'typed', at: T0, by: 'page', appliedAt: null, confirmed: true, fromDisk: false });
+  clock.t = T0 + 1000;
+  assert.equal(desk.setDirection(id, { scope: 'all', text: '둘째 판', rev: 1, by: 'page' }).rev, 2);
+  assert.throws(() => desk.setDirection(id, { scope: 'all', text: '낡은 판에서', rev: 1, by: 'page' }), refused('stale'));
+  assert.throws(() => desk.setDirection('ffffffff', { scope: 'all', text: 'x', rev: 0 }), refused('unknown_partition'));
+  assert.equal(desk.setDirection(id, { scope: 'all', text: '제안을 적용', rev: 2, by: 'page', source: 'applied' }).appliedAt, T0 + 1000, 'applied says when (D57)');
+});
+
+test('pilotdesk direction: a project\'s is keyed by its start folder, apart from the whole; each account its own', () => {
+  const { open, roots } = setup({ roots: 2 });
+  const { desk } = open();
+  const [p1, p2] = roots.map((r) => partitionId(r, { win: WIN }));
+  const key = desk.projectKey('/work/shop-api');
+  assert.equal(key, pathKey('/work/shop-api', { win: WIN }));
+  desk.setDirection(p1, { scope: 'project', key, name: 'shop-api', text: '공개 타입은 바꾸지 않는다.', rev: 0, by: 'page' });
+  desk.setDirection(p1, { scope: 'all', text: '전체 · 개인', rev: 0, by: 'page' });
+  assert.deepEqual([desk.directions(p1).projects[key].name, desk.directions(p1).all.text, desk.directions(p2), desk.directions('ffffffff')],
+    ['shop-api', '전체 · 개인', { all: null, projects: {} }, null]);
+  assert.deepEqual(desk.directionStamps(), { [p1]: 2, [p2]: 0 });
+});
+
+test('pilotdesk direction: a project\'s save keeps the name it had where none is given; what directions() hands out is a copy', () => {
+  const { open, id } = setup();
+  const { desk } = open();
+  const key = desk.projectKey('/work/shop-api');
+  desk.setDirection(id, { scope: 'project', key, name: 'shop-api', text: '첫 판', rev: 0 });
+  assert.equal(desk.setDirection(id, { scope: 'project', key, text: '둘째 판', rev: 1 }).name, 'shop-api');
+  const out = desk.directions(id);
+  out.projects[key].text = '바깥에서 고침';
+  out.projects.other = { text: 'x' };
+  out.all = { text: 'y' };
+  assert.deepEqual([desk.directions(id).projects[key].text, Object.keys(desk.directions(id).projects), desk.directions(id).all], ['둘째 판', [key], null]);
+});
+
+test('pilotdesk direction: state.json carries the directions without this run\'s flags; a new desk reads them shown, not in effect, with their revisions (D6)', () => {
+  const a = setup();
+  const first = a.open().desk;
+  first.takeOwnership();
+  first.setDirection(a.id, { scope: 'all', text: '전체 방향', rev: 0, by: 'page' });
+  assert.deepEqual(a.state.readPilot(a.id, 'state').directions, { all: { text: '전체 방향', rev: 1, source: 'typed', at: T0, by: 'page', appliedAt: null }, projects: {} });
+  const again = a.open().desk;
+  assert.deepEqual(again.directions(a.id).all, { text: '전체 방향', rev: 1, source: 'typed', at: T0, by: 'page', appliedAt: null, confirmed: false, fromDisk: true });
+  assert.deepEqual(again.directionStamps(), { [a.id]: 0 }, 'reading is not saving');
+});
+
+test('pilotdesk direction: a project keyed "__proto__" in a hand-edited state.json is an own key with its text — the map keeps its prototype — and a later write gives the key back as it was', () => {
+  const a = setup();
+  const file = path.join(a.state.pilotDir(a.id), 'state.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{"v":1,"directions":{"all":null,"projects":{"__proto__":{"text":"프로토 방향","rev":2,"source":"typed","at":1,"by":"page","name":"proto"}}}}');
+  const { desk } = a.open();
+  const projects = desk.directions(a.id).projects;
+  assert.deepEqual([Object.keys(projects), Object.getPrototypeOf(projects) === Object.prototype, projects.__proto__.text, projects.__proto__.fromDisk], [['__proto__'], true, '프로토 방향', true]);
+  desk.takeOwnership();
+  const written = JSON.parse(fs.readFileSync(file, 'utf8')).directions.projects;
+  assert.deepEqual([Object.keys(written), written.__proto__], [['__proto__'], { text: '프로토 방향', rev: 2, source: 'typed', at: 1, by: 'page', appliedAt: null, name: 'proto' }], 'written back as it was');
+  desk.setDirection(a.id, { scope: 'project', key: '__proto__', text: '바꾼 방향', rev: 2 });
+  assert.deepEqual([JSON.parse(fs.readFileSync(file, 'utf8')).directions.projects.__proto__.text, ({}).text], ['바꾼 방향', undefined], 'saved under its own key, and no object took it');
+});
+
+test('pilotdesk confirm: only a direction read from disk, at the revision shown, with its whole text shown; it then leads, and its revision does not move', () => {
+  const a = setup();
+  const first = a.open().desk;
+  first.takeOwnership();
+  first.setDirection(a.id, { scope: 'all', text: '전체 방향', rev: 0, by: 'page' });
+  assert.throws(() => first.confirmDirection(a.id, { scope: 'all', rev: 1, shownLength: 5 }), refused('nothing_to_confirm'), 'typed in this run: nothing to confirm');
+  const again = a.open().desk;
+  again.takeOwnership();
+  assert.throws(() => again.confirmDirection(a.id, { scope: 'all', rev: 2, shownLength: 5 }), refused('stale'));
+  assert.throws(() => again.confirmDirection(a.id, { scope: 'all', rev: 1, shownLength: 3 }), refused('direction_not_shown'));
+  assert.throws(() => again.confirmDirection(a.id, { scope: 'project', key: 'nope', rev: 1, shownLength: 1 }), refused('nothing_to_confirm'));
+  assert.throws(() => again.confirmDirection('ffffffff', { scope: 'all', rev: 1, shownLength: 5 }), refused('unknown_partition'));
+  const c = again.confirmDirection(a.id, { scope: 'all', rev: 1, shownLength: '전체 방향'.length, by: 'page' });
+  assert.deepEqual([c.confirmed, c.fromDisk, c.rev, again.directionStamps()[a.id]], [true, false, 1, 0]);
+  assert.throws(() => again.confirmDirection(a.id, { scope: 'all', rev: 1, shownLength: 5 }), refused('nothing_to_confirm'));
+});
+
+test('openPilot: each account says whether its directions on disk match the last direction line of its journal, how many lines changed if not, and nothing when it has none', () => {
+  const a = setup();
+  const { desk, journals } = a.open();
+  desk.takeOwnership();
+  desk.setDirection(a.id, { scope: 'all', text: V4, rev: 0, by: 'page' });
+  journals.get(a.id).append(directionLine(a.id, { rev: 1, text: V4 }));
+  assert.deepEqual(a.open().desk.restart(a.id), { all: { rev: 1 }, projects: 0, matches: true, chain: false, changed: [] });
+  const file = path.join(a.state.pilotDir(a.id), 'state.json');
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  raw.directions.all.text = `${V4}\n꺼진 동안 더한 줄`;
+  fs.writeFileSync(file, JSON.stringify(raw));
+  assert.deepEqual(a.open().desk.restart(a.id).changed, [{ scope: 'all', key: null, name: null, lines: 1 }]);
+  const b = setup();
+  assert.equal(b.open().desk.restart(b.id), null);
+});
+
+test('openPilot: with the policy off at the opening no journal is read, so an account has no restart facts until its first check — then it has them; what restart() hands out is a copy', () => {
+  let on = true;
+  const a = setup({ policy: () => (on ? ON() : DEFAULT_CONFIG) });
+  const first = a.open();
+  first.desk.takeOwnership();
+  first.desk.setDirection(a.id, { scope: 'all', text: V4, rev: 0, by: 'page' });
+  first.journals.get(a.id).append(directionLine(a.id, { rev: 1, text: V4 }));
+  on = false;
+  const o = a.open();
+  assert.equal(o.desk.restart(a.id), null, 'off: nothing read, nothing to say');
+  o.verify();
+  assert.equal(o.desk.restart(a.id), null, 'off, verify reads nothing either');
+  on = true;
+  o.verify();
+  const facts = o.desk.restart(a.id);
+  assert.deepEqual(facts, { all: { rev: 1 }, projects: 0, matches: true, chain: false, changed: [] });
+  facts.all.rev = 9;
+  facts.changed.push({ scope: 'all' });
+  assert.deepEqual(o.desk.restart(a.id), { all: { rev: 1 }, projects: 0, matches: true, chain: false, changed: [] });
+});
+
+test('openPilot: a direction recorded only in a file moved aside reads as unrecorded at the opening — the current file alone is read then — and matches once checkMoved has read the files moved aside, which names the account', async () => {
+  const a = setup();
+  rolled(a, [directionLine(a.id, { rev: 1, text: V4 })]);
+  onDisk(a, { all: kept(V4, 1), projects: {} });
+  const o = a.open();
+  assert.deepEqual(o.desk.restart(a.id).changed, [{ scope: 'all', key: null, name: null, lines: null }]);
+  assert.deepEqual(await o.checkMoved(), [a.id]);
+  assert.deepEqual(o.desk.restart(a.id), { all: { rev: 1 }, projects: 0, matches: true, chain: false, changed: [] });
+});
+
+test('openPilot: the records of every direction on disk are looked for in one pass over the journal from its end — a direction no line recorded does not make it read the files moved aside again', async (t) => {
+  const a = setup();
+  const moved = rolled(a, [directionLine(a.id, { rev: 1, text: V4 })]);
+  const [k1, k2] = ['/work/one', '/work/two'].map((p) => pathKey(p, { win: false }));
+  onDisk(a, { all: kept(V4, 1), projects: { [k1]: kept('하나', 1, { name: 'one' }), [k2]: kept('둘', 1, { name: 'two' }) } });
+  const scans = t.mock.method(PilotJournal.prototype, 'lastWhere');
+  const reads = t.mock.method(PilotJournal.prototype, 'movedLines');
+  const o = a.open();
+  assert.deepEqual([scans.mock.callCount(), reads.mock.callCount()], [1, 0], 'one pass at the opening, over the current file alone');
+  await o.checkMoved();
+  const names = reads.mock.calls.map((c) => c.arguments[0]);
+  assert.equal(scans.mock.callCount(), 2, 'one more pass once the files moved aside are read');
+  assert.deepEqual(names.slice().sort(), moved.slice().sort(), 'each file moved aside read once');
+  assert.deepEqual(o.desk.restart(a.id).changed, [{ scope: 'project', key: k1, name: 'one', lines: null }, { scope: 'project', key: k2, name: 'two', lines: null }]);
+});
+
+test('openPilot: an account whose journal broke compares no direction with it — every direction on disk is changed with no line count', () => {
+  const a = setup();
+  const j = new PilotJournal({ state: a.state, partition: a.id, clock: () => T0 });
+  j.append(directionLine(a.id, { rev: 1, text: V4 }));
+  j.append(otherLine(a.id));
+  const file = path.join(a.state.pilotDir(a.id), 'journal.jsonl');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"action":"deny"', '"action":"allow"'));
+  onDisk(a, { all: kept(V4, 1), projects: {} });
+  assert.deepEqual(a.open().desk.restart(a.id), { all: { rev: 1 }, projects: 0, matches: false, chain: true, changed: [{ scope: 'all', key: null, name: null, lines: null }] });
+});
+
+test(`pilotdesk points: a decision point counts by account, UTC day and kind, for ${POINT_DAYS} days; written to points.json only while the policy is on and the tower owns the directory; read back after a restart; a kind it does not know is not counted`, () => {
+  const a = setup();
+  const { desk } = a.open();
+  desk.countPoint(a.id, 'turn_back', T0);
+  assert.equal(a.state.readPilot(a.id, 'points'), null, 'not before takeOwnership');
+  desk.takeOwnership();
+  desk.countPoint(a.id, 'turn_back', T0 + 1000);
+  desk.countPoint(a.id, 'robot', T0);
+  desk.countPoint('ffffffff', 'held', T0);
+  desk.countPoint(a.id, 'blocked', T0 + 86_400_000);
+  const days = { '2026-11-30': { turn_back: 2 }, '2026-12-01': { blocked: 1 } };
+  assert.deepEqual([desk.pointDays(a.id), a.state.readPilot(a.id, 'points')], [days, { v: 1, days }]);
+  assert.deepEqual(a.open().desk.pointDays(a.id), days, 'a count is not authority: it is read back');
+  desk.countPoint(a.id, 'held', T0 + 14 * 86_400_000);
+  assert.deepEqual(Object.keys(desk.pointDays(a.id)), ['2026-12-01', '2026-12-14']);
+  const off = setup({ policy: () => DEFAULT_CONFIG });
+  const o = off.open().desk;
+  o.takeOwnership();
+  o.countPoint(off.id, 'turn_back', T0);
+  assert.equal(fs.existsSync(path.join(off.state.home, 'pilot')), false, 'off: no new file');
+});
+
+test('pilotdesk points: a hold is counted by the guard that held it as well — its why from HELD_WHY only; any other why counts the hold alone; read back after a restart (S38, rule 7)', () => {
+  const a = setup();
+  const { desk } = a.open();
+  desk.takeOwnership();
+  desk.countPoint(a.id, 'held', T0, 'question');
+  desk.countPoint(a.id, 'held', T0, 'question');
+  desk.countPoint(a.id, 'held', T0, 'made up');
+  desk.countPoint(a.id, 'turn_back', T0, 'question');
+  const days = { '2026-11-30': { held: 3, heldWhy: { question: 2 }, turn_back: 1 } };
+  assert.deepEqual([desk.pointDays(a.id), a.state.readPilot(a.id, 'points')], [days, { v: 1, days }]);
+  assert.deepEqual(a.open().desk.pointDays(a.id), days);
+});
+
+test('pilotdesk points: a time that is no finite number, or past what a date can hold, counts nothing and throws nothing; what pointDays hands out is a copy', () => {
+  const a = setup();
+  const { desk } = a.open();
+  for (const at of [NaN, Infinity, -Infinity, '1', null, undefined, 8.64e15 + 1]) desk.countPoint(a.id, 'turn_back', at);
+  assert.deepEqual(desk.pointDays(a.id), {});
+  desk.countPoint(a.id, 'held', T0, 'question');
+  const out = desk.pointDays(a.id);
+  out['2026-11-30'].held = 9;
+  out['2026-11-30'].heldWhy.question = 9;
+  out['2026-12-01'] = { turn_back: 1 };
+  assert.deepEqual(desk.pointDays(a.id), { '2026-11-30': { held: 1, heldWhy: { question: 1 } } });
+});
+
+test('pilotdesk points: points.json is read by the rule a count is written by — a day of the calendar, a kind of POINT_KINDS, a why of HELD_WHY, each a whole number from 0; anything else is not taken', () => {
+  const a = setup();
+  a.state.writePilot(a.id, 'points', JSON.parse(`{"v":1,"days":{
+    "2026-11-30":{"turn_back":2,"robot":3,"held":-1,"blocked":1.5,"signal":"4","heldWhy":{"question":1,"made_up":2,"stopped":-1,"__proto__":{"x":1}},"__proto__":{"turn_back":1}},
+    "2026-12-01":{"lifted":0,"heldWhy":{"made_up":1}},
+    "2026-02-30":{"turn_back":1},"yesterday":{"turn_back":1},"2026-12-02":"x","__proto__":{"turn_back":1}}}`));
+  const days = a.open().desk.pointDays(a.id);
+  assert.deepEqual(days, { '2026-11-30': { turn_back: 2, heldWhy: { question: 1 } }, '2026-12-01': { lifted: 0 } });
+  assert.equal(Object.getPrototypeOf(days), Object.prototype);
+  a.state.writePilot(a.id, 'points', { v: 1, days: [1, 2] });
+  assert.deepEqual(a.open().desk.pointDays(a.id), {});
 });

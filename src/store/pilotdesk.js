@@ -5,23 +5,33 @@
 // says, and a declaration read from it is only shown until a person confirms it (D6). What no person could have
 // declared — a kind outside personal and work, a name declare refuses — is not read at all.
 //
+// Each account's directions are authority of the same kind, held here alone: the whole account's, and one per project,
+// a project being the folder its sessions started in (src/core/pilot/direction.js). Each scope's revision goes on across
+// runs; a direction read from state.json is only shown until a person confirms it, having seen the whole of it (D6).
+// The desk also holds how many directions each account saved in this run, what a restart can say of the directions on
+// disk against the journal's last record of each (openPilot's), and how many decision points each account met per day
+// and kind — <state>/pilot/<account>/points.json, read back at a start, for it is a count and no authority.
+//
 // With pilot.enabled off nothing is written: no file, no folder (src/core/pilot/status.js standing decides, read again
 // at every write). A desk that does not own the state directory yet, or only shows it, writes nothing either. A level is
 // read from this desk alone: the policy holds none, and a `pilot.level` someone writes there is read by nobody.
 //
-// Later parts of the autopilot add the directions, the runtime, the limits and Codex's declaration to this class.
+// Later parts of the autopilot add the runtime, the limits and Codex's declaration to this class.
 import path from 'node:path';
 import { readOwnTail, decodeText } from './state.js';
 import { PilotJournal, utf16Hash } from './pilotjournal.js';
 import { PARTITION_KINDS, DEFAULT_KIND, pathKey, partitionsOf, partitionOfRoot, declarationFacts, declaring } from '../core/partition.js';
 import { LEVELS, OPEN_LEVEL, LOCKED_LEVEL, restartGauge, offGauge, checkGauge, widens, selfLowering } from '../core/pilot/gauge.js';
 import { standing, pilotStatus } from '../core/pilot/status.js';
+import { directionsFrom, restartFacts, directionRecord } from '../core/pilot/direction.js';
+import { POINT_KINDS } from '../core/pilot/triggers.js';
+import { HELD_WHY } from '../core/release.js';
 
 /** The version of state.json's shape. */
 const STATE_V = 1;
 /** The fields of state.json this version knows. Any other is carried over as it was read, so a later version's field
  * is not lost to an earlier one — while together they come to EXTRA_MAX_BYTES at most. */
-const KNOWN = Object.freeze(['v', 'root', 'name', 'declared', 'gauge', 'rev', 'at']);
+const KNOWN = Object.freeze(['v', 'root', 'name', 'declared', 'gauge', 'rev', 'at', 'directions']);
 /**
  * The fields of state.json this version does not know are carried over while, together, they come to this much JSON
  * (UTF-8) at most; past it none of them is. A field one later version adds is a few small values; what is past this is
@@ -32,12 +42,22 @@ const KNOWN = Object.freeze(['v', 'root', 'name', 'declared', 'gauge', 'rev', 'a
 const EXTRA_MAX_BYTES = 4 * 1024;
 /**
  * A state.json larger than this is not read at all: no more than this much of it comes into memory, the account keeps
- * the rule of every start and shows nothing from disk. What this version writes there is some hundreds of bytes, and a
- * gauge that holds a thousand sessions below its level is still well under it.
+ * the rule of every start and shows nothing from disk. What this version writes there is some hundreds of bytes and the
+ * directions' texts; a gauge that holds a thousand sessions below its level is still well under it, and so is a
+ * direction at its longest (MAX_DIRECTION characters). Many long directions together can pass it: the next start then
+ * reads none of the file, and diskProblems says so. points.json is read by the same limit: what this version writes
+ * there is POINT_DAYS days of a few counts.
  */
 const STATE_MAX_BYTES = 64 * 1024;
 /** An account's name: at most this many characters. */
 const NAME_MAX = 40;
+/** The version of points.json's shape. */
+const POINTS_V = 1;
+/** How many days of decision points an account keeps: the latest day it counted and the days before it, back this far. */
+export const POINT_DAYS = 14;
+const DAY_MS = 86_400_000;
+/** A day as points.json keys it: its UTC date. */
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 // Characters that would steer a terminal or reorder a line: C0, DEL, C1, zero-width and direction controls, line and
 // paragraph separators, the byte-order mark. The same set as src/server/auth.js's (a test holds them the same): the
 // store does not load the server.
@@ -46,7 +66,7 @@ const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u206
 /** What the desk refuses, by a code the routes turn into an answer. */
 export class PilotError extends Error {
   /**
-   * @param {'unknown_partition'|'stale'|'bad_gauge'|'level_locked'|'bad_partition_kind'|'bad_partition_name'|'nothing_to_confirm'} code
+   * @param {'unknown_partition'|'stale'|'bad_gauge'|'level_locked'|'bad_partition_kind'|'bad_partition_name'|'nothing_to_confirm'|'direction_not_shown'} code
    * @param {string} [message]
    */
   constructor(code, message = code) {
@@ -73,15 +93,15 @@ function nameOf(value) {
 }
 
 /**
- * An account's state.json as JSON, read as State#readPilot reads it but never past STATE_MAX_BYTES: null where it is not
- * there, cannot be read or is no JSON; `big` where it is larger — then none of it is taken (readOwnTail reads at most
- * that much, from the end, and says whether the read began after the start). Not State#readPilot, which has no limit:
- * state.js is in the hook's closure, and the hook never reads an account folder.
+ * An account's state.json (or `file`) as JSON, read as State#readPilot reads it but never past STATE_MAX_BYTES: null
+ * where it is not there, cannot be read or is no JSON; `big` where it is larger — then none of it is taken (readOwnTail
+ * reads at most that much, from the end, and says whether the read began after the start). Not State#readPilot, which
+ * has no limit: state.js is in the hook's closure, and the hook never reads an account folder.
  * @returns {{raw:unknown, big:boolean}}
  */
-function readState(state, id) {
+function readState(state, id, file = 'state.json') {
   try {
-    const read = readOwnTail(path.join(state.pilotDir(id), 'state.json'), STATE_MAX_BYTES);
+    const read = readOwnTail(path.join(state.pilotDir(id), file), STATE_MAX_BYTES);
     if (read === null) return { raw: null, big: false };
     if (read.cut) return { raw: null, big: true };
     return { raw: JSON.parse(decodeText(read.bytes)), big: false };
@@ -90,18 +110,22 @@ function readState(state, id) {
 
 /**
  * What state.json says of an account that this desk takes: the name and the kind a person could have declared — what
- * else is there is none — and the fields this version does not know, as they were read, while together they come to
- * EXTRA_MAX_BYTES at most. Past it `extra` is empty and `over` says how many fields went, and how many bytes of JSON.
- * @param {unknown} raw @returns {{name:string|null, declared:'personal'|'work'|null, extra:object, over:{keys:number, bytes:number}|null}}
+ * else is there is none — the directions, each by its own fields (directionsFrom), and the fields this version does not
+ * know, as they were read, while together they come to EXTRA_MAX_BYTES at most. Past it `extra` is empty and `over`
+ * says how many fields went, and how many bytes of JSON.
+ * @param {unknown} raw
+ * @returns {{name:string|null, declared:'personal'|'work'|null, directions:ReturnType<typeof directionsFrom>, extra:object,
+ *   over:{keys:number, bytes:number}|null}}
  */
 function fromDisk(raw) {
-  if (!isMap(raw)) return { name: null, declared: null, extra: {}, over: null };
+  if (!isMap(raw)) return { name: null, declared: null, directions: directionsFrom(null), extra: {}, over: null };
   const read = nameOf(raw.name);
   const extra = Object.fromEntries(Object.entries(raw).filter(([key]) => !KNOWN.includes(key)));
   const bytes = Buffer.byteLength(JSON.stringify(extra));
   return {
     name: read.ok ? read.name : null,
     declared: PARTITION_KINDS.includes(raw.declared) ? raw.declared : null,
+    directions: directionsFrom(raw.directions),
     extra: bytes <= EXTRA_MAX_BYTES ? extra : {},
     over: bytes <= EXTRA_MAX_BYTES ? null : { keys: Object.keys(extra).length, bytes },
   };
@@ -128,6 +152,87 @@ function view(p) {
     rev: p.rev,
     diskCheck: p.fromDisk && p.diskCheck !== null ? { kind: p.diskCheck.kind, name: p.diskCheck.name } : null,
   };
+}
+
+/**
+ * The directions read from disk (directionsFrom's) as the desk holds them: each shown and not in effect until a person
+ * confirms it (D6), the projects in a map by their keys.
+ * @returns {{all:object|null, projects:Map<string, object>}}
+ */
+function shownDirs(disk) {
+  const shown = (d) => ({ ...d, confirmed: false, fromDisk: true });
+  return { all: disk.all === null ? null : shown(disk.all), projects: new Map(Object.entries(disk.projects).map(([key, d]) => [key, shown(d)])) };
+}
+
+/**
+ * An account's directions as plain objects, each direction made by `each(direction, project)`. The projects' object is
+ * made by Object.fromEntries, so each key is its own data property — a key "__proto__" as much as any — and no key from
+ * disk or from a caller is ever assigned to an object.
+ * @param {{all:object|null, projects:Map<string, object>}} dirs
+ */
+function dirsOut(dirs, each) {
+  return { all: dirs.all === null ? null : each(dirs.all, false), projects: Object.fromEntries([...dirs.projects].map(([key, d]) => [key, each(d, true)])) };
+}
+
+/** A direction as state.json keeps it: its own fields, and a project's name, without this run's flags. */
+function keptDir(d, project) {
+  const kept = { text: d.text, rev: d.rev, source: d.source, at: d.at, by: d.by, appliedAt: d.appliedAt };
+  return project ? { ...kept, name: d.name } : kept;
+}
+
+/** Restart facts (restartFacts's) as the desk hands them out: a copy at every depth. */
+function copyFacts(f) {
+  return { ...f, all: f.all === null ? null : { ...f.all }, changed: f.changed.map((c) => ({ ...c })) };
+}
+
+/** The UTC day of a time as points.json keys it; null for a time that is no finite number or that no such day holds. */
+function dayOf(at) {
+  if (!Number.isFinite(at)) return null;
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return null;
+  const day = date.toISOString().slice(0, 10);
+  return DAY.test(day) ? day : null;
+}
+
+/** A key that is a day of the calendar as points.json keys one: read as a date, it is the same day again. */
+const isDay = (key) => DAY.test(key) && dayOf(Date.parse(key)) === key;
+const isCount = (n) => Number.isSafeInteger(n) && n >= 0;
+
+/** Drops the days of a count POINT_DAYS days or more before its latest. @param {Map<string, object>} days */
+function prune(days) {
+  let latest = null;
+  for (const day of days.keys()) if (latest === null || day > latest) latest = day;
+  if (latest === null) return;
+  const floor = Date.parse(latest) - POINT_DAYS * DAY_MS;
+  for (const day of [...days.keys()]) if (Date.parse(day) <= floor) days.delete(day);
+}
+
+/**
+ * points.json's days as the desk keeps them, read by the rule a count is written by: a day of the calendar, a kind of
+ * POINT_KINDS, and in `heldWhy` a reason of HELD_WHY, each a whole number from 0. Anything else is not taken.
+ * @param {unknown} raw @returns {Map<string, {kinds:Map<string, number>, why:Map<string, number>}>}
+ */
+function pointsFrom(raw) {
+  const days = new Map();
+  const given = isMap(raw) && isMap(raw.days) ? raw.days : {};
+  for (const [day, value] of Object.entries(given)) {
+    if (!isDay(day) || !isMap(value)) continue;
+    const whys = Object.hasOwn(value, 'heldWhy') && isMap(value.heldWhy) ? value.heldWhy : {};
+    const kinds = new Map(POINT_KINDS.filter((k) => Object.hasOwn(value, k) && isCount(value[k])).map((k) => [k, value[k]]));
+    const why = new Map(HELD_WHY.filter((w) => Object.hasOwn(whys, w) && isCount(whys[w])).map((w) => [w, whys[w]]));
+    if (kinds.size > 0 || why.size > 0) days.set(day, { kinds, why });
+  }
+  prune(days);
+  return days;
+}
+
+/** A count's days as plain objects, the days in their order, each its kinds' counts and, where any, `heldWhy`. */
+function daysOut(days) {
+  return Object.fromEntries([...days.keys()].sort().map((day) => {
+    const { kinds, why } = days.get(day);
+    const counts = Object.fromEntries(POINT_KINDS.filter((k) => kinds.has(k)).map((k) => [k, kinds.get(k)]));
+    return [day, why.size === 0 ? counts : { ...counts, heldWhy: Object.fromEntries(HELD_WHY.filter((w) => why.has(w)).map((w) => [w, why.get(w)])) }];
+  }));
 }
 
 /** Whether the autopilot stands by the policy in force now; a policy that cannot be read stands for nothing. */
@@ -167,6 +272,7 @@ export class PilotDesk {
    *   win: whether a folder's name has no case of its own (Windows); hash: the hash of an account id, node:crypto's
    *     SHA-256 over UTF-16LE when left out, which gives what src/core/partition.js gives
    * A state.json too big to read, or whose fields this version does not know were dropped, is said (diskProblems()).
+   * Each account's directions in state.json are held shown, not in effect (D6); its points.json's counts are taken.
    */
   constructor({ state, roots, clock = Date.now, policy = null, readOnly = false, win = process.platform === 'win32', hash = utf16Hash }) {
     this.state = state;
@@ -191,7 +297,7 @@ export class PilotDesk {
     const at = clock();
     for (const { id, root } of list) {
       const { raw, big } = readState(state, id);
-      const { name, declared, extra, over } = fromDisk(raw);
+      const { name, declared, directions, extra, over } = fromDisk(raw);
       if (big) this.unread.push({ partition: id, why: 'too_big', bytes: STATE_MAX_BYTES });
       if (over) this.unread.push({ partition: id, why: 'extra', ...over });
       this.parts.set(id, {
@@ -202,6 +308,12 @@ export class PilotDesk {
         gauge: restartGauge(at),
         diskCheck: null,
         extra,
+        dirs: shownDirs(directions),                  // its directions: the authority, once each is typed or confirmed
+        // the directions as state.json gave them: what the restart facts set beside the journal
+        diskDirs: { all: directions.all, projects: new Map(Object.entries(directions.projects)) },
+        saves: 0,                                     // how many directions were saved in this run
+        restart: null,                                // the restart facts, once the journal was checked (openPilot)
+        points: pointsFrom(readState(state, id, 'points.json').raw),
       });
     }
   }
@@ -214,8 +326,9 @@ export class PilotDesk {
   }
 
   /**
-   * Writes an account's state.json where the desk may (writable): what it holds, and the fields it does not know as
-   * they were read. A failure stands in the state's write health; nothing is thrown.
+   * Writes an account's state.json where the desk may (writable): what it holds — its directions as a file keeps them,
+   * without this run's flags, read back shown and not in effect — and the fields it does not know as they were read. A
+   * failure stands in the state's write health; nothing is thrown.
    * @param {string} id
    */
   persist(id) {
@@ -223,7 +336,9 @@ export class PilotDesk {
     if (!p || !writable(this)) return;
     const what = `pilot/${id}/state.json`;
     try {
-      this.state.writePilot(id, 'state', { v: STATE_V, root: p.root, name: p.name, declared: p.declared, gauge: p.gauge, rev: p.rev, at: this.clock(), ...p.extra });
+      this.state.writePilot(id, 'state', {
+        v: STATE_V, root: p.root, name: p.name, declared: p.declared, gauge: p.gauge, rev: p.rev, at: this.clock(), directions: dirsOut(p.dirs, keptDir), ...p.extra,
+      });
       this.state.noteWrite(what);
     } catch (err) {
       this.state.noteWrite(what, err);
@@ -397,6 +512,128 @@ export class PilotDesk {
     if (changed) this.persist(id);
     return copyGauge(p.gauge);
   }
+
+  /**
+   * An account's directions, a copy: the whole account's (null where it has none) and each project's by its key, with
+   * its name. `confirmed`: it leads; `fromDisk`: read from state.json and not confirmed yet, so only shown (D6). Null for
+   * an account it does not have.
+   * @param {string} id
+   * @returns {{all:object|null, projects:Record<string, object>}|null}
+   */
+  directions(id) {
+    const p = typeof id === 'string' ? this.parts.get(id) : undefined;
+    return p ? dirsOut(p.dirs, (d) => ({ ...d })) : null;
+  }
+
+  /**
+   * A person's direction for an account: the whole account's (`scope` 'all'), or the project's whose key is `key`
+   * (projectKey). Refused, in this order: an account it does not have, and a revision that is not the scope's now (0
+   * where it has none). It is the scope's next revision and leads from now on; a project's keeps the name it had where
+   * none is given. The account's revision stays — a direction makes no sheet of its level or declaration stale — and the
+   * saves of this run go up by one. What a scope, a key or a text may be is the route's to check (D31).
+   * @param {string} id
+   * @param {{scope:string, key?:string|null, name?:string|null, text:string, rev:number, by?:string|null, source?:'typed'|'applied'}} o
+   */
+  setDirection(id, { scope, key = null, name = null, text, rev, by = null, source = 'typed' } = {}) {
+    const p = known(this, id);
+    const was = scope === 'all' ? p.dirs.all : (p.dirs.projects.get(key) ?? null);
+    const now = was?.rev ?? 0;
+    if (rev !== now) throw new PilotError('stale', `this direction of account ${p.id} is at revision ${now}, not ${typeof rev === 'number' ? rev : typeof rev}`);
+    const at = this.clock();
+    const dir = { text, rev: now + 1, source, at, by, appliedAt: source === 'applied' ? at : null, confirmed: true, fromDisk: false };
+    if (scope === 'all') p.dirs.all = dir;
+    else p.dirs.projects.set(key, { ...dir, name: name ?? was?.name ?? null });
+    p.saves += 1;
+    this.persist(id);
+    return { ...(scope === 'all' ? p.dirs.all : p.dirs.projects.get(key)) };
+  }
+
+  /**
+   * A person's confirmation of a direction read from disk: from now on it leads. Refused, in this order: an account it
+   * does not have, a scope holding no direction read from disk and not yet confirmed, a revision that is not the one
+   * read, and a length that is not its text's — the page says how much of the text it showed, and only the whole text
+   * may lead again (D112). Its revision and the saves of this run stay. Who confirmed (`by`) is the journal line's to say.
+   * @param {string} id @param {{scope:string, key?:string|null, rev:number, shownLength:number, by?:string|null}} o
+   */
+  confirmDirection(id, { scope, key = null, rev, shownLength } = {}) {
+    const p = known(this, id);
+    const dir = scope === 'all' ? p.dirs.all : (p.dirs.projects.get(key) ?? null);
+    if (dir === null || !dir.fromDisk || dir.confirmed) throw new PilotError('nothing_to_confirm', `account ${p.id} holds no direction read from disk to confirm there`);
+    if (rev !== dir.rev) throw new PilotError('stale', `this direction of account ${p.id} is at revision ${dir.rev}, not ${typeof rev === 'number' ? rev : typeof rev}`);
+    if (shownLength !== dir.text.length) throw new PilotError('direction_not_shown', 'only a direction shown whole can be confirmed');
+    Object.assign(dir, { confirmed: true, fromDisk: false });
+    this.persist(id);
+    return { ...dir };
+  }
+
+  /** How many directions each account saved in this run (a confirmation is no save). @returns {Record<string, number>} */
+  directionStamps() { return Object.fromEntries([...this.parts.values()].map((p) => [p.id, p.saves])); }
+
+  /** The project a session that started in `cwd` is in: the folder's key (pathKey), null where it has none. */
+  projectKey(cwd) { return pathKey(cwd, { win: this.win }); }
+
+  /**
+   * The directions state.json gave an account at the start, a copy; null for an account it does not have. openPilot's:
+   * what the restart facts set beside the journal, however the directions changed since.
+   */
+  diskDirections(id) {
+    const p = typeof id === 'string' ? this.parts.get(id) : undefined;
+    return p ? dirsOut(p.diskDirs, (d) => ({ ...d })) : null;
+  }
+
+  /** Sets what a restart can say of an account's directions on disk (restartFacts's; openPilot's). */
+  setRestart(id, facts) {
+    const p = this.parts.get(id);
+    if (p) p.restart = isMap(facts) ? copyFacts(facts) : null;
+  }
+
+  /**
+   * What a restart can say of an account's directions on disk against the journal's last record of each, a copy: null
+   * where it has none on disk, for an account it does not have, and until its journal is first checked.
+   */
+  restart(id) {
+    const p = typeof id === 'string' ? this.parts.get(id) : undefined;
+    return p?.restart ? copyFacts(p.restart) : null;
+  }
+
+  /**
+   * Counts a decision point of an account on the UTC day of `at`: one more of `kind`, and of a hold (`held`) one more
+   * of the guard that held it where `why` is one of HELD_WHY (S38). Days POINT_DAYS or more before the latest go. Written
+   * to points.json where the desk may write (writable), a failure standing in the state's write health. An account it
+   * does not have, a kind not of POINT_KINDS, a time no day holds: nothing is counted. Never throws.
+   * @param {string} id @param {string} kind @param {number} at @param {string|null} [why]
+   */
+  countPoint(id, kind, at, why = null) {
+    const p = typeof id === 'string' ? this.parts.get(id) : undefined;
+    const day = dayOf(at);
+    if (!p || !POINT_KINDS.includes(kind) || day === null) return;
+    let counts = p.points.get(day);
+    if (!counts) {
+      counts = { kinds: new Map(), why: new Map() };
+      p.points.set(day, counts);
+    }
+    counts.kinds.set(kind, (counts.kinds.get(kind) ?? 0) + 1);
+    if (kind === 'held' && HELD_WHY.includes(why)) counts.why.set(why, (counts.why.get(why) ?? 0) + 1);
+    prune(p.points);
+    if (!writable(this)) return;
+    const what = `pilot/${id}/points.json`;
+    try {
+      this.state.writePilot(id, 'points', { v: POINTS_V, days: daysOut(p.points) });
+      this.state.noteWrite(what);
+    } catch (err) {
+      this.state.noteWrite(what, err);
+    }
+  }
+
+  /**
+   * An account's decision points, a copy: day by day in their order, each kind's count and, for holds, `heldWhy`. None
+   * for an account it does not have.
+   * @param {string} id @returns {Record<string, Record<string, number|Record<string, number>>>}
+   */
+  pointDays(id) {
+    const p = typeof id === 'string' ? this.parts.get(id) : undefined;
+    return p ? daysOut(p.points) : {};
+  }
 }
 
 /**
@@ -405,8 +642,9 @@ export class PilotDesk {
  * current file, from the end of the newest file moved aside: PilotJournal#check); an account whose chain broke is
  * lowered to AP 0 by the tower, and `broken` says where and why (a journal that could not be read broke at 0,
  * 'unreadable'; `file` names a file moved aside the break is in). A declaration read from disk is then set beside the
- * journal's last record of one in the current file, and once checkMoved has run, in the files moved aside too. It reads
- * and does not write, whatever the policy says.
+ * journal's last record of one, and the directions read from disk beside the last record of each (the desk's restart
+ * facts): in the current file, and once checkMoved has run, in the files moved aside too. It reads and does not write,
+ * whatever the policy says.
  * With pilot.enabled off nothing of a journal is read at the opening: a person who turned the autopilot on once and off
  * again does not pay for the journals it left at every start, nor hold their lines. The check is then made the first time
  * anything reads a journal once the autopilot stands — the tower's first beat that finds it on (verify), or a read
@@ -443,6 +681,35 @@ export function openPilot({ state, roots, clock = Date.now, policy = null, readO
     desk.setDiskCheck(id, facts);
     return true;
   };
+  /**
+   * The directions read from disk set beside the journal's last record of each (restartFacts), for the banner a restart
+   * raises: in the current file alone when `moved` is false, in the files moved aside too once checkMoved has read them.
+   * The records are gathered in one pass from the journal's end — the first record met of each direction on disk, and
+   * the pass stops once each has one — so a direction no line recorded makes the pass read on to the journal's start,
+   * once, and no more. A broken chain is set beside no line. Says whether it changed what the desk holds.
+   */
+  const restartCheck = (id, { moved }) => {
+    const disk = desk.diskDirections(id);
+    if (disk === null) return false;
+    const journal = journals.get(id);
+    const chainBroke = journal.brokenAt() !== null;
+    // Each direction on disk by its scope and key, as restartFacts tells a record's apart.
+    const wanted = new Set([...(disk.all === null ? [] : ['all\n']), ...Object.keys(disk.projects).map((key) => `project\n${key}`)]);
+    const found = new Map();
+    if (!chainBroke && wanted.size > 0) {
+      journal.lastWhere((line) => {
+        const params = directionRecord(line);
+        if (params === null) return false;
+        const scope = `${params.scope}\n${params.key ?? ''}`;
+        if (wanted.has(scope) && !found.has(scope)) found.set(scope, line);
+        return found.size === wanted.size;
+      }, { moved });
+    }
+    const facts = restartFacts({ disk, lines: [...found.values()], broken: chainBroke });
+    if (JSON.stringify(desk.restart(id)) === JSON.stringify(facts)) return false;
+    desk.setRestart(id, facts);
+    return true;
+  };
   for (const { id } of desk.partitions()) {
     const told = (b) => { try { onBroken?.(b); } catch { /* the break stands whoever was told */ } };
     const breakOf = ({ brokeAt, why, file = null }) => ({ partition: id, line: brokeAt, why, ...(file ? { file } : {}) });
@@ -451,8 +718,9 @@ export function openPilot({ state, roots, clock = Date.now, policy = null, readO
       onBroken?.(breakOf(b));
     };
     // What the check found, whenever it runs: the account lowered where the chain broke (named in `broken` at the
-    // opening, told to onBroken after it), and a declaration read from disk set beside the journal's last record of one
-    // in the current file — the files moved aside are read for it after the tower listens (checkMoved).
+    // opening, told to onBroken after it), and a declaration and the directions read from disk set beside the journal's
+    // last records of them in the current file — the files moved aside are read for them after the tower listens
+    // (checkMoved).
     const onCheck = (found) => {
       if (found.brokeAt !== null) {
         desk.applyLowering(id, selfLowering({ chainBroken: true }));
@@ -460,6 +728,7 @@ export function openPilot({ state, roots, clock = Date.now, policy = null, readO
         else told(breakOf(found));
       }
       diskCheck(id, { moved: false });
+      restartCheck(id, { moved: false });
     };
     journals.set(id, new PilotJournal({ state, partition: id, clock, readOnly, onBreak, onCheck }));
   }
@@ -475,14 +744,16 @@ export function openPilot({ state, roots, clock = Date.now, policy = null, readO
   opening = false;
   /**
    * The files moved aside of every journal, checked one journal after another (PilotJournal#checkMoved, which checks a
-   * journal not checked yet first), and each declaration read from disk set again beside the last record of one, the
-   * files moved aside read too. Resolves with the accounts whose check against the record changed.
+   * journal not checked yet first), and each declaration and the directions read from disk set again beside the last
+   * records of them, the files moved aside read too. Resolves with the accounts whose check against the records changed.
    */
   const checkMoved = async () => {
     const changed = [];
     for (const [id, journal] of journals) {
       await journal.checkMoved();
-      if (diskCheck(id, { moved: true })) changed.push(id);
+      const declaration = diskCheck(id, { moved: true });
+      const directions = restartCheck(id, { moved: true });
+      if (declaration || directions) changed.push(id);
     }
     return changed;
   };
