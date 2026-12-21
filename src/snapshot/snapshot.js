@@ -18,8 +18,11 @@ import { resolveSession } from '../cli/scope.js';
 import { autoContinueReader } from '../store/claudeSettings.js';
 
 const TIMELINE_HOURS = 6;
-/** A row or a detail without the count of the human's memos. */
-const noMemos = ({ memos: _memos, ...rest }) => rest;
+/**
+ * A row or a detail without the count of the human's memos, and without the account of the autopilot its folder is in
+ * (`partition`, null where the autopilot never stood): a snapshot carries nothing of the autopilot.
+ */
+const snapshotRow = ({ memos: _memos, partition: _partition, ...rest }) => rest;
 
 /**
  * Collects everything the UI needs, as plain data. Masking it here is the second net: the model
@@ -35,13 +38,13 @@ export async function buildSnapshot(index, opts = {}) {
   const overview = index.overview();
   // No autopilot skeleton: the tower's own index carries one while the autopilot stands; a snapshot carries none.
   delete overview.plan;
-  overview.sessions = overview.sessions.map(noMemos);
+  overview.sessions = overview.sessions.map(snapshotRow);
   if (opts.sessionId) {
     overview.sessions = overview.sessions.filter((s) => s.id === opts.sessionId);
     if (!overview.sessions.length) {
       const d = await index.detail(opts.sessionId);
       if (!d) throw new Error(`no session ${opts.sessionId}`);
-      overview.sessions = index.overview().sessions.filter((s) => s.id === opts.sessionId).map(noMemos);
+      overview.sessions = index.overview().sessions.filter((s) => s.id === opts.sessionId).map(snapshotRow);
     }
     overview.approvals = overview.approvals.filter((a) => a.sessionId === opts.sessionId);
     // The fleet's since is the sum of the rows (D65): of the one row the file carries, or its briefing would say what
@@ -56,7 +59,7 @@ export async function buildSnapshot(index, opts = {}) {
   const sessions = {};
   const agents = {};
   for (const id of ids) {
-    const d = noMemos(await index.detail(id));
+    const d = snapshotRow(await index.detail(id));
     const key = show(id);
     // A note on a decided request is the human's own words; a hand-back's (withdrawn) is the tower's or the hook's reason.
     const decided = (d.approvalsDecided ?? []).map(({ note, ...a }) => (a.decision === 'withdrawn' && note ? { ...a, note } : a));

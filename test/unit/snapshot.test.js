@@ -234,3 +234,19 @@ test('snapshot: carries no autopilot plan, even from an index whose autopilot st
   const data = await buildSnapshot(index);
   assert.equal('plan' in data.overview, false, JSON.stringify(Object.keys(data.overview)));
 });
+
+test('snapshot: carries no account of the autopilot on its rows or details — not a partition, not one that is null', async () => {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [fake().prompt('go').end('끝'), fake().prompt('again').end('끝')]);
+  for (const pilot of [{ partitionFor: () => '0a1b2c3d', stands: () => true }, { partitionFor: () => '0a1b2c3d', stands: () => false }, null]) {
+    const index = new Index({ roots: [root], state: new State(tmpDir('centaur-home-')), now: () => T0 + 600_000, isAlive: () => true, pilot });
+    await index.scan();
+    assert.ok(index.overview().sessions.every((s) => 'partition' in s), 'the index\'s rows carry one');
+    const data = await buildSnapshot(index);
+    assert.equal(data.overview.sessions.length, 2);
+    assert.deepEqual(data.overview.sessions.filter((s) => 'partition' in s).map((s) => s.id), [], 'rows');
+    assert.deepEqual(Object.values(data.sessions).filter((d) => 'partition' in d).map((d) => d.id), [], 'details');
+    const one = await buildSnapshot(index, { sessionId: data.overview.sessions[0].id });
+    assert.deepEqual([...one.overview.sessions, ...Object.values(one.sessions)].filter((s) => 'partition' in s).map((s) => s.id), [], 'one session\'s file');
+  }
+});
