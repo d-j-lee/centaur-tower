@@ -635,6 +635,149 @@ test('journal: a touch of the current file after a write that failed part-way is
   assert.ok(j.append(body()), 'and the next line is written');
 });
 
+/**
+ * Three sealed "allow" lines from 64 zeros, then — where `link` — a copy of the real line the current file goes on from,
+ * so that the start's link from the newest file's end holds: a file moved aside made to pass the start.
+ */
+function crafted(r, { link = true } = {}) {
+  let prev = GENESIS;
+  const out = [1, 2, 3].map((seq) => { const l = sealLine(body('allow'), { seq, prev, at: T0, hash: utf16Hash }); prev = l.h; return JSON.stringify(l); });
+  const newest = movedFiles(r.dir).at(-1);
+  if (link) out.push(fs.readFileSync(path.join(r.dir, newest), 'utf8').trim().split('\n').at(-1));
+  return `${out.join('\n')}\n`;
+}
+
+test('journal: a file moved aside planted while no tower ran, numbered at or above the current file\'s first seq, is walked by checkMoved and found — the break where the chain should have gone on, that file named', async () => {
+  for (const name of ['journal-999999.jsonl', 'journal-13.jsonl']) {
+    const r = rolled();
+    fs.writeFileSync(path.join(r.dir, name), crafted(r));
+    const breaks = [];
+    const k = r.open({ maxBytes: 1500, onBreak: (b) => breaks.push(b) });
+    assert.equal(k.verify().ok, true, `${name}: it passes the start`);
+    await k.checkMoved();
+    assert.deepEqual([k.verify().ok, k.brokenAt(), k.verify().why, k.verify().file], [false, 13, 'seq', name], name);
+    assert.deepEqual(breaks, [{ brokeAt: 13, why: 'seq', file: name }], name);
+  }
+});
+
+test('journal: a file moved aside planted while the tower runs, at the current file\'s first seq, is caught before it is read — why outside, that file named', async () => {
+  const r = rolled();
+  const k = r.open({ maxBytes: 1500 });
+  await k.checkMoved();
+  fs.writeFileSync(path.join(r.dir, 'journal-13.jsonl'), crafted(r));
+  k.page({ limit: 200 });
+  assert.deepEqual([k.brokenAt(), k.verify().why, k.verify().file], [1, 'outside', 'journal-13.jsonl']);
+});
+
+test('journal: a file moved aside planted with lines numbered 0 or below breaks the journal at line 1 — never before the first line', async () => {
+  const r = rolled();
+  const k = r.open({ maxBytes: 1500 });
+  await k.checkMoved();
+  fs.writeFileSync(path.join(r.dir, 'journal-999999.jsonl'), `${JSON.stringify(sealLine(body('allow'), { seq: -5, prev: GENESIS, at: T0, hash: utf16Hash }))}\n`);
+  k.page({ limit: 200 });
+  assert.deepEqual([k.brokenAt(), k.verify().why], [1, 'outside']);
+});
+
+/** A journal whose journal-1.jsonl is about `bytes` long, written whole as the tower would have: its chain whole. */
+function bigFirst(bytes) {
+  const s = setup();
+  const dir = s.state.pilotDir(P);
+  fs.mkdirSync(dir, { recursive: true });
+  let prev = GENESIS;
+  const first = [];
+  let size = 0;
+  let seq = 1;
+  for (; size < bytes; seq += 1) {
+    const text = `${JSON.stringify(sealLine(body('deny'), { seq, prev, at: T0 + seq, hash: utf16Hash }))}\n`;
+    prev = JSON.parse(text).h;
+    first.push(text);
+    size += Buffer.byteLength(text);
+  }
+  fs.writeFileSync(path.join(dir, 'journal-1.jsonl'), first.join(''));
+  const current = sealLine(body('deny'), { seq, prev, at: T0 + seq, hash: utf16Hash });
+  fs.writeFileSync(s.file, `${JSON.stringify(current)}\n`);
+  return { ...s, dir, f1: path.join(dir, 'journal-1.jsonl') };
+}
+/** Line `seq`'s action changed in place, the file's size and inode kept. */
+function editInPlace(file, seq, to = 'pass') {
+  const text = fs.readFileSync(file, 'utf8');
+  const lines = text.split('\n');
+  const i = lines.findIndex((x) => x.includes(`"seq":${seq},`));
+  lines[i] = lines[i].replace('"action":"deny"', `"action":"${to}"`);
+  const fd = fs.openSync(file, 'r+');
+  try { fs.writeSync(fd, Buffer.from(lines.join('\n')), 0, Buffer.byteLength(text), 0); } finally { fs.closeSync(fd); }
+}
+
+test('journal: a file moved aside changed while checkMoved is reading it is caught — how the file was is taken before the read and set beside how it is after', async (t) => {
+  const b = bigFirst(600 * 1024);
+  const breaks = [];
+  const k = b.open({ maxBytes: JOURNAL_MAX_BYTES, onBreak: (x) => breaks.push(x) });
+  k.verify();
+  const { ino, size } = fs.statSync(b.f1);
+  const real = fs.readSync;
+  let armed = true;
+  // Once the reader is past line 2 — a piece of the file's body, not the read of its last 64 KiB.
+  t.mock.method(fs, 'readSync', function readSync(fd, buf, off, len, pos, ...rest) {
+    if (armed && typeof pos === 'number' && pos >= 256 * 1024 && pos < size - 64 * 1024) {
+      try { if (fs.fstatSync(fd).ino === ino) { armed = false; editInPlace(b.f1, 2); } } catch { /* another file */ }
+    }
+    return real.call(this, fd, buf, off, len, pos, ...rest);
+  });
+  await k.checkMoved();
+  assert.equal(armed, false, 'the file was changed while it was read');
+  assert.deepEqual([k.brokenAt(), k.verify().why, k.verify().file, breaks], [1, 'outside', 'journal-1.jsonl', [{ brokeAt: 1, why: 'outside', file: 'journal-1.jsonl' }]]);
+});
+
+test('journal: a file moved aside changed with its time put back is caught before it is read — its change time cannot be put back', async () => {
+  const b = bigFirst(200 * 1024);
+  const whole = T0 / 1000;                                     // a time in whole seconds: put back exactly
+  fs.utimesSync(b.f1, whole, whole);
+  const k = b.open({ maxBytes: JOURNAL_MAX_BYTES });
+  await k.checkMoved();
+  await new Promise((resolve) => setTimeout(resolve, 20));     // a change time the edit cannot share
+  editInPlace(b.f1, 2);                                        // far from its end: its last 64 KiB as they were
+  fs.utimesSync(b.f1, whole, whole);
+  assert.equal(fs.statSync(b.f1).mtimeMs, T0, 'its time put back');
+  k.page({ limit: 200, before: 3 });
+  assert.deepEqual([k.brokenAt(), k.verify().why, k.verify().file], [1, 'outside', 'journal-1.jsonl'], 'its time put back');
+});
+
+test('journal: a file the tower moved aside itself, its chain already broken, only touched, is no change — its bytes are the ones it moved aside', async () => {
+  const { open, file } = setup();
+  const w = open();
+  for (let i = 0; i < 3; i += 1) w.append(body());
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/("seq":2,[^\n]*?)"action":"deny"/, '$1"action":"wait"'));
+  const breaks = [];
+  const own = open({ maxBytes: 1500, onBreak: (x) => breaks.push(x) });
+  assert.deepEqual([own.brokenAt(), own.verify().why], [2, 'hash']);
+  await own.checkMoved();
+  const dir = path.dirname(file);
+  while (!fs.existsSync(path.join(dir, 'journal-1.jsonl'))) own.append(body());
+  const later = new Date(T0 + 86_400_000);
+  fs.utimesSync(path.join(dir, 'journal-1.jsonl'), later, later);
+  own.page({ limit: 200 });
+  assert.deepEqual([own.brokenAt(), own.verify().why, breaks], [2, 'hash', []], 'touched, its own file: no change');
+});
+
+test('journal: what a page reads of the files moved aside is what it set beside how they were — a file planted between the two is not read until the next page, which catches it', async () => {
+  const r = rolled();
+  const k = r.open({ maxBytes: 1500 });
+  await k.checkMoved();
+  const real = k.watchMoved.bind(k);
+  let planted = false;
+  k.watchMoved = (...a) => {
+    const out = real(...a);
+    if (!planted) { planted = true; fs.writeFileSync(path.join(r.dir, 'journal-999999.jsonl'), crafted(r, { link: false })); }
+    return out;
+  };
+  const first = k.page({ limit: 200 });
+  assert.ok(!first.lines.some((l) => l.choice.action === 'allow'), 'not read by the page it was planted under');
+  assert.equal(k.brokenAt(), null);
+  const second = k.page({ limit: 200 });
+  assert.ok(second.lines.some((l) => l.choice.action === 'allow'));
+  assert.deepEqual([k.brokenAt(), k.verify().why, k.verify().file], [1, 'outside', 'journal-999999.jsonl']);
+});
+
 test('journal: the lines a page gives cannot be changed, and changing the line append gave back changes no page', () => {
   const { open } = setup();
   const j = open();

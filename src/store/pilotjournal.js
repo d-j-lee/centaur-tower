@@ -170,17 +170,17 @@ function tailHashOf(file) {
   } catch { return null; }
 }
 /**
- * The current file as the journal left it: whether it was there, its size, time and inode, the hash of its end, and the
- * {seq, h} of its last line that reads.
+ * The current file as the journal left it: whether it was there, its size, times (modified, and changed: the one a user
+ * cannot put back on POSIX systems) and inode, the hash of its end, and the {seq, h} of its last line that reads.
  */
 function markOf(st, last, file) {
-  return st ? { there: true, size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, tail: file ? tailHashOf(file) : null, last }
-    : { there: false, size: 0, mtimeMs: null, ino: null, tail: null, last: null };
+  return st ? { there: true, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino, tail: file ? tailHashOf(file) : null, last }
+    : { there: false, size: 0, mtimeMs: null, ctimeMs: null, ino: null, tail: null, last: null };
 }
-/** Whether a file's lstat (null: nothing there) is the one the journal left. */
+/** Whether a file's lstat (null: nothing there) is the one the journal left: its size, both times and inode. */
 function asMarked(st, mark) {
   if (!st) return st === null && !mark.there;
-  return mark.there && st.isFile() && st.size === mark.size && st.mtimeMs === mark.mtimeMs && st.ino === mark.ino;
+  return mark.there && st.isFile() && st.size === mark.size && st.mtimeMs === mark.mtimeMs && st.ctimeMs === mark.ctimeMs && st.ino === mark.ino;
 }
 /** Whether two lines read (readLine's) say the same, field for field. */
 const sameLine = (a, b) => a.seq === b.seq && a.h === b.h && canonicalJson(a) === canonicalJson(b);
@@ -219,12 +219,14 @@ function endsOf(file) {
  * text. Throws when the file is not a regular file or cannot be read.
  */
 class PieceLines {
-  constructor(file, fn) {
+  /** @param {string} file @param {(text:string) => void} fn @param {crypto.Hash|null} [hash] fed every byte read */
+  constructor(file, fn, hash = null) {
     this.fd = fs.openSync(file, fs.constants.O_RDONLY | NONBLOCK | NOFOLLOW);
     try {
       if (!fs.fstatSync(this.fd).isFile()) throw new Error(`${file} is not a regular file`);
     } catch (err) { fs.closeSync(this.fd); throw err; }
     this.fn = fn;
+    this.hash = hash;
     this.piece = Buffer.alloc(PIECE);
     this.at = 0;
     this.held = [];                      // the start of the line being read, copied out of earlier pieces
@@ -259,6 +261,7 @@ class PieceLines {
       return false;
     }
     this.at += n;
+    this.hash?.update(this.piece.subarray(0, n));
     let from = 0;
     for (let i = this.piece.indexOf(0x0a); i !== -1 && i < n; i = this.piece.indexOf(0x0a, i + 1)) {
       this.hold(this.piece.subarray(from, i));
@@ -279,18 +282,29 @@ function eachLine(file, fn) {
 /** A turn of the event loop. */
 const turn = () => new Promise((resolve) => setImmediate(resolve));
 /**
- * How a file moved aside is, to set beside how it is later: its first seq (from its name), size, time, inode, the hash of
- * its end, whether its lines were read, and the chain it holds — where it starts from and the line it ends on, when it
- * was read where the chain held (null otherwise).
+ * How a file moved aside is, to set beside how it is later: its first seq (from its name), size, times (modified and
+ * changed), inode; the hash of its end where `tail` or a digest is given; and the hash of all its bytes once they were
+ * read (`digest`: then `read`).
  */
-function movedMark(file, n, from, to, read) {
+function movedMark(file, n, { tail = false, digest = null } = {}) {
   const st = statOf(file);
   return {
-    n, size: st ? st.size : -1, mtimeMs: st ? st.mtimeMs : null, ino: st ? st.ino : null,
-    tail: read ? tailHashOf(file) : null, read, from: from ? { prev: from.prev, seq: from.seq } : null, to: to ? { seq: to.seq, h: to.h } : null,
+    n, size: st ? st.size : -1, mtimeMs: st ? st.mtimeMs : null, ctimeMs: st ? st.ctimeMs : null, ino: st ? st.ino : null,
+    tail: tail || digest !== null ? tailHashOf(file) : null, read: digest !== null, digest,
   };
 }
-/** The lowest seq a line of a file carries, or null where none reads. */
+/** Whether two marks of a file are of the same bytes as far as a look and its end tell: size, times, inode, end. */
+const sameMark = (a, b) => a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.ino === b.ino && a.tail === b.tail;
+/** The hash of all of a file's bytes, read a piece at a time; null where it cannot be read. */
+function digestOf(file) {
+  const hash = crypto.createHash('sha256');
+  try {
+    const reader = new PieceLines(file, () => {}, hash);
+    try { while (reader.step()); } finally { reader.close(); }
+  } catch { return null; }
+  return hash.digest('hex');
+}
+/** The lowest seq a line of a file carries, never below 1 (a break is at a line), or null where none reads. */
 function lowestSeq(file) {
   let low = null;
   try {
@@ -299,7 +313,7 @@ function lowestSeq(file) {
       if (Number.isSafeInteger(seq) && (low === null || seq < low)) low = seq;
     });
   } catch { /* none */ }
-  return low;
+  return low === null ? null : Math.max(1, low);
 }
 
 export class PilotJournal {
@@ -337,7 +351,6 @@ export class PilotJournal {
     this.atStart = [];       // the files moved aside the check saw: the ones checkMoved walks
     this.movedSeen = new Map();  // name → how each file moved aside was when last seen (movedMark): at the check, by checkMoved, as moved aside here
     this.outsideFiles = new Set();   // the files moved aside found changed while the tower runs, each told once
-    this.currentStart = { prev: GENESIS, seq: 1 };   // what the current file's first line goes on from
   }
 
   /**
@@ -414,9 +427,9 @@ export class PilotJournal {
     // The files moved aside as they are now: the ones checkMoved walks later, whatever this journal moves aside meanwhile,
     // and how each is (an lstat, no read) for what reads them while the tower runs (watchMoved).
     const atStart = moved ?? [];
-    const known = new Map(atStart.map(({ n, name }) => [name, movedMark(path.join(this.dir, name), n, null, null, false)]));
+    const known = new Map(atStart.map(({ n, name }) => [name, movedMark(path.join(this.dir, name), n)]));
     if (read.err) {
-      return { result: { ok: false, head: start.head, brokeAt: 0, why: 'unreadable', lines: 0, file: null }, top: start.head, first: null, err: read.err, mark: markOf(null, null), firstText: null, atStart, known, currentStart: start };
+      return { result: { ok: false, head: start.head, brokeAt: 0, why: 'unreadable', lines: 0, file: null }, top: start.head, first: null, err: read.err, mark: markOf(null, null), firstText: null, atStart, known };
     }
     const { texts, st } = read;
     this.remember(st, texts);
@@ -430,7 +443,7 @@ export class PilotJournal {
     const first = texts.length ? (headOf(texts[0])?.seq ?? start.seq) : null;
     const mark = markOf(st, lastHead(texts), st ? this.file : null);
     const firstText = texts[0] ?? null;
-    const kept = { mark, firstText, atStart: atStart.filter(({ n }) => first === null || n < first), known, currentStart: from };
+    const kept = { mark, firstText, atStart, known };
     if (lost) {
       // Nothing to go on from when the current file holds no line that reads: a guessed head would start a second chain.
       const stuck = top === null ? (lost.err ?? new Error(`no line reads at the end of ${newest.name}`)) : null;
@@ -457,13 +470,19 @@ export class PilotJournal {
       for (const { n, name } of this.atStart) {
         await turn();
         const file = path.join(this.dir, name);
-        const from = walk.expect();
+        // How the file is before it is read, and after: a change while it is read (it gives the event loop turns) is a
+        // change outside the tower, not a new way the file is.
+        const before = movedMark(file, n, { tail: true });
+        const hash = crypto.createHash('sha256');
         walk.file(name);
         try {
-          const reader = new PieceLines(file, walk.take);
+          const reader = new PieceLines(file, walk.take, hash);
           try { for (let k = 1; reader.step(); k += 1) if (k % PIECES_PER_TURN === 0) await turn(); } finally { reader.close(); }
         } catch { walk.lost(name); }
-        if (!this.outsideFiles.has(name) && this.movedSeen.has(name)) this.movedSeen.set(name, movedMark(file, n, from, walk.expect() ? walk.result().head : null, true));
+        const after = movedMark(file, n, { digest: hash.digest('hex') });
+        if (this.outsideFiles.has(name) || !this.movedSeen.has(name)) continue;
+        this.movedSeen.set(name, after);
+        if (!sameMark(before, after)) this.movedOutside(name, Math.min(n, lowestSeq(file) ?? n));
       }
       if (this.atStart.length > 0 && this.firstText !== null) {
         walk.file(null);
@@ -481,17 +500,19 @@ export class PilotJournal {
   /**
    * Before a file moved aside is read while the tower runs (a page, the tally, the search for a line): each file there is
    * set beside how the journal last saw it (movedMark) — at the check, when checkMoved read it, or as this journal moved
-   * it aside. A file gone, a file the journal never saw, or one whose size, inode or end changed — or whose time changed
-   * and whose chain no longer runs from where it started to where it ended — was changed outside the tower: the journal
-   * breaks where its lines start (why 'outside', that file named; an earlier break stands), told once a file. A file only
-   * touched is no change; one checkMoved has not read yet is read by it. The files are read as they are: what the break
-   * says is that the chain does not vouch for them. A read-only journal writes nothing, so nothing is outside it.
+   * it aside. A file gone, a file the journal never saw, or one whose size, inode or end changed — or whose times changed
+   * and whose bytes are no longer the ones it read (digest) — was changed outside the tower: the journal breaks where its
+   * lines start (why 'outside', that file named; an earlier break stands; never before line 1), told once a file. A file
+   * only touched is no change; one checkMoved has not read yet is read by it. The files are read as they are: what the
+   * break says is that the chain does not vouch for them. A read-only journal writes nothing, so nothing is outside it.
+   * Returns the files it set beside, for the caller to read those and no other.
+   * @returns {{n:number, name:string}[]}
    */
   watchMoved() {
-    if (this.readOnly) return;
+    if (this.readOnly) return this.moved() ?? [];
     this.verify();
     const list = this.moved();
-    if (list === null) return;
+    if (list === null) return [];
     const there = new Set(list.map((f) => f.name));
     const changed = [];
     for (const [name, k] of this.movedSeen) {
@@ -503,48 +524,45 @@ export class PilotJournal {
       }
       const st = statOf(file);
       if (st && st.isFile() && st.size === k.size && st.ino === k.ino) {
-        if (st.mtimeMs === k.mtimeMs) continue;
-        if (!k.read || (tailHashOf(file) === k.tail && this.runsWhole(file, k))) { k.mtimeMs = st.mtimeMs; continue; }
+        if (st.mtimeMs === k.mtimeMs && st.ctimeMs === k.ctimeMs) continue;
+        if (!k.read || (tailHashOf(file) === k.tail && digestOf(file) === k.digest)) { k.mtimeMs = st.mtimeMs; k.ctimeMs = st.ctimeMs; continue; }
       }
       changed.push({ name, at: Math.min(k.n, lowestSeq(file) ?? k.n) });
-      this.movedSeen.set(name, movedMark(file, k.n, null, null, true));
+      this.movedSeen.set(name, movedMark(file, k.n, { digest: digestOf(file) }));
     }
     for (const { n, name } of list) {
       if (this.movedSeen.has(name)) continue;
       const file = path.join(this.dir, name);
       changed.push({ name, at: Math.min(n, lowestSeq(file) ?? n) });
-      this.movedSeen.set(name, movedMark(file, n, null, null, true));
+      this.movedSeen.set(name, movedMark(file, n, { digest: digestOf(file) }));
     }
-    for (const { name, at } of changed) {
-      const was = this.checked;
-      if (was.brokeAt === null || at < was.brokeAt) this.hold({ ...was, ok: false, brokeAt: at, why: 'outside', file: name });
-      if (this.outsideFiles.has(name)) continue;
-      this.outsideFiles.add(name);
-      try { this.onBreak?.({ brokeAt: at, why: 'outside', file: name }); } catch { /* the break stands whoever was told */ }
-    }
+    for (const { name, at } of changed) this.movedOutside(name, at);
+    return list;
   }
 
-  /** Whether a file moved aside still runs, unbroken, from where its chain started to the line it ended on when it was read. */
-  runsWhole(file, k) {
-    if (!k.from || !k.to) return true;       // read where the chain had already broken: nothing to hold it to
-    const walk = chainWalk({ ...k.from, hash: this.hash });
-    try { eachLine(file, walk.take); } catch { return false; }
-    const r = walk.result();
-    return r.ok && sameHead(r.head, k.to);
+  /**
+   * A file moved aside found changed outside the tower: the journal breaks at `at` (why 'outside', that file named)
+   * unless an earlier break stands, and onBreak is told once a file.
+   */
+  movedOutside(name, at) {
+    const was = this.checked;
+    if (was.brokeAt === null || at < was.brokeAt) this.hold({ ...was, ok: false, brokeAt: at, why: 'outside', file: name });
+    if (this.outsideFiles.has(name)) return;
+    this.outsideFiles.add(name);
+    try { this.onBreak?.({ brokeAt: at, why: 'outside', file: name }); } catch { /* the break stands whoever was told */ }
   }
 
   /**
    * Takes where the next line goes from a check, and the current file as it found it: no line at all in this run when a
    * file of the journal could not be read.
    */
-  adopt({ top, first, err, mark, firstText, atStart = [], known = new Map(), currentStart }) {
+  adopt({ top, first, err, mark, firstText, atStart = [], known = new Map() }) {
     this.top = top;
     this.first = first;
     this.mark = mark;
     this.firstText = firstText;
     this.atStart = atStart;
     this.movedSeen = known;
-    if (currentStart) this.currentStart = { prev: currentStart.prev, seq: currentStart.seq };
     this.halted = err ? 'unreadable' : null;
   }
 
@@ -595,16 +613,16 @@ export class PilotJournal {
   }
 
   /**
-   * Whether the current file, by its lstat, is as this journal left it: its size, time and inode — or only touched, its
-   * size, inode and end (the hash of its last PIECE bytes) the same, its time not: the mark, and the kept lines' time,
-   * then move with it. Anything else is for outside to set beside what the journal knows.
+   * Whether the current file, by its lstat, is as this journal left it: its size, both times and inode — or only touched,
+   * its size, inode and end (the hash of its last PIECE bytes) the same, its times not: the mark, and the kept lines'
+   * time, then move with it. Anything else is for outside to set beside what the journal knows.
    */
   asLeft(st) {
     if (asMarked(st, this.mark)) return true;
     const m = this.mark;
     if (!st || !m.there || !st.isFile() || st.size !== m.size || st.ino !== m.ino || m.tail === null || tailHashOf(this.file) !== m.tail) return false;
     if (this.cache && this.cache.size === m.size && this.cache.mtimeMs === m.mtimeMs) this.cache.mtimeMs = st.mtimeMs;
-    this.mark = { ...m, mtimeMs: st.mtimeMs };
+    this.mark = { ...m, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs };
     return true;
   }
 
@@ -724,7 +742,6 @@ export class PilotJournal {
       const cutShort = tail !== null && tail.bytes.length === 1 && tail.bytes[0] !== 0x0a;
       appendOwnFile(this.file, `${cutShort ? '\n' : ''}${text}`);
       if (size === 0 || this.first === null) this.first = line.seq;
-      if (size === 0) this.currentStart = { prev, seq };
       this.top = { seq: line.seq, h: line.h };
       const after = statOf(this.file);
       this.mark = markOf(after, this.top, this.file);
@@ -753,7 +770,7 @@ export class PilotJournal {
       if (taken(aside)) throw new Error(`${aside} is already there: ${this.file} grows past its limit rather than write over it`);
       fs.renameSync(this.file, aside);
       // The file this journal moved aside is its own: how it is, and the chain it holds, for what reads it later.
-      this.movedSeen.set(name, movedMark(aside, this.first, this.currentStart, this.top, true));
+      this.movedSeen.set(name, movedMark(aside, this.first, { digest: digestOf(aside) }));
     } catch (err) {
       this.state.noteWrite(what, err);
       return false;
@@ -831,9 +848,8 @@ export class PilotJournal {
     const page = pager(o);
     const full = () => ({ lines: page.lines, more: true, next: page.lines.at(-1).seq });
     for (let i = current.length - 1; i >= 0; i -= 1) if (page.take(current[i])) return full();
-    this.watchMoved();
     const before = Number.isFinite(o.before) ? o.before : Infinity;
-    const files = [...(this.moved() ?? [])].reverse().filter(({ n }) => n < before);
+    const files = [...this.watchMoved()].reverse().filter(({ n }) => n < before);
     for (let f = 0; f < files.length; f += 1) {
       if (f === PAGE_FILES) return { lines: page.lines, more: true, next: files[f - 1].n };
       const lines = this.movedLines(files[f].name);
@@ -852,8 +868,7 @@ export class PilotJournal {
   tallyOver(current, { since = -Infinity, until = Infinity } = {}) {
     const tally = tallier({ since, until });
     for (const line of current) tally.add(line);
-    this.watchMoved();
-    for (const { name } of this.moved() ?? []) {
+    for (const { name } of this.watchMoved()) {
       const file = path.join(this.dir, name);
       try {
         const { first, last } = endsOf(file);
@@ -873,8 +888,7 @@ export class PilotJournal {
     const current = this.lines();
     for (let i = current.length - 1; i >= 0; i -= 1) if (pred(current[i])) return current[i];
     if (!moved) return null;
-    this.watchMoved();
-    for (const { name } of [...(this.moved() ?? [])].reverse()) {
+    for (const { name } of [...this.watchMoved()].reverse()) {
       const lines = this.movedLines(name);
       for (let i = lines.length - 1; i >= 0; i -= 1) if (pred(lines[i])) return lines[i];
     }

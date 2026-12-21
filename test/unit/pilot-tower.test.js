@@ -121,7 +121,7 @@ test('tower: a line appended from outside while the tower runs is caught at a be
   assert.deepEqual(chain().map((a) => [a.partition, a.line, a.why]), [[b.id, 2, 'outside']]);
   const said = b.logged.filter((l) => l.includes('decision journal'));
   assert.equal(said.length, 1, b.logged.join('\n'));
-  assert.ok(said[0].includes(`account ${b.id}`) && said[0].includes('line 2') && said[0].includes('was changed outside the tower'), said[0]);
+  assert.ok(said[0].includes(`account ${b.id}`) && said[0].includes('line 2') && said[0].includes('was changed outside the tower') && said[0].includes('until the tower starts again'), said[0]);
   const part = (await b.health()).pilot.parts[0];
   assert.deepEqual([part.level, part.why, part.by, part.brokenAt, part.brokenWhy], [0, 'chain', 'tower', 2, 'outside']);
   const off = await fetch(`${b.app.base}/api/autopilot/off`, { method: 'POST', headers: { 'x-centaur-token': b.app.token, 'content-type': 'application/json' }, body: '{}' });
@@ -503,6 +503,24 @@ test('page: the words for an outside change say the journal changed outside the 
       const words = t(key, { partition: '0a1b2c3d', line: 7 });
       assert.ok(words.includes(said) && !words.includes(wrong), `${lang} ${key}: ${words}`);
     }
+  }
+  setLang('ko');
+});
+
+test('page and console: an outside change of the current file says no line is written until the tower starts again; one of a file moved aside names that file, and the page says it too (ko and en)', async () => {
+  const { alarmWords } = await pageAlarms();
+  const { alarmText } = await import('../../src/cli/cockpit/app.js');
+  const { setLang, t } = await import('../../web/js/i18n.js');
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const current = { what: 'journal_chain', partition: '0a1b2c3d', line: 7, why: 'outside', file: null };
+    const moved = { what: 'journal_chain', partition: '0a1b2c3d', line: 1, why: 'outside', file: 'journal-999999.jsonl' };
+    assert.equal(alarmWords(current), t('auth.alarm.journal_outside', { partition: '0a1b2c3d', line: '7' }), lang);
+    assert.equal(alarmWords(moved), t('auth.alarm.journal_outside_moved', { partition: '0a1b2c3d', line: '1', file: 'journal-999999.jsonl' }), lang);
+    assert.ok(alarmWords(moved).includes('journal-999999.jsonl'), lang);
+    assert.ok(alarmWords(current).includes(lang === 'ko' ? '다시 시작할 때까지' : 'until the tower starts again'), `${lang}: ${alarmWords(current)}`);
+    assert.ok(!alarmWords(moved).includes(lang === 'ko' ? '다시 시작할 때까지' : 'until the tower starts again'), `${lang}: lines go on after a file moved aside changed`);
+    for (const a of [current, moved]) assert.equal(alarmText(a), alarmWords(a), lang);
   }
   setLang('ko');
 });
