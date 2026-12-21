@@ -42,13 +42,18 @@ const KNOWN = Object.freeze(['v', 'root', 'name', 'declared', 'gauge', 'rev', 'a
 const EXTRA_MAX_BYTES = 4 * 1024;
 /**
  * A state.json larger than this is not read at all: no more than this much of it comes into memory, the account keeps
- * the rule of every start and shows nothing from disk. The desk never writes a file it would not read: a direction
- * whose save would make the file larger is refused (state_full), and any other write that would is not made (persist).
- * What this version writes there is some hundreds of bytes and the directions' texts: some twenty directions at their
- * longest (MAX_DIRECTION characters of three bytes each). points.json is read by the same limit: what this version
- * writes there is POINT_DAYS days of a few counts.
+ * the rule of every start and shows nothing from disk. The desk never writes a file it would not read: a write that
+ * would make it larger is not made (persist). What this version writes there is some hundreds of bytes and the
+ * directions' texts: some twenty directions at their longest (MAX_DIRECTION characters of three bytes each).
+ * points.json is read by the same limit: what this version writes there is POINT_DAYS days of a few counts.
  */
 export const STATE_MAX_BYTES = 256 * 1024;
+/**
+ * The room a direction's save leaves below STATE_MAX_BYTES (state_full past it), for what grows without a save: the next
+ * start writes the gauge it starts with and the revision again, and a person may declare a name of 40 characters. A
+ * save that does not grow the file is taken even past it.
+ */
+export const STATE_RESERVE = 1024;
 /** An account's name: at most this many characters. */
 const NAME_MAX = 40;
 /** The version of points.json's shape. */
@@ -209,6 +214,12 @@ function dayOf(at) {
 const isDay = (key) => DAY.test(key) && dayOf(Date.parse(key)) === key;
 const isCount = (n) => Number.isSafeInteger(n) && n >= 0;
 
+/** The latest day a count may be for, as a time: the day after the clock's (UTC); none where the clock gives no day. */
+function lastDay(now) {
+  const today = dayOf(now);
+  return today === null ? -Infinity : Date.parse(today) + DAY_MS;
+}
+
 /** Drops the days of a count POINT_DAYS days or more before its latest. @param {Map<string, object>} days */
 function prune(days) {
   let latest = null;
@@ -219,15 +230,18 @@ function prune(days) {
 }
 
 /**
- * points.json's days as the desk keeps them, read by the rule a count is written by: a day of the calendar, a kind of
- * POINT_KINDS, and in `heldWhy` a reason of HELD_WHY, each a whole number from 0. Anything else is not taken.
- * @param {unknown} raw @returns {Map<string, {kinds:Map<string, number>, why:Map<string, number>}>}
+ * points.json's days as the desk keeps them, read by the rule a count is written by: a day of the calendar no later than
+ * the day after the clock's (`now`), a kind of POINT_KINDS, and in `heldWhy` a reason of HELD_WHY, each a whole number
+ * from 0. Anything else is not taken: a day far ahead would hold the latest day, and every real count would fall before
+ * it and go.
+ * @param {unknown} raw @param {number} now @returns {Map<string, {kinds:Map<string, number>, why:Map<string, number>}>}
  */
-function pointsFrom(raw) {
+function pointsFrom(raw, now) {
   const days = new Map();
   const given = isMap(raw) && isMap(raw.days) ? raw.days : {};
+  const last = lastDay(now);
   for (const [day, value] of Object.entries(given)) {
-    if (!isDay(day) || !isMap(value)) continue;
+    if (!isDay(day) || Date.parse(day) > last || !isMap(value)) continue;
     const whys = Object.hasOwn(value, 'heldWhy') && isMap(value.heldWhy) ? value.heldWhy : {};
     const kinds = new Map(POINT_KINDS.filter((k) => Object.hasOwn(value, k) && isCount(value[k])).map((k) => [k, value[k]]));
     const why = new Map(HELD_WHY.filter((w) => Object.hasOwn(whys, w) && isCount(whys[w])).map((w) => [w, whys[w]]));
@@ -325,7 +339,7 @@ export class PilotDesk {
         diskDirs: { all: directions.all, projects: new Map(Object.entries(directions.projects)) },
         saves: 0,                                     // how many directions were saved in this run
         restart: null,                                // the restart facts, once the journal was checked (openPilot)
-        points: pointsFrom(readState(state, id, 'points.json').raw),
+        points: pointsFrom(readState(state, id, 'points.json').raw, at),
       });
     }
   }
@@ -554,8 +568,9 @@ export class PilotDesk {
   /**
    * A person's direction for an account: the whole account's (`scope` 'all'), or the project's whose key is `key`
    * (projectKey). Refused, in this order: an account it does not have, a revision that is not the scope's now (0 where
-   * it has none), and a save that would make the account's state.json larger than a start reads (STATE_MAX_BYTES,
-   * `state_full`: measured on what persist would write, whether or not it writes now) — a refusal changes nothing. It is
+   * it has none), and a save that would make the account's state.json larger than STATE_MAX_BYTES less STATE_RESERVE
+   * and larger than it is now (`state_full`: measured on what persist would write, whether or not it writes now) — a
+   * refusal changes nothing. It is
    * the scope's next revision and leads from now on; a project's keeps the name it had where none is given. The
    * account's revision stays — a direction makes no sheet of its level or declaration stale — and the saves of this run
    * go up by one. What a scope, a key or a text may be is the route's to check (D31).
@@ -572,8 +587,8 @@ export class PilotDesk {
     const dir = scope === 'all' ? made : { ...made, name: name ?? was?.name ?? null };
     const dirs = scope === 'all' ? { all: dir, projects: p.dirs.projects } : { all: p.dirs.all, projects: new Map(p.dirs.projects).set(key, dir) };
     const bytes = bytesOf(stateOf(p, at, dirs));
-    if (bytes > STATE_MAX_BYTES) {
-      throw new PilotError('state_full', `account ${p.id}'s state.json would be ${bytes} bytes with this direction, more than the ${STATE_MAX_BYTES} a start reads: shorten some directions`);
+    if (bytes > STATE_MAX_BYTES - STATE_RESERVE && bytes > bytesOf(stateOf(p, at))) {
+      throw new PilotError('state_full', `account ${p.id}'s state.json would be ${bytes} bytes with this direction, more than the ${STATE_MAX_BYTES - STATE_RESERVE} a save may make it: shorten some directions`);
     }
     p.dirs = dirs;
     p.saves += 1;
@@ -633,13 +648,14 @@ export class PilotDesk {
    * Counts a decision point of an account on the UTC day of `at`: one more of `kind`, and of a hold (`held`) one more
    * of the guard that held it where `why` is one of HELD_WHY (S38). Days POINT_DAYS or more before the latest go. Written
    * to points.json where the desk may write (writable), a failure standing in the state's write health. An account it
-   * does not have, a kind not of POINT_KINDS, a time no day holds: nothing is counted. Never throws.
+   * does not have, a kind not of POINT_KINDS, a time no day holds or whose day is after the day after the clock's:
+   * nothing is counted. Never throws.
    * @param {string} id @param {string} kind @param {number} at @param {string|null} [why]
    */
   countPoint(id, kind, at, why = null) {
     const p = typeof id === 'string' ? this.parts.get(id) : undefined;
     const day = dayOf(at);
-    if (!p || !POINT_KINDS.includes(kind) || day === null) return;
+    if (!p || !POINT_KINDS.includes(kind) || day === null || Date.parse(day) > lastDay(this.clock())) return;
     let counts = p.points.get(day);
     if (!counts) {
       counts = { kinds: new Map(), why: new Map() };

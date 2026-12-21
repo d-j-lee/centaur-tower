@@ -7,10 +7,10 @@ import path from 'node:path';
 import { T0, tmpDir } from '../helpers.js';
 import { sha256 } from '../../src/core/redact.js';
 import { pathKey, partitionId } from '../../src/core/partition.js';
-import { textParam, lineBody } from '../../src/core/pilot/record.js';
+import { textParam, lineBody, readLine } from '../../src/core/pilot/record.js';
 import { DIRECTION_SCOPES, DIRECTION_SOURCES, MAX_DIRECTION, lineHashes, lineChanges, directionsFrom, directionParams, projectsOf, restartFacts, directionRecord } from '../../src/core/pilot/direction.js';
 import { State, DEFAULT_CONFIG } from '../../src/store/state.js';
-import { PilotError, POINT_DAYS, STATE_MAX_BYTES, openPilot } from '../../src/store/pilotdesk.js';
+import { PilotError, POINT_DAYS, STATE_MAX_BYTES, STATE_RESERVE, openPilot } from '../../src/store/pilotdesk.js';
 import { PilotJournal } from '../../src/store/pilotjournal.js';
 
 const V4 = '이번 주 결제 리팩터링을 끝낸다.\n/charge 응답은 바꾸지 않는다.\n릴리스 노트는 금요일까지.';
@@ -219,42 +219,51 @@ test('pilotdesk direction: a project keyed "__proto__" in a hand-edited state.js
 const LONG = '방'.repeat(MAX_DIRECTION);
 /** A field of state.json this version does not know: carried over, and counted in the file's size. */
 const LATER = { field: '뒤 조각의 필드'.repeat(100) };
+/** How large a direction's save may make state.json: what a start reads, less the room kept for what changes between runs. */
+const SAVE_LIMIT = STATE_MAX_BYTES - STATE_RESERVE;
 /**
  * An account's desk that owns the directory, its whole direction at its longest and a field it does not know, and what a
  * test fills it with: `save` a project's direction (the i-th folder, its keys all of one length), and `grown`, the bytes
- * state.json would take with the i-th project's direction added as persist writes it.
+ * state.json would take with the i-th project's direction added as persist writes it. `off`: a person's off first.
  */
-function filling() {
+function filling({ off = false } = {}) {
   const a = setup();
   a.state.writePilot(a.id, 'state', { v: 1, root: a.roots[0], later: LATER });
   const { desk } = a.open();
   desk.takeOwnership();
+  if (off) desk.off();
   const file = path.join(a.state.pilotDir(a.id), 'state.json');
   const key = (i) => desk.projectKey(`/work/p${String(i).padStart(3, '0')}`);
   const save = (i, text, rev = 0) => desk.setDirection(a.id, { scope: 'project', key: key(i), name: `p${i}`, text, rev, by: 'page' });
-  const grown = (i, text) => {
+  const withOne = (i, text) => {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return Buffer.byteLength(JSON.stringify({ ...raw, directions: { ...raw.directions, projects: { ...raw.directions.projects, [key(i)]: kept(text, 1, { name: `p${i}` }) } } }));
+    return JSON.stringify({ ...raw, directions: { ...raw.directions, projects: { ...raw.directions.projects, [key(i)]: kept(text, 1, { name: `p${i}` }) } } });
   };
+  const grown = (i, text) => Buffer.byteLength(withOne(i, text));
+  /** The i-th project's direction written into state.json by hand, as persist would write it. */
+  const plant = (i, text) => fs.writeFileSync(file, withOne(i, text));
   desk.setDirection(a.id, { scope: 'all', text: LONG, rev: 0, by: 'page' });
-  return { a, desk, file, save, grown };
+  return { a, desk, file, save, grown, plant };
 }
-/** filling(), then project directions until state.json is STATE_MAX_BYTES to the byte; the last (`last`) of `fits` characters of 'a'. */
-function brimming() {
-  const f = filling();
+/**
+ * filling(), then project directions until state.json is `limit` bytes to the byte (SAVE_LIMIT unless given); the last
+ * (`last`) of `fits` characters of 'a', saved by the desk — or written by hand (`byHand`), as a save cannot pass SAVE_LIMIT.
+ */
+function brimming({ off = false, limit = SAVE_LIMIT, byHand = false } = {}) {
+  const f = filling({ off });
   let i = 0;
-  while (f.grown(i, LONG) <= STATE_MAX_BYTES - 2 * MAX_DIRECTION) f.save(i++, LONG);
-  while (STATE_MAX_BYTES - f.grown(i, '') > MAX_DIRECTION) f.save(i++, 'a'.repeat(MAX_DIRECTION / 2));
-  const fits = STATE_MAX_BYTES - f.grown(i, '');                 // each character of 'a' one byte
+  while (f.grown(i, LONG) <= limit - 2 * MAX_DIRECTION) f.save(i++, LONG);
+  while (limit - f.grown(i, '') > MAX_DIRECTION) f.save(i++, 'a'.repeat(MAX_DIRECTION / 2));
+  const fits = limit - f.grown(i, '');                           // each character of 'a' one byte
   assert.ok(fits >= 1 && fits <= MAX_DIRECTION, String(fits));
-  f.save(i, 'a'.repeat(fits));
+  (byHand ? f.plant : f.save)(i, 'a'.repeat(fits));
   return { ...f, last: i, fits };
 }
 
 test('pilotdesk direction: a save that would make state.json larger than a start reads is refused, state_full, and changes nothing — refused after an account it does not have and a stale revision; a shorter text still goes', () => {
   const { a, desk, file, save, grown } = filling();
   let i = 0;
-  while (grown(i, LONG) <= STATE_MAX_BYTES) save(i++, LONG);
+  while (grown(i, LONG) <= SAVE_LIMIT) save(i++, LONG);
   assert.ok(i + 1 >= 20, `${i + 1} directions at their longest fit`);
   const before = [desk.directions(a.id), desk.directionStamps(), fs.readFileSync(file, 'utf8')];
   assert.throws(() => save(i, LONG), refused('state_full'));
@@ -264,12 +273,12 @@ test('pilotdesk direction: a save that would make state.json larger than a start
   assert.equal(desk.setDirection(a.id, { scope: 'all', text: '짧게 줄인 방향', rev: 1, by: 'page' }).rev, 2, 'shortened, it goes');
 });
 
-test(`pilotdesk direction: a save that just fits is taken — state.json is then ${STATE_MAX_BYTES / 1024} KiB to the byte, and a byte more is refused — and the next start reads every direction back`, () => {
-  assert.equal(STATE_MAX_BYTES, 256 * 1024);
+test(`pilotdesk direction: a save that just fits is taken — state.json is then ${STATE_MAX_BYTES / 1024} KiB less ${STATE_RESERVE} bytes to the byte, and a byte more is refused — and the next start reads every direction back`, () => {
+  assert.deepEqual([STATE_MAX_BYTES, STATE_RESERVE], [256 * 1024, 1024]);
   const { a, desk, file, save, last, fits } = brimming();
-  assert.equal(fs.statSync(file).size, STATE_MAX_BYTES);
+  assert.equal(fs.statSync(file).size, SAVE_LIMIT);
   assert.throws(() => save(last, 'a'.repeat(fits + 1), 1), refused('state_full'));
-  assert.equal(fs.statSync(file).size, STATE_MAX_BYTES);
+  assert.equal(fs.statSync(file).size, SAVE_LIMIT);
   const again = a.open().desk;
   const shown = (d) => ({ ...d, confirmed: false, fromDisk: true });
   const was = desk.directions(a.id);
@@ -277,8 +286,31 @@ test(`pilotdesk direction: a save that just fits is taken — state.json is then
   assert.deepEqual([again.diskProblems(), a.state.readPilot(a.id, 'state').later], [[], LATER], 'the field it does not know counted in, and carried');
 });
 
+test('pilotdesk: a file filled to what a save may make it still takes, after a restart, a declaration at its longest and the gauge\'s writes — the room kept is theirs; a direction edited at its length is taken, one that grows is refused', () => {
+  const { a, file, last, fits } = brimming({ off: true });
+  assert.equal(fs.statSync(file).size, SAVE_LIMIT);
+  const { desk } = a.open();
+  desk.takeOwnership();
+  const health = () => a.state.writeHealth().writable;
+  assert.equal(health(), true, 'the start\'s write goes');
+  assert.ok(fs.statSync(file).size > SAVE_LIMIT, 'the restart gauge is longer than the off it replaced');
+  desk.declare(a.id, { name: '가'.repeat(40), kind: 'personal', rev: 1 });
+  desk.off();
+  desk.applyLowering(a.id, [{ scope: 'partition', key: null, level: 0, why: 'chain' }]);
+  assert.deepEqual([health(), a.state.readPilot(a.id, 'state').name, a.state.readPilot(a.id, 'state').gauge.why], [true, '가'.repeat(40), 'chain'], 'each written');
+  const key = desk.projectKey(`/work/p${String(last).padStart(3, '0')}`);
+  assert.equal(desk.setDirection(a.id, { scope: 'project', key, text: 'b'.repeat(fits), rev: 1 }).rev, 2, 'a text of the same length is taken');
+  assert.throws(() => desk.setDirection(a.id, { scope: 'project', key, text: 'b'.repeat(fits + 1), rev: 2 }), refused('state_full'), 'one that grows is not');
+  assert.deepEqual([health(), a.state.readPilot(a.id, 'state').directions.projects[key].text], [true, 'b'.repeat(fits)]);
+});
+
 test('pilotdesk: no write makes state.json larger than a start reads — a declaration that would is held in memory and not written, the file stays as it was and the write health says why; once there is room, the next write carries it', () => {
-  const { a, desk, file } = brimming();
+  // A file a start still reads, filled by hand to the very limit: no save of the desk's makes one.
+  const { a, file } = brimming({ limit: STATE_MAX_BYTES, byHand: true });
+  assert.equal(fs.statSync(file).size, STATE_MAX_BYTES);
+  const { desk } = a.open();
+  desk.takeOwnership();
+  assert.deepEqual([fs.statSync(file).size, a.state.writeHealth().writable, desk.diskProblems()], [STATE_MAX_BYTES, true, []], 'read whole, and written back as it was');
   const before = fs.readFileSync(file, 'utf8');
   assert.equal(desk.declare(a.id, { name: '개인 칸', kind: 'personal', rev: 1 }).kind, 'personal', 'the declaration holds');
   assert.equal(fs.readFileSync(file, 'utf8'), before, 'not written');
@@ -303,6 +335,18 @@ test('pilotdesk confirm: only a direction read from disk, at the revision shown,
   const c = again.confirmDirection(a.id, { scope: 'all', rev: 1, shownLength: '전체 방향'.length, by: 'page' });
   assert.deepEqual([c.confirmed, c.fromDisk, c.rev, again.directionStamps()[a.id]], [true, false, 1, 0]);
   assert.throws(() => again.confirmDirection(a.id, { scope: 'all', rev: 1, shownLength: 5 }), refused('nothing_to_confirm'));
+});
+
+test('pilotdesk confirm: a project\'s direction read from disk is confirmed by its key — it then leads with its name and revision, the whole one stays as it was, and state.json keeps it as it was', () => {
+  const a = setup();
+  const key = pathKey('/work/shop-api', { win: WIN });
+  const text = '공개 타입은 바꾸지 않는다.';
+  onDisk(a, { all: kept('전체 방향', 3), projects: { [key]: kept(text, 2, { name: 'shop-api' }) } });
+  const { desk } = a.open();
+  desk.takeOwnership();
+  assert.deepEqual(desk.confirmDirection(a.id, { scope: 'project', key, rev: 2, shownLength: text.length }), { ...kept(text, 2, { name: 'shop-api' }), confirmed: true, fromDisk: false });
+  assert.deepEqual([desk.directions(a.id).projects[key].confirmed, desk.directions(a.id).all.fromDisk, desk.directionStamps()[a.id]], [true, true, 0]);
+  assert.deepEqual(a.state.readPilot(a.id, 'state').directions.projects[key], kept(text, 2, { name: 'shop-api' }));
 });
 
 test('openPilot: each account says whether its directions on disk match the last direction line of its journal, how many lines changed if not, and nothing when it has none', () => {
@@ -379,6 +423,73 @@ test('openPilot: an account whose journal broke compares no direction with it �
   assert.deepEqual(a.open().desk.restart(a.id), { all: { rev: 1 }, projects: 0, matches: false, chain: true, changed: [{ scope: 'all', key: null, name: null, lines: null }] });
 });
 
+/** A value frozen at every depth. */
+function deepFreeze(value) {
+  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const v of Object.values(value)) deepFreeze(v);
+  return value;
+}
+
+test('openPilot: the restart facts read the journal\'s lines and change none — each line the search is given frozen, in the current file and in the files moved aside, the facts still come, and every line seen is as its file holds it', async (t) => {
+  const a = setup();
+  rolled(a, [directionLine(a.id, { rev: 1, text: V4 })]);
+  new PilotJournal({ state: a.state, partition: a.id, clock: () => T0, maxBytes: 1500 }).append(directionLine(a.id, { scope: 'project', key: K, rev: 2, text: '공개 타입은 바꾸지 않는다.' }));
+  onDisk(a, { all: kept(V4, 1), projects: { [K]: kept('공개 타입은 바꾸지 않는다.', 2, { name: 'shop-api' }) } });
+  const seen = [];
+  const real = PilotJournal.prototype.lastWhere;
+  t.mock.method(PilotJournal.prototype, 'lastWhere', function (pred, o) { return real.call(this, (line) => { seen.push(deepFreeze(line)); return pred(line); }, o); });
+  const o = a.open();
+  assert.deepEqual(await o.checkMoved(), [a.id]);
+  assert.deepEqual(o.desk.restart(a.id), { all: { rev: 1 }, projects: 1, matches: true, chain: false, changed: [] });
+  const dir = a.state.pilotDir(a.id);
+  const held = new Set(fs.readdirSync(dir).filter((n) => /^journal(-\d+)?\.jsonl$/.test(n))
+    .flatMap((n) => fs.readFileSync(path.join(dir, n), 'utf8').split('\n').filter(Boolean)).map((text) => JSON.stringify(readLine(JSON.parse(text)))));
+  assert.ok(seen.some((l) => l.kind === 'direction' && l.choice.params.scope === 'all') && seen.some((l) => l.choice.params.scope === 'project'), 'both records seen');
+  assert.deepEqual(seen.filter((l) => !held.has(JSON.stringify(l))), [], 'every line seen as its file holds it');
+});
+
+test('pilotdesk points: a day after tomorrow by the desk\'s clock is no count — read from points.json it is dropped, counted it is not counted — and the counts go on, keeping their days back from the latest', () => {
+  const a = setup();
+  a.state.writePilot(a.id, 'points', { v: 1, days: { '9999-12-31': { turn_back: 1 }, '2026-12-02': { blocked: 1 }, '2026-12-01': { blocked: 1 }, '2026-11-30': { held: 2 } } });
+  const { desk } = a.open();
+  assert.deepEqual(desk.pointDays(a.id), { '2026-11-30': { held: 2 }, '2026-12-01': { blocked: 1 } }, 'tomorrow is a day; after it, none');
+  desk.takeOwnership();
+  desk.countPoint(a.id, 'turn_back', Date.parse('9999-12-31T00:00:00Z'));
+  desk.countPoint(a.id, 'turn_back', T0 + 2 * 86_400_000);
+  desk.countPoint(a.id, 'turn_back', T0 + 86_400_000);
+  assert.deepEqual(desk.pointDays(a.id), { '2026-11-30': { held: 2 }, '2026-12-01': { blocked: 1, turn_back: 1 } });
+  assert.deepEqual(a.state.readPilot(a.id, 'points').days, desk.pointDays(a.id), 'written');
+  a.clock.t = T0 + 15 * 86_400_000;
+  desk.countPoint(a.id, 'blocked', a.clock.t);
+  assert.deepEqual(a.state.readPilot(a.id, 'points').days, { '2026-12-15': { blocked: 1 } }, 'the days 14 or more before the latest gone');
+});
+
+test('pilotdesk points: a points.json that cannot be written is said in the write health and never thrown — the count stands, and the next write that goes clears it', (t) => {
+  const a = setup();
+  const { desk } = a.open();
+  desk.takeOwnership();
+  const real = a.state.writePilot.bind(a.state);
+  const writes = t.mock.method(a.state, 'writePilot', (id, name, value) => { if (name === 'points') throw new Error('no room on the disk'); return real(id, name, value); });
+  assert.doesNotThrow(() => desk.countPoint(a.id, 'turn_back', T0));
+  assert.deepEqual([a.state.writeHealth(), desk.pointDays(a.id)], [{ writable: false, lastError: `pilot/${a.id}/points.json: no room on the disk` }, { '2026-11-30': { turn_back: 1 } }]);
+  writes.mock.restore();
+  desk.countPoint(a.id, 'turn_back', T0);
+  assert.deepEqual([a.state.writeHealth().writable, a.state.readPilot(a.id, 'points').days], [true, { '2026-11-30': { turn_back: 2 } }]);
+});
+
+test(`pilotdesk points: a points.json larger than ${STATE_MAX_BYTES / 1024} KiB is not read, and the counts start again; one of the limit is read; read, the days 14 or more before its latest are gone`, () => {
+  const a = setup();
+  const file = path.join(a.state.pilotDir(a.id), 'points.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const body = (pad) => JSON.stringify({ v: 1, days: { '2026-11-16': { turn_back: 1 }, '2026-11-17': { blocked: 1 }, '2026-11-30': { held: 1 } }, pad: 'a'.repeat(pad) });
+  const fixed = Buffer.byteLength(body(0));
+  fs.writeFileSync(file, body(STATE_MAX_BYTES - fixed));
+  assert.deepEqual(a.open().desk.pointDays(a.id), { '2026-11-17': { blocked: 1 }, '2026-11-30': { held: 1 } }, 'at the limit it is read, and pruned');
+  fs.writeFileSync(file, body(STATE_MAX_BYTES - fixed + 1));
+  assert.deepEqual(a.open().desk.pointDays(a.id), {});
+});
+
 test(`pilotdesk points: a decision point counts by account, UTC day and kind, for ${POINT_DAYS} days; written to points.json only while the policy is on and the tower owns the directory; read back after a restart; a kind it does not know is not counted`, () => {
   const a = setup();
   const { desk } = a.open();
@@ -392,6 +503,7 @@ test(`pilotdesk points: a decision point counts by account, UTC day and kind, fo
   const days = { '2026-11-30': { turn_back: 2 }, '2026-12-01': { blocked: 1 } };
   assert.deepEqual([desk.pointDays(a.id), a.state.readPilot(a.id, 'points')], [days, { v: 1, days }]);
   assert.deepEqual(a.open().desk.pointDays(a.id), days, 'a count is not authority: it is read back');
+  a.clock.t = T0 + 14 * 86_400_000;
   desk.countPoint(a.id, 'held', T0 + 14 * 86_400_000);
   assert.deepEqual(Object.keys(desk.pointDays(a.id)), ['2026-12-01', '2026-12-14']);
   const off = setup({ policy: () => DEFAULT_CONFIG });
