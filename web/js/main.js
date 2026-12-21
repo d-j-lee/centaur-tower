@@ -164,7 +164,7 @@ function App() {
   const [railShut, setRailShut] = useState(null);        // the deck whose docked rail Esc put away: for this view only, never stored
   const [unfold, setUnfold] = useState(null);            // a rail card a key asked for
   const [sheet, setSheet] = useState(null);              // 'keys' · 'clients'
-  const [declaring, setDeclaring] = useState(null);      // the account sheet (pilot.js): {part, confirming}, drawn with the account as the health holds it now
+  const [declaring, setDeclaring] = useState(null);      // the account sheet (pilot.js): {part, confirming}, the account as the person saw it when the sheet opened
   const [alarms, setAlarms] = useState([]);
   const [assisted, setAssisted] = useState(null);       // the last run of the assisting session that started or ended: {sessionId, runId, state, gap?}
   const [news, setNews] = useState({ notes: null, pool: 0 });   // the last memo frame ({scope, n}) and how many pool frames came
@@ -515,19 +515,21 @@ function App() {
   // A question's picks and a permission denial's interrupt go with the decision (D91).
   const decide = async (id, decision, note, shownLength, extra) => { try { await api.decide(id, decision, note, shownLength, extra); } finally { refresh(); } };
   const toggleLang = () => { const next = lang === 'ko' ? 'en' : 'ko'; setLang(next); store('centaur.lang', next); setLangState(next); };
-  // The autopilot (pilot.js), while pilot.enabled is on: off, or a declaration or its confirmation, each read the health
-  // again before it settles — the revision the next one names is the one the change left (409 stale otherwise). A
-  // refusal goes back to where it was asked, which says it.
+  // The autopilot (pilot.js), while pilot.enabled is on. Off, a declaration or its confirmation each read the health again
+  // before they settle, so the next one, opened from the popover drawn after it, names the revision this page's change
+  // left. The account sheet keeps the account as it opened: what it shows, what it plans (sheetPlan) and the revision it
+  // sends are what the person saw, so a change made meanwhile elsewhere (another tab, a terminal) is refused, 409 stale,
+  // never saved over. A refusal goes back to where it was asked, which says it (explain).
   const pilot = health?.pilot?.enabled === true ? health.pilot : null;
   const pilotDone = async (ask) => {
     try { await ask(); } catch (e) { noteFailure(e); throw e; }
     await loadAside();
   };
   const switchOff = () => pilotDone(() => api.autopilotOff());
-  const declared = declaring && pilot ? pilot.parts.find((p) => p.id === declaring.part.id) ?? null : null;
-  // An account the health no longer holds (the policy turned off, the tower another one) closes its sheet for good: it
-  // does not come back by itself when the account does.
-  useEffect(() => { if (declaring && !declared) setDeclaring(null); }, [declaring, declared]);
+  // Whether the sheet's account is still one the health holds: only that is read from the health now. One it no longer
+  // holds (the policy turned off) closes the sheet for good: it does not come back by itself when the account does.
+  const held = declaring && pilot?.parts.some((p) => p.id === declaring.part.id) ? declaring.part : null;
+  useEffect(() => { if (declaring && !held) setDeclaring(null); }, [declaring, held]);
   const sheetDone = (ask) => pilotDone(ask).then(() => setDeclaring(null));
   // Why the link this page was opened with did not let it in (boot.js): said once, until the human puts it away.
   const claimNote = claim && html`<div class="banner is-claim" role="alert">${tOr(`auth.claim.${claim}`, t('auth.claim.unknown'))}
@@ -616,8 +618,8 @@ function App() {
     ${raw && html`<${RawDrawer} raw=${raw} onClose=${() => setRaw(null)} />`}
     ${sheet === 'keys' && html`<${KeySheet} onClose=${() => setSheet(null)} faces=${!!faces} />`}
     ${sheet === 'clients' && html`<${ClientsSheet} now=${now} onClose=${() => setSheet(null)} />`}
-    ${declared && html`<${DeclareSheet} key=${declared.id} part=${declared} confirming=${declaring.confirming} offline=${offline} onClose=${() => setDeclaring(null)}
-      onSave=${(body) => sheetDone(() => api.declarePartition(declared.id, { ...body, rev: declared.rev }))} onConfirm=${() => sheetDone(() => api.confirmPartition(declared.id, declared.rev))} />`}
+    ${held && html`<${DeclareSheet} key=${held.id} part=${held} confirming=${declaring.confirming} offline=${offline} onClose=${() => setDeclaring(null)}
+      onSave=${(body) => sheetDone(() => api.declarePartition(held.id, { ...body, rev: held.rev }))} onConfirm=${() => sheetDone(() => api.confirmPartition(held.id, held.rev))} />`}
   </div>`;
 }
 

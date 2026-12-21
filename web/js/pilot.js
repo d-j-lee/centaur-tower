@@ -204,9 +204,11 @@ export function PilotChip({ status, wide = false, offline = false, onOff, onDecl
  * The account sheet: an account's name (40 characters) and kind, a new declaration — or, `confirming`, the one read from
  * disk, filled with what disk says and each field that differs from the journal's last confirmed record marked. Its
  * button is what sheetPlan says: [확인] while the sheet holds what disk says, [저장] once it is changed; "personal" can
- * be pressed only SETTLE_MS after the sheet opened or its kind changed (D19). A refusal is said in the page's words.
+ * be pressed only SETTLE_MS after the sheet opened or its kind changed (D19). A refusal is said in the page's words: a
+ * change made meanwhile elsewhere among them (409 stale), for the sheet plans and sends from the account it opened with.
  * @param {{part:object, confirming?:boolean, offline?:boolean, onSave:(body:{name:string, kind:string}) => Promise<unknown>,
- *   onConfirm:() => Promise<unknown>, onClose:() => void}} props part: the account as the latest health holds it
+ *   onConfirm:() => Promise<unknown>, onClose:() => void}} props part: the account as the person saw it when the sheet
+ *   opened — what it plans with, and what the caller sends the revision of
  */
 export function DeclareSheet({ part, confirming = false, offline = false, onSave, onConfirm, onClose }) {
   const panel = useRef(null);

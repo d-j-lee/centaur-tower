@@ -849,6 +849,12 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .ap-chip:hover, .ap-chip[aria-expanded="true"] { color: var(--ink); }
 .ap-chip.is-yellow { color: var(--hold-ink); }
 .ap-boxed { border-color: currentColor; }
+/* Forced colours paint the transparent border in the text's colour, and the box would always be there: the ground's
+   colour until a change boxes it. */
+@media (forced-colors: active) {
+  .ap-chip { border-color: Canvas; }
+  .ap-boxed { border-color: CanvasText; }
+}
 /* at the middle width the head is one row beside a tally that wraps when it has no room, and there may be no account's
    band to give way: the head's tools draw a little closer while the chip is there, so that the tally keeps its line */
 .app.w-m .top.has-ap .top-tools { gap: 2px; }

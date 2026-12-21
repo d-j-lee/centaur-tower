@@ -137,10 +137,10 @@ const bandGroups = (page) => page.evaluate(() => {
 const health = async (app) => (await fetch(`${app.base}/api/health`, { headers: { 'x-centaur-token': app.token } })).json();
 const lastLine = (app, id) => app.pilot.journals.get(id).recent().at(-1);
 
-test('policy off: the head draws no autopilot chip, and is as it is with no policy file — as high, with as many items, at every width', async (t) => {
+test('policy off: the head draws no autopilot chip, and is as it is with no policy file — as high, with as many items, the queue where it was — at 390, 560, 980, 1200, 1280×601, 1366×633, 1536×737 and 1920', async (t) => {
   const app = await start(t);
   const { page, seen } = await open(t, app);
-  const widths = [[390, 800], [980, 800], [1366, 768], [1920, 1080]];
+  const widths = [[390, 800], [560, 800], [980, 800], [1200, 800], [1280, 601], [1366, 633], [1536, 737], [1920, 1080]];
   const baseline = {};
   for (const [w, h] of widths) {
     await resize(page, w, h);
@@ -309,6 +309,60 @@ test('after the off, a declaration goes with the revision the off left, not the 
   assert.equal(await page.locator('.ap-sheet .form-error').innerText(), '오토파일럿이 꺼져 있습니다. 정책의 pilot.enabled를 켜야 씁니다.');
   assert.equal(await page.locator('.ap-sheet').count(), 1, 'the sheet stays, with what was typed');
   assert.deepEqual(seen.problems.filter((p) => !/status of 403/.test(p)), []);
+});
+
+test('a sheet left open while the account is declared elsewhere does not save over that: it keeps what it opened with, and [저장] is refused as changed meanwhile — said in the sheet, which stays', async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const [id] = [...app.pilot.journals.keys()];
+  const { page, seen } = await open(t, app);
+  await popover(page);
+  await page.locator('.ap-menu .ap-part .ap-declare').click();
+  await page.waitForSelector('.ap-sheet');
+  // Another tab declares the account at the revision the sheet opened with; the page hears of it and reads the health.
+  const was = (await health(app)).pilot.parts[0];
+  const heard = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/health');
+  const elsewhere = await fetch(`${app.base}/api/autopilot/partitions/${id}`, { method: 'PUT', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: JSON.stringify({ name: '다른 탭', kind: 'personal', rev: was.rev }) });
+  assert.equal(elsewhere.status, 200);
+  await heard;
+  await page.waitForTimeout(100);
+  assert.deepEqual(await page.evaluate(() => ({ name: document.querySelector('.ap-sheet input[name="ap-name"]').value, work: document.querySelector('.ap-sheet input[value="work"]').checked, send: document.querySelector('.ap-sheet .ap-sheet-send').textContent })),
+    { name: '', work: true, send: '저장' }, 'the sheet as it opened');
+  await page.locator('.ap-sheet .ap-sheet-send').click();
+  await page.waitForSelector('.ap-sheet .form-error');
+  assert.equal(await page.locator('.ap-sheet .form-error').innerText(), '그사이에 다른 곳에서 바뀌었습니다. 지금 내용을 보고 다시 하세요.');
+  assert.equal(await page.locator('.ap-sheet').count(), 1, 'the sheet stays');
+  const now = (await health(app)).pilot.parts[0];
+  assert.deepEqual([now.declared, now.name, now.rev], ['personal', '다른 탭', was.rev + 1], 'the declaration made elsewhere stands');
+  assert.equal(lastLine(app, id).choice.params.kind, 'personal', 'no second line');
+  assert.deepEqual(seen.problems.filter((p) => !/status of 409/.test(p)), []);
+});
+
+test('in forced colours the box still shows: the chip\'s border is the ground\'s colour, and boxed after a change, the text\'s', { timeout: 30_000 }, async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'ko-KR', forcedColors: 'active' });
+  t.after(() => ctx.close());
+  ctx.setDefaultTimeout(8000);
+  const page = await ctx.newPage();
+  const seen = watchPage(page);
+  await page.goto(app.url);
+  await waitOrTell(page, '.top .ap-chip', seen);
+  const border = () => page.evaluate(() => {
+    const chip = document.querySelector('.ap-chip');
+    const seenColour = (c) => c !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(c);
+    let ground = 'none';
+    for (let a = chip.parentElement; a; a = a.parentElement) { const bg = getComputedStyle(a).backgroundColor; if (seenColour(bg)) { ground = bg; break; } }
+    return { colour: getComputedStyle(chip).borderTopColor, ground, boxed: chip.classList.contains('ap-boxed') };
+  });
+  const plain = await border();
+  assert.equal(plain.colour, plain.ground, `not boxed, the border is not seen: ${JSON.stringify(plain)}`);
+  await popover(page);
+  await page.locator('.ap-menu .ap-off').click();
+  await page.waitForSelector('.ap-chip.ap-boxed');
+  const boxed = await border();
+  assert.ok(boxed.boxed && boxed.colour !== boxed.ground && boxed.colour !== plain.colour, `boxed, the border is seen: ${JSON.stringify({ plain, boxed })}`);
+  assert.deepEqual(seen.problems, []);
 });
 
 /** A config folder with one session in it, and a state directory whose policy turns the autopilot on. */
