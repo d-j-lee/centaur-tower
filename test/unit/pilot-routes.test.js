@@ -291,3 +291,77 @@ test('noteHuman: a person\'s line is a person\'s alone — with the door\'s acto
   assert.deepEqual([undefined, null, { kind: 'page', label: 'page' }, { kind: 'console' }, { kind: 'terminal', label: 'WT pane 2' }].map((actor) => { const line = noteHuman(ctx(actor), fields); return line === null ? 'none' : line.actor.label; }), [null, null, 'page', 'console', 'WT pane 2']);
   assert.equal(b.lines().length, 5);
 });
+
+test('a person\'s decision is a line in its session\'s account journal: an approval denied — what it was, its rule, how long it waited, what was on screen, nobody\'s recommendation (D113)', async (t) => {
+  const b = await boot(t);
+  const command = 'git push --force origin main';
+  const a = b.desk.requestApproval({ sessionId: b.id, tool: 'Bash', command, rule: 'force-push', timeoutSec: 60 });
+  assert.equal((await b.call('page', 'POST', `/api/approvals/${a.id}`, { decision: 'deny', note: '아직 아님', shownLength: command.length })).status, 200);
+  const [line] = b.lines();
+  assert.deepEqual([line.kind, line.partition, line.actor, line.trigger, line.choice, line.situation.gauge, line.impact, line.seen], [
+    'human', b.partition, { kind: 'human', label: 'page', runtime: null }, { kind: 'approval', sessionId: b.id, ref: a.id }, { action: 'deny', params: { note: textParam('아직 아님') } },
+    { level: 0, cls: 'irreversible' }, { reversible: false, sessions: [b.id], spend: null }, { recommendation: false, followed: null },
+  ]);
+  assert.deepEqual(line.situation.facts, { kind: 'gate', rule: 'force-push', shownLength: command.length, waitedMs: 0, watching: false });
+});
+
+test('a person\'s line for each decision a route makes on a session — a directive left, edited, copied, released, cancelled; a pool draft sent; a stop and its taking back; the north star pinned', async (t) => {
+  const b = await boot(t);
+  const dirs = `/api/sessions/${b.id}/directives`;
+  const d = (await b.call('page', 'POST', dirs, { text: '테스트부터 돌려줘' })).body;
+  const e = (await b.call('page', 'PATCH', `${dirs}/${d.id}`, { text: '린트부터 돌려줘', rev: d.rev })).body;
+  await b.call('page', 'DELETE', `${dirs}/${e.id}?rev=${e.rev}`);              // before the Stop below, which would hand a now item out
+  const hold = (await b.call('page', 'POST', dirs, { text: '복사할 글', when: 'hold' })).body;
+  await b.call('page', 'POST', `${dirs}/${hold.id}/copied`, { rev: hold.rev });
+  const turnEnd = b.desk.queueDirective(b.id, '다음 걸음', { when: 'turnEnd' });
+  b.desk.claim(b.id, { via: 'Stop', release: () => ({ ok: false, why: 'question' }) });
+  await b.call('page', 'POST', `${dirs}/${turnEnd.id}/release`, { rev: b.desk.getDirective(b.id, turnEnd.id).rev });
+  const draft = (await b.call('page', 'POST', '/api/pool', { text: '풀의 초안' })).body;
+  const assigned = (await b.call('page', 'POST', `/api/pool/${draft.id}/assign`, { sessionId: b.id, rev: draft.rev })).body;
+  const stop = (await b.call('page', 'POST', `/api/sessions/${b.id}/stop`, {})).body.stop;
+  await b.call('page', 'DELETE', `/api/sessions/${b.id}/stop/${stop.id}`);
+  await b.call('page', 'PUT', `/api/sessions/${b.id}/northstar`, { text: 'API 호환 유지' });
+  assert.deepEqual(b.lines().map((l) => [l.choice.action, l.trigger.kind, l.trigger.ref, l.situation.gauge.cls]), [
+    ['queue', 'directive', d.id, 'reversible'], ['edit', 'directive', d.id, 'reversible'], ['cancel', 'directive', d.id, 'reversible'], ['queue', 'directive', hold.id, 'reversible'],
+    ['copy', 'directive', hold.id, 'reversible'], ['release', 'directive', turnEnd.id, 'reversible'], ['assign', 'directive', assigned.id, 'reversible'],
+    ['stop', 'stop', stop.id, 'reversible'], ['unstop', 'stop', stop.id, 'reversible'], ['pin', 'northstar', null, 'scope'],
+  ]);
+  assert.deepEqual([b.lines()[0].choice.params.text, b.lines()[1].choice.params.text], [textParam('테스트부터 돌려줘'), textParam('린트부터 돌려줘')], 'a text is its masked head, its length and its hash');
+  assert.deepEqual(b.lines()[0].situation.facts, { when: 'now', origin: 'typed', watching: false });
+  assert.equal(b.lines()[5].situation.facts.heldWhy, 'question');
+});
+
+test('a person\'s decision stands when the journal cannot be written, and with pilot.enabled off it is not written at all (D113)', async (t) => {
+  const off = await boot(t, { policy: null });
+  assert.equal((await off.call('page', 'POST', `/api/sessions/${off.id}/directives`, { text: '그대로 선다' })).status, 201);
+  assert.equal(fs.existsSync(path.join(off.state.home, 'pilot')), false);
+  const b = await boot(t);
+  const file = path.join(b.state.pilotDir(b.partition), 'journal.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(file);                                                   // a folder where the journal should be
+  assert.equal((await b.call('page', 'POST', `/api/sessions/${b.id}/directives`, { text: '그래도 선다' })).status, 201);
+  assert.match(b.state.writeHealth().lastError, /journal\.jsonl/);
+});
+
+test('a session whose root is no account leaves no line in any journal, and its decision stands', async (t) => {
+  const b = await boot(t, { pilotRoots: [tmpDir('centaur-claude-')] });
+  assert.equal((await b.call('page', 'POST', `/api/sessions/${b.id}/directives`, { text: '칸 밖의 세션' })).status, 201);
+  assert.deepEqual([...b.pilot.journals.values()].flatMap((j) => j.recent()), []);
+});
+
+test('turned off while the tower runs, the policy stops the journal at once — the decision stands with no line, the routes say pilot_off; turned on again, the next line goes on from the last one (D113)', async (t) => {
+  const b = await boot(t);
+  const dirs = `/api/sessions/${b.id}/directives`;
+  assert.equal((await b.call('page', 'POST', dirs, { text: '켠 동안' })).status, 201);
+  assert.equal(b.lines().length, 1, 'on: one line');
+  const [first] = b.lines();
+  fs.writeFileSync(b.state.configFile(), JSON.stringify({}));
+  assert.equal((await b.call('page', 'POST', dirs, { text: '끈 동안' })).status, 201);
+  assert.deepEqual(code(await b.call('page', 'POST', '/api/autopilot/off', {})), [403, 'pilot_off']);
+  assert.equal((await b.call('page', 'GET', '/api/health')).body.pilot.enabled, false);
+  assert.equal(b.lines().length, 1, 'off: no line, and the decision stood');
+  fs.writeFileSync(b.state.configFile(), JSON.stringify(ON));
+  assert.equal((await b.call('page', 'POST', dirs, { text: '다시 켠 뒤' })).status, 201);
+  const lines = b.lines();
+  assert.deepEqual([lines.length, lines[1].seq, lines[1].prev], [2, 2, first.h]);
+});

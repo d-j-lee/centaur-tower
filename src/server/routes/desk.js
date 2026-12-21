@@ -5,6 +5,11 @@
 //
 // Every change to an item, memo or draft names the revision the human saw (`rev`), and `/hook/approval` records the
 // deadline the hook really waits for. No handler left in http.js answers a path these answer (routes.test.js).
+//
+// A person's decision on a session — an approval, an item left, changed, released, copied or cancelled, a pool draft
+// sent, the north star — is also a person's line in the decision journal of the account the session is in (D113),
+// written once the desk took it and before the views hear of it (noteHuman: none with pilot.enabled off). The approvals
+// journal and the item's record stay as they are; the line names them by id and holds no text whole (textParam).
 import { DeskError, ReadOnlyError, ApprovalLimitError, CLAIM_BUDGET } from '../../store/desk.js';
 import { releaseFor } from '../../core/release.js';
 import { pilotRelease } from '../../core/pilot/release.js';
@@ -12,6 +17,8 @@ import { versionAtLeast } from '../../core/version.js';
 import { DEFAULT_CONFIG } from '../../store/state.js';
 import { HUMANS } from '../auth.js';
 import { handOver } from './wake.js';
+import { noteHuman } from './pilot.js';
+import { textParam } from '../../core/pilot/record.js';
 import { itemText, northStarText, whenOf, originIn, revIn, safeId, requireSession } from '../validate.js';
 
 const MAX_NOTE = 500;
@@ -62,6 +69,15 @@ export const UNCODED = new Set(['empty', 'bad_origin', 'bad_scope', 'bad_decisio
 
 const byOf = (ctx) => ctx.actor?.label || ctx.actor?.kind || null;
 
+/**
+ * A person's line for what they decided about an item of a session: a reversible decision, its trigger the item.
+ * @param {string} id the session @param {string} ref the item's id @param {string} action
+ * @param {object} [o] facts, params: the line's
+ */
+function noteItem(ctx, id, ref, action, { facts = {}, params = {} } = {}) {
+  noteHuman(ctx, { sessionId: id, trigger: { kind: 'directive', ref }, action, params, facts, cls: 'reversible' });
+}
+
 /** Runs a desk call and turns what the desk refuses into the answer the door sends. */
 function act(ctx, run) {
   try { return run(); } catch (err) {
@@ -108,10 +124,12 @@ function itemRoutes() {
             return act(ctx, () => ctx.desk.authorizeWake(id, made.id, { ack: ask, by: byOf(ctx), rev: made.rev }));
           },
         });
+        noteItem(ctx, id, d.id, 'wake', { facts: { when: d.when, origin: d.origin }, params: { text: textParam(text) } });
         await ctx.changed(id);
         return { status: 201, body: d };
       }
       const d = act(ctx, () => ctx.desk.queueDirective(id, text, opts));
+      noteItem(ctx, id, d.id, 'queue', { facts: { when: d.when, origin: d.origin }, params: { text: textParam(text) } });
       await ctx.changed(id);
       return { status: 201, body: d };
     }),
@@ -124,6 +142,7 @@ function itemRoutes() {
       const rev = revIn(ctx, body.rev);
       // The origin of the words sent: the desk keeps the less human of it and the item's own (it never makes it more human).
       const d = act(ctx, () => ctx.desk.editDirective(id, req.params.did, { text, when, ...(origin === undefined ? {} : { origin }), rev, by: byOf(ctx) }));
+      noteItem(ctx, id, d.id, 'edit', { facts: { when: d.when, origin: d.origin }, params: { text: text === undefined ? null : textParam(text) } });
       await ctx.changed(id);
       return { status: 200, body: d };
     }),
@@ -140,6 +159,7 @@ function itemRoutes() {
         if (d && (d.status === 'claimed' || d.status === 'delivered' || d.status === 'woken')) throw new ctx.HttpError(409, `an item that is ${d.status} cannot be cancelled`, { code: 'already_delivered', item: d });
         return { status: 404, body: { ok: false, code: 'not_editable' } };
       }
+      noteItem(ctx, id, req.params.did, 'cancel');
       await ctx.changed(id);
       return { status: 200, body: { ok: true } };
     }),
@@ -147,7 +167,10 @@ function itemRoutes() {
     route('directive.release', 'POST', `${base}/:did/release`, async (ctx, req) => {
       const id = ctx.requireSession(req.params.id);
       const rev = revIn(ctx, (await ctx.readJson()).rev);
+      // Why it was held, before the release clears it: what the person saw and let go of.
+      const heldWhy = ctx.desk.getDirective(id, req.params.did)?.heldWhy ?? null;
       const d = act(ctx, () => ctx.desk.releaseDirective(id, req.params.did, { rev, by: byOf(ctx) }));
+      noteItem(ctx, id, d.id, 'release', { facts: { heldWhy } });
       await ctx.changed(id);
       return { status: 200, body: d };
     }),
@@ -155,6 +178,7 @@ function itemRoutes() {
       const id = ctx.requireSession(req.params.id);
       const rev = revIn(ctx, (await ctx.readJson()).rev);
       const d = act(ctx, () => ctx.desk.markCopied(id, req.params.did, { rev, by: byOf(ctx) }));
+      noteItem(ctx, id, d.id, 'copy');
       await ctx.changed(id);
       return { status: 200, body: d };
     }),
@@ -248,6 +272,7 @@ function poolRoutes() {
       const when = whenOf(ctx, body.when, 'now');
       const rev = revIn(ctx, body.rev);
       const d = act(ctx, () => ctx.desk.poolAssign(req.params.pid, id, { when, rev, by: byOf(ctx) }));
+      noteItem(ctx, id, d.id, 'assign', { facts: { when: d.when, origin: d.origin }, params: { text: textParam(d.text) } });
       told(ctx);
       await ctx.changed(id);
       return { status: 201, body: d };
@@ -297,6 +322,15 @@ function approvalRoutes() {
         // text's tail that fits.
         const note = kind === 'gate' ? String(body.note ?? '').slice(0, MAX_NOTE) : typeof body.note === 'string' ? body.note : '';
         const done = act(ctx, () => ctx.desk.decideApproval(req.params.aid, body.decision, note, said));
+        // The person's line: the request's kind as this route read it (a gate's record has none), its rule, how long it
+        // waited and how much of it was on screen. A gate's decision is irreversible; a question's, a plan's or a
+        // permission check's is the person's answer (cls human).
+        noteHuman(ctx, {
+          sessionId: done.sessionId, trigger: { kind: 'approval', ref: done.id }, action: done.decision,
+          params: { note: note ? textParam(note) : null },
+          facts: { kind, rule: done.rule ?? null, shownLength: said.shownLength, waitedMs: done.decidedAt - done.requestedAt },
+          cls: kind === 'gate' ? 'irreversible' : 'human',
+        });
         await ctx.changed(done.sessionId);
         return { status: 200, body: done };
       },
@@ -315,6 +349,7 @@ function northStarRoutes() {
       const text = northStarText(ctx, (await ctx.readJson()).text);
       safeId(ctx, id, 'be pinned');
       const pin = ctx.desk.setNorthStar(id, text, { by: byOf(ctx) });
+      noteHuman(ctx, { sessionId: id, trigger: { kind: 'northstar', ref: null }, action: 'pin', params: { text: textParam(text) }, cls: 'scope' });
       await ctx.changed(id);
       return { status: 200, body: pin };
     }),
@@ -324,6 +359,7 @@ function northStarRoutes() {
       await ctx.readJson();
       const pin = ctx.desk.confirmNorthStar(id, { by: byOf(ctx) });
       if (!pin) throw new ctx.HttpError(404, 'nothing is pinned for this session', { code: 'not_pinned' });
+      noteHuman(ctx, { sessionId: id, trigger: { kind: 'northstar', ref: null }, action: 'confirm', cls: 'scope' });
       await ctx.changed(id);
       return { status: 200, body: pin };
     }),

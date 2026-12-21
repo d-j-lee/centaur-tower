@@ -15,6 +15,7 @@ import { State } from '../../src/store/state.js';
 import { Desk, WAKE_SETTLE_MS } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower, loadRoutes } from '../../src/server/http.js';
+import { openPilot } from '../../src/store/pilotdesk.js';
 import { routes as wakeRoutes, WAKE_HARD_SEC as ROUTE_HARD_SEC, POLL_MS as ROUTE_POLL_MS } from '../../src/server/routes/wake.js';
 import { WAKE_HARD_SEC, POLL_MS } from '../../src/hooks/waiter.js';
 import { langKeys } from '../../web/js/i18n.js';
@@ -27,8 +28,11 @@ const ON = { wake: { enabled: true, windowMinutes: 60, maxSessions: 8 } };
 const HUMANS = 'console,page,terminal';
 const hex = () => crypto.randomBytes(16).toString('hex');
 
-/** A tower on a fake tree; the sessions rest, alive, on a Claude Code that wakes, with a hook seen — unless told. */
-async function towerEnv(t, sessions, { config = ON, hooked = sessions, handMs = 400, deepLinkHandler } = {}) {
+/**
+ * A tower on a fake tree; the sessions rest, alive, on a Claude Code that wakes, with a hook seen — unless told.
+ * pilot: with the autopilot's desk and journals for the tree's folder, as src/cli/tower.js opens them (`e.pilot`).
+ */
+async function towerEnv(t, sessions, { config = ON, hooked = sessions, handMs = 400, deepLinkHandler, pilot = false } = {}) {
   const root = tmpDir('centaur-claude-');
   writeTree(root, sessions);
   const clock = { t: Math.max(...sessions.map((s) => s.clock)) + 20_000 };
@@ -38,7 +42,9 @@ async function towerEnv(t, sessions, { config = ON, hooked = sessions, handMs = 
   const desk = new Desk({ state, clock: () => clock.t, limits: { wakeHandMs: handMs } });
   const index = new Index({ roots: [root], state, desk, now: () => clock.t, isAlive: () => true });
   await index.scan();
-  const srv = createTower({ index, state, desk, webDir: path.join(ROOT, 'web'), token: 'tok', clock: () => clock.t, ...(deepLinkHandler ? { deepLinkHandler } : {}) });
+  const parts = pilot ? openPilot({ state, roots: [root], clock: () => clock.t }) : null;
+  const srv = createTower({ index, state, desk, webDir: path.join(ROOT, 'web'), token: 'tok', clock: () => clock.t, ...(deepLinkHandler ? { deepLinkHandler } : {}), ...(parts ? { pilot: { desk: parts.desk, journals: parts.journals } } : {}) });
+  parts?.desk.takeOwnership();
   await new Promise((resolve) => srv.server.listen(0, '127.0.0.1', resolve));
   const open = new Set();
   const polls = new Set();
@@ -53,7 +59,7 @@ async function towerEnv(t, sessions, { config = ON, hooked = sessions, handMs = 
   };
   const hook = (method, p, body) => send(p, method, body, { 'x-centaur-hook': '1', 'x-centaur-hook-version': '0.5.0' });
   const e = {
-    root, clock, state, desk, index, srv, open, sessions,
+    root, clock, state, desk, index, srv, open, sessions, pilot: parts,
     api: (method, p, body, headers = { 'x-centaur-token': 'tok' }) => send(p, method, body, headers),
     hook,
     rewrite: () => writeTree(root, sessions),
@@ -234,6 +240,18 @@ test('an item already queued can be sent by waking: rev, its status and its deli
   assert.equal(e.desk.getDirective(f.id, queued.id).status, 'woken');
   const cancelWoken = await e.api('DELETE', `${dirs(f.id)}/${queued.id}?rev=${r.body.rev}`);
   assert.deepEqual([cancelWoken.status, cancelWoken.body.code, cancelWoken.body.item?.status], [409, 'already_delivered', 'woken']);
+});
+
+test('a wake the human sent is a person\'s line in the session\'s account journal, as the directive was (D113)', async (t) => {
+  const f = resting();
+  const e = await towerEnv(t, [f], { config: { ...ON, pilot: { enabled: true } }, pilot: true });
+  const queued = (await e.api('POST', dirs(f.id), { text: '쉬기 전에 넣은 글' })).body;
+  const w = await e.ready(f);
+  const r = await e.api('POST', `${dirs(f.id)}/${queued.id}/wake`, { rev: queued.rev });
+  assert.equal(r.status, 200, r.text);
+  await w.poll;
+  const id = e.pilot.desk.partitions()[0].id;
+  assert.deepEqual(e.pilot.journals.get(id).recent().map((l) => [l.choice.action, l.trigger.ref, l.actor.label]), [['queue', queued.id, 'page'], ['wake', queued.id, 'page']]);
 });
 
 test('C19: a session with a stop armed is not woken — wake_not_ready, why stopping', async (t) => {

@@ -4,9 +4,12 @@
 // session. The waiter's three routes take no token, like every /hook route (D16): they can arm a waiter only for a
 // session the tower shows, under the desk's limits, and can only close a wait or ask for what the desk already decided
 // to hand over — never decide anything. What a wake hands over is the human's, sent from /api alone, after the same
-// reading of the session the composer's button is drawn from (src/core/wake.js wakeState: lesson 7).
+// reading of the session the composer's button is drawn from (src/core/wake.js wakeState: lesson 7). An item the human
+// wakes with is a person's line in the decision journal of the account the session is in (D113, noteHuman); a new item
+// sent by waking leaves its line in routes/desk.js.
 import { DeskError, ReadOnlyError, WAKE_HAND_MS } from '../../store/desk.js';
 import { HUMANS } from '../auth.js';
+import { noteHuman } from './pilot.js';
 
 const WAITER = /^[0-9a-f]{32}$/;
 const END_KEY = /^[0-9a-f]{16}$/;
@@ -164,6 +167,7 @@ export function routes() {
         if (seen.when !== 'now') throw new ctx.HttpError(400, 'only a "now" item can be sent by waking', { code: 'wake_when', item: seen });
         if (seen.status !== 'pending' && seen.status !== 'unconfirmed') throw new ctx.HttpError(409, `an item that is ${seen.status} cannot be sent by waking`, { code: 'not_pending', item: seen });
         const d = await handOver(ctx, id, { ack: body.ack === true, make: (ask) => act(ctx, () => ctx.desk.authorizeWake(id, did, { ack: ask, by: byOf(ctx), rev })) });
+        noteHuman(ctx, { sessionId: id, trigger: { kind: 'directive', ref: did }, action: 'wake', cls: 'reversible' });
         await ctx.changed(id);
         return { status: 200, body: d };
       },

@@ -2,10 +2,12 @@
 // session's next hook point that asks the tower — every one does while the tower runs, whatever the session's inbox
 // says — takes it and ends the turn. A restriction, like a directive: it runs while the tower can be reached beyond
 // loopback too. Whether the session has a point to stop at is read from the same words the page's button is drawn from
-// (web/js/delivery.js stopOf), so the button and these refusals never disagree.
+// (web/js/delivery.js stopOf), so the button and these refusals never disagree. A stop armed and one taken back are
+// each a person's line in the decision journal of the account the session is in (D113, noteHuman).
 import { DeskError, ReadOnlyError } from '../../store/desk.js';
 import { stopOf } from '../../../web/js/delivery.js';
 import { HUMANS } from '../auth.js';
+import { noteHuman } from './pilot.js';
 
 const byOf = (ctx) => ctx.actor?.label || ctx.actor?.kind || null;
 
@@ -55,6 +57,7 @@ export function routes() {
           if (err instanceof ReadOnlyError) throw new ctx.HttpError(403, err.message, { code: 'read_only' });
           throw err;
         }
+        noteHuman(ctx, { sessionId: id, trigger: { kind: 'stop', ref: ctx.desk.stopOf(id)?.id ?? null }, action: 'stop', cls: 'reversible' });
         // The index notes the stop (its marks, a rest it sees) and every view hears of it.
         await ctx.changed(id);
         return { status: made.created ? 201 : 200, body: { stop: ctx.desk.stopOf(id) } };
@@ -69,6 +72,7 @@ export function routes() {
           if (err.code === 'already_applied') throw new ctx.HttpError(409, err.message, { code: 'already_applied' });
           throw new ctx.HttpError(404, 'no such stop is armed: it ended, or it was taken back', { code: 'stop_unknown' });
         }
+        noteHuman(ctx, { sessionId: id, trigger: { kind: 'stop', ref: req.params.sid }, action: 'unstop', cls: 'reversible' });
         await ctx.changed(id);
         return { status: 200, body: { ok: true } };
       },
