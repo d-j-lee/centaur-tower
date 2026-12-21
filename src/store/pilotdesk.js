@@ -42,13 +42,13 @@ const KNOWN = Object.freeze(['v', 'root', 'name', 'declared', 'gauge', 'rev', 'a
 const EXTRA_MAX_BYTES = 4 * 1024;
 /**
  * A state.json larger than this is not read at all: no more than this much of it comes into memory, the account keeps
- * the rule of every start and shows nothing from disk. What this version writes there is some hundreds of bytes and the
- * directions' texts; a gauge that holds a thousand sessions below its level is still well under it, and so is a
- * direction at its longest (MAX_DIRECTION characters). Many long directions together can pass it: the next start then
- * reads none of the file, and diskProblems says so. points.json is read by the same limit: what this version writes
- * there is POINT_DAYS days of a few counts.
+ * the rule of every start and shows nothing from disk. The desk never writes a file it would not read: a direction
+ * whose save would make the file larger is refused (state_full), and any other write that would is not made (persist).
+ * What this version writes there is some hundreds of bytes and the directions' texts: some twenty directions at their
+ * longest (MAX_DIRECTION characters of three bytes each). points.json is read by the same limit: what this version
+ * writes there is POINT_DAYS days of a few counts.
  */
-const STATE_MAX_BYTES = 64 * 1024;
+export const STATE_MAX_BYTES = 256 * 1024;
 /** An account's name: at most this many characters. */
 const NAME_MAX = 40;
 /** The version of points.json's shape. */
@@ -66,7 +66,7 @@ const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u206
 /** What the desk refuses, by a code the routes turn into an answer. */
 export class PilotError extends Error {
   /**
-   * @param {'unknown_partition'|'stale'|'bad_gauge'|'level_locked'|'bad_partition_kind'|'bad_partition_name'|'nothing_to_confirm'|'direction_not_shown'} code
+   * @param {'unknown_partition'|'stale'|'bad_gauge'|'level_locked'|'bad_partition_kind'|'bad_partition_name'|'nothing_to_confirm'|'direction_not_shown'|'state_full'} code
    * @param {string} [message]
    */
   constructor(code, message = code) {
@@ -179,6 +179,17 @@ function keptDir(d, project) {
   const kept = { text: d.text, rev: d.rev, source: d.source, at: d.at, by: d.by, appliedAt: d.appliedAt };
   return project ? { ...kept, name: d.name } : kept;
 }
+
+/**
+ * What persist writes for an account as JSON: what the desk holds, its directions (`dirs`, the account's own unless
+ * given) as a file keeps them, and the fields this version does not know as they were read.
+ */
+function stateOf(p, at, dirs = p.dirs) {
+  return { v: STATE_V, root: p.root, name: p.name, declared: p.declared, gauge: p.gauge, rev: p.rev, at, directions: dirsOut(dirs, keptDir), ...p.extra };
+}
+
+/** How many bytes a value takes in a file as JSON: State#writePilot writes JSON.stringify's text as UTF-8. */
+const bytesOf = (value) => Buffer.byteLength(JSON.stringify(value));
 
 /** Restart facts (restartFacts's) as the desk hands them out: a copy at every depth. */
 function copyFacts(f) {
@@ -328,7 +339,8 @@ export class PilotDesk {
   /**
    * Writes an account's state.json where the desk may (writable): what it holds — its directions as a file keeps them,
    * without this run's flags, read back shown and not in effect — and the fields it does not know as they were read. A
-   * failure stands in the state's write health; nothing is thrown.
+   * file larger than a start reads (STATE_MAX_BYTES) is not written: the one there stays, and the next write that fits
+   * carries what changed. A failure, that one too, stands in the state's write health; nothing is thrown.
    * @param {string} id
    */
   persist(id) {
@@ -336,9 +348,10 @@ export class PilotDesk {
     if (!p || !writable(this)) return;
     const what = `pilot/${id}/state.json`;
     try {
-      this.state.writePilot(id, 'state', {
-        v: STATE_V, root: p.root, name: p.name, declared: p.declared, gauge: p.gauge, rev: p.rev, at: this.clock(), directions: dirsOut(p.dirs, keptDir), ...p.extra,
-      });
+      const file = stateOf(p, this.clock());
+      const bytes = bytesOf(file);
+      if (bytes > STATE_MAX_BYTES) throw new Error(`it would be ${bytes} bytes, more than the ${STATE_MAX_BYTES} a start reads: the file there is left as it was`);
+      this.state.writePilot(id, 'state', file);
       this.state.noteWrite(what);
     } catch (err) {
       this.state.noteWrite(what, err);
@@ -527,10 +540,12 @@ export class PilotDesk {
 
   /**
    * A person's direction for an account: the whole account's (`scope` 'all'), or the project's whose key is `key`
-   * (projectKey). Refused, in this order: an account it does not have, and a revision that is not the scope's now (0
-   * where it has none). It is the scope's next revision and leads from now on; a project's keeps the name it had where
-   * none is given. The account's revision stays — a direction makes no sheet of its level or declaration stale — and the
-   * saves of this run go up by one. What a scope, a key or a text may be is the route's to check (D31).
+   * (projectKey). Refused, in this order: an account it does not have, a revision that is not the scope's now (0 where
+   * it has none), and a save that would make the account's state.json larger than a start reads (STATE_MAX_BYTES,
+   * `state_full`: measured on what persist would write, whether or not it writes now) — a refusal changes nothing. It is
+   * the scope's next revision and leads from now on; a project's keeps the name it had where none is given. The
+   * account's revision stays — a direction makes no sheet of its level or declaration stale — and the saves of this run
+   * go up by one. What a scope, a key or a text may be is the route's to check (D31).
    * @param {string} id
    * @param {{scope:string, key?:string|null, name?:string|null, text:string, rev:number, by?:string|null, source?:'typed'|'applied'}} o
    */
@@ -540,12 +555,17 @@ export class PilotDesk {
     const now = was?.rev ?? 0;
     if (rev !== now) throw new PilotError('stale', `this direction of account ${p.id} is at revision ${now}, not ${typeof rev === 'number' ? rev : typeof rev}`);
     const at = this.clock();
-    const dir = { text, rev: now + 1, source, at, by, appliedAt: source === 'applied' ? at : null, confirmed: true, fromDisk: false };
-    if (scope === 'all') p.dirs.all = dir;
-    else p.dirs.projects.set(key, { ...dir, name: name ?? was?.name ?? null });
+    const made = { text, rev: now + 1, source, at, by, appliedAt: source === 'applied' ? at : null, confirmed: true, fromDisk: false };
+    const dir = scope === 'all' ? made : { ...made, name: name ?? was?.name ?? null };
+    const dirs = scope === 'all' ? { all: dir, projects: p.dirs.projects } : { all: p.dirs.all, projects: new Map(p.dirs.projects).set(key, dir) };
+    const bytes = bytesOf(stateOf(p, at, dirs));
+    if (bytes > STATE_MAX_BYTES) {
+      throw new PilotError('state_full', `account ${p.id}'s state.json would be ${bytes} bytes with this direction, more than the ${STATE_MAX_BYTES} a start reads: shorten some directions`);
+    }
+    p.dirs = dirs;
     p.saves += 1;
     this.persist(id);
-    return { ...(scope === 'all' ? p.dirs.all : p.dirs.projects.get(key)) };
+    return { ...dir };
   }
 
   /**

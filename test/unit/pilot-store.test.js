@@ -7,7 +7,7 @@ import path from 'node:path';
 import { tmpDir, T0 } from '../helpers.js';
 import { State, DEFAULT_CONFIG, ACCOUNT_ID } from '../../src/store/state.js';
 import { standing } from '../../src/core/pilot/status.js';
-import { PilotDesk, PilotError, openPilot } from '../../src/store/pilotdesk.js';
+import { PilotDesk, PilotError, STATE_MAX_BYTES, openPilot } from '../../src/store/pilotdesk.js';
 import { PilotJournal } from '../../src/store/pilotjournal.js';
 import { PARTITION_ID, partitionId, declarationFacts } from '../../src/core/partition.js';
 import { restartGauge, offGauge, selfLowering } from '../../src/core/pilot/gauge.js';
@@ -671,7 +671,7 @@ test('pilotdesk: the fields of state.json this version does not know are carried
   assert.deepEqual(over.d.diskProblems(), [{ partition: id, why: 'extra', keys: 2, bytes: Buffer.byteLength(JSON.stringify({ pad: 'a'.repeat(4087), later: { field: '뒤 조각의 필드' } })) }]);
 });
 
-test('pilotdesk: a state.json larger than 64 KiB is not read — no more than 64 KiB of it comes into memory, the account keeps the restart rule and shows nothing of it, diskProblems says so, and the tower writes it over with its own small file', (t) => {
+test(`pilotdesk: a state.json larger than ${STATE_MAX_BYTES / 1024} KiB is not read — no more than ${STATE_MAX_BYTES / 1024} KiB of it comes into memory, the account keeps the restart rule and shows nothing of it, diskProblems says so, and the tower writes it over with its own small file`, (t) => {
   const { state, root, id, make } = desk();
   const file = path.join(state.pilotDir(id), 'state.json');
   // A file of exactly `bytes` bytes: the declaration from disk, and a pad that makes up the rest.
@@ -679,9 +679,9 @@ test('pilotdesk: a state.json larger than 64 KiB is not read — no more than 64
   const padOf = (bytes) => bytes - Buffer.byteLength(head);
   const sized = (bytes) => `${head.slice(0, -2)}${'a'.repeat(padOf(bytes))}"}`;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, sized(64 * 1024));
-  assert.equal(fs.statSync(file).size, 64 * 1024);
-  assert.deepEqual([make().partitions()[0].declared, make().diskProblems()], ['personal', [{ partition: id, why: 'extra', keys: 1, bytes: padOf(64 * 1024) + 10 }]], 'at 64 KiB it is read (its pad is past what is kept)');
+  fs.writeFileSync(file, sized(STATE_MAX_BYTES));
+  assert.equal(fs.statSync(file).size, STATE_MAX_BYTES);
+  assert.deepEqual([make().partitions()[0].declared, make().diskProblems()], ['personal', [{ partition: id, why: 'extra', keys: 1, bytes: padOf(STATE_MAX_BYTES) + 10 }]], 'at the limit it is read (its pad is past what is kept)');
   fs.writeFileSync(file, sized(1024 * 1024));
   let read = 0;
   const realSync = fs.readSync;
@@ -690,9 +690,9 @@ test('pilotdesk: a state.json larger than 64 KiB is not read — no more than 64
   t.mock.method(fs, 'readFileSync', (...a) => { const b = realFile(...a); if (typeof a[0] === 'number') read += b.length; return b; });
   const d = make();
   t.mock.restoreAll();
-  assert.ok(read <= 64 * 1024, `read ${read} bytes of a file of a megabyte`);
+  assert.ok(read <= STATE_MAX_BYTES, `read ${read} bytes of a file of a megabyte`);
   assert.deepEqual(d.partitions(), [{ id, root, name: null, kind: 'work', declared: null, confirmed: false, fromDisk: false, rev: 1, diskCheck: null }]);
-  assert.deepEqual([d.gauge(id), d.diskProblems()], [restartGauge(T0), [{ partition: id, why: 'too_big', bytes: 64 * 1024 }]]);
+  assert.deepEqual([d.gauge(id), d.diskProblems()], [restartGauge(T0), [{ partition: id, why: 'too_big', bytes: STATE_MAX_BYTES }]]);
   d.takeOwnership();
   assert.ok(fs.statSync(file).size < 1024, `written over: ${fs.statSync(file).size} bytes`);
   assert.deepEqual(Object.keys(state.readPilot(id, 'state')).sort(), ['at', 'declared', 'directions', 'gauge', 'name', 'rev', 'root', 'v']);

@@ -13,7 +13,7 @@ import { createTower } from '../../src/server/http.js';
 import { Index } from '../../src/store/index.js';
 import { Desk } from '../../src/store/desk.js';
 import { State } from '../../src/store/state.js';
-import { PilotDesk } from '../../src/store/pilotdesk.js';
+import { PilotDesk, STATE_MAX_BYTES } from '../../src/store/pilotdesk.js';
 import { PilotJournal, utf16Hash, JOURNAL_MAX_BYTES } from '../../src/store/pilotjournal.js';
 import { partitionId } from '../../src/core/partition.js';
 import { lineBody, sealLine } from '../../src/core/pilot/record.js';
@@ -172,7 +172,7 @@ test('tower: the start line says, one line each, an account whose state.json was
     const state = new State(home);
     state.writePilot(id, 'state', { v: 1, root, name: '개인', declared: 'personal', pad: 'a'.repeat(5000) });
     fs.mkdirSync(state.pilotDir(otherId), { recursive: true });
-    fs.writeFileSync(path.join(state.pilotDir(otherId), 'state.json'), JSON.stringify({ v: 1, declared: 'personal', pad: 'a'.repeat(100_000) }));
+    fs.writeFileSync(path.join(state.pilotDir(otherId), 'state.json'), JSON.stringify({ v: 1, declared: 'personal', pad: 'a'.repeat(STATE_MAX_BYTES + 40_000) }));
   } });
   const told = () => b.logged.filter((l) => l.includes('state.json'));
   const beats = count(t, b.app.state, 'writeTower');
@@ -183,7 +183,7 @@ test('tower: the start line says, one line each, an account whose state.json was
   const lines = told();
   assert.equal(lines.length, 2, lines.join('\n'));
   assert.ok(lines.some((l) => l.includes(`pilot/${b.id}/state.json`) && l.includes('dropped')), lines.join('\n'));
-  assert.ok(lines.some((l) => l.includes(`pilot/${otherId}/state.json`) && l.includes('64 KiB')), lines.join('\n'));
+  assert.ok(lines.some((l) => l.includes(`pilot/${otherId}/state.json`) && l.includes(`${STATE_MAX_BYTES / 1024} KiB`)), lines.join('\n'));
 });
 
 test('tower: the start line names two config folders whose ids met and a root that is no folder, one line each, next to each other (D112)', async (t) => {

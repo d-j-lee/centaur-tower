@@ -107,6 +107,7 @@ export const ko = {
   'err.code.bad_partition_name': '칸의 이름은 40자까지 씁니다. 제어 문자와 폭 없는 문자(이모지 사이를 잇는 문자 같은 것)는 넣을 수 없습니다.',
   'err.code.nothing_to_confirm': '지난 실행에서 읽은 선언이 없어 확인할 것이 없습니다.',
   'err.code.direction_not_shown': '방향은 글 전체가 화면에 보인 뒤에만 다시 켤 수 있습니다.',
+  'err.code.state_full': '이 칸의 방향이 가득 찼습니다. 방향 몇 개를 줄인 뒤 다시 저장하세요.',
 };
 
 export const en = {
@@ -210,4 +211,5 @@ export const en = {
   'err.code.bad_partition_name': 'An account\'s name is at most 40 characters, with no control characters and no zero-width characters (such as the joiner inside some emoji).',
   'err.code.nothing_to_confirm': 'There is no declaration from an earlier run to confirm.',
   'err.code.direction_not_shown': 'A direction can lead again only once its whole text has been on screen.',
+  'err.code.state_full': 'This account\'s directions are full. Shorten some of them, then save again.',
 };
