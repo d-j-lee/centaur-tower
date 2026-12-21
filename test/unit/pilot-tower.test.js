@@ -129,16 +129,19 @@ test('tower: a line appended from outside while the tower runs is caught at a be
   assert.deepEqual(fs.readFileSync(file, 'utf8').trim().split('\n').map((x) => JSON.parse(x).seq), [1, 2], 'and no line follows one the tower did not write');
 });
 
-test('tower: a journal whose break is in a file moved aside raises journal_chain naming that file, and the console names it too (D113)', async (t) => {
+test('tower: the files moved aside are checked after the tower listens — a break in one raises journal_chain naming that file then, the console names it, and the account goes to AP 0 (D113)', async (t) => {
   const b = await tower(t, { policy: ON, before: ({ home, id }) => {
     const j = new PilotJournal({ state: new State(home), partition: id, clock: () => T0, maxBytes: 1500 });
     for (let i = 0; i < 6; i += 1) j.append(line(id, 'deny'));
     fs.rmSync(path.join(new State(home).pilotDir(id), 'journal-1.jsonl'));
   } });
-  const chain = b.app.auth.alarms().filter((a) => a.what === 'journal_chain');
-  assert.deepEqual(chain.map((a) => [a.partition, a.line, a.why, a.file]), [[b.id, 1, 'missing', 'journal-3.jsonl']]);
+  const chain = () => b.app.auth.alarms().filter((a) => a.what === 'journal_chain');
+  await soon(() => chain().length > 0);
+  assert.deepEqual(chain().map((a) => [a.partition, a.line, a.why, a.file]), [[b.id, 1, 'missing', 'journal-3.jsonl']]);
   const said = b.logged.filter((l) => l.includes('decision journal'));
   assert.ok(said.length === 1 && said[0].includes('journal-3.jsonl') && said[0].includes('line 1'), b.logged.join('\n'));
+  const part = (await b.health()).pilot.parts[0];
+  assert.deepEqual([part.level, part.why, part.by, part.brokenAt, part.brokenWhy, part.brokenFile], [0, 'chain', 'tower', 1, 'missing', 'journal-3.jsonl']);
 });
 
 test('tower: with pilot.enabled off a broken journal raises nothing — no alarm beside a health that says off; turned on, the next beat raises it once (D113)', async (t) => {
@@ -314,4 +317,54 @@ test('page: in [결정] a line at or after where the journal broke is marked —
   const line = (seq) => ({ seq });
   assert.deepEqual([4, 5, 6].map((seq) => unvouched(line(seq), { brokenAt: 5 })), [false, true, true]);
   assert.deepEqual([unvouched(line(1), { brokenAt: 0 }), unvouched(line(3), { brokenAt: null }), unvouched(line(3), null), unvouched({}, { brokenAt: 1 })], [true, false, false, false]);
+});
+
+test('page: [더 보기] goes on from the seq the tower gave (next) — a page that brought no line still moves on — and the newest page read again keeps the cursor of the pages below it', async () => {
+  await pageAlarms();
+  const { olderOnto, newestOnto, nextBefore } = await import('../../web/js/timeline.js');
+  const shown = { partition: 'a', lines: [{ seq: 10 }, { seq: 9 }], more: true, next: 9 };
+  assert.equal(nextBefore(shown), 9);
+  const empty = olderOnto(shown, { partition: 'a', lines: [], more: true, next: 4 }, 9);
+  assert.deepEqual([empty.lines.map((l) => l.seq), empty.more, nextBefore(empty)], [[10, 9], true, 4], 'nothing new, and on from 4 next time');
+  const end = olderOnto(empty, { partition: 'a', lines: [{ seq: 2 }, { seq: 1 }], more: false, next: null }, 4);
+  assert.deepEqual([end.lines.map((l) => l.seq), end.more], [[10, 9, 2, 1], false]);
+  assert.equal(olderOnto(empty, { partition: 'a', lines: [{ seq: 3 }], more: false, next: null }, 9), empty, 'an answer for a cursor no longer the one shown is not taken');
+  assert.equal(nextBefore({ partition: 'a', lines: [{ seq: 5 }], more: true }), 5, 'with no cursor given, the oldest line shown');
+  const merged = newestOnto(empty, { partition: 'a', lines: [{ seq: 11 }, { seq: 10 }], more: true, next: 10 });
+  assert.deepEqual([merged.lines.map((l) => l.seq), merged.more, nextBefore(merged)], [[11, 10, 9], true, 4]);
+});
+
+test('page: for every kind of break the alarm the stream brings and the banner the health draws are the same break — line, why and file — so closing one closes the other and both say the same words (D113)', async (t) => {
+  const { alarmWords } = await pageAlarms();
+  const { journalBanners, journalBreak } = await import('../../web/js/pilot.js');
+  const rolledJournal = (gone) => ({ home, id }) => {
+    const j = new PilotJournal({ state: new State(home), partition: id, clock: () => T0, maxBytes: 1500 });
+    for (let i = 0; i < 6; i += 1) j.append(line(id, 'deny'));
+    fs.rmSync(path.join(new State(home).pilotDir(id), gone));
+  };
+  const outside = async (b) => {
+    const last = b.app.pilot.journals.get(b.id).append(line(b.id, 'deny'));
+    fs.appendFileSync(path.join(b.home, 'pilot', b.id, 'journal.jsonl'), `${JSON.stringify(sealLine(line(b.id, 'allow'), { seq: last.seq + 1, prev: last.h, at: T0, hash: utf16Hash }))}\n`);
+  };
+  const cases = [
+    ['a line changed in the current file', { before: breakJournal }, ['hash', null]],
+    ['a journal that cannot be read', { before: unreadableJournal }, ['unreadable', null]],
+    ['the newest file moved aside gone', { before: rolledJournal('journal-3.jsonl') }, ['missing', null]],
+    ['an older file moved aside gone', { before: rolledJournal('journal-1.jsonl') }, ['missing', 'journal-3.jsonl']],
+    ['lines appended from outside while it runs', { after: outside, heartbeatMs: 40 }, ['outside', null]],
+  ];
+  for (const [what, { before = () => {}, after = null, heartbeatMs }, [why, file]] of cases) {
+    const b = await tower(t, { policy: ON, before, ...(heartbeatMs ? { heartbeatMs } : {}) });
+    if (after) await after(b);
+    const chain = () => b.app.auth.alarms().filter((a) => a.what === 'journal_chain');
+    await soon(() => chain().length > 0);
+    const [alarm] = chain();
+    const health = (await b.health()).pilot;
+    const [banner] = journalBanners([], health, new Set());
+    assert.deepEqual([alarm.why, alarm.file], [why, file], what);
+    assert.deepEqual([banner.line, banner.why, banner.file ?? null], [alarm.line, alarm.why, alarm.file], `${what}: the health's break is the alarm's`);
+    assert.equal(journalBreak(banner), journalBreak(alarm), `${what}: one key`);
+    assert.deepEqual(journalBanners([], health, new Set([journalBreak(alarm)])), [], `${what}: the alarm closed, the health brings no banner back`);
+    assert.equal(alarmWords(banner), alarmWords(alarm), `${what}: the same words`);
+  }
 });

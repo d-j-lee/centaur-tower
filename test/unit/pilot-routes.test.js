@@ -263,6 +263,25 @@ test('autopilot: the journal route pages on into the files moved aside — [더 
   assert.deepEqual(seen, Array.from({ length: 14 }, (_, i) => 14 - i));
 });
 
+test('autopilot: a request reads at most three files moved aside — the answer says there is more and the seq to go on from (next), so [더 보기] goes on to the first line', async (t) => {
+  const first = await boot(t);
+  const j = new PilotJournal({ state: first.state, partition: first.partition, clock: () => first.clock.t, maxBytes: 1500 });
+  j.append(lineBody({ kind: 'gauge', partition: first.partition, actor: { kind: 'human', label: 'page' }, trigger: { kind: 'gauge' }, choice: { action: 'off', params: {} } }));
+  for (let i = 0; i < 40; i += 1) j.append(lineBody({ kind: 'gauge', partition: first.partition, actor: { kind: 'tower' }, choice: { action: 'lower', params: {} } }));
+  const b = await boot(t, { home: first.state.home, root: first.root });
+  const get = async (q) => (await b.call('page', 'GET', `/api/autopilot/journal?partition=${b.partition}&who=human${q}`)).body;
+  const top = await get('');
+  assert.deepEqual([top.lines, top.more, Number.isInteger(top.next)], [[], true, true]);
+  const seen = [];
+  for (let before = top.next; ;) {
+    const p = await get(`&before=${before}`);
+    seen.push(...p.lines.map((l) => l.seq));
+    if (!p.more) break;
+    before = p.next;
+  }
+  assert.deepEqual(seen, [1]);
+});
+
 test('autopilot: every code the desk refuses with is a coded refusal of the routes, worded for the page (CLAUDE.md rule 10)', () => {
   const desk = fs.readFileSync(path.join(HERE, '..', '..', 'src', 'store', 'pilotdesk.js'), 'utf8');
   const routes = fs.readFileSync(path.join(HERE, '..', '..', 'src', 'server', 'routes', 'pilot.js'), 'utf8');

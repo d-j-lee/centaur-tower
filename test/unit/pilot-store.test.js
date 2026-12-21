@@ -371,6 +371,30 @@ test('openPilot: a journal changed from outside while the tower runs puts its ac
   assert.deepEqual([part.brokenAt, part.brokenWhy], [2, 'outside']);
 });
 
+test('openPilot: opening reads no file moved aside but the end of the newest — the rest are checked by checkMoved, after, and a break found there lowers the account and is told with its file', async (t) => {
+  const { state, root, id } = desk();
+  const j = new PilotJournal({ state, partition: id, clock: () => T0, maxBytes: 1500 });
+  for (let i = 0; i < 10; i += 1) j.append(approvalLine(id, i === 2 ? 'allow' : 'deny'));
+  const dir = state.pilotDir(id);
+  const f = path.join(dir, 'journal-3.jsonl');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('"action":"allow"', '"action":"deny"'));
+  const newest = fs.readdirSync(dir).filter((n) => /^journal-\d+\.jsonl$/.test(n)).sort((a, b) => Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0])).at(-1);
+  const opened = new Map();
+  const realOpen = fs.openSync;
+  const opens = t.mock.method(fs, 'openSync', (...a) => { const fd = realOpen(...a); opened.set(fd, path.basename(String(a[0]))); return fd; });
+  const told = [];
+  const o = openPilot({ state, roots: [root], clock: () => T0, policy: ON, onBroken: (b) => told.push(b) });
+  const touched = opens.mock.calls.map((c) => path.basename(String(c.arguments[0]))).filter((n) => /^journal-\d+\.jsonl$/.test(n));
+  opens.mock.restore();
+  assert.deepEqual([o.broken, touched], [[], [newest]], 'at opening: the newest file\'s end, and nothing else of them');
+  assert.equal(o.desk.gauge(id).why, 'restart');
+  await o.checkMoved();
+  assert.deepEqual(told, [{ partition: id, line: 3, why: 'hash', file: 'journal-3.jsonl' }]);
+  assert.deepEqual([o.desk.gauge(id).level, o.desk.gauge(id).why], [0, 'chain']);
+  const part = o.desk.status({ journals: o.journals, now: T0 }).parts[0];
+  assert.deepEqual([part.brokenAt, part.brokenWhy, part.brokenFile], [3, 'hash', 'journal-3.jsonl']);
+});
+
 test('openPilot: reading makes no pilot folder — the desk, its status and the journals read, and only a write makes one', () => {
   const { state, root } = desk();
   const { desk: d, journals } = openPilot({ state, roots: [root], clock: () => T0, policy: ON });

@@ -162,8 +162,8 @@ export function alarmText(a) {
   if (a?.what === 'journal_chain') {
     const partition = typeof a.partition === 'string' ? a.partition : '?';
     if (a.why === 'outside') return t('auth.alarm.journal_outside', { partition, line: fact(a.line) });
-    if (a.why === 'unreadable') return t('auth.alarm.journal_unreadable', { partition });
     if (typeof a.file === 'string' && a.file !== '') return t('auth.alarm.journal_moved', { partition, line: fact(a.line), file: a.file });
+    if (a.why === 'unreadable') return t('auth.alarm.journal_unreadable', { partition });
     return t('auth.alarm.journal_chain', { partition, line: fact(a.line) });
   }
   if (!Object.hasOwn(ANSWER_ALARM, a?.what ?? '')) return String(a?.what ?? 'alarm');

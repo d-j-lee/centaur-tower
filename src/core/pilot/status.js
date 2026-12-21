@@ -20,12 +20,14 @@ const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
  * line its chain broke at and why it broke there (`brokenWhy`: 'unreadable' for a journal that could not be read, which
  * broke before its first line, 0; 'outside' for lines found while the tower ran that it did not write, from that line
  * on; else 'parse', 'seq', 'prev', 'hash' or 'missing', the last for lines gone before a file's first line, with a file
- * moved aside). `levels` are the accounts' levels in their order, each once; with no account, AP 0.
+ * moved aside) — and, where the break is in a file moved aside, that file's name (`brokenFile`, else null). `levels`
+ * are the accounts' levels in their order, each once; with no account, AP 0.
  * @param {{enabled:boolean, partitions?:object[], gauges?:Record<string, object>, heads?:Record<string, {seq:number, h:string}>,
- *   broken?:Record<string, number>, brokenWhy?:Record<string, string>, now:number}} input on only when `enabled` is `true`
+ *   broken?:Record<string, number>, brokenWhy?:Record<string, string>, brokenFile?:Record<string, string>, now:number}} input
+ *   on only when `enabled` is `true`
  * @returns {{enabled:boolean, at:number, parts:object[], levels:number[]}}
  */
-export function pilotStatus({ enabled, partitions = [], gauges = {}, heads = {}, broken = {}, brokenWhy = {}, now }) {
+export function pilotStatus({ enabled, partitions = [], gauges = {}, heads = {}, broken = {}, brokenWhy = {}, brokenFile = {}, now }) {
   if (enabled !== true) return { enabled: false, at: now, parts: [], levels: [] };
   if (typeof now !== 'number' || !Number.isFinite(now)) throw new TypeError('pilotStatus needs now: the time is the caller\'s to give');
   const parts = partitions.map((p) => {
@@ -42,6 +44,7 @@ export function pilotStatus({ enabled, partitions = [], gauges = {}, heads = {},
       head8: typeof h === 'string' ? h.slice(0, 8) : null,
       brokenAt: own(broken, p.id) ?? null,
       brokenWhy: own(brokenWhy, p.id) ?? null,
+      brokenFile: own(brokenFile, p.id) ?? null,
     };
   });
   const levels = parts.length > 0 ? [...new Set(parts.map((p) => p.level))] : [0];

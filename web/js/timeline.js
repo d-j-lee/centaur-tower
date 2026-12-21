@@ -141,7 +141,8 @@ export function decisionLine(line, sessions = []) {
 
 /**
  * A newest page of an account's journal read again, onto what was shown: the pages read further back with [더 보기] stay
- * below it where it reaches them — by seq, no line twice and none missing —, and so does where they end. Past a gap
+ * below it where it reaches them — by seq, no line twice and none missing —, and so do where they end and where they go
+ * on from (next). Past a gap
  * (more new lines than a page holds), for another account, or where the journal fits the page, the newest page alone.
  * The band is the newest page's.
  * @param {{partition:string, lines:object[], more:boolean}|null} shown @param {{partition:string, lines:object[], more:boolean}} page
@@ -150,7 +151,7 @@ export function newestOnto(shown, page) {
   if (!shown || shown.partition !== page?.partition || !page.more || !page.lines?.length || !shown.lines?.length) return page;
   const oldest = page.lines.at(-1).seq;
   if (!(oldest <= shown.lines[0].seq + 1)) return page;
-  return { ...page, lines: [...page.lines, ...shown.lines.filter((l) => l.seq < oldest)], more: shown.more };
+  return { ...page, lines: [...page.lines, ...shown.lines.filter((l) => l.seq < oldest)], more: shown.more, next: shown.next ?? null };
 }
 
 /**
@@ -177,14 +178,27 @@ export function emptyNote(lines, rows) {
 }
 
 /**
- * A page read further back from the line whose seq is `after`, onto what was shown — only while that line is still the
- * oldest shown, of the same account: otherwise what was shown, as it is. The band stays the newest page's.
- * @param {{partition:string, lines:object[], more:boolean}|null} shown @param {{partition:string, lines:object[], more:boolean}} page
+ * A page read further back from `after`, onto what was shown — only while `after` is still where what was shown goes
+ * on from (nextBefore), of the same account: otherwise what was shown, as it is. The band stays the newest page's; the
+ * page's `next` is where the one after it goes on from.
+ * @param {{partition:string, lines:object[], more:boolean, next?:number|null}|null} shown
+ * @param {{partition:string, lines:object[], more:boolean, next?:number|null}} page
  * @param {number} after
  */
 export function olderOnto(shown, page, after) {
-  if (!shown || shown.partition !== page?.partition || shown.lines?.at(-1)?.seq !== after) return shown;
-  return { ...shown, lines: [...shown.lines, ...page.lines], more: page.more };
+  if (!shown || shown.partition !== page?.partition || nextBefore(shown) !== after) return shown;
+  return { ...shown, lines: [...shown.lines, ...page.lines], more: page.more, next: page.next ?? null };
+}
+
+/**
+ * The `before` [더 보기] asks with: where the tower said the next page goes on from (`next` — below the files moved
+ * aside it read, where a page that reads only a few of them brought few lines or none), else the oldest line shown.
+ * @param {{lines?:object[], next?:number|null}|null} shown @returns {number|null}
+ */
+export function nextBefore(shown) {
+  if (Number.isInteger(shown?.next)) return shown.next;
+  const seq = shown?.lines?.at(-1)?.seq;
+  return Number.isInteger(seq) ? seq : null;
 }
 
 /**
@@ -269,14 +283,14 @@ export function Decisions({ status, sessions = [], hours = 24, onRefused = null 
   // Named by the hours this tally was read for: a range just picked names the band once its own tally has come.
   const band = decisionBand(shown?.tally ?? null, shown?.hours);
   const note = emptyNote(lines, rows);
-  // Reads on from the oldest line shown (olderOnto).
+  // Reads on from where what is shown goes on from: the tower's next, else the oldest line shown (nextBefore, olderOnto).
   const more = async () => {
-    const last = lines.at(-1);
-    if (!last || busy) return;
+    const after = nextBefore(shown);
+    if (after === null || busy) return;
     setBusy(true);
     try {
-      const d = await api.autopilotJournal({ partition: pid, hours, before: last.seq });
-      setRead((r) => olderOnto(r, d, last.seq));
+      const d = await api.autopilotJournal({ partition: pid, hours, before: after });
+      setRead((r) => olderOnto(r, d, after));
       setError('');
     } catch (e) { setError(t('tl.err', { why: explain(e) })); onRefused?.(e); } finally { setBusy(false); }
   };

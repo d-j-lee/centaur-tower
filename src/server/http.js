@@ -296,8 +296,8 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     // D113: a journal that could not be read broke before its first line, so it is told by that, not by a line. Lines
     // found while the tower ran that it did not write are told as such, and a break in a file moved aside names the file.
     if (a.what === 'journal_chain' && a.why === 'outside') return `! the decision journal of account ${a.partition || '?'} holds lines not written by this tower, from line ${a.line ?? '?'} on, found while it ran: that account is at AP 0. Something else wrote to it; no line is written to it until the tower starts again`;
-    if (a.what === 'journal_chain' && a.why === 'unreadable') return `! the decision journal of account ${a.partition || '?'}${a.file ? ` (its file ${a.file})` : ''} could not be read: that account is at AP 0. No line is written to it until the tower starts again and can read it`;
-    if (a.what === 'journal_chain' && a.file) return `! the decision journal of account ${a.partition || '?'} breaks at line ${a.line ?? '?'} (${a.file}, a file moved aside): that account is at AP 0. Someone may have changed or removed a file moved aside while no tower ran`;
+    if (a.what === 'journal_chain' && a.file) return `! the decision journal of account ${a.partition || '?'} breaks at line ${a.line ?? '?'} (${a.file}, a file moved aside${a.why === 'unreadable' ? ', which could not be read' : ''}): that account is at AP 0. Someone may have changed or removed a file moved aside while no tower ran`;
+    if (a.what === 'journal_chain' && a.why === 'unreadable') return `! the decision journal of account ${a.partition || '?'} could not be read: that account is at AP 0. No line is written to it until the tower starts again and can read it`;
     if (a.what === 'journal_chain') return `! the decision journal of account ${a.partition || '?'} breaks at line ${a.line ?? '?'}: that account is at AP 0. Someone may have rewritten it while no tower ran; the lines after it go on from its last line as written`;
     return `! ${a.what}`;
   };

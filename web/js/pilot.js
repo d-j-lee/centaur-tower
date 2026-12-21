@@ -106,7 +106,8 @@ export function journalBreak(a) {
 /**
  * The page's alarm banners with a broken journal's (D113) from the health as well as from the stream: an alarm raised as
  * the tower starts goes out before any page is there to hear it, so the page says each account whose journal the health
- * says broke — or could not be read, broken at 0 — as the alarm would (`journal_chain`, its account, line and why),
+ * says broke — or could not be read, broken at 0 — as the alarm would (`journal_chain`, its account, line and why, and
+ * the file moved aside the break is in, if it is in one: the same break the stream would say, closed by the same key),
  * where the stream brought no banner for that account. One banner per account, outside the others' cap, as the stream's
  * (web/js/clients.js heardAlarm); none for a break the person closed in this page (`closed`, of journalBreak), whether the
  * health says it again or the stream does. Off, the health brings none (and alarmsShown puts the stream's away).
@@ -118,7 +119,8 @@ export function journalBanners(list, status, closed = new Set()) {
   if (status?.enabled !== true || !Array.isArray(status.parts)) return kept;
   const told = new Set(kept.filter((a) => a?.what === 'journal_chain').map((a) => a.partition));
   const broken = status.parts.filter((p) => typeof p?.id === 'string' && Number.isInteger(p.brokenAt) && !told.has(p.id))
-    .map((p) => ({ what: 'journal_chain', partition: p.id, line: p.brokenAt, why: typeof p.brokenWhy === 'string' ? p.brokenWhy : null, key: `journal_chain:${p.id}:health` }))
+    .map((p) => ({ what: 'journal_chain', partition: p.id, line: p.brokenAt, why: typeof p.brokenWhy === 'string' ? p.brokenWhy : null,
+      ...(typeof p.brokenFile === 'string' ? { file: p.brokenFile } : {}), key: `journal_chain:${p.id}:health` }))
     .filter((a) => !closed.has(journalBreak(a)));
   return broken.length > 0 ? [...kept, ...broken] : kept;
 }

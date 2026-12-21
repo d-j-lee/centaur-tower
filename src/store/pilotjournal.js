@@ -7,12 +7,15 @@
 // the chain goes on in a new file whose first line points at the last line of the old one. No file moved aside is
 // deleted or written over (how long they are kept is S75's question).
 //
-// The check runs once, before anything else is read or written: every file moved aside, oldest first and a piece at a
-// time (no line of theirs is held), then the whole current file, one chain from seq 1 and 64 zeros across them all. A
-// file gone shows as the next skipping ahead (`missing`). A break stands for as long as this store does (brokenAt); the
-// next line follows the last line as written, broken or not, on a line of its own. When a file could not be read at the
-// check, no line is written in this run, even once it reads: its chain was not checked, and a line after it would
-// vouch for it. The next start checks it again.
+// The check runs once, before anything else is read or written, and reads no more than the start must: the whole
+// current file, going on from the last line that reads at the end of the newest file moved aside. The files moved aside
+// are checked after the tower listens (checkMoved): oldest first, one at a time with a turn of the event loop between
+// them, a piece at a time with no line of theirs held, one chain from seq 1 and 64 zeros on into the current file's
+// first line; a break found there is told then, so the start never waits on how many files are kept. A file gone shows
+// as the next skipping ahead (`missing`). A break stands for as long as this store does (brokenAt); the next line follows
+// the last line as written, broken or not, on a line of its own. When the current file could not be read at the check,
+// or nothing is left to go on from, no line is written in this run, even once it reads: its chain was not checked, and
+// a line after it would vouch for it. The next start checks it again.
 //
 // The tower is the one writer, so the current file should be as this store left it, and the store holds how it left it:
 // its size, time and inode, and its last line. When the file is not — found by a look at each beat, by a page's read, or
@@ -31,7 +34,7 @@
 // either differs, and go on with each line this store appends. Each kept line is built from the text in the file and
 // frozen whole, so nothing a caller does to a line it was given makes a page disagree with the file. A page, the tally
 // and the search for a line read on into the files moved aside where they need to, one file at a time, and keep none of
-// it.
+// it; a page reads PAGE_FILES of them at most and says where the next goes on from.
 //
 // Nothing is made on disk until a line is written, and a read-only journal writes nothing.
 import fs from 'node:fs';
@@ -51,11 +54,13 @@ const NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const MOVED = /^journal-(\d+)\.jsonl$/;
 /** Why no line is written in this run, as the state's write health says it. */
 const HALTED = Object.freeze({
-  unreadable: 'not written: a file of this journal could not be read when the tower started, so its chain was not checked; the next start checks it again',
+  unreadable: 'not written: the journal could not be read when the tower started (or held nothing to go on from), so its chain was not checked; the next start checks it again',
   outside: 'not written: the file was changed by something other than the tower while it ran, and a line after that would vouch for what the tower did not write; the next start checks it again',
 });
 const PAGE_MAX = 200;
 const PAGE_DEFAULT = 100;
+/** How many files moved aside one page reads at most: past them it says there is more, and from where (next). */
+export const PAGE_FILES = 3;
 
 /**
  * SHA-256 of a text's UTF-16 code units, little-endian: the digest redact.js's sha256 gives, at node:crypto's speed.
@@ -107,16 +112,17 @@ function pager({ before = null, limit = PAGE_DEFAULT, who = null } = {}) {
 }
 /**
  * A page of a journal's lines from the newest back: those before seq `before`, people's alone when `who` is 'human',
- * `limit` of them (1–200, 100 unless it is a number), and whether there are more. Pure: lines a reader holds already
- * are paged as PilotJournal#pageOver pages the current file's before it reads on into the files moved aside.
+ * `limit` of them (1–200, 100 unless it is a number), whether there are more, and the `before` to ask the next page
+ * with (next: the last line's seq; null where there is no more). Pure: lines a reader holds already are paged as
+ * PilotJournal#pageOver pages the current file's before it reads on into the files moved aside.
  * @param {object[]} lines the journal's lines, in file order (PilotJournal#lines)
  * @param {{before?:number|null, limit?:number, who?:string|null}} [o] before counts only when it is a number
- * @returns {{lines:object[], more:boolean}}
+ * @returns {{lines:object[], more:boolean, next:number|null}}
  */
 export function pageOf(lines, o = {}) {
   const page = pager(o);
-  for (let i = lines.length - 1; i >= 0; i -= 1) if (page.take(lines[i])) return { lines: page.lines, more: true };
-  return { lines: page.lines, more: false };
+  for (let i = lines.length - 1; i >= 0; i -= 1) if (page.take(lines[i])) return { lines: page.lines, more: true, next: page.lines.at(-1).seq };
+  return { lines: page.lines, more: false, next: null };
 }
 /**
  * A value frozen at every depth, without recursion: a line read from the file may be nested deeper than the stack goes.
@@ -222,9 +228,10 @@ function eachLine(file, fn) {
 export class PilotJournal {
   /**
    * @param {{state:import('./state.js').State, partition:string, clock?:() => number, readOnly?:boolean, maxBytes?:number,
-   *   hash?:(text:string) => string, onBreak?:((b:{brokeAt:number, why:'outside'}) => void)|null}} o
-   *   partition: an account id (State#pilotDir refuses any other name) · onBreak: told once, when the current file is
-   *   found changed by something other than this journal while it runs (where the change starts, and why)
+   *   hash?:(text:string) => string, onBreak?:((b:{brokeAt:number, why:string, file?:string|null}) => void)|null}} o
+   *   partition: an account id (State#pilotDir refuses any other name) · onBreak: told when a break is found after the
+   *   start — once when the current file is found changed by something other than this journal while it runs (where the
+   *   change starts, why 'outside'), once when checkMoved finds an earlier break in the files moved aside (and its file)
    */
   constructor({ state, partition, clock = Date.now, readOnly = false, maxBytes = JOURNAL_MAX_BYTES, hash = utf16Hash, onBreak = null }) {
     this.state = state;
@@ -245,6 +252,8 @@ export class PilotJournal {
     this.cache = null;       // {size, mtimeMs, lines}: the current file's lines (readLine's) and the file they came from
     this.mark = markOf(null, null);   // the current file as this journal left it: at the check, then after each line
     this.vouched = null;     // once the file changed under it: the lines before the change, as they were
+    this.firstText = null;   // the current file's first line as the check read it: where the files moved aside lead
+    this.movedCheck = null;  // checkMoved's, once begun
   }
 
   /**
@@ -284,44 +293,105 @@ export class PilotJournal {
   }
 
   /**
-   * Checks the chain over the whole journal as it now is — every file moved aside, oldest first and a piece at a time
-   * (no line of theirs is held), then the current file, whose lines are kept — and says what it found, the head, the
-   * current file's first seq, and the read error if any. A journal with no file is empty. The first line of all must
-   * be seq 1 from 64 zeros, and each file must go on from the last line of the one before it: a file gone shows as the
-   * next one skipping ahead (chainWalk's `missing`). A file moved aside that cannot be read is a break where its lines
-   * should start, named; a current file that cannot be read, or a folder that cannot be listed, is a break before the
-   * first line (seq 0, 'unreadable').
+   * The {seq, h} of the last line that reads at the end of a file moved aside (its last PIECE bytes): null where none
+   * does there. Throws where the file cannot be read.
+   */
+  endOf(name) {
+    const tail = readOwnTail(path.join(this.dir, name), PIECE);
+    if (tail === null) throw new Error(`${path.join(this.dir, name)} is gone`);
+    const pieces = linesOf(tail.bytes.toString('utf8'));
+    if (tail.cut) pieces.shift();          // the read began inside a line
+    return lastHead(pieces);
+  }
+
+  /**
+   * Checks the chain as the tower starts, reading no more than it must before it listens: the whole current file, whose
+   * lines are kept, going on from the last line that reads at the end of the newest file moved aside (from seq 1 and 64
+   * zeros when nothing was moved aside). The files moved aside are checked after, a piece at a time (checkMoved). Says
+   * what it found, the head, the current file's first seq, how it found the file, and the read error that leaves no
+   * line to write after. A journal with no file is empty. A current file that cannot be read, or a folder that cannot be
+   * listed, is a break before the first line (seq 0, 'unreadable'). Where the newest file moved aside cannot be read, or
+   * no line reads at its end, the break is there, named ('unreadable', 'parse'); its lines are not this check's to read,
+   * so the current file is read from its own first line — and with no line there, nothing is left to go on from.
    */
   check() {
     const moved = this.moved();
-    const walk = chainWalk({ hash: this.hash });
-    let err = null;
-    for (const { name } of moved ?? []) {
-      walk.file(name);
-      try { eachLine(path.join(this.dir, name), walk.take); } catch (e) { walk.lost(name); err ??= e; }
-    }
-    const before = walk.result().head;
     const read = moved === null ? { texts: [], st: null, err: new Error(`${this.dir} cannot be listed`) } : this.readCurrent();
+    const newest = moved?.at(-1) ?? null;
+    let start = { prev: GENESIS, seq: 1, head: null };
+    let lost = null;                        // the newest file moved aside: why it cannot be gone on from
+    if (newest) {
+      try {
+        const head = this.endOf(newest.name);
+        if (head) start = { prev: head.h, seq: head.seq + 1, head };
+        else lost = { why: 'parse', err: null };
+      } catch (err) { lost = { why: 'unreadable', err }; }
+    }
     if (read.err) {
-      return { result: { ok: false, head: before, brokeAt: 0, why: 'unreadable', lines: 0, file: null }, top: before, first: null, err: read.err, mark: markOf(null, null) };
+      return { result: { ok: false, head: start.head, brokeAt: 0, why: 'unreadable', lines: 0, file: null }, top: start.head, first: null, err: read.err, mark: markOf(null, null), firstText: null };
     }
     const { texts, st } = read;
     this.remember(st, texts);
+    const own = parsed(texts[0] ?? '');
+    const walk = lost
+      ? chainWalk({ prev: typeof own?.prev === 'string' ? own.prev : GENESIS, seq: Number.isSafeInteger(own?.seq) ? own.seq : 1, hash: this.hash })
+      : chainWalk({ prev: start.prev, seq: start.seq, hash: this.hash });
     walk.file(null);
     for (const text of texts) walk.take(text);
     const r = walk.result();
-    const first = texts.length ? (headOf(texts[0])?.seq ?? (before ? before.seq + 1 : 1)) : null;
-    return { result: { ok: r.ok, head: r.head, brokeAt: r.brokeAt, why: r.why, lines: texts.length, file: r.file }, top: r.head, first, err, mark: markOf(st, lastHead(texts)) };
+    const top = r.head ?? (lost ? null : start.head);
+    const first = texts.length ? (headOf(texts[0])?.seq ?? start.seq) : null;
+    const mark = markOf(st, lastHead(texts));
+    const firstText = texts[0] ?? null;
+    if (lost) {
+      // Nothing to go on from when the current file holds no line that reads: a guessed head would start a second chain.
+      const stuck = top === null ? (lost.err ?? new Error(`no line reads at the end of ${newest.name}`)) : null;
+      return { result: { ok: false, head: top, brokeAt: newest.n, why: lost.why, lines: texts.length, file: newest.name }, top, first, err: stuck, mark, firstText };
+    }
+    return { result: { ok: r.ok, head: top, brokeAt: r.brokeAt, why: r.why, lines: texts.length, file: r.file }, top, first, err: null, mark, firstText };
+  }
+
+  /**
+   * Checks the files moved aside, once, after the tower listens: oldest first, one at a time with a turn of the event
+   * loop before each, each read a piece at a time and none of it held — one chain from seq 1 and 64 zeros, and on into
+   * the first line the current file had at the start. A break found there that is earlier than the one already held is
+   * held from then on (the account's journal breaks there, its file named) and told to onBreak; lines still follow the
+   * head as written. A journal broken before its first line has nothing earlier to find.
+   * @returns {Promise<void>}
+   */
+  checkMoved() {
+    this.verify();
+    this.movedCheck ??= (async () => {
+      if (this.checked.brokeAt === 0) return;
+      const walk = chainWalk({ hash: this.hash });
+      const moved = this.moved() ?? [];
+      for (const { name } of moved) {
+        await new Promise((resolve) => setImmediate(resolve));
+        walk.file(name);
+        try { eachLine(path.join(this.dir, name), walk.take); } catch { walk.lost(name); }
+      }
+      if (moved.length > 0 && this.firstText !== null) {
+        walk.file(null);
+        walk.take(this.firstText);
+      }
+      const r = walk.result();
+      const was = this.checked;
+      if (r.brokeAt === null || (was.brokeAt !== null && r.brokeAt >= was.brokeAt)) return;
+      this.hold({ ...was, ok: false, brokeAt: r.brokeAt, why: r.why, file: r.file });
+      try { this.onBreak?.({ brokeAt: r.brokeAt, why: r.why, file: r.file }); } catch { /* the break stands whoever was told */ }
+    })();
+    return this.movedCheck;
   }
 
   /**
    * Takes where the next line goes from a check, and the current file as it found it: no line at all in this run when a
    * file of the journal could not be read.
    */
-  adopt({ top, first, err, mark }) {
+  adopt({ top, first, err, mark, firstText }) {
     this.top = top;
     this.first = first;
     this.mark = mark;
+    this.firstText = firstText;
     this.halted = err ? 'unreadable' : null;
   }
 
@@ -578,21 +648,25 @@ export class PilotJournal {
   /**
    * A page of the whole journal from the newest back (as pageOf takes `o`): the current file's lines given (lines'),
    * then, while the page is not full, the files moved aside, newest first and one at a time — only those that may hold a
-   * line before `before`, read when the page needs them, and let go when it has.
+   * line before `before`, read when the page needs them, and let go when it has. A page reads PAGE_FILES of them at
+   * most: past them it says there is more, and `next` is the first seq of the oldest it read, so the next page goes on
+   * below them — a page of people's lines in a journal where they are few may so be short, or empty, and still go on.
    * @param {object[]} current the current file's lines (PilotJournal#lines)
    * @param {{before?:number|null, limit?:number, who?:string|null}} [o]
-   * @returns {{lines:object[], more:boolean}}
+   * @returns {{lines:object[], more:boolean, next:number|null}}
    */
   pageOver(current, o = {}) {
     const page = pager(o);
-    for (let i = current.length - 1; i >= 0; i -= 1) if (page.take(current[i])) return { lines: page.lines, more: true };
+    const full = () => ({ lines: page.lines, more: true, next: page.lines.at(-1).seq });
+    for (let i = current.length - 1; i >= 0; i -= 1) if (page.take(current[i])) return full();
     const before = Number.isFinite(o.before) ? o.before : Infinity;
-    for (const { n, name } of [...(this.moved() ?? [])].reverse()) {
-      if (!(n < before)) continue;
-      const lines = this.movedLines(name);
-      for (let i = lines.length - 1; i >= 0; i -= 1) if (page.take(lines[i])) return { lines: page.lines, more: true };
+    const files = [...(this.moved() ?? [])].reverse().filter(({ n }) => n < before);
+    for (let f = 0; f < files.length; f += 1) {
+      if (f === PAGE_FILES) return { lines: page.lines, more: true, next: files[f - 1].n };
+      const lines = this.movedLines(files[f].name);
+      for (let i = lines.length - 1; i >= 0; i -= 1) if (page.take(lines[i])) return full();
     }
-    return { lines: page.lines, more: false };
+    return { lines: page.lines, more: false, next: null };
   }
 
   /**
@@ -634,7 +708,7 @@ export class PilotJournal {
   /**
    * The whole journal's lines from the newest back, a page of them (pageOver over the current file's lines).
    * @param {{before?:number|null, limit?:number, who?:string|null}} [o] as pageOf takes them
-   * @returns {{lines:object[], more:boolean}}
+   * @returns {{lines:object[], more:boolean, next:number|null}}
    */
   page(o = {}) {
     this.verify();

@@ -446,13 +446,18 @@ export async function runTower(opts = {}) {
       : !opts.demo && typeof claudeSettings.deepLinkHandler === 'function' ? claudeSettings.deepLinkHandler : null;
     // The autopilot's desk and journals (D112, D113), opened once for the run: one journal per account, and what the
     // routes, health and anything else of this run get is this one set — a second writer would fork a journal's chain.
-    // Opening reads; it writes nothing, whatever the policy says. A journal found changed by something other than the
-    // tower while it runs (a look at each beat, a page's read, a line about to be written) is raised as its alarm at
-    // once — that is found only while the autopilot is on — and open pages are told to read the health again.
-    const opened = openPilot({ state, roots, onBroken: (b) => {
+    // Opening reads the current files (and the end of the newest file moved aside); it writes nothing, whatever the
+    // policy says. A break found later — in the files moved aside, checked once the tower listens, or in a journal found
+    // changed by something other than the tower while it runs (a look at each beat, a page's read, a line about to be
+    // written) — is raised as its alarm, and open pages are told to read the health again: at once while the autopilot
+    // is on, else at the first beat that finds it on (`late`). The policy is read only when there is a break to tell.
+    const late = [];
+    const raiseBreak = (b) => {
       auth.raise({ what: 'journal_chain', ...b });
       tower?.broadcast?.('pilot', { ids: [b.partition] });
-    } });
+    };
+    const tellLate = (config) => { if (late.length > 0 && standing(config)) for (const b of late.splice(0)) raiseBreak(b); };
+    const opened = openPilot({ state, roots, onBroken: (b) => { if (standing(policyOf(state))) raiseBreak(b); else late.push(b); } });
     const pilot = { desk: opened.desk, journals: opened.journals };
     tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler, pilot });
     // What the autopilot has to tell of this run — two config folders whose account ids met (neither is an account), a
@@ -499,6 +504,15 @@ export async function runTower(opts = {}) {
     // Listening: from here on this is the tower for this state directory, and the journals are its to write.
     desk.takeOwnership();
     pilot.desk.takeOwnership();
+    // The files moved aside are checked now that the tower listens — one at a time, a turn of the event loop between them,
+    // so the start never waits on them — and only while the autopilot is on: off, at the first beat that finds it on.
+    let movedChecked = false;
+    const checkMoved = (config) => {
+      if (movedChecked || !standing(config)) return;
+      movedChecked = true;
+      opened.checkMoved().catch((err) => log('[centaur] the files moved aside of a decision journal were not checked:', err?.message ?? err));
+    };
+    checkMoved(policyOf(state));
     index.on('error', (err) => log('[centaur] scan failed:', err.message));
     index.start();
     // The address goes into the record because hooks have nothing else to find the tower by. While answering from the
@@ -528,6 +542,7 @@ export async function runTower(opts = {}) {
       try { tellPilot(policy); } catch { /* told at a later beat; the beat is the hooks' and goes on */ }
       // While the autopilot is on, each journal looks whether its file is as it left it: a look, no read (PilotJournal#look).
       try { if (standing(policy)) for (const journal of opened.journals.values()) journal.look(); } catch { /* looked at again next beat */ }
+      try { tellLate(policy); checkMoved(policy); } catch { /* at a later beat */ }
     };
     announced = true;
     beat();

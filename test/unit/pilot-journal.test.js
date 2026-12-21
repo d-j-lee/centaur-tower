@@ -21,10 +21,10 @@ const seqsOf = (file) => fs.readFileSync(file, 'utf8').trim().split('\n').map((x
  * A journal of `n` lines moved aside every two (journal-1, journal-3, … journal-11 and the current file from 13 on, for
  * 14): `action` gives each seq's action, a minute apart from T0 unless `at` says otherwise.
  */
-function rolled({ n = 14, action = () => 'deny', at = (seq) => T0 + seq * 60_000 } = {}) {
+function rolled({ n = 14, action = () => 'deny', at = (seq) => T0 + seq * 60_000, make = (seq) => body(action(seq)) } = {}) {
   const s = setup();
   const j = s.open({ maxBytes: 1500 });
-  const lines = Array.from({ length: n }, (_, i) => { s.clock.t = at(i + 1); return j.append(body(action(i + 1))); });
+  const lines = Array.from({ length: n }, (_, i) => { s.clock.t = at(i + 1); return j.append(make(i + 1)); });
   return { ...s, j, lines, dir: s.state.pilotDir(P) };
 }
 
@@ -114,7 +114,7 @@ test('journal: reading makes nothing on disk — a journal not there is empty �
   const { open, state, file } = setup();
   const j = open();
   assert.deepEqual(j.verify(), { ok: true, head: null, brokeAt: null, why: null, lines: 0, file: null });
-  assert.deepEqual([j.head(), j.brokenAt(), j.page(), j.recent()], [null, null, { lines: [], more: false }, []]);
+  assert.deepEqual([j.head(), j.brokenAt(), j.page(), j.recent()], [null, null, { lines: [], more: false, next: null }, []]);
   assert.equal(fs.existsSync(path.join(state.home, 'pilot')), false, 'no folder until a line is written');
   fs.mkdirSync(file, { recursive: true });
   const k = open();
@@ -133,74 +133,115 @@ test('journal: a file moved aside whose lines no longer read is a break at its f
   assert.deepEqual([k.verify().ok, k.verify().why, k.brokenAt(), k.verify().file, k.head()], [false, 'parse', at, moved, { seq: 6, h: lines[5].h }]);
 });
 
-test('journal: the start check reads the files moved aside too — a line changed in one is the break, named by its seq, why hash, and that file; the next line follows the last line as written', () => {
-  const r = rolled({ action: (seq) => (seq === 5 ? 'deny' : 'allow') });
-  const f = path.join(r.dir, 'journal-5.jsonl');
-  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('"action":"deny"', '"action":"allow"'));
-  const k = r.open({ maxBytes: 1500 });
-  const v = k.verify();
-  assert.deepEqual([v.ok, v.brokeAt, v.why, v.file], [false, 5, 'hash', 'journal-5.jsonl']);
-  assert.deepEqual(k.head(), { seq: 14, h: r.lines[13].h });
-  const next = k.append(body());
-  assert.deepEqual([next.seq, next.prev], [15, r.lines[13].h]);
-});
-
-test('journal: a file moved aside that is gone is a break where its lines should start, why missing, naming the file the chain picks up in (none for the current file) — the oldest, one in the middle, the newest, or all of them', () => {
-  for (const [gone, at, file] of [[['journal-1.jsonl'], 1, 'journal-3.jsonl'], [['journal-7.jsonl'], 7, 'journal-9.jsonl'], [['journal-11.jsonl'], 11, null], [null, 1, null]]) {
-    const r = rolled();
-    for (const g of gone ?? movedFiles(r.dir)) fs.rmSync(path.join(r.dir, g));
-    const v = r.open({ maxBytes: 1500 }).verify();
-    assert.deepEqual([v.ok, v.brokeAt, v.why, v.file], [false, at, 'missing', file], (gone ?? ['all']).join(' '));
-  }
-});
-
-test('journal: the link between the files is checked — a file whose first line follows another chain is a break there, why prev; one that starts again at a seq already used, why seq', () => {
-  const r = rolled();
-  const f = path.join(r.dir, 'journal-7.jsonl');
-  const [first, ...rest] = fs.readFileSync(f, 'utf8').trim().split('\n');
-  const { h, prev, v, seq, at, ...fields } = JSON.parse(first);
-  fs.writeFileSync(f, `${JSON.stringify(sealLine(fields, { seq, at, prev: 'f'.repeat(64), hash: utf16Hash }))}\n${rest.join('\n')}\n`);
-  const k = r.open({ maxBytes: 1500 }).verify();
-  assert.deepEqual([k.ok, k.brokeAt, k.why, k.file], [false, 7, 'prev', 'journal-7.jsonl'], 'sealed well, chained elsewhere');
-  const again = rolled();
-  fs.copyFileSync(path.join(again.dir, 'journal-5.jsonl'), path.join(again.dir, 'journal-7.jsonl'));
-  const w = again.open({ maxBytes: 1500 }).verify();
-  assert.deepEqual([w.ok, w.brokeAt, w.why, w.file], [false, 7, 'seq', 'journal-7.jsonl']);
-  const whole = rolled().open({ maxBytes: 1500 }).verify();
-  assert.deepEqual([whole.ok, whole.brokeAt, whole.why, whole.file, whole.head.seq], [true, null, null, null, 14], 'left as written, the whole chain holds');
-});
-
-test('journal: the start check reads the files moved aside a piece at a time, never whole, and holds none of their lines', (t) => {
-  const r = rolled();
-  // Which file each read is of, told at the read: a number a file was opened under is given again once it is closed.
+/**
+ * Which file each read is of, from now on — told at the read: a number a file was opened under is given again once it
+ * is closed. `whole`: what readFileSync read; `pieces`: what readSync read.
+ */
+function reads(t) {
   const opened = new Map();
   const [realOpen, realWhole, realPiece] = [fs.openSync, fs.readFileSync, fs.readSync];
-  const of = (x) => (typeof x === 'number' ? opened.get(x) : String(x)) ?? '';
+  const of = (x) => path.basename((typeof x === 'number' ? opened.get(x) : String(x)) ?? '');
   const read = { whole: [], pieces: [] };
   const mocks = [
     t.mock.method(fs, 'openSync', (...a) => { const fd = realOpen(...a); opened.set(fd, String(a[0])); return fd; }),
     t.mock.method(fs, 'readFileSync', (...a) => { read.whole.push(of(a[0])); return realWhole(...a); }),
     t.mock.method(fs, 'readSync', (...a) => { read.pieces.push(of(a[0])); return realPiece(...a); }),
   ];
+  const moved = (list) => list.filter((p) => /^journal-\d+\.jsonl$/.test(p));
+  return {
+    whole: () => moved(read.whole), pieces: () => moved(read.pieces),
+    clear: () => { read.whole.length = 0; read.pieces.length = 0; },
+    done: () => mocks.forEach((m) => m.mock.restore()),
+  };
+}
+
+test('journal: the start check reads the current file and only the end of the newest file moved aside; the others are checked after (checkMoved) — each a piece at a time, oldest first, after a turn of the event loop, none held', async (t) => {
+  const r = rolled();
+  const seen = reads(t);
   const k = r.open({ maxBytes: 1500 });
   const ok = k.verify().ok;
-  for (const m of mocks) m.mock.restore();
-  const [wholeMoved, piecesMoved] = [read.whole, read.pieces].map((list) => list.filter((p) => /journal-\d+\.jsonl$/.test(p)));
+  const atStart = [...new Set(seen.pieces())];
+  seen.clear();
+  const checking = k.checkMoved();
+  const beforeTurn = seen.pieces().length;
+  await checking;
+  const after = [...new Set(seen.pieces())];
+  const whole = seen.whole();
+  seen.done();
   assert.equal(ok, true);
-  assert.deepEqual(wholeMoved, [], 'no file moved aside is read whole');
-  assert.deepEqual([...new Set(piecesMoved)].map((p) => path.basename(p)), movedFiles(r.dir), 'each is read in pieces, oldest first');
-  assert.deepEqual(k.lines().map((l) => l.seq), [13, 14], 'what it holds is the current file');
+  assert.deepEqual(atStart, ['journal-11.jsonl'], 'at the start: the newest file\'s end, to go on from');
+  assert.equal(beforeTurn, 0, 'nothing of them is read before the caller gets on');
+  assert.deepEqual(after, movedFiles(r.dir), 'then each, oldest first');
+  assert.deepEqual(whole, [], 'none is read whole');
+  assert.deepEqual([k.verify().ok, k.lines().map((l) => l.seq)], [true, [13, 14]], 'what it holds is the current file');
 });
 
-test('journal: a file moved aside that cannot be read is a break where its lines should start, why unreadable, that file named — and no line is written in this run', () => {
+test('journal: a line changed in a file moved aside is found by checkMoved — the break named by its seq, why hash, and that file, told once — and the next line still follows the last line as written', async () => {
+  const r = rolled({ action: (seq) => (seq === 5 ? 'deny' : 'allow') });
+  const f = path.join(r.dir, 'journal-5.jsonl');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('"action":"deny"', '"action":"allow"'));
+  const breaks = [];
+  const k = r.open({ maxBytes: 1500, onBreak: (b) => breaks.push(b) });
+  assert.equal(k.verify().ok, true, 'not yet: the start check does not read it');
+  await k.checkMoved();
+  const v = k.verify();
+  assert.deepEqual([v.ok, v.brokeAt, v.why, v.file], [false, 5, 'hash', 'journal-5.jsonl']);
+  assert.deepEqual(breaks, [{ brokeAt: 5, why: 'hash', file: 'journal-5.jsonl' }]);
+  await k.checkMoved();
+  assert.equal(breaks.length, 1, 'checked once');
+  assert.deepEqual(k.head(), { seq: 14, h: r.lines[13].h });
+  const next = k.append(body());
+  assert.deepEqual([next.seq, next.prev], [15, r.lines[13].h]);
+});
+
+test('journal: a file moved aside that is gone is a break where its lines should start, why missing, naming the file the chain picks up in (none for the current file) — the newest or all of them at the start, the oldest or one in the middle by checkMoved', async () => {
+  for (const [gone, at, file, now] of [[['journal-11.jsonl'], 11, null, true], [null, 1, null, true], [['journal-1.jsonl'], 1, 'journal-3.jsonl', false], [['journal-7.jsonl'], 7, 'journal-9.jsonl', false]]) {
+    const r = rolled();
+    for (const g of gone ?? movedFiles(r.dir)) fs.rmSync(path.join(r.dir, g));
+    const k = r.open({ maxBytes: 1500 });
+    assert.equal(k.verify().ok, !now, `${(gone ?? ['all']).join(' ')}: at the start`);
+    await k.checkMoved();
+    const v = k.verify();
+    assert.deepEqual([v.ok, v.brokeAt, v.why, v.file], [false, at, 'missing', file], (gone ?? ['all']).join(' '));
+  }
+});
+
+test('journal: the link between the files is checked — a file whose first line follows another chain is a break there, why prev; one that starts again at a seq already used, why seq', async () => {
+  const r = rolled();
+  const f = path.join(r.dir, 'journal-7.jsonl');
+  const [first, ...rest] = fs.readFileSync(f, 'utf8').trim().split('\n');
+  const { h, prev, v, seq, at, ...fields } = JSON.parse(first);
+  fs.writeFileSync(f, `${JSON.stringify(sealLine(fields, { seq, at, prev: 'f'.repeat(64), hash: utf16Hash }))}\n${rest.join('\n')}\n`);
+  const k = r.open({ maxBytes: 1500 });
+  await k.checkMoved();
+  assert.deepEqual([k.verify().ok, k.brokenAt(), k.verify().why, k.verify().file], [false, 7, 'prev', 'journal-7.jsonl'], 'sealed well, chained elsewhere');
+  const again = rolled();
+  fs.copyFileSync(path.join(again.dir, 'journal-5.jsonl'), path.join(again.dir, 'journal-7.jsonl'));
+  const w = again.open({ maxBytes: 1500 });
+  await w.checkMoved();
+  assert.deepEqual([w.verify().ok, w.brokenAt(), w.verify().why, w.verify().file], [false, 7, 'seq', 'journal-7.jsonl']);
+  const whole = rolled().open({ maxBytes: 1500 });
+  await whole.checkMoved();
+  assert.deepEqual([whole.verify().ok, whole.brokenAt(), whole.verify().file, whole.head().seq], [true, null, null, 14], 'left as written, the whole chain holds');
+});
+
+test('journal: a file moved aside that cannot be read is a break where its lines should start, why unreadable, that file named — lines still follow the current file\'s last one; with no current file to go on from, no line is written in this run', async () => {
   const r = rolled();
   const f = path.join(r.dir, 'journal-7.jsonl');
   fs.rmSync(f);
   fs.mkdirSync(f);
   const k = r.open({ maxBytes: 1500 });
+  await k.checkMoved();
   assert.deepEqual([k.verify().ok, k.brokenAt(), k.verify().why, k.verify().file], [false, 7, 'unreadable', 'journal-7.jsonl']);
-  assert.equal(k.append(body()), null);
-  assert.deepEqual(seqsOf(r.file), [13, 14]);
+  assert.equal(k.append(body())?.seq, 15, 'the head is the current file\'s');
+  const lost = rolled();
+  fs.rmSync(lost.file);
+  fs.rmSync(path.join(lost.dir, 'journal-11.jsonl'));
+  fs.mkdirSync(path.join(lost.dir, 'journal-11.jsonl'));
+  const j = lost.open({ maxBytes: 1500 });
+  assert.deepEqual([j.verify().ok, j.brokenAt(), j.verify().why, j.verify().file], [false, 11, 'unreadable', 'journal-11.jsonl'], 'the newest one: found at the start');
+  assert.equal(j.append(body()), null, 'nothing to go on from: no line');
+  assert.equal(fs.existsSync(lost.file), false);
 });
 
 test('journal: the file moved aside last is the one whose first seq is largest as a number, and a name already taken is never written over — the current file grows on', () => {
@@ -442,6 +483,38 @@ test('journal: a page reads on into the files moved aside, newest first, as far 
   assert.deepEqual([back.lines.map((l) => l.seq), back.more], [[12, 11], true]);
   assert.deepEqual(o.names, ['journal-11.jsonl', 'journal-9.jsonl'], 'the files it needs and no other: the one the page ends in, and the one that says there is more');
   assert.deepEqual(k.lines().map((l) => l.seq), [13, 14], 'what it holds is still the current file alone');
+});
+
+test('journal: a page reads at most three files moved aside — where they hold too few of its lines it says there is more, with the seq to go on from (next), and paging on from there reaches the first line; a full page\'s next is its last line', (t) => {
+  const towerLine = () => lineBody({ kind: 'gauge', partition: P, actor: { kind: 'tower' }, choice: { action: 'lower', params: {} } });
+  const r = rolled({ n: 40, make: (seq) => (seq <= 2 ? body('deny') : towerLine()) });
+  const k = r.open({ maxBytes: 1500 });
+  k.verify();
+  const moved = movedFiles(r.dir);
+  assert.ok(moved.length >= 6, moved.join(' '));
+  const first = Number(moved.at(-3).match(/\d+/)[0]);
+  const o = opens(t);
+  const page = k.page({ who: 'human', limit: 5 });
+  o.done();
+  assert.deepEqual(o.names.filter((n) => /^journal-\d+\.jsonl$/.test(n)), moved.slice(-3).reverse(), 'the three newest, newest first, and no more');
+  assert.deepEqual([page.lines, page.more, page.next], [[], true, first], 'none of people\'s yet: more, from the oldest file it read');
+  const seen = [];
+  let requests = 1;
+  for (let before = page.next; ;) {
+    const o2 = opens(t);
+    const p = k.page({ who: 'human', limit: 5, before });
+    o2.done();
+    assert.ok(o2.names.filter((n) => /^journal-\d+\.jsonl$/.test(n)).length <= 3, o2.names.join(' '));
+    requests += 1;
+    seen.push(...p.lines.map((l) => l.seq));
+    if (!p.more) break;
+    before = p.next;
+  }
+  assert.deepEqual(seen, [2, 1]);
+  assert.ok(requests >= Math.ceil(moved.length / 3), String(requests));
+  const all = k.page({ limit: 3 });
+  assert.deepEqual([all.more, all.next], [true, all.lines.at(-1).seq]);
+  assert.deepEqual([k.page({ before: 2 }).more, k.page({ before: 2 }).next], [false, null]);
 });
 
 test('journal: the tally counts the lines of every file whose time falls in the window — and opens a file whose lines all fall outside it only to read its first and last line', (t) => {
