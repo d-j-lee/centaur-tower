@@ -2501,6 +2501,114 @@ test('e, then Tab: a direction read from disk and confirmed on the page fills th
   } finally { await cockpit.stop(); }
 });
 
+test('e, then Tab: a direction the editor opened with and nobody touched is no draft — Esc or Tab leaves none, so the scope shows its direction as it stands the next time; what was typed over it stays a draft, and so does a draft left as it was', { timeout: 30_000 }, async () => {
+  const { cockpit, c } = await hosting({ policy: PILOT_ON, cols: 160 });
+  const other = hostPort({ tower: cockpit.tower, label: '다른 터미널' });
+  try {
+    setLang('ko');
+    const desk = cockpit.tower.pilot.desk;
+    const id = desk.partitions()[0].id;
+    const key = desk.projectKey('/work/proj-0');
+    await other.act.direction({ partition: id, scope: 'project', project: key, text: '첫 방향', rev: 0 });
+    await other.act.direction({ partition: id, scope: 'all', text: '전체 첫 방향', rev: 0 });
+    /** e, then Tab to the project's direction: the editor it opens. */
+    const open = async () => { cockpit.press(k('e', c.at(2000))); await cockpit.settle(); cockpit.press(k('tab', c.at(500))); return cockpit.view().editor; };
+    const at = (e) => [e.kind, e.scope, e.text];
+    assert.deepEqual(at(await open()), ['direction', 'project', '첫 방향']);
+    cockpit.press(k('escape', c.at(300)));
+    assert.deepEqual(at(await open()), ['direction', 'project', '첫 방향']);
+    cockpit.press(k('tab', c.at(500)));
+    assert.deepEqual(at(cockpit.view().editor), ['direction', 'all', '전체 첫 방향']);
+    cockpit.press(k('tab', c.at(500)));
+    cockpit.press(k('escape', c.at(300)));
+    // Changed elsewhere: each scope opens with its direction as it stands now, for nothing was kept of the old one.
+    await other.act.direction({ partition: id, scope: 'project', project: key, text: '둘째 방향', rev: 1 });
+    await other.act.direction({ partition: id, scope: 'all', text: '전체 둘째 방향', rev: 1 });
+    assert.deepEqual(at(await open()), ['direction', 'project', '둘째 방향'], 'Esc kept no draft of what the editor opened with');
+    cockpit.press(k('tab', c.at(500)));
+    assert.deepEqual(at(cockpit.view().editor), ['direction', 'all', '전체 둘째 방향'], 'Tab kept no draft of what the editor opened with');
+    // Typed over: that is a draft, and it comes back over a later revision; left as it was, it is still the draft.
+    cockpit.press(k('tab', c.at(500)));
+    cockpit.press(k('tab', c.at(500)));
+    for (const ch of ' 더') cockpit.press(k(ch, c.at(100), { name: ch }));
+    cockpit.press(k('escape', c.at(300)));
+    await other.act.direction({ partition: id, scope: 'project', project: key, text: '셋째 방향', rev: 2 });
+    for (let i = 0; i < 2; i += 1) {
+      assert.deepEqual(at(await open()), ['direction', 'project', '둘째 방향 더'], `round ${i}`);
+      cockpit.press(k('escape', c.at(300)));
+    }
+  } finally { other.close(); await cockpit.stop(); }
+});
+
+test('i: a draft the editor opened with stays the draft, at the delivery time Tab moved it to, though its words were not touched', { timeout: 30_000 }, async () => {
+  const { cockpit, c } = await hosting();
+  try {
+    cockpit.press(k('i', c.at(2000)));
+    for (const ch of '반올림은 버림으로') cockpit.press(k(ch, c.at(100), { name: ch }));
+    cockpit.press(k('escape', c.at(300)));
+    cockpit.press(k('i', c.at(2000)));
+    const was = cockpit.view().editor.when;
+    cockpit.press(k('tab', c.at(500)));
+    const moved = cockpit.view().editor.when;
+    assert.notEqual(moved, was);
+    cockpit.press(k('escape', c.at(300)));
+    cockpit.press(k('i', c.at(2000)));
+    assert.deepEqual([cockpit.view().editor.text, cockpit.view().editor.when], ['반올림은 버림으로', moved]);
+  } finally { await cockpit.stop(); }
+});
+
+test('an attached cockpit whose tower restarts: a direction the editor opened with before the restart, nobody touching it, opens empty once A attaches again — it is read from disk and not confirmed now; what was typed over another stays (D112)', { timeout: 60_000 }, async () => {
+  setLang('ko');
+  const { root } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(PILOT_ON));
+  const t1 = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+  let t2 = null;
+  const { cockpit, c } = await attached(t1, { root, home });
+  try {
+    const desk1 = t1.pilot.desk;
+    const id = desk1.partitions()[0].id;
+    const key = desk1.projectKey('/work/proj-0');
+    desk1.setDirection(id, { scope: 'project', key, text: '지난 실행의 방향', rev: 0, by: '노트북' });
+    desk1.setDirection(id, { scope: 'all', text: '지난 실행의 전체 방향', rev: 0, by: '노트북' });
+    const at = () => { const e = cockpit.view().editor; return [e.kind, e.scope, e.text]; };
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(500)));
+    assert.deepEqual(at(), ['direction', 'project', '지난 실행의 방향'], 'confirmed in this run: the editor opens with it');
+    cockpit.press(k('tab', c.at(500)));
+    assert.deepEqual(at(), ['direction', 'all', '지난 실행의 전체 방향']);
+    for (const ch of ' 더') cockpit.press(k(ch, c.at(100), { name: ch }));
+    cockpit.press(k('tab', c.at(500)));
+    cockpit.press(k('escape', c.at(300)));
+    await t1.stop();
+    t2 = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+    const desk2 = t2.pilot.desk;
+    assert.deepEqual([desk2.directions(id).projects[key].fromDisk, desk2.directions(id).projects[key].confirmed], [true, false]);
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.deepEqual(cockpit.view().can, { act: false, why: 'restarted' });
+    const { ticket } = t2.auth.mintTicket('terminal', { label: '노트북 2', by: 'test' });
+    cockpit.press(k('A', c.at(2000)));
+    for (const ch of ticket) cockpit.press(k(ch, c.at(30), { name: ch.toLowerCase() }));
+    cockpit.press(k('return', c.at(100)));
+    await cockpit.settle();
+    assert.deepEqual(cockpit.view().can, { act: true, why: null });
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(500)));
+    c.at(5000);
+    assert.deepEqual(at(), ['direction', 'project', ''], 'read from disk and not confirmed: empty, as at any start');
+    assert.ok(cockpit.view().footer[0].startsWith(t('ck.dir.shown', { rev: 1 })), cockpit.view().footer[0]);
+    assert.ok(!cockpit.view().footer.join('\n').includes('지난 실행의 방향'), cockpit.view().footer.join('\n'));
+    cockpit.press(k('tab', c.at(500)));
+    assert.deepEqual(at(), ['direction', 'all', '지난 실행의 전체 방향 더'], 'what was typed is the person\'s draft, and stays');
+  } finally {
+    await cockpit.stop();
+    await t2?.stop();
+  }
+});
+
 test('e, then Tab: a save the tower refuses because it would let a direction read from disk lead unconfirmed shows as any refusal does — what was typed stays, and nothing is read again', { timeout: 30_000 }, async () => {
   const { cockpit, c } = await hosting({ policy: PILOT_ON, cols: 160 });
   try {
