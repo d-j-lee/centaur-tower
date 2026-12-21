@@ -165,6 +165,27 @@ test('tower: the desk and journals are opened once — what health reads is the 
   assert.equal((await b.health()).pilot.parts[0].head8, written.h.slice(0, 8), 'health heard the line written through app.pilot');
 });
 
+test('tower: the start line says, one line each, an account whose state.json was too big to read and one whose fields this version does not know were dropped — off, nothing; turned on, the next beat says it once (D112)', async (t) => {
+  const other = tmpDir('centaur-claude-');
+  const otherId = partitionId(path.resolve(other), { win: WIN });
+  const b = await tower(t, { more: [other], heartbeatMs: 40, glanceMs: 600_000, before: ({ home, root, id }) => {
+    const state = new State(home);
+    state.writePilot(id, 'state', { v: 1, root, name: '개인', declared: 'personal', pad: 'a'.repeat(5000) });
+    fs.mkdirSync(state.pilotDir(otherId), { recursive: true });
+    fs.writeFileSync(path.join(state.pilotDir(otherId), 'state.json'), JSON.stringify({ v: 1, declared: 'personal', pad: 'a'.repeat(100_000) }));
+  } });
+  const told = () => b.logged.filter((l) => l.includes('state.json'));
+  const beats = count(t, b.app.state, 'writeTower');
+  await beats.reach(3);
+  assert.deepEqual(told(), [], 'off: nothing');
+  fs.writeFileSync(path.join(b.home, 'config.json'), JSON.stringify(ON));
+  await beats.reach(beats.n + 3);
+  const lines = told();
+  assert.equal(lines.length, 2, lines.join('\n'));
+  assert.ok(lines.some((l) => l.includes(`pilot/${b.id}/state.json`) && l.includes('dropped')), lines.join('\n'));
+  assert.ok(lines.some((l) => l.includes(`pilot/${otherId}/state.json`) && l.includes('64 KiB')), lines.join('\n'));
+});
+
 test('tower: the start line names two config folders whose ids met and a root that is no folder, one line each, next to each other (D112)', async (t) => {
   const [a, c] = meetingFolders();
   const long = tooLong();

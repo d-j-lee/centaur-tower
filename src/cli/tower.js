@@ -463,16 +463,22 @@ export async function runTower(opts = {}) {
     const pilot = { desk: opened.desk, journals: opened.journals };
     tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler, pilot });
     // What the autopilot has to tell of this run — two config folders whose account ids met (neither is an account), a
-    // root that is no folder, a journal whose chain broke — is told only while the autopilot is on: off, health says off
-    // and nothing says otherwise. Told once: now, the door listening (its alarm reaches the console too), or at the first
-    // beat that finds the policy turned on. The beat hands over the policy it read anyway, so telling adds no read; and
+    // root that is no folder, an account's state.json too big to read or whose unknown fields were dropped, a journal
+    // whose chain broke — is told only while the autopilot is on: off, health says off and nothing says otherwise. Told
+    // once: now, the door listening (its alarm reaches the console too), or at the first beat that finds the policy
+    // turned on. The beat hands over the policy it read anyway, so telling adds no read; and
     // with nothing to tell, as for nearly everyone, it is told already.
-    let untold = opened.desk.collisions().length > 0 || opened.desk.dropped().length > 0 || opened.broken.length > 0;
+    let untold = opened.desk.collisions().length > 0 || opened.desk.dropped().length > 0 || opened.desk.diskProblems().length > 0 || opened.broken.length > 0;
     const tellPilot = (config) => {
       if (!untold || !standing(config)) return;
       untold = false;
       for (const [a, b] of opened.desk.collisions()) log(`[centaur] ! two config folders share an account id: ${a} and ${b} — neither is an autopilot account (rename one of the folders)`);
       for (const root of opened.desk.dropped()) log(`[centaur] ! ${root} cannot be an autopilot account: the tower cannot read its path as one folder`);
+      for (const u of opened.desk.diskProblems()) {
+        log(u.why === 'too_big'
+          ? `[centaur] ! pilot/${u.partition}/state.json is larger than ${u.bytes / 1024} KiB: nothing of it was read — that account shows no declaration from disk, and the tower writes the file over with its own`
+          : `[centaur] ! pilot/${u.partition}/state.json held ${u.keys} field(s) this version does not know, ${u.bytes} bytes of them — more than it carries over: they were dropped and are not written back`);
+      }
       for (const b of opened.broken) auth.raise({ what: 'journal_chain', ...b });
     };
     if (untold) tellPilot(policyOf(state));

@@ -658,3 +658,42 @@ test('openPilot: each break found at the first check after the autopilot was off
   });
   assert.deepEqual(chain.told, [{ partition: chain.id, line: 1, why: 'outside' }, { partition: chain.id, line: 2, why: 'hash' }]);
 });
+
+test('pilotdesk: the fields of state.json this version does not know are carried over while together they come to 4 KiB of JSON at most — past it none of them is, the known fields are read as before, and diskProblems says it once', () => {
+  const { state, root, id, make } = desk();
+  // {"pad":"…"} is the pad's length and 10 bytes: 4086 of them make 4096, the most kept.
+  const at = (n, more = {}) => { state.writePilot(id, 'state', { ...DISK(root), directions: undefined, pad: 'a'.repeat(n), ...more }); const d = make(); d.takeOwnership(); return { d, written: state.readPilot(id, 'state') }; };
+  const kept = at(4086);
+  assert.deepEqual([kept.written.pad.length, kept.d.diskProblems()], [4086, []]);
+  const over = at(4087, { directions: { all: { text: '뒤 판의 필드' } } });
+  assert.deepEqual([Object.hasOwn(over.written, 'pad'), Object.hasOwn(over.written, 'directions')], [false, false], 'past it, none of them');
+  assert.deepEqual([over.written.name, over.written.declared, over.d.partitions()[0].fromDisk, over.d.partitions()[0].declared], ['개인', 'personal', true, 'personal'], 'the known fields as before');
+  assert.deepEqual(over.d.diskProblems(), [{ partition: id, why: 'extra', keys: 2, bytes: Buffer.byteLength(JSON.stringify({ pad: 'a'.repeat(4087), directions: { all: { text: '뒤 판의 필드' } } })) }]);
+});
+
+test('pilotdesk: a state.json larger than 64 KiB is not read — no more than 64 KiB of it comes into memory, the account keeps the restart rule and shows nothing of it, diskProblems says so, and the tower writes it over with its own small file', (t) => {
+  const { state, root, id, make } = desk();
+  const file = path.join(state.pilotDir(id), 'state.json');
+  // A file of exactly `bytes` bytes: the declaration from disk, and a pad that makes up the rest.
+  const head = JSON.stringify({ ...DISK(root), directions: undefined, pad: '' });
+  const padOf = (bytes) => bytes - Buffer.byteLength(head);
+  const sized = (bytes) => `${head.slice(0, -2)}${'a'.repeat(padOf(bytes))}"}`;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, sized(64 * 1024));
+  assert.equal(fs.statSync(file).size, 64 * 1024);
+  assert.deepEqual([make().partitions()[0].declared, make().diskProblems()], ['personal', [{ partition: id, why: 'extra', keys: 1, bytes: padOf(64 * 1024) + 10 }]], 'at 64 KiB it is read (its pad is past what is kept)');
+  fs.writeFileSync(file, sized(1024 * 1024));
+  let read = 0;
+  const realSync = fs.readSync;
+  const realFile = fs.readFileSync;
+  t.mock.method(fs, 'readSync', (...a) => { const n = realSync(...a); read += n; return n; });
+  t.mock.method(fs, 'readFileSync', (...a) => { const b = realFile(...a); if (typeof a[0] === 'number') read += b.length; return b; });
+  const d = make();
+  t.mock.restoreAll();
+  assert.ok(read <= 64 * 1024, `read ${read} bytes of a file of a megabyte`);
+  assert.deepEqual(d.partitions(), [{ id, root, name: null, kind: 'work', declared: null, confirmed: false, fromDisk: false, rev: 1, diskCheck: null }]);
+  assert.deepEqual([d.gauge(id), d.diskProblems()], [restartGauge(T0), [{ partition: id, why: 'too_big', bytes: 64 * 1024 }]]);
+  d.takeOwnership();
+  assert.ok(fs.statSync(file).size < 1024, `written over: ${fs.statSync(file).size} bytes`);
+  assert.deepEqual(Object.keys(state.readPilot(id, 'state')).sort(), ['at', 'declared', 'gauge', 'name', 'rev', 'root', 'v']);
+});
