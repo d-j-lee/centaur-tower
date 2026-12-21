@@ -72,12 +72,13 @@ const keysOf = (v) => (isMap(v) ? Object.keys(v) : []);
 /**
  * One cell of TABLE. Anything it does not know (a kind, a level outside 0–4 or not whole) is refused. Judging is a
  * shadow at AP 1–3 only with the shadow on (an option, off by default), and refused at AP 4. Waking is on no level's
- * menu until a version opens it: `action: 'wake'` is refused unless `wakeOpen`.
+ * menu until a version opens it: `action: 'wake'` is refused unless `wakeOpen`. Options given as null are none.
  * @param {string} kind one of KINDS @param {number} level one of LEVELS
- * @param {{action?:string|null, shadowOn?:boolean, wakeOpen?:boolean}} [o] shadowOn and wakeOpen count only when `true`
+ * @param {{action?:string|null, shadowOn?:boolean, wakeOpen?:boolean}|null} [o] shadowOn and wakeOpen count only when `true`
  * @returns {'refuse'|'shadow'|'draft'|'ask'|'apply'}
  */
-export function cellOf(kind, level, { action = null, shadowOn = false, wakeOpen = false } = {}) {
+export function cellOf(kind, level, o) {
+  const { action = null, shadowOn = false, wakeOpen = false } = o ?? {};
   if (!KINDS.includes(kind) || !LEVELS.includes(level)) return 'refuse';
   if (action === 'wake' && wakeOpen !== true) return 'refuse';
   if (kind === 'judge' && shadowOn === true && level > 0 && level < LOCKED_LEVEL) return 'shadow';
@@ -86,12 +87,15 @@ export function cellOf(kind, level, { action = null, shadowOn = false, wakeOpen 
 
 /**
  * The level that holds for a kind and a session: the smallest of the level, the kind's lowering and the session's.
- * A level that is not one of LEVELS counts as AP 0, and so does a gauge whose `lower` or `sessions` is not a map.
- * @param {Gauge|any} gauge @param {{kind?:string|null, sessionId?:string|null}} [o] @returns {number}
+ * A level that is not one of LEVELS counts as AP 0, and so does no gauge, and a gauge whose `lower` or `sessions` is
+ * not a map — null or missing included: what checkGauge would refuse holds nothing above AP 0. Options given as null
+ * are none.
+ * @param {Gauge|any} gauge @param {{kind?:string|null, sessionId?:string|null}|null} [o] @returns {number}
  */
-export function effectiveLevel(gauge, { kind = null, sessionId = null } = {}) {
-  const lower = gauge?.lower ?? {};
-  const sessions = gauge?.sessions ?? {};
+export function effectiveLevel(gauge, o) {
+  const { kind = null, sessionId = null } = o ?? {};
+  const lower = gauge?.lower;
+  const sessions = gauge?.sessions;
   if (!isMap(lower) || !isMap(sessions)) return 0;
   let level = levelOr0(gauge?.level);
   if (kind !== null && Object.hasOwn(lower, kind)) level = Math.min(level, levelOr0(lower[kind]));
@@ -107,7 +111,7 @@ export function loweredCount(gauge) {
   const level = effectiveLevel(gauge);
   if (level === 0) return 0;
   let n = 0;
-  for (const map of [gauge.lower ?? {}, gauge.sessions ?? {}]) for (const v of Object.values(map)) if (levelOr0(v) < level) n += 1;
+  for (const map of [gauge.lower, gauge.sessions]) for (const v of Object.values(map)) if (levelOr0(v) < level) n += 1;
   return n;
 }
 

@@ -56,6 +56,38 @@ test('gauge: lowering stacks as the smallest — level 3, steering lowered to 2,
   assert.equal(effectiveLevel({ level: 'x' }), 0, 'a gauge that is not one is AP 0');
 });
 
+test('gauge: a gauge whose lower or sessions is not a map — null, missing, a list, a word — is AP 0 for every kind and session, holds nothing below it, and leaving it is a raise; a lowering that is not a level is AP 0 for its kind', () => {
+  for (const bad of [{ lower: null }, { sessions: null }, { lower: undefined }, { sessions: [] }, { lower: 'steer' }]) {
+    const x = g({ level: 3, lower: { steer: 2 }, sessions: { s1: 1 }, ...bad });
+    const what = JSON.stringify(bad);
+    assert.deepEqual([effectiveLevel(x), effectiveLevel(x, { kind: 'read' }), effectiveLevel(x, { sessionId: 's2' })], [0, 0, 0], what);
+    assert.equal(loweredCount(x), 0, what);
+    assert.equal(widens(x, g({ level: 3 })), true, what);
+  }
+  const noLower = g({ level: 3 });
+  delete noLower.lower;
+  assert.equal(effectiveLevel(noLower), 0, 'a gauge with no lower at all');
+  assert.deepEqual([effectiveLevel(null), effectiveLevel(undefined), effectiveLevel('AP 3')], [0, 0, 0], 'no gauge');
+  const odd = g({ level: 3, lower: { steer: 'x', open: 7 }, sessions: { s1: null } });
+  assert.deepEqual([effectiveLevel(odd, { kind: 'steer' }), effectiveLevel(odd, { kind: 'open' }), effectiveLevel(odd, { sessionId: 's1' }), effectiveLevel(odd, { kind: 'read' })], [0, 0, 0, 3]);
+});
+
+test('gauge: options given as null are no options — a cell and a level as with none', () => {
+  assert.deepEqual([cellOf('read', 1, null), cellOf('judge', 2, null), cellOf('steer', 3, null)], ['apply', 'refuse', 'apply']);
+  assert.deepEqual([effectiveLevel(g({ level: 3, lower: { steer: 2 } }), null), effectiveLevel(g({ level: 2 }), undefined)], [3, 2]);
+});
+
+test('gauge: checkGauge gives a new gauge of its own fields only — keys it does not know dropped, no map shared with what it was given, a session named __proto__ kept as an own key and the prototype untouched', () => {
+  const given = JSON.parse('{"level":3,"lower":{"steer":1},"sessions":{"__proto__":1},"rest":{"why":"talk","until":null},"by":"human","at":1,"why":"set","extra":true}');
+  const { ok, gauge } = checkGauge(given);
+  assert.equal(ok, true);
+  assert.deepEqual(Object.keys(gauge), ['level', 'lower', 'sessions', 'rest', 'by', 'at', 'why']);
+  assert.ok(gauge !== given && gauge.lower !== given.lower && gauge.sessions !== given.sessions && gauge.rest !== given.rest);
+  assert.ok(Object.hasOwn(gauge.sessions, '__proto__') && Object.getPrototypeOf(gauge.sessions) === Object.prototype);
+  assert.deepEqual([effectiveLevel(gauge, { sessionId: '__proto__' }), effectiveLevel(gauge, { sessionId: 'toString' })], [1, 3]);
+  assert.deepEqual(checkGauge(JSON.parse('{"level":3,"lower":{"__proto__":1},"sessions":{},"rest":null,"by":"human","at":1,"why":"set"}')), { ok: false, why: 'lower' }, 'a kind named __proto__ is no kind');
+});
+
 test('gauge: kinds and sessions only lower — a lowering at or above the level, a kind it does not know, a session id too long, a level not whole, a rest it does not know, a setter that is not one, are refused', () => {
   const base = g({ level: 3 });
   assert.deepEqual(checkGauge(g({ level: 3, lower: { steer: 2 }, sessions: { s1: 1 } })), { ok: true, gauge: g({ level: 3, lower: { steer: 2 }, sessions: { s1: 1 } }) });
