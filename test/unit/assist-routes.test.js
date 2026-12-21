@@ -175,7 +175,7 @@ test('preview: a mail address that runs across the digest\'s cut of a prompt or 
   assert.ok(!p.body.stdin.includes('kim.lee@'));
 });
 
-test('the system prompts: wherever one tells the model what ‹redacted› is, the same sentence says ‹email› — a mail address is a masked value too, not to be guessed (D114)', () => {
+test('the system prompts: wherever one tells the model what ‹redacted› is, the same sentence says ‹email› — an address like user@host, mail or not, is a masked value too, not to be guessed (D114)', () => {
   const kinds = [...new Set(fs.readdirSync(path.join(HERE, '..', '..', 'src', 'assist', 'prompts')).map((f) => f.split('.')[0]))];
   assert.deepEqual(kinds.sort(), ['brief', 'decide', 'drift', 'fleet']);
   for (const kind of kinds) {
@@ -183,6 +183,7 @@ test('the system prompts: wherever one tells the model what ‹redacted› is, t
       const said = systemPrompt(kind, lang).split('\n').filter((line) => line.includes('‹redacted›'));
       assert.ok(said.length > 0, `${kind}.${lang} says what ‹redacted› is`);
       for (const line of said) assert.ok(line.includes('‹email›'), `${kind}.${lang}: ${line}`);
+      for (const line of said) assert.ok(line.includes('user@host'), `${kind}.${lang} says ‹email› is an address like user@host, not necessarily a mail address: ${line}`);
     }
   }
 });

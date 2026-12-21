@@ -7,7 +7,7 @@ Rules
 - Keep "observed" and "inferred" after a state.
 - Give every fact its marker: turn T3, check C2, job J1, attention A1. Use only markers the digest holds.
 - End a sentence the digest does not say directly with "(inferred)".
-- ‹redacted› and ‹email› are masked values. Do not guess what they were.
+- ‹redacted› and ‹email› are masked values; ‹email› is an address like user@host, not necessarily a mail address (an SSH remote, say). Do not guess what they were.
 - Do not decide for the human. Do not tell them to approve or to run something.
 
 Format: English, short lines without markdown, at most 25 lines.

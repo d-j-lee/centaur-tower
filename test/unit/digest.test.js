@@ -350,12 +350,13 @@ test('digest: an address in another script that runs across the cut of the ask i
   }
 });
 
-test('digest: what it does not hold says that mail addresses are masked as ‹email›, in both languages; that line is not counted', () => {
+test('digest: what it does not hold says that ‹email› stands for a masked address like user@host — not necessarily a mail address — in both languages; that line is not counted', () => {
   const plain = { id: 'x', story: { turns: [{ n: 1, human: true, prompt: 'hello world', start: 0 }] } };
   const ko = previewOf({ detail: plain, kind: 'brief', lang: 'ko', now: NOW, policy: DEFAULT_CONFIG.assist });
   const en = previewOf({ detail: plain, kind: 'brief', lang: 'en', now: NOW, policy: DEFAULT_CONFIG.assist });
-  assert.ok(ko.stdin.includes('- ‹email›로 가린 메일 주소 — 누구의 주소였는지는 이 다이제스트로 알 수 없다'));
-  assert.ok(en.stdin.includes('- mail addresses masked as ‹email› — whose they were cannot be known from this digest'));
+  assert.ok(ko.stdin.includes('- ‹email›로 가린 user@host 꼴의 주소 — 메일 주소가 아닐 수도 있다(SSH 원격 같은 것). 누구의 주소였는지는 이 다이제스트로 알 수 없다'));
+  assert.ok(en.stdin.includes('- addresses like user@host masked as ‹email› — not necessarily a mail address (an SSH remote, say); whose they were cannot be known from this digest'));
+  assert.ok(!/메일 주소 —|^- mail addresses masked/m.test(ko.stdin + en.stdin), 'the line that called every one a mail address is gone');
   assert.deepEqual([ko.masked, en.masked], [0, 0]);
 });
 
