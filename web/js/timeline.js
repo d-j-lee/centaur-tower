@@ -142,6 +142,29 @@ export function newestOnto(shown, page) {
 }
 
 /**
+ * The band over the decisions: the hours it was read for — one hour in the singular —, the people's decisions counted
+ * (N), and the counts by action, most first (then by action), a count that is no number left out. None before a tally.
+ * @param {{human?:number, byAction?:Record<string, number>}|null} tally @param {number} hours @returns {string|null}
+ */
+export function decisionBand(tally, hours) {
+  if (!isMap(tally)) return null;
+  const counts = Object.entries(isMap(tally.byAction) ? tally.byAction : {}).filter(([, n]) => Number.isFinite(n))
+    .sort(([a, x], [b, y]) => y - x || (a < b ? -1 : a > b ? 1 : 0));
+  const named = hours === 1 ? t('ap.dec.window.one') : t('ap.dec.window', { h: hours });
+  return [named, t('ap.dec.n', { n: Number.isFinite(tally.human) ? tally.human : 0 }), ...counts.map(([a, n]) => `${actionText(a)} ${n}`)].join(' · ');
+}
+
+/**
+ * What the list says when it lists nothing: that no decision is recorded only where no line was read; where lines were
+ * read and the choices (people, a session, a kind) hide every one, that none of them matches. Null while it lists one.
+ * @param {object[]} lines what was read @param {object[]} rows what the choices leave of it @returns {string|null}
+ */
+export function emptyNote(lines, rows) {
+  if (rows.length > 0) return null;
+  return lines.length > 0 ? 'ap.dec.filtered' : 'ap.dec.empty';
+}
+
+/**
  * A page read further back from the line whose seq is `after`, onto what was shown — only while that line is still the
  * oldest shown, of the same account: otherwise what was shown, as it is. The band stays the newest page's.
  * @param {{partition:string, lines:object[], more:boolean}|null} shown @param {{partition:string, lines:object[], more:boolean}} page
@@ -216,11 +239,9 @@ export function Decisions({ status, sessions = [], hours = 24 }) {
   const sid = ids.includes(sessionId) ? sessionId : null;
   const act = actions.includes(action) ? action : null;
   const rows = decisionRows(lines, { who, sessionId: sid, action: act });
-  const tally = isMap(shown?.tally) ? shown.tally : null;
-  const counts = Object.entries(isMap(tally?.byAction) ? tally.byAction : {}).filter(([, n]) => Number.isFinite(n))
-    .sort(([a, x], [b, y]) => y - x || (a < b ? -1 : a > b ? 1 : 0));
   // Named by the hours this tally was read for: a range just picked names the band once its own tally has come.
-  const band = tally && [t('ap.dec.window', { h: shown.hours }), t('ap.dec.n', { n: Number.isFinite(tally.human) ? tally.human : 0 }), ...counts.map(([a, n]) => `${actionText(a)} ${n}`)].join(' · ');
+  const band = decisionBand(shown?.tally ?? null, shown?.hours);
+  const note = emptyNote(lines, rows);
   // Reads on from the oldest line shown (olderOnto).
   const more = async () => {
     const last = lines.at(-1);
@@ -242,7 +263,7 @@ export function Decisions({ status, sessions = [], hours = 24 }) {
       <label>${t('ap.dec.kind')} <select name="dec-kind" value=${act ?? ''} onChange=${(e) => setAction(e.target.value || null)}><option value="">${t('ap.dec.any')}</option>${actions.map((a) => html`<option key=${a} value=${a}>${actionText(a)}</option>`)}</select></label>
     </div>
     ${!shown ? alert || html`<p class="muted">${t('pg.loading')}</p>`
-      : html`${rows.length ? html`<ol class="dec-lines">${rows.map((line, i) => html`<${DecisionLine} key=${line?.seq ?? i} line=${line} sessions=${sessions} />`)}</ol>` : html`<p class="muted">${t('ap.dec.empty')}</p>`}
+      : html`${note === null ? html`<ol class="dec-lines">${rows.map((line, i) => html`<${DecisionLine} key=${line?.seq ?? i} line=${line} sessions=${sessions} />`)}</ol>` : html`<p class="muted">${t(note)}</p>`}
         ${alert}
         ${shown.more && html`<p class="dec-tools"><button class="ghost" disabled=${busy} onClick=${more}>${t('ap.dec.more')}</button></p>`}`}
   </div>`;

@@ -20,7 +20,8 @@ globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
 const { chipChanged, SETTLE_MS, CHIP_WORD_PX, partRow, sheetPlan, whyKey, journalKey, refilled } = await import('../../web/js/pilot.js');
-const { decisionRows, decisionLine, newestOnto, olderOnto } = await import('../../web/js/timeline.js');
+const { decisionRows, decisionLine, newestOnto, olderOnto, decisionBand, emptyNote } = await import('../../web/js/timeline.js');
+const { setLang } = await import('../../web/js/i18n.js');
 
 test('chipChanged: a level, who set it, why or when, in any account, is a change; the same status read again is not; the first status is not', () => {
   const s = { enabled: true, levels: [0], parts: [{ id: 'a', level: 0, by: 'tower', why: 'restart', at: 1 }] };
@@ -149,6 +150,32 @@ test('newestOnto: the newest page read again keeps the pages read with [더 보�
   assert.deepEqual(seqs(newestOnto(shown, { ...page, partition: 'b' })), ls(122, 23).map((l) => l.seq), 'another account');
   const whole = { partition: 'a', lines: ls(5, 1), more: false, tally: {} };
   assert.equal(newestOnto(shown, whole), whole, 'a journal that fits one page is that page');
+});
+
+test('newestOnto: the newest page reaches what was shown when its oldest line is the one right above the newest shown — one line further up is a gap, and the newest page alone', () => {
+  const ls = (from, to) => Array.from({ length: from - to + 1 }, (_, i) => ({ seq: from - i }));
+  const seqs = (r) => r.lines.map((l) => l.seq);
+  const shown = { partition: 'a', lines: ls(120, 1), more: false, tally: { human: 120 }, hours: 6 };
+  const above = { partition: 'a', lines: ls(220, 121), more: true, tally: { human: 220 } };
+  assert.deepEqual(seqs(newestOnto(shown, above)), ls(220, 1).map((l) => l.seq), 'line 121 is right above line 120: one list, none missing');
+  const gap = { partition: 'a', lines: ls(221, 122), more: true, tally: { human: 221 } };
+  assert.equal(newestOnto(shown, gap), gap, 'line 121 is neither read again nor shown: the newest page alone, no list with a hole in it');
+});
+
+test('decisionBand: the band names the hours it was read for — one hour in the singular, in English too —, then N and the counts by action, most first', () => {
+  setLang('en');
+  assert.equal(decisionBand({ human: 3, byAction: { allow: 1, deny: 2 } }, 1), 'Last 1 hour · N 3 · denied 2 · allowed 1');
+  assert.equal(decisionBand({ human: 0, byAction: {} }, 6), 'Last 6 hours · N 0');
+  setLang('ko');
+  assert.equal(decisionBand({ human: 3, byAction: { allow: 1, deny: 2 } }, 1), '최근 1시간 · N 3 · 거부 2 · 허용 1');
+  assert.equal(decisionBand({ human: 'x', byAction: { deny: 'y', robot: 4 } }, 24), '최근 24시간 · N 0 · robot 4', 'a count that is no number is left out; an action with no word is said as the line has it');
+  assert.equal(decisionBand(null, 6), null, 'no tally yet: no band');
+});
+
+test('emptyNote: what the list says when it lists nothing — that nothing is recorded only where nothing was read; lines read but hidden by the choices are said as such', () => {
+  assert.equal(emptyNote([], []), 'ap.dec.empty');
+  assert.equal(emptyNote([{ seq: 2 }, { seq: 1 }], []), 'ap.dec.filtered');
+  assert.equal(emptyNote([{ seq: 2 }], [{ seq: 2 }]), null, 'a list that lists something says nothing of the kind');
 });
 
 test('olderOnto: a page read further back goes onto what was shown only while the line it was read from is still the oldest shown', () => {

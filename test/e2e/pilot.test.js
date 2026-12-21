@@ -20,6 +20,7 @@ import { PilotJournal } from '../../src/store/pilotjournal.js';
 import { partitionId } from '../../src/core/partition.js';
 import { lineBody, textParam } from '../../src/core/pilot/record.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
+import { ko as pilotKo } from '../../web/js/strings/pilot.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser, passOn } from './browser.js';
 
@@ -570,6 +571,18 @@ test('timeline, with the autopilot on: [활동 | 결정] switches; a gate approv
   await page.locator('.tl-ranges button', { hasText: '24시간' }).click();
   await page.waitForFunction(() => document.querySelector('.dec-band')?.textContent.startsWith('최근 24시간'));
   assert.equal(await page.locator('.dec-line', { hasText: 'force-push' }).count(), 1);
+  // Choices that hide every line read (the denied session, and the kind of the off, a line of no session) say so —
+  // not that nothing is recorded.
+  const off = await fetch(`${app.base}/api/autopilot/off`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(off.status, 200);
+  await page.waitForFunction(() => document.querySelectorAll('.dec-line').length === 2, null, { timeout: 10_000 });
+  await page.locator('select[name="dec-session"]').selectOption(DEMO(1));
+  await page.locator('select[name="dec-kind"]').selectOption('off');
+  await page.locator('.muted', { hasText: pilotKo['ap.dec.filtered'] }).waitFor();
+  assert.equal(await page.locator('.dec-line').count(), 0);
+  assert.equal(await page.locator('.muted', { hasText: pilotKo['ap.dec.empty'] }).count(), 0, 'not "nothing recorded"');
+  await page.locator('select[name="dec-kind"]').selectOption('');
+  await page.locator('.dec-line', { hasText: 'force-push' }).waitFor();
   // And back: the lanes again.
   await page.locator('.tl-views button', { hasText: '활동' }).click();
   await page.waitForSelector('.lanes');
