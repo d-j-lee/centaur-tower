@@ -2,10 +2,14 @@
 // progress, or waiting on the human. Rows are made from fabricated sessions through the real status and evidence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fake, load, T0 } from '../helpers.js';
+import { fake, load, tmpDir, T0 } from '../helpers.js';
 import { inferStatus, TIMING } from '../../src/core/status.js';
 import { evidenceFor } from '../../src/core/evidence.js';
 import { PLAN_BUCKETS, DONE_IDLE, planOf, planCounts } from '../../src/core/pilot/plan.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
 
 const F = '/work/shop-api/src/pay.js';
 const edit = (f) => f.tool('Edit', { file_path: F, old_string: 'a', new_string: 'b' });
@@ -112,4 +116,43 @@ test('planCounts: the four numbers of an account, zeros for one with no row', ()
   const waiting = rowOf(edit(fake().prompt('go')).end('끝'));
   assert.deepEqual(planCounts(planOf([done, waiting], { now: T0 }).p1), { done: 1, working: 0, waiting: 1, resting: 0 });
   assert.deepEqual(planCounts(undefined), { done: 0, working: 0, waiting: 0, resting: 0 });
+});
+
+test('index: given the autopilot\'s desk, each row says its account and, while the autopilot stands, the overview carries the plan by account; without the desk, neither', async () => {
+  const root = tmpDir('centaur-claude-');
+  const done = edit(fake().prompt('결제 모듈 고쳐줘')).tool('Bash', { command: 'npm test' }, { text: 'ok' }).end('고쳤습니다');
+  writeTree(root, [done]);
+  const now = () => done.clock + 1000;
+  const state = new State(tmpDir('centaur-home-'), now);
+  const make = (pilot) => new Index({ roots: [root], state, desk: new Desk({ state, clock: now, readOnly: true }), now, isAlive: () => true, ...(pilot ? { pilot } : {}) });
+  const on = make({ partitionFor: (r) => (r === root ? '0a1b2c3d' : null), stands: () => true });
+  await on.scan();
+  const o = on.overview();
+  assert.equal(o.sessions[0].partition, '0a1b2c3d');
+  assert.deepEqual(planCounts(o.plan['0a1b2c3d']), { done: 1, working: 0, waiting: 0, resting: 0 });
+  const off = make(null);
+  await off.scan();
+  assert.deepEqual([off.overview().sessions[0].partition, 'plan' in off.overview()], [null, false]);
+});
+
+test('index: while the autopilot does not stand, each row still says its account and the overview has no plan; the desk is asked once per overview, not once per row', async () => {
+  const root = tmpDir('centaur-claude-');
+  const works = fake().prompt('테스트 돌려줘').pending('Bash', { command: 'npm test' });
+  const waits = edit(fake().prompt('결제 모듈 고쳐줘')).end('고쳤습니다');
+  writeTree(root, [works, waits]);
+  const now = () => Math.max(works.clock, waits.clock) + 1000;
+  const state = new State(tmpDir('centaur-home-'), now);
+  let stands = false;
+  let asked = 0;
+  const pilot = { partitionFor: (r) => (r === root ? '0a1b2c3d' : null), stands: () => { asked += 1; return stands; } };
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: now, readOnly: true }), now, isAlive: () => true, pilot });
+  await index.scan();
+  let before = asked;
+  const off = index.overview();
+  assert.deepEqual([off.sessions.map((r) => r.partition), 'plan' in off, asked - before], [['0a1b2c3d', '0a1b2c3d'], false, 1]);
+  stands = true;
+  before = asked;
+  const on = index.overview();
+  assert.deepEqual([on.sessions.map((r) => r.partition), Object.keys(on.plan), asked - before], [['0a1b2c3d', '0a1b2c3d'], ['0a1b2c3d'], 1]);
+  assert.deepEqual(planCounts(on.plan['0a1b2c3d']), { done: 0, working: 1, waiting: 1, resting: 0 });
 });

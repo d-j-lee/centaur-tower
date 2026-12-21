@@ -305,6 +305,7 @@ export class PilotDesk {
     const { list, collisions } = partitionsOf(folders, { win, hash });
     this.list = list;
     this.pairs = collisions;
+    this.rootIds = new Map();       // a session's root → its account id, or null (partitionFor): the index's roots, a few
     const at = clock();
     for (const { id, root } of list) {
       const { raw, big } = readState(state, id);
@@ -373,8 +374,20 @@ export class PilotDesk {
     if (p) p.diskCheck = isMap(facts) ? { kind: facts.kind, name: facts.name } : null;
   }
 
-  /** The account a session's root is in, or null: a root it was not given, or whose id met another's, is in none. */
-  partitionFor(root) { return partitionOfRoot(root, this.list, { win: this.win, hash: this.hash }); }
+  /**
+   * The account a session's root is in, or null: a root it was not given, or whose id met another's, is in none. Every
+   * row of the tower's overview asks it, so each root's answer is worked out once and remembered: the accounts do not
+   * change while the desk lives.
+   */
+  partitionFor(root) {
+    if (this.rootIds.has(root)) return this.rootIds.get(root);
+    const id = partitionOfRoot(root, this.list, { win: this.win, hash: this.hash });
+    this.rootIds.set(root, id);
+    return id;
+  }
+
+  /** Whether the autopilot stands by the policy in force now, read each time; a policy that cannot be read stands for nothing. */
+  stands() { return standsNow(this); }
 
   /** The pairs of folders whose ids met, the first of that id and a later one: neither is an account. */
   collisions() { return this.pairs.map(([a, b]) => [a, b]); }

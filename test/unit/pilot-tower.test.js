@@ -579,3 +579,20 @@ test('page: two breaks told for one account — each its own banner key; the hea
   assert.deepEqual(journalBanners([], status, new Set([keys[0]])), [], 'its alarm closed: no banner back from the health');
   assert.deepEqual(journalBanners([{ ...told[1], key: 'journal_chain:x:1' }], status, new Set([keys[0]])).map(journalBreak), [keys[1]], 'the other break keeps its own banner');
 });
+
+test('tower: with pilot.enabled off, each row still says its account and the overview carries no plan; turned on while it runs, the next overview carries it', async (t) => {
+  const b = await tower(t);
+  const o = await b.get('/api/overview');
+  assert.equal(o.sessions[0].partition, b.id);
+  assert.equal('plan' in o, false, JSON.stringify(o.plan));
+  fs.writeFileSync(path.join(b.home, 'config.json'), JSON.stringify(ON));
+  const later = await b.get('/api/overview');
+  assert.ok(later.plan && Object.hasOwn(later.plan, b.id), JSON.stringify(later.plan));
+});
+
+test('tower: with pilot.enabled on, each row says its account and the overview carries the plan by account', async (t) => {
+  const b = await tower(t, { policy: ON });
+  const o = await b.get('/api/overview');
+  assert.equal(o.sessions[0].partition, b.id);
+  assert.ok(o.plan && Object.hasOwn(o.plan, b.id), JSON.stringify(o.plan));
+});

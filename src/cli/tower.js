@@ -423,8 +423,29 @@ export async function runTower(opts = {}) {
     if (typeof desk.nonce !== 'string' || !desk.nonce) desk.nonce = crypto.randomBytes(16).toString('base64url');
     if (opts.demo) stopPulse = startPulse(roots[0], writeDemo(roots[0], desk, state).pulse);
 
+    // The autopilot's desk and journals (D112, D113), opened once for the run: one journal per account, and what the
+    // routes, health and anything else of this run get is this one set — a second writer would fork a journal's chain.
+    // Opening reads the current files (and the end of the newest file moved aside) while the autopilot is on, and none
+    // while it is off: then the first beat that finds it on checks them (opened.verify), or a read before it does; it
+    // writes nothing, whatever the policy says. A break found after the opening — by that check, in the files moved
+    // aside, checked once the tower listens, or in a journal found changed by something other than the tower while it
+    // runs (a look at each beat, a page's read, a line about to be written) — is raised as its alarm, and open pages are
+    // told to read the health again: at once while the autopilot is on, else at the first beat that finds it on (`late`).
+    // The policy is read only when there is a break to tell.
+    // Opened before the index, which is given the desk: each row says its account, and while the autopilot stands the
+    // overview carries each account's skeleton. raiseBreak reads the door and the tower made below, and is not called
+    // before them: a break found while opening is listed (opened.broken, told once the door is made), and nothing reads
+    // a journal again before the tower is handed them.
+    const late = [];
+    const raiseBreak = (b) => {
+      auth.raise({ what: 'journal_chain', ...b });
+      tower?.broadcast?.('pilot', { ids: [b.partition] });
+    };
+    const tellLate = (config) => { if (late.length > 0 && standing(config)) for (const b of late.splice(0)) raiseBreak(b); };
+    const opened = openPilot({ state, roots, onBroken: (b) => { if (standing(policyOf(state))) raiseBreak(b); else late.push(b); } });
+    const pilot = { desk: opened.desk, journals: opened.journals };
     // Whether a session continues by itself after a usage limit is its Claude Code settings' to say (D87); not the demo's.
-    index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...(isAlive ? { isAlive, procStartOf: () => null } : {}), ...(opts.demo ? {} : { autoContinue: autoContinueReader() }) });
+    index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...(isAlive ? { isAlive, procStartOf: () => null } : {}), ...(opts.demo ? {} : { autoContinue: autoContinueReader() }), pilot: pilot.desk });
     await index.scan();
     stillWanted();
     const authOn = opts.auth !== false;
@@ -444,23 +465,6 @@ export async function runTower(opts = {}) {
     // what health says of the handler).
     const deepLinkHandler = typeof opts.deepLinkHandler === 'function' ? opts.deepLinkHandler
       : !opts.demo && typeof claudeSettings.deepLinkHandler === 'function' ? claudeSettings.deepLinkHandler : null;
-    // The autopilot's desk and journals (D112, D113), opened once for the run: one journal per account, and what the
-    // routes, health and anything else of this run get is this one set — a second writer would fork a journal's chain.
-    // Opening reads the current files (and the end of the newest file moved aside) while the autopilot is on, and none
-    // while it is off: then the first beat that finds it on checks them (opened.verify), or a read before it does; it
-    // writes nothing, whatever the policy says. A break found after the opening — by that check, in the files moved
-    // aside, checked once the tower listens, or in a journal found changed by something other than the tower while it
-    // runs (a look at each beat, a page's read, a line about to be written) — is raised as its alarm, and open pages are
-    // told to read the health again: at once while the autopilot is on, else at the first beat that finds it on (`late`).
-    // The policy is read only when there is a break to tell.
-    const late = [];
-    const raiseBreak = (b) => {
-      auth.raise({ what: 'journal_chain', ...b });
-      tower?.broadcast?.('pilot', { ids: [b.partition] });
-    };
-    const tellLate = (config) => { if (late.length > 0 && standing(config)) for (const b of late.splice(0)) raiseBreak(b); };
-    const opened = openPilot({ state, roots, onBroken: (b) => { if (standing(policyOf(state))) raiseBreak(b); else late.push(b); } });
-    const pilot = { desk: opened.desk, journals: opened.journals };
     tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler, pilot });
     // What the autopilot has to tell of this run — two config folders whose account ids met (neither is an account), a
     // root that is no folder, an account's state.json too big to read or whose unknown fields were dropped, a journal

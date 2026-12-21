@@ -144,6 +144,29 @@ test('pilotdesk: a session\'s account is its root\'s; a root it was not given is
   assert.deepEqual([meet.partitions(), meet.collisions()], [[], [[a, b]]]);
 });
 
+test('pilotdesk: a root\'s account is worked out once — asked again, the root is not hashed again and the answer is the same; a root in no account is remembered as none', () => {
+  const { state, root, id } = desk();
+  let hashed = 0;
+  const d = new PilotDesk({ state, roots: [root], clock: () => T0, policy: ON, hash: (text) => { hashed += 1; return sha256(text); } });
+  let before = hashed;
+  assert.deepEqual([d.partitionFor(root), d.partitionFor(root), d.partitionFor(root)], [id, id, id]);
+  assert.equal(hashed - before, 1, 'one hash for the root, however often it is asked');
+  const other = tmpDir('centaur-claude-');
+  before = hashed;
+  assert.deepEqual([d.partitionFor(other), d.partitionFor(other)], [null, null]);
+  assert.equal(hashed - before, 1, 'a root in no account is hashed once and remembered as none');
+});
+
+test('pilotdesk: stands says whether the autopilot stands by the policy in force now, read each time; a policy that cannot be read stands for nothing', () => {
+  const { make } = desk();
+  let policy = OFF;
+  const d = make({ policy: () => policy() });
+  assert.equal(d.stands(), false);
+  policy = ON;
+  assert.equal(d.stands(), true);
+  assert.equal(make({ policy: () => { throw new Error('unreadable'); } }).stands(), false);
+});
+
 test('openPilot: a journal whose chain broke puts its account at AP 0 by the tower, why chain, and says the line; status carries it', () => {
   const { state, root, id } = desk();
   breakJournal(state, id);
