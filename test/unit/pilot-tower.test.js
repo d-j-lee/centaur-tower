@@ -412,6 +412,9 @@ test('page: in [결정] a line at or after where the journal broke is marked —
   const line = (seq) => ({ seq });
   assert.deepEqual([4, 5, 6].map((seq) => unvouched(line(seq), { brokenAt: 5 })), [false, true, true]);
   assert.deepEqual([unvouched(line(1), { brokenAt: 0 }), unvouched(line(3), { brokenAt: null }), unvouched(line(3), null), unvouched({}, { brokenAt: 1 })], [true, false, false, false]);
+  // A line below where its file starts (the store marks it) or below 1, wherever the break is or with none.
+  assert.deepEqual([unvouched({ seq: 3, below: true }, { brokenAt: 9 }), unvouched({ seq: 3, below: true }, null), unvouched({ seq: 0 }, { brokenAt: 1 }), unvouched({ seq: -5 }, null)], [true, true, true, true]);
+  assert.deepEqual([unvouched({ seq: 3, below: false }, { brokenAt: 9 }), unvouched({ seq: 1 }, { brokenAt: 2 })], [false, false]);
 });
 
 test('page: [더 보기] goes on from the seq the tower gave (next) — a page that brought no line still moves on — and the newest page read again keeps the cursor of the pages below it', async () => {

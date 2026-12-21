@@ -105,19 +105,21 @@ function headOf(text) {
 }
 /**
  * A page being filled from the newest line back: take each line in turn, and it says when the page is full and one more
- * line it would hold is there.
- * @param {{before?:number|null, limit?:number, who?:string|null}} [o] @returns {{lines:object[], take:(line:object) => boolean}}
+ * line it would hold is there. A line whose seq is below `floor`, where its file starts, goes in marked `below: true`
+ * (a copy, frozen): its chain does not vouch for it, wherever the break is (the page's unvouched).
+ * @param {{before?:number|null, limit?:number, who?:string|null}} [o]
+ * @returns {{lines:object[], take:(line:object, floor?:number) => boolean}}
  */
 function pager({ before = null, limit = PAGE_DEFAULT, who = null } = {}) {
   const n = Number.isFinite(limit) ? Math.min(PAGE_MAX, Math.max(1, Math.trunc(limit))) : PAGE_DEFAULT;
   const lines = [];
   return {
     lines,
-    take(line) {
+    take(line, floor = 1) {
       if (Number.isFinite(before) && !(line.seq < before)) return false;
       if (who === 'human' && line.actor.kind !== 'human') return false;
       if (lines.length === n) return true;
-      lines.push(line);
+      lines.push(line.seq < Math.max(1, floor) ? Object.freeze({ ...line, below: true }) : line);
       return false;
     },
   };
@@ -125,15 +127,17 @@ function pager({ before = null, limit = PAGE_DEFAULT, who = null } = {}) {
 /**
  * A page of a journal's lines from the newest back: those before seq `before`, people's alone when `who` is 'human',
  * `limit` of them (1–200, 100 unless it is a number), whether there are more, and the `before` to ask the next page
- * with (next: the last line's seq; null where there is no more). Pure: lines a reader holds already are paged as
- * PilotJournal#pageOver pages the current file's before it reads on into the files moved aside.
+ * with (next: the last line's seq; null where there is no more); a line below `floor`, the seq its file starts at (1
+ * unless given), marked `below`. Pure: lines a reader holds already are paged as PilotJournal#pageOver pages the current
+ * file's before it reads on into the files moved aside.
  * @param {object[]} lines the journal's lines, in file order (PilotJournal#lines)
- * @param {{before?:number|null, limit?:number, who?:string|null}} [o] before counts only when it is a number
+ * @param {{before?:number|null, limit?:number, who?:string|null, floor?:number}} [o] before counts only when it is a number
  * @returns {{lines:object[], more:boolean, next:number|null}}
  */
 export function pageOf(lines, o = {}) {
   const page = pager(o);
-  for (let i = lines.length - 1; i >= 0; i -= 1) if (page.take(lines[i])) return { lines: page.lines, more: true, next: page.lines.at(-1).seq };
+  const floor = Number.isSafeInteger(o.floor) ? o.floor : 1;
+  for (let i = lines.length - 1; i >= 0; i -= 1) if (page.take(lines[i], floor)) return { lines: page.lines, more: true, next: page.lines.at(-1).seq };
   return { lines: page.lines, more: false, next: null };
 }
 /**
@@ -321,17 +325,24 @@ function digestOf(file) {
   } catch { return null; }
   return hash.digest('hex');
 }
-/** The lowest seq a line of a file carries, never below 1 (a break is at a line), or null where none reads. */
+/** The lowest of these seqs that is one (a safe integer), or null where none is. @param {Iterable<unknown>} seqs */
+function lowestOf(seqs) {
+  let low = null;
+  for (const seq of seqs) if (Number.isSafeInteger(seq) && (low === null || seq < low)) low = seq;
+  return low;
+}
+/** The lowest seq a line of a file carries, or null where none reads. */
 function lowestSeq(file) {
   let low = null;
-  try {
-    eachLine(file, (text) => {
-      const seq = parsed(text)?.seq;
-      if (Number.isSafeInteger(seq) && (low === null || seq < low)) low = seq;
-    });
-  } catch { /* none */ }
-  return low === null ? null : Math.max(1, low);
+  try { eachLine(file, (text) => { low = lowestOf([low, parsed(text)?.seq]); }); } catch { /* none */ }
+  return low;
 }
+/**
+ * Where lines that are not the tower's break the journal: at `at`, where they start as it knew them, or at the lowest
+ * seq any of them carries (`low`) where that is lower — the chain vouches for none of them, whatever seq they carry —
+ * and never below 1: a break is at a line (0 is a journal that could not be read).
+ */
+const outsideFrom = (at, low) => Math.max(1, low === null || low === undefined ? at : Math.min(at, low));
 
 export class PilotJournal {
   /**
@@ -360,6 +371,7 @@ export class PilotJournal {
                              // 'outside' (the current file changed under it)
     this.top = null;         // the head: {seq, h} of the last line written or read
     this.first = null;       // the seq of the current file's first line: the name it is moved aside under
+    this.base = 1;           // the seq the current file starts at by the chain: a line of it below is not where it goes
     this.cache = null;       // {size, mtimeMs, lines}: the current file's lines (readLine's) and the file they came from
     this.mark = markOf(null, null);   // the current file as this journal left it: at the check, then after each line
     this.vouched = null;     // once the file changed under it: the lines before the change, as they were
@@ -445,12 +457,15 @@ export class PilotJournal {
         else lost = { why: 'parse', err: null };
       } catch (err) { lost = { why: 'unreadable', err }; }
     }
+    // The seq the current file starts at by the chain: the one after the newest file moved aside — where that file's end
+    // does not read, at least its first seq. A line of the current file below it is not where it goes (pager).
+    const base = Math.max(1, lost ? newest.n : start.seq);
     // The files moved aside as they are now: the ones checkMoved walks later, whatever this journal moves aside meanwhile,
     // and how each is (an lstat, no read) for what reads them while the tower runs (watchMoved).
     const atStart = moved ?? [];
     const seen = new Map(atStart.map(({ n, name }) => [name, movedMark(path.join(this.dir, name), n)]));
     if (read.err) {
-      return { result: { ok: false, head: start.head, brokeAt: 0, why: 'unreadable', lines: 0, file: null }, top: start.head, first: null, err: read.err, mark: markOf(null, null), firstText: null, atStart, known: seen, texts: [], st: null, start };
+      return { result: { ok: false, head: start.head, brokeAt: 0, why: 'unreadable', lines: 0, file: null }, top: start.head, first: null, base, err: read.err, mark: markOf(null, null), firstText: null, atStart, known: seen, texts: [], st: null, start };
     }
     const { texts, st } = read;
     this.remember(st, texts);
@@ -464,7 +479,7 @@ export class PilotJournal {
     const first = texts.length ? (headOf(texts[0])?.seq ?? start.seq) : null;
     const mark = markOf(st, lastHead(texts), st ? this.file : null);
     const firstText = texts[0] ?? null;
-    const kept = { mark, firstText, atStart, known: seen, texts, st, start: from };
+    const kept = { base, mark, firstText, atStart, known: seen, texts, st, start: from };
     if (lost) {
       // Nothing to go on from when the current file holds no line that reads: a guessed head would start a second chain.
       const stuck = top === null ? (lost.err ?? new Error(`no line reads at the end of ${newest.name}`)) : null;
@@ -503,7 +518,7 @@ export class PilotJournal {
         const after = movedMark(file, n, { digest: hash.digest('hex') });
         if (this.outsideFiles.has(name) || !this.movedSeen.has(name)) continue;
         this.movedSeen.set(name, after);
-        if (!sameMark(before, after)) this.movedOutside(name, Math.min(n, lowestSeq(file) ?? n));
+        if (!sameMark(before, after)) this.movedOutside(name, outsideFrom(n, lowestSeq(file)));
       }
       if (this.atStart.length > 0 && this.firstText !== null) {
         walk.file(null);
@@ -548,13 +563,13 @@ export class PilotJournal {
         if (st.mtimeMs === k.mtimeMs && st.ctimeMs === k.ctimeMs) continue;
         if (!k.read || (tailHashOf(file) === k.tail && digestOf(file) === k.digest)) { k.mtimeMs = st.mtimeMs; k.ctimeMs = st.ctimeMs; continue; }
       }
-      changed.push({ name, at: Math.min(k.n, lowestSeq(file) ?? k.n) });
+      changed.push({ name, at: outsideFrom(k.n, lowestSeq(file)) });
       this.movedSeen.set(name, movedMark(file, k.n, { digest: digestOf(file) }));
     }
     for (const { n, name } of list) {
       if (this.movedSeen.has(name)) continue;
       const file = path.join(this.dir, name);
-      changed.push({ name, at: Math.min(n, lowestSeq(file) ?? n) });
+      changed.push({ name, at: outsideFrom(n, lowestSeq(file)) });
       this.movedSeen.set(name, movedMark(file, n, { digest: digestOf(file) }));
     }
     for (const { name, at } of changed) this.movedOutside(name, at);
@@ -577,9 +592,10 @@ export class PilotJournal {
    * Takes where the next line goes from a check, and the current file as it found it: no line at all in this run when a
    * file of the journal could not be read.
    */
-  adopt({ top, first, err, mark, firstText, atStart = [], known = new Map() }) {
+  adopt({ top, first, base = 1, err, mark, firstText, atStart = [], known = new Map() }) {
     this.top = top;
     this.first = first;
+    this.base = base;
     this.mark = mark;
     this.firstText = firstText;
     this.atStart = atStart;
@@ -598,7 +614,7 @@ export class PilotJournal {
     const since = this.sinceOpening(found);
     this.adopt(found);
     if (since.halt) this.halted = since.halt;
-    if (since.halt === 'outside') this.vouched = (this.cache?.lines ?? []).filter((l) => l.seq < found.result.brokeAt);
+    if (since.halt === 'outside') this.vouched = [];         // changed since the opening: none of its lines is the tower's
     const held = this.hold(found.result);
     try { this.onCheck?.(held); } catch { /* what the check found stands whoever was told */ }
     for (const b of since.rest) {
@@ -629,11 +645,12 @@ export class PilotJournal {
    *   start, whatever it holds now, and nothing of it taken up (no head);
    * - any change (there where it was not, gone, another size, time or inode — a file grown in place too: a rewrite keeps
    *   its inode as an append does): outside from its first line, for nothing of it was read at the opening or written
-   *   since; then no line is written in this run.
-   * Each file moved aside planted, gone or changed since (lstat) is outside from where its lines start; one that could
-   * not be read stays 'unreadable'. Every break the check finds, the chain's own among them, is its own: the earliest is
-   * the check's (an outside one before a chain break at the same line), and each other is told after it, once. Alters
-   * `found` in place.
+   *   since — or from the lowest seq a line of it carries, where that is lower (outsideFrom) —; then no line is written
+   *   in this run, and none of its lines is vouched for.
+   * Each file moved aside planted, gone or changed since (lstat) is outside from where its lines start, or from the
+   * lowest seq a line of it carries; one that could not be read stays 'unreadable', from there too. Every break the
+   * check finds, the chain's own among them, is its own: the earliest is the check's (an outside one before a chain
+   * break at the same line), and each other is told after it, once. Alters `found` in place.
    * @returns {{halt:'outside'|'unreadable'|null, rest:{at:number, why:string, file:string|null}[]}}
    */
   sinceOpening(found) {
@@ -649,11 +666,9 @@ export class PilotJournal {
       breaks.push({ at: 0, why: 'unreadable', file: null });
       halt = 'unreadable';
     } else if (found.result.why !== 'unreadable' || found.result.brokeAt !== 0) {
-      let at = null;
-      if (!c.there) at = texts.length > 0 || st ? firstSeq : null;
-      else if (!asOpened(st, c)) at = firstSeq;
-      if (at !== null) {
-        breaks.push({ at: Math.max(1, at), why: 'outside', file: null });
+      // Changed: from its first line, or from the lowest seq a line of it carries where that is lower (outsideFrom).
+      if (!c.there ? texts.length > 0 || st : !asOpened(st, c)) {
+        breaks.push({ at: outsideFrom(firstSeq, lowestOf(texts.map((text) => parsed(text)?.seq))), why: 'outside', file: null });
         halt = 'outside';
       }
     }
@@ -661,11 +676,11 @@ export class PilotJournal {
       const now = new Map((found.atStart ?? []).map((f) => [f.name, f]));
       for (const [name, m] of opening.moved) {
         const file = path.join(this.dir, name);
-        if (!now.has(name)) breaks.push({ at: Math.max(1, m.n), why: 'outside', file: name });
-        else if (m.unreadable) breaks.push({ at: Math.max(1, m.n), why: 'unreadable', file: name });
-        else if (!asOpened(statOf(file), m)) breaks.push({ at: Math.max(1, Math.min(m.n, lowestSeq(file) ?? m.n)), why: 'outside', file: name });
+        if (!now.has(name)) breaks.push({ at: outsideFrom(m.n, null), why: 'outside', file: name });
+        else if (m.unreadable) breaks.push({ at: outsideFrom(m.n, lowestSeq(file)), why: 'unreadable', file: name });
+        else if (!asOpened(statOf(file), m)) breaks.push({ at: outsideFrom(m.n, lowestSeq(file)), why: 'outside', file: name });
       }
-      for (const { n, name } of now.values()) if (!opening.moved.has(name)) breaks.push({ at: Math.max(1, Math.min(n, lowestSeq(path.join(this.dir, name)) ?? n)), why: 'outside', file: name });
+      for (const { n, name } of now.values()) if (!opening.moved.has(name)) breaks.push({ at: outsideFrom(n, lowestSeq(path.join(this.dir, name))), why: 'outside', file: name });
     }
     if (halt === 'unreadable') {
       found.err ??= new Error(`${this.file} could not be read when the tower opened it`);
@@ -742,10 +757,11 @@ export class PilotJournal {
   /**
    * A read of a current file that is not as this journal left it, set beside the lines it knows: where they first
    * differ is where lines it did not write begin — lines appended after its own last one, lines taken away or changed.
-   * Found there, the journal is broken from that seq on, why 'outside' (where an earlier break stands, that one stays
-   * named), writes no more line in this run (a line after them would vouch for them, and could write a seq twice), and
-   * tells onBreak once. Once broken so, a later change further up moves the break up, never down. The lines read are
-   * kept and shown; the break says from where they are not the tower's. The same lines with only the file's time or
+   * Found there, the journal is broken from that seq on — or from the lowest seq a line from there on carries, where
+   * that is lower (outsideFrom) —, why 'outside' (where an earlier break stands, that one stays named), writes no more
+   * line in this run (a line after them would vouch for them, and could write a seq twice), and tells onBreak once.
+   * Once broken so, a later change further up moves the break up, never down. The lines read are kept and shown; the
+   * break says from where they are not the tower's. The same lines with only the file's time or
    * inode changed are no break.
    * @param {{texts:string[], st:fs.Stats|null, err?:Error}} read @returns {boolean} whether it found lines it did not write
    */
@@ -758,9 +774,12 @@ export class PilotJournal {
     else {
       for (let i = 0; i < before.length && at === null; i += 1) if (i >= now.length || !sameLine(before[i], now[i])) at = { index: i, seq: before[i].seq };
     }
+    // The lines from there on are not the tower's: the break is at the lowest seq any of them carries where that is lower.
+    const lowered = (x) => ({ index: x.index, seq: outsideFrom(x.seq, lowestOf(now.slice(x.index).map((l) => l.seq))) });
     if (this.halted === 'outside') {
       if (at !== null) {
         this.vouched = before.slice(0, at.index);
+        at = lowered(at);
         const up = at.seq < this.checked.brokeAt;
         this.hold({ ...this.checked, brokeAt: up ? at.seq : this.checked.brokeAt, why: up ? 'outside' : this.checked.why, file: up ? null : this.checked.file });
       }
@@ -774,6 +793,7 @@ export class PilotJournal {
       }
       at = { index: before.length, seq: (this.top ? this.top.seq : 0) + 1 };
     }
+    at = lowered(at);
     this.halted = 'outside';
     this.vouched = now.slice(0, at.index);
     const was = this.checked;
@@ -845,6 +865,7 @@ export class PilotJournal {
       const cutShort = tail !== null && tail.bytes.length === 1 && tail.bytes[0] !== 0x0a;
       appendOwnFile(this.file, `${cutShort ? '\n' : ''}${text}`);
       if (size === 0 || this.first === null) this.first = line.seq;
+      if (size === 0) this.base = line.seq;
       this.top = { seq: line.seq, h: line.h };
       const after = statOf(this.file);
       this.mark = markOf(after, this.top, this.file);
@@ -943,6 +964,8 @@ export class PilotJournal {
    * line before `before`, read when the page needs them, and let go when it has. A page reads PAGE_FILES of them at
    * most: past them it says there is more, and `next` is the first seq of the oldest it read, so the next page goes on
    * below them — a page of people's lines in a journal where they are few may so be short, or empty, and still go on.
+   * A line whose seq is below where its file starts — the current file's by the chain (base), a file moved aside's by
+   * its name — is marked `below` (pager).
    * @param {object[]} current the current file's lines (PilotJournal#lines)
    * @param {{before?:number|null, limit?:number, who?:string|null}} [o]
    * @returns {{lines:object[], more:boolean, next:number|null}}
@@ -950,13 +973,13 @@ export class PilotJournal {
   pageOver(current, o = {}) {
     const page = pager(o);
     const full = () => ({ lines: page.lines, more: true, next: page.lines.at(-1).seq });
-    for (let i = current.length - 1; i >= 0; i -= 1) if (page.take(current[i])) return full();
+    for (let i = current.length - 1; i >= 0; i -= 1) if (page.take(current[i], this.base)) return full();
     const before = Number.isFinite(o.before) ? o.before : Infinity;
     const files = [...this.watchMoved()].reverse().filter(({ n }) => n < before);
     for (let f = 0; f < files.length; f += 1) {
       if (f === PAGE_FILES) return { lines: page.lines, more: true, next: files[f - 1].n };
       const lines = this.movedLines(files[f].name);
-      for (let i = lines.length - 1; i >= 0; i -= 1) if (page.take(lines[i])) return full();
+      for (let i = lines.length - 1; i >= 0; i -= 1) if (page.take(lines[i], files[f].n)) return full();
     }
     return { lines: page.lines, more: false, next: null };
   }

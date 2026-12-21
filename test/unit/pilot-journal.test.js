@@ -678,6 +678,65 @@ test('journal: a file moved aside planted with lines numbered 0 or below breaks 
   assert.deepEqual([k.brokenAt(), k.verify().why], [1, 'outside']);
 });
 
+/** The page's rule for a line the chain does not vouch for (timeline.js), its modules loaded as the page binds them. */
+async function pageRule() {
+  const noop = () => {};
+  globalThis.window ??= { preact: { h: noop, render: noop }, htm: { bind: () => noop }, preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop } };
+  globalThis.window.addEventListener ??= noop;
+  globalThis.localStorage ??= { getItem: () => null, setItem: noop };
+  globalThis.location ??= { hash: '' };
+  globalThis.document ??= { addEventListener: noop };
+  return (await import('../../web/js/timeline.js')).unvouched;
+}
+/** Every line of a journal, page after page as [더 보기] reads them, that the page shows as vouched for: seq:action. */
+function vouchedOf(j, unvouched) {
+  const part = { brokenAt: j.brokenAt() };
+  const out = [];
+  for (let before = null; ;) {
+    const p = j.page({ limit: 200, before });
+    out.push(...p.lines);
+    if (!p.more) break;
+    before = p.next;
+  }
+  return out.filter((l) => !unvouched(l, part)).map((l) => `${l.seq}:${l.choice.action}`);
+}
+
+test('journal: a line put in from outside while the tower runs carrying a seq lower than where it would go is not vouched for — the break is at the lowest seq of the lines the tower did not write, never below 1', async () => {
+  const unvouched = await pageRule();
+  for (const [seq, at, left] of [[2, 2, ['1:deny']], [0, 1, []]]) {
+    const { open, file } = setup();
+    const breaks = [];
+    const j = open({ onBreak: (b) => breaks.push(b) });
+    let last = null;
+    for (let i = 0; i < 3; i += 1) last = j.append(body('deny'));
+    fs.appendFileSync(file, `${JSON.stringify(sealLine(body('allow'), { seq, prev: last.h, at: T0, hash: utf16Hash }))}\n`);
+    j.look();
+    assert.deepEqual([j.brokenAt(), j.verify().why, breaks], [at, 'outside', [{ brokeAt: at, why: 'outside' }]], `seq ${seq}`);
+    assert.deepEqual(vouchedOf(j, unvouched), left, `seq ${seq}: what the page shows vouched for`);
+  }
+});
+
+test('journal: a line whose seq is below where its file starts is marked so on its page, whatever found the break — the chain does not vouch for it even where the break is after it', async () => {
+  const unvouched = await pageRule();
+  // Appended while no tower ran to a rolled journal's current file (from 13), chained to its last line: the chain breaks
+  // where the next line should have been, after it.
+  const r = rolled();
+  fs.appendFileSync(r.file, `${JSON.stringify(sealLine(body('allow'), { seq: 2, prev: r.lines.at(-1).h, at: T0, hash: utf16Hash }))}\n`);
+  const k = r.open({ maxBytes: 1500 });
+  await k.checkMoved();
+  assert.deepEqual([k.brokenAt(), k.verify().why], [15, 'seq']);
+  const shown = k.page({ limit: 200 }).lines;
+  assert.deepEqual(shown.filter((l) => l.below === true).map((l) => `${l.seq}:${l.choice.action}`), ['2:allow'], 'marked by the store, the only one');
+  assert.ok(!vouchedOf(k, unvouched).includes('2:allow'), 'and the page does not show it vouched for');
+  // A file moved aside planted while no tower ran holding a line of seq 0: below where any file starts.
+  const z = rolled();
+  fs.writeFileSync(path.join(z.dir, 'journal-0.jsonl'), `${JSON.stringify(sealLine(body('allow'), { seq: 0, prev: GENESIS, at: T0, hash: utf16Hash }))}\n`);
+  const m = z.open({ maxBytes: 1500 });
+  await m.checkMoved();
+  assert.equal(m.brokenAt(), 1);
+  assert.ok(!vouchedOf(m, unvouched).includes('0:allow'), 'seq 0');
+});
+
 /** A journal whose journal-1.jsonl is about `bytes` long, written whole as the tower would have: its chain whole. */
 function bigFirst(bytes) {
   const s = setup();

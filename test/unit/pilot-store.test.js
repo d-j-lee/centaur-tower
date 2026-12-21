@@ -697,3 +697,79 @@ test('pilotdesk: a state.json larger than 64 KiB is not read — no more than 64
   assert.ok(fs.statSync(file).size < 1024, `written over: ${fs.statSync(file).size} bytes`);
   assert.deepEqual(Object.keys(state.readPilot(id, 'state')).sort(), ['at', 'declared', 'gauge', 'name', 'rev', 'root', 'v']);
 });
+
+/** The page's rule for a line the chain does not vouch for (timeline.js), its modules loaded as the page binds them. */
+async function pageRule() {
+  const noop = () => {};
+  globalThis.window ??= { preact: { h: noop, render: noop }, htm: { bind: () => noop }, preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop } };
+  globalThis.window.addEventListener ??= noop;
+  globalThis.localStorage ??= { getItem: () => null, setItem: noop };
+  globalThis.location ??= { hash: '' };
+  globalThis.document ??= { addEventListener: noop };
+  return (await import('../../web/js/timeline.js')).unvouched;
+}
+
+test('openPilot: a line carrying a seq lower than where its file starts, put in while the autopilot is off, is not vouched for — the break is at the lowest seq a line of the changed file carries (never below 1), and the page marks it', async (t) => {
+  const unvouched = await pageRule();
+  const rolledPrep = ({ state, id }) => { const j = new PilotJournal({ state, partition: id, clock: () => T0, maxBytes: 1500 }); for (let i = 0; i < 10; i += 1) j.append(approvalLine(id, 'deny')); };
+  const lastOf = (file) => JSON.parse(fs.readFileSync(file, 'utf8').trim().split('\n').at(-1));
+  const forged = (id, seq, prev) => JSON.stringify(sealLine(approvalLine(id, 'allow'), { seq, prev, at: T0, hash: sha256 }));
+  /** Every line of the journal, page after page as [더 보기] reads them, that the page shows as vouched for: seq:action. */
+  const vouched = (r) => {
+    const part = { brokenAt: r.journal.brokenAt() };
+    const out = [];
+    for (let before = null; ;) {
+      const p = r.journal.page({ limit: 200, before });
+      out.push(...p.lines);
+      if (!p.more) break;
+      before = p.next;
+    }
+    return out.filter((l) => !unvouched(l, part)).map((l) => `${l.seq}:${l.choice.action}`);
+  };
+  const breaks = (r) => [r.journal.brokenAt(), r.journal.verify().why, r.journal.verify().file];
+  // A rolled journal (journal-1, 3, 5, 7 and the current file from 9): a line of seq 2 appended to the current file.
+  const low = offThenOn(t, { prepare: rolledPrep, change: ({ id, file }) => fs.appendFileSync(file, `${forged(id, 2, lastOf(file).h)}\n`) });
+  await low.o.checkMoved();
+  assert.deepEqual(breaks(low), [2, 'outside', null], 'appended');
+  assert.deepEqual(low.told, [{ partition: low.id, line: 2, why: 'outside' }, { partition: low.id, line: 11, why: 'seq' }]);
+  assert.deepEqual(vouched(low), ['1:deny'], 'appended: nothing from 2 on, the line put in among it');
+  // Rewritten in place (the same inode, larger): its first line kept, then lines of seq 2 and 3, then the rest.
+  const kept = offThenOn(t, {
+    prepare: rolledPrep,
+    change: ({ id, file }) => {
+      const texts = fs.readFileSync(file, 'utf8').trim().split('\n');
+      fs.writeFileSync(file, `${[texts[0], forged(id, 2, '0'.repeat(64)), forged(id, 3, '0'.repeat(64)), ...texts.slice(1)].join('\n')}\n`);
+    },
+  });
+  await kept.o.checkMoved();
+  assert.deepEqual([breaks(kept), vouched(kept)], [[2, 'outside', null], ['1:deny']], 'rewritten, its first line kept');
+  // No file moved aside: a line of seq 0 appended — the break at 1, and the line below it is not vouched for either.
+  let tail = null;
+  const zero = offThenOn(t, {
+    prepare: ({ state, id }) => { const j = new PilotJournal({ state, partition: id, clock: () => T0 }); for (let i = 0; i < 3; i += 1) tail = j.append(approvalLine(id, 'deny')); },
+    change: ({ id, file }) => fs.appendFileSync(file, `${forged(id, 0, tail.h)}\n`),
+  });
+  assert.deepEqual([breaks(zero), vouched(zero)], [[1, 'outside', null], []], 'seq 0');
+  // A file moved aside that could not be read at the opening (a folder), swapped while off for a file holding a line of seq 2.
+  const unread = offThenOn(t, {
+    prepare: (x) => { rolledPrep(x); fs.rmSync(path.join(x.dir, 'journal-5.jsonl')); fs.mkdirSync(path.join(x.dir, 'journal-5.jsonl')); },
+    change: ({ id, dir }) => { fs.rmdirSync(path.join(dir, 'journal-5.jsonl')); fs.writeFileSync(path.join(dir, 'journal-5.jsonl'), `${forged(id, 2, '0'.repeat(64))}\n`); },
+  });
+  await unread.o.checkMoved();
+  assert.deepEqual(breaks(unread), [2, 'unreadable', 'journal-5.jsonl'], 'unreadable at the opening');
+  assert.deepEqual(unread.told, [{ partition: unread.id, line: 2, why: 'unreadable', file: 'journal-5.jsonl' }]);
+  assert.deepEqual(vouched(unread), ['1:deny']);
+  // A file moved aside changed, and a line of seq 2 appended to the current file: three breaks, each told, the lowest held.
+  const three = offThenOn(t, {
+    prepare: rolledPrep,
+    change: ({ id, dir, file }) => {
+      const f = path.join(dir, 'journal-3.jsonl');
+      fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('"action":"deny"', '"action":"wait"'));
+      fs.appendFileSync(file, `${forged(id, 2, lastOf(file).h)}\n`);
+    },
+  });
+  await three.o.checkMoved();
+  assert.deepEqual(breaks(three), [2, 'outside', null]);
+  assert.deepEqual(three.told, [{ partition: three.id, line: 2, why: 'outside' }, { partition: three.id, line: 3, why: 'outside', file: 'journal-3.jsonl' }, { partition: three.id, line: 11, why: 'seq' }]);
+  assert.deepEqual(vouched(three), ['1:deny']);
+});

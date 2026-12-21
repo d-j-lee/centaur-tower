@@ -13,8 +13,8 @@ import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
 import { createAuth } from '../../src/server/auth.js';
 import { openPilot } from '../../src/store/pilotdesk.js';
-import { PilotJournal, pageOf } from '../../src/store/pilotjournal.js';
-import { lineBody, textParam } from '../../src/core/pilot/record.js';
+import { PilotJournal, pageOf, utf16Hash } from '../../src/store/pilotjournal.js';
+import { lineBody, textParam, sealLine } from '../../src/core/pilot/record.js';
 import { noteHuman } from '../../src/server/routes/pilot.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -310,6 +310,16 @@ test('autopilot: the journal route pages as the journal does — with nothing mo
   const source = fs.readFileSync(path.join(HERE, '..', '..', 'src', 'server', 'routes', 'pilot.js'), 'utf8');
   assert.match(source, /journal\.pageOver\(all, /, 'the journal pages, the current file and the files moved aside');
   assert.doesNotMatch(source, /PAGE_(MAX|DEFAULT)|function (pageOf|pager)/, 'no copy of the journal\'s paging');
+});
+
+test('autopilot: the journal route carries the journal\'s mark of a line below where its file starts — the page reads it as not vouched for', async (t) => {
+  const b = await boot(t);
+  await b.call('page', 'POST', '/api/autopilot/off', {});
+  const journal = b.pilot.journals.get(b.partition);
+  const last = journal.head();
+  fs.appendFileSync(path.join(b.state.pilotDir(b.partition), 'journal.jsonl'), `${JSON.stringify(sealLine(lineBody({ kind: 'human', partition: b.partition, actor: { kind: 'human', label: 'page' }, choice: { action: 'allow', params: {} } }), { seq: 0, prev: last.h, at: b.clock.t, hash: utf16Hash }))}\n`);
+  const r = await b.call('page', 'GET', `/api/autopilot/journal?partition=${b.partition}`);
+  assert.deepEqual(r.body.lines.map((l) => [l.seq, l.below ?? null]), [[0, true], [last.seq, null]]);
 });
 
 test('autopilot: a line in the journal nested deeper than a line may be does not make the journal route fail — it is left out of the page', async (t) => {

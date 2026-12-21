@@ -202,13 +202,15 @@ export function nextBefore(shown) {
 }
 
 /**
- * Whether a line is at or after where its account's journal broke (the health's brokenAt): the chain does not vouch for
- * it — a line after a break, or one of the lines the tower found it did not write (D113). A journal that could not be
- * read broke at 0: every line of it.
- * @param {{seq?:number}} line @param {{brokenAt?:number|null}|null} part @returns {boolean}
+ * Whether the chain does not vouch for a line (D113): one at or after where its account's journal broke (the health's
+ * brokenAt) — a line after a break, or one of the lines the tower found it did not write; a journal that could not be
+ * read broke at 0, every line of it —, and wherever the break is, or with none, one whose seq is below where its file
+ * starts (the tower marks it `below`) or below 1, where no journal starts.
+ * @param {{seq?:number, below?:boolean}} line @param {{brokenAt?:number|null}|null} part @returns {boolean}
  */
 export function unvouched(line, part) {
-  return Number.isInteger(part?.brokenAt) && Number.isInteger(line?.seq) && line.seq >= part.brokenAt;
+  if (!Number.isInteger(line?.seq)) return false;
+  return line.below === true || line.seq < 1 || (Number.isInteger(part?.brokenAt) && line.seq >= part.brokenAt);
 }
 
 /**
