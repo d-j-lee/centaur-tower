@@ -207,13 +207,13 @@ function count(t, obj, name) {
   return calls;
 }
 
-test('tower: the autopilot adds no read of the policy to a beat — with nothing to tell, and with a break to tell while it is off, a beat reads it once, as answering already did (D112)', async (t) => {
+test('tower: the autopilot adds no read of the policy to a beat — with no journal, and with a broken journal left unread while it is off, a beat reads it once, as answering already did (D112)', async (t) => {
   for (const before of [() => {}, breakJournal]) {
     const b = await tower(t, { before, heartbeatMs: 40, glanceMs: 600_000 });
     const reads = count(t, b.app.state, 'config');
     const beats = count(t, b.app.state, 'writeTower');
     await beats.reach(3);          // three whole beats, however long a busy machine takes to bring them
-    assert.ok(reads.n <= beats.n, `${before.name || 'nothing to tell'}: ${reads.n} reads of the policy in ${beats.n} beats`);
+    assert.ok(reads.n <= beats.n, `${before.name || 'no journal'}: ${reads.n} reads of the policy in ${beats.n} beats`);
   }
 });
 

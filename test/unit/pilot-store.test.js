@@ -428,6 +428,36 @@ test('openPilot: opening reads no file moved aside but the end of the newest —
   assert.deepEqual([part.brokenAt, part.brokenWhy, part.brokenFile], [3, 'hash', 'journal-3.jsonl']);
 });
 
+test('openPilot: with the policy off at the start, the first check once it is on takes the files moved aside then — a move aside after it is the tower\'s own, and a break in a file that was there is found by checkMoved', async () => {
+  for (const tampered of [false, true]) {
+    const { state, root, id } = desk();
+    const w = new PilotJournal({ state, partition: id, clock: () => T0, maxBytes: 1500 });
+    for (let i = 0; i < 10; i += 1) w.append(approvalLine(id, i === 2 ? 'allow' : 'deny'));
+    const dir = state.pilotDir(id);
+    const f = path.join(dir, 'journal-3.jsonl');
+    if (tampered) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('"action":"allow"', '"action":"deny"'));
+    const moved = () => fs.readdirSync(dir).filter((n) => /^journal-\d+\.jsonl$/.test(n)).length;
+    let on = false;
+    const told = [];
+    const o = openPilot({ state, roots: [root], clock: () => T0, policy: () => (on ? ON() : OFF()), onBroken: (b) => told.push(b) });
+    o.desk.takeOwnership();
+    assert.deepEqual([o.broken, o.journals.get(id).checked], [[], null], 'off: nothing read');
+    on = true;
+    const journal = o.journals.get(id);
+    journal.maxBytes = 1500;                       // as small as the journal it opened was written with
+    const before = moved();
+    // A person's line before any beat: the journal is checked first (its files moved aside taken then), then moved aside.
+    for (let i = 0; i < 40 && moved() === before; i += 1) journal.append(approvalLine(id, 'deny'));
+    assert.equal(moved(), before + 1, 'it moved a file aside before the files moved aside were checked');
+    await o.checkMoved();
+    if (!tampered) assert.deepEqual([told, journal.brokenAt()], [[], null], 'the tower\'s own move aside is no break');
+    else {
+      assert.deepEqual(told, [{ partition: id, line: 3, why: 'hash', file: 'journal-3.jsonl' }], 'the file that was there');
+      assert.deepEqual([o.desk.gauge(id).level, o.desk.gauge(id).why], [0, 'chain']);
+    }
+  }
+});
+
 test('openPilot: reading makes no pilot folder — the desk, its status and the journals read, and only a write makes one', () => {
   const { state, root } = desk();
   const { desk: d, journals } = openPilot({ state, roots: [root], clock: () => T0, policy: ON });
@@ -495,4 +525,87 @@ test('pilotdesk: status takes the policy its caller read — given one, it reads
   assert.equal(reads, 0);
   assert.equal(d.status({ now: T0 }).enabled, true, 'given none, it reads the policy');
   assert.equal(reads, 1);
+});
+
+// ── what changes while the autopilot is off and the tower runs ─────────────────────────────────────────────────
+
+/**
+ * A tower's opening with the autopilot off — no journal read — then `change` made from outside while it is off, then the
+ * policy turned on and the journals checked, as the tower's first beat that finds it on does (verify, look).
+ */
+function offThenOn(t, { prepare = () => {}, change }) {
+  const { state, root, id } = desk();
+  const dir = state.pilotDir(id);
+  prepare({ state, id, dir });
+  let on = false;
+  const told = [];
+  let o = null;
+  const opened = journalsOpened(t, () => { o = openPilot({ state, roots: [root], clock: () => T0, policy: () => (on ? ON() : OFF()), onBroken: (b) => told.push(b) }); });
+  o.desk.takeOwnership();
+  change({ state, id, dir, file: path.join(dir, 'journal.jsonl') });
+  on = true;
+  o.verify();
+  const journal = o.journals.get(id);
+  journal.look();
+  return { o, id, dir, journal, told, opened };
+}
+const sealedAfter = (id, last, action = 'allow') => sealLine(approvalLine(id, action), { seq: last.seq + 1, prev: last.h, at: T0, hash: sha256 });
+
+test('openPilot: a line appended from outside while the autopilot is off is caught at the first check once it is on — the opening marks the file (no read), and lines past its size then are outside', (t) => {
+  let last = null;
+  const r = offThenOn(t, {
+    prepare: ({ state, id }) => { last = new PilotJournal({ state, partition: id, clock: () => T0 }).append(approvalLine(id, 'deny')); },
+    change: ({ id, file }) => fs.appendFileSync(file, `${JSON.stringify(sealedAfter(id, last))}\n`),
+  });
+  assert.deepEqual(r.opened, [], 'the opening opened no journal file');
+  assert.deepEqual([r.journal.brokenAt(), r.journal.verify().why, r.told], [2, 'outside', [{ partition: r.id, line: 2, why: 'outside' }]]);
+  assert.deepEqual([r.o.desk.gauge(r.id).level, r.o.desk.gauge(r.id).why], [0, 'chain']);
+  assert.equal(r.journal.lines().length, 2, 'still shown');
+  assert.equal(r.journal.append(approvalLine(r.id, 'deny')), null, 'and no line follows it');
+});
+
+test('openPilot: a journal that could not be read at the opening, swapped while the autopilot is off for a chain made up elsewhere, stays unreadable at the first check — not taken up, no line written until the next start', (t) => {
+  const r = offThenOn(t, {
+    prepare: ({ dir }) => fs.mkdirSync(path.join(dir, 'journal.jsonl'), { recursive: true }),
+    change: ({ id, file }) => {
+      const other = new State(tmpDir('centaur-forge-'));
+      new PilotJournal({ state: other, partition: id, clock: () => T0 }).append(approvalLine(id, 'allow'));
+      fs.rmSync(file, { recursive: true });
+      fs.copyFileSync(path.join(other.pilotDir(id), 'journal.jsonl'), file);
+    },
+  });
+  assert.deepEqual([r.journal.brokenAt(), r.journal.verify().why, r.told], [0, 'unreadable', [{ partition: r.id, line: 0, why: 'unreadable' }]]);
+  assert.deepEqual([r.o.desk.gauge(r.id).why, r.journal.append(approvalLine(r.id, 'deny'))], ['chain', null]);
+});
+
+test('openPilot: a journal changed in place while the autopilot is off — the same size, its times or inode not — is outside at the first check; one left alone is no break', (t) => {
+  const edited = offThenOn(t, {
+    prepare: ({ state, id }) => { const j = new PilotJournal({ state, partition: id, clock: () => T0 }); j.append(approvalLine(id, 'deny')); j.append(approvalLine(id, 'deny')); },
+    change: ({ file }) => {
+      const later = new Date(T0 + 86_400_000);
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"action":"deny"', '"action":"wait"'));
+      fs.utimesSync(file, later, later);
+    },
+  });
+  assert.deepEqual([edited.journal.brokenAt(), edited.journal.verify().why], [1, 'outside']);
+  const alone = offThenOn(t, {
+    prepare: ({ state, id }) => { new PilotJournal({ state, partition: id, clock: () => T0 }).append(approvalLine(id, 'deny')); },
+    change: () => {},
+  });
+  assert.deepEqual([alone.journal.brokenAt(), alone.told, !!alone.journal.append(approvalLine(alone.id, 'deny'))], [null, [], true]);
+});
+
+test('openPilot: a file moved aside planted, changed or taken away while the autopilot is off is outside at the first check once it is on, that file named', (t) => {
+  const rolled = ({ state, id }) => { const j = new PilotJournal({ state, partition: id, clock: () => T0, maxBytes: 1500 }); for (let i = 0; i < 10; i += 1) j.append(approvalLine(id, 'deny')); };
+  const later = new Date(T0 + 86_400_000);
+  const cases = [
+    ['planted', ({ id, dir }) => fs.writeFileSync(path.join(dir, 'journal-999999.jsonl'), `${JSON.stringify(sealLine(approvalLine(id, 'allow'), { seq: 1, prev: '0'.repeat(64), at: T0, hash: sha256 }))}\n`), 'journal-999999.jsonl', 1],
+    ['changed', ({ dir }) => { const f = path.join(dir, 'journal-3.jsonl'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('"action":"deny"', '"action":"wait"')); fs.utimesSync(f, later, later); }, 'journal-3.jsonl', 3],
+    ['taken away', ({ dir }) => fs.rmSync(path.join(dir, 'journal-5.jsonl')), 'journal-5.jsonl', 5],
+  ];
+  for (const [what, change, file, line] of cases) {
+    const r = offThenOn(t, { prepare: rolled, change });
+    assert.deepEqual(r.told, [{ partition: r.id, line, why: 'outside', file }], what);
+    assert.deepEqual([r.journal.brokenAt(), r.journal.verify().why, r.journal.verify().file], [line, 'outside', file], what);
+  }
 });

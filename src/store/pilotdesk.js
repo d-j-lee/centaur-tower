@@ -421,6 +421,9 @@ export function openPilot({ state, roots, clock = Date.now, policy = null, readO
     for (const journal of journals.values()) journal.verify();
   };
   verify();
+  // A journal not checked now (the autopilot off) is marked as its files are, with nothing of them read: its first check
+  // sets them beside the mark, so what changed while it waited is found (PilotJournal#markOpening).
+  for (const journal of journals.values()) journal.markOpening();
   opening = false;
   /**
    * The files moved aside of every journal, checked one journal after another (PilotJournal#checkMoved, which checks a

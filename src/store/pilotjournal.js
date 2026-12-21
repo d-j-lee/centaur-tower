@@ -15,7 +15,11 @@
 // as the next skipping ahead (`missing`). A break stands for as long as this store does (brokenAt); the next line follows
 // the last line as written, broken or not, on a line of its own. When the current file could not be read at the check,
 // or nothing is left to go on from, no line is written in this run, even once it reads: its chain was not checked, and
-// a line after it would vouch for it. The next start checks it again.
+// a line after it would vouch for it. The next start checks it again. Where the check comes later than the tower's
+// opening (the autopilot off at the start), the opening marks the files as they are, reading nothing of them
+// (markOpening), and the first check sets them beside the mark (sinceOpening): the tower writes nothing before it, so
+// lines past the size the current file had, a file changed or swapped, and a file moved aside planted, gone or changed
+// were changed outside the tower, and a current file that could not be read then stays unread for the run.
 //
 // The tower is the one writer, so the current file should be as this store left it, and the store holds how it left it:
 // its size, time and inode, the hash of its end, and its last line. A file only touched (its size, inode and end the
@@ -154,6 +158,19 @@ function taken(file) {
 function statOf(file) {
   try { return fs.lstatSync(file); } catch (err) { return err.code === 'ENOENT' ? null : undefined; }
 }
+/**
+ * How a file is, with nothing of it read: there or not, its size, times (modified and changed) and inode — or that it
+ * cannot be read (not a regular file, or no reading allowed). What the opening marks a journal's files by.
+ */
+function openingMark(file) {
+  const st = statOf(file);
+  if (st === null) return { there: false };
+  if (!st || !st.isFile()) return { unreadable: true };
+  try { fs.accessSync(file, fs.constants.R_OK); } catch { return { unreadable: true }; }
+  return { there: true, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino };
+}
+/** Whether a file's lstat is the one an opening mark took. */
+const asOpened = (st, m) => !!st && st.isFile() && st.size === m.size && st.mtimeMs === m.mtimeMs && st.ctimeMs === m.ctimeMs && st.ino === m.ino;
 /** The {seq, h} of the last line of these that reads, or null. */
 function lastHead(texts) {
   for (let i = texts.length - 1; i >= 0; i -= 1) {
@@ -351,6 +368,7 @@ export class PilotJournal {
     this.atStart = [];       // the files moved aside the check saw: the ones checkMoved walks
     this.movedSeen = new Map();  // name → how each file moved aside was when last seen (movedMark): at the check, by checkMoved, as moved aside here
     this.outsideFiles = new Set();   // the files moved aside found changed while the tower runs, each told once
+    this.opening = null;     // how the files were at the opening, where the check comes later (markOpening)
   }
 
   /**
@@ -429,7 +447,7 @@ export class PilotJournal {
     const atStart = moved ?? [];
     const known = new Map(atStart.map(({ n, name }) => [name, movedMark(path.join(this.dir, name), n)]));
     if (read.err) {
-      return { result: { ok: false, head: start.head, brokeAt: 0, why: 'unreadable', lines: 0, file: null }, top: start.head, first: null, err: read.err, mark: markOf(null, null), firstText: null, atStart, known };
+      return { result: { ok: false, head: start.head, brokeAt: 0, why: 'unreadable', lines: 0, file: null }, top: start.head, first: null, err: read.err, mark: markOf(null, null), firstText: null, atStart, known, texts: [], st: null, start };
     }
     const { texts, st } = read;
     this.remember(st, texts);
@@ -443,7 +461,7 @@ export class PilotJournal {
     const first = texts.length ? (headOf(texts[0])?.seq ?? start.seq) : null;
     const mark = markOf(st, lastHead(texts), st ? this.file : null);
     const firstText = texts[0] ?? null;
-    const kept = { mark, firstText, atStart, known };
+    const kept = { mark, firstText, atStart, known, texts, st, start: from };
     if (lost) {
       // Nothing to go on from when the current file holds no line that reads: a guessed head would start a second chain.
       const stuck = top === null ? (lost.err ?? new Error(`no line reads at the end of ${newest.name}`)) : null;
@@ -544,12 +562,12 @@ export class PilotJournal {
    * A file moved aside found changed outside the tower: the journal breaks at `at` (why 'outside', that file named)
    * unless an earlier break stands, and onBreak is told once a file.
    */
-  movedOutside(name, at) {
+  movedOutside(name, at, why = 'outside') {
     const was = this.checked;
-    if (was.brokeAt === null || at < was.brokeAt) this.hold({ ...was, ok: false, brokeAt: at, why: 'outside', file: name });
+    if (was.brokeAt === null || at < was.brokeAt) this.hold({ ...was, ok: false, brokeAt: at, why, file: name });
     if (this.outsideFiles.has(name)) return;
     this.outsideFiles.add(name);
-    try { this.onBreak?.({ brokeAt: at, why: 'outside', file: name }); } catch { /* the break stands whoever was told */ }
+    try { this.onBreak?.({ brokeAt: at, why, file: name }); } catch { /* the break stands whoever was told */ }
   }
 
   /**
@@ -574,10 +592,93 @@ export class PilotJournal {
   verify() {
     if (this.checked) return this.checked;
     const found = this.check();
+    const since = this.sinceOpening(found);
     this.adopt(found);
+    if (since.halt) this.halted = since.halt;
+    if (since.halt === 'outside') this.vouched = (this.cache?.lines ?? []).filter((l) => l.seq < found.result.brokeAt);
     const held = this.hold(found.result);
     try { this.onCheck?.(held); } catch { /* what the check found stands whoever was told */ }
+    for (const b of since.rest) this.movedOutside(b.file, b.at, b.why);
     return held;
+  }
+
+  /**
+   * Marks the journal's files as they are at the opening, with nothing of them read (openingMark: an lstat, and whether
+   * the current file may be read), for a journal whose check comes later — the autopilot off at the start. The tower
+   * writes nothing to a journal before its first check, so what differs then was changed outside it.
+   */
+  markOpening() {
+    if (this.checked || this.readOnly) return;
+    const list = this.moved();
+    this.opening = {
+      current: openingMark(this.file),
+      moved: list === null ? null : new Map(list.map(({ n, name }) => [name, { n, ...openingMark(path.join(this.dir, name)) }])),
+    };
+  }
+
+  /**
+   * A first check set beside how the files were at the opening (markOpening), where there was one: what changed between
+   * was changed outside the tower. The current file:
+   * - one that could not be read at the opening stays unread: broken at 0, 'unreadable', no line written until the next
+   *   start, whatever it holds now;
+   * - one that grew in place: its lines past the size it had are outside, from the first of them;
+   * - any other change (there where it was not, gone, another size, time or inode): outside from its first line;
+   * then no line is written in this run. Each file moved aside planted, gone or changed since (lstat) is outside from
+   * where its lines start; one that could not be read stays 'unreadable'. The earliest break is the check's (an outside
+   * one before a chain break at the same line); the other files are told after it, once each. Alters `found` in place.
+   * @returns {{halt:'outside'|'unreadable'|null, rest:{at:number, why:string, file:string}[]}}
+   */
+  sinceOpening(found) {
+    const opening = this.opening;
+    this.opening = null;
+    if (!opening) return { halt: null, rest: [] };
+    const breaks = [];
+    let halt = null;
+    const c = opening.current;
+    const { texts = [], st = null } = found;
+    const firstSeq = found.first ?? found.start?.seq ?? 1;
+    if (c.unreadable) {
+      breaks.push({ at: 0, why: 'unreadable', file: null });
+      halt = 'unreadable';
+    } else if (found.result.why !== 'unreadable' || found.result.brokeAt !== 0) {
+      let at = null;
+      if (!c.there) at = texts.length > 0 || st ? firstSeq : null;
+      else if (st && st.ino === c.ino && st.size > c.size) {
+        let offset = 0;
+        let seq = firstSeq;
+        for (const text of texts) {
+          const head = headOf(text);
+          if (offset >= c.size) { at = head?.seq ?? seq; break; }
+          if (head) seq = head.seq + 1;
+          offset += Buffer.byteLength(text) + 1;
+        }
+        at ??= seq;
+      } else if (!asOpened(st, c)) at = firstSeq;
+      if (at !== null) {
+        breaks.push({ at: Math.max(1, at), why: 'outside', file: null });
+        halt = 'outside';
+      }
+    }
+    if (opening.moved) {
+      const now = new Map((found.atStart ?? []).map((f) => [f.name, f]));
+      for (const [name, m] of opening.moved) {
+        const file = path.join(this.dir, name);
+        if (!now.has(name)) breaks.push({ at: m.n, why: 'outside', file: name });
+        else if (m.unreadable) breaks.push({ at: m.n, why: 'unreadable', file: name });
+        else if (!asOpened(statOf(file), m)) breaks.push({ at: Math.min(m.n, lowestSeq(file) ?? m.n), why: 'outside', file: name });
+      }
+      for (const { n, name } of now.values()) if (!opening.moved.has(name)) breaks.push({ at: Math.min(n, lowestSeq(path.join(this.dir, name)) ?? n), why: 'outside', file: name });
+    }
+    if (breaks.length === 0) return { halt, rest: [] };
+    breaks.sort((a, b) => a.at - b.at);
+    const [first, ...rest] = breaks;
+    const r = found.result;
+    if (r.brokeAt === null || first.at <= r.brokeAt) {
+      found.result = { ...r, ok: false, brokeAt: first.at, why: first.why, file: first.file };
+      if (first.file) this.outsideFiles.add(first.file);      // told with the check (onCheck)
+    } else rest.unshift(first);
+    if (halt === 'unreadable') found.err ??= new Error(`${this.file} could not be read when the tower opened it`);
+    return { halt, rest: rest.filter((b) => b.file) };
   }
 
   /** Holds what the check found, frozen. */

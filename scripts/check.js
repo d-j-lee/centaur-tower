@@ -191,7 +191,8 @@ function failureDetails(tap) {
 }
 
 if (!process.argv.includes('--no-tests')) {
-  const r = spawnSync(process.execPath, [path.join(root, 'scripts', 'test.js'), 'unit'], { encoding: 'utf8', cwd: root });
+  // The runner's report outgrew spawnSync's default 1 MiB, which kills the child unreported: room for it to grow.
+  const r = spawnSync(process.execPath, [path.join(root, 'scripts', 'test.js'), 'unit'], { encoding: 'utf8', cwd: root, maxBuffer: 256 * 1024 * 1024 });
   const summary = Object.fromEntries([...r.stdout.matchAll(/^# (tests|pass|fail|skipped) (\d+)/gm)].map((m) => [m[1], Number(m[2])]));
   const ran = summary.tests > 0;   // a run that executed nothing proves nothing
   if (r.status !== 0 || summary.fail) {

@@ -551,9 +551,11 @@ export async function runTower(opts = {}) {
       // was off at the start — and then looks whether its file is as it left it: a look, no read (PilotJournal#look).
       try { if (standing(policy)) { opened.verify(policy); for (const journal of opened.journals.values()) journal.look(); } } catch { /* looked at again next beat */ }
       try { tellLate(policy); checkMoved(policy); } catch { /* at a later beat */ }
-      const stands = standing(policy);
-      if (stood !== null && stands !== stood) tower.broadcast('pilot', { ids: opened.desk.partitions().map((p) => p.id) });
-      stood = stands;
+      try {
+        const stands = standing(policy);
+        if (stood !== null && stands !== stood) tower.broadcast('pilot', { ids: opened.desk.partitions().map((p) => p.id) });
+        stood = stands;
+      } catch { /* told at a later beat; the beat is the hooks' and goes on */ }
     };
     announced = true;
     beat();
