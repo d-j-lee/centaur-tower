@@ -184,7 +184,7 @@ test('openPilot: a declaration read from disk is set beside the last confirmed r
   assert.equal(d.partitions()[0].diskCheck, null, 'confirmed: nothing from disk is left to set beside the record');
 });
 
-test('openPilot: the last record of a declaration is found in a file moved aside too, newest first — a journal moved aside after a declaration still vouches for it', () => {
+test('openPilot: the last record of a declaration is found in a file moved aside too, newest first — after the start, by checkMoved, which says which accounts it changed; until then the current file alone is looked at', async (t) => {
   const declared = (action, kind, name, partition) => lineBody({ kind: 'human', partition, actor: { kind: 'human', label: 'page', runtime: null }, trigger: { kind: 'partition', sessionId: null, ref: partition },
     situation: { refs: [], facts: {}, gauge: { level: 0, cls: 'scope' } }, choice: { action, params: { name: name == null ? null : textParam(name), kind } }, impact: { reversible: true, sessions: [], spend: null } });
   const { state, root, id } = desk();
@@ -196,10 +196,43 @@ test('openPilot: the last record of a declaration is found in a file moved aside
   assert.ok(fs.readdirSync(dir).some((n) => /^journal-\d+\.jsonl$/.test(n)), fs.readdirSync(dir).join(' '));
   assert.ok(!fs.readFileSync(path.join(dir, 'journal.jsonl'), 'utf8').includes('confirm_partition'), 'the record is no longer in the current file');
   state.writePilot(id, 'state', DISK(root));
-  const { desk: d, broken } = openPilot({ state, roots: [root], clock: () => T0, policy: ON });
-  assert.deepEqual([broken, d.partitions()[0].diskCheck], [[], { kind: 'same', name: 'same' }]);
+  const opened = [];
+  const realOpen = fs.openSync;
+  const opens = t.mock.method(fs, 'openSync', (...a) => { opened.push(path.basename(String(a[0]))); return realOpen(...a); });
+  const o = openPilot({ state, roots: [root], clock: () => T0, policy: ON });
+  opens.mock.restore();
+  assert.equal(opened.filter((n) => /^journal-\d+\.jsonl$/.test(n)).length, 1, `at the start, only the newest file's end: ${opened.join(' ')}`);
+  assert.deepEqual([o.broken, o.desk.partitions()[0].diskCheck], [[], { kind: 'unrecorded', name: 'unrecorded' }], 'until the files moved aside are read, the current file alone');
+  assert.deepEqual(await o.checkMoved(), [id], 'the accounts whose check against the record it changed');
+  assert.deepEqual(o.desk.partitions()[0].diskCheck, { kind: 'same', name: 'same' });
   state.writePilot(id, 'state', { ...DISK(root), declared: 'work' });
-  assert.deepEqual(openPilot({ state, roots: [root], clock: () => T0, policy: ON }).desk.partitions()[0].diskCheck, { kind: 'changed', name: 'same' }, 'the newest record, not the older one');
+  const again = openPilot({ state, roots: [root], clock: () => T0, policy: ON });
+  await again.checkMoved();
+  assert.deepEqual(again.desk.partitions()[0].diskCheck, { kind: 'changed', name: 'same' }, 'the newest record, not the older one');
+});
+
+test('openPilot: an account that moves a file aside while another account\'s files moved aside are still being checked is no break — each walks only the files that were there at its start', async () => {
+  const two = [desk(), desk()];
+  const state = two[0].state;
+  const roots = two.map((d) => d.root);
+  const ids = roots.map((root) => partitionId(root, { win: WIN }));
+  for (const id of ids) {
+    const j = new PilotJournal({ state, partition: id, clock: () => T0, maxBytes: 1500 });
+    for (let i = 0; i < 9; i += 1) j.append(approvalLine(id, 'deny'));
+  }
+  const told = [];
+  const o = openPilot({ state, roots, clock: () => T0, policy: ON, onBroken: (b) => told.push(b) });
+  o.desk.takeOwnership();
+  const checking = o.checkMoved();
+  const second = o.journals.get(ids[1]);
+  second.maxBytes = 1500;                       // as small as the journal it opened was written with
+  const dir = state.pilotDir(ids[1]);
+  const count = () => fs.readdirSync(dir).filter((n) => /^journal-\d+\.jsonl$/.test(n)).length;
+  const before = count();
+  for (let i = 0; i < 40 && count() === before; i += 1) second.append(approvalLine(ids[1], 'deny'));
+  assert.equal(count(), before + 1, 'the second account moved a file aside while the first was checked');
+  await checking;
+  assert.deepEqual([told, o.journals.get(ids[0]).brokenAt(), second.brokenAt()], [[], null, null]);
 });
 
 test('declarationFacts: of the record\'s names, none and none are the same, one and none are not; the newest record by seq is the one set beside the disk, whatever order the lines come in', () => {

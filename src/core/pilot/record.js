@@ -161,10 +161,12 @@ function carriesHash(line, hash) {
  * the next line follows the last line as written, whether the chain broke or not.
  * @param {{prev?:string, seq?:number, hash?:(text:string)=>string}} [o] where the walk starts: the line before it
  * @returns {{file:(name:string|null)=>void, lost:(name:string|null)=>void, take:(text:string)=>void,
+ *   expect:()=>{prev:string, seq:number}|null,
  *   result:()=>{ok:boolean, head:{seq:number, h:string}|null, brokeAt:number|null, index:number|null,
  *   why:'parse'|'seq'|'prev'|'hash'|'missing'|'unreadable'|null, file:string|null, count:number}}}
  *   file: the lines that follow are a new file's, named so; lost: the file named could not be read; take: the next line;
- *   result: what the walk found. index is the broken line's place among the lines taken
+ *   expect: what the next line must carry, while nothing broke; result: what the walk found. index is the broken line's
+ *   place among the lines taken
  */
 export function chainWalk({ prev = GENESIS, seq = 1, hash = sha256 } = {}) {
   let wantPrev = prev;
@@ -195,6 +197,7 @@ export function chainWalk({ prev = GENESIS, seq = 1, hash = sha256 } = {}) {
       wantSeq += 1;
       wantPrev = line.h;
     },
+    expect: () => (broke === null ? { prev: wantPrev, seq: wantSeq } : null),
     result: () => ({ ok: broke === null, head, brokeAt: broke?.brokeAt ?? null, index: broke?.index ?? null, why: broke?.why ?? null, file: broke?.file ?? null, count }),
   };
 }

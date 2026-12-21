@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { T0, tmpDir } from '../helpers.js';
 import { State } from '../../src/store/state.js';
-import { PilotJournal, JOURNAL_MAX_BYTES, utf16Hash } from '../../src/store/pilotjournal.js';
+import { PilotJournal, JOURNAL_MAX_BYTES, LINE_MAX, utf16Hash } from '../../src/store/pilotjournal.js';
 import { GENESIS, lineBody, sealLine, verifyChain } from '../../src/core/pilot/record.js';
 import { sha256 } from '../../src/core/redact.js';
 
@@ -530,6 +530,109 @@ test('journal: the tally counts the lines of every file whose time falls in the 
   assert.deepEqual(['journal-7.jsonl', 'journal-9.jsonl', 'journal-11.jsonl'].map(count), [2, 2, 2], 'in the window: its ends, then its lines');
   assert.deepEqual(k.tallyOver(all, { since: T0 }), k.tallyOver(all, { since: T0, until: Infinity }));
   assert.equal(k.tallyOver(all, { since: T0 }).lines, 14);
+});
+
+// ── what the tower moves aside itself, and what it reads of the files moved aside while it runs ──────────────────
+
+/** Lines appended until the journal moves its current file aside once more; the lines appended. */
+function rollOnce(j, dir, make = () => body()) {
+  const before = movedFiles(dir).length;
+  const out = [];
+  for (let i = 0; i < 40 && movedFiles(dir).length === before; i += 1) out.push(j.append(make()));
+  assert.equal(movedFiles(dir).length, before + 1, 'it moved a file aside');
+  return out;
+}
+
+test('journal: what the tower moves aside itself in this run is no break — checkMoved begun after it (the policy turned on later) walks only the files that were there at the start', async () => {
+  for (const n of [5, 14]) {
+    const r = rolled({ n });
+    const breaks = [];
+    const k = r.open({ maxBytes: 1500, onBreak: (b) => breaks.push(b) });
+    assert.equal(k.verify().ok, true);
+    rollOnce(k, r.dir);
+    rollOnce(k, r.dir);
+    await k.checkMoved();
+    assert.deepEqual([k.verify().ok, k.brokenAt(), breaks], [true, null, []], `${n} lines from the earlier run`);
+  }
+});
+
+test('journal: a file moved aside planted while the tower runs is caught before it is read — its lines are still read, the account broken where they start (why outside, that file named), told once', async () => {
+  const r = rolled();
+  const breaks = [];
+  const k = r.open({ maxBytes: 1500, onBreak: (b) => breaks.push(b) });
+  await k.checkMoved();
+  let prev = GENESIS;
+  const planted = [1, 2, 3].map((seq) => { const l = sealLine(body('allow'), { seq, prev, at: T0, hash: utf16Hash }); prev = l.h; return JSON.stringify(l); });
+  fs.writeFileSync(path.join(r.dir, 'journal-999999.jsonl'), `${planted.join('\n')}\n`);
+  const page = k.page({ limit: 200 });
+  assert.ok(page.lines.some((l) => l.choice.action === 'allow'), 'still shown');
+  assert.deepEqual([k.verify().ok, k.brokenAt(), k.verify().why, k.verify().file], [false, 1, 'outside', 'journal-999999.jsonl'], 'broken where its lines start: every one of them is at or after the break');
+  assert.deepEqual(breaks, [{ brokeAt: 1, why: 'outside', file: 'journal-999999.jsonl' }]);
+  k.page({ limit: 200 });
+  k.tallyOver(k.lines(), {});
+  assert.equal(breaks.length, 1, 'told once');
+});
+
+test('journal: a file moved aside changed or taken away while the tower runs is caught before the tally or the search reads it — why outside, that file named; one only touched, or one the tower moved aside itself, is not', async () => {
+  const r = rolled({ action: (seq) => (seq === 2 ? 'deny' : 'allow') });
+  const breaks = [];
+  const k = r.open({ maxBytes: 1500, onBreak: (b) => breaks.push(b) });
+  await k.checkMoved();
+  const touched = path.join(r.dir, 'journal-9.jsonl');
+  const later = new Date(T0 + 86_400_000);
+  fs.utimesSync(touched, later, later);
+  rollOnce(k, r.dir);
+  k.tallyOver(k.lines(), {});
+  k.page({ limit: 200 });
+  assert.deepEqual([k.brokenAt(), breaks], [null, []], 'a touch, and the tower\'s own move aside, are no change');
+  const f = path.join(r.dir, 'journal-1.jsonl');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('"action":"deny"', '"action":"wait"'));
+  fs.utimesSync(f, later, later);
+  k.tallyOver(k.lines(), {});
+  assert.deepEqual([k.brokenAt(), k.verify().why, k.verify().file, breaks], [1, 'outside', 'journal-1.jsonl', [{ brokeAt: 1, why: 'outside', file: 'journal-1.jsonl' }]], 'edited in place, the same size');
+  const gone = rolled();
+  const told = [];
+  const g = gone.open({ maxBytes: 1500, onBreak: (b) => told.push(b) });
+  await g.checkMoved();
+  fs.rmSync(path.join(gone.dir, 'journal-5.jsonl'));
+  g.lastWhere(() => false);
+  assert.deepEqual([g.brokenAt(), g.verify().why, g.verify().file, told], [5, 'outside', 'journal-5.jsonl', [{ brokeAt: 5, why: 'outside', file: 'journal-5.jsonl' }]], 'taken away');
+});
+
+test('journal: checkMoved reads a file moved aside in bounded pieces — a line longer than LINE_MAX is never held whole, it is no line (parse) — and gives the event loop a turn inside a large file too', async (t) => {
+  const r = rolled();
+  const f = path.join(r.dir, 'journal-5.jsonl');
+  fs.writeFileSync(f, 'x'.repeat(LINE_MAX + 3 * 64 * 1024));
+  const k = r.open({ maxBytes: 1500 });
+  k.verify();
+  let biggest = 0;
+  const real = Buffer.concat;
+  const spy = t.mock.method(Buffer, 'concat', (list, ...rest) => { const out = real.call(Buffer, list, ...rest); biggest = Math.max(biggest, out.length); return out; });
+  let turns = 0;
+  let ticking = true;
+  const tick = () => { if (!ticking) return; turns += 1; setImmediate(tick); };
+  setImmediate(tick);
+  await k.checkMoved();
+  ticking = false;
+  spy.mock.restore();
+  assert.deepEqual([k.brokenAt(), k.verify().why, k.verify().file], [5, 'parse', 'journal-5.jsonl']);
+  assert.ok(biggest <= LINE_MAX + 64 * 1024, `held at most ${biggest} bytes`);
+  assert.ok(turns >= 8, `the event loop turned ${turns} times while it read ${movedFiles(r.dir).length} files`);
+});
+
+test('journal: a touch of the current file after a write that failed part-way is no break — the same size and the same tail are the same file', (t) => {
+  const { open, file } = setup();
+  const breaks = [];
+  const j = open({ onBreak: (b) => breaks.push(b) });
+  j.append(body());
+  const real = fs.appendFileSync;
+  const full = t.mock.method(fs, 'appendFileSync', (f, text, o) => { real(f, text.slice(0, 10), o); throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); });
+  assert.equal(j.append(body()), null);
+  full.mock.restore();
+  const later = new Date(T0 + 86_400_000);
+  fs.utimesSync(file, later, later);
+  assert.deepEqual([j.look(), j.brokenAt(), breaks], [true, null, []]);
+  assert.ok(j.append(body()), 'and the next line is written');
 });
 
 test('journal: the lines a page gives cannot be changed, and changing the line append gave back changes no page', () => {

@@ -512,7 +512,9 @@ export async function runTower(opts = {}) {
     const checkMoved = (config) => {
       if (movedChecked || !standing(config)) return;
       movedChecked = true;
-      opened.checkMoved().catch((err) => log('[centaur] the files moved aside of a decision journal were not checked:', err?.message ?? err));
+      opened.checkMoved()
+        .then((ids) => { if (ids.length > 0) tower?.broadcast?.('pilot', { ids }); })
+        .catch((err) => log('[centaur] the files moved aside of a decision journal were not checked:', err?.message ?? err));
     };
     checkMoved(policyOf(state));
     index.on('error', (err) => log('[centaur] scan failed:', err.message));

@@ -357,19 +357,21 @@ export class PilotDesk {
  * current file, from the end of the newest file moved aside: PilotJournal#check); an account whose chain broke is
  * lowered to AP 0 by the tower, and `broken` says where and why (a journal that could not be read broke at 0,
  * 'unreadable'; `file` names a file moved aside the break is in). A declaration read from disk is then set beside the
- * journal's last record of one. It reads and does not write, whatever the policy says.
+ * journal's last record of one in the current file, and once checkMoved has run, in the files moved aside too. It reads
+ * and does not write, whatever the policy says.
  * With pilot.enabled off nothing of a journal is read at the opening: a person who turned the autopilot on once and off
  * again does not pay for the journals it left at every start, nor hold their lines. The check is then made the first time
  * anything reads a journal once the autopilot stands — the tower's first beat that finds it on (verify), or a read
  * before it (health's status, a line about to be written) — and does what it does at the opening, a break told to
- * onBroken. A break found later — by checkMoved, which the caller runs once it listens, in the files moved aside, or in
- * a journal found changed by something other than the tower while it runs (PilotJournal#outside) — lowers its account
- * the same way, and onBroken hears of it: the account, the line, why, and the file where it is one moved aside.
+ * onBroken. A break found later — by checkMoved, which the caller runs once it listens (and once a journal was checked),
+ * in the files moved aside the check saw, or in a journal found changed by something other than the tower while it
+ * runs (PilotJournal#outside) — lowers its account the same way, and onBroken hears of it: the account, the line, why,
+ * and the file where it is one moved aside.
  * @param {{state:import('./state.js').State, roots:string[], clock?:() => number, policy?:(() => object)|null,
  *   readOnly?:boolean, win?:boolean, hash?:(text:string) => string,
  *   onBroken?:((b:{partition:string, line:number, why:string, file?:string}) => void)|null}} o as PilotDesk takes them, and onBroken
  * @returns {{desk:PilotDesk, journals:Map<string, PilotJournal>, broken:{partition:string, line:number, why:string, file?:string}[],
- *   checkMoved:() => Promise<void>, verify:(policy?:object|null) => void}} verify: checks every journal not checked yet,
+ *   checkMoved:() => Promise<string[]>, verify:(policy?:object|null) => void}} verify: checks every journal not checked yet,
  *   where the autopilot stands by `policy` (the policy the caller read; read here when left out)
  */
 export function openPilot({ state, roots, clock = Date.now, policy = null, readOnly = false, win, hash, onBroken = null }) {
@@ -377,6 +379,22 @@ export function openPilot({ state, roots, clock = Date.now, policy = null, readO
   const journals = new Map();
   const broken = [];
   let opening = true;
+  /**
+   * A declaration read from disk set beside the journal's last record of one: in the current file alone when `moved` is
+   * false (the check, which may run before the tower listens, reads no file moved aside), in the files moved aside too
+   * once checkMoved has read them. Says whether it changed what the desk holds.
+   */
+  const diskCheck = (id, { moved }) => {
+    const p = desk.partitions().find((x) => x.id === id);
+    if (!p || !p.fromDisk || p.declared === null) return false;
+    const journal = journals.get(id);
+    const chainBroke = journal.brokenAt() !== null;
+    const last = chainBroke ? null : journal.lastWhere(declaring, { moved });
+    const facts = declarationFacts({ disk: { name: p.name, declared: p.declared }, lines: last ? [last] : [], broken: chainBroke });
+    if (p.diskCheck?.kind === facts?.kind && p.diskCheck?.name === facts?.name) return false;
+    desk.setDiskCheck(id, facts);
+    return true;
+  };
   for (const { id } of desk.partitions()) {
     const told = (b) => { try { onBroken?.(b); } catch { /* the break stands whoever was told */ } };
     const breakOf = ({ brokeAt, why, file = null }) => ({ partition: id, line: brokeAt, why, ...(file ? { file } : {}) });
@@ -386,18 +404,14 @@ export function openPilot({ state, roots, clock = Date.now, policy = null, readO
     };
     // What the check found, whenever it runs: the account lowered where the chain broke (named in `broken` at the
     // opening, told to onBroken after it), and a declaration read from disk set beside the journal's last record of one
-    // — in the current file, or in a file moved aside since.
+    // in the current file — the files moved aside are read for it after the tower listens (checkMoved).
     const onCheck = (found) => {
       if (found.brokeAt !== null) {
         desk.applyLowering(id, selfLowering({ chainBroken: true }));
         if (opening) broken.push(breakOf(found));
         else told(breakOf(found));
       }
-      const p = desk.partitions().find((x) => x.id === id);
-      if (!p?.fromDisk || p.declared === null) return;
-      const chainBroke = found.brokeAt !== null;
-      const last = chainBroke ? null : journals.get(id).lastWhere(declaring);
-      desk.setDiskCheck(id, declarationFacts({ disk: { name: p.name, declared: p.declared }, lines: last ? [last] : [], broken: chainBroke }));
+      diskCheck(id, { moved: false });
     };
     journals.set(id, new PilotJournal({ state, partition: id, clock, readOnly, onBreak, onCheck }));
   }
@@ -408,7 +422,18 @@ export function openPilot({ state, roots, clock = Date.now, policy = null, readO
   };
   verify();
   opening = false;
-  /** The files moved aside of every journal, checked one journal after another (PilotJournal#checkMoved). */
-  const checkMoved = async () => { for (const journal of journals.values()) await journal.checkMoved(); };
+  /**
+   * The files moved aside of every journal, checked one journal after another (PilotJournal#checkMoved, which checks a
+   * journal not checked yet first), and each declaration read from disk set again beside the last record of one, the
+   * files moved aside read too. Resolves with the accounts whose check against the record changed.
+   */
+  const checkMoved = async () => {
+    const changed = [];
+    for (const [id, journal] of journals) {
+      await journal.checkMoved();
+      if (diskCheck(id, { moved: true })) changed.push(id);
+    }
+    return changed;
+  };
   return { desk, journals, broken, checkMoved, verify };
 }

@@ -14,7 +14,7 @@ import { Index } from '../../src/store/index.js';
 import { Desk } from '../../src/store/desk.js';
 import { State } from '../../src/store/state.js';
 import { PilotDesk } from '../../src/store/pilotdesk.js';
-import { PilotJournal, utf16Hash } from '../../src/store/pilotjournal.js';
+import { PilotJournal, utf16Hash, JOURNAL_MAX_BYTES } from '../../src/store/pilotjournal.js';
 import { partitionId } from '../../src/core/partition.js';
 import { lineBody, sealLine } from '../../src/core/pilot/record.js';
 
@@ -121,7 +121,7 @@ test('tower: a line appended from outside while the tower runs is caught at a be
   assert.deepEqual(chain().map((a) => [a.partition, a.line, a.why]), [[b.id, 2, 'outside']]);
   const said = b.logged.filter((l) => l.includes('decision journal'));
   assert.equal(said.length, 1, b.logged.join('\n'));
-  assert.ok(said[0].includes(`account ${b.id}`) && said[0].includes('line 2') && said[0].includes('not written by this tower'), said[0]);
+  assert.ok(said[0].includes(`account ${b.id}`) && said[0].includes('line 2') && said[0].includes('was changed outside the tower'), said[0]);
   const part = (await b.health()).pilot.parts[0];
   assert.deepEqual([part.level, part.why, part.by, part.brokenAt, part.brokenWhy], [0, 'chain', 'tower', 2, 'outside']);
   const off = await fetch(`${b.app.base}/api/autopilot/off`, { method: 'POST', headers: { 'x-centaur-token': b.app.token, 'content-type': 'application/json' }, body: '{}' });
@@ -441,4 +441,68 @@ test('page: for every kind of break the alarm the stream brings and the banner t
     assert.deepEqual(journalBanners([], health, new Set([journalBreak(alarm)])), [], `${what}: the alarm closed, the health brings no banner back`);
     assert.equal(alarmWords(banner), alarmWords(alarm), `${what}: the same words`);
   }
+});
+
+/** A journal of an earlier run just under JOURNAL_MAX_BYTES, its chain whole: the next few lines move it aside. */
+function nearlyFull({ home, id }) {
+  const dir = new State(home).pilotDir(id);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  let prev = '0'.repeat(64);
+  const chunks = [];
+  let size = 0;
+  for (let seq = 1; ; seq += 1) {
+    const l = sealLine(line(id, 'deny'), { seq, prev, at: T0, hash: utf16Hash });
+    const text = `${JSON.stringify(l)}\n`;
+    if (size + Buffer.byteLength(text) > JOURNAL_MAX_BYTES - 300) break;
+    chunks.push(text);
+    size += Buffer.byteLength(text);
+    prev = l.h;
+  }
+  fs.writeFileSync(path.join(dir, 'journal.jsonl'), chunks.join(''), { mode: 0o600 });
+}
+
+test('tower: the tower\'s own move aside before the files moved aside are checked is no break — the policy off at the start, turned on, and a decision moving the journal aside before the next beat (D113)', async (t) => {
+  const b = await tower(t, { policy: { pilot: { enabled: false } }, before: nearlyFull, heartbeatMs: 200 });
+  fs.writeFileSync(path.join(b.home, 'config.json'), JSON.stringify(ON));
+  for (let i = 0; i < 3; i += 1) {
+    const r = await fetch(`${b.app.base}/api/autopilot/off`, { method: 'POST', headers: { 'x-centaur-token': b.app.token, 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(r.status, 200);
+  }
+  assert.ok(fs.readdirSync(path.join(b.home, 'pilot', b.id)).includes('journal-1.jsonl'), 'it moved the journal aside');
+  const journal = b.app.pilot.journals.get(b.id);
+  await soon(() => journal.movedCheck !== null);
+  await journal.movedCheck;
+  const part = (await b.health()).pilot.parts[0];
+  assert.deepEqual([b.app.auth.alarms().filter((a) => a.what === 'journal_chain'), part.brokenAt, part.why], [[], null, 'off']);
+});
+
+test('tower: a file moved aside planted while the tower runs is caught when [결정] reads the journal — journal_chain why outside naming that file, AP 0, and health says where (D113)', async (t) => {
+  const b = await tower(t, { policy: ON, before: ({ home, id }) => {
+    const j = new PilotJournal({ state: new State(home), partition: id, clock: () => T0, maxBytes: 1500 });
+    for (let i = 0; i < 6; i += 1) j.append(line(id, 'deny'));
+  } });
+  const journal = b.app.pilot.journals.get(b.id);
+  await soon(() => journal.movedCheck !== null);
+  await journal.movedCheck;
+  const planted = sealLine(line(b.id, 'allow'), { seq: 1, prev: '0'.repeat(64), at: T0, hash: utf16Hash });
+  fs.writeFileSync(path.join(b.home, 'pilot', b.id, 'journal-999999.jsonl'), `${JSON.stringify(planted)}\n`);
+  const page = await b.get(`/api/autopilot/journal?partition=${b.id}`);
+  assert.ok(page.lines.some((l) => l.choice.action === 'allow'), 'still shown');
+  const chain = b.app.auth.alarms().filter((a) => a.what === 'journal_chain');
+  assert.deepEqual(chain.map((a) => [a.line, a.why, a.file]), [[1, 'outside', 'journal-999999.jsonl']]);
+  const part = (await b.health()).pilot.parts[0];
+  assert.deepEqual([part.level, part.why, part.brokenAt, part.brokenWhy, part.brokenFile], [0, 'chain', 1, 'outside', 'journal-999999.jsonl']);
+});
+
+test('page: the words for an outside change say the journal changed outside the tower — lines taken away or changed too, not only lines added — in both languages', async () => {
+  await pageAlarms();
+  const { setLang, t } = await import('../../web/js/i18n.js');
+  for (const [lang, said, wrong] of [['ko', '관제탑 밖에서', '쓰지 않은'], ['en', 'outside the tower', 'did not write']]) {
+    setLang(lang);
+    for (const key of ['auth.alarm.journal_outside', 'ap.down.outside', 'ap.journal.outside']) {
+      const words = t(key, { partition: '0a1b2c3d', line: 7 });
+      assert.ok(words.includes(said) && !words.includes(wrong), `${lang} ${key}: ${words}`);
+    }
+  }
+  setLang('ko');
 });
