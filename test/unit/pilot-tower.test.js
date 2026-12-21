@@ -524,3 +524,36 @@ test('page and console: an outside change of the current file says no line is wr
   }
   setLang('ko');
 });
+
+test('page: two breaks told for one account — each its own banner key; the health\'s banner is the earliest\'s, so closing that alarm brings no banner back for it, and the other stays its own (D113)', async () => {
+  await pageAlarms();
+  const { journalBanners, journalBreak } = await import('../../web/js/pilot.js');
+  const state = new State(tmpDir('centaur-home-'));
+  const root = tmpDir('centaur-claude-');
+  const id = partitionId(path.resolve(root), { win: WIN, hash: utf16Hash });
+  const j = new PilotJournal({ state, partition: id, clock: () => T0, maxBytes: 1500 });
+  for (let i = 0; i < 10; i += 1) j.append(line(id, 'deny'));
+  const dir = state.pilotDir(id);
+  const last = JSON.parse(fs.readFileSync(path.join(dir, 'journal.jsonl'), 'utf8').trim().split('\n').at(-1));
+  let on = false;
+  const told = [];
+  const { openPilot } = await import('../../src/store/pilotdesk.js');
+  const o = openPilot({ state, roots: [root], clock: () => T0, policy: () => (on ? ON : {}), onBroken: (b) => told.push({ what: 'journal_chain', ...b }) });
+  o.desk.takeOwnership();
+  const f = path.join(dir, 'journal-3.jsonl');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('"action":"deny"', '"action":"wait"'));
+  const later = new Date(T0 + 86_400_000);
+  fs.utimesSync(f, later, later);
+  fs.appendFileSync(path.join(dir, 'journal.jsonl'), `${JSON.stringify(sealLine(line(id, 'allow'), { seq: last.seq + 1, prev: last.h, at: T0, hash: utf16Hash }))}\n`);
+  on = true;
+  o.verify();
+  assert.equal(told.length, 2, JSON.stringify(told));
+  const keys = told.map(journalBreak);
+  assert.equal(new Set(keys).size, 2, 'two breaks, two keys');
+  const status = o.desk.status({ journals: o.journals, now: T0, policy: ON });
+  const [banner] = journalBanners([], status, new Set());
+  assert.deepEqual([banner.line, banner.why, banner.file], [told[0].line, told[0].why, told[0].file], 'the health says the earliest break, as its alarm did');
+  assert.equal(journalBreak(banner), keys[0]);
+  assert.deepEqual(journalBanners([], status, new Set([keys[0]])), [], 'its alarm closed: no banner back from the health');
+  assert.deepEqual(journalBanners([{ ...told[1], key: 'journal_chain:x:1' }], status, new Set([keys[0]])).map(journalBreak), [keys[1]], 'the other break keeps its own banner');
+});

@@ -17,9 +17,9 @@
 // or nothing is left to go on from, no line is written in this run, even once it reads: its chain was not checked, and
 // a line after it would vouch for it. The next start checks it again. Where the check comes later than the tower's
 // opening (the autopilot off at the start), the opening marks the files as they are, reading nothing of them
-// (markOpening), and the first check sets them beside the mark (sinceOpening): the tower writes nothing before it, so
-// lines past the size the current file had, a file changed or swapped, and a file moved aside planted, gone or changed
-// were changed outside the tower, and a current file that could not be read then stays unread for the run.
+// (markOpening), and the first check sets them beside the mark (sinceOpening): the tower writes nothing before it, so a
+// current file changed in any way (grown too) and a file moved aside planted, gone or changed were changed outside the
+// tower, from their first line, and a current file that could not be read then stays unread for the run.
 //
 // The tower is the one writer, so the current file should be as this store left it, and the store holds how it left it:
 // its size, time and inode, the hash of its end, and its last line. A file only touched (its size, inode and end the
@@ -41,8 +41,8 @@
 // and the search for a line read on into the files moved aside where they need to, one file at a time, and keep none of
 // it; a page reads PAGE_FILES of them at most and says where the next goes on from. Before any of them is read while
 // the tower runs, each is set beside how the journal last saw it — at the check, when checkMoved read it, or as it moved
-// it aside — and a file planted, taken away or changed (its size, inode or end; its time with its chain no longer whole)
-// breaks the journal where its lines start, why 'outside', that file named (watchMoved).
+// it aside — and a file planted, taken away or changed (its size, inode or end; its times with its bytes no longer the
+// ones it read) breaks the journal where its lines start, why 'outside', that file named (watchMoved).
 //
 // Nothing is made on disk until a line is written, and a read-only journal writes nothing.
 import fs from 'node:fs';
@@ -432,7 +432,10 @@ export class PilotJournal {
   check() {
     const moved = this.moved();
     const read = moved === null ? { texts: [], st: null, err: new Error(`${this.dir} cannot be listed`) } : this.readCurrent();
-    const newest = moved?.at(-1) ?? null;
+    // The current file goes on from the newest file moved aside — of those there at the opening, where the opening marked
+    // them: one planted since is outside (sinceOpening), not a file to go on from.
+    const known = this.opening?.moved;
+    const newest = (known ? moved?.filter((f) => known.has(f.name)) : moved)?.at(-1) ?? null;
     let start = { prev: GENESIS, seq: 1, head: null };
     let lost = null;                        // the newest file moved aside: why it cannot be gone on from
     if (newest) {
@@ -445,9 +448,9 @@ export class PilotJournal {
     // The files moved aside as they are now: the ones checkMoved walks later, whatever this journal moves aside meanwhile,
     // and how each is (an lstat, no read) for what reads them while the tower runs (watchMoved).
     const atStart = moved ?? [];
-    const known = new Map(atStart.map(({ n, name }) => [name, movedMark(path.join(this.dir, name), n)]));
+    const seen = new Map(atStart.map(({ n, name }) => [name, movedMark(path.join(this.dir, name), n)]));
     if (read.err) {
-      return { result: { ok: false, head: start.head, brokeAt: 0, why: 'unreadable', lines: 0, file: null }, top: start.head, first: null, err: read.err, mark: markOf(null, null), firstText: null, atStart, known, texts: [], st: null, start };
+      return { result: { ok: false, head: start.head, brokeAt: 0, why: 'unreadable', lines: 0, file: null }, top: start.head, first: null, err: read.err, mark: markOf(null, null), firstText: null, atStart, known: seen, texts: [], st: null, start };
     }
     const { texts, st } = read;
     this.remember(st, texts);
@@ -461,7 +464,7 @@ export class PilotJournal {
     const first = texts.length ? (headOf(texts[0])?.seq ?? start.seq) : null;
     const mark = markOf(st, lastHead(texts), st ? this.file : null);
     const firstText = texts[0] ?? null;
-    const kept = { mark, firstText, atStart, known, texts, st, start: from };
+    const kept = { mark, firstText, atStart, known: seen, texts, st, start: from };
     if (lost) {
       // Nothing to go on from when the current file holds no line that reads: a guessed head would start a second chain.
       const stuck = top === null ? (lost.err ?? new Error(`no line reads at the end of ${newest.name}`)) : null;
@@ -598,7 +601,10 @@ export class PilotJournal {
     if (since.halt === 'outside') this.vouched = (this.cache?.lines ?? []).filter((l) => l.seq < found.result.brokeAt);
     const held = this.hold(found.result);
     try { this.onCheck?.(held); } catch { /* what the check found stands whoever was told */ }
-    for (const b of since.rest) this.movedOutside(b.file, b.at, b.why);
+    for (const b of since.rest) {
+      if (b.file) this.movedOutside(b.file, b.at, b.why);
+      else try { this.onBreak?.({ brokeAt: b.at, why: b.why, file: null }); } catch { /* the break stands whoever was told */ }
+    }
     return held;
   }
 
@@ -620,13 +626,15 @@ export class PilotJournal {
    * A first check set beside how the files were at the opening (markOpening), where there was one: what changed between
    * was changed outside the tower. The current file:
    * - one that could not be read at the opening stays unread: broken at 0, 'unreadable', no line written until the next
-   *   start, whatever it holds now;
-   * - one that grew in place: its lines past the size it had are outside, from the first of them;
-   * - any other change (there where it was not, gone, another size, time or inode): outside from its first line;
-   * then no line is written in this run. Each file moved aside planted, gone or changed since (lstat) is outside from
-   * where its lines start; one that could not be read stays 'unreadable'. The earliest break is the check's (an outside
-   * one before a chain break at the same line); the other files are told after it, once each. Alters `found` in place.
-   * @returns {{halt:'outside'|'unreadable'|null, rest:{at:number, why:string, file:string}[]}}
+   *   start, whatever it holds now, and nothing of it taken up (no head);
+   * - any change (there where it was not, gone, another size, time or inode — a file grown in place too: a rewrite keeps
+   *   its inode as an append does): outside from its first line, for nothing of it was read at the opening or written
+   *   since; then no line is written in this run.
+   * Each file moved aside planted, gone or changed since (lstat) is outside from where its lines start; one that could
+   * not be read stays 'unreadable'. Every break the check finds, the chain's own among them, is its own: the earliest is
+   * the check's (an outside one before a chain break at the same line), and each other is told after it, once. Alters
+   * `found` in place.
+   * @returns {{halt:'outside'|'unreadable'|null, rest:{at:number, why:string, file:string|null}[]}}
    */
   sinceOpening(found) {
     const opening = this.opening;
@@ -643,17 +651,7 @@ export class PilotJournal {
     } else if (found.result.why !== 'unreadable' || found.result.brokeAt !== 0) {
       let at = null;
       if (!c.there) at = texts.length > 0 || st ? firstSeq : null;
-      else if (st && st.ino === c.ino && st.size > c.size) {
-        let offset = 0;
-        let seq = firstSeq;
-        for (const text of texts) {
-          const head = headOf(text);
-          if (offset >= c.size) { at = head?.seq ?? seq; break; }
-          if (head) seq = head.seq + 1;
-          offset += Buffer.byteLength(text) + 1;
-        }
-        at ??= seq;
-      } else if (!asOpened(st, c)) at = firstSeq;
+      else if (!asOpened(st, c)) at = firstSeq;
       if (at !== null) {
         breaks.push({ at: Math.max(1, at), why: 'outside', file: null });
         halt = 'outside';
@@ -663,22 +661,26 @@ export class PilotJournal {
       const now = new Map((found.atStart ?? []).map((f) => [f.name, f]));
       for (const [name, m] of opening.moved) {
         const file = path.join(this.dir, name);
-        if (!now.has(name)) breaks.push({ at: m.n, why: 'outside', file: name });
-        else if (m.unreadable) breaks.push({ at: m.n, why: 'unreadable', file: name });
-        else if (!asOpened(statOf(file), m)) breaks.push({ at: Math.min(m.n, lowestSeq(file) ?? m.n), why: 'outside', file: name });
+        if (!now.has(name)) breaks.push({ at: Math.max(1, m.n), why: 'outside', file: name });
+        else if (m.unreadable) breaks.push({ at: Math.max(1, m.n), why: 'unreadable', file: name });
+        else if (!asOpened(statOf(file), m)) breaks.push({ at: Math.max(1, Math.min(m.n, lowestSeq(file) ?? m.n)), why: 'outside', file: name });
       }
-      for (const { n, name } of now.values()) if (!opening.moved.has(name)) breaks.push({ at: Math.min(n, lowestSeq(path.join(this.dir, name)) ?? n), why: 'outside', file: name });
+      for (const { n, name } of now.values()) if (!opening.moved.has(name)) breaks.push({ at: Math.max(1, Math.min(n, lowestSeq(path.join(this.dir, name)) ?? n)), why: 'outside', file: name });
+    }
+    if (halt === 'unreadable') {
+      found.err ??= new Error(`${this.file} could not be read when the tower opened it`);
+      found.top = null;                                     // nothing of what is there now is taken up
+      found.result = { ...found.result, head: null };
     }
     if (breaks.length === 0) return { halt, rest: [] };
-    breaks.sort((a, b) => a.at - b.at);
-    const [first, ...rest] = breaks;
     const r = found.result;
-    if (r.brokeAt === null || first.at <= r.brokeAt) {
-      found.result = { ...r, ok: false, brokeAt: first.at, why: first.why, file: first.file };
-      if (first.file) this.outsideFiles.add(first.file);      // told with the check (onCheck)
-    } else rest.unshift(first);
-    if (halt === 'unreadable') found.err ??= new Error(`${this.file} could not be read when the tower opened it`);
-    return { halt, rest: rest.filter((b) => b.file) };
+    // The chain's own break is one of them; at the same line, what changed since the opening comes first.
+    const all = [...breaks, ...(r.brokeAt === null ? [] : [{ at: r.brokeAt, why: r.why, file: r.file, chain: true }])]
+      .sort((a, b) => a.at - b.at || (a.chain ? 1 : 0) - (b.chain ? 1 : 0));
+    const [first, ...rest] = all;
+    found.result = { ...r, ok: false, brokeAt: first.at, why: first.why, file: first.file };
+    if (first.file) this.outsideFiles.add(first.file);      // told with the check (onCheck)
+    return { halt, rest: rest.map(({ at, why, file }) => ({ at, why, file })) };
   }
 
   /** Holds what the check found, frozen. */

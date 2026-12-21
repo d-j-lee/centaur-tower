@@ -199,7 +199,7 @@ if (!process.argv.includes('--no-tests')) {
     fail(`unit tests: ${summary.fail ?? '?'} failing`);
     // Name, place and reason: on a machine nobody can log in to (CI), this output is all there is to go on.
     for (const f of failureDetails(r.stdout)) fail(`  ${f.name}${f.location ? `\n        at ${f.location}` : ''}${f.error ? `\n        ${f.error}` : ''}`);
-    if (!summary.tests) fail(`  the runner printed no summary (exit ${r.status}): ${(r.stderr || r.stdout).trim().split(/\r?\n/).slice(-6).join(' ⏎ ').slice(0, 800)}`);
+    if (!summary.tests) fail(`  the runner printed no summary (exit ${r.status}${r.error?.code ? `, ${r.error.code}` : ''}): ${(r.stderr || r.stdout).trim().split(/\r?\n/).slice(-6).join(' ⏎ ').slice(0, 800)}`);
   } else if (!ran) fail('unit tests: no test ran');
   console.log(`${r.status === 0 && ran ? '  ok  ' : ' FAIL '} unit tests  ${summary.pass ?? 0}/${summary.tests ?? 0} passing${summary.skipped ? `, ${summary.skipped} skipped` : ""}`);
 }
