@@ -488,3 +488,12 @@ Centaur의 지시는 이 가운데 훅 주입과, 깨우기를 켰을 때(`wake.
 | 이어 간 세션의 권한 모드는 잇는 길에 달렸다. 터미널에서 `-p` 없이 `claude --continue`나 `claude --resume <id>`(한 세션에만 맞는 이름도)로 이으면 세션이 끝날 때의 모드를 되살린다. 문서의 표가 예외를 둔다. 이를테면 `bypassPermissions`는 새 세션이 시작할 모드로 돌아가고, `auto`는 계정이 자동 모드의 조건을 아직 갖출 때만 되살아나고, 수동(Manual)으로 끝난 세션은 설정 파일의 `defaultMode`가 효력이 있으면 그 모드로 시작한다. `--permission-mode`나 `--dangerously-skip-permissions`는 되살린 모드를 덮는다. 세션 안의 `/resume`(인자가 있든 없든)으로 옮겨 간 대화는 지금 세션의 모드로 이어지고, 고르기 창에서 고른 세션은 같은 명령줄로 새 세션이 시작할 모드로 시작한다. 이 두 길에서 되살아나는 것은 계획 모드뿐이다(조건이 붙는다). 아직 도는 백그라운드 세션을 여는 것이면 그 세션의 모드 그대로다. 그래서 관제탑이 `q`에 `/resume <id>`를 채워 연 터미널에서는 대화가 그 새 세션의 모드로 가고, 끝날 때의 모드를 되살리는 길은 재개 명령 `claude --resume <id>`다 | 문서(sessions.md "What a resumed session restores"·"Permission mode on resume", 2026-12-14에 읽음) |
 | 관제탑이 처리기를 보는 법: 관리 설정과 사용자 설정에서 이 키를 적은 첫 파일이 `"disable"`이면 `disabled`(프로젝트 설정은 읽지 않는다). Linux·macOS는 위 파일이 있으면 `registered`, 없으면 `missing`. Windows는 `SystemRoot`의 `System32\reg.exe`로 `query HKCU\Software\Classes\claude-cli`를 2초 안에 돌려, 종료 코드 0이면 `registered`, 그 밖은 모두 `unknown`이다. `reg query`의 종료 코드 1은 키가 없는 것을 포함한 어떤 실패든 뜻하므로 없다고 말할 수 없다. 그래서 `missing`은 Linux·macOS에서만 나온다. 다른 플랫폼도 `unknown`이다 | 자리와 키는 문서. `reg query`의 종료 코드는 Windows 문서. 진짜 처리기로는 재지 않았다 |
 | 진짜 처리기가 `claude-cli://` 링크를 여는 것, Windows에서 `rundll32`로 넘긴 링크, Firefox·Safari가 등록되지 않은 스킴을 다루는 법 | 재지 않았다. 진짜 처리기로 여는 것은 실측 스크립트의 `--manual` 단계 `m-link-new`·`m-link-resume`이 잰다([VERIFICATION](VERIFICATION.md#실측-시나리오)) |
+
+## 8. 인증
+
+오토파일럿의 칸과 자식 프로세스 환경([ARCHITECTURE의 자식 환경](ARCHITECTURE.md#자식-환경), [DECISIONS](DECISIONS.md) D114)이 기대는 사실이다. 문서는 authentication.md의 "Authentication precedence" 절이다(2026-12-19에 읽음). 이 판에는 이 사실에 기대어 `claude`를 띄우는 실행이 아직 없다. 설정 폴더마다 그 폴더의 로그인으로 과금되는지와 `claude auth status --json`이 무엇을 주는지는 재지 않았다([VERIFICATION의 실제 Claude Code](VERIFICATION.md#실제-claude-code)).
+
+| 사실 | 등급 |
+|---|---|
+| 자격이 여럿이면 Claude Code는 이 차례로 하나를 고른다: 클라우드 제공자의 자격(`CLAUDE_CODE_USE_BEDROCK`·`CLAUDE_CODE_USE_VERTEX`·`CLAUDE_CODE_USE_FOUNDRY`가 있을 때), `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `apiKeyHelper` 스크립트의 출력, `CLAUDE_CODE_OAUTH_TOKEN`, Anthropic 프로필과 연합 자격(`ant auth login`이 쓴 프로필은 `ANTHROPIC_PROFILE`로 이름 댈 때만 여기, 아니면 `/login` 아래), 설정 폴더의 `/login`이 남긴 구독 OAuth 자격. 조직이 LLM 게이트웨이에 회사 계정으로 로그인하게 하면 그 로그인이 둘째부터 일곱째를 갈음하고, Claude 앱 게이트웨이에 로그인한 동안은 이 목록 대신 그 게이트웨이의 토큰을 쓴다 | 문서 |
+| `ANTHROPIC_API_KEY`는 `-p`에서는 있으면 늘 쓰인다. 대화형에서는 한 번 묻고 그 답을 기억한다 | 문서 |

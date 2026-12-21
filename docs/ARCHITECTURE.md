@@ -1528,7 +1528,7 @@ git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset
 
 ### 화면
 
-**건강.** `GET /api/health`의 `pilot`은 칸 데스크의 `status()`, 곧 `src/core/pilot/status.js`의 `pilotStatus`가 짓는 상태 하나이고, 페이지의 모든 자리가 이것만 읽는다(D46). 꺼져 있으면 `{ enabled: false, at, parts: [], levels: [] }`뿐이다. 켜져 있으면 칸마다(데스크의 차례로) 데스크가 내주는 칸에 더해 단(`level`: `effectiveLevel(gauge)`라서 게이지 검사가 거절할 게이지는 AP 0), 단 아래로 낮춘 종류와 세션의 수(`lowered`), 쉼(제 사본), 정한 쪽·때·까닭(`by`, `at`, `why`), 일지 마지막 해시의 앞 8자(`head8`), 끊긴 줄과 그 까닭(`brokenAt`, `brokenWhy`: `unreadable`·`parse`·`seq`·`prev`·`hash`)을 싣는다. 게이지가 아직 없는 칸은 다시 시작한 칸이다. `levels`는 칸들의 단을 한 번씩이고, 칸이 없으면 `[0]`이다. 스냅샷의 건강에는 `pilot`이 없다.
+**건강.** `GET /api/health`의 `pilot`은 칸 데스크의 `status()`, 곧 `src/core/pilot/status.js`의 `pilotStatus`가 짓는 상태 하나이고, 페이지의 모든 자리가 이것만 읽는다(D46). 꺼져 있으면 `{ enabled: false, at, parts: [], levels: [] }`뿐이다. 켜져 있으면 칸마다(데스크의 차례로) 데스크가 내주는 칸에 더해 단(`level`: `effectiveLevel(gauge)`라서, 게이지가 없거나 그 단이 단이 아니거나 `lower`·`sessions`가 맵이 아니면 AP 0), 단 아래로 낮춘 종류와 세션의 수(`lowered`), 쉼(제 사본), 정한 쪽·때·까닭(`by`, `at`, `why`), 일지 마지막 해시의 앞 8자(`head8`), 끊긴 줄과 그 까닭(`brokenAt`, `brokenWhy`: `unreadable`·`parse`·`seq`·`prev`·`hash`)을 싣는다. 게이지가 아직 없는 칸은 다시 시작한 칸이다. `levels`는 칸들의 단을 한 번씩이고, 칸이 없으면 `[0]`이다. 스냅샷의 건강에는 `pilot`이 없다.
 
 **경보.** `journal_chain`(`partition`, `line`, `why`)은 정책이 켜져 있을 때만 관제탑의 터미널에 적히고 SSE `alarm`으로 간다: 시작할 때 켜져 있으면 문이 듣기 전에, 아니면 켠 뒤 처음 박동에서 한 번이다(`tellPilot`. 박동은 이미 읽은 정책을 넘겨, 알리느라 정책을 더 읽지 않는다). 문의 경보 목록(`auth.alarms()`, `createAuth`의 `shown`)은 정책이 꺼진 동안 그 경보를 빼고, 다시 켜면 돌려놓는다. 페이지는 깨진 일지의 배너를 칸마다 하나씩, 다른 경보의 셋 한도 밖에 두고(`clients.js`의 `heardAlarm`), 건강이 꺼짐을 말하는 동안 숨기며(`alarmsShown`), 사람이 닫은 배너는 되살리지 않는다. 관제 터미널은 그 경보를 흐름에 같은 키(`auth.alarm.journal_chain`, 읽지 못한 일지는 `auth.alarm.journal_unreadable`)로 말한다.
 

@@ -12,14 +12,14 @@ const own = (map, key) => (map !== null && typeof map === 'object' && Object.has
 const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /**
- * The autopilot's status as the screens tell it. Off, it says it is off and nothing more. On, each account (the
- * desk's partitions, in their order, each spread as it is) carries what its gauge holds: its level — effectiveLevel's,
- * so a gauge checkGauge would refuse says AP 0, never the level it claims —, how many kinds and sessions are held below
- * it, its rest (a copy of its own: none where the gauge's is no map), who set it, when and why — an account with no
- * gauge yet is a restarted one, AP 0 set by the tower —, the first 8 digits of its journal's last hash, the line its
- * chain broke at and why it broke there (`brokenWhy`: 'unreadable' for a journal that could not be read, which broke
- * before its first line, 0; else 'parse', 'seq', 'prev' or 'hash'). `levels` are the accounts' levels in their order,
- * each once; with no account, AP 0.
+ * The autopilot's status as the screens tell it. Off, it says it is off and nothing more. On, each account (the desk's
+ * partitions, in their order, each spread as it is) carries what its gauge holds: its level — effectiveLevel's, so a
+ * gauge whose level is no level, or whose lower or sessions is no map, says AP 0 —, how many kinds and sessions are
+ * held below it, its rest (a copy of its own: none where the gauge's is no map), who set it, when and why — an account
+ * with no gauge yet is a restarted one, AP 0 set by the tower —, the first 8 digits of its journal's last hash, the
+ * line its chain broke at and why it broke there (`brokenWhy`: 'unreadable' for a journal that could not be read, which
+ * broke before its first line, 0; else 'parse', 'seq', 'prev' or 'hash'). `levels` are the accounts' levels in their
+ * order, each once; with no account, AP 0.
  * @param {{enabled:boolean, partitions?:object[], gauges?:Record<string, object>, heads?:Record<string, {seq:number, h:string}>,
  *   broken?:Record<string, number>, brokenWhy?:Record<string, string>, now:number}} input on only when `enabled` is `true`
  * @returns {{enabled:boolean, at:number, parts:object[], levels:number[]}}
