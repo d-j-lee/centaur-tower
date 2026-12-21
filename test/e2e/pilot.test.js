@@ -1650,7 +1650,7 @@ test('a page that is hidden sees nothing: a long text scrolled through while the
   assert.deepEqual(seen.problems, []);
 });
 
-test('after a refusal as changed meanwhile, [저장] waits again from each drawing that shows a newer direction: a press the moment one is drawn — by the pointer or by Enter — saves nothing over it; waited for, it saves over the revision drawn', { timeout: 60_000 }, async (t) => {
+test('after a refusal as changed meanwhile, [저장] waits again from each drawing that shows a newer direction: a press the moment one is drawn — by the pointer or by Enter — saves nothing over it; waited for, it is refused as changed meanwhile, and then saves over the revision read again with that refusal', { timeout: 60_000 }, async (t) => {
   const app = await start(t);
   await enable(app);
   const [part] = app.pilot.desk.partitions();
@@ -1683,11 +1683,59 @@ test('after a refusal as changed meanwhile, [저장] waits again from each drawi
   await page.keyboard.press('Enter');
   await pause(400);
   assert.deepEqual([app.pilot.desk.directions(part.id).all.text, saves.length], ['B의 셋째 글.', 1], 'nothing saved over it');
-  // Waited for, it saves over the revision drawn.
+  // Waited for, it names the revision the first refusal brought: refused as changed meanwhile, which says so; the next
+  // press saves over the revision read again with that refusal.
   await saveReady(page);
+  const answer = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/autopilot/direction' && r.request().method() === 'PUT');
+  await page.locator('.ap-dir-save').click();
+  assert.equal((await answer).status(), 409);
+  assert.deepEqual([saves.length, saves.at(-1).rev, app.pilot.desk.directions(part.id).all.text], [2, 1, 'B의 셋째 글.'], 'refused as changed meanwhile');
+  await pause(300);
   await page.locator('.ap-dir-save').click();
   await page.waitForSelector('.ap-dir-edit', { state: 'detached' });
   assert.deepEqual([app.pilot.desk.directions(part.id).all.text, saves.at(-1).rev], ['A가 쓰는 글.', 3]);
+  assert.deepEqual(seen.problems.filter((p) => !/status of 409/.test(p)), []);
+});
+
+test('a save\'s revision changes only as the person is told what the text now is: after a refusal as changed meanwhile it takes the revision read again, once; a newer direction written elsewhere later, drawn and waited past, is refused as changed meanwhile again and never saved over — the revision read again with that refusal then saves', { timeout: 60_000 }, async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const [part] = app.pilot.desk.partitions();
+  const { page, seen } = await open(t, app);
+  const saves = asksToSave(page);
+  await streamOf(app);
+  const drawnText = (text) => page.waitForFunction((x) => document.querySelector('.ap-dir-scope[data-scope="all"] .ap-dir-text')?.textContent === x, text);
+  const elsewhere = async (text, rev) => assert.equal((await putDirection(app, { partition: part.id, scope: 'all', text, rev })).status, 200);
+  const save = async () => {
+    const answer = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/autopilot/direction' && r.request().method() === 'PUT');
+    await page.locator('.ap-dir-save').click();
+    return (await answer).status();
+  };
+  const refused = pilotKo['ap.dir.err'].replace('{why}', '그사이에 다른 곳에서 바뀌었습니다. 지금 내용을 보고 다시 하세요.');
+  const error = page.locator('.ap-dir-edit .form-error');
+  await page.locator('.ap-dir-line').click();
+  await page.locator('.ap-dir-scope[data-scope="all"] .ap-dir-act').click();
+  await page.locator('.ap-dir-edit textarea').fill('A가 쓰는 글.');
+  // Written elsewhere: the save is refused, said, and the direction read again is drawn.
+  await elsewhere('B의 첫 글.', 0);
+  assert.equal(await save(), 409);
+  assert.equal(await error.innerText(), refused);
+  await drawnText('B의 첫 글.');
+  // Written elsewhere again while the editor stays open: drawn, and on screen past the wait.
+  await elsewhere('B의 둘째 글 — A가 저장을 누르기 전에 그려졌다.', 1);
+  await drawnText('B의 둘째 글 — A가 저장을 누르기 전에 그려졌다.');
+  await pause(1200);
+  await page.locator('.ap-dir-edit textarea').fill('A가 고쳐 쓴 글.');
+  assert.equal(await save(), 409, 'refused as changed meanwhile, not saved over');
+  assert.equal(saves.at(-1).rev, 1, 'the revision read again with the first refusal');
+  assert.deepEqual([app.pilot.desk.directions(part.id).all.text, app.pilot.desk.directions(part.id).all.rev], ['B의 둘째 글 — A가 저장을 누르기 전에 그려졌다.', 2]);
+  await error.waitFor();
+  assert.equal(await error.innerText(), refused);
+  // With that refusal said, the revision read again is taken: the next save goes through.
+  await pause(300);
+  assert.equal(await save(), 200);
+  await page.waitForSelector('.ap-dir-edit', { state: 'detached' });
+  assert.deepEqual([app.pilot.desk.directions(part.id).all.text, saves.at(-1).rev], ['A가 고쳐 쓴 글.', 2]);
   assert.deepEqual(seen.problems.filter((p) => !/status of 409/.test(p)), []);
 });
 

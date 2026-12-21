@@ -590,7 +590,10 @@ const placeOnPage = (el) => { const r = el.getBoundingClientRect(); return [r.le
  * drawing that shows the card another text or revision of the scope above it — the direction as the tower holds it now,
  * read again after a refusal or brought by the tower's news —, and a press begun before then decides nothing. The save
  * goes through the card's onChanged, which says a refusal back; it is said here in the page's words, and the typed text
- * stays. [취소] and a save drop the draft.
+ * stays. [취소] and a save drop the draft. The revision a save names changes only where the person is told what the text
+ * now is: the one drawn as the editor opened, then, after each refusal as stale, the one read again with it (the card
+ * takes it, `rev`). A direction written elsewhere later, drawn and on screen however long, is not taken without a word:
+ * the next save is refused as stale again, which says so.
  */
 function DirectionEditor({ partId, s, rev, offline, typing, onChanged, onClose, onStale }) {
   const field = useRef(null);
@@ -606,15 +609,15 @@ function DirectionEditor({ partId, s, rev, offline, typing, onChanged, onClose, 
   // Opened by a press: the cursor goes in the field with the render that draws it.
   useLayoutEffect(() => { if (typing.current) { typing.current = false; field.current?.focus(); } }, []);
   const cancel = () => { setText(seed); onClose(); };
-  // A save names the revision the person saw as the editor opened, or after a refusal as stale (`rev` null) the one
-  // drawn on the card, which the wait above has kept on screen. Refused, the text and the keyboard stay here, unless the
-  // person has put the focus somewhere else meanwhile.
+  // A save names the revision the person was told of (`rev`): none is named while the card has yet to take the one
+  // read again after a refusal (null). Refused, the text and the keyboard stay here, unless the person has put the focus
+  // somewhere else meanwhile.
   const save = async () => {
-    if (!settle.take() || busy || offline || !text.trim()) return;
+    if (!settle.take() || rev === null || busy || offline || !text.trim()) return;
     setBusy(true);
     setError('');
     try {
-      await onChanged(() => api.setDirection({ partition: partId, scope: s.scope, project: s.scope === 'project' ? s.key : null, text, rev: rev ?? s.dir?.rev ?? 0 }));
+      await onChanged(() => api.setDirection({ partition: partId, scope: s.scope, project: s.scope === 'project' ? s.key : null, text, rev }));
     } catch (e) {
       setBusy(false);
       setError(t('ap.dir.err', { why: explain(e) }));
@@ -794,8 +797,9 @@ const runWrite = (ask) => (typeof ask === 'function' ? ask() : undefined);
  * is drawn over moves while it is written in; while it is open the scopes' buttons are not offered, and closed by [저장]
  * or [취소] the focus goes back to the button that opened it — or to the folded line, where that button is gone. A save
  * names the revision the person saw as the editor opened (0 where there was none), so a direction changed meanwhile
- * elsewhere is refused (409 stale), never saved over: the card then shows the direction as it is now, and the next press
- * names the revision drawn. Which scope is open and whether the card is are kept while the briefing is away (useDraft).
+ * elsewhere is refused (409 stale), never saved over: the card then shows the direction read again, and the next press
+ * names its revision — taken once, with the refusal that said so; one written elsewhere after it is refused as stale in
+ * turn. Which scope is open and whether the card is are kept while the briefing is away (useDraft).
  * A direction read from disk and not confirmed has its hold under its text (DirectionHold), whose [방향 다시 켜기] is
  * not offered while an editor is open. Names — the account's in the head, a project's in its scope — are drawn with the
  * marks of their hidden characters. Null in a snapshot.
@@ -812,8 +816,8 @@ const runWrite = (ask) => (typeof ask === 'function' ? ask() : undefined);
 export function DirectionCard({ part, plan, sessions, many = false, label = partLabel(part), open = false, offline = false, onChanged = runWrite, onOpened = null }) {
   const box = useRef(null);
   const [unfolded, setUnfolded] = useDraft(`ap-dir/${part.id}/open`, false);
-  // The scope being written, {scope, key, rev}: rev is the revision the person saw as it opened, null once a refusal as
-  // stale showed them the one now.
+  // The scope being written, {scope, key, rev}: rev is the revision the person saw as it opened, or the one read again
+  // with a refusal as stale (null from that refusal until the card takes it, in the drawing that shows it).
   const [editing, setEditing] = useDraft(`ap-dir/${part.id}/editing`, null);
   const bring = useRef(false);        // `open` turned true: into sight once it is drawn open
   const typing = useRef(false);       // the editor opened by a press: the cursor goes in it
@@ -826,6 +830,11 @@ export function DirectionCard({ part, plan, sessions, many = false, label = part
     bring.current = false;
     box.current?.scrollIntoView?.({ block: 'nearest' });
     box.current?.querySelector('.ap-dir-line')?.focus({ preventScroll: true });
+  });
+  // A refusal as stale comes back once the directions were read again (main.js directionsDone): the drawing it brings is
+  // of the direction read again, whose revision the next save names. Taken here, once; never as the card is drawn anew.
+  useLayoutEffect(() => {
+    if (writing && writing.rev === null) setEditing({ ...writing, rev: scopes.find(sameScope(writing))?.dir?.rev ?? 0 });
   });
   // Found by its place among the scopes, never by a selector built from a project's key (a path holds any character).
   useLayoutEffect(() => {
