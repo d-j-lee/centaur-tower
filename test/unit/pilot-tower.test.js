@@ -188,11 +188,21 @@ test('tower: with pilot.enabled off the start line says nothing of accounts; tur
   assert.equal(told().length, 2, b.logged.join('\n'));
 });
 
-/** Counts what is called on `obj[name]` from now on; the method does what it did. */
+/**
+ * Counts what is called on `obj[name]` from now on; the method does what it did. reach(n) resolves once it has been
+ * called n times, after the call that made it n has returned and the code that made it (a whole beat) has run: what a
+ * test reads then is what n calls left, however long they took to come.
+ */
 function count(t, obj, name) {
-  const calls = { n: 0 };
+  const waits = [];
+  const calls = { n: 0, reach: (n) => (calls.n >= n ? Promise.resolve() : new Promise((resolve) => waits.push({ n, resolve }))) };
   const was = obj[name];
-  obj[name] = function counted(...args) { calls.n += 1; return was.apply(this, args); };
+  obj[name] = function counted(...args) {
+    calls.n += 1;
+    try { return was.apply(this, args); } finally {
+      for (const w of waits.filter((x) => x.n <= calls.n)) { waits.splice(waits.indexOf(w), 1); w.resolve(); }
+    }
+  };
   t.after(() => { obj[name] = was; });
   return calls;
 }
@@ -202,10 +212,74 @@ test('tower: the autopilot adds no read of the policy to a beat — with nothing
     const b = await tower(t, { before, heartbeatMs: 40, glanceMs: 600_000 });
     const reads = count(t, b.app.state, 'config');
     const beats = count(t, b.app.state, 'writeTower');
-    await new Promise((r) => setTimeout(r, 400));
-    assert.ok(beats.n >= 3, `beats: ${beats.n}`);
+    await beats.reach(3);          // three whole beats, however long a busy machine takes to bring them
     assert.ok(reads.n <= beats.n, `${before.name || 'nothing to tell'}: ${reads.n} reads of the policy in ${beats.n} beats`);
   }
+});
+
+test('tower: health reads the policy once a request — off and on: the autopilot\'s status takes the policy health read', async (t) => {
+  for (const policy of [null, ON]) {
+    const b = await tower(t, { policy, heartbeatMs: 600_000, glanceMs: 600_000 });
+    await b.health();              // a first request: what a run reads once is read
+    const reads = count(t, b.app.state, 'config');
+    for (let i = 0; i < 3; i += 1) assert.equal((await b.health()).pilot.enabled, policy !== null);
+    assert.equal(reads.n, 3, `${policy ? 'on' : 'off'}: ${reads.n} reads of the policy in 3 requests`);
+  }
+});
+
+test('tower: with pilot.enabled off at the start no journal is read or checked, at the start or at a beat; the first beat that finds it on checks them — the alarm then, the account at AP 0, its declaration set beside the journal (D113)', async (t) => {
+  const checks = count(t, PilotJournal.prototype, 'check');
+  const b = await tower(t, { heartbeatMs: 40, glanceMs: 600_000, before: (o) => {
+    breakJournal(o);
+    new State(o.home).writePilot(o.id, 'state', { v: 1, root: o.root, name: '개인', declared: 'personal', rev: 1 });
+    checks.n = 0;
+  } });
+  const beats = count(t, b.app.state, 'writeTower');
+  await beats.reach(3);
+  assert.equal(checks.n, 0, 'off: no journal is checked');
+  assert.equal((await b.health()).pilot.enabled, false);
+  const chain = () => b.app.auth.alarms().filter((a) => a.what === 'journal_chain');
+  fs.writeFileSync(path.join(b.home, 'config.json'), JSON.stringify(ON));
+  const at = beats.n;
+  await beats.reach(at + 1);
+  assert.deepEqual(chain().map((a) => [a.partition, a.line, a.why]), [[b.id, 2, 'hash']], 'the first beat that finds it on raises it');
+  assert.equal(checks.n, 1);
+  const part = (await b.health()).pilot.parts[0];
+  assert.deepEqual([part.level, part.why, part.by, part.brokenAt, part.brokenWhy, part.fromDisk, part.diskCheck], [0, 'chain', 'tower', 2, 'hash', true, { kind: 'unrecorded', name: 'unrecorded' }]);
+  await beats.reach(beats.n + 3);
+  assert.deepEqual([chain().length, checks.n], [1, 1], 'raised and checked once');
+});
+
+test('tower: the beat tells open pages when the autopilot is turned on and off — one pilot event naming the accounts each time it turns, none while it stays as it was', async (t) => {
+  const b = await tower(t, { heartbeatMs: 40, glanceMs: 600_000 });
+  const ctl = new AbortController();
+  t.after(() => ctl.abort());
+  const stream = await fetch(`${b.app.base}/api/stream`, { headers: { 'x-centaur-token': b.app.token }, signal: ctl.signal });
+  const reader = stream.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  (async () => { for (;;) { const { done, value } = await reader.read(); if (done) return; text += decoder.decode(value, { stream: true }); } })().catch(() => {});
+  const beats = count(t, b.app.state, 'writeTower');
+  const frame = `event: pilot\ndata: ${JSON.stringify({ ids: [b.id] })}\n\n`;
+  const told = () => text.split(frame).length - 1;
+  /** Waits for the stream to hold `n` pilot events, or for twenty beats: beats counted, not a window of time. */
+  const toldBy = async (n) => { const last = beats.n + 20; while (told() < n && beats.n < last) await new Promise((r) => setTimeout(r, 10)); };
+  /** Five more beats, and a frame of the test's own after them: whatever those beats told is in the text by then. */
+  const settle = async (mark) => {
+    await beats.reach(beats.n + 5);
+    b.app.tower.broadcast('mark', { mark });
+    while (!text.includes(`"mark":${mark}`)) await new Promise((r) => setTimeout(r, 10));
+  };
+  await settle(1);
+  assert.equal(told(), 0, 'off from the start: nothing is told');
+  fs.writeFileSync(path.join(b.home, 'config.json'), JSON.stringify(ON));
+  await toldBy(1);
+  await settle(2);
+  assert.equal(told(), 1, 'turned on: told once');
+  fs.writeFileSync(path.join(b.home, 'config.json'), JSON.stringify({ pilot: { enabled: false } }));
+  await toldBy(2);
+  await settle(3);
+  assert.equal(told(), 2, 'turned off: told once more');
 });
 
 test('tower: a raised journal_chain is not reported while the autopilot is off — the door\'s list and the connection list leave it out beside a health that says off — and is reported again, not raised again, once it is on (D112, D113)', async (t) => {

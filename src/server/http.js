@@ -395,7 +395,8 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
         // and whether the policy turned it off (terminal.launch "off").
         launch: { local: loopbackOnly(req), platform: os.platform(), handler: launchHandler, off: config.terminal?.launch === 'off' },
         // The autopilot (D112, D46): the one status every surface says, the desk's alone; off, it says off and nothing more.
-        pilot: pilot ? pilot.desk.status({ journals: pilot.journals, now: clock() }) : pilotStatus({ enabled: false, now: clock() }),
+        // It stands by the policy read above: a request reads the policy once.
+        pilot: pilot ? pilot.desk.status({ journals: pilot.journals, now: clock(), policy: config }) : pilotStatus({ enabled: false, now: clock() }),
       });
     }
     if (is('GET', 'archive')) return send(res, 200, index.archive());

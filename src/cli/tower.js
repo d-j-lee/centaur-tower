@@ -446,11 +446,13 @@ export async function runTower(opts = {}) {
       : !opts.demo && typeof claudeSettings.deepLinkHandler === 'function' ? claudeSettings.deepLinkHandler : null;
     // The autopilot's desk and journals (D112, D113), opened once for the run: one journal per account, and what the
     // routes, health and anything else of this run get is this one set — a second writer would fork a journal's chain.
-    // Opening reads the current files (and the end of the newest file moved aside); it writes nothing, whatever the
-    // policy says. A break found later — in the files moved aside, checked once the tower listens, or in a journal found
-    // changed by something other than the tower while it runs (a look at each beat, a page's read, a line about to be
-    // written) — is raised as its alarm, and open pages are told to read the health again: at once while the autopilot
-    // is on, else at the first beat that finds it on (`late`). The policy is read only when there is a break to tell.
+    // Opening reads the current files (and the end of the newest file moved aside) while the autopilot is on, and none
+    // while it is off: then the first beat that finds it on checks them (opened.verify), or a read before it does; it
+    // writes nothing, whatever the policy says. A break found after the opening — by that check, in the files moved
+    // aside, checked once the tower listens, or in a journal found changed by something other than the tower while it
+    // runs (a look at each beat, a page's read, a line about to be written) — is raised as its alarm, and open pages are
+    // told to read the health again: at once while the autopilot is on, else at the first beat that finds it on (`late`).
+    // The policy is read only when there is a break to tell.
     const late = [];
     const raiseBreak = (b) => {
       auth.raise({ what: 'journal_chain', ...b });
@@ -524,6 +526,9 @@ export async function runTower(opts = {}) {
     const watch = towerFileWatch();
     const sawMark = unansweredWatch();
     const raise = typeof opts.raise === 'function' ? opts.raise : (entry) => auth.raise?.(entry);
+    // Whether the autopilot stood at the last beat: a beat that finds it turned on or off tells open pages to read the
+    // health again, so a page sees it turn without waiting for its own next read. Null until the first beat.
+    let stood = null;
     const beat = () => {
       const now = Date.now();
       const policy = policyOf(state);
@@ -540,9 +545,13 @@ export async function runTower(opts = {}) {
       try { const line = sawMark(shownMark(state, { pid: process.pid, port: actual }, now)); if (line) log(line); } catch { /* the mark is shown, never relied on */ }
       desk.flushJournal();      // what the approvals journal could not take earlier is tried again
       try { tellPilot(policy); } catch { /* told at a later beat; the beat is the hooks' and goes on */ }
-      // While the autopilot is on, each journal looks whether its file is as it left it: a look, no read (PilotJournal#look).
-      try { if (standing(policy)) for (const journal of opened.journals.values()) journal.look(); } catch { /* looked at again next beat */ }
+      // While the autopilot is on, each journal is checked once — at the first beat that finds it on, where the policy
+      // was off at the start — and then looks whether its file is as it left it: a look, no read (PilotJournal#look).
+      try { if (standing(policy)) { opened.verify(policy); for (const journal of opened.journals.values()) journal.look(); } } catch { /* looked at again next beat */ }
       try { tellLate(policy); checkMoved(policy); } catch { /* at a later beat */ }
+      const stands = standing(policy);
+      if (stood !== null && stands !== stood) tower.broadcast('pilot', { ids: opened.desk.partitions().map((p) => p.id) });
+      stood = stands;
     };
     announced = true;
     beat();

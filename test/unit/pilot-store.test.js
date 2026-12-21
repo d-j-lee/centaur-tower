@@ -403,3 +403,63 @@ test('openPilot: reading makes no pilot folder — the desk, its status and the 
   for (const j of journals.values()) { j.head(); j.page(); j.recent(); }
   assert.equal(fs.existsSync(path.join(state.home, 'pilot')), false);
 });
+
+/** The names of the journal files opened while `run` runs. */
+function journalsOpened(t, run) {
+  const realOpen = fs.openSync;
+  const opens = t.mock.method(fs, 'openSync', (...a) => realOpen(...a));
+  try { run(); } finally { opens.mock.restore(); }
+  return opens.mock.calls.map((c) => path.basename(String(c.arguments[0]))).filter((n) => /^journal(-\d+)?\.jsonl$/.test(n));
+}
+
+test('openPilot: with pilot.enabled off it reads no journal — no file of one is opened, nothing is lowered or set beside the disk; turned on, verify checks them then: a broken account goes to AP 0, its declaration is set beside the journal, and onBroken hears it once (D113)', (t) => {
+  const { state, root, id } = desk();
+  breakJournal(state, id);
+  state.writePilot(id, 'state', DISK(root));
+  let on = false;
+  const told = [];
+  let o = null;
+  const opened = journalsOpened(t, () => { o = openPilot({ state, roots: [root], clock: () => T0, policy: () => (on ? ON() : OFF()), onBroken: (b) => told.push(b) }); });
+  assert.deepEqual([opened, o.broken, told], [[], [], []]);
+  assert.deepEqual([o.desk.gauge(id).why, o.desk.partitions()[0].diskCheck], ['restart', null]);
+  assert.deepEqual(o.desk.status({ journals: o.journals, now: T0 }), { enabled: false, at: T0, parts: [], levels: [] });
+  assert.deepEqual(journalsOpened(t, () => o.verify()), [], 'off, verify reads nothing either');
+  on = true;
+  o.verify();
+  assert.deepEqual(told, [{ partition: id, line: 2, why: 'hash' }]);
+  assert.deepEqual([o.desk.gauge(id).level, o.desk.gauge(id).why, o.desk.partitions()[0].diskCheck], [0, 'chain', { kind: 'unrecorded', name: 'unrecorded' }]);
+  o.verify();
+  assert.equal(told.length, 1, 'checked once');
+  assert.deepEqual(o.broken, [], 'broken names what the opening found; a later check is onBroken\'s');
+});
+
+test('openPilot: a journal opened while the autopilot was off and first read by something else once it is on — health\'s status, a line written — is checked the same way, and status gives the gauge it lowered (D113)', () => {
+  const { state, root, id } = desk();
+  breakJournal(state, id);
+  let on = false;
+  const told = [];
+  const o = openPilot({ state, roots: [root], clock: () => T0, policy: () => (on ? ON() : OFF()), onBroken: (b) => told.push(b) });
+  on = true;
+  const part = o.desk.status({ journals: o.journals, now: T0 }).parts[0];
+  assert.deepEqual([part.level, part.why, part.by, part.brokenAt, part.brokenWhy], [0, 'chain', 'tower', 2, 'hash']);
+  assert.deepEqual(told, [{ partition: id, line: 2, why: 'hash' }]);
+  const fresh = desk();
+  let up = false;
+  const heard = [];
+  const p = openPilot({ state: fresh.state, roots: [fresh.root], clock: () => T0, policy: () => (up ? ON() : OFF()), onBroken: (b) => heard.push(b) });
+  up = true;
+  p.desk.takeOwnership();
+  assert.ok(p.journals.get(fresh.id).append(approvalLine(fresh.id, 'deny')), 'a journal that holds takes a line');
+  assert.deepEqual([heard, p.desk.gauge(fresh.id).why], [[], 'restart']);
+});
+
+test('pilotdesk: status takes the policy its caller read — given one, it reads none (health reads the policy once a request)', () => {
+  const { state, root } = desk();
+  let reads = 0;
+  const d = new PilotDesk({ state, roots: [root], clock: () => T0, policy: () => { reads += 1; return ON(); } });
+  assert.equal(d.status({ now: T0, policy: ON() }).enabled, true);
+  assert.deepEqual(d.status({ now: T0, policy: OFF() }), { enabled: false, at: T0, parts: [], levels: [] });
+  assert.equal(reads, 0);
+  assert.equal(d.status({ now: T0 }).enabled, true, 'given none, it reads the policy');
+  assert.equal(reads, 1);
+});

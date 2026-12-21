@@ -228,12 +228,14 @@ function eachLine(file, fn) {
 export class PilotJournal {
   /**
    * @param {{state:import('./state.js').State, partition:string, clock?:() => number, readOnly?:boolean, maxBytes?:number,
-   *   hash?:(text:string) => string, onBreak?:((b:{brokeAt:number, why:string, file?:string|null}) => void)|null}} o
+   *   hash?:(text:string) => string, onBreak?:((b:{brokeAt:number, why:string, file?:string|null}) => void)|null,
+   *   onCheck?:((found:{ok:boolean, head:{seq:number, h:string}|null, brokeAt:number|null, why:string|null, lines:number, file:string|null}) => void)|null}} o
    *   partition: an account id (State#pilotDir refuses any other name) · onBreak: told when a break is found after the
    *   start — once when the current file is found changed by something other than this journal while it runs (where the
    *   change starts, why 'outside'), once when checkMoved finds an earlier break in the files moved aside (and its file)
+   *   · onCheck: told once what the check found (verify), whenever it runs — whatever first reads the journal runs it
    */
-  constructor({ state, partition, clock = Date.now, readOnly = false, maxBytes = JOURNAL_MAX_BYTES, hash = utf16Hash, onBreak = null }) {
+  constructor({ state, partition, clock = Date.now, readOnly = false, maxBytes = JOURNAL_MAX_BYTES, hash = utf16Hash, onBreak = null, onCheck = null }) {
     this.state = state;
     this.partition = partition;
     this.dir = state.pilotDir(partition);
@@ -244,6 +246,7 @@ export class PilotJournal {
     this.maxBytes = maxBytes;
     this.hash = hash;
     this.onBreak = typeof onBreak === 'function' ? onBreak : null;
+    this.onCheck = typeof onCheck === 'function' ? onCheck : null;
     this.checked = null;     // what the check found, held
     this.halted = null;      // why no line is written in this run: 'unreadable' (a file could not be read at the check),
                              // 'outside' (the current file changed under it)
@@ -396,15 +399,17 @@ export class PilotJournal {
   }
 
   /**
-   * Checks the chain once (check) and holds what it found. file: the file moved aside the break is in, or null for the
-   * current file.
+   * Checks the chain once (check), holds what it found and tells onCheck. file: the file moved aside the break is in, or
+   * null for the current file. head, lines, page, recent, look, append and checkMoved each begin with it.
    * @returns {{ok:boolean, head:{seq:number, h:string}|null, brokeAt:number|null, why:string|null, lines:number, file:string|null}}
    */
   verify() {
     if (this.checked) return this.checked;
     const found = this.check();
     this.adopt(found);
-    return this.hold(found.result);
+    const held = this.hold(found.result);
+    try { this.onCheck?.(held); } catch { /* what the check found stands whoever was told */ }
+    return held;
   }
 
   /** Holds what the check found, frozen. */
