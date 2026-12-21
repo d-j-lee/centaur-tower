@@ -385,6 +385,14 @@ export const api = {
    */
   presence: (timeoutMs = PRESENCE_TIMEOUT_MS, body = undefined) => (SNAP ? absent() : request('POST', 'api/presence', body, false, timeoutMs)),
   ackPolicy: () => (SNAP ? absent() : request('POST', 'api/policy/ack')),
+
+  // The autopilot (D112): every account to AP 0 at once, with no confirmation; a person's declaration of an account, and
+  // their confirmation of the one read from disk — each naming the account's revision the page showed (`rev`): the desk
+  // refuses one that changed since (409 stale).
+  autopilotOff: () => (SNAP ? absent() : byHand('POST', 'api/autopilot/off', {})),
+  /** @param {{name?:string|null, kind:'personal'|'work', rev:number}} body */
+  declarePartition: (pid, body) => (SNAP ? absent() : byHand('PUT', `api/autopilot/partitions/${enc(pid)}`, body)),
+  confirmPartition: (pid, rev) => (SNAP ? absent() : byHand('POST', `api/autopilot/partitions/${enc(pid)}/confirm`, { rev })),
 };
 
 /**
@@ -392,7 +400,8 @@ export const api = {
  * travel in a header; reconnects with a short back-off.
  * @param {(event:{type:string, ids?:string[]}) => void} onEvent change {ids} · approval {id, sessionId} · alarm (an
  *   authority alarm: what, kind, times…) · notes {scope} · pool · assist {sessionId, runId, state: running|done|failed}
- *   (a run of the assisting session started or ended; sessionId null for the fleet's) · tick
+ *   (a run of the assisting session started or ended; sessionId null for the fleet's) · pilot {ids} (the autopilot's
+ *   accounts changed: the health says how) · tick
  * @param {(link:'live'|'down'|'locked') => void} onLink
  *   live: the stream is open · down: the tower does not answer, and is asked again ·
  *   locked: the tower answers but does not know this page's token. A restarted tower has a new
@@ -429,7 +438,7 @@ export function subscribe(onEvent, onLink, { quietMs = STREAM_QUIET_MS } = {}) {
             const frame = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
             const type = /^event: (.+)$/m.exec(frame)?.[1];
             const data = /^data: (.+)$/m.exec(frame)?.[1];
-            if (type === 'change' || type === 'approval' || type === 'alarm' || type === 'notes' || type === 'pool' || type === 'assist') {
+            if (type === 'change' || type === 'approval' || type === 'alarm' || type === 'notes' || type === 'pool' || type === 'assist' || type === 'pilot') {
               let said = {};
               try { said = JSON.parse(data ?? '{}'); } catch { /* a frame that is not JSON carries nothing */ }
               onEvent({ ...(said && typeof said === 'object' ? said : {}), type });

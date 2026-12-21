@@ -1,0 +1,404 @@
+// End-to-end, the page's autopilot (web/js/pilot.js), drawn only for a person who turned pilot.enabled on: the chip right
+// after the brand — its words from pilotWords (D46), the head one line and the queue and the account's band where they
+// are with the policy off (D80) —, its popover (the view's kind, D97: not modal, it holds the keyboard while open) with
+// the one-press off and a row for each account, the account sheet where "personal" waits 0.8 s (D19), the confirmation
+// of a declaration read from disk, and a journal whose chain broke, said in its account's row. With the policy off the
+// head is as it is with no policy file. The policy is read at every request, so a test turns it on in the same tower and
+// measures before and after. Run with `npm run e2e`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fake, tmpDir } from '../helpers.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { runTower } from '../../src/cli/tower.js';
+import { State } from '../../src/store/state.js';
+import { PilotJournal } from '../../src/store/pilotjournal.js';
+import { partitionId } from '../../src/core/partition.js';
+import { lineBody, textParam } from '../../src/core/pilot/record.js';
+import { watchPage, waitOrTell } from './page-watch.js';
+import { launchBrowser, passOn } from './browser.js';
+
+const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
+const HOUR = 3600_000;
+const WIN = process.platform === 'win32';
+const ON = { pilot: { enabled: true } };
+
+let browser;
+test.before(async () => { browser = await launchBrowser(); });
+test.after(async () => { await browser?.close(); });
+
+/** The demo fleet's tower: its queue has rows. No policy file: the autopilot is off. */
+async function start(t) {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  return app;
+}
+
+/** A tower on one config folder `root` with its state in `home`, which the caller filled before it starts. */
+async function towerAt(t, { root, home }) {
+  const app = await runTower({ root: [root], home, port: 0, quiet: true });
+  t.after(() => app.stop());
+  return app;
+}
+
+/** Writes `policy` as the tower's policy file, and says the person has seen it: no "the policy changed" notice moves the briefing. */
+async function writePolicy(app, policy) {
+  fs.writeFileSync(app.state.configFile(), JSON.stringify(policy));
+  const res = await fetch(`${app.base}/api/policy/ack`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(res.status, 200);
+}
+/** Turns pilot.enabled on in a running tower. */
+const enable = (app) => writePolicy(app, ON);
+
+/**
+ * A page on `app`, drawn once `ready` is; `account`, when given, is what the overview says of the account (the demo
+ * reports none).
+ */
+async function open(t, app, { width = 1366, height = 768, locale = 'ko-KR', account = null, hash = '', ready = '.strip' } = {}) {
+  const ctx = await browser.newContext({ viewport: { width, height }, locale, colorScheme: 'light' });
+  t.after(() => ctx.close());
+  ctx.setDefaultTimeout(8000);
+  const page = await ctx.newPage();
+  const seen = watchPage(page);
+  if (account) {
+    await page.route('**/api/overview**', async (route) => {
+      const res = await passOn(route);
+      if (!res) return;
+      return route.fulfill({ response: res, json: { ...(await res.json()), account } });
+    });
+  }
+  await page.goto(app.url + (hash ? `&next=${hash}` : ''));
+  await waitOrTell(page, ready, seen);
+  return { page, ctx, seen };
+}
+
+/** Reloads the page and waits for its board. */
+async function reload(page, seen) {
+  await page.reload();
+  await waitOrTell(page, '.strip', seen);
+}
+
+/** Opens the chip's popover. */
+async function popover(page) {
+  await page.locator('.top .ap-chip').click();
+  await page.waitForSelector('.ap-menu');
+}
+
+/** The width class a window this wide has (web/js/main.js widthOf). */
+const widthClass = (px) => (px >= 1600 ? 'w-xl' : px >= 1200 ? 'w-l' : px > 980 ? 'w-m' : 'w-s');
+async function resize(page, width, height) {
+  await page.setViewportSize({ width, height });
+  await page.waitForFunction((cls) => document.querySelector('.app')?.classList.contains(cls), widthClass(width));
+}
+
+/**
+ * The head as the policy changes it: its height and items, whether brand, tally (where drawn) and tools share one row,
+ * the chip's place beside the brand and its words, the queue's first row, and whether the page scrolls sideways. The
+ * queue's row is read without the gate's band above it: the band's height is the demo request's own clock (it opens
+ * whole, then folds to a row and closes as the request ages), not the policy's; everything else above the queue counts.
+ */
+const head = (page) => page.evaluate(() => {
+  const box = (el) => el?.getBoundingClientRect() ?? null;
+  const top = document.querySelector('.top');
+  const brand = box(top.querySelector('.brand'));
+  const tools = box(top.querySelector('.top-tools'));
+  const tallyEl = top.querySelector('.tally');
+  const tally = tallyEl && getComputedStyle(tallyEl).display !== 'none' ? box(tallyEl) : null;
+  const chipEl = top.querySelector('.ap-chip');
+  const chip = box(chipEl);
+  const centre = (r) => r.top + r.height / 2;
+  // What else of the head stands between the brand's right edge and the chip's left edge, on their row.
+  const between = chip ? [...top.querySelectorAll('.top > *, .top-tools > *')].filter((el) => {
+    if (el.contains(chipEl) || el.classList.contains('brand')) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.left < chip.left - 0.5 && r.right > brand.right + 0.5 && r.top < chip.bottom && r.bottom > chip.top;
+  }).map((el) => el.className) : [];
+  const queue = box(document.querySelector('.queue .queue-item'));
+  const dock = box(document.querySelector('.shell > .dock'))?.height ?? 0;
+  return {
+    height: Math.round(top.getBoundingClientRect().height * 10) / 10,
+    items: top.children.length,
+    oneRow: Math.abs(centre(brand) - centre(tools)) < 6 && (!tally || Math.abs(centre(tally) - centre(tools)) < 6) && (!chip || Math.abs(centre(chip) - centre(brand)) < 6),
+    chip: chip ? { text: chipEl.textContent, gap: Math.round((chip.left - brand.right) * 10) / 10, next: top.querySelector('.brand').nextElementSibling?.contains(chipEl) === true, between } : null,
+    queue: queue ? Math.round((queue.top + window.scrollY - dock) * 10) / 10 : null,
+    wide: document.documentElement.scrollWidth, W: innerWidth,
+  };
+});
+
+/** The account band's groups on its line (as test/e2e/view.test.js reads them). */
+const bandGroups = (page) => page.evaluate(() => {
+  const band = document.querySelector('.top .account-band');
+  if (!band) return [];
+  const b = band.getBoundingClientRect();
+  return [...band.children].filter((g) => { const r = g.getBoundingClientRect(); return r.width > 0 && r.top < b.bottom - 1 && r.bottom > b.top + 1; }).map((g) => g.textContent);
+});
+
+const health = async (app) => (await fetch(`${app.base}/api/health`, { headers: { 'x-centaur-token': app.token } })).json();
+const lastLine = (app, id) => app.pilot.journals.get(id).recent().at(-1);
+
+test('policy off: the head draws no autopilot chip, and is as it is with no policy file — as high, with as many items, at every width', async (t) => {
+  const app = await start(t);
+  const { page, seen } = await open(t, app);
+  const widths = [[390, 800], [980, 800], [1366, 768], [1920, 1080]];
+  const baseline = {};
+  for (const [w, h] of widths) {
+    await resize(page, w, h);
+    const now = await head(page);
+    assert.equal(now.chip, null, `no chip with no policy file at ${w}`);
+    baseline[w] = now;
+  }
+  await writePolicy(app, { pilot: { enabled: false } });
+  assert.equal((await health(app)).pilot.enabled, false);
+  await reload(page, seen);
+  for (const [w, h] of widths) {
+    await resize(page, w, h);
+    const now = await head(page);
+    assert.equal(await page.locator('.ap-chip, .ap-menu').count(), 0, `no chip with the policy off at ${w}`);
+    assert.deepEqual({ height: now.height, items: now.items, queue: now.queue }, { height: baseline[w].height, items: baseline[w].items, queue: baseline[w].queue }, `the head and the queue as with no policy file at ${w}`);
+  }
+  assert.deepEqual(seen.problems, []);
+});
+
+test('policy on: the chip says AP 0 끔 from 1600 px and AP 0 below, right after the brand, at 390, 560, 980, 1200, 1280×601, 1366×633, 1536×737 and 1920 — the head stays one line, and the queue\'s first row is where it is with the policy off (within 2 px); at 1280 and 1366 the account band keeps its groups (D80)', { timeout: 180_000 }, async (t) => {
+  const app = await start(t);
+  const sizes = [[390, 800], [560, 800], [980, 800], [1200, 800], [1280, 601], [1366, 633], [1536, 737], [1600, 900], [1920, 1080]];
+  const { page, seen } = await open(t, app);
+  const off = {};
+  for (const [w, h] of sizes) { await resize(page, w, h); off[w] = await head(page); }
+  // The account's band at 1280 and 1366, beside the chip as without it: a band with a stop and known limits (its own row
+  // below 1600 px), and one with known limits only (inline, dropping whole groups where the head has no room).
+  const now = Date.now();
+  const stopped = { stopped: { type: 'five_hour', resetsAt: now + 2 * HOUR, sessionId: DEMO(1), observedAt: now - 60_000 },
+    intake: { fiveHourPct: 92, fiveHourResetsAt: now + 2 * HOUR, sevenDayPct: 40, sevenDayResetsAt: now + 50 * HOUR, at: now - 30_000 } };
+  const quiet = { stopped: null, intake: { fiveHourPct: 34, fiveHourResetsAt: now + 83 * 60_000, sevenDayPct: 12, sevenDayResetsAt: now + 3 * 86400_000, at: now } };
+  const bands = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const [what, account] of [['stopped', stopped], ['known', quiet]]) {
+      const b = await open(t, app, { width: 1280, height: 601, locale, account });
+      await b.page.waitForSelector('.top .account-band');
+      const groups = {};
+      for (const [w, h] of [[1280, 601], [1366, 633]]) { await resize(b.page, w, h); groups[w] = await bandGroups(b.page); }
+      bands.push({ ...b, what: `${locale} ${what}`, groups });
+    }
+  }
+
+  await enable(app);
+  await reload(page, seen);
+  await page.waitForSelector('.top .ap-chip');
+  const wrong = [];
+  for (const [w, h] of sizes) {
+    await resize(page, w, h);
+    const on = await head(page);
+    const at = `${w}×${h}: ${JSON.stringify({ on, off: { height: off[w].height, queue: off[w].queue } })}`;
+    if (!on.chip) { wrong.push(`a chip: ${at}`); continue; }
+    if (on.chip.text !== (w >= 1600 ? 'AP 0 끔' : 'AP 0')) wrong.push(`its words: ${at}`);
+    if (!on.chip.next || on.chip.between.length || on.chip.gap < 0) wrong.push(`right after the brand: ${at}`);
+    // One line where the head is one line (from 981 px, beside the tally); narrower, where the head is two rows by design,
+    // the chip adds none: the head is as high as with the policy off.
+    if ((w > 980 && !on.oneRow) || Math.abs(on.height - off[w].height) > 1) wrong.push(`the head on one line: ${at}`);
+    if (on.wide > on.W) wrong.push(`no sideways scroll: ${at}`);
+    if (on.queue === null || off[w].queue === null || Math.abs(on.queue - off[w].queue) > 2) wrong.push(`the queue's first row where it was: ${at}`);
+  }
+  for (const b of bands) {
+    await reload(b.page, b.seen);
+    await b.page.waitForSelector('.top .ap-chip');
+    for (const [w, h] of [[1280, 601], [1366, 633]]) {
+      await resize(b.page, w, h);
+      const shown = await bandGroups(b.page);
+      if (JSON.stringify(shown) !== JSON.stringify(b.groups[w])) wrong.push(`the band's groups as with the policy off, ${b.what} ${w}: ${JSON.stringify({ shown, was: b.groups[w] })}`);
+    }
+    assert.deepEqual(b.seen.problems, [], b.what);
+  }
+  assert.deepEqual(wrong, []);
+  // Open, the popover stays inside the window: under the chip where there is room, from the head's edges at 390.
+  for (const [w, h] of [[390, 800], [1366, 633]]) {
+    await resize(page, w, h);
+    await popover(page);
+    const menu = await page.evaluate(() => { const r = document.querySelector('.ap-menu').getBoundingClientRect(); return { left: r.left, right: r.right, wide: document.documentElement.scrollWidth, W: innerWidth }; });
+    assert.ok(menu.left >= 0 && menu.right <= menu.W && menu.wide <= menu.W, `the popover inside the window at ${w}: ${JSON.stringify(menu)}`);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.ap-menu', { state: 'detached' });
+  }
+  assert.deepEqual(seen.problems, []);
+});
+
+test('off from the popover: one press, no confirmation; the chip is boxed for 10 seconds and then not; every account\'s journal has the gauge line', { timeout: 60_000 }, async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const { page, seen } = await open(t, app);
+  await page.waitForSelector('.top .ap-chip');
+  assert.equal(await page.locator('.ap-chip.ap-boxed').count(), 0, 'the first status is no change');
+  await popover(page);
+  assert.equal(await page.locator('.ap-menu .ap-level.is-now').innerText(), '0 끔');
+  assert.match(await page.locator('.ap-menu .ap-part .ap-part-why').innerText(), /관제탑이 \d\d:\d\d에 다시 시작됨/);
+  await page.locator('.ap-menu .ap-off').click();
+  await page.waitForSelector('.ap-chip.ap-boxed');
+  const boxedAt = Date.now();
+  assert.equal(await page.locator('[aria-modal="true"]').count(), 0, 'no confirmation');
+  const ids = [...app.pilot.journals.keys()];
+  assert.ok(ids.length >= 1);
+  for (const id of ids) assert.equal(lastLine(app, id)?.choice.action, 'off', id);
+  // The box carries no movement, and goes after ten seconds.
+  assert.equal(await page.locator('.ap-chip').evaluate((el) => getComputedStyle(el).transitionDuration.split(',').every((d) => parseFloat(d) === 0)), true);
+  await page.waitForSelector('.ap-chip.ap-boxed', { state: 'detached', timeout: 12_000 });
+  assert.ok(Date.now() - boxedAt >= 9_000, `boxed for ${Date.now() - boxedAt} ms`);
+  await popover(page);
+  assert.match(await page.locator('.ap-menu .ap-part .ap-part-why').innerText(), /사람이 \d\d:\d\d에 끔/);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('declare: personal waits 0.8 s before it can be saved, work does not; saved, the popover says 개인, and the journal has the person\'s line (D19)', { timeout: 60_000 }, async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const [id] = [...app.pilot.journals.keys()];
+  const { page, seen } = await open(t, app);
+  await popover(page);
+  assert.equal(await page.locator('.ap-menu .ap-part .ap-part-kind').innerText(), '회사');
+  assert.equal(await page.locator('.ap-menu .ap-part .ap-part-note').innerText(), '선언 전 · 회사로 봅니다');
+  assert.equal(await page.locator('.ap-menu .ap-part .ap-confirm').count(), 0, 'nothing from disk: nothing to confirm');
+  await page.locator('.ap-menu .ap-part .ap-declare').click();
+  await page.waitForSelector('.ap-sheet[role="dialog"][aria-modal="true"]');
+  assert.equal(await page.locator('.ap-menu').count(), 0, 'the popover gives way to the sheet');
+  const save = page.locator('.ap-sheet .ap-sheet-send');
+  assert.equal(await save.innerText(), '저장');
+  assert.equal(await page.locator('.ap-sheet input[name="ap-kind"][value="work"]').isChecked(), true, 'an account nobody declared opens as work');
+  assert.equal(await save.isDisabled(), false, 'work waits for nothing');
+  await page.locator('.ap-sheet input[name="ap-kind"][value="personal"]').check();
+  assert.equal(await save.isDisabled(), true, 'personal: not yet');
+  await page.waitForTimeout(500);
+  assert.equal(await save.isDisabled(), true, 'personal: still not, half a second on');
+  await page.waitForFunction(() => !document.querySelector('.ap-sheet .ap-sheet-send').disabled, null, { timeout: 2000 });
+  // Changing the kind starts the wait again.
+  await page.locator('.ap-sheet input[name="ap-kind"][value="work"]').check();
+  assert.equal(await save.isDisabled(), false);
+  await page.locator('.ap-sheet input[name="ap-kind"][value="personal"]').check();
+  assert.equal(await save.isDisabled(), true, 'personal again: the wait starts again');
+  await page.waitForFunction(() => !document.querySelector('.ap-sheet .ap-sheet-send').disabled, null, { timeout: 2000 });
+  await save.click();
+  await page.waitForSelector('.ap-sheet', { state: 'detached' });
+  await popover(page);
+  await page.waitForFunction(() => document.querySelector('.ap-menu .ap-part .ap-part-kind')?.textContent === '개인');
+  assert.equal(await page.locator('.ap-menu .ap-part .ap-part-note').count(), 0, 'declared: no note');
+  const line = lastLine(app, id);
+  assert.deepEqual([line.kind, line.actor.kind, line.choice.action, line.choice.params.kind], ['human', 'human', 'declare', 'personal']);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('after the off, a declaration goes with the revision the off left, not the one before it; a refusal is said in the sheet in the page\'s words', async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const [id] = [...app.pilot.journals.keys()];
+  const before = (await health(app)).pilot.parts[0].rev;
+  const { page, seen } = await open(t, app);
+  await popover(page);
+  await page.locator('.ap-menu .ap-off').click();
+  await page.waitForSelector('.ap-menu', { state: 'detached' });
+  assert.ok((await health(app)).pilot.parts[0].rev > before, 'the off is a new revision');
+  await popover(page);
+  await page.locator('.ap-menu .ap-part .ap-declare').click();
+  await page.locator('.ap-sheet input[name="ap-name"]').fill('회사 계정');
+  await page.locator('.ap-sheet .ap-sheet-send').click();
+  await page.waitForSelector('.ap-sheet', { state: 'detached' });
+  assert.equal(lastLine(app, id).choice.action, 'declare', 'saved: no 409 stale');
+  // The policy turned off behind the page: the tower refuses, and the sheet says so in the page's words.
+  await popover(page);
+  await page.locator('.ap-menu .ap-part .ap-declare').click();
+  await writePolicy(app, { pilot: { enabled: false } });
+  await page.locator('.ap-sheet .ap-sheet-send').click();
+  assert.equal(await page.locator('.ap-sheet .form-error').innerText(), '오토파일럿이 꺼져 있습니다. 정책의 pilot.enabled를 켜야 씁니다.');
+  assert.equal(await page.locator('.ap-sheet').count(), 1, 'the sheet stays, with what was typed');
+  assert.deepEqual(seen.problems.filter((p) => !/status of 403/.test(p)), []);
+});
+
+/** A config folder with one session in it, and a state directory whose policy turns the autopilot on. */
+function folders() {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [fake().prompt('결제 모듈을 고쳐줘').end('끝')]);
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(ON));
+  return { root, home, id: partitionId(path.resolve(root), { win: WIN }) };
+}
+/** A person's line in an account's journal, as the tower writes one (src/server/routes/pilot.js). */
+const humanLine = (id, action, params) => lineBody({ kind: 'human', partition: id, actor: { kind: 'human', label: 'page', runtime: null },
+  trigger: { kind: 'partition', sessionId: null, ref: id }, situation: { refs: [id], facts: {}, gauge: { level: 0, cls: 'scope' } },
+  choice: { action, params }, impact: { reversible: false, sessions: [], spend: null } });
+
+test('confirm from disk: 확인… opens the sheet filled with what disk says and marks the kind that differs from the last confirmed record; a personal confirmation can be pressed only 0.8 s after', { timeout: 60_000 }, async (t) => {
+  // While no tower ran, a session planted "personal" in state.json: the journal's last record of the account says work.
+  const { root, home, id } = folders();
+  const state = new State(home);
+  new PilotJournal({ state, partition: id }).append(humanLine(id, 'declare', { name: textParam('개인'), kind: 'work' }));
+  state.writePilot(id, 'state', { v: 1, root: path.resolve(root), name: '개인', declared: 'personal' });
+  const app = await towerAt(t, { root, home });
+  const { page, seen } = await open(t, app, { ready: '.top .ap-chip' });
+  await popover(page);
+  assert.equal(await page.locator('.ap-menu .ap-part .ap-part-kind').innerText(), '회사', 'shown from disk only: work until confirmed');
+  assert.equal(await page.locator('.ap-menu .ap-part .ap-part-note').innerText(), '지난 실행의 선언 · 확인 전에는 회사로 봅니다');
+  await page.locator('.ap-menu .ap-part .ap-confirm').click();
+  await page.waitForSelector('.ap-sheet[role="dialog"]');
+  assert.match(await page.locator('.ap-sheet h2').innerText(), /^지난 실행의 칸 선언 확인 · /);
+  assert.equal(await page.locator('.ap-sheet input[name="ap-name"]').inputValue(), '개인');
+  assert.equal(await page.locator('.ap-sheet input[name="ap-kind"][value="personal"]').isChecked(), true);
+  assert.deepEqual(await page.locator('.ap-sheet .ap-sheet-kind .ap-sheet-diff').allInnerTexts(), ['마지막 확인 기록과 다름']);
+  assert.equal(await page.locator('.ap-sheet .ap-sheet-name .ap-sheet-diff').count(), 0, 'the name is the one recorded');
+  const send = page.locator('.ap-sheet .ap-sheet-send');
+  assert.equal(await send.innerText(), '확인');
+  assert.equal(await send.isDisabled(), true, 'personal: not yet');
+  await page.waitForTimeout(500);
+  assert.equal(await send.isDisabled(), true, 'still not, half a second on');
+  await page.waitForFunction(() => !document.querySelector('.ap-sheet .ap-sheet-send').disabled, null, { timeout: 2000 });
+  await send.click();
+  await page.waitForSelector('.ap-sheet', { state: 'detached' });
+  await popover(page);
+  await page.waitForFunction(() => document.querySelector('.ap-menu .ap-part .ap-part-kind')?.textContent === '개인');
+  assert.equal(await page.locator('.ap-menu .ap-part').filter({ hasText: '지난 실행의 선언' }).count(), 0);
+  assert.equal(await page.locator('.ap-menu .ap-part .ap-confirm').count(), 0);
+  assert.equal(lastLine(app, id).choice.action, 'confirm_partition');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a journal whose chain broke is said in its account\'s row, though its alarm went out before the page was there: the line it broke at, AP 0 for it, the chip in the attention style', async (t) => {
+  const { root, home, id } = folders();
+  const state = new State(home);
+  const j = new PilotJournal({ state, partition: id });
+  j.append(humanLine(id, 'declare', { name: null, kind: 'work' }));
+  j.append(humanLine(id, 'declare', { name: null, kind: 'personal' }));
+  const file = path.join(state.pilotDir(id), 'journal.jsonl');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"kind":"personal"', '"kind":"work"'));
+  const app = await towerAt(t, { root, home });
+  const { page, seen } = await open(t, app, { ready: '.top .ap-chip' });
+  await page.waitForSelector('.top .ap-chip.is-yellow');
+  await popover(page);
+  assert.equal(await page.locator('.ap-menu .ap-part .ap-part-journal').innerText(), '일지 사슬이 2번 줄에서 끊김');
+  assert.equal(await page.locator('.ap-menu .ap-part .ap-part-why').innerText(), '일지 사슬이 2번 줄에서 끊겨 AP 0');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the popover holds the keyboard while open: the page\'s single keys stand down, Esc closes it and only it', async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const { page, seen } = await open(t, app, { hash: `/s/${DEMO(1)}` });
+  await page.waitForSelector('.deck .deck-head');
+  const state = () => page.evaluate(() => ({ hash: location.hash, popover: !!document.querySelector('.ap-menu'), deck: !!document.querySelector('.deck .deck-head'), sheet: !!document.querySelector('.key-sheet') }));
+  await popover(page);
+  const was = await state();
+  for (const key of ['t', 'j', 'k', '?', '0', '\\']) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(50);
+    const now = await state();
+    assert.deepEqual([now.hash, now.popover, now.sheet], [was.hash, true, false], `${key} with the popover open`);
+  }
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.ap-menu', { state: 'detached' });
+  const after = await state();
+  assert.deepEqual([after.hash, after.deck], [was.hash, true], 'Esc closed the popover, and the deck stays');
+  assert.match(await page.evaluate(() => document.activeElement?.className ?? ''), /ap-chip/, 'the focus back on the chip');
+  // A click outside closes it too; closed, the keys are the page's again.
+  await popover(page);
+  await page.mouse.click(700, 600);
+  await page.waitForSelector('.ap-menu', { state: 'detached' });
+  await page.keyboard.press('t');
+  await page.waitForFunction(() => location.hash === '#/timeline');
+  assert.deepEqual(seen.problems, []);
+});

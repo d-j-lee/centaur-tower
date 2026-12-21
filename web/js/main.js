@@ -25,6 +25,7 @@ import { freshNeeds, notify, notifyState, presenceOf } from './notify.js';
 import { showFavicon } from './favicon.js';
 import { FACES_KEY, ViewMenu, facesOnFrom, keepSameComputer, sameComputerKept } from './view.js';
 import { systemOf } from './deeplink.js';
+import { DeclareSheet, PilotChip } from './pilot.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const KEPT_DECKS = 8;
@@ -85,15 +86,15 @@ document.addEventListener('mousedown', (e) => {
 }, true);
 
 /**
- * Keys are text right now (focus is in a field), a dialog owns the keyboard (a modal sheet, or the head's view while it
- * is open, wherever the focus is: view.js), or a write the human started is
+ * Keys are text right now (focus is in a field), a dialog owns the keyboard (a modal sheet, or the head's view or its
+ * autopilot popover while it is open, wherever the focus is: view.js, pilot.js), or a write the human started is
  * still out and the focus is on the control that started it, or fell from it to the page: the single-key
  * shortcuts stand down. The keys typed then were meant for that control, from the click on: the stand-down
  * begins with the request and ends with its answer or its failure, online or not. (Only a control that
  * switches itself off while its write is out counts: Seen and Acknowledge stay on, with the focus on them,
  * and the keys stay the page's — see api.js.)
  */
-const keysAreTaken = (target) => !!target?.closest?.(EDITABLE) || !!document.querySelector('[aria-modal="true"], .view-menu')
+const keysAreTaken = (target) => !!target?.closest?.(EDITABLE) || !!document.querySelector('[aria-modal="true"], .view-menu, .ap-menu')
   || writesOutFrom().some((from) => target === from || (target === document.body && fell === from));
 const deckKey = (route) => `${route.id}/${route.agentId ?? ''}`;
 
@@ -163,6 +164,7 @@ function App() {
   const [railShut, setRailShut] = useState(null);        // the deck whose docked rail Esc put away: for this view only, never stored
   const [unfold, setUnfold] = useState(null);            // a rail card a key asked for
   const [sheet, setSheet] = useState(null);              // 'keys' · 'clients'
+  const [declaring, setDeclaring] = useState(null);      // the account sheet (pilot.js): {part, confirming}, drawn with the account as the health holds it now
   const [alarms, setAlarms] = useState([]);
   const [assisted, setAssisted] = useState(null);       // the last run of the assisting session that started or ended: {sessionId, runId, state, gap?}
   const [news, setNews] = useState({ notes: null, pool: 0 });   // the last memo frame ({scope, n}) and how many pool frames came
@@ -227,12 +229,14 @@ function App() {
     })();
     return q.busy;
   }, []);
-  // The tower's health (the rack's empty board, the briefing's notices) and the briefing's timeline are not read on
-  // every change: with the whole board, and the timeline only while the briefing is on screen.
+  // The tower's health (the rack's empty board, the briefing's notices, the autopilot) and the briefing's timeline are not
+  // read on every change: with the whole board, and the timeline only while the briefing is on screen. Settles once the
+  // health is in.
   const loadAside = useCallback(() => {
     // false: asked and not answered — unlike null, which is "not asked yet"
-    api.health().then(setHealth).catch(() => setHealth((h) => h || false));
+    const read = api.health().then(setHealth).catch(() => setHealth((h) => h || false));
     if (routeRef.current.view === 'home') api.timeline(3).then(setTimeline).catch(() => {});
+    return read;
   }, []);
   const loadBoard = useCallback(() => { loadAside(); return loadOverview(); }, []);
 
@@ -351,6 +355,8 @@ function App() {
         return;
       }
       if (ev.type === 'pool') { setNews((n) => ({ ...n, pool: n.pool + 1 })); return; }
+      // The autopilot's accounts changed (a level, an off, a declaration): the health says how. No row of the board shows it.
+      if (ev.type === 'pilot') { loadAside(); return; }
       // The stream's heartbeat: now and then, everything again (what no news names, such as the health, changes too).
       if (ev.type === 'tick') {
         ticks += 1;
@@ -509,6 +515,20 @@ function App() {
   // A question's picks and a permission denial's interrupt go with the decision (D91).
   const decide = async (id, decision, note, shownLength, extra) => { try { await api.decide(id, decision, note, shownLength, extra); } finally { refresh(); } };
   const toggleLang = () => { const next = lang === 'ko' ? 'en' : 'ko'; setLang(next); store('centaur.lang', next); setLangState(next); };
+  // The autopilot (pilot.js), while pilot.enabled is on: off, or a declaration or its confirmation, each read the health
+  // again before it settles — the revision the next one names is the one the change left (409 stale otherwise). A
+  // refusal goes back to where it was asked, which says it.
+  const pilot = health?.pilot?.enabled === true ? health.pilot : null;
+  const pilotDone = async (ask) => {
+    try { await ask(); } catch (e) { noteFailure(e); throw e; }
+    await loadAside();
+  };
+  const switchOff = () => pilotDone(() => api.autopilotOff());
+  const declared = declaring && pilot ? pilot.parts.find((p) => p.id === declaring.part.id) ?? null : null;
+  // An account the health no longer holds (the policy turned off, the tower another one) closes its sheet for good: it
+  // does not come back by itself when the account does.
+  useEffect(() => { if (declaring && !declared) setDeclaring(null); }, [declaring, declared]);
+  const sheetDone = (ask) => pilotDone(ask).then(() => setDeclaring(null));
   // Why the link this page was opened with did not let it in (boot.js): said once, until the human puts it away.
   const claimNote = claim && html`<div class="banner is-claim" role="alert">${tOr(`auth.claim.${claim}`, t('auth.claim.unknown'))}
     <button class="linkish" onClick=${() => { delete document.documentElement.dataset.claim; setClaim(null); }}>${t('act.close')}</button></div>`;
@@ -558,8 +578,10 @@ function App() {
   const bandRow = width !== 'xl' && warnAt >= 0;
   const bandRest = bandGroups(band.slice(warnAt + 1));
   return html`<div class=${cx('app', `w-${width}`)} key=${lang}>
-    <header class=${cx('top', bandRow && 'has-band-row')}>
+    <header class=${cx('top', bandRow && 'has-band-row', pilot && 'has-ap')}>
       <a class="brand" href="#/">Centaur <span>Tower</span></a>
+      ${pilot && html`<${PilotChip} status=${pilot} wide=${width === 'xl'} offline=${offline} onOff=${switchOff}
+        onDeclare=${(part) => setDeclaring({ part, confirming: false })} onConfirm=${(part) => setDeclaring({ part, confirming: true })} />`}
       <div class="tally">${STATES.map((st) => tally(st, sessions.filter((s) => s.status.state === st).length, width))}</div>
       ${band.length > 0 && html`<span class=${cx('account-band', warnAt >= 0 && 'is-kept')} title=${band.map((p) => p[1]).join('')}>${warnAt >= 0 && html`<${Pieces} cls="band-kept" pieces=${band.slice(0, warnAt + 1)} />`}${bandRest.map((g, i) => html`<${Pieces} key=${i} cls="band-group" pieces=${g} />`)}</span>`}
       <div class="top-tools">
@@ -594,6 +616,8 @@ function App() {
     ${raw && html`<${RawDrawer} raw=${raw} onClose=${() => setRaw(null)} />`}
     ${sheet === 'keys' && html`<${KeySheet} onClose=${() => setSheet(null)} faces=${!!faces} />`}
     ${sheet === 'clients' && html`<${ClientsSheet} now=${now} onClose=${() => setSheet(null)} />`}
+    ${declared && html`<${DeclareSheet} key=${declared.id} part=${declared} confirming=${declaring.confirming} offline=${offline} onClose=${() => setDeclaring(null)}
+      onSave=${(body) => sheetDone(() => api.declarePartition(declared.id, { ...body, rev: declared.rev }))} onConfirm=${() => sheetDone(() => api.confirmPartition(declared.id, declared.rev))} />`}
   </div>`;
 }
 
