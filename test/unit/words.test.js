@@ -563,3 +563,10 @@ test('planWords: done, in progress, waiting — the folded line\'s numbers, an a
   assert.equal(planWords(part).map((p) => p[1]).join(''), 'Done 3 · In progress 2 · Waiting 1');
   setLang('ko');
 });
+
+test('tokenEstimate counts characters, not UTF-16 units: an emoji is one of the other characters, and so is a Han letter past U+FFFF, which lies outside the letters that are about a token each', () => {
+  assert.deepEqual([tokenEstimate('😀'), tokenEstimate('😀😀😀😀'), tokenEstimate('😀😀😀😀😀')], [1, 1, 2], 'four emoji are four characters, not eight units');
+  assert.deepEqual([tokenEstimate('𠀀'), tokenEstimate('𠀀𠀀𠀀𠀀'), tokenEstimate('𠀀𠀀𠀀𠀀𠀀')], [1, 1, 2], 'U+20000 is outside U+3400–U+9FFF');
+  assert.equal(tokenEstimate('결😀𠀀a'), 2, 'one Hangul letter, then three other characters');
+});
+

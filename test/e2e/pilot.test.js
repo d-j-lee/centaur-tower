@@ -63,14 +63,15 @@ const enable = (app) => writePolicy(app, ON);
 
 /**
  * A page on `app`, drawn once `ready` is; `account`, when given, is what the overview says of the account (the demo
- * reports none).
+ * reports none); `before`, when given, is called with the page before it loads (to listen from its first request on).
  */
-async function open(t, app, { width = 1366, height = 768, locale = 'ko-KR', account = null, hash = '', ready = '.strip' } = {}) {
+async function open(t, app, { width = 1366, height = 768, locale = 'ko-KR', account = null, hash = '', ready = '.strip', before = null } = {}) {
   const ctx = await browser.newContext({ viewport: { width, height }, locale, colorScheme: 'light' });
   t.after(() => ctx.close());
   ctx.setDefaultTimeout(8000);
   const page = await ctx.newPage();
   const seen = watchPage(page);
+  if (before) await before(page);
   if (account) {
     await page.route('**/api/overview**', async (route) => {
       const res = await passOn(route);
@@ -883,8 +884,8 @@ const placeOf = (page, selector) => page.evaluate((sel) => {
 
 test('policy off: the briefing draws no direction card, and the fleet briefing card is where it was', async (t) => {
   const app = await start(t);
-  const { page, seen } = await open(t, app);
-  const asked = asksForDirections(page);
+  let asked = null;
+  const { page, seen } = await open(t, app, { before: (p) => { asked = asksForDirections(p); } });
   await page.waitForSelector('.fleet-assist');
   const was = await placeOf(page, '.fleet-assist');
   assert.equal(await page.locator('.ap-dir').count(), 0, 'no policy file: no direction card');
@@ -1047,3 +1048,135 @@ test('a snapshot draws no direction card, even where its health says the autopil
   assert.equal(await page.locator('.ap-dir').count(), 0);
   assert.deepEqual(seen.problems, []);
 });
+
+/** Waits until the page's stream is there, so that what the tower broadcasts reaches it. */
+async function streamOf(app) {
+  for (let i = 0; i < 100 && app.tower.clients() === 0; i += 1) await new Promise((done) => setTimeout(done, 50));
+  assert.ok(app.tower.clients() > 0, 'the page\'s stream is there');
+}
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+/** What has the focus, by what it is: a scope's [고치기]/[쓰기] (its scope and words), the folded line, or its tag. */
+const focused = (page) => page.evaluate(() => {
+  const el = document.activeElement;
+  if (el?.matches('.ap-dir-act')) return `${el.closest('.ap-dir-scope')?.dataset.scope} ${el.textContent}`;
+  if (el?.matches('.ap-dir-line')) return 'line';
+  return el?.tagName ?? null;
+});
+
+test('the directions are read once as the page loads, once for a burst of the autopilot\'s news and once for the page\'s own save — never once per event', { timeout: 60_000 }, async (t) => {
+  // The policy on before the tower starts: no news of it turning on comes while the page is open.
+  const { root, home, id } = folders();
+  const app = await towerAt(t, { root, home });
+  let asked = null;
+  const healths = [];
+  // (Its one session is at rest, in a bay drawn folded: the page is there once the card is.)
+  const { page, seen } = await open(t, app, { ready: '.ap-dir-line', before: (p) => {
+    asked = asksForDirections(p);
+    p.on('response', (r) => { if (new URL(r.url()).pathname === '/api/health') healths.push(r.status()); });
+  } });
+  await pause(1500);
+  const wrong = [];
+  if (asked.length !== 1) wrong.push(`the page loads: one read, whichever of the health and the board came first (${asked.length})`);
+  // Five pieces of news at once, as a person's quick decisions send them: each reads the health; the directions once.
+  await streamOf(app);
+  const read = asked.length;
+  const told = healths.length;
+  for (let i = 0; i < 5; i += 1) app.tower.broadcast('pilot', { ids: [id] });
+  for (let i = 0; i < 100 && healths.length < told + 5; i += 1) await pause(50);
+  assert.equal(healths.length - told, 5, 'each piece of news reads the health');
+  await pause(1500);
+  if (asked.length - read > 2) wrong.push(`a burst of five: at most two reads, not one each (${asked.length - read})`);
+  // The page's own save: what it says back (onChanged) and its own news (the pilot event the tower sends for it) are one read.
+  const before = asked.length;
+  await page.locator('.ap-dir-line').click();
+  await page.locator('.ap-dir-scope[data-scope="all"] .ap-dir-act').click();
+  await page.locator('.ap-dir-edit textarea').fill('한 번만 읽는다.');
+  await page.locator('.ap-dir-save').click();
+  await page.waitForFunction(() => document.querySelector('.ap-dir-scope[data-scope="all"] .ap-dir-meta')?.textContent.startsWith('전체 v1'));
+  await pause(2000);
+  if (asked.length - before !== 1) wrong.push(`a save: one read (${asked.length - before})`);
+  t.diagnostic(`directions read: ${JSON.stringify({ load: read, burst: before - read, save: asked.length - before })}`);
+  assert.deepEqual(wrong, []);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('after [취소] and after [저장] the focus is back on the button that opened the editor — [쓰기], then [고치기] once the direction is there', { timeout: 60_000 }, async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const { page, seen } = await open(t, app);
+  await page.locator('.ap-dir-line').click();
+  await page.locator('.ap-dir-scope[data-scope="all"] .ap-dir-act').click();
+  await page.waitForSelector('.ap-dir-edit textarea:focus');
+  await page.locator('.ap-dir-edit textarea').fill('취소할 방향.');
+  await page.locator('.ap-dir-edit .btn', { hasText: '취소' }).click();
+  await page.waitForSelector('.ap-dir-edit', { state: 'detached' });
+  assert.equal(await focused(page), 'all 쓰기', 'cancelled: on [쓰기]');
+  // By keyboard from there: the editor opens with the cursor in it, and saved, the focus is on the same scope's button.
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.ap-dir-edit textarea:focus');
+  await page.keyboard.type('저장할 방향.');
+  await page.locator('.ap-dir-save').click();
+  await page.waitForSelector('.ap-dir-edit', { state: 'detached' });
+  await page.waitForFunction(() => document.querySelector('.ap-dir-scope[data-scope="all"] .ap-dir-meta')?.textContent.startsWith('전체 v1'));
+  assert.equal(await focused(page), 'all 고치기', 'saved: on the scope\'s button, [고치기] now');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a draft is its scope\'s own: a project that leaves the list takes its editor with it, no other project\'s editor shows what was typed there, and the draft is there again when the project comes back', { timeout: 60_000 }, async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const [part] = app.pilot.desk.partitions();
+  const listed = await (await fetch(`${app.base}/api/autopilot/directions`, { headers: { 'x-centaur-token': app.token } })).json();
+  const projects = listed.partitions[0].projects;
+  assert.ok(projects.length >= 2, 'the demo fleet\'s account has two projects or more');
+  let drop = null;     // the key of the project the page's answers leave out
+  const { page, seen } = await open(t, app, { before: (p) => p.route('**/api/autopilot/directions', async (route) => {
+    const res = await passOn(route);
+    if (!res) return;
+    const body = await res.json();
+    if (drop !== null) body.partitions = body.partitions.map((x) => ({ ...x, projects: x.projects.filter((pr) => pr.key !== drop) }));
+    return route.fulfill({ response: res, json: body });
+  }) });
+  await streamOf(app);
+  await page.locator('.ap-dir-line').click();
+  const scopes = page.locator('.ap-dir-scope[data-scope="project"]');
+  await scopes.nth(0).locator('.ap-dir-act').click();
+  const draft = '첫 프로젝트에만 쓴 초안.';
+  await page.locator('.ap-dir-edit textarea').fill(draft);
+  // The first project leaves the list (its last session left the board): its editor goes with it.
+  drop = projects[0].key;
+  app.tower.broadcast('pilot', { ids: [part.id] });
+  await page.waitForFunction((n) => document.querySelectorAll('.ap-dir-scope[data-scope="project"]').length === n, projects.length - 1);
+  assert.equal(await page.locator('.ap-dir-edit').count(), 0, 'no editor while its project is not listed');
+  await scopes.nth(0).locator('.ap-dir-act').click();
+  assert.equal(await page.locator('.ap-dir-edit textarea').inputValue(), '', 'another project\'s editor holds its own text, not the draft');
+  await page.locator('.ap-dir-edit .btn', { hasText: '취소' }).click();
+  // Back on the list: its draft is there again.
+  drop = null;
+  app.tower.broadcast('pilot', { ids: [part.id] });
+  await page.waitForFunction((n) => document.querySelectorAll('.ap-dir-scope[data-scope="project"]').length === n, projects.length);
+  await scopes.nth(0).locator('.ap-dir-act').click();
+  assert.equal(await page.locator('.ap-dir-edit textarea').inputValue(), draft, 'the draft is its project\'s, kept');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a refusal of a direction\'s save goes where the page\'s other autopilot writes go: one as off reads the health again at once, and one by a tower that no longer knows the page locks it', { timeout: 60_000 }, async (t) => {
+  const app = await start(t);
+  await enable(app);
+  let answer = null;     // what the tower is made to answer the page's next save
+  const { page, seen } = await open(t, app, { before: (p) => p.route('**/api/autopilot/direction', (route) => (answer && route.request().method() === 'PUT' ? route.fulfill(answer) : route.continue())) });
+  await page.locator('.ap-dir-line').click();
+  await page.locator('.ap-dir-scope[data-scope="all"] .ap-dir-act').click();
+  await page.locator('.ap-dir-edit textarea').fill('거절될 방향.');
+  answer = { status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'the autopilot is off', code: 'pilot_off' }) };
+  const health = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/health', { timeout: 3000 });
+  await page.locator('.ap-dir-save').click();
+  await health;
+  await page.locator('.ap-dir-edit .form-error').waitFor();
+  assert.equal(await page.locator('.ap-dir-edit .form-error').innerText(), pilotKo['ap.dir.err'].replace('{why}', pilotKo['err.code.pilot_off']));
+  answer = { status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'this page\'s token is not known' }) };
+  await page.locator('.ap-dir-save').click();
+  await page.waitForSelector('.locked');
+  assert.deepEqual(seen.problems.filter((p) => !/status of 40[13]/.test(p)), []);
+});
+

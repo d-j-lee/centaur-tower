@@ -931,12 +931,16 @@ export function planWords(part) {
   return Object.entries(PLAN_WORD).flatMap(([bucket, key], i) => [...(i > 0 ? [['dim', ' · ']] : []), ['', t(key, { n: n(part?.[bucket]) })]]);
 }
 
-/** A letter that is about one token by itself: Hangul (its jamo, compatibility jamo and syllables), Kana and Han. */
-const ONE_TOKEN = /[\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/;
+/**
+ * A letter that is about one token by itself: Hangul (its jamo, compatibility jamo and syllables), Kana and Han — in the
+ * Basic Multilingual Plane only, as these ranges are: a Han letter past U+FFFF (Extension B on) is another character.
+ */
+const ONE_TOKEN = /[\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/u;
 
 /**
- * About how many tokens a text is, without a tokenizer: a Hangul, Kana or Han letter one each, every other character
- * (counted by code point) a quarter, the sum rounded up. What a direction costs every decision it is read for, roughly.
+ * About how many tokens a text is, without a tokenizer: a Hangul, Kana or Han letter one each, every other character a
+ * quarter, the sum rounded up. A character is a code point — an emoji or a letter past U+FFFF is one, not the two UTF-16
+ * units it is written in. What a direction costs every decision it is read for, roughly.
  * @param {string} text @returns {number}
  */
 export function tokenEstimate(text) {

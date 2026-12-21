@@ -417,6 +417,8 @@ function scopesOf(part) {
   return [{ id: 'all', scope: 'all', key: null, name: null, dir: part?.all ?? null },
     ...projects.map((p) => ({ id: `project:${p.key}`, scope: 'project', key: p.key, name: p.name ?? p.key, dir: p.direction ?? null }))];
 }
+/** Whether a scope of the list is the one `e` names ({scope, key}). */
+const sameScope = (e) => (s) => s.scope === e.scope && s.key === (e.key ?? null);
 /** A scope by its name: "전체", or "프로젝트 <name>". */
 const scopeName = (s) => t(SCOPE_WORD[s.scope], { name: s.name ?? '' });
 /** What a direction is and where it came from: "전체 v1 · 직접 씀 12/21 14:20". */
@@ -446,58 +448,99 @@ function PlanSkeleton({ plan, rows }) {
 }
 
 /**
+ * The editor of one scope's direction: its text — the scope's own draft, kept by account, scope and project while the
+ * briefing is away or the project is off the list (useDraft), and never another scope's —, the count of characters,
+ * about how many tokens the text is per decision, and [저장], off while the text is blank: no blank direction is ever
+ * sent. The save goes through the card's onChanged, which says a refusal back; it is said here in the page's words, and
+ * the typed text stays. [취소] and a save drop the draft.
+ */
+function DirectionEditor({ partId, s, rev, offline, typing, onChanged, onClose, onStale }) {
+  const field = useRef(null);
+  const seed = s.dir?.text ?? '';
+  const [text, setText] = useDraft(`ap-dir/${partId}/${s.id}`, seed);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  // Opened by a press: the cursor goes in the field with the render that draws it.
+  useLayoutEffect(() => { if (typing.current) { typing.current = false; field.current?.focus(); } }, []);
+  const cancel = () => { setText(seed); onClose(); };
+  // A save names the revision the person saw as the editor opened, or the one shown now after a refusal as stale (`rev`
+  // null). Refused, the text and the keyboard stay here, unless the person has put the focus somewhere else meanwhile.
+  const save = async () => {
+    if (busy || offline || !text.trim()) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onChanged(() => api.setDirection({ partition: partId, scope: s.scope, project: s.scope === 'project' ? s.key : null, text, rev: rev ?? s.dir?.rev ?? 0 }));
+    } catch (e) {
+      setBusy(false);
+      setError(t('ap.dir.err', { why: explain(e) }));
+      if (e?.status === 409 && e.code === 'stale') onStale();
+      if (document.activeElement === document.body) field.current?.focus();
+      return;
+    }
+    setBusy(false);
+    setText(seed);
+    onClose();
+  };
+  return html`<div class="ap-dir-edit">
+    <textarea ref=${field} value=${text} maxlength=${DIRECTION_MAX} aria-label=${`${t('ap.dir.fold')} · ${scopeName(s)}`} onInput=${(e) => setText(e.target.value)}></textarea>
+    <div class="row">
+      <button class="btn is-primary ap-dir-save" disabled=${busy || offline || !text.trim()} onClick=${save}>${t('act.save')}</button>
+      <button class="btn" onClick=${cancel}>${t('act.cancel')}</button>
+      <span class="muted field-count">${t('north.count', { n: count(text.length), max: count(DIRECTION_MAX) })}</span>
+      <span class="muted ap-dir-tokens">${t('ap.dir.tokens', { n: count(tokenEstimate(text.trim())) })}</span>
+    </div>
+    ${offline && html`<p class="form-error">${t('offline.held')}</p>`}
+    ${error && html`<p class="form-error" role="alert">${error}</p>`}
+  </div>`;
+}
+
+/** A write the card was given no one to run for it: run as it is. */
+const runWrite = (ask) => (typeof ask === 'function' ? ask() : undefined);
+
+/**
  * An account's direction card, where the fleet briefing card stands: folded to one line (dirLine), and open the whole
  * account's direction and each project's — what it is, its revision and where it came from, its text whole, and
  * [고치기] or [쓰기] —, then the skeleton (PlanSkeleton). A direction read from disk and not confirmed is said to be
- * shown only. One editor at a time, above the skeleton so that nothing it is drawn over moves while it is written in:
- * the count of characters, about how many tokens the text is per decision, and [저장], off while the text is blank —
- * no blank direction is ever sent. A save names the revision the person saw as the editor opened (0 where there was
- * none), so a direction changed meanwhile elsewhere is refused (409 stale), never saved over: the card then shows the
- * direction as it is now, and the next press names its revision. A refusal is said in the page's words. What is open
- * and what is typed are kept while the briefing is away (useDraft). Null in a snapshot.
+ * shown only. One editor at a time (DirectionEditor), above the skeleton so that nothing it is drawn over moves while it
+ * is written in; while it is open the scopes' buttons are not offered, and closed by [저장] or [취소] the focus goes back
+ * to the button that opened it — or to the folded line, where that button is gone. A save names the revision the person
+ * saw as the editor opened (0 where there was none), so a direction changed meanwhile elsewhere is refused (409 stale),
+ * never saved over: the card then shows the direction as it is now, and the next press names its revision. Which scope
+ * is open and whether the card is are kept while the briefing is away (useDraft). Null in a snapshot.
  * @param {{part:object, plan:object|null, sessions:object[], many?:boolean, open?:boolean, offline?:boolean,
- *   onChanged?:() => unknown}} props part: the account of the directions (GET /api/autopilot/directions) · plan: the
- *   overview's plan for it · sessions: the board's rows · many: there are two accounts or more, and the card names its
- *   own · open: open the card and bring it into sight, once it turns true · onChanged: a direction was saved: read them again
+ *   onChanged?:(ask?:() => Promise<unknown>) => Promise<unknown>}} props part: the account of the directions
+ *   (GET /api/autopilot/directions) · plan: the overview's plan for it · sessions: the board's rows · many: there are
+ *   two accounts or more, and the card names its own · open: open the card and bring it into sight, once it turns true ·
+ *   onChanged: runs a write of the directions (`ask`), throwing back its refusal, and has them read again (main.js
+ *   directionsDone); with no write, reads them again. None given: the write is run as it is
  */
-export function DirectionCard({ part, plan, sessions, many = false, open = false, offline = false, onChanged = () => {} }) {
+export function DirectionCard({ part, plan, sessions, many = false, open = false, offline = false, onChanged = runWrite }) {
   const box = useRef(null);
-  const field = useRef(null);
   const [unfolded, setUnfolded] = useDraft(`ap-dir/${part.id}/open`, false);
   // The scope being written, {scope, key, rev}: rev is the revision the person saw as it opened, null once a refusal as
   // stale showed them the one now.
   const [editing, setEditing] = useDraft(`ap-dir/${part.id}/editing`, null);
-  const [text, setText] = useDraft(`ap-dir/${part.id}/text`, '');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
   const bring = useRef(false);        // `open` turned true: into sight once it is drawn open
   const typing = useRef(false);       // the editor opened by a press: the cursor goes in it
+  const back = useRef(null);          // the editor closed by a press: the scope whose button takes the focus back
+  const scopes = scopesOf(part);
+  const writing = editing && scopes.some(sameScope(editing)) ? editing : null;
   useEffect(() => { if (open) { bring.current = true; setUnfolded(true); } }, [open]);
   useEffect(() => { if (bring.current && unfolded) { bring.current = false; box.current?.scrollIntoView?.({ block: 'nearest' }); } });
-  useLayoutEffect(() => { if (editing && typing.current) { typing.current = false; field.current?.focus(); } }, [editing]);
+  // Found by its place among the scopes, never by a selector built from a project's key (a path holds any character).
+  useLayoutEffect(() => {
+    const to = back.current;
+    if (!to || writing) return;
+    back.current = null;
+    const at = scopes.findIndex(sameScope(to));
+    const button = at < 0 ? null : box.current?.querySelectorAll('.ap-dir-scope')[at]?.querySelector('.ap-dir-act');
+    (button ?? box.current?.querySelector('.ap-dir-line'))?.focus();
+  });
   if (isSnapshot) return null;
-  const scopes = scopesOf(part);
-  const sameAs = (e) => (s) => s.scope === e.scope && s.key === (e.key ?? null);
-  const writing = editing && scopes.some(sameAs(editing)) ? editing : null;
   const line = dirLine(part, plan, { many });
-  const edit = (s) => { typing.current = true; setText(s.dir?.text ?? ''); setError(''); setEditing({ scope: s.scope, key: s.key, rev: s.dir?.rev ?? 0 }); };
-  const cancel = () => { setEditing(null); setText(''); setError(''); };
-  const save = async () => {
-    if (!writing || busy || offline || !text.trim()) return;
-    const shown = scopes.find(sameAs(writing));
-    setBusy(true);
-    setError('');
-    try {
-      await api.setDirection({ partition: part.id, scope: writing.scope, project: writing.scope === 'project' ? writing.key : null, text, rev: writing.rev ?? shown?.dir?.rev ?? 0 });
-      setEditing(null);
-      setText('');
-      onChanged();
-    } catch (e) {
-      setError(t('ap.dir.err', { why: explain(e) }));
-      if (e?.status === 409 && e.code === 'stale') { setEditing({ ...writing, rev: null }); onChanged(); }
-      if (document.activeElement === document.body) field.current?.focus();
-    } finally { setBusy(false); }
-  };
+  const edit = (s) => { typing.current = true; setEditing({ scope: s.scope, key: s.key, rev: s.dir?.rev ?? 0 }); };
+  const close = (s) => { back.current = { scope: s.scope, key: s.key }; setEditing(null); };
   const rows = new Map((Array.isArray(sessions) ? sessions : []).map((s) => [s.id, s]));
   return html`<section class="sheet ap-dir" ref=${box}>
     <button class="ap-dir-line" aria-expanded=${unfolded ? 'true' : 'false'} title=${line.map((p) => p[1]).join('')} onClick=${() => setUnfolded(!unfolded)}><${Pieces} pieces=${line} /></button>
@@ -508,20 +551,10 @@ export function DirectionCard({ part, plan, sessions, many = false, open = false
         ${!writing && html`<button class="linkish ap-dir-act" onClick=${() => edit(s)}>${t(s.dir ? 'act.edit' : 'ap.dir.write')}</button>`}
         ${s.dir && s.dir.fromDisk === true && s.dir.confirmed !== true && html`<div class="ap-dir-hold" role="status"><span>${t('ap.dir.shownOnly')}</span></div>`}
         ${s.dir ? html`<p class="ap-dir-text" translate=${false}>${marked(s.dir.text)}</p>` : html`<p class="ap-dir-text muted">${t('ap.noDirection')}</p>`}
-        ${writing && sameAs(writing)(s) && html`<div class="ap-dir-edit">
-          <textarea ref=${field} value=${text} maxlength=${DIRECTION_MAX} aria-label=${`${t('ap.dir.fold')} · ${scopeName(s)}`} onInput=${(e) => setText(e.target.value)}></textarea>
-          <div class="row">
-            <button class="btn is-primary ap-dir-save" disabled=${busy || offline || !text.trim()} onClick=${save}>${t('act.save')}</button>
-            <button class="btn" onClick=${cancel}>${t('act.cancel')}</button>
-            <span class="muted field-count">${t('north.count', { n: count(text.length), max: count(DIRECTION_MAX) })}</span>
-            <span class="muted ap-dir-tokens">${t('ap.dir.tokens', { n: count(tokenEstimate(text.trim())) })}</span>
-          </div>
-          ${offline && html`<p class="form-error">${t('offline.held')}</p>`}
-          ${error && html`<p class="form-error" role="alert">${error}</p>`}
-        </div>`}
+        ${writing && sameScope(writing)(s) && html`<${DirectionEditor} key=${s.id} partId=${part.id} s=${s} rev=${writing.rev} offline=${offline} typing=${typing}
+          onChanged=${onChanged} onClose=${() => close(s)} onStale=${() => setEditing({ ...writing, rev: null })} />`}
       </div>`)}
       <${PlanSkeleton} plan=${plan} rows=${rows} />
     </div>`}
   </section>`;
 }
-

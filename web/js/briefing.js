@@ -135,13 +135,14 @@ function Health({ health, sessions }) {
 /**
  * @param {{overview:object, health:object|null|false, timeline:object|null, now:number, offline:boolean, onAckPolicy:()=>void,
  *   news?:{pool:number}, assisted?:object|null, ToolFace?:Function|null, directions?:{partitions:object[]}|null,
- *   openDirection?:string|null, onDirections?:() => unknown}} props news: how many pool frames the stream
+ *   openDirection?:string|null, onDirections?:(ask?:() => Promise<unknown>) => Promise<unknown>}} props news: how many pool frames the stream
  *   carried (the pool reads itself again) · assisted: the last run of the assisting session that started or ended (the
  *   fleet's has no session) · ToolFace: the tower's own face (D96, toolface.js), null while faces are off or it has not come ·
  *   directions: every account's directions (GET /api/autopilot/directions), none while the autopilot is off ·
- *   openDirection: the account whose direction card is to be opened · onDirections: a direction was saved
+ *   openDirection: the account whose direction card is to be opened · onDirections: runs a card's write of the
+ *   directions and has them read again (pilot.js DirectionCard onChanged)
  */
-export function Briefing({ overview, health, timeline, now, offline, onAckPolicy, news = null, assisted = null, ToolFace = null, directions = null, openDirection = null, onDirections = () => {} }) {
+export function Briefing({ overview, health, timeline, now, offline, onAckPolicy, news = null, assisted = null, ToolFace = null, directions = null, openDirection = null, onDirections }) {
   const sessions = overview.sessions;
   const items = sessions.flatMap((s) => s.attention.filter((a) => a.level >= 1 && a.code !== 'approval').slice(0, 1).map((a) => ({ s, a })))
     .sort((x, y) => y.a.level - x.a.level || (x.a.since ?? 0) - (y.a.since ?? 0));
