@@ -254,6 +254,20 @@ test('a wake the human sent is a person\'s line in the session\'s account journa
   assert.deepEqual(e.pilot.journals.get(id).recent().map((l) => [l.choice.action, l.trigger.ref, l.actor.label]), [['queue', queued.id, 'page'], ['wake', queued.id, 'page']]);
 });
 
+test('a new directive sent by waking is one person\'s line, a wake, with no queue line beside it; a wake refused before anything is made leaves none (D113)', async (t) => {
+  const f = resting();
+  const e = await towerEnv(t, [f], { config: { ...ON, pilot: { enabled: true } }, pilot: true });
+  const journal = () => e.pilot.journals.get(e.pilot.desk.partitions()[0].id).recent();
+  const none = await e.api('POST', dirs(f.id), { text: '깨워서 보내', wake: true });
+  assert.deepEqual([none.status, none.body.code], [409, 'wake_not_ready'], 'no waiter yet');
+  assert.deepEqual(journal(), []);
+  const w = await e.ready(f);
+  const sent = await e.api('POST', dirs(f.id), { text: '테스트부터 돌려줘', wake: true });
+  assert.equal(sent.status, 201, sent.text);
+  await w.poll;
+  assert.deepEqual(journal().map((l) => [l.choice.action, l.trigger.ref, l.situation.facts.when, l.situation.facts.origin, l.situation.gauge.cls]), [['wake', sent.body.id, 'now', 'typed', 'reversible']]);
+});
+
 test('C19: a session with a stop armed is not woken — wake_not_ready, why stopping', async (t) => {
   const f = fake({ version: '2.1.346' }).prompt('결제 모듈을 리팩터링해줘').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).live('busy');
   const e = await towerEnv(t, [f]);

@@ -365,3 +365,66 @@ test('turned off while the tower runs, the policy stops the journal at once — 
   const lines = b.lines();
   assert.deepEqual([lines.length, lines[1].seq, lines[1].prev], [2, 2, first.h]);
 });
+
+test('an approval\'s line holds the note the decision kept, as the approval it names does: a plan\'s refusal its note trimmed with plain line breaks, none for one of blanks, none for an allow the note went nowhere with; a question, a plan or a permission check is a person\'s answer — cls human, no rule (D113)', async (t) => {
+  const b = await boot(t);
+  const decide = (a, body) => b.call('page', 'POST', `/api/approvals/${a.id}`, body);
+  const plan = b.desk.requestAnswer({ sessionId: b.id, kind: 'plan', tool: 'ExitPlanMode', toolUseId: 'toolu_p1', input: { plan: '# Plan\n1. ship it' }, cwd: '/w' });
+  assert.equal((await decide(plan, { decision: 'reject', note: '  테스트를 먼저\r\n짜 주세요  ', shownLength: 0 })).status, 200);
+  const kept = b.desk.recentApprovals().find((a) => a.id === plan.id).note;
+  assert.equal(kept, '테스트를 먼저\n짜 주세요');
+  const blank = b.desk.requestAnswer({ sessionId: b.id, kind: 'plan', tool: 'ExitPlanMode', toolUseId: 'toolu_p2', input: { plan: '# Plan\n2. ship it' }, cwd: '/w' });
+  assert.equal((await decide(blank, { decision: 'reject', note: '  \r\n ', shownLength: 0 })).status, 200);
+  const perm = b.desk.requestAnswer({ sessionId: b.id, kind: 'permission', tool: 'Bash', input: { command: 'npm test' }, cwd: '/work/app', home: '/home/me', timeoutSec: 60 });
+  assert.equal((await decide(perm, { decision: 'allow', note: '갈 곳이 없는 메모', shownLength: perm.length })).status, 200);
+  const [rejected, blanked, allowed] = b.lines();
+  assert.deepEqual([rejected.choice, rejected.situation.gauge.cls, rejected.impact.reversible, rejected.situation.facts.kind, rejected.situation.facts.rule], [{ action: 'reject', params: { note: textParam(kept) } }, 'human', false, 'plan', null]);
+  assert.deepEqual(blanked.choice, { action: 'reject', params: { note: null } });
+  assert.deepEqual([allowed.choice, allowed.situation.gauge.cls, allowed.situation.facts.kind, allowed.situation.facts.rule, allowed.situation.facts.shownLength], [{ action: 'allow', params: { note: null } }, 'human', 'permission', null, perm.length]);
+});
+
+test('a second press of a stop already armed, raced past the route\'s first look at it, is no second decision: one stop line (D113)', async (t) => {
+  const b = await boot(t);
+  const touch = b.index.touch.bind(b.index);
+  let reached;
+  const there = new Promise((resolve) => { reached = resolve; });
+  let open;
+  const gate = new Promise((resolve) => { open = resolve; });
+  let first = true;
+  // The first press waits where the route reads the session again, after it looked for a live stop and found none.
+  b.index.touch = async (id) => { if (first) { first = false; reached(); await gate; } return touch(id); };
+  const raced = b.call('page', 'POST', `/api/sessions/${b.id}/stop`, {});
+  await there;
+  const armed = await b.call('page', 'POST', `/api/sessions/${b.id}/stop`, {});
+  open();
+  const late = await raced;
+  assert.deepEqual([armed.status, late.status, late.body.stop.id], [201, 200, armed.body.stop.id]);
+  assert.deepEqual(b.lines().map((l) => [l.choice.action, l.trigger.ref]), [['stop', armed.body.stop.id]]);
+});
+
+test('a pin read from disk at a restart, confirmed by a person, is a confirm line; a pin and its confirmation are the person\'s to replace or take back (reversible) (D113)', async (t) => {
+  const session = working();
+  const first = await boot(t, { sessions: [session] });
+  assert.equal((await first.call('page', 'PUT', `/api/sessions/${first.id}/northstar`, { text: 'API 호환 유지' })).status, 200);
+  const b = await boot(t, { home: first.state.home, root: first.root, sessions: [session] });
+  assert.equal(b.desk.northStar(b.id).confirmed, false, 'read from disk: only shown');
+  assert.equal((await b.call('page', 'POST', `/api/sessions/${b.id}/northstar/confirm`, {})).status, 200);
+  assert.deepEqual(b.lines().map((l) => [l.choice.action, l.trigger, l.choice.params, l.situation.gauge.cls, l.impact.reversible]), [
+    ['pin', { kind: 'northstar', sessionId: b.id, ref: null }, { text: textParam('API 호환 유지') }, 'scope', true],
+    ['confirm', { kind: 'northstar', sessionId: b.id, ref: null }, {}, 'scope', true],
+  ]);
+});
+
+test('a refused decision leaves no line, and neither does a cancel of an item no longer in the queue (404 { ok: false }) (D113)', async (t) => {
+  const b = await boot(t);
+  const dirs = `/api/sessions/${b.id}/directives`;
+  const d = (await b.call('page', 'POST', dirs, { text: '테스트부터 돌려줘' })).body;
+  const command = 'git push --force origin main';
+  const a = b.desk.requestApproval({ sessionId: b.id, tool: 'Bash', command, rule: 'force-push', timeoutSec: 60 });
+  assert.deepEqual(code(await b.call('page', 'PATCH', `${dirs}/${d.id}`, { text: '린트부터', rev: d.rev + 1 })), [409, 'stale']);
+  assert.deepEqual(code(await b.call('page', 'POST', `/api/approvals/${a.id}`, { decision: 'allow', shownLength: 0 })), [409, 'not_shown']);
+  assert.deepEqual(code(await b.call('page', 'POST', `/api/sessions/${b.id}/northstar/confirm`, {})), [404, 'not_pinned']);
+  const gone = await b.call('page', 'DELETE', `${dirs}/no-such-item?rev=1`);
+  assert.deepEqual([gone.status, gone.body], [404, { ok: false, code: 'not_editable' }]);
+  assert.deepEqual(b.lines().map((l) => l.choice.action), ['queue'], 'the item left, and nothing after it');
+});

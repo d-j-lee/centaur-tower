@@ -57,7 +57,8 @@ export function routes() {
           if (err instanceof ReadOnlyError) throw new ctx.HttpError(403, err.message, { code: 'read_only' });
           throw err;
         }
-        noteHuman(ctx, { sessionId: id, trigger: { kind: 'stop', ref: ctx.desk.stopOf(id)?.id ?? null }, action: 'stop', cls: 'reversible' });
+        // A press that found the stop armed by another one raced past the look above decided nothing new: no second line.
+        if (made.created) noteHuman(ctx, { sessionId: id, trigger: { kind: 'stop', ref: made.stop.id }, action: 'stop', cls: 'reversible' });
         // The index notes the stop (its marks, a rest it sees) and every view hears of it.
         await ctx.changed(id);
         return { status: made.created ? 201 : 200, body: { stop: ctx.desk.stopOf(id) } };

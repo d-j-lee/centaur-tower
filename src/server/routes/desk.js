@@ -323,11 +323,12 @@ function approvalRoutes() {
         const note = kind === 'gate' ? String(body.note ?? '').slice(0, MAX_NOTE) : typeof body.note === 'string' ? body.note : '';
         const done = act(ctx, () => ctx.desk.decideApproval(req.params.aid, body.decision, note, said));
         // The person's line: the request's kind as this route read it (a gate's record has none), its rule, how long it
-        // waited and how much of it was on screen. A gate's decision is irreversible; a question's, a plan's or a
-        // permission check's is the person's answer (cls human).
+        // waited and how much of it was on screen. Its note is the one the decision kept, as the approval it names holds
+        // it: none where the desk took none. A gate's decision is irreversible; a question's, a plan's or a permission
+        // check's is the person's answer (cls human).
         noteHuman(ctx, {
           sessionId: done.sessionId, trigger: { kind: 'approval', ref: done.id }, action: done.decision,
-          params: { note: note ? textParam(note) : null },
+          params: { note: done.note ? textParam(done.note) : null },
           facts: { kind, rule: done.rule ?? null, shownLength: said.shownLength, waitedMs: done.decidedAt - done.requestedAt },
           cls: kind === 'gate' ? 'irreversible' : 'human',
         });
@@ -349,7 +350,8 @@ function northStarRoutes() {
       const text = northStarText(ctx, (await ctx.readJson()).text);
       safeId(ctx, id, 'be pinned');
       const pin = ctx.desk.setNorthStar(id, text, { by: byOf(ctx) });
-      noteHuman(ctx, { sessionId: id, trigger: { kind: 'northstar', ref: null }, action: 'pin', params: { text: textParam(text) }, cls: 'scope' });
+      // The person replaces or takes back a pin as they change a gauge: reversible, as the gauge's line is.
+      noteHuman(ctx, { sessionId: id, trigger: { kind: 'northstar', ref: null }, action: 'pin', params: { text: textParam(text) }, cls: 'scope', reversible: true });
       await ctx.changed(id);
       return { status: 200, body: pin };
     }),
@@ -359,7 +361,7 @@ function northStarRoutes() {
       await ctx.readJson();
       const pin = ctx.desk.confirmNorthStar(id, { by: byOf(ctx) });
       if (!pin) throw new ctx.HttpError(404, 'nothing is pinned for this session', { code: 'not_pinned' });
-      noteHuman(ctx, { sessionId: id, trigger: { kind: 'northstar', ref: null }, action: 'confirm', cls: 'scope' });
+      noteHuman(ctx, { sessionId: id, trigger: { kind: 'northstar', ref: null }, action: 'confirm', cls: 'scope', reversible: true });
       await ctx.changed(id);
       return { status: 200, body: pin };
     }),
