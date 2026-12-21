@@ -5,12 +5,14 @@
 // outside and the chip again close it, the focus back on the chip — and while it is open it holds the keyboard (main.js
 // keysAreTaken). In this version it shows the five levels (1–3 do not open in this version, 4 is locked), and for each
 // account its name, kind and whether it is confirmed, why its level is what it is, its journal's head or the line its
-// chain broke at — said here because the alarm of a chain found broken as the tower starts goes out before any page is
-// there to hear it —, [선언…] and [확인…]; and [끄기]. The runtime's row, changing the level, the pilot and a quiet spell
-// come with the parts of the autopilot that build them. Words are picked by explicit maps — a level's name LEVEL_WORD, a
-// reason WHY_WORD, a kind KIND_WORD, a sheet's mark MARK_WORD —, never built from data, and the rows and the sheet draw
-// what partRow and sheetPlan decide: no rule of theirs is written again in a component. What a person wrote (an
-// account's name, a folder's path) is text only (CLAUDE.md rule 8). With pilot.enabled off nothing is drawn.
+// chain broke at — said here, and in a banner the page draws from the health (journalBanners), because the alarm of a
+// chain found broken as the tower starts goes out before any page is there to hear it —, [선언…] and [확인…]; and
+// [끄기]. A refusal as off makes the page read the health again (offRefusal). The runtime's row, changing the level,
+// the pilot and a quiet spell come with the parts of the autopilot that build them. Words are picked by explicit maps —
+// a level's name LEVEL_WORD, a reason WHY_WORD, a kind KIND_WORD, a sheet's mark MARK_WORD —, never built from data, and
+// the rows and the sheet draw what partRow and sheetPlan decide: no rule of theirs is written again in a component. What
+// a person wrote (an account's name, a folder's path) is text only (CLAUDE.md rule 8). With pilot.enabled off nothing is
+// drawn.
 import { html, cx, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t } from './i18n.js';
 import { clock, explain } from './format.js';
@@ -19,6 +21,8 @@ import { useModal } from './modal.js';
 
 /** How long "personal" waits before it can be saved or confirmed: a declaration that widens (D19). */
 export const SETTLE_MS = 800;
+/** The longest name an account takes, in code points of the name trimmed: the tower's own count (src/store/pilotdesk.js nameOf). */
+export const NAME_MAX = 40;
 /**
  * The narrowest window, in px, where the chip draws its level's name after it ("AP 0 끔", "AP 0 Off"). The name costs
  * 17–24 px, more than the room the brand gives the chip leaves (web/styles.css), so it is drawn only where the head has
@@ -75,6 +79,49 @@ export function partRow(part) {
 
 /** A name as the sheet compares it: trimmed, and none when empty. */
 const nameOf = (v) => { const s = typeof v === 'string' ? v.trim() : ''; return s === '' ? null : s; };
+
+/**
+ * How long a name is as the tower counts it — code points of the name trimmed (an emoji is one, where the UTF-16 a
+ * maxlength counts makes it two) —: what the account sheet shows beside its field and holds against NAME_MAX.
+ * @param {unknown} v @returns {number}
+ */
+export function nameLength(v) {
+  return typeof v === 'string' ? [...v.trim()].length : 0;
+}
+
+/**
+ * Whether a refusal is the tower saying the autopilot is off (403 pilot_off): the page then reads the health again, and
+ * what it drew of the autopilot — the chip, its popover, the account sheet, [결정] — goes at once, not at the next slow read.
+ * @param {{status?:number, code?:string|null}|null} e @returns {boolean}
+ */
+export function offRefusal(e) {
+  return e?.status === 403 && e?.code === 'pilot_off';
+}
+
+/** The break a broken journal's banner is closed for: its account, why and the line it broke at. @param {object} a @returns {string} */
+export function journalBreak(a) {
+  return JSON.stringify([a?.partition ?? null, a?.why ?? null, a?.line ?? null]);
+}
+
+/**
+ * The page's alarm banners with a broken journal's (D113) from the health as well as from the stream: an alarm raised as
+ * the tower starts goes out before any page is there to hear it, so the page says each account whose journal the health
+ * says broke — or could not be read, broken at 0 — as the alarm would (`journal_chain`, its account, line and why),
+ * where the stream brought no banner for that account. One banner per account, outside the others' cap, as the stream's
+ * (web/js/clients.js heardAlarm); none for a break the person closed in this page (`closed`, of journalBreak), whether the
+ * health says it again or the stream does. Off, the health brings none (and alarmsShown puts the stream's away).
+ * @param {object[]} list the banners the stream brought @param {object|null} status the health's `pilot`
+ * @param {Set<string>} [closed] @returns {object[]}
+ */
+export function journalBanners(list, status, closed = new Set()) {
+  const kept = list.filter((a) => a?.what !== 'journal_chain' || !closed.has(journalBreak(a)));
+  if (status?.enabled !== true || !Array.isArray(status.parts)) return kept;
+  const told = new Set(kept.filter((a) => a?.what === 'journal_chain').map((a) => a.partition));
+  const broken = status.parts.filter((p) => typeof p?.id === 'string' && Number.isInteger(p.brokenAt) && !told.has(p.id))
+    .map((p) => ({ what: 'journal_chain', partition: p.id, line: p.brokenAt, why: typeof p.brokenWhy === 'string' ? p.brokenWhy : null, key: `journal_chain:${p.id}:health` }))
+    .filter((a) => !closed.has(journalBreak(a)));
+  return broken.length > 0 ? [...kept, ...broken] : kept;
+}
 
 /**
  * What the account sheet sends and when it can: a declaration read from disk is confirmed as it is, or, once the sheet
@@ -158,21 +205,36 @@ function PartRow({ part, offline, onDeclare, onConfirm }) {
 }
 
 /**
+ * A level in the popover's list: its number and name, "(잠김)" after the locked one. A screen reader hears which level
+ * is now (aria-current), not only a weight; the locked one is named by what it shows — a title would otherwise be its
+ * name — and its reason, in its title for a pointer, is read after it as its description.
+ */
+function levelItem(n, isNow) {
+  const shown = `${n} ${t(LEVEL_WORD[n])}${n === LOCKED ? ` (${t('ap.locked.short')})` : ''}`;
+  return html`<li key=${n} class=${cx('ap-level', isNow && 'is-now')} aria-current=${isNow ? 'true' : undefined}
+    aria-label=${n === LOCKED ? shown : undefined} title=${n === LOCKED ? t('ap.locked') : undefined}>${shown}</li>`;
+}
+
+/**
  * The head's autopilot chip, right after the brand, and its popover. Nothing while the autopilot is off.
- * @param {{status:object|null, wide?:boolean, offline?:boolean, onOff:() => Promise<unknown>, onDeclare:(part:object) => void,
- *   onConfirm:(part:object) => void}} props status: the health's `pilot` (src/core/pilot/status.js pilotStatus) ·
+ * @param {{status:object|null, told?:{current:object|null}, wide?:boolean, offline?:boolean, onOff:() => Promise<unknown>,
+ *   onDeclare:(part:object) => void, onConfirm:(part:object) => void}} props status: the health's `pilot`
+ *   (src/core/pilot/status.js pilotStatus) · told: the status the chip last told, held by the caller above the chip —
+ *   which is not drawn while the autopilot is off, so the caller holds an off there too, and the chip that comes as the
+ *   policy turns on is boxed like any change; none: the chip holds its own, and its first status is no change ·
  *   wide: a window of CHIP_WORD_PX or wider, where a single level's name is drawn after it; narrower, the name is read
  *   out and in the chip's title, not drawn · offline: nothing that writes is offered ·
  *   onOff: every account to AP 0, refused with the tower's error · onDeclare, onConfirm: open the account sheet
  */
-export function PilotChip({ status, wide = false, offline = false, onOff, onDeclare, onConfirm }) {
+export function PilotChip({ status, told: held = null, wide = false, offline = false, onOff, onDeclare, onConfirm }) {
   const [open, setOpen] = useState(false);
   const [boxed, setBoxed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const box = useRef(null);
   const btn = useRef(null);
-  const told = useRef(null);       // the status last drawn
+  const mine = useRef(null);
+  const told = held ?? mine;       // the status last drawn
   const unbox = useRef(null);
   useEffect(() => {
     if (chipChanged(told.current, status)) {
@@ -223,7 +285,7 @@ export function PilotChip({ status, wide = false, offline = false, onOff, onDecl
     <span id="ap-chip-tip" hidden>${tip}</span>
     ${open && html`<div class="ap-menu" role="dialog" aria-label=${t('ap.h')}>
       <h2>${t('ap.h')}</h2>
-      <ol class="ap-levels">${LEVELS.map((n) => html`<li key=${n} class=${cx('ap-level', now.has(n) && 'is-now')} title=${n === LOCKED ? t('ap.locked') : undefined}>${`${n} ${t(LEVEL_WORD[n])}${n === LOCKED ? ` (${t('ap.locked.short')})` : ''}`}</li>`)}</ol>
+      <ol class="ap-levels">${LEVELS.map((n) => levelItem(n, now.has(n)))}</ol>
       <p class="muted">${t('ap.notOpen')}</p>
       <h3>${t('ap.parts')}</h3>
       ${parts.map((p) => html`<${PartRow} key=${p.id} part=${p} offline=${offline} onDeclare=${(part) => toSheet(onDeclare, part)} onConfirm=${(part) => toSheet(onConfirm, part)} />`)}
@@ -234,12 +296,14 @@ export function PilotChip({ status, wide = false, offline = false, onOff, onDecl
 }
 
 /**
- * The account sheet: an account's name (40 characters) and kind, a new declaration — or, `confirming`, the one read from
- * disk, filled with what disk says and each field that differs from the journal's last confirmed record marked. Its
- * button is what sheetPlan says: [확인] while the sheet holds what disk says, [저장] once it is changed; "personal" can
- * be pressed only SETTLE_MS after the sheet opened or its kind changed (D19). A refusal is said in the page's words —
- * a change made meanwhile elsewhere among them (409 stale), for the sheet plans and sends from the account it opened
- * with — until the person edits or presses again.
+ * The account sheet: an account's name (NAME_MAX, counted as the tower counts it: nameLength) and kind, a new
+ * declaration — or, `confirming`, the one read from disk, filled with what disk says and each field that differs from the
+ * journal's last confirmed record marked. Its button is what sheetPlan says: [확인] while the sheet holds what disk says,
+ * [저장] once it is changed; "personal" can be pressed only SETTLE_MS after the sheet opened or its kind changed (D19).
+ * The name's count is shown beside it, and past NAME_MAX the button is off: the field takes what is typed (no maxlength,
+ * which counts UTF-16 and would cut an emoji name at 20) and the browser's own check never speaks (novalidate). A refusal
+ * is said in the page's words — a change made meanwhile elsewhere among them (409 stale), for the sheet plans and sends
+ * from the account it opened with — until the person edits or presses again.
  * @param {{part:object, confirming?:boolean, said?:string|null, offline?:boolean, onSave:(body:{name:string, kind:string}) => Promise<unknown>,
  *   onConfirm:() => Promise<unknown>, onClose:() => void}} props part: the account as the person saw it when the sheet
  *   opened, or was filled again after a refusal as stale — what it plans with, and what the caller sends the revision of ·
@@ -263,10 +327,12 @@ export function DeclareSheet({ part, confirming = false, said = null, offline = 
     return () => clearTimeout(timer);
   }, [round, plan.settle]);
   const ready = !plan.settle || readyFor === round;
+  const length = nameLength(name);
+  const over = length > NAME_MAX;
   const pick = (k) => { if (k !== kind) { setKind(k); setRound((r) => r + 1); setError(null); } };
   const send = async (e) => {
     e.preventDefault();
-    if (!ready || busy || offline) return;
+    if (!ready || busy || offline || over) return;
     setBusy(true);
     setError(null);
     try {
@@ -276,10 +342,11 @@ export function DeclareSheet({ part, confirming = false, said = null, offline = 
   const head = confirming ? t('ap.sheet.confirm.h', { root: part.root }) : t('ap.sheet.h', { root: part.root });
   const diff = (m) => m && html`<span class="ap-sheet-diff">${t(MARK_WORD[m])}</span>`;
   return html`<div class="sheet-backdrop" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>
-    <form class="sheet modal ap-sheet" role="dialog" aria-modal="true" aria-label=${head} tabindex="-1" ref=${panel} onSubmit=${send}>
+    <form class="sheet modal ap-sheet" role="dialog" aria-modal="true" aria-label=${head} tabindex="-1" ref=${panel} novalidate onSubmit=${send}>
       <header class="modal-head"><h2>${head}</h2><button type="button" class="btn is-small" onClick=${onClose}>${t('act.close')}</button></header>
       <div class="ap-sheet-field ap-sheet-name">
-        <label><span>${t('ap.sheet.name')}</span> <input ref=${first} name="ap-name" maxlength="40" autocomplete="off" value=${name} onInput=${(e) => { setName(e.target.value); setError(null); }} /></label>
+        <label><span>${t('ap.sheet.name')}</span> <input ref=${first} name="ap-name" autocomplete="off" aria-describedby="ap-name-count" aria-invalid=${over ? 'true' : undefined} value=${name} onInput=${(e) => { setName(e.target.value); setError(null); }} /></label>
+        <span id="ap-name-count" class=${cx('muted field-count ap-sheet-count', over && 'is-over')}>${t('ap.sheet.count', { n: length, max: NAME_MAX })}</span>
         ${diff(plan.marks.name)}
       </div>
       <fieldset class="ap-sheet-field ap-sheet-kind">
@@ -292,7 +359,7 @@ export function DeclareSheet({ part, confirming = false, said = null, offline = 
       </fieldset>
       ${offline && html`<p class="form-error">${t('offline.held')}</p>`}
       ${error && html`<p class="form-error" role="alert">${error}</p>`}
-      <div class="ap-sheet-act"><button type="submit" class="btn is-primary ap-sheet-send" disabled=${!ready || busy || offline}>${t(plan.send === 'confirm' ? 'ap.sheet.confirm' : 'ap.sheet.save')}</button></div>
+      <div class="ap-sheet-act"><button type="submit" class="btn is-primary ap-sheet-send" disabled=${!ready || busy || offline || over}>${t(plan.send === 'confirm' ? 'ap.sheet.confirm' : 'ap.sheet.save')}</button></div>
     </form>
   </div>`;
 }

@@ -2,11 +2,12 @@
 // after the brand — its words from pilotWords (D46), its level's name drawn only where the head has room to spare, its
 // room the brand's second word, so the head grows no row, the queue moves only with the head and the account's band
 // loses no group (D80) —, its popover (the view's kind, D97: not modal, it holds the keyboard while open) with
-// the one-press off and a row for each account, the account sheet where "personal" waits 0.8 s (D19), the confirmation
-// of a declaration read from disk, a journal whose chain broke, said in its account's row, and the timeline's
-// [활동 | 결정] with the people's decisions of an account's journal (D113). With the policy off the head is as it is with
-// no policy file, and the timeline has no [결정]; a snapshot never has one. The policy is read at every request, so a
-// test turns it on in the same tower and measures before and after. Run with `npm run e2e`.
+// the one-press off and a row for each account, the account sheet where "personal" waits 0.8 s (D19) and a name is
+// counted as the tower counts it, the confirmation of a declaration read from disk, a journal whose chain broke, said in
+// its account's row and in a banner as the page loads, a refusal as off that takes it all away at once, and the
+// timeline's [활동 | 결정] with the people's decisions of an account's journal (D113). With the policy off the head is as
+// it is with no policy file, and the timeline has no [결정]; a snapshot never has one. The policy is read at every
+// request, so a test turns it on in the same tower and measures before and after. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -139,14 +140,14 @@ const head = (page) => page.evaluate(() => {
 });
 
 /**
- * The chip as Chromium hands it to a screen reader (its accessibility tree, over CDP, as test/e2e/density.test.js asks
- * it): its accessible name and what is read after it, its description.
+ * The chip — or another element, by `selector` — as Chromium hands it to a screen reader (its accessibility tree, over
+ * CDP, as test/e2e/density.test.js asks it): its accessible name and what is read after it, its description.
  */
-async function chipAx(page) {
+async function chipAx(page, selector = '.top .ap-chip') {
   const cdp = await page.context().newCDPSession(page);
   try {
     const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
-    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.top .ap-chip' });
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
     const { nodes } = await cdp.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
     return { name: nodes[0]?.name?.value ?? null, description: nodes[0]?.description?.value ?? null };
   } finally { await cdp.detach(); }
@@ -161,6 +162,17 @@ const bandGroups = (page) => page.evaluate(() => {
 });
 
 const health = async (app) => (await fetch(`${app.base}/api/health`, { headers: { 'x-centaur-token': app.token } })).json();
+/**
+ * The page reads the health again as it does every fourth tick of the stream (web/js/main.js SLOW_TICKS) — now, not a
+ * minute on: the tower's own tick, four times, once the page's stream is there. Settles with that read's answer.
+ */
+async function readsHealth(app, page) {
+  for (let i = 0; i < 100 && app.tower.clients() === 0; i += 1) await new Promise((done) => setTimeout(done, 50));
+  assert.ok(app.tower.clients() > 0, 'the page\'s stream is there');
+  const read = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/health');
+  for (let i = 0; i < 4; i += 1) app.tower.broadcast('tick', { at: Date.now() });
+  await read;
+}
 const lastLine = (app, id) => app.pilot.journals.get(id).recent().at(-1);
 /** The page's requests for an account's journal from now on, as they are made. */
 function asksForJournal(page) {
@@ -326,6 +338,30 @@ test('off from the popover: one press, no confirmation; the chip is boxed for 10
   assert.deepEqual(seen.problems, []);
 });
 
+test('the policy turned on while the page is open: the chip comes boxed, as for any change of its status — the page held what it was told while no chip was drawn', async (t) => {
+  const app = await start(t);
+  const { page, seen } = await open(t, app);
+  assert.equal(await page.locator('.ap-chip').count(), 0, 'no policy file: no chip');
+  await enable(app);
+  await readsHealth(app, page);
+  await page.waitForSelector('.top .ap-chip.ap-boxed', { timeout: 3000 });
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the popover\'s levels as a screen reader hears them: the level now is aria-current; the locked AP 4 is named by what it shows, 잠김 with it, and its reason is its description and its title, not its name', async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const { page, seen } = await open(t, app, { ready: '.top .ap-chip' });
+  await popover(page);
+  assert.deepEqual(await page.locator('.ap-menu .ap-level').evaluateAll((ls) => ls.map((l) => l.getAttribute('aria-current'))), ['true', null, null, null, null], 'AP 0 is the level now');
+  const locked = page.locator('.ap-menu .ap-level').last();
+  const shows = await locked.innerText();
+  assert.equal(shows, `4 ${pilotKo['ap.level.4']} (${pilotKo['ap.locked.short']})`);
+  assert.deepEqual(await chipAx(page, '.ap-menu .ap-level:last-child'), { name: shows, description: pilotKo['ap.locked'] });
+  assert.equal(await locked.getAttribute('title'), pilotKo['ap.locked'], 'a pointer still finds the reason');
+  assert.deepEqual(seen.problems, []);
+});
+
 test('declare: personal waits 0.8 s before it can be saved, work does not; saved, the popover says 개인, and the journal has the person\'s line (D19)', { timeout: 60_000 }, async (t) => {
   const app = await start(t);
   await enable(app);
@@ -363,7 +399,7 @@ test('declare: personal waits 0.8 s before it can be saved, work does not; saved
   assert.deepEqual(seen.problems, []);
 });
 
-test('after the off, a declaration goes with the revision the off left, not the one before it; a refusal is said in the sheet in the page\'s words', async (t) => {
+test('after the off, a declaration goes with the revision the off left, not the one before it; a refusal is said in the sheet in the page\'s words — a name with a zero-width character in it is told what is refused', async (t) => {
   const app = await start(t);
   await enable(app);
   const [id] = [...app.pilot.journals.keys()];
@@ -379,16 +415,77 @@ test('after the off, a declaration goes with the revision the off left, not the 
   await page.locator('.ap-sheet .ap-sheet-send').click();
   await page.waitForSelector('.ap-sheet', { state: 'detached' });
   assert.equal(lastLine(app, id).choice.action, 'declare', 'saved: no 409 stale');
-  // The policy turned off behind the page: the tower refuses, and the sheet says so in the page's words.
+  // A name the tower refuses — a joiner inside an emoji is a zero-width character —: the sheet says what is refused, in
+  // the page's words, and stays with what was typed.
   await popover(page);
   await page.locator('.ap-menu .ap-part .ap-declare').click();
-  await writePolicy(app, { pilot: { enabled: false } });
+  await page.locator('.ap-sheet input[name="ap-name"]').fill('👩‍💻 dev');
   await page.locator('.ap-sheet .ap-sheet-send').click();
-  assert.equal(await page.locator('.ap-sheet .form-error').innerText(), '오토파일럿이 꺼져 있습니다. 정책의 pilot.enabled를 켜야 씁니다.');
-  assert.equal(await page.locator('.ap-sheet').count(), 1, 'the sheet stays, with what was typed');
+  assert.equal(await page.locator('.ap-sheet .form-error').innerText(), pilotKo['err.code.bad_partition_name']);
+  assert.equal(await page.locator('.ap-sheet input[name="ap-name"]').inputValue(), '👩‍💻 dev', 'the sheet stays, with what was typed');
   await page.locator('.ap-sheet input[name="ap-name"]').fill('회사 계정 2');
   assert.equal(await page.locator('.ap-sheet .form-error').count(), 0, 'the words go once the person edits');
+  assert.equal(lastLine(app, id).choice.params.name.head, '회사 계정', 'no line for the refused name');
+  assert.deepEqual(seen.problems.filter((p) => !/status of 400/.test(p)), []);
+});
+
+test('the policy turned off behind an open page: the first refusal as off reads the health again — the popover, the account sheet and the chip go at once, nothing of them left, and [결정] gives way to the activity', { timeout: 60_000 }, async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const { page, seen } = await open(t, app, { ready: '.top .ap-chip' });
+  const policyOff = () => writePolicy(app, { pilot: { enabled: false } });
+  const onAgain = async () => { await enable(app); await readsHealth(app, page); await page.waitForSelector('.top .ap-chip'); };
+  // [끄기] in the popover, refused as off.
+  await popover(page);
+  await policyOff();
+  await page.locator('.ap-menu .ap-off').click();
+  await page.waitForSelector('.top .ap-chip', { state: 'detached', timeout: 5000 });
+  assert.equal(await page.locator('.ap-chip, .ap-menu, .ap-sheet').count(), 0, 'the popover went with the chip');
+  // [저장] in the account sheet, refused as off.
+  await onAgain();
+  await popover(page);
+  await page.locator('.ap-menu .ap-part .ap-declare').click();
+  await page.waitForSelector('.ap-sheet');
+  await policyOff();
+  await page.locator('.ap-sheet .ap-sheet-send').click();
+  await page.waitForSelector('.ap-sheet', { state: 'detached', timeout: 5000 });
+  assert.equal(await page.locator('.ap-chip, .ap-menu, .ap-sheet').count(), 0, 'the sheet went with the chip');
+  // [결정]: a read of the journal refused as off.
+  await onAgain();
+  await decisions(page);
+  await page.waitForSelector('.dec-band');
+  await policyOff();
+  await page.locator('.tl-ranges button', { hasText: '24시간' }).click();
+  await page.waitForSelector('.lanes', { timeout: 5000 });
+  assert.equal(await page.locator('.tl-views, .dec-band, .dec-line, .ap-chip').count(), 0, 'the activity alone, as with the policy off');
   assert.deepEqual(seen.problems.filter((p) => !/status of 403/.test(p)), []);
+});
+
+test('the account sheet counts a name as the tower does — 40 code points, an emoji one —: thirty emoji are kept and saved, forty-one keep [저장] off with the count said, and the browser\'s own check never speaks', async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const { page, seen } = await open(t, app, { ready: '.top .ap-chip' });
+  await popover(page);
+  await page.locator('.ap-menu .ap-part .ap-declare').click();
+  await page.waitForSelector('.ap-sheet');
+  const input = page.locator('.ap-sheet input[name="ap-name"]');
+  const save = page.locator('.ap-sheet .ap-sheet-send');
+  const count = page.locator('.ap-sheet .ap-sheet-count');
+  assert.equal(await input.getAttribute('maxlength'), null, 'no limit the browser counts in UTF-16');
+  assert.equal(await page.locator('.ap-sheet').evaluate((form) => form.noValidate), true, 'no browser bubble');
+  assert.equal(await count.innerText(), pilotKo['ap.sheet.count'].replace('{n}', '0').replace('{max}', '40'));
+  await input.fill('🚀'.repeat(41));
+  assert.equal([...(await input.inputValue())].length, 41, 'what was typed is kept');
+  assert.equal(await count.innerText(), pilotKo['ap.sheet.count'].replace('{n}', '41').replace('{max}', '40'));
+  assert.equal(await save.isDisabled(), true, 'past 40: not saved');
+  assert.equal(await count.evaluate((el) => el.classList.contains('is-over')), true, 'and the count says so');
+  await input.fill('🚀'.repeat(30));
+  assert.equal(await count.innerText(), pilotKo['ap.sheet.count'].replace('{n}', '30').replace('{max}', '40'));
+  assert.equal(await save.isDisabled(), false);
+  await save.click();
+  await page.waitForSelector('.ap-sheet', { state: 'detached' });
+  assert.equal((await health(app)).pilot.parts[0].name, '🚀'.repeat(30), 'thirty emoji, saved whole');
+  assert.deepEqual(seen.problems, []);
 });
 
 test('a sheet left open while the account is declared elsewhere does not save over that: it keeps what it opened with, and [저장] is refused as changed meanwhile — said in the sheet, which then holds the account as it is now; a second press, personal after its wait, saves', async (t) => {
@@ -509,7 +606,7 @@ test('confirm from disk: 확인… opens the sheet filled with what disk says an
   assert.deepEqual(seen.problems, []);
 });
 
-test('a journal whose chain broke is said in its account\'s row, though its alarm went out before the page was there: the line it broke at, AP 0 for it, the chip in the attention style', async (t) => {
+test('a journal whose chain broke is said as the page loads, though its alarm went out before the page was there: in its account\'s row — the line it broke at, AP 0 for it —, the chip in the attention style, and a banner of its own, which once closed stays closed for this page however often the health is read again', async (t) => {
   const { root, home, id } = folders();
   const state = new State(home);
   const j = new PilotJournal({ state, partition: id });
@@ -520,9 +617,23 @@ test('a journal whose chain broke is said in its account\'s row, though its alar
   const app = await towerAt(t, { root, home });
   const { page, seen } = await open(t, app, { ready: '.top .ap-chip' });
   await page.waitForSelector('.top .ap-chip.is-yellow');
+  const words = pilotKo['auth.alarm.journal_chain'].replace('{partition}', id).replace('{line}', '2');
+  const banner = page.locator('.banner.is-alarm', { hasText: words });
+  await banner.waitFor({ timeout: 3000 });
+  assert.equal(await page.locator('.banner.is-alarm').count(), 1, 'one banner for the account');
   await popover(page);
   assert.equal(await page.locator('.ap-menu .ap-part .ap-part-journal').innerText(), '일지 사슬이 2번 줄에서 끊김');
   assert.equal(await page.locator('.ap-menu .ap-part .ap-part-why').innerText(), '일지 사슬이 2번 줄에서 끊겨 AP 0');
+  await page.keyboard.press('Escape');
+  await banner.locator('button').last().click();
+  await banner.waitFor({ state: 'detached' });
+  await readsHealth(app, page);
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator('.banner.is-alarm').count(), 0, 'the health read again brings no closed banner back');
+  // Another page (a reload) is told again.
+  await page.reload();
+  await waitOrTell(page, '.top .ap-chip', seen);
+  await page.locator('.banner.is-alarm', { hasText: words }).waitFor({ timeout: 3000 });
   assert.deepEqual(seen.problems, []);
 });
 
@@ -637,10 +748,32 @@ test('a line with no session stands too: after 끄기, [결정] has 사람 · AP
   assert.deepEqual(seen.problems, []);
 });
 
-/** A person's directive in an account's journal, its words kept as a line keeps them (textParam). */
-const queueLine = (id, n) => lineBody({ kind: 'human', partition: id, actor: { kind: 'human', label: 'page', runtime: null },
-  trigger: { kind: 'directive', sessionId: null, ref: `d${n}` }, situation: { refs: [`d${n}`], facts: {}, gauge: { level: 0, cls: 'reversible' } },
+/**
+ * A person's directive in an account's journal, its words kept as a line keeps them (textParam); `origin`, when given,
+ * where those words came from, as src/server/routes/desk.js writes it.
+ */
+const queueLine = (id, n, origin) => lineBody({ kind: 'human', partition: id, actor: { kind: 'human', label: 'page', runtime: null },
+  trigger: { kind: 'directive', sessionId: null, ref: `d${n}` }, situation: { refs: [`d${n}`], facts: origin ? { when: 'now', origin } : {}, gauge: { level: 0, cls: 'reversible' } },
   choice: { action: 'queue', params: { text: textParam(`지시 ${n}`) } }, impact: { reversible: true, sessions: [], spend: null } });
+
+test('[결정] marks where a quoted text came from when the person did not type it: an assisting session\'s draft sent as a directive has its mark before the quote; words typed, or a line that says no origin, none', async (t) => {
+  const { root, home, id } = folders();
+  const journal = new PilotJournal({ state: new State(home), partition: id });
+  journal.append(queueLine(id, 1));
+  journal.append(queueLine(id, 2, 'typed'));
+  journal.append(queueLine(id, 3, 'assistant'));
+  const app = await towerAt(t, { root, home });
+  const { page, seen } = await open(t, app, { ready: '.top .ap-chip' });
+  await decisions(page);
+  await page.waitForFunction(() => document.querySelectorAll('.dec-line').length === 3);
+  const marks = await page.locator('.dec-line').evaluateAll((ls) => ls.map((l) => {
+    const mark = l.querySelector('.dec-origin');
+    const quote = l.querySelector('.dec-text');
+    return { quote: quote?.textContent ?? null, mark: mark?.textContent ?? null, before: !!(mark && quote && (mark.compareDocumentPosition(quote) & Node.DOCUMENT_POSITION_FOLLOWING)) };
+  }));
+  assert.deepEqual(marks, [{ quote: '\'지시 3\'', mark: '보좌 세션에서', before: true }, { quote: '\'지시 2\'', mark: null, before: false }, { quote: '\'지시 1\'', mark: null, before: false }]);
+  assert.deepEqual(seen.problems, []);
+});
 
 test('two accounts: [결정] picks one; its whole journal comes a page at a time from the newest, each line with what the person wrote, quoted; [더 보기] reads on with no line twice; a new line keeps the pages read', { timeout: 90_000 }, async (t) => {
   const roots = [tmpDir('centaur-claude-'), tmpDir('centaur-claude-')];

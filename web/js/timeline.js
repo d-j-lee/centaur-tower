@@ -1,11 +1,13 @@
 // Fleet timeline: one lane per session on a shared clock, so "who was doing what, when" is one glance. For a person who
 // turned pilot.enabled on, and never in a snapshot (it carries no journal), its head switches between that activity and
 // the decisions of an account's journal (D113): the whole journal from the newest, the people's decisions each with what
-// they wrote as the line keeps it (a masked head), its situation, its impact and what was seen, under a band that counts
-// them by action with N over the range it names — never a percentage, and only here: a count beside a recommendation
-// would push people to follow it. A line's words are what decisionLine says, picked by explicit maps — an action
-// ACTION_WORD, a class CLASS_WORD —, never built from data; an action or class not in them is said as the line has it,
-// in plain text. Someone's words (a session's name, an account's, what a person wrote) are text only (CLAUDE.md rule 8).
+// they wrote as the line keeps it (a masked head) and, for words the person sent but did not type, where they came from,
+// its situation, its impact and what was seen, under a band that counts them by action with N over the range it names —
+// never a percentage, and only here: a count beside a recommendation would push people to follow it. A line's words are
+// what decisionLine says, picked by explicit maps — an action ACTION_WORD, a class CLASS_WORD, an origin ORIGIN_WORD —,
+// never built from data; an action or class not in them is said as the line has it, in plain text, an origin not in
+// them not at all. A refusal of a read is told to the caller (onRefused: one as off makes the page read the health
+// again). Someone's words (a session's name, an account's, what a person wrote) are text only (CLAUDE.md rule 8).
 import { html, cx, useEffect, useState } from './lib.js';
 import { t } from './i18n.js';
 import { clock, explain, legibleText, marked, monthDay } from './format.js';
@@ -26,6 +28,12 @@ const ACTION_WORD = {
 };
 /** A journal line's class (situation.gauge.cls: how far its decision reaches), in words. */
 const CLASS_WORD = { irreversible: 'ap.class.irreversible', scope: 'ap.class.scope', human: 'ap.class.human', reversible: 'ap.class.reversible' };
+/**
+ * Where the words a line quotes came from when the person did not type them (situation.facts.origin, as
+ * src/server/routes/desk.js writes it for a directive sent, woken, edited or assigned from the pool), in the words the
+ * deck says an item's origin with: an assisting session's draft, a memo's, the pool's, the autopilot's. Words typed have none.
+ */
+const ORIGIN_WORD = { pool: 'item.origin.pool', memo: 'item.origin.memo', assistant: 'item.origin.assistant', pilot: 'item.origin.pilot' };
 
 /** `map[key]` where `key` is the map's own, else undefined: a word never comes from a prototype. */
 const own = (map, key) => (typeof key === 'string' && Object.hasOwn(map, key) ? map[key] : undefined);
@@ -103,22 +111,26 @@ export function decisionRows(lines, { who = 'all', sessionId = null, action = nu
  * pilot), the session — none for a line taken in none (an off, a level, an account's declaration), whose cell stays
  * empty —, the action's and the class's words (null for one the maps do not have: the line says it as it is), what the
  * person wrote as the line keeps it — the masked head of a directive's or a pin's text, an answer's note, an account's
- * name (src/core/pilot/record.js textParam), never a text kept whole; none for a line that keeps none —, the rule that
+ * name (src/core/pilot/record.js textParam), never a text kept whole; none for a line that keeps none —, where those
+ * words came from when the person did not type them (ORIGIN_WORD: the person sent them, but an assisting session, a
+ * memo, the pool or the autopilot wrote them; none for words typed or a line that says no origin), the rule that
  * asked, how many seconds it waited (rounded up), whether someone watched, and what was seen: no recommendation (the
  * words of a line where one was shown come with the pilot's lines).
  * @param {object} line a journal line (src/core/pilot/record.js) @param {object[]} [sessions] the board's rows
- * @returns {{who:string|null, session:string, action:string|null, text:string|null, cls:string|null, rule:string|null, waited:number|null, watching:boolean, seen:string}}
+ * @returns {{who:string|null, session:string, action:string|null, text:string|null, origin:string|null, cls:string|null, rule:string|null, waited:number|null, watching:boolean, seen:string}}
  */
 export function decisionLine(line, sessions = []) {
   const facts = isMap(line?.situation?.facts) ? line.situation.facts : {};
   const ms = facts.waitedMs;
   const params = isMap(line?.choice?.params) ? line.choice.params : {};
   const wrote = params.text ?? params.note ?? params.name;
+  const text = isMap(wrote) && typeof wrote.head === 'string' && wrote.head !== '' ? wrote.head : null;
   return {
     who: line?.actor?.kind === 'human' ? 'ap.dec.human' : null,
     session: sessionLabel(line?.trigger?.sessionId, sessions),
     action: own(ACTION_WORD, line?.choice?.action) ?? null,
-    text: isMap(wrote) && typeof wrote.head === 'string' && wrote.head !== '' ? wrote.head : null,
+    text,
+    origin: text === null ? null : own(ORIGIN_WORD, facts.origin) ?? null,
     cls: own(CLASS_WORD, line?.situation?.gauge?.cls) ?? null,
     rule: typeof facts.rule === 'string' ? facts.rule : null,
     waited: Number.isFinite(ms) && ms >= 0 ? Math.ceil(ms / 1000) : null,
@@ -176,8 +188,9 @@ export function olderOnto(shown, page, after) {
 }
 
 /**
- * One decision: when, who, the session (an empty cell for none), what, and what the person wrote, quoted; under it its
- * situation, impact and what was seen.
+ * One decision: when, who, the session (an empty cell for none), what, and what the person wrote, quoted — where the
+ * person did not type it, a small mark before the quote says where it came from —; under it its situation, impact and
+ * what was seen.
  */
 function DecisionLine({ line, sessions }) {
   const said = decisionLine(line, sessions);
@@ -193,6 +206,7 @@ function DecisionLine({ line, sessions }) {
       ${said.who && html`<span>${t(said.who)}</span>`}
       <span class="dec-session" translate=${false} title=${said.session ? legibleText(said.session) : undefined}>${said.session ? marked(said.session) : null}</span>
       <b>${said.action ? t(said.action) : actionText(line?.choice?.action)}</b>
+      ${said.text && said.origin && html`<span class="dec-origin">${t(said.origin)}</span>`}
       ${said.text && html`<span class="dec-text" translate=${false} title=${legibleText(said.text)}>'${marked(said.text)}'</span>`}
     </div>
     <p class="dec-meta">
@@ -209,10 +223,11 @@ function DecisionLine({ line, sessions }) {
  * [전부 | 사람], a session and an action to look at; the lines, the whole journal a page at a time from the newest,
  * [더 보기] reading on from the oldest shown. A line written (or a chain found broken) moves the account's head in the
  * health: the newest page is read again, the pages read further back kept below it (newestOnto).
- * @param {{status:object, sessions?:object[], hours?:number}} props status: the health's `pilot` (on) · sessions: the
- *   board's rows · hours: the timeline's range, which the band counts
+ * @param {{status:object, sessions?:object[], hours?:number, onRefused?:(e:Error) => void}} props status: the health's
+ *   `pilot` (on) · sessions: the board's rows · hours: the timeline's range, which the band counts · onRefused: told of
+ *   a read the tower refused, besides the words said here
  */
-export function Decisions({ status, sessions = [], hours = 24 }) {
+export function Decisions({ status, sessions = [], hours = 24, onRefused = null }) {
   const parts = Array.isArray(status?.parts) ? status.parts : [];
   const [picked, setPicked] = useState(null);
   const part = parts.find((p) => p?.id === picked) ?? parts[0] ?? null;
@@ -227,7 +242,8 @@ export function Decisions({ status, sessions = [], hours = 24 }) {
   useEffect(() => {
     if (pid === null) return undefined;
     let on = true;
-    api.autopilotJournal({ partition: pid, hours }).then((d) => { if (on) { setRead((r) => ({ ...newestOnto(r, d), hours })); setError(''); } }).catch((e) => on && setError(t('tl.err', { why: explain(e) })));
+    api.autopilotJournal({ partition: pid, hours }).then((d) => { if (on) { setRead((r) => ({ ...newestOnto(r, d), hours })); setError(''); } })
+      .catch((e) => { if (on) { setError(t('tl.err', { why: explain(e) })); onRefused?.(e); } });
     return () => { on = false; };
   }, [pid, hours, head]);
   if (pid === null) return html`<p class="muted">${t('ap.dec.noPart')}</p>`;
@@ -251,7 +267,7 @@ export function Decisions({ status, sessions = [], hours = 24 }) {
       const d = await api.autopilotJournal({ partition: pid, hours, before: last.seq });
       setRead((r) => olderOnto(r, d, last.seq));
       setError('');
-    } catch (e) { setError(t('tl.err', { why: explain(e) })); } finally { setBusy(false); }
+    } catch (e) { setError(t('tl.err', { why: explain(e) })); onRefused?.(e); } finally { setBusy(false); }
   };
   const alert = error && html`<p class="form-error" role="alert">${error}</p>`;
   return html`<div>
@@ -269,7 +285,12 @@ export function Decisions({ status, sessions = [], hours = 24 }) {
   </div>`;
 }
 
-export function TimelineView({ stamp, sessions, health }) {
+/**
+ * The timeline: the sessions' activity, and for a person who turned pilot.enabled on, the decisions beside it.
+ * @param {{stamp:number, sessions:object[], health:object|null, onRefused?:(e:Error) => void}} props onRefused: told of a
+ *   read of a journal the tower refused (main.js: one as off reads the health again, and the decisions give way)
+ */
+export function TimelineView({ stamp, sessions, health, onRefused = null }) {
   const [hours, setHours] = useState(6);
   const [view, setView] = useState('activity');
   const [data, setData] = useState(null);
@@ -295,7 +316,7 @@ export function TimelineView({ stamp, sessions, health }) {
         ? html`<span class="muted">${span ? t('brief.timeline', { h: span }) : ''}</span>`
         : html`<span class="tl-ranges">${RANGES.map((h) => html`<button class="ghost" aria-pressed=${hours === h} onClick=${() => setHours(h)}>${t('tl.range', { h })}</button>`)}</span>`}
     </div>
-    ${deciding ? html`<${Decisions} status=${pilot} sessions=${sessions} hours=${hours} />`
+    ${deciding ? html`<${Decisions} status=${pilot} sessions=${sessions} hours=${hours} onRefused=${onRefused} />`
       : error && !data ? html`<p class="form-error" role="alert">${error}</p>` : html`<${Lanes} data=${data} sessions=${sessions} />`}
   </div>`;
 }

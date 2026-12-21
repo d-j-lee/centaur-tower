@@ -25,7 +25,7 @@ import { freshNeeds, notify, notifyState, presenceOf } from './notify.js';
 import { showFavicon } from './favicon.js';
 import { FACES_KEY, ViewMenu, facesOnFrom, keepSameComputer, sameComputerKept } from './view.js';
 import { systemOf } from './deeplink.js';
-import { CHIP_WORD_PX, DeclareSheet, PilotChip, refilled } from './pilot.js';
+import { CHIP_WORD_PX, DeclareSheet, PilotChip, journalBanners, journalBreak, offRefusal, refilled } from './pilot.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const KEPT_DECKS = 8;
@@ -167,6 +167,7 @@ function App() {
   const [sheet, setSheet] = useState(null);              // 'keys' · 'clients'
   const [declaring, setDeclaring] = useState(null);      // the account sheet (pilot.js): {part, confirming}, the account as the person saw it when the sheet opened
   const [alarms, setAlarms] = useState([]);
+  const [closedBreaks, setClosedBreaks] = useState(() => new Set());   // the broken journals whose banner the person closed (pilot.js journalBreak)
   const [assisted, setAssisted] = useState(null);       // the last run of the assisting session that started or ended: {sessionId, runId, state, gap?}
   const [news, setNews] = useState({ notes: null, pool: 0 });   // the last memo frame ({scope, n}) and how many pool frames came
   const [claim, setClaim] = useState(() => document.documentElement.dataset.claim || null);
@@ -183,6 +184,7 @@ function App() {
   overviewRef.current = overview;
   const healthRef = useRef(health);    // the beat's presence reads the gate's policy from the health (D90)
   healthRef.current = health;
+  const chipTold = useRef(null);       // the autopilot's status the chip last told — an off too, while no chip is drawn (pilot.js PilotChip)
   const linkRef = useRef(link);
   const searchRef = useRef(null);
   const deckRef = useRef(null);
@@ -525,8 +527,14 @@ function App() {
   // it (refilled), and the next press names the revision the person now sees. Any other refusal goes back to where it
   // was asked, which says it (explain).
   const pilot = health?.pilot?.enabled === true ? health.pilot : null;
+  // The status the chip tells is held here, above it: off, no chip is drawn to hold it, and the chip that comes as the
+  // policy turns on is boxed like any change of its status (a page's first status still is none).
+  useEffect(() => { const p = health?.pilot; if (p && typeof p === 'object' && p.enabled !== true) chipTold.current = p; }, [health]);
+  // A refusal as off (pilot.js offRefusal) means the autopilot is off now: the health is read again at once, and the chip,
+  // its popover, the account sheet and [결정] go with it, rather than standing until the next slow read.
+  const offNow = (e) => (offRefusal(e) ? loadAside() : null);
   const pilotDone = async (ask) => {
-    try { await ask(); } catch (e) { noteFailure(e); throw e; }
+    try { await ask(); } catch (e) { noteFailure(e); await offNow(e); throw e; }
     await loadAside();
   };
   const switchOff = () => pilotDone(() => api.autopilotOff());
@@ -543,6 +551,12 @@ function App() {
       return;
     }
     setDeclaring(null);
+  };
+  // A banner put away: gone from what the stream brought, and a broken journal's break kept as closed, so that neither the
+  // health read again nor the stream saying it again brings it back to this page (pilot.js journalBanners).
+  const closeBanner = (a) => {
+    setAlarms((list) => list.filter((x) => x.key !== a.key));
+    if (a.what === 'journal_chain') setClosedBreaks((s) => new Set(s).add(journalBreak(a)));
   };
   // Why the link this page was opened with did not let it in (boot.js): said once, until the human puts it away.
   const claimNote = claim && html`<div class="banner is-claim" role="alert">${tOr(`auth.claim.${claim}`, t('auth.claim.unknown'))}
@@ -569,7 +583,7 @@ function App() {
   keyState.current.docked = docked;
   keyState.current.seenNow = mine && !mine.missing && !mine.unloaded && mine.unread && !isSnapshot && !offline ? mine.id : null;
   let pane;
-  if (route.view === 'timeline') pane = html`<${TimelineView} stamp=${stamp} sessions=${sessions} health=${health} />`;
+  if (route.view === 'timeline') pane = html`<${TimelineView} stamp=${stamp} sessions=${sessions} health=${health} onRefused=${offNow} />`;
   else if (route.view === 'search') pane = html`<${SearchResults} q=${route.q} />`;
   else if (route.view === 'archive') pane = html`<${ArchiveView} now=${now} />`;
   else if (route.view === 'jobs') pane = html`<${FleetJobs} overview=${overview} now=${now} />`;
@@ -595,7 +609,7 @@ function App() {
   return html`<div class=${cx('app', `w-${width}`)} key=${lang}>
     <header class=${cx('top', bandRow && 'has-band-row', pilot && 'has-ap')}>
       <a class="brand" href="#/">Centaur <span>Tower</span></a>
-      ${pilot && html`<${PilotChip} status=${pilot} wide=${chipWord} offline=${offline} onOff=${switchOff}
+      ${pilot && html`<${PilotChip} status=${pilot} told=${chipTold} wide=${chipWord} offline=${offline} onOff=${switchOff}
         onDeclare=${(part) => setDeclaring({ part, confirming: false })} onConfirm=${(part) => setDeclaring({ part, confirming: true })} />`}
       <div class="tally">${STATES.map((st) => tally(st, sessions.filter((s) => s.status.state === st).length, width))}</div>
       ${band.length > 0 && html`<span class=${cx('account-band', warnAt >= 0 && 'is-kept')} title=${band.map((p) => p[1]).join('')}>${warnAt >= 0 && html`<${Pieces} cls="band-kept" pieces=${band.slice(0, warnAt + 1)} />`}${bandRest.map((g, i) => html`<${Pieces} key=${i} cls="band-group" pieces=${g} />`)}</span>`}
@@ -616,9 +630,9 @@ function App() {
       ${offline && html`<div class="banner is-offline" role="status">${t('offline.banner', { at: clock(updatedAt, true) })}</div>`}
       ${health?.hooks?.unanswered && html`<${SkippedBanner} unanswered=${health.hooks.unanswered} />`}
       ${claimNote}
-      ${alarmsShown(alarms, health).map((a) => html`<div class="banner is-alarm" role="alert" key=${a.key}>${alarmWords(a)}
+      ${alarmsShown(journalBanners(alarms, health?.pilot ?? null, closedBreaks), health).map((a) => html`<div class="banner is-alarm" role="alert" key=${a.key}>${alarmWords(a)}
         <button class="linkish" onClick=${() => setSheet('clients')}>${t('pg.nav.clients')}</button>
-        <button class="linkish" onClick=${() => setAlarms((list) => list.filter((x) => x.key !== a.key))}>${t('act.close')}</button></div>`)}
+        <button class="linkish" onClick=${() => closeBanner(a)}>${t('act.close')}</button></div>`)}
       <${ApprovalDock} approvals=${overview.approvals} sessions=${sessions} now=${now} offline=${offline} wide=${width === 'xl' || width === 'l'}
         gaveBack=${mine && !mine.missing && !mine.unloaded ? gaveBackOf(mine, now) : []} approveGrants=${health?.gate?.approveGrants === true} onDecide=${decide} />
       <div class=${cx('layout', selected && 'has-selection', docked && 'has-rail')}>

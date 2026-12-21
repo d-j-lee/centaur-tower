@@ -34,6 +34,7 @@ export const ko = {
   'ap.journal.unreadable': '일지를 읽지 못함',
   'ap.sheet.h': '칸 선언 · {root}',
   'ap.sheet.name': '이름',
+  'ap.sheet.count': '{n} / {max}자',
   'ap.sheet.kind': '종류',
   'ap.sheet.work.p': '선언하지 않은 칸은 회사로 봅니다.',
   'ap.sheet.personal.p': '개인은 회사보다 넓게 다루는 선언입니다. 이번 실행에서만 효력이 있고, 관제탑을 다시 띄우면 다시 확인합니다.',
@@ -96,7 +97,7 @@ export const ko = {
   'err.code.unknown_partition': '이 관제탑이 모르는 칸입니다.',
   'err.code.bad_gauge': '단의 꼴이 맞지 않습니다. 종류와 세션은 단보다 낮게만 둘 수 있습니다.',
   'err.code.bad_partition_kind': '칸의 종류는 개인이나 회사입니다.',
-  'err.code.bad_partition_name': '칸의 이름은 40자까지, 제어 문자 없이 씁니다.',
+  'err.code.bad_partition_name': '칸의 이름은 40자까지 씁니다. 제어 문자와 폭 없는 문자(이모지 사이를 잇는 문자 같은 것)는 넣을 수 없습니다.',
   'err.code.nothing_to_confirm': '지난 실행에서 읽은 선언이 없어 확인할 것이 없습니다.',
 };
 
@@ -128,6 +129,7 @@ export const en = {
   'ap.journal.unreadable': 'The journal could not be read',
   'ap.sheet.h': 'Declare the account · {root}',
   'ap.sheet.name': 'Name',
+  'ap.sheet.count': '{n} / {max} characters',
   'ap.sheet.kind': 'Kind',
   'ap.sheet.work.p': 'An account nobody declared is treated as work.',
   'ap.sheet.personal.p': 'Personal is the wider declaration. It holds for this run; after a restart you confirm it again.',
@@ -190,6 +192,6 @@ export const en = {
   'err.code.unknown_partition': 'This tower has no such account.',
   'err.code.bad_gauge': 'Not a level this tower takes: kinds and sessions can only be set lower than the level.',
   'err.code.bad_partition_kind': 'An account is personal or work.',
-  'err.code.bad_partition_name': 'An account\'s name is at most 40 characters, with no control characters.',
+  'err.code.bad_partition_name': 'An account\'s name is at most 40 characters, with no control characters and no zero-width characters (such as the joiner inside some emoji).',
   'err.code.nothing_to_confirm': 'There is no declaration from an earlier run to confirm.',
 };

@@ -1,9 +1,10 @@
 // The page's autopilot, without a browser (web/js/pilot.js): when the chip's status changed, what a row of the popover
-// says of an account and which buttons it holds, what the account sheet sends and how long "personal" waits (D19), and
-// the words a row gives the level's reason and the account's journal — a broken chain among them, which the banner alone
-// can miss (an alarm raised as the tower starts is sent before any page is there to hear it). And the timeline's
-// decisions view (web/js/timeline.js): which journal lines it lists and what one line says (D113). The browser globals
-// the page's modules bind to at import are stubbed; nothing here renders.
+// says of an account and which buttons it holds, what the account sheet sends, how long "personal" waits (D19) and how
+// long a name is as the tower counts it, which refusal makes the page read the health again, the words a row gives the
+// level's reason and the account's journal, and the banner of a broken journal the health tells of — an alarm raised as
+// the tower starts is sent before any page is there to hear it. And the timeline's decisions view (web/js/timeline.js):
+// which journal lines it lists and what one line says, where its quoted words came from among it (D113). The browser
+// globals the page's modules bind to at import are stubbed; nothing here renders.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -19,9 +20,10 @@ globalThis.localStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), 
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
-const { chipChanged, SETTLE_MS, CHIP_WORD_PX, partRow, sheetPlan, whyKey, journalKey, refilled } = await import('../../web/js/pilot.js');
+const { chipChanged, SETTLE_MS, CHIP_WORD_PX, partRow, sheetPlan, whyKey, journalKey, refilled, NAME_MAX, nameLength, offRefusal, journalBanners, journalBreak } = await import('../../web/js/pilot.js');
 const { decisionRows, decisionLine, newestOnto, olderOnto, decisionBand, emptyNote } = await import('../../web/js/timeline.js');
-const { setLang } = await import('../../web/js/i18n.js');
+const { setLang, t } = await import('../../web/js/i18n.js');
+const { ko: pilotKo, en: pilotEn } = await import('../../web/js/strings/pilot.js');
 
 test('chipChanged: a level, who set it, why or when, in any account, is a change; the same status read again is not; the first status is not', () => {
   const s = { enabled: true, levels: [0], parts: [{ id: 'a', level: 0, by: 'tower', why: 'restart', at: 1 }] };
@@ -103,6 +105,65 @@ test('refilled: after a refusal as stale, the sheet holds the account as the hea
   assert.equal(refilled({ part: opened, confirming: false }, null, '바뀜'), null);
 });
 
+test('nameLength: an account\'s name counted as the tower counts it — code points of the name trimmed, so an emoji is one, not two —, and NAME_MAX is the tower\'s 40', () => {
+  assert.equal(NAME_MAX, 40);
+  assert.equal(nameLength('😀'.repeat(30)), 30, 'thirty emoji are thirty, not the sixty UTF-16 units a maxlength counts');
+  assert.equal(nameLength('  개인 계정  '), 5, 'trimmed, as the tower trims it');
+  assert.equal(nameLength('😀'.repeat(41)) > NAME_MAX, true);
+  assert.equal(nameLength(''), 0);
+  assert.equal(nameLength(null), 0);
+});
+
+test('offRefusal: only the tower saying the autopilot is off (403 pilot_off) — the page then reads the health again; another refusal, or no answer, is not', () => {
+  assert.equal(offRefusal({ status: 403, code: 'pilot_off' }), true);
+  assert.equal(offRefusal({ status: 403, code: 'pilot_needs_auth' }), false);
+  assert.equal(offRefusal({ status: 409, code: 'stale' }), false);
+  assert.equal(offRefusal({ status: 0, code: null }), false);
+  assert.equal(offRefusal(null), false);
+});
+
+test('the refusal of an account\'s name says what is refused: 40 characters, no control characters and no zero-width ones — the joiner inside some emoji among them —, in Korean and English', () => {
+  const ko = pilotKo['err.code.bad_partition_name'];
+  const en = pilotEn['err.code.bad_partition_name'];
+  for (const words of ['40자', '제어 문자', '폭 없는 문자', '이모지']) assert.ok(ko.includes(words), `${words} in ${JSON.stringify(ko)}`);
+  for (const words of ['40 characters', 'control characters', 'zero-width', 'emoji']) assert.ok(en.includes(words), `${words} in ${JSON.stringify(en)}`);
+});
+
+test('journalBanners: a broken journal the health tells of is a banner on the page as it loads — the alarm went out as the tower started, before any page was there —, one per account beside the alarm the stream brought, and none the person closed for that break', () => {
+  const on = (parts) => ({ enabled: true, at: 1, levels: [0], parts });
+  const part = (id, brokenAt, brokenWhy) => ({ id, level: 0, why: 'chain', brokenAt, brokenWhy });
+  const door = { what: 'link_reused', kind: 'page', key: 'link_reused:page:1' };
+  assert.deepEqual(journalBanners([door], on([part('a', 2, 'hash'), part('b', null, null)]), new Set()),
+    [door, { what: 'journal_chain', partition: 'a', line: 2, why: 'hash', key: 'journal_chain:a:health' }], 'the door\'s alarm kept, the broken account\'s banner after it; an account that did not break has none');
+  assert.deepEqual(journalBanners([], on([part('a', 0, 'unreadable')]), new Set()), [{ what: 'journal_chain', partition: 'a', line: 0, why: 'unreadable', key: 'journal_chain:a:health' }], 'a journal that could not be read broke at 0');
+  const heard = { what: 'journal_chain', partition: 'a', line: 2, why: 'hash', key: 'journal_chain:a:99' };
+  assert.deepEqual(journalBanners([heard], on([part('a', 2, 'hash')]), new Set()), [heard], 'the stream\'s alarm for that account: one banner, not two');
+  const closed = new Set([journalBreak({ partition: 'a', line: 2, why: 'hash' })]);
+  assert.deepEqual(journalBanners([], on([part('a', 2, 'hash')]), closed), [], 'closed: not brought back by the next health read');
+  assert.deepEqual(journalBanners([heard], on([part('a', 2, 'hash')]), closed), [], 'nor by the same break said again on the stream');
+  assert.deepEqual(journalBanners([], on([part('a', 7, 'prev')]), closed).map((a) => a.line), [7], 'another break of that account is a banner of its own');
+  assert.deepEqual(journalBanners([door, heard], { enabled: false, at: 1, parts: [], levels: [] }, new Set()), [door, heard], 'off: nothing from the health (alarmsShown puts the stream\'s away)');
+  assert.deepEqual(journalBanners([door], null, new Set()), [door]);
+  assert.equal(journalBreak({ partition: 'a', line: 2, why: 'hash' }) === journalBreak({ partition: 'a', line: 0, why: 'unreadable' }), false);
+});
+
+test('decisionLine: where a quoted text came from when the person did not type it — an assisting session\'s draft, a memo, the pool, the autopilot — by an explicit map, none for words typed or a line that says no origin', () => {
+  const from = (origin) => decisionLine({ actor: { kind: 'human' }, trigger: { sessionId: null }, choice: { action: 'queue', params: { text: { head: '초안', len: 2, sha: '0123456789abcdef' } } },
+    situation: { facts: origin === undefined ? {} : { when: 'now', origin }, gauge: { cls: 'reversible' } }, seen: { recommendation: false } }).origin;
+  assert.equal(from('assistant'), 'item.origin.assistant');
+  assert.equal(from('memo'), 'item.origin.memo');
+  assert.equal(from('pool'), 'item.origin.pool');
+  assert.equal(from('pilot'), 'item.origin.pilot');
+  assert.equal(from('typed'), null, 'typed by the person: no marker');
+  assert.equal(from(undefined), null, 'a line that says no origin (an answer\'s note, an account\'s name)');
+  assert.equal(from('toString'), null, 'looked up as the map\'s own key');
+  setLang('ko');
+  assert.equal(t(from('assistant')), '보좌 세션에서');
+  setLang('en');
+  assert.equal(t(from('assistant')), 'from the assisting session');
+  setLang('ko');
+});
+
 test('decisionRows: people\'s lines only when asked, one session\'s, one action\'s — the order kept', () => {
   const l = (seq, kind, sessionId, action) => ({ seq, actor: { kind }, trigger: { sessionId }, choice: { action } });
   const lines = [l(3, 'human', 's1', 'deny'), l(2, 'pilot', 's2', 'note'), l(1, 'human', 's2', 'queue')];
@@ -114,7 +175,7 @@ test('decisionRows: people\'s lines only when asked, one session\'s, one action\
 
 test('decisionLine: what one line says — a denied gate with its rule, its wait and nobody\'s recommendation; a line with no session leaves the session empty and still stands', () => {
   const deny = { actor: { kind: 'human' }, trigger: { kind: 'approval', sessionId: 'abcdef1234', ref: 'a' }, choice: { action: 'deny' }, situation: { facts: { kind: 'gate', rule: 'force-push', waitedMs: 1200, watching: true }, gauge: { level: 0, cls: 'irreversible' } }, seen: { recommendation: false, followed: null } };
-  assert.deepEqual(decisionLine(deny, [{ id: 'abcdef1234', label: 'shop-api 결제' }]), { who: 'ap.dec.human', session: 'shop-api 결제', action: 'ap.act.deny', text: null, cls: 'ap.class.irreversible', rule: 'force-push', waited: 2, watching: true, seen: 'ap.dec.seen.none' });
+  assert.deepEqual(decisionLine(deny, [{ id: 'abcdef1234', label: 'shop-api 결제' }]), { who: 'ap.dec.human', session: 'shop-api 결제', action: 'ap.act.deny', text: null, origin: null, cls: 'ap.class.irreversible', rule: 'force-push', waited: 2, watching: true, seen: 'ap.dec.seen.none' });
   assert.equal(decisionLine(deny, []).session, 'abcdef12', 'no row: the id\'s first eight');
   const off = { actor: { kind: 'human' }, trigger: { kind: 'gauge', sessionId: null, ref: null }, choice: { action: 'off' }, situation: { facts: {}, gauge: { level: 0, cls: 'scope' } }, seen: { recommendation: false, followed: null } };
   assert.deepEqual([decisionLine(off).session, decisionLine(off).action, decisionLine(off).text, decisionLine(off).rule, decisionLine(off).waited], ['', 'ap.act.off', null, null, null]);
