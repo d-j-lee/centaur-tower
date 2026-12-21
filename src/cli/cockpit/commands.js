@@ -1,6 +1,9 @@
 // The cockpit's words for what a key is about to do, and the few things it does outside itself. What a key does is
 // decided by the keymap (src/core/keymap.js) and carried out by app.js; this module says it — the editor's prompt, when what
 // is written would arrive, the confirm line's "what" naming its target and effect. The browser is src/cli/browser.js's.
+// While the autopilot is on, the north star editor's Tab moves through the scopes a direction has: the session's own (its
+// north star), its project's, and its account's whole one, then the session's again. Tab only moves; a save goes through
+// the confirm code, as every send does (D34).
 import { t, tOr } from '../../../web/js/i18n.js';
 import { deliveryOf, stopOf } from '../../../web/js/delivery.js';
 import { wakeRefusal, wakeNotes } from '../../../web/js/ledger.js';
@@ -15,6 +18,7 @@ export const EDITORS = Object.freeze({
   memo: { when: null, send: 'memo' },
   memoAll: { when: null, send: 'memo' },
   northStar: { when: null, send: 'pin' },
+  direction: { when: null, send: 'direction' },
   reason: { when: null, send: null },
   ticket: { when: null, send: null },
 });
@@ -29,6 +33,41 @@ export function editorWhen(kind, session) {
   if (kind === 'next' && (state === 'your_turn' || state === 'idle')) return 'now';
   return EDITORS[kind]?.when ?? null;
 }
+/** The scopes the north star editor's Tab moves through while the autopilot is on, in their order. */
+export const EDIT_SCOPES = Object.freeze(['session', 'project', 'all']);
+/** The scope after this one: session → project → whole → session. */
+export const nextScope = (scope) => EDIT_SCOPES[(EDIT_SCOPES.indexOf(scope) + 1) % EDIT_SCOPES.length];
+/** A direction's scope in the page's words (an explicit map: no key is built); the session's has none. */
+const SCOPE_WORD = { project: 'ap.dir.scope.project', all: 'ap.dir.scope.all' };
+/** "전체", or "프로젝트 <name>": a direction's scope as the page names it; '' for any other. */
+export const scopeWord = (scope, name = null) => (Object.hasOwn(SCOPE_WORD, scope ?? '') ? t(SCOPE_WORD[scope], { name: name ?? '' }) : '');
+
+/**
+ * Where a direction of a scope goes for a session, from what the tower answers (GET /api/autopilot/directions): the
+ * account and the project whose sessions include it, the project named as the page names it (its key where it has no
+ * name), and the direction as it stands — revision 0 and no text where there is none yet, which is what a save then
+ * names. Null where no project lists the session, or for a scope that is neither a project's nor the whole account's.
+ * @param {{partitions?:object[]}|null} directions @param {string} sessionId @param {string} scope
+ * @returns {{partition:string, project:string|null, name:string|null, rev:number, text:string}|null}
+ */
+export function directionTarget(directions, sessionId, scope) {
+  if (scope !== 'project' && scope !== 'all') return null;
+  const parts = Array.isArray(directions?.partitions) ? directions.partitions : [];
+  for (const part of parts) {
+    const project = (Array.isArray(part?.projects) ? part.projects : []).find((p) => Array.isArray(p?.sessions) && p.sessions.includes(sessionId));
+    if (!project || typeof part.id !== 'string' || typeof project.key !== 'string') continue;
+    const dir = scope === 'all' ? part.all : project.direction;
+    return {
+      partition: part.id,
+      project: scope === 'project' ? project.key : null,
+      name: scope === 'project' ? project.name ?? project.key : null,
+      rev: Number.isSafeInteger(dir?.rev) ? dir.rev : 0,
+      text: typeof dir?.text === 'string' ? dir.text : '',
+    };
+  }
+  return null;
+}
+
 /** The command that opens each editor. */
 export const EDITOR_OF = Object.freeze({ 'edit.directive': 'directive', 'edit.next': 'next', 'edit.memo': 'memo', 'edit.memoAll': 'memoAll', 'edit.northStar': 'northStar' });
 
@@ -66,8 +105,9 @@ export function refusalOf(err, raw = String, row = null) {
 /** "▶2 shop-api": a session as the cockpit names it, by its badge and label. */
 export const named = (entry) => (entry ? `▶${entry.badge ?? ''} ${entry.label ?? ''}`.trim() : '');
 
-/** The editor's prompt, as pieces. */
-export function promptOf(kind, when) {
+/** The editor's prompt, as pieces: a direction's names its scope (scopeWord). */
+export function promptOf(kind, when, { scope = null, name = null } = {}) {
+  if (kind === 'direction') return [['bold', `${t('ck.ed.direction', { scope: scopeWord(scope, name) })}> `]];
   const word = when ? t(`ck.ed.${kind}`, { when: whenWord(when) }) : t(`ck.ed.${kind}`);
   return [['bold', `${word}> `]];
 }
@@ -80,12 +120,15 @@ const WHEN_UNKNOWN = { now: 'item.when.now.tip', turnEnd: 'item.when.turnEnd.tip
  * is the page's own sentence for the session (web/js/delivery.js deliveryOf, D84, D46) — from the tower's row, since the
  * fleet's entry carries no status — in the warning colour when no hook was seen and nothing would go. With no row for
  * the session (it left the tower's overview meanwhile) how it stands is not known: the general words of the delivery
- * time, never the no-hook alarm.
+ * time, never the no-hook alarm. A direction says its scope and that it goes to the autopilot, never into a session; the
+ * north star, while Tab moves through the scopes, says so.
  * @param {string} kind an EDITORS key · @param {string|null} when · @param {object|null} entry the fleet's entry (badge, label)
- * @param {{session?:object|null, now?:number}} [o] session: the tower's row for it (status, hooked, alive, …), null when
- *   it has none; the entry when not given · now: the cockpit's clock (the minutes left to wake)
+ * @param {{session?:object|null, now?:number, scope?:string|null, name?:string|null, scopes?:boolean}} [o] session: the
+ *   tower's row for it (status, hooked, alive, …), null when it has none; the entry when not given · now: the cockpit's
+ *   clock (the minutes left to wake) · scope, name: a direction's scope and its project's name · scopes: Tab moves the
+ *   north star editor through the scopes (the autopilot is on, and the tower listed the session's account)
  */
-export function deliverOf(kind, when, entry, { session = entry, now = NaN } = {}) {
+export function deliverOf(kind, when, entry, { session = entry, now = NaN, scope = null, name = null, scopes = false } = {}) {
   const who = entry?.badge || entry?.label ? [['bold', named(entry)], ['dim', ' · ']] : [];
   if (kind === 'directive' || kind === 'next') {
     if (!session || typeof session !== 'object') return [...who, ['dim', t(WHEN_UNKNOWN[when] ?? WHEN_UNKNOWN.now)]];
@@ -95,8 +138,10 @@ export function deliverOf(kind, when, entry, { session = entry, now = NaN } = {}
     const wake = when === 'now' ? wakeWords(session) : [];
     return [...who, [dl.alarm ? 'yellow' : 'dim', t(dl.key, dl.vars)], ...(wake.length ? [['dim', ' · '], ...wake] : [])];
   }
+  if (kind === 'direction') return [...who, ['dim', t('ck.deliver.direction', { scope: scopeWord(scope, name) })]];
   const key = `ck.deliver.${kind}`;
   if (kind === 'memoAll') return [['dim', t(key)]];
+  if (kind === 'northStar' && scopes) return [...who, ['dim', t(key)], ['dim', ' · '], ['dim', t('ck.dir.tab')]];
   return [...who, ['dim', t(key)]];
 }
 
@@ -181,9 +226,10 @@ export function stopRefusal(session) {
 
 /**
  * What a confirm line names: the act, its target, its effect. A stop (X) names where it reaches the session — the page's
- * words for it (stopOf), from the tower's row (`session`); an editor's send that wakes the session says so (editorWakes).
+ * words for it (stopOf), from the tower's row (`session`); an editor's send that wakes the session says so (editorWakes);
+ * a direction's save names its scope.
  * @param {string} id the command id
- * @param {{entry?:object|null, editor?:{kind:string, when?:string}|null, host?:boolean, approvals?:number, queued?:number, session?:object|null}} ctx
+ * @param {{entry?:object|null, editor?:{kind:string, when?:string, scope?:string, name?:string|null}|null, host?:boolean, approvals?:number, queued?:number, session?:object|null}} ctx
  */
 export function whatOf(id, { entry = null, editor = null, host = false, approvals = 0, queued = 0, session = null } = {}) {
   const label = named(entry);
@@ -194,6 +240,7 @@ export function whatOf(id, { entry = null, editor = null, host = false, approval
       const wakes = editor && Object.hasOwn(editor, 'wake') ? editor.wake : editorWakes(editor, session);
       if (wakes) return t(wakes.ack ? 'ck.do.wake.ack' : 'ck.do.wake', { label });
       if (kind === 'directive' || kind === 'next') return t(`ck.do.send.${kind}`, { label, when: whenWord(editor?.when) });
+      if (kind === 'direction') return t('ck.do.send.direction', { label, scope: scopeWord(editor.scope, editor.name) });
       return t(`ck.do.send.${kind}`, { label });
     }
     case 'quit':

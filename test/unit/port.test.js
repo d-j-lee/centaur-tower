@@ -128,6 +128,34 @@ test('host and attach: the same reads, the same refusals, each act attributed to
   }
 });
 
+test('host and attach: the directions over the door — none while the autopilot is off (403 pilot_off), every account\'s while it is on, and a save attributed to the door\'s actor', { timeout: 30_000 }, async () => {
+  for (const config of [null, { pilot: { enabled: true } }]) {
+    const w = await world({ config });
+    const { host, attach } = await ports(w);
+    try {
+      for (const [port, by] of [[host, CONSOLE], [attach, TERMINAL]]) {
+        const got = await port.directions();
+        if (!config) {
+          assert.equal(got, null, `${port.mode}, off: no directions`);
+          const off = await refusal(port.act.direction({ partition: 'aaaaaaaa', scope: 'all', text: 'x', rev: 0 }));
+          assert.deepEqual([off.status, off.code], [403, 'pilot_off']);
+          continue;
+        }
+        const part = got.partitions[0];
+        const rev = part.all?.rev ?? 0;
+        const saved = await port.act.direction({ partition: part.id, scope: 'all', text: `문서 먼저 (${by})`, rev });
+        assert.deepEqual([saved.text, saved.rev, saved.by], [`문서 먼저 (${by})`, rev + 1, by]);
+        assert.equal((await port.directions()).partitions[0].all.text, `문서 먼저 (${by})`);
+        const stale = await refusal(port.act.direction({ partition: part.id, scope: 'all', text: 'x', rev }));
+        assert.deepEqual([stale.status, stale.code], [409, 'stale']);
+      }
+    } finally {
+      host.close(); attach.close();
+      await w.tower.stop();
+    }
+  }
+});
+
 test('attach: a 401 takes the act away and says why; the port says it is gone', { timeout: 30_000 }, async () => {
   const w = await world();
   const { attach, claimed } = await ports(w);
@@ -186,11 +214,13 @@ test('read-only: reads the journals, refuses every act with why, and never write
       confirmPin: () => port.act.confirmPin(f.id), seen: () => port.act.seen(f.id), presence: () => port.act.presence(), ackPolicy: () => port.act.ackPolicy(),
       ticket: () => port.act.ticket('terminal'), assist: () => port.act.assist(f.id, 'a'.repeat(64)),
       assistPreview: () => port.assistPreview(f.id, { kind: 'brief', lang: 'ko' }),
+      direction: () => port.act.direction({ partition: 'p', scope: 'all', text: 'x', rev: 0 }),
     })) {
       const err = await refusal(call());
       assert.ok(err instanceof PortError, name);
       assert.deepEqual([err.code, err.why], ['read_only', 'read_only'], name);
     }
+    assert.equal(await port.directions(), null);
     // The memos a tower beside it keeps are read from its journal; no assisting session answers here.
     assert.deepEqual((await port.memos(f.id)).map((m) => m.text), ['결제 응답은 그대로']);
     assert.deepEqual((await port.memos('*')).map((m) => m.text), ['오늘은 문서까지']);
