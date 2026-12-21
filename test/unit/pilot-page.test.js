@@ -23,7 +23,7 @@ globalThis.localStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), 
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
-const { chipChanged, SETTLE_MS, CHIP_WORD_PX, partRow, sheetPlan, whyKey, journalKey, refilled, NAME_MAX, nameLength, offRefusal, journalBanners, journalBreak, dirLine, restartWords, inheritOf, confirmBody } = await import('../../web/js/pilot.js');
+const { chipChanged, SETTLE_MS, CHIP_WORD_PX, partRow, sheetPlan, whyKey, journalKey, refilled, NAME_MAX, nameLength, offRefusal, journalBanners, journalBreak, dirLine, restartWords, inheritOf, confirmBody, partLabel } = await import('../../web/js/pilot.js');
 const { decisionRows, decisionLine, newestOnto, olderOnto, decisionBand, emptyNote } = await import('../../web/js/timeline.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 const { ko: pilotKo, en: pilotEn } = await import('../../web/js/strings/pilot.js');
@@ -331,3 +331,34 @@ test('inheritOf: the direction of the project the session started in, or none', 
   assert.deepEqual(inheritOf(dirs, 's1'), { name: 'shop-api', text: '공개 타입은 바꾸지 않는다.', rev: 2, confirmed: true });
   assert.deepEqual([inheritOf(dirs, 's2'), inheritOf(dirs, 's9'), inheritOf(null, 's1')], [null, null, null]);
 });
+
+test('restartWords: with one of two accounts confirmed, the banner speaks of the other alone — its line still there, no longer led by the account\'s name', () => {
+  setLang('ko');
+  const disk = { text: 'x', rev: 4, confirmed: false, fromDisk: true };
+  const restart = { all: { rev: 4 }, projects: 0, matches: true, chain: false, changed: [] };
+  const p1 = { id: 'p1', name: '개인', kind: 'personal', root: '/home/u/.claude', all: disk, projects: [], restart };
+  const p2 = { id: 'p2', name: null, kind: 'work', root: '/home/u/.claude-work', all: disk, projects: [], restart };
+  const line = '방향 전체 v4 — 보이기만 합니다. 펼쳐 확인하면 다시 이끕니다 · 마지막 확인 기록과 맞음';
+  assert.deepEqual(restartWords([p1, p2]).slice(1), [`개인 · ${line}`, `회사 · ${line}`]);
+  const confirmed = { ...p1, all: { ...disk, confirmed: true, fromDisk: false } };
+  assert.deepEqual(restartWords([confirmed, p2]), ['관제탑이 다시 시작됐습니다. 오토파일럿은 꺼져 있습니다.', line]);
+});
+
+test('partLabel: two listed accounts that would read the same — two nobody declared, both 회사 — are told apart by their folder\'s last segment, in the banner and the card heads; one alone, or a named one, reads as before', () => {
+  setLang('ko');
+  const a = { id: 'a', name: null, kind: 'work', root: '/home/u/.claude' };
+  const b = { id: 'b', name: null, kind: 'work', root: 'C:\\Users\\u\\.claude-work\\' };
+  const c = { id: 'c', name: '개인', kind: 'personal', root: '/home/u/.claude-me' };
+  assert.deepEqual([a, b, c].map((p) => partLabel(p, [a, b, c])), ['회사 (.claude)', '회사 (.claude-work)', '개인']);
+  assert.deepEqual([partLabel(a, [a, c]), partLabel(a), partLabel(a, [a])], ['회사', '회사', '회사']);
+  const named = { ...c, id: 'd', root: '/srv/claude' };
+  assert.deepEqual([partLabel(c, [c, named]), partLabel(named, [c, named])], ['개인 (.claude-me)', '개인 (claude)']);
+  // The banner and the folded line name them so.
+  const disk = { text: 'x', rev: 1, confirmed: false, fromDisk: true };
+  const restart = { all: { rev: 1 }, projects: 0, matches: true, chain: false, changed: [] };
+  const parts = [{ ...a, all: disk, projects: [], restart }, { ...b, all: disk, projects: [], restart }];
+  assert.deepEqual(restartWords(parts).slice(1).map((l) => l.split(' · ')[0]), ['회사 (.claude)', '회사 (.claude-work)']);
+  const text = (pieces) => pieces.map((p) => p[1]).join('');
+  assert.equal(text(dirLine(parts[1], null, { many: true, label: partLabel(parts[1], parts) })), '방향 · 회사 (.claude-work) · 전체 v1 · 끝남 0 · 진행 0 · 기다림 0');
+});
+

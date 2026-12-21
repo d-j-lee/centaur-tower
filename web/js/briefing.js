@@ -10,7 +10,7 @@ import { groupsOf, hookErrorsWords, signalWords, sinceWords } from './words.js';
 import { sessionHash } from './route.js';
 import { PoolBoard } from './notes.js';
 import { FleetAssist } from './assist.js';
-import { DirectionCard } from './pilot.js';
+import { DirectionCard, partLabel } from './pilot.js';
 import { closeNotifyLine, notifyLineClosed, notifyState, setNotify } from './notify.js';
 
 function headline(sessions) {
@@ -180,7 +180,7 @@ export function Briefing({ overview, health, timeline, now, offline, onAckPolicy
       </div>`)}
     </div>`}
     <${PoolBoard} sessions=${sessions} offline=${offline} news=${news?.pool ?? 0} />
-    ${parts && parts.map((p) => html`<${DirectionCard} key=${p.id} part=${p} plan=${planFor(p.id)} sessions=${sessions} many=${parts.length > 1} open=${openDirection === p.id} offline=${offline} onChanged=${onDirections} onOpened=${onDirectionOpened} />`)}
+    ${parts && parts.map((p) => html`<${DirectionCard} key=${p.id} part=${p} plan=${planFor(p.id)} sessions=${sessions} many=${parts.length > 1} label=${partLabel(p, parts)} open=${openDirection === p.id} offline=${offline} onChanged=${onDirections} onOpened=${onDirectionOpened} />`)}
     ${sessions.length > 0 && html`<${FleetAssist} assisted=${assisted} health=${health} offline=${offline} />`}
     ${sessions.length > 0 && html`<div class="section-head"><h2>${span ? t('brief.timeline', { h: span }) : t('brief.timeline.any')}</h2><span class="muted">${t('brief.timeline.sub')}</span></div>
       <${Lanes} data=${timeline} limit=${8} sessions=${sessions} />`}

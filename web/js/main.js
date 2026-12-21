@@ -596,7 +596,8 @@ function App() {
   const offNow = (e) => (offRefusal(e) ? loadAside() : null);
   // A direction card's write (pilot.js DirectionCard onChanged), as the page's other autopilot writes go (pilotDone): a
   // refusal is noted (a page the tower no longer knows is locked, no answer is said as such), one as off reads the health
-  // again, one as changed meanwhile reads the directions again, and each is thrown back to the card, which says it. Done,
+  // again, one as changed meanwhile — or as nothing left to confirm, which says the same of a direction confirmed or
+  // rewritten elsewhere — reads the directions again, and each is thrown back to the card, which says it. Done,
   // the tower's own news of it ('pilot') reads them: that read answers this cause too, as it started after the write was
   // sent, so a save is one read. Only where that news has not come within ECHO_MS (a stream that went quiet unnoticed)
   // does this read them itself. With no write, the directions are read again.
@@ -606,7 +607,7 @@ function App() {
     try { await ask(); } catch (e) {
       noteFailure(e);
       await offNow(e);
-      if (e?.status === 409 && e.code === 'stale') loadDirections();
+      if (e?.status === 409 && (e.code === 'stale' || e.code === 'nothing_to_confirm')) loadDirections();
       throw e;
     }
     setTimeout(() => loadDirections(since), ECHO_MS);

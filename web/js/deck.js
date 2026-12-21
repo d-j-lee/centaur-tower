@@ -269,7 +269,7 @@ function NorthStar({ d, offline, onChanged, health = null, now = Date.now(), inh
   const inheritWords = inherits ? t(inherit.confirmed ? 'ap.dir.inherit' : 'ap.dir.inherit.shown') : '';
   return html`<section class="sheet north">
     <div class="north-label" title=${t('deck.north.tip')}><b>${t('deck.north')}</b>
-      ${inherits && html`<button class="linkish north-inherit" aria-expanded=${inheritOpen ? 'true' : 'false'} title=${`${t('ap.dir.scope.project', { name: inherit.name })} v${inherit.rev}`}
+      ${inherits && html`<button class="linkish north-inherit" aria-expanded=${inheritOpen ? 'true' : 'false'} title=${`${inheritWords} — ${t('ap.dir.scope.project', { name: inherit.name })} v${inherit.rev}`}
         onClick=${() => setInheritOpen(!inheritOpen)}>${inheritWords}</button>`}
       ${pin && !unconfirmed && html`<span>${t(pin.source === 'human' ? 'deck.north.human' : 'deck.north.first')}</span>`}
       ${note && html`<span class="muted north-note" title=${noteText}>${noteText}</span>`}

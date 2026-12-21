@@ -342,8 +342,10 @@ p.form-error { margin-top: 6px; }
 .north-hold > span { flex: 1; min-width: 22ch; }
 .north-hold .btn:not(.is-primary) { color: var(--ink); }
 /* The project's direction the session inherits (web/js/deck.js NorthStar), on the label's row like the note: one line,
-   giving way with an ellipsis where the row is short; open, its text under the north star's. */
-.north-inherit { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+   cut with an ellipsis. It takes only the room the row has to spare — from nothing (its basis 0) up to its whole words —,
+   so nothing else on the row gives way or wraps for it while the row has its 24 px target (.deck-pane button.linkish) and
+   a gap to spare, and folded the north star is as tall as without it. Open, its text under the north star's. */
+.north-inherit { flex: 1 1 0%; max-width: max-content; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .north-inherit-text { margin-top: 6px; padding: 4px 10px; border-left: 3px solid var(--rule); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 78ch; }
 .resume-row { margin-top: 12px; }
 .resume-box { display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
@@ -926,7 +928,7 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .ap-dir-hold, .ap-dir-text, .ap-dir-edit { grid-column: 1 / -1; }
 .ap-dir-hold { padding: 6px 10px; background: var(--hold-wash); color: var(--hold-ink); border-left: 3px solid var(--hold); font-size: 13px; display: flex; gap: 6px 10px; flex-wrap: wrap; align-items: center; }
 .ap-dir-hold > span { flex: 1; min-width: 22ch; }
-.ap-dir-hold > .form-error { flex-basis: 100%; }
+.ap-dir-confirm-err { grid-column: 1 / -1; }
 .ap-dir-confirm { white-space: nowrap; }
 .ap-dir-text { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 78ch; }
 .ap-dir-edit textarea { width: 100%; min-height: 64px; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--rail); background: var(--paper); border-radius: 3px; resize: vertical; line-height: 1.5; }

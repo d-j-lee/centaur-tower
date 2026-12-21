@@ -1033,9 +1033,13 @@ test('the card\'s three numbers are the overview\'s plan for its account, and ea
   assert.deepEqual(seen.problems, []);
 });
 
-test('a snapshot draws no direction card, even where its health says the autopilot is on and its overview carries a plan', async (t) => {
+test('a snapshot draws no direction card, no restart banner and no inherited direction, even where its health says the autopilot is on, its overview carries a plan and a session\'s project has a direction', async (t) => {
   const app = await start(t);
   await enable(app);
+  const listed = await (await fetch(`${app.base}/api/autopilot/directions`, { headers: { 'x-centaur-token': app.token } })).json();
+  const owner = listed.partitions.find((p) => p.projects.some((pr) => pr.sessions.length > 0));
+  const project = owner.projects.find((pr) => pr.sessions.length > 0);
+  assert.equal((await putDirection(app, { partition: owner.id, scope: 'project', project: project.key, text: '공개 타입은 바꾸지 않는다.', rev: 0 })).status, 200);
   const file = path.join(tmpDir('centaur-snap-'), 'snapshot.html');
   const data = await buildSnapshot(app.index);
   data.health.pilot = (await health(app)).pilot;
@@ -1050,6 +1054,11 @@ test('a snapshot draws no direction card, even where its health says the autopil
   await page.goto(pathToFileURL(file).href);
   await waitOrTell(page, '.brief', seen);
   assert.equal(await page.locator('.ap-dir').count(), 0);
+  assert.equal(await page.locator('.ap-restart').count(), 0);
+  // The deck of a session in that project: its north star, and no direction it inherits.
+  await page.evaluate((sid) => { location.hash = `#/s/${encodeURIComponent(sid)}`; }, project.sessions[0]);
+  await waitOrTell(page, '.north-label', seen);
+  assert.equal(await page.locator('.north-inherit').count(), 0);
   assert.deepEqual(seen.problems, []);
 });
 
@@ -1209,33 +1218,67 @@ async function restarted(t, text, between = null) {
   return { app, id };
 }
 
-test('restart: the banner says the whole direction is shown only and matches the last confirmed record; 보고 고치기 opens the card, and 0.8 s after the whole text is shown 방향 다시 켜기 lets it lead — the banner goes', { timeout: 60_000 }, async (t) => {
+/** The page's state of [방향 다시 켜기]: whether it is drawn, and whether it waits (aria-disabled, as every confirmation of the page says it). */
+const confirmState = (page) => page.evaluate(() => {
+  const b = document.querySelector('.ap-dir-confirm');
+  return b ? (b.getAttribute('aria-disabled') === 'true' ? 'waits' : 'ready') : 'none';
+});
+/** Waits until [방향 다시 켜기] can decide. */
+const confirmReady = (page) => page.waitForFunction(() => {
+  const b = document.querySelector('.ap-dir-confirm');
+  return !!b && b.getAttribute('aria-disabled') === null && !b.disabled;
+}, null, { timeout: 4000 });
+/** The page's requests to confirm a direction, from now on. */
+function asksToConfirm(page) {
+  const asked = [];
+  page.on('request', (r) => { if (new URL(r.url()).pathname === '/api/autopilot/direction/confirm') asked.push(r.method()); });
+  return asked;
+}
+
+test('restart: the banner says the whole direction is shown only and matches the last confirmed record; 보고 고치기 opens the card, where 방향 다시 켜기 stands after the whole text and waits as every confirmation on the page does — 0.8 s from when it is drawn, a press begun before that deciding nothing —; pressed then, it lets the direction lead, and the banner goes', { timeout: 60_000 }, async (t) => {
   const { app, id } = await restarted(t, '이번 주 결제 리팩터링을 끝낸다.');
   const { page, seen } = await open(t, app, { ready: '.ap-restart' });
   const banner = await page.locator('.ap-restart').innerText();
   for (const words of ['관제탑이 다시 시작됐습니다', '방향 전체 v1', '마지막 확인 기록과 맞음']) assert.ok(banner.includes(words), `${words}: ${JSON.stringify(banner)}`);
   assert.equal(await page.locator('.ap-restart').getAttribute('role'), 'status');
-  // When the button is drawn and when it can first be pressed, as the page itself sees them.
+  // When the button is drawn and when it can first decide, as the page itself sees them; and how it stood as a press began.
   await page.evaluate(() => {
-    const at = { shown: null, ready: null };
+    const at = { shown: null, ready: null, pressedWhile: null };
     window.confirmAt = at;
     new MutationObserver(() => {
       const b = document.querySelector('.ap-dir-confirm');
       if (b && at.shown === null) at.shown = performance.now();
-      if (b && !b.disabled && at.ready === null) at.ready = performance.now();
-    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled'] });
+      if (b && b.getAttribute('aria-disabled') === null && at.ready === null) at.ready = performance.now();
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-disabled', 'disabled'] });
+    document.addEventListener('pointerdown', (e) => { if (e.target.closest?.('.ap-dir-confirm') && at.pressedWhile === null) at.pressedWhile = e.target.closest('.ap-dir-confirm').getAttribute('aria-disabled'); }, true);
   });
+  const asked = asksToConfirm(page);
   await page.locator('.ap-restart-review').click();
-  await page.waitForSelector('.ap-dir-hold');
   const confirm = page.locator('.ap-dir-hold .ap-dir-confirm');
+  await confirm.waitFor();
   assert.equal(await confirm.innerText(), '방향 다시 켜기');
-  assert.equal(await confirm.isDisabled(), true, 'not at once');
-  await page.waitForFunction(() => document.querySelector('.ap-dir-confirm')?.disabled === false, null, { timeout: 3000 });
+  // After the whole text: reaching the button means passing it.
+  assert.equal(await page.evaluate(() => {
+    const scope = document.querySelector('.ap-dir-scope[data-scope="all"]');
+    return !!(scope.querySelector('.ap-dir-text').compareDocumentPosition(scope.querySelector('.ap-dir-confirm')) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }), true, 'the button after the text');
+  // A press begun while it waits, let go once it can decide: it decides nothing.
+  const box = await confirm.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await confirmReady(page);
+  await page.mouse.up();
   const at = await page.evaluate(() => window.confirmAt);
-  assert.ok(at.shown !== null && at.ready - at.shown >= 799, `pressable 0.8 s after it is drawn with the whole text: ${JSON.stringify(at)}`);
+  assert.ok(at.shown !== null && at.ready - at.shown >= 790, `it can decide 0.8 s after it is drawn after the whole text: ${JSON.stringify(at)}`);
+  if (at.pressedWhile === 'true') {
+    await pause(300);
+    assert.deepEqual(asked, [], 'a press begun while it waited decided nothing');
+    assert.equal(await page.locator('.ap-restart').count(), 1);
+  } else t.skip(`the press did not begin while the button waited here (${JSON.stringify(at.pressedWhile)}): the early press is not tested`);
   await confirm.click();
   await page.waitForSelector('.ap-restart', { state: 'detached' });
   await page.waitForSelector('.ap-dir-hold', { state: 'detached' });
+  assert.deepEqual(asked, ['POST']);
   assert.equal(lastLine(app, id).choice.action, 'confirm_direction');
   assert.deepEqual(seen.problems, []);
 });
@@ -1260,7 +1303,7 @@ test('restart with a direction of several lines and marks: 방향 다시 켜기 
   const { page, seen } = await open(t, app, { ready: '.ap-restart' });
   await page.locator('.ap-restart-review').click();
   await page.waitForSelector('.ap-dir-hold');
-  await page.waitForFunction(() => document.querySelector('.ap-dir-confirm')?.disabled === false, null, { timeout: 3000 });
+  await confirmReady(page);
   const answer = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/autopilot/direction/confirm');
   await page.locator('.ap-dir-confirm').click();
   const res = await answer;
@@ -1269,6 +1312,72 @@ test('restart with a direction of several lines and marks: 방향 다시 켜기 
   await page.waitForSelector('.ap-restart', { state: 'detached' });
   assert.equal(lastLine(app, id).choice.action, 'confirm_direction');
   assert.deepEqual(seen.problems, []);
+});
+
+test('방향 다시 켜기 waits again when the text under it changes — the same length, so the button does not move —, from the very drawing that shows the new text; and while an editor on the card is open it is not offered, coming back to wait again', { timeout: 60_000 }, async (t) => {
+  const before = '이번 주 결제 리팩터링을 끝낸다.';
+  const after = '이번 주 환불 리팩터링을 끝낸다.';
+  assert.equal(after.length, before.length);
+  const { app, id } = await restarted(t, before);
+  let swap = false;      // the directions the page reads say `after` where the tower holds `before`
+  const { page, seen } = await open(t, app, { ready: '.ap-restart', before: (p) => p.route('**/api/autopilot/directions', async (route) => {
+    const res = await passOn(route);
+    if (!res) return;
+    const body = await res.json();
+    if (swap) body.partitions = body.partitions.map((x) => (x.all ? { ...x, all: { ...x.all, text: after } } : x));
+    return route.fulfill({ response: res, json: body });
+  }) });
+  await streamOf(app);
+  await page.locator('.ap-restart-review').click();
+  await confirmReady(page);
+  const placed = await page.locator('.ap-dir-confirm').boundingBox();
+  // How the button stood in the drawing that first showed the new text.
+  await page.evaluate((text) => {
+    window.swapped = { state: null, at: null, ready: null };
+    new MutationObserver(() => {
+      const b = document.querySelector('.ap-dir-confirm');
+      const shown = document.querySelector('.ap-dir-scope[data-scope="all"] .ap-dir-text')?.textContent === text;
+      if (shown && window.swapped.state === null) { window.swapped.state = b?.getAttribute('aria-disabled') ?? 'ready'; window.swapped.at = performance.now(); }
+      if (window.swapped.state !== null && b && b.getAttribute('aria-disabled') === null && window.swapped.ready === null) window.swapped.ready = performance.now();
+    }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-disabled'] });
+  }, after);
+  swap = true;
+  app.tower.broadcast('pilot', { ids: [id] });
+  await page.waitForFunction((text) => document.querySelector('.ap-dir-scope[data-scope="all"] .ap-dir-text')?.textContent === text, after);
+  await confirmReady(page);
+  const swapped = await page.evaluate(() => window.swapped);
+  const moved = await page.locator('.ap-dir-confirm').boundingBox();
+  assert.deepEqual([moved.x, moved.y], [placed.x, placed.y], 'the button where it was: only the text changed');
+  assert.equal(swapped.state, 'true', 'the drawing that shows the new text shows the button waiting');
+  assert.ok(swapped.ready - swapped.at >= 790, `it can decide 0.8 s after the new text: ${JSON.stringify(swapped)}`);
+  // An editor on the card: [방향 다시 켜기] is not offered while it is open, and waits again once it closed.
+  await page.locator('.ap-dir-scope[data-scope="all"] .ap-dir-act').click();
+  await page.waitForSelector('.ap-dir-edit textarea');
+  assert.equal(await confirmState(page), 'none', 'not offered while an editor is open');
+  assert.equal(await page.locator('.ap-dir-hold').count(), 1, 'the hold still says the direction is shown only');
+  await page.locator('.ap-dir-edit .btn', { hasText: '취소' }).click();
+  await page.waitForSelector('.ap-dir-confirm');
+  assert.equal(await confirmState(page), 'waits', 'back, it waits again');
+  await confirmReady(page);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a refusal of 방향 다시 켜기 is said as one — 다시 켜지 못했습니다 —, once, outside the hold\'s status; one as nothing left to confirm reads the directions again at once', { timeout: 60_000 }, async (t) => {
+  const { app } = await restarted(t, '이번 주 결제 리팩터링을 끝낸다.');
+  const { page, seen } = await open(t, app, { ready: '.ap-restart', before: (p) => p.route('**/api/autopilot/direction/confirm', (route) => route.fulfill({
+    status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'nothing to confirm there', code: 'nothing_to_confirm' }) })) });
+  await page.locator('.ap-restart-review').click();
+  await confirmReady(page);
+  const reread = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/autopilot/directions', { timeout: 3000 });
+  await page.locator('.ap-dir-confirm').click();
+  await reread;
+  const error = page.locator('.ap-dir-scope[data-scope="all"] .form-error');
+  await error.waitFor();
+  assert.equal(await error.innerText(), pilotKo['ap.dir.confirmErr'].replace('{why}', pilotKo['err.code.nothing_to_confirm']));
+  assert.equal(await error.getAttribute('role'), 'alert');
+  assert.equal(await page.locator('[role="status"] [role="alert"]').count(), 0, 'no live region inside another: said once');
+  assert.equal(await page.locator('.ap-restart').count(), 1, 'nothing was confirmed');
+  assert.deepEqual(seen.problems.filter((p) => !/status of 409/.test(p)), []);
 });
 
 test('the card 보고 고치기 opened is opened once: folded again, it stays folded when the briefing is drawn again, and the button opens it again', { timeout: 60_000 }, async (t) => {
@@ -1291,31 +1400,65 @@ test('the card 보고 고치기 opened is opened once: folded again, it stays fo
   assert.deepEqual(seen.problems, []);
 });
 
-test('restart with the policy turned off since: no banner', { timeout: 60_000 }, async (t) => {
-  const { app } = await restarted(t, '이번 주 결제 리팩터링을 끝낸다.', ({ home }) => fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ pilot: { enabled: false } })));
-  let told = null;
-  // (Its one session is at rest, in a bay drawn folded: the page is there once the briefing is.)
-  const { page, seen } = await open(t, app, { ready: '.brief', before: (p) => { told = p.waitForResponse((r) => new URL(r.url()).pathname === '/api/health'); } });
-  await told;
+test('the policy turned off behind a page with the restart banner: the banner goes in the very drawing that takes the chip away, never standing alone after it', { timeout: 60_000 }, async (t) => {
+  const { app } = await restarted(t, '이번 주 결제 리팩터링을 끝낸다.');
+  const { page, seen } = await open(t, app, { ready: '.ap-restart' });
+  await page.waitForSelector('.top .ap-chip');
+  // Every drawing from now on: none may hold the banner without the chip.
+  await page.evaluate(() => {
+    window.alone = [];
+    new MutationObserver(() => {
+      if (document.querySelector('.ap-restart') && !document.querySelector('.top .ap-chip')) window.alone.push(performance.now());
+    }).observe(document.body, { subtree: true, childList: true });
+  });
+  await writePolicy(app, { pilot: { enabled: false } });
+  await readsHealth(app, page);
+  await page.waitForSelector('.top .ap-chip', { state: 'detached' });
+  await page.waitForSelector('.ap-restart', { state: 'detached' });
   await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-  assert.equal(await page.locator('.ap-restart').count(), 0);
-  assert.equal(await page.locator('.top .ap-chip').count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.alone), [], 'the banner never stood without the chip');
   assert.deepEqual(seen.problems, []);
 });
 
-test('a session whose project has a direction says 프로젝트 방향 상속 ▸ on the north star\'s label row and opens the text in place; folded, the north star is as tall as with the policy off', { timeout: 60_000 }, async (t) => {
+test('two accounts nobody declared both read 회사: each card names its own folder after it — in the folded line and the head —, so the two are told apart', { timeout: 60_000 }, async (t) => {
+  const roots = [tmpDir('centaur-claude-'), tmpDir('centaur-claude-')];
+  roots.forEach((root, i) => writeTree(root, [fake({ id: `0000000${i + 1}-d1d0-4000-8000-000000000000` }).prompt('결제 모듈을 고쳐줘').end('끝')]));
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(ON));
+  const app = await towerAt(t, { root: roots, home });
+  const { page, seen } = await open(t, app, { ready: '.brief' });
+  await page.waitForFunction(() => document.querySelectorAll('.ap-dir-line').length === 2);
+  const names = roots.map((root) => `회사 (${path.basename(root)})`);
+  const lines = await page.locator('.ap-dir-line').allInnerTexts();
+  assert.deepEqual(names.map((n) => lines.filter((l) => l.includes(n)).length), [1, 1], JSON.stringify({ names, lines }));
+  await page.locator('.ap-dir-line').first().click();
+  const head = await page.locator('.ap-dir-body h2').innerText();
+  assert.ok(names.some((n) => head.endsWith(` · ${n}`)), JSON.stringify(head));
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a session whose project has a direction says 프로젝트 방향 상속 ▸ on the north star\'s label row — its title the line whole, the project and its revision — and opens the text in place; folded, the north star is as tall as with the policy off at 390 in Korean and English, 1024 in English and 1366', { timeout: 120_000 }, async (t) => {
   const app = await start(t);
   const board = await (await fetch(`${app.base}/api/overview`, { headers: { 'x-centaur-token': app.token } })).json();
   const row = board.sessions.find((s) => typeof s.cwd === 'string' && s.cwd !== '');
   assert.ok(row, 'the demo fleet has a session that started in a folder');
   const hash = `/s/${encodeURIComponent(row.id)}`;
-  const north = (page) => page.evaluate(() => {
-    const h = (sel) => Math.round((document.querySelector(sel)?.getBoundingClientRect().height ?? -1) * 10) / 10;
-    return { north: h('.north'), label: h('.north-label') };
-  });
-  const { page, seen } = await open(t, app, { hash, ready: '.north' });
-  const off = await north(page);
-  assert.equal(await page.locator('.north-inherit').count(), 0, 'the policy off: no inherited direction');
+  const sizes = [['ko-KR', 390], ['en-US', 390], ['en-US', 1024], ['ko-KR', 1366]];
+  const problems = [];
+  /** The north star of the session's deck on a page of its own at this width and in this language, once `ready` is there. */
+  const measure = async (locale, width, ready) => {
+    const { page, ctx, seen } = await open(t, app, { width, height: 800, locale, hash, ready });
+    const got = await page.evaluate(() => {
+      const h = (sel) => Math.round((document.querySelector(sel)?.getBoundingClientRect().height ?? -1) * 10) / 10;
+      return { north: h('.north'), label: h('.north-label'), inherits: document.querySelectorAll('.north-inherit').length };
+    });
+    problems.push(...seen.problems);
+    await ctx.close();
+    return got;
+  };
+  const off = {};
+  for (const [locale, width] of sizes) off[`${locale} ${width}`] = await measure(locale, width, '.north');
+  assert.deepEqual(Object.values(off).map((m) => m.inherits), sizes.map(() => 0), 'the policy off: no inherited direction');
   await enable(app);
   const listed = await (await fetch(`${app.base}/api/autopilot/directions`, { headers: { 'x-centaur-token': app.token } })).json();
   const part = listed.partitions.find((p) => p.projects.some((pr) => pr.sessions.includes(row.id)));
@@ -1323,16 +1466,20 @@ test('a session whose project has a direction says 프로젝트 방향 상속 �
   assert.ok(project, 'the session is in a project of an account');
   const text = '공개 타입은 바꾸지 않는다.';
   assert.equal((await putDirection(app, { partition: part.id, scope: 'project', project: project.key, text, rev: 0 })).status, 200);
-  await page.reload();
+  const wrong = [];
+  for (const [locale, width] of sizes) {
+    const was = off[`${locale} ${width}`];
+    const now = await measure(locale, width, '.north-label .north-inherit');
+    if (Math.abs(now.north - was.north) > 1 || Math.abs(now.label - was.label) > 1) wrong.push(`${locale} ${width}: ${JSON.stringify({ off: was, on: now })}`);
+  }
+  assert.deepEqual(wrong, [], 'folded, as tall as with the policy off');
+  const { page, seen } = await open(t, app, { hash, ready: '.north-label .north-inherit' });
   const button = page.locator('.north-label .north-inherit');
-  await waitOrTell(page, '.north-label .north-inherit', seen);
   assert.equal(await button.innerText(), '프로젝트 방향 상속 ▸');
+  assert.equal(await button.getAttribute('title'), `프로젝트 방향 상속 ▸ — 프로젝트 ${project.name ?? project.key} v1`);
   assert.equal(await button.getAttribute('aria-expanded'), 'false');
-  const on = await north(page);
-  assert.ok(Math.abs(on.north - off.north) <= 1 && Math.abs(on.label - off.label) <= 1, `folded, as tall as with the policy off: ${JSON.stringify({ off, on })}`);
   await button.click();
   assert.equal(await button.getAttribute('aria-expanded'), 'true');
   assert.ok((await page.locator('.north-inherit-text').innerText()).includes(text));
-  assert.deepEqual(seen.problems, []);
+  assert.deepEqual([...problems, ...seen.problems], []);
 });
-

@@ -498,12 +498,15 @@ function Clock({ deadline, requestedAt, kind = 'gate', headless = false }) {
  * when it is shown. A press counts from where it begins: one that began before the buttons were ready decides nothing,
  * however late it is let go, and a key held down from elsewhere never began here. Not ready is said with aria-disabled,
  * never the disabled attribute, which would drop the keyboard's focus. Only decisions take guard(): choosing an option is
- * not a decision and waits for nothing.
+ * not a decision and waits for nothing. The page's other confirmations keep the same rule (web/js/pilot.js DirectionHold),
+ * each saying where its buttons are (`at`).
  * @param {{current:Element|null}} card the card's element
+ * @param {{at?:(card:Element) => number[]|null}} [o] where the buttons are, as numbers that change when they move; none
+ *   while there are none. The band's cards by default (controlsAt)
  * @returns {{ready:boolean, hold:()=>void, guard:(can:boolean)=>object, take:()=>boolean}} take: whether the press ending
  *   now may decide — called once by the click it ends, it lets the press go either way
  */
-export function useSettle(card) {
+export function useSettle(card, { at: placeOf = controlsAt } = {}) {
   const [ready, setReady] = useState(false);     // how the buttons look; readyAt is what they go by
   const place = useRef(null);                    // where the buttons were when last looked at
   const readyAt = useRef(Infinity);
@@ -526,7 +529,7 @@ export function useSettle(card) {
   };
   // After every drawing — the band draws its cards again whenever it was laid out anew — look where the buttons are.
   useLayoutEffect(() => {
-    const at = card.current ? controlsAt(card.current) : null;
+    const at = card.current ? placeOf(card.current) : null;
     const before = place.current;
     place.current = at;
     if (at && (!before || moved(before, at))) hold();
