@@ -2,6 +2,9 @@
 // account, kind and time only (rule 7). It calls no model.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { EventEmitter } from 'node:events';
 import { T0 } from '../helpers.js';
 import { DEFAULT_CONFIG } from '../../src/store/state.js';
@@ -9,7 +12,10 @@ import { createLoop, viewOf, LOOP_MS, REMAKE_MS, SEEN_KEYS } from '../../src/pil
 
 const ON = { ...DEFAULT_CONFIG, pilot: { enabled: true } };
 const row = (id, state, since = T0) => ({ id, partition: 'p1', title: '제목', status: { state, reason: state === 'your_turn' ? 'turn_done' : 'busy', since }, attention: [], rateLimit: null });
-/** A loop over a fake index, desk and autopilot desk. `conf.policy` is what the policy reads: an Error is one that cannot be read. */
+/**
+ * A loop over a fake index, desk and autopilot desk. `conf.policy` is what the policy reads: an Error is one that cannot
+ * be read. What the loop logs is in `logged`, one array of arguments per line.
+ */
 function rig({ policy = ON, ...more } = {}) {
   const index = Object.assign(new EventEmitter(), { rows: [row('s1', 'working')], made: 0 });
   index.overview = () => { index.made += 1; return { sessions: index.rows, approvals: [] }; };
@@ -19,9 +25,10 @@ function rig({ policy = ON, ...more } = {}) {
   const clock = { t: T0 };
   const conf = { policy, reads: 0 };
   const read = () => { conf.reads += 1; if (conf.policy instanceof Error) throw conf.policy; return conf.policy; };
-  const loop = createLoop({ index, desk, pilot, policy: read, clock: () => clock.t, ...more });
+  const logged = [];
+  const loop = createLoop({ index, desk, pilot, policy: read, clock: () => clock.t, log: (...args) => logged.push(args), ...more });
   const step = (ms, change = false) => { clock.t += ms; if (change) index.emit('change', ['s1']); return loop.tick(); };
-  return { index, desk, counted, conf, loop, step };
+  return { index, desk, pilot, counted, logged, conf, loop, step };
 }
 const until = async (ok) => { for (let i = 0; i < 100 && !ok(); i += 1) await new Promise((r) => setTimeout(r, 10)); };
 
@@ -53,7 +60,7 @@ test('loop: a hold is counted with the guard that held it — its why, never its
   assert.deepEqual(r.counted, [['p1', 'held', T0 + 1000, 'question']]);
 });
 
-test('loop: the overview is made again only after a change or every remakeMs', () => {
+test('loop: the overview is made again only after a change, every remakeMs, or when the clock went back', () => {
   const r = rig();
   r.step(0); r.step(1000); r.step(1000);
   assert.equal(r.index.made, 1);
@@ -61,6 +68,8 @@ test('loop: the overview is made again only after a change or every remakeMs', (
   assert.equal(r.index.made, 2);
   r.step(REMAKE_MS);
   assert.equal(r.index.made, 3);
+  r.step(-1000);
+  assert.equal(r.index.made, 4);
 });
 
 test('loop: a point is counted once by its dedup key, however often the look flips back and forth', () => {
@@ -150,4 +159,111 @@ test('loop: a look that fails is not the end of the watch — the timer goes on,
   r.loop.start();
   await until(() => r.counted.length > 0);
   assert.deepEqual([failed, r.counted], [1, [['p1', 'turn_back', T0, null]]]);
+});
+
+test('loop: a look that keeps failing is said once — one line, the error\'s message and nothing of a session — and said again only after a look that went well', () => {
+  const r = rig();
+  r.step(0);
+  const overview = r.index.overview;
+  let broken = true;
+  r.index.overview = () => { if (broken) throw new Error('the index is half read'); return overview(); };
+  for (let i = 0; i < 3; i += 1) assert.deepEqual(r.step(1000, true), []);
+  assert.equal(r.logged.length, 1);
+  assert.match(r.logged[0][0], /^\[centaur\] .*watch/);
+  assert.deepEqual(r.logged[0].slice(1), ['the index is half read']);
+  assert.doesNotMatch(JSON.stringify(r.logged), /s1|제목/);
+  broken = false;
+  r.step(1000, true);
+  broken = true;
+  r.step(1000, true); r.step(1000, true);
+  assert.deepEqual(r.logged.map((l) => l.slice(1)), [['the index is half read'], ['the index is half read']]);
+});
+
+test('loop: a point whose count fails costs the others nothing — the rest of the look is counted, the failed one is not taken as counted and counts when it comes again, and the failure is said once', () => {
+  const r = rig();
+  const both = (state, since) => [row('a', state, since), row('b', state, since)];
+  r.index.rows = both('working', T0);
+  r.step(0);
+  const countPoint = r.pilot.countPoint;
+  let fails = 1;
+  r.pilot.countPoint = (...args) => { if (fails > 0) { fails -= 1; throw new Error('points.json could not be written'); } return countPoint(...args); };
+  r.index.rows = both('your_turn', T0 + 1);
+  assert.deepEqual(r.step(1000, true).map((p) => p.sessionId), ['b']);
+  r.index.rows = both('working', T0 + 1); r.step(1000, true);
+  r.index.rows = both('your_turn', T0 + 1);
+  assert.deepEqual(r.step(1000, true).map((p) => p.sessionId), ['a']);
+  assert.deepEqual([r.counted.map((c) => c[1]), r.logged.map((l) => l.slice(1))], [['turn_back', 'turn_back'], [['points.json could not be written']]]);
+});
+
+test('loop: a listener that throws stops no count — every point of the look is counted, and the other listeners hear each', () => {
+  const r = rig();
+  r.index.rows = [row('a', 'working'), row('b', 'working')];
+  r.step(0);
+  const heard = [];
+  r.loop.on('point', () => { throw new Error('a listener\'s own trouble'); });
+  r.loop.on('point', (p) => heard.push(p.sessionId));
+  r.index.rows = [row('a', 'your_turn', T0 + 1), row('b', 'your_turn', T0 + 1)];
+  assert.deepEqual(r.step(1000, true).map((p) => p.sessionId), ['a', 'b']);
+  assert.deepEqual([r.counted.length, heard], [2, ['a', 'b']]);
+});
+
+test('loop: a session that keeps flapping stays remembered however many newer points pass — a repeat makes its key the newest, so it is counted once', () => {
+  const others = Array.from({ length: SEEN_KEYS + 10 }, (_, i) => `o${i}`);
+  const r = rig();
+  const look = (s1, done) => [row('s1', s1, T0 + 1), ...others.map((id, i) => row(id, i < done ? 'your_turn' : 'working', T0 + 2))];
+  let s1 = 0;
+  let rest = 0;
+  const step = (state, done) => {
+    r.index.rows = look(state, done);
+    for (const p of r.step(1000, true)) { if (p.sessionId === 's1') s1 += 1; else rest += 1; }
+  };
+  step('working', 0);
+  // s1 hands its turn back and takes it again at every other look, while the others hand theirs back 100 at a time.
+  for (let k = 0, done = 0; done < others.length; k += 1) {
+    step(k % 2 ? 'working' : 'your_turn', done);
+    if (k % 2) done = Math.min(others.length, done + 100);
+  }
+  step('your_turn', others.length); step('working', others.length); step('your_turn', others.length);
+  assert.deepEqual([s1, rest], [1, others.length]);
+});
+
+test('loop: it remembers the last SEEN_KEYS points it counted — the one before them is forgotten and counts again, the oldest it remembers does not', () => {
+  const ids = Array.from({ length: SEEN_KEYS + 1 }, (_, i) => `s${i}`);
+  const r = rig();
+  r.index.rows = ids.map((id) => row(id, 'working', T0 + 1));
+  r.step(0);
+  r.index.rows = ids.map((id) => row(id, 'your_turn', T0 + 1));
+  assert.equal(r.step(1000, true).length, SEEN_KEYS + 1);
+  r.index.rows = ids.map((id) => row(id, 'working', T0 + 1));
+  r.step(1000, true);
+  // s1, the oldest still remembered, comes back first; then s0, the one forgotten.
+  r.index.rows = [row('s1', 'your_turn', T0 + 1), row('s0', 'your_turn', T0 + 1), ...ids.slice(2).map((id) => row(id, 'working', T0 + 1))];
+  assert.deepEqual(r.step(1000, true).map((p) => p.sessionId), ['s0']);
+});
+
+// What a module loads, as the raw source text says it: every `from` or `import` not right after an ASCII letter or digit,
+// `_`, `$` or `.`, then white space or none, then a quote (as test/unit/r9-export.test.js reads the core), or `import`
+// then `(` then a quote — a load at run time, or a JSDoc type, of what the quotes hold. An `import(` of anything else is a
+// load nobody can read here, and refused. A comment or a string that reads like a load counts as one.
+const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'src');
+const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : e.name.endsWith('.js') ? [path.join(dir, e.name)] : []));
+function loadsOf(file) {
+  const src = fs.readFileSync(file, 'utf8');
+  const named = [...src.matchAll(/(?<![\w$.])(?:from|import)\s*(?:\(\s*)?['"]([^'"]+)['"]/g)].map(([, from]) => from);
+  return [
+    ...named.map((from) => (/^\.{1,2}\//.test(from) ? path.resolve(path.dirname(file), from) : from)),
+    ...(/(?<![\w$.])import\s*\((?!\s*['"])/.test(src) ? ['import() of what no quote says'] : []),
+  ];
+}
+const inside = (target, dir) => target.startsWith(path.join(SRC, dir) + path.sep);
+
+test('loop: src/pilot loads only src/core and src/store — never src/server, src/cli or anything else — and no route loads src/pilot', () => {
+  const pilot = walk(path.join(SRC, 'pilot'));
+  assert.ok(pilot.some((f) => f.endsWith(path.join('pilot', 'loop.js'))), 'the scan reaches src/pilot/loop.js');
+  const stray = pilot.flatMap((file) => loadsOf(file).filter((t) => !inside(t, 'core') && !inside(t, 'store')).map((t) => `${path.relative(SRC, file)} loads ${path.isAbsolute(t) ? path.relative(SRC, t) : t}`));
+  assert.deepEqual(stray, []);
+  const server = walk(path.join(SRC, 'server'));
+  assert.ok(server.some((f) => f.endsWith(path.join('routes', 'pilot.js'))), 'the scan reaches src/server/routes/pilot.js');
+  const into = server.flatMap((file) => loadsOf(file).filter((t) => inside(t, 'pilot')).map((t) => `${path.relative(SRC, file)} loads ${path.relative(SRC, t)}`));
+  assert.deepEqual(into, []);
 });

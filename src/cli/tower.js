@@ -474,8 +474,9 @@ export async function runTower(opts = {}) {
     // nothing of what they were about. Made always, for the policy changes while the tower runs; while the autopilot is
     // off a beat is one look at the policy as the index holds it — a stat, the file read again only when it changed —
     // and nothing more. Made here and handed over with the desk and journals: no route imports src/pilot. It hears the
-    // index from now on and looks once the index runs; stop() stops it, a start stopped half-way included.
-    loop = createLoop({ index, desk, pilot: pilot.desk, policy: () => index.wakePolicy(), ...(opts.loopMs ? { everyMs: opts.loopMs } : {}), ...(opts.loopRemakeMs !== undefined ? { remakeMs: opts.loopRemakeMs } : {}) });
+    // index from now on and looks once the index runs; stop() stops it, a start stopped half-way included. A look that
+    // fails is said in this tower's log, once until it looks well again.
+    loop = createLoop({ index, desk, pilot: pilot.desk, policy: () => index.wakePolicy(), log, ...(opts.loopMs ? { everyMs: opts.loopMs } : {}), ...(opts.loopRemakeMs !== undefined ? { remakeMs: opts.loopRemakeMs } : {}) });
     pilot.loop = loop;
     tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler, pilot });
     // What the autopilot has to tell of this run — two config folders whose account ids met (neither is an account), a

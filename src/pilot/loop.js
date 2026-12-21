@@ -5,6 +5,11 @@
 // time and, for a hold, the guard that held it (S38). No session id and no text is counted (rule 7). It calls no model
 // and puts nothing into a session: it looks, removes repeats and counts.
 //
+// A look that fails, or a point whose count fails, is said in the tower's log — the first of a run of failures, one line
+// with the error's message and nothing of a session — so a watch that stopped counting is not taken for a quiet week.
+// It is said again only after a look that went well. A point whose count failed is not taken as counted; the others of
+// its look are counted all the same.
+//
 // The tower makes it always and it reads the policy at every beat, for the policy changes while the tower runs: made
 // only while the autopilot is on, it would count nothing turned on until the tower started again. While the autopilot
 // does not stand that read is all a beat does — no overview is made, and the look before is forgotten, so turning it on
@@ -19,7 +24,10 @@ import { viewRowOf, pointsOf } from '../core/pilot/triggers.js';
 export const LOOP_MS = 1000;
 /** How long a look keeps the overview it made, without a change the index told: then it is made again. */
 export const REMAKE_MS = 5000;
-/** How many points counted last the watch remembers by their dedupKey, so that none of them is counted again. */
+/**
+ * How many points the watch remembers by their dedupKey, so that none of them is counted again: the points counted
+ * last, a point raised again being as new as one counted now — a session that keeps flapping stays remembered.
+ */
 export const SEEN_KEYS = 1024;
 
 /**
@@ -48,30 +56,45 @@ export function viewOf({ overview, desk, partitions, stamps, at }) {
 
 /**
  * The watch, made once for the tower's run. It hears the index's 'change' from the moment it is made.
- * @param {{index:import('node:events').EventEmitter & {overview:() => object}, desk:object,
- *   pilot:{partitions:() => {id:string}[], directionStamps:() => Record<string, number>, countPoint:(id:string, kind:string, at:number, why?:string|null) => void},
- *   policy:() => object|null, clock?:() => number, everyMs?:number, remakeMs?:number}} o
- *   index: the tower's index (src/store/index.js); desk: its desk (src/store/desk.js); pilot: the autopilot's desk
- *   (src/store/pilotdesk.js), which counts; policy: the policy in force, read at every beat (one that throws is off)
+ * @param {{index:{overview:() => object, on:(event:string, fn:Function) => void, off:(event:string, fn:Function) => void},
+ *   desk:object, pilot:{partitions:() => {id:string}[], directionStamps:() => Record<string, number>,
+ *   countPoint:(id:string, kind:string, at:number, why?:string|null) => void}, policy:() => object|null,
+ *   clock?:() => number, everyMs?:number, remakeMs?:number, log?:(...parts:any[]) => void}} o
+ *   index: the tower's index (src/store/index.js), whose 'change' it hears; desk: its desk (src/store/desk.js); pilot:
+ *   the autopilot's desk (src/store/pilotdesk.js), which counts; policy: the policy in force, read at every beat (one
+ *   that throws is off); log: where the first failure of a run is said (the tower's log)
  * @returns {{start:() => void, stop:() => void, tick:() => import('../core/pilot/triggers.js').Point[],
  *   on:(event:'point', fn:(point:import('../core/pilot/triggers.js').Point) => void) => () => void,
  *   view:() => import('../core/pilot/triggers.js').View|null}}
  *   start: looks every everyMs on a timer that holds no process open; stop: ends the timer and the hearing of the index,
- *   and may be called before start or again. tick: one look, the points it counted. on('point'): hears each point counted,
- *   whole (its session too), and gives back what stops it. view: the last look, null while the autopilot does not stand.
+ *   and may be called before start or again. tick: one look, the points it counted; it never throws — a failure is
+ *   logged. on('point'): hears each point counted, whole (its session too), and gives back what stops it; a listener
+ *   that throws stops no count. view: the last look, null while the autopilot does not stand.
  */
-export function createLoop({ index, desk, pilot, policy, clock = Date.now, everyMs = LOOP_MS, remakeMs = REMAKE_MS }) {
+export function createLoop({ index, desk, pilot, policy, clock = Date.now, everyMs = LOOP_MS, remakeMs = REMAKE_MS, log = () => {} }) {
   let prev = null;                // the last look
   let made = null;                // the overview it was made of
   let madeAt = -Infinity;
   let changed = true;
   let timer = null;
   let hearing = false;
-  const seen = new Set();         // the dedupKeys of the points counted last, oldest first
+  const seen = new Set();         // the dedupKeys remembered, the least recent first
   const listeners = new Set();
+  let failing = false;            // a failure was said, and no look has gone well since
   const onChange = () => { changed = true; };
   const hear = () => { if (!hearing) { index.on('change', onChange); hearing = true; } };
   hear();
+  /** Says the first failure of a run in the log: one line, the error's message (never a session or a text, rule 7). */
+  const failed = (err) => {
+    if (!failing) log('[centaur] the autopilot\'s watch failed — decision points are not counted until it looks again without failing:', err?.message ?? String(err));
+    failing = true;
+  };
+  /** Remembers a key as the most recent, the least recent forgotten past SEEN_KEYS. */
+  const remember = (key) => {
+    seen.delete(key);
+    seen.add(key);
+    if (seen.size > SEEN_KEYS) seen.delete(seen.values().next().value);
+  };
 
   function tick() {
     let config = null;
@@ -81,29 +104,42 @@ export function createLoop({ index, desk, pilot, policy, clock = Date.now, every
       made = null;
       return [];
     }
-    const now = clock();
-    if (made === null || changed || now - madeAt >= remakeMs || now < madeAt) {
-      made = index.overview();
-      madeAt = now;
-      changed = false;
+    let next;
+    let points;
+    try {
+      const now = clock();
+      if (made === null || changed || now - madeAt >= remakeMs || now < madeAt) {
+        made = index.overview();
+        madeAt = now;
+        changed = false;
+      }
+      next = viewOf({ overview: made, desk, partitions: pilot.partitions().map((p) => p.id), stamps: pilot.directionStamps(), at: now });
+      points = prev === null ? [] : pointsOf(prev, next);
+    } catch (err) {
+      failed(err);                // the look before stays: the next beat looks again from it
+      return [];
     }
-    const next = viewOf({ overview: made, desk, partitions: pilot.partitions().map((p) => p.id), stamps: pilot.directionStamps(), at: now });
-    const before = prev;
     prev = next;
-    if (before === null) return [];
     const counted = [];
-    for (const point of pointsOf(before, next)) {
-      if (seen.has(point.dedupKey)) continue;
-      seen.add(point.dedupKey);
-      if (seen.size > SEEN_KEYS) seen.delete(seen.values().next().value);
+    let well = true;
+    for (const point of points) {
+      if (seen.has(point.dedupKey)) { remember(point.dedupKey); continue; }
       // The guard that held a hold is the later look's: the hold whose id and time the point refers to.
       const why = point.kind === 'held' ? (next.held.find((h) => `${h.id}:${h.at}` === point.ref)?.why ?? null) : null;
-      pilot.countPoint(point.partition, point.kind, point.at, why);
+      try {
+        pilot.countPoint(point.partition, point.kind, point.at, why);
+      } catch (err) {
+        well = false;
+        failed(err);              // not taken as counted: raised again, it counts
+        continue;
+      }
+      remember(point.dedupKey);
       counted.push(point);
       for (const fn of [...listeners]) {
         try { fn(point); } catch { /* a listener's failure is its own: the count stands */ }
       }
     }
+    if (well) failing = false;
     return counted;
   }
 
@@ -111,7 +147,8 @@ export function createLoop({ index, desk, pilot, policy, clock = Date.now, every
     start() {
       hear();
       if (timer) return;
-      // A look that fails is looked at again at the next beat: the watch never takes the tower down.
+      // tick() logs its own failures and never throws; this guard is for the log itself: the watch never takes the
+      // tower down.
       timer = setInterval(() => { try { tick(); } catch { /* the next beat looks again */ } }, everyMs);
       timer.unref?.();
     },

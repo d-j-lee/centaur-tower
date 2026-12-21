@@ -679,3 +679,10 @@ test('tower: once stopped, the watch looks no more — a turn that comes back af
   await new Promise((done) => setTimeout(done, 200));
   assert.deepEqual([looks.n - before, counted.n], [0, 0]);
 });
+
+test('tower: a look of the watch that fails is said once in the tower\'s log, with the error\'s message', async (t) => {
+  const b = await tower(t, { policy: ON, heartbeatMs: 600_000, glanceMs: 600_000, loopMs: 3_600_000 });
+  b.app.index.overview = () => { throw new Error('the index is half read'); };
+  assert.deepEqual([b.app.pilot.loop.tick(), b.app.pilot.loop.tick()], [[], []]);
+  assert.equal(b.logged.filter((l) => l.includes('the index is half read')).length, 1, b.logged.join('\n'));
+});
