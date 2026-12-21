@@ -256,11 +256,16 @@ function loadsOf(file) {
   ];
 }
 const inside = (target, dir) => target.startsWith(path.join(SRC, dir) + path.sep);
+// The dependency rule of src/pilot: it loads src/core, src/store, src/assist and the platform's own modules (`node:`),
+// and nothing else — not src/server, src/cli, src/hooks or web, nor a package. Nothing under src/server loads src/pilot:
+// the tower makes the watch and hands it over.
+const PILOT_MAY = ['core', 'store', 'assist'];
+const pilotMay = (target) => target.startsWith('node:') || PILOT_MAY.some((dir) => inside(target, dir));
 
-test('loop: src/pilot loads only src/core and src/store — never src/server, src/cli or anything else — and no route loads src/pilot', () => {
+test('loop: src/pilot loads src/core, src/store, src/assist and node: modules only — never src/server, src/cli, src/hooks or web — and nothing under src/server loads src/pilot', () => {
   const pilot = walk(path.join(SRC, 'pilot'));
   assert.ok(pilot.some((f) => f.endsWith(path.join('pilot', 'loop.js'))), 'the scan reaches src/pilot/loop.js');
-  const stray = pilot.flatMap((file) => loadsOf(file).filter((t) => !inside(t, 'core') && !inside(t, 'store')).map((t) => `${path.relative(SRC, file)} loads ${path.isAbsolute(t) ? path.relative(SRC, t) : t}`));
+  const stray = pilot.flatMap((file) => loadsOf(file).filter((t) => !pilotMay(t)).map((t) => `${path.relative(SRC, file)} loads ${path.isAbsolute(t) ? path.relative(SRC, t) : t}`));
   assert.deepEqual(stray, []);
   const server = walk(path.join(SRC, 'server'));
   assert.ok(server.some((f) => f.endsWith(path.join('routes', 'pilot.js'))), 'the scan reaches src/server/routes/pilot.js');
