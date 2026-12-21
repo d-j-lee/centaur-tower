@@ -139,19 +139,31 @@ export function decisionLine(line, sessions = []) {
   };
 }
 
+/** A line's place in its journal as the tower names it ('c<first seq>:<i>' in the current file, '<n>:<i>' in a file moved aside), read back. */
+const placeOf = (place) => {
+  const m = typeof place === 'string' ? /^(c?-?\d+):(\d+)$/.exec(place) : null;
+  return m ? { file: m[1], index: Number(m[2]) } : null;
+};
+/** Whether the line at place `a` comes right after the one at `b` in the same file. */
+const rightAfter = (a, b) => { const x = placeOf(a); const y = placeOf(b); return !!x && !!y && x.file === y.file && x.index === y.index + 1; };
+
 /**
  * A newest page of an account's journal read again, onto what was shown: the pages read further back with [더 보기] stay
- * below it where it reaches them — by seq, no line twice and none missing —, and so do where they end and where they go
- * on from (next). Past a gap
- * (more new lines than a page holds), for another account, or where the journal fits the page, the newest page alone.
- * The band is the newest page's.
- * @param {{partition:string, lines:object[], more:boolean}|null} shown @param {{partition:string, lines:object[], more:boolean}} page
+ * below it where it reaches them — by where each line is in the journal (its place), not its seq, so no line twice and
+ * none missing —, and so do where they end and where they go on from (next). Past a gap (more new lines than a page
+ * holds), for another account, where the journal fits the page, or where the chain's break moved since what was shown
+ * was read (brokenPlace: their marks may no longer hold), the newest page alone. The band is the newest page's.
+ * @param {{partition:string, lines:object[], more:boolean, brokenPlace?:string|null}|null} shown
+ * @param {{partition:string, lines:object[], more:boolean, brokenPlace?:string|null}} page
  */
 export function newestOnto(shown, page) {
   if (!shown || shown.partition !== page?.partition || !page.more || !page.lines?.length || !shown.lines?.length) return page;
-  const oldest = page.lines.at(-1).seq;
-  if (!(oldest <= shown.lines[0].seq + 1)) return page;
-  return { ...page, lines: [...page.lines, ...shown.lines.filter((l) => l.seq < oldest)], more: shown.more, next: shown.next ?? null };
+  if ((shown.brokenPlace ?? null) !== (page.brokenPlace ?? null)) return page;
+  const top = shown.lines[0].place;
+  const at = typeof top === 'string' ? page.lines.findIndex((l) => l.place === top) : -1;
+  if (at !== -1) return { ...page, lines: [...page.lines.slice(0, at), ...shown.lines], more: shown.more, next: shown.next ?? null };
+  if (!rightAfter(page.lines.at(-1).place, top)) return page;
+  return { ...page, lines: [...page.lines, ...shown.lines], more: shown.more, next: shown.next ?? null };
 }
 
 /**
@@ -179,38 +191,41 @@ export function emptyNote(lines, rows) {
 
 /**
  * A page read further back from `after`, onto what was shown — only while `after` is still where what was shown goes
- * on from (nextBefore), of the same account: otherwise what was shown, as it is. The band stays the newest page's; the
- * page's `next` is where the one after it goes on from.
- * @param {{partition:string, lines:object[], more:boolean, next?:number|null}|null} shown
- * @param {{partition:string, lines:object[], more:boolean, next?:number|null}} page
- * @param {number} after
+ * on from (nextBefore), of the same account, read under the same break of its chain (brokenPlace): otherwise what was
+ * shown, as it is. The band stays the newest page's; the page's `next` is where the one after it goes on from.
+ * @param {{partition:string, lines:object[], more:boolean, next?:string|null, brokenPlace?:string|null}|null} shown
+ * @param {{partition:string, lines:object[], more:boolean, next?:string|null, brokenPlace?:string|null}} page
+ * @param {string} after
  */
 export function olderOnto(shown, page, after) {
   if (!shown || shown.partition !== page?.partition || nextBefore(shown) !== after) return shown;
+  if ((shown.brokenPlace ?? null) !== (page.brokenPlace ?? null)) return shown;
   return { ...shown, lines: [...shown.lines, ...page.lines], more: page.more, next: page.next ?? null };
 }
 
 /**
- * The `before` [더 보기] asks with: where the tower said the next page goes on from (`next` — below the files moved
- * aside it read, where a page that reads only a few of them brought few lines or none), else the oldest line shown.
- * @param {{lines?:object[], next?:number|null}|null} shown @returns {number|null}
+ * The `before` [더 보기] asks with: where the tower said the next page goes on from (`next`, a place in the journal —
+ * below the files moved aside it read, where a page that reads only a few of them brought few lines or none), else the
+ * place of the oldest line shown. Never a seq: a line out of seq order would skip lines or show them twice.
+ * @param {{lines?:object[], next?:string|null}|null} shown @returns {string|null}
  */
 export function nextBefore(shown) {
-  if (Number.isInteger(shown?.next)) return shown.next;
-  const seq = shown?.lines?.at(-1)?.seq;
-  return Number.isInteger(seq) ? seq : null;
+  if (typeof shown?.next === 'string') return shown.next;
+  const place = shown?.lines?.at(-1)?.place;
+  return typeof place === 'string' ? place : null;
 }
 
 /**
- * Whether the chain does not vouch for a line (D113): one at or after where its account's journal broke (the health's
- * brokenAt) — a line after a break, or one of the lines the tower found it did not write; a journal that could not be
- * read broke at 0, every line of it —, and wherever the break is, or with none, one whose seq is below where its file
- * starts (the tower marks it `below`) or below 1, where no journal starts.
- * @param {{seq?:number, below?:boolean}} line @param {{brokenAt?:number|null}|null} part @returns {boolean}
+ * Whether the chain does not vouch for a line (D113), by where the line is in its journal and never by the seq it
+ * carries: one the tower marks `after` — at or after the place its chain broke (a line after a break, one the tower
+ * found it did not write, a line after one that was put in, the tower's own lines after it; every line of a journal
+ * that could not be read) —, one it marks `below`, whose seq is below where its file starts, and one whose seq is below
+ * 1, where no journal starts.
+ * @param {{seq?:number, below?:boolean, after?:boolean}} line @returns {boolean}
  */
-export function unvouched(line, part) {
+export function unvouched(line) {
   if (!Number.isInteger(line?.seq)) return false;
-  return line.below === true || line.seq < 1 || (Number.isInteger(part?.brokenAt) && line.seq >= part.brokenAt);
+  return line.after === true || line.below === true || line.seq < 1;
 }
 
 /**
@@ -218,7 +233,7 @@ export function unvouched(line, part) {
  * person did not type it, a small mark before the quote says where it came from —; under it its situation, impact and
  * what was seen. A line the chain does not vouch for (unvouched) says so.
  */
-function DecisionLine({ line, sessions, part }) {
+function DecisionLine({ line, sessions }) {
   const said = decisionLine(line, sessions);
   const at = typeof line?.at === 'number' ? line.at : null;
   const today = at !== null && new Date(at).toDateString() === new Date().toDateString();
@@ -234,7 +249,7 @@ function DecisionLine({ line, sessions, part }) {
       <b>${said.action ? t(said.action) : actionText(line?.choice?.action)}</b>
       ${said.text && said.origin && html`<span class="dec-origin">${t(said.origin)}</span>`}
       ${said.text && html`<span class="dec-text" translate=${false} title=${legibleText(said.text)}>'${marked(said.text)}'</span>`}
-      ${unvouched(line, part) && html`<span class="form-error" title=${t('ap.dec.unvouched.why')}>${t('ap.dec.unvouched')}</span>`}
+      ${unvouched(line) && html`<span class="form-error" title=${t('ap.dec.unvouched.why')}>${t('ap.dec.unvouched')}</span>`}
     </div>
     <p class="dec-meta">
       ${situation.length > 0 && html`<span>${t('ap.dec.situation')} ${situation.join(' · ')}</span>`}
@@ -259,8 +274,9 @@ export function Decisions({ status, sessions = [], hours = 24, onRefused = null 
   const [picked, setPicked] = useState(null);
   const part = parts.find((p) => p?.id === picked) ?? parts[0] ?? null;
   const pid = part?.id ?? null;
-  const head = part ? `${part.head8 ?? ''}/${part.brokenAt ?? ''}` : '';
-  const [read, setRead] = useState(null);         // what was read: {partition, lines, more, tally, hours}, hours: the band's
+  // The head, the break and where it is: a line written, or a break found or moved, reads the newest page again.
+  const head = part ? `${part.head8 ?? ''}/${part.brokenAt ?? ''}/${part.brokenPlace ?? ''}` : '';
+  const [read, setRead] = useState(null);         // what was read: {partition, lines, more, next, brokenPlace, tally, hours}, hours: the band's
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [who, setWho] = useState('all');
@@ -286,13 +302,19 @@ export function Decisions({ status, sessions = [], hours = 24, onRefused = null 
   const band = decisionBand(shown?.tally ?? null, shown?.hours);
   const note = emptyNote(lines, rows);
   // Reads on from where what is shown goes on from: the tower's next, else the oldest line shown (nextBefore, olderOnto).
+  // Where the chain's break has moved since what is shown was read, its marks may no longer hold: the newest page is
+  // read again instead, alone.
   const more = async () => {
     const after = nextBefore(shown);
     if (after === null || busy) return;
     setBusy(true);
     try {
       const d = await api.autopilotJournal({ partition: pid, hours, before: after });
-      setRead((r) => olderOnto(r, d, after));
+      if ((d?.brokenPlace ?? null) === (shown.brokenPlace ?? null)) setRead((r) => olderOnto(r, d, after));
+      else {
+        const top = await api.autopilotJournal({ partition: pid, hours });
+        setRead({ ...top, hours });
+      }
       setError('');
     } catch (e) { setError(t('tl.err', { why: explain(e) })); onRefused?.(e); } finally { setBusy(false); }
   };
@@ -306,7 +328,7 @@ export function Decisions({ status, sessions = [], hours = 24, onRefused = null 
       <label>${t('ap.dec.kind')} <select name="dec-kind" value=${act ?? ''} onChange=${(e) => setAction(e.target.value || null)}><option value="">${t('ap.dec.any')}</option>${actions.map((a) => html`<option key=${a} value=${a}>${actionText(a)}</option>`)}</select></label>
     </div>
     ${!shown ? alert || html`<p class="muted">${t('pg.loading')}</p>`
-      : html`${note === null ? html`<ol class="dec-lines">${rows.map((line, i) => html`<${DecisionLine} key=${line?.seq ?? i} line=${line} sessions=${sessions} part=${part} />`)}</ol>` : html`<p class="muted">${t(note)}</p>`}
+      : html`${note === null ? html`<ol class="dec-lines">${rows.map((line, i) => html`<${DecisionLine} key=${line?.place ?? i} line=${line} sessions=${sessions} />`)}</ol>` : html`<p class="muted">${t(note)}</p>`}
         ${alert}
         ${shown.more && html`<p class="dec-tools"><button class="ghost" disabled=${busy} onClick=${more}>${t('ap.dec.more')}</button></p>`}`}
   </div>`;

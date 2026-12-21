@@ -406,30 +406,28 @@ test('page: an account whose journal holds lines the tower did not write says so
   setLang('ko');
 });
 
-test('page: in [결정] a line at or after where the journal broke is marked — the chain does not vouch for it; one before it, or in a journal that holds, is not', async () => {
+test('page: in [결정] a line is marked by where it is in the journal — the tower marks one at or after the place its chain broke (after) or whose seq is below where its file starts (below), and a seq below 1 is marked too — never by its seq against the break\'s', async () => {
   await pageAlarms();
   const { unvouched } = await import('../../web/js/timeline.js');
-  const line = (seq) => ({ seq });
-  assert.deepEqual([4, 5, 6].map((seq) => unvouched(line(seq), { brokenAt: 5 })), [false, true, true]);
-  assert.deepEqual([unvouched(line(1), { brokenAt: 0 }), unvouched(line(3), { brokenAt: null }), unvouched(line(3), null), unvouched({}, { brokenAt: 1 })], [true, false, false, false]);
-  // A line below where its file starts (the store marks it) or below 1, wherever the break is or with none.
-  assert.deepEqual([unvouched({ seq: 3, below: true }, { brokenAt: 9 }), unvouched({ seq: 3, below: true }, null), unvouched({ seq: 0 }, { brokenAt: 1 }), unvouched({ seq: -5 }, null)], [true, true, true, true]);
-  assert.deepEqual([unvouched({ seq: 3, below: false }, { brokenAt: 9 }), unvouched({ seq: 1 }, { brokenAt: 2 })], [false, false]);
+  assert.deepEqual([unvouched({ seq: 3, after: true }), unvouched({ seq: 3, below: true }), unvouched({ seq: 0 }), unvouched({ seq: -5 })], [true, true, true, true]);
+  assert.deepEqual([unvouched({ seq: 3 }), unvouched({ seq: 3, after: false, below: false }), unvouched({}), unvouched({ seq: 'x', after: true })], [false, false, false, false]);
+  assert.deepEqual([unvouched({ seq: 9 }, { brokenAt: 5 }), unvouched({ seq: 1 }, { brokenAt: 0 })], [false, false], 'the seq a break is at marks nothing: a line after it is marked by its place');
 });
 
-test('page: [더 보기] goes on from the seq the tower gave (next) — a page that brought no line still moves on — and the newest page read again keeps the cursor of the pages below it', async () => {
+test('page: [더 보기] goes on from the place the tower gave (next) — a page that brought no line still moves on — and the newest page read again keeps the cursor of the pages below it', async () => {
   await pageAlarms();
   const { olderOnto, newestOnto, nextBefore } = await import('../../web/js/timeline.js');
-  const shown = { partition: 'a', lines: [{ seq: 10 }, { seq: 9 }], more: true, next: 9 };
-  assert.equal(nextBefore(shown), 9);
-  const empty = olderOnto(shown, { partition: 'a', lines: [], more: true, next: 4 }, 9);
-  assert.deepEqual([empty.lines.map((l) => l.seq), empty.more, nextBefore(empty)], [[10, 9], true, 4], 'nothing new, and on from 4 next time');
-  const end = olderOnto(empty, { partition: 'a', lines: [{ seq: 2 }, { seq: 1 }], more: false, next: null }, 4);
+  const shown = { partition: 'a', lines: [{ seq: 10, place: 'c9:1' }, { seq: 9, place: 'c9:0' }], more: true, next: 'c9:0' };
+  assert.equal(nextBefore(shown), 'c9:0');
+  const empty = olderOnto(shown, { partition: 'a', lines: [], more: true, next: '5:0' }, 'c9:0');
+  assert.deepEqual([empty.lines.map((l) => l.seq), empty.more, nextBefore(empty)], [[10, 9], true, '5:0'], 'nothing new, and on from below journal-5 next time');
+  const end = olderOnto(empty, { partition: 'a', lines: [{ seq: 2, place: '1:1' }, { seq: 1, place: '1:0' }], more: false, next: null }, '5:0');
   assert.deepEqual([end.lines.map((l) => l.seq), end.more], [[10, 9, 2, 1], false]);
-  assert.equal(olderOnto(empty, { partition: 'a', lines: [{ seq: 3 }], more: false, next: null }, 9), empty, 'an answer for a cursor no longer the one shown is not taken');
-  assert.equal(nextBefore({ partition: 'a', lines: [{ seq: 5 }], more: true }), 5, 'with no cursor given, the oldest line shown');
-  const merged = newestOnto(empty, { partition: 'a', lines: [{ seq: 11 }, { seq: 10 }], more: true, next: 10 });
-  assert.deepEqual([merged.lines.map((l) => l.seq), merged.more, nextBefore(merged)], [[11, 10, 9], true, 4]);
+  assert.equal(olderOnto(empty, { partition: 'a', lines: [{ seq: 3, place: '3:0' }], more: false, next: null }, 'c9:0'), empty, 'an answer for a cursor no longer the one shown is not taken');
+  assert.equal(nextBefore({ partition: 'a', lines: [{ seq: 5, place: '5:0' }], more: true }), '5:0', 'with no cursor given, the place of the oldest line shown');
+  assert.equal(nextBefore({ partition: 'a', lines: [{ seq: 5 }], more: true, next: 4 }), null, 'a seq is no place');
+  const merged = newestOnto(empty, { partition: 'a', lines: [{ seq: 11, place: 'c9:2' }, { seq: 10, place: 'c9:1' }], more: true, next: 'c9:1' });
+  assert.deepEqual([merged.lines.map((l) => l.seq), merged.more, nextBefore(merged)], [[11, 10, 9], true, '5:0']);
 });
 
 test('page: for every kind of break the alarm the stream brings and the banner the health draws are the same break — line, why and file — so closing one closes the other and both say the same words (D113)', async (t) => {

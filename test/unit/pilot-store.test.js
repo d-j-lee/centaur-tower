@@ -732,7 +732,9 @@ test('openPilot: a line carrying a seq lower than where its file starts, put in 
   await low.o.checkMoved();
   assert.deepEqual(breaks(low), [2, 'outside', null], 'appended');
   assert.deepEqual(low.told, [{ partition: low.id, line: 2, why: 'outside' }, { partition: low.id, line: 11, why: 'seq' }]);
-  assert.deepEqual(vouched(low), ['1:deny'], 'appended: nothing from 2 on, the line put in among it');
+  // By place: the current file changed while off, none of its lines; the files moved aside, in their place, all of theirs.
+  const moved = (from) => Array.from({ length: from }, (_, i) => `${from - i}:deny`);
+  assert.deepEqual(vouched(low), moved(8), 'appended: none of the current file, the line put in among it');
   // Rewritten in place (the same inode, larger): its first line kept, then lines of seq 2 and 3, then the rest.
   const kept = offThenOn(t, {
     prepare: rolledPrep,
@@ -742,7 +744,7 @@ test('openPilot: a line carrying a seq lower than where its file starts, put in 
     },
   });
   await kept.o.checkMoved();
-  assert.deepEqual([breaks(kept), vouched(kept)], [[2, 'outside', null], ['1:deny']], 'rewritten, its first line kept');
+  assert.deepEqual([breaks(kept), vouched(kept)], [[2, 'outside', null], moved(8)], 'rewritten, its first line kept');
   // No file moved aside: a line of seq 0 appended — the break at 1, and the line below it is not vouched for either.
   let tail = null;
   const zero = offThenOn(t, {
@@ -758,7 +760,7 @@ test('openPilot: a line carrying a seq lower than where its file starts, put in 
   await unread.o.checkMoved();
   assert.deepEqual(breaks(unread), [2, 'unreadable', 'journal-5.jsonl'], 'unreadable at the opening');
   assert.deepEqual(unread.told, [{ partition: unread.id, line: 2, why: 'unreadable', file: 'journal-5.jsonl' }]);
-  assert.deepEqual(vouched(unread), ['1:deny']);
+  assert.deepEqual(vouched(unread), moved(4), 'from journal-5 on, none');
   // A file moved aside changed, and a line of seq 2 appended to the current file: three breaks, each told, the lowest held.
   const three = offThenOn(t, {
     prepare: rolledPrep,
@@ -771,5 +773,41 @@ test('openPilot: a line carrying a seq lower than where its file starts, put in 
   await three.o.checkMoved();
   assert.deepEqual(breaks(three), [2, 'outside', null]);
   assert.deepEqual(three.told, [{ partition: three.id, line: 2, why: 'outside' }, { partition: three.id, line: 3, why: 'outside', file: 'journal-3.jsonl' }, { partition: three.id, line: 11, why: 'seq' }]);
-  assert.deepEqual(vouched(three), ['1:deny']);
+  assert.deepEqual(vouched(three), moved(2), 'from journal-3 on, none');
+});
+
+test('openPilot: where the chain stops vouching is the earliest place in the journal a break is found, whatever seq it is at — the status carries it (brokenPlace), and a lower seq already held does not keep it later; the page\'s marks follow it', async () => {
+  const unvouched = await pageRule();
+  // A rolled journal (journal-1, 3, 5, 7 and the current file from 9) whose line 6, in journal-5, was changed while no
+  // tower ran.
+  const { state, root, id } = desk();
+  const dir = state.pilotDir(id);
+  const pre = new PilotJournal({ state, partition: id, clock: () => T0, maxBytes: 1500 });
+  const own = Array.from({ length: 10 }, () => pre.append(approvalLine(id, 'deny')));
+  const f5 = path.join(dir, 'journal-5.jsonl');
+  fs.writeFileSync(f5, fs.readFileSync(f5, 'utf8').replace(/("seq":6,[^\n]*?)"action":"deny"/, '$1"action":"wait"'));
+  const o = openPilot({ state, roots: [root], clock: () => T0, policy: ON, onBroken: () => {} });
+  o.desk.takeOwnership();
+  const journal = o.journals.get(id);
+  const part = () => o.desk.status({ journals: o.journals, policy: ON() }).parts[0];
+  assert.deepEqual([part().brokenAt, part().brokenPlace], [null, null], 'the start reads only the current file and the newest one\'s end');
+  // While the tower runs, a line of seq 2 appended to the current file: outside, at seq 2, from that line on (c9:2).
+  fs.appendFileSync(path.join(dir, 'journal.jsonl'), `${JSON.stringify(sealLine(approvalLine(id, 'allow'), { seq: 2, prev: own[9].h, at: T0, hash: sha256 }))}\n`);
+  journal.look();
+  assert.deepEqual([part().brokenAt, part().brokenWhy, part().brokenPlace], [2, 'outside', 'c9:2']);
+  const shown = () => {
+    const out = [];
+    for (let before = null; ;) {
+      const p = journal.page({ limit: 200, before });
+      out.push(...p.lines);
+      if (!p.more) break;
+      before = p.next;
+    }
+    return out.filter((l) => !unvouched(l)).map((l) => `${l.seq}:${l.choice.action}`);
+  };
+  assert.deepEqual(shown(), ['10:deny', '9:deny', '8:deny', '7:deny', '6:wait', '5:deny', '4:deny', '3:deny', '2:deny', '1:deny'], 'only the line put in, so far');
+  // Then the files moved aside are checked: line 6 is a break at seq 6 — not below the 2 held, but earlier in the journal.
+  await o.checkMoved();
+  assert.deepEqual([part().brokenAt, part().brokenWhy, part().brokenPlace], [2, 'outside', '5:1'], 'the seq held stays, the place moves to line 6 in journal-5');
+  assert.deepEqual(shown(), ['5:deny', '4:deny', '3:deny', '2:deny', '1:deny'], 'from line 6 on, none');
 });

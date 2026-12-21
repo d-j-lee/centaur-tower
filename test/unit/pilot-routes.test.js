@@ -256,7 +256,7 @@ test('autopilot: the journal is read a page at a time from the newest, with a ta
   assert.deepEqual(code(await b.call('page', 'GET', '/api/autopilot/journal')), [404, 'unknown_partition']);
 });
 
-test('autopilot: the journal pages back by seq (before), keeps people\'s lines alone with who=human, and its tally counts the hours asked, 1–168, 24 by default', async (t) => {
+test('autopilot: the journal pages back from a line\'s place (before: the next a page gives), keeps people\'s lines alone with who=human, and its tally counts the hours asked, 1–168, 24 by default', async (t) => {
   const b = await boot(t);
   await b.call('page', 'POST', '/api/autopilot/off', {});
   await b.call('page', 'PUT', `/api/autopilot/partitions/${b.partition}`, { name: '개인', kind: 'personal', rev: 2 });
@@ -265,9 +265,9 @@ test('autopilot: the journal pages back by seq (before), keeps people\'s lines a
   const get = async (q) => (await b.call('page', 'GET', `/api/autopilot/journal?partition=${b.partition}${q}`)).body;
   assert.deepEqual((await get('')).lines.map((l) => [l.seq, l.actor.kind, l.choice.action]), [[3, 'tower', 'lower'], [2, 'human', 'declare'], [1, 'human', 'off']]);
   assert.deepEqual((await get('&who=human')).lines.map((l) => l.seq), [2, 1]);
-  const back = await get('&before=3&limit=1');
-  assert.deepEqual([back.lines.map((l) => l.seq), back.more], [[2], true]);
-  assert.deepEqual([(await get('&before=2')).lines.map((l) => l.seq), (await get('&before=2')).more], [[1], false]);
+  const back = await get('&before=c1:2&limit=1');
+  assert.deepEqual([back.lines.map((l) => l.seq), back.more, back.next], [[2], true, 'c1:1']);
+  assert.deepEqual([(await get(`&before=${back.next}`)).lines.map((l) => l.seq), (await get(`&before=${back.next}`)).more], [[1], false]);
   // Seven hours on: the lines are still there, but six hours count none of them, and the day (the default) counts all.
   b.clock.t += 7 * HOUR;
   const six = await get('&hours=6');
@@ -299,12 +299,13 @@ test('autopilot: the journal route pages as the journal does — with nothing mo
   const journal = b.pilot.journals.get(b.partition);
   journal.append(lineBody({ kind: 'gauge', partition: b.partition, actor: { kind: 'tower' }, choice: { action: 'lower', params: {} } }));
   await b.call('page', 'POST', '/api/autopilot/off', {});
-  const asked = [['', {}], ['&limit=2', { limit: 2 }], ['&before=4&limit=2', { before: 4, limit: 2 }], ['&before=2', { before: 2 }], ['&who=human', { who: 'human' }],
-    ['&limit=0', { limit: 0 }], ['&limit=1000000000', { limit: 1e9 }], ['&limit=x&before=y', {}], ['&limit=&before=', {}]];
+  const asked = [['', {}], ['&limit=2', { limit: 2 }], ['&before=c1:4&limit=2', { before: 'c1:4', limit: 2 }], ['&before=c1:2', { before: 'c1:2' }], ['&before=4', { before: '4' }],
+    ['&who=human', { who: 'human' }], ['&limit=0', { limit: 0 }], ['&limit=1000000000', { limit: 1e9 }], ['&limit=x&before=y', {}], ['&limit=&before=', {}]];
   for (const [q, o] of asked) {
     const r = await b.call('page', 'GET', `/api/autopilot/journal?partition=${b.partition}${q}`);
-    const want = pageOf(journal.lines(), o);
-    assert.deepEqual([r.body.lines, r.body.more], [JSON.parse(JSON.stringify(want.lines)), want.more], q || '(nothing asked)');
+    // The current file, whose first seq names its lines' places (c1:…).
+    const want = pageOf(journal.lines(), { ...o, key: 1 });
+    assert.deepEqual([r.body.lines, r.body.more, r.body.next, r.body.brokenPlace], [JSON.parse(JSON.stringify(want.lines)), want.more, want.next, null], q || '(nothing asked)');
     assert.deepEqual(journal.page(o), want, `${q}: PilotJournal#page is the same pageOf`);
   }
   const source = fs.readFileSync(path.join(HERE, '..', '..', 'src', 'server', 'routes', 'pilot.js'), 'utf8');
@@ -312,14 +313,15 @@ test('autopilot: the journal route pages as the journal does — with nothing mo
   assert.doesNotMatch(source, /PAGE_(MAX|DEFAULT)|function (pageOf|pager)/, 'no copy of the journal\'s paging');
 });
 
-test('autopilot: the journal route carries the journal\'s mark of a line below where its file starts — the page reads it as not vouched for', async (t) => {
+test('autopilot: the journal route carries each line\'s place and the journal\'s marks — below where its file starts, at or after where its chain broke — and where that is (brokenPlace): the page reads them as not vouched for', async (t) => {
   const b = await boot(t);
   await b.call('page', 'POST', '/api/autopilot/off', {});
   const journal = b.pilot.journals.get(b.partition);
   const last = journal.head();
   fs.appendFileSync(path.join(b.state.pilotDir(b.partition), 'journal.jsonl'), `${JSON.stringify(sealLine(lineBody({ kind: 'human', partition: b.partition, actor: { kind: 'human', label: 'page' }, choice: { action: 'allow', params: {} } }), { seq: 0, prev: last.h, at: b.clock.t, hash: utf16Hash }))}\n`);
   const r = await b.call('page', 'GET', `/api/autopilot/journal?partition=${b.partition}`);
-  assert.deepEqual(r.body.lines.map((l) => [l.seq, l.below ?? null]), [[0, true], [last.seq, null]]);
+  assert.deepEqual(r.body.lines.map((l) => [l.seq, l.place, l.below ?? null, l.after ?? null]), [[0, 'c1:1', true, true], [last.seq, 'c1:0', null, null]]);
+  assert.deepEqual([r.body.next, r.body.brokenPlace], [null, 'c1:1']);
 });
 
 test('autopilot: a line in the journal nested deeper than a line may be does not make the journal route fail — it is left out of the page', async (t) => {
@@ -344,10 +346,10 @@ test('autopilot: the journal route pages on into the files moved aside — [더 
   assert.deepEqual([top.lines.map((l) => l.seq), top.more, top.tally.lines, top.tally.byAction], [[14, 13, 12, 11, 10], true, 14, { off: 14 }]);
   const seen = [];
   for (let before = null; ;) {
-    const p = await get(`&limit=4${before === null ? '' : `&before=${before}`}`);
+    const p = await get(`&limit=4${before === null ? '' : `&before=${encodeURIComponent(before)}`}`);
     seen.push(...p.lines.map((l) => l.seq));
     if (!p.more) break;
-    before = p.lines.at(-1).seq;
+    before = p.next;
   }
   assert.deepEqual(seen, Array.from({ length: 14 }, (_, i) => 14 - i));
 });
@@ -360,10 +362,10 @@ test('autopilot: a request reads at most three files moved aside — the answer 
   const b = await boot(t, { home: first.state.home, root: first.root });
   const get = async (q) => (await b.call('page', 'GET', `/api/autopilot/journal?partition=${b.partition}&who=human${q}`)).body;
   const top = await get('');
-  assert.deepEqual([top.lines, top.more, Number.isInteger(top.next)], [[], true, true]);
+  assert.deepEqual([top.lines, top.more, typeof top.next], [[], true, 'string']);
   const seen = [];
   for (let before = top.next; ;) {
-    const p = await get(`&before=${before}`);
+    const p = await get(`&before=${encodeURIComponent(before)}`);
     seen.push(...p.lines.map((l) => l.seq));
     if (!p.more) break;
     before = p.next;

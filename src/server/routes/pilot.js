@@ -192,7 +192,9 @@ export function routes() {
     // An account's journal a page at a time from the newest, and the tally of its last `hours` (S38): both from one read
     // of the current file of the one journal the tower keeps for that account, reading on into the files moved aside
     // where the page or the window reaches them (PilotJournal#pageOver, #tallyOver) — a page reads three of them at
-    // most, and `next` is the `before` to ask the next page with. A line holds no text a person wrote (CLAUDE.md rule 7).
+    // most. Each line carries its place in the journal, `next` is the place to ask the next page `before`, and
+    // `brokenPlace` is where the lines the chain does not vouch for began as the page's marks were set (`after`). A line
+    // holds no text a person wrote (CLAUDE.md rule 7).
     name: 'autopilot.journal', method: 'GET', path: '/api/autopilot/journal', scope: 'read-sensitive', actors: HUMANS, remote: true,
     run: async (ctx, req) => {
       const pilot = pilotOf(ctx);
@@ -201,14 +203,16 @@ export function routes() {
       if (pilot.desk.gauge(id) === null) throw REFUSAL.unknown_partition(ctx);
       const hours = Math.min(HOURS_MAX, Math.max(1, Number(q.get('hours') ?? HOURS_DEFAULT) || HOURS_DEFAULT));
       // A parameter left empty is one not given: Number('') would be 0.
-      const given = (name) => { const raw = q.get(name); return raw !== null && raw.trim() !== '' ? Number(raw) : undefined; };
+      const given = (name) => { const raw = q.get(name); return raw !== null && raw.trim() !== '' ? raw.trim() : undefined; };
       const since = ctx.now() - hours * HOUR;
       const journal = pilot.journals.get(id);
-      if (!journal) return { status: 200, body: { partition: id, lines: [], more: false, next: null, tally: tallyOf([], { since }) } };
+      if (!journal) return { status: 200, body: { partition: id, lines: [], more: false, next: null, brokenPlace: null, tally: tallyOf([], { since }) } };
       journal.verify();
       const all = journal.lines();
-      const { lines, more, next } = journal.pageOver(all, { before: given('before'), limit: given('limit'), who: q.get('who') === 'human' ? 'human' : null });
-      return { status: 200, body: { partition: id, lines, more, next, tally: journal.tallyOver(all, { since }) } };
+      const limit = given('limit');
+      const { lines, more, next } = journal.pageOver(all, { before: given('before'), limit: limit === undefined ? undefined : Number(limit), who: q.get('who') === 'human' ? 'human' : null });
+      const brokenPlace = journal.brokenPlace();
+      return { status: 200, body: { partition: id, lines, more, next, brokenPlace, tally: journal.tallyOver(all, { since }) } };
     },
   }];
 }

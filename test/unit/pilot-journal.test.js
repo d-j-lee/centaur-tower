@@ -91,12 +91,14 @@ test('journal: read-only, it reads and never writes', () => {
   assert.equal(fs.existsSync(file), false);
 });
 
-test('journal: a page goes from the newest back, by before and limit; who keeps people\'s lines; recent keeps those since a time, oldest first', () => {
+test('journal: a page goes from the newest back, by before and limit — before a place in the journal, the one a page names its lines by and goes on from (next), never a seq; who keeps people\'s lines; recent keeps those since a time, oldest first', () => {
   const { open, clock } = setup();
   const j = open();
   for (let i = 0; i < 5; i += 1) { clock.t = T0 + i * 1000; j.append(body()); }
-  assert.deepEqual([j.page({ limit: 2 }).lines.map((l) => l.seq), j.page({ limit: 2 }).more], [[5, 4], true]);
-  assert.deepEqual([j.page({ before: 4, limit: 2 }).lines.map((l) => l.seq), j.page({ before: 2 }).lines.map((l) => l.seq), j.page({ before: 2 }).more], [[3, 2], [1], false]);
+  const top = j.page({ limit: 2 });
+  assert.deepEqual([top.lines.map((l) => l.seq), top.more, top.lines.map((l) => l.place), top.next], [[5, 4], true, ['c1:4', 'c1:3'], 'c1:3'], 'the current file, whose first seq is 1: its lines from 0');
+  assert.deepEqual([j.page({ before: 'c1:3', limit: 2 }).lines.map((l) => l.seq), j.page({ before: 'c1:1' }).lines.map((l) => l.seq), j.page({ before: 'c1:1' }).more], [[3, 2], [1], false]);
+  assert.deepEqual([4, '4', 'x', 'c1:'].map((before) => j.page({ before }).lines.length), [5, 5, 5, 5], 'a seq, or anything else, is no place: the newest page');
   assert.equal(j.page({ who: 'human' }).lines.length, 5);
   assert.deepEqual(j.recent({ since: T0 + 3000 }).map((l) => l.seq), [4, 5]);
 });
@@ -473,12 +475,14 @@ test('journal: a page reads on into the files moved aside, newest first, as far 
     const p = k.page({ before, limit: 4 });
     seen.push(...p.lines.map((l) => l.seq));
     if (!p.more) break;
-    before = p.lines.at(-1).seq;
+    before = p.next;
   }
   assert.deepEqual(seen, Array.from({ length: 14 }, (_, i) => 14 - i));
-  assert.deepEqual([k.page({ before: 3 }).lines.map((l) => l.seq), k.page({ before: 3 }).more], [[2, 1], false]);
+  assert.deepEqual([k.page({ before: '3:0' }).lines.map((l) => l.seq), k.page({ before: '3:0' }).more], [[2, 1], false], 'before the first line of journal-3: journal-1');
+  const places = k.page({ limit: 14 });
+  assert.deepEqual([places.lines.map((l) => l.place), places.next], [['c13:1', 'c13:0', '11:1', '11:0', '9:1', '9:0', '7:1', '7:0'], '7:0'], 'each line\'s place: the current file (first seq 13) and the three files moved aside a page reads at most');
   const o = opens(t);
-  const back = k.page({ before: 13, limit: 2 });
+  const back = k.page({ before: 'c13:0', limit: 2 });
   o.done();
   assert.deepEqual([back.lines.map((l) => l.seq), back.more], [[12, 11], true]);
   assert.deepEqual(o.names, ['journal-11.jsonl', 'journal-9.jsonl'], 'the files it needs and no other: the one the page ends in, and the one that says there is more');
@@ -497,7 +501,7 @@ test('journal: a page reads at most three files moved aside — where they hold 
   const page = k.page({ who: 'human', limit: 5 });
   o.done();
   assert.deepEqual(o.names.filter((n) => /^journal-\d+\.jsonl$/.test(n)), moved.slice(-3).reverse(), 'the three newest, newest first, and no more');
-  assert.deepEqual([page.lines, page.more, page.next], [[], true, first], 'none of people\'s yet: more, from the oldest file it read');
+  assert.deepEqual([page.lines, page.more, page.next], [[], true, `${first}:0`], 'none of people\'s yet: more, from the first line of the oldest file it read');
   const seen = [];
   let requests = 1;
   for (let before = page.next; ;) {
@@ -505,6 +509,7 @@ test('journal: a page reads at most three files moved aside — where they hold 
     const p = k.page({ who: 'human', limit: 5, before });
     o2.done();
     assert.ok(o2.names.filter((n) => /^journal-\d+\.jsonl$/.test(n)).length <= 3, o2.names.join(' '));
+    if (before.endsWith(':0')) assert.ok(!o2.names.includes(`journal-${before.slice(0, -2)}.jsonl`), `below journal-${before}: that file is not read again`);
     requests += 1;
     seen.push(...p.lines.map((l) => l.seq));
     if (!p.more) break;
@@ -513,8 +518,8 @@ test('journal: a page reads at most three files moved aside — where they hold 
   assert.deepEqual(seen, [2, 1]);
   assert.ok(requests >= Math.ceil(moved.length / 3), String(requests));
   const all = k.page({ limit: 3 });
-  assert.deepEqual([all.more, all.next], [true, all.lines.at(-1).seq]);
-  assert.deepEqual([k.page({ before: 2 }).more, k.page({ before: 2 }).next], [false, null]);
+  assert.deepEqual([all.more, all.next], [true, all.lines.at(-1).place]);
+  assert.deepEqual([k.page({ before: '1:1' }).more, k.page({ before: '1:1' }).next], [false, null]);
 });
 
 test('journal: the tally counts the lines of every file whose time falls in the window — and opens a file whose lines all fall outside it only to read its first and last line', (t) => {
@@ -678,15 +683,19 @@ test('journal: a file moved aside planted with lines numbered 0 or below breaks 
   assert.deepEqual([k.brokenAt(), k.verify().why], [1, 'outside']);
 });
 
-/** The page's rule for a line the chain does not vouch for (timeline.js), its modules loaded as the page binds them. */
-async function pageRule() {
+/** The page's timeline module (web/js/timeline.js), its browser globals stubbed as the page binds them. */
+async function timelineJs() {
   const noop = () => {};
   globalThis.window ??= { preact: { h: noop, render: noop }, htm: { bind: () => noop }, preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop } };
   globalThis.window.addEventListener ??= noop;
   globalThis.localStorage ??= { getItem: () => null, setItem: noop };
   globalThis.location ??= { hash: '' };
   globalThis.document ??= { addEventListener: noop };
-  return (await import('../../web/js/timeline.js')).unvouched;
+  return import('../../web/js/timeline.js');
+}
+/** The page's rule for a line the chain does not vouch for (timeline.js). */
+async function pageRule() {
+  return (await timelineJs()).unvouched;
 }
 /** Every line of a journal, page after page as [더 보기] reads them, that the page shows as vouched for: seq:action. */
 function vouchedOf(j, unvouched) {
@@ -701,9 +710,9 @@ function vouchedOf(j, unvouched) {
   return out.filter((l) => !unvouched(l, part)).map((l) => `${l.seq}:${l.choice.action}`);
 }
 
-test('journal: a line put in from outside while the tower runs carrying a seq lower than where it would go is not vouched for — the break is at the lowest seq of the lines the tower did not write, never below 1', async () => {
+test('journal: a line put in from outside while the tower runs carrying a seq lower than where it would go is not vouched for — the break is at the lowest seq of the lines the tower did not write, never below 1 — and the tower\'s lines before it, in their place, still are', async () => {
   const unvouched = await pageRule();
-  for (const [seq, at, left] of [[2, 2, ['1:deny']], [0, 1, []]]) {
+  for (const [seq, at, left] of [[2, 2, ['3:deny', '2:deny', '1:deny']], [0, 1, ['3:deny', '2:deny', '1:deny']]]) {
     const { open, file } = setup();
     const breaks = [];
     const j = open({ onBreak: (b) => breaks.push(b) });
@@ -735,6 +744,147 @@ test('journal: a line whose seq is below where its file starts is marked so on i
   await m.checkMoved();
   assert.equal(m.brokenAt(), 1);
   assert.ok(!vouchedOf(m, unvouched).includes('0:allow'), 'seq 0');
+});
+
+/** Every line of a journal as [더 보기] reads them: the newest page, then each page on from where the last goes on (nextBefore, olderOnto). */
+function walked(tl, j, limit = 100) {
+  let shown = { partition: P, ...j.page({ limit }) };
+  for (let k = 0; shown.more && k < 10_000; k += 1) {
+    const after = tl.nextBefore(shown);
+    shown = tl.olderOnto(shown, { partition: P, ...j.page({ limit, before: after }) }, after);
+  }
+  return shown.lines;
+}
+/** Each line walked as seq:action, with '!' where the page says the chain does not vouch for it. */
+const marks = (tl, lines) => lines.map((l) => `${l.seq}:${l.choice.action}${tl.unvouched(l) ? '!' : ''}`);
+/**
+ * Ten lines of the tower's (journal-1, 3, 5, 7 and the current file from 9 when `rolledAt`), changed while no tower ran
+ * by `change`, then opened as the tower opens a journal with the autopilot on, the files moved aside checked.
+ */
+async function changedOff(change, { rolledAt = false } = {}) {
+  const s = setup();
+  const o = rolledAt ? { maxBytes: 1500 } : {};
+  const pre = s.open(o);
+  const own = Array.from({ length: 10 }, () => pre.append(body('deny')));
+  const dir = s.state.pilotDir(P);
+  const sealed = (seq, prev) => JSON.stringify(sealLine(body('allow'), { seq, prev, at: T0, hash: utf16Hash }));
+  const putAfter = (f, k, text) => { const texts = fs.readFileSync(f, 'utf8').trim().split('\n'); texts.splice(k, 0, text); fs.writeFileSync(f, `${texts.join('\n')}\n`); };
+  change({ ...s, dir, own, sealed, putAfter });
+  const j = s.open(o);
+  j.verify();
+  await j.checkMoved();
+  return { ...s, j, dir, own };
+}
+const honest = (from, to, mark = '') => Array.from({ length: from - to + 1 }, (_, i) => `${from - i}:deny${mark}`);
+
+test('journal: a break in the current file stays where it is when the tower moves that file aside — its place then names the file moved aside, its lines keep their marks, and the lines after it in the new file are marked too', async () => {
+  const tl = await timelineJs();
+  const s = setup();
+  const w = s.open();
+  for (let i = 0; i < 4; i += 1) w.append(body());
+  fs.writeFileSync(s.file, fs.readFileSync(s.file, 'utf8').replace(/("seq":3,[^\n]*?)"action":"deny"/, '$1"action":"wait"'));
+  const k = s.open({ maxBytes: 1500 });
+  assert.deepEqual([k.brokenAt(), k.verify().why, k.brokenPlace()], [3, 'hash', 'c1:2']);
+  const before = walked(tl, k, 2);
+  k.append(body('allow'));                                      // past the limit: the file is moved aside first
+  assert.deepEqual(movedFiles(s.state.pilotDir(P)), ['journal-1.jsonl']);
+  assert.deepEqual([k.brokenAt(), k.brokenPlace()], [3, '1:2']);
+  assert.deepEqual([marks(tl, before), marks(tl, walked(tl, k, 2))], [['4:deny!', '3:wait!', '2:deny', '1:deny'], ['5:allow!', '4:deny!', '3:wait!', '2:deny', '1:deny']]);
+  assert.deepEqual(walked(tl, k, 2).map((l) => l.place), ['c5:0', '1:3', '1:2', '1:1', '1:0']);
+});
+
+test('journal: a line the chain does not vouch for is marked by where it is in the journal — at or after the place the chain walk broke — whatever seq it carries: a line put in while no tower ran is marked even where its seq is below the break', async () => {
+  const tl = await timelineJs();
+  // A line of seq 5 appended, chained to line 10 — the walk breaks at it (seq 11 expected), its seq below that.
+  const a = await changedOff(({ file, own, sealed }) => fs.appendFileSync(file, `${sealed(5, own[9].h)}\n`));
+  assert.deepEqual([a.j.brokenAt(), a.j.verify().why], [11, 'seq']);
+  assert.deepEqual(marks(tl, walked(tl, a.j)), ['5:allow!', ...honest(10, 1)], 'appended: the line put in, and none of the tower\'s before it');
+  // The tower's own lines after it follow it (seq 6 on): they are after the break, and marked too.
+  for (let i = 0; i < 3; i += 1) a.j.append(body('wait'));
+  assert.deepEqual(marks(tl, walked(tl, a.j)), ['8:wait!', '7:wait!', '6:wait!', '5:allow!', ...honest(10, 1)], 'appended: the tower\'s lines after it');
+  // A line of seq 5 put in after line 5, chained to it: the walk breaks there, and the lines after it are after the break.
+  const b = await changedOff(({ file, own, sealed, putAfter }) => putAfter(file, 5, sealed(5, own[4].h)));
+  assert.deepEqual(marks(tl, walked(tl, b.j)), [...honest(10, 6, '!'), '5:allow!', ...honest(5, 1)], 'put in after line 5');
+  // Rolled, a line of seq 10 appended to the current file.
+  const c = await changedOff(({ file, own, sealed }) => fs.appendFileSync(file, `${sealed(10, own[9].h)}\n`), { rolledAt: true });
+  assert.deepEqual(marks(tl, walked(tl, c.j)), ['10:allow!', ...honest(10, 1)], 'rolled, appended');
+  // Rolled, a line of seq 3 appended to journal-3.jsonl (lines 3 and 4): found by checkMoved, at its place there.
+  const d = await changedOff(({ dir, own, sealed }) => fs.appendFileSync(path.join(dir, 'journal-3.jsonl'), `${sealed(3, own[3].h)}\n`), { rolledAt: true });
+  assert.deepEqual([d.j.brokenAt(), d.j.verify().why, d.j.verify().file], [5, 'seq', 'journal-3.jsonl']);
+  assert.deepEqual(marks(tl, walked(tl, d.j)), [...honest(10, 5, '!'), '3:allow!', ...honest(4, 1)], 'in a file moved aside');
+  // As before: a line of seq 11 with a prev that is not line 10's.
+  const e = await changedOff(({ file, sealed }) => fs.appendFileSync(file, `${sealed(11, '0'.repeat(64))}\n`));
+  assert.deepEqual(marks(tl, walked(tl, e.j)), ['11:allow!', ...honest(10, 1)], 'a prev not line 10\'s');
+  // Two lines put in, one after line 5 and one of seq 2 at the end; the tower's next line follows the last (seq 3).
+  const f = await changedOff(({ file, own, sealed, putAfter }) => { putAfter(file, 5, sealed(5, own[4].h)); fs.appendFileSync(file, `${sealed(2, own[9].h)}\n`); });
+  assert.deepEqual(marks(tl, walked(tl, f.j)), ['2:allow!', ...honest(10, 6, '!'), '5:allow!', ...honest(5, 1)], 'two put in');
+  assert.equal(f.j.append(body('wait')).seq, 3);
+  assert.deepEqual(marks(tl, walked(tl, f.j)).slice(0, 2), ['3:wait!', '2:allow!'], 'two put in: the tower\'s line after them');
+  // The last line changed and sealed again as seq 3, in its place.
+  const g = await changedOff(({ file, own, sealed }) => { const texts = fs.readFileSync(file, 'utf8').trim().split('\n'); texts[9] = sealed(3, own[8].h); fs.writeFileSync(file, `${texts.join('\n')}\n`); });
+  assert.deepEqual(marks(tl, walked(tl, g.j)), ['3:allow!', ...honest(9, 1)], 'sealed again in its place');
+  // A line of seq 5 chained to line 4, put in before the tower's line 5: it chains, and the tower's line 5 is where the
+  // walk breaks — pushed aside, the chain does not vouch for it; the line put in reads as the tower's would (no key).
+  const h = await changedOff(({ file, own, sealed, putAfter }) => putAfter(file, 4, sealed(5, own[3].h)));
+  assert.deepEqual(marks(tl, walked(tl, h.j)), [...honest(10, 5, '!'), '5:allow', ...honest(4, 1)], 'it chains: the tower\'s line pushed aside');
+  // Rolled, journal-1 and journal-3 each given a line of their own first seq at their end: the walk breaks in journal-1.
+  const i = await changedOff(({ dir, own, sealed }) => { for (const k of [1, 3]) fs.appendFileSync(path.join(dir, `journal-${k}.jsonl`), `${sealed(k, own[k].h)}\n`); }, { rolledAt: true });
+  assert.deepEqual([i.j.brokenAt(), i.j.verify().file], [3, 'journal-1.jsonl']);
+  assert.deepEqual(marks(tl, walked(tl, i.j)), [...honest(10, 5, '!'), '3:allow!', '4:deny!', '3:deny!', '1:allow!', '2:deny', '1:deny'], 'two files moved aside');
+});
+
+test('journal: a chain that holds marks no line — the tower\'s own lines, its own moves aside and a start again, paged in any size', async () => {
+  const tl = await timelineJs();
+  const s = setup();
+  const j = s.open({ maxBytes: 1500 });
+  for (let i = 0; i < 20; i += 1) j.append(body(i % 3 ? 'deny' : 'allow'));
+  await j.checkMoved();
+  const k = s.open({ maxBytes: 1500 });
+  await k.checkMoved();
+  for (let i = 0; i < 20; i += 1) k.append(body('wait'));
+  assert.ok(movedFiles(s.state.pilotDir(P)).length >= 15, 'moved aside many times');
+  assert.equal(k.brokenAt(), null);
+  for (const limit of [1, 7, 100]) {
+    const lines = walked(tl, k, limit);
+    assert.deepEqual(lines.map((l) => l.seq), Array.from({ length: 40 }, (_, n) => 40 - n), `limit ${limit}: every line once`);
+    assert.deepEqual(lines.filter((l) => tl.unvouched(l)), [], `limit ${limit}: none marked`);
+  }
+});
+
+test('journal: a page goes on from the place its last line is in the journal — the file and the line there, not its seq — so a line out of seq order skips no line and shows none twice, across the files moved aside', async () => {
+  const tl = await timelineJs();
+  const once = (lines, total) => {
+    const hs = lines.map((l) => l.h);
+    return [lines.length, new Set(hs).size, total];
+  };
+  // 300 lines; one of seq 5 appended while no tower ran; then 150 of the tower's own, which follow it (seq 6 to 155).
+  const { open, file } = setup();
+  const pre = open();
+  let last = null;
+  for (let i = 0; i < 300; i += 1) last = pre.append(body('deny'));
+  fs.appendFileSync(file, `${JSON.stringify(sealLine(body('allow'), { seq: 5, prev: last.h, at: T0, hash: utf16Hash }))}\n`);
+  const j = open();
+  await j.checkMoved();
+  for (let i = 0; i < 150; i += 1) j.append(body('wait'));
+  const lines = walked(tl, j);
+  assert.deepEqual(once(lines, 451), [451, 451, 451], 'every line once, at the page\'s own size');
+  assert.deepEqual(lines.filter((l) => !tl.unvouched(l)).map((l) => l.choice.action), Array(300).fill('deny'), 'the 300 before it vouched for, and nothing after it');
+  // The newest page read again after a new line keeps the pages read below it, each line once.
+  j.append(body('wait'));
+  const kept = tl.newestOnto({ partition: P, lines, more: false, next: null }, { partition: P, ...j.page({ limit: 100 }) });
+  assert.deepEqual(once(kept.lines, 452), [452, 452, 452], 'the newest page onto the pages read');
+  // Rolled or not, a line of seq 2 appended while no tower ran (and, unrolled, a line of seq 5 then three of the
+  // tower's): every page size reaches every line once.
+  const cases = {
+    unrolled: await changedOff(({ file, own, sealed }) => fs.appendFileSync(file, `${sealed(2, own[9].h)}\n`)),
+    rolled: await changedOff(({ file, own, sealed }) => fs.appendFileSync(file, `${sealed(2, own[9].h)}\n`), { rolledAt: true }),
+    after: await changedOff(({ file, own, sealed }) => fs.appendFileSync(file, `${sealed(5, own[9].h)}\n`)),
+  };
+  for (let n = 0; n < 3; n += 1) cases.after.j.append(body('wait'));
+  for (const [name, c] of Object.entries(cases)) {
+    const total = name === 'after' ? 14 : 11;
+    for (let limit = 1; limit <= 12; limit += 1) assert.deepEqual(once(walked(tl, c.j, limit), total), [total, total, total], `${name}, ${limit} a page`);
+  }
 });
 
 /** A journal whose journal-1.jsonl is about `bytes` long, written whole as the tower would have: its chain whole. */
@@ -797,7 +947,7 @@ test('journal: a file moved aside changed with its time put back is caught befor
   editInPlace(b.f1, 2);                                        // far from its end: its last 64 KiB as they were
   fs.utimesSync(b.f1, whole, whole);
   assert.equal(fs.statSync(b.f1).mtimeMs, T0, 'its time put back');
-  k.page({ limit: 200, before: 3 });
+  k.page({ limit: 200 });
   assert.deepEqual([k.brokenAt(), k.verify().why, k.verify().file], [1, 'outside', 'journal-1.jsonl'], 'its time put back');
 });
 

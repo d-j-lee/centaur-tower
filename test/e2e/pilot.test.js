@@ -17,9 +17,9 @@ import { fake, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { runTower } from '../../src/cli/tower.js';
 import { State } from '../../src/store/state.js';
-import { PilotJournal } from '../../src/store/pilotjournal.js';
+import { PilotJournal, utf16Hash } from '../../src/store/pilotjournal.js';
 import { partitionId } from '../../src/core/partition.js';
-import { lineBody, textParam } from '../../src/core/pilot/record.js';
+import { lineBody, textParam, sealLine } from '../../src/core/pilot/record.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { ko as pilotKo, en as pilotEn } from '../../web/js/strings/pilot.js';
 import { watchPage, waitOrTell } from './page-watch.js';
@@ -811,6 +811,32 @@ test('two accounts: [결정] picks one; its whole journal comes a page at a time
   assert.equal(off.status, 200);
   await page.waitForFunction(() => document.querySelectorAll('.dec-line').length === 121, null, { timeout: 10_000 });
   assert.deepEqual(await said(), ['AP 끔', ...from(120, 1)]);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('[결정] marks a line by where it is in the journal, never by its seq: a line put in while no tower ran — its seq below where the chain broke — and the tower\'s own line after it say the chain does not vouch for them, the lines before it do not, and [더 보기] shows every line once', { timeout: 90_000 }, async (t) => {
+  const { root, home, id } = folders();
+  const state = new State(home);
+  const journal = new PilotJournal({ state, partition: id });
+  let last = null;
+  for (let n = 1; n <= 110; n += 1) last = journal.append(queueLine(id, n));
+  // While no tower ran: a line of seq 5 appended, chained to the last — the chain breaks there, at 111.
+  fs.appendFileSync(path.join(state.pilotDir(id), 'journal.jsonl'), `${JSON.stringify(sealLine(queueLine(id, 999), { seq: 5, prev: last.h, at: Date.now(), hash: utf16Hash }))}\n`);
+  const app = await towerAt(t, { root, home });
+  assert.equal(app.pilot.journals.get(id).brokenAt(), 111);
+  // The tower's own line after it (an off): it follows the line put in.
+  const off = await fetch(`${app.base}/api/autopilot/off`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(off.status, 200);
+  assert.equal(lastLine(app, id).seq, 6);
+  const { page, seen } = await open(t, app, { ready: '.top .ap-chip' });
+  await decisions(page);
+  await page.waitForFunction(() => document.querySelectorAll('.dec-line').length === 100);
+  await page.locator('.dec-tools button', { hasText: '더 보기' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.dec-line').length === 112);
+  const rows = await page.locator('.dec-line').evaluateAll((ls) => ls.map((l) => [l.querySelector('.dec-text')?.textContent ?? l.querySelector('b')?.textContent ?? '', !!l.querySelector('.form-error')]));
+  const from = (a, b) => Array.from({ length: a - b + 1 }, (_, i) => [`'지시 ${a - i}'`, false]);
+  assert.deepEqual(rows, [['AP 끔', true], ['\'지시 999\'', true], ...from(110, 1)]);
+  assert.equal(await page.locator('.dec-tools button', { hasText: '더 보기' }).count(), 0, 'nothing more to read');
   assert.deepEqual(seen.problems, []);
 });
 

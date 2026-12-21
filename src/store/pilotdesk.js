@@ -284,6 +284,7 @@ export class PilotDesk {
     const broken = {};
     const brokenWhy = {};
     const brokenFile = {};
+    const brokenPlace = {};
     for (const p of this.parts.values()) {
       gauges[p.id] = copyGauge(p.gauge);
       const journal = journals.get(p.id);
@@ -295,8 +296,10 @@ export class PilotDesk {
       broken[p.id] = brokeAt;
       brokenWhy[p.id] = why;
       if (file) brokenFile[p.id] = file;
+      const place = journal.brokenPlace();
+      if (place !== null) brokenPlace[p.id] = place;
     }
-    return pilotStatus({ enabled: true, partitions: this.partitions(), gauges, heads, broken, brokenWhy, brokenFile, now });
+    return pilotStatus({ enabled: true, partitions: this.partitions(), gauges, heads, broken, brokenWhy, brokenFile, brokenPlace, now });
   }
 
   /** Every account at AP 0, set by a person, at once and with no confirmation. @returns {string[]} the accounts */

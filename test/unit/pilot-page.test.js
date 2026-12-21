@@ -195,8 +195,10 @@ test('decisionLine: what the person wrote, as the line keeps it — the masked h
   assert.equal(said('queue', { text: 'raw words' }), null, 'only a textParam\'s head: never a text kept whole');
 });
 
-test('newestOnto: the newest page read again keeps the pages read with [더 보기] where it reaches them — by seq, no line twice and none missing; past a gap, for another account or a journal that fits a page, the newest page alone', () => {
-  const ls = (from, to) => Array.from({ length: from - to + 1 }, (_, i) => ({ seq: from - i }));
+/** Lines `from` down to `to` of a journal's current file whose first seq is 1, each with its place as the tower names it. */
+const ls = (from, to) => Array.from({ length: from - to + 1 }, (_, i) => ({ seq: from - i, place: `c1:${from - i - 1}` }));
+
+test('newestOnto: the newest page read again keeps the pages read with [더 보기] where it reaches them — by place, no line twice and none missing; past a gap, for another account or a journal that fits a page, the newest page alone', () => {
   const seqs = (r) => r.lines.map((l) => l.seq);
   const shown = { partition: 'a', lines: ls(120, 1), more: false, tally: { human: 120 }, hours: 6 };
   const page = { partition: 'a', lines: ls(122, 23), more: true, tally: { human: 122 } };
@@ -214,13 +216,29 @@ test('newestOnto: the newest page read again keeps the pages read with [더 보�
 });
 
 test('newestOnto: the newest page reaches what was shown when its oldest line is the one right above the newest shown — one line further up is a gap, and the newest page alone', () => {
-  const ls = (from, to) => Array.from({ length: from - to + 1 }, (_, i) => ({ seq: from - i }));
   const seqs = (r) => r.lines.map((l) => l.seq);
   const shown = { partition: 'a', lines: ls(120, 1), more: false, tally: { human: 120 }, hours: 6 };
   const above = { partition: 'a', lines: ls(220, 121), more: true, tally: { human: 220 } };
   assert.deepEqual(seqs(newestOnto(shown, above)), ls(220, 1).map((l) => l.seq), 'line 121 is right above line 120: one list, none missing');
   const gap = { partition: 'a', lines: ls(221, 122), more: true, tally: { human: 221 } };
   assert.equal(newestOnto(shown, gap), gap, 'line 121 is neither read again nor shown: the newest page alone, no list with a hole in it');
+  const rolled = { partition: 'a', lines: [{ seq: 122, place: 'c122:0' }, { seq: 121, place: '1:120' }], more: true, tally: {} };
+  assert.equal(newestOnto(shown, rolled), rolled, 'in another file (the current one moved aside since): no line right above can be told, the newest page alone');
+});
+
+test('newestOnto and olderOnto: lines out of seq order are kept by their place — each once — and a page read after the chain\'s break moved (brokenPlace) is not put together with pages read before it: their marks may no longer hold', () => {
+  const seqs = (r) => r.lines.map((l) => l.seq);
+  // A journal of five lines, a line of seq 2 put in after them, and the tower's line 3 after that: places c1:0 to c1:6.
+  const lines = [3, 2, 5, 4, 3, 2, 1].map((seq, i) => ({ seq, place: `c1:${6 - i}` }));
+  const shown = { partition: 'a', lines, more: false, next: null, brokenPlace: 'c1:5' };
+  const page = { partition: 'a', lines: [{ seq: 4, place: 'c1:7' }, ...lines.slice(0, 2)], more: true, next: 'c1:5', brokenPlace: 'c1:5' };
+  assert.deepEqual(seqs(newestOnto(shown, page)), [4, 3, 2, 5, 4, 3, 2, 1], 'the line above, then every line once, by place — none dropped for a seq below the newest page\'s oldest');
+  assert.equal(newestOnto(shown, { ...page, brokenPlace: 'c1:2' }).lines.length, 3, 'the break moved: the newest page alone');
+  assert.equal(newestOnto({ ...shown, brokenPlace: null }, page).lines.length, 3, 'a break found since: the newest page alone');
+  const top = { partition: 'a', lines: lines.slice(0, 3), more: true, next: 'c1:4', brokenPlace: 'c1:5' };
+  const older = { partition: 'a', lines: lines.slice(3), more: false, next: null, brokenPlace: 'c1:5' };
+  assert.deepEqual(seqs(olderOnto(top, older, 'c1:4')), [3, 2, 5, 4, 3, 2, 1]);
+  assert.equal(olderOnto(top, { ...older, brokenPlace: 'c1:2' }, 'c1:4'), top, 'read under another break: not taken');
 });
 
 test('decisionBand: the band names the hours it was read for — one hour in the singular, in English too —, then N and the counts by action, most first', () => {
@@ -240,13 +258,12 @@ test('emptyNote: what the list says when it lists nothing — that nothing is re
 });
 
 test('olderOnto: a page read further back goes onto what was shown only while the line it was read from is still the oldest shown', () => {
-  const ls = (from, to) => Array.from({ length: from - to + 1 }, (_, i) => ({ seq: from - i }));
   const shown = { partition: 'a', lines: ls(120, 21), more: true, tally: { human: 120 }, hours: 6 };
   const older = { partition: 'a', lines: ls(20, 1), more: false, tally: { human: 999 } };
-  const got = olderOnto(shown, older, 21);
+  const got = olderOnto(shown, older, 'c1:20');
   assert.deepEqual(got.lines.map((l) => l.seq), ls(120, 1).map((l) => l.seq));
   assert.deepEqual([got.more, got.tally.human, got.hours], [false, 120, 6], 'the band stays the newest page\'s');
-  assert.equal(olderOnto({ ...shown, lines: ls(130, 31) }, older, 21).lines.length, 100, 'read again from the newest meanwhile: dropped');
-  assert.equal(olderOnto(shown, { ...older, partition: 'b' }, 21), shown, 'another account\'s: dropped');
-  assert.equal(olderOnto(null, older, 21), null);
+  assert.equal(olderOnto({ ...shown, lines: ls(130, 31) }, older, 'c1:20').lines.length, 100, 'read again from the newest meanwhile: dropped');
+  assert.equal(olderOnto(shown, { ...older, partition: 'b' }, 'c1:20'), shown, 'another account\'s: dropped');
+  assert.equal(olderOnto(null, older, 'c1:20'), null);
 });
