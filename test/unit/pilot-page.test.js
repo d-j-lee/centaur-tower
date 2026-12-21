@@ -4,7 +4,8 @@
 // level's reason and the account's journal, and the banner of a broken journal the health tells of — an alarm raised as
 // the tower starts is sent before any page is there to hear it; the direction card's folded line (dirLine). And the
 // timeline's decisions view (web/js/timeline.js): which journal lines it lists and what one line says, where its quoted
-// words came from among it (D113). And that the accounts' skeleton on the page is the overview answer's own, never
+// words came from among it (D113). What the restart banner says, the body [방향 다시 켜기] sends, and the project's
+// direction a session inherits. And that the accounts' skeleton on the page is the overview answer's own, never
 // merged with the one before (web/js/api.js mergeOverview). The browser globals the page's modules bind to at import are
 // stubbed; nothing here renders.
 import test from 'node:test';
@@ -22,7 +23,7 @@ globalThis.localStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), 
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
-const { chipChanged, SETTLE_MS, CHIP_WORD_PX, partRow, sheetPlan, whyKey, journalKey, refilled, NAME_MAX, nameLength, offRefusal, journalBanners, journalBreak, dirLine } = await import('../../web/js/pilot.js');
+const { chipChanged, SETTLE_MS, CHIP_WORD_PX, partRow, sheetPlan, whyKey, journalKey, refilled, NAME_MAX, nameLength, offRefusal, journalBanners, journalBreak, dirLine, restartWords, inheritOf, confirmBody } = await import('../../web/js/pilot.js');
 const { decisionRows, decisionLine, newestOnto, olderOnto, decisionBand, emptyNote } = await import('../../web/js/timeline.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 const { ko: pilotKo, en: pilotEn } = await import('../../web/js/strings/pilot.js');
@@ -295,4 +296,38 @@ test('mergeOverview and the plan: every answer that carries the plan puts it in 
   const whole = { generatedAt: 3, approvals: [], sessions: [row('a', 'p1')] };
   assert.equal(mergeOverview(was, whole).plan ?? null, null, 'a whole answer with no plan: none on the page');
   assert.deepEqual(mergeOverview(null, part).plan, planOf(['b']), 'nothing to merge into: the answer\'s plan');
+});
+
+test('confirmBody: the length the page says it showed is that of the text it was given — several lines, a list and bold count as written, not as drawn', () => {
+  const text = '이번 주 결제 리팩터링을 끝낸다.\n- /charge 응답은 바꾸지 않는다.\n- **릴리스 노트는 금요일까지.**';
+  const dir = { text, rev: 3, confirmed: false, fromDisk: true };
+  const part = { id: 'p1', all: dir, projects: [{ key: 'k', name: 'shop-api', sessions: [], direction: { ...dir, text: '공개 타입은 바꾸지 않는다.', rev: 2 } }] };
+  assert.deepEqual(confirmBody(part, 'all'), { partition: 'p1', scope: 'all', project: null, rev: 3, shownLength: text.length });
+  assert.deepEqual(confirmBody(part, 'project', 'k'), { partition: 'p1', scope: 'project', project: 'k', rev: 2, shownLength: '공개 타입은 바꾸지 않는다.'.length });
+  assert.deepEqual([confirmBody({ ...part, all: null }, 'all'), confirmBody(part, 'project', 'nope')], [null, null]);
+});
+
+test('restartWords: the head, then for each account its directions shown only and whether they match the last confirmed record; none left to confirm, no banner', () => {
+  setLang('ko');
+  const disk = { text: 'x', rev: 4, confirmed: false, fromDisk: true };
+  const p = { id: 'p1', name: '개인', kind: 'personal', all: disk, projects: [{ key: 'k', name: 'shop-api', sessions: [], direction: { ...disk, rev: 2 } }, { key: 'k2', name: 'web', sessions: [], direction: { ...disk, rev: 1 } }],
+    restart: { all: { rev: 4 }, projects: 2, matches: true, chain: false, changed: [] } };
+  const tail = '방향 전체 v4 · 프로젝트 2 — 보이기만 합니다. 펼쳐 확인하면 다시 이끕니다 · ';
+  assert.deepEqual(restartWords([p]), ['관제탑이 다시 시작됐습니다. 오토파일럿은 꺼져 있습니다.', `${tail}마지막 확인 기록과 맞음`]);
+  const changed = { ...p.restart, matches: false, changed: [{ scope: 'all', key: null, name: null, lines: 3 }, { scope: 'project', key: 'k', name: 'shop-api', lines: null }] };
+  assert.equal(restartWords([{ ...p, restart: changed }])[1], `${tail}마지막 확인 뒤 바뀜: 전체 방향 3줄 · 마지막 확인 기록에 없음: 프로젝트 shop-api 방향`);
+  // A broken chain, as restartFacts says it: no line is a record, so every direction on disk is changed with no count.
+  const unrecorded = [{ scope: 'all', key: null, name: null, lines: null }, { scope: 'project', key: 'k', name: 'shop-api', lines: null }, { scope: 'project', key: 'k2', name: 'web', lines: null }];
+  assert.equal(restartWords([{ ...p, restart: { ...p.restart, matches: false, chain: true, changed: unrecorded } }])[1], `${tail}일지 사슬이 끊겨 마지막 확인 기록과 견주지 못함`);
+  const done = { ...p, all: { ...disk, confirmed: true, fromDisk: false }, projects: p.projects.map((x) => ({ ...x, direction: { ...x.direction, confirmed: true, fromDisk: false } })) };
+  assert.deepEqual([restartWords([done]), restartWords([{ ...p, restart: null }]), restartWords([])], [[], [], []]);
+  const two = restartWords([p, { ...p, id: 'p2', name: null, kind: 'work' }]);
+  assert.deepEqual(two.slice(1).map((l) => l.split(' · ')[0]), ['개인', '회사']);
+});
+
+test('inheritOf: the direction of the project the session started in, or none', () => {
+  const dirs = { partitions: [{ id: 'p1', projects: [{ key: 'k', name: 'shop-api', sessions: ['s1'], direction: { text: '공개 타입은 바꾸지 않는다.', rev: 2, confirmed: true, fromDisk: false } },
+    { key: 'k2', name: 'web', sessions: ['s2'], direction: null }] }] };
+  assert.deepEqual(inheritOf(dirs, 's1'), { name: 'shop-api', text: '공개 타입은 바꾸지 않는다.', rev: 2, confirmed: true });
+  assert.deepEqual([inheritOf(dirs, 's2'), inheritOf(dirs, 's9'), inheritOf(null, 's1')], [null, null, null]);
 });

@@ -2,7 +2,8 @@
 // them through an explicit map (a level's name: LEVEL_WORD in web/js/words.js; an account's kind, a level's reason and a
 // mark of the account sheet: KIND_WORD, WHY_WORD and MARK_WORD in web/js/pilot.js; a journal line's action and class:
 // ACTION_WORD and CLASS_WORD in web/js/timeline.js; a skeleton's column: PLAN_WORD in web/js/words.js; a direction's scope
-// and source: SCOPE_WORD and SOURCE_WORD in web/js/pilot.js) or by its whole name (a broken journal's alarm: alarmWords in
+// and source: SCOPE_WORD and SOURCE_WORD in web/js/pilot.js; what the restart banner says of a direction and its scope:
+// RESTART_SAID and RESTART_SCOPE there) or by its whole name (a broken journal's alarm: alarmWords in
 // web/js/clients.js, alarmText in src/cli/cockpit/app.js), never by building a key from data. The prefix auth.alarm. is
 // in scripts/string-use.js's DYNAMIC_PREFIXES for the door's own alarms, not for these. The words of the autopilot
 // routes' refusals (src/server/routes/pilot.js) are err.code.<code>, as every refusal's are: that prefix is in
@@ -110,6 +111,20 @@ export const ko = {
   'ap.dir.tokens': '이 방향은 결정마다 약 {n} 토큰',
   'ap.dir.shownOnly': '보이기만 합니다. 펼쳐 확인하면 다시 이끕니다',
   'ap.dir.err': '저장하지 못했습니다: {why}',
+  'ap.dir.confirm': '방향 다시 켜기',
+  'ap.dir.inherit': '프로젝트 방향 상속 ▸',
+  'ap.dir.inherit.shown': '프로젝트 방향 상속 · 보이기만 ▸',
+  'ap.restart.h': '관제탑이 다시 시작됐습니다. 오토파일럿은 꺼져 있습니다.',
+  'ap.restart.dirs': '방향 {what} — 보이기만 합니다. 펼쳐 확인하면 다시 이끕니다',
+  'ap.restart.all': '전체 v{rev}',
+  'ap.restart.projects': '프로젝트 {n}',
+  'ap.restart.match': '마지막 확인 기록과 맞음',
+  'ap.restart.changed': '마지막 확인 뒤 바뀜: {what} {n}줄',
+  'ap.restart.unrecorded': '마지막 확인 기록에 없음: {what}',
+  'ap.restart.chain': '일지 사슬이 끊겨 마지막 확인 기록과 견주지 못함',
+  'ap.restart.allDir': '전체 방향',
+  'ap.restart.projectDir': '프로젝트 {name} 방향',
+  'ap.restart.review': '보고 고치기',
   'ap.plan.done': '끝남 {n}',
   'ap.plan.working': '진행 {n}',
   'ap.plan.waiting': '기다림 {n}',
@@ -237,6 +252,20 @@ export const en = {
   'ap.dir.tokens': 'This direction is about {n} tokens per decision',
   'ap.dir.shownOnly': 'Shown only. Open it and confirm to let it lead again',
   'ap.dir.err': 'Not saved: {why}',
+  'ap.dir.confirm': 'Let it lead again',
+  'ap.dir.inherit': 'Inherits the project\'s direction ▸',
+  'ap.dir.inherit.shown': 'Inherits the project\'s direction · shown only ▸',
+  'ap.restart.h': 'The tower restarted. The autopilot is off.',
+  'ap.restart.dirs': 'Direction {what} — shown only. Open it and confirm to let it lead again',
+  'ap.restart.all': 'whole v{rev}',
+  'ap.restart.projects': '{n} project(s)',
+  'ap.restart.match': 'matches the last confirmed record',
+  'ap.restart.changed': 'changed since last confirmed: {what}, {n} line(s)',
+  'ap.restart.unrecorded': 'not in the last confirmed record: {what}',
+  'ap.restart.chain': 'the journal chain broke: not compared with the record',
+  'ap.restart.allDir': 'the whole direction',
+  'ap.restart.projectDir': 'the direction of project {name}',
+  'ap.restart.review': 'Review and edit',
   'ap.plan.done': 'Done {n}',
   'ap.plan.working': 'In progress {n}',
   'ap.plan.waiting': 'Waiting {n}',

@@ -20,6 +20,13 @@
 // decision-free skeleton: the sessions done, in progress and waiting. A direction is a person's text, drawn as text
 // (marked, CLAUDE.md rule 8), and it is never put into a session (D105). The skeleton's numbers come from the
 // overview's plan alone. A snapshot draws no card.
+//
+// After a restart a direction read from disk is shown only (D112): the card says so beside it with [방향 다시 켜기], which
+// can be pressed only SETTLE_MS after the card drew its whole text, and sends the length of the text it was given
+// (confirmBody). Until every such direction is confirmed, the restart banner (RestartBanner, restartWords) says, for each
+// account, which directions came back shown only and whether they match the journal's last confirmed record; its
+// [보고 고치기] opens the account's card. A scope's name and what is said of it are picked by explicit maps, RESTART_SCOPE
+// and RESTART_SAID. The project's direction a session inherits (inheritOf) is drawn on its deck (web/js/deck.js).
 import { html, cx, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t } from './i18n.js';
 import { clock, count, explain, marked } from './format.js';
@@ -65,6 +72,13 @@ export const DIRECTION_MAX = 4000;
 const SCOPE_WORD = { all: 'ap.dir.scope.all', project: 'ap.dir.scope.project' };
 /** Where a direction's text came from, in words: a person typed it, or applied what was put to them. */
 const SOURCE_WORD = { typed: 'ap.dir.typed', applied: 'ap.dir.applied' };
+/** A direction the restart banner names, by its scope: the whole account's, or a project's. */
+const RESTART_SCOPE = { all: 'ap.restart.allDir', project: 'ap.restart.projectDir' };
+/**
+ * What the restart banner says of an account's directions beside the journal: the chain broke, so nothing was compared;
+ * they match its last confirmed record; or, for each that does not, how many lines changed, or that no line recorded it.
+ */
+const RESTART_SAID = { chain: 'ap.restart.chain', match: 'ap.restart.match', changed: 'ap.restart.changed', unrecorded: 'ap.restart.unrecorded' };
 
 /** `map[key]` where `key` is the map's own, else undefined: a word never comes from a prototype. */
 const own = (map, key) => (typeof key === 'string' && Object.hasOwn(map, key) ? map[key] : undefined);
@@ -411,9 +425,106 @@ export function dirLine(part, plan, { many = false } = {}) {
     Number.isInteger(rev) ? ['', t('ap.dir.allRev', { rev })] : ['dim', t('ap.dir.empty')], sep, ...planWords(plan)];
 }
 
+/** An account's projects as the directions list them; none where it lists none. */
+const projectsIn = (part) => (Array.isArray(part?.projects) ? part.projects : []);
+
+/**
+ * The body [방향 다시 켜기] sends for a direction read from disk: its account, scope and project (the key, for a project's;
+ * none for the whole account's), the revision it was given, and `shownLength`, the length of the text it was given — the
+ * text as written, never what marked drew of it nor what the page shows, which lose its line breaks and marks: the tower
+ * takes the confirmation only where the length is its text's (409 direction_not_shown). Null where the account holds no
+ * direction there.
+ * @param {{id:string, all?:object|null, projects?:object[]}} part an account of the directions
+ * @param {'all'|'project'} scope @param {string|null} [key] the project's key
+ * @returns {{partition:string, scope:string, project:string|null, rev:number, shownLength:number}|null}
+ */
+export function confirmBody(part, scope, key = null) {
+  const dir = scope === 'all' ? part?.all : scope === 'project' ? projectsIn(part).find((p) => p?.key === key)?.direction : null;
+  if (!dir || typeof dir.text !== 'string' || !Number.isInteger(dir.rev)) return null;
+  return { partition: part.id, scope, project: scope === 'project' ? key : null, rev: dir.rev, shownLength: dir.text.length };
+}
+
+/** Whether an account holds a direction read from disk that nobody confirmed yet: the whole account's or a project's. */
+const holdsShown = (part) => [part?.all, ...projectsIn(part).map((p) => p?.direction)].some((d) => d?.fromDisk === true && d.confirmed !== true);
+
+/**
+ * The accounts the restart banner speaks of: those the tower checked beside the journal as it started (`restart`) that
+ * still hold a direction read from disk and not confirmed. The restart's facts stay as they were at the start; once its
+ * directions are confirmed, an account is no longer spoken of.
+ */
+const restartParts = (partitions) => (Array.isArray(partitions) ? partitions : []).filter((p) => p?.restart && typeof p.restart === 'object' && holdsShown(p));
+
+/** One direction the restart facts say does not match the journal's last confirmed record, in words. */
+function changedWords(c) {
+  const scope = own(RESTART_SCOPE, c?.scope);
+  if (!scope) return null;
+  const what = t(scope, { name: c.name ?? c.key ?? '' });
+  return Number.isInteger(c.lines) ? t(RESTART_SAID.changed, { what, n: c.lines }) : t(RESTART_SAID.unrecorded, { what });
+}
+
+/**
+ * What the restart banner says: none where no account has a direction read from disk left to confirm — no banner.
+ * Else its head, then a line for each such account: which directions came back (the whole account's revision, how many
+ * projects') shown only, then that the journal's chain broke and nothing was compared, that they match its last
+ * confirmed record, or for each that does not, how many lines changed or that no line recorded it. With two accounts or
+ * more, each line starts with the account's name.
+ * @param {object[]} partitions the accounts of the directions (GET /api/autopilot/directions) @returns {string[]}
+ */
+export function restartWords(partitions) {
+  const parts = restartParts(partitions);
+  if (parts.length === 0) return [];
+  const sep = ' · ';
+  const lines = parts.map((p) => {
+    const r = p.restart;
+    const what = [Number.isInteger(r.all?.rev) ? t('ap.restart.all', { rev: r.all.rev }) : null,
+      Number.isInteger(r.projects) && r.projects > 0 ? t('ap.restart.projects', { n: r.projects }) : null].filter(Boolean).join(sep);
+    const said = r.chain === true ? [t(RESTART_SAID.chain)]
+      : r.matches === true ? [t(RESTART_SAID.match)]
+        : (Array.isArray(r.changed) ? r.changed : []).map(changedWords).filter(Boolean);
+    const line = [t('ap.restart.dirs', { what }), ...said].join(sep);
+    return parts.length > 1 ? `${partLabel(p)}${sep}${line}` : line;
+  });
+  return [t('ap.restart.h'), ...lines];
+}
+
+/**
+ * The project's direction a session inherits: that of the project the session started in, as the directions list it
+ * (its `sessions`), with its name, revision and whether it leads (confirmed) or is only shown. Null where the session is
+ * in no project of them, or its project has no direction.
+ * @param {{partitions?:object[]}|null} directions @param {string} sessionId
+ * @returns {{name:string, text:string, rev:number, confirmed:boolean}|null}
+ */
+export function inheritOf(directions, sessionId) {
+  const parts = Array.isArray(directions?.partitions) ? directions.partitions : [];
+  for (const part of parts) {
+    const project = projectsIn(part).find((p) => Array.isArray(p?.sessions) && p.sessions.includes(sessionId));
+    if (!project) continue;
+    const dir = project.direction;
+    return dir && typeof dir.text === 'string' ? { name: project.name ?? project.key, text: dir.text, rev: dir.rev, confirmed: dir.confirmed === true } : null;
+  }
+  return null;
+}
+
+/**
+ * The restart banner, where the page's alarm banners stand: what restartWords says, a line each, [보고 고치기] — which
+ * opens the card of the first account it speaks of — and [닫기]. Null where restartWords says nothing, and in a snapshot.
+ * @param {{partitions:object[], onReview:(id:string) => void, onClose:() => void}} props
+ */
+export function RestartBanner({ partitions, onReview, onClose }) {
+  if (isSnapshot) return null;
+  const words = restartWords(partitions);
+  if (words.length === 0) return null;
+  const first = restartParts(partitions)[0];
+  return html`<div class="banner ap-restart" role="status">
+    ${words.map((w, i) => html`<span key=${i} class="ap-restart-line">${w}</span>`)}
+    <button class="linkish ap-restart-review" onClick=${() => onReview(first.id)}>${t('ap.restart.review')}</button>
+    <button class="linkish" onClick=${onClose}>${t('act.close')}</button>
+  </div>`;
+}
+
 /** The directions an account card lists: the whole account's first, then each project's, by its key. */
 function scopesOf(part) {
-  const projects = Array.isArray(part?.projects) ? part.projects : [];
+  const projects = projectsIn(part);
   return [{ id: 'all', scope: 'all', key: null, name: null, dir: part?.all ?? null },
     ...projects.map((p) => ({ id: `project:${p.key}`, scope: 'project', key: p.key, name: p.name ?? p.key, dir: p.direction ?? null }))];
 }
@@ -495,6 +606,39 @@ function DirectionEditor({ partId, s, rev, offline, typing, onChanged, onClose, 
   </div>`;
 }
 
+/**
+ * Beside a direction read from disk and not confirmed: that it is shown only, and [방향 다시 켜기], which can be pressed
+ * only SETTLE_MS after the card drew this text whole — again after any change of it — and sends what confirmBody says
+ * through the card's onChanged. A refusal is said here in the page's words; done, the button stays off until the
+ * directions read again take the hold away.
+ */
+function DirectionHold({ part, s, offline, onChanged }) {
+  const seen = `${s.dir.rev}\n${s.dir.text}`;
+  const [readyFor, setReadyFor] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  // Run once the scope is drawn with its whole text (the text right below), and each time that text changes.
+  useEffect(() => {
+    const timer = setTimeout(() => setReadyFor(seen), SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [seen]);
+  const body = confirmBody(part, s.scope, s.key);
+  const ready = readyFor === seen && body !== null;
+  const confirm = async () => {
+    if (!ready || busy || offline) return;
+    setBusy(true);
+    setError('');
+    try { await onChanged(() => api.confirmDirection(body)); } catch (e) {
+      setBusy(false);
+      setError(t('ap.dir.err', { why: explain(e) }));
+    }
+  };
+  return html`<div class="ap-dir-hold" role="status"><span>${t('ap.dir.shownOnly')}</span>
+    <button class="btn is-small is-primary ap-dir-confirm" disabled=${!ready || busy || offline} onClick=${confirm}>${t('ap.dir.confirm')}</button>
+    ${error && html`<p class="form-error" role="alert">${error}</p>`}
+  </div>`;
+}
+
 /** A write the card was given no one to run for it: run as it is. */
 const runWrite = (ask) => (typeof ask === 'function' ? ask() : undefined);
 
@@ -507,15 +651,18 @@ const runWrite = (ask) => (typeof ask === 'function' ? ask() : undefined);
  * to the button that opened it — or to the folded line, where that button is gone. A save names the revision the person
  * saw as the editor opened (0 where there was none), so a direction changed meanwhile elsewhere is refused (409 stale),
  * never saved over: the card then shows the direction as it is now, and the next press names its revision. Which scope
- * is open and whether the card is are kept while the briefing is away (useDraft). Null in a snapshot.
+ * is open and whether the card is are kept while the briefing is away (useDraft). A direction read from disk and not
+ * confirmed has its hold (DirectionHold). Null in a snapshot.
  * @param {{part:object, plan:object|null, sessions:object[], many?:boolean, open?:boolean, offline?:boolean,
- *   onChanged?:(ask?:() => Promise<unknown>) => Promise<unknown>}} props part: the account of the directions
- *   (GET /api/autopilot/directions) · plan: the overview's plan for it · sessions: the board's rows · many: there are
- *   two accounts or more, and the card names its own · open: open the card and bring it into sight, once it turns true ·
- *   onChanged: runs a write of the directions (`ask`), throwing back its refusal, and has them read again (main.js
- *   directionsDone); with no write, reads them again. None given: the write is run as it is
+ *   onChanged?:(ask?:() => Promise<unknown>) => Promise<unknown>, onOpened?:() => void}} props part: the account of the
+ *   directions (GET /api/autopilot/directions) · plan: the overview's plan for it · sessions: the board's rows · many:
+ *   there are two accounts or more, and the card names its own · open: open the card and bring it into sight, once it
+ *   turns true · onChanged: runs a write of the directions (`ask`), throwing back its refusal, and has them read again
+ *   (main.js directionsDone); with no write, reads them again. None given: the write is run as it is · onOpened: the
+ *   card opened for `open`, which the caller then takes back — else every time the briefing is drawn again the card
+ *   would open again, however the person left it
  */
-export function DirectionCard({ part, plan, sessions, many = false, open = false, offline = false, onChanged = runWrite }) {
+export function DirectionCard({ part, plan, sessions, many = false, open = false, offline = false, onChanged = runWrite, onOpened = null }) {
   const box = useRef(null);
   const [unfolded, setUnfolded] = useDraft(`ap-dir/${part.id}/open`, false);
   // The scope being written, {scope, key, rev}: rev is the revision the person saw as it opened, null once a refusal as
@@ -526,7 +673,7 @@ export function DirectionCard({ part, plan, sessions, many = false, open = false
   const back = useRef(null);          // the editor closed by a press: the scope whose button takes the focus back
   const scopes = scopesOf(part);
   const writing = editing && scopes.some(sameScope(editing)) ? editing : null;
-  useEffect(() => { if (open) { bring.current = true; setUnfolded(true); } }, [open]);
+  useEffect(() => { if (open) { bring.current = true; setUnfolded(true); onOpened?.(); } }, [open]);
   useEffect(() => { if (bring.current && unfolded) { bring.current = false; box.current?.scrollIntoView?.({ block: 'nearest' }); } });
   // Found by its place among the scopes, never by a selector built from a project's key (a path holds any character).
   useLayoutEffect(() => {
@@ -549,7 +696,7 @@ export function DirectionCard({ part, plan, sessions, many = false, open = false
       ${scopes.map((s) => html`<div key=${s.id} class="ap-dir-scope" data-scope=${s.scope}>
         ${s.dir ? html`<span class="ap-dir-meta">${metaOf(s)}</span>` : html`<b>${scopeName(s)}</b>`}
         ${!writing && html`<button class="linkish ap-dir-act" onClick=${() => edit(s)}>${t(s.dir ? 'act.edit' : 'ap.dir.write')}</button>`}
-        ${s.dir && s.dir.fromDisk === true && s.dir.confirmed !== true && html`<div class="ap-dir-hold" role="status"><span>${t('ap.dir.shownOnly')}</span></div>`}
+        ${s.dir && s.dir.fromDisk === true && s.dir.confirmed !== true && html`<${DirectionHold} part=${part} s=${s} offline=${offline} onChanged=${onChanged} />`}
         ${s.dir ? html`<p class="ap-dir-text" translate=${false}>${marked(s.dir.text)}</p>` : html`<p class="ap-dir-text muted">${t('ap.noDirection')}</p>`}
         ${writing && sameScope(writing)(s) && html`<${DirectionEditor} key=${s.id} partId=${part.id} s=${s} rev=${writing.rev} offline=${offline} typing=${typing}
           onChanged=${onChanged} onClose=${() => close(s)} onStale=${() => setEditing({ ...writing, rev: null })} />`}

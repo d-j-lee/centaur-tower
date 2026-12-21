@@ -25,7 +25,7 @@ import { freshNeeds, notify, notifyState, presenceOf } from './notify.js';
 import { showFavicon } from './favicon.js';
 import { FACES_KEY, ViewMenu, facesOnFrom, keepSameComputer, sameComputerKept } from './view.js';
 import { systemOf } from './deeplink.js';
-import { CHIP_WORD_PX, DeclareSheet, PilotChip, journalBanners, journalBreak, offRefusal, refilled } from './pilot.js';
+import { CHIP_WORD_PX, DeclareSheet, PilotChip, RestartBanner, inheritOf, journalBanners, journalBreak, offRefusal, refilled } from './pilot.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const KEPT_DECKS = 8;
@@ -169,7 +169,8 @@ function App() {
   const [sheet, setSheet] = useState(null);              // 'keys' · 'clients'
   const [declaring, setDeclaring] = useState(null);      // the account sheet (pilot.js): {part, confirming}, the account as the person saw it when the sheet opened
   const [directions, setDirections] = useState(null);    // every account's directions while the autopilot is on (pilot.js DirectionCard): none while it is off
-  const [openDirection, setOpenDirection] = useState(null);   // the account whose direction card is to be opened and brought into sight
+  const [openDirection, setOpenDirection] = useState(null);   // the account whose direction card is to be opened and brought into sight: none once it opened
+  const [restartShut, setRestartShut] = useState(false);       // the restart banner (pilot.js RestartBanner) put away: for this page only, never stored
   const [alarms, setAlarms] = useState([]);
   const [closedBreaks, setClosedBreaks] = useState(() => new Set());   // the broken journals whose banner the person closed (pilot.js journalBreak)
   const [assisted, setAssisted] = useState(null);       // the last run of the assisting session that started or ended: {sessionId, runId, state, gap?}
@@ -668,10 +669,12 @@ function App() {
   else if (mine && mine.missing) pane = html`<div class="empty"><h2>${t('err.gone')}</h2><a class="ghost" href="#/">${t('act.back')}</a></div>`;
   else if (mine && mine.unloaded) pane = html`<div class="empty"><h2>${t('err.unloaded.h')}</h2><p>${t('err.unloaded.p')}</p><a class="ghost" href="#/">${t('act.back')}</a></div>`;
   else if (mine && route.agentId && agent && agent.agentId === route.agentId) pane = html`<${AgentDeck} a=${agent} parentId=${route.id} onRaw=${onRaw} />`;
-  // Keyed by session: a draft typed for one session must not follow the human into another.
-  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} faces=${faces} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} health=${health} viewer=${viewer} />`;
+  // Keyed by session: a draft typed for one session must not follow the human into another. While the autopilot is on,
+  // its north star offers the direction of the project the session started in.
+  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} faces=${faces} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} health=${health} viewer=${viewer}
+    inherit=${pilotOn ? inheritOf(directions, mine.id) : null} />`;
   else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} news=${news} assisted=${assisted} ToolFace=${ToolFace}
-    directions=${directions} openDirection=${openDirection} onDirections=${directionsDone} />`;
+    directions=${directions} openDirection=${openDirection} onDirections=${directionsDone} onDirectionOpened=${() => setOpenDirection(null)} />`;
   const rail = deckOn && (docked || drawer) && html`<${Rail} key=${mine.id} d=${mine} now=${now} offline=${offline} drawer=${!docked} onClose=${() => (docked ? toggleRail() : setDrawer(false))} openers=${openers} unfold=${unfold} assisted=${assisted} health=${health} news=${news} />`;
 
   // The account's band takes the room the head leaves and gives way first, all of it in its title. One that warns (a stop,
@@ -708,6 +711,8 @@ function App() {
       ${isSnapshot && html`<div class="banner">${t('snapshot.banner', { at: clock(snapshotMeta.generatedAt, true) })}</div>`}
       ${offline && html`<div class="banner is-offline" role="status">${t('offline.banner', { at: clock(updatedAt, true) })}</div>`}
       ${health?.hooks?.unanswered && html`<${SkippedBanner} unanswered=${health.hooks.unanswered} />`}
+      ${pilotOn && !restartShut && directions && html`<${RestartBanner} partitions=${directions.partitions}
+        onReview=${(id) => { setOpenDirection(id); navigate('#/'); }} onClose=${() => setRestartShut(true)} />`}
       ${claimNote}
       ${alarmsShown(journalBanners(alarms, health?.pilot ?? null, closedBreaks), health).map((a) => html`<div class="banner is-alarm" role="alert" key=${a.key}>${alarmWords(a)}
         <button class="linkish" onClick=${() => setSheet('clients')}>${t('pg.nav.clients')}</button>
