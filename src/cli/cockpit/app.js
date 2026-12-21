@@ -301,6 +301,7 @@ export async function runCockpit(opts = {}) {
   let menu = null;                // 'copy' while the copy menu waits for its key
   let editor = null;              // { kind, ed, when, sid, dk, resolve? }; a direction's also { scope, partition, project, name, seen }
   const drafts = new Map();       // `${kind}:${sid}`, a direction's `direction:${scope}:${sid}` → { text, when }
+  const directionsSaving = new Set();   // the drafts' keys of the directions whose save is on its way: no second save asked meanwhile
   const history = new Map();      // kind → texts sent, oldest first
   let overlay = null;             // { id, win, ctx }: ctx is the one the window was made with (ctx.shown)
   let asked = null;               // a confirm an overlay asked for: { id, text, parts, resolve, by }: by is the asking window's ctx
@@ -799,10 +800,14 @@ export async function runCockpit(opts = {}) {
     else if (e.kind === 'direction') {
       // No blank direction is ever sent: the keymap asks for no code for one, and none is sent here either.
       if (!text.trim()) { setHint(t('key.hint.empty')); return; }
+      if (directionsSaving.has(e.dk)) { setHint(t('ck.dir.saving')); return; }
+      directionsSaving.add(e.dk);
       p = port.act.direction({ partition: e.partition, scope: e.scope, ...(e.project ? { project: e.project } : {}), text, rev: e.seen.rev });
       sent = t('ck.sent.direction', { scope: scopeWord(e.scope, e.name) });
     } else return;
+    const sentDone = () => { if (e.kind === 'direction') directionsSaving.delete(e.dk); };
     track(p.then((item) => {
+      sentDone();
       drafts.delete(e.dk);
       // What the tower saved is what the scope now shows, whatever editor Tab has moved to meanwhile.
       if (e.kind === 'direction' && pilotOn) directionsSeen = withDirection(directionsSeen, e, item);
@@ -815,6 +820,7 @@ export async function runCockpit(opts = {}) {
       setHint(sent);
       redraw();
     }, (err) => {
+      sentDone();
       setHint(t('ck.failed', { why: refusalOf(err, String, rowById.get(e.sid) ?? null) }));
       // Changed elsewhere since it was read: the directions are read again, and what it is now — its revision, its text,
       // who wrote it — is what row B shows and the next save names, together; the notice says so. What was typed stays.
@@ -822,7 +828,11 @@ export async function runCockpit(opts = {}) {
         readDirections(() => {
           const read = targetOf(e.sid, e.scope);
           if (!read) return;
+          const was = e.seen;
           e.seen = { rev: read.rev, text: read.text, by: read.by };
+          // A save asked for meanwhile named what was read before: its code goes, and the person asks again once row B
+          // and the notice show what it would write over.
+          if ((was.rev !== e.seen.rev || was.text !== e.seen.text) && keys.confirm?.id === 'edit.send') keys = { ...keys, confirm: null };
           setHint(staleWords(e.seen));
         });
       }
@@ -1105,6 +1115,8 @@ export async function runCockpit(opts = {}) {
         if (NEEDS_ACT.has(out.id) && !can().act) return refuse(cantText());
         // Whether the editor's send wakes the session is decided as its confirm line opens: the code confirms that.
         if (out.id === 'edit.send' && editor) editor.wake = editorWakes(editor, rowById.get(editor.sid) ?? null);
+        // A direction whose save is on its way is not asked to be saved again until the tower answers it.
+        if (out.id === 'edit.send' && editor?.kind === 'direction' && directionsSaving.has(editor.dk)) return refuse(t('ck.dir.saving'));
         if (MINTS.has(out.id) && !can().tickets) return refuse(t('ck.cant.tickets'));
         if ((out.id === 'seen' || out.id === 'page' || out.id === 'session.stop') && !focus) return refuse(t('ck.noFocus'));
         // X where no stop can reach (D85): why, in the page's words, and no confirm line.

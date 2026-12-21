@@ -9,10 +9,10 @@
 // chain found broken as the tower starts goes out before any page is there to hear it —, [선언…] and [확인…]; and
 // [끄기]. A refusal as off makes the page read the health again (offRefusal). The runtime's row, changing the level,
 // the pilot and a quiet spell come with the parts of the autopilot that build them. Words are picked by explicit maps —
-// a level's name LEVEL_WORD, a reason WHY_WORD, a kind KIND_WORD, a sheet's mark MARK_WORD —, never built from data, and
-// the rows and the sheet draw what partRow and sheetPlan decide: no rule of theirs is written again in a component. What
-// a person wrote (an account's name, a folder's path) is text only (CLAUDE.md rule 8). With pilot.enabled off nothing is
-// drawn.
+// a level's name LEVEL_WORD, a reason WHY_WORD, a kind ACCOUNT_KIND (words.js), a sheet's mark MARK_WORD —, never built
+// from data, and the rows and the sheet draw what partRow and sheetPlan decide: no rule of theirs is written again in a
+// component. What a person wrote (an account's name, a folder's path) is text only (CLAUDE.md rule 8). With
+// pilot.enabled off nothing is drawn.
 //
 // The direction card: one per account, where the fleet briefing card stands on the briefing, starting folded to one
 // line — the whole account's revision and the skeleton's three numbers (dirLine). Open, it shows the whole account's
@@ -31,7 +31,7 @@
 import { html, cx, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t } from './i18n.js';
 import { clock, count, explain, marked } from './format.js';
-import { pilotWords, LEVEL_WORD, PLAN_WORD, planWords, tokenEstimate, accountLabel } from './words.js';
+import { pilotWords, LEVEL_WORD, PLAN_WORD, planWords, tokenEstimate, accountLabel, ACCOUNT_KIND } from './words.js';
 import { useModal } from './modal.js';
 import { api, isSnapshot } from './api.js';
 import { Pieces, SessionName } from './rack.js';
@@ -57,8 +57,6 @@ const BOXED_MS = 10_000;
 /** The levels, AP 0 … AP 4, in the popover's order; the last is locked in this version (src/core/pilot/gauge.js LOCKED_LEVEL). */
 const LEVELS = Object.keys(LEVEL_WORD).map(Number);
 const LOCKED = 4;
-/** An account's kind, in words. */
-const KIND_WORD = { personal: 'ap.part.personal', work: 'ap.part.work' };
 /** Why an account is at its level, in words: its gauge's `why`. */
 const WHY_WORD = { restart: 'ap.down.restart', chain: 'ap.down.chain', off: 'ap.by.off', set: 'ap.by.set' };
 /** What the account sheet marks beside a field that differs from the journal's last confirmed record. */
@@ -107,7 +105,7 @@ export function chipChanged(prev, next) {
  */
 export function partRow(part) {
   return {
-    kind: own(KIND_WORD, part.kind) ?? KIND_WORD.work,
+    kind: own(ACCOUNT_KIND, part.kind) ?? ACCOUNT_KIND.work,
     note: part.declared === null ? 'ap.part.undeclared' : part.fromDisk && !part.confirmed ? 'ap.part.fromDisk' : null,
     actions: part.fromDisk && part.declared ? ['declare', 'confirm'] : ['declare'],
   };

@@ -2115,6 +2115,64 @@ test('e, then Tab: a direction changed elsewhere after it was read is refused as
   } finally { other.close(); await cockpit.stop(); }
 });
 
+test('e, then Tab: no second save of a direction is asked for while one is on its way, and a code asked for before a refusal\'s re-read goes once the re-read shows what the save would write over (D34)', { timeout: 30_000 }, async () => {
+  const { cockpit, c } = await hosting({ policy: PILOT_ON, cols: 160 });
+  const other = hostPort({ tower: cockpit.tower, label: '다른 터미널' });
+  const directions = cockpit.port.directions;
+  try {
+    setLang('ko');
+    const desk = cockpit.tower.pilot.desk;
+    const id = desk.partitions()[0].id;
+    const key = desk.projectKey('/work/proj-0');
+    const dir = () => { const d = desk.directions(id).projects[key]; return [d.text, d.rev, d.by]; };
+    const rowB = () => cockpit.view().footer[0];
+    const ask = () => { cockpit.press(k('s', c.at(300), { ctrl: true, text: '' })); return cockpit.view().confirm; };
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(500)));
+    for (const ch of 'mine') cockpit.press(k(ch, c.at(100), { name: ch }));
+    await other.act.direction({ partition: id, scope: 'project', project: key, text: 'OTHERTEXT', rev: 0 });
+    // The code of a save the tower will refuse as stale, then Ctrl+S again before its answer comes: no code is asked for.
+    assert.equal(ask()?.id, 'edit.send');
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    assert.equal(ask(), null, 'no second save is asked for while the first is on its way');
+    assert.ok(rowB().includes(t('ck.dir.saving')), rowB());
+    await cockpit.settle();
+    assert.equal(cockpit.view().confirm, null);
+    assert.deepEqual(dir(), ['OTHERTEXT', 1, '다른 터미널'], 'nothing was written over it');
+    assert.ok(rowB().includes(t('ck.dir.stale', { by: '다른 터미널', rev: 1, head: 'OTHERTEXT' })), rowB());
+    // Refused again; between the refusal and its re-read a save is asked for, naming what was read before. The re-read
+    // shows another revision: that code goes, and row B says what a save would write over.
+    c.at(5000);
+    cockpit.press(k('!', c.at(100), { name: '!' }));
+    await other.act.direction({ partition: id, scope: 'project', project: key, text: 'THIRD', rev: 1 });
+    let release = null;
+    cockpit.port.directions = () => new Promise((resolve) => { release = () => resolve(directions()); });
+    assert.equal(ask()?.id, 'edit.send');
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    while (!release) await new Promise((resolve) => { setImmediate(resolve); });
+    assert.equal(ask()?.id, 'edit.send', 'the refusal is in: a save may be asked for again');
+    c.at(2600);
+    release();
+    await cockpit.settle();
+    assert.equal(cockpit.view().confirm, null, 'the re-read changed what a save writes over: its code went');
+    assert.deepEqual(dir(), ['THIRD', 2, '다른 터미널']);
+    assert.ok(rowB().includes(t('ck.dir.stale', { by: '다른 터미널', rev: 2, head: 'THIRD' })), rowB());
+    // Asked again with that on screen, the save names it, and writes over it.
+    cockpit.port.directions = directions;
+    c.at(5000);
+    assert.ok(rowB().startsWith(t('ck.dir.now', { rev: 2, head: 'THIRD' })), rowB());
+    assert.equal(ask()?.id, 'edit.send');
+    assert.ok(cockpit.view().footer.some((r) => r.includes('(프로젝트 proj-0 · v2 위에)')), cockpit.view().footer.join('\n'));
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.deepEqual(dir(), ['mine!', 3, '관제 터미널']);
+  } finally { cockpit.port.directions = directions; other.close(); await cockpit.stop(); }
+});
+
 test('e, then Tab: Tab while a save is on its way — the saved direction is what the scope then shows, at its revision, and the next save goes on from it', { timeout: 30_000 }, async () => {
   const { cockpit, c } = await hosting({ policy: PILOT_ON });
   try {

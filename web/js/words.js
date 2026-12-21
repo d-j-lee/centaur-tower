@@ -915,8 +915,8 @@ export function pilotWords(status, { wide = false } = {}) {
   return [[unasked ? 'yellow' : '', `AP ${levels.join('·')}${name}`]];
 }
 
-/** An account's kind in words, picked by this map: one nobody declared reads as work. */
-const ACCOUNT_KIND = Object.freeze({ personal: 'ap.part.personal', work: 'ap.part.work' });
+/** An account's kind in words, picked by this map (the page's account rows and sheet too): one nobody declared reads as work. */
+export const ACCOUNT_KIND = Object.freeze({ personal: 'ap.part.personal', work: 'ap.part.work' });
 /** An account by its name, else by its kind's word. */
 const accountName = (part) => (typeof part?.name === 'string' && part.name !== '' ? part.name
   : t(typeof part?.kind === 'string' && Object.hasOwn(ACCOUNT_KIND, part.kind) ? ACCOUNT_KIND[part.kind] : ACCOUNT_KIND.work));

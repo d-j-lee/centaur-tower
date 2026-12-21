@@ -1,9 +1,9 @@
 // Strings of the autopilot. Korean is the source language; English mirrors it key for key. The code picks each of
-// them through an explicit map (a level's name: LEVEL_WORD in web/js/words.js; an account's kind, a level's reason and a
-// mark of the account sheet: KIND_WORD, WHY_WORD and MARK_WORD in web/js/pilot.js; a journal line's action and class:
-// ACTION_WORD and CLASS_WORD in web/js/timeline.js; a skeleton's column: PLAN_WORD in web/js/words.js; a direction's scope
-// and source: SCOPE_WORD and SOURCE_WORD in web/js/pilot.js; what the restart banner says of a direction and its scope:
-// RESTART_SAID and RESTART_SCOPE there) or by its whole name (a broken journal's alarm: alarmWords in
+// them through an explicit map (a level's name and an account's kind: LEVEL_WORD and ACCOUNT_KIND in web/js/words.js; a
+// level's reason and a mark of the account sheet: WHY_WORD and MARK_WORD in web/js/pilot.js; a journal line's action and
+// class: ACTION_WORD and CLASS_WORD in web/js/timeline.js; a skeleton's column: PLAN_WORD in web/js/words.js; a
+// direction's scope and source: SCOPE_WORD and SOURCE_WORD in web/js/pilot.js; what the restart banner says of a
+// direction and its scope: RESTART_SAID and RESTART_SCOPE there) or by its whole name (a broken journal's alarm: alarmWords in
 // web/js/clients.js, alarmText in src/cli/cockpit/app.js), never by building a key from data. The prefix auth.alarm. is
 // in scripts/string-use.js's DYNAMIC_PREFIXES for the door's own alarms, not for these. The words of the autopilot
 // routes' refusals (src/server/routes/pilot.js) are err.code.<code>, as every refusal's are: that prefix is in

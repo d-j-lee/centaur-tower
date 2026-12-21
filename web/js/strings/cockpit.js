@@ -79,6 +79,7 @@ export const ko = {
   'ck.dir.now': '지금 v{rev}: {head}', 'ck.dir.none': '지금 비어 있음', 'ck.dir.allOf': '전체 · {account}',
   'ck.dir.stale': '방향이 다른 곳에서 바뀌었습니다({by}) — 지금 v{rev}: {head} · 다시 저장하면 그 위에 씁니다',
   'ck.dir.byUnknown': '쓴 이 모름',
+  'ck.dir.saving': '방향을 저장하는 중입니다 — 관제탑의 답을 기다립니다',
   // confirm lines: what a key is about to do
   'ck.do.send.directive': '{label}에 지시 넣기 ({when})', 'ck.do.send.next': '{label}에 다음 프롬프트 넣기 ({when})',
   'ck.do.send.memo': '{label}에 메모 남기기', 'ck.do.send.memoAll': '모든 세션에 메모 남기기', 'ck.do.send.northStar': '{label}의 북극성 고정',
@@ -178,6 +179,7 @@ export const en = {
   'ck.dir.now': 'Now v{rev}: {head}', 'ck.dir.none': 'Now empty', 'ck.dir.allOf': 'Whole · {account}',
   'ck.dir.stale': 'The direction changed elsewhere ({by}) — now v{rev}: {head} · saving again writes over it',
   'ck.dir.byUnknown': 'writer unknown',
+  'ck.dir.saving': 'Saving the direction — waiting for the tower\'s answer',
   'ck.do.send.directive': 'Queue a directive for {label} ({when})', 'ck.do.send.next': 'Queue the next prompt for {label} ({when})',
   'ck.do.send.memo': 'Leave a memo on {label}', 'ck.do.send.memoAll': 'Leave a memo for every session', 'ck.do.send.northStar': 'Pin the north star of {label}',
   'ck.do.send.direction': 'Save the direction ({scope}) for {label}',
