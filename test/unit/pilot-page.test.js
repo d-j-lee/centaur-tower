@@ -5,9 +5,10 @@
 // the tower starts is sent before any page is there to hear it; the direction card's folded line (dirLine). And the
 // timeline's decisions view (web/js/timeline.js): which journal lines it lists and what one line says, where its quoted
 // words came from among it (D113). What the restart banner says, the body [방향 다시 켜기] sends, and the project's
-// direction a session inherits. And that the accounts' skeleton on the page is the overview answer's own, never
-// merged with the one before (web/js/api.js mergeOverview). The browser globals the page's modules bind to at import are
-// stubbed; nothing here renders.
+// direction a session inherits; what of a direction's text is in view — the window's, or the part of it a pinch zoomed
+// in on — and what of it was seen, kept only while it is laid out as it was. And that the accounts' skeleton on the
+// page is the overview answer's own, never merged with the one before (web/js/api.js mergeOverview). The browser
+// globals the page's modules bind to at import are stubbed; nothing here renders.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -23,7 +24,7 @@ globalThis.localStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), 
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
-const { chipChanged, SETTLE_MS, CHIP_WORD_PX, partRow, sheetPlan, whyKey, journalKey, refilled, NAME_MAX, nameLength, offRefusal, journalBanners, journalBreak, dirLine, restartWords, inheritOf, confirmBody, partLabel, spansWith } = await import('../../web/js/pilot.js');
+const { chipChanged, SETTLE_MS, CHIP_WORD_PX, partRow, sheetPlan, whyKey, journalKey, refilled, NAME_MAX, nameLength, offRefusal, journalBanners, journalBreak, dirLine, restartWords, inheritOf, confirmBody, partLabel, spansWith, seenWith, viewOf, inView } = await import('../../web/js/pilot.js');
 const { decisionRows, decisionLine, newestOnto, olderOnto, decisionBand, emptyNote } = await import('../../web/js/timeline.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 const { ko: pilotKo, en: pilotEn } = await import('../../web/js/strings/pilot.js');
@@ -372,6 +373,49 @@ test('spansWith: the parts of a text that have been on screen, put together — 
   assert.deepEqual(spansWith([[0.5, 0.6]], [0.1, 0.2]), [[0.1, 0.2], [0.5, 0.6]], 'in order');
   assert.deepEqual(spansWith([[0.1, 0.2], [0.4, 0.5], [0.7, 0.8]], [0.15, 0.75]), [[0.1, 0.8]]);
   assert.deepEqual(spansWith([[0.1, 0.9]], [0.3, 0.4]), [[0.1, 0.9]], 'inside what was seen');
+});
+
+test('seenWith: what has been on screen of a text is kept while the text is laid out at the same size, to a pixel; laid out at another width or height, a share of its height is not the same lines, and it starts from nothing', () => {
+  const none = { spans: [], width: null, height: null };
+  const top = seenWith(none, [0, 300, 1000], 600);
+  assert.deepEqual(top, { spans: [[0, 0.3]], width: 600, height: 1000, whole: false });
+  const ends = seenWith(top, [700, 1000, 1000], 600);
+  assert.deepEqual(ends, { spans: [[0, 0.3], [0.7, 1]], width: 600, height: 1000, whole: false }, 'the middle never on screen');
+  assert.deepEqual(seenWith(ends, [250, 750, 1000], 600), { spans: [[0, 1]], width: 600, height: 1000, whole: true }, 'the same size: put together, whole');
+  assert.deepEqual(seenWith(ends, [250.5, 750, 1000.8], 600.6), { spans: [[0, 1]], width: 600, height: 1000, whole: true }, 'within a pixel: the same size');
+  assert.deepEqual(seenWith(ends, [300, 1200, 1600], 380), { spans: [[0.1875, 0.75]], width: 380, height: 1600, whole: false }, 'narrower, its lines wrap elsewhere: from nothing');
+  assert.deepEqual(seenWith(ends, [250, 750, 1000], 900), { spans: [[0.25, 0.75]], width: 900, height: 1000, whole: false }, 'another width, the same height: from nothing');
+  assert.deepEqual(seenWith(ends, [250, 750, 1100], 600), { spans: [[250 / 1100, 750 / 1100]], width: 600, height: 1100, whole: false }, 'another height: from nothing');
+  assert.equal(seenWith(none, [0.5, 999.5, 1000], 600).whole, true, 'a text on screen whole, to the pixel');
+});
+
+test('viewOf: what of the page is shown — the window\'s view, and where a visual viewport is (pinch zoom), only the part of it that viewport shows', () => {
+  const layout = { width: 1366, height: 3400 };
+  assert.deepEqual(viewOf(layout, null), { top: 0, bottom: 3400, left: 0, right: 1366 }, 'no visual viewport: the window');
+  assert.deepEqual(viewOf(layout, { offsetTop: 0, offsetLeft: 0, width: 1366, height: 3400 }), { top: 0, bottom: 3400, left: 0, right: 1366 }, 'not zoomed: the same');
+  assert.deepEqual(viewOf(layout, { offsetTop: 286, offsetLeft: 500, width: 341.5, height: 850 }), { top: 286, bottom: 1136, left: 500, right: 841.5 }, 'zoomed in four times');
+  assert.deepEqual(viewOf({ width: 390, height: 700 }, { offsetTop: 0, offsetLeft: 0, width: 390, height: 780 }), { top: 0, bottom: 700, left: 0, right: 390 }, 'never past the window');
+});
+
+test('inView: what of a text is in view, from its top — [from, to, height] in px —: cut by the view, by each scroll container around it and below the gate\'s band over its top; none where none of it is, or where its width does not fit the view (zoomed in on a part of its lines)', () => {
+  const view = { top: 0, bottom: 800, left: 0, right: 1366 };
+  const text = (top, bottom, left = 300, right = 900) => ({ top, bottom, left, right });
+  assert.deepEqual(inView(text(100, 300), view), [0, 200, 200], 'whole');
+  assert.deepEqual(inView(text(-500, 1500), view), [500, 1300, 2000], 'its middle');
+  assert.deepEqual(inView(text(600, 2600), view), [0, 200, 2000], 'its top');
+  assert.equal(inView(text(900, 1200), view), null, 'below the view');
+  assert.equal(inView(text(-300, -10), view), null, 'above the view');
+  assert.equal(inView(text(100, 100), view), null, 'no height');
+  // Zoomed in four times on a 1366 × 3400 window: the visual viewport shows 286–1136 of a text at 396–2916.
+  assert.deepEqual(inView(text(396, 2916, 400, 700), { top: 286, bottom: 1136, left: 300, right: 741.5 }), [0, 740, 2520], 'what the visual viewport shows');
+  assert.equal(inView(text(396, 2916, 300, 900), { top: 286, bottom: 1136, left: 300, right: 641.5 }), null, 'its lines wider than the visual viewport');
+  assert.deepEqual(inView(text(100, 300, 0.5, 1366.5), view), [0, 200, 200], 'a pixel\'s rounding at either side');
+  // A scroll container around it, and the gate's band over the top of the window.
+  assert.deepEqual(inView(text(100, 900), view, [{ top: 200, bottom: 500 }]), [100, 400, 800], 'cut by a scroll container');
+  assert.deepEqual(inView(text(100, 900), view, [{ top: 0, bottom: 2000 }, { top: 150, bottom: 700 }]), [50, 600, 800], 'by each');
+  assert.equal(inView(text(100, 300), view, [{ top: 400, bottom: 700 }]), null, 'scrolled away in its container');
+  assert.deepEqual(inView(text(-100, 700), view, [], { top: 0, bottom: 120 }), [220, 800, 800], 'below the band');
+  assert.deepEqual(inView(text(200, 700), view, [], { top: 0, bottom: 120 }), [0, 500, 500], 'the band above it cuts nothing');
 });
 
 test('the words of the autopilot\'s refusals are sentences, each ending with a period, in Korean and English — confirm_first among them', () => {

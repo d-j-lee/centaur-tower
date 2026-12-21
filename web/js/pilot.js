@@ -23,8 +23,10 @@
 //
 // After a restart a direction read from disk is shown only (D112): under its whole text the card says so, with
 // [방향 다시 켜기], which keeps the rule every confirmation on the page keeps (approvals.js useSettle, D19, D41) from when
-// every part of the text has been on screen (useSeenWhole), and sends the length of the text it was given (confirmBody);
-// [고치기] on it opens an empty editor, for a text of the person's own. Until every such direction is confirmed, the
+// every part of the text has been on screen (useSeenWhole: in the window, or the part of it a pinch zoomed in on), and
+// sends the length of the text it was given (confirmBody); [고치기] on it opens an empty editor, for a text of the
+// person's own, with a line that says why it is empty. A save after a refusal as stale waits, in the same way, for the
+// text read again with it to have been on screen whole. Until every such direction is confirmed, the
 // restart banner (RestartBanner, restartWords) says, for each account, which directions came back shown only and whether
 // they match the journal's last confirmed record; its [보고 고치기] opens the account's card. A scope's name and what is
 // said of it are picked by explicit maps, RESTART_SCOPE and RESTART_SAID. Two accounts that would be named the same are
@@ -584,7 +586,8 @@ const placeOnPage = (el) => { const r = el.getBoundingClientRect(); return [r.le
  * briefing is away or the project is off the list (useDraft), and never another scope's —, the count of characters,
  * about how many tokens the text is per decision, and [저장], off while the text is blank: no blank direction is ever
  * sent. A direction read from disk and not confirmed is not put in the field: its whole text stands above it on the
- * card, and what is saved is the person's own new text (the same text again is refused, to be confirmed with
+ * card, a line over the field says so and that what is written there becomes the new direction (the field described by
+ * it), and what is saved is the person's own new text (the same text again is refused, to be confirmed with
  * [방향 다시 켜기] instead: 409 confirm_first). [저장] keeps the rule every confirmation on the page keeps (approvals.js
  * useSettle, D19, D41): it waits SETTLE_MS from when it is drawn or moves, from when the page is shown, and from every
  * drawing that shows the card another text or revision of the scope above it — the direction as the tower holds it now,
@@ -592,13 +595,16 @@ const placeOnPage = (el) => { const r = el.getBoundingClientRect(); return [r.le
  * goes through the card's onChanged, which says a refusal back; it is said here in the page's words, and the typed text
  * stays. [취소] and a save drop the draft. The revision a save names changes only where the person is told what the text
  * now is: the one drawn as the editor opened, then, after each refusal as stale, the one read again with it (the card
- * takes it, `rev`). A direction written elsewhere later, drawn and on screen however long, is not taken without a word:
- * the next save is refused as stale again, which says so.
+ * takes it, `rev`; `reread`). A direction written elsewhere later, drawn and on screen however long, is not taken
+ * without a word: the next save is refused as stale again, which says so. And a save over a revision read again waits,
+ * as [방향 다시 켜기] does, until every part of the text drawn above it has been on screen (useSeenWhole), and SETTLE_MS
+ * from then, saying so in its description: no save goes over a text the person never had on screen.
  */
-function DirectionEditor({ partId, s, rev, offline, typing, onChanged, onClose, onStale }) {
+function DirectionEditor({ partId, s, rev, reread, named, offline, typing, onChanged, onClose, onStale }) {
   const field = useRef(null);
   const button = useRef(null);
-  const seed = s.dir && !shownOnly(s.dir) ? s.dir.text : '';
+  const fresh = !!s.dir && shownOnly(s.dir);
+  const seed = s.dir && !fresh ? s.dir.text : '';
   const [text, setText] = useDraft(`ap-dir/${partId}/${s.id}`, seed);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -606,6 +612,9 @@ function DirectionEditor({ partId, s, rev, offline, typing, onChanged, onClose, 
   // Another text or revision drawn above it starts the wait again, as it is drawn: before the page is painted or a press is heard.
   const drawn = `${s.dir?.rev ?? 0}\n${s.dir?.text ?? ''}`;
   useLayoutEffect(() => { settle.hold(); }, [drawn]);
+  // Over a revision read again, the text above it seen whole first; the wait starts from then.
+  const whole = useSeenWhole(() => field.current?.closest('.ap-dir-scope')?.querySelector('.ap-dir-text') ?? null, `${partId}/${s.id}`, reread ? drawn : null);
+  useLayoutEffect(() => { if (whole) settle.hold(); }, [whole]);
   // Opened by a press: the cursor goes in the field with the render that draws it.
   useLayoutEffect(() => { if (typing.current) { typing.current = false; field.current?.focus(); } }, []);
   const cancel = () => { setText(seed); onClose(); };
@@ -613,7 +622,7 @@ function DirectionEditor({ partId, s, rev, offline, typing, onChanged, onClose, 
   // read again after a refusal (null). Refused, the text and the keyboard stay here, unless the person has put the focus
   // somewhere else meanwhile.
   const save = async () => {
-    if (!settle.take() || rev === null || busy || offline || !text.trim()) return;
+    if (!settle.take() || !whole || rev === null || busy || offline || !text.trim()) return;
     setBusy(true);
     setError('');
     try {
@@ -629,10 +638,16 @@ function DirectionEditor({ partId, s, rev, offline, typing, onChanged, onClose, 
     setText(seed);
     onClose();
   };
+  const says = `${named}-fresh`;
+  const unseen = `${named}-above`;
   return html`<div class="ap-dir-edit">
-    <textarea ref=${field} value=${text} maxlength=${DIRECTION_MAX} aria-label=${`${t('ap.dir.fold')} · ${legibleText(scopeName(s))}`} onInput=${(e) => setText(e.target.value)}></textarea>
+    ${fresh && html`<p class="muted ap-dir-fresh" id=${says}>${t('ap.dir.fresh')}</p>`}
+    <textarea ref=${field} value=${text} maxlength=${DIRECTION_MAX} aria-label=${`${t('ap.dir.fold')} · ${legibleText(scopeName(s))}`}
+      aria-describedby=${fresh ? says : undefined} onInput=${(e) => setText(e.target.value)}></textarea>
     <div class="row">
-      <button ref=${button} class="btn is-primary ap-dir-save" disabled=${busy || offline || !text.trim()} ...${settle.guard(true)} onClick=${save}>${t('act.save')}</button>
+      <button ref=${button} class="btn is-primary ap-dir-save" disabled=${busy || offline || !text.trim()} aria-describedby=${whole ? undefined : unseen}
+        title=${whole ? undefined : t('ap.dir.readAbove')} ...${settle.guard(whole)} onClick=${save}>${t('act.save')}</button>
+      <span id=${unseen} hidden>${t('ap.dir.readAbove')}</span>
       <button class="btn" onClick=${cancel}>${t('act.cancel')}</button>
       <span class="muted field-count">${t('north.count', { n: count(text.length), max: count(DIRECTION_MAX) })}</span>
       <span class="muted ap-dir-tokens">${t('ap.dir.tokens', { n: count(tokenEstimate(text.trim())) })}</span>
@@ -643,26 +658,64 @@ function DirectionEditor({ partId, s, rev, offline, typing, onChanged, onClose, 
 }
 
 /**
- * What of `el` is on screen now, from its top, in px — [from, to] —, and its height; null where none of it is, or the
- * page is not shown: the window's view, cut by every element around it that clips what overflows it, and below the
- * gate's band where the band stays over the page as it scrolls (approvals.js ApprovalDock, sticky at the top).
+ * What of the page is shown, in the window's coordinates (those getBoundingClientRect gives): the window's view — the
+ * layout viewport, `layout` its width and height —, and where a visual viewport is (`vv`, window.visualViewport: its
+ * offset in the window and its size), only the part of the window it shows: zoomed in by a pinch, the rest of the
+ * window is off the screen.
+ * @param {{width:number, height:number}} layout
+ * @param {{offsetTop:number, offsetLeft:number, width:number, height:number}|null} vv
+ * @returns {{top:number, bottom:number, left:number, right:number}}
+ */
+export function viewOf(layout, vv = null) {
+  if (!vv) return { top: 0, bottom: layout.height, left: 0, right: layout.width };
+  return {
+    top: Math.max(0, vv.offsetTop), bottom: Math.min(layout.height, vv.offsetTop + vv.height),
+    left: Math.max(0, vv.offsetLeft), right: Math.min(layout.width, vv.offsetLeft + vv.width),
+  };
+}
+
+/**
+ * What of a text's box is in view, from its top, in px — [from, to] —, and its height: the part of it inside the view
+ * (viewOf), inside the box of each scroll container around it (`clips`) and below the gate's band where the band is
+ * over its top (`band`). Null where none of it is, and where its width does not fit in the view, to a pixel either side:
+ * zoomed in on a part of its lines, the rest of each line is out of view.
+ * @param {{top:number, bottom:number, left:number, right:number}} box
+ * @param {{top:number, bottom:number, left:number, right:number}} view
+ * @param {{top:number, bottom:number}[]} clips @param {{top:number, bottom:number}|null} band
+ * @returns {[number, number, number]|null}
+ */
+export function inView(box, view, clips = [], band = null) {
+  if (!(box.bottom > box.top) || box.left < view.left - 1 || box.right > view.right + 1) return null;
+  let top = Math.max(box.top, view.top);
+  let bottom = Math.min(box.bottom, view.bottom);
+  for (const clip of clips) {
+    top = Math.max(top, clip.top);
+    bottom = Math.min(bottom, clip.bottom);
+  }
+  if (band && band.top <= top && band.bottom > top) top = band.bottom;
+  return top < bottom ? [top - box.top, bottom - box.top, box.bottom - box.top] : null;
+}
+
+/**
+ * What of `el` is on screen now (inView), or null where the page is not shown: the view is the window's, or the part of
+ * it the visual viewport shows (viewOf); around `el`, only an element whose content does scroll — its overflow clipped
+ * and taller than its box — cuts it. Never the body or the root: the window is what clips the document, and a body that
+ * clips sideways (overflow-x hidden, its overflow-y then computed as auto) scrolls nothing of its own, its box a window's
+ * height at the document's top. The gate's band stays over the page as it scrolls (approvals.js ApprovalDock, sticky at
+ * the top), and what is under it is not on screen.
  * @param {Element} el @returns {[number, number, number]|null}
  */
 function onScreen(el) {
   if (document.visibilityState !== 'visible') return null;
-  const r = el.getBoundingClientRect();
-  if (!(r.height > 0)) return null;
-  let top = Math.max(r.top, 0);
-  let bottom = Math.min(r.bottom, document.documentElement.clientHeight);
-  for (let p = el.parentElement; p && top < bottom; p = p.parentElement) {
-    if (getComputedStyle(p).overflowY === 'visible') continue;
+  const root = document.documentElement;
+  const clips = [];
+  for (let p = el.parentElement; p && p !== document.body && p !== root; p = p.parentElement) {
+    if (getComputedStyle(p).overflowY === 'visible' || p.scrollHeight <= p.clientHeight) continue;
     const b = p.getBoundingClientRect();
-    top = Math.max(top, b.top + p.clientTop);
-    bottom = Math.min(bottom, b.top + p.clientTop + p.clientHeight);
+    clips.push({ top: b.top + p.clientTop, bottom: b.top + p.clientTop + p.clientHeight });
   }
-  const band = document.querySelector('.dock')?.getBoundingClientRect();
-  if (band && band.top <= top && band.bottom > top) top = band.bottom;
-  return top < bottom ? [top - r.top, bottom - r.top, r.height] : null;
+  const view = viewOf({ width: root.clientWidth, height: root.clientHeight }, window.visualViewport ?? null);
+  return inView(el.getBoundingClientRect(), view, clips, document.querySelector('.dock')?.getBoundingClientRect() ?? null);
 }
 
 /**
@@ -678,6 +731,25 @@ export function spansWith(spans, [from, to], gap = 0) {
 }
 
 /**
+ * What has been on screen of a text — `seen`: the parts of its height, and the size it was laid out at as they were on
+ * screen — with the part on screen now put in (`part`, onScreen's [from, to, height], the text `width` px wide). Kept
+ * while the text is laid out at that size, to a pixel; laid out at another — the window resized so that its lines wrap
+ * elsewhere — it starts from nothing, for a share of one height is not the same lines at another. Whole once one part
+ * covers its height, to the pixel.
+ * @param {{spans:[number, number][], width:number|null, height:number|null}} seen
+ * @param {[number, number, number]} part @param {number} width
+ * @returns {{spans:[number, number][], width:number, height:number, whole:boolean}}
+ */
+export function seenWith(seen, [from, to, height], width) {
+  const same = seen.height !== null && Math.abs(seen.height - height) <= 1 && Math.abs(seen.width - width) <= 1;
+  const spans = spansWith(same ? seen.spans : [], [from / height, to / height], 1 / height);
+  return {
+    spans, width: same ? seen.width : width, height: same ? seen.height : height,
+    whole: spans.length === 1 && spans[0][0] <= 1 / height && spans[0][1] >= 1 - 1 / height,
+  };
+}
+
+/**
  * The shares of a text on screen at which the observer looks at it as it comes in and goes out: for what moves it with
  * no scroll to hear of (a layout above it changed).
  */
@@ -685,53 +757,68 @@ const CROSSINGS = [0, 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99, 1];
 
 /**
  * What of each direction's text has been on screen, for as long as the page lives (memory only), by its account and
- * scope: the text it is of (its key) and the parts of its height. A hold drawn anew — the briefing drawn again, the
- * page laid out for another width — keeps what was covered of the same text.
- * @type {Map<string, {key:string, spans:[number, number][], whole:boolean}>}
+ * scope: the text it is of (its key), the parts of its height and the size it was laid out at (seenWith). A hold drawn
+ * anew — the briefing drawn again, the window resized with the text laid out as it was — keeps what was covered of the
+ * same text.
+ * @type {Map<string, {key:string, spans:[number, number][], width:number|null, height:number|null, whole:boolean}>}
  */
 const covered = new Map();
 
 /**
  * Whether every part of a text has been on screen since it was drawn as it is (`key`, its revision and words): the parts
  * of it on screen at each moment — looked at as it is drawn, as the page or any element in it scrolls, as the window is
- * resized, as the page is shown again and as the text crosses the window's edges — put together cover its whole height,
- * to the pixel. No part counts while the page is hidden or the part is scrolled away (onScreen); a text short enough to
- * be on screen whole as it is drawn is covered at once. What was covered is kept as parts of the text's height, by `id`
- * (`covered`), so a resize keeps it for the same text; another text starts from nothing.
- * @param {() => Element|null} find the text's element @param {string} id its account and scope @param {string} key
+ * resized, as a pinch zooms or pans the visual viewport, as the page is shown again and as the text crosses the window's
+ * edges — put together cover its whole height, to the pixel. No part counts while the page is hidden or the part is
+ * scrolled away (onScreen); a text short enough to be on screen whole as it is drawn is covered at once. What was
+ * covered is kept as parts of the text's height, by `id` (`covered`), so a resize that leaves the text laid out as it
+ * was keeps it for the same text, and one that wraps its lines elsewhere starts it over (seenWith); another text starts
+ * from nothing. Once whole, it stays whole. With no key there is nothing to see: true, and nothing is looked at.
+ * @param {() => Element|null} find the text's element @param {string} id its account and scope @param {string|null} key
  * @returns {boolean}
  */
 function useSeenWhole(find, id, key) {
   const wholeOf = () => { const kept = covered.get(id); return kept?.key === key && kept.whole ? key : null; };
   const [whole, setWhole] = useState(wholeOf);       // the text that has been on screen whole: its key
   useLayoutEffect(() => {
-    const kept = covered.get(id)?.key === key ? covered.get(id) : { key, spans: [], whole: false };
+    if (key === null) return undefined;
+    const kept = covered.get(id)?.key === key ? covered.get(id) : { key, spans: [], width: null, height: null, whole: false };
     covered.set(id, kept);
     let off = () => {};
+    // (Covered by another look at the same text — the hold's and a save's are one — it is whole here too.)
     const look = () => {
-      const el = kept.whole ? null : find();
-      const part = el ? onScreen(el) : null;
-      if (!part) return;
-      const [from, to, height] = part;
-      kept.spans = spansWith(kept.spans, [from / height, to / height], 1 / height);
-      if (kept.spans.length > 1 || kept.spans[0][0] > 1 / height || kept.spans[0][1] < 1 - 1 / height) return;
-      kept.whole = true;
+      if (!kept.whole) {
+        const el = find();
+        const part = el ? onScreen(el) : null;
+        if (!part) return;
+        Object.assign(kept, seenWith(kept, part, el.getBoundingClientRect().width));
+        if (!kept.whole) return;
+      }
       off();
       setWhole(key);
     };
     look();
-    if (kept.whole) { setWhole(key); return undefined; }
+    if (kept.whole) return undefined;
     const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver(look, { threshold: CROSSINGS }) : null;
     const el = find();
     if (el) io?.observe(el);
     const scroll = { capture: true, passive: true };
+    const vv = window.visualViewport ?? null;
     document.addEventListener('scroll', look, scroll);
     window.addEventListener('resize', look);
+    vv?.addEventListener('scroll', look, { passive: true });
+    vv?.addEventListener('resize', look);
     document.addEventListener('visibilitychange', look);
-    off = () => { io?.disconnect(); document.removeEventListener('scroll', look, scroll); window.removeEventListener('resize', look); document.removeEventListener('visibilitychange', look); };
+    off = () => {
+      io?.disconnect();
+      document.removeEventListener('scroll', look, scroll);
+      window.removeEventListener('resize', look);
+      vv?.removeEventListener('scroll', look);
+      vv?.removeEventListener('resize', look);
+      document.removeEventListener('visibilitychange', look);
+    };
     return () => off();
   }, [key]);
-  return whole === key;
+  return key === null || whole === key;
 }
 
 /**
@@ -742,9 +829,10 @@ function useSeenWhole(find, id, key) {
  * with aria-disabled, which keeps the keyboard's focus, and in its description, which names its scope too. From then it
  * waits SETTLE_MS — and from when it is drawn or moves, and from when the page is shown —, a press begun before then
  * deciding nothing; a change of the text above it starts it all again from the drawing that shows the new text. It
- * sends what confirmBody says through the card's onChanged; not offered while an editor on the card is open (`offered`).
- * A refusal is said after the hold, outside its status, in the page's words; done, the button stays off until the
- * directions read again take the hold away, the focus that was on it going to the scope's [고치기].
+ * sends what confirmBody says through the card's onChanged; not offered while an editor on the card is open (`offered`),
+ * when what the hold says asks for no confirmation but says the editor is to be closed first. A refusal is said after
+ * the hold, outside its status, in the page's words; done, the button stays off until the directions read again take
+ * the hold away, the focus that was on it going to the scope's [고치기].
  */
 function DirectionHold({ part, s, named, offered, offline, onChanged }) {
   const wrap = useRef(null);
@@ -778,7 +866,7 @@ function DirectionHold({ part, s, named, offered, offline, onChanged }) {
     led.current = { button: button.current, scope: wrap.current?.closest('.ap-dir-scope') ?? null };
   };
   const unseen = `${named}-whole`;
-  return html`<div class="ap-dir-hold" role="status" ref=${wrap}><span><span class="sr">${marked(scopeName(s))} · </span>${t('ap.dir.shownOnly')}</span>
+  return html`<div class="ap-dir-hold" role="status" ref=${wrap}><span><span class="sr">${marked(scopeName(s))} · </span>${t(offered ? 'ap.dir.shownOnly' : 'ap.dir.shownOnly.editing')}</span>
       ${offered && html`<button ref=${button} class="btn is-small is-primary ap-dir-confirm" disabled=${busy || offline} aria-describedby=${whole ? named : `${named} ${unseen}`}
         title=${whole ? undefined : t('ap.dir.readWhole')} ...${settle.guard(body !== null && whole)} onClick=${confirm}>${t('ap.dir.confirm')}</button>`}
       <span id=${unseen} hidden>${t('ap.dir.readWhole')}</span>
@@ -798,11 +886,11 @@ const runWrite = (ask) => (typeof ask === 'function' ? ask() : undefined);
  * or [취소] the focus goes back to the button that opened it — or to the folded line, where that button is gone. A save
  * names the revision the person saw as the editor opened (0 where there was none), so a direction changed meanwhile
  * elsewhere is refused (409 stale), never saved over: the card then shows the direction read again, and the next press
- * names its revision — taken once, with the refusal that said so; one written elsewhere after it is refused as stale in
- * turn. Which scope is open and whether the card is are kept while the briefing is away (useDraft).
- * A direction read from disk and not confirmed has its hold under its text (DirectionHold), whose [방향 다시 켜기] is
- * not offered while an editor is open. Names — the account's in the head, a project's in its scope — are drawn with the
- * marks of their hidden characters. Null in a snapshot.
+ * names its revision — taken once, with the refusal that said so (`reread`), and pressed only once that text has been on
+ * screen whole; one written elsewhere after it is refused as stale in turn. Which scope is open and whether the card is
+ * are kept while the briefing is away (useDraft). A direction read from disk and not confirmed has its hold under its
+ * text (DirectionHold), whose [방향 다시 켜기] is not offered while an editor is open. Names — the account's in the
+ * head, a project's in its scope — are drawn with the marks of their hidden characters. Null in a snapshot.
  * @param {{part:object, plan:object|null, sessions:object[], many?:boolean, label?:string, open?:boolean, offline?:boolean,
  *   onChanged?:(ask?:() => Promise<unknown>) => Promise<unknown>, onOpened?:() => void}} props part: the account of the
  *   directions (GET /api/autopilot/directions) · plan: the overview's plan for it · sessions: the board's rows · many:
@@ -816,8 +904,9 @@ const runWrite = (ask) => (typeof ask === 'function' ? ask() : undefined);
 export function DirectionCard({ part, plan, sessions, many = false, label = partLabel(part), open = false, offline = false, onChanged = runWrite, onOpened = null }) {
   const box = useRef(null);
   const [unfolded, setUnfolded] = useDraft(`ap-dir/${part.id}/open`, false);
-  // The scope being written, {scope, key, rev}: rev is the revision the person saw as it opened, or the one read again
-  // with a refusal as stale (null from that refusal until the card takes it, in the drawing that shows it).
+  // The scope being written, {scope, key, rev, reread}: rev is the revision the person saw as it opened, or the one read
+  // again with a refusal as stale (null from that refusal until the card takes it, in the drawing that shows it, and
+  // reread from then on).
   const [editing, setEditing] = useDraft(`ap-dir/${part.id}/editing`, null);
   const bring = useRef(false);        // `open` turned true: into sight once it is drawn open
   const typing = useRef(false);       // the editor opened by a press: the cursor goes in it
@@ -834,7 +923,7 @@ export function DirectionCard({ part, plan, sessions, many = false, label = part
   // A refusal as stale comes back once the directions were read again (main.js directionsDone): the drawing it brings is
   // of the direction read again, whose revision the next save names. Taken here, once; never as the card is drawn anew.
   useLayoutEffect(() => {
-    if (writing && writing.rev === null) setEditing({ ...writing, rev: scopes.find(sameScope(writing))?.dir?.rev ?? 0 });
+    if (writing && writing.rev === null) setEditing({ ...writing, rev: scopes.find(sameScope(writing))?.dir?.rev ?? 0, reread: true });
   });
   // Found by its place among the scopes, never by a selector built from a project's key (a path holds any character).
   useLayoutEffect(() => {
@@ -862,8 +951,8 @@ export function DirectionCard({ part, plan, sessions, many = false, label = part
         ${!writing && html`<button class="linkish ap-dir-act" aria-describedby=${named} onClick=${() => edit(s)}>${t(s.dir ? 'act.edit' : 'ap.dir.write')}</button>`}
         ${s.dir ? html`<p class="ap-dir-text" translate=${false}>${marked(s.dir.text)}</p>` : html`<p class="ap-dir-text muted">${t('ap.noDirection')}</p>`}
         ${s.dir && shownOnly(s.dir) && html`<${DirectionHold} part=${part} s=${s} named=${named} offered=${!writing} offline=${offline} onChanged=${onChanged} />`}
-        ${writing && sameScope(writing)(s) && html`<${DirectionEditor} key=${s.id} partId=${part.id} s=${s} rev=${writing.rev} offline=${offline} typing=${typing}
-          onChanged=${onChanged} onClose=${() => close(s)} onStale=${() => setEditing({ ...writing, rev: null })} />`}
+        ${writing && sameScope(writing)(s) && html`<${DirectionEditor} key=${s.id} partId=${part.id} s=${s} rev=${writing.rev} reread=${writing.reread === true}
+          named=${named} offline=${offline} typing=${typing} onChanged=${onChanged} onClose=${() => close(s)} onStale=${() => setEditing({ ...writing, rev: null })} />`}
       </div>`;
       })}
       <${PlanSkeleton} plan=${plan} rows=${rows} />
