@@ -1,11 +1,11 @@
 // Strings of the autopilot. Korean is the source language; English mirrors it key for key. The code picks each of
 // them through an explicit map (a level's name: LEVEL_WORD in web/js/words.js; an account's kind, a level's reason and a
 // mark of the account sheet: KIND_WORD, WHY_WORD and MARK_WORD in web/js/pilot.js; a journal line's action and class:
-// ACTION_WORD and CLASS_WORD in web/js/timeline.js) or by its whole name (a broken
-// journal's alarm: alarmWords in web/js/clients.js, alarmText in src/cli/cockpit/app.js), never by building a key from
-// data. The prefix auth.alarm. is in scripts/string-use.js's DYNAMIC_PREFIXES for the door's own alarms, not for these.
-// The words of the autopilot routes' refusals (src/server/routes/pilot.js) are err.code.<code>, as every refusal's are:
-// that prefix is in DYNAMIC_PREFIXES for all of them.
+// ACTION_WORD and CLASS_WORD in web/js/timeline.js) or by its whole name (a broken journal's alarm: alarmWords in
+// web/js/clients.js, alarmText in src/cli/cockpit/app.js), never by building a key from data. The prefix auth.alarm. is
+// in scripts/string-use.js's DYNAMIC_PREFIXES for the door's own alarms, not for these. The words of the autopilot
+// routes' refusals (src/server/routes/pilot.js) are err.code.<code>, as every refusal's are: that prefix is in
+// DYNAMIC_PREFIXES for all of them.
 export const ko = {
   'ap.level.0': '끔', 'ap.level.1': '제안만', 'ap.level.2': '묻고 함', 'ap.level.3': '알아서 함', 'ap.level.4': '맡김',
   'ap.h': '오토파일럿',
@@ -49,7 +49,9 @@ export const ko = {
   'ap.dec.session': '세션',
   'ap.dec.kind': '종류',
   'ap.dec.any': '모두',
-  'ap.dec.empty': '이 구간에 남은 결정이 없습니다.',
+  'ap.dec.empty': '아직 일지에 남은 결정이 없습니다.',
+  'ap.dec.noPart': '이 관제탑에는 결정 일지를 남길 칸이 없습니다.',
+  'ap.dec.window': '최근 {h}시간',
   'ap.dec.more': '더 보기',
   'ap.dec.n': 'N {n}',
   'ap.dec.situation': '상황',
@@ -139,7 +141,9 @@ export const en = {
   'ap.dec.session': 'Session',
   'ap.dec.kind': 'Kind',
   'ap.dec.any': 'Any',
-  'ap.dec.empty': 'No decision in this window.',
+  'ap.dec.empty': 'No decision has been recorded yet.',
+  'ap.dec.noPart': 'This tower has no account to keep a decision journal for.',
+  'ap.dec.window': 'Last {h} hours',
   'ap.dec.more': 'More',
   'ap.dec.n': 'N {n}',
   'ap.dec.situation': 'Situation',

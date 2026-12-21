@@ -38,9 +38,9 @@ async function start(t) {
   return app;
 }
 
-/** A tower on one config folder `root` with its state in `home`, which the caller filled before it starts. */
+/** A tower on the config folder `root` (or each of a list of them) with its state in `home`, which the caller filled before it starts. */
 async function towerAt(t, { root, home }) {
-  const app = await runTower({ root: [root], home, port: 0, quiet: true });
+  const app = await runTower({ root: Array.isArray(root) ? root : [root], home, port: 0, quiet: true });
   t.after(() => app.stop());
   return app;
 }
@@ -533,8 +533,12 @@ test('timeline, with the autopilot on: [활동 | 결정] switches; a gate approv
   const said = await line.innerText();
   for (const words of ['사람', '거부', 'force-push', '되돌리기 어려움', 'AP 권고 없음']) assert.ok(said.includes(words), `${words} in ${JSON.stringify(said)}`);
   const band = await page.locator('.dec-band').innerText();
-  assert.ok(band.includes('거부 1') && band.includes('N 1'), `the band counts it with N: ${JSON.stringify(band)}`);
+  assert.ok(band.includes('최근 6시간') && band.includes('거부 1') && band.includes('N 1'), `the band counts it with N, in the window it says: ${JSON.stringify(band)}`);
   assert.ok(journals.length >= 1, 'the decisions read the journal');
+  // Another range: the band names it once that range's tally has come, and the line is still there.
+  await page.locator('.tl-ranges button', { hasText: '24시간' }).click();
+  await page.waitForFunction(() => document.querySelector('.dec-band')?.textContent.startsWith('최근 24시간'));
+  assert.equal(await page.locator('.dec-line', { hasText: 'force-push' }).count(), 1);
   // And back: the lanes again.
   await page.locator('.tl-views button', { hasText: '활동' }).click();
   await page.waitForSelector('.lanes');
@@ -558,11 +562,61 @@ test('a line with no session stands too: after 끄기, [결정] has 사람 · AP
   assert.deepEqual(seen.problems, []);
 });
 
-test('a snapshot has no decisions view, though the tower it was made from has the autopilot on', async (t) => {
+/** A person's directive in an account's journal, its words kept as a line keeps them (textParam). */
+const queueLine = (id, n) => lineBody({ kind: 'human', partition: id, actor: { kind: 'human', label: 'page', runtime: null },
+  trigger: { kind: 'directive', sessionId: null, ref: `d${n}` }, situation: { refs: [`d${n}`], facts: {}, gauge: { level: 0, cls: 'reversible' } },
+  choice: { action: 'queue', params: { text: textParam(`지시 ${n}`) } }, impact: { reversible: true, sessions: [], spend: null } });
+
+test('two accounts: [결정] picks one; its whole journal comes a page at a time from the newest, each line with what the person wrote, quoted; [더 보기] reads on with no line twice; a new line keeps the pages read', { timeout: 90_000 }, async (t) => {
+  const roots = [tmpDir('centaur-claude-'), tmpDir('centaur-claude-')];
+  roots.forEach((root, i) => writeTree(root, [fake({ id: `0000000${i + 1}-dec0-4000-8000-000000000000` }).prompt('결제 모듈을 고쳐줘').end('끝')]));
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(ON));
+  const ids = roots.map((root) => partitionId(path.resolve(root), { win: WIN }));
+  const journal = new PilotJournal({ state: new State(home), partition: ids[1] });
+  for (let n = 1; n <= 120; n += 1) journal.append(queueLine(ids[1], n));
+  const app = await towerAt(t, { root: roots, home });
+  const { page, seen } = await open(t, app, { ready: '.top .ap-chip' });
+  await decisions(page);
+  const picker = page.locator('.dec-tools select[name="dec-part"]');
+  await picker.waitFor();
+  assert.deepEqual((await picker.locator('option').evaluateAll((os) => os.map((o) => o.value))).sort(), [...ids].sort(), 'a choice of the two accounts');
+  await picker.selectOption(ids[0]);
+  await page.waitForFunction(() => document.querySelector('.dec-band')?.textContent.includes('N 0'));
+  assert.equal(await page.locator('.dec-line').count(), 0);
+  assert.equal(await page.locator('.muted', { hasText: '아직 일지에 남은 결정이 없습니다.' }).count(), 1, 'nothing recorded in that one yet');
+  // The other: the newest page, 120 down to 21, each saying what was left, quoted.
+  await picker.selectOption(ids[1]);
+  await page.waitForFunction(() => document.querySelectorAll('.dec-line').length === 100);
+  const said = () => page.locator('.dec-line').evaluateAll((ls) => ls.map((l) => l.querySelector('.dec-text')?.textContent ?? l.querySelector('b')?.textContent ?? ''));
+  const from = (a, b) => Array.from({ length: a - b + 1 }, (_, i) => `'지시 ${a - i}'`);
+  assert.deepEqual(await said(), from(120, 21));
+  assert.match(await page.locator('.dec-line').first().innerText(), /사람[\s\S]*지시 남김[\s\S]*'지시 120'/);
+  assert.ok((await page.locator('.dec-band').innerText()).includes('N 120'), 'the band counts the journal\'s people\'s decisions');
+  // [더 보기]: the rest, no line twice, and then nothing more to read.
+  await page.locator('.dec-tools button', { hasText: '더 보기' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.dec-line').length === 120);
+  assert.deepEqual(await said(), from(120, 1));
+  assert.equal(await page.locator('.dec-tools button', { hasText: '더 보기' }).count(), 0, 'nothing more to read');
+  // A new line (an off, from elsewhere): the newest page is read again, and the pages read with [더 보기] stay below it.
+  const off = await fetch(`${app.base}/api/autopilot/off`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(off.status, 200);
+  await page.waitForFunction(() => document.querySelectorAll('.dec-line').length === 121, null, { timeout: 10_000 });
+  assert.deepEqual(await said(), ['AP 끔', ...from(120, 1)]);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a snapshot has no decisions view, even where its health says the autopilot is on: the snapshot\'s own guard keeps it out, not a missing field', async (t) => {
   const app = await start(t);
   await enable(app);
   const file = path.join(tmpDir('centaur-snap-'), 'snapshot.html');
-  fs.writeFileSync(file, renderSnapshot(await buildSnapshot(app.index)));
+  // A snapshot's health carries no autopilot in this version. Given the tower's own — on, with its account — the
+  // timeline must still draw no [결정]: a snapshot carries no journal to read.
+  const data = await buildSnapshot(app.index);
+  assert.equal(data.health.pilot, undefined);
+  data.health.pilot = (await health(app)).pilot;
+  assert.equal(data.health.pilot.enabled, true);
+  fs.writeFileSync(file, renderSnapshot(data));
   const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'ko-KR', colorScheme: 'light' });
   t.after(() => ctx.close());
   ctx.setDefaultTimeout(8000);

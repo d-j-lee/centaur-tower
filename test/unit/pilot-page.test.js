@@ -20,7 +20,7 @@ globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
 const { chipChanged, SETTLE_MS, partRow, sheetPlan, whyKey, journalKey, refilled } = await import('../../web/js/pilot.js');
-const { decisionRows, decisionLine } = await import('../../web/js/timeline.js');
+const { decisionRows, decisionLine, newestOnto, olderOnto } = await import('../../web/js/timeline.js');
 
 test('chipChanged: a level, who set it, why or when, in any account, is a change; the same status read again is not; the first status is not', () => {
   const s = { enabled: true, levels: [0], parts: [{ id: 'a', level: 0, by: 'tower', why: 'restart', at: 1 }] };
@@ -109,8 +109,52 @@ test('decisionRows: people\'s lines only when asked, one session\'s, one action\
 
 test('decisionLine: what one line says — a denied gate with its rule, its wait and nobody\'s recommendation; a line with no session leaves the session empty and still stands', () => {
   const deny = { actor: { kind: 'human' }, trigger: { kind: 'approval', sessionId: 'abcdef1234', ref: 'a' }, choice: { action: 'deny' }, situation: { facts: { kind: 'gate', rule: 'force-push', waitedMs: 1200, watching: true }, gauge: { level: 0, cls: 'irreversible' } }, seen: { recommendation: false, followed: null } };
-  assert.deepEqual(decisionLine(deny, [{ id: 'abcdef1234', label: 'shop-api 결제' }]), { who: 'ap.dec.human', session: 'shop-api 결제', action: 'ap.act.deny', cls: 'ap.class.irreversible', rule: 'force-push', waited: 2, watching: true, seen: 'ap.dec.seen.none' });
+  assert.deepEqual(decisionLine(deny, [{ id: 'abcdef1234', label: 'shop-api 결제' }]), { who: 'ap.dec.human', session: 'shop-api 결제', action: 'ap.act.deny', text: null, cls: 'ap.class.irreversible', rule: 'force-push', waited: 2, watching: true, seen: 'ap.dec.seen.none' });
   assert.equal(decisionLine(deny, []).session, 'abcdef12', 'no row: the id\'s first eight');
   const off = { actor: { kind: 'human' }, trigger: { kind: 'gauge', sessionId: null, ref: null }, choice: { action: 'off' }, situation: { facts: {}, gauge: { level: 0, cls: 'scope' } }, seen: { recommendation: false, followed: null } };
-  assert.deepEqual([decisionLine(off).session, decisionLine(off).action, decisionLine(off).rule, decisionLine(off).waited], ['', 'ap.act.off', null, null]);
+  assert.deepEqual([decisionLine(off).session, decisionLine(off).action, decisionLine(off).text, decisionLine(off).rule, decisionLine(off).waited], ['', 'ap.act.off', null, null, null]);
+});
+
+test('decisionLine: what the person wrote, as the line keeps it — the masked head of a directive\'s or a pin\'s text, an answer\'s note, an account\'s name; none where the line keeps none', () => {
+  const said = (action, params) => decisionLine({ actor: { kind: 'human' }, trigger: { sessionId: null }, choice: { action, params }, situation: { facts: {}, gauge: { cls: 'reversible' } }, seen: { recommendation: false } }).text;
+  const head = (h) => ({ head: h, len: h.length, sha: '0123456789abcdef' });
+  assert.equal(said('queue', { text: head('healthcheck 먼저') }), 'healthcheck 먼저');
+  assert.equal(said('answer', { note: head('원장 기준') }), '원장 기준');
+  assert.equal(said('declare', { name: head('개인 계정'), kind: 'personal' }), '개인 계정');
+  assert.equal(said('allow', { note: null }), null, 'an approval with no note');
+  assert.equal(said('edit', { text: null }), null, 'an edit that changed only when it goes');
+  assert.equal(said('set', { level: 0, lower: {}, sessions: {} }), null, 'a gauge line keeps no text');
+  assert.equal(said('cancel', undefined), null);
+  assert.equal(said('queue', { text: { head: 42 } }), null, 'a head that is no text is none');
+  assert.equal(said('queue', { text: 'raw words' }), null, 'only a textParam\'s head: never a text kept whole');
+});
+
+test('newestOnto: the newest page read again keeps the pages read with [더 보기] where it reaches them — by seq, no line twice and none missing; past a gap, for another account or a journal that fits a page, the newest page alone', () => {
+  const ls = (from, to) => Array.from({ length: from - to + 1 }, (_, i) => ({ seq: from - i }));
+  const seqs = (r) => r.lines.map((l) => l.seq);
+  const shown = { partition: 'a', lines: ls(120, 1), more: false, tally: { human: 120 }, hours: 6 };
+  const page = { partition: 'a', lines: ls(122, 23), more: true, tally: { human: 122 } };
+  const got = newestOnto(shown, page);
+  assert.deepEqual(seqs(got), ls(122, 1).map((l) => l.seq));
+  assert.deepEqual([got.more, got.tally.human], [false, 122], 'the older pages\' end, and the new tally');
+  assert.deepEqual(seqs(newestOnto({ ...shown, lines: ls(120, 21), more: true }, page)), ls(122, 21).map((l) => l.seq));
+  assert.equal(newestOnto({ ...shown, lines: ls(120, 21), more: true }, page).more, true, 'more still below what was read');
+  assert.deepEqual(seqs(newestOnto(shown, { ...page, lines: ls(121, 22) })), ls(121, 1).map((l) => l.seq), 'right above what was read: no gap');
+  const far = { ...page, lines: ls(300, 201) };
+  assert.equal(newestOnto(shown, far), far, 'past a gap (more new lines than a page): the newest page alone');
+  assert.deepEqual(seqs(newestOnto(shown, { ...page, partition: 'b' })), ls(122, 23).map((l) => l.seq), 'another account');
+  const whole = { partition: 'a', lines: ls(5, 1), more: false, tally: {} };
+  assert.equal(newestOnto(shown, whole), whole, 'a journal that fits one page is that page');
+});
+
+test('olderOnto: a page read further back goes onto what was shown only while the line it was read from is still the oldest shown', () => {
+  const ls = (from, to) => Array.from({ length: from - to + 1 }, (_, i) => ({ seq: from - i }));
+  const shown = { partition: 'a', lines: ls(120, 21), more: true, tally: { human: 120 }, hours: 6 };
+  const older = { partition: 'a', lines: ls(20, 1), more: false, tally: { human: 999 } };
+  const got = olderOnto(shown, older, 21);
+  assert.deepEqual(got.lines.map((l) => l.seq), ls(120, 1).map((l) => l.seq));
+  assert.deepEqual([got.more, got.tally.human, got.hours], [false, 120, 6], 'the band stays the newest page\'s');
+  assert.equal(olderOnto({ ...shown, lines: ls(130, 31) }, older, 21).lines.length, 100, 'read again from the newest meanwhile: dropped');
+  assert.equal(olderOnto(shown, { ...older, partition: 'b' }, 21), shown, 'another account\'s: dropped');
+  assert.equal(olderOnto(null, older, 21), null);
 });
