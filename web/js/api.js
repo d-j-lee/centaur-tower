@@ -130,7 +130,9 @@ const byBoard = (a, b) => (STATE_ORDER[a?.status?.state] ?? 9) - (STATE_ORDER[b?
 /**
  * The board after the overview answered: the whole overview as it came, or, for an answer about some sessions (`only`),
  * the board it had with those sessions' rows in place of theirs. A session asked about and not in the answer has left
- * the board. What waits at the gate and the counts are the answer's own.
+ * the board. What waits at the gate and the counts are the answer's own, and so is the accounts' skeleton (`plan`): an
+ * answer about some sessions carries the whole of it, so it takes the place of the one before, never merged with it, and
+ * an answer without one (the autopilot off) leaves the board none.
  * @param {object|null} was the board before · @param {object} next the answer
  */
 export function mergeOverview(was, next) {
@@ -400,6 +402,25 @@ export const api = {
    * @returns {Promise<{partition:string, lines:object[], more:boolean, tally:object}>}
    */
   autopilotJournal: (o) => (SNAP ? absent() : request('GET', `api/autopilot/journal${q(o)}`)),
+  /**
+   * Every account's directions — the whole account's and each project's, what is in effect and what was read from disk
+   * and is only shown (D112) — and the projects a direction may be written for. A snapshot carries none.
+   * @returns {Promise<{partitions:{id:string, name:string|null, kind:string, root:string, all:object|null,
+   *   projects:{key:string, name:string|null, sessions:string[], direction:object|null}[], restart:object|null}[]}>}
+   */
+  directions: () => (SNAP ? absent() : request('GET', 'api/autopilot/directions')),
+  /**
+   * A person's direction for an account (`scope` 'all') or a project of it (`project`, its key), at the revision they
+   * saw (`rev`, 0 where there was none): one that changed since is refused, 409 stale.
+   * @param {{partition:string, scope:'all'|'project', project:string|null, text:string, rev:number}} body
+   */
+  setDirection: (body) => (SNAP ? absent() : byHand('PUT', 'api/autopilot/direction', body)),
+  /**
+   * A person's confirmation of a direction read from disk, its whole text on screen: `shownLength` is the length of the
+   * text the page was given (D112).
+   * @param {{partition:string, scope:'all'|'project', project:string|null, rev:number, shownLength:number}} body
+   */
+  confirmDirection: (body) => (SNAP ? absent() : byHand('POST', 'api/autopilot/direction/confirm', body)),
 };
 
 /**

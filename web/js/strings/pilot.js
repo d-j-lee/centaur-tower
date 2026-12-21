@@ -1,7 +1,8 @@
 // Strings of the autopilot. Korean is the source language; English mirrors it key for key. The code picks each of
 // them through an explicit map (a level's name: LEVEL_WORD in web/js/words.js; an account's kind, a level's reason and a
 // mark of the account sheet: KIND_WORD, WHY_WORD and MARK_WORD in web/js/pilot.js; a journal line's action and class:
-// ACTION_WORD and CLASS_WORD in web/js/timeline.js) or by its whole name (a broken journal's alarm: alarmWords in
+// ACTION_WORD and CLASS_WORD in web/js/timeline.js; a skeleton's column: PLAN_WORD in web/js/words.js; a direction's scope
+// and source: SCOPE_WORD and SOURCE_WORD in web/js/pilot.js) or by its whole name (a broken journal's alarm: alarmWords in
 // web/js/clients.js, alarmText in src/cli/cockpit/app.js), never by building a key from data. The prefix auth.alarm. is
 // in scripts/string-use.js's DYNAMIC_PREFIXES for the door's own alarms, not for these. The words of the autopilot
 // routes' refusals (src/server/routes/pilot.js) are err.code.<code>, as every refusal's are: that prefix is in
@@ -95,6 +96,25 @@ export const ko = {
   'ap.act.confirm_partition': '칸 선언 확인',
   'ap.act.set_direction': '방향 씀',
   'ap.act.confirm_direction': '방향 다시 켬',
+  'ap.dir.h': '방향 · 오토파일럿',
+  'ap.dir.fold': '방향',
+  'ap.dir.allRev': '전체 v{rev}',
+  'ap.dir.empty': '비어 있음',
+  'ap.noDirection': '방향이 비어 있습니다',
+  'ap.dir.scope.all': '전체',
+  'ap.dir.scope.project': '프로젝트 {name}',
+  'ap.dir.meta': '{scope} v{rev} · {source} {at}',
+  'ap.dir.typed': '직접 씀',
+  'ap.dir.applied': 'AP 제안을 사람이 적용({at})',
+  'ap.dir.write': '쓰기',
+  'ap.dir.tokens': '이 방향은 결정마다 약 {n} 토큰',
+  'ap.dir.shownOnly': '보이기만 합니다. 펼쳐 확인하면 다시 이끕니다',
+  'ap.dir.err': '저장하지 못했습니다: {why}',
+  'ap.plan.done': '끝남 {n}',
+  'ap.plan.working': '진행 {n}',
+  'ap.plan.waiting': '기다림 {n}',
+  'ap.plan.resting': '쉬는 세션 {n}',
+  'ap.plan.basis': '끝남은 마지막 변경 뒤 검사가 통과한 세션만입니다(관측)',
   'auth.alarm.journal_chain': '{partition} 칸의 결정 일지 사슬이 {line}번 줄에서 끊겼습니다. 그 칸은 AP 0입니다. 관제탑이 꺼진 동안 누가 일지를 고쳤을 수 있습니다.',
   'auth.alarm.journal_unreadable': '{partition} 칸의 결정 일지를 읽지 못했습니다. 그 칸은 AP 0입니다. 관제탑이 다시 시작해 읽을 수 있을 때까지 일지에 줄을 적지 않습니다.',
   'auth.alarm.journal_outside': '{partition} 칸의 결정 일지가 관제탑이 도는 동안 관제탑 밖에서 바뀌었습니다({line}번 줄부터). 그 칸은 AP 0이고, 사슬은 그 줄부터 보증하지 않으며, 관제탑이 다시 시작할 때까지 그 일지에 줄을 적지 않습니다.',
@@ -203,6 +223,25 @@ export const en = {
   'ap.act.confirm_partition': 'confirmed the account',
   'ap.act.set_direction': 'wrote the direction',
   'ap.act.confirm_direction': 'let the direction lead again',
+  'ap.dir.h': 'Direction · autopilot',
+  'ap.dir.fold': 'Direction',
+  'ap.dir.allRev': 'whole v{rev}',
+  'ap.dir.empty': 'empty',
+  'ap.noDirection': 'No direction yet',
+  'ap.dir.scope.all': 'Whole',
+  'ap.dir.scope.project': 'Project {name}',
+  'ap.dir.meta': '{scope} v{rev} · {source} {at}',
+  'ap.dir.typed': 'written by you',
+  'ap.dir.applied': 'the autopilot\'s proposal you applied ({at})',
+  'ap.dir.write': 'Write',
+  'ap.dir.tokens': 'This direction is about {n} tokens per decision',
+  'ap.dir.shownOnly': 'Shown only. Open it and confirm to let it lead again',
+  'ap.dir.err': 'Not saved: {why}',
+  'ap.plan.done': 'Done {n}',
+  'ap.plan.working': 'In progress {n}',
+  'ap.plan.waiting': 'Waiting {n}',
+  'ap.plan.resting': '{n} resting',
+  'ap.plan.basis': 'Done means a check passed after the last change (observed)',
   'auth.alarm.journal_chain': 'The decision journal of account {partition} breaks at line {line}. That account is at AP 0. Someone may have edited the journal while no tower ran.',
   'auth.alarm.journal_unreadable': 'The decision journal of account {partition} could not be read. That account is at AP 0. No line is written to it until the tower starts again and can read it.',
   'auth.alarm.journal_outside': 'The decision journal of account {partition} was changed outside the tower while it ran (from line {line} on). That account is at AP 0, its chain vouches for no line from there, and no line is written to it until the tower starts again.',

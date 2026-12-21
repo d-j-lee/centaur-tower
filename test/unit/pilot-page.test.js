@@ -2,9 +2,11 @@
 // says of an account and which buttons it holds, what the account sheet sends, how long "personal" waits (D19) and how
 // long a name is as the tower counts it, which refusal makes the page read the health again, the words a row gives the
 // level's reason and the account's journal, and the banner of a broken journal the health tells of — an alarm raised as
-// the tower starts is sent before any page is there to hear it. And the timeline's decisions view (web/js/timeline.js):
-// which journal lines it lists and what one line says, where its quoted words came from among it (D113). The browser
-// globals the page's modules bind to at import are stubbed; nothing here renders.
+// the tower starts is sent before any page is there to hear it; the direction card's folded line (dirLine). And the
+// timeline's decisions view (web/js/timeline.js): which journal lines it lists and what one line says, where its quoted
+// words came from among it (D113). And that the accounts' skeleton on the page is the overview answer's own, never
+// merged with the one before (web/js/api.js mergeOverview). The browser globals the page's modules bind to at import are
+// stubbed; nothing here renders.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -20,10 +22,11 @@ globalThis.localStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), 
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
-const { chipChanged, SETTLE_MS, CHIP_WORD_PX, partRow, sheetPlan, whyKey, journalKey, refilled, NAME_MAX, nameLength, offRefusal, journalBanners, journalBreak } = await import('../../web/js/pilot.js');
+const { chipChanged, SETTLE_MS, CHIP_WORD_PX, partRow, sheetPlan, whyKey, journalKey, refilled, NAME_MAX, nameLength, offRefusal, journalBanners, journalBreak, dirLine } = await import('../../web/js/pilot.js');
 const { decisionRows, decisionLine, newestOnto, olderOnto, decisionBand, emptyNote } = await import('../../web/js/timeline.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 const { ko: pilotKo, en: pilotEn } = await import('../../web/js/strings/pilot.js');
+const { mergeOverview } = await import('../../web/js/api.js');
 
 test('chipChanged: a level, who set it, why or when, in any account, is a change; the same status read again is not; the first status is not', () => {
   const s = { enabled: true, levels: [0], parts: [{ id: 'a', level: 0, by: 'tower', why: 'restart', at: 1 }] };
@@ -266,4 +269,30 @@ test('olderOnto: a page read further back goes onto what was shown only while th
   assert.equal(olderOnto({ ...shown, lines: ls(130, 31) }, older, 'c1:20').lines.length, 100, 'read again from the newest meanwhile: dropped');
   assert.equal(olderOnto(shown, { ...older, partition: 'b' }, 'c1:20'), shown, 'another account\'s: dropped');
   assert.equal(olderOnto(null, older, 'c1:20'), null);
+});
+
+test('dirLine: 방향 · 전체 v4 · 끝남 3 · 진행 2 · 기다림 1 — the account named only when there are two; with no whole direction, 비어 있음; an undeclared account by its kind', () => {
+  setLang('ko');
+  const plan = { at: 0, done: [{}, {}, {}], working: [{}, {}], waiting: [{}], resting: 0 };
+  const part = { id: 'p1', name: '개인', kind: 'personal', all: { rev: 4 }, projects: [] };
+  const text = (pieces) => pieces.map((p) => p[1]).join('');
+  assert.equal(text(dirLine(part, plan)), '방향 · 전체 v4 · 끝남 3 · 진행 2 · 기다림 1');
+  assert.equal(text(dirLine(part, plan, { many: true })), '방향 · 개인 · 전체 v4 · 끝남 3 · 진행 2 · 기다림 1');
+  assert.equal(text(dirLine({ ...part, all: null }, null)), '방향 · 비어 있음 · 끝남 0 · 진행 0 · 기다림 0');
+  assert.equal(text(dirLine({ ...part, name: null, kind: 'work' }, null, { many: true })), '방향 · 회사 · 전체 v4 · 끝남 0 · 진행 0 · 기다림 0');
+});
+
+test('mergeOverview and the plan: every answer that carries the plan puts it in place of the page\'s, an answer about some sessions too — never merged with the one before; an answer with none leaves the page none', () => {
+  const row = (id, partition) => ({ id, partition, status: { state: 'working' }, score: 0, lastTs: 1 });
+  const planOf = (ids) => ({ p1: { at: 1, done: [], working: ids.map((id) => ({ id, label: id })), waiting: [], resting: 0 } });
+  const was = { generatedAt: 1, approvals: [], sessions: [row('a', 'p1'), row('b', 'p1')], plan: { ...planOf(['a', 'b']), p2: { at: 1, done: [], working: [], waiting: [], resting: 3 } } };
+  const part = { generatedAt: 2, approvals: [], sessions: [row('b', 'p1')], only: ['a', 'b'], plan: planOf(['b']) };
+  const board = mergeOverview(was, part);
+  assert.deepEqual(board.plan, planOf(['b']), 'the answer\'s plan, whole: no account of the plan before is kept');
+  assert.equal(board.plan, part.plan);
+  const { plan: _gone, ...off } = part;
+  assert.equal(mergeOverview(was, off).plan ?? null, null, 'an answer about some sessions with no plan (the policy off): none on the page');
+  const whole = { generatedAt: 3, approvals: [], sessions: [row('a', 'p1')] };
+  assert.equal(mergeOverview(was, whole).plan ?? null, null, 'a whole answer with no plan: none on the page');
+  assert.deepEqual(mergeOverview(null, part).plan, planOf(['b']), 'nothing to merge into: the answer\'s plan');
 });

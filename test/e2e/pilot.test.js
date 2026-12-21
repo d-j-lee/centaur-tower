@@ -5,9 +5,11 @@
 // the one-press off and a row for each account, the account sheet where "personal" waits 0.8 s (D19) and a name is
 // counted as the tower counts it, the confirmation of a declaration read from disk, a journal whose chain broke, said in
 // its account's row and in a banner as the page loads, a refusal as off that takes it all away at once, and the
-// timeline's [활동 | 결정] with the people's decisions of an account's journal (D113). With the policy off the head is as
-// it is with no policy file, and the timeline has no [결정]; a snapshot never has one. The policy is read at every
-// request, so a test turns it on in the same tower and measures before and after. Run with `npm run e2e`.
+// timeline's [활동 | 결정] with the people's decisions of an account's journal (D113), and on the briefing a direction
+// card for each account where the fleet briefing card stands, folded to one line (D80), with its editor and the
+// decision-free skeleton. With the policy off the head is as it is with no policy file, the timeline has no [결정] and
+// the briefing no direction card; a snapshot never has either. The policy is read at every request, so a test turns it
+// on in the same tower and measures before and after. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -861,5 +863,187 @@ test('a snapshot has no decisions view, even where its health says the autopilot
   await page.click('.top a:has-text("타임라인")');
   await page.waitForSelector('.lanes');
   assert.equal(await page.locator('.tl-views, .dec-band, .dec-line').count(), 0);
+  assert.deepEqual(seen.problems, []);
+});
+
+// The direction cards (web/js/pilot.js DirectionCard): one per account where the fleet briefing card stands, folded to
+// one line, drawn only while the policy is on; directions are never asked for with it off.
+
+/** The page's requests for the accounts' directions from now on, as they are made. */
+function asksForDirections(page) {
+  const asked = [];
+  page.on('request', (r) => { if (new URL(r.url()).pathname === '/api/autopilot/directions') asked.push(r.url()); });
+  return asked;
+}
+/** Where an element's box is on the page (its top and bottom, scrolled or not), or null where there is none. */
+const placeOf = (page, selector) => page.evaluate((sel) => {
+  const r = document.querySelector(sel)?.getBoundingClientRect();
+  return r ? { top: r.top + scrollY, bottom: r.bottom + scrollY } : null;
+}, selector);
+
+test('policy off: the briefing draws no direction card, and the fleet briefing card is where it was', async (t) => {
+  const app = await start(t);
+  const { page, seen } = await open(t, app);
+  const asked = asksForDirections(page);
+  await page.waitForSelector('.fleet-assist');
+  const was = await placeOf(page, '.fleet-assist');
+  assert.equal(await page.locator('.ap-dir').count(), 0, 'no policy file: no direction card');
+  await writePolicy(app, { pilot: { enabled: false } });
+  await reload(page, seen);
+  await page.waitForSelector('.fleet-assist');
+  assert.equal(await page.locator('.ap-dir').count(), 0, 'the policy off: no direction card');
+  assert.equal(await page.locator('.fleet-assist').count(), 1);
+  const now = await placeOf(page, '.fleet-assist');
+  assert.ok(Math.abs(now.top - was.top) <= 2, `the fleet briefing card where it was: ${JSON.stringify({ was, now })}`);
+  assert.deepEqual(asked, [], 'nothing asks for the directions with the policy off');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('policy on: one direction card per account stands folded to one line below the queue; the queue\'s first row is where it is with the policy off (within 2 px) at 1280×601, 1366×633 and 1536×737', { timeout: 60_000 }, async (t) => {
+  const app = await start(t);
+  const sizes = [[1280, 601], [1366, 633], [1536, 737]];
+  const { page, seen } = await open(t, app);
+  const off = {};
+  for (const [w, h] of sizes) { await resize(page, w, h); off[w] = (await head(page)).queue; }
+  await enable(app);
+  const accounts = app.pilot.desk.partitions().length;
+  assert.equal(accounts, 1, 'the demo fleet is one account');
+  await reload(page, seen);
+  await page.waitForFunction((n) => document.querySelectorAll('.ap-dir').length === n, accounts);
+  const wrong = [];
+  for (const [w, h] of sizes) {
+    await resize(page, w, h);
+    const at = `${w}×${h}`;
+    const queue = (await head(page)).queue;
+    if (queue === null || off[w] === null || Math.abs(queue - off[w]) > 2) wrong.push(`the queue's first row where it is with the policy off, ${at}: ${JSON.stringify({ off: off[w], on: queue })}`);
+    const line = await page.locator('.ap-dir-line').evaluate((el) => ({ height: el.getBoundingClientRect().height, lineHeight: parseFloat(getComputedStyle(el).lineHeight), expanded: el.getAttribute('aria-expanded') }));
+    if (Math.round(line.height / line.lineHeight) !== 1 || line.expanded !== 'false') wrong.push(`folded to one line, ${at}: ${JSON.stringify(line)}`);
+    const card = await placeOf(page, '.ap-dir');
+    const q = await placeOf(page, '.queue');
+    const assist = await placeOf(page, '.fleet-assist');
+    if (!q || card.top < q.bottom) wrong.push(`below the queue, ${at}: ${JSON.stringify({ card, queue: q })}`);
+    if (!assist || assist.top < card.bottom) wrong.push(`the fleet briefing card under it, ${at}: ${JSON.stringify({ card, assist })}`);
+    if (await page.locator('.fleet-assist').count() !== 1) wrong.push(`one fleet briefing card, ${at}`);
+    if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) wrong.push(`no sideways scroll, ${at}`);
+  }
+  assert.deepEqual(wrong, []);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('policy on with no session: the direction card stands at AP 0 with 비어 있음, and no fleet briefing card', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(ON));
+  const app = await towerAt(t, { root, home });
+  const { page, seen } = await open(t, app, { ready: '.brief' });
+  await page.waitForSelector('.ap-dir-line');
+  const line = await page.locator('.ap-dir-line').innerText();
+  assert.ok(line.includes('비어 있음') && line.includes('끝남 0'), JSON.stringify(line));
+  assert.match(await page.locator('.top .ap-chip').innerText(), /^AP 0\b/, 'the account at AP 0');
+  assert.equal(await page.locator('.fleet-assist').count(), 0, 'no session: no fleet briefing card');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('write the whole direction: the editor says about how many tokens it is per decision; saved, the card says 전체 v1 · 직접 씀 and its folded line 전체 v1; the timeline\'s decisions say 방향 씀', { timeout: 60_000 }, async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const [part] = app.pilot.desk.partitions();
+  const { page, seen } = await open(t, app);
+  await page.locator('.ap-dir-line').click();
+  assert.equal(await page.locator('.ap-dir-line').getAttribute('aria-expanded'), 'true');
+  const all = page.locator('.ap-dir-scope[data-scope="all"]');
+  assert.equal(await all.locator('.ap-dir-text').innerText(), pilotKo['ap.noDirection']);
+  await all.locator('.ap-dir-act').click();
+  const field = page.locator('.ap-dir-edit textarea');
+  // A blank direction is never sent: [저장] is off while the text holds only spaces and line breaks.
+  await field.fill('  \n\t \n ');
+  assert.equal(await page.locator('.ap-dir-save').isDisabled(), true, 'nothing but blanks: [저장] off');
+  const text = '이번 주 결제 리팩터링을 끝낸다.';
+  await field.fill(text);
+  assert.equal(await page.locator('.ap-dir-save').isDisabled(), false);
+  const tokens = await page.locator('.ap-dir-tokens').innerText();
+  // Thirteen Hangul letters, one token each; four spaces and a full stop, five characters: two more.
+  assert.ok(tokens.includes('약 15 토큰'), JSON.stringify(tokens));
+  await page.locator('.ap-dir-save').click();
+  await page.waitForFunction(() => document.querySelector('.ap-dir-scope[data-scope="all"] .ap-dir-meta')?.textContent.startsWith('전체 v1 · 직접 씀'));
+  assert.equal(await page.locator('.ap-dir-edit').count(), 0, 'saved: the editor closes');
+  assert.equal(await all.locator('.ap-dir-text').innerText(), text);
+  assert.ok((await page.locator('.ap-dir-line').innerText()).includes('전체 v1'));
+  const last = lastLine(app, part.id);
+  assert.deepEqual([last?.kind, last?.choice.action], ['direction', 'set_direction']);
+  await decisions(page);
+  await page.locator('.dec-line', { hasText: '방향 씀' }).waitFor();
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a direction changed elsewhere while the editor is open is not saved over: [저장] is refused as changed meanwhile, said in the card\'s words; the card then shows the direction as it is now, and a second press saves', { timeout: 60_000 }, async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const [part] = app.pilot.desk.partitions();
+  const { page, seen } = await open(t, app);
+  await page.locator('.ap-dir-line').click();
+  await page.locator('.ap-dir-scope[data-scope="all"] .ap-dir-act').click();
+  await page.locator('.ap-dir-edit textarea').fill('페이지에서 쓴 방향.');
+  // Another tab writes the whole direction first.
+  const res = await fetch(`${app.base}/api/autopilot/direction`, { method: 'PUT', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: JSON.stringify({ partition: part.id, scope: 'all', text: '다른 곳에서 쓴 방향.', rev: 0 }) });
+  assert.equal(res.status, 200);
+  await page.locator('.ap-dir-save').click();
+  const error = page.locator('.ap-dir-edit .form-error');
+  await error.waitFor();
+  assert.equal(await error.innerText(), `${pilotKo['ap.dir.err'].replace('{why}', '그사이에 다른 곳에서 바뀌었습니다. 지금 내용을 보고 다시 하세요.')}`);
+  assert.equal(app.pilot.desk.directions(part.id).all.text, '다른 곳에서 쓴 방향.', 'not saved over');
+  await page.waitForFunction(() => document.querySelector('.ap-dir-scope[data-scope="all"] .ap-dir-text')?.textContent === '다른 곳에서 쓴 방향.');
+  assert.equal(await page.locator('.ap-dir-edit textarea').inputValue(), '페이지에서 쓴 방향.', 'what was typed is still there');
+  await page.locator('.ap-dir-save').click();
+  await page.waitForFunction(() => document.querySelector('.ap-dir-scope[data-scope="all"] .ap-dir-meta')?.textContent.startsWith('전체 v2'));
+  assert.equal(app.pilot.desk.directions(part.id).all.text, '페이지에서 쓴 방향.');
+  assert.deepEqual(seen.problems.filter((p) => !/status of 409/.test(p)), []);
+});
+
+test('the card\'s three numbers are the overview\'s plan for its account, and each listed session opens its deck', { timeout: 60_000 }, async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const [part] = app.pilot.desk.partitions();
+  const { page, seen } = await open(t, app);
+  await page.waitForSelector('.ap-dir-line');
+  // The overview as the page reads it, with the token the page holds.
+  const plan = await page.evaluate(async (id) => {
+    const res = await fetch('/api/overview', { headers: { 'x-centaur-token': localStorage.getItem('centaur.token') } });
+    return (await res.json()).plan?.[id] ?? null;
+  }, part.id);
+  assert.ok(plan, 'the overview carries the account\'s plan');
+  const want = `끝남 ${plan.done.length} · 진행 ${plan.working.length} · 기다림 ${plan.waiting.length}`;
+  await page.waitForFunction((w) => document.querySelector('.ap-dir-line')?.textContent.includes(w), want);
+  await page.locator('.ap-dir-line').click();
+  for (const bucket of ['done', 'working', 'waiting']) {
+    assert.equal(await page.locator(`.ap-plan-col[data-bucket="${bucket}"] a`).count(), plan[bucket].length, bucket);
+  }
+  const ids = [...plan.done, ...plan.working, ...plan.waiting].map((s) => s.id);
+  assert.ok(ids.length > 0, 'the demo fleet\'s account has sessions to list');
+  const first = page.locator('.ap-plan a').first();
+  assert.equal(await first.getAttribute('href'), `#/s/${encodeURIComponent(ids[0])}`);
+  await first.click();
+  await page.waitForSelector('.deck-brief');
+  assert.equal(await page.evaluate(() => location.hash), `#/s/${encodeURIComponent(ids[0])}`);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a snapshot draws no direction card, even where its health says the autopilot is on and its overview carries a plan', async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const file = path.join(tmpDir('centaur-snap-'), 'snapshot.html');
+  const data = await buildSnapshot(app.index);
+  data.health.pilot = (await health(app)).pilot;
+  const [part] = app.pilot.desk.partitions();
+  data.overview.plan = { [part.id]: { at: Date.now(), done: [], working: [], waiting: [], resting: 0 } };
+  fs.writeFileSync(file, renderSnapshot(data));
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'ko-KR', colorScheme: 'light' });
+  t.after(() => ctx.close());
+  ctx.setDefaultTimeout(8000);
+  const page = await ctx.newPage();
+  const seen = watchPage(page);
+  await page.goto(pathToFileURL(file).href);
+  await waitOrTell(page, '.brief', seen);
+  assert.equal(await page.locator('.ap-dir').count(), 0);
   assert.deepEqual(seen.problems, []);
 });

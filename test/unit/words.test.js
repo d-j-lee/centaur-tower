@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { liveLine, oneLine, stateLabel, evidenceLabel, signalLabel, signalWords, toldSignal, glanceLine, fleetLine, dur, ago, hhmm, left, pilotWords, LEVEL_WORD } from '../../web/js/words.js';
+import { liveLine, oneLine, stateLabel, evidenceLabel, signalLabel, signalWords, toldSignal, glanceLine, fleetLine, dur, ago, hhmm, left, pilotWords, LEVEL_WORD, planWords, tokenEstimate } from '../../web/js/words.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { paint, cells } from '../../src/cli/term.js';
 import { bundleModules } from '../../src/snapshot/bundle.js';
@@ -547,5 +547,19 @@ test('ap.level: the five levels\' names, Korean and English, each picked by LEVE
     setLang(lang);
     assert.deepEqual([0, 1, 2, 3, 4].map((n) => t(`ap.level.${n}`)), names, lang);
   }
+  setLang('ko');
+});
+
+test('tokenEstimate: a Hangul, Han or Kana letter is about one token, any other four characters about one, rounded up', () => {
+  assert.deepEqual([tokenEstimate(''), tokenEstimate('abcd'), tokenEstimate('abcde'), tokenEstimate('결제'), tokenEstimate('결제 abcd'), tokenEstimate('テスト')], [0, 1, 2, 2, 4, 3]);
+});
+
+test('planWords: done, in progress, waiting — the folded line\'s numbers, an account with no session at zero', () => {
+  setLang('ko');
+  const part = { at: 0, done: [{}, {}, {}], working: [{}, {}], waiting: [{}], resting: 4 };
+  assert.deepEqual(planWords(part), [['', '끝남 3'], ['dim', ' · '], ['', '진행 2'], ['dim', ' · '], ['', '기다림 1']]);
+  assert.equal(planWords(null).map((p) => p[1]).join(''), '끝남 0 · 진행 0 · 기다림 0');
+  setLang('en');
+  assert.equal(planWords(part).map((p) => p[1]).join(''), 'Done 3 · In progress 2 · Waiting 1');
   setLang('ko');
 });

@@ -166,6 +166,8 @@ function App() {
   const [unfold, setUnfold] = useState(null);            // a rail card a key asked for
   const [sheet, setSheet] = useState(null);              // 'keys' · 'clients'
   const [declaring, setDeclaring] = useState(null);      // the account sheet (pilot.js): {part, confirming}, the account as the person saw it when the sheet opened
+  const [directions, setDirections] = useState(null);    // every account's directions while the autopilot is on (pilot.js DirectionCard): none while it is off
+  const [openDirection, setOpenDirection] = useState(null);   // the account whose direction card is to be opened and brought into sight
   const [alarms, setAlarms] = useState([]);
   const [closedBreaks, setClosedBreaks] = useState(() => new Set());   // the broken journals whose banner the person closed (pilot.js journalBreak)
   const [assisted, setAssisted] = useState(null);       // the last run of the assisting session that started or ended: {sessionId, runId, state, gap?}
@@ -242,6 +244,25 @@ function App() {
     return read;
   }, []);
   const loadBoard = useCallback(() => { loadAside(); return loadOverview(); }, []);
+  // Every account's directions, for the briefing's direction cards (pilot.js DirectionCard): asked for only while the
+  // health `h` says the autopilot is on, and never in a snapshot — otherwise none, and nothing is asked. Read as the policy
+  // turns on, with the autopilot's news (a direction saved anywhere is one), after a gap, after a card saved one, and when
+  // the board's sessions start in other folders (the projects a direction may be written for are theirs). Only the
+  // answer to the latest read is kept: an older one answered after it would put older directions back. One that fails
+  // leaves none; a refusal as off reads the health again.
+  const directionReads = useRef(0);
+  const loadDirections = useCallback((h = healthRef.current) => {
+    const read = ++directionReads.current;
+    if (isSnapshot || h?.pilot?.enabled !== true) { setDirections(null); return Promise.resolve(null); }
+    return api.directions().then((d) => { if (read === directionReads.current) setDirections(d); return d; }, (e) => {
+      noteFailure(e);
+      if (read === directionReads.current) setDirections(null);
+      if (offRefusal(e)) loadAside();
+      return null;
+    });
+  }, []);
+  /** The health read again, then the directions as it says. */
+  const loadPilot = useCallback(() => loadAside().then((h) => { if (h) loadDirections(h); return h; }), []);
 
   // A session's deck reads the lite detail (D38): the summary, a page of the turn index, the last turn whole, the
   // ledger. A subagent's deck reads that subagent's own story.
@@ -359,8 +380,9 @@ function App() {
         return;
       }
       if (ev.type === 'pool') { setNews((n) => ({ ...n, pool: n.pool + 1 })); return; }
-      // The autopilot's accounts changed (a level, an off, a declaration): the health says how. No row of the board shows it.
-      if (ev.type === 'pilot') { loadAside(); return; }
+      // The autopilot's accounts changed (a level, an off, a declaration, a direction, a person's line): the health says
+      // how, and the directions are read again where it says the autopilot is on. No row of the board shows it.
+      if (ev.type === 'pilot') { loadPilot(); return; }
       // The stream's heartbeat: now and then, everything again (what no news names, such as the health, changes too).
       if (ev.type === 'tick') {
         ticks += 1;
@@ -381,7 +403,7 @@ function App() {
       // Back after a gap: whatever happened meanwhile was never announced to this page — a run of the assisting
       // session that ended meanwhile included: its cards read their runs again (gap).
       if (state === 'live' && linkRef.current === 'down') {
-        loadBoard(); loadDetail();
+        loadPilot(); loadOverview(); loadDetail();
         setAssisted((a) => ({ ...(a ?? { sessionId: null, runId: null, state: null }), gap: (a?.gap ?? 0) + 1 }));
       }
       moveLink(state);
@@ -530,6 +552,11 @@ function App() {
   // The status the chip tells is held here, above it: off, no chip is drawn to hold it, and the chip that comes as the
   // policy turns on is boxed like any change of its status (a page's first status still is none).
   useEffect(() => { const p = health?.pilot; if (p && typeof p === 'object' && p.enabled !== true) chipTold.current = p; }, [health]);
+  // The directions follow the policy: read as it turns on, put away as it turns off. And the folders the board's sessions
+  // started in, by account: a new one is a project a direction may be written for.
+  const pilotOn = !isSnapshot && health?.pilot?.enabled === true;
+  const folders = pilotOn ? [...new Set(sessions.filter((s) => typeof s.partition === 'string').map((s) => `${s.partition}\n${s.cwd ?? ''}`))].sort().join('\0') : '';
+  useEffect(() => { loadDirections(); }, [pilotOn, folders]);
   // A refusal as off (pilot.js offRefusal) means the autopilot is off now: the health is read again at once, and the chip,
   // its popover, the account sheet and [결정] go with it, rather than standing until the next slow read.
   const offNow = (e) => (offRefusal(e) ? loadAside() : null);
@@ -592,7 +619,8 @@ function App() {
   else if (mine && route.agentId && agent && agent.agentId === route.agentId) pane = html`<${AgentDeck} a=${agent} parentId=${route.id} onRaw=${onRaw} />`;
   // Keyed by session: a draft typed for one session must not follow the human into another.
   else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} faces=${faces} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} health=${health} viewer=${viewer} />`;
-  else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} news=${news} assisted=${assisted} ToolFace=${ToolFace} />`;
+  else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} news=${news} assisted=${assisted} ToolFace=${ToolFace}
+    directions=${directions} openDirection=${openDirection} onDirections=${loadDirections} />`;
   const rail = deckOn && (docked || drawer) && html`<${Rail} key=${mine.id} d=${mine} now=${now} offline=${offline} drawer=${!docked} onClose=${() => (docked ? toggleRail() : setDrawer(false))} openers=${openers} unfold=${unfold} assisted=${assisted} health=${health} news=${news} />`;
 
   // The account's band takes the room the head leaves and gives way first, all of it in its title. One that warns (a stop,

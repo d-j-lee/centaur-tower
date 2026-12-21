@@ -914,3 +914,34 @@ export function pilotWords(status, { wide = false } = {}) {
   const unasked = parts.some((p) => p?.by === 'tower' && p.why !== 'restart');
   return [[unasked ? 'yellow' : '', `AP ${levels.join('·')}${name}`]];
 }
+
+/**
+ * The columns of an account's decision-free skeleton (src/core/pilot/plan.js PLAN_BUCKETS), each with the key that says
+ * it: picked by this map, never built from data. The page does not import the core's list; this is its order too.
+ */
+export const PLAN_WORD = Object.freeze({ done: 'ap.plan.done', working: 'ap.plan.working', waiting: 'ap.plan.waiting' });
+
+/**
+ * An account's skeleton in numbers, "끝남 3 · 진행 2 · 기다림 1": how many sessions are in each column of `part` (the
+ * overview's plan for the account; none, or a column that is no list, counts 0). Resting sessions are not in it.
+ * @param {{done?:object[], working?:object[], waiting?:object[]}|null} part @returns {[string,string][]}
+ */
+export function planWords(part) {
+  const n = (list) => (Array.isArray(list) ? list.length : 0);
+  return Object.entries(PLAN_WORD).flatMap(([bucket, key], i) => [...(i > 0 ? [['dim', ' · ']] : []), ['', t(key, { n: n(part?.[bucket]) })]]);
+}
+
+/** A letter that is about one token by itself: Hangul (its jamo, compatibility jamo and syllables), Kana and Han. */
+const ONE_TOKEN = /[\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/;
+
+/**
+ * About how many tokens a text is, without a tokenizer: a Hangul, Kana or Han letter one each, every other character
+ * (counted by code point) a quarter, the sum rounded up. What a direction costs every decision it is read for, roughly.
+ * @param {string} text @returns {number}
+ */
+export function tokenEstimate(text) {
+  let one = 0;
+  let other = 0;
+  for (const c of String(text ?? '')) { if (ONE_TOKEN.test(c)) one += 1; else other += 1; }
+  return one + Math.ceil(other / 4);
+}

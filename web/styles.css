@@ -908,6 +908,29 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .ap-sheet-count.is-over { color: var(--alarm-ink); font-weight: 700; }
 .ap-sheet-act { margin-top: 14px; }
 
+/* the direction card, where the fleet briefing card stands (web/js/pilot.js DirectionCard): one line folded, cut with an
+   ellipsis rather than wrapped (its title says all of it); open, each scope's direction whole, one editor above the
+   skeleton, and the skeleton's three columns side by side — one under another on the narrowest windows */
+.ap-dir { margin-top: 24px; padding: 12px 14px; }
+.ap-dir-line { display: block; width: 100%; min-height: 24px; padding: 2px 0; border: 0; background: none; text-align: left; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.ap-dir-line:hover { text-decoration: underline; text-underline-offset: 3px; }
+.ap-dir-body { margin-top: 8px; display: grid; gap: 12px; }
+.ap-dir-body h2 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
+.ap-dir-scope { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: baseline; padding-top: 8px; border-top: 1px solid var(--rule); }
+.ap-dir-scope > b, .ap-dir-meta { font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+.ap-dir-act { font-size: 12px; }
+.ap-dir-hold, .ap-dir-text, .ap-dir-edit { grid-column: 1 / -1; }
+.ap-dir-hold { padding: 6px 10px; background: var(--hold-wash); color: var(--hold-ink); border-left: 3px solid var(--hold); font-size: 13px; }
+.ap-dir-text { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 78ch; }
+.ap-dir-edit textarea { width: 100%; min-height: 64px; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--rail); background: var(--paper); border-radius: 3px; resize: vertical; line-height: 1.5; }
+.ap-dir-tokens { font-size: 12px; }
+.ap-dir-save { min-width: 6ch; }
+.ap-plan { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 14px; padding-top: 8px; border-top: 1px solid var(--rule); }
+.ap-plan > p { grid-column: 1 / -1; font-size: 12px; }
+.ap-plan-col h3 { font-size: 13px; font-weight: 700; }
+.ap-plan-col ul { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 2px; }
+.ap-plan-col a { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+
 /* banners the door raises */
 .banner.is-alarm, .banner.is-claim { background: var(--alarm-wash); color: var(--ink); border-left: 6px solid var(--alarm); padding-left: 16px; display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: baseline; }
 /* hooks skipped the tower for a while (health.hooks.unanswered): said, not an alarm — the hooks asked in the terminal meanwhile */
@@ -1018,6 +1041,7 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
   .top.has-ap { position: relative; }
   .ap { position: static; }
   .ap-menu { left: 12px; right: 12px; width: auto; min-width: 0; max-width: none; }
+  .ap-plan { grid-template-columns: minmax(0, 1fr); }
   .rack-pane { padding-left: 20px; }
   .brief h1 { font-size: 22px; }
   .lanes { grid-template-columns: 84px minmax(0, 1fr); }
