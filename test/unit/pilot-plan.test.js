@@ -1,0 +1,90 @@
+// The decision-free skeleton of the briefing: per account, which sessions are done — only with an observed mark —, in
+// progress, or waiting on the human. Rows are made from fabricated sessions through the real status and evidence.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fake, load, T0 } from '../helpers.js';
+import { inferStatus, TIMING } from '../../src/core/status.js';
+import { evidenceFor } from '../../src/core/evidence.js';
+import { PLAN_BUCKETS, DONE_IDLE, planOf, planCounts } from '../../src/core/pilot/plan.js';
+
+const F = '/work/shop-api/src/pay.js';
+const edit = (f) => f.tool('Edit', { file_path: F, old_string: 'a', new_string: 'b' });
+/** A row as src/store/index.js summary names its fields, from the real status and evidence (no registry: inferred). */
+const rowOf = (f, { partition = 'p1', now = f.clock + 1000, unread = false } = {}) => {
+  const s = load(f);
+  return { id: f.id, label: f.id.slice(0, 8), partition, status: inferStatus(s, { now }), evidence: evidenceFor(s).state, unread };
+};
+
+test('plan: a turn that ended after a passing check after its last edit is done, marked verified', () => {
+  const f = edit(fake().prompt('결제 모듈 고쳐줘')).tool('Bash', { command: 'npm test' }, { text: 'ok' }).end('고쳤습니다');
+  const row = rowOf(f);
+  assert.deepEqual([row.status.state, row.evidence], ['your_turn', 'verified']);
+  const plan = planOf([row], { now: f.clock });
+  assert.deepEqual(plan.p1, { at: f.clock, done: [{ id: f.id, label: row.label, mark: { kind: 'verified' }, unread: false }], working: [], waiting: [], resting: 0 });
+  assert.deepEqual([...PLAN_BUCKETS], ['done', 'working', 'waiting']);
+});
+
+test('plan: the session\'s own "done" is not done — no check ran, its turn is the human\'s', () => {
+  const f = edit(fake().prompt('결제 모듈 고쳐줘')).end('모두 끝났고 테스트도 통과합니다');
+  const row = rowOf(f);
+  assert.equal(row.evidence, 'none');
+  const p = planOf([row], { now: f.clock }).p1;
+  assert.deepEqual([p.done, p.waiting], [[], [{ id: f.id, label: row.label, why: 'your_turn', reason: 'turn_done' }]]);
+});
+
+test('plan: a check that passed before the last edit, or a turn with no change at all, is waiting, not done (no observed mark)', () => {
+  const stale = edit(edit(fake().prompt('go')).tool('Bash', { command: 'npm test' }, { text: 'ok' })).end('하나 더 고쳤습니다');
+  const talk = fake().prompt('이 함수 설명해줘').end('설명입니다');
+  const rows = [rowOf(stale), rowOf(talk)];
+  assert.deepEqual(rows.map((r) => r.evidence), ['stale', 'na']);
+  assert.deepEqual(planOf(rows, { now: T0 }).p1.waiting.map((w) => w.why), ['your_turn', 'your_turn']);
+});
+
+test('plan: a session at work is in progress; one asking the human is waiting, why needs_you, with its reason', () => {
+  const w = rowOf(fake().prompt('테스트 돌려줘').pending('Bash', { command: 'npm test' }));
+  const q = rowOf(fake().prompt('go').pending('AskUserQuestion', { questions: [{ question: 'A or B?' }] }));
+  assert.deepEqual([w.status.state, q.status.state, q.status.reason], ['working', 'needs_you', 'question']);
+  const p = planOf([w, q], { now: T0 }).p1;
+  assert.deepEqual([p.working, p.waiting], [[{ id: w.id, label: w.label }], [{ id: q.id, label: q.label, why: 'needs_you', reason: 'question' }]]);
+});
+
+test('plan: a verified session long at rest is only counted as resting; a reviewed one is done; an unread one carries unread', () => {
+  const f = edit(fake().prompt('go')).tool('Bash', { command: 'npm test' }, { text: 'ok' }).end('끝');
+  const parked = rowOf(f, { now: load(f).lastTs + TIMING.parkMs });
+  assert.deepEqual([parked.status.state, parked.status.reason, parked.evidence], ['idle', 'parked', 'verified']);
+  const reviewed = { id: 'r1', label: 'r1', partition: 'p1', status: { state: 'idle', reason: 'reviewed', since: T0 }, evidence: 'verified', unread: false };
+  const unread = rowOf(f, { unread: true });
+  const p = planOf([parked, reviewed, unread], { now: T0 }).p1;
+  assert.deepEqual([p.resting, p.done.map((d) => [d.id, d.unread])], [1, [['r1', false], [f.id, true]]]);
+  assert.deepEqual([...DONE_IDLE], ['reviewed', 'headless_done']);
+});
+
+test('plan: each account its own; a row in no account is in none; an empty fleet gives no account', () => {
+  const a = rowOf(fake().prompt('go').pending('Bash', { command: 'ls' }), { partition: 'p1' });
+  const b = rowOf(fake().prompt('go').pending('Bash', { command: 'ls' }), { partition: 'p2' });
+  const c = rowOf(fake().prompt('go').pending('Bash', { command: 'ls' }), { partition: null });
+  assert.deepEqual(Object.keys(planOf([a, b, c], { now: T0 })), ['p1', 'p2']);
+  assert.deepEqual(planOf([], { now: T0 }), {});
+});
+
+test('plan: an account\'s id is its own key, whatever it reads, and a row of a state the skeleton does not place still makes its account', () => {
+  const odd = { id: 'o1', label: 'o1', partition: '__proto__', status: { state: 'unknown', reason: 'x', since: T0 }, evidence: 'na', unread: false };
+  const plan = planOf([odd], { now: T0 });
+  assert.equal(Object.getPrototypeOf(plan), Object.prototype);
+  assert.ok(Object.hasOwn(plan, '__proto__'));
+  assert.deepEqual(planCounts(plan.__proto__), { done: 0, working: 0, waiting: 0, resting: 0 });
+});
+
+test('plan: it needs now, and says numbers and ids, never words', () => {
+  assert.throws(() => planOf([], {}), TypeError);
+  const p = planOf([rowOf(edit(fake().prompt('go')).end('끝'))], { now: T0 }).p1;
+  assert.deepEqual(Object.keys(p).sort(), ['at', 'done', 'resting', 'waiting', 'working']);
+  assert.deepEqual(Object.keys(p.waiting[0]).sort(), ['id', 'label', 'reason', 'why']);
+});
+
+test('planCounts: the four numbers of an account, zeros for one with no row', () => {
+  const done = rowOf(edit(fake().prompt('go')).tool('Bash', { command: 'npm test' }, { text: 'ok' }).end('끝'));
+  const waiting = rowOf(edit(fake().prompt('go')).end('끝'));
+  assert.deepEqual(planCounts(planOf([done, waiting], { now: T0 }).p1), { done: 1, working: 0, waiting: 1, resting: 0 });
+  assert.deepEqual(planCounts(undefined), { done: 0, working: 0, waiting: 0, resting: 0 });
+});
