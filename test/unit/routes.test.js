@@ -220,6 +220,9 @@ test('the autopilot\'s human routes: their scope, the people who may call them, 
     'PUT /api/autopilot/partitions/:pid': ['autopilot.declare', 'admin', 'console,page,terminal', false],
     'POST /api/autopilot/partitions/:pid/confirm': ['autopilot.confirm', 'admin', 'console,page,terminal', false],
     'GET /api/autopilot/journal': ['autopilot.journal', 'read-sensitive', 'console,page,terminal', true],
+    'GET /api/autopilot/directions': ['autopilot.directions', 'read-sensitive', 'console,page,terminal', true],
+    'PUT /api/autopilot/direction': ['autopilot.direction.set', 'act', 'console,page,terminal', true],
+    'POST /api/autopilot/direction/confirm': ['autopilot.direction.confirm', 'act', 'console,page,terminal', true],
   });
 });
 
@@ -297,6 +300,7 @@ const UNCODED_ROUTE_REFUSALS = [
   ['validate.js', "400, 'directive text is empty'", 'the page and the cockpit send a text only when it has more than spaces: their send controls are off otherwise'],
   ['validate.js', "400, `origin must be one of ${PERSON_ORIGINS.join(', ')}`", 'the page sends only an origin it knows (web/js/notes.js HUMAN) — pilot only with the words of a pilot item or draft, of which none is made while the pilot has no route of its own (a person who says pilot is refused here, and only a pilot draft becomes a pilot item); the cockpit\'s client passes one only when a caller gives it, and none does (a new directive, an edit of one, a draft for the pool)'],
   ['validate.js', "400, 'north star text is empty'", 'the page\'s Save is off for a blank text (deck.js), and the cockpit\'s editor sends none (the \'empty\' hint, src/core/keymap.js)'],
+  ['validate.js', "400, 'direction text is empty'", 'the page and the cockpit send no blank direction: their save is off while the text is blank (web/js/pilot.js DirectionCard, src/cli/cockpit/app.js sendEditor)'],
   ['desk.js', "400, 'decision must be allow or deny'", 'the page\'s buttons and the cockpit\'s keys send allow or deny, nothing else'],
   ['desk.js', "400, 'invalid session id'", 'only the hook calls /hook/context'],
   ['desk.js', "400, 'invalid session id'", 'only the hook calls /hook/approval'],

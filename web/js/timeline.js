@@ -25,6 +25,7 @@ const ACTION_WORD = {
   queue: 'ap.act.queue', edit: 'ap.act.edit', cancel: 'ap.act.cancel', release: 'ap.act.release', copy: 'ap.act.copy', wake: 'ap.act.wake', assign: 'ap.act.assign',
   stop: 'ap.act.stop', unstop: 'ap.act.unstop', pin: 'ap.act.pin', confirm: 'ap.act.confirm',
   off: 'ap.act.off', set: 'ap.act.set', declare: 'ap.act.declare', confirm_partition: 'ap.act.confirm_partition',
+  set_direction: 'ap.act.set_direction', confirm_direction: 'ap.act.confirm_direction',
 };
 /** A journal line's class (situation.gauge.cls: how far its decision reaches), in words. */
 const CLASS_WORD = { irreversible: 'ap.class.irreversible', scope: 'ap.class.scope', human: 'ap.class.human', reversible: 'ap.class.reversible' };

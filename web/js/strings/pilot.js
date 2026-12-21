@@ -93,6 +93,8 @@ export const ko = {
   'ap.act.set': '단 정함',
   'ap.act.declare': '칸 선언',
   'ap.act.confirm_partition': '칸 선언 확인',
+  'ap.act.set_direction': '방향 씀',
+  'ap.act.confirm_direction': '방향 다시 켬',
   'auth.alarm.journal_chain': '{partition} 칸의 결정 일지 사슬이 {line}번 줄에서 끊겼습니다. 그 칸은 AP 0입니다. 관제탑이 꺼진 동안 누가 일지를 고쳤을 수 있습니다.',
   'auth.alarm.journal_unreadable': '{partition} 칸의 결정 일지를 읽지 못했습니다. 그 칸은 AP 0입니다. 관제탑이 다시 시작해 읽을 수 있을 때까지 일지에 줄을 적지 않습니다.',
   'auth.alarm.journal_outside': '{partition} 칸의 결정 일지가 관제탑이 도는 동안 관제탑 밖에서 바뀌었습니다({line}번 줄부터). 그 칸은 AP 0이고, 사슬은 그 줄부터 보증하지 않으며, 관제탑이 다시 시작할 때까지 그 일지에 줄을 적지 않습니다.',
@@ -105,9 +107,11 @@ export const ko = {
   'err.code.bad_gauge': '단의 꼴이 맞지 않습니다. 종류와 세션은 단보다 낮게만 둘 수 있습니다.',
   'err.code.bad_partition_kind': '칸의 종류는 개인이나 회사입니다.',
   'err.code.bad_partition_name': '칸의 이름은 40자까지 씁니다. 제어 문자와 폭 없는 문자(이모지 사이를 잇는 문자 같은 것)는 넣을 수 없습니다.',
-  'err.code.nothing_to_confirm': '지난 실행에서 읽은 선언이 없어 확인할 것이 없습니다.',
+  'err.code.nothing_to_confirm': '지난 실행에서 읽은 선언이나 방향 가운데 확인할 것이 남아 있지 않습니다.',
   'err.code.direction_not_shown': '방향은 글 전체가 화면에 보인 뒤에만 다시 켤 수 있습니다.',
   'err.code.state_full': '이 칸의 방향이 가득 찼습니다. 방향 몇 개를 줄인 뒤 다시 저장하세요.',
+  'err.code.bad_direction_scope': '방향의 범위는 전체나 프로젝트입니다.',
+  'err.code.unknown_project': '이 칸에서 세션을 시작한 적이 없는 폴더입니다.',
 };
 
 export const en = {
@@ -197,6 +201,8 @@ export const en = {
   'ap.act.set': 'set the level',
   'ap.act.declare': 'declared the account',
   'ap.act.confirm_partition': 'confirmed the account',
+  'ap.act.set_direction': 'wrote the direction',
+  'ap.act.confirm_direction': 'let the direction lead again',
   'auth.alarm.journal_chain': 'The decision journal of account {partition} breaks at line {line}. That account is at AP 0. Someone may have edited the journal while no tower ran.',
   'auth.alarm.journal_unreadable': 'The decision journal of account {partition} could not be read. That account is at AP 0. No line is written to it until the tower starts again and can read it.',
   'auth.alarm.journal_outside': 'The decision journal of account {partition} was changed outside the tower while it ran (from line {line} on). That account is at AP 0, its chain vouches for no line from there, and no line is written to it until the tower starts again.',
@@ -209,7 +215,9 @@ export const en = {
   'err.code.bad_gauge': 'Not a level this tower takes: kinds and sessions can only be set lower than the level.',
   'err.code.bad_partition_kind': 'An account is personal or work.',
   'err.code.bad_partition_name': 'An account\'s name is at most 40 characters, with no control characters and no zero-width characters (such as the joiner inside some emoji).',
-  'err.code.nothing_to_confirm': 'There is no declaration from an earlier run to confirm.',
+  'err.code.nothing_to_confirm': 'No declaration or direction read from an earlier run is left to confirm.',
   'err.code.direction_not_shown': 'A direction can lead again only once its whole text has been on screen.',
   'err.code.state_full': 'This account\'s directions are full. Shorten some of them, then save again.',
+  'err.code.bad_direction_scope': 'A direction\'s scope is whole or project.',
+  'err.code.unknown_project': 'No session in this account started in that folder.',
 };

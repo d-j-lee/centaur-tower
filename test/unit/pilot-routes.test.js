@@ -12,31 +12,38 @@ import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
 import { createAuth } from '../../src/server/auth.js';
-import { openPilot } from '../../src/store/pilotdesk.js';
+import { openPilot, STATE_MAX_BYTES, STATE_RESERVE } from '../../src/store/pilotdesk.js';
 import { PilotJournal, pageOf, utf16Hash } from '../../src/store/pilotjournal.js';
 import { lineBody, textParam, sealLine } from '../../src/core/pilot/record.js';
 import { noteHuman } from '../../src/server/routes/pilot.js';
+import { partitionId } from '../../src/core/partition.js';
+import { restartGauge } from '../../src/core/pilot/gauge.js';
+import { directionParams } from '../../src/core/pilot/direction.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.join(HERE, '..', '..', 'web');
 const ON = { pilot: { enabled: true } };
+const WIN = process.platform === 'win32';
 const HOUR = 3_600_000;
 const working = () => fake().prompt('결제 모듈을 리팩터링해줘').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).tool('Grep', { pattern: 'charge' }, { text: 'a.js' });
 
 /** A tower with the autopilot's desk and journals, as src/cli/tower.js opens them; the sessions have a hook seen (test/unit/stop-routes.test.js towerEnv). */
-// home, root: those of a tower before this one (a restart).
-async function boot(t, { policy = ON, noAuth = false, allowHosts = [], sessions = [working()], pilotRoots = null, home = null, root: given = null } = {}) {
+// home, root: those of a tower before this one (a restart). before: what is on disk before the tower opens it, given the
+// state (its policy written) and the root.
+async function boot(t, { policy = ON, noAuth = false, allowHosts = [], sessions = [working()], pilotRoots = null, home = null, root: given = null, before = () => {} } = {}) {
   const root = given ?? tmpDir('centaur-claude-');
   writeTree(root, sessions);
   const clock = { t: Math.max(...sessions.map((s) => s.clock)) + 20_000 };
   const state = new State(home ?? tmpDir('centaur-home-'), () => clock.t);
   if (policy) fs.writeFileSync(state.configFile(), JSON.stringify(policy));
+  before({ state, root });
   for (const s of sessions) state.appendEvent(s.id, { event: 'UserPromptSubmit', chars: 4 });
   const desk = new Desk({ state, clock: () => clock.t });
-  const index = new Index({ roots: [root], state, desk, now: () => clock.t, isAlive: () => true });
-  await index.scan();
+  // The autopilot's desk before the index, as the tower opens them: each row says the account its root is in.
   // pilotRoots: accounts made for other folders than the one the sessions are in (a session in no account).
   const pilot = openPilot({ state, roots: pilotRoots ?? [root], clock: () => clock.t });
+  const index = new Index({ roots: [root], state, desk, now: () => clock.t, isAlive: () => true, pilot: pilot.desk });
+  await index.scan();
   const auth = createAuth();
   const tower = createTower({ index, state, desk, webDir: WEB, auth, noAuth, allowHosts, clock: () => clock.t, pilot: { desk: pilot.desk, journals: pilot.journals } });
   await tower.ready;
@@ -183,17 +190,17 @@ test('noteHuman: the line\'s fields may come from a function, called only once n
   assert.deepEqual([built, line?.choice.action, line?.choice.params.text, line?.trigger.sessionId], [1, 'pin', textParam('API 호환 유지'), b.id]);
 });
 
-test('the routes hand noteHuman a function wherever a line holds a text: textParam — the mask and the hash of a whole text — runs only for a line that may be written', () => {
+test('the routes hand noteHuman a function wherever a line holds a text: textParam — the mask and the hash of a whole text — and directionParams, which calls it, run only for a line that may be written', () => {
   const dir = path.join(HERE, '..', '..', 'src', 'server', 'routes');
   let seen = 0;
   for (const name of fs.readdirSync(dir).filter((n) => n.endsWith('.js'))) {
     const src = fs.readFileSync(path.join(dir, name), 'utf8');
-    for (const m of src.matchAll(/textParam\(/g)) {
+    for (const m of src.matchAll(/(?:textParam|directionParams)\(/g)) {
       seen += 1;
       const before = src.slice(0, m.index);
       const call = Math.max(before.lastIndexOf('noteHuman('), before.lastIndexOf('noteItem('));
       const between = call < 0 ? '' : before.slice(call);
-      assert.ok(call >= 0 && between.includes('() => ({') && !between.includes(';'), `${name}: textParam at ${before.split('\n').length} is not inside a function handed to noteHuman or noteItem`);
+      assert.ok(call >= 0 && between.includes('() => ({') && !between.includes(';'), `${name}: ${m[0]} at ${before.split('\n').length} is not inside a function handed to noteHuman or noteItem`);
     }
   }
   assert.ok(seen >= 7, `the routes' texts: ${seen}`);
@@ -568,4 +575,121 @@ test('a refused decision leaves no line, and neither does a cancel of an item no
   const gone = await b.call('page', 'DELETE', `${dirs}/no-such-item?rev=1`);
   assert.deepEqual([gone.status, gone.body], [404, { ok: false, code: 'not_editable' }]);
   assert.deepEqual(b.lines().map((l) => l.choice.action), ['queue'], 'the item left, and nothing after it');
+});
+
+test('directions: with pilot.enabled off the three routes are 403 pilot_off', async (t) => {
+  const b = await boot(t, { policy: null });
+  for (const [method, p, body] of [['GET', '/api/autopilot/directions'], ['PUT', '/api/autopilot/direction', { partition: b.partition, scope: 'all', text: 'x', rev: 0 }],
+    ['POST', '/api/autopilot/direction/confirm', { partition: b.partition, scope: 'all', rev: 1, shownLength: 1 }]]) assert.deepEqual(code(await b.call('page', method, p, body)), [403, 'pilot_off'], `${method} ${p}`);
+});
+
+test('directions: the page writes the whole direction and a project\'s; they read back with their revisions and the sessions of each project; each save is a person\'s direction line named by the door, never by the body', async (t) => {
+  const b = await boot(t);
+  const all = await b.call('page', 'PUT', '/api/autopilot/direction', { partition: b.partition, scope: 'all', text: '이번 주 결제 리팩터링을 끝낸다.', rev: 0, by: '조종사' });
+  assert.deepEqual([all.status, all.body.rev, all.body.source, all.body.by, all.body.confirmed], [200, 1, 'typed', 'page', true]);
+  const part = (await b.call('page', 'GET', '/api/autopilot/directions')).body.partitions.find((p) => p.id === b.partition);
+  const proj = part.projects.find((p) => p.sessions.includes(b.id));
+  assert.deepEqual([part.all.text, proj.name, proj.direction, part.restart], ['이번 주 결제 리팩터링을 끝낸다.', 'shop-api', null, null]);
+  const pr = await b.call('terminal', 'PUT', '/api/autopilot/direction', { partition: b.partition, scope: 'project', project: proj.key, text: '공개 타입은 바꾸지 않는다.', rev: 0 });
+  assert.deepEqual([pr.status, pr.body.rev, pr.body.by], [200, 1, 'WT pane 2']);
+  const line = b.lines().at(-1);
+  assert.deepEqual([line.kind, line.actor.label, line.choice.action, line.trigger.kind, line.trigger.ref, line.situation.gauge.cls], ['direction', 'WT pane 2', 'set_direction', 'direction', `project:${proj.key}`, 'scope']);
+  assert.deepEqual(line.choice.params, directionParams({ scope: 'project', key: proj.key, rev: 1, text: '공개 타입은 바꾸지 않는다.' }));
+  assert.equal(b.pilot.desk.directions(b.partition).projects[proj.key].name, 'shop-api', 'the desk keeps the project\'s name, for a project with no session left and for the restart banner');
+});
+
+test('directions: the same bad input gets the same refusal as elsewhere — too long 400 too_long, no revision 400 no_rev, an old one 409 stale; a scope it does not know 400 bad_direction_scope; an account it does not have 404 unknown_partition; a folder nobody in that account started in 404 unknown_project (D31)', async (t) => {
+  const b = await boot(t);
+  const put = (body) => b.call('page', 'PUT', '/api/autopilot/direction', { partition: b.partition, scope: 'all', ...body });
+  assert.deepEqual(code(await put({ text: 'x'.repeat(4001), rev: 0 })), [400, 'too_long']);
+  assert.deepEqual(code(await put({ text: 'x' })), [400, 'no_rev']);
+  assert.equal((await put({ text: 'v1', rev: 0 })).status, 200);
+  assert.deepEqual(code(await put({ text: 'v2', rev: 0 })), [409, 'stale']);
+  assert.deepEqual(code(await put({ scope: 'session', text: 'x', rev: 0 })), [400, 'bad_direction_scope']);
+  assert.deepEqual(code(await put({ partition: 'ffffffff', text: 'x', rev: 0 })), [404, 'unknown_partition']);
+  assert.deepEqual(code(await put({ partition: '../x', text: 'x', rev: 0 })), [404, 'unknown_partition']);
+  assert.deepEqual(code(await put({ scope: 'project', project: '/work/elsewhere', text: 'x', rev: 0 })), [404, 'unknown_project']);
+  assert.deepEqual(code(await put({ scope: 'project', text: 'x', rev: 0 })), [404, 'unknown_project']);
+});
+
+test('directions: one read from disk at start is shown, not in effect; confirming it at its revision with its whole text shown lets it lead, as a person\'s line; another length is 409 direction_not_shown; then nothing is left to confirm', async (t) => {
+  const TEXT = '디스크의 방향';
+  const b = await boot(t, { before: ({ state, root }) => state.writePilot(partitionId(root, { win: WIN }), 'state', { v: 1, root, name: null, declared: null, gauge: restartGauge(1), rev: 1, at: 1,
+    directions: { all: { text: TEXT, rev: 4, source: 'typed', at: 1, by: 'page' }, projects: {} } }) });
+  const shown = (await b.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0];
+  assert.deepEqual([shown.all.rev, shown.all.confirmed, shown.all.fromDisk], [4, false, true]);
+  assert.deepEqual(shown.restart, { all: { rev: 4 }, projects: 0, matches: false, chain: false, changed: [{ scope: 'all', key: null, name: null, lines: null }] }, 'no line in the journal ever confirmed it');
+  const confirm = (body) => b.call('page', 'POST', '/api/autopilot/direction/confirm', { partition: b.partition, scope: 'all', rev: 4, shownLength: TEXT.length, ...body });
+  assert.deepEqual(code(await confirm({ shownLength: 3 })), [409, 'direction_not_shown']);
+  assert.deepEqual(code(await confirm({ shownLength: 'all' })), [409, 'direction_not_shown']);
+  assert.deepEqual(code(await confirm({ rev: 3 })), [409, 'stale']);
+  assert.deepEqual(code(await confirm({ rev: 0 })), [400, 'no_rev']);
+  const ok = await confirm({});
+  assert.deepEqual([ok.status, ok.body.confirmed, ok.body.rev, b.lines().at(-1).choice.action], [200, true, 4, 'confirm_direction']);
+  assert.deepEqual(code(await confirm({})), [409, 'nothing_to_confirm']);
+});
+
+test('directions: a session whose root is no account is in no project list', async (t) => {
+  const b = await boot(t, { pilotRoots: [tmpDir('centaur-claude-')] });
+  const parts = (await b.call('page', 'GET', '/api/autopilot/directions')).body.partitions;
+  assert.deepEqual(parts.flatMap((p) => p.projects), []);
+});
+
+test('directions: the whole account\'s direction names no project — a body\'s project beside scope all is not read, and its line\'s params carry key null', async (t) => {
+  const b = await boot(t);
+  const proj = (await b.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0].projects.find((p) => p.sessions.includes(b.id));
+  const r = await b.call('page', 'PUT', '/api/autopilot/direction', { partition: b.partition, scope: 'all', project: proj.key, text: '칸 전체의 방향', rev: 0 });
+  assert.equal(r.status, 200);
+  const dirs = b.pilot.desk.directions(b.partition);
+  assert.deepEqual([dirs.all.text, dirs.all.rev, Object.keys(dirs.projects)], ['칸 전체의 방향', 1, []]);
+  const line = b.lines().at(-1);
+  assert.deepEqual([line.trigger.ref, line.choice.params.scope, line.choice.params.key], ['all', 'all', null]);
+  assert.deepEqual(line.choice.params, directionParams({ scope: 'all', key: null, rev: 1, text: '칸 전체의 방향' }));
+});
+
+test('directions: a direction saved or confirmed is told to every open screen as a pilot event naming its account; a refused one tells nothing', async (t) => {
+  const b = await boot(t);
+  const text = await heard(t, b, async () => {
+    assert.equal((await b.call('page', 'PUT', '/api/autopilot/direction', { partition: b.partition, scope: 'all', text: '알림', rev: 0 })).status, 200);
+    assert.equal((await b.call('page', 'PUT', '/api/autopilot/direction', { partition: b.partition, scope: 'all', text: '낡은 판', rev: 0 })).status, 409);
+    assert.equal((await b.call('page', 'POST', '/api/autopilot/direction/confirm', { partition: b.partition, scope: 'all', rev: 1, shownLength: 2 })).status, 409);
+  });
+  const frame = `event: pilot\ndata: ${JSON.stringify({ ids: [b.partition] })}\n\n`;
+  assert.equal(text.split(frame).length - 1, 1, text);
+});
+
+test('directions: a direction line holds no more of the text than textParam\'s masked head, its length and hashes — the text past the head is nowhere in the journal file (CLAUDE.md rule 7)', async (t) => {
+  const b = await boot(t);
+  const TAIL = '마지막 줄: 환불 경로는 손대지 않는다.';
+  const TEXT = `${'결제 모듈의 공개 타입은 바꾸지 않는다. '.repeat(6)}\n${TAIL}`;
+  const proj = (await b.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0].projects[0];
+  assert.equal((await b.call('page', 'PUT', '/api/autopilot/direction', { partition: b.partition, scope: 'project', project: proj.key, text: TEXT, rev: 0 })).status, 200);
+  const bytes = fs.readFileSync(b.pilot.journals.get(b.partition).file, 'utf8');
+  assert.equal(bytes.split('\n').filter(Boolean).length, 1);
+  assert.ok(!bytes.includes(TEXT), 'the whole text is not in the journal');
+  assert.ok(!bytes.includes(TAIL) && !bytes.includes('환불'), 'nor any of it past the head');
+  assert.ok(b.lines().at(-1).choice.params.text.head.length <= 120);
+});
+
+test('directions: a save that would make the account\'s state.json larger than a save may make it is 413 state_full — it changes nothing and leaves no line; the saves before it stand', async (t) => {
+  const b = await boot(t);
+  // Projects whose directions the desk already holds, as an earlier save left them: the route takes their keys.
+  const keys = Array.from({ length: 24 }, (_, i) => b.pilot.desk.projectKey(`/work/p${i}`));
+  for (const [i, key] of keys.entries()) b.pilot.desk.setDirection(b.partition, { scope: 'project', key, name: `p${i}`, text: 'x', rev: 0 });
+  const long = (i) => `${String(i).padStart(2, '0')}${'결'.repeat(3998)}`;
+  let last;
+  let saved = 0;
+  for (const [i, key] of keys.entries()) {
+    last = await b.call('page', 'PUT', '/api/autopilot/direction', { partition: b.partition, scope: 'project', project: key, text: long(i), rev: 1 });
+    if (last.status !== 200) break;
+    saved += 1;
+  }
+  assert.deepEqual(code(last), [413, 'state_full']);
+  assert.ok(saved >= 20, `${saved} saves went before the refusal`);
+  const lines = b.lines();
+  assert.equal(lines.length, saved, 'one line for each save, none for the refused one');
+  assert.ok(lines.every((l) => l.choice.action === 'set_direction'));
+  const refused = b.pilot.desk.directions(b.partition).projects[keys[saved]];
+  assert.deepEqual([refused.text, refused.rev], ['x', 1], 'the refused save changed nothing');
+  assert.ok(fs.statSync(path.join(b.state.pilotDir(b.partition), 'state.json')).size <= STATE_MAX_BYTES - STATE_RESERVE);
 });

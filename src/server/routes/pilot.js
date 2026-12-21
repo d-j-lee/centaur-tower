@@ -11,12 +11,18 @@
 // the desk took the decision, and one that cannot be written leaves the decision standing. With authentication off no
 // person's line is written at all (noteHuman): anything that reaches the port acts as the page, so the tower cannot tell
 // a person from any local process.
+//
+// The directions — the whole account's and each project's — are read, written and confirmed here, by people from
+// anywhere a person is (remote true): a direction widens nothing. They are the desk's, and none is put into a session
+// (D105, D112). A project is the folder its sessions started in, as the account's rows give them (projectsOf), or one
+// the desk already holds a direction for; a save names one of those, or none for the whole account.
 import { HUMANS } from '../auth.js';
-import { revIn } from '../validate.js';
+import { revIn, seenRevIn, directionText } from '../validate.js';
 import { PilotError } from '../../store/pilotdesk.js';
 import { PARTITION_ID } from '../../core/partition.js';
 import { standing } from '../../core/pilot/status.js';
 import { lineBody, textParam, tallyOf } from '../../core/pilot/record.js';
+import { DIRECTION_SCOPES, directionParams, projectsOf } from '../../core/pilot/direction.js';
 
 const HOUR = 3_600_000;
 /** The hours the journal's tally counts back from now: 1–168, a day unless asked (the timeline's bounds). */
@@ -63,6 +69,60 @@ function partitionIn(ctx, value) {
   if (typeof value !== 'string' || !PARTITION_ID.test(value)) throw REFUSAL.unknown_partition(ctx);
   return value;
 }
+
+/** An account of this tower's, as the desk shows it (partitions()); 404 unknown_partition for any other value. */
+function partitionOf(ctx, pilot, value) {
+  const id = partitionIn(ctx, value);
+  const part = pilot.desk.partitions().find((p) => p.id === id);
+  if (!part) throw REFUSAL.unknown_partition(ctx);
+  return part;
+}
+
+/** What a direction is for: the whole account or a project (DIRECTION_SCOPES); 400 bad_direction_scope otherwise. */
+function directionScope(ctx, value) {
+  if (!DIRECTION_SCOPES.includes(value)) throw new ctx.HttpError(400, `a direction's scope is one of ${DIRECTION_SCOPES.join(', ')}`, { code: 'bad_direction_scope' });
+  return value;
+}
+
+/** The rows of the tower's overview: each says the account its root is in (partition), none where it is in none. */
+const rowsOf = (ctx) => ctx.index?.overview?.().sessions ?? [];
+
+/**
+ * An account and its directions as the routes answer them: the whole account's (null where it has none), its projects —
+ * one per folder its rows started in, then those the desk holds a direction for with no session left (projectsOf), each
+ * with its direction or null — and what a restart can say of its directions read from disk (null where nothing was).
+ * The writes look a project's key up in the same list.
+ */
+function partitionView(ctx, part, rows) {
+  const { desk } = ctx.pilot;
+  const dirs = desk.directions(part.id);
+  const projects = projectsOf(rows.filter((r) => r.partition === part.id), { win: desk.win, directions: dirs.projects });
+  return { id: part.id, name: part.name, kind: part.kind, root: part.root, all: dirs.all, projects, restart: desk.restart(part.id) };
+}
+
+/**
+ * Where a save or a confirmation goes: the whole account (no project's key, whatever the body says), or a project of
+ * the account's view; 404 unknown_project for a key that is none of them, or none given.
+ * @returns {{scope:string, key:string|null, name:string|null}}
+ */
+function directionTarget(ctx, part, body) {
+  const scope = directionScope(ctx, body.scope);
+  if (scope === 'all') return { scope, key: null, name: null };
+  const project = partitionView(ctx, part, rowsOf(ctx)).projects.find((p) => p.key === body.project);
+  if (!project) throw new ctx.HttpError(404, 'no session in this account started in that folder', { code: 'unknown_project' });
+  return { scope, key: project.key, name: project.name };
+}
+
+/**
+ * A person's direction line: the scope, the project's key and the direction as the desk now holds it, its text only as
+ * directionParams keeps it (rule 7). Reversible: a person writes it again.
+ */
+function noteDirection(ctx, id, action, { scope, key }, dir) {
+  noteHuman(ctx, () => ({ kind: 'direction', partition: id, trigger: { kind: 'direction', ref: scope === 'all' ? 'all' : `project:${key}` }, action, params: directionParams({ scope, key, rev: dir.rev, text: dir.text }), cls: 'scope', reversible: true }), { tell: false });
+}
+
+/** The name the door gives its actor: what a direction's `by` says, never a body's. */
+const byOf = (ctx) => ctx.actor?.label || ctx.actor?.kind || null;
 
 /** Runs a desk call and turns what the desk refuses into the answer the door sends. */
 function act(ctx, run) {
@@ -215,6 +275,46 @@ export function routes() {
       const { lines, more, next } = journal.pageOver(all, { before: given('before'), limit: limit === undefined ? undefined : Number(limit), who: q.get('who') === 'human' ? 'human' : null });
       const brokenPlace = journal.brokenPlace();
       return { status: 200, body: { partition: id, lines, more, next, brokenPlace, tally: journal.tallyOver(all, { since }) } };
+    },
+  }, {
+    // Every account's directions, in the desk's order of the accounts: what is in effect, what was read from disk and is
+    // only shown, and the projects a direction may be written for.
+    name: 'autopilot.directions', method: 'GET', path: '/api/autopilot/directions', scope: 'read-sensitive', actors: HUMANS, remote: true,
+    run: async (ctx) => {
+      const pilot = pilotOf(ctx);
+      const rows = rowsOf(ctx);
+      return { status: 200, body: { partitions: pilot.desk.partitions().map((part) => partitionView(ctx, part, rows)) } };
+    },
+  }, {
+    // A person's direction for an account or a project in it, at the revision they saw (0 where there was none).
+    name: 'autopilot.direction.set', method: 'PUT', path: '/api/autopilot/direction', scope: 'act', actors: HUMANS, remote: true,
+    run: async (ctx) => {
+      const pilot = pilotOf(ctx);
+      const body = await ctx.readJson();
+      const part = partitionOf(ctx, pilot, body.partition);
+      const target = directionTarget(ctx, part, body);
+      const text = directionText(ctx, body.text);
+      const rev = seenRevIn(ctx, body.rev);
+      const dir = act(ctx, () => pilot.desk.setDirection(part.id, { scope: target.scope, key: target.key, name: target.name, text, rev, by: byOf(ctx) }));
+      noteDirection(ctx, part.id, 'set_direction', target, dir);
+      ctx.broadcast('pilot', { ids: [part.id] });
+      return { status: 200, body: dir };
+    },
+  }, {
+    // A person's confirmation of a direction read from disk, its whole text on screen: from now on it leads (D112). A
+    // length that is no whole number from 0 is no length shown.
+    name: 'autopilot.direction.confirm', method: 'POST', path: '/api/autopilot/direction/confirm', scope: 'act', actors: HUMANS, remote: true,
+    run: async (ctx) => {
+      const pilot = pilotOf(ctx);
+      const body = await ctx.readJson();
+      const part = partitionOf(ctx, pilot, body.partition);
+      const target = directionTarget(ctx, part, body);
+      const rev = revIn(ctx, body.rev);
+      const shownLength = Number.isInteger(body.shownLength) && body.shownLength >= 0 ? body.shownLength : -1;
+      const dir = act(ctx, () => pilot.desk.confirmDirection(part.id, { scope: target.scope, key: target.key, rev, shownLength }));
+      noteDirection(ctx, part.id, 'confirm_direction', target, dir);
+      ctx.broadcast('pilot', { ids: [part.id] });
+      return { status: 200, body: dir };
     },
   }];
 }

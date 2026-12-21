@@ -8,7 +8,7 @@ import { HttpError } from '../desk-door.js';
 import { isSafeId } from '../../src/store/state.js';
 import { ROUTES_DIR } from '../../src/server/http.js';
 import { HUMANS } from '../../src/server/auth.js';
-import { MAX_DIRECTIVE, MAX_NORTH_STAR, itemText, northStarText, whenOf, originIn, revIn, safeId, requireSession } from '../../src/server/validate.js';
+import { MAX_DIRECTIVE, MAX_NORTH_STAR, itemText, northStarText, directionText, whenOf, originIn, revIn, seenRevIn, safeId, requireSession } from '../../src/server/validate.js';
 
 const ctx = {
   HttpError, isSafeId,
@@ -31,6 +31,12 @@ test('northStarText: trimmed; a blank text is refused without a code; past 2000 
   assert.equal(northStarText(ctx, 'x'.repeat(2000)).length, 2000);
   assert.deepEqual(refusal(() => northStarText(ctx, 'x'.repeat(2001))), [400, 'north star is longer than 2000 characters', 'too_long', 2000]);
 });
+test('directionText: trimmed; a blank text is refused without a code; past 4000 characters it is too_long with its limit', () => {
+  assert.equal(directionText(ctx, '  이번 주 결제 리팩터링 \n'), '이번 주 결제 리팩터링');
+  assert.deepEqual(refusal(() => directionText(ctx, ' ')), [400, 'direction text is empty', null, null]);
+  assert.equal(directionText(ctx, 'x'.repeat(4000)).length, 4000);
+  assert.deepEqual(refusal(() => directionText(ctx, 'x'.repeat(4001))), [400, 'direction is longer than 4000 characters', 'too_long', 4000]);
+});
 test('whenOf: undefined is the fallback; anything but now, turnEnd or hold is bad_when', () => {
   assert.equal(whenOf(ctx, undefined, 'now'), 'now');
   assert.equal(whenOf(ctx, undefined, undefined), undefined);
@@ -41,6 +47,10 @@ test('revIn: a whole number of 1 or more, also as a string; anything else is no_
   assert.equal(revIn(ctx, '3'), 3);
   assert.equal(revIn(ctx, 7), 7);
   for (const bad of [0, -1, 1.5, '', ' ', 'x', undefined, null]) assert.deepEqual(refusal(() => revIn(ctx, bad)), [400, 'say which revision you saw (rev)', 'no_rev', null], String(bad));
+});
+test('seenRevIn: the revision the human saw, 0 when there was none; anything else is no_rev', () => {
+  assert.deepEqual([seenRevIn(ctx, 0), seenRevIn(ctx, '0'), seenRevIn(ctx, 4)], [0, 0, 4]);
+  for (const bad of [-1, 1.5, '', ' ', 'x', undefined, null]) assert.deepEqual(refusal(() => seenRevIn(ctx, bad)), [400, 'say which revision you saw (rev)', 'no_rev', null], String(bad));
 });
 // What 0.5.3 said to an origin a person's route did not take (862d271 routes/desk.js): a person is answered so still.
 const PERSON_ORIGINS = 'origin must be one of typed, pool, memo, assistant';
@@ -72,6 +82,6 @@ test('safeId and requireSession: an unsafe id is unsafe_id in the route\'s words
 test('no route module keeps a validator of its own: the human routes and the pilot\'s call the same ones (D31, D111)', () => {
   for (const name of fs.readdirSync(ROUTES_DIR).filter((n) => n.endsWith('.js'))) {
     const src = fs.readFileSync(path.join(ROUTES_DIR, name), 'utf8');
-    for (const fn of ['itemText', 'northStarText', 'whenOf', 'originIn', 'revIn', 'safeId', 'unsafeId']) assert.doesNotMatch(src, new RegExp(`function ${fn}\\(|const ${fn} =`), `${name} ${fn}`);
+    for (const fn of ['itemText', 'northStarText', 'directionText', 'whenOf', 'originIn', 'revIn', 'seenRevIn', 'safeId', 'unsafeId']) assert.doesNotMatch(src, new RegExp(`function ${fn}\\(|const ${fn} =`), `${name} ${fn}`);
   }
 });

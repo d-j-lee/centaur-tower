@@ -7,6 +7,7 @@
 // `ctx` is the one a route is given (http.js run()); its HttpError and tooLong live inside http.js, so they come with it.
 import { WHEN } from '../store/desk.js';
 import { ORIGINS } from '../store/notes.js';
+import { MAX_DIRECTION } from '../core/pilot/direction.js';
 
 export const MAX_DIRECTIVE = 4000;
 export const MAX_NORTH_STAR = 2000;
@@ -27,6 +28,13 @@ export function northStarText(ctx, value) {
   const text = String(value ?? '').trim();
   if (!text) throw new ctx.HttpError(400, 'north star text is empty');
   if (text.length > MAX_NORTH_STAR) throw ctx.tooLong(400, 'north star', MAX_NORTH_STAR);
+  return text;
+}
+/** The words of an account's direction, the whole account's or a project's, trimmed. */
+export function directionText(ctx, value) {
+  const text = String(value ?? '').trim();
+  if (!text) throw new ctx.HttpError(400, 'direction text is empty');
+  if (text.length > MAX_DIRECTION) throw ctx.tooLong(400, 'direction', MAX_DIRECTION);
   return text;
 }
 /** The origins a person may give: all the desk keeps but the pilot's, which the pilot actor alone gives (D111). */
@@ -54,6 +62,16 @@ export function originIn(ctx, value) {
 export function revIn(ctx, value) {
   const rev = typeof value === 'string' && value.trim() ? Number(value) : value;
   if (!Number.isInteger(rev) || rev < 1) throw new ctx.HttpError(400, 'say which revision you saw (rev)', { code: 'no_rev' });
+  return rev;
+}
+/**
+ * The revision the human saw of what a save replaces, from a body: 0 where there was none yet (a first save), so a
+ * surface that saw nothing cannot write over what another saved meanwhile (409 stale, from the desk). Anything but a
+ * whole number from 0, also as a string, is refused in revIn's words (400 no_rev).
+ */
+export function seenRevIn(ctx, value) {
+  const rev = typeof value === 'string' && value.trim() ? Number(value) : value;
+  if (!Number.isInteger(rev) || rev < 0) throw new ctx.HttpError(400, 'say which revision you saw (rev)', { code: 'no_rev' });
   return rev;
 }
 /**
