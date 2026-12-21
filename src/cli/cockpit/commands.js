@@ -10,7 +10,7 @@ import { wakeRefusal, wakeNotes } from '../../../web/js/ledger.js';
 import { LAUNCH_WORDS, REFUSAL_WORDS, launchWhy, reopenLink } from '../../../web/js/deeplink.js';
 import { accountLabel } from '../../../web/js/words.js';
 import { WHEN } from '../../store/desk.js';
-import { safe, fit } from '../term.js';
+import { safe, paint } from '../term.js';
 
 /** The editors the cockpit opens, and the delivery time each starts with. */
 export const EDITORS = Object.freeze({
@@ -112,8 +112,10 @@ export const overlayEditor = (kind) => (kind === 'direction' ? null : Object.has
 
 /** How many cells of a direction's text row B and a notice show. */
 const DIR_HEAD_CELLS = 40;
-/** A direction's text as one short line: its spaces and line breaks one space each, made safe (D26), cut. */
-const dirHead = (text) => fit(safe(String(text ?? '').replace(/\s+/g, ' ').trim()), DIR_HEAD_CELLS);
+/** Text made safe (D26) and cut to `max` cells at a unit's edge: a ⟨U+…⟩ mark that does not fit whole is left out. */
+const safeCut = (text, max) => paint([String(text ?? '')], { cols: max });
+/** A direction's text as one short line: its spaces and line breaks one space each, made safe, cut. */
+const dirHead = (text) => safeCut(String(text ?? '').replace(/\s+/g, ' ').trim(), DIR_HEAD_CELLS);
 /**
  * The direction an editor was made from, in words: "지금 v3: <head>", or that there is none yet. One only shown — read
  * from disk, confirmed by nobody — by its revision and that it is only shown, never its text: the cockpit does not show
@@ -126,11 +128,14 @@ function dirNow(seen) {
 
 /**
  * What a direction's save refused as stale says, once the directions are read again: that it changed elsewhere, who
- * wrote it, what it is now, and that a save writes over it.
- * @param {{rev:number, text:string, by:string|null}} seen the direction as read again
+ * wrote it, what it is now, and that a save writes over it. What it is now is said as row B says it (dirNow): one only
+ * shown — the tower started again meanwhile and read it from disk — by its revision and that it is only shown, never
+ * its head.
+ * @param {{rev:number, text:string, by:string|null, shown?:boolean}} seen the direction as read again
  */
 export function staleWords(seen) {
-  const by = typeof seen?.by === 'string' && seen.by !== '' ? fit(safe(seen.by), 20) : t('ck.dir.byUnknown');
+  const by = typeof seen?.by === 'string' && seen.by !== '' ? safeCut(seen.by, 20) : t('ck.dir.byUnknown');
+  if (seen?.shown === true) return t('ck.dir.staleShown', { by, rev: seen.rev ?? 0 });
   return t('ck.dir.stale', { by, rev: seen?.rev ?? 0, head: dirHead(seen?.text) });
 }
 

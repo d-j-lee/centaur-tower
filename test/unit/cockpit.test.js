@@ -20,7 +20,7 @@ import { writeIntake } from '../../src/store/intake.js';
 import { cells, steady } from '../../src/cli/term.js';
 import { createScreen } from '../../src/cli/tty/screen.js';
 import { LAUNCHER_TICKET_MS } from '../../src/server/auth.js';
-import { remember, deliverOf, editorWhen, whatOf, refusalOf, editorWakes, openRefusal, promptOf, EDIT_SCOPES, nextScope, scopeWord, directionTarget, withDirection, overlayEditor } from '../../src/cli/cockpit/commands.js';
+import { remember, deliverOf, editorWhen, whatOf, refusalOf, editorWakes, openRefusal, promptOf, EDIT_SCOPES, nextScope, scopeWord, directionTarget, withDirection, overlayEditor, staleWords } from '../../src/cli/cockpit/commands.js';
 import { accountLabel } from '../../web/js/words.js';
 import { wakeState } from '../../src/core/wake.js';
 import { SETTLE_MS, CODE_QUIET_MS, CODE_MAX_MS } from '../../src/core/arming.js';
@@ -2325,6 +2325,71 @@ test('e, then Tab: a blank direction is never sent — Ctrl+S on one asks for no
   } finally { await cockpit.stop(); }
 });
 
+test('row B and the stale notice cut a direction\'s head and its writer at a mark\'s edge, never inside one; a direction only shown is named so in the notice too', () => {
+  setLang('ko');
+  const entry = { id: 's0', badge: '1', label: 'x' };
+  const head = (text) => deliverOf('direction', null, entry, { scope: 'all', seen: { rev: 2, text, by: null } })[0][1];
+  const ESC_ = String.fromCharCode(0x1b);
+  const tagI = String.fromCodePoint(0xe0049);
+  // A mark the 40 cells cannot hold whole is left out, and "…" says the head goes on; one that fits is drawn whole.
+  assert.equal(head(`${'x'.repeat(35)}${ESC_} yy`), t('ck.dir.now', { rev: 2, head: `${'x'.repeat(35)}…` }));
+  assert.equal(head(`${'x'.repeat(36)}${tagI}yy`), t('ck.dir.now', { rev: 2, head: `${'x'.repeat(36)}…` }));
+  assert.equal(head(`${'x'.repeat(30)}${ESC_}`), t('ck.dir.now', { rev: 2, head: `${'x'.repeat(30)}⟨U+001B⟩` }));
+  for (let n = 20; n <= 45; n += 1) {
+    for (const odd of [ESC_, tagI]) {
+      const h = head(`${'x'.repeat(n)}${odd}${'y'.repeat(10)}`);
+      assert.ok(!/⟨[^⟩]*$/.test(h.replace(/…$/, '')), `${n}: ${h}`);
+      assert.ok(cells(h) <= cells(t('ck.dir.now', { rev: 2, head: '' })) + 40, h);
+    }
+  }
+  // Who wrote it is cut at 20 cells the same way.
+  assert.equal(staleWords({ by: `${'a'.repeat(14)}${ESC_}`, rev: 2, text: 'x' }), t('ck.dir.stale', { by: `${'a'.repeat(14)}…`, rev: 2, head: 'x' }));
+  // A direction a stale refusal's re-read brings back only shown (read from disk, confirmed by nobody): its revision and
+  // that it is only shown, never its head — as row B says it.
+  const shown = { by: '홍길동', rev: 5, text: 'PLANTED 디스크 글', shown: true };
+  assert.equal(staleWords(shown), '방향이 다른 곳에서 바뀌었습니다(홍길동) — 지금 v5 · 보이기만 — 페이지에서 확인 · 다시 저장하면 그 위에 씁니다');
+  setLang('en');
+  try {
+    assert.equal(staleWords(shown), 'The direction changed elsewhere (홍길동) — now v5 · shown only — confirm it on the page · saving again writes over it');
+  } finally { setLang('ko'); }
+});
+
+test('e, then Tab: a stale refusal whose re-read brings back a direction read from disk that nobody confirmed — the tower started again meanwhile — says it is only shown, in the notice and in row B, never its text; what was typed stays (D112)', { timeout: 30_000 }, async () => {
+  const { cockpit, c } = await hosting({ policy: PILOT_ON, cols: 160 });
+  const other = hostPort({ tower: cockpit.tower, label: '다른 터미널' });
+  const directions = cockpit.port.directions;
+  try {
+    setLang('ko');
+    const desk = cockpit.tower.pilot.desk;
+    const id = desk.partitions()[0].id;
+    const key = desk.projectKey('/work/proj-0');
+    const rowB = () => cockpit.view().footer[0];
+    const footer = () => cockpit.view().footer.join('\n');
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(500)));
+    for (const ch of 'mine') cockpit.press(k(ch, c.at(100), { name: ch }));
+    await other.act.direction({ partition: id, scope: 'project', project: key, text: 'OTHERTEXT', rev: 0 });
+    // The re-read answers what a tower started again over a changed state.json answers: the project's direction read
+    // from disk, confirmed by nobody.
+    const planted = { text: 'PLANTED 디스크 글', rev: 5, source: 'typed', at: 1, by: '홍길동', appliedAt: null, name: 'proj-0', confirmed: false, fromDisk: true };
+    cockpit.port.directions = async () => withDirection(await directions(), { partition: id, scope: 'project', project: key }, planted);
+    cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.ok(rowB().includes(t('ck.dir.staleShown', { by: '홍길동', rev: 5 })), rowB());
+    assert.ok(!footer().includes('PLANTED'), footer());
+    assert.deepEqual([cockpit.view().editor?.kind, cockpit.view().editor?.text], ['direction', 'mine'], 'what was typed stays');
+    c.at(5000);
+    assert.ok(rowB().startsWith(t('ck.dir.shown', { rev: 5 })), rowB());
+    assert.ok(!footer().includes('PLANTED'), footer());
+    // A save asked for now names that revision.
+    cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
+    assert.ok(footer().includes('(프로젝트 proj-0 · v5 위에)'), footer());
+  } finally { cockpit.port.directions = directions; other.close(); await cockpit.stop(); }
+});
+
 /**
  * A cockpit that hosts a tower over a project and a whole direction left in the account's state.json — by an earlier run,
  * or planted by a session while no tower ran (D6) — and started again over it: the desk reads them as only shown (D112).
@@ -2477,7 +2542,7 @@ test('e, then Tab: a direction written in tag characters after its visible words
     // Row B cuts the head at its 40 cells, marks and all; the editor row draws them whole.
     const marks = '⟨U+E0049⟩⟨U+E0067⟩⟨U+E006E⟩⟨U+E006F⟩⟨U+E0072⟩⟨U+E0065⟩';
     const rowB = cockpit.view().footer[0];
-    assert.ok(rowB.startsWith('지금 v1: 결제⟨U+E0049⟩⟨U+E0067⟩⟨U+E006E⟩') && rowB.includes('… · '), rowB);
+    assert.ok(rowB.startsWith('지금 v1: 결제⟨U+E0049⟩⟨U+E0067⟩⟨U+E006E⟩… · '), rowB);
     const edit = cockpit.view().footer.find((r) => r.includes(`${t('ck.ed.direction', { scope: t('ap.dir.scope.project', { name: 'proj-0' }) })}> `)) ?? '';
     assert.ok(edit.includes(`결제${marks}`), cockpit.view().footer.join('\n'));
     assert.equal(cockpit.view().editor.text, `결제${tags}`, 'the text itself is as written');
