@@ -2,19 +2,21 @@
 // (D46). It also holds the predicate that decides whether the autopilot is on at all (D112): the journal, the account
 // folders, the pilot's routes and the chip all ask this and nothing else, and whatever else comes to turn the
 // autopilot on joins it here. No input or output; the time is the caller's.
-import { restartGauge, loweredCount } from './gauge.js';
+import { restartGauge, effectiveLevel, loweredCount } from './gauge.js';
 
 /** Whether the autopilot stands: only where the policy says `pilot.enabled` is true. @param {object|null} config */
 export function standing(config) { return config?.pilot?.enabled === true; }
 
 /** `map[key]` when `map` is an object that has `key` as its own, else undefined: a key never reaches a prototype. */
 const own = (map, key) => (map !== null && typeof map === 'object' && Object.hasOwn(map, key) ? map[key] : undefined);
+const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /**
  * The autopilot's status as the screens tell it. Off, it says it is off and nothing more. On, each account (the
- * desk's partitions, in their order, each spread as it is) carries what its gauge holds: its level, how many kinds and
- * sessions are held below it, its rest, who set it, when and why — an account with no gauge yet is a restarted one,
- * AP 0 set by the tower —, the first 8 digits of its journal's last hash, the line its chain broke at and why it broke
+ * desk's partitions, in their order, each spread as it is) carries what its gauge holds: its level — effectiveLevel's,
+ * so a gauge checkGauge would refuse says AP 0, never the level it claims —, how many kinds and sessions are held below
+ * it, its rest (a copy of its own: none where the gauge's is no map), who set it, when and why — an account with no
+ * gauge yet is a restarted one, AP 0 set by the tower —, the first 8 digits of its journal's last hash, the line its chain broke at and why it broke
  * there (`brokenWhy`: 'unreadable' for a journal that could not be read, which broke before its first line, 0; else
  * 'parse', 'seq', 'prev' or 'hash'). `levels` are the accounts' levels in their order, each once; with no account, AP 0.
  * @param {{enabled:boolean, partitions?:object[], gauges?:Record<string, object>, heads?:Record<string, {seq:number, h:string}>,
@@ -29,9 +31,9 @@ export function pilotStatus({ enabled, partitions = [], gauges = {}, heads = {},
     const h = own(heads, p.id)?.h;
     return {
       ...p,
-      level: gauge.level,
+      level: effectiveLevel(gauge),
       lowered: loweredCount(gauge),
-      rest: gauge.rest,
+      rest: isMap(gauge.rest) ? { ...gauge.rest } : null,
       by: gauge.by,
       at: gauge.at,
       why: gauge.why,

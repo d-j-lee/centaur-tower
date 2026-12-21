@@ -528,6 +528,18 @@ test('pilotWords: off draws nothing; on, AP 0 끔 on the widest windows and AP 0
   setLang('ko');
 });
 
+test('pilotWords: what a status that is not whole draws — no levels or an empty list read as AP 0, a level with no name draws none even wide, parts that are not a list or hold no account draw no attention style', () => {
+  setLang('ko');
+  assert.deepEqual(pilotWords({ enabled: true }, { wide: true }), [['', 'AP 0 끔']], 'no levels, no parts');
+  assert.deepEqual(pilotWords({ enabled: true, levels: [], parts: [] }), [['', 'AP 0']]);
+  assert.deepEqual(pilotWords({ enabled: true, levels: 'AP 3', parts: [] }, { wide: true }), [['', 'AP 0 끔']], 'levels that are not a list');
+  assert.deepEqual(pilotWords({ enabled: true, levels: [7], parts: [] }, { wide: true }), [['', 'AP 7']], 'a level LEVEL_WORD has no name for');
+  assert.deepEqual(pilotWords({ enabled: true, levels: ['toString'], parts: [] }, { wide: true }), [['', 'AP toString']], 'nor a name from a prototype');
+  assert.deepEqual(pilotWords({ enabled: true, levels: [0], parts: { a: { by: 'tower', why: 'chain' } } }), [['', 'AP 0']], 'parts that are not a list');
+  assert.deepEqual(pilotWords({ enabled: true, levels: [0], parts: [null, 'a', { by: 'tower' }] }), [['yellow', 'AP 0']], 'an account the tower lowered with no reason given is unasked; what is no account is skipped');
+  assert.deepEqual(pilotWords({ enabled: 'yes', levels: [3], parts: [] }), [], 'on only when enabled is true');
+});
+
 test('ap.level: the five levels\' names, Korean and English, each picked by LEVEL_WORD', () => {
   assert.ok(Object.isFrozen(LEVEL_WORD));
   assert.deepEqual([0, 1, 2, 3, 4].map((n) => LEVEL_WORD[n]), [0, 1, 2, 3, 4].map((n) => `ap.level.${n}`));

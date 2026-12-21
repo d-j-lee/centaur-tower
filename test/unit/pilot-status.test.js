@@ -30,6 +30,36 @@ test('status: two accounts at different levels are AP 3·2 in the accounts\' ord
   assert.deepEqual(pilotStatus({ enabled: true, partitions: [], now: T0 }).levels, [0]);
 });
 
-test('status: on, it needs now', () => {
+test('status: on, it needs now — a finite number, not NaN, not Infinity, not a date\'s text', () => {
   assert.throws(() => pilotStatus({ enabled: true, partitions: [] }), TypeError);
+  for (const now of [NaN, Infinity, -Infinity, '2026-12-21', null]) assert.throws(() => pilotStatus({ enabled: true, partitions: [part()], now }), TypeError, String(now));
+});
+
+test('status: an account\'s level is the one its gauge holds — what checkGauge would refuse (a level not one, a lower that is no map) is AP 0, not what it says; held below it, the kinds and sessions are counted', () => {
+  const held = { ...restartGauge(T0), level: 3, lower: { steer: 1 }, sessions: { s1: 2, s2: 3 }, by: 'human', why: 'set' };
+  const [p] = pilotStatus({ enabled: true, partitions: [part()], gauges: { '0a1b2c3d': held }, now: T0 }).parts;
+  assert.deepEqual([p.level, p.lowered], [3, 2], 'steering and one session below AP 3; a session at the level is not held below it');
+  for (const bad of [{ level: 9 }, { level: '3' }, { level: 3, lower: null }, { level: 3, sessions: undefined }]) {
+    const s = pilotStatus({ enabled: true, partitions: [part()], gauges: { '0a1b2c3d': { ...held, ...bad } }, now: T0 });
+    assert.deepEqual([s.parts[0].level, s.parts[0].lowered, s.levels], [0, 0, [0]], JSON.stringify(bad));
+  }
+});
+
+test('status: a part\'s rest is its own copy — changing it changes no gauge the desk holds', () => {
+  const gauge = { ...restartGauge(T0), rest: { why: 'budget', until: T0 + 60_000 } };
+  const [p] = pilotStatus({ enabled: true, partitions: [part()], gauges: { '0a1b2c3d': gauge }, now: T0 }).parts;
+  assert.deepEqual(p.rest, { why: 'budget', until: T0 + 60_000 });
+  assert.notEqual(p.rest, gauge.rest);
+  p.rest.until = 0;
+  assert.equal(gauge.rest.until, T0 + 60_000);
+  assert.equal(pilotStatus({ enabled: true, partitions: [part()], gauges: { '0a1b2c3d': { ...gauge, rest: 'nap' } }, now: T0 }).parts[0].rest, null, 'a rest that is no map is none');
+});
+
+test('status: an account whose id is a name an object has from its prototype gets nothing from the prototype — no gauge, no head, no break', () => {
+  for (const id of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+    const [p] = pilotStatus({ enabled: true, partitions: [part({ id })], gauges: {}, heads: {}, broken: {}, brokenWhy: {}, now: T0 }).parts;
+    assert.deepEqual([p.level, p.by, p.why, p.at, p.head8, p.brokenAt, p.brokenWhy], [0, 'tower', 'restart', T0, null, null, null], id);
+  }
+  const [q] = pilotStatus({ enabled: true, partitions: [part()], gauges: null, heads: 'x', broken: [], now: T0 }).parts;
+  assert.deepEqual([q.level, q.why, q.head8, q.brokenAt], [0, 'restart', null, null], 'maps that are not maps hold nothing');
 });
