@@ -5,11 +5,13 @@
 // and those that end a paragraph, as the web interface shows them (D26), and the tag characters, which the
 // terminals draw as nothing: words spelled in them would reach the screen unseen.
 //
-// The tag rule (the page's web/js/format.js keeps the same one): the tag characters (U+E0000–E007F) are drawn as
-// nothing, so each is shown by its code point, except inside a well-formed emoji tag sequence, which is drawn as it
-// is: U+1F3F4, then 1 to 7 tag characters in U+E0020–E007E, then U+E007F (the flags of England, Scotland and Wales).
-// A lone tag character, a run longer than 7, a run without U+E007F, a run not right after U+1F3F4, and a tag
-// character after U+E007F are each shown by its code point. So unseen letters stand only inside a flag, at most 7.
+// The tag rule (web/js/format.js keeps it word for word):
+// The tag characters (U+E0000–E007F) are drawn as nothing, so each is shown by its code point, except in the three
+// subdivision flags Unicode recommends for general use (RGI), England's, Scotland's and Wales's, which are drawn as
+// they are: U+1F3F4, then the tags that spell "gbeng", "gbsct" or "gbwls", then U+E007F. Every other tag character is
+// shown by its code point, wherever it stands and whatever it spells: a lone one, any other run after U+1F3F4 (another
+// subdivision, capitals, a run cut short or made longer, words cut into flag-sized pieces), a run without U+E007F, a
+// run not right after U+1F3F4, and one after U+E007F. So no unseen letter reaches the screen but the three flags' own.
 
 // Built from code points: these characters cannot stand in the source as themselves, and an editor or a
 // tool may turn an escape for them into the character on the way.
@@ -19,22 +21,23 @@ const span = (from, to) => `${cp(from)}-${cp(to)}`;
 const CONTROL_CLASS = `${span(0x00, 0x08)}${span(0x0a, 0x1f)}${span(0x7f, 0x9f)}${cp(0x061c, 0x200e, 0x200f)}${span(0x202a, 0x202e)}${span(0x2066, 0x2069)}${cp(0x2028, 0x2029)}${span(0xe0000, 0xe007f)}`;
 const IS_CONTROL = new RegExp(`^[${CONTROL_CLASS}]$`, 'u');
 const codePoint = (c) => `⟨U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}⟩`;
-// A well-formed emoji tag sequence (the tag rule above): its flag, and the tags that follow it.
+// The three flags of the tag rule above: U+1F3F4, and the tags that follow it in one of them.
 const FLAG = 0x1f3f4;
-const FLAG_TAGS = `[${span(0xe0020, 0xe007e)}]{1,7}${cp(0xe007f)}`;
+const tagsOf = (letters) => [...letters].map((ch) => cp(0xe0000 + ch.codePointAt(0))).join('');
+const FLAG_TAGS = `(?:${['gbeng', 'gbsct', 'gbwls'].map(tagsOf).join('|')})${cp(0xe007f)}`;
 const FLAG_SEQ = new RegExp(`${cp(FLAG)}${FLAG_TAGS}`, 'gu');
 const FLAG_TAIL = new RegExp(FLAG_TAGS, 'uy');
-// A well-formed emoji tag sequence (group 1), kept as it is, or a control character.
+// One of the three flags (group 1), kept as it is, or a control character.
 const CONTROL = new RegExp(`(${cp(FLAG)}${FLAG_TAGS})|[${CONTROL_CLASS}]`, 'gu');
-/** The tags of a well-formed emoji tag sequence whose flag ends at `at`, or ''. */
+/** The tags of one of the three flags of the tag rule whose U+1F3F4 ends at `at`, or ''. */
 function flagTail(text, at) {
   FLAG_TAIL.lastIndex = at;
   return FLAG_TAIL.exec(text)?.[0] ?? '';
 }
 
 /**
- * Text that is safe to print: a tab becomes a space, every other control character its code point; a well-formed emoji
- * tag sequence stays as it is (the tag rule).
+ * Text that is safe to print: a tab becomes a space, every other control character its code point; the three flags of
+ * the tag rule stay as they are.
  */
 export function safe(text) {
   return String(text ?? '').replace(/\t/g, ' ').replace(CONTROL, (c, flag) => flag ?? codePoint(c));
@@ -98,7 +101,7 @@ export function cells(text) {
 
 /**
  * Walks a text by the units a terminal draws together — a character and the zero-width characters that
- * follow it, or a well-formed emoji tag sequence whole (the tag rule), counted as cells() counts it — and calls
+ * follow it, or one of the three flags of the tag rule whole, counted as cells() counts it — and calls
  * `take(unit, width)` until it returns false. `map` shows a character as something else (a control character by
  * its code point), which then stands alone. It reads at most `budget` code points and the tags of a flag it
  * reaches, so a huge text costs what its visible start costs. Returns true when the whole text was walked.
@@ -219,8 +222,8 @@ const STEADY = new RegExp(`^[${[
   [0x30000, 0x3134a], [0x31350, 0x33479]
 ].map(([a, b]) => span(a, b)).join('')}]$`, 'u');
 // Not drawn in steady text: they only change how the character before them is drawn, or are not drawn at all. Not
-// the tag characters: what they spell is shown by code point, as safe() shows it, but in a well-formed emoji tag
-// sequence (the tag rule), which steady() draws as its flag alone.
+// the tag characters: what they spell is shown by code point, as safe() shows it, but in the three flags of the tag
+// rule, which steady() draws as U+1F3F4 alone.
 const SILENT = new RegExp(`[\\p{M}${span(0x200b, 0x200d)}${cp(0x2060, 0xfeff)}${span(0x1f3fb, 0x1f3ff)}]`, 'u');
 const RI_A = 0x1f1e6;
 
@@ -229,9 +232,9 @@ const RI_A = 0x1f1e6;
  * it, is known in every terminal: what screen.js draws under the stream and climbs back over. Composed first
  * (NFC: NFD Hangul and accented letters become one character); a tab becomes a space; a flag's letters stand
  * for it (🇰🇷 → KR); marks, joiners, selectors and skin tones are left out (⚠️ → ⚠, 👨‍👩‍👧 → 👨👩👧); every other
- * character is shown by its code point, as safe() shows a control character — a tag character too, except in a
- * well-formed emoji tag sequence (the tag rule): its tags join the flag into one cluster, which steady text leaves
- * out, so it is drawn as its flag alone (England's: 🏴 and its tags → 🏴). steady(steady(t)) === steady(t).
+ * character is shown by its code point, as safe() shows a control character — a tag character too, except in the
+ * three flags of the tag rule: their tags join U+1F3F4 into one cluster, which steady text leaves out, so each is
+ * drawn as U+1F3F4 alone (England's: 🏴 and its tags → 🏴). steady(steady(t)) === steady(t).
  */
 export function steady(text) {
   let out = '';
@@ -254,8 +257,8 @@ function head(s, n) {
 }
 
 /**
- * Text with every control character taken out, not shown: for a window title, which shows no marks. A well-formed emoji
- * tag sequence stays as it is (the tag rule).
+ * Text with every control character taken out, not shown: for a window title, which shows no marks. The three flags of
+ * the tag rule stay as they are.
  */
 export function strip(text) {
   return String(text ?? '').replace(CONTROL, (c, flag) => flag ?? '').replace(/\t/g, ' ');

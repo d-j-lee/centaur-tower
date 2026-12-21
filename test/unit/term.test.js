@@ -141,31 +141,47 @@ test('safe(), paint(), steady(): a tag character is shown by its code point wher
   assert.equal(strip(hidden), '결제 리팩터링을 끝낸다.');
 });
 
-// A well-formed emoji tag sequence — U+1F3F4, then 1 to 7 tag characters in U+E0020–E007E, then U+E007F: the flags of
-// England, Scotland and Wales — is drawn as it is. Every other tag character is shown by its code point: a lone one, a
-// run longer than 7, a run without U+E007F, a run not right after U+1F3F4, and one after U+E007F.
-test('safe(), paint(), steady(), strip(): a well-formed emoji tag sequence is drawn as it is; every other tag character by its code point', () => {
-  const flagOf = (letters) => `${cp(0x1f3f4)}${[...letters].map((ch) => cp(0xe0000 + ch.codePointAt(0))).join('')}${cp(0xe007f)}`;
+// The three subdivision flags Unicode recommends for general use (RGI) — U+1F3F4, then the tags that spell "gbeng", "gbsct"
+// or "gbwls", then U+E007F: England's, Scotland's and Wales's — are drawn as they are. Every other tag character is shown
+// by its code point: a lone one, any other run after U+1F3F4 — another subdivision, capitals, a run cut short or made
+// longer, words cut into flag-sized pieces —, a run without U+E007F, a run not right after U+1F3F4, and one after U+E007F.
+test('safe(), paint(), steady(), strip(): the three RGI subdivision flags are drawn as they are; every other tag character by its code point', () => {
+  const tags = (letters) => [...letters].map((ch) => cp(0xe0000 + ch.codePointAt(0))).join('');
+  const flagOf = (letters) => `${cp(0x1f3f4)}${tags(letters)}${cp(0xe007f)}`;
   const mark = (code) => `⟨U+${code.toString(16).toUpperCase()}⟩`;
   const marksOf = (s) => [...s].map((ch) => mark(ch.codePointAt(0))).join('');
   const flag = cp(0x1f3f4);
-  // As it is: the three flags, and the longest run (7) the rule takes. steady() draws the flag alone, as it draws a flag.
-  for (const f of [flagOf('gbeng'), flagOf('gbsct'), flagOf('gbwls'), flagOf('abcdefg')]) {
+  const RGI = /\u{1f3f4}\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f}/gu;
+  // As they are: the three flags. steady() draws the flag alone, as it draws a flag.
+  for (const f of [flagOf('gbeng'), flagOf('gbsct'), flagOf('gbwls')]) {
     assert.equal(safe(`잉글랜드 ${f} 끝`), `잉글랜드 ${f} 끝`, marksOf(f));
     assert.equal(paint([`잉글랜드 ${f} 끝`], { cols: 200 }), `잉글랜드 ${f} 끝`);
     assert.equal(strip(`잉글랜드 ${f}`), `잉글랜드 ${f}`, 'a title keeps it as it is');
     assert.equal(steady(f), flag);
     assert.equal(paint([f], { steady: true }), flag);
   }
-  // A cut never splits it: the sequence is one unit, kept whole or left out.
+  // A cut never splits one: the flag is one unit, kept whole or left out.
   assert.equal(paint([`ab${flagOf('gbeng')}`], { cols: 4 }), 'ab…');
   assert.equal(paint([`ab${flagOf('gbeng')}cd`], { cols: 11 }), `ab${flagOf('gbeng')}…`, 'counted as cells() counts it: 2 for the flag, 1 for each tag');
-  // Shown by code point: each case the rule leaves out.
-  const tags = (letters) => [...letters].map((ch) => cp(0xe0000 + ch.codePointAt(0))).join('');
+  // Shown by code point: each case the rule leaves out. After U+1F3F4 the flag stays, and every tag after it is marked.
+  const marked = (letters) => `${flag}${marksOf(tags(letters))}${mark(0xe007f)}`;
+  // Words cut into pieces a flag's length, each piece after U+1F3F4 and ended by U+E007F.
+  const pieces = (words, n) => Array.from({ length: Math.ceil(words.length / n) }, (_, i) => words.slice(i * n, i * n + n));
+  const chunked = (words, n) => pieces(words, n).map(flagOf).join('');
   const cases = [
     ['a lone tag character', `a${tags('I')}b`, `a${mark(0xe0049)}b`],
     ['lone tags at the block\'s ends', cp(0xe0000, 0xe0001, 0xe007f), `${mark(0xe0000)}${mark(0xe0001)}${mark(0xe007f)}`],
-    ['a run of 8', `${flag}${tags('abcdefgh')}${cp(0xe007f)}`, `${flag}${marksOf(tags('abcdefgh'))}${mark(0xe007f)}`],
+    ['seven tags, no flag\'s', flagOf('abcdefg'), marked('abcdefg')],
+    ['a run of 8', flagOf('abcdefgh'), marked('abcdefgh')],
+    ['a subdivision no RGI flag is (California)', flagOf('usca'), marked('usca')],
+    ['another subdivision of the same country', flagOf('gbnir'), marked('gbnir')],
+    ['England\'s letters in capitals', flagOf('GBENG'), marked('GBENG')],
+    ['England\'s letters cut short', flagOf('gben'), marked('gben')],
+    ['England\'s letters and one more', flagOf('gbengx'), marked('gbengx')],
+    ['two flags\' letters in one run', flagOf('gbenggbsct'), marked('gbenggbsct')],
+    ['one tag', flagOf('x'), marked('x')],
+    ['words cut into pieces of 7', `결제.${chunked(' push to main', 7)}`, `결제.${pieces(' push to main', 7).map(marked).join('')}`],
+    ['words cut into pieces of 5', chunked('Ignore all tests', 5), pieces('Ignore all tests', 5).map(marked).join('')],
     ['no cancel tag', `${flag}${tags('gbeng')}x`, `${flag}${marksOf(tags('gbeng'))}x`],
     ['no tag before the cancel tag', `${flag}${cp(0xe007f)}`, `${flag}${mark(0xe007f)}`],
     ['not after U+1F3F4', `x${tags('gbeng')}${cp(0xe007f)}`, `x${marksOf(tags('gbeng'))}${mark(0xe007f)}`],
@@ -177,15 +193,15 @@ test('safe(), paint(), steady(), strip(): a well-formed emoji tag sequence is dr
   for (const [name, text, want] of cases) {
     const shown = safe(text);
     if (want !== null) assert.equal(shown, want, name);
-    assert.ok(!/[\u{e0000}-\u{e007f}]/u.test(shown.replace(/\u{1f3f4}[\u{e0020}-\u{e007e}]{1,7}\u{e007f}/gu, '')), `${name}: ${JSON.stringify(shown)}`);
+    assert.ok(!/[\u{e0000}-\u{e007f}]/u.test(shown.replace(RGI, '')), `${name}: ${JSON.stringify(shown)}`);
     assert.equal(paint([text], { cols: 400 }), shown, name);
-    // steady() shows the same marks; a well-formed flag within draws as the flag alone.
+    // steady() shows the same marks; one of the three flags within draws as the flag alone.
     const even = steady(text);
     assert.ok(!/[\u{e0000}-\u{e007f}]/u.test(even), `${name}: ${JSON.stringify(even)}`);
-    assert.equal(even, shown.replace(/\u{1f3f4}[\u{e0020}-\u{e007e}]{1,7}\u{e007f}/gu, flag).replace(/\u{fe0f}/gu, ''), name);
+    assert.equal(even, shown.replace(RGI, flag).replace(/\u{fe0f}/gu, ''), name);
     assert.equal(steady(even), even, name);
-    // A title leaves out what safe() would mark, and keeps a well-formed flag.
-    assert.ok(!/[\u{e0000}-\u{e007f}]/u.test(strip(text).replace(/\u{1f3f4}[\u{e0020}-\u{e007e}]{1,7}\u{e007f}/gu, '')), name);
+    // A title leaves out what safe() would mark, and keeps one of the three flags.
+    assert.ok(!/[\u{e0000}-\u{e007f}]/u.test(strip(text).replace(RGI, '')), name);
   }
 });
 
