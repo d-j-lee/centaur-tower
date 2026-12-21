@@ -1,17 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CREDENTIAL_VARS, OS_VARS, PROXY_VARS, credentialNames, allowListEnv, subtractEnv } from '../../src/core/pilot/env.js';
+import { CREDENTIAL_VARS, OS_VARS, PROXY_VARS, PLATFORMS, credentialNames, allowListEnv, subtractEnv } from '../../src/core/pilot/env.js';
 
 const LINUX = { HOME: '/home/a', PATH: '/usr/bin', TMPDIR: '/tmp', LANG: 'ko_KR.UTF-8', HTTPS_PROXY: 'http://proxy:3128', no_proxy: 'localhost', NODE_EXTRA_CA_CERTS: '/etc/ca.pem', GH_TOKEN: 'gho_x', EDITOR: 'vim', CLAUDE_CONFIG_DIR: '/home/a/.claude-work', CENTAUR_HOME: '/elsewhere' };
 const WIN = { SystemRoot: 'C:\\Windows', windir: 'C:\\Windows', ComSpec: 'C:\\Windows\\system32\\cmd.exe', Path: 'C:\\Windows', PATHEXT: '.COM;.EXE', TEMP: 'C:\\T', TMP: 'C:\\T', USERPROFILE: 'C:\\Users\\A', APPDATA: 'C:\\Users\\A\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\A\\AppData\\Local', GH_TOKEN: 'gho_x' };
 const where = { configDir: '/home/a/.claude', centaurHome: '/home/a/.centaur' };
 
-test('env: the lists, in order and frozen — eight credential and provider variables, the variables each OS needs, the proxy ones with NODE_EXTRA_CA_CERTS', () => {
-  assert.deepEqual([...CREDENTIAL_VARS], ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_BASE_URL']);
+test('env: the lists, in order and frozen — nine credential and provider variables, the variables each OS needs, the proxy ones with NODE_EXTRA_CA_CERTS, the platform names it knows', () => {
+  assert.deepEqual([...CREDENTIAL_VARS], ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS']);
   assert.deepEqual([...OS_VARS.win32], ['SystemRoot', 'windir', 'ComSpec', 'PATH', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA']);
   assert.deepEqual([...OS_VARS.other], ['HOME', 'PATH', 'TMPDIR', 'LANG']);
   assert.deepEqual([...PROXY_VARS], ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy', 'NODE_EXTRA_CA_CERTS']);
-  for (const list of [CREDENTIAL_VARS, OS_VARS, OS_VARS.win32, OS_VARS.other, PROXY_VARS]) assert.ok(Object.isFrozen(list));
+  assert.deepEqual([...PLATFORMS], ['aix', 'android', 'darwin', 'freebsd', 'linux', 'openbsd', 'sunos', 'win32']);
+  for (const list of [CREDENTIAL_VARS, OS_VARS, OS_VARS.win32, OS_VARS.other, PROXY_VARS, PLATFORMS]) assert.ok(Object.isFrozen(list));
 });
 
 test('env: the allow list — the OS\'s variables, the proxy ones, CENTAUR_HOME and that account\'s CLAUDE_CONFIG_DIR, nothing else; Path is PATH on Windows (D114)', () => {
@@ -52,8 +53,8 @@ test('env: the value of a credential variable nobody declared is never read — 
   const env = new Proxy({ ...LINUX, ANTHROPIC_API_KEY: 'k', claude_code_oauth_token: 't' }, {
     get(target, key) { if (/^(anthropic_api_key|claude_code_oauth_token)$/i.test(String(key))) throw new Error(`read ${String(key)}`); return target[key]; },
   });
-  assert.deepEqual(allowListEnv(env, { platform: 'win32', ...where }), { refused: 'pilot_env_credential', names: ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'] });
-  const made = subtractEnv(env, { platform: 'win32', configDir: '/c' });
+  assert.deepEqual(allowListEnv(env, { platform: 'win32', configDir: 'C:\\c', centaurHome: 'C:\\h' }), { refused: 'pilot_env_credential', names: ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'] });
+  const made = subtractEnv(env, { platform: 'win32', configDir: 'C:\\c' });
   assert.deepEqual(Object.keys(made).filter((k) => /token|api_key/i.test(k)), ['GH_TOKEN']);
   const smuggled = JSON.parse('{"__proto__":{"ANTHROPIC_API_KEY":"leak"},"HOME":"/h"}');
   for (const out of [subtractEnv(smuggled, { platform: 'linux', configDir: '/c' }), allowListEnv(smuggled, { platform: 'linux', ...where }).env]) {
@@ -95,4 +96,48 @@ test('env: a declaration passes credential variables only, under the list\'s spe
   const w = allowListEnv({ ...WIN, anthropic_api_key: 'k', https_proxy: 'http://p:3128', HTTPS_PROXY: 'http://p:3128' }, { platform: 'win32', configDir: 'C:\\c', centaurHome: 'C:\\h', declared: ['ANTHROPIC_API_KEY'] });
   assert.deepEqual(Object.keys(w.env).filter((k) => /^(anthropic_api_key|https_proxy)$/i.test(k)).sort(), ['ANTHROPIC_API_KEY', 'HTTPS_PROXY']);
   assert.deepEqual([w.env.ANTHROPIC_API_KEY, w.env.HTTPS_PROXY], ['k', 'http://p:3128']);
+});
+
+test('env: the platform must be exactly one of Node\'s platform names — a spelling it does not know (windows, Win32, " win32", cygwin) throws rather than fall to letter-for-letter matching and pass anthropic_api_key on', () => {
+  for (const platform of ['windows', 'Win32', 'WIN32', ' win32', 'win32 ', 'cygwin', 'msys', 'Linux', 'linux\n', 'constructor', '__proto__', 'toString']) {
+    assert.throws(() => credentialNames({ anthropic_api_key: 'x' }, { platform }), TypeError, JSON.stringify(platform));
+    assert.throws(() => allowListEnv(WIN, { platform, configDir: 'C:\\c', centaurHome: 'C:\\h' }), TypeError, JSON.stringify(platform));
+    assert.throws(() => subtractEnv({ anthropic_api_key: 'x' }, { platform, configDir: 'C:\\c' }), TypeError, JSON.stringify(platform));
+  }
+  for (const platform of ['aix', 'android', 'darwin', 'freebsd', 'linux', 'openbsd', 'sunos']) {
+    assert.deepEqual(credentialNames({ ANTHROPIC_API_KEY: 'x', anthropic_api_key: 'y' }, { platform }), ['ANTHROPIC_API_KEY'], platform);
+    assert.equal(subtractEnv({}, { platform, configDir: '/c' }).CLAUDE_CONFIG_DIR, '/c', platform);
+  }
+});
+
+test('env: the account\'s folder and CENTAUR_HOME are absolute paths for the platform with no blank around them — a relative path, "~" (spawn does not expand it), a path rooted on the current drive or a blank around it throws, so a child never lands in a folder nobody meant', () => {
+  const posixBad = [' ', '\t', '\n', '.', 'relative/dir', '~/.claude-work', '~', ' /home/a/.claude', '/home/a/.claude ', '/home/a/.claude\n', '\u00a0/home/a', 'C:\\Users\\A\\.claude'];
+  for (const bad of posixBad) {
+    assert.throws(() => subtractEnv({}, { platform: 'linux', configDir: bad }), TypeError, JSON.stringify(bad));
+    assert.throws(() => allowListEnv({}, { platform: 'darwin', configDir: bad, centaurHome: '/h' }), TypeError, JSON.stringify(bad));
+    assert.throws(() => allowListEnv({}, { platform: 'linux', configDir: '/c', centaurHome: bad }), TypeError, JSON.stringify(bad));
+  }
+  const winBad = [' ', 'C:', 'C:relative', '\\Users\\A\\.claude', '/c', 'relative\\dir', '~\\.claude', ' C:\\c', 'C:\\c ', '\\\\server', '\\\\server\\', '\\\\'];
+  for (const bad of winBad) {
+    assert.throws(() => subtractEnv({}, { platform: 'win32', configDir: bad }), TypeError, JSON.stringify(bad));
+    assert.throws(() => allowListEnv({}, { platform: 'win32', configDir: bad, centaurHome: 'C:\\h' }), TypeError, JSON.stringify(bad));
+    assert.throws(() => allowListEnv({}, { platform: 'win32', configDir: 'C:\\c', centaurHome: bad }), TypeError, JSON.stringify(bad));
+  }
+  for (const good of ['/home/a/.claude', '/', '/home/a/my claude']) {
+    assert.equal(subtractEnv({}, { platform: 'linux', configDir: good }).CLAUDE_CONFIG_DIR, good);
+    assert.equal(allowListEnv({}, { platform: 'darwin', configDir: good, centaurHome: good }).env.CENTAUR_HOME, good);
+  }
+  for (const good of ['C:\\Users\\A\\.claude', 'c:/Users/A/.claude', 'D:\\', '\\\\server\\share\\.claude', '//server/share', '\\\\?\\C:\\claude']) {
+    assert.equal(subtractEnv({}, { platform: 'win32', configDir: good }).CLAUDE_CONFIG_DIR, good);
+    assert.equal(allowListEnv({}, { platform: 'win32', configDir: good, centaurHome: good }).env.CENTAUR_HOME, good);
+  }
+});
+
+test('env: ANTHROPIC_CUSTOM_HEADERS is a credential variable — it can carry a gateway\'s token in a header — so it goes only to an account that declared it', () => {
+  const env = { ...LINUX, ANTHROPIC_CUSTOM_HEADERS: 'x-api-key: sk-ant-WORK' };
+  assert.deepEqual(credentialNames(env, { platform: 'linux' }), ['ANTHROPIC_CUSTOM_HEADERS']);
+  assert.deepEqual(allowListEnv(env, { platform: 'linux', ...where }), { refused: 'pilot_env_credential', names: ['ANTHROPIC_CUSTOM_HEADERS'] });
+  assert.equal(allowListEnv(env, { platform: 'linux', ...where, declared: ['ANTHROPIC_CUSTOM_HEADERS'] }).env.ANTHROPIC_CUSTOM_HEADERS, 'x-api-key: sk-ant-WORK');
+  assert.equal(Object.hasOwn(subtractEnv(env, { platform: 'linux', configDir: '/c' }), 'ANTHROPIC_CUSTOM_HEADERS'), false);
+  assert.deepEqual(Object.keys(subtractEnv({ ...WIN, anthropic_custom_headers: 'x' }, { platform: 'win32', configDir: 'C:\\c' })).filter((k) => /custom_headers/i.test(k)), []);
 });
