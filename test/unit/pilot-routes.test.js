@@ -18,7 +18,7 @@ import { lineBody, textParam, sealLine } from '../../src/core/pilot/record.js';
 import { noteHuman } from '../../src/server/routes/pilot.js';
 import { partitionId, pathKey } from '../../src/core/partition.js';
 import { restartGauge } from '../../src/core/pilot/gauge.js';
-import { directionParams, DIRECTION_REV_MAX, DIRECTION_REV_READ_MAX } from '../../src/core/pilot/direction.js';
+import { directionParams, DIRECTION_REV_MAX } from '../../src/core/pilot/direction.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.join(HERE, '..', '..', 'web');
@@ -679,63 +679,61 @@ test('directions: a revision is a whole number up to DIRECTION_REV_MAX — a sav
   assert.deepEqual([saved.status, saved.body.rev], [200, 1]);
 });
 
-// A revision planted at DIRECTION_REV_MAX itself. Were it read, a person's save would go past it, every later save would
-// be refused (no_rev), and the next start would not read what was saved.
-test('directions: a revision planted on disk at DIRECTION_REV_MAX is not read — the scope reads as empty, no revision a route takes is refused for it, the saves go on from v1, and a restart reads them back', async (t) => {
+/**
+ * A tower over a direction planted on disk at `rev` (state.json written while no tower ran); the page confirms it with
+ * its whole text, then the page and the 관제 터미널 save over it in turn. The revisions each save answered, and the tower.
+ */
+async function plantedAndSaved(t, rev) {
   const first = await boot(t);
   const id = first.partition;
   await first.tower.close();
-  const plant = (state) => {
-    const file = path.join(state.pilotDir(id), 'state.json');
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `{"v":1,"directions":{"all":{"text":"심은 글","rev":${DIRECTION_REV_MAX}},"projects":{}}}`);
-  };
-  const b = await boot(t, { home: first.state.home, root: first.root, before: ({ state }) => plant(state) });
-  const part = (await b.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0];
-  assert.deepEqual([part.all, part.restart], [null, null]);
-  assert.deepEqual(code(await b.call('page', 'POST', '/api/autopilot/direction/confirm', { partition: id, scope: 'all', rev: DIRECTION_REV_MAX, shownLength: '심은 글'.length })), [409, 'nothing_to_confirm']);
-  assert.deepEqual(code(await b.call('page', 'PUT', '/api/autopilot/direction', { partition: id, scope: 'all', text: '사람이 쓴 방향', rev: DIRECTION_REV_MAX })), [409, 'stale']);
-  let rev = 0;
-  for (const [who, text] of [['page', '사람이 쓴 방향'], ['page', '사람이 다시 쓴 방향'], ['console', '관제 터미널에서']]) {
-    const s = await b.call(who, 'PUT', '/api/autopilot/direction', { partition: id, scope: 'all', text, rev });
-    assert.deepEqual([s.status, s.body.rev], [200, rev + 1], `${who} ${text}`);
-    rev = s.body.rev;
-  }
-  await b.tower.close();
-  const c = await boot(t, { home: first.state.home, root: first.root });
-  const after = (await c.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0];
-  assert.deepEqual([after.all.text, after.all.rev, after.all.fromDisk], ['관제 터미널에서', 3, true]);
-});
-
-test('directions: a revision planted on disk at DIRECTION_REV_READ_MAX is read and confirmed; the saves that follow go on past it, by every door — and across a restart they go on still, from v1, for a revision past DIRECTION_REV_READ_MAX on disk is none', async (t) => {
-  const first = await boot(t);
-  const id = first.partition;
-  await first.tower.close();
-  const top = DIRECTION_REV_READ_MAX;
   const b = await boot(t, { home: first.state.home, root: first.root, before: ({ state }) => {
     const file = path.join(state.pilotDir(id), 'state.json');
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `{"v":1,"directions":{"all":{"text":"심은 글","rev":${top}},"projects":{}}}`);
+    fs.writeFileSync(file, `{"v":1,"directions":{"all":{"text":"심은 글","rev":${rev}},"projects":{}}}`);
   } });
   const listed = (await b.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0].all;
-  assert.deepEqual([listed.rev, listed.fromDisk, listed.confirmed], [top, true, false]);
-  const confirmed = await b.call('page', 'POST', '/api/autopilot/direction/confirm', { partition: id, scope: 'all', rev: top, shownLength: '심은 글'.length });
-  assert.deepEqual([confirmed.status, confirmed.body.rev], [200, top]);
-  let rev = top;
-  for (const [who, text] of [['page', '사람이 쓴 방향'], ['page', '사람이 다시 쓴 방향'], ['console', '관제 터미널에서']]) {
-    const s = await b.call(who, 'PUT', '/api/autopilot/direction', { partition: id, scope: 'all', text, rev });
-    assert.deepEqual([s.status, s.body.rev], [200, rev + 1], `${who} ${text}`);
-    rev = s.body.rev;
+  assert.deepEqual([listed.rev, listed.fromDisk, listed.confirmed], [rev, true, false]);
+  const confirmed = await b.call('page', 'POST', '/api/autopilot/direction/confirm', { partition: id, scope: 'all', rev, shownLength: '심은 글'.length });
+  assert.deepEqual([confirmed.status, confirmed.body.rev], [200, rev]);
+  const saved = [];
+  let now = rev;
+  for (const [who, text] of [['page', '사람이 쓴 방향'], ['console', '관제 터미널에서'], ['page', '사람이 다시 쓴 방향']]) {
+    const s = await b.call(who, 'PUT', '/api/autopilot/direction', { partition: id, scope: 'all', text, rev: now });
+    assert.equal(s.status, 200, `${who} ${text}`);
+    saved.push(s.body.rev);
+    now = s.body.rev;
   }
-  assert.equal(JSON.parse(fs.readFileSync(path.join(b.state.pilotDir(id), 'state.json'), 'utf8')).directions.all.rev, top + 3);
+  return { first, id, b, saved, now };
+}
+
+// A direction's revision is a mark of equality, so the one after DIRECTION_REV_MAX is 1: the desk writes no revision it
+// would not read again, and no save is ever refused for its number.
+test('directions: a revision planted on disk at DIRECTION_REV_MAX is read and confirmed; the saves over it by every door are v1, v2, v3 — no refusal, no lock, one naming the old revision is stale — and a restart reads them back, matching the journal', async (t) => {
+  const { first, id, b, saved } = await plantedAndSaved(t, DIRECTION_REV_MAX);
+  assert.deepEqual(saved, [1, 2, 3]);
+  assert.deepEqual(code(await b.call('page', 'PUT', '/api/autopilot/direction', { partition: id, scope: 'all', text: '옛 판 위에', rev: DIRECTION_REV_MAX })), [409, 'stale']);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(b.state.pilotDir(id), 'state.json'), 'utf8')).directions.all.rev, 3);
   await b.tower.close();
   const c = await boot(t, { home: first.state.home, root: first.root });
   const after = (await c.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0];
-  assert.deepEqual([after.all, after.restart], [null, null], 'past DIRECTION_REV_READ_MAX: not read');
-  const again = await c.call('page', 'PUT', '/api/autopilot/direction', { partition: id, scope: 'all', text: '다시 시작한 뒤의 방향', rev: 0 });
-  assert.deepEqual([again.status, again.body.rev], [200, 1]);
-  const more = await c.call('console', 'PUT', '/api/autopilot/direction', { partition: id, scope: 'all', text: '그다음 방향', rev: 1 });
-  assert.deepEqual([more.status, more.body.rev], [200, 2]);
+  assert.deepEqual([after.all.text, after.all.rev, after.all.fromDisk], ['사람이 다시 쓴 방향', 3, true]);
+  assert.deepEqual([after.restart.matches, after.restart.chain, after.restart.changed], [true, false, []]);
+  const more = await c.call('console', 'PUT', '/api/autopilot/direction', { partition: id, scope: 'all', text: '그다음 방향', rev: 3 });
+  assert.deepEqual([more.status, more.body.rev], [200, 4]);
+});
+
+test('directions: a revision planted on disk at 2^20 is read and confirmed; the saves go on from it by every door, and a restart reads them back, matching the journal', async (t) => {
+  const top = 2 ** 20;
+  const { first, id, b, saved } = await plantedAndSaved(t, top);
+  assert.deepEqual(saved, [top + 1, top + 2, top + 3]);
+  await b.tower.close();
+  const c = await boot(t, { home: first.state.home, root: first.root });
+  const after = (await c.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0];
+  assert.deepEqual([after.all.text, after.all.rev, after.all.fromDisk], ['사람이 다시 쓴 방향', top + 3, true]);
+  assert.deepEqual([after.restart.matches, after.restart.chain, after.restart.changed], [true, false, []]);
+  const more = await c.call('page', 'PUT', '/api/autopilot/direction', { partition: id, scope: 'all', text: '그다음 방향', rev: top + 3 });
+  assert.deepEqual([more.status, more.body.rev], [200, top + 4]);
 });
 
 test('directions: a project\'s name read from disk that an account\'s name could not be — one whose controls would reorder the banner\'s line — is none: the list and the restart name the project by its folder', async (t) => {

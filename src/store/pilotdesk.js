@@ -7,8 +7,7 @@
 //
 // Each account's directions are authority of the same kind, held here alone: the whole account's, and one per project,
 // a project being the folder its sessions started in (src/core/pilot/direction.js). Each scope's revision goes on across
-// runs while state.json gives it (up to DIRECTION_REV_READ_MAX); a direction read from state.json is only shown until a
-// person confirms it, having seen the whole of it (D6).
+// runs; a direction read from state.json is only shown until a person confirms it, having seen the whole of it (D6).
 // The desk also holds how many directions each account saved in this run, what a restart can say of the directions on
 // disk against the journal's last record of each (openPilot's), and how many decision points each account met per day
 // and kind — <state>/pilot/<account>/points.json, read back at a start, for it is a count and no authority.
@@ -582,13 +581,12 @@ export class PilotDesk {
    * it has none), the text of the scope's direction read from disk and not confirmed yet (`confirm_first`: the same
    * text as a screen sends it — its line breaks as `\n`, its ends trimmed; only its confirmation, the whole text shown,
    * lets a direction read from disk lead, and a save of it would make it a person's without that (D6, D112)), and a
-   * save that would write a revision above DIRECTION_REV_MAX or make the account's state.json larger than
-   * STATE_MAX_BYTES less STATE_RESERVE and larger than it is now (`state_full`: the bytes measured on what persist
-   * would write, whether or not it writes now) — a refusal changes nothing.
-   * Any other text over a direction read from disk is a person's new direction. It is the scope's next revision and
-   * leads from now on; a project's keeps the name it had where none is given. The account's revision stays — a
-   * direction makes no sheet of its level or declaration stale — and the saves of this run go up by one. What a scope, a
-   * key or a text may be is the route's to check (D31).
+   * save that would make the account's state.json larger than STATE_MAX_BYTES less STATE_RESERVE and larger than it is
+   * now (`state_full`: measured on what persist would write, whether or not it writes now) — a refusal changes nothing.
+   * Any other text over a direction read from disk is a person's new direction. It is the scope's next revision (1
+   * after DIRECTION_REV_MAX) and leads from now on; a project's keeps the name it had where none is given. The
+   * account's revision stays — a direction makes no sheet of its level or declaration stale — and the saves of this run
+   * go up by one. What a scope, a key or a text may be is the route's to check (D31).
    * @param {string} id
    * @param {{scope:string, key?:string|null, name?:string|null, text:string, rev:number, by?:string|null, source?:'typed'|'applied'}} o
    */
@@ -600,14 +598,11 @@ export class PilotDesk {
     if (was !== null && was.fromDisk && !was.confirmed && asSent(text) === asSent(was.text)) {
       throw new PilotError('confirm_first', `this direction of account ${p.id} was read from disk and is not confirmed: confirm it, its whole text shown, to let it lead as it is`);
     }
-    // Not reached in practice: a revision read from disk is DIRECTION_REV_READ_MAX at most (directionsFrom) and each
-    // save adds one, so a run would have to save some two billion times. Refused all the same, so that no revision this
-    // desk writes is one a route would refuse.
-    if (now >= DIRECTION_REV_MAX) {
-      throw new PilotError('state_full', `this direction of account ${p.id} is at revision ${now}, the last a direction may have: no save goes past it`);
-    }
     const at = this.clock();
-    const made = { text, rev: now + 1, source, at, by, appliedAt: source === 'applied' ? at : null, confirmed: true, fromDisk: false };
+    // Revisions are marks of equality, so going round after the last keeps them distinct: never one a route or a start
+    // would refuse.
+    const next = now >= DIRECTION_REV_MAX ? 1 : now + 1;
+    const made = { text, rev: next, source, at, by, appliedAt: source === 'applied' ? at : null, confirmed: true, fromDisk: false };
     const dir = scope === 'all' ? made : { ...made, name: name ?? was?.name ?? null };
     const dirs = scope === 'all' ? { all: dir, projects: p.dirs.projects } : { all: p.dirs.all, projects: new Map(p.dirs.projects).set(key, dir) };
     const bytes = bytesOf(stateOf(p, at, dirs));

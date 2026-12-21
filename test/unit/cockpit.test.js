@@ -27,6 +27,7 @@ import { SETTLE_MS, CODE_QUIET_MS, CODE_MAX_MS } from '../../src/core/arming.js'
 import { readGlance } from '../../src/store/glance.js';
 import { handleHook } from '../../src/hooks/hook.js';
 import { Desk } from '../../src/store/desk.js';
+import { DIRECTION_REV_MAX } from '../../src/core/pilot/direction.js';
 import { Index } from '../../src/store/index.js';
 import { footerRows } from '../../src/cli/cockpit/footer.js';
 import { glanceOf, fleetOf } from '../../src/core/fleet.js';
@@ -2393,6 +2394,7 @@ test('e, then Tab: a stale refusal whose re-read brings back a direction read fr
 /**
  * A cockpit that hosts a tower over a project and a whole direction left in the account's state.json — by an earlier run,
  * or planted by a session while no tower ran (D6) — and started again over it: the desk reads them as only shown (D112).
+ * `start` starts another over the same state, once this one is stopped.
  */
 async function overDiskDirections(directions) {
   const { root } = sessions(1);
@@ -2413,7 +2415,7 @@ async function overDiskDirections(directions) {
   const file = path.join(new State(home).pilotDir(id), 'state.json');
   const was = JSON.parse(fs.readFileSync(file, 'utf8'));
   fs.writeFileSync(file, JSON.stringify({ ...was, directions: directions(key) }));
-  return { ...(await start()), id, key };
+  return { ...(await start()), id, key, start };
 }
 
 test('e, then Tab: a direction read from disk that nobody confirmed opens an empty editor, and row B says its revision is only shown — never its text; a save writes what was typed (D112)', { timeout: 60_000 }, async () => {
@@ -2607,6 +2609,55 @@ test('an attached cockpit whose tower restarts: a direction the editor opened wi
     await cockpit.stop();
     await t2?.stop();
   }
+});
+
+// A direction's revision is a mark of equality: the one after DIRECTION_REV_MAX is 1, so a save is never refused for it.
+test('e, then Tab: a whole direction planted at DIRECTION_REV_MAX and confirmed on the page — the cockpit saves over it as v1, then v2, each named in the confirm line; a start after reads v2 back, matching the journal, and the next save is v3', { timeout: 60_000 }, async () => {
+  setLang('ko');
+  const whole = '문서 먼저';
+  let { cockpit, c, id, start } = await overDiskDirections(() => ({ all: { text: whole, rev: DIRECTION_REV_MAX, source: 'typed', at: 1, by: '관제 터미널' } }));
+  /** e, then Tab twice to the whole direction; the editor and row B. */
+  const toAll = async () => {
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(500)));
+    cockpit.press(k('tab', c.at(500)));
+    c.at(5000);
+    return [cockpit.view().editor.scope, cockpit.view().editor.text, cockpit.view().footer[0]];
+  };
+  /** Types `more`, Ctrl+S, the code: the confirm line's words, then the save's answer. */
+  const save = async (more) => {
+    for (const ch of more) cockpit.press(k(ch, c.at(100), { name: ch }));
+    cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
+    const asked = cockpit.view().footer.join('\n');
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    return asked;
+  };
+  try {
+    let desk = cockpit.tower.pilot.desk;
+    assert.deepEqual([desk.directions(id).all.rev, desk.directions(id).all.fromDisk], [DIRECTION_REV_MAX, true]);
+    desk.confirmDirection(id, { scope: 'all', rev: DIRECTION_REV_MAX, shownLength: whole.length });
+    let [scope, text, rowB] = await toAll();
+    assert.deepEqual([scope, text], ['all', whole]);
+    assert.ok(rowB.startsWith(t('ck.dir.now', { rev: DIRECTION_REV_MAX, head: whole })), rowB);
+    assert.ok((await save(' 더')).includes(`v${DIRECTION_REV_MAX} 위에`));
+    assert.deepEqual([desk.directions(id).all.text, desk.directions(id).all.rev], [`${whole} 더`, 1]);
+    [scope, text, rowB] = await toAll();
+    assert.deepEqual([text, rowB.startsWith(t('ck.dir.now', { rev: 1, head: `${whole} 더` }))], [`${whole} 더`, true], rowB);
+    assert.ok((await save(' 또')).includes('v1 위에'));
+    assert.deepEqual([desk.directions(id).all.text, desk.directions(id).all.rev], [`${whole} 더 또`, 2]);
+    await cockpit.stop();
+    ({ cockpit, c } = await start());
+    desk = cockpit.tower.pilot.desk;
+    assert.deepEqual([desk.directions(id).all.text, desk.directions(id).all.rev, desk.directions(id).all.fromDisk], [`${whole} 더 또`, 2, true]);
+    assert.deepEqual([desk.restart(id).matches, desk.restart(id).chain, desk.restart(id).changed], [true, false, []]);
+    [scope, text, rowB] = await toAll();
+    assert.deepEqual([text, rowB.startsWith(t('ck.dir.shown', { rev: 2 }))], ['', true], rowB);
+    assert.ok((await save('새 방향')).includes('v2 위에'));
+    assert.deepEqual([desk.directions(id).all.text, desk.directions(id).all.rev], ['새 방향', 3]);
+  } finally { await cockpit.stop(); }
 });
 
 test('e, then Tab: a save the tower refuses because it would let a direction read from disk lead unconfirmed shows as any refusal does — what was typed stays, and nothing is read again', { timeout: 30_000 }, async () => {

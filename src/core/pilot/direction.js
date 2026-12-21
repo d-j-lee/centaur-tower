@@ -21,16 +21,11 @@ export const DIRECTION_SOURCES = Object.freeze(['typed', 'applied']);
 /** How long a direction may be, in characters. */
 export const MAX_DIRECTION = 4000;
 /**
- * The highest revision a direction may have, far below where a number stops being exact: a route refuses one above it,
- * and no save writes one above it (src/store/pilotdesk.js). A person's saves count up by one from what was read.
+ * The highest revision a direction may have, far below where a number stops being exact: a revision a file gives above
+ * it is none, and a route refuses one above it. A person's saves count up by one from what was read, and the one after
+ * it is 1 (src/store/pilotdesk.js).
  */
 export const DIRECTION_REV_MAX = 2 ** 31 - 1;
-/**
- * The highest revision a file may give a direction: one above it is none, as any field that is not one, and that
- * direction is not read — one a run saved past it too, at the next start. Far below DIRECTION_REV_MAX, so the saves
- * that count up from what was read do not come near that in any run.
- */
-export const DIRECTION_REV_READ_MAX = 2 ** 20;
 
 /** How much of a direction's `by` a file may give. */
 const BY_MAX = 80;
@@ -105,7 +100,7 @@ function nameFrom(value) {
 function diskDir(value, { project = false } = {}) {
   if (!isObject(value)) return null;
   const { text, rev } = value;
-  if (typeof text !== 'string' || text === '' || !Number.isSafeInteger(rev) || rev < 1 || rev > DIRECTION_REV_READ_MAX) return null;
+  if (typeof text !== 'string' || text === '' || !Number.isSafeInteger(rev) || rev < 1 || rev > DIRECTION_REV_MAX) return null;
   const dir = {
     text: cut(text, MAX_DIRECTION),
     rev,
@@ -120,10 +115,10 @@ function diskDir(value, { project = false } = {}) {
 
 /**
  * The directions a file gives, each by its own fields alone: an entry whose text is no text or an empty one, or whose
- * revision is no whole number from 1 to DIRECTION_REV_READ_MAX, is not there. A text is cut at MAX_DIRECTION; a source
- * not of DIRECTION_SOURCES is `typed`; a time that is no finite number is 0 (`at`) or null (`appliedAt`); a `by` that
- * is no text is null, and is cut at 80 characters; a project's name is read as an account's is (nameFrom), and is null
- * where it is not one. A project's key is a text of 1 to 1024 characters. A field it does not know is dropped.
+ * revision is no whole number from 1 to DIRECTION_REV_MAX, is not there. A text is cut at MAX_DIRECTION; a source not
+ * of DIRECTION_SOURCES is `typed`; a time that is no finite number is 0 (`at`) or null (`appliedAt`); a `by` that is no
+ * text is null, and is cut at 80 characters; a project's name is read as an account's is (nameFrom), and is null where
+ * it is not one. A project's key is a text of 1 to 1024 characters. A field it does not know is dropped.
  * @param {unknown} value @returns {{all:DiskDir|null, projects:Record<string, DiskProjectDir>}}
  */
 export function directionsFrom(value) {
