@@ -120,6 +120,85 @@ test('autopilot: what a person changed is told to every open screen — the acco
   assert.equal(text.split(frame).length - 1, 3, 'off, the declaration and the gauge; the refused confirmation told nothing');
 });
 
+/**
+ * What the tower tells open screens while `act` runs: the stream's frames up to an end frame broadcast after it, every
+ * answer of `act` being in the stream before that.
+ */
+async function heard(t, b, act) {
+  const ctl = new AbortController();
+  t.after(() => ctl.abort());
+  const stream = await fetch(`${b.base}/api/stream`, { headers: b.as.page, signal: ctl.signal });
+  const reader = stream.body.getReader();
+  await act();
+  b.tower.broadcast('end', {});
+  let text = '';
+  const decoder = new TextDecoder();
+  while (!text.includes('event: end\n')) {
+    const { done, value } = await reader.read();
+    assert.equal(done, false, `the stream ended before the end frame: ${text}`);
+    text += decoder.decode(value, { stream: true });
+  }
+  ctl.abort();
+  return text;
+}
+
+test('a person\'s line any route writes is told to open screens as a pilot event naming its account — a directive, a stop, an approval decided — so a page reads [결정] again at once; with pilot.enabled off nothing is told (D113)', async (t) => {
+  const b = await boot(t);
+  const a = b.desk.requestApproval({ sessionId: b.id, tool: 'Bash', command: 'git push', rule: 'force-push', timeoutSec: 60 });
+  const text = await heard(t, b, async () => {
+    assert.equal((await b.call('page', 'POST', `/api/sessions/${b.id}/directives`, { text: '테스트부터 돌려줘' })).status, 201);
+    assert.equal((await b.call('page', 'POST', `/api/approvals/${a.id}`, { decision: 'deny', shownLength: 'git push'.length })).status, 200);
+    assert.equal((await b.call('page', 'POST', `/api/sessions/${b.id}/stop`, {})).status, 201);
+  });
+  assert.equal(b.lines().length, 3);
+  const frame = `event: pilot\ndata: ${JSON.stringify({ ids: [b.partition] })}\n\n`;
+  assert.equal(text.split(frame).length - 1, 3, text);
+  const off = await boot(t, { policy: null });
+  const none = await heard(t, off, async () => {
+    assert.equal((await off.call('page', 'POST', `/api/sessions/${off.id}/directives`, { text: '꺼진 채로' })).status, 201);
+  });
+  assert.ok(!none.includes('event: pilot'), none);
+});
+
+test('noteHuman: with authentication off (--no-auth) no person\'s line is written — anything that reaches the port acts as the page, so the tower cannot tell a person from any local process; the decisions stand', async (t) => {
+  const b = await boot(t, { noAuth: true });
+  assert.equal((await b.call('page', 'POST', `/api/sessions/${b.id}/directives`, { text: '누가 보냈는지 모른다' })).status, 201);
+  assert.equal((await b.call('page', 'POST', '/api/autopilot/off', {})).status, 200);
+  assert.deepEqual(b.lines(), []);
+  const ctx = { pilot: b.pilot, policy: () => b.state.config(), index: b.index, desk: b.desk, actor: { kind: 'page', id: 'page', label: 'page' }, authOpen: true, log: () => {} };
+  assert.equal(noteHuman(ctx, { partition: b.partition, trigger: { kind: 'gauge' }, action: 'off', cls: 'scope' }), null);
+  assert.equal(noteHuman({ ...ctx, authOpen: false }, { partition: b.partition, trigger: { kind: 'gauge' }, action: 'off', cls: 'scope' })?.choice.action, 'off', 'with authentication on, the same call writes');
+});
+
+test('noteHuman: the line\'s fields may come from a function, called only once no line is ruled out — never with the policy off, authentication off, an actor that is no person or no autopilot, so no text is masked and hashed for nothing', async (t) => {
+  const b = await boot(t);
+  const ctx = (over = {}) => ({ pilot: b.pilot, policy: () => b.state.config(), index: b.index, desk: b.desk, actor: { kind: 'page', id: 'page', label: 'page' }, log: () => {}, ...over });
+  let built = 0;
+  const fields = () => { built += 1; return { sessionId: b.id, trigger: { kind: 'northstar', ref: null }, action: 'pin', params: { text: textParam('API 호환 유지') }, cls: 'scope', reversible: true }; };
+  for (const [what, over] of [['off', { policy: () => ({ pilot: { enabled: false } }) }], ['--no-auth', { authOpen: true }], ['a pilot', { actor: { kind: 'pilot', id: 'p', label: 'pilot' } }], ['no autopilot', { pilot: null }]]) {
+    assert.equal(noteHuman(ctx(over), fields), null, what);
+  }
+  assert.equal(built, 0, 'never called where no line is written');
+  const line = noteHuman(ctx(), fields);
+  assert.deepEqual([built, line?.choice.action, line?.choice.params.text, line?.trigger.sessionId], [1, 'pin', textParam('API 호환 유지'), b.id]);
+});
+
+test('the routes hand noteHuman a function wherever a line holds a text: textParam — the mask and the hash of a whole text — runs only for a line that may be written', () => {
+  const dir = path.join(HERE, '..', '..', 'src', 'server', 'routes');
+  let seen = 0;
+  for (const name of fs.readdirSync(dir).filter((n) => n.endsWith('.js'))) {
+    const src = fs.readFileSync(path.join(dir, name), 'utf8');
+    for (const m of src.matchAll(/textParam\(/g)) {
+      seen += 1;
+      const before = src.slice(0, m.index);
+      const call = Math.max(before.lastIndexOf('noteHuman('), before.lastIndexOf('noteItem('));
+      const between = call < 0 ? '' : before.slice(call);
+      assert.ok(call >= 0 && between.includes('() => ({') && !between.includes(';'), `${name}: textParam at ${before.split('\n').length} is not inside a function handed to noteHuman or noteItem`);
+    }
+  }
+  assert.ok(seen >= 7, `the routes' texts: ${seen}`);
+});
+
 test('autopilot: with --no-auth raising, declaring and confirming are 403 pilot_needs_auth; off and the journal still answer', async (t) => {
   const b = await boot(t, { noAuth: true });
   assert.deepEqual(code(await b.call('page', 'PUT', '/api/autopilot/gauge', { partition: b.partition, level: 0, lower: {}, sessions: {}, rev: 1 })), [403, 'pilot_needs_auth']);

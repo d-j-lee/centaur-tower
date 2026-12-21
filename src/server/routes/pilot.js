@@ -8,7 +8,9 @@
 // or no autopilot in this tower, every route is 403 pilot_off: src/core/pilot/status.js standing decides, read at every
 // request. The desk checks no input (D31): the revision is src/server/validate.js's, the form of an account id
 // PARTITION_ID's, and what the desk refuses comes back by its code through REFUSAL. A person's line is written after
-// the desk took the decision, and one that cannot be written leaves the decision standing.
+// the desk took the decision, and one that cannot be written leaves the decision standing. With authentication off no
+// person's line is written at all (noteHuman): anything that reaches the port acts as the page, so the tower cannot tell
+// a person from any local process.
 import { HUMANS } from '../auth.js';
 import { revIn } from '../validate.js';
 import { PilotError } from '../../store/pilotdesk.js';
@@ -70,7 +72,7 @@ function act(ctx, run) {
 
 /** A person's gauge line for an account: what its gauge holds now that they set it, or turned it off. */
 function noteGauge(ctx, id, action, gauge) {
-  noteHuman(ctx, { kind: 'gauge', partition: id, trigger: { kind: 'gauge' }, action, params: { level: gauge.level, lower: gauge.lower, sessions: gauge.sessions }, cls: 'scope', reversible: true });
+  noteHuman(ctx, { kind: 'gauge', partition: id, trigger: { kind: 'gauge' }, action, params: { level: gauge.level, lower: gauge.lower, sessions: gauge.sessions }, cls: 'scope', reversible: true }, { tell: false });
 }
 
 /**
@@ -79,7 +81,7 @@ function noteGauge(ctx, id, action, gauge) {
  * (src/core/partition.js declarationFacts). Reversible: a person replaces it by declaring again, as a gauge's (D113).
  */
 function noteDeclaration(ctx, part, action) {
-  noteHuman(ctx, { partition: part.id, trigger: { kind: 'partition', ref: part.id }, action, params: { name: part.name == null ? null : textParam(part.name), kind: part.declared }, cls: 'scope', reversible: true });
+  noteHuman(ctx, () => ({ partition: part.id, trigger: { kind: 'partition', ref: part.id }, action, params: { name: part.name == null ? null : textParam(part.name), kind: part.declared }, cls: 'scope', reversible: true }), { tell: false });
 }
 
 /**
@@ -87,28 +89,37 @@ function noteDeclaration(ctx, part, action) {
  * config folder is (a session whose folder the tower does not know, or that is no account, is in none). The line names
  * the door's actor, never a body's `by`; whether a person watches is the tower's word, whatever `facts` says; the level
  * is the account's own, on the desk. Nothing where there is no autopilot, it does not stand, or no account is found —
- * nor where the door's actor is no person (a pilot, a hook): a person's line is a person's alone. A caller with no
- * actor is let through: its line names nobody.
+ * nor where the door's actor is no person (a pilot, a hook): a person's line is a person's alone. Nor with
+ * authentication off (--no-auth): anything that reaches the port acts as the page there, so the tower cannot tell a
+ * person from any local process — as the routes that widen the autopilot rule. A caller with no actor is let through:
+ * its line names nobody.
+ * The fields may come from a function, called only once none of those has ruled the line out: with the autopilot off
+ * it is never called, so a text's mask and hash (textParam) are not worked out for a line nobody writes.
+ * A line written is told to open screens as a 'pilot' event naming its account, so a page reads [결정] again at once —
+ * unless the caller tells them itself (`tell` false: the autopilot's routes tell what they changed, line or not).
  * Never throws: the decision stands whether the line is written or not, and a line the calling code got wrong is said
  * in the tower's log.
  * @param {object} ctx a route's (src/server/http.js run())
- * @param {{kind?:string, partition?:string|null, sessionId?:string|null, trigger?:{kind?:string, ref?:string|null},
- *   action?:string, params?:object, facts?:object, cls?:string, reversible?:boolean}} [fields]
+ * @param {LineFields|(() => LineFields)} [fields]
  *   kind: the line's (record.js LINE_KINDS), 'human' unless given; trigger.kind: the line's trigger.kind, its sessionId
  *   the session's; reversible: whether `cls` is 'reversible', unless given
+ * @param {{tell?:boolean}} [o]
  * @returns {object|null} the line as written, or null where none was
+ * @typedef {{kind?:string, partition?:string|null, sessionId?:string|null, trigger?:{kind?:string, ref?:string|null},
+ *   action?:string, params?:object, facts?:object, cls?:string, reversible?:boolean}} LineFields
  */
-export function noteHuman(ctx, fields = {}) {
+export function noteHuman(ctx, fields = {}, { tell = true } = {}) {
   try {
-    const { kind = 'human', partition = null, sessionId = null, trigger: { kind: triggerKind, ref = null } = {}, action, params = {}, facts = {}, cls, reversible = cls === 'reversible' } = fields;
     if (!ctx?.pilot || !stands(ctx)) return null;
+    if (ctx.authOpen === true) return null;
     if (ctx.actor != null && !HUMANS.includes(ctx.actor.kind)) return null;
+    const { kind = 'human', partition = null, sessionId = null, trigger: { kind: triggerKind, ref = null } = {}, action, params = {}, facts = {}, cls, reversible = cls === 'reversible' } = typeof fields === 'function' ? fields() : fields;
     const { desk, journals } = ctx.pilot;
     const root = sessionId ? ctx.index?.entries?.get(sessionId)?.root : undefined;
     const id = partition ?? (typeof root === 'string' ? desk.partitionFor(root) : null);
     const journal = id === null ? undefined : journals.get(id);
     if (!journal) return null;
-    return journal.append(lineBody({
+    const line = journal.append(lineBody({
       kind,
       partition: id,
       actor: { kind: 'human', label: ctx.actor?.label || ctx.actor?.kind || null, runtime: null },
@@ -117,6 +128,8 @@ export function noteHuman(ctx, fields = {}) {
       choice: { action, params },
       impact: { reversible, sessions: sessionId ? [sessionId] : [], spend: null },
     }));
+    if (line && tell) ctx.broadcast?.('pilot', { ids: [id] });
+    return line;
   } catch (err) {
     ctx?.log?.('[centaur] a person\'s line was not written to the decision journal:', err?.message ?? err);
     return null;
