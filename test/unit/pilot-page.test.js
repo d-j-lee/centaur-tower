@@ -1,8 +1,9 @@
 // The page's autopilot, without a browser (web/js/pilot.js): when the chip's status changed, what a row of the popover
 // says of an account and which buttons it holds, what the account sheet sends and how long "personal" waits (D19), and
 // the words a row gives the level's reason and the account's journal — a broken chain among them, which the banner alone
-// can miss (an alarm raised as the tower starts is sent before any page is there to hear it). The browser globals the
-// page's modules bind to at import are stubbed; nothing here renders.
+// can miss (an alarm raised as the tower starts is sent before any page is there to hear it). And the timeline's
+// decisions view (web/js/timeline.js): which journal lines it lists and what one line says (D113). The browser globals
+// the page's modules bind to at import are stubbed; nothing here renders.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -19,6 +20,7 @@ globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
 const { chipChanged, SETTLE_MS, partRow, sheetPlan, whyKey, journalKey, refilled } = await import('../../web/js/pilot.js');
+const { decisionRows, decisionLine } = await import('../../web/js/timeline.js');
 
 test('chipChanged: a level, who set it, why or when, in any account, is a change; the same status read again is not; the first status is not', () => {
   const s = { enabled: true, levels: [0], parts: [{ id: 'a', level: 0, by: 'tower', why: 'restart', at: 1 }] };
@@ -94,4 +96,21 @@ test('refilled: after a refusal as stale, the sheet holds the account as the hea
   assert.equal(refilled({ part: opened, confirming: false }, { ...status, parts: [{ id: 'b', rev: 7 }] }, '바뀜'), null);
   assert.equal(refilled({ part: opened, confirming: false }, { enabled: false, at: 1, parts: [], levels: [] }, '바뀜'), null);
   assert.equal(refilled({ part: opened, confirming: false }, null, '바뀜'), null);
+});
+
+test('decisionRows: people\'s lines only when asked, one session\'s, one action\'s — the order kept', () => {
+  const l = (seq, kind, sessionId, action) => ({ seq, actor: { kind }, trigger: { sessionId }, choice: { action } });
+  const lines = [l(3, 'human', 's1', 'deny'), l(2, 'pilot', 's2', 'note'), l(1, 'human', 's2', 'queue')];
+  assert.deepEqual(decisionRows(lines).map((x) => x.seq), [3, 2, 1]);
+  assert.deepEqual(decisionRows(lines, { who: 'human' }).map((x) => x.seq), [3, 1]);
+  assert.deepEqual(decisionRows(lines, { sessionId: 's2' }).map((x) => x.seq), [2, 1]);
+  assert.deepEqual(decisionRows(lines, { action: 'deny' }).map((x) => x.seq), [3]);
+});
+
+test('decisionLine: what one line says — a denied gate with its rule, its wait and nobody\'s recommendation; a line with no session leaves the session empty and still stands', () => {
+  const deny = { actor: { kind: 'human' }, trigger: { kind: 'approval', sessionId: 'abcdef1234', ref: 'a' }, choice: { action: 'deny' }, situation: { facts: { kind: 'gate', rule: 'force-push', waitedMs: 1200, watching: true }, gauge: { level: 0, cls: 'irreversible' } }, seen: { recommendation: false, followed: null } };
+  assert.deepEqual(decisionLine(deny, [{ id: 'abcdef1234', label: 'shop-api 결제' }]), { who: 'ap.dec.human', session: 'shop-api 결제', action: 'ap.act.deny', cls: 'ap.class.irreversible', rule: 'force-push', waited: 2, watching: true, seen: 'ap.dec.seen.none' });
+  assert.equal(decisionLine(deny, []).session, 'abcdef12', 'no row: the id\'s first eight');
+  const off = { actor: { kind: 'human' }, trigger: { kind: 'gauge', sessionId: null, ref: null }, choice: { action: 'off' }, situation: { facts: {}, gauge: { level: 0, cls: 'scope' } }, seen: { recommendation: false, followed: null } };
+  assert.deepEqual([decisionLine(off).session, decisionLine(off).action, decisionLine(off).rule, decisionLine(off).waited], ['', 'ap.act.off', null, null]);
 });

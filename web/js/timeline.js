@@ -1,13 +1,42 @@
-// Fleet timeline: one lane per session on a shared clock, so "who was doing what, when" is one glance.
+// Fleet timeline: one lane per session on a shared clock, so "who was doing what, when" is one glance. For a person who
+// turned pilot.enabled on, and never in a snapshot (it carries no journal), its head switches between that activity and
+// the decisions of an account's journal (D113): the people's decisions, each with its situation, its impact and what
+// was seen, under a band that counts them by action with N — never a percentage, and only here: a count beside a
+// recommendation would push people to follow it. A line's words are what decisionLine says, picked by explicit maps —
+// an action ACTION_WORD, a class CLASS_WORD —, never built from data; an action or class not in them is said as the
+// line has it, in plain text. Someone's words (a session's name, an account's) are text only (CLAUDE.md rule 8).
 import { html, cx, useEffect, useState } from './lib.js';
 import { t } from './i18n.js';
-import { clock, explain, legibleText, monthDay } from './format.js';
+import { clock, explain, legibleText, marked, monthDay } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { sessionHash } from './route.js';
 import { SessionName } from './rack.js';
 
 const HOUR = 3_600_000;
 const RANGES = [1, 6, 24, 72];
+/** The timeline's two views, while the autopilot is on: the sessions' activity first. */
+const VIEWS = [['activity', 'ap.dec.activity'], ['decisions', 'ap.dec.decisions']];
+/** A journal line's action (choice.action: what the person's door wrote it as, src/server/routes), in words. */
+const ACTION_WORD = {
+  allow: 'ap.act.allow', deny: 'ap.act.deny', answer: 'ap.act.answer', handback: 'ap.act.handback', approve: 'ap.act.approve', reject: 'ap.act.reject',
+  queue: 'ap.act.queue', edit: 'ap.act.edit', cancel: 'ap.act.cancel', release: 'ap.act.release', copy: 'ap.act.copy', wake: 'ap.act.wake', assign: 'ap.act.assign',
+  stop: 'ap.act.stop', unstop: 'ap.act.unstop', pin: 'ap.act.pin', confirm: 'ap.act.confirm',
+  off: 'ap.act.off', set: 'ap.act.set', declare: 'ap.act.declare', confirm_partition: 'ap.act.confirm_partition',
+};
+/** A journal line's class (situation.gauge.cls: how far its decision reaches), in words. */
+const CLASS_WORD = { irreversible: 'ap.class.irreversible', scope: 'ap.class.scope', human: 'ap.class.human', reversible: 'ap.class.reversible' };
+
+/** `map[key]` where `key` is the map's own, else undefined: a word never comes from a prototype. */
+const own = (map, key) => (typeof key === 'string' && Object.hasOwn(map, key) ? map[key] : undefined);
+const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+/** An action in words: its word where ACTION_WORD has one, else as the line has it. */
+const actionText = (action) => { const key = own(ACTION_WORD, action); return key ? t(key) : String(action ?? ''); };
+/** A session as a decision names it: the board row's label, else its id's first 8 characters; none for no session. */
+const sessionLabel = (id, sessions) => {
+  if (typeof id !== 'string') return '';
+  const row = Array.isArray(sessions) ? sessions.find((s) => s?.id === id) : undefined;
+  return typeof row?.label === 'string' && row.label ? row.label : id.slice(0, 8);
+};
 
 /**
  * How many hours a timeline answer covers: what the tower says it used, or else the span of the data.
@@ -57,25 +86,158 @@ export function Lanes({ data, limit, sessions = [] }) {
   </div>`;
 }
 
-export function TimelineView({ stamp, sessions }) {
+/**
+ * The journal lines the decisions view lists: people's only when `who` is 'human', one session's, one action's — in the
+ * order given (the journal's, newest first).
+ * @param {object[]} lines @param {{who?:string, sessionId?:string|null, action?:string|null}} [o] @returns {object[]}
+ */
+export function decisionRows(lines, { who = 'all', sessionId = null, action = null } = {}) {
+  return (Array.isArray(lines) ? lines : []).filter((line) => (who !== 'human' || line?.actor?.kind === 'human')
+    && (sessionId === null || line?.trigger?.sessionId === sessionId)
+    && (action === null || line?.choice?.action === action));
+}
+
+/**
+ * What one line of the decisions view says, as keys and values: who decided (a person's line; the pilot's come with the
+ * pilot), the session — none for a line taken in none (an off, a level, an account's declaration), whose cell stays
+ * empty —, the action's and the class's words (null for one the maps do not have: the line says it as it is), the rule
+ * that asked, how many seconds it waited (rounded up), whether someone watched, and what was seen: no recommendation
+ * (the words of a line where one was shown come with the pilot's lines).
+ * @param {object} line a journal line (src/core/pilot/record.js) @param {object[]} [sessions] the board's rows
+ * @returns {{who:string|null, session:string, action:string|null, cls:string|null, rule:string|null, waited:number|null, watching:boolean, seen:string}}
+ */
+export function decisionLine(line, sessions = []) {
+  const facts = isMap(line?.situation?.facts) ? line.situation.facts : {};
+  const ms = facts.waitedMs;
+  return {
+    who: line?.actor?.kind === 'human' ? 'ap.dec.human' : null,
+    session: sessionLabel(line?.trigger?.sessionId, sessions),
+    action: own(ACTION_WORD, line?.choice?.action) ?? null,
+    cls: own(CLASS_WORD, line?.situation?.gauge?.cls) ?? null,
+    rule: typeof facts.rule === 'string' ? facts.rule : null,
+    waited: Number.isFinite(ms) && ms >= 0 ? Math.ceil(ms / 1000) : null,
+    watching: facts.watching === true,
+    seen: line?.seen?.recommendation ? '' : 'ap.dec.seen.none',
+  };
+}
+
+/** One decision: when, who, the session (an empty cell for none), what; under it its situation, impact and what was seen. */
+function DecisionLine({ line, sessions }) {
+  const said = decisionLine(line, sessions);
+  const at = typeof line?.at === 'number' ? line.at : null;
+  const today = at !== null && new Date(at).toDateString() === new Date().toDateString();
+  const cls = said.cls ? t(said.cls) : typeof line?.situation?.gauge?.cls === 'string' ? line.situation.gauge.cls : '';
+  const touched = Array.isArray(line?.impact?.sessions) ? line.impact.sessions.length : 0;
+  const situation = [said.rule, said.waited !== null && t('ap.dec.waited', { s: said.waited }), said.watching && t('ap.dec.watching')].filter((x) => typeof x === 'string' && x !== '');
+  const impact = [cls, touched > 0 && t('ap.dec.sessions', { n: touched })].filter((x) => typeof x === 'string' && x !== '');
+  return html`<li class="dec-line">
+    <div>
+      <span class="muted">${at === null ? '' : clock(at, !today)}</span>
+      ${said.who && html`<span>${t(said.who)}</span>`}
+      <span class="dec-session" translate=${false} title=${said.session ? legibleText(said.session) : undefined}>${said.session ? marked(said.session) : null}</span>
+      <b>${said.action ? t(said.action) : actionText(line?.choice?.action)}</b>
+    </div>
+    <p class="dec-meta">
+      ${situation.length > 0 && html`<span>${t('ap.dec.situation')} ${situation.join(' · ')}</span>`}
+      ${impact.length > 0 && html`<span>${t('ap.dec.impact')} ${impact.join(' · ')}</span>`}
+      ${said.seen && html`<span>${t('ap.dec.seen')} ${t(said.seen)}</span>`}
+    </p>
+  </li>`;
+}
+
+/**
+ * The decisions of an account's journal: a choice of account where there are two or more; the band of the people's
+ * decisions of the last `hours` by action, with N; [전부 | 사람], a session and an action to look at; the lines, a page
+ * at a time from the newest, [더 보기] reading on from the oldest shown. A line written (or a chain found broken) moves
+ * the account's head in the health, and the journal is read again from the newest.
+ * @param {{status:object, sessions?:object[], hours?:number}} props status: the health's `pilot` (on) · sessions: the
+ *   board's rows · hours: the timeline's range, which the band counts
+ */
+export function Decisions({ status, sessions = [], hours = 24 }) {
+  const parts = Array.isArray(status?.parts) ? status.parts : [];
+  const [picked, setPicked] = useState(null);
+  const part = parts.find((p) => p?.id === picked) ?? parts[0] ?? null;
+  const pid = part?.id ?? null;
+  const head = part ? `${part.head8 ?? ''}/${part.brokenAt ?? ''}` : '';
+  const [read, setRead] = useState(null);         // the tower's answer: {partition, lines, more, tally}
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [who, setWho] = useState('all');
+  const [sessionId, setSessionId] = useState(null);
+  const [action, setAction] = useState(null);
+  useEffect(() => {
+    if (pid === null) return undefined;
+    let on = true;
+    api.autopilotJournal({ partition: pid, hours }).then((d) => { if (on) { setRead(d); setError(''); } }).catch((e) => on && setError(t('tl.err', { why: explain(e) })));
+    return () => { on = false; };
+  }, [pid, hours, head]);
+  if (pid === null) return html`<p class="muted">${t('ap.dec.empty')}</p>`;
+  const shown = read && read.partition === pid && Array.isArray(read.lines) ? read : null;
+  const lines = shown ? shown.lines : [];
+  // What there is to look at among the lines read: a choice that is not there (another account's) looks at everything.
+  const ids = [...new Set(lines.map((l) => l?.trigger?.sessionId).filter((x) => typeof x === 'string'))];
+  const actions = [...new Set(lines.map((l) => l?.choice?.action).filter((x) => typeof x === 'string'))];
+  const sid = ids.includes(sessionId) ? sessionId : null;
+  const act = actions.includes(action) ? action : null;
+  const rows = decisionRows(lines, { who, sessionId: sid, action: act });
+  const tally = isMap(shown?.tally) ? shown.tally : null;
+  const counts = Object.entries(isMap(tally?.byAction) ? tally.byAction : {}).filter(([, n]) => Number.isFinite(n))
+    .sort(([a, x], [b, y]) => y - x || (a < b ? -1 : a > b ? 1 : 0));
+  const band = tally && [t('ap.dec.n', { n: Number.isFinite(tally.human) ? tally.human : 0 }), ...counts.map(([a, n]) => `${actionText(a)} ${n}`)].join(' · ');
+  // Reads on from the oldest line shown — onto that page only: one read again meanwhile starts from the newest once more.
+  const more = async () => {
+    const last = lines.at(-1);
+    if (!last || busy) return;
+    setBusy(true);
+    try {
+      const d = await api.autopilotJournal({ partition: pid, hours, before: last.seq });
+      setRead((r) => (r && r.partition === d.partition && r.lines.at(-1)?.seq === last.seq ? { ...r, lines: [...r.lines, ...d.lines], more: d.more } : r));
+      setError('');
+    } catch (e) { setError(t('tl.err', { why: explain(e) })); } finally { setBusy(false); }
+  };
+  const alert = error && html`<p class="form-error" role="alert">${error}</p>`;
+  return html`<div>
+    ${parts.length > 1 && html`<p class="dec-tools"><label>${t('ap.parts')} <select value=${pid} onChange=${(e) => setPicked(e.target.value)}>${parts.map((p) => html`<option key=${p.id} value=${p.id} translate=${false}>${legibleText(p.name ?? p.root)}</option>`)}</select></label></p>`}
+    ${band && html`<p class="dec-band">${band}</p>`}
+    <div class="dec-tools">
+      <span>${[['all', 'ap.dec.all'], ['human', 'ap.dec.human']].map(([w, key]) => html`<button class="ghost" aria-pressed=${who === w} onClick=${() => setWho(w)}>${t(key)}</button>`)}</span>
+      <label>${t('ap.dec.session')} <select value=${sid ?? ''} onChange=${(e) => setSessionId(e.target.value || null)}><option value="">${t('ap.dec.any')}</option>${ids.map((id) => html`<option key=${id} value=${id} translate=${false}>${legibleText(sessionLabel(id, sessions))}</option>`)}</select></label>
+      <label>${t('ap.dec.kind')} <select value=${act ?? ''} onChange=${(e) => setAction(e.target.value || null)}><option value="">${t('ap.dec.any')}</option>${actions.map((a) => html`<option key=${a} value=${a}>${actionText(a)}</option>`)}</select></label>
+    </div>
+    ${!shown ? alert || html`<p class="muted">${t('pg.loading')}</p>`
+      : html`${rows.length ? html`<ol class="dec-lines">${rows.map((line, i) => html`<${DecisionLine} key=${line?.seq ?? i} line=${line} sessions=${sessions} />`)}</ol>` : html`<p class="muted">${t('ap.dec.empty')}</p>`}
+        ${alert}
+        ${shown.more && html`<p class="dec-tools"><button class="ghost" disabled=${busy} onClick=${more}>${t('ap.dec.more')}</button></p>`}`}
+  </div>`;
+}
+
+export function TimelineView({ stamp, sessions, health }) {
   const [hours, setHours] = useState(6);
+  const [view, setView] = useState('activity');
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
+  // The decisions are the other view only while pilot.enabled is on, and never in a snapshot: off, the timeline is the
+  // activity alone, as it was, and reads no journal.
+  const pilot = !isSnapshot && health?.pilot?.enabled === true ? health.pilot : null;
+  const deciding = pilot !== null && view === 'decisions';
   // A refresh that fails keeps the lanes already drawn. A first load that fails has none to keep, and
   // says that it failed: "no session was active" would be a statement about the fleet, and nothing is known about it.
   useEffect(() => {
+    if (deciding) return undefined;
     let on = true;
     api.timeline(hours).then((d) => { if (on) { setData(d); setError(''); } }).catch((e) => on && setError(t('tl.err', { why: explain(e) })));
     return () => { on = false; };
-  }, [hours, stamp]);
+  }, [hours, stamp, deciding]);
   const span = spanHours(data);
   return html`<div>
-    <div class="section-head" style="margin-top:0"><h1 class="pane-h">${t('tl.h')}</h1>
+    <div class=${cx('section-head', pilot && 'has-views')} style="margin-top:0"><h1 class="pane-h">${t('tl.h')}</h1>
+      ${pilot && html`<span class="tl-views">${VIEWS.map(([v, key]) => html`<button class="ghost" aria-pressed=${view === v} onClick=${() => setView(v)}>${t(key)}</button>`)}</span>`}
       ${isSnapshot
         // A snapshot holds the one range it was exported with: there is nothing to switch to.
         ? html`<span class="muted">${span ? t('brief.timeline', { h: span }) : ''}</span>`
         : html`<span class="tl-ranges">${RANGES.map((h) => html`<button class="ghost" aria-pressed=${hours === h} onClick=${() => setHours(h)}>${t('tl.range', { h })}</button>`)}</span>`}
     </div>
-    ${error && !data ? html`<p class="form-error" role="alert">${error}</p>` : html`<${Lanes} data=${data} sessions=${sessions} />`}
+    ${deciding ? html`<${Decisions} status=${pilot} sessions=${sessions} hours=${hours} />`
+      : error && !data ? html`<p class="form-error" role="alert">${error}</p>` : html`<${Lanes} data=${data} sessions=${sessions} />`}
   </div>`;
 }

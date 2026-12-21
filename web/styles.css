@@ -296,6 +296,23 @@ p.form-error { margin-top: 6px; }
 .tl-ranges { margin-left: auto; display: flex; gap: 4px; }
 .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--pencil); margin-top: 8px; }
 .legend i { display: inline-block; vertical-align: middle; margin-right: 5px; }
+/* the timeline's [활동 | 결정] and its decisions (timeline.js), drawn only while pilot.enabled is on: the band of counts
+   with N in pencil, the controls on one line that wraps, and a line for each decision — when, who, the session, what —
+   over its situation, impact and what was seen. A line with no session keeps the session's cell, empty and taking no
+   room. The views sit beside the title; where the head has no room for them and the ranges, it wraps, the ranges on a
+   line of their own, rather than squeeze the title into a column of syllables. */
+.section-head.has-views { flex-wrap: wrap; row-gap: 6px; }
+.tl-views { display: flex; gap: 4px; }
+.dec-band { margin: 0 0 8px; font-size: 13px; color: var(--pencil); overflow-wrap: anywhere; }
+.dec-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 0 0 10px; font-size: 13px; }
+.dec-tools select { margin-left: 4px; max-width: 16rem; }
+.dec-lines { list-style: none; margin: 0 0 10px; padding: 0; background: var(--paper); border: 1px solid var(--rule); }
+.dec-line { padding: 8px 14px; }
+.dec-line + .dec-line { border-top: 1px solid var(--rule); }
+.dec-line > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.dec-session { overflow-wrap: anywhere; }
+.dec-session:empty { display: none; }
+.dec-meta { display: flex; flex-wrap: wrap; gap: 2px 16px; margin-top: 2px; font-size: 12px; color: var(--pencil); overflow-wrap: anywhere; }
 
 /* ── deck ──────────────────────────────────────────────────────────────── */
 .deck-back { display: none; margin-bottom: 10px; }

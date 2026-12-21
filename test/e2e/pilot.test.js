@@ -2,13 +2,15 @@
 // after the brand — its words from pilotWords (D46), the head one line and the queue and the account's band where they
 // are with the policy off (D80) —, its popover (the view's kind, D97: not modal, it holds the keyboard while open) with
 // the one-press off and a row for each account, the account sheet where "personal" waits 0.8 s (D19), the confirmation
-// of a declaration read from disk, and a journal whose chain broke, said in its account's row. With the policy off the
-// head is as it is with no policy file. The policy is read at every request, so a test turns it on in the same tower and
-// measures before and after. Run with `npm run e2e`.
+// of a declaration read from disk, a journal whose chain broke, said in its account's row, and the timeline's
+// [활동 | 결정] with the people's decisions of an account's journal (D113). With the policy off the head is as it is with
+// no policy file, and the timeline has no [결정]; a snapshot never has one. The policy is read at every request, so a
+// test turns it on in the same tower and measures before and after. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { fake, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { runTower } from '../../src/cli/tower.js';
@@ -16,6 +18,7 @@ import { State } from '../../src/store/state.js';
 import { PilotJournal } from '../../src/store/pilotjournal.js';
 import { partitionId } from '../../src/core/partition.js';
 import { lineBody, textParam } from '../../src/core/pilot/record.js';
+import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser, passOn } from './browser.js';
 
@@ -136,6 +139,12 @@ const bandGroups = (page) => page.evaluate(() => {
 
 const health = async (app) => (await fetch(`${app.base}/api/health`, { headers: { 'x-centaur-token': app.token } })).json();
 const lastLine = (app, id) => app.pilot.journals.get(id).recent().at(-1);
+/** The page's requests for an account's journal from now on, as they are made. */
+function asksForJournal(page) {
+  const asked = [];
+  page.on('request', (r) => { if (new URL(r.url()).pathname === '/api/autopilot/journal') asked.push(r.url()); });
+  return asked;
+}
 
 test('policy off: the head draws no autopilot chip, and is as it is with no policy file — as high, with as many items, the queue where it was — at 390, 560, 980, 1200, 1280×601, 1366×633, 1536×737 and 1920', async (t) => {
   const app = await start(t);
@@ -150,6 +159,7 @@ test('policy off: the head draws no autopilot chip, and is as it is with no poli
   }
   await writePolicy(app, { pilot: { enabled: false } });
   assert.equal((await health(app)).pilot.enabled, false);
+  const journals = asksForJournal(page);
   await reload(page, seen);
   for (const [w, h] of widths) {
     await resize(page, w, h);
@@ -157,6 +167,11 @@ test('policy off: the head draws no autopilot chip, and is as it is with no poli
     assert.equal(await page.locator('.ap-chip, .ap-menu').count(), 0, `no chip with the policy off at ${w}`);
     assert.deepEqual({ height: now.height, items: now.items, queue: now.queue }, { height: baseline[w].height, items: baseline[w].items, queue: baseline[w].queue }, `the head and the queue as with no policy file at ${w}`);
   }
+  // The timeline as it is with no policy file: its lanes, no [활동 | 결정], and nothing asks for a journal.
+  await page.evaluate(() => { location.hash = '#/timeline'; });
+  await page.waitForSelector('.lanes');
+  assert.equal(await page.locator('.tl-views, .dec-band, .dec-line').count(), 0, 'no decisions view with the policy off');
+  assert.deepEqual(journals, [], 'nothing asks for a journal with the policy off');
   assert.deepEqual(seen.problems, []);
 });
 
@@ -473,5 +488,90 @@ test('the popover holds the keyboard while open: the page\'s single keys stand d
   await page.waitForSelector('.ap-menu', { state: 'detached' });
   await page.keyboard.press('t');
   await page.waitForFunction(() => location.hash === '#/timeline');
+  assert.deepEqual(seen.problems, []);
+});
+
+// ── the timeline's [활동 | 결정] ─────────────────────────────────────────────────────────────────────
+
+/** A gate request of a session, as Claude Code's hook sends one (test/e2e/assist.test.js has the same; a test file is not imported). */
+const approval = (app, sessionId) => fetch(`${app.base}/hook/approval`, {
+  method: 'POST', headers: { 'x-centaur-hook': '1', 'content-type': 'application/json' },
+  body: JSON.stringify({ sessionId, tool: 'Bash', command: 'git push --force origin main', segment: 'git push --force origin main', rule: 'force-push', why: 'e2e', timeoutSec: 300 }),
+}).then((r) => r.json());
+
+/** Opens the timeline, its activity first, and then its decisions. */
+async function decisions(page) {
+  await page.evaluate(() => { location.hash = '#/timeline'; });
+  await page.waitForSelector('.tl-views');
+  await page.locator('.tl-views button', { hasText: '결정' }).click();
+}
+
+test('timeline, with the autopilot on: [활동 | 결정] switches; a gate approval denied on the page is a line 사람 · 거부 with its rule, 되돌리기 어려움 and AP 권고 없음; the band counts it with N', { timeout: 60_000 }, async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const [id] = [...app.pilot.journals.keys()];
+  const { page, seen } = await open(t, app);
+  const journals = asksForJournal(page);
+  await approval(app, DEMO(1));
+  await page.waitForSelector('.dock .dock-head');
+  if ((await page.locator('.dock .dock-head').getAttribute('aria-expanded')) === 'false') await page.locator('.dock .dock-head').click();
+  const row = page.locator('.dock .approval', { hasText: 'git push --force origin main' });
+  await row.locator('.btn.is-deny').click();
+  await row.waitFor({ state: 'detached' });
+  assert.deepEqual([lastLine(app, id)?.choice.action, lastLine(app, id)?.situation.facts.rule], ['deny', 'force-push'], 'the person\'s line is in the journal');
+
+  await page.evaluate(() => { location.hash = '#/timeline'; });
+  await page.waitForSelector('.tl-views');
+  await page.waitForSelector('.lanes');
+  assert.equal(await page.locator('.tl-views button[aria-pressed="true"]').innerText(), '활동', 'the activity first');
+  assert.deepEqual(journals, [], 'the activity asks for no journal');
+  await page.locator('.tl-views button', { hasText: '결정' }).click();
+  const line = page.locator('.dec-line', { hasText: 'force-push' });
+  await line.waitFor();
+  assert.equal(await page.locator('.lanes').count(), 0, 'the decisions in place of the lanes');
+  assert.equal(await page.locator('.tl-views button[aria-pressed="true"]').innerText(), '결정');
+  const said = await line.innerText();
+  for (const words of ['사람', '거부', 'force-push', '되돌리기 어려움', 'AP 권고 없음']) assert.ok(said.includes(words), `${words} in ${JSON.stringify(said)}`);
+  const band = await page.locator('.dec-band').innerText();
+  assert.ok(band.includes('거부 1') && band.includes('N 1'), `the band counts it with N: ${JSON.stringify(band)}`);
+  assert.ok(journals.length >= 1, 'the decisions read the journal');
+  // And back: the lanes again.
+  await page.locator('.tl-views button', { hasText: '활동' }).click();
+  await page.waitForSelector('.lanes');
+  assert.equal(await page.locator('.dec-line').count(), 0);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a line with no session stands too: after 끄기, [결정] has 사람 · AP 끔 with its session cell empty', { timeout: 60_000 }, async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const { page, seen } = await open(t, app);
+  await popover(page);
+  await page.locator('.ap-menu .ap-off').click();
+  await page.waitForSelector('.ap-menu', { state: 'detached' });
+  await decisions(page);
+  const line = page.locator('.dec-line', { hasText: 'AP 끔' });
+  await line.waitFor();
+  assert.ok((await line.innerText()).includes('사람'));
+  assert.equal(await line.locator('.dec-session').count(), 1, 'the session cell is there');
+  assert.equal(await line.locator('.dec-session').textContent(), '', 'and empty');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a snapshot has no decisions view, though the tower it was made from has the autopilot on', async (t) => {
+  const app = await start(t);
+  await enable(app);
+  const file = path.join(tmpDir('centaur-snap-'), 'snapshot.html');
+  fs.writeFileSync(file, renderSnapshot(await buildSnapshot(app.index)));
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'ko-KR', colorScheme: 'light' });
+  t.after(() => ctx.close());
+  ctx.setDefaultTimeout(8000);
+  const page = await ctx.newPage();
+  const seen = watchPage(page);
+  await page.goto(pathToFileURL(file).href);
+  await waitOrTell(page, '.strip', seen);
+  await page.click('.top a:has-text("타임라인")');
+  await page.waitForSelector('.lanes');
+  assert.equal(await page.locator('.tl-views, .dec-band, .dec-line').count(), 0);
   assert.deepEqual(seen.problems, []);
 });

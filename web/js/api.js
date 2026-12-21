@@ -393,6 +393,13 @@ export const api = {
   /** @param {{name?:string|null, kind:'personal'|'work', rev:number}} body */
   declarePartition: (pid, body) => (SNAP ? absent() : byHand('PUT', `api/autopilot/partitions/${enc(pid)}`, body)),
   confirmPartition: (pid, rev) => (SNAP ? absent() : byHand('POST', `api/autopilot/partitions/${enc(pid)}/confirm`, { rev })),
+  /**
+   * An account's decision journal, a page at a time from the newest, and the tally of its last `hours` (D113). A snapshot
+   * carries none.
+   * @param {{partition:string, hours?:number, before?:number, limit?:number, who?:string}} o
+   * @returns {Promise<{partition:string, lines:object[], more:boolean, tally:object}>}
+   */
+  autopilotJournal: (o) => (SNAP ? absent() : request('GET', `api/autopilot/journal${q(o)}`)),
 };
 
 /**
