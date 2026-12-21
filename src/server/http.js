@@ -221,8 +221,9 @@ const worthTelling = (times) => !times || (times & (times - 1)) === 0;
  *     src/store/claudeSettings.js deepLinkHandler({ env, platform, exists, run }) says it (I5): asked when the tower starts
  *     and every five minutes, and health carries the last answer (launch.handler, D89). Without one it is not known. The
  *     tower passes the real one (src/cli/tower.js); a test passes its own (I4).
- *   pilot: the autopilot's desk and journals (src/store/pilotdesk.js openPilot: { desk, journals }), or null: its routes
- *     then answer as if the policy were off, and health says it is off
+ *   pilot: { desk, journals, loop }: the autopilot's desk and journals (src/store/pilotdesk.js openPilot) and its watch,
+ *     or null: its routes then answer as if the policy were off, and health says it is off. loop is src/pilot/loop.js's,
+ *     made by the tower (src/cli/tower.js): no route imports src/pilot
  */
 export function createTower({ index, state, desk, webDir, token, auth, noAuth = false, allowHosts = [], clock = Date.now, log = (...parts) => console.error(...parts), routes: extra = [], routesDir = ROUTES_DIR, deepLinkHandler = null, pilot = null }) {
   const open = noAuth === true || auth === false;

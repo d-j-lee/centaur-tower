@@ -1,6 +1,6 @@
 // The tower and the autopilot: the desk and journals it opens once (src/store/pilotdesk.js openPilot), what health says
-// of them, the alarm of a journal whose chain broke, and what the start line tells — all of it only while pilot.enabled
-// is on (D112, D113).
+// of them, the alarm of a journal whose chain broke, what the start line tells, and the watch that counts decision
+// points (src/pilot/loop.js) — all of it only while pilot.enabled is on (D112, D113).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -20,7 +20,7 @@ import { lineBody, sealLine } from '../../src/core/pilot/record.js';
 
 const WIN = process.platform === 'win32';
 const ON = { pilot: { enabled: true } };
-async function tower(t, { policy = null, before = () => {}, heartbeatMs, glanceMs, more = [] } = {}) {
+async function tower(t, { policy = null, before = () => {}, heartbeatMs, glanceMs, loopMs, more = [] } = {}) {
   const root = tmpDir('centaur-claude-');
   writeTree(root, [fake().prompt('결제 모듈을 고쳐줘').end('끝')]);
   const home = tmpDir('centaur-home-');
@@ -28,7 +28,7 @@ async function tower(t, { policy = null, before = () => {}, heartbeatMs, glanceM
   const id = partitionId(path.resolve(root), { win: WIN });
   before({ home, root, id });
   const logged = [];
-  const app = await runTower({ root: [root, ...more], home, port: 0, quiet: true, log: (...a) => logged.push(a.join(' ')), ...(heartbeatMs ? { heartbeatMs } : {}), ...(glanceMs ? { glanceMs } : {}) });
+  const app = await runTower({ root: [root, ...more], home, port: 0, quiet: true, log: (...a) => logged.push(a.join(' ')), ...(heartbeatMs ? { heartbeatMs } : {}), ...(glanceMs ? { glanceMs } : {}), ...(loopMs ? { loopMs } : {}) });
   t.after(() => app.stop());
   const get = async (p) => (await fetch(`${app.base}${p}`, { headers: { 'x-centaur-token': app.token } })).json();
   const health = () => get('/api/health');
@@ -623,4 +623,59 @@ test('tower: a journal something else writes while the tower opens it is told at
   assert.deepEqual(chain.map((a) => [a.partition, a.line, a.why]), [[b.id, 1, 'outside']], JSON.stringify(b.app.auth.alarms()));
   const part = (await b.health()).pilot.parts[0];
   assert.deepEqual([part.level, part.by, part.why], [0, 'tower', 'chain']);
+});
+
+/**
+ * A tower with the autopilot on and one session at work, started ten seconds ago. turnBack() hands its turn back: the
+ * session's end is appended to its transcript and the index scans it.
+ */
+async function working(t, more = {}) {
+  const root = tmpDir('centaur-claude-');
+  const f = fake({ start: Date.now() - 10_000 }).prompt('테스트 돌려줘');
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(ON));
+  const app = await runTower({ root: [root], home, port: 0, quiet: true, ...more });
+  t.after(() => app.stop());
+  const turnBack = async () => {
+    const n = f.records.length;
+    f.end('테스트가 통과했습니다');
+    fs.appendFileSync(app.index.entries.get(f.id).file, `${f.records.slice(n).map((r) => JSON.stringify(r)).join('\n')}\n`);
+    await app.index.scan();
+  };
+  return { app, home, id: partitionId(path.resolve(root), { win: WIN }), sessionId: f.id, turnBack };
+}
+
+test('tower: with the policy on the watch counts a session whose turn came back into points.json, by account, day and kind', async (t) => {
+  const { app, home, id, turnBack } = await working(t, { loopMs: 3_600_000, loopRemakeMs: 0 });
+  assert.equal(app.index.overview().sessions[0].status.state, 'working');
+  app.pilot.loop.tick();
+  await turnBack();
+  assert.deepEqual(app.pilot.loop.tick().map((p) => [p.kind, p.partition]), [['turn_back', id]]);
+  assert.ok(Object.values(app.pilot.desk.pointDays(id)).some((d) => d.turn_back === 1));
+  assert.ok(fs.existsSync(path.join(home, 'pilot', id, 'points.json')));
+});
+
+test('tower: with pilot.enabled off the watch\'s beat is a look at the policy the index holds — the policy file unchanged, it is not read again, no overview is made and nothing is counted', async (t) => {
+  const b = await tower(t, { policy: { pilot: { enabled: false } }, heartbeatMs: 600_000, glanceMs: 600_000, loopMs: 3_600_000 });
+  b.app.pilot.loop.tick();          // a first beat: what a run reads once is read
+  const reads = count(t, b.app.state, 'config');
+  const made = count(t, b.app.index, 'overview');
+  const counted = count(t, b.app.pilot.desk, 'countPoint');
+  for (let i = 0; i < 3; i += 1) assert.deepEqual(b.app.pilot.loop.tick(), []);
+  assert.deepEqual([reads.n, made.n, counted.n, b.app.pilot.loop.view()], [0, 0, 0, null]);
+});
+
+test('tower: once stopped, the watch looks no more — a turn that comes back after app.stop() is not counted', async (t) => {
+  const w = await working(t, { loopMs: 20, loopRemakeMs: 0, heartbeatMs: 600_000, glanceMs: 600_000 });
+  const looks = count(t, w.app.index, 'overview');
+  await until(() => looks.n >= 2);
+  assert.ok(looks.n >= 2, 'the watch\'s own timer looked, twice: it runs');
+  await w.app.stop();
+  const counted = count(t, w.app.pilot.desk, 'countPoint');
+  const before = looks.n;
+  await w.turnBack();               // what a watch still running would count at its next look
+  w.app.index.emit('change', [w.sessionId]);
+  await new Promise((done) => setTimeout(done, 200));
+  assert.deepEqual([looks.n - before, counted.n], [0, 0]);
 });

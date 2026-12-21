@@ -15,6 +15,7 @@ import { shownMark, SKIP_MS } from '../store/unanswered.js';
 import { Desk } from '../store/desk.js';
 import { openPilot } from '../store/pilotdesk.js';
 import { standing } from '../core/pilot/status.js';
+import { createLoop } from '../pilot/loop.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 import { createTower } from '../server/http.js';
 import { createAuth, pageLink, LAUNCHER_TICKET_MS } from '../server/auth.js';
@@ -353,7 +354,7 @@ export function portRefusal(err, port, platform = process.platform) {
  * @param {{port?:string|number, host?:string, allowHost?:string[], root?:string[], home?:string, auth?:boolean, open?:boolean, days?:string|number, demo?:boolean, quiet?:boolean,
  *          launch?:(url:string)=>void, onStop?:(stop:()=>Promise<void>)=>void, heartbeatMs?:number, log?:(...parts:any[])=>void, input?:import('node:stream').Readable|null,
  *          clock?:()=>number, foreground?:()=>boolean, glanceMs?:number, onGlance?:(what:string)=>void, raise?:(entry:object)=>void,
- *          deepLinkHandler?:(o:{env:object, platform:string, exists:Function, run:Function})=>Promise<string>}} opts
+ *          deepLinkHandler?:(o:{env:object, platform:string, exists:Function, run:Function})=>Promise<string>, loopMs?:number, loopRemakeMs?:number}} opts
  *   allowHost: further names a request's Host may carry (a tunnel, a proxy)
  *   launch: what `open` hands the address to, instead of the system's browser launcher
  *   onStop: called before anything is created, with the function that undoes whatever exists by the time it is called
@@ -365,6 +366,8 @@ export function portRefusal(err, port, platform = process.platform) {
  *   raise: where the heartbeat's tower_file alarm goes instead of the door's list (tests: a first beat's alarm too)
  *   deepLinkHandler: the link handler check health's launch.handler is asked from (I4, I5), instead of this computer's —
  *     in the demo too, which otherwise asks none (tests)
+ *   loopMs · loopRemakeMs: the autopilot's watch, by hand (tests): how often it looks, and how long it keeps an overview
+ *     without a change
  * @returns the running tower. `url` reads as a fresh one-time page link each time; `token` is the run token, for this
  *   process only. Neither is an enumerable field, so printing the object shows neither.
  */
@@ -380,6 +383,7 @@ export async function runTower(opts = {}) {
   let state = null;
   let index = null;
   let tower = null;
+  let loop = null;                // the autopilot's watch (src/pilot/loop.js), stopped with the rest
   let heartbeat = null;
   let glancing = null;
   let glanced = false;            // a glance of ours is on disk: removed when the policy says no, and on stop
@@ -395,7 +399,7 @@ export async function runTower(opts = {}) {
     // what it made is removed and a "stopped" record is kept, synchronously — before the server closes, so the page
     // hears it.
     killAll();
-    clearInterval(heartbeat); clearInterval(glancing); stopPulse(); index?.stop();
+    clearInterval(heartbeat); clearInterval(glancing); loop?.stop(); stopPulse(); index?.stop();
     if (glanced) { removeGlance(home); glanced = false; }      // no glance is left behind to be read as this tower's
     if (announced) state.clearTower();          // tower.json is only ours to remove once we wrote it
     await tower?.close();
@@ -466,6 +470,13 @@ export async function runTower(opts = {}) {
     // what health says of the handler).
     const deepLinkHandler = typeof opts.deepLinkHandler === 'function' ? opts.deepLinkHandler
       : !opts.demo && typeof claudeSettings.deepLinkHandler === 'function' ? claudeSettings.deepLinkHandler : null;
+    // The autopilot's watch: at the index's beat it finds the decision points and counts them, account by account, with
+    // nothing of what they were about. Made always, for the policy changes while the tower runs; while the autopilot is
+    // off a beat is one look at the policy as the index holds it — a stat, the file read again only when it changed —
+    // and nothing more. Made here and handed over with the desk and journals: no route imports src/pilot. It hears the
+    // index from now on and looks once the index runs; stop() stops it, a start stopped half-way included.
+    loop = createLoop({ index, desk, pilot: pilot.desk, policy: () => index.wakePolicy(), ...(opts.loopMs ? { everyMs: opts.loopMs } : {}), ...(opts.loopRemakeMs !== undefined ? { remakeMs: opts.loopRemakeMs } : {}) });
+    pilot.loop = loop;
     tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler, pilot });
     // What the autopilot has to tell of this run — two config folders whose account ids met (neither is an account), a
     // root that is no folder, an account's state.json too big to read or whose unknown fields were dropped, a journal
@@ -531,6 +542,7 @@ export async function runTower(opts = {}) {
     checkMoved(policyOf(state));
     index.on('error', (err) => log('[centaur] scan failed:', err.message));
     index.start();
+    loop.start();
     // The address goes into the record because hooks have nothing else to find the tower by. While answering from the
     // tower is on (D91), the record carries the run's word, and before each write the record there is looked at (D92):
     // one another process wrote is raised as an alarm, through the door's list as its other alarms are (opts.raise in
