@@ -309,7 +309,7 @@ test('drawPlan: each ask adds PAGE_ROWS rows and PAGE_CHARS characters at most; 
 
 /** How many marks a plan draws: the hidden characters of what is drawn of each row shown, each an element of its own. */
 const marksDrawn = (plan) => plan.reduce((n, c) => n + c.pieces.reduce((m, p) => m + p.diff.rows.slice(0, p.shown)
-  .reduce((x, r, k) => x + (r.op === 'skip' ? 0 : (r.text.slice(0, cutAt(r.text, rowWidth(p, k))).match(new RegExp(MARKS.source, 'g')) ?? []).length), 0), 0), 0);
+  .reduce((x, r, k) => x + (r.op === 'skip' ? 0 : (r.text.slice(0, cutAt(r.text, rowWidth(p, k))).match(new RegExp(MARKS.source, `${MARKS.flags}g`)) ?? []).length), 0), 0), 0);
 
 test('drawPlan: a hidden character is drawn as a mark of its own, and costs the budget MARK_COST characters', () => {
   assert.ok(MARK_COST >= 16 && MARK_COST <= 128, `a mark is an element, not a character: ${MARK_COST}`);
@@ -325,6 +325,17 @@ test('drawPlan: a hidden character is drawn as a mark of its own, and costs the 
   // The marks are the ones the page draws (format.js), by the same character class.
   const format = fs.readFileSync(new URL('../../web/js/format.js', import.meta.url), 'utf8');
   assert.equal(/const HIDDEN = \/\((\[[^\]]+\])\)\//.exec(format)?.[1], MARKS.source);
+});
+
+test('drawPlan: a tag character (U+E0000–E007F) is a mark the page draws, one for its two UTF-16 units — fifty cells of them draw DRAW_CHARS at most', () => {
+  for (const c of ['\u{E0000}', '\u{E0049}', '\u{E007F}']) assert.ok(MARKS.test(`a${c}b`), `U+${c.codePointAt(0).toString(16).toUpperCase()} is drawn as a mark`);
+  assert.equal(`a${'\u{E0049}'.repeat(3)}b`.match(new RegExp(MARKS.source, `${MARKS.flags}g`))?.length, 3, 'one mark each, not one per surrogate');
+  // 3,413 tag characters fill a call's 20 KB. Counted as the characters they are and not as marks, fifty cells of them
+  // drew 200,000 marks at first.
+  const calls = Array.from({ length: 50 }, (_, k) => cell(`c${k}`, '\u{E0049}'.repeat(3413)));
+  const plan = drawPlan(calls, rebuild(calls));
+  assert.ok(marksDrawn(plan) * MARK_COST + charsDrawn(plan) <= DRAW_CHARS, `${marksDrawn(plan)} marks and ${charsDrawn(plan)} characters drawn`);
+  assert.ok(marksDrawn(plan) > 0, 'the newest cell is drawn, its tags as marks');
 });
 
 test('drawPlan: a notebook cell\'s source spends the same budget — fifty cells of hidden characters draw DRAW_CHARS at most, the newest first', () => {
@@ -367,7 +378,7 @@ test('growth: the first draw does not grow with how long the lines are — lines
   // the text it draws, each row cut at its width and split at its hidden characters, as legible() splits it.
   const prepare = (n, m) => { const calls = longLines(12, n, m); const built = rebuild(calls); const cache = new Map(); drawPlan(calls, built, { cache }); return { calls, built, cache }; };
   const answers = { L: prepare(2000, 2000), S: prepare(200, 200) };
-  const HIDDEN = new RegExp(`(${MARKS.source})`);
+  const HIDDEN = new RegExp(`(${MARKS.source})`, MARKS.flags);
   const run = (key) => {
     const { calls, built, cache } = answers[key];
     for (const c of drawPlan(calls, built, { cache })) for (const p of c.pieces) for (const [k, r] of p.diff.rows.slice(0, p.shown).entries()) if (r.op !== 'skip') r.text.slice(0, cutAt(r.text, rowWidth(p, k))).split(HIDDEN);

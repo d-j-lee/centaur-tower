@@ -13,15 +13,37 @@ import { t, tOr } from './i18n.js';
 // space (U+00A0) and the other space separators (U+202F, U+3000, …) are common in pasted prose: those are drawn as
 // they are (the edits panel says when a line differs only in such characters, and draws them where they end a changed
 // line, web/js/diff.js).
-const HIDDEN = /([\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\r\u001C-\u001E\u0085\u2028\u2029])/;
+// And the Unicode tag characters (U+E0000–E007F), which are drawn as nothing: a text can carry words in them that the
+// human never sees. Each is a mark of its own — one for its two UTF-16 units, never one per surrogate — except inside a
+// well-formed emoji tag sequence (EMOJI_TAGS: a subdivision flag such as England's), which is drawn as the emoji it is.
+const HIDDEN = /([\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\r\u001C-\u001E\u0085\u2028\u2029\u{E0000}-\u{E007F}])/u;
+/** A well-formed emoji tag sequence: U+1F3F4, one to seven tags of U+E0020–E007E, then the cancel tag U+E007F. */
+const EMOJI_TAGS = /\u{1F3F4}[\u{E0020}-\u{E007E}]{1,7}\u{E007F}/gu;
 const LINES = /(\r?\n)/;
 /** A character as its code point, "U+202E": how the page names a character it cannot show. */
 export const codePoint = (c) => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
 
+/**
+ * One line split at its hidden characters, as String.split(HIDDEN) splits it — the text between them at even places,
+ * each hidden character at an odd one —, with every well-formed emoji tag sequence kept whole in the text around it.
+ */
+function split(line) {
+  const out = [''];
+  const add = (text) => { const parts = text.split(HIDDEN); out[out.length - 1] += parts[0]; out.push(...parts.slice(1)); };
+  let from = 0;
+  for (const m of line.matchAll(EMOJI_TAGS)) {
+    add(line.slice(from, m.index));
+    out[out.length - 1] += m[0];
+    from = m.index + m[0].length;
+  }
+  add(line.slice(from));
+  return out;
+}
+
 /** The mark that stands for a hidden character: its code point, "⟨U+202E⟩", drawn unlike the text around it. */
 const mark = (c) => html`<span class="bidi" title=${t('mark.tip')}>⟨${codePoint(c)}⟩</span>`;
 /** One line, with each hidden character in it as its mark. */
-const marking = (line) => line.split(HIDDEN).map((piece, i) => (i % 2 ? mark(piece) : piece));
+const marking = (line) => split(line).map((piece, i) => (i % 2 ? mark(piece) : piece));
 
 /**
  * The hidden characters a text holds — those legible() and marked() show as marks —, each once, as its code point
@@ -30,13 +52,13 @@ const marking = (line) => line.split(HIDDEN).map((piece, i) => (i % 2 ? mark(pie
 export function hiddenIn(text) {
   const seen = new Set();
   const lines = String(text ?? '').split(LINES).filter((_, i) => i % 2 === 0);     // a CRLF is a line break, as legible() reads it
-  for (const line of lines) for (const c of line.split(HIDDEN).filter((_, i) => i % 2)) seen.add(codePoint(c));
+  for (const line of lines) for (const c of split(line).filter((_, i) => i % 2)) seen.add(codePoint(c));
   return [...seen];
 }
 
 /** Command text for an attribute (a tooltip): each hidden character written as its code point, "⟨U+202E⟩". Line breaks stay. */
 export function legibleText(text) {
-  return String(text ?? '').split(LINES).map((line, i) => (i % 2 ? line : line.split(HIDDEN).map((piece, k) => (k % 2 ? `⟨${codePoint(piece)}⟩` : piece)).join(''))).join('');
+  return String(text ?? '').split(LINES).map((line, i) => (i % 2 ? line : split(line).map((piece, k) => (k % 2 ? `⟨${codePoint(piece)}⟩` : piece)).join(''))).join('');
 }
 
 /**
