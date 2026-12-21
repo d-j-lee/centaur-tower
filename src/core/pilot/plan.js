@@ -15,6 +15,9 @@ export const PLAN_BUCKETS = Object.freeze(['done', 'working', 'waiting']);
 /** The reasons of an idle session that is done when its evidence is verified: the human reviewed it, or it ran headless
  * to its end. */
 export const DONE_IDLE = Object.freeze(['reviewed', 'headless_done']);
+/** The reasons of a session whose turn is the human's that is done when its evidence is verified: its turn ended as a
+ * turn ends. One interrupted, stopped by a usage limit, left after a limit lifted or ended by an API error is not. */
+export const DONE_TURN = Object.freeze(['turn_done']);
 
 /**
  * Where a row goes in its account's skeleton.
@@ -23,7 +26,8 @@ export const DONE_IDLE = Object.freeze(['reviewed', 'headless_done']);
  */
 function bucketOf(row) {
   const state = row.status?.state;
-  if (row.evidence === 'verified' && (state === 'your_turn' || (state === 'idle' && DONE_IDLE.includes(row.status.reason)))) return 'done';
+  const reason = row.status?.reason;
+  if (row.evidence === 'verified' && ((state === 'your_turn' && DONE_TURN.includes(reason)) || (state === 'idle' && DONE_IDLE.includes(reason)))) return 'done';
   if (state === 'working') return 'working';
   if (state === 'needs_you' || state === 'your_turn') return 'waiting';
   if (state === 'idle') return 'resting';
@@ -32,10 +36,11 @@ function bucketOf(row) {
 
 /**
  * The skeleton of every account that has a row, keyed by the account's id in the order its first row comes; inside an
- * account each column keeps the rows' order. Done: verified evidence on a session whose turn is the human's, or that
- * rests reviewed or after a headless run to its end — a verified session parked long at rest is only counted resting.
- * Waiting: a session that needs the human (`why: 'needs_you'`) or whose turn is the human's without a mark
- * (`why: 'your_turn'`), each with its status's reason. Any other idle session is counted resting.
+ * account each column keeps the rows' order. Done: verified evidence on a session whose turn is the human's because it
+ * ended (DONE_TURN), or that rests reviewed or after a headless run to its end — a verified session parked long at rest
+ * is only counted resting. Waiting: a session that needs the human (`why: 'needs_you'`) or whose turn is the human's
+ * without a mark or for another reason (`why: 'your_turn'`), each with its status's reason. Any other idle session is
+ * counted resting.
  * @param {object[]} rows the overview's rows
  * @param {{now:number}} o now: when the skeleton is made — the caller's clock
  * @returns {Record<string, {at:number, done:{id:string, label:string, mark:{kind:'verified'}, unread:boolean}[],

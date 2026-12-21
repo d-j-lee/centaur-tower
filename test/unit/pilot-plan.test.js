@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fake, load, tmpDir, T0 } from '../helpers.js';
 import { inferStatus, TIMING } from '../../src/core/status.js';
 import { evidenceFor } from '../../src/core/evidence.js';
-import { PLAN_BUCKETS, DONE_IDLE, planOf, planCounts } from '../../src/core/pilot/plan.js';
+import { PLAN_BUCKETS, DONE_IDLE, DONE_TURN, planOf, planCounts } from '../../src/core/pilot/plan.js';
 import { standing } from '../../src/core/pilot/status.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
@@ -75,6 +75,27 @@ test('plan: verified evidence alone is not done — a verified session that asks
   const p = planOf([asks, works, headless], { now: T0 }).p1;
   assert.deepEqual([p.done.map((d) => d.id), p.working.map((w) => w.id), p.waiting.map((w) => [w.id, w.why, w.reason])],
     [['h1'], [works.id], [[asks.id, 'needs_you', 'question']]]);
+});
+
+test('plan: a turn the human holds is done only where it ended as a turn ends — interrupted, stopped by a usage limit, a limit lifted with nobody continuing, an API error: each waits, why your_turn, with its reason, verified or not', () => {
+  assert.deepEqual([...DONE_TURN], ['turn_done']);
+  const row = (reason) => ({ id: reason, label: reason, partition: 'p1', status: { state: 'your_turn', reason, since: T0 }, evidence: 'verified', unread: false });
+  const reasons = ['turn_done', 'interrupted', 'rate_limited', 'limit_lifted', 'turn_failed'];
+  const p = planOf(reasons.map(row), { now: T0 }).p1;
+  assert.deepEqual(p.done.map((d) => d.id), ['turn_done']);
+  assert.deepEqual(p.waiting, reasons.slice(1).map((reason) => ({ id: reason, label: reason, why: 'your_turn', reason })));
+});
+
+test('plan: a session that passed its check, said it would go on and was stopped by a usage limit, and one whose turn ended in an API error, are waiting, not done', () => {
+  const checked = (f) => edit(f.prompt('결제 모듈 고쳐줘')).tool('Bash', { command: 'npm test' }, { text: 'ok' });
+  const limited = checked(fake()).say('이제 나머지 절반을 고칩니다').rateLimited();
+  const failed = checked(fake()).say('이어서');
+  failed.raw({ type: 'assistant', uuid: failed.uid(), timestamp: new Date(failed.clock += 1000).toISOString(), isApiErrorMessage: true,
+    message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'API Error: 500 Internal server error' }] } });
+  const rows = [rowOf(limited), rowOf(failed)];
+  assert.deepEqual(rows.map((r) => [r.status.state, r.status.reason, r.evidence]), [['your_turn', 'rate_limited', 'verified'], ['your_turn', 'turn_failed', 'verified']]);
+  const p = planOf(rows, { now: T0 }).p1;
+  assert.deepEqual([p.done, p.waiting.map((w) => [w.why, w.reason])], [[], [['your_turn', 'rate_limited'], ['your_turn', 'turn_failed']]]);
 });
 
 test('plan: each account its own; a row in no account is in none; an empty fleet gives no account', () => {
