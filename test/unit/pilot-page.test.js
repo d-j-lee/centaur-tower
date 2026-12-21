@@ -19,7 +19,7 @@ globalThis.localStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), 
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
-const { chipChanged, SETTLE_MS, partRow, sheetPlan, whyKey, journalKey, refilled } = await import('../../web/js/pilot.js');
+const { chipChanged, SETTLE_MS, CHIP_WORD_PX, partRow, sheetPlan, whyKey, journalKey, refilled } = await import('../../web/js/pilot.js');
 const { decisionRows, decisionLine, newestOnto, olderOnto } = await import('../../web/js/timeline.js');
 
 test('chipChanged: a level, who set it, why or when, in any account, is a change; the same status read again is not; the first status is not', () => {
@@ -29,6 +29,10 @@ test('chipChanged: a level, who set it, why or when, in any account, is a change
   assert.equal(chipChanged(s, { ...s, parts: [{ ...s.parts[0], by: 'human', why: 'off', at: 2 }] }), true);
   assert.equal(chipChanged(s, { enabled: false, levels: [], parts: [] }), true);
   assert.equal(SETTLE_MS, 800);
+});
+
+test('CHIP_WORD_PX: the chip draws its level\'s name only on windows of 1920 px or wider, where the head has room to spare for it', () => {
+  assert.ok(Number.isInteger(CHIP_WORD_PX) && CHIP_WORD_PX >= 1920, String(CHIP_WORD_PX));
 });
 
 test('chipChanged: the time the status was read is no change, nor is what a row says beside the gauge; another account, one more or one fewer is', () => {

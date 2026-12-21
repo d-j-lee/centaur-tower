@@ -25,7 +25,7 @@ import { freshNeeds, notify, notifyState, presenceOf } from './notify.js';
 import { showFavicon } from './favicon.js';
 import { FACES_KEY, ViewMenu, facesOnFrom, keepSameComputer, sameComputerKept } from './view.js';
 import { systemOf } from './deeplink.js';
-import { DeclareSheet, PilotChip, refilled } from './pilot.js';
+import { CHIP_WORD_PX, DeclareSheet, PilotChip, refilled } from './pilot.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const KEPT_DECKS = 8;
@@ -159,6 +159,7 @@ function App() {
   const [lang, setLangState] = useState(getLang());
   const [stamp, setStamp] = useState(0);
   const [width, setWidth] = useState(() => widthOf(window.innerWidth));
+  const [chipWord, setChipWord] = useState(() => window.innerWidth >= CHIP_WORD_PX);   // the autopilot chip draws its level's name (pilot.js)
   const [railOpen, setRailOpen] = useState(() => railPref(widthOf(window.innerWidth)));
   const [drawer, setDrawer] = useState(false);           // the rail as a drawer, on a window too narrow to dock it
   const [railShut, setRailShut] = useState(null);        // the deck whose docked rail Esc put away: for this view only, never stored
@@ -297,6 +298,7 @@ function App() {
     const onResize = () => {
       const w = widthOf(window.innerWidth);
       setWidth((was) => { if (was !== w) { setRailOpen(railPref(w)); setDrawer(false); } return w; });
+      setChipWord(window.innerWidth >= CHIP_WORD_PX);
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
@@ -593,7 +595,7 @@ function App() {
   return html`<div class=${cx('app', `w-${width}`)} key=${lang}>
     <header class=${cx('top', bandRow && 'has-band-row', pilot && 'has-ap')}>
       <a class="brand" href="#/">Centaur <span>Tower</span></a>
-      ${pilot && html`<${PilotChip} status=${pilot} wide=${width === 'xl'} offline=${offline} onOff=${switchOff}
+      ${pilot && html`<${PilotChip} status=${pilot} wide=${chipWord} offline=${offline} onOff=${switchOff}
         onDeclare=${(part) => setDeclaring({ part, confirming: false })} onConfirm=${(part) => setDeclaring({ part, confirming: true })} />`}
       <div class="tally">${STATES.map((st) => tally(st, sessions.filter((s) => s.status.state === st).length, width))}</div>
       ${band.length > 0 && html`<span class=${cx('account-band', warnAt >= 0 && 'is-kept')} title=${band.map((p) => p[1]).join('')}>${warnAt >= 0 && html`<${Pieces} cls="band-kept" pieces=${band.slice(0, warnAt + 1)} />`}${bandRest.map((g, i) => html`<${Pieces} key=${i} cls="band-group" pieces=${g} />`)}</span>`}

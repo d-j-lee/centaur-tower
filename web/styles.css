@@ -862,12 +862,12 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
    it to. A change is boxed for ten seconds, with no movement. The popover stands where the view's does, under its
    button, and keeps inside the window. */
 .ap { position: relative; margin-left: calc(6px - var(--top-gap)); margin-right: calc(10px - var(--top-gap)); }
-/* Below the widest windows the chip takes the room of the brand's second word, which is then read out and not drawn:
-   "Tower" frees more than the chip costs (about 50 px for about 36), and both are set in the page's own face (B612: its
-   Latin letters and digits), so the head neither grows a row nor costs the account's band a group for the chip, whatever
-   face the system draws Hangul in (D80). On the widest windows the brand stays whole and the band gives way, as for any
-   item of the head. With the policy off the brand is as ever. */
-.app:not(.w-xl) .top.has-ap .brand span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* While the chip is there it takes the room of the brand's second word, at every width: "Tower" is read out and not
+   drawn. It frees about 51 px, more than the chip costs (about 36; 44 at 560 px and below) — the chip's level word is
+   drawn only where the head has room to spare for it (pilot.js CHIP_WORD_PX) —, and the word and the chip are set in the
+   page's own face (B612: its Latin letters and digits), so the head grows no row and the account's band loses no group
+   for the chip, whatever face the system draws Hangul in (D80). With the policy off the brand is as ever. */
+.top.has-ap .brand span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .ap-chip { border: 1px solid transparent; background: none; padding: 1px 4px; border-radius: 3px; cursor: pointer; color: var(--pencil); font-size: 13px; line-height: 20px; white-space: nowrap; transition: none; }
 .ap-chip:hover, .ap-chip[aria-expanded="true"] { color: var(--ink); }
 .ap-chip.is-yellow { color: var(--hold-ink); }

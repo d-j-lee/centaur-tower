@@ -1,6 +1,7 @@
 // End-to-end, the page's autopilot (web/js/pilot.js), drawn only for a person who turned pilot.enabled on: the chip right
-// after the brand — its words from pilotWords (D46), its room the brand's second word below 1600 px, so the head grows
-// no row, the queue is no lower and the account's band loses no group (D80) —, its popover (the view's kind, D97: not modal, it holds the keyboard while open) with
+// after the brand — its words from pilotWords (D46), its level's name drawn only where the head has room to spare, its
+// room the brand's second word, so the head grows no row, the queue moves only with the head and the account's band
+// loses no group (D80) —, its popover (the view's kind, D97: not modal, it holds the keyboard while open) with
 // the one-press off and a row for each account, the account sheet where "personal" waits 0.8 s (D19), the confirmation
 // of a declaration read from disk, a journal whose chain broke, said in its account's row, and the timeline's
 // [활동 | 결정] with the people's decisions of an account's journal (D113). With the policy off the head is as it is with
@@ -22,6 +23,8 @@ import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser, passOn } from './browser.js';
 
+/** The width from which the chip draws its level's name: web/js/pilot.js CHIP_WORD_PX, read from the module's source. */
+const WORD_PX = Number(/export const CHIP_WORD_PX = (\d+);/.exec(fs.readFileSync(new URL('../../web/js/pilot.js', import.meta.url), 'utf8'))?.[1]);
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
 const HOUR = 3600_000;
 const WIN = process.platform === 'win32';
@@ -93,6 +96,8 @@ const widthClass = (px) => (px >= 1600 ? 'w-xl' : px >= 1200 ? 'w-l' : px > 980 
 async function resize(page, width, height) {
   await page.setViewportSize({ width, height });
   await page.waitForFunction((cls) => document.querySelector('.app')?.classList.contains(cls), widthClass(width));
+  // A change within one width class (the chip's level name at its own width) is drawn on the frames after the resize.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 }
 
 /**
@@ -119,14 +124,14 @@ const head = (page) => page.evaluate(() => {
   }).map((el) => el.className) : [];
   const queue = box(document.querySelector('.queue .queue-item'));
   const dock = box(document.querySelector('.shell > .dock'))?.height ?? 0;
-  // The brand's second word: drawn, or read out and not drawn (its box a pixel), and what a screen reader reads.
+  // The brand's second word: drawn, or not drawn (its box a pixel). What is read out is asked of the accessibility tree.
   const word = box(top.querySelector('.brand span'));
   return {
     height: Math.round(top.getBoundingClientRect().height * 10) / 10,
     items: top.children.length,
-    brand: { width: Math.round(brand.width * 10) / 10, word: word.width > 1, read: top.querySelector('.brand').textContent },
+    brand: { width: Math.round(brand.width * 10) / 10, word: word.width > 1 },
     oneRow: Math.abs(centre(brand) - centre(tools)) < 6 && (!tally || Math.abs(centre(tally) - centre(tools)) < 6) && (!chip || Math.abs(centre(chip) - centre(brand)) < 6),
-    chip: chip ? { text: chipEl.textContent, gap: Math.round((chip.left - brand.right) * 10) / 10, next: top.querySelector('.brand').nextElementSibling?.contains(chipEl) === true, between } : null,
+    chip: chip ? { text: [...chipEl.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(''), title: chipEl.title, gap: Math.round((chip.left - brand.right) * 10) / 10, next: top.querySelector('.brand').nextElementSibling?.contains(chipEl) === true, between } : null,
     queue: queue ? Math.round((queue.top + window.scrollY - dock) * 10) / 10 : null,
     wide: document.documentElement.scrollWidth, W: innerWidth,
   };
@@ -178,26 +183,35 @@ test('policy off: the head draws no autopilot chip, and is as it is with no poli
   assert.deepEqual(seen.problems, []);
 });
 
-test('policy on: the chip says AP 0 끔 from 1600 px and AP 0 below, right after the brand, at 390, 560, 980, 1200, 1280×601, 1366×633, 1536×737 and 1920 — below 1600 the brand\'s second word gives it its room, read out and not drawn; the head stays one line and grows no row, and the queue\'s first row is no lower than with the policy off (within 2 px); at 1280 and 1366 the account band keeps its groups (D80)', { timeout: 180_000 }, async (t) => {
+test('policy on: the chip, right after the brand, says AP 0 — its level\'s name read out and in its title — and AP 0 끔 only from the width the page gives that name, at 390, 560, 980, 1200, 1280×601, 1366×633, 1536×737, 1600×900, 1920 and either side of that width; the brand\'s second word gives it its room at every width, read out and not drawn; the head stays one line and grows no row, the queue moves only with the head, and the account band keeps its groups at 1280, 1366, 1600 and that width — with a stop that lifts on another day too — in Korean and English (D80)', { timeout: 300_000 }, async (t) => {
   const app = await start(t);
-  const sizes = [[390, 800], [560, 800], [980, 800], [1200, 800], [1280, 601], [1366, 633], [1536, 737], [1600, 900], [1920, 1080]];
+  const sizes = [[390, 800], [560, 800], [980, 800], [1200, 800], [1280, 601], [1366, 633], [1536, 737], [1600, 900], [1920, 1080], [WORD_PX - 1, 1260], [WORD_PX, 1260]];
   const { page, seen } = await open(t, app);
   const off = {};
   for (const [w, h] of sizes) { await resize(page, w, h); off[w] = await head(page); }
-  // The account's band at 1280 and 1366, beside the chip as without it: a band with a stop and known limits (its own row
-  // below 1600 px), and one with known limits only (inline, dropping whole groups where the head has no room).
+  // The account's band beside the chip as without it: a stop that lifts today, one that lifts tomorrow (a seven-day
+  // stop, and a five-hour stop past midnight: the longest bands), and known limits only (inline, dropping whole groups
+  // where the head has no room). Below 1600 px a band that warns takes a row of its own.
   const now = Date.now();
-  const stopped = { stopped: { type: 'five_hour', resetsAt: now + 2 * HOUR, sessionId: DEMO(1), observedAt: now - 60_000 },
-    intake: { fiveHourPct: 92, fiveHourResetsAt: now + 2 * HOUR, sevenDayPct: 40, sevenDayResetsAt: now + 50 * HOUR, at: now - 30_000 } };
-  const quiet = { stopped: null, intake: { fiveHourPct: 34, fiveHourResetsAt: now + 83 * 60_000, sevenDayPct: 12, sevenDayResetsAt: now + 3 * 86400_000, at: now } };
+  const lifts = new Date(new Date(now).setHours(24, 40, 0, 0)).getTime();
+  const accounts = {
+    stopped: { stopped: { type: 'five_hour', resetsAt: now + 2 * HOUR, sessionId: DEMO(1), observedAt: now - 60_000 },
+      intake: { fiveHourPct: 92, fiveHourResetsAt: now + 2 * HOUR, sevenDayPct: 40, sevenDayResetsAt: now + 50 * HOUR, at: now - 30_000 } },
+    week: { stopped: { type: 'seven_day', resetsAt: now + 30 * HOUR, sessionId: DEMO(1), observedAt: now - 60_000 },
+      intake: { fiveHourPct: 20, fiveHourResetsAt: now + 2 * HOUR, sevenDayPct: 100, sevenDayResetsAt: now + 30 * HOUR, at: now - 30_000 } },
+    midnight: { stopped: { type: 'five_hour', resetsAt: lifts, sessionId: DEMO(1), observedAt: now - 60_000 },
+      intake: { fiveHourPct: 100, fiveHourResetsAt: lifts, sevenDayPct: 40, sevenDayResetsAt: now + 50 * HOUR, at: now - 30_000 } },
+    known: { stopped: null, intake: { fiveHourPct: 34, fiveHourResetsAt: now + 83 * 60_000, sevenDayPct: 12, sevenDayResetsAt: now + 3 * 86400_000, at: now } },
+  };
+  const bandSizes = [[1280, 601], [1366, 633], [1600, 900], [WORD_PX, 1260]];
   const bands = [];
   for (const locale of ['ko-KR', 'en-US']) {
-    for (const [what, account] of [['stopped', stopped], ['known', quiet]]) {
+    for (const [what, account] of Object.entries(accounts)) {
       const b = await open(t, app, { width: 1280, height: 601, locale, account });
       await b.page.waitForSelector('.top .account-band');
-      const groups = {};
-      for (const [w, h] of [[1280, 601], [1366, 633]]) { await resize(b.page, w, h); groups[w] = await bandGroups(b.page); }
-      bands.push({ ...b, what: `${locale} ${what}`, groups });
+      const was = {};
+      for (const [w, h] of bandSizes) { await resize(b.page, w, h); was[w] = { groups: await bandGroups(b.page), head: await head(b.page) }; }
+      bands.push({ ...b, what: `${locale} ${what}`, was });
     }
   }
 
@@ -205,30 +219,40 @@ test('policy on: the chip says AP 0 끔 from 1600 px and AP 0 below, right after
   await reload(page, seen);
   await page.waitForSelector('.top .ap-chip');
   const wrong = [];
+  /** What the policy may change in the head at this width: nothing but one more item, never a row more, and the queue only as far as the head moved. */
+  const sameHead = (on, was, at) => {
+    if (on.items !== was.items + 1) wrong.push(`one item more, the chip: ${at}`);
+    if (on.height > was.height + 1) wrong.push(`no row more: ${at}`);
+    if (on.queue === null || was.queue === null || Math.abs((on.queue - was.queue) - (on.height - was.height)) > 2) wrong.push(`the queue moves only with the head: ${at}`);
+    if (on.wide > on.W) wrong.push(`no sideways scroll: ${at}`);
+  };
+  const names = (p) => Promise.all([p.locator('.top').getByRole('link', { name: 'Centaur Tower', exact: true }).count(), p.locator('.top').getByRole('button', { name: 'AP 0 끔', exact: true }).count()]);
   for (const [w, h] of sizes) {
     await resize(page, w, h);
     const on = await head(page);
-    const at = `${w}×${h}: ${JSON.stringify({ on, off: { height: off[w].height, queue: off[w].queue } })}`;
+    const at = `${w}×${h}: ${JSON.stringify({ on, off: { height: off[w].height, items: off[w].items, queue: off[w].queue } })}`;
     if (!on.chip) { wrong.push(`a chip: ${at}`); continue; }
-    if (on.chip.text !== (w >= 1600 ? 'AP 0 끔' : 'AP 0')) wrong.push(`its words: ${at}`);
+    if (on.chip.text !== (w >= WORD_PX ? 'AP 0 끔' : 'AP 0')) wrong.push(`its words: ${at}`);
+    if (!on.chip.title.startsWith('AP 0 끔 · ')) wrong.push(`its level's name in its title: ${at}`);
     if (!on.chip.next || on.chip.between.length || on.chip.gap < 0) wrong.push(`right after the brand: ${at}`);
-    if (on.brand.word !== (w >= 1600) || on.brand.read !== 'Centaur Tower') wrong.push(`the brand whole from 1600 px, its second word read out and not drawn below: ${at}`);
+    // Read out whole, both: the brand as "Centaur Tower" with its second word not drawn, the chip with its level's name.
+    if (on.brand.word || JSON.stringify(await names(page)) !== '[1,1]') wrong.push(`the brand's second word read out and not drawn, the chip's level read out: ${at} ${JSON.stringify(await names(page))}`);
     // One line where the head is one line (from 981 px, beside the tally); narrower, where the head is two rows by design,
     // the chip adds none. The brand's second word frees more than the chip takes, in the same row and the page's own face,
-    // so with the policy on the head is never higher and the queue never lower — it can have a little more room, which
-    // is no row more (D80).
-    if ((w > 980 && !on.oneRow) || on.height > off[w].height + 1) wrong.push(`the head on one line, no row more: ${at}`);
-    if (on.wide > on.W) wrong.push(`no sideways scroll: ${at}`);
-    if (on.queue === null || off[w].queue === null || on.queue > off[w].queue + 2) wrong.push(`the queue's first row no lower than it was: ${at}`);
+    // so with the policy on the head is never higher — it can have a little more room, which is no row more (D80).
+    if (w > 980 && !on.oneRow) wrong.push(`the head on one line: ${at}`);
+    sameHead(on, off[w], at);
   }
   for (const b of bands) {
     await reload(b.page, b.seen);
     await b.page.waitForSelector('.top .ap-chip');
-    for (const [w, h] of [[1280, 601], [1366, 633]]) {
+    for (const [w, h] of bandSizes) {
       await resize(b.page, w, h);
       // Every group the band showed with the policy off is still shown (groups go whole from the right: the same first ones).
       const shown = await bandGroups(b.page);
-      if (b.groups[w].some((g, i) => shown[i] !== g)) wrong.push(`the band keeps the groups it had with the policy off, ${b.what} ${w}: ${JSON.stringify({ shown, was: b.groups[w] })}`);
+      const at = `${b.what} ${w}: ${JSON.stringify({ shown, was: b.was[w].groups })}`;
+      if (b.was[w].groups.some((g, i) => shown[i] !== g)) wrong.push(`the band keeps the groups it had with the policy off, ${at}`);
+      sameHead(await head(b.page), b.was[w].head, `${at} ${JSON.stringify({ height: b.was[w].head.height })}`);
     }
     assert.deepEqual(b.seen.problems, [], b.what);
   }

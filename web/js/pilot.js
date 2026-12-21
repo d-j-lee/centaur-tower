@@ -19,6 +19,15 @@ import { useModal } from './modal.js';
 
 /** How long "personal" waits before it can be saved or confirmed: a declaration that widens (D19). */
 export const SETTLE_MS = 800;
+/**
+ * The narrowest window, in px, where the chip draws its level's name after it ("AP 0 끔", "AP 0 Off"). The name costs
+ * 17–24 px, more than the room the brand gives the chip leaves (web/styles.css), so it is drawn only where the head has
+ * room to spare after the longest account band — a stop that lifts on another day, and every limit known — in both
+ * languages and with Hangul drawn 45% wider: measured, 84 px or more from here, under 40 px at 2180, and short of the
+ * whole band at 1920 in English. Narrower, the chip draws "AP 0" and the name is read out and in its title. The page's
+ * threshold alone: pilotWords' `wide` means the same as ever to every surface that asks it.
+ */
+export const CHIP_WORD_PX = 2240;
 /** How long a change of status keeps the chip boxed. */
 const BOXED_MS = 10_000;
 /** The levels, AP 0 … AP 4, in the popover's order; the last is locked in this version (src/core/pilot/gauge.js LOCKED_LEVEL). */
@@ -152,7 +161,8 @@ function PartRow({ part, offline, onDeclare, onConfirm }) {
  * The head's autopilot chip, right after the brand, and its popover. Nothing while the autopilot is off.
  * @param {{status:object|null, wide?:boolean, offline?:boolean, onOff:() => Promise<unknown>, onDeclare:(part:object) => void,
  *   onConfirm:(part:object) => void}} props status: the health's `pilot` (src/core/pilot/status.js pilotStatus) ·
- *   wide: the widest windows, where a single level's name follows it · offline: nothing that writes is offered ·
+ *   wide: a window of CHIP_WORD_PX or wider, where a single level's name is drawn after it; narrower, the name is read
+ *   out and in the chip's title, not drawn · offline: nothing that writes is offered ·
  *   onOff: every account to AP 0, refused with the tower's error · onDeclare, onConfirm: open the account sheet
  */
 export function PilotChip({ status, wide = false, offline = false, onOff, onDeclare, onConfirm }) {
@@ -200,10 +210,13 @@ export function PilotChip({ status, wide = false, offline = false, onOff, onDecl
   // The sheet takes the popover's place; the focus is on the chip as it opens, so that it goes back there as it closes.
   const toSheet = (opens, part) => { btn.current?.focus(); setOpen(false); opens(part); };
   const [style = '', text = ''] = pilotWords(status, { wide })[0] ?? [];
+  // What the widest chip says (a level's name after it), and what of that this one does not draw: read out, and titled.
+  const full = pilotWords(status, { wide: true })[0]?.[1] ?? text;
+  const unsaid = full.startsWith(text) ? full.slice(text.length) : '';
   const now = new Set(Array.isArray(status.levels) ? status.levels : []);
   const parts = Array.isArray(status.parts) ? status.parts : [];
   return html`<div class="ap" ref=${box}>
-    <button ref=${btn} class=${cx('ap-chip', style && `is-${style}`, boxed && 'ap-boxed')} aria-haspopup="dialog" aria-expanded=${open ? 'true' : 'false'} title=${t('ap.chip.tip')} onClick=${toggle}>${text}</button>
+    <button ref=${btn} class=${cx('ap-chip', style && `is-${style}`, boxed && 'ap-boxed')} aria-haspopup="dialog" aria-expanded=${open ? 'true' : 'false'} title=${`${full} · ${t('ap.chip.tip')}`} onClick=${toggle}>${text}${unsaid && html`<span class="sr">${unsaid}</span>`}</button>
     ${open && html`<div class="ap-menu" role="dialog" aria-label=${t('ap.h')}>
       <h2>${t('ap.h')}</h2>
       <ol class="ap-levels">${LEVELS.map((n) => html`<li key=${n} class=${cx('ap-level', now.has(n) && 'is-now')} title=${n === LOCKED ? t('ap.locked') : undefined}>${`${n} ${t(LEVEL_WORD[n])}${n === LOCKED ? ` (${t('ap.locked.short')})` : ''}`}</li>`)}</ol>
