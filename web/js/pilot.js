@@ -22,15 +22,18 @@
 // overview's plan alone. A snapshot draws no card.
 //
 // After a restart a direction read from disk is shown only (D112): under its whole text the card says so, with
-// [방향 다시 켜기], which keeps the rule every confirmation on the page keeps (approvals.js useSettle, D19, D41) and sends
-// the length of the text it was given (confirmBody). Until every such direction is confirmed, the restart banner
-// (RestartBanner, restartWords) says, for each account, which directions came back shown only and whether they match the
-// journal's last confirmed record; its [보고 고치기] opens the account's card. A scope's name and what is said of it are
-// picked by explicit maps, RESTART_SCOPE and RESTART_SAID. Two accounts that would be named the same are told apart by
-// their folders (partLabel). The project's direction a session inherits (inheritOf) is drawn on its deck (web/js/deck.js).
+// [방향 다시 켜기], which keeps the rule every confirmation on the page keeps (approvals.js useSettle, D19, D41) from when
+// every part of the text has been on screen (useSeenWhole), and sends the length of the text it was given (confirmBody);
+// [고치기] on it opens an empty editor, for a text of the person's own. Until every such direction is confirmed, the
+// restart banner (RestartBanner, restartWords) says, for each account, which directions came back shown only and whether
+// they match the journal's last confirmed record; its [보고 고치기] opens the account's card. A scope's name and what is
+// said of it are picked by explicit maps, RESTART_SCOPE and RESTART_SAID. Two accounts that would be named the same are
+// told apart by their folders (partLabel). The names an account or a project goes by are drawn with the marks of their
+// hidden characters (marked), as every person's or session's words on the page are. The project's direction a session
+// inherits (inheritOf) is drawn on its deck (web/js/deck.js).
 import { html, cx, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t } from './i18n.js';
-import { clock, count, explain, marked } from './format.js';
+import { clock, count, explain, legibleText, marked } from './format.js';
 import { pilotWords, LEVEL_WORD, PLAN_WORD, planWords, tokenEstimate, accountLabel, ACCOUNT_KIND } from './words.js';
 import { useModal } from './modal.js';
 import { api, isSnapshot } from './api.js';
@@ -232,7 +235,7 @@ function PartRow({ part, offline, onDeclare, onConfirm }) {
   const journal = journalKey(part);
   return html`<section class="ap-part">
     <div class="ap-part-head">
-      <b class="ap-part-name" translate=${false} title=${part.root}>${part.name ?? part.root}</b>
+      <b class="ap-part-name" translate=${false} title=${typeof part.root === 'string' ? legibleText(part.root) : undefined}>${marked(part.name ?? part.root)}</b>
       <span class="ap-part-level">AP ${part.level}</span>
       <span class="ap-part-kind">${t(row.kind)}</span>
       ${row.note && html`<span class="ap-part-note muted">${t(row.note)}</span>`}
@@ -452,8 +455,10 @@ export function confirmBody(part, scope, key = null) {
   return { partition: part.id, scope, project: scope === 'project' ? key : null, rev: dir.rev, shownLength: dir.text.length };
 }
 
+/** Whether a direction was read from disk and nobody confirmed it yet: it is shown only (D112). */
+const shownOnly = (dir) => dir?.fromDisk === true && dir.confirmed !== true;
 /** Whether an account holds a direction read from disk that nobody confirmed yet: the whole account's or a project's. */
-const holdsShown = (part) => [part?.all, ...projectsIn(part).map((p) => p?.direction)].some((d) => d?.fromDisk === true && d.confirmed !== true);
+const holdsShown = (part) => [part?.all, ...projectsIn(part).map((p) => p?.direction)].some(shownOnly);
 
 /**
  * The accounts the restart banner speaks of: those the tower checked beside the journal as it started (`restart`) that
@@ -514,8 +519,10 @@ export function inheritOf(directions, sessionId) {
 }
 
 /**
- * The restart banner, where the page's alarm banners stand: what restartWords says, a line each, [보고 고치기] — which
- * opens the card of the first account it speaks of — and [닫기]. Null where restartWords says nothing, and in a snapshot.
+ * The restart banner, where the page's alarm banners stand: what restartWords says, a line each — the names in it, an
+ * account's and a project's, with the marks of their hidden characters (marked) —, [보고 고치기] — which opens the card of
+ * the first account it speaks of, the focus going into it — and [닫기]. Null where restartWords says nothing, and in a
+ * snapshot.
  * @param {{partitions:object[], onReview:(id:string) => void, onClose:() => void}} props
  */
 export function RestartBanner({ partitions, onReview, onClose }) {
@@ -524,7 +531,7 @@ export function RestartBanner({ partitions, onReview, onClose }) {
   if (words.length === 0) return null;
   const first = restartParts(partitions)[0];
   return html`<div class="banner ap-restart" role="status">
-    ${words.map((w, i) => html`<span key=${i} class="ap-restart-line">${w}</span>`)}
+    ${words.map((w, i) => html`<span key=${i} class="ap-restart-line">${marked(w)}</span>`)}
     <button class="linkish ap-restart-review" onClick=${() => onReview(first.id)}>${t('ap.restart.review')}</button>
     <button class="linkish" onClick=${onClose}>${t('act.close')}</button>
   </div>`;
@@ -538,9 +545,12 @@ function scopesOf(part) {
 }
 /** Whether a scope of the list is the one `e` names ({scope, key}). */
 const sameScope = (e) => (s) => s.scope === e.scope && s.key === (e.key ?? null);
-/** A scope by its name: "전체", or "프로젝트 <name>". */
+/**
+ * A scope by its name: "전체", or "프로젝트 <name>" — a project's name from the folder its sessions started in, or from
+ * disk: drawn with the marks of its hidden characters (marked), and in an attribute as legibleText writes it.
+ */
 const scopeName = (s) => t(SCOPE_WORD[s.scope], { name: s.name ?? '' });
-/** What a direction is and where it came from: "전체 v1 · 직접 씀 12/21 14:20". */
+/** What a direction is and where it came from: "전체 v1 · 직접 씀 12/21 14:20" (drawn as scopeName is). */
 function metaOf(s) {
   const source = s.dir.source === 'applied' ? t(SOURCE_WORD.applied, { at: clock(s.dir.appliedAt, true) }) : t(SOURCE_WORD.typed);
   return t('ap.dir.meta', { scope: scopeName(s), rev: s.dir.rev, source, at: clock(s.dir.at, true) }).trim();
@@ -566,26 +576,41 @@ function PlanSkeleton({ plan, rows }) {
   </div>`;
 }
 
+/** Where a button is on the page, for useSettle: it moves when what is drawn above it changes, not when the page scrolls. */
+const placeOnPage = (el) => { const r = el.getBoundingClientRect(); return [r.left + window.scrollX, r.top + window.scrollY]; };
+
 /**
  * The editor of one scope's direction: its text — the scope's own draft, kept by account, scope and project while the
  * briefing is away or the project is off the list (useDraft), and never another scope's —, the count of characters,
  * about how many tokens the text is per decision, and [저장], off while the text is blank: no blank direction is ever
- * sent. The save goes through the card's onChanged, which says a refusal back; it is said here in the page's words, and
- * the typed text stays. [취소] and a save drop the draft.
+ * sent. A direction read from disk and not confirmed is not put in the field: its whole text stands above it on the
+ * card, and what is saved is the person's own new text (the same text again is refused, to be confirmed with
+ * [방향 다시 켜기] instead: 409 confirm_first). [저장] keeps the rule every confirmation on the page keeps (approvals.js
+ * useSettle, D19, D41): it waits SETTLE_MS from when it is drawn or moves, from when the page is shown, and from every
+ * drawing that shows the card another text or revision of the scope above it — the direction as the tower holds it now,
+ * read again after a refusal or brought by the tower's news —, and a press begun before then decides nothing. The save
+ * goes through the card's onChanged, which says a refusal back; it is said here in the page's words, and the typed text
+ * stays. [취소] and a save drop the draft.
  */
 function DirectionEditor({ partId, s, rev, offline, typing, onChanged, onClose, onStale }) {
   const field = useRef(null);
-  const seed = s.dir?.text ?? '';
+  const button = useRef(null);
+  const seed = s.dir && !shownOnly(s.dir) ? s.dir.text : '';
   const [text, setText] = useDraft(`ap-dir/${partId}/${s.id}`, seed);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const settle = useSettle(button, { at: placeOnPage });
+  // Another text or revision drawn above it starts the wait again, as it is drawn: before the page is painted or a press is heard.
+  const drawn = `${s.dir?.rev ?? 0}\n${s.dir?.text ?? ''}`;
+  useLayoutEffect(() => { settle.hold(); }, [drawn]);
   // Opened by a press: the cursor goes in the field with the render that draws it.
   useLayoutEffect(() => { if (typing.current) { typing.current = false; field.current?.focus(); } }, []);
   const cancel = () => { setText(seed); onClose(); };
-  // A save names the revision the person saw as the editor opened, or the one shown now after a refusal as stale (`rev`
-  // null). Refused, the text and the keyboard stay here, unless the person has put the focus somewhere else meanwhile.
+  // A save names the revision the person saw as the editor opened, or after a refusal as stale (`rev` null) the one
+  // drawn on the card, which the wait above has kept on screen. Refused, the text and the keyboard stay here, unless the
+  // person has put the focus somewhere else meanwhile.
   const save = async () => {
-    if (busy || offline || !text.trim()) return;
+    if (!settle.take() || busy || offline || !text.trim()) return;
     setBusy(true);
     setError('');
     try {
@@ -602,9 +627,9 @@ function DirectionEditor({ partId, s, rev, offline, typing, onChanged, onClose, 
     onClose();
   };
   return html`<div class="ap-dir-edit">
-    <textarea ref=${field} value=${text} maxlength=${DIRECTION_MAX} aria-label=${`${t('ap.dir.fold')} · ${scopeName(s)}`} onInput=${(e) => setText(e.target.value)}></textarea>
+    <textarea ref=${field} value=${text} maxlength=${DIRECTION_MAX} aria-label=${`${t('ap.dir.fold')} · ${legibleText(scopeName(s))}`} onInput=${(e) => setText(e.target.value)}></textarea>
     <div class="row">
-      <button class="btn is-primary ap-dir-save" disabled=${busy || offline || !text.trim()} onClick=${save}>${t('act.save')}</button>
+      <button ref=${button} class="btn is-primary ap-dir-save" disabled=${busy || offline || !text.trim()} ...${settle.guard(true)} onClick=${save}>${t('act.save')}</button>
       <button class="btn" onClick=${cancel}>${t('act.cancel')}</button>
       <span class="muted field-count">${t('north.count', { n: count(text.length), max: count(DIRECTION_MAX) })}</span>
       <span class="muted ap-dir-tokens">${t('ap.dir.tokens', { n: count(tokenEstimate(text.trim())) })}</span>
@@ -614,39 +639,146 @@ function DirectionEditor({ partId, s, rev, offline, typing, onChanged, onClose, 
   </div>`;
 }
 
-/** Where a button is on the page, for useSettle: it moves when what is drawn above it changes, not when the page scrolls. */
-const placeOnPage = (el) => { const r = el.getBoundingClientRect(); return [r.left + window.scrollX, r.top + window.scrollY]; };
+/**
+ * What of `el` is on screen now, from its top, in px — [from, to] —, and its height; null where none of it is, or the
+ * page is not shown: the window's view, cut by every element around it that clips what overflows it, and below the
+ * gate's band where the band stays over the page as it scrolls (approvals.js ApprovalDock, sticky at the top).
+ * @param {Element} el @returns {[number, number, number]|null}
+ */
+function onScreen(el) {
+  if (document.visibilityState !== 'visible') return null;
+  const r = el.getBoundingClientRect();
+  if (!(r.height > 0)) return null;
+  let top = Math.max(r.top, 0);
+  let bottom = Math.min(r.bottom, document.documentElement.clientHeight);
+  for (let p = el.parentElement; p && top < bottom; p = p.parentElement) {
+    if (getComputedStyle(p).overflowY === 'visible') continue;
+    const b = p.getBoundingClientRect();
+    top = Math.max(top, b.top + p.clientTop);
+    bottom = Math.min(bottom, b.top + p.clientTop + p.clientHeight);
+  }
+  const band = document.querySelector('.dock')?.getBoundingClientRect();
+  if (band && band.top <= top && band.bottom > top) top = band.bottom;
+  return top < bottom ? [top - r.top, bottom - r.top, r.height] : null;
+}
 
 /**
- * Under a direction read from disk and not confirmed — after its whole text, so that reaching it means passing the text —:
- * that it is shown only, and [방향 다시 켜기], which keeps the rule every confirmation on the page keeps (approvals.js
- * useSettle, D19, D41): it waits SETTLE_MS from when it is drawn or moves, and from when the page is shown, a press begun
- * before then decides nothing, and while it waits it says so with aria-disabled, which keeps the keyboard's focus. A
- * change of the text above it starts the wait again from the drawing that shows it. It sends what confirmBody says
- * through the card's onChanged; not offered while an editor on the card is open (`offered`). A refusal is said after the
- * hold, outside its status, in the page's words; done, the button stays off until the directions read again take the
- * hold away.
+ * `spans` — parts of a height, [from, to] as fractions of it, in order and apart — with `span` put in: one part where
+ * they meet or overlap, or are less than `gap` apart.
+ * @param {[number, number][]} spans @param {[number, number]} span @param {number} gap @returns {[number, number][]}
  */
-function DirectionHold({ part, s, offered, offline, onChanged }) {
+export function spansWith(spans, [from, to], gap = 0) {
+  const meets = (s) => s[1] >= from - gap && s[0] <= to + gap;
+  const met = spans.filter(meets);
+  const joined = [Math.min(from, ...met.map((s) => s[0])), Math.max(to, ...met.map((s) => s[1]))];
+  return [...spans.filter((s) => s[1] < from - gap), joined, ...spans.filter((s) => s[0] > to + gap)];
+}
+
+/**
+ * The shares of a text on screen at which the observer looks at it as it comes in and goes out: for what moves it with
+ * no scroll to hear of (a layout above it changed).
+ */
+const CROSSINGS = [0, 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99, 1];
+
+/**
+ * What of each direction's text has been on screen, for as long as the page lives (memory only), by its account and
+ * scope: the text it is of (its key) and the parts of its height. A hold drawn anew — the briefing drawn again, the
+ * page laid out for another width — keeps what was covered of the same text.
+ * @type {Map<string, {key:string, spans:[number, number][], whole:boolean}>}
+ */
+const covered = new Map();
+
+/**
+ * Whether every part of a text has been on screen since it was drawn as it is (`key`, its revision and words): the parts
+ * of it on screen at each moment — looked at as it is drawn, as the page or any element in it scrolls, as the window is
+ * resized, as the page is shown again and as the text crosses the window's edges — put together cover its whole height,
+ * to the pixel. No part counts while the page is hidden or the part is scrolled away (onScreen); a text short enough to
+ * be on screen whole as it is drawn is covered at once. What was covered is kept as parts of the text's height, by `id`
+ * (`covered`), so a resize keeps it for the same text; another text starts from nothing.
+ * @param {() => Element|null} find the text's element @param {string} id its account and scope @param {string} key
+ * @returns {boolean}
+ */
+function useSeenWhole(find, id, key) {
+  const wholeOf = () => { const kept = covered.get(id); return kept?.key === key && kept.whole ? key : null; };
+  const [whole, setWhole] = useState(wholeOf);       // the text that has been on screen whole: its key
+  useLayoutEffect(() => {
+    const kept = covered.get(id)?.key === key ? covered.get(id) : { key, spans: [], whole: false };
+    covered.set(id, kept);
+    let off = () => {};
+    const look = () => {
+      const el = kept.whole ? null : find();
+      const part = el ? onScreen(el) : null;
+      if (!part) return;
+      const [from, to, height] = part;
+      kept.spans = spansWith(kept.spans, [from / height, to / height], 1 / height);
+      if (kept.spans.length > 1 || kept.spans[0][0] > 1 / height || kept.spans[0][1] < 1 - 1 / height) return;
+      kept.whole = true;
+      off();
+      setWhole(key);
+    };
+    look();
+    if (kept.whole) { setWhole(key); return undefined; }
+    const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver(look, { threshold: CROSSINGS }) : null;
+    const el = find();
+    if (el) io?.observe(el);
+    const scroll = { capture: true, passive: true };
+    document.addEventListener('scroll', look, scroll);
+    window.addEventListener('resize', look);
+    document.addEventListener('visibilitychange', look);
+    off = () => { io?.disconnect(); document.removeEventListener('scroll', look, scroll); window.removeEventListener('resize', look); document.removeEventListener('visibilitychange', look); };
+    return () => off();
+  }, [key]);
+  return whole === key;
+}
+
+/**
+ * Under a direction read from disk and not confirmed — after its whole text —: that it is shown only, with the scope's
+ * name for a screen reader, and [방향 다시 켜기], which keeps the rule every confirmation on the page keeps (approvals.js
+ * useSettle, D19, D41) from when every part of the text above it has been on screen (useSeenWhole), not before: the
+ * keyboard reaches the button from [고치기] in one Tab, past a middle never shown, and until then it waits, saying so
+ * with aria-disabled, which keeps the keyboard's focus, and in its description, which names its scope too. From then it
+ * waits SETTLE_MS — and from when it is drawn or moves, and from when the page is shown —, a press begun before then
+ * deciding nothing; a change of the text above it starts it all again from the drawing that shows the new text. It
+ * sends what confirmBody says through the card's onChanged; not offered while an editor on the card is open (`offered`).
+ * A refusal is said after the hold, outside its status, in the page's words; done, the button stays off until the
+ * directions read again take the hold away, the focus that was on it going to the scope's [고치기].
+ */
+function DirectionHold({ part, s, named, offered, offline, onChanged }) {
+  const wrap = useRef(null);
   const button = useRef(null);
   const settle = useSettle(button, { at: placeOnPage });
   // Another text above it starts the wait again, as it is drawn: before the page is painted or a press is heard.
   const seen = `${s.dir.rev}\n${s.dir.text}`;
   useLayoutEffect(() => { settle.hold(); }, [seen]);
+  const whole = useSeenWhole(() => wrap.current?.closest('.ap-dir-scope')?.querySelector('.ap-dir-text') ?? null, `${part.id}/${s.id}`, seen);
+  // The whole text has been on screen: the wait starts from then.
+  useLayoutEffect(() => { if (whole) settle.hold(); }, [whole]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const led = useRef(null);       // confirmed: its button, and the scope whose [고치기] takes the focus from it as the hold goes
+  useLayoutEffect(() => () => {
+    const done = led.current;
+    const at = document.activeElement;
+    if (!done?.scope || (at && at !== document.body && at !== done.button)) return;
+    (done.scope.querySelector('.ap-dir-act') ?? done.scope.closest('.ap-dir')?.querySelector('.ap-dir-line'))?.focus();
+  }, []);
   const body = confirmBody(part, s.scope, s.key);
   const confirm = async () => {
-    if (!settle.take() || !body || busy || offline) return;
+    if (!settle.take() || !whole || !body || busy || offline) return;
     setBusy(true);
     setError('');
     try { await onChanged(() => api.confirmDirection(body)); } catch (e) {
       setBusy(false);
       setError(t('ap.dir.confirmErr', { why: explain(e) }));
+      return;
     }
+    led.current = { button: button.current, scope: wrap.current?.closest('.ap-dir-scope') ?? null };
   };
-  return html`<div class="ap-dir-hold" role="status"><span>${t('ap.dir.shownOnly')}</span>
-      ${offered && html`<button ref=${button} class="btn is-small is-primary ap-dir-confirm" disabled=${busy || offline} ...${settle.guard(body !== null)} onClick=${confirm}>${t('ap.dir.confirm')}</button>`}
+  const unseen = `${named}-whole`;
+  return html`<div class="ap-dir-hold" role="status" ref=${wrap}><span><span class="sr">${marked(scopeName(s))} · </span>${t('ap.dir.shownOnly')}</span>
+      ${offered && html`<button ref=${button} class="btn is-small is-primary ap-dir-confirm" disabled=${busy || offline} aria-describedby=${whole ? named : `${named} ${unseen}`}
+        title=${whole ? undefined : t('ap.dir.readWhole')} ...${settle.guard(body !== null && whole)} onClick=${confirm}>${t('ap.dir.confirm')}</button>`}
+      <span id=${unseen} hidden>${t('ap.dir.readWhole')}</span>
     </div>
     ${error && html`<p class="form-error ap-dir-confirm-err" role="alert">${error}</p>`}`;
 }
@@ -657,24 +789,25 @@ const runWrite = (ask) => (typeof ask === 'function' ? ask() : undefined);
 /**
  * An account's direction card, where the fleet briefing card stands: folded to one line (dirLine), and open the whole
  * account's direction and each project's — what it is, its revision and where it came from, its text whole, and
- * [고치기] or [쓰기] —, then the skeleton (PlanSkeleton). A direction read from disk and not confirmed is said to be
- * shown only. One editor at a time (DirectionEditor), above the skeleton so that nothing it is drawn over moves while it
- * is written in; while it is open the scopes' buttons are not offered, and closed by [저장] or [취소] the focus goes back
- * to the button that opened it — or to the folded line, where that button is gone. A save names the revision the person
- * saw as the editor opened (0 where there was none), so a direction changed meanwhile elsewhere is refused (409 stale),
- * never saved over: the card then shows the direction as it is now, and the next press names its revision. Which scope
- * is open and whether the card is are kept while the briefing is away (useDraft). A direction read from disk and not
- * confirmed has its hold under its text (DirectionHold), whose [방향 다시 켜기] is not offered while an editor is open.
- * Null in a snapshot.
+ * [고치기] or [쓰기], described by what it is for —, then the skeleton (PlanSkeleton). A direction read from disk and
+ * not confirmed is said to be shown only. One editor at a time (DirectionEditor), above the skeleton so that nothing it
+ * is drawn over moves while it is written in; while it is open the scopes' buttons are not offered, and closed by [저장]
+ * or [취소] the focus goes back to the button that opened it — or to the folded line, where that button is gone. A save
+ * names the revision the person saw as the editor opened (0 where there was none), so a direction changed meanwhile
+ * elsewhere is refused (409 stale), never saved over: the card then shows the direction as it is now, and the next press
+ * names the revision drawn. Which scope is open and whether the card is are kept while the briefing is away (useDraft).
+ * A direction read from disk and not confirmed has its hold under its text (DirectionHold), whose [방향 다시 켜기] is
+ * not offered while an editor is open. Names — the account's in the head, a project's in its scope — are drawn with the
+ * marks of their hidden characters. Null in a snapshot.
  * @param {{part:object, plan:object|null, sessions:object[], many?:boolean, label?:string, open?:boolean, offline?:boolean,
  *   onChanged?:(ask?:() => Promise<unknown>) => Promise<unknown>, onOpened?:() => void}} props part: the account of the
  *   directions (GET /api/autopilot/directions) · plan: the overview's plan for it · sessions: the board's rows · many:
  *   there are two accounts or more, and the card names its own · label: what names it (partLabel among the accounts
- *   listed, so that two named the same are told apart) · open: open the card and bring it into sight, once it
- *   turns true · onChanged: runs a write of the directions (`ask`), throwing back its refusal, and has them read again
- *   (main.js directionsDone); with no write, reads them again. None given: the write is run as it is · onOpened: the
- *   card opened for `open`, which the caller then takes back — else every time the briefing is drawn again the card
- *   would open again, however the person left it
+ *   listed, so that two named the same are told apart) · open: open the card, bring it into sight and put the focus on
+ *   its folded line, once it turns true · onChanged: runs a write of the directions (`ask`), throwing back its refusal,
+ *   and has them read again (main.js directionsDone); with no write, reads them again. None given: the write is run as
+ *   it is · onOpened: the card opened for `open`, which the caller then takes back — else every time the briefing is
+ *   drawn again the card would open again, however the person left it
  */
 export function DirectionCard({ part, plan, sessions, many = false, label = partLabel(part), open = false, offline = false, onChanged = runWrite, onOpened = null }) {
   const box = useRef(null);
@@ -688,7 +821,12 @@ export function DirectionCard({ part, plan, sessions, many = false, label = part
   const scopes = scopesOf(part);
   const writing = editing && scopes.some(sameScope(editing)) ? editing : null;
   useEffect(() => { if (open) { bring.current = true; setUnfolded(true); onOpened?.(); } }, [open]);
-  useEffect(() => { if (bring.current && unfolded) { bring.current = false; box.current?.scrollIntoView?.({ block: 'nearest' }); } });
+  useEffect(() => {
+    if (!bring.current || !unfolded) return;
+    bring.current = false;
+    box.current?.scrollIntoView?.({ block: 'nearest' });
+    box.current?.querySelector('.ap-dir-line')?.focus({ preventScroll: true });
+  });
   // Found by its place among the scopes, never by a selector built from a project's key (a path holds any character).
   useLayoutEffect(() => {
     const to = back.current;
@@ -704,17 +842,21 @@ export function DirectionCard({ part, plan, sessions, many = false, label = part
   const close = (s) => { back.current = { scope: s.scope, key: s.key }; setEditing(null); };
   const rows = new Map((Array.isArray(sessions) ? sessions : []).map((s) => [s.id, s]));
   return html`<section class="sheet ap-dir" ref=${box}>
-    <button class="ap-dir-line" aria-expanded=${unfolded ? 'true' : 'false'} title=${line.map((p) => p[1]).join('')} onClick=${() => setUnfolded(!unfolded)}><${Pieces} pieces=${line} /></button>
+    <button class="ap-dir-line" aria-expanded=${unfolded ? 'true' : 'false'} title=${legibleText(line.map((p) => p[1]).join(''))} onClick=${() => setUnfolded(!unfolded)}><${Pieces} pieces=${line} /></button>
     ${unfolded && html`<div class="ap-dir-body">
-      <h2>${t('ap.dir.h')}${many ? ` · ${label}` : ''}</h2>
-      ${scopes.map((s) => html`<div key=${s.id} class="ap-dir-scope" data-scope=${s.scope}>
-        ${s.dir ? html`<span class="ap-dir-meta">${metaOf(s)}</span>` : html`<b>${scopeName(s)}</b>`}
-        ${!writing && html`<button class="linkish ap-dir-act" onClick=${() => edit(s)}>${t(s.dir ? 'act.edit' : 'ap.dir.write')}</button>`}
+      <h2>${t('ap.dir.h')}${many ? [' · ', marked(label)] : null}</h2>
+      ${scopes.map((s, i) => {
+        // What the scope's buttons and its hold are for, by the element that says it: by place, never by a project's key.
+        const named = `ap-dir-${part.id}-${i}`;
+        return html`<div key=${s.id} class="ap-dir-scope" data-scope=${s.scope}>
+        ${s.dir ? html`<span class="ap-dir-meta" id=${named}>${marked(metaOf(s))}</span>` : html`<b id=${named}>${marked(scopeName(s))}</b>`}
+        ${!writing && html`<button class="linkish ap-dir-act" aria-describedby=${named} onClick=${() => edit(s)}>${t(s.dir ? 'act.edit' : 'ap.dir.write')}</button>`}
         ${s.dir ? html`<p class="ap-dir-text" translate=${false}>${marked(s.dir.text)}</p>` : html`<p class="ap-dir-text muted">${t('ap.noDirection')}</p>`}
-        ${s.dir && s.dir.fromDisk === true && s.dir.confirmed !== true && html`<${DirectionHold} part=${part} s=${s} offered=${!writing} offline=${offline} onChanged=${onChanged} />`}
+        ${s.dir && shownOnly(s.dir) && html`<${DirectionHold} part=${part} s=${s} named=${named} offered=${!writing} offline=${offline} onChanged=${onChanged} />`}
         ${writing && sameScope(writing)(s) && html`<${DirectionEditor} key=${s.id} partId=${part.id} s=${s} rev=${writing.rev} offline=${offline} typing=${typing}
           onChanged=${onChanged} onClose=${() => close(s)} onStale=${() => setEditing({ ...writing, rev: null })} />`}
-      </div>`)}
+      </div>`;
+      })}
       <${PlanSkeleton} plan=${plan} rows=${rows} />
     </div>`}
   </section>`;
