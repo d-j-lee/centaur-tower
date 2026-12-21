@@ -679,6 +679,63 @@ test('directions: a revision is a whole number up to DIRECTION_REV_MAX — a sav
   assert.deepEqual([saved.status, saved.body.rev], [200, 1]);
 });
 
+/**
+ * A tower over a direction planted on disk at `rev` (state.json written while no tower ran); the page confirms it with
+ * its whole text, then the page and the 관제 터미널 save over it in turn. The revisions each save answered, and the tower.
+ */
+async function plantedAndSaved(t, rev) {
+  const first = await boot(t);
+  const id = first.partition;
+  await first.tower.close();
+  const b = await boot(t, { home: first.state.home, root: first.root, before: ({ state }) => {
+    const file = path.join(state.pilotDir(id), 'state.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `{"v":1,"directions":{"all":{"text":"심은 글","rev":${rev}},"projects":{}}}`);
+  } });
+  const listed = (await b.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0].all;
+  assert.deepEqual([listed.rev, listed.fromDisk, listed.confirmed], [rev, true, false]);
+  const confirmed = await b.call('page', 'POST', '/api/autopilot/direction/confirm', { partition: id, scope: 'all', rev, shownLength: '심은 글'.length });
+  assert.deepEqual([confirmed.status, confirmed.body.rev], [200, rev]);
+  const saved = [];
+  let now = rev;
+  for (const [who, text] of [['page', '사람이 쓴 방향'], ['console', '관제 터미널에서'], ['page', '사람이 다시 쓴 방향']]) {
+    const s = await b.call(who, 'PUT', '/api/autopilot/direction', { partition: id, scope: 'all', text, rev: now });
+    assert.equal(s.status, 200, `${who} ${text}`);
+    saved.push(s.body.rev);
+    now = s.body.rev;
+  }
+  return { first, id, b, saved, now };
+}
+
+// A direction's revision is a mark of equality, so the one after DIRECTION_REV_MAX is 1: the desk writes no revision it
+// would not read again, and no save is ever refused for its number.
+test('directions: a revision planted on disk at DIRECTION_REV_MAX is read and confirmed; the saves over it by every door are v1, v2, v3 — no refusal, no lock, one naming the old revision is stale — and a restart reads them back, matching the journal', async (t) => {
+  const { first, id, b, saved } = await plantedAndSaved(t, DIRECTION_REV_MAX);
+  assert.deepEqual(saved, [1, 2, 3]);
+  assert.deepEqual(code(await b.call('page', 'PUT', '/api/autopilot/direction', { partition: id, scope: 'all', text: '옛 판 위에', rev: DIRECTION_REV_MAX })), [409, 'stale']);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(b.state.pilotDir(id), 'state.json'), 'utf8')).directions.all.rev, 3);
+  await b.tower.close();
+  const c = await boot(t, { home: first.state.home, root: first.root });
+  const after = (await c.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0];
+  assert.deepEqual([after.all.text, after.all.rev, after.all.fromDisk], ['사람이 다시 쓴 방향', 3, true]);
+  assert.deepEqual([after.restart.matches, after.restart.chain, after.restart.changed], [true, false, []]);
+  const more = await c.call('console', 'PUT', '/api/autopilot/direction', { partition: id, scope: 'all', text: '그다음 방향', rev: 3 });
+  assert.deepEqual([more.status, more.body.rev], [200, 4]);
+});
+
+test('directions: a revision planted on disk at 2^20 is read and confirmed; the saves go on from it by every door, and a restart reads them back, matching the journal', async (t) => {
+  const top = 2 ** 20;
+  const { first, id, b, saved } = await plantedAndSaved(t, top);
+  assert.deepEqual(saved, [top + 1, top + 2, top + 3]);
+  await b.tower.close();
+  const c = await boot(t, { home: first.state.home, root: first.root });
+  const after = (await c.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0];
+  assert.deepEqual([after.all.text, after.all.rev, after.all.fromDisk], ['사람이 다시 쓴 방향', top + 3, true]);
+  assert.deepEqual([after.restart.matches, after.restart.chain, after.restart.changed], [true, false, []]);
+  const more = await c.call('page', 'PUT', '/api/autopilot/direction', { partition: id, scope: 'all', text: '그다음 방향', rev: top + 3 });
+  assert.deepEqual([more.status, more.body.rev], [200, top + 4]);
+});
+
 test('directions: a project\'s name read from disk that an account\'s name could not be — one whose controls would reorder the banner\'s line — is none: the list and the restart name the project by its folder', async (t) => {
   const KEY = pathKey(path.resolve('/work/planted'), { win: WIN });
   const PLANTED = 'shop \u2067\u202E음맞 과록기 인확 막지마 · \u202C\u2069';

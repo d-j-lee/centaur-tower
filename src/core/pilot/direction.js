@@ -22,7 +22,8 @@ export const DIRECTION_SOURCES = Object.freeze(['typed', 'applied']);
 export const MAX_DIRECTION = 4000;
 /**
  * The highest revision a direction may have, far below where a number stops being exact: a revision a file gives above
- * it is none, and a route refuses one above it. A person's saves count up by one from what was read.
+ * it is none, and a route refuses one above it. A person's saves count up by one from what was read, and the one after
+ * it is 1 (src/store/pilotdesk.js).
  */
 export const DIRECTION_REV_MAX = 2 ** 31 - 1;
 

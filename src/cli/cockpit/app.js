@@ -299,7 +299,7 @@ export async function runCockpit(opts = {}) {
   let filterOn = false;
   let hint = null;                // { text, until }
   let menu = null;                // 'copy' while the copy menu waits for its key
-  let editor = null;              // { kind, ed, when, sid, dk, resolve? }; a direction's also { scope, partition, project, name, seen }
+  let editor = null;              // { kind, ed, when, sid, dk, opened, resolve? }; a direction's also { scope, partition, project, name, seen }
   const drafts = new Map();       // `${kind}:${sid}`, a direction's `direction:${scope}:${sid}` → { text, when }
   const directionsSaving = new Set();   // the drafts' keys of the directions whose save is on its way: no second save asked meanwhile
   const history = new Map();      // kind → texts sent, oldest first
@@ -720,14 +720,19 @@ export async function runCockpit(opts = {}) {
     // A resting session's next prompt starts at now (editorWhen, D84): the session as the tower's row says it stands.
     const when = draft?.when ?? editorWhen(kind, target ? rowById.get(target) ?? null : null);
     const ed = createEditor({ prompt: promptOf(kind, when), text: prefill ?? draft?.text ?? '', history: history.get(kind) ?? [], review: { name: 's', ctrl: true } });
-    editor = { kind, ed, when, sid: target, dk, resolve };
+    editor = { kind, ed, when, sid: target, dk, opened: ed.text(), resolve };
     // The directions, read as the north star editor opens while the autopilot is on: what its Tab moves to.
     if (kind === 'northStar' && pilotOn) readDirections();
   }
-  /** What an editor holds stays as its key's draft; a blank one leaves none. */
+  /**
+   * What a person typed in an editor stays as its key's draft; a blank one leaves none. What it holds as it opened
+   * (`opened`) is no draft: a text it was filled with and nobody touched — a direction as it stood then — never comes
+   * back as the person's (D112). A draft it opened with stays, at the delivery time the editor ends on.
+   */
   function keepDraft(e) {
     const text = e.ed.text();
-    if (text.trim()) drafts.set(e.dk, { text, when: e.when }); else drafts.delete(e.dk);
+    if (!text.trim()) drafts.delete(e.dk);
+    else if (text !== e.opened || drafts.get(e.dk)?.text === text) drafts.set(e.dk, { text, when: e.when });
   }
   function closeEditor({ keep = true, value = null } = {}) {
     const e = editor;
@@ -759,15 +764,16 @@ export async function runCockpit(opts = {}) {
     keepDraft(e);
     const dk = `northStar:${e.sid}`;
     const ed = createEditor({ prompt: promptOf('northStar', null), text: drafts.get(dk)?.text ?? '', history: history.get('northStar') ?? [], review: { name: 's', ctrl: true } });
-    editor = { kind: 'northStar', ed, when: null, sid: e.sid, dk, resolve: e.resolve };
+    editor = { kind: 'northStar', ed, when: null, sid: e.sid, dk, opened: ed.text(), resolve: e.resolve };
   }
   /**
    * Tab in the north star editor or a direction's, while the autopilot is on (D34): the next scope — the session's (the
    * north star), its project's direction, its account's whole one — that the directions read list the session under,
    * and back to the session's. What was typed stays as the draft of the scope it was typed in, as closing the editor
-   * keeps it; the next editor starts from its own draft, else from its direction as read (revision 0 and nothing where
-   * there is none yet) — empty for one only shown (read from disk, confirmed by nobody): that text leads only once a
-   * person confirms it with the whole of it on screen, on the page, and a save from here is what the person typed (D112).
+   * keeps it (keepDraft: never the text it opened with, untouched); the next editor starts from its own draft, else
+   * from its direction as read (revision 0 and nothing where there is none yet) — empty for one only shown (read from
+   * disk, confirmed by nobody): that text leads only once a person confirms it with the whole of it on screen, on the
+   * page, and a save from here is what the person typed (D112).
    * It keeps the direction it was made from (`seen`: revision, text, who wrote it, whether it is only shown), which row B
    * shows and a save names. Nothing is sent.
    */
@@ -784,7 +790,7 @@ export async function runCockpit(opts = {}) {
     const text = drafts.get(dk)?.text ?? (target.shown ? '' : target.text);
     const ed = createEditor({ prompt: promptOf('direction', null, { scope, name: target.name }), text, history: history.get('direction') ?? [], review: { name: 's', ctrl: true } });
     editor = { kind: 'direction', scope, partition: target.partition, project: target.project, name: target.name, seen: seenOf(target),
-      sid: e.sid, dk, when: null, ed, resolve: e.resolve };
+      sid: e.sid, dk, when: null, ed, opened: ed.text(), resolve: e.resolve };
   }
   function sendEditor() {
     const e = editor;

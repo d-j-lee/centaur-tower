@@ -23,7 +23,7 @@ import { PilotJournal, utf16Hash } from './pilotjournal.js';
 import { PARTITION_KINDS, DEFAULT_KIND, pathKey, partitionsOf, partitionOfRoot, declarationFacts, declaring } from '../core/partition.js';
 import { LEVELS, OPEN_LEVEL, LOCKED_LEVEL, restartGauge, offGauge, checkGauge, widens, selfLowering } from '../core/pilot/gauge.js';
 import { standing, pilotStatus } from '../core/pilot/status.js';
-import { directionsFrom, restartFacts, directionRecord } from '../core/pilot/direction.js';
+import { DIRECTION_REV_MAX, directionsFrom, restartFacts, directionRecord } from '../core/pilot/direction.js';
 import { POINT_KINDS } from '../core/pilot/triggers.js';
 import { HELD_WHY } from '../core/release.js';
 
@@ -583,10 +583,10 @@ export class PilotDesk {
    * lets a direction read from disk lead, and a save of it would make it a person's without that (D6, D112)), and a
    * save that would make the account's state.json larger than STATE_MAX_BYTES less STATE_RESERVE and larger than it is
    * now (`state_full`: measured on what persist would write, whether or not it writes now) — a refusal changes nothing.
-   * Any other text over a direction read from disk is a person's new direction. It is the scope's next revision and
-   * leads from now on; a project's keeps the name it had where none is given. The account's revision stays — a
-   * direction makes no sheet of its level or declaration stale — and the saves of this run go up by one. What a scope, a
-   * key or a text may be is the route's to check (D31).
+   * Any other text over a direction read from disk is a person's new direction. It is the scope's next revision (1
+   * after DIRECTION_REV_MAX) and leads from now on; a project's keeps the name it had where none is given. The
+   * account's revision stays — a direction makes no sheet of its level or declaration stale — and the saves of this run
+   * go up by one. What a scope, a key or a text may be is the route's to check (D31).
    * @param {string} id
    * @param {{scope:string, key?:string|null, name?:string|null, text:string, rev:number, by?:string|null, source?:'typed'|'applied'}} o
    */
@@ -599,7 +599,10 @@ export class PilotDesk {
       throw new PilotError('confirm_first', `this direction of account ${p.id} was read from disk and is not confirmed: confirm it, its whole text shown, to let it lead as it is`);
     }
     const at = this.clock();
-    const made = { text, rev: now + 1, source, at, by, appliedAt: source === 'applied' ? at : null, confirmed: true, fromDisk: false };
+    // Revisions are marks of equality, so going round after the last keeps them distinct: never one a route or a start
+    // would refuse.
+    const next = now >= DIRECTION_REV_MAX ? 1 : now + 1;
+    const made = { text, rev: next, source, at, by, appliedAt: source === 'applied' ? at : null, confirmed: true, fromDisk: false };
     const dir = scope === 'all' ? made : { ...made, name: name ?? was?.name ?? null };
     const dirs = scope === 'all' ? { all: dir, projects: p.dirs.projects } : { all: p.dirs.all, projects: new Map(p.dirs.projects).set(key, dir) };
     const bytes = bytesOf(stateOf(p, at, dirs));

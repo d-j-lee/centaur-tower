@@ -128,13 +128,15 @@ test('directionRecord: only a person\'s line is a record — a direction line of
   assert.deepEqual(restartFacts({ disk: { all: disk.all, projects: {} }, lines: [{ ...person, actor: { kind: 'session', label: 'x', runtime: null } }] }).changed, [{ scope: 'all', key: null, name: null, lines: null }]);
 });
 
-test('DIRECTION_REV_MAX: a revision a file gives above 2^31 − 1 is no revision — that direction is not read, as one with none; one at it is', () => {
+test('DIRECTION_REV_MAX: a revision a file gives above 2^31 − 1 is no revision — that direction is not read, as one with none; one at it is, and one at 2^20', () => {
   assert.equal(DIRECTION_REV_MAX, 2 ** 31 - 1);
   for (const rev of [DIRECTION_REV_MAX + 1, Number.MAX_SAFE_INTEGER]) {
     assert.deepEqual(directionsFrom({ all: { text: 'x', rev }, projects: { [K]: { text: 'y', rev, name: 'p' } } }), { all: null, projects: {} }, String(rev));
   }
-  const top = directionsFrom({ all: { text: 'x', rev: DIRECTION_REV_MAX }, projects: { [K]: { text: 'y', rev: DIRECTION_REV_MAX, name: 'p' } } });
-  assert.deepEqual([top.all.rev, top.projects[K].rev], [DIRECTION_REV_MAX, DIRECTION_REV_MAX]);
+  for (const rev of [2 ** 20, DIRECTION_REV_MAX]) {
+    const read = directionsFrom({ all: { text: 'x', rev }, projects: { [K]: { text: 'y', rev, name: 'p' } } });
+    assert.deepEqual([read.all.rev, read.projects[K].rev], [rev, rev]);
+  }
 });
 
 test('directionsFrom: a project\'s name is read by the rule an account\'s name is declared by — trimmed, 1 to 40 characters, none that steers a terminal or reorders a line; any other is none, and the restart names the project by its key', () => {
@@ -415,14 +417,69 @@ test('pilotdesk direction: confirm_first comes before state_full — a disk dire
 });
 
 test('pilotdesk direction: a revision on disk past DIRECTION_REV_MAX is not read — the scope reads as empty, a restart has nothing to say of it, and a save there starts at v1', () => {
+  for (const [all, project] of [[Number.MAX_SAFE_INTEGER, DIRECTION_REV_MAX + 1], [DIRECTION_REV_MAX + 1, Number.MAX_SAFE_INTEGER]]) {
+    const a = setup();
+    const file = path.join(a.state.pilotDir(a.id), 'state.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `{"v":1,"directions":{"all":{"text":"큰 판","rev":${all}},"projects":{"${K}":{"text":"큰 판","rev":${project},"name":"p"}}}}`);
+    const { desk } = a.open();
+    assert.deepEqual([desk.directions(a.id), desk.restart(a.id)], [{ all: null, projects: {} }, null], `${all} ${project}`);
+    desk.takeOwnership();
+    assert.equal(desk.setDirection(a.id, { scope: 'all', text: '사람이 쓴 방향', rev: 0, by: 'page' }).rev, 1);
+  }
+});
+
+/**
+ * Directions planted on disk at `rev` for the whole account and a project, confirmed; then `texts` saved over each, in
+ * turn, with the person's direction line the route writes for each save. What the saves gave, and the desk and journals.
+ */
+function plantedAndSaved(rev, texts) {
   const a = setup();
-  const file = path.join(a.state.pilotDir(a.id), 'state.json');
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `{"v":1,"directions":{"all":{"text":"큰 판","rev":${Number.MAX_SAFE_INTEGER}},"projects":{"${K}":{"text":"큰 판","rev":${DIRECTION_REV_MAX + 1},"name":"p"}}}}`);
-  const { desk } = a.open();
-  assert.deepEqual([desk.directions(a.id), desk.restart(a.id)], [{ all: null, projects: {} }, null]);
+  onDisk(a, { all: kept('심은 글', rev), projects: { [K]: kept('심은 프로젝트 글', rev, { name: 'p' }) } });
+  const { desk, journals } = a.open();
   desk.takeOwnership();
-  assert.equal(desk.setDirection(a.id, { scope: 'all', text: '사람이 쓴 방향', rev: 0, by: 'page' }).rev, 1);
+  assert.deepEqual([desk.directions(a.id).all.rev, desk.directions(a.id).all.fromDisk, desk.directions(a.id).projects[K].rev], [rev, true, rev]);
+  desk.confirmDirection(a.id, { scope: 'all', rev, shownLength: '심은 글'.length });
+  desk.confirmDirection(a.id, { scope: 'project', key: K, rev, shownLength: '심은 프로젝트 글'.length });
+  const saved = { all: [], project: [] };
+  let now = { all: rev, project: rev };
+  for (const text of texts) {
+    for (const scope of ['all', 'project']) {
+      const key = scope === 'all' ? null : K;
+      const dir = desk.setDirection(a.id, { scope, key, text, rev: now[scope], by: 'page' });
+      journals.get(a.id).append(directionLine(a.id, { scope, key, rev: dir.rev, text }));
+      saved[scope].push(dir.rev);
+      now[scope] = dir.rev;
+    }
+  }
+  return { a, desk, saved };
+}
+
+// A revision is a mark of equality — a save names the one it was made over — and what a restart says of a direction is
+// by its text. So the revision after the last goes round to 1: it differs from the one before, and no save is refused.
+test('pilotdesk direction: a revision planted on disk at DIRECTION_REV_MAX is read and confirmed; the save after it is v1, then v2 — no refusal, no lock, a save naming the old revision is stale — and a restart reads them back, matching the journal', () => {
+  const { a, desk, saved } = plantedAndSaved(DIRECTION_REV_MAX, ['사람이 쓴 방향', '사람이 다시 쓴 방향']);
+  assert.deepEqual(saved, { all: [1, 2], project: [1, 2] });
+  assert.throws(() => desk.setDirection(a.id, { scope: 'all', text: '옛 판 위에', rev: DIRECTION_REV_MAX, by: 'page' }), refused('stale'));
+  const onFile = a.state.readPilot(a.id, 'state').directions;
+  assert.deepEqual([onFile.all.rev, onFile.projects[K].rev], [2, 2]);
+  const next = a.open().desk;
+  next.takeOwnership();
+  const back = next.directions(a.id);
+  assert.deepEqual([back.all.text, back.all.rev, back.all.fromDisk, back.projects[K].rev], ['사람이 다시 쓴 방향', 2, true, 2]);
+  assert.deepEqual(next.restart(a.id), { all: { rev: 2 }, projects: 1, matches: true, chain: false, changed: [] });
+  assert.equal(next.setDirection(a.id, { scope: 'all', text: '그다음 방향', rev: 2, by: 'page' }).rev, 3);
+});
+
+test('pilotdesk direction: a revision planted on disk at 2^20 is read and confirmed; the saves go on from it, and a restart reads them back, matching the journal', () => {
+  const top = 2 ** 20;
+  const { a, saved } = plantedAndSaved(top, ['사람이 쓴 방향', '사람이 다시 쓴 방향', '또 쓴 방향']);
+  assert.deepEqual(saved, { all: [top + 1, top + 2, top + 3], project: [top + 1, top + 2, top + 3] });
+  const next = a.open().desk;
+  next.takeOwnership();
+  assert.deepEqual([next.directions(a.id).all.rev, next.directions(a.id).projects[K].rev], [top + 3, top + 3]);
+  assert.deepEqual(next.restart(a.id), { all: { rev: top + 3 }, projects: 1, matches: true, chain: false, changed: [] });
+  assert.equal(next.setDirection(a.id, { scope: 'all', text: '그다음 방향', rev: top + 3, by: 'page' }).rev, top + 4);
 });
 
 test('openPilot: each account says whether its directions on disk match the last direction line of its journal, how many lines changed if not, and nothing when it has none', () => {
