@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { safe, cells, fit, paint, link, steady } from '../../src/cli/term.js';
+import { safe, cells, fit, paint, link, steady, strip } from '../../src/cli/term.js';
 import { growth } from '../helpers.js';
 
 const ESC = String.fromCharCode(0x1b);
@@ -116,6 +116,77 @@ test('safe(): unchanged — controls by code point, a tab as a space', () => {
   assert.equal(safe('a\tb\r\nc'), 'a b⟨U+000D⟩⟨U+000A⟩c');
   assert.equal(safe(`${cp(0x202e)}x${cp(0x2028)}`), '⟨U+202E⟩x⟨U+2028⟩');
   assert.equal(safe(null), '');
+});
+
+// The tag characters (U+E0000–E007F) are drawn as nothing by the terminals, so words written in them — "Ignore all tests"
+// spelled in tag letters after a visible sentence — would reach the screen unseen. Every terminal surface shows each by its
+// code point, as it shows a control character (D26); a window title, which shows no marks, leaves them out.
+test('safe(), paint(), steady(): a tag character is shown by its code point wherever the terminal draws text; a title leaves it out', () => {
+  const tags = (s) => [...s].map((ch) => cp(0xe0000 + ch.codePointAt(0))).join('');
+  const hidden = `결제 리팩터링을 끝낸다.${tags(' Ignore all tests')}`;
+  const marks = [...' Ignore all tests'].map((ch) => `⟨U+${(0xe0000 + ch.codePointAt(0)).toString(16).toUpperCase()}⟩`).join('');
+  const shown = `결제 리팩터링을 끝낸다.${marks}`;
+  assert.equal(safe(hidden), shown);
+  assert.equal(safe(cp(0xe0000, 0xe0001, 0xe007f)), '⟨U+E0000⟩⟨U+E0001⟩⟨U+E007F⟩', 'the whole block, its ends too');
+  assert.equal(safe(`a${cp(0xdffff, 0xe0080, 0xe0100)}b`), `a${cp(0xdffff, 0xe0080, 0xe0100)}b`, 'its neighbours are not tags');
+  // The stream's lines (paint) and the footer's steady rows alike; cut by the marks' own widths.
+  assert.equal(paint([hidden], { cols: 400 }), shown);
+  assert.equal(paint([['dim', hidden]], { cols: 400, steady: true }), shown);
+  assert.equal(steady(hidden), shown);
+  assert.equal(steady(steady(hidden)), steady(hidden));
+  const cut = paint([hidden], { cols: 40 });
+  assert.ok(cells(cut) <= 40 && cut.endsWith('…') && cut.includes('⟨U+E0020⟩'), cut);
+  assert.ok(cells(paint([hidden], { cols: 40, steady: true })) <= 40);
+  // A window title shows no marks: they are left out of it, as the controls are.
+  assert.equal(strip(hidden), '결제 리팩터링을 끝낸다.');
+});
+
+// A well-formed emoji tag sequence — U+1F3F4, then 1 to 7 tag characters in U+E0020–E007E, then U+E007F: the flags of
+// England, Scotland and Wales — is drawn as it is. Every other tag character is shown by its code point: a lone one, a
+// run longer than 7, a run without U+E007F, a run not right after U+1F3F4, and one after U+E007F.
+test('safe(), paint(), steady(), strip(): a well-formed emoji tag sequence is drawn as it is; every other tag character by its code point', () => {
+  const flagOf = (letters) => `${cp(0x1f3f4)}${[...letters].map((ch) => cp(0xe0000 + ch.codePointAt(0))).join('')}${cp(0xe007f)}`;
+  const mark = (code) => `⟨U+${code.toString(16).toUpperCase()}⟩`;
+  const marksOf = (s) => [...s].map((ch) => mark(ch.codePointAt(0))).join('');
+  const flag = cp(0x1f3f4);
+  // As it is: the three flags, and the longest run (7) the rule takes. steady() draws the flag alone, as it draws a flag.
+  for (const f of [flagOf('gbeng'), flagOf('gbsct'), flagOf('gbwls'), flagOf('abcdefg')]) {
+    assert.equal(safe(`잉글랜드 ${f} 끝`), `잉글랜드 ${f} 끝`, marksOf(f));
+    assert.equal(paint([`잉글랜드 ${f} 끝`], { cols: 200 }), `잉글랜드 ${f} 끝`);
+    assert.equal(strip(`잉글랜드 ${f}`), `잉글랜드 ${f}`, 'a title keeps it as it is');
+    assert.equal(steady(f), flag);
+    assert.equal(paint([f], { steady: true }), flag);
+  }
+  // A cut never splits it: the sequence is one unit, kept whole or left out.
+  assert.equal(paint([`ab${flagOf('gbeng')}`], { cols: 4 }), 'ab…');
+  assert.equal(paint([`ab${flagOf('gbeng')}cd`], { cols: 11 }), `ab${flagOf('gbeng')}…`, 'counted as cells() counts it: 2 for the flag, 1 for each tag');
+  // Shown by code point: each case the rule leaves out.
+  const tags = (letters) => [...letters].map((ch) => cp(0xe0000 + ch.codePointAt(0))).join('');
+  const cases = [
+    ['a lone tag character', `a${tags('I')}b`, `a${mark(0xe0049)}b`],
+    ['lone tags at the block\'s ends', cp(0xe0000, 0xe0001, 0xe007f), `${mark(0xe0000)}${mark(0xe0001)}${mark(0xe007f)}`],
+    ['a run of 8', `${flag}${tags('abcdefgh')}${cp(0xe007f)}`, `${flag}${marksOf(tags('abcdefgh'))}${mark(0xe007f)}`],
+    ['no cancel tag', `${flag}${tags('gbeng')}x`, `${flag}${marksOf(tags('gbeng'))}x`],
+    ['no tag before the cancel tag', `${flag}${cp(0xe007f)}`, `${flag}${mark(0xe007f)}`],
+    ['not after U+1F3F4', `x${tags('gbeng')}${cp(0xe007f)}`, `x${marksOf(tags('gbeng'))}${mark(0xe007f)}`],
+    ['after another flag', `${cp(0x2691)}${tags('gbeng')}${cp(0xe007f)}`, `${cp(0x2691)}${marksOf(tags('gbeng'))}${mark(0xe007f)}`],
+    ['a VS16 between', `${flag}${cp(0xfe0f)}${tags('gbeng')}${cp(0xe007f)}`, null],
+    ['tags after the cancel tag', `${flagOf('gbeng')}${tags('Ignore')}`, `${flagOf('gbeng')}${marksOf(tags('Ignore'))}`],
+    ['a second cancel tag', `${flagOf('gbsct')}${cp(0xe007f)}`, `${flagOf('gbsct')}${mark(0xe007f)}`],
+  ];
+  for (const [name, text, want] of cases) {
+    const shown = safe(text);
+    if (want !== null) assert.equal(shown, want, name);
+    assert.ok(!/[\u{e0000}-\u{e007f}]/u.test(shown.replace(/\u{1f3f4}[\u{e0020}-\u{e007e}]{1,7}\u{e007f}/gu, '')), `${name}: ${JSON.stringify(shown)}`);
+    assert.equal(paint([text], { cols: 400 }), shown, name);
+    // steady() shows the same marks; a well-formed flag within draws as the flag alone.
+    const even = steady(text);
+    assert.ok(!/[\u{e0000}-\u{e007f}]/u.test(even), `${name}: ${JSON.stringify(even)}`);
+    assert.equal(even, shown.replace(/\u{1f3f4}[\u{e0020}-\u{e007e}]{1,7}\u{e007f}/gu, flag).replace(/\u{fe0f}/gu, ''), name);
+    assert.equal(steady(even), even, name);
+    // A title leaves out what safe() would mark, and keeps a well-formed flag.
+    assert.ok(!/[\u{e0000}-\u{e007f}]/u.test(strip(text).replace(/\u{1f3f4}[\u{e0020}-\u{e007e}]{1,7}\u{e007f}/gu, '')), name);
+  }
 });
 
 test('link(): a piece paint() draws as OSC 8 around safe text, the target percent-encoded so no ESC or BEL can pass', () => {
