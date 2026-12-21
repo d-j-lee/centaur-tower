@@ -2,10 +2,13 @@
 // progress, or waiting on the human. Rows are made from fabricated sessions through the real status and evidence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { fake, load, tmpDir, T0 } from '../helpers.js';
 import { inferStatus, TIMING } from '../../src/core/status.js';
 import { evidenceFor } from '../../src/core/evidence.js';
 import { PLAN_BUCKETS, DONE_IDLE, planOf, planCounts } from '../../src/core/pilot/plan.js';
+import { standing } from '../../src/core/pilot/status.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
@@ -155,4 +158,38 @@ test('index: while the autopilot does not stand, each row still says its account
   const on = index.overview();
   assert.deepEqual([on.sessions.map((r) => r.partition), Object.keys(on.plan), asked - before], [['0a1b2c3d', '0a1b2c3d'], ['0a1b2c3d'], 1]);
   assert.deepEqual(planCounts(on.plan['0a1b2c3d']), { done: 0, working: 1, waiting: 1, resting: 0 });
+});
+
+test('index: an overview hands the desk the policy the index already holds — unchanged, the policy file is not read again', async () => {
+  const root = tmpDir('centaur-claude-');
+  const done = edit(fake().prompt('결제 모듈 고쳐줘')).tool('Bash', { command: 'npm test' }, { text: 'ok' }).end('고쳤습니다');
+  writeTree(root, [done]);
+  const now = () => done.clock + 1000;
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ pilot: { enabled: true } }));
+  const state = new State(home, now);
+  // As the desk answers: by the policy it is handed, else by the one in force, read now.
+  const pilot = { partitionFor: () => '0a1b2c3d', stands: (config) => standing(config === undefined ? state.config() : config) };
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: now, readOnly: true }), now, isAlive: () => true, pilot });
+  await index.scan();
+  index.overview();
+  const read = state.config.bind(state);
+  let reads = 0;
+  state.config = () => { reads += 1; return read(); };
+  const plans = [index.overview(), index.overview()].map((o) => Object.keys(o.plan ?? {}));
+  assert.deepEqual([plans, reads], [[['0a1b2c3d'], ['0a1b2c3d']], 0]);
+});
+
+test('index: a pilot without both partitionFor and stands is no pilot — rows are in no account and the overview has no plan', async () => {
+  const root = tmpDir('centaur-claude-');
+  const done = edit(fake().prompt('결제 모듈 고쳐줘')).tool('Bash', { command: 'npm test' }, { text: 'ok' }).end('고쳤습니다');
+  writeTree(root, [done]);
+  const now = () => done.clock + 1000;
+  const state = new State(tmpDir('centaur-home-'), now);
+  for (const pilot of [{ partitionFor: () => '0a1b2c3d' }, { stands: () => true }, { partitionFor: '0a1b2c3d', stands: () => true }]) {
+    const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: now, readOnly: true }), now, isAlive: () => true, pilot });
+    await index.scan();
+    const o = index.overview();
+    assert.deepEqual([o.sessions[0].partition, 'plan' in o], [null, false], Object.keys(pilot).join());
+  }
 });

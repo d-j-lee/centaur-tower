@@ -423,6 +423,11 @@ export async function runTower(opts = {}) {
     if (typeof desk.nonce !== 'string' || !desk.nonce) desk.nonce = crypto.randomBytes(16).toString('base64url');
     if (opts.demo) stopPulse = startPulse(roots[0], writeDemo(roots[0], desk, state).pulse);
 
+    // The token is never written to disk or printed: a process that can read your files or your scrollback must not
+    // be able to act as you. It lives in the authority, in this process.
+    // A broken decision journal's alarm is reported only while the autopilot is on (D113): turned off, the door's list
+    // leaves it out; turned on again, it is there again. The policy is read only when there is such an alarm to report.
+    const auth = createAuth({ ...(opts.clock ? { clock: opts.clock } : {}), shown: (a) => a.what !== 'journal_chain' || standing(policyOf(state)) });
     // The autopilot's desk and journals (D112, D113), opened once for the run: one journal per account, and what the
     // routes, health and anything else of this run get is this one set — a second writer would fork a journal's chain.
     // Opening reads the current files (and the end of the newest file moved aside) while the autopilot is on, and none
@@ -433,9 +438,10 @@ export async function runTower(opts = {}) {
     // told to read the health again: at once while the autopilot is on, else at the first beat that finds it on (`late`).
     // The policy is read only when there is a break to tell.
     // Opened before the index, which is given the desk: each row says its account, and while the autopilot stands the
-    // overview carries each account's skeleton. raiseBreak reads the door and the tower made below, and is not called
-    // before them: a break found while opening is listed (opened.broken, told once the door is made), and nothing reads
-    // a journal again before the tower is handed them.
+    // overview carries each account's skeleton. The door is made before it, for raiseBreak can be called while opening:
+    // the check reads a journal again for the last records of a declaration and the directions on disk, and a file
+    // something else changed in between is told to onBroken at once. The tower is read with ?.: before it is made, the
+    // alarm is in the door's list, and health says the break.
     const late = [];
     const raiseBreak = (b) => {
       auth.raise({ what: 'journal_chain', ...b });
@@ -449,11 +455,6 @@ export async function runTower(opts = {}) {
     await index.scan();
     stillWanted();
     const authOn = opts.auth !== false;
-    // The token is never written to disk or printed: a process that can read your files or your scrollback must not
-    // be able to act as you. It lives in the authority, in this process.
-    // A broken decision journal's alarm is reported only while the autopilot is on (D113): turned off, the door's list
-    // leaves it out; turned on again, it is there again. The policy is read only when there is such an alarm to report.
-    const auth = createAuth({ ...(opts.clock ? { clock: opts.clock } : {}), shown: (a) => a.what !== 'journal_chain' || standing(policyOf(state)) });
     // Requests are answered only under a name the tower knows itself by (the defence against DNS
     // rebinding). On "every address" those are this machine's addresses; a name a tunnel or a proxy
     // adds has to be given.

@@ -33,6 +33,8 @@ const noMemos = ({ memos: _memos, ...rest }) => rest;
  */
 export async function buildSnapshot(index, opts = {}) {
   const overview = index.overview();
+  // No autopilot skeleton: the tower's own index carries one while the autopilot stands; a snapshot carries none.
+  delete overview.plan;
   overview.sessions = overview.sessions.map(noMemos);
   if (opts.sessionId) {
     overview.sessions = overview.sessions.filter((s) => s.id === opts.sessionId);

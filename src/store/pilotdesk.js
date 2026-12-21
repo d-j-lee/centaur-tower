@@ -400,8 +400,12 @@ export class PilotDesk {
     return id;
   }
 
-  /** Whether the autopilot stands by the policy in force now, read each time; a policy that cannot be read stands for nothing. */
-  stands() { return standsNow(this); }
+  /**
+   * Whether the autopilot stands: by `config`, the policy the caller read, where one is given; else by the policy in
+   * force now, read each time. A policy that cannot be read stands for nothing.
+   * @param {object|null} [config] @returns {boolean}
+   */
+  stands(config) { return config === undefined ? standsNow(this) : standing(config); }
 
   /** The pairs of folders whose ids met, the first of that id and a later one: neither is an account. */
   collisions() { return this.pairs.map(([a, b]) => [a, b]); }

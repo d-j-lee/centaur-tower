@@ -223,3 +223,14 @@ test('snapshot: liveness is read from the process table it is given — an expor
   };
   assert.deepEqual([await read(() => true), await read(() => false)], ['busy', 'interrupted']);
 });
+
+test('snapshot: carries no autopilot plan, even from an index whose autopilot stands', async () => {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [fake().prompt('go').end('끝')]);
+  const pilot = { partitionFor: () => '0a1b2c3d', stands: () => true };
+  const index = new Index({ roots: [root], state: new State(tmpDir('centaur-home-')), now: () => T0 + 600_000, isAlive: () => true, pilot });
+  await index.scan();
+  assert.ok('plan' in index.overview(), 'the index carries one');
+  const data = await buildSnapshot(index);
+  assert.equal('plan' in data.overview, false, JSON.stringify(Object.keys(data.overview)));
+});

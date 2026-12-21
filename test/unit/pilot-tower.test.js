@@ -596,3 +596,31 @@ test('tower: with pilot.enabled on, each row says its account and the overview c
   assert.equal(o.sessions[0].partition, b.id);
   assert.ok(o.plan && Object.hasOwn(o.plan, b.id), JSON.stringify(o.plan));
 });
+
+test('tower: a journal something else writes while the tower opens it is told at once — the door\'s alarms have journal_chain why outside after the start, and the account is AP 0 by the tower (D113)', async (t) => {
+  const lstat = fs.lstatSync;
+  t.after(() => { fs.lstatSync = lstat; });
+  let planted = false;
+  const b = await tower(t, {
+    policy: ON,
+    before: ({ home, root, id }) => {
+      // A declaration on disk: the opening check reads the journal again for its last record of one.
+      new State(home).writePilot(id, 'state', { v: 1, root, name: '개인', declared: 'personal' });
+      // Something other than the tower writes the journal between the check and that second read.
+      fs.lstatSync = function (file, ...rest) {
+        if (!planted && String(file).endsWith('journal.jsonl') && /lastWhere/.test(new Error().stack)) {
+          planted = true;
+          fs.mkdirSync(path.dirname(file), { recursive: true });
+          fs.appendFileSync(file, '{"seq":1,"planted":true}\n');
+        }
+        return lstat.call(this, file, ...rest);
+      };
+    },
+  });
+  fs.lstatSync = lstat;
+  assert.equal(planted, true, 'the journal was written while the tower opened it');
+  const chain = b.app.auth.alarms().filter((a) => a.what === 'journal_chain');
+  assert.deepEqual(chain.map((a) => [a.partition, a.line, a.why]), [[b.id, 1, 'outside']], JSON.stringify(b.app.auth.alarms()));
+  const part = (await b.health()).pilot.parts[0];
+  assert.deepEqual([part.level, part.by, part.why], [0, 'tower', 'chain']);
+});

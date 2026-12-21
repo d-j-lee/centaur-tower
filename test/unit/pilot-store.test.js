@@ -165,6 +165,9 @@ test('pilotdesk: stands says whether the autopilot stands by the policy in force
   policy = ON;
   assert.equal(d.stands(), true);
   assert.equal(make({ policy: () => { throw new Error('unreadable'); } }).stands(), false);
+  // Handed the policy its caller read, it goes by that one and reads none.
+  const unread = make({ policy: () => { throw new Error('not to be read'); } });
+  assert.deepEqual([unread.stands(ON()), unread.stands(OFF()), unread.stands(null)], [true, false, false]);
 });
 
 test('openPilot: a journal whose chain broke puts its account at AP 0 by the tower, why chain, and says the line; status carries it', () => {

@@ -549,11 +549,12 @@ export class Index extends EventEmitter {
    *          isAlive?:(pid:number)=>boolean, procStartOf?:(pid:number)=>string|null, pidNamespace?:()=>string|null,
    *          uptime?:(()=>number)|null, mask?:((value:any)=>any)|null, projects?:((name:string)=>boolean)|null,
    *          autoContinue?:((cwd:string|null, root:string)=>boolean|null)|null,
-   *          pilot?:{partitionFor:(root:string)=>string|null, stands:()=>boolean}|null}} o
+   *          pilot?:{partitionFor:(root:string)=>string|null, stands:(config?:object|null)=>boolean}|null}} o
    *   pilot: the autopilot's desk (src/store/pilotdesk.js), the tower's alone. With it each row says the account its
    *   root is in (`partition`), whatever the policy says, and while the autopilot stands the overview carries each
-   *   account's decision-free skeleton (`plan`, src/core/pilot/plan.js) — asked once per overview, not once per row.
-   *   Without it a row is in no account (null) and the overview has no plan.
+   *   account's decision-free skeleton (`plan`, src/core/pilot/plan.js) — asked once per overview, not once per row,
+   *   and handed the policy the rows read (wakePolicy), so an overview reads the policy file only when it changed.
+   *   Without it, or without both of those functions, a row is in no account (null) and the overview has no plan.
    *   autoContinue: whether Claude Code continues by itself once a usage limit lifts, for a session started where `cwd`
    *   is and found under the config root `root` (Claude Code's autoContinueAtUsageLimit as its settings files say — the
    *   user's are that root's: src/store/claudeSettings.js autoContinueReader, given as it is, D87). Asked only of a
@@ -573,7 +574,7 @@ export class Index extends EventEmitter {
    */
   constructor({ roots, state, desk, now = Date.now, isAlive = pidAlive, procStartOf: startOf = procStartOf, pidNamespace: namespace = pidNamespace, uptime, recentDays = 30, mask = null, projects = null, autoContinue = null, pilot = null }) {
     super();
-    this.pilot = pilot;
+    this.pilot = pilot && typeof pilot.partitionFor === 'function' && typeof pilot.stands === 'function' ? pilot : null;
     this.autoContinue = typeof autoContinue === 'function' ? autoContinue : null;
     this.roots = roots;
     this.projects = typeof projects === 'function' ? projects : null;
@@ -2128,8 +2129,9 @@ export class Index extends EventEmitter {
       account: this.account(now),
       // What happened across the fleet since the human last looked at each session (D65): the rows' since, summed.
       fleetSince: fleetSince(sessions),
-      // Each account's decision-free skeleton, only while the autopilot stands: off, the overview is as it was.
-      ...(this.pilot?.stands() === true ? { plan: planOf(sessions, { now }) } : {}),
+      // Each account's decision-free skeleton, only while the autopilot stands by the policy the rows read: off, the
+      // overview is as it was.
+      ...(this.pilot?.stands(this.wakePolicy()) === true ? { plan: planOf(sessions, { now }) } : {}),
     };
   }
 
