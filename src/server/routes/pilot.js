@@ -77,10 +77,10 @@ function noteGauge(ctx, id, action, gauge) {
 /**
  * A person's line for a declaration or its confirmation: the account as the desk holds it after, not the body — a body
  * without a name keeps the name it had. The next run sets a declaration read from disk beside this line
- * (src/core/partition.js declarationFacts).
+ * (src/core/partition.js declarationFacts). Reversible: a person replaces it by declaring again, as a gauge's (D113).
  */
 function noteDeclaration(ctx, part, action) {
-  noteHuman(ctx, { partition: part.id, trigger: { kind: 'partition', ref: part.id }, action, params: { name: part.name == null ? null : textParam(part.name), kind: part.declared }, cls: 'scope' });
+  noteHuman(ctx, { partition: part.id, trigger: { kind: 'partition', ref: part.id }, action, params: { name: part.name == null ? null : textParam(part.name), kind: part.declared }, cls: 'scope', reversible: true });
 }
 
 /**

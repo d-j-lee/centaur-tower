@@ -106,7 +106,7 @@ test('gauge: a rest leaves the level as it is — six reasons, none of them a le
   assert.equal(widens(x, resting), false);
 });
 
-test('gauge: a restart puts an account at AP 0 by the tower (D112); off is AP 0 by a person, with no confirmation', () => {
+test('gauge: a restart puts an account at AP 0 by the tower (D112); off is AP 0 by a person (why \'off\')', () => {
   assert.deepEqual(restartGauge(T0), { level: 0, lower: {}, sessions: {}, rest: null, by: 'tower', at: T0, why: 'restart' });
   assert.deepEqual(offGauge(T0), { level: 0, lower: {}, sessions: {}, rest: null, by: 'human', at: T0, why: 'off' });
 });

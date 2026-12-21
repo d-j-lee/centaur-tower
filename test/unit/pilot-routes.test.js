@@ -136,19 +136,19 @@ test('autopilot: raising, declaring and confirming are this machine\'s alone —
   assert.equal((await b.call('page', 'POST', '/api/autopilot/off', {})).status, 200);
 });
 
-test('autopilot: a declaration names the account and its kind, as a person\'s line; a kind or a name it does not take is refused with a code; a confirmation with nothing from disk is 409 nothing_to_confirm', async (t) => {
+test('autopilot: a declaration names the account and its kind, as a person\'s line the person can replace by declaring again (reversible, D113); a kind or a name it does not take is refused with a code; a confirmation with nothing from disk is 409 nothing_to_confirm', async (t) => {
   const b = await boot(t);
   const r = await b.call('page', 'PUT', `/api/autopilot/partitions/${b.partition}`, { name: '개인', kind: 'personal', rev: 1 });
   assert.deepEqual([r.status, r.body.kind, r.body.name, r.body.rev], [200, 'personal', '개인', 2]);
   const line = b.lines().at(-1);
-  assert.deepEqual([line.kind, line.choice.action, line.choice.params.kind, line.choice.params.name, line.trigger.kind, line.situation.gauge.cls], ['human', 'declare', 'personal', textParam('개인'), 'partition', 'scope']);
+  assert.deepEqual([line.kind, line.choice.action, line.choice.params.kind, line.choice.params.name, line.trigger.kind, line.situation.gauge.cls, line.impact.reversible], ['human', 'declare', 'personal', textParam('개인'), 'partition', 'scope', true]);
   assert.deepEqual(code(await b.call('page', 'PUT', `/api/autopilot/partitions/${b.partition}`, { kind: 'home', rev: 2 })), [400, 'bad_partition_kind']);
   assert.deepEqual(code(await b.call('page', 'PUT', `/api/autopilot/partitions/${b.partition}`, { name: 'x'.repeat(41), kind: 'work', rev: 2 })), [400, 'bad_partition_name']);
   assert.deepEqual(code(await b.call('page', 'POST', `/api/autopilot/partitions/${b.partition}/confirm`, { rev: 2 })), [409, 'nothing_to_confirm']);
   assert.deepEqual(code(await b.call('page', 'PUT', '/api/autopilot/partitions/ffffffff', { kind: 'work', rev: 1 })), [404, 'unknown_partition']);
 });
 
-test('autopilot: a declaration read from disk at a restart, set beside the journal\'s line for it, is confirmed by a person: 200 the account as it now holds, and a confirm_partition line the next run reads (D112, D113)', async (t) => {
+test('autopilot: a declaration read from disk at a restart, set beside the journal\'s line for it, is confirmed by a person: 200 the account as it now holds, and a confirm_partition line the next run reads, which a new declaration replaces (reversible) (D112, D113)', async (t) => {
   const first = await boot(t);
   assert.equal((await first.call('page', 'PUT', `/api/autopilot/partitions/${first.partition}`, { name: '개인', kind: 'personal', rev: 1 })).status, 200);
   const declared = first.lines().at(-1);
@@ -160,6 +160,7 @@ test('autopilot: a declaration read from disk at a restart, set beside the journ
   assert.deepEqual([r.status, r.body.id, r.body.kind, r.body.name, r.body.confirmed, r.body.fromDisk, r.body.rev, r.body.diskCheck], [200, b.partition, 'personal', '개인', true, false, 2, null]);
   const line = b.lines().at(-1);
   assert.deepEqual([line.seq, line.prev, line.kind, line.actor.label, line.trigger, line.choice, line.situation.gauge.cls], [2, declared.h, 'human', 'page', { kind: 'partition', sessionId: null, ref: b.partition }, { action: 'confirm_partition', params: { name: textParam(r.body.name), kind: 'personal' } }, 'scope']);
+  assert.equal(line.impact.reversible, true, 'a confirmation is the person\'s to replace by declaring again');
   assert.deepEqual(code(await b.call('page', 'POST', `/api/autopilot/partitions/${b.partition}/confirm`, { rev: 2 })), [409, 'nothing_to_confirm'], 'once confirmed, it is no longer the one from disk');
   // The run after reads this line as the last record of the declaration.
   const third = await boot(t, { home: first.state.home, root: first.root });

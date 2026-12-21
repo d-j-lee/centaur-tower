@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { sha256 } from '../../src/core/redact.js';
 import { PARTITION_ID, PARTITION_KINDS, DEFAULT_KIND, pathKey, partitionId, partitionsOf, partitionOfRoot } from '../../src/core/partition.js';
 
-test('partition: an account is a config folder; its id is the first 8 hex digits of the hash of the folder\'s one spelling (811)', () => {
+test('partition: an account is a config folder; its id is the first 8 hex digits of the hash of the folder\'s one spelling (D114)', () => {
   const id = partitionId('/home/a/.claude', { win: false });
   assert.match(id, PARTITION_ID);
   assert.equal(id, sha256('/home/a/.claude').slice(0, 8));
@@ -21,7 +21,7 @@ test('partition: off Windows the case is the folder\'s own — /home/a/.claude a
   assert.equal(partitionId('/home/a/.claude/', { win: false }), partitionId('/home/a/.claude', { win: false }));
 });
 
-test('partition: what is not an absolute folder has no account, and a root no account was made for is in none (815)', () => {
+test('partition: what is not an absolute folder has no account, and a root no account was made for is in none (D114)', () => {
   for (const bad of ['', 'relative/.claude', null, undefined, '/a/../b']) assert.equal(partitionId(bad, { win: false }), null, String(bad));
   const { list } = partitionsOf(['/home/a/.claude'], { win: false });
   assert.equal(partitionOfRoot('/home/a/.claude/', list, { win: false }), list[0].id);

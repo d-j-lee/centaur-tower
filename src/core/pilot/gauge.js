@@ -40,9 +40,9 @@ const WHY_CODE = /^[a-z_]{1,40}$/;
 const SESSION_MAX = 128;
 
 // The table, AP 0 … AP 4, without its options: refuse, shadow (in the journal only), draft (on the queue), ask (one
-// press away), apply (done). AP 4's locked cells are refuse. At AP 0 the pilot notifies nothing: what the tower's own
-// deterministic briefing says is the tower's, not the pilot's. Judging is refused here at every level; its shadow
-// comes with the option (cellOf).
+// press away), apply (done). Judging and allowing are refuse at every level, AP 4 included; judging's shadow at AP 1–3
+// comes with the option (cellOf), never at AP 4. At AP 0 the pilot notifies nothing: what the tower's own
+// deterministic briefing says is the tower's, not the pilot's.
 const TABLE = Object.freeze({
   read: Object.freeze(['refuse', 'apply', 'apply', 'apply', 'apply']),
   notify: Object.freeze(['refuse', 'apply', 'apply', 'apply', 'apply']),

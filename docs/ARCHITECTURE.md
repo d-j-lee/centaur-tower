@@ -1497,8 +1497,8 @@ git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset
 | `northstar.confirm` | `human` | `northstar` | `confirm` | `scope` | 참 | — | — |
 | `autopilot.off` | `gauge` | `gauge` | `off` | `scope` | 참 | — | `level`, `lower`, `sessions` |
 | `autopilot.gauge` | `gauge` | `gauge` | `set` | `scope` | 참 | — | `level`, `lower`, `sessions` |
-| `autopilot.declare` | `human` | `partition`, 칸 id | `declare` | `scope` | 거짓 | — | `name`, `kind` |
-| `autopilot.confirm` | `human` | `partition`, 칸 id | `confirm_partition` | `scope` | 거짓 | — | `name`, `kind` |
+| `autopilot.declare` | `human` | `partition`, 칸 id | `declare` | `scope` | 참 | — | `name`, `kind` |
+| `autopilot.confirm` | `human` | `partition`, 칸 id | `confirm_partition` | `scope` | 참 | — | `name`, `kind` |
 
 `text`와 `name`은 글 매개변수(`textParam`)다. 멈춤은 그 누름이 멈춤을 만들었을 때만 줄이다: 다른 누름이 이미 건 멈춤을 만난 누름은 줄을 더하지 않는다. 끄기는 칸마다 한 줄이다. 칸 선언과 그 확인의 매개변수는 본문이 아니라 데스크가 그 뒤에 든 칸의 것이다: 이름을 주지 않은 선언은 있던 이름을 남긴다. 단의 매개변수는 데스크가 든 게이지다. `waitedMs`는 요청이 걸린 때부터 결정까지다.
 
