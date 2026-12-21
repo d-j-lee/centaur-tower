@@ -55,11 +55,12 @@ export function scopeWord(scope, name = null) {
  * started in no folder the tower keys), the account its row is in (`partition`) —, what the scope names (the project as
  * the page names it, its key where it has no name; the account, as every surface names it, where the tower lists more
  * than one), and the direction as it stands: its revision, text and who wrote it — revision 0, no text and no one where
- * there is none yet, which is what a save then names. Null where neither finds the session, or for a scope that is
- * neither a project's nor the whole account's.
+ * there is none yet, which is what a save then names —, and whether it is only shown: read from disk and confirmed by
+ * nobody yet, so it leads only once a person confirms it with its whole text on screen, on the page (D112). Null where
+ * neither finds the session, or for a scope that is neither a project's nor the whole account's.
  * @param {{partitions?:object[]}|null} directions @param {string} sessionId @param {string} scope
  * @param {{partition?:string|null}} [o] partition: the account the session's row is in
- * @returns {{partition:string, project:string|null, name:string|null, rev:number, text:string, by:string|null}|null}
+ * @returns {{partition:string, project:string|null, name:string|null, rev:number, text:string, by:string|null, shown:boolean}|null}
  */
 export function directionTarget(directions, sessionId, scope, { partition = null } = {}) {
   if (scope !== 'project' && scope !== 'all') return null;
@@ -80,6 +81,7 @@ export function directionTarget(directions, sessionId, scope, { partition = null
     rev: Number.isSafeInteger(dir?.rev) ? dir.rev : 0,
     text: typeof dir?.text === 'string' ? dir.text : '',
     by: typeof dir?.by === 'string' ? dir.by : null,
+    shown: dir?.fromDisk === true && dir.confirmed !== true,
   };
 }
 
@@ -112,8 +114,15 @@ export const overlayEditor = (kind) => (kind === 'direction' ? null : Object.has
 const DIR_HEAD_CELLS = 40;
 /** A direction's text as one short line: its spaces and line breaks one space each, made safe (D26), cut. */
 const dirHead = (text) => fit(safe(String(text ?? '').replace(/\s+/g, ' ').trim()), DIR_HEAD_CELLS);
-/** The direction an editor was made from, in words: "지금 v3: <head>", or that there is none yet. */
-const dirNow = (seen) => (Number.isSafeInteger(seen?.rev) && seen.rev > 0 ? t('ck.dir.now', { rev: seen.rev, head: dirHead(seen.text) }) : t('ck.dir.none'));
+/**
+ * The direction an editor was made from, in words: "지금 v3: <head>", or that there is none yet. One only shown — read
+ * from disk, confirmed by nobody — by its revision and that it is only shown, never its text: the cockpit does not show
+ * it whole, and only the page's confirmation with the whole text on screen lets it lead (D112).
+ */
+function dirNow(seen) {
+  if (!Number.isSafeInteger(seen?.rev) || seen.rev < 1) return t('ck.dir.none');
+  return seen.shown === true ? t('ck.dir.shown', { rev: seen.rev }) : t('ck.dir.now', { rev: seen.rev, head: dirHead(seen.text) });
+}
 
 /**
  * What a direction's save refused as stale says, once the directions are read again: that it changed elsewhere, who
@@ -177,15 +186,15 @@ const WHEN_UNKNOWN = { now: 'item.when.now.tip', turnEnd: 'item.when.turnEnd.tip
  * is the page's own sentence for the session (web/js/delivery.js deliveryOf, D84, D46) — from the tower's row, since the
  * fleet's entry carries no status — in the warning colour when no hook was seen and nothing would go. With no row for
  * the session (it left the tower's overview meanwhile) how it stands is not known: the general words of the delivery
- * time, never the no-hook alarm. A direction says what it is now (its revision and the head of its text, or that there is
- * none yet), its scope, and that it goes to the autopilot, never into a session; the north star, while Tab moves through
- * the scopes, says so.
+ * time, never the no-hook alarm. A direction says what it is now (dirNow: its revision and the head of its text, that it
+ * is only shown, or that there is none yet), its scope, and that it never goes into a session — in this version nothing
+ * reads it but the screens; the north star, while Tab moves through the scopes, says so.
  * @param {string} kind an EDITORS key · @param {string|null} when · @param {object|null} entry the fleet's entry (badge, label)
  * @param {{session?:object|null, now?:number, scope?:string|null, name?:string|null, scopes?:boolean}} [o] session: the
  *   tower's row for it (status, hooked, alive, …), null when it has none; the entry when not given · now: the cockpit's
  *   clock (the minutes left to wake) · scope, name: a direction's scope and what it names (scopeWord) · scopes: Tab moves
  *   the north star editor through the scopes (the autopilot is on, and the tower listed the session's account) · seen:
- *   the direction a direction's editor was made from ({ rev, text, by })
+ *   the direction a direction's editor was made from ({ rev, text, by, shown })
  */
 export function deliverOf(kind, when, entry, { session = entry, now = NaN, scope = null, name = null, scopes = false, seen = null } = {}) {
   const who = entry?.badge || entry?.label ? [['bold', named(entry)], ['dim', ' · ']] : [];

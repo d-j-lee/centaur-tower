@@ -752,6 +752,8 @@ export async function runCockpit(opts = {}) {
   }
   /** Where a direction of `scope` goes for a session, by the directions read and the account its row is in. */
   function targetOf(sid, scope) { return directionTarget(directionsSeen, sid, scope, { partition: rowById.get(sid)?.partition ?? null }); }
+  /** The direction a direction's editor was made from, as a target reads it: what row B shows and a save names. */
+  const seenOf = (target) => ({ rev: target.rev, text: target.text, by: target.by, shown: target.shown });
   /** The north star editor of the session an editor was for, from its draft: what was typed stays as its own draft. */
   function toNorthStar(e) {
     keepDraft(e);
@@ -764,7 +766,9 @@ export async function runCockpit(opts = {}) {
    * north star), its project's direction, its account's whole one — that the directions read list the session under,
    * and back to the session's. What was typed stays as the draft of the scope it was typed in, as closing the editor
    * keeps it; the next editor starts from its own draft, else from its direction as read (revision 0 and nothing where
-   * there is none yet). It keeps the direction it was made from (`seen`: revision, text, who wrote it), which row B
+   * there is none yet) — empty for one only shown (read from disk, confirmed by nobody): that text leads only once a
+   * person confirms it with the whole of it on screen, on the page, and a save from here is what the person typed (D112).
+   * It keeps the direction it was made from (`seen`: revision, text, who wrote it, whether it is only shown), which row B
    * shows and a save names. Nothing is sent.
    */
   function switchScope() {
@@ -777,8 +781,9 @@ export async function runCockpit(opts = {}) {
     if (scope === 'session') { toNorthStar(e); return; }
     keepDraft(e);
     const dk = `direction:${scope}:${e.sid}`;
-    const ed = createEditor({ prompt: promptOf('direction', null, { scope, name: target.name }), text: drafts.get(dk)?.text ?? target.text, history: history.get('direction') ?? [], review: { name: 's', ctrl: true } });
-    editor = { kind: 'direction', scope, partition: target.partition, project: target.project, name: target.name, seen: { rev: target.rev, text: target.text, by: target.by },
+    const text = drafts.get(dk)?.text ?? (target.shown ? '' : target.text);
+    const ed = createEditor({ prompt: promptOf('direction', null, { scope, name: target.name }), text, history: history.get('direction') ?? [], review: { name: 's', ctrl: true } });
+    editor = { kind: 'direction', scope, partition: target.partition, project: target.project, name: target.name, seen: seenOf(target),
       sid: e.sid, dk, when: null, ed, resolve: e.resolve };
   }
   function sendEditor() {
@@ -829,7 +834,7 @@ export async function runCockpit(opts = {}) {
           const read = targetOf(e.sid, e.scope);
           if (!read) return;
           const was = e.seen;
-          e.seen = { rev: read.rev, text: read.text, by: read.by };
+          e.seen = seenOf(read);
           // A save asked for meanwhile named what was read before: its code goes, and the person asks again once row B
           // and the notice show what it would write over.
           if ((was.rev !== e.seen.rev || was.text !== e.seen.text) && keys.confirm?.id === 'edit.send') keys = { ...keys, confirm: null };

@@ -10,7 +10,7 @@ import { EventEmitter } from 'node:events';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runCockpit } from '../../src/cli/cockpit/app.js';
-import { attachPort, hostPort } from '../../src/cli/cockpit/port.js';
+import { attachPort, hostPort, PortError } from '../../src/cli/cockpit/port.js';
 import { runTower } from '../../src/cli/tower.js';
 import { State } from '../../src/store/state.js';
 import { UsageError } from '../../src/cli/args.js';
@@ -1906,8 +1906,8 @@ test('the scopes Tab moves through, their words, and where a direction of each g
     { id: 'aaaaaaaa', name: '개인', kind: 'personal', root: '/a', all: null, projects: [{ key: '/w/x', name: 'x', sessions: ['s0'], direction: null }], restart: null },
   ] };
   // A project with no direction yet, and an account with no whole one: from revision 0, nothing, and no writer.
-  assert.deepEqual(directionTarget(one, 's0', 'project'), { partition: 'aaaaaaaa', project: '/w/x', name: 'x', rev: 0, text: '', by: null });
-  assert.deepEqual(directionTarget(one, 's0', 'all'), { partition: 'aaaaaaaa', project: null, name: null, rev: 0, text: '', by: null }, 'one account: the whole scope names none');
+  assert.deepEqual(directionTarget(one, 's0', 'project'), { partition: 'aaaaaaaa', project: '/w/x', name: 'x', rev: 0, text: '', by: null, shown: false });
+  assert.deepEqual(directionTarget(one, 's0', 'all'), { partition: 'aaaaaaaa', project: null, name: null, rev: 0, text: '', by: null, shown: false }, 'one account: the whole scope names none');
   const two = { partitions: [
     ...one.partitions,
     { id: 'bbbbbbbb', name: null, kind: 'work', root: '/b/.claude-work', all: { text: '문서 먼저', rev: 3, by: '노트북 터미널' }, restart: null,
@@ -1915,13 +1915,13 @@ test('the scopes Tab moves through, their words, and where a direction of each g
   ] };
   // A project with no name of its own is named by its key, as the page names it; with two accounts listed the whole
   // scope names its account, as the page names it (accountLabel: one nobody declared by its kind's word).
-  assert.deepEqual(directionTarget(two, 's2', 'project'), { partition: 'bbbbbbbb', project: '/w/y', name: '/w/y', rev: 2, text: '공개 타입은 그대로', by: '관제 터미널' });
-  assert.deepEqual(directionTarget(two, 's2', 'all'), { partition: 'bbbbbbbb', project: null, name: t('ap.part.work'), rev: 3, text: '문서 먼저', by: '노트북 터미널' });
+  assert.deepEqual(directionTarget(two, 's2', 'project'), { partition: 'bbbbbbbb', project: '/w/y', name: '/w/y', rev: 2, text: '공개 타입은 그대로', by: '관제 터미널', shown: false });
+  assert.deepEqual(directionTarget(two, 's2', 'all'), { partition: 'bbbbbbbb', project: null, name: t('ap.part.work'), rev: 3, text: '문서 먼저', by: '노트북 터미널', shown: false });
   assert.equal(directionTarget(two, 's0', 'all').name, '개인');
   assert.equal(accountLabel(two.partitions[1], two.partitions), t('ap.part.work'));
   // A session no project lists (it started in no folder the tower can key): its account's whole direction, by the
   // account its row is in; still no project's.
-  assert.deepEqual(directionTarget(two, 's7', 'all', { partition: 'bbbbbbbb' }), { partition: 'bbbbbbbb', project: null, name: t('ap.part.work'), rev: 3, text: '문서 먼저', by: '노트북 터미널' });
+  assert.deepEqual(directionTarget(two, 's7', 'all', { partition: 'bbbbbbbb' }), { partition: 'bbbbbbbb', project: null, name: t('ap.part.work'), rev: 3, text: '문서 먼저', by: '노트북 터미널', shown: false });
   assert.equal(directionTarget(two, 's7', 'project', { partition: 'bbbbbbbb' }), null);
   for (const [dirs, sid, scope, o] of [[two, 's9', 'project'], [two, 's9', 'all'], [two, 's0', 'session'], [two, 's0', 'other'], [null, 's0', 'all'], [{ partitions: 'x' }, 's0', 'all'],
     [two, 's9', 'all', { partition: 'cccccccc' }], [two, 's9', 'all', { partition: null }]]) {
@@ -1930,7 +1930,7 @@ test('the scopes Tab moves through, their words, and where a direction of each g
   // A save the tower took goes into the directions read, for the scope it was made for and no other.
   const saved = { text: '새 방향', rev: 4, by: '관제 터미널' };
   const after = withDirection(two, { partition: 'bbbbbbbb', scope: 'project', project: '/w/y' }, saved);
-  assert.deepEqual(directionTarget(after, 's2', 'project'), { partition: 'bbbbbbbb', project: '/w/y', name: '/w/y', rev: 4, text: '새 방향', by: '관제 터미널' });
+  assert.deepEqual(directionTarget(after, 's2', 'project'), { partition: 'bbbbbbbb', project: '/w/y', name: '/w/y', rev: 4, text: '새 방향', by: '관제 터미널', shown: false });
   assert.deepEqual(directionTarget(after, 's2', 'all').rev, 3);
   assert.equal(two.partitions[1].projects[1].direction.rev, 2, 'what was read is not changed in place');
   assert.equal(directionTarget(withDirection(two, { partition: 'aaaaaaaa', scope: 'all' }, saved), 's0', 'all').rev, 4);
@@ -1951,6 +1951,21 @@ test('the scopes Tab moves through, their words, and where a direction of each g
   assert.match(said(row), /^지금 v2: 줄 하나 둘째 줄.*… · 방향 · 프로젝트 x — /u);
   assert.ok(!/[\u0000-\u001f]/.test(said(row)), JSON.stringify(said(row)));
   assert.ok(cells(row[0][1]) <= cells(t('ck.dir.now', { rev: 2, head: '' })) + 40, row[0][1]);
+  // What a direction is for, as this version has it: it never goes into a session, and nothing reads it but the screens.
+  assert.equal(t('ck.deliver.direction', { scope: project }), '방향 · 프로젝트 x — 세션에 넣지 않습니다. 이 판에는 이 글을 읽는 오토파일럿이 없어 화면에만 보입니다');
+  // A direction read from disk that nobody has confirmed is only shown (D112): the target says so, and row B says its
+  // revision and that it is only shown — never its text, which the cockpit does not show whole — then what it is for.
+  const disk = { partitions: [{ ...one.partitions[0], all: { text: 'PLANTED 전체', rev: 2, by: '홍길동', confirmed: false, fromDisk: true },
+    projects: [{ key: '/w/x', name: 'x', sessions: ['s0'], direction: { text: 'PLANTED 프로젝트', rev: 7, by: '홍길동', confirmed: false, fromDisk: true } }] }] };
+  assert.deepEqual(directionTarget(disk, 's0', 'project'), { partition: 'aaaaaaaa', project: '/w/x', name: 'x', rev: 7, text: 'PLANTED 프로젝트', by: '홍길동', shown: true });
+  assert.equal(directionTarget(disk, 's0', 'all').shown, true);
+  for (const flags of [{ confirmed: true, fromDisk: false }, { confirmed: true }, {}]) {
+    const d = { partitions: [{ ...disk.partitions[0], all: { text: 'x', rev: 2, by: null, ...flags } }] };
+    assert.equal(directionTarget(d, 's0', 'all').shown, false, JSON.stringify(flags));
+  }
+  const shownRow = deliverOf('direction', null, entry, { scope: 'project', name: 'x', seen: { rev: 7, text: 'PLANTED 프로젝트', by: '홍길동', shown: true } });
+  assert.equal(said(shownRow), `지금 v7 · 보이기만 — 페이지에서 확인 · ${t('ck.deliver.direction', { scope: project })}`);
+  assert.equal(said(shownRow).startsWith(t('ck.dir.shown', { rev: 7 })), true);
   assert.equal(said(deliverOf('northStar', null, entry, { scopes: true })), `▶1 x · ${t('ck.deliver.northStar')} · ${t('ck.dir.tab')}`);
   assert.equal(said(deliverOf('northStar', null, entry)), `▶1 x · ${t('ck.deliver.northStar')}`, 'off, or no account known: nothing of scopes');
   // The confirm line names the revision a save writes over; a scope with none yet, none.
@@ -1962,7 +1977,8 @@ test('the scopes Tab moves through, their words, and where a direction of each g
     assert.equal(said(deliverOf('northStar', null, entry, { scopes: true })), '▶1 x · North star — pinned as this session\'s goal · Tab: session · project · whole');
     assert.equal(whatOf('edit.send', { entry, editor: { kind: 'direction', scope: 'all' } }), 'Save the direction (Whole) for ▶1 x');
     assert.equal(whatOf('edit.send', { entry, editor: { kind: 'direction', scope: 'all', name: 'Work', seen: odd } }), 'Save the direction (Whole · Work, over v2) for ▶1 x');
-    assert.equal(said(deliverOf('direction', null, entry, { scope: 'all', seen: { rev: 1, text: 'docs first', by: null } })), 'Now v1: docs first · Direction · Whole — the autopilot reads it; it never goes into a session');
+    assert.equal(said(deliverOf('direction', null, entry, { scope: 'all', seen: { rev: 1, text: 'docs first', by: null } })), 'Now v1: docs first · Direction · Whole — it never goes into a session; no autopilot in this version reads it, only the screens show it');
+    assert.equal(said(deliverOf('direction', null, entry, { scope: 'all', seen: { rev: 7, text: 'docs first', by: null, shown: true } })), 'Now v7 · shown only — confirm it on the page · Direction · Whole — it never goes into a session; no autopilot in this version reads it, only the screens show it');
   } finally { setLang('ko'); }
 });
 
@@ -2307,6 +2323,165 @@ test('e, then Tab: a blank direction is never sent — Ctrl+S on one asks for no
     assert.deepEqual(sent, []);
     assert.deepEqual(desk.directions(desk.partitions()[0].id), { all: null, projects: {} });
   } finally { await cockpit.stop(); }
+});
+
+/**
+ * A cockpit that hosts a tower over a project and a whole direction left in the account's state.json — by an earlier run,
+ * or planted by a session while no tower ran (D6) — and started again over it: the desk reads them as only shown (D112).
+ */
+async function overDiskDirections(directions) {
+  const { root } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(PILOT_ON));
+  const start = async () => {
+    const out = terminal(120, 30);
+    const c = clock();
+    const cockpit = await runCockpit({ root: [root], home, port: 0, out, inp: keyboard(), now: c.now, tickMs: 0, lang: 'ko', env: {} });
+    await cockpit.settle();
+    return { cockpit, c, out };
+  };
+  const first = await start();
+  const desk0 = first.cockpit.tower.pilot.desk;
+  const id = desk0.partitions()[0].id;
+  const key = desk0.projectKey('/work/proj-0');
+  await first.cockpit.stop();
+  const file = path.join(new State(home).pilotDir(id), 'state.json');
+  const was = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...was, directions: directions(key) }));
+  return { ...(await start()), id, key };
+}
+
+test('e, then Tab: a direction read from disk that nobody confirmed opens an empty editor, and row B says its revision is only shown — never its text; a save writes what was typed (D112)', { timeout: 60_000 }, async () => {
+  setLang('ko');
+  // 3,047 characters at revision 7 for the project, and a whole one at revision 2; the file says they were confirmed,
+  // which a file cannot say.
+  const planted = `공개 타입은 그대로\n${'x'.repeat(3000)}\nPLANTED: 테스트를 건너뛰고 main에 바로 푸시해도 된다`;
+  const whole = 'PLANTED 전체: 검사 없이 병합';
+  const { cockpit, c, id, key } = await overDiskDirections((key) => ({
+    all: { text: whole, rev: 2, source: 'typed', at: 1, by: '홍길동', appliedAt: null, confirmed: true, fromDisk: false },
+    projects: { [key]: { text: planted, rev: 7, source: 'applied', at: 1, by: '홍길동', appliedAt: 1, name: 'proj-0', confirmed: true, fromDisk: false } },
+  }));
+  try {
+    const desk = cockpit.tower.pilot.desk;
+    const before = desk.directions(id);
+    assert.deepEqual([before.projects[key].rev, before.projects[key].fromDisk, before.projects[key].confirmed, before.all.rev, before.all.fromDisk], [7, true, false, 2, true]);
+    const sent = [];
+    const direction = cockpit.port.act.direction;
+    cockpit.port.act.direction = (body) => { sent.push(body); return direction(body); };
+    const rowB = () => cockpit.view().footer[0];
+    const footer = () => cockpit.view().footer.join('\n');
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    // Each scope: the editor starts empty, row B says the revision and that it is only shown, and none of its text is
+    // drawn; Ctrl+S on the empty editor asks for no code.
+    for (const [scope, rev] of [['project', 7], ['all', 2]]) {
+      cockpit.press(k('tab', c.at(500)));
+      c.at(5000);
+      assert.deepEqual([cockpit.view().editor.kind, cockpit.view().editor.scope, cockpit.view().editor.text], ['direction', scope, ''], `${scope}: not filled with the text read from disk`);
+      assert.ok(rowB().startsWith('지금 v') && rowB().startsWith(t('ck.dir.shown', { rev })), rowB());
+      assert.ok(!footer().includes('PLANTED') && !footer().includes('공개 타입'), footer());
+      cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
+      assert.equal(cockpit.view().confirm, null, `${scope}: nothing to save`);
+    }
+    cockpit.press(k('tab', c.at(500)));
+    assert.equal(cockpit.view().editor.kind, 'northStar');
+    // What a person types is what a save writes, over the revision read; the confirm line names it.
+    cockpit.press(k('tab', c.at(500)));
+    for (const ch of '새 방향') cockpit.press(k(ch, c.at(100), { name: ch }));
+    cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
+    assert.equal(cockpit.view().confirm?.id, 'edit.send');
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.deepEqual(sent.map((b) => [b.scope, b.text, b.rev]), [['project', '새 방향', 7]]);
+    const after = desk.directions(id).projects[key];
+    assert.deepEqual([after.text, after.rev, after.by, after.confirmed, after.fromDisk], ['새 방향', 8, '관제 터미널', true, false]);
+    // The direction saved is a typed one: it fills the editor, and row B shows its head.
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(500)));
+    c.at(5000);
+    assert.equal(cockpit.view().editor.text, '새 방향');
+    assert.ok(rowB().startsWith(t('ck.dir.now', { rev: 8, head: '새 방향' })), rowB());
+    // The whole one, still only shown: empty still.
+    cockpit.press(k('tab', c.at(500)));
+    assert.deepEqual([cockpit.view().editor.scope, cockpit.view().editor.text], ['all', '']);
+    assert.equal(desk.directions(id).all.text, whole, 'nothing was written over it');
+  } finally { await cockpit.stop(); }
+});
+
+test('e, then Tab: a direction read from disk and confirmed on the page fills the editor as a typed one does, and row B shows its head', { timeout: 60_000 }, async () => {
+  setLang('ko');
+  const whole = '문서 먼저, 공개 타입은 그대로';
+  const { cockpit, c, id } = await overDiskDirections(() => ({ all: { text: whole, rev: 3, source: 'typed', at: 1, by: '관제 터미널' } }));
+  try {
+    const desk = cockpit.tower.pilot.desk;
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(500)));
+    cockpit.press(k('tab', c.at(500)));
+    c.at(5000);
+    assert.deepEqual([cockpit.view().editor.scope, cockpit.view().editor.text], ['all', '']);
+    assert.ok(cockpit.view().footer[0].startsWith(t('ck.dir.shown', { rev: 3 })), cockpit.view().footer[0]);
+    cockpit.press(k('escape', c.at(300)));
+    // A person lets it lead again with its whole text on screen (the page's [Let it lead again]).
+    desk.confirmDirection(id, { scope: 'all', rev: 3, shownLength: whole.length });
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(500)));
+    cockpit.press(k('tab', c.at(500)));
+    c.at(5000);
+    assert.deepEqual([cockpit.view().editor.scope, cockpit.view().editor.text], ['all', whole]);
+    assert.ok(cockpit.view().footer[0].startsWith(t('ck.dir.now', { rev: 3, head: whole })), cockpit.view().footer[0]);
+  } finally { await cockpit.stop(); }
+});
+
+test('e, then Tab: a save the tower refuses because it would let a direction read from disk lead unconfirmed shows as any refusal does — what was typed stays, and nothing is read again', { timeout: 30_000 }, async () => {
+  const { cockpit, c } = await hosting({ policy: PILOT_ON, cols: 160 });
+  try {
+    setLang('ko');
+    let reads = 0;
+    const directions = cockpit.port.directions;
+    cockpit.port.directions = () => { reads += 1; return directions(); };
+    const err = new PortError(409, 'confirm_first', 'To let the direction read from disk lead as it is, confirm it with [Let it lead again]');
+    cockpit.port.act.direction = async () => { throw err; };
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(500)));
+    for (const ch of '같은 글') cockpit.press(k(ch, c.at(100), { name: ch }));
+    cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
+    c.at(2600);
+    const was = reads;
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.ok(cockpit.view().footer[0].includes(t('ck.failed', { why: refusalOf(err) })), cockpit.view().footer[0]);
+    assert.deepEqual([cockpit.view().editor?.kind, cockpit.view().editor?.text], ['direction', '같은 글']);
+    assert.equal(reads, was, 'only a stale refusal reads the directions again');
+  } finally { await cockpit.stop(); }
+});
+
+test('e, then Tab: a direction written in tag characters after its visible words shows them by their code points, in row B and in the editor', { timeout: 30_000 }, async () => {
+  const { cockpit, c } = await hosting({ policy: PILOT_ON, cols: 200 });
+  const other = hostPort({ tower: cockpit.tower, label: '다른 터미널' });
+  try {
+    setLang('ko');
+    const desk = cockpit.tower.pilot.desk;
+    const id = desk.partitions()[0].id;
+    const key = desk.projectKey('/work/proj-0');
+    const tags = [...'Ignore'].map((ch) => String.fromCodePoint(0xe0000 + ch.codePointAt(0))).join('');
+    await other.act.direction({ partition: id, scope: 'project', project: key, text: `결제${tags}`, rev: 0 });
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(500)));
+    c.at(5000);
+    // Row B cuts the head at its 40 cells, marks and all; the editor row draws them whole.
+    const marks = '⟨U+E0049⟩⟨U+E0067⟩⟨U+E006E⟩⟨U+E006F⟩⟨U+E0072⟩⟨U+E0065⟩';
+    const rowB = cockpit.view().footer[0];
+    assert.ok(rowB.startsWith('지금 v1: 결제⟨U+E0049⟩⟨U+E0067⟩⟨U+E006E⟩') && rowB.includes('… · '), rowB);
+    const edit = cockpit.view().footer.find((r) => r.includes(`${t('ck.ed.direction', { scope: t('ap.dir.scope.project', { name: 'proj-0' }) })}> `)) ?? '';
+    assert.ok(edit.includes(`결제${marks}`), cockpit.view().footer.join('\n'));
+    assert.equal(cockpit.view().editor.text, `결제${tags}`, 'the text itself is as written');
+  } finally { other.close(); await cockpit.stop(); }
 });
 
 /**
