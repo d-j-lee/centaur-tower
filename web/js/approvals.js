@@ -38,7 +38,7 @@ const ROOMY = '(min-width: 981px) and (min-height: 621px)';
 // at 1200 px, 5 at 1240 and 12 at 1280 (Korean 2, 8, 14). Below it the request is the card, where the north star has a
 // line's room — as it already was below 1200 (test/e2e/band.test.js prints the counts).
 const ROW_FROM = '(min-width: 1280px)';
-// Beyond this many, the rest are one row each, which opens the card.
+// Beyond this many waiting requests, the rest are one row each, which opens the card (bandPlaces).
 const CARDS_SHOWN = 5;
 const NOTE_MAX = 500;      // what the tower keeps of a note
 const PLAN_NOTE_MAX = 4000; // what the tower keeps of a plan's feedback (design-answer §5.1)
@@ -57,7 +57,10 @@ const OPEN_KEY = 'centaur.band';
 // appeared, and which requests have been on this page before. Their own fold or unfold is kept in the browser.
 // `decided`: the decision each card delivered, by request — the card stays closed as decided until its request leaves the
 // list (V3C-5), and that request leaving is not taken for one that left without the human's decision (V3C-4). `left`: the
-// requests that did leave so while the human had written or picked something on their card, kept until closed (V3C-4).
+// requests that did leave so while the human had written or picked something on their card, kept until closed (V3C-4),
+// and the gate's requests that left while drawn as a card, kept while the tower is asked whether the wait ran out
+// (`how: 'timeout'`) and then, if it did, until closed or for ten minutes. `dismissed`: what the human put away, which no
+// trace brings back.
 const kept = { notes: new Map(), picks: new Map(), interrupt: new Map(), decided: new Map(), sending: new Set(), left: new Map(), start: null, seen: new Set(), opened: new Set(), dismissed: new Set() };
 /** Whole commands as the tower gave them, by request: asked for once. */
 const wholes = new Map();
@@ -162,11 +165,99 @@ export function settledWords(kind, settled) {
 /**
  * How a card that stopped waiting begins, by how it came to (explicit): a decision pressed that met a request already
  * settled (409 not_pending) was not delivered; one that met the very decision it sent was — said as decided the same way,
- * never as not delivered (V3C-5); and a request that left the band without the human's decision while they had written or
- * picked something on its card is kept to copy from, until they close it (V3C-4).
+ * never as not delivered (V3C-5); a request that left the band without the human's decision while they had written or
+ * picked something on its card is kept to copy from, until they close it (V3C-4); and a gate request whose wait ran out
+ * says it was not decided here within the wait ({s}: its seconds, waitedSec).
  */
-const GONE_HEAD = { pressed: 'approval.gone', same: 'ans.gone.same', left: 'ans.gone.left' };
+const GONE_HEAD = { pressed: 'approval.gone', same: 'ans.gone.same', left: 'ans.gone.left', timeout: 'approval.left' };
 export const goneHead = (how) => GONE_HEAD[how] ?? GONE_HEAD.pressed;
+
+/**
+ * Whether a request's record (GET /api/approvals' decided) says the gate's wait ran out: the hook stopped waiting and
+ * withdrew it with the note "timeout" (src/hooks/hook.js gate). Nothing else is: an error, an ended turn, nobody watching, a
+ * request the desk gave up on (expired) or anybody's decision leaves the band as before.
+ */
+export const afterWait = (was) => !!was && typeof was === 'object' && kindOf(was) === 'gate' && was.decision === 'withdrawn' && was.note === 'timeout';
+/** How long the gate waited, in whole seconds: the record's timeoutSec, else its deadline less its request; null if neither. */
+export function waitedSec(a) {
+  if (Number.isFinite(a?.timeoutSec) && a.timeoutSec >= 1) return Math.round(a.timeoutSec);
+  const ms = Number(a?.deadline) - Number(a?.requestedAt);
+  return Number.isFinite(ms) && ms > 0 ? Math.round(ms / 1000) : null;
+}
+/** Whether a card kept after the gate's wait (its `since`: when it left the list, by this page's clock) is still shown. */
+export const waitedStays = (l, now) => Number.isFinite(l?.since) && now - l.since < GIVEN_BACK_MS;
+
+/**
+ * Where each card of the band stands (V2-1). The requests still waiting take the card places first, in the order they came:
+ * the first CARDS_SHOWN of them are cards, and any the human opened from the list; the rest are one row each. A card that
+ * stopped waiting takes none of their places. One that stopped under the human's hand, or whose wait the band is still
+ * asking about (not in `waited`), stays a card where it is. Of the gate's cards kept after their wait (`waited`: when each
+ * left the list), the one that left last stays a card — the one the human may have been reaching for —, and any they
+ * unfolded; the rest are one line that says how many, so that waits running out while nobody watched do not grow the band.
+ * The one the human's focus is in (`focused`) does not fold either (C4): it would take the focus with it, into another
+ * request's card, under their hand (D19). `held` names it when the focus is all that keeps it a card, for the band to keep
+ * it one after the focus moves on, as one they unfolded. The focus in a waiting request's card changes no place.
+ * Every list keeps the order the cards came in, so a card that stays does not move past another.
+ * @param {string[]} order ids as they came on screen
+ * @param {{live:Set<string>, waited:Map<string, number>, opened:Set<string>, focused?:string|null}} where
+ * @returns {{asCard:string[], asRow:string[], folded:string[], held:string|null}}
+ */
+export function bandPlaces(order, { live, waited, opened, focused = null }) {
+  let last = null;
+  for (const id of order) if (waited.has(id) && (last === null || waited.get(id) >= waited.get(last))) last = id;
+  const places = { asCard: [], asRow: [], folded: [], held: null };
+  let n = 0;
+  for (const id of order) {
+    if (live.has(id)) places[n++ < CARDS_SHOWN || opened.has(id) ? 'asCard' : 'asRow'].push(id);
+    else if (!waited.has(id) || id === last || opened.has(id)) places.asCard.push(id);
+    else if (id === focused) { places.asCard.push(id); places.held = id; }
+    else places.folded.push(id);
+  }
+  return places;
+}
+
+/**
+ * Whether the countdown is in the alarm colour: in the last half of the wait, and at most in its last 30 s — a colour
+ * that stayed for a whole 20 s wait would say nothing (D98). A head with no time it was asked: the last 30 s.
+ */
+export function shortClock(deadline, requestedAt, now) {
+  if (!Number.isFinite(deadline)) return false;
+  const half = Number.isFinite(requestedAt) ? (deadline - requestedAt) / 2 : Infinity;
+  return deadline - now < Math.min(30_000, half);
+}
+
+/**
+ * How long hooks skip a tower that did not answer in time (src/store/unanswered.js SKIP_MS): the banner says it.
+ */
+export const SKIP_SEC = 15;
+/** A time of day with its seconds, as the page's clock reads it: 14:05:09. */
+export const hms = (ts) => { const d = new Date(ts); return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':'); };
+/**
+ * The banner's words while the tower's health says hooks skipped it (health.hooks.unanswered: {at, cause}), by what timed
+ * out (explicit): the gate's wait for its answer — gated commands asked in the terminal meanwhile —, or a stop check or a
+ * directive's request ('control'), after which the gate is not said to have asked anything. Null when the health says
+ * nothing (null) or nothing this page can read.
+ * @returns {{key:string, at:number, vars:{s:number, at:string}}|null}
+ */
+const SKIPPED = { approval: 'pg.hooks.skipped', control: 'pg.hooks.skipped.control' };
+export function skippedWords(unanswered) {
+  if (!unanswered || typeof unanswered !== 'object' || Array.isArray(unanswered)) return null;
+  const at = unanswered.at;
+  if (!Number.isFinite(at) || at <= 0) return null;
+  return { key: Object.hasOwn(SKIPPED, unanswered.cause) ? SKIPPED[unanswered.cause] : SKIPPED.approval, at, vars: { s: SKIP_SEC, at: hms(at) } };
+}
+/**
+ * The page's banner while hooks skipped the tower (skippedWords), under the header with the others; Close puts away this
+ * one, and a later skip (another `at`) is said again.
+ * @param {{unanswered:object|null}} props the health's hooks.unanswered
+ */
+export function SkippedBanner({ unanswered }) {
+  const said = skippedWords(unanswered);
+  const [closed, setClosed] = useState(null);
+  if (!said || closed === said.at) return null;
+  return html`<div class="banner is-skipped" role="status">${t(said.key, said.vars)}
+    <button class="linkish" onClick=${() => setClosed(said.at)}>${t('act.close')}</button></div>`;
+}
 
 /**
  * The decisions that are their word alone (explicit): what Claude gets from them is the word. An answer's picks, a plan's
@@ -208,8 +299,9 @@ export const questionDoes = (headless) => QUESTION_DOES[headless === true ? 'hea
 
 /**
  * What a question card says of the now-items that wait for its session (K11): the row's `directivesNow` — now-items no hook
- * has taken yet, never the turn-end ones. A hook point that takes now-items comes right after the answer: the tool batch it
- * ends (PostToolBatch; PreToolUse, where the answer is given, takes none). Null when none waits.
+ * has taken yet, never the turn-end ones. A hook point that takes now-items comes after the answer: the next tool call that
+ * passes (PreToolUse, 0.5.3 hooks; the call the answer is given at takes none) or, with 0.5.2 hooks, the tool batch the
+ * answer ends. Null when none waits.
  * @param {{directivesNow?:number}|null|undefined} row @returns {{key:string, n:number}|null}
  */
 export function queuedLine(row) {
@@ -387,7 +479,7 @@ function useWhole(a, kind = 'gate') {
  * The seconds left, ticking: a fixed-width clock, so its ticking moves nothing beside it. Its title says what comes when it
  * runs out, by the request's kind and whether its session is headless (clockTitle).
  */
-function Clock({ deadline, kind = 'gate', headless = false }) {
+function Clock({ deadline, requestedAt, kind = 'gate', headless = false }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (!Number.isFinite(deadline)) return undefined;
@@ -396,7 +488,7 @@ function Clock({ deadline, kind = 'gate', headless = false }) {
   }, [deadline]);
   const left = countdown(deadline, now);
   if (!left) return null;
-  return html`<span class=${cx('approval-clock', deadline - now < 30_000 && 'is-short')} title=${t(clockTitle(kind, headless))} role="timer">${t('pg.ap.left', { t: left })}</span>`;
+  return html`<span class=${cx('approval-clock', shortClock(deadline, requestedAt, now) && 'is-short')} title=${t(clockTitle(kind, headless))} role="timer">${t('pg.ap.left', { t: left })}</span>`;
 }
 
 /**
@@ -523,11 +615,11 @@ const Gone = ({ kind, settled, headless = false, onDismiss, id }) => {
   const said = settled ? { ...settled, headless: settled.headless === true || headless === true } : settled;
   // Decided the same way: what it came to is what was pressed; only who decided it is said.
   const more = settled?.how === 'same' ? (settled.by ? t('pg.ap.by', { by: settled.by }) : '') : settledWords(kind, said);
-  return html`<div class="approval-gone" role="alert"><p>${t(goneHead(settled?.how))}${more ? ` ${more}` : ''}</p><button class="btn is-small" onClick=${() => onDismiss(id)}>${t('act.close')}</button></div>`;
+  return html`<div class="approval-gone" role="alert"><p>${t(goneHead(settled?.how), { s: settled?.waited ?? '' })}${more ? ` ${more}` : ''}</p><button class="btn is-small" onClick=${() => onDismiss(id)}>${t('act.close')}</button></div>`;
 };
 
 /** A card's head: its title, the session it asks for, the clock to the deadline (its title by the kind, F2). */
-const CardHead = ({ title, a, session, kind = 'gate', headless = false }) => html`<h2>${title}${session && html` <a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${who(session)}</a>`}<${Clock} deadline=${a.deadline} kind=${kind} headless=${headless} /></h2>`;
+const CardHead = ({ title, a, session, kind = 'gate', headless = false, clock = true }) => html`<h2>${title}${session && html` <a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${who(session)}</a>`}${clock && html`<${Clock} deadline=${a.deadline} requestedAt=${a.requestedAt} kind=${kind} headless=${headless} />`}</h2>`;
 
 /**
  * What a card of a kind answered from the tower says while its whole record is on its way, or could not be had (then it is
@@ -569,6 +661,10 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
   const [scrolls, setScrolls] = useState(false);
   const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'gate', { settled, onDecide, onSettled, onDismiss });
   const box = useRef(null);
+  // Left the list while drawn: closed to a decision while the band asks the tower whether the wait ran out. The card stays
+  // where it is meanwhile (D19): after the wait it says so there; any other way it went, it goes.
+  const asking = settled?.how === 'timeout' && !settled.outcome;
+  const waited = settled?.how === 'timeout';
   // What is on the card: the whole command once it came; until then the head (the whole of a short one).
   const command = whole ? whole.command : a.command ?? a.head ?? '';
   const complete = !!whole || (isSnapshot && headIsWhole(a));
@@ -600,11 +696,11 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
   const reason = builtIn ? html`<span class="approval-why">${builtIn}</span>` : a.why && html`<span class="approval-why" translate=${false}>${a.why}</span>`;
   const meta = html`${t('approval.rule')} <code translate=${false}>${a.rule}</code> · ${ago(a.requestedAt, now)}${a.agentId ? ` · ${t('approval.agent')}` : ''}${a.tool && html` · <span translate=${false}>${a.tool}</span>`}${cwd && html` · <span class="mono" translate=${false}>${legible(cwd)}</span>`}${compact ? asksAgain : ''}`;
   const waiting = !complete && !gone && html`<span class="muted approval-wait" role="status">${got?.failed === 'error' ? t('pg.ap.failed', { why: explain(got.error) }) : t('pg.ap.loading')}</span>`;
-  const controls = settled
+  const controls = settled && !asking
     ? html`<${Gone} kind="gate" settled=${settled} headless=${session?.headless === true} onDismiss=${onDismiss} id=${a.id} />`
     : !isSnapshot && html`<div class="row approval-act">
-        <button class="btn is-primary" disabled=${busy || offline} ...${guard(canAllow)} title=${compact ? allowSays : undefined} onClick=${() => decide('allow')}>${t(allow.label)}</button>
-        <button class="btn is-deny" disabled=${busy || offline} ...${guard(canDeny)} onClick=${() => decide('deny')}>${t('act.deny')}</button>
+        <button class="btn is-primary" disabled=${busy || offline} ...${guard(canAllow && !asking)} title=${compact ? allowSays : undefined} onClick=${() => decide('allow')}>${t(allow.label)}</button>
+        <button class="btn is-deny" disabled=${busy || offline} ...${guard(canDeny && !asking)} onClick=${() => decide('deny')}>${t('act.deny')}</button>
         <input class="search approval-note" placeholder=${t('approval.note')} aria-label=${t('approval.note.label')} maxlength=${NOTE_MAX} value=${note} onInput=${(e) => setNote(e.target.value)} />
       </div>`;
   if (compact) {
@@ -616,14 +712,14 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
           ${!settled && html`<${NorthLine} star=${whole?.northStar} short=${true} />`}
         </div>
       </div>
-      <${Clock} deadline=${a.deadline} kind="gate" headless=${session?.headless === true} />
+      <${Clock} deadline=${a.deadline} requestedAt=${a.requestedAt} kind="gate" headless=${session?.headless === true} />
       ${controls}
       ${(offline || error || (waiting && got?.failed)) && html`<div class="approval-notes">${waiting}${offline && html`<span class="form-error">${t('offline.held')}</span>`}${error && html`<span class="form-error" role="alert">${error}</span>`}</div>`}
       ${waiting && !got?.failed && html`<span class="sr" role="status">${t('pg.ap.loading')}</span>`}
     </div>`;
   }
   return html`<div class="sheet approval st-needs_you" data-approval=${a.id} data-kind="gate" ref=${card}>
-    <${CardHead} title=${t('approval.h')} a=${a} session=${session} kind="gate" headless=${session?.headless === true} />
+    <${CardHead} title=${t('approval.h')} a=${a} session=${session} kind="gate" headless=${session?.headless === true} clock=${!waited} />
     ${builtIn ? html`<p class="approval-why">${builtIn}</p>` : a.why && html`<p class="approval-why" translate=${false}>${a.why}</p>`}
     <p class="approval-meta">${meta}</p>
     ${part && html`<div class="approval-label">${t('approval.part')}</div><code class="approval-segment" translate=${false}>${legible(part)}</code>`}
@@ -663,7 +759,8 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
   const picks = whole ? picksOf(questions, questions.map((_, i) => { const c = choiceOf(i); return { options: c.options, other: c.otherOn ? c.text : null }; })) : null;
   const headless = session?.headless === true || a.headless === true;
   const back = handbackWords(headless);
-  // The now-items waiting for this session go right after this answer (K11): said only while some wait.
+  // The now-items waiting for this session go at the next hook point after this answer, or at the turn's end (K11): said
+  // only while some wait.
   const queued = queuedLine(session);
   const head = a.head ?? '';
   const label = `approval-q-${a.id}`;
@@ -827,7 +924,7 @@ const ListRow = ({ a, session, now, onOpen }) => {
       ${KIND_WORD[kind] && html`<span class="muted">${t(KIND_WORD[kind])}</span> `}${session && html`<b translate=${false}>${who(session)}</b> `}${said.command
         ? html`<code translate=${false}>${legible(said.text)}${headIsWhole(a) ? '' : '…'}</code>`
         : html`<span translate=${false}>${marked(said.text)}${headIsWhole(a) ? '' : '…'}</span>`}
-      <span class="muted"> · ${ago(a.requestedAt, now)}</span></button><${Clock} deadline=${a.deadline} kind=${kind} headless=${headless} /></li>`;
+      <span class="muted"> · ${ago(a.requestedAt, now)}</span></button><${Clock} deadline=${a.deadline} requestedAt=${a.requestedAt} kind=${kind} headless=${headless} /></li>`;
 };
 
 /** Why a request did not wait for the tower's decision, from its record: handed back, withdrawn (its note), or expired. */
@@ -922,8 +1019,17 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
   // there to copy, until they close it (V3C-4). Seen as it leaves, in this very drawing, so that its card is the same card
   // — the field the focus is in stays where it is. An untouched card leaves as before; one the human decided too.
   for (const id of kept.left.keys()) if (present.has(id)) kept.left.delete(id);
+  // A gate request kept after its wait goes after ten minutes, as a trace of the open session does, and stays put away.
+  for (const [id, l] of kept.left) if (l.how === 'timeout' && !waitedStays(l, now)) { kept.left.delete(id); kept.dismissed.add(id); }
   for (const [id, a] of heads.current) {
-    if (present.has(id) || kept.left.has(id) || kept.decided.has(id) || settled.some((s) => s.a.id === id) || !touched(a)) continue;
+    if (present.has(id) || kept.left.has(id) || kept.decided.has(id) || settled.some((s) => s.a.id === id)) continue;
+    // A gate request that left while drawn as a card is kept, closed, while the tower is asked whether its wait ran out:
+    // the human may have been reaching for it. One that left while the band was folded leaves as before.
+    if (kindOf(a) === 'gate' && !isSnapshot && drawn.current.includes(id)) {
+      kept.left.set(id, { a, outcome: null, by: null, stopped: false, note: null, headless: a.headless === true, how: 'timeout', asked: false, since: Date.now() });
+      continue;
+    }
+    if (!touched(a)) continue;
     kept.left.set(id, { a, outcome: null, by: null, stopped: false, note: null, headless: a.headless === true, how: 'left', asked: false });
   }
   heads.current = new Map(approvals.map((a) => [a.id, a]));
@@ -932,7 +1038,8 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
   // quietly; refused or failed, it says how its request ended — what was written on it there all along (useCard).
   const settledAll = [...settled, ...left.filter((l) => !kept.sending.has(l.a.id))];
   const gone = [...settled, ...left].filter((s) => !present.has(s.a.id));
-  const back = gaveBack.filter((x) => !kept.dismissed.has(x.id));
+  // The card after the gate's wait says what the open session's trace would: the trace waits while it is there.
+  const back = gaveBack.filter((x) => !kept.dismissed.has(x.id) && kept.left.get(x.id)?.how !== 'timeout');
   const shown = !none || gone.length > 0 || back.length > 0;
   // How the band starts depends on the room and on how many are waiting, and is settled once, when it
   // appears. A request that arrives later changes neither that nor what the human chose since: a
@@ -944,10 +1051,14 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
   // Cards stay in the order they came on screen and a new one goes below them, so none of those already there moves.
   const cards = new Map([...approvals.map((a) => [a.id, a]), ...gone.map((s) => [s.a.id, s.a])]);
   order.current = [...order.current.filter((id) => cards.has(id)), ...[...cards.keys()].filter((id) => !order.current.includes(id))];
-  // The first five are cards, and any the human opened from the list; the rest are one row each.
-  const asCard = order.current.filter((id, i) => i < CARDS_SHOWN || kept.opened.has(id) || gone.some((s) => s.a.id === id));
-  const asRow = order.current.filter((id) => !asCard.includes(id));
-  const listed = `${asCard.join(' ')}|${asRow.join(' ')}`;
+  // The first five waiting are cards, and any the human opened; the rest are one row each. Closed cards take no place of
+  // theirs, and those kept after the gate's wait are one card and a line — but not the one the focus is in (bandPlaces).
+  // One kept a card for the focus alone stays one once the focus moves on, as one unfolded: a card the human just left
+  // does not fold behind them, moving the cards below it under their hand (C4).
+  const waited = new Map(left.filter((l) => l.how === 'timeout' && l.outcome && !present.has(l.a.id)).map((l) => [l.a.id, l.since]));
+  const { asCard, asRow, folded, held } = bandPlaces(order.current, { live: present, waited, opened: kept.opened, focused: focusFrom.current });
+  if (held) kept.opened.add(held);
+  const listed = `${asCard.join(' ')}|${asRow.join(' ')}|${folded.length}`;
   // `wide` (the page's width class, from 1200 px) and room for the row's north star (ROW_FROM): the one-line row.
   const rowWide = wide && (!window.matchMedia || window.matchMedia(ROW_FROM).matches);
   const row = open && asCard.length === 1 && !asRow.length && rowWide && oneLine(cards.get(asCard[0])) && !gone.length;
@@ -977,19 +1088,31 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
     window.addEventListener('resize', relaid);
     return () => { watch?.disconnect(); window.removeEventListener('resize', relaid); root.style.removeProperty('--dock-h'); };
   }, [shown, open, listed, row]);
-  // Why a request that left so did: the tower's record of it, asked once (its note, a stop's, headless — C5: one shape).
+  // Why a request that left so did: the tower's record of it, asked once (its note, a stop's, headless — C5: one shape). A
+  // gate request kept while asked stays only if its wait ran out (afterWait), saying for how long (waitedSec); any other
+  // way it went — or no record to say — it goes, as it always did.
   useEffect(() => {
     const ask = [...kept.left.values()].filter((l) => !l.asked);
     if (!ask.length || isSnapshot) return;
     for (const l of ask) l.asked = true;
+    const unknown = () => {
+      let more = false;
+      for (const l of ask) if (l.how === 'timeout' && !l.outcome && kept.left.get(l.a.id) === l) { kept.left.delete(l.a.id); more = true; }
+      if (more) putAway((n) => n + 1);
+    };
     api.approvals().then((r) => {
       let more = false;
       for (const l of ask) {
+        if (kept.left.get(l.a.id) !== l) continue;
         const was = (r.decided ?? []).find((d) => d.id === l.a.id);
-        if (was?.decision && kept.left.get(l.a.id) === l) { kept.left.set(l.a.id, { ...l, ...settledFrom(was) }); more = true; }
+        if (l.how === 'timeout') {
+          if (afterWait(was)) kept.left.set(l.a.id, { ...l, ...settledFrom(was), waited: waitedSec(was) ?? waitedSec(l.a) });
+          else kept.left.delete(l.a.id);
+          more = true;
+        } else if (was?.decision) { kept.left.set(l.a.id, { ...l, ...settledFrom(was) }); more = true; }
       }
       if (more) putAway((n) => n + 1);
-    }, () => {});
+    }, unknown);
   });
   // Where the focus was, for when the card that held it leaves (V3C-6). Kept while the focus has gone nowhere else since:
   // a control switched off under it (busy, offline) drops it to the page, which is not "elsewhere" — and there it stays
@@ -1014,6 +1137,8 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
     if (focusTo.current) {
       const opened = cardOf(focusTo.current);
       if (opened) { focusTo.current = null; firstControl(opened)?.focus({ preventScroll: true }); }
+      // One whose request is no longer in the band will not be drawn: it holds the focus's other moves no longer.
+      else if (!cards.has(focusTo.current)) focusTo.current = null;
       return;
     }
     const id = focusFrom.current;
@@ -1057,8 +1182,19 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
       if (was?.decision) fill(a, settledFrom(was), given ?? (same && was.stopped !== true ? 'same' : 'pressed'));
     });
   };
-  const dismiss = (id) => { kept.left.delete(id); setSettled((list) => list.filter((s) => s.a.id !== id)); putAway((n) => n + 1); };
+  const dismiss = (id) => {
+    if (kept.left.get(id)?.how === 'timeout') kept.dismissed.add(id);
+    kept.left.delete(id); setSettled((list) => list.filter((s) => s.a.id !== id)); putAway((n) => n + 1);
+  };
   const openCard = (id) => { kept.opened.add(id); focusTo.current = id; laidOut((n) => n + 1); };
+  // The line of closed cards: Show makes them cards again, the focus going to the first of them; Close puts them away as
+  // each card's Close does, the focus going to the closed card that stays (V3C-6: never to nothing).
+  const unfold = () => { for (const id of folded) kept.opened.add(id); focusTo.current = folded[0]; laidOut((n) => n + 1); };
+  const putAwayFolded = () => {
+    for (const id of folded) { kept.dismissed.add(id); kept.left.delete(id); }
+    focusTo.current = asCard.find((id) => waited.has(id)) ?? null;
+    putAway((n) => n + 1);
+  };
   const card = (a, compact) => {
     const Card = CARD[kindOf(a)] ?? GateCard;
     return html`<${Card} key=${a.id} a=${a} session=${byId[a.sessionId]} now=${now} offline=${offline} compact=${compact} approveGrants=${approveGrants}
@@ -1091,6 +1227,7 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
     ${open && (asCard.length > 0 || asRow.length > 0) && html`<div class="dock-body">
       ${asCard.map((id) => card(cards.get(id), rowWide && oneLine(cards.get(id)) && !gone.some((s) => s.a.id === id)))}
       ${asRow.length > 0 && html`<ul class="approval-rows" aria-label=${t('pg.ap.more', { n: asRow.length })}>${asRow.map((id) => html`<${ListRow} key=${id} a=${cards.get(id)} session=${byId[cards.get(id).sessionId]} now=${now} onOpen=${openCard} />`)}</ul>`}
+      ${folded.length > 0 && html`<p class="approval-waited" role="status">${t('approval.waited.more', { n: folded.length })}<button class="linkish" onClick=${unfold}>${t('bay.show')}</button><button class="linkish" onClick=${putAwayFolded}>${t('act.close')}</button></p>`}
     </div>`}
     ${back.map((x) => html`<${GaveBack} key=${x.id} x=${x} now=${now} onDismiss=${(id) => { kept.dismissed.add(id); putAway((n) => n + 1); }} />`)}
   </section>`;

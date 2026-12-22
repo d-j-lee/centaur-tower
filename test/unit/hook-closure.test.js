@@ -111,7 +111,10 @@ test('the verdict: the same code passes; changed code fails until the version mo
 
 test('this repository: the closure holds the hook and what it reads, and the recorded release matches the code or the version moved on', () => {
   const files = hookClosure(ROOT).map((f) => f.path);
-  for (const rel of ['bin/centaur.js', 'hooks/hooks.json', 'src/hooks/hook.js', 'src/core/normalize.js', 'src/store/state.js', 'src/store/paths.js']) assert.ok(files.includes(rel), rel);
+  // The gate's rules are loaded by import() where they are used (D104): the closure follows those too.
+  for (const rel of ['bin/centaur.js', 'hooks/hooks.json', 'src/hooks/hook.js', 'src/core/gate.js', 'src/core/shell.js', 'src/store/state.js', 'src/store/paths.js']) assert.ok(files.includes(rel), rel);
+  // The hook reads no transcript (D105): the record reader is not the hook's.
+  assert.ok(!files.includes('src/core/normalize.js'));
   // The wake waiter's root (D93): it, the pure wake module and the version comparison it reads through it.
   for (const rel of ['src/hooks/waiter.js', 'src/core/wake.js', 'src/core/version.js']) assert.ok(files.includes(rel), rel);
   for (const rel of ['src/cli/tower.js', 'src/server/http.js', 'web/js/main.js']) assert.ok(!files.includes(rel), rel);

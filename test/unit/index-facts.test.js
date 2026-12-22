@@ -339,8 +339,8 @@ test('an entry removed between listing and reading is a session that ended, not 
 });
 
 // ── the tower's own telemetry lines are not Claude Code's hooks (D86) ───────────────────────────────────────────────
-test('the tower\'s own telemetry lines (Stopped, Answered, Wait) are read but not counted: hook.count, hook.last and hooked skip them', async () => {
-  assert.deepEqual([...SYNTHETIC_EVENTS].sort(), ['Answered', 'Stopped', 'Wait']);
+test('the tower\'s own telemetry lines (Stopped, Answered, Wait, NorthStar) are read but not counted: hook.count, hook.last and hooked skip them', async () => {
+  assert.deepEqual([...SYNTHETIC_EVENTS].sort(), ['Answered', 'NorthStar', 'Stopped', 'Wait']);
   const f = fake().prompt('go').say('working');
   const quiet = fake().prompt('또').say('working');
   const { index } = await indexOf([f, quiet], { now: f.clock + MIN });
@@ -349,9 +349,11 @@ test('the tower\'s own telemetry lines (Stopped, Answered, Wait) are read but no
   index.state.appendEvent(f.id, { ts: at + 1000, event: 'Stopped', via: 'PreToolUse' });
   index.state.appendEvent(f.id, { ts: at + 2000, event: 'Answered', kind: 'question' });
   index.state.appendEvent(f.id, { ts: at + 3000, event: 'Wait', phase: 'armed' });
+  index.state.appendEvent(f.id, { ts: at + 3500, event: 'NorthStar', via: 'SessionStart', trigger: 'compact', chars: 9, pinAt: at - 1000 });
   // A session the tower wrote lines for but where no hook of Claude Code's ran is not hooked.
   index.state.appendEvent(quiet.id, { ts: at, event: 'Wait', phase: 'armed' });
   index.state.appendEvent(quiet.id, { ts: at, event: 'Stopped', via: 'Stop' });
+  index.state.appendEvent(quiet.id, { ts: at, event: 'NorthStar', via: 'UserPromptSubmit', trigger: 'every', chars: 9, pinAt: at - 1000 });
   await index.scan();
   const d = await index.detail(f.id);
   assert.deepEqual([d.hook.count, d.hook.last], [1, { event: 'UserPromptSubmit', ts: at }]);
@@ -416,6 +418,33 @@ test('the quota notifications are kept as the last one with its time; an Interru
   ev(6000, 'SessionStart', { source: 'resume' });
   const s = await hook();
   assert.deepEqual([s.interruptedAt, s.quota], [null, null]);
+});
+
+test('a SessionStart written after the session\'s SessionEnd does not erase that end when it ran in the background (startup, clear, fork: D103) or mid-session (compact); a resume does, and so does an older line that names no source (V2-4)', async () => {
+  for (const [source, erases] of [['startup', false], ['clear', false], ['fork', false], ['compact', false], ['resume', true], [null, true], [undefined, true]]) {
+    const f = fake().prompt('go').end('done');
+    const { index } = await indexOf([f], { now: f.clock + MIN });
+    const at = f.clock;
+    index.state.appendEvent(f.id, { ts: at + 1000, event: 'SessionEnd', reason: 'other' });
+    index.state.appendEvent(f.id, { ts: at + 1200, event: 'SessionStart', ...(source === undefined ? {} : { source }) });
+    await index.scan();
+    assert.equal((await index.detail(f.id)).hook.endedAt, erases ? null : at + 1000, String(source));
+  }
+});
+
+test('a SessionStart that ran in the background (startup, clear, fork: D103) or mid-session (compact) and was written after an Esc or a usage-limit notice keeps them, as it keeps an end: an Esc in the first moment of a session still reads as the human\'s turn, interrupted; a resume and an older line that names no source erase them (C3)', async () => {
+  for (const [source, erases] of [['startup', false], ['clear', false], ['fork', false], ['compact', false], ['resume', true], [null, true], [undefined, true]]) {
+    const f = fake().prompt('요약해줘').say('읽는 중');
+    const { index } = await indexOf([f], { now: f.clock + 5000 });
+    const at = f.clock;
+    index.state.appendEvent(f.id, { ts: at + 5, event: 'Notification', notification_type: 'quota_auto_resume_stale' });
+    index.state.appendEvent(f.id, { ts: at + 10, event: 'Interrupt', source: 'user', reason: null });
+    index.state.appendEvent(f.id, { ts: at + 20, event: 'SessionStart', ...(source === undefined ? {} : { source }) });
+    await index.scan();
+    const d = await index.detail(f.id);
+    assert.deepEqual([d.hook.interruptedAt, d.hook.quota], erases ? [null, null] : [at + 10, { kind: 'stale', ts: at + 5 }], String(source));
+    if (!erases) assert.deepEqual([d.status.state, d.status.reason], ['your_turn', 'interrupted'], String(source));
+  }
 });
 
 test('a StopFailure of the main session ends its turn as the hooks saw it: its permission prompts and MCP input waits close', async () => {

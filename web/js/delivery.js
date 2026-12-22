@@ -16,7 +16,7 @@ const ASKED = new Set(['question', 'plan', 'permission', 'waiting', 'elicitation
 const WAITS_ON_HUMAN = new Set(['prompt', 'reopen', 'nextTurn', 'answer']);
 /** Each path's short words, for the closed composer, the items and the rail. */
 const SHORT = {
-  batch: 'dl.s.batch', agent: 'dl.s.agent', answer: 'dl.s.answer', prompt: 'dl.s.prompt', reopen: 'dl.s.reopen',
+  point: 'dl.s.point', agent: 'dl.s.agent', answer: 'dl.s.answer', prompt: 'dl.s.prompt', reopen: 'dl.s.reopen',
   turnEnd: 'dl.s.turnEnd', nextTurn: 'dl.s.nextTurn', wake: 'dl.s.wake', none: 'dl.s.nohook', hold: 'dl.s.hold',
 };
 /** The words of waking, by what the human has to read first (the waiter's last Stop: a question, or not known). */
@@ -71,7 +71,7 @@ function continuesAlone(s, status, now) {
  * @param {{now?:number, item?:object}} [o] now: the caller's clock (the minutes left to wake, the time a limit lifts) ·
  *   item: the desk item asked about — one left before the wait began (no `wakeAt`) does not wake the session
  * @returns {{path:string, key:string, short:string, alarm:boolean, vars?:object}} path: none · hold · wake · agent ·
- *   prompt · batch · answer · reopen · turnEnd · nextTurn. key: the sentence; short: its few words; vars: what fills both
+ *   prompt · point · answer · reopen · turnEnd · nextTurn. key: the sentence; short: its few words; vars: what fills both
  */
 export function deliveryOf(s, when, { now = NaN, item = null } = {}) {
   const row = s && typeof s === 'object' ? s : {};
@@ -91,10 +91,12 @@ export function deliveryOf(s, when, { now = NaN, item = null } = {}) {
   if (state === 'working') {
     if (status.delegating === true) return turnEnd ? out('turnEnd', 'dl.turnEnd.working') : out('agent', 'dl.now.agent');
     if (reason === 'background') return turnEnd ? out('nextTurn', 'dl.turnEnd.background') : out('prompt', 'dl.now.background');
-    return turnEnd ? out('turnEnd', 'dl.turnEnd.working') : out('batch', 'dl.now.working');
+    // The next hook point (src/core/hookpoints.js: a call our PreToolUse runs for), or the turn's end: a read or an edit
+    // passes none, so a stretch of them carries nothing in (D85 → 보충, 0.5.3).
+    return turnEnd ? out('turnEnd', 'dl.turnEnd.working') : out('point', 'dl.now.working');
   }
   if (state === 'needs_you') {
-    if (reason === 'approval' || reason === 'maybe_blocked') return turnEnd ? out('turnEnd', 'dl.turnEnd.working') : out('batch', reason === 'approval' ? 'dl.now.approval' : 'dl.now.maybe');
+    if (reason === 'approval' || reason === 'maybe_blocked') return turnEnd ? out('turnEnd', 'dl.turnEnd.working') : out('point', reason === 'approval' ? 'dl.now.approval' : 'dl.now.maybe');
     // 10: Enter sends a prompt that goes on from the limit: a directive goes with it, not after an answer.
     if (reason === 'quota_enter') return turnEnd ? out('nextTurn', 'dl.turnEnd.quotaEnter') : out('prompt', 'dl.now.quotaEnter');
     // 8 · 9: a question, a plan, a prompt, an input — and a wait this page does not know, answered where the session runs.
@@ -118,8 +120,8 @@ export function deliveryOf(s, when, { now = NaN, item = null } = {}) {
   // 13–16: with the next prompt — where it is typed, or once the session is opened again.
   if (row.headless === true) return out('reopen', 'dl.now.headless');
   // Can be woken, but this item does not wake it (row 3 took the ones that do): it goes at the next hook point — the
-  // next prompt, or the first tool batch of a turn another wake opens (src/store/desk.js gives every waiting now item
-  // to that batch) — not only with a prompt the human types (review-wake 17).
+  // next prompt, or the first hook point of a turn another wake opens (src/store/desk.js gives every waiting now item to
+  // that point) — not only with a prompt the human types (review-wake 17).
   if (wake?.ready === true) return out('prompt', 'dl.now.noWake', 'dl.s.noWake');
   const alive = aliveOf(row);
   if (alive === true) return out('prompt', row.entrypoint === 'remote' ? 'dl.now.app' : 'dl.now.open');

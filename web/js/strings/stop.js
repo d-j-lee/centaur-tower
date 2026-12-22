@@ -5,7 +5,7 @@
 export const ko = {
   // Where a stop would reach the session, or why it cannot (web/js/delivery.js stopOf).
   'stop.nohook': '이 세션에서 Centaur 훅이 보이지 않아 멈출 수 없습니다.',
-  'stop.where.working': '다음 도구 호출 전이나 지금 도구 묶음이 끝난 뒤 멈춥니다. 이미 도는 명령 하나와 파일 편집은 끝까지 갑니다.',
+  'stop.where.working': '다음 훅 지점(셸이나 PowerShell 명령, MCP 호출, 서브에이전트 · 워크플로 시작, 질문 · 계획, 권한 프롬프트)이나 턴 끝에서 멈춥니다. 이미 도는 명령 하나는 끝까지 가고, 파일 읽기와 편집은 그 지점이 올 때까지 이어집니다.',
   'stop.where.agent': '서브에이전트가 도는 중입니다 — 그 서브에이전트를 다음 훅 지점에서 멈추고, 그 호출이 돌아오면 세션의 턴을 멈춥니다.',
   'stop.where.approval': '기다리는 승인 요청을 거부하고 턴을 멈춥니다.',
   'stop.where.answer': '터미널의 질문이나 권한 프롬프트에 답하기 전에는 훅 지점이 없습니다 — 그 터미널에서 Esc로 멈추세요.',
@@ -24,13 +24,13 @@ export const ko = {
   'stop.ended.agentFirst': '서브에이전트의 훅이 멈춤을 받아 갔고, 세션의 턴은 그 멈춤 없이 끝났습니다',
   'stop.ended.unconfirmed': '멈춤 요청은 끝났지만 턴이 멈춘 것을 기록에서 보지 못했습니다',
   'stop.ended.failed': '멈춤을 건 턴이 오류로 끝났습니다',
-  'stop.expired': '15분 동안 훅 지점이 오지 않아 멈춤 요청을 거뒀습니다',
+  'stop.expired': '훅 지점이 오지 않은 채 세션이 15분 동안 일하지 않아 멈춤 요청을 거뒀습니다',
   // A subagent's hook took it, and the session's own turn reached no hook point of its own in those fifteen minutes: it
   // went to the session (taking it back is refused), so it was not withdrawn; whether the turn stopped is not known.
-  'stop.expired.agent': '서브에이전트의 훅이 멈춤을 받아 갔고, 세션의 턴은 15분 동안 자기 훅 지점에 오지 않아 관제탑이 더 기다리지 않습니다',
+  'stop.expired.agent': '서브에이전트의 훅이 멈춤을 받아 갔고, 세션의 턴은 자기 훅 지점에 오지 않은 채 15분 동안 일하지 않아 관제탑이 더 기다리지 않습니다',
   // It denied the approval request waiting for the session when it was asked for, and no hook point came in fifteen
   // minutes: that denial went to the session (taking it back is refused), so it was not withdrawn either.
-  'stop.expired.denied': '멈춤이 기다리던 승인 요청을 거부했고, 15분 동안 훅 지점이 오지 않아 관제탑이 더 기다리지 않습니다',
+  'stop.expired.denied': '멈춤이 기다리던 승인 요청을 거부했고, 훅 지점이 오지 않은 채 세션이 15분 동안 일하지 않아 관제탑이 더 기다리지 않습니다',
   'stop.unreached': '멈춤이 세션에 닿지 않습니다 — 훅이 관제탑에 묻지 않고 있습니다. 터미널에서 Esc로 멈추세요',
   // The cockpit's row C says it short, beside the session's name and state, with what to do kept (src/cli/cockpit/footer.js);
   // so does the terminal's alarm line where it has no room for the whole sentence (src/cli/lines.js, the watch at 80 columns).
@@ -61,7 +61,7 @@ export const ko = {
 
 export const en = {
   'stop.nohook': 'No Centaur hook has been seen from this session, so it cannot be stopped.',
-  'stop.where.working': 'Stops before the next tool call or after the current tool batch. A command already running, and file edits, run to the end.',
+  'stop.where.working': 'Stops at the next hook point (a shell or PowerShell command, an MCP call, a subagent or workflow start, a question or a plan, a permission prompt) or at the turn\'s end. A command already running runs to the end, and file reads and edits go on until such a point comes.',
   'stop.where.agent': 'A subagent is running — it stops at its next hook point, and the session\'s turn stops when that call returns.',
   'stop.where.approval': 'Denies the waiting approval and stops the turn.',
   'stop.where.answer': 'No hook point until the question or permission prompt is answered — press Esc in that terminal.',
@@ -77,9 +77,9 @@ export const en = {
   'stop.ended.agentFirst': 'A subagent\'s hook took the stop; the session\'s turn ended without it',
   'stop.ended.unconfirmed': 'The stop request ended, but the record does not show the turn stopping',
   'stop.ended.failed': 'The turn the stop was for ended on an error',
-  'stop.expired': 'No hook point came in 15 minutes; the stop request was withdrawn',
-  'stop.expired.agent': 'A subagent\'s hook took the stop; the session\'s own turn reached no hook point of its own in 15 minutes, so the tower no longer waits for it',
-  'stop.expired.denied': 'The stop denied the approval request that was waiting; no hook point came in 15 minutes, so the tower no longer waits',
+  'stop.expired': 'No hook point came and the session was not seen at work for 15 minutes; the stop request was withdrawn',
+  'stop.expired.agent': 'A subagent\'s hook took the stop; the session\'s own turn reached no hook point of its own and was not seen at work for 15 minutes, so the tower no longer waits for it',
+  'stop.expired.denied': 'The stop denied the approval request that was waiting; no hook point came and the session was not seen at work for 15 minutes, so the tower no longer waits',
   'stop.unreached': 'The stop is not reaching the session — its hooks are not asking the tower. Press Esc in its terminal',
   'stop.unreached.row': '■ Stop not reaching · press Esc in its terminal',
   'stop.flag': 'A stop request is pending',

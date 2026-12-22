@@ -24,7 +24,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isSafeId } from '../store/state.js';
+import { isSafeId, DEFAULT_CONFIG } from '../store/state.js';
+import { shownMark } from '../store/unanswered.js';
 import { ReadOnlyError } from '../store/desk.js';
 import { createAuth, AuthError, ownOrigin, PAGE, HOOK, ANONYMOUS } from './auth.js';
 import { hookKnowsStop } from './routes/desk.js';
@@ -361,7 +362,13 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
         // Which kinds the tower takes for its answer, and how long a hook waits (D91): what the connection sheet and the
         // composer say. The tower's own reading, one for every reader (D46): with authentication off it files no request
         // whatever the policy says (no_auth, routes/answer.js), so every kind is off here too — the console says why.
-        answer: { questions: !open && config.answer?.questions === true, plans: !open && config.answer?.plans === true, permissions: !open && config.answer?.permissions === true, timeoutSec: config.answer?.timeoutSec ?? 120 },
+        answer: { questions: !open && config.answer?.questions === true, plans: !open && config.answer?.plans === true, permissions: !open && config.answer?.permissions === true, timeoutSec: config.answer?.timeoutSec ?? DEFAULT_CONFIG.answer.timeoutSec },
+        // The north star in effect (D105): after a compaction, on resume, every N prompts — a goal pinned here only.
+        northStar: { everyPrompts: config.northStar?.everyPrompts ?? 0, onCompact: config.northStar?.onCompact === true, onResume: config.northStar?.onResume === true },
+        // Whether the hooks skip this tower because one of them waited out a request to it (src/store/unanswered.js): the mark
+        // that names this tower — this process, this port — within the hour, as {at, cause}, else null. Display only: anything
+        // local can write the mark (D16), and all it can do is what an unreachable tower does.
+        hooks: { unanswered: shownMark(state, { pid: process.pid, port: server.address()?.port }) },
         // Waking a resting session (D93, I4): whether the policy allows it, its window and its limit, how many waiters wait
         // now, and the Claude Code it needs. Each session's own reading is its row's `wake`.
         wake: { enabled: config.wake?.enabled === true, windowMinutes: config.wake?.windowMinutes ?? 60, maxSessions: config.wake?.maxSessions ?? 8, waiting: desk.wakeWaiting?.() ?? 0, minClaude: WAKE_MIN_CLAUDE },

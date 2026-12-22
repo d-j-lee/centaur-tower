@@ -2,19 +2,22 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Index, pidNamespace } from '../store/index.js';
-import { State, decodeText, readOwnFile, isSafeId } from '../store/state.js';
+import { State, decodeText, readOwnFile, isSafeId, DEFAULT_CONFIG } from '../store/state.js';
+import { readMark, sameTower, shownMark, SKIP_MS } from '../store/unanswered.js';
 import { AssistLog } from '../store/assistlog.js';
 import { ko as assistKo, en as assistEn } from '../../web/js/strings/assist.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 import { GATE_RULE_IDS } from '../core/gate.js';
 import { splitCommand } from '../core/shell.js';
-import { INTERRUPT_MIN_CLAUDE, WAKE_MIN_CLAUDE, versionAtLeast } from '../core/version.js';
+import { INTERRUPT_MIN_CLAUDE, WAKE_MIN_CLAUDE, versionAtLeast, compareVersions, versionParts } from '../core/version.js';
 import { safe } from './term.js';
 import { bundleModules } from '../snapshot/bundle.js';
 import { WEB_DIR } from './tower.js';
 import { inPluginCache } from './plugincache.js';
-import { statuslineAt } from './statusline.js';
+import { statuslineAt, STATUS_REFRESH_SEC } from './statussetup.js';
+import { runsCentaur, refreshIntervalOf } from '../store/claudeSettings.js';
 
 export const NODE_MIN = 22;
 
@@ -31,32 +34,41 @@ export function packageVersion() {
 }
 
 const UPDATE = 'update the plugin (claude plugin update centaur@centaur-tower) and run /reload-plugins in the sessions still open';
+/** The remedy when the folder doctor runs from is the older side: updating the plugin does not move that folder. */
+const NEWER_FOLDER = 'get the newer Release folder and restart the tower from it';
 const sessions = (n) => `${n} session${n === 1 ? '' : 's'}`;
+
+/** How a version read from a file another program wrote is printed: one line, controls marked, at most 40 characters. */
+const shownVersion = (v) => { const s = safe(String(v)); return s.length > 40 ? `${s.slice(0, 39)}…` : s; };
 
 /**
  * Which hooks started the sessions lately, against this checkout's version: a marketplace install keeps the
- * copy it first cached while the tower moves on. A warning when the newest session started under other hooks; earlier
- * starts under other hooks are told, since those sessions keep their hooks until reloaded. Shown only: the telemetry it
- * reads is anyone's to write (D16).
+ * copy it first cached while the tower moves on, and a downloaded folder stays where it was while the plugin updates. A
+ * warning when the newest session started under other hooks, naming which side is older by src/core/version.js: hooks
+ * older than this checkout — or reporting no version, which hooks did before they reported one — want the plugin updated;
+ * hooks newer than it mean this folder (the tower, doctor and a status line run from it) is the older one; a version that
+ * cannot be compared says both. Earlier starts under other hooks are told, since those sessions keep their hooks until
+ * reloaded. Shown only: the telemetry it reads is anyone's to write (D16).
  * @param {{ts:number|null, v:string|null}[]} starts newest first (State.hookStarts)
  * @param {string|null} tower this checkout's version
  * @returns {{level:'ok'|'warn', detail:string}|null} null when no session start was seen
  */
-function hookVersionCheck(starts, tower) {
+export function hookVersionCheck(starts, tower) {
   if (!starts.length) return null;
   const mine = tower ?? 'unknown';
   const counts = new Map();
   for (const s of starts) counts.set(s.v, (counts.get(s.v) ?? 0) + 1);
-  const named = (v) => (v === null ? 'no version (hooks from before they reported one)' : v);
+  const named = (v) => (v === null ? 'no version (hooks from before they reported one)' : shownVersion(v));
   const others = [...counts].filter(([v]) => v !== tower).map(([v, n]) => `${named(v)} in ${sessions(n)}`).join(', ');
   const [newest] = starts;
   if (newest.v === tower && !others) return { level: 'ok', detail: `hooks of ${mine}, as this tower (the last ${sessions(starts.length)} started)` };
   if (newest.v === tower) return { level: 'ok', detail: `the newest session started under hooks of ${mine}, as this tower; earlier starts under ${others} — run /reload-plugins in those still open` };
-  return { level: 'warn', detail: `the newest session started under hooks of ${named(newest.v)}, and this tower is ${mine}: ${UPDATE}. The last ${sessions(starts.length)}: ${[...counts].map(([v, n]) => `${named(v)} in ${n}`).join(', ')}` };
+  const order = newest.v === null && tower !== null ? -1 : compareVersions(newest.v, tower);
+  const said = order === -1 ? `older than this tower (${mine}): ${UPDATE}`
+    : order === 1 ? `newer than this tower (${mine}): the downloaded folder this doctor runs from — the tower, doctor and the status line — is the older one; ${NEWER_FOLDER}`
+      : `which cannot be compared with this tower's ${mine}, so which side is older is not known: if the hooks are, ${UPDATE}; if this folder is, ${NEWER_FOLDER}`;
+  return { level: 'warn', detail: `the newest session started under hooks of ${named(newest.v)}, ${said}. The last ${sessions(starts.length)}: ${[...counts].map(([v, n]) => `${named(v)} in ${n}`).join(', ')}` };
 }
-
-/** How a version read from a file another program wrote is printed: one line, controls marked, at most 40 characters. */
-const shownVersion = (v) => { const s = safe(String(v)); return s.length > 40 ? `${s.slice(0, 39)}…` : s; };
 const NEEDS = `the Interrupt hook needs ${INTERRUPT_MIN_CLAUDE} or newer, waking a resting session ${WAKE_MIN_CLAUDE} (docs)`;
 
 /**
@@ -173,6 +185,75 @@ export function answeringClause(answer) {
   if (a.questions !== true && a.plans !== true && a.permissions !== true) return null;
   const on = (v) => (v === true ? 'on' : 'off');
   return `answering from the tower: questions ${on(a.questions)} · plans ${on(a.plans)} · permission checks ${on(a.permissions)} (the hooks wait up to ${a.timeoutSec} s)`;
+}
+
+/**
+ * The clause the policy line adds for the north star (D105), in the words of the policy's keys: when it goes in — every
+ * N prompts, after a compaction, on resume — and that it is only a goal pinned at the tower, while the tower runs. Null
+ * while all three are off, the default: then the line reads as it did (D80), as answeringClause does.
+ * @param {{everyPrompts?:number, onCompact?:boolean, onResume?:boolean}|undefined} star the policy in effect
+ * @returns {string|null}
+ */
+export function northStarClause(star) {
+  const s = star && typeof star === 'object' ? star : {};
+  const when = [
+    ...(Number.isInteger(s.everyPrompts) && s.everyPrompts > 0 ? [`every ${s.everyPrompts} prompts`] : []),
+    ...(s.onCompact === true ? ['after a compaction'] : []),
+    ...(s.onResume === true ? ['on resume'] : []),
+  ];
+  return when.length ? `north star: ${when.join(' · ')} (a goal pinned at the tower, while it runs)` : null;
+}
+
+/**
+ * Values that were defaults before 0.5.3 and that 0.5.3 changed (D105, D107): a config.json that still writes one keeps the
+ * old behaviour, whatever the new default is. Each is [section, key, the old value]; the new one is DEFAULT_CONFIG's.
+ */
+const OLD_DEFAULTS = [['gate', 'timeoutSec', 120], ['northStar', 'everyPrompts', 5], ['northStar', 'onCompact', true], ['northStar', 'onResume', true]];
+
+/**
+ * doctor's information lines for the old defaults the file itself holds: read from the file as written (`raw`, the parsed
+ * config.json), not from the policy in effect, which cannot tell a value written from a default. Information only: the
+ * value is the person's to keep.
+ * @param {unknown} raw the parsed config.json, or null when there is none
+ * @param {string} file where it is, for the line
+ * @returns {{level:'info', detail:string}[]}
+ */
+export function oldDefaults(raw, file) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  const out = [];
+  for (const [section, key, old] of OLD_DEFAULTS) {
+    const part = raw[section];
+    if (!part || typeof part !== 'object' || Array.isArray(part) || part[key] !== old) continue;
+    out.push({ level: 'info', detail: `${section}.${key} ${old} in ${file} was the default before 0.5.3; 0.5.3's default is ${DEFAULT_CONFIG[section][key]} — the file keeps ${old} (remove the key to take the new default)` });
+  }
+  return out;
+}
+
+/** A time of day on this machine's clock, as the tower's terminal prints it. */
+const clockTime = (ms) => { const d = new Date(ms); return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':'); };
+const HOUR_MS = 60 * 60_000;
+/** How long ago, in the largest whole unit that says it: min under an hour, h under two days, then days. */
+const ago = (ms) => (ms < HOUR_MS ? `${Math.max(1, Math.floor(ms / 60_000))} min` : ms < 48 * HOUR_MS ? `${Math.floor(ms / HOUR_MS)} h` : `${Math.floor(ms / (24 * HOUR_MS))} days`);
+
+/**
+ * doctor's line for the mark of a tower that did not answer in time (src/store/unanswered.js, D106), read by that module
+ * alone: null unless the mark names the tower running now (sameTower) and is a mark (a first note, 'once', is not —
+ * the tower never shows one). A warning while the tower would show it itself (shownMark: under SHOWN_MS), with its cause
+ * and time; information once it is older, or when it is dated ahead of this clock (the hooks ignore such a mark).
+ * Display only: anything local can write the file (D16).
+ * @param {State} state @param {object|null} tower towerAlive's record @param {number} [now]
+ * @returns {{level:'warn'|'info', detail:string}|null}
+ */
+export function unansweredCheck(state, tower, now = state.clock()) {
+  if (!tower) return null;
+  const mark = readMark(state);
+  if (!mark || mark.cause === 'once' || !sameTower(mark, tower)) return null;
+  const what = mark.cause === 'approval' ? 'a hook waited out an approval or answer request to this tower' : 'two hooks in a row waited out a stop check on this tower';
+  if (mark.at > now) return { level: 'info', detail: `${what}, by a mark dated ahead of this machine's clock, so the hooks ignore it` };
+  const shown = shownMark(state, tower, now);
+  if (!shown) return { level: 'info', detail: `${what} ${ago(now - mark.at)} ago; the hooks skipped it for ${SKIP_MS / 1000} s after that` };
+  const skip = shown.cause === 'approval' ? 'no stop checks or directives, and gated commands ask in the terminal' : 'no stop checks or directives; gated commands still come here';
+  return { level: 'warn', detail: `${what} at ${clockTime(shown.at)} (${ago(now - shown.at)} ago); for ${SKIP_MS / 1000} s after that the hooks skip this tower: ${skip}` };
 }
 
 const NONBLOCK = fs.constants.O_NONBLOCK ?? 0;
@@ -310,7 +391,7 @@ const startsLikePath = (value) => /^(?:[\\/]|~|\$HOME\b|\$\{HOME\}|%USERPROFILE%
  *   home: what `~` and `$HOME` name · cacheRoot: the plugins root CLAUDE_CODE_PLUGIN_CACHE_DIR names, when it is set
  * @returns {{level:'warn', name:string, detail:string}[]}
  */
-export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (dir) => isFile(path.join(dir, '.orphaned_at')), home = os.homedir(), cacheRoot = null } = {}) {
+export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (dir) => isFile(path.join(dir, '.orphaned_at')), home = os.homedir(), cacheRoot = null, ownThen = true } = {}) {
   const out = [];
   const root = typeof cacheRoot === 'string' && cacheRoot ? onDisk(cacheRoot, home) : null;
   const setup = '`centaur statusline --setup` prints the entry to use now';
@@ -354,6 +435,10 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
       for (const part of parts) for (const w of part.argv) look(w);
       return true;
     };
+    // True while the words of centaur's own --then are looked at: a file gone there takes only the lines --then printed
+    // (runThen gives nothing on a failure) and centaur's own line still shows; what to fix is the path --then names.
+    let ownPart = false;
+    const thenFix = 'point --then at where that file is now (the plugin\'s version is in the path)';
     const look = (word) => {
       // An option's value after "=" (`--file=<path>`) is the path, not the whole word. bash leaves a `~` there as it is.
       const eq = /^--?[A-Za-z][\w-]*=/.exec(word);
@@ -363,9 +448,12 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
       const cached = inPluginCache(p, root);
       if (!cached) return;
       if (!exists(p)) {
-        out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, which is no longer there — the path moved when the plugin updated, so this status line shows nothing; ${setup}` });
+        out.push({ level: 'warn', name: 'Status line path', detail: ownPart
+          ? `${s.scope} settings (${s.file}) run ${word}, which is no longer there — the path moved when the plugin updated, so the lines centaur's --then printed are gone; centaur's line still shows; ${thenFix}`
+          : `${s.scope} settings (${s.file}) run ${word}, which is no longer there — the path moved when the plugin updated, so this status line shows nothing; ${setup}` });
       } else if (cached.dir && orphaned(cached.dir)) {
-        out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, from a plugin version Claude Code marked orphaned (${cached.dir} holds .orphaned_at, left when the plugin was updated or uninstalled); its cleanup deletes such a directory 14 days later, while any plugin is still installed — until then this status line runs that old copy's code, then it shows nothing; ${setup}` });
+        const fate = ownPart ? `until then centaur's --then runs that old copy's code, then only centaur's line shows; ${thenFix}` : `until then this status line runs that old copy's code, then it shows nothing; ${setup}`;
+        out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, from a plugin version Claude Code marked orphaned (${cached.dir} holds .orphaned_at, left when the plugin was updated or uninstalled); its cleanup deletes such a directory 14 days later, while any plugin is still installed — ${fate}` });
       }
     };
     for (const seg of segments) {
@@ -374,8 +462,16 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
       for (let i = 0; i < words.length; i += 1) {
         const word = words[i];
         const own = at >= 0 && i >= at;
-        if (own && word === '--then' && i + 1 < words.length) { i += 1; if (!thenWords(words[i])) look(words[i]); continue; }
-        if (own && word.startsWith('--then=') && thenWords(word.slice('--then='.length))) continue;
+        // ownThen false (statusLineDark): what centaur's own --then runs is left out — its failure leaves centaur's line.
+        if (own && word === '--then' && i + 1 < words.length) {
+          i += 1;
+          if (ownThen) { ownPart = true; if (!thenWords(words[i])) look(words[i]); ownPart = false; }
+          continue;
+        }
+        if (own && word.startsWith('--then=')) {
+          if (ownThen) { ownPart = true; if (!thenWords(word.slice('--then='.length))) look(word); ownPart = false; }
+          continue;
+        }
         // Another program's --then: a value that starts like a path is one path, spaces and all, unless it is no file and
         // runs one in the cache; one that does not start like a path (a command such as `node "<path>"`) is read as a
         // command line, so the file it runs is what is looked at (otherThen).
@@ -386,6 +482,179 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
     }
   }
   return out;
+}
+
+/**
+ * Entries of centaur's own status line that re-run it more often than the snippet does (STATUS_REFRESH_SEC): Claude Code
+ * re-runs a line on each assistant message, and its refreshInterval adds a run every so many seconds in every open
+ * session, idle or not (its documentation, statusline.md; not measured). The 0.5.2 snippet wrote 5. Centaur never edits
+ * settings: this only says so.
+ * @param {{file:string, command:string|null, refreshInterval?:number|null}[]} entries
+ * @returns {{level:'warn', name:string, detail:string}[]}
+ */
+export function statusLineRefresh(entries) {
+  const out = [];
+  for (const s of entries) {
+    const every = s.refreshInterval;
+    if (!runsCentaur(s.command) || typeof every !== 'number' || !(every < STATUS_REFRESH_SEC)) continue;
+    out.push({ level: 'warn', name: 'Status line refresh', detail: `${s.file}: refreshInterval ${every} re-runs the status line every ${every} s in every open session, idle or not, besides the run at each message — \`centaur statusline --setup\` now writes ${STATUS_REFRESH_SEC}; change it in that file` });
+  }
+  return out;
+}
+
+// ── the modules a hook loads on demand (D104) ───────────────────────────────────────────────────────────────────────
+
+/**
+ * What a hook loads where it uses it (src/hooks/hook.js, D104) — the gate and the shell parser behind it, the answer
+ * cards, the release guard, the wake's words, the unanswered mark — and the two leaves it loads up front that those
+ * share. Importing these loads what they import (text.js, redact.js, version.js): test/unit/doctor-hook-modules.test.js
+ * holds them to the hook closure.
+ */
+export const HOOK_MODULES = Object.freeze(['src/core/gate.js', 'src/core/shell.js', 'src/core/answer.js', 'src/core/release.js', 'src/core/wake.js', 'src/store/unanswered.js', 'src/core/hooktools.js', 'src/core/ruleids.js']);
+/** The first version whose hooks load modules where they use them (D104): older hooks load them all up front. */
+export const LAZY_HOOKS = '0.5.3';
+
+/** A version read from a package.json: a plain version string, else null. Regular files only (a FIFO is refused). */
+function versionIn(file) {
+  try {
+    const bytes = readOwnFile(file, { follow: true });
+    const v = bytes === null ? null : JSON.parse(decodeText(bytes))?.version;
+    return typeof v === 'string' && /^[0-9A-Za-z.+-]{1,40}$/.test(v) ? v : null;
+  } catch { return null; }
+}
+
+/** This doctor's own folder: the one its package.json is in. */
+const OWN_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+/** Where Claude Code caches this plugin under a plugins root: the marketplace and the plugin as UPDATE names them. */
+const PLUGIN_CACHE = ['cache', 'centaur-tower', 'centaur'];
+const REINSTALL = 'reinstall the plugin (claude plugin uninstall centaur@centaur-tower, then claude plugin install centaur@centaur-tower) and run /reload-plugins in the sessions still open';
+
+/** Newest version first (src/core/version.js); a name that is not a version after those that are, by name. */
+function newestFirst(a, b) {
+  const order = compareVersions(b, a);
+  if (order !== null) return order;
+  if (versionParts(a)) return -1;
+  if (versionParts(b)) return 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * The installed plugin copy the hooks run (GROUND-TRUTH §1): under each plugins root, cache/centaur-tower/centaur/<version>
+ * — a version directory that holds src/hooks/hook.js and that Claude Code has not marked orphaned (`.orphaned_at`, judged
+ * a regular file by its metadata, as staleStatusLines judges it; never read). The newest by version when there are more.
+ * @param {string[]} pluginsRoots CLAUDE_CODE_PLUGIN_CACHE_DIR when it is set, else <root>/plugins of each Claude Code root
+ * @returns {{dir:string, version:string|null}|null} version: its package.json's
+ */
+export function installedCopy(pluginsRoots) {
+  const found = [];
+  for (const root of pluginsRoots) {
+    const base = path.join(root, ...PLUGIN_CACHE);
+    let names;
+    try { names = fs.readdirSync(base); } catch { continue; }
+    for (const name of names) {
+      const dir = path.join(base, name);
+      if (isFile(path.join(dir, 'src', 'hooks', 'hook.js')) && !isFile(path.join(dir, '.orphaned_at'))) found.push({ dir, name });
+    }
+  }
+  found.sort((a, b) => newestFirst(a.name, b.name));
+  return found.length ? { dir: found[0].dir, version: versionIn(path.join(found[0].dir, 'package.json')) } : null;
+}
+
+/** An error's first line, marked and cut: what a module that does not load says of itself. */
+const firstLine = (e) => { const s = safe(String(e?.message ?? e).split('\n')[0]); return s.length > 200 ? `${s.slice(0, 199)}…` : s; };
+
+/**
+ * doctor's Hook modules check (D104): loads HOOK_MODULES from the copy the hooks run — the installed one (installedCopy),
+ * else, said so, this doctor's own folder — so that one that does not load shows now, not at the event that needs it.
+ * Loading runs the copy's module code in this process; the hooks run the same code at every event. A failure, by module,
+ * when the copy is this doctor's version or its own folder; a warning when the copy is of another version, whose modules
+ * this doctor does not know; information, loading nothing, for a copy older than LAZY_HOOKS, whose hooks load everything
+ * up front (a module they cannot load shows under Hook errors).
+ * @param {{pluginsRoots:string[], mine?:string|null, load?:(file:string) => Promise<unknown>}} o
+ * @returns {Promise<{level:'ok'|'warn'|'fail'|'info', detail:string}>}
+ */
+export async function hookModulesCheck({ pluginsRoots, mine = packageVersion(), load = (file) => import(pathToFileURL(file).href) }) {
+  const copy = installedCopy(pluginsRoots);
+  const v = copy?.version ? shownVersion(copy.version) : null;
+  if (copy && versionAtLeast(copy.version, LAZY_HOOKS) === false) {
+    return { level: 'info', detail: `the installed copy ${safe(copy.dir)} is ${v}, older than ${LAZY_HOOKS}: its hooks load every module up front, so one they cannot load shows under Hook errors at the next event — nothing is loaded here` };
+  }
+  const dir = copy ? copy.dir : OWN_DIR;
+  const failed = [];
+  for (const rel of HOOK_MODULES) {
+    try { await load(path.join(dir, ...rel.split('/'))); } catch (e) { failed.push(`${rel} (${firstLine(e)})`); }
+  }
+  const n = HOOK_MODULES.length;
+  const from = copy
+    ? `from the installed copy ${safe(copy.dir)}${v ? ` (${v})` : ''}`
+    : `no installed plugin copy found under ${pluginsRoots.map((r) => safe(path.join(r, ...PLUGIN_CACHE))).join(', ') || 'any plugins root'} — loaded from this doctor's own folder ${safe(OWN_DIR)}`;
+  if (!failed.length) return { level: 'ok', detail: copy ? `${n} modules the hooks load on demand load ${from}` : `${from}: the ${n} modules the hooks load on demand load` };
+  const said = `${failed.length} of the ${n} modules the hooks load on demand do not load: ${failed.join('; ')}`;
+  if (!copy) return { level: 'fail', detail: `${from}. ${said} — get this version's Release folder again` };
+  if (copy.version !== mine) return { level: 'warn', detail: `${said}, ${from}. That copy is ${v ?? 'of a version not read'} and this doctor ${mine ?? 'unknown'}: the modules listed are this doctor's version's — if the hooks are that copy's, ${REINSTALL}` };
+  return { level: 'fail', detail: `${said}, ${from}: the hooks fail where they need them (the gate asks for every call it sees once a tower runs) — ${REINSTALL}` };
+}
+
+/**
+ * A path the shell finds as written, wherever the line runs: absolute, and on Windows from a drive letter or a share (a
+ * Git Bash `/c/…` is not where Node would look).
+ */
+const absoluteHere = (p, platform = process.platform) => (platform === 'win32' ? /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(p) : path.isAbsolute(p));
+
+/**
+ * Entries that run centaur's status line from a folder of another version than this doctor: the package.json beside the
+ * bin/centaur.js they run (`node '<folder>/bin/centaur.js' statusline`, as --setup writes it where centaur is not on the
+ * PATH, and always on Windows). Updating the plugin does not move that folder, so the line keeps that folder's code.
+ * Centaur from the PATH, or a folder whose version cannot be read, says nothing here. A bin/centaur.js that is not there
+ * at all — a release folder deleted after the next one was unzipped beside it — is a "Status line path" warning, whatever
+ * this doctor's version: Claude Code shows nothing of a status line command that fails. One in Claude Code's plugin
+ * cache is left to staleStatusLines, which says why it moved; a relative path, or one a variable names, is not judged.
+ * @param {{file:string, scope?:string, command:string|null}[]} entries
+ * @param {{mine?:string|null, home?:string, cacheRoot?:string|null, exists?:(p:string) => boolean}} [o] mine: this
+ *   doctor's version (packageVersion) · home: what `~` and `$HOME` name · cacheRoot: the plugins root
+ *   CLAUDE_CODE_PLUGIN_CACHE_DIR names, when it is set
+ * @returns {{level:'warn', name:string, detail:string}[]}
+ */
+export function statusLineVersion(entries, { mine = packageVersion(), home = os.homedir(), cacheRoot = null, exists = fs.existsSync } = {}) {
+  const out = [];
+  const root = typeof cacheRoot === 'string' && cacheRoot ? onDisk(cacheRoot, home) : null;
+  for (const s of entries) {
+    if (typeof s.command !== 'string') continue;
+    let segments;
+    try { segments = splitCommand(s.command); } catch { continue; }
+    const where = s.scope ? `${s.scope} settings (${s.file})` : s.file;
+    for (const seg of segments) {
+      const at = statuslineAt(seg.argv);
+      const word = at > 0 ? seg.argv[at - 1] : '';
+      if (!/^centaur\.js$/i.test(path.win32.basename(word))) continue;
+      const bin = onDisk(word, home);
+      if (bin === null) continue;
+      if (absoluteHere(bin) && inPluginCache(bin, root) === null && !exists(bin)) {
+        out.push({ level: 'warn', name: 'Status line path', detail: `${where} run the status line from ${safe(bin)}, which is not there, so this status line shows nothing — point the entry at the folder centaur is in now (\`centaur statusline --setup\` run from it prints the entry)` });
+        continue;
+      }
+      if (!mine) continue;
+      const dir = path.dirname(path.dirname(bin));
+      const theirs = versionIn(path.join(dir, 'package.json'));
+      if (theirs === null || theirs === mine) continue;
+      out.push({ level: 'warn', name: 'Status line version', detail: `${where} run the status line from ${safe(dir)}, which is ${shownVersion(theirs)}, and this doctor is ${mine}: the line runs that folder's code — point the entry at this folder (\`centaur statusline --setup\` run from it prints the entry) or put ${mine} in that folder` });
+    }
+  }
+  return out;
+}
+
+/**
+ * Whether an entry's status line shows nothing because a file it runs is not there: what a "Status line path" warning of
+ * staleStatusLines (a plugin-cache path no longer there) or of statusLineVersion (a bin/centaur.js not there) says of it.
+ * An orphaned cache copy, or a folder of another version, still runs, and is not this; nor is a file centaur's own --then
+ * runs (a failed --then adds nothing, and centaur's line still prints). --integrations then does not call that entry, when it
+ * is the status line in effect, fine.
+ * @param {{file:string, scope?:string, command:string|null}} entry
+ * @param {{home?:string, cacheRoot?:string|null, exists?:(p:string) => boolean}} [o]
+ */
+export function statusLineDark(entry, { home = os.homedir(), cacheRoot = null, exists = fs.existsSync } = {}) {
+  return staleStatusLines([entry], { home, cacheRoot, exists, orphaned: () => false, ownThen: false }).length > 0
+    || statusLineVersion([entry], { home, cacheRoot, exists, mine: null }).length > 0;
 }
 
 /**
@@ -454,7 +723,7 @@ export async function runDoctor(opts = {}, io = {}) {
     // Read the way the tower and the hooks read it, byte-order mark and all: all three have to agree on what the file says.
     // A regular file only (a link to one too): a FIFO planted there is refused, never waited on.
     const policy = readOwnFile(state.configFile(), { follow: true });
-    if (policy !== null) JSON.parse(decodeText(policy));
+    const written = policy === null ? null : JSON.parse(decodeText(policy));
     const config = state.config();
     wakePolicy = config.wake;
     const { gate } = config;
@@ -462,9 +731,13 @@ export async function runDoctor(opts = {}, io = {}) {
     // Answering from the tower (D91) is said only where a kind of it is on: off, the line reads as it did.
     const answers = answeringClause(config.answer);
     answering = answers !== null;
-    add('ok', 'Policy', `gate ${gate.enabled ? 'on' : 'off'}; ${GATE_RULE_IDS.filter((id) => !off.has(id)).length} built-in rule(s), ${gate.extraRules.length} of your own; approval ${gate.approveGrants ? 'grants permission' : 'only lifts the brake'}${answers ? `; ${answers}` : ''}`);
+    // The north star (D105) is said only where it is on, as answering is: off — the default — the line reads as it did.
+    const star = northStarClause(config.northStar);
+    add('ok', 'Policy', `gate ${gate.enabled ? 'on' : 'off'}; ${GATE_RULE_IDS.filter((id) => !off.has(id)).length} built-in rule(s), ${gate.extraRules.length} of your own; approval ${gate.approveGrants ? 'grants permission' : 'only lifts the brake'}${star ? `; ${star}` : ''}${answers ? `; ${answers}` : ''}`);
     // The line above is what is in effect. These say where that differs from what the file's author wrote.
     for (const problem of state.configProblems()) add('warn', 'Policy', problem);
+    // And where the file still writes a value that was a default before 0.5.3: kept, whatever the new default is.
+    for (const c of oldDefaults(written, state.configFile())) add(c.level, 'Policy', c.detail);
     // A session started under hooks older than answering never asks the tower: it answers in the terminal, as before.
     const [newest] = answering ? state.hookStarts() : [];
     if (newest && versionAtLeast(newest.v, ANSWERING_HOOKS) !== true) {
@@ -490,7 +763,10 @@ export async function runDoctor(opts = {}, io = {}) {
   const tower = state.towerAlive();
   add('ok', 'Tower', tower
     ? `running on port ${tower.port} (pid ${tower.pid})`
-    : 'not running — hooks record telemetry and still remind each session of its own first prompt; directives and the gate do nothing until you start it');
+    : 'not running — hooks record telemetry only; the north star, directives and the gate do nothing until you start it');
+  // A hook that waited out a request to this tower (D106): what the tower shows of itself, said here too.
+  const unanswered = unansweredCheck(state, tower);
+  if (unanswered) add(unanswered.level, 'Tower unanswered', unanswered.detail);
   add(h.hooked ? 'ok' : 'warn', 'Hooks', h.hooked ? `signals seen from ${h.hooked} session(s)` : 'no hook signal seen yet — install the plugin to steer sessions (see README)');
   const starts = state.hookStarts();
   const hooksAre = hookVersionCheck(starts, packageVersion());
@@ -505,13 +781,21 @@ export async function runDoctor(opts = {}, io = {}) {
     if (logged !== null) add('warn', 'Hook errors', `${(logged.toString('utf8').match(/^\d{4}-\d\d-\d\dT/gm) ?? []).length} logged in ${errors}`);
   } catch (e) { add('warn', 'Hook errors', `${errors} cannot be read: ${e.message}`); }
 
-  // A status line left pointing at a plugin copy an update removed, in the user's settings of each root (where
-  // `centaur statusline --setup` and most people put it). Read as a regular file only, as Claude Code's settings are read
-  // in src/store/claudeSettings.js. A warning, never a failure. --integrations also reads the other settings files.
   const userHome = io.userHome ?? os.homedir();
   // The plugins root Claude Code keeps its cache under when CLAUDE_CODE_PLUGIN_CACHE_DIR is set (else ~/.claude/plugins).
   const env = io.env ?? io.integrations?.env ?? process.env;
   const cacheRoot = typeof env?.CLAUDE_CODE_PLUGIN_CACHE_DIR === 'string' && env.CLAUDE_CODE_PLUGIN_CACHE_DIR ? env.CLAUDE_CODE_PLUGIN_CACHE_DIR : null;
+  // The modules a hook loads on demand (D104), loaded now from the installed copy the hooks run: one that does not load
+  // otherwise shows only at the event that needs it.
+  const pluginsRoots = cacheRoot ? [onDisk(cacheRoot, userHome) ?? cacheRoot] : roots.map((root) => path.join(root, 'plugins'));
+  const modules = await hookModulesCheck({ pluginsRoots });
+  add(modules.level, 'Hook modules', modules.detail);
+
+  // A status line left pointing at a plugin copy an update removed, one of centaur's that re-runs more often than the
+  // snippet (statusLineRefresh), or one that runs centaur from a folder of another version (statusLineVersion), in the
+  // user's settings of each root (where `centaur statusline --setup` and most people put it). Read as a regular file
+  // only, as Claude Code's settings are read in src/store/claudeSettings.js. Warnings, never a failure. --integrations
+  // also reads the other settings files.
   const userSettings = [];
   for (const root of roots) {
     const file = path.join(root, 'settings.json');
@@ -519,7 +803,8 @@ export async function runDoctor(opts = {}, io = {}) {
     try { const bytes = readOwnFile(file, { follow: true }); line = bytes === null ? null : JSON.parse(decodeText(bytes))?.statusLine; } catch { continue; }
     userSettings.push(file);
     if (line && typeof line === 'object' && typeof line.command === 'string') {
-      for (const c of staleStatusLines([{ file, scope: 'user', command: line.command }], { home: userHome, cacheRoot })) add(c.level, c.name, c.detail);
+      const entries = [{ file, scope: 'user', command: line.command, refreshInterval: refreshIntervalOf(line) }];
+      for (const c of [...staleStatusLines(entries, { home: userHome, cacheRoot }), ...statusLineRefresh(entries), ...statusLineVersion(entries, { home: userHome, cacheRoot })]) add(c.level, c.name, c.detail);
     }
   }
 
@@ -529,11 +814,12 @@ export async function runDoctor(opts = {}, io = {}) {
   // The other settings Claude Code reads here (managed, the project's, local) are read only here, from what the
   // integrations are given (tests: never this machine's); a file read above is not said twice.
   const shows = opts.integrations ? await import('./integrations.js').then(({ integrations, statusLineSettings }) => {
-    const found = integrations({ ...io.integrations, home });
+    const found = integrations({ ...io.integrations, home, dark: (entry) => statusLineDark(entry, { home: userHome, cacheRoot }) });
     const o = io.integrations ?? {};
     try {
       const entries = statusLineSettings({ ...(o.env ? { env: o.env } : {}), ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.platform ? { platform: o.platform } : {}), ...(o.read ? { read: o.read, list: () => [] } : {}) });
-      found.checks.push(...staleStatusLines(entries.filter((e) => !userSettings.includes(e.file)), { home: userHome, cacheRoot }));
+      const others = entries.filter((e) => !userSettings.includes(e.file));
+      found.checks.push(...staleStatusLines(others, { home: userHome, cacheRoot }), ...statusLineRefresh(others), ...statusLineVersion(others, { home: userHome, cacheRoot }));
     } catch (e) { found.checks.push({ level: 'warn', name: 'Status line path', detail: `could not be checked: ${e.message}` }); }
     return found;
   }).catch((e) => ({ checks: [{ level: 'warn', name: 'Integrations', detail: e.message }], facts: null })) : null;

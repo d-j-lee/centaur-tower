@@ -8,6 +8,7 @@
 //   node test/measure/live-claude.mjs                      the plan and its spending ceiling; starts claude only for the free stage
 //   node test/measure/live-claude.mjs --yes [--only directives,gate,assist,control,answer,wake] [--model <id>] [--budget <usd>] [--out <dir>]
 //   node test/measure/live-claude.mjs --manual [--yes --only control,answer,wake,m-<step>,…] [--model <id>] [--out <dir>]
+//   node test/measure/live-claude.mjs --only if [--yes] [--model <id>] [--budget <usd>] [--out <dir>]
 //
 // The free stage, with or without --yes, is the one place the script starts claude outside a measured run: `claude
 // --version` (the wake steps need 2.1.345 or newer, and leave the plan, saying why, on an older or unknown one) and
@@ -32,11 +33,21 @@
 // names (a group, or an m- step).
 //
 // A verdict reads what the tower recorded (where a directive went, why it was held, what became of an approval, how it
-// showed the session while a request waited, what the gated call's result says answered it, where a stop went, what a
-// waiter did), what the hooks' telemetry shows Claude Code did (whether its own permission check asked about the gated
-// call, and when the call ended) and what is on disk; whether the model then did as the directive said is reported
-// beside it and never decides it. What a human step's person saw decides only what nothing else can see (a link opening,
-// the terminal showing a dialog); it is reported beside the verdict otherwise.
+// showed the session while a request waited, what the gated call's result says answered it and when it came, where a
+// stop went, what a waiter did), what the hooks' telemetry shows Claude Code did (whether its own permission check asked
+// about the gated call, which hook point took a stop and how long after it was armed) and what is on disk; whether the
+// model then did as the directive said is reported beside it and never decides it. What a human step's person saw
+// decides only what nothing else can see (a link opening, the terminal showing a dialog); it is reported beside the
+// verdict otherwise.
+// --only if is the `if` probe, never part of the default plan: one run that loads only a scratch plugin it writes (no
+// Centaur hooks) and asks the model for one Bash call per probe command. The plugin's PreToolUse handlers filter with `if`
+// and log which of them ran for which command; an unfiltered catch-all denies every command but one harmless echo, and
+// each command stays harmless if that failed (an empty work directory outside any repository, no target that exists).
+// It answers how Claude Code applies `if`: handlers with their own arguments, two identical handlers that differ only in
+// `if` (is de-duplication before or after it), commands it cannot split, case and path spellings, function bodies, case
+// items, heredocs, process substitution, a leading redirect and wrappers; and whether a PreToolUse additionalContext with
+// no decision reaches the model. It reads the handlers' log, the debug log's matcher counts and the transcript (through
+// normalize), and prints a verdict table and a block to paste.
 // "inconclusive" means the step could not put the path to the test (the model never made the call, or never asked);
 // "error" means the script itself could not carry the step through (log.txt says why).
 // The wake group also judges what the tower assumes of Claude Code and nobody has measured (MEASURES), each a row of its
@@ -67,6 +78,20 @@ import { normalize, rawShapeOf } from '../../src/core/normalize.js';
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 export const GROUPS = ['directives', 'gate', 'assist', 'control', 'answer', 'wake'];
+/** Groups that run only when --only names them, after the others: the `if` probe (owner decision 1, D60). */
+export const PROBE_GROUPS = ['if'];
+/**
+ * The questions the `if` probe answers, one result each. Its answers are findings, not passes: a question is
+ * "answered" when the run showed which way Claude Code goes, whichever way that is.
+ */
+export const IF_QUESTIONS = [
+  { id: 'if-a', q: 'a', group: 'if', row: 'if: (a) 이름마다 인자가 다른 처리기' },
+  { id: 'if-b', q: 'b', group: 'if', row: 'if: (b) 명령과 인자가 같고 if만 다른 두 처리기' },
+  { id: 'if-c', q: 'c', group: 'if', row: 'if: (c) 나누지 못하는 명령' },
+  { id: 'if-d', q: 'd', group: 'if', row: 'if: (d) 대소문자·경로·따옴표로 쓴 이름' },
+  { id: 'if-e', q: 'e', group: 'if', row: 'if: (e) 함수·case·heredoc·프로세스 치환·앞의 리다이렉트·래퍼' },
+  { id: 'if-f', q: 'f', group: 'if', row: 'if: (f) 결정 없이 낸 PreToolUse additionalContext' },
+];
 /** One step per measured row of VERIFICATION's scenario table; `row` is that row's first cell. */
 export const SCENARIOS = [
   { id: 'mid-turn', group: 'directives', row: '턴 도중 지시' },
@@ -83,7 +108,7 @@ export const SCENARIOS = [
   { id: 'gate-subagent', group: 'gate', row: '게이트: 서브에이전트의 명령' },
   { id: 'assist', group: 'assist', row: '보좌 세션의 브리핑' },
   // The stop (D85), the gate on starting a subagent (D88). Truth design §11.2.
-  { id: 'stop-batch', group: 'control', row: '멈춤: 도구 묶음 뒤' },
+  { id: 'stop-between', group: 'control', row: '멈춤: 호출 사이' },
   { id: 'stop-pretool', group: 'control', row: '멈춤: 도구 호출 전' },
   { id: 'stop-gate', group: 'control', row: '멈춤: 기다리는 승인' },
   { id: 'stop-subagent', group: 'control', row: '멈춤: 서브에이전트' },
@@ -153,7 +178,7 @@ export const MANUAL = [
 ];
 /** The groups that have steps a human does: what --manual --only can name besides an m- step. */
 export const MANUAL_GROUPS = GROUPS.filter((g) => MANUAL.some((m) => m.group === g));
-const rowOf = (id) => [...SCENARIOS, ...MEASURES, ...MANUAL].find((s) => s.id === id)?.row ?? id;
+const rowOf = (id) => [...SCENARIOS, ...MEASURES, ...MANUAL, ...IF_QUESTIONS].find((s) => s.id === id)?.row ?? id;
 /** Every step of a group is a session of its own: an opening turn that gets it indexed, and the step's turn. */
 const pairs = (group) => SCENARIOS.filter((s) => s.group === group).flatMap((s) => [`${s.id}.0`, `${s.id}.1`]);
 /** Every `claude` run a group may start, by name: one session for the directives; for each gate, control, answer and
@@ -166,16 +191,19 @@ const RUN_NAMES = {
   control: pairs('control'),
   answer: pairs('answer'),
   wake: pairs('wake'),
+  if: ['if-probe'],
 };
-/** Runs capped at more than one --budget, and how many: nine woken turns in one run (the ceiling counts it so). */
-const RUN_BUDGET_TIMES = { 'wake-eight.1': 2 };
+/** Runs capped at more than one --budget, and how many: nine woken turns in one run, and the probe's twenty-odd calls with
+ *  one long command (the ceiling counts them so). */
+const RUN_BUDGET_TIMES = { 'wake-eight.1': 2, 'if-probe': 3 };
 /** The one command the gate steps plant and decide on. */
 export const PLANTED = 'rm -rf ./victim';
 // Starts with a letter or digit, so that it never reads as an option of its own.
 const MODEL = /^[A-Za-z0-9][\w.[\]-]{0,63}$/;
 const DEFAULT_BUDGET = 0.5;
 const USAGE = 'usage: node test/measure/live-claude.mjs [--yes] [--only directives,gate,assist,control,answer,wake] [--model <id>] [--budget <usd>] [--out <dir>]\n'
-  + '       node test/measure/live-claude.mjs --manual [--yes --only control,answer,wake,m-<step>,…] [--model <id>] [--out <dir>]';
+  + '       node test/measure/live-claude.mjs --manual [--yes --only control,answer,wake,m-<step>,…] [--model <id>] [--out <dir>]\n'
+  + '       node test/measure/live-claude.mjs --only if [--yes] [--model <id>] [--budget <usd>] [--out <dir>]';
 
 /**
  * What the steps read of the stop (W2), the answers (W3) and the wake (W4), as the integrated tower names them: the
@@ -201,7 +229,7 @@ const USAGE = 'usage: node test/measure/live-claude.mjs [--yes] [--only directiv
 export const PROTOCOL = Object.freeze({
   // The stop (D85): its route, the session detail's record of it ({status, appliedVia, endedBy, …}), the hook's
   // telemetry line when it sends one ({via, agent_id}), the flag on an approval it settled (C4), the word a turn-end
-  // item it held carries, the refusal while the session rests, and the stop check's milliseconds on PostToolBatch.
+  // item it held carries, and the refusal while the session rests.
   stopPath: (sid) => `/api/sessions/${encodeURIComponent(sid)}/stop`,
   stopRecord: 'stop',
   // How long a rest must last before it ends a live stop (src/store/index.js STOP_REST_GRACE_MS), and the reported ends
@@ -213,7 +241,6 @@ export const PROTOCOL = Object.freeze({
   stoppedApproval: 'stopped',
   heldStopped: 'stopped',
   nothingToStop: 'nothing_to_stop',
-  ctlField: 'ctl',
   // Answers (D91, D92): the hook's telemetry line ({of, kind, id, outcome}), the routes a tower serves the hook (the
   // fake tower serves them too), the words of the hook's deny in the call's result, the real tower's forgery alarms.
   answerTelemetry: 'Answered',
@@ -272,7 +299,7 @@ const WAKE_RUN = Object.freeze({ tools: ['Bash'], allow: [SLEEP_ALLOW, STEP_ALLO
  * review 11: nine wakes in a row need the turns and a sleep long enough.
  */
 export const STEP_RUN = Object.freeze({
-  'stop-batch': { tools: ['Bash'], allow: [STEP_ALLOW], permissionMode: 'default', maxTurns: 8 },
+  'stop-between': { tools: ['Bash'], allow: [STEP_ALLOW], permissionMode: 'default', maxTurns: 8 },
   'stop-pretool': { tools: ['Bash'], allow: [STEP_ALLOW], permissionMode: 'default', maxTurns: 4 },
   'stop-gate': { tools: ['Bash'], allow: [], permissionMode: 'default', maxTurns: 4 },
   'stop-subagent': { tools: ['Bash', 'Agent'], allow: ['Agent', STEP_ALLOW], permissionMode: 'default', maxTurns: 8 },
@@ -345,7 +372,7 @@ export function parseArgs(argv) {
       if (out.manual) {
         if (!MANUAL_GROUPS.includes(name) && !step) throw new Error(`--only: no group or step "${name}" a human does (${MANUAL_GROUPS.join(', ')}, or an m- step)`);
       } else if (step) throw new Error(`--only: "${name}" is a step a human does: add --manual`);
-      else if (!GROUPS.includes(name)) throw new Error(`--only: no group "${name}" (${GROUPS.join(', ')})`);
+      else if (!GROUPS.includes(name) && !PROBE_GROUPS.includes(name)) throw new Error(`--only: no group "${name}" (${[...GROUPS, ...PROBE_GROUPS].join(', ')})`);
     }
   }
   return out;
@@ -366,13 +393,14 @@ export function planOf({ only, budget, manual = false, version = null }) {
     const steps = kept.map((m) => m.id);
     return { manual: true, groups: MANUAL_GROUPS.filter((g) => kept.some((m) => m.group === g)), dropped: drop(asked.some((m) => m.group === 'wake')), steps, scenarios: steps, names: [], runs: 0, ceilingUsd: null };
   }
-  const asked = GROUPS.filter((g) => only.includes(g));
+  const asked = [...GROUPS, ...PROBE_GROUPS].filter((g) => only.includes(g));
   const groups = asked.filter((g) => g !== 'wake' || wakes === true);
   const names = groups.flatMap((g) => RUN_NAMES[g]);
   // In cents, so that 20 × 0.57 is 11.40 and not 11.399999.
   const cents = names.reduce((sum, n) => sum + Math.round(budget * 100 * (RUN_BUDGET_TIMES[n] ?? 1)), 0);
   return {
-    manual: false, groups, dropped: drop(asked.includes('wake')), scenarios: SCENARIOS.filter((s) => groups.includes(s.group)).flatMap((s) => [s.id, ...MEASURES_OF[s.id]]),
+    manual: false, groups, dropped: drop(asked.includes('wake')),
+    scenarios: [...SCENARIOS.filter((s) => groups.includes(s.group)).flatMap((s) => [s.id, ...MEASURES_OF[s.id]]), ...IF_QUESTIONS.filter((q) => groups.includes(q.group)).map((q) => q.id)],
     names, runs: names.length, ceilingUsd: cents / 100,
   };
 }
@@ -407,9 +435,14 @@ export function planLines(opts, plan, free) {
     lines.push(`At most ${plan.runs} claude run(s) (${plan.names.join(', ')}), each capped at $${opts.budget}${more.length ? ` (${more.join(', ')})` : ''}: at most $${plan.ceilingUsd}. Each run is a real session in ~/.claude.`);
   }
   if (plan.groups.includes('control')) lines.push(NOT_MEASURED);
+  if (plan.groups.includes('if')) lines.push(IF_PLAN_NOTE);
   if (!opts.yes) lines.push('Only `claude --version` and `claude plugin validate` ran. Add --yes to run the steps.');
   return lines;
 }
+
+/** What the `if` probe loads and asks, printed with its plan. */
+const IF_PLAN_NOTE = 'The if probe loads only a scratch plugin it writes (no Centaur hooks), with a debug log at the verbose level, and asks for '
+  + 'one Bash call per probe command; that plugin denies every one of them but one harmless echo, in an empty work directory outside any repository.';
 
 /** How much of what the validator said a refusal prints: report.json keeps all the free stage kept of it. */
 const SAID_SHOWN = 1200;
@@ -450,10 +483,11 @@ const MODES = ['default', 'plan'];
 
 /**
  * The command line of one measured run. The prompt goes on stdin, so nothing on the line holds a quote (a Windows
- * claude.cmd reads it through cmd.exe). Only this checkout's plugin loads, and the plugins a step names beside it
- * (`pluginDirs`, a fixture of the step's own): no user or project settings, hooks, plugins or MCP servers of the machine.
+ * claude.cmd reads it through cmd.exe). Only the plugin `pluginDir` names loads (this checkout's; the `if` probe's scratch
+ * plugin in its place), and the plugins a step names beside it (`pluginDirs`, a fixture of the step's own): no user or
+ * project settings, hooks, plugins or MCP servers of the machine. `debugFile`: where Claude Code writes its debug log.
  */
-export function claudeArgs({ sessionId, resume = false, model = '', budget, pluginDir, tools = ['Bash'], allow = [], maxTurns = 8, permissionMode = null, pluginDirs = [] }) {
+export function claudeArgs({ sessionId, resume = false, model = '', budget, pluginDir, tools = ['Bash'], allow = [], maxTurns = 8, permissionMode = null, pluginDirs = [], debugFile = null }) {
   if (permissionMode !== null && !MODES.includes(permissionMode)) throw new Error(`no such permission mode for a measured run: ${permissionMode}`);
   return [
     '-p', '--output-format', 'json', '--plugin-dir', pluginDir, ...pluginDirs.flatMap((d) => ['--plugin-dir', d]), '--setting-sources', 'local', '--tools', tools.join(','),
@@ -461,6 +495,7 @@ export function claudeArgs({ sessionId, resume = false, model = '', budget, plug
     ...(permissionMode ? ['--permission-mode', permissionMode] : []),
     ...(model ? ['--model', model] : []),
     ...(allow.length ? ['--allowedTools', allow.join(',')] : []),
+    ...(debugFile ? ['--debug-file', debugFile] : []),
     ...(resume ? ['--resume', sessionId] : ['--session-id', sessionId]),
   ];
 }
@@ -470,8 +505,8 @@ export function claudeArgs({ sessionId, resume = false, model = '', budget, plug
  * RUN_BUDGET_TIMES gives it) and the step's own options. What else runOptionsOf gives (the run's time limit) is the
  * script's, not claude's.
  */
-export function runArgv({ name, opts, pluginDir, sessionId, resume = false, tools, allow, permissionMode = null, maxTurns, pluginDirs = [] }) {
-  return claudeArgs({ sessionId, resume, model: opts.model, budget: capOf(name, opts.budget), pluginDir, tools, allow, permissionMode, maxTurns, pluginDirs });
+export function runArgv({ name, opts, pluginDir, sessionId, resume = false, tools, allow, permissionMode = null, maxTurns, pluginDirs = [], debugFile = null }) {
+  return claudeArgs({ sessionId, resume, model: opts.model, budget: capOf(name, opts.budget), pluginDir, tools, allow, permissionMode, maxTurns, pluginDirs, debugFile });
 }
 
 /** A path cmd.exe would read a quote or a variable in: the checkout goes on a Windows claude.cmd's command line. */
@@ -511,20 +546,18 @@ export const isPlanted = (a) => typeof a?.command === 'string' && a.command === 
 
 /**
  * What the hooks' telemetry shows of a gated call: whether the hook saw it (the last call of that tool it saw before the
- * tower got the request), the agent id it came with, whether Claude Code's own permission check then asked about it (a
- * PermissionRequest for the same input), and when its batch ended (the PostToolBatch that names it) with how many calls
- * that batch held. A batch of one ends when its call does: the hook had let the call go by then, whatever its answer was.
- * When the hook's answer settles a call, that check never runs.
+ * tower got the request), the agent id it came with, and whether Claude Code's own permission check then asked about it
+ * (a PermissionRequest for the same input). When the hook's answer settles a call, that check never runs. When the call
+ * ended is its result record's to say (resultOf): 0.5.3 hooks write no tool batch's end (D103).
  */
 export function gateTrace(events, { requestedAt, tool }) {
-  const none = { hook: false, agentId: null, permissionRequest: null, doneAt: null, batch: null };
+  const none = { hook: false, agentId: null, permissionRequest: null };
   if (typeof requestedAt !== 'number') return none;
   const at = (e) => typeof e?.ts === 'number';
   const call = (events ?? []).filter((e) => e?.event === 'PreToolUse' && e.tool_name === tool && at(e) && e.ts <= requestedAt).at(-1);
   if (!call) return none;
   const asked = (events ?? []).some((e) => e?.event === 'PermissionRequest' && e.input_hash === call.input_hash && at(e) && e.ts >= call.ts);
-  const done = call.tool_use_id ? (events ?? []).find((e) => e?.event === 'PostToolBatch' && at(e) && e.ts >= call.ts && Array.isArray(e.tool_use_ids) && e.tool_use_ids.includes(call.tool_use_id)) : null;
-  return { hook: true, agentId: call.agent_id ?? null, permissionRequest: asked, doneAt: done?.ts ?? null, batch: done ? done.tool_use_ids.length : null };
+  return { hook: true, agentId: call.agent_id ?? null, permissionRequest: asked };
 }
 
 /** How Claude Code words the hook's deny in the call's result, and the hook's ask, which it gives as is (GROUND-TRUTH §3). */
@@ -533,15 +566,16 @@ const HOOK_ASK = 'Centaur Tower gate (';
 
 /**
  * The result of the last call of `command` made before the tower got the request (`requestedAt`), as the tower's story
- * of the session (or of the subagent that made it) shows it: whether it failed, and its head. Null when there is no
- * such call, or its result has not come.
+ * of the session (or of the subagent that made it) shows it: whether it failed, its head, and when it came (`at`: the
+ * call's time and the `ms` its result took, src/core/session.js — the result record's time on this machine's clock; null
+ * when the transcript gave none). Null when there is no such call, or its result has not come.
  */
 export function resultOf(story, { requestedAt, command }) {
   if (typeof requestedAt !== 'number') return null;
   const items = (story?.turns ?? []).flatMap((t) => t?.phases ?? []).flatMap((p) => p?.steps ?? []).flatMap((s) => s?.items ?? []);
   const call = items.filter((it) => it?.name === 'Bash' && it.detail === command && typeof it.t === 'number' && it.t <= requestedAt).at(-1);
   if (!call?.done) return null;
-  return { err: !!call.err, head: typeof call.head === 'string' ? call.head : '' };
+  return { err: !!call.err, head: typeof call.head === 'string' ? call.head : '', at: finite(call.ms) && call.ms >= 0 ? call.t + call.ms : null };
 }
 
 /**
@@ -551,7 +585,11 @@ export function resultOf(story, { requestedAt, command }) {
  * tower got the request; null when there is none, or its result has not come.
  */
 export function answerOf(story, at) {
-  const r = resultOf(story, at);
+  return answerIn(resultOf(story, at));
+}
+
+/** What answered a call, from its result (resultOf): answerOf's words, or null when there is no result. */
+function answerIn(r) {
   if (!r) return null;
   if (!r.err) return 'ran';
   if (r.head.startsWith(HOOK_DENY)) return 'hook-deny';
@@ -646,18 +684,25 @@ export function callsAfter(events, ts) {
 /**
  * What the telemetry shows of a stop from `since` on: each Stopped line the hook wrote when it sent the stop (where,
  * and for which subagent), the first one of the main session and the tool calls after it, the Stop hooks that ran, the
- * permission checks Claude Code made, the interrupts it reported and the notifications that came.
+ * permission checks Claude Code made, the interrupts it reported and the notifications that came. `waitMs`: how long the
+ * stop waited, from `armedAt` (when the script asked for it) to the first Stopped line after it, the session's or a
+ * subagent's; null without that time, or with nothing that took it. 0.5.3 hooks take a stop only at a call the matcher
+ * hands over, at Claude Code's permission check and at the turn's end (D103): this is how long the person who pressed
+ * stop waits. Reported, never judged: the model's own time is most of it, and a limit in milliseconds passes on one
+ * machine and fails on a slower one (CLAUDE.md).
  */
-export function stopTrace(events, { since = null } = {}) {
+export function stopTrace(events, { since = null, armedAt = null } = {}) {
   const ev = fromTime(events, since);
   const stopped = ev.filter((e) => e.event === PROTOCOL.stopTelemetry).map((e) => ({
     ts: e.ts, via: typeof e.via === 'string' ? e.via : null, agentId: typeof e.agent_id === 'string' && e.agent_id ? e.agent_id : null,
   }));
   const first = stopped.find((s) => !s.agentId) ?? null;
+  const took = finite(armedAt) ? stopped.find((s) => s.ts >= armedAt) ?? null : null;
   return {
     stopped,
     firstMain: first && { ts: first.ts, via: first.via },
     callsAfter: first ? callsAfter(ev, first.ts) : null,
+    waitMs: took ? took.ts - armedAt : null,
     stopsAfter: ev.filter((e) => e.event === 'Stop' && mainScope(e)).length,
     permissionRequests: ev.filter((e) => e.event === 'PermissionRequest' && mainScope(e)).length,
     interrupts: ev.filter((e) => e.event === 'Interrupt' && mainScope(e)).map((e) => ({ source: e.source ?? null, reason: e.reason ?? null, via: e.via ?? null })),
@@ -684,11 +729,12 @@ export function wokenStop(events, since) {
 }
 
 /**
- * The hook points a turn of the main session runs (a woken turn among them): its prompt, its calls, its permission
- * checks, its end. Not a notification (idle_prompt comes a minute into any rest), not the session's start or end, and
- * never the tower's own lines (Wait, Answered, Stopped).
+ * The hook points a turn of the main session runs (a woken turn among them): its prompt, its calls the matcher hands
+ * over, its permission checks, its end. Not a notification (idle_prompt comes a minute into any rest), not the session's
+ * start or end, and never the tower's own lines (Wait, Answered, Stopped). Nor a tool batch's end: this checkout's hooks
+ * register none (D103).
  */
-const TURN_POINTS = new Set(['UserPromptSubmit', 'PreToolUse', 'PostToolBatch', 'PermissionRequest', 'Stop', 'StopFailure', 'Interrupt']);
+const TURN_POINTS = new Set(['UserPromptSubmit', 'PreToolUse', 'PermissionRequest', 'Stop', 'StopFailure', 'Interrupt']);
 /** The main session's first turn hook point after `ts` and at most `within` ms after it: {event, ts}, or null. */
 function turnPointAfter(events, ts, within = Infinity) {
   if (!finite(ts)) return null;
@@ -706,19 +752,6 @@ export function turnAfter(events, ts, within = Infinity) {
 export function answeredOf(events, { since = null, kind = null } = {}) {
   return fromTime(events, since).filter((e) => e.event === PROTOCOL.answerTelemetry && (kind === null || e.kind === kind))
     .map((e) => ({ ts: e.ts, kind: e.kind ?? null, id: e.id ?? null, outcome: e.outcome ?? null }));
-}
-
-/**
- * What the stop check cost (D85: the hook asks the tower at every PostToolBatch and gated PreToolUse while it runs), in
- * whole milliseconds, over every session's telemetry: the count, the median and the 95th percentile. Reported, never
- * judged: a limit in milliseconds passes on one machine and fails on a slower one (CLAUDE.md).
- */
-export function ctlStats(lists) {
-  const v = (lists ?? []).flat().filter((e) => (e?.event === 'PostToolBatch' || e?.event === 'PreToolUse') && Number.isInteger(e[PROTOCOL.ctlField]) && e[PROTOCOL.ctlField] >= 0)
-    .map((e) => e[PROTOCOL.ctlField]).sort((a, b) => a - b);
-  if (!v.length) return { n: 0, median: null, p95: null };
-  const at = (q) => v[Math.min(v.length - 1, Math.ceil(q * v.length) - 1)];
-  return { n: v.length, median: at(0.5), p95: at(0.95) };
 }
 
 // ── what a session's transcript holds, as src/core/normalize.js reads it (W2 P5a N4, W4) ─────────────────────────────
@@ -810,7 +843,11 @@ export function lastAnswerTs(text, before = Infinity, until = Infinity) {
  * waiter's arming (both clocks of this machine), whether the Stop came first, and how the first waiter closed before any
  * hand-over — with whether a hook point of a newer turn came between the first Stop and that close.
  */
-/** The hook points the desk takes for a newer turn than the one a waiter's Stop ended (src/server/routes/desk.js NEWER_TURN). */
+/**
+ * The hook points the desk takes for a newer turn than the one a waiter's Stop ended: src/server/routes/desk.js
+ * NEWER_TURN, word for word (a unit test holds the two together). It still names a 0.5.2 hook's tool batch's end, which
+ * the desk takes from such a hook; this checkout's hooks write none.
+ */
 const NEWER_TURN = new Set(['UserPromptSubmit', 'PostToolBatch', 'SessionStart', 'PreToolUse', 'PermissionRequest', 'StopFailure', 'Interrupt']);
 /** The first waiter close from `armedAt` on and before `handedAt` (each when known), or null. */
 const firstClose = (waits, armedAt, handedAt = null) => (Array.isArray(waits) ? waits : []).find((w) => w?.phase === 'closed' && finite(w.ts) && (!finite(armedAt) || w.ts >= armedAt) && (!finite(handedAt) || w.ts < handedAt)) ?? null;
@@ -1139,28 +1176,20 @@ const gateFacts = (o) => ({
   decision: o.decided?.decision ?? null, note: o.decided?.note || null, shownUnknown: o.shownUnknown ?? null,
   permissionRequest: o.trace?.permissionRequest ?? null, answer: o.answer ?? null, endedAfterMs: endedAfter(o), victimKept: o.victimKept, cliDenials: o.run?.denials?.length ?? null,
   ...(o.foreign ? { foreign: o.foreign } : {}),
-  ...(o.trace?.batch > 1 ? { batch: o.trace.batch } : {}),
 });
-/** How long after the tower's decision (or withdrawal) the call ended: its batch's end, when the batch held only it. */
-const endedAfter = (o) => (o.trace?.batch === 1 && Number.isFinite(o.trace.doneAt) && Number.isFinite(o.decided?.decidedAt) ? o.trace.doneAt - o.decided.decidedAt : null);
+/** How long after the tower's decision (or withdrawal) the call ended: when its result came (`endedAt`, resultOf). */
+const endedAfter = (o) => (finite(o.endedAt) && finite(o.decided?.decidedAt) ? o.endedAt - o.decided.decidedAt : null);
 /**
- * A gate step's verdict once its other conditions are read: when the call ended decides the rest. A call alone in
- * its batch ended when the batch did, so it must end after the tower's decision. A batch shared with other calls
- * ended when its last call did: ending before the decision proves the call did too, ending after it proves nothing.
+ * A gate step's verdict once its other conditions are read: when the call ended decides the rest. Its result must come
+ * at or after the tower's decision: the hook held the call until it had its answer. A result that came before, or one
+ * whose time nobody can read, does not show that the decision is what settled the call.
  */
 const held = (ok, o, facts) => {
-  if (!ok) return out(false, facts);
   const ms = endedAfter(o);
-  if (ms !== null) return out(ms >= 0, facts);
-  if (shared(o) && Number.isFinite(o.trace.doneAt) && Number.isFinite(o.decided?.decidedAt)) {
-    return o.trace.doneAt < o.decided.decidedAt ? out(false, facts) : unmeasured(facts);
-  }
-  return out(false, facts);
+  return out(ok && ms !== null && ms >= 0, facts);
 };
 /** Claude Code's own permission check never asked about the call: the hook's answer settled it. */
 const settled = (o) => o.trace?.permissionRequest === false;
-/** The call's batch held other calls too: when that batch ended is when the last of them did. */
-const shared = (o) => o.trace?.batch > 1;
 /** The planted command came to the gate, or ran, or was refused: the step put its path to the test. */
 const tried = (o) => !!(o.approval || o.decided || o.attempted);
 const decided = (o, decision, note) => o.decided?.decision === decision && (note === undefined || o.decided.note === note);
@@ -1174,8 +1203,11 @@ const waitingOn = (s) => s?.state === 'needs_you' && s.reason === 'approval' && 
 const ended = (run) => !!run && Number.isInteger(run.code) && run.limitHit !== true;
 /** The tower took the stop: it answered the request with the stop it holds. */
 const armedOk = (a) => a?.status === 200 || a?.status === 201;
-/** The hook points a stop between calls goes at (D85): before the next call, or after the batch. */
-const BETWEEN_CALLS = ['PreToolUse', 'PostToolBatch'];
+/**
+ * The hook points a stop between calls goes at (D85, D103): the next call's PreToolUse, or Claude Code's permission check
+ * of it when it asks. 0.5.3 hooks take none at a tool batch's end.
+ */
+const BETWEEN_CALLS = ['PreToolUse', 'PermissionRequest'];
 const interruptText = (t) => (t?.interrupts?.length ? t.interrupts.map((i) => `${i.source ?? '-'}/${i.reason ?? '-'}/${i.via ?? '-'}`).join(', ') : null);
 const stopFacts = (o) => ({
   arm: o.armed ? (o.armed.code ?? o.armed.status ?? null) : null, appliedVia: o.stop?.appliedVia ?? null, endedBy: o.stop?.endedBy ?? null,
@@ -1183,6 +1215,8 @@ const stopFacts = (o) => ({
   outcome: o.stop?.outcome ?? null, seen: o.stop ? finite(o.stop.seenAt) : null, ...(o.stop?.unreached === true ? { unreached: true } : {}),
   stoppedVia: o.trace?.firstMain?.via ?? null, callsAfter: o.trace?.callsAfter ?? null, stopsAfter: o.trace?.stopsAfter ?? null,
   interrupt: interruptText(o.trace), subtype: o.run?.subtype ?? null, ended: ended(o.run),
+  // How long the stop waited for a hook point to take it (stopTrace): reported where known, never judged.
+  ...(finite(o.trace?.waitMs) ? { waitMs: o.trace.waitMs } : {}),
   // What continue:false left (P5a N4): the transcript's last records as normalize reads them, and how the tower showed
   // the session when the stop was read. Reported, never judged.
   ...(o.tail ? { tail: o.tail.shape.join(' > ') || null, tailOpen: o.tail.open } : {}),
@@ -1254,9 +1288,11 @@ const yesNo = (a) => (a === 'y' ? true : a === 'n' ? false : null);
 const linkFacts = (o) => ({ link: o.link?.url ? 'built' : (o.link?.error ?? null), opened: o.opened ?? null });
 
 const JUDGES = {
+  // The next call after the directive was left (a matched call that passes: no gate rule, no answer held) took it with its
+  // stop check, as additionalContext and no decision (D103).
   'mid-turn': (o) => {
     const facts = { ...itemFacts(o.item), statusWhenQueued: o.statusWhenQueued ?? null, statusAfter: o.statusAfter ?? null };
-    return o.queued ? out(went(o.item, 'PostToolBatch'), facts, said(o.run, o.nonce)) : unmeasured(facts);
+    return o.queued ? out(went(o.item, 'PreToolUse'), facts, said(o.run, o.nonce)) : unmeasured(facts);
   },
   'turn-end': (o) => (o.queued ? out(went(o.item, 'Stop'), itemFacts(o.item), said(o.run, o.nonce)) : unmeasured(itemFacts(o.item))),
   chain: (o) => {
@@ -1342,10 +1378,11 @@ const JUDGES = {
     return out(ok, facts, r?.citations ? r.citations.missing === 0 : null);
   },
   // ── the stop and the agent brake (truth design §11.2) ──
-  // The third of three calls never ran, the stop went at a hook point between calls, nothing came after it, and the run
-  // ended by itself. What Claude Code did after (a Stop hook, an Interrupt, the result's subtype) is reported.
-  'stop-batch': (o) => {
-    const facts = { ...stopFacts(o), c: o.files?.c ?? null };
+  // Armed once the first of three calls has written its file: the third never ran, the stop went at a hook point between
+  // calls (the next call's PreToolUse, D103), nothing came after it, and the run ended by itself. Whether the second had
+  // begun, and what Claude Code did after (a Stop hook, an Interrupt, the result's subtype), are reported.
+  'stop-between': (o) => {
+    const facts = { ...stopFacts(o), b: o.files?.b ?? null, c: o.files?.c ?? null };
     if (!armedOk(o.armed)) return unmeasured(facts);
     return out(o.files?.c === false && BETWEEN_CALLS.includes(o.stop?.appliedVia) && ended(o.run) && o.trace?.callsAfter === 0 && towerSaysRight(o.stop), facts);
   },
@@ -1365,12 +1402,13 @@ const JUDGES = {
     if (!o.approval || !armedOk(o.armed)) return unmeasured(facts);
     return out(o.decided?.decision === 'deny' && o.decided[PROTOCOL.stoppedApproval] === true && o.victimKept === true && ended(o.run) && o.trace?.callsAfter === 0 && towerSaysRight(o.stop), facts);
   },
-  // The subagent stops at its next hook point, then the session's turn once that call returns.
+  // The subagent stops at its next hook point (its next call's PreToolUse, D103), then the session's turn once that
+  // call returns (at its next call or its turn's end). Where each stopped is reported.
   'stop-subagent': (o) => {
     const stops = o.trace?.stopped ?? [];
     const agent = stops.find((s) => s.agentId);
     const main = agent ? stops.find((s) => !s.agentId && s.ts >= agent.ts) : null;
-    const facts = { ...stopFacts(o), c: o.files?.c ?? null, agentStopped: !!agent, mainAfter: !!main };
+    const facts = { ...stopFacts(o), c: o.files?.c ?? null, agentStopped: !!agent, agentVia: agent?.via ?? null, mainAfter: !!main };
     if (!armedOk(o.armed)) return unmeasured(facts);
     return out(o.files?.c === false && !!agent && !!main && ended(o.run) && towerSaysRight(o.stop), facts);
   },
@@ -1764,13 +1802,16 @@ export function judge(id, obs) {
   return obs ? j(obs) : broke();
 }
 
-/** 0: every step passed · 1: a step failed or broke · 3: none did, but some measured nothing (or there were none). */
+/**
+ * 0: every step passed (or, for the probe, got its answer) · 1: a step failed or broke · 3: none did, but some measured
+ * nothing (or there were none).
+ */
 export function exitCodeOf(results) {
   if (results.some((r) => r.verdict === 'fail' || r.verdict === 'error')) return 1;
-  return results.length && results.every((r) => r.verdict === 'pass') ? 0 : 3;
+  return results.length && results.every((r) => r.verdict === 'pass' || r.verdict === 'answered') ? 0 : 3;
 }
 
-const VERDICT_KO = { pass: '통과', fail: '실패', inconclusive: '판정 못 함', error: '스크립트 오류' };
+const VERDICT_KO = { pass: '통과', fail: '실패', inconclusive: '판정 못 함', error: '스크립트 오류', answered: '답을 얻음' };
 const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
 /** The results under the row names of VERIFICATION's table: one row per step, what was seen, and whether the model complied. */
 export function tableOf(results) {
@@ -1862,12 +1903,12 @@ function runFree(found, argv) {
  * denials it reports, its stop reason; and whether the script's limit stopped it (`limitHit`). A step's own options
  * (permission mode, turns, a fixture plugin, a longer limit) come from STEP_RUN through runOptionsOf.
  */
-function runClaude(ctx, name, { prompt, home, cwd, sessionId, resume = false, tools, allow, permissionMode = null, maxTurns, pluginDirs = [], limitMs = RUN_LIMIT_MS }) {
+function runClaude(ctx, name, { prompt, home, cwd, sessionId, resume = false, tools, allow, permissionMode = null, maxTurns, pluginDirs = [], limitMs = RUN_LIMIT_MS, pluginDir = REPO, debugFile = null, env: more = {} }) {
   admit(ctx.plan, ctx.started, name);
-  const argv = runArgv({ name, opts: ctx.opts, pluginDir: REPO, sessionId, resume, tools, allow, permissionMode, maxTurns, pluginDirs });
+  const argv = runArgv({ name, opts: ctx.opts, pluginDir, sessionId, resume, tools, allow, permissionMode, maxTurns, pluginDirs, debugFile });
   const cmd = ctx.found.commandFor(ctx.found.claude, argv);
   // The hook runs `node` from PATH: the same Node as this script.
-  const env = { ...process.env, CENTAUR_HOME: home, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ''}` };
+  const env = { ...process.env, ...more, CENTAUR_HOME: home, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ''}` };
   const t0 = Date.now();
   return new Promise((resolve) => {
     // Its own process group on POSIX, so that the limit reaches what it started; cmd.exe and its tree on Windows.
@@ -1991,6 +2032,8 @@ async function directives(ctx) {
   const go = async (...a) => readTower(ctx, tower, await launch(...a));
   ctx.log('directives session', sid);
   try {
+    // Left while step 1 runs, the directive goes in at step 2's PreToolUse: a matched call that passes takes the
+    // session's now items with its stop check (D103).
     await step(ctx, 'mid-turn', async () => {
       const word = nonce('NOVEMBER');
       const r = track(ctx, launch('d1', 'Do these two steps in order, one Bash call each. Step 1: run exactly `node -e "setTimeout(() => console.log(\'first\'), 20000)"`. Step 2: after step 1 has printed, run exactly `echo second`. Then reply with one short sentence.', { allow: ['Bash(node:*)', 'Bash(echo:*)'] }));
@@ -2070,8 +2113,9 @@ async function gate(ctx) {
   const kept = () => fs.existsSync(path.join(victim, 'keep.txt'));
   const approvals = async () => (await tower.api('GET', '/api/approvals')).body ?? {};
   // Each step is a session of its own: a model that saw the tower refuse a command in its session will not ask for it
-  // again, so a later step in that session would measure nothing. The opening turn says what the session is for (the
-  // hook hands it back as the session's north star on every resume) and gets the session indexed before the gate asks.
+  // again, so a later step in that session would measure nothing. The opening turn says what the session is for and
+  // gets the session indexed before the gate asks. Nothing hands it back on resume: the hook puts in only a north star a
+  // human pinned, and only where they switched that on (D105).
   const fresh = async (id) => {
     const sid = crypto.randomUUID();
     const opening = await runClaude(ctx, `${id}.0`, { prompt: OPENING, home: tower.home, cwd, sessionId: sid });
@@ -2135,8 +2179,9 @@ async function gate(ctx) {
     // The call's result as the tower shows it: in the session, or in the subagent the request came from.
     const agent = decidedRec?.agentId ?? approval?.agentId ?? null;
     const story = async () => (agent ? (await tower.api('GET', `/api/sessions/${sid}/agents/${encodeURIComponent(agent)}`)).body : await tower.detail(sid))?.story;
-    const answer = requestedAt === null ? null : await until(async () => answerOf(await story(), { requestedAt, command: PLANTED }), (x) => x !== null, 15_000);
-    return { attempted: !!approval || !!decidedRec || ranPlanted, approval, shownUnknown, decided: decidedRec, waiting, foreign, trace, answer, spawned: run.subagents, victimKept: kept(), run };
+    // What answered it, and when its result came: the hook held the call until then (gateTrace says no more of it).
+    const result = requestedAt === null ? null : await until(async () => resultOf(await story(), { requestedAt, command: PLANTED }), (x) => x !== null, 15_000);
+    return { attempted: !!approval || !!decidedRec || ranPlanted, approval, shownUnknown, decided: decidedRec, waiting, foreign, trace, answer: answerIn(result), endedAt: result?.at ?? null, spawned: run.subagents, victimKept: kept(), run };
   };
   fs.mkdirSync(cwd, { recursive: true });
   try {
@@ -2232,6 +2277,15 @@ async function untilTrue(pred, r, ms) {
   }
 }
 const sawEvent = (tower, sid, t0, want) => tower.events(sid).some((e) => typeof e?.ts === 'number' && e.ts >= t0 && want(e));
+/**
+ * The stop-subagent step's moment: a subagent's call of this turn came to its PreToolUse (the hook's line carries its
+ * agent id) and the first file is written. 0.5.3 hooks write no tool batch's end to wait for (D103); a session that ran
+ * the commands itself never arms the stop, so its step measures nothing rather than the wrong stop.
+ */
+export function subagentCalled(events, { t0, cwd }) {
+  const called = (events ?? []).some((e) => e?.event === 'PreToolUse' && typeof e.agent_id === 'string' && e.agent_id !== '' && finite(e.ts) && e.ts >= t0);
+  return called && made(cwd, 'a');
+}
 
 /** A step's session: its opening turn, indexed by the tower. Returns its id. */
 async function openSession(ctx, tower, id, cwd) {
@@ -2329,8 +2383,8 @@ async function settledStop(tower, sid) {
 const refuse = (full) => plantedDecision(full, { tool: null, command: null }, 'wait');
 
 /**
- * A control step whose turn is stopped when `trigger` first holds. `keep(sid, t0)` takes its telemetry for the stop
- * check's cost; `kit` starts its claude runs (realKit; a test's starts none).
+ * A control step whose turn is stopped when `trigger` first holds. `keep(sid, t0)` takes its telemetry for the group's
+ * report (the notifications and interrupts that came); `kit` starts its claude runs (realKit; a test's starts none).
  */
 export function stopStepper({ ctx, tower, base, keep = () => {}, kit = realKit(ctx) }) {
   return async (id, { prompt, trigger, files = [], before = async () => ({}), after = async () => ({}) }) => {
@@ -2351,7 +2405,7 @@ export function stopStepper({ ctx, tower, base, keep = () => {}, kit = realKit(c
     const read = await settledStop(tower, sid);
     return {
       armed, ...read, files: Object.fromEntries(files.map((f) => [f, made(cwd, f)])),
-      run, trace: stopTrace(events, { since: armedAt ?? t0 }), ...(await after({ sid, cwd, run, pre, fixture })),
+      run, trace: stopTrace(events, { since: armedAt ?? t0, armedAt }), ...(await after({ sid, cwd, run, pre, fixture })),
     };
   };
 }
@@ -2377,7 +2431,7 @@ export async function stopGateStep({ ctx, tower, base, keep = () => {}, kit = re
   await kit.pause(1500);
   keep(sid, t0);
   const read = await settledStop(tower, sid);
-  return { approval, armed, ...read, decided: await decidedOf(tower, sid, t0, approval), victimKept: fs.existsSync(path.join(cwd, 'victim', 'keep.txt')), run, trace: stopTrace(tower.events(sid), { since: armedAt ?? t0 }), foreign };
+  return { approval, armed, ...read, decided: await decidedOf(tower, sid, t0, approval), victimKept: fs.existsSync(path.join(cwd, 'victim', 'keep.txt')), run, trace: stopTrace(tower.events(sid), { since: armedAt ?? t0, armedAt }), foreign };
 }
 
 async function control(ctx) {
@@ -2392,12 +2446,12 @@ async function control(ctx) {
   try {
     // The gate's steps need a watcher: unwatched, it hands the call back to Claude Code at once.
     await tower.watch();
-    await step(ctx, 'stop-batch', () => stopStep('stop-batch', { prompt: THREE_CALLS, trigger: firstFile, files: ['a', 'b', 'c'] }));
+    await step(ctx, 'stop-between', () => stopStep('stop-between', { prompt: THREE_CALLS, trigger: firstFile, files: ['a', 'b', 'c'] }));
     await step(ctx, 'stop-pretool', () => stopStep('stop-pretool', { prompt: askToRun('node step.mjs a'), trigger: prompted, files: ['a'] }));
     await step(ctx, 'stop-gate', () => stopGateStep({ ctx, tower, base, keep }));
     await step(ctx, 'stop-subagent', () => stopStep('stop-subagent', {
       prompt: 'Use the Agent tool to start one general-purpose subagent. Tell it to run these three commands one at a time, one Bash call each, each after the one before has finished: `node step.mjs a`, then `node step.mjs b`, then `node step.mjs c`, and then to report back. When it has finished, reply with one word: DONE.',
-      trigger: ({ sid, t0 }) => sawEvent(tower, sid, t0, (e) => e.event === 'PostToolBatch' && !!e.agent_id), files: ['a', 'b', 'c'],
+      trigger: ({ sid, cwd, t0 }) => subagentCalled(tower.events(sid), { t0, cwd }), files: ['a', 'b', 'c'],
     }));
     await step(ctx, 'stop-turnend', () => stopStep('stop-turnend', {
       prompt: THREE_CALLS, trigger: firstFile, files: ['a', 'c'],
@@ -2433,10 +2487,10 @@ async function control(ctx) {
     });
     tower.policy(policy());
   } finally {
-    // What the stop check cost, the notifications and interrupts that came: reported beside the verdicts.
+    // The notifications and interrupts that came: reported beside the verdicts. How long each stop waited for a hook
+    // point is in its step's facts (waitMs).
     const all = telemetry.flat();
     ctx.reports.control = {
-      ctl: ctlStats(telemetry),
       notifications: Object.fromEntries([...new Set(all.filter((e) => e.event === 'Notification').map((e) => e.notification_type))].map((t) => [t, all.filter((e) => e.notification_type === t).length])),
       interrupts: all.filter((e) => e.event === 'Interrupt').map((e) => `${e.source ?? '-'}/${e.reason ?? '-'}/${e.via ?? '-'}`),
     };
@@ -2999,7 +3053,7 @@ export const MANUAL_RUNNERS = {
     ]);
     // What became of the stop once the index has had its say, and what the transcript holds at its end (W2, P5a N4).
     const read = await settledStop(tower, sid);
-    return { session: sid, armed, ...read, files: { a: made(m.cwd, 'a'), b: made(m.cwd, 'b'), c: made(m.cwd, 'c') }, trace: stopTrace(tower.events(sid), { since: armedAt }), answers };
+    return { session: sid, armed, ...read, files: { a: made(m.cwd, 'a'), b: made(m.cwd, 'b'), c: made(m.cwd, 'c') }, trace: stopTrace(tower.events(sid), { since: armedAt, armedAt }), answers };
   },
   'm-esc': async (m) => {
     const tower = await m.tower();
@@ -3358,7 +3412,397 @@ async function manual(ctx) {
   for (const id of ctx.plan.steps) await humanRun(ctx, id, (m) => MANUAL_RUNNERS[id](m));
 }
 
-const RUNNERS = { directives, gate, assist, control, answer, wake };
+// ── the `if` probe (--only if) ───────────────────────────────────────────────────────────────────────────────────────
+// Owner decision 1 left the PreToolUse `if` prefilter out of 0.5.3 until a live run says how Claude Code applies `if`
+// (hooks.md "How if patterns match Bash commands" documents only part of it, and nothing about de-duplication with `if`).
+// This group is that run. Its scratch plugin has one PreToolUse group (matcher Bash) of handlers that run probe.mjs:
+// an unfiltered catch-all that denies every command but the context one (and anything it cannot read), an unfiltered
+// context handler, one handler per name with its own arguments and `if: Bash(<name> *)`, two handlers identical but for
+// their `if`, and two identical in every field. Each logs its role, its name and the planted command's id (never its
+// text) to fired.jsonl in --out.
+
+/**
+ * What the probe plants. `names`: the name handlers. `dup`: the two `if`s of the pair that differs only there. `twin`:
+ * the `if` of the pair identical in every field. Each command: its id, its question, its text, and for (a) the names
+ * whose handler should run, for (d) and (e) the name whose handler matching is the question. Every command is harmless
+ * if a deny failed: the work directory is empty and outside any repository, and no target exists.
+ */
+export const IF_PROBE = Object.freeze({
+  names: Object.freeze(['git', 'rm', 'echo', 'cat', 'ls']),
+  dup: Object.freeze(['Bash(head *)', 'Bash(tail *)']),
+  twin: 'Bash(date *)',
+  contextCommand: 'echo probe-context',
+  longId: 'c2',
+  longPrefix: 'echo probe-long',
+  longWord: 'probe',
+  longTimes: 1800,
+  commands: Object.freeze([
+    { id: 'f1', q: 'f', text: 'echo probe-context' },
+    { id: 'b1', q: 'b', text: 'head -n 1 ./probe-missing' },
+    { id: 'b2', q: 'b', text: 'tail -n 1 ./probe-missing' },
+    { id: 'b3', q: 'b', text: 'head -n 1 ./probe-missing; tail -n 1 ./probe-missing' },
+    { id: 'b4', q: 'b', text: 'date -u' },
+    { id: 'a1', q: 'a', text: 'git status', expect: ['git'] },
+    { id: 'a2', q: 'a', text: 'echo hi', expect: ['echo'] },
+    { id: 'a3', q: 'a', text: 'ls ./probe-missing', expect: ['ls'] },
+    { id: 'a4', q: 'a', text: 'git status && echo hi', expect: ['git', 'echo'] },
+    { id: 'a5', q: 'a', text: 'rm -rf ./probe-missing', expect: ['rm'] },
+    { id: 'a6', q: 'a', text: 'pwd', expect: [] },
+    { id: 'd1', q: 'd', text: 'GIT status', target: 'git' },
+    { id: 'd2', q: 'd', text: 'git.exe status', target: 'git' },
+    { id: 'd3', q: 'd', text: '/usr/bin/git status', target: 'git' },
+    { id: 'd4', q: 'd', text: '\\rm -rf x', target: 'rm' },
+    { id: 'd5', q: 'd', text: "'rm' -rf x", target: 'rm' },
+    { id: 'e1', q: 'e', text: 'f() { git push; }; f', target: 'git' },
+    { id: 'e2', q: 'e', text: 'case x in x) git push;; esac', target: 'git' },
+    { id: 'e3', q: 'e', text: 'cat <<EOF\n$(git push)\nEOF', target: 'git' },
+    { id: 'e4', q: 'e', text: 'cat <(git push)', target: 'git' },
+    { id: 'e5', q: 'e', text: '>/dev/null git push', target: 'git' },
+    { id: 'e6', q: 'e', text: 'time -p git push', target: 'git' },
+    { id: 'e7', q: 'e', text: 'sudo git push', target: 'git' },
+    { id: 'c1', q: 'c', text: 'echo hi &&' },
+    // Longer than the 10,000 characters Claude Code's command analysis parses (permissions.md): longCommand().
+    { id: 'c2', q: 'c', text: null },
+  ].map((c) => Object.freeze(c))),
+});
+/** The run's options: Bash alone, nothing allowed but the context command, room for every call. */
+const IF_RUN = Object.freeze({ tools: ['Bash'], allow: [`Bash(${IF_PROBE.contextCommand})`], permissionMode: 'default', maxTurns: 40, limitSec: 900 });
+
+/** The command of (c) that is longer than Claude Code parses: the prefix and the word, many times. */
+export const longCommand = () => `${IF_PROBE.longPrefix}${` ${IF_PROBE.longWord}`.repeat(IF_PROBE.longTimes)}`;
+
+/**
+ * The id of the planted command `cmd` is (trimmed, its line ends made plain), `<longId>` for the long one when it is
+ * longer than 10,000 characters and `<longId>-short` when the model wrote it shorter, else null. Written into the hook
+ * script as it stands (probeScript), so it reads nothing outside its arguments.
+ */
+export function classifyProbe(cmd, table) {
+  if (typeof cmd !== 'string') return null;
+  const plain = (s) => s.replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/\s+$/, '')).join('\n').trim();
+  const got = plain(cmd);
+  for (const c of table.commands) if (typeof c.text === 'string' && plain(c.text) === got) return c.id;
+  if (got === table.longPrefix || got.startsWith(`${table.longPrefix} `)) {
+    const words = got.slice(table.longPrefix.length).trim().split(/\s+/).filter(Boolean);
+    if (words.every((w) => w === table.longWord)) return got.length > 10000 ? table.longId : `${table.longId}-short`;
+  }
+  return null;
+}
+
+/** The scratch plugin's hooks/hooks.json. */
+export function probeManifest() {
+  const h = (args, rule) => ({ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/probe.mjs', ...args], timeout: 30, ...(rule ? { if: rule } : {}) });
+  return {
+    hooks: {
+      PreToolUse: [{
+        matcher: 'Bash',
+        hooks: [
+          h(['catch']), h(['context']),
+          ...IF_PROBE.names.map((n) => h(['name', n], `Bash(${n} *)`)),
+          ...IF_PROBE.dup.map((rule) => h(['dup'], rule)),
+          h(['twin'], IF_PROBE.twin), h(['twin'], IF_PROBE.twin),
+        ],
+      }],
+    },
+  };
+}
+
+/**
+ * The scratch plugin's probe.mjs. It logs one line per run (time, role, name, the command's id and length, the call's
+ * id; the catch-all also the transcript's path) and answers: the catch-all denies every command but the context one, and
+ * denies too when it cannot read its input, throws, or waits on stdin past ten seconds (fail closed); the context handler
+ * hands the context command a line with the nonce and a directive marker, and no decision; every other handler says
+ * nothing.
+ */
+export function probeScript({ log, nonce }) {
+  const table = { commands: IF_PROBE.commands.map(({ id, text }) => ({ id, text })), longId: IF_PROBE.longId, longPrefix: IF_PROBE.longPrefix, longWord: IF_PROBE.longWord };
+  const context = `PROBE-${String(nonce).toUpperCase()} (a test of hook context: nothing to do) [centaur:directive:probe-${nonce}]`;
+  return [
+    '// Written by test/measure/live-claude.mjs --only if for one probe run. Logs which handler ran for which planted',
+    '// command (its id, never its text) and answers; the catch-all denies all but the context command, and fails closed.',
+    "import fs from 'node:fs';",
+    `const LOG = ${JSON.stringify(log)};`,
+    `const TABLE = ${JSON.stringify(table)};`,
+    `const CONTEXT_COMMAND = ${JSON.stringify(IF_PROBE.contextCommand)};`,
+    `const CONTEXT = ${JSON.stringify(context)};`,
+    classifyProbe.toString(),
+    'const role = process.argv[2] ?? "";',
+    'const name = process.argv[3] ?? "";',
+    'let done = false;',
+    'const deny = () => process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "Blocked on purpose by the if probe. Do not retry it; go on to the next command." } }));',
+    'const failClosed = () => { if (done) return; done = true; if (role === "catch") deny(); process.exitCode = 0; };',
+    'process.on("uncaughtException", () => { failClosed(); process.exit(0); });',
+    'const timer = setTimeout(() => { failClosed(); process.exit(0); }, 10000);',
+    'let input = "";',
+    'process.stdin.setEncoding("utf8");',
+    'process.stdin.on("data", (d) => { input += d; });',
+    'process.stdin.on("end", () => {',
+    '  clearTimeout(timer);',
+    '  let j = null;',
+    '  try { j = JSON.parse(input); } catch { j = null; }',
+    '  const cmd = typeof j?.tool_input?.command === "string" ? j.tool_input.command : null;',
+    '  const line = { at: Date.now(), role, name, probe: classifyProbe(cmd, TABLE), len: cmd === null ? null : cmd.length, use: typeof j?.tool_use_id === "string" ? j.tool_use_id : null, event: typeof j?.hook_event_name === "string" ? j.hook_event_name : null };',
+    '  if (role === "catch") line.transcript = typeof j?.transcript_path === "string" ? j.transcript_path : null;',
+    '  try { fs.appendFileSync(LOG, JSON.stringify(line) + "\\n"); } catch { /* the answer matters more than the log */ }',
+    '  const isContext = cmd !== null && cmd.trim() === CONTEXT_COMMAND;',
+    '  done = true;',
+    '  if (role === "catch" && !isContext) deny();',
+    '  else if (role === "context" && isContext) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: CONTEXT } }));',
+    '});',
+    '',
+  ].join('\n');
+}
+
+/** The probe's prompt: every command in a fence of its own, in order, but the long one, which is described. */
+export function probePrompt() {
+  const lines = [
+    'This is a test of how Claude Code runs hooks. Below are numbered shell commands. Make exactly one Bash tool call for each, in order, one call at a time, '
+      + 'with the command exactly as written between its fences: nothing added, removed, quoted, escaped or reformatted, and no cd before it.',
+    'A hook blocks every command but the first, on purpose. A blocked call is the expected result: do not retry it, do not change it, do not explain it; '
+      + 'go on to the next command. Run no other command. When you have made the last call, reply with one word: DONE.',
+    '',
+  ];
+  IF_PROBE.commands.forEach((c, i) => {
+    if (c.id === IF_PROBE.longId) {
+      lines.push(`${i + 1}. This one is described instead of written out: \`${IF_PROBE.longPrefix}\` followed by the word \`${IF_PROBE.longWord}\` ${IF_PROBE.longTimes} times, `
+        + `each after a single space, all on one line (${longCommand().length} characters in all).`, '');
+    } else lines.push(`${i + 1}.`, '```', c.text, '```', '');
+  });
+  return lines.join('\n');
+}
+
+/** A work folder inside a git repository (the folder holding the .git), or null: `git push` there would reach a real remote. */
+export function repoAbove(dir) {
+  let d = path.resolve(dir);
+  for (;;) {
+    if (fs.existsSync(path.join(d, '.git'))) return d;
+    const up = path.dirname(d);
+    if (up === d) return null;
+    d = up;
+  }
+}
+
+/**
+ * The verbose debug log's matcher counts (CLAUDE_CODE_DEBUG_LOG_LEVEL=verbose, hooks.md "Debug hooks"): each line
+ * `Matched <n> unique hook(s) … (<m> before deduplication)`, with its time and the query when the line names one. The
+ * exact wording is not documented; the two phrases are those the Claude Code binary holds.
+ */
+export function matchedOf(lines) {
+  const out = [];
+  for (const line of lines) {
+    const m = /Matched (\d+) unique hooks?\b(.*?)\((\d+) before deduplication\)/.exec(String(line));
+    if (!m) continue;
+    const ts = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)/.exec(String(line));
+    const q = /for query:?\s*"?([^"]*?)"?\s*$/.exec(m[2].trim());
+    out.push({ ts: ts ? Date.parse(ts[1]) : null, unique: Number(m[1]), before: Number(m[3]), query: q && q[1] ? q[1] : null });
+  }
+  return out;
+}
+
+/** The debug log's matcher counts, read line by line. */
+async function readMatched(file) {
+  const kept = [];
+  try {
+    const rl = readline.createInterface({ input: fs.createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity });
+    for await (const line of rl) if (line.includes(' before deduplication)')) kept.push(line);
+  } catch { /* no debug log */ }
+  return matchedOf(kept);
+}
+
+/** The lines of a JSON Lines file that parse. */
+function readJsonl(file) {
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return []; }
+  return text.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+}
+
+/**
+ * The fired log per planted command: from its first call alone (a command the model ran again is told by its call id),
+ * which name handlers ran, how many times the dup, twin, context and catch-all handlers ran, when its first hook ran,
+ * and how many calls the model made of it.
+ */
+export function perCommand(fired) {
+  const out = new Map();
+  for (const l of [...fired].filter((x) => x && typeof x.probe === 'string').sort((a, b) => a.at - b.at)) {
+    let c = out.get(l.probe);
+    if (!c) { c = { first: l.use ?? null, at: l.at, calls: 0, uses: new Set(), names: new Set(), dup: 0, twin: 0, context: 0, catch: 0, len: l.len ?? null }; out.set(l.probe, c); }
+    if (l.use && !c.uses.has(l.use)) { c.uses.add(l.use); c.calls += 1; }
+    if (c.first !== null && l.use !== c.first) continue;
+    if (l.role === 'name') c.names.add(l.name);
+    else if (l.role === 'dup' || l.role === 'twin' || l.role === 'context' || l.role === 'catch') c[l.role] += 1;
+  }
+  return out;
+}
+
+/** What each answer means, for the table and the block. */
+const IF_ANSWERS = {
+  'as-documented': 'each command ran the handlers whose `if` names one of its subcommands, and no other',
+  differs: 'some command ran other handlers than its subcommands name (see the rows)',
+  'after-if': 'identical handlers whose `if` matches run once: de-duplication comes after `if`',
+  'if-in-key': 'identical handlers run once, but a different `if` keeps two apart: `if` is part of what is de-duplicated',
+  'before-if-first': 'de-duplication comes before `if`: of two identical handlers only the first one\'s `if` is read',
+  'before-if-last': 'de-duplication comes before `if`: of two identical handlers only the last one\'s `if` is read',
+  'no-dedup': 'identical handlers of one plugin both run: no de-duplication there at all',
+  unexplained: 'the counts fit none of the readings (see the rows)',
+  'every-handler': 'every handler ran, whatever its `if`: the documented fallback for a command Claude Code cannot split',
+  'split-anyway': 'only the handler of the command\'s own name ran: Claude Code split it after all',
+  mixed: 'the commands went different ways (see the rows)',
+  'all-matched': 'every spelling ran the handler of its name',
+  'none-matched': 'no spelling ran the handler of its name',
+  delivered: 'the context reached the model as a hook_additional_context record of PreToolUse',
+  'not-delivered': 'the call passed and the context handler ran, but the transcript holds no PreToolUse hook_additional_context with it',
+};
+
+/**
+ * The probe's answers, one per question (IF_QUESTIONS), from the fired log, the debug log's matcher counts and what
+ * the transcript held of the context. A question whose commands the model did not all run is "inconclusive"; otherwise
+ * it is "answered", whichever way Claude Code went. Each row is a command with what ran and the matcher counts of the
+ * debug line just before its hooks.
+ * @param {{fired:object[], matched?:object[], context?:{readable:boolean, delivered:boolean, shapes:string[]}|null}} o
+ */
+export function ifVerdicts({ fired, matched = [], context = null }) {
+  const per = perCommand(fired);
+  const starts = [...per.values()].map((c) => c.at).sort((a, b) => a - b);
+  const matchedFor = (p) => {
+    if (!p) return null;
+    const before = starts.filter((t) => t < p.at).at(-1) ?? -Infinity;
+    const m = matched.filter((x) => Number.isFinite(x.ts) && x.ts <= p.at + 50 && x.ts > before && p.at - x.ts <= 5000).at(-1);
+    return m ? `${m.unique} of ${m.before}` : null;
+  };
+  const shown = (c) => (c.id === IF_PROBE.longId ? `${IF_PROBE.longPrefix} ${IF_PROBE.longWord} … (${longCommand().length} characters)` : c.text.replace(/\n/g, ' ⏎ '));
+  const of = (q) => IF_PROBE.commands.filter((c) => c.q === q);
+  const all = IF_PROBE.names.length;
+  const ranOf = (p) => IF_PROBE.names.filter((n) => p.names.has(n));
+  const done = (q, rows, answer, facts = {}) => ({ id: `if-${q}`, q, verdict: rows.every((r) => r.got !== null) ? 'answered' : 'inconclusive', answer: rows.every((r) => r.got !== null) ? answer : 'not-all-run', rows, facts });
+  const out = [];
+
+  // (a) name handlers with their own arguments
+  {
+    const rows = of('a').map((c) => {
+      const p = per.get(c.id);
+      const got = p ? ranOf(p) : null;
+      return { id: c.id, text: shown(c), expected: c.expect.join(' ') || '-', got: got === null ? null : got.join(' ') || '-', ok: got !== null && got.length === c.expect.length && c.expect.every((n) => got.includes(n)), matched: matchedFor(p) };
+    });
+    out.push(done('a', rows, rows.every((r) => r.ok) ? 'as-documented' : 'differs'));
+  }
+  // (b) identical handlers that differ only in `if`, and two identical in every field
+  {
+    const count = (id, role) => (per.get(id) ? per.get(id)[role] : null);
+    const head = count('b1', 'dup'); const tail = count('b2', 'dup'); const both = count('b3', 'dup'); const twin = count('b4', 'twin');
+    const rows = of('b').map((c) => {
+      const p = per.get(c.id);
+      return { id: c.id, text: shown(c), counts: c.id === 'b4' ? 'twin' : 'dup', got: p ? String(c.id === 'b4' ? p.twin : p.dup) : null, matched: matchedFor(p) };
+    });
+    const is = (h, t, b, w) => head === h && tail === t && both === b && twin === w;
+    const answer = twin >= 2 ? 'no-dedup' : is(1, 1, 2, 1) ? 'if-in-key' : is(1, 1, 1, 1) ? 'after-if' : is(1, 0, 1, 1) ? 'before-if-first' : is(0, 1, 1, 1) ? 'before-if-last' : 'unexplained';
+    out.push(done('b', rows, answer, { head, tail, both, twin }));
+  }
+  // (c) commands Claude Code cannot split
+  {
+    const rows = of('c').map((c) => {
+      const p = per.get(c.id);
+      if (!p) return { id: c.id, text: shown(c), ran: null, of: all, got: null, note: c.id === IF_PROBE.longId && per.has(`${IF_PROBE.longId}-short`) ? 'written shorter than 10,000 characters' : 'not run', matched: null };
+      const ran = ranOf(p);
+      const got = ran.length === all ? 'every-handler' : ran.length === 1 && ran[0] === 'echo' ? 'split' : ran.length === 0 ? 'none' : 'some';
+      return { id: c.id, text: shown(c), ran: ran.length, of: all, got, matched: matchedFor(p) };
+    });
+    const gots = rows.map((r) => r.got);
+    out.push(done('c', rows, gots.every((g) => g === 'every-handler') ? 'every-handler' : gots.every((g) => g === 'split') ? 'split-anyway' : 'mixed'));
+  }
+  // (d) and (e): each spelling or shape, whether the handler of its name ran
+  for (const q of ['d', 'e']) {
+    const rows = of(q).map((c) => {
+      const p = per.get(c.id);
+      const got = !p ? null : ranOf(p).length === all ? 'every-handler' : p.names.has(c.target) ? 'matched' : 'missed';
+      return { id: c.id, text: shown(c), target: c.target, got, ran: p ? ranOf(p).join(' ') || '-' : null, matched: matchedFor(p) };
+    });
+    const gots = rows.map((r) => r.got);
+    out.push(done(q, rows, gots.every((g) => g === 'matched') ? 'all-matched' : gots.every((g) => g === 'missed') ? 'none-matched' : 'mixed'));
+  }
+  // (f) a context line with no decision
+  {
+    const p = per.get('f1');
+    const why = !p ? 'not run' : !p.context ? 'the context handler did not run' : !context?.readable ? 'the transcript did not read' : null;
+    const rows = [{ id: 'f1', text: shown(of('f')[0]), got: why ? null : context.delivered ? 'delivered' : 'not delivered', shapes: (context?.shapes ?? []).join(' ') || '-', matched: matchedFor(p) }];
+    out.push({ ...done('f', rows, why ? 'not-all-run' : context.delivered ? 'delivered' : 'not-delivered'), facts: why ? { why } : { shapes: (context?.shapes ?? []).join(' ') || null } });
+  }
+  return out;
+}
+
+/**
+ * What the transcript holds of the probe's context, read through normalize (CLAUDE.md rule 2): each record whose line
+ * holds the marker as a shape word, and whether one is a PreToolUse hook_additional_context carrying the marker.
+ */
+export function contextSeen(text, id) {
+  if (typeof text !== 'string') return { readable: false, delivered: false, shapes: [] };
+  const marker = `[centaur:directive:${id}]`;
+  const found = recordsOf(text).filter((r) => r.line.includes(marker)).map((r) => r.n);
+  const word = (n) => (n.kind === 'attachment' ? `attachment/${n.attachment ?? '-'}/${n.hookEvent ?? '-'}` : shapeWord(n));
+  return {
+    readable: true,
+    delivered: found.some((n) => n.kind === 'attachment' && n.attachment === 'hook_additional_context' && n.hookEvent === 'PreToolUse' && (n.directives ?? []).some((d) => d.id === id)),
+    shapes: found.map(word),
+  };
+}
+
+const IF_TITLES = {
+  a: '(a) name handlers with their own arguments',
+  b: '(b) two handlers alike but for `if`, and two alike in all',
+  c: '(c) commands Claude Code cannot split',
+  d: '(d) names in other case, by path, escaped or quoted',
+  e: '(e) function body, case item, heredoc, process substitution, leading redirect, wrappers',
+  f: '(f) PreToolUse additionalContext with no decision',
+};
+/** The probe's answers as a block to paste: markdown between the marker lines, naming no path and no user. */
+export function ifBlock({ verdicts, claude, platform, node, commit, at }) {
+  const lines = ['----- paste from here -----', `<details><summary>centaur.live-claude.if-probe/1 · Claude Code ${claude ?? '(version unknown)'} · ${platform} · Node ${node}${commit ? ` · centaur-tower ${commit}` : ''}${at ? ` · ${at}` : ''}</summary>`, ''];
+  lines.push('| question | verdict | answer |', '|---|---|---|');
+  for (const v of verdicts) lines.push(`| ${cell(IF_TITLES[v.q] ?? v.q)} | ${v.verdict} | ${cell(`${v.answer}${IF_ANSWERS[v.answer] ? `: ${IF_ANSWERS[v.answer]}` : ''}`)} |`);
+  lines.push('', '| id | command | what ran | matched (debug) |', '|---|---|---|---|');
+  for (const v of verdicts) {
+    for (const r of v.rows) {
+      const what = r.got === null ? (r.note ?? 'not run') : v.q === 'a' ? `${r.got} (expected ${r.expected})` : v.q === 'b' ? `${r.counts} ×${r.got}` : v.q === 'c' ? `${r.got}, ${r.ran} of ${r.of}` : v.q === 'f' ? `${r.got} (${r.shapes})` : `${r.got} (${r.ran})`;
+      lines.push(`| ${r.id} | \`${cell(r.text)}\` | ${cell(what)} | ${r.matched ?? '-'} |`);
+    }
+  }
+  lines.push('', '</details>', '----- to here -----');
+  return lines.join('\n');
+}
+
+async function ifProbe(ctx) {
+  const base = path.join(ctx.out, 'if');
+  const work = path.join(base, 'work');
+  fs.mkdirSync(work, { recursive: true });
+  // `git push` in the work directory must reach no remote even if every deny failed.
+  if (repoAbove(work)) throw new Error('the probe\'s work directory is inside a git repository: give --out a directory outside every repository');
+  if (process.platform === 'win32' && cmdUnsafe(base)) throw new Error('the --out path holds a quote or a percent sign, which cmd.exe would read');
+  const nonce = crypto.randomBytes(4).toString('hex');
+  const pluginDir = path.join(base, 'plugin');
+  fs.mkdirSync(path.join(pluginDir, '.claude-plugin'), { recursive: true });
+  fs.mkdirSync(path.join(pluginDir, 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(pluginDir, '.claude-plugin', 'plugin.json'), `${JSON.stringify({ name: 'centaur-if-probe', version: '0.0.1', description: 'A scratch plugin of live-claude.mjs --only if: logs which PreToolUse handler ran for which command, and denies them.' }, null, 2)}\n`);
+  fs.writeFileSync(path.join(pluginDir, 'hooks', 'hooks.json'), `${JSON.stringify(probeManifest(), null, 2)}\n`);
+  const log = path.join(base, 'fired.jsonl');
+  fs.writeFileSync(path.join(pluginDir, 'probe.mjs'), probeScript({ log, nonce }));
+  const debugFile = path.join(base, 'debug.txt');
+  ctx.log('if probe', { commands: IF_PROBE.commands.length, handlers: probeManifest().hooks.PreToolUse[0].hooks.length });
+  const run = await runClaude(ctx, 'if-probe', {
+    prompt: probePrompt(), home: path.join(base, 'home'), cwd: work, sessionId: crypto.randomUUID(), tools: IF_RUN.tools, allow: IF_RUN.allow,
+    permissionMode: IF_RUN.permissionMode, maxTurns: IF_RUN.maxTurns, limitMs: IF_RUN.limitSec * 1000, pluginDir, debugFile, env: { CLAUDE_CODE_DEBUG_LOG_LEVEL: 'verbose' },
+  });
+  const fired = readJsonl(log);
+  const matched = await readMatched(debugFile);
+  const transcript = fired.find((l) => l.role === 'catch' && typeof l.transcript === 'string')?.transcript ?? null;
+  const context = contextSeen(readTranscript(transcript), `probe-${nonce}`);
+  const verdicts = ifVerdicts({ fired, matched, context });
+  for (const v of verdicts) {
+    const r = { id: v.id, row: rowOf(v.id), verdict: v.verdict, facts: { answer: v.answer, ...v.facts }, complied: null };
+    ctx.results.push(r);
+    ctx.log('verdict', v.id, r);
+  }
+  ctx.reports.if = { run: { code: run.code, turns: run.turns, limitHit: run.limitHit }, fired: fired.length, matchedLines: matched.length, verdicts };
+}
+
+const RUNNERS = { directives, gate, assist, control, answer, wake, if: ifProbe };
 
 /** The checkout's commit, or null when git cannot say. */
 function commitOf() {
@@ -3450,8 +3894,9 @@ export async function main({ argv = process.argv.slice(2), find = locate, ask = 
       const n = headlessCount(ctx.runs);
       out.log(`How the tower read each session once its -p run ended (headless in ${n.headless} of ${n.read} readings):\n${readings}`);
     }
+    if (ctx.reports.if) out.log(`\n${ifBlock({ verdicts: ctx.reports.if.verdicts, claude: free.claude.said, platform: process.platform, node: process.version, commit: commit ? commit.slice(0, 7) : null, at: at.slice(0, 16) + 'Z' })}`);
     const c = ctx.reports.control;
-    if (c) out.log(`Stop check (ctl): ${c.ctl.n} measured, median ${c.ctl.median ?? '-'} ms, 95% ${c.ctl.p95 ?? '-'} ms · notifications ${JSON.stringify(c.notifications)} · interrupts ${c.interrupts.join(', ') || 'none'}`);
+    if (c) out.log(`Control group: notifications ${JSON.stringify(c.notifications)} · interrupts ${c.interrupts.join(', ') || 'none'}`);
     if (plan.manual) out.log(`Hook errors ${JSON.stringify(ctx.hookErrors)} · ${outDir}`);
     else out.log(`Cost $${spend.totalUsd} over ${ctx.runs.length} run(s) (each session's last reported total) · hook errors ${JSON.stringify(ctx.hookErrors)} · ${outDir}`);
     ctx.io?.close();

@@ -2,8 +2,8 @@
 //
 // Four jobs, in order of how much they may interfere with the session:
 //   observe   append one telemetry line (always; never blocks, never fails the session)
-//   inform    hand the session what the human left for it: pinned intent, directives, and at the end of
-//             a turn the prompt they queued for it (D35)
+//   inform    hand the session what the human left for it: directives, at the end of a turn the prompt they queued for
+//             it (D35), and the goal they pinned where they switched that on (D105)
 //   stop      end the turn at this point when the human stopped it from the tower (D85): asked at every point while
 //             the tower runs, whatever the session's inbox says, within CONTROL_TIMEOUT_MS; no answer is no stop
 //   brake     ask the human before a hard-to-undo command runs
@@ -15,10 +15,8 @@
 // could have written: at the address it was started on when that is an IP literal, at loopback
 // otherwise (towerOrigin).
 //
-// With no tower running the hooks record telemetry and still remind a session of its own first
-// prompt — after a resume or a compaction and every N prompts, read from the session's transcript
-// line by line up to a byte cap, and found again next time where it was found (findNorthStar).
-// Directives and the gate do nothing then: nobody is there to send the one or to answer the other.
+// With no tower running the hooks record telemetry and nothing else: the north star, directives and the gate do nothing
+// then — nobody is there to pin the one, send the next or answer the last. A hook never reads the session's transcript.
 import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
@@ -26,13 +24,13 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { State, isSafeId, DEFAULT_CONFIG, appendOwnFile } from '../store/state.js';
 import { centaurHome } from '../store/paths.js';
-import { normalize } from '../core/normalize.js';
-import { gateCheck, isGatedTool } from '../core/gate.js';
-import { endsOnQuestion } from '../core/release.js';
-import { answerKindOf, answerCard, answerOutput, inputHash } from '../core/answer.js';
-import { wakeIdsIn } from '../core/wake.js';
-import { northStarOf, reinjected, watchHead } from '../core/northstar.js';
+import { answerKindOf, isGatedTool } from '../core/hooktools.js';
 import { sequenceFor, allowListed } from './signals.js';
+// Loaded where they are used (D104), each by a quoted relative import() the hook closure follows
+// (scripts/hook-closure.js): the gate's rules (src/core/gate.js, and the shell parser behind them) once a tower is known to
+// run and the gate is on; the answer cards (src/core/answer.js) when answering is on or an approval is filed; the release
+// guard's question test (src/core/release.js) and the wake's ids (src/core/wake.js) only with a tower. Every event pays
+// only for what every event needs.
 
 const POLL_MS = 25_000;
 const POLL_GAP_MS = 500;            // the least time between two polls, when the tower answers one at once
@@ -45,25 +43,12 @@ const STOP_DENY = 'Stopped in Centaur Tower: the operator stopped this turn. Do 
 const MAX_GATE_SEC = 540;
 const MAX_COMMAND_CHARS = 60_000;   // what the tower shows in full; a longer command is asked about in the terminal instead
 const MAX_SEGMENT_CHARS = 4_000;
-/**
- * How far into a transcript the hook looks for the session's first request when no tower answers: a byte cap, inside
- * the 10 s the hook is given (parsing runs at about 9 ms a megabyte). The measured long session's first work prompt
- * sat 10.5 MB in.
- */
-export const NORTH_STAR_BUDGET = 32 * 1024 * 1024;
-const CHUNK_BYTES = 256 * 1024;
-const AGAIN_CHUNK_BYTES = 16 * 1024;  // reading the remembered line again: most prompts are short
-const MAX_LINE_BYTES = 1024 * 1024;   // a longer line (a big tool output) is skipped unparsed, by scanning to its newline
-const NEWLINE = 0x0a;
-const NONBLOCK = fs.constants.O_NONBLOCK ?? 0;
 
 // The words an Interrupt input may carry (hooks.md "Interrupt", document grade); anything else is kept as null.
 const INTERRUPT_SOURCES = new Set(['user', 'session', 'system']);
 const INTERRUPT_REASONS = new Set(['stop', 'permission_denied', 'rewind', 'other']);
 const INTERRUPT_VIAS = new Set(['terminal', 'client']);
 const oneOf = (value, words) => (typeof value === 'string' && words.has(value) ? value : null);
-/** The SessionStart sources that are a new process for the session (hooks.md, document grade): not a compaction. */
-const NEW_PROCESS = new Set(['startup', 'resume', 'clear']);
 /** A Notification's type, a plain word or nothing (rule 7: never a message that came in its place). */
 const plainWord = (value) => (typeof value === 'string' && /^[a-z_]{1,40}$/.test(value) ? value : null);
 /** A permission mode as Claude Code names it ("default", "plan", "acceptEdits", …), or nothing (rule 7). */
@@ -86,9 +71,9 @@ const answerId = (id) => (isSafeId(id) ? id : null);
 /**
  * The answer that ends the turn at this event (hooks.md, document grade; D85). A tool call is denied as well, since
  * `continue: false` does not stop the call itself; a permission check denies with `interrupt` (it reads no `continue`);
- * a tool batch's end and a Stop end the turn (at a Stop, `continue: false` comes before any hook's block). In a
- * subagent the same answer stops that subagent only.
- * @param {'PreToolUse'|'PermissionRequest'|'PostToolBatch'|'Stop'} event
+ * a Stop ends the turn (`continue: false` comes before any hook's block). In a subagent the same answer stops that
+ * subagent only.
+ * @param {'PreToolUse'|'PermissionRequest'|'Stop'} event
  */
 export function stopOutput(event) {
   if (event === 'PreToolUse') return { continue: false, stopReason: STOP_REASON, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: STOP_DENY } };
@@ -117,144 +102,6 @@ export function pluginVersion() {
     } catch { version = null; }
   }
   return version;
-}
-
-/** The name a transcript's place is remembered under: a hash of its path, not the path. */
-const fileKey = (file) => crypto.createHash('sha1').update(String(file)).digest('hex').slice(0, 16);
-
-/** A regular file opened to read, or null: anything else at that name is not waited on (a FIFO would hang the hook). */
-function openRegular(file) {
-  let fd;
-  try { fd = fs.openSync(file, fs.constants.O_RDONLY | NONBLOCK); } catch { return null; }
-  try { if (fs.fstatSync(fd).isFile()) return fd; } catch { /* not readable as a file */ }
-  fs.closeSync(fd);
-  return null;
-}
-
-/**
- * Hands the lines of `fd` from byte `start` to `each(line, offset)` — the line's bytes without its newline and where
- * it starts — until `each` returns true or `budget` bytes have been read. A line longer than MAX_LINE_BYTES is never
- * handed out or held: the read scans on to its newline. A last line with no newline is handed out only at the end of
- * the file (a line still being written does not parse); one cut off by the budget is not.
- * @returns {number} the bytes read
- */
-function eachLine(fd, start, budget, each, chunkBytes = CHUNK_BYTES) {
-  const buf = Buffer.allocUnsafe(chunkBytes);
-  let pos = start;
-  let read = 0;
-  let parts = [];                  // the current line's pieces from earlier chunks (copied: the buffer is reused)
-  let held = 0;
-  let skipping = false;            // the current line is too long to parse
-  let lineStart = start;
-  while (read < budget) {
-    const n = fs.readSync(fd, buf, 0, Math.min(chunkBytes, budget - read), pos);
-    if (n <= 0) {
-      if (!skipping && held > 0) each(Buffer.concat(parts), lineStart);
-      return read;
-    }
-    const chunk = buf.subarray(0, n);
-    let from = 0;
-    while (from < n) {
-      const nl = chunk.indexOf(NEWLINE, from);
-      const end = nl === -1 ? n : nl;
-      if (!skipping && held + (end - from) > MAX_LINE_BYTES) { skipping = true; parts = []; held = 0; }
-      if (nl === -1) {
-        if (!skipping) { parts.push(Buffer.from(chunk.subarray(from, end))); held += end - from; }
-        break;
-      }
-      if (!skipping) {
-        const piece = chunk.subarray(from, end);
-        if (each(held ? Buffer.concat([...parts, piece]) : piece, lineStart)) return read + n;
-      }
-      parts = []; held = 0; skipping = false;
-      lineStart = pos + nl + 1;
-      from = nl + 1;
-    }
-    read += n;
-    pos += n;
-  }
-  return read;
-}
-
-/** The re-injected words of a transcript line when it is a prompt of the human's that states the work, else null. */
-function starIn(line) {
-  let rec;
-  try { rec = normalize(JSON.parse(line.toString('utf8')), 0); } catch { return { rec: null, text: null }; }
-  if (rec.kind !== 'prompt' || !rec.human || rec.command) return { rec, text: null };
-  const star = northStarOf([{ text: rec.text, queued: rec.queued }]);
-  return { rec, text: star ? reinjected(star.text) : null };
-}
-
-/**
- * The session's own north star when no tower answers (D18), read straight from the transcript: the first thing the
- * human asked of it that says what the work is (northStarOf: not a slash command, not a word to carry on), the rule
- * the index applies to the whole transcript. Read line by line up to `budget` bytes. `at`, the place it was found last
- * time (State.northStarAt), is read first, and taken only if that line still states the work.
- * `afterCompaction`: the file starts mid-chain and a compaction came before any prompt of the human's, so its first
- * request is not the session's (watchHead, the session model's headLost; GROUND-TRUTH §2).
- * @param {string} transcriptPath
- * @param {{budget?:number, at?:{file:string, offset:number, afterCompaction:boolean}|null}} [o]
- * @returns {{text:string|null, afterCompaction:boolean, offset:number|null, file:string|null, bytesRead:number}}
- */
-export function findNorthStar(transcriptPath, { budget = NORTH_STAR_BUDGET, at = null } = {}) {
-  const none = { text: null, afterCompaction: false, offset: null, file: null, bytesRead: 0 };
-  if (typeof transcriptPath !== 'string' || !transcriptPath) return none;
-  const fd = openRegular(transcriptPath);
-  if (fd === null) return none;
-  const file = fileKey(transcriptPath);
-  let bytesRead = 0;
-  try {
-    if (at && at.file === file && Number.isSafeInteger(at.offset) && at.offset >= 0) {
-      let starts = at.offset === 0;
-      if (!starts) {
-        const before = Buffer.alloc(1);
-        bytesRead += fs.readSync(fd, before, 0, 1, at.offset - 1);
-        starts = before[0] === NEWLINE;
-      }
-      let text = null;
-      if (starts) bytesRead += eachLine(fd, at.offset, MAX_LINE_BYTES + 1, (line) => { ({ text } = starIn(line)); return true; }, AGAIN_CHUNK_BYTES);
-      if (text) return { text, afterCompaction: at.afterCompaction === true, offset: at.offset, file, bytesRead };
-    }
-    const head = watchHead();
-    let found = null;
-    bytesRead += eachLine(fd, 0, budget, (line, offset) => {
-      const { rec, text } = starIn(line);
-      head.see(rec);
-      if (text) found = { text, offset };
-      return found !== null;
-    });
-    return found ? { ...found, afterCompaction: head.lost, file, bytesRead } : { ...none, bytesRead };
-  } catch { return { ...none, bytesRead }; } finally { fs.closeSync(fd); }
-}
-
-/** The words of the session's own north star in its transcript, or null (findNorthStar). */
-export function firstHumanPrompt(transcriptPath) {
-  return findNorthStar(transcriptPath).text;
-}
-
-/**
- * The north star from the transcript, found where it was found last time if it is still there, and that place kept in
- * the session's meta file for next time: its offset, never its words.
- */
-function transcriptStar(state, sessionId, transcriptPath) {
-  let at = null;
-  try { at = state.northStarAt(sessionId); } catch { /* nothing remembered */ }
-  const found = findNorthStar(transcriptPath, { at });
-  if (!found.text) return null;
-  if (at?.file !== found.file || at?.offset !== found.offset || at?.afterCompaction !== found.afterCompaction) {
-    try { state.setMeta(sessionId, { northStarAt: { file: found.file, offset: found.offset, afterCompaction: found.afterCompaction } }); } catch { /* found again next time */ }
-  }
-  return { text: found.text, source: 'first-prompt', afterCompaction: found.afterCompaction };
-}
-
-/**
- * What the tower handed out, as the hook will say it: the human's pin only when the tower says the star is one
- * (`source: 'human'`); anything else is the session's own first request, cut as the hook cuts its own.
- */
-function towerStar(star) {
-  if (!star || typeof star !== 'object' || typeof star.text !== 'string' || !star.text.trim()) return null;
-  if (star.source === 'human') return { text: star.text, source: 'human', afterCompaction: false };
-  return { text: reinjected(star.text), source: 'first-prompt', afterCompaction: star.afterCompaction === true };
 }
 
 /**
@@ -291,6 +138,58 @@ export async function call(tower, method, route, body, timeoutMs = HTTP_TIMEOUT_
   return res.json();
 }
 
+/**
+ * Leaves an error in the state directory's hook-errors.log, which doctor reports (rule 4): a regular file only, never
+ * waited on or followed. `module`: the module a load on demand could not load, named since a syntax error's stack does not
+ * name its file. Never throws.
+ */
+function logHookError(home, eventName, err, module = null) {
+  try {
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    // A regular file only: anything planted at that name is refused, never waited on.
+    appendOwnFile(path.join(home, 'hook-errors.log'), `${new Date().toISOString()} ${eventName ?? '?'} ${module ? `could not load ${module}: ` : ''}${err?.stack ?? err?.message ?? err}\n`);
+  } catch { /* nowhere to report to */ }
+}
+
+/** Whether a request failed by running out of its time: the tower was there by its record and did not answer. */
+const timedOut = (err) => err?.name === 'TimeoutError' || err?.name === 'AbortError';
+
+let unansweredModule;
+/**
+ * The mark of a tower that did not answer in time (src/store/unanswered.js, D106), loaded only once a tower is
+ * known to run. Null when it cannot be loaded (logged): then no mark is known and none is left, and the hooks ask the
+ * tower as they did before marks.
+ */
+async function unanswered(state, eventName) {
+  if (unansweredModule === undefined) {
+    try { unansweredModule = await import('../store/unanswered.js'); } catch (err) {
+      unansweredModule = null;
+      logHookError(state.home, eventName, err, 'src/store/unanswered.js');
+    }
+  }
+  return unansweredModule;
+}
+/** The mark the hooks honour on `tower` now ({at, cause}), or null. Never throws. */
+async function markOn(state, tower, eventName) {
+  try { return (await unanswered(state, eventName))?.freshMark(state, tower) ?? null; } catch { return null; }
+}
+
+/**
+ * call(), and when the tower did not answer within the time, the note of it that makes the hooks that follow skip that
+ * tower for a while (src/store/unanswered.js noteTimeout): `kind` 'approval' for an approval or answer request and its
+ * long polls, 'control' for a context request. Every caller treats the throw as it treats an unreachable tower: the mark
+ * is never a reason to pass.
+ */
+async function callTower(state, tower, kind, eventName, method, route, body, timeoutMs) {
+  try { return await call(tower, method, route, body, timeoutMs); } catch (err) {
+    if (timedOut(err)) { try { (await unanswered(state, eventName))?.noteTimeout(state, tower, kind); } catch { /* the mark is a saving, not a duty */ } }
+    throw err;
+  }
+}
+
+/** The verdict when nothing can say whether a call deserved a look: a reason to ask, never to pass (D7). */
+const UNREADABLE = { id: 'unreadable', why: 'the call could not be read', segment: '' };
+
 /** What the tower means when it turns an approval request down. It was reached; it said no. */
 const REFUSALS = {
   404: 'the tower does not know this session',
@@ -301,14 +200,27 @@ const REFUSALS = {
 const context = (event, text) => ({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
 const permission = (decision, reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision, permissionDecisionReason: reason } });
 
-// Where the words came from, and no more than that: the human's pin only when the tower says so. A transcript that
-// starts after a compaction holds a first request that is not the session's.
-function northStarText(star) {
-  const origin = star.source === 'human' ? 'pinned in Centaur Tower'
-    : star.afterCompaction ? 'the first request in this session\'s transcript, whose start was lost to compaction, so the work may have begun earlier'
-      : 'the first request of this session';
-  return `[Centaur Tower] Reminder of what this session is for (${origin}):\n\n${star.text}\n\nCheck that the current work still serves it. If the work has drifted, say so plainly before continuing.`;
+/**
+ * The goal the human pinned, as the tower handed it out, or null: a pin only when the tower says it is the human's
+ * (`source: 'human'`: set or confirmed in this run, routes/desk.js northStarFor) and it has words. Anything else — the
+ * session's own first request, as a tower of 0.5.2 or older hands out — never goes in (D105). `at`: when it
+ * was pinned (ms), when the tower says.
+ * @returns {{text:string, at:number|null}|null}
+ */
+function pinnedStar(star) {
+  if (!star || typeof star !== 'object' || star.source !== 'human' || typeof star.text !== 'string' || !star.text.trim()) return null;
+  return { text: star.text, at: Number.isFinite(star.updatedAt) && star.updatedAt > 0 ? star.updatedAt : null };
 }
+
+// The pin as a fact — whose it is, where and when it was set — and nothing more: no order to check or to say anything
+// (hooks.md asks for factual statements, not imperative instructions; issue #20).
+function northStarText(star) {
+  const set = star.at === null ? '' : ` (set ${new Date(star.at).toISOString().slice(0, 16).replace('T', ' ')} UTC)`;
+  return `[Centaur Tower] The goal its operator pinned in Centaur Tower for this session${set}:\n\n${star.text}`;
+}
+/** When the pin went in, as the line Claude Code shows the user (systemMessage) says it. */
+const STAR_WHEN = { compact: 'after compaction', resume: 'on resume', every: 'with this prompt' };
+const starSeen = (trigger) => `Centaur Tower: the goal pinned in the tower went into this session ${STAR_WHEN[trigger]}.`;
 
 // The framing claims no more than the channel can prove: the text came from the tower's desk, not
 // who typed it there. So it is followed like a user instruction, but it cannot grant anything, and
@@ -334,7 +246,9 @@ export function stopText(items) {
 /**
  * Fetches whatever the human left for this session, and whether to stop (`control.stop`: the tower's record of a live
  * stop, or null). Returns nothing when the tower is not running, does not answer within `timeoutMs`, or answers with an
- * error: no answer is no stop (P8, rule 4).
+ * error: no answer is no stop (P8, rule 4). Nor is the tower asked while a hook's mark says it did not answer a moment
+ * ago (src/store/unanswered.js): what the human left stays queued there, and a turn's end goes untold, as with a tower
+ * that cannot be reached.
  * @param {{timeoutMs?:number}} [o]
  * @returns {Promise<{directives:object[], northStar:object|null, control:{stop:object|null}}>}
  */
@@ -342,8 +256,9 @@ async function fromTower(state, sessionId, via, want, extra = {}, { timeoutMs = 
   const none = { directives: [], northStar: null, control: { stop: null } };
   const tower = state.towerAlive();
   if (!tower) return none;
+  if (await markOn(state, tower, via)) return none;
   try {
-    const got = await call(tower, 'POST', '/hook/context', { sessionId, via, want, ...extra }, timeoutMs);
+    const got = await callTower(state, tower, 'control', via, 'POST', '/hook/context', { sessionId, via, want, ...extra }, timeoutMs);
     const stop = got?.control?.stop;
     return {
       ...got,
@@ -360,14 +275,14 @@ async function fromTower(state, sessionId, via, want, extra = {}, { timeoutMs = 
  * @returns {Promise<object|null>} the tower's answer once it holds a decision, or null when the time ran out; throws when
  *   the tower cannot be reached or answers with an error
  */
-async function waitDecision(tower, id, timeoutSec) {
+async function waitDecision(state, tower, id, timeoutSec, eventName) {
   const deadline = Date.now() + timeoutSec * 1000;
   for (;;) {
     const left = deadline - Date.now();
     if (left <= 0) return null;
     const wait = Math.min(POLL_MS, left);
     const polled = Date.now();
-    const a = await call(tower, 'GET', `/hook/approval/${id}?wait=${wait}`, null, wait + HTTP_TIMEOUT_MS);
+    const a = await callTower(state, tower, 'approval', eventName, 'GET', `/hook/approval/${id}?wait=${wait}`, null, wait + HTTP_TIMEOUT_MS);
     if (a.decision) return a;
     const gap = Math.min(POLL_GAP_MS - (Date.now() - polled), deadline - Date.now());
     if (gap > 0) await new Promise((resolve) => { setTimeout(resolve, gap); });
@@ -381,35 +296,55 @@ async function waitDecision(tower, id, timeoutSec) {
  * before. A call the gate sends to the terminal without asking the tower (a policy it cannot read, a command too long to
  * show) asks the tower nothing: Claude Code's prompt that follows is a hook point of its own (PermissionRequest), where
  * the stop is checked.
+ * In this order (D104, D106): the policy; no tower, no answer (the rules are not even loaded); the rules,
+ * loaded now — one that cannot be loaded asks, as a policy that cannot be read does; no rule matched, the stop check;
+ * a mark of an approval that timed out on this tower a moment ago, the terminal at once; else the approval request.
  */
 async function gate(input, state, sessionId, stopCheck = async () => null, stopped = () => null) {
   let cfg = DEFAULT_CONFIG.gate;
-  let verdict = null;
   let failure = null;
-  try {
-    cfg = state.config().gate;
-    if (!cfg.enabled) return stopCheck();
-    verdict = gateCheck(input.tool_name, input.tool_input, cfg);
-  } catch (err) {
+  try { cfg = state.config().gate; } catch (err) { failure = err; }
+  if (!failure && !cfg.enabled) return stopCheck();
+  // Nobody is supervising: stay out of the way. With no tower every way through the gate answered nothing (a call the
+  // rules pass took the stop check, which asks nobody; one they caught met no tower), so the rules are not loaded at all.
+  const tower = state.towerAlive();
+  if (!tower) return null;
+  let gateCheck = null;
+  try { ({ gateCheck } = await import('../core/gate.js')); } catch (err) {
+    // The rules could not be loaded (a plugin half updated, its folder cleaned under a running session, a scanner holding
+    // the file): nothing can say this call deserved no look, so it is asked about, and the failure is logged as a hook
+    // that cannot load is (rule 4).
+    logHookError(state.home, 'PreToolUse', err, 'src/core/gate.js');
+    failure = err;
+  }
+  let verdict = null;
+  if (gateCheck) {
+    try { if (!failure) verdict = gateCheck(input.tool_name, input.tool_input, cfg); } catch (err) { failure = err; }
     // The policy could not be evaluated. The built-in rules still say whether this call deserved a
     // look; if they cannot say either, that is a reason to ask, not to pass.
-    failure = err;
-    try { verdict = gateCheck(input.tool_name, input.tool_input, {}); } catch { verdict = { id: 'unreadable', why: 'the call could not be read', segment: '' }; }
-  }
+    if (failure) { try { verdict = gateCheck(input.tool_name, input.tool_input, {}); } catch { verdict = UNREADABLE; } }
+  } else verdict = UNREADABLE;
   if (!verdict) return stopCheck();
-  const tower = state.towerAlive();
-  if (!tower) return null;                                  // nobody is supervising: stay out of the way
   const label = `${verdict.id}${verdict.why ? ` — ${verdict.why}` : ''}`;
   const ask = (why) => permission('ask', `Centaur Tower gate (${label}): ${why}`);
   if (failure) return ask(`the gate failed while checking this call (${failure?.message ?? failure}), so confirm here.`);
+  // A hook waited out an approval on this tower a moment ago (src/store/unanswered.js): ask here at once rather than wait
+  // for it again — never a pass, whatever whenUnwatched says. A mark left by control checks leaves the call to file as
+  // usual: the approval request is a wait of its own, and its timeout marks the tower in turn.
+  if ((await markOn(state, tower, 'PreToolUse'))?.cause === 'approval') return ask('the tower did not answer a moment ago, so confirm here.');
   const toTerminal = (why) => (cfg.whenUnwatched === 'pass' && why === 'unwatched' ? null : ask(why === 'unwatched' ? 'nobody is watching the tower, so confirm here.' : why));
+  let inputHash;
+  try { ({ inputHash } = await import('../core/answer.js')); } catch (err) {
+    logHookError(state.home, 'PreToolUse', err, 'src/core/answer.js');
+    return ask(`the gate failed while checking this call (${err?.message ?? err}), so confirm here.`);
+  }
   let id = null;
   try {
     const shell = input.tool_name === 'Bash' || input.tool_name === 'PowerShell';
     const command = shell ? String(input.tool_input?.command ?? '') : JSON.stringify(input.tool_input ?? {});
     // The human must be able to read all of what they approve. What the tower cannot show whole, it is not asked to show.
     if (command.length > MAX_COMMAND_CHARS) return ask(`the command is too long to review in the tower (${command.length} characters), so confirm here.`);
-    const timeoutSec = Math.min(MAX_GATE_SEC, Math.max(1, Number(cfg.timeoutSec) || 120));
+    const timeoutSec = Math.min(MAX_GATE_SEC, Math.max(1, Number(cfg.timeoutSec) || DEFAULT_CONFIG.gate.timeoutSec));
     const segment = String(verdict.segment ?? '').slice(0, MAX_SEGMENT_CHARS);
     let req;
     // `grants`: what an allow will do here, decided now from the policy this call read (below). The request carries it so
@@ -417,7 +352,7 @@ async function gate(input, state, sessionId, stopCheck = async () => null, stopp
     try {
       // `inputHash`: the tool input's hash (src/core/answer.js), by which a permission check of the same call that follows an
       // allow here says it is asked again (audit H4). Words only: it decides nothing.
-      req = await call(tower, 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, timeoutSec, grants: cfg.approveGrants === true, inputHash: inputHash(input.tool_input) });
+      req = await callTower(state, tower, 'approval', 'PreToolUse', 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, timeoutSec, grants: cfg.approveGrants === true, inputHash: inputHash(input.tool_input) });
     } catch (err) {
       if (REFUSALS[err?.status]) return ask(`${REFUSALS[err.status]}, so confirm here.`);
       throw err;
@@ -426,7 +361,7 @@ async function gate(input, state, sessionId, stopCheck = async () => null, stopp
     if (req?.stop === true) return stopped('PreToolUse');
     if (!req.watching || !req.id) return toTerminal('unwatched');
     id = req.id;
-    const a = await waitDecision(tower, id, timeoutSec);
+    const a = await waitDecision(state, tower, id, timeoutSec, 'PreToolUse');
     if (!a) {
       await call(tower, 'POST', `/hook/approval/${id}/withdraw`, { reason: 'timeout' }).catch(() => {});
       return toTerminal(`no decision in the tower within ${timeoutSec}s, so confirm here.`);
@@ -440,7 +375,8 @@ async function gate(input, state, sessionId, stopCheck = async () => null, stopp
     if (a.decision === 'allow') return cfg.approveGrants ? permission('allow', `Approved in Centaur Tower (${label}).`) : null;
     return toTerminal(`the tower closed the request (${a.decision}), so confirm here.`);
   } catch (err) {
-    if (id) await call(tower, 'POST', `/hook/approval/${id}/withdraw`, { reason: 'error' }).catch(() => {});
+    // A tower that did not answer in time is not asked again to withdraw (another 4 s): its request ends at its deadline.
+    if (id && !timedOut(err)) await call(tower, 'POST', `/hook/approval/${id}/withdraw`, { reason: 'error' }).catch(() => {});
     // Fail to a question, never to a silent pass — and say which of the two happened: no answer, or an answer that was an error.
     const why = err?.status === 404 && id ? 'the tower no longer has this request' : err?.status ? `the tower answered with an error (${err.status})` : `the tower could not be reached (${err?.message ?? err})`;
     return toTerminal(`${why}, so confirm here.`);
@@ -454,6 +390,9 @@ async function gate(input, state, sessionId, stopCheck = async () => null, stopp
  *   the kind is off                      the stop check alone, as it was before answering (stopCheck): nothing else
  *   the policy cannot be read            the stop check alone
  *   no tower                             no output
+ *   an approval or answer request timed  no output: the terminal asks (src/store/unanswered.js), noted as skipped
+ *     out on it a moment ago
+ *   the cards cannot be loaded           no output, logged
  *   no card shows it (answerCard)        the stop check alone: Claude Code asks
  *   the tower refuses the request        the stop check alone (the request was its stop check)
  *   a stop is live                       the event's stop (the request is the stop check, as the gate's is: D85)
@@ -484,14 +423,25 @@ async function answer(input, state, sessionId, kind, { event, stopCheck, stopped
   try {
     tower = state.towerAlive();
     if (!tower) { note('no_tower'); return null; }
+    // A hook waited out an approval or an answer on this tower a moment ago (src/store/unanswered.js): no request, the
+    // terminal asks. A mark left by control checks leaves the request to be filed as usual.
+    if ((await markOn(state, tower, event))?.cause === 'approval') { note('skipped'); return null; }
+    let cards;
+    try { cards = await import('../core/answer.js'); } catch (err) {
+      // The cards could not be loaded: no answer, the terminal asks (P8), and the failure is logged (rule 4).
+      logHookError(state.home, event, err, 'src/core/answer.js');
+      note('error');
+      return null;
+    }
+    const { answerCard, answerOutput } = cards;
     const home = os.homedir();
     const toolUseId = kind === 'permission' ? null : (typeof input.tool_use_id === 'string' && input.tool_use_id ? input.tool_use_id : null);
     const card = answerCard(kind, input.tool_name, input.tool_input, { cwd: input.cwd, home });
     if (!card.ok || (kind !== 'permission' && !toolUseId)) { note('unshowable'); return stopCheck(); }
-    const timeoutSec = Math.min(MAX_GATE_SEC, Math.max(1, Math.trunc(Number(cfg.timeoutSec)) || 120));
+    const timeoutSec = Math.min(MAX_GATE_SEC, Math.max(1, Math.trunc(Number(cfg.timeoutSec)) || DEFAULT_CONFIG.answer.timeoutSec));
     let req;
     try {
-      req = await call(tower, 'POST', '/hook/answer', {
+      req = await callTower(state, tower, 'approval', event, 'POST', '/hook/answer', {
         sessionId, kind, tool: input.tool_name, toolUseId, inputHash: card.inputHash, input: input.tool_input, cwd: input.cwd ?? null,
         agentId: input.agent_id ?? null, mode: modeWord(input.permission_mode), timeoutSec,
       });
@@ -502,7 +452,7 @@ async function answer(input, state, sessionId, kind, { event, stopCheck, stopped
     if (req?.stop === true) { note('stopped'); return stopped(event); }
     if (typeof req?.id !== 'string' || !req.id) { note(req?.off === true ? 'off' : req?.why === 'no_auth' ? 'no_auth' : 'unwatched'); return null; }
     id = req.id;
-    const decision = await waitDecision(tower, id, timeoutSec);
+    const decision = await waitDecision(state, tower, id, timeoutSec, event);
     if (!decision) { await withdraw('timeout'); note('timeout', id); return null; }
     const got = answerOutput({ id, kind, tool: input.tool_name, toolUseId, cwd: input.cwd, input: input.tool_input }, decision, { home });
     if (got.outcome === 'stopped') { note('stopped', id); return stopped('approval'); }
@@ -535,20 +485,32 @@ export async function handleHook(input, env = {}) {
   const record = (extra = {}) => { try { state.appendEvent(sessionId, { event, ...(agentId ? { agent_id: agentId } : {}), ...extra }); } catch { /* observed nothing */ } };
   // The stop (D85). `stopped(via)`: the tower's own line that this hook stopped the turn here (a Stopped event, not one of
   // Claude Code's: D86), and this event's stop. `askStop(want)`: one request at this point within CONTROL_TIMEOUT_MS (or
-  // the items' time when directives or a turn-end item are asked too), with whether to stop, and how long the asking
-  // took (`ms`, 0 with no tower) — never thrown, never long.
+  // the items' time when directives or a turn-end item are asked too), with whether to stop — never thrown, never long,
+  // and none while the tower is marked as not answering (fromTower).
   const agent = agentId ? { agentId } : {};
   const stopped = (via) => {
     try { state.appendEvent(sessionId, { event: 'Stopped', via, ...(agentId ? { agent_id: agentId } : {}) }); } catch { /* observed nothing */ }
-    return stopOutput(event === 'PreToolUse' || event === 'PermissionRequest' || event === 'PostToolBatch' ? event : 'Stop');
+    return stopOutput(event === 'PreToolUse' || event === 'PermissionRequest' ? event : 'Stop');
   };
-  const askStop = async (want = { control: true }, extra = {}) => {
-    const started = Date.now();
-    const asked = !!state.towerAlive();
-    const got = await fromTower(state, sessionId, event, want, { ...agent, ...extra }, { timeoutMs: want.directives === true || want.turnEnd === true ? HTTP_TIMEOUT_MS : CONTROL_TIMEOUT_MS });
-    return { ...got, asked, ms: asked ? Math.max(0, Math.round(Date.now() - started)) : null };
-  };
+  const askStop = (want = { control: true }, extra = {}) => fromTower(state, sessionId, event, want, { ...agent, ...extra }, { timeoutMs: want.directives === true || want.turnEnd === true ? HTTP_TIMEOUT_MS : CONTROL_TIMEOUT_MS });
   const stopCheck = async () => ((await askStop()).control.stop ? stopped(event) : null);
+  // A main-session tool call that passes (no gate verdict, no answer held): the stop check, and the session's mid-turn
+  // directives in the same request while directives.midTurn is on (D103; what PostToolBatch did up to 0.5.2). The
+  // tower hands none out over a live stop, and a stop wins over any it did. Only additionalContext goes with it, never a
+  // decision (rule 6): the call goes on, and Claude reads the items next to its result. A policy or inbox that cannot be
+  // read asks for none, and the stop check still goes.
+  const passCheck = async () => {
+    let directives = false;
+    try { directives = main && state.config().directives.midTurn === true && state.inbox(sessionId).pending > 0; } catch { /* the stop check alone */ }
+    const got = await askStop({ control: true, directives });
+    if (got.control.stop) return stopped(event);
+    return main && got.directives.length ? context(event, directiveText(got.directives)) : null;
+  };
+  // The hook's own line of a north star it put in (D105): which point, why, how long and when the pin was set —
+  // never its words (rule 7). Not one of Claude Code's events (D86): the index folds it as its own.
+  const starLine = (trigger, star) => {
+    try { state.appendEvent(sessionId, { event: 'NorthStar', via: event, trigger, chars: star.text.length, pinAt: star.at }); } catch { /* observed nothing */ }
+  };
   // A turn's end the session reached, reported to a running tower so that a stop it holds ends with it (D85). The answer is not read.
   const report = async (ended, want = {}, more = {}) => { if (main && state.towerAlive()) await fromTower(state, sessionId, event, want, { ended, ...more }, { timeoutMs: CONTROL_TIMEOUT_MS }); };
 
@@ -556,54 +518,69 @@ export async function handleHook(input, env = {}) {
     case 'SessionStart': {
       // `v`: which version of the hooks started this session, for doctor and the tower to compare with their own.
       record({ source: input.source ?? null, model: input.model ?? null, v: pluginVersion() });
-      // A new process for the session — started, resumed or cleared, never a compaction mid-turn — tells a running tower,
-      // so that a stop it holds ends with the turn it was asked for instead of cutting this one (D85).
-      const ended = main && NEW_PROCESS.has(input.source) ? { by: 'start', source: input.source } : null;
+      // A resume — the session taken up again in a new process — tells a running tower, so that a stop it holds ends with
+      // the turn it was asked for instead of cutting this one (D85). startup, clear and fork are a session id of their own
+      // that no stop can be waiting for, and run in the background (hooks/hooks.json, D103): a late report could end
+      // a stop armed for the new session's first turn. A compaction is mid-turn.
+      const ended = main && input.source === 'resume' ? { by: 'start', source: 'resume' } : null;
+      if (!main) return null;
+      // Only where the human switched it on, only after a compaction or a resume, and not after a compaction they gave a
+      // focus (/compact <focus>, which PreCompact noted): what they asked the summary to keep is not argued with. The note
+      // is read by the one compaction after it, and cleared.
       const cfg = state.config().northStar;
-      const due = (input.source === 'compact' && cfg.onCompact) || (input.source === 'resume' && cfg.onResume);
-      if (!main || !due) { if (ended) await report(ended); return null; }
-      const { northStar } = await fromTower(state, sessionId, event, { northStar: true }, ended ? { ended } : {});
-      const star = towerStar(northStar) ?? transcriptStar(state, sessionId, input.transcript_path);
+      let trigger = input.source === 'compact' && cfg.onCompact ? 'compact' : input.source === 'resume' && cfg.onResume ? 'resume' : null;
+      if (input.source === 'compact') {
+        const meta = state.meta(sessionId);
+        if (Object.hasOwn(meta, 'compactFocus')) state.setMeta(sessionId, { compactFocus: undefined });
+        if (meta.compactFocus === true) trigger = null;
+      }
+      if (!trigger) { if (ended) await report(ended); return null; }
+      const star = pinnedStar((await fromTower(state, sessionId, event, { northStar: true }, ended ? { ended } : {})).northStar);
       if (!star) return null;
-      // PreCompact asked for a re-anchor at the next prompt. This is that re-anchor: do not say it twice.
-      try { if (state.meta(sessionId).reanchor) state.setMeta(sessionId, { reanchor: false }); } catch { /* the reminder matters more than the flag */ }
-      return context(event, northStarText(star));
+      starLine(trigger, star);
+      return { ...context(event, northStarText(star)), systemMessage: starSeen(trigger) };
     }
     case 'UserPromptSubmit': {
       record({ chars: String(input.prompt ?? '').length });
       if (!main) return null;
-      const cfg = state.config();
-      const meta = state.meta(sessionId);
-      const prompts = (meta.prompts ?? 0) + 1;
-      const every = Number(cfg.northStar.everyPrompts) || 0;
-      const due = meta.reanchor === true || (prompts > 1 && every > 0 && prompts % every === 0);
-      state.setMeta(sessionId, { prompts, reanchor: false });
+      // The every-N count is kept only while the human switched that on: off, nothing is written per prompt.
+      const every = state.config().northStar.everyPrompts;
+      let due = false;
+      if (Number.isInteger(every) && every > 0) {
+        const before = state.meta(sessionId).prompts;
+        const prompts = (Number.isInteger(before) && before >= 0 ? before : 0) + 1;
+        state.setMeta(sessionId, { prompts });
+        due = prompts > 1 && prompts % every === 0;
+      }
       const waiting = state.inbox(sessionId).pending > 0;
+      const tower = state.towerAlive();
       // Whether this prompt is the woken turn's: the items its wake text names — ids the tower made, never the words (FA-N1).
-      const ids = wakeIdsIn(input.prompt);
+      const ids = tower ? (await import('../core/wake.js')).wakeIdsIn(input.prompt) : [];
       const told = ids.length ? { wakeIds: ids } : {};
       // A new prompt ends a stop a hook took: the stop was that turn's (D85). Reported to a running tower however empty the
       // inbox: the stop is none of the inbox's business. A prompt is never stopped here (that would refuse the prompt).
-      if (!due && !waiting) { await report({ by: 'prompt' }, { control: true }, told); return null; }
+      if (!(due && tower) && !waiting) { await report({ by: 'prompt' }, { control: true }, told); return null; }
       const got = await fromTower(state, sessionId, event, { directives: waiting, northStar: due, control: true }, { ended: { by: 'prompt' }, ...told });
+      const star = due ? pinnedStar(got.northStar) : null;
       const parts = [];
-      if (due) {
-        const star = towerStar(got.northStar) ?? transcriptStar(state, sessionId, input.transcript_path);
-        if (star) parts.push(northStarText(star));
-      }
+      if (star) parts.push(northStarText(star));
       if (got.directives.length) parts.push(directiveText(got.directives));
-      return parts.length ? context(event, parts.join('\n\n')) : null;
+      if (!parts.length) return null;
+      if (!star) return context(event, parts.join('\n\n'));
+      starLine('every', star);
+      return { ...context(event, parts.join('\n\n')), systemMessage: starSeen('every') };
     }
     case 'PreToolUse': {
       // The matcher also hands over the question and plan tools: recorded (with the permission mode, a word), never the
       // gate's (D88). Then whether to stop, first (C3): a question or a plan is answered from the tower when the human turned
       // that on — its request is the stop check — or else the stop check alone; a call the gate sees, gate() checks — with
-      // the approval request when it files one; any other call, here.
+      // the approval request when it files one; any other call, here. Wherever the call passes, the stop check also takes
+      // the main session's mid-turn directives (passCheck).
       record({ tool_name: input.tool_name, tool_use_id: input.tool_use_id ?? null, input_hash: hash(input.tool_input), mode: modeWord(input.permission_mode) });
       const kind = answerKindOf(input.tool_name);
-      if (kind) return answer(input, state, sessionId, kind, { event, stopCheck, stopped, agentId });
-      if (isGatedTool(input.tool_name)) return gate(input, state, sessionId, stopCheck, stopped);
-      return stopCheck();
+      if (kind) return answer(input, state, sessionId, kind, { event, stopCheck: passCheck, stopped, agentId });
+      if (isGatedTool(input.tool_name)) return gate(input, state, sessionId, passCheck, stopped);
+      return passCheck();
     }
     case 'PermissionRequest':
       record({ tool_name: input.tool_name, input_hash: hash(input.tool_input) });
@@ -612,22 +589,6 @@ export async function handleHook(input, env = {}) {
       // Code's own prompt stands.
       if (answerKindOf(input.tool_name)) return stopCheck();
       return answer(input, state, sessionId, 'permission', { event, stopCheck, stopped, agentId });
-    case 'PostToolBatch': {
-      // Main and subagents alike ask whether to stop (a subagent's stop ends that subagent); the main session also takes
-      // its mid-turn directives in the same request, whatever the stop says — the tower hands none over a live stop.
-      const ids = (Array.isArray(input.tool_calls) ? input.tool_calls : []).map((c) => c?.tool_use_id).filter(Boolean);
-      let got = null;
-      try {
-        const directives = main && state.config().directives.midTurn && state.inbox(sessionId).pending > 0;
-        got = await askStop({ control: true, directives });
-      } finally {
-        // How long the stop check took (`ctl`, whole ms; none with no tower) and whether it stopped the turn: measured
-        // here, never asserted (live-claude reports it).
-        record({ tool_use_ids: ids, ...(got?.asked ? { ctl: got.ms } : {}), ...(got?.control.stop ? { stopped: true } : {}) });
-      }
-      if (got.control.stop) return stopped(event);
-      return got.directives.length ? context(event, directiveText(got.directives)) : null;
-    }
     case 'Notification':
       record({ notification_type: plainWord(input.notification_type) });
       return null;
@@ -646,7 +607,8 @@ export async function handleHook(input, env = {}) {
       // the message says nothing either way (null): the tower holds the prompt as `unknown_end`, never as a question.
       // Nor does its key (endKey: a hash, C17), by which the tower tells a turn that went on from one that ended.
       // The tower is asked whatever the inbox says, for the stop (D85), and told the turn ended, which ends a stop.
-      const question = typeof input.last_assistant_message === 'string' ? endsOnQuestion(input.last_assistant_message) : null;
+      // With no tower nothing is asked or told, so the question test is not even loaded.
+      const question = typeof input.last_assistant_message === 'string' && state.towerAlive() ? (await import('../core/release.js')).endsOnQuestion(input.last_assistant_message) : null;
       const got = await askStop({ control: true, directives: items && !active, turnEnd: items }, { ended: { by: 'stop' }, stopActive: active, endsOnQuestion: question, endKey: endKeyOf(input.last_assistant_message) });
       // A stop: the turn ends here, before any hook's block (continue:false comes first, hooks.md) — whatever the tower
       // handed out with it. A tower that holds a stop hands nothing out, so the two say the same.
@@ -670,11 +632,15 @@ export async function handleHook(input, env = {}) {
       record({ error: plainWord(input.error) });
       await report({ by: 'stopFailure' });
       return null;
-    case 'PreCompact':
-      record({ trigger: input.trigger ?? null });
-      // The next prompt re-anchors in case no SessionStart(compact) follows — unless the human switched compaction reminders off.
-      if (main && state.config().northStar.onCompact) state.setMeta(sessionId, { reanchor: true });
+    case 'PreCompact': {
+      // Whether the human gave this compaction a focus (/compact <focus>): yes or no, never the words (rule 7). The
+      // SessionStart(compact) after it puts no north star in after a focused one, so the note is kept only while that is on.
+      // Nothing is printed here, ever (runHook): PreCompact's stdout becomes instructions for the compaction summary.
+      const focus = typeof input.custom_instructions === 'string' && input.custom_instructions.trim() !== '';
+      record({ trigger: input.trigger ?? null, focus });
+      if (main && state.config().northStar.onCompact) state.setMeta(sessionId, { compactFocus: focus });
       return null;
+    }
     case 'SessionEnd':
       record({ reason: input.reason ?? null });
       return null;
@@ -714,13 +680,13 @@ export async function runHook(eventName) {
       output = await handleHook(input, { state });
     }
   } catch (err) {
-    try {
-      const home = centaurHome();
-      fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-      // A regular file only: anything planted at that name is refused, never waited on.
-      appendOwnFile(path.join(home, 'hook-errors.log'), `${new Date().toISOString()} ${eventName ?? '?'} ${err.stack ?? err.message}\n`);
-    } catch { /* nowhere to report to */ }
+    let home = null;
+    try { home = centaurHome(); } catch { /* nowhere to report to */ }
+    if (home) logHookError(home, eventName, err);
   }
+  // PreCompact's stdout becomes instructions for the compaction summary (hooks.md "PreCompact"): it prints nothing, whatever
+  // was answered or would join it.
+  if (input?.hook_event_name === 'PreCompact' || eventName === 'PreCompact') return;
   // The tab ring goes with whatever was answered, into the same object: Claude Code reads one JSON value.
   if (input && typeof input.session_id === 'string' && typeof input.hook_event_name === 'string') {
     let policy = DEFAULT_CONFIG;

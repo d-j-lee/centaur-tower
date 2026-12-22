@@ -4,7 +4,7 @@
 // maps to classes. A style is one of the program's (bold, dim, red, …) and never comes from a transcript; the text may,
 // so every surface still makes it safe (paint(), htm text) where it draws it.
 // Imports only ./i18n.js, in the forms the snapshot bundler knows (D10).
-import { t, tOr } from './i18n.js';
+import { t, tOr, getLang } from './i18n.js';
 import { graphemesOf } from './graphemes.js';
 
 // A state's colour is the page's (D78): working has none (the page's blue, --air, is 2.38:1 as ANSI blue on Windows
@@ -517,16 +517,75 @@ export function fleetLine(fleet, opts = {}) {
  * the resting ones by name when they fit too, else folded into "○ n"; then 10 cells the same way; then 8 and 6 cells,
  * folded — or null when none fits: for a row that gives up its own words only for the names of the sessions at work.
  * `foldIdle`: the resting sessions are always folded into "○ n", so no room goes to their names.
- * @returns {{pieces:any[], drawn:object[], name:number}|null}
+ * @returns {{pieces:any[], drawn:object[], name:number}|null} pieces and `drawn` of the caller's own: changing them changes
+ *   no later plan
  */
-export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells, keepActive = false, foldIdle = false } = {}) {
+export function fleetPlan(fleet, opts = {}) {
+  if (!Array.isArray(fleet?.entries)) return planFleet(fleet, opts);
+  const { now = 0, width = 80, cells = roughCells, keepActive = false, foldIdle = false } = opts;
+  const entries = fleet.entries;
+  const facts = entries.map((e) => badgeFacts(e, now));
+  const key = planKey(fleet, facts, [width, keepActive, foldIdle]);
+  if (key === null) return planFleet(fleet, opts, facts);
+  if (lastPlan?.cells !== cells || lastPlan.key !== key) {
+    const plan = planFleet(fleet, opts, facts);
+    const at = new Map(entries.map((e, i) => [e, i]));
+    lastPlan = { cells, key, plan: plan && { pieces: copyPieces(plan.pieces), drawn: plan.drawn.map((e) => at.get(e)), name: plan.name } };
+  }
+  const kept = lastPlan.plan;
+  return kept && { pieces: copyPieces(kept.pieces), drawn: kept.drawn.map((i) => entries[i]), name: kept.name };
+}
+
+// The cockpit asks for the same plan two or three times a second and on every key (row B, the names it draws, a
+// redraw): the last plan is given again for as long as everything it is drawn from is the same, for the same counter
+// (`cells`). Its key is what the line draws — each badge's facts as drawn, the state and unread report that decide what
+// folds and what hides, the approvals and queue the counts draw, the fleet's counts, the language, the width — so a
+// change in anything drawn makes a new plan.
+let lastPlan = null;
+const copyPieces = (pieces) => pieces.map((p) => (Array.isArray(p) ? p.slice() : p));
+// A number JSON cannot say (Infinity, NaN) or a bigint is said as text: two of them never read as one, nor as null.
+const keyValue = (k, v) => (typeof v === 'number' && !Number.isFinite(v) ? `#${v}` : typeof v === 'bigint' ? `#${v}n` : v);
+const COUNT_KEYS = ['needs_you', 'working', 'your_turn', 'idle', 'approvals', 'asks', 'queued'];
+/** The key of a plan, or null when what it is drawn from cannot be told apart as text (then no plan is kept). */
+function planKey(fleet, facts, rest) {
+  const counts = fleet.counts;
+  try {
+    return JSON.stringify([getLang(), rest, counts === null || counts === undefined ? null : COUNT_KEYS.map((k) => counts[k]), fleet.entries.map((e, i) => {
+      const list = Array.isArray(e.approvals) ? e.approvals : [];
+      return [e.state, e.state === 'your_turn' && e.unread === true, facts[i], list.length, list.filter((a) => ASK_KINDS.has(a?.kind)).length,
+        typeof e.queued === 'number' && e.queued > 0 ? e.queued : 0];
+    })], keyValue);
+  } catch { return null; }
+}
+
+/**
+ * What a session's badge draws, whatever room it gets: its glyph and number, its name before it is cut, and what follows
+ * the name. A state the tower inferred says so, as every line about the session does: "●1 shop-api (추정)".
+ */
+function badgeFacts(e, now) {
+  return { head: [STATE_STYLE[e.state] ?? '', `${STATE_GLYPH[e.state] ?? '·'}${e.badge ?? ''} `], label: String(e.label ?? ''),
+    tail: [...(e.basis === 'inferred' ? [['dim', ` ${t('wd.inferred')}`]] : []), ...fleetTag(e, now)] };
+}
+
+/** fleetPlan's layout, without the memo. `given`: the entries' badgeFacts, when the caller has them. */
+function planFleet(fleet, { now = 0, width = 80, cells = roughCells, keepActive = false, foldIdle = false } = {}, given = null) {
   const room = Math.max(1, width);
   if (!Array.isArray(fleet?.entries)) return { pieces: countsLine(fleet?.counts && typeof fleet.counts === 'object' ? fleet.counts : fleet ?? {}, room, cells), drawn: [], name: 0 };
   const bar = [['dim', ' │ ']];
-  // A state the tower inferred says so, as every line about the session does: "●1 shop-api (추정)".
-  const badge = (e, name) => [[STATE_STYLE[e.state] ?? '', `${STATE_GLYPH[e.state] ?? '·'}${e.badge ?? ''} `], ['', cut(String(e.label ?? ''), name, cells)],
-    ...(e.basis === 'inferred' ? [['dim', ` ${t('wd.inferred')}`]] : []), ...fleetTag(e, now)];
+  const barWidth = widthOf(bar, cells);
   const all = fleet.entries;
+  // The search below lays the same badges out many times: each is cut and measured once for each name width it is tried at.
+  const badges = new Map(all.map((e, i) => [e, { facts: given?.[i] ?? badgeFacts(e, now), byName: new Map() }]));
+  const badge = (e, name) => {
+    const b = badges.get(e);
+    let made = b.byName.get(name);
+    if (!made) {
+      const pieces = [b.facts.head, ['', cut(b.facts.label, name, cells)], ...b.facts.tail];
+      made = { pieces, w: widthOf(pieces, cells) };
+      b.byName.set(name, made);
+    }
+    return made;
+  };
   const active = all.filter((e) => e.state !== 'idle');
   const idle = all.length - active.length;
   // The sessions that may go into "외 n", the least urgent first: those at work or at rest with nothing to read, then the
@@ -535,14 +594,19 @@ export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells, keep
   const report = (e) => e.state === 'your_turn' && e.unread === true;
   const rest = active.filter((e) => e.state !== 'needs_you' && !report(e));
   const hideable = [...active.filter(report), ...rest];
-  /** Every session by name, or the idle ones as one "○ n"; the last `hidden` hideable ones as "외 n". */
-  const render = (name, fold, hidden = 0) => {
+  /**
+   * Every session by name, or the idle ones as one "○ n"; the last `hidden` hideable ones as "외 n" — when it fits in the
+   * room: its width is the sum of its parts' (each badge measured once), and its pieces are put together only then.
+   */
+  const fitting = (name, fold, hidden = 0) => {
     const gone = new Set(hideable.slice(hideable.length - hidden));
     const drawn = fold ? active.filter((e) => !gone.has(e)) : all;
     const parts = drawn.map((e) => badge(e, name));
-    if (hidden) parts.push([['dim', t('fleet.more', { n: hidden })]]);
-    if (fold && idle) parts.push([[STATE_STYLE.idle, `${STATE_GLYPH.idle} ${idle}`]]);
-    return { pieces: parts.flatMap((p, i) => (i ? [...bar, ...p] : p)), drawn, name };
+    if (hidden) { const pieces = [['dim', t('fleet.more', { n: hidden })]]; parts.push({ pieces, w: widthOf(pieces, cells) }); }
+    if (fold && idle) { const pieces = [[STATE_STYLE.idle, `${STATE_GLYPH.idle} ${idle}`]]; parts.push({ pieces, w: widthOf(pieces, cells) }); }
+    const w = parts.reduce((n, p) => n + p.w, 0) + Math.max(0, parts.length - 1) * barWidth;
+    if (!(w <= room)) return null;
+    return { pieces: parts.flatMap((p, i) => (i ? [...bar, ...p.pieces] : p.pieces)), drawn, name };
   };
   // Names at 14 cells, then 10; then the idle sessions folded into a count; then the least urgent sessions into "외 n",
   // one at a time; only then names of 8 and of 6 cells, each again from every session to as many hidden as may be.
@@ -552,16 +616,16 @@ export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells, keep
   if (keepActive) {
     for (const name of [10, 8, 6]) tries.push([name, true, 0]);
     for (const [name, fold] of tries) {
-      const plan = render(name, fold);
-      if (widthOf(plan.pieces, cells) <= room) return plan;
+      const plan = fitting(name, fold);
+      if (plan) return plan;
     }
     return null;
   }
   for (const name of [10, 8, 6]) for (let hidden = 0; hidden <= rest.length; hidden += 1) tries.push([name, true, hidden]);
   for (let hidden = rest.length + 1; hidden <= hideable.length; hidden += 1) for (const name of [10, 8, 6]) tries.push([name, true, hidden]);
   for (const [name, fold, hidden] of tries) {
-    const plan = render(name, fold, hidden);
-    if (widthOf(plan.pieces, cells) <= room) return plan;
+    const plan = fitting(name, fold, hidden);
+    if (plan) return plan;
   }
   // Not even one badge fits: the counts, which shorten instead of vanishing.
   const counts = { needs_you: 0, working: 0, your_turn: 0, idle: 0, approvals: 0, queued: 0, asks: 0 };

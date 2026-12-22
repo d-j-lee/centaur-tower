@@ -1,6 +1,19 @@
 // Graphemes: what is drawn, measured and edited as one character, for a text of any length (D51).
 
-const SEGMENTER = typeof Intl === 'object' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+/** The segmenter, built when a text first needs one: it takes 10–18 ms to build (D108). Null without Intl.Segmenter. */
+let built;
+const segmenter = () => {
+  if (built === undefined) built = typeof Intl === 'object' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+  return built;
+};
+
+/**
+ * A text of characters that stand alone: each one grapheme whatever stands before or after it (UAX #29: no Extend,
+ * SpacingMark, Prepend, ZWJ, regional indicator, Hangul jamo, CR or LF). Printable ASCII, Latin-1, general punctuation,
+ * the symbols from U+2100 to U+27BF (⑂, ⚑, ●, ☀, arrows and boxes) and Hangul syllables. Every one of them is checked
+ * against the segmenter in test/unit/graphemes.test.js.
+ */
+export const ALONE = /^[\x20-\x7e\xa0-\xff\u2010-\u2027\u2030-\u205e\u2100-\u27bf\uac00-\ud7a3]*$/;
 
 /** About how many UTF-16 units go to the segmenter at once. */
 export const PIECE = 256;
@@ -17,14 +30,16 @@ const isLow = (code) => code >= 0xdc00 && code <= 0xdfff;
  * text after a boundary segments as it does in the whole text, so a piece that starts on a boundary has the whole
  * text's boundaries everywhere but at its end. A piece is never cut between the two halves of a surrogate pair; its
  * last grapheme may run on past the cut, so it starts the next piece. A single grapheme longer than a piece doubles
- * the piece until another boundary is in it. Lazy: a reader that stops early pays for what it read.
- * Without Intl.Segmenter, each code point is one.
+ * the piece until another boundary is in it. Lazy: a reader that stops early pays for what it read (and for one scan
+ * of the text, which tells a text of characters that stand alone, ALONE, from others: that text is cut into its
+ * characters and no segmenter is built for it). Without Intl.Segmenter, each code point is one.
  * @param {*} text read as a string; null and undefined are the empty text
  * @param {number} [piece]
  * @returns {Generator<string>}
  */
 export function* graphemesOf(text, piece = PIECE) {
   const s = text == null ? '' : String(text);
+  const SEGMENTER = ALONE.test(s) ? null : segmenter();
   if (!SEGMENTER) {
     for (const ch of s) yield ch;
     return;

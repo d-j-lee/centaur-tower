@@ -6,7 +6,8 @@
 // a directive or an approval (D6).
 //
 // An item is what the human queued for a session (ARCHITECTURE: 지시, D35):
-//   when 'now'      handed to the next hook point: after a tool batch, or with the next prompt
+//   when 'now'      handed to the next hook point: the main session's next tool call that passes (0.5.3 hooks; a
+//                   tool batch's end with 0.5.2 hooks), or the next prompt
 //   when 'turnEnd'  handed out by a `Stop` as the session's next prompt, one per stop, in the order they
 //                   became turn-end items, under the release guard (src/core/release.js): held when the turn
 //                   ended on a question (or the hook could not tell), after a denial or a withdrawal, past
@@ -17,14 +18,17 @@
 // seen yet) → delivered, or unconfirmed (no sign of a turn: for the human to send again, never sent again by itself; it
 // comes to woken if the turn shows after all). A woken item stands with the finished ones for the open-item limit and the
 // history: only its marker, which may never be seen, is left to wait for.
-// The claim table in claim() is the only place an item leaves the desk for a session.
+// The claim table in claim() is the only place an item leaves the desk for a session. An item a hook took is on its way
+// (claimed) until its marker shows in the transcript; one that never shows is tried again (sweep): after two minutes, but
+// one a passing tool call took only once its turn is seen over (noteTurnOver), since it reaches the model beside that
+// call's result, however long the call takes.
 //
 // An approval request is the gate's (it carries no kind, D7) or, when the human turned answering on (D91), a question, a plan or
 // a permission check a hook holds for the tower's answer: one map, one set of limits, one way to settle. The desk rebuilds
 // an answer's card from the tool input with the hook's own functions (src/core/answer.js), takes each kind's own decisions
 // on exactly what was shown (D41), and journals the new kinds' heads only: a plan or a file's content is never on disk.
 import crypto from 'node:crypto';
-import { isSafeId } from './state.js';
+import { isSafeId, DEFAULT_CONFIG } from './state.js';
 import { Notes, DeskError, ReadOnlyError, ORIGINS } from './notes.js';
 import { HELD_WHY, SELF_LIFTING } from '../core/release.js';
 import { ANSWER_KINDS, answerCard, answersFrom, textProblem, MAX_SHOWN, MAX_OTHER, MAX_PLAN_NOTE, MAX_DENY_NOTE } from '../core/answer.js';
@@ -33,7 +37,22 @@ import { versionAtLeast, WAKE_MIN_CLAUDE } from '../core/version.js';
 
 export { DeskError, ReadOnlyError };
 
+/** How long an item a prompt, a Stop or a tool batch's end (0.5.2 hooks) handed over waits for its marker before it is tried again. */
 const CLAIM_RETRY_MS = 120_000;
+/**
+ * The point whose hand-over goes with a call it lets pass (0.5.3 hooks, D103): Claude reads it beside that call's result
+ * (GROUND-TRUTH §3), and the call may wait on the human (a question, a plan, a permission prompt) or run long (a long
+ * command, an MCP call, a foreground subagent or workflow) for any time. No clock alone tries it again (V1-1): an item put
+ * back while the call still runs could be edited or cancelled by the human, and the old words would still arrive — or go
+ * twice. It is tried again once the turn is seen over (noteTurnOver: a Stop, StopFailure or Interrupt a hook reported, a
+ * rest the index saw last) and CLAIM_READ_GRACE_MS has passed with no marker, or CLAIM_STALE_MS after the hand-over with
+ * no end seen at all.
+ */
+const AFTER_CALL = 'PreToolUse';
+/** The turn seen over, how long the index has to read the marker its last records hold before the item is tried again. */
+const CLAIM_READ_GRACE_MS = 10_000;
+/** A tool call's hand-over whose turn is never seen over — a session gone without a word — is tried again after this. */
+const CLAIM_STALE_MS = 6 * 60 * 60_000;
 const MAX_ATTEMPTS = 3;
 /**
  * What the now items handed out at once may take of the hook's context, which Claude Code caps at 10,000 characters
@@ -51,7 +70,10 @@ const WATCHING_MS = 30_000;
  * a browser slows a hidden tab's timers to one a minute, so a 30-second beat comes late.
  */
 const NOTIFIED_MS = 150_000;
-/** How long a stop waits for a hook point (armed), or for the turn's end once a hook took it (applied) (D85). */
+/**
+ * How long a stop waits for a hook point (armed) once the session is no longer seen at work, or for the turn's end once a
+ * hook took it (applied) (D85, → 보충: an armed one does not run out while the index sees the session at work, noteWorking).
+ */
 const STOP_TTL_MS = 15 * 60_000;
 const MAX_STOPS = 1000;             // sessions whose last stop the desk remembers
 const HISTORY = 50;                 // finished items kept per session, besides the open ones
@@ -144,6 +166,13 @@ const TURN_ENDS = { Stop: 'stop', StopFailure: 'stopFailure', Interrupt: 'interr
  * was asked for is over then. Nothing is handed out there.
  */
 const ENDS_A_STOP = { ...TURN_ENDS, SessionStart: 'start' };
+/**
+ * The turn ends a hook reports that say the turn a tool call's hand-over went with is over (V1-1, noteTurnOver): its
+ * Stop, StopFailure or Interrupt. Not a prompt — Claude Code opens prompts of its own mid-turn (a background subagent's
+ * report), while that call may still run (C1) — nor a new process: a resume may be the same session in another terminal,
+ * and startup, clear and fork run in the background and may land after the new process's first call (D103).
+ */
+const TURN_OVER_WORDS = new Set(['Stop', 'StopFailure', 'Interrupt']);
 
 /** Too many approvals are already waiting for the human; the hook asks in the terminal instead. */
 export class ApprovalLimitError extends Error {}
@@ -589,13 +618,15 @@ export class Desk {
   pendingCount(sessionId) { return (this.directives.get(sessionId) ?? []).filter((d) => d.when !== 'hold' && (d.status === 'pending' || d.status === 'claimed' || d.status === 'held')).length; }
   /**
    * The now-items still waiting for a hook to take them (none a hook already took): those the next hook point that takes
-   * now-items hands over — after a question's answer, the tool batch it ends (claim()). The row carries it (directivesNow).
+   * now-items hands over — after a question's answer, the next tool call that passes (0.5.3 hooks) or the tool batch the
+   * answer ends (0.5.2 hooks) (claim()). The row carries it (directivesNow).
    */
   nowWaiting(sessionId) { return Desk.inboxOf(this.directives.get(sessionId) ?? []).pending; }
 
   /**
    * The claim table, the only way an item leaves the desk for a session:
-   *   PostToolBatch, UserPromptSubmit (any via but Stop)  the now items, oldest first, within `budget`
+   *   PreToolUse, PostToolBatch, UserPromptSubmit (any via but Stop)  the now items, oldest first, within `budget` — the
+   *                            route offers them only at those points (src/server/routes/desk.js MID_TURN, NO_CLAIM)
    *   Stop, stopActive false   the now items if there are any; otherwise the first turn-end item alone, if released
    *   Stop, stopActive true    never a now item; the first turn-end item alone, if released
    *   Wake                     the now items the human sent by waking after the waiter armed (`only`: wakeAt ≥ its
@@ -618,7 +649,7 @@ export class Desk {
     let changed = false;
     const take = (d) => {
       d.status = 'claimed'; d.claimedAt = now; d.via = via ?? null; d.attempts += 1;
-      delete d.heldWhy; delete d.heldAt;
+      delete d.heldWhy; delete d.heldAt; delete d.overSeenAt;
       out.push({ id: d.id, text: d.text, when: d.when });
     };
     const nowItems = () => {
@@ -835,10 +866,10 @@ export class Desk {
    *   when the desk gives up on a hook that never came back (a grace later)
    * @throws {ApprovalLimitError} when too many requests are already waiting
    */
-  requestApproval({ sessionId, tool, command, segment = '', rule, why = '', cwd = null, agentId = null, timeoutSec = 120, grants = null, inputHash = null }) {
+  requestApproval({ sessionId, tool, command, segment = '', rule, why = '', cwd = null, agentId = null, timeoutSec = DEFAULT_CONFIG.gate.timeoutSec, grants = null, inputHash = null }) {
     this.assertRoom(sessionId);
     const now = this.clock();
-    const sec = typeof timeoutSec === 'number' && Number.isFinite(timeoutSec) && timeoutSec > 0 ? timeoutSec : 120;
+    const sec = typeof timeoutSec === 'number' && Number.isFinite(timeoutSec) && timeoutSec > 0 ? timeoutSec : DEFAULT_CONFIG.gate.timeoutSec;
     // The command is kept whole: the human decides on exactly what they are shown.
     const a = {
       id: newId(now), sessionId, tool, command: String(command ?? ''), segment: String(segment ?? ''), rule, why, cwd, agentId,
@@ -1149,7 +1180,11 @@ export class Desk {
     };
   }
 
-  /** Housekeeping: retry items whose delivery was never observed, expire orphaned approvals. */
+  /**
+   * Housekeeping: retry items whose delivery was never observed, expire orphaned approvals. A hand-over at a passing tool
+   * call is retried only after its turn was seen over and the index had CLAIM_READ_GRACE_MS to read its marker, or after
+   * CLAIM_STALE_MS (AFTER_CALL); any other after CLAIM_RETRY_MS.
+   */
   sweep() {
     const now = this.clock();
     const changed = new Set();
@@ -1157,8 +1192,13 @@ export class Desk {
       for (const d of list) {
         // A wake's hand-over is never handed out again by a clock: the index says what became of it (confirmWake), and
         // a turn that is slow to show must not take the same words twice (review-wake 7).
-        if (d.status !== 'claimed' || d.via === 'Wake' || now - d.claimedAt < CLAIM_RETRY_MS) continue;
+        if (d.status !== 'claimed' || d.via === 'Wake') continue;
+        const due = d.via === AFTER_CALL
+          ? (typeof d.overSeenAt === 'number' && now - d.overSeenAt >= CLAIM_READ_GRACE_MS) || now - d.claimedAt >= CLAIM_STALE_MS
+          : now - d.claimedAt >= CLAIM_RETRY_MS;
+        if (!due) continue;
         d.status = d.attempts >= MAX_ATTEMPTS ? 'undelivered' : 'pending';
+        delete d.overSeenAt;
         changed.add(sessionId);
       }
       if (changed.has(sessionId)) this.persist(sessionId);
@@ -1174,7 +1214,8 @@ export class Desk {
   // ── stops (D85) ───────────────────────────────────────────────────────────────────────────────
   // armed → applied (a hook took it at a tool call, a tool batch's end, a permission check or a gate that waited) →
   // ended (a turn end a hook reported, a new process for the session, a rest the index saw, or 15 minutes). Armed, it may
-  // be cancelled — unless it already denied a waiting request — or expire after 15 minutes. Whether the turn really
+  // be cancelled — unless it already denied a waiting request — or expire 15 minutes after the index last saw the session
+  // at work (noteWorking): a stretch of reads and edits passes no hook point and must not wear it out. Whether the turn really
   // stopped is the transcript's to say: `seenAt`, when the index saw the main turn at rest after a hook took it with no
   // further call to the model (restSeen). Every report of a hook is unauthenticated (D16): it can end a stop early, which
   // loses a limit and grants nothing; it never makes the screen say the turn stopped.
@@ -1201,7 +1242,7 @@ export class Desk {
     const live = this.stops.get(sessionId);
     if (live && LIVE_STOP.has(live.status)) return { stop: { ...live }, created: false };
     const now = this.clock();
-    const stop = { id: newId(now), sessionId, by: label(by), requestedAt: now, status: 'armed', appliedAt: null, appliedVia: null, agentHits: 0, endedAt: null, endedBy: null, seenAt: null, activeSeen: active !== false, settled: 0 };
+    const stop = { id: newId(now), sessionId, by: label(by), requestedAt: now, status: 'armed', appliedAt: null, appliedVia: null, agentHits: 0, endedAt: null, endedBy: null, seenAt: null, activeSeen: active !== false, workingAt: null, settled: 0 };
     this.stops.delete(sessionId);
     this.stops.set(sessionId, stop);
     if (this.stops.size > MAX_STOPS) {
@@ -1224,6 +1265,18 @@ export class Desk {
     const s = this.stops.get(sessionId);
     if (!s || s.status !== 'armed' || s.activeSeen === true) return false;
     s.activeSeen = true;
+    return true;
+  }
+
+  /**
+   * The index saw the session's main turn at work while its stop is armed (a call to the model since its last look, or a
+   * working status): the stop's time to run out counts from now (`workingAt`, sweepStops). Never a view change.
+   * @returns {boolean} whether an armed stop was there to note it on
+   */
+  noteWorking(sessionId) {
+    const s = this.stops.get(sessionId);
+    if (!s || s.status !== 'armed') return false;
+    s.workingAt = this.clock();
     return true;
   }
 
@@ -1269,13 +1322,15 @@ export class Desk {
    * since (`activeSeen`): Claude Code opens prompts of its own mid-turn (a background subagent's report) that must not
    * wipe a stop that has not reached a working turn yet, while one left armed on a session killed with a call pending
    * would cut the human's next turn (review 3). An Interrupt from the user (Esc), or one while a stop was live, is a
-   * stopped turn (noteStopped); a new process (SessionStart) is not.
+   * stopped turn (noteStopped); a new process (SessionStart) is not. A tool call's hand-over hears only a Stop, a
+   * StopFailure or an Interrupt as its turn's end (TURN_OVER_WORDS, C1).
    * @param {{via?:string, source?:string|null}} [o]
    * @returns {boolean} whether a stop ended
    */
   turnEnded(sessionId, { via, source = null } = {}) {
     const endedBy = ENDS_A_STOP[via];
     if (!endedBy) return false;
+    if (TURN_OVER_WORDS.has(via)) this.noteTurnOver(sessionId);
     const s = this.stops.get(sessionId);
     const live = !!s && LIVE_STOP.has(s.status);
     if (via === 'Interrupt' && (source === 'user' || live)) this.noteStopped(sessionId, live ? s.id : null);
@@ -1289,7 +1344,9 @@ export class Desk {
    * would cut the human's next turn. An applied one ends, and is seen — the transcript shows the turn over after a hook
    * took it — only with `seen`: the index says not when the transcript shows the session calling the model again after
    * that (a report anyone could send applied it, or the session did not honour it: review 2). One a hook's report ended
-   * is marked seen, on the same terms. @param {{seen?:boolean}} [o] @returns {boolean} whether anything changed
+   * is marked seen, on the same terms. It says nothing of a tool call's hand-over (C6): a stop's rest may be read with no
+   * grace (Index#noteStop), and only a rest the index saw last (Index#noteHandedOver) is that turn over.
+   * @param {{seen?:boolean}} [o] @returns {boolean} whether anything changed
    */
   restSeen(sessionId, { seen = true } = {}) {
     const s = this.stops.get(sessionId);
@@ -1299,6 +1356,29 @@ export class Desk {
     if (s.status === 'applied') { s.status = 'ended'; s.endedAt = now; s.endedBy = 'rest'; if (seen) s.seenAt = now; return true; }
     if (seen && s.status === 'ended' && s.appliedAt !== null && s.seenAt === null) { s.seenAt = now; return true; }
     return false;
+  }
+
+  /**
+   * The session's turn is over as far as the tower can tell (V1-1): a turn's end a hook reported (turnEnded,
+   * TURN_OVER_WORDS), or a rest the index saw last for STOP_REST_GRACE_MS (Index#noteHandedOver). An item a tool call took before now (AFTER_CALL) — its call has returned or
+   * was cut, and its marker, if any, is written — is tried again unless that marker is seen within CLAIM_READ_GRACE_MS
+   * (sweep). Only the first such word after a hand-over counts; one before it says nothing of its call. `claimedBy`: only
+   * items taken at or before then (the index's rest says nothing of a hand-over until it has lasted 10 s past it). Never
+   * read back from a journal: an item on its way comes back from disk as a draft. @returns {boolean} whether an item was marked
+   */
+  noteTurnOver(sessionId, { claimedBy = Infinity } = {}) {
+    let marked = false;
+    for (const d of this.directives.get(sessionId) ?? []) {
+      if (d.status !== 'claimed' || d.via !== AFTER_CALL || typeof d.overSeenAt === 'number' || !(d.claimedAt <= claimedBy)) continue;
+      d.overSeenAt = this.clock();
+      marked = true;
+    }
+    return marked;
+  }
+
+  /** Whether an item a tool call of the session took waits for its turn to be seen over (noteTurnOver): what the index looks for. */
+  awaitsTurnOver(sessionId) {
+    return (this.directives.get(sessionId) ?? []).some((d) => d.status === 'claimed' && d.via === AFTER_CALL && typeof d.overSeenAt !== 'number');
   }
 
   /**
@@ -1323,12 +1403,15 @@ export class Desk {
     if (this.stopNotes.get(sessionId)?.stopId === stopId) this.stopNotes.delete(sessionId);
   }
 
-  /** Armed for STOP_TTL_MS: expired. Applied for STOP_TTL_MS with no turn end seen: ended as a timeout. @returns {string[]} */
+  /**
+   * Armed for STOP_TTL_MS since it was asked for and since the session was last seen at work (noteWorking): expired.
+   * Applied for STOP_TTL_MS with no turn end seen: ended as a timeout. @returns {string[]}
+   */
   sweepStops() {
     const now = this.clock();
     const changed = [];
     for (const [sessionId, s] of this.stops) {
-      if (s.status === 'armed' && now - s.requestedAt >= STOP_TTL_MS) { s.status = 'expired'; s.endedAt = now; this.dropNote(sessionId, s.id); changed.push(sessionId); }
+      if (s.status === 'armed' && now - Math.max(s.requestedAt, Number.isFinite(s.workingAt) ? s.workingAt : 0) >= STOP_TTL_MS) { s.status = 'expired'; s.endedAt = now; this.dropNote(sessionId, s.id); changed.push(sessionId); }
       else if (s.status === 'applied' && now - s.appliedAt >= STOP_TTL_MS) { s.status = 'ended'; s.endedAt = now; s.endedBy = 'timeout'; changed.push(sessionId); }
     }
     return changed;

@@ -58,7 +58,7 @@ export const ko = {
   'nf.answer.headless': '헤드리스 세션이라 답할 자리가 없음',
   // The composer's general rule (its line where no hook was seen; elsewhere web/js/delivery.js says when it goes), the
   // closed composer's words around delivery.js's few words, and a resting session whose terminal is still open.
-  'compose.p': '다음 훅 지점(도구 호출 직후, 턴 종료 시, 다음 프롬프트)에 세션 컨텍스트로 전달됩니다.',
+  'compose.p': '다음 훅 지점(셸이나 PowerShell 명령, MCP 호출, 서브에이전트 · 워크플로 시작, 답하기를 끈 질문 · 계획, 턴이 끝날 때, 다음 프롬프트)에 세션 컨텍스트로 전달됩니다.',
   'compose.short': '지금 보내면 {short}',
   'compose.idle': '이 세션은 열려 있는 터미널에서 돌고 있습니다. 그 터미널에 치세요 — 같은 세션을 다른 터미널에서 또 열면 두 프로세스가 한 기록에 써서 메시지가 빠질 수 있습니다(Claude Code 문서).',
   'compose.waiting.cli': '답은 이 세션의 터미널에서 합니다. 관제탑은 질문에 답하지 않습니다.',
@@ -94,6 +94,9 @@ export const ko = {
   'cl.away.chain': '턴 끝 지시는 사람이 프롬프트를 한 번 넣은 뒤 {n}개까지 이어서 갑니다. 그 뒤의 것은 다음 사람 프롬프트 뒤에 갑니다.',
   'cl.away.chain.off': '턴 끝 지시는 정책으로 꺼져 있어(directives.chain 0) 가지 않습니다.',
   'cl.away.onStop.off': '턴 끝 지시는 정책으로 꺼져 있어(directives.onStop false) 가지 않습니다.',
+  // The north-star policy in force, always one line (web/js/clients.js northStarFacts): off, or where a pinned goal goes in.
+  'cl.north.off': '북극성: 세션에 넣지 않습니다(정책 northStar)', 'cl.north.on': '북극성: 관제탑에서 고정한 글만 세션에 넣습니다 — {when}',
+  'cl.north.every': '{n}번째 프롬프트마다',
   // Answering from the tower (C23, D91): one line while any kind is on, and where a question or a plan goes while nobody watches the page.
   'conn.answer': '관제탑에서 답하기: 질문 {q} · 계획 {p} · 권한 확인 {r}', 'conn.on': '켬', 'conn.off': '꺼짐',
   'cl.away.answer': '질문과 계획은 이 페이지를 보는 사람이 있을 때만 관제탑에 옵니다. 관제 터미널만 보거나 아무도 없으면 터미널에서 묻습니다.',
@@ -158,7 +161,7 @@ export const en = {
   'nf.title': '{who} · Centaur Tower',
   'nf.answer': 'answer it in that session',
   'nf.answer.headless': 'a headless session: nowhere to answer it',
-  'compose.p': 'Delivered into the session context at the next hook point: after a tool call, at the end of the turn, or with the next prompt.',
+  'compose.p': 'Delivered into the session context at the next hook point: a shell or PowerShell command, an MCP call, a subagent or workflow start, a question or plan while answering is off, the end of the turn, or the next prompt.',
   'compose.short': 'sent now: {short}',
   'compose.idle': 'This session runs in a terminal that is still open. Type there — opening the same session in another terminal makes two processes write one transcript, and messages can go missing (Claude Code docs).',
   'compose.waiting.cli': 'Answer it in this session\'s terminal. The tower does not answer questions.',
@@ -191,6 +194,8 @@ export const en = {
   'cl.away.chain': 'Turn-end directives go on one after another, up to {n} after each prompt of yours; the ones after that go after your next prompt.',
   'cl.away.chain.off': 'Turn-end directives are off by policy (directives.chain 0): none goes.',
   'cl.away.onStop.off': 'Turn-end directives are off by policy (directives.onStop false): none goes.',
+  'cl.north.off': 'North star: nothing goes into a session (northStar policy)', 'cl.north.on': 'North star: only a goal pinned in the tower goes into a session — {when}',
+  'cl.north.every': 'every {n} prompts',
   'conn.answer': 'Answering from the tower: questions {q} · plans {p} · permission checks {r}', 'conn.on': 'on', 'conn.off': 'off',
   'cl.away.answer': 'Questions and plans come to the tower only while someone watches this page. With only a terminal watching, or nobody, they are asked in the terminal.',
   'cl.away.answer.notified': 'Questions and plans come to the tower only while someone watches this page or a hidden tab with notifications is open. With only a terminal watching, or nobody, they are asked in the terminal.',

@@ -37,14 +37,16 @@
 // and directive ids, never the message or the directives' words (rule 7). hooks.json runs it as the second hook on Stop
 // (`hook Wait --hard <timeout>`, asyncRewake), and bin/centaur.js sends that line here, never to the Stop hook's handler
 // (C1); the tower's side is src/server/routes/wake.js and the desk's waking (src/store/desk.js).
+//
+// It runs behind every Stop of every session, and waking is off by default (D94), so it is lean until it knows it will
+// wait (D104): it loads up front only the state directory's reader, and the modules a wait needs (the hook's
+// call, the release guard's question test, the wake's words) by quoted relative import() once waking is on and a tower is
+// recorded. Off or with no tower it has loaded nothing else, asked nothing and said nothing.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { State, isSafeId, appendOwnFile } from '../store/state.js';
 import { centaurHome } from '../store/paths.js';
-import { endsOnQuestion } from '../core/release.js';
-import { wakeItems, wakeMargin, wakeText } from '../core/wake.js';
-import { towerOrigin, call } from './hook.js';
 
 /** The hook's timeout in hooks.json, and --hard's default: the longest window (720 min) and room to end before it. */
 export const WAKE_HARD_SEC = 43_500;
@@ -133,7 +135,8 @@ export function processIo() {
     // Whether anything is at tower.json, fresh or stale: nothing there means the tower stopped (State#clearTower).
     towerRecorded: () => fs.lstatSync(path.join(home().home, 'tower.json'), { throwIfNoEntry: false }) !== undefined,
     pidAlive,
-    call,
+    // The hook's own request (src/hooks/hook.js), loaded only when the waiter first asks the tower anything.
+    call: async (...args) => (await import('./hook.js')).call(...args),
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
     random: Math.random,
@@ -217,7 +220,10 @@ async function wait(argv, io) {
     if (!isSafeId(sessionId) || input.agent_id) return null;     // the main session only, as directives go
     if (io.config()?.wake?.enabled !== true) return null;         // off (D94): nothing is asked, nothing is read
     tower = io.tower();
-    if (!tower || !towerOrigin(tower)) return null;               // nobody to wake it (D18)
+    if (!tower) return null;                                      // nobody to wake it (D18)
+    // Only now what a wait needs (D104): a module that does not load is an exception like any other here.
+    const [{ endsOnQuestion }, { wakeItems, wakeMargin, wakeText }, { towerOrigin }] = await Promise.all([import('../core/release.js'), import('../core/wake.js'), import('./hook.js')]);
+    if (!towerOrigin(tower)) return null;                         // a record with no usable port
     const note = (event) => { try { io.appendEvent(sessionId, { event: 'Wait', ...event }); } catch { /* observed nothing */ } };
     const hardSec = hardSecOf(argv);
     const hardMs = hardSec * 1000;

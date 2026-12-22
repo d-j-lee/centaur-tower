@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tmpDir, growth } from '../helpers.js';
+import { tmpDir, growth, fake } from '../helpers.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { Index } from '../../src/store/index.js';
 import { State } from '../../src/store/state.js';
 import { Desk, DeskError } from '../../src/store/desk.js';
 import { stopText } from '../../src/hooks/hook.js';
@@ -346,13 +348,13 @@ test('release: a hold that lifts by itself is not released; release needs the re
   assert.deepEqual([(await s.release(notHeld.id)).status, (await s.release(notHeld.id)).body.code], [409, 'not_held']);
 });
 
-test('hook context: PostToolBatch and UserPromptSubmit never release a turn-end item, and memos and the pool never appear', async () => {
+test('hook context: PreToolUse, PostToolBatch and UserPromptSubmit never release a turn-end item, and memos and the pool never appear', async () => {
   const e = door();
   e.desk.queueDirective(SID, '다음 프롬프트', { when: 'turnEnd' });
   e.desk.memo(SID, '내 메모: 결제 키는 넣지 말 것', { by: '페이지' });
   e.desk.memo('*', '전체 메모', { by: '페이지' });
   e.desk.poolAdd('풀의 초안', { by: '페이지' });
-  for (const via of ['PostToolBatch', 'UserPromptSubmit', 'SessionStart']) {
+  for (const via of ['PreToolUse', 'PostToolBatch', 'UserPromptSubmit', 'SessionStart']) {
     const res = await e.context({ via, want: { directives: true, northStar: true } });
     assert.deepEqual([res.status, res.body.directives, res.body.held], [200, [], []], via);
     assert.ok(!/메모|풀의/.test(JSON.stringify(res.body)), via);
@@ -369,6 +371,28 @@ test('hook context: a now item is never handed out under stop_hook_active, even 
   e.now.t += 1000;
   assert.deepEqual((await e.stop(true)).body.directives.map((d) => [d.id, d.when]), [[end.id, 'turnEnd']]);
   assert.equal(statusOf(e.desk, now.id), 'pending');
+});
+
+test('hook context: a main-session PreToolUse is the mid-turn claim point (D103), under directives.midTurn as PostToolBatch was — which the tower still takes from 0.5.2 hooks', async () => {
+  const e = door();
+  const a = e.desk.queueDirective(SID, '지금 할 것');
+  assert.deepEqual((await e.context({ via: 'PreToolUse', agentId: 'agent-1', want: { control: true, directives: true } })).body.directives, [], 'never for a subagent');
+  const got = await e.context({ via: 'PreToolUse', want: { control: true, directives: true } });
+  assert.deepEqual(got.body.directives.map((d) => [d.id, d.when]), [[a.id, 'now']]);
+  assert.deepEqual([statusOf(e.desk, a.id), e.desk.getDirective(SID, a.id).via], ['claimed', 'PreToolUse']);
+  assert.deepEqual((await e.context({ via: 'PreToolUse', want: { control: true, directives: true } })).body.directives, [], 'handed out once');
+  // A 0.5.2 hook's tool batch still takes the now items.
+  const b = e.desk.queueDirective(SID, '그다음 할 것');
+  assert.deepEqual((await e.context({ via: 'PostToolBatch', want: { control: true, directives: true } })).body.directives.map((d) => d.id), [b.id]);
+  assert.equal(e.desk.getDirective(SID, b.id).via, 'PostToolBatch');
+  // The other points that only ask whether to stop still hand out nothing.
+  e.desk.queueDirective(SID, '또 할 것');
+  for (const via of ['PermissionRequest', 'StopFailure', 'Interrupt']) assert.deepEqual((await e.context({ via, want: { control: true, directives: true } })).body.directives, [], via);
+  // directives.midTurn off: neither the tool call nor a 0.5.2 tool batch takes them; the next prompt does.
+  const off = door({ config: { directives: { midTurn: false } } });
+  off.desk.queueDirective(SID, '지금 할 것');
+  for (const via of ['PreToolUse', 'PostToolBatch']) assert.deepEqual((await off.context({ via, want: { control: true, directives: true } })).body.directives, [], `${via}: directives.midTurn is off`);
+  assert.equal((await off.context({ via: 'UserPromptSubmit' })).body.directives.length, 1);
 });
 
 test('hook context: an unknown session gets today\'s empty answer; a bad id is refused; the policy switches are honoured at the tower too', async () => {
@@ -501,6 +525,271 @@ test('claim: turn-end items go in the order they became turn-end items, not thei
   const order = [];
   for (let i = 0; i < 3; i += 1) order.push(...after.claim(SID, { via: 'Stop', stopActive: true, release: () => ok }).map((d) => d.text));
   assert.deepEqual(order, ['X (재시작 뒤)', 'Y', 'D (재시작 전)']);
+});
+
+// ── a hand-over at a passing tool call: tried again after the turn, not after two minutes (V1-1) ────────
+// The hook hands a now item over with the call it lets pass (PreToolUse, 0.5.3 hooks), and Claude reads it beside that
+// call's result (ARCHITECTURE 지시 5): only then can its marker be in the transcript. A call that waits on the human (a
+// question, a plan, a permission prompt) or runs long (a long command, an MCP call, a foreground subagent or workflow)
+// takes as long as it takes, so the item stays on its way — never edited, cancelled or handed out again — until the turn
+// is seen over and the index has had a moment to read the marker.
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const RETRY = 120_000;              // the other points' retry (src/store/desk.js CLAIM_RETRY_MS)
+const READ_GRACE = 10_000;          // the turn over, the index's time to read the marker (CLAIM_READ_GRACE_MS)
+const STALE = 6 * HOUR;             // no end ever seen (CLAIM_STALE_MS)
+const REST_GRACE = 10_000;          // how long the index sees the rest before it counts (src/store/index.js STOP_REST_GRACE_MS)
+/**
+ * What says the turn is over: the turn ends the hooks report (Desk.turnEnded: Stop, StopFailure, Interrupt), and a rest
+ * the index saw last (Index#noteHandedOver → Desk.noteTurnOver). Not a prompt nor a resume (C1), nor a stop's rest (C6).
+ */
+const TURN_OVER = [
+  ['Stop', (desk) => desk.turnEnded(SID, { via: 'Stop' })],
+  ['StopFailure', (desk) => desk.turnEnded(SID, { via: 'StopFailure' })],
+  ['Interrupt', (desk) => desk.turnEnded(SID, { via: 'Interrupt', source: 'user' })],
+  ['a rest the index sees', (desk) => desk.noteTurnOver(SID)],
+];
+
+test('sweep: an item handed over at a passing tool call stays on its way past two minutes while that call runs — the human can neither edit nor cancel it, and it is not handed out again (V1-1)', () => {
+  const { desk, now } = mk();
+  const d = desk.queueDirective(SID, '스테이징에 배포해줘');
+  assert.deepEqual(texts(desk.claim(SID, { via: 'PreToolUse' })), ['스테이징에 배포해줘']);
+  for (const step of [RETRY, 30 * MIN, 2 * HOUR]) {
+    now.t += step; desk.sweep();
+    assert.equal(statusOf(desk, d.id), 'claimed', `${now.t - T} ms after the hand-over`);
+  }
+  assert.throws(() => desk.editDirective(SID, d.id, { text: '배포하지 마', rev: revOf(desk, d.id) }), (err) => err.code === 'already_delivered');
+  assert.equal(desk.cancelDirective(SID, d.id, { rev: revOf(desk, d.id) }), false);
+  assert.deepEqual(desk.claim(SID, { via: 'PreToolUse' }), [], 'never handed out twice');
+  assert.deepEqual(desk.claim(SID, { via: 'UserPromptSubmit' }), []);
+});
+
+test('sweep: once the turn is seen over — a Stop, StopFailure or Interrupt a hook reports, a rest the index sees — and the marker is still not seen 10 seconds later, the item goes back to the queue and the next point takes it again', () => {
+  for (const [name, over] of TURN_OVER) {
+    const { desk, now } = mk();
+    const d = desk.queueDirective(SID, 'x');
+    desk.claim(SID, { via: 'PreToolUse' });
+    now.t += 5 * MIN;
+    over(desk);
+    now.t += READ_GRACE - 1; desk.sweep();
+    assert.equal(statusOf(desk, d.id), 'claimed', `${name}: the index may still read the marker`);
+    now.t += 1; desk.sweep();
+    assert.equal(statusOf(desk, d.id), 'pending', name);
+    assert.deepEqual(texts(desk.claim(SID, { via: 'PreToolUse' })), ['x'], name);
+    assert.equal(desk.getDirective(SID, d.id).attempts, 2, name);
+  }
+});
+
+test('sweep: a prompt or a resume while the call runs is no end of its turn — Claude Code opens prompts mid-turn (a background subagent\'s report), and a resume may be the same session in another terminal — so the item stays on its way until a turn end a hook reports (C1)', () => {
+  const words = [
+    ['UserPromptSubmit', (desk) => desk.turnEnded(SID, { via: 'UserPromptSubmit' })],
+    ['SessionStart resume', (desk) => desk.turnEnded(SID, { via: 'SessionStart', source: 'resume' })],
+  ];
+  for (const [name, word] of words) {
+    const { desk, now } = mk();
+    const d = desk.queueDirective(SID, '스테이징에 배포해줘');
+    desk.claim(SID, { via: 'PreToolUse' });
+    now.t += 20_000;
+    word(desk);
+    for (const step of [READ_GRACE, HOUR]) {
+      now.t += step; desk.sweep();
+      assert.equal(statusOf(desk, d.id), 'claimed', `${name}: ${now.t - T} ms after the hand-over`);
+    }
+    assert.throws(() => desk.editDirective(SID, d.id, { text: '배포하지 마', rev: revOf(desk, d.id) }), (err) => err.code === 'already_delivered', name);
+    assert.equal(desk.cancelDirective(SID, d.id, { rev: revOf(desk, d.id) }), false, name);
+    assert.deepEqual(desk.claim(SID, { via: 'PreToolUse' }), [], `${name}: never handed out twice`);
+    // The turn's own end still counts after it.
+    desk.turnEnded(SID, { via: 'Stop' });
+    now.t += READ_GRACE; desk.sweep();
+    assert.equal(statusOf(desk, d.id), 'pending', name);
+  }
+});
+
+test('sweep: a stop\'s rest (Desk.restSeen) is no end of a hand-over by itself — only a rest the index saw last for 10 seconds is (Index#noteHandedOver), so a rest read for a moment says nothing (C6)', () => {
+  const { desk, now } = mk();
+  desk.armStop(SID);
+  desk.stopFor(SID, { via: 'PreToolUse' });
+  desk.turnEnded(SID, { via: 'Stop' });
+  now.t += 1000;
+  // The human prompts again, and the new turn's first call takes an item; the index still reads the old turn at rest.
+  const d = desk.queueDirective(SID, 'x');
+  assert.deepEqual(texts(desk.claim(SID, { via: 'PreToolUse' })), ['x']);
+  assert.equal(desk.restSeen(SID), true, 'the stop is seen');
+  for (const step of [READ_GRACE, HOUR]) {
+    now.t += step; desk.sweep();
+    assert.equal(statusOf(desk, d.id), 'claimed', `${now.t - T} ms`);
+  }
+});
+
+test('sweep: a marker seen before then — while the call runs, or within 10 seconds of the turn\'s end — delivers the item, and no sweep takes it back', () => {
+  const { desk, now } = mk();
+  const during = desk.queueDirective(SID, 'a');
+  desk.claim(SID, { via: 'PreToolUse' });
+  now.t += 10 * MIN;
+  desk.observeDelivered(SID, new Set([during.id]));
+  const after = desk.queueDirective(SID, 'b');
+  desk.claim(SID, { via: 'PreToolUse' });
+  now.t += 3 * MIN;
+  desk.turnEnded(SID, { via: 'Stop' });
+  now.t += READ_GRACE - 1;
+  desk.observeDelivered(SID, new Set([after.id]));
+  now.t += STALE; desk.sweep();
+  assert.deepEqual([statusOf(desk, during.id), statusOf(desk, after.id)], ['delivered', 'delivered']);
+});
+
+test('sweep: what came before the hand-over is not its turn\'s end — a turn end, a rest, an earlier hand-over\'s end — and with no end ever seen (the session gone) it goes back six hours after the hand-over', () => {
+  const { desk, now } = mk();
+  desk.turnEnded(SID, { via: 'Stop' });
+  desk.noteTurnOver(SID);
+  now.t += 1000;
+  const d = desk.queueDirective(SID, 'x');
+  desk.claim(SID, { via: 'PreToolUse' });
+  now.t += STALE - 1; desk.sweep();
+  assert.equal(statusOf(desk, d.id), 'claimed', 'ends from before the hand-over say nothing of its call');
+  now.t += 1; desk.sweep();
+  assert.equal(statusOf(desk, d.id), 'pending', 'six hours: given up on as the session gone');
+  // Taken again: the end seen for the first hand-over is not the second's.
+  desk.claim(SID, { via: 'PreToolUse' });
+  now.t += HOUR; desk.sweep();
+  assert.equal(statusOf(desk, d.id), 'claimed');
+  // Another session's end is not this one's.
+  desk.turnEnded('sess-2', { via: 'Stop' });
+  desk.noteTurnOver('sess-2');
+  now.t += READ_GRACE; desk.sweep();
+  assert.equal(statusOf(desk, d.id), 'claimed');
+});
+
+test('a rest the index saw says nothing of an item handed over after that rest began: noteTurnOver({claimedBy}) marks only items taken by then, and the index passes the moment 10 s ago, so each hand-over needs 10 s of rest after it (confirm2 N-new-4)', () => {
+  const { desk, now } = mk();
+  const x = desk.queueDirective(SID, 'X');
+  assert.deepEqual(texts(desk.claim(SID, { via: 'PreToolUse' })), ['X']);
+  const restBegan = now.t;
+  now.t += 9_000;
+  const y = desk.queueDirective(SID, 'Y');
+  assert.deepEqual(texts(desk.claim(SID, { via: 'PreToolUse' })), ['Y']);
+  now.t = restBegan + READ_GRACE;
+  assert.equal(desk.noteTurnOver(SID, { claimedBy: now.t - READ_GRACE }), true);
+  now.t += READ_GRACE; desk.sweep();
+  assert.deepEqual([statusOf(desk, x.id), statusOf(desk, y.id)], ['pending', 'claimed'], 'Y was taken 1 s before the rest had lasted 10 s: the rest said nothing of it yet');
+  assert.equal(desk.awaitsTurnOver(SID), true, 'Y still waits for its turn to be seen over');
+  // The rest goes on: 10 s past Y's hand-over it counts for Y too.
+  now.t = restBegan + 9_000 + READ_GRACE;
+  assert.equal(desk.noteTurnOver(SID, { claimedBy: now.t - READ_GRACE }), true);
+  now.t += READ_GRACE; desk.sweep();
+  assert.equal(statusOf(desk, y.id), 'pending');
+});
+
+test('Index#noteHandedOver tells the desk only of hand-overs at least 10 s older than the look, once the rest has lasted 10 s (confirm2 N-new-4)', () => {
+  const calls = [];
+  let t = 1_000_000;
+  const self = {
+    desk: { readOnly: false, awaitsTurnOver: () => true, noteTurnOver: (id, o) => { calls.push([id, o]); return true; } },
+    atRest: () => true,
+    now: () => t,
+  };
+  const e = { id: SID, handRestAt: null };
+  assert.equal(Index.prototype.noteHandedOver.call(self, e), false, 'the first look starts the rest');
+  t += REST_GRACE;
+  assert.equal(Index.prototype.noteHandedOver.call(self, e), true);
+  assert.deepEqual(calls, [[SID, { claimedBy: t - REST_GRACE }]]);
+  // While the rest goes on, each later look tells of hand-overs 10 s older than that look: a hand-over taken 5 s into
+  // the rest is told 15 s into it, not never (a bound held at the rest's start would never reach it — verify3 F2).
+  t += 5000;
+  assert.equal(Index.prototype.noteHandedOver.call(self, e), true);
+  assert.deepEqual(calls[1], [SID, { claimedBy: t - REST_GRACE }]);
+  assert.notEqual(calls[1][1].claimedBy, e.handRestAt, 'the bound moves with the look, not with the rest\'s start');
+});
+
+test('sweep: a new process\'s startup, clear or fork is no end of a hand-over — those SessionStarts run in the background and may land after the new process\'s first call (D103) — nor is a compaction', () => {
+  for (const source of ['startup', 'clear', 'fork', 'compact', null]) {
+    const { desk, now } = mk();
+    const d = desk.queueDirective(SID, 'x');
+    desk.claim(SID, { via: 'PreToolUse' });
+    now.t += 1000;
+    desk.turnEnded(SID, { via: 'SessionStart', source });
+    now.t += HOUR; desk.sweep();
+    assert.equal(statusOf(desk, d.id), 'claimed', String(source));
+  }
+});
+
+test('sweep: the turn\'s end gives up on a hand-over after the third as before — undelivered, not handed out again', () => {
+  const { desk, now } = mk();
+  const d = desk.queueDirective(SID, 'x');
+  for (let i = 1; i <= 3; i += 1) {
+    assert.equal(desk.claim(SID, { via: 'PreToolUse' }).length, 1, `attempt ${i}`);
+    now.t += MIN;
+    desk.turnEnded(SID, { via: 'Stop' });
+    now.t += READ_GRACE; desk.sweep();
+  }
+  assert.equal(statusOf(desk, d.id), 'undelivered');
+  assert.deepEqual(desk.claim(SID, { via: 'PreToolUse' }), []);
+});
+
+test('sweep: what a prompt, a Stop or a 0.5.2 hook\'s tool batch end handed over is tried again after two minutes, as before — its marker is written with the prompt or the next call to the model', () => {
+  for (const via of ['UserPromptSubmit', 'Stop', 'PostToolBatch']) {
+    const { desk, now } = mk();
+    const d = desk.queueDirective(SID, 'x');
+    assert.equal(desk.claim(SID, { via, release: () => ok }).length, 1, via);
+    now.t += RETRY - 1; desk.sweep();
+    assert.equal(statusOf(desk, d.id), 'claimed', via);
+    now.t += 1; desk.sweep();
+    assert.equal(statusOf(desk, d.id), 'pending', via);
+  }
+});
+
+test('hook context: an item a passing tool call took goes back once the turn\'s Stop is reported and 10 seconds pass with no marker — not two minutes into the call (V1-1)', async () => {
+  const e = door();
+  const d = e.desk.queueDirective(SID, '스테이징에 배포해줘');
+  e.now.t += 1000;
+  const took = await e.context({ via: 'PreToolUse', want: { directives: true, control: true } });
+  assert.deepEqual(took.body.directives.map((x) => x.id), [d.id]);
+  e.now.t += 10 * MIN; e.desk.sweep();
+  assert.equal(statusOf(e.desk, d.id), 'claimed', 'the call still runs (a question, a permission prompt, a long command)');
+  await e.context({ via: 'Stop', stopActive: false, endsOnQuestion: false, ended: { by: 'stop' }, want: { control: true } });
+  e.now.t += READ_GRACE; e.desk.sweep();
+  assert.equal(statusOf(e.desk, d.id), 'pending');
+});
+
+test('hook context: a UserPromptSubmit while the call that carried the item still runs leaves it on its way — 10 seconds later it is neither put back, nor editable, nor handed out again, and its marker delivers the words it went with (C1)', async () => {
+  const e = door();
+  const d = e.desk.queueDirective(SID, 'deploy to staging');
+  e.now.t += 1000;
+  const took = await e.context({ via: 'PreToolUse', want: { directives: true, control: true } });
+  assert.deepEqual(took.body.directives.map((x) => x.id), [d.id]);
+  e.now.t += 20_000;
+  await e.context({ via: 'UserPromptSubmit', ended: { by: 'prompt' }, want: { control: true } });
+  e.now.t += READ_GRACE; e.desk.sweep();
+  assert.equal(statusOf(e.desk, d.id), 'claimed');
+  assert.throws(() => e.desk.editDirective(SID, d.id, { text: 'do NOT deploy; stop', rev: revOf(e.desk, d.id) }), (err) => err.code === 'already_delivered');
+  assert.deepEqual((await e.context({ via: 'PreToolUse', want: { directives: true, control: true } })).body.directives, []);
+  e.desk.observeDelivered(SID, new Set([d.id]));
+  const got = e.desk.getDirective(SID, d.id);
+  assert.deepEqual([got.status, got.text, got.attempts], ['delivered', 'deploy to staging', 1]);
+});
+
+test('index: a main turn it sees at rest for 10 seconds tells the desk the turn is over, so an item a passing tool call took goes back when no marker shows; a rest seen for a moment, or a turn still at work, does not', async () => {
+  const at = fake().prompt('결제 모듈을 고쳐줘').end('고쳤습니다.');
+  const busy = fake().prompt('테스트를 돌려줘').tool('Bash', { command: 'npm test' }, { text: 'ok' }).pending('Bash', { command: 'npm run lint' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [at, busy]);
+  const now = { t: Math.max(at.clock, busy.clock) + 20_000 };
+  const state = new State(tmpDir('centaur-home-'), () => now.t);
+  const desk = new Desk({ state, clock: () => now.t });
+  const index = new Index({ roots: [root], state, desk, now: () => now.t, isAlive: () => true });
+  await index.scan();
+  const a = desk.queueDirective(at.id, 'a');
+  const b = desk.queueDirective(busy.id, 'b');
+  desk.claim(at.id, { via: 'PreToolUse' });
+  desk.claim(busy.id, { via: 'PreToolUse' });
+  now.t += 1000;
+  await index.scan();
+  now.t += READ_GRACE; desk.sweep();
+  assert.deepEqual([statusOf(desk, a.id, at.id), statusOf(desk, b.id, busy.id)], ['claimed', 'claimed'], 'a rest seen once is not yet the turn over');
+  await index.scan();
+  now.t += READ_GRACE - 1; desk.sweep();
+  assert.equal(statusOf(desk, a.id, at.id), 'claimed', 'the rest lasted: the index has its moment to read the marker');
+  now.t += 1; desk.sweep();
+  assert.deepEqual([statusOf(desk, a.id, at.id), statusOf(desk, b.id, busy.id)], ['pending', 'claimed']);
 });
 
 // ── from disk: shown, never delivered on its own (security F7) ────────────────────────────────────

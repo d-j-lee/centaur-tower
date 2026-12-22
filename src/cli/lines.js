@@ -8,6 +8,8 @@ import { wrapGroups } from './groups.js';
 import { cells } from './term.js';
 
 const INDENT = '        ';
+/** The words of each point at which the hook puts a pinned north star into the session, named whole (no prefix built). */
+const STAR_WHEN = { compact: 'w.north.compact', resume: 'w.north.resume', every: 'w.north.every' };
 /** The rule under a turn that is the human's now, in your turn's colour. */
 const YOUR_TURN = () => [[STATE_STYLE.your_turn, `──── ${t('state.your_turn')} ────`]];
 
@@ -219,7 +221,7 @@ const STOP_NARROW = {
   expired: 'f.stop.expired.short', agentExpired: 'f.stop.agentExpired.short', deniedExpired: 'f.stop.deniedExpired.short',
 };
 
-/** "■ 훅이 멈춤을 받아 감 · 도구 묶음 직후": a stop's step, with the hook point a hook took it at. */
+/** "■ 훅이 멈춤을 받아 감 · 도구 호출 전": a stop's step, with the hook point a hook took it at. */
 function stopLines(beat, time, width = Infinity) {
   const words = Object.hasOwn(STOP_WORDS, beat.step) ? STOP_WORDS[beat.step] : null;
   if (!words) return [];
@@ -344,6 +346,8 @@ function beatLines(beat, width = Infinity) {
     case 'directive': return directiveLines(beat, time);
     case 'approval': return approvalLines(beat, time);
     case 'stop': return stopLines(beat, time, width);
+    // The pinned goal went into the session: said once, quietly, with the point it went in at.
+    case 'north': return Object.hasOwn(STAR_WHEN, beat.trigger) ? [[time, '   ', ['dim', t('w.north.sent', { when: t(STAR_WHEN[beat.trigger]) })]]] : [];
     case 'signal': {
       if (beat.needsYou) {
         return [[time, ' ', [STATE_STYLE.needs_you, `${STATE_GLYPH.needs_you} ${t('state.needs_you')} · ${tOr(`sig.${beat.code}`, beat.code)}`], ['yellow', beat.text ? ` — ${beat.text}` : '']]];
@@ -416,6 +420,8 @@ export function viewOf(d) {
     // The hook's last Answered line, as the index's detail carries it ({n, id, kind, outcome, ts}, D91): an answer request
     // that went to the terminal because nobody watched the tower has no record on the desk, and only this says so.
     answered: isLine(d.hook?.lastAnswered) ? d.hook.lastAnswered : null,
+    // The hook's last NorthStar line, as the index's detail carries it ({n, trigger, ts}): the pinned goal went into the session.
+    northStarSent: isLine(d.hook?.lastNorthStar) ? d.hook.lastNorthStar : null,
   };
 }
 

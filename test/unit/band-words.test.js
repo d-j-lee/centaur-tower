@@ -123,7 +123,7 @@ test('while its whole record is on its way, or could not be had, each kind says 
   assert.doesNotMatch(t(waitKey('plan', false)), /command/);
 });
 
-test('a headless question card says what sending does without a terminal\'s question (F6); the now-items waiting for the session are said to go right after the answer, only when some wait (K11)', () => {
+test('a headless question card says what sending does without a terminal\'s question (F6); the now-items waiting for the session are said to go at the next hook point after the answer or at the turn\'s end, only when some wait (K11)', () => {
   assert.equal(questionDoes(false), 'ans.q.does');
   assert.equal(questionDoes(true), 'ans.q.does.headless');
   for (const lang of LANGS) {
@@ -135,9 +135,11 @@ test('a headless question card says what sending does without a terminal\'s ques
   assert.doesNotMatch(t(questionDoes(true)), /terminal/);
   assert.deepEqual(queuedLine({ directivesNow: 2, directivesPending: 5 }), { key: 'ans.q.queued', n: 2 }, 'the now-items alone, never the pending count');
   for (const row of [{ directivesNow: 0, directivesPending: 3 }, { directivesPending: 3 }, null, undefined, { directivesNow: '2' }]) assert.equal(queuedLine(row), null, JSON.stringify(row));
-  assert.equal(t('ans.q.queued', { n: 2 }), '2 directive(s) are waiting and go right after this answer.');
+  // The answered call carries no directive (src/hooks/hook.js answer()): they go at the next hook point after it, or at
+  // the turn's end — what the compose line beside the card says (dl.now.answer.band).
+  assert.equal(t('ans.q.queued', { n: 2 }), '2 directive(s) are waiting and go in at the next hook point after this answer, or at the turn\'s end.');
   setLang('ko');
-  assert.equal(t('ans.q.queued', { n: 2 }), '지금 지시 2개가 기다립니다. 이 답 바로 뒤에 갑니다.');
+  assert.equal(t('ans.q.queued', { n: 2 }), '지금 지시 2개가 기다립니다. 답한 뒤 다음 훅 지점이나 턴 끝에 갑니다.');
 });
 
 test('the band\'s name as a landmark follows what it holds (V3C-8): the gate\'s while only its requests wait, a mixed band\'s otherwise', () => {

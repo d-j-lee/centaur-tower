@@ -9,7 +9,7 @@ import { statusLineSettings } from '../store/claudeSettings.js';
 import { readGlance } from '../store/glance.js';
 import { safe } from './term.js';
 import { ringApplies } from '../hooks/signals.js';
-import { quoteFor } from './statusline.js';
+import { quoteFor } from './statussetup.js';
 
 const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const isFileOnDisk = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
@@ -76,11 +76,14 @@ export function findClaude({ env = process.env, platform = process.platform, isF
 /**
  * What this machine offers Centaur's surfaces, from the given environment and files.
  * @param {{env?:object, platform?:string, node?:string, cwd?:string, home:string, now?:number,
- *   read?:(file:string)=>any, isFile?:(p:string)=>boolean, isAlive?:(pid:number)=>boolean, packageDir?:string}} o
- *   isFile: how a file is looked for (the claude command, the Windows Terminal fragment); packageDir: where Centaur is installed
+ *   read?:(file:string)=>any, isFile?:(p:string)=>boolean, isAlive?:(pid:number)=>boolean, packageDir?:string,
+ *   dark?:(entry:{file:string, scope:string, command:string|null}) => boolean}} o
+ *   isFile: how a file is looked for (the claude command, the Windows Terminal fragment); packageDir: where Centaur is
+ *   installed; dark: whether a settings entry's status line shows nothing because a file it runs is not there (doctor's
+ *   statusLineDark, which its "Status line path" says) — such an entry in effect is not called fine
  * @returns {{checks:{level:'ok'|'warn'|'info', name:string, detail:string}[], facts:object}}
  */
-export function integrations({ env = process.env, platform = process.platform, node = process.versions.node, cwd = process.cwd(), home, now = Date.now(), read, isFile, isAlive = pidAlive, packageDir = PACKAGE_DIR }) {
+export function integrations({ env = process.env, platform = process.platform, node = process.versions.node, cwd = process.cwd(), home, now = Date.now(), read, isFile, isAlive = pidAlive, packageDir = PACKAGE_DIR, dark = () => false }) {
   const checks = [];
   const add = (level, name, detail) => checks.push({ level, name, detail });
   const wt = typeof env.WT_SESSION === 'string' && env.WT_SESSION !== '';
@@ -112,7 +115,8 @@ export function integrations({ env = process.env, platform = process.platform, n
   const [inEffect] = settings;
   const ours = settings.find((s) => s.ours);
   const where = (s) => `${s.scope} settings (${s.file})`;
-  if (inEffect?.ours) add('ok', 'Status line', `${where(inEffect)} run centaur statusline — the status line in effect`);
+  if (inEffect?.ours && dark(inEffect)) add('warn', 'Status line', `${where(inEffect)} run centaur statusline from a file that is not there, so the status line in effect shows nothing — Status line path names the file`);
+  else if (inEffect?.ours) add('ok', 'Status line', `${where(inEffect)} run centaur statusline — the status line in effect`);
   else if (inEffect && ours) add('warn', 'Status line', `${where(inEffect)} set the status line in effect, over centaur's in ${where(ours)} — \`centaur statusline --setup\` shows how to keep both (--then)`);
   else if (inEffect) add('warn', 'Status line', `set in ${where(inEffect)} without centaur — \`centaur statusline --setup\` shows how to add it and keep yours (--then)`);
   else add('warn', 'Status line', 'not set — `centaur statusline --setup` prints the settings.json entry (nothing is written)');
