@@ -60,6 +60,15 @@ const scopeLabel = (line, sessions, projects) => {
   const row = Array.isArray(sessions) ? sessions.find((s) => { const f = folder(s?.cwd); return f !== null && (f === key || f.toLowerCase() === key); }) : undefined;
   return t('ap.dir.scope.project', { name: typeof row?.project === 'string' && row.project ? row.project : key });
 };
+/**
+ * The folder a direction's line of one project names (its ref 'project:<folder>'), for the scope's title: two projects
+ * of one name — one on the board, one kept only on disk — read the same, and are told apart by it. Null for 전체 and for
+ * a line of no direction.
+ */
+const scopeFolder = (line) => {
+  const ref = line?.trigger?.kind === 'direction' && typeof line.trigger.ref === 'string' ? line.trigger.ref : '';
+  return ref.startsWith('project:') ? ref.slice('project:'.length) : null;
+};
 /** A session as a decision names it: the board row's label, else its id's first 8 characters; none for no session. */
 const sessionLabel = (id, sessions) => {
   if (typeof id !== 'string') return '';
@@ -130,7 +139,7 @@ export function decisionRows(lines, { who = 'all', sessionId = null, action = nu
  * What one line of the decisions view says, as keys and values: who decided (a person's line; the pilot's come with the
  * pilot), the session — none for a line taken in none (an off, a level, an account's declaration), whose cell stays
  * empty —, a direction's scope (scopeLabel: the same words written in two scopes are two lines told apart; null for
- * any other line), the action's and the class's words (null for one the maps do not have: the line says it as it is), what the
+ * any other line) and a project's folder for its title (scopeFolder: two projects of one name are told apart), the action's and the class's words (null for one the maps do not have: the line says it as it is), what the
  * person wrote as the line keeps it — the masked head of a directive's or a pin's text, an answer's note, an account's
  * name (src/core/pilot/record.js textParam), never a text kept whole; none for a line that keeps none —, where those
  * words came from when the person did not type them (ORIGIN_WORD: the person sent them, but an assisting session, a
@@ -139,7 +148,7 @@ export function decisionRows(lines, { who = 'all', sessionId = null, action = nu
  * words of a line where one was shown come with the pilot's lines).
  * @param {object} line a journal line (src/core/pilot/record.js) @param {object[]} [sessions] the board's rows
  * @param {{key:string, name:string|null}[]} [projects] the account's projects in the directions read (scopeLabel)
- * @returns {{who:string|null, session:string, scope:string|null, action:string|null, text:string|null, origin:string|null, cls:string|null, rule:string|null, waited:number|null, watching:boolean, seen:string}}
+ * @returns {{who:string|null, session:string, scope:string|null, folder:string|null, action:string|null, text:string|null, origin:string|null, cls:string|null, rule:string|null, waited:number|null, watching:boolean, seen:string}}
  */
 export function decisionLine(line, sessions = [], projects = []) {
   const facts = isMap(line?.situation?.facts) ? line.situation.facts : {};
@@ -151,6 +160,7 @@ export function decisionLine(line, sessions = [], projects = []) {
     who: line?.actor?.kind === 'human' ? 'ap.dec.human' : null,
     session: sessionLabel(line?.trigger?.sessionId, sessions),
     scope: scopeLabel(line, sessions, projects),
+    folder: scopeFolder(line),
     action: own(ACTION_WORD, line?.choice?.action) ?? null,
     text,
     origin: text === null ? null : own(ORIGIN_WORD, facts.origin) ?? null,
@@ -270,7 +280,7 @@ function DecisionLine({ line, sessions, projects }) {
       ${said.who && html`<span>${t(said.who)}</span>`}
       <span class="dec-session" translate=${false} title=${said.session ? legibleText(said.session) : undefined}>${said.session ? marked(said.session) : null}</span>
       <b>${said.action ? t(said.action) : actionText(line?.choice?.action)}</b>
-      ${said.scope && html`<span class="dec-scope" translate=${false} title=${legibleText(said.scope)}>${marked(said.scope)}</span>`}
+      ${said.scope && html`<span class="dec-scope" translate=${false} title=${legibleText(said.folder ?? said.scope)}>${marked(said.scope)}</span>`}
       ${said.text && said.origin && html`<span class="dec-origin">${t(said.origin)}</span>`}
       ${said.text && html`<span class="dec-text" translate=${false} title=${legibleText(said.text)}>'${marked(said.text)}'</span>`}
       ${unvouched(line) && html`<span class="form-error" title=${t('ap.dec.unvouched.why')}>${t('ap.dec.unvouched')}</span>`}

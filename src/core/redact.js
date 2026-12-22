@@ -525,12 +525,12 @@ function keyedValues(text) {
 // - The domain: a bracketed IPv4 or IPv6 address, or labels of letters, marks, digits and - (an empty one too: a typo
 //   such as corp..example still names someone), each ended by a dot — . or, as an IME writes it, the fullwidth ．
 //   (U+FF0E), the ideographic 。 (U+3002) or the halfwidth ｡ (U+FF61) — that end in a top-level domain: after ., punycode
-//   (xn--…) or two letters or more; after one of the others, 2 to 63 Latin letters (ASCII or fullwidth), for 。 ends a
-//   sentence in Chinese and Japanese, and an @ or ＠ in their prose (a name and a department, a price, a time and a
-//   place) followed by it is no address. An ASCII one ends where Hangul, Han or kana start: a Korean particle or a
-//   Japanese or Chinese word written right after the address is not part of it. A label with no letter at the end
-//   (lodash@4.17.21) and a host with no dot (root@localhost) are not an address. Letters of any script glued before an
-//   address are taken for its name.
+//   (xn--…) or two letters or more; after one of the others, punycode too, or 2 to 63 Latin letters (ASCII, or fullwidth
+//   Ａ–Ｚ and ａ–ｚ), for 。 ends a sentence in Chinese and Japanese, and an @ or ＠ in their prose (a name and a
+//   department, a price, a time and a place) followed by it is no address. An ASCII one ends where Hangul, Han or kana
+//   start: a Korean particle or a Japanese or Chinese word written right after the address is not part of it. A label
+//   with no letter at the end (lodash@4.17.21) and a host with no dot (root@localhost) are not an address. Letters of
+//   any script glued before an address are taken for its name.
 // - Name characters right after an address start the next name: that address is masked with it, so no name is left
 //   in clear where two are written together. So is an @ and a domain right after it, where the first domain took the
 //   letters of the next name (a@회사.한국kim@corp.com).
@@ -544,8 +544,8 @@ const MAIL_URL_NAME = String.raw`[\p{L}\p{M}\p{N}._%+'!*~-]`;
 const MAIL_AT = String.raw`(?:@|%40|＠|﹫)`;
 const MAIL_DOT = String.raw`[.．。｡]`;
 const MAIL_TOP = String.raw`(?:[Xx][Nn]--[A-Za-z\d-]+|[A-Za-z]{2,}(?=[\p{sc=Hangul}\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}])|[\p{L}\p{M}]{2,})`;
-/** The top-level domain after a fullwidth, ideographic or halfwidth dot: Latin letters alone, ASCII or fullwidth. */
-const MAIL_WIDE_TOP = String.raw`[A-Za-zＡ-Ｚａ-ｚ]{2,63}`;
+/** The top-level domain after a fullwidth, ideographic or halfwidth dot: punycode as after ., or Latin letters alone, ASCII or fullwidth. */
+const MAIL_WIDE_TOP = String.raw`(?:[Xx][Nn]--[A-Za-z\d-]+|[A-Za-zＡ-Ｚａ-ｚ]{2,63})`;
 const MAIL_DOMAIN = String.raw`(?:\[(?:\d{1,3}(?:\.\d{1,3}){3}|[Ii][Pp][Vv]6:[\dA-Fa-f:.]{2,45})\]|(?:[\p{L}\p{M}\p{N}-]*${MAIL_DOT})+(?:(?<=\.)${MAIL_TOP}|(?<=[．。｡])${MAIL_WIDE_TOP}))`;
 const MAIL_QUOTED = String.raw`(?<![\p{L}\p{M}\p{N}\\])\\?"(?=[^"\\\r\n]{0,63}[\p{L}\p{N}])[^"\\\r\n]{1,64}\\?"`;
 /** A name: where one starts (not after another's characters), then its characters, then the @ it is written before. */

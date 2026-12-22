@@ -760,15 +760,19 @@ export async function runCockpit(opts = {}) {
     screen.caret(null);
   }
   /**
-   * Reads the directions again while the autopilot is on (null: off, or none). `then` runs once they are here.
-   * Nothing is read while it is off.
+   * Reads the directions again while the autopilot is on (null: off, or none). `then` runs once they are here, and
+   * `failed` with why where they could not be read. Nothing is read while it is off.
    */
-  function readDirections(then = null) {
+  function readDirections(then = null, failed = null) {
     if (!pilotOn) return;
     track(port.directions().then((d) => {
       if (stopped || !pilotOn) return;
       directionsSeen = d ?? null;
       then?.();
+      redraw();
+    }, (err) => {
+      if (stopped || !failed) return;
+      failed(err);
       redraw();
     }).catch(() => {}));
   }
@@ -849,6 +853,8 @@ export async function runCockpit(opts = {}) {
     let target = null;
     while (scope !== 'session' && !(target = targetOf(e.sid, scope))) scope = nextScope(scope);
     if (scope === from) return;
+    // A word said beside a direction's revision is about saving that editor again: it goes with the scope, as on close.
+    if (hint?.beside) hint = null;
     if (scope === 'session') { toNorthStar(e); return; }
     keepDraft(e);
     const dk = `direction:${scope}:${e.sid}`;
@@ -906,16 +912,23 @@ export async function runCockpit(opts = {}) {
       redraw();
     }, (err) => {
       sentDone();
-      // Confirmed meanwhile — it leads now —, the save of the empty editor over it refused: said as the cockpit's own
-      // refusals of a direction are, once the directions are read again — row B shows what it is now, and the words point
-      // to the page where row B cannot hold it (D112). What was typed stays.
+      // Confirmed meanwhile — it leads now —, the save of the empty editor over it refused: said at once, as the
+      // cockpit's own refusals of a direction are — the revision the save named is no longer only shown, so row B shows it
+      // as one that leads and the next save says nothing of the exception — and the words point to the page where row B
+      // cannot hold it (D112). Then the directions are read again: still that revision and text, the same words; another
+      // written meanwhile, the words of a change, who wrote it, as a stale refusal says them; not read, the refusal and
+      // its reason. What was typed stays.
       if (e.kind === 'direction' && err?.code === 'direction_led') {
+        const was = e.seen;
+        seeAgain(e, { ...was, shown: false }, { led: true });
+        setHint(ledWords(e.seen, { cols: widthNow() }));
         readDirections(() => {
           const read = targetOf(e.sid, e.scope);
           if (!read) { setHint(t('ck.dir.gone')); return; }
-          seeAgain(e, read, { led: true });
-          setHint(ledWords(e.seen, { cols: widthNow() }));
-        });
+          const same = read.rev === was.rev && read.text === was.text;
+          seeAgain(e, read, { led: same });
+          setHint(same ? ledWords(e.seen, { cols: widthNow() }) : staleWords(e.seen, { cols: widthNow() }));
+        }, () => setHint(t('ck.failed', { why: refusalOf(err, String, rowById.get(e.sid) ?? null) })));
         redraw();
         return;
       }

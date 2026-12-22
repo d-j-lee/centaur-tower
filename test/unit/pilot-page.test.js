@@ -181,7 +181,7 @@ test('decisionRows: people\'s lines only when asked, one session\'s, one action\
 
 test('decisionLine: what one line says — a denied gate with its rule, its wait and nobody\'s recommendation; a line with no session leaves the session empty and still stands', () => {
   const deny = { actor: { kind: 'human' }, trigger: { kind: 'approval', sessionId: 'abcdef1234', ref: 'a' }, choice: { action: 'deny' }, situation: { facts: { kind: 'gate', rule: 'force-push', waitedMs: 1200, watching: true }, gauge: { level: 0, cls: 'irreversible' } }, seen: { recommendation: false, followed: null } };
-  assert.deepEqual(decisionLine(deny, [{ id: 'abcdef1234', label: 'shop-api 결제' }]), { who: 'ap.dec.human', session: 'shop-api 결제', scope: null, action: 'ap.act.deny', text: null, origin: null, cls: 'ap.class.irreversible', rule: 'force-push', waited: 2, watching: true, seen: 'ap.dec.seen.none' });
+  assert.deepEqual(decisionLine(deny, [{ id: 'abcdef1234', label: 'shop-api 결제' }]), { who: 'ap.dec.human', session: 'shop-api 결제', scope: null, folder: null, action: 'ap.act.deny', text: null, origin: null, cls: 'ap.class.irreversible', rule: 'force-push', waited: 2, watching: true, seen: 'ap.dec.seen.none' });
   assert.equal(decisionLine(deny, []).session, 'abcdef12', 'no row: the id\'s first eight');
   const off = { actor: { kind: 'human' }, trigger: { kind: 'gauge', sessionId: null, ref: null }, choice: { action: 'off' }, situation: { facts: {}, gauge: { level: 0, cls: 'scope' } }, seen: { recommendation: false, followed: null } };
   assert.deepEqual([decisionLine(off).session, decisionLine(off).action, decisionLine(off).text, decisionLine(off).rule, decisionLine(off).waited], ['', 'ap.act.off', null, null, null]);
@@ -303,7 +303,7 @@ test('dirLine: a direction read from disk and not confirmed is said shown only o
   setLang('ko');
 });
 
-test('decisionLine: a direction\'s line says its scope — 전체, or the project by the name the direction card gives it (the directions read), else the name the board gives its folder, else its folder —, from the line\'s own ref; other lines none', () => {
+test('decisionLine: a direction\'s line says its scope — 전체, or the project by the name the direction card gives it (the directions read), else the name the board gives its folder, else its folder —, from the line\'s own ref, and a project\'s folder for its title, so two of one name are told apart; other lines none', () => {
   const line = (ref, params, action = 'set_direction') => ({ actor: { kind: 'human' }, trigger: { kind: 'direction', ref, sessionId: undefined }, choice: { action, params },
     situation: { facts: {}, gauge: { cls: 'scope' } }, seen: { recommendation: false } });
   const head = (h) => ({ head: h, len: h.length, sha: '0123456789abcdef' });
@@ -329,6 +329,13 @@ test('decisionLine: a direction\'s line says its scope — 전체, or the projec
     assert.equal(decisionLine(line('project:/work/bare', { scope: 'project', key: '/work/bare', rev: 1, text: head('x') }), rows, cards).scope, t('ap.dir.scope.project', { name: '/work/bare' }));
     const deny = decisionLine({ actor: { kind: 'human' }, trigger: { kind: 'approval', sessionId: 's1', ref: 'a' }, choice: { action: 'deny' }, situation: { facts: {}, gauge: { cls: 'irreversible' } }, seen: { recommendation: false } }, rows);
     assert.equal(deny.scope, null);
+    // Two projects of one name — one on the board, one kept only on disk — read the same, as their cards do; the scope's
+    // title names each by its folder, so they are told apart. 전체 and other lines name none.
+    const twins = [{ key: '/work/payments', name: 'payments', sessions: ['s1'] }, { key: '/old/payments', name: 'payments', sessions: [] }];
+    const [here, there] = ['/work/payments', '/old/payments'].map((key) => decisionLine(line(`project:${key}`, { scope: 'project', key, rev: 1, text: head('x') }), rows, twins));
+    assert.deepEqual([here.scope, there.scope], [t('ap.dir.scope.project', { name: 'payments' }), t('ap.dir.scope.project', { name: 'payments' })]);
+    assert.deepEqual([here.folder, there.folder], ['/work/payments', '/old/payments']);
+    assert.deepEqual([all.folder, deny.folder], [null, null]);
   }
   setLang('ko');
 });
