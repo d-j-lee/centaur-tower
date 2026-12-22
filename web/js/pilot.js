@@ -27,10 +27,11 @@
 // never while a modal sheet or a drawer is over the page), and sends the length of the text it was given (confirmBody);
 // [고치기] on it opens an empty editor, for a text of the person's own, with a line that says why it is empty. A save
 // after a refusal as stale waits, in the same way, for the text read again with it to have been on screen whole — and
-// so does one from an editor opened over that revision again, after [취소] or however the first closed (rereadAt). Until
-// every such direction is confirmed, the restart banner (RestartBanner, restartWords) says, for each account, which
-// directions came back shown only and whether they match the journal's last confirmed record; its [보고 고치기] opens the
-// account's card. A scope's name and what is said of it are picked by explicit maps, RESTART_SCOPE and RESTART_SAID.
+// so does one from an editor opened over that revision again, after [취소] or however the first closed (rereadAt). The
+// restart banner (RestartBanner, restartWords) says, for each account, which directions came back shown only and whether
+// they match the journal's last confirmed record, and which that record holds and the disk did not give — each until a
+// person confirms it or writes there again; its [보고 고치기] opens the account's card. A scope's name and what is said
+// of it are picked by explicit maps, RESTART_SCOPE and RESTART_SAID.
 // Two accounts that would be named the same are told apart by their folders (partLabel). The names an account or a
 // project goes by are drawn with the marks of their hidden characters (marked), as every person's or session's words on
 // the page are. The project's direction a session inherits (inheritOf) is drawn on its deck (web/js/deck.js).
@@ -82,9 +83,10 @@ const SOURCE_WORD = { typed: 'ap.dir.typed', applied: 'ap.dir.applied' };
 const RESTART_SCOPE = { all: 'ap.restart.allDir', project: 'ap.restart.projectDir' };
 /**
  * What the restart banner says of an account's directions beside the journal: the chain broke, so nothing was compared;
- * they match its last confirmed record; or, for each that does not, how many lines changed, or that no line recorded it.
+ * they match its last confirmed record; or, for each that does not, how many lines changed, or that no line recorded it;
+ * and, for each it recorded that was not read from disk, where the start of its text still is.
  */
-const RESTART_SAID = { chain: 'ap.restart.chain', match: 'ap.restart.match', changed: 'ap.restart.changed', unrecorded: 'ap.restart.unrecorded' };
+const RESTART_SAID = { chain: 'ap.restart.chain', match: 'ap.restart.match', changed: 'ap.restart.changed', unrecorded: 'ap.restart.unrecorded', gone: 'ap.restart.gone' };
 
 /** `map[key]` where `key` is the map's own, else undefined: a word never comes from a prototype. */
 const own = (map, key) => (typeof key === 'string' && Object.hasOwn(map, key) ? map[key] : undefined);
@@ -447,6 +449,8 @@ export function dirLine(part, plan, { many = false, label = partLabel(part) } = 
 
 /** An account's projects as the directions list them; none where it lists none. */
 const projectsIn = (part) => (Array.isArray(part?.projects) ? part.projects : []);
+/** The direction an account holds now in a scope — the whole account's, or that of the project `key` —; null where none. */
+const directionIn = (part, scope, key) => (scope === 'all' ? part?.all : scope === 'project' ? projectsIn(part).find((p) => p?.key === key)?.direction : null) ?? null;
 
 /**
  * The body [방향 다시 켜기] sends for a direction read from disk: its account, scope and project (the key, for a project's;
@@ -459,7 +463,7 @@ const projectsIn = (part) => (Array.isArray(part?.projects) ? part.projects : []
  * @returns {{partition:string, scope:string, project:string|null, rev:number, shownLength:number}|null}
  */
 export function confirmBody(part, scope, key = null) {
-  const dir = scope === 'all' ? part?.all : scope === 'project' ? projectsIn(part).find((p) => p?.key === key)?.direction : null;
+  const dir = directionIn(part, scope, key);
   if (!dir || typeof dir.text !== 'string' || !Number.isInteger(dir.rev)) return null;
   return { partition: part.id, scope, project: scope === 'project' ? key : null, rev: dir.rev, shownLength: dir.text.length };
 }
@@ -470,26 +474,43 @@ const shownOnly = (dir) => dir?.fromDisk === true && dir.confirmed !== true;
 const holdsShown = (part) => [part?.all, ...projectsIn(part).map((p) => p?.direction)].some(shownOnly);
 
 /**
- * The accounts the restart banner speaks of: those the tower checked beside the journal as it started (`restart`) that
- * still hold a direction read from disk and not confirmed. The restart's facts stay as they were at the start; once its
- * directions are confirmed, an account is no longer spoken of.
+ * The directions a restart found recorded in the journal and not on disk (`restart.gone`) that the account still has none
+ * for: once a person writes one there, nothing is missed.
  */
-const restartParts = (partitions) => (Array.isArray(partitions) ? partitions : []).filter((p) => p?.restart && typeof p.restart === 'object' && holdsShown(p));
+const stillGone = (part) => (Array.isArray(part?.restart?.gone) ? part.restart.gone : []).filter((g) => directionIn(part, g?.scope, g?.key) === null);
 
+/**
+ * The accounts the restart banner speaks of: those the tower checked beside the journal as it started (`restart`) that
+ * still hold a direction read from disk and not confirmed, or still miss one that was recorded. The restart's facts stay
+ * as they were at the start: what is said of them is only what is still so (restartWords).
+ */
+const restartParts = (partitions) => (Array.isArray(partitions) ? partitions : []).filter((p) => p?.restart && typeof p.restart === 'object' && (holdsShown(p) || stillGone(p).length > 0));
+
+/** A direction the restart facts name, by its scope; a project by `name`, else by its folder. Null for no such scope. */
+function restartScope(c, name = c?.name) {
+  const scope = own(RESTART_SCOPE, c?.scope);
+  return scope ? t(scope, { name: name ?? c.key ?? '' }) : null;
+}
 /** One direction the restart facts say does not match the journal's last confirmed record, in words. */
 function changedWords(c) {
-  const scope = own(RESTART_SCOPE, c?.scope);
-  if (!scope) return null;
-  const what = t(scope, { name: c.name ?? c.key ?? '' });
+  const what = restartScope(c);
+  if (what === null) return null;
   return Number.isInteger(c.lines) ? t(RESTART_SAID.changed, { what, n: c.lines }) : t(RESTART_SAID.unrecorded, { what });
+}
+/** One direction the journal recorded and the disk did not give, in words: a project as its card names it, where it has one. */
+function goneWords(part, g) {
+  const what = restartScope(g, projectsIn(part).find((p) => p?.key === g?.key)?.name ?? g?.name);
+  return what === null ? null : t(RESTART_SAID.gone, { what });
 }
 
 /**
- * What the restart banner says: none where no account has a direction read from disk left to confirm — no banner.
- * Else its head, then a line for each such account: which directions came back (the whole account's revision, how many
- * projects') shown only, then that the journal's chain broke and nothing was compared, that they match its last
- * confirmed record, or for each that does not, how many lines changed or that no line recorded it. With two accounts or
- * more, each line starts with the account's name (partLabel among all the accounts listed).
+ * What the restart banner says: none where no account has a direction read from disk left to confirm, nor one recorded
+ * and not on disk left to write — no banner. Else its head, then a line for each such account: which directions came
+ * back (the whole account's revision, how many projects') and are still shown only, then that the journal's chain broke
+ * and nothing was compared, or for each of them that does not match its last confirmed record, how many lines changed or
+ * that no line recorded it, and each direction recorded there that is still missing; with none of these, that they match.
+ * What was confirmed or written since is not spoken of: the facts are the start's, the words are of now. With two
+ * accounts or more, each line starts with the account's name (partLabel among all the accounts listed).
  * @param {object[]} partitions the accounts of the directions (GET /api/autopilot/directions) @returns {string[]}
  */
 export function restartWords(partitions) {
@@ -498,12 +519,12 @@ export function restartWords(partitions) {
   const sep = ' · ';
   const lines = parts.map((p) => {
     const r = p.restart;
-    const what = [Number.isInteger(r.all?.rev) ? t('ap.restart.all', { rev: r.all.rev }) : null,
-      Number.isInteger(r.projects) && r.projects > 0 ? t('ap.restart.projects', { n: r.projects }) : null].filter(Boolean).join(sep);
-    const said = r.chain === true ? [t(RESTART_SAID.chain)]
-      : r.matches === true ? [t(RESTART_SAID.match)]
-        : (Array.isArray(r.changed) ? r.changed : []).map(changedWords).filter(Boolean);
-    const line = [t('ap.restart.dirs', { what }), ...said].join(sep);
+    const projects = projectsIn(p).filter((x) => shownOnly(x?.direction)).length;
+    const what = [shownOnly(p.all) ? t('ap.restart.all', { rev: p.all.rev }) : null, projects > 0 ? t('ap.restart.projects', { n: projects }) : null].filter(Boolean).join(sep);
+    const changed = (Array.isArray(r.changed) ? r.changed : []).filter((c) => shownOnly(directionIn(p, c?.scope, c?.key)));
+    const differs = [...changed.map(changedWords), ...stillGone(p).map((g) => goneWords(p, g))].filter(Boolean);
+    const said = r.chain === true ? [t(RESTART_SAID.chain)] : differs.length > 0 ? differs : [t(RESTART_SAID.match)];
+    const line = [...(what ? [t('ap.restart.dirs', { what })] : []), ...said].join(sep);
     return parts.length > 1 ? `${partLabel(p, partitions)}${sep}${line}` : line;
   });
   return [t('ap.restart.h'), ...lines];

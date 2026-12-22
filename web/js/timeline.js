@@ -213,13 +213,23 @@ export function decisionBand(tally, hours) {
 }
 
 /**
- * What the list says when it lists nothing: that no decision is recorded only where no line was read; where lines were
- * read and the choices (people, a session, a kind) hide every one, that none of them matches. Null while it lists one.
- * @param {object[]} lines what was read @param {object[]} rows what the choices leave of it @returns {string|null}
+ * Whether nothing was read of a journal whose chain broke (brokenPlace): one that could not be read, whose file is gone,
+ * or whose first line is none. What it held is not known, so neither that no decision is there nor a count is said of it.
+ * @param {{lines:object[], brokenPlace?:string|null}|null} read @returns {boolean}
  */
-export function emptyNote(lines, rows) {
+export const unreadJournal = (read) => read?.lines?.length === 0 && (read.brokenPlace ?? null) !== null;
+
+/**
+ * What the list says when it lists nothing: that no decision is recorded only where no line was read — and, where the
+ * journal is an `unread` one (unreadJournal), that it could not be read —; where lines were read and the choices (people,
+ * a session, a kind) hide every one, that none of them matches. Null while it lists one.
+ * @param {object[]} lines what was read @param {object[]} rows what the choices leave of it @param {boolean} [unread]
+ * @returns {string|null}
+ */
+export function emptyNote(lines, rows, unread = false) {
   if (rows.length > 0) return null;
-  return lines.length > 0 ? 'ap.dec.filtered' : 'ap.dec.empty';
+  if (lines.length > 0) return 'ap.dec.filtered';
+  return unread ? 'ap.journal.unreadable' : 'ap.dec.empty';
 }
 
 /**
@@ -334,9 +344,11 @@ export function Decisions({ status, sessions = [], directions = null, hours = 24
   const act = actions.includes(action) ? action : null;
   const rows = decisionRows(lines, { who, sessionId: sid, action: act });
   const projects = (Array.isArray(directions?.partitions) ? directions.partitions : []).find((p) => p?.id === pid)?.projects ?? [];
-  // Named by the hours this tally was read for: a range just picked names the band once its own tally has come.
-  const band = decisionBand(shown?.tally ?? null, shown?.hours);
-  const note = emptyNote(lines, rows);
+  // Named by the hours this tally was read for: a range just picked names the band once its own tally has come. A journal
+  // that could not be read has no band: a count of nothing read would say that nobody decided anything.
+  const unread = unreadJournal(shown);
+  const band = unread ? null : decisionBand(shown?.tally ?? null, shown?.hours);
+  const note = emptyNote(lines, rows, unread);
   // Reads on from where what is shown goes on from: the tower's next, else the oldest line shown (nextBefore, olderOnto).
   // Where the chain's break has moved since what is shown was read, its marks may no longer hold: the newest page is
   // read again instead, alone.

@@ -205,7 +205,7 @@ const bytesOf = (value) => Buffer.byteLength(JSON.stringify(value));
 
 /** Restart facts (restartFacts's) as the desk hands them out: a copy at every depth. */
 function copyFacts(f) {
-  return { ...f, all: f.all === null ? null : { ...f.all }, changed: f.changed.map((c) => ({ ...c })) };
+  return { ...f, all: f.all === null ? null : { ...f.all }, changed: f.changed.map((c) => ({ ...c })), gone: f.gone.map((g) => ({ ...g })) };
 }
 
 /** The UTC day of a time as points.json keys it; null for a time that is no finite number or that no such day holds. */
@@ -697,7 +697,7 @@ export class PilotDesk {
 
   /**
    * What a restart can say of an account's directions on disk against the journal's last record of each, a copy: null
-   * where it has none on disk, for an account it does not have, and until its journal is first checked.
+   * where it has none on disk and none is recorded, for an account it does not have, and until its journal is first checked.
    */
   restart(id) {
     const p = typeof id === 'string' ? this.parts.get(id) : undefined;
@@ -801,24 +801,23 @@ export function openPilot({ state, roots, clock = Date.now, policy = null, readO
   /**
    * The directions read from disk set beside the journal's last record of each (restartFacts), for the banner a restart
    * raises: in the current file alone when `moved` is false, in the files moved aside too once checkMoved has read them.
-   * The records are gathered in one pass from the journal's end — the first record met of each direction on disk, and
-   * the pass stops once each has one — so a direction no line recorded makes the pass read on to the journal's start,
-   * once, and no more. A broken chain is set beside no line.
+   * The records are gathered in one pass from the journal's end to its start — the first record met of every scope, on
+   * disk or not: one recorded and not on disk is gone, and only the whole journal says which scopes were recorded. A
+   * line after the journal's end at its check was written in this run, and is no record of what the disk held at the
+   * start. A broken chain is set beside no line.
    */
   const restartCheck = (id, { moved }) => {
     const disk = desk.diskDirections(id);
     if (disk === null) return;
     const journal = journals.get(id);
-    // Each direction on disk by its scope and key, as restartFacts tells a record's apart.
-    const wanted = new Set([...(disk.all === null ? [] : ['all\n']), ...Object.keys(disk.projects).map((key) => `project\n${key}`)]);
-    const found = new Map();
-    if (journal.brokenAt() === null && wanted.size > 0) {
+    const found = new Map();         // each record by its scope and key, as restartFacts tells them apart
+    const end = journal.verify().head?.seq ?? 0;
+    if (journal.brokenAt() === null) {
       journal.lastWhere((line) => {
-        const params = directionRecord(line);
-        if (params === null) return false;
-        const scope = `${params.scope}\n${params.key ?? ''}`;
-        if (wanted.has(scope) && !found.has(scope)) found.set(scope, line);
-        return found.size === wanted.size;
+        const params = line.seq > end ? null : directionRecord(line);
+        const scope = params && `${params.scope}\n${params.key ?? ''}`;
+        if (params && !found.has(scope)) found.set(scope, line);
+        return false;                // never the one looked for: the pass goes on to the journal's start
       }, { moved });
     }
     desk.setRestart(id, restartFacts({ disk, lines: [...found.values()], broken: journal.brokenAt() !== null }));

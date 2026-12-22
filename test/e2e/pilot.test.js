@@ -850,6 +850,42 @@ test('[결정] marks a line by where it is in the journal, never by its seq: a l
   assert.deepEqual(seen.problems, []);
 });
 
+/** What [결정] says where it lists nothing, and its band ('' while it draws none). */
+const emptyDecisions = (page) => page.evaluate(() => ({ band: document.querySelector('.dec-band')?.textContent ?? '', note: document.querySelector('.dec-tools ~ p.muted')?.textContent ?? '', lines: document.querySelectorAll('.dec-line').length }));
+
+test('[결정] on a journal of which nothing could be read as the tower started — a file larger than any the tower writes, a folder in its place, a first line that is none — says 일지를 읽지 못함, never that no decision is recorded, and draws no count', { timeout: 90_000 }, async (t) => {
+  for (const damage of [(file) => fs.truncateSync(file, 10 * 1024 * 1024), (file) => { fs.unlinkSync(file); fs.mkdirSync(file); }, (file) => fs.writeFileSync(file, 'not a line of a journal\n')]) {
+    const { root, home, id } = folders();
+    const state = new State(home);
+    new PilotJournal({ state, partition: id }).append(queueLine(id, 1));
+    damage(path.join(state.pilotDir(id), 'journal.jsonl'));
+    const app = await towerAt(t, { root, home });
+    const { page, seen } = await open(t, app, { ready: '.top .ap-chip' });
+    await decisions(page);
+    await page.locator('p.muted', { hasText: pilotKo['ap.journal.unreadable'] }).waitFor();
+    assert.deepEqual(await emptyDecisions(page), { band: '', note: '일지를 읽지 못함', lines: 0 }, String(damage));
+    assert.deepEqual(seen.problems, []);
+  }
+});
+
+test('[결정] on an empty journal says that no decision is recorded, with N 0; its file moved away while the tower runs, with a line in it, it says 일지를 읽지 못함 in place of both', { timeout: 60_000 }, async (t) => {
+  const { root, home, id } = folders();
+  const app = await towerAt(t, { root, home });
+  const { page, seen } = await open(t, app, { ready: '.top .ap-chip' });
+  await decisions(page);
+  await page.waitForSelector('.dec-band');
+  assert.deepEqual(await emptyDecisions(page), { band: '최근 6시간 · N 0', note: '아직 일지에 남은 결정이 없습니다.', lines: 0 });
+  assert.equal((await putDirection(app, { partition: id, scope: 'all', text: '이번 주 결제 리팩터링을 끝낸다.', rev: 0 })).status, 200);
+  await page.waitForSelector('.dec-line');
+  const file = path.join(new State(home).pilotDir(id), 'journal.jsonl');
+  fs.renameSync(file, `${file}.away`);
+  // The tower's look at its journal's file, as it takes one at each beat.
+  assert.equal(app.pilot.journals.get(id).look(), false);
+  await page.waitForSelector('.dec-line', { state: 'detached' });
+  assert.deepEqual(await emptyDecisions(page), { band: '', note: '일지를 읽지 못함', lines: 0 });
+  assert.deepEqual(seen.problems, []);
+});
+
 test('a snapshot has no decisions view, even where its health says the autopilot is on: the snapshot\'s own guard keeps it out, not a missing field', async (t) => {
   const app = await start(t);
   await enable(app);
@@ -1299,6 +1335,28 @@ test('restart after an edit while no tower ran: the banner says 마지막 확인
   const banner = await page.locator('.ap-restart').innerText();
   assert.ok(banner.includes('마지막 확인 뒤 바뀜: 전체 방향 1줄'), JSON.stringify(banner));
   assert.ok(!banner.includes('마지막 확인 기록과 맞음'), JSON.stringify(banner));
+  assert.deepEqual(seen.problems, []);
+});
+
+test('restart after the whole direction went from disk while no tower ran: with nothing left on disk the banner still says it is in the journal and not read from disk, and where the start of its text is — [결정] has it —, and not that all matches; written again from the card 보고 고치기 opens, the banner goes', { timeout: 60_000 }, async (t) => {
+  const { app, id } = await restarted(t, '운영 DB에는 절대 쓰지 않는다.', ({ home, id: part }) => {
+    const file = path.join(new State(home).pilotDir(part), 'state.json');
+    const kept = JSON.parse(fs.readFileSync(file, 'utf8'));
+    kept.directions.all = null;
+    fs.writeFileSync(file, JSON.stringify(kept));
+  });
+  const { page, seen } = await open(t, app, { ready: '.ap-restart' });
+  assert.deepEqual(await page.locator('.ap-restart-line').allInnerTexts(), [pilotKo['ap.restart.h'], pilotKo['ap.restart.gone'].replace('{what}', '전체 방향')]);
+  await decisions(page);
+  await page.locator('.dec-line', { hasText: '방향 씀' }).filter({ hasText: '운영 DB에는 절대 쓰지 않는다.' }).waitFor();
+  await page.locator('.ap-restart-review').click();
+  const all = page.locator('.ap-dir-scope[data-scope="all"]');
+  await all.locator('.ap-dir-act').click();
+  await page.locator('.ap-dir-edit textarea').fill('운영 DB에는 쓰지 않는다.');
+  await page.waitForFunction(() => { const b = document.querySelector('.ap-dir-save'); return !!b && b.getAttribute('aria-disabled') === null && !b.disabled; });
+  await page.locator('.ap-dir-save').click();
+  await page.waitForSelector('.ap-restart', { state: 'detached' });
+  assert.deepEqual([app.pilot.desk.directions(id).all.text, app.pilot.desk.directions(id).all.confirmed], ['운영 DB에는 쓰지 않는다.', true]);
   assert.deepEqual(seen.problems, []);
 });
 

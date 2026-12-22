@@ -75,11 +75,11 @@ test('projectsOf: one project per start folder, in the rows\' order, then those 
   assert.deepEqual(win.map((p) => [p.name, p.sessions]), [['Shop', ['a', 'b']]]);
 });
 
-test('restartFacts: nothing on disk, no banner; the last direction line of each scope matches what the disk says, or says how many lines changed, or that the journal never recorded it; a broken chain is compared with nothing', () => {
+test('restartFacts: nothing on disk and nothing recorded, no banner; the last direction line of each scope matches what the disk says, or says how many lines changed, or that the journal never recorded it; a broken chain is compared with nothing', () => {
   const disk = directionsFrom(RAW);
   const both = [record('all', null, 4, V4), record('project', K, 2, '공개 타입은 바꾸지 않는다.')];
-  assert.equal(restartFacts({ disk: directionsFrom(null), lines: both }), null);
-  assert.deepEqual(restartFacts({ disk, lines: both }), { all: { rev: 4 }, projects: 1, matches: true, chain: false, changed: [] });
+  assert.equal(restartFacts({ disk: directionsFrom(null), lines: [] }), null);
+  assert.deepEqual(restartFacts({ disk, lines: both }), { all: { rev: 4 }, projects: 1, matches: true, chain: false, changed: [], gone: [] });
   assert.equal(restartFacts({ disk, lines: [record('all', null, 3, '옛 글'), ...both] }).matches, true, 'only the last line of a scope counts');
   assert.equal(restartFacts({ disk, lines: [...both, { kind: 'human', choice: { action: 'deny', params: {} } }] }).matches, true, 'other lines are not records');
   const edited = directionsFrom({ ...RAW, all: { ...RAW.all, text: `${V4}\n하나 더` } });
@@ -104,7 +104,33 @@ test('restartFacts: a direction line not of a direction\'s shape is no record; t
   const a = pathKey('/work/a', { win: false });
   const two = directionsFrom({ projects: { [b]: { text: 'b', rev: 1, name: 'b' }, [a]: { text: 'a', rev: 1, name: 'a' } } });
   assert.deepEqual(restartFacts({ disk: two, lines: [] }), { all: null, projects: 2, matches: false, chain: false,
-    changed: [{ scope: 'project', key: a, name: 'a', lines: null }, { scope: 'project', key: b, name: 'b', lines: null }] });
+    changed: [{ scope: 'project', key: a, name: 'a', lines: null }, { scope: 'project', key: b, name: 'b', lines: null }], gone: [] });
+});
+
+test('restartFacts: a scope a person\'s line recorded with no direction on disk is gone — the whole account\'s first, then the projects\' in the order of their keys, each with the revision last recorded, a project by its folder\'s name — and then what is left on disk is not said to match; nothing on disk but something gone is still a banner', () => {
+  const disk = directionsFrom(RAW);
+  const none = directionsFrom(null);
+  const early = pathKey('/work/api', { win: false });
+  const lines = [record('all', null, 3, '옛 글'), record('project', K, 2, '공개 타입은 바꾸지 않는다.'), record('project', early, 7, 'x'), record('all', null, 4, V4)];
+  const all = { scope: 'all', key: null, name: null, rev: 4 };
+  const shop = { scope: 'project', key: K, name: 'shop-api', rev: 2 };
+  const api = { scope: 'project', key: early, name: 'api', rev: 7 };
+  assert.deepEqual(restartFacts({ disk: { all: null, projects: disk.projects }, lines: [lines[1], lines[3]] }), { all: null, projects: 1, matches: false, chain: false, changed: [], gone: [all] }, 'the whole gone, the project as recorded');
+  assert.deepEqual(restartFacts({ disk: { all: disk.all, projects: {} }, lines: [lines[1], lines[3]] }), { all: { rev: 4 }, projects: 0, matches: false, chain: false, changed: [], gone: [shop] }, 'one project gone');
+  for (const nothing of [none, null]) assert.deepEqual(restartFacts({ disk: nothing, lines }), { all: null, projects: 0, matches: false, chain: false, changed: [], gone: [all, api, shop] }, 'everything gone');
+  assert.deepEqual(restartFacts({ disk: directionsFrom({ all: { ...RAW.all, text: `${V4}\n하나 더` } }), lines: [lines[1], lines[3]] }), { all: { rev: 4 }, projects: 0, matches: false, chain: false, changed: [{ scope: 'all', key: null, name: null, lines: 1 }], gone: [shop] }, 'one changed, one gone');
+  assert.deepEqual(restartFacts({ disk: none, lines: [record('project', '/', 1, 'x')] }).gone, [{ scope: 'project', key: '/', name: null, rev: 1 }], 'a folder with no name');
+});
+
+test('restartFacts: only a person\'s record makes a direction gone — a scope that only a session\'s, the pilot\'s or the tower\'s lines name is not —; and with the chain broken nothing is claimed gone, and nothing is said to match', () => {
+  const disk = directionsFrom(RAW);
+  const person = record('all', null, 4, V4);
+  const others = ['session', 'pilot', 'tower'].map((kind) => ({ ...record('all', null, 9, '딴 글'), actor: { kind, label: null, runtime: null } }));
+  assert.equal(restartFacts({ disk: directionsFrom(null), lines: others }), null);
+  assert.deepEqual(restartFacts({ disk: directionsFrom(null), lines: [person, ...others] }).gone, [{ scope: 'all', key: null, name: null, rev: 4 }]);
+  const cut = restartFacts({ disk: { all: null, projects: disk.projects }, lines: [person], broken: true });
+  assert.deepEqual([cut.chain, cut.matches, cut.gone], [true, false, []]);
+  assert.equal(restartFacts({ disk: directionsFrom(null), lines: [person], broken: true }), null, 'nothing on disk and no record to go by');
 });
 
 test('directionRecord: a direction line\'s params where they are of directionParams\' shape, and null for any other line', () => {
@@ -505,7 +531,7 @@ test('pilotdesk direction: a revision planted on disk at DIRECTION_REV_MAX is re
   next.takeOwnership();
   const back = next.directions(a.id);
   assert.deepEqual([back.all.text, back.all.rev, back.all.fromDisk, back.projects[K].rev], ['사람이 다시 쓴 방향', 2, true, 2]);
-  assert.deepEqual(next.restart(a.id), { all: { rev: 2 }, projects: 1, matches: true, chain: false, changed: [] });
+  assert.deepEqual(next.restart(a.id), { all: { rev: 2 }, projects: 1, matches: true, chain: false, changed: [], gone: [] });
   assert.equal(next.setDirection(a.id, { scope: 'all', text: '그다음 방향', rev: 2, by: 'page' }).rev, 3);
 });
 
@@ -516,7 +542,7 @@ test('pilotdesk direction: a revision planted on disk at 2^20 is read and confir
   const next = a.open().desk;
   next.takeOwnership();
   assert.deepEqual([next.directions(a.id).all.rev, next.directions(a.id).projects[K].rev], [top + 3, top + 3]);
-  assert.deepEqual(next.restart(a.id), { all: { rev: top + 3 }, projects: 1, matches: true, chain: false, changed: [] });
+  assert.deepEqual(next.restart(a.id), { all: { rev: top + 3 }, projects: 1, matches: true, chain: false, changed: [], gone: [] });
   assert.equal(next.setDirection(a.id, { scope: 'all', text: '그다음 방향', rev: top + 3, by: 'page' }).rev, top + 4);
 });
 
@@ -526,7 +552,7 @@ test('openPilot: each account says whether its directions on disk match the last
   desk.takeOwnership();
   desk.setDirection(a.id, { scope: 'all', text: V4, rev: 0, by: 'page' });
   journals.get(a.id).append(directionLine(a.id, { rev: 1, text: V4 }));
-  assert.deepEqual(a.open().desk.restart(a.id), { all: { rev: 1 }, projects: 0, matches: true, chain: false, changed: [] });
+  assert.deepEqual(a.open().desk.restart(a.id), { all: { rev: 1 }, projects: 0, matches: true, chain: false, changed: [], gone: [] });
   const file = path.join(a.state.pilotDir(a.id), 'state.json');
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   raw.directions.all.text = `${V4}\n꺼진 동안 더한 줄`;
@@ -534,6 +560,34 @@ test('openPilot: each account says whether its directions on disk match the last
   assert.deepEqual(a.open().desk.restart(a.id).changed, [{ scope: 'all', key: null, name: null, lines: 1 }]);
   const b = setup();
   assert.equal(b.open().desk.restart(b.id), null);
+});
+
+test('openPilot: a direction a person recorded that state.json does not give is gone, however it went — set to null, its revision broken, the project\'s entry taken out, the file cut short or not there at all —, said at the opening with nothing else on disk too', () => {
+  const PROJECT = '공개 타입은 바꾸지 않는다.';
+  const all = { scope: 'all', key: null, name: null, rev: 1 };
+  const shop = { scope: 'project', key: K, name: 'shop-api', rev: 1 };
+  /** Both directions saved by a person, each with its line; then what `damage` does to state.json while no tower runs. */
+  const after = (damage) => {
+    const a = setup();
+    const { desk, journals } = a.open();
+    desk.takeOwnership();
+    for (const o of [{ scope: 'all', text: V4 }, { scope: 'project', key: K, name: 'a name of its own', text: PROJECT }]) {
+      desk.setDirection(a.id, { ...o, rev: 0, by: 'page' });
+      journals.get(a.id).append(directionLine(a.id, { ...o, rev: 1 }));
+    }
+    damage(path.join(a.state.pilotDir(a.id), 'state.json'));
+    return a.open().desk.restart(a.id);
+  };
+  const edit = (change) => (file) => { const raw = JSON.parse(fs.readFileSync(file, 'utf8')); change(raw.directions); fs.writeFileSync(file, JSON.stringify(raw)); };
+  assert.deepEqual(after(() => {}), { all: { rev: 1 }, projects: 1, matches: true, chain: false, changed: [], gone: [] });
+  for (const lost of [(d) => { d.all = null; }, (d) => { d.all.rev = 0; }]) {
+    assert.deepEqual(after(edit(lost)), { all: null, projects: 1, matches: false, chain: false, changed: [], gone: [all] }, String(lost));
+  }
+  assert.deepEqual(after(edit((d) => { delete d.projects[K]; })), { all: { rev: 1 }, projects: 0, matches: false, chain: false, changed: [], gone: [shop] });
+  const nothing = { all: null, projects: 0, matches: false, chain: false, changed: [], gone: [all, shop] };
+  assert.deepEqual(after(edit((d) => { d.all = null; d.projects = {}; })), nothing);
+  assert.deepEqual(after((file) => fs.unlinkSync(file)), nothing, 'no state.json');
+  assert.deepEqual(after((file) => fs.truncateSync(file, 100)), nothing, 'the file cut short');
 });
 
 test('openPilot: with the policy off at the opening no journal is read, so an account has no restart facts until its first check — then it has them; what restart() hands out is a copy', () => {
@@ -551,10 +605,10 @@ test('openPilot: with the policy off at the opening no journal is read, so an ac
   on = true;
   o.verify();
   const facts = o.desk.restart(a.id);
-  assert.deepEqual(facts, { all: { rev: 1 }, projects: 0, matches: true, chain: false, changed: [] });
+  assert.deepEqual(facts, { all: { rev: 1 }, projects: 0, matches: true, chain: false, changed: [], gone: [] });
   facts.all.rev = 9;
   facts.changed.push({ scope: 'all' });
-  assert.deepEqual(o.desk.restart(a.id), { all: { rev: 1 }, projects: 0, matches: true, chain: false, changed: [] });
+  assert.deepEqual(o.desk.restart(a.id), { all: { rev: 1 }, projects: 0, matches: true, chain: false, changed: [], gone: [] });
 });
 
 test('openPilot: a direction recorded only in a file moved aside reads as unrecorded at the opening — the current file alone is read then — and matches once checkMoved has read the files moved aside, which names the account', async () => {
@@ -564,7 +618,36 @@ test('openPilot: a direction recorded only in a file moved aside reads as unreco
   const o = a.open();
   assert.deepEqual(o.desk.restart(a.id).changed, [{ scope: 'all', key: null, name: null, lines: null }]);
   assert.deepEqual(await o.checkMoved(), [a.id]);
-  assert.deepEqual(o.desk.restart(a.id), { all: { rev: 1 }, projects: 0, matches: true, chain: false, changed: [] });
+  assert.deepEqual(o.desk.restart(a.id), { all: { rev: 1 }, projects: 0, matches: true, chain: false, changed: [], gone: [] });
+});
+
+test('openPilot: a direction gone from disk that only a file moved aside records is found once checkMoved has read those files, each once — nothing is said before —, and the account is named', async (t) => {
+  const a = setup();
+  const moved = rolled(a, [directionLine(a.id, { rev: 1, text: V4 }), directionLine(a.id, { scope: 'project', key: K, rev: 2, text: '공개 타입은 바꾸지 않는다.' })]);
+  const reads = t.mock.method(PilotJournal.prototype, 'movedLines');
+  const o = a.open();
+  assert.deepEqual([o.desk.restart(a.id), reads.mock.callCount()], [null, 0], 'the current file alone is read at the opening');
+  assert.deepEqual(await o.checkMoved(), [a.id]);
+  const facts = { all: null, projects: 0, matches: false, chain: false, changed: [], gone: [{ scope: 'all', key: null, name: null, rev: 1 }, { scope: 'project', key: K, name: 'shop-api', rev: 2 }] };
+  const out = o.desk.restart(a.id);
+  assert.deepEqual(out, facts);
+  out.gone[0].rev = 9;
+  out.gone.pop();
+  assert.deepEqual(o.desk.restart(a.id), facts, 'what restart() hands out is a copy');
+  assert.deepEqual(reads.mock.calls.map((c) => c.arguments[0]).sort(), moved.slice().sort(), 'each file moved aside read once');
+});
+
+test('openPilot: a direction a person first writes in this run, before the files moved aside are read, is not gone — a restart is said of what the journal held as it was checked', async () => {
+  const a = setup();
+  const PROJECT = '공개 타입은 바꾸지 않는다.';
+  new PilotJournal({ state: a.state, partition: a.id, clock: () => T0 }).append(directionLine(a.id, { scope: 'project', key: K, rev: 1, text: PROJECT }));
+  onDisk(a, { all: null, projects: { [K]: kept(PROJECT, 1, { name: 'shop-api' }) } });
+  const o = a.open();
+  o.desk.takeOwnership();
+  o.desk.setDirection(a.id, { scope: 'all', text: V4, rev: 0, by: 'page' });
+  o.journals.get(a.id).append(directionLine(a.id, { rev: 1, text: V4 }));
+  assert.deepEqual(await o.checkMoved(), []);
+  assert.deepEqual(o.desk.restart(a.id), { all: null, projects: 1, matches: true, chain: false, changed: [], gone: [] });
 });
 
 test('openPilot: the records of every direction on disk are looked for in one pass over the journal from its end — a direction no line recorded does not make it read the files moved aside again', async (t) => {
@@ -591,7 +674,22 @@ test('openPilot: an account whose journal broke compares no direction with it �
   const file = path.join(a.state.pilotDir(a.id), 'journal.jsonl');
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"action":"deny"', '"action":"allow"'));
   onDisk(a, { all: kept(V4, 1), projects: {} });
-  assert.deepEqual(a.open().desk.restart(a.id), { all: { rev: 1 }, projects: 0, matches: false, chain: true, changed: [{ scope: 'all', key: null, name: null, lines: null }] });
+  assert.deepEqual(a.open().desk.restart(a.id), { all: { rev: 1 }, projects: 0, matches: false, chain: true, changed: [{ scope: 'all', key: null, name: null, lines: null }], gone: [] });
+});
+
+test('openPilot: an account whose journal broke claims no direction gone — what is left on disk is said not compared, and with nothing on disk there is nothing to say', () => {
+  for (const left of [{ [K]: kept('공개 타입은 바꾸지 않는다.', 1, { name: 'shop-api' }) }, {}]) {
+    const a = setup();
+    const j = new PilotJournal({ state: a.state, partition: a.id, clock: () => T0 });
+    j.append(directionLine(a.id, { rev: 1, text: V4 }));
+    j.append(otherLine(a.id));
+    const file = path.join(a.state.pilotDir(a.id), 'journal.jsonl');
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"action":"deny"', '"action":"allow"'));
+    onDisk(a, { all: null, projects: left });
+    const facts = a.open().desk.restart(a.id);
+    if (Object.keys(left).length > 0) assert.deepEqual([facts.chain, facts.matches, facts.gone], [true, false, []]);
+    else assert.equal(facts, null);
+  }
 });
 
 test('openPilot: a direction line appended between the opening and checkMoved — a session\'s, or one forged in a person\'s name — is no record: the read that finds the file changed breaks the chain first, so the restart says broken, not matches, and checkMoved names the account', async () => {
@@ -603,13 +701,13 @@ test('openPilot: a direction line appended between the opening and checkMoved �
     const o = a.open();
     o.desk.takeOwnership();
     const unrecorded = [{ scope: 'project', key, name: 'proj-0', lines: null }];
-    assert.deepEqual(o.desk.restart(a.id), { all: null, projects: 1, matches: false, chain: false, changed: unrecorded });
+    assert.deepEqual(o.desk.restart(a.id), { all: null, projects: 1, matches: false, chain: false, changed: unrecorded, gone: [] });
     // While the tower opens and before it checks the files moved aside, a session appends one line: no hash of the chain.
     const forged = { v: 1, seq: 999, at: T0, prev: 'nope', h: 'nope', partition: a.id, actor, kind: 'direction', trigger: { kind: 'direction', ref: `project:${key}` },
       choice: { action: 'confirm_direction', params: directionParams({ scope: 'project', key, rev: 3, text: planted }) } };
     fs.appendFileSync(path.join(a.state.pilotDir(a.id), 'journal.jsonl'), `${JSON.stringify(forged)}\n`);
     assert.deepEqual(await o.checkMoved(), [a.id], actor.kind);
-    assert.deepEqual(o.desk.restart(a.id), { all: null, projects: 1, matches: false, chain: true, changed: unrecorded }, actor.kind);
+    assert.deepEqual(o.desk.restart(a.id), { all: null, projects: 1, matches: false, chain: true, changed: unrecorded, gone: [] }, actor.kind);
     assert.notEqual(o.journals.get(a.id).brokenAt(), null);
   }
 });
@@ -634,11 +732,11 @@ test('openPilot: a break found once the tower runs — its journal changed outsi
   const o = openPilot({ state: a.state, roots: a.roots, clock: () => T0, policy: ON, onBroken: (b) => heard.push([b.why, o.desk.restart(a.id)]) });
   o.desk.takeOwnership();
   await o.checkMoved();
-  assert.deepEqual(o.desk.restart(a.id), { all: { rev: 1 }, projects: 0, matches: true, chain: false, changed: [] });
+  assert.deepEqual(o.desk.restart(a.id), { all: { rev: 1 }, projects: 0, matches: true, chain: false, changed: [], gone: [] });
   const j = o.journals.get(a.id);
   fs.appendFileSync(j.file, `${JSON.stringify({ ...directionLine(a.id, { rev: 1, text: V4 }), v: 1, seq: last.seq + 1, at: T0, prev: last.h, h: 'not the tower\'s' })}\n`);
   assert.equal(j.look(), false);
-  const broken = { all: { rev: 1 }, projects: 0, matches: false, chain: true, changed: [{ scope: 'all', key: null, name: null, lines: null }] };
+  const broken = { all: { rev: 1 }, projects: 0, matches: false, chain: true, changed: [{ scope: 'all', key: null, name: null, lines: null }], gone: [] };
   assert.deepEqual(heard, [['outside', broken]]);
   assert.deepEqual(o.desk.restart(a.id), broken);
 });
@@ -661,7 +759,7 @@ test('openPilot: the restart facts read the journal\'s lines and change none —
   t.mock.method(PilotJournal.prototype, 'lastWhere', function (pred, o) { return real.call(this, (line) => { seen.push(deepFreeze(line)); return pred(line); }, o); });
   const o = a.open();
   assert.deepEqual(await o.checkMoved(), [a.id]);
-  assert.deepEqual(o.desk.restart(a.id), { all: { rev: 1 }, projects: 1, matches: true, chain: false, changed: [] });
+  assert.deepEqual(o.desk.restart(a.id), { all: { rev: 1 }, projects: 1, matches: true, chain: false, changed: [], gone: [] });
   const dir = a.state.pilotDir(a.id);
   const held = new Set(fs.readdirSync(dir).filter((n) => /^journal(-\d+)?\.jsonl$/.test(n))
     .flatMap((n) => fs.readFileSync(path.join(dir, n), 'utf8').split('\n').filter(Boolean)).map((text) => JSON.stringify(readLine(JSON.parse(text)))));

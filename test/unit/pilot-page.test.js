@@ -25,7 +25,7 @@ globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
 const { chipChanged, SETTLE_MS, CHIP_WORD_PX, partRow, sheetPlan, whyKey, journalKey, refilled, NAME_MAX, nameLength, offRefusal, journalBanners, journalBreak, dirLine, restartWords, inheritOf, confirmBody, partLabel, spansWith, seenWith, viewOf, inView } = await import('../../web/js/pilot.js');
-const { decisionRows, decisionLine, newestOnto, olderOnto, decisionBand, emptyNote } = await import('../../web/js/timeline.js');
+const { decisionRows, decisionLine, newestOnto, olderOnto, decisionBand, emptyNote, unreadJournal } = await import('../../web/js/timeline.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 const { ko: pilotKo, en: pilotEn } = await import('../../web/js/strings/pilot.js');
 const { mergeOverview } = await import('../../web/js/api.js');
@@ -263,6 +263,17 @@ test('emptyNote: what the list says when it lists nothing — that nothing is re
   assert.equal(emptyNote([{ seq: 2 }], [{ seq: 2 }]), null, 'a list that lists something says nothing of the kind');
 });
 
+test('unreadJournal: nothing read of a journal whose chain broke — not read, gone, or its first line not one — is a journal that could not be read: the list says so and never that no decision is there; an empty journal keeps its words, and lines read from a broken one are listed or filtered as before', () => {
+  for (const brokenPlace of ['*', 'c1:0']) {
+    assert.equal(unreadJournal({ lines: [], brokenPlace }), true, brokenPlace);
+    assert.equal(unreadJournal({ lines: [{ seq: 1 }], brokenPlace }), false, `${brokenPlace}, with a line read`);
+  }
+  assert.deepEqual([unreadJournal({ lines: [], brokenPlace: null }), unreadJournal({ lines: [] }), unreadJournal(null)], [false, false, false]);
+  assert.equal(emptyNote([], [], true), 'ap.journal.unreadable');
+  assert.equal(emptyNote([], [], false), 'ap.dec.empty');
+  assert.deepEqual([pilotKo['ap.journal.unreadable'], pilotEn['ap.journal.unreadable']], ['일지를 읽지 못함', 'The journal could not be read']);
+});
+
 test('olderOnto: a page read further back goes onto what was shown only while the line it was read from is still the oldest shown', () => {
   const shown = { partition: 'a', lines: ls(120, 21), more: true, tally: { human: 120 }, hours: 6 };
   const older = { partition: 'a', lines: ls(20, 1), more: false, tally: { human: 999 } };
@@ -380,6 +391,52 @@ test('restartWords: the head, then for each account its directions shown only an
   assert.deepEqual([restartWords([done]), restartWords([{ ...p, restart: null }]), restartWords([])], [[], [], []]);
   const two = restartWords([p, { ...p, id: 'p2', name: null, kind: 'work' }]);
   assert.deepEqual(two.slice(1).map((l) => l.split(' · ')[0]), ['개인', '회사']);
+});
+
+test('restartWords: a direction recorded in the journal and not read from disk is named, with where the start of its text is — a project as its card names it, else by its folder —; what is left is then not said to match, and an account with nothing on disk but something gone has its line too', () => {
+  const disk = { text: 'x', rev: 1, confirmed: false, fromDisk: true };
+  const goneAll = { scope: 'all', key: null, name: null, rev: 4 };
+  const goneOne = { scope: 'project', key: '/work/shop-api', name: 'shop-api', rev: 2 };
+  const kept = { id: 'p1', name: null, kind: 'work', all: null, projects: [{ key: '/work/web', name: 'web', sessions: [], direction: disk }],
+    restart: { all: null, projects: 1, matches: false, chain: false, changed: [], gone: [goneAll] } };
+  const nothing = { ...kept, id: 'p2', name: 'Two', projects: [{ key: '/work/shop-api', name: 'Shop', sessions: ['s1'], direction: null }], restart: { ...kept.restart, projects: 0, gone: [goneAll, goneOne] } };
+  setLang('ko');
+  const said = (what) => `일지에는 있고 디스크에서 읽은 방향에는 없음: ${what} — 글의 앞부분(가린 뒤 120자까지)은 타임라인의 [결정]에 있습니다`;
+  assert.deepEqual(restartWords([kept]), ['관제탑이 다시 시작됐습니다. 오토파일럿은 꺼져 있습니다.', `방향 프로젝트 1 — 보이기만 합니다. 펼쳐 확인하면 다시 이끕니다 · ${said('전체 방향')}`]);
+  assert.deepEqual(restartWords([nothing]).slice(1), [`${said('전체 방향')} · ${said('프로젝트 Shop 방향')}`]);
+  assert.deepEqual(restartWords([{ ...nothing, projects: [] }]).slice(1), [`${said('전체 방향')} · ${said('프로젝트 shop-api 방향')}`], 'on no card: by its folder');
+  assert.deepEqual(restartWords([kept, nothing]).slice(1).map((l) => l.split(' · ')[0]), ['회사', 'Two']);
+  setLang('en');
+  const told = (what) => `in the journal, not among the directions read from disk: ${what} — the start of its text (120 characters at most, masked) is in the timeline's [Decisions]`;
+  assert.deepEqual(restartWords([kept]).slice(1), [`Direction 1 project(s) — shown only. Open it and confirm to let it lead again · ${told('the whole direction')}`]);
+  assert.deepEqual(restartWords([nothing]).slice(1), [`${told('the whole direction')} · ${told('the direction of project Shop')}`]);
+  setLang('ko');
+});
+
+test('restartWords: only what is still so — a direction confirmed or rewritten since is no longer said shown only or changed, one gone and written again is no longer missed; an account with nothing left to say leaves the banner', () => {
+  setLang('ko');
+  const disk = (rev) => ({ text: 'x', rev, confirmed: false, fromDisk: true });
+  const led = (rev) => ({ text: 'y', rev, confirmed: true, fromDisk: false });
+  const project = (name, direction) => ({ key: `/work/${name}`, name, sessions: [], direction });
+  const line = (all, projects, restart) => restartWords([{ id: 'p1', name: null, kind: 'work', all, projects, restart }])[1];
+  const shown = (what) => `방향 ${what} — 보이기만 합니다. 펼쳐 확인하면 다시 이끕니다`;
+  // Three from disk, the whole one changed while no tower ran.
+  const facts = { all: { rev: 1 }, projects: 2, matches: false, chain: false, changed: [{ scope: 'all', key: null, name: null, lines: 1 }], gone: [] };
+  const two = [project('a', disk(1)), project('b', disk(1))];
+  assert.equal(line(disk(1), two, facts), `${shown('전체 v1 · 프로젝트 2')} · 마지막 확인 뒤 바뀜: 전체 방향 1줄`);
+  assert.equal(line(led(1), two, facts), `${shown('프로젝트 2')} · 마지막 확인 기록과 맞음`, 'the whole one confirmed');
+  assert.equal(line(led(2), [project('a', led(2)), two[1]], facts), `${shown('프로젝트 1')} · 마지막 확인 기록과 맞음`, 'the whole one and a project written again');
+  assert.equal(line(disk(1), [project('a', led(1)), project('b', led(2))], facts), `${shown('전체 v1')} · 마지막 확인 뒤 바뀜: 전체 방향 1줄`, 'the projects lead, the changed one is left');
+  assert.equal(line(led(1), [project('a', led(1)), project('b', led(1))], facts), undefined, 'all lead');
+  // A chain that broke compared nothing: what is left is said so.
+  const unrecorded = [{ scope: 'all', key: null, name: null, lines: null }, { scope: 'project', key: '/work/a', name: 'a', lines: null }];
+  assert.equal(line(led(1), [project('a', disk(1))], { all: { rev: 1 }, projects: 1, matches: false, chain: true, changed: unrecorded, gone: [] }), `${shown('프로젝트 1')} · 일지 사슬이 끊겨 마지막 확인 기록과 견주지 못함`);
+  // The whole one gone from disk, a project left.
+  const gone = { all: null, projects: 1, matches: false, chain: false, changed: [], gone: [{ scope: 'all', key: null, name: null, rev: 1 }] };
+  assert.ok(line(null, [two[0]], gone).includes('디스크에서 읽은 방향에는 없음: 전체 방향'));
+  assert.equal(line(led(1), [two[0]], gone), `${shown('프로젝트 1')} · 마지막 확인 기록과 맞음`, 'the gone one written again');
+  assert.match(line(null, [project('a', led(1))], gone), /^일지에는 있고 디스크에서 읽은 방향에는 없음: 전체 방향/, 'the project leads, the gone one is still missed');
+  assert.equal(line(led(1), [project('a', led(1))], gone), undefined, 'nothing left to say');
 });
 
 test('inheritOf: the direction of the project the session started in, or none', () => {
