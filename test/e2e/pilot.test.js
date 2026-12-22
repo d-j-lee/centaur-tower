@@ -613,7 +613,7 @@ test('confirm from disk: 확인… opens the sheet filled with what disk says an
   assert.deepEqual(seen.problems, []);
 });
 
-test('a journal whose chain broke is said as the page loads, though its alarm went out before the page was there: in its account\'s row — the line it broke at, AP 0 for it —, the chip in the attention style, and a banner of its own, which once closed stays closed for this page however often the health is read again', async (t) => {
+test('a journal whose chain broke is said as the page loads, though its alarm went out before the page was there: in its account\'s row — the line it broke at, AP 0 for it —, the chip in the attention style, and a banner of its own — naming the account as the popover does, never by its id, with [닫기] alone —, which once closed stays closed for this page however often the health is read again', async (t) => {
   const { root, home, id } = folders();
   const state = new State(home);
   const j = new PilotJournal({ state, partition: id });
@@ -624,10 +624,13 @@ test('a journal whose chain broke is said as the page loads, though its alarm we
   const app = await towerAt(t, { root, home });
   const { page, seen } = await open(t, app, { ready: '.top .ap-chip' });
   await page.waitForSelector('.top .ap-chip.is-yellow');
-  const words = pilotKo['auth.alarm.journal_chain'].replace('{partition}', id).replace('{line}', '2');
+  // The account nobody declared, by its kind's word, as its row in the popover names it (D46).
+  const words = pilotKo['auth.alarm.journal_chain'].replace('{partition}', pilotKo['ap.part.work']).replace('{line}', '2');
   const banner = page.locator('.banner.is-alarm', { hasText: words });
   await banner.waitFor({ timeout: 3000 });
   assert.equal(await page.locator('.banner.is-alarm').count(), 1, 'one banner for the account');
+  assert.ok(!(await banner.innerText()).includes(id), 'the account\'s id is in no words of the page');
+  assert.deepEqual(await banner.locator('button').allInnerTexts(), ['닫기'], 'no [연결]: the connection sheet has nothing of a journal');
   await popover(page);
   assert.equal(await page.locator('.ap-menu .ap-part .ap-part-journal').innerText(), '일지 사슬이 2번 줄에서 끊김');
   assert.equal(await page.locator('.ap-menu .ap-part .ap-part-why').innerText(), '일지 사슬이 2번 줄에서 끊겨 AP 0');
@@ -1439,7 +1442,7 @@ test('two accounts nobody declared both read 회사: each card names its own fol
   assert.deepEqual(seen.problems, []);
 });
 
-test('a session whose project has a direction says 프로젝트 방향 상속 ▸ on the north star\'s label row — its title the line whole, the project and its revision — and opens the text in place; folded, the north star is as tall as with the policy off at 390 in Korean and English, 1024 in English and 1366', { timeout: 120_000 }, async (t) => {
+test('a session whose project has a direction says 프로젝트 방향 상속 ▸ on the north star\'s label row — its title the line whole, the project and its revision — and opens the text in place; folded, the north star is as tall as with the policy off at 390 in Korean and English, 1024 in English and 1366 (not in every window: where a long north star\'s [더 보기] stands on the row too, in Korean at 360, the row takes a second line, D80\'s cost)', { timeout: 120_000 }, async (t) => {
   const app = await start(t);
   const board = await (await fetch(`${app.base}/api/overview`, { headers: { 'x-centaur-token': app.token } })).json();
   const row = board.sessions.find((s) => typeof s.cwd === 'string' && s.cwd !== '');
@@ -2201,4 +2204,116 @@ test('a text drawn under a modal sheet is not on screen until the sheet closes: 
   assert.equal((await answer).status(), 200);
   assert.equal(app.pilot.desk.directions(id).all.confirmed, true);
   assert.deepEqual(seen.problems, []);
+});
+
+test('the empty editor of a direction read from disk saves the person\'s new text over it only while it is still only shown: confirmed elsewhere meanwhile — it leads now —, [저장] is refused here in the card\'s words, nothing is sent and what was typed stays; once the text above has been on screen whole, the next press saves over that revision', { timeout: 60_000 }, async (t) => {
+  const text = '이번 주 결제 리팩터링을 끝낸다.';
+  const { app, id } = await restarted(t, text);
+  const { page, seen } = await open(t, app, { ready: '.ap-restart' });
+  const asked = asksToSave(page);
+  await page.locator('.ap-restart-review').click();
+  const scope = page.locator('.ap-dir-scope[data-scope="all"]');
+  await scope.locator('.ap-dir-act').click();
+  const field = page.locator('.ap-dir-edit textarea');
+  await field.waitFor();
+  assert.equal(await field.inputValue(), '', 'only shown: the editor opens empty');
+  await field.fill('내 새 방향');
+  // Elsewhere — another page, another person —, the direction is let lead again with its whole text on screen.
+  const res = await fetch(`${app.base}/api/autopilot/direction/confirm`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' },
+    body: JSON.stringify({ partition: id, scope: 'all', rev: 1, shownLength: text.length }) });
+  assert.equal(res.status, 200);
+  // The tower's news reads the directions again: the card says it leads, the hold under its text goes.
+  await scope.locator('.ap-dir-hold').waitFor({ state: 'detached' });
+  await saveReady(page);
+  await page.locator('.ap-dir-save').click();
+  const said = page.locator('.ap-dir-edit .form-error[role="alert"]');
+  await said.waitFor();
+  assert.equal(await said.innerText(), pilotKo['ap.dir.err'].replace('{why}', pilotKo['ap.dir.led']));
+  assert.deepEqual(asked, [], 'nothing sent');
+  assert.equal(await field.inputValue(), '내 새 방향', 'what was typed stays');
+  const now = app.pilot.desk.directions(id).all;
+  assert.deepEqual([now.rev, now.text, now.confirmed], [1, text, true], 'the direction that leads is as it was');
+  // Its text above has been on screen whole; 0.8 s on, the next press saves over v1, as one read again with a refusal does.
+  await saveReady(page);
+  await page.locator('.ap-dir-save').click();
+  await page.locator('.ap-dir-edit').waitFor({ state: 'detached' });
+  assert.deepEqual(asked.map((b) => [b.scope, b.rev, b.text]), [['all', 1, '내 새 방향']]);
+  assert.deepEqual([app.pilot.desk.directions(id).all.rev, app.pilot.desk.directions(id).all.text], [2, '내 새 방향']);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a read of the directions that fails takes nothing away without a word: the card says in one quiet line that they could not be read and will be read again — with nothing to save or confirm on what it holds —, the restart banner and the inherited line stay as last read, and the slow beat reads them again', { timeout: 90_000 }, async (t) => {
+  const session = fake({ cwd: '/work/short', start: Date.now() - 600_000 }).prompt('결제 모듈을 고쳐줘').end('끝');
+  const { app } = await restartedWith(t, {
+    sessions: [session],
+    write: async (first, part) => {
+      assert.equal((await putDirection(first, { partition: part.id, scope: 'all', text: '전체 방향.', rev: 0 })).status, 200);
+      assert.equal((await putDirection(first, { partition: part.id, scope: 'project', project: part.projects[0].key, text: '프로젝트 방향.', rev: 0 })).status, 200);
+    },
+  });
+  let fail = 1;
+  const reads = [];
+  const { page, seen } = await open(t, app, { ready: '.top .ap-chip', before: (p) => p.route('**/api/autopilot/directions', (route) => {
+    reads.push(fail > 0 ? 500 : 200);
+    if (fail > 0) { fail -= 1; return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }); }
+    return route.continue();
+  }) });
+  const lost = page.locator('.ap-dir-lost');
+  await lost.waitFor();
+  assert.equal(await lost.innerText(), pilotKo['ap.dir.lost']);
+  assert.equal(await page.locator('.ap-restart').count(), 0, 'nothing read yet: no banner to keep');
+  assert.equal(await page.locator('.ap-dir-act, .ap-dir-confirm, .ap-dir-save').count(), 0, 'nothing offered on what was not read');
+  // The slow beat (every fourth tick of the stream) reads them again.
+  const beat = async () => { for (let i = 0; i < 4; i += 1) app.tower.broadcast('tick', { at: Date.now() }); };
+  await beat();
+  await page.locator('.ap-restart').waitFor();
+  await page.locator('.ap-dir-line').waitFor();
+  assert.equal(await lost.count(), 0);
+  // Read again and failing, with directions on screen: they stay, the line says why nothing is offered on them.
+  fail = 1;
+  app.tower.broadcast('pilot', { ids: [] });
+  await lost.waitFor();
+  assert.equal(await page.locator('.ap-restart').count(), 1, 'the banner stays as last read');
+  await page.locator('.ap-dir-line').click();
+  await page.locator('.ap-dir-scope[data-scope="all"] .ap-dir-text').waitFor();
+  assert.equal(await page.locator('.ap-dir-act, .ap-dir-confirm').count(), 0, 'no edit and no confirmation on what the page failed to refresh');
+  // The deck of the session in the project: the inherited line as last read.
+  await page.evaluate((h) => { location.hash = h; }, `#/s/${encodeURIComponent(session.id)}`);
+  await page.locator('.north-label .north-inherit').waitFor();
+  assert.equal(await page.locator('.north-label .north-inherit').innerText(), pilotKo['ap.dir.inherit.shown']);
+  await page.evaluate(() => { location.hash = '#/'; });
+  await lost.waitFor();
+  await beat();
+  await lost.waitFor({ state: 'detached' });
+  await page.locator('.ap-dir-scope[data-scope="all"] .ap-dir-confirm').waitFor();
+  assert.ok(reads.filter((s) => s === 500).length === 2 && reads.at(-1) === 200, JSON.stringify(reads));
+  assert.deepEqual(seen.problems.filter((p) => !p.includes('500')), []);
+});
+
+test('the account sheet\'s head wraps a long folder at any character: at 320 px in English and 360 px in Korean the sheet stays in the window and [닫기] is in reach', { timeout: 60_000 }, async (t) => {
+  const root = path.join(tmpDir('centaur-'), 'firstname.lastname.withaverylongfoldername.claudeconfig');
+  fs.mkdirSync(root, { recursive: true });
+  writeTree(root, [fake().prompt('결제 모듈을 고쳐줘').end('끝')]);
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(ON));
+  const app = await towerAt(t, { root, home });
+  for (const [width, locale] of [[320, 'en-US'], [360, 'ko-KR']]) {
+    const { page, ctx, seen } = await open(t, app, { width, height: 700, locale, ready: '.top .ap-chip' });
+    await popover(page);
+    await page.locator('.ap-menu .ap-part .ap-declare').click();
+    await page.waitForSelector('.ap-sheet[role="dialog"]');
+    const box = await page.evaluate(() => {
+      const x = (el) => { const r = el.getBoundingClientRect(); return [Math.floor(r.left), Math.ceil(r.right)]; };
+      return { sheet: x(document.querySelector('.ap-sheet')), close: x(document.querySelector('.ap-sheet .modal-head .btn')), vw: document.documentElement.clientWidth,
+        head: document.querySelector('.ap-sheet .modal-head h2').textContent };
+    });
+    const where = JSON.stringify({ width, locale, ...box });
+    assert.ok(box.head.includes('firstname.lastname.withaverylongfoldername.claudeconfig'), where);
+    assert.ok(box.sheet[0] >= 0 && box.sheet[1] <= box.vw, `the sheet in the window: ${where}`);
+    assert.ok(box.close[0] >= 0 && box.close[1] <= box.vw, `[닫기] in reach: ${where}`);
+    await page.locator('.ap-sheet .modal-head .btn').click();
+    await page.waitForSelector('.ap-sheet', { state: 'detached' });
+    assert.deepEqual(seen.problems, []);
+    await ctx.close();
+  }
 });

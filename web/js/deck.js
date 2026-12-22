@@ -222,7 +222,9 @@ export function northStarNoteText(note, now) {
  * The session's own north star, the narrowest scope of what the person wants of it. With the autopilot on, the direction
  * of the project it started in (`inherit`, pilot.js inheritOf) is one press away on the label's row — open, its text is
  * drawn under the north star's, as text (marked, CLAUDE.md rule 8), and the project's name in its title as legibleText
- * writes it; folded, the card is as tall as with the autopilot off. A snapshot draws none.
+ * writes it; folded, the card is as tall as with the autopilot off — but in a window so narrow that a long north star's
+ * [더 보기] stands on the label's row too (Korean at 360 px): there the row takes a second line, and the card is 18 px
+ * taller (the cost D80 accepts). A snapshot draws none.
  * @param {{d:object, offline:boolean, onChanged:() => void, health?:object|null, now?:number,
  *   inherit?:{name:string, text:string, rev:number, confirmed:boolean}|null}} props
  */

@@ -14,8 +14,9 @@
 // paste, as from Node 20 on Windows) costs time in proportion to its length.
 //
 // The row is drawn in the steady alphabet (term.js steady()), as the screen draws every footer row, so the caret
-// column is the one every terminal puts the cursor at. A grapheme the alphabet draws as nothing (a lone mark, a
-// zero-width space) shows its first code point as ⟨U+XXXX⟩, so every grapheme takes at least one cell.
+// column is the one every terminal puts the cursor at. steady() itself shows a hidden character by its code point (a
+// zero-width space is ⟨U+200B⟩); a grapheme it draws as nothing (a lone mark, a lone joiner or variation selector, a
+// skin tone standing alone) shows its first code point as ⟨U+XXXX⟩ here, so every grapheme takes at least one cell.
 import { cells, steady } from '../term.js';
 import { graphemesOf } from '../../../web/js/graphemes.js';
 

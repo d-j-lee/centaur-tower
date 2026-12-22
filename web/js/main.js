@@ -169,6 +169,10 @@ function App() {
   const [sheet, setSheet] = useState(null);              // 'keys' · 'clients'
   const [declaring, setDeclaring] = useState(null);      // the account sheet (pilot.js): {part, confirming}, the account as the person saw it when the sheet opened
   const [directions, setDirections] = useState(null);    // every account's directions while the autopilot is on (pilot.js DirectionCard): none while it is off
+  // The last read of the directions failed (not as off): what is drawn of them stays as last read, offered for nothing, and
+  // the slow beat reads them again. Held in a ref as well, for the stream's handler.
+  const [directionsLost, setDirectionsLost] = useState(false);
+  const directionsLostRef = useRef(false);
   const [openDirection, setOpenDirection] = useState(null);   // the account whose direction card is to be opened and brought into sight: none once it opened
   const [restartShut, setRestartShut] = useState(false);       // the restart banner (pilot.js RestartBanner) put away: for this page only, never stored
   const [alarms, setAlarms] = useState([]);
@@ -259,9 +263,13 @@ function App() {
   // after it, which goes by the health as it is when it starts; their answers come in the order they were asked. A cause
   // names the moment it happened (`since`): a read that started after it answers it, under way or done, and nothing
   // more is read for it. So the news of five decisions at once, each read with the health it comes with, is one read,
-  // and a page that gets its health and its board in either order reads once. One that fails leaves none; a refusal as
-  // off reads the health again.
+  // and a page that gets its health and its board in either order reads once. One that fails takes nothing away without a
+  // word: what was read before stays drawn — the direction cards, the restart banner, a deck's inherited direction —, and
+  // the cards say in one quiet line that the directions could not be read and offer nothing to write or confirm on them
+  // (pilot.js DirectionCard `lost`; with none read yet, that line alone stands where the cards would), until the slow
+  // beat reads them again. A refusal as off is no such failure: it takes them away, and reads the health again.
   const directionsRead = useRef({ busy: null, queued: false, started: 0 });
+  const loseDirections = (lost) => { directionsLostRef.current = lost; setDirectionsLost(lost); };
   const loadDirections = useCallback((since = moment()) => {
     const q = directionsRead.current;
     if (q.queued || q.started > since) return q.busy ?? Promise.resolve();
@@ -273,11 +281,10 @@ function App() {
       while (q.queued) {
         q.queued = false;
         q.started = moment();
-        if (isSnapshot || healthRef.current?.pilot?.enabled !== true) { setDirections(null); continue; }
-        try { setDirections(await api.directions()); } catch (e) {
+        if (isSnapshot || healthRef.current?.pilot?.enabled !== true) { setDirections(null); loseDirections(false); continue; }
+        try { setDirections(await api.directions()); loseDirections(false); } catch (e) {
           noteFailure(e);
-          setDirections(null);
-          if (offRefusal(e)) loadAside();
+          if (offRefusal(e)) { setDirections(null); loseDirections(false); loadAside(); } else loseDirections(true);
         }
       }
       q.busy = null;
@@ -412,7 +419,8 @@ function App() {
       // The stream's heartbeat: now and then, everything again (what no news names, such as the health, changes too).
       if (ev.type === 'tick') {
         ticks += 1;
-        if (ticks % SLOW_TICKS === 0) { loadBoard(); loadDetail(); }
+        // With them the directions, where their last read failed.
+        if (ticks % SLOW_TICKS === 0) { loadBoard(); loadDetail(); if (directionsLostRef.current) loadDirections(); }
         return;
       }
       clearTimeout(timer);
@@ -634,6 +642,8 @@ function App() {
     }
     setDeclaring(null);
   };
+  // An alarm's banner offers the connection sheet ([연결]), where the door's alarms are listed — not a broken journal's,
+  // of which the sheet has nothing: that one names its account (alarmWords, D46) and has [닫기] alone.
   // A banner put away: gone from what the stream brought, and a broken journal's break kept as closed, so that neither the
   // health read again nor the stream saying it again brings it back to this page (pilot.js journalBanners).
   const closeBanner = (a) => {
@@ -677,7 +687,7 @@ function App() {
   else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} faces=${faces} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} health=${health} viewer=${viewer}
     inherit=${pilotOn ? inheritOf(directions, mine.id) : null} />`;
   else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} news=${news} assisted=${assisted} ToolFace=${ToolFace}
-    directions=${directions} openDirection=${openDirection} onDirections=${directionsDone} onDirectionOpened=${() => setOpenDirection(null)} />`;
+    directions=${directions} directionsLost=${pilotOn && directionsLost} openDirection=${openDirection} onDirections=${directionsDone} onDirectionOpened=${() => setOpenDirection(null)} />`;
   const rail = deckOn && (docked || drawer) && html`<${Rail} key=${mine.id} d=${mine} now=${now} offline=${offline} drawer=${!docked} onClose=${() => (docked ? toggleRail() : setDrawer(false))} openers=${openers} unfold=${unfold} assisted=${assisted} health=${health} news=${news} />`;
 
   // The account's band takes the room the head leaves and gives way first, all of it in its title. One that warns (a stop,
@@ -717,8 +727,8 @@ function App() {
       ${pilotOn && !restartShut && directions && html`<${RestartBanner} partitions=${directions.partitions}
         onReview=${(id) => { setOpenDirection(id); navigate('#/'); }} onClose=${() => setRestartShut(true)} />`}
       ${claimNote}
-      ${alarmsShown(journalBanners(alarms, health?.pilot ?? null, closedBreaks), health).map((a) => html`<div class="banner is-alarm" role="alert" key=${a.key}>${alarmWords(a)}
-        <button class="linkish" onClick=${() => setSheet('clients')}>${t('pg.nav.clients')}</button>
+      ${alarmsShown(journalBanners(alarms, health?.pilot ?? null, closedBreaks), health).map((a) => html`<div class="banner is-alarm" role="alert" key=${a.key}>${alarmWords(a, health?.pilot?.parts)}
+        ${a.what !== 'journal_chain' && html`<button class="linkish" onClick=${() => setSheet('clients')}>${t('pg.nav.clients')}</button>`}
         <button class="linkish" onClick=${() => closeBanner(a)}>${t('act.close')}</button></div>`)}
       <${ApprovalDock} approvals=${overview.approvals} sessions=${sessions} now=${now} offline=${offline} wide=${width === 'xl' || width === 'l'}
         gaveBack=${mine && !mine.missing && !mine.unloaded ? gaveBackOf(mine, now) : []} approveGrants=${health?.gate?.approveGrants === true} onDecide=${decide} />

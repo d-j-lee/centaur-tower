@@ -10,7 +10,7 @@ import { wakeRefusal, wakeNotes } from '../../../web/js/ledger.js';
 import { LAUNCH_WORDS, REFUSAL_WORDS, launchWhy, reopenLink } from '../../../web/js/deeplink.js';
 import { accountLabel } from '../../../web/js/words.js';
 import { WHEN } from '../../store/desk.js';
-import { safe, paint, cells } from '../term.js';
+import { safe, paint, cells, steady } from '../term.js';
 
 /** The editors the cockpit opens, and the delivery time each starts with. */
 export const EDITORS = Object.freeze({
@@ -121,19 +121,33 @@ const safeCut = (text, max) => paint([String(text ?? '')], { cols: max });
 const oneLine = (text) => String(text ?? '').replace(/[^\S\uFEFF]+/g, ' ').replace(/^ | $/g, '');
 /** A direction's text as one short line: one line, made safe, cut. */
 const dirHead = (text) => safeCut(oneLine(text), DIR_HEAD_CELLS);
+/** The cells of row B at a window `cols` wide: the footer cuts every row one cell short of the window (footer.js). */
+const rowCells = (cols) => Math.max(1, Math.floor(Number(cols) || 80) - 1);
 /**
- * Whether row B and a stale refusal's notice show a direction's whole text: its head is not cut — it is the whole
- * line, made safe — and no wider than the head's cells. One only shown shows none of its text (dirNow); none at all
- * has none to show. The cockpit writes a direction over a revision only when this holds, or when an editor of its scope
- * was opened on that revision and filled with its whole text: no save goes over a text the person never had on screen,
- * and a longer one is read whole, and written over, on the page (D112).
- * @param {{rev:number, text:string, shown?:boolean}|null} seen
+ * Whether row B, in a window `cols` wide, draws a direction's whole text: its head is not cut — it is the whole line,
+ * made safe (D26), no wider than the head's cells — and row B's first piece, "지금 v3: <head>", drawn in the steady
+ * alphabet as the footer draws every row (term.js steady(): a character the terminals do not draw alike is a ⟨U+…⟩
+ * mark) fits the row. One only shown shows none of its text (dirNow); none at all has none to show. What a stale
+ * refusal's notice goes by, before row B has drawn the direction read again; a save goes by what row B drew (rowBDrew).
+ * @param {{rev:number, text:string, shown?:boolean}|null} seen @param {number} [cols]
  */
-export function headWhole(seen) {
-  if (!Number.isSafeInteger(seen?.rev) || seen.rev < 1) return true;
-  if (seen.shown === true) return false;
-  const head = dirHead(seen.text);
-  return head === paint([oneLine(seen.text)]) && cells(head) <= DIR_HEAD_CELLS;
+export function rowBHolds(seen, cols = Infinity) {
+  if (!Number.isSafeInteger(seen?.rev) || seen.rev < 1 || seen.shown === true) return false;
+  const line = paint([oneLine(seen.text)]);
+  return dirHead(seen.text) === line && cells(steady(t('ck.dir.now', { rev: seen.rev, head: line }))) <= rowCells(cols);
+}
+/**
+ * Whether row B, as it was drawn — its pieces as the footer cut them (footer.js clip: each in the steady alphabet, the
+ * one the row cannot hold cut with "…") —, drew the whole text of the direction `seen`: its first piece is "지금 v3:
+ * <head>" uncut, and the head is the whole line. The cockpit writes a direction over a revision on row B's word only
+ * where this held as row B was painted (app.js directionRefusal): no save goes over a text row B never drew whole.
+ * @param {Array|null} row row B's pieces as drawn @param {{rev:number, text:string, shown?:boolean}|null} seen
+ */
+export function rowBDrew(row, seen) {
+  if (!Number.isSafeInteger(seen?.rev) || seen.rev < 1 || seen.shown === true) return false;
+  const line = paint([oneLine(seen.text)]);
+  const first = Array.isArray(row) ? row[0] : null;
+  return dirHead(seen.text) === line && Array.isArray(first) && first[1] === steady(t('ck.dir.now', { rev: seen.rev, head: line }));
 }
 /**
  * The direction an editor was made from, in words: "지금 v3: <head>", or that there is none yet. One only shown — read
@@ -147,20 +161,31 @@ function dirNow(seen) {
 
 /**
  * What a direction's save refused as stale says, once the directions are read again: that it changed elsewhere, who
- * wrote it, and what it is now, as row B says it (dirNow). Whose whole text row B shows (headWhole): its head, and that
- * a save writes over it. One only shown — the tower started again meanwhile and read it from disk — by its revision
- * and that it is only shown, never its head; one longer than the head, by its revision and that it is too long to show
- * here: a save over either is refused here, and both say where to read it whole and write over it, the page (D112).
- * The cockpit says the same when such a save is asked for, and when a draft typed over another revision is to be
- * saved over one of these, changed elsewhere since.
- * @param {{rev:number, text:string, by:string|null, shown?:boolean}} seen the direction as read again
+ * wrote it, and what it is now, as row B says it (dirNow). Whose whole text row B holds in a window `cols` wide
+ * (rowBHolds): its head, and that a save writes over it. One only shown — the tower started again meanwhile and read it
+ * from disk — by its revision and that it is only shown, never its head; one row B cannot hold, by its revision and that
+ * it is too long to show here: a save over either is refused here, and both say where to read it whole and write over
+ * it, the page (D112). None there any more — the tower lost what it held —: that it is now empty, as row B says it, and
+ * neither a revision nor that a save writes over one. The cockpit says the same when such a save is asked for, and when
+ * a draft typed over another revision is to be saved over one of these, changed elsewhere since.
+ * @param {{rev:number, text:string, by:string|null, shown?:boolean}|null} seen the direction as read again
+ * @param {{cols?:number}} [o] cols: the window's width, row B's
  */
-export function staleWords(seen) {
-  const by = typeof seen?.by === 'string' && seen.by !== '' ? safeCut(seen.by, 20) : t('ck.dir.byUnknown');
-  const rev = seen?.rev ?? 0;
-  if (seen?.shown === true) return t('ck.dir.staleShown', { by, rev });
-  if (!headWhole(seen)) return t('ck.dir.staleLong', { by, rev });
-  return t('ck.dir.stale', { by, rev, head: dirHead(seen?.text) });
+export function staleWords(seen, { cols = Infinity } = {}) {
+  if (!Number.isSafeInteger(seen?.rev) || seen.rev < 1) return t('ck.dir.staleNone');
+  const by = typeof seen.by === 'string' && seen.by !== '' ? safeCut(seen.by, 20) : t('ck.dir.byUnknown');
+  if (seen.shown === true) return t('ck.dir.staleShown', { by, rev: seen.rev });
+  if (!rowBHolds(seen, cols)) return t('ck.dir.staleLong', { by, rev: seen.rev });
+  return t('ck.dir.stale', { by, rev: seen.rev, head: dirHead(seen.text) });
+}
+/**
+ * What a save from an empty editor opened on a direction only shown says once that direction was confirmed elsewhere
+ * meanwhile — it leads now —: so, and what it is now, as staleWords says a direction read again: its head and that a
+ * save writes over it where row B holds it whole, else that it is too long to show here and is written over on the page.
+ * @param {{rev:number, text:string}} seen the direction as read again @param {{cols?:number}} [o]
+ */
+export function ledWords(seen, { cols = Infinity } = {}) {
+  return rowBHolds(seen, cols) ? t('ck.dir.led', { rev: seen.rev, head: dirHead(seen.text) }) : t('ck.dir.ledLong', { rev: seen.rev });
 }
 
 /** The command that opens each editor. */
@@ -219,13 +244,15 @@ const WHEN_UNKNOWN = { now: 'item.when.now.tip', turnEnd: 'item.when.turnEnd.tip
  * is only shown, or that there is none yet), its scope, and that it never goes into a session — in this version nothing
  * reads it but the screens; the north star, while Tab moves through the scopes, says so.
  * @param {string} kind an EDITORS key · @param {string|null} when · @param {object|null} entry the fleet's entry (badge, label)
- * @param {{session?:object|null, now?:number, scope?:string|null, name?:string|null, scopes?:boolean}} [o] session: the
+ * @param {{session?:object|null, now?:number, scope?:string|null, name?:string|null, scopes?:boolean, seen?:object|null,
+ *   note?:string|null}} [o] session: the
  *   tower's row for it (status, hooked, alive, …), null when it has none; the entry when not given · now: the cockpit's
  *   clock (the minutes left to wake) · scope, name: a direction's scope and what it names (scopeWord) · scopes: Tab moves
  *   the north star editor through the scopes (the autopilot is on, and the tower listed the session's account) · seen:
- *   the direction a direction's editor was made from ({ rev, text, by, shown })
+ *   the direction a direction's editor was made from ({ rev, text, by, shown }) · note: a refusal said after what it is
+ *   now, in the place of what it is for (app.js: a save over a revision row B had not drawn yet)
  */
-export function deliverOf(kind, when, entry, { session = entry, now = NaN, scope = null, name = null, scopes = false, seen = null } = {}) {
+export function deliverOf(kind, when, entry, { session = entry, now = NaN, scope = null, name = null, scopes = false, seen = null, note = null } = {}) {
   const who = entry?.badge || entry?.label ? [['bold', named(entry)], ['dim', ' · ']] : [];
   if (kind === 'directive' || kind === 'next') {
     if (!session || typeof session !== 'object') return [...who, ['dim', t(WHEN_UNKNOWN[when] ?? WHEN_UNKNOWN.now)]];
@@ -236,7 +263,8 @@ export function deliverOf(kind, when, entry, { session = entry, now = NaN, scope
     return [...who, [dl.alarm ? 'yellow' : 'dim', t(dl.key, dl.vars)], ...(wake.length ? [['dim', ' · '], ...wake] : [])];
   }
   // A direction leads with what it is now — what a save writes over —, then what it is for. The session is not its target.
-  if (kind === 'direction') return [['dim', dirNow(seen)], ['dim', ' · '], ['dim', t('ck.deliver.direction', { scope: scopeWord(scope, name) })]];
+  // A refusal said beside it (`note`) takes the place of what it is for: row B still leads with what a save writes over.
+  if (kind === 'direction') return [['dim', dirNow(seen)], ['dim', ' · '], note ? ['yellow', String(note)] : ['dim', t('ck.deliver.direction', { scope: scopeWord(scope, name) })]];
   const key = `ck.deliver.${kind}`;
   if (kind === 'memoAll') return [['dim', t(key)]];
   if (kind === 'northStar' && scopes) return [...who, ['dim', t(key)], ['dim', ' · '], ['dim', t('ck.dir.tab')]];

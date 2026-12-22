@@ -25,7 +25,7 @@ import { glanceEntries, fleetOf, awayDigest, chime } from '../../core/fleet.js';
 import { newKeys, step, ask, pending, QUIET_ACT_MS } from '../../core/keymap.js';
 import { writeDemo, startPulse } from '../../demo/scenarios.js';
 import { t, tOr, setLang } from '../../../web/js/i18n.js';
-import { dur, hhmm, sinceWords, accountWords, hookErrorsWords, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../../web/js/words.js';
+import { dur, hhmm, sinceWords, accountWords, accountLabel, hookErrorsWords, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../../web/js/words.js';
 import { fleetSince } from '../../core/flow.js';
 import { wrapGroups } from '../groups.js';
 import { shellOf, resumeLine } from '../../../web/js/shellquote.js';
@@ -42,7 +42,7 @@ import { findTower, parseTicket, claimTicket, readTicket } from './attach.js';
 import { footerRows, lineOf, fleetNamed, FOOTER_HINT_ROWS } from './footer.js';
 import { fitHints } from './hints.js';
 import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, editorWhen, whatOf, remember, refusalOf, pasteRefusal, stopRefusal, editorWakes, openRefusal, reopenOf, KNOWN_MAX,
-  nextScope, scopeWord, directionTarget, withDirection, overlayEditor, staleWords, headWhole } from './commands.js';
+  nextScope, scopeWord, directionTarget, withDirection, overlayEditor, staleWords, ledWords, rowBHolds, rowBDrew } from './commands.js';
 import { openBrowser } from '../browser.js';
 import { readingOf, megabytes } from '../scope.js';
 import { overlayFor } from './overlays/index.js';
@@ -155,14 +155,17 @@ const logText = (parts) => parts.map((p) => (p instanceof Error ? p.message : St
  * the same explicit maps: another process's pid and port for a tower file it wrote, the kind of an answer the tower did
  * not give; and a decision journal whose chain broke (`journal_chain`, D113): the account and the line, or the account
  * alone for one that could not be read; lines found while the tower ran that it did not write; a break in a file moved
- * aside, that file too. Any other alarm by its name, as before.
+ * aside, that file too. The account as every surface names it (D46: words.js accountLabel, among the accounts the
+ * tower's health lists, `parts`), by its id only where the health does not list it. Any other alarm by its name, as before.
  */
 const ANSWER_ALARM = { tower_file: 'auth.alarm.tower_file', foreign_answer: 'auth.alarm.foreign_answer' };
 const ANSWER_KIND = { question: 'ans.kind.question', plan: 'ans.kind.plan', permission: 'ans.kind.permission' };
 const fact = (v) => (Number.isInteger(v) ? String(v) : '?');
-export function alarmText(a) {
+export function alarmText(a, parts = null) {
   if (a?.what === 'journal_chain') {
-    const partition = typeof a.partition === 'string' ? a.partition : '?';
+    const list = Array.isArray(parts) ? parts : [];
+    const part = list.find((p) => p?.id === a.partition) ?? null;
+    const partition = part ? accountLabel(part, list) : typeof a.partition === 'string' ? a.partition : '?';
     const moved = typeof a.file === 'string' && a.file !== '';
     if (a.why === 'outside') return moved ? t('auth.alarm.journal_outside_moved', { partition, line: fact(a.line), file: a.file }) : t('auth.alarm.journal_outside', { partition, line: fact(a.line) });
     if (moved) return t('auth.alarm.journal_moved', { partition, line: fact(a.line), file: a.file });
@@ -297,14 +300,19 @@ export async function runCockpit(opts = {}) {
   let prevFleet = null;
   let focus = null;
   let filterOn = false;
-  let hint = null;                // { text, until }
+  let hint = null;                // { text, until, beside }: beside, said in row B after a direction's revision, never in its place
   let menu = null;                // 'copy' while the copy menu waits for its key
   let editor = null;              // { kind, ed, when, sid, dk, opened, resolve? }; a direction's also { scope, partition, project, name, seen, openedOn }
   const drafts = new Map();       // `${kind}:${sid}`, a direction's `direction:${scope}:${sid}` → { text, when }, a direction's also { openedOn }
   const directionsSaving = new Set();   // the drafts' keys of the directions whose save is on its way: no second save asked meanwhile
-  // A stale refusal's re-read whose whole text row B could not show (headWhole), by its scope (dirScope) → { rev, text }:
-  // no editor of that scope saves over that revision from here (D112).
+  // A stale refusal's re-read whose whole text row B could not hold (rowBHolds), by its scope (dirScope) → { rev, text }:
+  // no editor of that scope saves over that revision from here (D112), until row B draws it whole.
   const rereadUnshown = new Map();
+  // The revision whose whole text row B drew as it was last painted for a direction's editor, by its scope (dirScope) →
+  // { rev, text }: what a save may go over on row B's word (directionRefusal). A paint with a hint or the confirm line
+  // in row B's place draws nothing of it and leaves it as it was.
+  const painted = new Map();
+  let hintPainted = false;        // the last paint drew a hint still up: a key after it has gone paints again first
   const history = new Map();      // kind → texts sent, oldest first
   let overlay = null;             // { id, win, ctx }: ctx is the one the window was made with (ctx.shown)
   let asked = null;               // a confirm an overlay asked for: { id, text, parts, resolve, by }: by is the asking window's ctx
@@ -315,6 +323,7 @@ export async function runCockpit(opts = {}) {
   let assistInfo = null;          // the assisting session as the tower's health says it: { enabled, reachable }
   let launchInfo = null;          // what the tower's health says of opening terminals (D89, I4): { local, platform, handler, off }
   let pilotOn = false;            // the autopilot is on, as the tower's health says: the north star editor's Tab moves through the scopes
+  let pilotParts = [];            // the accounts the tower's health lists while it is on: what a broken journal's alarm names (alarmText)
   let directionsSeen = null;      // the directions as last read (GET /api/autopilot/directions), while the autopilot is on
   let watchers = [];
   let you = null;
@@ -359,8 +368,8 @@ export async function runCockpit(opts = {}) {
     q.then(off, off);
     return q;
   }
-  function setHint(text) {
-    hint = { text: String(text ?? ''), until: now() + HINT_MS };
+  function setHint(text, { beside = false } = {}) {
+    hint = { text: String(text ?? ''), until: now() + HINT_MS, beside };
     soon(HINT_MS + 20);
   }
   /**
@@ -450,7 +459,7 @@ export async function runCockpit(opts = {}) {
       screen.print([[['bold yellow', text]]]);
       redraw();
     }));
-    if (p.mode === 'attach') offs.push(p.on('alarm', (a) => { screen.print([[['bold red', t('ck.alarm', { text: alarmText(a) })]]]); }));
+    if (p.mode === 'attach') offs.push(p.on('alarm', (a) => { screen.print([[['bold red', t('ck.alarm', { text: alarmText(a, pilotParts) })]]]); }));
   }
   wire(port);
 
@@ -654,6 +663,7 @@ export async function runCockpit(opts = {}) {
     if (h.assist && typeof h.assist === 'object') assistInfo = { enabled: h.assist.enabled === true, reachable: h.assist.reachable === true };
     launchInfo = h.launch && typeof h.launch === 'object' ? h.launch : null;
     pilotOn = h.pilot?.enabled === true;
+    pilotParts = pilotOn && Array.isArray(h.pilot.parts) ? h.pilot.parts : [];
     if (!pilotOn) directionsSeen = null;
     if (Number.isFinite(h.console?.presenceMinutes)) presenceMinutes = h.console.presenceMinutes;
     // For a request that does not say what its allow does, the window words it from the policy in force; a change starts
@@ -765,20 +775,64 @@ export async function runCockpit(opts = {}) {
   const seenOf = (target) => ({ rev: target.rev, text: target.text, by: target.by, shown: target.shown });
   /** The scope a direction's editor writes: its account's whole direction, or one project's. */
   const dirScope = (e) => `${e.partition}\n${e.scope}\n${e.project ?? ''}`;
+  /** The window's width: row B's, by which a notice says whether it holds a direction whole. */
+  const widthNow = () => screen?.size().cols ?? 80;
   /**
-   * Why a direction's editor may not save over the revision it names (`seen`), in the stale notice's words (staleWords),
-   * or null. The cockpit writes a direction over a revision only when the person had its whole text in front of them
-   * here: the editor, or the one its draft was typed in, was opened on that revision and filled with its text
-   * (`openedOn`) — or opened empty on one only shown, whose text the cockpit never shows, so that what is saved is the
-   * person's new text —, or row B holds the whole of it (headWhole). Not even then over one a stale refusal read again
-   * whose whole text row B could not show: no editor of that scope writes over it from here, not one opened on it after
-   * Tab, Esc or in another session. Refused, it is read whole, and written over, on the page; what was typed stays (D112).
+   * Why a direction's editor may not save over the revision it names (`seen`), or null: `{ text }`, said as a hint, or
+   * `{ text, beside: true }`, said in row B after the revision. The cockpit writes a direction over a revision only when
+   * the person had its whole text in front of them here: the editor, or the one its draft was typed in, was opened on
+   * that revision and filled with its text (`openedOn`) — or opened empty on one only shown, whose text the cockpit
+   * never shows, so that what is saved is the person's new text, while it is still only shown: confirmed since (`led`),
+   * it leads, and that exception no longer holds —, or row B drew the whole of it as it was painted (`painted`,
+   * rowBDrew). Not even then over one a stale refusal read again whose whole text row B could not hold: no editor of
+   * that scope writes over it from here, not one opened on it after Tab, Esc or in another session, until row B has
+   * drawn it whole. Refused, it is read whole, and written over, on the page (staleWords, ledWords); one row B holds
+   * whole but has not drawn yet — a hint stood in its place — is drawn there now, with the word that saving again
+   * writes over it. What was typed stays (D112).
    */
   function directionRefusal(e) {
     if (e?.kind !== 'direction' || !e.seen) return null;
+    const scope = dirScope(e);
     const same = (r) => !!r && r.rev === e.seen.rev && r.text === e.seen.text;
-    if (same(rereadUnshown.get(dirScope(e)))) return staleWords(e.seen);
-    return same(e.openedOn) || headWhole(e.seen) ? null : staleWords(e.seen);
+    const led = same(e.openedOn) && e.openedOn.shown === true && e.seen.shown !== true;
+    const words = () => ({ text: led ? ledWords(e.seen, { cols: widthNow() }) : staleWords(e.seen, { cols: widthNow() }) });
+    if (same(rereadUnshown.get(scope))) return words();
+    if (same(e.openedOn) && !led) return null;
+    if (!Number.isSafeInteger(e.seen.rev) || e.seen.rev < 1) return null;
+    if (same(painted.get(scope))) return null;
+    return rowBHolds(e.seen, widthNow()) ? { text: t('ck.dir.look'), beside: true } : words();
+  }
+  /** A direction's save refused here, said as directionRefusal says it. */
+  const sayRefused = (r) => setHint(r.text, { beside: r.beside === true });
+  /**
+   * The direction a direction's editor names, read again (`read`, as directionTarget reads it): row B shows it and the
+   * next save names it. Whose whole text row B cannot hold is one no editor of the scope writes over from here
+   * (rereadUnshown). A save asked for meanwhile named what was read before: its code goes, and the person asks again
+   * once row B and the notice show what it would write over.
+   */
+  function seeAgain(e, read) {
+    const was = e.seen;
+    e.seen = seenOf(read);
+    if (e.seen.rev < 1 || rowBHolds(e.seen, widthNow())) rereadUnshown.delete(dirScope(e));
+    else rereadUnshown.set(dirScope(e), { rev: e.seen.rev, text: e.seen.text });
+    if ((was.rev !== e.seen.rev || was.text !== e.seen.text) && keys.confirm?.id === 'edit.send') keys = { ...keys, confirm: null };
+  }
+  /**
+   * Before a save over a revision only shown goes — from an empty editor opened on it (directionRefusal) —, the directions
+   * read again: the cockpit hears nothing of a confirmation on the page. Still only shown, the same revision and text, it
+   * goes. Confirmed meanwhile — it leads now —, changed or gone, it is refused here as the others are: row B shows what
+   * it is now, and the words point to the page (D112). Throws the refusal (`local`: its words).
+   */
+  async function stillShown(e) {
+    const d = await port.directions();
+    if (pilotOn && !stopped) directionsSeen = d ?? null;
+    const read = directionTarget(d, e.sid, e.scope, { partition: rowById.get(e.sid)?.partition ?? null });
+    const was = e.seen;
+    const same = read && read.rev === was.rev && read.text === was.text;
+    if (same && read.shown) return;
+    if (!read) throw Object.assign(new Error('gone'), { local: t('ck.dir.gone') });
+    seeAgain(e, read);
+    throw Object.assign(new Error('changed'), { local: same ? ledWords(e.seen, { cols: widthNow() }) : staleWords(e.seen, { cols: widthNow() }) });
   }
   /** The north star editor of the session an editor was for, from its draft: what was typed stays as its own draft. */
   function toNorthStar(e) {
@@ -796,8 +850,9 @@ export async function runCockpit(opts = {}) {
    * disk, confirmed by nobody): that text leads only once a person confirms it with the whole of it on screen, on the
    * page, and a save from here is what the person typed (D112).
    * It keeps the direction it was made from (`seen`: revision, text, who wrote it, whether it is only shown), which row B
-   * shows and a save names, and the revision it was opened on (`openedOn`): that one where it starts from it, else the
-   * one its draft's editor was opened on (directionRefusal). Nothing is sent.
+   * shows and a save names, and the revision it was opened on (`openedOn`: its revision, its text, and whether it was
+   * only shown then): that one where it starts from it, else the one its draft's editor was opened on (directionRefusal).
+   * Nothing is sent.
    */
   function switchScope() {
     const e = editor;
@@ -814,7 +869,7 @@ export async function runCockpit(opts = {}) {
     const onIt = !draft || (!target.shown && draft.text === target.text);
     const ed = createEditor({ prompt: promptOf('direction', null, { scope, name: target.name }), text, history: history.get('direction') ?? [], review: { name: 's', ctrl: true } });
     editor = { kind: 'direction', scope, partition: target.partition, project: target.project, name: target.name, seen: seenOf(target),
-      openedOn: onIt ? { rev: target.rev, text: target.text } : draft.openedOn ?? null, sid: e.sid, dk, when: null, ed, opened: ed.text(), resolve: e.resolve };
+      openedOn: onIt ? { rev: target.rev, text: target.text, shown: target.shown } : draft.openedOn ?? null, sid: e.sid, dk, when: null, ed, opened: ed.text(), resolve: e.resolve };
   }
   function sendEditor() {
     const e = editor;
@@ -837,10 +892,12 @@ export async function runCockpit(opts = {}) {
       // revision whose whole text the person never had in front of them here (directionRefusal): no code, and none sent.
       if (!text.trim()) { setHint(t('key.hint.empty')); return; }
       const refused = directionRefusal(e);
-      if (refused) { setHint(refused); return; }
+      if (refused) { sayRefused(refused); return; }
       if (directionsSaving.has(e.dk)) { setHint(t('ck.dir.saving')); return; }
       directionsSaving.add(e.dk);
-      p = port.act.direction({ partition: e.partition, scope: e.scope, ...(e.project ? { project: e.project } : {}), text, rev: e.seen.rev });
+      const body = { partition: e.partition, scope: e.scope, ...(e.project ? { project: e.project } : {}), text, rev: e.seen.rev };
+      // Over a revision only shown, the empty editor's word holds only while it still is: read again just before it goes.
+      p = e.seen.shown === true ? stillShown(e).then(() => port.act.direction(body)) : port.act.direction(body);
       sent = t('ck.sent.direction', { scope: scopeWord(e.scope, e.name) });
     } else return;
     const sentDone = () => { if (e.kind === 'direction') directionsSaving.delete(e.dk); };
@@ -859,6 +916,8 @@ export async function runCockpit(opts = {}) {
       redraw();
     }, (err) => {
       sentDone();
+      // Refused here, before it went (stillShown): said as the cockpit's other refusals of a direction are.
+      if (typeof err?.local === 'string') { setHint(err.local); redraw(); return; }
       setHint(t('ck.failed', { why: refusalOf(err, String, rowById.get(e.sid) ?? null) }));
       // Changed elsewhere since it was read: the directions are read again, and what it is now — its revision, its text,
       // who wrote it — is what row B shows and the next save names, together; the notice says so. What was typed stays.
@@ -867,14 +926,8 @@ export async function runCockpit(opts = {}) {
         readDirections(() => {
           const read = targetOf(e.sid, e.scope);
           if (!read) return;
-          const was = e.seen;
-          e.seen = seenOf(read);
-          if (headWhole(e.seen)) rereadUnshown.delete(dirScope(e));
-          else rereadUnshown.set(dirScope(e), { rev: e.seen.rev, text: e.seen.text });
-          // A save asked for meanwhile named what was read before: its code goes, and the person asks again once row B
-          // and the notice show what it would write over.
-          if ((was.rev !== e.seen.rev || was.text !== e.seen.text) && keys.confirm?.id === 'edit.send') keys = { ...keys, confirm: null };
-          setHint(staleWords(e.seen));
+          seeAgain(e, read);
+          setHint(staleWords(e.seen, { cols: widthNow() }));
         });
       }
       redraw();
@@ -1070,11 +1123,14 @@ export async function runCockpit(opts = {}) {
   }
   function model(at, cols) {
     const line = lineNow(at, cols);
-    const busyHint = editor && hint && hint.until > at ? [['yellow', hint.text]] : null;
+    // A hint stands in row B's place while an editor is open; one said beside a direction's revision follows it instead.
+    const hinted = !!editor && !!hint && hint.until > at;
+    const busyHint = hinted && !hint.beside ? [['yellow', hint.text]] : null;
     // The north star says Tab moves it through the scopes only where the directions read list its session's account.
     const scopes = editor?.kind === 'northStar' && pilotOn && targetOf(editor.sid, 'all') !== null;
     const deliver = editor && EDITORS[editor.kind]?.send ? busyHint ?? deliverOf(editor.kind, editor.when, entryOf(editor.sid),
-      { session: editor.sid ? rowById.get(editor.sid) ?? null : null, now: at, scope: editor.scope ?? null, name: editor.name ?? null, scopes, seen: editor.seen ?? null }) : busyHint;
+      { session: editor.sid ? rowById.get(editor.sid) ?? null : null, now: at, scope: editor.scope ?? null, name: editor.name ?? null, scopes, seen: editor.seen ?? null,
+        note: hinted && hint.beside ? hint.text : null }) : busyHint;
     return {
       fleet, focus, approvals, live: followed.get(focus)?.live ?? null, queued: Number(rowById.get(focus)?.directivesPending) || 0,
       compaction: rowById.get(focus)?.context?.compaction ?? null,
@@ -1093,11 +1149,32 @@ export async function runCockpit(opts = {}) {
     if (m.line?.kind === 'editor' && rows >= FOOTER_HINT_ROWS && out.length >= 2) out.splice(out.length - 2, 2, out.at(-1), out.at(-2));
     return { rows: out, line: m.line };
   }
+  /**
+   * What row B drew for a direction's editor as the footer is painted (`rows`, as footerNow gives them): the revision
+   * whose whole text it drew (rowBDrew), kept by the editor's scope, or none for that scope where it drew less; and a
+   * stale refusal's re-read it drew whole is no longer one it could not hold (rereadUnshown). Only a paint where row B is
+   * that editor's row counts: one with a hint or the confirm line in its place, an overlay, a footer of one row
+   * (footer: false) or a window too short for row B draws nothing of it, and leaves what was drawn before as it was.
+   */
+  function notePainted(rows, line, at) {
+    hintPainted = !!hint && hint.until > at;
+    const e = editor;
+    if (e?.kind !== 'direction' || !e.seen || overlay || !footerOn || line?.kind !== 'editor') return;
+    if (hintPainted && !hint.beside) return;
+    const b = approvals.length ? 1 : 0;
+    if (b >= Math.min(4, screen.size().rows - 2)) return;
+    const scope = dirScope(e);
+    if (!rowBDrew(rows[b], e.seen)) { painted.delete(scope); return; }
+    painted.set(scope, { rev: e.seen.rev, text: e.seen.text });
+    const r = rereadUnshown.get(scope);
+    if (r && r.rev === e.seen.rev && r.text === e.seen.text) rereadUnshown.delete(scope);
+  }
   function redraw() {
     if (stopped || !screen) return;
     const at = now();
     if (overlay) drawOverlay();
     const { rows, line } = footerNow(at);
+    notePainted(rows, line, at);
     screen.footer(rows);
     screen.caret(!overlay && line?.kind === 'editor' && Number.isFinite(line.caret) ? line.caret : null);
     const p = pending(keys, at);
@@ -1111,6 +1188,9 @@ export async function runCockpit(opts = {}) {
     if (stopped || !k) return;
     const at = Number.isFinite(k.at) ? k.at : now();
     const k2 = Number.isFinite(k.at) ? k : { ...k, at };
+    // What the screen shows at a key is what it shows at that moment: a hint gone by then is gone from it — the timer
+    // that takes it away (soon) has painted that, or would have —, so it is painted again before the key is taken.
+    if (hintPainted && !(hint && hint.until > at)) redraw();
     active(at);
     if (editor?.kind === 'ticket') { ticketKey(k2); redraw(); return; }
     if (menu) { copyKey(k2); redraw(); return; }
@@ -1160,7 +1240,7 @@ export async function runCockpit(opts = {}) {
         if (out.id === 'edit.send' && editor?.kind === 'direction' && directionsSaving.has(editor.dk)) return refuse(t('ck.dir.saving'));
         // Nor one over a revision whose whole text the person never had in front of them here: refused here, before any code.
         const unshown = out.id === 'edit.send' ? directionRefusal(editor) : null;
-        if (unshown) return refuse(unshown);
+        if (unshown) { keys = { ...keys, confirm: null }; return sayRefused(unshown); }
         if (MINTS.has(out.id) && !can().tickets) return refuse(t('ck.cant.tickets'));
         if ((out.id === 'seen' || out.id === 'page' || out.id === 'session.stop') && !focus) return refuse(t('ck.noFocus'));
         // X where no stop can reach (D85): why, in the page's words, and no confirm line.

@@ -391,6 +391,38 @@ test('page and cockpit: a journal changed from outside while the tower ran, and 
   setLang('ko');
 });
 
+test('page and cockpit: a broken journal\'s alarm names its account as every surface does — its name, else its kind\'s word, with its folder where two read the same (D46) —, never by the id no other words show; an account the health does not list, by its id', async () => {
+  const { alarmWords } = await pageAlarms();
+  const { alarmText } = await import('../../src/cli/cockpit/app.js');
+  const { setLang, t } = await import('../../web/js/i18n.js');
+  const parts = [
+    { id: '11bd10af', name: '회사 계정', kind: 'work', root: '/home/u/.claude-work' },
+    { id: '22cd20bf', name: null, kind: 'personal', root: '/home/u/.claude' },
+    { id: '33de30cf', name: null, kind: 'work', root: '/home/u/.claude-a' },
+    { id: '44ef40df', name: null, kind: 'work', root: '/home/u/.claude-b' },
+  ];
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const said = (partition, why = 'hash', file = null) => ({ what: 'journal_chain', partition, line: 3, why, file });
+    const cases = [
+      [said('11bd10af'), '회사 계정'],
+      [said('22cd20bf', 'unreadable'), t('ap.part.personal')],
+      [said('33de30cf', 'outside'), t('ap.part.folder', { name: t('ap.part.work'), folder: '.claude-a' })],
+      [said('44ef40df', 'missing', 'journal-7.jsonl'), t('ap.part.folder', { name: t('ap.part.work'), folder: '.claude-b' })],
+    ];
+    for (const [a, name] of cases) {
+      const words = alarmWords(a, parts);
+      assert.ok(words.includes(name), `${lang}: ${words}`);
+      assert.ok(!words.includes(a.partition), `${lang}: no id in ${words}`);
+      assert.equal(alarmText(a, parts), words, `${lang} ${a.why}: the cockpit says what the page says`);
+    }
+    // Not listed (the health not read yet, or another tower's): by its id, as before.
+    assert.ok(alarmWords(said('55aa50ef'), parts).includes('55aa50ef'));
+    assert.equal(alarmText(said('55aa50ef'), parts), alarmWords(said('55aa50ef'), parts));
+  }
+  setLang('ko');
+});
+
 test('page: an account whose journal holds lines the tower did not write says so in its popover row — why it is at AP 0, and its journal — in both languages', async () => {
   await pageAlarms();
   const { whyKey, journalKey } = await import('../../web/js/pilot.js');
