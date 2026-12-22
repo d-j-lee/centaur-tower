@@ -92,8 +92,8 @@ const rowsOf = (ctx) => ctx.index?.overview?.().sessions ?? [];
 /**
  * An account and its directions as the routes answer them: the whole account's (null where it has none), its projects —
  * one per folder its rows started in, then those the desk holds a direction for with no session left (projectsOf), each
- * with its direction or null — and what a restart can say of its directions read from disk (null where nothing was).
- * The writes look a project's key up in the same list.
+ * with its direction or null — and what a restart can say of its directions read from disk (null where none was read and
+ * none recorded is missing). The writes look a project's key up in the same list.
  */
 function partitionView(ctx, part, rows) {
   const { desk } = ctx.pilot;

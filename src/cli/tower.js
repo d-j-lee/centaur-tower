@@ -452,8 +452,8 @@ export async function runTower(opts = {}) {
       tower?.broadcast?.('pilot', { ids: [b.partition] });
     };
     const tellLate = (config) => { if (late.length > 0 && standing(config)) for (const b of late.splice(0)) raiseBreak(b); };
-    // A last journal line cut short that a check cut off — a write that stopped part-way, no decision in it — is said in
-    // the console, once, with what health says of it (the file, its bytes and their hash): no alarm, for it is no break.
+    // A last journal line cut short that a check cut off — taken as a write that stopped part-way — is said in the
+    // console, once, with what health says of it (the file, its bytes and their hash): no alarm, for it is no break.
     // A check runs only while the autopilot stands, so this is said only then.
     const cutSaid = (c) => log(`[centaur] the decision journal of account ${c.partition} ended in a line cut short — a write that stopped part-way (a full disk, a crash) — and was cut back to its last whole line: ${c.file}, ${c.bytes} bytes cut off, sha256 ${c.sha256}. The piece held no decision; the chain goes on from the line before it`);
     const opened = openPilot({ state, roots, onBroken: (b) => { if (standing(policyOf(state))) raiseBreak(b); else late.push(b); }, onCut: cutSaid });

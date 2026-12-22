@@ -49,7 +49,7 @@ test('passOn: a routed request the server can no longer answer is let go, not th
   assert.match(failed ?? '', /net::ERR_FAILED|aborted/i, 'the page sees the request let go');
 });
 
-/** A server whose first request to /x has its connection reset, as a tower closing an idle kept-alive connection does to a request that arrives on it; /page is a page. */
+/** A server that resets the connection of the first request to /x, a new connection (a kept-alive one closed for idling resets a request the same way); /page is a page. */
 async function resetsFirst(t) {
   const hits = { x: 0 };
   const server = http.createServer((req, res) => {
@@ -72,7 +72,7 @@ async function resetsFirst(t) {
   return { base: `http://127.0.0.1:${server.address().port}`, page, hits, answered };
 }
 
-test('passOn: a GET whose connection the server resets is asked once more, as Chromium asks again on a new connection — not let go as a failure of the tower', { timeout: 60_000 }, async (t) => {
+test('passOn: a GET the server resets once, on a new connection, is asked once more and answered: the page does not see the reset', { timeout: 60_000 }, async (t) => {
   const { base, page, hits, answered } = await resetsFirst(t);
   const res = await page.goto(`${base}/x`, { timeout: 10_000 });
   assert.equal(await res.text(), 'ok');

@@ -618,7 +618,7 @@ test('directions: one read from disk at start is shown, not in effect; confirmin
     directions: { all: { text: TEXT, rev: 4, source: 'typed', at: 1, by: 'page' }, projects: {} } }) });
   const shown = (await b.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0];
   assert.deepEqual([shown.all.rev, shown.all.confirmed, shown.all.fromDisk], [4, false, true]);
-  assert.deepEqual(shown.restart, { all: { rev: 4 }, projects: 0, matches: false, chain: false, changed: [{ scope: 'all', key: null, name: null, lines: null }] }, 'no line in the journal ever confirmed it');
+  assert.deepEqual(shown.restart, { all: { rev: 4 }, projects: 0, matches: false, chain: false, changed: [{ scope: 'all', key: null, name: null, lines: null }], gone: [] }, 'no line in the journal ever confirmed it');
   const confirm = (body) => b.call('page', 'POST', '/api/autopilot/direction/confirm', { partition: b.partition, scope: 'all', rev: 4, shownLength: TEXT.length, ...body });
   assert.deepEqual(code(await confirm({ shownLength: 3 })), [409, 'direction_not_shown']);
   assert.deepEqual(code(await confirm({ shownLength: 'all' })), [409, 'direction_not_shown']);
@@ -633,7 +633,7 @@ test('directions: one read from disk at start is shown, not in effect; confirmin
   // The next run reads the direction on disk as the one this line confirmed.
   const next = await boot(t, { home: b.state.home, root: b.root });
   const again = (await next.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0];
-  assert.deepEqual([again.all.text, again.all.fromDisk, again.restart], [TEXT, true, { all: { rev: 4 }, projects: 0, matches: true, chain: false, changed: [] }]);
+  assert.deepEqual([again.all.text, again.all.fromDisk, again.restart], [TEXT, true, { all: { rev: 4 }, projects: 0, matches: true, chain: false, changed: [], gone: [] }]);
 });
 
 test('directions: a direction read from disk and not confirmed, saved again as it is — the disk\'s text laundered into a person\'s — is 409 confirm_first, in the page\'s words: no line, no event, nothing changed, the next restart still finds no record; another text saves; refused after unknown_partition and stale', async (t) => {
@@ -811,7 +811,7 @@ test('directions: a project whose direction was read from disk and no session is
   assert.deepEqual([line.actor.label, line.choice.action, line.trigger.ref, line.impact.reversible], ['WT pane 2', 'confirm_direction', `project:${GONE}`, true]);
   assert.deepEqual(line.choice.params, directionParams({ scope: 'project', key: GONE, rev: 2, text: TEXT }));
   const next = await boot(t, { home: b.state.home, root: b.root });
-  assert.deepEqual(next.pilot.desk.restart(next.partition), { all: null, projects: 1, matches: true, chain: false, changed: [] });
+  assert.deepEqual(next.pilot.desk.restart(next.partition), { all: null, projects: 1, matches: true, chain: false, changed: [], gone: [] });
 });
 
 test('directions: the whole account\'s direction names no project — a body\'s project beside scope all is not read, and its line\'s params carry key null', async (t) => {

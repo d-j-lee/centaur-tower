@@ -13,6 +13,7 @@
 import { pathKey } from '../partition.js';
 import { textParam } from './record.js';
 import { sha256 } from '../redact.js';
+import { baseName } from '../text.js';
 
 /** What a direction is for: the whole account, or one project in it. The session's is the north star's. */
 export const DIRECTION_SCOPES = Object.freeze(['all', 'project']);
@@ -196,18 +197,21 @@ export function directionRecord(line) {
  * the last person's direction line of a scope (and a project's key) among `lines`, oldest first (directionRecord). Each
  * direction on disk — the whole account's first, then the projects' in the order of their keys — matches its record
  * where the record's text hash is that of the text on disk; otherwise it is in `changed`, with how many lines changed
- * (at least 1: the text is what is compared, not the revision), or none where no line recorded it. With the chain
- * broken no line is a record: every direction is in `changed` with none. Nothing on disk is no banner: null.
+ * (at least 1: the text is what is compared, not the revision), or none where no line recorded it. A record with no
+ * direction on disk is in `gone`, in the same order, with the revision it recorded and a project's name from its folder:
+ * no person can take a direction away, so it was changed outside the tower or a write of it was lost. With the chain
+ * broken no line is a record: every direction is in `changed` with none, and nothing is in `gone`. Nothing on disk and
+ * nothing gone is no banner: null.
  * @param {{disk:{all:DiskDir|null, projects:Record<string, DiskProjectDir>}|null, lines:object[], broken?:boolean}} o
  *   broken counts only when `true`
  * @returns {null|{all:{rev:number}|null, projects:number, matches:boolean, chain:boolean,
- *   changed:{scope:string, key:string|null, name:string|null, lines:number|null}[]}}
+ *   changed:{scope:string, key:string|null, name:string|null, lines:number|null}[],
+ *   gone:{scope:string, key:string|null, name:string|null, rev:number}[]}} matches: nothing changed and nothing gone
  */
 export function restartFacts({ disk, lines, broken = false }) {
   const all = isObject(disk?.all) && typeof disk.all.text === 'string' ? disk.all : null;
   const projects = isObject(disk?.projects) ? disk.projects : {};
   const keys = Object.keys(projects).filter((k) => Object.hasOwn(projects, k) && isObject(projects[k]) && typeof projects[k].text === 'string').sort();
-  if (all === null && keys.length === 0) return null;
   const chain = broken === true;
   const records = new Map();                                     // `${scope}\n${key}` → the last params of that scope
   if (!chain) {
@@ -218,12 +222,18 @@ export function restartFacts({ disk, lines, broken = false }) {
   }
   const changed = [];
   const compare = (scope, key, dir, name) => {
-    const rec = records.get(`${scope}\n${key ?? ''}`);
+    const id = `${scope}\n${key ?? ''}`;
+    const rec = records.get(id);
+    records.delete(id);
     if (rec === undefined) { changed.push({ scope, key, name, lines: null }); return; }
     if (rec.text.sha === sha256(dir.text).slice(0, TEXT_SHA)) return;
     changed.push({ scope, key, name, lines: Math.max(1, lineChanges(rec.lines, dir.text)) });
   };
   if (all !== null) compare('all', null, all, null);
   for (const key of keys) compare('project', key, projects[key], typeof projects[key].name === 'string' ? projects[key].name : null);
-  return { all: all === null ? null : { rev: all.rev }, projects: keys.length, matches: !chain && changed.length === 0, chain, changed };
+  // The records no direction on disk took: by scope and key, the whole account's first.
+  const gone = [...records.keys()].sort().map((id) => records.get(id))
+    .map(({ scope, key, rev }) => ({ scope, key, name: scope === 'project' ? baseName(key) || null : null, rev }));
+  if (all === null && keys.length === 0 && gone.length === 0) return null;
+  return { all: all === null ? null : { rev: all.rev }, projects: keys.length, matches: !chain && changed.length === 0 && gone.length === 0, chain, changed, gone };
 }
