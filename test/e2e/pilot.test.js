@@ -2008,6 +2008,58 @@ test('after a refusal as changed meanwhile, [저장] also waits until the text r
   assert.deepEqual(seen.problems.filter((p) => !/status of 409/.test(p)), []);
 });
 
+test('the wait for a text read again with a refusal as changed meanwhile is its scope\'s, not the editor\'s: [취소] and [고치기], once and again, open the editor over that revision still waiting — a press saves nothing —; once the text has been on screen from its start to its end, it waits 0.8 s and saves over that revision', { timeout: 60_000 }, async (t) => {
+  const { root, home, id } = folders();
+  const app = await towerAt(t, { root, home });
+  const { page, seen } = await open(t, app, { ready: '.ap-dir-line' });
+  const saves = asksToSave(page);
+  await streamOf(app);
+  const drawnText = (text) => page.waitForFunction((x) => document.querySelector('.ap-dir-scope[data-scope="all"] .ap-dir-text')?.textContent === x, text);
+  const elsewhere = async (text, rev) => assert.equal((await putDirection(app, { partition: id, scope: 'all', text, rev })).status, 200);
+  const field = page.locator('.ap-dir-edit textarea');
+  await elsewhere('짧은 첫 방향.', 0);
+  await page.locator('.ap-dir-line').click();
+  await drawnText('짧은 첫 방향.');
+  await page.locator('.ap-dir-scope[data-scope="all"] .ap-dir-act').click();
+  await field.fill('A의 짧은 새 방향.');
+  const longer = LONG.replace(/규칙/g, '새 규칙');
+  await elsewhere(longer, 1);
+  await saveReady(page);
+  let answer = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/autopilot/direction' && r.request().method() === 'PUT');
+  await page.locator('.ap-dir-save').click();
+  assert.equal((await answer).status(), 409);
+  await page.locator('.ap-dir-edit .form-error').waitFor();
+  await drawnText(longer);
+  // Closed with [취소] and opened again with [고치기], twice: the field holds the text read again, and the person's own words go back in.
+  for (const round of [1, 2]) {
+    await page.locator('.ap-dir-edit .btn', { hasText: '취소' }).click();
+    await page.locator('.ap-dir-scope[data-scope="all"] .ap-dir-act').click();
+    assert.equal(await field.inputValue(), longer, `opened again (${round}), the field holds the text read again`);
+    await field.fill('A의 짧은 새 방향.');
+    await field.scrollIntoViewIfNeeded();
+    const shown = await page.evaluate(() => {
+      const r = document.querySelector('.ap-dir-scope[data-scope="all"] .ap-dir-text').getBoundingClientRect();
+      return (Math.min(r.bottom, document.documentElement.clientHeight) - Math.max(r.top, 0)) / r.height;
+    });
+    assert.ok(shown < 0.5, `the text read again is mostly out of the window: ${shown}`);
+    await pause(1200);
+    assert.equal(await page.locator('.ap-dir-save').getAttribute('aria-disabled'), 'true', `opened again (${round}), it still waits for the text read again`);
+    assert.equal(await page.locator('.ap-dir-save').getAttribute('title'), pilotKo['ap.dir.readAbove'], 'and says so');
+    await page.locator('.ap-dir-save').click({ force: true });
+    await pause(400);
+    assert.equal(saves.length, 1, `opened again (${round}), a press saved nothing`);
+    assert.equal(app.pilot.desk.directions(id).all.text, longer);
+  }
+  assert.equal(await scrollThrough(page), true, 'scrolled to the text\'s end');
+  assert.equal(await page.locator('.ap-dir-save').getAttribute('aria-disabled'), 'true', 'it waits 0.8 s from when the whole text has been on screen');
+  await saveReady(page);
+  answer = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/autopilot/direction' && r.request().method() === 'PUT');
+  await page.locator('.ap-dir-save').click();
+  assert.equal((await answer).status(), 200);
+  assert.deepEqual([saves.length, saves.at(-1).rev, app.pilot.desk.directions(id).all.text], [2, 2, 'A의 짧은 새 방향.']);
+  assert.deepEqual(seen.problems.filter((p) => !/status of 409/.test(p)), []);
+});
+
 test('what was on screen of a text counts across a resize only while the text is laid out as it was: the end of a text seen at 420 px and its top seen at 1366 px — the two together its whole height, its middle lines never on screen at either width — leave 방향 다시 켜기 waiting; scrolled through at the new width, it lets the direction lead', { timeout: 90_000 }, async (t) => {
   const short = Array.from({ length: 60 }, (_, i) => `줄${String(i).padStart(2, '0')} 짧은 규칙`);
   const text = `${short.join('\n')}\n${'가나다라마바사 아자차카타파하 '.repeat(190).trim()}`;
@@ -2046,6 +2098,104 @@ test('what was on screen of a text counts across a resize only while the text is
   assert.equal(await confirmState(page), 'waits', 'the short lines between the two were on screen at neither width');
   assert.equal(await scrollThrough(page), true, 'scrolled to the text\'s end at 1366 px');
   await confirmReady(page);
+  const answer = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/autopilot/direction/confirm');
+  await page.locator('.ap-dir-scope[data-scope="all"] .ap-dir-confirm').click();
+  assert.equal((await answer).status(), 200);
+  assert.equal(app.pilot.desk.directions(id).all.confirmed, true);
+  assert.deepEqual(seen.problems, []);
+});
+
+/** Opens a modal sheet over the page: the key sheet (`?`) or the connections sheet (the head's 연결). */
+async function openSheet(page, sheet) {
+  if (sheet === 'keys') await page.keyboard.press('?');
+  else await page.locator('.top-clients').click();
+  await page.waitForSelector('.sheet-backdrop [aria-modal="true"]');
+}
+
+for (const sheet of ['keys', 'clients']) {
+  test(`a modal sheet over the page — the ${sheet === 'keys' ? 'key sheet' : 'connections sheet'} — hides it: a direction's text scrolled through behind it, by the wheel over its backdrop, has not been on screen; closed, 방향 다시 켜기 still waits and a press decides nothing, and scrolled through with no sheet, it waits 0.8 s and lets the direction lead`, { timeout: 60_000 }, async (t) => {
+    const { app, id } = await restarted(t, LONG);
+    const { page, seen } = await open(t, app, { ready: '.ap-restart', width: 1366, height: 768 });
+    const asked = asksToConfirm(page);
+    await page.locator('.ap-restart-review').click();
+    await page.waitForSelector('.ap-dir-hold .ap-dir-confirm');
+    // The text's top on screen before the sheet opens, a little below the window's top.
+    await page.evaluate(() => {
+      document.querySelector('.ap-dir-scope[data-scope="all"] .ap-dir-text').scrollIntoView({ block: 'start' });
+      window.scrollBy({ top: -20, behavior: 'instant' });
+    });
+    await openSheet(page, sheet);
+    // The wheel over the backdrop, beside the sheet, scrolls the page behind it down to the text's end, a step shorter
+    // than the window at a time: every part of the text goes through the window, under the sheet.
+    const where = () => page.evaluate(() => {
+      const r = document.querySelector('.ap-dir-scope[data-scope="all"] .ap-dir-text').getBoundingClientRect();
+      return { top: r.top, end: r.bottom <= document.documentElement.clientHeight };
+    });
+    const opened = await where();
+    assert.ok(opened.top >= 0, `the text's top is not above the window as the sheet opens: ${JSON.stringify(opened)}`);
+    await page.mouse.move(12, 384);
+    for (let i = 0; i < 160 && !(await where()).end; i += 1) {
+      await page.mouse.wheel(0, 120);
+      await pause(30);
+    }
+    assert.equal((await where()).end, true, 'the page behind the sheet scrolled to the text\'s end');
+    assert.equal(await page.locator('.sheet-backdrop').count(), 1, 'with the sheet open all along');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.sheet-backdrop', { state: 'detached' });
+    await pause(1200);
+    assert.equal(await confirmState(page), 'waits', 'what went by behind the sheet was not on screen');
+    await page.locator('.ap-dir-scope[data-scope="all"] .ap-dir-confirm').click({ force: true });
+    await pause(400);
+    assert.deepEqual(asked, [], 'a press decided nothing');
+    assert.equal(app.pilot.desk.directions(id).all.confirmed, false);
+    assert.equal(await scrollThrough(page), true, 'scrolled to the text\'s end with no sheet');
+    assert.equal(await confirmState(page), 'waits', 'it waits 0.8 s from when the whole text has been on screen');
+    await confirmReady(page);
+    const answer = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/autopilot/direction/confirm');
+    await page.locator('.ap-dir-scope[data-scope="all"] .ap-dir-confirm').click();
+    assert.equal((await answer).status(), 200);
+    assert.equal(app.pilot.desk.directions(id).all.confirmed, true);
+    assert.deepEqual(seen.problems, []);
+  });
+}
+
+test('a text drawn under a modal sheet is not on screen until the sheet closes: a one-line direction changed under the key sheet leaves 방향 다시 켜기 waiting while the sheet is open; closed, with nothing scrolled, it is ready 0.8 s after and lets the direction lead', { timeout: 60_000 }, async (t) => {
+  const before = '이번 주 결제 리팩터링을 끝낸다.';
+  const after = '이번 주 환불 리팩터링을 끝낸다.';
+  const { app, id } = await restarted(t, before);
+  let swap = false;      // the directions the page reads say `after` where the tower holds `before`
+  const { page, seen } = await open(t, app, { ready: '.ap-restart', before: (p) => p.route('**/api/autopilot/directions', async (route) => {
+    const res = await passOn(route);
+    if (!res) return;
+    const body = await res.json();
+    if (swap) body.partitions = body.partitions.map((x) => (x.all ? { ...x, all: { ...x.all, text: after } } : x));
+    return route.fulfill({ response: res, json: body });
+  }) });
+  await streamOf(app);
+  await page.locator('.ap-restart-review').click();
+  await confirmReady(page);
+  await openSheet(page, 'keys');
+  swap = true;
+  app.tower.broadcast('pilot', { ids: [id] });
+  await page.waitForFunction((text) => document.querySelector('.ap-dir-scope[data-scope="all"] .ap-dir-text')?.textContent === text, after);
+  await pause(1200);
+  assert.equal(await confirmState(page), 'waits', 'the new text, drawn under the sheet, has not been on screen');
+  // When it can decide, as the page itself sees it.
+  await page.evaluate(() => {
+    window.readyAt = null;
+    new MutationObserver(() => {
+      const b = document.querySelector('.ap-dir-confirm');
+      if (b && b.getAttribute('aria-disabled') === null && window.readyAt === null) window.readyAt = performance.now();
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-disabled'] });
+  });
+  const scrolled = await page.evaluate(() => window.scrollY);
+  const closedAt = await page.evaluate(() => performance.now());
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.sheet-backdrop', { state: 'detached' });
+  await confirmReady(page);
+  assert.equal(await page.evaluate(() => window.scrollY), scrolled, 'nothing scrolled');
+  const readyAt = await page.evaluate(() => window.readyAt);
+  assert.ok(readyAt - closedAt >= 790, `it can decide 0.8 s after the sheet closed: ${readyAt - closedAt}`);
   const answer = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/autopilot/direction/confirm');
   await page.locator('.ap-dir-scope[data-scope="all"] .ap-dir-confirm').click();
   assert.equal((await answer).status(), 200);
