@@ -26,8 +26,8 @@
 // size is looked at first; one grown past it between that look and the read is read whole, then let go — so it is a
 // current file that could not be read; found so while the tower runs, it is one changed outside it. A last line with no
 // line break after it that does not read, shaped like one line the tower began writing (its opening at its start, no
-// NUL, no more than LINE_MAX, its object not closed), is a write that stopped part-way (a full disk, a crash): it holds
-// no decision, and the check cuts it off before it walks the chain, told with its length and hash (cutTorn). Any other
+// NUL, no more than LINE_MAX, its object not closed), is taken as a write that stopped part-way (a full disk, a crash):
+// the check cuts it off before it walks the chain, told with its length and hash (cutTorn). Any other
 // last line that does not read, and a line that does not read with lines after it, is a break. A line of the tower's
 // that fails part-way is cut back off the file there and then, where the file still ends in what it wrote; where it
 // ends in what another writer put there, the file was changed outside the tower (below). A check, a look or a read that
