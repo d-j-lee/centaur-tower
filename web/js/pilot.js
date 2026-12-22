@@ -23,16 +23,17 @@
 //
 // After a restart a direction read from disk is shown only (D112): under its whole text the card says so, with
 // [방향 다시 켜기], which keeps the rule every confirmation on the page keeps (approvals.js useSettle, D19, D41) from when
-// every part of the text has been on screen (useSeenWhole: in the window, or the part of it a pinch zoomed in on), and
-// sends the length of the text it was given (confirmBody); [고치기] on it opens an empty editor, for a text of the
-// person's own, with a line that says why it is empty. A save after a refusal as stale waits, in the same way, for the
-// text read again with it to have been on screen whole. Until every such direction is confirmed, the
-// restart banner (RestartBanner, restartWords) says, for each account, which directions came back shown only and whether
-// they match the journal's last confirmed record; its [보고 고치기] opens the account's card. A scope's name and what is
-// said of it are picked by explicit maps, RESTART_SCOPE and RESTART_SAID. Two accounts that would be named the same are
-// told apart by their folders (partLabel). The names an account or a project goes by are drawn with the marks of their
-// hidden characters (marked), as every person's or session's words on the page are. The project's direction a session
-// inherits (inheritOf) is drawn on its deck (web/js/deck.js).
+// every part of the text has been on screen (useSeenWhole: in the window, or the part of it a pinch zoomed in on, and
+// never while a modal sheet or a drawer is over the page), and sends the length of the text it was given (confirmBody);
+// [고치기] on it opens an empty editor, for a text of the person's own, with a line that says why it is empty. A save
+// after a refusal as stale waits, in the same way, for the text read again with it to have been on screen whole — and
+// so does one from an editor opened over that revision again, after [취소] or however the first closed (rereadAt). Until
+// every such direction is confirmed, the restart banner (RestartBanner, restartWords) says, for each account, which
+// directions came back shown only and whether they match the journal's last confirmed record; its [보고 고치기] opens the
+// account's card. A scope's name and what is said of it are picked by explicit maps, RESTART_SCOPE and RESTART_SAID.
+// Two accounts that would be named the same are told apart by their folders (partLabel). The names an account or a
+// project goes by are drawn with the marks of their hidden characters (marked), as every person's or session's words on
+// the page are. The project's direction a session inherits (inheritOf) is drawn on its deck (web/js/deck.js).
 import { html, cx, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t } from './i18n.js';
 import { clock, count, explain, legibleText, marked } from './format.js';
@@ -582,6 +583,16 @@ function PlanSkeleton({ plan, rows }) {
 const placeOnPage = (el) => { const r = el.getBoundingClientRect(); return [r.left + window.scrollX, r.top + window.scrollY]; };
 
 /**
+ * The revision each scope took from a refusal as stale — that of the direction read again with it —, by its account and
+ * scope (a project's scope names its key), for as long as the page lives (memory only): an editor opened over that
+ * revision again — after [취소], or however the one the refusal was said in closed — waits as that one did, until the
+ * text has been on screen whole (DirectionEditor). Kept by the scope, not by the editor, so that closing it drops
+ * nothing; another revision drawn is another text, which an editor opened on it does not wait for.
+ * @type {Map<string, number>}
+ */
+const rereadAt = new Map();
+
+/**
  * The editor of one scope's direction: its text — the scope's own draft, kept by account, scope and project while the
  * briefing is away or the project is off the list (useDraft), and never another scope's —, the count of characters,
  * about how many tokens the text is per decision, and [저장], off while the text is blank: no blank direction is ever
@@ -598,7 +609,9 @@ const placeOnPage = (el) => { const r = el.getBoundingClientRect(); return [r.le
  * takes it, `rev`; `reread`). A direction written elsewhere later, drawn and on screen however long, is not taken
  * without a word: the next save is refused as stale again, which says so. And a save over a revision read again waits,
  * as [방향 다시 켜기] does, until every part of the text drawn above it has been on screen (useSeenWhole), and SETTLE_MS
- * from then, saying so in its description: no save goes over a text the person never had on screen.
+ * from then, saying so in its description: no save goes over a text the person never had on screen. The revision read
+ * again is the scope's to wait for, not this editor's (rereadAt): opened over it again — after [취소], or however this
+ * one closed —, the editor waits for that text as this one did, with what was on screen of it kept.
  */
 function DirectionEditor({ partId, s, rev, reread, named, offline, typing, onChanged, onClose, onStale }) {
   const field = useRef(null);
@@ -612,8 +625,11 @@ function DirectionEditor({ partId, s, rev, reread, named, offline, typing, onCha
   // Another text or revision drawn above it starts the wait again, as it is drawn: before the page is painted or a press is heard.
   const drawn = `${s.dir?.rev ?? 0}\n${s.dir?.text ?? ''}`;
   useLayoutEffect(() => { settle.hold(); }, [drawn]);
-  // Over a revision read again, the text above it seen whole first; the wait starts from then.
-  const whole = useSeenWhole(() => field.current?.closest('.ap-dir-scope')?.querySelector('.ap-dir-text') ?? null, `${partId}/${s.id}`, reread ? drawn : null);
+  // Over a revision read again — taken in this editor, or in one before it on the scope (rereadAt) —, the text above it
+  // seen whole first; the wait starts from then.
+  const at = `${partId}/${s.id}`;
+  const readAgain = reread || (rereadAt.has(at) && rereadAt.get(at) === (s.dir?.rev ?? 0));
+  const whole = useSeenWhole(() => field.current?.closest('.ap-dir-scope')?.querySelector('.ap-dir-text') ?? null, at, readAgain ? drawn : null);
   useLayoutEffect(() => { if (whole) settle.hold(); }, [whole]);
   // Opened by a press: the cursor goes in the field with the render that draws it.
   useLayoutEffect(() => { if (typing.current) { typing.current = false; field.current?.focus(); } }, []);
@@ -697,16 +713,24 @@ export function inView(box, view, clips = [], band = null) {
 }
 
 /**
- * What of `el` is on screen now (inView), or null where the page is not shown: the view is the window's, or the part of
- * it the visual viewport shows (viewOf); around `el`, only an element whose content does scroll — its overflow clipped
- * and taller than its box — cuts it. Never the body or the root: the window is what clips the document, and a body that
- * clips sideways (overflow-x hidden, its overflow-y then computed as auto) scrolls nothing of its own, its box a window's
- * height at the document's top. The gate's band stays over the page as it scrolls (approvals.js ApprovalDock, sticky at
- * the top), and what is under it is not on screen.
+ * What is drawn over the page while it is open, the page behind it then not on screen however it scrolls meanwhile: a
+ * modal sheet — the key sheet, the connections sheet, the account sheet, a session's info sheet: each a dialog marked
+ * aria-modal over its backdrop — or a drawer — the raw-record drawer, and the rail as a drawer over the deck.
+ */
+const OVER_PAGE = '[aria-modal="true"], .sheet-backdrop, .drawer-back, .rail.is-drawer';
+
+/**
+ * What of `el` is on screen now (inView), or null where the page is not shown — hidden, or under a modal sheet or a
+ * drawer (OVER_PAGE) —: the view is the window's, or the part of it the visual viewport shows (viewOf); around `el`,
+ * only an element whose content does scroll — its overflow clipped and taller than its box — cuts it. Never the body or
+ * the root: the window is what clips the document, and a body that clips sideways (overflow-x hidden, its overflow-y
+ * then computed as auto) scrolls nothing of its own, its box a window's height at the document's top. The gate's band
+ * stays over the page as it scrolls (approvals.js ApprovalDock, sticky at the top), and what is under it is not on
+ * screen.
  * @param {Element} el @returns {[number, number, number]|null}
  */
 function onScreen(el) {
-  if (document.visibilityState !== 'visible') return null;
+  if (document.visibilityState !== 'visible' || document.querySelector(OVER_PAGE)) return null;
   const root = document.documentElement;
   const clips = [];
   for (let p = el.parentElement; p && p !== document.body && p !== root; p = p.parentElement) {
@@ -765,14 +789,15 @@ const CROSSINGS = [0, 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99, 1];
 const covered = new Map();
 
 /**
- * Whether every part of a text has been on screen since it was drawn as it is (`key`, its revision and words): the parts
- * of it on screen at each moment — looked at as it is drawn, as the page or any element in it scrolls, as the window is
- * resized, as a pinch zooms or pans the visual viewport, as the page is shown again and as the text crosses the window's
- * edges — put together cover its whole height, to the pixel. No part counts while the page is hidden or the part is
- * scrolled away (onScreen); a text short enough to be on screen whole as it is drawn is covered at once. What was
- * covered is kept as parts of the text's height, by `id` (`covered`), so a resize that leaves the text laid out as it
- * was keeps it for the same text, and one that wraps its lines elsewhere starts it over (seenWith); another text starts
- * from nothing. Once whole, it stays whole. With no key there is nothing to see: true, and nothing is looked at.
+ * Whether every part of a text has been on screen since it was drawn as it is (`key`, its revision and words): the
+ * parts of it on screen at each moment — looked at as it is drawn, as the page or any element in it scrolls, as the
+ * window is resized, as a pinch zooms or pans the visual viewport, as the page is shown again and as the text crosses
+ * the window's edges, and as a modal sheet or drawer over the page goes — put together cover its whole height, to the
+ * pixel. No part counts while the page is hidden or under a modal sheet or a drawer, or while the part is scrolled away
+ * (onScreen); a text short enough to be on screen whole as it is drawn is covered at once. What was covered is kept as
+ * parts of the text's height, by `id` (`covered`), so a resize that leaves the text laid out as it was keeps it for the
+ * same text, and one that wraps its lines elsewhere starts it over (seenWith); another text starts from nothing. Once
+ * whole, it stays whole. With no key there is nothing to see: true, and nothing is looked at.
  * @param {() => Element|null} find the text's element @param {string} id its account and scope @param {string|null} key
  * @returns {boolean}
  */
@@ -784,12 +809,27 @@ function useSeenWhole(find, id, key) {
     const kept = covered.get(id)?.key === key ? covered.get(id) : { key, spans: [], width: null, height: null, whole: false };
     covered.set(id, kept);
     let off = () => {};
+    // A sheet or drawer over the page, watched until it goes: the text it uncovers, with nothing scrolled, is looked at then.
+    let over = null;
+    const watch = () => {
+      if (over || typeof MutationObserver !== 'function') return;
+      over = new MutationObserver(() => {
+        if (document.querySelector(OVER_PAGE)) return;
+        over.disconnect();
+        over = null;
+        look();
+      });
+      over.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'aria-modal'] });
+    };
     // (Covered by another look at the same text — the hold's and a save's are one — it is whole here too.)
     const look = () => {
       if (!kept.whole) {
         const el = find();
         const part = el ? onScreen(el) : null;
-        if (!part) return;
+        if (!part) {
+          if (document.querySelector(OVER_PAGE)) watch();
+          return;
+        }
         Object.assign(kept, seenWith(kept, part, el.getBoundingClientRect().width));
         if (!kept.whole) return;
       }
@@ -810,6 +850,8 @@ function useSeenWhole(find, id, key) {
     document.addEventListener('visibilitychange', look);
     off = () => {
       io?.disconnect();
+      over?.disconnect();
+      over = null;
       document.removeEventListener('scroll', look, scroll);
       window.removeEventListener('resize', look);
       vv?.removeEventListener('scroll', look);
@@ -879,18 +921,19 @@ const runWrite = (ask) => (typeof ask === 'function' ? ask() : undefined);
 
 /**
  * An account's direction card, where the fleet briefing card stands: folded to one line (dirLine), and open the whole
- * account's direction and each project's — what it is, its revision and where it came from, its text whole, and
- * [고치기] or [쓰기], described by what it is for —, then the skeleton (PlanSkeleton). A direction read from disk and
- * not confirmed is said to be shown only. One editor at a time (DirectionEditor), above the skeleton so that nothing it
- * is drawn over moves while it is written in; while it is open the scopes' buttons are not offered, and closed by [저장]
- * or [취소] the focus goes back to the button that opened it — or to the folded line, where that button is gone. A save
+ * account's direction and each project's — what it is, its revision and where it came from, its text whole, and [고치기]
+ * or [쓰기], described by what it is for —, then the skeleton (PlanSkeleton). A direction read from disk and not
+ * confirmed is said to be shown only. One editor at a time (DirectionEditor), above the skeleton so that nothing it is
+ * drawn over moves while it is written in; while it is open the scopes' buttons are not offered, and closed by [저장] or
+ * [취소] the focus goes back to the button that opened it — or to the folded line, where that button is gone. A save
  * names the revision the person saw as the editor opened (0 where there was none), so a direction changed meanwhile
  * elsewhere is refused (409 stale), never saved over: the card then shows the direction read again, and the next press
- * names its revision — taken once, with the refusal that said so (`reread`), and pressed only once that text has been on
- * screen whole; one written elsewhere after it is refused as stale in turn. Which scope is open and whether the card is
- * are kept while the briefing is away (useDraft). A direction read from disk and not confirmed has its hold under its
- * text (DirectionHold), whose [방향 다시 켜기] is not offered while an editor is open. Names — the account's in the
- * head, a project's in its scope — are drawn with the marks of their hidden characters. Null in a snapshot.
+ * names its revision — taken once, with the refusal that said so (`reread`, and kept by the scope: rereadAt), and
+ * pressed only once that text has been on screen whole, in that editor or in one opened over it again; one written
+ * elsewhere after it is refused as stale in turn. Which scope is open and whether the card is are kept while the
+ * briefing is away (useDraft). A direction read from disk and not confirmed has its hold under its text
+ * (DirectionHold), whose [방향 다시 켜기] is not offered while an editor is open. Names — the account's in the head, a
+ * project's in its scope — are drawn with the marks of their hidden characters. Null in a snapshot.
  * @param {{part:object, plan:object|null, sessions:object[], many?:boolean, label?:string, open?:boolean, offline?:boolean,
  *   onChanged?:(ask?:() => Promise<unknown>) => Promise<unknown>, onOpened?:() => void}} props part: the account of the
  *   directions (GET /api/autopilot/directions) · plan: the overview's plan for it · sessions: the board's rows · many:
@@ -922,8 +965,13 @@ export function DirectionCard({ part, plan, sessions, many = false, label = part
   });
   // A refusal as stale comes back once the directions were read again (main.js directionsDone): the drawing it brings is
   // of the direction read again, whose revision the next save names. Taken here, once; never as the card is drawn anew.
+  // The revision taken is kept by the scope too (rereadAt): an editor opened on it again waits as this one does.
   useLayoutEffect(() => {
-    if (writing && writing.rev === null) setEditing({ ...writing, rev: scopes.find(sameScope(writing))?.dir?.rev ?? 0, reread: true });
+    if (!writing || writing.rev !== null) return;
+    const s = scopes.find(sameScope(writing));
+    const rev = s?.dir?.rev ?? 0;
+    if (s) rereadAt.set(`${part.id}/${s.id}`, rev);
+    setEditing({ ...writing, rev, reread: true });
   });
   // Found by its place among the scopes, never by a selector built from a project's key (a path holds any character).
   useLayoutEffect(() => {
