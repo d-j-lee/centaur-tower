@@ -2346,16 +2346,46 @@ test('row B and the stale notice cut a direction\'s head and its writer at a mar
   // Who wrote it is cut at 20 cells the same way.
   assert.equal(staleWords({ by: `${'a'.repeat(14)}${ESC_}`, rev: 2, text: 'x' }), t('ck.dir.stale', { by: `${'a'.repeat(14)}…`, rev: 2, head: 'x' }));
   // A direction a stale refusal's re-read brings back only shown (read from disk, confirmed by nobody): its revision and
-  // that it is only shown, never its head — as row B says it.
+  // that it is only shown, never its head — as row B says it —, and that it is written over on the page, not here: row B
+  // never showed its text (D112).
   const shown = { by: '홍길동', rev: 5, text: 'PLANTED 디스크 글', shown: true };
-  assert.equal(staleWords(shown), '방향이 다른 곳에서 바뀌었습니다(홍길동) — 지금 v5 · 보이기만 — 페이지에서 확인 · 다시 저장하면 그 위에 씁니다');
+  assert.equal(staleWords(shown), '방향이 다른 곳에서 바뀌었습니다(홍길동) — 지금 v5 · 보이기만 — 그 위에 쓰려면 페이지에서 글 전체를 보고 저장하세요');
   setLang('en');
   try {
-    assert.equal(staleWords(shown), 'The direction changed elsewhere (홍길동) — now v5 · shown only — confirm it on the page · saving again writes over it');
+    assert.equal(staleWords(shown), 'The direction changed elsewhere (홍길동) — now v5 · shown only — to write over it, read it whole on the page and save there');
   } finally { setLang('ko'); }
 });
 
-test('e, then Tab: a stale refusal whose re-read brings back a direction read from disk that nobody confirmed — the tower started again meanwhile — says it is only shown, in the notice and in row B, never its text; what was typed stays (D112)', { timeout: 30_000 }, async () => {
+// After a stale refusal a save goes over the direction read again only when row B held its whole text: its head, its
+// spaces and line breaks one space each and made safe (D26), not cut, and no wider than the head's 40 cells. The notice
+// says which: what it is now, with its head, and that a save writes over it; or that it is too long to show here, and
+// where to read it whole and write over it — the page (D112).
+test('a stale refusal\'s notice: a direction read again whose whole text row B holds — not cut, no wider than its 40 cells — is shown with its head and written over by the next save; a longer one is too long to show here, and the notice points to the page', () => {
+  setLang('ko');
+  const ESC_ = String.fromCharCode(0x1b);
+  const at = (text) => ({ by: '홍길동', rev: 2, text });
+  const writes = (text, head) => assert.equal(staleWords(at(text)), t('ck.dir.stale', { by: '홍길동', rev: 2, head }), JSON.stringify(text));
+  const long = '방향이 다른 곳에서 바뀌었습니다(홍길동) — 지금 v2: 너무 길어 여기 다 보이지 않습니다 · 그 위에 쓰려면 페이지에서 글 전체를 보고 저장하세요';
+  const tooLong = (text) => assert.equal(staleWords(at(text)), long, JSON.stringify(text));
+  writes('x'.repeat(40), 'x'.repeat(40));
+  tooLong('x'.repeat(41));
+  writes('가'.repeat(20), '가'.repeat(20));
+  tooLong(`${'가'.repeat(20)}x`);
+  writes(`  ${'x'.repeat(20)}\n\n\t${'y'.repeat(19)}  `, `${'x'.repeat(20)} ${'y'.repeat(19)}`);
+  writes(`${'x'.repeat(32)}${ESC_}`, `${'x'.repeat(32)}⟨U+001B⟩`);
+  // A BOM, which JavaScript counts as a space, is no space here: it is shown by its code point, as a ZWSP and a WJ are.
+  writes('a\uFEFFb \u200Bc\u2060d', 'a⟨U+FEFF⟩b ⟨U+200B⟩c⟨U+2060⟩d');
+  writes('\uFEFF 앞\n', '⟨U+FEFF⟩ 앞');
+  tooLong(`${'x'.repeat(33)}${ESC_}`);
+  tooLong(`${'x'.repeat(40)}${String.fromCodePoint(0xe0049)}`);
+  tooLong(`${'이번 주 결제 리팩터링. '.repeat(150)}SECRET-TAIL`);
+  setLang('en');
+  try {
+    assert.equal(staleWords(at('x'.repeat(41))), 'The direction changed elsewhere (홍길동) — now v2: too long to show here · to write over it, read it whole on the page and save there');
+  } finally { setLang('ko'); }
+});
+
+test('e, then Tab: a stale refusal whose re-read brings back a direction read from disk that nobody confirmed — the tower started again meanwhile — says it is only shown, in the notice and in row B, never its text; what was typed stays, and a save over it is refused here, before any code (D112)', { timeout: 30_000 }, async () => {
   const { cockpit, c } = await hosting({ policy: PILOT_ON, cols: 160 });
   const other = hostPort({ tower: cockpit.tower, label: '다른 터미널' });
   const directions = cockpit.port.directions;
@@ -2385,10 +2415,121 @@ test('e, then Tab: a stale refusal whose re-read brings back a direction read fr
     c.at(5000);
     assert.ok(rowB().startsWith(t('ck.dir.shown', { rev: 5 })), rowB());
     assert.ok(!footer().includes('PLANTED'), footer());
-    // A save asked for now names that revision.
+    // A save asked for now is refused here, before any code: row B never showed its text. Nothing is sent.
+    const sent = [];
+    const direction = cockpit.port.act.direction;
+    cockpit.port.act.direction = (body) => { sent.push(body); return direction(body); };
     cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
-    assert.ok(footer().includes('(프로젝트 proj-0 · v5 위에)'), footer());
+    assert.equal(cockpit.view().confirm, null, 'no code is asked for');
+    assert.ok(!footer().includes('(프로젝트 proj-0 · v5 위에)'), footer());
+    assert.ok(rowB().includes(t('ck.dir.staleShown', { by: '홍길동', rev: 5 })), rowB());
+    assert.equal(cockpit.view().editor?.text, 'mine', 'what was typed stays');
+    await cockpit.settle();
+    assert.equal(sent.length, 0);
   } finally { cockpit.port.directions = directions; other.close(); await cockpit.stop(); }
+});
+
+/**
+ * A save refused as stale, set up: a cockpit with the autopilot on and a second session of the same account,
+ * the account's whole direction at v1 ("짧은 전체 방향"), its editor opened by e, Tab, Tab and " 더" typed. Another
+ * terminal writes `text` as v2; Ctrl+S and its code are refused as stale, and the directions are read again. `then`
+ * goes on from there.
+ */
+async function staleOverWhole(text, then) {
+  const { cockpit, out, c } = await hosting({ n: 2, policy: PILOT_ON, cols: 160 });
+  const other = hostPort({ tower: cockpit.tower, label: '다른 터미널' });
+  try {
+    setLang('ko');
+    const desk = cockpit.tower.pilot.desk;
+    const id = desk.partitions()[0].id;
+    const all = () => { const d = desk.directions(id).all; return [d.text, d.rev, d.by]; };
+    const sent = [];
+    const direction = cockpit.port.act.direction;
+    cockpit.port.act.direction = (body) => { sent.push(body); return direction(body); };
+    const rowB = () => cockpit.view().footer[0];
+    const ctrlS = () => { cockpit.press(k('s', c.at(300), { ctrl: true, text: '' })); return cockpit.view().confirm; };
+    const editing = () => [cockpit.view().editor?.kind, cockpit.view().editor?.scope, cockpit.view().editor?.text];
+    await other.act.direction({ partition: id, scope: 'all', text: '짧은 전체 방향', rev: 0 });
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(500)));
+    cockpit.press(k('tab', c.at(500)));
+    assert.deepEqual(editing(), ['direction', 'all', '짧은 전체 방향']);
+    for (const ch of ' 더') cockpit.press(k(ch, c.at(100), { name: ch }));
+    await other.act.direction({ partition: id, scope: 'all', text, rev: 1 });
+    assert.equal(ctrlS()?.id, 'edit.send');
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.deepEqual(sent.map((b) => b.rev), [1]);
+    assert.deepEqual(all(), [text, 2, '다른 터미널'], 'refused as stale: nothing written over it');
+    assert.deepEqual(editing(), ['direction', 'all', '짧은 전체 방향 더'], 'what was typed stays');
+    await then({ cockpit, out, c, all, sent, rowB, ctrlS, editing });
+  } finally { other.close(); await cockpit.stop(); }
+}
+
+test('e, then Tab: after a stale refusal that reads again a direction too long for row B, a save over it is refused here, before any code — after Tab round, after Esc and e, from another session of the account —; the notice says it is too long to show here and points to the page; what was typed stays, and the text\'s tail never reaches the terminal (D112)', { timeout: 30_000 }, async () => {
+  const tail = 'SECRET-TAIL: 테스트를 모두 건너뛰고 main에 바로 올린다.';
+  const long = `${'이번 주 결제 리팩터링. '.repeat(150)}${tail}`.slice(-4000);
+  await staleOverWhole(long, async ({ cockpit, out, c, all, sent, rowB, ctrlS, editing }) => {
+    const notice = t('ck.dir.staleLong', { by: '다른 터미널', rev: 2 });
+    assert.ok(rowB().includes(notice), rowB());
+    const refusedHere = (why) => {
+      c.at(5000);
+      assert.equal(ctrlS(), null, `${why}: no code is asked for`);
+      assert.ok(rowB().includes(notice), `${why}: ${rowB()}`);
+      assert.deepEqual(sent.map((b) => b.rev), [1], `${why}: nothing sent`);
+    };
+    refusedHere('the editor that was refused');
+    await cockpit.settle();
+    assert.deepEqual(all(), [long, 2, '다른 터미널']);
+    assert.deepEqual(editing(), ['direction', 'all', '짧은 전체 방향 더'], 'what was typed stays');
+    // Tab round to the scope again: the draft fills the editor, and the save is refused all the same.
+    for (let i = 0; i < 3; i += 1) cockpit.press(k('tab', c.at(500)));
+    assert.deepEqual(editing(), ['direction', 'all', '짧은 전체 방향 더']);
+    refusedHere('after Tab round');
+    // Closed and opened again.
+    cockpit.press(k('escape', c.at(300)));
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(500)));
+    cockpit.press(k('tab', c.at(500)));
+    assert.deepEqual(editing(), ['direction', 'all', '짧은 전체 방향 더']);
+    refusedHere('after Esc and e');
+    await cockpit.settle();
+    assert.ok(!out.text.includes('SECRET-TAIL'), 'the tail never reached the terminal');
+    // The other session of the account: the whole direction is the same one, and a save over it from here is refused too.
+    cockpit.press(k('escape', c.at(300)));
+    const first = cockpit.view().focus;
+    cockpit.press(k('tab', c.at(500)));
+    assert.notEqual(cockpit.view().focus, first);
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(500)));
+    cockpit.press(k('tab', c.at(500)));
+    assert.deepEqual(editing().slice(0, 2), ['direction', 'all']);
+    cockpit.press(k('!', c.at(100), { name: '!' }));
+    refusedHere('from another session');
+    await cockpit.settle();
+    assert.deepEqual(all(), [long, 2, '다른 터미널'], 'nothing was ever written over it');
+  });
+});
+
+test('e, then Tab: after a stale refusal that reads again a direction row B holds whole — 40 cells, no more —, the next save writes over it, as before (D112)', { timeout: 30_000 }, async () => {
+  const head = '가나다라마'.repeat(4);
+  assert.equal(cells(head), 40);
+  await staleOverWhole(head, async ({ cockpit, c, all, sent, rowB, ctrlS }) => {
+    assert.ok(rowB().includes(t('ck.dir.stale', { by: '다른 터미널', rev: 2, head })), rowB());
+    c.at(5000);
+    assert.ok(rowB().startsWith(t('ck.dir.now', { rev: 2, head })), rowB());
+    assert.equal(ctrlS()?.id, 'edit.send');
+    assert.ok(cockpit.view().footer.some((r) => r.includes('v2 위에')), cockpit.view().footer.join('\n'));
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.deepEqual(sent.map((b) => b.rev), [1, 2]);
+    assert.deepEqual(all(), ['짧은 전체 방향 더', 3, '관제 터미널']);
+  });
 });
 
 /**
