@@ -43,16 +43,19 @@ const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const actionText = (action) => { const key = own(ACTION_WORD, action); return key ? t(key) : String(action ?? ''); };
 /**
  * A direction's scope as a decision names it, from the line's own ref ('all' or 'project:<folder>', as the tower writes
- * a person's direction line): "전체", or "프로젝트 <name>" — the name the board gives the folder's sessions (a row's
- * `project`, as the tower names a project by its first row), else the folder, as the card names a project with no
- * name. Null for a line of no direction.
+ * a person's direction line): "전체", or "프로젝트 <name>" — the name the direction card gives the project (`projects`,
+ * the account's in the directions read: from the folder's sessions, or the name its direction kept on disk where no
+ * session is left), else the name the board gives the folder's sessions (a row's `project`, as the tower names a
+ * project by its first row), else the folder, as the card names a project with no name. Null for a line of no direction.
  */
-const scopeLabel = (line, sessions) => {
+const scopeLabel = (line, sessions, projects) => {
   if (line?.trigger?.kind !== 'direction') return null;
   const ref = typeof line.trigger.ref === 'string' ? line.trigger.ref : '';
   if (ref === 'all') return t('ap.dir.scope.all');
   if (!ref.startsWith('project:')) return null;
   const key = ref.slice('project:'.length);
+  const card = Array.isArray(projects) ? projects.find((p) => p?.key === key) : undefined;
+  if (typeof card?.name === 'string' && card.name) return t('ap.dir.scope.project', { name: card.name });
   const folder = (cwd) => (typeof cwd === 'string' ? cwd.replace(/[\\/]+$/, '') : null);
   const row = Array.isArray(sessions) ? sessions.find((s) => { const f = folder(s?.cwd); return f !== null && (f === key || f.toLowerCase() === key); }) : undefined;
   return t('ap.dir.scope.project', { name: typeof row?.project === 'string' && row.project ? row.project : key });
@@ -135,9 +138,10 @@ export function decisionRows(lines, { who = 'all', sessionId = null, action = nu
  * asked, how many seconds it waited (rounded up), whether someone watched, and what was seen: no recommendation (the
  * words of a line where one was shown come with the pilot's lines).
  * @param {object} line a journal line (src/core/pilot/record.js) @param {object[]} [sessions] the board's rows
+ * @param {{key:string, name:string|null}[]} [projects] the account's projects in the directions read (scopeLabel)
  * @returns {{who:string|null, session:string, scope:string|null, action:string|null, text:string|null, origin:string|null, cls:string|null, rule:string|null, waited:number|null, watching:boolean, seen:string}}
  */
-export function decisionLine(line, sessions = []) {
+export function decisionLine(line, sessions = [], projects = []) {
   const facts = isMap(line?.situation?.facts) ? line.situation.facts : {};
   const ms = facts.waitedMs;
   const params = isMap(line?.choice?.params) ? line.choice.params : {};
@@ -146,7 +150,7 @@ export function decisionLine(line, sessions = []) {
   return {
     who: line?.actor?.kind === 'human' ? 'ap.dec.human' : null,
     session: sessionLabel(line?.trigger?.sessionId, sessions),
-    scope: scopeLabel(line, sessions),
+    scope: scopeLabel(line, sessions, projects),
     action: own(ACTION_WORD, line?.choice?.action) ?? null,
     text,
     origin: text === null ? null : own(ORIGIN_WORD, facts.origin) ?? null,
@@ -252,8 +256,8 @@ export function unvouched(line) {
  * person did not type it, a small mark before the quote says where it came from —; under it its situation, impact and
  * what was seen. A line the chain does not vouch for (unvouched) says so.
  */
-function DecisionLine({ line, sessions }) {
-  const said = decisionLine(line, sessions);
+function DecisionLine({ line, sessions, projects }) {
+  const said = decisionLine(line, sessions, projects);
   const at = typeof line?.at === 'number' ? line.at : null;
   const today = at !== null && new Date(at).toDateString() === new Date().toDateString();
   const cls = said.cls ? t(said.cls) : typeof line?.situation?.gauge?.cls === 'string' ? line.situation.gauge.cls : '';
@@ -285,11 +289,12 @@ function DecisionLine({ line, sessions }) {
  * [전부 | 사람], a session and an action to look at; the lines, the whole journal a page at a time from the newest,
  * [더 보기] reading on from the oldest shown. A line written (or a chain found broken) moves the account's head in the
  * health: the newest page is read again, the pages read further back kept below it (newestOnto).
- * @param {{status:object, sessions?:object[], hours?:number, onRefused?:(e:Error) => void}} props status: the health's
- *   `pilot` (on) · sessions: the board's rows · hours: the timeline's range, which the band counts · onRefused: told of
- *   a read the tower refused, besides the words said here
+ * @param {{status:object, sessions?:object[], directions?:object|null, hours?:number, onRefused?:(e:Error) => void}} props
+ *   status: the health's `pilot` (on) · sessions: the board's rows · directions: the directions the page read (main.js),
+ *   whose projects name a direction's scope as the card does · hours: the timeline's range, which the band counts ·
+ *   onRefused: told of a read the tower refused, besides the words said here
  */
-export function Decisions({ status, sessions = [], hours = 24, onRefused = null }) {
+export function Decisions({ status, sessions = [], directions = null, hours = 24, onRefused = null }) {
   const parts = Array.isArray(status?.parts) ? status.parts : [];
   const [picked, setPicked] = useState(null);
   const part = parts.find((p) => p?.id === picked) ?? parts[0] ?? null;
@@ -318,6 +323,7 @@ export function Decisions({ status, sessions = [], hours = 24, onRefused = null 
   const sid = ids.includes(sessionId) ? sessionId : null;
   const act = actions.includes(action) ? action : null;
   const rows = decisionRows(lines, { who, sessionId: sid, action: act });
+  const projects = (Array.isArray(directions?.partitions) ? directions.partitions : []).find((p) => p?.id === pid)?.projects ?? [];
   // Named by the hours this tally was read for: a range just picked names the band once its own tally has come.
   const band = decisionBand(shown?.tally ?? null, shown?.hours);
   const note = emptyNote(lines, rows);
@@ -348,7 +354,7 @@ export function Decisions({ status, sessions = [], hours = 24, onRefused = null 
       <label>${t('ap.dec.kind')} <select name="dec-kind" value=${act ?? ''} onChange=${(e) => setAction(e.target.value || null)}><option value="">${t('ap.dec.any')}</option>${actions.map((a) => html`<option key=${a} value=${a}>${actionText(a)}</option>`)}</select></label>
     </div>
     ${!shown ? alert || html`<p class="muted">${t('pg.loading')}</p>`
-      : html`${note === null ? html`<ol class="dec-lines">${rows.map((line, i) => html`<${DecisionLine} key=${line?.place ?? i} line=${line} sessions=${sessions} />`)}</ol>` : html`<p class="muted">${t(note)}</p>`}
+      : html`${note === null ? html`<ol class="dec-lines">${rows.map((line, i) => html`<${DecisionLine} key=${line?.place ?? i} line=${line} sessions=${sessions} projects=${projects} />`)}</ol>` : html`<p class="muted">${t(note)}</p>`}
         ${alert}
         ${shown.more && html`<p class="dec-tools"><button class="ghost" disabled=${busy} onClick=${more}>${t('ap.dec.more')}</button></p>`}`}
   </div>`;
@@ -356,10 +362,11 @@ export function Decisions({ status, sessions = [], hours = 24, onRefused = null 
 
 /**
  * The timeline: the sessions' activity, and for a person who turned pilot.enabled on, the decisions beside it.
- * @param {{stamp:number, sessions:object[], health:object|null, onRefused?:(e:Error) => void}} props onRefused: told of a
- *   read of a journal the tower refused (main.js: one as off reads the health again, and the decisions give way)
+ * @param {{stamp:number, sessions:object[], health:object|null, directions?:object|null, onRefused?:(e:Error) => void}} props
+ *   directions: the directions the page read, for the decisions (Decisions) · onRefused: told of a read of a journal the
+ *   tower refused (main.js: one as off reads the health again, and the decisions give way)
  */
-export function TimelineView({ stamp, sessions, health, onRefused = null }) {
+export function TimelineView({ stamp, sessions, health, directions = null, onRefused = null }) {
   const [hours, setHours] = useState(6);
   const [view, setView] = useState('activity');
   const [data, setData] = useState(null);
@@ -385,7 +392,7 @@ export function TimelineView({ stamp, sessions, health, onRefused = null }) {
         ? html`<span class="muted">${span ? t('brief.timeline', { h: span }) : ''}</span>`
         : html`<span class="tl-ranges">${RANGES.map((h) => html`<button class="ghost" aria-pressed=${hours === h} onClick=${() => setHours(h)}>${t('tl.range', { h })}</button>`)}</span>`}
     </div>
-    ${deciding ? html`<${Decisions} status=${pilot} sessions=${sessions} hours=${hours} onRefused=${onRefused} />`
+    ${deciding ? html`<${Decisions} status=${pilot} sessions=${sessions} directions=${directions} hours=${hours} onRefused=${onRefused} />`
       : error && !data ? html`<p class="form-error" role="alert">${error}</p>` : html`<${Lanes} data=${data} sessions=${sessions} />`}
   </div>`;
 }

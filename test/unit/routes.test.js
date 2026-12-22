@@ -301,6 +301,7 @@ const UNCODED_ROUTE_REFUSALS = [
   ['validate.js', "400, `origin must be one of ${PERSON_ORIGINS.join(', ')}`", 'the page sends only an origin it knows (web/js/notes.js HUMAN) — pilot only with the words of a pilot item or draft, of which none is made while the pilot has no route of its own (a person who says pilot is refused here, and only a pilot draft becomes a pilot item); the cockpit\'s client passes one only when a caller gives it, and none does (a new directive, an edit of one, a draft for the pool)'],
   ['validate.js', "400, 'north star text is empty'", 'the page\'s Save is off for a blank text (deck.js), and the cockpit\'s editor sends none (the \'empty\' hint, src/core/keymap.js)'],
   ['validate.js', "400, 'direction text is empty'", 'the page and the cockpit send no blank direction: their save is off while the text is blank (web/js/pilot.js DirectionCard, src/cli/cockpit/app.js sendEditor)'],
+  ['validate.js', "400, 'shown is true, or left out'", 'the page and the cockpit send shown only as true, from an editor opened empty on a revision only shown (web/js/pilot.js DirectionEditor, src/cli/cockpit/app.js sendEditor), and leave it out otherwise'],
   ['desk.js', "400, 'decision must be allow or deny'", 'the page\'s buttons and the cockpit\'s keys send allow or deny, nothing else'],
   ['desk.js', "400, 'invalid session id'", 'only the hook calls /hook/context'],
   ['desk.js', "400, 'invalid session id'", 'only the hook calls /hook/approval'],

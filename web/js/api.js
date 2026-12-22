@@ -414,8 +414,9 @@ export const api = {
   directions: () => (SNAP ? absent() : request('GET', 'api/autopilot/directions')),
   /**
    * A person's direction for an account (`scope` 'all') or a project of it (`project`, its key), at the revision they
-   * saw (`rev`, 0 where there was none): one that changed since is refused, 409 stale.
-   * @param {{partition:string, scope:'all'|'project', project:string|null, text:string, rev:number}} body
+   * saw (`rev`, 0 where there was none): one that changed since is refused, 409 stale. `shown`: made from an editor
+   * opened empty on a revision only shown, so saved only while it still is (409 direction_led once it leads).
+   * @param {{partition:string, scope:'all'|'project', project:string|null, text:string, rev:number, shown?:boolean}} body
    */
   setDirection: (body) => (SNAP ? absent() : byHand('PUT', 'api/autopilot/direction', body)),
   /**

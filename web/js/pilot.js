@@ -649,6 +649,8 @@ function DirectionEditor({ partId, s, rev, reread, openedShown = false, lost = f
     // revision only while it is still only shown, as the directions the page keeps — read again with the tower's news —
     // say at the press: confirmed meanwhile (it leads now), changed or gone, the save is refused here as one refused as
     // changed meanwhile is, and the next press names the revision as it stands, once its text has been on screen whole.
+    // The save says so (`shown`), and the tower holds it to that when it gets there: confirmed between the press and
+    // then, it is refused there (409 direction_led), said and read again as the refusal here is.
     if (openedShown && !(s.dir && shownOnly(s.dir) && s.dir.rev === rev)) {
       setError(t('ap.dir.err', { why: t(s.dir && s.dir.rev === rev ? 'ap.dir.led' : 'err.code.stale') }));
       onStale();
@@ -657,11 +659,12 @@ function DirectionEditor({ partId, s, rev, reread, openedShown = false, lost = f
     setBusy(true);
     setError('');
     try {
-      await onChanged(() => api.setDirection({ partition: partId, scope: s.scope, project: s.scope === 'project' ? s.key : null, text, rev }));
+      await onChanged(() => api.setDirection({ partition: partId, scope: s.scope, project: s.scope === 'project' ? s.key : null, text, rev, ...(openedShown ? { shown: true } : {}) }));
     } catch (e) {
       setBusy(false);
-      setError(t('ap.dir.err', { why: explain(e) }));
-      if (e?.status === 409 && e.code === 'stale') onStale();
+      const led = e?.status === 409 && e.code === 'direction_led';
+      setError(t('ap.dir.err', { why: led ? t('ap.dir.led') : explain(e) }));
+      if (e?.status === 409 && (e.code === 'stale' || led)) onStale();
       if (document.activeElement === document.body) field.current?.focus();
       return;
     }

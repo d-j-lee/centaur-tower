@@ -384,7 +384,7 @@ test('autopilot: every code the desk refuses with is a coded refusal of the rout
   const desk = fs.readFileSync(path.join(HERE, '..', '..', 'src', 'store', 'pilotdesk.js'), 'utf8');
   const routes = fs.readFileSync(path.join(HERE, '..', '..', 'src', 'server', 'routes', 'pilot.js'), 'utf8');
   const thrown = [...new Set([...desk.matchAll(/new PilotError\('([a-z_]+)'/g)].map((m) => m[1]))].sort();
-  assert.deepEqual(thrown, ['bad_gauge', 'bad_partition_kind', 'bad_partition_name', 'confirm_first', 'direction_not_shown', 'level_locked', 'nothing_to_confirm', 'stale', 'state_full', 'unknown_partition']);
+  assert.deepEqual(thrown, ['bad_gauge', 'bad_partition_kind', 'bad_partition_name', 'confirm_first', 'direction_led', 'direction_not_shown', 'level_locked', 'nothing_to_confirm', 'stale', 'state_full', 'unknown_partition']);
   assert.deepEqual(thrown.filter((c) => !routes.includes(`code: '${c}'`)), []);
 });
 
@@ -657,6 +657,33 @@ test('directions: a direction read from disk and not confirmed, saved again as i
   assert.deepEqual((await next.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0].restart.changed, [{ scope: 'all', key: null, name: null, lines: null }], 'no person\'s line vouches for it');
   const typed = await next.call('page', 'PUT', '/api/autopilot/direction', { partition: next.partition, scope: 'all', text: `${TEXT}. 단, 테스트를 먼저 돌린다`, rev: 7 });
   assert.deepEqual([typed.status, typed.body.rev, typed.body.confirmed, typed.body.by], [200, 8, true, 'page']);
+});
+
+test('directions: a save that says it is made over a revision only shown (shown: true, from an empty editor opened on it) goes only while it still is — confirmed meanwhile, it leads, and the save is 409 direction_led in the page\'s words: nothing written over it, no line; still only shown, it saves; refused after stale', async (t) => {
+  const TEXT = '디스크의 방향';
+  const planted = ({ state, root }) => state.writePilot(partitionId(root, { win: WIN }), 'state', { v: 1, root, name: null, declared: null, gauge: restartGauge(1), rev: 1, at: 1,
+    directions: { all: { text: TEXT, rev: 4, source: 'typed', at: 1, by: '홍길동' }, projects: {} } });
+  const b = await boot(t, { before: planted });
+  const put = (body) => b.call('terminal', 'PUT', '/api/autopilot/direction', { partition: b.partition, scope: 'all', text: '새로 친 다른 방향', rev: 4, shown: true, ...body });
+  assert.equal((await b.call('page', 'POST', '/api/autopilot/direction/confirm', { partition: b.partition, scope: 'all', rev: 4, shownLength: TEXT.length })).status, 200);
+  const lines = b.lines().length;
+  let refused;
+  const told = await heard(t, b, async () => { refused = await put({}); });
+  assert.deepEqual(code(refused), [409, 'direction_led']);
+  assert.ok(!told.includes('event: pilot\n'), told);
+  assert.deepEqual(code(await put({ rev: 3 })), [409, 'stale'], 'an old revision is stale first');
+  assert.deepEqual(code(await put({ shown: 'yes' })), [400, undefined]);
+  const now = b.pilot.desk.directions(b.partition).all;
+  assert.deepEqual([now.rev, now.text, now.confirmed, b.lines().length], [4, TEXT, true, lines], 'the direction that leads is as it was, and no line');
+  const { ko, en } = await import('../../web/js/strings/pilot.js');
+  assert.ok(ko['err.code.direction_led'] && en['err.code.direction_led'], 'worded for the page');
+  // Not said, it is a save over the revision named, as any: the person saw the text that leads (the page, after a read again).
+  const over = await put({ shown: undefined });
+  assert.deepEqual([over.status, over.body.rev, over.body.text], [200, 5, '새로 친 다른 방향']);
+  // Still only shown, the save that says so goes.
+  const c = await boot(t, { before: planted });
+  const still = await c.call('terminal', 'PUT', '/api/autopilot/direction', { partition: c.partition, scope: 'all', text: '새로 친 다른 방향', rev: 4, shown: true });
+  assert.deepEqual([still.status, still.body.rev, still.body.confirmed], [200, 5, true]);
 });
 
 test('directions: a revision is a whole number up to DIRECTION_REV_MAX — a save or a confirmation naming one above it is 400 no_rev; a revision on disk above it is not read, and the scope reads as empty', async (t) => {

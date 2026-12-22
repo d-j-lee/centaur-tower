@@ -37,6 +37,16 @@ export function directionText(ctx, value) {
   if (text.length > MAX_DIRECTION) throw ctx.tooLong(400, 'direction', MAX_DIRECTION);
   return text;
 }
+/**
+ * Whether a direction's save says it is made over a revision only shown (read from disk, confirmed by nobody), as a save
+ * from an editor opened empty on it is: the desk then saves it only while that revision still is (409 direction_led).
+ * True, or left out (false); anything else is refused, with no code: no surface sends it.
+ */
+export function shownIn(ctx, value) {
+  if (value === undefined || value === false) return false;
+  if (value === true) return true;
+  throw new ctx.HttpError(400, 'shown is true, or left out');
+}
 /** The origins a person may give: all the desk keeps but the pilot's, which the pilot actor alone gives (D111). */
 const PERSON_ORIGINS = Object.freeze(ORIGINS.filter((o) => o !== 'pilot'));
 /**

@@ -72,7 +72,7 @@ const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u206
 /** What the desk refuses, by a code the routes turn into an answer. */
 export class PilotError extends Error {
   /**
-   * @param {'unknown_partition'|'stale'|'bad_gauge'|'level_locked'|'bad_partition_kind'|'bad_partition_name'|'nothing_to_confirm'|'confirm_first'|'direction_not_shown'|'state_full'} code
+   * @param {'unknown_partition'|'stale'|'bad_gauge'|'level_locked'|'bad_partition_kind'|'bad_partition_name'|'nothing_to_confirm'|'confirm_first'|'direction_led'|'direction_not_shown'|'state_full'} code
    * @param {string} [message]
    */
   constructor(code, message = code) {
@@ -609,24 +609,29 @@ export class PilotDesk {
   /**
    * A person's direction for an account: the whole account's (`scope` 'all'), or the project's whose key is `key`
    * (projectKey). Refused, in this order: an account it does not have, a revision that is not the scope's now (0 where
-   * it has none), the text of the scope's direction read from disk and not confirmed yet (`confirm_first`: the same
-   * text as a screen sends it — its line breaks as `\n`, its ends trimmed; only its confirmation, the whole text shown,
-   * lets a direction read from disk lead, and a save of it would make it a person's without that (D6, D112)), and a
-   * save that would make the account's state.json larger than STATE_MAX_BYTES less STATE_RESERVE and larger than it is
-   * now, or larger than STATE_MAX_BYTES whatever it was (`state_full`: measured on what persist would write, whether or
-   * not it writes now; room) — a refusal changes nothing.
+   * it has none), a save that says it is made over a revision only shown (`shown`: from an editor opened empty on it,
+   * whose text that editor never showed) where the scope holds none now — confirmed meanwhile, it leads; or none read
+   * from disk there (`direction_led`) —, the text of the scope's direction read from disk and not confirmed yet
+   * (`confirm_first`: the same text as a screen sends it — its line breaks as `\n`, its ends trimmed; only its
+   * confirmation, the whole text shown, lets a direction read from disk lead, and a save of it would make it a person's
+   * without that (D6, D112)), and a save that would make the account's state.json larger than STATE_MAX_BYTES less
+   * STATE_RESERVE and larger than it is now, or larger than STATE_MAX_BYTES whatever it was (`state_full`: measured on
+   * what persist would write, whether or not it writes now; room) — a refusal changes nothing.
    * Any other text over a direction read from disk is a person's new direction. It is the scope's next revision (1
    * after DIRECTION_REV_MAX) and leads from now on; a project's keeps the name it had where none is given. The
    * account's revision stays — a direction makes no sheet of its level or declaration stale — and the saves of this run
    * go up by one. What a scope, a key or a text may be is the route's to check (D31).
    * @param {string} id
-   * @param {{scope:string, key?:string|null, name?:string|null, text:string, rev:number, by?:string|null, source?:'typed'|'applied'}} o
+   * @param {{scope:string, key?:string|null, name?:string|null, text:string, rev:number, shown?:boolean, by?:string|null, source?:'typed'|'applied'}} o
    */
-  setDirection(id, { scope, key = null, name = null, text, rev, by = null, source = 'typed' } = {}) {
+  setDirection(id, { scope, key = null, name = null, text, rev, shown = false, by = null, source = 'typed' } = {}) {
     const p = known(this, id);
     const was = scope === 'all' ? p.dirs.all : (p.dirs.projects.get(key) ?? null);
     const now = was?.rev ?? 0;
     if (rev !== now) throw new PilotError('stale', `this direction of account ${p.id} is at revision ${now}, not ${typeof rev === 'number' ? rev : typeof rev}`);
+    if (shown === true && !(was !== null && was.fromDisk && !was.confirmed)) {
+      throw new PilotError('direction_led', `this direction of account ${p.id} is no longer only shown at revision ${now}: it was confirmed meanwhile and leads — see its whole text, then save again`);
+    }
     if (was !== null && was.fromDisk && !was.confirmed && asSent(text) === asSent(was.text)) {
       throw new PilotError('confirm_first', `this direction of account ${p.id} was read from disk and is not confirmed: confirm it, its whole text shown, to let it lead as it is`);
     }

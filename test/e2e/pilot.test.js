@@ -2242,6 +2242,47 @@ test('the empty editor of a direction read from disk saves the person\'s new tex
   assert.deepEqual(seen.problems, []);
 });
 
+test('the empty editor\'s save over a revision only shown says so (shown: true), and the tower holds it to that: confirmed after the press and before the save reaches the tower, it is refused there — 409 direction_led — in the card\'s words as the refusal here is; nothing is written over the direction that leads, what was typed stays, and once its text has been on screen whole the next press saves over it', { timeout: 60_000 }, async (t) => {
+  const text = '이번 주 결제 리팩터링을 끝낸다.';
+  const { app, id } = await restarted(t, text);
+  let between = true;
+  // The race: the page's press passed its own check; the confirmation reaches the tower before the save does.
+  const { page, seen } = await open(t, app, { ready: '.ap-restart', before: (p) => p.route('**/api/autopilot/direction', async (route) => {
+    if (route.request().method() === 'PUT' && between) {
+      between = false;
+      const res = await fetch(`${app.base}/api/autopilot/direction/confirm`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' },
+        body: JSON.stringify({ partition: id, scope: 'all', rev: 1, shownLength: text.length }) });
+      assert.equal(res.status, 200);
+    }
+    return route.continue();
+  }) });
+  const asked = asksToSave(page);
+  await page.locator('.ap-restart-review').click();
+  await page.locator('.ap-dir-scope[data-scope="all"] .ap-dir-act').click();
+  const field = page.locator('.ap-dir-edit textarea');
+  await field.waitFor();
+  assert.equal(await field.inputValue(), '', 'only shown: the editor opens empty');
+  await field.fill('내 새 방향');
+  await saveReady(page);
+  const answer = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/autopilot/direction');
+  await page.locator('.ap-dir-save').click();
+  const res = await answer;
+  assert.deepEqual([res.status(), (await res.json()).code], [409, 'direction_led']);
+  assert.deepEqual(asked.map((b) => [b.rev, b.shown, b.text]), [[1, true, '내 새 방향']], 'sent once, saying it is over a revision only shown');
+  const said = page.locator('.ap-dir-edit .form-error[role="alert"]');
+  await said.waitFor();
+  assert.equal(await said.innerText(), pilotKo['ap.dir.err'].replace('{why}', pilotKo['ap.dir.led']));
+  assert.equal(await field.inputValue(), '내 새 방향', 'what was typed stays');
+  const now = app.pilot.desk.directions(id).all;
+  assert.deepEqual([now.rev, now.text, now.confirmed], [1, text, true], 'the direction that leads is as it was');
+  await saveReady(page);
+  await page.locator('.ap-dir-save').click();
+  await page.locator('.ap-dir-edit').waitFor({ state: 'detached' });
+  assert.deepEqual(asked.slice(1).map((b) => [b.rev, b.shown, b.text]), [[1, undefined, '내 새 방향']], 'read again and seen whole: a save over the revision that leads');
+  assert.deepEqual([app.pilot.desk.directions(id).all.rev, app.pilot.desk.directions(id).all.text], [2, '내 새 방향']);
+  assert.deepEqual(seen.problems.filter((p) => !p.includes('409')), []);
+});
+
 test('a read of the directions that fails takes nothing away without a word: the card says in one quiet line that they could not be read and will be read again — with nothing to save or confirm on what it holds —, the restart banner and the inherited line stay as last read, and the slow beat reads them again', { timeout: 90_000 }, async (t) => {
   const session = fake({ cwd: '/work/short', start: Date.now() - 600_000 }).prompt('결제 모듈을 고쳐줘').end('끝');
   const { app } = await restartedWith(t, {

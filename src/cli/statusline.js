@@ -150,18 +150,21 @@ function fitParts(parts, room) {
 /**
  * The facts Claude Code gave about this session, each a part that may go: context, cost, 5-hour limit, pull request,
  * worktree — the last two in the words every surface says a session's facts with (words.js metaWords, D46), a group a
- * part. `rate`: false when a second row shows the limits.
+ * part, every text in them a hidden character a mark of one cell (safeCell). `rate`: false when a second row shows the
+ * limits.
  */
-function factParts(record, { rate: withRate = true, now = null } = {}) {
+export function factParts(record, { rate: withRate = true, now = null } = {}) {
   if (!record) return [];
   const parts = [];
   if (finite(record.context.usedPct)) parts.push({ pieces: contextLabel(Math.round(record.context.usedPct)) });
   if (finite(record.cost.usd) && record.cost.usd > 0) parts.push({ pieces: [['dim', t('wd.cost', { usd: record.cost.usd.toFixed(2) })]] });
   const rate = withRate ? rateParts(record.rate, now) : [];
   if (rate.length) parts.push(...rate);
-  // The worktree's texts made safe for a terminal here, so that what is measured is what is drawn.
+  // The worktree's texts made safe for a terminal here, so that what is measured is what is drawn; and so is a pull
+  // request's state, said as written where it has no words of its own (the intake keeps only states that have).
   const tree = record.worktree ? { name: safeCell(record.worktree.name ?? ''), branch: safeCell(record.worktree.branch ?? '') } : null;
-  for (const pieces of groupsOf(metaWords({ pr: record.pr, worktree: tree }))) parts.push({ pieces });
+  const pr = record.pr && typeof record.pr.state === 'string' ? { ...record.pr, state: safeCell(record.pr.state) } : record.pr;
+  for (const pieces of groupsOf(metaWords({ pr, worktree: tree }))) parts.push({ pieces });
   return parts;
 }
 

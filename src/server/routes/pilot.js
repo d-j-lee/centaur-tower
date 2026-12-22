@@ -17,7 +17,7 @@
 // (D105, D112). A project is the folder its sessions started in, as the account's rows give them (projectsOf), or one
 // the desk already holds a direction for; a save names one of those, or none for the whole account.
 import { HUMANS } from '../auth.js';
-import { revIn, seenRevIn, directionText } from '../validate.js';
+import { revIn, seenRevIn, directionText, shownIn } from '../validate.js';
 import { PilotError } from '../../store/pilotdesk.js';
 import { PARTITION_ID } from '../../core/partition.js';
 import { standing } from '../../core/pilot/status.js';
@@ -46,6 +46,7 @@ const REFUSAL = {
   nothing_to_confirm: (ctx, m) => new ctx.HttpError(409, m, { code: 'nothing_to_confirm' }),
   confirm_first: (ctx, m) => new ctx.HttpError(409, m, { code: 'confirm_first' }),
   direction_not_shown: (ctx, m) => new ctx.HttpError(409, m, { code: 'direction_not_shown' }),
+  direction_led: (ctx, m) => new ctx.HttpError(409, m, { code: 'direction_led' }),
   state_full: (ctx, m) => new ctx.HttpError(413, m, { code: 'state_full' }),
 };
 
@@ -292,7 +293,9 @@ export function routes() {
   }, {
     // A person's direction for an account or a project in it, at the revision they saw (0 where there was none; none
     // above DIRECTION_REV_MAX). A direction read from disk and not confirmed is not saved again as it is: only its
-    // confirmation, its whole text on screen, lets it lead (409 confirm_first, from the desk).
+    // confirmation, its whole text on screen, lets it lead (409 confirm_first, from the desk). A save from an editor
+    // opened empty on such a revision says so (`shown: true`), and goes only while it is still only shown: confirmed
+    // meanwhile, it leads, and the person has not seen its whole text there (409 direction_led, from the desk).
     name: 'autopilot.direction.set', method: 'PUT', path: '/api/autopilot/direction', scope: 'act', actors: HUMANS, remote: true,
     run: async (ctx) => {
       const pilot = pilotOf(ctx);
@@ -301,7 +304,8 @@ export function routes() {
       const target = directionTarget(ctx, part, body);
       const text = directionText(ctx, body.text);
       const rev = seenRevIn(ctx, body.rev, { max: DIRECTION_REV_MAX });
-      const dir = act(ctx, () => pilot.desk.setDirection(part.id, { scope: target.scope, key: target.key, name: target.name, text, rev, by: actorLabel(ctx) }));
+      const shown = shownIn(ctx, body.shown);
+      const dir = act(ctx, () => pilot.desk.setDirection(part.id, { scope: target.scope, key: target.key, name: target.name, text, rev, shown, by: actorLabel(ctx) }));
       noteDirection(ctx, part.id, 'set_direction', target, dir);
       ctx.broadcast('pilot', { ids: [part.id] });
       return { status: 200, body: dir };

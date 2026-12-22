@@ -159,7 +159,8 @@ export const ko = {
   'err.code.nothing_to_confirm': '지난 실행에서 읽은 선언이나 방향 가운데 확인할 것이 남아 있지 않습니다.',
   'err.code.direction_not_shown': '방향은 글 전체가 화면에 보인 뒤에만 다시 켤 수 있습니다.',
   'err.code.confirm_first': '디스크에서 읽은 방향을 그대로 이끌려면 [방향 다시 켜기]로 확인하세요.',
-  'err.code.state_full': '이 칸의 방향이 가득 찼습니다. 방향 몇 개를 줄인 뒤 다시 저장하세요.',
+  'err.code.direction_led': '그사이 다른 곳에서 확인되어 이 방향이 이끕니다. 그 글 전체를 먼저 본 뒤 다시 저장하세요.',
+  'err.code.state_full': '이 칸의 저장된 상태가 한도(256 KiB)에 찼습니다. 방향을 줄이면 자리가 납니다.',
   'err.code.bad_direction_scope': '방향의 범위는 전체나 프로젝트입니다.',
   'err.code.unknown_project': '이 칸에서 세션을 시작한 적이 없는 폴더입니다.',
 };
@@ -315,7 +316,8 @@ export const en = {
   'err.code.nothing_to_confirm': 'No declaration or direction read from an earlier run is left to confirm.',
   'err.code.direction_not_shown': 'A direction can lead again only once its whole text has been on screen.',
   'err.code.confirm_first': 'To let the direction read from disk lead as it is, confirm it with [Let it lead again].',
-  'err.code.state_full': 'This account\'s directions are full. Shorten some of them, then save again.',
+  'err.code.direction_led': 'It was confirmed elsewhere in the meantime and leads now. See its whole text first, then save again.',
+  'err.code.state_full': 'This account\'s saved state is full at its limit (256 KiB). Shortening its directions makes room.',
   'err.code.bad_direction_scope': 'A direction\'s scope is whole or project.',
   'err.code.unknown_project': 'No session in this account started in that folder.',
 };

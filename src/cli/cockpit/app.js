@@ -753,6 +753,8 @@ export async function runCockpit(opts = {}) {
     const e = editor;
     if (!e) return;
     editor = null;
+    // A word said beside a direction's revision is about saving that editor again: it goes with it.
+    if (hint?.beside) hint = null;
     if (keep && EDITORS[e.kind]?.send) keepDraft(e);
     e.resolve?.(value);
     screen.caret(null);
@@ -785,19 +787,20 @@ export async function runCockpit(opts = {}) {
    * that revision and filled with its text (`openedOn`) — or opened empty on one only shown, whose text the cockpit
    * never shows, so that what is saved is the person's new text, while it is still only shown: confirmed since (`led`),
    * it leads, and that exception no longer holds —, or row B drew the whole of it as it was painted (`painted`,
-   * rowBDrew). Not even then over one a stale refusal read again whose whole text row B could not hold: no editor of
-   * that scope writes over it from here, not one opened on it after Tab, Esc or in another session, until row B has
-   * drawn it whole. Refused, it is read whole, and written over, on the page (staleWords, ledWords); one row B holds
-   * whole but has not drawn yet — a hint stood in its place — is drawn there now, with the word that saving again
-   * writes over it. What was typed stays (D112).
+   * rowBDrew). Not even then over one a refusal read again whose whole text row B could not hold: no editor of that
+   * scope writes over it from here, not one opened on it after Tab, Esc or in another session, until row B has drawn it
+   * whole — said as that refusal said it, changed elsewhere or confirmed meanwhile (`led`). Refused, it is read whole,
+   * and written over, on the page (staleWords, ledWords); one row B holds whole but has not drawn yet — a hint stood in
+   * its place — is drawn there now, with the word that saving again writes over it. What was typed stays (D112).
    */
   function directionRefusal(e) {
     if (e?.kind !== 'direction' || !e.seen) return null;
     const scope = dirScope(e);
     const same = (r) => !!r && r.rev === e.seen.rev && r.text === e.seen.text;
     const led = same(e.openedOn) && e.openedOn.shown === true && e.seen.shown !== true;
-    const words = () => ({ text: led ? ledWords(e.seen, { cols: widthNow() }) : staleWords(e.seen, { cols: widthNow() }) });
-    if (same(rereadUnshown.get(scope))) return words();
+    const words = (confirmed = led) => ({ text: confirmed ? ledWords(e.seen, { cols: widthNow() }) : staleWords(e.seen, { cols: widthNow() }) });
+    const reread = rereadUnshown.get(scope);
+    if (same(reread)) return words(led || reread.led === true);
     if (same(e.openedOn) && !led) return null;
     if (!Number.isSafeInteger(e.seen.rev) || e.seen.rev < 1) return null;
     if (same(painted.get(scope))) return null;
@@ -808,32 +811,16 @@ export async function runCockpit(opts = {}) {
   /**
    * The direction a direction's editor names, read again (`read`, as directionTarget reads it): row B shows it and the
    * next save names it. Whose whole text row B cannot hold is one no editor of the scope writes over from here
-   * (rereadUnshown). A save asked for meanwhile named what was read before: its code goes, and the person asks again
-   * once row B and the notice show what it would write over.
+   * (rereadUnshown), with whether it was read again because it was confirmed meanwhile (`led`) or changed. A save asked
+   * for meanwhile named what was read before: its code goes, and the person asks again once row B and the notice show
+   * what it would write over.
    */
-  function seeAgain(e, read) {
+  function seeAgain(e, read, { led = false } = {}) {
     const was = e.seen;
     e.seen = seenOf(read);
     if (e.seen.rev < 1 || rowBHolds(e.seen, widthNow())) rereadUnshown.delete(dirScope(e));
-    else rereadUnshown.set(dirScope(e), { rev: e.seen.rev, text: e.seen.text });
+    else rereadUnshown.set(dirScope(e), { rev: e.seen.rev, text: e.seen.text, led });
     if ((was.rev !== e.seen.rev || was.text !== e.seen.text) && keys.confirm?.id === 'edit.send') keys = { ...keys, confirm: null };
-  }
-  /**
-   * Before a save over a revision only shown goes — from an empty editor opened on it (directionRefusal) —, the directions
-   * read again: the cockpit hears nothing of a confirmation on the page. Still only shown, the same revision and text, it
-   * goes. Confirmed meanwhile — it leads now —, changed or gone, it is refused here as the others are: row B shows what
-   * it is now, and the words point to the page (D112). Throws the refusal (`local`: its words).
-   */
-  async function stillShown(e) {
-    const d = await port.directions();
-    if (pilotOn && !stopped) directionsSeen = d ?? null;
-    const read = directionTarget(d, e.sid, e.scope, { partition: rowById.get(e.sid)?.partition ?? null });
-    const was = e.seen;
-    const same = read && read.rev === was.rev && read.text === was.text;
-    if (same && read.shown) return;
-    if (!read) throw Object.assign(new Error('gone'), { local: t('ck.dir.gone') });
-    seeAgain(e, read);
-    throw Object.assign(new Error('changed'), { local: same ? ledWords(e.seen, { cols: widthNow() }) : staleWords(e.seen, { cols: widthNow() }) });
   }
   /** The north star editor of the session an editor was for, from its draft: what was typed stays as its own draft. */
   function toNorthStar(e) {
@@ -896,9 +883,11 @@ export async function runCockpit(opts = {}) {
       if (refused) { sayRefused(refused); return; }
       if (directionsSaving.has(e.dk)) { setHint(t('ck.dir.saving')); return; }
       directionsSaving.add(e.dk);
-      const body = { partition: e.partition, scope: e.scope, ...(e.project ? { project: e.project } : {}), text, rev: e.seen.rev };
-      // Over a revision only shown, the empty editor's word holds only while it still is: read again just before it goes.
-      p = e.seen.shown === true ? stillShown(e).then(() => port.act.direction(body)) : port.act.direction(body);
+      // Over a revision only shown, the empty editor's word holds only while it still is: the save says so (`shown`), and
+      // the tower refuses it once that revision was confirmed meanwhile (409 direction_led) — the cockpit hears nothing of
+      // a confirmation on the page.
+      const body = { partition: e.partition, scope: e.scope, ...(e.project ? { project: e.project } : {}), text, rev: e.seen.rev, ...(e.seen.shown === true ? { shown: true } : {}) };
+      p = port.act.direction(body);
       sent = t('ck.sent.direction', { scope: scopeWord(e.scope, e.name) });
     } else return;
     const sentDone = () => { if (e.kind === 'direction') directionsSaving.delete(e.dk); };
@@ -917,8 +906,19 @@ export async function runCockpit(opts = {}) {
       redraw();
     }, (err) => {
       sentDone();
-      // Refused here, before it went (stillShown): said as the cockpit's other refusals of a direction are.
-      if (typeof err?.local === 'string') { setHint(err.local); redraw(); return; }
+      // Confirmed meanwhile — it leads now —, the save of the empty editor over it refused: said as the cockpit's own
+      // refusals of a direction are, once the directions are read again — row B shows what it is now, and the words point
+      // to the page where row B cannot hold it (D112). What was typed stays.
+      if (e.kind === 'direction' && err?.code === 'direction_led') {
+        readDirections(() => {
+          const read = targetOf(e.sid, e.scope);
+          if (!read) { setHint(t('ck.dir.gone')); return; }
+          seeAgain(e, read, { led: true });
+          setHint(ledWords(e.seen, { cols: widthNow() }));
+        });
+        redraw();
+        return;
+      }
       setHint(t('ck.failed', { why: refusalOf(err, String, rowById.get(e.sid) ?? null) }));
       // Changed elsewhere since it was read: the directions are read again, and what it is now — its revision, its text,
       // who wrote it — is what row B shows and the next save names, together; the notice says so. What was typed stays.

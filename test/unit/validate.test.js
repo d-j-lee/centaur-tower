@@ -8,7 +8,7 @@ import { HttpError } from '../desk-door.js';
 import { isSafeId } from '../../src/store/state.js';
 import { ROUTES_DIR } from '../../src/server/http.js';
 import { HUMANS } from '../../src/server/auth.js';
-import { MAX_DIRECTIVE, MAX_NORTH_STAR, itemText, northStarText, directionText, whenOf, originIn, revIn, seenRevIn, safeId, requireSession } from '../../src/server/validate.js';
+import { MAX_DIRECTIVE, MAX_NORTH_STAR, itemText, northStarText, directionText, shownIn, whenOf, originIn, revIn, seenRevIn, safeId, requireSession } from '../../src/server/validate.js';
 
 const ctx = {
   HttpError, isSafeId,
@@ -36,6 +36,10 @@ test('directionText: trimmed; a blank text is refused without a code; past 4000 
   assert.deepEqual(refusal(() => directionText(ctx, ' ')), [400, 'direction text is empty', null, null]);
   assert.equal(directionText(ctx, 'x'.repeat(4000)).length, 4000);
   assert.deepEqual(refusal(() => directionText(ctx, 'x'.repeat(4001))), [400, 'direction is longer than 4000 characters', 'too_long', 4000]);
+});
+test('shownIn: whether a direction\'s save says it is made over a revision only shown — true, or left out (false); anything else is refused without a code', () => {
+  assert.deepEqual([shownIn(ctx, true), shownIn(ctx, undefined), shownIn(ctx, false)], [true, false, false]);
+  for (const bad of ['true', 1, null, {}, 'yes']) assert.deepEqual(refusal(() => shownIn(ctx, bad)), [400, 'shown is true, or left out', null, null], String(bad));
 });
 test('whenOf: undefined is the fallback; anything but now, turnEnd or hold is bad_when', () => {
   assert.equal(whenOf(ctx, undefined, 'now'), 'now');

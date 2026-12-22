@@ -354,7 +354,7 @@ test('pilotdesk: no write makes state.json larger than a start reads — a perso
   assert.deepEqual([a.state.readPilot(a.id, 'state').declared, a.state.readPilot(a.id, 'state').name, a.state.writeHealth().writable], ['personal', '개인 칸', true]);
 });
 
-test('pilotdesk: a state.json a start reads but the desk\'s own write makes larger than that (a file written by hand, or by another version) takes no person\'s save, whatever its size — a direction edited at its length, a declaration, a confirmation, a gauge are each refused, state_full, and change nothing; a stop still goes', () => {
+test('pilotdesk: a state.json a start reads but the desk\'s own write makes larger than that (a file written by hand, or by another version) takes no person\'s save, whatever its size — a direction edited at its length, a declaration, a confirmation, a gauge are each refused, state_full, in words that fit each, and change nothing; a stop still goes', async () => {
   const a = setup();
   // Directions with no `by` or `appliedAt`, no gauge: the desk's write adds them, so the file it would write is larger.
   const projects = {};
@@ -383,6 +383,14 @@ test('pilotdesk: a state.json a start reads but the desk\'s own write makes larg
   assert.deepEqual([desk.gauge(a.id).why, desk.partitions()[0].rev], ['off', 2], 'a stop is never refused: every start is AP 0 again in any case');
   const again = a.open().desk;
   assert.equal(again.directions(a.id).projects[key].text, projects[key].text, 'and what a restart shows is what the person was told stands');
+  // One refusal for each of those saves, in words that fit each: the account's saved state is full at its limit, and
+  // shorter directions make room — not that the directions are full.
+  const { ko, en } = await import('../../web/js/strings/pilot.js');
+  assert.deepEqual([ko['err.code.state_full'], en['err.code.state_full']], [
+    '이 칸의 저장된 상태가 한도(256 KiB)에 찼습니다. 방향을 줄이면 자리가 납니다.',
+    'This account\'s saved state is full at its limit (256 KiB). Shortening its directions makes room.',
+  ]);
+  assert.equal(STATE_MAX_BYTES, 256 * 1024, 'the limit the words name');
 });
 
 test('pilotdesk confirm: only a direction read from disk, at the revision shown, with its whole text shown; it then leads, and its revision does not move', () => {

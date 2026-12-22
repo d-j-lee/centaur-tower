@@ -303,7 +303,7 @@ test('dirLine: a direction read from disk and not confirmed is said shown only o
   setLang('ko');
 });
 
-test('decisionLine: a direction\'s line says its scope — 전체, or the project by the name the board gives its folder, else its folder —, from the line\'s own ref; other lines none', () => {
+test('decisionLine: a direction\'s line says its scope — 전체, or the project by the name the direction card gives it (the directions read), else the name the board gives its folder, else its folder —, from the line\'s own ref; other lines none', () => {
   const line = (ref, params, action = 'set_direction') => ({ actor: { kind: 'human' }, trigger: { kind: 'direction', ref, sessionId: undefined }, choice: { action, params },
     situation: { facts: {}, gauge: { cls: 'scope' } }, seen: { recommendation: false } });
   const head = (h) => ({ head: h, len: h.length, sha: '0123456789abcdef' });
@@ -320,6 +320,13 @@ test('decisionLine: a direction\'s line says its scope — 전체, or the projec
     // A folder no session of the board started in: by the folder, as the card names a project with no name.
     const gone = decisionLine(line('project:/work/gone', { scope: 'project', key: '/work/gone', rev: 1, text: head('x') }), rows);
     assert.equal(gone.scope, t('ap.dir.scope.project', { name: '/work/gone' }));
+    // Named as the direction card names it, from the directions read: a project with no session left on the board by
+    // the name its direction kept on disk; one with no name by its folder.
+    const cards = [{ key: '/work/gone', name: 'gone', sessions: [] }, { key: '/work/short', name: 'short', sessions: ['s1'] }, { key: '/work/bare', name: null, sessions: [] }];
+    const kept = decisionLine(line('project:/work/gone', { scope: 'project', key: '/work/gone', rev: 1, text: head('x') }), rows, cards);
+    assert.equal(kept.scope, t('ap.dir.scope.project', { name: 'gone' }));
+    assert.equal(decisionLine(line('project:/work/short', { scope: 'project', key: '/work/short', rev: 1, text: head('x') }), rows, cards).scope, mine.scope);
+    assert.equal(decisionLine(line('project:/work/bare', { scope: 'project', key: '/work/bare', rev: 1, text: head('x') }), rows, cards).scope, t('ap.dir.scope.project', { name: '/work/bare' }));
     const deny = decisionLine({ actor: { kind: 'human' }, trigger: { kind: 'approval', sessionId: 's1', ref: 'a' }, choice: { action: 'deny' }, situation: { facts: {}, gauge: { cls: 'irreversible' } }, seen: { recommendation: false } }, rows);
     assert.equal(deny.scope, null);
   }

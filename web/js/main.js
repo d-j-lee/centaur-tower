@@ -675,7 +675,7 @@ function App() {
   keyState.current.docked = docked;
   keyState.current.seenNow = mine && !mine.missing && !mine.unloaded && mine.unread && !isSnapshot && !offline ? mine.id : null;
   let pane;
-  if (route.view === 'timeline') pane = html`<${TimelineView} stamp=${stamp} sessions=${sessions} health=${health} onRefused=${offNow} />`;
+  if (route.view === 'timeline') pane = html`<${TimelineView} stamp=${stamp} sessions=${sessions} health=${health} directions=${directions} onRefused=${offNow} />`;
   else if (route.view === 'search') pane = html`<${SearchResults} q=${route.q} />`;
   else if (route.view === 'archive') pane = html`<${ArchiveView} now=${now} />`;
   else if (route.view === 'jobs') pane = html`<${FleetJobs} overview=${overview} now=${now} />`;

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, growth, T0 } from '../helpers.js';
 import { running, pidIn, leftovers } from '../procs.js';
 import { statusLineInput } from '../../src/demo/fabricate.js';
-import { statusRows, runStatusline, shellFor, runThen, refuseStatusline } from '../../src/cli/statusline.js';
+import { statusRows, runStatusline, shellFor, runThen, refuseStatusline, factParts } from '../../src/cli/statusline.js';
 import { setupSnippet, setupText, quoteFor, centaurOnPath, STATUS_REFRESH_SEC } from '../../src/cli/statussetup.js';
 import { paint, cells, strip, steady, HIDDEN_MARK } from '../../src/cli/term.js';
 import { setLang, t } from '../../web/js/i18n.js';
@@ -606,6 +606,11 @@ test('hidden characters in a session\'s name — a zero-width space, a word join
   // England's flag, drawn with tags, is drawn as it is.
   const england = String.fromCodePoint(0x1f3f4, 0xe0067, 0xe0062, 0xe0065, 0xe006e, 0xe0067, 0xe007f);
   assert.equal(row(`go ${england}`, 80).split(' · ')[0], `go ${england}`);
+  // A pull request's review state that has no words of its own (none comes through the intake, which keeps only the
+  // states it has words for) would be said as written: each hidden character in it one mark too.
+  const facts = (state) => paint(factParts({ context: {}, cost: {}, rate: {}, pr: { number: 1234, url: null, state }, worktree: null }).flatMap((p) => p.pieces));
+  assert.equal(facts(`odd\u200b${tags}state`), `PR #1234 odd${HIDDEN_MARK.repeat(3)}state`);
+  assert.equal(facts('pending'), 'PR #1234 리뷰 대기');
 });
 
 test('no glance: Claude Code\'s facts and that the tower and the gate are off; a tower without a glance says so', () => {
