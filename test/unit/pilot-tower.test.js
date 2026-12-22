@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fake, tmpDir, T0 } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { runTower, WEB_DIR } from '../../src/cli/tower.js';
@@ -14,9 +15,9 @@ import { Index } from '../../src/store/index.js';
 import { Desk } from '../../src/store/desk.js';
 import { State } from '../../src/store/state.js';
 import { PilotDesk, STATE_MAX_BYTES } from '../../src/store/pilotdesk.js';
-import { PilotJournal, utf16Hash, JOURNAL_MAX_BYTES } from '../../src/store/pilotjournal.js';
+import { PilotJournal, utf16Hash, JOURNAL_MAX_BYTES, LINE_MAX } from '../../src/store/pilotjournal.js';
 import { partitionId } from '../../src/core/partition.js';
-import { lineBody, sealLine } from '../../src/core/pilot/record.js';
+import { GENESIS, lineBody, sealLine } from '../../src/core/pilot/record.js';
 
 const WIN = process.platform === 'win32';
 const ON = { pilot: { enabled: true } };
@@ -109,6 +110,113 @@ test('tower: a journal that cannot be read is a break too (before its first line
 
 /** Waits for `ok`, up to ten seconds: long enough for a loaded machine, and it returns as soon as `ok` holds. */
 const soon = async (ok) => { for (let i = 0; i < 400 && !ok(); i += 1) await new Promise((r) => setTimeout(r, 25)); };
+
+/** The most a tower can have written to an account's current journal file: the journal's rollover size and one longest line. */
+const MOST = JOURNAL_MAX_BYTES + LINE_MAX;
+/** An account's current journal file made larger than the most the tower can have written (sparse where the system makes it so). */
+function oversized({ home, id }) {
+  const state = new State(home);
+  new PilotJournal({ state, partition: id, clock: () => T0 }).append(line(id, 'deny'));
+  fs.truncateSync(path.join(state.pilotDir(id), 'journal.jsonl'), MOST + 1);
+}
+/** An answer's status and its body, with the tower's token. */
+const call = async (b, method, p, body) => {
+  const res = await fetch(`${b.app.base}${p}`, { method, headers: { 'x-centaur-token': b.app.token, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  return { status: res.status, body: await res.json() };
+};
+
+test('tower: a current journal file larger than the tower can have written does not stop the start — it is a journal that could not be read: the alarm and the console name the account and the file, the account is at AP 0, and health and [결정] answer (D113)', async (t) => {
+  const b = await tower(t, { policy: ON, before: oversized });
+  const chain = b.app.auth.alarms().filter((a) => a.what === 'journal_chain');
+  assert.deepEqual(chain.map((a) => [a.partition, a.line, a.why]), [[b.id, 0, 'unreadable']]);
+  const said = b.logged.filter((l) => l.includes('decision journal'));
+  assert.equal(said.length, 1, b.logged.join('\n'));
+  assert.ok(said[0].includes(`account ${b.id}`) && said[0].includes(`pilot/${b.id}/journal.jsonl`), said[0]);
+  const h = await call(b, 'GET', '/api/health');
+  assert.deepEqual([h.status, h.body.pilot.parts[0].level, h.body.pilot.parts[0].brokenAt, h.body.pilot.parts[0].brokenWhy], [200, 0, 0, 'unreadable']);
+  const page = await call(b, 'GET', `/api/autopilot/journal?partition=${b.id}`);
+  assert.deepEqual([page.status, page.body.lines], [200, []]);
+  assert.equal((await call(b, 'POST', '/api/autopilot/off', {})).status, 200, 'a decision stands');
+  assert.equal(fs.statSync(path.join(b.home, 'pilot', b.id, 'journal.jsonl')).size, MOST + 1, 'and the file is left as it is');
+});
+
+test('tower: with pilot.enabled off at the start and turned on later, a current journal file larger than the tower can have written makes no health answer fail — the first read checks it: a journal that could not be read, its alarm (D113)', async (t) => {
+  const b = await tower(t, { before: oversized });
+  assert.equal((await call(b, 'GET', '/api/health')).body.pilot.enabled, false);
+  fs.writeFileSync(path.join(b.home, 'config.json'), JSON.stringify(ON));
+  for (let i = 0; i < 2; i += 1) {
+    const h = await call(b, 'GET', '/api/health');
+    assert.deepEqual([h.status, h.body.pilot.parts[0].brokenAt, h.body.pilot.parts[0].brokenWhy], [200, 0, 'unreadable']);
+  }
+  assert.deepEqual(b.app.auth.alarms().filter((a) => a.what === 'journal_chain').map((a) => [a.partition, a.line, a.why]), [[b.id, 0, 'unreadable']]);
+});
+
+test('tower: a current journal file made larger than the tower can have written while it runs is caught at a beat — journal_chain why outside, AP 0 — and health, [결정] and a decision still answer (D113)', async (t) => {
+  const b = await tower(t, { policy: ON, heartbeatMs: 40 });
+  const journal = b.app.pilot.journals.get(b.id);
+  journal.append(line(b.id, 'deny'));
+  fs.truncateSync(path.join(b.home, 'pilot', b.id, 'journal.jsonl'), MOST + 1);
+  const chain = () => b.app.auth.alarms().filter((a) => a.what === 'journal_chain');
+  await soon(() => chain().length > 0);
+  assert.deepEqual(chain().map((a) => [a.partition, a.line, a.why]), [[b.id, 1, 'outside']]);
+  const h = await call(b, 'GET', '/api/health');
+  assert.deepEqual([h.status, h.body.pilot.parts[0].level, h.body.pilot.parts[0].brokenWhy], [200, 0, 'outside']);
+  assert.equal((await call(b, 'GET', `/api/autopilot/journal?partition=${b.id}`)).status, 200);
+  assert.equal((await call(b, 'POST', '/api/autopilot/off', {})).status, 200);
+});
+
+test('tower: a last journal line cut short that does not read is cut off at the start — one console line and health name the account, the file, the length and the hash; no alarm, no break (D113)', async (t) => {
+  const torn = '{"v":1,"seq":2,"partition":"';
+  const b = await tower(t, { policy: ON, before: ({ home, id }) => {
+    const state = new State(home);
+    new PilotJournal({ state, partition: id, clock: () => T0 }).append(line(id, 'deny'));
+    fs.appendFileSync(path.join(state.pilotDir(id), 'journal.jsonl'), torn);
+  } });
+  const sha256 = crypto.createHash('sha256').update(torn).digest('hex');
+  assert.deepEqual(b.app.auth.alarms().filter((a) => a.what === 'journal_chain'), []);
+  const said = b.logged.filter((l) => l.includes('decision journal'));
+  assert.equal(said.length, 1, b.logged.join('\n'));
+  for (const part of [`account ${b.id}`, `pilot/${b.id}/journal.jsonl`, `${torn.length} bytes`, sha256]) assert.ok(said[0].includes(part), `${part} in ${said[0]}`);
+  const p = (await b.health()).pilot.parts[0];
+  assert.deepEqual([p.brokenAt, p.torn], [null, { file: `pilot/${b.id}/journal.jsonl`, bytes: torn.length, sha256 }]);
+  assert.equal((await call(b, 'POST', '/api/autopilot/off', {})).status, 200);
+  assert.deepEqual(fs.readFileSync(path.join(b.home, 'pilot', b.id, 'journal.jsonl'), 'utf8').trim().split('\n').map((x) => JSON.parse(x).seq), [1, 2], 'the next line follows the last whole one');
+});
+
+test('tower: an account\'s journal is started afresh after a real break by moving its folder <state>/pilot/<id>/ aside while no tower runs — the next start finds no break and the chain begins again at 1 from 64 zeros; the folder\'s state.json goes with it, so no declaration is shown from disk (D113)', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [fake().prompt('결제 모듈을 고쳐줘').end('끝')]);
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(ON));
+  const id = partitionId(path.resolve(root), { win: WIN });
+  breakJournal({ home, id });
+  new State(home).writePilot(id, 'state', { v: 1, root, name: '개인', declared: 'personal', rev: 1 });
+  const start = async () => {
+    const logged = [];
+    const app = await runTower({ root: [root], home, port: 0, quiet: true, log: (...a) => logged.push(a.join(' ')) });
+    const b = { app, logged };
+    return { ...b, chain: () => app.auth.alarms().filter((a) => a.what === 'journal_chain'), part: async () => (await call(b, 'GET', '/api/health')).body.pilot.parts[0] };
+  };
+  const broken = await start();
+  const was = await broken.part();
+  assert.deepEqual([broken.chain().length, was.brokenAt, was.fromDisk, was.diskCheck], [1, 2, true, { kind: 'unrecorded', name: 'unrecorded' }]);
+  await broken.app.stop();
+  const aside = path.join(home, `pilot-${id}-broken`);
+  fs.renameSync(path.join(home, 'pilot', id), aside);
+  const fresh = await start();
+  t.after(() => fresh.app.stop());
+  const now = await fresh.part();
+  assert.deepEqual([fresh.chain(), now.brokenAt, now.fromDisk, now.declared, fresh.logged.filter((l) => l.includes('decision journal'))], [[], null, false, null, []]);
+  assert.equal((await call(fresh, 'POST', '/api/autopilot/off', {})).status, 200);
+  const file = path.join(home, 'pilot', id, 'journal.jsonl');
+  const first = JSON.parse(fs.readFileSync(file, 'utf8').trim().split('\n')[0]);
+  assert.deepEqual([first.seq, first.prev], [1, GENESIS]);
+  assert.ok(fs.readdirSync(aside).includes('journal.jsonl'), 'the old journal is kept where it was put');
+  await fresh.app.stop();
+  const again = await start();
+  t.after(() => again.app.stop());
+  assert.deepEqual([again.chain(), (await again.part()).brokenAt], [[], null]);
+});
 
 test('tower: a line appended from outside while the tower runs is caught at a beat — journal_chain why outside, at that line, in the console and the door\'s alarms; the account is AP 0 by the tower, and a person\'s decision after it writes no line (D113)', async (t) => {
   const b = await tower(t, { policy: ON, heartbeatMs: 40 });

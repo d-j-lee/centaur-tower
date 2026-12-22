@@ -22,20 +22,22 @@ const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
  * on; else 'parse', 'seq', 'prev', 'hash' or 'missing', the last for lines gone before a file's first line, with a file
  * moved aside) — and, where the break is in a file moved aside, that file's name (`brokenFile`, else null), and where in
  * the journal the lines its chain does not vouch for begin (`brokenPlace`, as the journal names a line's place: the
- * page's marks follow it, whatever seq the lines carry; else null). `levels` are the accounts' levels in their order,
- * each once; with no account, AP 0.
+ * page's marks follow it, whatever seq the lines carry; else null), and a last line cut short that its journal's check
+ * cut off, which is no break (`torn`: {file, bytes, sha256}, a copy; else null). `levels` are the accounts' levels in
+ * their order, each once; with no account, AP 0.
  * @param {{enabled:boolean, partitions?:object[], gauges?:Record<string, object>, heads?:Record<string, {seq:number, h:string}>,
  *   broken?:Record<string, number>, brokenWhy?:Record<string, string>, brokenFile?:Record<string, string>,
- *   brokenPlace?:Record<string, string>, now:number}} input
+ *   brokenPlace?:Record<string, string>, torn?:Record<string, {file:string, bytes:number, sha256:string}>, now:number}} input
  *   on only when `enabled` is `true`
  * @returns {{enabled:boolean, at:number, parts:object[], levels:number[]}}
  */
-export function pilotStatus({ enabled, partitions = [], gauges = {}, heads = {}, broken = {}, brokenWhy = {}, brokenFile = {}, brokenPlace = {}, now }) {
+export function pilotStatus({ enabled, partitions = [], gauges = {}, heads = {}, broken = {}, brokenWhy = {}, brokenFile = {}, brokenPlace = {}, torn = {}, now }) {
   if (enabled !== true) return { enabled: false, at: now, parts: [], levels: [] };
   if (typeof now !== 'number' || !Number.isFinite(now)) throw new TypeError('pilotStatus needs now: the time is the caller\'s to give');
   const parts = partitions.map((p) => {
     const gauge = own(gauges, p.id) ?? restartGauge(now);
     const h = own(heads, p.id)?.h;
+    const cut = own(torn, p.id);
     return {
       ...p,
       level: effectiveLevel(gauge),
@@ -49,6 +51,7 @@ export function pilotStatus({ enabled, partitions = [], gauges = {}, heads = {},
       brokenWhy: own(brokenWhy, p.id) ?? null,
       brokenFile: own(brokenFile, p.id) ?? null,
       brokenPlace: own(brokenPlace, p.id) ?? null,
+      torn: isMap(cut) ? { file: cut.file, bytes: cut.bytes, sha256: cut.sha256 } : null,
     };
   });
   const levels = parts.length > 0 ? [...new Set(parts.map((p) => p.level))] : [0];

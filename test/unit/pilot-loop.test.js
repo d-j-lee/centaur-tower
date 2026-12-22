@@ -179,6 +179,20 @@ test('loop: a look that keeps failing is said once — one line, the error\'s me
   assert.deepEqual(r.logged.map((l) => l.slice(1)), [['the index is half read'], ['the index is half read']]);
 });
 
+test('loop: a look that failed, then the autopilot turned off and on again, says a failure after that again — the beat that found it off ended the run of failures', () => {
+  const r = rig();
+  r.step(0);
+  const overview = r.index.overview;
+  r.index.overview = () => { throw new Error('the index is half read'); };
+  r.step(1000, true);
+  r.conf.policy = {};
+  r.step(1000, true);
+  r.conf.policy = ON;
+  r.step(1000, true);
+  assert.deepEqual(r.logged.map((l) => l.slice(1)), [['the index is half read'], ['the index is half read']]);
+  r.index.overview = overview;
+});
+
 test('loop: a point whose count fails costs the others nothing — the rest of the look is counted, the failed one is not taken as counted and counts when it comes again, and the failure is said once', () => {
   const r = rig();
   const both = (state, since) => [row('a', state, since), row('b', state, since)];

@@ -51,7 +51,8 @@ export const STATE_MAX_BYTES = 256 * 1024;
 /**
  * The room a direction's save leaves below STATE_MAX_BYTES (state_full past it), for what grows without a save: the next
  * start writes the gauge it starts with and the revision again, and a person may declare a name of 40 characters. A
- * save that does not grow the file is taken even past it.
+ * save that does not grow the file is taken even past it — never past STATE_MAX_BYTES itself, where no person's save
+ * is taken (room).
  */
 export const STATE_RESERVE = 1024;
 /** An account's name: at most this many characters. */
@@ -292,6 +293,20 @@ function fresh(p, rev) {
   if (rev !== p.rev) throw new PilotError('stale', `account ${p.id} is at revision ${p.rev}, not ${typeof rev === 'number' ? rev : typeof rev}`);
 }
 
+/**
+ * A person's save whose state.json — `file`, what persist would write with it — is larger than a start reads is refused
+ * (`state_full`), whatever it was before: persist would not write it, and a restart would show what the file held, so
+ * the person would be told a save stands that the next start does not have. A file pushed past the limit by what the
+ * desk adds of its own (the gauge a start writes, a field a hand-written file left out) so takes no save at all, of
+ * whatever size, until one makes it smaller. Called before anything changes.
+ */
+function room(p, file) {
+  const bytes = bytesOf(file);
+  if (bytes > STATE_MAX_BYTES) {
+    throw new PilotError('state_full', `account ${p.id}'s state.json would be ${bytes} bytes with this save, more than the ${STATE_MAX_BYTES} a start reads, so it would not be written: shorten some directions`);
+  }
+}
+
 export class PilotDesk {
   /**
    * Reads each account's state.json and writes nothing: a desk writes only after takeOwnership().
@@ -435,7 +450,8 @@ export class PilotDesk {
 
   /**
    * The status every screen tells (pilotStatus): off where the autopilot does not stand; on, each account with its
-   * gauge, its journal's head, where its chain broke and why (a journal that could not be read broke at 0, 'unreadable').
+   * gauge, its journal's head, where its chain broke and why (a journal that could not be read broke at 0, 'unreadable'),
+   * and a last line cut short that its check cut off (`torn`: the file, how many bytes, their SHA-256; no break).
    * Every journal is checked before a gauge is read: one checked now, the first time anything reads it since the
    * autopilot was turned on, has lowered its account by then (openPilot).
    * @param {{journals?:Map<string, PilotJournal>, now?:number, policy?:object|null}} [o]
@@ -450,12 +466,15 @@ export class PilotDesk {
     const brokenWhy = {};
     const brokenFile = {};
     const brokenPlace = {};
+    const torn = {};
     for (const p of this.parts.values()) {
       gauges[p.id] = copyGauge(p.gauge);
       const journal = journals.get(p.id);
       if (!journal) continue;
       const head = journal.head();
       if (head) heads[p.id] = head;
+      const cut = journal.cutTail();
+      if (cut) torn[p.id] = cut;
       const { brokeAt, why, file } = journal.verify();
       if (brokeAt === null) continue;
       broken[p.id] = brokeAt;
@@ -464,10 +483,14 @@ export class PilotDesk {
       const place = journal.brokenPlace();
       if (place !== null) brokenPlace[p.id] = place;
     }
-    return pilotStatus({ enabled: true, partitions: this.partitions(), gauges, heads, broken, brokenWhy, brokenFile, brokenPlace, now });
+    return pilotStatus({ enabled: true, partitions: this.partitions(), gauges, heads, broken, brokenWhy, brokenFile, brokenPlace, torn, now });
   }
 
-  /** Every account at AP 0, set by a person, at once and with no confirmation. @returns {string[]} the accounts */
+  /**
+   * Every account at AP 0, set by a person, at once and with no confirmation. Never refused, an account whose state.json
+   * a start would not read included: every start is AP 0 again in any case, and persist leaves such a file as it was,
+   * the write health saying why. @returns {string[]} the accounts
+   */
   off() {
     const at = this.clock();
     const ids = [];
@@ -482,8 +505,8 @@ export class PilotDesk {
 
   /**
    * A person's gauge for an account. Refused, in this order: an account it does not have, a stale revision, a gauge
-   * that is not one, and a level this version does not open — AP 4 always, and any raise above OPEN_LEVEL (a lowering
-   * lifted is a raise).
+   * that is not one, a level this version does not open — AP 4 always, and any raise above OPEN_LEVEL (a lowering
+   * lifted is a raise) — and a state.json a start would not read (room).
    * @param {string} id @param {object} next @param {{rev?:number}} [o] @returns {import('../core/pilot/gauge.js').Gauge}
    */
   setGauge(id, next, { rev } = {}) {
@@ -495,7 +518,10 @@ export class PilotDesk {
     if (gauge.level >= LOCKED_LEVEL || (widens(p.gauge, gauge) && gauge.level > OPEN_LEVEL)) {
       throw new PilotError('level_locked', `this version opens no level above AP ${OPEN_LEVEL}, and AP ${LOCKED_LEVEL} never`);
     }
-    p.gauge = { ...gauge, by: 'human', at: this.clock() };
+    const at = this.clock();
+    const set = { ...gauge, by: 'human', at };
+    room(p, stateOf({ ...p, gauge: set, rev: p.rev + 1 }, at));
+    p.gauge = set;
     p.rev += 1;
     this.persist(id);
     return copyGauge(p.gauge);
@@ -503,7 +529,8 @@ export class PilotDesk {
 
   /**
    * A person's declaration of an account: its kind, and its name where `name` is given (null or empty: none). It holds
-   * from now on: confirmed, and no longer the one from disk.
+   * from now on: confirmed, and no longer the one from disk. Refused, in this order: an account it does not have, a
+   * stale revision, a kind or a name that is not one, and a state.json a start would not read (room).
    * @param {string} id @param {{name?:string|null, kind?:string, rev?:number}} [o]
    */
   declare(id, { name, kind, rev } = {}) {
@@ -516,6 +543,7 @@ export class PilotDesk {
       if (!read.ok) throw new PilotError('bad_partition_name', `an account's name is at most ${NAME_MAX} characters, with no control characters`);
       named = read.name;
     }
+    room(p, stateOf({ ...p, name: named, declared: kind, rev: p.rev + 1 }, this.clock()));
     Object.assign(p, { name: named, declared: kind, confirmed: true, fromDisk: false, diskCheck: null });
     p.rev += 1;
     this.persist(id);
@@ -525,13 +553,14 @@ export class PilotDesk {
   /**
    * A person's confirmation of the declaration read from disk: from now on it holds. The tower cannot tell whether the
    * sheet was shown; the page's sheet points at what differs from the journal and waits before "personal" can be
-   * pressed.
+   * pressed. Refused after the rest where state.json would be larger than a start reads (room).
    * @param {string} id @param {{rev?:number}} [o]
    */
   confirm(id, { rev } = {}) {
     const p = known(this, id);
     fresh(p, rev);
     if (!p.fromDisk || p.declared === null) throw new PilotError('nothing_to_confirm', `account ${id} holds no declaration read from disk`);
+    room(p, stateOf({ ...p, rev: p.rev + 1 }, this.clock()));
     Object.assign(p, { confirmed: true, fromDisk: false, diskCheck: null });
     p.rev += 1;
     this.persist(id);
@@ -582,7 +611,8 @@ export class PilotDesk {
    * text as a screen sends it — its line breaks as `\n`, its ends trimmed; only its confirmation, the whole text shown,
    * lets a direction read from disk lead, and a save of it would make it a person's without that (D6, D112)), and a
    * save that would make the account's state.json larger than STATE_MAX_BYTES less STATE_RESERVE and larger than it is
-   * now (`state_full`: measured on what persist would write, whether or not it writes now) — a refusal changes nothing.
+   * now, or larger than STATE_MAX_BYTES whatever it was (`state_full`: measured on what persist would write, whether or
+   * not it writes now; room) — a refusal changes nothing.
    * Any other text over a direction read from disk is a person's new direction. It is the scope's next revision (1
    * after DIRECTION_REV_MAX) and leads from now on; a project's keeps the name it had where none is given. The
    * account's revision stays — a direction makes no sheet of its level or declaration stale — and the saves of this run
@@ -605,10 +635,12 @@ export class PilotDesk {
     const made = { text, rev: next, source, at, by, appliedAt: source === 'applied' ? at : null, confirmed: true, fromDisk: false };
     const dir = scope === 'all' ? made : { ...made, name: name ?? was?.name ?? null };
     const dirs = scope === 'all' ? { all: dir, projects: p.dirs.projects } : { all: p.dirs.all, projects: new Map(p.dirs.projects).set(key, dir) };
-    const bytes = bytesOf(stateOf(p, at, dirs));
+    const file = stateOf(p, at, dirs);
+    const bytes = bytesOf(file);
     if (bytes > STATE_MAX_BYTES - STATE_RESERVE && bytes > bytesOf(stateOf(p, at))) {
       throw new PilotError('state_full', `account ${p.id}'s state.json would be ${bytes} bytes with this direction, more than the ${STATE_MAX_BYTES - STATE_RESERVE} a save may make it: shorten some directions`);
     }
+    room(p, file);
     p.dirs = dirs;
     p.saves += 1;
     this.persist(id);
@@ -618,9 +650,9 @@ export class PilotDesk {
   /**
    * A person's confirmation of a direction read from disk: from now on it leads. Refused, in this order: an account it
    * does not have, a scope holding no direction read from disk and not yet confirmed, a revision that is not the one
-   * read, and a length that is not its text's — the page says how much of the text it showed, and only the whole text
-   * may lead again (D112). Its revision, its `by` (who wrote it) and the saves of this run stay. It takes no `by`: who
-   * confirmed is the journal line's to say.
+   * read, a length that is not its text's — the page says how much of the text it showed, and only the whole text may
+   * lead again (D112) — and a state.json a start would not read (room). Its revision, its `by` (who wrote it) and the
+   * saves of this run stay. It takes no `by`: who confirmed is the journal line's to say.
    * @param {string} id @param {{scope:string, key?:string|null, rev:number, shownLength:number}} o
    */
   confirmDirection(id, { scope, key = null, rev, shownLength } = {}) {
@@ -629,6 +661,7 @@ export class PilotDesk {
     if (dir === null || !dir.fromDisk || dir.confirmed) throw new PilotError('nothing_to_confirm', `account ${p.id} holds no direction read from disk to confirm there`);
     if (rev !== dir.rev) throw new PilotError('stale', `this direction of account ${p.id} is at revision ${dir.rev}, not ${typeof rev === 'number' ? rev : typeof rev}`);
     if (shownLength !== dir.text.length) throw new PilotError('direction_not_shown', 'only a direction shown whole can be confirmed');
+    room(p, stateOf(p, this.clock()));
     Object.assign(dir, { confirmed: true, fromDisk: false });
     this.persist(id);
     return { ...dir };
@@ -723,15 +756,17 @@ export class PilotDesk {
  * in the files moved aside the check saw, or in a journal found changed by something other than the tower while it
  * runs (PilotJournal#outside) — lowers its account the same way, sets its declaration and directions from disk beside
  * no record from then on, and onBroken hears of it after: the account, the line, why, and the file where it is one
- * moved aside.
+ * moved aside. A last line cut short that a check cut off (PilotJournal#cutTorn) is no break: onCut hears of it, the
+ * account, the file, how many bytes and their SHA-256.
  * @param {{state:import('./state.js').State, roots:string[], clock?:() => number, policy?:(() => object)|null,
  *   readOnly?:boolean, win?:boolean, hash?:(text:string) => string,
- *   onBroken?:((b:{partition:string, line:number, why:string, file?:string}) => void)|null}} o as PilotDesk takes them, and onBroken
+ *   onBroken?:((b:{partition:string, line:number, why:string, file?:string}) => void)|null,
+ *   onCut?:((c:{partition:string, file:string, bytes:number, sha256:string}) => void)|null}} o as PilotDesk takes them, onBroken and onCut
  * @returns {{desk:PilotDesk, journals:Map<string, PilotJournal>, broken:{partition:string, line:number, why:string, file?:string}[],
  *   checkMoved:() => Promise<string[]>, verify:(policy?:object|null) => void}} verify: checks every journal not checked yet,
  *   where the autopilot stands by `policy` (the policy the caller read; read here when left out)
  */
-export function openPilot({ state, roots, clock = Date.now, policy = null, readOnly = false, win, hash, onBroken = null }) {
+export function openPilot({ state, roots, clock = Date.now, policy = null, readOnly = false, win, hash, onBroken = null, onCut = null }) {
   const desk = new PilotDesk({ state, roots, clock, policy, readOnly, win, hash });
   const journals = new Map();
   const broken = [];
@@ -806,7 +841,8 @@ export function openPilot({ state, roots, clock = Date.now, policy = null, readO
       if (opening) broken.push(breakOf(found));
       else told(breakOf(found));
     };
-    journals.set(id, new PilotJournal({ state, partition: id, clock, readOnly, onBreak, onCheck }));
+    const cut = (c) => { try { onCut?.({ partition: id, ...c }); } catch { /* the cut stands whoever was told */ } };
+    journals.set(id, new PilotJournal({ state, partition: id, clock, readOnly, onBreak, onCheck, onCut: cut }));
   }
   /** Checks every journal not checked yet, where the autopilot stands (PilotJournal#verify; once each). */
   const verify = (read) => {

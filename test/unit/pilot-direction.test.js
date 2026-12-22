@@ -339,20 +339,50 @@ test('pilotdesk: a file filled to what a save may make it still takes, after a r
   assert.deepEqual([health(), a.state.readPilot(a.id, 'state').directions.projects[key].text], [true, 'b'.repeat(fits)]);
 });
 
-test('pilotdesk: no write makes state.json larger than a start reads — a declaration that would is held in memory and not written, the file stays as it was and the write health says why; once there is room, the next write carries it', () => {
+test('pilotdesk: no write makes state.json larger than a start reads — a person\'s save that would is refused, state_full, and changes nothing, the file stays as it was; once there is room, it goes and is written', () => {
   // A file a start still reads, filled by hand to the very limit: no save of the desk's makes one.
   const { a, file } = brimming({ limit: STATE_MAX_BYTES, byHand: true });
   assert.equal(fs.statSync(file).size, STATE_MAX_BYTES);
   const { desk } = a.open();
   desk.takeOwnership();
   assert.deepEqual([fs.statSync(file).size, a.state.writeHealth().writable, desk.diskProblems()], [STATE_MAX_BYTES, true, []], 'read whole, and written back as it was');
-  const before = fs.readFileSync(file, 'utf8');
-  assert.equal(desk.declare(a.id, { name: '개인 칸', kind: 'personal', rev: 1 }).kind, 'personal', 'the declaration holds');
-  assert.equal(fs.readFileSync(file, 'utf8'), before, 'not written');
-  const health = a.state.writeHealth();
-  assert.deepEqual([health.writable, health.lastError.includes(`pilot/${a.id}/state.json`)], [false, true], health.lastError);
+  const before = [desk.partitions(), fs.readFileSync(file, 'utf8')];
+  assert.throws(() => desk.declare(a.id, { name: '개인 칸', kind: 'personal', rev: 1 }), refused('state_full'));
+  assert.deepEqual([desk.partitions(), fs.readFileSync(file, 'utf8'), a.state.writeHealth().writable], [...before, true], 'nothing changed: not in memory, not on disk');
   desk.setDirection(a.id, { scope: 'all', text: '짧게 줄인 방향', rev: 1, by: 'page' });
+  desk.declare(a.id, { name: '개인 칸', kind: 'personal', rev: 1 });
   assert.deepEqual([a.state.readPilot(a.id, 'state').declared, a.state.readPilot(a.id, 'state').name, a.state.writeHealth().writable], ['personal', '개인 칸', true]);
+});
+
+test('pilotdesk: a state.json a start reads but the desk\'s own write makes larger than that (a file written by hand, or by another version) takes no person\'s save, whatever its size — a direction edited at its length, a declaration, a confirmation, a gauge are each refused, state_full, and change nothing; a stop still goes', () => {
+  const a = setup();
+  // Directions with no `by` or `appliedAt`, no gauge: the desk's write adds them, so the file it would write is larger.
+  const projects = {};
+  const doc = () => JSON.stringify({ v: 1, root: a.roots[0], name: null, declared: 'personal', rev: 1, at: 0, directions: { all: null, projects } });
+  for (let n = 0; Buffer.byteLength(doc()) < STATE_MAX_BYTES - 4000; n += 1) projects[`/p/${n}`] = { text: `${String(n).padStart(4, '0')} ${'x'.repeat(3000)}`, rev: 1, source: 'typed', at: T0, name: `p${n}` };
+  projects['/p/last'] = { text: 'y', rev: 1, source: 'typed', at: T0, name: 'last' };
+  while (Buffer.byteLength(doc()) < STATE_MAX_BYTES - 20) projects['/p/last'].text += 'y';
+  const file = path.join(a.state.pilotDir(a.id), 'state.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, doc());
+  const { desk } = a.open();
+  desk.takeOwnership();
+  const health = a.state.writeHealth();
+  assert.deepEqual([health.writable, health.lastError?.includes(`pilot/${a.id}/state.json`)], [false, true], 'the start\'s own write is not made, and health says why');
+  const key = '/p/0';
+  const state = () => [desk.partitions(), desk.directions(a.id), desk.directionStamps(), desk.gauge(a.id), fs.readFileSync(file, 'utf8')];
+  const before = state();
+  const text = projects[key].text.replace(/^0000/, 'ZZZZ');
+  assert.throws(() => desk.setDirection(a.id, { scope: 'project', key, text, rev: 1, by: 'page' }), refused('state_full'), 'an edit at the same length');
+  assert.throws(() => desk.declare(a.id, { name: null, kind: 'work', rev: 1 }), refused('state_full'));
+  assert.throws(() => desk.confirm(a.id, { rev: 1 }), refused('state_full'));
+  assert.throws(() => desk.confirmDirection(a.id, { scope: 'project', key, rev: 1, shownLength: projects[key].text.length }), refused('state_full'));
+  assert.throws(() => desk.setGauge(a.id, { level: 0, lower: {}, sessions: {}, rest: null, by: 'human', at: T0, why: 'set' }, { rev: 1 }), refused('state_full'));
+  assert.deepEqual(state(), before, 'nothing changed');
+  desk.off();
+  assert.deepEqual([desk.gauge(a.id).why, desk.partitions()[0].rev], ['off', 2], 'a stop is never refused: every start is AP 0 again in any case');
+  const again = a.open().desk;
+  assert.equal(again.directions(a.id).projects[key].text, projects[key].text, 'and what a restart shows is what the person was told stands');
 });
 
 test('pilotdesk confirm: only a direction read from disk, at the revision shown, with its whole text shown; it then leads, and its revision does not move', () => {

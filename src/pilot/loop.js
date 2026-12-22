@@ -7,8 +7,8 @@
 //
 // A look that fails, or a point whose count fails, is said in the tower's log — the first of a run of failures, one line
 // with the error's message and nothing of a session — so a watch that stopped counting is not taken for a quiet week.
-// It is said again only after a look that went well. A point whose count failed is not taken as counted; the others of
-// its look are counted all the same.
+// It is said again only after a look that went well, or a beat that found the autopilot off. A point whose count failed
+// is not taken as counted; the others of its look are counted all the same.
 //
 // The tower makes it always and it reads the policy at every beat, for the policy changes while the tower runs: made
 // only while the autopilot is on, it would count nothing turned on until the tower started again. While the autopilot
@@ -102,6 +102,7 @@ export function createLoop({ index, desk, pilot, policy, clock = Date.now, every
     if (!standing(config)) {
       prev = null;
       made = null;
+      failing = false;            // a run of failures ends here: a failure once it is on again is said again
       return [];
     }
     let next;

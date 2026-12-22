@@ -396,10 +396,13 @@ export const api = {
   declarePartition: (pid, body) => (SNAP ? absent() : byHand('PUT', `api/autopilot/partitions/${enc(pid)}`, body)),
   confirmPartition: (pid, rev) => (SNAP ? absent() : byHand('POST', `api/autopilot/partitions/${enc(pid)}/confirm`, { rev })),
   /**
-   * An account's decision journal, a page at a time from the newest, and the tally of its last `hours` (D113). A snapshot
-   * carries none.
-   * @param {{partition:string, hours?:number, before?:number, limit?:number, who?:string}} o
-   * @returns {Promise<{partition:string, lines:object[], more:boolean, tally:object}>}
+   * An account's decision journal, a page at a time from the newest, and the tally of its last `hours` (D113). `before`
+   * is a place in the journal as a page names its lines — 'c<first seq>:<index>' in the current file, '<n>:<index>' in
+   * journal-<n>.jsonl — never a seq: the `next` of the page before. Each line carries its `place`, and `after` or `below`
+   * where the chain does not vouch for it; `brokenPlace` is where those lines began ('*': every line), null while the
+   * chain holds. A snapshot carries none.
+   * @param {{partition:string, hours?:number, before?:string, limit?:number, who?:string}} o
+   * @returns {Promise<{partition:string, lines:object[], more:boolean, next:string|null, brokenPlace:string|null, tally:object}>}
    */
   autopilotJournal: (o) => (SNAP ? absent() : request('GET', `api/autopilot/journal${q(o)}`)),
   /**

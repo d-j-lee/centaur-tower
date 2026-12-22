@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { T0, tmpDir } from '../helpers.js';
 import { State } from '../../src/store/state.js';
 import { PilotJournal, JOURNAL_MAX_BYTES, LINE_MAX, utf16Hash } from '../../src/store/pilotjournal.js';
@@ -65,16 +66,195 @@ test('journal: a line changed in the middle of the file is found at start — ve
   assert.deepEqual([d.seq, d.prev], [4, lines[2].h]);
 });
 
-test('journal: a last line cut short (a full disk, a crash) is a break, and the next line starts on a line of its own', () => {
-  const { open, file } = setup();
+test('journal: a last line cut short that does not read (a write that stopped part-way: a full disk, a crash) is cut off at the start — no break, no record; told with the file, its length and its hash — and the next line follows the last whole one', () => {
+  const { open, file, state } = setup();
   const j = open();
   const two = [j.append(body()), j.append(body())];
-  fs.appendFileSync(file, '{"v":1,"seq":3');
-  const k = open();
-  assert.deepEqual([k.verify().why, k.brokenAt()], ['parse', 3]);
+  const whole = fs.readFileSync(file);
+  const torn = Buffer.concat([Buffer.from('{"v":1,"seq":3,"why":"한'), Buffer.from('글').subarray(0, 2)]);      // ends inside a character
+  fs.appendFileSync(file, torn);
+  const [cuts, breaks] = [[], []];
+  const k = open({ onCut: (c) => cuts.push(c), onBreak: (b) => breaks.push(b) });
+  assert.deepEqual([k.verify().ok, k.brokenAt(), k.lines().map((l) => l.seq), breaks], [true, null, [1, 2], []]);
+  assert.deepEqual(fs.readFileSync(file), whole, 'cut back to the end of the last whole line');
+  const told = { file: 'pilot/0a1b2c3d/journal.jsonl', bytes: torn.length, sha256: crypto.createHash('sha256').update(torn).digest('hex') };
+  assert.deepEqual([cuts, k.cutTail()], [[told], told], 'told once, and held for health');
   const next = k.append(body());
   assert.deepEqual([next.seq, next.prev], [3, two[1].h]);
-  assert.ok(fs.readFileSync(file, 'utf8').includes('{"v":1,"seq":3\n{'), 'the cut line is left as it was, the new one on its own line');
+  assert.deepEqual([open().verify().ok, open().cutTail(), state.writeHealth().writable], [true, null, true]);
+});
+
+test('journal: a last line with no line break after it that reads (only the break was lost) is a line — kept, not cut; the next goes on a line of its own', () => {
+  const { open, file } = setup();
+  const j = open();
+  j.append(body());
+  const third = sealLine(body(), { seq: 2, prev: j.head().h, at: T0, hash: utf16Hash });
+  fs.appendFileSync(file, JSON.stringify(third));
+  const k = open();
+  assert.deepEqual([k.verify().ok, k.cutTail(), k.head()], [true, null, { seq: 2, h: third.h }]);
+  assert.equal(k.append(body()).seq, 3);
+  assert.deepEqual(seqsOf(file), [1, 2, 3]);
+});
+
+test('journal: a line that does not read in the middle of the file is still a break — nothing cut, nothing passed over', () => {
+  const { open, file } = setup();
+  const j = open();
+  j.append(body());
+  j.append(body());
+  const [a, b] = fs.readFileSync(file, 'utf8').trim().split('\n');
+  fs.writeFileSync(file, `${a}\n{"v":1,"seq":2\n${b}\n`);
+  const cuts = [];
+  const k = open({ onCut: (c) => cuts.push(c) });
+  assert.deepEqual([k.verify().ok, k.verify().why, k.brokenAt(), cuts, k.cutTail()], [false, 'parse', 2, [], null]);
+  assert.equal(fs.readFileSync(file, 'utf8'), `${a}\n{"v":1,"seq":2\n${b}\n`, 'left as it is');
+});
+
+test('journal: a torn last line is cut at the first check where that comes later (the autopilot off at the start) — the file as the opening marked it is no change; one changed since the opening is not cut, and breaks from its first line', () => {
+  const { open, file } = setup();
+  const j = open();
+  j.append(body());
+  fs.appendFileSync(file, '{"v":1,"se');
+  const k = open();
+  k.markOpening();
+  assert.deepEqual([k.verify().ok, k.cutTail()?.bytes, seqsOf(file)], [true, 10, [1]]);
+  const m = open();
+  m.markOpening();
+  fs.appendFileSync(file, '{"v":1,"se');
+  assert.deepEqual([m.verify().ok, m.verify().why, m.brokenAt(), m.cutTail()], [false, 'outside', 1, null]);
+  assert.ok(fs.readFileSync(file, 'utf8').endsWith('{"v":1,"se'), 'what changed outside the tower is left as it is');
+});
+
+test('journal: a line the tower failed to write part-way (a full disk) is cut back off its file — the file is as it was, health says the write failed, the next line goes on in the run, and the next start finds no break', (t) => {
+  const { open, state, file } = setup();
+  const breaks = [];
+  const j = open({ onBreak: (b) => breaks.push(b) });
+  const two = [j.append(body()), j.append(body())];
+  const before = fs.readFileSync(file);
+  const real = fs.appendFileSync;
+  const full = t.mock.method(fs, 'appendFileSync', (f, text, o) => { real(f, text.slice(0, 10), o); throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); });
+  const lost = j.append(body());
+  full.mock.restore();
+  assert.equal(lost, null);
+  assert.deepEqual(fs.readFileSync(file), before, 'the piece it wrote is cut back off');
+  assert.match(state.writeHealth().lastError, /^pilot\/0a1b2c3d\/journal\.jsonl: ENOSPC/);
+  const next = j.append(body());
+  assert.deepEqual([next.seq, next.prev, state.writeHealth().writable], [3, two[1].h, true]);
+  const cuts = [];
+  const k = open({ onBreak: (b) => breaks.push(b), onCut: (c) => cuts.push(c) });
+  assert.deepEqual([k.verify().ok, breaks, cuts], [true, [], []]);
+  assert.deepEqual([k.append(body()).seq, seqsOf(file)], [4, [1, 2, 3, 4]]);
+});
+
+test('journal: where the piece a failed line left cannot be cut back off, it stays as before — the tower takes it as its own and the next line goes on a line of its own — and health says it could not be cut', (t) => {
+  const { open, state, file } = setup();
+  const j = open();
+  j.append(body());
+  const real = fs.appendFileSync;
+  const full = t.mock.method(fs, 'appendFileSync', (f, text, o) => { real(f, text.slice(0, 10), o); throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); });
+  const stuck = t.mock.method(fs, 'ftruncateSync', () => { throw Object.assign(new Error('EIO: i/o error, ftruncate'), { code: 'EIO' }); });
+  assert.equal(j.append(body()), null);
+  const health = state.writeHealth().lastError;
+  full.mock.restore();
+  stuck.mock.restore();
+  assert.match(health, /ENOSPC/);
+  assert.match(health, /could not be cut off.*EIO/);
+  const piece = fs.readFileSync(file, 'utf8').split('\n').at(-1);
+  assert.equal(piece.length, 10, 'the piece is there');
+  const next = j.append(body());
+  assert.deepEqual([next.seq, fs.readFileSync(file, 'utf8').includes(`${piece}\n{`)], [2, true]);
+});
+
+/** Counts the reads of the current file's bytes from now on: readFileSync of it, and readSync on a descriptor opened on it. */
+function currentReads(t) {
+  const opened = new Map();
+  const [realOpen, realWhole, realPiece] = [fs.openSync, fs.readFileSync, fs.readSync];
+  let count = 0;
+  const current = (x) => path.basename((typeof x === 'number' ? opened.get(x) : String(x)) ?? '') === 'journal.jsonl';
+  const mocks = [
+    t.mock.method(fs, 'openSync', (...a) => { const fd = realOpen(...a); opened.set(fd, String(a[0])); return fd; }),
+    t.mock.method(fs, 'readFileSync', (...a) => { if (current(a[0])) count += 1; return realWhole(...a); }),
+    t.mock.method(fs, 'readSync', (...a) => { if (current(a[0])) count += 1; return realPiece(...a); }),
+  ];
+  return { count: () => count, done: () => mocks.forEach((m) => m.mock.restore()) };
+}
+
+test('journal: a current file larger than the most the tower can have written — its rollover size and one line of LINE_MAX — is not the tower\'s: never read, a break before its first line (unreadable), no line written in the run, nothing thrown', (t) => {
+  const { open, state, file } = setup();
+  open({ maxBytes: 1500 }).append(body());
+  fs.truncateSync(file, 1500 + LINE_MAX + 1);              // sparse where the system makes it so
+  const seen = currentReads(t);
+  const k = open({ maxBytes: 1500 });
+  const v = k.verify();
+  const after = [k.look(), k.lines(), k.page(), k.head(), k.append(body()), k.look(), k.recent()];
+  const reads = seen.count();
+  seen.done();
+  assert.deepEqual([v.ok, v.brokeAt, v.why, v.file], [false, 0, 'unreadable', null]);
+  assert.deepEqual(after, [true, [], { lines: [], more: false, next: null }, null, null, true, []]);
+  assert.equal(reads, 0, 'nothing of it is read');
+  assert.match(state.writeHealth().lastError, /not written: the journal could not be read/);
+  assert.equal(fs.statSync(file).size, 1500 + LINE_MAX + 1, 'and it is left as it is');
+  const roomier = open({ maxBytes: 4000, readOnly: true });
+  assert.deepEqual([roomier.verify().ok, roomier.lines().length], [true, 1], 'the most is the journal\'s own: under a larger rollover size the same file is read');
+});
+
+test('journal: a current file grown past the most the tower can have written while it runs is caught at the next look without being read — why outside, from its first line, told once; then nothing of it is read again, no line written, nothing thrown', (t) => {
+  const { open, file } = setup();
+  const breaks = [];
+  const j = open({ maxBytes: 1500, onBreak: (b) => breaks.push(b) });
+  j.append(body());
+  j.append(body());
+  fs.truncateSync(file, 1500 + LINE_MAX + 1);
+  const seen = currentReads(t);
+  const looks = [j.look(), j.look(), j.lines().length, j.page().lines.length, j.append(body()), j.look()];
+  const reads = seen.count();
+  seen.done();
+  assert.deepEqual(looks, [false, false, 0, 0, null, false]);
+  assert.equal(reads, 0, 'nothing of it is read');
+  assert.deepEqual([j.brokenAt(), j.verify().why, breaks], [1, 'outside', [{ brokeAt: 1, why: 'outside' }]]);
+});
+
+/** A line of about `n` bytes: a body whose params carry that much. */
+const bulky = (n) => lineBody({ kind: 'human', partition: P, actor: { kind: 'human', label: '페이지', runtime: null }, trigger: { kind: 'approval', sessionId: 's1', ref: 'a-1' },
+  situation: { refs: [], facts: {}, gauge: { level: 0, cls: 'irreversible' } }, choice: { action: 'deny', params: { pad: 'x'.repeat(n) } }, impact: { reversible: false, sessions: ['s1'], spend: null } });
+
+test('journal: no line takes the current file past the most a start reads — where the move aside is refused, a line that would is not written and health says why; once the move goes, lines go on', (t) => {
+  const { open, state, file } = setup();
+  const j = open({ maxBytes: 1500 });
+  const busy = t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('EBUSY: resource busy or locked, rename'), { code: 'EBUSY' }); });
+  const written = Array.from({ length: 5 }, () => j.append(bulky(300_000)));
+  const health = state.writeHealth().lastError;
+  busy.mock.restore();
+  assert.deepEqual(written.map((l) => l?.seq ?? null), [1, 2, 3, null, null]);
+  assert.ok(fs.statSync(file).size <= 1500 + LINE_MAX, String(fs.statSync(file).size));
+  assert.match(health, /^pilot\/0a1b2c3d\/journal\.jsonl: not written: .*more than the \d+ bytes a start reads/);
+  assert.equal(open({ maxBytes: 1500 }).verify().ok, true, 'the next start reads it');
+  assert.equal(j.append(body()).seq, 4);
+  assert.ok(fs.existsSync(path.join(state.pilotDir(P), 'journal-1.jsonl')));
+});
+
+test('journal: a check that throws is a journal that could not be read — a break before its first line, no line written, nothing thrown to health, a page or a line; a look or a read that throws later in the run is the same, told once', () => {
+  const { open } = setup();
+  const j = open();
+  j.append(body());
+  j.append(body());
+  const k = open();
+  k.remember = () => { throw new Error('the lines could not be kept'); };
+  assert.deepEqual([k.verify().ok, k.brokenAt(), k.verify().why, k.brokenPlace()], [false, 0, 'unreadable', '*']);
+  assert.deepEqual([k.head(), k.look(), k.append(body())], [null, true, null]);
+  assert.doesNotThrow(() => [k.lines(), k.page(), k.recent()]);
+  const breaks = [];
+  const m = open({ onBreak: (b) => breaks.push(b) });
+  assert.equal(m.verify().ok, true);
+  m.asLeft = () => { throw new Error('the look failed'); };
+  assert.equal(m.look(), false);
+  assert.deepEqual([m.brokenAt(), m.verify().why, m.brokenPlace(), breaks], [0, 'unreadable', '*', [{ brokeAt: 0, why: 'unreadable' }]]);
+  assert.deepEqual([m.look(), m.append(body())], [true, null]);
+  const n = open({ onBreak: (b) => breaks.push(b) });
+  n.verify();
+  n.known = () => { throw new Error('the read failed'); };
+  fs.appendFileSync(path.join(n.dir, 'journal.jsonl'), '\n');
+  assert.doesNotThrow(() => n.lines());
+  assert.deepEqual([n.brokenAt(), breaks.length], [0, 2]);
 });
 
 test('journal: a link or a FIFO where the file should be is not written to — the failure stands in the state\'s health, and nothing is thrown', { skip: process.platform === 'win32' && 'symbolic links need a privilege on Windows' }, () => {
@@ -681,6 +861,21 @@ test('journal: a file moved aside planted with lines numbered 0 or below breaks 
   fs.writeFileSync(path.join(r.dir, 'journal-999999.jsonl'), `${JSON.stringify(sealLine(body('allow'), { seq: -5, prev: GENESIS, at: T0, hash: utf16Hash }))}\n`);
   k.page({ limit: 200 });
   assert.deepEqual([k.brokenAt(), k.verify().why], [1, 'outside']);
+});
+
+test('journal: a file moved aside numbered 0, planted while no tower ran and taken away while the tower runs, breaks the journal at line 1 both times — never before the first line', async () => {
+  const r = rolled();
+  fs.writeFileSync(path.join(r.dir, 'journal-0.jsonl'), `${JSON.stringify(sealLine(body('allow'), { seq: 0, prev: GENESIS, at: T0, hash: utf16Hash }))}\n`);
+  const told = [];
+  const k = r.open({ maxBytes: 1500, onBreak: (b) => told.push(b) });
+  k.verify();
+  await k.checkMoved();
+  assert.equal(k.brokenAt(), 1);
+  fs.rmSync(path.join(r.dir, 'journal-0.jsonl'));
+  k.page({ limit: 5 });
+  assert.equal(k.brokenAt(), 1);
+  assert.deepEqual(told.at(-1), { brokeAt: 1, why: 'outside', file: 'journal-0.jsonl' });
+  assert.ok(told.every((b) => b.brokeAt >= 1), JSON.stringify(told));
 });
 
 /** The page's timeline module (web/js/timeline.js), its browser globals stubbed as the page binds them. */
