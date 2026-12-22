@@ -8,6 +8,7 @@
 import { html, store, useEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { ago, explain } from './format.js';
+import { accountLabel } from './words.js';
 import { api } from './api.js';
 import { NotifyToggle } from './notify.js';
 import { useModal } from './modal.js';
@@ -27,9 +28,15 @@ const ALARMS_SHOWN = 10;
 const ANSWER_ALARM = { tower_file: 'auth.alarm.tower_file', foreign_answer: 'auth.alarm.foreign_answer' };
 const ANSWER_KIND = { question: 'ans.kind.question', plan: 'ans.kind.plan', permission: 'ans.kind.permission' };
 const fact = (v) => (Number.isInteger(v) ? String(v) : '?');
-/** A broken journal's alarm: the cockpit says it with the same keys and facts (src/cli/cockpit/app.js alarmText, D46). */
-function chainWords(a) {
-  const partition = typeof a.partition === 'string' ? a.partition : '?';
+/**
+ * A broken journal's alarm: the cockpit says it with the same keys and facts (src/cli/cockpit/app.js alarmText, D46). The
+ * account as every surface names it (words.js accountLabel, among the accounts the health lists, `parts`): its id is
+ * in no other words of the page. One the health does not list (not read yet) by its id.
+ */
+function chainWords(a, parts) {
+  const list = Array.isArray(parts) ? parts : [];
+  const part = list.find((p) => p?.id === a.partition) ?? null;
+  const partition = part ? accountLabel(part, list) : typeof a.partition === 'string' ? a.partition : '?';
   const moved = typeof a.file === 'string' && a.file !== '';
   if (a.why === 'outside') return moved ? t('auth.alarm.journal_outside_moved', { partition, line: fact(a.line), file: a.file }) : t('auth.alarm.journal_outside', { partition, line: fact(a.line) });
   if (moved) return t('auth.alarm.journal_moved', { partition, line: fact(a.line), file: a.file });
@@ -39,10 +46,12 @@ function chainWords(a) {
 
 /**
  * An alarm the tower raised, in the interface's words — the page's banner and the connection sheet say it alike (main.js
- * imports it). The door's (a link opened twice, too many tickets, the token rotated) as before; answering's by ANSWER_ALARM.
+ * imports it). The door's (a link opened twice, too many tickets, the token rotated) as before; answering's by ANSWER_ALARM;
+ * a broken journal's naming its account among `parts`, the accounts the health lists (chainWords).
+ * @param {object} a @param {object[]|null} [parts] the health's pilot.parts
  */
-export function alarmWords(a) {
-  if (a?.what === 'journal_chain') return chainWords(a);
+export function alarmWords(a, parts = null) {
+  if (a?.what === 'journal_chain') return chainWords(a, parts);
   if (Object.hasOwn(ANSWER_ALARM, a?.what ?? '')) {
     const kind = Object.hasOwn(ANSWER_KIND, a.kind ?? '') ? t(ANSWER_KIND[a.kind]) : '?';
     return t(ANSWER_ALARM[a.what], { pid: fact(a.pid), port: fact(a.port), kind });
@@ -273,7 +282,7 @@ export function ClientsSheet({ now, onClose }) {
       ${minted && html`<${Ticket} key=${minted.ticket} minted=${minted} />`}
 
       <h3>${t('cl.alarms.h')}</h3>
-      ${alarms.length ? html`<ul class="cl-alarms">${alarms.map((a, i) => html`<li key=${i}>${alarmWords(a)}</li>`)}</ul>` : html`<p class="muted">${t('cl.alarms.none')}</p>`}
+      ${alarms.length ? html`<ul class="cl-alarms">${alarms.map((a, i) => html`<li key=${i}>${alarmWords(a, health?.pilot?.parts)}</li>`)}</ul>` : html`<p class="muted">${t('cl.alarms.none')}</p>`}
 
       <h3>${t('cl.health.h')}</h3>
       <${Reads} health=${health} />

@@ -426,7 +426,10 @@ export function partLabel(part, parts = null) {
 /**
  * The direction card's folded line: "방향 · 전체 v4 · 끝남 3 · 진행 2 · 기다림 1" — the account named after "방향" only
  * where there are two or more (`many`), "비어 있음" for an account with no whole direction, then the skeleton's numbers
- * (planWords). No opinion and no time: nothing in it is a model's.
+ * (planWords). A direction read from disk and confirmed by nobody is said shown only, as the deck's inherited line says
+ * it (D112): the whole one after its revision ("전체 v1 · 보이기만"), the projects' by how many ("프로젝트 2 보이기만") —
+ * so the card folded, with the restart banner closed, does not read as one whose directions lead. No opinion and no
+ * time: nothing in it is a model's.
  * @param {{name?:string|null, kind?:string, all?:{rev:number}|null}} part an account of the directions
  * @param {object|null} plan the overview's plan for the account
  * @param {{many?:boolean, label?:string}} [o] label: what names the account (partLabel among the accounts listed)
@@ -435,8 +438,10 @@ export function partLabel(part, parts = null) {
 export function dirLine(part, plan, { many = false, label = partLabel(part) } = {}) {
   const sep = ['dim', ' · '];
   const rev = part?.all?.rev;
-  return [['bold', t('ap.dir.fold')], sep, ...(many ? [['', label], sep] : []),
-    Number.isInteger(rev) ? ['', t('ap.dir.allRev', { rev })] : ['dim', t('ap.dir.empty')], sep, ...planWords(plan)];
+  const whole = Number.isInteger(rev) ? ['', t(shownOnly(part.all) ? 'ap.dir.allRev.shown' : 'ap.dir.allRev', { rev })] : ['dim', t('ap.dir.empty')];
+  const shownProjects = projectsIn(part).filter((p) => shownOnly(p?.direction)).length;
+  return [['bold', t('ap.dir.fold')], sep, ...(many ? [['', label], sep] : []), whole,
+    ...(shownProjects > 0 ? [sep, ['', t('ap.dir.projectsShown', { n: shownProjects })]] : []), sep, ...planWords(plan)];
 }
 
 /** An account's projects as the directions list them; none where it lists none. */
@@ -613,7 +618,7 @@ const rereadAt = new Map();
  * again is the scope's to wait for, not this editor's (rereadAt): opened over it again — after [취소], or however this
  * one closed —, the editor waits for that text as this one did, with what was on screen of it kept.
  */
-function DirectionEditor({ partId, s, rev, reread, named, offline, typing, onChanged, onClose, onStale }) {
+function DirectionEditor({ partId, s, rev, reread, openedShown = false, lost = false, named, offline, typing, onChanged, onClose, onStale }) {
   const field = useRef(null);
   const button = useRef(null);
   const fresh = !!s.dir && shownOnly(s.dir);
@@ -638,7 +643,16 @@ function DirectionEditor({ partId, s, rev, reread, named, offline, typing, onCha
   // read again after a refusal (null). Refused, the text and the keyboard stay here, unless the person has put the focus
   // somewhere else meanwhile.
   const save = async () => {
-    if (!settle.take() || !whole || rev === null || busy || offline || !text.trim()) return;
+    if (!settle.take() || !whole || rev === null || busy || offline || lost || !text.trim()) return;
+    // Opened empty on a direction read from disk and confirmed by nobody, it saves the person's new text over that
+    // revision only while it is still only shown, as the directions the page keeps — read again with the tower's news —
+    // say at the press: confirmed meanwhile (it leads now), changed or gone, the save is refused here as one refused as
+    // changed meanwhile is, and the next press names the revision as it stands, once its text has been on screen whole.
+    if (openedShown && !(s.dir && shownOnly(s.dir) && s.dir.rev === rev)) {
+      setError(t('ap.dir.err', { why: t(s.dir && s.dir.rev === rev ? 'ap.dir.led' : 'err.code.stale') }));
+      onStale();
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -661,7 +675,7 @@ function DirectionEditor({ partId, s, rev, reread, named, offline, typing, onCha
     <textarea ref=${field} value=${text} maxlength=${DIRECTION_MAX} aria-label=${`${t('ap.dir.fold')} · ${legibleText(scopeName(s))}`}
       aria-describedby=${fresh ? says : undefined} onInput=${(e) => setText(e.target.value)}></textarea>
     <div class="row">
-      <button ref=${button} class="btn is-primary ap-dir-save" disabled=${busy || offline || !text.trim()} aria-describedby=${whole ? undefined : unseen}
+      <button ref=${button} class="btn is-primary ap-dir-save" disabled=${busy || offline || lost || !text.trim()} aria-describedby=${whole ? undefined : unseen}
         title=${whole ? undefined : t('ap.dir.readAbove')} ...${settle.guard(whole)} onClick=${save}>${t('act.save')}</button>
       <span id=${unseen} hidden>${t('ap.dir.readAbove')}</span>
       <button class="btn" onClick=${cancel}>${t('act.cancel')}</button>
@@ -876,7 +890,7 @@ function useSeenWhole(find, id, key) {
  * the hold, outside its status, in the page's words; done, the button stays off until the directions read again take
  * the hold away, the focus that was on it going to the scope's [고치기].
  */
-function DirectionHold({ part, s, named, offered, offline, onChanged }) {
+function DirectionHold({ part, s, named, offered, lost = false, offline, onChanged }) {
   const wrap = useRef(null);
   const button = useRef(null);
   const settle = useSettle(button, { at: placeOnPage });
@@ -897,7 +911,7 @@ function DirectionHold({ part, s, named, offered, offline, onChanged }) {
   }, []);
   const body = confirmBody(part, s.scope, s.key);
   const confirm = async () => {
-    if (!settle.take() || !whole || !body || busy || offline) return;
+    if (!settle.take() || !whole || !body || busy || offline || lost) return;
     setBusy(true);
     setError('');
     try { await onChanged(() => api.confirmDirection(body)); } catch (e) {
@@ -908,8 +922,8 @@ function DirectionHold({ part, s, named, offered, offline, onChanged }) {
     led.current = { button: button.current, scope: wrap.current?.closest('.ap-dir-scope') ?? null };
   };
   const unseen = `${named}-whole`;
-  return html`<div class="ap-dir-hold" role="status" ref=${wrap}><span><span class="sr">${marked(scopeName(s))} · </span>${t(offered ? 'ap.dir.shownOnly' : 'ap.dir.shownOnly.editing')}</span>
-      ${offered && html`<button ref=${button} class="btn is-small is-primary ap-dir-confirm" disabled=${busy || offline} aria-describedby=${whole ? named : `${named} ${unseen}`}
+  return html`<div class="ap-dir-hold" role="status" ref=${wrap}><span><span class="sr">${marked(scopeName(s))} · </span>${t(lost ? 'ap.dir.shownOnly.lost' : offered ? 'ap.dir.shownOnly' : 'ap.dir.shownOnly.editing')}</span>
+      ${offered && !lost && html`<button ref=${button} class="btn is-small is-primary ap-dir-confirm" disabled=${busy || offline} aria-describedby=${whole ? named : `${named} ${unseen}`}
         title=${whole ? undefined : t('ap.dir.readWhole')} ...${settle.guard(body !== null && whole)} onClick=${confirm}>${t('ap.dir.confirm')}</button>`}
       <span id=${unseen} hidden>${t('ap.dir.readWhole')}</span>
     </div>
@@ -935,16 +949,19 @@ const runWrite = (ask) => (typeof ask === 'function' ? ask() : undefined);
  * (DirectionHold), whose [방향 다시 켜기] is not offered while an editor is open. Names — the account's in the head, a
  * project's in its scope — are drawn with the marks of their hidden characters. Null in a snapshot.
  * @param {{part:object, plan:object|null, sessions:object[], many?:boolean, label?:string, open?:boolean, offline?:boolean,
- *   onChanged?:(ask?:() => Promise<unknown>) => Promise<unknown>, onOpened?:() => void}} props part: the account of the
+ *   lost?:boolean, onChanged?:(ask?:() => Promise<unknown>) => Promise<unknown>, onOpened?:() => void}} props part: the account of the
  *   directions (GET /api/autopilot/directions) · plan: the overview's plan for it · sessions: the board's rows · many:
  *   there are two accounts or more, and the card names its own · label: what names it (partLabel among the accounts
  *   listed, so that two named the same are told apart) · open: open the card, bring it into sight and put the focus on
  *   its folded line, once it turns true · onChanged: runs a write of the directions (`ask`), throwing back its refusal,
  *   and has them read again (main.js directionsDone); with no write, reads them again. None given: the write is run as
  *   it is · onOpened: the card opened for `open`, which the caller then takes back — else every time the briefing is
- *   drawn again the card would open again, however the person left it
+ *   drawn again the card would open again, however the person left it · lost: the page's last read of the directions
+ *   failed (main.js loadDirections): the card is as last read, says so in one quiet line under its folded line, and
+ *   offers nothing to write or confirm on it — no [고치기] or [쓰기], no [방향 다시 켜기], an open editor's [저장] off —
+ *   until a read comes
  */
-export function DirectionCard({ part, plan, sessions, many = false, label = partLabel(part), open = false, offline = false, onChanged = runWrite, onOpened = null }) {
+export function DirectionCard({ part, plan, sessions, many = false, label = partLabel(part), open = false, offline = false, lost = false, onChanged = runWrite, onOpened = null }) {
   const box = useRef(null);
   const [unfolded, setUnfolded] = useDraft(`ap-dir/${part.id}/open`, false);
   // The scope being written, {scope, key, rev, reread}: rev is the revision the person saw as it opened, or the one read
@@ -984,11 +1001,13 @@ export function DirectionCard({ part, plan, sessions, many = false, label = part
   });
   if (isSnapshot) return null;
   const line = dirLine(part, plan, { many, label });
-  const edit = (s) => { typing.current = true; setEditing({ scope: s.scope, key: s.key, rev: s.dir?.rev ?? 0 }); };
+  // `shown`: opened on a direction only shown, which the editor saves the person's new text over only while it still is.
+  const edit = (s) => { typing.current = true; setEditing({ scope: s.scope, key: s.key, rev: s.dir?.rev ?? 0, shown: shownOnly(s.dir) }); };
   const close = (s) => { back.current = { scope: s.scope, key: s.key }; setEditing(null); };
   const rows = new Map((Array.isArray(sessions) ? sessions : []).map((s) => [s.id, s]));
   return html`<section class="sheet ap-dir" ref=${box}>
     <button class="ap-dir-line" aria-expanded=${unfolded ? 'true' : 'false'} title=${legibleText(line.map((p) => p[1]).join(''))} onClick=${() => setUnfolded(!unfolded)}><${Pieces} pieces=${line} /></button>
+    ${lost && html`<p class="muted ap-dir-lost" role="status">${t('ap.dir.lost')}</p>`}
     ${unfolded && html`<div class="ap-dir-body">
       <h2>${t('ap.dir.h')}${many ? [' · ', marked(label)] : null}</h2>
       ${scopes.map((s, i) => {
@@ -996,11 +1015,11 @@ export function DirectionCard({ part, plan, sessions, many = false, label = part
         const named = `ap-dir-${part.id}-${i}`;
         return html`<div key=${s.id} class="ap-dir-scope" data-scope=${s.scope}>
         ${s.dir ? html`<span class="ap-dir-meta" id=${named}>${marked(metaOf(s))}</span>` : html`<b id=${named}>${marked(scopeName(s))}</b>`}
-        ${!writing && html`<button class="linkish ap-dir-act" aria-describedby=${named} onClick=${() => edit(s)}>${t(s.dir ? 'act.edit' : 'ap.dir.write')}</button>`}
+        ${!writing && !lost && html`<button class="linkish ap-dir-act" aria-describedby=${named} onClick=${() => edit(s)}>${t(s.dir ? 'act.edit' : 'ap.dir.write')}</button>`}
         ${s.dir ? html`<p class="ap-dir-text" translate=${false}>${marked(s.dir.text)}</p>` : html`<p class="ap-dir-text muted">${t('ap.noDirection')}</p>`}
-        ${s.dir && shownOnly(s.dir) && html`<${DirectionHold} part=${part} s=${s} named=${named} offered=${!writing} offline=${offline} onChanged=${onChanged} />`}
-        ${writing && sameScope(writing)(s) && html`<${DirectionEditor} key=${s.id} partId=${part.id} s=${s} rev=${writing.rev} reread=${writing.reread === true}
-          named=${named} offline=${offline} typing=${typing} onChanged=${onChanged} onClose=${() => close(s)} onStale=${() => setEditing({ ...writing, rev: null })} />`}
+        ${s.dir && shownOnly(s.dir) && html`<${DirectionHold} part=${part} s=${s} named=${named} offered=${!writing} lost=${lost} offline=${offline} onChanged=${onChanged} />`}
+        ${writing && sameScope(writing)(s) && html`<${DirectionEditor} key=${s.id} partId=${part.id} s=${s} rev=${writing.rev} reread=${writing.reread === true} openedShown=${writing.shown === true} lost=${lost}
+          named=${named} offline=${offline} typing=${typing} onChanged=${onChanged} onClose=${() => close(s)} onStale=${() => setEditing({ ...writing, rev: null, shown: false })} />`}
       </div>`;
       })}
       <${PlanSkeleton} plan=${plan} rows=${rows} />

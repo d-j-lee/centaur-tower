@@ -135,16 +135,18 @@ function Health({ health, sessions }) {
 /**
  * @param {{overview:object, health:object|null|false, timeline:object|null, now:number, offline:boolean, onAckPolicy:()=>void,
  *   news?:{pool:number}, assisted?:object|null, ToolFace?:Function|null, directions?:{partitions:object[]}|null,
- *   openDirection?:string|null, onDirections?:(ask?:() => Promise<unknown>) => Promise<unknown>,
+ *   directionsLost?:boolean, openDirection?:string|null, onDirections?:(ask?:() => Promise<unknown>) => Promise<unknown>,
  *   onDirectionOpened?:() => void}} props news: how many pool frames the stream
  *   carried (the pool reads itself again) · assisted: the last run of the assisting session that started or ended (the
  *   fleet's has no session) · ToolFace: the tower's own face (D96, toolface.js), null while faces are off or it has not come ·
  *   directions: every account's directions (GET /api/autopilot/directions), none while the autopilot is off ·
+ *   directionsLost: their last read failed (main.js loadDirections): the cards say so, as last read, or that line alone
+ *   stands where they would, with none read yet ·
  *   openDirection: the account whose direction card is to be opened · onDirections: runs a card's write of the
  *   directions and has them read again (pilot.js DirectionCard onChanged) · onDirectionOpened: that card opened, so
  *   that the caller takes openDirection back (pilot.js DirectionCard onOpened)
  */
-export function Briefing({ overview, health, timeline, now, offline, onAckPolicy, news = null, assisted = null, ToolFace = null, directions = null, openDirection = null, onDirections, onDirectionOpened = null }) {
+export function Briefing({ overview, health, timeline, now, offline, onAckPolicy, news = null, assisted = null, ToolFace = null, directions = null, directionsLost = false, openDirection = null, onDirections, onDirectionOpened = null }) {
   const sessions = overview.sessions;
   const items = sessions.flatMap((s) => s.attention.filter((a) => a.level >= 1 && a.code !== 'approval').slice(0, 1).map((a) => ({ s, a })))
     .sort((x, y) => y.a.level - x.a.level || (x.a.since ?? 0) - (y.a.since ?? 0));
@@ -162,6 +164,7 @@ export function Briefing({ overview, health, timeline, now, offline, onAckPolicy
   // While the autopilot is on, a direction card for each account stands where the fleet briefing card stood — with no
   // session too —, and that card right under them (D80). Its numbers are the overview's plan for the account.
   const parts = health?.pilot?.enabled === true && Array.isArray(directions?.partitions) ? directions.partitions : null;
+  const lost = health?.pilot?.enabled === true && directionsLost === true;
   const planFor = (id) => (overview.plan && typeof overview.plan === 'object' && Object.hasOwn(overview.plan, id) ? overview.plan[id] : null);
   const head = html`<h1>${headline(sessions)}</h1>
     ${sub.since ? html`<${SinceLine} groups=${sub.since} />` : html`<p class="brief-sub">${t(sub.key)}</p>`}`;
@@ -180,7 +183,8 @@ export function Briefing({ overview, health, timeline, now, offline, onAckPolicy
       </div>`)}
     </div>`}
     <${PoolBoard} sessions=${sessions} offline=${offline} news=${news?.pool ?? 0} />
-    ${parts && parts.map((p) => html`<${DirectionCard} key=${p.id} part=${p} plan=${planFor(p.id)} sessions=${sessions} many=${parts.length > 1} label=${partLabel(p, parts)} open=${openDirection === p.id} offline=${offline} onChanged=${onDirections} onOpened=${onDirectionOpened} />`)}
+    ${parts && parts.map((p) => html`<${DirectionCard} key=${p.id} part=${p} plan=${planFor(p.id)} sessions=${sessions} many=${parts.length > 1} label=${partLabel(p, parts)} open=${openDirection === p.id} offline=${offline} lost=${lost} onChanged=${onDirections} onOpened=${onDirectionOpened} />`)}
+    ${!parts && lost && html`<section class="sheet ap-dir"><p class="muted ap-dir-lost" role="status">${t('ap.dir.lost')}</p></section>`}
     ${sessions.length > 0 && html`<${FleetAssist} assisted=${assisted} health=${health} offline=${offline} />`}
     ${sessions.length > 0 && html`<div class="section-head"><h2>${span ? t('brief.timeline', { h: span }) : t('brief.timeline.any')}</h2><span class="muted">${t('brief.timeline.sub')}</span></div>
       <${Lanes} data=${timeline} limit=${8} sessions=${sessions} />`}

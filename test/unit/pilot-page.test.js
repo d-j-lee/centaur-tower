@@ -180,7 +180,7 @@ test('decisionRows: people\'s lines only when asked, one session\'s, one action\
 
 test('decisionLine: what one line says — a denied gate with its rule, its wait and nobody\'s recommendation; a line with no session leaves the session empty and still stands', () => {
   const deny = { actor: { kind: 'human' }, trigger: { kind: 'approval', sessionId: 'abcdef1234', ref: 'a' }, choice: { action: 'deny' }, situation: { facts: { kind: 'gate', rule: 'force-push', waitedMs: 1200, watching: true }, gauge: { level: 0, cls: 'irreversible' } }, seen: { recommendation: false, followed: null } };
-  assert.deepEqual(decisionLine(deny, [{ id: 'abcdef1234', label: 'shop-api 결제' }]), { who: 'ap.dec.human', session: 'shop-api 결제', action: 'ap.act.deny', text: null, origin: null, cls: 'ap.class.irreversible', rule: 'force-push', waited: 2, watching: true, seen: 'ap.dec.seen.none' });
+  assert.deepEqual(decisionLine(deny, [{ id: 'abcdef1234', label: 'shop-api 결제' }]), { who: 'ap.dec.human', session: 'shop-api 결제', scope: null, action: 'ap.act.deny', text: null, origin: null, cls: 'ap.class.irreversible', rule: 'force-push', waited: 2, watching: true, seen: 'ap.dec.seen.none' });
   assert.equal(decisionLine(deny, []).session, 'abcdef12', 'no row: the id\'s first eight');
   const off = { actor: { kind: 'human' }, trigger: { kind: 'gauge', sessionId: null, ref: null }, choice: { action: 'off' }, situation: { facts: {}, gauge: { level: 0, cls: 'scope' } }, seen: { recommendation: false, followed: null } };
   assert.deepEqual([decisionLine(off).session, decisionLine(off).action, decisionLine(off).text, decisionLine(off).rule, decisionLine(off).waited], ['', 'ap.act.off', null, null, null]);
@@ -284,6 +284,47 @@ test('dirLine: 방향 · 전체 v4 · 끝남 3 · 진행 2 · 기다림 1 — th
   assert.equal(text(dirLine({ ...part, name: null, kind: 'work' }, null, { many: true })), '방향 · 회사 · 전체 v4 · 끝남 0 · 진행 0 · 기다림 0');
 });
 
+test('dirLine: a direction read from disk and not confirmed is said shown only on the folded line, as the deck\'s inherited line says it — the whole one by its revision, the projects\' by how many; one that leads, or is confirmed, as before — in Korean and English', () => {
+  const plan = { at: 0, done: [], working: [], waiting: [{}], resting: 0 };
+  const text = (pieces) => pieces.map((p) => p[1]).join('');
+  const shown = { rev: 1, text: 'x', fromDisk: true, confirmed: false };
+  const led = { rev: 1, text: 'x', fromDisk: false, confirmed: true };
+  const project = (key, direction) => ({ key, name: key, sessions: [], direction });
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const part = { id: 'p1', name: null, kind: 'work', all: shown, projects: [] };
+    assert.equal(text(dirLine(part, plan)), lang === 'ko' ? '방향 · 전체 v1 · 보이기만 · 끝남 0 · 진행 0 · 기다림 1' : 'Direction · whole v1 · shown only · Done 0 · In progress 0 · Waiting 1');
+    assert.equal(text(dirLine({ ...part, all: led }, plan)), lang === 'ko' ? '방향 · 전체 v1 · 끝남 0 · 진행 0 · 기다림 1' : 'Direction · whole v1 · Done 0 · In progress 0 · Waiting 1');
+    const projects = [project('a', shown), project('b', shown), project('c', led), project('d', null)];
+    assert.equal(text(dirLine({ ...part, all: led, projects }, plan)), lang === 'ko' ? '방향 · 전체 v1 · 프로젝트 2 보이기만 · 끝남 0 · 진행 0 · 기다림 1' : 'Direction · whole v1 · 2 project(s) shown only · Done 0 · In progress 0 · Waiting 1');
+    assert.equal(text(dirLine({ ...part, all: null, projects: [project('a', shown)] }, plan)), lang === 'ko' ? '방향 · 비어 있음 · 프로젝트 1 보이기만 · 끝남 0 · 진행 0 · 기다림 1' : 'Direction · empty · 1 project(s) shown only · Done 0 · In progress 0 · Waiting 1');
+  }
+  setLang('ko');
+});
+
+test('decisionLine: a direction\'s line says its scope — 전체, or the project by the name the board gives its folder, else its folder —, from the line\'s own ref; other lines none', () => {
+  const line = (ref, params, action = 'set_direction') => ({ actor: { kind: 'human' }, trigger: { kind: 'direction', ref, sessionId: undefined }, choice: { action, params },
+    situation: { facts: {}, gauge: { cls: 'scope' } }, seen: { recommendation: false } });
+  const head = (h) => ({ head: h, len: h.length, sha: '0123456789abcdef' });
+  const rows = [{ id: 's1', label: 'a', cwd: '/work/short', project: 'short' }, { id: 's2', label: 'b', cwd: '/work/other', project: 'other' }];
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const all = decisionLine(line('all', { scope: 'all', key: null, rev: 1, text: head('테스트를 먼저') }), rows);
+    assert.equal(all.scope, t('ap.dir.scope.all'));
+    const mine = decisionLine(line('project:/work/short', { scope: 'project', key: '/work/short', rev: 1, text: head('테스트를 먼저') }), rows);
+    assert.equal(mine.scope, t('ap.dir.scope.project', { name: 'short' }));
+    assert.notEqual(mine.scope, all.scope, 'the same words in two scopes are told apart');
+    const confirmed = decisionLine(line('project:/work/other', { scope: 'project', key: '/work/other', rev: 2, text: head('x') }, 'confirm_direction'), rows);
+    assert.equal(confirmed.scope, t('ap.dir.scope.project', { name: 'other' }));
+    // A folder no session of the board started in: by the folder, as the card names a project with no name.
+    const gone = decisionLine(line('project:/work/gone', { scope: 'project', key: '/work/gone', rev: 1, text: head('x') }), rows);
+    assert.equal(gone.scope, t('ap.dir.scope.project', { name: '/work/gone' }));
+    const deny = decisionLine({ actor: { kind: 'human' }, trigger: { kind: 'approval', sessionId: 's1', ref: 'a' }, choice: { action: 'deny' }, situation: { facts: {}, gauge: { cls: 'irreversible' } }, seen: { recommendation: false } }, rows);
+    assert.equal(deny.scope, null);
+  }
+  setLang('ko');
+});
+
 test('mergeOverview and the plan: every answer that carries the plan puts it in place of the page\'s, an answer about some sessions too — never merged with the one before; an answer with none leaves the page none', () => {
   const row = (id, partition) => ({ id, partition, status: { state: 'working' }, score: 0, lastTs: 1 });
   const planOf = (ids) => ({ p1: { at: 1, done: [], working: ids.map((id) => ({ id, label: id })), waiting: [], resting: 0 } });
@@ -354,13 +395,13 @@ test('partLabel: two listed accounts that would read the same — two nobody dec
   assert.deepEqual([partLabel(a, [a, c]), partLabel(a), partLabel(a, [a])], ['회사', '회사', '회사']);
   const named = { ...c, id: 'd', root: '/srv/claude' };
   assert.deepEqual([partLabel(c, [c, named]), partLabel(named, [c, named])], ['개인 (.claude-me)', '개인 (claude)']);
-  // The banner and the folded line name them so.
+  // The banner and the folded line name them so (the direction read from disk, shown only, said so on that line too).
   const disk = { text: 'x', rev: 1, confirmed: false, fromDisk: true };
   const restart = { all: { rev: 1 }, projects: 0, matches: true, chain: false, changed: [] };
   const parts = [{ ...a, all: disk, projects: [], restart }, { ...b, all: disk, projects: [], restart }];
   assert.deepEqual(restartWords(parts).slice(1).map((l) => l.split(' · ')[0]), ['회사 (.claude)', '회사 (.claude-work)']);
   const text = (pieces) => pieces.map((p) => p[1]).join('');
-  assert.equal(text(dirLine(parts[1], null, { many: true, label: partLabel(parts[1], parts) })), '방향 · 회사 (.claude-work) · 전체 v1 · 끝남 0 · 진행 0 · 기다림 0');
+  assert.equal(text(dirLine(parts[1], null, { many: true, label: partLabel(parts[1], parts) })), '방향 · 회사 (.claude-work) · 전체 v1 · 보이기만 · 끝남 0 · 진행 0 · 기다림 0');
 });
 
 test('spansWith: the parts of a text that have been on screen, put together — where they meet, overlap or are less than the gap apart, one part; apart, each kept, in order', () => {

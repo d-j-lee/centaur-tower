@@ -46,6 +46,23 @@ export function safe(text) {
   return String(text ?? '').replace(/\t/g, ' ').replace(CONTROL, (c, flag) => flag ?? codePoint(c));
 }
 
+/**
+ * The mark Claude Code's status line shows a hidden character by (statusline.js): one cell, which every terminal draws
+ * alike (it is in the steady alphabet, steady()). U+2370, a box with a question mark in it: a character is here that the
+ * line does not show as itself.
+ */
+export const HIDDEN_MARK = '\u2370';
+
+/**
+ * Text safe to print where a row has no cells to spare, Claude Code's status line, whose width the session's name
+ * shares with its context and cost: as safe(), but each control character is one HIDDEN_MARK, never its code point —
+ * ten cells for a tag character would push the line's other pieces out. A tab becomes a space; the three flags of the
+ * tag rule stay as they are. The page and the cockpit name every one by its code point (D26).
+ */
+export function safeCell(text) {
+  return String(text ?? '').replace(/\t/g, ' ').replace(CONTROL, (c, flag) => flag ?? HIDDEN_MARK);
+}
+
 /** One character made safe: the unit safe() works in, for code that walks a text. */
 const safeChar = (ch) => (ch === '\t' ? ' ' : IS_CONTROL.test(ch) ? codePoint(ch) : ch);
 

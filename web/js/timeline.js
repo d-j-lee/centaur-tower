@@ -41,6 +41,22 @@ const own = (map, key) => (typeof key === 'string' && Object.hasOwn(map, key) ? 
 const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 /** An action in words: its word where ACTION_WORD has one, else as the line has it. */
 const actionText = (action) => { const key = own(ACTION_WORD, action); return key ? t(key) : String(action ?? ''); };
+/**
+ * A direction's scope as a decision names it, from the line's own ref ('all' or 'project:<folder>', as the tower writes
+ * a person's direction line): "전체", or "프로젝트 <name>" — the name the board gives the folder's sessions (a row's
+ * `project`, as the tower names a project by its first row), else the folder, as the card names a project with no
+ * name. Null for a line of no direction.
+ */
+const scopeLabel = (line, sessions) => {
+  if (line?.trigger?.kind !== 'direction') return null;
+  const ref = typeof line.trigger.ref === 'string' ? line.trigger.ref : '';
+  if (ref === 'all') return t('ap.dir.scope.all');
+  if (!ref.startsWith('project:')) return null;
+  const key = ref.slice('project:'.length);
+  const folder = (cwd) => (typeof cwd === 'string' ? cwd.replace(/[\\/]+$/, '') : null);
+  const row = Array.isArray(sessions) ? sessions.find((s) => { const f = folder(s?.cwd); return f !== null && (f === key || f.toLowerCase() === key); }) : undefined;
+  return t('ap.dir.scope.project', { name: typeof row?.project === 'string' && row.project ? row.project : key });
+};
 /** A session as a decision names it: the board row's label, else its id's first 8 characters; none for no session. */
 const sessionLabel = (id, sessions) => {
   if (typeof id !== 'string') return '';
@@ -110,7 +126,8 @@ export function decisionRows(lines, { who = 'all', sessionId = null, action = nu
 /**
  * What one line of the decisions view says, as keys and values: who decided (a person's line; the pilot's come with the
  * pilot), the session — none for a line taken in none (an off, a level, an account's declaration), whose cell stays
- * empty —, the action's and the class's words (null for one the maps do not have: the line says it as it is), what the
+ * empty —, a direction's scope (scopeLabel: the same words written in two scopes are two lines told apart; null for
+ * any other line), the action's and the class's words (null for one the maps do not have: the line says it as it is), what the
  * person wrote as the line keeps it — the masked head of a directive's or a pin's text, an answer's note, an account's
  * name (src/core/pilot/record.js textParam), never a text kept whole; none for a line that keeps none —, where those
  * words came from when the person did not type them (ORIGIN_WORD: the person sent them, but an assisting session, a
@@ -118,7 +135,7 @@ export function decisionRows(lines, { who = 'all', sessionId = null, action = nu
  * asked, how many seconds it waited (rounded up), whether someone watched, and what was seen: no recommendation (the
  * words of a line where one was shown come with the pilot's lines).
  * @param {object} line a journal line (src/core/pilot/record.js) @param {object[]} [sessions] the board's rows
- * @returns {{who:string|null, session:string, action:string|null, text:string|null, origin:string|null, cls:string|null, rule:string|null, waited:number|null, watching:boolean, seen:string}}
+ * @returns {{who:string|null, session:string, scope:string|null, action:string|null, text:string|null, origin:string|null, cls:string|null, rule:string|null, waited:number|null, watching:boolean, seen:string}}
  */
 export function decisionLine(line, sessions = []) {
   const facts = isMap(line?.situation?.facts) ? line.situation.facts : {};
@@ -129,6 +146,7 @@ export function decisionLine(line, sessions = []) {
   return {
     who: line?.actor?.kind === 'human' ? 'ap.dec.human' : null,
     session: sessionLabel(line?.trigger?.sessionId, sessions),
+    scope: scopeLabel(line, sessions),
     action: own(ACTION_WORD, line?.choice?.action) ?? null,
     text,
     origin: text === null ? null : own(ORIGIN_WORD, facts.origin) ?? null,
@@ -230,7 +248,7 @@ export function unvouched(line) {
 }
 
 /**
- * One decision: when, who, the session (an empty cell for none), what, and what the person wrote, quoted — where the
+ * One decision: when, who, the session (an empty cell for none), what — a direction's, with its scope —, and what the person wrote, quoted — where the
  * person did not type it, a small mark before the quote says where it came from —; under it its situation, impact and
  * what was seen. A line the chain does not vouch for (unvouched) says so.
  */
@@ -248,6 +266,7 @@ function DecisionLine({ line, sessions }) {
       ${said.who && html`<span>${t(said.who)}</span>`}
       <span class="dec-session" translate=${false} title=${said.session ? legibleText(said.session) : undefined}>${said.session ? marked(said.session) : null}</span>
       <b>${said.action ? t(said.action) : actionText(line?.choice?.action)}</b>
+      ${said.scope && html`<span class="dec-scope" translate=${false} title=${legibleText(said.scope)}>${marked(said.scope)}</span>`}
       ${said.text && said.origin && html`<span class="dec-origin">${t(said.origin)}</span>`}
       ${said.text && html`<span class="dec-text" translate=${false} title=${legibleText(said.text)}>'${marked(said.text)}'</span>`}
       ${unvouched(line) && html`<span class="form-error" title=${t('ap.dec.unvouched.why')}>${t('ap.dec.unvouched')}</span>`}
