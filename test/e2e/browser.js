@@ -72,6 +72,9 @@ const RETRIED = new Set(['GET', 'HEAD']);
  * resets it (read ECONNRESET) without having read the request. Chromium asks such a request again on a new connection,
  * so a page never sees it; route.fetch() does not unless asked (maxRetries, ECONNRESET only), and the page saw
  * net::ERR_FAILED (docs/VERIFICATION.md, 흔들린 테스트). A write is not sent twice: its reset is let go like any failure.
+ * The retry does not tell a kept-alive connection from a new one: a reset on a new connection, which Chromium would not
+ * ask again, is asked again here too. So a test whose requests go through passOn does not see a tower that drops one
+ * GET once; it still sees one that drops it twice, that breaks off in the body, or that drops a write.
  * @param {import('playwright').Route} route
  * @returns {Promise<import('playwright').APIResponse|null>}
  */

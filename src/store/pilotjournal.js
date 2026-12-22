@@ -568,9 +568,10 @@ export class PilotJournal {
 
   /**
    * A read of the current file whose last line has no line break after it, does not read as JSON and is shaped like one
-   * line the tower began writing (begunLine): a write that stopped part-way (a full disk, a crash). It holds no decision
-   * and never becomes a line: before the check walks the chain, the file is cut back to the end of its last whole line,
-   * once, and the cut is told to onCut and held for health (cutTail) — the file, how many bytes, their SHA-256. Anything
+   * line the tower began writing (begunLine): a write that stopped part-way (a full disk, a crash). It never becomes
+   * a line: before the check walks the chain, the file is cut back to the end of its last whole line, once, and the cut
+   * is told to onCut and held for health (cutTail) — the file, how many bytes, their SHA-256: the only trace of a whole
+   * line put behind a torn one from outside, with no line break after it, for it is cut with the piece. Anything
    * else there (zeros, whole lines glued, a line with more after it, a piece past LINE_MAX) is not cut: a break where it
    * stands, as any line that does not read. A read-only journal passes over a torn line and writes nothing.
    * It is not cut where the file changed since the opening marked it (that change is outside the tower's from the
