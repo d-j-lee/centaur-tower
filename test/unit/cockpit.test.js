@@ -3412,6 +3412,15 @@ test('the cockpit\'s alarm line says answering\'s alarms and a broken decision j
     // A journal that could not be read has no line it broke at: its words say so, not "line 0".
     assert.equal(alarmWords(unreadable), t('auth.alarm.journal_unreadable', { partition: '0a1b2c3d' }), lang);
     assert.notEqual(alarmWords(unreadable), alarmWords(chain), lang);
+    // Why it could not be read, in words, as the console says it: its account folder, its current file, or a fault inside the tower.
+    const causes = { folder: 'auth.alarm.journal_unreadable_folder', file: 'auth.alarm.journal_unreadable_file', fault: 'auth.alarm.journal_unreadable_fault' };
+    for (const [cause, key] of Object.entries(causes)) {
+      const a = { ...unreadable, cause };
+      assert.deepEqual([alarmWords(a), alarmText(a)], [t(key, { partition: '0a1b2c3d' }), t(key, { partition: '0a1b2c3d' })], `${lang} ${cause}`);
+      assert.ok(!/{\w+}/.test(alarmWords(a)), alarmWords(a));
+    }
+    assert.equal(new Set(Object.values(causes).map((key) => t(key, { partition: 'x' }))).size, 3, `${lang}: each cause its own words`);
+    assert.equal(alarmWords({ ...unreadable, cause: 'toString' }), alarmWords(unreadable), `${lang}: a cause not known says none`);
     assert.equal(alarmText({ what: 'ticket_used', kind: 'page' }), 'ticket_used', `${lang}: the door's alarm by its name, as before`);
     assert.equal(alarmText({}), 'alarm');
   }

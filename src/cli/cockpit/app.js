@@ -154,12 +154,13 @@ const logText = (parts) => parts.map((p) => (p instanceof Error ? p.message : St
  * The alarms of answering from the tower (D92) in the words the page says them (web/js/clients.js alarmWords, D46), from
  * the same explicit maps: another process's pid and port for a tower file it wrote, the kind of an answer the tower did
  * not give; and a decision journal whose chain broke (`journal_chain`, D113): the account and the line, or the account
- * alone for one that could not be read; lines found while the tower ran that it did not write; a break in a file moved
+ * and why for one that could not be read; lines found while the tower ran that it did not write; a break in a file moved
  * aside, that file too. The account as every surface names it (D46: words.js accountLabel, among the accounts the
  * tower's health lists, `parts`), by its id only where the health does not list it. Any other alarm by its name, as before.
  */
 const ANSWER_ALARM = { tower_file: 'auth.alarm.tower_file', foreign_answer: 'auth.alarm.foreign_answer' };
 const ANSWER_KIND = { question: 'ans.kind.question', plan: 'ans.kind.plan', permission: 'ans.kind.permission' };
+const UNREADABLE = { folder: 'auth.alarm.journal_unreadable_folder', file: 'auth.alarm.journal_unreadable_file', fault: 'auth.alarm.journal_unreadable_fault' };
 const fact = (v) => (Number.isInteger(v) ? String(v) : '?');
 export function alarmText(a, parts = null) {
   if (a?.what === 'journal_chain') {
@@ -169,7 +170,7 @@ export function alarmText(a, parts = null) {
     const moved = typeof a.file === 'string' && a.file !== '';
     if (a.why === 'outside') return moved ? t('auth.alarm.journal_outside_moved', { partition, line: fact(a.line), file: a.file }) : t('auth.alarm.journal_outside', { partition, line: fact(a.line) });
     if (moved) return t('auth.alarm.journal_moved', { partition, line: fact(a.line), file: a.file });
-    if (a.why === 'unreadable') return t('auth.alarm.journal_unreadable', { partition });
+    if (a.why === 'unreadable') return t(Object.hasOwn(UNREADABLE, a.cause ?? '') ? UNREADABLE[a.cause] : 'auth.alarm.journal_unreadable', { partition });
     return t('auth.alarm.journal_chain', { partition, line: fact(a.line) });
   }
   if (!Object.hasOwn(ANSWER_ALARM, a?.what ?? '')) return String(a?.what ?? 'alarm');

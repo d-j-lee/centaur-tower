@@ -141,6 +141,7 @@ test('journalBanners: a broken journal the health tells of is a banner on the pa
   assert.deepEqual(journalBanners([door], on([part('a', 2, 'hash'), part('b', null, null)]), new Set()),
     [door, { what: 'journal_chain', partition: 'a', line: 2, why: 'hash', key: 'journal_chain:a:health' }], 'the door\'s alarm kept, the broken account\'s banner after it; an account that did not break has none');
   assert.deepEqual(journalBanners([], on([part('a', 0, 'unreadable')]), new Set()), [{ what: 'journal_chain', partition: 'a', line: 0, why: 'unreadable', key: 'journal_chain:a:health' }], 'a journal that could not be read broke at 0');
+  assert.deepEqual(journalBanners([], on([{ ...part('a', 0, 'unreadable'), brokenCause: 'folder' }]), new Set()), [{ what: 'journal_chain', partition: 'a', line: 0, why: 'unreadable', cause: 'folder', key: 'journal_chain:a:health' }], 'and why, as the alarm says it');
   const heard = { what: 'journal_chain', partition: 'a', line: 2, why: 'hash', key: 'journal_chain:a:99' };
   assert.deepEqual(journalBanners([heard], on([part('a', 2, 'hash')]), new Set()), [heard], 'the stream\'s alarm for that account: one banner, not two');
   const closed = new Set([journalBreak({ partition: 'a', line: 2, why: 'hash' })]);

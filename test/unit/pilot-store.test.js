@@ -457,8 +457,14 @@ test('openPilot: one journal per account, built here and handed out, that the to
   const unread = desk();
   fs.mkdirSync(path.join(unread.state.pilotDir(unread.id), 'journal.jsonl'), { recursive: true });
   const opened = openPilot({ state: unread.state, roots: [unread.root], clock: () => T0, policy: ON });
-  assert.deepEqual(opened.broken, [{ partition: unread.id, line: 0, why: 'unreadable' }], 'a journal that cannot be read is broken, and says why');
-  assert.deepEqual([opened.desk.gauge(unread.id).why, opened.desk.status({ journals: opened.journals, now: T0 }).parts[0].brokenWhy], ['chain', 'unreadable']);
+  assert.deepEqual(opened.broken, [{ partition: unread.id, line: 0, why: 'unreadable', cause: 'file' }], 'a journal that cannot be read is broken, and says why: its current file');
+  const part = opened.desk.status({ journals: opened.journals, now: T0 }).parts[0];
+  assert.deepEqual([opened.desk.gauge(unread.id).why, part.brokenWhy, part.brokenCause], ['chain', 'unreadable', 'file']);
+  assert.deepEqual([d.status({ journals, now: T0 }).parts[0].brokenCause], [null], 'no cause for a break that is no unreadable journal');
+  const unlisted = desk();
+  fs.mkdirSync(path.dirname(unlisted.state.pilotDir(unlisted.id)), { recursive: true });
+  fs.writeFileSync(unlisted.state.pilotDir(unlisted.id), 'no folder');
+  assert.deepEqual(openPilot({ state: unlisted.state, roots: [unlisted.root], clock: () => T0, policy: ON }).broken, [{ partition: unlisted.id, line: 0, why: 'unreadable', cause: 'folder' }], 'its folder');
 });
 
 test('openPilot: a journal changed from outside while the tower runs puts its account at AP 0 by the tower, why chain, and tells onBroken the account, the line and why outside; status carries it', () => {
@@ -647,7 +653,7 @@ test('openPilot: a journal that could not be read at the opening, swapped while 
       fs.copyFileSync(path.join(other.pilotDir(id), 'journal.jsonl'), file);
     },
   });
-  assert.deepEqual([r.journal.brokenAt(), r.journal.verify().why, r.told], [0, 'unreadable', [{ partition: r.id, line: 0, why: 'unreadable' }]]);
+  assert.deepEqual([r.journal.brokenAt(), r.journal.verify().why, r.told], [0, 'unreadable', [{ partition: r.id, line: 0, why: 'unreadable', cause: 'file' }]]);
   assert.deepEqual([r.o.desk.gauge(r.id).why, r.journal.append(approvalLine(r.id, 'deny'))], ['chain', null]);
   assert.equal(r.journal.head(), null, 'nothing of what is there now is taken up, its head neither');
 });

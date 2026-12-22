@@ -279,6 +279,18 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     for (const [res, s] of [...streams]) if (drop(s.actor)) { s.release(); streams.delete(res); res.end(); }
   };
   /**
+   * Why a journal that could not be read could not be, as the console says it (the alarm's `cause`): its account folder,
+   * which could not be listed; its current file, not one the tower can read or larger than any it writes; or a fault
+   * inside the tower, which no file in the state directory explains. None where the alarm names none.
+   */
+  const unreadableCause = (a) => {
+    const id = a.partition || '?';
+    if (a.cause === 'folder') return ` (pilot/${id}/ in the state directory, the account's folder, could not be listed)`;
+    if (a.cause === 'file') return ` (pilot/${id}/journal.jsonl in the state directory: not a file the tower can read, or larger than any it writes)`;
+    if (a.cause === 'fault') return ' (an error inside the tower as it read the journal, not a file in the state directory)';
+    return '';
+  };
+  /**
    * An alarm as the tower console says it. Peers and labels were cleaned by the authority; no secret is in an alarm.
    * A link opened twice is not always theft (two tabs, or the link again from the scrollback), and when it is, the one
    * that matters is the first: it holds what the link gave. The words say both, and accuse nobody.
@@ -294,12 +306,12 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     // D92: what the tower cannot prevent, it shows. Both name what was seen and accuse nobody.
     if (a.what === 'tower_file') return `! another process (pid ${a.pid ?? '?'}, port ${a.port ?? '?'}) wrote this tower's record (tower.json): hooks may be sent to a fake tower, and while answering from the tower is on, a fake tower's answers take effect. The tower wrote its own record back`;
     if (a.what === 'foreign_answer') return `! a hook applied an answer this tower never gave (${a.kind || '?'}, session ${a.sessionId || '?'}): another process of your user may have posed as the tower. Check that session's last decision in its terminal`;
-    // D113: a journal that could not be read broke before its first line, so it is told by that, not by a line. A journal
-    // changed outside the tower while it ran is told as such, and a break in a file moved aside names the file; the
-    // current file is named where it could not be read or changed outside the tower.
+    // D113: a journal that could not be read broke before its first line, so it is told by that, not by a line, and by
+    // its cause. A journal changed outside the tower while it ran is told as such, and a break in a file moved aside names
+    // the file; the current file is named where it is what could not be read, or changed outside the tower.
     if (a.what === 'journal_chain' && a.why === 'outside') return `! the decision journal of account ${a.partition || '?'} was changed outside the tower while it ran, from line ${a.line ?? '?'} on${a.file ? ` (${a.file}, a file moved aside)` : ` (pilot/${a.partition || '?'}/journal.jsonl in the state directory)`}: that account is at AP 0, and its chain vouches for no line from there${a.file ? '' : '. No line is written to it until the tower starts again'}`;
     if (a.what === 'journal_chain' && a.file) return `! the decision journal of account ${a.partition || '?'} breaks at line ${a.line ?? '?'} (${a.file}, a file moved aside${a.why === 'unreadable' ? ', which could not be read' : ''}): that account is at AP 0. Someone may have changed or removed a file moved aside while no tower ran`;
-    if (a.what === 'journal_chain' && a.why === 'unreadable') return `! the decision journal of account ${a.partition || '?'} could not be read (pilot/${a.partition || '?'}/journal.jsonl in the state directory: not a file the tower can read, or larger than any it writes): that account is at AP 0. No line is written to it until the tower starts again and can read it`;
+    if (a.what === 'journal_chain' && a.why === 'unreadable') return `! the decision journal of account ${a.partition || '?'} could not be read${unreadableCause(a)}: that account is at AP 0. No line is written to it until the tower starts again and can read it`;
     if (a.what === 'journal_chain') return `! the decision journal of account ${a.partition || '?'} breaks at line ${a.line ?? '?'}: that account is at AP 0. Someone may have rewritten it while no tower ran; the lines after it go on from its last line as written`;
     return `! ${a.what}`;
   };

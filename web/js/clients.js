@@ -22,11 +22,14 @@ const ALARMS_SHOWN = 10;
  * client kind the door's alarms carry in `kind`: the answer server's foreign_answer names it in `kind` too, read here by its
  * `what` (src/server/auth.js raise). A kind not known claims none. The sentences are the door's own (auth.alarm.*, D92).
  * And a decision journal whose chain broke (`journal_chain`, D113): the account and the line, or, for one that could not be
- * read at all, the account alone — it broke before its first line; lines found while the tower ran that it did not write
+ * read at all, the account and why (its folder, its current file, a fault inside the tower: UNREADABLE) — it broke
+ * before its first line; lines found while the tower ran that it did not write
  * (`outside`); a break in a file moved aside, that file too.
  */
 const ANSWER_ALARM = { tower_file: 'auth.alarm.tower_file', foreign_answer: 'auth.alarm.foreign_answer' };
 const ANSWER_KIND = { question: 'ans.kind.question', plan: 'ans.kind.plan', permission: 'ans.kind.permission' };
+/** Why a journal could not be read (the alarm's `cause`), in the sentence that says it; one not known says none. */
+const UNREADABLE = { folder: 'auth.alarm.journal_unreadable_folder', file: 'auth.alarm.journal_unreadable_file', fault: 'auth.alarm.journal_unreadable_fault' };
 const fact = (v) => (Number.isInteger(v) ? String(v) : '?');
 /**
  * A broken journal's alarm: the cockpit says it with the same keys and facts (src/cli/cockpit/app.js alarmText, D46). The
@@ -40,7 +43,7 @@ function chainWords(a, parts) {
   const moved = typeof a.file === 'string' && a.file !== '';
   if (a.why === 'outside') return moved ? t('auth.alarm.journal_outside_moved', { partition, line: fact(a.line), file: a.file }) : t('auth.alarm.journal_outside', { partition, line: fact(a.line) });
   if (moved) return t('auth.alarm.journal_moved', { partition, line: fact(a.line), file: a.file });
-  if (a.why === 'unreadable') return t('auth.alarm.journal_unreadable', { partition });
+  if (a.why === 'unreadable') return t(Object.hasOwn(UNREADABLE, a.cause ?? '') ? UNREADABLE[a.cause] : 'auth.alarm.journal_unreadable', { partition });
   return t('auth.alarm.journal_chain', { partition, line: fact(a.line) });
 }
 

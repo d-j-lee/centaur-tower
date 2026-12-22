@@ -108,6 +108,21 @@ test('tower: a journal that cannot be read is a break too (before its first line
   assert.deepEqual([part.level, part.why, part.by, part.brokenAt, part.brokenWhy], [0, 'chain', 'tower', 0, 'unreadable']);
 });
 
+test('tower: a journal that could not be read names its real cause — in the console, on the alarm (cause, not file) and in health: its current file, or its account folder that could not be listed (D113)', async (t) => {
+  const file = await tower(t, { policy: ON, before: unreadableJournal });
+  const fileSaid = file.logged.filter((l) => l.includes('decision journal'));
+  assert.ok(fileSaid.length === 1 && fileSaid[0].includes(`pilot/${file.id}/journal.jsonl in the state directory: not a file the tower can read, or larger than any it writes`), fileSaid.join('\n'));
+  const fileAlarm = file.app.auth.alarms().find((a) => a.what === 'journal_chain');
+  assert.deepEqual([fileAlarm.cause, fileAlarm.file, (await file.health()).pilot.parts[0].brokenCause], ['file', null, 'file']);
+  const folder = await tower(t, { policy: ON, before: ({ home, id }) => { const dir = new State(home).pilotDir(id); fs.mkdirSync(path.dirname(dir), { recursive: true }); fs.writeFileSync(dir, 'no folder'); } });
+  const folderSaid = folder.logged.filter((l) => l.includes('decision journal'));
+  assert.equal(folderSaid.length, 1, folder.logged.join('\n'));
+  assert.ok(folderSaid[0].includes(`could not be read (pilot/${folder.id}/ in the state directory, the account's folder, could not be listed)`), folderSaid[0]);
+  assert.ok(!folderSaid[0].includes('journal.jsonl'), 'not the file: it is not there');
+  const folderAlarm = folder.app.auth.alarms().find((a) => a.what === 'journal_chain');
+  assert.deepEqual([folderAlarm.cause, folderAlarm.file, (await folder.health()).pilot.parts[0].brokenCause], ['folder', null, 'folder']);
+});
+
 /** Waits for `ok`, up to ten seconds: long enough for a loaded machine, and it returns as soon as `ok` holds. */
 const soon = async (ok) => { for (let i = 0; i < 400 && !ok(); i += 1) await new Promise((r) => setTimeout(r, 25)); };
 

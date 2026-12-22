@@ -465,6 +465,7 @@ export class PilotDesk {
     const broken = {};
     const brokenWhy = {};
     const brokenFile = {};
+    const brokenCause = {};
     const brokenPlace = {};
     const torn = {};
     for (const p of this.parts.values()) {
@@ -475,15 +476,16 @@ export class PilotDesk {
       if (head) heads[p.id] = head;
       const cut = journal.cutTail();
       if (cut) torn[p.id] = cut;
-      const { brokeAt, why, file } = journal.verify();
+      const { brokeAt, why, file, cause } = journal.verify();
       if (brokeAt === null) continue;
       broken[p.id] = brokeAt;
       brokenWhy[p.id] = why;
       if (file) brokenFile[p.id] = file;
+      if (cause) brokenCause[p.id] = cause;
       const place = journal.brokenPlace();
       if (place !== null) brokenPlace[p.id] = place;
     }
-    return pilotStatus({ enabled: true, partitions: this.partitions(), gauges, heads, broken, brokenWhy, brokenFile, brokenPlace, torn, now });
+    return pilotStatus({ enabled: true, partitions: this.partitions(), gauges, heads, broken, brokenWhy, brokenFile, brokenCause, brokenPlace, torn, now });
   }
 
   /**
@@ -760,9 +762,9 @@ export class PilotDesk {
  * account, the file, how many bytes and their SHA-256.
  * @param {{state:import('./state.js').State, roots:string[], clock?:() => number, policy?:(() => object)|null,
  *   readOnly?:boolean, win?:boolean, hash?:(text:string) => string,
- *   onBroken?:((b:{partition:string, line:number, why:string, file?:string}) => void)|null,
+ *   onBroken?:((b:{partition:string, line:number, why:string, file?:string, cause?:string}) => void)|null,
  *   onCut?:((c:{partition:string, file:string, bytes:number, sha256:string}) => void)|null}} o as PilotDesk takes them, onBroken and onCut
- * @returns {{desk:PilotDesk, journals:Map<string, PilotJournal>, broken:{partition:string, line:number, why:string, file?:string}[],
+ * @returns {{desk:PilotDesk, journals:Map<string, PilotJournal>, broken:{partition:string, line:number, why:string, file?:string, cause?:string}[],
  *   checkMoved:() => Promise<string[]>, verify:(policy?:object|null) => void}} verify: checks every journal not checked yet,
  *   where the autopilot stands by `policy` (the policy the caller read; read here when left out)
  */
@@ -820,7 +822,7 @@ export function openPilot({ state, roots, clock = Date.now, policy = null, readO
   const checked = (id) => JSON.stringify([desk.partitions().find((x) => x.id === id)?.diskCheck ?? null, desk.restart(id)]);
   for (const { id } of desk.partitions()) {
     const told = (b) => { try { onBroken?.(b); } catch { /* the break stands whoever was told */ } };
-    const breakOf = ({ brokeAt, why, file = null }) => ({ partition: id, line: brokeAt, why, ...(file ? { file } : {}) });
+    const breakOf = ({ brokeAt, why, file = null, cause = null }) => ({ partition: id, line: brokeAt, why, ...(file ? { file } : {}), ...(cause ? { cause } : {}) });
     // A break found after the check lowers the account and sets its declaration and directions from disk beside the
     // journal again — now beside no record — before onBroken hears of it, so a screen it tells reads the broken chain.
     const onBreak = (b) => {

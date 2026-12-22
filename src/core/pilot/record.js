@@ -116,6 +116,12 @@ export function lineBody({ kind, partition, actor, trigger, situation, choice, i
 }
 
 /**
+ * What every line sealLine seals begins with, written as JSON: its first keys are v, then seq. A last line of a file that
+ * begins otherwise was not begun by the tower (the store's cut of a write that stopped part-way, pilotjournal.js).
+ */
+export const LINE_OPENING = `{"v":${JSON.stringify(RECORD_V)},"seq":`;
+
+/**
  * A line as it goes into the file: the body with why.text masked and cut to WHY_MAX, and v, seq, at, prev and h.
  * @param {object} body lineBody's, or what lineBody takes
  * @param {{seq:number, at:number, prev:string, hash?:(text:string)=>string}} o

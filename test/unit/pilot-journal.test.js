@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { T0, tmpDir } from '../helpers.js';
 import { State } from '../../src/store/state.js';
 import { PilotJournal, JOURNAL_MAX_BYTES, LINE_MAX, utf16Hash } from '../../src/store/pilotjournal.js';
-import { GENESIS, lineBody, sealLine, verifyChain } from '../../src/core/pilot/record.js';
+import { GENESIS, LINE_OPENING, lineBody, sealLine, verifyChain } from '../../src/core/pilot/record.js';
 import { sha256 } from '../../src/core/redact.js';
 
 const P = '0a1b2c3d';
@@ -109,6 +109,50 @@ test('journal: a line that does not read in the middle of the file is still a br
   assert.equal(fs.readFileSync(file, 'utf8'), `${a}\n{"v":1,"seq":2\n${b}\n`, 'left as it is');
 });
 
+test('journal: only a piece shaped like one line the tower began writing is cut off at the start — its opening once, no NUL, no more than LINE_MAX, its object not closed — anything else after the last line break is a break where it stands, nothing cut', () => {
+  /** A journal of five lines, then its file as `spoil` makes it; how the next start finds it. */
+  const after = (spoil, { n = 5 } = {}) => {
+    const { open, file } = setup();
+    const j = open();
+    const own = Array.from({ length: n }, () => j.append(body()));
+    const texts = fs.readFileSync(file, 'utf8').trim().split('\n');
+    assert.ok(texts.every((x) => x.startsWith(LINE_OPENING)) && LINE_OPENING === '{"v":1,"seq":', 'the opening each line the tower writes begins with');
+    fs.writeFileSync(file, spoil(texts, fs.readFileSync(file)));
+    const spoilt = fs.readFileSync(file);
+    const [cuts, breaks] = [[], []];
+    const k = open({ onCut: (c) => cuts.push(c), onBreak: (b) => breaks.push(b) });
+    const v = k.verify();
+    return { found: [v.ok, v.brokeAt, v.why, cuts.length, k.cutTail()], left: fs.readFileSync(file).equals(spoilt), own, k };
+  };
+  const zeroed = after((t, bytes) => { const from = Buffer.byteLength(`${t[0]}\n${t[1]}\n`); return Buffer.concat([bytes.subarray(0, from), Buffer.alloc(bytes.length - from)]); });
+  assert.deepEqual([zeroed.found, zeroed.left], [[false, 3, 'parse', 0, null], true], 'lines 3 to 5 zeroed, their line breaks too');
+  const glued = after((t) => `${t[0]}\n${t[1]}\n${t[2]}${t[3]}${t[4]}`);
+  assert.deepEqual([glued.found, glued.left], [[false, 3, 'parse', 0, null], true], 'whole lines with their line breaks lost');
+  const none = after((t) => t.join(''));
+  assert.deepEqual([none.found, none.left], [[false, 1, 'parse', 0, null], true], 'a file with no line break at all, every line of it glued');
+  const blank = after((t) => `x${' '.repeat(t.join('\n').length)}`);
+  assert.deepEqual([blank.found, blank.left], [[false, 1, 'parse', 0, null], true], 'a file of no line break that is no line of the tower\'s');
+  const more = after((t) => `${t.slice(0, 4).join('\n')}\n${t[4]} x`);
+  assert.deepEqual([more.found, more.left], [[false, 5, 'parse', 0, null], true], 'a whole line with more after it, its line break lost: its object closes');
+  const long = after((t) => `${t.join('\n')}\n{"v":1,"seq":6,"why":"${'가'.repeat(LINE_MAX / 3)}`);
+  assert.deepEqual([long.found, long.left], [[false, 6, 'parse', 0, null], true], 'longer than LINE_MAX');
+  const nul = after((t) => `${t.join('\n')}\n{"v":1,"seq":6,"at":\u0000`);
+  assert.deepEqual([nul.found, nul.left], [[false, 6, 'parse', 0, null], true], 'a NUL in it');
+  const twice = after((t) => `${t.join('\n')}\n{"v":1,"seq":6,{"v":1,"seq":7`);
+  assert.deepEqual([twice.found, twice.left], [[false, 6, 'parse', 0, null], true], 'the opening twice');
+  const other = after((t) => `${t.join('\n')}\n{"seq":6,"v":1,"at":`);
+  assert.deepEqual([other.found, other.left], [[false, 6, 'parse', 0, null], true], 'not the opening the tower writes');
+  // A line the tower began writing: cut, however far the write got — inside its opening, or inside a string with braces in it.
+  for (const piece of ['{', '{"v":1,"s', `{"v":1,"seq":6,"at":${T0},"why":{"text":"a } { \\" ] [`]) {
+    const torn = after((t) => `${t.join('\n')}\n${piece}`);
+    assert.deepEqual(torn.found.slice(0, 4), [true, null, null, 1], piece);
+    assert.equal(torn.found[4].bytes, Buffer.byteLength(piece), piece);
+  }
+  // The first line of a file, torn: nothing is left before it, and the journal goes on empty.
+  const first = after((t) => t[0].slice(0, 200), { n: 1 });
+  assert.deepEqual([first.found.slice(0, 4), first.k.lines(), first.k.append(body()).seq], [[true, null, null, 1], [], 1]);
+});
+
 test('journal: a torn last line is cut at the first check where that comes later (the autopilot off at the start) — the file as the opening marked it is no change; one changed since the opening is not cut, and breaks from its first line', () => {
   const { open, file } = setup();
   const j = open();
@@ -164,6 +208,36 @@ test('journal: where the piece a failed line left cannot be cut back off, it sta
   assert.deepEqual([next.seq, fs.readFileSync(file, 'utf8').includes(`${piece}\n{`)], [2, true]);
 });
 
+test('journal: a failed line is cut back only where the file ends in what it wrote — a whole line another writer put in between the look and the failed write stays, and health says the piece could not be cut', (t) => {
+  const real = fs.appendFileSync;
+  /** Two lines, then a third whose write `fails` (given the real append and the text); the file before and after it. */
+  const failed = (fails) => {
+    const { open, state, file } = setup();
+    const j = open();
+    j.append(body());
+    j.append(body('allow'));
+    const before = fs.readFileSync(file, 'utf8');
+    const mocked = t.mock.method(fs, 'appendFileSync', (f, text, o) => { fails((x) => real(f, x, o), String(text)); });
+    const line = j.append(body());
+    mocked.mock.restore();
+    return { line, before, now: fs.readFileSync(file, 'utf8'), health: state.writeHealth().lastError };
+  };
+  const full = () => Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+  const other = '{"v":1,"seq":3,"by":"another writer","whole":true}\n';
+  const between = failed((write, text) => { write(other); write(text.slice(0, 40)); throw full(); });
+  assert.equal(between.line, null);
+  assert.ok(between.now.startsWith(`${between.before}${other}`), 'the other writer\'s line stays');
+  assert.equal(between.now.length, between.before.length + other.length + 40, 'nothing of the file is cut: the piece stays too');
+  assert.match(between.health, /ENOSPC.*could not be cut off \(.*not the line.*\): it stays in the file/);
+  const past = failed((write, text) => { write(`${text}{"more":1}`); throw full(); });
+  assert.ok(past.now.startsWith(past.before) && past.now.endsWith('}\n{"more":1}'), 'the file grown past where the line ends is not cut');
+  assert.match(past.health, /ENOSPC.*could not be cut off \(.*longer than.*\): it stays in the file/);
+  const own = failed((write, text) => { write(text.slice(0, 40)); throw full(); });
+  assert.equal(own.now, own.before, 'its own piece alone is cut, as before');
+  assert.match(own.health, /ENOSPC/);
+  assert.doesNotMatch(own.health, /could not be cut off/);
+});
+
 /** Counts the reads of the current file's bytes from now on: readFileSync of it, and readSync on a descriptor opened on it. */
 function currentReads(t) {
   const opened = new Map();
@@ -194,7 +268,8 @@ test('journal: a current file larger than the most the tower can have written �
   assert.match(state.writeHealth().lastError, /not written: the journal could not be read/);
   assert.equal(fs.statSync(file).size, 1500 + LINE_MAX + 1, 'and it is left as it is');
   const roomier = open({ maxBytes: 4000, readOnly: true });
-  assert.deepEqual([roomier.verify().ok, roomier.lines().length], [true, 1], 'the most is the journal\'s own: under a larger rollover size the same file is read');
+  const r = roomier.verify();
+  assert.deepEqual([r.ok, r.brokeAt, r.why, roomier.lines().length], [false, 2, 'parse', 1], 'the most is the journal\'s own: under a larger rollover size the same file is read — its zeros after the line are a break where they stand');
 });
 
 test('journal: a current file grown past the most the tower can have written while it runs is caught at the next look without being read — why outside, from its first line, told once; then nothing of it is read again, no line written, nothing thrown', (t) => {
@@ -226,7 +301,7 @@ test('journal: no line takes the current file past the most a start reads — wh
   busy.mock.restore();
   assert.deepEqual(written.map((l) => l?.seq ?? null), [1, 2, 3, null, null]);
   assert.ok(fs.statSync(file).size <= 1500 + LINE_MAX, String(fs.statSync(file).size));
-  assert.match(health, /^pilot\/0a1b2c3d\/journal\.jsonl: not written: .*more than the \d+ bytes a start reads/);
+  assert.match(health, /^pilot\/0a1b2c3d\/journal\.jsonl: not written: .*more than the \d+ bytes a start reads — it could not be moved aside first: EBUSY: resource busy or locked, rename$/, 'with why the move aside was refused, for what to clear');
   assert.equal(open({ maxBytes: 1500 }).verify().ok, true, 'the next start reads it');
   assert.equal(j.append(body()).seq, 4);
   assert.ok(fs.existsSync(path.join(state.pilotDir(P), 'journal-1.jsonl')));
@@ -247,7 +322,7 @@ test('journal: a check that throws is a journal that could not be read — a bre
   assert.equal(m.verify().ok, true);
   m.asLeft = () => { throw new Error('the look failed'); };
   assert.equal(m.look(), false);
-  assert.deepEqual([m.brokenAt(), m.verify().why, m.brokenPlace(), breaks], [0, 'unreadable', '*', [{ brokeAt: 0, why: 'unreadable' }]]);
+  assert.deepEqual([m.brokenAt(), m.verify().why, m.brokenPlace(), breaks], [0, 'unreadable', '*', [{ brokeAt: 0, why: 'unreadable', cause: 'fault' }]]);
   assert.deepEqual([m.look(), m.append(body())], [true, null]);
   const n = open({ onBreak: (b) => breaks.push(b) });
   n.verify();
@@ -255,6 +330,44 @@ test('journal: a check that throws is a journal that could not be read — a bre
   fs.appendFileSync(path.join(n.dir, 'journal.jsonl'), '\n');
   assert.doesNotThrow(() => n.lines());
   assert.deepEqual([n.brokenAt(), breaks.length], [0, 2]);
+});
+
+test('journal: a journal that could not be read says why (cause) — its account folder could not be listed, its current file is not one the tower reads, or a fault inside the tower — and no other break carries one', () => {
+  const { open, state, file } = setup();
+  const why = (k) => { const v = k.verify(); return [v.brokeAt, v.why, v.cause]; };
+  assert.deepEqual(why(open()), [null, null, null]);
+  fs.mkdirSync(path.dirname(state.pilotDir(P)), { recursive: true });
+  fs.writeFileSync(state.pilotDir(P), 'no folder');
+  assert.deepEqual(why(open()), [0, 'unreadable', 'folder'], 'the folder could not be listed');
+  fs.rmSync(state.pilotDir(P));
+  fs.mkdirSync(file, { recursive: true });
+  assert.deepEqual(why(open()), [0, 'unreadable', 'file'], 'a folder where the current file should be');
+  fs.rmSync(file, { recursive: true });
+  open({ maxBytes: 1500 }).append(body());
+  fs.truncateSync(file, 1500 + LINE_MAX + 1);
+  assert.deepEqual(why(open({ maxBytes: 1500 })), [0, 'unreadable', 'file'], 'larger than the tower writes');
+  fs.rmSync(file);
+  const j = open();
+  j.append(body());
+  j.append(body());
+  const thrown = open();
+  thrown.remember = () => { throw new Error('the lines could not be kept'); };
+  assert.deepEqual(why(thrown), [0, 'unreadable', 'fault'], 'a check that throws');
+  const breaks = [];
+  const looked = open({ onBreak: (b) => breaks.push(b) });
+  looked.verify();
+  looked.asLeft = () => { throw new Error('the look failed'); };
+  looked.look();
+  assert.deepEqual([why(looked), breaks], [[0, 'unreadable', 'fault'], [{ brokeAt: 0, why: 'unreadable', cause: 'fault' }]], 'a look that throws while the tower runs');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"action":"deny"', '"action":"allow"'));
+  assert.deepEqual(why(open()), [1, 'hash', null], 'a break that is no unreadable journal carries no cause');
+  const later = open();
+  fs.renameSync(file, `${file}.kept`);
+  fs.mkdirSync(file);
+  later.markOpening();
+  fs.rmSync(file, { recursive: true });
+  fs.renameSync(`${file}.kept`, file);
+  assert.deepEqual(why(later), [0, 'unreadable', 'file'], 'a current file that could not be read when the tower opened it, checked later');
 });
 
 test('journal: a link or a FIFO where the file should be is not written to — the failure stands in the state\'s health, and nothing is thrown', { skip: process.platform === 'win32' && 'symbolic links need a privilege on Windows' }, () => {
@@ -295,7 +408,7 @@ test('journal: who \'human\' leaves out the lines the tower wrote, and a page as
 test('journal: reading makes nothing on disk — a journal not there is empty — and one that cannot be read is broken before its first line', () => {
   const { open, state, file } = setup();
   const j = open();
-  assert.deepEqual(j.verify(), { ok: true, head: null, brokeAt: null, why: null, lines: 0, file: null });
+  assert.deepEqual(j.verify(), { ok: true, head: null, brokeAt: null, why: null, lines: 0, file: null, cause: null });
   assert.deepEqual([j.head(), j.brokenAt(), j.page(), j.recent()], [null, null, { lines: [], more: false, next: null }, []]);
   assert.equal(fs.existsSync(path.join(state.home, 'pilot')), false, 'no folder until a line is written');
   fs.mkdirSync(file, { recursive: true });
