@@ -124,9 +124,9 @@ const dirHead = (text) => safeCut(oneLine(text), DIR_HEAD_CELLS);
 /**
  * Whether row B and a stale refusal's notice show a direction's whole text: its head is not cut — it is the whole
  * line, made safe — and no wider than the head's cells. One only shown shows none of its text (dirNow); none at all
- * has none to show. After a stale refusal the cockpit writes over the direction read again only when this holds: no
- * save goes over a text the person never had on screen, and a longer one is read whole, and written over, on the page
- * (D112).
+ * has none to show. The cockpit writes a direction over a revision only when this holds, or when an editor of its scope
+ * was opened on that revision and filled with its whole text: no save goes over a text the person never had on screen,
+ * and a longer one is read whole, and written over, on the page (D112).
  * @param {{rev:number, text:string, shown?:boolean}|null} seen
  */
 export function headWhole(seen) {
@@ -151,7 +151,8 @@ function dirNow(seen) {
  * a save writes over it. One only shown — the tower started again meanwhile and read it from disk — by its revision
  * and that it is only shown, never its head; one longer than the head, by its revision and that it is too long to show
  * here: a save over either is refused here, and both say where to read it whole and write over it, the page (D112).
- * The cockpit says the same when such a save is asked for.
+ * The cockpit says the same when such a save is asked for, and when a draft typed over another revision is to be
+ * saved over one of these, changed elsewhere since.
  * @param {{rev:number, text:string, by:string|null, shown?:boolean}} seen the direction as read again
  */
 export function staleWords(seen) {

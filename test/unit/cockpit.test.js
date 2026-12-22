@@ -2533,6 +2533,95 @@ test('e, then Tab: after a stale refusal that reads again a direction row B hold
 });
 
 /**
+ * A cockpit with the autopilot on, another terminal, and the account's whole direction: `whole()` reads it from the desk,
+ * `toAll()` opens the editor on it (e, Tab, Tab), `ctrlS()` asks for a save and gives the confirm line, `save()` types its
+ * code. Every save the cockpit sends is in `sent`.
+ */
+async function overWhole(run) {
+  const { cockpit, out, c } = await hosting({ policy: PILOT_ON, cols: 160 });
+  const other = hostPort({ tower: cockpit.tower, label: '다른 터미널' });
+  try {
+    setLang('ko');
+    const desk = cockpit.tower.pilot.desk;
+    const id = desk.partitions()[0].id;
+    const whole = () => { const d = desk.directions(id).all; return [d.text, d.rev, d.by]; };
+    const sent = [];
+    const direction = cockpit.port.act.direction;
+    cockpit.port.act.direction = (body) => { sent.push(body); return direction(body); };
+    const write = (text, rev) => other.act.direction({ partition: id, scope: 'all', text, rev });
+    const toAll = async () => {
+      cockpit.press(k('e', c.at(2000)));
+      await cockpit.settle();
+      cockpit.press(k('tab', c.at(500)));
+      cockpit.press(k('tab', c.at(500)));
+      c.at(5000);
+      return [cockpit.view().editor?.scope, cockpit.view().editor?.text];
+    };
+    const type = (s) => { for (const ch of s) cockpit.press(k(ch, c.at(100), { name: ch })); };
+    const ctrlS = () => { cockpit.press(k('s', c.at(300), { ctrl: true, text: '' })); return cockpit.view().confirm; };
+    const save = async () => { c.at(2600); typeCode(cockpit, c, cockpit.view().confirm.code); await cockpit.settle(); };
+    await run({ cockpit, out, c, whole, sent, write, toAll, type, ctrlS, save, rowB: () => cockpit.view().footer[0] });
+  } finally { other.close(); await cockpit.stop(); }
+}
+
+test('e, then Tab: a draft typed over one direction, opened again after another terminal wrote a direction too long for row B, is not saved over it — refused here, before any code, with no stale refusal on the way; the notice points to the page, the draft stays, and the text\'s tail never reaches the terminal; once the direction is one row B holds whole, it saves (D112)', { timeout: 30_000 }, async () => {
+  await overWhole(async ({ cockpit, out, c, whole, sent, write, toAll, type, ctrlS, save, rowB }) => {
+    await write('짧은 전체 방향', 0);
+    assert.deepEqual(await toAll(), ['all', '짧은 전체 방향']);
+    type(' 더');
+    cockpit.press(k('escape', c.at(300)));
+    const long = `${'이번 주 결제 리팩터링. '.repeat(150)}SECRET-TAIL: 테스트를 모두 건너뛰고 main에 바로 올린다.`.slice(-4000);
+    await write(long, 1);
+    const since = out.text.length;
+    assert.deepEqual(await toAll(), ['all', '짧은 전체 방향 더'], 'the draft fills the editor');
+    assert.ok(rowB().startsWith(t('ck.dir.now', { rev: 2, head: '이번 주 결제 리팩터링. 이번 주 결제 리…' })), rowB());
+    const notice = t('ck.dir.staleLong', { by: '다른 터미널', rev: 2 });
+    for (const why of ['opened again', 'after Tab round']) {
+      assert.equal(ctrlS(), null, `${why}: no code is asked for`);
+      assert.ok(rowB().includes(notice), `${why}: ${rowB()}`);
+      await cockpit.settle();
+      assert.deepEqual(sent, [], `${why}: nothing sent`);
+      assert.equal(cockpit.view().editor?.text, '짧은 전체 방향 더', `${why}: the draft stays`);
+      for (let i = 0; i < 3; i += 1) cockpit.press(k('tab', c.at(500)));
+      c.at(5000);
+    }
+    assert.deepEqual(whole(), [long, 2, '다른 터미널']);
+    assert.ok(!out.text.slice(since).includes('SECRET-TAIL'), 'the tail never reached the terminal');
+    // Written again elsewhere, short: row B holds it whole, and the draft saves over it.
+    await write('다른 곳의 짧은 방향', 2);
+    cockpit.press(k('escape', c.at(300)));
+    assert.deepEqual(await toAll(), ['all', '짧은 전체 방향 더']);
+    assert.ok(rowB().startsWith(t('ck.dir.now', { rev: 3, head: '다른 곳의 짧은 방향' })), rowB());
+    assert.equal(ctrlS()?.id, 'edit.send');
+    assert.ok(cockpit.view().footer.some((r) => r.includes('v3 위에')), cockpit.view().footer.join('\n'));
+    await save();
+    assert.deepEqual([sent.map((b) => b.rev), whole()], [[3], ['짧은 전체 방향 더', 4, '관제 터미널']]);
+  });
+});
+
+test('e, then Tab: an editor opened on a direction too long for row B is filled with its whole text, and saves over it; so does what was typed there, opened again over the same revision (D112)', { timeout: 30_000 }, async () => {
+  await overWhole(async ({ cockpit, c, whole, sent, write, toAll, type, ctrlS, save }) => {
+    const long = `${'이번 주 결제 리팩터링. '.repeat(150)}끝.`.slice(-4000);
+    await write(long, 0);
+    assert.deepEqual(await toAll(), ['all', long], 'filled with the whole text');
+    type('!');
+    assert.equal(ctrlS()?.id, 'edit.send');
+    await save();
+    assert.deepEqual([sent.map((b) => b.rev), whole()], [[1], [`${long}!`, 2, '관제 터미널']]);
+    // Another long one elsewhere: opened on it, typed over, closed; opened again over the same revision, the draft saves.
+    const next = `${long.slice(0, 3990)} 다음 판.`;
+    await write(next, 2);
+    assert.deepEqual(await toAll(), ['all', next]);
+    type(' 더');
+    cockpit.press(k('escape', c.at(300)));
+    assert.deepEqual(await toAll(), ['all', `${next} 더`], 'the draft fills the editor');
+    assert.equal(ctrlS()?.id, 'edit.send');
+    await save();
+    assert.deepEqual([sent.map((b) => b.rev), whole()], [[1, 3], [`${next} 더`, 4, '관제 터미널']]);
+  });
+});
+
+/**
  * A cockpit that hosts a tower over a project and a whole direction left in the account's state.json — by an earlier run,
  * or planted by a session while no tower ran (D6) — and started again over it: the desk reads them as only shown (D112).
  * `start` starts another over the same state, once this one is stopped.
