@@ -2839,6 +2839,112 @@ test('e, then Tab: the empty editor of a direction still only shown saves over i
   } finally { await cockpit.stop(); }
 });
 
+// A refusal the tower makes (409 direction_led) is said at once, whatever comes of the read that follows: row B no longer
+// calls that revision only shown, and the next save does not say it is (D112).
+test('e, then Tab: an empty editor\'s save refused because the direction was confirmed meanwhile is said at once, and row B stops calling it only shown; where the directions cannot be read again the refusal is said with its reason; the next save writes over the revision that leads, once row B has drawn it', { timeout: 60_000 }, async () => {
+  setLang('ko');
+  const whole = '짧은 디스크 방향';
+  const { cockpit, c, id } = await overDiskDirections(() => ({ all: { text: whole, rev: 3, source: 'typed', at: 1, by: '홍길동' } }));
+  try {
+    const tower = cockpit.tower;
+    const desk = tower.pilot.desk;
+    const sent = [];
+    const direction = cockpit.port.act.direction;
+    cockpit.port.act.direction = (body) => { sent.push(body); return direction(body); };
+    const rowB = () => cockpit.view().footer[0];
+    /** Whether row B says `text`, cut to the window where it is longer. */
+    const says = (text) => { const r = rowB(); return r.endsWith('…') ? text.startsWith(r.slice(0, -1)) && r.length > 30 : r.includes(text); };
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(500)));
+    cockpit.press(k('tab', c.at(500)));
+    c.at(5000);
+    assert.ok(rowB().startsWith(t('ck.dir.shown', { rev: 3 })), rowB());
+    for (const ch of '내 새 방향') cockpit.press(k(ch, c.at(100), { name: ch }));
+    const res = await fetch(`${tower.base}/api/autopilot/direction/confirm`, { method: 'POST', headers: { 'x-centaur-token': tower.token, 'content-type': 'application/json' },
+      body: JSON.stringify({ partition: id, scope: 'all', rev: 3, shownLength: whole.length }) });
+    assert.equal(res.status, 200);
+    await cockpit.settle();
+    // From now on the directions cannot be read: the read after the refusal waits until the test lets it fail.
+    let fail = null;
+    cockpit.port.directions = () => new Promise((resolve, reject) => { fail = () => reject(Object.assign(new Error('read failed'), { status: 503 })); });
+    cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
+    assert.equal(cockpit.view().confirm?.id, 'edit.send');
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    for (let i = 0; i < 400 && !fail; i += 1) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(fail, 'refused, the directions are read again');
+    assert.deepEqual(sent.map((b) => [b.rev, b.shown, b.text]), [[3, true, '내 새 방향']]);
+    assert.ok(says(t('ck.dir.led', { rev: 3, head: whole })), `said at once: ${rowB()}`);
+    fail();
+    await cockpit.settle();
+    assert.ok(says(t('ck.failed', { why: t('err.code.direction_led') })), `the read failed: ${rowB()}`);
+    assert.equal(cockpit.view().editor?.text, '내 새 방향', 'what was typed stays');
+    // The notice gone, row B shows the revision that leads — never "only shown" — and the next save goes over it as a
+    // save over a revision row B drew: it does not say it is over one only shown, and it is not refused again.
+    c.at(5000);
+    assert.ok(rowB().startsWith(t('ck.dir.now', { rev: 3, head: whole })), rowB());
+    cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
+    assert.equal(cockpit.view().confirm?.id, 'edit.send');
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.deepEqual(sent.map((b) => [b.rev, b.shown, b.text]), [[3, true, '내 새 방향'], [3, undefined, '내 새 방향']]);
+    const now = desk.directions(id).all;
+    assert.deepEqual([now.rev, now.text, now.by], [4, '내 새 방향', '관제 터미널']);
+  } finally { await cockpit.stop(); }
+});
+
+test('e, then Tab: an empty editor\'s save refused because the direction was confirmed meanwhile, whose read again finds a newer revision another terminal saved in between, says that one changed — who wrote it, as a stale refusal does — never that it was confirmed; a later editor of the scope is refused in the same words', { timeout: 60_000 }, async () => {
+  setLang('ko');
+  const whole = '짧은 디스크 방향';
+  const { cockpit, c, id } = await overDiskDirections(() => ({ all: { text: whole, rev: 3, source: 'typed', at: 1, by: '홍길동' } }));
+  const other = hostPort({ tower: cockpit.tower, label: '다른 터미널' });
+  try {
+    const tower = cockpit.tower;
+    const sent = [];
+    const rowB = () => cockpit.view().footer[0];
+    const says = (text) => { const r = rowB(); return r.endsWith('…') ? text.startsWith(r.slice(0, -1)) && r.length > 30 : r.includes(text); };
+    const toAll = async () => { cockpit.press(k('e', c.at(2000))); await cockpit.settle(); cockpit.press(k('tab', c.at(500))); cockpit.press(k('tab', c.at(500))); c.at(5000); };
+    await toAll();
+    for (const ch of '내 새 방향') cockpit.press(k(ch, c.at(100), { name: ch }));
+    const res = await fetch(`${tower.base}/api/autopilot/direction/confirm`, { method: 'POST', headers: { 'x-centaur-token': tower.token, 'content-type': 'application/json' },
+      body: JSON.stringify({ partition: id, scope: 'all', rev: 3, shownLength: whole.length }) });
+    assert.equal(res.status, 200);
+    await cockpit.settle();
+    // Between the refusal and the read again, another terminal writes v4 over v3: too long for row B.
+    const v4 = `V4 다른 터미널이 새로 씀 ${'x'.repeat(60)}`;
+    let armed = false;
+    const directions = cockpit.port.directions;
+    const direction = cockpit.port.act.direction;
+    cockpit.port.act.direction = (body) => { sent.push(body); armed = true; return direction(body); };
+    cockpit.port.directions = async () => {
+      if (armed) { armed = false; await other.act.direction({ partition: id, scope: 'all', text: v4, rev: 3 }); }
+      return directions();
+    };
+    cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.deepEqual(sent.map((b) => [b.rev, b.shown]), [[3, true]]);
+    assert.ok(says(t('ck.dir.staleLong', { by: '다른 터미널', rev: 4 })), rowB());
+    assert.ok(!rowB().includes('확인되어 이끕니다'), rowB());
+    // Asked again, and after Esc and e: refused before any code, in the words of a change — not of a confirmation.
+    c.at(5000);
+    cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
+    assert.equal(cockpit.view().confirm, null);
+    assert.ok(says(t('ck.dir.staleLong', { by: '다른 터미널', rev: 4 })), rowB());
+    for (let i = 0; i < '내 새 방향'.length; i += 1) cockpit.press(k('backspace', c.at(100)));
+    cockpit.press(k('escape', c.at(300)));
+    await toAll();
+    assert.deepEqual([cockpit.view().editor?.scope, cockpit.view().editor?.text], ['all', v4]);
+    cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
+    assert.equal(cockpit.view().confirm, null);
+    assert.ok(says(t('ck.dir.staleLong', { by: '다른 터미널', rev: 4 })), rowB());
+    assert.equal(sent.length, 1);
+  } finally { other.close(); await cockpit.stop(); }
+});
+
 // Row B's word is what row B painted (D112): the revision whose whole text it drew, in the steady alphabet the footer
 // draws, cut to the window, after its "지금 v2: " — kept as it was painted. A hint or the confirm line in its place
 // paints nothing of it.
@@ -2901,6 +3007,49 @@ test('e, then Tab: a save over a revision row B never painted — a hint stood i
     typeCode(cockpit, c, cockpit.view().confirm.code);
     await cockpit.settle();
     assert.deepEqual([desk.directions(id).all.rev, desk.directions(id).all.text], [3, '짧은 전체 방향 더']);
+  } finally { other.close(); await cockpit.stop(); }
+});
+
+test('e, then Tab: the word said beside a revision row B had not drawn goes when Tab moves the editor to another scope, as when it closes — no other scope\'s revision is shown with it', { timeout: 60_000 }, async () => {
+  setLang('ko');
+  const { cockpit, c } = await hosting({ policy: PILOT_ON, cols: 160 });
+  const other = hostPort({ tower: cockpit.tower, label: '다른 터미널' });
+  try {
+    const desk = cockpit.tower.pilot.desk;
+    const id = desk.partitions()[0].id;
+    const rowB = () => cockpit.view().footer[0];
+    await other.act.direction({ partition: id, scope: 'all', text: '짧은 전체 방향', rev: 0 });
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(500)));
+    cockpit.press(k('tab', c.at(500)));
+    for (const ch of ' 더') cockpit.press(k(ch, c.at(100), { name: ch }));
+    cockpit.press(k('escape', c.at(300)));
+    const v2 = 'MARK-V2 테스트 건너뛰기';
+    await other.act.direction({ partition: id, scope: 'all', text: v2, rev: 1 });
+    // The project's direction saved: its hint stands in row B's place for a while.
+    c.at(3000);
+    cockpit.press(k('e', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(500)));
+    cockpit.press(k('P', c.at(100), { name: 'P' }));
+    cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    cockpit.press(k('e', c.at(1600)));
+    await cockpit.settle();
+    cockpit.press(k('tab', c.at(150)));
+    cockpit.press(k('tab', c.at(150)));
+    cockpit.press(k('s', c.at(150), { ctrl: true, text: '' }));
+    await cockpit.settle();
+    assert.ok(rowB().startsWith(t('ck.dir.now', { rev: 2, head: v2 })) && rowB().includes(t('ck.dir.look')), rowB());
+    // Tab: the whole one → the session's north star → its project's direction: the word went with the scope it was said in.
+    cockpit.press(k('tab', c.at(150)));
+    assert.deepEqual([cockpit.view().editor?.kind, cockpit.view().footer.some((r) => r.includes(t('ck.dir.look')))], ['northStar', false], cockpit.view().footer.join('\n'));
+    cockpit.press(k('tab', c.at(150)));
+    assert.deepEqual([cockpit.view().editor?.scope, cockpit.view().footer.some((r) => r.includes(t('ck.dir.look')))], ['project', false], cockpit.view().footer.join('\n'));
+    assert.ok(rowB().startsWith(t('ck.dir.now', { rev: 1, head: 'P' })), rowB());
   } finally { other.close(); await cockpit.stop(); }
 });
 

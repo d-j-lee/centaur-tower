@@ -109,7 +109,7 @@ test('journal: a line that does not read in the middle of the file is still a br
   assert.equal(fs.readFileSync(file, 'utf8'), `${a}\n{"v":1,"seq":2\n${b}\n`, 'left as it is');
 });
 
-test('journal: only a piece shaped like one line the tower began writing is cut off at the start — its opening once, no NUL, no more than LINE_MAX, its object not closed — anything else after the last line break is a break where it stands, nothing cut', () => {
+test('journal: only a piece shaped like one line the tower began writing is cut off at the start — its opening at its start, no NUL, no more than LINE_MAX, its object not closed — anything else after the last line break is a break where it stands, nothing cut', () => {
   /** A journal of five lines, then its file as `spoil` makes it; how the next start finds it. */
   const after = (spoil, { n = 5 } = {}) => {
     const { open, file } = setup();
@@ -138,12 +138,16 @@ test('journal: only a piece shaped like one line the tower began writing is cut 
   assert.deepEqual([long.found, long.left], [[false, 6, 'parse', 0, null], true], 'longer than LINE_MAX');
   const nul = after((t) => `${t.join('\n')}\n{"v":1,"seq":6,"at":\u0000`);
   assert.deepEqual([nul.found, nul.left], [[false, 6, 'parse', 0, null], true], 'a NUL in it');
-  const twice = after((t) => `${t.join('\n')}\n{"v":1,"seq":6,{"v":1,"seq":7`);
-  assert.deepEqual([twice.found, twice.left], [[false, 6, 'parse', 0, null], true], 'the opening twice');
   const other = after((t) => `${t.join('\n')}\n{"seq":6,"v":1,"at":`);
   assert.deepEqual([other.found, other.left], [[false, 6, 'parse', 0, null], true], 'not the opening the tower writes');
-  // A line the tower began writing: cut, however far the write got — inside its opening, or inside a string with braces in it.
-  for (const piece of ['{', '{"v":1,"s', `{"v":1,"seq":6,"at":${T0},"why":{"text":"a } { \\" ] [`]) {
+  // A line the tower began writing: cut, however far the write got — inside its opening, inside a string with braces in
+  // it, or past an object of its own whose keys are v and seq, which reads as the opening again (a gauge line's sessions).
+  const gauge = JSON.stringify(sealLine(lineBody({ kind: 'gauge', partition: P, actor: { kind: 'human', label: 'page', runtime: null }, trigger: { kind: 'gauge' },
+    situation: { refs: [], facts: {}, gauge: { level: 2, cls: 'scope' } }, choice: { action: 'set', params: { level: 2, lower: {}, sessions: { v: 1, seq: 0 } } },
+    impact: { reversible: true, sessions: [], spend: null } }), { seq: 6, prev: GENESIS, at: T0, hash: utf16Hash }));
+  const nested = gauge.indexOf(LINE_OPENING, 1);
+  assert.ok(nested > 0, 'the opening again inside the line');
+  for (const piece of ['{', '{"v":1,"s', `{"v":1,"seq":6,"at":${T0},"why":{"text":"a } { \\" ] [`, gauge.slice(0, nested + LINE_OPENING.length + 1), gauge.slice(0, -2)]) {
     const torn = after((t) => `${t.join('\n')}\n${piece}`);
     assert.deepEqual(torn.found.slice(0, 4), [true, null, null, 1], piece);
     assert.equal(torn.found[4].bytes, Buffer.byteLength(piece), piece);
@@ -236,6 +240,48 @@ test('journal: a failed line is cut back only where the file ends in what it wro
   assert.equal(own.now, own.before, 'its own piece alone is cut, as before');
   assert.match(own.health, /ENOSPC/);
   assert.doesNotMatch(own.health, /could not be cut off/);
+});
+
+test('journal: a failed line whose cut back finds another writer\'s line in the file is a change outside the tower, as a look finds one — broken at the first line the tower did not write, why outside, told once; that line is marked on its page; no line is written in the run, so no seq is written twice — after a move aside too', (t) => {
+  const real = fs.appendFileSync;
+  /**
+   * `n` lines (moved aside at maxBytes), then one whose write lands after another writer's whole line — sealed and
+   * chained after the tower's head, as anything of the same user can (D6) — and stops part-way.
+   */
+  const foreign = ({ n = 2, maxBytes } = {}) => {
+    const { open, state, file } = setup();
+    const breaks = [];
+    const j = open({ onBreak: (b) => breaks.push(b), ...(maxBytes ? { maxBytes } : {}) });
+    const own = Array.from({ length: n }, () => j.append(body()));
+    const other = sealLine(body('allow'), { seq: own.at(-1).seq + 1, prev: own.at(-1).h, at: T0 + 1, hash: sha256 });
+    const mocked = t.mock.method(fs, 'appendFileSync', (f, text, o) => {
+      real(f, `${JSON.stringify(other)}\n`, o);
+      real(f, String(text).slice(0, 40), o);
+      throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    });
+    const line = j.append(body());
+    mocked.mock.restore();
+    return { j, own, other, line, breaks, state, file, health: state.writeHealth().lastError };
+  };
+  const a = foreign();
+  assert.equal(a.line, null);
+  assert.deepEqual([a.j.verify().ok, a.j.brokenAt(), a.j.verify().why, a.breaks], [false, 3, 'outside', [{ brokeAt: 3, why: 'outside' }]]);
+  assert.match(a.health, /ENOSPC.*could not be cut off \(.*something else wrote to it\): it stays in the file.*changed by something other than the tower/);
+  assert.doesNotMatch(a.health, /taken as the tower's own/);
+  const page = a.j.page();
+  assert.deepEqual(page.lines.map((l) => [l.seq, l.choice.action, l.after === true]), [[3, 'allow', true], [2, 'deny', false], [1, 'deny', false]], 'the other writer\'s line is shown, not vouched for');
+  assert.equal(a.j.look(), false);
+  assert.equal(a.j.append(body()), null, 'no line after one the tower did not write');
+  assert.match(a.state.writeHealth().lastError, /something other than the tower/);
+  const seqs = fs.readFileSync(a.file, 'utf8').split('\n').filter(Boolean).map((x) => { try { return JSON.parse(x).seq; } catch { return 'piece'; } });
+  assert.deepEqual(seqs, [1, 2, 3, 'piece'], 'seq 3 once: the other writer\'s');
+  assert.equal(a.breaks.length, 1, 'told once');
+  // The line failed in the new file the tower had just moved the full one aside for: broken at the other writer's
+  // line, not at the first line of the file moved aside — those lines are the tower's own, and stay vouched for.
+  const b = foreign({ n: 2, maxBytes: 1500 });
+  assert.ok(fs.existsSync(path.join(b.state.pilotDir(P), 'journal-1.jsonl')), 'moved aside before the line');
+  assert.deepEqual([b.j.brokenAt(), b.j.verify().why, b.breaks], [3, 'outside', [{ brokeAt: 3, why: 'outside' }]]);
+  assert.equal(b.j.append(body()), null);
 });
 
 /** Counts the reads of the current file's bytes from now on: readFileSync of it, and readSync on a descriptor opened on it. */
@@ -368,6 +414,35 @@ test('journal: a journal that could not be read says why (cause) — its account
   fs.rmSync(file, { recursive: true });
   fs.renameSync(`${file}.kept`, file);
   assert.deepEqual(why(later), [0, 'unreadable', 'file'], 'a current file that could not be read when the tower opened it, checked later');
+});
+
+test('journal: opened with the autopilot off (markOpening) and checked later, a journal that could not be read says its real cause — its account folder, where that is what could not be looked at (its name a file, or a folder the tower may not list), else its current file — and the break is told once, at the check, with that cause', (t) => {
+  const { state, file } = setup();
+  /** A journal marked at the opening, then checked: what the check found, and what was told after it. */
+  const later = (spoil, undo = () => {}) => {
+    spoil();
+    const [checks, breaks] = [[], []];
+    const j = new PilotJournal({ state, partition: P, onCheck: (c) => checks.push(c), onBreak: (b) => breaks.push(b) });
+    j.markOpening();
+    const v = j.verify();
+    undo();
+    return [[v.brokeAt, v.why, v.cause], checks.map((c) => [c.brokeAt, c.why, c.cause]), breaks];
+  };
+  const dir = state.pilotDir(P);
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  const asFile = later(() => fs.writeFileSync(dir, 'no folder'), () => fs.rmSync(dir));
+  assert.deepEqual(asFile, [[0, 'unreadable', 'folder'], [[0, 'unreadable', 'folder']], []], 'the folder\'s name holds a file');
+  // A folder the tower may not list or look into (chmod 000; the tests may run as a user the system lets through).
+  fs.mkdirSync(dir, { recursive: true });
+  const denied = (p) => { throw Object.assign(new Error(`EACCES: permission denied, '${p}'`), { code: 'EACCES' }); };
+  const [realList, realLook] = [fs.readdirSync, fs.lstatSync];
+  const shut = later(() => {
+    t.mock.method(fs, 'readdirSync', (p, ...a) => (String(p) === dir ? denied(p) : realList(p, ...a)));
+    t.mock.method(fs, 'lstatSync', (p, ...a) => (String(p).startsWith(`${dir}${path.sep}`) ? denied(p) : realLook(p, ...a)));
+  }, () => t.mock.restoreAll());
+  assert.deepEqual(shut, [[0, 'unreadable', 'folder'], [[0, 'unreadable', 'folder']], []], 'a folder that cannot be listed');
+  const asFolder = later(() => fs.mkdirSync(file, { recursive: true }), () => fs.rmSync(file, { recursive: true }));
+  assert.deepEqual(asFolder, [[0, 'unreadable', 'file'], [[0, 'unreadable', 'file']], []], 'a folder where the current file should be');
 });
 
 test('journal: a link or a FIFO where the file should be is not written to — the failure stands in the state\'s health, and nothing is thrown', { skip: process.platform === 'win32' && 'symbolic links need a privilege on Windows' }, () => {

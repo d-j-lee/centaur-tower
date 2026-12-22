@@ -23,19 +23,21 @@
 //
 // The most the tower can have written to the current file is its rollover size and one line of LINE_MAX (`most`): no
 // line is written that would take the file past it. A larger file is not the tower's, and nothing of it is read — its
-// size is looked at first — so it is a current file that could not be read; found so while the tower runs, it is one
-// changed outside it. A last line with no line break after it that does not read, shaped like one line the tower began
-// writing (its opening once, no NUL, no more than LINE_MAX, its object not closed), is a write that stopped part-way (a
-// full disk, a crash): it holds no decision, and the check cuts it off before it walks the chain, told with its length
-// and hash (cutTorn). Any other last line that does not read, and a line that does not read with lines after it, is a
-// break. A line of the tower's that fails part-way is cut back off the file there and then, where the file still ends
-// in what it wrote. A check, a look or a read that throws is a journal that could not be read (fault): nothing is
-// thrown to health, a page or a person's decision.
+// size is looked at first; one grown past it between that look and the read is read whole, then let go — so it is a
+// current file that could not be read; found so while the tower runs, it is one changed outside it. A last line with no
+// line break after it that does not read, shaped like one line the tower began writing (its opening at its start, no
+// NUL, no more than LINE_MAX, its object not closed), is a write that stopped part-way (a full disk, a crash): it holds
+// no decision, and the check cuts it off before it walks the chain, told with its length and hash (cutTorn). Any other
+// last line that does not read, and a line that does not read with lines after it, is a break. A line of the tower's
+// that fails part-way is cut back off the file there and then, where the file still ends in what it wrote; where it
+// ends in what another writer put there, the file was changed outside the tower (below). A check, a look or a read that
+// throws is a journal that could not be read (fault): nothing is thrown to health, a page or a person's decision.
 //
 // The tower is the one writer, so the current file should be as this store left it, and the store holds how it left it:
 // its size, time and inode, the hash of its end, and its last line. A file only touched (its size, inode and end the
-// same) is as it was. When the file is not — found by a look at each beat, by a page's read, or
-// before a line is written (the file's last line must be the store's own) — it is set beside the lines the store knows,
+// same) is as it was. When the file is not — found by a look at each beat, by a page's read, before a line is written
+// (the file's last line must be the store's own), or by a line that failed part-way whose cut back finds bytes after
+// where the file ended that are not that line's — it is set beside the lines the store knows,
 // and where they first differ (lines appended after the store's last, lines taken away or changed) the journal breaks,
 // why 'outside': no line is written in this run, so none follows a line the tower did not write and no seq is written
 // twice. Whoever opened the journal is told once (onBreak). What the chain cannot keep is a file written over or cut
@@ -224,13 +226,18 @@ function statOf(file) {
 }
 /**
  * How a file is, with nothing of it read: there or not, its size, times (modified and changed) and inode — or that it
- * cannot be read (not a regular file, or no reading allowed). What the opening marks a journal's files by.
+ * cannot be read (not a regular file, or no reading allowed), and why, as a journal that could not be read says it
+ * (`cause`): 'folder' where what could not be looked at is the folder it is in (a name on its path holds a file:
+ * ENOTDIR), else 'file'. What the opening marks a journal's files by.
  */
 function openingMark(file) {
-  const st = statOf(file);
-  if (st === null) return { there: false };
-  if (!st || !st.isFile()) return { unreadable: true };
-  try { fs.accessSync(file, fs.constants.R_OK); } catch { return { unreadable: true }; }
+  let st;
+  try { st = fs.lstatSync(file); } catch (err) {
+    if (err.code === 'ENOENT') return { there: false };
+    return { unreadable: true, cause: err.code === 'ENOTDIR' ? 'folder' : 'file' };
+  }
+  if (!st.isFile()) return { unreadable: true, cause: 'file' };
+  try { fs.accessSync(file, fs.constants.R_OK); } catch { return { unreadable: true, cause: 'file' }; }
   return { there: true, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino };
 }
 /** Whether a file's lstat is the one an opening mark took. */
@@ -376,13 +383,14 @@ const OPENING = Buffer.from(LINE_OPENING);
 /**
  * Whether the bytes after a file's last line break are shaped like one line the tower began writing and stopped in: no
  * more than LINE_MAX of them, no NUL, beginning with the opening each of its lines begins with (or, fewer, with the start
- * of it) and holding it only there, and the object it opens never closed — a whole line with more after it is not one.
- * Read once, byte by byte. @param {Buffer} piece
+ * of it), and the object it opens never closed — a whole line with more after it is not one, nor whole lines glued
+ * together, the first of which closes. The opening further in is no sign of a second line: an object of the line's own
+ * may be written so (a gauge line's sessions keyed v and seq). Read once, byte by byte. @param {Buffer} piece
  */
 function begunLine(piece) {
   if (piece.length === 0 || piece.length > LINE_MAX || piece.includes(0)) return false;
   const head = piece.subarray(0, OPENING.length);
-  if (!head.equals(OPENING.subarray(0, head.length)) || piece.indexOf(OPENING, 1) !== -1) return false;
+  if (!head.equals(OPENING.subarray(0, head.length))) return false;
   let depth = 0;
   let inString = false;
   for (let i = 0; i < piece.length; i++) {
@@ -401,7 +409,8 @@ function begunLine(piece) {
  * and checked on the open descriptor — the same file (`ino`, where given), of `size` bytes (where given), and, where
  * `written` is given, ending in no more than the beginning of those bytes from `to` on: what one write that stopped
  * part-way leaves, and nothing another writer put there — and cut only where it is longer than `to`: a file found shorter
- * is not lengthened. Nothing there is nothing to cut. Throws where it cannot.
+ * is not lengthened. Nothing there is nothing to cut. Throws where it cannot; where the file ends in other bytes than
+ * those (another writer's), what it throws says so (`foreign`).
  * @param {string} file @param {number} to @param {{size?:number|null, ino?:number|null, written?:Buffer|null}} [o]
  */
 function cutTo(file, to, { size = null, ino = null, written = null } = {}) {
@@ -413,10 +422,11 @@ function cutTo(file, to, { size = null, ino = null, written = null } = {}) {
     if (ino !== null && st.ino !== ino) throw new Error(`${file} is another file than the one written to`);
     if (size !== null && st.size !== size) throw new Error(`${file} changed since it was read`);
     if (written && st.size > to) {
-      if (st.size - to > written.length) throw new Error(`${file} is ${st.size} bytes, longer than where the line would end (${to + written.length}): something else wrote to it`);
+      const foreign = (why) => Object.assign(new Error(why), { foreign: true });
+      if (st.size - to > written.length) throw foreign(`${file} is ${st.size} bytes, longer than where the line would end (${to + written.length}): something else wrote to it`);
       const end = Buffer.alloc(st.size - to);
       if (fs.readSync(fd, end, 0, end.length, to) !== end.length || !end.equals(written.subarray(0, end.length))) {
-        throw new Error(`${file} ends in other bytes than the line from ${to} on, not the line written alone: something else wrote to it`);
+        throw foreign(`${file} ends in other bytes than the line from ${to} on, not the line written alone: something else wrote to it`);
       }
     }
     if (st.size > to) fs.ftruncateSync(fd, to);
@@ -535,7 +545,8 @@ export class PilotJournal {
   /**
    * The current file's line texts, the lstat taken before they were read and the bytes read; `err` when the file cannot
    * be read, and when it is larger than the most this journal can have written (`most`) — that file is not the tower's:
-   * the lstat says so before any of it is read, and a file grown past it since is let go unread too. Never throws.
+   * the lstat says so before any of it is read, and a file grown past it between the lstat and the read is read whole,
+   * then let go. Never throws.
    * @returns {{texts:string[], st:fs.Stats|null, bytes?:Buffer, err?:Error}}
    */
   readCurrent() {
@@ -833,7 +844,7 @@ export class PilotJournal {
     try { this.onCheck?.(held); } catch { /* what the check found stands whoever was told */ }
     for (const b of since.rest) {
       if (b.file) this.movedOutside(b.file, b.at, b.why);
-      else try { this.onBreak?.({ brokeAt: b.at, why: b.why, file: null }); } catch { /* the break stands whoever was told */ }
+      else try { this.onBreak?.({ brokeAt: b.at, why: b.why, file: null, ...(b.cause ? { cause: b.cause } : {}) }); } catch { /* the break stands whoever was told */ }
     }
     return held;
   }
@@ -872,14 +883,17 @@ export class PilotJournal {
 
   /**
    * Marks the journal's files as they are at the opening, with nothing of them read (openingMark: an lstat, and whether
-   * the current file may be read), for a journal whose check comes later — the autopilot off at the start. The tower
-   * writes nothing to a journal before its first check, so what differs then was changed outside it.
+   * the current file may be read — where it may not, why: the account's folder where its name holds a file or it cannot
+   * be listed, as the check says it, else the file), for a journal whose check comes later — the autopilot off at the
+   * start. The tower writes nothing to a journal before its first check, so what differs then was changed outside it.
    */
   markOpening() {
     if (this.checked || this.readOnly) return;
     const list = this.moved();
+    const current = openingMark(this.file);
     this.opening = {
-      current: openingMark(this.file),
+      // A current file that could not be looked at in a folder that could not be listed: the folder's, as the check says it.
+      current: list === null && current.unreadable ? { ...current, cause: 'folder' } : current,
       moved: list === null ? null : new Map(list.map(({ n, name }) => [name, { n, ...openingMark(path.join(this.dir, name)) }])),
     };
   }
@@ -887,8 +901,9 @@ export class PilotJournal {
   /**
    * A first check set beside how the files were at the opening (markOpening), where there was one: what changed between
    * was changed outside the tower. The current file:
-   * - one that could not be read at the opening stays unread: broken at 0, 'unreadable', no line written until the next
-   *   start, whatever it holds now, and nothing of it taken up (no head);
+   * - one that could not be read at the opening stays unread: broken at 0, 'unreadable' for the cause the opening found
+   *   (its folder's, or its own), no line written until the next start, whatever it holds now, and nothing of it taken up
+   *   (no head);
    * - any change (there where it was not, gone, another size, time or inode — a file grown in place too: a rewrite keeps
    *   its inode as an append does): outside from its first line, for nothing of it was read at the opening or written
    *   since — or from the lowest seq a line of it carries, where that is lower (outsideFrom) —; then no line is written
@@ -896,8 +911,9 @@ export class PilotJournal {
    * Each file moved aside planted, gone or changed since (lstat) is outside from where its lines start, or from the
    * lowest seq a line of it carries; one that could not be read stays 'unreadable', from there too. Every break the
    * check finds, the chain's own among them, is its own: the earliest is the check's (an outside one before a chain
-   * break at the same line), and each other is told after it, once. Alters `found` in place.
-   * @returns {{halt:'outside'|'unreadable'|null, rest:{at:number, why:string, file:string|null}[]}}
+   * break at the same line), and each other is told after it, once, with its cause — one that is the earliest again (its
+   * line, why and file) is not told a second time. Alters `found` in place.
+   * @returns {{halt:'outside'|'unreadable'|null, rest:{at:number, why:string, file:string|null, cause:string|null}[]}}
    */
   sinceOpening(found) {
     const opening = this.opening;
@@ -911,7 +927,7 @@ export class PilotJournal {
     // Each break also says from where in the journal no line is vouched for: a current file that could not be read, none
     // of the journal; one changed, none of its lines; a file moved aside, none of its lines and none after them.
     if (c.unreadable) {
-      breaks.push({ at: 0, why: 'unreadable', file: null, place: EVERY, cause: 'file' });
+      breaks.push({ at: 0, why: 'unreadable', file: null, place: EVERY, cause: c.cause ?? 'file' });
       halt = 'unreadable';
     } else if (found.result.why !== 'unreadable' || found.result.brokeAt !== 0) {
       // Changed: from its first line, or from the lowest seq a line of it carries where that is lower (outsideFrom).
@@ -945,7 +961,10 @@ export class PilotJournal {
     const [first, ...rest] = all;
     found.result = { ...r, ok: false, brokeAt: first.at, why: first.why, file: first.file, cause: first.chain ? r.cause : first.cause };
     if (first.file) this.outsideFiles.add(first.file);      // told with the check (onCheck)
-    return { halt, rest: rest.map(({ at, why, file }) => ({ at, why, file })) };
+    // One that is the first again — at its line, why and file: the chain finding the current file unread, as the opening
+    // did — is told with it, and not a second time; each told carries its cause.
+    const again = (b) => b.at === first.at && b.why === first.why && b.file === first.file;
+    return { halt, rest: rest.filter((b) => !again(b)).map((b) => ({ at: b.at, why: b.why, file: b.file, cause: (b.chain ? r.cause : b.cause) ?? null })) };
   }
 
   /** Holds where in the journal a break was found, where it is earlier than the place held: no line from there on is vouched for. */
@@ -1116,9 +1135,12 @@ export class PilotJournal {
    * that reads at the file's end must be its own. Past maxBytes the current file is first moved aside (moveAside). A
    * file that ends inside a line gets a line break first. No line takes the file past the most a start reads (`most`):
    * where the move aside was refused, such a line is not written. A line that fails part-way is cut back off the file,
-   * which is then as it was — where the file ends in no more than the beginning of that line from where it ended before;
-   * where it ends otherwise (something else wrote to it) or the cut fails, nothing is cut, what is there is taken as it
-   * stands (remark), and the health says why. Where the move aside was refused, the line not written says why it was.
+   * which is then as it was — where the file ends in no more than the beginning of that line from where it ended before.
+   * Where it ends otherwise, something else wrote to it: nothing is cut, and the file is set beside the lines this
+   * journal knows as a look sets a file changed outside it (outside) — broken at the first line it did not write, and no
+   * line written in this run, so it never vouches for that line nor writes its seq again. Where the cut fails, nothing is
+   * cut and what is there is taken as it stands (remark). The health says why either way. Where the move aside was
+   * refused, the line not written says why it was.
    * Never throws: a failure, and a line not written, stand in the state's write health. Read-only, nothing is written.
    * @param {object} body record.js's lineBody, or what it takes
    * @returns {object|null} the line as written, or null when nothing was
@@ -1174,6 +1196,13 @@ export class PilotJournal {
       if (now && now.isFile() && now.size > writing.to) {
         try { cutTo(this.file, writing.to, { ino: writing.ino, written: writing.written }); } catch (cutErr) { left = cutErr; }
       }
+      if (left?.foreign) {
+        // Another writer's bytes after where the file ended: what is there is not this journal's own. It is set beside
+        // the lines this journal knows, as a look sets a file changed outside it — broken where they first differ.
+        try { this.outside(this.readCurrent()); } catch { this.fault(); }
+        this.state.noteWrite(this.what, new Error(`${err.message ?? err}; the part of the line written could not be cut off (${left.message ?? left}): it stays in the file, which was changed by something other than the tower — no line is written to it in this run, and the next start checks it again`));
+        return null;
+      }
       this.remark(line);
       this.state.noteWrite(this.what, left === null ? err
         : new Error(`${err.message ?? err}; the part of the line written could not be cut off (${left.message ?? left}): it stays in the file, taken as the tower's own, and the next line goes on a line of its own`));
@@ -1198,6 +1227,9 @@ export class PilotJournal {
       fs.renameSync(this.file, aside);
       // The file this journal moved aside is its own: how it is, and the chain it holds, for what reads it later.
       this.movedSeen.set(name, movedMark(aside, this.first, { digest: digestOf(aside) }));
+      // And the current file it left is gone: none at that name, no line of it known, until a line is written there.
+      this.mark = markOf(null, null);
+      this.cache = null;
       // A break in it is now in the file moved aside: its lines keep their place there, and the new file's are after it.
       if (this.broken?.n === CURRENT) this.broken = { n: this.first, index: this.broken.index };
     } catch (err) {

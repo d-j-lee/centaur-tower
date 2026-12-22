@@ -41,8 +41,9 @@ test('mail masking: a name with any character RFC 5322 lets a name hold — \' #
   assert.equal(masked('to=a!b*c~d%40corp.example'), `to=${EMAIL_MASK}`);
 });
 
-test('mail masking: a domain dotted with the fullwidth full stop (U+FF0E), the ideographic full stop (U+3002) or the halfwidth one (U+FF61) goes whole — as an IME writes it — where its last label after that dot is 2 to 63 Latin letters', () => {
-  for (const address of ['ｋｉｍ＠ｃｏｒｐ．ｃｏｍ', 'ｐａｒｋ＠ｃｏｒｐ．ＣＯＭ', 'kim＠corp．com', 'kim@corp．co．kr', 'kim@corp。com', 'kim@corp｡com', 'user@例え。jp', '홍길동＠회사。한국。kr', `kim@corp。${'a'.repeat(63)}`]) {
+test('mail masking: a domain dotted with the fullwidth full stop (U+FF0E), the ideographic full stop (U+3002) or the halfwidth one (U+FF61) goes whole — as an IME writes it — where its last label after that dot is 2 to 63 Latin letters, or punycode as after .', () => {
+  for (const address of ['ｋｉｍ＠ｃｏｒｐ．ｃｏｍ', 'ｐａｒｋ＠ｃｏｒｐ．ＣＯＭ', 'kim＠corp．com', 'kim@corp．co．kr', 'kim@corp。com', 'kim@corp｡com', 'user@例え。jp', '홍길동＠회사。한국。kr', `kim@corp。${'a'.repeat(63)}`,
+    'kim@corp。xn--3e0b707e', 'kim@corp．xn--3e0b707e', 'kim@corp｡XN--3E0B707E', '홍길동＠회사。xn--3e0b707e']) {
     assert.equal(masked(address), EMAIL_MASK, address);
     assert.equal(masked(`메일 ${address} 확인`), `메일 ${EMAIL_MASK} 확인`, address);
   }
@@ -227,6 +228,8 @@ test('mail masking: hostile input does not make it crawl — every new way to wr
     'an @ in Japanese prose, then the full stop, again and again': (n) => '田中＠営業部です。よろしく'.repeat(n / 13),
     'a long label of Latin letters after an ideographic full stop': (n) => `a@b。${'c'.repeat(n)}`,
     'ideographic full stops between labels of Latin letters': (n) => `a@${'bc。'.repeat(n / 3)}1`,
+    'punycode-like labels after an ideographic full stop': (n) => `a@b。${'xn--'.repeat(n / 4)}`,
+    'ideographic full stops between punycode labels, then no top-level domain': (n) => `a@${'xn--b。'.repeat(n / 7)}1`,
   };
   for (const [name, make] of Object.entries(shapes)) {
     const g = growth(make(80_000), make(20_000), masked);
