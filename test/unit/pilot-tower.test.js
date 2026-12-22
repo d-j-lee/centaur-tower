@@ -123,6 +123,35 @@ test('tower: a journal that could not be read names its real cause — in the co
   assert.deepEqual([folderAlarm.cause, folderAlarm.file, (await folder.health()).pilot.parts[0].brokenCause], ['folder', null, 'folder']);
 });
 
+test('tower: with pilot.enabled off at the start and turned on later, a journal that could not be read names its real cause, once — its account folder a file, or a folder where its current file goes: one console line, one alarm, health, and the page\'s banner and the cockpit\'s line in the words of that cause (D113)', async (t) => {
+  const { heardAlarm, alarmWords } = await pageAlarms();
+  const { alarmText } = await import('../../src/cli/cockpit/app.js');
+  const { t: words } = await import('../../web/js/i18n.js');
+  const asFile = ({ home, id }) => { const dir = new State(home).pilotDir(id); fs.mkdirSync(path.dirname(dir), { recursive: true }); fs.writeFileSync(dir, 'no folder'); };
+  for (const [cause, before, phrase] of [
+    ['folder', asFile, (id) => `could not be read (pilot/${id}/ in the state directory, the account's folder, could not be listed)`],
+    ['file', unreadableJournal, (id) => `could not be read (pilot/${id}/journal.jsonl in the state directory: not a file the tower can read, or larger than any it writes)`],
+  ]) {
+    const b = await tower(t, { before, heartbeatMs: 40 });
+    assert.equal((await b.health()).pilot.enabled, false);
+    fs.writeFileSync(path.join(b.home, 'config.json'), JSON.stringify(ON));
+    const part = (await b.health()).pilot.parts[0];
+    await soon(() => b.logged.some((l) => l.includes('decision journal')));
+    // A few beats more: whatever else would be told has been.
+    await new Promise((r) => setTimeout(r, 300));
+    const said = b.logged.filter((l) => l.includes('decision journal'));
+    assert.equal(said.length, 1, `${cause}: ${said.join('\n')}`);
+    assert.ok(said[0].includes(phrase(b.id)), said[0]);
+    const alarms = b.app.auth.alarms().filter((a) => a.what === 'journal_chain');
+    assert.deepEqual(alarms.map((a) => [a.line, a.why, a.cause ?? null]), [[0, 'unreadable', cause]], cause);
+    assert.deepEqual([part.brokenAt, part.brokenWhy, part.brokenCause, (await b.health()).pilot.parts[0].brokenCause], [0, 'unreadable', cause, cause]);
+    let banners = [];
+    for (const [i, a] of alarms.entries()) banners = heardAlarm(banners, a, T0 + i);
+    const meant = words(`auth.alarm.journal_unreadable_${cause}`, { partition: b.id });
+    assert.deepEqual([banners.map((a) => alarmWords(a, null)), alarmText(alarms.at(-1), null)], [[meant], meant], cause);
+  }
+});
+
 /** Waits for `ok`, up to ten seconds: long enough for a loaded machine, and it returns as soon as `ok` holds. */
 const soon = async (ok) => { for (let i = 0; i < 400 && !ok(); i += 1) await new Promise((r) => setTimeout(r, 25)); };
 
