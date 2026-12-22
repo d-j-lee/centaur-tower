@@ -4,7 +4,8 @@
 // ERR_NO_BUFFER_SPACE (docs/VERIFICATION.md, 흔들린 테스트; D71). Chromium keeps only the last --disable-features switch,
 // and Playwright sends its own, so the feature joins Playwright's list in one switch and Playwright's is left out.
 // The tests' console checks stay as they are: this turns a suspected cause off, it does not hide the error.
-// passOn(route) is how a route handler asks the tower for the answer it edits, without throwing once the tower is gone;
+// passOn(route) is how a route handler asks the tower for the answer it edits, without throwing once the tower is gone
+// and asking a read once more when the tower resets the connection it went out on;
 // bodyOf(res) reads that answer's body, without throwing once the page is gone.
 import { createRequire } from 'node:module';
 
@@ -55,6 +56,9 @@ export async function launchBrowser(options = {}, { platform = process.platform 
   return chromium.launch(launchOptions(options, { platform, defaults: platform === 'win32' ? await playwrightDefaults(chromium) : [] }));
 }
 
+/** The methods passOn asks once more after a reset: they read and change nothing. */
+const RETRIED = new Set(['GET', 'HEAD']);
+
 /**
  * The tower's answer to a routed request, or null when route.fetch() failed and the request has been let go (aborted).
  * A test's t.after hooks run in the order they were registered, so its tower stops before its page closes; a poll the
@@ -63,12 +67,19 @@ export async function launchBrowser(options = {}, { platform = process.platform 
  * that drops a connection or answers too late mid-test also gives null, and the page sees its request fail
  * (net::ERR_FAILED), which a test that asserts its page's problems reports. A 5xx is an answer, not a failure. A
  * handler that edits the tower's answer takes it from here and returns when it is null, and reads its body with bodyOf.
+ * One reset is asked again, for a GET or HEAD only (RETRIED): route.fetch() sends on a connection it keeps alive, and
+ * when the tower closes that connection for idling (Node's keep-alive timeout) just as the request goes out, the tower
+ * resets it (read ECONNRESET) without having read the request. Chromium asks such a request again on a new connection,
+ * so a page never sees it; route.fetch() does not unless asked (maxRetries, ECONNRESET only), and the page saw
+ * net::ERR_FAILED (docs/VERIFICATION.md, 흔들린 테스트). A write is not sent twice: its reset is let go like any failure.
  * @param {import('playwright').Route} route
  * @returns {Promise<import('playwright').APIResponse|null>}
  */
 export async function passOn(route) {
-  try { return await route.fetch(); } catch { await route.abort().catch(() => {}); return null; }
+  const again = RETRIED.has(route.request().method()) ? { maxRetries: 1 } : undefined;
+  try { return await route.fetch(again); } catch { await route.abort().catch(() => {}); return null; }
 }
+
 
 /**
  * The JSON body of an answer passOn() gave, or null once it cannot be read — and then the request is let go (aborted), as
