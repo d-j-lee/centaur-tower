@@ -10,7 +10,7 @@ import { wakeRefusal, wakeNotes } from '../../../web/js/ledger.js';
 import { LAUNCH_WORDS, REFUSAL_WORDS, launchWhy, reopenLink } from '../../../web/js/deeplink.js';
 import { accountLabel } from '../../../web/js/words.js';
 import { WHEN } from '../../store/desk.js';
-import { safe, paint } from '../term.js';
+import { safe, paint, cells } from '../term.js';
 
 /** The editors the cockpit opens, and the delivery time each starts with. */
 export const EDITORS = Object.freeze({
@@ -114,8 +114,27 @@ export const overlayEditor = (kind) => (kind === 'direction' ? null : Object.has
 const DIR_HEAD_CELLS = 40;
 /** Text made safe (D26) and cut to `max` cells at a unit's edge: a ⟨U+…⟩ mark that does not fit whole is left out. */
 const safeCut = (text, max) => paint([String(text ?? '')], { cols: max });
-/** A direction's text as one short line: its spaces and line breaks one space each, made safe, cut. */
-const dirHead = (text) => safeCut(String(text ?? '').replace(/\s+/g, ' ').trim(), DIR_HEAD_CELLS);
+/**
+ * A direction's text as one line: its spaces and line breaks one space each. Not a BOM, which JavaScript counts as a
+ * space: it stays, to be shown by its code point (D26).
+ */
+const oneLine = (text) => String(text ?? '').replace(/[^\S\uFEFF]+/g, ' ').replace(/^ | $/g, '');
+/** A direction's text as one short line: one line, made safe, cut. */
+const dirHead = (text) => safeCut(oneLine(text), DIR_HEAD_CELLS);
+/**
+ * Whether row B and a stale refusal's notice show a direction's whole text: its head is not cut — it is the whole
+ * line, made safe — and no wider than the head's cells. One only shown shows none of its text (dirNow); none at all
+ * has none to show. The cockpit writes a direction over a revision only when this holds, or when an editor of its scope
+ * was opened on that revision and filled with its whole text: no save goes over a text the person never had on screen,
+ * and a longer one is read whole, and written over, on the page (D112).
+ * @param {{rev:number, text:string, shown?:boolean}|null} seen
+ */
+export function headWhole(seen) {
+  if (!Number.isSafeInteger(seen?.rev) || seen.rev < 1) return true;
+  if (seen.shown === true) return false;
+  const head = dirHead(seen.text);
+  return head === paint([oneLine(seen.text)]) && cells(head) <= DIR_HEAD_CELLS;
+}
 /**
  * The direction an editor was made from, in words: "지금 v3: <head>", or that there is none yet. One only shown — read
  * from disk, confirmed by nobody — by its revision and that it is only shown, never its text: the cockpit does not show
@@ -128,15 +147,20 @@ function dirNow(seen) {
 
 /**
  * What a direction's save refused as stale says, once the directions are read again: that it changed elsewhere, who
- * wrote it, what it is now, and that a save writes over it. What it is now is said as row B says it (dirNow): one only
- * shown — the tower started again meanwhile and read it from disk — by its revision and that it is only shown, never
- * its head.
+ * wrote it, and what it is now, as row B says it (dirNow). Whose whole text row B shows (headWhole): its head, and that
+ * a save writes over it. One only shown — the tower started again meanwhile and read it from disk — by its revision
+ * and that it is only shown, never its head; one longer than the head, by its revision and that it is too long to show
+ * here: a save over either is refused here, and both say where to read it whole and write over it, the page (D112).
+ * The cockpit says the same when such a save is asked for, and when a draft typed over another revision is to be
+ * saved over one of these, changed elsewhere since.
  * @param {{rev:number, text:string, by:string|null, shown?:boolean}} seen the direction as read again
  */
 export function staleWords(seen) {
   const by = typeof seen?.by === 'string' && seen.by !== '' ? safeCut(seen.by, 20) : t('ck.dir.byUnknown');
-  if (seen?.shown === true) return t('ck.dir.staleShown', { by, rev: seen.rev ?? 0 });
-  return t('ck.dir.stale', { by, rev: seen?.rev ?? 0, head: dirHead(seen?.text) });
+  const rev = seen?.rev ?? 0;
+  if (seen?.shown === true) return t('ck.dir.staleShown', { by, rev });
+  if (!headWhole(seen)) return t('ck.dir.staleLong', { by, rev });
+  return t('ck.dir.stale', { by, rev, head: dirHead(seen?.text) });
 }
 
 /** The command that opens each editor. */

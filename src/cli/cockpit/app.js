@@ -42,7 +42,7 @@ import { findTower, parseTicket, claimTicket, readTicket } from './attach.js';
 import { footerRows, lineOf, fleetNamed, FOOTER_HINT_ROWS } from './footer.js';
 import { fitHints } from './hints.js';
 import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, editorWhen, whatOf, remember, refusalOf, pasteRefusal, stopRefusal, editorWakes, openRefusal, reopenOf, KNOWN_MAX,
-  nextScope, scopeWord, directionTarget, withDirection, overlayEditor, staleWords } from './commands.js';
+  nextScope, scopeWord, directionTarget, withDirection, overlayEditor, staleWords, headWhole } from './commands.js';
 import { openBrowser } from '../browser.js';
 import { readingOf, megabytes } from '../scope.js';
 import { overlayFor } from './overlays/index.js';
@@ -299,9 +299,12 @@ export async function runCockpit(opts = {}) {
   let filterOn = false;
   let hint = null;                // { text, until }
   let menu = null;                // 'copy' while the copy menu waits for its key
-  let editor = null;              // { kind, ed, when, sid, dk, opened, resolve? }; a direction's also { scope, partition, project, name, seen }
-  const drafts = new Map();       // `${kind}:${sid}`, a direction's `direction:${scope}:${sid}` → { text, when }
+  let editor = null;              // { kind, ed, when, sid, dk, opened, resolve? }; a direction's also { scope, partition, project, name, seen, openedOn }
+  const drafts = new Map();       // `${kind}:${sid}`, a direction's `direction:${scope}:${sid}` → { text, when }, a direction's also { openedOn }
   const directionsSaving = new Set();   // the drafts' keys of the directions whose save is on its way: no second save asked meanwhile
+  // A stale refusal's re-read whose whole text row B could not show (headWhole), by its scope (dirScope) → { rev, text }:
+  // no editor of that scope saves over that revision from here (D112).
+  const rereadUnshown = new Map();
   const history = new Map();      // kind → texts sent, oldest first
   let overlay = null;             // { id, win, ctx }: ctx is the one the window was made with (ctx.shown)
   let asked = null;               // a confirm an overlay asked for: { id, text, parts, resolve, by }: by is the asking window's ctx
@@ -727,12 +730,13 @@ export async function runCockpit(opts = {}) {
   /**
    * What a person typed in an editor stays as its key's draft; a blank one leaves none. What it holds as it opened
    * (`opened`) is no draft: a text it was filled with and nobody touched — a direction as it stood then — never comes
-   * back as the person's (D112). A draft it opened with stays, at the delivery time the editor ends on.
+   * back as the person's (D112). A draft it opened with stays, at the delivery time the editor ends on. A direction's
+   * draft keeps the revision its editor was opened on (`openedOn`, directionRefusal).
    */
   function keepDraft(e) {
     const text = e.ed.text();
     if (!text.trim()) drafts.delete(e.dk);
-    else if (text !== e.opened || drafts.get(e.dk)?.text === text) drafts.set(e.dk, { text, when: e.when });
+    else if (text !== e.opened || drafts.get(e.dk)?.text === text) drafts.set(e.dk, { text, when: e.when, ...(e.kind === 'direction' ? { openedOn: e.openedOn } : {}) });
   }
   function closeEditor({ keep = true, value = null } = {}) {
     const e = editor;
@@ -759,6 +763,23 @@ export async function runCockpit(opts = {}) {
   function targetOf(sid, scope) { return directionTarget(directionsSeen, sid, scope, { partition: rowById.get(sid)?.partition ?? null }); }
   /** The direction a direction's editor was made from, as a target reads it: what row B shows and a save names. */
   const seenOf = (target) => ({ rev: target.rev, text: target.text, by: target.by, shown: target.shown });
+  /** The scope a direction's editor writes: its account's whole direction, or one project's. */
+  const dirScope = (e) => `${e.partition}\n${e.scope}\n${e.project ?? ''}`;
+  /**
+   * Why a direction's editor may not save over the revision it names (`seen`), in the stale notice's words (staleWords),
+   * or null. The cockpit writes a direction over a revision only when the person had its whole text in front of them
+   * here: the editor, or the one its draft was typed in, was opened on that revision and filled with its text
+   * (`openedOn`) — or opened empty on one only shown, whose text the cockpit never shows, so that what is saved is the
+   * person's new text —, or row B holds the whole of it (headWhole). Not even then over one a stale refusal read again
+   * whose whole text row B could not show: no editor of that scope writes over it from here, not one opened on it after
+   * Tab, Esc or in another session. Refused, it is read whole, and written over, on the page; what was typed stays (D112).
+   */
+  function directionRefusal(e) {
+    if (e?.kind !== 'direction' || !e.seen) return null;
+    const same = (r) => !!r && r.rev === e.seen.rev && r.text === e.seen.text;
+    if (same(rereadUnshown.get(dirScope(e)))) return staleWords(e.seen);
+    return same(e.openedOn) || headWhole(e.seen) ? null : staleWords(e.seen);
+  }
   /** The north star editor of the session an editor was for, from its draft: what was typed stays as its own draft. */
   function toNorthStar(e) {
     keepDraft(e);
@@ -775,7 +796,8 @@ export async function runCockpit(opts = {}) {
    * disk, confirmed by nobody): that text leads only once a person confirms it with the whole of it on screen, on the
    * page, and a save from here is what the person typed (D112).
    * It keeps the direction it was made from (`seen`: revision, text, who wrote it, whether it is only shown), which row B
-   * shows and a save names. Nothing is sent.
+   * shows and a save names, and the revision it was opened on (`openedOn`): that one where it starts from it, else the
+   * one its draft's editor was opened on (directionRefusal). Nothing is sent.
    */
   function switchScope() {
     const e = editor;
@@ -787,10 +809,12 @@ export async function runCockpit(opts = {}) {
     if (scope === 'session') { toNorthStar(e); return; }
     keepDraft(e);
     const dk = `direction:${scope}:${e.sid}`;
-    const text = drafts.get(dk)?.text ?? (target.shown ? '' : target.text);
+    const draft = drafts.get(dk);
+    const text = draft?.text ?? (target.shown ? '' : target.text);
+    const onIt = !draft || (!target.shown && draft.text === target.text);
     const ed = createEditor({ prompt: promptOf('direction', null, { scope, name: target.name }), text, history: history.get('direction') ?? [], review: { name: 's', ctrl: true } });
     editor = { kind: 'direction', scope, partition: target.partition, project: target.project, name: target.name, seen: seenOf(target),
-      sid: e.sid, dk, when: null, ed, opened: ed.text(), resolve: e.resolve };
+      openedOn: onIt ? { rev: target.rev, text: target.text } : draft.openedOn ?? null, sid: e.sid, dk, when: null, ed, opened: ed.text(), resolve: e.resolve };
   }
   function sendEditor() {
     const e = editor;
@@ -809,8 +833,11 @@ export async function runCockpit(opts = {}) {
     else if (e.kind === 'memoAll') { p = port.act.memo('*', text); sent = t('ck.sent.memoAll'); }
     else if (e.kind === 'northStar') { p = port.act.pin(e.sid, text); sent = t('ck.sent.northStar', { label }); }
     else if (e.kind === 'direction') {
-      // No blank direction is ever sent: the keymap asks for no code for one, and none is sent here either.
+      // No blank direction is ever sent: the keymap asks for no code for one, and none is sent here either. Nor one over a
+      // revision whose whole text the person never had in front of them here (directionRefusal): no code, and none sent.
       if (!text.trim()) { setHint(t('key.hint.empty')); return; }
+      const refused = directionRefusal(e);
+      if (refused) { setHint(refused); return; }
       if (directionsSaving.has(e.dk)) { setHint(t('ck.dir.saving')); return; }
       directionsSaving.add(e.dk);
       p = port.act.direction({ partition: e.partition, scope: e.scope, ...(e.project ? { project: e.project } : {}), text, rev: e.seen.rev });
@@ -835,12 +862,15 @@ export async function runCockpit(opts = {}) {
       setHint(t('ck.failed', { why: refusalOf(err, String, rowById.get(e.sid) ?? null) }));
       // Changed elsewhere since it was read: the directions are read again, and what it is now — its revision, its text,
       // who wrote it — is what row B shows and the next save names, together; the notice says so. What was typed stays.
+      // One whose whole text row B cannot show is not written over from here (directionRefusal): the notice says so.
       if (e.kind === 'direction' && err?.code === 'stale') {
         readDirections(() => {
           const read = targetOf(e.sid, e.scope);
           if (!read) return;
           const was = e.seen;
           e.seen = seenOf(read);
+          if (headWhole(e.seen)) rereadUnshown.delete(dirScope(e));
+          else rereadUnshown.set(dirScope(e), { rev: e.seen.rev, text: e.seen.text });
           // A save asked for meanwhile named what was read before: its code goes, and the person asks again once row B
           // and the notice show what it would write over.
           if ((was.rev !== e.seen.rev || was.text !== e.seen.text) && keys.confirm?.id === 'edit.send') keys = { ...keys, confirm: null };
@@ -1128,6 +1158,9 @@ export async function runCockpit(opts = {}) {
         if (out.id === 'edit.send' && editor) editor.wake = editorWakes(editor, rowById.get(editor.sid) ?? null);
         // A direction whose save is on its way is not asked to be saved again until the tower answers it.
         if (out.id === 'edit.send' && editor?.kind === 'direction' && directionsSaving.has(editor.dk)) return refuse(t('ck.dir.saving'));
+        // Nor one over a revision whose whole text the person never had in front of them here: refused here, before any code.
+        const unshown = out.id === 'edit.send' ? directionRefusal(editor) : null;
+        if (unshown) return refuse(unshown);
         if (MINTS.has(out.id) && !can().tickets) return refuse(t('ck.cant.tickets'));
         if ((out.id === 'seen' || out.id === 'page' || out.id === 'session.stop') && !focus) return refuse(t('ck.noFocus'));
         // X where no stop can reach (D85): why, in the page's words, and no confirm line.

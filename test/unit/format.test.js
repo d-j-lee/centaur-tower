@@ -7,6 +7,7 @@
 // stubbed; a mark is what the stubbed html`` gives back, the values put into it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { safe, steady, strip } from '../../src/cli/term.js';
 
 const noop = () => {};
 globalThis.window ??= {
@@ -94,4 +95,40 @@ test('the marks of the other hidden characters are as they were, and a line brea
   assert.deepEqual(hiddenIn('a\r\nb\nc'), []);
   assert.equal(legibleText('a\u202Eb\nc'), 'a⟨U+202E⟩b\nc');
   assert.deepEqual(drawn('😀 𠀀 \u200D'), { text: '😀 𠀀 \u200D', marks: [] }, 'other characters past U+FFFF, and the joiner, are drawn');
+});
+
+// The terminal draws text through src/cli/term.js safe() — and steady() in its footer, strip() in a window title —, and
+// marks what the page marks: every character, from U+0000 to U+10FFFF, that HIDDEN marks, safe() marks too, under the
+// same tag rule (the three RGI subdivision flags drawn as they are). The two sets differ in one way only, and must: the
+// terminal also marks the rest of C0 and C1 (U+0000–001F but the tab, U+007F–009F). A terminal runs those as keys and
+// escape sequences — an ESC that starts one, a backspace that moves back over what was drawn — so none may reach it as
+// itself (D26); the page puts them into the text of the document, which runs nothing, and splits its lines at a line feed
+// first. The tab is a mark in neither: the page draws it as it is, the terminal as a space.
+test('the page and the terminal mark the same characters but for the C0 and C1 controls only a terminal runs, and both draw the three RGI flags as they are', () => {
+  let text = '';
+  for (let c = 0; c <= 0x10ffff; c += 1) if (c < 0xd800 || c > 0xdfff) text += String.fromCodePoint(c);
+  const page = new Set(hiddenIn(text).map((u) => Number.parseInt(u.slice(2), 16)));
+  const terminal = new Set([...safe(text).matchAll(/⟨U\+([0-9A-F]{4,6})⟩/g)].map((m) => Number.parseInt(m[1], 16)));
+  const hex = (list) => list.map((c) => cp(String.fromCodePoint(c)));
+  assert.deepEqual(hex([...page].filter((c) => !terminal.has(c))), [], 'what the page marks and the terminal does not');
+  const controls = [];
+  for (let c = 0; c <= 0x9f; c += 1) if ((c < 0x20 && c !== 0x09) || c >= 0x7f) controls.push(c);
+  assert.deepEqual(hex([...terminal].filter((c) => !page.has(c)).sort((a, b) => a - b)), hex(controls.filter((c) => !page.has(c))), 'what the terminal marks beyond the page');
+  for (const c of [0x200b, 0x2060, 0xfeff, 0x202e, 0xe0049]) assert.ok(page.has(c) && terminal.has(c), cp(String.fromCodePoint(c)));
+  // Every terminal surface: the footer's steady text shows the same mark; a window title leaves the character out.
+  for (const c of terminal) {
+    const ch = String.fromCodePoint(c);
+    assert.equal(steady(ch), `⟨${cp(ch)}⟩`, `steady ${cp(ch)}`);
+    assert.equal(strip(ch), '', `strip ${cp(ch)}`);
+  }
+  // The tag rule, the same on both: the three flags as they are, every other run of tags marked tag by tag.
+  for (const code of ['gbeng', 'gbsct', 'gbwls']) {
+    assert.deepEqual(hiddenIn(flag(code)), [], code);
+    assert.equal(safe(flag(code)), flag(code), code);
+  }
+  for (const code of ['usca', 'gbnir', 'abcdefg']) {
+    const marks = [...safe(flag(code)).matchAll(/⟨(U\+[0-9A-F]{4,6})⟩/g)].map((m) => m[1]);
+    assert.deepEqual(marks, [...tags(code), CANCEL].map(cp), code);
+    assert.deepEqual(hiddenIn(flag(code)), [...new Set(marks)], code);
+  }
 });

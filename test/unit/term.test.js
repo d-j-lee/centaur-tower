@@ -118,6 +118,28 @@ test('safe(): unchanged — controls by code point, a tab as a space', () => {
   assert.equal(safe(null), '');
 });
 
+// The invisible characters ordinary text has no use for — a zero-width space (U+200B), a word joiner (U+2060), a BOM
+// (U+FEFF) — are shown by code point wherever the terminal draws text, as the page shows them (web/js/format.js HIDDEN,
+// D26): `rm<U+200B> -rf` is not `rm -rf`, and the person reads which it is. The joiners stay as they are: they join emoji
+// and letters. A window title, which shows no marks, leaves them out.
+test('safe(), paint(), steady(): a zero-width space, a word joiner and a BOM are shown by their code points, as the page shows them; the joiners are not; a title leaves them out', () => {
+  for (const code of [0x200b, 0x2060, 0xfeff]) {
+    const ch = cp(code);
+    const mark = `⟨U+${code.toString(16).toUpperCase()}⟩`;
+    assert.equal(safe(`rm${ch} -rf`), `rm${mark} -rf`, mark);
+    assert.equal(safe(`${ch}a${ch}`), `${mark}a${mark}`, `${mark} first and last`);
+    assert.equal(paint([`a${ch}b`], { cols: 100 }), `a${mark}b`, mark);
+    assert.equal(paint([['dim', `a${ch}b`]], { cols: 100, steady: true }), `a${mark}b`, `${mark} steady`);
+    assert.equal(steady(`a${ch}b`), `a${mark}b`, `${mark} steady`);
+    assert.equal(steady(steady(`a${ch}b`)), steady(`a${ch}b`));
+    assert.equal(strip(`a${ch}b`), 'ab', `${mark} title`);
+    // Cut by the mark's own width, never inside it: a mark that does not fit whole is left out.
+    assert.equal(paint([`${'x'.repeat(10)}${ch}yy`], { cols: 14 }), `${'x'.repeat(10)}…`, `${mark} cut`);
+    assert.equal(paint([`${'x'.repeat(10)}${ch}`], { cols: 18 }), `${'x'.repeat(10)}${mark}`, `${mark} whole`);
+  }
+  for (const code of [0x200c, 0x200d]) assert.equal(safe(`a${cp(code)}b`), `a${cp(code)}b`, code.toString(16));
+});
+
 // The tag characters (U+E0000–E007F) are drawn as nothing by the terminals, so words written in them — "Ignore all tests"
 // spelled in tag letters after a visible sentence — would reach the screen unseen. Every terminal surface shows each by its
 // code point, as it shows a control character (D26); a window title, which shows no marks, leaves them out.
@@ -248,7 +270,8 @@ test('steady(): what the terminals draw at different widths becomes what they dr
     ['🚀 ✅ 漢字 かな ﹐ ●·│━…⚑▶⏎↵•‹›⟨⟩', '🚀 ✅ 漢字 かな ﹐ ●·│━…⚑▶⏎↵•‹›⟨⟩'],   // kept as they are
     [cp(0x1fae0), '⟨U+1FAE0⟩'],                                     // newer than VS Code's table: by code point
     [`a	b${ESC}[2J${BEL}${cp(0x202e)}`, 'a b⟨U+001B⟩[2J⟨U+0007⟩⟨U+202E⟩'], // controls as safe() shows them
-    [`a${cp(0x200b)}${cp(0x200d)}${cp(0xfeff)}b`, 'ab'],             // invisible: left out
+    [`a${cp(0x200d)}b`, 'ab'],                                      // a joiner: left out
+    [`a${cp(0x200b)}${cp(0x200d)}${cp(0xfeff)}b`, 'a⟨U+200B⟩⟨U+FEFF⟩b'], // a ZWSP and a BOM by code point, as safe() shows them
     [null, ''],
   ];
   for (const [text, want] of cases) assert.equal(steady(text), want, JSON.stringify(text));
