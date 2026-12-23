@@ -7,11 +7,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fake, tmpDir } from '../helpers.js';
+import { fake, load, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
+import { evidenceFor } from '../../src/core/evidence.js';
 import { MASK } from '../../src/core/redact.js';
 import { routes } from '../../src/server/routes/jobs.js';
 
@@ -426,6 +427,7 @@ test('a file on a network share the session does not stand on is listed, and nei
 
 test('a file on the share a session stands on is looked up on the disk as before: its own folder, a worktree, a subagent\'s folder, the case folded', async (t) => {
   const { placeFiles, readTouched } = await import('../../src/store/workspace.js');
+  const { routes: wsRoutes } = await import('../../src/server/routes/workspace.js');
   const asked = watchShares(t);
   const moved = fake({ cwd: 'C:\\work\\app' }).prompt('go').tool('Edit', editOn('C:\\work\\app\\a.md'));
   moved.cwd = '\\\\srv9\\share\\app\\.claude\\worktrees\\w';
@@ -439,11 +441,17 @@ test('a file on the share a session stands on is looked up on the disk as before
     'where a subagent stood': onShare('C:\\work\\app', (f) => byAgent(f, (a) => { a.cwd = '\\\\srv9\\share\\app'; a.tool('Edit', editOn(NOTES)); })),
   };
   const index = await indexOf(Object.values(here), Math.max(...Object.values(here).map((f) => f.clock)));
+  const ctx = { ...ctxFor(), index, state: { home: '/nonexistent-state' }, requireSession: (id) => id };
+  const file = wsRoutes().find((r) => r.name === 'workspace.file');
   for (const [name, f] of Object.entries(here)) {
     asked.length = 0;
     const got = await readTouched(await placeFiles(await index.detail(f.id), () => null), NOTES, { env: WIN_ENV, stood: index.stoodIn(f.id) });
     assert.deepEqual([got.kind, got.why], ['refused', 'missing'], `${name}: the disk was asked, and has no such file here`);
     assert.ok(asked.length > 0, name);
+    asked.length = 0;
+    // The route, as the page calls it, by this system's own rules: it too is told of every directory the session and its subagents stood in.
+    await assert.rejects(file.run(ctx, { params: { id: f.id }, query: new URLSearchParams({ touched: NOTES }), headers: {} }), (err) => err.status === 404 && err.said.why === 'missing', `${name}: the route`);
+    assert.ok(asked.length > 0, `${name}: the route`);
     asked.length = 0;
     await index.fileEdits(f.id, NOTES, WIN_ENV);
     assert.deepEqual(asked, [`realpath ${NOTES}`], `${name}: the edits look for a link on the way`);
@@ -489,6 +497,9 @@ test('one file of the project is one row, and neither scratch nor outside: a "..
   const PROJECTS = [
     ['\\\\srv9\\share\\proj', '\\\\srv9\\share\\proj\\a.js', ['\\\\srv9\\share\\proj\\src\\..\\a.js', '//srv9/share/proj/src/../a.js', '\\\\srv9\\share\\proj\\\\a.js', '\\\\srv9\\share\\\\proj\\a.js'], WIN_ENV],
     ['C:\\Users\\me\\app', 'C:\\Users\\me\\app\\src\\b.js', ['C:\\Users\\me\\app\\\\src\\b.js', 'C:\\Users\\me\\\\app\\src\\b.js', 'C:\\Users\\me\\app\\lib\\..\\src\\b.js', '\\\\?\\C:\\Users\\me\\app\\src\\b.js'], WIN_ENV],
+    // The directory as a device path, and a share in another case: the file is the session's own, a project that lives in ~/.claude too.
+    ['\\\\?\\C:\\Users\\me\\.claude\\skills\\x', 'C:\\Users\\me\\.claude\\skills\\x\\a.js', ['C:/Users/me/.claude/skills/x/a.js', '\\\\?\\C:\\Users\\me\\.claude\\skills\\x\\a.js'], WIN_ENV],
+    ['\\\\Srv9\\Share\\proj', '\\\\srv9\\share\\proj\\a.js', ['//srv9/share/proj/a.js', '\\\\?\\UNC\\srv9\\share\\proj\\a.js'], WIN_ENV],
     ['/work/app', '/work/app/src/b.js', ['/work/app//src/b.js', '/work//app/src/b.js', '/work/app/lib/../src/b.js', '//work/app/lib/../src/b.js'], ENV()],
   ];
   for (const [cwd, file, spelled, env] of PROJECTS) {
@@ -504,6 +515,32 @@ test('one file of the project is one row, and neither scratch nor outside: a "..
   // A project that lives in a scratch folder of a share: a file reached by ".." is the project's still.
   assert.deepEqual(await rowsAndCalls(onShare('\\\\srv9\\share\\.claude\\skills\\x', (f) => f.tool('Edit', editOn('\\\\srv9\\share\\.claude\\skills\\x\\lib\\..\\a.md'))), WIN_ENV),
     { rows: ['\\\\srv9\\share\\.claude\\skills\\x\\a.md · 1 · 1'], count: 1 });
+});
+
+test('an edit makes a check before it old wherever its file is the project\'s: the directory the session stands in is read as the path is, and only a drive or a share folds the case', () => {
+  const skill = 'C:\\Users\\u\\.claude\\skills\\x';
+  for (const [cwd, written, kept] of [
+    [skill, `${skill}\\a.js`, 'C:/Users/u/.claude/skills/x/a.js'],
+    [`\\\\?\\${skill}`, `${skill}\\a.js`, 'C:/Users/u/.claude/skills/x/a.js'],
+    [`\\\\?\\${skill}`, `\\\\?\\${skill}\\a.js`, 'C:/Users/u/.claude/skills/x/a.js'],
+    [`${skill}\\lib\\..`, `${skill}\\a.js`, 'C:/Users/u/.claude/skills/x/a.js'],
+    ['\\\\Srv9\\Share\\.claude\\skills\\x', '\\\\srv9\\share\\.claude\\skills\\x\\a.js', '//srv9/share/.claude/skills/x/a.js'],
+    ['/home/u/.claude/skills/x', '/home/u/.claude/skills/x/a.js', '/home/u/.claude/skills/x/a.js'],
+    ['/home/u/.claude/skills/x', '/home/u/.claude/skills/X/a.js', null],          // another folder there: a scratch file
+    [skill, 'C:\\Users\\u\\.claude\\skills\\y\\a.js', null],
+    ['/work/app', '//tmp/x.md', null],                                           // "/tmp/x.md" from a POSIX directory
+    ['/work/app', 'src/a.js', 'src/a.js'],                                       // placed by the directory of the change's line, not here
+    ['C:\\work\\app', 'src\\a.js', 'src/a.js'],
+  ]) {
+    const s = load(fake({ cwd }).prompt('go').tool('Edit', editOn('first.js')).tool('Bash', { command: 'npm test' }, { text: '1 passing' }).tool('Edit', editOn(written)));
+    assert.deepEqual([s.changes.slice(1).map((c) => c.p), evidenceFor(s).state], kept === null ? [[], 'verified'] : [[kept], 'stale'], `${written} from ${cwd}`);
+  }
+  // Both the directory it started in and the one it is in now are its own.
+  for (const [from, to] of [[`\\\\?\\${skill}`, 'C:\\work\\app'], ['C:\\work\\app', `\\\\?\\${skill}`]]) {
+    const f = fake({ cwd: from }).prompt('go');
+    f.cwd = to;
+    assert.equal(load(f.tool('Edit', editOn(`${skill}\\a.js`))).changes.length, 1, `from ${from} to ${to}`);
+  }
 });
 
 test('every Claude configuration directory the tower reads with --root is refused as secret_dir by the edits and by the workspace reader, as ~/.claude is', async () => {

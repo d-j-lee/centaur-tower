@@ -168,8 +168,9 @@ const foldedKey = (abs, win) => (win || WINDOWS_FORM.test(abs) ? abs.toLowerCase
  * A path that begins with "~" is in a home directory the text does not place: never joined, it is spelled and told apart
  * as the count of files does it (wholePath, fileKeyOf). With `cut` it is one of a folder of that name in `cwd`, as the
  * session model cuts such a path short (relPath).
- * `far`: it was spelled as a network or device path (isNetworkPath(), before canonicalPath() made "//h/s" "/h/s" or
- * "\\?\UNC\h\s" "\\h\s"), or begins with "~": such a path is matched as text only, never handed to the disk.
+ * `far`: it was spelled as a network or device path (isNetworkPath(), of the path before spelledPath() resolved it: "//h/s"
+ * under a POSIX directory is "/h/s" after that), or begins with "~": such a path is matched as text only, never handed to
+ * the disk.
  * @returns {{abs:string, key:string, far:boolean}|null}
  */
 function fileKey(p, cwd, win, cut = false) {

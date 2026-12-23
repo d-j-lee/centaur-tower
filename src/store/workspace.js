@@ -24,7 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { redact, MASK } from '../core/redact.js';
 import { isScratchPath, isWithin, relPath } from '../core/text.js';
-import { fileKeyOf, spelledPath } from '../core/evidence.js';
+import { fileKeyOf, spelledPath, wholePath } from '../core/evidence.js';
 import { LIMITS, canonicalPath, cleanOutput, fileKindOf, imageTypeOf, inClaudeDir, isHeavy, isNetworkPath, maskKeyTail, maskKindOf, maskValues, mayAskDisk, placeRefusal, policyWhy, resolveIn, rootKind, windowsRefusal } from '../core/pathpolicy.js';
 import { centaurHome, claudeRoot } from './paths.js';
 
@@ -500,7 +500,7 @@ export async function placeFiles(detail, cwdAt) {
  * @returns {{path:string, edits:number, writes:number, scratch:boolean, outside:boolean, byAgents?:true}[]}
  */
 export function touched(detail, env, limit = LIMITS.touched) {
-  const projects = rootsOf(detail, env).filter((r) => r.kind === 'project').map((r) => r.path);
+  const projects = rootsOf(detail, env).filter((r) => r.kind === 'project').map((r) => wholePath(r.path));
   const keyOf = (abs) => fileKeyOf(abs, detail?.cwd);
   const rows = new Map();
   const add = (written, f, { scratch = null, byAgents = false } = {}) => {

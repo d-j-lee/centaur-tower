@@ -123,16 +123,20 @@ export function headline(text, max = 96) {
 export const MOUNTED = /^\/(?:cygdrive\/|mnt\/)?([a-zA-Z])\//;
 export const MOUNTED_DRIVE = /^\/(?:cygdrive\/|mnt\/)?([a-zA-Z])(?=\/|$)/;
 
-/** Normalises separators and makes `p` relative to `cwd` when it lives underneath it. */
+/**
+ * Normalises separators and makes `p` relative to `cwd` when it lives underneath it. On a drive and on a network share the
+ * case of a letter tells no two folders apart; on a POSIX path it does.
+ */
 export function relPath(p, cwd) {
   const norm = (x) => asText(x).replace(/\\/g, '/');
   const full = norm(p);
   const base = norm(cwd).replace(/\/+$/, '');
   if (!base) return full;
-  const windows = /^[a-zA-Z]:(\/|$)/.test(base);
-  const seen = windows ? full.replace(MOUNTED, '$1:/') : full;
-  const a = windows ? seen.toLowerCase() : seen;
-  const b = windows ? base.toLowerCase() : base;
+  const drive = /^[a-zA-Z]:(\/|$)/.test(base);
+  const seen = drive ? full.replace(MOUNTED, '$1:/') : full;
+  const folds = drive || base.startsWith('//');
+  const a = folds ? seen.toLowerCase() : seen;
+  const b = folds ? base.toLowerCase() : base;
   // Outside the cwd the path comes back as it was written: callers tell "outside" by that.
   if (!a.startsWith(`${b}/`)) return full;
   let at = base.length + 1;

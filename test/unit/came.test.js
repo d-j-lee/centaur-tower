@@ -168,26 +168,28 @@ test('a call with no result is open while a live process waits for it, and unkno
 });
 
 test('ten old requests read the record once between them, and after a new line only that line', async () => {
-  const f = fake().prompt('강제로 올려줘');
-  const calls = [];
-  for (let i = 0; i < 10; i += 1) { f.tick(60_000).tool('Bash', { command: `${PUSH}${i}` }, { ms: 5000, text: 'ok' }); calls.push([f.openedLast, f.clock - 5300 - T0 + 100]); }
-  for (let i = 0; i < 300; i += 1) f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
-  const { index, decided, file } = await towerOf(f);
-  // Every third without an id: found by its text. The last of all names a call the record does not hold.
-  calls.forEach(([toolUseId, at], i) => decided(at, 'allow', { command: `${PUSH}${i}`, toolUseId: i === 9 ? 'toolu_none' : i % 3 === 2 ? null : toolUseId }));
-  const s = index.entries.get(f.id).session;
-  let reads = 0;
-  s.events = new Proxy(s.events, { get(target, key) { if (typeof key === 'string' && /^\d+$/.test(key)) reads += 1; return Reflect.get(target, key); } });
-  const came = () => index.approvalsDecided(f.id).map((a) => [a.came.what, a.came.basis]);
-  const all = calls.map((_, i) => (i === 9 ? ['unseen', null] : ['ended', i % 3 === 2 ? 'inferred' : 'observed']));
-  assert.deepEqual(came(), all);
-  assert.ok(reads > 300 && reads <= s.events.length, `${reads} reads of ${s.events.length} events`);
-  reads = 0;
-  fs.appendFileSync(file, f.tool('Read', { file_path: '/work/shop-api/b.js' }, { text: 'x' }).records.slice(-2).map((r) => `${JSON.stringify(r)}\n`).join(''));
-  await index.scan();
-  const had = reads;
-  assert.deepEqual(came(), all);
-  assert.equal(reads - had, 1, 'the one event the new lines added');
+  for (const [cwd, inside] of [['/work/shop-api', (name) => `/work/shop-api/${name}`], ['C:\\work\\shop-api', (name) => `C:\\work\\shop-api\\${name}`]]) {
+    const f = fake({ cwd }).prompt('강제로 올려줘');
+    const calls = [];
+    for (let i = 0; i < 10; i += 1) { f.tick(60_000).tool('Bash', { command: `${PUSH}${i}` }, { ms: 5000, text: 'ok' }); calls.push([f.openedLast, f.clock - 5300 - T0 + 100]); }
+    for (let i = 0; i < 300; i += 1) f.tool('Read', { file_path: inside('a.js') }, { text: 'x' });
+    const { index, decided, file } = await towerOf(f);
+    // Every third without an id: found by its text. The last of all names a call the record does not hold.
+    calls.forEach(([toolUseId, at], i) => decided(at, 'allow', { command: `${PUSH}${i}`, toolUseId: i === 9 ? 'toolu_none' : i % 3 === 2 ? null : toolUseId }));
+    const s = index.entries.get(f.id).session;
+    let reads = 0;
+    s.events = new Proxy(s.events, { get(target, key) { if (typeof key === 'string' && /^\d+$/.test(key)) reads += 1; return Reflect.get(target, key); } });
+    const came = () => index.approvalsDecided(f.id).map((a) => [a.came.what, a.came.basis]);
+    const all = calls.map((_, i) => (i === 9 ? ['unseen', null] : ['ended', i % 3 === 2 ? 'inferred' : 'observed']));
+    assert.deepEqual(came(), all, cwd);
+    assert.ok(reads > 300 && reads <= s.events.length, `${cwd}: ${reads} reads of ${s.events.length} events`);
+    reads = 0;
+    fs.appendFileSync(file, f.tool('Read', { file_path: inside('b.js') }, { text: 'x' }).records.slice(-2).map((r) => `${JSON.stringify(r)}\n`).join(''));
+    await index.scan();
+    const had = reads;
+    assert.deepEqual(came(), all, cwd);
+    assert.equal(reads - had, 1, `${cwd}: the one event the new lines added`);
+  }
 });
 
 test('a subagent\'s call is looked for in the subagent\'s own record, and one with no record is said to have none', async () => {
