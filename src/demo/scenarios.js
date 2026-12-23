@@ -1,4 +1,4 @@
-// A believable fleet for `centaur demo`: ten sessions across seven projects (one also in a worktree), one in every state the
+// A believable fleet for `centaur demo`: ten sessions across eight projects (one also in a worktree), one in every state the
 // tower distinguishes. All content is invented.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -291,28 +291,29 @@ export function buildDemo(now = Date.now(), opts = {}) {
   sessions.push(s6);
 
   // 7 ── working: a long session that has been compacted and is running out of context ─────────
-  const s7 = S(7, shop, { branch: 'chore/ts-migration', name: 'ts-migration', context: 61_000 })
+  const orders = '/work/order-service';
+  const s7 = S(7, orders, { branch: 'chore/ts-migration', name: 'ts-migration', context: 61_000 })
     .prompt('주문 서비스 전체를 TypeScript로 옮겨줘. 한 번에 하나의 모듈씩, 매번 테스트를 통과시키면서.')
     .say('모듈 의존 순서를 정하고 잎 모듈부터 옮깁니다.');
   for (const [i, mod] of ['money', 'address', 'inventory', 'pricing', 'cart'].entries()) {
     s7.tick(6 * MIN).say(`${mod} 모듈을 옮깁니다.`)
-      .tool('Read', { file_path: `${shop}/src/orders/${mod}.js` }, { text: '…' })
-      .tool('Write', { file_path: `${shop}/src/orders/${mod}.ts`, content: 'export {};\n'.repeat(30 + i * 12) })
+      .tool('Read', { file_path: `${orders}/src/orders/${mod}.js` }, { text: '…' })
+      .tool('Write', { file_path: `${orders}/src/orders/${mod}.ts`, content: 'export {};\n'.repeat(30 + i * 12) })
       .tool('Bash', { command: 'npx tsc --noEmit' }, i === 3 ? { error: 'Exit code 2\nsrc/orders/pricing.ts(41,7): error TS2322', ms: 16_000 } : { text: '', ms: 15_000 });
-    if (i === 3) s7.tool('Edit', { file_path: `${shop}/src/orders/pricing.ts`, old_string: 'rate: any', new_string: 'rate: Decimal' }).tool('Bash', { command: 'npx tsc --noEmit' }, { text: '', ms: 15_000 });
+    if (i === 3) s7.tool('Edit', { file_path: `${orders}/src/orders/pricing.ts`, old_string: 'rate: any', new_string: 'rate: Decimal' }).tool('Bash', { command: 'npx tsc --noEmit' }, { text: '', ms: 15_000 });
     s7.tool('Bash', { command: 'npm test -- orders' }, { text: `${60 + i * 9} passing`, ms: 40_000 });
     s7.context += 21_000;
   }
   s7.end('잎 모듈 5개를 옮겼고 테스트는 모두 통과합니다. 다음은 checkout과 fulfillment입니다.')
     .tick(14 * MIN).prompt('좋아. 계속 진행해. checkout은 결제 팀 코드와 맞닿아 있으니 공개 타입은 바꾸지 마.')
     .say('checkout 모듈을 옮깁니다. 공개 타입은 그대로 둡니다.')
-    .tool('Read', { file_path: `${shop}/src/orders/checkout.js` }, { text: '…' })
-    .tool('Write', { file_path: `${shop}/src/orders/checkout.ts`, content: 'export {};\n'.repeat(140) })
+    .tool('Read', { file_path: `${orders}/src/orders/checkout.js` }, { text: '…' })
+    .tool('Write', { file_path: `${orders}/src/orders/checkout.ts`, content: 'export {};\n'.repeat(140) })
     .compact({ preTokens: 182_000 });
   s7.context = 148_000;
   s7.say('fulfillment 모듈을 옮깁니다.')
-    .tool('Read', { file_path: `${shop}/src/orders/fulfillment.js` }, { text: '…' })
-    .tool('Write', { file_path: `${shop}/src/orders/fulfillment.ts`, content: 'export {};\n'.repeat(90) })
+    .tool('Read', { file_path: `${orders}/src/orders/fulfillment.js` }, { text: '…' })
+    .tool('Write', { file_path: `${orders}/src/orders/fulfillment.ts`, content: 'export {};\n'.repeat(90) })
     .tool('Bash', { command: 'npx tsc --noEmit' }, { text: '', ms: 17_000 });
   s7.context = 171_000;
   s7.say('마지막으로 통합 테스트를 돌립니다.').pending('Bash', { command: 'npm test' })

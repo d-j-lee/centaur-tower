@@ -386,7 +386,7 @@ watch, 관제 터미널, 상태 줄, `centaur glance`의 색은 같은 뜻이고
 5 ci-flake    │ 10:55   ⧉ 워크플로 시작 · ci-failure-triage  단계 1 · 에이전트 2 (추정)
 5 ci-flake    │ 10:57   ⧗ 지시 대기 (지금) — 같은 테스트를 반복하지 말고 docker compose의 healthcheck 설정부터 확인해…
 5 ci-flake    │ 10:56 ⚠ 같은 실패 3회 — npm test
-6 ts-migrati… │ ━━ ts-migration  shop-api · chore/ts-migration · 작업 중
+6 ts-migrati… │ ━━ ts-migration  order-service · chore/ts-migration · 작업 중
 6 ts-migrati… │    북극성  주문 서비스를 TypeScript로 이전한다.
 6 ts-migrati… │ 10:56 ▍나  좋아. 계속 진행해. checkout은 결제 팀 코드와 맞닿아 있으니 공개 타입은 바꾸지 마.
 6 ts-migrati… │ 10:56 ⚠ 컨텍스트 87%
