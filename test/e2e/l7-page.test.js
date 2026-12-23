@@ -212,8 +212,19 @@ test('two accounts: the head names the stopped one, is as high as with one accou
     const kept = band.querySelector('.band-kept');
     const b = band.getBoundingClientRect();
     const names = [...kept.querySelectorAll('.is-name')];
+    // Every character that can be read: a space at the end of a line hangs past the box, and nothing of it is missed.
     const inSight = (el) => {
-      const rects = [...el.getClientRects()].filter((r) => r.width > 0);
+      const rects = [];
+      const texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let text = texts.nextNode(); text; text = texts.nextNode()) {
+        for (let i = 0; i < text.length; i += 1) {
+          if (/\s/.test(text.data[i])) continue;
+          const one = document.createRange();
+          one.setStart(text, i);
+          one.setEnd(text, i + 1);
+          rects.push(...[...one.getClientRects()].filter((r) => r.width > 0));
+        }
+      }
       return rects.length > 0 && rects.every((r) => r.left >= Math.max(b.left, 0) - 0.5 && r.right <= Math.min(b.right, innerWidth) + 0.5 && r.top >= b.top - 1 && r.bottom <= b.bottom + 1);
     };
     const cut = [...kept.children].filter((el) => !names.includes(el) && !inSight(el)).map((el) => el.textContent);
