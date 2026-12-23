@@ -1,7 +1,8 @@
 // What the page reads of a long session without the whole of it (D38): a row per turn, the decisions the human and the
 // session made, and a lite detail that carries those instead of every step and every command. The whole of a turn is
 // one request away (turnOf). Pure: the story, the commands and the desk's records come in, plain data goes out.
-import { EDIT_TOOLS, askKind } from './tools.js';
+import { EDIT_TOOLS, askKind, prToolOutcome } from './tools.js';
+import { prRef, repoOf } from './refs.js';
 import { asText, clip, firstLine } from './text.js';
 import { agentCounts, jobsOf } from './jobs.js';
 import { counts, evidenceFor } from './evidence.js';
@@ -251,18 +252,12 @@ const isAnswer = (a) => isObj(a) && Object.hasOwn(ANSWER_DECISIONS, a.kind);
 // ── what left the machine ────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * A pull request an MCP tool opened or merged, once its result came and was not an error: the GitHub server's tools, as
- * its tool list names them (`create_pull_request`, `merge_pull_request`). Whether Claude Code links a PR opened this way
- * (`prs`) is not known, so an opened one counts as a create command does: only where the session has no links at all.
+ * What an MCP tool's call did to a pull request, once its result came and was not an error: 'opened' or 'merged'
+ * (prToolOutcome), or null. Whether Claude Code links a PR opened this way (`prs`) is not known, so an opened one counts
+ * as a create command does: only where the session has no links at all.
  * @returns {'opened'|'merged'|null}
  */
-const PR_TOOLS = [[/__create_pull_request$/, 'opened'], [/__merge_pull_request$/, 'merged']];
-function prByTool(x) {
-  if (!isObj(x) || x.done !== true || x.err) return null;
-  const name = asText(x.name);
-  for (const [tool, outcome] of PR_TOOLS) if (tool.test(name)) return outcome;
-  return null;
-}
+const prByTool = (x) => (isObj(x) && x.done === true && !x.err ? prToolOutcome(asText(x.name)) : null);
 /** A command that ran and did not fail: what it sent left the machine. */
 const sent = (c) => isObj(c) && c.ok === true && c.denied !== true;
 const HTTPS = /^https:\/\/\S+$/;
@@ -271,17 +266,17 @@ const NONE_SENT = Object.freeze([]);
  * What a command sent off the machine — pushes, pull requests created or merged — as the command reader said it when the
  * session model took the command in (src/core/session.js, from analyzeCommand's `outbound` over the command as typed and
  * in the shell that ran it; CLAUDE.md rule 11). It is not read again here from the clipped, masked text the record shows.
- * @returns {{kind:string, remote?:string|null, branch?:string|null, force?:boolean, number?:number|null, auto?:boolean}[]}
+ * @returns {{kind:string, remote?:string|null, branch?:string|null, force?:boolean, number?:number|null, repo?:string, auto?:boolean}[]}
  */
 const outboundOf = (c) => (Array.isArray(c?.outbound) ? c.outbound : NONE_SENT);
 
 /**
  * The ledger's rows for what left the machine: a push, one per turn and branch with how many there were (`n`) and
- * whether any was forced; a pull request opened (the first link Claude Code wrote for its number, `prs`; or, where the
- * session has no links at all, a create command or the MCP tool, which `decisionsOf` finds in the story) and merged (a
- * merge command, or the MCP tool). The subagents' commands that sent something (`sentByAgents`, the index's) count as
- * the session's own do: their lines are their own transcripts', so they fall in the turn running at their time, and
- * their rows say which subagent (`agentId`).
+ * whether any was forced; a pull request opened (the first link Claude Code wrote for it, `prs`: firstLinks, and the row
+ * says it is one, `linked`; or, where the session has no links at all, a create command or the MCP tool, which
+ * `decisionsOf` finds in the story) and merged (a merge command, or the MCP tool). The subagents' commands that sent
+ * something (`sentByAgents`, the index's) count as the session's own do: their lines are their own transcripts', so they
+ * fall in the turn running at their time, and their rows say which subagent (`agentId`).
  */
 function outwardOf(turns, commands, prs, sentByAgents = []) {
   const out = [];
@@ -306,15 +301,15 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
         if (o.force === true) entry.force = true;
         pushes.set(key, entry);
         out.push(entry);
-      } else if (o.kind === 'pr_merge') out.push({ ts, kind: 'pr', line, text: null, outcome: 'merged', ref, number: Number.isSafeInteger(o.number) ? o.number : null, ...by });
-      else if (o.kind === 'pr_create' && !linked.length) out.push({ ts, kind: 'pr', line, text: null, outcome: 'opened', ref, number: null, ...by });
+      } else if (o.kind === 'pr_merge') out.push({ ts, kind: 'pr', line, text: null, outcome: 'merged', ref, number: Number.isSafeInteger(o.number) ? o.number : null, repo: asText(o.repo) || null, ...by });
+      else if (o.kind === 'pr_create' && !linked.length) out.push({ ts, kind: 'pr', line, text: null, outcome: 'opened', ref, number: null, repo: asText(o.repo) || null, ...by });
     }
   }
   for (const p of linked) {
     const ts = linkTime(p);
     const line = finite(p.l) ? p.l : finite(p.line) ? p.line : null;
     const url = typeof p.url === 'string' && HTTPS.test(p.url) ? p.url : null;
-    out.push({ ts, kind: 'pr', line, text: null, outcome: 'opened', ref: line !== null ? turnAtLine(turns, line) : turnAtTime(turns, ts), number: p.number, url });
+    out.push({ ts, kind: 'pr', line, text: null, outcome: 'opened', ref: line !== null ? turnAtLine(turns, line) : turnAtTime(turns, ts), number: p.number, repo: repoOf(p), url, linked: true });
   }
   return out;
 }
@@ -324,9 +319,10 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
  * became of them), the approval requests they settled or that went back to the terminal (with the reason, as a code
  * the page words), north stars they pinned, the questions and plans the session put to them, compactions, and what left
  * the machine (outwardOf): pushes (`push`, with the branch as its text) and pull requests opened and merged (`pr`, with
- * its number), and the human's stop of a turn (`stop`, D85: what became of it, stopOutcome, at the time it was asked;
- * the desk keeps the last one only). An approval a stop denied came to `stopped` (the desk's `stopped`), never to the
- * human's denial.
+ * its number and `repo`, each null where nothing said it, and `showRepo` on all of them where they name two repositories
+ * or more: a number alone would not say which), and the human's stop of a turn (`stop`, D85: what became of it,
+ * stopOutcome, at the time it was asked; the desk keeps the last one only). An approval a stop denied came to `stopped`
+ * (the desk's `stopped`), never to the human's denial.
  * An answer request (D91) is no row of its own when it was a question or a plan: the transcript's row says what came of
  * it, and where the tower's answer was the one the hook applied (answerOutcome `tower`), that row says so (`via: 'tower'`,
  * by whom, and the request's id) — one decision, one row. A permission check is an approval row of its kind
@@ -363,7 +359,7 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
     if (p.src === 'compact') out.push({ ts: finite(p.start) ? p.start : null, kind: 'compact', line: finite(p.line) ? p.line : null, text: null, outcome: asText(p.trigger) || null, ref: t.n, tokens: finite(p.preTokens) ? p.preTokens : null });
     for (const step of list(p.steps)) for (const item of list(step.items)) {
       const pr = prByTool(item);
-      if (pr === 'merged' || (pr === 'opened' && !linked)) out.push({ ts: finite(item.t) ? item.t : null, kind: 'pr', line: finite(item.l) ? item.l : null, text: null, outcome: pr, ref: t.n, number: null });
+      if (pr === 'merged' || (pr === 'opened' && !linked)) out.push({ ts: finite(item.t) ? item.t : null, kind: 'pr', line: finite(item.l) ? item.l : null, text: null, outcome: pr, ref: t.n, number: item.pr?.number ?? null, repo: item.pr?.repo ?? null });
       const kind = askKind(item.name);
       if (!kind) continue;
       const text = kind === 'plan' ? firstLine(item.detail, DECISION_TEXT) : clip(item.label, DECISION_TEXT);
@@ -413,6 +409,8 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
       id: asText(stop.id) || undefined, ...(open && stop.unreached === true ? { unreached: true } : {}) });
   }
   out.push(...outwardOf(turns, commands, prs, sentByAgents));
+  const pulls = out.filter((d) => d.kind === 'pr');
+  if (new Set(pulls.filter((d) => d.repo).map((d) => d.repo.toLowerCase())).size > 1) for (const d of pulls) d.showRepo = true;
   // In time order; what has no time keeps its place among its own kind, at the start.
   return out.map((d, i) => [d, i]).sort((a, b) => (a[0].ts ?? -Infinity) - (b[0].ts ?? -Infinity) || a[1] - b[1]).map(([d]) => d);
 }
@@ -642,10 +640,18 @@ const extraAsOf = (extra, from) => (isObj(extra) ? {
   runs: list(extra.runs).filter((r) => isObj(r) && !(finite(r.ts) && r.ts > from)),
   changes: list(extra.changes).filter((t) => !(finite(t) && t > from)),
 } : null);
-/** The first link Claude Code wrote for each pull request (`prs`, the session model's): when the PR was opened. */
+/**
+ * The first link Claude Code wrote for each pull request (`prs`, the session model's): when the PR was opened. One is told
+ * from another by its repository and number (prRef); a link that names no repository, not even in its address, by its
+ * number alone, and it is never taken for one whose repository is known.
+ */
 const firstLinks = (prs) => {
   const seen = new Set();
-  return list(prs).filter((p) => isObj(p) && Number.isSafeInteger(p.number) && !seen.has(p.number) && seen.add(p.number));
+  return list(prs).filter((p) => {
+    if (!isObj(p) || !Number.isSafeInteger(p.number)) return false;
+    const key = prRef({ repo: repoOf(p), number: p.number }) ?? `#${p.number}`;
+    return !seen.has(key) && seen.add(key);
+  });
 };
 const linkTime = (p) => (finite(p.t) ? p.t : finite(p.ts) ? p.ts : null);
 

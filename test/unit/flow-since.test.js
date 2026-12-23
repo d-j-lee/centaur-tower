@@ -183,7 +183,7 @@ test('decisionsOf: pushes, one per turn and branch with how many, and PRs — op
     ['pr', 2, null, null, false, 'opened', 7],      // linked as the second turn began, before its push
     ['push', 2, 'feat/pay', 1, false, null, null],
     ['pr', 2, null, null, false, 'merged', 7],
-    ['pr', 2, null, null, false, 'merged', null],
+    ['pr', 2, null, null, false, 'merged', 8],
   ]);
   const opened = out.find((d) => d.kind === 'pr' && d.outcome === 'opened');
   assert.deepEqual([opened.ts, opened.url], [linkAt, 'https://github.com/o/r/pull/7']);
@@ -199,12 +199,43 @@ test('a PR opened through the MCP tool is in the ledger and the count where the 
   const s = load(f);
   const story = buildStory(s);
   const rows = (prs) => decisionsOf({ intents: s.intents, story, commands: s.commands, prs }).filter((d) => d.kind === 'pr').map((d) => [d.outcome, d.number ?? null]);
-  assert.deepEqual(rows([]), [['opened', null], ['merged', null]]);
+  assert.deepEqual(rows([]), [['opened', null], ['merged', 12]]);
   assert.deepEqual(sinceOf(s, null).outbound, { push: 0, pr: 2 });
   // Where Claude Code linked the session's PRs, its link is the PR opened: the tool's call is not counted again.
   const prs = [{ number: 12, url: 'https://github.com/o/r/pull/12', t: f.clock + 1 }];
-  assert.deepEqual(rows(prs), [['merged', null], ['opened', 12]]);
+  assert.deepEqual(rows(prs), [['merged', 12], ['opened', 12]]);
   assert.deepEqual(sinceOf({ ...s, prs }, null).outbound, { push: 0, pr: 2 });
+});
+
+test('a pull request row carries its repository, a link says it is one, and the repositories show only when the ledger holds two (7.1)', () => {
+  const f = fake().prompt('go').prLink(7, { repo: 'acme/web' })
+    .tool('Bash', { command: 'gh pr merge 7 -R Acme/Web --squash' }, { text: 'merged' })
+    .tool('Bash', { command: 'gh pr merge 7 --squash' }, { text: 'merged' })
+    .tool('mcp__github__merge_pull_request', { owner: 'acme', repo: 'web', pullNumber: 8 }, { text: 'merged' }).end('ok');
+  const ledger = (x) => { const s = load(x); return decisionsOf({ intents: s.intents, story: buildStory(s), commands: s.commands, prs: s.prs }).filter((d) => d.kind === 'pr'); };
+  const facts = (d) => [d.outcome, d.number, d.repo, d.linked ?? false, d.showRepo ?? false];
+  // One repository, however it is written: nothing more to say. A merge that names none stays without one (no guess).
+  assert.deepEqual(ledger(f).map(facts), [
+    ['opened', 7, 'acme/web', true, false], ['merged', 7, 'Acme/Web', false, false], ['merged', 7, null, false, false], ['merged', 8, 'acme/web', false, false],
+  ]);
+  const two = ledger(f.prompt('more').tool('mcp__github__merge_pull_request', { owner: 'acme', repo: 'api', pullNumber: 7 }, { text: 'merged' }).end('ok'));
+  assert.deepEqual(two.map(facts), [
+    ['opened', 7, 'acme/web', true, true], ['merged', 7, 'Acme/Web', false, true], ['merged', 7, null, false, true], ['merged', 8, 'acme/web', false, true], ['merged', 7, 'acme/api', false, true],
+  ]);
+  assert.ok(ledger(fake().prompt('go').tool('Bash', { command: 'gh pr merge 3' }, { text: 'ok' }).end('ok')).every((d) => d.repo === null && !('showRepo' in d) && !('linked' in d)));
+});
+
+test('links of one pull request are one row, whatever the case of its repository or whether the record names it; an unknown repository joins none (7.1)', () => {
+  const at = (min) => T0 + min * MIN;
+  const url = (repo) => `https://github.com/${repo}/pull/7`;
+  const prs = [
+    { number: 7, url: url('acme/web'), repo: 'acme/web', t: at(1) }, { number: 7, url: url('Acme/Web'), repo: 'Acme/Web', t: at(2) },
+    { number: 7, url: url('acme/web'), repo: null, t: at(3) },
+    { number: 7, url: null, repo: null, t: at(4) }, { number: 7, url: null, repo: null, t: at(5) },
+  ];
+  const rows = decisionsOf({ prs }).filter((d) => d.kind === 'pr');
+  assert.deepEqual(rows.map((d) => [d.ts, d.number, d.repo]), [[at(1), 7, 'acme/web'], [at(4), 7, null]]);
+  assert.deepEqual(sinceOf({ prs }, null).outbound, { push: 0, pr: 2 });
 });
 
 test('liteOf carries the pushes and the PRs in its ledger, from the detail\'s commands and links', () => {

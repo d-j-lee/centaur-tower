@@ -27,6 +27,7 @@ export const REF_MAX = 280;
 const ACCOUNT = /^[0-9a-f]{8}$/;   // partition.js's PARTITION_ID
 const REPO = /^([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})$/;
 const NUMBER = /^[1-9][0-9]{0,15}$/;
+const PULL_URL = /^https?:\/\/[^/?#\s]+\/([^/?#\s]+\/[^/?#\s]+)\/pull\/[1-9][0-9]*(?:[/?#]|$)/;
 
 /** src/store/state.js's isSafeId, which src/core does not load. */
 const isId = (id) => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(id) && !id.includes('..');
@@ -50,6 +51,12 @@ export const directiveRef = (id) => idRef('directive', id);
 /** A stop. @param {string} id @returns {string|null} */
 export const stopRef = (id) => idRef('stop', id);
 
+/** Whether a text is a repository as a reference names one: `owner/name`, and neither of them a dot or two. */
+const isRepo = (repo) => {
+  const m = typeof repo === 'string' ? REPO.exec(repo) : null;
+  return m !== null && ![m[1], m[2]].some((name) => name === '.' || name === '..');
+};
+
 /**
  * A pull request: its repository, in lower case, and its number. It does not say the host.
  * @param {{repo?:string|null, number?:number|null}|null} pr repo: `owner/name` @returns {string|null}
@@ -57,9 +64,18 @@ export const stopRef = (id) => idRef('stop', id);
 export function prRef(pr) {
   const { repo, number } = pr ?? {};
   // Matched before it is lowered: lower case turns the Kelvin sign (U+212A) into a plain k.
-  const m = typeof repo === 'string' ? REPO.exec(repo) : null;
-  if (!m || [m[1], m[2]].some((name) => name === '.' || name === '..')) return null;
-  return Number.isSafeInteger(number) && number > 0 ? `pr:${repo.toLowerCase()}#${number}` : null;
+  return isRepo(repo) && Number.isSafeInteger(number) && number > 0 ? `pr:${repo.toLowerCase()}#${number}` : null;
+}
+
+/**
+ * The repository a record of a pull request names: its `repo`, else the one in the pull request's address
+ * (`https://<host>/<owner>/<name>/pull/<number>`), as written there; null when neither names one.
+ * @param {{repo?:string|null, url?:string|null}} [record] @returns {string|null} `owner/name`
+ */
+export function repoOf({ repo, url } = {}) {
+  if (isRepo(repo)) return repo;
+  const m = typeof url === 'string' ? PULL_URL.exec(url) : null;
+  return m && isRepo(m[1]) ? m[1] : null;
 }
 
 /**

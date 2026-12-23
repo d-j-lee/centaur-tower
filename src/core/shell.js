@@ -2,7 +2,7 @@
 // merely quoted, commented out or fed through a heredoc), whether a check's exit status survives to
 // the end, and whether the command changes project files. Heuristic by nature — it errs toward
 // "not proven" for evidence and toward "ask" for the gate.
-import { isScratchPath, relPath } from './text.js';
+import { isScratchPath, own, relPath } from './text.js';
 
 const PREFIXES = /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|sudo|time|nice|command|exec|npx|bunx|pnpm\s+(?:exec|dlx)|yarn\s+(?:exec|dlx)|uv\s+run|poetry\s+run)\s+)+/;
 
@@ -3752,7 +3752,29 @@ const PR_VALUED = {
   merge: set('-b --body -F --body-file -t --subject -A --author-email --match-head-commit -R --repo'),
 };
 const PR_NUMBER = /^#?(\d+)$|\/pull\/(\d+)(?:[/?#]|$)/;
-/** gh pr create and gh pr merge, from argv: what they send, or null. */
+/** A pull request's address, its `owner/name` read. One that holds a user or a password is not read. */
+const PR_ADDRESS = /^https?:\/\/[^/?#\s@]+\/((?!\.\.?\/)[\w.-]{1,100}\/(?!\.\.?\/)[\w.-]{1,100})\/pull\/\d+(?:[/?#]|$)/;
+/** What -R names, its `owner/name` read: `owner/name`, `host/owner/name` or `https://host/owner/name`, less a `.git` at the end. */
+const REPO_GIVEN = /^(?:(?:https?:\/\/)?[A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)?\/)?((?!\.\.?\/)[\w.-]{1,100}\/(?!\.\.?$)[\w.-]{1,100})$/;
+/** The repository one of the two reads in a word, a copy of its own (D109: the session model keeps it, never the command); null when none. */
+const repoIn = (form, word) => { const m = form.exec(word); return m ? own(m[1]) : null; };
+/** The value of the last -R or --repo among these words, as written; undefined when none of them is one. */
+function repoOption(words, valued) {
+  let value;
+  for (let i = 0; i < words.length && words[i] !== '--'; i += 1) {
+    const w = words[i];
+    if (w === '-R' || w === '--repo') value = words[(i += 1)] ?? '';
+    else if (w.startsWith('--repo=')) value = w.slice(7);
+    else if (w.startsWith('-R')) value = w.slice(2);
+    else if (valued.has(w)) i += 1;                                         // `-t -R`: the title is "-R"
+  }
+  return value;
+}
+/**
+ * gh pr create and gh pr merge, from argv: what they send, or null. The repository is said only when the words say it: a
+ * pull request's address before -R, and of several -R the last, which is the one gh reads. One that is not read here
+ * (`-R $REPO`) leaves the command without a repository, never with an earlier -R's.
+ */
 function pullRequest(argv) {
   const c = subcommand(argv);
   if (c.sub !== 'pr') return null;
@@ -3761,10 +3783,16 @@ function pullRequest(argv) {
   const verb = c.rest[i];
   const rest = c.rest.slice(i + 1);
   if ((verb !== 'create' && verb !== 'merge') || flag(rest, '--help') || rest.includes('-h')) return null;
-  if (verb === 'create') return flag(rest, '--web', '--dry-run') || letters(rest).includes('w') ? null : [{ kind: 'pr_create' }];
+  const before = argv.slice(1, argv.length - rest.length - 1);              // `gh -R o/r pr merge 7`
+  const option = (repoOption(rest, PR_VALUED[verb]) ?? repoOption(before, c.valued) ?? '').replace(/\.git$/, '');
+  const given = repoIn(REPO_GIVEN, option);
+  if (verb === 'create') return flag(rest, '--web', '--dry-run') || letters(rest).includes('w') ? null : [{ kind: 'pr_create', ...(given ? { repo: given } : {}) }];
   if (flag(rest, '--disable-auto')) return null;                            // disarms a merge armed before: sends nothing
-  const m = PR_NUMBER.exec(NAMED(operands(rest, PR_VALUED.merge)[0]) ?? '');
+  const named = NAMED(operands(rest, PR_VALUED.merge)[0]) ?? '';
+  const m = PR_NUMBER.exec(named);
   const merge = { kind: 'pr_merge', number: m ? Number(m[1] ?? m[2]) : null };
+  const repo = m?.[2] ? repoIn(PR_ADDRESS, named) : given;
+  if (repo) merge.repo = repo;
   if (flag(rest, '--auto')) merge.auto = true;
   return [merge];
 }
@@ -3807,7 +3835,7 @@ function scriptSends(seg, hops) {
  * @param {string} command @param {string} [cwd] session working directory, used to ignore scratch writes
  * @param {{shell?:'posix'|'powershell'}} [opts] passed to splitCommand
  * @returns {{category:string, masked:boolean, mutating:boolean, elsewhere:boolean, segments:object[], line:number|null,
- *   outbound:({kind:'push', remote:string|null, branch:string|null, force:boolean}|{kind:'pr_create'}|{kind:'pr_merge', number:number|null, auto?:true})[]}}
+ *   outbound:({kind:'push', remote:string|null, branch:string|null, force:boolean}|{kind:'pr_create', repo?:string}|{kind:'pr_merge', number:number|null, repo?:string, auto?:true})[]}}
  *   masked: a check ran but its exit status is not the command's exit status (pipe, `|| true`, `;`, `&`, a branch, setsid without -w),
  *   or its own exit status does not say how it went (Invoke-Pester without -CI or -EnableExit: reported()) ·
  *   elsewhere: the commands of the line's category all run in a directory the line itself puts outside cwd — by a
@@ -3825,10 +3853,14 @@ function scriptSends(seg, hops) {
  *   --mirror, or `+` on the refspec (--force-if-includes alone forces nothing), unless a later --no-force or --no-mirror
  *   (for -f, --force and --mirror) or --no-force-with-lease (for the leases) clears it. A dry run, a delete (`--delete`, `:branch`)
  *   and help send nothing.
- *   {kind: 'pr_create'} — `gh pr create`, but not --web (a browser creates it, if anyone does) or --dry-run.
- *   {kind: 'pr_merge', number} — `gh pr merge`; number: from `12`, `#12` or a …/pull/12 URL, null when argv names none
+ *   {kind: 'pr_create', repo?} — `gh pr create`, but not --web (a browser creates it, if anyone does) or --dry-run.
+ *   {kind: 'pr_merge', number, repo?} — `gh pr merge`; number: from `12`, `#12` or a …/pull/12 URL, null when argv names none
  *   (the current branch's) or a branch. auto: true with --auto — GitHub merges it once its requirements are met, with no
  *   command after this one; --disable-auto disarms such a merge and sends nothing.
+ *   repo, of both: `owner/name` as written, and the key only when argv says it — -R, --repo, or the address of the pull
+ *   request to merge, which goes before them. Of several -R, before or after `create` and `merge`, the last. Not read, so
+ *   without the key: an expansion, a name alone, an address with a user in it; and nothing is looked up for it (the
+ *   directory, GH_REPO, `gh repo set-default`).
  *   line and outbound are fields like the others: a spread or JSON of the result keeps them.
  */
 export function analyzeCommand(command, cwd = '', opts = {}) {

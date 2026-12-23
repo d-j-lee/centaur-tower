@@ -567,10 +567,10 @@ test('what leaves the machine: the pushes and pull requests seen in a line\'s ar
     ['f() { git push origin x; }; f', [push('origin', 'x')]],
     ['git push origin main && gh pr create --fill', [push('origin', 'main'), { kind: 'pr_create' }]],
     ['gh pr create -t "x" -b "y" --base main', [{ kind: 'pr_create' }]],
-    ['gh -R o/r pr create --fill', [{ kind: 'pr_create' }]],
+    ['gh -R o/r pr create --fill', [{ kind: 'pr_create', repo: 'o/r' }]],
     ['gh pr merge 12 --squash', [{ kind: 'pr_merge', number: 12 }]],
-    ['gh pr merge https://github.com/o/r/pull/34 --merge --delete-branch', [{ kind: 'pr_merge', number: 34 }]],
-    ['gh pr merge -t "subject 9" 7 -R o/r', [{ kind: 'pr_merge', number: 7 }]],
+    ['gh pr merge https://github.com/o/r/pull/34 --merge --delete-branch', [{ kind: 'pr_merge', number: 34, repo: 'o/r' }]],
+    ['gh pr merge -t "subject 9" 7 -R o/r', [{ kind: 'pr_merge', number: 7, repo: 'o/r' }]],
     ['gh pr merge --squash', [{ kind: 'pr_merge', number: null }]],                   // the current branch's: argv names no number
     ['gh pr merge feature-x --rebase', [{ kind: 'pr_merge', number: null }]],
     // --auto merges when the requirements are met, with no command after it: the merge is this one's, armed (auto)
@@ -597,6 +597,34 @@ test('what leaves the machine: the pushes and pull requests seen in a line\'s ar
     const took = growth(command, shapes(50_000)[name], (c) => analyzeCommand(c, '/work/app').outbound);
     assert.ok(took.ok, `${name}: ${took.detail}`);
   }
+});
+
+test('a pull request command says its repository only when the line does: -R, --repo or the address (7.1)', () => {
+  const repo = (cmd, opts) => analyzeCommand(cmd, '/work/app', opts).outbound.map((o) => [o.kind, o.number, o.repo]);
+  const rows = [
+    ['gh pr create --fill -R Acme/Web', [['pr_create', undefined, 'Acme/Web']]],                 // as written: prRef lowers the case
+    ['gh pr create --repo=acme/web --fill', [['pr_create', undefined, 'acme/web']]],
+    ['gh pr create -Racme/web --fill', [['pr_create', undefined, 'acme/web']]],
+    ['gh --repo acme/web pr merge 12', [['pr_merge', 12, 'acme/web']]],
+    ['gh pr -R acme/web merge 12', [['pr_merge', 12, 'acme/web']]],
+    ['gh pr merge 12 -R github.com/acme/web', [['pr_merge', 12, 'acme/web']]],
+    ['gh pr merge 12 -R https://github.com/acme/web', [['pr_merge', 12, 'acme/web']]],
+    ['gh pr merge 12 -R https://github.com/acme/web.git', [['pr_merge', 12, 'acme/web']]],
+    ['gh -R acme/api pr merge 12 -R acme/web', [['pr_merge', 12, 'acme/web']]],                  // the last one is the one gh reads
+    ['gh pr merge https://github.com/acme/web/pull/12 -R acme/api', [['pr_merge', 12, 'acme/web']]],   // the address is the pull request itself
+    ['gh pr merge https://github.com/acme/web/pull/12/files --auto', [['pr_merge', 12, 'acme/web']]],
+    ['cd web && gh pr merge 12 -R "acme/web" 2>&1 | tail -3', [['pr_merge', 12, 'acme/web']]],
+  ];
+  for (const [cmd, want] of rows) assert.deepEqual(repo(cmd), want, cmd);
+  assert.deepEqual(repo('gh pr merge 12 -R acme/web', { shell: 'powershell' }), [['pr_merge', 12, 'acme/web']]);
+  // The line names no repository, or not one this reads: the key is absent, never a guess from the directory or a link.
+  const silent = ['gh pr merge 12', 'gh pr merge #12 --squash', 'gh pr merge feature-x', 'gh pr merge', 'gh pr create --fill', 'gh pr merge 12 -R $REPO', 'gh pr merge 12 -R "$(cat repo)"',
+    'gh pr merge 12 -R web', 'gh pr merge 12 -R https://user:tok@github.com/acme/web', 'gh pr merge 12 -R', 'GH_REPO=acme/web gh pr merge 12', 'gh pr create -t "-R acme/web" --fill', 'gh pr create --body acme/web --fill', 'gh pr merge acme/web/pull/x',
+    // the last -R is the one gh reads: one not read here does not leave an earlier one, or the address's -R, to stand for it
+    'gh -R acme/api pr merge 12 -R $REPO', 'gh pr merge 12 -R acme/api --repo web', 'gh pr merge https://user:tok@github.com/acme/web/pull/12 -R acme/api',
+    'gh pr create -t -R acme/web', 'gh pr merge 12 -- -R acme/web', 'gh pr merge 12 -R ../web', 'gh pr merge 12 -R acme/..'];
+  for (const cmd of silent) for (const o of analyzeCommand(cmd, '/work/app').outbound) assert.ok(!('repo' in o), `${cmd}: ${JSON.stringify(o)}`);
+  assert.deepEqual(silent.map((cmd) => analyzeCommand(cmd, '/work/app').outbound.length), silent.map(() => 1), 'each is still seen');
 });
 
 test('analyzeCommand\'s result carries the field contract\'s line and outbound: the check\'s line, or null; what leaves, or []', () => {

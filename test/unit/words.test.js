@@ -449,6 +449,10 @@ test('what left the machine has words in both languages: the ledger\'s push and 
   assert.equal(outboundWords({ kind: 'push', text: 'main', remote: 'origin', n: 3, force: true }), '→ origin · 강제 · 3번');
   assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12 }), '합침 #12');
   assert.equal(outboundWords({ kind: 'pr', outcome: 'opened', number: null }), '열림');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12, repo: 'acme/web' }), '합침 #12', 'one repository in the ledger: not said');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12, repo: 'acme/web', showRepo: true }), '합침 acme/web#12');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12, repo: null, showRepo: true }), '합침 #12');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'opened', number: null, repo: 'acme/web', showRepo: true }), '열림 acme/web');
   assert.equal(outboundWords({ kind: 'prompt', text: 'x' }), '', 'anything else is not this function\'s');
   setLang('en');
   assert.equal(outboundWords({ kind: 'push', text: 'main', remote: 'origin', n: 3, force: true }), '→ origin · forced · 3 times');

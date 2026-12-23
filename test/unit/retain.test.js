@@ -24,7 +24,7 @@ function held(shape) {
   return out.ratio;
 }
 
-const INDEXED = ['tool result', 'error result', 'long command', 'long prompt', 'long reply', 'agent call', 'agent id in its result', 'grep pattern', 'web fetch'];
+const INDEXED = ['tool result', 'error result', 'long command', 'pull request command', 'long prompt', 'long reply', 'agent call', 'agent id in its result', 'grep pattern', 'web fetch'];
 for (const shape of INDEXED) {
   test(`what the index keeps of a large text does not keep the text: ${shape}`, () => {
     const ratio = held(shape);

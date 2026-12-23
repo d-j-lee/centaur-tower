@@ -7,7 +7,8 @@ import { namesLargeWindow } from './metrics.js';
 import { tailOpenOf } from './status.js';
 import { VERIFYING, analyzeCommand, changedAfter, checkOf } from './shell.js';
 import { asText, clip, countLines, firstLine, headline, isScratchPath, own, relPath, resolveDots } from './text.js';
-import { AGENT_TOOLS, EDIT_TOOLS, FILE_TOOLS, SHELL_TOOLS, checkOutput, describeTool, filePathOf, isObj, toolClass } from './tools.js';
+import { AGENT_TOOLS, EDIT_TOOLS, FILE_TOOLS, SHELL_TOOLS, checkOutput, describeTool, filePathOf, isObj, prToolOutcome, toolClass } from './tools.js';
+import { repoOf } from './refs.js';
 import { runsPreToolUse } from './hookpoints.js';
 
 const TEXT_KEEP = 4000;
@@ -395,6 +396,16 @@ function stopTask(s, written, t) {
   if (job && job.endTs === null) endJob(job, 'killed', null, t, 'stop');
 }
 
+/**
+ * The pull request a GitHub MCP tool's input names: a number only where it is written as one, and its repository as it is
+ * shown. A name that had to be cut is no repository (repoOf), so none is ever half said.
+ * @returns {{number:number|null, repo:string|null}}
+ */
+function pullRequestIn(input, view) {
+  const n = input.pullNumber;
+  return { number: Number.isSafeInteger(n) && n > 0 ? n : null, repo: repoOf({ repo: `${clip(asText(view.owner), WORD_KEEP)}/${clip(asText(view.repo), SUBJECT_KEEP)}` }) };
+}
+
 function onToolUse(s, rec, block) {
   // Anything but an object is an input with no fields; describeTool still gets to show what was there.
   const input = isObj(block.input) ? block.input : {};
@@ -423,6 +434,7 @@ function onToolUse(s, rec, block) {
       if (t.status === 'in_progress') s.events.push({ k: 'K', l: ev.l, t: ev.t, id: t.id, subject: t.activeForm || t.subject, status: t.status });
     }
   }
+  if (prToolOutcome(block.name)) ev.pr = pullRequestIn(input, view);
   s.events.push(ev);
   s.pending.set(block.id, ev);
   s.counts.tools += 1;

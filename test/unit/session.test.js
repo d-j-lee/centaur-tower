@@ -387,3 +387,16 @@ test('edits that fail while many others are still out are taken back in time tha
   const took = growth(batch(16000), batch(2000), run);
   assert.ok(took.ok, took.detail);
 });
+
+test('a GitHub pull request tool\'s call keeps the pull request its input names, and no other event has the key (7.1)', () => {
+  const s = load(fake().prompt('go')
+    .tool('mcp__github__merge_pull_request', { owner: 'Acme', repo: 'web', pullNumber: 8 }, { text: 'merged' })
+    .tool('mcp__github__create_pull_request', { owner: 'acme', repo: 'web', title: 't', head: 'a', base: 'main' }, { text: '{"number":12}' })
+    .tool('mcp__other__merge_pull_request', { id: 3 }, { text: 'merged' })
+    .tool('mcp__github__merge_pull_request', { owner: 'a b', repo: 'web', pullNumber: '8' }, { text: 'merged' })
+    .tool('mcp__github__pull_request_read', { owner: 'acme', repo: 'web', pullNumber: 8 }, { text: '{}' }).end('ok'));
+  const calls = s.events.filter((e) => e.k === 'U');
+  assert.deepEqual(calls.map((e) => ('pr' in e ? e.pr : 'none')), [
+    { number: 8, repo: 'Acme/web' }, { number: null, repo: 'acme/web' }, { number: null, repo: null }, { number: null, repo: null }, 'none',
+  ]);
+});

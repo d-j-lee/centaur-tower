@@ -86,6 +86,7 @@ function addTool(turn, phase, ev, session) {
     // flow.js decisionsOf, D91), never by comparing the desk's clock with the transcript's. Only these: every other item
     // stays as it was, and so do the bytes of a session with no such call.
     if (askKind(ev.name) && typeof ev.id === 'string' && ev.id) item.id = ev.id;
+    if (ev.pr) item.pr = ev.pr;      // the pull request a GitHub tool's input names (session.js), for the ledger's row
     step.items.push(item);
   }
   else step.itemsMore += 1;

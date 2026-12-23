@@ -66,6 +66,24 @@ test('refs: a pull request is its repository and number — capitals do not matt
   assert.equal(prRef(undefined), null);
 });
 
+test('repoOf: the record\'s repository as written, else the one its pull request\'s address names, else null', async () => {
+  const { repoOf } = await import('../../src/core/refs.js');
+  const rows = [
+    [{ repo: 'Acme/Shop-API', url: 'https://github.com/other/one/pull/7' }, 'Acme/Shop-API'],
+    [{ repo: null, url: 'https://github.com/Acme/Web/pull/7' }, 'Acme/Web'],
+    [{ url: 'https://ghe.example.com/acme/web.js/pull/7/files?w=1' }, 'acme/web.js'],
+    [{ repo: 'not a repository', url: 'https://github.com/acme/web/pull/7' }, 'acme/web'],
+    [{ repo: null, url: 'https://github.com/acme/web/issues/7' }, null],
+    [{ repo: null, url: 'https://gitlab.example.com/group/sub/web/-/merge_requests/7' }, null],
+    [{ repo: 'a/b/c', url: null }, null],
+    [{ repo: 42, url: 42 }, null],
+    [{}, null],
+    [undefined, null],
+  ];
+  for (const [given, want] of rows) assert.equal(repoOf(given), want, JSON.stringify(given));
+  assert.equal(prRef({ repo: repoOf({ url: 'https://github.com/Acme/Web/pull/7' }), number: 7 }), 'pr:acme/web#7', 'prRef lowers the case, repoOf does not');
+});
+
 test('refs: one session id under two config folders is two references; an account that is given and wrong makes none', () => {
   const [a, b] = [sessionRef(SID, 'aaaaaaaa'), sessionRef(SID, 'bbbbbbbb')];
   assert.notEqual(a, b);
