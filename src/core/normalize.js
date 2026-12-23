@@ -209,6 +209,7 @@ function taskNotice(text, restartOk = false) {
  *   file its output is written to and a note on its working directory. Its notice says how it ended.
  * watch: a Monitor answers with its task id, how long it may run and whether it outlives that (measured).
  * stopped: a TaskStop answers with the id and the kind of the task it stopped (measured: `task_id`, `task_type`).
+ * A subagent's record of a call that did not fail has no structured side: there toldOutcome() reads bgTask and stopped in its text.
  */
 function toolOutcome(value) {
   const o = obj(value);
@@ -226,6 +227,40 @@ function toolOutcome(value) {
     watch: watchId ? { id: watchId, timeoutMs: count(o.timeoutMs), persistent: o.persistent === true } : null,
     stopped: stopId ? { id: stopId, type: o.task_type } : null,
   };
+}
+
+/** Claude Code's words for a shell call that is in the background: the call asked for it, or was moved there (measured, GROUND-TRUTH §2). */
+const BACK_ASKED = /^Command running in background with ID: ([A-Za-z0-9_-]{1,64})\./;
+const BACK_MOVED = /^Command (?:did not complete within its \S{1,16} timeout and )?was moved to the background \(ID: ([A-Za-z0-9_-]{1,64})\)/;
+const BACK_OUTPUT = 'Output is being written to: ';
+/** The one line that can follow them. */
+const BACK_CWD = 'Session cwd remains ';
+/** What a TaskStop's result starts with: its text is the object its structured side holds. */
+const STOP_TOLD = '{"message":"Successfully stopped task: ';
+
+/**
+ * The background task a result's text says its command is in, or null. The words are one line: the whole text where the
+ * call asked for the background, and its end, after what the command had printed, where Claude Code moved it there. A
+ * text that holds them anywhere else quotes them.
+ */
+function backTold(text) {
+  let end = text.length;
+  let at = text.lastIndexOf('\n') + 1;
+  if (at > 0 && text.startsWith(BACK_CWD, at)) { end = at - 1; at = text.lastIndexOf('\n', end - 1) + 1; }
+  const line = text.slice(at, end);
+  const id = ((at === 0 && BACK_ASKED.exec(line)) || BACK_MOVED.exec(line))?.[1];
+  if (!id) return null;
+  const from = line.indexOf(BACK_OUTPUT);
+  const file = `${id}.output`;
+  const to = from === -1 ? -1 : line.indexOf(file, from);
+  return { id, outputPath: to === -1 ? null : line.slice(from + BACK_OUTPUT.length, to + file.length), cwdHint: null };
+}
+
+/** What the text of a result with no structured side says of a background task: which one the call started, or stopped. */
+function toldOutcome(text) {
+  let stopped = null;
+  if (text.startsWith(STOP_TOLD)) { try { ({ stopped } = toolOutcome(JSON.parse(text))); } catch { /* not the whole of it */ } }
+  return { bgTask: backTold(text), stopped };
 }
 
 /**
@@ -279,14 +314,15 @@ function normalizeUser(raw, base, mask) {
   const content = obj(raw.message).content;
   if (Array.isArray(content) && content.some((b) => b?.type === 'tool_result')) {
     const denial = typeof raw.toolDenialKind === 'string' && raw.toolDenialKind !== '';
-    return {
-      ...base, kind: 'tool_result', structured: toolOutcome(raw.toolUseResult),
-      results: content.filter((b) => b?.type === 'tool_result').map((b) => {
-        const error = b.is_error === true;
-        const text = contentText(b.content);
-        return { id: name(b.tool_use_id, mask), error, denied: error && (denial || NEVER_RAN.test(text)), text };
-      }),
-    };
+    const results = content.filter((b) => b?.type === 'tool_result').map((b) => {
+      const error = b.is_error === true;
+      const text = contentText(b.content);
+      return { id: name(b.tool_use_id, mask), error, denied: error && (denial || NEVER_RAN.test(text)), text };
+    });
+    const structured = toolOutcome(raw.toolUseResult);
+    // A subagent's record of a call that did not fail (measured, GROUND-TRUTH §2): its text is all there is to read.
+    if (raw.toolUseResult === undefined && results.length === 1 && !results[0].error) Object.assign(structured, toldOutcome(results[0].text));
+    return { ...base, kind: 'tool_result', structured, results };
   }
   const text = contentText(content);
   const mode = str(raw.permissionMode);

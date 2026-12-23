@@ -166,6 +166,19 @@ test('a subagent\'s check with such an end does not verify the session either', 
   assert.equal(index.overview().sessions[0].evidence, 'unclear');
 });
 
+test('a subagent\'s check that is in the background proves nothing, whether the call asked for it or Claude Code moved it there', async () => {
+  const sub = (how) => ({ type: 'general-purpose', description: 'run tests', build: (a) => { if (how) a.background('npm test', { taskId: 'bsub00001', ...how }).shellDone('bsub00001', { exit: how.exit ?? 0 }); else bash(a, 'npm test'); a.end('done'); } });
+  const fs = [null, {}, { moved: true, printed: 'ok 1 - a' }, { moved: true, exit: 1 }].map((how) => edit(fake().prompt('fix it')).agent(sub(how)).end('Done.'));
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, fs);
+  const now = () => T0 + 10 * 60_000;
+  const state = new State(tmpDir('centaur-home-'), now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: now }), now, isAlive: () => true });
+  await index.scan();
+  const rows = Object.fromEntries(index.overview().sessions.map((r) => [r.id, r.evidence]));
+  assert.deepEqual(fs.map((f) => rows[f.id]), ['verified', 'none', 'none', 'none'], 'the first ran in the foreground');
+});
+
 test('a check cut off before its end is no pass, though its result is not marked an error: the state stays what the checks that ran to the end made it', async () => {
   const cut = { text: '12 passing so far', interrupted: true };
   const alone = evidenceFor(load(bash(edit(fake().prompt('go')), 'npm test', cut)));

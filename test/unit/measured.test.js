@@ -263,6 +263,34 @@ test('a Bash call sent to the background answers at once with a task id and the 
   assert.equal(normalize(result(3, 'toolu_r1', 'x', { stdout: 'x', stderr: '', interrupted: false }), 3).structured.bgTask, null);
 });
 
+test('a subagent\'s record has no structured result: its text says that the command is in the background, and under which task id', () => {
+  const file = (id) => `/tmp/claude-0/-home-user/${SID}/tasks/${id}.output`;
+  const at = (id) => `Output is being written to: ${file(id)}.`;
+  const then = 'If it exits while you are still working you will be notified, but it is terminated when you give your final response and no notification can follow that — so do not end your turn to wait for it.';
+  const cwd = '\nSession cwd remains /home/user; directory changes made by the backgrounded command do not apply to subsequent commands.';
+  const said = (text, structured) => normalize(result(3, 'toolu_bg1', text, structured), 3).structured.bgTask;
+  const task = (id) => ({ id, outputPath: file(id), cwdHint: null });
+  for (const end of ['', cwd]) {
+    // The call asked for it: these words are the whole result.
+    assert.deepEqual(said(`Command running in background with ID: b1zjcojt9. ${at('b1zjcojt9')} ${then}${end}`), task('b1zjcojt9'));
+    // Claude Code moved it there by itself: these words come after what the command had printed.
+    for (const printed of ['', 'ok 1 - a\nok 2 - b\n', '\nCommand line: x\n']) {
+      assert.deepEqual(said(`${printed}Command did not complete within its 120s timeout and was moved to the background (ID: b2zjcojt9). ${at('b2zjcojt9')} ${then}${end}`), task('b2zjcojt9'));
+      assert.deepEqual(said(`${printed}Command was moved to the background (ID: b3zjcojt9) after running for 600s, the maximum for a foreground command. ${at('b3zjcojt9')} ${then}${end}`), task('b3zjcojt9'));
+      assert.deepEqual(said(`${printed}Command was moved to the background (ID: b4zjcojt9) so that a message that arrived while it was running can reach you; it was not interrupted. ${at('b4zjcojt9')} You will be notified when it completes.${end}`), task('b4zjcojt9'));
+    }
+  }
+  assert.deepEqual(said('Command running in background with ID: b5zjcojt9.'), { id: 'b5zjcojt9', outputPath: null, cwdHint: null });
+  // A command that prints these words, as one that reads this file does: more follows them, or something stands before the first.
+  const quoted = `Command running in background with ID: b6zjcojt9. ${at('b6zjcojt9')}`;
+  for (const text of [`${quoted}\nand then more`, `12: ${quoted}`, `a line\n${quoted}`, `Command was moved to the background (ID: b6zjcojt9). ${at('b6zjcojt9')}\n$ `, 'Command was moved', '']) assert.equal(said(text), null, JSON.stringify(text));
+  // Where the record has a structured side, it alone says so; and a call that failed is in no background.
+  assert.equal(said(quoted, { stdout: quoted, stderr: '', interrupted: false }), null);
+  const failed = result(3, 'toolu_bg1', quoted);
+  failed.message.content[0].is_error = true;
+  assert.equal(normalize(failed, 3).structured.bgTask, null);
+});
+
 test('a background command\'s notice says how it ended and with which exit code', () => {
   const cases = [
     [{ id: 'b2jnnwfza', toolUseId: 'toolu_bg1', status: 'completed', summary: 'Background command "Run the audit" completed (exit code 0)' }, ['b2jnnwfza', 'completed', 0]],
@@ -297,6 +325,11 @@ test('TaskStop names the task it stopped and its kind', () => {
   const r = normalize(result(3, 'toolu_ts1', '{"message":"Successfully stopped task: wakpvk2np (Phase 2)"}', { message: 'Successfully stopped task: wakpvk2np (Phase 2)', task_id: 'wakpvk2np', task_type: 'local_workflow', command: 'Phase 2' }), 3);
   assert.deepEqual(r.structured.stopped, { id: 'wakpvk2np', type: 'local_workflow' });
   assert.equal(normalize(result(3, 'toolu_x', 'x', { task_id: 'wakpvk2np' }), 3).structured.stopped, null, 'a task id alone is not a stop');
+  // A subagent's record has no structured side: its text is the same object, written out.
+  const said = (text) => normalize(result(3, 'toolu_ts1', text), 3).structured.stopped;
+  const text = JSON.stringify({ message: 'Successfully stopped task: b1zjcojt9 (npm test)', task_id: 'b1zjcojt9', task_type: 'local_bash', command: 'npm test' });
+  assert.deepEqual(said(text), { id: 'b1zjcojt9', type: 'local_bash' });
+  for (const other of [text.slice(0, -1), text.replace('Successfully stopped', 'Could not stop'), `[${text}]`, '{"message":"Successfully stopped task: b1zjcojt9"}']) assert.equal(said(other), null, other);
 });
 
 test('a container restart is told twice — a notice with no task id, and a system reminder — and starts nothing either way', () => {

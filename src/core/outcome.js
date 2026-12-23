@@ -41,19 +41,17 @@ export function awaited(session, { id, line = null, startTs = null }, { alive = 
 const endedAt = (ev) => (ev.done && finite(ev.t) && finite(ev.ms) ? ev.t + ev.ms : null);
 /** The exit code the record says, as a key of its own: a shell's only, and none where the model filled it in. */
 const exitOf = (c) => (c && !c.exitUnsaid && finite(c.exit) ? { exit: c.exit } : {});
-/** The shell a command went to the background as, if it did. */
-const shellFor = (session, c) => (c?.background ? session.shells.find((sh) => sh.toolUseId === c.id) : undefined);
+/** The background shell a call started. One whose result named no task has none: then nothing says how it ends. */
+const shellFor = (session, ev) => session.shells.find((sh) => sh.toolUseId === ev.id) ?? { line: ev.l, startTs: ev.t, endTs: null, status: null };
 
 /** How the call `ev` ended, `c` being its command if a shell made it. */
 function endOf(session, ev, c, process) {
   if (ev.denied) return { what: 'notRun' };
   if (!ev.done) return awaited(session, { id: ev.id, line: ev.l, startTs: ev.t }, process) ? { what: 'open' } : unseen('no_end');
-  const shell = shellFor(session, c);
-  if (shell) {
+  if (c?.background && !ev.err) {
     // Its result was the launch's: how it ended is what jobs.js reads of its notice, a stop or a restart.
-    const { status, exit } = shellOf(shell, { ...process, restart: session.restart ?? null }, session);
-    // The notice of a command a subagent launched enters the main session's queue (GROUND-TRUTH §2): once the subagent is
-    // done, its own record may never show it.
+    const { status, exit } = shellOf(shellFor(session, ev), { ...process, restart: session.restart ?? null }, session);
+    // The notice of a subagent's command enters that subagent's own record, and only while it works (GROUND-TRUTH §2).
     if (status === 'running') return process.agentOpen ? { what: 'open' } : unseen('no_end');
     if (status === 'stopped' || status === 'lost') return { what: 'cut' };
     if (status === 'unknown') return unseen('no_end');

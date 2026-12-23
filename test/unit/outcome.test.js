@@ -86,12 +86,35 @@ test('callOutcome: a background command is open until its notice, whose number d
   assert.deepEqual(back(null, { alive: false, liveSince: null }), { what: 'unseen', basis: null, line: 1, why: 'no_end' });
 });
 
-test('callOutcome: a subagent\'s background command is open only while that subagent works: its notice goes to the main session', () => {
-  const sub = fake({ agentId: 'a1' });
-  sub.prompt('push it').background(PUSH, { taskId: 'bsh1' });
-  const r = asked(sub, { agentId: 'a1' });
-  assert.deepEqual(callOutcome(r, load(sub), { ...LIVE, agentOpen: true }), { what: 'open', basis: 'observed', line: 1 });
-  assert.deepEqual(callOutcome(r, load(sub), { ...LIVE, agentOpen: false }), { what: 'unseen', basis: null, line: 1, why: 'no_end' });
+test('callOutcome: a subagent\'s background command, which its record tells by its text alone, is open until its notice and while that subagent works', () => {
+  const back = (then, { over = {}, agentOpen = true, ...how } = {}) => {
+    const sub = fake({ agentId: 'a1' });
+    sub.prompt('push it').background(PUSH, { taskId: 'bsh1', ...how });
+    const r = asked(sub, { agentId: 'a1', ...over });
+    then?.(sub);
+    assert.ok(!sub.records.some((rec) => 'toolUseResult' in rec), 'a subagent\'s record of a call that did not fail has no structured side');
+    return callOutcome(r, load(sub), { ...LIVE, agentOpen });
+  };
+  // Asked for by the call, or moved there by Claude Code at its time limit, before it printed anything or after.
+  for (const how of [{}, { moved: true }, { moved: true, printed: 'Counting objects: 12\nCompressing objects' }]) {
+    const at = JSON.stringify(how);
+    assert.deepEqual(back(null, how), { what: 'open', basis: 'observed', line: 1 }, at);
+    assert.deepEqual(back(null, { ...how, agentOpen: false }), { what: 'unseen', basis: null, line: 1, why: 'no_end' }, `${at}: the subagent is done, and no notice came`);
+    assert.deepEqual(back((f) => f.shellDone('bsh1', { exit: 3 }), how), { what: 'failed', basis: 'observed', line: 1, exit: 3 }, at);
+    assert.deepEqual(back((f) => f.shellDone('bsh1', { exit: 0 }), { ...how, agentOpen: false }), { what: 'ended', basis: 'observed', line: 1 }, at);
+    assert.deepEqual(back((f) => f.shellDone('bsh1', { limit: true }), how), { what: 'cut', basis: 'observed', line: 1 }, at);
+    assert.deepEqual(back((f) => f.stopTask('bsh1'), how), { what: 'cut', basis: 'observed', line: 1 }, `${at}: the subagent stopped it`);
+    assert.deepEqual(back(null, { ...how, over: { toolUseId: null } }), { what: 'open', basis: 'inferred', line: 1 }, `${at}: found by its text`);
+    assert.deepEqual(back(null, { ...how, over: { decision: 'deny' } }), { what: 'ended', basis: 'observed', line: 1 }, `${at}: launched is run`);
+  }
+});
+
+test('callOutcome: a call sent to the background whose result names no task is not said to have ended', () => {
+  const back = (res, live) => { const f = fake({ agentId: 'a1' }); f.prompt('push it').tool('Bash', { command: PUSH, run_in_background: true }, res); return callOutcome(asked(f, { agentId: 'a1' }), load(f), live); };
+  const words = { text: 'Started. Its output is on its way.' };
+  assert.deepEqual(back(words, LIVE), { what: 'open', basis: 'observed', line: 1 });
+  for (const live of [{ ...LIVE, agentOpen: false }, { alive: false, liveSince: null }, { alive: true, liveSince: T0 + 60_000 }]) assert.deepEqual(back(words, live), { what: 'unseen', basis: null, line: 1, why: 'no_end' }, JSON.stringify(live));
+  assert.deepEqual(back({ error: 'Exit code 127\nno such directory' }, LIVE), { what: 'failed', basis: 'observed', line: 1, exit: 127 }, 'an error is the call\'s own end');
 });
 
 test('callOutcome: an id that names another call, or one that ended before the request, joins nothing', () => {
