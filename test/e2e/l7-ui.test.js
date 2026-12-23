@@ -282,8 +282,10 @@ test('at 1024, 1366 and 1920, in Korean and in English, no chip of the deck\'s s
 
 test('in a window 390 wide, the words for files only shell commands changed wrap inside their chip: nothing scrolls sideways', async (t) => {
   const app = await start(t);
-  for (const [locale, words] of [['ko-KR', '파일을 바꾸는 셸 명령만(바뀐 파일은 모름)'], ['en-US', 'only shell commands that change files (which files is not known)']]) {
-    const { page, seen } = await open(t, app, { width: 390, height: 800, locale });
+  // The session also wrote a scratch file, so that the chip says the longer of its two texts.
+  const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, files: [{ path: '/tmp/notes.md', edits: 0, writes: 1 }] } : null);
+  for (const [locale, words] of [['ko-KR', '프로젝트는 셸 명령만(파일은 모름)'], ['en-US', 'project: shell commands only (files not known)']]) {
+    const { page, seen } = await open(t, app, { width: 390, height: 800, locale, edit });
     await deck(page, DEMO(6));
     const chip = await page.evaluate(() => {
       const g = document.querySelector('.meta-strip .gauge.is-worded');
@@ -295,6 +297,46 @@ test('in a window 390 wide, the words for files only shell commands changed wrap
     assert.deepEqual(chip, { words, past: 0, sideways: [0, 0] }, locale);
     assert.deepEqual(seen.problems, []);
   }
+});
+
+test('in a window 390 wide, the mark of a file a subagent changed wraps in its table cell: the workspace tab does not scroll sideways', async (t) => {
+  const app = await start(t);
+  // The demo's columns are blank: with figures in them, as after an hour of work, the table has the least room.
+  const file = (path) => ({ path, abs: `/repo/${path}`, reads: 12, edits: 24, writes: 3, added: 1280, removed: 640, last: Date.now() });
+  const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, files: [file('src/a.js')], filesTotal: 1, filesByAgents: [file('src/b.js')], filesByAgentsTotal: 1 } : null);
+  for (const [locale, tab] of [['ko-KR', '작업 공간'], ['en-US', 'Workspace']]) {
+    const { page, seen } = await open(t, app, { width: 390, height: 800, locale, edit });
+    await deck(page, DEMO(6));
+    await page.click(`.tab:has-text("${tab}")`);
+    await page.click('details.ws-all summary');
+    await page.locator('.ws-all .table td .flag').waitFor();
+    assert.deepEqual(await page.evaluate(() => ['.deck-pane', '.layout'].map((sel) => { const el = document.querySelector(sel); return el.scrollWidth - el.clientWidth; })), [0, 0], locale);
+    assert.deepEqual(seen.problems, []);
+  }
+});
+
+test('the words for files only shell commands changed push the first turn no lower than a number in their place would (D80)', async (t) => {
+  const app = await start(t);
+  // In English at 1366 and at 1920 the words take a row of chips of their own: the room beside the others is narrower than
+  // their two lines.
+  const sizes = { 'ko-KR': [[1024, 768], [1280, 800], [1366, 768], [1440, 900], [1920, 1080]], 'en-US': [[1024, 768], [1280, 800], [1440, 900]] };
+  const wrong = [];
+  for (const [locale, windows] of Object.entries(sizes)) {
+    for (const [width, height] of windows) {
+      const at = [];
+      for (const filesAtLeast of [false, true]) {
+        const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, counts: { ...body.counts, filesAtLeast } } : null);
+        const { page, context } = await open(t, app, { width, height, locale, edit });
+        await deck(page, DEMO(6));
+        at.push(await page.evaluate(() => ({ worded: !!document.querySelector('.meta-strip .gauge.is-worded'), chips: document.querySelector('.meta-strip').getBoundingClientRect().height, turn: document.querySelector('.flow .trow').getBoundingClientRect().top })));
+        await context.close();
+      }
+      const [number, words] = at;
+      assert.deepEqual([number.worded, words.worded], [false, true]);
+      if (words.chips > number.chips || words.turn > number.turn) wrong.push(`${locale} ${width}: chips ${number.chips} → ${words.chips}, the first turn ${number.turn} → ${words.turn}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
 });
 
 // ── the strip's now-line (UI-1) ─────────────────────────────────────────────────────────────────────

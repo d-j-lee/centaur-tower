@@ -1091,11 +1091,13 @@ export function turnStateKey(turn, d = null) {
  * What the deck says a session changed: how many files it and its subagents changed, a floor ("이상") where a shell
  * command that changes files ran too, since such a command names none of them. Where only such commands changed files, the
  * number is not known and there are no lines to count — said of the project's files alone where the session's edit tools
- * did change some (all of them scratch, or the number would not be 0).
+ * did change some (all of them scratch, or the number would not be 0). The chip says that in a few words, to leave the
+ * first screen its height, and its title says the whole sentence.
  * @param {{files?:number, filesAtLeast?:boolean, added?:number, removed?:number}|undefined} counts the row's or the detail's
  * @param {{edits?:number, writes?:number}[]} [files] the files the session touched, as the detail lists them
- * @returns {{text:string, tip:string|null, lines:{added:number, removed:number}|null}} tip: what the number leaves out ·
- *   lines: added and removed by the edits of the files counted; null where no number stands
+ * @returns {{text:string, tip:string|null, lines:{added:number, removed:number}|null}} tip: what the number leaves out,
+ *   after the whole sentence where the text is not a number · lines: added and removed by the edits of the files counted;
+ *   null where no number stands
  */
 export function changesWords(counts, files = []) {
   const n = counts?.files ?? 0;
@@ -1104,5 +1106,6 @@ export function changesWords(counts, files = []) {
   const tip = t('g.changes.min.tip');
   if (n > 0) return { text: t('g.changes.v.min', { files: n }), tip, lines };
   const edited = Array.isArray(files) && files.some((f) => (f?.edits ?? 0) + (f?.writes ?? 0) > 0);
-  return { text: edited ? t('g.changes.v.unnamed.scratch') : t('g.changes.v.unnamed'), tip, lines: null };
+  const [text, whole] = edited ? [t('g.changes.v.unnamed.scratch'), t('g.changes.unnamed.scratch.tip')] : [t('g.changes.v.unnamed'), t('g.changes.unnamed.tip')];
+  return { text, tip: `${whole} · ${tip}`, lines: null };
 }

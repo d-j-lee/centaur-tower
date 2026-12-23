@@ -384,7 +384,7 @@ test('sinceWords: the files changed are a floor where a shell command changed fi
   assert.deepEqual(said.en, ['files changed at least 3', 'in 2 session(s) · files changed at least 3', null]);
 });
 
-test('changesWords: the deck\'s changes: how many files, a floor, or that only shell commands changed some — then with no lines', () => {
+test('changesWords: the deck\'s changes: how many files, a floor, or in a few words that only shell commands changed some — then with no lines, and the title says the whole sentence', () => {
   const edited = [{ path: '/tmp/a.md', edits: 0, writes: 1 }];
   const read = [{ path: 'a.js', reads: 2, edits: 0, writes: 0 }];
   const counts = (files, filesAtLeast) => ({ files, filesAtLeast, added: 12, removed: 3 });
@@ -392,7 +392,12 @@ test('changesWords: the deck\'s changes: how many files, a floor, or that only s
   const lines = { added: 12, removed: 3 };
   const none = { added: 0, removed: 0 };
   const tip = { ko: '셸 명령이 바꾼 파일은 세지 않습니다', en: 'Files changed by shell commands are not counted' };
-  const rows = (lang, ...texts) => texts.map((x, i) => ({ text: x, tip: [1, 2, 3].includes(i) ? tip[lang] : null, lines: [lines, lines, null, null, none, none][i] }));
-  assert.deepEqual(said.ko, rows('ko', '파일 2개', '파일 2개 이상', '파일을 바꾸는 셸 명령만(바뀐 파일은 모름)', '프로젝트 파일은 셸 명령으로만 바꿈(어느 파일인지 모름)', '파일 0개', '파일 0개'));
-  assert.deepEqual(said.en, rows('en', '2 file(s)', 'at least 2 file(s)', 'only shell commands that change files (which files is not known)', 'project files changed only by shell commands (which files is not known)', '0 file(s)', '0 file(s)'));
+  const whole = {
+    ko: ['파일을 바꾸는 셸 명령만(바뀐 파일은 모름)', '프로젝트 파일은 셸 명령으로만 바꿈(어느 파일인지 모름)'],
+    en: ['only shell commands that change files (which files is not known)', 'project files changed only by shell commands (which files is not known)'],
+  };
+  const tips = (lang) => [null, tip[lang], ...whole[lang].map((s) => `${s} · ${tip[lang]}`), null, null];
+  const rows = (lang, ...texts) => texts.map((x, i) => ({ text: x, tip: tips(lang)[i], lines: [lines, lines, null, null, none, none][i] }));
+  assert.deepEqual(said.ko, rows('ko', '파일 2개', '파일 2개 이상', '셸 명령만(파일은 모름)', '프로젝트는 셸 명령만(파일은 모름)', '파일 0개', '파일 0개'));
+  assert.deepEqual(said.en, rows('en', '2 file(s)', 'at least 2 file(s)', 'shell commands only (files not known)', 'project: shell commands only (files not known)', '0 file(s)', '0 file(s)'));
 });

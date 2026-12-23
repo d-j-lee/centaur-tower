@@ -528,6 +528,8 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .table td { padding: 6px 10px; border-top: 1px solid var(--rule); vertical-align: top; overflow-wrap: anywhere; }
 .table td.num, .table th.num { text-align: right; white-space: nowrap; }
 .table tr.is-error td:first-child { box-shadow: inset 3px 0 0 var(--alarm); }
+/* a mark in a cell wraps with the cell's words: whole, it can be wider than a narrow window leaves its column */
+.table td .flag { white-space: normal; }
 /* a workflow run: one line for the run, its subagents in the rows under it */
 .table .run-head th { background: var(--inset); color: var(--pencil); border-top: 1px solid var(--rule); white-space: normal; overflow-wrap: anywhere; }
 .run-head b { color: var(--ink); font-size: 13px; margin: 0 8px 0 4px; }
@@ -775,11 +777,13 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .meta-strip .gauge.is-evidence dd > [class^="ev-"] { flex: none; }
 .meta-strip .gauge.is-evidence dd small.checks { flex-basis: max-content; width: 0; }
 .meta-strip .gauge dd small.line { flex: 1 1 0; width: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* where only shell commands changed files the changes chip is a sentence, not a number: it asks the row for room for half
-   of it (the Korean one is shorter), not for its whole length, and takes a second line inside the chip where that spares a
-   row of chips over the flow */
-.meta-strip .gauge.is-worded { flex: 1 1 300px; white-space: normal; line-height: 1.2; }
-:root:lang(ko) .meta-strip .gauge.is-worded { flex-basis: 240px; }
+/* where only shell commands changed files the changes chip is a few words, not a number: it asks the row for the room their
+   two lines take (the Korean ones are shorter), not for their whole length, and takes the second line inside the chip where
+   that spares a row of chips over the flow. In a window of 981 to 1199 px the chips are lower than two lines and their rows
+   have room: there it asks for one line. */
+.meta-strip .gauge.is-worded { flex: 1 1 230px; white-space: normal; line-height: 1.2; }
+:root:lang(ko) .meta-strip .gauge.is-worded { flex-basis: 175px; }
+.app.w-m .meta-strip .gauge.is-worded { flex-basis: 300px; }
 /* the evidence's checks are words too: they give way after the run, ending in an ellipsis, never inside a figure */
 .meta-strip .gauge dd small.checks { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .meta-strip .gauge dd small.checks > span + span { margin-left: 10px; }
