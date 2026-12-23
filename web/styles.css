@@ -779,13 +779,12 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .meta-strip .gauge dd small.line { flex: 1 1 0; width: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* where only shell commands changed files the changes chip is a few words, not a number, in one of two texts: it asks the
    row for less than two lines of the longer one take (the Korean ones are shorter), so that the row holds where another
-   machine's fonts are wider, and wraps inside the chip where that spares a row of chips over the flow. From 1200 px it is
-   the first to take the room its row has left, up to 200 px: two lines of either text, and the rest is the others'. In a
-   window of 981 to 1199 px the chips are lower than two lines: there it asks for one. */
-.meta-strip .gauge.is-worded { flex: 1 1 160px; white-space: normal; line-height: 1.2; }
+   machine's fonts are wider, and wraps inside the chip where that spares a row of chips over the flow. It is the first to
+   take the room its row has left, up to 200 px: two lines of either text, and the rest is the others'. In a window of 981
+   to 1199 px alone the chips are lower than two lines: there it asks for one, and shares the room left with the others. */
+.meta-strip .gauge.is-worded { flex: 99 1 160px; max-width: 200px; white-space: normal; line-height: 1.2; }
 :root:lang(ko) .meta-strip .gauge.is-worded { flex-basis: 130px; }
-.app.w-m .meta-strip .gauge.is-worded { flex-basis: 300px; }
-.app:is(.w-l, .w-xl) .meta-strip .gauge.is-worded { flex-grow: 99; max-width: 200px; }
+.app.w-m .meta-strip .gauge.is-worded { flex: 1 1 300px; max-width: none; }
 /* the evidence's checks are words too: they give way after the run, ending in an ellipsis, never inside a figure */
 .meta-strip .gauge dd small.checks { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .meta-strip .gauge dd small.checks > span + span { margin-left: 10px; }

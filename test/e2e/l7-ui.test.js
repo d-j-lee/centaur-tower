@@ -344,6 +344,35 @@ test('the words for files only shell commands changed push the first turn no low
   assert.deepEqual(wrong, []);
 });
 
+test('the words for files only shell commands changed are the first to take the room their row of chips has left, up to 200 px, in a narrow window as in a wide one', async (t) => {
+  const app = await start(t);
+  // The session also wrote a scratch file, so that the chip says the longer of its two texts.
+  const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, files: [{ path: '/tmp/notes.md', edits: 0, writes: 1 }] } : null);
+  const wrong = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    const { page, seen } = await open(t, app, { locale, edit });
+    await deck(page, DEMO(6));
+    for (const [width, cls] of [[390, 'w-s'], [540, 'w-s'], [768, 'w-s'], [820, 'w-s'], [980, 'w-s'], [1280, 'w-l'], [1366, 'w-l'], [1920, 'w-xl']]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.waitForFunction((c) => document.querySelector('.app')?.classList.contains(c), cls);
+      // The room left is what the chip gains when the others of its row take none of it: the measure is the same in any font.
+      const [has, could] = await page.evaluate(() => {
+        const worded = document.querySelector('.meta-strip .gauge.is-worded');
+        const others = [...document.querySelectorAll('.meta-strip .gauge')].filter((g) => g !== worded);
+        const wide = () => worded.getBoundingClientRect().width;
+        const now = wide();
+        for (const g of others) g.style.flexGrow = '0';
+        const first = wide();
+        for (const g of others) g.style.flexGrow = '';
+        return [now, first];
+      });
+      if (has > 200.5 || could - has > 4) wrong.push(`${locale} ${width}: ${Math.round(has)} px wide, ${Math.round(could)} px if first`);
+    }
+    assert.deepEqual(seen.problems, []);
+  }
+  assert.deepEqual(wrong, []);
+});
+
 // ── the strip's now-line (UI-1) ─────────────────────────────────────────────────────────────────────
 
 test('a strip\'s now-line has a row of its own at 1920 and 1366, the intent under it and away while a deck is open; at 1100 the now-line is shown and the intent is not — faces on (the default) and off', async (t) => {
