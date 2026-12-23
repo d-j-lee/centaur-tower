@@ -25,7 +25,7 @@ globalThis.document ??= { addEventListener: noop };
 
 const { ledgerOutcome, ledgerTip } = await import('../../web/js/flow.js');
 const { commandResult, rawSpan } = await import('../../web/js/deck.js');
-const { cameWords, ledgerWords, reasonWords } = await import('../../web/js/ledger.js');
+const { cameWords, followedWords, ledgerWords, reasonWords } = await import('../../web/js/ledger.js');
 const { outboundWords } = await import('../../web/js/words.js');
 const { langKeys, setLang, t } = await import('../../web/js/i18n.js');
 
@@ -111,16 +111,20 @@ test('a ledger row says its reason beside what it is the reason of, and how the 
   assert.deepEqual([live, frozen].map((rows) => rows.map((x) => says(x))), [live, frozen].map(() => ['터미널로 돌아감 — 훅이 기다리다 시간이 다 됨 · 호출이 끝남(오류 기록 없음)']));
   const cases = {
     ko: ['허용함 · 호출이 끝남(오류 기록 없음)', '거부함 · 그래도 호출이 실행됨(오류 기록 없음)', '관제탑이 답하지 않음 — 답보다 먼저 세션의 턴이나 프로세스가 끝났습니다 · 호출이 중간에 끊김',
-      '터미널로 돌아감 — 훅이 기다리다 시간이 다 됨', '보류됨 — 보류: 세션이 질문으로 끝남', '열림 #12', ''],
+      '터미널로 돌아감 — 훅이 기다리다 시간이 다 됨', '보류됨 — 보류: 세션이 질문으로 끝남', '열림 #12', '', '', ''],
     en: ['allowed · the call ended (no error recorded)', 'denied · the call ran anyway (no error recorded)', 'not answered at the tower — the session\'s turn or process ended before an answer · the call was cut off',
-      'back to the terminal — the hook stopped waiting', 'held — Held: the session ended on a question', 'opened #12', ''],
+      'back to the terminal — the hook stopped waiting', 'held — Held: the session ended on a question', 'opened #12', '', '', ''],
   };
   const ENDED = { what: 'ended', basis: 'observed' };
   const rows = [{ kind: 'approval', outcome: 'allow', came: ENDED }, { kind: 'approval', outcome: 'deny', came: ENDED }, { kind: 'approval', outcome: 'withdrawn', reason: 'ended', came: { what: 'cut', basis: 'observed' } },
-    { kind: 'approval', outcome: 'withdrawn', reason: 'timeout' }, { kind: 'directive', outcome: 'held', reason: 'question' }, { kind: 'pr', outcome: 'opened', number: 12, linked: true }, { kind: 'prompt', outcome: null }];
+    { kind: 'approval', outcome: 'withdrawn', reason: 'timeout' }, { kind: 'directive', outcome: 'held', reason: 'question' }, { kind: 'pr', outcome: 'opened', number: 12, linked: true }, { kind: 'prompt', outcome: null },
+    // A decision and a status these words do not know: nothing is said of the entry, so nothing of what followed it.
+    { kind: 'approval', outcome: 'a_later_word', came: ENDED }, { kind: 'directive', outcome: 'a_later_word', after: { files: 1 } }];
   for (const [lang, want] of Object.entries(cases)) {
     setLang(lang);
     assert.deepEqual(rows.map((x) => says(x)), want, lang);
+    // What followed is a word of the row or none at all: what asks for a note or a line about it never does so for a row that is silent.
+    for (const x of rows) assert.ok(followedWords(x) === '' || says(x).endsWith(` · ${followedWords(x)}`), `${lang} ${JSON.stringify(x)}`);
     // With no call's end to say, the words are what the row came to and then its reason, as they were.
     for (const x of rows.filter((r) => !r.came)) assert.equal(says(x, true), `${ledgerOutcome(x, true)}${reasonWords(x, true) ? ` — ${reasonWords(x, true)}` : ''}`, lang);
     assert.equal(says({ kind: 'approval', outcome: 'a_later_word', reason: 'timeout', came: ENDED }), ` — ${t('f.ap.why.timeout')}`, 'no decision to say: its call\'s end is not said');
@@ -285,8 +289,10 @@ test('no word of the ledger, the watch, the Commands tab or the briefing says a 
   setLang('ko');
   assert.equal(cameWords({ what: 'later_word', basis: 'observed' }), '', 'a word this page does not know adds nothing');
   assert.equal(outboundWords({ kind: 'pr', outcome: 'opened', number: 12, linked: true }), '열림 #12', 'the link Claude Code wrote is an open one');
-  const tips = [{ kind: 'approval', came: { what: 'ended' } }, { kind: 'approval' }, { kind: 'push' }, { kind: 'pr', outcome: 'merged' }, { kind: 'pr', outcome: 'opened', linked: true }].map(ledgerTip);
-  assert.deepEqual(tips, [t('flow.came.tip'), null, t('flow.sent.tip'), t('flow.sent.tip'), null]);
+  // A decision or a status this page has no word for: the row says nothing of what followed it, and has no tip about it.
+  const later = [{ kind: 'approval', outcome: 'a_later_word', came: { what: 'ended' } }, { kind: 'directive', outcome: 'a_later_word', after: { files: 1 } }];
+  const tips = [{ kind: 'approval', outcome: 'allow', came: { what: 'ended' } }, { kind: 'approval', outcome: 'allow' }, ...later, { kind: 'push' }, { kind: 'pr', outcome: 'merged' }, { kind: 'pr', outcome: 'opened', linked: true }].map(ledgerTip);
+  assert.deepEqual(tips, [t('flow.came.tip'), null, null, null, t('flow.sent.tip'), t('flow.sent.tip'), null]);
   assert.equal(t('flow.came.tip'), '이 호출 전체가 어떻게 끝났는지입니다. 한 줄에 여러 명령이 있으면 그 가운데 어느 것이 됐는지는 말하지 않습니다.');
   assert.equal(t('flow.sent.tip'), '이 명령이 든 호출이 오류 기록 없이 끝났습니다. 원격이 받았는지는 말하지 않습니다.');
 });

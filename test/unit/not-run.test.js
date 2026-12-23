@@ -39,6 +39,7 @@ globalThis.document ??= { addEventListener: noop };
 const { Turn } = await import('../../web/js/story.js');
 const { FlowTab } = await import('../../web/js/flow.js');
 const { JobsTab } = await import('../../web/js/jobs.js');
+const { MetaStrip } = await import('../../web/js/deck.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 
 /** The elements a node draws, its components run. */
@@ -65,9 +66,11 @@ const push = (f, res) => f.tool('Bash', { command: 'git push origin main' }, res
  */
 const TABLE = [
   ['one refused edit', (f) => edit(f, 'pay.js', HUMAN), { errors: 0, denied: 1 },
-    ['편집 1 (pay.js) (실행되지 않음 1)', '도구 1 · 실행되지 않음 1'], ['Edit 1 (pay.js) (1 not run)', '1 tools · 1 not run']],
+    ['편집 1 (실행되지 않음 1) (pay.js)', '도구 1 · 실행되지 않음 1'], ['Edit 1 (1 not run) (pay.js)', '1 tools · 1 not run']],
   ['two edits, one of them refused', (f) => edit(edit(f, 'a.js'), 'pay.js', HUMAN), { errors: 0, denied: 1 },
-    ['편집 2 (a.js, pay.js) (실행되지 않음 1)', '파일 1 · 도구 2 · 실행되지 않음 1'], ['Edit 2 (a.js, pay.js) (1 not run)', '1 files · 2 tools · 1 not run']],
+    ['편집 2 (실행되지 않음 1) (a.js, pay.js)', '파일 1 · 도구 2 · 실행되지 않음 1'], ['Edit 2 (1 not run) (a.js, pay.js)', '1 files · 2 tools · 1 not run']],
+  ['three edits of files with ordinary names, the last of them refused', (f) => edit(edit(edit(f, 'refund-calculator.test.js'), 'payment-gateway-adapter.js'), 'invoice-summary.js', HUMAN), { errors: 0, denied: 1 },
+    ['편집 3 (실행되지 않음 1) (refund-calculator.test.js', '파일 2 · 도구 3 · 실행되지 않음 1'], ['Edit 3 (1 not run) (refund-calculator.test.js', '2 files · 3 tools · 1 not run']],
   ['a push the human refused', (f) => push(f, HUMAN), { errors: 0, denied: 1 },
     ['실행 1 (실행되지 않음 1)', '도구 1 · 실행되지 않음 1'], ['Run 1 (1 not run)', '1 tools · 1 not run']],
   ['a push the gate\'s hook refused', (f) => push(f, GATE), { errors: 0, denied: 1 },
@@ -109,12 +112,42 @@ test('the page says it on the step\'s chip and in the turn\'s head, in the words
       const [chip] = classed(drawn, 'chip');
       assert.ok(words(chip).includes(said), `${lang} ${what}: the chip says ${words(chip)}`);
       assert.equal(classed([chip], 'chip')[0].props.class, errors ? 'chip has-error' : 'chip', `${lang} ${what}: an error's look is an error's`);
+      assert.deepEqual(classed([chip], 'chip-not-run').map(words), [said], `${lang} ${what}: in a look of their own (web/styles.css), whatever the chip's`);
       const [stats] = classed(drawn, 'turn-stats');
       const facts = stats.children.map((x) => [words(x), x.props.class ?? null]);
       const tail = facts.slice(-1 - (errors ? 1 : 0));
       assert.deepEqual(tail, [...(errors ? [[t('turn.errors', { n: errors }), 'bad']] : []), [said, null]], `${lang} ${what}`);
     });
   }
+});
+
+test('the chip opened, the row of a call that did not run is not drawn as an error, and one that failed is', () => {
+  for (const [what, calls] of TABLE) {
+    const [turn] = buildStory(sessionOf(calls)).turns;
+    const { items } = turn.phases[0].steps[0];
+    const drawn = draw({ type: Turn, props: { turn, defaultOpen: true, stepsOpen: true }, children: [] });
+    assert.deepEqual(classed(drawn, 'item').map((n) => n.props.class), items.map((it) => (it.err && !it.denied ? 'item is-error' : 'item')), what);
+    assert.ok(items.some((it) => it.denied), `${what}: a call that did not run is among them`);
+  }
+});
+
+test('the deck\'s strip counts them out of the errors and says how many there are in the title of that count; none, no title', async () => {
+  const strip = async (calls) => {
+    const root = tmpDir('centaur-claude-');
+    const f = calls(fake().prompt('고쳐줘').say('고칩니다')).end('고쳤습니다');
+    writeTree(root, [f]);
+    const now = T0 + 30 * 60_000;
+    const state = new State(tmpDir('centaur-home-'), () => now);
+    const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => now }), now: () => now, isAlive: () => true });
+    await index.scan();
+    const d = liteOf(await index.detail(f.id));
+    return () => classed(draw({ type: MetaStrip, props: { d, row: null, now, onRaw: null, detail: null, onDetail: noop, onTab: noop, onInfo: noop }, children: [] }), 'gauge')
+      .filter((g) => words(g).startsWith(t('g.errors'))).map((g) => [words(g), g.props.title]);
+  };
+  const one = await strip((f) => edit(push(push(f, HUMAN), { error: 'Exit code 1\n! [rejected]' }), 'a.js'));
+  inBoth(() => assert.deepEqual(one(), [[`${t('g.errors')}1/ 3`, t('turn.notRun', { n: 1 })]]));
+  const none = await strip((f) => edit(f, 'a.js'));
+  assert.deepEqual(none(), [[`${t('g.errors')}0/ 1`, undefined]]);
 });
 
 test('the cockpit\'s flow window says it of a turn, of the phase it was in, and of a folded run of automatic turns', async () => {
@@ -135,8 +168,8 @@ test('the cockpit\'s flow window says it of a turn, of the phase it was in, and 
       assert.ok(rows().some((r) => plain(r).includes(`${stats} · ${said}`)), `${lang} ${what}: ${rows().map(plain).join('\n')}`);
     });
     win.key({ name: 'return' });
-    const phase = rows().find((r) => plain(r).includes('· 고칩니다'));
-    assert.equal(plain(phase).trim(), `· 고칩니다 · ${t('turn.notRun', { n: denied })}`, what);
+    const phase = rows().find((r) => /^ +· .*고칩니다$/.test(plain(r)));
+    assert.equal(plain(phase).trim(), `· ${t('turn.notRun', { n: denied })} · 고칩니다`, `${what}: before the title, which a narrow row cuts`);
     assert.equal(phase.some((p) => p[0] === 'red'), errors > 0, `${what}: red is an error's`);
   }
   // Two automatic turns in one row, one of them with a call that did not run.
@@ -166,11 +199,14 @@ test('a row of the page\'s turn list marks it with a sign of another shape than 
   assert.deepEqual(marksOf({ id: s.id, ...liteOf({ story: buildStory(s), commands: s.commands, files: [] }) }), [[], [['trow-dot is-not-run', t('turn.notRun', { n: 1 })]], []]);
 });
 
-test('the digest says it after the errors', () => {
+test('the digest says it after the errors, in the words of every surface', () => {
   for (const [what, calls, { errors, denied }] of TABLE) {
     const s = sessionOf(calls);
     const story = buildStory(s);
-    for (const [lang, line] of [['ko', `오류 ${errors} · 실행되지 않음 ${denied} · 편집`], ['en', `errors ${errors} · not run ${denied} · edits`]]) {
+    for (const [lang, before, after] of [['ko', `오류 ${errors}`, '편집'], ['en', `errors ${errors}`, 'edits']]) {
+      setLang(lang);
+      const line = `${before} · ${t('turn.notRun', { n: denied })} · ${after}`;
+      setLang('ko');
       const { text } = digestOf({ id: s.id, story, evidenceDetail: evidenceFor(s) }, { now: T0, fence: 'a1b2c3d4e5f6', lang });
       assert.ok(text.includes(line), `${lang} ${what}: ${text}`);
     }
@@ -212,12 +248,14 @@ test('a turn with no such call is what it was: no key for it in the story, the t
   });
 });
 
-test('at 80 columns the watch says each of them whole, and no line is wider than a narrow terminal', () => {
+test('at 80 columns the watch says each of them whole, whatever the names of the files; at 60 it still says how many, and at 40 no line is wider', () => {
   for (const [what, calls, , ...said] of TABLE) {
     const s = sessionOf(calls);
     inBoth((lang, at) => {
       const lines = watched(s, 80);
       for (const phrase of said[at]) assert.ok(lines.some((l) => l.includes(phrase)), `${lang} ${what}: ${phrase} in\n${lines.join('\n')}`);
+      const count = said[at][0].slice(0, said[at][0].indexOf(')') + 1);
+      assert.ok(watched(s, 60).some((l) => l.includes(count)), `${lang} ${what}: ${count} in\n${watched(s, 60).join('\n')}`);
       for (const cols of [40, 80]) assert.ok(watched(s, cols).every((l) => cells(l) <= cols), `${lang} ${what} at ${cols}`);
     });
   }

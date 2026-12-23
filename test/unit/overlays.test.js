@@ -662,6 +662,15 @@ test('flow: d says what followed a delivered directive under its row, and at the
   assert.match(said.find((r) => r.includes('지시 테스트부터 고쳐줘')), /지시 테스트부터 고쳐줘 · 전달됨 · T1\s*$/);
   assert.match(said.find((r) => r.includes('npm publish')), /승인 요청 npm publish · 허용함 · T1 \(추정\)\s*$/);
   assert.equal(said.some((r) => r.includes('그 뒤') || r.includes('호출')), false, said.join('\n'));
+  // Nor does a row whose decision it has no word for say what followed it: no line under it, and no note at the foot.
+  const unknown = { ...given, directives: [{ ...given.directives[0], status: 'a_later_word' }], approvalsDecided: [{ ...allowed.approvalsDecided[0], decision: 'a_later_word' }] };
+  const u = await open('overlay.flow', rig({ detail: detailOf(flowSession(), unknown) }));
+  u.win.key(key('d'));
+  const bare = plain(u.rows({ cols: 80, rows: 40 }));
+  const row = bare.findIndex((r) => r.includes('npm publish'));
+  assert.match(bare[row], /승인 요청 npm publish · T1\s*$/);
+  assert.ok(!bare.some((r) => /^ {6}/.test(r)), `no line of its own under a row:\n${bare.join('\n')}`);
+  assert.equal(bare.some((r) => r.includes('호출')), false, bare.join('\n'));
 });
 
 test('flow: d lists what left the machine — the pushes and the pull requests — from the detail\'s commands and links, as the page\'s ledger does (C2, D46)', async () => {

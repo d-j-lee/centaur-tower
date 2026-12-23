@@ -5,7 +5,7 @@
 import { t, tOr } from '../../web/js/i18n.js';
 import { STATE_STYLE, STATE_GLYPH, EVIDENCE_STYLE, clockAt, dur, hhmm, oneLine, signalLabel, signalWords, metaWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
-import { cells } from './term.js';
+import { aside, cells } from './term.js';
 
 const INDENT = '        ';
 /** The words of each point at which the hook puts a pinned north star into the session, named whole (no prefix built). */
@@ -16,7 +16,10 @@ const YOUR_TURN = () => [[STATE_STYLE.your_turn, `──── ${t('state.your_t
 /** How many of the calls counted ended with an error, and after them how many did not run ("오류 1", "실행되지 않음 1"): those there are. */
 const failedAndNotRun = ({ errors, denied }) => [errors ? t('turn.errors', { n: errors }) : '', denied ? t('turn.notRun', { n: denied }) : ''].filter(Boolean);
 
-/** The work of a phase in one phrase: "탐색 6 · 편집 2 (pay.js, refund.js) · 실행 3 (오류 1 · 실행되지 않음 1)". */
+/**
+ * The work of a phase in one phrase: "탐색 6 · 편집 3 (실행되지 않음 1) (pay.js, refund.js) · 실행 3 (오류 1)". What failed or did
+ * not run stands before the files' names: a narrow row cuts the names, and an edit that was refused never reads as done.
+ */
 function workOf(steps) {
   const by = new Map();
   for (const s of steps) {
@@ -27,9 +30,9 @@ function workOf(steps) {
   }
   return [...by].map(([cls, g]) => {
     let text = `${tOr(`cls.${cls}`, cls)} ${g.count}`;
-    if (cls === 'edit' && g.labels.length) text += ` (${g.labels.slice(0, 3).join(', ')}${g.labels.length > 3 || g.more ? ' …' : ''})`;
     const beside = failedAndNotRun(g).join(' · ');
     if (beside) text += ` (${beside})`;
+    if (cls === 'edit' && g.labels.length) text += ` (${g.labels.slice(0, 3).join(', ')}${g.labels.length > 3 || g.more ? ' …' : ''})`;
     return text;
   }).join(' · ');
 }
@@ -192,7 +195,8 @@ const CAME_EXIT = { 'f.came.failed': 'f.came.failed.exit', 'f.came.ran.failed': 
 
 /**
  * "↳ 허용한 호출이 끝남(오류 기록 없음) · 걸린 규칙 force-push": how the call of a decided request ended (src/core/feed.js
- * tellCame), then its rule, or the kind of an answer request. A denied call that ran is the alarm's red.
+ * tellCame), then its rule, or the kind of an answer request. A denied call that ran is the alarm's red. A row too narrow
+ * for it ends before the parentheses, never inside them (term.js aside()).
  */
 function cameLines(beat, time) {
   const { what, exit, basis } = beat.came ?? {};
@@ -202,7 +206,7 @@ function cameLines(beat, time) {
   const key = words[what];
   const said = Number.isInteger(exit) && Object.hasOwn(CAME_EXIT, key) ? t(CAME_EXIT[key], { n: exit }) : t(key);
   const of = beat.rule ? t('f.came.rule', { rule: beat.rule }) : Object.hasOwn(ANSWER_KIND, beat.apKind) ? t(ANSWER_KIND[beat.apKind]) : '';
-  return [[time, '   ', [ran ? 'red' : 'dim', `↳ ${basis === 'inferred' ? t('flow.came.inferred', { came: said }) : said}`], ['dim', of ? ` · ${of}` : '']]];
+  return [[time, '   ', aside(ran ? 'red' : 'dim', `↳ ${basis === 'inferred' ? t('flow.came.inferred', { came: said }) : said}`), ['dim', of ? ` · ${of}` : '']]];
 }
 
 function approvalLines(beat, time) {

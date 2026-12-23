@@ -76,7 +76,7 @@ const WORDS = {
     observed: '관측', inferred: '추론', since: '부터', reason: '이유', status: '상태', evidence: '증거', editsAfter: '마지막 변경 뒤 편집',
     checksAfter: '종류별 마지막 검사', masked: '결과 가려짐', context: '맥락', tokens: '토큰', windowGuess: '창 추정', measured: 'Claude Code가 잰 사용률', cost: '비용', costNone: '기록 없음',
     none: '없음', pinned: '사람이 정함', confirmed: '확인됨', firstPrompt: '첫 프롬프트에서', human: '사람', auto: '자동', slash: '슬래시 명령',
-    phases: '단계', report: '보고', tools: '도구', errors: '오류', notRun: '실행되지 않음', edits: '편집', commands: '명령', agents: '서브에이전트', elsewhere: '다른 곳에서',
+    phases: '단계', report: '보고', tools: '도구', errors: '오류', notRun: (n) => `실행되지 않음 ${n}`, edits: '편집', commands: '명령', agents: '서브에이전트', elsewhere: '다른 곳에서',
     ofAgent: '서브에이전트가', start: '시작', end: '끝', level: '수준', approvalsWaiting: '승인 대기', decided: '규칙별 결정', queued: '대기 중인 지시',
     allow: '허용', deny: '거부', other: '그 밖', notHeld: [
       '도구의 입력과 출력 본문, 파일 내용, diff',
@@ -98,7 +98,7 @@ const WORDS = {
     observed: 'observed', inferred: 'inferred', since: 'since', reason: 'reason', status: 'state', evidence: 'evidence', editsAfter: 'edits after the last check',
     checksAfter: 'last check of each kind', masked: 'result hidden', context: 'context', tokens: 'tokens', windowGuess: 'window inferred', measured: 'as Claude Code measured it', cost: 'cost', costNone: 'not recorded',
     none: 'none', pinned: 'set by the human', confirmed: 'confirmed', firstPrompt: 'from the first prompt', human: 'human', auto: 'automatic', slash: 'slash command',
-    phases: 'phases', report: 'report', tools: 'tools', errors: 'errors', notRun: 'not run', edits: 'edits', commands: 'commands', agents: 'subagents', elsewhere: 'elsewhere',
+    phases: 'phases', report: 'report', tools: 'tools', errors: 'errors', notRun: (n) => `${n} not run`, edits: 'edits', commands: 'commands', agents: 'subagents', elsewhere: 'elsewhere',
     ofAgent: 'by a subagent', start: 'started', end: 'ended', level: 'level', approvalsWaiting: 'approvals waiting', decided: 'decisions by rule', queued: 'directives queued',
     allow: 'allow', deny: 'deny', other: 'other', notHeld: [
       'the bodies of tool inputs and outputs, file contents, diffs',
@@ -314,7 +314,7 @@ function sessionParts(d, { w, q, qid, now, fence, kind, include }) {
     const parts = [`- T${t.n} ${hhmm(t.start ?? t.ts)} ${who}${t.state && t.state !== 'done' ? ` (${word(t.state)})` : ''}`];
     if (titles.length) parts.push(`${w.phases} ${q(titles.join(' / '), TITLES_KEPT * (TITLE_MAX + 3))}`);
     if (asText(t.final?.text)) parts.push(`${w.report} ${q(t.final.text, REPORT_MAX)}`);
-    parts.push(`${w.tools} ${num(s.tools) ?? 0} · ${w.errors} ${num(s.errors) ?? 0}${num(s.denied) ? ` · ${w.notRun} ${s.denied}` : ''} · ${w.edits} ${num(s.edits) ?? 0} · ${w.commands} ${num(s.commands) ?? 0}${num(s.agents) ? ` · ${w.agents} ${s.agents}` : ''} · ${dur(t.ms)}`);
+    parts.push(`${w.tools} ${num(s.tools) ?? 0} · ${w.errors} ${num(s.errors) ?? 0}${num(s.denied) ? ` · ${w.notRun(s.denied)}` : ''} · ${w.edits} ${num(s.edits) ?? 0} · ${w.commands} ${num(s.commands) ?? 0}${num(s.agents) ? ` · ${w.agents} ${s.agents}` : ''} · ${dur(t.ms)}`);
     return parts.join(' · ');
   });
 

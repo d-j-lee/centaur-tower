@@ -81,7 +81,12 @@ function allowedPush() {
 }
 /** The line of how the call ended, in the place of a time (it has none of its own). */
 const CAME = (line) => /^ +↳ /.test(line);
-const SAID = '        ↳ 허용한 호출이 끝남(오류 기록 없음) · 걸린 규칙 force-push';
+/** It at each width: never cut inside the parentheses, where "(오류 기록…" would read as an error recorded. */
+const SAID = {
+  80: '        ↳ 허용한 호출이 끝남(오류 기록 없음) · 걸린 규칙 force-push',
+  60: '        ↳ 허용한 호출이 끝남(오류 기록 없음) · 걸린 규칙 f…',
+  40: '        ↳ 허용한 호출이 끝남…',
+};
 const PUSHES = [['vscode', 80], ['vscode', 60], ['vscode', 40], ['wt', 60]];
 
 test.before(() => {
@@ -112,8 +117,7 @@ for (const [model, cols] of PUSHES) {
     assert.equal(r.printed.filter(CAME).length, 1, r.printed.join('\n'));
     const kept = r.history.filter(CAME);
     assert.equal(kept.length, 1, r.history.join('\n'));
-    if (cols === 80) assert.equal(kept[0], SAID);
-    else assert.ok(kept[0].endsWith('…') && SAID.startsWith(kept[0].slice(0, -1)), `cut at the window's edge, not wrapped: ${kept[0]}`);
+    assert.equal(kept[0], SAID[cols], 'cut at the window\'s edge, not wrapped');
     assert.deepEqual(compareHistory(r.history, r.printed), []);
     assert.equal(r.wraps, 0);
   });

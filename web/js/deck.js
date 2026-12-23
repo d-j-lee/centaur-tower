@@ -398,10 +398,6 @@ export function contextOf(ctx) {
 }
 
 /**
- * The meta strip: one line of chips — context, verification, tasks, files, jobs, errors, cost — each opening what it
- * summarises (a detail under the strip, a tab, or the info sheet).
- */
-/**
  * The session's cost and where it was measured (C7): the figure Claude Code's status line is counting now (the board's row
  * says so, `cost.live`), else the transcript's own record as of when it was written (the detail's `cost`), else the last
  * figure the status line reported. Null when none is known.
@@ -416,7 +412,12 @@ export function costOf(d, row) {
   return null;
 }
 
-function MetaStrip({ d, row, now, onRaw, detail, onDetail, onTab, onInfo }) {
+/**
+ * The meta strip: one line of chips — context, verification, tasks, files, jobs, errors, cost — each opening what it
+ * summarises (a detail under the strip, a tab, or the info sheet). A call that did not run is none of the errors: the title of
+ * their count says how many there are.
+ */
+export function MetaStrip({ d, row, now, onRaw, detail, onDetail, onTab, onInfo }) {
   const ctx = d.context ?? {};
   const tp = d.taskProgress ?? { done: 0, total: 0 };
   const jobs = d.jobs?.counts ?? {};
@@ -432,7 +433,7 @@ function MetaStrip({ d, row, now, onRaw, detail, onDetail, onTab, onInfo }) {
     ${tp.total > 0 && html`<${Chip} cls="is-tasks" name=${t('pg.meta.tasks')} onOpen=${() => onTab('tasks')}>${tp.done}/${tp.total}${tp.active && html` <small class="line" translate=${false} title=${tp.active}>${marked(tp.active)}</small>`}<//>`}
     <${Chip} cls=${changes.lines ? undefined : 'is-worded'} name=${t('g.changes')} title=${changes.tip ?? undefined} onOpen=${() => onTab('workspace')}>${changes.text}${changes.lines && html`<small><span class="plus">+${changes.lines.added}</span> <span class="minus">−${changes.lines.removed}</span></small>`}<//>
     <${Chip} name=${t('pg.meta.jobs')} onOpen=${() => onTab('jobs')}>${t('pg.meta.jobs.v', { run: jobs.running ?? 0, failed: jobs.failed ?? 0 })}${agents.total > 0 && html`<small>${t('g.agents.v', { run: agents.running, total: agents.total })}</small>`}<//>
-    <${Chip} name=${t('g.errors')} onOpen=${() => onTab('commands', 'failed')}>${counts.errors ?? 0}<small>/ ${counts.tools ?? 0}</small><//>
+    <${Chip} name=${t('g.errors')} title=${counts.denied > 0 ? t('turn.notRun', { n: counts.denied }) : undefined} onOpen=${() => onTab('commands', 'failed')}>${counts.errors ?? 0}<small>/ ${counts.tools ?? 0}</small><//>
     ${cost && html`<${Chip} cls="is-cost" name=${t('g.cost')} title=${t(`g.cost.${cost.how}.tip`)} onOpen=${onInfo}>${`$${cost.usd.toFixed(2)}`}<small>${t(`g.cost.${cost.how}`)}</small><//>`}
   </dl>`;
 }

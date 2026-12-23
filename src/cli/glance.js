@@ -15,8 +15,8 @@ const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e)
  * The glance file (centaur.glance/1) from an index and a desk: every session at a glance in the fleet's order, the
  * counts, the account's band (Index#account: its rate limits as `rate`, a usage-limit stop as `account.stopped`), with
  * two accounts or more each one's own (`accounts`, the first ACCOUNTS_MAX of Index#accounts; `rate` and `account` are the
- * first one's then), the config folders it reads (`folders`: by them a status line tells whether the band is its session's),
- * and the tower's watching and gate. The sessions
+ * first one's then), the config folders it reads (`folders`: by them a status line tells whether the band is its session's,
+ * comparing text, so each is written as its whole path however it was typed), and the tower's watching and gate. The sessions
  * are the index's overview through glanceEntries(), as a cockpit makes its fleet from the overview it reads
  * (src/cli/cockpit/app.js). A session the tower holds a stop for carries it as its detail has it (Index#stopDetailOf,
  * bounded by glanceStopOf; D85): stops live only in the tower's memory, and `centaur watch` beside the session's terminal
@@ -42,7 +42,7 @@ export function glanceFileOf({ index, desk, state, now, prev = null, writer = { 
     schema: GLANCE_SCHEMA, at: now, writer,
     tower: tower !== undefined ? tower : { watching: desk.watching(), gate },
     fleet: fleet.counts, rate: band.intake, account: { stopped: band.stopped }, ...(accounts.length ? { accounts } : {}),
-    ...(Array.isArray(index.roots) ? { folders: index.roots.slice(0, FOLDERS_MAX) } : {}), sessions: fleet.entries,
+    ...(Array.isArray(index.roots) ? { folders: index.roots.slice(0, FOLDERS_MAX).map((root) => path.resolve(root)) } : {}), sessions: fleet.entries,
   };
   return { file, fleet };
 }

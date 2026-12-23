@@ -15,7 +15,7 @@ import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { PilotDesk } from '../../src/store/pilotdesk.js';
 import { useManagedSettingsDir } from '../../src/store/claudeSettings.js';
-import { ACCOUNTS_MAX, writeGlance } from '../../src/store/glance.js';
+import { ACCOUNTS_MAX, FOLDERS_MAX, writeGlance } from '../../src/store/glance.js';
 import { glanceFileOf, runGlance } from '../../src/cli/glance.js';
 import { statusRows } from '../../src/cli/statusline.js';
 import { paint } from '../../src/cli/term.js';
@@ -144,6 +144,32 @@ test('a tower started for the company\'s folder only: the status line of a priva
   const beside = second(path.join(path.dirname(work), '.claude'));
   assert.ok(beside.endsWith(' │ 한도 사용률 모름'), beside);
   assert.doesNotMatch(beside, /\(추정\)|96%/);
+});
+
+test('glance.json names each config folder by its whole path however it was typed (CLAUDE_CONFIG_DIR with `..`, a doubled separator, an end separator, a relative path), so a new session\'s transcript is known to be in it', async () => {
+  const { mine, theirs } = pair();
+  const e = await over({ '.claude-work': [theirs] }, { limits: [[theirs, { five_hour: { used_percentage: 96, resets_at: (NOW + 4 * H) / 1000 } }]] });
+  const [work] = e.roots;
+  const up = path.dirname(work);
+  const typed = [`${up}${path.sep}other${path.sep}..${path.sep}.claude-work`, `${up}${path.sep}${path.sep}.claude-work`, `${work}${path.sep}`, path.relative(process.cwd(), work)];
+  for (const root of typed) {
+    const index = new Index({ roots: [root], state: e.state, desk: e.desk, now: () => NOW, isAlive: () => true });
+    await index.scan();
+    const { file } = glanceFileOf({ index, desk: e.desk, state: e.state, now: NOW });
+    assert.deepEqual(file.folders, [work], root);
+    writeGlance(e.state.home, file, { now: NOW });
+    const input = statusLineInput(mine, { transcriptPath: path.join(work, 'projects', '-work-blog', `${mine.id}.jsonl`), rate_limits: undefined });
+    assert.match(paint(statusRows({ text: JSON.stringify(input), home: e.state.home, now: NOW, cols: 200, rows: 2, isAlive: () => true, write: false }).rows[1]), /5시간 96%/, root);
+  }
+});
+
+test('glance.json names the first 64 config folders at most, as its reader keeps', async () => {
+  const e = await over({ '.claude': [pair().mine] });
+  const roots = Array.from({ length: 65 }, (_, i) => path.join(path.dirname(e.roots[0]), `.claude-${i}`));
+  const index = { roots, overview: () => ({ sessions: [], approvals: [] }), account: () => ({ stopped: null, intake: null }) };
+  const { file } = glanceFileOf({ index, desk: e.desk, state: e.state, now: NOW });
+  assert.equal(FOLDERS_MAX, 64);
+  assert.deepEqual(file.folders, roots.slice(0, 64));
 });
 
 test('glance.json carries the first 16 accounts at most, in the index\'s order', async () => {

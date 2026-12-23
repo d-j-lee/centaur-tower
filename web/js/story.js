@@ -26,9 +26,10 @@ function Said({ text, line, onRaw }) {
   </div>`;
 }
 
+/** A step's calls, one a row. One that did not run (`denied`) is no error, and has not the look of one: its chip says how many. */
 function Items({ step, onRaw }) {
   return html`<div class="items">
-    ${step.items.map((it) => html`<div class=${cx('item', it.err && 'is-error')}>
+    ${step.items.map((it) => html`<div class=${cx('item', it.err && !it.denied && 'is-error')}>
       <span class="item-main"><span translate=${false}><span class="mono">${marked(it.name)}</span> ${step.cls === RUNS ? legible(it.detail || it.label) : marked(it.detail || it.label)}</span>
         ${it.head && html`<span class="item-head" translate=${false}>${marked(it.head)}</span>`}
         ${!it.done && html`<span class="item-head">${it.orphan ? t('item.orphan') : t('item.running')}</span>`}

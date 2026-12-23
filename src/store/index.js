@@ -1944,8 +1944,9 @@ export class Index extends EventEmitter {
       context: this.contextOf(s, ctx.context),
       tokens: { input: s.usage.input, output: s.usage.output, cacheRead: s.usage.cacheRead, cacheCreate: s.usage.cacheCreate },
       // files: the project files it and its subagents changed; filesAtLeast: a shell command that changes files ran too, and
-      // names none of them; added, removed: the lines the edits of those files added and removed (changedFilesOf).
-      counts: { prompts: s.counts.prompts, tools: s.counts.tools, errors: s.counts.toolErrors, edits: s.counts.edits, files: changed.n, filesAtLeast: changed.atLeast, added: changed.added, removed: changed.removed, compactions: s.counts.compactions },
+      // names none of them; added, removed: the lines the edits of those files added and removed (changedFilesOf). denied: the
+      // tool calls that did not run, no error among `errors`; no key where none.
+      counts: { prompts: s.counts.prompts, tools: s.counts.tools, errors: s.counts.toolErrors, edits: s.counts.edits, files: changed.n, filesAtLeast: changed.atLeast, added: changed.added, removed: changed.removed, compactions: s.counts.compactions, ...(s.counts.denied ? { denied: s.counts.denied } : {}) },
       taskProgress: { done: tasks.filter((t) => t.status === 'completed').length, total: tasks.length, active: activeTask?.subject ?? null },
       // failed: the subagents that failed since the human last spoke — an older failure is history, not news.
       agents: agentCounts(agentRows, { since: this.humanPromptTs(e) }),

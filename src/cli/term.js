@@ -316,6 +316,21 @@ export function link(text, url, style = '') {
   return piece;
 }
 
+const ASIDES = new WeakSet();
+/**
+ * A piece, `[style, text]`, whose parentheses say what the words before them do not: paint() never cuts it inside them,
+ * for "끝남(오류 기록 없음)" cut there reads as "(오류 기록…", its opposite. Where the cut would fall inside, the line ends
+ * before the opening one. For the interface's own words, whose parentheses hold no others.
+ * @returns {[string, string]}
+ */
+export function aside(style, text) {
+  const piece = [String(style ?? ''), String(text ?? '')];
+  ASIDES.add(piece);
+  return piece;
+}
+/** A cut text of an aside() piece, ended before the parenthesis its cut left open, where it left one. */
+const beforeAside = (cutText) => cutText.replace(/\s*\([^()]*…$/u, '…');
+
 /** A line's pieces: a line is a string, an array of pieces, or one piece made by link(). */
 export function piecesOf(line) {
   return LINKS.has(line) ? [line] : Array.isArray(line) ? line : [line];
@@ -324,8 +339,8 @@ export function piecesOf(line) {
 /**
  * One line from its pieces, each `[style, text]`, `[style, text, url]` (a link) or plain text. Every piece is
  * made safe, the line is cut to `cols` cells, the styles ("bold yellow") become colour codes when `color` is
- * on, and a piece with a target becomes a link when `links` is on. With `steady` every piece is drawn in the
- * steady alphabet (steady()). It reads no more of the pieces than fits.
+ * on, and a piece with a target becomes a link when `links` is on. A piece made by aside() is not cut inside its
+ * parentheses. With `steady` every piece is drawn in the steady alphabet (steady()). It reads no more of the pieces than fits.
  * @param {(string|[string, string]|[string, string, string])[]} pieces
  * @param {{color?:boolean, cols?:number, links?:boolean, steady?:boolean}} [opts]
  */
@@ -341,7 +356,8 @@ export function paint(pieces, { color = false, cols = Infinity, links = false, s
     if (even) { const h = head(s, budgetFor(room)); c = cut(steady(h.text), room, undefined, h.more); } else c = cut(s, room, safeChar);
     room = c.whole ? room - c.width : 0;
     if (!c.text) continue;
-    const text = links && url ? wrapLink(c.text, url) : c.text;
+    const said = !c.whole && ASIDES.has(piece) ? beforeAside(c.text) : c.text;
+    const text = links && url ? wrapLink(said, url) : said;
     const codes = String(style ?? '').split(/\s+/).map((name) => SGR[name]).filter(Boolean);
     out += color && codes.length ? `${ESC}[${codes.join(';')}m${text}${ESC}[0m` : text;
   }

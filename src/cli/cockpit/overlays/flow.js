@@ -28,9 +28,9 @@ const firstLine = (text) => String(text ?? '').split(/\r?\n/).find((l) => l.trim
  * wakeLabel: a background task's by how it ended), the page's and every terminal's.
  */
 const wakeWord = (r) => `${wakeGlyph(r.wake)} ${wakeLabel(r) ?? t('turn.wake.other')}`;
-/** " · 실행되지 않음 1": how many of the calls did not run, after the counts beside it; nothing where none. */
-const notRun = (x) => (x?.denied ? ` · ${t('turn.notRun', { n: x.denied })}` : '');
-const statsOf = (s) => `${t('ov.fl.stats', { tools: s?.tools ?? 0, edits: s?.edits ?? 0, errors: s?.errors ?? 0 })}${notRun(s)}`;
+/** "실행되지 않음 1": how many of the calls did not run; nothing where none. */
+const notRun = (x) => (x?.denied ? t('turn.notRun', { n: x.denied }) : '');
+const statsOf = (s) => [t('ov.fl.stats', { tools: s?.tools ?? 0, edits: s?.edits ?? 0, errors: s?.errors ?? 0 }), notRun(s)].filter(Boolean).join(' · ');
 const checksOf = (checks) => list(checks).map((c) => [c.outcome === 'pass' ? 'green' : c.outcome === 'fail' ? 'red' : 'yellow',
   ` ${c.outcome === 'pass' ? '✓' : c.outcome === 'fail' ? '✗' : '?'}${c.cat ?? ''}`]);
 
@@ -104,7 +104,8 @@ export function createFlow(ctx) {
       }
       body.push({ id, pieces: [['bold', `${open ? '▾' : '▸'} `], ...turnPieces(r)] });
       if (!open) continue;
-      for (const p of list(r.phases)) body.push({ pieces: [['dim', '      · '], [p.errors ? 'red' : '', firstLine(p.title) || '—'], ['dim', notRun(p)]] });
+      // What did not run stands before a phase's title: a narrow row cuts the title.
+      for (const p of list(r.phases)) body.push({ pieces: [['dim', `      · ${p.denied ? `${notRun(p)} · ` : ''}`], [p.errors ? 'red' : '', firstLine(p.title) || '—']] });
       if (r.phasesMore) body.push({ pieces: [['dim', `      … +${r.phasesMore}`]] });
       if (r.final?.text) body.push({ pieces: [[STATE_STYLE.your_turn, `      ${STATE_GLYPH.your_turn} ${t('w.report')}: `], ['', firstLine(r.final.text)]] });
       if (list(r.changed).length) body.push({ pieces: [['dim', `      ${t('ov.fl.changed', { files: r.changed.join(', ') })}${r.changedMore ? ` +${r.changedMore}` : ''}`]] });

@@ -153,13 +153,22 @@ export function afterWords(after) {
   return after.with ? t('flow.after.with', { what, n: after.with }) : what;
 }
 
+/** What a directive or a queued item came to by itself, in words: directiveOutcome() says the rest. '' with no outcome to say. */
+function deliveredWords(x) {
+  const o = x?.outcome;
+  if (waking(o, x?.via)) return t('dir.waking');
+  return o ? tOr(`flow.out.${o}`, tOr(`dir.${o}`, '')) : '';
+}
+
 /**
- * What followed a ledger entry, in words: how the call of an approval request ended (`came`, cameWords), or what stands
- * in the record after a directive or a queued item (`after`, afterWords). '' for nothing.
+ * What followed a ledger entry, in the words its row says: how the call of an approval request ended (`came`, cameWords),
+ * or what stands in the record after a directive or a queued item (`after`, afterWords). '' for nothing, and for an entry
+ * whose own outcome has no word here: its row is silent, and what followed it is not said. Both surfaces ask this one
+ * question before a tip, a line or a note about such words (web/js/flow.js ledgerTip, the cockpit's decisions window).
  */
 export function followedWords(x) {
-  if (x?.kind === 'approval') return cameWords(x.came, { denied: deniedHere(x) });
-  return x?.kind === 'directive' || x?.kind === 'queued' ? afterWords(x.after) : '';
+  if (x?.kind === 'approval') return decidedWords(x) && cameWords(x.came, { denied: deniedHere(x) });
+  return (x?.kind === 'directive' || x?.kind === 'queued') && deliveredWords(x) ? afterWords(x.after) : '';
 }
 /** The words said of an entry, and after them what followed it. */
 const followedBy = (said, followed) => (followed ? t('flow.came', { said, came: followed }) : said);
@@ -170,8 +179,7 @@ const followedBy = (said, followed) => (followed ? t('flow.came', { said, came: 
  * @param {{outcome?:string|null, reason?:string|null, came?:object}} x @param {boolean} [headless]
  */
 export function approvalOutcome(x, headless = false) {
-  const said = decidedWords(x, headless);
-  return said && followedBy(said, followedWords(x));
+  return followedBy(decidedWords(x, headless), followedWords(x));
 }
 
 /** What a question or a plan the session asked came to: decided at the tower where the hook applied it (AT_TOWER), else as the transcript says. */
@@ -197,10 +205,7 @@ export function waking(status, via) {
  * @param {{kind?:string, outcome?:string|null, via?:string|null, after?:object}} x
  */
 export function directiveOutcome(x) {
-  const o = x?.outcome;
-  if (waking(o, x?.via)) return t('dir.waking');
-  const said = o ? tOr(`flow.out.${o}`, tOr(`dir.${o}`, '')) : '';
-  return said && followedBy(said, followedWords(x));
+  return followedBy(deliveredWords(x), followedWords(x));
 }
 
 /**
@@ -225,8 +230,7 @@ export function reasonWords(x, headless = false) {
 export function ledgerWords(x, outcomeOf, headless = false) {
   const said = outcomeOf(x.came || x.after ? { ...x, came: null, after: null } : x, headless);
   const why = reasonWords(x, headless);
-  const words = why ? `${said} — ${why}` : said;
-  return said ? followedBy(words, followedWords(x)) : words;
+  return followedBy(why ? `${said} — ${why}` : said, followedWords(x));
 }
 
 /**

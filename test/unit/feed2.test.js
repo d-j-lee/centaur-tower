@@ -18,7 +18,7 @@ import { createSession, ingestLine } from '../../src/core/session.js';
 import { newMemory, observe, liveOf, labelOf, recap, liveCountsKey, CATCH_UP_PHASES } from '../../src/core/feed.js';
 import { HELD_WHY } from '../../src/core/release.js';
 import { linesOf, viewOf, awayRows } from '../../src/cli/lines.js';
-import { paint } from '../../src/cli/term.js';
+import { cells, paint } from '../../src/cli/term.js';
 import { setLang, t } from '../../web/js/i18n.js';
 import { liveLine, signalWords, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
 
@@ -73,6 +73,14 @@ test('checks that prove nothing are counted in their phase, not told; a pass or 
   const f = fake().prompt('go').say('돌립니다.');
   edit(f).tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n1 failing' }).end('실패합니다.');
   assert.deepEqual(observe(newMemory(), view(f)).filter((b) => b.kind === 'check').map((c) => c.outcome), ['fail']);
+});
+
+test('a check\'s beat carries the exit code the record says, and none where it says none: the failure\'s 1 is filled in, not read', () => {
+  const f = fake().prompt('go').say('돌립니다.');
+  edit(f).tool('Bash', { command: 'npm test' }, { error: 'Exit code 2\n1 failing' }).tool('Bash', { command: 'npm run lint' }, { error: 'spawn failed' })
+    .tool('Bash', { command: 'npx tsc --noEmit' }, { text: '' }).end('실패합니다.');
+  assert.deepEqual(observe(newMemory(), view(f)).filter((b) => b.kind === 'check').map((c) => [c.cmd, c.outcome, c.exit]),
+    [['npm test', 'fail', 2], ['npm run lint', 'fail', null], ['npx tsc --noEmit', 'pass', 0]]);
 });
 
 test('a small wake turn is one wake beat when it closes; one that edits is told in full', () => {
@@ -738,6 +746,14 @@ test('approvals: how an allowed call ended is told once, when its end is first s
       setLang(lang);
       told.forEach((b, i) => assert.ok(draw(b).endsWith(SAID[lang][i]), `${lang}: ${draw(b)}`));
       assert.deepEqual(told.map((b) => linesOf(b).flat().some((p) => Array.isArray(p) && p[0] === 'red')), RED, lang);
+      // Cut at a row's end, never inside the words that say how it ended: "(오류 기록…" would read as an error recorded.
+      const cutAt = (b, end) => paint(linesOf(b)[0], { cols: cells(end) });
+      told.forEach((b, i) => {
+        const line = draw(b);
+        const at = line.indexOf('(');
+        if (at < 0) return;
+        for (let to = at + 1; to < line.indexOf(')'); to += 1) assert.equal(cutAt(b, `${line.slice(0, to)}…`), `${line.slice(0, at).trimEnd()}…`, `${lang}: ${SAID[lang][i]} at ${to}`);
+      });
     }
   } finally { setLang('ko'); }
 });
