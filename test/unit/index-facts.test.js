@@ -1041,32 +1041,22 @@ test('what the evidence counts of the subagents is as it was: by where they stoo
   assert.deepEqual([row.evidence, row.editsAfter, row.counts.files, row.counts.filesAtLeast], ['stale', 2, 1, true]);
 });
 
-test('a subagent\'s denied command that changes files: the evidence counts its change, as it did, and changesDenied holds the time of that change, told by the call', async () => {
+test('a subagent\'s denied command that changes files is a change to the evidence, as the session\'s own is; a denied edit is none', async () => {
   const DENIED = { error: 'no', denial: 'user-rejected' };
-  const LATE = { command: 'npm test && npx prettier --write .' };
   const f = fake().prompt('go');
-  const at = {};
-  const mark = (name, a) => { at[name] = a.clock; return a; };
+  const at = [];
+  const mark = (a) => { at.push(a.clock); return a; };
   f.agent({ type: 'general-purpose', description: 'here', build: (a) => {
-    // An edit whose path comes to nothing (".") still names a file: it is no command's change.
-    mark('edit', a).tool('Edit', { ...change('a.js'), file_path: '.' }).tool('Edit', change('gone.js'), DENIED).tool('Bash', { command: 'npm test' }, DENIED);
-    mark('denied', a).tool('Bash', SED, DENIED);
-    // Two calls at one time: the first is denied, the second changes files.
-    mark('two', a).tool('Bash', SED, DENIED).clock = at.two;
-    a.tool('Bash', SED, { text: '' });
-    mark('late', a).tool('Bash', LATE, DENIED);
+    mark(a).tool('Bash', SED, DENIED).tool('Edit', change('gone.js'), DENIED).tool('Bash', { command: 'npm test' }, DENIED);
+    mark(a).tool('Bash', { command: 'npm test && npx prettier --write .' }, DENIED);
     a.cwd = '/work/shop-web';
-    mark('beside', a).tool('Bash', SED, DENIED);
+    mark(a).tool('Bash', SED, DENIED);
     a.cwd = `${SHOP}/.claude/worktrees/other`;
     a.tool('Bash', SED, DENIED).end('ok');
   } });
   const { index } = await indexOf([f]);
-  const work = index.delegatedWork(index.entries.get(f.id));
-  assert.deepEqual([work.changes, work.changesDenied], [
-    [at.edit, at.denied, at.two, at.two, at.late + 900, at.beside],
-    [at.denied, at.two, at.late + 900, at.beside],
-  ]);
-  assert.deepEqual([rowOf(index, f.id).evidence, rowOf(index, f.id).editsAfter], ['none', 6], 'the evidence counts them all, as it did');
+  assert.deepEqual(index.delegatedWork(index.entries.get(f.id)).changes, [at[0], at[1] + 900, at[2]], 'one after a check on its own line stands where the command ended');
+  assert.deepEqual([rowOf(index, f.id).evidence, rowOf(index, f.id).editsAfter], ['none', 3]);
 });
 
 test('on Windows a file its session and its subagents spell each their own way is one file, in a worktree the session stands in too', async () => {

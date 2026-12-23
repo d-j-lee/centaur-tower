@@ -27,6 +27,7 @@ export const UNSEEN_WHY = Object.freeze(['agent', 'no_call', 'no_id', 'mismatch'
 const ISSUED_WITHIN_MS = 10 * 60_000;
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+const time = (t, unknown) => (finite(t) ? t : unknown);
 const unseen = (why) => ({ what: 'unseen', basis: null, why });
 
 /**
@@ -173,19 +174,21 @@ export function callOutcome(request, session, { show = (v) => v, alive = false, 
 
 // ── after a directive ─────────────────────────────────────────────────────────────────────────────────────────────────
 
+/** How many of a sorted list's items stand before a place, found by halves. */
+function countBefore(sorted, at, place) {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (at(sorted[mid]) < place) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
 /** The items of a list between two places, `to` left out: sorted once and found by halves, so that a window costs what it holds. */
 function shelf(items, at) {
   const kept = items.filter((x) => finite(at(x))).sort((a, b) => at(a) - at(b));
-  const first = (place) => {
-    let lo = 0;
-    let hi = kept.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (at(kept[mid]) < place) lo = mid + 1; else hi = mid;
-    }
-    return lo;
-  };
-  return (from, to) => kept.slice(first(from), first(to));
+  return (from, to) => kept.slice(countBefore(kept, at, from), countBefore(kept, at, to));
 }
 
 /** The items of a list by the subagent they name. */
@@ -199,28 +202,52 @@ function byAgent(items, idOf) {
 }
 
 /**
- * Did this subagent, by its own model, change a file or run a check, or may it have? What the session does itself is read
- * by the same rule: a failed edit and a denied call are as if absent, a call with no result may have been made. An edit of
- * any file counts, one outside the project too, and so does a command that changes files, or a check, wherever it ran:
- * nothing else says that those were made.
+ * When a subagent, by its own model, did what changes a file or runs a check, or may have: of each such call the time it
+ * was made and the time its result came (the first again while it has none), or null where its time is not known. What
+ * the session does itself is read by the same rule: a failed edit and a denied call are as if absent, a call with no
+ * result may have been made. An edit of any file counts, one outside the project too, and so does a command that changes
+ * files, or a check, wherever it ran: nothing else says that those were made.
  * @param {object} session the subagent's model
- * @returns {boolean}
+ * @returns {([number, number]|null)[]}
  */
-export function actedOf(session) {
-  return session.events.some((ev) => ev.k === 'U' && ev.cls === 'edit' && !ev.err)
-    || session.commands.some((c) => (c.mutating === true || VERIFYING.has(c.category)) && c.denied !== true);
+export function actsOf(session) {
+  const acts = [];
+  const add = (t, ms) => acts.push(finite(t) ? [t, t + time(ms, 0)] : null);
+  for (const ev of session.events) if (ev.k === 'U' && ev.cls === 'edit' && !ev.err) add(ev.t, ev.ms);
+  for (const c of session.commands) if ((c.mutating === true || VERIFYING.has(c.category)) && c.denied !== true) add(c.ts, c.ms);
+  return acts;
+}
+
+/** Is one of these acts (actsOf) going on at a time between `since` and `until`, `until` left out? One whose time is not known may be. */
+function spread(acts) {
+  if (acts.includes(null)) return () => true;
+  const sorted = [...acts].sort((a, b) => a[0] - b[0]);
+  let last = -Infinity;
+  const ended = sorted.map(([, end]) => { last = Math.max(last, end); return last; });      // the latest end among the acts up to each
+  return (since, until) => {
+    const begun = countBefore(sorted, ([start]) => start, until);
+    return begun > 0 && ended[begun - 1] >= since;
+  };
 }
 
 /**
  * What the windows are read from, each list put in order once. The session's own work stands by its line; a subagent's
  * has no line there and stands by its clock.
  */
-function shelvesOf(session, agents, work, evidence) {
+function shelvesOf(session, agents, work, evidence, acts) {
   const runs = (evidence?.runs ?? []).map((run, n) => ({ run, n }));      // n: its place among all the runs, the evidence's order
   const delegated = runs.filter((x) => x.run.agentId !== null);
+  const wrote = new Map((work?.last ?? []).map((x) => [x.agentId, x.t]));
+  const read = new Map();
   return {
     session,
     evidence,
+    agents,
+    // When a subagent last did anything: its transcript's last record where it is here, for one can go on after its
+    // notice said it was done (GROUND-TRUTH §2); else its row's end. Infinity where nothing says that it ended.
+    lastOf: (a) => time(a.hasTranscript ? wrote.get(a.agentId) : null, time(a.endTs, Infinity)),
+    // Its acts (spread), read from its model once, and only when a window asks.
+    actsBy: (id) => { if (!read.has(id)) read.set(id, spread(acts(id))); return read.get(id); },
     standing: latestRuns(evidence?.runs),
     edits: shelf(session.events.filter((ev) => ev.k === 'U' && ev.cls === 'edit'), (ev) => ev.l),
     changes: shelf(session.changes, (c) => c.l),
@@ -231,9 +258,7 @@ function shelvesOf(session, agents, work, evidence) {
     runsAt: shelf(delegated, (x) => x.run.ts),
     runsBy: byAgent(delegated, (x) => x.run.agentId),
     touchedBy: byAgent(work?.touched ?? [], (c) => c.agentId),
-    touchedAt: shelf(work?.touched ?? [], (c) => c.t),
     changedAt: shelf(work?.changes ?? [], (t) => t),
-    deniedAt: shelf(work?.changesDenied ?? [], (t) => t),
   };
 }
 
@@ -276,15 +301,26 @@ function checksOf(runs, w, shelves, changedAfter) {
 }
 
 /**
+ * Did a subagent change a file or run a check in a window, or may it have? Of one launched in it, all it ever did counts,
+ * as its files do. Of any other — launched before, or by no call of this transcript: a workflow's, a subagent's own —
+ * what it did between the window's times. One whose transcript is not here may have done anything until it ended.
+ */
+function agentsActed(w, launched, { agents, lastOf, actsBy }) {
+  const others = agents.filter((a) => (finite(a.line) ? a.line < w.from : time(a.startTs, -Infinity) < w.until) && lastOf(a) >= w.since);
+  if ([...launched, ...others].some((a) => !a.hasTranscript)) return true;
+  return launched.some((a) => actsBy(a.agentId)(-Infinity, Infinity)) || others.some((a) => actsBy(a.agentId)(w.since, w.until));
+}
+
+/**
  * What a window holds.
  * @param {{from:number, to:number, since:number, until:number, open:boolean}} w from, to: its lines · since, until: its
  *   times, for the work of a subagent · open: it is the last window, and nothing has ended it
- * @returns {{seen:object, quiet:boolean}} seen: the keys of After that say it, none when there is nothing · quiet:
- *   `seen` leaves out nothing that is a change or a check, or may be one: an edit with no result, a file of another
- *   checkout, a subagent whose transcript is not here. It may leave out a subagent that only read and has ended, and what
- *   one launched before the window did that `work` does not hold: in a worktree of its own, or to a temporary file
+ * @returns {{seen:object, quiet:()=>boolean}} seen: the keys of After that say it, none when there is nothing · quiet:
+ *   does `seen` leave out nothing that is a change or a check, or may be one: an edit with no result, a file of another
+ *   checkout, a subagent whose transcript is not here? It may leave out a subagent that only read. Asked only where the
+ *   answer turns on it: it can read the models of subagents
  */
-function windowOf(w, shelves, acted) {
+function windowOf(w, shelves) {
   const { session } = shelves;
   const launched = shelves.launches(w.from, w.to);
   const ids = [...new Set(launched.map((a) => a.agentId).filter(Boolean))];
@@ -300,29 +336,25 @@ function windowOf(w, shelves, acted) {
   for (const c of theirs) if (c.key !== null && !c.open) files.add(c.key);
   const shell = commands.some((c) => c.mutating === true && c.denied !== true) || theirs.some((c) => c.key === null);
   const unanswered = edits.some((ev) => !ev.done);      // an edit with no result: it may have been made
-  // What a subagent did outside the project is in no list here: only its own transcript says that it did nothing.
-  const onlyRead = () => launched.every((a) => a.hasTranscript && !acted(a.agentId));
-  // Did a subagent, whenever it was launched, change something meanwhile that the index counts as this session's, or may it
-  // have? `work.changes` holds what denied commands asked for too: where it has no more in the window than
-  // `work.changesDenied`, it has nothing else there.
-  const madeMeanwhile = () => meanwhile.length > shelves.deniedAt(w.since, w.until).length || shelves.touchedAt(w.since, w.until).length > 0;
 
   const runs = [...new Set([...shelves.ownRuns(w.from, w.to), ...shelves.runsBy(ids), ...shelves.runsAt(w.since, w.until)])]
     .sort((a, b) => a.n - b.n).map((x) => x.run);
   const changedAfter = (run) => own.some((c) => isAfter(c, run)) || [...theirs.map((c) => c.t), ...meanwhile].some((t) => isAfter({ l: null, t }, run));
   const checks = checksOf(runs, w, shelves, changedAfter);
+  // A check of a subagent in the list says so by itself. The rest of what one did is in its own transcript.
+  let known = null;
+  const acted = () => (known ??= runs.some((run) => run.agentId !== null) || agentsActed(w, launched, shelves));
 
   const seen = {};
   if (files.size) {
     seen.files = files.size;
     if (shell || atWork) seen.least = true;
   } else if (shell) seen.shellOnly = true;
-  else if (!unanswered && edits.some((ev) => ev.done && !ev.err) && onlyRead() && !madeMeanwhile()) seen.scratchOnly = true;
+  else if (!unanswered && edits.some((ev) => ev.done && !ev.err) && !acted()) seen.scratchOnly = true;
   if (checks.length) seen.checks = checks;
   if (atWork) seen.agents = atWork;
   if (jobs) seen.jobs = jobs;
-  const quiet = !runs.length && !commands.some((c) => VERIFYING.has(c.category) && c.denied !== true) && !unanswered
-    && !madeMeanwhile() && onlyRead();
+  const quiet = () => !runs.length && !commands.some((c) => VERIFYING.has(c.category) && c.denied !== true) && !unanswered && !acted();
   return { seen, quiet };
 }
 
@@ -344,31 +376,28 @@ function turnEnd(turn, last, stop, status) {
  * the evidence mark of the same detail says; one that is over says how things stood then.
  * @param {object} o session: the session's model · story: buildStory()'s · agents: the index's rows of its subagents, each
  *   with its `line`, `atWork` and `hasTranscript` · work: what they did (delegatedWork) · evidenceDetail:
- *   evidenceFor(session, work) · stop: the detail's · status: inferStatus()'s · acted: actedOf() of the subagent of that
- *   id; asked only of a subagent that has its transcript here
+ *   evidenceFor(session, work) · stop: the detail's · status: inferStatus()'s · acts: actsOf() of the subagent of that id.
+ *   Asked only of one that has its transcript here, at most once, and only where `scratchOnly`, `cut` or `none` turns on it
  * @returns {Map<string, {files?:number, least?:true, shellOnly?:true, scratchOnly?:true,
  *   checks?:{cat:string, outcome:'pass'|'fail'|'masked', later?:true, elsewhere?:true, agent?:true}[], agents?:number,
  *   jobs?:number, end?:'waiting'|'interrupted'|'stopped'|'limit'|'failed'|'cut', with?:number, none?:true}>} by the
  *   directive's id, only where there is something to say · files: the project files changed, by the session or a subagent
  *   launched in the window; least: maybe more · shellOnly: only commands that change files, which name none · scratchOnly:
- *   every edit the session made in the window has its result and changed only files outside the project, every subagent
- *   launched in it has its transcript here and changed no file and ran no check, nor may have (`acted`), and `work` holds
- *   no change that one launched before made meanwhile, or may have · checks: each kind's latest; later: more changes were
- *   made or asked for after a pass; elsewhere: only in another tree; agent: a subagent ran it · agents: launched and at
- *   work · jobs: background work launched · end: how the turn ended, or `cut`: the human's next words were read, and
- *   before them there was what `none` says · with: the turn's other words of the human read at the same place · none: the
- *   turn is over, no edit and no check is in the record (of a subagent launched before the window: in `work`), and every
- *   subagent launched in the window has its transcript here
+ *   every edit the session made in the window has its result and changed only files outside the project, and no subagent
+ *   changed a file or ran a check in it, or may have (agentsActed) · checks: each kind's latest; later: more changes were made
+ *   or asked for after a pass; elsewhere: only in another tree; agent: a subagent ran it · agents: launched and at work ·
+ *   jobs: background work launched · end: how the turn ended, or `cut`: the human's next words were read, and before them
+ *   there was what `none` says · with: the turn's other words of the human read at the same place · none: the turn is
+ *   over, and in the window the record holds no edit and no check, the session's or a subagent's, nor one that may have been
  */
-export function afterDirectives({ session, story = null, agents = [], work = null, evidenceDetail = null, stop = null, status = null, acted = () => false } = {}) {
+export function afterDirectives({ session, story = null, agents = [], work = null, evidenceDetail = null, stop = null, status = null, acts = () => [null] } = {}) {
   const out = new Map();
   const turns = story?.turns ?? [];
   // Handed over twice, a directive is told where it first came, as the ledger's row of it is (flow.js decisionsOf).
   const first = new Map();
   for (const turn of turns) for (const p of turn.phases) for (const id of p.directives ?? []) if (!first.has(id)) first.set(id, p);
   if (!first.size) return out;
-  const shelves = shelvesOf(session, agents, work, evidenceDetail);
-  const time = (t, unknown) => (finite(t) ? t : unknown);
+  const shelves = shelvesOf(session, agents, work, evidenceDetail, acts);
   turns.forEach((turn, i) => {
     const next = turns[i + 1] ?? null;
     const groups = groupsOf(turn, next ? next.line : Infinity, first);
@@ -378,11 +407,11 @@ export function afterDirectives({ session, story = null, agents = [], work = nul
       const then = groups[k + 1] ?? null;
       const ender = then ?? next;
       const w = { from: group.heard, to: then ? then.heard : next ? next.line : Infinity, since: time(group.start, -Infinity), until: time(ender?.start, Infinity), open: !ender };
-      const { seen, quiet } = windowOf(w, shelves, acted);
+      const { seen, quiet } = windowOf(w, shelves);
       const nothing = !Object.keys(seen).length;
-      const end = then ? (nothing && quiet ? 'cut' : null) : turnEnd(turn, !next, stop, status);
+      const end = then ? (nothing && quiet() ? 'cut' : null) : turnEnd(turn, !next, stop, status);
       const after = { ...seen, ...(end ? { end } : {}) };
-      if (nothing && !end && quiet && (next || turn.state === 'done')) after.none = true;
+      if (nothing && !end && (next || turn.state === 'done') && quiet()) after.none = true;
       if (!Object.keys(after).length) return;
       if (group.words.length > 1) after.with = group.words.length - 1;
       for (const id of ids) out.set(id, after);

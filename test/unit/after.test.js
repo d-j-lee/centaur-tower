@@ -11,7 +11,7 @@ import { buildStory } from '../../src/core/story.js';
 import { inferStatus } from '../../src/core/status.js';
 import { WAKE_HEADER } from '../../src/core/wake.js';
 import { evidenceFor } from '../../src/core/evidence.js';
-import { actedOf, afterDirectives } from '../../src/core/outcome.js';
+import { actsOf, afterDirectives } from '../../src/core/outcome.js';
 
 const at = (f) => new Date(f.clock).toISOString();
 const edit = (f, name, res) => f.tool('Edit', { file_path: name.startsWith('/') ? name : `/work/shop-api/${name}`, old_string: 'a', new_string: 'b' }, res);
@@ -42,8 +42,8 @@ async function indexed(f) {
   const agents = index.agentRows(e);
   const { status } = index.summary(e, index.jobsFor(e), agents);
   const { work, evidence } = index.workOf(e);
-  const acted = (id) => actedOf(e.agents.get(id).session);
-  return { agents, evidence, work, after: afterDirectives({ session: e.session, story: index.storyOf(e.session), agents, work, evidenceDetail: evidence, status, acted }) };
+  const acts = (id) => actsOf(e.agents.get(id).session);
+  return { agents, evidence, work, after: afterDirectives({ session: e.session, story: index.storyOf(e.session), agents, work, evidenceDetail: evidence, status, acts }) };
 }
 
 const PASS = { cat: 'test', outcome: 'pass' };
@@ -179,6 +179,12 @@ const d1 = async (f) => (await indexed(f)).after.get('d1');
 /** The directive handed over beside the call that launched a subagent: what that one does is not after it. */
 const launchedBefore = (build) => fake().prompt('나눠서').agent(sub((s) => build(s).end('끝'), { background: true })).directivesIn([{ id: 'd1', text: 'README도' }], 'Agent');
 
+const DENIED = { error: 'no', denial: 'user-rejected' };
+const FORMAT = 'npx prettier --write .';
+const WORKTREE = '/work/shop-api/.claude/worktrees/w';
+const inWorktree = (s) => { s.cwd = WORKTREE; return s; };
+const nextDoor = (s) => { s.cwd = '/work/other'; return s; };
+
 test('afterDirectives: a subagent launched after it is part of it, one launched before is not', async () => {
   const slow = (f, name, ms) => f.agent(sub((s) => edit(s.tick(ms), name).end('끝'), { background: true }));
   const before = (more = (s) => s) => launchedBefore((s) => more(edit(s.tick(5000), 'before.js')));
@@ -205,11 +211,6 @@ test('afterDirectives: a subagent launched after it is part of it, one launched 
 });
 
 test('afterDirectives: a subagent\'s work is read as the session\'s own is, and one nobody can read may have done anything', async () => {
-  const DENIED = { error: 'no', denial: 'user-rejected' };
-  const FORMAT = 'npx prettier --write .';
-  const WORKTREE = '/work/shop-api/.claude/worktrees/w';
-  const inWorktree = (s) => { s.cwd = WORKTREE; return s; };
-  const nextDoor = (s) => { s.cwd = '/work/other'; return s; };
   for (const [name, build, expected] of [
     ['an edit that failed', (s) => edit(s, 'a.js', { error: 'String to replace not found' }), { none: true }],
     ['an edit, denied', (s) => edit(s, 'a.js', DENIED), { none: true }],
@@ -243,33 +244,7 @@ test('afterDirectives: a subagent\'s work is read as the session\'s own is, and 
   for (const next of [(f) => f, (f) => f.prompt('다음').end('끝')]) {
     assert.deepEqual(await d1(next(run(told(), 'npm test').agent(sub((s) => denied(s).end('끝'))).end('끝'))), { checks: [{ ...PASS, later: true }] }, 'a denied change makes a pass old all the same, as the evidence has it');
   }
-  // One launched before the words has no line here: a change of its own that the index counts as this session's, made
-  // meanwhile, is something, and what the index counts nowhere is not seen (`counted`).
-  for (const [name, build, counted] of [
-    ['an edit of a file of the project', (s) => edit(s, 'before.js'), true],
-    ['such an edit with no result', (s) => edit(s, 'before.js', { pending: true }), true],
-    ['such an edit from another checkout, the file named from there', (s) => inWorktree(s).tool('Edit', { file_path: '../../../before.js', old_string: 'a', new_string: 'b' }), true],
-    ['an edit from here of a file of another checkout', (s) => edit(s, `${WORKTREE}/a.js`), true],
-    ['a command that changes files', (s) => run(s, FORMAT), true],
-    ['a command that changes files, denied', (s) => run(s, FORMAT, DENIED), false],
-    ['the same in a folder beside the project', (s) => run(nextDoor(s), FORMAT, DENIED), false],
-    ['an edit in its own worktree', (s) => edit(inWorktree(s), `${WORKTREE}/a.js`), false],
-    ['a command that changes files there', (s) => run(inWorktree(s), FORMAT), false],
-    ['an edit of a temporary file', (s) => edit(s, '/tmp/n.txt'), false],
-    ['a check with no result', (s) => run(s, 'npm test', { pending: true }), false],
-    ['a check left in the background', (s) => s.background('npm test'), false],
-    ['a check that was cut off', (s) => run(s, 'npm test', { text: '', interrupted: true }), false],
-    ['a check in a folder beside the project', (s) => run(nextDoor(s), 'npm test'), false],
-  ]) {
-    const meanwhile = (own = (f) => f) => own(launchedBefore((s) => build(s.tick(5000)))).tick(60_000);
-    const said = (what) => (counted ? undefined : what);
-    assert.deepEqual(await d1(meanwhile().end('끝')), said({ none: true }), `launched before the words, it did only this after them: ${name}`);
-    assert.deepEqual(await d1(more(meanwhile())), said({ end: 'cut' }), `the same, then the human's next words: ${name}`);
-    const scratch = (f) => edit(f, '/tmp/brief.md');
-    assert.deepEqual(await d1(meanwhile(scratch).end('끝')), said({ scratchOnly: true }), `meanwhile the session changed a temporary file: ${name}`);
-    assert.deepEqual(await d1(more(meanwhile(scratch))), said({ scratchOnly: true }), `the same, then the human's next words: ${name}`);
-  }
-  assert.deepEqual(await d1(edit(launchedBefore((s) => run(s.tick(5000), 'npm test')), '/tmp/brief.md').tick(60_000).end('끝')), { scratchOnly: true, checks: [{ ...PASS, agent: true }] }, 'a check of its own changes no file');
+  assert.deepEqual(await d1(edit(launchedBefore((s) => run(s.tick(5000), 'npm test')), '/tmp/brief.md').tick(60_000).end('끝')), { checks: [{ ...PASS, agent: true }] }, 'a check another ran meanwhile is said, and that only a temporary file was changed is not');
   assert.deepEqual(await d1(edit(launchedBefore((s) => edit(s.tick(120_000), 'before.js')), '/tmp/brief.md').tick(60_000).end('끝').prompt('다음').end('끝')), { scratchOnly: true }, 'what it changed after the turn is not after the words');
   assert.equal(await d1(launchedBefore((s) => edit(s.tick(5000), 'before.js')).agent(sub((s) => denied(s).end('끝'))).end('끝')), undefined, 'what another changed meanwhile is still something');
   for (const file of ['before.js', `${WORKTREE}/a.js`]) for (const command of [FORMAT, 'npm test', `npm test && ${FORMAT}`]) {
@@ -291,6 +266,109 @@ test('afterDirectives: a subagent\'s work is read as the session\'s own is, and 
   assert.equal(await d1(unread(told().agent(sub((s) => run(s, 'git log').end('끝'))), { text: 'done' })), undefined, 'beside one that only read');
   assert.deepEqual(await d1(unread(edit(told(), 'a.js'), { text: 'done\nagentId: abc123' })), { files: 1 }, 'where something is seen, it is said as it is');
   assert.deepEqual(await d1(unread(told(), DENIED)), { none: true }, 'a denied call started none');
+});
+
+/** The windows whose answer turns on what the subagents did, each about a minute long and over: what is said of one in which they did nothing. */
+const SILENT = [
+  ['the turn ended', (f) => f.tick(60_000).end('끝').prompt('다음').end('끝'), { none: true }],
+  ['the human\'s next words came', (f) => more(f.tick(60_000)), { end: 'cut' }],
+  ['the session changed a temporary file and the turn ended', (f) => edit(f, '/tmp/brief.md').tick(60_000).end('끝').prompt('다음').end('끝'), { scratchOnly: true }],
+  ['the session changed a temporary file and the next words came', (f) => more(edit(f, '/tmp/brief.md').tick(60_000)), { scratchOnly: true }],
+];
+const words = (f) => f.directivesIn([{ id: 'd1', text: 'README도' }], 'Agent');
+
+test('afterDirectives: a subagent launched before the words, or by no call here, is asked the same of the time between them and the next', async () => {
+  const launches = [
+    ['launched before the words', (f, build) => f.agent(sub((s) => build(s).end('끝'), { background: true }))],
+    ['a workflow\'s', (f, build) => f.workflow({ agents: [{ label: 'w', build }] })],
+  ];
+  // When it did it, by its own clock, and when the words came after its launch.
+  const times = [['between the words and the next', 5000, 0, true], ['before the words', 5000, 60_000, false], ['after the window', 120_000, 0, false]];
+  for (const [name, build, something] of [
+    ['an edit of a file of the project', (s) => edit(s, 'before.js'), true],
+    ['such an edit with no result', (s) => edit(s, 'before.js', { pending: true }), true],
+    ['such an edit from another checkout, the file named from there', (s) => inWorktree(s).tool('Edit', { file_path: '../../../before.js', old_string: 'a', new_string: 'b' }), true],
+    ['an edit from here of a file of another checkout', (s) => edit(s, `${WORKTREE}/a.js`), true],
+    ['a command that changes files', (s) => run(s, FORMAT), true],
+    ['an edit in its own worktree', (s) => edit(inWorktree(s), `${WORKTREE}/a.js`), true],
+    ['a command that changes files there', (s) => run(inWorktree(s), FORMAT), true],
+    ['an edit of a temporary file', (s) => edit(s, '/tmp/n.txt'), true],
+    ['a check with no result', (s) => run(s, 'npm test', { pending: true }), true],
+    ['a check left in the background', (s) => s.background('npm test'), true],
+    ['a check that was cut off', (s) => run(s, 'npm test', { text: '', interrupted: true }), true],
+    ['a check in a folder beside the project', (s) => run(nextDoor(s), 'npm test'), true],
+    ['reading', (s) => run(s, 'git log'), false],
+    ['an edit that failed', (s) => edit(s, 'before.js', { error: 'String to replace not found' }), false],
+    ['an edit, denied', (s) => edit(s, 'before.js', DENIED), false],
+    ['a command that changes files, denied', (s) => run(s, FORMAT, DENIED), false],
+    ['the same in a folder beside the project', (s) => run(nextDoor(s), FORMAT, DENIED), false],
+    ['a check and a change after it on one line, denied', (s) => run(s, `npm test && ${FORMAT}`, DENIED), false],
+  ]) for (const [whose, launch] of launches) for (const [when, does, wait, inside] of times) for (const [window, close, silent] of SILENT) {
+    const f = close(words(launch(fake().prompt('나눠서'), (s) => build(s.tick(does))).tick(wait)));
+    assert.deepEqual(await d1(f), something && inside ? undefined : silent, `${name}, ${whose}, done ${when}; ${window}`);
+  }
+});
+
+test('afterDirectives: what an earlier subagent did is where its call ran, and one nobody can read is unknown until its row says it ended', async () => {
+  const launched = (build) => fake().prompt('나눠서').agent(sub((s) => build(s).end('끝'), { background: true }));
+  const slow = (ms) => (s) => edit(inWorktree(s), `${WORKTREE}/a.js`, { ms });
+  const undated = (f) => { for (const r of f.agents[0].records) delete r.timestamp; return f; };
+  const here = (s) => edit(inWorktree(s.tick(20_000)), `${WORKTREE}/a.js`);
+  const reported = (f) => f.notify(f.agents[0].agentId);
+  // No transcript of it is here.
+  const unread = (f = fake().prompt('나눠서')) => f.tool('Agent', { description: 'w', subagent_type: 'general-purpose', prompt: 'w', run_in_background: true }, { text: 'Async agent launched successfully.', structured: { agentId: 'abc123', status: 'async_launched', isAsync: true, description: 'w' } });
+  for (const [window, close, silent] of SILENT) {
+    for (const [name, build, expected] of [
+      ['a call made before the words, its result after them', () => words(launched(slow(30_000)).tick(10_000)), undefined],
+      ['a call that ran through the whole window', () => words(launched(slow(600_000)).tick(10_000)), undefined],
+      ['a call whose time nobody wrote', () => words(undated(launched(slow(900))).tick(10_000)), undefined],
+      ['its report was in before the words, and it went on', () => words(reported(launched(here)).tick(5000)), undefined],
+      ['no transcript, and nothing says it ended', () => words(unread().tick(5000)), undefined],
+      ['no transcript, and it ended before the words', () => words(unread().tick(5000).notify('abc123')), silent],
+      ['no transcript, and it ended after them', () => words(unread().tick(5000)).tick(5000).notify('abc123'), undefined],
+      ['no transcript, and it answered before the words', () => words(fake().prompt('나눠서').tool('Agent', { description: 'w', subagent_type: 'general-purpose', prompt: 'w' }, { text: 'done' })), silent],
+    ]) assert.deepEqual(await d1(close(build())), expected, `${name}; ${window}`);
+    assert.deepEqual(await d1(unread(close(words(launched((s) => run(s, 'git log')))))), silent, `launched after the window, with no transcript; ${window}`);
+    assert.equal(await d1(close(told().agent(sub((s) => edit(inWorktree(s.tick(120_000)), `${WORKTREE}/a.js`).end('끝'), { background: true })))), undefined, `launched in the window, it did it after it; ${window}`);
+  }
+});
+
+test('afterDirectives: a subagent\'s model is read only where an answer turns on it and it was at work, and once', () => {
+  const session = (each) => {
+    const f = fake().prompt('시작').tick(60_000);
+    for (let i = 0; i < 50; i += 1) each(f.tool('Read', { file_path: '/work/shop-api/x' }, { text: 'x' }).directivesIn([{ id: `d${i}`, text: 'x' }], 'Read')).end('네.').prompt('다음');
+    return load(f);
+  };
+  const asked = (s, row, { did = [], runs = [] } = {}) => {
+    const reads = [];
+    const agents = Array.from({ length: 1000 }, (_, i) => ({ agentId: `a${i}`, line: null, startTs: s.firstTs, endTs: null, atWork: false, hasTranscript: true, ...row }));
+    const after = afterDirectives({ session: s, story: buildStory(s), agents, evidenceDetail: evidenceFor(s, { changes: [], runs }), acts: (id) => { reads.push(id); return did; } });
+    return [reads.length, new Set(reads).size, [...after.values()].filter((x) => x.none).length];
+  };
+  const talk = session((f) => f);
+  assert.deepEqual(asked(talk, {}), [1000, 1000, 50], 'at work all the time, and it did nothing');
+  assert.deepEqual(asked(talk, { endTs: talk.firstTs + 1000 }), [0, 0, 50], 'over before the first words');
+  assert.deepEqual(asked(talk, { startTs: talk.lastTs + 1000 }), [0, 0, 50], 'begun after the last');
+  assert.deepEqual(asked(talk, {}, { did: [[talk.firstTs, talk.lastTs], [talk.firstTs + 1, talk.firstTs + 2]] }), [1, 1, 0], 'one call of the first ran all the time, beside a short one');
+  assert.deepEqual(asked(session((f) => run(f, 'npm test')), {}), [0, 0, 0], 'the session itself ran a check each time');
+  assert.deepEqual(asked(session((f) => run(f, 'npm test', { pending: true })), {}), [0, 0, 0], 'the same, with no result');
+  const runs = [];
+  const scratch = session((f) => { runs.push({ ts: f.clock, cmd: 'npm test', check: 'npm test', category: 'test', ok: true, masked: false, background: false, denied: false, interrupted: false, elsewhere: false, agentId: 'a0' }); return edit(f, '/tmp/a.md'); });
+  assert.deepEqual(asked(scratch, {}, { runs }), [0, 0, 0], 'the evidence already has a check of a subagent there');
+});
+
+test('afterDirectives: many windows that ask a subagent of many calls cost what they are', () => {
+  const session = (n) => {
+    const f = fake().prompt('시작');
+    for (let i = 0; i < n; i += 1) f.tool('Read', { file_path: '/work/shop-api/x' }, { text: 'x' }).directivesIn([{ id: `d${i}`, text: 'x' }], 'Read').end('네.').prompt('다음');
+    const s = load(f);
+    return { length: n, s, story: buildStory(s), calls: Array.from({ length: n * 10 }, (_, i) => [i, i + 1]) };
+  };
+  const g = growth(session(4000), session(1000), ({ s, story, calls }) => {
+    const after = afterDirectives({ session: s, story, agents: [{ agentId: 'a1', line: null, startTs: null, endTs: null, atWork: false, hasTranscript: true }], acts: () => calls });
+    assert.ok(after.size === story.turns.length - 1 && after.get('d0').none, 'all its calls were before the words');
+  });
+  assert.ok(g.ok, g.detail);
 });
 
 test('afterDirectives: a subagent whose clock is behind the session\'s stands where the evidence places it', async () => {

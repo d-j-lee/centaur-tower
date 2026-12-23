@@ -302,17 +302,6 @@ function agentState(sub, now) {
 }
 
 /**
- * The changes that a subagent's denied shell commands asked for. A change names no call, but a shell command's names no
- * file either (session.js markChange), and every command that changes files has one, in the order of the commands: the
- * n-th of these changes is the n-th of these commands'. A time or a line would not tell: two calls can share it.
- * @returns {object[]}
- */
-function deniedChanges(sub) {
-  const asked = sub.commands.filter((c) => c.mutating === true);
-  return sub.changes.filter((c) => c.p === undefined).filter((_, n) => asked[n].denied === true);
-}
-
-/**
  * The subagent transcripts of a session: its own, and those of each workflow run (subagents/workflows/<run>/).
  * `settled(run)`: a run whose folder is not listed (a hot look leaves a settled run, see refreshEntry).
  */
@@ -1798,12 +1787,12 @@ export class Index extends EventEmitter {
    * Each subagent's part (agentWork) is kept on the entry, and read again only once what it is read from has moved: that
    * subagent, the worktree its meta names, or the directories the session calls its own. A line the session writes from
    * where it stood reads none of them again, however many there are.
-   * @returns {null|{changes:(number|null)[], changesDenied:(number|null)[], runs:object[], sent:object[], touched:object[]}}
-   *   null for a session with no subagent; the parts one after another, so `touched` is not in order of time
+   * @returns {null|{changes:(number|null)[], runs:object[], sent:object[], touched:object[], last:object[]}} null for a
+   *   session with no subagent; the parts one after another, so `touched` is not in order of time
    */
   delegatedWork(e) {
     if (!e.agents.size) { e.parts = null; return null; }
-    const work = { changes: [], changesDenied: [], runs: [], sent: [], touched: [] };
+    const work = { changes: [], runs: [], sent: [], touched: [], last: [] };
     const parts = new Map();             // a new one each pass: a subagent that is gone leaves with the old one
     const placed = new Map();
     for (const a of e.agents.values()) {
@@ -1819,35 +1808,31 @@ export class Index extends EventEmitter {
 
   /**
    * One subagent's part of delegatedWork().
-   * `changes` and `runs` are the evidence's: chosen by where the subagent stood. The change a denied command asked for is
-   * one of `changes`, as the session's own is; `changesDenied` holds the times of those alone, for a reader that asks what
-   * may have been made (afterDirectives).
-   * `touched` is what a count of files is made of (changedFilesOf): chosen by where the file is. A file in the session's
-   * own tree is the session's wherever the subagent stood; one outside it only where the subagent worked here — given no
-   * worktree of its own, and standing in no other checkout and in no scratch directory outside the tree — and the file is
-   * no other checkout's. A scratch file is none. A shell command that changes files, and was not denied, names none of
-   * them: it comes without a key, from a subagent that worked here.
+   * `changes` and `runs` are the evidence's: chosen by where the subagent stood. `touched` is what a count of files is
+   * made of (changedFilesOf): chosen by where the file is. A file in the session's own tree is the session's wherever
+   * the subagent stood; one outside it only where the subagent worked here — given no worktree of its own, and standing
+   * in no other checkout and in no scratch directory outside the tree — and the file is no other checkout's. A scratch
+   * file is none. A shell command that changes files, and was not denied, names none of them: it comes without a key,
+   * from a subagent that worked here. `last` is when its transcript was last written, which its row does not say once
+   * its notice came (afterDirectives reads it).
    * @param {object} session the session's model @param {{agentId:string, session:object, meta:object|null}} a
    * @param {Map<string|null, {cwd:string|null, other:boolean, covers:boolean|null, files:Map<string, object>}>} placed what
    *   each directory is to the session, and what the files named from it are, shared by the subagents read in one pass
-   * @returns {{changes:(number|null)[], changesDenied:(number|null)[], runs:object[], sent:object[],
-   *   touched:{t:number|null, key:string|null, path:string|null, added:number, removed:number, agentId:string,
-   *   write:boolean, open:boolean}[]}} `path`: the file's whole path (wholePath) · `open`: an edit with no result yet, or
-   *   whose result never came
+   * @returns {{changes:(number|null)[], runs:object[], sent:object[], touched:{t:number|null, key:string|null,
+   *   path:string|null, added:number, removed:number, agentId:string, write:boolean, open:boolean}[],
+   *   last:{agentId:string, t:number|null}[]}} `path`: the file's whole path (wholePath) · `open`: an edit with no result
+   *   yet, or whose result never came
    */
   agentWork(session, a, placed) {
     const changes = [];
-    const changesDenied = [];
     const runs = [];
     // What a subagent's commands sent off the machine leaves it from wherever it stood: the session's ledger and its since
     // count it as the session's own (decisionsOf, sinceOf). Only what they read of a command: when, how it went, what it sent.
     const sent = [];
     const touched = [];
     const { agentId } = a;
-    let refused = false;                 // was a command that changes files denied? Only then is deniedChanges() asked
     for (const c of a.session.commands) {
       if (Array.isArray(c.outbound) && c.outbound.length) sent.push({ ts: c.ts, ok: c.ok, denied: c.denied, outbound: c.outbound, agentId });
-      if (c.denied === true && c.mutating === true) refused = true;
     }
     // The directories the session calls its own, each once: most sessions stay in the one they started in.
     const own = { cwd: session.cwd, cwdNow: session.cwdNow === session.cwd ? null : session.cwdNow };
@@ -1883,7 +1868,6 @@ export class Index extends EventEmitter {
       // A change counts wherever else the subagent stood, like the session's own edit to any file that is not scratch. A check must have run in the tree or above it to say anything about it. Where
       // the place cannot be told the change still counts and the check does not: neither then claims anything.
       for (const c of a.session.changes) if (!at(c.l).other || inThisTree(c)) changes.push(c.t);
-      if (refused) for (const c of deniedChanges(a.session)) if (!at(c.l).other) changesDenied.push(c.t);
       for (const c of a.session.commands) {
         if (at(c.line).covers === true) runs.push({ ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: c.checkLine ?? null, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId, elsewhere: c.elsewhere === true, denied: c.denied === true, interrupted: c.interrupted === true });
       }
@@ -1897,7 +1881,7 @@ export class Index extends EventEmitter {
     for (const c of a.session.commands) {
       if (c.mutating === true && c.denied !== true && worksHere(c.line)) touched.push({ t: c.ts, key: null, path: null, added: 0, removed: 0, agentId, write: false, open: false });
     }
-    return { changes, changesDenied, runs, sent, touched };
+    return { changes, runs, sent, touched, last: [{ agentId, t: a.session.lastTs }] };
   }
 
   summary(e, jobs = this.jobsFor(e), agentRows = this.agentRows(e)) {
