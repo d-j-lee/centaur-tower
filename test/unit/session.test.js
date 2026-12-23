@@ -401,7 +401,7 @@ test('a GitHub pull request tool\'s call keeps the pull request its input names,
   ]);
 });
 
-test('a denied call is no tool error, whatever its tool: its event says it was denied, and only a call that ran and failed is counted (7.4)', () => {
+test('a denied call is no tool error, whatever its tool: its event says it was denied, and only a call that ran and failed is counted', () => {
   const no = { error: "The user doesn't want to proceed with this tool use. The tool use was rejected", denial: 'user-rejected' };
   const s = load(fake().prompt('go')
     .tool('Bash', { command: 'git push' }, no).tool('mcp__github__merge_pull_request', { owner: 'acme', repo: 'web', pullNumber: 8 }, no)
@@ -415,4 +415,15 @@ test('a denied call is no tool error, whatever its tool: its event says it was d
   assert.ok(calls.slice(5).every((e) => !('denied' in e)), 'the key is there only on a denied call');
   assert.deepEqual([s.counts.tools, s.counts.toolErrors], [7, 1]);
   assert.deepEqual([s.commands.map((c) => c.denied), s.counts.edits], [[true, false], 0], 'the shell path and the edit taken back are as before');
+});
+
+test('a denied Agent call started no subagent, so the session lists none; one whose call failed otherwise is still listed as failed', () => {
+  const no = { error: "The user doesn't want to proceed with this tool use. The tool use was rejected", denial: 'user-rejected' };
+  const unasked = { error: "Claude requested permissions to use Agent, but you haven't granted it yet." };   // told by its body alone
+  const call = (description) => ({ description, subagent_type: 'Explore', prompt: 'x' });
+  const listed = (f) => load(f).agents.map((a) => [a.description, a.status]);
+  assert.deepEqual(listed(fake().prompt('go').tool('Agent', call('a'), no).tool('Agent', call('b'), unasked)), []);
+  assert.deepEqual(listed(fake().prompt('go').tool('Agent', call('a'), { error: "Agent type 'Explore' not found" })), [['a', 'failed']]);
+  assert.deepEqual(listed(fake().prompt('go').tool('Agent', call('a'), { text: 'done' }).tool('Agent', call('b'), no).tool('Agent', call('c'), { text: 'done' }).pending('Agent', call('d'))),
+    [['a', 'completed'], ['c', 'completed'], ['d', 'running']], 'the others keep their order');
 });

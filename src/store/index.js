@@ -2075,9 +2075,13 @@ export class Index extends EventEmitter {
   agentRows(e) {
     const now = this.now();
     const disk = [...e.agents.values()];
+    // A call whose result says it never ran is out of the session's list (session.js agentsDenied). Where its subagent's
+    // own transcript is here it did run, and it is listed at its place as any call that failed.
+    const ran = e.session.agentsDenied.filter((a) => disk.some((x) => x.meta?.toolUseId === a.toolUseId));
+    const calls = ran.length ? [...e.session.agents, ...ran].sort((x, y) => x.line - y.line) : e.session.agents;
     // Matched by the ids as written (readId, written): what a masked export shows of them is chosen from more than the id.
     const readIds = [];
-    const rows = e.session.agents.map((a) => {
+    const rows = calls.map((a) => {
       const d = disk.find((x) => x.written === a.readId || x.meta?.toolUseId === a.toolUseId);
       readIds.push(d?.written ?? a.readId ?? null);
       const sub = d?.session;

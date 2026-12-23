@@ -76,6 +76,7 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     pending: new Map(),
     agents: [],
     agentByTool: new Map(),
+    agentsDenied: [],         // the rows of Agent calls whose result says they never ran, out of `agents`: they started no subagent
     background: [],           // work a tool call sent to the background that is not a subagent (a workflow run), by task id
     shells: [],               // Bash calls that went to the background: how each ended is its notice's (see startShell)
     monitors: [],             // Monitor calls, and the events they reported
@@ -500,6 +501,7 @@ function onToolResult(s, rec, result) {
     a.endTs = a.status === 'async_launched' ? null : rec.ts;
     // Claude Code can send an agent to the background by itself: the result says so, whatever the call asked for.
     if (a.status === 'async_launched') a.background = true;
+    if (result.denied) { s.agents = s.agents.filter((x) => x !== a); s.agentsDenied.push(a); }
   } else if (st.launched && !result.error && !s.background.some((b) => b.taskId === seal(s, st.launched))) {
     // Any other tool whose result says "launched in the background" (a workflow run): open until its task notice arrives.
     s.background.push({ taskId: kept(s, st.launched, WORD_KEEP), toolUseId: result.id, tool: ev.name, type: clip(shown(s, st.taskType), WORD_KEEP) || null, runId: kept(s, st.runId, WORD_KEEP) || null, label: clip(shown(s, st.launchName), SUBJECT_KEEP) || ev.label, line: ev.l, startTs: ev.t, endTs: null, status: 'running' });
