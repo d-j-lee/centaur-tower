@@ -2,8 +2,10 @@
 // call, and the ledger, the Commands tab and the push and pull-request rows saying the one thing the record says.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { fake, tmpDir, T0 } from '../helpers.js';
-import { writeTree } from '../../src/demo/fabricate.js';
+import { encodeCwd, writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
@@ -30,7 +32,7 @@ const { langKeys, setLang, t } = await import('../../web/js/i18n.js');
 const PUSH = 'git push --force origin main';
 const REJECTED = 'To github.com:o/r.git\n ! [rejected] main -> main (fetch first)\nerror: failed to push some refs';
 
-/** The tower of one fake session: its index and its desk on one clock, which starts as the session does. */
+/** The tower of one fake session: its index and its desk on one clock, which starts as the session does. `file`: its transcript. */
 async function towerOf(f, { alive = true, mask = null } = {}) {
   const clock = { now: T0 };
   const root = tmpDir('centaur-claude-');
@@ -55,7 +57,7 @@ async function towerOf(f, { alive = true, mask = null } = {}) {
   const rows = async (kind = 'approval', of = index) => { clock.now = T0 + 30 * 60_000; return liteOf(await of.detail(f.id)).decisions.filter((d) => d.kind === kind); };
   /** The same rows from a tower started again on the same folders. */
   const again = async () => rows('approval', (await start()).index);
-  return { clock, desk, index, decided, rows, again };
+  return { clock, desk, index, decided, rows, again, file: path.join(root, 'projects', encodeCwd(f.cwd), `${f.id}.jsonl`) };
 }
 
 test('the detail\'s ledger says how each decided call ended, joined by the call id the hook sent; a denied call says nothing unless it ran', async () => {
@@ -166,15 +168,15 @@ test('the Commands tab says of a command what the ledger says of its call: runni
     [run({ ok: false, exit: 1, exitUnsaid: true }), {}, '오류로 끝남', 'ended with an error'],
     [run({ ok: false, denied: true, exit: 1 }), {}, '실행되지 않음 (거부됨)', 'did not run (denied)'],
     [run({ ok: true, interrupted: true }), {}, '중간에 끊김', 'cut off'],
-    [run(), { awaiting: ['c1'], lines: 9 }, '실행 중', 'running'],
-    [run(), { awaiting: [], lines: 9 }, '결과 모름(끝이 기록되지 않음)', 'result unknown (its end was not recorded)'],
+    [run(), { awaiting: ['c1'], lastLine: 8 }, '실행 중', 'running'],
+    [run(), { awaiting: [], lastLine: 8 }, '결과 모름(끝이 기록되지 않음)', 'result unknown (its end was not recorded)'],
     // A command the list read after the detail the page holds, a list not yet read as far as that detail (the command may
     // have ended since), and a detail (or an old snapshot) that does not say.
-    [run({ line: 12 }), { awaiting: [], lines: 9 }, '실행 중', 'running'],
-    [run(), { awaiting: [], lines: 9, through: 7 }, '실행 중', 'running'],
-    [run(), { awaiting: [], lines: 9, through: 8 }, '결과 모름(끝이 기록되지 않음)', 'result unknown (its end was not recorded)'],
-    [run(), { lines: 9 }, '실행 중', 'running'],
-    [run({ background: true }), { awaiting: [], lines: 9 }, t('cmd.bg'), null],
+    [run({ line: 12 }), { awaiting: [], lastLine: 8 }, '실행 중', 'running'],
+    [run(), { awaiting: [], lastLine: 8, through: 7 }, '실행 중', 'running'],
+    [run(), { awaiting: [], lastLine: 8, through: 8 }, '결과 모름(끝이 기록되지 않음)', 'result unknown (its end was not recorded)'],
+    [run(), { lastLine: 8 }, '실행 중', 'running'],
+    [run({ background: true }), { awaiting: [], lastLine: 8 }, t('cmd.bg'), null],
   ];
   for (const [c, d, ko, en] of SAID) {
     setLang('ko');
@@ -183,6 +185,30 @@ test('the Commands tab says of a command what the ledger says of its call: runni
     if (en) assert.equal(commandResult(c, d), en);
   }
   setLang('ko');
+});
+
+test('a record with a blank line or one that is not JSON: the Commands tab still says of an unanswered command what the ledger says of its call', async () => {
+  const torn = '{"type":"assistant","message":{"role":"assi';
+  for (const [what, bad] of [['neither', []], ['a torn line', [torn]], ['a blank line', ['']], ['two of each', [torn, '', torn, '']]]) {
+    const f = fake().prompt('강제로 올려줘');
+    const { index, decided, rows, file } = await towerOf(f, { alive: false });
+    const add = async (lines) => { fs.appendFileSync(file, lines.map((l) => `${l}\n`).join('')); await index.scan(); };
+    // The lines a crash left, then a resume killed in the middle of its call: nothing stands after that call.
+    const from = f.records.length;
+    f.tick(60_000).pending('Bash', { command: PUSH });
+    await add([...bad, ...f.records.slice(from).map((r) => JSON.stringify(r))]);
+    decided(f.clock - T0, 'allow', { command: PUSH, toolUseId: f.openedLast });
+    setLang('ko');
+    const { commands, through } = index.commandsOf(f.id);
+    /** What the tab says of the last command, its list read to `through`, once the page has read the detail again. */
+    const tab = async () => { const d = liteOf(await index.detail(f.id)); return [commandResult(commands.at(-1), { ...d, through }), d.rev]; };
+    const [said, rev] = await tab();
+    assert.equal(said, '결과 모름(끝이 기록되지 않음)', what);
+    assert.equal(ledgerOutcome((await rows())[0]), `허용함 · ${said}`, what);
+    // Such a line written after the list was read moves no revision, so the tab does not read its list again.
+    await add([torn, '']);
+    assert.deepEqual(await tab(), [said, rev], `${what}, and one after the list was read`);
+  }
 });
 
 test('a command\'s raw button opens its call to its result, however far apart they are written; the index carries the result\'s line', async () => {
@@ -222,7 +248,7 @@ test('a snapshot carries how the calls ended and what the live process waits for
     clock.now = T0 + 30 * 60_000;
     const one = (await buildSnapshot(index, { redact: mask !== null })).sessions[f.id];
     assert.deepEqual(one.flow.decisions.filter((d) => d.kind === 'approval').map((d) => d.came), [{ what: 'ended', basis: 'observed', line: 1 }], `mask ${mask !== null}`);
-    assert.deepEqual(one.awaiting, [], `mask ${mask !== null}`);
+    assert.deepEqual([one.awaiting, one.lastLine], [[], 2], `mask ${mask !== null}`);
     assert.equal(JSON.stringify(one).includes('ghp_a1B2'), mask === null);
   }
 });

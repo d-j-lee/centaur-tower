@@ -56,6 +56,7 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     mode: null,               // what the latest `mode` record says ("normal" is the one value measured)
     titles: { custom: null, ai: null, summary: null },
     firstTs: null, lastTs: null, lines: 0, badLines: 0, rev: 0,
+    lastLine: -1,             // the line in the file of the last record read; `lines` counts the records, not the blank and broken lines between them
     lastAssistantTs: null,    // when the main transcript's last assistant record was written: Claude Code runs the status line after one (GROUND-TRUTH §5)
     errors: 0, firstError: null,   // records the reducer could not digest (see ingestLine), and the first reason
     events: [],
@@ -865,6 +866,7 @@ export function ingestLine(s, text, line) {
   let raw;
   try { raw = JSON.parse(text); } catch { s.badLines += 1; return false; }
   s.lines += 1;
+  s.lastLine = line;
   try {
     apply(s, normalize(raw, line, s.mask));
   } catch (err) {

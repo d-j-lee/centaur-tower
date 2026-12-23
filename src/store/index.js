@@ -2404,8 +2404,9 @@ export class Index extends EventEmitter {
       // counts, those it changed itself and those its subagents changed · filesByAgentsSettled: how many of the subagents'
       // edits of them have their result.
       files: this.filesOf(s), ...this.changedRows(e),
-      // awaiting: the commands without a result that may still get one; any other's end was not recorded.
-      commands: s.commands, awaiting: this.awaitingOf(e), agents, tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
+      // awaiting: the commands without a result that may still get one; any other's end was not recorded · lastLine: the
+      // line, in the file, of the last record this was made from: a command's `line` compares with it, not with `lines`.
+      commands: s.commands, awaiting: this.awaitingOf(e), lastLine: s.lastLine, agents, tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
       // Work a tool call sent to the background that is not a subagent (a workflow run), with the status its jobs reading
       // gives it (D37): what its record or notice says, "running" only while something shows it is, else "unknown".
       background: s.background.map((b, i) => ({ ...b, status: jobs.runs[i]?.status ?? b.status, basis: jobs.runs[i]?.basis ?? null })),

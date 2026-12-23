@@ -537,6 +537,27 @@ test('the Commands tab loses nothing when the session changes again while a page
   assert.deepEqual(seen.problems, []);
 });
 
+test('the Commands tab says of a killed session\'s last command that its end was not recorded, behind a line an earlier crash left torn too', { timeout: 90_000 }, async (ctx) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000c08-de00-4000-8000-000000000c08';
+  const s = new FakeSession({ id, cwd: '/work/killed', start: Date.now() - 30 * 60_000, branch: 'main' }).prompt('올려줘')
+    .tool('Bash', { command: 'npm test' }, { text: '3 passing' }).pending('Bash', { command: 'git push origin main' });
+  writeTree(root, [s]);
+  const file = path.join(root, 'projects', encodeCwd('/work/killed'), `${id}.jsonl`);
+  const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+  fs.writeFileSync(file, `${[...lines.slice(0, -1), '{"type":"assistant","mess', '', lines.at(-1)].join('\n')}\n`);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  ctx.after(() => app.stop());
+  const { page, seen } = await open(ctx, app, { width: 1920, height: 1080 });
+  await deck(page, id);
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press('4');
+  await page.waitForSelector('.tabpanel table tbody tr');
+  const said = await page.locator('.tabpanel table tbody tr').evaluateAll((rows) => rows.map((tr) => [tr.cells[0].textContent.trim(), tr.cells[3].textContent.trim()]));
+  assert.deepEqual(said, [['npm test', '오류 기록 없음'], ['git push origin main', '결과 모름(끝이 기록되지 않음)']]);
+  assert.deepEqual(seen.problems, []);
+});
+
 test('the Commands tab paints only a command that ran and failed as an error: a call denied before it ran — by the gate or by the human — says so, is not painted red and is not counted as failed (ko, en)', { timeout: 90_000 }, async (ctx) => {
   const root = tmpDir('centaur-claude-');
   const id = 'e0000c07-de00-4000-8000-000000000c07';

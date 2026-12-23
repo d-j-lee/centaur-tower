@@ -556,7 +556,7 @@ function Commands({ d, onRaw, filter: first }) {
   const verify = commands.filter((c) => VERIFYING.includes(c.category));
   const failed = commands.filter(commandFailed);
   const rows = filter === 'verify' ? verify : filter === 'failed' ? failed : commands;
-  const read = { awaiting: d.awaiting, lines: d.lines, through: held.through };
+  const read = { awaiting: d.awaiting, lastLine: d.lastLine, through: held.through };
   return html`<div>
     <div class="filters">${[['all', held.total], ['verify', verify.length], ['failed', failed.length]].map(([k, n]) => html`<button class="ghost" aria-pressed=${filter === k} onClick=${() => setFilter(k)}>${t(held.older > 0 && k !== 'all' ? `cmd.${k}.held` : `cmd.${k}`, { n: count(n) })}</button>`)}
       ${held.older > 0 && html`<span class="muted cmd-held">${t('cmd.held', { n: count(commands.length), total: count(held.total) })}</span>`}</div>
@@ -586,13 +586,14 @@ export const rawSpan = (c) => [c.line, c.rl ?? c.line];
  * `awaiting`): else its end was not recorded. What the detail cannot know is not said so: a command the list read after
  * it, or one that may have ended in the lines the list was not yet read to.
  * @param {object} c
- * @param {{awaiting?:string[]|null, lines?:number, through?:number|null}} [d] awaiting, lines: the detail's (an older
- *   snapshot has no awaiting) · through: the last line the list was read to, null where it does not say
+ * @param {{awaiting?:string[]|null, lastLine?:number, through?:number|null}} [d] awaiting, lastLine: the detail's (an
+ *   older snapshot has neither), lastLine the line of the last record it was made from · through: the last line the list
+ *   was read to, null where it does not say. Lines of the file, as `c.line` is; the detail's `lines` counts records
  */
-export function commandResult(c, { awaiting = null, lines = 0, through = null } = {}) {
+export function commandResult(c, { awaiting = null, lastLine = -1, through = null } = {}) {
   if (c.ok === null) {
     if (c.background) return t('cmd.bg');
-    const told = Array.isArray(awaiting) && c.line < lines && (through === null || through >= lines - 1);
+    const told = Array.isArray(awaiting) && c.line <= lastLine && (through === null || through >= lastLine);
     return told && !awaiting.includes(c.id) ? noEndWords() : t('cmd.running');
   }
   if (c.denied === true) return t('cmd.denied');
