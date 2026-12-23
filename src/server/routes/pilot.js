@@ -20,6 +20,7 @@ import { HUMANS } from '../auth.js';
 import { revIn, seenRevIn, directionText, shownIn } from '../validate.js';
 import { PilotError } from '../../store/pilotdesk.js';
 import { PARTITION_ID } from '../../core/partition.js';
+import { refOfTrigger } from '../../core/refs.js';
 import { standing } from '../../core/pilot/status.js';
 import { lineBody, textParam, tallyOf } from '../../core/pilot/record.js';
 import { DIRECTION_SCOPES, DIRECTION_REV_MAX, directionParams, projectsOf } from '../../core/pilot/direction.js';
@@ -162,6 +163,7 @@ function noteDeclaration(ctx, part, action) {
  * its line names nobody.
  * The fields may come from a function, called only once none of those has ruled the line out: with the autopilot off
  * it is never called, so a text's mask and hash (textParam) are not worked out for a line nobody writes.
+ * What the decision touched is named with its kind (refs.js, D116); an id no reference can hold leaves the line without one.
  * A line written is told to open screens as a 'pilot' event naming its account, so a page reads [결정] again at once —
  * unless the caller tells them itself (`tell` false: the autopilot's routes tell what they changed, line or not).
  * Never throws: the decision stands whether the line is written or not, and a line the calling code got wrong is said
@@ -186,12 +188,13 @@ export function noteHuman(ctx, fields = {}, { tell = true } = {}) {
     const id = partition ?? (typeof root === 'string' ? desk.partitionFor(root) : null);
     const journal = id === null ? undefined : journals.get(id);
     if (!journal) return null;
+    const own = refOfTrigger({ kind: triggerKind, sessionId, ref }, id);   // id: the line's partition
     const line = journal.append(lineBody({
       kind,
       partition: id,
       actor: { kind: 'human', label: actorLabel(ctx), runtime: null },
       trigger: { kind: triggerKind, sessionId, ref },
-      situation: { refs: ref ? [ref] : [], facts: { ...facts, watching: ctx.desk?.watching?.() === true }, gauge: { level: desk.gauge(id)?.level ?? null, cls } },
+      situation: { refs: own ? [own] : [], facts: { ...facts, watching: ctx.desk?.watching?.() === true }, gauge: { level: desk.gauge(id)?.level ?? null, cls } },
       choice: { action, params },
       impact: { reversible, sessions: sessionId ? [sessionId] : [], spend: null },
     }));
