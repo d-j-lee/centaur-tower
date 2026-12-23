@@ -4,7 +4,7 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 
 | 등급 | 뜻 |
 |---|---|
-| **실측** | 직접 열어 보거나 돌려 본 것. 본 버전을 붙인다: `332` = Claude Code 2.1.332, `333` = 2.1.333, `334` = 2.1.334, `337` = 2.1.337, `347` = 2.1.347 |
+| **실측** | 직접 열어 보거나 돌려 본 것. 본 버전을 붙인다: `332` = Claude Code 2.1.332. 본 버전은 `332`–`337`, `346`, `347`, `353`, `355`, `356`, `357`이고, 범위로 쓴 것(`334–357`)은 그 가운데 그 사이에 드는 것이다. 버전마다 무엇을 봤는지는 아래 표에 있다 |
 | **문서** | 공식 문서(code.claude.com/docs)에 그렇게 적혀 있음. 돌려 보지는 않음 |
 | **기억** | 과거 버전에서 알려진 형태. 재현하지 못함 → 파서는 "있으면 처리"만 한다 |
 | **추론** | 본 적은 없고, 실측한 이웃 형태에서 미루어 코드가 그렇게 처리하는 형태 → 파서는 "있으면 처리"만 한다 |
@@ -20,8 +20,9 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | 2.1.336 | 2026-12-04 | 측정 컨테이너의 트랜스크립트 전체(메인, 서브에이전트, 검사용 작업 폴더의 세션)에서 `toolDenialKind`를 단 도구 결과 레코드 36개(334·335·336, 모두 `entrypoint: "remote"`): 종류, `toolUseResult`, `permissionDecision`의 값 |
 | 2.1.337 | 2026-12-05 | `claude -p --plugin-dir` 일곱 번(턴 도중 지시, 백그라운드 작업의 알림이 연 턴의 지시, 턴 끝 지시, 연쇄에 걸린 지시가 다음 사람 턴에 가는 것, 질문으로 끝난 턴의 보류와 보내기 허용, 관제탑에서 거부한 게이트, 관제탑에서 허용했지만 권한이 없어 거절된 호출)과 보좌 세션 한 번. 측정 컨테이너의 트랜스크립트에서 `api-request-route`와 `pr-link`의 키와 값. 그 뒤 `test/measure/live-claude.mjs`(D60)로 실측 시나리오의 열세 단계(실행의 수와 시각은 [VERIFICATION](VERIFICATION.md#실측-시나리오)): 위의 것에 더해 쉬는 세션의 지시, 보는 사람이 없는 게이트, 결정 없이 시간이 다 된 게이트, 76초 뒤에 거부한 게이트, `gate.approveGrants`를 켠 허용, 서브에이전트가 실행한 명령. 훅이 남긴 텔레메트리에서 단계마다 발화한 이벤트, `--resume`으로 이어 간 실행이 보고한 비용과 토큰 |
 | 2.1.347 | 2026-12-15 | 실제 Windows 11 데스크톱(첫 파일럿 PC, Node 22.17.0). README의 길대로 마켓플레이스에서 사용자 범위로 설치한 0.5.1로 `claude -p` 여덟 번: 훅의 발화, 폴더 설정으로 빼기, 보는 사람 없는 게이트를 권한 모드 `default` · `auto`, 사용자 설정이 있을 때 · 없을 때 · ask 규칙 하나만 줬을 때로, 관제탑이 없을 때의 훅 시간. 그 PC의 최근 세션 420–430개를 `centaur doctor`로 읽었다 |
+| 2.1.334–2.1.357 | 2026-12-23 | 측정 컨테이너의 트랜스크립트 전체(`.jsonl` 파일 약 1,500개, 메인과 서브에이전트. 334–337, 346, 347, 353, 355–357이 적었다)에서 레코드의 수와 키, 값의 형, 본문의 첫머리만 셌다: 서브에이전트가 받은 도구 결과, 돌지 않고 돌아온 호출, 서브에이전트가 넘긴 결과, 백그라운드 명령과 그 끝의 알림, 셸 결과의 키, GitHub MCP의 PR 호출. 그리고 2.1.357의 `Bash` 도구에 명령을 하나씩 주어, 종료 코드 1을 오류로 적지 않는 명령을 가렸다 |
 
-2.1.347 밖은 모두 [VERIFICATION](VERIFICATION.md)이 정의한 측정 컨테이너(Linux 클라우드 컨테이너)에서 쟀다. 항목에 판 번호가 붙지 않은 판에서는 그 항목을 다시 보지 않았다. 포맷 드리프트를 마지막으로 본 것은 2026-12-15에 첫 파일럿 PC(2.1.347)의 세션을 `centaur doctor`로 읽은 때이고, 모르는 종류가 여덟이었다(레코드 수: `api-request` 38,667, `api-request-blob` 33,295, `permission-mode` 26,834, `session-owner` 25,819, `file-history-delta` 3,846, `api-request-shape` 865, `continued-in` 7, `agent-setting` 3. 키와 값은 아직 열어 보지 않았다, [SEEDS](SEEDS.md) S78). 2026-12-05의 2.1.337에서 본 `api-request-route`는 보조 레코드로 읽는다(§2). 2.1.334의 `claude -p`는 측정 컨테이너의 환경 변수(`CLAUDE_CODE_REMOTE` 등)를 물려받아 레지스트리에 `kind: interactive`, `entrypoint: remote`로 올랐고, 사용자 수준의 다른 훅과 플러그인이 함께 돌았다. 2.1.337의 `claude -p`는 `--setting-sources local --tools Bash --strict-mcp-config --disable-slash-commands`로 사용자 수준의 설정을 싣지 않게 돌렸다. 그 트랜스크립트의 `entrypoint`는 `remote`였고, 레지스트리 항목은 보지 않았다. 깨끗한 사용자 환경의 `claude -p`는 재지 못했다. 2.1.347의 Windows 실행은 다른 훅과 권한 규칙이 많은 실제 사용자 설정 위에서 돌았고, 그 설정을 뺀 실행은 위 행에 적었다. macOS의 Claude Code는 재지 못했다. Centaur 자신을 Windows에서 확인한 범위는 [VERIFICATION](VERIFICATION.md)에 있다.
+2.1.347의 Windows 행 말고는 모두 [VERIFICATION](VERIFICATION.md)이 정의한 측정 컨테이너(Linux 클라우드 컨테이너)에서 쟀다. 항목에 판 번호가 붙지 않은 판에서는 그 항목을 다시 보지 않았다. 포맷 드리프트를 마지막으로 본 것은 2026-12-15에 첫 파일럿 PC(2.1.347)의 세션을 `centaur doctor`로 읽은 때이고, 모르는 종류가 여덟이었다(레코드 수: `api-request` 38,667, `api-request-blob` 33,295, `permission-mode` 26,834, `session-owner` 25,819, `file-history-delta` 3,846, `api-request-shape` 865, `continued-in` 7, `agent-setting` 3. 키와 값은 아직 열어 보지 않았다, [SEEDS](SEEDS.md) S78). 2026-12-05의 2.1.337에서 본 `api-request-route`는 보조 레코드로 읽는다(§2). 2.1.334의 `claude -p`는 측정 컨테이너의 환경 변수(`CLAUDE_CODE_REMOTE` 등)를 물려받아 레지스트리에 `kind: interactive`, `entrypoint: remote`로 올랐고, 사용자 수준의 다른 훅과 플러그인이 함께 돌았다. 2.1.337의 `claude -p`는 `--setting-sources local --tools Bash --strict-mcp-config --disable-slash-commands`로 사용자 수준의 설정을 싣지 않게 돌렸다. 그 트랜스크립트의 `entrypoint`는 `remote`였고, 레지스트리 항목은 보지 않았다. 깨끗한 사용자 환경의 `claude -p`는 재지 못했다. 2.1.347의 Windows 실행은 다른 훅과 권한 규칙이 많은 실제 사용자 설정 위에서 돌았고, 그 설정을 뺀 실행은 위 행에 적었다. macOS의 Claude Code는 재지 못했다. Centaur 자신을 Windows에서 확인한 범위는 [VERIFICATION](VERIFICATION.md)에 있다.
 
 멈춤·답하기·깨우기·터미널 열기가 기대는 사실(§3의 `Interrupt`, `Notification`의 MCP 입력과 사용 한도 유형, `continue: false`, 답의 모양, `asyncRewake`, §4의 깨움, §7의 딥 링크)은 모두 2026-12-12에 읽은 문서(문서 판 2.1.346)의 것이고(hooks.md, deep-links.md, interactive-mode.md의 사용 한도 절은 2026-12-14에 다시 읽었고, §7의 이어 간 세션의 권한 모드는 그날 sessions.md에서 읽었다) 돌려 보지 않았다. 0.5.3이 기대는 사실(§3의 백그라운드 훅, 통과하는 `PreToolUse`의 `additionalContext`, `PreCompact`의 stdout, `SessionStart`의 원천, 훅의 `if`, 측정 도구가 읽는 디버그 로그와 `--settings`, §5의 `refreshInterval`)은 2026-12-19에 저장한 문서(hooks.md, hooks-guide.md, permissions.md, settings.md, changelog, statusline.md)에서 읽었고 돌려 보지 않았다. 오토파일럿의 칸과 자식 환경이 기대는 사실(§8의 자격의 차례, `ANTHROPIC_CUSTOM_HEADERS`, `claude auth status`)은 2026-12-19에 저장한 문서(문서 판 2.1.353: authentication.md, env-vars.md, cli-reference.md)에서 읽었고 돌려 보지 않았다. 아직 재지 않은 것과 그것을 잴 실측 단계는 §3의 [아직 재지 않은 것](#아직-재지-않은-것)에 모았고, 딥 링크의 것은 §7의 마지막 줄에 있다.
 
@@ -151,7 +152,12 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | `ReadNotifications` | `{notifications:[{notification_id, origin, queued_at, content, arrived_at}], remaining, read_at}` | 실측 332 |
 | `Write` | `type`, `filePath`, `structuredPatch` | 실측 332 |
 
-GitHub MCP 서버의 PR 도구는 Claude Code에서 `mcp__github__create_pull_request`, `mcp__github__merge_pull_request`라는 이름이다. 2026-12-05에 한 세션의 도구 목록에서 이름만 봤고, 그 호출이 남기는 입력과 결과, MCP 도구로 연 PR에 Claude Code가 `pr-link`를 쓰는지는 재지 못했다. 관제탑은 도구 이름의 끝(`__create_pull_request`, `__merge_pull_request`)으로 읽는다(추론).
+**셸 결과에 때로 붙는 키 둘**(실측 334–357). 메인 세션의 셸 결과 객체 3,097개에서 셌다. 서브에이전트의 셸 결과에는 객체가 없어(위의 도구 결과) 이 키도 없다. 관제탑은 둘 다 읽지 않는다([SEEDS](SEEDS.md) S88, S89).
+
+- `bashEditDiff`: 명령이 바꾼 파일. 184개(347–357)에 있었고 그 가운데 165개가 파일의 이름을 댔다. `changedFiles`가 절대 경로의 목록이고, `files`는 그 가운데 다섯까지의 바뀐 줄, `moreFiles`는 거기 들지 못한 파일의 수, `createdFiles`는 새로 만든 것이다. 16개는 목록이 비었고 3개는 `unavailable: true`였다. 언제 붙는지는 모른다: 353–357에서 관제탑이 파일을 바꾼다고 읽은 명령줄 462개 가운데 294개에는 없었다.
+- `hiddenRunFailure`: 오류로 끝나지 않은 명령의 출력에 있는 테스트의 실패. 68개(346–357)에 있었고 값은 모두 `tests`였으며, 출력마다 1 이상인 실패의 수(`fail <n>`)가 있었다. 출력에 그런 줄이 있는데 이 키가 없는 결과도 20개 있었다.
+
+**GitHub MCP 서버의 PR 도구**(실측 346·353, 메인 세션 하나). 이름은 `mcp__github__create_pull_request`, `mcp__github__merge_pull_request`, `mcp__github__update_pull_request`다. 여는 호출 하나, 합치는 호출 셋, 고치는 호출 넷에서 입력의 `owner`와 `repo`는 글자이고, 합치는 것과 고치는 것의 `pullNumber`는 수다. 결과는 JSON 글이다: 연 것과 고친 것은 `{html_url, id}`, 합친 것은 `{merged, message, sha}`. 346에서는 본문도 `toolUseResult`도 그 글 하나였고, 353에서는 둘 다 `{type, text}` 블록의 배열이었다. 합치지 못한 호출 하나는 `is_error: true`이고 본문이 `failed to merge pull request: `로 시작했다. MCP 도구로 연 PR 하나에는 그 세션에 그 번호의 `pr-link`가 없었다. 관제탑은 도구 이름의 끝(`__create_pull_request`, `__merge_pull_request`)과 입력의 `owner`, `repo`, `pullNumber`를 읽는다. 서버의 이름이 `github`가 아닌 것과 다른 GitHub MCP 서버의 입력은 재지 못했다.
 
 백그라운드 셸이 끝났음은 그 작업의 알림이 말한다(아래, 실측 334). 333의 집계에 있던 `backgroundTaskId`, `taskId`를 키로 가진 도구 결과는 위의 백그라운드 `Bash`와 `Monitor`의 것이다(334에서 값까지 봤다).
 
@@ -224,7 +230,9 @@ GitHub MCP 서버의 PR 도구는 Claude Code에서 `mcp__github__create_pull_re
 - API 오류의 `system` 쪽: `subtype: "api_error"`나 `level: "error"`(`assistant` 쪽은 위에서 실측).
 - 슬래시 명령의 `<local-command-stderr>`(래퍼와 `<local-command-stdout>`, `<local-command-caveat>`는 위에서 실측). 그 밖의 합성 접두 `<bash-input>`, `<bash-stdout>`, `<bash-stderr>`, `<user-prompt-submit-hook>`, `Caveat: The messages below were generated`.
 - 메인 트랜스크립트에 섞인 `isSidechain: true` 레코드(서브에이전트 기록을 따로 두지 않던 버전).
-- 실패한 `Bash` 결과 본문의 `Exit code <n>`, `TaskCreate` 결과의 `toolUseResult.task.id`와 본문의 `Task #<n>`, 모델 id의 `[1m]` 접미사, 도구 이름 `Task`(`Agent`의 옛 이름).
+- `TaskCreate` 결과의 `toolUseResult.task.id`와 본문의 `Task #<n>`, 모델 id의 `[1m]` 접미사, 도구 이름 `Task`(`Agent`의 옛 이름).
+
+앞에서 돌던 명령을 사람이 Esc로 끊었을 때의 결과는 메인 세션에서도 서브에이전트 안에서도 보지 못했다. 거부와 같은 꼴(`toolDenialKind: "user-rejected"`)로 적히는지도 모른다.
 
 ## 3. 훅
 
