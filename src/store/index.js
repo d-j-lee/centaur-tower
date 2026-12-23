@@ -694,8 +694,10 @@ export class Index extends EventEmitter {
    * (changedRows). Most new lines change no file, so both stand until what they are read from moves: the changes and the
    * file-changing commands of the session or of a subagent (their `changesRev`), the directory the session is in, which
    * says what is its own (delegatedWork) and what its rows are relative to, or the worktree a subagent's meta names. Told
-   * by a look at each subagent, never at a change.
-   * @returns {{of:unknown[], count:{n:number, added:number, removed:number, atLeast:boolean}, rows:object|null}}
+   * by a look at each subagent, never at a change. The count since the human looked (sinceFor) stands as long, and no
+   * longer than its baseline.
+   * @returns {{of:unknown[], count:{n:number, added:number, removed:number, atLeast:boolean}, rows:object|null,
+   *   since:{baseline:number|null, count:object}|null}}
    */
   changedIn(e, work) {
     const s = e.session;
@@ -703,7 +705,7 @@ export class Index extends EventEmitter {
     for (const a of e.agents.values()) of.push(a.session, a.session.changesRev, a.meta?.worktree);
     const kept = e.memo?.files;
     if (kept?.of.length === of.length && kept.of.every((x, i) => x === of[i])) return kept;
-    return { of, count: changedFilesOf(s, null, work), rows: null };
+    return { of, count: changedFilesOf(s, null, work), rows: null, since: null };
   }
 
   /**
@@ -726,7 +728,9 @@ export class Index extends EventEmitter {
   /**
    * The session's since (sinceOf, D65), worked out again only once the session or a subagent moved (the work's key), the
    * baseline moved (the human looked, or prompted), or a run ended otherwise than it had: of the clock it reads only the
-   * runs' readings, which the key holds. Its evidence as it stood then is a walk of the whole history.
+   * runs' readings, which the key holds. Its evidence as it stood then is a walk of the whole history. The files changed
+   * since are counted again only once the baseline or what they are made of has moved (changedIn): in one long turn they
+   * are every file it changed.
    */
   sinceFor(e, jobs, memo) {
     // The human's last prompt, not a woken turn's words (humanPromptTs, I6): one reading of it on every surface (lesson 9).
@@ -734,7 +738,9 @@ export class Index extends EventEmitter {
     let key = `${memo.key}|${baseline}|`;
     for (const r of Array.isArray(jobs?.runs) ? jobs.runs : []) key += `${r?.status}:${r?.endTs ?? ''},`;
     if (e.sinceMemo?.key === key) return e.sinceMemo.value;
-    const value = sinceOf(e.session, baseline, { jobs, evidence: memo.evidence, extra: memo.work });
+    const { files } = memo;
+    if (files.since?.baseline !== baseline) files.since = { baseline, count: changedFilesOf(e.session, baseline, memo.work) };
+    const value = sinceOf(e.session, baseline, { jobs, evidence: memo.evidence, extra: memo.work, changed: files.since.count });
     this.builds.since += 1;
     e.sinceMemo = { key, value };
     return value;

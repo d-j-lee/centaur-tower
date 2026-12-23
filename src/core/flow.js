@@ -838,16 +838,18 @@ export function changedRowsOf(session, extra = null) {
  * since, not the session.
  * @param {object} session the session model (src/core/session.js) with the field contract's prs, rateLimit and outbound
  * @param {number|null} baseline
- * @param {{jobs?:{runs:object[]}|null, evidence?:{state:string}|null, extra?:object|null}} [o] jobs: jobsOf()'s reading,
+ * @param {{jobs?:{runs:object[]}|null, evidence?:{state:string}|null, extra?:object|null,
+ *   changed?:{n:number, atLeast:boolean}|null}} [o] jobs: jobsOf()'s reading,
  *   which the run records on disk inform (without it, the session's own notices) · evidence: evidenceFor() now, as the
  *   caller has it (with its subagents' work, `extra`, which also informs the state then) · extra.sent: the subagents'
  *   commands that sent something ({ts, ok, denied, outbound}), counted in `outbound` as the session's own are ·
- *   extra.touched: what the subagents changed, counted with the session's own (changedFilesOf)
+ *   extra.touched: what the subagents changed, counted with the session's own (changedFilesOf) · changed: that count from
+ *   this baseline, where the caller has it
  * @returns {{from:number|null, turns:{human:number, auto:Record<string, number>}, compactions:number,
  *   runsEnded:{completed:number, failed:number, killed:number, lost:number}, checks:{before:string|null, now:string|null},
  *   filesChanged:number, filesAtLeast:boolean, outbound:{push:number, pr:number}, rateLimited:number}}
  */
-export function sinceOf(session, baseline, { jobs = null, evidence = null, extra = null } = {}) {
+export function sinceOf(session, baseline, { jobs = null, evidence = null, extra = null, changed = null } = {}) {
   const from = finite(baseline) ? baseline : null;
   const out = { from, ...newCounts(), checks: { before: null, now: null } };
   if (!isObj(session)) return out;
@@ -871,8 +873,8 @@ export function sinceOf(session, baseline, { jobs = null, evidence = null, extra
       if (pr === 'merged' || (pr === 'opened' && !linked.length)) out.outbound.pr += 1;
     }
   }
-  const changed = changedFilesOf(session, from, extra);
-  out.filesChanged = changed.n; out.filesAtLeast = changed.atLeast;
+  const files = changed ?? changedFilesOf(session, from, extra);
+  out.filesChanged = files.n; out.filesAtLeast = files.atLeast;
 
   out.outbound.pr += linked.filter((p) => after(linkTime(p))).length;
   const countSent = (c) => {

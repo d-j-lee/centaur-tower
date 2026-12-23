@@ -251,6 +251,28 @@ test('the files an opened session changed are named once: a new line, an edit to
   }
 });
 
+test('a line of one long turn that changes no file counts none of the turn\'s files again for the row\'s since, opened or not', async () => {
+  // Counted from the human's last prompt, so every edit of the turn is in it. Most rows of the board are sessions nobody opened.
+  for (const [cwd, at] of DIRS) for (const opened of [false, true]) {
+    const where = `${cwd}, ${opened ? 'opened' : 'not opened'}`;
+    const f = fake({ cwd }).prompt('go');
+    for (let i = 0; i < 40; i += 1) edited(f, at(`f${i}.js`));
+    f.agent({ type: 'general-purpose', description: 'a', build: (a) => edited(a, at('theirs.js')) });
+    const { index, write, session } = await growing(f);
+    const files = async () => { const { since } = index.overview().sessions[0]; if (opened) await index.detail(f.id); return since.filesChanged; };
+    assert.equal(await files(), 41, where);
+    const changes = [...session.changes, ...index.entries.get(f.id).memo.work.touched];
+    const reads = ['p', 'added'].map((key) => readsOf(changes, key));
+    await write((s) => s.tool('Read', { file_path: at('f1.js') }, { text: 'x' }).tool('Bash', { command: 'npm test' }, { text: '1 passing' }));
+    assert.equal(await files(), 41, where);
+    assert.deepEqual(reads.map((r) => r.n), [0, 0], `${where}: counted again`);
+    index.markSeen(f.id);
+    assert.equal(await files(), 0, `${where}: the human looked, so it is counted from there`);
+    await write((s) => edited(s, at('f1.js')));
+    assert.equal(await files(), 1, `${where}: an edit since`);
+  }
+});
+
 test('a line of a subagent that changes no file makes no list of files again; one that does makes it', async () => {
   const f = fake().prompt('go');
   let a = null;
@@ -291,6 +313,10 @@ test('what is kept of the files changed is what a tower started now would say, a
       ['a second subagent comes', (s) => s.agent({ type: 'general-purpose', description: 'b', build: (x) => edited(x, at('second.js')) })],
       ['the first one\'s command that changes files', () => a.tool('Bash', { command: 'npx prettier --write .' }, { text: 'ok' })],
       ['a command that changes files after its own check', (s) => late(s, 'Bash', { command: 'npm test && npx prettier --write .' }, (x) => x.tool('Read', { file_path: at('src/a.js') }, { text: 'x' }), { text: 'ok' })],
+      ['the human speaks', (s) => s.prompt('and now?')],
+      ['an edit after that', (s) => edited(s, at('src/a.js'))],
+      ['a command that changes files', (s) => s.tool('Bash', { command: 'npx prettier --write .' }, { text: 'ok' })],
+      ['a command of an earlier time, before the human spoke', (s) => { const { clock } = s; s.clock = T0 - MIN; s.tool('Bash', { command: 'ls' }, { text: 'a.js' }); s.clock = clock; }],
       ['back where it started', (s) => { s.cwd = cwd; s.say('back'); }],
     ];
     const said = async (of) => {

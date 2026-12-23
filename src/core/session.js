@@ -72,7 +72,8 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     changeLines: [],          // lines of every observed project change: Edit/Write calls and mutating shell commands
     changes: [],              // the same changes as {l: line, t: time}; time is what orders them against a subagent's work.
                               // An Edit's or a Write's also names its file and its size (markChange). Both read through withLedger
-    changesRev: 0,            // moves when a change is added, and when an edit or a command that changes files has its result, which may take it back
+    changesRev: 0,            // moves when a change is added, when an edit or a command that changes files has its result, which may take it back,
+                              // and when a command's clock went back: a count from a time stops at a command before it (changedFilesOf)
     commands: [],
     commandById: new Map(),
     intents: [],
@@ -466,6 +467,7 @@ function onToolUse(s, rec, block) {
     const full = asText(input.command);
     const a = analyze(full, cwd, block.name);
     const c = { id: block.id, line: rec.line, ts: ev.t, cmd: clip(asText(view.command), COMMAND_KEEP), cut: asText(view.command).length > COMMAND_KEEP, desc: clip(asText(view.description), 200), category: a.category, check: clip(asText(shown(s, checkOf(a))), COMMAND_KEEP) || null, masked: a.masked, mutating: a.mutating, elsewhere: a.elsewhere === true, checkLine: Number.isInteger(a.line) ? a.line : null, outbound: Array.isArray(a.outbound) && a.outbound.length ? a.outbound : NONE_SENT, ok: null, denied: false, exit: null, ms: null, interrupted: false, background: input.run_in_background === true };
+    if (c.ts < s.commands.at(-1)?.ts) s.changesRev += 1;
     s.commands.push(c);
     s.commandById.set(block.id, c);
     if (a.softEnd) SOFT_END.add(c);
