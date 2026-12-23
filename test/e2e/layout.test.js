@@ -13,7 +13,7 @@ import path from 'node:path';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser, passOn } from './browser.js';
+import { bodyOf, launchBrowser, passOn } from './browser.js';
 import { writeLongNames, LONG_IDS, LONG_NAME, PAIR, AGES } from './fixtures/long-names.js';
 import { t as word, setLang } from '../../web/js/i18n.js';
 
@@ -638,7 +638,8 @@ test('the narrowest rack keeps what a strip there can show (D79): at 390 px a re
       await page.route('**/api/overview**', async (route) => {
         const response = await passOn(route);
         if (!response) return;
-        const body = await response.json();
+        const body = await bodyOf(response, route);
+        if (!body) return;
         if (Array.isArray(body.sessions)) body.sessions = body.sessions.map((s) => (s.id === id ? { ...s, since, directivesPending: 2 } : s));
         await route.fulfill({ response, json: body });
       });
@@ -960,7 +961,8 @@ test('each chip of the meta strip opens what it sums up: context and verificatio
     prepare: (p) => p.route(`**/api/sessions/${DEMO(2)}/lite*`, async (route) => {
       const response = await passOn(route);
       if (!response) return;
-      const body = await response.json();
+      const body = await bodyOf(response, route);
+      if (!body) return;
       await route.fulfill({ response, json: { ...body, cost: { usd: 4.12 } } });
     }),
   });
@@ -1007,7 +1009,8 @@ test('a context Claude Code measured whose count the transcript does not share: 
     prepare: (p) => p.route(`**/api/sessions/${DEMO(2)}/lite*`, async (route) => {
       const response = await passOn(route);
       if (!response) return;
-      const body = await response.json();
+      const body = await bodyOf(response, route);
+      if (!body) return;
       await route.fulfill({ response, json: { ...body, context: { tokens: null, window: 200_000, pct: 41, windowInferred: false, exact: true } } });
     }),
   });

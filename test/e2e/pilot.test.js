@@ -29,7 +29,7 @@ import { lineBody, textParam, sealLine } from '../../src/core/pilot/record.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { ko as pilotKo, en as pilotEn } from '../../web/js/strings/pilot.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser, passOn } from './browser.js';
+import { bodyOf, launchBrowser, passOn } from './browser.js';
 
 /** The width from which the chip draws its level's name: web/js/pilot.js CHIP_WORD_PX, read from the module's source. */
 const WORD_PX = Number(/export const CHIP_WORD_PX = (\d+);/.exec(fs.readFileSync(new URL('../../web/js/pilot.js', import.meta.url), 'utf8'))?.[1]);
@@ -80,7 +80,9 @@ async function open(t, app, { width = 1366, height = 768, locale = 'ko-KR', acco
     await page.route('**/api/overview**', async (route) => {
       const res = await passOn(route);
       if (!res) return;
-      return route.fulfill({ response: res, json: { ...(await res.json()), account } });
+      const body = await bodyOf(res, route);
+      if (!body) return;
+      return route.fulfill({ response: res, json: { ...body, account } });
     });
   }
   await page.goto(app.url + (hash ? `&next=${hash}` : ''));
@@ -1187,7 +1189,8 @@ test('a draft is its scope\'s own: a project that leaves the list takes its edit
   const { page, seen } = await open(t, app, { before: (p) => p.route('**/api/autopilot/directions', async (route) => {
     const res = await passOn(route);
     if (!res) return;
-    const body = await res.json();
+    const body = await bodyOf(res, route);
+    if (!body) return;
     if (drop !== null) body.partitions = body.partitions.map((x) => ({ ...x, projects: x.projects.filter((pr) => pr.key !== drop) }));
     return route.fulfill({ response: res, json: body });
   }) });
@@ -1386,7 +1389,8 @@ test('방향 다시 켜기 waits again when the text under it changes — the sa
   const { page, seen } = await open(t, app, { ready: '.ap-restart', before: (p) => p.route('**/api/autopilot/directions', async (route) => {
     const res = await passOn(route);
     if (!res) return;
-    const body = await res.json();
+    const body = await bodyOf(res, route);
+    if (!body) return;
     if (swap) body.partitions = body.partitions.map((x) => (x.all ? { ...x, all: { ...x.all, text: after } } : x));
     return route.fulfill({ response: res, json: body });
   }) });
@@ -2228,7 +2232,8 @@ test('a text drawn under a modal sheet is not on screen until the sheet closes: 
   const { page, seen } = await open(t, app, { ready: '.ap-restart', before: (p) => p.route('**/api/autopilot/directions', async (route) => {
     const res = await passOn(route);
     if (!res) return;
-    const body = await res.json();
+    const body = await bodyOf(res, route);
+    if (!body) return;
     if (swap) body.partitions = body.partitions.map((x) => (x.all ? { ...x, all: { ...x.all, text: after } } : x));
     return route.fulfill({ response: res, json: body });
   }) });

@@ -11,7 +11,7 @@ import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser, passOn } from './browser.js';
+import { bodyOf, launchBrowser, passOn } from './browser.js';
 
 const MIN = 60_000;
 const ID = (n) => `f000000${n}-de00-4000-8000-00000000000${n}`;
@@ -431,7 +431,8 @@ test('the rail\'s "걸려 있는 것" draws a queued item\'s words with their ma
   await page.route(`**/api/sessions/${s.id}/lite`, async (route) => {
     const response = await passOn(route);
     if (!response) return;
-    const body = await response.json();
+    const body = await bodyOf(response, route);
+    if (!body) return;
     const run = { runId: 'wf_marks-001', taskId: 'w0001mark', label: name, status: 'running', basis: 'journal', startTs: Date.now() - MIN, endTs: null, line: null, lostInRestart: false,
       totals: { tokens: 0, tools: 0, agents: 0 }, phases: [], summary: null, error: null };
     const jobs = body.jobs ?? {};

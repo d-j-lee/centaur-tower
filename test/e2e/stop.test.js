@@ -18,7 +18,7 @@ import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser, passOn } from './browser.js';
+import { bodyOf, launchBrowser, passOn } from './browser.js';
 
 let browser;
 test.before(async () => { browser = await launchBrowser(); });
@@ -79,13 +79,15 @@ async function open(ctx, app, lang = 'ko') {
   await page.route((u) => /^\/api\/sessions\/[^/]+\/lite$/.test(u.pathname), async (route) => {
     const res = await passOn(route);
     if (!res) return;
-    const d = await res.json();
+    const d = await bodyOf(res, route);
+    if (!d) return;
     await route.fulfill({ response: res, json: held.has(d.id) ? { ...d, stop: held.get(d.id) } : d });
   });
   await page.route((u) => u.pathname === '/api/overview', async (route) => {
     const res = await passOn(route);
     if (!res) return;
-    const o = await res.json();
+    const o = await bodyOf(res, route);
+    if (!o) return;
     const state = (id) => { const s = held.get(id); return s && (s.status === 'armed' || s.status === 'applied') ? s.status : null; };
     await route.fulfill({ response: res, json: { ...o, sessions: (o.sessions ?? []).map((r) => (held.has(r.id) ? { ...r, stop: state(r.id) } : r)) } });
   });

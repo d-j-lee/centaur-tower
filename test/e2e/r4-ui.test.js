@@ -16,7 +16,7 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { setLang, t as word } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser, passOn } from './browser.js';
+import { bodyOf, launchBrowser, passOn } from './browser.js';
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -461,7 +461,8 @@ test('U6b/U6c: the live briefing names the span it asked for, and a timeline lon
     prepare: (p) => p.route('**/api/timeline?hours=3', async (route) => {
       const response = await passOn(route);
       if (!response) return;
-      const body = await response.json();
+      const body = await bodyOf(response, route);
+      if (!body) return;
       delete body.hours;
       body.since = body.now - 5 * 3_600_000;
       await route.fulfill({ response, json: body });
@@ -551,7 +552,8 @@ test('U8: sessions that could not be read, undigested records, policy problems a
     prepare: (p) => p.route('**/api/health', async (route) => {
       const response = await passOn(route);
       if (!response) return;
-      const body = await response.json();
+      const body = await bodyOf(response, route);
+      if (!body) return;
       Object.assign(body, {
         errors: [{ id: DEMO(3), message: 'EACCES: permission denied, open transcript' }], recordErrors: 4,
         policy: { problems: ['gate.timeoutSec is not a number: using 120', 'unknown key "gatee"'] },
@@ -577,7 +579,8 @@ test('U9: a turn that nobody typed is labelled by what started it', async (t) =>
     prepare: (p) => p.route(`**/api/sessions/${DEMO(3)}/lite`, async (route) => {
       const response = await passOn(route);
       if (!response) return;
-      const body = await response.json();
+      const body = await bodyOf(response, route);
+      if (!body) return;
       const [row] = body.story.index;
       const woken = ['task_done', 'peer', 'schedule', 'other', undefined, 'ci_review', 'monitor', 'restart'].map((wake, i) => ({ ...row, n: 10 + i, human: false, prompt: null, wake }));
       body.story.index = [row, ...woken];

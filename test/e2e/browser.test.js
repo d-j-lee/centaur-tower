@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { launchedArgs, launchBrowser, passOn } from './browser.js';
+import { launchedArgs, launchBrowser, passOn, passEdited } from './browser.js';
 
 const DISABLE = '--disable-features=';
 const disables = (argv) => argv.filter((a) => a.startsWith(DISABLE));
@@ -87,4 +87,32 @@ test('passOn: a POST whose connection the server resets is not asked again — t
   assert.match(failed ?? '', /Failed to fetch|TypeError/i, 'the page sees the request let go');
   assert.deepEqual(answered, [null]);
   assert.equal(hits.x, 1, 'asked once: a write is not sent twice');
+});
+
+test('passEdited: the page reads the answer as edited, one that is not JSON as it came, and an answer thrown away meanwhile is let go, not thrown after the test ended', { timeout: 60_000 }, async (t) => {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/api/text') return res.end('not json');
+    res.setHeader('content-type', 'application/json');
+    res.end('{"n":1}');
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  t.after(() => new Promise((done) => { server.closeAllConnections(); server.close(done); }));
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const page = await (await browser.newContext()).newPage();
+  const thrown = [];
+  await page.route('**/api/**', async (route) => {
+    // What closing the page does to an answer its handler has fetched and not read yet.
+    if (route.request().url().endsWith('/gone')) {
+      const fetch = route.fetch.bind(route);
+      route.fetch = async (options) => { const res = await fetch(options); await res.dispose(); return res; };
+    }
+    await passEdited(route, (path, body) => (path === '/api/edited' ? { ...body, more: 2 } : null)).catch((err) => { thrown.push(err.message); });
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const read = async (path) => (await page.goto(`${base}${path}`, { timeout: 5000 })).text();
+  assert.deepEqual([JSON.parse(await read('/api/edited')), JSON.parse(await read('/api/same')), await read('/api/text')], [{ n: 1, more: 2 }, { n: 1 }, 'not json']);
+  const failed = await page.goto(`${base}/api/gone`, { timeout: 5000 }).then(() => null, (err) => err.message);
+  assert.deepEqual(thrown, []);
+  assert.match(failed ?? '', /net::ERR_FAILED|aborted/i, 'the page sees the request let go');
 });

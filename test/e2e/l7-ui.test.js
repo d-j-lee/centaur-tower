@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runTower } from '../../src/cli/tower.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser, passOn } from './browser.js';
+import { launchBrowser, passEdited } from './browser.js';
 
 
 /** The id of the n-th demo session (see src/demo/scenarios.js); 10 is the sixty-turn day. */
@@ -36,14 +36,7 @@ async function open(t, app, { width = 1366, height = 768, permissions = [], loca
   const page = await context.newPage();
   const seen = watchPage(page);
   if (edit) {
-    await page.route((u) => u.pathname.startsWith('/api/') && !u.pathname.endsWith('/stream'), async (route) => {
-      const res = await passOn(route);
-      if (!res) return;
-      const path = new URL(route.request().url()).pathname;
-      let body;
-      try { body = await res.json(); } catch { return route.fulfill({ response: res }); }
-      return route.fulfill({ response: res, json: edit(path, body) ?? body });
-    });
+    await page.route((u) => u.pathname.startsWith('/api/') && !u.pathname.endsWith('/stream'), (route) => passEdited(route, edit));
   }
   await page.goto(app.url);
   await waitOrTell(page, '.strip', seen);
