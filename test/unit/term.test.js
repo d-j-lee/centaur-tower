@@ -280,6 +280,14 @@ test('aside(): a piece cut inside its parentheses ends before the opening one, a
     const drawn = paint([aside('', counts)], { cols });
     assert.ok(ends.includes(drawn), `${cols} cells: ${drawn}`);
   }
+  // Words named to be kept whole are there whole or not at all: "실행되지 않음" cut reads as "실행되…".
+  for (const [said, keep, before] of [['↳ 허용한 호출이 실행되지 않음 (추정)', '실행되지 않음', '↳ 허용한 호출이'], ['↳ the allowed call did not run (inferred)', 'did not run', '↳ the allowed call']]) {
+    for (const even of [false, true]) for (let cols = 1; cols <= cells(said); cols += 1) {
+      const drawn = paint([aside('', said, keep)], { cols, steady: even });
+      assert.ok(drawn.includes(keep) || before.startsWith(drawn.replace(/ ?…$/, '')), `${cols} cells, steady ${even}: ${drawn}`);
+      if (cols > cells(before) + 1 && !drawn.includes(keep)) assert.equal(drawn, `${before}…`, `${cols} cells`);
+    }
+  }
   // Any other text is cut where the row ends, whatever its parentheses.
   assert.equal(paint([['', SAID[0]]], { cols: cells(SAID[0]) - 1 }), fit(SAID[0], cells(SAID[0]) - 1));
 });

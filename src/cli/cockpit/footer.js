@@ -14,7 +14,7 @@
 // is drawn, never as nothing. The command head goes through exact() as the approval window draws it.
 import { t, tOr } from '../../../web/js/i18n.js';
 import { liveLine, fleetLine, fleetPlan, stateLabel, toldSignal, compactionWords, dur, oneLine, STATE_STYLE } from '../../../web/js/words.js';
-import { cells, steady, fit } from '../term.js';
+import { cells, steady, fit, cutPiece } from '../term.js';
 import { exact } from '../tty/approve.js';
 import { fitHints, FOOTER_HINTS } from './hints.js';
 import { approvalStatus } from '../../core/status.js';
@@ -39,7 +39,8 @@ const piece = (p, text) => (urlOf(p) ? [styleOf(p), text, urlOf(p)] : [styleOf(p
 
 /**
  * Pieces in the steady alphabet, cut to `max` cells with "…" in the piece that does not fit. What is returned is what the
- * screen will draw, measured as it draws it. A piece's link (`[style, text, url]`) stays with it.
+ * screen will draw, measured as it draws it. A piece's link (`[style, text, url]`) stays with it, and one made by
+ * aside() ends where paint() ends it (term.js cutPiece()).
  */
 export function clip(pieces, max) {
   const out = [];
@@ -50,7 +51,7 @@ export function clip(pieces, max) {
     if (!text) continue;
     const w = cells(text);
     if (used + w <= max) { out.push(piece(p, text)); used += w; continue; }
-    const cut = fit(text, max - used);
+    const cut = cutPiece(p, fit(text, max - used));
     if (cut) out.push(piece(p, cut));
     break;
   }

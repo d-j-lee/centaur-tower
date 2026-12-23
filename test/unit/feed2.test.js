@@ -754,6 +754,15 @@ test('approvals: how an allowed call ended is told once, when its end is first s
         if (at < 0) return;
         for (let to = at + 1; to < line.indexOf(')'); to += 1) assert.equal(cutAt(b, `${line.slice(0, to)}…`), `${line.slice(0, at).trimEnd()}…`, `${lang}: ${SAID[lang][i]} at ${to}`);
       });
+      // Nor inside "실행되지 않음", which has no parentheses: "실행되…" would read as run.
+      const line = draw(told[5]);
+      const [said, before] = lang === 'ko' ? ['실행되지 않음', '허용한 호출이'] : ['did not run', 'the allowed call'];
+      const at = line.indexOf(said);
+      assert.ok(at > 0, line);
+      for (let to = at + 1; to < at + said.length; to += 1) {
+        const drawn = cutAt(told[5], `${line.slice(0, to)}…`);
+        assert.ok(drawn.endsWith(`${before}…`) || drawn.endsWith(said), `${lang}: ${drawn}`);
+      }
     }
   } finally { setLang('ko'); }
 });

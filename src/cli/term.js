@@ -316,21 +316,34 @@ export function link(text, url, style = '') {
   return piece;
 }
 
-const ASIDES = new WeakSet();
+const ASIDES = new WeakMap();                    // piece → the words of it that are whole or not there ('' for none)
 /**
- * A piece, `[style, text]`, whose parentheses say what the words before them do not: paint() never cuts it inside them,
- * for "끝남(오류 기록 없음)" cut there reads as "(오류 기록…", its opposite. Where the cut would fall inside, the line ends
- * before the opening one. Nor inside one of the counts " · " joins, for "도구 3 · 실행되지 않음 1" cut there reads as
- * "도구 3 · 실행되…": the line ends after the count before it. For the interface's own words, whose parentheses hold no others.
+ * A piece, `[style, text]`, whose parentheses say what the words before them do not: paint() and the cockpit's clip()
+ * never cut it inside them, for "끝남(오류 기록 없음)" cut there reads as "(오류 기록…", its opposite. Where the cut would
+ * fall inside, the line ends before the opening one. Nor inside a count that " · " joins to the one before it, for
+ * "도구 3 · 실행되지 않음 1" cut there reads as "도구 3 · 실행되…": the line ends after the count before it. Nor inside
+ * `keep`, words of `text` that stand in no parentheses and say the opposite when cut ("실행되지 않음"). For the
+ * interface's own words, whose parentheses hold no others.
  * @returns {[string, string]}
  */
-export function aside(style, text) {
+export function aside(style, text, keep = '') {
   const piece = [String(style ?? ''), String(text ?? '')];
-  ASIDES.add(piece);
+  ASIDES.set(piece, String(keep ?? ''));
   return piece;
 }
-/** A cut text of an aside() piece, ended before the parenthesis or the count its cut left open, where it left one. */
-const beforeAside = (cutText) => cutText.replace(/\s*(?:\([^()]*|·[^()·]*)…$/u, '…');
+/**
+ * What a piece says where only `cutText` of it fits, "…" at its end: one made by aside() ends before the parenthesis, the
+ * count or the words to keep that the cut fell in, any other as it is. For whoever cuts pieces: paint(), and the cockpit's clip().
+ */
+export function cutPiece(piece, cutText) {
+  const keep = ASIDES.get(piece);
+  if (keep === undefined) return cutText;
+  const text = piece[1];
+  const at = keep ? text.indexOf(keep) : -1;
+  const left = cutText.length - 1;                 // without its "…"
+  if (at >= 0 && left >= at && left < at + keep.length) return `${text.slice(0, at).trimEnd()}…`;
+  return cutText.replace(/\s*(?:\([^()]*|·[^()·]*)…$/u, '…');
+}
 
 /** A line's pieces: a line is a string, an array of pieces, or one piece made by link(). */
 export function piecesOf(line) {
@@ -357,7 +370,7 @@ export function paint(pieces, { color = false, cols = Infinity, links = false, s
     if (even) { const h = head(s, budgetFor(room)); c = cut(steady(h.text), room, undefined, h.more); } else c = cut(s, room, safeChar);
     room = c.whole ? room - c.width : 0;
     if (!c.text) continue;
-    const said = !c.whole && ASIDES.has(piece) ? beforeAside(c.text) : c.text;
+    const said = c.whole ? c.text : cutPiece(piece, c.text);
     const text = links && url ? wrapLink(said, url) : said;
     const codes = String(style ?? '').split(/\s+/).map((name) => SGR[name]).filter(Boolean);
     out += color && codes.length ? `${ESC}[${codes.join(';')}m${text}${ESC}[0m` : text;

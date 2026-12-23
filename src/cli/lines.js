@@ -208,7 +208,8 @@ function cameLines(beat, time) {
   const key = words[what];
   const said = Number.isInteger(exit) && Object.hasOwn(CAME_EXIT, key) ? t(CAME_EXIT[key], { n: exit }) : t(key);
   const of = beat.rule ? t('f.came.rule', { rule: beat.rule }) : Object.hasOwn(ANSWER_KIND, beat.apKind) ? t(ANSWER_KIND[beat.apKind]) : '';
-  return [[time, '   ', aside(ran ? 'red' : 'dim', `↳ ${basis === 'inferred' ? t('flow.came.inferred', { came: said }) : said}`), ['dim', of ? ` · ${of}` : '']]];
+  const line = `↳ ${basis === 'inferred' ? t('flow.came.inferred', { came: said }) : said}`;
+  return [[time, '   ', aside(ran ? 'red' : 'dim', line, what === 'notRun' ? t('flow.came.notRun') : ''), ['dim', of ? ` · ${of}` : '']]];
 }
 
 function approvalLines(beat, time) {

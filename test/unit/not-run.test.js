@@ -165,7 +165,7 @@ test('the cockpit\'s flow window says it of a turn, of the phase it was in, and 
     const kept = {};
     const win = createFlow({ focus: () => s.id, label: () => 'shop-api', kept: () => kept, port: { detail: async () => detail }, track: (p) => { pending.push(p); return p; }, redraw: noop });
     for (let i = 0; i < 5; i += 1) await new Promise((r) => { setImmediate(r); });
-    return { win, rows: () => win.render({ cols: 120, rows: 30 }).map((row) => (Array.isArray(row) ? row : [row])) };
+    return { win, rows: (cols = 120) => win.render({ cols, rows: 30 }).map((row) => (Array.isArray(row) ? row : [row])) };
   };
   const plain = (row) => row.map((p) => (Array.isArray(p) ? p[1] : p)).join('');
   for (const [what, calls, { errors, denied }] of TABLE) {
@@ -174,6 +174,7 @@ test('the cockpit\'s flow window says it of a turn, of the phase it was in, and 
       const said = t('turn.notRun', { n: denied });
       const stats = t('ov.fl.stats', { tools: buildStory(sessionOf(calls)).turns[0].stats.tools, edits: buildStory(sessionOf(calls)).turns[0].stats.edits, errors });
       assert.ok(rows().some((r) => plain(r).includes(`${stats} · ${said}`)), `${lang} ${what}: ${rows().map(plain).join('\n')}`);
+      for (let cols = 20; cols <= 100; cols += 1) for (const r of rows(cols)) assert.ok(!cutInside(plain(r), said), `${lang} ${what} at ${cols}: ${plain(r)}`);
     });
     win.key({ name: 'return' });
     const phase = rows().find((r) => /^ +· .*고칩니다$/.test(plain(r)));
@@ -189,6 +190,7 @@ test('the cockpit\'s flow window says it of a turn, of the phase it was in, and 
   assert.deepEqual(fold.stats, { tools: 2, edits: 0, errors: 0, denied: 1 });
   const { rows } = await windowOf(s);
   assert.ok(rows().some((r) => plain(r).includes(`${t('ov.fl.auto', { count: 2, from: 2, to: 3 })} · ${t('ov.fl.stats', fold.stats)} · ${t('turn.notRun', { n: 1 })}`)), rows().map(plain).join('\n'));
+  for (let cols = 20; cols <= 100; cols += 1) for (const r of rows(cols)) assert.ok(!cutInside(plain(r), t('turn.notRun', { n: 1 })), `${cols}: ${plain(r)}`);
 });
 
 test('a row of the page\'s turn list marks it with a sign of another shape than an error\'s, which says how many; a fold does too', () => {

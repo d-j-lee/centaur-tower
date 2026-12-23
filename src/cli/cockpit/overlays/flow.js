@@ -9,6 +9,7 @@ import { stopWords } from '../../../../web/js/delivery.js';
 import { kindWord, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, ranAnyway } from '../../../../web/js/ledger.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
 import { wrap } from '../../brief.js';
+import { aside } from '../../term.js';
 import { createList, loader, refusal, letter, fitRow } from './frame.js';
 
 /** A raw view reads at most this many records from where the turn starts. */
@@ -71,7 +72,7 @@ const unread = (r) => (r.unread ? [[STATE_STYLE.your_turn, ` ${STATE_GLYPH.your_
 
 function turnPieces(r) {
   const what = r.human ? [['', firstLine(r.prompt)]] : [['dim', wakeWord(r)]];
-  return [['bold', `T${r.n} `], ['dim', `${hhmm(r.start)} `], ...what, ['dim', ` · ${statsOf(r.stats)}`], ...checksOf(r.checks), ...unread(r)];
+  return [['bold', `T${r.n} `], ['dim', `${hhmm(r.start)} `], ...what, aside('dim', ` · ${statsOf(r.stats)}`), ...checksOf(r.checks), ...unread(r)];
 }
 
 export function createFlow(ctx) {
@@ -98,7 +99,7 @@ export function createFlow(ctx) {
       const id = idOf(r);
       const open = kept.open.has(id);
       if (r.auto) {
-        body.push({ id, pieces: [['bold', `${open ? '▾' : '▸'} `], ['', t('ov.fl.auto', { count: r.count, from: r.from, to: r.to })], ['dim', ` · ${statsOf(r.stats)}`], ...unread(r)] });
+        body.push({ id, pieces: [['bold', `${open ? '▾' : '▸'} `], ['', t('ov.fl.auto', { count: r.count, from: r.from, to: r.to })], aside('dim', ` · ${statsOf(r.stats)}`), ...unread(r)] });
         if (open) for (const n of list(r.turns)) { const m = byN.get(n); if (m) body.push({ pieces: [['', '      '], ...turnPieces(m)] }); }
         continue;
       }
