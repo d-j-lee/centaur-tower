@@ -15,7 +15,7 @@ Claude Code 세션 여러 개를, 또는 서브에이전트와 워크플로와 �
 |---|---|---|
 | **1** | 승인 띠 | 되돌리기 어려운 명령이 실행 전에 멈춰 사람을 기다린다. 명령 전체, 걸린 규칙, 그 세션의 북극성(무엇을 위해 있는지), 같은 무게의 허용과 거부 |
 | **2** | 랙 | 세션 하나가 스트립 한 장이다. ⚑ 나를 기다림 · ● 작업 중 · ◆ 내 차례 · ○ 쉬는 중의 네 구역에 쌓이고, 저마다 가장 급한 신호 하나만 앞에 둔다 |
-| **3** | 마지막으로 본 뒤 | 자리를 비운 사이 함대에 일어난 일(바뀐 파일, 자동 턴, 압축, 푸시와 PR)을 센다 |
+| **3** | 마지막으로 본 뒤 | 자리를 비운 사이 함대에 일어난 일(푸시 명령, PR, 바뀐 파일, 자동 턴, 압축)을 센다 |
 | **4** | 처리 목록 | 처리할 일을 급한 순서로 늘어놓는다. 위에서부터 처리하면 된다 |
 
 가짜 함대로 띄운 데모 화면이다(`centaur demo`). 승인 카드에 하루 가까이 남은 것은 데모가 그렇게 넣기 때문이고, 실제 게이트의 기다림은 [정책](docs/GUIDE.md#정책)의 `gate.timeoutSec`(기본 20초, 길어도 9분)이다.
@@ -89,21 +89,33 @@ claude plugin install centaur@centaur-tower
 
 ### 갱신
 
-- **관제탑.** ZIP이면 관제탑을 끄고 옛 폴더를 지운 뒤 같은 자리에 새로 푼다. Releases의 ZIP은 폴더 이름에 판이 붙어 있으니, 같은 자리로 하려면 새 폴더를 옛 폴더의 이름으로 바꾼다. 다른 자리에 풀었으면 그 폴더에서 `npm i -g .`를 다시 치고, `statusline --setup`이 찍는 조각을 다시 넣는다. 둘 다 받은 폴더의 경로를 쥐고 있다. 체크아웃이면 `git pull`이다.
-- **플러그인.** 갱신하는 두 줄은 GUIDE의 [플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면) 표에 있다. Releases의 판에 고정해 넣었으면 그 두 줄로는 고정한 판에 머문다. 마켓플레이스 등록을 지우고 새 태그로 다시 더한 뒤 다시 설치한다(같은 곳). 열려 있는 세션은 갱신 전의 훅으로 돌므로 그 세션에서 `/reload-plugins`를 치거나 새 세션을 연다.
-- 관제탑과 플러그인의 판이 어긋나면 `doctor`의 Hook version 줄이 알린다.
+v0.7.0에서 새로운 것은 넷이다.
 
-0.6.0에서 새로운 것은 기본으로 꺼진 오토파일럿의 바탕, 넓어진 메일 가림, 화면에 그려지지 않는 글자의 표시다([이 판을 퍼뜨릴 때](#이-판을-퍼뜨릴-때)). 0.5.1–0.5.3의 상태 디렉터리는 그대로 쓴다. 만든 상태로 0.6.0에 올렸다가 되돌리는 것을 우리 Linux 컨테이너에서 돌려 봤다([VERIFICATION](docs/VERIFICATION.md#가지-전체의-마지막-검토)).
+- 바뀐 파일의 수에 서브에이전트가 바꾼 파일도 든다.
+- PR을 저장소와 번호로 가린다. 저장소가 달라도 번호가 같으면 하나로 치던 일이 없어졌다.
+- 결정 장부(덱에서 `D`)가 관제탑에서 허용한 호출이 어떻게 끝났는지, 지시 뒤에 기록에 무엇이 있는지 말한다([장부 읽기](docs/GUIDE.md#장부-읽기)).
+- 계정을 둘 쓰면 사용 한도를 계정마다 따로 센다. 머리글의 계정 띠도, 한도로 멈춘 세션을 묶는 브리핑의 목록도 그렇다([계정이 둘이면](docs/GUIDE.md#계정이-둘이면)).
 
-0.5.3에서 올릴 때는 1과 5를, 0.5.1이나 0.5.2에서 올릴 때는 다섯을 다 한다. 남은 것은 `doctor`가 짚는다.
+**0.6.0에서 올릴 때.** 아래 다섯이 전부다.
 
-1. 1단계처럼 v0.7.0을 받아 위의 "관제탑"대로 바꾸고 새 판으로 관제탑을 다시 띄운 뒤에, 플러그인을 위의 "플러그인"대로 갱신한다. Releases의 ZIP으로 받아 판을 고정해 넣었으면(`#v0.5.1` 같은) 갱신 두 줄이 아니라 등록을 지우고 새 태그로 다시 넣는다. 0.5.1이나 0.5.2에서 올릴 때 거꾸로 하면 그사이 새 훅을 받은 옛 관제탑이 턴 도중의 지시를 턴 끝까지 붙들고, 걸린 멈춤을 "닿지 않음"으로 잘못 알리거나 15분 뒤에 만료시킨다([D103](docs/DECISIONS.md#d103-훅은-도구-묶음마다-뜨지-않는다-posttoolbatch를-빼고-답이-없는-시작과-끝만-백그라운드에서-돈다)의 대가).
-2. 열려 있는 세션마다 `/reload-plugins`를 친다. 옛 판의 훅으로 시작한 세션은 다시 싣기 전까지 그 훅으로 돈다: 도구 묶음마다 훅이 한 번 더 뜨고, `config.json`에 `gate.timeoutSec`이 없으면 그 훅이 제 기본값 120초를 보내 게이트가 관제탑에서 2분을 기다리며, 고정한 목표가 없어도 세션의 첫 요청을 북극성으로 다시 넣는다([ARCHITECTURE의 북극성](docs/ARCHITECTURE.md#북극성)의 이전 훅).
-3. `node bin/centaur.js statusline --setup`을 다시 돌려 찍힌 조각으로 바꿔 넣는다. 지금의 조각은 `refreshInterval`이 10초다. 설정 파일은 Centaur가 고치지 않으므로, 넣기 전까지는 옛 조각의 간격으로 돈다.
-4. `config.json`에 적어 둔 값은 새 기본값보다 앞선다. 0.5.2까지 GUIDE의 정책 예를 통째로 옮겨 두었으면 `gate.timeoutSec: 120`이 2분 기다림을, `northStar`의 `everyPrompts: 5` · `onCompact: true` · `onResume: true`가 고정한 목표를 넣는 일깨움을 켜 둔다. 바꾼 키만 남기고 지운다.
-5. 보좌 세션의 미리보기와 보내는 글이 메일 주소와 그 꼴의 주소(SSH 원격 같은 user@host)를 `‹email›`로 가린다(정책과 상관없이). `centaur snapshot --redact-emails`도 같은 규칙으로 가려, 0.5.3이 그대로 두던 꼴(한글 같은 글자로 쓴 이름과 도메인, `%40`이나 `＠`로 쓴 `@`, 따옴표로 싼 이름, 주소 앞에 띄어 쓰지 않고 붙인 낱말)도 가린다. 가린 곳의 수가 전보다 늘 수 있다. 바꿀 설정은 없다.
+1. **관제탑.** 관제탑과 열어 둔 `watch` · `cockpit`을 끈다. git으로 받았으면 그 폴더에서 `git pull`이다. ZIP으로 받았으면 옛 폴더를 연 터미널을 닫고 그 폴더의 이름을 바꿔 둔다(예: 끝에 `-old`). [설치와 첫 실행](#설치와-첫-실행)의 1단계처럼 v0.7.0을 받아 풀고, `bin`이 바로 보이는 폴더를 옛 폴더가 있던 자리에 옛 이름으로 둔다. 그다음 다시 띄운다.
+2. **플러그인.** 갱신하는 두 줄은 GUIDE의 [플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면) 표에 있다. 계정을 둘 쓰면 설정 폴더마다 친다([계정이 둘이면](docs/GUIDE.md#계정이-둘이면)). Releases의 판에 고정해 넣었으면(`#v0.6.0` 같은) 그 두 줄로는 고정한 판에 머문다. 마켓플레이스 등록을 지우고 새 태그로 다시 더한 뒤 다시 설치한다(같은 곳).
+3. **열린 세션.** 열려 있는 세션마다 `/reload-plugins`를 치거나 새 세션을 연다. 그 전까지 그 세션은 옛 훅으로 돈다.
+4. **폴더의 자리나 이름이 바뀌었을 때만.** 새 폴더에서, 쓰던 것만 다시 한다: `npm i -g .`를 치고, `node bin/centaur.js statusline --setup`이 찍는 조각을 다시 넣는다. 둘 다 받은 폴더의 경로를 쥐고 있다.
+5. **옛 폴더.** 지운다. 두 판의 속도를 견주고 싶으면(선택) 지우기 전에 새 폴더에서 `node test/measure/perf-kit.mjs --tree "<옛 폴더>"`를 돌린다([느릴 때 재 보기](docs/GUIDE.md#느릴-때-재-보기)).
 
-PC가 무거울 때 줄일 수 있는 것과 0.5.3도 이 판도 고치지 않는 것은 GUIDE의 [무거운 PC에서](docs/GUIDE.md#무거운-pc에서)에 있다.
+- **차례.** 관제탑과 플러그인은 어느 쪽을 먼저 올려도 된다. 판이 어긋나 있는 동안 `doctor`의 Hook version 줄이 알린다. 옛 훅이 물은 승인은, 허용한 호출이 어떻게 끝났는지를 장부가 `(추정)`을 붙여 말하거나 `결과 모름`이라고 한다.
+- **되돌리기.** 상태 디렉터리(`~/.centaur`)는 그대로 쓰고, 0.6.0으로 되돌려도 0.6.0이 그 디렉터리를 읽는다. 만든 자료로 Linux에서 돌려 본 것이고, Windows나 오래 쓴 디렉터리로는 돌려 보지 않았다([VERIFICATION](docs/VERIFICATION.md#규모와-기록)).
+- **0.6.0의 수와 견줄 수 없는 것 둘.** 바뀐 파일의 수에는 이제 서브에이전트가 바꾼 것이 들고, 임시 · 캐시 파일과 `.claude/` 아래의 파일은 들지 않는다. 셸 명령도 파일을 바꿨으면 "이상"이 붙는다. 도구 오류의 수에는 거부되어 실행되지 않은 호출이 들지 않는다.
+
+**0.5.x에서 올릴 때.** 위의 다섯을 하고, 아래를 더한다. 0.5.3에서 올리면 넷째만이고, 0.5.1이나 0.5.2에서 올리면 넷 다다. 남은 것은 `doctor`가 짚는다.
+
+1. 플러그인보다 관제탑을 먼저 올린다. 거꾸로 하면 그사이 새 훅을 받은 옛 관제탑이 턴 도중의 지시를 턴 끝까지 붙들고, 걸린 멈춤을 "닿지 않음"으로 잘못 알리거나 15분 뒤에 만료시킨다([D103](docs/DECISIONS.md#d103-훅은-도구-묶음마다-뜨지-않는다-posttoolbatch를-빼고-답이-없는-시작과-끝만-백그라운드에서-돈다)의 대가). `/reload-plugins`도 빠뜨리지 않는다. 옛 훅은 도구 묶음마다 한 번 더 뜨고, `config.json`에 `gate.timeoutSec`이 없으면 제 기본값 120초를 보내 게이트가 관제탑에서 2분을 기다리며, 고정한 목표가 없어도 세션의 첫 요청을 북극성으로 다시 넣는다([ARCHITECTURE의 북극성](docs/ARCHITECTURE.md#북극성)의 이전 훅).
+2. 폴더의 자리가 그대로여도 `node bin/centaur.js statusline --setup`을 다시 돌려 찍힌 조각으로 바꿔 넣는다. 지금의 조각은 `refreshInterval`이 10초다. 설정 파일은 Centaur가 고치지 않으므로, 넣기 전까지는 옛 조각의 간격으로 돈다.
+3. `config.json`에 적어 둔 값은 새 기본값보다 앞선다. 0.5.2까지 GUIDE의 정책 예를 통째로 옮겨 두었으면 `gate.timeoutSec: 120`이 2분 기다림을, `northStar`의 `everyPrompts: 5` · `onCompact: true` · `onResume: true`가 고정한 목표를 넣는 일깨움을 켜 둔다. 바꾼 키만 남기고 지운다.
+4. 보좌 세션의 미리보기와 보내는 글이 메일 주소와 그 꼴의 주소(SSH 원격 같은 user@host)를 `‹email›`로 가린다(정책과 상관없이). `centaur snapshot --redact-emails`도 같은 규칙으로 가려, 0.5.3이 그대로 두던 꼴(한글 같은 글자로 쓴 이름과 도메인, `%40`이나 `＠`로 쓴 `@`, 따옴표로 싼 이름, 주소 앞에 띄어 쓰지 않고 붙인 낱말)도 가린다. 가린 곳의 수가 전보다 늘 수 있다. 할 것은 없다.
+
+PC가 무거울 때 줄일 수 있는 것과 앞의 판도 이 판도 고치지 않는 것은 GUIDE의 [무거운 PC에서](docs/GUIDE.md#무거운-pc에서)에 있다.
 
 ### 다음에 해 볼 것
 
@@ -214,7 +226,7 @@ d-j-lee/centaur-tower 저장소의 README "시작하기"를 따라 이 PC에 Cen
 
 | 증상 | 까닭 | 할 일 |
 |---|---|---|
-| `node`가 없다고 하거나, `doctor`의 Node.js 줄이 FAIL이거나, `centaur: Unexpected token`이나 `… is not a function`을 찍고 끝난다 | Node.js가 없거나 22보다 낮다 | 0단계대로 설치하고 터미널을 새로 연다 |
+| `node`가 없다고 하거나, `centaur: Node.js 20.11.1 is older than 22, …` 같은 줄이 먼저 나오거나, `doctor`의 Node.js 줄이 FAIL이거나, `centaur: Unexpected token`이나 `… is not a function`을 찍고 끝난다 | Node.js가 없거나 22보다 낮다 | 0단계대로 설치하고 터미널을 새로 연다 |
 | Node.js 설치가 관리자 권한을 묻거나 막힌다 | 설치 파일과 `winget`이 이 PC 전체에 설치하려 한다. 회사 PC에는 그 권한이 없을 수 있다 | [설치와 첫 실행](#설치와-첫-실행) 표 아래의 "관리자 권한 없이" 순서대로 내 사용자 폴더에 넣는다. 또는 IT에 Node.js 22 이상을 청한다 |
 | `node bin/centaur.js`가 `Error: Cannot find module`과 그 경로를 찍고 끝난다 | 터미널이 받은 폴더가 아닌 곳에 있다. 압축 풀기가 같은 이름의 폴더를 한 겹 더 만들었을 수 있다 | `bin`, `docs`, `README.md`가 바로 보이는 폴더로 `cd`한 뒤 다시 친다 |
 | PowerShell에서 `npm`을 치면 `npm.ps1` 파일을 로드할 수 없다고 한다 | PowerShell의 실행 정책이 스크립트를 막는다 | `npm` 대신 `npm.cmd`로 친다(`npm.cmd i -g .`). 설치한 `centaur`도 같은 오류면 `centaur.cmd`로 친다. Windows 데스크톱에서 돌려 보지는 않았다 |
@@ -232,7 +244,7 @@ d-j-lee/centaur-tower 저장소의 README "시작하기"를 따라 이 PC에 Cen
 | 덱이 "멈춤이 세션에 닿지 않습니다"라고 한다 | 그 세션의 훅이 관제탑에 묻지 않고 있다 | 그 세션의 터미널에서 Esc로 멈춘다 |
 | 승인 요청이나 켜 둔 질문이 관제탑이 아니라 터미널에서 물었다(`Centaur Tower gate (…): … so confirm here.`) | 요청이 올 때 아무도 관제탑을 보고 있지 않았다. 질문과 계획은 관제탑 페이지를 보고 있을 때만 온다. 또는 떠 있는 관제탑이 바로 전에 훅의 요청에 제때 답하지 않아, 그 뒤 잠시 훅들이 관제탑을 건너뛰었다(페이지 머리 아래에 그 줄이 선다, GUIDE의 [승인 게이트](docs/GUIDE.md#승인-게이트)) | 설계대로다. 관제탑 탭을 화면에 두거나, 연 지 2분이 지난 `cockpit`이면 키를 한 번 친다 |
 | `doctor`의 Hook version 줄이 경고한다 | 세션이 이 관제탑과 다른 판의 훅으로 시작했다 | 판이 낮은 쪽을 올린다([갱신](#갱신)). 그다음 그 세션에서 `/reload-plugins`를 치거나 새 세션을 연다 |
-| Claude Code나 PC가 느리다 | 훅은 프롬프트, 셸 · MCP 도구 호출, 턴 끝마다, 상태 줄은 다시 그릴 때마다 node 프로세스를 하나 띄운다(Windows에서 비싸다). 또는 Centaur 밖의 것이다 | 0.5.2에서 올렸으면 [갱신](#갱신)의 1–4를 했는지 본다. 그다음 GUIDE의 [무거운 PC에서](docs/GUIDE.md#무거운-pc에서) |
+| Claude Code나 PC가 느리다 | 훅은 프롬프트, 셸 · MCP 도구 호출, 턴 끝마다, 상태 줄은 다시 그릴 때마다 node 프로세스를 하나 띄운다(Windows에서 비싸다). 또는 Centaur 밖의 것이다 | 0.5.1이나 0.5.2에서 올렸으면 [갱신](#갱신)의 "0.5.x에서 올릴 때"까지 했는지 본다. 그다음 GUIDE의 [무거운 PC에서](docs/GUIDE.md#무거운-pc에서) |
 
 ## 팀에 퍼뜨리기
 
@@ -242,7 +254,14 @@ d-j-lee/centaur-tower 저장소의 README "시작하기"를 따라 이 PC에 Cen
 
 이 판의 훅은 실제 Claude Code에서 아직 돌리지 않았으니([처음부터 켜져 있는 것과 꺼져 있는 것](#처음부터-켜져-있는-것과-꺼져-있는-것)), 한두 사람의 PC에서 먼저 확인한 뒤 넓힌다.
 
-0.5.3에 견줘, 오토파일럿(`pilot.enabled`)을 켜지 않은 동료에게 화면과 내보낸 파일로 달라지는 것은 크게 둘이다. 하나는 메일 가림이다: 보좌 세션이 보내는 글과 `centaur snapshot --redact-emails`로 만든 파일이 메일 주소와 그 꼴의 주소를 넓어진 한 규칙으로 `‹email›`로 가린다(보좌 세션이나 그 옵션을 쓰는 사람에게만 닿는다, [ARCHITECTURE의 마스킹](docs/ARCHITECTURE.md#마스킹)). 다른 하나는 화면에 그려지지 않는 글자의 표시다: 유니코드 태그 글자는 페이지와 터미널에서, 폭 없는 공백 · 단어 결합자 · BOM은 터미널에서도 `⟨U+E0049⟩` 같은 표시가 되고(잉글랜드 · 스코틀랜드 · 웨일스의 깃발은 그대로 그린다), Claude Code의 상태 줄에서는 그런 글자와 제어 문자가 하나에 한 칸의 `⍰`가 되며, 관제 터미널의 복사 키는 그런 글자가 든 글을 복사하지 않는다([ARCHITECTURE의 보안](docs/ARCHITECTURE.md#보안)). 드물게 만나는 것이 셋 더 있다: 관제탑이 읽지 못한 사람의 파일을 덮어쓰지 않고 곁에 남기며 터미널에 말하고([관제탑을 띄우면](docs/GUIDE.md#관제탑을-띄우면)), 중간에 끊긴 검사를 통과로 세지 않고, macOS와 Linux에서 새로 만드는 스냅샷 파일은 만든 사람만 읽을 수 있다. 0.5.1이나 0.5.2를 쓰던 동료에게는 0.5.3에서 바뀐 것도 함께 온다. 이를테면 승인 게이트가 관제탑에서 기다리는 시간이 2분에서 20초로 줄고, 북극성 일깨움이 기본으로 꺼진다. 일깨움을 계속 쓰려면 정책 `northStar`에서 켠다([갱신](#갱신), GUIDE의 [무거운 PC에서](docs/GUIDE.md#무거운-pc에서)).
+0.6.0에 견줘 동료가 알아볼 것은 이렇다. 설정의 기본값은 그대로다.
+
+- **수 둘이 달라 보인다.** 바뀐 파일과 도구 오류를 세는 법이 바뀌었다([갱신](#갱신)). 거부되어 실행되지 않은 호출은 이제 오류가 아니고, 그런 호출이 있는 턴에는 빨간 점 대신 빈 고리가 붙는다.
+- **말 둘이 바뀌었다.** 터미널 화면의 `승인됨` · `거부됨`은 `허용함` · `거부함`이 되고, 센 `푸시`는 `푸시 명령`이 됐다. `허용함`은 사람이 브레이크를 풀었다는 말이고, `푸시 명령`은 세션이 푸시를 쳤다는 말이다. 어느 쪽도 원격이 받았다는 뜻은 아니다.
+- **장부가 더 말한다.** 허용한 호출이 어떻게 끝났는지와 지시 뒤에 무엇이 있었는지다. `오류 기록 없음`은 "됐다"가 아니다. 넓히기 전에 GUIDE의 [장부 읽기](docs/GUIDE.md#장부-읽기)를 함께 읽는다.
+- **`결과 가려짐`이 늘 수 있다.** 검사 뒤가 `grep`이나 `git diff` 같은 명령으로 끝난 줄(`npm test && git diff`)은 통과로도 실패로도 세지 않는다([표식](docs/GUIDE.md#표식)).
+
+0.5.x를 쓰던 동료에게는 0.5.3과 0.6.0에서 바뀐 것도 함께 온다. 0.5.1이나 0.5.2에서는 승인 게이트가 관제탑에서 기다리는 시간이 2분에서 20초로 줄고, 북극성 일깨움이 기본으로 꺼진다. 일깨움을 계속 쓰려면 정책 `northStar`에서 켠다([갱신](#갱신), GUIDE의 [무거운 PC에서](docs/GUIDE.md#무거운-pc에서)). 어느 0.5.x에서든 보좌 세션이 보내는 글과 `centaur snapshot --redact-emails`로 만든 파일이 메일 주소와 그 꼴의 주소를 `‹email›`로 가리고([ARCHITECTURE의 마스킹](docs/ARCHITECTURE.md#마스킹)), 화면에 그려지지 않는 글자가 `⟨U+E0049⟩` 같은 표시로, 상태 줄에서는 한 칸의 `⍰`로 보인다([ARCHITECTURE의 보안](docs/ARCHITECTURE.md#보안)).
 
 `pilot.enabled`를 켠 동료에게는 머리의 칩, 칸 선언, 결정 일지, 브리핑의 방향 카드, 다시 띄운 뒤의 배너, 덱의 프로젝트 방향 한 줄이 서고 관제탑이 결정 지점을 센다. 켜도 이 판은 모델을 부르지 않아 돈이 들지 않고, 세션에 아무것도 넣지 않으며, 방향은 화면에만 보인다. 칸 선언은 각자 자기 PC의 관제탑에서 하고, 팀 저장소의 설정으로 나눌 수 없다: 선언은 관제탑 메모리의 데스크에 있다(GUIDE의 [오토파일럿](docs/GUIDE.md#오토파일럿)). 방향도 같다: 각자의 관제탑 데스크에 있어 팀 저장소의 설정으로 나눌 수 없고, 관제탑을 다시 띄우면 디스크에서 읽은 방향은 사람이 그 글 전체를 보고 다시 켤 때까지 보이기만 한다(GUIDE의 [다시 띄운 뒤](docs/GUIDE.md#다시-띄운-뒤)). 팀 저장소나 안내에서 `pilot.enabled`를 켜라고 아직 권하지 않는다. 설정 폴더마다 그 폴더의 로그인으로 과금되는지, `claude auth status --json`이 무엇을 주는지 아직 재지 않아, 도구가 말하는 칸이 실제로 과금되는 로그인과 맞는지 모르기 때문이다([VERIFICATION의 확인하지 못한 것](docs/VERIFICATION.md#확인하지-못한-것)).
 
@@ -283,7 +302,7 @@ claude plugin marketplace add https://<사내 호스트>/<org>/centaur-tower.git
 - 그 폴더를 믿는다고 한 사람에게 마켓플레이스가 등록된다. 믿지 않은 폴더에서는 말없이 무시된다.
 - `enabledPlugins`는 이 저장소에서 플러그인을 켜 두기만 하고 받아 오지는 않는다. 각자 그 저장소의 클론마다 `claude plugin install centaur@centaur-tower --scope project`를 한 번 친다.
 - 이 설치도 같은 항목을 그 저장소의 `.claude/settings.json`에 적는다. 문서는 그 파일을 커밋하는 파일로 적는다. 위처럼 이미 커밋해 두었으면 같은 항목이고, 파일이 실제로 다시 쓰이는지는 돌려 보지 않았다.
-- 동료의 사본이 저절로 갱신되게 하려면 마켓플레이스 항목에 `"autoUpdate": true`를 더한다(`"centaur-tower": { "source": { … }, "autoUpdate": true }`, [플러그인 갱신](docs/GROUND-TRUTH.md#플러그인-갱신)). 손으로 갱신하는 줄은 GUIDE의 [플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면) 표에 있다. 관제탑은 저절로 갱신되지 않는다. 0.5.1이나 0.5.2의 관제탑을 쓰는 동료가 있으면 이것을 켜지 말고, 이미 켰으면 새 판이 마켓플레이스에 나가기 전에 끈다. 관제탑을 새 판으로 띄운 뒤에 플러그인을 올린다([갱신](#갱신)의 1).
+- 동료의 사본이 저절로 갱신되게 하려면 마켓플레이스 항목에 `"autoUpdate": true`를 더한다(`"centaur-tower": { "source": { … }, "autoUpdate": true }`, [플러그인 갱신](docs/GROUND-TRUTH.md#플러그인-갱신)). 손으로 갱신하는 줄은 GUIDE의 [플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면) 표에 있다. 관제탑은 저절로 갱신되지 않는다. 0.5.1이나 0.5.2의 관제탑을 쓰는 동료가 있으면 이것을 켜지 말고, 이미 켰으면 새 판이 마켓플레이스에 나가기 전에 끈다. 관제탑을 새 판으로 띄운 뒤에 플러그인을 올린다([갱신](#갱신)의 "0.5.x에서 올릴 때").
 
 ### 관리 설정
 
@@ -570,7 +589,7 @@ flowchart TD
 | 구역과 신호 | 세션마다 구역과 가장 급한 신호 하나를 레코드와 살아 있는 프로세스에서 정하고, 짐작이면 (추정)이라고 말한다 | 없어도 된다. 훅이 있으면 권한 요청도 관측으로 안다 |
 | 흐름 | 긴 세션을 턴 → 국면 → 스텝 → 원본 레코드로 접는다. 국면 제목은 요약 모델 없이 세션이 이미 한 말(도구를 쓰기 직전의 한 문장 같은 것)에서 온다([D5](docs/DECISIONS.md)) | 없어도 된다 |
 | 검증 | 실제로 돈 테스트 · 타입 검사 · 린트 · 빌드와 그 종료 코드만으로 검증 상태를 낸다. 결과가 가려졌으면 가려졌다고 표시한다 | 없어도 된다 |
-| 마지막으로 본 뒤 | 사람이 마지막으로 본 뒤 바뀐 것(자동 턴, 끝난 워크플로, 푸시와 PR, 바뀐 파일, 압축 같은 것)을 수로 센다. 덱을 열어 보기만 해서는 줄지 않고, "확인함으로 표시"나 새 프롬프트가 기준을 옮긴다 | 없어도 된다 |
+| 마지막으로 본 뒤 | 사람이 마지막으로 본 뒤 바뀐 것(끝난 워크플로, 푸시 명령, PR, 바뀐 파일, 자동 턴, 압축 같은 것)을 수로 센다. 덱을 열어 보기만 해서는 줄지 않고, "확인함으로 표시"나 새 프롬프트가 기준을 옮긴다 | 없어도 된다 |
 | 북극성 | 사람이 관제탑에 고정한 글을, 정책에서 켠 때(압축 뒤, 재개 직후, 정해 둔 프롬프트 수마다)에 세션에 다시 넣는다. 세션의 첫 요청은 화면에 보이기만 한다. 기본으로 꺼져 있다([북극성](docs/GUIDE.md#북극성)) | 필요하다. 관제탑이 떠 있어야 한다 |
 | 지시 | 관제탑에서 쓴 글을 다음 훅 지점에 세션으로 넣는다. 턴 도중에도 닿는다. 지시 칸은 그 세션에서 지시가 실제로 언제 어디로 갈지 말한다 | 필요하다. 관제탑이 떠 있어야 한다 |
 | 승인 게이트 | 강제 푸시, 재귀 삭제(build · node_modules처럼 다시 만들 수 있는 폴더는 빼고) 같은 명령을 실행 전에 관제탑에 띄우고 사람의 결정을 기다린다. 기본으로는 막을 수만 있다. 권한 확인을 건너뛰는 모드의 세션에서 막는지는 재지 않았다([승인 게이트](docs/GUIDE.md#승인-게이트)) | 필요하다. 관제탑이 떠 있어야 한다 |
@@ -677,9 +696,10 @@ Centaur Tower is a local control tower for one person supervising Claude Code: m
 5. **Check**: `node bin/centaur.js doctor --integrations`.
 
 - **Pin it.** If you took the release zip, pin the plugin to the same version: that line, with updating and removing, is in the guide's [plugin section](docs/GUIDE.md#플러그인-세션에-개입하려면). A pinned install stays on its tag when you update it; to move, remove the marketplace, add it again with the new tag and install again. A release zip's folder carries the version in its name, so to keep the old place, rename the new folder to the old one's name.
-- **Upgrading.** Coming from 0.5.1 or 0.5.2, restart the tower on the new version before you update the plugin (the other way round, the old tower holds mid-turn directives until the turn ends and misreports or expires a stop), run `/reload-plugins` in each open session (until then it keeps the old hooks, which run once more per tool batch, make the gate wait 120 s at the tower unless `config.json` sets `gate.timeoutSec`, and put the first prompt back in), put in the snippet `statusline --setup` prints now (`refreshInterval` 10), and drop `gate.timeoutSec: 120` and the `northStar` values from `config.json` if you copied the guide's old example; `doctor` names what is left, and the guide's [heavy-PC section](docs/GUIDE.md#무거운-pc에서) says what else helps and what neither 0.5.3 nor this version fixes.
-- **New in 0.6.0.** The groundwork of the autopilot, off by default, wider mail masking, and marks for characters nothing draws. A 0.5.1–0.5.3 state directory is used as it is; we carried a made-up one over to 0.6.0 and back in our Linux container ([VERIFICATION](docs/VERIFICATION.md#가지-전체의-마지막-검토)).
-- **Mail masking.** From any 0.5 version, the assisting session's preview and what it sends now mask mail addresses, and anything shaped like one (an SSH remote such as user@host), as `‹email›`, whatever the policy says, and `centaur snapshot --redact-emails` masks by the same rule, which now also takes what 0.5.3 left in clear (names and domains in any script, an `@` written `%40` or `＠`, quoted names, a word glued before an address), so it may count more masked places than before; there is nothing to set.
+- **New in v0.7.0.** The count of changed files includes what subagents changed; a pull request is told by its repository and number; the decisions ledger (`D` in a session's deck) says how a call you allowed ended, and what stands in the record after a directive; with two accounts, usage limits are counted for each account on its own ([guide](docs/GUIDE.md#계정이-둘이면)).
+- **Upgrading from 0.6.0.** (1) Stop the tower and any open `watch` and `cockpit`. From a clone, `git pull`. From a ZIP, close the terminals opened in the old folder, rename that folder, unzip the new version, and put the folder that holds `bin` where the old one stood, under its old name. Start again. (2) Update the plugin, once in each settings folder if you use two accounts. (3) Run `/reload-plugins` in each open session. (4) Only if the folder's place or name changed, redo what you used of the two that hold its path: run `npm i -g .` in it, and put in the snippet `node bin/centaur.js statusline --setup` prints. (5) Delete the old folder; to compare the speed of the two versions first (optional), run `node test/measure/perf-kit.mjs --tree "<old folder>"` in the new one. Either of the tower and the plugin can go first; while they differ, `doctor` says so, and the ledger marks the end of a call an older hook asked about `(inferred)` or says `result unknown`. The state directory is used as it is, and 0.6.0 still reads it if you go back: run on made-up data on Linux only, not on Windows or on a directory used for long ([VERIFICATION](docs/VERIFICATION.md#규모와-기록)). Two numbers cannot be compared with 0.6.0's: changed files now include the subagents' and leave out temporary and cache files and those under `.claude/`, with "at least" where a shell command changed files too, and tool errors leave out calls that were denied and never ran.
+- **Upgrading from 0.5.** Do the same, and from 0.5.1 or 0.5.2 also this: restart the tower on the new version before you update the plugin (the other way round, the old tower holds mid-turn directives until the turn ends and misreports or expires a stop); do not skip `/reload-plugins` (until then an open session keeps the old hooks, which run once more per tool batch, make the gate wait 120 s at the tower unless `config.json` sets `gate.timeoutSec`, and put the first prompt back in); put in the snippet `statusline --setup` prints now (`refreshInterval` 10) even if the folder did not move; and drop `gate.timeoutSec: 120` and the `northStar` values from `config.json` if you copied the guide's old example. `doctor` names what is left, and the guide's [heavy-PC section](docs/GUIDE.md#무거운-pc에서) says what else helps and what neither the earlier versions nor this one fixes.
+- **Mail masking.** Coming from any 0.5 version, the assisting session's preview and what it sends now mask mail addresses, and anything shaped like one (an SSH remote such as user@host), as `‹email›`, whatever the policy says, and `centaur snapshot --redact-emails` masks by the same rule, which now also takes what 0.5.3 left in clear (names and domains in any script, an `@` written `%40` or `＠`, quoted names, a word glued before an address), so it may count more masked places than before; there is nothing to set.
 - **What the plugin does.** With the tower running, it pauses commands that match the ten built-in rules before they run; with nobody watching, the terminal asks instead, and a headless `claude -p` session gets a denial. To take it out: `claude plugin uninstall centaur@centaur-tower`.
 - **Where to run the tower.** Run it on the machine or container where the sessions run, since it reads that `~/.claude` and the hooks find it through that state directory: inside WSL for WSL sessions, and on a remote machine reached with `ssh -L 7373:127.0.0.1:7373` (start it without `--open` and open the printed link). A claude.ai cloud session cannot host it; there the plugin's glance and snapshot skills stand in, untested.
 - **Language.** The page opens in the browser's language (English unless that is Korean) and switches in its header; `watch`, `cockpit` and the status line default to Korean, so give `watch` and `cockpit` `--lang en`; the status line has no such option and reads the environment variable `CENTAUR_LANG=en`.
@@ -692,7 +712,7 @@ The tables under [Start](#시작하기) and [Troubleshooting](#막히면) give t
 - **A team repository.** Its `.claude/settings.json` can name the marketplace under `extraKnownMarketplaces` and the plugin under `enabledPlugins`: that registers the marketplace for whoever trusts the folder, and since `enabledPlugins` does not download the plugin, each person still runs `claude plugin install centaur@centaur-tower --scope project` once per clone, which records the same entry in that repository's `.claude/settings.json`, a file the documents say you commit.
 - **Updates.** Add `"autoUpdate": true` to the marketplace entry for the copies to update themselves. The tower does not update itself, so while anyone still runs a 0.5.1 or 0.5.2 tower, leave it off (or turn it off before the new version reaches the marketplace), restart the tower on the new version first, then update the plugin. When you ship a changed fork, raise `version` in both `package.json` and `.claude-plugin/plugin.json`. The Claude Code facts behind the marketplace sources, updates and managed settings are in [GROUND-TRUTH §3](docs/GROUND-TRUTH.md#3-훅), and the repository settings follow Claude Code's documents (plugins/org, plugins/install); see [팀에 퍼뜨리기](#팀에-퍼뜨리기).
 - **Start small.** This version's hooks have not run against a real Claude Code yet, so try it on one or two people's machines before you widen it.
-- **What colleagues will notice.** Compared with 0.5.3, for colleagues who leave the autopilot (`pilot.enabled`) off, two changes mainly show on screen or in the files they export: the wider mail masking above, which only those who use the assisting session or `centaur snapshot --redact-emails` see, and marks for characters nothing draws. Unicode tag characters show as marks such as `⟨U+E0049⟩` on the page and in the terminals (the England, Scotland and Wales flags are drawn as they are), the terminals now mark the zero-width space, the word joiner and the BOM as the page does, Claude Code's status line shows each such character, and each control character, as one cell, `⍰`, and the cockpit's copy keys do not copy text that holds such characters. Three more are met rarely: a file of yours the tower could not read is kept beside the new one instead of being written over, a check that was interrupted no longer counts as passed, and on macOS and Linux a newly made snapshot file can be read only by whoever made it. Colleagues coming from 0.5.1 or 0.5.2 also get what 0.5.3 changed: for example, the approval gate waits 20 seconds at the tower instead of 2 minutes, and north-star reminders are off by default (turn them on under `northStar` to keep them).
+- **What colleagues will notice.** Compared with 0.6.0, with every default unchanged: changed files and tool errors are counted differently (above), and a call that was denied and never ran is no longer an error, so its turn gets an empty ring instead of a red dot; a counted push is now a `push command`, since the count says that a push was typed, not that the remote took it; the ledger says how an allowed call ended and what stands after a directive, where "no error recorded" does not mean it worked ([guide](docs/GUIDE.md#장부-읽기), in Korean); and `result hidden` may show more often, since a check followed by a command such as `grep` or `git diff` (`npm test && git diff`) counts as neither passed nor failed. Colleagues coming from 0.5 also get what 0.5.3 and 0.6.0 changed: from 0.5.1 or 0.5.2, the approval gate waits 20 seconds at the tower instead of 2 minutes, and north-star reminders are off by default (turn them on under `northStar` to keep them); from any 0.5 version, the mail masking above, and characters nothing draws show as marks such as `⟨U+E0049⟩`, or as one cell, `⍰`, in the status line.
 - **The autopilot.** Turning it on calls no model in this version, so it costs nothing. Even so, do not recommend `pilot.enabled` to a team yet: whether each config folder bills its own login, and what `claude auth status --json` gives, have not been measured, so nobody knows yet whether an account in the tool is the login that is billed ([VERIFICATION](docs/VERIFICATION.md#확인하지-못한-것)). Each person declares their accounts (an account is one Claude config folder) at their own tower; a team repository's settings cannot share a declaration or a direction, and after the tower restarts, a direction read from disk is only shown until a person reads it whole and turns it back on.
 
 **On and off at first.**
