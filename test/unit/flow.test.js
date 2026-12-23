@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fake, load, growth, tmpDir, T0 } from '../helpers.js';
 import { buildStory } from '../../src/core/story.js';
-import { turnIndex, foldAuto, decisionsOf, liteOf, turnOf } from '../../src/core/flow.js';
+import { turnIndex, foldAuto, decisionsOf, liteOf, turnOf, sinceOf } from '../../src/core/flow.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { writeDemo } from '../../src/demo/scenarios.js';
 import { State } from '../../src/store/state.js';
@@ -142,6 +142,19 @@ test('foldAuto counts the turns a background task woke by how it ended, under th
     assert.notEqual(t('flow.kind.task_done.update'), t('flow.kind.task_done'));
   }
   setLang('ko');
+});
+
+test('foldAuto counts a subagent\'s hand-backs apart from other messages, each worded on the page; what happened since counts both as messages (7.3)', async () => {
+  const f = fake().prompt('a').end('b').wake('peer', { handback: true, from: 'a1' }).end('c').wake('peer', { handback: true, from: 'a1' }).end('d').wake('peer').end('e');
+  const s = load(f);
+  const [, fold] = foldAuto(turnIndex(buildStory(s), { commands: s.commands }));
+  assert.deepEqual(fold.byKind, { 'peer.handback': 2, peer: 1 });
+  assert.equal(sinceOf(s, null).turns.auto.peer, 3);
+  const { t, setLang } = await import('../../web/js/i18n.js');
+  setLang('en');
+  assert.equal(t('flow.kind.peer.handback'), 'subagent result');
+  setLang('ko');
+  assert.equal(t('flow.kind.peer.handback'), '서브에이전트 결과');
 });
 
 test('decisionsOf: prompts, steers, directives with their states, withdrawn approvals with the reason, pins, questions and plans', () => {

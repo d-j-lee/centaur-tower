@@ -22,23 +22,24 @@ const WAKE_LABELS = {
   ci_review: 'PR or CI event', monitor: 'monitor event', restart: 'container restarted', task_done: 'background task finished',
   peer: 'message from another agent', schedule: 'scheduled check-in', tower: 'woken by the tower', other: 'notification',
 };
-/** The same for a background task's notice that does not say the task finished. */
-const TASK_END_LABELS = { 'task_done.failed': 'background task failed', 'task_done.update': 'background task update' };
+/** The same where the kind alone does not say it: a background task's notice that does not say the task finished, a subagent's hand-back. */
+const STATUS_LABELS = { 'task_done.failed': 'background task failed', 'task_done.update': 'background task update', 'peer.handback': 'a subagent handed back its report' };
 
 /**
- * What woke a turn, as the key its words are kept under — the kind (an unknown one is other's), and a background task's by
- * how it ended: 'task_done.failed', any end but finished or failed 'task_done.update'. The interface words a turn by the
- * same rule (web/js/words.js wakeLabel); here it names the stand-in prompt and what a run of automatic turns counts
- * (flow.js foldAuto).
+ * What woke a turn, as the key its words are kept under — the kind (an unknown one is other's), a background task's by how
+ * it ended ('task_done.failed', any end but finished or failed 'task_done.update'), and a peer's message by whether it is
+ * a subagent's result handed back ('peer.handback'). The interface words a turn by the same rule (web/js/words.js
+ * wakeLabel); here it names the stand-in prompt and what a run of automatic turns counts (flow.js foldAuto).
  * @param {{wake?:string|null, status?:string|null}} x a W event, a turn or an index row
  * @returns {string}
  */
 export function wakeKeyOf(x) {
   const kind = typeof x?.wake === 'string' && Object.hasOwn(WAKE_LABELS, x.wake) ? x.wake : 'other';
+  if (kind === 'peer' && x.status === 'handback') return 'peer.handback';
   if (kind !== 'task_done' || typeof x.status !== 'string' || !x.status || x.status === 'completed') return kind;
   return x.status === 'failed' ? 'task_done.failed' : 'task_done.update';
 }
-const wakeLabel = (ev) => TASK_END_LABELS[wakeKeyOf(ev)] ?? WAKE_LABELS[wakeKeyOf(ev)];
+const wakeLabel = (ev) => STATUS_LABELS[wakeKeyOf(ev)] ?? WAKE_LABELS[wakeKeyOf(ev)];
 
 function newTurn(n, ev) {
   const woken = ev?.k === 'W';
@@ -50,9 +51,11 @@ function newTurn(n, ev) {
     stats: { tools: 0, errors: 0, edits: 0, commands: 0, agents: 0, files: 0, thinkingMs: 0, compactions: 0 },
     _text: null, _files: new Set(),
   };
-  // How the background task that woke it ended, as its notice says (session.js keeps it): every surface words the turn
-  // by it (web/js/words.js wakeLabel), the turn index and the feed's beats carry it on.
+  // How the background task that woke it ended, as its notice says, or that the peer's message is a subagent's result
+  // handed back (session.js keeps both): every surface words the turn by it (web/js/words.js wakeLabel), the turn index
+  // and the feed's beats carry it on.
   if (woken && turn.wake === 'task_done' && typeof ev.status === 'string' && ev.status) turn.status = ev.status;
+  if (woken && turn.wake === 'peer' && ev.status === 'handback') turn.status = ev.status;
   return turn;
 }
 

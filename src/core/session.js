@@ -765,6 +765,13 @@ export function apply(s, rec) {
       // A turn the human did not start. It is a turn boundary like a prompt, but nobody's intent.
       s.counts.wakes += 1;
       s.wake = { k: 'W', l: rec.line, t, wake: rec.wake, status: rec.notice?.status ? kept(s, rec.notice.status, WORD_KEEP) : null };
+      // A subagent's result, handed back: said in `status`, where a background task's wake says how the task ended, with
+      // the subagent's id when the record names it.
+      if (rec.sender?.handback) {
+        s.wake.status = 'handback';
+        const agentId = kept(s, rec.sender.id, WORD_KEEP);
+        if (agentId) s.wake.agentId = agentId;
+      }
       s.events.push(s.wake);
       s.lastTurnOpenTs = t;
       s.lastTurnOpenBy = 'wake';

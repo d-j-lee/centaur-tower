@@ -230,9 +230,10 @@ test('a look after the first tells the turns nobody typed since, each folded int
   }
   setLang('ko');
   // Lines that fold a small turn were read, not only turns told in full: a finished task's, another session's message, a
-  // monitor's event (away), a failed task's (woke-failed) and one a time limit killed (woke-killed).
-  assert.deepEqual(['task_done', 'peer', 'monitor', 'task_done.failed', 'task_done.update'].filter((k) => !folded.has(k)), [], [...folded].join(', '));
-  assert.deepEqual(['away', 'woke-failed', 'woke-killed'].filter((n) => !looked.has(n)), []);
+  // monitor's event (away), a failed task's (woke-failed), one a time limit killed (woke-killed) and a subagent's result
+  // (woke-handback).
+  assert.deepEqual(['task_done', 'peer', 'peer.handback', 'monitor', 'task_done.failed', 'task_done.update'].filter((k) => !folded.has(k)), [], [...folded].join(', '));
+  assert.deepEqual(['away', 'woke-failed', 'woke-killed', 'woke-handback'].filter((n) => !looked.has(n)), []);
 });
 
 test('in a tree of two sessions each status line\'s band speaks for its own: the stop one met, the other says as its estimate, in words.js\'s words (wave B)', async () => {

@@ -187,6 +187,13 @@ export const FIXTURES = [
     make: (s, now) => s.prompt('e2e 돌려 둬').background('npm run e2e', { desc: 'e2e', taskId: 'bfx37a01' }).end('백그라운드로 돌립니다.')
       .wake('task', { taskId: 'bfx37a01', status: 'killed' }).end('e2e가 시간 한도에 걸려 멈췄습니다.').live('idle', alive(now)),
   },
+  // A subagent handed back its result, which opened a turn of its own: every surface that lists it says a subagent's
+  // result, not another session's message (turn.wake.peer.handback).
+  {
+    name: 'woke-handback',
+    make: (s, now) => s.prompt('검토 맡겨').agent({ type: 'general-purpose', description: 'review', background: true, build: (a) => a.end('이상 없음') }).end('맡겼습니다.')
+      .wake('peer', { handback: true, from: s.agents[0].agentId, text: '이상 없음' }).end('검토 결과를 읽었습니다.').live('idle', alive(now)),
+  },
 ];
 
 /**
@@ -800,6 +807,7 @@ function wakeWords() {
   return [
     ...kinds.map((k) => [t(`turn.wake.${k}`), k, k]),
     [t('turn.wake.task_done.failed'), 'task_done.failed', 'task_done'], [t('turn.wake.task_done.update'), 'task_done.update', 'task_done'],
+    [t('turn.wake.peer.handback'), 'peer.handback', 'peer'],
   ].sort((a, b) => b[0].length - a[0].length);
 }
 /** The key of what woke a turn (or an index row, or a beat), as words.js words it: other's for a turn it has no words for. */

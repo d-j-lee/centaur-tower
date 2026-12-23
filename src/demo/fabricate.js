@@ -473,7 +473,10 @@ export class FakeSession {
    * @param {'remote'|'task'|'peer'|'monitor'} kind remote: queued notifications (a webhook, a scheduled trigger —
    *   which one only the ReadNotifications result says) · task: a background task reported back · peer: a message from another agent
    *   · monitor: a Monitor's event (`event`), with no status
-   * @param {{taskId?:string, toolUseId?:string, status?:string, text?:string, from?:string, summary?:string, event?:string, desc?:string}} [o]
+   * @param {{taskId?:string, toolUseId?:string, status?:string, text?:string, from?:string, handback?:boolean, summary?:string, event?:string, desc?:string}} [o]
+   *   handback: a peer's message is a subagent's result handed back (measured, GROUND-TRUTH §2): `from` the subagent's id,
+   *   `text` its result, `toolUseId` its own SubagentHandback call. What Claude Code explains before the result and after
+   *   the message is left out.
    */
   wake(kind = 'remote', o = {}) {
     this.openMsg = null;
@@ -482,7 +485,11 @@ export class FakeSession {
     const turn = { promptSource: 'system', permissionMode: 'default', queueSkipAttachments: true, turnPosition: { promptIndex: this.promptIndex, turnIndex: this.turnIndex } };
     if (kind === 'peer') {
       const text = o.text ?? 'A message from another agent.';
-      Object.assign(r, { message: { role: 'user', content: text }, isMeta: true, origin: { kind: 'peer', from: o.from ?? 'a0001peer', senderTaskId: o.from ?? 'a0001peer', body: text, name: 'general-purpose' }, queueSkipSlashCommands: true, turnOrigin: 'peer', ...turn });
+      const from = o.from ?? 'a0001peer';
+      const body = o.handback ? `[Subagent hand-back] ${text}` : text;
+      const content = o.handback ? `Another Claude session sent a message:\n<agent-message from="${from}">\n${body}\n</agent-message>` : text;
+      const handed = o.handback ? { handback: true, handbackReportText: text, handbackToolUseId: o.toolUseId ?? 'toolu_handback' } : {};
+      Object.assign(r, { message: { role: 'user', content }, isMeta: true, origin: { kind: 'peer', from, senderTaskId: from, body, name: 'general-purpose', ...handed }, queueSkipSlashCommands: true, turnOrigin: 'peer', ...turn });
     } else if (kind === 'monitor') {
       const text = noticeText({ taskId: o.taskId ?? 'b0001mon', status: null, summary: `Monitor event: "${o.desc ?? 'monitor'}"`, event: o.event ?? 'event' });
       Object.assign(r, { message: { role: 'user', content: text }, origin: { kind: 'task-notification' }, rowSource: 'harness', turnOrigin: 'task_notification', ...turn });

@@ -103,7 +103,7 @@ export function turnIndex(story, { commands = [], seenAt = null } = {}) {
       unread: looked !== null && finite(turn.end ?? turn.start) && (turn.end ?? turn.start) > looked,
     };
     if (turn.slash) row.slash = true;
-    if (typeof turn.status === 'string' && turn.status) row.status = turn.status;      // how a task that woke the session ended
+    if (typeof turn.status === 'string' && turn.status) row.status = turn.status;      // how the task that woke it ended, or `handback`: a subagent's result woke it
     if (prompt.length > PROMPT_HEAD) row.promptLength = prompt.length;
     if (own.length > PHASES_KEPT) row.phasesMore = own.length - PHASES_KEPT;
     if (changedMore) row.changedMore = changedMore;
@@ -114,11 +114,11 @@ export function turnIndex(story, { commands = [], seenAt = null } = {}) {
 }
 
 /**
- * Consecutive automatic turns (two or more) as one row: what started them, by kind — a background task's by how it ended,
- * under the key of its words (story.js wakeKeyOf: 'task_done.failed'), so a fold never counts a failed task's turn as a
- * finished one's — and what a reader must not miss: their errors and edits, and whether any moved since the human last
- * looked. Human turns, turns the tower woke (D93: they hold the human's directives, never folded away — feed.js smallWake)
- * and a lone automatic turn stay.
+ * Consecutive automatic turns (two or more) as one row: what started them, by kind — a background task's by how it ended
+ * and a subagent's result apart from other messages, under the key of its words (story.js wakeKeyOf: 'task_done.failed',
+ * 'peer.handback'), so a fold never counts a failed task's turn as a finished one's — and what a reader must not miss:
+ * their errors and edits, and whether any moved since the human last looked. Human turns, turns the tower woke (D93: they
+ * hold the human's directives, never folded away — feed.js smallWake) and a lone automatic turn stay.
  * @returns {object[]} rows, some of them { auto: true, from, to, count, byKind, stats, unread, start, end, state, turns }
  */
 export function foldAuto(rows) {

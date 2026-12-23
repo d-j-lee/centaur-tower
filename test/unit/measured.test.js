@@ -87,9 +87,10 @@ test('an Agent call that did not ask for the background can come back launched i
   assert.deepEqual(s.background, [], 'an agent is tracked as an agent, once');
 });
 
+const wake = (sec, origin, content, extra = {}) => ({ ...common(sec), type: 'user', message: { role: 'user', content }, permissionMode: 'auto', origin, promptSource: 'system', sentAtMs: Date.parse(at(sec)), queueSkipAttachments: true, ...extra });
+const turn = (turnIndex, turnOrigin) => ({ turnOrigin, turnPromptId: `p-${turnIndex}`, turnPosition: { promptIndex: 1, turnIndex } });
+
 test('the record that starts a turn nobody typed names its origin; the same text without a turn origin starts nothing', () => {
-  const wake = (sec, origin, content, extra = {}) => ({ ...common(sec), type: 'user', message: { role: 'user', content }, permissionMode: 'auto', origin, promptSource: 'system', sentAtMs: Date.parse(at(sec)), queueSkipAttachments: true, ...extra });
-  const turn = (turnIndex, turnOrigin) => ({ turnOrigin, turnPromptId: `p-${turnIndex}`, turnPosition: { promptIndex: 1, turnIndex } });
   const records = [
     human(0, 'open the PR and watch CI'),
     assistant(5, { type: 'text', text: 'The PR is open. Waiting for CI.' }, 'end_turn'),
@@ -119,9 +120,38 @@ test('the record that starts a turn nobody typed names its origin; the same text
     [null, 'open the PR and watch CI', 'The PR is open. Waiting for CI.'],
     ['ci_review', 'PR or CI event', 'CI failed on the unit tests.'],
     ['schedule', 'scheduled check-in', 'Scheduled check: nothing new.'],
-    ['peer', 'message from another agent', 'The review came back clean.'],
+    ['peer', 'a subagent handed back its report', 'The review came back clean.'],
     ['task_done', 'background task finished', 'The workflow finished with two findings.'],
   ]);
+});
+
+test('a subagent\'s hand-back is told from another agent\'s message by the record\'s own field, never by its text (7.3)', () => {
+  const framed = 'Another Claude session sent a message:\n<agent-message from="a0123456789abcdef">\n[Subagent hand-back] done\n</agent-message>';
+  const peer = (origin, text = framed) => wake(5, { kind: 'peer', from: 'a0123456789abcdef', senderTaskId: 'a0123456789abcdef', body: 'x', name: 'general-purpose', ...origin }, text, { isMeta: true, queueSkipSlashCommands: true, ...turn(2, 'peer') });
+  const sender = (r) => normalize(r, 0).sender;
+  assert.deepEqual(sender(peer({ handback: true })), { id: 'a0123456789abcdef', handback: true });
+  assert.deepEqual(sender(peer({})), { id: 'a0123456789abcdef', handback: false }, 'the same text without the field');
+  for (const not of ['true', 1, null, {}]) assert.equal(sender(peer({ handback: not })).handback, false, JSON.stringify(not));
+  assert.deepEqual(sender(peer({ senderTaskId: undefined, from: 'a9', handback: true })), { id: 'a9', handback: true });
+  assert.deepEqual(sender(peer({ senderTaskId: 7, from: ['a9'], handback: true })), { id: null, handback: true });
+  assert.ok(!('sender' in normalize(wake(5, { kind: 'task-notification' }, REMOTE, { rowSource: 'harness', ...turn(2, 'task_notification') }), 0)), 'only a peer has a sender');
+  const woke = (r) => ingest([human(0, 'go'), assistant(1, { type: 'text', text: 'ok' }, 'end_turn'), r]).events.at(-1);
+  assert.deepEqual([woke(peer({ handback: true }, 'plain words')).status, woke(peer({ handback: true })).agentId], ['handback', 'a0123456789abcdef']);
+  assert.deepEqual([woke(peer({})).status, 'agentId' in woke(peer({}))], [null, false]);
+  assert.equal('agentId' in woke(peer({ senderTaskId: null, from: null, handback: true })), false, 'no id in the record, none in the model');
+});
+
+test('a hand-back names the subagent the session launched, and the demo writes the measured shape (7.3)', () => {
+  const f = fake().prompt('go').agent({ type: 'general-purpose', description: 'review', build: (a) => a.say('읽습니다.').end('이상 없음') });
+  const sent = f.agents[0];
+  f.end('맡겼습니다.').wake('peer', { handback: true, from: sent.agentId, toolUseId: 'toolu_hb1', text: '이상 없음' }).end('읽었습니다.').wake('peer', { text: '안녕하세요' }).end('네.');
+  const [back, plain] = f.records.filter((r) => r.origin?.kind === 'peer');
+  assert.deepEqual(back.origin, { kind: 'peer', from: sent.agentId, senderTaskId: sent.agentId, body: '[Subagent hand-back] 이상 없음', handback: true, handbackReportText: '이상 없음', name: 'general-purpose', handbackToolUseId: 'toolu_hb1' });
+  assert.equal(back.message.content, `Another Claude session sent a message:\n<agent-message from="${sent.agentId}">\n[Subagent hand-back] 이상 없음\n</agent-message>`);
+  assert.ok(!('handback' in plain.origin) && plain.message.content === '안녕하세요', 'without the option, the record of before');
+  const s = load(f);
+  assert.deepEqual(s.events.filter((e) => e.k === 'W').map((e) => [e.wake, e.status, e.agentId === s.agents[0].agentId]), [['peer', 'handback', true], ['peer', null, false]]);
+  assert.deepEqual(buildStory(s).turns.slice(1).map((t) => [t.wake, t.status, t.prompt]), [['peer', 'handback', 'a subagent handed back its report'], ['peer', undefined, 'message from another agent']]);
 });
 
 test('injected user-role records — a skill body, a Stop hook\'s reason, a system reminder — start no turn', () => {

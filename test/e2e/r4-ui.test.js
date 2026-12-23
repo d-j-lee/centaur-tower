@@ -588,7 +588,7 @@ test('U9: a turn that nobody typed is labelled by what started it', async (t) =>
   await page.waitForSelector('.trow[data-turn="17"]');
   const label = (n) => page.locator(`.trow[data-turn="${n}"] .trow-label`).innerText();
   assert.match(await label(10), /백그라운드 작업이 끝나/);
-  assert.match(await label(11), /다른 세션이 보낸 메시지/);
+  assert.match(await label(11), /다른 에이전트나 세션이 보낸 메시지/);
   assert.match(await label(12), /예약된 확인/);
   assert.match(await label(13), /자동으로 시작/);
   assert.match(await label(14), /이전 대화에서 이어진 작업/, 'without the field it reads as before');

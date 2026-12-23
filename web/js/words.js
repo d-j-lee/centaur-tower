@@ -695,11 +695,12 @@ export const wakeGlyph = (kind) => (typeof kind !== 'string' ? WAKE_GLYPH.other 
 
 /**
  * What the tower puts in a wake turn's `prompt` for a reader with no words of its own (src/core/story.js WAKE_LABELS), and
- * for a background task's, how the task ended. The interface has its own words, so these are never shown; for a turn that
- * does not carry its task's `status`, they are also the only place that says how the task ended.
+ * what it says beyond the kind, as the turn's `status` does: for a background task's, how the task ended; for a peer's
+ * message, that it is a subagent's result handed back. The interface has its own words, so these are never shown; for a
+ * turn that carries no `status`, they are also the only place that says so.
  */
 const WAKE_PROMPTS = Object.freeze({
-  'background task finished': 'completed', 'background task failed': 'failed', 'background task update': 'update', 'message from another agent': null,
+  'background task finished': 'completed', 'background task failed': 'failed', 'background task update': 'update', 'message from another agent': null, 'a subagent handed back its report': 'handback',
   'scheduled check-in': null, notification: null, 'PR or CI event': null, 'monitor event': null, 'container restarted': null, 'woken by the tower': null,
 });
 /** Whether a turn's prompt is the tower's stand-in for a turn nobody typed (WAKE_PROMPTS): a surface shows its own words instead. */
@@ -708,9 +709,10 @@ export const isWakePrompt = (prompt) => typeof prompt === 'string' && Object.has
 /**
  * What started a turn nobody typed, in the interface's words, the same on the page's story and flow list, the stream of
  * watch and the cockpit (a turn told in full, and a small one folded into a line) and the cockpit's `h` window (D46): by
- * what woke it (WAKE_GLYPH's kinds; any other is other's), and a background task's by how it ended — its `status` (a turn,
- * an index row, a beat), else the stand-in prompt the tower wrote for it (WAKE_PROMPTS), else finished. Null for a turn
- * somebody typed (no `wake`).
+ * what woke it (WAKE_GLYPH's kinds; any other is other's), a background task's by how it ended, and a peer's message by
+ * whether it is a subagent's result handed back — its `status` (a turn, an index row, a beat), else the stand-in prompt the
+ * tower wrote for it (WAKE_PROMPTS), else a task that finished and a message like any other. Null for a turn somebody typed
+ * (no `wake`).
  * @param {{wake?:string|null, status?:string|null, prompt?:string|null}} turn
  * @returns {string|null}
  */
@@ -719,8 +721,9 @@ export function wakeLabel(turn) {
   // A turn the tower woke (TOWER_WAKE): its own words, never a notification's (turn.wake.other).
   if (turn.wake === 'tower') return t('turn.wake.tower');
   const wake = Object.hasOwn(WAKE_GLYPH, turn.wake) ? turn.wake : 'other';
-  if (wake !== 'task_done') return t(`turn.wake.${wake}`);
+  if (wake !== 'task_done' && wake !== 'peer') return t(`turn.wake.${wake}`);
   const status = (typeof turn.status === 'string' && turn.status) || (isWakePrompt(turn.prompt) && WAKE_PROMPTS[turn.prompt]) || 'completed';
+  if (wake === 'peer') return status === 'handback' ? t('turn.wake.peer.handback') : t('turn.wake.peer');
   return status === 'completed' ? t('turn.wake.task_done') : status === 'failed' ? t('turn.wake.task_done.failed') : t('turn.wake.task_done.update');
 }
 

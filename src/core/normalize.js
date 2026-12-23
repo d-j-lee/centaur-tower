@@ -251,6 +251,12 @@ function wakeKind(origin, notice, text) {
   return SCHEDULER.test(origin) ? 'schedule' : 'other';
 }
 
+/**
+ * Who sent a peer's message, and whether it is a subagent handing back its result: only the record's own `handback: true`
+ * says that (measured, GROUND-TRUTH §2), never the message's text. `id`: the sender's, null when the record names none.
+ */
+const senderOf = (origin) => ({ id: str(origin.senderTaskId) || str(origin.from) || null, handback: origin.handback === true });
+
 // A call that never ran says so (GROUND-TRUTH §2 `user`, §3): its record names the denial (`toolDenialKind`:
 // "user-rejected", "permission-rule", "automode-blocked", measured 2.1.334–2.1.337), or its error body is the human's
 // rejection or a PreToolUse hook's deny (measured 2.1.332–2.1.334). Any other error may have come after the call ran.
@@ -295,7 +301,7 @@ function normalizeUser(raw, base, mask) {
     // A turn nobody typed that a wake's reminder opened (not measured): the tower's turn, its directives delivered.
     if (handed) return { ...base, kind: 'prompt', human: false, text, mode, headless: false, ...wokeOf(text) };
     const notice = fromTask ? taskNotice(text, true) : null;
-    return { ...base, kind: 'wake', wake: wakeKind(origin, notice, text), origin, notice };
+    return { ...base, kind: 'wake', wake: wakeKind(origin, notice, text), origin, notice, ...(origin === 'peer' ? { sender: senderOf(raw.origin) } : {}) };
   }
   // A container restart is also told as a system reminder (measured): the background work it lists has stopped. Claude
   // Code's own harness writes it (rowSource "harness", no origin); a skill body or a hook's text that says the same is not one.

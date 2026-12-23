@@ -170,7 +170,7 @@ function catchUp(mem, view, beats) {
 const beforeFrom = (mem, line, ts) => (finite(line) ? line < mem.from.line : (finite(ts) ? ts : -Infinity) < mem.from.ts);
 
 const stepsOf = (phase) => phase.steps.map((s) => ({ cls: s.cls, count: s.count, errors: s.errors, labels: s.labels, more: s.more }));
-/** A turn's first beat. One nobody typed carries what woke it and, for a background task's, how the task ended (`status`). */
+/** A turn's first beat. One nobody typed carries what woke it and its `status`: how a background task ended, or `handback`, a subagent's result. */
 const turnBeat = (sid, turn) => ({
   kind: 'turn', sid, turn: turn.n, ts: turn.ts, prompt: turn.prompt, human: turn.human, wake: turn.wake, ...(turn.status ? { status: turn.status } : {}),
   continued: turn.n === 0, at: turn.line,
