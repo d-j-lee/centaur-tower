@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fake, load, tmpDir, wideFileIds } from '../helpers.js';
+import { fake, load, standInPage, textOf, tmpDir, wideFileIds } from '../helpers.js';
 import { cwdAt } from '../../src/core/session.js';
 import { buildStory } from '../../src/core/story.js';
 import { evidenceFor } from '../../src/core/evidence.js';
@@ -1036,18 +1036,9 @@ test('a file only a subagent wrote opens where the session stands in a broad fol
 });
 
 test('one file\'s edits say that the turn of a subagent\'s call is inferred, and the session\'s own as they did', async () => {
-  // The page's modules, drawn without a browser: a template keeps what it was given, and its words are read back.
-  const noop = () => {};
-  globalThis.window ??= {
-    preact: { h: noop, render: noop }, htm: { bind: () => (strings, ...values) => ({ strings: [...strings], values }) },
-    preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop }, addEventListener: noop,
-  };
-  globalThis.localStorage ??= { getItem: () => null, setItem: () => {} };
-  globalThis.location ??= { hash: '' };
-  globalThis.document ??= { addEventListener: noop };
+  standInPage();
   const { Call } = await import('../../web/js/workspace.js');
   const { setLang, getLang } = await import('../../web/js/i18n.js');
-  const textOf = (node) => (Array.isArray(node) ? node.map(textOf).join('') : Array.isArray(node?.strings) ? node.strings.map((s, i) => s + textOf(node.values[i])).join('') : typeof node === 'string' || typeof node === 'number' ? String(node) : '');
   const turn = (c) => /<span>([^<]*)<\/span>/.exec(textOf(Call({ c: { tool: 'Edit', line: 4, ...c }, plan: { folded: true, edits: 1, key: '4' } })))?.[1] ?? null;
   const was = getLang();
   for (const [lang, own, theirs] of [['ko', '턴 2', '턴 2 (추정)'], ['en', 'turn 2', 'turn 2 (inferred)']]) {

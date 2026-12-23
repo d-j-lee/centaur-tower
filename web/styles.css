@@ -1119,6 +1119,9 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
   /* the title alone on its line, the facts under it, the tools under those */
   .deck-head { grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
   .deck-tools { grid-column: 1; grid-row: 3; justify-content: flex-start; }
-  /* the button to an inferred turn wraps before its mark: on one line it would leave the row's words no width */
+  /* the context chip's words that find no room on its line go under it, each of them whole */
+  .meta-strip .gauge.is-context dd { flex-wrap: wrap; row-gap: 0; }
+  /* every button to a turn keeps to 5em and wraps there: on one line, one that says its turn is inferred would leave the
+     row's words no width */
   .flow-ledger li > button { max-width: 5em; text-align: right; }
 }

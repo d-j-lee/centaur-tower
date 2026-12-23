@@ -654,6 +654,14 @@ test('flow: d says what followed a delivered directive under its row, and at the
     fits(rows, 80, 'after 80');
     fits(w.rows({ cols: 60, rows: 18 }), 60, 'after 60');
   }
+  // Words this terminal does not know are not on the screen: the row reads as one that nothing followed, with no note under it.
+  const later = { ...given, directivesAfter: [{ id: 'd1', after: { end: 'later_word' } }], approvalsDecided: [{ ...allowed.approvalsDecided[0], came: { what: 'later_word' } }] };
+  const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), later) }));
+  w.win.key(key('d'));
+  const said = plain(w.rows({ cols: 80, rows: 40 }));
+  assert.match(said.find((r) => r.includes('지시 테스트부터 고쳐줘')), /지시 테스트부터 고쳐줘 · 전달됨 · T1\s*$/);
+  assert.match(said.find((r) => r.includes('npm publish')), /승인 요청 npm publish · 허용함 · T1 \(추정\)\s*$/);
+  assert.equal(said.some((r) => r.includes('그 뒤') || r.includes('호출')), false, said.join('\n'));
 });
 
 test('flow: d lists what left the machine — the pushes and the pull requests — from the detail\'s commands and links, as the page\'s ledger does (C2, D46)', async () => {

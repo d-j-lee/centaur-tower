@@ -6,7 +6,7 @@
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { hhmm, outboundWords, wakeGlyph, wakeLabel, STATE_STYLE, STATE_GLYPH } from '../../../../web/js/words.js';
 import { stopWords } from '../../../../web/js/delivery.js';
-import { kindWord, approvalOutcome, askOutcome, directiveOutcome, ledgerWords, ranAnyway } from '../../../../web/js/ledger.js';
+import { kindWord, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, ranAnyway } from '../../../../web/js/ledger.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
 import { wrap } from '../../brief.js';
 import { createList, loader, refusal, letter, fitRow } from './frame.js';
@@ -139,18 +139,21 @@ export function createFlow(ctx) {
     const all = decisionsOf({ intents: v.intents ?? [], story: v.story ?? null, directives: v.directives ?? [], directivesAfter: v.directivesAfter ?? [], approvalsDecided: v.approvalsDecided ?? [], northStar: v.northStarFull ?? null,
       commands: v.commands ?? [], prs: v.prs ?? [], sentByAgents: v.sentByAgents ?? [], stop: v.stop ?? null });
     const body = [{ pieces: [['bold', t('ov.fl.decisions', { n: all.length })]] }];
+    let came = false;                                  // whether some row says how its call ended,
+    let after = false;                                 // …and some row what followed a directive
     for (const x of all) {
       // The page's words for the row (web/js/ledger.js ledgerWords), its reason said without a terminal in a headless session (K5).
       const said = ledgerWords(x, outcomeWords, v.headless === true);
+      const followed = followedWords(x) !== '';
       // A reason with nothing before it brings its own dash.
-      const beside = x.came || x.after || !said ? '' : said.startsWith(' ') ? said : ` · ${said}`;
+      const beside = followed || !said ? '' : said.startsWith(' ') ? said : ` · ${said}`;
       body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''], ['dim', beside], ['dim', Number.isFinite(x.ref) ? ` · T${x.ref}${x.refBy ? ` ${t('wd.inferred')}` : ''}` : '']] });
-      if (!x.came && !x.after) continue;
+      if (!followed) continue;
+      if (x.kind === 'approval') came = true;
+      else after = true;
       const style = ranAnyway(x) ? 'red' : 'dim';
       for (const line of wrap(said, Math.max(8, cols - 7), { even: true })) body.push({ pieces: [['', '      '], [style, line]] });
     }
-    const came = all.some((x) => x.came);
-    const after = all.some((x) => x.after);
     const foot = came && after ? FOOT.both : came ? FOOT.came : after ? FOOT.after : null;
     return { body, note: foot ? [['dim', t(foot)]] : null };
   }

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { fake, load, tmpDir, T0 } from '../helpers.js';
+import { fake, load, standInPage, textOf, tmpDir, T0 } from '../helpers.js';
 import { writeTree, statusLineInput } from '../../src/demo/fabricate.js';
 import { evidenceFor } from '../../src/core/evidence.js';
 import { buildStory } from '../../src/core/story.js';
@@ -23,22 +23,7 @@ import { buildSnapshot } from '../../src/snapshot/snapshot.js';
 import { setLang } from '../../web/js/i18n.js';
 import * as words from '../../web/js/words.js';
 
-// The page's modules ask for a browser's globals once they load: stand-ins that do nothing, but that a template keeps
-// what it was given, so that the words of a drawn component can be read (textOf).
-const noop = () => {};
-globalThis.window ??= {
-  preact: { h: noop, render: noop }, htm: { bind: () => (strings, ...values) => ({ strings: [...strings], values }) },
-  preactHooks: { useState: (init) => [typeof init === 'function' ? init() : init, noop], useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop },
-};
-globalThis.window.addEventListener ??= noop;
-globalThis.localStorage ??= { getItem: () => null, setItem: () => {} };
-globalThis.location ??= { hash: '' };
-globalThis.document ??= { addEventListener: noop };
-const textOf = (node) => {
-  if (Array.isArray(node)) return node.map(textOf).join('');
-  if (Array.isArray(node?.strings)) return node.strings.map((s, i) => s + textOf(node.values[i])).join('');
-  return typeof node === 'string' || typeof node === 'number' ? String(node) : '';
-};
+standInPage();
 
 test.before(() => useManagedSettingsDir(tmpDir('centaur-managed-')));
 test.after(() => useManagedSettingsDir(null));
@@ -192,7 +177,7 @@ test('a turn matched by a time is said to be inferred', async () => {
   assert.deepEqual([known(live, 'approval'), known(live, 'push')], [[[2, 'line'], [2, 'time']], [[2, 'line'], [2, 'time']]]);
   // The page and a snapshot draw the one ledger: two of its four rows say that their turn is inferred.
   const frozen = (await buildSnapshot(index, { redact: true })).sessions[f.id].flow.decisions;
-  const drawn = (decisions) => textOf(Ledger({ d: { decisions: decisions.filter((d) => d.kind !== 'prompt') }, rows: [], onPick: noop }));
+  const drawn = (decisions) => textOf(Ledger({ d: { decisions: decisions.filter((d) => d.kind !== 'prompt') }, rows: [], onPick: () => {} }));
   assert.equal(drawn(frozen), drawn(live));
   assert.deepEqual(drawn(live).match(/턴 2로[^<]*/g).sort(), ['턴 2로', '턴 2로', '턴 2로 (추정)', '턴 2로 (추정)']);
 });

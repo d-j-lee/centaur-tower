@@ -9,7 +9,7 @@ import { clock, compact, dur, explain, legible, marked } from './format.js';
 import { api } from './api.js';
 import { Turn } from './story.js';
 import { Markdown } from './markdown.js';
-import { kindWord as ledgerKind, approvalOutcome, askOutcome, directiveOutcome, ledgerWords, ranAnyway } from './ledger.js';
+import { kindWord as ledgerKind, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, ranAnyway } from './ledger.js';
 import { outboundWords, turnStateKey, wakeGlyph, wakeLabel } from './words.js';
 import { stopWords } from './delivery.js';
 
@@ -198,13 +198,15 @@ export function inTurnDecisions(decisions, headless = false) {
 /**
  * What an entry's words leave out, as its title: that an approval's say how the whole call ended; that what followed a
  * directive is the order in the record, not what the directive caused, and, where no edit and no check was seen, what
- * may not show; and that a push or a pull request read from a command or a tool call says nothing of the remote. Null
- * for any other, and for a push or a pull request whose call was cut off (`cut`): the title says its call ended.
+ * may not show — each only where the row says such words (followedWords); and that a push or a pull request read from a
+ * command or a tool call says nothing of the remote. Null for any other, and for a push or a pull request whose call was
+ * cut off (`cut`): the title says its call ended.
  * @param {object} x the entry @returns {string|null}
  */
 export function ledgerTip(x) {
-  if (x.kind === 'approval') return x.came ? t('flow.came.tip') : null;
-  if (x.after) return x.after.none ? `${t('flow.after.tip')}\n${t('flow.after.none.tip')}` : t('flow.after.tip');
+  const followed = followedWords(x) !== '';
+  if (x.kind === 'approval') return followed ? t('flow.came.tip') : null;
+  if (followed) return x.after.none ? `${t('flow.after.tip')}\n${t('flow.after.none.tip')}` : t('flow.after.tip');
   if (x.cut === true) return null;
   return x.kind === 'push' || (x.kind === 'pr' && x.linked !== true) ? t('flow.sent.tip') : null;
 }

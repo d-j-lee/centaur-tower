@@ -4,32 +4,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { standInPage, textOf } from '../helpers.js';
 
-const noop = () => {};
-const keep = (strings, ...values) => ({ strings: [...strings], values });
-globalThis.window ??= {
-  preact: { h: noop, render: noop }, htm: { bind: () => keep },
-  preactHooks: { useState: (init) => [typeof init === 'function' ? init() : init, noop], useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop },
-};
-globalThis.window.addEventListener ??= noop;
-globalThis.localStorage ??= { getItem: () => null, setItem: () => {} };
-globalThis.location ??= { hash: '' };
-globalThis.document ??= { addEventListener: noop };
-
+standInPage();
 const { decisionsIn, InThisTurn, Ledger } = await import('../../web/js/flow.js');
 const { Agents } = await import('../../web/js/jobs.js');
 const { afterWords } = await import('../../web/js/ledger.js');
 const { turnStateKey } = await import('../../web/js/words.js');
+const { clock } = await import('../../web/js/format.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 
-/** Every piece of text a kept template tree holds, in order. */
-const textOf = (node) => {
-  if (node === null || node === undefined || node === false || node === true) return '';
-  if (typeof node === 'string' || typeof node === 'number') return String(node);
-  if (Array.isArray(node)) return node.map(textOf).join('');
-  if (Array.isArray(node.strings)) return node.strings.map((s, i) => s + (i < node.values.length ? textOf(node.values[i]) : '')).join('');
-  return '';
-};
+/** The ledger drawn with this one entry, as markup. */
+const drawnLedger = (x) => textOf(Ledger({ d: { decisions: [x] }, rows: [], onPick: () => {} }));
 
 test('the in-turn section passes the session\'s headlessness to its decisions row: one given back reads as denied in a headless session (D84)', () => {
   for (const lang of ['ko', 'en']) {
@@ -50,8 +36,22 @@ const ALLOWED = { kind: 'approval', outcome: 'allow', text: 'npm publish', ts: 6
 test('the ledger\'s button says that a turn matched by a time is inferred, and one known by a line as it did', () => {
   for (const [lang, line, time] of [['ko', '턴 3로', '턴 3로 (추정)'], ['en', 'to turn 3', 'to turn 3 (inferred)']]) {
     setLang(lang);
-    const button = (x) => /<button class="linkish"[^>]*>([^<]*)<\/button>/.exec(textOf(Ledger({ d: { decisions: [x] }, rows: [], onPick: noop })))?.[1] ?? null;
+    const button = (x) => /<button class="linkish"[^>]*>([^<]*)<\/button>/.exec(drawnLedger(x))?.[1] ?? null;
     assert.deepEqual([button(PUSH), button({ ...PUSH, refBy: 'time' }), button({ ...PUSH, ref: null })], [line, time, null], lang);
+  }
+  setLang('ko');
+});
+
+test('a row of the ledger is its time, its kind, its text, all that is said of it and its turn: the reason beside the decision, then what followed', () => {
+  const row = (x) => /<li [^]*<\/li>/.exec(drawnLedger(x))[0].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  const returned = { kind: 'approval', outcome: 'withdrawn', reason: 'timeout', text: 'npm publish', ts: 6, ref: 3, came: { what: 'ended', basis: 'observed', line: 9 } };
+  const read = { kind: 'directive', outcome: 'delivered', text: 'README too', ts: 7, ref: 3, after: { files: 2, checks: [{ cat: 'test', outcome: 'pass' }] } };
+  for (const [lang, ...said] of [
+    ['ko', '승인 요청 npm publish 터미널로 돌아감 — 훅이 기다리다 시간이 다 됨 · 호출이 끝남(오류 기록 없음) 턴 3로', '지시 README too 전달됨 · 그 뒤 파일 2개 변경 · 테스트 통과 턴 3로'],
+    ['en', 'Approval request npm publish back to the terminal — the hook stopped waiting · the call ended (no error recorded) to turn 3', 'Directive README too delivered · then 2 file(s) changed · tests passed to turn 3'],
+  ]) {
+    setLang(lang);
+    assert.deepEqual([returned, read].map(row), [returned, read].map((x, i) => `${clock(x.ts, true)} ${said[i]}`), lang);
   }
   setLang('ko');
 });

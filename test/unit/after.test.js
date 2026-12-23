@@ -11,7 +11,7 @@ import { buildStory } from '../../src/core/story.js';
 import { inferStatus } from '../../src/core/status.js';
 import { WAKE_HEADER } from '../../src/core/wake.js';
 import { evidenceFor } from '../../src/core/evidence.js';
-import { actsOf, afterDirectives } from '../../src/core/outcome.js';
+import { afterDirectives } from '../../src/core/outcome.js';
 
 const at = (f) => new Date(f.clock).toISOString();
 const edit = (f, name, res) => f.tool('Edit', { file_path: name.startsWith('/') ? name : `/work/shop-api/${name}`, old_string: 'a', new_string: 'b' }, res);
@@ -31,19 +31,18 @@ function alone(f, { alive = true, stop = null, story = buildStory } = {}) {
   return afterDirectives({ session, story: story(session), evidenceDetail: evidenceFor(session), stop, status });
 }
 
-/** The same through the index, which reads the subagents. */
-async function indexed(f) {
+/** The same as the index's detail of the session has it: the index reads the subagents. `atDesk`: what was done at the tower before it looked. */
+async function indexed(f, atDesk = () => {}) {
   const root = tmpDir('centaur-claude-');
   writeTree(root, [f]);
   const state = new State(tmpDir('centaur-home-'), () => f.clock);
-  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => f.clock }), now: () => f.clock, isAlive: () => true });
+  const desk = new Desk({ state, clock: () => f.clock });
+  atDesk(desk);
+  const index = new Index({ roots: [root], state, desk, now: () => f.clock, isAlive: () => true });
   await index.scan();
-  const e = index.entries.get(f.id);
-  const agents = index.agentRows(e);
-  const { status } = index.summary(e, index.jobsFor(e), agents);
-  const { work, evidence } = index.workOf(e);
-  const acts = (id) => actsOf(e.agents.get(id).session);
-  return { agents, evidence, work, after: afterDirectives({ session: e.session, story: index.storyOf(e.session), agents, work, evidenceDetail: evidence, status, acts }) };
+  const { agents, evidenceDetail: evidence, directivesAfter } = await index.detail(f.id);
+  const { work } = index.workOf(index.entries.get(f.id));
+  return { agents, evidence, work, after: new Map(directivesAfter.map(({ id, after }) => [id, after])) };
 }
 
 const PASS = { cat: 'test', outcome: 'pass' };
@@ -179,6 +178,14 @@ const d1 = async (f) => (await indexed(f)).after.get('d1');
 /** The directive handed over beside the call that launched a subagent: what that one does is not after it. */
 const launchedBefore = (build) => fake().prompt('나눠서').agent(sub((s) => build(s).end('끝'), { background: true })).directivesIn([{ id: 'd1', text: 'README도' }], 'Agent');
 
+test('afterDirectives: how the last turn stands comes from the index\'s own status of the session and its stop', async () => {
+  const asking = told().pending('AskUserQuestion', { questions: [{ question: '어느 쪽?', options: [{ label: 'A' }] }] }).live('waiting');
+  assert.deepEqual(await d1(asking), { end: 'waiting' });
+  const resting = edit(told(), 'a.js').live('idle');
+  const stop = (desk) => { desk.armStop(resting.id); desk.stopFor(resting.id, { via: 'PreToolUse' }); desk.turnEnded(resting.id, { via: 'Stop' }); };
+  assert.deepEqual([await d1(resting), (await indexed(resting, stop)).after.get('d1')], [{ files: 1 }, { files: 1, end: 'stopped' }]);
+});
+
 const DENIED = { error: 'no', denial: 'user-rejected' };
 const FORMAT = 'npx prettier --write .';
 const WORKTREE = '/work/shop-api/.claude/worktrees/w';
@@ -313,6 +320,12 @@ test('afterDirectives: what an earlier subagent did is where its call ran, and o
   const launched = (build) => fake().prompt('나눠서').agent(sub((s) => build(s).end('끝'), { background: true }));
   const slow = (ms) => (s) => edit(inWorktree(s), `${WORKTREE}/a.js`, { ms });
   const undated = (f) => { for (const r of f.agents[0].records) delete r.timestamp; return f; };
+  // Its edit and what came before it say no time: when it made it is not known, when its later records were written is.
+  const lateDated = (s) => {
+    edit(inWorktree(s), `${WORKTREE}/a.js`);
+    for (const r of s.records.slice(0, -1)) delete r.timestamp;
+    return s;
+  };
   const here = (s) => edit(inWorktree(s.tick(20_000)), `${WORKTREE}/a.js`);
   const reported = (f) => f.notify(f.agents[0].agentId);
   // No transcript of it is here.
@@ -323,6 +336,7 @@ test('afterDirectives: what an earlier subagent did is where its call ran, and o
       ['a call that ran through the whole window', () => words(launched(slow(600_000)).tick(10_000)), undefined],
       ['a call whose time nobody wrote', () => words(undated(launched(slow(900))).tick(10_000)), undefined],
       ['the same, its report in before the words', () => words(reported(undated(launched(slow(900)))).tick(5000)), undefined],
+      ['a call whose time nobody wrote, by one whose last record is from before the words', () => words(launched(lateDated).tick(10_000)), silent],
       ['no record of it says a time, its report was in before the words, and it only read', () => words(reported(undated(launched((s) => run(s, 'git log')))).tick(5000)), silent],
       ['its report was in before the words, and it went on', () => words(reported(launched(here)).tick(5000)), undefined],
       ['no transcript, and nothing says it ended', () => words(unread().tick(5000)), undefined],
@@ -331,6 +345,7 @@ test('afterDirectives: what an earlier subagent did is where its call ran, and o
       ['no transcript, and it answered before the words', () => words(fake().prompt('나눠서').tool('Agent', { description: 'w', subagent_type: 'general-purpose', prompt: 'w' }, { text: 'done' })), silent],
     ]) assert.deepEqual(await d1(close(build())), expected, `${name}; ${window}`);
     assert.deepEqual(await d1(unread(close(words(launched((s) => run(s, 'git log')))))), silent, `launched after the window, with no transcript; ${window}`);
+    assert.deepEqual(await d1(close(told()).workflow({ agents: [{ label: 'w', build: lateDated }] })), silent, `a call whose time nobody wrote, by a workflow's whose first time is after the window; ${window}`);
     assert.equal(await d1(close(told().agent(sub((s) => edit(inWorktree(s.tick(120_000)), `${WORKTREE}/a.js`).end('끝'), { background: true })))), undefined, `launched in the window, it did it after it; ${window}`);
   }
 });

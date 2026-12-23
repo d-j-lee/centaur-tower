@@ -336,6 +336,32 @@ test('in a window 390 wide, the ledger\'s button to an inferred turn wraps befor
   }
 });
 
+test('in a window 390 wide, the context chip says when the next compaction comes inside its box, no number broken over two lines: the deck does not scroll sideways', async (t) => {
+  const app = await start(t);
+  for (const [locale, words] of [['ko-KR', /^다음 압축까지 \d+k \(추정\)$/], ['en-US', /^next compaction in \d+k \(est\.\)$/]]) {
+    const { page, seen } = await open(t, app, { width: 390, height: 800, locale });
+    await deck(page, DEMO(10));
+    const chip = await page.evaluate(() => {
+      const g = document.querySelector('.meta-strip .gauge.is-context');
+      const range = document.createRange();
+      range.selectNodeContents(g.querySelector('dd'));
+      const past = Math.max(0, Math.round(range.getBoundingClientRect().right - g.getBoundingClientRect().right));
+      // Each figure of the chip with its unit, and on how many lines it stands.
+      const figures = [];
+      const texts = document.createTreeWalker(g, NodeFilter.SHOW_TEXT);
+      while (texts.nextNode()) for (const m of texts.currentNode.data.matchAll(/\d[\d.]*[kM%]?/g)) {
+        range.setStart(texts.currentNode, m.index);
+        range.setEnd(texts.currentNode, m.index + m[0].length);
+        figures.push(new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size);
+      }
+      return { words: g.querySelector('.next-compaction').textContent, past, figures, sideways: ['.deck-pane', '.layout'].map((sel) => { const el = document.querySelector(sel); return el.scrollWidth - el.clientWidth; }) };
+    });
+    assert.match(chip.words, words);
+    assert.deepEqual([chip.past, chip.figures, chip.sideways], [0, [1, 1, 1, 1], [0, 0]], `${locale}: px past the chip, the lines of each figure, px the deck and the page scroll sideways`);
+    assert.deepEqual(seen.problems, []);
+  }
+});
+
 test('the words for files only shell commands changed push the first turn no lower than a number in their place would (D80)', async (t) => {
   const app = await start(t);
   const wrong = [];

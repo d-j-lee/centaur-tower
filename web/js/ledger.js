@@ -157,7 +157,7 @@ export function afterWords(after) {
  * What followed a ledger entry, in words: how the call of an approval request ended (`came`, cameWords), or what stands
  * in the record after a directive or a queued item (`after`, afterWords). '' for nothing.
  */
-function followedWords(x) {
+export function followedWords(x) {
   if (x?.kind === 'approval') return cameWords(x.came, { denied: deniedHere(x) });
   return x?.kind === 'directive' || x?.kind === 'queued' ? afterWords(x.after) : '';
 }

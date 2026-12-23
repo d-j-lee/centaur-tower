@@ -82,6 +82,8 @@ test('the tips say the order is not a cause, and what `none` leaves out; a turn\
   assert.equal(t('flow.after.tip'), '기록에 놓인 차례입니다. 이 지시 때문이라는 뜻은 아닙니다.');
   assert.equal(t('flow.after.none.tip'), '편집 도구로 바꾼 파일과 검사가 보이지 않았습니다. 스크립트, MCP, 워크플로가 바꾼 것은 보이지 않을 수 있고, 푸시와 PR은 이 장부에 제 줄이 있습니다.');
   assert.deepEqual([row({ files: 1 }), row({ none: true }), row(undefined)].map(ledgerTip), [t('flow.after.tip'), `${t('flow.after.tip')}\n${t('flow.after.none.tip')}`, null]);
+  const unsaid = [{ end: 'later_word' }, { checks: [check('test', 'later_word')], with: 1 }];
+  assert.deepEqual([...unsaid.map(row), { kind: 'approval', outcome: 'allow', came: { what: 'later_word' } }].map(ledgerTip), [null, null, null], 'words this page does not know are not on the row: no tip about them');
   assert.equal(inTurnDecisions([row({ files: 1 })]), '지시 · 전달됨');
   for (const lang of ['ko', 'en']) {
     setLang(lang);
