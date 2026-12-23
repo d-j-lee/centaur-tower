@@ -15,8 +15,10 @@ import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { PilotDesk } from '../../src/store/pilotdesk.js';
 import { useManagedSettingsDir } from '../../src/store/claudeSettings.js';
-import { ACCOUNTS_MAX } from '../../src/store/glance.js';
-import { glanceFileOf } from '../../src/cli/glance.js';
+import { ACCOUNTS_MAX, writeGlance } from '../../src/store/glance.js';
+import { glanceFileOf, runGlance } from '../../src/cli/glance.js';
+import { statusRows } from '../../src/cli/statusline.js';
+import { paint } from '../../src/cli/term.js';
 import { glanceFileWithFaces } from '../../src/cli/tower.js';
 
 const NOW = T0 + 10 * 60_000;
@@ -110,6 +112,38 @@ test('glance.json carries the accounts and each session\'s, with the faces and w
   assert.deepEqual(glanceFileWithFaces({ index: e.index, faces: () => null, ...o }).file.accounts, file.accounts);
   const older = { overview: () => ({ sessions: [], approvals: [] }), account: () => ({ stopped: null, intake: null }), stopDetailOf: () => null };
   for (const faces of [null, () => null]) assert.ok(!('accounts' in glanceFileWithFaces({ index: older, faces, ...o }).file));
+});
+
+test('glance.json always names the config folders the tower reads, with the faces and without, and `centaur glance --json` does not print them', async () => {
+  const { mine, theirs } = pair();
+  for (const folders of [{ '.claude': [mine], '.claude-work': [theirs] }, { '.claude-work': [theirs] }]) {
+    const e = await over(folders);
+    const o = { desk: e.desk, state: e.state, now: NOW };
+    const { file } = glanceFileOf({ index: e.index, ...o });
+    assert.deepEqual(file.folders, e.roots);
+    assert.deepEqual(glanceFileWithFaces({ index: e.index, faces: () => null, ...o }).file.folders, e.roots);
+    writeGlance(e.state.home, file, { now: NOW });
+    let text = '';
+    await runGlance({ home: e.state.home, json: true }, { out: { write: (s) => { text += s; } }, env: {}, now: () => NOW, isAlive: () => true });
+    const { folders: _, ...said } = JSON.parse(JSON.stringify(file));
+    assert.deepEqual(JSON.parse(text), said);
+  }
+});
+
+test('a tower started for the company\'s folder only: the status line of a private session says neither the company\'s stop nor its usage; a new session of that folder says both', async () => {
+  const { mine, theirs } = pair();
+  const e = await over({ '.claude-work': [theirs] }, { limits: [[theirs, { five_hour: { used_percentage: 96, resets_at: (NOW + 4 * H) / 1000 } }]] });
+  const { file } = glanceFileOf({ index: e.index, desk: e.desk, state: e.state, now: NOW });
+  writeGlance(e.state.home, file, { now: NOW });
+  const second = (root) => {
+    const input = statusLineInput(mine, { transcriptPath: path.join(root, 'projects', '-work-blog', `${mine.id}.jsonl`), rate_limits: undefined });   // no limits of its own reported yet
+    return paint(statusRows({ text: JSON.stringify(input), home: e.state.home, now: NOW, cols: 200, rows: 2, isAlive: () => true, write: false }).rows[1]);
+  };
+  const [work] = e.roots;
+  assert.match(second(work), /사용 한도로 멈춤 · .*\(추정\) · 5시간 한도 · 5시간 96%/);
+  const beside = second(path.join(path.dirname(work), '.claude'));
+  assert.ok(beside.endsWith(' │ 한도 사용률 모름'), beside);
+  assert.doesNotMatch(beside, /\(추정\)|96%/);
 });
 
 test('glance.json carries the first 16 accounts at most, in the index\'s order', async () => {

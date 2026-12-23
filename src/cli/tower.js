@@ -203,7 +203,7 @@ export async function glanceFaces({ web = WEB_DIR, read = (p) => fs.readFileSync
 export function glanceFileWithFaces({ index, faces = null, ...rest }) {
   if (!faces) return glanceFileOf({ index, ...rest });
   let rows = [];
-  const made = glanceFileOf({ index: { overview: () => { const view = index.overview(); rows = view.sessions; return view; }, account: (now) => index.account(now),
+  const made = glanceFileOf({ index: { roots: index.roots, overview: () => { const view = index.overview(); rows = view.sessions; return view; }, account: (now) => index.account(now),
     accounts: (now) => (typeof index.accounts === 'function' ? index.accounts(now) : []), stopDetailOf: (id) => index.stopDetailOf(id) }, ...rest });
   const byId = new Map(rows.map((row) => [row.id, row]));
   faces.keepOnly?.(new Set(byId.keys()));

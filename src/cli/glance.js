@@ -3,7 +3,7 @@
 // fresh glance, reads the session files once itself and says so. For display only (D44): nothing here decides or
 // delivers anything, and what a transcript put in the glance reaches the terminal made safe (src/cli/term.js).
 import path from 'node:path';
-import { readGlance, ACCOUNTS_MAX, GLANCE_SCHEMA } from '../store/glance.js';
+import { readGlance, ACCOUNTS_MAX, FOLDERS_MAX, GLANCE_SCHEMA } from '../store/glance.js';
 import { glanceEntries, glanceStopOf, fleetOf } from '../core/fleet.js';
 import { State } from '../store/state.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
@@ -15,7 +15,8 @@ const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e)
  * The glance file (centaur.glance/1) from an index and a desk: every session at a glance in the fleet's order, the
  * counts, the account's band (Index#account: its rate limits as `rate`, a usage-limit stop as `account.stopped`), with
  * two accounts or more each one's own (`accounts`, the first ACCOUNTS_MAX of Index#accounts; `rate` and `account` are the
- * first one's then), and the tower's watching and gate. The sessions
+ * first one's then), the config folders it reads (`folders`: by them a status line tells whether the band is its session's),
+ * and the tower's watching and gate. The sessions
  * are the index's overview through glanceEntries(), as a cockpit makes its fleet from the overview it reads
  * (src/cli/cockpit/app.js). A session the tower holds a stop for carries it as its detail has it (Index#stopDetailOf,
  * bounded by glanceStopOf; D85): stops live only in the tower's memory, and `centaur watch` beside the session's terminal
@@ -40,7 +41,8 @@ export function glanceFileOf({ index, desk, state, now, prev = null, writer = { 
   const file = {
     schema: GLANCE_SCHEMA, at: now, writer,
     tower: tower !== undefined ? tower : { watching: desk.watching(), gate },
-    fleet: fleet.counts, rate: band.intake, account: { stopped: band.stopped }, ...(accounts.length ? { accounts } : {}), sessions: fleet.entries,
+    fleet: fleet.counts, rate: band.intake, account: { stopped: band.stopped }, ...(accounts.length ? { accounts } : {}),
+    ...(Array.isArray(index.roots) ? { folders: index.roots.slice(0, FOLDERS_MAX) } : {}), sessions: fleet.entries,
   };
   return { file, fleet };
 }
@@ -70,9 +72,9 @@ const inUrl = (host) => (String(host).includes(':') ? `[${host}]` : String(host)
 /**
  * `centaur glance`: a header with the fleet's counts, the tower's watching and gate and the glance's time; a line for
  * each session that is not idle (each idle one too with --all); and where the deck is when a tower runs. --json prints
- * the glance file; --plain prints text only (for a code block); otherwise colour and links go to a terminal (--color
- * forces them). A session's link opens its page in the deck and carries no ticket: the browser that holds the tower's
- * key for that address gets in.
+ * the glance file without the paths of its `folders`; --plain prints text only (for a code block); otherwise colour and
+ * links go to a terminal (--color forces them). A session's link opens its page in the deck and carries no ticket: the
+ * browser that holds the tower's key for that address gets in.
  * @param {{home?:string, root?:string[], days?:string|number, all?:boolean, json?:boolean, plain?:boolean, color?:boolean, lang?:string}} opts
  * @param {{out?:{write:(s:string)=>any, isTTY?:boolean, columns?:number}, env?:object, now?:()=>number, isAlive?:(pid:number)=>boolean,
  *          uptime?:(()=>number)|null}} [io] uptime: as the index takes it (src/store/index.js), for a caller whose clock is not the machine's
@@ -116,7 +118,11 @@ export async function runGlance(opts = {}, io = {}) {
     if (tower) towerSays = { watching: null, gate, alone: true };
     confirmed = now;
   }
-  if (opts.json) { out.write(`${JSON.stringify(file, null, 2)}\n`); return; }
+  if (opts.json) {
+    const { folders: _folders, ...said } = file;      // the folders' paths are for a reader to compare, not to print
+    out.write(`${JSON.stringify(said, null, 2)}\n`);
+    return;
+  }
 
   const plain = opts.plain === true;
   const color = !plain && (opts.color === true || (out.isTTY === true && !env.NO_COLOR));

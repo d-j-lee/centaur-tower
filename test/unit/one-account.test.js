@@ -1,4 +1,5 @@
-// One account: every surface that says the account's band is the one 0.6.0 printed, byte for byte.
+// One account: every surface that says the account's band is the one 0.6.0 printed, byte for byte. The glance file has one
+// key more: the config folders the tower reads (`folders`).
 // Recorded on the v0.6.0 tree, never again on a later one: CENTAUR_GOLDEN=write node --test test/unit/one-account.test.js
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -53,7 +54,7 @@ async function said() {
     let text = '';
     await runGlance({ home, plain: true, lang }, { out: { write: (s) => { text += s; }, columns: 120 }, env: { CENTAUR_LANG: lang }, now: clock, isAlive: () => true });
     got.text[`${lang} glance`] = text;
-    for (const [name, o] of [['own', input], ['stopped', statusLineInput(api, {})], ['stranger', statusLineInput(fake({ id: id(9), cwd: '/work/other' }), {})]]) {
+    for (const [name, o] of [['own', input], ['stopped', statusLineInput(api, {})], ['stranger', statusLineInput(fake({ id: id(9), cwd: '/work/other' }), { transcriptPath: path.join(root, 'projects', '-work-other', `${id(9)}.jsonl`) })]]) {
       let line = '';
       await runStatusline({ home, rows: '2' }, { stdin: Readable.from([Buffer.from(JSON.stringify(o))]), out: { write: (x) => { line += x; } }, env: { COLUMNS: '120', CENTAUR_LANG: lang }, now: clock });
       got.text[`${lang} status line, ${name}`] = line;
@@ -64,11 +65,13 @@ async function said() {
   return JSON.parse(JSON.stringify(got).split(JSON.stringify(root).slice(1, -1)).join('<root>').split(JSON.stringify(home).slice(1, -1)).join('<home>'));
 }
 
-test('one account: the glance file, `centaur glance`, the status line and the band are what 0.6.0 made', async () => {
+test('one account: the glance file but for its folders, `centaur glance`, the status line and the band are what 0.6.0 made', async () => {
   const got = await said();
   if (process.env.CENTAUR_GOLDEN === 'write') { fs.writeFileSync(GOLDEN, `${JSON.stringify(got, null, 1)}\n`); return; }
   const want = JSON.parse(fs.readFileSync(GOLDEN, 'utf8'));
-  assert.deepEqual(got.glance, want.glance, 'glance.json');
+  const { folders, ...glance } = got.glance;
+  assert.deepEqual(folders, ['<root>']);
+  assert.deepEqual(glance, want.glance, 'glance.json');
   for (const k of Object.keys(want.text)) assert.deepEqual(got.text[k], want.text[k], k);
 });
 

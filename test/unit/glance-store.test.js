@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpDir, T0 } from '../helpers.js';
-import { writeGlance, readGlance, removeGlance, glancePath, GLANCE_SCHEMA, ACCOUNTS_MAX } from '../../src/store/glance.js';
+import { writeGlance, readGlance, removeGlance, glancePath, GLANCE_SCHEMA, ACCOUNTS_MAX, FOLDERS_MAX } from '../../src/store/glance.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const alive = () => true;
@@ -119,6 +119,17 @@ test('the glance is for display only: no hook, gate, desk, server or core module
     }
   }
   assert.deepEqual(readers, []);
+});
+
+test('the folders of a glance: read back as written, the first 64, and what is no path a reader can compare is left out; a glance that names none has none', () => {
+  const home = tmpDir();
+  const read = (folders) => { writeGlance(home, { ...fileAt(T0, [session('s1')]), folders }, { now: T0 }); return readGlance(home, { now: T0, isAlive: alive }).file; };
+  assert.deepEqual(read(['/home/dj/.claude', 'C:\\Users\\dj\\.claude-work']).folders, ['/home/dj/.claude', 'C:\\Users\\dj\\.claude-work']);
+  assert.equal(FOLDERS_MAX, 64);
+  assert.equal(read(Array.from({ length: 70 }, (_, i) => `/r${i}`)).folders.length, 64);
+  assert.deepEqual(read([null, 7, '', {}, `/${'x'.repeat(4096)}`, '/a']).folders, ['/a']);
+  assert.deepEqual(read([null]).folders, [], 'folders that name nothing are no older tower\'s glance');
+  for (const none of [undefined, {}, 'x', null]) assert.ok(!('folders' in read(none)), JSON.stringify(none));
 });
 
 test('the accounts of a glance: read back as written, at most 16, and an item no reader can draw is left out', () => {
