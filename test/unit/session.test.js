@@ -229,6 +229,14 @@ test('a Bash call Claude Code moved to the background itself is a background run
   assert.deepEqual([s.commands[0].background, s.commands[0].ok, s.shells[0].outputPath], [true, null, null], 'its launch is not a passing test');
 });
 
+test('a background check with a soft end follows the exit code its notice names; a notice that names none leaves the result hidden', () => {
+  const ran = (end) => { const f = fake().prompt('go').background('npm test && git diff --stat', { desc: 'test', taskId: 'b1soft001' }).end('돌리는 중'); const s = load(end ? end(f) : f); const c = s.commands[0]; return [c.ok, c.exit, c.masked]; };
+  assert.deepEqual(ran(null), [null, null, false], 'its launch says nothing of how it went');
+  assert.deepEqual(ran((f) => f.shellDone('b1soft001', { exit: 0 })), [true, 0, false]);
+  assert.deepEqual(ran((f) => f.shellDone('b1soft001', { exit: 1 })), [false, 1, false]);
+  assert.deepEqual(ran((f) => f.notify('b1soft001', { summary: 'Background command "test" completed' })), [true, 0, true]);
+});
+
 test('a monitor is kept with what it watches; a TaskStop closes it; a restart is remembered by its line', () => {
   const f = fake().prompt('go').monitor('빌드 로그', { taskId: 'bmon00002' }).monitorEvent('bmon00002', 'built', { desc: '빌드 로그' }).stopTask('bmon00002', 'local_bash', 'tail -f log');
   f.restart([{ desc: 'nightly', taskId: 'w0001aaaa' }]).end('ok');

@@ -21,6 +21,7 @@ The tower counts the tests, type checks, linters and builds it sees run, and rea
 
 - `npm test` — the tower can see whether it passed.
 - `npm test | tail -20`, `npm test || true`, `npm test; echo done` — the exit status belongs to whatever follows the check. The tower shows "Result hidden", because that is what it is.
+- `npm test && git diff`, `npm test && grep …` — a line that ends in `grep`, `find`, `diff`, `test` or `git diff` hides a failed check too: end the line with the check, or run it on its own.
 - If you need less output, use the tool's own quiet flag, or start the same command with `set -o pipefail;` (`set -o pipefail; npm test | tail -20`).
 
 Run checks in the foreground: one sent to the background with `run_in_background` is not counted. Run the check again after your last change. A pass followed by further edits, shell edits such as `sed -i` included, is shown as "Unchecked edits".

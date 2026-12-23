@@ -347,7 +347,7 @@ const sameRun = (a, b) => !!a && !!b && a.line === b.line && a.ts === b.ts && a.
 
 /**
  * The run the state rests on, as the tower names it (the evidence's `restsOn`, by src/core/evidence.js restingRun): the
- * run the attention signal names and, for an unclear state, the one "파이프 없이 다시 검사" asks for; never a run made in
+ * run the attention signal names and, for an unclear state, the one "검사만 따로 다시 돌리기" asks for; never a run made in
  * another tree. Which is not always the most recent check: lint may be what fails while a build ran after it. A state
  * that rests on no run (nothing changed, no check) shows the most recent deciding run, as the last check.
  * @returns {{run:object, label:string, counted:boolean}|null}

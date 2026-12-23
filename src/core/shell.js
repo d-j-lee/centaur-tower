@@ -2444,6 +2444,12 @@ function reported(seg) {
   });
 }
 
+// Commands whose exit status 1 may mean "nothing found" or "different". Claude Code records no error for a line that exits 1 and
+// ends in one of them, or in `git diff` or `git grep` — whichever command of the line the 1 came from (GROUND-TRUTH §2).
+const SOFT_ENDS = set('grep egrep fgrep rg find diff test [');
+const SOFT_GIT = set('diff grep');
+const endsSoftly = ({ argv }) => SOFT_ENDS.has(argv[0]) || (argv[0] === 'git' && SOFT_GIT.has(subcommand(argv).sub));
+
 // PowerShell's numeric literals (about_Numeric_Literals): decimal, 0x or 0b digits; a fraction and an exponent; a type suffix
 // (y uy s us l ul u n d); a multiplier (kb mb gb tb pb); any case.
 const PS_NUMBER = /^[+-]?(?:0x([0-9a-f]+)|0b([01]+)|(\d+(?:\.\d*)?|\.\d+)(e[+-]?\d+)?)(?:[lsynd]|u[lsy]?)?(kb|mb|gb|tb|pb)?$/i;
@@ -3852,10 +3858,13 @@ function scriptSends(seg, hops) {
 /**
  * @param {string} command @param {string} [cwd] session working directory, used to ignore scratch writes
  * @param {{shell?:'posix'|'powershell'}} [opts] passed to splitCommand
- * @returns {{category:string, masked:boolean, mutating:boolean, elsewhere:boolean, segments:object[], line:number|null,
+ * @returns {{category:string, masked:boolean, softEnd?:true, mutating:boolean, elsewhere:boolean, segments:object[], line:number|null,
  *   outbound:({kind:'push', remote:string|null, branch:string|null, force:boolean}|{kind:'pr_create', repo?:string}|{kind:'pr_merge', number:number|null, repo?:string, auto?:true})[]}}
  *   masked: a check ran but its exit status is not the command's exit status (pipe, `|| true`, `;`, `&`, a branch, setsid without -w),
  *   or its own exit status does not say how it went (Invoke-Pester without -CI or -EnableExit: reported()) ·
+ *   softEnd: the check's exit status is the line's (not masked), but the line's last command is one after which Claude Code
+ *   does not record exit status 1 as an error (endsSoftly): that no error is recorded does not say the check passed, a
+ *   recorded error does say it failed. Which it was only the result tells (session.js); the key is there only when true ·
  *   elsewhere: the commands of the line's category all run in a directory the line itself puts outside cwd — by a
  *   `cd`, by env -C or sudo -D, or by the tool's own option (`make -C ../other test`); false when one runs inside, or
  *   nobody can tell (`make -C ../other test && npm test`: npm's status is the line's, and it ran here) ·
@@ -3906,6 +3915,7 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
     if (RANK.indexOf(c) < RANK.indexOf(category)) { category = c; at = i; last = i; } else if (c === category) last = i;
   });
   let masked = false;
+  let softEnd = false;
   let after = Infinity;            // a change made by the command at this index of segments, or a later one, stands after the check
   let checked = -1;                // the last check itself, before what it is piped into
   if (VERIFYING.has(category)) {
@@ -3915,6 +3925,7 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
     masked = every.slice(from, -1).some((s) => (s.sep === '|' ? !pipefail : s.sep !== '&&')) || every.at(-1).sep === '&' || notes.detached.has(top[at]) || (!ps && trapped(segments, top[at], functions))
       || top.some((s, i) => kinds[i] === category && !reported(s))                // a check of the line's kind whose failure its exit status does not carry
       || notes.diverges;
+    softEnd = !masked && endsSoftly(every.at(-1));
     checked = last;
     while (top[last].sep === '|' && last + 1 < top.length) last += 1;      // what the check is piped into runs beside it
     after = segments.indexOf(top[last]) + 1;
@@ -4003,7 +4014,7 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
     const around = closed ? notes.ends.get(seg) : undefined;                // … and so is a subshell: what stands behind it ends the chain
     if (around) ended(around);
   }
-  const result = { category, masked, mutating, elsewhere, segments, line: checked >= 0 ? lineOf(top[checked]) : null, outbound: outbound(segments, functions, ps) };
+  const result = { category, masked, ...(softEnd ? { softEnd } : {}), mutating, elsewhere, segments, line: checked >= 0 ? lineOf(top[checked]) : null, outbound: outbound(segments, functions, ps) };
   if (late) AFTER.add(result);
   if (checked >= 0) CHECKED.set(result, top[checked]);
   return result;

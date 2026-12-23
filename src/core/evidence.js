@@ -131,7 +131,7 @@ export function namedRun(ev, outcome, kinds = null) {
 
 /**
  * The run a state rests on (evidenceFor's `restsOn`): the one the deck's gauge names beside the state — the run the
- * attention signal names (failing, unclear) and "파이프 없이 다시 검사" asks for (unclear). Which is not always the most
+ * attention signal names (failing, unclear) and "검사만 따로 다시 돌리기" asks for (unclear). Which is not always the most
  * recent check: lint may be what fails while a build ran after it. failing: the latest run of a kind that fails ·
  * verified: the latest run of a kind that passed after the last change · stale: the latest run of a kind whose latest run
  * passed, before the changes · unclear: the latest run of a kind whose result is hidden. Never a run made in another
@@ -162,7 +162,8 @@ export function restingRun(ev) {
  *   tree: it is listed in `runs` and decides nothing — not the state, not `checks`, not `last`.
  *   na: nothing changed · none: changes but no check observed · failing: some category's latest run failed ·
  *   verified: at least one category passed after the last change and none is failing ·
- *   unclear: none passed after the last change, but one ran after it with its exit status masked (pipe, `|| true`, `;`) ·
+ *   unclear: none passed after the last change, but one ran after it whose result is hidden (`masked`: a pipe, `|| true`, `;`, or no
+ *   error recorded for a line that ends in a command such as grep or git diff, analyzeCommand's softEnd) ·
  *   stale: checks ran only before the last change.
  *   last: the most recent run that decides · editsAfter: changes after it · runs: every run, oldest first (line is null for a subagent's;
  *   checkLine: the line of its command the check was typed on, as the command reader placed it — null when none was recorded) ·
@@ -199,7 +200,7 @@ export function evidenceFor(session, extra = null) {
   const ev = { state, last, editsAfter, runs, checks, passed };
   // Every state names the run it rests on, by the rule the attention signal names a run with: every reader (the lite
   // detail, the deck's gauge, a snapshot that carries this whole) gets the one run. An unclear state's is also the run
-  // "파이프 없이 다시 검사" asks for again.
+  // "검사만 따로 다시 돌리기" asks for again.
   ev.restsOn = restingRun(ev);
   ev.unclearRun = state === 'unclear' ? ev.restsOn : null;
   return ev;

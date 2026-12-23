@@ -139,6 +139,33 @@ test('a subagent\'s check denied before it ran leaves the session\'s state to th
   assert.deepEqual(fs.map((f) => rows[f.id]), ['failing', 'failing', 'verified', 'verified']);
 });
 
+test('a check whose line ends in a command whose exit 1 is not recorded as an error is no pass when no error is recorded; a recorded error is a failure', () => {
+  const ENDS = ['grep x y', 'egrep x y', 'fgrep x y', 'rg x', 'find . -name x', 'diff a b', 'test -f out', '[ -f out ]', 'git diff --stat', 'git grep x'];
+  const after = (cmd, res) => { const s = load(bash(edit(fake().prompt('go')), cmd, res)); return { ev: evidenceFor(s), c: s.commands.at(-1) }; };
+  for (const cmd of ENDS.flatMap((end) => [`npm test && ${end}`, `set -o pipefail; npm test 2>&1 | ${end}`])) {
+    const quiet = after(cmd, { text: '1 failing' });
+    assert.deepEqual([quiet.ev.state, quiet.ev.checks, quiet.c.ok, quiet.c.masked, quiet.ev.unclearRun?.cmd], ['unclear', { test: 'masked' }, true, true, cmd], cmd);
+    const failed = after(cmd, { error: 'Exit code 2\n1 failing' });
+    assert.deepEqual([failed.ev.state, failed.ev.checks, failed.c.exit, failed.c.masked], ['failing', { test: 'fail' }, 2, false], cmd);
+  }
+  for (const cmd of ['npm test && echo done', 'npm test && npm run build', 'npm test && git diff && ls']) assert.equal(after(cmd, { text: 'ok' }).ev.state, 'verified', cmd);
+  // A call with no result yet says nothing of itself; one denied is denied, not hidden.
+  const open = load(edit(fake().prompt('go')).pending('Bash', { command: 'npm test && git diff' })).commands[0];
+  assert.deepEqual([open.ok, open.masked], [null, false]);
+  assert.deepEqual([after('npm test && git diff', DENIALS.user).c.denied, after('npm test && git diff', DENIALS.user).c.masked], [true, false]);
+});
+
+test('a subagent\'s check with such an end does not verify the session either', async () => {
+  const f = edit(fake().prompt('fix it')).agent({ type: 'general-purpose', description: 'run tests', build: (a) => bash(a, 'npm test && git diff --stat', { text: '1 failing' }).end('done') }).end('Done.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const now = () => T0 + 10 * 60_000;
+  const state = new State(tmpDir('centaur-home-'), now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: now }), now, isAlive: () => true });
+  await index.scan();
+  assert.equal(index.overview().sessions[0].evidence, 'unclear');
+});
+
 test('a check cut off before its end is no pass, though its result is not marked an error: the state stays what the checks that ran to the end made it', async () => {
   const cut = { text: '12 passing so far', interrupted: true };
   const alone = evidenceFor(load(bash(edit(fake().prompt('go')), 'npm test', cut)));

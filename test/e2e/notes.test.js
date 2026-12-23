@@ -3,7 +3,7 @@
 // turn-end item reads delivered once the hook claimed it and its marker is in the transcript, a held one can be
 // released, and what a restarted tower read from disk waits as a draft until the human queues it again. The pool is on
 // the briefing and goes to a session; a snippet goes into the composer in one click; the evidence chip offers a check
-// without a pipe. Nothing is sent without a click. Words that may reorder on screen — the human's items, an assistant's
+// on its own. Nothing is sent without a click. Words that may reorder on screen — the human's items, an assistant's
 // draft, what the session wrote in its story — are drawn with their marks wherever they show. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -295,7 +295,7 @@ test('after a restart, what waited comes back as drafts read from disk, and only
   assert.deepEqual(seen.problems, []);
 });
 
-test('the pool is on the briefing: a draft goes to a session; a snippet stays and goes into a composer in one click; the evidence chip offers a check without a pipe', async (t) => {
+test('the pool is on the briefing: a draft goes to a session; a snippet stays and goes into a composer in one click; the evidence chip offers a check on its own', async (t) => {
   const a = working(6, '/work/pool-a');
   const b = new FakeSession({ id: ID(7), cwd: '/work/pool-b', start: Date.now() - 5 * MIN, branch: 'masked' })
     .prompt('테스트 고쳐줘').tool('Bash', { command: 'npx eslint . | tee lint.log' }, { stdout: '' })   // masked too, but before the change

@@ -342,6 +342,13 @@ function orphanPending(s) {
 /** The command a background shell was started by: its outcome is the notice's, once that arrives. */
 const SHELL_COMMAND = new WeakMap();
 
+/**
+ * The commands whose line is a check that ends in a command after which Claude Code does not record exit status 1 as an
+ * error (analyzeCommand's softEnd). One that ends with no error recorded, and no exit code named, has not said how its
+ * check went: it is `masked` from then on, with `ok` still true.
+ */
+const SOFT_END = new WeakSet();
+
 function startShell(s, c, bg) {
   // Gone to the background: the launch's result proves nothing about the command (evidence.js counts no background run).
   c.background = true; c.ok = null; c.exit = null; c.ms = null;
@@ -367,7 +374,7 @@ function endJob(job, status, exit, t, by) {
   const c = SHELL_COMMAND.get(job);
   if (!c) return;
   c.ms = typeof t === 'number' && typeof c.ts === 'number' ? Math.max(0, t - c.ts) : null;
-  if (status === 'completed') { c.exit = exit ?? 0; c.ok = c.exit === 0; }
+  if (status === 'completed') { c.exit = exit ?? 0; c.ok = c.exit === 0; if (exit === null && SOFT_END.has(c)) c.masked = true; }
   else if (status === 'failed') { c.exit = exit ?? 1; c.ok = false; }
 }
 
@@ -447,6 +454,7 @@ function onToolUse(s, rec, block) {
     const c = { id: block.id, line: rec.line, ts: ev.t, cmd: clip(asText(view.command), COMMAND_KEEP), cut: asText(view.command).length > COMMAND_KEEP, desc: clip(asText(view.description), 200), category: a.category, check: clip(asText(shown(s, checkOf(a))), COMMAND_KEEP) || null, masked: a.masked, mutating: a.mutating, elsewhere: a.elsewhere === true, checkLine: Number.isInteger(a.line) ? a.line : null, outbound: Array.isArray(a.outbound) && a.outbound.length ? a.outbound : NONE_SENT, ok: null, denied: false, exit: null, ms: null, interrupted: false, background: input.run_in_background === true };
     s.commands.push(c);
     s.commandById.set(block.id, c);
+    if (a.softEnd) SOFT_END.add(c);
     if (a.mutating && changedAfter(a)) markLateChange(s, ev, c);
     else if (a.mutating) markChange(s, ev);
   }
@@ -484,6 +492,7 @@ function onToolResult(s, rec, result) {
     // A check that failed is what the human decides on next: its head, its tail and the lines that name failures.
     if (result.error && VERIFYING.has(c.category)) ev.head = checkOutput(asText(text));
     if (st.bgTask && !result.error) startShell(s, c, st.bgTask);
+    else if (!result.error && SOFT_END.has(c)) c.masked = true;
   }
   const watched = s.watching.get(result.id);
   if (watched !== undefined) {

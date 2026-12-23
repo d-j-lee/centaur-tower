@@ -49,6 +49,39 @@ test('the exit status is masked when something after the check decides it', () =
   assert.equal(masked('ls -la | head'), false, 'masking only matters for checks');
 });
 
+// Claude Code 2.1.357, measured one by one with `false && <command>`: exit status 1 of a line whose last command is one of
+// these is not recorded as an error — whichever command of the line it came from (GROUND-TRUTH §2).
+const SOFT_ENDS = ['grep x y', 'egrep x y', 'fgrep x y', 'rg x', 'find . -name x', 'diff a b', 'test -f out', '[ -f out ]', 'git diff --stat', 'git grep x'];
+
+test('softEnd: a check, then a last command whose exit status 1 Claude Code does not record as an error', () => {
+  const read = (cmd, opts) => { const a = analyzeCommand(cmd, '/work/app', opts); return ['softEnd' in a ? a.softEnd : null, a.masked]; };
+  const SOFT = [true, false];
+  const PLAIN = [null, false];
+  const MASKED = [null, true];
+  for (const end of SOFT_ENDS) {
+    const rows = [
+      [`npm test && ${end}`, SOFT], [`cd api && npm test 2>&1 && npm run lint && ${end}`, SOFT], [`npm test &&\n  ${end}\n`, SOFT],
+      [`set -o pipefail; npm test 2>&1 | ${end}`, SOFT], [`set -euo pipefail\nnpm test | tee out.log && ${end}`, SOFT], [`set -o pipefail; npm test | cat | ${end}`, SOFT],
+      [`(npm test && ${end})`, SOFT], [`npm test && (${end})`, SOFT], [`npm test && { ${end}; }`, SOFT],
+      [`npm test && ${end} > out.txt 2>&1`, SOFT], [`npm test && ${end} 2>/dev/null`, SOFT],
+      // Only the last command of the line counts, and only after a check.
+      [`npm test && ${end} && ls`, PLAIN], [`npm test && ${end} && npm run build`, PLAIN], [`set -o pipefail; npm test | ${end} | head -5`, PLAIN],
+      [`${end} && npm test`, PLAIN], [`ls && ${end}`, PLAIN], [end, PLAIN],
+      // A line that masks its check already says so with masked alone.
+      [`npm test | ${end}`, MASKED], [`npm test; ${end}`, MASKED], [`npm test || ${end}`, MASKED], [`npm test && ${end} || true`, MASKED], [`npm test && ${end} &`, MASKED],
+    ];
+    for (const [cmd, want] of rows) assert.deepEqual(read(cmd), want, cmd);
+    assert.deepEqual(read(`npm test && ${end}`, { shell: 'powershell' }), SOFT, `PowerShell (not measured, read the cautious way): ${end}`);
+  }
+  // The command is read as the splitter reads it: its quotes, its path, what stands before it and git's own options.
+  for (const cmd of ['npm test && "grep" x y', 'npm test && /usr/bin/grep x y', 'npm test && LC_ALL=C grep x y', 'npm test && ! grep x y', 'npm test && git -C sub diff', 'npm test && git --no-pager diff --stat', 'npm test && git -c color.ui=false grep x',
+    'npm test && git diff # look', 'npm test && grep "$(cat p)" y', 'timeout 60 npm test && git diff --stat', 'npx tsc --noEmit && git diff', 'npm run build && test -f dist/app.js']) assert.deepEqual(read(cmd), SOFT, cmd);
+  // Measured as recorded (ls, cmp, [[, git rev-parse), or no such command at all.
+  for (const cmd of ['npm test && ls out', 'npm test && cmp a b', 'npm test && [[ -f out ]]', 'npm test && git rev-parse HEAD', 'npm test && git status', 'npm test && git', 'npm test && git difftool', 'npm test && git diff-tree HEAD', 'npm test && git stash show diff',
+    'npm test && echo "git diff"', 'npm test && echo grep', 'npm test && echo done', 'npm test && npm run build', 'npm test', 'set -o pipefail; npm test | tail -3', 'npm test && sh -c "grep x y"', 'f() { git diff; }; npm test && f']) assert.deepEqual(read(cmd), PLAIN, cmd);
+  assert.deepEqual(read('npm test && Select-String x y', { shell: 'powershell' }), PLAIN);
+});
+
 test('shell commands that change project files are flagged as mutations', () => {
   const mut = (cmd) => analyzeCommand(cmd, '/work/app').mutating;
   for (const cmd of ["sed -i 's/a/b/' src/pay.js", "cat > src/a.js <<'EOF'\nx\nEOF", 'echo x >> README.md', 'mv src/a.js src/b.js', 'git checkout -- src', 'git stash pop', "python3 - <<'EOF'\nopen('a','w')\nEOF", 'npm install left-pad', 'npx prettier --write .']) {
