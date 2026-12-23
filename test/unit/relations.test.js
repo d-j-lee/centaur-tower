@@ -1,4 +1,4 @@
-// The six wrong relations 0.7.0 puts right: one test for each, each of which 0.6.0 fails.
+// The wrong relations 0.7.0 puts right: one test for each, each of which 0.6.0 fails.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -19,19 +19,26 @@ import { touched } from '../../src/store/workspace.js';
 import { useManagedSettingsDir } from '../../src/store/claudeSettings.js';
 import { glanceFileOf, runGlance } from '../../src/cli/glance.js';
 import { runStatusline } from '../../src/cli/statusline.js';
+import { buildSnapshot } from '../../src/snapshot/snapshot.js';
 import { setLang } from '../../web/js/i18n.js';
 import * as words from '../../web/js/words.js';
 
-// The page's modules ask for a browser's globals once they load: stand-ins that do nothing.
+// The page's modules ask for a browser's globals once they load: stand-ins that do nothing, but that a template keeps
+// what it was given, so that the words of a drawn component can be read (textOf).
 const noop = () => {};
 globalThis.window ??= {
-  preact: { h: noop, render: noop }, htm: { bind: () => noop },
-  preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop },
+  preact: { h: noop, render: noop }, htm: { bind: () => (strings, ...values) => ({ strings: [...strings], values }) },
+  preactHooks: { useState: (init) => [typeof init === 'function' ? init() : init, noop], useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop },
 };
 globalThis.window.addEventListener ??= noop;
 globalThis.localStorage ??= { getItem: () => null, setItem: () => {} };
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop };
+const textOf = (node) => {
+  if (Array.isArray(node)) return node.map(textOf).join('');
+  if (Array.isArray(node?.strings)) return node.strings.map((s, i) => s + textOf(node.values[i])).join('');
+  return typeof node === 'string' || typeof node === 'number' ? String(node) : '';
+};
 
 test.before(() => useManagedSettingsDir(tmpDir('centaur-managed-')));
 test.after(() => useManagedSettingsDir(null));
@@ -149,4 +156,43 @@ test('a delivered directive says what followed', async () => {
   await index.scan();
   const rows = liteOf(await index.detail(f.id)).decisions.filter((d) => d.kind === 'directive');
   assert.deepEqual(rows.map((d) => ledgerOutcome(d)), ['전달됨 · 그 뒤 파일 2개 변경 · 테스트 통과']);
+});
+
+test('a turn matched by a time is said to be inferred', async () => {
+  const { Ledger } = await import('../../web/js/flow.js');
+  setLang('ko');
+  const command = 'git push origin main';
+  const sub = {};
+  const f = fake().prompt('재시도를 넣어줘').tool('Read', { file_path: '/work/shop-api/src/a.js' }, { text: 'a' }).end('넣었습니다.').tick(60_000)
+    .prompt('올려줘').tool('Bash', { command }, { text: 'ok', ms: 5000 });
+  const own = f.openedLast;
+  f.agent({ type: 'general-purpose', description: '문서 올리기', build: (a) => { a.tool('Bash', { command }, { text: 'ok' }); sub.id = a.openedLast; sub.at = a.clock; a.end('올렸습니다.'); } }).end('올렸습니다.');
+  const clock = { now: T0 };
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const state = new State(tmpDir('centaur-home-'), () => clock.now);
+  const desk = new Desk({ state, clock: () => clock.now });
+  const index = new Index({ roots: [root], state, desk, now: () => clock.now, isAlive: () => true });
+  await index.scan();
+  const [row] = (await index.detail(f.id)).agents;
+  const allow = (at, request) => {
+    clock.now = at;
+    const a = desk.requestApproval({ sessionId: f.id, tool: 'Bash', command, rule: 'force-push', ...request });
+    clock.now += 1000;
+    desk.decideApproval(a.id, 'allow', '');
+  };
+  // The desk's clock runs a minute behind the session's: by the time, its own call was asked about in the first turn.
+  allow(T0 + 5000, { toolUseId: own });
+  allow(sub.at - 200, { toolUseId: sub.id, agentId: row.agentId });
+  clock.now = T0 + 30 * 60_000;
+  const detail = await index.detail(f.id);
+  assert.deepEqual(detail.approvalsDecided.map((a) => ('agentId' in a ? a.agentId : 'its own')), ['its own', row.agentId]);
+  const live = liteOf(detail).decisions;
+  const known = (list, kind) => list.filter((d) => d.kind === kind).map((d) => [d.ref, d.refBy ?? 'line']);
+  assert.deepEqual([known(live, 'approval'), known(live, 'push')], [[[2, 'line'], [2, 'time']], [[2, 'line'], [2, 'time']]]);
+  // The page and a snapshot draw the one ledger: two of its four rows say that their turn is inferred.
+  const frozen = (await buildSnapshot(index, { redact: true })).sessions[f.id].flow.decisions;
+  const drawn = (decisions) => textOf(Ledger({ d: { decisions: decisions.filter((d) => d.kind !== 'prompt') }, rows: [], onPick: noop }));
+  assert.equal(drawn(frozen), drawn(live));
+  assert.deepEqual(drawn(live).match(/턴 2로[^<]*/g).sort(), ['턴 2로', '턴 2로', '턴 2로 (추정)', '턴 2로 (추정)']);
 });

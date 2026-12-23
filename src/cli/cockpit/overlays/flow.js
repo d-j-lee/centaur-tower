@@ -144,7 +144,7 @@ export function createFlow(ctx) {
       const said = ledgerWords(x, outcomeWords, v.headless === true);
       // A reason with nothing before it brings its own dash.
       const beside = x.came || x.after || !said ? '' : said.startsWith(' ') ? said : ` · ${said}`;
-      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''], ['dim', beside], ['dim', Number.isFinite(x.ref) ? ` · T${x.ref}` : '']] });
+      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''], ['dim', beside], ['dim', Number.isFinite(x.ref) ? ` · T${x.ref}${x.refBy ? ` ${t('wd.inferred')}` : ''}` : '']] });
       if (!x.came && !x.after) continue;
       const style = ranAnyway(x) ? 'red' : 'dim';
       for (const line of wrap(said, Math.max(8, cols - 7), { even: true })) body.push({ pieces: [['', '      '], [style, line]] });

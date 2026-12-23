@@ -308,6 +308,34 @@ test('in a window 390 wide, the mark of a file a subagent changed wraps in its t
   }
 });
 
+test('in a window 390 wide, the ledger\'s button to an inferred turn wraps before its mark: the row keeps its words and nothing scrolls sideways', async (t) => {
+  const app = await start(t);
+  // The same request twice: in a turn known by its call, and in one matched by its time (refBy).
+  const asked = { ts: Date.now(), kind: 'approval', line: null, text: 'git push --force-with-lease origin feature/a-long-name', outcome: 'withdrawn', ref: 12, reason: null, rule: 'force-push' };
+  const decisions = [{ ...asked, id: 'known' }, { ...asked, id: 'inferred', refBy: 'time' }];
+  const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, decisions } : null);
+  for (const [locale, buttons] of [['ko-KR', ['턴 12로 (추정)', '턴 12로']], ['en-US', ['to turn 12 (inferred)', 'to turn 12']]]) {
+    const { page, seen } = await open(t, app, { width: 390, height: 800, locale, edit });
+    await deck(page, DEMO(6));
+    await page.keyboard.press('Shift+D');
+    await page.locator('.flow-ledger li[data-kind="approval"]').first().waitFor();
+    // Newest first: of two at one time, the later in the list.
+    const got = await page.evaluate(() => ({
+      rows: [...document.querySelectorAll('.flow-ledger li[data-kind="approval"]')].map((li) => {
+        const button = li.querySelector('button');
+        return { button: button.textContent, words: li.querySelector('.text').getBoundingClientRect().width, past: [li, button].map((el) => el.scrollWidth - el.clientWidth) };
+      }),
+      sideways: ['.deck-pane', '.layout'].map((sel) => { const el = document.querySelector(sel); return el.scrollWidth - el.clientWidth; }),
+    }));
+    assert.deepEqual(got.rows.map((r) => r.button), buttons);
+    assert.deepEqual(got.rows.map((r) => r.past), [[0, 0], [0, 0]], `${locale}: a row or its button runs past its box`);
+    assert.deepEqual(got.sideways, [0, 0], locale);
+    const [inferred, known] = got.rows.map((r) => r.words);
+    assert.ok(known > 0 && inferred >= known / 2, `${locale}: the words are ${inferred} px wide beside the mark, ${known} px without it`);
+    assert.deepEqual(seen.problems, []);
+  }
+});
+
 test('the words for files only shell commands changed push the first turn no lower than a number in their place would (D80)', async (t) => {
   const app = await start(t);
   const wrong = [];

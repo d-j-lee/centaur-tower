@@ -151,13 +151,14 @@ function Cell({ cell, piece, onMore, onWide }) {
 /**
  * One Edit, MultiEdit, Write or NotebookEdit call of the session on the file: when, by whom, and the lines it changed.
  * `before`, `tooLarge`, `tooMuch`: from rebuild(). `shellsBefore`: commands that change project files ran since the call
- * before. `plan`: what drawPlan() draws of it — folded, it is one line with its number of edits and a button.
+ * before. `plan`: what drawPlan() draws of it — folded, it is one line with its number of edits and a button. The turn of
+ * a subagent's call is inferred from its time (`turnBy`), and says so.
  */
-function Call({ c, before, tooLarge, tooMuch, plan, onOpen, onMore, onWide }) {
+export function Call({ c, before, tooLarge, tooMuch, plan, onOpen, onMore, onWide }) {
   const masked = n(c.masked?.values) + n(c.masked?.patterns);
   const kib = (b) => Math.max(1, Math.round(n(b) / 1024));
   const head = html`<b>${c.tool}</b>
-      ${Number.isInteger(c.turn) && html` <span>${t('wsv.call.turn', { n: c.turn })}</span>`}
+      ${Number.isInteger(c.turn) && html` <span>${t(c.turnBy ? 'wsv.call.turn.inferred' : 'wsv.call.turn', { n: c.turn })}</span>`}
       ${c.agentId && html` <span class="muted" translate=${false}>${t('wsv.call.agent')} ${marked(c.agent || c.agentId)}</span>`}
       ${Number.isFinite(c.ts) && html` <span class="muted" title=${clock(c.ts, true)}>${clock(c.ts)}</span>`}
       ${c.failed && html` <span class="flag is-alarm">${t('wsv.call.failed')}</span>`}

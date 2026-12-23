@@ -170,9 +170,21 @@ export function ledgerOutcome(x, headless = false) {
   return outboundWords(x);
 }
 /**
+ * The decisions that stand in a turn, for its in-turn row: those whose turn it is and, of those with no turn of their own
+ * (a directive not yet read, one pasted by hand), those of its time — said to be inferred, as any turn matched by a time
+ * is (`refBy`, src/core/flow.js decisionsOf). Its prompt is its head, not a decision in it.
+ * @param {object[]} decisions the lite detail's · @param {{n:number, start:number, end?:number}|null} row the turn's
+ * @returns {object[]}
+ */
+export function decisionsIn(decisions, row) {
+  if (!row || !Array.isArray(decisions)) return [];
+  const own = decisions.filter((x) => x.kind !== 'prompt' && (x.ref === row.n || (x.ref == null && x.ts >= row.start && x.ts <= (row.end ?? row.start))));
+  return own.map((x) => (x.ref == null ? { ...x, refBy: 'time' } : x));
+}
+/**
  * The words of a turn's in-turn decisions row: each decision's kind and, when it has any, what it came to in the ledger's
- * words (ledgerOutcome), joined by " · ". In a headless session an approval given back says it was denied, as the
- * ledger does (D84). What followed a directive (`after`) is left to the ledger: the turn's own files and checks stand
+ * words (ledgerOutcome), then that its turn is inferred where it is (`refBy`), joined by " · ". In a headless session an
+ * approval given back says it was denied, as the ledger does (D84). What followed a directive (`after`) is left to the ledger: the turn's own files and checks stand
  * beside this row.
  * @param {object[]} decisions the turn's decisions · @param {boolean} [headless] the session is headless
  * @returns {string}
@@ -180,7 +192,7 @@ export function ledgerOutcome(x, headless = false) {
 export function inTurnDecisions(decisions, headless = false) {
   return decisions.map((x) => {
     const outcome = ledgerOutcome(x.after ? { ...x, after: null } : x, headless);
-    return `${kindWord(x)}${outcome ? ` · ${outcome}` : ''}`;
+    return `${kindWord(x)}${outcome ? ` · ${outcome}` : ''}${x.refBy ? ` ${t('flow.inTurn.inferred')}` : ''}`;
   }).join(' · ');
 }
 /**
@@ -232,8 +244,9 @@ export function foldCompactions(entries) {
  * The decisions ledger: the human's prompts (from the index rows) and every other decision the lite detail carries. An
  * approval's command is drawn as it runs (legible()); every other entry is words — a prompt, an item queued at the desk
  * (an assistant's draft among them), a plan — drawn with the marks of its hidden characters in its own direction (marked()).
+ * The button to an entry's turn says that the turn is inferred where it is (`refBy`).
  */
-function Ledger({ d, rows, onPick }) {
+export function Ledger({ d, rows, onPick }) {
   // Newest first unless the human asks for the old order: a long session's latest decisions are on its first screen.
   const [newest, setNewest] = useState(() => store(NEWEST_KEY) !== '0');
   const flip = () => { store(NEWEST_KEY, newest ? '0' : '1'); setNewest(!newest); };
@@ -248,7 +261,7 @@ function Ledger({ d, rows, onPick }) {
       <span class="flag">${kindWord(x)}</span>
       <span class="text"><span class=${cx(x.kind === 'approval' && 'mono')} translate=${false}>${x.kind === 'approval' ? legible(x.text ?? '') : marked(x.text ?? '')}</span>
         ${said && html`<span class=${cx('ledger-out', ranAnyway(x) && 'ev-failing')} title=${ledgerTip(x)}>${marked(said)}</span>`}</span>
-      ${x.ref && onPick ? html`<button class="linkish" onClick=${() => onPick(x.ref)}>${t('flow.goto', { n: x.ref })}</button>` : html`<span></span>`}
+      ${x.ref && onPick ? html`<button class="linkish" onClick=${() => onPick(x.ref)}>${t(x.refBy ? 'flow.goto.inferred' : 'flow.goto', { n: x.ref })}</button>` : html`<span></span>`}
     </li>`;
   })}</ol>`;
 }
@@ -449,7 +462,7 @@ export function FlowTab({ d, lookedAt, onRaw, keys, reportWhole = null, goTo = n
     const b = target.getBoundingClientRect();
     box.scrollTop += (b.top - a.top) - (box.clientHeight - b.height) / 2;
   }, [d.id]);
-  const inTurn = row ? (Array.isArray(d.decisions) ? d.decisions : []).filter((x) => x.kind !== 'prompt' && (x.ref === row.n || (x.ref == null && x.ts >= row.start && x.ts <= (row.end ?? row.start)))) : [];
+  const inTurn = decisionsIn(d.decisions, row);
   const fresh = rows.filter(isNew).length;
 
   return html`<div class="flow" data-flow=${d.id}>

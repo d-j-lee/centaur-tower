@@ -53,6 +53,7 @@ test('fileEdits returns every Edit and Write of the file in order, each with its
   const got = await index.fileEdits(f.id, spec, ENV());
   assert.equal(got.path, path.normalize(spec), 'the file as canonicalPath spells it: on Windows, its own separators');
   assert.deepEqual(got.calls.map(brief), [['Write', 1, false, 'main'], ['Edit', 2, false, 'main'], ['Edit', 2, true, 'main'], ['MultiEdit', 3, false, 'main'], ['Edit', 3, false, 'agent']]);
+  assert.deepEqual(got.calls.map((c) => ('turnBy' in c ? c.turnBy : 'line')), ['line', 'line', 'line', 'line', 'time'], 'the subagent\'s call is in the turn that ran at its time, and says so');
   assert.deepEqual([got.total, got.earlier], [5, 0]);
   const [write, edit, failed, multi, sub] = got.calls;
   assert.deepEqual([write.content, write.edits], ['# Spec\n\none\n', null]);

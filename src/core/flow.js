@@ -172,6 +172,15 @@ function turnAtTime(turns, ts) {
   for (const t of turns) { if (finite(t.start) && t.start <= ts) found = t.n; else if (finite(t.start)) break; }
   return found;
 }
+/**
+ * The turn a ledger row stands in, as the row's keys: the turn of its line in the session's own record or, with no line
+ * there (null), the turn that was running at its time. That is an inference and the row says so (`refBy: 'time'`), as
+ * does one whose line is that of a call found by its text (`guessed`). No key where the line is known, or no turn is.
+ */
+function placeOf(turns, line, ts, guessed = false) {
+  const ref = line !== null ? turnAtLine(turns, line) : turnAtTime(turns, ts);
+  return ref !== null && (line === null || guessed) ? { ref, refBy: 'time' } : { ref };
+}
 
 // ── a stop (D85) ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -276,7 +285,8 @@ const outboundOf = (c) => (Array.isArray(c?.outbound) ? c.outbound : NONE_SENT);
  * `decisionsOf` finds in the story) and merged (a merge command, or the MCP tool). What a command sent whose call was cut
  * off (runOutcome `cut`) stands in a row that says so (`cut`): such pushes are counted apart from those that were not.
  * The subagents' commands that sent something (`sentByAgents`, the index's) count as the session's own do: their lines are
- * their own transcripts', so they fall in the turn running at their time, and their rows say which subagent (`agentId`).
+ * their own transcripts', so they fall in the turn running at their time (placeOf), and their rows say which subagent
+ * (`agentId`).
  */
 function outwardOf(turns, commands, prs, sentByAgents = []) {
   const out = [];
@@ -284,28 +294,29 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
   const pushes = new Map();
   const all = [...list(commands), ...list(sentByAgents).filter(isObj).map((c) => ({ ...c, line: null, agentId: asText(c.agentId) || null }))];
   for (const c of all) {
-    if (!sent(c)) continue;
+    const outbound = outboundOf(c);
+    if (!outbound.length || !sent(c)) continue;
     const ts = finite(c.ts) ? c.ts : null;
     const line = finite(c.line) ? c.line : null;
-    const ref = line !== null ? turnAtLine(turns, line) : turnAtTime(turns, ts);
+    const place = placeOf(turns, line, ts);
     const by = c.agentId ? { agentId: c.agentId } : {};
-    for (const o of outboundOf(c)) {
+    for (const o of outbound) {
       if (!isObj(o)) continue;
       const cut = runOutcome(c) === 'cut';
       if (o.kind === 'push') {
         const remote = asText(o.remote) || null;
         const branch = asText(o.branch) || null;
-        const key = `${ref}\u0000${remote ?? ''}\u0000${branch ?? ''}\u0000${c.agentId ?? ''}\u0000${cut}`;
+        const key = `${place.ref}\u0000${remote ?? ''}\u0000${branch ?? ''}\u0000${c.agentId ?? ''}\u0000${cut}`;
         const at = pushes.get(key);
         if (at) { at.n += 1; if (o.force === true) at.force = true; continue; }
-        const entry = { ts, kind: 'push', line, text: branch, outcome: null, ref, remote, n: 1, ...by };
+        const entry = { ts, kind: 'push', line, text: branch, outcome: null, ...place, remote, n: 1, ...by };
         if (o.force === true) entry.force = true;
         if (cut) entry.cut = true;
         pushes.set(key, entry);
         out.push(entry);
       } else if (o.kind === 'pr_merge' || (o.kind === 'pr_create' && !linked.length)) {
         const merged = o.kind === 'pr_merge';
-        const entry = { ts, kind: 'pr', line, text: null, outcome: merged ? 'merged' : 'opened', ref, number: merged && Number.isSafeInteger(o.number) ? o.number : null, repo: asText(o.repo) || null, ...by };
+        const entry = { ts, kind: 'pr', line, text: null, outcome: merged ? 'merged' : 'opened', ...place, number: merged && Number.isSafeInteger(o.number) ? o.number : null, repo: asText(o.repo) || null, ...by };
         if (cut) entry.cut = true;
         out.push(entry);
       }
@@ -315,7 +326,7 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
     const ts = linkTime(p);
     const line = finite(p.l) ? p.l : finite(p.line) ? p.line : null;
     const url = typeof p.url === 'string' && HTTPS.test(p.url) ? p.url : null;
-    out.push({ ts, kind: 'pr', line, text: null, outcome: 'opened', ref: line !== null ? turnAtLine(turns, line) : turnAtTime(turns, ts), number: p.number, repo: repoOf(p), url, linked: true });
+    out.push({ ts, kind: 'pr', line, text: null, outcome: 'opened', ...placeOf(turns, line, ts), number: p.number, repo: repoOf(p), url, linked: true });
   }
   return out;
 }
@@ -332,6 +343,10 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
  * ended (`came`, src/core/outcome.js callOutcome), which is never the request's outcome. A row of a directive the record
  * shows read carries what stands in the record after it (`after`, outcome.js afterDirectives): one the desk says was
  * delivered, or no longer holds. One handed to a wake whose marker is not seen, not confirmed or pasted by hand carries none.
+ * Each row has the turn it stands in (`ref`), and says where that turn is an inference (`refBy`, placeOf): a stop, a north
+ * star, a link whose record has no line and what a subagent did are matched by their time. So is an approval, unless its
+ * call was found in the session's own record: then it stands in the turn of that call, known where the request named the
+ * call by its id and the record says how it ended (`came.basis` observed).
  * An answer request (D91) is no row of its own when it was a question or a plan: the transcript's row says what came of
  * it, and where the tower's answer was the one the hook applied (answerOutcome `tower`), that row says so (`via: 'tower'`,
  * by whom, and the request's id) — one decision, one row. A permission check is an approval row of its kind
@@ -343,7 +358,7 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
  *   session's (src/core/session.js) · prs: its pull-request links · sentByAgents: its subagents' commands that sent
  *   something, {ts, ok, denied, interrupted, background, outbound, agentId} · stop: the detail's stop (the desk's last of
  *   the session, with the index's readings)
- * @returns {{ts:number|null, kind:string, line:number|null, text:string|null, outcome:string|null, ref:number|null, reason?:string|null, id?:string, agentId?:string}[]}
+ * @returns {{ts:number|null, kind:string, line:number|null, text:string|null, outcome:string|null, ref:number|null, refBy?:'time', reason?:string|null, id?:string, agentId?:string}[]}
  */
 export function decisionsOf({ intents = [], story = null, directives = [], directivesAfter = [], approvalsDecided = [], northStar = null, commands = [], prs = [], sentByAgents = [], stop = null } = {}) {
   const turns = list(story?.turns);
@@ -410,22 +425,25 @@ export function decisionsOf({ intents = [], story = null, directives = [], direc
     // decision may never have reached Claude Code, and the watch says nothing of it either (D46). Who decided stays.
     const unapplied = isAnswer(a) && answerOutcome(a) === 'decided';
     const outcome = unapplied ? null : a.decision === 'deny' && a.stopped === true ? 'stopped' : a.decision === 'withdrawn' && a.note === 'passed' ? 'passed' : asText(a.decision) || null;
-    const row = { ts, kind: 'approval', line: null, text: clip(a.head ?? a.command ?? (isAnswer(a) ? a.text : undefined), DECISION_TEXT), outcome, ref: turnAtTime(turns, a.requestedAt ?? ts), reason: back ? asText(a.note) || null : null, id: a.id ?? undefined, rule: a.rule ?? null, by: a.decidedBy ?? null };
+    // How the call it was about ended, as the index read it (src/core/outcome.js callOutcome); no key where nothing is said.
+    const came = a.decision && isObj(a.came) ? a.came : null;
+    // The turn of that call, where it is in this session's own record: a subagent's line is of another.
+    const line = came && finite(came.line) && !a.agentId ? came.line : null;
+    const row = { ts, kind: 'approval', line: null, text: clip(a.head ?? a.command ?? (isAnswer(a) ? a.text : undefined), DECISION_TEXT), outcome, ...placeOf(turns, line, a.requestedAt ?? ts, came?.basis !== 'observed'), reason: back ? asText(a.note) || null : null, id: a.id ?? undefined, rule: a.rule ?? null, by: a.decidedBy ?? null };
     // Claude Code's own permission check, answered at the tower (D91): its kind, and whether the hook applied the decision.
     if (isAnswer(a)) Object.assign(row, { apKind: 'permission', ...(answerOutcome(a) === 'tower' ? { via: 'tower' } : {}) });
-    // How the call it was about ended, as the index read it (src/core/outcome.js callOutcome); no key where nothing is said.
-    if (a.decision && isObj(a.came)) row.came = a.came;
+    if (came) row.came = came;
     out.push(row);
   }
   if (isObj(northStar) && northStar.source !== 'first-prompt' && asText(northStar.text)) {
     const ts = finite(northStar.updatedAt) ? northStar.updatedAt : null;
-    out.push({ ts, kind: 'north', line: null, text: clip(northStar.text, DECISION_TEXT), outcome: asText(northStar.source) || null, ref: turnAtTime(turns, ts) });
+    out.push({ ts, kind: 'north', line: null, text: clip(northStar.text, DECISION_TEXT), outcome: asText(northStar.source) || null, ...placeOf(turns, null, ts) });
   }
   const stopped = stopOutcome(stop);
   if (stopped) {
     const at = finite(stop.requestedAt) ? stop.requestedAt : null;
     const open = stop.status === 'armed' || stop.status === 'applied';
-    out.push({ ts: at, kind: 'stop', line: null, text: null, outcome: stopped, ref: turnAtTime(turns, at), via: asText(stop.appliedVia) || null, by: asText(stop.by) || null,
+    out.push({ ts: at, kind: 'stop', line: null, text: null, outcome: stopped, ...placeOf(turns, null, at), via: asText(stop.appliedVia) || null, by: asText(stop.by) || null,
       id: asText(stop.id) || undefined, ...(open && stop.unreached === true ? { unreached: true } : {}) });
   }
   out.push(...outwardOf(turns, commands, prs, sentByAgents));

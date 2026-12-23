@@ -213,6 +213,41 @@ test('decisionsOf: a directive a Stop hook delivered is in the ledger once, in t
   assert.equal(both.filter((d) => d.kind === 'queued' || d.kind === 'directive').length, 1, 'the desk\'s item and the story\'s phase are one entry');
 });
 
+/** Two turns: the second starts at line 40 and a minute after the first, and a directive was read in it. */
+const TWO_TURNS = { turns: [
+  { n: 1, line: 0, start: T0, human: true, prompt: '첫 번째 요청', phases: [] },
+  { n: 2, line: 40, start: T0 + 60_000, human: true, prompt: '두 번째 요청', phases: [{ src: 'directive', directives: ['d1'], start: T0 + 70_000, line: 44, text: '테스트부터' }] },
+] };
+/** The turn of each entry of a kind and how it is known, over those two turns; an entry known by a line has no key at all. */
+const placed = (given, ...kinds) => decisionsOf({ story: TWO_TURNS, ...given }).filter((d) => kinds.includes(d.kind)).map((d) => ('refBy' in d ? [d.kind, d.ref, d.refBy] : [d.kind, d.ref]));
+
+test('decisionsOf: a turn matched by a time says so (`refBy`) — a subagent\'s push, merge and opening, a link without a line, a stop, a north star — and a turn known by a line does not', () => {
+  const [first, second] = [T0 + 10_000, T0 + 75_000];
+  const intents = [{ ts: T0, line: 0, text: '첫 번째 요청' }, { ts: T0 + 65_000, line: 41, text: '하나 더', queued: true }];
+  assert.deepEqual(placed({ intents, directives: [{ id: 'd1', when: 'now', status: 'delivered', text: '테스트부터', deliveredAt: T0 + 70_000 }] }, 'prompt', 'steer', 'directive'), [['prompt', 1], ['steer', 2], ['directive', 2]]);
+  const sent = (kind, more) => ({ ts: second, ok: true, denied: false, outbound: [{ kind, remote: 'origin', branch: 'main' }], ...more });
+  assert.deepEqual(placed({ commands: ['push', 'pr_create', 'pr_merge'].map((k) => sent(k, { line: 45 })) }, 'push', 'pr'), [['push', 2], ['pr', 2], ['pr', 2]]);
+  assert.deepEqual(placed({ sentByAgents: ['push', 'pr_create', 'pr_merge'].map((k) => sent(k, { agentId: 'a1' })) }, 'push', 'pr'), [['push', 2, 'time'], ['pr', 2, 'time'], ['pr', 2, 'time']]);
+  assert.deepEqual(placed({ prs: [{ number: 7, repo: 'o/r', t: second, l: 45 }, { number: 8, repo: 'o/r', t: second }] }, 'pr'), [['pr', 2], ['pr', 2, 'time']]);
+  assert.deepEqual(placed({ stop: { id: 's1', status: 'armed', requestedAt: second }, northStar: { source: 'pinned', text: '느린 곳부터', updatedAt: first } }, 'stop', 'north'), [['north', 1, 'time'], ['stop', 2, 'time']]);
+  // No turn at that time, or no time: nothing was matched, so nothing is said of how.
+  assert.deepEqual(placed({ stop: { id: 's1', status: 'armed', requestedAt: T0 - 1 }, northStar: { source: 'pinned', text: '느린 곳부터' }, sentByAgents: [sent('push', { ts: T0 - 1, agentId: 'a1' })],
+    directives: [{ id: 'd2', when: 'now', status: 'pending', text: '아직', queuedAt: second }] }, 'stop', 'north', 'push', 'directive').sort(), [['directive', null], ['directive', 2], ['north', null], ['push', null], ['stop', null]]);
+});
+
+test('decisionsOf: an approval stands in the turn of its call where that call was found in the session\'s own record, and only a call found by its id leaves the turn unmarked', () => {
+  // Asked while the clock was in the second turn, about a call at line 5, in the first.
+  const asked = (more) => placed({ approvalsDecided: [{ id: 'ap1', decision: 'allow', head: 'npm publish', requestedAt: T0 + 61_000, decidedAt: T0 + 62_000, ...more }] }, 'approval');
+  const ended = (basis) => ({ came: { what: 'ended', basis, line: 5 } });
+  assert.deepEqual(asked(), [['approval', 2, 'time']], 'no call found: the time it was asked at');
+  assert.deepEqual(asked({ came: { what: 'unseen', basis: null, why: 'no_call' } }), [['approval', 2, 'time']]);
+  assert.deepEqual(asked(ended('observed')), [['approval', 1]], 'the call the hook named: its turn, not the one the time gives');
+  assert.deepEqual(asked(ended('inferred')), [['approval', 1, 'time']], 'the one call with the same text: its turn, still an inference');
+  assert.deepEqual(asked({ came: { what: 'unseen', basis: null, why: 'no_end', line: 5 } }), [['approval', 1, 'time']], 'a call whose end nobody can tell says no more how it was found');
+  assert.deepEqual(asked({ ...ended('observed'), agentId: 'a1' }), [['approval', 2, 'time']], 'a subagent\'s call has a line of another record');
+  assert.deepEqual(asked({ requestedAt: T0 - 1, decidedAt: T0 - 1 }), [['approval', null]]);
+});
+
 test('liteOf: a prompt whose row is on the page is in the ledger once, however long it is; an older one is in it once too', () => {
   // The row keeps the first 300 characters, the ledger the first 240: past 240 the two clipped texts differ, and a long
   // prompt was listed twice (the page puts the human rows in the ledger beside the decisions).

@@ -615,6 +615,23 @@ test('flow: d says how an allowed call ended on a line of its own under it, red 
   assert.equal(none.draw().some((r) => r.includes('호출 전체가')), false, 'no line for words that are not there');
 });
 
+test('flow: d says after a row\'s turn that it is inferred where it was matched by a time, and a long row is still cut at its end', async () => {
+  const at = { requestedAt: T0 + 5000, decidedAt: T0 + 6000, decision: 'allow' };
+  const given = { approvalsDecided: [{ id: 'ap1', head: 'npm publish', ...at }, { id: 'ap2', head: 'rm -rf dist', ...at, came: { what: 'ended', basis: 'observed', line: 2 } }, { id: 'ap3', head: `git push origin ${'long-branch-name/'.repeat(5)}`, ...at }] };
+  for (const [lang, inferred, known] of [['ko', /npm publish · 허용함 · T1 \(추정\)\s*$/, /rm -rf dist · T1\s*$/], ['en', /npm publish · allowed · T1 \(inferred\)\s*$/, /rm -rf dist · T1\s*$/]]) {
+    setLang(lang);
+    const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), given) }));
+    w.win.key(key('d'));
+    const rows = w.rows({ cols: 80, rows: 40 });
+    const said = plain(rows);
+    assert.match(said.find((r) => r.includes('npm publish')), inferred);
+    assert.match(said.find((r) => r.includes('rm -rf dist')), known);
+    assert.match(said.find((r) => r.includes('git push origin')), /git push origin (?:long-branch-name\/)+[a-z-]*…?\s*$/, 'the command first, and what no longer fits after it is cut');
+    fits(rows, 80, `turns 80 ${lang}`);
+  }
+  setLang('ko');
+});
+
 test('flow: d says what followed a delivered directive under its row, and at the foot that "then" is an order, not a cause — one line, whichever of the two words are on the screen', async () => {
   const story = { turns: [{ n: 1, line: 0, start: T0, human: true, prompt: 'x', phases: [{ src: 'directive', directives: ['d1'], start: T0 + 1000, line: 3, text: '테스트부터 고쳐줘' }] }] };
   const after = { files: 2, checks: [{ cat: 'test', outcome: 'pass', later: true }], with: 1 };
@@ -694,7 +711,7 @@ test('flow: d lists a subagent\'s push and merge as the page\'s ledger does (D46
   assert.match(shown, /PR · 합치기 요청 #12/, shown);
 });
 
-test('flow: d draws a turn matched by time as it draws one known by its line, and ARCHITECTURE names each row it does so for (D116)', async () => {
+test('flow: d marks the turn of each row matched by its time and of no other, and ARCHITECTURE says the marks as the screens do (D116)', async () => {
   const f = fake({ start: T0, cwd: '/work/shop' }).prompt('배포해줘').tool('Bash', { command: 'git push origin own' }, { text: '' }).say('나머지는 서브에이전트에게 맡깁니다.').end('맡겼습니다.');
   const sent = (at, outbound) => ({ ts: T0 + at, ok: true, denied: false, agentId: 'a1', outbound: [outbound] });
   const detail = detailOf(f, {
@@ -713,12 +730,12 @@ test('flow: d draws a turn matched by time as it draws one known by its line, an
   w.win.key(key('d'));
   const shown = w.draw().filter((row) => /^\d{2}:\d{2} /.test(row));   // the ledger's rows, without the window's head
   const turnOf = (what) => shown.find((row) => row.includes(what))?.match(/ · (T1.*?)\s*$/)?.[1];
-  assert.equal(turnOf('푸시 명령 own'), 'T1', 'the session\'s own push, known by its line');
+  for (const known of ['프롬프트 배포해줘', '푸시 명령 own']) assert.equal(turnOf(known), 'T1', `${known}: known by its line`);
   const names = { approval: '승인 요청', north: '북극성', opened: '열림', merged: '합치기 요청', push: '푸시 명령 theirs', stop: '멈춤' };
-  for (const kind of byTime) assert.equal(turnOf(names[kind]), 'T1', `${kind}: no mark on its turn\n${shown.join('\n')}`);
+  for (const kind of byTime) assert.equal(turnOf(names[kind]), 'T1 (추정)', `${kind}\n${shown.join('\n')}`);
   const doc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'ARCHITECTURE.md'), 'utf8').split(/\r?\n/);
   const said = doc.slice(doc.findIndex((l) => l.startsWith('## 것과 이음')), doc.findIndex((l) => l.startsWith('**가리킴.**'))).find((l) => l.includes('시각으로 맞춘 턴')) ?? '';
-  for (const kind of byTime) assert.ok(said.includes(names[kind].split(' theirs')[0]), `what the grades say of the screens names ${names[kind]}, whose turn no screen marks: ${said || 'nothing said'}`);
+  for (const mark of [t('flow.goto.inferred'), t('flow.inTurn.inferred'), ` · T{n} ${t('wd.inferred')}`, t('wsv.call.turn.inferred')]) assert.ok(said.includes(`"${mark.trim()}"`), `${mark}: ${said || 'nothing said'}`);
 });
 
 // ── queue (p) ──────────────────────────────────────────────────────────────────────────────────────

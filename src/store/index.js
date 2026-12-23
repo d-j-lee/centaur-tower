@@ -124,13 +124,14 @@ function liveFields(sub, meta, status, now) {
  * What the views say about one approval request that is finished: which rule stopped what and why, what was decided, by
  * whom and when, what its allow did as the hook filed it (`grants`, null when not known), the note that went with it (the human's words on a deny, the tower's or the hook's reason on a hand-back),
  * and the start of the command as it is shown (masked, then cut). Not the working directory or the rest of the command.
+ * One a subagent's call asked says which (`agentId`, as the index keeps it): the line of that call is in its own record.
  * An export (`centaur snapshot`) drops the human's note as well: only a hand-back's reason leaves this machine.
  */
 function decidedHead(a, show, applied = null) {
   const command = asText(show(a.command));
   const kind = a.kind === 'question' || a.kind === 'plan' || a.kind === 'permission' ? a.kind : null;
   return {
-    id: a.id ?? null, sessionId: a.sessionId ?? null, tool: a.tool ?? null, rule: a.rule ?? null,
+    id: a.id ?? null, sessionId: a.sessionId ?? null, tool: a.tool ?? null, rule: a.rule ?? null, ...(a.agentId ? { agentId: a.agentId } : {}),
     // An answer request (D91): its kind and the tool call it answered, and whether the hook's own line says it applied this
     // tower's decision (`applied`, D46: the index judges, every screen says it). None of it for the gate's: as it was.
     ...(kind ? { kind, toolUseId: a.toolUseId ?? null, applied: applied === true, ...(kind === 'permission' ? { interrupt: a.interrupt === true } : {}) } : {}),
@@ -2328,7 +2329,8 @@ export class Index extends EventEmitter {
     const list = this.desk.recentApprovals(Infinity);
     const e = this.entries.get(id);
     const live = this.liveOf(id);
-    return (Array.isArray(list) ? list : []).filter((a) => a?.sessionId === id).slice(-DECIDED_KEPT).map((a) => {
+    return (Array.isArray(list) ? list : []).filter((a) => a?.sessionId === id).slice(-DECIDED_KEPT).map((kept) => {
+      const a = { ...kept, agentId: kept.agentId ? this.sealed(short(kept.agentId)) : null };
       const applied = e?.applied?.has(a.id) === true;
       const came = e ? this.cameOf(e, { ...a, applied }, agents, live) : null;
       return { ...decidedHead(a, (v) => this.masked(v), applied), ...(came ? { came } : {}) };
@@ -2337,11 +2339,11 @@ export class Index extends EventEmitter {
 
   /**
    * How the call of one finished request ended (callOutcome), read in the record of the one that made it: the session,
-   * or the subagent the request names, under the id the index keeps it by. A subagent that asked and went quiet no
+   * or the subagent the request names (`agentId`, the id the index keeps it by). A subagent that asked and went quiet no
    * longer reads as at work, but its call can still end while the session waits for the call that launched it.
    */
   cameOf(e, a, agents, live) {
-    const agentId = a.agentId ? this.sealed(short(a.agentId)) : null;
+    const { agentId } = a;
     const row = agentId === null ? null : agents.find((x) => x.agentId === agentId);
     const agentOpen = agentId === null || row?.atWork === true || (!!row?.toolUseId && awaited(e.session, { id: row.toolUseId, line: row.line, startTs: row.startTs }, live));
     const model = agentId === null ? e.session : e.agents.get(agentId)?.session ?? null;
@@ -2501,13 +2503,14 @@ export class Index extends EventEmitter {
   /**
    * What this session (and its subagents) did to one file: its Edit, MultiEdit, Write and NotebookEdit calls on that
    * path, oldest first, the newest EDITS_KEPT of them re-read from the transcript (toolInputOf), with the turn each is
-   * in. A call's path is the file where the session stood when it wrote it (cwdAt), spelled as canonicalPath() spells
-   * it, case folded on Windows; a file reached through a link on the way is the file the link leads to (looked up on
-   * disk for paths of the same name, only inside a directory the session stood in or the asked file's folder: anywhere
-   * else a path is matched as text). Each call's texts are masked (redact(), then the values of a secrets file) before
-   * they are cut to EDIT_BYTES. A path the workspace viewer does not open is refused with its reason (policyWhy(),
-   * rootKind() of its folder), and so is one whose real path is such a path. A path under "~" finds the calls that wrote it
-   * under "~" too, by its text (fileKey); it is refused as the same path under this machine's home directory is.
+   * in (a subagent's is the one that ran at its time: an inference, `turnBy: 'time'`). A call's path is the file where
+   * the session stood when it wrote it (cwdAt), spelled as canonicalPath() spells it, case folded on Windows; a file
+   * reached through a link on the way is the file the link leads to (looked up on disk for paths of the same name, only
+   * inside a directory the session stood in or the asked file's folder: anywhere else a path is matched as text). Each
+   * call's texts are masked (redact(), then the values of a secrets file) before they are cut to EDIT_BYTES. A path the
+   * workspace viewer does not open is refused with its reason (policyWhy(), rootKind() of its folder), and so is one whose
+   * real path is such a path. A path under "~" finds the calls that wrote it under "~" too, by its text (fileKey); it is
+   * refused as the same path under this machine's home directory is.
    * A NotebookEdit is a change of one cell (`cell`), not of the file. Each call says how many shell commands that change
    * project files ran between it and the call before it (`shellsBefore`). One reading per (session, path, env) runs at
    * a time: a request that comes while one runs gets that one's answer.
@@ -2608,6 +2611,7 @@ export class Index extends EventEmitter {
         tool: ev.name, line: ev.l, ts: ev.t ?? null, turn: src.agentId === null ? turnAtLine(turns, ev.l) : turnAtTime(turns, ev.t),
         agentId: src.agentId, agent: src.agent, failed: ev.err === true, pending: !ev.done && !ev.err,
       };
+      if (src.agentId !== null && head.turn !== null) head.turnBy = 'time';
       const got = await toolInputOf(src, ev);
       const key = placeOf({ src, ev });
       if (got.why) { calls.push({ ...head, edits: null, content: null, cut: false, bytes: got.bytes ?? null, masked: { values: 0, patterns: 0 }, why: got.why }); keys.push(key); continue; }
