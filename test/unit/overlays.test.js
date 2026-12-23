@@ -601,7 +601,7 @@ test('flow: d says how an allowed call ended on a line of its own under it, red 
   };
   assert.equal(under('long-branch-name'), '허용함 · 호출이 오류로 끝남(종료 코드 1)', 'whole, however long the command above it is');
   assert.equal(under('rm -rf dist'), '거부함 · 그래도 호출이 실행됨(오류 기록 없음)');
-  assert.equal(under('npm publish'), '터미널로 돌아감 · 결과 모름(같은 명령이 여럿) — 훅이 기다리다 시간이 다 됨', 'and its reason goes on in the next line, cut nowhere');
+  assert.equal(under('npm publish'), '터미널로 돌아감 — 훅이 기다리다 시간이 다 됨 · 결과 모름(같은 명령이 여럿)', 'its reason beside the word it is the reason of, then the call, which goes on in the next line, cut nowhere');
   assert.match(said.find((r) => r.includes('origin old')), /승인 요청 git push -f origin old · 허용함/, 'with nothing to add, the row as it was');
   const red = rows.flat().filter((p) => p[0] === 'red').map((p) => p[1]);
   assert.deepEqual(red, ['거부함 · 그래도 호출이 실행됨(오류 기록 없음)']);
@@ -640,6 +640,17 @@ test('flow: d lists what left the machine — the pushes and the pull requests �
     assert.match(shown, /PR · 합치기 요청 #12/, shown);
     assert.doesNotMatch(shown, /flow\.kind|기타/, shown);
   }
+});
+
+test('flow: d says of a push and a merge whose call was cut off what the page\'s ledger says of them, apart from the push that was not cut (D46)', async () => {
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('올려줘')
+    .tool('Bash', { command: 'git push origin main' }, { text: '' })
+    .tool('Bash', { command: 'git push origin main' }, { text: 'half', interrupted: true })
+    .tool('Bash', { command: 'gh pr merge 12' }, { text: 'half', interrupted: true }).end('끝');
+  const w = await open('overlay.flow', rig({ detail: detailOf(f, {}) }));
+  w.win.key(key('d'));
+  const shown = w.draw().map((r) => r.trim());
+  assert.deepEqual(shown.filter((r) => /푸시 명령|PR/.test(r)).map((r) => r.replace(/^\S+ /, '')), ['푸시 명령 main · → origin · T1', '푸시 명령 main · → origin · 호출이 중간에 끊김 · T1', 'PR · 합치기 요청 #12 · 호출이 중간에 끊김 · T1']);
 });
 
 test('flow: d lists a subagent\'s push and merge as the page\'s ledger does (D46)', async () => {

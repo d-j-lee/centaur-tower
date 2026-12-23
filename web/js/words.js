@@ -644,18 +644,19 @@ function planFleet(fleet, { now = 0, width = 80, cells = roughCells, keepActive 
  * What a push or a pull request in the decision ledger came to, in words (src/core/flow.js decisionsOf): where a push
  * command sends to, whether it forces, how many times it ran in that turn; whether a pull request's opening or merge was
  * asked for, or Claude Code linked it (`linked`: it is open), and its number, with its repository before it where the
- * ledger holds more than one (`showRepo`).
+ * ledger holds more than one (`showRepo`); and of either, last, that the call that held its command was cut off (`cut`).
  * One place for the page's ledger and the cockpit's `d` window (D46). Any other kind is not this function's: ''.
  */
 export function outboundWords(x) {
+  const cut = x?.cut === true ? t('flow.came.cut') : '';
   if (x?.kind === 'push') {
-    return [x.remote ? t('flow.push.to', { remote: x.remote }) : '', x.force ? t('flow.push.force') : '', Number.isSafeInteger(x.n) && x.n > 1 ? t('flow.push.times', { n: x.n }) : '']
+    return [x.remote ? t('flow.push.to', { remote: x.remote }) : '', x.force ? t('flow.push.force') : '', Number.isSafeInteger(x.n) && x.n > 1 ? t('flow.push.times', { n: x.n }) : '', cut]
       .filter(Boolean).join(' · ');
   }
   if (x?.kind === 'pr') {
     const which = `${x.showRepo && x.repo ? x.repo : ''}${Number.isSafeInteger(x.number) ? `#${x.number}` : ''}`;
     const said = x.outcome === 'opened' && x.linked !== true ? t('flow.pr.create') : tOr(`flow.pr.${x.outcome}`, '');
-    return [said, which].filter(Boolean).join(' ');
+    return [[said, which].filter(Boolean).join(' '), cut].filter(Boolean).join(' · ');
   }
   return '';
 }

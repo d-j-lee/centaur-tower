@@ -260,7 +260,11 @@ function newest(items, budget) {
 function sessionParts(d, { w, q, qid, now, fence, kind, include }) {
   const turns = list(d.story?.turns);
   const lastTurn = turns.length ? (num(turns.at(-1).n) ?? turns.length) : 0;
-  const basis = { turn: lastTurn, line: num(d.lines) ?? 0, at: num(now) ?? 0 };
+  // The line of the last record it was made from, from 1 as the page's raw view numbers a file's lines (`lastLine` counts
+  // from 0). `lines` counts the records, not the blank and broken lines between them: it stands for the line only in a
+  // detail that has no `lastLine`.
+  const lastLine = num(d.lastLine);
+  const basis = { turn: lastTurn, line: lastLine !== null ? lastLine + 1 : num(d.lines) ?? 0, at: num(now) ?? 0 };
   const header = [
     `# ${w.title} · ${w.kinds[kind]}`,
     `${w.session} ${qid(d.id)} · ${w.project} ${q(d.project, 120)} · ${w.branch} ${q(d.branch, 80)} · ${w.basis} T${basis.turn} · ${w.line} ${basis.line} · ${iso(now)} (${w.utc})`,

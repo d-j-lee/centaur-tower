@@ -257,7 +257,7 @@ const isAnswer = (a) => isObj(a) && Object.hasOwn(ANSWER_DECISIONS, a.kind);
  * @returns {'opened'|'merged'|null}
  */
 const prByTool = (x) => (isObj(x) && x.done === true && !x.err ? prToolOutcome(asText(x.name)) : null);
-/** A command that ran and did not fail: what it sent left the machine. */
+/** A command that ran and whose result marks no error, one that was cut off among them: what it sent is counted as having left the machine. */
 const sent = (c) => isObj(c) && c.ok === true && c.denied !== true;
 const HTTPS = /^https:\/\/\S+$/;
 const NONE_SENT = Object.freeze([]);
@@ -273,9 +273,10 @@ const outboundOf = (c) => (Array.isArray(c?.outbound) ? c.outbound : NONE_SENT);
  * The ledger's rows for what left the machine: a push, one per turn and branch with how many there were (`n`) and
  * whether any was forced; a pull request opened (the first link Claude Code wrote for it, `prs`: firstLinks, and the row
  * says it is one, `linked`; or, where the session has no links at all, a create command or the MCP tool, which
- * `decisionsOf` finds in the story) and merged (a merge command, or the MCP tool). The subagents' commands that sent
- * something (`sentByAgents`, the index's) count as the session's own do: their lines are their own transcripts', so they
- * fall in the turn running at their time, and their rows say which subagent (`agentId`).
+ * `decisionsOf` finds in the story) and merged (a merge command, or the MCP tool). What a command sent whose call was cut
+ * off (runOutcome `cut`) stands in a row that says so (`cut`): such pushes are counted apart from those that were not.
+ * The subagents' commands that sent something (`sentByAgents`, the index's) count as the session's own do: their lines are
+ * their own transcripts', so they fall in the turn running at their time, and their rows say which subagent (`agentId`).
  */
 function outwardOf(turns, commands, prs, sentByAgents = []) {
   const out = [];
@@ -290,18 +291,24 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
     const by = c.agentId ? { agentId: c.agentId } : {};
     for (const o of outboundOf(c)) {
       if (!isObj(o)) continue;
+      const cut = runOutcome(c) === 'cut';
       if (o.kind === 'push') {
         const remote = asText(o.remote) || null;
         const branch = asText(o.branch) || null;
-        const key = `${ref}\u0000${remote ?? ''}\u0000${branch ?? ''}\u0000${c.agentId ?? ''}`;
+        const key = `${ref}\u0000${remote ?? ''}\u0000${branch ?? ''}\u0000${c.agentId ?? ''}\u0000${cut}`;
         const at = pushes.get(key);
         if (at) { at.n += 1; if (o.force === true) at.force = true; continue; }
         const entry = { ts, kind: 'push', line, text: branch, outcome: null, ref, remote, n: 1, ...by };
         if (o.force === true) entry.force = true;
+        if (cut) entry.cut = true;
         pushes.set(key, entry);
         out.push(entry);
-      } else if (o.kind === 'pr_merge') out.push({ ts, kind: 'pr', line, text: null, outcome: 'merged', ref, number: Number.isSafeInteger(o.number) ? o.number : null, repo: asText(o.repo) || null, ...by });
-      else if (o.kind === 'pr_create' && !linked.length) out.push({ ts, kind: 'pr', line, text: null, outcome: 'opened', ref, number: null, repo: asText(o.repo) || null, ...by });
+      } else if (o.kind === 'pr_merge' || (o.kind === 'pr_create' && !linked.length)) {
+        const merged = o.kind === 'pr_merge';
+        const entry = { ts, kind: 'pr', line, text: null, outcome: merged ? 'merged' : 'opened', ref, number: merged && Number.isSafeInteger(o.number) ? o.number : null, repo: asText(o.repo) || null, ...by };
+        if (cut) entry.cut = true;
+        out.push(entry);
+      }
     }
   }
   for (const p of linked) {
@@ -331,7 +338,8 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
  * @param {{intents?:object[], story?:{turns:object[]}, directives?:object[], approvalsDecided?:object[], northStar?:object|null,
  *   commands?:object[], prs?:object[], sentByAgents?:object[], stop?:object|null}} o commands: the
  *   session's (src/core/session.js) · prs: its pull-request links · sentByAgents: its subagents' commands that sent
- *   something, {ts, ok, denied, outbound, agentId} · stop: the detail's stop (the desk's last of the session, with the index's readings)
+ *   something, {ts, ok, denied, interrupted, background, outbound, agentId} · stop: the detail's stop (the desk's last of
+ *   the session, with the index's readings)
  * @returns {{ts:number|null, kind:string, line:number|null, text:string|null, outcome:string|null, ref:number|null, reason?:string|null, id?:string, agentId?:string}[]}
  */
 export function decisionsOf({ intents = [], story = null, directives = [], approvalsDecided = [], northStar = null, commands = [], prs = [], sentByAgents = [], stop = null } = {}) {

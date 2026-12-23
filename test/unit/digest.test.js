@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, growth, T0 } from '../helpers.js';
-import { writeTree } from '../../src/demo/fabricate.js';
+import { encodeCwd, writeTree } from '../../src/demo/fabricate.js';
 import { State, DEFAULT_CONFIG } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
@@ -54,6 +54,23 @@ test('digest: the same session and the same fence give the same bytes; another f
   assert.notEqual(c.text, a.text);
   assert.equal(c.text.split('0123456789ab').join(FENCE), a.text);
   assert.deepEqual(a.basis, { turn: 6, line: detail.lines, at: NOW });
+});
+
+test('digest: the line it was made from is a line of the file, counted from 1 as the page\'s raw view counts them, blank and broken lines before it among them', async () => {
+  const f = long(2);
+  const { detail, root, state, desk } = await detailOf([f]);
+  const lineOf = (d, lang) => { const g = digestOf(d, { now: NOW, kind: 'brief', fence: FENCE, lang }); return [g.basis.line, Number(g.text.match(lang === 'en' ? / · line (\d+) · / : / · 줄 (\d+) · /)[1])]; };
+  assert.deepEqual(lineOf(detail, 'ko'), [f.records.length, f.records.length]);
+  const file = path.join(root, 'projects', encodeCwd(f.cwd), `${f.id}.jsonl`);
+  const more = fake({ id: f.id }).prompt('하나 더').records;
+  fs.appendFileSync(file, ['', '{"type":"assistant","message":{"role":"assi', ...more.map((r) => JSON.stringify(r)), ''].join('\n'));
+  const read = await maskedSession({ roots: [root], state, desk, id: f.id, now: () => NOW, isAlive: () => false });
+  const last = fs.readFileSync(file, 'utf8').split('\n').length - 1;
+  assert.equal(last, f.records.length + 2 + more.length);
+  for (const lang of ['ko', 'en']) assert.deepEqual(lineOf(read, lang), [last, last], lang);
+  // A detail from before the session kept its last line, as a hand-made one: how many records there are, as before. None read: 0.
+  const { lastLine, ...older } = read;
+  assert.deepEqual([lineOf(older, 'ko')[0], lineOf({ ...read, lastLine: -1, lines: 0 }, 'ko')[0], lastLine], [read.lines, 0, last - 1]);
 });
 
 test('digest: every turn line carries its T<n>, and the markers it returns are the ones in the text', async () => {

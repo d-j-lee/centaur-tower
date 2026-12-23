@@ -9,7 +9,7 @@ import { clock, compact, dur, explain, legible, marked } from './format.js';
 import { api } from './api.js';
 import { Turn } from './story.js';
 import { Markdown } from './markdown.js';
-import { kindWord as ledgerKind, approvalOutcome, askOutcome, directiveOutcome, ranAnyway, reasonWords } from './ledger.js';
+import { kindWord as ledgerKind, approvalOutcome, askOutcome, directiveOutcome, ledgerWords, ranAnyway } from './ledger.js';
 import { outboundWords, turnStateKey, wakeGlyph, wakeLabel } from './words.js';
 import { stopWords } from './delivery.js';
 
@@ -183,20 +183,14 @@ export function inTurnDecisions(decisions, headless = false) {
   }).join(' · ');
 }
 /**
- * Why a ledger entry came to what it did, in words (web/js/ledger.js reasonWords): an approval request's reason, said
- * without a terminal in a headless session (K5); a queued item's hold. '' for anything else.
- * @param {object} x the entry · @param {boolean} [headless] the session is headless
- */
-export function ledgerReason(x, headless = false) {
-  return reasonWords(x, headless);
-}
-/**
  * What an entry's words leave out, as its title: that an approval's say how the whole call ended, and that a push or a
- * pull request read from a command or a tool call says nothing of the remote. Null for any other.
+ * pull request read from a command or a tool call says nothing of the remote. Null for any other, and for a push or a
+ * pull request whose call was cut off (`cut`): the title says its call ended.
  * @param {object} x the entry @returns {string|null}
  */
 export function ledgerTip(x) {
   if (x.kind === 'approval') return x.came ? t('flow.came.tip') : null;
+  if (x.cut === true) return null;
   return x.kind === 'push' || (x.kind === 'pr' && x.linked !== true) ? t('flow.sent.tip') : null;
 }
 
@@ -245,13 +239,12 @@ function Ledger({ d, rows, onPick }) {
   if (!all.length) return html`<p class="muted">${t('flow.ledger.none')}</p>`;
   return html`<button class="ghost ledger-order" aria-pressed=${newest} onClick=${flip}>${t('flow.ledger.newest')}</button>
     <ol class="ledger flow-ledger">${all.map((x, i) => {
-    const outcome = ledgerOutcome(x, d.headless === true);
-    const reason = ledgerReason(x, d.headless === true);
+    const said = ledgerWords(x, ledgerOutcome, d.headless === true);
     return html`<li key=${`${x.kind}-${x.line ?? i}-${i}`} data-kind=${x.kind}>
       <span class="muted">${clock(x.ts, true)}</span>
       <span class="flag">${kindWord(x)}</span>
       <span class="text"><span class=${cx(x.kind === 'approval' && 'mono')} translate=${false}>${x.kind === 'approval' ? legible(x.text ?? '') : marked(x.text ?? '')}</span>
-        ${(outcome || reason) && html`<span class=${cx('ledger-out', ranAnyway(x) && 'ev-failing')} title=${ledgerTip(x)}>${marked(outcome)}${reason ? ` — ${reason}` : ''}</span>`}</span>
+        ${said && html`<span class=${cx('ledger-out', ranAnyway(x) && 'ev-failing')} title=${ledgerTip(x)}>${marked(said)}</span>`}</span>
       ${x.ref && onPick ? html`<button class="linkish" onClick=${() => onPick(x.ref)}>${t('flow.goto', { n: x.ref })}</button>` : html`<span></span>`}
     </li>`;
   })}</ol>`;

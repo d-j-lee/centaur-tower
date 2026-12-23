@@ -439,11 +439,12 @@ class Recent {
 }
 
 /**
- * A command's state as it is noted (noteEnds): what changes when it ends. `masked` can change then too (session.js
- * SOFT_END), always in the same step as `ok`, so it is not compared.
+ * A command's state as it is noted (noteEnds): what its result and its ending change. Of one sent to the background, the
+ * result of its launch may change `rl` alone, the line it is on. `masked` can change too (session.js SOFT_END), always in
+ * the same step as `ok`, so it is not compared.
  */
-const commandState = (c) => ({ ok: c.ok, ms: c.ms, exit: c.exit, denied: c.denied, interrupted: c.interrupted, background: c.background });
-const sameState = (a, c) => a.ok === c.ok && a.ms === c.ms && a.exit === c.exit && a.denied === c.denied && a.interrupted === c.interrupted && a.background === c.background;
+const commandState = (c) => ({ ok: c.ok, ms: c.ms, exit: c.exit, denied: c.denied, interrupted: c.interrupted, background: c.background, rl: c.rl });
+const sameState = (a, c) => a.ok === c.ok && a.ms === c.ms && a.exit === c.exit && a.denied === c.denied && a.interrupted === c.interrupted && a.background === c.background && a.rl === c.rl;
 
 /**
  * Folds one hook telemetry event into a session's hook state. A permission prompt is tracked per
@@ -719,10 +720,10 @@ export class Index extends EventEmitter {
 
   /**
    * After each line of a session's transcript is read: which of its commands that may still change did — the result of
-   * one that ran, the notice of one sent to the background — noted at that line, exactly. A page of the Commands tab
-   * that holds a command while it runs hears how it ended when it asks after a line (`?after`): every command that changed
-   * after the line comes, wherever it stands. Commands are only ever added at the end of the list; one is let go once
-   * it has its outcome (`ok`), which nothing changes again.
+   * one that ran, the launch's result and then the notice of one sent to the background — noted at that line, exactly. A
+   * page of the Commands tab that holds a command while it runs hears what became of it when it asks after a line
+   * (`?after`): every command that changed after the line comes, wherever it stands. Commands are only ever added at the
+   * end of the list; one is let go once it has its outcome (`ok`), which nothing changes again.
    */
   noteEnds(e, line) {
     const s = e.session;
@@ -1832,7 +1833,7 @@ export class Index extends EventEmitter {
     const touched = [];
     const { agentId } = a;
     for (const c of a.session.commands) {
-      if (Array.isArray(c.outbound) && c.outbound.length) sent.push({ ts: c.ts, ok: c.ok, denied: c.denied, outbound: c.outbound, agentId });
+      if (Array.isArray(c.outbound) && c.outbound.length) sent.push({ ts: c.ts, ok: c.ok, denied: c.denied, interrupted: c.interrupted, background: c.background, outbound: c.outbound, agentId });
     }
     // The directories the session calls its own, each once: most sessions stay in the one they started in.
     const own = { cwd: session.cwd, cwdNow: session.cwdNow === session.cwd ? null : session.cwdNow };

@@ -107,15 +107,19 @@ function decidedWords(x, headless) {
   return tOr(`flow.ap.${o}`, '');
 }
 
+/** What followed a ledger entry, in words: how the call of an approval request ended (`came`, cameWords). '' for nothing. */
+const followedWords = (x) => (x?.kind === 'approval' ? cameWords(x.came, { denied: deniedHere(x) }) : '');
+/** The words said of an entry, and after them what followed it. */
+const followedBy = (said, followed) => (followed ? t('flow.came', { said, came: followed }) : said);
+
 /**
  * What became of an approval request in the ledger, in words: what it came to (decidedWords) and then how its call ended
- * (`came`, cameWords), each where there is something to say; '' with no decision to say.
+ * (followedWords), each where there is something to say; '' with no decision to say.
  * @param {{outcome?:string|null, reason?:string|null, came?:object}} x @param {boolean} [headless]
  */
 export function approvalOutcome(x, headless = false) {
   const said = decidedWords(x, headless);
-  const came = said ? cameWords(x.came, { denied: deniedHere(x) }) : '';
-  return came ? t('flow.came', { said, came }) : said;
+  return said && followedBy(said, followedWords(x));
 }
 
 /** What a question or a plan the session asked came to: decided at the tower where the hook applied it (AT_TOWER), else as the transcript says. */
@@ -156,6 +160,20 @@ export function reasonWords(x, headless = false) {
   if (x.kind === 'approval') return gaveBackWhy(x.reason, { headless });
   if (x.kind === 'directive' || x.kind === 'queued') return tOr(`item.held.${x.reason}`, '');
   return '';
+}
+
+/**
+ * All a ledger row says of its entry, the same on the page and in the cockpit (D46): what it came to, its reason beside
+ * that (reasonWords), and what followed it after both (followedWords) — said before its reason, the reason would read as
+ * that of how the call ended. A reason with nothing before it keeps its dash.
+ * @param {object} x the entry · @param {(x:object, headless:boolean) => string} outcomeOf what an entry came to, in the
+ *   words of the surface that asks (web/js/flow.js ledgerOutcome, the cockpit's outcomeWords) · @param {boolean} [headless]
+ */
+export function ledgerWords(x, outcomeOf, headless = false) {
+  const said = outcomeOf(x.came ? { ...x, came: null } : x, headless);
+  const why = reasonWords(x, headless);
+  const words = why ? `${said} — ${why}` : said;
+  return said ? followedBy(words, followedWords(x)) : words;
 }
 
 /**

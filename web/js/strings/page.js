@@ -73,7 +73,7 @@ export const ko = {
   'flow.came.cut': '호출이 중간에 끊김', 'flow.came.failed': '호출이 오류로 끝남', 'flow.came.failed.exit': '호출이 오류로 끝남(종료 코드 {n})', 'flow.came.ended': '호출이 끝남(오류 기록 없음)',
   'flow.came.ran.ended': '그래도 호출이 실행됨(오류 기록 없음)', 'flow.came.ran.failed': '그래도 호출이 실행됨(오류로 끝남)', 'flow.came.ran.failed.exit': '그래도 호출이 실행됨(오류로 끝남, 종료 코드 {n})',
   'flow.came.why.agent': '서브에이전트의 기록 없음', 'flow.came.why.no_call': '기록에 그 호출이 없음', 'flow.came.why.no_id': '요청에 호출 id가 없음', 'flow.came.why.mismatch': '그 id의 호출이 다른 것임', 'flow.came.why.ambiguous': '같은 명령이 여럿', 'flow.came.why.no_end': '끝이 기록되지 않음',
-  'flow.came.tip': '허용한 호출 전체가 어떻게 끝났는지입니다. 한 줄에 여러 명령이 있으면 그 가운데 어느 것이 됐는지는 말하지 않습니다.',
+  'flow.came.tip': '이 호출 전체가 어떻게 끝났는지입니다. 한 줄에 여러 명령이 있으면 그 가운데 어느 것이 됐는지는 말하지 않습니다.',
   'flow.sent.tip': '이 명령이 든 호출이 오류 기록 없이 끝났습니다. 원격이 받았는지는 말하지 않습니다.',
   'flow.ap.allow': '허용함', 'flow.ap.deny': '거부함', 'flow.ap.withdrawn': '터미널로 돌아감', 'flow.ap.passed': '관제탑이 결정하지 않음', 'flow.ap.expired': '시간 지남', 'flow.ap.expired.headless': '시간 지나 끝남(물을 터미널 없음)',
   'flow.out.delivered': '전달됨', 'flow.out.claimed': '전달 중', 'flow.out.answered': '답함', 'flow.out.approved': '승인함', 'flow.out.rejected': '거절함', 'flow.out.open': '답 없음',

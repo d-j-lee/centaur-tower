@@ -100,6 +100,18 @@ test('sinceOf: a failed push left nothing; a merge is a PR event; without pull-r
   assert.deepEqual(sinceOf(s, from).outbound, { push: 0, pr: 3 }, 'with the links, the link is the PR opened: the create command is not counted twice');
 });
 
+test('sinceOf counts a push, a pull request and a merge whose call was cut off as it counts any other; the ledger tells them apart', () => {
+  const cut = { text: 'half of it', interrupted: true };
+  const f = fake().prompt('go').end('ok');
+  const from = f.clock;
+  f.tick(MIN).wake('remote').tool('Bash', { command: 'git push origin main' }, cut).tool('Bash', { command: 'git push origin main' }, { text: '' })
+    .tool('Bash', { command: 'gh pr create --fill' }, cut).tool('Bash', { command: 'gh pr merge 9' }, cut).end('ok');
+  const s = load(f);
+  assert.deepEqual(sinceOf(s, from).outbound, { push: 2, pr: 2 });
+  const rows = decisionsOf({ intents: s.intents, story: buildStory(s), commands: s.commands }).filter((d) => d.kind === 'push' || d.kind === 'pr');
+  assert.deepEqual(rows.map((d) => [d.kind, d.outcome, d.cut ?? null]), [['push', null, true], ['push', null, null], ['pr', 'opened', true], ['pr', 'merged', true]]);
+});
+
 test('sinceOf: the wake kinds before the field contract read as the nearest of its six; a run a restart named counts as lost when the restart came', () => {
   const f = fake().prompt('go').end('ok');
   const from = f.clock;

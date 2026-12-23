@@ -717,18 +717,21 @@ test('approvals: how an allowed call ended is told once, when its end is first s
   const open = look(ap('a0', 'allow', ENDED), ap('a1', 'allow', { what: 'open', basis: 'observed', line: 5 }), ap('a2', 'allow', { what: 'unseen', basis: null, why: 'no_end', line: 6 }), ap('a3', 'withdrawn', ENDED));
   assert.deepEqual(open.map((b) => [b.aid, b.step]), [['a1', 'allowed'], ['a2', 'allowed'], ['a3', 'withdrawn']]);
   const seen = [ap('a0', 'allow', ENDED), ap('a1', 'allow', ENDED), ap('a2', 'allow', { what: 'failed', basis: 'observed', exit: 128, line: 6 }), ap('a3', 'withdrawn', ENDED),
-    ap('a4', 'deny', ENDED), ap('a5', 'deny', { what: 'failed', basis: 'observed', exit: 1, line: 8 }), ap('a6', 'allow', { ...ENDED, basis: 'inferred' }, { kind: 'permission', rule: '', text: 'Bash: x', applied: true })];
+    ap('a4', 'deny', ENDED), ap('a5', 'deny', { what: 'failed', basis: 'observed', exit: 1, line: 8 }), ap('a6', 'allow', { ...ENDED, basis: 'inferred' }, { kind: 'permission', rule: '', text: 'Bash: x', applied: true }),
+    ap('a7', 'allow', { what: 'notRun', basis: 'observed', line: 9 }), ap('a8', 'allow', { what: 'cut', basis: 'observed', line: 10 }), ap('a9', 'allow', { what: 'failed', basis: 'observed', line: 11 })];
   const told = look(...seen).filter((b) => b.step === 'came' || b.step === 'ran');
-  assert.deepEqual(told.map((b) => [b.aid, b.step]), [['a1', 'came'], ['a2', 'came'], ['a4', 'ran'], ['a5', 'ran'], ['a6', 'came']]);
+  assert.deepEqual(told.map((b) => [b.aid, b.step]), [['a1', 'came'], ['a2', 'came'], ['a4', 'ran'], ['a5', 'ran'], ['a6', 'came'], ['a7', 'came'], ['a8', 'came'], ['a9', 'came']]);
   assert.deepEqual(look(...seen), [], 'each once');
   look();
   assert.equal(mem.came.size, 0, 'a request the detail no longer carries is forgotten');
-  const RED = [false, false, true, true, false];
+  const RED = [false, false, true, true, false, false, false, false];
   const SAID = {
     ko: ['   ↳ 허용한 호출이 끝남(오류 기록 없음) · 걸린 규칙 force-push', '   ↳ 허용한 호출이 오류로 끝남(종료 코드 128) · 걸린 규칙 force-push', '   ↳ 거부한 호출이 그래도 실행됨(오류 기록 없음) · 걸린 규칙 force-push',
-      '   ↳ 거부한 호출이 그래도 실행됨(오류로 끝남, 종료 코드 1) · 걸린 규칙 force-push', '   ↳ 허용한 호출이 끝남(오류 기록 없음) (추정) · Claude Code의 권한 확인'],
+      '   ↳ 거부한 호출이 그래도 실행됨(오류로 끝남, 종료 코드 1) · 걸린 규칙 force-push', '   ↳ 허용한 호출이 끝남(오류 기록 없음) (추정) · Claude Code의 권한 확인',
+      '   ↳ 허용한 호출이 실행되지 않음 · 걸린 규칙 force-push', '   ↳ 허용한 호출이 중간에 끊김 · 걸린 규칙 force-push', '   ↳ 허용한 호출이 오류로 끝남 · 걸린 규칙 force-push'],
     en: ['   ↳ the allowed call ended (no error recorded) · rule force-push', '   ↳ the allowed call ended with an error (exit code 128) · rule force-push', '   ↳ the denied call ran anyway (no error recorded) · rule force-push',
-      '   ↳ the denied call ran anyway (ended with an error, exit code 1) · rule force-push', '   ↳ the allowed call ended (no error recorded) (inferred) · Claude Code\'s permission check'],
+      '   ↳ the denied call ran anyway (ended with an error, exit code 1) · rule force-push', '   ↳ the allowed call ended (no error recorded) (inferred) · Claude Code\'s permission check',
+      '   ↳ the allowed call did not run · rule force-push', '   ↳ the allowed call was cut off · rule force-push', '   ↳ the allowed call ended with an error · rule force-push'],
   };
   try {
     for (const lang of ['ko', 'en']) {

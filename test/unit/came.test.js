@@ -25,7 +25,7 @@ globalThis.document ??= { addEventListener: noop };
 
 const { ledgerOutcome, ledgerTip } = await import('../../web/js/flow.js');
 const { commandResult, rawSpan } = await import('../../web/js/deck.js');
-const { cameWords } = await import('../../web/js/ledger.js');
+const { cameWords, ledgerWords, reasonWords } = await import('../../web/js/ledger.js');
 const { outboundWords } = await import('../../web/js/words.js');
 const { langKeys, setLang, t } = await import('../../web/js/i18n.js');
 
@@ -95,6 +95,36 @@ test('the detail\'s ledger says how each decided call ended, joined by the call 
     'allowed · the call ended (no error recorded)', 'allowed · the call ended with an error (exit code 1)', 'back to the terminal · the call ended (no error recorded) (inferred)',
     'denied', 'denied · the call ran anyway (no error recorded)', 'denied',
   ]);
+  setLang('ko');
+});
+
+test('a ledger row says its reason beside what it is the reason of, and how the call ended after them, on the page and in a snapshot alike; a row with no call\'s end reads as it did', async () => {
+  const f = fake().prompt('올려줘');
+  f.tick(60_000).tool('Bash', { command: 'npm publish' }, { text: 'ok', ms: 5000 }).end('끝');
+  const { decided, index, clock } = await towerOf(f);
+  decided(60_000, 'withdrawn', { command: 'npm publish', toolUseId: f.openedLast });
+  clock.now = T0 + 30 * 60_000;
+  const ofApprovals = (d) => d.decisions.filter((x) => x.kind === 'approval');
+  const live = ofApprovals(liteOf(await index.detail(f.id)));
+  const frozen = ofApprovals((await buildSnapshot(index, { redact: false })).sessions[f.id].flow);
+  const says = (x, headless) => ledgerWords(x, ledgerOutcome, headless);
+  assert.deepEqual([live, frozen].map((rows) => rows.map((x) => says(x))), [live, frozen].map(() => ['터미널로 돌아감 — 훅이 기다리다 시간이 다 됨 · 호출이 끝남(오류 기록 없음)']));
+  const cases = {
+    ko: ['허용함 · 호출이 끝남(오류 기록 없음)', '거부함 · 그래도 호출이 실행됨(오류 기록 없음)', '관제탑이 답하지 않음 — 답보다 먼저 세션의 턴이나 프로세스가 끝났습니다 · 호출이 중간에 끊김',
+      '터미널로 돌아감 — 훅이 기다리다 시간이 다 됨', '보류됨 — 보류: 세션이 질문으로 끝남', '열림 #12', ''],
+    en: ['allowed · the call ended (no error recorded)', 'denied · the call ran anyway (no error recorded)', 'not answered at the tower — the session\'s turn or process ended before an answer · the call was cut off',
+      'back to the terminal — the hook stopped waiting', 'held — Held: the session ended on a question', 'opened #12', ''],
+  };
+  const ENDED = { what: 'ended', basis: 'observed' };
+  const rows = [{ kind: 'approval', outcome: 'allow', came: ENDED }, { kind: 'approval', outcome: 'deny', came: ENDED }, { kind: 'approval', outcome: 'withdrawn', reason: 'ended', came: { what: 'cut', basis: 'observed' } },
+    { kind: 'approval', outcome: 'withdrawn', reason: 'timeout' }, { kind: 'directive', outcome: 'held', reason: 'question' }, { kind: 'pr', outcome: 'opened', number: 12, linked: true }, { kind: 'prompt', outcome: null }];
+  for (const [lang, want] of Object.entries(cases)) {
+    setLang(lang);
+    assert.deepEqual(rows.map((x) => says(x)), want, lang);
+    // With no call's end to say, the words are what the row came to and then its reason, as they were.
+    for (const x of rows.filter((r) => !r.came)) assert.equal(says(x, true), `${ledgerOutcome(x, true)}${reasonWords(x, true) ? ` — ${reasonWords(x, true)}` : ''}`, lang);
+    assert.equal(says({ kind: 'approval', outcome: 'a_later_word', reason: 'timeout', came: ENDED }), ` — ${t('f.ap.why.timeout')}`, 'no decision to say: its call\'s end is not said');
+  }
   setLang('ko');
 });
 
@@ -234,8 +264,42 @@ test('no word of the ledger, the watch, the Commands tab or the briefing says a 
   assert.equal(outboundWords({ kind: 'pr', outcome: 'opened', number: 12, linked: true }), '열림 #12', 'the link Claude Code wrote is an open one');
   const tips = [{ kind: 'approval', came: { what: 'ended' } }, { kind: 'approval' }, { kind: 'push' }, { kind: 'pr', outcome: 'merged' }, { kind: 'pr', outcome: 'opened', linked: true }].map(ledgerTip);
   assert.deepEqual(tips, [t('flow.came.tip'), null, t('flow.sent.tip'), t('flow.sent.tip'), null]);
-  assert.equal(t('flow.came.tip'), '허용한 호출 전체가 어떻게 끝났는지입니다. 한 줄에 여러 명령이 있으면 그 가운데 어느 것이 됐는지는 말하지 않습니다.');
+  assert.equal(t('flow.came.tip'), '이 호출 전체가 어떻게 끝났는지입니다. 한 줄에 여러 명령이 있으면 그 가운데 어느 것이 됐는지는 말하지 않습니다.');
   assert.equal(t('flow.sent.tip'), '이 명령이 든 호출이 오류 기록 없이 끝났습니다. 원격이 받았는지는 말하지 않습니다.');
+});
+
+test('a push or a pull request whose call was cut off says so in the ledger and has no tip that its call ended; it is never one with those that were not cut, a subagent\'s neither', async () => {
+  const cut = { text: 'Enumerating objects', interrupted: true };
+  const f = fake().prompt('올려줘')
+    .tool('Bash', { command: 'git push origin main' }, { text: '' })
+    .tool('Bash', { command: 'git push --force origin main' }, cut)
+    .tool('Bash', { command: 'git push origin main' }, { text: '' })
+    .tool('Bash', { command: 'git push origin main' }, cut)
+    .tool('Bash', { command: 'gh pr create --fill' }, cut)
+    .tool('Bash', { command: 'gh pr merge 12 --squash' }, cut)
+    .tool('Bash', { command: 'gh pr merge 13 --squash' }, { text: '' })
+    .agent({ type: 'general-purpose', description: 'push it', build: (a) => a.tool('Bash', { command: 'git push origin main' }, cut).tool('Bash', { command: 'git push origin main' }, { text: '' }).end('끝') })
+    .end('끝');
+  const { index, clock } = await towerOf(f);
+  clock.now = T0 + 30 * 60_000;
+  const outward = (d) => d.decisions.filter((x) => x.kind === 'push' || x.kind === 'pr');
+  const want = {
+    ko: ['→ origin · 2번', '→ origin · 강제 · 2번 · 호출이 중간에 끊김', '만들기 요청 · 호출이 중간에 끊김', '합치기 요청 #12 · 호출이 중간에 끊김', '합치기 요청 #13', '→ origin · 호출이 중간에 끊김', '→ origin'],
+    en: ['→ origin · 2 times', '→ origin · forced · 2 times · the call was cut off', 'creation requested · the call was cut off', 'merge requested #12 · the call was cut off', 'merge requested #13', '→ origin · the call was cut off', '→ origin'],
+  };
+  const frozen = (await buildSnapshot(index, { redact: false })).sessions[f.id].flow;
+  for (const rows of [outward(liteOf(await index.detail(f.id))), outward(frozen)]) {
+    assert.deepEqual(rows.map((x) => [x.kind, x.n ?? null, x.cut === true, !!x.agentId]), [
+      ['push', 2, false, false], ['push', 2, true, false], ['pr', null, true, false], ['pr', null, true, false], ['pr', null, false, false], ['push', 1, true, true], ['push', 1, false, true],
+    ]);
+    assert.ok(rows.every((x) => x.cut === true || !('cut' in x)), 'one that was not cut carries no word of it');
+    for (const [lang, said] of Object.entries(want)) {
+      setLang(lang);
+      assert.deepEqual(rows.map((x) => ledgerWords(x, ledgerOutcome)), said, lang);
+    }
+    setLang('ko');
+    assert.deepEqual(rows.map(ledgerTip), rows.map((x) => (x.cut ? null : t('flow.sent.tip'))));
+  }
 });
 
 test('a snapshot carries how the calls ended and what the live process waits for, masked or whole: a masked command is still the call it was', async () => {

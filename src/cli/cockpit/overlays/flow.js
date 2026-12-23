@@ -6,7 +6,7 @@
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { hhmm, outboundWords, wakeGlyph, wakeLabel, STATE_STYLE, STATE_GLYPH } from '../../../../web/js/words.js';
 import { stopWords } from '../../../../web/js/delivery.js';
-import { kindWord, approvalOutcome, askOutcome, directiveOutcome, ranAnyway, reasonWords } from '../../../../web/js/ledger.js';
+import { kindWord, approvalOutcome, askOutcome, directiveOutcome, ledgerWords, ranAnyway } from '../../../../web/js/ledger.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
 import { wrap } from '../../brief.js';
 import { createList, loader, refusal, letter, fitRow } from './frame.js';
@@ -126,8 +126,8 @@ export function createFlow(ctx) {
 
   /**
    * What was decided, a row each; and, where a row says how its call ended, the note at the foot of the window: what those
-   * words leave out, which the page says in their title (web/js/flow.js ledgerTip). Such a row's outcome and its reason
-   * stand under it, on lines of their own: after a long command they would be the first to be cut.
+   * words leave out, which the page says in their title (web/js/flow.js ledgerTip). What such a row came to, with its
+   * reason and how the call ended, stands under it, on lines of its own: after a long command it would be the first to be cut.
    */
   function decisionsBody(cols) {
     const v = d.value ?? {};
@@ -137,14 +137,14 @@ export function createFlow(ctx) {
       commands: v.commands ?? [], prs: v.prs ?? [], sentByAgents: v.sentByAgents ?? [], stop: v.stop ?? null });
     const body = [{ pieces: [['bold', t('ov.fl.decisions', { n: all.length })]] }];
     for (const x of all) {
-      const outcome = outcomeWords(x, v.headless === true);
-      // Why, in the page's words (web/js/flow.js ledgerReason): said without a terminal in a headless session (K5).
-      const why = reasonWords(x, v.headless === true);
-      const beside = x.came ? [] : [['dim', outcome ? ` · ${outcome}` : ''], ['dim', why ? ` — ${why}` : '']];
-      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''], ...beside, ['dim', Number.isFinite(x.ref) ? ` · T${x.ref}` : '']] });
+      // The page's words for the row (web/js/ledger.js ledgerWords), its reason said without a terminal in a headless session (K5).
+      const said = ledgerWords(x, outcomeWords, v.headless === true);
+      // A reason with nothing before it brings its own dash.
+      const beside = x.came || !said ? '' : said.startsWith(' ') ? said : ` · ${said}`;
+      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''], ['dim', beside], ['dim', Number.isFinite(x.ref) ? ` · T${x.ref}` : '']] });
       if (!x.came) continue;
       const style = ranAnyway(x) ? 'red' : 'dim';
-      for (const line of wrap([outcome, why].filter(Boolean).join(' — '), Math.max(8, cols - 7), { even: true })) body.push({ pieces: [['', '      '], [style, line]] });
+      for (const line of wrap(said, Math.max(8, cols - 7), { even: true })) body.push({ pieces: [['', '      '], [style, line]] });
     }
     return { body, note: all.some((x) => x.came) ? [['dim', t('ov.fl.came')]] : null };
   }
