@@ -13,6 +13,7 @@ node bin/centaur.js demo      # 가짜 함대로 관제탑 실행
 node bin/centaur.js doctor    # 설치 상태와 포맷 드리프트
 node test/measure/live-claude.mjs   # 실제 claude로 실측 시나리오. --yes 없이는 `claude --version`, `claude plugin validate`, 계획과 지출 상한만 내고 2로 끝난다. `--only if`는 훅 `if`의 탐침이고 기본 계획 밖이다. 돈이 들어 사람이 돌린다 (D60)
 node test/measure/perf-kit.mjs      # 이 PC에서 node 시작 · 훅 · 상태 줄이 드는 시간(--tree <예전 판 폴더>로 견준다). --parse-debug <로그>…는 claude --debug-file 로그의 훅 시간, --sample <초>는 프로세스의 CPU · 메모리. claude를 띄우지 않고 임시 폴더만 쓴다. 사람이 돌린다 (D110, GUIDE의 느릴 때 재 보기)
+node test/measure/compare-trees.mjs --base <예전 판 폴더> --head <새 판 폴더>   # 한 PC에서 두 판을 번갈아 재고, 줄마다 새 판이 느려진 한도와 잡음 안인지 말한다. claude를 띄우지 않고 임시 폴더만 쓴다. 다른 일이 없는 PC에서 사람이 돌린다
 ```
 
 검사 명령은 파이프 없이 돌린다. `npm test | tail`의 종료 코드는 `tail`의 것이다.
