@@ -68,12 +68,72 @@ function endOf(session, ev, c, process) {
 }
 
 /**
+ * What a look for the call of a request found, by the model of the session it was looked for in: the calls that may be it,
+ * newest first (`calls`), and how many of the model's events were read for it (`read`). Which events those are never
+ * changes — the id, the tool and the time of a call are written once, and events are only ever added —, so the next look
+ * reads what was added since and nothing else, for a call the record does not hold too. How a call went is not kept.
+ */
+const LOOKS = new WeakMap();
+/** How many looks of one session are kept, the last asked for: its detail asks for ten. */
+const LOOKS_KEPT = 32;
+/** What a look is kept by: the id the request names, or its tool and its time (callByText). No tool of a shell begins with "#". */
+const lookOf = (request) => (request.toolUseId ? `#${request.toolUseId}` : `${request.tool} ${request.requestedAt}`);
+
+/**
+ * Looks for the calls of these requests in a session's record, reading it once for all of them. callOutcome looks for its
+ * own request's by itself: this is for a caller that is about to ask it of several.
+ * @param {object} session the model of the session that made the calls @param {object[]} requests as callOutcome takes them
+ */
+export function findCalls(session, requests) {
+  const { events } = session;
+  let looks = LOOKS.get(session);
+  if (!looks) LOOKS.set(session, looks = new Map());
+  const behind = [];
+  for (const request of requests) {
+    if (!hasCall(request) || !(request.toolUseId || SHELL_TOOLS.has(request.tool))) continue;
+    const key = lookOf(request);
+    const look = looks.get(key) ?? { read: 0, calls: [] };
+    looks.delete(key);
+    looks.set(key, look);
+    if (look.read < events.length && !behind.some((x) => x.look === look)) behind.push({ look, request, added: [], over: false });
+  }
+  for (const key of looks.keys()) { if (looks.size <= LOOKS_KEPT) break; looks.delete(key); }
+  const from = Math.min(...behind.map((x) => x.look.read));
+  for (let i = events.length - 1; i >= from; i -= 1) {
+    const ev = events[i];
+    if (ev.k !== 'U') continue;
+    let over = true;
+    for (const x of behind) {
+      if (!x.over && i >= x.look.read) take(x, ev);
+      if (!x.over) over = false;
+    }
+    if (over) break;
+  }
+  for (const { look, added, over } of behind) { look.calls = over ? added : [...added, ...look.calls]; look.read = events.length; }
+}
+
+/** Takes a tool call into a look if it may be the one looked for. `over`: nothing before it can be. */
+function take(x, ev) {
+  const { toolUseId, tool, requestedAt } = x.request;
+  if (toolUseId) { if (ev.id === toolUseId) { x.added.push(ev); x.over = true; } return; }
+  if (!finite(ev.t)) return;
+  if (ev.t < requestedAt - ISSUED_WITHIN_MS) x.over = true;
+  else if (!(ev.t > requestedAt) && ev.name === tool) x.added.push(ev);
+}
+
+/** The calls that may be the one a request is about, newest first: the one its id names, or its tool's in the ten minutes before it. */
+function callsFor(request, session) {
+  findCalls(session, [request]);
+  return LOOKS.get(session).get(lookOf(request)).calls;
+}
+
+/**
  * The call a request names by its id, in the record of the session that made it — or why it is not that call's: the
  * tool, or a shell's command, is another, or the call had its result before the request was made. Any local process can
  * file a request under an id of its choosing (the hook's door has no key), so an id alone joins nothing.
  */
 function callById(request, session, show) {
-  const ev = session.events.findLast((e) => e.k === 'U' && e.id === request.toolUseId);
+  const [ev] = callsFor(request, session);
   if (!ev) return { why: 'no_call' };
   const c = session.commandById.get(ev.id);
   const at = endedAt(ev);
@@ -114,11 +174,7 @@ function callByText(request, session, show) {
   if (!commands.length) return { why: 'no_id' };
   const until = request.decision === 'allow' && finite(request.decidedAt) ? request.decidedAt : request.requestedAt;
   let found = null;
-  for (let i = session.events.length - 1; i >= 0; i -= 1) {
-    const ev = session.events[i];
-    if (ev.k !== 'U' || !finite(ev.t)) continue;
-    if (ev.t < request.requestedAt - ISSUED_WITHIN_MS) break;
-    if (ev.t > request.requestedAt || ev.name !== request.tool) continue;
+  for (const ev of callsFor(request, session)) {
     const c = session.commandById.get(ev.id);
     const at = endedAt(ev);
     if (!c || c.cut || !commands.includes(c.cmd) || (at !== null && at < until)) continue;

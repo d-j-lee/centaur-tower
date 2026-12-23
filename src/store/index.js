@@ -19,7 +19,7 @@ import { attentionFor, attentionScore } from '../core/attention.js';
 import { coversTree, evidenceFor, fileKeyOf, inTree, otherCheckout, spelledPath, wholePath } from '../core/evidence.js';
 import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
 import { northStarOf } from '../core/northstar.js';
-import { actsOf, afterDirectives, awaited, callOutcome } from '../core/outcome.js';
+import { actsOf, afterDirectives, awaited, callOutcome, findCalls } from '../core/outcome.js';
 import { cardNorthStar } from '../core/cardnorth.js';
 import { contextInfo } from '../core/metrics.js';
 import { changedFilesOf, changedRowsOf, fleetSince, sinceBaseline, sinceOf, stopOutcome } from '../core/flow.js';
@@ -672,8 +672,9 @@ export class Index extends EventEmitter {
   /**
    * The session's subagents' work (delegatedWork), its evidence (evidenceFor) and the files it and they changed
    * (changedFilesOf), built again only once the session or one of its subagents has moved, or a subagent's meta (the
-   * worktree it was given) came in.
-   * @returns {{work:object|null, evidence:object, changed:{n:number, added:number, removed:number, atLeast:boolean}}}
+   * worktree it was given) came in — the files only once what they are made of has (changedIn).
+   * @returns {{work:object|null, evidence:object, files:object, changed:{n:number, added:number, removed:number,
+   *   atLeast:boolean}}} changed: the count · files: what it and the rows are kept in (changedIn)
    */
   workOf(e) {
     let key = this.revOf(e.session);
@@ -683,25 +684,43 @@ export class Index extends EventEmitter {
     if (e.agents.size) this.builds.work += 1;
     const evidence = evidenceFor(e.session, work);
     this.builds.evidence += 1;
-    e.memo = { key, work, evidence, changed: changedFilesOf(e.session, null, work) };
+    const files = this.changedIn(e, work);
+    e.memo = { key, work, evidence, files, changed: files.count };
     return e.memo;
+  }
+
+  /**
+   * The count of the files the session and its subagents changed, and their rows once a detail asked for them
+   * (changedRows). Most new lines change no file, so both stand until what they are read from moves: the changes and the
+   * file-changing commands of the session or of a subagent (their `changesRev`), the directory the session is in, which
+   * says what is its own (delegatedWork) and what its rows are relative to, or the worktree a subagent's meta names. Told
+   * by a look at each subagent, never at a change.
+   * @returns {{of:unknown[], count:{n:number, added:number, removed:number, atLeast:boolean}, rows:object|null}}
+   */
+  changedIn(e, work) {
+    const s = e.session;
+    const of = [s, s.changesRev, s.cwdNow];
+    for (const a of e.agents.values()) of.push(a.session, a.session.changesRev, a.meta?.worktree);
+    const kept = e.memo?.files;
+    if (kept?.of.length === of.length && kept.of.every((x, i) => x === of[i])) return kept;
+    return { of, count: changedFilesOf(s, null, work), rows: null };
   }
 
   /**
    * The files the session's count is made of, by name (changedRowsOf): its own, and its subagents' with their path as
    * seen from the directory the session is in now; and how many of the subagents' edits of those files have their result.
    * A call that failed is no edit: on a file already changed it moves nothing here, as it wrote nothing. Masked as every
-   * text this index shows. Made when a detail is first asked for, and kept with the work they are made of (workOf).
+   * text this index shows. Made when a detail is first asked for, and kept with the count (changedIn).
    */
   changedRows(e) {
-    const memo = this.workOf(e);
-    if (!memo.rows) {
-      const { own, byAgents } = changedRowsOf(e.session, memo.work);
+    const { work, files } = this.workOf(e);
+    if (!files.rows) {
+      const { own, byAgents } = changedRowsOf(e.session, work);
       const cwd = e.session.cwdNow ?? e.session.cwd;
-      const settled = (memo.work?.touched ?? []).filter((c) => c.key !== null && !c.open).length;
-      memo.rows = this.masked({ filesOwn: own, filesByAgents: byAgents.map((f) => ({ path: relPath(f.abs, cwd), ...f })), filesByAgentsSettled: settled });
+      const settled = (work?.touched ?? []).filter((c) => c.key !== null && !c.open).length;
+      files.rows = this.masked({ filesOwn: own, filesByAgents: byAgents.map((f) => ({ path: relPath(f.abs, cwd), ...f })), filesByAgentsSettled: settled });
     }
-    return memo.rows;
+    return files.rows;
   }
 
   /**
@@ -2334,25 +2353,34 @@ export class Index extends EventEmitter {
     const list = this.desk.recentApprovals(Infinity);
     const e = this.entries.get(id);
     const live = this.liveOf(id);
-    return (Array.isArray(list) ? list : []).filter((a) => a?.sessionId === id).slice(-DECIDED_KEPT).map((kept) => {
-      const a = { ...kept, agentId: kept.agentId ? this.sealed(short(kept.agentId)) : null };
-      const applied = e?.applied?.has(a.id) === true;
-      const came = e ? this.cameOf(e, { ...a, applied }, agents, live) : null;
-      return { ...decidedHead(a, (v) => this.masked(v), applied), ...(came ? { came } : {}) };
+    const asked = (Array.isArray(list) ? list : []).filter((a) => a?.sessionId === id).slice(-DECIDED_KEPT).map((kept) => this.askedOf(e, kept));
+    for (const model of new Set(asked.map((x) => x.model))) if (model) findCalls(model, asked.filter((x) => x.model === model).map((x) => x.request));
+    return asked.map((x) => {
+      const came = e ? this.cameOf(e, x, agents, live) : null;
+      return { ...decidedHead(x.a, (v) => this.masked(v), x.request.applied), ...(came ? { came } : {}) };
     });
   }
 
   /**
-   * How the call of one finished request ended (callOutcome), read in the record of the one that made it: the session,
-   * or the subagent the request names (`agentId`, the id the index keeps it by). A subagent that asked and went quiet no
-   * longer reads as at work, but its call can still end while the session waits for the call that launched it.
+   * A finished request with its subagent under the id the index keeps it by, the same as callOutcome reads it, and the
+   * model of the one that made its call: the session, or that subagent (null: there is no record of it).
    */
-  cameOf(e, a, agents, live) {
-    const { agentId } = a;
+  askedOf(e, kept) {
+    const agentId = kept.agentId ? this.sealed(short(kept.agentId)) : null;
+    const a = { ...kept, agentId };
+    const model = (agentId === null ? e?.session : e?.agents.get(agentId)?.session) ?? null;
+    return { a, model, request: { ...a, applied: e?.applied?.has(a.id) === true, toolUseId: this.kept(a.toolUseId, NAME_KEEP) || null } };
+  }
+
+  /**
+   * How the call of one finished request ended (callOutcome). A subagent that asked and went quiet no longer reads as at
+   * work, but its call can still end while the session waits for the call that launched it.
+   * @param {object} asked as askedOf() gives it
+   */
+  cameOf(e, { a: { agentId }, model, request }, agents, live) {
     const row = agentId === null ? null : agents.find((x) => x.agentId === agentId);
     const agentOpen = agentId === null || row?.atWork === true || (!!row?.toolUseId && awaited(e.session, { id: row.toolUseId, line: row.line, startTs: row.startTs }, live));
-    const model = agentId === null ? e.session : e.agents.get(agentId)?.session ?? null;
-    return callOutcome({ ...a, toolUseId: this.kept(a.toolUseId, NAME_KEEP) || null }, model, { show: (v) => this.masked(v), ...live, agentOpen });
+    return callOutcome(request, model, { show: (v) => this.masked(v), ...live, agentOpen });
   }
 
   /**

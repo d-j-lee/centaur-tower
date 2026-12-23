@@ -7,7 +7,7 @@ import { fake, load, growth, T0 } from '../helpers.js';
 import { hookClosure, staticImports } from '../../scripts/hook-closure.js';
 import { permissionCard } from '../../src/core/answer.js';
 import { runOutcome } from '../../src/core/evidence.js';
-import { CALL_OUTCOMES, UNSEEN_WHY, callOutcome } from '../../src/core/outcome.js';
+import { CALL_OUTCOMES, UNSEEN_WHY, callOutcome, findCalls } from '../../src/core/outcome.js';
 import { redactDeep } from '../../src/core/redact.js';
 import { createSession, ingestLine } from '../../src/core/session.js';
 
@@ -236,6 +236,87 @@ test('callOutcome: a denied request says nothing, unless the call joined by its 
   const f = fake();
   f.prompt('push it').background(PUSH, { taskId: 'bsh1' });
   assert.deepEqual(callOutcome(asked(f, deny), load(f), LIVE), { what: 'ended', basis: 'observed', line: 1 }, 'launched is run');
+});
+
+/** Counts, from now on, how many of a model's events are read. */
+function eventReads(s) {
+  const seen = { n: 0 };
+  s.events = new Proxy(s.events, { get(target, key) { if (typeof key === 'string' && /^\d+$/.test(key)) seen.n += 1; return Reflect.get(target, key); } });
+  return seen;
+}
+
+test('callOutcome: a call is looked for once; after a new line only that line is read, for a call the record does not hold too', () => {
+  for (const cwd of ['/work/shop-api', 'C:\\work\\shop-api']) {
+    const f = fake({ cwd }).prompt('push it').tool('Bash', { command: PUSH }, { ms: 5000 });
+    const requests = [asked(f), asked(f, { toolUseId: 'toolu_none' }), asked(f, { toolUseId: null }), asked(f, { toolUseId: null, command: 'git push' })];
+    for (let i = 0; i < 200; i += 1) f.tick(1000).tool('Read', { file_path: 'a.js' }, { text: 'x' });
+    const s = load(f);
+    const said = () => requests.map((r) => callOutcome(r, s, LIVE)?.why ?? 'ended');
+    assert.deepEqual(said(), ['ended', 'no_call', 'ended', 'no_call']);
+    const reads = eventReads(s);
+    assert.deepEqual([said(), reads.n], [['ended', 'no_call', 'ended', 'no_call'], 0], `${cwd}: nothing new`);
+    const more = f.tool('Edit', { file_path: 'a.js', old_string: 'a', new_string: 'b' }).records.slice(-2);
+    more.forEach((r, i) => ingestLine(s, JSON.stringify(r), f.records.length - 2 + i));
+    said();
+    assert.ok(reads.n > 0 && reads.n <= requests.length, `${cwd}: ${reads.n} events read for ${requests.length} requests after one call more`);
+  }
+});
+
+test('findCalls: requests of before and new ones looked for together keep each its own call', () => {
+  const f = fake().prompt('push it').tool('Bash', { command: PUSH }, { ms: 5000 });
+  const byText = asked(f, { toolUseId: null });
+  const s = load(f);
+  const said = (request) => { const o = callOutcome(request, s, LIVE); return o.why ?? o.what; };
+  assert.equal(said(byText), 'ended');
+  f.tool('Bash', { command: 'ls' }, { ms: 5000 }).records.slice(-2).forEach((r, i) => ingestLine(s, JSON.stringify(r), f.records.length - 2 + i));
+  const last = asked(f, { command: 'ls', requestedAt: f.clock - 4000, decidedAt: f.clock - 3000 });
+  const elsewhere = { ...byText, tool: 'PowerShell' };
+  findCalls(s, [last, byText, elsewhere, { ...byText, kind: 'question' }, { ...byText, tool: 'WebFetch' }]);
+  assert.deepEqual([last, byText, elsewhere].map(said), ['ended', 'ended', 'no_call']);
+  const reads = eventReads(s);
+  assert.deepEqual([callOutcome({ ...last, toolUseId: f.openedLast.replace(/.$/, 'x') }, s, LIVE).why, reads.n], ['no_call', s.events.length]);
+  reads.n = 0;
+  assert.deepEqual([[last, byText, elsewhere].map(said), reads.n], [['ended', 'ended', 'no_call'], 0]);
+  const anew = load(f);
+  const few = eventReads(anew);
+  assert.deepEqual([callOutcome(last, anew, LIVE).what, few.n], ['ended', 1], 'a look for an id stops at its call');
+});
+
+test('callOutcome: what is kept of a look for a call is what a look anew says, after every line', () => {
+  const f = fake().prompt('push it').tick(20 * 60_000);
+  const at = f.clock;
+  f.tool('Bash', { command: PUSH }, { pending: true });
+  const first = f.openedLast;
+  const waiting = f.open;
+  f.tool('Bash', { command: 'git push' }, { ms: 9000 });
+  const second = f.openedLast;
+  f.open = waiting;
+  f.result({ text: 'ok' });
+  // The clock steps back: a call written later was issued, by its time, before the request; then one of long before it.
+  const { clock } = f;
+  f.clock = at + 100;
+  f.tool('Bash', { command: PUSH }, { ms: 60_000 });
+  const later = f.openedLast;
+  f.clock = at - 15 * 60_000;
+  f.tool('Bash', { command: 'ls' });
+  f.clock = clock;
+  // The id of a call used again: the newest is the one it names.
+  const again = f.tool('Bash', { command: PUSH }, { error: 'Exit code 1\nno' }).records.slice(-2).map((r) => JSON.parse(JSON.stringify(r).replaceAll(f.openedLast, first)));
+  f.records.splice(-2, 2, ...again);
+  const when = { requestedAt: at + 1000, decidedAt: at + 2000 };
+  const requests = [first, second, later, 'toolu_none', null].flatMap((toolUseId) => [PUSH, 'git push'].map((command) => asked(f, { ...when, toolUseId, command })));
+  const grown = createSession({ id: f.id, file: 'mem.jsonl', project: 'mem' });
+  const seen = new Set();
+  f.records.forEach((r, i) => {
+    ingestLine(grown, JSON.stringify(r), i);
+    const anew = load({ id: f.id, records: f.records.slice(0, i + 1) });
+    for (const request of requests) {
+      const said = callOutcome(request, grown, LIVE);
+      assert.deepEqual(said, callOutcome(request, anew, LIVE), `line ${i}: ${request.toolUseId} ${request.command}`);
+      seen.add(`${said.what} ${said.why ?? ''}`.trim());
+    }
+  });
+  assert.deepEqual([...seen].sort(), ['ended', 'failed', 'open', 'unseen ambiguous', 'unseen mismatch', 'unseen no_call'], 'each way it can come out');
 });
 
 test('callOutcome: the look for a call grows with the session as a line does', () => {

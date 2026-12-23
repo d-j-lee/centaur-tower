@@ -714,12 +714,30 @@ const linkTime = (p) => (finite(p.t) ? p.t : finite(p.ts) ? p.ts : null);
 const later = (t, from) => from === null || (finite(t) && t > from);
 
 /**
+ * What the file of a change is called, kept with the change once its session's files were listed (changedRowsOf): its
+ * `key` (fileKeyOf) and, for a change a row took its path from, the whole path as the list says it (`abs`, spelledPath).
+ * Neither moves: a change's path is written once, and its directory is the one of its line (cwdAt), which a later record
+ * cannot come before, whatever its clock says. A change taken back takes its names along. Nothing is kept for a session
+ * nobody opened: the names take about as much room as the change itself.
+ */
+const NAMES = new WeakMap();
+const LISTED = new WeakSet();      // the session models whose files were listed
+
+/** The names of a session's own change; null for a shell command's, which names no file. */
+function ownNames(session, c) {
+  const { p } = c;
+  if (typeof p !== 'string' || !p) return null;
+  const names = { key: fileKeyOf(p, cwdAt(session, c.l)), abs: null };
+  if (LISTED.has(session)) NAMES.set(c, names);
+  return names;
+}
+
+/**
  * Walks the changes after `from` (all of them where it is null) that a count of files is made of: the session's own that
  * name a file, from the newest back to the first one at or before `from`, then its subagents' (`extra.touched`, which
  * come in no order of time).
- * @param {(key:string|null, change:object, cwd:string|null|undefined)=>void} visit `key`: the file's (fileKeyOf); null
- *   for a subagent's shell command, which changed files and names none · `cwd`: where the session stood when it made a
- *   change of its own (null: not known); undefined for a subagent's change
+ * @param {(key:string|null, change:object, theirs:boolean)=>void} visit `key`: the file's (fileKeyOf); null for a
+ *   subagent's shell command, which changed files and names none · `theirs`: is the change a subagent's?
  */
 function eachChange(session, from, extra, visit) {
   const changes = list(session?.changes);
@@ -727,11 +745,18 @@ function eachChange(session, from, extra, visit) {
     const c = changes[i];
     if (!isObj(c)) continue;
     if (from !== null && finite(c.t) && c.t <= from) break;
-    if (!later(c.t, from) || typeof c.p !== 'string' || !c.p) continue;
-    const cwd = cwdAt(session, c.l);
-    visit(fileKeyOf(c.p, cwd), c, cwd);
+    if (!later(c.t, from)) continue;
+    const names = NAMES.get(c) ?? ownNames(session, c);
+    if (names) visit(names.key, c, false);
   }
-  for (const c of isObj(extra) ? list(extra.touched) : []) if (isObj(c) && later(c.t, from)) visit(c.key ?? null, c);
+  for (const c of isObj(extra) ? list(extra.touched) : []) if (isObj(c) && later(c.t, from)) visit(c.key ?? null, c, true);
+}
+
+/** The whole path of the file a change names, as a list of files says it (spelledPath): worked out once, and kept. */
+function listedPath(session, c, key, theirs) {
+  let names = NAMES.get(c);
+  if (!names) NAMES.set(c, names = { key, abs: null });
+  return names.abs ??= theirs ? spelledPath(c.path) : spelledPath(c.p, cwdAt(session, c.l));
 }
 
 /**
@@ -781,22 +806,22 @@ const byChanges = (a, b) => (b.edits + b.writes) - (a.edits + a.writes) || (b.la
  *   subagents changed it
  */
 export function changedRowsOf(session, extra = null) {
+  if (isObj(session)) LISTED.add(session);
   const own = new Map();
   const byAgents = new Map();
-  eachChange(session, null, extra, (key, c, cwd) => {
+  eachChange(session, null, extra, (key, c, theirs) => {
     if (key === null) return;
-    const mine = cwd !== undefined;
-    const rows = mine ? own : byAgents;
+    const rows = theirs ? byAgents : own;
     let row = rows.get(key);
     if (!row) {
-      row = { abs: mine ? spelledPath(c.p, cwd) : spelledPath(c.path), edits: 0, writes: 0, added: 0, removed: 0, last: null };
-      if (mine) row.line = c.l; else row.agents = new Set();
+      row = { abs: listedPath(session, c, key, theirs), edits: 0, writes: 0, added: 0, removed: 0, last: null };
+      if (theirs) row.agents = new Set(); else row.line = c.l;
       rows.set(key, row);
     }
     row[c.write === true ? 'writes' : 'edits'] += 1;
     row.added += num(c.added); row.removed += num(c.removed);
     if (finite(c.t) && (row.last === null || c.t > row.last)) row.last = c.t;
-    if (!mine) row.agents.add(c.agentId);
+    if (theirs) row.agents.add(c.agentId);
   });
   return { own: [...own.values()].sort(byChanges), byAgents: [...byAgents.values()].map((row) => ({ ...row, agents: row.agents.size })).sort(byChanges) };
 }

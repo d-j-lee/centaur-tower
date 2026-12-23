@@ -54,7 +54,7 @@ export function wholePath(p, cwd = null) {
   if (typeof p !== 'string' || p === '') return null;
   const dir = typeof cwd === 'string' ? cwd : '';
   const drive = ON_DRIVE.test(dir);
-  // Asked for every change each time a session moves, and nearly every path is one of these: no split, no copy.
+  // In a session on a POSIX path nearly every path is one of these: no split, no copy. On a drive none is, and each is worked out.
   if (!drive && PLAIN_POSIX.test(p)) return p;
   let full = p.replace(/\\/g, '/');
   if (drive) full = full.replace(MOUNTED, '$1:/');

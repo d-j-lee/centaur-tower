@@ -72,6 +72,7 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     changeLines: [],          // lines of every observed project change: Edit/Write calls and mutating shell commands
     changes: [],              // the same changes as {l: line, t: time}; time is what orders them against a subagent's work.
                               // An Edit's or a Write's also names its file and its size (markChange). Both read through withLedger
+    changesRev: 0,            // moves when a change is added, and when an edit or a command that changes files has its result, which may take it back
     commands: [],
     commandById: new Map(),
     intents: [],
@@ -216,6 +217,7 @@ function markChange(s, ev, edit = null) {
   const change = edit ? { l: ev.l, t: ev.t, p: clip(edit.file, PATH_KEEP), added: edit.added, removed: edit.removed, write: edit.write, open: true } : { l: ev.l, t: ev.t };
   book.lines.push(ev.l);
   book.changes.push(change);
+  s.changesRev += 1;
   return change;
 }
 
@@ -499,7 +501,7 @@ function onToolResult(s, rec, result) {
   if (result.error) retractEdit(s, ev);
   // Set, not deleted: an object that lost a key is kept as a dictionary, several times the size, and a session holds many changes.
   const change = s.editing.get(result.id)?.change;
-  if (change) change.open = false;
+  if (change) { change.open = false; s.changesRev += 1; }
   s.editing.delete(result.id);
   const st = rec.structured;
   const c = s.commandById.get(result.id);
@@ -508,6 +510,7 @@ function onToolResult(s, rec, result) {
     c.exit = result.error ? Number(/Exit code (\d+)/.exec(result.text)?.[1] ?? 1) : 0;
     // Any other number above is filled in, or is one the text quotes. The key is there only on such a command.
     if (result.error && !EXIT_SAID.test(result.text)) c.exitUnsaid = true;
+    if (c.mutating) s.changesRev += 1;
     const late = LATE.get(c);
     if (late && rec.ts !== null && (late.t === null || rec.ts > late.t)) late.t = rec.ts;
     // A check that failed is what the human decides on next: its head, its tail and the lines that name failures.
