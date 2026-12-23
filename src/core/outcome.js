@@ -263,7 +263,8 @@ function checksOf(runs, w, shelves, changedAfter) {
  * @param {{from:number, to:number, since:number, until:number, open:boolean}} w from, to: its lines · since, until: its
  *   times, for the work of a subagent · open: it is the last window, and nothing has ended it
  * @returns {{seen:object, quiet:boolean}} seen: the keys of After that say it, none when there is nothing · quiet:
- *   nothing in it is left out of `seen` either, such as an edit with no result or a file of another checkout
+ *   `seen` leaves out no change and no check, such as an edit with no result or a file of another checkout; it may leave
+ *   out a subagent that only read and has ended
  */
 function windowOf(w, shelves, acted) {
   const { session } = shelves;
