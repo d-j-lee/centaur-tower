@@ -974,16 +974,15 @@ export function tokenEstimate(text) {
 
 /**
  * The word for a turn's state, as its key. A turn with no report is in progress, or waits for an answer, only while its
- * session is not at rest: at rest it was interrupted where the session's status says so, stopped where the operator's
- * stop was asked for in it (by time, as the ledger places a stop: src/core/flow.js turnAtTime), and otherwise the page
- * cannot tell how it ended, and says nothing.
+ * session is not at rest: at rest it was stopped where the operator's stop was asked for in it (by time, as the ledger
+ * places a stop: src/core/flow.js turnAtTime), whatever became of its terminal since, interrupted where the session's
+ * status says so, and otherwise the page cannot tell how it ended, and says nothing.
  * @param {{state:string, start?:number|null}} turn (src/core/story.js) @param {{status?:object, stop?:object|null}|null} [d] its session, where the turn is that session's last
  * @returns {string|null} a key, or null: no word
  */
 export function turnStateKey(turn, d = null) {
   const ended = turn.state !== 'open' && turn.state !== 'waiting';
   if (ended || (d?.status?.state !== 'your_turn' && d?.status?.state !== 'idle')) return `turn.state.${turn.state}`;
-  if (d.status.reason === 'interrupted') return 'turn.state.interrupted';
-  const stopped = d.stop?.outcome === 'stopped' && Number.isFinite(turn.start) && d.stop.requestedAt >= turn.start;
-  return stopped ? 'turn.state.stopped' : null;
+  if (d.stop?.outcome === 'stopped' && Number.isFinite(turn.start) && d.stop.requestedAt >= turn.start) return 'turn.state.stopped';
+  return d.status.reason === 'interrupted' ? 'turn.state.interrupted' : null;
 }
