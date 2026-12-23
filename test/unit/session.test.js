@@ -435,3 +435,21 @@ test('a denied Agent call started no subagent, so the session lists none; one wh
   assert.deepEqual(listed(fake().prompt('go').tool('Agent', call('a'), { text: 'done' }).tool('Agent', call('b'), no).tool('Agent', call('c'), { text: 'done' }).pending('Agent', call('d'))),
     [['a', 'completed'], ['c', 'completed'], ['d', 'running']], 'the others keep their order');
 });
+
+test('a change made by an Edit or a Write says how many lines it added and removed, and is open while its result is out', () => {
+  const f = fake().prompt('go').tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a\nb', new_string: 'c' }, { text: 'ok' })
+    .tool('MultiEdit', { file_path: '/work/shop-api/b.js', edits: [{ old_string: 'a', new_string: 'b\nc' }, { old_string: 'd', new_string: 'e' }] }, { text: 'ok' })
+    .tool('Bash', { command: "sed -i 's/a/b/' c.js" }, { text: '' })
+    .pending('Write', { file_path: '/work/shop-api/d.js', content: 'x\ny\nz' });
+  const told = (s) => s.changes.map((c) => [c.p ?? null, c.added, c.removed, c.write, c.open]);
+  assert.deepEqual(told(load(f)), [
+    ['/work/shop-api/a.js', 1, 2, false, false],
+    ['/work/shop-api/b.js', 3, 2, false, false],
+    [null, undefined, undefined, undefined, undefined],
+    ['/work/shop-api/d.js', 3, 0, true, true],
+  ]);
+  // An error takes the change back.
+  assert.deepEqual(load(fake().prompt('go').tool('Write', { file_path: '/work/shop-api/d.js', content: 'x' }, { error: 'no' })).changes, []);
+  // One the human moved on from before its result came stays open.
+  assert.deepEqual(told(load(fake().prompt('go').pending('Write', { file_path: '/work/shop-api/d.js', content: 'x' }).prompt('never mind'))), [['/work/shop-api/d.js', 1, 0, true, true]]);
+});

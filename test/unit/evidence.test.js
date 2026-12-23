@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fake, load, tmpDir, T0 } from '../helpers.js';
-import { evidenceFor } from '../../src/core/evidence.js';
+import { evidenceFor, fileKeyOf, wholePath } from '../../src/core/evidence.js';
 import { turnIndex } from '../../src/core/flow.js';
 import { buildStory } from '../../src/core/story.js';
 import { redact } from '../../src/core/redact.js';
@@ -197,4 +197,28 @@ test('redaction masks credentials but keeps the surrounding text readable', () =
 test('redaction can also mask e-mail addresses on request', () => {
   assert.equal(redact('mail me@example.com now'), 'mail me@example.com now');
   assert.equal(redact('mail me@example.com now', { emails: true }), 'mail ‹email› now');
+});
+
+test('fileKeyOf: one key for one file — a drive written the Git Bash, Cygwin and WSL way, either case, relative; a POSIX path keeps its case', () => {
+  const win = 'C:\\Repo';
+  for (const p of ['C:\\Repo\\src\\A.ts', 'c:/repo/src/a.ts', '/c/Repo/src/a.ts', '/cygdrive/c/repo/src/A.ts', '/mnt/c/Repo/src/A.ts', 'src\\A.ts', 'src/lib/../a.ts']) {
+    assert.equal(fileKeyOf(p, win), 'c:/repo/src/a.ts', p);
+  }
+  assert.equal(fileKeyOf('C:\\Repo\\A.ts'), 'c:/repo/a.ts', 'a drive path needs no directory');
+  assert.equal(fileKeyOf('\\\\Host\\Share\\A.ts', win), '//host/share/a.ts', 'a share');
+  assert.equal(fileKeyOf('/c/Repo/A.ts', '/work'), '/c/Repo/A.ts', 'from a POSIX directory "/c" is a folder');
+  assert.equal(fileKeyOf('/work/Shop/A.js', '/work/Shop'), '/work/Shop/A.js');
+  assert.notEqual(fileKeyOf('/work/Shop/a.js', '/work/Shop'), fileKeyOf('/work/Shop/A.js', '/work/Shop'));
+  assert.equal(fileKeyOf('src/a.js', '/work/shop/'), '/work/shop/src/a.js');
+  assert.equal(fileKeyOf('src/a.js'), 'src/a.js', 'no directory known: as written');
+  for (const p of ['', null, undefined, 7, {}]) assert.equal(fileKeyOf(p, win), null);
+});
+
+test('wholePath: the path a key is made of, its case as written; a share keeps both its slashes where dots and empty segments are resolved', () => {
+  assert.equal(wholePath('/c/Repo/src/../A.ts', 'C:\\Repo'), 'c:/Repo/A.ts');
+  assert.equal(wholePath('..\\B\\A.ts', '\\\\Host\\Share\\Repo'), '//Host/Share/B/A.ts');
+  assert.equal(wholePath('/work//shop/./A.js'), '/work/shop/A.js');
+  assert.equal(wholePath('//work/shop/A.js', '/work/shop'), '/work/shop/A.js', 'from a POSIX directory "//" is the root');
+  assert.equal(wholePath('A.js', '/'), '/A.js');
+  assert.equal(wholePath(''), null);
 });

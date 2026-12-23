@@ -68,8 +68,8 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     tools: {},
     files: new Map(),
     changeLines: [],          // lines of every observed project change: Edit/Write calls and mutating shell commands
-    changes: [],              // the same changes as {l: line, t: time}; time is what orders them against a subagent's work
-                              // (both read through withLedger)
+    changes: [],              // the same changes as {l: line, t: time}; time is what orders them against a subagent's work.
+                              // An Edit's or a Write's also names its file and its size (markChange). Both read through withLedger
     commands: [],
     commandById: new Map(),
     intents: [],
@@ -200,10 +200,16 @@ function taskNumberIn(s, written, shownText) {
 /** What a task is matched by: its id, unless it shows another (taskReads). */
 const readOf = (s, task) => s.taskReads.get(task) ?? task.id;
 
-/** `file`: the full path of a file an Edit or Write changed — where the change landed, whoever made it and from wherever. */
-function markChange(s, ev, file = null) {
+/**
+ * Enters a change in the ledger.
+ * @param {{file:string, added:number, removed:number, write:boolean}|null} [edit] what an Edit or a Write changed: the
+ *   file's full path — where the change landed, whoever made it and from wherever —, the lines it added and removed, and
+ *   whether it wrote the whole file. A shell command's change names no file. An edit's change is `open` until its result
+ *   comes; one whose result never came stays open.
+ */
+function markChange(s, ev, edit = null) {
   const book = LEDGER.get(s);
-  const change = file ? { l: ev.l, t: ev.t, p: clip(file, PATH_KEEP) } : { l: ev.l, t: ev.t };
+  const change = edit ? { l: ev.l, t: ev.t, p: clip(edit.file, PATH_KEEP), added: edit.added, removed: edit.removed, write: edit.write, open: true } : { l: ev.l, t: ev.t };
   book.lines.push(ev.l);
   book.changes.push(change);
   return change;
@@ -275,7 +281,7 @@ function touchFile(s, input, name, ev) {
   const editCwd = f.editCwd;
   f.editCwd = s.cwdNow;
   // Only scratch files do not change what a check verified. A file in a sibling repository does.
-  const change = changesProject(s, raw) ? markChange(s, ev, resolveDots(raw)) : null;
+  const change = changesProject(s, raw) ? markChange(s, ev, { file: resolveDots(raw), added, removed, write: name === 'Write' }) : null;
   // Counted when it is issued — the cautious reading while the result is out — and taken back if the result is an error.
   const prev = EDIT_OUT.get(f) ?? null;
   const before = s.editing.get(prev);
@@ -481,6 +487,9 @@ function onToolResult(s, rec, result) {
   if (result.denied) ev.denied = true;
   else if (result.error) s.counts.toolErrors += 1;
   if (result.error) retractEdit(s, ev);
+  // Set, not deleted: an object that lost a key is kept as a dictionary, several times the size, and a session holds many changes.
+  const change = s.editing.get(result.id)?.change;
+  if (change) change.open = false;
   s.editing.delete(result.id);
   const st = rec.structured;
   const c = s.commandById.get(result.id);

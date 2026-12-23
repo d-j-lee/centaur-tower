@@ -5,7 +5,8 @@ import { EDIT_TOOLS, askKind, prToolOutcome } from './tools.js';
 import { prRef, repoOf } from './refs.js';
 import { asText, clip, firstLine } from './text.js';
 import { agentCounts, jobsOf } from './jobs.js';
-import { counts, evidenceFor } from './evidence.js';
+import { counts, evidenceFor, fileKeyOf } from './evidence.js';
+import { cwdAt } from './session.js';
 import { wakeKeyOf } from './story.js';
 
 /** Rows the lite detail carries at once: older ones come a page at a time (`before`). */
@@ -615,7 +616,7 @@ const RUN_ENDS = { completed: 'completed', failed: 'failed', killed: 'killed', s
 
 const newCounts = () => ({
   turns: { human: 0, auto: Object.fromEntries(AUTO_KINDS.map((k) => [k, 0])) }, compactions: 0,
-  runsEnded: { completed: 0, failed: 0, killed: 0, lost: 0 }, filesChanged: 0, outbound: { push: 0, pr: 0 }, rateLimited: 0,
+  runsEnded: { completed: 0, failed: 0, killed: 0, lost: 0 }, filesChanged: 0, filesAtLeast: false, outbound: { push: 0, pr: 0 }, rateLimited: 0,
 });
 
 /**
@@ -655,12 +656,64 @@ const firstLinks = (prs) => {
 };
 const linkTime = (p) => (finite(p.t) ? p.t : finite(p.ts) ? p.ts : null);
 
+/** Is the time `t` after `from`? Where `from` is null everything is; otherwise an unknown time is not. */
+const later = (t, from) => from === null || (finite(t) && t > from);
+
+/**
+ * Walks the changes after `from` (all of them where it is null) that a count of files is made of: the session's own that
+ * name a file, from the newest back to the first one at or before `from`, then its subagents' (`extra.touched`, which
+ * come in no order of time).
+ * @param {(key:string|null, change:object)=>void} visit `key`: the file's (fileKeyOf); null for a subagent's shell
+ *   command, which changed files and names none
+ */
+function eachChange(session, from, extra, visit) {
+  const changes = list(session?.changes);
+  for (let i = changes.length - 1; i >= 0; i -= 1) {
+    const c = changes[i];
+    if (!isObj(c)) continue;
+    if (from !== null && finite(c.t) && c.t <= from) break;
+    if (later(c.t, from) && typeof c.p === 'string' && c.p) visit(fileKeyOf(c.p, cwdAt(session, c.l)), c);
+  }
+  for (const c of isObj(extra) ? list(extra.touched) : []) if (isObj(c) && later(c.t, from)) visit(c.key ?? null, c);
+}
+
+/**
+ * The project files a session and its subagents changed after `from`: how many, and the lines the edits added and removed.
+ * The session's own are the ones its changes name (session.js): an Edit or a Write that did not fail, and not of a scratch
+ * file. One file is one however it is spelled and whoever changed it. A shell command names no file, so what it changed is
+ * not in `n`; one that changes files and was not denied makes `n` a floor (`atLeast`), whether it ended, failed (it may
+ * have written before it stopped) or has no result yet.
+ * @param {object|null} session @param {number|null} [from]
+ * @param {{touched?:{t:number|null, key:string|null, added:number, removed:number}[]}|null} [extra] what its subagents changed
+ * @returns {{n:number, added:number, removed:number, atLeast:boolean}}
+ */
+export function changedFilesOf(session, from = null, extra = null) {
+  const since = finite(from) ? from : null;
+  const files = new Set();
+  const out = { n: 0, added: 0, removed: 0, atLeast: false };
+  eachChange(session, since, extra, (key, c) => {
+    if (key === null) { out.atLeast = true; return; }
+    files.add(key);
+    out.added += num(c.added); out.removed += num(c.removed);
+  });
+  out.n = files.size;
+  const commands = list(session?.commands);
+  for (let i = commands.length - 1; i >= 0 && !out.atLeast; i -= 1) {
+    const c = commands[i];
+    if (!isObj(c)) continue;
+    if (since !== null && finite(c.ts) && c.ts <= since) break;
+    if (later(c.ts, since) && c.mutating === true && c.denied !== true) out.atLeast = true;
+  }
+  return out;
+}
+
 /**
  * What happened in a session since `baseline` (sinceBaseline), in counts only — the surfaces word them: the turns started
  * since, the human's and the automatic ones by what woke them; compactions; workflow runs that ended, by how; the
- * evidence state then and now; the project files the session's changes name; pushes and pull-request events (opened,
- * merged) that left the machine; whether a rate limit stopped it. With no baseline, everything counts and `before` is null.
- * From the baseline sinceBaseline gives the human's turns are none: it is at or after their last prompt.
+ * evidence state then and now; the project files changed, and whether that number is a floor (changedFilesOf); pushes and
+ * pull-request events (opened, merged) that left the machine; whether a rate limit stopped it. With no baseline, everything
+ * counts and `before` is null. From the baseline sinceBaseline gives the human's turns are none: it is at or after their
+ * last prompt.
  *
  * It reads the session's events, changes and commands from the newest back to the baseline: the work is what happened
  * since, not the session.
@@ -669,16 +722,17 @@ const linkTime = (p) => (finite(p.t) ? p.t : finite(p.ts) ? p.ts : null);
  * @param {{jobs?:{runs:object[]}|null, evidence?:{state:string}|null, extra?:object|null}} [o] jobs: jobsOf()'s reading,
  *   which the run records on disk inform (without it, the session's own notices) · evidence: evidenceFor() now, as the
  *   caller has it (with its subagents' work, `extra`, which also informs the state then) · extra.sent: the subagents'
- *   commands that sent something ({ts, ok, denied, outbound}), counted in `outbound` as the session's own are
+ *   commands that sent something ({ts, ok, denied, outbound}), counted in `outbound` as the session's own are ·
+ *   extra.touched: what the subagents changed, counted with the session's own (changedFilesOf)
  * @returns {{from:number|null, turns:{human:number, auto:Record<string, number>}, compactions:number,
  *   runsEnded:{completed:number, failed:number, killed:number, lost:number}, checks:{before:string|null, now:string|null},
- *   filesChanged:number, outbound:{push:number, pr:number}, rateLimited:number}}
+ *   filesChanged:number, filesAtLeast:boolean, outbound:{push:number, pr:number}, rateLimited:number}}
  */
 export function sinceOf(session, baseline, { jobs = null, evidence = null, extra = null } = {}) {
   const from = finite(baseline) ? baseline : null;
   const out = { from, ...newCounts(), checks: { before: null, now: null } };
   if (!isObj(session)) return out;
-  const after = (t) => from === null || (finite(t) && t > from);
+  const after = (t) => later(t, from);
   const linked = firstLinks(session.prs);
   // Records are written in time order: walking back, the first one at or before the baseline ends the walk.
   const events = list(session.events);
@@ -698,17 +752,8 @@ export function sinceOf(session, baseline, { jobs = null, evidence = null, extra
       if (pr === 'merged' || (pr === 'opened' && !linked.length)) out.outbound.pr += 1;
     }
   }
-  // The files changed are the ones the session's project changes name (session.js): an Edit or Write that did not fail,
-  // and not a scratch file; by its full path, so one file is one wherever the session stood. A command's change names none.
-  const files = new Set();
-  const changes = list(session.changes);
-  for (let i = changes.length - 1; i >= 0; i -= 1) {
-    const c = changes[i];
-    if (!isObj(c)) continue;
-    if (from !== null && finite(c.t) && c.t <= from) break;
-    if (after(c.t) && typeof c.p === 'string' && c.p) files.add(c.p);
-  }
-  out.filesChanged = files.size;
+  const changed = changedFilesOf(session, from, extra);
+  out.filesChanged = changed.n; out.filesAtLeast = changed.atLeast;
 
   out.outbound.pr += linked.filter((p) => after(linkTime(p))).length;
   const countSent = (c) => {
@@ -743,7 +788,8 @@ const num = (v) => (finite(v) && v > 0 ? v : 0);
 
 /**
  * The fleet's since: every row's sinceOf() counters summed (each row's from its own baseline), and how many sessions had
- * anything happen — a count above zero, or checks that stand otherwise than they did. Counts only.
+ * anything happen — a count above zero, or checks that stand otherwise than they did. Counts only; the files changed are
+ * a floor (`filesAtLeast`) where any row's are.
  * @param {{since?:object}[]} rows
  */
 export function fleetSince(rows) {
@@ -757,6 +803,7 @@ export function fleetSince(rows) {
       ...Object.keys(out.runsEnded).map((k) => [out.runsEnded, k, s.runsEnded?.[k]]),
       ...Object.keys(out.outbound).map((k) => [out.outbound, k, s.outbound?.[k]]),
     ];
+    if (s.filesAtLeast === true) out.filesAtLeast = true;
     let any = isObj(s.checks) && s.checks.before != null && s.checks.before !== s.checks.now;
     for (const [to, key, v] of add) { to[key] += num(v); if (num(v)) any = true; }
     if (any) out.sessions += 1;

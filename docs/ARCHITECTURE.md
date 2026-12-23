@@ -78,15 +78,15 @@ flowchart LR
 | `src/assist/run.js` · `locate.js` · `prompts/` | 보좌 세션 한 번: 가린 인덱스로 읽은 세션이나 함대의 미리보기(`maskedSession`, `maskedFleet`, `previewOf`), 고정된 명령줄(`assistArgv`), 띄우고 끝내고 치우기(`runAssist`, `assistOnce`, `killAll`) · 띄울 `claude` 찾기(`locateClaude`) · 종류와 언어마다의 시스템 프롬프트(`<종류>.<ko\|en>.md`)([보좌 세션](#보좌-세션)) |
 | `src/core/intake.js` | 상태 줄의 입력(Claude Code가 주는 JSON)을 숫자와 짧은 말의 레코드로. 그 형식을 읽는 유일한 곳 |
 | `src/core/normalize.js` | 트랜스크립트 레코드 하나를 정규 레코드로. 레코드의 원시 필드를 읽는 유일한 곳 |
-| `src/core/session.js` | 정규 레코드를 접어 세션 모델을 만든다. Edit·Write와 셸 명령의 변경을 기록한다 |
+| `src/core/session.js` | 정규 레코드를 접어 세션 모델을 만든다. 편집 도구와 셸 명령의 변경을 기록한다. 편집의 변경은 파일, 더하고 뺀 줄 수, 결과가 왔는지를 함께 싣는다 |
 | `src/core/shell.js` | 명령줄 해석: 무엇이 실제로 도는지, 검사인지, 종료 코드가 가려지는지, 파일을 바꾸는지, 어디서 도는지, 검사가 놓인 줄(`line`, 단순 명령마다 `lineOf`), 기계 밖으로 보낸 것(`outbound`), 읽기 깊이를 넘어 읽지 않은 명령이 남았는지(`cutShort`: 중첩 16단 `MAX_DEPTH`, 문자열 속 명령 3번 `MAX_HOPS`. 나뉜 조각은 같다) |
-| `src/core/evidence.js` | 증거 상태 |
+| `src/core/evidence.js` | 증거 상태. 한 파일의 열쇠(`fileKeyOf`: 적는 법이 달라도 같은 글) |
 | `src/core/status.js` | 상태 추론 |
 | `src/core/attention.js` | 주의 신호와 정렬 점수 |
 | `src/core/story.js` | 턴 → 국면 → 스텝 |
 | `src/core/feed.js` | 정제된 터미널이 말할 것: 지난번 본 뒤로 새로 생긴 일 |
 | `src/core/fleet.js` | 한눈: 세션 하나를 숫자와 짧은 말로(`glanceOf`), 개요의 행들을 한눈으로(`glanceEntries`), 함대와 배지(`fleetOf`), 자리를 비운 동안의 요약(`awayDigest`), 벨(`chime`), 계정 띠(`accountBand`)와 상태 줄이 알린 계정 한도(`accountRate`). 한눈 파일과 관제 터미널이 쓴다 |
-| `src/core/flow.js` | 페이지가 긴 세션을 다 받지 않고 읽는 가벼운 상세(`liteOf`, D38): 턴마다 한 줄(`turnIndex`), 둘 이상 이어진 자동 턴을 한 줄로(`foldAuto`: 깨운 종류마다 세고, 백그라운드 작업은 어떻게 끝났는지로, 서브에이전트가 넘긴 결과는 다른 메시지와 따로 센다. 키는 `story.js`의 `wakeKeyOf`. 관제탑이 깨운 턴(`wake: 'tower'`)은 사람의 지시를 담으므로 사람의 턴처럼 제 줄에 서고 이어진 자동 턴을 끊는다. watch의 `feed.js` `smallWake`와 같은 규칙), 사람과 세션이 내린 결정과 기계 밖으로 나간 것(`decisionsOf`), 턴 하나의 전부(`turnOf`, 첫 프롬프트 앞의 일인 턴 0 포함). 마지막으로 본 뒤의 수(`sinceBaseline`, `sinceOf`, 함대의 합 `fleetSince`). 멈춤이 어떻게 됐나(`stopOutcome`, [멈춤](#멈춤))와 답 요청이 어떻게 됐나(`answerOutcome`, [답하기](#답하기)): 장부·watch·콕핏이 함께 쓴다 |
+| `src/core/flow.js` | 페이지가 긴 세션을 다 받지 않고 읽는 가벼운 상세(`liteOf`, D38): 턴마다 한 줄(`turnIndex`), 둘 이상 이어진 자동 턴을 한 줄로(`foldAuto`: 깨운 종류마다 세고, 백그라운드 작업은 어떻게 끝났는지로, 서브에이전트가 넘긴 결과는 다른 메시지와 따로 센다. 키는 `story.js`의 `wakeKeyOf`. 관제탑이 깨운 턴(`wake: 'tower'`)은 사람의 지시를 담으므로 사람의 턴처럼 제 줄에 서고 이어진 자동 턴을 끊는다. watch의 `feed.js` `smallWake`와 같은 규칙), 사람과 세션이 내린 결정과 기계 밖으로 나간 것(`decisionsOf`), 턴 하나의 전부(`turnOf`, 첫 프롬프트 앞의 일인 턴 0 포함). 바뀐 파일의 수(`changedFilesOf`). 마지막으로 본 뒤의 수(`sinceBaseline`, `sinceOf`, 함대의 합 `fleetSince`). 멈춤이 어떻게 됐나(`stopOutcome`, [멈춤](#멈춤))와 답 요청이 어떻게 됐나(`answerOutcome`, [답하기](#답하기)): 장부·watch·콕핏이 함께 쓴다 |
 | `src/core/digest.js` | 보좌 세션에 보낼 다이제스트(`digestOf`, D43): 절, 표식, 울타리, 길이 한도, 메일 주소까지 다시 가리기와 가린 수. 답이 다이제스트에 없던 표식을 인용했는지(`citationsOf`) |
 | `src/core/gate.js` | 게이트 규칙(`SHELL_RULES`, `MCP_RULE`)과 그 id(`GATE_RULE_IDS`). 게이트가 보는 도구(`isGatedTool`, D88)는 `hooktools.js`의 것을 다시 내보낸다 |
 | `src/core/hooktools.js` · `ruleids.js` · `hookpoints.js` | 훅이 앞에서 읽는 두 잎(D104): 게이트가 보는 도구(`isGatedTool`)와 관제탑이 답하는 도구(`answerKindOf`)를 이름으로만 가른다(`gate.js`와 `answer.js`가 다시 내보낸다) · 게이트 내장 규칙의 id(`RULE_IDS`: `state.js`가 `gate.disable`을 볼 때 쓰고, 시험이 `GATE_RULE_IDS`와 같은지 지킨다). 그리고 훅 지점의 술어: 우리 `PreToolUse`가 도는 호출인지(`runsPreToolUse`, `PRE_TOOL_USE_MATCHER`. 시험이 `hooks/hooks.json`의 매처와 묶는다). 세션 모델이 그런 호출을 담은 모델 메시지를 세고, 멈춤의 닿지 않음이 그 수를 읽는다([멈춤](#멈춤)) |
@@ -262,11 +262,11 @@ flowchart LR
 - 압축 수(`compactions`).
 - 끝난 때가 기준 뒤인 워크플로 실행, 끝난 방식별(`runsEnded`: `completed`, `failed`, `killed`(`stopped` 포함), `lost`).
 - 검사 상태 그때와 지금(`checks.before`, `checks.now`). 그때는 기준까지의 명령과 변경으로 `evidenceFor`를 다시 부른 것이다.
-- 바뀐 파일 수(`filesChanged`): 기준 뒤에 세션의 프로젝트 변경이 이름 지은 파일. 전체 경로로 세므로 `cd` 뒤에 같은 파일을 고쳐도 하나다. 스크래치 파일과 실패한 편집은 들지 않고, 셸 명령이 낸 변경은 파일을 이름 짓지 않아 세지 않는다.
+- 바뀐 파일 수(`filesChanged`): 기준 뒤에 세션의 프로젝트 변경이 이름 지은 파일(`changedFilesOf`). 전체 경로를 한 열쇠(`fileKeyOf`)로 세므로 적는 법이 달라도 하나다: 드라이브의 다른 적기(`C:\…`, 그리고 드라이브의 디렉터리에 선 세션이 적은 `/c/…`, `/cygdrive/c/…`, `/mnt/c/…`)와 대소문자, `cd` 뒤의 상대 경로. POSIX 경로는 대소문자를 가린다. 스크래치 파일과 실패한 편집은 들지 않는다. 셸 명령이 바꾼 파일은 이름이 없어 세지 않고, 파일을 바꾸는 명령이 기준 뒤에 있고 거부되지 않았으면 `filesAtLeast`가 참이다: 바뀐 파일이 센 수보다 많을 수 있다. 오류로 끝난 명령(멈추기 전에 썼을 수 있다)과 아직 결과가 없는 명령도 그렇다.
 - 기계 밖으로 나간 것(`outbound`): 푸시는 명령이 보낸 것마다 하나, PR은 [밖으로 나간 것](#밖으로-나간-것)의 장부와 같은 규칙이다. 서브에이전트의 명령이 보낸 것(`extra.sent`)도 센다.
 - 기준 뒤에 속도 제한 중단이 있었는지(`rateLimited`, 0이나 1).
 
-이벤트, 변경, 명령은 가장 새것부터 거꾸로 읽고 기준 이전의 것을 만나면 멈춘다. 트랜스크립트는 일어난 순서대로 쓰이기 때문이다([앞뒤](#앞뒤)). 시각이 뒤로 간 레코드가 있으면 일찍 멈출 수 있다. `fleetSince(rows)`는 행마다 제 기준으로 센 수를 더하고, 무엇이든 일어난 세션(수가 0보다 크거나 검사 상태가 바뀐 세션)의 수(`sessions`)를 센다. 인덱스는 행마다 `since`를(기준은 그 세션의 `seenAt`과 마지막 프롬프트, 작업과 증거와 서브에이전트의 일은 그 행의 것), 개요는 `fleetSince`를 싣는다. 화면은 이 수를 `sinceWords` 하나로 말한다([함께 쓰는 말](#함께-쓰는-말)). 페이지의 브리핑은 `fleetSince`가 0이 아닐 때 그것을 부제 자리에서 말한다(D80).
+이벤트, 변경, 명령은 가장 새것부터 거꾸로 읽고 기준 이전의 것을 만나면 멈춘다. 트랜스크립트는 일어난 순서대로 쓰이기 때문이다([앞뒤](#앞뒤)). 시각이 뒤로 간 레코드가 있으면 일찍 멈출 수 있다. `fleetSince(rows)`는 행마다 제 기준으로 센 수를 더하고(행 하나라도 `filesAtLeast`면 합도 그렇다), 무엇이든 일어난 세션(수가 0보다 크거나 검사 상태가 바뀐 세션)의 수(`sessions`)를 센다. 인덱스는 행마다 `since`를(기준은 그 세션의 `seenAt`과 마지막 프롬프트, 작업과 증거와 서브에이전트의 일은 그 행의 것), 개요는 `fleetSince`를 싣는다. 화면은 이 수를 `sinceWords` 하나로 말한다([함께 쓰는 말](#함께-쓰는-말)). 페이지의 브리핑은 `fleetSince`가 0이 아닐 때 그것을 부제 자리에서 말한다(D80).
 
 ### 함께 쓰는 말
 
