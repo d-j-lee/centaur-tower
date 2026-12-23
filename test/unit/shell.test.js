@@ -599,7 +599,7 @@ test('what leaves the machine: the pushes and pull requests seen in a line\'s ar
   }
 });
 
-test('a pull request command says its repository only when the line does: -R, --repo or the address (7.1)', () => {
+test('a pull request command says its repository only when the line does: -R, --repo or the address', () => {
   const repo = (cmd, opts) => analyzeCommand(cmd, '/work/app', opts).outbound.map((o) => [o.kind, o.number, o.repo]);
   const rows = [
     ['gh pr create --fill -R Acme/Web', [['pr_create', undefined, 'Acme/Web']]],                 // as written: prRef lowers the case
@@ -611,6 +611,12 @@ test('a pull request command says its repository only when the line does: -R, --
     ['gh pr merge 12 -R https://github.com/acme/web', [['pr_merge', 12, 'acme/web']]],
     ['gh pr merge 12 -R https://github.com/acme/web.git', [['pr_merge', 12, 'acme/web']]],
     ['gh -R acme/api pr merge 12 -R acme/web', [['pr_merge', 12, 'acme/web']]],                  // the last one is the one gh reads
+    // short options that share a dash: -R is the last of them, its value the rest of the word or the next word, never the pull request
+    ['gh -R acme/api pr merge 12 -sR acme/web', [['pr_merge', 12, 'acme/web']]],
+    ['gh pr merge -dsRacme/web 12', [['pr_merge', 12, 'acme/web']]],
+    ['gh pr merge -sR acme/web 12', [['pr_merge', 12, 'acme/web']]],
+    ['gh pr create -fR acme/web', [['pr_create', undefined, 'acme/web']]],
+    ['gh pr merge 12 -R acme/web -stR', [['pr_merge', 12, 'acme/web']]],                         // the subject is "R"
     ['gh pr merge https://github.com/acme/web/pull/12 -R acme/api', [['pr_merge', 12, 'acme/web']]],   // the address is the pull request itself
     ['gh pr merge https://github.com/acme/web/pull/12/files --auto', [['pr_merge', 12, 'acme/web']]],
     ['cd web && gh pr merge 12 -R "acme/web" 2>&1 | tail -3', [['pr_merge', 12, 'acme/web']]],
@@ -622,7 +628,10 @@ test('a pull request command says its repository only when the line does: -R, --
     'gh pr merge 12 -R web', 'gh pr merge 12 -R https://user:tok@github.com/acme/web', 'gh pr merge 12 -R', 'GH_REPO=acme/web gh pr merge 12', 'gh pr create -t "-R acme/web" --fill', 'gh pr create --body acme/web --fill', 'gh pr merge acme/web/pull/x',
     // the last -R is the one gh reads: one not read here does not leave an earlier one, or the address's -R, to stand for it
     'gh -R acme/api pr merge 12 -R $REPO', 'gh pr merge 12 -R acme/api --repo web', 'gh pr merge https://user:tok@github.com/acme/web/pull/12 -R acme/api',
-    'gh pr create -t -R acme/web', 'gh pr merge 12 -- -R acme/web', 'gh pr merge 12 -R ../web', 'gh pr merge 12 -R acme/..'];
+    'gh pr create -t -R acme/web', 'gh pr merge 12 -- -R acme/web', 'gh pr merge 12 -R ../web', 'gh pr merge 12 -R acme/..',
+    'gh pr merge 12 -R acme/api -sR $REPO', 'gh pr merge 12 -R acme/api -sR', 'gh pr create -ftR acme/web',
+    // an address is the pull request itself: one not read here does not leave the -R to stand for it
+    'gh pr merge "https://github.com/acme/web/pull/$N" -R a/b', 'gh pr merge https://github.com/acme/web/issues/12 -R a/b', 'gh pr merge HTTPS://github.com/acme/web/pull/12 -R a/b'];
   for (const cmd of silent) for (const o of analyzeCommand(cmd, '/work/app').outbound) assert.ok(!('repo' in o), `${cmd}: ${JSON.stringify(o)}`);
   assert.deepEqual(silent.map((cmd) => analyzeCommand(cmd, '/work/app').outbound.length), silent.map(() => 1), 'each is still seen');
 });

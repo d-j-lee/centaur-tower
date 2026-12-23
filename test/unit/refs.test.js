@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LINK_GRADES, REF_KINDS, REF_MAX, sessionRef, approvalRef, directiveRef, stopRef, prRef, parseRef, refOfTrigger } from '../../src/core/refs.js';
+import { LINK_GRADES, REF_KINDS, REF_MAX, sessionRef, approvalRef, directiveRef, stopRef, prRef, repoOf, parseRef, refOfTrigger } from '../../src/core/refs.js';
 import { PARTITION_ID } from '../../src/core/partition.js';
+import { analyzeCommand } from '../../src/core/shell.js';
 import { isSafeId } from '../../src/store/state.js';
 import { hookClosure, staticImports } from '../../scripts/hook-closure.js';
 
@@ -66,8 +67,7 @@ test('refs: a pull request is its repository and number — capitals do not matt
   assert.equal(prRef(undefined), null);
 });
 
-test('repoOf: the record\'s repository as written, else the one its pull request\'s address names, else null', async () => {
-  const { repoOf } = await import('../../src/core/refs.js');
+test('repoOf: the record\'s repository as written, else the one its pull request\'s address names, else null', () => {
   const rows = [
     [{ repo: 'Acme/Shop-API', url: 'https://github.com/other/one/pull/7' }, 'Acme/Shop-API'],
     [{ repo: null, url: 'https://github.com/Acme/Web/pull/7' }, 'Acme/Web'],
@@ -82,6 +82,23 @@ test('repoOf: the record\'s repository as written, else the one its pull request
   ];
   for (const [given, want] of rows) assert.equal(repoOf(given), want, JSON.stringify(given));
   assert.equal(prRef({ repo: repoOf({ url: 'https://github.com/Acme/Web/pull/7' }), number: 7 }), 'pr:acme/web#7', 'prRef lowers the case, repoOf does not');
+});
+
+test('refs: a command line reads owner/name in the form repoOf does, from -R and from a pull request\'s address', () => {
+  const said = (line) => { const [sent] = analyzeCommand(line, '/work/app').outbound; assert.equal(sent?.kind, 'pr_merge', line); return sent.repo ?? null; };
+  const long = (n) => 'x'.repeat(n);
+  const read = ['acme/web', 'Acme/Web', 'a/b', '1/2', 'acme/web.js', '.acme/.web', 'acme/...', '.../web', 'ac-me/we-b', '-acme/web-', 'ac_me/_web', `${long(100)}/${long(100)}`];
+  // `_a/b/c`: three parts, the first no host's name
+  const unread = [`${long(101)}/web`, `acme/${long(101)}`, 'acm\u00e9/web', 'acme/w\u00e9b', 'acme/\u212a', 'ac me/web', 'acme/we b', '', '/', 'acme/', '/web', '//', 'acme//web', 'web',
+    './web', '../web', 'acme/.', 'acme/..', '_a/b/c', 'a/b/c/d', 'acme/web#1'];
+  for (const name of [...read, ...unread]) {
+    const want = repoOf({ repo: name });
+    assert.equal(want, read.includes(name) ? name : null, name);
+    assert.equal(said(`gh pr merge 1 -R "${name}"`), want, `-R ${name}`);
+    assert.equal(said(`gh pr merge "https://github.com/${name}/pull/1"`), want, `the address of ${name}`);
+  }
+  // The one place they part: what -R names can begin with a host (gh's [HOST/]OWNER/REPO), a repository's own name cannot.
+  assert.deepEqual([repoOf({ repo: 'a/b/c' }), said('gh pr merge 1 -R a/b/c')], [null, 'b/c']);
 });
 
 test('refs: one session id under two config folders is two references; an account that is given and wrong makes none', () => {

@@ -3752,28 +3752,44 @@ const PR_VALUED = {
   merge: set('-b --body -F --body-file -t --subject -A --author-email --match-head-commit -R --repo'),
 };
 const PR_NUMBER = /^#?(\d+)$|\/pull\/(\d+)(?:[/?#]|$)/;
+// The two below read `owner/name` in the same form as src/core/refs.js's isRepo, a copy: the hooks load this file and not
+// that one (scripts/hook-closure.js). A test runs the same names through both (test/unit/refs.test.js).
 /** A pull request's address, its `owner/name` read. One that holds a user or a password is not read. */
 const PR_ADDRESS = /^https?:\/\/[^/?#\s@]+\/((?!\.\.?\/)[\w.-]{1,100}\/(?!\.\.?\/)[\w.-]{1,100})\/pull\/\d+(?:[/?#]|$)/;
 /** What -R names, its `owner/name` read: `owner/name`, `host/owner/name` or `https://host/owner/name`, less a `.git` at the end. */
 const REPO_GIVEN = /^(?:(?:https?:\/\/)?[A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)?\/)?((?!\.\.?\/)[\w.-]{1,100}\/(?!\.\.?$)[\w.-]{1,100})$/;
 /** The repository one of the two reads in a word, a copy of its own (D109: the session model keeps it, never the command); null when none. */
 const repoIn = (form, word) => { const m = form.exec(word); return m ? own(m[1]) : null; };
-/** The value of the last -R or --repo among these words, as written; undefined when none of them is one. */
-function repoOption(words, valued) {
-  let value;
-  for (let i = 0; i < words.length && words[i] !== '--'; i += 1) {
+/**
+ * A gh command's words as gh reads them. `repo`: the value of the last -R or --repo, as written; undefined when none of
+ * them is one. `named`: the words that are neither an option nor an option's value. Short options can share a dash, up to
+ * the first that takes a value (`-sR acme/web`, `-sRacme/web`): in `-t -R` and `-tR` the R is a title.
+ */
+function readGh(words, valued) {
+  let repo;
+  const named = [];
+  for (let i = 0; i < words.length; i += 1) {
     const w = words[i];
-    if (w === '-R' || w === '--repo') value = words[(i += 1)] ?? '';
-    else if (w.startsWith('--repo=')) value = w.slice(7);
-    else if (w.startsWith('-R')) value = w.slice(2);
-    else if (valued.has(w)) i += 1;                                         // `-t -R`: the title is "-R"
+    if (w === '--') return { repo, named: named.concat(words.slice(i + 1)) };
+    if (w.length < 2 || w[0] !== '-') { named.push(w); continue; }
+    if (w[1] === '-') {
+      if (w.startsWith('--repo=')) repo = w.slice(7);
+      else if (valued.has(w)) { i += 1; if (w === '--repo') repo = words[i] ?? ''; }
+      continue;
+    }
+    for (let k = 1; k < w.length; k += 1) {
+      if (!valued.has(`-${w[k]}`)) continue;
+      const value = k === w.length - 1 ? words[(i += 1)] ?? '' : w.slice(k + 1);
+      if (w[k] === 'R') repo = value;
+      break;
+    }
   }
-  return value;
+  return { repo, named };
 }
 /**
  * gh pr create and gh pr merge, from argv: what they send, or null. The repository is said only when the words say it: a
  * pull request's address before -R, and of several -R the last, which is the one gh reads. One that is not read here
- * (`-R $REPO`) leaves the command without a repository, never with an earlier -R's.
+ * (`…/pull/$N`, `-R $REPO`) leaves the command without a repository, never with that of a -R or of an earlier -R.
  */
 function pullRequest(argv) {
   const c = subcommand(argv);
@@ -3784,14 +3800,16 @@ function pullRequest(argv) {
   const rest = c.rest.slice(i + 1);
   if ((verb !== 'create' && verb !== 'merge') || flag(rest, '--help') || rest.includes('-h')) return null;
   const before = argv.slice(1, argv.length - rest.length - 1);              // `gh -R o/r pr merge 7`
-  const option = (repoOption(rest, PR_VALUED[verb]) ?? repoOption(before, c.valued) ?? '').replace(/\.git$/, '');
+  const read = readGh(rest, PR_VALUED[verb]);
+  const option = (read.repo ?? readGh(before, c.valued).repo ?? '').replace(/\.git$/, '');
   const given = repoIn(REPO_GIVEN, option);
   if (verb === 'create') return flag(rest, '--web', '--dry-run') || letters(rest).includes('w') ? null : [{ kind: 'pr_create', ...(given ? { repo: given } : {}) }];
   if (flag(rest, '--disable-auto')) return null;                            // disarms a merge armed before: sends nothing
-  const named = NAMED(operands(rest, PR_VALUED.merge)[0]) ?? '';
+  const word = read.named[0] ?? '';
+  const named = NAMED(word) ?? '';
   const m = PR_NUMBER.exec(named);
   const merge = { kind: 'pr_merge', number: m ? Number(m[1] ?? m[2]) : null };
-  const repo = m?.[2] ? repoIn(PR_ADDRESS, named) : given;
+  const repo = m?.[2] || /^https?:\/\//i.test(word) ? repoIn(PR_ADDRESS, named) : given;
   if (repo) merge.repo = repo;
   if (flag(rest, '--auto')) merge.auto = true;
   return [merge];
