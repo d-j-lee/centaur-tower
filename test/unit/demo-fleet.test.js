@@ -93,15 +93,16 @@ test('the demo shows a decided approval, a delivered directive, a subagent that 
   assert.deepEqual(d.story.turns.map((x) => [x.human, x.wake]), [[true, null], [true, null], [false, 'peer']]);
 });
 
-test('every hand-back of the demo comes from a subagent of its own session, by a call in that subagent\'s record, and the turn it opened says so', async () => {
+test('every hand-back of the demo comes from a background agent of its own session, by a call in that agent\'s record, and the turn it opened says so; a workflow\'s subagent ends with its structured answer', async () => {
   const { demo, index } = await demoIndex(['claude']);
   const seen = [];
   for (const s of demo.sessions) {
     const from = s.records.filter((r) => r.origin?.kind === 'peer');
     if (!from.length) continue;
     const d = await index.detail(s.id);
-    // A workflow run's subagents are its own list.
-    const subagents = [...s.agents, ...s.workflows.flatMap((w) => w.agents)];
+    // Only an agent the session sent to the background ends with that call (GROUND-TRUTH §2).
+    const sent = new Set(callsOf(s.records).filter((b) => b.name === 'Agent' && b.input.run_in_background === true).map((b) => b.id));
+    const subagents = s.agents.filter((a) => sent.has(a.meta.toolUseId));
     for (const { origin, timestamp } of from) {
       assert.equal(origin.handback, true, s.id);
       const sender = subagents.find((a) => a.agentId === origin.senderTaskId);
@@ -114,6 +115,12 @@ test('every hand-back of the demo comes from a subagent of its own session, by a
     seen.push(s.id);
   }
   assert.deepEqual(seen, [DEMO(8), DEMO(10)]);
+  // A run's subagent that finished ends with StructuredOutput, whichever run it is of, and nothing comes after it.
+  for (const s of demo.sessions) for (const w of s.workflows) for (const a of w.agents) {
+    const done = w.journal.some((x) => x.type === 'result' && x.agentId === a.agentId);
+    const names = callsOf(a.records).map((b) => b.name);
+    assert.deepEqual([names.includes('SubagentHandback'), names.at(-1) === 'StructuredOutput'], [false, done], `${s.id} ${a.meta.description}`);
+  }
 });
 
 test('two accounts only when asked: the first is the demo everyone sees, file for file, and the second shares no process and no session with it', async () => {

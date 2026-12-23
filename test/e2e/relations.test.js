@@ -104,7 +104,9 @@ test('sessions one limit stopped share one queue row; it opens by pointer and by
   for (const n of [12, 13]) assert.equal(await page.locator(`a.strip[data-session="${DEMO(n)}"]`).count(), 1, `the strip of session ${n}`);
   const count = (st) => sessions.filter((s) => s.status.state === st).length;
   assert.equal(await page.title(), `(${count('needs_you')}) Centaur Tower`);
-  assert.equal(flat(await page.locator('.top .tally .st-your_turn').textContent()), `${STATE_GLYPH.your_turn}${count('your_turn')}${word('state.your_turn')}`);
+  const states = ['needs_you', 'working', 'your_turn', 'idle'];
+  assert.deepEqual((await page.locator('.top .tally > span').allTextContents()).map(flat), states.map((st) => `${STATE_GLYPH[st]}${count(st)}${word(`state.${st}`)}`));
+  assert.ok(states.every((st) => count(st) > 0), 'each state has a session: no count is right by being empty');
 
   await button.click();
   assert.deepEqual(await state(), ['true', '접기', 2]);

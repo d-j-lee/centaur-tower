@@ -16,9 +16,9 @@ function explore(s, dir, names, gap = 2500) {
 }
 
 /**
- * A subagent hands its result back to its session: its own SubagentHandback call, in its transcript, and then the message
- * that opens the session's next turn and names that call (GROUND-TRUTH §2). The input of the call is not measured.
- * @param {FakeSession} s @param {FakeSession} sub the subagent, as its build was given it @param {string} text
+ * A background agent hands its result back to its session: its own SubagentHandback call, in its transcript, and then the
+ * message that opens the session's next turn and names that call (GROUND-TRUTH §2). The input of the call is not measured.
+ * @param {FakeSession} s @param {FakeSession} sub the agent, as its build was given it @param {string} text
  */
 function handBack(s, sub, text) {
   sub.clock = s.clock - 2000;      // answered before the message comes
@@ -101,7 +101,7 @@ const REQUESTS = [
 
 /**
  * Yesterday's long day in a worktree: sixty turns over six hours, half of them started by background work (a
- * command's notice, a monitor's stream, CI webhooks, a subagent's hand-back), four compactions, a workflow run that
+ * command's notice, a monitor's stream, CI webhooks, a background agent's hand-back), four compactions, a workflow run that
  * finished (with its record), one the session stopped (killed, by its record), one lost to a container restart (no
  * files), background commands that exit 0 and 144 with their output files, a Monitor, a directive a Stop hook
  * delivered, masked checks, a three-line first prompt and a 3,000-character plan, the later prompts in acceptEdits
@@ -128,7 +128,7 @@ function longDay(now, { tmp } = {}) {
     return exit === 0 ? s.end(`${shell.desc}: 통과했습니다.`) : s.end(`${shell.desc}: 종료 코드 ${exit}로 실패했습니다. 다음 턴에서 원인을 보겠습니다.`);
   };
   let shellN = 0;
-  let docs = null;      // the subagent that hands its result back at the end of the day
+  let docs = null;      // the background agent that hands its result back at the end of the day
   for (let i = 0; i < 29; i += 1) {
     const mode = i >= 14 ? 'acceptEdits' : 'default';
     s.tick(6 * MIN).prompt(REQUESTS[i], { mode }).say(`${REQUESTS[i].replace(/해줘$|줘$/, '')}합니다.`)
@@ -141,7 +141,7 @@ function longDay(now, { tmp } = {}) {
       { label: 'review:cursor', phase: 'Review', build: (a) => explore(a, `${dir}/src/exports`, ['cursor.ts'], 3000) },
       { label: 'review:tests', phase: 'Review', build: (a) => a.tool('Grep', { pattern: 'describe\\(', path: `${dir}/test` }, { text: '41 matches' }) },
       { label: 'fix:csv-escape', phase: 'Fix', build: (a) => a.tool('Read', { file_path: file('csv.ts') }, { text: '…' }) },
-      { label: 'fix:docs', phase: 'Fix', build: (a) => { docs = a.tool('Read', { file_path: `${dir}/docs/exports.md` }, { text: '…' }); } },
+      { label: 'fix:docs', phase: 'Fix', build: (a) => a.tool('Read', { file_path: `${dir}/docs/exports.md` }, { text: '…' }) },
       { label: 'fix:types', phase: 'Fix', build: (a) => a.tool('Read', { file_path: file('types.ts') }, { text: '…' }) },
     ] });
     if (i === 15) s.workflow({ name: 'load-review', record: 'killed', agents: [
@@ -150,7 +150,8 @@ function longDay(now, { tmp } = {}) {
     ], queued: [{ label: 'fix:page-size', phase: 'Fix' }, { label: 'fix:retry', phase: 'Fix' }] });
     if (i === 16) s.stopTask(s.workflows[1].taskId, 'local_workflow', 'load-review');
     if (i === 21) s.workflow({ name: 'nightly-audit', lost: true });
-    if (i === 28) s.tool('Edit', { file_path: file('summary.md'), old_string: '', new_string: '변경 요약' }).tool('Bash', { command: 'npm test' }, { text: '214 passing', ms: 41_000 });
+    if (i === 28) s.agent({ type: 'general-purpose', description: '내보내기 문서 검토', background: true, build: (a) => { docs = a.tool('Read', { file_path: `${dir}/docs/exports.md` }, { text: '…' }); } })
+      .tool('Edit', { file_path: file('summary.md'), old_string: '', new_string: '변경 요약' }).tool('Bash', { command: 'npm test' }, { text: '214 passing', ms: 41_000 });
     if (i % 3 === 0) {
       shellN += 1;
       const load = i === 18;

@@ -257,7 +257,7 @@ test('in a tree of two sessions each status line\'s band speaks for its own: the
   setLang('ko');
 });
 
-test('two config folders: a status line speaks for its own account only, and never says the other account\'s stop', async () => {
+test('two config folders: a status line\'s band speaks for its own account only, and never says the other account\'s stop', async () => {
   const at = (name) => FIXTURES.find((f) => f.name === name);
   for (const lang of ['ko', 'en']) {
     const { accounts, sessions } = await sharedBandOf([at('rate-limited'), at('context')], { now: NOW, lang, folders: ['claude', 'claude-work'] });

@@ -1,6 +1,7 @@
-// `centaur watch --demo` (the real runWatch, real timers) written into xterm.js headless at the widths the user's
-// panes take: what the terminal keeps must be every line watch printed, once and in order, and nothing else — no
-// piece of the live line left behind, before or after a narrower window — and no line may wrap, down to 40 columns.
+// `centaur watch` (the real runWatch, real timers) written into xterm.js headless at the widths the user's panes take, on
+// the demo (`--demo`) and on a session made here whose allowed push ends as watch looks on: what the terminal keeps must
+// be every line watch printed, once and in order, and nothing else — no piece of the live line left behind, before or
+// after a narrower window — and no line may wrap, down to 40 columns.
 // This reproduces the render explorer's watch matrix on every CI cell. Watch draws through tty/screen.js: the live line
 // is the screen's footer with the cursor resting on an empty row under it, so a terminal that rewraps the cursor's row
 // on a resize has nothing of it to leave behind (F4).
