@@ -110,6 +110,8 @@ const RULES = `Whole numbers only: no name, path or text of a session is in here
 "at least": the record can hide more of them than were counted.
 
 Rules of this script, not of the product:
+- A change or a check counts at the time its call was over, and not at all if the
+  call was denied or has no result.
 - One folder: two sessions changed files of the folder both started in, a change of
   one at most an hour from a change of the other. A shell command that changes files
   counts for the folder it ran in. A temporary file counts for nothing.
@@ -131,11 +133,51 @@ const DIRECTIVE = new Set(['directive', 'queued']);
 const STOPPED = new Set(['interrupted', 'stopped', 'limit', 'failed']);
 
 /**
+ * When each call of a session was over, by its line: what it did, it had done by then, and before that it may have waited
+ * for a person or run for long. A call that was denied is not in it, and neither is one with no result: nothing says that
+ * it did anything. NaN: its record says no time.
+ */
+function endsOf(session) {
+  const ends = new Map();
+  for (const ev of session.events) if (ev.k === 'U' && ev.done && ev.denied !== true) ends.set(ev.l, Number.isFinite(ev.ms) ? ev.t + ev.ms : NaN);
+  return ends;
+}
+
+/**
+ * The changes in one transcript, the session's or a subagent's, as reduceSession takes them. What a command changed after
+ * its own check stands half a line after the command (session.js markLateChange), and so half a millisecond after that check.
+ */
+function changesOf(session) {
+  if (session.changes.length === 0) return [];
+  const ends = endsOf(session);
+  return session.changes.map((c) => {
+    const line = Math.floor(c.l);
+    const cwd = cwdAt(session, line);
+    return { t: ends.get(line) + (c.l - line), path: c.p === undefined ? null : wholePath(c.p, cwd), cwd, open: !ends.has(line) };
+  });
+}
+
+/**
+ * The files the detail says its subagents changed, each with the time the last edit of it was over; null where none of
+ * them has a result. The detail's own time is the one the last edit was asked for at, whatever came of it.
+ */
+function agentFilesOf(detail, agents) {
+  const last = new Map();
+  for (const { session } of agents) {
+    for (const c of changesOf(session)) {
+      const key = c.open || c.path === null ? null : keyOf(c.path);
+      if (key !== null && !(last.get(key) >= c.t)) last.set(key, c.t);
+    }
+  }
+  return detail.filesByAgents.map(({ abs }) => ({ abs, last: last.get(keyOf(abs)) ?? null }));
+}
+
+/**
  * What the counts need of one session, as small as it can be: the index that read it is let go after it.
- * @param {object} detail Index#detail's
+ * @param {object} detail Index#detail's, its filesByAgents with the times of agentFilesOf
  * @param {{t:number|null, path:string|null, cwd?:string|null, open?:boolean}[]} ownChanges the session's own changes:
- *   path: the file, whole, or null where a shell command changed files it does not name · cwd: where the session stood ·
- *   open: no result came, so nothing says that anything changed
+ *   t: when its call was over · path: the file, whole, or null where a shell command changed files it does not name · cwd:
+ *   where the session stood · open: it was denied or has no result, so nothing says that anything changed
  * @param {{account:string, ord:number}} o ord: the session's number, which stands for it from here on
  */
 export function reduceSession(detail, ownChanges, { account, ord }) {
@@ -158,7 +200,7 @@ export function reduceSession(detail, ownChanges, { account, ord }) {
     const place = file === null ? { file: null, here: inFolder(keyOf(cwd) ?? folder) } : placed(file);
     if (place !== null && (place.here || place.file !== null)) changes.push({ t, ...place });
   }
-  // Of a file its subagents changed the detail says when it last was, and by which of them.
+  // Of a file its subagents changed only the last time is known here.
   for (const { abs, last } of detail.filesByAgents ?? []) {
     const place = Number.isFinite(last) ? placed(abs) : null;
     if (place !== null) changes.push({ t: last, ...place });
@@ -166,7 +208,7 @@ export function reduceSession(detail, ownChanges, { account, ord }) {
   return {
     ord, account, folder, changes,
     agents: (detail.agents ?? []).filter((a) => a.hasTranscript).length,
-    runs: (detail.evidenceDetail?.runs ?? []).filter((r) => decides(r) && Number.isFinite(r.ts)).map((r) => ({ t: r.ts, pass: r.outcome === 'pass' })),
+    runs: (detail.evidenceDetail?.runs ?? []).filter((r) => decides(r) && Number.isFinite(r.ts) && Number.isFinite(r.ms)).map((r) => ({ t: r.ts + r.ms, pass: r.outcome === 'pass' })),
     stop: detail.rateLimit ? { type: detail.rateLimit.type, resetsAt: detail.rateLimit.resetsAt, t: detail.rateLimit.t } : null,
     prs: (detail.prs ?? []).map((pr) => ({ repo: repoOf(pr), number: pr.number })),
     decisions: decisionsOf({ ...detail, northStar: detail.northStarFull }).filter((d) => d.kind === 'approval' || (DIRECTIVE.has(d.kind) && d.outcome === 'delivered'))
@@ -239,7 +281,7 @@ function firstAfter(list, t) {
 
 /**
  * The passing checks after which the first change in the folder, within `windowMs`, was another session's, and no check of
- * the session's own came before it.
+ * the session's own came before it. A check that still ran at that change said nothing yet: the one before it is overtaken.
  * @returns {{passes:number, overtaken:number, sessions:number}}
  */
 export function overtakenPasses(sessions, windowMs = HOUR_MS) {
@@ -382,8 +424,7 @@ export async function countIn({ roots, home, days, now = Date.now, err = () => {
         if (e.error !== null) unread += 1;
         for (const { session } of [e, ...e.agents.values()]) bad += session.badLines + session.errors;
         if (e.session.lines === 0) continue;
-        const own = e.session.changes.map((c) => { const cwd = cwdAt(e.session, c.l); return { t: c.t, path: c.p === undefined ? null : wholePath(c.p, cwd), cwd, open: c.open }; });
-        sessions.push(reduceSession(detail, own, { account: index.accountKey(e), ord: sessions.length }));
+        sessions.push(reduceSession({ ...detail, filesByAgents: agentFilesOf(detail, e.agents.values()) }, changesOf(e.session), { account: index.accountKey(e), ord: sessions.length }));
       }
     }
   }

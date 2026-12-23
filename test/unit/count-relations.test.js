@@ -260,10 +260,10 @@ test('a change belongs to the folder when it has no name or its file is in it; a
   assert.deepEqual(reduce('/w/a', [{ path: null, cwd: '/w/a' }, { path: '/w/a/x' }, { path: '/w/ab/x' }, { path: '/tmp/x' }, { path: '/w/a/y', open: true }]).changes, [
     { t: 1, file: null, here: true }, { t: 1, file: '/w/a/x', here: true }, { t: 1, file: '/w/ab/x', here: false },
   ]);
-  // A file a subagent changed, at its last change; and only the checks that say something of this folder.
+  // A file a subagent changed, at its last change; and only the checks that say something of this folder, at their end.
   const { changes, runs } = reduceSession({ cwd: '/w/a', filesByAgents: [{ abs: '/w/a/z', last: 5 }, { abs: '/tmp/z', last: 5 }, { abs: '/w/a/open', last: null }],
-    evidenceDetail: { runs: [{ ts: 1, outcome: 'pass' }, { ts: 2, outcome: 'pass', elsewhere: true }, { ts: 3, outcome: 'masked' }] } }, [], { account: 'one', ord: 1 });
-  assert.deepEqual([changes, runs], [[{ t: 5, file: '/w/a/z', here: true }], [{ t: 1, pass: true }, { t: 3, pass: false }]]);
+    evidenceDetail: { runs: [{ ts: 1, ms: 10, outcome: 'pass' }, { ts: 2, ms: 10, outcome: 'pass', elsewhere: true }, { ts: 3, ms: 0, outcome: 'masked' }, { ts: 4, ms: null, outcome: 'pass' }] } }, [], { account: 'one', ord: 1 });
+  assert.deepEqual([changes, runs], [[{ t: 5, file: '/w/a/z', here: true }], [{ t: 11, pass: true }, { t: 3, pass: false }]]);
   // A command run from another checkout changes that one, and a time nobody recorded is near nothing.
   assert.deepEqual(reduce('/w/a', [{ path: null, cwd: '/w/a/.claude/worktrees/b' }, { path: null, cwd: '/w/a', t: null }]).changes, []);
   // A session that lives under the temp folder works there: its files are its project's.
@@ -275,6 +275,69 @@ test('a change belongs to the folder when it has no name or its file is in it; a
     assert.deepEqual(one.changes, two.changes);
     assert.equal(one.changes[0].here, true, written);
   }
+});
+
+/** What the sessions come to when they are read: [pairs in a folder, pairs on a file, checks passed, checks overtaken]. */
+async function comesTo(...sessions) {
+  const root = tmpDir('centaur-count-');
+  writeTree(root, sessions);
+  const c = tally(await countIn({ roots: [root], home: path.join(root, 'none'), days: 30, now: () => NOW }), { accounts: 1, days: 30, peakMB: 0 });
+  return [c.folder.pairs, c.file.pairs, c.overtaken.passes, c.overtaken.overtaken];
+}
+/** A session of one folder, from a minute on, and what it does there: a call is over after `res.ms`, the time it takes or waits. */
+const from = (minute) => fake({ start: NOW - (300 - minute) * MIN }).prompt('work');
+const edits = (f, res = { text: 'ok' }) => f.tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' }, res);
+const shell = (f, command, res = { text: '1 passing' }) => f.tool('Bash', { command }, res);
+const REFUSED = { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' };
+
+test('a call that was denied, and one with no result, changed nothing', async () => {
+  const beside = (build) => comesTo(shell(edits(from(0)), 'npm test').end('done'), build(from(10)));
+  const nothing = [0, 0, 1, 0];
+  assert.deepEqual(await beside((f) => shell(f, 'rm -rf src', REFUSED).end('done')), nothing);
+  assert.deepEqual(await beside((f) => shell(f, 'npm test && prettier --write .', REFUSED).end('done')), nothing);
+  assert.deepEqual(await beside((f) => f.pending('Bash', { command: 'rm -rf src' })), nothing);
+  assert.deepEqual(await beside((f) => edits(f, REFUSED).end('done')), nothing);
+  assert.deepEqual(await beside((f) => f.pending('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' })), nothing);
+  // The person moved on before it had a result: none will come.
+  assert.deepEqual(await beside((f) => f.pending('Bash', { command: 'rm -rf src' }).prompt('never mind').end('done')), nothing);
+  // The same of what a subagent asked for.
+  const agent = (build) => (f) => f.agent({ type: 'general-purpose', description: 'work', build }).end('done');
+  assert.deepEqual(await beside(agent((sub) => edits(sub, REFUSED).end('done'))), nothing);
+  assert.deepEqual(await beside(agent((sub) => sub.pending('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' }))), nothing);
+  // One that ran did, and so may one that ran and failed.
+  assert.deepEqual(await beside((f) => shell(f, 'rm -rf src', { text: '' }).end('done')), [1, 0, 1, 1]);
+  assert.deepEqual(await beside((f) => shell(f, 'rm -rf src', { error: 'Exit code 1\nrm: src/a: Permission denied' }).end('done')), [1, 0, 1, 1]);
+  assert.deepEqual(await beside(agent((sub) => edits(sub).end('done'))), [1, 1, 1, 1]);
+  // An answered call beside one with no result: the answered one stands, at its own time.
+  assert.deepEqual(await beside(agent((sub) => edits(sub).pending('Edit', { file_path: '/work/shop-api/a.js', old_string: 'b', new_string: 'c' }))), [1, 1, 1, 1]);
+});
+
+test('a check and a change are counted at the time they were over, not at the time they were asked for', async () => {
+  // A check that goes from 0 to 40 minutes: only what comes after it can overtake it, and for an hour from then on.
+  const long = (command = 'npm test') => shell(from(0), command, { text: '1 passing', ms: 40 * MIN }).end('done');
+  const overtaken = async (...sessions) => (await comesTo(...sessions)).slice(2);
+  assert.deepEqual(await overtaken(long(), edits(from(10)).end('done')), [1, 0]);
+  assert.deepEqual(await overtaken(long(), edits(from(70)).end('done')), [1, 1]);
+  assert.deepEqual(await overtaken(long(), edits(from(101)).end('done')), [1, 0]);
+  // What its own command changed after the check comes first; what it changed before it does not.
+  assert.deepEqual(await overtaken(long('npm test && prettier --write .'), edits(from(50)).end('done')), [1, 0]);
+  assert.deepEqual(await overtaken(long('npm install && npm test'), edits(from(50)).end('done')), [1, 1]);
+  // While it checks again, the check before it is the last one that says anything, and it is the one overtaken: once.
+  const again = () => { const f = shell(from(0), 'npm test'); f.clock = NOW - 290 * MIN; return shell(f, 'npm test', { text: '1 passing', ms: 20 * MIN }).end('done'); };
+  assert.deepEqual(await overtaken(again(), edits(from(20)).end('done')), [2, 1]);
+  assert.deepEqual(await overtaken(again(), edits(from(40)).end('done')), [2, 1]);
+
+  // A change that waited 90 minutes for a person was made after them: far from what was near when it was asked for, near what comes next.
+  const waited = { text: 'ok', ms: 90 * MIN };
+  const agent = (f, res) => f.agent({ type: 'general-purpose', description: 'work', build: (sub) => edits(sub, res).end('done') }).end('done');
+  for (const late of [() => edits(from(10), waited).end('done'), () => shell(from(10), 'rm -rf src', waited).end('done'), () => agent(from(10), waited)]) {
+    assert.equal((await comesTo(edits(from(0)).end('done'), late()))[0], 0);
+    assert.equal((await comesTo(edits(from(155)).end('done'), late()))[0], 1);
+    assert.deepEqual(await overtaken(shell(from(0), 'npm test').end('done'), late()), [1, 0]);
+  }
+  // Of a file a subagent changed again and again, the last time stands: here at 10 and at 100 minutes.
+  const twice = from(10).agent({ type: 'general-purpose', description: 'work', build: (sub) => { edits(sub).clock = NOW - 200 * MIN; return edits(sub).end('done'); } }).end('done');
+  assert.equal((await comesTo(edits(from(155)).end('done'), twice))[0], 1);
 });
 
 test('a session does not meet the one it was forked from in what it copied of it', async () => {
