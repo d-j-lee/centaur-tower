@@ -76,12 +76,13 @@ test('a hook\'s requests go to the tower itself, whatever proxy the machine name
   assert.deepEqual(asked, ['POST /hook/approval', 'POST /hook/context', 'POST /hook/wake']);
 });
 
-test('call() sends what the tower reads: the hook\'s mark, its version, a JSON body with its length, and the tower\'s own address as Host', async (t) => {
+test('call() sends what the tower reads: the hook\'s mark, its version, a JSON body with its length, and the tower\'s own address as Host; an answer cut in two inside a syllable is read whole', async (t) => {
   const got = [];
+  const said = Buffer.from('{"말":"답"}');   // its first two bytes are {" and the next three are 말
   const answer = (req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
-    req.on('end', () => { got.push({ method: req.method, url: req.url, headers: req.headers, body }); res.writeHead(200, JSON_HEAD); res.end('{"말":"답"}'); });
+    req.on('end', () => { got.push({ method: req.method, url: req.url, headers: req.headers, body }); res.writeHead(200, JSON_HEAD); res.write(said.subarray(0, 3)); res.end(said.subarray(3)); });
   };
   const port = await listen(t, answer);
   assert.deepEqual(await call({ port }, 'POST', '/hook/context', { text: '한글' }), { 말: '답' });

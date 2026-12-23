@@ -1,7 +1,9 @@
 // Hook runtime: what Claude Code runs on each hook event (`centaur hook <Event>`).
 //
-// Four jobs, in order of how much they may interfere with the session:
+// Six jobs, in order of how much they may interfere with the session:
 //   observe   append one telemetry line (always; never blocks, never fails the session)
+//   ring      mark Windows Terminal's tab: working, waiting for the human, or nothing (src/hooks/signals.js, D45). It is
+//             joined to the hook's answer, if there is one, and never changes it
 //   inform    hand the session what the human left for it: directives, at the end of a turn the prompt they queued for
 //             it (D35), and the goal they pinned where they switched that on (D105)
 //   stop      end the turn at this point when the human stopped it from the tower (D85): asked at every point while
@@ -15,8 +17,9 @@
 // could have written: at the address it was started on when that is an IP literal, at loopback
 // otherwise (towerOrigin).
 //
-// With no tower running the hooks record telemetry and nothing else: the north star, directives and the gate do nothing
-// then — nobody is there to pin the one, send the next or answer the last. A hook never reads the session's transcript.
+// With no tower running the hooks record telemetry and nothing else but the tab's ring: the north star, directives and the
+// gate do nothing then — nobody is there to pin the one, send the next or answer the last. A hook never reads the session's
+// transcript.
 import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
@@ -67,6 +70,8 @@ const towerMark = (t) => ({
   towerNonce: typeof t?.nonce === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(t.nonce) ? t.nonce : null,
 });
 const answerId = (id) => (isSafeId(id) ? id : null);
+/** Which tool call a hook's input is about, as Claude Code named it (`tool_use_id`), or null when it names none. */
+const toolUseIdOf = (input) => (typeof input.tool_use_id === 'string' && input.tool_use_id ? input.tool_use_id : null);
 
 /**
  * The answer that ends the turn at this event (hooks.md, document grade; D85). A tool call is denied as well, since
@@ -379,9 +384,8 @@ async function gate(input, state, sessionId, stopCheck = async () => null, stopp
     try {
       // `inputHash`: the tool input's hash (src/core/answer.js), by which a permission check of the same call that follows an
       // allow here says it is asked again (audit H4). Words only: it decides nothing.
-      // `toolUseId`: which tool call this request is about, as Claude Code named it. It only links; it decides nothing either.
-      const toolUseId = typeof input.tool_use_id === 'string' && input.tool_use_id ? input.tool_use_id : null;
-      req = await callTower(state, tower, 'approval', 'PreToolUse', 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, toolUseId, timeoutSec, grants: cfg.approveGrants === true, inputHash: inputHash(input.tool_input) });
+      // `toolUseId`: which tool call this request is about. The tower keeps it with the request; it decides nothing either.
+      req = await callTower(state, tower, 'approval', 'PreToolUse', 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, toolUseId: toolUseIdOf(input), timeoutSec, grants: cfg.approveGrants === true, inputHash: inputHash(input.tool_input) });
     } catch (err) {
       if (REFUSALS[err?.status]) return ask(`${REFUSALS[err.status]}, so confirm here.`);
       throw err;
@@ -464,7 +468,7 @@ async function answer(input, state, sessionId, kind, { event, stopCheck, stopped
     }
     const { answerCard, answerOutput } = cards;
     const home = os.homedir();
-    const toolUseId = kind === 'permission' ? null : (typeof input.tool_use_id === 'string' && input.tool_use_id ? input.tool_use_id : null);
+    const toolUseId = kind === 'permission' ? null : toolUseIdOf(input);
     const card = answerCard(kind, input.tool_name, input.tool_input, { cwd: input.cwd, home });
     if (!card.ok || (kind !== 'permission' && !toolUseId)) { note('unshowable'); return stopCheck(); }
     const timeoutSec = Math.min(MAX_GATE_SEC, Math.max(1, Math.trunc(Number(cfg.timeoutSec)) || DEFAULT_CONFIG.answer.timeoutSec));
