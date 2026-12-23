@@ -500,7 +500,7 @@ test('index: a background agent is running while its transcript moves, done once
 });
 
 test('index: the timeline gives one lane per recent session with its turns and human prompts', async () => {
-  const f = fake().prompt('첫 요청').tool('Bash', { command: 'npm test' }, { error: 'Exit code 1' }).end('끝').tick(60_000).prompt('두 번째').end('끝');
+  const f = fake().prompt('첫 요청').tool('Bash', { command: 'npm test' }, { error: 'Exit code 1' }).tool('Bash', { command: 'git push' }, { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' }).end('끝').tick(60_000).prompt('두 번째').end('끝');
   const t = tree(() => [f]);
   const index = mkIndex(t);
   await index.scan();
@@ -508,7 +508,8 @@ test('index: the timeline gives one lane per recent session with its turns and h
   assert.equal(lane.id, f.id);
   assert.deepEqual(lane.turns.map((x) => x.n), [1, 2]);
   assert.equal(lane.prompts.length, 2);
-  assert.equal(lane.errors.length, 1);
+  assert.equal(lane.errors.length, 1, 'the failed call; a denied one is no tool error');
+  assert.equal(index.overview().sessions[0].counts.errors, 1);
   assert.deepEqual(index.timeline(T0 + 86_400_000).lanes, []);
 });
 

@@ -468,7 +468,10 @@ function onToolResult(s, rec, result) {
   const text = shown(s, result.text);
   ev.head = result.error ? clip(text.trim(), 300) : firstLine(text, 160);
   ev.bytes = result.text.length;
-  if (result.error) { s.counts.toolErrors += 1; retractEdit(s, ev); }
+  // A call that never ran is no tool error (GROUND-TRUTH §2): `denied` says so on its event, beside the `err` it keeps.
+  if (result.denied) ev.denied = true;
+  else if (result.error) s.counts.toolErrors += 1;
+  if (result.error) retractEdit(s, ev);
   s.editing.delete(result.id);
   const st = rec.structured;
   const c = s.commandById.get(result.id);

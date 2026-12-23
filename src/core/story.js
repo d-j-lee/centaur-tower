@@ -80,11 +80,12 @@ function addTool(turn, phase, ev, session) {
   step.count += 1; step.to = ev.rl ?? ev.l; step.end = ev.t; step.ms += ev.ms ?? 0;
   step.names[ev.name] = (step.names[ev.name] ?? 0) + 1;
   if (!step.labels.includes(ev.label)) { if (step.labels.length < LABELS_KEPT) step.labels.push(ev.label); else step.more += 1; }
-  if (ev.err) { step.errors += 1; phase.errors += 1; turn.stats.errors += 1; }
+  if (ev.err && !ev.denied) { step.errors += 1; phase.errors += 1; turn.stats.errors += 1; }      // a denied call never ran: no error of the turn
   if (!ev.done && !ev.orphan) step.open += 1;
   if (step.items.length < ITEMS_KEPT) {
     const item = { l: ev.l, rl: ev.rl, t: ev.t, name: ev.name, label: ev.label, detail: ev.detail, err: ev.err, done: ev.done, orphan: !!ev.orphan, ms: ev.ms, head: ev.head };
     if (ev.cls === 'edit') item.cwd = cwd;
+    if (ev.denied) item.denied = true;
     // A question's or a plan's tool call keeps its id: the ledger ties it to the tower's answer by that id alone (src/core/
     // flow.js decisionsOf, D91), never by comparing the desk's clock with the transcript's. Only these: every other item
     // stays as it was, and so do the bytes of a session with no such call.

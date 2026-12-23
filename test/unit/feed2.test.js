@@ -161,6 +161,16 @@ test('a wake turn is folded only when it changed nothing and failed nothing: a c
   assert.ok(!kinds(failed).includes('wake'), kinds(failed).join());
   assert.match(failed.map(draw).join('\n'), /실행 2 \(오류 2\)/);
 
+  // A call that was denied is no error of the turn, and still something the human is told in full (7.4).
+  const d = woken();
+  const dm = newMemory();
+  observe(dm, watched(d));
+  d.wake('task', { taskId: 'b0001' });
+  d.tool('mcp__github__get_me', {}, { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' }).end('거부되어 멈춥니다.');
+  const refused = observe(dm, watched(d));
+  assert.ok(!kinds(refused).includes('wake'), kinds(refused).join());
+  assert.doesNotMatch(refused.map(draw).join('\n'), /오류/);
+
   // Evidence that changed while it ran (a subagent's change the feed sees only as evidence): told in full.
   const k = woken();
   const km = newMemory();

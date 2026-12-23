@@ -400,3 +400,19 @@ test('a GitHub pull request tool\'s call keeps the pull request its input names,
     { number: 8, repo: 'Acme/web' }, { number: null, repo: 'acme/web' }, { number: null, repo: null }, { number: null, repo: null }, 'none',
   ]);
 });
+
+test('a denied call is no tool error, whatever its tool: its event says it was denied, and only a call that ran and failed is counted (7.4)', () => {
+  const no = { error: "The user doesn't want to proceed with this tool use. The tool use was rejected", denial: 'user-rejected' };
+  const s = load(fake().prompt('go')
+    .tool('Bash', { command: 'git push' }, no).tool('mcp__github__merge_pull_request', { owner: 'acme', repo: 'web', pullNumber: 8 }, no)
+    .tool('Agent', { description: 'review', prompt: 'x' }, no).tool('Workflow', { script: 'x' }, no)
+    .tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' }, no)
+    .tool('Bash', { command: 'ls nowhere' }, { error: 'Exit code 2\nNo such file' }).tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'a' }).end('ok'));
+  const calls = s.events.filter((e) => e.k === 'U');
+  assert.deepEqual(calls.map((e) => [e.name, e.err, e.denied ?? null]), [
+    ['Bash', true, true], ['mcp__github__merge_pull_request', true, true], ['Agent', true, true], ['Workflow', true, true], ['Edit', true, true], ['Bash', true, null], ['Read', false, null],
+  ]);
+  assert.ok(calls.slice(5).every((e) => !('denied' in e)), 'the key is there only on a denied call');
+  assert.deepEqual([s.counts.tools, s.counts.toolErrors], [7, 1]);
+  assert.deepEqual([s.commands.map((c) => c.denied), s.counts.edits], [[true, false], 0], 'the shell path and the edit taken back are as before');
+});

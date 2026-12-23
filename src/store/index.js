@@ -2268,7 +2268,7 @@ export class Index extends EventEmitter {
           id: e.id, project: sum.project, title: sum.title, name: sum.name, state: sum.status.state, firstTs: s.firstTs, lastTs: s.lastTs,
           turns: this.storyOf(s, { keep: false }).turns.map((t) => ({ n: t.n, start: t.start, end: t.end, state: t.state })),
           prompts: s.intents.map((i) => i.ts),
-          errors: s.events.filter((ev) => ev.k === 'U' && ev.err).map((ev) => ev.t),
+          errors: s.events.filter((ev) => ev.k === 'U' && ev.err && !ev.denied).map((ev) => ev.t),
           compactions: s.events.filter((ev) => ev.k === 'C').map((ev) => ev.t),
           agents: this.agentRows(e).map((a) => ({ start: a.startTs, end: a.endTs, status: a.status })),
         });

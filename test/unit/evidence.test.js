@@ -85,6 +85,11 @@ const DENIALS = {
   user: { error: REJECTED, denial: 'user-rejected' },
   hook: { error: 'PreToolUse:Bash hook error: [Centaur Tower] force-push — Overwrites history on the remote.' },
   auto: { error: 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: x', denial: 'automode-blocked' },
+  headless: { error: 'Centaur Tower gate (force-push — Overwrites history on the remote.): nobody is watching the tower, so confirm here.' },
+  ungranted: { error: "Claude requested permissions to use Bash, but you haven't granted it yet." },
+  message: { error: '<tool_use_error>This call has not run, because a message for you came first.</tool_use_error>' },
+  sleep: { error: '<tool_use_error>Blocked: sleep 45 followed by: npm test.</tool_use_error>' },
+  worktree: { error: 'This agent is isolated in the worktree /w/a1, but this command changes files outside it.' },
 };
 const bash = (f, command, res = { text: 'ok' }) => f.tool('Bash', { command }, res);
 

@@ -223,7 +223,7 @@ const gatedTool = (name, extraRules) => !SHELLS.includes(name) && (gateCheck(nam
 
 /**
  * A turn nobody typed that is told as one line (never one the tower woke: it holds the human's directives): few tools,
- * none of them failed, no edit, no shell command that changes
+ * none of them failed or denied, no edit, no shell command that changes
  * the tree (shell.js analyzeCommand, as the session read it: the view's `commands`) and no tool call the gate would ask
  * about (a force push, a publish, an MCP tool named for deleting: outside the tree, and the last thing to fold; a policy's
  * own rules count too), none kept only in part, no check in this tree, no evidence
@@ -236,6 +236,8 @@ function smallWake(view, turn, latest, until, told, extraRules) {
   // A turn the tower woke (D93) opened on the human's directives: their words are told, never folded away.
   if (turn.wake === 'tower') return false;
   if (!isWake(turn) || turn.stats.tools > WAKE_TOOLS || turn.stats.edits > 0 || turn.stats.errors > 0 || turn.state === 'waiting') return false;
+  // A denied call is no error of the turn's (story.js), and still not one to fold away.
+  if (turn.phases.some((phase) => phase.steps.some((step) => step.items.some((item) => item.denied)))) return false;
   if (turn.phases.some((phase) => phase.steps.some((step) => Object.keys(step.names).some((name) => gatedTool(name, extraRules))))) return false;
   const inTurn = (run) => (hasLine(run) ? run.line >= turn.line && run.line < until : finite(run.ts) && finite(turn.start) && run.ts >= turn.start && run.ts <= (turn.end ?? turn.start));
   // A check in this tree moves the evidence (its last check, its state), whether or not it proved anything.

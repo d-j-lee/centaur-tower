@@ -422,6 +422,33 @@ test('a denied call is marked as never run, by the record\'s denial kind or a ho
   assert.equal(normalize(asked, 13).results[0].denied, true);
 });
 
+// Measured: a question nobody was there to answer (`claude -p`, 2.1.333–2.1.347; the gate's own also carried
+// `toolDenialKind` in 334 and 337), and the calls Claude Code sent back unrun (cloud sessions, 2.1.334–2.1.355), none of
+// which carries it. The body's head is then the only sign, and only the heads that were seen are read.
+test('a call nobody was there to allow, and one Claude Code sent back unrun, never ran: told by the measured heads alone (7.4)', () => {
+  const said = (body, { error = true } = {}) => normalize({ ...common(3), type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: body, is_error: error, tool_use_id: 'toolu_2' }] }, toolUseResult: `Error: ${body}`, sourceToolAssistantUUID: 'u-2' }, 3).results[0].denied;
+  const NEVER = [
+    'Centaur Tower gate (force-push — Overwrites history on the remote.): nobody is watching the tower, so confirm here.',
+    "Claude requested permissions to use Bash, but you haven't granted it yet.",
+    "Claude requested permissions to use mcp__github__merge_pull_request, but you haven't granted it yet.",
+    '<tool_use_error>This call has not run, because a message for you came first. Read it below, and make the call again if it still fits.</tool_use_error>',
+    '<tool_use_error>Blocked: sleep 45 followed by: npm test. To wait for a condition, use Monitor.</tool_use_error>',
+    'This agent is isolated in the worktree /w/.claude/worktrees/agent-a1, but this command changes files outside it.',
+  ];
+  for (const body of NEVER) assert.equal(said(body), true, body);
+  const RAN = [
+    'Exit code 1\nCentaur Tower gate (force-push): quoted by the command',
+    "Exit code 1\nClaude requested permissions to use Bash, but you haven't granted it yet.",
+    ' Centaur Tower gate (force-push)',
+    "Claude requested permissions to use Bash",
+    '<tool_use_error>Blocked: network</tool_use_error>',
+    '<tool_use_error>InputValidationError: Bash failed</tool_use_error>',
+    'This agent is isolated',
+  ];
+  for (const body of RAN) assert.equal(said(body), false, body);
+  assert.equal(said(NEVER[0], { error: false }), false, 'words in a result that is no error are only words');
+});
+
 test('a workflow subagent\'s meta names its phase (workflowPhase)', async () => {
   const root = tmpDir('centaur-claude-');
   const dir = path.join(root, 'projects', '-home-user');

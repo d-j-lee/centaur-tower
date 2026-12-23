@@ -274,3 +274,13 @@ test('a wake\'s directive ends where a framing paragraph of the tower\'s begins:
   g.promptRaw(`${WAKE_HEADER}x\n\n[centaur:directive:d3]\n셋째\n\n[Centaur Tower] 관제탑의 말\n\n[centaur:directive:d4]\n넷째`).end('BRAVO');
   assert.deepEqual(buildStory(load(g)).turns[1].phases.map((p) => [p.directives, p.text]), [[['d3'], '셋째'], [['d4'], '넷째']]);
 });
+
+test('a denied call is no error of its turn, phase or step; its item keeps the error and says it was denied (7.4)', () => {
+  const no = { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' };
+  const [turn] = buildStory(load(fake().prompt('go').tool('Bash', { command: 'git push' }, no).tool('Bash', { command: 'npm test' }, { error: 'Exit code 1' }).tool('mcp__x__send', {}, no).end('끝'))).turns;
+  assert.deepEqual([turn.stats.tools, turn.stats.errors, turn.phases.map((p) => p.errors)], [3, 1, [1]]);
+  const items = turn.phases[0].steps.flatMap((s) => s.items);
+  assert.deepEqual(items.map((it) => [it.name, it.err, it.denied ?? null]), [['Bash', true, true], ['Bash', true, null], ['mcp__x__send', true, true]]);
+  assert.ok(!('denied' in items[1]));
+  assert.deepEqual(turn.phases[0].steps.map((s) => s.errors), [1, 0], 'the step of the failed test, and the step of the denied call alone');
+});
