@@ -92,8 +92,8 @@ for (const width of [1440, 1024]) {
     const { app, ws, s, root, plan } = await setUp(t);
     const { page, seen } = await open(t, app, width);
 
-    // The files this session changed come first, before the folders.
-    assert.equal(await page.locator('.ws-viewer h3').first().innerText(), '이 세션이 만진 파일');
+    // The files this session and its subagents changed come first, before the folders.
+    assert.equal(await page.locator('.ws-viewer h3').first().innerText(), '이 세션과 서브에이전트가 만진 파일');
     const spec = touchedItem(page, 'export-spec.md');
     assert.match(await spec.innerText(), /임시 파일[\s\S]*프로젝트 밖/);
     assert.equal(await page.locator('.ws-touched li').count(), 5);
@@ -248,7 +248,7 @@ const write = (s, file, content) => { fs.writeFileSync(file, content); return s.
 const calls = (page) => page.locator('.ws-edits .ws-call');
 
 test('a file only a subagent edited: browsed and opened, its edits are shown, the agent named with its hidden characters marked', async (t) => {
-  const { app } = await towerWith(t, (s, proj) => {
+  const { app, proj, s, root } = await towerWith(t, (s, proj) => {
     fs.mkdirSync(path.join(proj, 'docs'));
     fs.writeFileSync(path.join(proj, 'docs', 'plan.md'), '# Plan\n\nv2\n');
     fs.writeFileSync(path.join(proj, 'docs', 'quiet.md'), '# Quiet\n');
@@ -256,7 +256,8 @@ test('a file only a subagent edited: browsed and opened, its edits are shown, th
     s.agent({ type: 'general-purpose', description: '계획 ‮수정', build: (a) => a.tool('Edit', { file_path: path.join(proj, 'docs', 'plan.md'), old_string: 'v1', new_string: 'v2' }, { text: 'The file has been updated.' }) });
   });
   const { page, seen } = await open(t, app, 1440, { id: EID });
-  assert.equal(await page.locator('.ws-touched li').count(), 1, "P7's touched list stays the main session's");
+  assert.equal(await page.locator('.ws-touched li').count(), 2, 'the subagent\'s file is in the list');
+  assert.deepEqual([await touchedItem(page, 'plan.md').locator('.flag').allInnerTexts(), await touchedItem(page, 'main.txt').locator('.flag').count()], [['서브에이전트가 바꿈'], 0]);
   await page.click('.ws-browse');
   await page.locator('.ws-entries [data-entry="docs"] button').click();
   await page.locator('.ws-entries [data-entry="plan.md"] button').click();
@@ -274,6 +275,13 @@ test('a file only a subagent edited: browsed and opened, its edits are shown, th
   await page.waitForSelector('.ws-file-view .md-doc');
   await page.waitForTimeout(300);
   assert.equal(await page.locator('.ws-edits').count(), 0);
+  // A subagent changes another file while the tab is shown: no call of the session's own, and the list is read again.
+  s.agent({ type: 'general-purpose', description: '이어서', build: (a) => a.tool('Write', { file_path: path.join(proj, 'docs', 'later.md'), content: '# Later\n' }) });
+  writeTree(root, [s]);
+  await app.index.scan();
+  app.tower.broadcast('change', { ids: [EID] });
+  await touchedItem(page, 'later.md').waitFor();
+  assert.equal(await page.locator('.ws-touched li').count(), 3);
   assert.deepEqual(seen.problems, []);
 });
 

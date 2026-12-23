@@ -64,11 +64,13 @@ function rootOf(ctx, detail, env, query) {
 export function routes() {
   return [
     {
-      // Where the viewer can start: the session's directories with their kind, and the files it changed.
+      // Where the viewer can start: the session's directories with their kind, and the files it and its subagents changed,
+      // the first LIMITS.touched of them with how many there are.
       name: 'workspace.roots', method: 'GET', path: '/api/sessions/:id/workspace', ...READ,
       run: async (ctx, req) => {
         const { detail, settings, env } = await sessionOf(ctx, req);
-        return { body: { roots: rootsOf(detail, env), touched: touched(await placed(ctx, req.params.id, detail), env), maxFileKiB: settings.maxKiB } };
+        const files = touched(await placed(ctx, req.params.id, detail), env, Infinity);
+        return { body: { roots: rootsOf(detail, env), touched: files.slice(0, LIMITS.touched), touchedTotal: files.length, maxFileKiB: settings.maxKiB } };
       },
     },
     {

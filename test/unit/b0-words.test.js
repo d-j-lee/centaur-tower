@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords, WAKE_GLYPH, wakeGlyph, wakeLabel, isWakePrompt, jobBasisWord, rateStyle,
-  signalWords,
+  signalWords, changesWords,
 } from '../../web/js/words.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { paint, cells } from '../../src/cli/term.js';
@@ -372,4 +372,27 @@ test('the shared words fit an 80-column row: each group of since, the account ba
     for (const pieces of whole) assert.ok(cells(paint(pieces)) <= 80, `${lang}: "${paint(pieces)}" is ${cells(paint(pieces))} cells`);
   }
   setLang('ko');
+});
+
+test('sinceWords: the files changed are a floor where a shell command changed files too; with no file named, nothing is said of files', () => {
+  const said = inBoth(() => [
+    text(sinceWords({ filesChanged: 3, filesAtLeast: true })),
+    text(sinceWords(fleetSince([{ since: { ...quiet(), filesChanged: 2, filesAtLeast: true } }, { since: { ...quiet(), filesChanged: 1 } }]))),
+    text(sinceWords({ filesChanged: 0, filesAtLeast: true })),
+  ]);
+  assert.deepEqual(said.ko, ['바뀐 파일 3개 이상', '세션 2개에서 · 바뀐 파일 3개 이상', null]);
+  assert.deepEqual(said.en, ['files changed at least 3', 'in 2 session(s) · files changed at least 3', null]);
+});
+
+test('changesWords: the deck\'s changes: how many files, a floor, or that only shell commands changed some — then with no lines', () => {
+  const edited = [{ path: '/tmp/a.md', edits: 0, writes: 1 }];
+  const read = [{ path: 'a.js', reads: 2, edits: 0, writes: 0 }];
+  const counts = (files, filesAtLeast) => ({ files, filesAtLeast, added: 12, removed: 3 });
+  const said = inBoth(() => [changesWords(counts(2, false), []), changesWords(counts(2, true), []), changesWords(counts(0, true), read), changesWords(counts(0, true), edited), changesWords({ files: 0, filesAtLeast: false, added: 0, removed: 0 }, edited), changesWords(undefined, undefined)]);
+  const lines = { added: 12, removed: 3 };
+  const none = { added: 0, removed: 0 };
+  const tip = { ko: '셸 명령이 바꾼 파일은 세지 않습니다', en: 'Files changed by shell commands are not counted' };
+  const rows = (lang, ...texts) => texts.map((x, i) => ({ text: x, tip: [1, 2, 3].includes(i) ? tip[lang] : null, lines: [lines, lines, null, null, none, none][i] }));
+  assert.deepEqual(said.ko, rows('ko', '파일 2개', '파일 2개 이상', '파일을 바꾸는 셸 명령만(바뀐 파일은 모름)', '프로젝트 파일은 셸 명령으로만 바꿈(어느 파일인지 모름)', '파일 0개', '파일 0개'));
+  assert.deepEqual(said.en, rows('en', '2 file(s)', 'at least 2 file(s)', 'only shell commands that change files (which files is not known)', 'project files changed only by shell commands (which files is not known)', '0 file(s)', '0 file(s)'));
 });

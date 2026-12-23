@@ -1102,7 +1102,7 @@ test('files: a check that passed in a subagent after the last edit counts, as th
   assert.match(rows.find((x) => x.includes('src/a.js')), /검사 전 수정/);
   assert.match(rows.find((x) => x.includes('scratch-notes.txt')), /임시 파일/, 'a scratch file changes nothing a check verified');
   assert.doesNotMatch(all, /· 검사 뒤 수정 ·|· 검사 없음 ·/, 'under 검증됨 no file is listed as unchecked after the pass');
-  assert.match(all, /하위 에이전트가 돌림/);
+  assert.match(all, /서브에이전트가 돌림/);
   // An own edit after that pass: the state is stale, and the window names the file.
   f.tool('Edit', { file_path: '/work/shop/src/b.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
   f.end('하나 더.');
@@ -2538,4 +2538,48 @@ test('a permission check decided on the page first is said as decided elsewhere,
   for (const c of String(code)) { clock += 300; press(c); }
   await new Promise((resolve) => { setImmediate(resolve); });
   assert.deepEqual(calls, [['r1', 'allow', { note: '', shownLength: apWhole.r1.text.length }]]);
+});
+
+test('files: what the subagents changed is in the window, judged by its time; a file they and the session changed is one row, stale by the later of the two', async () => {
+  const edit = (file) => ({ file_path: file, old_string: 'a', new_string: 'b' });
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('나눠서 고쳐줘').tool('Edit', edit('/work/shop/src/own.js'));
+  f.agent({ type: 'general-purpose', description: '앞', build: (a) => a.tool('Edit', edit('/work/shop/src/early.js')).end('끝') });
+  f.tool('Bash', { command: 'npm test' }, { text: 'Tests: 4 passed' });
+  f.agent({ type: 'general-purpose', description: '뒤', build: (a) => a.tool('Edit', edit('/work/shop/src/late.js')).tool('Edit', edit('/work/shop/src/own.js')).end('끝') });
+  const d = await indexed(f.end('끝.'));
+  const { files } = editsAfterCheck(d);
+  assert.deepEqual(files.map((x) => [x.path, x.mark, x.byAgents === true, x.edits]).sort(), [['src/early.js', 'before', true, 1], ['src/late.js', 'after', true, 1], ['src/own.js', 'after', false, 2]]);
+  assert.equal(files.length, d.counts.files, 'the rows the number counts');
+  const w = await open('overlay.files', rig({ detail: d }), { cols: 120, rows: 80 });
+  const rows = w.draw();
+  assert.match(rows.find((x) => x.includes('src/late.js')), /검사 뒤 수정 · 서브에이전트가 바꿈/);
+  assert.doesNotMatch(rows.find((x) => x.includes('src/own.js')), /서브에이전트가 바꿈/);
+});
+
+test('files: the window has a row for each file the number counts: one relative path in two checkouts is two, one Windows file spelled three ways is one', async () => {
+  const edit = (file) => ({ file_path: file, old_string: 'a', new_string: 'b' });
+  const moved = fake({ start: T0, cwd: '/work/shop' }).prompt('고쳐줘').tool('Edit', edit('/work/shop/src/a.js'));
+  moved.cwd = '/work/shop/.claude/worktrees/w';
+  moved.tool('Edit', edit('/work/shop/.claude/worktrees/w/src/a.js'));
+  const win = fake({ start: T0, cwd: 'C:\\Repo' }).prompt('고쳐줘').tool('Edit', edit('C:\\Repo\\src\\A.ts'));
+  win.cwd = 'C:\\Repo\\src';
+  win.tool('Edit', edit('/c/Repo/src/a.ts')).agent({ type: 'general-purpose', description: 'x', build: (a) => a.tool('Edit', edit('/mnt/c/repo/src/A.ts')).end('끝') });
+  const rowsOf = async (f) => { const d = await indexed(f.end('끝.')); const { files } = editsAfterCheck(d); assert.equal(files.length, d.counts.files); return files; };
+  assert.deepEqual((await rowsOf(moved)).map((x) => [x.abs, x.edits]).sort(), [['/work/shop/.claude/worktrees/w/src/a.js', 1], ['/work/shop/src/a.js', 1]]);
+  assert.deepEqual((await rowsOf(win)).map((x) => [x.abs.toLowerCase(), x.edits]), [['c:\\repo\\src\\a.ts', 3]]);
+});
+
+test('files: a name that begins with "~" is one row, a home folder\'s and one in the directory alike; an edit made as scratch, from another directory, leaves a counted file\'s mark as the evidence has it', async () => {
+  const edit = (file) => ({ file_path: file, old_string: 'a', new_string: 'b' });
+  const tilde = await indexed(fake({ start: T0, cwd: '/work/shop' }).prompt('고쳐줘').tool('Edit', edit('~/notes.md')).tool('Edit', edit('/work/shop/~x/b.js')).end('끝.'));
+  assert.equal(tilde.counts.files, 2);
+  assert.deepEqual(editsAfterCheck(tilde).files.map((x) => [x.path, x.abs]).sort(), [['~/notes.md', null], ['~x/b.js', '/work/shop/~x/b.js']]);
+  // Edited from the folder it is in, where it is the project's; then, after the check, from the project, where it is scratch.
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('고쳐줘');
+  f.cwd = '/tmp/x';
+  f.tool('Edit', edit('/tmp/x/a.md')).tool('Bash', { command: 'npm test' }, { text: 'Tests: 4 passed' });
+  f.cwd = '/work/shop';
+  const d = await indexed(f.tool('Edit', edit('/tmp/x/a.md')).end('끝.'));
+  assert.deepEqual([d.counts.files, d.evidenceDetail.editsAfter], [1, 0]);
+  assert.deepEqual(editsAfterCheck(d).files.map((x) => [x.abs, x.mark, x.edits]), [['/tmp/x/a.md', 'before', 1]]);
 });

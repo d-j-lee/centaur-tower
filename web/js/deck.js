@@ -6,7 +6,7 @@ import { t, tOr } from './i18n.js';
 import { ago, clock, compact, count, dur, explain, heldFor, legible, legibleText, marked, since } from './format.js';
 import { COMMANDS_PAGE, api, commandsReader, isSnapshot } from './api.js';
 import { Face, Fuel, Pieces, SessionName, nameOf, nowText, stripNow } from './rack.js';
-import { branchWords, compactionWords, metaWords, sinceWords } from './words.js';
+import { branchWords, changesWords, compactionWords, metaWords, sinceWords } from './words.js';
 import { Story } from './story.js';
 import { sessionHash } from './route.js';
 import { SHELLS, resumeLine, shellOf } from './shellquote.js';
@@ -418,19 +418,18 @@ export function costOf(d, row) {
 function MetaStrip({ d, row, now, onRaw, detail, onDetail, onTab, onInfo }) {
   const ctx = d.context ?? {};
   const tp = d.taskProgress ?? { done: 0, total: 0 };
-  const files = Array.isArray(d.files) ? d.files : [];
-  const lines = files.reduce((a, f) => ({ added: a.added + (f.added ?? 0), removed: a.removed + (f.removed ?? 0) }), { added: 0, removed: 0 });
   const jobs = d.jobs?.counts ?? {};
   const agents = d.agents ?? { total: 0, running: 0 };
   const counts = d.counts ?? {};
   const cost = costOf(d, row);
   const next = compactionWords(d.compaction);
+  const changes = changesWords(d.counts, d.files);
   return html`<dl class="gauges meta-strip">
     <${Chip} cls="is-context" name=${t('g.context')} title=${ctx.windowInferred === true ? t('g.context.tip') : undefined} onOpen=${() => onDetail('context')} open=${detail === 'context'}>
       ${ctx.pct ?? 0}% <${Fuel} pct=${ctx.pct ?? 0} bare=${true} /><small>${contextOf(ctx)}</small>${next && html`<span class="next-compaction"><${Pieces} pieces=${next.slice(0, 1)} /></span>`}<//>
     <${Evidence} d=${d} now=${now} onRaw=${onRaw} onOpen=${() => onDetail('evidence')} open=${detail === 'evidence'} />
     ${tp.total > 0 && html`<${Chip} cls="is-tasks" name=${t('pg.meta.tasks')} onOpen=${() => onTab('tasks')}>${tp.done}/${tp.total}${tp.active && html` <small class="line" translate=${false} title=${tp.active}>${marked(tp.active)}</small>`}<//>`}
-    <${Chip} name=${t('g.changes')} onOpen=${() => onTab('workspace')}>${t('g.changes.v', { files: counts.files ?? 0 })}<small><span class="plus">+${lines.added}</span> <span class="minus">−${lines.removed}</span></small><//>
+    <${Chip} cls=${changes.lines ? undefined : 'is-worded'} name=${t('g.changes')} title=${changes.tip ?? undefined} onOpen=${() => onTab('workspace')}>${changes.text}${changes.lines && html`<small><span class="plus">+${changes.lines.added}</span> <span class="minus">−${changes.lines.removed}</span></small>`}<//>
     <${Chip} name=${t('pg.meta.jobs')} onOpen=${() => onTab('jobs')}>${t('pg.meta.jobs.v', { run: jobs.running ?? 0, failed: jobs.failed ?? 0 })}${agents.total > 0 && html`<small>${t('g.agents.v', { run: agents.running, total: agents.total })}</small>`}<//>
     <${Chip} name=${t('g.errors')} onOpen=${() => onTab('commands', 'failed')}>${counts.errors ?? 0}<small>/ ${counts.tools ?? 0}</small><//>
     ${cost && html`<${Chip} cls="is-cost" name=${t('g.cost')} title=${t(`g.cost.${cost.how}.tip`)} onOpen=${onInfo}>${`$${cost.usd.toFixed(2)}`}<small>${t(`g.cost.${cost.how}`)}</small><//>`}

@@ -5,7 +5,7 @@ import { EDIT_TOOLS, askKind, prToolOutcome } from './tools.js';
 import { prRef, repoOf } from './refs.js';
 import { asText, clip, firstLine } from './text.js';
 import { agentCounts, jobsOf } from './jobs.js';
-import { counts, evidenceFor, fileKeyOf, runOutcome } from './evidence.js';
+import { counts, evidenceFor, fileKeyOf, runOutcome, wholePath } from './evidence.js';
 import { cwdAt } from './session.js';
 import { wakeKeyOf } from './story.js';
 
@@ -519,16 +519,17 @@ const settledEdits = (turns) => {
 
 /**
  * The detail a page reads on every change: the summary and the deck's facts, the turn index (a page of it), the last
- * turn whole, the decisions, the evidence without every run, job heads, the top files — and no commands, no steps of
- * older turns, no subagent rows (the full detail, one request away, has those).
+ * turn whole, the decisions, the evidence without every run, job heads, the top files and its subagents' — and no
+ * commands, no steps of older turns, no subagent rows (the full detail, one request away, has those).
  * @param {object} detail Index.detail()
  * @param {{before?:number, limit?:number}} [o] before: rows of turns numbered below this · limit: rows at most
  */
 export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
   if (!isObj(detail)) return null;
   // Left out besides: what the page does not read of the summary (the tool counts, the board's score, the headlines of
-  // the intent and the pin) or reads elsewhere here (usage holds the tokens, northStarFull the pin).
-  const { story, commands, files, intents, evidenceDetail, jobs, approvals, taskLog, agents, background, tools, sentByAgents, tokens: _tokens, intent: _intent, northStar: _northStar, score: _score, ...rest } = detail;
+  // the intent and the pin) or reads elsewhere here (usage holds the tokens, northStarFull the pin), and the session's own
+  // counted files (filesOwn), which the Workspace route and the cockpit read from the full detail.
+  const { story, commands, files, intents, evidenceDetail, jobs, approvals, taskLog, agents, background, tools, sentByAgents, filesByAgents, filesOwn: _filesOwn, tokens: _tokens, intent: _intent, northStar: _northStar, score: _score, ...rest } = detail;
   const turns = list(story?.turns);
   const all = turnIndex(story, { commands, seenAt: detail.seenAt });
   const below = finite(Number(before)) && Number(before) > 0 ? all.filter((r) => r.n < Number(before)) : all;
@@ -544,6 +545,7 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
     .filter((d) => !(d.kind === 'prompt' && d.ref !== null && shown.has(d.ref) && samePrompt(shown.get(d.ref), d.text))).map(slimDecision);
   const ev = isObj(evidenceDetail) ? evidenceDetail : {};
   const filesList = list(files);
+  const agentFiles = list(filesByAgents);
   // Counted as every line counts them (agentCounts): running is what keeps the session at work (atWork).
   const counted = agentCounts(list(agents), { since: detail.lastPromptTs });
   const lite = {
@@ -561,6 +563,9 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
     },
     files: filesList.slice(0, FILES_KEPT).map(fileHead),
     filesTotal: filesList.length,
+    // The files its subagents changed, those the session changed too among them: the first ones, and how many there are.
+    filesByAgents: agentFiles.slice(0, FILES_KEPT),
+    filesByAgentsTotal: agentFiles.length,
     // Two counts that only grow, kept apart so that neither takes back what the other adds: the edit and write calls the
     // session made, those whose result was an error included (the tool tally counts a call when it is made and takes
     // none back, where a file's own counts take back one that failed; without a tally, the files' own counts), and how
@@ -661,8 +666,9 @@ const later = (t, from) => from === null || (finite(t) && t > from);
  * Walks the changes after `from` (all of them where it is null) that a count of files is made of: the session's own that
  * name a file, from the newest back to the first one at or before `from`, then its subagents' (`extra.touched`, which
  * come in no order of time).
- * @param {(key:string|null, change:object)=>void} visit `key`: the file's (fileKeyOf); null for a subagent's shell
- *   command, which changed files and names none
+ * @param {(key:string|null, change:object, cwd:string|null|undefined)=>void} visit `key`: the file's (fileKeyOf); null
+ *   for a subagent's shell command, which changed files and names none · `cwd`: where the session stood when it made a
+ *   change of its own (null: not known); undefined for a subagent's change
  */
 function eachChange(session, from, extra, visit) {
   const changes = list(session?.changes);
@@ -670,7 +676,9 @@ function eachChange(session, from, extra, visit) {
     const c = changes[i];
     if (!isObj(c)) continue;
     if (from !== null && finite(c.t) && c.t <= from) break;
-    if (later(c.t, from) && typeof c.p === 'string' && c.p) visit(fileKeyOf(c.p, cwdAt(session, c.l)), c);
+    if (!later(c.t, from) || typeof c.p !== 'string' || !c.p) continue;
+    const cwd = cwdAt(session, c.l);
+    visit(fileKeyOf(c.p, cwd), c, cwd);
   }
   for (const c of isObj(extra) ? list(extra.touched) : []) if (isObj(c) && later(c.t, from)) visit(c.key ?? null, c);
 }
@@ -704,6 +712,45 @@ export function changedFilesOf(session, from = null, extra = null) {
     if (later(c.ts, since) && c.mutating === true && c.denied !== true) out.atLeast = true;
   }
   return out;
+}
+
+/** A drive or a network share as wholePath() writes one: its own separator is "\". */
+const BACKSLASHED = /^(?:[a-zA-Z]:(?:\/|$)|\/\/)/;
+/** The most changed first; of two changed as often, the one changed last. */
+const byChanges = (a, b) => (b.edits + b.writes) - (a.edits + a.writes) || (b.last ?? 0) - (a.last ?? 0);
+
+/**
+ * The files changedFilesOf(session, null, extra) counts, by name: a row for each the session changed itself (`own`) and
+ * for each its subagents changed (`byAgents`), the most changed first. A file both changed has a row in each. The session
+ * model's own list of files (`files`) is no such list: it keeps a path relative to where the session stood, so one row
+ * there can be two files, and two rows one file.
+ * @param {object|null} session @param {{touched?:object[]}|null} [extra] what its subagents changed (the index's delegatedWork)
+ * @returns {{own:{abs:string, edits:number, writes:number, added:number, removed:number, last:number|null, line:number}[],
+ *   byAgents:{abs:string, edits:number, writes:number, added:number, removed:number, last:number|null, agents:number}[]}}
+ *   abs: the whole path as the session's latest change of it spelled it, or the first of a subagent's (one no directory
+ *   places stays as written) · last: when it was last changed · line: the session's last change of it · agents: how many
+ *   subagents changed it
+ */
+export function changedRowsOf(session, extra = null) {
+  const own = new Map();
+  const byAgents = new Map();
+  eachChange(session, null, extra, (key, c, cwd) => {
+    if (key === null) return;
+    const mine = cwd !== undefined;
+    const rows = mine ? own : byAgents;
+    let row = rows.get(key);
+    if (!row) {
+      const full = mine ? wholePath(c.p, cwd) : c.path;
+      row = { abs: BACKSLASHED.test(full) ? full.replace(/\//g, '\\') : full, edits: 0, writes: 0, added: 0, removed: 0, last: null };
+      if (mine) row.line = c.l; else row.agents = new Set();
+      rows.set(key, row);
+    }
+    row[c.write === true ? 'writes' : 'edits'] += 1;
+    row.added += num(c.added); row.removed += num(c.removed);
+    if (finite(c.t) && (row.last === null || c.t > row.last)) row.last = c.t;
+    if (!mine) row.agents.add(c.agentId);
+  });
+  return { own: [...own.values()].sort(byChanges), byAgents: [...byAgents.values()].map((row) => ({ ...row, agents: row.agents.size })).sort(byChanges) };
 }
 
 /**

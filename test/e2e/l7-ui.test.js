@@ -280,6 +280,23 @@ test('at 1024, 1366 and 1920, in Korean and in English, no chip of the deck\'s s
   assert.deepEqual(taller, []);
 });
 
+test('in a window 390 wide, the words for files only shell commands changed wrap inside their chip: nothing scrolls sideways', async (t) => {
+  const app = await start(t);
+  for (const [locale, words] of [['ko-KR', '파일을 바꾸는 셸 명령만(바뀐 파일은 모름)'], ['en-US', 'only shell commands that change files (which files is not known)']]) {
+    const { page, seen } = await open(t, app, { width: 390, height: 800, locale });
+    await deck(page, DEMO(6));
+    const chip = await page.evaluate(() => {
+      const g = document.querySelector('.meta-strip .gauge.is-worded');
+      const text = document.createRange();
+      text.selectNodeContents(g.querySelector('dd'));
+      return { words: g.querySelector('dd').textContent, past: Math.max(0, Math.round(text.getBoundingClientRect().right - g.getBoundingClientRect().right)),
+        sideways: ['.deck-pane', '.layout'].map((sel) => { const el = document.querySelector(sel); return el.scrollWidth - el.clientWidth; }) };
+    });
+    assert.deepEqual(chip, { words, past: 0, sideways: [0, 0] }, locale);
+    assert.deepEqual(seen.problems, []);
+  }
+});
+
 // ── the strip's now-line (UI-1) ─────────────────────────────────────────────────────────────────────
 
 test('a strip\'s now-line has a row of its own at 1920 and 1366, the intent under it and away while a deck is open; at 1100 the now-line is shown and the intent is not — faces on (the default) and off', async (t) => {

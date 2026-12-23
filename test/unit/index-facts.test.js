@@ -7,6 +7,7 @@ import { State } from '../../src/store/state.js';
 import { Desk, WAKE_SETTLE_MS } from '../../src/store/desk.js';
 import { Index, SYNTHETIC_EVENTS } from '../../src/store/index.js';
 import { glanceEntries } from '../../src/core/fleet.js';
+import { placeFiles, touched } from '../../src/store/workspace.js';
 import { autoContinueReader, useManagedSettingsDir } from '../../src/store/claudeSettings.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -1048,4 +1049,44 @@ test('on Windows a file its session and its subagents spell each their own way i
     const { counts } = rowOf((await indexOf([f])).index, f.id);
     assert.deepEqual([counts.files, counts.added, counts.removed], [2, 3, 2], cwd);
   }
+});
+
+test('the number of files changed is the length of the Workspace\'s list without its scratch files: a session that moved, one in the home directory, one that went to a scratch clone and back, Windows spellings', async () => {
+  const ENV = { home: '/home/me', tmp: '/tmp', win: false };
+  const tree = `${SHOP}/.claude/worktrees/w`;
+  const sub = (f, ...files) => f.agent({ type: 'general-purpose', description: 'x', build: (a) => { for (const file of files) a.tool('Edit', change(file)); a.end('ok'); } });
+  const moved = fake().prompt('go').tool('Edit', change('src/a.js')).tool('Edit', change('src/b.js'));
+  moved.cwd = tree;                                                     // into a worktree: the same relative path is another file
+  sub(moved.tool('Edit', change(`${tree}/src/a.js`)).tool('Edit', change('src/b.js')).tool('Write', { file_path: '/tmp/notes.md', content: 'x' }).tool('Write', { file_path: `${tree}/.claude/settings.json`, content: '{}' }), `${tree}/src/a.js`, 'src/c.js', '/tmp/theirs.md');
+  const broad = fake({ cwd: '/home/me' }).prompt('go').tool('Edit', change('/home/me/notes.md')).tool('Edit', change('/home/me/.cache/a.js')).tool('Write', { file_path: '/tmp/b.js', content: 'x' });
+  const clone = fake().prompt('go').tool('Edit', change('a.js'));
+  clone.cwd = '/tmp/clone';
+  clone.tool('Edit', change('/tmp/clone/b.js'));
+  clone.cwd = SHOP;
+  clone.tool('Read', { file_path: `${SHOP}/a.js` }, { text: 'x' });
+  const win = fake({ cwd: 'C:\\Repo' }).prompt('go').tool('Edit', change('C:\\Repo\\src\\A.ts')).tool('Edit', change('/c/Repo/src/a.ts'));
+  sub(win, '/mnt/c/repo/src/A.ts', 'C:\\Repo\\B.ts');
+  const wsl = fake({ cwd: '\\\\wsl.localhost\\Ubuntu\\repo' }).prompt('go').tool('Edit', { file_path: '\\\\wsl.localhost\\Ubuntu\\repo\\a.js', old_string: 'a', new_string: 'b' });
+  const { index } = await indexOf([moved, broad, clone, win, wsl]);
+  const list = async (f) => {
+    const rows = touched(await placeFiles(await index.detail(f.id), async () => null), ENV);
+    assert.equal(rowOf(index, f.id).counts.files, rows.filter((x) => !x.scratch).length, f.cwd);
+    return rows.map((x) => `${x.path}${x.scratch ? ' scratch' : ''}${x.byAgents ? ' agents' : ''}`).sort();
+  };
+  assert.deepEqual(await list(moved), [`${tree}/src/a.js`, `${SHOP}/src/a.js`, `${SHOP}/src/b.js`, `${SHOP}/src/c.js agents`, `${tree}/.claude/settings.json scratch`, '/tmp/notes.md scratch'].sort());
+  assert.deepEqual(await list(broad), ['/home/me/.cache/a.js', '/home/me/notes.md', '/tmp/b.js scratch']);
+  assert.deepEqual(await list(clone), ['/tmp/clone/b.js', `${SHOP}/a.js`]);
+  assert.deepEqual(await list(win), ['C:\\Repo\\B.ts agents', 'C:\\Repo\\src\\a.ts']);
+  assert.deepEqual(await list(wsl), ['\\\\wsl.localhost\\Ubuntu\\repo\\a.js']);
+});
+
+test('the detail\'s filesByAgents: a row per file the subagents changed, most changed first, with its lines, the last time and how many of them changed it', async () => {
+  const f = fake().prompt('go').tool('Edit', change('a.js'));
+  for (const files of [['a.js', 'b.js'], ['b.js', 'b.js']]) f.agent({ type: 'general-purpose', description: 'x', build: (a) => { for (const file of files) a.tool('Edit', change(file)); a.tool('Write', { file_path: '/tmp/t.md', content: 'x' }).end('ok'); } });
+  const { index } = await indexOf([f]);
+  const d = await index.detail(f.id);
+  const [b, a] = d.filesByAgents;
+  assert.deepEqual([d.filesByAgents.length, { ...b, last: null }, [a.path, a.edits, a.agents]], [2, { path: 'b.js', abs: `${SHOP}/b.js`, edits: 3, writes: 0, added: 6, removed: 3, last: null, agents: 2 }, ['a.js', 1, 1]]);
+  assert.ok(b.last > a.last);
+  assert.equal(d.files.length, 1, 'the session\'s own files are its own');
 });

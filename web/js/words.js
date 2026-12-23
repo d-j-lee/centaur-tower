@@ -731,10 +731,10 @@ export function wakeLabel(turn) {
  * What happened since the human last looked (src/core/flow.js sinceOf, one row's; or fleetSince, the fleet's, which says in
  * how many sessions first), in counts and in this order: the checks as they stood and stand when the two differ (the state
  * now in the evidence's colour), a stop by a usage limit, the workflow runs that ended (the failed, the lost and the
- * stopped among them), pushes, pull requests, the files changed, the automatic turns by what woke them (WAKE_GLYPH and a
- * count each; a kind these words do not know counts as other), compactions. The human's turns are never said: from the one
- * baseline they are always none (D65). A missing or malformed count is none. Null when nothing happened — not words that
- * say nothing did.
+ * stopped among them), pushes, pull requests, the files changed ("이상" where a shell command changed files too; with no
+ * file named, nothing of files), the automatic turns by what woke them (WAKE_GLYPH and a count each; a kind these words
+ * do not know counts as other), compactions. The human's turns are never said: from the one baseline they are always none
+ * (D65). A missing or malformed count is none. Null when nothing happened — not words that say nothing did.
  * @param {object|null} since
  * @returns {[string,string][]|null}
  */
@@ -756,7 +756,7 @@ export function sinceWords(since) {
   }
   if (counted(since.outbound?.push)) groups.push([['', t('since.push', { n: since.outbound.push })]]);
   if (counted(since.outbound?.pr)) groups.push([['', t('since.pr', { n: since.outbound.pr })]]);
-  if (counted(since.filesChanged)) groups.push([['', t('since.files', { n: since.filesChanged })]]);
+  if (counted(since.filesChanged)) groups.push([['', since.filesAtLeast === true ? t('since.files.min', { n: since.filesChanged }) : t('since.files', { n: since.filesChanged })]]);
   const auto = since.turns?.auto && typeof since.turns.auto === 'object' ? since.turns.auto : {};
   // The tower's own wakes (TOWER_WAKE) are counted under their glyph, after the transcript's kinds.
   const byKind = new Map([...Object.keys(WAKE_GLYPH), ...Object.keys(TOWER_WAKE)].map((k) => [k, 0]));
@@ -1085,4 +1085,24 @@ export function turnStateKey(turn, d = null) {
   if (ended || (d?.status?.state !== 'your_turn' && d?.status?.state !== 'idle')) return `turn.state.${turn.state}`;
   if (d.stop?.outcome === 'stopped' && Number.isFinite(turn.start) && d.stop.requestedAt >= turn.start) return 'turn.state.stopped';
   return d.status.reason === 'interrupted' ? 'turn.state.interrupted' : null;
+}
+
+/**
+ * What the deck says a session changed: how many files it and its subagents changed, a floor ("이상") where a shell
+ * command that changes files ran too, since such a command names none of them. Where only such commands changed files, the
+ * number is not known and there are no lines to count — said of the project's files alone where the session's edit tools
+ * did change some (all of them scratch, or the number would not be 0).
+ * @param {{files?:number, filesAtLeast?:boolean, added?:number, removed?:number}|undefined} counts the row's or the detail's
+ * @param {{edits?:number, writes?:number}[]} [files] the files the session touched, as the detail lists them
+ * @returns {{text:string, tip:string|null, lines:{added:number, removed:number}|null}} tip: what the number leaves out ·
+ *   lines: added and removed by the edits of the files counted; null where no number stands
+ */
+export function changesWords(counts, files = []) {
+  const n = counts?.files ?? 0;
+  const lines = { added: counts?.added ?? 0, removed: counts?.removed ?? 0 };
+  if (counts?.filesAtLeast !== true) return { text: t('g.changes.v', { files: n }), tip: null, lines };
+  const tip = t('g.changes.min.tip');
+  if (n > 0) return { text: t('g.changes.v.min', { files: n }), tip, lines };
+  const edited = Array.isArray(files) && files.some((f) => (f?.edits ?? 0) + (f?.writes ?? 0) > 0);
+  return { text: edited ? t('g.changes.v.unnamed.scratch') : t('g.changes.v.unnamed'), tip, lines: null };
 }

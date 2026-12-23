@@ -21,11 +21,11 @@ import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
 import { northStarOf } from '../core/northstar.js';
 import { cardNorthStar } from '../core/cardnorth.js';
 import { contextInfo } from '../core/metrics.js';
-import { changedFilesOf, fleetSince, sinceBaseline, sinceOf, stopOutcome } from '../core/flow.js';
+import { changedFilesOf, changedRowsOf, fleetSince, sinceBaseline, sinceOf, stopOutcome } from '../core/flow.js';
 import { accountBand, accountBands } from '../core/fleet.js';
 import { accountKeyOf, folderNames } from '../core/partition.js';
 import { MASK, keptId, redact, sealed } from '../core/redact.js';
-import { MOUNTED_DRIVE, NAME_KEEP, asText, baseName, clip, headline, isScratchPath, resolveDots } from '../core/text.js';
+import { MOUNTED_DRIVE, NAME_KEEP, asText, baseName, clip, headline, isScratchPath, relPath, resolveDots } from '../core/text.js';
 import { normalize } from '../core/normalize.js';
 import { EDIT_TOOLS, filePathOf } from '../core/tools.js';
 import { canonicalPath, inClaudeDir, insideDir, isNetworkPath, maskKindOf, maskValues, policyWhy, rootKind } from '../core/pathpolicy.js';
@@ -676,6 +676,21 @@ export class Index extends EventEmitter {
     this.builds.evidence += 1;
     e.memo = { key, work, evidence, changed: changedFilesOf(e.session, null, work) };
     return e.memo;
+  }
+
+  /**
+   * The files the session's count is made of, by name (changedRowsOf): its own, and its subagents' with their path as
+   * seen from the directory the session is in now. Masked as every text this index shows. Made when a detail is first
+   * asked for, and kept with the work they are made of (workOf).
+   */
+  changedRows(e) {
+    const memo = this.workOf(e);
+    if (!memo.rows) {
+      const { own, byAgents } = changedRowsOf(e.session, memo.work);
+      const cwd = e.session.cwdNow ?? e.session.cwd;
+      memo.rows = this.masked({ filesOwn: own, filesByAgents: byAgents.map((f) => ({ path: relPath(f.abs, cwd), ...f })) });
+    }
+    return memo.rows;
   }
 
   /**
@@ -2325,7 +2340,9 @@ export class Index extends EventEmitter {
       compaction: summary.context?.compaction ?? null,
       file: this.fileOf(e), lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
       intents: s.intents, story: this.storyOf(s),
-      files: this.filesOf(s),
+      // files: what the session read and changed, as it wrote the paths · filesOwn, filesByAgents: the files counts.files
+      // counts, those it changed itself and those its subagents changed.
+      files: this.filesOf(s), ...this.changedRows(e),
       commands: s.commands, agents, tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
       // Work a tool call sent to the background that is not a subagent (a workflow run), with the status its jobs reading
       // gives it (D37): what its record or notice says, "running" only while something shows it is, else "unknown".

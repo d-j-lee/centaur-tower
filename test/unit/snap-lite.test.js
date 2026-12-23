@@ -9,16 +9,19 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { buildSnapshot } from '../../src/snapshot/snapshot.js';
-import { tmpDir } from '../helpers.js';
+import { fake, tmpDir } from '../helpers.js';
 
-test('the snapshot page counts a subagent gone quiet but not over as running, as the tower\'s row does (D-L3)', async () => {
+test('the snapshot page counts a subagent gone quiet but not over as running, as the tower\'s row does (D-L3), and cuts the files subagents changed as the tower\'s lite detail does', async () => {
   const fixture = FIXTURES.find((f) => f.name === 'quiet-agent');
   // The fixture's process is this one (alive), as in the coherence harness.
   const now = Date.now();
   const dir = tmpDir('centaur-snaplite-');
   const root = path.join(dir, 'claude');
   const s = sessionOf(fixture, now);
-  writeTree(root, [s]);
+  // A session whose subagent changed sixty files, one with a token in its name.
+  const token = `ghp_${'a1B2'.repeat(9)}`;
+  const many = fake().prompt('나눠서').agent({ type: 'general-purpose', description: 'x', build: (sub) => { for (let i = 0; i < 60; i += 1) sub.tool('Edit', { file_path: `/work/shop-api/${i ? `f${i}` : token}.js`, old_string: 'a', new_string: 'b' }); sub.end('ok'); } }).end('ok');
+  writeTree(root, [s, many]);
   const clock = () => now;
   const state = new State(path.join(dir, 'home'), clock);
   const index = new Index({ roots: [root], state, desk: new Desk({ state, clock }), now: clock, uptime: UPTIME });
@@ -41,4 +44,7 @@ test('the snapshot page counts a subagent gone quiet but not over as running, as
   const { api } = await import('../../web/js/api.js');
   const lite = await api.lite(s.id);
   assert.deepEqual(lite.agents, { total: 1, running: 1 }, 'and so does the page that reads the snapshot');
+  const files = await api.lite(many.id);
+  assert.deepEqual([files.filesByAgents?.length, files.filesByAgentsTotal, files.counts.files, 'filesOwn' in files], [50, 60, 60, false], 'its subagents\' files are cut as the tower\'s lite detail cuts them');
+  assert.ok(!JSON.stringify(snap).includes(token), 'their paths are masked');
 });

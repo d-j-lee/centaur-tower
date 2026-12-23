@@ -86,6 +86,8 @@ const searchResult = (r) => (Array.isArray(r) ? { hits: r, truncated: false } : 
 
 // ── the snapshot's answers, made from the full detail it embeds ─────────────────────────────────
 const PAGE = 400;
+/** The files subagents changed a lite detail carries: as many as the tower's (src/core/flow.js FILES_KEPT). */
+const FILES_KEPT = 50;
 const snapDetail = (id) => (SNAP && SNAP.sessions && Object.hasOwn(SNAP.sessions, id) ? SNAP.sessions[id] : undefined);
 /** A row of the turn index from a whole turn, for a snapshot made before it carried the index. */
 const rowOf = (t) => ({
@@ -109,6 +111,7 @@ function snapLite(id, before) {
     agents: { total: rows.length, running: rows.filter((a) => (typeof a?.atWork === 'boolean' ? a.atWork : a?.status === 'running')).length },
     story: { index, folds: (flow?.folds ?? []).filter((f) => f.from >= first), last: turns.at(-1) ?? null, total: turns.length, more: below.length > index.length },
     decisions: flow?.decisions ?? [], evidence: evidenceDetail ?? null, commandsTotal: (commands ?? []).length, filesTotal: (d.files ?? []).length,
+    filesByAgents: (d.filesByAgents ?? []).slice(0, FILES_KEPT), filesByAgentsTotal: (d.filesByAgents ?? []).length,
   };
 }
 function snapTurn(id, n) {

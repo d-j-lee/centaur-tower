@@ -15,9 +15,11 @@ import { writeGlance } from '../../src/store/glance.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
+import { touched } from '../../src/store/workspace.js';
 import { useManagedSettingsDir } from '../../src/store/claudeSettings.js';
 import { glanceFileOf, runGlance } from '../../src/cli/glance.js';
 import { runStatusline } from '../../src/cli/statusline.js';
+import { setLang } from '../../web/js/i18n.js';
 import * as words from '../../web/js/words.js';
 
 test.before(() => useManagedSettingsDir(tmpDir('centaur-managed-')));
@@ -70,4 +72,24 @@ test('a failed check whose line ends in git diff is not verified', () => {
     .tool('Bash', { command: 'npm test && git diff --stat' }, { text: '1 failing' }).end('끝'));
   const ev = evidenceFor(s);
   assert.deepEqual([ev.state, ev.checks], ['unclear', { test: 'masked' }]);
+});
+
+test('the files a subagent changed are counted, and the list holds them', async () => {
+  const edit = (file) => ({ file_path: `/work/shop-api/${file}`, old_string: 'a', new_string: 'b' });
+  const f = fake().prompt('결제를 고쳐줘').tool('Edit', edit('src/own.js'))
+    .agent({ type: 'general-purpose', description: '나머지', build: (a) => a.tool('Edit', edit('src/a.js')).tool('Write', { file_path: '/work/shop-api/src/b.js', content: 'x' }).tool('Bash', { command: "sed -i 's/a/b/' src/c.js" }, { text: '' }).end('끝') })
+    .end('고쳤습니다.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const clock = () => f.clock;
+  const state = new State(tmpDir('centaur-home-'), clock);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock }), now: clock, isAlive: () => true });
+  await index.scan();
+  const row = index.overview().sessions[0];
+  assert.deepEqual([row.counts.files, row.counts.filesAtLeast], [3, true]);
+  const detail = await index.detail(f.id);
+  assert.deepEqual(touched(detail, { home: '/home/me', tmp: '/tmp' }).filter((x) => !x.scratch).map((x) => [x.path, x.byAgents === true]).sort(),
+    [['/work/shop-api/src/a.js', true], ['/work/shop-api/src/b.js', true], ['/work/shop-api/src/own.js', false]], 'the list holds the files the number counts');
+  setLang('ko');
+  assert.match(words.sinceWords(row.since).map(([, s]) => s).join(''), /바뀐 파일 3개 이상/);
 });

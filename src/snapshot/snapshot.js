@@ -23,9 +23,10 @@ const TIMELINE_HOURS = 6;
  * A row or a detail without the count of the human's memos, and without the autopilot's `partition` (null where the
  * autopilot never stood): a snapshot carries nothing of the autopilot. With two accounts or more a row of the whole
  * fleet's does keep its `account`: the key the screens tell accounts apart by, the same value as that id, whether the
- * autopilot is on or off.
+ * autopilot is on or off. Nor the detail's
+ * `filesOwn`: only the workspace viewer and the cockpit read it, and a snapshot has neither.
  */
-const snapshotRow = ({ memos: _memos, partition: _partition, ...rest }) => rest;
+const snapshotRow = ({ memos: _memos, partition: _partition, filesOwn: _filesOwn, ...rest }) => rest;
 
 /**
  * Collects everything the UI needs, as plain data. Masking it here is the second net: the model

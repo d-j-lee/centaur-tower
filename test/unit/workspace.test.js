@@ -960,3 +960,31 @@ test('routes: through the tower — the registry loads them, a request without c
   const roots = await (await fetch(`${base}/api/sessions/${SID}/workspace`, { headers: { 'x-centaur-token': app.token } })).json();
   assert.deepEqual(roots.touched.map((f) => f.path), [path.join(ws.root, 'docs', 'a.md')]);
 });
+
+test('touched lists the files only subagents changed, and opens them under the same refusals', async () => {
+  const write = (name, text = 'x\n') => { const p = path.join(ws.root, name); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); return p; };
+  const mine = write('src/mine.js');
+  const theirs = write('src/theirs.js', 'theirs\n');
+  const env = { home: '/nonexistent-home', tmp: '/nonexistent-tmp', claude: path.join(ws.root, '.claude') };
+  const by = (abs, edits = 1) => ({ path: path.relative(ws.root, abs), abs, edits, writes: 0, added: 1, removed: 1, last: 5, agents: 1 });
+  const own = [{ abs: mine, edits: 1, writes: 1, last: 4, line: 3 }];
+  const refused = [write('id_rsa'), write('.ssh/config'), write('.claude/worktrees/w/a.js')];
+  const detail = { cwd: ws.root, resume: { cwd: ws.root }, files: [{ path: mine, edits: 1, writes: 1, last: 4 }], filesOwn: own, filesByAgents: [by(mine), by(theirs), ...refused.map((p) => by(p))] };
+  const rows = touched(detail, env);
+  assert.deepEqual(rows.filter((x) => !refused.includes(x.path)), [
+    { path: mine, edits: 2, writes: 1, scratch: false, outside: false },
+    { path: theirs, edits: 1, writes: 0, scratch: false, outside: false, byAgents: true },
+  ], 'one the session changed too is its own row, the counts together');
+  assert.equal((await readTouched(detail, theirs, { env })).text, 'theirs\n');
+  assert.deepEqual(await Promise.all(refused.map(async (p) => (await readTouched(detail, p, { env })).why)), ['secret', 'secret_dir', 'secret_dir']);
+  assert.equal((await readTouched(detail, path.join(ws.root, 'README.md'), { env })).why, 'not_touched');
+  if (!ws.links) return;
+  const through = path.join(ws.root, 'dir-out', 'notes.txt');
+  assert.equal((await readTouched({ ...detail, filesByAgents: [by(through)] }, through, { env })).why, 'link');
+});
+
+test('the roots route says how many files there are where the list is cut', async () => {
+  const detail = { id: SID, cwd: ws.root, resume: { cwd: ws.root }, files: [], filesOwn: [], filesByAgents: Array.from({ length: 620 }, (_, i) => ({ path: `f${i}.js`, abs: path.join(ws.root, `f${i}.js`), edits: 1, writes: 0, added: 1, removed: 0, last: i, agents: 1 })) };
+  const { body } = await call('workspace.roots', ctxFor(detail), { id: SID });
+  assert.deepEqual([body.touched.length, body.touchedTotal], [500, 620]);
+});
