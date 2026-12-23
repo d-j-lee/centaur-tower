@@ -257,6 +257,21 @@ test('in a tree of two sessions each status line\'s band speaks for its own: the
   setLang('ko');
 });
 
+test('two config folders: a status line speaks for its own account only, and never says the other account\'s stop', async () => {
+  const at = (name) => FIXTURES.find((f) => f.name === name);
+  for (const lang of ['ko', 'en']) {
+    const { accounts, sessions } = await sharedBandOf([at('rate-limited'), at('context')], { now: NOW, lang, folders: ['claude', 'claude-work'] });
+    setLang(lang);
+    assert.deepEqual(accounts.map((a) => [a.folder, !!a.stopped]), [['claude', true], ['claude-work', false]], 'the stopped account first');
+    // The band alone: the fleet beside it says each session's stop by the session's name, whichever account it is of.
+    const [met, other] = sessions.map((s) => besideSaid(s.whole).statusline.account);
+    assert.ok(met.includes(t('sig.rate_limited')), `${lang}: ${met}`);
+    assert.ok(!other.includes(t('sig.rate_limited')) && !other.includes(t('acct.stop.est', { at: clockAt(accounts[0].stopped.resetsAt, NOW) })), `${lang}: ${other}`);
+    assert.ok(other.includes(t('sl.rate5h', { n: 24 })), `${lang}: its own account's limits: ${other}`);
+  }
+  setLang('ko');
+});
+
 test('the live view counts what the row counts: subagents running and failed, jobs running and unknown, and a loop\'s failures', async () => {
   const seen = new Set();
   for (const fixture of FIXTURES) {

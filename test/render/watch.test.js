@@ -8,13 +8,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runWatch } from '../../src/cli/watch.js';
 import { createScreen } from '../../src/cli/tty/screen.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { State } from '../../src/store/state.js';
+import { fake, tmpDir } from '../helpers.js';
 import { FakeTTY, linesOf, compareHistory, wrapsOf } from './harness.js';
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const plain = (line) => (Array.isArray(line) ? line.map((p) => (Array.isArray(p) ? p[1] : p)).join('') : String(line ?? ''));
 
-/** Runs watch on the demo for `ms` against a terminal of a model, resizing it at the given moments. */
-async function capture({ cols, rows = 30, model = 'vscode', ms = 2600, resizes = [], all = false }) {
+/**
+ * Runs watch on the demo — or on what `watch` names — for `ms` against a terminal of a model, resizing it at the given
+ * moments. `act(printed)` is something that happens to the session once watch has shown it: `ms` begins when it is done.
+ */
+async function capture({ cols, rows = 30, model = 'vscode', ms = 2600, resizes = [], all = false, watch = { demo: true }, act = null }) {
   const tty = new FakeTTY({ cols, rows, model });
   const printed = [];
   // The real screen, watched: every line watch hands it, as text.
@@ -26,7 +32,8 @@ async function capture({ cols, rows = 30, model = 'vscode', ms = 2600, resizes =
   };
   let stop = null;
   const timers = resizes.map((r) => setTimeout(() => { tty.resize(r.cols, rows); }, r.at));
-  await runWatch({ demo: true, all, out: tty, lang: 'ko', color: true, screen, onStop: (s) => { stop = s; } });
+  await runWatch({ ...watch, all, out: tty, lang: 'ko', color: true, screen, onStop: (s) => { stop = s; } });
+  if (act) { await sleep(900); await act(printed); }
   await sleep(ms);
   timers.forEach(clearTimeout);
   await stop?.();
@@ -50,7 +57,37 @@ const CONFIGS = {
   'wt 120→60': { cols: 120, model: 'wt', resizes: [{ at: 1200, cols: 60 }] },
   'wt 60→120→80': { cols: 60, model: 'wt', resizes: [{ at: 900, cols: 120 }, { at: 1700, cols: 80 }] },
 };
-test.before(() => { for (const [key, opts] of Object.entries(CONFIGS)) run(key, opts); });
+
+/**
+ * A session whose one call the human allowed at the tower, still open when watch starts (`watch`), and its result, written
+ * while watch looks on (`act`: done when watch has told of it, or has had ten seconds to).
+ */
+function allowedPush() {
+  const command = 'git push --force origin main';
+  const f = fake({ start: Date.now() - 5 * 60_000 }).prompt('강제로 올려줘').say('올립니다.');
+  f.pending('Bash', { command });
+  const [root, home] = [tmpDir('watch-render-'), tmpDir('watch-render-home-')];
+  writeTree(root, [f]);
+  new State(home).appendLog('approvals', { id: 'ap-push', sessionId: f.id, tool: 'Bash', command, segment: command, rule: 'force-push', why: '', cwd: f.cwd, toolUseId: f.openedLast,
+    requestedAt: f.clock + 1000, deadline: f.clock + 600_000, decision: 'allow', decidedAt: f.clock + 3000, decidedBy: 'page' });
+  return {
+    watch: { root: [root], home, session: f.id },
+    async act(printed) {
+      f.tick(5000).result({ text: ' + 4be1c07...9d20f6a main -> main (forced update)' });
+      writeTree(root, [f]);
+      for (const until = Date.now() + 10_000; Date.now() < until && !printed.some(CAME);) await sleep(50);
+    },
+  };
+}
+/** The line of how the call ended, in the place of a time (it has none of its own). */
+const CAME = (line) => /^ +↳ /.test(line);
+const SAID = '        ↳ 허용한 호출이 끝남(오류 기록 없음) · 걸린 규칙 force-push';
+const PUSHES = [['vscode', 80], ['vscode', 60], ['vscode', 40], ['wt', 60]];
+
+test.before(() => {
+  for (const [key, opts] of Object.entries(CONFIGS)) run(key, opts);
+  for (const [model, cols] of PUSHES) run(`push ${model} ${cols}`, { cols, model, ...allowedPush() });
+});
 
 for (const key of ['vscode 120', 'vscode 80', 'vscode 60', 'vscode 40', 'wt 120', 'wt 80', 'wt 60', 'vscode 120 --all', 'vscode 80 --all']) {
   test(`watch --demo, ${key}: the terminal keeps every printed line once and nothing else, nothing wraps`, async () => {
@@ -66,5 +103,18 @@ for (const key of ['vscode 120→60', 'wt 120→60', 'wt 60→120→80']) {
     const r = await run(key, CONFIGS[key]);
     assert.ok(r.printed.length > 5, 'the demo printed something');
     assert.deepEqual(compareHistory(r.history, r.printed, { repeats: true }), []);
+  });
+}
+
+for (const [model, cols] of PUSHES) {
+  test(`watch, ${model} ${cols}: how an allowed call ended is one line that stays one line`, async () => {
+    const r = await runs.get(`push ${model} ${cols}`);
+    assert.equal(r.printed.filter(CAME).length, 1, r.printed.join('\n'));
+    const kept = r.history.filter(CAME);
+    assert.equal(kept.length, 1, r.history.join('\n'));
+    if (cols === 80) assert.equal(kept[0], SAID);
+    else assert.ok(kept[0].endsWith('…') && SAID.startsWith(kept[0].slice(0, -1)), `cut at the window's edge, not wrapped: ${kept[0]}`);
+    assert.deepEqual(compareHistory(r.history, r.printed), []);
+    assert.equal(r.wraps, 0);
   });
 }
