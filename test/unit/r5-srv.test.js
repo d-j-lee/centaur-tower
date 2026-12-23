@@ -404,6 +404,11 @@ test('S6 parseArgs: an option that takes a value is not given the next option, a
   refused(['--port', 'abc'], OPTIONS.demo, 'option --port must be a whole number from 0 to 65535, not "abc"');
   for (const bad of ['1.5', 'week', '', '-3', '1e2']) refused([`--days=${bad}`], OPTIONS.doctor, `option --days must be a whole number, 0 or more, not "${bad}"`);
   refused(['--days', 'x'], OPTIONS.snapshot, 'option --days must be a whole number, 0 or more, not "x"');
+  // An option that takes one of a few words takes no other.
+  for (const bad of ['some', '', 'ALL']) refused([`--checks=${bad}`], OPTIONS.watch, `option --checks takes proof or all, not "${bad}"`);
+  refused(['--checks', 'x'], OPTIONS.cockpit, 'option --checks takes proof or all, not "x"');
+  refused(['--bell', 'z'], OPTIONS.cockpit, 'option --bell takes needs, all or off, not "z"');
+  for (const [option, words] of [['checks', ['proof', 'all']], ['bell', ['needs', 'all', 'off']]]) for (const word of words) assert.deepEqual(parseArgs([`--${option}`, word], OPTIONS.cockpit), { _: [], [option]: word });
   // What was accepted before still is, and comes back as it was typed.
   assert.deepEqual(parseArgs(['--port', '0', '--days', '0', '--home', 'h', '--root=-odd-name', '--host', '::'], OPTIONS.tower), { _: [], port: '0', days: '0', home: 'h', root: ['-odd-name'], host: '::' });
   assert.deepEqual(parseArgs(['--port=65535', '--days', '3650'], OPTIONS.demo), { _: [], port: '65535', days: '3650' });

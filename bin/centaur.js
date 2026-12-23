@@ -192,11 +192,7 @@ async function main() {
       const quit = () => { stop().catch(() => {}).finally(() => { setTimeout(() => process.exit(), 2000).unref(); }); };
       for (const signal of STOP_SIGNALS) process.on(signal, quit);
       const { runWatch } = await import('../src/cli/watch.js');
-      try { await runWatch({ ...opts, onStop: (fn) => { stop = fn; } }); } catch (err) {
-        if (!(err instanceof UsageError)) throw err;
-        process.stderr.write(`centaur watch: ${err.message} — see centaur --help\n`);
-        process.exitCode = 2;
-      }
+      await runWatch({ ...opts, onStop: (fn) => { stop = fn; } });
       break;
     }
     case 'brief': {

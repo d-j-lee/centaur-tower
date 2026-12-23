@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fake, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { NODE_MIN } from '../../src/cli/doctor.js';
@@ -14,7 +14,12 @@ import { NODE_MIN } from '../../src/cli/doctor.js';
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'centaur.js');
 /** A module that makes the process say it is Node.js `v`: the command line reads process.versions.node, as doctor does. */
 const asNode = (v) => ['--import', `data:text/javascript,${encodeURIComponent(`Object.defineProperty(process, 'versions', { value: { ...process.versions, node: ${JSON.stringify(v)} } });`)}`];
-const run = (args, { node = null, input = '', home = tmpDir('centaur-home-') } = {}) => spawnSync(process.execPath, [...(node ? asNode(node) : []), BIN, ...args], { encoding: 'utf8', input, env: { ...process.env, CENTAUR_HOME: home, CENTAUR_LANG: 'en' }, timeout: 30_000 });
+/** A module that has the process read an administrator's settings from `dir` (useManagedSettingsDir). */
+const managedIn = (dir) => ['--import', `data:text/javascript,${encodeURIComponent(`import { useManagedSettingsDir } from ${JSON.stringify(pathToFileURL(path.join(path.dirname(BIN), '..', 'src', 'store', 'claudeSettings.js')).href)}; useManagedSettingsDir(${JSON.stringify(dir)});`)}`];
+/** Runs the command line · settings: a folder that stands for the user's, the project's and an administrator's settings folders, so that no settings file of this machine is read. */
+const run = (args, { node = null, input = '', home = tmpDir('centaur-home-'), settings = null } = {}) => spawnSync(process.execPath, [...(node ? asNode(node) : []), ...(settings ? managedIn(settings) : []), BIN, ...args], {
+  encoding: 'utf8', input, env: { ...process.env, CENTAUR_HOME: home, CENTAUR_LANG: 'en', ...(settings ? { CLAUDE_CONFIG_DIR: settings } : {}) }, ...(settings ? { cwd: settings } : {}), timeout: 30_000,
+});
 const LINE = `centaur: Node.js 20.20.2 is older than ${NODE_MIN}, the oldest one Centaur is tested on. Starting anyway.\n`;
 
 test('centaur --version prints the version of this copy, one line and nothing else', () => {
@@ -38,6 +43,32 @@ test('on a Node.js older than the oldest one tested a command a person starts sa
   assert.deepEqual([old.status, old.stderr], [0, LINE]);
   assert.equal(JSON.parse(old.stdout).schema, JSON.parse(run(glance).stdout).schema, 'its output is its own');
   for (const node of [`${NODE_MIN}.0.0`, '26.14.0', null]) assert.equal(run(glance, { node }).stderr, '', String(node));
+});
+
+test('on it a command line that starts nothing says nothing of it: the status line\'s setup, help, a command there is not, an option the command does not have', () => {
+  const node = '20.20.2';
+  const noted = [];
+  for (const [line, r, status] of [
+    ['statusline --setup', run(['statusline', '--setup'], { node, settings: tmpDir('centaur-claude-') }), 0],
+    ['watch --help', run(['watch', '--help'], { node }), 0],
+    ['nope', run(['nope'], { node }), 2],
+    ['watch --bogus', run(['watch', '--bogus'], { node }), 2],
+  ]) {
+    assert.equal(r.status, status, `${line}: ${r.stderr}`);
+    if (r.stderr.includes(LINE)) noted.push(line);
+  }
+  assert.deepEqual(noted, []);
+});
+
+test('on it a value an option does not take is said alone, not after a line that the command starts anyway', () => {
+  for (const [args, said] of [
+    [['watch', '--checks', 'x'], 'centaur watch: option --checks takes proof or all, not "x"'],
+    [['cockpit', '--checks', 'x'], 'centaur cockpit: option --checks takes proof or all, not "x"'],
+    [['cockpit', '--bell', 'z'], 'centaur cockpit: option --bell takes needs, all or off, not "z"'],
+  ]) {
+    const r = run(args, { node: '20.20.2' });
+    assert.deepEqual([r.status, r.stdout, r.stderr], [2, '', `${said} — see centaur --help\n`]);
+  }
 });
 
 test('the tower starts on it all the same', async (t) => {

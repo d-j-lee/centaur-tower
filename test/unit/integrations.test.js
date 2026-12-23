@@ -117,9 +117,10 @@ test('the managed settings are read from the folder given; no test reads this ma
   ]);
   // What reaches statusLineSettings in a test is given the managed folder, or reads and lists through what the test
   // gives it: a direct call; a call of integrations, through `read`; `statusline --setup` and `doctor --integrations`
-  // run in the test's process with `read` (and `list`) given. Neither runs as a command in a child process, which would
-  // read this machine's managed folder and the settings of the directory it runs in: the option may appear only where
-  // it is parsed (parseArgs) or given to a command that refuses it.
+  // run in the test's process with `read` (and `list`) given. As a command in a child process either would read this
+  // machine's managed folder and the settings of the directory it runs in: the option may appear only where it is
+  // parsed (parseArgs), given to a command that refuses it, or run with a folder that stands for all of them
+  // (`settings`: run in cli-start.test.js).
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? walk(path.join(dir, d.name)) : /\.m?js$/.test(d.name) ? [path.join(dir, d.name)] : []));
   /** The text between the parentheses of the call that opens at `open` (the index of its "("). */
   const argsAt = (text, open) => {
@@ -160,7 +161,7 @@ test('the managed settings are read from the folder given; no test reads this ma
     }
     for (const m of text.matchAll(flag)) {
       const [inner] = callsAround(text, m.index);
-      if (callsAround(text, m.index).some((c) => c.name === 'parseArgs')) continue;
+      if (callsAround(text, m.index).some((c) => c.name === 'parseArgs' || (c.name === 'run' && /\bsettings:/.test(c.args)))) continue;
       // Given to a command that does not take it, the command refuses it before it reads anything.
       const named = inner ? commands.filter((c) => new RegExp(`(['"\`])${c}\\1`).test(inner.args)) : [];
       if (named.length && named.every((c) => !OPTIONS[c].booleans?.includes(m[2]))) continue;

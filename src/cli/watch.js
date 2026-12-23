@@ -28,7 +28,6 @@ import { wrapGroups } from './groups.js';
 import { readGlance } from '../store/glance.js';
 import { glanceStopOf, glanceKind } from '../core/fleet.js';
 import { linesOf, viewOf, clockMovesAgents } from './lines.js';
-import { UsageError } from './args.js';
 import { remember, KNOWN_MAX } from './cockpit/commands.js';
 import { fit, cells } from './term.js';
 import { createScreen } from './tty/screen.js';
@@ -86,7 +85,6 @@ export function waitsHead(list) {
 
 export async function runWatch(opts = {}) {
   setLang(opts.lang ?? process.env.CENTAUR_LANG ?? 'ko');
-  if (opts.checks !== undefined && opts.checks !== 'proof' && opts.checks !== 'all') throw new UsageError(`option --checks takes proof or all, not "${opts.checks}"`);
   const out = opts.out ?? process.stdout;
   const now = opts.now ?? Date.now;
   const live = !!out.isTTY && !opts.once;

@@ -78,7 +78,6 @@ const TAG_LABEL_CELLS = 11;
  */
 const GUTTER_WIDE = 100;
 const NARROW_LABEL_CELLS = 6;
-const BELLS = ['needs', 'all', 'off'];
 /** Acts that need a credential: refused at the confirm line when this cockpit cannot act, with why. */
 const NEEDS_ACT = new Set(['edit.send', 'seen', 'page', 'brief', 'policy.ack', 'ticket', 'approve.page', 'session.stop']);
 /** Acts that mint a page link or a terminal ticket: only the console and the page may (D32); a terminal is refused at once. */
@@ -182,7 +181,7 @@ export function alarmText(a, parts = null) {
  * Starts the cockpit. Resolves once the first look is on screen (with `frame`, once that frame is printed and the cockpit
  * stopped). The result is driven by the keyboard; tests drive it by hand (press, refresh, settle, redraw, view).
  * @param {{root?:string[], home?:string, days?:string|number, session?:string, here?:boolean, all?:boolean, attach?:boolean,
- *   demo?:boolean, frame?:boolean, color?:boolean, footer?:boolean, lang?:string, bell?:string, away?:string|number,
+ *   demo?:boolean, frame?:boolean, color?:boolean, footer?:boolean, lang?:string, bell?:'needs'|'all'|'off', away?:string|number,
  *   checks?:'proof'|'all', port?:string|number, cwd?:string, out?:NodeJS.WriteStream, inp?:NodeJS.ReadStream, now?:()=>number,
  *   rand?:()=>number, tickMs?:number, env?:object, open?:(url:string)=>boolean, onStop?:(stop:()=>Promise<void>)=>void,
  *   screen?:typeof createScreen}} opts
@@ -191,8 +190,6 @@ export function alarmText(a, parts = null) {
 export async function runCockpit(opts = {}) {
   const env = opts.env ?? process.env;
   setLang(opts.lang ?? env.CENTAUR_LANG ?? 'ko');
-  if (opts.checks !== undefined && opts.checks !== 'proof' && opts.checks !== 'all') throw new UsageError(`option --checks takes proof or all, not "${opts.checks}"`);
-  if (opts.bell !== undefined && !BELLS.includes(opts.bell)) throw new UsageError(`option --bell takes needs, all or off, not "${opts.bell}"`);
   const out = opts.out ?? process.stdout;
   const inp = opts.inp ?? process.stdin;
   const now = opts.now ?? Date.now;

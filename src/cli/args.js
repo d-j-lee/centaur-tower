@@ -7,30 +7,33 @@ export class UsageError extends Error {}
 
 // Options whose value is a whole number, with the largest one that means anything.
 const WHOLE = { port: 65535, days: Number.MAX_SAFE_INTEGER };
+// Options whose value is one of a few words, with those words.
+const CHECKS = ['proof', 'all'];
 
-/** What each command accepts: switches, options that take a value, which of those may be given more than once, and which are whole numbers. */
+/** What each command accepts: switches, options that take a value, which of those may be given more than once, which are whole numbers, and which take one of a few words. */
 export const OPTIONS = {
   tower: { booleans: ['open', 'auth', 'demo'], values: ['port', 'host', 'allow-host', 'root', 'home', 'days'], repeatable: ['root', 'allow-host'], whole: WHOLE },
   demo: { booleans: ['open', 'auth'], values: ['port', 'host', 'allow-host', 'days'], repeatable: ['allow-host'], whole: WHOLE },
   snapshot: { booleans: ['demo', 'redact', 'redact-emails', 'csp', 'fragment'], values: ['out', 'session', 'root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },
-  watch: { booleans: ['all', 'once', 'color', 'bell', 'demo'], values: ['session', 'lang', 'root', 'home', 'days', 'checks'], repeatable: ['root'], whole: WHOLE },
+  watch: { booleans: ['all', 'once', 'color', 'bell', 'demo'], values: ['session', 'lang', 'root', 'home', 'days', 'checks'], repeatable: ['root'], whole: WHOLE, choices: { checks: CHECKS } },
   doctor: { booleans: ['json', 'integrations'], values: ['root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },
   brief: { booleans: ['fleet', 'demo', 'color'], values: ['session', 'kind', 'ask', 'lang', 'root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },
   statusline: { booleans: ['setup', 'face'], values: ['rows', 'then', 'home'], whole: { rows: 2 } },
   glance: { booleans: ['all', 'json', 'plain', 'color'], values: ['root', 'home', 'days', 'lang'], repeatable: ['root'], whole: WHOLE },
-  cockpit: { booleans: ['all', 'here', 'attach', 'color', 'footer', 'demo', 'frame'], values: ['session', 'lang', 'bell', 'away', 'checks', 'port', 'root', 'home', 'days'], repeatable: ['root'], whole: { ...WHOLE, away: 1440 } },
+  cockpit: { booleans: ['all', 'here', 'attach', 'color', 'footer', 'demo', 'frame'], values: ['session', 'lang', 'bell', 'away', 'checks', 'port', 'root', 'home', 'days'], repeatable: ['root'], whole: { ...WHOLE, away: 1440 }, choices: { checks: CHECKS, bell: ['needs', 'all', 'off'] } },
 };
 
 /**
  * @param {string[]} argv
- * @param {{repeatable?:string[], booleans?:string[], values?:string[]|null, whole?:Record<string, number>}} [spec]
+ * @param {{repeatable?:string[], booleans?:string[], values?:string[]|null, whole?:Record<string, number>, choices?:Record<string, string[]>}} [spec]
  *   values: the options that take a value. When given, any other option and any positional is refused,
  *   and so is a value that starts with "-": that is the next option, and this one was left without its value
  *   (`--key=-value` still passes one).
  *   whole: options whose value must be a whole number from 0 to the number given. The value stays the text that was typed.
+ *   choices: options whose value must be one of the words given, two or more.
  * @throws {UsageError}
  */
-export function parseArgs(argv, { repeatable = [], booleans = [], values = null, whole = {} } = {}) {
+export function parseArgs(argv, { repeatable = [], booleans = [], values = null, whole = {}, choices = {} } = {}) {
   const out = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -49,6 +52,9 @@ export function parseArgs(argv, { repeatable = [], booleans = [], values = null,
       else { value = argv[i + 1]; i += 1; if (value === undefined || (values && value.startsWith('-'))) throw new UsageError(`option --${key} needs a value`); }
       if (Object.hasOwn(whole, key) && !(/^\d{1,16}$/.test(value) && Number(value) <= whole[key])) {
         throw new UsageError(`option --${key} must be a whole number${whole[key] < Number.MAX_SAFE_INTEGER ? ` from 0 to ${whole[key]}` : ', 0 or more'}, not "${value}"`);
+      }
+      if (Object.hasOwn(choices, key) && !choices[key].includes(value)) {
+        throw new UsageError(`option --${key} takes ${choices[key].slice(0, -1).join(', ')} or ${choices[key].at(-1)}, not "${value}"`);
       }
     }
     const prop = key.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
