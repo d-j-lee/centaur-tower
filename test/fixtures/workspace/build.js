@@ -72,10 +72,12 @@ export async function buildWorkspace(base) {
   let server = null;
   let socketTooLong = false;
   if (process.platform !== 'win32') {
+    const at = path.join(root, 'agent.sock');
     server = net.createServer();
-    await new Promise((resolve) => { server.once('error', () => { server = null; resolve(); }); server.listen(path.join(root, 'agent.sock'), resolve); });
-    // A socket path past the platform's limit (a long TMPDIR) can listen without the socket being there: no socket then.
-    if (server && !fs.existsSync(path.join(root, 'agent.sock'))) { server.close(); server = null; socketTooLong = true; }
+    // A socket path past the platform's limit (a long TMPDIR; 104 bytes on macOS, 108 on Linux) is cut there: it can listen
+    // without the socket being there, or fail because the cut path is a folder that is. No socket then.
+    await new Promise((resolve) => { server.once('error', () => { server = null; socketTooLong = Buffer.byteLength(at) >= 104; resolve(); }); server.listen(at, resolve); });
+    if (server && !fs.existsSync(at)) { server.close(); server = null; socketTooLong = true; }
   }
 
   return {
