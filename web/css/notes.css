@@ -16,8 +16,9 @@
 .directives .item-notes { flex-basis: 100%; font-size: 12px; }
 .directives .from-disk { color: var(--hold-ink); }
 .item-acts { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; }
-/* Moving, editing and copying an item look like the links beside them (styles.css .linkish). */
-.item-act { background: none; border: 0; padding: 0; color: var(--pencil); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+/* Moving, editing and copying an item look like the links beside them (styles.css .linkish), and are 24 px targets as
+   those are (styles.css .deck-pane button.linkish). */
+.item-act { background: none; border: 0; padding: 0; min-width: 24px; min-height: 24px; margin-block: -3px; color: var(--pencil); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .item-act:hover { color: var(--ink); }
 
 /* Memos: the field saves itself; the list under it. */

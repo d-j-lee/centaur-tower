@@ -295,8 +295,10 @@ test('the key sheet (?) reads the screen first, then the keys, and says where th
     await page.goto(app.url);
     await waitOrTell(page, '.strip', seen);
     if (!faces) await page.waitForSelector('.rack-pane .strip-face > img');
-    await page.keyboard.press('?');
+    // By its button, named for both things it opens on: how to read the screen, and the keys.
+    await page.getByRole('button', { name: '도움말 · 화면 읽는 법과 키보드' }).click();
     await page.waitForSelector('.key-sheet .read-guide');
+    assert.deepEqual(await page.locator('.key-sheet :is(h2, h3)').allInnerTexts(), ['도움말 · 화면 읽는 법과 키보드', '화면 읽는 법', '키보드']);
     const sheet = await page.evaluate(() => {
       const guide = document.querySelector('.key-sheet .read-guide');
       const keys = document.querySelector('.key-sheet .key-guide');

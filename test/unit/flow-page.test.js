@@ -14,6 +14,7 @@ globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop };
 
 const { inTurnDecisions, ledgerOutcome } = await import('../../web/js/flow.js');
+const { turnStateKey } = await import('../../web/js/words.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 
 // [headless, the approval's outcome, the outcome's words]: in a headless session a request given back to the terminal had
@@ -31,6 +32,28 @@ const APPROVALS = [
   [true, 'allow', 'flow.ap.allow'],
   [false, 'allow', 'flow.ap.allow'],
 ];
+
+test('a turn with no report is in progress, or waiting for an answer, only while its session is not at rest: stopped where a stop was asked for in that turn, even once its terminal is closed, interrupted where the session was, and nothing where the page cannot tell', () => {
+  const at = (state, reason, stop = null) => ({ status: { state, reason }, stop });
+  const word = (state, d, start = 1000) => { const key = turnStateKey({ state, start }, d); return key && t(key); };
+  const stopped = { outcome: 'stopped', requestedAt: 1500 };
+  const TABLE = [
+    ['open', at('working', 'busy'), '진행 중'], ['open', at('needs_you', 'approval'), '진행 중'], ['open', null, '진행 중'], ['open', at('working', 'busy', stopped), '진행 중'],
+    ['open', at('your_turn', 'turn_done', stopped), '멈춤'], ['open', at('idle', 'parked', stopped), '멈춤'], ['open', at('idle', 'interrupted', stopped), '멈춤'],
+    ['open', at('your_turn', 'turn_done', { ...stopped, outcome: 'applied' }), null], ['open', at('your_turn', 'turn_done'), null],
+    ['waiting', at('needs_you', 'question'), '답을 기다림'], ['waiting', null, '답을 기다림'],
+    ['waiting', at('idle', 'interrupted'), '중단됨'], ['waiting', at('your_turn', 'interrupted'), '중단됨'], ['waiting', at('idle', 'abandoned'), null],
+    ['done', at('your_turn', 'turn_done', stopped), '완료'], ['interrupted', at('your_turn', 'interrupted'), '중단됨'],
+  ];
+  for (const [state, d, said] of TABLE) assert.equal(word(state, d), said, JSON.stringify([state, d]));
+  assert.equal(word('open', at('your_turn', 'turn_done', stopped), 1500), '멈춤', 'a stop asked for as the turn began is the turn\'s, as the ledger has it');
+  assert.equal(word('open', at('your_turn', 'turn_done', stopped), 1501), null, 'the stop was asked for in an earlier turn');
+  assert.equal(word('open', at('idle', 'interrupted', stopped), 1501), '중단됨', 'the stop was an earlier turn\'s, and this one was cut');
+  assert.equal(word('open', at('your_turn', 'turn_done', stopped), null), null, 'a turn of no known start');
+  setLang('en');
+  assert.equal(word('open', at('your_turn', 'turn_done', stopped)), 'stopped');
+  setLang('ko');
+});
 
 test('the in-turn decisions row says of an approval what the ledger says: in a headless session one given back was denied, never "back to the terminal" (D84)', () => {
   for (const lang of ['ko', 'en']) {

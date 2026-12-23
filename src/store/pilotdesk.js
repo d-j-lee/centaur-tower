@@ -18,7 +18,7 @@
 //
 // Later parts of the autopilot add the runtime, the limits and Codex's declaration to this class.
 import path from 'node:path';
-import { readOwnTail, decodeText } from './state.js';
+import { Kept, keepsWords } from './kept.js';
 import { PilotJournal, utf16Hash } from './pilotjournal.js';
 import { PARTITION_KINDS, DEFAULT_KIND, pathKey, partitionsOf, partitionOfRoot, declarationFacts, declaring } from '../core/partition.js';
 import { LEVELS, OPEN_LEVEL, LOCKED_LEVEL, restartGauge, offGauge, checkGauge, widens, selfLowering } from '../core/pilot/gauge.js';
@@ -99,22 +99,6 @@ function nameOf(value) {
 }
 
 /**
- * An account's state.json (or `file`) as JSON, read as State#readPilot reads it but never past STATE_MAX_BYTES: null
- * where it is not there, cannot be read or is no JSON; `big` where it is larger — then none of it is taken (readOwnTail
- * reads at most that much, from the end, and says whether the read began after the start). Not State#readPilot, which
- * has no limit: state.js is in the hook's closure, and the hook never reads an account folder.
- * @returns {{raw:unknown, big:boolean}}
- */
-function readState(state, id, file = 'state.json') {
-  try {
-    const read = readOwnTail(path.join(state.pilotDir(id), file), STATE_MAX_BYTES);
-    if (read === null) return { raw: null, big: false };
-    if (read.cut) return { raw: null, big: true };
-    return { raw: JSON.parse(decodeText(read.bytes)), big: false };
-  } catch { return { raw: null, big: false }; }
-}
-
-/**
  * What state.json says of an account that this desk takes: the name and the kind a person could have declared — what
  * else is there is none — the directions, each by its own fields (directionsFrom), and the fields this version does not
  * know, as they were read, while together they come to EXTRA_MAX_BYTES at most. Past it `extra` is empty and `over`
@@ -135,6 +119,15 @@ function fromDisk(raw) {
     extra: bytes <= EXTRA_MAX_BYTES ? extra : {},
     over: bytes <= EXTRA_MAX_BYTES ? null : { keys: Object.keys(extra).length, bytes },
   };
+}
+
+/** Whether a state.json's directions are all taken, each with all of its words (directionsFrom). */
+function takenWhole(raw) {
+  const given = raw.directions ?? {};
+  if (!isMap(given)) return false;
+  const taken = directionsFrom(given);
+  const projects = given.projects ?? {};
+  return keepsWords(given.all, taken.all) && Object.keys(projects).every((key) => keepsWords(projects[key], Object.hasOwn(taken.projects, key) ? taken.projects[key] : null));
 }
 
 /** A gauge as the desk hands it out: a copy at every depth. */
@@ -317,7 +310,7 @@ export class PilotDesk {
    *   policy: the policy in force, read when it matters; the state directory's policy file when left out
    *   win: whether a folder's name has no case of its own (Windows); hash: the hash of an account id, node:crypto's
    *     SHA-256 over UTF-16LE when left out, which gives what src/core/partition.js gives
-   * A state.json too big to read, or whose fields this version does not know were dropped, is said (diskProblems()).
+   * A state.json not read, or whose fields this version does not know were dropped, is said (diskProblems()).
    * Each account's directions in state.json are held shown, not in effect (D6); its points.json's counts are taken.
    */
   constructor({ state, roots, clock = Date.now, policy = null, readOnly = false, win = process.platform === 'win32', hash = utf16Hash }) {
@@ -331,6 +324,9 @@ export class PilotDesk {
     this.parts = new Map();         // account id → what the desk holds of it
     this.unplaced = [];             // the roots given that are no folder
     this.unread = [];               // what was not taken from a state.json, and why (diskProblems())
+    // The state.json that are there and were not read: put aside before they are written. A desk that only shows waits for none.
+    this.kept = new Kept(readOnly ? { waitMs: 0 } : {});
+    const counts = new Kept({ waitMs: 0 });        // points.json: a count held for a moment is not worth a wait
     const folders = [];
     for (const root of Array.isArray(roots) ? roots : []) {
       const abs = typeof root === 'string' ? path.resolve(root) : null;
@@ -343,9 +339,13 @@ export class PilotDesk {
     this.rootIds = new Map();       // a session's root → its account id, or null (partitionFor): the index's roots, a few
     const at = clock();
     for (const { id, root } of list) {
-      const { raw, big } = readState(state, id);
+      // Not State#readPilot, which has no limit and says null for a file it could not read: state.js is in the hook's
+      // closure, and the hook never reads an account folder.
+      const file = path.join(state.pilotDir(id), 'state.json');
+      const raw = this.kept.read(file, { max: STATE_MAX_BYTES, shape: isMap, whole: takenWhole });
+      const why = this.kept.unread().find((u) => u.file === file)?.why ?? null;
       const { name, declared, directions, extra, over } = fromDisk(raw);
-      if (big) this.unread.push({ partition: id, why: 'too_big', bytes: STATE_MAX_BYTES });
+      if (why) this.unread.push({ partition: id, why, ...(why === 'too_big' ? { bytes: STATE_MAX_BYTES } : {}) });
       if (over) this.unread.push({ partition: id, why: 'extra', ...over });
       this.parts.set(id, {
         id, root, name, declared,
@@ -360,7 +360,8 @@ export class PilotDesk {
         diskDirs: { all: directions.all, projects: new Map(Object.entries(directions.projects)) },
         saves: 0,                                     // how many directions were saved in this run
         restart: null,                                // the restart facts, once the journal was checked (openPilot)
-        points: pointsFrom(readState(state, id, 'points.json').raw, at),
+        // counts, no word of a person's: a points.json that could not be read is started anew, and not kept
+        points: pointsFrom(counts.read(path.join(state.pilotDir(id), 'points.json'), { max: STATE_MAX_BYTES }), at),
       });
     }
   }
@@ -376,7 +377,9 @@ export class PilotDesk {
    * Writes an account's state.json where the desk may (writable): what it holds — its directions as a file keeps them,
    * without this run's flags, read back shown and not in effect — and the fields it does not know as they were read. A
    * file larger than a start reads (STATE_MAX_BYTES) is not written: the one there stays, and the next write that fits
-   * carries what changed. A failure, that one too, stands in the state's write health; nothing is thrown.
+   * carries what changed. A file the start found and did not read may hold what a person wrote: it is never written
+   * over, but put aside whole first (kept.js), and where that fails nothing is written and the next write tries again.
+   * A failure, those too, stands in the state's write health; nothing is thrown.
    * @param {string} id
    */
   persist(id) {
@@ -387,7 +390,7 @@ export class PilotDesk {
       const file = stateOf(p, this.clock());
       const bytes = bytesOf(file);
       if (bytes > STATE_MAX_BYTES) throw new Error(`it would be ${bytes} bytes, more than the ${STATE_MAX_BYTES} a start reads: the file there is left as it was`);
-      this.state.writePilot(id, 'state', file);
+      this.kept.write(path.join(this.state.pilotDir(id), 'state.json'), this.clock(), () => this.state.writePilot(id, 'state', file));
       this.state.noteWrite(what);
     } catch (err) {
       this.state.noteWrite(what, err);
@@ -436,9 +439,10 @@ export class PilotDesk {
 
   /**
    * What was not taken from the accounts' state.json, one entry per account and kind, to be said: a file larger than
-   * STATE_MAX_BYTES, not read (`bytes`: that limit), and fields this version does not know, more than EXTRA_MAX_BYTES of
-   * JSON together, dropped and not written back (`keys`, `bytes`: how many, and their size).
-   * @returns {({partition:string, why:'too_big', bytes:number}|{partition:string, why:'extra', keys:number, bytes:number})[]}
+   * STATE_MAX_BYTES, not read (`bytes`: that limit), one the system did not give or that is no JSON object, and fields
+   * this version does not know, more than EXTRA_MAX_BYTES of JSON together, dropped and not written back (`keys`,
+   * `bytes`: how many, and their size).
+   * @returns {({partition:string, why:'too_big', bytes:number}|{partition:string, why:'unreadable'}|{partition:string, why:'extra', keys:number, bytes:number})[]}
    */
   diskProblems() { return this.unread.map((u) => ({ ...u })); }
 

@@ -214,6 +214,9 @@ test('S2: with a tower already running on the state directory, another one refus
   const before = files(home);
   await refusesToStart({ home, root: [root] }, (err) => {
     assert.ok(err.message.includes(`a tower is already running for this state directory on port 7399 (pid ${other.pid})`), err.message);
+    // What most people who meet this want is the page of the tower that runs; another --home is a tower no hook reaches.
+    // It may be a cockpit that started it: there t reopens a session, and o hands the page's link to the browser.
+    assert.match(err.message, /— open http:\/\/127\.0\.0\.1:7399\/ in the browser that already has it; for a new link, type t and Enter in the tower's terminal \(if a cockpit started it, pick a session there and press o\); or stop it first$/);
     return true;
   });
   assert.deepEqual(files(home), before, 'nothing under the running tower was rewritten');

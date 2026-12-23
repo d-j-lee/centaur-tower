@@ -3,7 +3,7 @@ import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
 import { clock, compact, dur, legible, marked } from './format.js';
 import { Icon } from './icons.js';
-import { wakeLabel, isWakePrompt } from './words.js';
+import { wakeLabel, isWakePrompt, turnStateKey } from './words.js';
 
 const FOLD_OVER = 8;
 const KEEP_HEAD = 3;
@@ -71,11 +71,11 @@ function Phase({ phase, onRaw, stepsOpen = false }) {
 
 /**
  * One turn: its head, and opened, its phases and its report.
- * @param {{turn:object, defaultOpen:boolean, onRaw?:Function|null, report?:any, unfolded?:boolean, stepsOpen?:boolean}} props
- *   report: drawn in place of the turn's own report (the Flow tab shows it as markdown) · unfolded: every phase shown,
+ * @param {{turn:object, d?:object|null, defaultOpen:boolean, onRaw?:Function|null, report?:any, unfolded?:boolean, stepsOpen?:boolean}} props
+ *   d: the session whose turn it is, for what its last turn is when it has no report · report: drawn in place of the turn's own report (the Flow tab shows it as markdown) · unfolded: every phase shown,
  *   none folded away · stepsOpen: each phase starts with its first step's calls open
  */
-export function Turn({ turn, defaultOpen, onRaw, report, unfolded = false, stepsOpen = false }) {
+export function Turn({ turn, d = null, defaultOpen, onRaw, report, unfolded = false, stepsOpen = false }) {
   const [open, setOpen] = useState(defaultOpen);
   const [unfold, setUnfold] = useState(false);
   const fold = !unfold && !unfolded && turn.phases.length > FOLD_OVER;
@@ -88,6 +88,7 @@ export function Turn({ turn, defaultOpen, onRaw, report, unfolded = false, steps
   const prompt = wake && isWakePrompt(turn.prompt) ? null : turn.prompt;
   // A finished turn reads from its end: the report first, the phases that led to it after (CHARTER P3).
   const reportFirst = !!turn.final && turn.state === 'done';
+  const state = turnStateKey(turn, d);
   return html`<section class=${cx('turn', open && 'is-open')} data-turn=${turn.n}>
     <button class="turn-head" onClick=${() => setOpen(!open)} aria-expanded=${open}>
       <span class="turn-n">${turn.n || '·'}</span>
@@ -101,7 +102,7 @@ export function Turn({ turn, defaultOpen, onRaw, report, unfolded = false, steps
           ${st.thinkingMs > 20000 && html`<span>${t('turn.thinking', { t: dur(st.thinkingMs) })}</span>`}
         </span>
       </span>
-      <span class="turn-state">${t(`turn.state.${turn.state}`)}</span>
+      <span class="turn-state">${state && t(state)}</span>
     </button>
     ${open && html`<div class="turn-body">
       ${reportFirst && (report ?? html`<${Said} text=${turn.final.text} line=${turn.final.line} onRaw=${onRaw} />`)}

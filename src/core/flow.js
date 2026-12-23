@@ -2,10 +2,9 @@
 // session made, and a lite detail that carries those instead of every step and every command. The whole of a turn is
 // one request away (turnOf). Pure: the story, the commands and the desk's records come in, plain data goes out.
 import { EDIT_TOOLS, askKind } from './tools.js';
-import { VERIFYING } from './shell.js';
 import { asText, clip, firstLine } from './text.js';
 import { agentCounts, jobsOf } from './jobs.js';
-import { evidenceFor } from './evidence.js';
+import { counts, evidenceFor } from './evidence.js';
 import { wakeKeyOf } from './story.js';
 
 /** Rows the lite detail carries at once: older ones come a page at a time (`before`). */
@@ -26,9 +25,6 @@ const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const list = (v) => (Array.isArray(v) ? v : []);
 /** A check's outcome as evidence words it: a masked exit proves nothing either way, so it stays masked. */
 const outcomeOf = (c) => (c.masked ? 'masked' : c.ok ? 'pass' : 'fail');
-/** A check that finished in the foreground and was not denied before it ran (as src/core/evidence.js counts them). */
-const finished = (c) => isObj(c) && VERIFYING.has(c.category) && typeof c.ok === 'boolean' && c.background !== true && c.denied !== true;
-
 /** A report cut at a line break before `max`, so the head is whole lines of markdown. */
 function reportHead(text, max = REPORT_HEAD) {
   const s = asText(text);
@@ -55,7 +51,7 @@ const compactOf = (p) => (p ? { line: p.line ?? null, ts: p.start ?? null, preTo
 export function turnIndex(story, { commands = [], seenAt = null } = {}) {
   const turns = list(story?.turns);
   // Commands in line order, walked once alongside the turns: a turn owns the lines from its own to the next turn's.
-  const runs = list(commands).filter(finished).sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
+  const runs = list(commands).filter(counts).sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
   let k = 0;
   const looked = finite(seenAt) && seenAt > 0 ? seenAt : null;
   const rows = [];

@@ -67,6 +67,14 @@ async function deck(page, id) {
 /** The lite detail as the tower sends it. */
 const lite = async (app, id) => (await fetch(`${app.base}/api/sessions/${id}/lite`, { headers: { 'x-centaur-token': app.token } })).json();
 
+test('flow: the last turn of a session interrupted before its report is said to be interrupted, in its row and in its head, as the status line says it', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url);
+  await deck(page, DEMO(9));
+  assert.deepEqual(await page.evaluate(() => ['.flow .trow-state', '.turn .turn-state'].map((at) => [...document.querySelectorAll(at)].map((e) => e.textContent))), [[word('turn.state.interrupted')], [word('turn.state.interrupted')]]);
+  assert.deepEqual(problems, []);
+});
+
 /**
  * Five turns: a human turn of ten phases, two automatic turns (folded together), and two more human turns; the last
  * report has two sections.

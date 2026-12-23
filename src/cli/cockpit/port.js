@@ -34,6 +34,11 @@ export class PortError extends Error {
 }
 
 const MAX_ANSWER = 32 * 1024 * 1024;
+/**
+ * The connections to the tower are this module's own, never Node's global agent's: with NODE_USE_ENV_PROXY=1 that one sends
+ * every request to HTTP_PROXY, and these carry a credential and what the person writes. The settings are the global agent's.
+ */
+const direct = new http.Agent({ keepAlive: true, scheduling: 'lifo', timeout: 5000 });
 /** How long a probe of a tower that did not answer waits. */
 const PROBE_MS = 3000;
 
@@ -43,7 +48,7 @@ export function call(base, method, path, { headers = {}, body, timeoutMs = 30_00
   const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
   return new Promise((resolve, reject) => {
     const req = http.request({
-      host: url.hostname.replace(/^\[|\]$/g, ''), port: url.port, method, path: `${url.pathname}${url.search}`,
+      agent: direct, host: url.hostname.replace(/^\[|\]$/g, ''), port: url.port, method, path: `${url.pathname}${url.search}`,
       headers: { accept: 'application/json', ...headers, ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}) },
     }, (res) => {
       const chunks = [];
@@ -192,7 +197,7 @@ function door({ base, headers, stream = true, only = null, tickets = false, ev, 
   function listen() {
     if (!stream || closed || sse || !can.act) return;
     const url = new URL('/api/stream', base);
-    const req = http.request({ host: url.hostname.replace(/^\[|\]$/g, ''), port: url.port, method: 'GET', path: url.pathname, headers: { accept: 'text/event-stream', ...headers() } }, (res) => {
+    const req = http.request({ agent: direct, host: url.hostname.replace(/^\[|\]$/g, ''), port: url.port, method: 'GET', path: url.pathname, headers: { accept: 'text/event-stream', ...headers() } }, (res) => {
       if (res.statusCode === 401) { res.resume(); sse = null; gone(whyOf(401), 'not authenticated'); return; }
       if (res.statusCode !== 200) { res.resume(); sse = null; again(); return; }
       let buf = '';

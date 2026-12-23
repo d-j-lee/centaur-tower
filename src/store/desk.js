@@ -28,7 +28,9 @@
 // an answer's card from the tool input with the hook's own functions (src/core/answer.js), takes each kind's own decisions
 // on exactly what was shown (D41), and journals the new kinds' heads only: a plan or a file's content is never on disk.
 import crypto from 'node:crypto';
+import path from 'node:path';
 import { isSafeId, DEFAULT_CONFIG } from './state.js';
+import { Kept, keepsWords } from './kept.js';
 import { Notes, DeskError, ReadOnlyError, ORIGINS } from './notes.js';
 import { HELD_WHY, SELF_LIFTING } from '../core/release.js';
 import { PILOT_POINTS } from '../core/pilot/release.js';
@@ -331,24 +333,45 @@ export class Desk {
     this.wakeTyped = new Map();         // session → when any prompt (UserPromptSubmit) last came, the woken turn's own too (the desk's clock)
     this.wakeTold = new Map();          // session → Map(item id → when a prompt whose wake text names it came: the hook says so)
     this.stopEnds = new Map();          // session → { endKey, continued, stopActive, at }: its last Stop's key, whether it continued the turn (C17), and whether it followed one
-    this.notes = new Notes({ state, clock, readOnly });
-    this.stamps = new Map();            // read-only: what each journal was when last read (reread())
-    for (const id of state.sessionIds()) this.readSession(id);
+    // How the journals are read, and which of them could not be: none of those is written over (kept.js). A desk that
+    // only shows waits for no file: it looks again when the file changes (reread()).
+    this.kept = new Kept(readOnly ? { waitMs: 0 } : {});
+    const ids = this.kept.sessionIds(state);
+    this.notes = new Notes({ state, clock, readOnly, kept: this.kept, ids });
+    this.stamps = new Map();            // read-only: what each journal was when last read whole (reread())
+    for (const id of ids) this.readSession(id);
     this.readApprovals();
   }
 
-  /** One session's journals as this desk shows them: its pinned north star and its items. */
+  /**
+   * One session's journals as this desk shows them: its pinned north star and its items. A file there and not read just now
+   * (another program holds it, or it is cut) leaves what this desk showed of it.
+   * @returns {boolean} whether both were read, or are not there
+   */
   readSession(id) {
-    if (this.readOnly) this.stamps.set(id, this.sessionStamp(id));
-    this.northStars.delete(id);
-    this.directives.delete(id);
-    const pin = this.state.read(id, 'northstar');
+    const [starFile, listFile] = [this.fileOf(id, 'northstar'), this.fileOf(id, 'directives')];
+    const stamp = this.readOnly ? this.sessionStamp(id) : null;
+    const pin = this.kept.read(starFile, {
+      shape: (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && typeof v.text === 'string' && v.text !== '',
+      whole: (v) => v.text.length <= MAX_TEXT,
+    });
+    // A list with entries of which none is an item is not a list the tower wrote: unread, not empty. One that holds words
+    // that are not taken, in an entry or past the most that are kept (trim()), is unread in part.
+    const most = this.limits.items + HISTORY;
+    const list = this.kept.read(listFile, {
+      shape: (v) => Array.isArray(v) && (v.length === 0 || v.some((d) => directiveFrom(d, id))),
+      whole: (v) => v.length <= most && v.filter((d) => !LIMITED.has(d?.status)).length <= HISTORY && v.every((d) => keepsWords(d, directiveFrom(d, id))),
+    });
+    const whole = !this.kept.isUnread(starFile) && !this.kept.isUnread(listFile);
+    // Only what was read whole keeps its stamp: a reader looks again at the rest each time (reread()), its file gone too.
+    if (this.readOnly) this.stamps.set(id, whole ? stamp : 'unread');
+    if (!this.kept.isUnread(starFile)) this.northStars.delete(id);
     // A file cannot vouch for itself: whatever it says about `confirmed`, a pin read from disk is
     // only shown until the human confirms it in this run. It may have been planted while no tower ran.
-    if (pin && typeof pin.text === 'string' && pin.text) this.northStars.set(id, { text: pin.text.slice(0, 4000), source: 'human', updatedAt: Number(pin.updatedAt) || 0, confirmed: false, by: label(pin.by) });
-    const list = this.state.read(id, 'directives');
-    if (!Array.isArray(list)) return;
-    const kept = list.slice(-(this.limits.items + HISTORY)).map((d) => directiveFrom(d, id)).filter(Boolean);
+    if (pin) this.northStars.set(id, { text: pin.text.slice(0, MAX_TEXT), source: 'human', updatedAt: Number(pin.updatedAt) || 0, confirmed: false, by: label(pin.by) });
+    if (!this.kept.isUnread(listFile)) this.directives.delete(id);
+    if (list === null) return whole;
+    const kept = list.slice(-most).map((d) => directiveFrom(d, id)).filter(Boolean);
     // What a previous tower run left is shown, never delivered: whatever was waiting comes back as a
     // draft the human sends again or not, and nothing from disk carries a hold reason. Nor does anything from disk
     // become delivered by what the transcripts show (observeDelivered(), observePrompts()) until the human acts on it.
@@ -363,35 +386,49 @@ export class Desk {
       }
       return x;
     }));
+    return whole;
   }
 
   /** The decided approvals the journal holds. Nothing waiting is ever in it: a request lives in the tower's memory (D30). */
   readApprovals() {
-    if (this.readOnly) this.stamps.set('', this.state.stamp(null, 'approvals'));
-    for (const a of this.state.readLog('approvals', HISTORY).map(approvalFrom)) if (a) this.approvals.set(a.id, a);
+    const stamp = this.readOnly ? this.state.stamp(null, 'approvals') : null;
+    const read = this.state.readLog('approvals', HISTORY).map(approvalFrom).filter(Boolean);
+    // A journal that is there and gives nothing may only be held for a moment: what a reader showed of it stays, and it
+    // looks again (reread()).
+    if (this.readOnly) this.stamps.set('', read.length === 0 && stamp !== null ? 'nothing' : stamp);
+    if (this.readOnly && read.length === 0 && stamp !== null) return;
+    this.approvals = new Map(read.map((a) => [a.id, a]));
   }
+
+  /** One of a session's journals, by name. */
+  fileOf(id, name) { return path.join(this.state.sessionDir(id), `${name}.json`); }
+  /** Writes a session's journal whole. One that is there and was never read is put aside first (kept.js). A failure is thrown. */
+  writeKept(id, name, value) { this.kept.write(this.fileOf(id, name), this.clock(), () => this.state.write(id, name, value)); }
+  /** The journals that are there and could not be read: nothing of them is shown, and none is written over. @returns {{file:string, why:string}[]} */
+  unread() { return this.kept.unread(); }
 
   sessionStamp(id) { return `${this.state.stamp(id, 'directives')}|${this.state.stamp(id, 'northstar')}`; }
 
   /**
    * A desk that only shows the journals reads again the ones that changed since it last read them, so a reader that
    * outlives a change (a live watch) shows what a tower running elsewhere has queued, delivered, held or decided since.
-   * A tower's own desk never does: what it holds in memory is what it journals.
+   * A tower's own desk never does: what it holds in memory is what it journals. The memos and the pool are read once.
    * @param {string[]|null} [ids] the sessions to look at; every session with state when left out
    * @returns {string[]} the sessions whose items, pin or decided approvals were read again
    */
   reread(ids = null) {
     if (!this.readOnly) return [];
     const changed = new Set();
-    for (const id of ids ?? this.state.sessionIds()) {
+    const shown = (id) => JSON.stringify([this.northStars.get(id), this.directives.get(id)]);
+    for (const id of ids ?? this.kept.sessionIds(this.state)) {
       // A session never read had no files when this desk was made: no files now is no change.
       if (!isSafeId(id) || (this.stamps.get(id) ?? NO_FILES) === this.sessionStamp(id)) continue;
-      this.readSession(id);
-      changed.add(id);
+      const before = shown(id);
+      // One with a file still not read is looked at every time: it changed only if what is shown did.
+      if (this.readSession(id) || shown(id) !== before) changed.add(id);
     }
     if (this.stamps.get('') !== this.state.stamp(null, 'approvals')) {
       const before = new Map([...this.approvals].map(([id, a]) => [id, JSON.stringify(a)]));
-      this.approvals = new Map();
       this.readApprovals();
       for (const [id, a] of this.approvals) if (before.get(id) !== JSON.stringify(a)) changed.add(a.sessionId);
       for (const id of before.keys()) if (!this.approvals.has(id)) changed.add(JSON.parse(before.get(id)).sessionId);
@@ -455,7 +492,7 @@ export class Desk {
   persist(sessionId) {
     if (this.readOnly) return;
     const list = this.trim(sessionId);
-    this.state.write(sessionId, 'directives', list);
+    this.writeKept(sessionId, 'directives', list);
     this.state.setInbox(sessionId, Desk.inboxOf(list));
   }
 
@@ -490,6 +527,7 @@ export class Desk {
     if (!WHEN.includes(when)) throw new DeskError('bad_when', `when must be one of ${WHEN.join(', ')}`);
     if (!ORIGINS.includes(origin)) throw new DeskError('bad_origin', `origin must be one of ${ORIGINS.join(', ')}`);
     Desk.text(text);
+    const file = this.fileOf(sessionId, 'directives');
     const had = this.directives.has(sessionId);
     const list = this.directives.get(sessionId) ?? [];
     if (list.filter((d) => LIMITED.has(d.status)).length >= this.limits.items) throw new DeskError('item_limit', `${this.limits.items} items already wait for this session`);
@@ -498,13 +536,13 @@ export class Desk {
     list.push(d);
     this.directives.set(sessionId, list);
     try {
-      this.state.sessionDir(sessionId);
       this.persist(sessionId);
     } catch (err) {
-      // Not journalled means not queued: the human must not be shown a pending item that the flag
-      // file hooks read does not announce. The journal may be half written, so it is put back too.
+      // Not journalled means not queued: the human must not be shown a pending item that the flag file hooks read does not
+      // announce. Where the journal took the item and only the flag failed, the journal is put back too; one this desk
+      // does not know was not written, and stays as it is.
       list.splice(list.indexOf(d), 1);
-      try { this.persist(sessionId); } catch { /* the journal cannot be written either way */ }
+      if (this.kept.knows(file)) { try { this.persist(sessionId); } catch { /* the journal cannot be written either way */ } }
       if (!had) this.directives.delete(sessionId);
       throw err;
     }
@@ -852,7 +890,7 @@ export class Desk {
     const before = this.northStars.get(sessionId);
     const pin = { text, source: 'human', updatedAt: this.clock(), confirmed: true, by: label(by) };
     this.northStars.set(sessionId, pin);
-    try { this.state.write(sessionId, 'northstar', pin); } catch (err) {
+    try { this.writeKept(sessionId, 'northstar', pin); } catch (err) {
       // What could not be saved is not pinned: the pin the human last saw saved stays.
       if (before) this.northStars.set(sessionId, before); else this.northStars.delete(sessionId);
       throw err;
@@ -868,7 +906,7 @@ export class Desk {
       const before = { ...pin };
       pin.confirmed = true;
       pin.by = label(by) ?? pin.by;
-      try { this.state.write(sessionId, 'northstar', pin); } catch (err) { Object.assign(pin, before); throw err; }
+      try { this.writeKept(sessionId, 'northstar', pin); } catch (err) { Object.assign(pin, before); throw err; }
     }
     return { ...pin };
   }

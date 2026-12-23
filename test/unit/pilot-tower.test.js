@@ -317,14 +317,21 @@ test('tower: the desk and journals are opened once — what health reads is the 
   assert.equal((await b.health()).pilot.parts[0].head8, written.h.slice(0, 8), 'health heard the line written through app.pilot');
 });
 
-test('tower: the start line says, one line each, an account whose state.json was too big to read and one whose fields this version does not know were dropped — off, nothing; turned on, the next beat says it once (D112)', async (t) => {
+test('tower: the start line says, one line each, an account whose state.json was too big to read, one whose file is no JSON, one whose direction was not taken, and one whose fields this version does not know were dropped — off, nothing; turned on, the next beat says it once (D112)', async (t) => {
   const other = tmpDir('centaur-claude-');
   const otherId = partitionId(path.resolve(other), { win: WIN });
-  const b = await tower(t, { more: [other], heartbeatMs: 40, glanceMs: 600_000, before: ({ home, root, id }) => {
+  const cut = tmpDir('centaur-claude-');
+  const cutId = partitionId(path.resolve(cut), { win: WIN });
+  const part = tmpDir('centaur-claude-');
+  const partId = partitionId(path.resolve(part), { win: WIN });
+  const b = await tower(t, { more: [other, cut, part], heartbeatMs: 40, glanceMs: 600_000, before: ({ home, root, id }) => {
     const state = new State(home);
     state.writePilot(id, 'state', { v: 1, root, name: '개인', declared: 'personal', pad: 'a'.repeat(5000) });
     fs.mkdirSync(state.pilotDir(otherId), { recursive: true });
     fs.writeFileSync(path.join(state.pilotDir(otherId), 'state.json'), JSON.stringify({ v: 1, declared: 'personal', pad: 'a'.repeat(STATE_MAX_BYTES + 40_000) }));
+    fs.mkdirSync(state.pilotDir(cutId), { recursive: true });
+    fs.writeFileSync(path.join(state.pilotDir(cutId), 'state.json'), '{"v":1,"declared":"pers');
+    state.writePilot(partId, 'state', { v: 1, declared: 'personal', directions: { all: { text: '결제를 먼저.' }, projects: {} } });
   } });
   const told = () => b.logged.filter((l) => l.includes('state.json'));
   const beats = count(t, b.app.state, 'writeTower');
@@ -333,9 +340,11 @@ test('tower: the start line says, one line each, an account whose state.json was
   fs.writeFileSync(path.join(b.home, 'config.json'), JSON.stringify(ON));
   await beats.reach(beats.n + 3);
   const lines = told();
-  assert.equal(lines.length, 2, lines.join('\n'));
+  assert.equal(lines.length, 4, lines.join('\n'));
   assert.ok(lines.some((l) => l.includes(`pilot/${b.id}/state.json`) && l.includes('dropped')), lines.join('\n'));
-  assert.ok(lines.some((l) => l.includes(`pilot/${otherId}/state.json`) && l.includes(`${STATE_MAX_BYTES / 1024} KiB`)), lines.join('\n'));
+  assert.ok(lines.some((l) => l.includes(`pilot/${partId}/state.json`) && l.includes('holds a direction the tower could not take whole') && l.includes('state.json.kept-')), lines.join('\n'));
+  assert.ok(lines.some((l) => l.includes(`pilot/${otherId}/state.json`) && l.includes(`${STATE_MAX_BYTES / 1024} KiB`) && l.includes('state.json.kept-')), lines.join('\n'));
+  assert.ok(lines.some((l) => l.includes(`pilot/${cutId}/state.json`) && l.includes('could not be read, or is no JSON object') && l.includes('state.json.kept-')), lines.join('\n'));
 });
 
 test('tower: the start line names two config folders whose ids met and a root that is no folder, one line each, next to each other (D112)', async (t) => {

@@ -73,5 +73,5 @@ body:
     id: centaur
     attributes:
       label: Centaur Tower의 판과 받은 길 · Centaur Tower version and how you got it
-      description: 판은 `package.json`의 `version` · The version is `version` in `package.json`
-      placeholder: 0.5.1, Releases ZIP / Download ZIP / git clone
+      description: 판은 `doctor`의 첫 줄이나 `package.json`의 `version` · The version is on `doctor`'s first line, or `version` in `package.json`
+      placeholder: x.y.z, Releases ZIP / Download ZIP / git clone

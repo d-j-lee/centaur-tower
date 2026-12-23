@@ -361,6 +361,104 @@ const rackNames = (page) => page.evaluate(() => [...document.querySelectorAll('.
   return { id: s.dataset.session, name: b.textContent, lines, shown: box.width > 1, cut: b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1 };
 }));
 
+test('an open composer keeps a field one can write in, at every width and in both languages: half the screen, a zoomed page, a phone, and beside a docked rail; Send goes under the field where there is no room beside it', async (t) => {
+  const app = await start(t);
+  const id = DEMO(2);
+  const got = [];
+  for (const lang of ['ko', 'en']) {
+    const { page, problems } = await open(t, app.url, { viewport: { width: 1920, height: 900 } });
+    await page.evaluate((l) => localStorage.setItem('centaur.lang', l), lang);
+    await page.reload();
+    await deck(page, id);
+    await page.click('.compose-closed');
+    await page.waitForSelector('.compose textarea');
+    for (const width of [390, 540, 640, 683, 760, 960, 1024, 1280, 1440, 1920]) {
+      await page.setViewportSize({ width, height: 900 });
+      await frames(page);
+      got.push({ lang, width, ...await page.evaluate(() => {
+        const box = (sel) => document.querySelector(sel).getBoundingClientRect();
+        const c = box('.compose');
+        const f = box('.compose textarea');
+        const s = box('.compose-send');
+        const inner = c.width - 26;   // its padding and frame
+        const buttons = [...document.querySelectorAll('.compose-send .btn')].map((b) => b.getBoundingClientRect());
+        return {
+          field: Math.round(f.width), room: Math.round(inner), under: s.top >= f.bottom,
+          // The page cuts what is too wide without a scroll bar, so the composer is held against the strip it stands in.
+          out: c.right > box('.deck-strip').right + 1 || buttons.some((b) => b.right > c.right || b.left < c.left), sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        };
+      }) });
+    }
+    assert.deepEqual(problems, []);
+  }
+  assert.deepEqual(got.filter((g) => g.field < Math.min(g.room, 320) - 1), [], 'the field has 320 px, or all the room there is');
+  assert.deepEqual(got.filter((g) => g.out || g.sideways > 0), [], 'nothing leaves the composer or the page');
+  assert.deepEqual([...new Set(got.filter((g) => g.width === 1920).map((g) => g.under))], [false], 'where there is room Send stays beside the field, which costs no height');
+});
+
+test('the words of a waiting directive have 240 px or all the room there is, at every width and in both languages: its state and what it offers go under them', async (t) => {
+  const app = await start(t);
+  const text = '대비를 먼저 봐줘. 어두운 화면에서 범례와 축의 글자가 배경에 묻히지 않는지 확인하고, 묻히면 색을 바꿔줘.';
+  // Every state a waiting one is in: held, for the turn's end, and at once — in a session no hook was seen from too, whose state is the longest.
+  for (const [n, whens] of [[2, ['hold', 'turnEnd']], [7, ['now', 'turnEnd']]]) for (const when of whens) app.desk.queueDirective(DEMO(n), text, { when });
+  const got = [];
+  for (const lang of ['ko', 'en']) for (const n of [2, 7]) {
+    const { page, problems } = await open(t, app.url, { viewport: { width: 1920, height: 900 } });
+    await page.evaluate((l) => localStorage.setItem('centaur.lang', l), lang);
+    await page.reload();
+    await deck(page, DEMO(n));
+    await page.waitForSelector('.compose .directives .body');
+    for (const width of [390, 480, 600, 640, 760, 1024, 1280, 1920]) {
+      await page.setViewportSize({ width, height: 900 });
+      await frames(page);
+      got.push(...await page.evaluate((at) => [...document.querySelectorAll('.compose .directives .body')].map((b) => ({
+        ...at, body: Math.round(b.getBoundingClientRect().width), room: Math.round(b.closest('li').getBoundingClientRect().width), tall: Math.round(b.getBoundingClientRect().height),
+        sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      })), { lang, n, width }));
+    }
+    assert.deepEqual(problems, []);
+  }
+  assert.equal(got.length, 2 * 8 * 4, 'every item was measured at every width');
+  assert.deepEqual(got.filter((g) => g.body < Math.min(g.room, 240) - 1 || g.sideways > 0), []);
+});
+
+test('what a waiting directive offers, and a long north star\'s [more], are 24 px targets like the rest of the deck', async (t) => {
+  const app = await start(t);
+  const id = DEMO(2);
+  app.desk.queueDirective(id, '차트 색 대비부터 확인해줘', { when: 'hold' });
+  app.desk.setNorthStar(id, '키보드만으로 조작할 수 있어야 한다. '.repeat(20).trim());
+  const { page } = await open(t, app.url, { viewport: { width: 700, height: 900 } });
+  await deck(page, id);
+  await page.click('.compose-closed, .compose h2');
+  await page.waitForSelector('.item-act');
+  await page.waitForSelector('.north-more');
+  const targets = await page.evaluate(() => [...document.querySelectorAll('.item-act, .north-more')].map((el) => { const r = el.getBoundingClientRect(); return { what: el.textContent, w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 }; }));
+  assert.ok(targets.length >= 4, JSON.stringify(targets));
+  assert.deepEqual(targets.filter((x) => x.w < 24 || x.h < 24), []);
+});
+
+test('the search field lets go: after Enter, and on Esc, the single keys are the page\'s again', async (t) => {
+  const app = await start(t);
+  const { page } = await open(t, app.url);
+  const focused = () => page.evaluate(() => document.activeElement?.className ?? '');
+  await page.keyboard.press('/');
+  assert.match(await focused(), /search/);
+  await page.keyboard.press('Escape');
+  assert.doesNotMatch(await focused(), /search/, 'Esc leaves the field');
+  assert.equal(await page.evaluate(() => location.hash.replace(/^#\/?$/, '')), '', 'and does nothing else');
+  await page.keyboard.press('/');
+  await page.keyboard.type('dashboard');
+  // The Enter that ends a Hangul composition is the input method's, not the page's.
+  await page.evaluate(() => { document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true })); });
+  await frames(page);
+  assert.deepEqual([await focused(), await page.evaluate(() => location.hash.includes('search'))].map((x) => (typeof x === 'string' ? /search/.test(x) : x)), [true, false], 'an Enter that ends a composition searches for nothing');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => location.hash === '#/search/dashboard');
+  assert.doesNotMatch(await focused(), /search/, 'Enter hands the page back');
+  await page.keyboard.press('t');
+  await page.waitForFunction(() => location.hash === '#/timeline');
+});
+
 test('the rack at the widths people use — 1024, and 1366 and 1536 (1366 at 100%, 1920 at 125%) — names every demo session whole, in at most two lines, with the scroll bars drawn, in Korean and English, faces on (the default) and off; below 1600 the header counts each bay by its glyph and number, its word in the count\'s title and read out', { timeout: 180_000 }, async (t) => {
   const app = await start(t);
   const drawn = await scrollBars(t);

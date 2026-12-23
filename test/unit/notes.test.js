@@ -187,7 +187,8 @@ test('a write the journal cannot take is not kept: the human is not shown a memo
   fs.mkdirSync(path.join(e.home, 'pool.json'));                          // a directory where the journal should be
   assert.throws(() => e.desk.poolAdd('x', { by: '페이지' }));
   assert.deepEqual(e.desk.pool(), []);
-  fs.mkdirSync(path.join(e.home, 'sessions', SID, 'notes.json'), { recursive: true });
+  fs.mkdirSync(path.join(e.home, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(e.home, 'sessions', SID), '');                // a file where the session's folder should be
   assert.throws(() => e.desk.memo(SID, 'x', { by: '페이지' }));
   assert.deepEqual(e.desk.memos(SID), []);
 });

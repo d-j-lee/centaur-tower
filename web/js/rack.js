@@ -340,18 +340,21 @@ export function demoCommand(port = isSnapshot ? '' : globalThis.location?.port) 
 /**
  * An empty board says why it is empty, as far as the tower knows. Where nothing is wrong (no session yet, or every one
  * archived) and faces are on, the tower's own face stands first (D96: `ToolFace`, toolface.js, loaded by main.js), at
- * rest — the screen says nothing works yet; where a projects directory is missing, a problem to fix, none.
+ * rest — the screen says nothing works yet; where a projects directory is missing, a problem to fix, none. With no session
+ * to show, either way, the demo's command stands last: how to look around before there is one.
  */
 function Empty({ health, ToolFace = null }) {
   if (health === null) return null;      // not known yet: better nothing for a moment than the wrong reason
   const face = ToolFace && html`<${ToolFace} state="idle" cls="is-rack" />`;
-  const none = html`<div class="empty">${face}<h2>${t('empty.h')}</h2><p>${withCode(t('empty.p'), demoCommand())}</p></div>`;
+  const look = withCode(t('empty.look'), demoCommand());
+  const none = html`<div class="empty">${face}<h2>${t('empty.h')}</h2><p>${t('empty.p')} ${look}</p></div>`;
   if (!health) return none;
   const missing = health.roots.filter((r) => r.exists === false);
   if (missing.length) {
     return html`<div class="empty"><h2>${t('empty.noroot.h')}</h2>
       ${missing.map((r) => html`<code class="cmd" translate=${false}>${projectsDir(r.root)}</code>`)}
-      <p>${t('empty.noroot.p')}</p></div>`;
+      <p>${t('empty.noroot.p')}</p>
+      <p>${look}</p></div>`;
   }
   if (health.archived > 0) {
     return html`<div class="empty">${face}<h2>${t('empty.archived.h', { n: health.archived })}</h2><p>${t('empty.archived.p')}</p>

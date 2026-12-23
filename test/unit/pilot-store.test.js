@@ -750,7 +750,7 @@ test('pilotdesk: the fields of state.json this version does not know are carried
   assert.deepEqual(over.d.diskProblems(), [{ partition: id, why: 'extra', keys: 2, bytes: Buffer.byteLength(JSON.stringify({ pad: 'a'.repeat(4087), later: { field: '뒤 조각의 필드' } })) }]);
 });
 
-test(`pilotdesk: a state.json larger than ${STATE_MAX_BYTES / 1024} KiB is not read — no more than ${STATE_MAX_BYTES / 1024} KiB of it comes into memory, the account keeps the restart rule and shows nothing of it, diskProblems says so, and the tower writes it over with its own small file`, (t) => {
+test(`pilotdesk: a state.json larger than ${STATE_MAX_BYTES / 1024} KiB is not read — no more than ${STATE_MAX_BYTES / 1024} KiB of it comes into memory, the account keeps the restart rule and shows nothing of it, diskProblems says so, and the tower puts it aside, whole, before it writes its own small file`, (t) => {
   const { state, root, id, make } = desk();
   const file = path.join(state.pilotDir(id), 'state.json');
   // A file of exactly `bytes` bytes: the declaration from disk, and a pad that makes up the rest.
@@ -773,8 +773,154 @@ test(`pilotdesk: a state.json larger than ${STATE_MAX_BYTES / 1024} KiB is not r
   assert.deepEqual(d.partitions(), [{ id, root, name: null, kind: 'work', declared: null, confirmed: false, fromDisk: false, rev: 1, diskCheck: null }]);
   assert.deepEqual([d.gauge(id), d.diskProblems()], [restartGauge(T0), [{ partition: id, why: 'too_big', bytes: STATE_MAX_BYTES }]]);
   d.takeOwnership();
-  assert.ok(fs.statSync(file).size < 1024, `written over: ${fs.statSync(file).size} bytes`);
+  assert.ok(fs.statSync(file).size < 1024, `its own: ${fs.statSync(file).size} bytes`);
+  assert.deepEqual(keptOf(file).map((f) => fs.statSync(f).size), [1024 * 1024], 'the file nobody read is kept beside it');
   assert.deepEqual(Object.keys(state.readPilot(id, 'state')).sort(), ['at', 'declared', 'directions', 'gauge', 'name', 'rev', 'root', 'v']);
+});
+
+/** The files a tower put aside beside `file`, whole paths, in order. */
+function keptOf(file) {
+  const dir = path.dirname(file);
+  return fs.readdirSync(dir).filter((n) => n.startsWith(`${path.basename(file)}.kept-`)).sort().map((n) => path.join(dir, n));
+}
+/** Opening `file` to read fails with `code`, `times` times. */
+function failReads(t, file, code, times) {
+  const real = fs.openSync;
+  let left = times;
+  t.mock.method(fs, 'openSync', (f, ...rest) => {
+    if (f === file && left > 0) { left -= 1; throw Object.assign(new Error(`${code}: ${file}`), { code }); }
+    return real(f, ...rest);
+  });
+  return () => left;
+}
+
+test('pilotdesk: a state.json held for a moment as the tower starts (a scanner, another reader) is read once it is free — what a person wrote is there, nothing is put aside or said', (t) => {
+  for (const code of ['EBUSY', 'EPERM', 'EACCES']) {
+    const { state, root, id, make } = desk();
+    state.writePilot(id, 'state', DISK(root));
+    const file = path.join(state.pilotDir(id), 'state.json');
+    const left = failReads(t, file, code, 2);
+    const d = make();
+    t.mock.restoreAll();
+    assert.equal(left(), 0, code);
+    assert.deepEqual([d.partitions()[0].declared, d.diskProblems()], ['personal', []], code);
+    d.takeOwnership();
+    assert.deepEqual([state.readPilot(id, 'state').declared, keptOf(file)], ['personal', []], code);
+  }
+});
+
+test('pilotdesk: a state.json that cannot be read, or is no JSON object, is never written over — it is said, and put aside whole before the tower writes its own', (t) => {
+  const WHOLE = (root) => JSON.stringify({ ...DISK(root), directions: { all: { text: '이번 주 결제 리팩터링을 끝낸다.', rev: 1, source: 'typed', at: T0, by: 'page' }, projects: {} } });
+  const cases = [
+    ['held for as long as the start looks', (s) => s, 'EBUSY'],
+    ['an I/O error', (s) => s, 'EIO'],
+    ['cut short', (s) => s.slice(0, -20), null],
+    ['no object', () => '[1,2]', null],
+  ];
+  for (const [what, make1, code] of cases) {
+    const { state, root, id, make } = desk();
+    const file = path.join(state.pilotDir(id), 'state.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const text = make1(WHOLE(root));
+    fs.writeFileSync(file, text);
+    if (code) failReads(t, file, code, Infinity);
+    const d = make();
+    t.mock.restoreAll();
+    assert.deepEqual([d.partitions()[0].declared, d.diskProblems()], [null, [{ partition: id, why: 'unreadable' }]], what);
+    assert.deepEqual([fs.readFileSync(file, 'utf8'), keptOf(file)], [text, []], `${what}: a desk that only read moved nothing`);
+    d.takeOwnership();
+    assert.deepEqual(keptOf(file).map((f) => fs.readFileSync(f, 'utf8')), [text], `${what}: kept whole`);
+    assert.equal(state.readPilot(id, 'state').rev, 1, `${what}: the tower's own is there`);
+    d.setGauge(id, restartGauge(T0), { rev: d.partitions()[0].rev });
+    assert.equal(keptOf(file).length, 1, `${what}: put aside once, not at every write`);
+    assert.deepEqual(make().diskProblems(), [], `${what}: the next start reads the tower's own`);
+  }
+});
+
+test('pilotdesk: a direction in state.json that cannot be taken, or not whole, beside what can: the rest is shown, it is said, and the whole file is put aside before the tower writes its own', () => {
+  const dir = (text, more = {}) => ({ text, rev: 1, source: 'typed', at: T0, by: 'page', ...more });
+  const good = dir('이번 주 결제 리팩터링을 끝낸다.');
+  for (const [what, directions, shown] of [
+    ['no revision', { all: dir('결제를 먼저.', { rev: undefined }), projects: { '/w/a': good } }, [null, ['/w/a']]],
+    ['a project of no revision', { all: good, projects: { '/w/a': good, '/w/b': dir('빌드를 먼저.', { rev: 'x' }) } }, [good.text, ['/w/a']]],
+    ['a bare text', { all: '결제를 먼저.', projects: { '/w/a': good } }, [null, ['/w/a']]],
+    ['directions that are a bare text', '결제를 먼저.', [null, []]],
+    ['projects that are no map', { all: good, projects: [good] }, [good.text, []]],
+    ['a text longer than any', { all: good, projects: { '/w/a': dir('긴'.repeat(9000)) } }, [good.text, ['/w/a']]],
+  ]) {
+    const { state, root, id, make } = desk();
+    const file = path.join(state.pilotDir(id), 'state.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const text = JSON.stringify({ ...DISK(root), directions });
+    fs.writeFileSync(file, text);
+    const d = make();
+    const parts = d.parts.get(id).diskDirs;
+    assert.deepEqual([d.partitions()[0].declared, parts.all?.text ?? null, [...parts.projects.keys()], d.diskProblems()], ['personal', ...shown, [{ partition: id, why: 'partly' }]], what);
+    d.takeOwnership();
+    assert.deepEqual([keptOf(file).map((f) => fs.readFileSync(f, 'utf8')), make().diskProblems()], [[text], []], what);
+  }
+  const { state, root, id, make } = desk();
+  state.writePilot(id, 'state', { ...DISK(root), directions: { all: null, projects: { '/w/a': good, '/w/b': { rev: 3 } } } });
+  assert.deepEqual(make().diskProblems(), [], 'an entry with no words loses none');
+});
+
+test('pilotdesk: where the unread state.json cannot be put aside it stays as it is and nothing is written over it; the write health says so, and the next write tries again', (t) => {
+  const { state, id, make } = desk();
+  const file = path.join(state.pilotDir(id), 'state.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{"v":1,"cut');
+  const d = make();
+  const real = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => { if (from === file) throw Object.assign(new Error('EBUSY: held'), { code: 'EBUSY' }); return real(from, to); });
+  d.takeOwnership();
+  assert.deepEqual([fs.readFileSync(file, 'utf8'), keptOf(file), state.writeHealth().writable], ['{"v":1,"cut', [], false]);
+  t.mock.restoreAll();
+  d.setGauge(id, restartGauge(T0), { rev: d.partitions()[0].rev });
+  assert.deepEqual([keptOf(file).map((f) => fs.readFileSync(f, 'utf8')), state.writeHealth().writable], [['{"v":1,"cut'], true]);
+});
+
+test('pilotdesk: where its own state.json then cannot be written, the unread one is back in its place, so the next start says so again', (t) => {
+  for (const how of ['room', 'rename']) {
+    const { state, id, make } = desk();
+    const file = path.join(state.pilotDir(id), 'state.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{"v":1,"cut');
+    const d = make();
+    const real = { writeFileSync: fs.writeFileSync, renameSync: fs.renameSync };
+    const isTmp = (f) => typeof f === 'string' && f.startsWith(`${file}.`) && f.endsWith('.tmp');
+    if (how === 'room') t.mock.method(fs, 'writeFileSync', (f, ...rest) => { if (isTmp(f)) throw Object.assign(new Error('ENOSPC: no room'), { code: 'ENOSPC' }); return real.writeFileSync(f, ...rest); });
+    else t.mock.method(fs, 'renameSync', (from, to) => { if (isTmp(from)) throw Object.assign(new Error('EPERM: refused'), { code: 'EPERM' }); return real.renameSync(from, to); });
+    d.takeOwnership();
+    t.mock.restoreAll();
+    assert.deepEqual([fs.readFileSync(file, 'utf8'), keptOf(file)], ['{"v":1,"cut', []], how);
+    assert.match(state.writeHealth().lastError, how === 'room' ? /ENOSPC/ : /EPERM/);
+    assert.deepEqual(make().diskProblems(), [{ partition: id, why: 'unreadable' }], how);
+    d.setGauge(id, restartGauge(T0), { rev: d.partitions()[0].rev });
+    assert.deepEqual([keptOf(file).map((f) => fs.readFileSync(f, 'utf8')), state.writeHealth().writable], [['{"v":1,"cut'], true], how);
+  }
+});
+
+test('pilotdesk: many accounts whose files nobody can read hold a start for a second at most together, and a desk that only shows for none of it', (t) => {
+  const state = new State(tmpDir('centaur-home-'));
+  const roots = Array.from({ length: 12 }, (_, i) => path.join(tmpDir('centaur-root-'), `${i}`));
+  const make = (o = {}) => new PilotDesk({ state, roots, clock: () => T0, policy: ON, ...o });
+  for (const p of make().partitions()) { state.writePilot(p.id, 'state', DISK(p.root)); state.writePilot(p.id, 'points', {}); }
+  const real = fs.openSync;
+  t.mock.method(fs, 'openSync', (f, ...rest) => { if (typeof f === 'string' && f.startsWith(path.join(state.home, 'pilot'))) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); return real(f, ...rest); });
+  let waited = 0;
+  t.mock.method(Atomics, 'wait', (a, i, v, ms) => { waited += ms; return 'timed-out'; });
+  assert.equal(make().diskProblems().length, 12);
+  assert.ok(waited > 0 && waited <= 1000, `${waited} ms`);
+  waited = 0;
+  assert.deepEqual([make({ readOnly: true }).diskProblems().length, waited], [12, 0]);
+});
+
+test('pilotdesk: two files put aside at the same moment by the clock are both kept', () => {
+  const { state, id, make } = desk();
+  const file = path.join(state.pilotDir(id), 'state.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  for (const text of ['{one', '{two']) { fs.writeFileSync(file, text); make().takeOwnership(); }
+  assert.deepEqual(keptOf(file).map((f) => fs.readFileSync(f, 'utf8')).sort(), ['{one', '{two']);
 });
 
 /** The page's rule for a line the chain does not vouch for (timeline.js), its modules loaded as the page binds them. */

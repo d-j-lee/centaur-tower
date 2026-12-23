@@ -563,6 +563,8 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
 
   const server = http.createServer((req, res) => {
     handle(req, res).catch((thrown) => {
+      // The client hung up before its whole request had come: nobody is left to answer, and the tower did nothing wrong.
+      if (thrown?.code === 'ECONNRESET' && !req.complete) return;
       // A desk that only shows the journals takes nothing, and the door refuses with its own codes: refusals, not failures of the tower.
       const err = thrown instanceof ReadOnlyError ? new HttpError(403, thrown.message, { code: 'read_only' })
         : thrown instanceof AuthError ? new HttpError(thrown.status, thrown.message, { code: thrown.code })

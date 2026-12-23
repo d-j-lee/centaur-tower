@@ -685,6 +685,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
     ${editing && html`<p class="compose-editing" role="status">${t('nt.edit.h')}</p>`}
     ${origin !== 'typed' && text.trim() && html`<p class="muted compose-origin">${t('nt.draft.from', { from: tOr(`item.origin.${origin}`, origin) })}</p>`}
     <${HiddenNote} text=${text} cls="compose-hidden" />
+    <div class="compose-write">
     <textarea ref=${field} placeholder=${t('compose.ph')} aria-label=${t('compose.h')} value=${text} onInput=${onInput} onKeyDown=${onKey}></textarea>
     ${over > 0 && html`<p class="compose-over" role="status" data-over=${over}>${t('nt.compose.over', { over: count(over), limit: count(DIRECTIVE_MAX) })}</p>`}
     <div class="row compose-send">
@@ -692,6 +693,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
           <button class="btn compose-stop" disabled=${busy || out} onClick=${stopEdit}>${t('nt.edit.stop')}</button>`
         : html`${actions.map((a) => html`<button key=${a.id} class=${cx('btn', a.primary && 'is-primary', SEND_CLASS[a.id])} data-act=${a.id} disabled=${off} title=${t(a.title, a.vars)} onClick=${() => send(a.when, a)}>${t(a.label)}</button>`)}
           <span class="muted compose-keys">${t(keys.hint)}</span>`}
+    </div>
     </div>
     ${chained && html`<p class="muted compose-chain" role="status">${t(chained.key, chained)}</p>`}
     ${(offline || error) && html`<div class="row compose-notes">${offline && html`<span class="form-error">${t('offline.held')}</span>`}${error && html`<span class="form-error" role="alert">${error}</span>`}</div>`}

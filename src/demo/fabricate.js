@@ -69,6 +69,8 @@ export class FakeSession {
     this.promptIndex = 0;
     this.turnIndex = 0;
     this.openMsg = null;
+    this.open = null;                 // the last tool_use, until its result is written: tool(), result()
+    this.openedLast = null;           // its id, kept: directivesIn()
     this.turnEffort = null;           // perTurnEffort on each assistant record (2.1.337): effort()
     this.sdk = false;                 // prompts are written as `claude -p` writes them: headless()
   }
@@ -241,7 +243,15 @@ export class FakeSession {
     const use = this.block({ type: 'tool_use', id, name, input }, 'tool_use');
     this.openMsg = null;
     this.tick(res.ms ?? 900);
-    if (res.pending) return this;
+    this.open = { id, name, use };
+    this.openedLast = id;
+    return res.pending ? this : this.result(res);
+  }
+
+  /** The result of the last tool_use (tool() writes it itself; a pending() one gets it here, once it has one). */
+  result(res = {}) {
+    const { id, name, use } = this.open;
+    this.open = null;
     const isError = res.error !== undefined;
     const r = this.base('user');
     r.message = {
@@ -262,6 +272,19 @@ export class FakeSession {
   }
 
   pending(name, input) { return this.tool(name, input, { pending: true }); }
+
+  /**
+   * What a PreToolUse hook's context leaves beside the call it came with (GROUND-TRUTH §3: the shape measured for
+   * PostToolBatch, assumed for PreToolUse) — here directives, framed as stopFeedback frames one.
+   * @param {{id:string, text:string}[]} items @param {string} [name] the tool of the call
+   */
+  directivesIn(items, name = 'Bash') {
+    const a = this.base('attachment');
+    const body = items.map((d) => `[centaur:directive:${d.id}]\n${d.text}`).join('\n\n');
+    a.attachment = { type: 'hook_additional_context', hookEvent: 'PreToolUse', hookName: `PreToolUse:${name}`, toolUseID: this.openedLast, content: [`[Centaur Tower] The human left this for you.\n\n${body}`] };
+    this.records.push(a);
+    return this.tick(200);
+  }
 
   /**
    * Compaction boundary followed by a summary message: the measured shape (GROUND-TRUTH §2), reduced to the fields the
@@ -628,7 +651,8 @@ export function writeTree(root, sessions) {
       fs.mkdirSync(rdir, { recursive: true });
       const last = s.records.at(-1)?.timestamp;
       const at = last ? Date.parse(last) : s.clock;
-      fs.writeFileSync(path.join(rdir, `${pid}.json`), JSON.stringify({
+      s.registryFile = path.join(rdir, `${pid}.json`);
+      fs.writeFileSync(s.registryFile, JSON.stringify({
         pid, sessionId: s.id, cwd: s.cwd, startedAt: Date.parse(s.records[0]?.timestamp ?? at), version: s.version,
         kind: 'interactive', entrypoint: s.entrypoint, name: s.name ?? undefined, updatedAt: at, statusUpdatedAt: at, ...s.registry,
       }));

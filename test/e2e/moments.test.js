@@ -350,7 +350,7 @@ test('first time: the locked page says how to make a new link; the key sheet say
   const locked = await context.newPage();
   await locked.goto(`${app.base}/`);
   await locked.waitForSelector('.locked');
-  const NEW = '관제탑을 띄운 터미널에서 t를 치고 화면에 나온 숫자를';
+  const NEW = '관제탑을 띄운 터미널에서 t를 치고 Enter, 화면에 나온 page link 숫자를 치고 Enter';
   const times = (text) => text.replace(/\s+/g, ' ').split(NEW).length - 1;
   const bare = await locked.locator('.locked').innerText();
   assert.ok(bare.includes(t('err.locked')) && bare.includes(t('err.locked.new')), bare);
@@ -396,4 +396,26 @@ test('first time: the locked page says how to make a new link; the key sheet say
   assert.match(drawn.since ?? '', /^\+\d+$/, 'the +n flag as the strip draws it');
   assert.ok(drawn.yellow.some((p) => p.text.includes(t('pg.read.term.yellow')) && !p.bold), `plain yellow, apart from the bold yellow of a session waiting: ${JSON.stringify(drawn.yellow)}`);
   assert.deepEqual(seen.problems, []);
+});
+
+test('an empty tower offers the demo either way: with no session yet, and where Claude Code has never run on this computer', async (ctx) => {
+  const none = tmpDir('centaur-claude-');
+  const quiet = tmpDir('centaur-claude-');
+  fs.mkdirSync(path.join(quiet, 'projects'));
+  for (const [root, heading] of [[none, 'empty.noroot.h'], [quiet, 'empty.h']]) {
+    const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+    ctx.after(() => app.stop());
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      ctx.after(() => setLang('ko'));
+      const context = await browser.newContext({ viewport: { width: 1200, height: 800 }, locale: LOCALE[lang] });
+      ctx.after(() => context.close());
+      const page = await context.newPage();
+      await page.goto(app.url);
+      await page.waitForSelector('.rack-pane .empty');
+      const text = (await page.locator('.rack-pane .empty').innerText()).replace(/\s+/g, ' ');
+      assert.ok(text.includes(t(heading)), `${lang} ${heading}: ${text}`);
+      assert.ok(text.includes(t('empty.look').replace('{cmd}', `node bin/centaur.js demo --port ${app.port + 1}`)), `${lang}: how to look around first: ${text}`);
+    }
+  }
 });

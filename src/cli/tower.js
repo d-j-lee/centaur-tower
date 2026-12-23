@@ -330,7 +330,7 @@ function policyOf(state) {
 function refuseSecondTower(state) {
   const other = state.towerAlive();
   if (!other || other.pid === process.pid || !Number.isInteger(other.pid) || other.pid <= 0 || !pidAlive(other.pid)) return;
-  throw new Error(`a tower is already running for this state directory on port ${other.port} (pid ${other.pid}) — stop it first, or give this one its own --home`);
+  throw new Error(`a tower is already running for this state directory on port ${other.port} (pid ${other.pid}) — open http://${inUrl(other.host ?? '127.0.0.1')}:${other.port}/ in the browser that already has it; for a new link, type t and Enter in the tower's terminal (if a cockpit started it, pick a session there and press o); or stop it first`);
 }
 
 /**
@@ -421,6 +421,15 @@ export async function runTower(opts = {}) {
     refuseSecondTower(state);
     state.assertUsable();
     const desk = new Desk({ state });
+    // A journal of a person's words that is there and could not be read shows as nothing on every screen: said here, once.
+    for (const u of desk.unread()) {
+      const file = path.relative(home, u.file);
+      log(u.why === 'unlisted'
+        ? `[centaur] ! ${file} in the state directory could not be listed: no session's directives, north star or memos from before are shown. Their files are left as they are, and before the tower writes one of them it keeps the old one beside it, as <its name>.kept-<time>`
+        : u.why === 'partly'
+          ? `[centaur] ! ${file} in the state directory was read only in part: it holds words the tower cannot take, and the others are shown. Before the tower writes there it keeps the old file beside it, as ${path.basename(u.file)}.kept-<time>`
+          : `[centaur] ! ${file} in the state directory could not be read, or is not what the tower writes: nothing of it is shown. The file is left as it is, and before the tower writes there again it keeps the old one beside it, as ${path.basename(u.file)}.kept-<time>`);
+    }
     // This run's word in tower.json (D92) is the desk's: the one the index checks a hook's Answered line against, so the
     // hook carries back what the heartbeat wrote. One word for the run — two made every genuine answer look forged. A desk
     // that has none is given one here. No secret: the file is the user's to read; only a mark of which run wrote it.
@@ -484,7 +493,7 @@ export async function runTower(opts = {}) {
     pilot.loop = loop;
     tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler, pilot });
     // What the autopilot has to tell of this run — two config folders whose account ids met (neither is an account), a
-    // root that is no folder, an account's state.json too big to read or whose unknown fields were dropped, a journal
+    // root that is no folder, an account's state.json not read or whose unknown fields were dropped, a journal
     // whose chain broke — is told only while the autopilot is on: off, health says off and nothing says otherwise. Told
     // once: now, the door listening (its alarm reaches the console too), or at the first beat that finds the policy
     // turned on. The beat hands over the policy it read anyway, so telling adds no read; and
@@ -496,8 +505,10 @@ export async function runTower(opts = {}) {
       for (const [a, b] of opened.desk.collisions()) log(`[centaur] ! two config folders share an account id: ${a} and ${b} — neither is an autopilot account (rename one of the folders)`);
       for (const root of opened.desk.dropped()) log(`[centaur] ! ${root} cannot be an autopilot account: the tower cannot read its path as one folder`);
       for (const u of opened.desk.diskProblems()) {
-        log(u.why === 'too_big'
-          ? `[centaur] ! pilot/${u.partition}/state.json is larger than ${u.bytes / 1024} KiB: nothing of it was read — that account shows no declaration from disk, and the tower writes the file over with its own`
+        log(u.why === 'partly'
+          ? `[centaur] ! pilot/${u.partition}/state.json holds a direction the tower could not take whole: the rest is shown. The tower writes a new one and keeps that file beside it, as state.json.kept-<time>`
+          : u.why !== 'extra'
+          ? `[centaur] ! pilot/${u.partition}/state.json ${u.why === 'too_big' ? `is larger than ${u.bytes / 1024} KiB` : 'could not be read, or is no JSON object'}: nothing of it was taken — that account shows no declaration and no direction from disk. The tower writes a new one and keeps that file beside it, as state.json.kept-<time>`
           : `[centaur] ! pilot/${u.partition}/state.json held ${u.keys} field(s) this version does not know, ${u.bytes} bytes of them — more than it carries over: they were dropped and are not written back`);
       }
       for (const b of opened.broken) auth.raise({ what: 'journal_chain', ...b });

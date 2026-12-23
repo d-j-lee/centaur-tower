@@ -381,7 +381,8 @@ p.form-error { margin-top: 6px; }
 .directives { margin: 10px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; }
 .directives li { display: flex; gap: 10px; align-items: baseline; font-size: 13px; }
 .directives .when { color: var(--pencil); white-space: nowrap; font-size: 12px; }
-.directives .body { flex: 1; overflow-wrap: anywhere; }
+/* The words keep a line's width; the state and what the item offers go under them where there is no room beside. */
+.directives .body { flex: 1 1 240px; overflow-wrap: anywhere; }
 
 /* Requests at the gate: a band across the board that stays at the top of the window while the page
    scrolls under it. The page knows its height (--dock-h), so nothing scrolled into view ends up beneath it. */
@@ -714,7 +715,7 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .deck-brief .latest { padding: 8px 12px; min-width: 0; }
 .deck-brief > .north:only-child { grid-column: 1 / -1; }
 /* "more" sits in the label line, beside "edit": the clamped text costs no extra line */
-.north-more { background: none; border: 0; padding: 0; margin-left: 10px; color: var(--pencil); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; font: inherit; }
+.north-more { background: none; border: 0; padding: 0; margin: -3px 0 -3px 10px; min-height: 24px; color: var(--pencil); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; font: inherit; }
 .north-more:hover { color: var(--ink); }
 .north-more.is-alone { margin-left: auto; }
 .latest-phases { list-style: none; margin: 3px 0 0; padding: 0; font-size: 13px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
@@ -729,17 +730,20 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .deck-strip > .compose-closed .muted { display: none; }
 .deck-strip > .chip-detail { order: 2; flex: 1 1 100%; }
 .deck-strip > .compose { order: 3; flex: 1 1 100%; margin-top: 0; }
-/* open, the composer is a short block: its heading and what it does on one line, the field with Send beside it */
-.deck-strip > .compose { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; padding: 8px 12px; }
-.deck-strip > .compose > * { grid-column: 1 / -1; }
+/* open, the composer is a short block: its heading, what it does on one line, and the field with Send beside it — or
+   under it, where the field would be left with less than 320 px (half a screen, a zoomed page, a phone) */
+/* (its one-line sentence is cut, so it must not widen it: min-width) */
+.deck-strip > .compose { min-width: 0; padding: 8px 12px; }
 .deck-strip > .compose > h2 + p { margin-top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: none; }
 /* What the line adds about waking (web/js/notes.js WakeNote, D93): at its end, kept whole where the line is cut — the
    sentence gives way, never "cannot be woken" or "waking is off" (D80: the same line, no new one). */
 .deck-strip > .compose > h2 + p.compose-line { display: flex; }
 .compose-line > .compose-said { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .wake-no { flex: none; white-space: nowrap; }
-.deck-strip > .compose > textarea { grid-column: 1; min-height: 44px; height: 44px; margin-top: 4px; }
-.deck-strip > .compose > .compose-send { grid-column: 2; align-self: end; margin-top: 0; }
+.deck-strip .compose-write { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 10px; margin-top: 4px; }
+.deck-strip .compose-write > textarea { flex: 1 1 320px; min-width: 0; min-height: 44px; height: 44px; margin-top: 0; }
+.deck-strip .compose-write > .compose-over { flex: 1 1 100%; max-width: none; margin-top: 0; }
+.deck-strip .compose-write > .compose-send { flex: 0 1 auto; margin-top: 0; }
 .deck-strip > .compose > .compose-notes { margin-top: 4px; }
 .deck-strip > .compose .directives { margin-top: 6px; }
 .meta-strip { margin: 0; flex-wrap: wrap; min-width: 0; }
@@ -840,7 +844,7 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .key-list { margin-top: 10px; }
 /* The key sheet (main.js KeySheet): its guide to the screen first (rack.js ReadGuide: a bay's glyph in its state's ink, a mark
    as the rack draws it), then the keys under a rule, and where the view is changed. */
-.read-guide h3 { font-size: 14px; font-weight: 700; }
+.read-guide h3, .key-guide h3 { font-size: 14px; font-weight: 700; }
 .key-guide { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
 .key-view { margin-top: 10px; }
 /* a strip's face as the guide draws it: a disc on the paper */

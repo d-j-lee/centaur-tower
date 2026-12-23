@@ -5,7 +5,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import net from 'node:net';
 import vm from 'node:vm';
+import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -722,4 +724,17 @@ test('boot.js gives each refusal of a claim its own reason: used, expired, evict
   assert.deepEqual(reasons, { ticket_used: 'used', ticket_expired: 'expired', ticket_evicted: 'evicted', origin_refused: 'origin', ticket_unknown: 'unknown', throttled: 'unknown' });
   const ok = boot0({ hash: `#ticket=${ticket}`, answer: { status: 200, body: { kind: 'page', token: 'K'.repeat(32) } } });
   assert.deepEqual([ok.token, ok.claim, ok.claims[0].headers['x-centaur-ticket']], ['K'.repeat(32), null, ticket]);
+});
+
+test('a client that hangs up in the middle of its body is no failure of the tower: nothing is logged, and the next request is answered', async (t) => {
+  const { tower, base, auth, req, logged } = await boot(t);
+  const { port } = tower.server.address();
+  const closed = new Promise((resolve) => { tower.server.once('request', (_, res) => res.once('close', resolve)); });
+  const socket = net.connect(port, '127.0.0.1');
+  await once(socket, 'connect');
+  socket.write(`POST /hook/context HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nx-centaur-hook: 1\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{"sessionId":`, () => socket.destroy());
+  await closed;
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.deepEqual(logged.filter((l) => /abort|Error|ECONNRESET/i.test(l)), []);
+  assert.equal((await req('GET', '/api/overview', page(auth))).status, 200, base);
 });

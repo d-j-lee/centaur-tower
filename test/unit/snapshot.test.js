@@ -13,7 +13,7 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { bundleModules, transformModule } from '../../src/snapshot/bundle.js';
-import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
+import { buildSnapshot, renderSnapshot, runSnapshot } from '../../src/snapshot/snapshot.js';
 import { fleetSince, liteOf } from '../../src/core/flow.js';
 
 const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
@@ -249,4 +249,14 @@ test('snapshot: carries no account of the autopilot on its rows or details — n
     const one = await buildSnapshot(index, { sessionId: data.overview.sessions[0].id });
     assert.deepEqual([...one.overview.sessions, ...Object.values(one.sessions)].filter((s) => 'partition' in s).map((s) => s.id), [], 'one session\'s file');
   }
+});
+
+test('snapshot: the file holds every session\'s prompts, so it is created for its owner alone, as the state files are', { skip: process.platform === 'win32' ? 'POSIX modes' : false }, async () => {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [fake().prompt('배포해줘').end('끝')]);
+  const out = path.join(tmpDir('centaur-out-'), 'snap.html');
+  const log = console.log; console.log = () => {};
+  const umask = process.umask(0o022);
+  try { await runSnapshot({ root: [root], home: tmpDir('centaur-home-'), out, days: 100_000 }); } finally { process.umask(umask); console.log = log; }
+  assert.equal(fs.statSync(out).mode & 0o777, 0o600);
 });
