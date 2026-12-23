@@ -223,6 +223,31 @@ test('every job of the workflow has a report step that posts its failure on the 
   for (const [job, script] of Object.entries(REPORTS)) assert.ok(script, `${job}: no step runs gh pr comment`);
 });
 
+/** Where a workflow leaves its token to more than the report steps: a checkout that keeps it, or a mention of it anywhere else (a job's env, the workflow's). */
+function tokenLeaks(yml) {
+  const TOKEN = /github\s*(?:\.\s*token|\[\s*['"]token)|\btojson\(\s*github\s*\)|\bsecrets\b/gi;
+  const steps = Object.entries(jobsOf(yml)).flatMap(([job, list]) => list.map((lines) => ({ job, lines })));
+  const kept = steps.filter(({ lines }) => lines.some((l) => /^\s*(?:- )?uses: ['"]?actions\/checkout@/i.test(l)) && !lines.some((l) => /^\s+persist-credentials: false$/.test(l))).map(({ job }) => `${job}: a checkout keeps it`);
+  const mentions = (text) => (text.match(TOKEN) ?? []).length;
+  const reports = steps.filter(({ lines }) => lines.some((l) => /gh pr comment/.test(l))).reduce((n, { lines }) => n + mentions(lines.join('\n')), 0);
+  return mentions(yml) === reports ? kept : [...kept, `${mentions(yml) - reports} mention(s) outside the report steps`];
+}
+
+test('no job leaves the workflow\'s token in its checkout, where npm ci and the tests could read it: only the report step is given one', () => {
+  assert.deepEqual([tokenLeaks(YML), tokenLeaks(LAB)], [[], []]);
+  // What the rule sees, by the ways it could be broken.
+  const broken = (from, to) => { const yml = YML.replace(from, to); assert.notEqual(yml, YML, String(from)); return tokenLeaks(yml).length; };
+  const E2E = /\n  e2e:\n/;
+  assert.equal(broken('persist-credentials: false', 'fetch-depth: 1'), 1, 'a checkout without the key');
+  assert.equal(broken(/- uses: (actions\/checkout@v\d+)\n\s+with:\n\s+persist-credentials: false/, '- name: checkout\n        uses: $1'), 1, 'a named one');
+  assert.equal(broken(/- uses: (actions\/checkout@v\d+)\n\s+with:\n\s+persist-credentials: false/, "- uses: '$1'"), 1, 'a quoted one');
+  assert.equal(broken(/run: npm ci\b/, 'env:\n          T: ${{ toJSON(github) }}\n        run: npm ci'), 1, 'the whole context');
+  assert.equal(broken(/run: npm ci\b/, 'env:\n          T: ${{ GITHUB.TOKEN }}\n        run: npm ci'), 1, 'in capitals');
+  assert.equal(broken(E2E, '\n  e2e:\n    env:\n      GH_TOKEN: ${{ github.token }}\n'), 1, 'a job\'s env');
+  assert.equal(broken(/^jobs:$/m, "env:\n  T: ${{ secrets['GITHUB_TOKEN'] }}\njobs:"), 1, 'the workflow\'s env');
+  assert.equal(broken(/run: npm ci\b/, "env:\n          T: ${{ github['token'] }}\n        run: npm ci"), 1, 'another step\'s env');
+});
+
 test('a report is posted however the job ended: no line of it ends the step first under -e and pipefail', { skip: BASH ? false : 'no bash here' }, () => {
   const wrong = [];
   for (const [job, script] of Object.entries(REPORTS)) {

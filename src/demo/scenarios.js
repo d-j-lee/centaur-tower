@@ -340,28 +340,92 @@ export function buildDemo(now = Date.now(), opts = {}) {
   sessions.push(longDay(now, opts));
 
   const after = (desk, state) => {
-    desk.requestApproval({ sessionId: s6.id, tool: 'Bash', command: 'git push --force-with-lease origin release/2.4', segment: 'git push --force-with-lease origin release/2.4', rule: 'force-push', why: '원격 이력을 덮어씁니다', cwd: app, timeoutSec: 86_400 });
+    const asked = desk.requestApproval({ sessionId: s6.id, tool: 'Bash', command: 'git push --force-with-lease origin release/2.4', segment: 'git push --force-with-lease origin release/2.4', rule: 'force-push', why: '원격 이력을 덮어씁니다', cwd: app, timeoutSec: 86_400 });
     desk.setNorthStar(s7.id, '주문 서비스를 TypeScript로 이전한다. 모듈 하나씩, 매번 테스트 통과. checkout의 공개 타입은 바꾸지 않는다.');
     desk.queueDirective(s4.id, '같은 테스트를 반복하지 말고 docker compose의 healthcheck 설정부터 확인해줘.');
     state.markSeen(s8.id, Date.parse(s8.records.at(-1).timestamp));
     state.appendEvent(s2.id, { event: 'SessionStart', source: 'startup' });
     state.appendEvent(s5.id, { event: 'SessionStart', source: 'startup' });
+    state.appendEvent(s6.id, { event: 'SessionStart', source: 'startup' });
+    return asked?.id ?? null;
   };
-  return { sessions, after, pulse: s2, waking: s5 };
+  return { sessions, after, pulse: s2, waking: s5, gated: s6 };
 }
 
 /**
- * Writes the demo fleet into `root` (a fake Claude config dir) and seeds what the human "already did". The resting
- * session a live demo can wake rides with the pulse (`pulse.alongside`): startPulse starts its fake waiter and stops it
- * with the pulse, so a demo that runs no pulse (a snapshot, `--once`) has none, and its policy is left as it was.
+ * Writes the demo fleet into `root` (a fake Claude config dir) and seeds what the human "already did". What answers the
+ * person in a live demo rides with the pulse (`pulse.alongside`): startPulse starts the resting session's fake waiter and
+ * the end of the asked call (startGate), and stops them with the pulse, so a demo that runs no pulse (a snapshot,
+ * `--once`) has neither, and its policy is left as it was. `pulse.mail` is what the moving session takes from the desk, and
+ * `pulse.halted` whether the person stopped it, asked as a hook asks at a tool call.
  */
 export function writeDemo(root, desk, state, now = Date.now()) {
   // Background commands write their output under the demo's own temporary directory, inside the tree.
   const demo = buildDemo(now, { tmp: path.join(root, 'tmp') });
   writeTree(root, demo.sessions);
-  demo.after(desk, state);
-  demo.pulse.alongside = () => startWaiter({ root, desk, state, session: demo.waking });
+  demo.asked = demo.after(desk, state);
+  demo.pulse.alongside = () => {
+    const stops = [startWaiter({ root, desk, state, session: demo.waking }), startGate({ root, desk, session: demo.gated, asked: demo.asked })];
+    return () => { for (const stop of stops) stop(); };
+  };
+  demo.pulse.mail = (waited = DEMO_TAKE_MS) => desk.claim?.(demo.pulse.id, { via: 'PreToolUse', only: (d) => Date.now() - d.queuedAt >= waited }) ?? [];
+  demo.pulse.halted = () => stopAt(desk, demo.pulse);
   return demo;
+}
+
+/** The live stop the desk hands the demo session at a tool call, taken as a hook takes it; null when there is none. */
+const stopAt = (desk, session) => desk.stopFor?.(session.id, { via: 'PreToolUse' }) ?? null;
+/** The result of a call the tower's hook denied, as Claude Code records it (GROUND-TRUTH §3). */
+const deniedBy = (why) => ({ error: `PreToolUse:Bash hook error: ${why}`, denial: 'permission-rule' });
+/** What a hook that took a stop says of the call it denies (src/hooks/hook.js). */
+const STOPPED = 'Stopped in Centaur Tower: the operator stopped this turn. Do not retry this call; wait for the user.';
+
+/** The session rests, in the registry too. Never throws. */
+function restIn(session) {
+  try {
+    const now = Date.now();
+    fs.writeFileSync(session.registryFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(session.registryFile, 'utf8')), status: 'idle', updatedAt: now, statusUpdatedAt: now }));
+  } catch { /* demo dir removed */ }
+}
+
+/** How long a directive waits before the demo's moving session takes it: long enough to be seen waiting, edited or cancelled. */
+export const DEMO_TAKE_MS = 8_000;
+
+/** Adds to a demo session what `work` makes it do now, in its own transcript. Never throws. */
+function appendTo(root, session, work) {
+  const before = session.records.length;
+  session.clock = Math.max(session.clock, Date.now());
+  session.openMsg = null;
+  work(session);
+  try { fs.appendFileSync(path.join(root, 'projects', encodeCwd(session.cwd), `${session.id}.jsonl`), `${session.records.slice(before).map((r) => JSON.stringify(r)).join('\n')}\n`); } catch { /* demo dir removed */ }
+}
+
+/**
+ * The end of the demo's one asked call, once the person decides: what Claude Code would leave behind. Denied, the call's
+ * result is the hook's refusal with what the person wrote (GROUND-TRUTH §3) and the turn ends; allowed, the push has run
+ * and the turn ends. Denied by a stop, the hook that waited takes the stop, and the turn ends there: the model is not asked
+ * again (what a stopped turn leaves behind is assumed: nobody measured it, GROUND-TRUTH). It looks at the desk now and then
+ * rather than wait on it, so nothing holds the process open. Never throws.
+ * @param {{root:string, desk:object, session:FakeSession, asked:string|null, stepMs?:number}} o asked: the approval's id
+ * @returns {() => void} stop
+ */
+export function startGate({ root, desk, session, asked, stepMs = 1000 }) {
+  if (!asked || typeof desk?.getApproval !== 'function') return () => {};
+  const timer = setInterval(() => {
+    const a = desk.getApproval(asked);
+    if (a?.decision === null) return;
+    clearInterval(timer);
+    if (a?.decision !== 'deny' && a?.decision !== 'allow') return;   // withdrawn: nobody decided, the call still waits in its terminal
+    const stopped = stopAt(desk, session) !== null;
+    appendTo(root, session, (s) => {
+      if (stopped) s.result(deniedBy(STOPPED));
+      else if (a.decision === 'deny') s.result(deniedBy(`Denied in Centaur Tower (${a.rule} — ${a.why}).${a.note ? ` Reason: ${a.note}` : ''}`)).end('강제 푸시가 거부되어 원격은 그대로 두었습니다. 리베이스한 이력은 로컬에만 있습니다. 새 브랜치로 올릴까요?');
+      else s.result({ text: ' + 4be1c07...9d20f6a release/2.4 -> release/2.4 (forced update)' }).end('원격의 release/2.4를 리베이스한 이력으로 갱신했습니다. 테스트는 푸시 전에 통과했습니다.');
+    });
+    restIn(session);
+  }, stepMs);
+  timer.unref?.();
+  return () => clearInterval(timer);
 }
 
 /** How long each of the fake waiter's polls waits: inside the 40 s a waiter that stops polling is taken for gone (src/core/wake.js WAKE_LOST_MS). */
@@ -395,14 +459,7 @@ export function startWaiter({ root, desk, state, session, pollMs = DEMO_POLL_MS,
     try { config = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none yet */ }
     fs.writeFileSync(file, JSON.stringify({ ...config, wake: { ...(config.wake ?? {}), enabled: true } }, null, 2));
   } catch { return () => {}; }
-  const transcript = path.join(root, 'projects', encodeCwd(session.cwd), `${session.id}.jsonl`);
-  const append = (work) => {
-    const before = session.records.length;
-    session.clock = Math.max(session.clock, Date.now());
-    session.openMsg = null;
-    work(session);
-    try { fs.appendFileSync(transcript, `${session.records.slice(before).map((r) => JSON.stringify(r)).join('\n')}\n`); } catch { /* demo dir removed */ }
-  };
+  const append = (work) => appendTo(root, session, work);
   const woke = (items, ack) => {
     try { state.appendEvent(session.id, { event: 'Wait', phase: 'woke', ids: items.map((d) => d.id) }); } catch { /* observed nothing */ }
     // The turn the wake opens: its reminder carries the markers (delivered), then the answer.
@@ -453,29 +510,42 @@ export function startWaiter({ root, desk, state, session, pollMs = DEMO_POLL_MS,
 }
 
 /**
- * Keeps one demo session moving so the live view has something to show.
+ * Keeps one demo session moving so the live view has something to show. A directive the person left it goes in with its
+ * next shell command, as a real session's does (`session.mail`: what the desk hands over, once it has waited a while). A
+ * stop is taken there too, before any directive (`session.halted`): that call is denied, the turn ends with it and the
+ * session moves no more.
  * @returns {() => void} stop function
  */
 export function startPulse(root, session, intervalMs = 6000) {
   // What rides with the pulse (writeDemo: the fake waiter of the resting session the demo can wake) starts and stops with it.
   let along = () => {};
   try { along = typeof session.alongside === 'function' ? session.alongside() ?? (() => {}) : () => {}; } catch { /* the pulse goes on alone */ }
-  const file = path.join(root, 'projects', encodeCwd(session.cwd), `${session.id}.jsonl`);
+  const mail = () => { try { return session.mail?.() ?? []; } catch { return []; } };
+  const halted = () => { try { return (session.halted?.() ?? null) !== null; } catch { return false; } };
+  const check = { command: 'npx playwright test dashboard --grep keyboard' };
   const steps = [
     (s) => s.tool('Read', { file_path: `${s.cwd}/src/dashboard/SalesChart.tsx` }, { text: '…' }),
     (s) => s.say('포커스 순서를 범례 → 차트 → 표로 맞춥니다.'),
     (s) => s.tool('Edit', { file_path: `${s.cwd}/src/dashboard/SalesChart.tsx`, old_string: 'tabIndex={0}', new_string: 'tabIndex={0}\n  aria-describedby="sales-summary"' }),
-    (s) => s.tool('Bash', { command: 'npx playwright test dashboard --grep keyboard' }, { text: '6 passed', ms: 4000 }),
+    (s) => {
+      if (halted()) {
+        // Its background agent has reported by then, so what rests is the whole session.
+        s.notify(s.agents.at(-1).agentId, { summary: `Agent "${s.agents.at(-1).meta.description}" completed`, delivered: true }).tool('Bash', check, deniedBy(STOPPED));
+        return true;
+      }
+      const items = mail();
+      s.tool('Bash', check, { text: '6 passed', ms: 4000 });
+      if (items.length) s.directivesIn(items).say('관제탑에서 온 지시를 확인했습니다. 먼저 반영합니다.');
+      return false;
+    },
     (s) => s.tool('Grep', { pattern: 'outline: none', path: `${s.cwd}/src` }, { text: '2 matches' }),
   ];
   let n = 0;
   const timer = setInterval(() => {
-    const before = session.records.length;
-    session.clock = Date.now();
-    session.openMsg = null;
-    steps[n % steps.length](session);
+    let over = false;
+    appendTo(root, session, (s) => { over = steps[n % steps.length](s) === true; });
+    if (over) { clearInterval(timer); restIn(session); }
     n += 1;
-    try { fs.appendFileSync(file, session.records.slice(before).map((r) => JSON.stringify(r)).join('\n') + '\n'); } catch { /* demo dir removed */ }
   }, intervalMs);
   timer.unref?.();
   return () => { clearInterval(timer); try { along(); } catch { /* stopped either way */ } };

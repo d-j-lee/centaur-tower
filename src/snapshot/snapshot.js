@@ -165,7 +165,7 @@ export async function runSnapshot(opts = {}) {
     const out = path.resolve(opts.out ?? 'centaur-snapshot.html');
     const html = renderSnapshot(data, WEB_DIR, { csp: opts.csp !== false, fragment: opts.fragment === true });
     fs.mkdirSync(path.dirname(out), { recursive: true });
-    fs.writeFileSync(out, html);
+    fs.writeFileSync(out, html, { mode: 0o600 });   // every session's prompts and commands: the owner's to hand on
     console.log(`wrote ${out} (${(html.length / 1024).toFixed(0)} KB, ${data.overview.sessions.length} session(s)${data.meta.redacted ? ', known credential patterns masked' : ''})`);
     return out;
   } finally {

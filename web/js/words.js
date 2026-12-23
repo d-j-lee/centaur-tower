@@ -971,3 +971,16 @@ export function tokenEstimate(text) {
   for (const c of String(text ?? '')) { if (ONE_TOKEN.test(c)) one += 1; else other += 1; }
   return one + Math.ceil(other / 4);
 }
+
+/**
+ * The word for a turn's state, as its key. A turn with no report is in progress only while its session is not at rest: at
+ * rest it was interrupted or stopped where the session says so (its status, the operator's stop), and otherwise the page
+ * cannot tell how it ended, and says nothing.
+ * @param {string} state the turn's (src/core/story.js) @param {{status?:object, stop?:object|null}|null} [d] its session, where the turn is that session's last
+ * @returns {string|null} a key, or null: no word
+ */
+export function turnStateKey(state, d = null) {
+  if (state !== 'open' || (d?.status?.state !== 'your_turn' && d?.status?.state !== 'idle')) return `turn.state.${state}`;
+  if (d.status.reason === 'interrupted') return 'turn.state.interrupted';
+  return d.stop?.outcome === 'stopped' ? 'turn.state.stopped' : null;
+}

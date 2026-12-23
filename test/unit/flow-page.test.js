@@ -14,6 +14,7 @@ globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop };
 
 const { inTurnDecisions, ledgerOutcome } = await import('../../web/js/flow.js');
+const { turnStateKey } = await import('../../web/js/words.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 
 // [headless, the approval's outcome, the outcome's words]: in a headless session a request given back to the terminal had
@@ -31,6 +32,21 @@ const APPROVALS = [
   [true, 'allow', 'flow.ap.allow'],
   [false, 'allow', 'flow.ap.allow'],
 ];
+
+test('a turn with no report is in progress only while its session is not at rest: stopped or interrupted where that is what ended it, and nothing where the page cannot tell', () => {
+  const at = (state, reason, stop = null) => ({ status: { state, reason }, stop });
+  const word = (state, d) => { const key = turnStateKey(state, d); return key && t(key); };
+  const stopped = { outcome: 'stopped' };
+  assert.deepEqual([
+    word('open', at('working', 'busy')), word('open', at('needs_you', 'approval')), word('open', null), word('open', at('working', 'busy', stopped)),
+    word('open', at('your_turn', 'turn_done', stopped)), word('open', at('idle', 'parked', stopped)), word('open', at('idle', 'interrupted', stopped)),
+    word('open', at('your_turn', 'turn_done', { outcome: 'applied' })), word('open', at('your_turn', 'turn_done')),
+    word('waiting', at('your_turn', 'turn_done', stopped)), word('done', at('your_turn', 'turn_done', stopped)),
+  ], ['진행 중', '진행 중', '진행 중', '진행 중', '멈춤', '멈춤', '중단됨', null, null, '답을 기다림', '완료']);
+  setLang('en');
+  assert.equal(word('open', at('your_turn', 'turn_done', stopped)), 'stopped');
+  setLang('ko');
+});
 
 test('the in-turn decisions row says of an approval what the ledger says: in a headless session one given back was denied, never "back to the terminal" (D84)', () => {
   for (const lang of ['ko', 'en']) {

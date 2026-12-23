@@ -246,7 +246,7 @@ test('awayFacts: the connection sheet says where an approval goes while nobody w
 });
 
 test('the locked page and the restarted one say how to make a new link once: in the words the refused links say it with, and not again under a refusal that said it', () => {
-  const PHRASE = { ko: '관제탑을 띄운 터미널에서 t를 치고 화면에 나온 숫자를', en: 'type t in the terminal running the tower, then the digit it shows' };
+  const PHRASE = { ko: '관제탑을 띄운 터미널에서 t를 치고 Enter, 화면에 나온 page link 숫자를 치고 Enter', en: 'in the terminal running the tower, type t and Enter, then the digit it shows for a page link and Enter' };
   const times = (text, phrase) => text.split(phrase).length - 1;
   for (const lang of ['ko', 'en']) {
     setLang(lang);
@@ -277,6 +277,8 @@ test('a page whose token no longer works says what is true whichever it was — 
     assert.doesNotMatch(t('err.restarted'), SAYS_RESTART[lang], `${lang}: not a restart said as what happened`);
     // the token is new at a start and at a rotation: the line under every locked page says both
     assert.match(t('err.locked.how'), NEW_AT_ROTATION[lang], `${lang} err.locked.how: ${t('err.locked.how')}`);
+    // In a cockpit t is another key: the page names the one that opens it there.
+    assert.match(t('err.locked.how'), { ko: /^관제 터미널\(cockpit\)이 띄운 관제탑이면 .* o를 /, en: /^If a cockpit started the tower, .* press o/ }[lang]);
   }
   setLang('ko');
 });

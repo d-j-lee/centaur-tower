@@ -11,9 +11,10 @@ const outcomeOf = (c) => (c.masked ? 'masked' : c.ok ? 'pass' : 'fail');
 /**
  * A check that finished in the foreground. One still running, or left in the background, has proven nothing yet; one
  * denied before it ran (`denied`: the human rejected it, a PreToolUse hook or auto mode refused it — GROUND-TRUTH §2)
- * proves nothing at all, though its error result reads like a failure.
+ * proves nothing at all, though its error result reads like a failure. Nor does one the result says was cut off
+ * (`interrupted`) and does not mark an error: what it printed until then is no pass. Marked an error, it is a failure.
  */
-const counts = (c) => c !== null && typeof c === 'object' && VERIFYING.has(c.category) && typeof c.ok === 'boolean' && c.background !== true && c.denied !== true;
+export const counts = (c) => c !== null && typeof c === 'object' && VERIFYING.has(c.category) && typeof c.ok === 'boolean' && c.background !== true && c.denied !== true && !(c.ok && c.interrupted === true);
 
 /** The worktree a directory is in: the innermost `.claude/worktrees/<name>` on its path. */
 const WORKTREE = /^(.*\/\.claude\/worktrees\/[^/]+)(?:\/|$)/;

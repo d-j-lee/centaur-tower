@@ -4,7 +4,9 @@
 // claim table governs (desk.js). The tower keeps them in memory; the files are journals for restarts,
 // and what a journal gives back is shown as "from disk" until the human edits it in this run (D6).
 import crypto from 'node:crypto';
+import path from 'node:path';
 import { isSafeId } from './state.js';
+import { Kept, keepsWords } from './kept.js';
 
 // ── what the desk refuses (desk.js re-exports these; the route module maps each code to a status) ──
 /** The desk only shows the journals: it takes no directive, pin, memo or draft. */
@@ -55,23 +57,34 @@ const copy = (x) => ({ ...x });
 export class Notes {
   /**
    * Reads the journals and writes nothing until something changes.
-   * @param {{state:import('./state.js').State, clock?:()=>number, readOnly?:boolean}} o
+   * @param {{state:import('./state.js').State, clock?:()=>number, readOnly?:boolean, kept?:Kept, ids?:string[]}} o kept:
+   *   how the files are read and written, and which of them could not be read; ids: the sessions with a folder (the desk
+   *   hands over its own of both)
    */
-  constructor({ state, clock = Date.now, readOnly = false }) {
+  constructor({ state, clock = Date.now, readOnly = false, kept = new Kept(readOnly ? { waitMs: 0 } : {}), ids = kept.sessionIds(state) }) {
     this.state = state;
     this.clock = clock;
     this.readOnly = readOnly;
+    this.kept = kept;
     this.memoLists = new Map();          // scope → memos, oldest first
     this.poolList = [];
-    const listOf = (value) => (Array.isArray(value) ? value : []);
-    for (const id of state.sessionIds()) {
-      const kept = listOf(state.read(id, 'notes')).map((m) => memoFrom(m, id)).filter(Boolean).slice(-LIMITS.memosPerSession);
-      if (kept.length) this.memoLists.set(id, kept);
+    // A list with entries of which none is one of these is not a list the tower wrote: unread, not empty. One that holds
+    // words that are not taken, in an entry or past the most that are kept, is unread in part.
+    const listOf = (scope, name, from, most) => (kept.read(this.file(scope, name), {
+      shape: (v) => Array.isArray(v) && (v.length === 0 || v.some(from)),
+      whole: (v) => v.length <= most && v.every((x) => keepsWords(x, from(x))),
+    }) ?? []).map(from).filter(Boolean).slice(-most);
+    for (const id of ids) {
+      const list = listOf(id, 'notes', (m) => memoFrom(m, id), LIMITS.memosPerSession);
+      if (list.length) this.memoLists.set(id, list);
     }
-    const global = listOf(state.readHome('notes')).map((m) => memoFrom(m, '*')).filter(Boolean).slice(-LIMITS.memosGlobal);
+    const global = listOf('*', 'notes', (m) => memoFrom(m, '*'), LIMITS.memosGlobal);
     if (global.length) this.memoLists.set('*', global);
-    this.poolList = listOf(state.readHome('pool')).map(poolFrom).filter(Boolean).slice(-LIMITS.pool);
+    this.poolList = listOf('*', 'pool', poolFrom, LIMITS.pool);
   }
+
+  /** The journal of a scope: a session's own, or at the top of the state directory for '*'. */
+  file(scope, name) { return path.join(scope === '*' ? this.state.home : this.state.sessionDir(scope), `${name}.json`); }
 
   assertWritable() { if (this.readOnly) throw new ReadOnlyError('this desk is read-only'); }
 
@@ -89,8 +102,7 @@ export class Notes {
   memos(scope) { return (this.memoLists.get(scope) ?? []).map(copy); }
 
   writeMemos(scope, list) {
-    if (scope === '*') this.state.writeHome('notes', list);
-    else { this.state.sessionDir(scope); this.state.write(scope, 'notes', list); }
+    this.kept.write(this.file(scope, 'notes'), this.clock(), () => { if (scope === '*') this.state.writeHome('notes', list); else this.state.write(scope, 'notes', list); });
   }
 
   commitMemos(scope, next) {
@@ -151,7 +163,9 @@ export class Notes {
   // ── the pool ──────────────────────────────────────────────────────────────────────────────────
   pool() { return this.poolList.map(copy); }
 
-  commitPool(next) { this.commit(() => this.poolList, (list) => { this.poolList = list; }, next, (list) => this.state.writeHome('pool', list)); }
+  commitPool(next) {
+    this.commit(() => this.poolList, (list) => { this.poolList = list; }, next, (list) => this.kept.write(this.file('*', 'pool'), this.clock(), () => this.state.writeHome('pool', list)));
+  }
 
   poolAdd(text, { origin = 'typed', snippet = false, by = null } = {}) {
     this.assertWritable();

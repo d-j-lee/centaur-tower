@@ -650,6 +650,9 @@ test('page: the Commands tab says a call denied before it ran was denied — nev
     .tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n3 failing' })
     .tool('Bash', { command: 'git push --force origin main' }, { error: 'PreToolUse:Bash hook error: [Centaur Tower] force-push — Overwrites history on the remote.' })
     .tool('Bash', { command: 'rm -rf dist' }, { error: REJECTED, denial: 'user-rejected' })
+    .tool('Bash', { command: 'npm run e2e' }, { text: '12 passed so far', interrupted: true })
+    .tool('Bash', { command: 'npm run lint' }, { error: 'Command was aborted', interrupted: true })
+    .tool('Bash', { command: 'npm run e2e | tail -5' }, { text: '12 passed so far', interrupted: true })
     .end('막혔습니다.');
   // What the Commands tab reads (/api/sessions/:id/commands hands the index's list as it is) carries which never ran.
   const root = tmpDir('centaur-claude-');
@@ -658,15 +661,16 @@ test('page: the Commands tab says a call denied before it ran was denied — nev
   const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => T0 }), now: () => T0, isAlive: () => true });
   await index.scan();
   const commands = JSON.parse(JSON.stringify(index.commandsOf(f.id).commands));
-  assert.deepEqual(commands.map((c) => [c.cmd, c.ok, c.denied]), [['npm test', false, false], ['git push --force origin main', false, true], ['rm -rf dist', false, true]]);
+  assert.deepEqual(commands.map((c) => [c.cmd, c.ok, c.denied]), [['npm test', false, false], ['git push --force origin main', false, true], ['rm -rf dist', false, true], ['npm run e2e', true, false], ['npm run lint', false, false], ['npm run e2e | tail -5', true, false]]);
   try {
     for (const lang of ['ko', 'en']) {
       setLang(lang);
-      assert.deepEqual(commands.map((c) => commandResult(c)), [t('cmd.fail', { n: 1 }), t('cmd.denied'), t('cmd.denied')], lang);
+      assert.deepEqual(commands.map((c) => commandResult(c)), [t('cmd.fail', { n: 1 }), t('cmd.denied'), t('cmd.denied'), t('cmd.cut'), t('cmd.fail', { n: 1 }), t('cmd.cut')], lang);
+      assert.notEqual(t('cmd.cut'), t('cmd.ok'), lang);
       assert.doesNotMatch(t('cmd.denied'), /exit|cmd\./, lang);
     }
   } finally { setLang('ko'); }
-  assert.deepEqual(commands.map((c) => commandFailed(c)), [true, false, false], 'only the call that ran and failed is among the failed');
+  assert.deepEqual(commands.map((c) => commandFailed(c)), [true, false, false, false, true, false], 'only a call that ran and failed is among the failed; one cut off with no error is neither that nor ok');
 });
 
 test('page: the folds the human opened in a session\'s turn list are remembered for that session, for the last 200 sessions', async () => {

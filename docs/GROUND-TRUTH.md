@@ -142,7 +142,7 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 
 | 도구 | 키 | 등급 |
 |---|---|---|
-| `Bash` | `stdout`, `stderr`, `interrupted` | 실측 332 |
+| `Bash` | `stdout`, `stderr`, `interrupted`. `interrupted`가 참인 결과는 보지 못했고, 그때 `is_error`가 무엇인지는 모른다 | 실측 332 |
 | `Bash`(백그라운드) | 호출 즉시 `stdout: ""`와 함께 `backgroundTaskId`(`b`로 시작), 대개 `backgroundOutputPath`(`<tmp>/claude-<uid>/<encoded-cwd>/<session-id>/tasks/<id>.output`)와 `backgroundCwdHint`가 온다. 본문은 `Command running in background with ID: <id>. Output is being written to: <path>.`다. 상태는 없고, 끝은 그 작업의 알림이 말한다(아래). 입력에 `run_in_background`가 있었다 | 실측 334 |
 | `Monitor` | 입력은 `{description, timeout_ms, command}`. 결과는 `{taskId, timeoutMs, persistent}`, 본문은 `Monitor started (task <id>, expires in 30m unless the source ends first; …)`다. 사건마다 알림이 오고(아래), 만료되면 한 번 더 알린다 | 실측 334 (3번) |
 | `TaskStop` | 입력은 `{task_id}`. 결과는 `{message: "Successfully stopped task: <id> (<설명>)", task_id, task_type, command}`이고 `task_type`은 `local_bash`, `local_workflow`를 봤다. 이렇게 멈춘 워크플로에는 완료 알림이 오지 않고, 실행 기록이 `killed`라고 말한다 | 실측 334 (5번) |

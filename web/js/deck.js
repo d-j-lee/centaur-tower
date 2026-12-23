@@ -565,7 +565,7 @@ function Commands({ d, onRaw, filter: first }) {
       <tbody>${rows.map((c) => html`<tr key=${c.id} class=${cx(commandFailed(c) && 'is-error')}>
         <td translate=${false}><span class="mono">${legible(c.cmd)}</span>${c.desc && html`<div class="muted">${marked(c.desc)}</div>`}</td>
         <td>${c.category !== 'other' ? tOr(`cat.${c.category}`, c.category) : ''}</td><td class="num muted">${dur(c.ms)}</td>
-        <td class=${commandFailed(c) ? 'ev-failing' : c.denied === true ? 'muted' : c.masked && VERIFYING.includes(c.category) ? 'ev-stale' : ''}>${commandResult(c)}</td>
+        <td class=${commandFailed(c) ? 'ev-failing' : c.denied === true ? 'muted' : (c.masked || c.interrupted === true) && VERIFYING.includes(c.category) ? 'ev-stale' : ''}>${commandResult(c)}</td>
         ${onRaw && html`<td><button class="linkish" onClick=${() => onRaw(c.line, c.line + 1)}>${t('act.raw')}</button></td>`}</tr>`)}</tbody></table>
   </div>`;
 }
@@ -575,11 +575,15 @@ function Commands({ d, onRaw, filter: first }) {
  * tower's gate among them — or auto mode blocked it) has an error result but no exit status: it did not fail.
  */
 export const commandFailed = (c) => c.ok === false && c.denied !== true;
-/** What a command came to, in the Commands tab's words: a denied call is denied, never "failed (exit 1)". */
+/**
+ * What a command came to, in the Commands tab's words: a denied call is denied, never "failed (exit 1)", and one the result
+ * says was cut off before its end is that, never "ok" (src/core/evidence.js counts it as no check either).
+ */
 export function commandResult(c) {
   if (c.ok === null) return t(c.background ? 'cmd.bg' : 'cmd.running');
   if (c.denied === true) return t('cmd.denied');
-  return c.ok ? (c.masked ? t('ev.unclear') : t('cmd.ok')) : t('cmd.fail', { n: c.exit });
+  if (!c.ok) return t('cmd.fail', { n: c.exit });
+  return c.interrupted === true ? t('cmd.cut') : c.masked ? t('ev.unclear') : t('cmd.ok');
 }
 
 const Tasks = ({ tasks }) => (tasks.length

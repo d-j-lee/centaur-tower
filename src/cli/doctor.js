@@ -683,6 +683,8 @@ export async function runDoctor(opts = {}, io = {}) {
   const checks = [];
   const add = (level, name, detail) => checks.push({ level, name, detail });
 
+  // What a report asks for first, and the way to type the commands the lines below name (most people never link `centaur`).
+  add('ok', 'Centaur Tower', `${packageVersion() ?? 'unknown version'} — \`centaur …\` below is \`node bin/centaur.js …\` in this folder, unless \`npm i -g .\` put it on the PATH`);
   // The oldest line accepted is the oldest one CI runs (D59).
   const node = io.nodeVersion ?? process.versions.node;
   const major = Number(node.split('.')[0]);

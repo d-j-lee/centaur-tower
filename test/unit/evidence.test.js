@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fake, load, tmpDir, T0 } from '../helpers.js';
 import { evidenceFor } from '../../src/core/evidence.js';
+import { turnIndex } from '../../src/core/flow.js';
+import { buildStory } from '../../src/core/story.js';
 import { redact } from '../../src/core/redact.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
@@ -130,6 +132,27 @@ test('a subagent\'s check denied before it ran leaves the session\'s state to th
   await index.scan();
   const rows = Object.fromEntries(index.overview().sessions.map((r) => [r.id, r.evidence]));
   assert.deepEqual(fs.map((f) => rows[f.id]), ['failing', 'failing', 'verified', 'verified']);
+});
+
+test('a check cut off before its end is no pass, though its result is not marked an error: the state stays what the checks that ran to the end made it', async () => {
+  const cut = { text: '12 passing so far', interrupted: true };
+  const alone = evidenceFor(load(bash(edit(fake().prompt('go')), 'npm test', cut)));
+  assert.deepEqual([alone.state, alone.runs.length], ['none', 0]);
+  assert.equal(evidenceFor(load(bash(bash(edit(fake().prompt('go')), 'npm test', { error: 'Exit code 1' }), 'npm test', cut))).state, 'failing', 'a failure before it still stands');
+  assert.equal(evidenceFor(load(bash(bash(edit(fake().prompt('go')), 'npm test'), 'npm test', cut))).state, 'verified', 'so does a pass');
+  assert.equal(evidenceFor(load(bash(edit(fake().prompt('go')), 'npm test', { error: 'Command was aborted', interrupted: true }))).state, 'failing', 'marked an error, it is the failure it always was');
+  // The turn's row and the report's line under it say the same: no outcome for the one cut off, a failure for the one marked so.
+  const checks = (res) => { const s = load(bash(edit(fake().prompt('go')), 'npm test', res).end('Done.')); return turnIndex(buildStory(s), { commands: s.commands })[0].checks; };
+  assert.deepEqual([checks(cut), checks({ error: 'Command was aborted', interrupted: true }), checks({ text: '12 passing' })], [[], [{ cat: 'test', outcome: 'fail' }], [{ cat: 'test', outcome: 'pass' }]]);
+  // a subagent's too: the index carries the word
+  const f = edit(fake().prompt('fix it')).agent({ type: 'general-purpose', description: 'run tests', build: (a) => bash(a, 'npm test', cut).end('done') }).end('Done.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const now = () => T0 + 10 * 60_000;
+  const state = new State(tmpDir('centaur-home-'), now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: now }), now, isAlive: () => true });
+  await index.scan();
+  assert.equal(index.overview().sessions[0].evidence, 'none');
 });
 
 test('redaction masks credentials but keeps the surrounding text readable', () => {

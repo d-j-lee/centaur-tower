@@ -112,7 +112,7 @@ function intoRack(strip) {
 }
 
 /**
- * The key sheet (`?`): how to read the screen first — what a first look needs (D97) —, then every key of the page and what it
+ * The help sheet (`?`): how to read the screen first — what a first look needs (D97) —, then every key of the page and what it
  * does (none of them decides anything), and where the brightness and the faces are changed: the head's view (view.js; in a
  * snapshot, which draws no face, the brightness only). `faces`: faces are drawn, so the guide says what a strip's face is.
  */
@@ -120,11 +120,12 @@ function KeySheet({ onClose, faces }) {
   const box = useRef(null);
   useModal(box, onClose);
   return html`<div class="sheet-backdrop" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>
-    <section class="sheet modal key-sheet" role="dialog" aria-modal="true" aria-label=${t('pg.keys.h')} tabindex="-1" ref=${box}
+    <section class="sheet modal key-sheet" role="dialog" aria-modal="true" aria-label=${t('pg.help.h')} tabindex="-1" ref=${box}
       onKeyDown=${(e) => { if (keyOf(e) === '?') { e.stopPropagation(); e.preventDefault(); onClose(); } }}>
-      <header class="modal-head"><h2>${t('pg.keys.h')}</h2><button class="btn is-small" onClick=${onClose}>${t('act.close')}</button></header>
+      <header class="modal-head"><h2>${t('pg.help.h')}</h2><button class="btn is-small" onClick=${onClose}>${t('act.close')}</button></header>
       <${ReadGuide} faces=${faces} />
       <section class="key-guide">
+        <h3>${t('pg.keys.h')}</h3>
         <p class="muted">${t('pg.keys.p')}</p>
         <dl class="key-list">${KEYS.map(([k, id]) => html`<dt><kbd>${k}</kbd></dt><dd>${t(`pg.key.${id}`)}</dd>`)}</dl>
         <p class="muted key-view">${t(isSnapshot ? 'pg.keys.view.snap' : 'pg.keys.view')}</p>
@@ -574,6 +575,13 @@ function App() {
   // Whatever the tower answered, the board is asked again: a refusal means the board is not what this page thought.
   // A question's picks and a permission denial's interrupt go with the decision (D91).
   const decide = async (id, decision, note, shownLength, extra) => { try { await api.decide(id, decision, note, shownLength, extra); } finally { refresh(); } };
+  // The search field lets go once it has been used, or on Esc: the single keys are the page's again.
+  const searchKey = (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    const q = e.target.value.trim();
+    if (e.key === 'Enter' && q) navigate(`#/search/${encodeURIComponent(q)}`);
+    if ((e.key === 'Enter' && q) || e.key === 'Escape') e.target.blur();
+  };
   const toggleLang = () => { const next = lang === 'ko' ? 'en' : 'ko'; setLang(next); store('centaur.lang', next); setLangState(next); };
   // The autopilot (pilot.js), while pilot.enabled is on. Off, a declaration or its confirmation each read the health again
   // before they settle, so the next one, opened from the popover drawn after it, names the revision this page's change
@@ -709,12 +717,12 @@ function App() {
       <div class="tally">${STATES.map((st) => tally(st, sessions.filter((s) => s.status.state === st).length, width))}</div>
       ${band.length > 0 && html`<span class=${cx('account-band', warnAt >= 0 && 'is-kept')} title=${band.map((p) => p[1]).join('')}>${warnAt >= 0 && html`<${Pieces} cls="band-kept" pieces=${band.slice(0, warnAt + 1)} />`}${bandRest.map((g, i) => html`<${Pieces} key=${i} cls="band-group" pieces=${g} />`)}</span>`}
       <div class="top-tools">
-        ${!isSnapshot && html`<input ref=${searchRef} class="search" type="search" placeholder=${t('nav.search')} aria-label=${t('nav.search')} onKeyDown=${(e) => { if (e.key === 'Enter' && e.target.value.trim()) navigate(`#/search/${encodeURIComponent(e.target.value.trim())}`); }} />`}
+        ${!isSnapshot && html`<input ref=${searchRef} class="search" type="search" placeholder=${t('nav.search')} aria-label=${t('nav.search')} onKeyDown=${searchKey} />`}
         <a class="ghost" href="#/" aria-pressed=${route.view === 'home'}>${t('nav.board')}</a>
         <a class="ghost" href="#/timeline" aria-pressed=${route.view === 'timeline'}>${t('nav.timeline')}</a>
         <a class="ghost" href="#/jobs" aria-pressed=${route.view === 'jobs'}>${t('pg.nav.jobs')}</a>
         ${!isSnapshot && html`<button class="ghost top-clients" onClick=${() => setSheet('clients')}>${t('pg.nav.clients')}</button>`}
-        <button class="ghost" onClick=${() => setSheet('keys')} title=${t('pg.keys.h')} aria-label=${t('pg.keys.h')}>?</button>
+        <button class="ghost" onClick=${() => setSheet('keys')} title=${t('pg.help.h')} aria-label=${t('pg.help.h')}>?</button>
         <${ViewMenu} faces=${facesOn} onFaces=${switchFaces} snapshot=${isSnapshot} local=${health?.launch && typeof health.launch === 'object' && health.launch.off !== true ? sameComputer : null} onLocal=${switchSameComputer} />
         <button class="ghost" onClick=${toggleLang} lang=${lang === 'ko' ? 'en' : 'ko'} translate=${false}>${t('nav.lang')}</button>
         <span class=${cx('live', offline && 'is-off')} title=${isSnapshot ? '' : t('watch.tip')}><i></i>${isSnapshot ? t('live.snapshot') : link === 'down' ? t('live.off') : unanswered ? t('live.unanswered') : link === 'live' ? t('live.on') : t('live.connecting')}</span>

@@ -10,7 +10,7 @@ import { api } from './api.js';
 import { Turn } from './story.js';
 import { Markdown } from './markdown.js';
 import { kindWord as ledgerKind, approvalOutcome, askOutcome, directiveOutcome, reasonWords } from './ledger.js';
-import { outboundWords, wakeGlyph, wakeLabel } from './words.js';
+import { outboundWords, turnStateKey, wakeGlyph, wakeLabel } from './words.js';
 import { stopWords } from './delivery.js';
 
 const sig = (row) => JSON.stringify(row ?? null);
@@ -107,7 +107,9 @@ export async function foldAllIn(root, fold) {
  */
 export const kindIcon = (wake) => wakeGlyph(wake);
 
-function Row({ row, selected, unread, onPick }) {
+/** d: the session, for what its last turn is when it has no report (words.js turnStateKey). */
+function Row({ row, d, selected, unread, onPick }) {
+  const state = row.state && row.state !== 'done' ? turnStateKey(row.state, d) : null;
   const st = row.stats ?? {};
   const label = rowLabel(row);
   return html`<button class=${cx('trow', row.human ? 'is-human' : 'is-auto', selected && 'is-selected', unread && 'is-unread', st.errors > 0 && 'has-error')}
@@ -117,7 +119,7 @@ function Row({ row, selected, unread, onPick }) {
       ${!row.human && html`<span class="trow-icon" aria-hidden="true">${kindIcon(row.wake)}</span>`}<span class=${cx('trow-label', !row.human && 'is-wake')} translate=${row.human ? false : undefined}>${marked(label)}</span>
       <span class="trow-meta"><span>${clock(row.start)}</span>${row.end > row.start && html`<span>${dur(row.end - row.start)}</span>`}
         ${st.edits > 0 && html`<span>✎${st.edits}</span>`}${st.tools > 0 && html`<span>${t('turn.tools', { n: st.tools })}</span>`}
-        ${row.state && row.state !== 'done' && html`<span class="trow-state">${t(`turn.state.${row.state}`)}</span>`}</span>
+        ${state && html`<span class="trow-state">${t(state)}</span>`}</span>
     </span>
     <span class="trow-marks">${st.errors > 0 && html`<i class="trow-dot" title=${t('turn.errors', { n: st.errors })}></i>`}${row.final && html`<b class="trow-report" title=${t('report.label')}>◆</b>`}</span>
   </button>`;
@@ -461,7 +463,7 @@ export function FlowTab({ d, lookedAt, onRaw, keys, reportWhole = null, goTo = n
         return html`${c && html`<${CompactRow} c=${c} />`}
           ${head && html`<${FoldRow} fold=${e.fold} open=${true} unread=${false} onToggle=${() => toggleFold(e.fold.from)} />`}
           ${e.row
-            ? html`<${Row} key=${e.row.n} row=${e.row} selected=${e.row.n === n && !ledger} unread=${isNew(e.row)} onPick=${pick} />`
+            ? html`<${Row} key=${e.row.n} row=${e.row} d=${d} selected=${e.row.n === n && !ledger} unread=${isNew(e.row)} onPick=${pick} />`
             : html`<${FoldRow} key=${`f${e.fold.from}`} fold=${e.fold} open=${false} holds=${!ledger && n !== null && n >= e.fold.from && n <= e.fold.to}
                 unread=${(e.fold.end ?? 0) > looked} onToggle=${() => toggleFold(e.fold.from)} />`}`;
       })}
@@ -472,7 +474,7 @@ export function FlowTab({ d, lookedAt, onRaw, keys, reportWhole = null, goTo = n
         : n === null ? html`<p class="muted">${t('intent.empty')}</p>`
           : html`${error && html`<p class="form-error" role="alert">${error}</p>`}
             ${whole
-              ? html`<${Turn} key=${`${n}-${unfolded}`} turn=${whole} defaultOpen=${true} onRaw=${onRaw} unfolded=${unfolded} stepsOpen=${stepsOpen}
+              ? html`<${Turn} key=${`${n}-${unfolded}`} turn=${whole} d=${d} defaultOpen=${true} onRaw=${onRaw} unfolded=${unfolded} stepsOpen=${stepsOpen}
                   report=${whole.final ? html`<${ReportBlock} d=${d} n=${n} final=${whole.final} latest=${n === lastN} onRaw=${onRaw}
                     whole=${reportWhole === n} arrive=${arrive === n} onArrived=${() => setArrive(null)} />` : null} />`
               : html`<div class="turn is-loading" aria-busy="true"><p class="turn-prompt" translate=${false}>${row ? marked(rowLabel(row)) : ''}</p><p class="muted">${t('pg.loading')}</p></div>`}

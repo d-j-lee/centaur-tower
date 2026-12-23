@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runTower } from '../../src/cli/tower.js';
 import { State } from '../../src/store/state.js';
@@ -461,4 +462,36 @@ test('attach: cut off from its tower the port says why — unreachable while nob
     await door.close().catch(() => {});
     await w.tower.stop();
   }
+});
+
+test('every request a cockpit makes goes to the tower itself, whatever proxy the machine names for Node: its ticket, its credential and what the person writes stay on this PC', async (t) => {
+  // NODE_USE_ENV_PROXY turns Node's own global agent to HTTP_PROXY, at the start of the process: so a process of its own.
+  const seen = { tower: [], proxy: [] };
+  const listen = async (into, answer) => {
+    const server = http.createServer((req, res) => { into.push(`${req.method} ${req.url}`); req.resume(); answer(res, req); });
+    server.on('connect', (req, socket) => { into.push(`CONNECT ${req.url}`); socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); });
+    await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    return `http://127.0.0.1:${server.address().port}`;
+  };
+  // The act is answered once the stream has come too: the process ends with that answer.
+  let streamed;
+  const stream = new Promise((r) => { streamed = r; });
+  const tower = await listen(seen.tower, async (res, req) => {
+    if (req.url === '/api/stream') streamed(); else if (req.url.endsWith('/directives')) await stream;
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}');
+  });
+  const proxy = await listen(seen.proxy, (res) => { res.writeHead(502); res.end(); });
+  const port = new URL('../../src/cli/cockpit/port.js', import.meta.url).href;
+  const code = `import { attachPort, call } from ${JSON.stringify(port)};
+    await call(${JSON.stringify(tower)}, 'POST', '/api/claim', { headers: { 'x-centaur-ticket': 'T' }, body: {} });
+    const p = attachPort({ base: ${JSON.stringify(tower)}, credential: 'C', kind: 'terminal', label: 'x' });
+    await p.act.directive('s-1', { text: '사람의 글' });
+    p.close(); process.exit(0);`;
+  const { NO_PROXY, no_proxy, ...env } = process.env;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', code], { env: { ...env, NODE_USE_ENV_PROXY: '1', HTTP_PROXY: proxy, http_proxy: proxy }, stdio: ['ignore', 'inherit', 'inherit'] });
+  t.after(() => child.kill());
+  assert.equal(await new Promise((r) => { child.once('exit', r); }), 0);
+  assert.deepEqual(seen.proxy, [], 'nothing of a cockpit reaches the proxy');
+  assert.deepEqual(['POST /api/claim', 'GET /api/stream', 'POST /api/sessions/s-1/directives'].filter((x) => !seen.tower.includes(x)), []);
 });
