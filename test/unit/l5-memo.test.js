@@ -322,6 +322,22 @@ test('what stands after a directive takes the names an opened session keeps: a n
   }
 });
 
+test('a session that goes to another directory reads what its subagents changed from there, and none of its own changes again', async () => {
+  for (const [cwd, at] of DIRS) {
+    const f = fake({ cwd }).prompt('go').stopFeedback('d1', '테스트도 고쳐줘');
+    for (let i = 0; i < 40; i += 1) edited(f, at(`f${i % 20}.js`));
+    const tree = at(['.claude', 'worktrees', 'w'].join(cwd.includes('\\') ? '\\' : '/'));
+    f.agent({ type: 'general-purpose', description: 'a', build: (a) => { a.cwd = tree; edited(a, 'theirs.js'); } });
+    const { index, write, session } = await growing(f);
+    const files = async () => { const d = await index.detail(f.id); return [d.counts.files, d.directivesAfter[0].after.files]; };
+    assert.deepEqual(await files(), [20, 20], `${cwd}: the subagent's file is another checkout's`);
+    const reads = ['p', 'open'].map((key) => readsOf(session.changes, key));
+    await write((s) => { s.cwd = tree; s.say('here'); });
+    assert.deepEqual(await files(), [21, 21], `${cwd}: from there it is the session's`);
+    assert.deepEqual(reads.map((r) => r.n), [0, 0], `${cwd}: its own read again`);
+  }
+});
+
 test('what is kept of the files changed is what a tower started now would say, after every line', async () => {
   const DENIED = { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' };
   for (const [cwd, at] of [...DIRS, ['\\\\srv9\\share\\shop-api', (name) => `\\\\srv9\\share\\shop-api\\${name}`]]) {
