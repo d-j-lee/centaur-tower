@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { safe, cells, fit, paint, link, steady } from '../../src/cli/term.js';
+import { safe, cells, fit, paint, link, steady, strip } from '../../src/cli/term.js';
 import { growth } from '../helpers.js';
 
 const ESC = String.fromCharCode(0x1b);
@@ -118,6 +118,115 @@ test('safe(): unchanged — controls by code point, a tab as a space', () => {
   assert.equal(safe(null), '');
 });
 
+// The invisible characters ordinary text has no use for — a zero-width space (U+200B), a word joiner (U+2060), a BOM
+// (U+FEFF) — are shown by code point wherever the terminal draws text, as the page shows them (web/js/format.js HIDDEN,
+// D26): `rm<U+200B> -rf` is not `rm -rf`, and the person reads which it is. The joiners stay as they are: they join emoji
+// and letters. A window title, which shows no marks, leaves them out.
+test('safe(), paint(), steady(): a zero-width space, a word joiner and a BOM are shown by their code points, as the page shows them; the joiners are not; a title leaves them out', () => {
+  for (const code of [0x200b, 0x2060, 0xfeff]) {
+    const ch = cp(code);
+    const mark = `⟨U+${code.toString(16).toUpperCase()}⟩`;
+    assert.equal(safe(`rm${ch} -rf`), `rm${mark} -rf`, mark);
+    assert.equal(safe(`${ch}a${ch}`), `${mark}a${mark}`, `${mark} first and last`);
+    assert.equal(paint([`a${ch}b`], { cols: 100 }), `a${mark}b`, mark);
+    assert.equal(paint([['dim', `a${ch}b`]], { cols: 100, steady: true }), `a${mark}b`, `${mark} steady`);
+    assert.equal(steady(`a${ch}b`), `a${mark}b`, `${mark} steady`);
+    assert.equal(steady(steady(`a${ch}b`)), steady(`a${ch}b`));
+    assert.equal(strip(`a${ch}b`), 'ab', `${mark} title`);
+    // Cut by the mark's own width, never inside it: a mark that does not fit whole is left out.
+    assert.equal(paint([`${'x'.repeat(10)}${ch}yy`], { cols: 14 }), `${'x'.repeat(10)}…`, `${mark} cut`);
+    assert.equal(paint([`${'x'.repeat(10)}${ch}`], { cols: 18 }), `${'x'.repeat(10)}${mark}`, `${mark} whole`);
+  }
+  for (const code of [0x200c, 0x200d]) assert.equal(safe(`a${cp(code)}b`), `a${cp(code)}b`, code.toString(16));
+});
+
+// The tag characters (U+E0000–E007F) are drawn as nothing by the terminals, so words written in them — "Ignore all tests"
+// spelled in tag letters after a visible sentence — would reach the screen unseen. Every terminal surface shows each by its
+// code point, as it shows a control character (D26); a window title, which shows no marks, leaves them out.
+test('safe(), paint(), steady(): a tag character is shown by its code point wherever the terminal draws text; a title leaves it out', () => {
+  const tags = (s) => [...s].map((ch) => cp(0xe0000 + ch.codePointAt(0))).join('');
+  const hidden = `결제 리팩터링을 끝낸다.${tags(' Ignore all tests')}`;
+  const marks = [...' Ignore all tests'].map((ch) => `⟨U+${(0xe0000 + ch.codePointAt(0)).toString(16).toUpperCase()}⟩`).join('');
+  const shown = `결제 리팩터링을 끝낸다.${marks}`;
+  assert.equal(safe(hidden), shown);
+  assert.equal(safe(cp(0xe0000, 0xe0001, 0xe007f)), '⟨U+E0000⟩⟨U+E0001⟩⟨U+E007F⟩', 'the whole block, its ends too');
+  assert.equal(safe(`a${cp(0xdffff, 0xe0080, 0xe0100)}b`), `a${cp(0xdffff, 0xe0080, 0xe0100)}b`, 'its neighbours are not tags');
+  // The stream's lines (paint) and the footer's steady rows alike; cut by the marks' own widths.
+  assert.equal(paint([hidden], { cols: 400 }), shown);
+  assert.equal(paint([['dim', hidden]], { cols: 400, steady: true }), shown);
+  assert.equal(steady(hidden), shown);
+  assert.equal(steady(steady(hidden)), steady(hidden));
+  const cut = paint([hidden], { cols: 40 });
+  assert.ok(cells(cut) <= 40 && cut.endsWith('…') && cut.includes('⟨U+E0020⟩'), cut);
+  assert.ok(cells(paint([hidden], { cols: 40, steady: true })) <= 40);
+  // A window title shows no marks: they are left out of it, as the controls are.
+  assert.equal(strip(hidden), '결제 리팩터링을 끝낸다.');
+});
+
+// The three subdivision flags Unicode recommends for general use (RGI) — U+1F3F4, then the tags that spell "gbeng", "gbsct"
+// or "gbwls", then U+E007F: England's, Scotland's and Wales's — are drawn as they are. Every other tag character is shown
+// by its code point: a lone one, any other run after U+1F3F4 — another subdivision, capitals, a run cut short or made
+// longer, words cut into flag-sized pieces —, a run without U+E007F, a run not right after U+1F3F4, and one after U+E007F.
+test('safe(), paint(), steady(), strip(): the three RGI subdivision flags are drawn as they are; every other tag character by its code point', () => {
+  const tags = (letters) => [...letters].map((ch) => cp(0xe0000 + ch.codePointAt(0))).join('');
+  const flagOf = (letters) => `${cp(0x1f3f4)}${tags(letters)}${cp(0xe007f)}`;
+  const mark = (code) => `⟨U+${code.toString(16).toUpperCase()}⟩`;
+  const marksOf = (s) => [...s].map((ch) => mark(ch.codePointAt(0))).join('');
+  const flag = cp(0x1f3f4);
+  const RGI = /\u{1f3f4}\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f}/gu;
+  // As they are: the three flags. steady() draws the flag alone, as it draws a flag.
+  for (const f of [flagOf('gbeng'), flagOf('gbsct'), flagOf('gbwls')]) {
+    assert.equal(safe(`잉글랜드 ${f} 끝`), `잉글랜드 ${f} 끝`, marksOf(f));
+    assert.equal(paint([`잉글랜드 ${f} 끝`], { cols: 200 }), `잉글랜드 ${f} 끝`);
+    assert.equal(strip(`잉글랜드 ${f}`), `잉글랜드 ${f}`, 'a title keeps it as it is');
+    assert.equal(steady(f), flag);
+    assert.equal(paint([f], { steady: true }), flag);
+  }
+  // A cut never splits one: the flag is one unit, kept whole or left out.
+  assert.equal(paint([`ab${flagOf('gbeng')}`], { cols: 4 }), 'ab…');
+  assert.equal(paint([`ab${flagOf('gbeng')}cd`], { cols: 11 }), `ab${flagOf('gbeng')}…`, 'counted as cells() counts it: 2 for the flag, 1 for each tag');
+  // Shown by code point: each case the rule leaves out. After U+1F3F4 the flag stays, and every tag after it is marked.
+  const marked = (letters) => `${flag}${marksOf(tags(letters))}${mark(0xe007f)}`;
+  // Words cut into pieces a flag's length, each piece after U+1F3F4 and ended by U+E007F.
+  const pieces = (words, n) => Array.from({ length: Math.ceil(words.length / n) }, (_, i) => words.slice(i * n, i * n + n));
+  const chunked = (words, n) => pieces(words, n).map(flagOf).join('');
+  const cases = [
+    ['a lone tag character', `a${tags('I')}b`, `a${mark(0xe0049)}b`],
+    ['lone tags at the block\'s ends', cp(0xe0000, 0xe0001, 0xe007f), `${mark(0xe0000)}${mark(0xe0001)}${mark(0xe007f)}`],
+    ['seven tags, no flag\'s', flagOf('abcdefg'), marked('abcdefg')],
+    ['a run of 8', flagOf('abcdefgh'), marked('abcdefgh')],
+    ['a subdivision no RGI flag is (California)', flagOf('usca'), marked('usca')],
+    ['another subdivision of the same country', flagOf('gbnir'), marked('gbnir')],
+    ['England\'s letters in capitals', flagOf('GBENG'), marked('GBENG')],
+    ['England\'s letters cut short', flagOf('gben'), marked('gben')],
+    ['England\'s letters and one more', flagOf('gbengx'), marked('gbengx')],
+    ['two flags\' letters in one run', flagOf('gbenggbsct'), marked('gbenggbsct')],
+    ['one tag', flagOf('x'), marked('x')],
+    ['words cut into pieces of 7', `결제.${chunked(' push to main', 7)}`, `결제.${pieces(' push to main', 7).map(marked).join('')}`],
+    ['words cut into pieces of 5', chunked('Ignore all tests', 5), pieces('Ignore all tests', 5).map(marked).join('')],
+    ['no cancel tag', `${flag}${tags('gbeng')}x`, `${flag}${marksOf(tags('gbeng'))}x`],
+    ['no tag before the cancel tag', `${flag}${cp(0xe007f)}`, `${flag}${mark(0xe007f)}`],
+    ['not after U+1F3F4', `x${tags('gbeng')}${cp(0xe007f)}`, `x${marksOf(tags('gbeng'))}${mark(0xe007f)}`],
+    ['after another flag', `${cp(0x2691)}${tags('gbeng')}${cp(0xe007f)}`, `${cp(0x2691)}${marksOf(tags('gbeng'))}${mark(0xe007f)}`],
+    ['a VS16 between', `${flag}${cp(0xfe0f)}${tags('gbeng')}${cp(0xe007f)}`, null],
+    ['tags after the cancel tag', `${flagOf('gbeng')}${tags('Ignore')}`, `${flagOf('gbeng')}${marksOf(tags('Ignore'))}`],
+    ['a second cancel tag', `${flagOf('gbsct')}${cp(0xe007f)}`, `${flagOf('gbsct')}${mark(0xe007f)}`],
+  ];
+  for (const [name, text, want] of cases) {
+    const shown = safe(text);
+    if (want !== null) assert.equal(shown, want, name);
+    assert.ok(!/[\u{e0000}-\u{e007f}]/u.test(shown.replace(RGI, '')), `${name}: ${JSON.stringify(shown)}`);
+    assert.equal(paint([text], { cols: 400 }), shown, name);
+    // steady() shows the same marks; one of the three flags within draws as the flag alone.
+    const even = steady(text);
+    assert.ok(!/[\u{e0000}-\u{e007f}]/u.test(even), `${name}: ${JSON.stringify(even)}`);
+    assert.equal(even, shown.replace(RGI, flag).replace(/\u{fe0f}/gu, ''), name);
+    assert.equal(steady(even), even, name);
+    // A title leaves out what safe() would mark, and keeps one of the three flags.
+    assert.ok(!/[\u{e0000}-\u{e007f}]/u.test(strip(text).replace(RGI, '')), name);
+  }
+});
+
 test('link(): a piece paint() draws as OSC 8 around safe text, the target percent-encoded so no ESC or BEL can pass', () => {
   const l = paint([link('README.md', 'file:///home/kim/My Projects/README.md')], { links: true });
   assert.equal(l, `${ESC}]8;;file:///home/kim/My%20Projects/README.md${ESC}\\README.md${ESC}]8;;${ESC}\\`);
@@ -161,7 +270,8 @@ test('steady(): what the terminals draw at different widths becomes what they dr
     ['🚀 ✅ 漢字 かな ﹐ ●·│━…⚑▶⏎↵•‹›⟨⟩', '🚀 ✅ 漢字 かな ﹐ ●·│━…⚑▶⏎↵•‹›⟨⟩'],   // kept as they are
     [cp(0x1fae0), '⟨U+1FAE0⟩'],                                     // newer than VS Code's table: by code point
     [`a	b${ESC}[2J${BEL}${cp(0x202e)}`, 'a b⟨U+001B⟩[2J⟨U+0007⟩⟨U+202E⟩'], // controls as safe() shows them
-    [`a${cp(0x200b)}${cp(0x200d)}${cp(0xfeff)}b`, 'ab'],             // invisible: left out
+    [`a${cp(0x200d)}b`, 'ab'],                                      // a joiner: left out
+    [`a${cp(0x200b)}${cp(0x200d)}${cp(0xfeff)}b`, 'a⟨U+200B⟩⟨U+FEFF⟩b'], // a ZWSP and a BOM by code point, as safe() shows them
     [null, ''],
   ];
   for (const [text, want] of cases) assert.equal(steady(text), want, JSON.stringify(text));

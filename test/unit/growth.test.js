@@ -78,6 +78,19 @@ test('growth: quadratic work still reads as growth when the second look times th
   }
 });
 
+test('growth: the work runs once at each size, the small one first, before anything is timed — the first runs of a fresh process are not timings', () => {
+  // In a fresh process the first runs of a function are not yet its compiled code: a small run timed early could take
+  // three times as long as later ones, and quadratic work read as 23x against a limit of 24x. Run once at the small size
+  // and then the large, the function is compiled for both before the first timing.
+  const m = machine({ cost: (n) => n / 100 });
+  const sizes = [];
+  const marks = [];
+  const g = growth(LARGE, SMALL, (input) => { sizes.push(input.length); m.run(input); }, { now: () => { marks.push(sizes.length); return m.now(); } });
+  assert.equal(g.ok, true, g.detail);
+  assert.deepEqual(sizes.slice(0, 2), [SMALL.length, LARGE.length]);
+  assert.equal(marks[0], 2, 'the first reading of the clock comes after both');
+});
+
 let sink = 0;
 test('growth: a quadratic function on this machine reads as growth', () => {
   // Real work and the real clock: each character is compared with a sixteenth of the others. Eight times the input, so

@@ -10,6 +10,16 @@ import crypto from 'node:crypto';
 import { RULE_IDS } from '../core/ruleids.js';
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+// An account id: src/core/partition.js defines it (PARTITION_ID). A hook loads this file, so it does not import that
+// one; a test holds the two the same.
+export const ACCOUNT_ID = /^[0-9a-f]{8}$/;
+/** The files an account folder holds by name: the desk's journal and the count of its decision points. */
+const ACCOUNT_FILES = Object.freeze(['state', 'points']);
+/** `<name>.json` for a name an account folder holds; any other name ('../x' among them) is refused. */
+function accountFile(name) {
+  if (!ACCOUNT_FILES.includes(name)) throw new Error(`invalid account file: ${JSON.stringify(name)}`);
+  return `${name}.json`;
+}
 export const HEARTBEAT_STALE_MS = 20_000;
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
@@ -35,6 +45,9 @@ export const DEFAULT_CONFIG = {
   assist: { enabled: false, remote: false, model: '', maxUsdPerRun: 0.5, maxRunsPerHour: 6, timeoutSec: 120, settingSources: 'user' },
   glance: { write: true },
   terminal: { progress: 'auto', launch: 'auto' },                              // launch (D89): 'off' draws no link that opens a terminal
+  // The autopilot (D112): shown only. On, the head's chip, the account declarations and the decision journal stand;
+  // no level above AP 0 opens by it — the desk raises, and only a person.
+  pilot: { enabled: false },
 };
 
 export const isSafeId = (id) => typeof id === 'string' && SAFE_ID.test(id) && !id.includes('..');
@@ -113,7 +126,7 @@ export function readOwnFile(file, { follow = false } = {}) {
  * @returns {{bytes:Buffer, cut:boolean}|null}
  * @throws {Error} code 'not a regular file', as readOwnFile
  */
-function readOwnTail(file, max) {
+export function readOwnTail(file, max) {
   let st;
   try { st = fs.lstatSync(file); } catch (err) { if (err.code === 'ENOENT') return null; throw err; }
   if (!st.isFile()) throw notRegular(file);
@@ -161,7 +174,7 @@ function endsMidLine(file) {
 const KNOWN_RULE_IDS = [...new Set([...RULE_IDS, 'mcp-destructive'])];
 const SWITCHES = [['northStar', 'onCompact'], ['northStar', 'onResume'], ['directives', 'midTurn'], ['directives', 'onStop'], ['gate', 'enabled'], ['gate', 'approveGrants'],
   ['gate', 'waitForNotified'], ['answer', 'questions'], ['answer', 'plans'], ['answer', 'permissions'], ['wake', 'enabled'],
-  ['workspace', 'enabled'], ['workspace', 'remote'], ['assist', 'enabled'], ['assist', 'remote'], ['glance', 'write']];
+  ['workspace', 'enabled'], ['workspace', 'remote'], ['assist', 'enabled'], ['assist', 'remote'], ['glance', 'write'], ['pilot', 'enabled']];
 /** The longest time limit an assisting-session run may be given (assist.timeoutSec): what a reader that does not know a run's own waits for. */
 export const ASSIST_TIMEOUT_MAX_SEC = 600;
 // Whole numbers in a range: [section, key, least, most].
@@ -503,4 +516,18 @@ export class State {
     // One line cut off by a crash must not hide the rest of the journal.
     return lines.flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
   }
+
+  // ── the autopilot's account folders (D112, D113) ─────────────────────────────────────────────
+  /** `<home>/pilot/<account>`. @param {string} partition an account id: 8 lowercase hex digits @throws {Error} on any other name */
+  pilotDir(partition) {
+    if (typeof partition !== 'string' || !ACCOUNT_ID.test(partition)) throw new Error(`invalid account id: ${JSON.stringify(partition)}`);
+    return path.join(this.home, 'pilot', partition);
+  }
+  /**
+   * `<pilotDir>/<name>.json` as JSON, or null when it is not there or cannot be read.
+   * @param {string} partition @param {'state'|'points'} name @throws {Error} on any other account id or name, before anything is read
+   */
+  readPilot(partition, name) { return readJson(path.join(this.pilotDir(partition), accountFile(name))); }
+  /** Writes `<pilotDir>/<name>.json` for the owner alone (folders 0700, the file 0600). A failure is thrown: the caller notes it. */
+  writePilot(partition, name, value) { writeAtomic(path.join(this.pilotDir(partition), accountFile(name)), JSON.stringify(value)); }
 }

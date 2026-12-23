@@ -221,11 +221,13 @@ export const PAGE_CHARS = 100_000;
 
 /**
  * The characters the page draws as a mark of their own (format.js HIDDEN, by the same class: a unit test holds them
- * equal): the bidi controls, the paragraph and line ends that are not a line feed, and the invisible characters that
- * ordinary text has no use for (a BOM, a zero-width space, a word joiner).
+ * equal): the bidi controls, the paragraph and line ends that are not a line feed, the invisible characters that
+ * ordinary text has no use for (a BOM, a zero-width space, a word joiner), and the tag characters, one mark each for
+ * their two UTF-16 units. Counted for the budgets, the tags of the three subdivision flags the page draws as they are
+ * (format.js EMOJI_TAGS) count as marks too: a drawing that costs less than counted, never more.
  */
-export const MARKS = /[\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\r\u001C-\u001E\u0085\u2028\u2029]/;
-const MARKS_ALL = new RegExp(MARKS.source, 'g');
+export const MARKS = /[\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\r\u001C-\u001E\u0085\u2028\u2029\u{E0000}-\u{E007F}]/u;
+const MARKS_ALL = new RegExp(MARKS.source, 'gu');
 const BREAKS_ALL = /\n/g;
 /**
  * What a mark costs the drawing budgets, in characters: it is an element of its own ("⟨U+202E⟩", with its tooltip),

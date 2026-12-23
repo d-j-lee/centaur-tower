@@ -30,11 +30,16 @@ export const REMEMBER_MS = TICKET_MS;
 export const MAX_ALARMS = 50;
 /**
  * The alarms raised from outside the door (raise), and the fields each keeps (D92): another process wrote the tower's
- * record (`tower_file`, the heartbeat), a hook applied an answer this tower never gave (`foreign_answer`, the index).
+ * record (`tower_file`, the heartbeat), a hook applied an answer this tower never gave (`foreign_answer`, the index), a
+ * decision journal whose hash chain broke (`journal_chain`, the tower, D113: the account, the line it broke at and why —
+ * `unreadable` when the file could not be read at all, which is line 0, with why it could not be (`cause`: `folder`,
+ * `file` or `fault`); `outside` for lines found while the tower ran that it did not write — and the file moved aside the
+ * break is in, if it is in one).
  */
 const RAISED = {
   tower_file: { pid: 'int', port: 'int', host: 'text' },
   foreign_answer: { sessionId: 'text', kind: 'kind', outcome: 'word', id: 'text' },
+  journal_chain: { partition: 'text', line: 'int', why: 'word', file: 'text', cause: 'word' },
 };
 const ANSWER_KIND = new Set(['question', 'plan', 'permission']);
 /** Wrong claims: this many within the window, and claims of tickets nobody minted answer 429 for `blockMs`. */
@@ -48,6 +53,8 @@ const MAX_PEER = 120;
 export const PAGE = Object.freeze({ kind: 'page', id: 'page', label: 'page' });
 export const HOOK = Object.freeze({ kind: 'hook', id: 'hook', label: 'hook' });
 export const ANONYMOUS = Object.freeze({ kind: 'anonymous', id: 'anonymous', label: 'anonymous' });
+/** The kinds of actor that are a person: what a human route lists (D31, D111). */
+export const HUMANS = Object.freeze(['page', 'console', 'terminal']);
 
 /** A refusal with the status the door answers and a code the page words (CLAUDE.md rule 10). */
 export class AuthError extends Error {
@@ -86,10 +93,13 @@ export function ownOrigin(origin, host) {
 }
 
 /**
- * @param {{clock?:()=>number, random?:(n:number)=>Buffer, token?:string}} [o]
+ * @param {{clock?:()=>number, random?:(n:number)=>Buffer, token?:string, shown?:((alarm:object)=>boolean)|null}} [o]
  *   token: the run token to use (a tower built the old way, with a `token` argument); otherwise one is made
+ *   shown: whether an alarm is reported now, asked of each at every alarms(): one it says no to is kept, and reported
+ *     again once it says yes (a broken decision journal while the autopilot is off, src/cli/tower.js). One that throws
+ *     is reported: no alarm is lost to the question
  */
-export function createAuth({ clock = Date.now, random = (n) => crypto.randomBytes(n), token: given } = {}) {
+export function createAuth({ clock = Date.now, random = (n) => crypto.randomBytes(n), token: given, shown = null } = {}) {
   // sha256(ticket) hex → { kind, label, by, at, until, used: null | { at, peer }, reused: alarm | null, how?, spentAt? }
   const waiting = new Map();        // claimable, oldest first: at most MAX_WAITING
   const spent = new Map();          // used, retired or expired, in the order spent: kept REMEMBER_MS after spentAt
@@ -269,7 +279,7 @@ export function createAuth({ clock = Date.now, random = (n) => crypto.randomByte
       return token;
     },
 
-    alarms: () => alarms.map((a) => ({ ...a })),
+    alarms: () => alarms.filter((a) => { try { return typeof shown !== 'function' || shown({ ...a }) !== false; } catch { return true; } }).map((a) => ({ ...a })),
 
     /**
      * An alarm the door did not see happen, raised by what did (D92): one of RAISED, with only its own fields, each a whole

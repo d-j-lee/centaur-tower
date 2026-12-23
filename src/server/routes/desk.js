@@ -1,20 +1,28 @@
 // The desk's routes (ARCHITECTURE: 지시, 승인 요청): everything the human leaves for their sessions — items with a
-// delivery time, memos, pool drafts — the approval decisions, and what a hook may collect. The door
-// (http.js) names the actor; the label it gives is written into every record a route creates or
-// settles (`by`), and a `by` in a body is never read.
+// delivery time, memos, pool drafts, the north star they pin — the approval decisions, and what a hook may collect.
+// The door (http.js) names the actor; the label it gives is written into every record a route creates or settles (`by`),
+// and a `by` in a body is never read.
 //
-// Where http.js still has a handler of its own for the same path, these come first; for the requests the
-// existing tests make they answer with the same status and the same fields, except where this module says otherwise:
-// every change to an item, memo or draft names the revision the human saw (`rev`), and `/hook/approval` records the
-// deadline the hook really waits for.
-import { DeskError, ReadOnlyError, ApprovalLimitError, WHEN, CLAIM_BUDGET } from '../../store/desk.js';
-import { ORIGINS } from '../../store/notes.js';
+// Every change to an item, memo or draft names the revision the human saw (`rev`), and `/hook/approval` records the
+// deadline the hook really waits for. No handler left in http.js answers a path these answer (routes.test.js).
+//
+// A person's decision on a session — an approval, an item left, changed, released, copied or cancelled, a pool draft
+// sent, the north star — is also a person's line in the decision journal of the account the session is in (D113),
+// written once the desk took it and before the views hear of it (noteHuman: none with pilot.enabled off, or with
+// authentication off). The approvals journal and the item's record stay as they are; the line names them by id and holds
+// no text whole (textParam): a line that holds a text is handed over as a function, so the text's mask and hash are
+// worked out only for a line that may be written.
+import { DeskError, ReadOnlyError, ApprovalLimitError, CLAIM_BUDGET } from '../../store/desk.js';
 import { releaseFor } from '../../core/release.js';
+import { pilotRelease } from '../../core/pilot/release.js';
 import { versionAtLeast } from '../../core/version.js';
 import { DEFAULT_CONFIG } from '../../store/state.js';
+import { HUMANS } from '../auth.js';
 import { handOver } from './wake.js';
+import { noteHuman } from './pilot.js';
+import { textParam } from '../../core/pilot/record.js';
+import { itemText, northStarText, whenOf, originIn, revIn, safeId, requireSession } from '../validate.js';
 
-const MAX_DIRECTIVE = 4000;
 const MAX_NOTE = 500;
 // An approval request: a command the card shows whole, or none (the hook asks in the terminal instead).
 const MAX_COMMAND = 60_000;
@@ -41,7 +49,6 @@ const NEW_PROCESS = new Set(['startup', 'resume', 'clear']);
 /** The first version of the hooks that reads `stop` on /hook/approval (D85): an older one reads its answer as before (D62). */
 const STOP_HOOK_MIN = '0.5.0';
 const MAX_AGENT_ID = 200;
-const HUMANS = ['page', 'console', 'terminal'];
 
 /** The status each refusal of the desk is answered with. */
 const STATUS = {
@@ -61,13 +68,21 @@ const END_KEY = /^[0-9a-f]{16}$/;
 // Refusals of the desk that no surface provokes (the page's and the cockpit's controls do not allow them): plain words,
 // no code to word. routes.test.js lists why for each, with every other refusal a route makes without a code.
 export const UNCODED = new Set(['empty', 'bad_origin', 'bad_scope', 'bad_decision']);
-/**
- * A session the tower shows under an id it does not use as a file name (a transcript named so): nothing can be kept
- * for it, and the page says why in its own words.
- */
-const unsafeId = (ctx, what) => new ctx.HttpError(400, `this session id cannot ${what}`, { code: 'unsafe_id' });
 
 const byOf = (ctx) => ctx.actor?.label || ctx.actor?.kind || null;
+
+/**
+ * A person's line for what they decided about an item of a session: a reversible decision, its trigger the item.
+ * @param {string} id the session @param {string} ref the item's id @param {string} action
+ * @param {() => {facts?:object, params?:object}} [more] the line's facts and params, asked for only where a line may be
+ *   written (noteHuman)
+ */
+function noteItem(ctx, id, ref, action, more = () => ({})) {
+  noteHuman(ctx, () => {
+    const { facts = {}, params = {} } = more();
+    return { sessionId: id, trigger: { kind: 'directive', ref }, action, params, facts, cls: 'reversible' };
+  });
+}
 
 /** Runs a desk call and turns what the desk refuses into the answer the door sends. */
 function act(ctx, run) {
@@ -80,32 +95,6 @@ function act(ctx, run) {
   }
 }
 
-function whenOf(ctx, value, fallback) {
-  if (value === undefined) return fallback;
-  if (!WHEN.includes(value)) throw new ctx.HttpError(400, `when must be one of ${WHEN.join(', ')}`, { code: 'bad_when' });
-  return value;
-}
-function itemText(ctx, value) {
-  const text = String(value ?? '').trim();
-  if (!text) throw new ctx.HttpError(400, 'directive text is empty');
-  if (text.length > MAX_DIRECTIVE) throw ctx.tooLong(400, 'directive', MAX_DIRECTIVE);
-  return text;
-}
-/** Where an item's words came from, when the body says (no surface sends another: plain words, no code). */
-function originIn(ctx, value) {
-  if (value !== undefined && !ORIGINS.includes(value)) throw new ctx.HttpError(400, `origin must be one of ${ORIGINS.join(', ')}`);
-  return value;
-}
-/**
- * The revision the human saw, from a body or a query string. Every change but a creation names one: a surface that
- * showed an older version of the words cannot act on the newer ones (409 stale, from the desk), and one that names
- * none is refused here (400 no_rev).
- */
-function revIn(ctx, value) {
-  const rev = typeof value === 'string' && value.trim() ? Number(value) : value;
-  if (!Number.isInteger(rev) || rev < 1) throw new ctx.HttpError(400, 'say which revision you saw (rev)', { code: 'no_rev' });
-  return rev;
-}
 /**
  * Reads the session's transcript up to now, so that the desk has seen every human prompt before it times anything
  * against the last one (Desk.notePrompt): a Stop, an approval request, a decision. What cannot be read leaves the
@@ -124,11 +113,12 @@ function itemRoutes() {
       const id = ctx.requireSession(req.params.id);
       const body = await ctx.readJson();
       const text = itemText(ctx, body.text);
-      if (!ctx.isSafeId(id)) throw unsafeId(ctx, 'receive directives');
+      safeId(ctx, id, 'receive directives');
       const when = whenOf(ctx, body.when, undefined);
-      originIn(ctx, body.origin);
-      // What the body did not say is the desk's default (now, typed): only what it said is passed on.
-      const opts = { ...(when === undefined ? {} : { when }), ...(body.origin === undefined ? {} : { origin: body.origin }), by: byOf(ctx) };
+      const origin = originIn(ctx, body.origin);
+      // What the body did not say is the desk's default (now, typed): only what it said is passed on. The pilot's words
+      // are the pilot's, said or not (originIn).
+      const opts = { ...(when === undefined ? {} : { when }), ...(origin === undefined ? {} : { origin }), by: byOf(ctx) };
       // Sent by waking (D93, routes/wake.js handOver): a now item only, refused before it is made — off, not ready, a
       // question the human has not confirmed (`ack`) — and handed to the session's waiter as it is made (201: claimed, via Wake).
       if (body.wake === true) {
@@ -140,10 +130,12 @@ function itemRoutes() {
             return act(ctx, () => ctx.desk.authorizeWake(id, made.id, { ack: ask, by: byOf(ctx), rev: made.rev }));
           },
         });
+        noteItem(ctx, id, d.id, 'wake', () => ({ facts: { when: d.when, origin: d.origin }, params: { text: textParam(text) } }));
         await ctx.changed(id);
         return { status: 201, body: d };
       }
       const d = act(ctx, () => ctx.desk.queueDirective(id, text, opts));
+      noteItem(ctx, id, d.id, 'queue', () => ({ facts: { when: d.when, origin: d.origin }, params: { text: textParam(text) } }));
       await ctx.changed(id);
       return { status: 201, body: d };
     }),
@@ -156,6 +148,7 @@ function itemRoutes() {
       const rev = revIn(ctx, body.rev);
       // The origin of the words sent: the desk keeps the less human of it and the item's own (it never makes it more human).
       const d = act(ctx, () => ctx.desk.editDirective(id, req.params.did, { text, when, ...(origin === undefined ? {} : { origin }), rev, by: byOf(ctx) }));
+      noteItem(ctx, id, d.id, 'edit', () => ({ facts: { when: d.when, origin: d.origin }, params: { text: text === undefined ? null : textParam(text) } }));
       await ctx.changed(id);
       return { status: 200, body: d };
     }),
@@ -172,6 +165,7 @@ function itemRoutes() {
         if (d && (d.status === 'claimed' || d.status === 'delivered' || d.status === 'woken')) throw new ctx.HttpError(409, `an item that is ${d.status} cannot be cancelled`, { code: 'already_delivered', item: d });
         return { status: 404, body: { ok: false, code: 'not_editable' } };
       }
+      noteItem(ctx, id, req.params.did, 'cancel');
       await ctx.changed(id);
       return { status: 200, body: { ok: true } };
     }),
@@ -179,7 +173,10 @@ function itemRoutes() {
     route('directive.release', 'POST', `${base}/:did/release`, async (ctx, req) => {
       const id = ctx.requireSession(req.params.id);
       const rev = revIn(ctx, (await ctx.readJson()).rev);
+      // Why it was held, before the release clears it: what the person saw and let go of.
+      const heldWhy = ctx.desk.getDirective(id, req.params.did)?.heldWhy ?? null;
       const d = act(ctx, () => ctx.desk.releaseDirective(id, req.params.did, { rev, by: byOf(ctx) }));
+      noteItem(ctx, id, d.id, 'release', () => ({ facts: { heldWhy } }));
       await ctx.changed(id);
       return { status: 200, body: d };
     }),
@@ -187,6 +184,7 @@ function itemRoutes() {
       const id = ctx.requireSession(req.params.id);
       const rev = revIn(ctx, (await ctx.readJson()).rev);
       const d = act(ctx, () => ctx.desk.markCopied(id, req.params.did, { rev, by: byOf(ctx) }));
+      noteItem(ctx, id, d.id, 'copy');
       await ctx.changed(id);
       return { status: 200, body: d };
     }),
@@ -199,7 +197,7 @@ function memoRoutes() {
   for (const [prefix, base, scopeOf] of [
     ['memo', '/api/sessions/:id/memos', (ctx, req) => {
       const id = ctx.requireSession(req.params.id);
-      if (!ctx.isSafeId(id)) throw unsafeId(ctx, 'keep memos');
+      safeId(ctx, id, 'keep memos');
       return id;
     }],
     ['memo.global', '/api/memos', () => '*'],
@@ -253,8 +251,7 @@ function poolRoutes() {
     route('pool.add', 'POST', '/api/pool', 'act', async (ctx) => {
       const body = await ctx.readJson();
       const text = itemText(ctx, body.text);
-      const origin = body.origin ?? 'typed';
-      if (!ORIGINS.includes(origin)) throw new ctx.HttpError(400, `origin must be one of ${ORIGINS.join(', ')}`);
+      const origin = originIn(ctx, body.origin ?? undefined) ?? 'typed';
       const p = act(ctx, () => ctx.desk.poolAdd(text, { origin, snippet: body.snippet === true, by: byOf(ctx) }));
       told(ctx);
       return { status: 201, body: p };
@@ -277,10 +274,11 @@ function poolRoutes() {
     route('pool.assign', 'POST', '/api/pool/:pid/assign', 'act', async (ctx, req) => {
       const body = await ctx.readJson();
       const id = ctx.requireSession(typeof body.sessionId === 'string' ? body.sessionId : '');
-      if (!ctx.isSafeId(id)) throw unsafeId(ctx, 'receive directives');
+      safeId(ctx, id, 'receive directives');
       const when = whenOf(ctx, body.when, 'now');
       const rev = revIn(ctx, body.rev);
       const d = act(ctx, () => ctx.desk.poolAssign(req.params.pid, id, { when, rev, by: byOf(ctx) }));
+      noteItem(ctx, id, d.id, 'assign', () => ({ facts: { when: d.when, origin: d.origin }, params: { text: textParam(d.text) } }));
       told(ctx);
       await ctx.changed(id);
       return { status: 201, body: d };
@@ -330,10 +328,49 @@ function approvalRoutes() {
         // text's tail that fits.
         const note = kind === 'gate' ? String(body.note ?? '').slice(0, MAX_NOTE) : typeof body.note === 'string' ? body.note : '';
         const done = act(ctx, () => ctx.desk.decideApproval(req.params.aid, body.decision, note, said));
+        // The person's line: the request's kind as this route read it (a gate's record has none), its rule, how long it
+        // waited and how much of it was on screen. Its note is the one the decision kept, as the approval it names holds
+        // it: none where the desk took none. A gate's decision is irreversible; a question's, a plan's or a permission
+        // check's is the person's answer (cls human).
+        noteHuman(ctx, () => ({
+          sessionId: done.sessionId, trigger: { kind: 'approval', ref: done.id }, action: done.decision,
+          params: { note: done.note ? textParam(done.note) : null },
+          facts: { kind, rule: done.rule ?? null, shownLength: said.shownLength, waitedMs: done.decidedAt - done.requestedAt },
+          cls: kind === 'gate' ? 'irreversible' : 'human',
+        }));
         await ctx.changed(done.sessionId);
         return { status: 200, body: done };
       },
     },
+  ];
+}
+
+// ── the north star ────────────────────────────────────────────────────────────────────────────────
+// The checks come in the order the handlers they replace made them, so one input gets one refusal: the session, the body,
+// the words, an id that can be kept.
+function northStarRoutes() {
+  const route = (name, method, path, run) => ({ name, method, path, scope: 'act', actors: HUMANS, remote: true, run });
+  return [
+    route('northstar.pin', 'PUT', '/api/sessions/:id/northstar', async (ctx, req) => {
+      const id = requireSession(ctx, req.params.id);
+      const text = northStarText(ctx, (await ctx.readJson()).text);
+      safeId(ctx, id, 'be pinned');
+      const pin = ctx.desk.setNorthStar(id, text, { by: byOf(ctx) });
+      // The person replaces or takes back a pin as they change a gauge: reversible, as the gauge's line is.
+      noteHuman(ctx, () => ({ sessionId: id, trigger: { kind: 'northstar', ref: null }, action: 'pin', params: { text: textParam(text) }, cls: 'scope', reversible: true }));
+      await ctx.changed(id);
+      return { status: 200, body: pin };
+    }),
+    // A pin that was on disk when the tower started is only shown until the human says it is theirs.
+    route('northstar.confirm', 'POST', '/api/sessions/:id/northstar/confirm', async (ctx, req) => {
+      const id = requireSession(ctx, req.params.id);
+      await ctx.readJson();
+      const pin = ctx.desk.confirmNorthStar(id, { by: byOf(ctx) });
+      if (!pin) throw new ctx.HttpError(404, 'nothing is pinned for this session', { code: 'not_pinned' });
+      noteHuman(ctx, { sessionId: id, trigger: { kind: 'northstar', ref: null }, action: 'confirm', cls: 'scope', reversible: true });
+      await ctx.changed(id);
+      return { status: 200, body: pin };
+    }),
   ];
 }
 
@@ -397,6 +434,15 @@ function endedOf(value, via) {
   return { by: value.by, source: via === 'Interrupt' && INTERRUPT_SOURCES.has(value.source) ? value.source : null };
 }
 
+/** What the release guard reads about this session since the human last prompted (Desk.turnFacts, Desk.stoppedSince), as releaseFor takes it. */
+function guardFacts(ctx, id, body, policy) {
+  const facts = ctx.desk.turnFacts(id, { lastPromptTs: ctx.index.facts?.(id)?.lastPromptTs ?? null });
+  const stoppedSince = typeof ctx.desk.stoppedSince === 'function' && ctx.desk.stoppedSince(id);
+  return { chain: policy.directives?.chain, chainUsed: facts.chainUsed, stoppedSince, endsOnQuestion: endOf(body.endsOnQuestion), deniedSince: facts.deniedSince, withdrawnSince: facts.withdrawnSince, passedOnly: facts.passedOnly };
+}
+/** Whether a pilot's now item waits for this session (D111): only then does a mid-turn point read the guard's facts. */
+const pilotWaits = (desk, id) => typeof desk.listDirectives === 'function' && desk.listDirectives(id).some((d) => d.origin === 'pilot' && d.when === 'now' && d.status === 'pending');
+
 function hookRoutes() {
   return [{
     // What a hook may collect at one of its points, in this order (D85): (1) whether to stop — `want.control` — taken at
@@ -405,6 +451,8 @@ function hookRoutes() {
     // passes, a tool batch's end and a prompt, a turn-end item at a Stop — none of them for a subagent and none over a stop
     // that was live at this point: at a Stop the first turn-end item is held as `stopped` instead, even for a hook that
     // asked for no control (an older one), and the release guard holds for a turn stopped since the human prompted.
+    // (3') a pilot's item goes only past its own guard (D111): at a Stop the release guard, mid-turn the guard less the
+    // chain and the question; never at a prompt.
     name: 'hook.context', method: 'POST', path: '/hook/context', scope: 'hook', actors: ['hook'], remote: true,
     run: async (ctx, { headers } = {}) => {
       const body = await ctx.readJson();
@@ -451,19 +499,23 @@ function hookRoutes() {
       if ((wantsNow || wantsTurnEnd) && !off && !agentId && !NO_CLAIM.has(via)) {
         const stopActive = body.stopActive === true || !wantsNow;
         let release;
+        let guard;
         if (via === 'Stop' && stopped) release = { ok: false, why: 'stopped' };
         else if (via === 'Stop') {
           // The human's last prompt as the transcript shows it now, not as the index last polled it.
           await refresh(ctx, id);
-          const facts = desk.turnFacts(id, { lastPromptTs: ctx.index.facts?.(id)?.lastPromptTs ?? null });
           // Only an explicit "not a question" releases; a hook that does not say holds for `unknown_end`.
-          const question = endOf(body.endsOnQuestion);
-          const stoppedSince = typeof desk.stoppedSince === 'function' && desk.stoppedSince(id);
-          release = () => releaseFor({ chain: policy.directives?.chain, chainUsed: facts.chainUsed, stoppedSince, endsOnQuestion: question, deniedSince: facts.deniedSince, withdrawnSince: facts.withdrawnSince, passedOnly: facts.passedOnly });
+          const facts = guardFacts(ctx, id, body, policy);
+          release = () => releaseFor(facts);
+          guard = () => pilotRelease({ via, ...facts });
+        } else if (MID_TURN.has(via) && pilotWaits(desk, id)) {
+          // Mid-turn, the facts as last read: a prompt the index has not read yet only leaves an older window, which holds more, never less.
+          const facts = guardFacts(ctx, id, body, policy);
+          guard = () => pilotRelease({ via, ...facts });
         }
         // The items and the star share the hook's one context: the star's room comes off the items' budget.
         const budget = want.northStar ? budgetBeside(star) : undefined;
-        directives = desk.claim(id, { via, stopActive, release, held, budget });
+        directives = desk.claim(id, { via, stopActive, release, held, budget, guard });
       }
       // Waking (D93): the main session's Stop reports its key and whether it handed a directive out — the turn goes on, and
       // a waiter of that Stop is closed whichever comes first (C17); any other hook point of the main session is a turn
@@ -538,5 +590,5 @@ function hookRoutes() {
 
 /** @returns {Array<{name:string, method:string, path:string, scope:string, actors:string[], remote:boolean|string, run:Function}>} */
 export function routes() {
-  return [...itemRoutes(), ...memoRoutes(), ...poolRoutes(), ...approvalRoutes(), ...hookRoutes()];
+  return [...itemRoutes(), ...memoRoutes(), ...poolRoutes(), ...approvalRoutes(), ...northStarRoutes(), ...hookRoutes()];
 }

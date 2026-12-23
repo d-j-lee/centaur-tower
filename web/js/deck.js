@@ -21,7 +21,7 @@ import { stopOf, stopTakesBack } from './delivery.js';
 import { LAUNCH_WORDS, REFUSAL_WORDS, launchWhy, reopenLink } from './deeplink.js';
 
 const VERIFYING = ['test', 'typecheck', 'lint', 'build'];
-// The tower's own limit (MAX_NORTH_STAR in src/server/http.js): a field never holds more than a save can carry.
+// The tower's own limit (MAX_NORTH_STAR in src/server/validate.js): a field never holds more than a save can carry.
 const NORTH_STAR_MAX = 2000;
 /** The tabs, in the order of their keys 1–6. */
 export const TABS = ['flow', 'reports', 'workspace', 'commands', 'jobs', 'tasks'];
@@ -218,7 +218,17 @@ export function northStarNoteText(note, now) {
   return t('deck.north.sent', { when: t(STAR_WHEN[note.when] ?? 'w.north.every'), ago: when });
 }
 
-function NorthStar({ d, offline, onChanged, health = null, now = Date.now() }) {
+/**
+ * The session's own north star, the narrowest scope of what the person wants of it. With the autopilot on, the direction
+ * of the project it started in (`inherit`, pilot.js inheritOf) is one press away on the label's row — open, its text is
+ * drawn under the north star's, as text (marked, CLAUDE.md rule 8), and the project's name in its title as legibleText
+ * writes it; folded, the card is as tall as with the autopilot off — but in a window so narrow that a long north star's
+ * [더 보기] stands on the label's row too (Korean at 360 px): there the row takes a second line, and the card is 18 px
+ * taller (the cost D80 accepts). A snapshot draws none.
+ * @param {{d:object, offline:boolean, onChanged:() => void, health?:object|null, now?:number,
+ *   inherit?:{name:string, text:string, rev:number, confirmed:boolean}|null}} props
+ */
+function NorthStar({ d, offline, onChanged, health = null, now = Date.now(), inherit = null }) {
   const pin = d.northStarFull;
   const [editing, setEditing] = useDraft(`${d.id}/north.open`, false);
   const [full, setFull] = useState(false);
@@ -228,6 +238,7 @@ function NorthStar({ d, offline, onChanged, health = null, now = Date.now() }) {
   const field = useRef(null);
   const shown = useRef(null);
   const [cut, setCut] = useState(false);  // the clamp hides part of the text: offer the rest
+  const [inheritOpen, setInheritOpen] = useState(false);   // the project's direction drawn under the north star
   useLayoutEffect(() => { const el = shown.current; setCut(!!el && el.scrollHeight > el.clientHeight + 1); });
   const restored = useRef(editing);    // open because unsaved text was waiting here, not because of a click just now
   // Opened by the human's own click: what they type next belongs in the field, not to the page's shortcuts.
@@ -254,8 +265,14 @@ function NorthStar({ d, offline, onChanged, health = null, now = Date.now() }) {
   // first screen (layout budget, P1). Cut with an ellipsis where the row is narrow; the whole sentence is its title.
   const note = !editing && northStarNote(d, health);
   const noteText = note ? northStarNoteText(note, now) : '';
+  // With the autopilot on, the project's direction it inherits is one press away on the label's row, for the same reason
+  // as the note: the session's own north star is the narrowest scope, and what it inherits is read where it is written.
+  const inherits = !isSnapshot && !!inherit;
+  const inheritWords = inherits ? t(inherit.confirmed ? 'ap.dir.inherit' : 'ap.dir.inherit.shown') : '';
   return html`<section class="sheet north">
     <div class="north-label" title=${t('deck.north.tip')}><b>${t('deck.north')}</b>
+      ${inherits && html`<button class="linkish north-inherit" aria-expanded=${inheritOpen ? 'true' : 'false'} title=${`${inheritWords} — ${t('ap.dir.scope.project', { name: legibleText(inherit.name) })} v${inherit.rev}`}
+        onClick=${() => setInheritOpen(!inheritOpen)}>${inheritWords}</button>`}
       ${pin && !unconfirmed && html`<span>${t(pin.source === 'human' ? 'deck.north.human' : 'deck.north.first')}</span>`}
       ${note && html`<span class="muted north-note" title=${noteText}>${noteText}</span>`}
       ${!isSnapshot && !editing && !unconfirmed && html`<button class="linkish" style="margin-left:auto" onClick=${edit}>${t('act.edit')}</button>`}
@@ -268,6 +285,7 @@ function NorthStar({ d, offline, onChanged, health = null, now = Date.now() }) {
           <div class="row"><button class="btn is-primary" disabled=${busy || offline || !text.trim()} onClick=${save}>${t('act.save')}</button><button class="btn" onClick=${() => { setEditing(false); setError(''); }}>${t('act.cancel')}</button>
             <span class="muted field-count">${t('north.count', { n: count(text.length), max: count(NORTH_STAR_MAX) })}${clipped ? ` · ${t('north.clipped', { max: count(NORTH_STAR_MAX) })}` : ''}</span></div>`
       : html`<p ref=${shown} class=${cx('north-text', !full && 'is-clamped')} translate=${false}>${pin ? marked(pin.text) : '—'}</p>`}
+    ${inherits && inheritOpen && html`<div class="north-inherit-text" translate=${false}>${marked(inherit.text)}</div>`}
     ${offline && (editing || unconfirmed) && html`<p class="form-error">${t('offline.held')}</p>`}
     ${error && html`<p class="form-error" role="alert">${error}</p>`}
   </section>`;
@@ -660,9 +678,11 @@ function BranchText({ text, name }) {
  *   faces: the viewer's session faces (D83), null for none (main.js: while the kit comes, faces that draw none, so the
  *   head keeps the face's place from its first paint): the board's row gives the kind, so the face is the strip's; its
  *   expression is the deck's ·
- *   viewer: whether the viewer said this browser is on the tower's computer, and the browser's system (reopenOffer, D89)
+ *   viewer: whether the viewer said this browser is on the tower's computer, and the browser's system (reopenOffer, D89) ·
+ *   inherit: the direction of the project the session started in, while the autopilot is on (pilot.js inheritOf), drawn
+ *   by its north star; none otherwise
  */
-export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, openers, drawer, onRail, health = null, faces = null, viewer = null }) {
+export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, openers, drawer, onRail, health = null, faces = null, viewer = null, inherit = null }) {
   const [tab, setTab] = useState('flow');
   const [filter, setFilter] = useState(null);         // the Commands tab's first filter, when a chip opened it
   const [detail, setDetail] = useState(null);         // the chip whose detail is open under the strip
@@ -787,7 +807,7 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
     </div>
     ${d.error && html`<div class="notice is-alarm" role="status">${t('deck.error')} <span class="mono" translate=${false}>${d.error}</span></div>`}
     ${d.recordErrors > 0 && html`<div class="notice" role="status">${t('deck.records', { n: d.recordErrors })}${d.firstError && html` <span class="mono" translate=${false}>${d.firstError}</span>`}</div>`}
-    <div class="deck-brief"><${NorthStar} d=${d} offline=${offline} onChanged=${onChanged} health=${health} now=${now} /><${LatestCard} d=${d} /></div>
+    <div class="deck-brief"><${NorthStar} d=${d} offline=${offline} onChanged=${onChanged} health=${health} now=${now} inherit=${inherit} /><${LatestCard} d=${d} /></div>
     <div class="deck-strip">
       <${MetaStrip} d=${d} row=${row} now=${now} onRaw=${onRaw} detail=${detail} onDetail=${(w) => setDetail(detail === w ? null : w)} onTab=${openTab} onInfo=${() => setInfo(true)} />
       ${detail && html`<${ChipDetail} d=${d} now=${now} what=${detail} onRaw=${onRaw} onClose=${() => setDetail(null)} />`}

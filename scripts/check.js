@@ -191,14 +191,15 @@ function failureDetails(tap) {
 }
 
 if (!process.argv.includes('--no-tests')) {
-  const r = spawnSync(process.execPath, [path.join(root, 'scripts', 'test.js'), 'unit'], { encoding: 'utf8', cwd: root });
+  // The runner's report outgrew spawnSync's default 1 MiB, which kills the child unreported: room for it to grow.
+  const r = spawnSync(process.execPath, [path.join(root, 'scripts', 'test.js'), 'unit'], { encoding: 'utf8', cwd: root, maxBuffer: 256 * 1024 * 1024 });
   const summary = Object.fromEntries([...r.stdout.matchAll(/^# (tests|pass|fail|skipped) (\d+)/gm)].map((m) => [m[1], Number(m[2])]));
   const ran = summary.tests > 0;   // a run that executed nothing proves nothing
   if (r.status !== 0 || summary.fail) {
     fail(`unit tests: ${summary.fail ?? '?'} failing`);
     // Name, place and reason: on a machine nobody can log in to (CI), this output is all there is to go on.
     for (const f of failureDetails(r.stdout)) fail(`  ${f.name}${f.location ? `\n        at ${f.location}` : ''}${f.error ? `\n        ${f.error}` : ''}`);
-    if (!summary.tests) fail(`  the runner printed no summary (exit ${r.status}): ${(r.stderr || r.stdout).trim().split(/\r?\n/).slice(-6).join(' ⏎ ').slice(0, 800)}`);
+    if (!summary.tests) fail(`  the runner printed no summary (exit ${r.status}${r.error?.code ? `, ${r.error.code}` : ''}): ${(r.stderr || r.stdout).trim().split(/\r?\n/).slice(-6).join(' ⏎ ').slice(0, 800)}`);
   } else if (!ran) fail('unit tests: no test ran');
   console.log(`${r.status === 0 && ran ? '  ok  ' : ' FAIL '} unit tests  ${summary.pass ?? 0}/${summary.tests ?? 0} passing${summary.skipped ? `, ${summary.skipped} skipped` : ""}`);
 }

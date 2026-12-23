@@ -10,9 +10,9 @@ import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, growth, T0 } from '../helpers.js';
 import { running, pidIn, leftovers } from '../procs.js';
 import { statusLineInput } from '../../src/demo/fabricate.js';
-import { statusRows, runStatusline, shellFor, runThen, refuseStatusline } from '../../src/cli/statusline.js';
+import { statusRows, runStatusline, shellFor, runThen, refuseStatusline, factParts } from '../../src/cli/statusline.js';
 import { setupSnippet, setupText, quoteFor, centaurOnPath, STATUS_REFRESH_SEC } from '../../src/cli/statussetup.js';
-import { paint, cells, strip } from '../../src/cli/term.js';
+import { paint, cells, strip, steady, HIDDEN_MARK } from '../../src/cli/term.js';
 import { setLang, t } from '../../web/js/i18n.js';
 import { accountWords, fleetLine, fleetPlan, STATE_GLYPH } from '../../web/js/words.js';
 import { groupsOf } from '../../src/cli/groups.js';
@@ -570,7 +570,7 @@ test('narrowing drops pieces from the right, and never the state or a waiting ap
   }
 });
 
-test('a hostile intent and label are printed marked, never as control characters', () => {
+test('a hostile intent and label are printed marked, never as control characters: each one cell, never its code point, which the status line has no room for', () => {
   const evil = entry({ label: 'shop\u001b]0;owned\u0007', intent: 'ok\u001b]0;pwned\u0007 \u202eevil\u202c\rnext\u001b[2J', tool: { name: 'Bash\u001b[31m', since: T0 } });
   const home = homeWith([evil]);
   for (const cols of [40, 80, 200]) {
@@ -579,9 +579,38 @@ test('a hostile intent and label are printed marked, never as control characters
       const out = paint(rows[0], { color, cols: cols - 4 });
       const raw = out.replace(/\u001b\[[0-9;]*m/g, '');
       assert.ok(!/[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u202a-\u202e]/.test(raw), `${cols}: ${JSON.stringify(out)}`);
-      if (cols === 200) assert.ok(raw.includes('⟨U+001B⟩') && raw.includes('⟨U+202E⟩') && raw.includes('⟨U+000D⟩'), raw);
+      assert.ok(!raw.includes('⟨U+'), `${cols}: ${raw}`);
+      // At 200 columns the label and the intent are there whole: each control character one mark, where it stood.
+      const M = HIDDEN_MARK;
+      if (cols === 200) assert.ok(raw.includes(`shop${M}]0;owned${M}`) && raw.includes(`ok${M}]0;pwned${M} ${M}evil${M}${M}next${M}[2J`), raw);
     }
   }
+});
+
+test('hidden characters in a session\'s name — a zero-width space, a word joiner, a BOM, tag characters — are one mark each on the status line, in a cell of its own that every terminal draws alike; the context and the cost keep their place beside it as with a plain name (the page and the terminal name each by its code point)', () => {
+  setLang('ko');
+  assert.equal(cells(HIDDEN_MARK), 1);
+  assert.equal(steady(HIDDEN_MARK), HIDDEN_MARK, 'drawn in the steady alphabet');
+  const none = homeWith(null);
+  const tags = String.fromCodePoint(0xe0048, 0xe0049);
+  const row = (name, cols) => line({ home: none, cols, text: stdin({ session_name: name }) })[0];
+  for (const cols of [80, 60]) {
+    const hidden = row(`probe\u200b${tags}name`, cols);
+    const plain = row('probeXXXname', cols);
+    assert.equal(hidden, plain.replace('probeXXXname', `probe${HIDDEN_MARK.repeat(3)}name`), `${cols}: the same pieces as a plain name of its length`);
+    assert.ok(hidden.includes('컨텍스트 8%'), `${cols}: ${hidden}`);
+    assert.ok(!hidden.includes('⟨U+') && !/[\u200b\u2060\ufeff\u{e0000}-\u{e007f}]/u.test(hidden), hidden);
+  }
+  assert.ok(row(`probe\u200b${tags}name`, 80).includes('$0.01'), 'the cost too, at 80 columns');
+  assert.equal(row('a\u2060b\ufeffc', 80).split(' · ')[0], `a${HIDDEN_MARK}b${HIDDEN_MARK}c`);
+  // England's flag, drawn with tags, is drawn as it is.
+  const england = String.fromCodePoint(0x1f3f4, 0xe0067, 0xe0062, 0xe0065, 0xe006e, 0xe0067, 0xe007f);
+  assert.equal(row(`go ${england}`, 80).split(' · ')[0], `go ${england}`);
+  // A pull request's review state that has no words of its own (none comes through the intake, which keeps only the
+  // states it has words for) would be said as written: each hidden character in it one mark too.
+  const facts = (state) => paint(factParts({ context: {}, cost: {}, rate: {}, pr: { number: 1234, url: null, state }, worktree: null }).flatMap((p) => p.pieces));
+  assert.equal(facts(`odd\u200b${tags}state`), `PR #1234 odd${HIDDEN_MARK.repeat(3)}state`);
+  assert.equal(facts('pending'), 'PR #1234 리뷰 대기');
 });
 
 test('no glance: Claude Code\'s facts and that the tower and the gate are off; a tower without a glance says so', () => {

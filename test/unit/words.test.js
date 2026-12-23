@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { liveLine, oneLine, stateLabel, evidenceLabel, signalLabel, signalWords, toldSignal, glanceLine, fleetLine, dur, ago, hhmm, left } from '../../web/js/words.js';
+import { liveLine, oneLine, stateLabel, evidenceLabel, signalLabel, signalWords, toldSignal, glanceLine, fleetLine, dur, ago, hhmm, left, pilotWords, LEVEL_WORD, planWords, tokenEstimate } from '../../web/js/words.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { paint, cells } from '../../src/cli/term.js';
 import { bundleModules } from '../../src/snapshot/bundle.js';
@@ -512,3 +512,61 @@ test('a turn the tower woke (wake \'tower\', D93) has a glyph and words of its o
   const said = sinceWords({ turns: { human: 0, auto: { tower: 2, other: 1 } } }).map((p) => p[1]).join('');
   assert.ok(said.includes('⇢2') && said.includes('⟲1'), said);
 });
+
+test('pilotWords: off draws nothing; on, AP 0 끔 on the widest windows and AP 0 below; two accounts at 3 and 2 read AP 3·2 with no name; a lowering the tower made unasked is in the attention style (D78)', () => {
+  setLang('ko');
+  assert.deepEqual(pilotWords({ enabled: false, parts: [], levels: [] }, { wide: true }), []);
+  assert.deepEqual(pilotWords(null), []);
+  const on = { enabled: true, parts: [{ id: 'a', level: 0, by: 'tower', why: 'restart' }], levels: [0] };
+  assert.deepEqual(pilotWords(on, { wide: true }), [['', 'AP 0 끔']]);
+  assert.deepEqual(pilotWords(on), [['', 'AP 0']]);
+  assert.deepEqual(pilotWords({ ...on, levels: [3, 2] }, { wide: true }), [['', 'AP 3·2']]);
+  assert.deepEqual(pilotWords({ ...on, parts: [{ id: 'a', level: 0, by: 'tower', why: 'chain' }] }), [['yellow', 'AP 0']]);
+  assert.deepEqual(pilotWords({ ...on, parts: [{ id: 'a', level: 0, by: 'human', why: 'off' }] }), [['', 'AP 0']]);
+  setLang('en');
+  assert.deepEqual(pilotWords(on, { wide: true }), [['', 'AP 0 Off']]);
+  setLang('ko');
+});
+
+test('pilotWords: what a status that is not whole draws — no levels or an empty list read as AP 0, a level with no name draws none even wide, parts that are not a list or hold no account draw no attention style', () => {
+  setLang('ko');
+  assert.deepEqual(pilotWords({ enabled: true }, { wide: true }), [['', 'AP 0 끔']], 'no levels, no parts');
+  assert.deepEqual(pilotWords({ enabled: true, levels: [], parts: [] }), [['', 'AP 0']]);
+  assert.deepEqual(pilotWords({ enabled: true, levels: 'AP 3', parts: [] }, { wide: true }), [['', 'AP 0 끔']], 'levels that are not a list');
+  assert.deepEqual(pilotWords({ enabled: true, levels: [7], parts: [] }, { wide: true }), [['', 'AP 7']], 'a level LEVEL_WORD has no name for');
+  assert.deepEqual(pilotWords({ enabled: true, levels: ['toString'], parts: [] }, { wide: true }), [['', 'AP toString']], 'nor a name from a prototype');
+  assert.deepEqual(pilotWords({ enabled: true, levels: [0], parts: { a: { by: 'tower', why: 'chain' } } }), [['', 'AP 0']], 'parts that are not a list');
+  assert.deepEqual(pilotWords({ enabled: true, levels: [0], parts: [null, 'a', { by: 'tower' }] }), [['yellow', 'AP 0']], 'an account the tower lowered with no reason given is unasked; what is no account is skipped');
+  assert.deepEqual(pilotWords({ enabled: 'yes', levels: [3], parts: [] }), [], 'on only when enabled is true');
+});
+
+test('ap.level: the five levels\' names, Korean and English, each picked by LEVEL_WORD', () => {
+  assert.ok(Object.isFrozen(LEVEL_WORD));
+  assert.deepEqual([0, 1, 2, 3, 4].map((n) => LEVEL_WORD[n]), [0, 1, 2, 3, 4].map((n) => `ap.level.${n}`));
+  for (const [lang, names] of [['ko', ['끔', '제안만', '묻고 함', '알아서 함', '맡김']], ['en', ['Off', 'Suggests', 'Asks first', 'Acts on its own', 'Delegated']]]) {
+    setLang(lang);
+    assert.deepEqual([0, 1, 2, 3, 4].map((n) => t(`ap.level.${n}`)), names, lang);
+  }
+  setLang('ko');
+});
+
+test('tokenEstimate: a Hangul, Han or Kana letter is about one token, any other four characters about one, rounded up', () => {
+  assert.deepEqual([tokenEstimate(''), tokenEstimate('abcd'), tokenEstimate('abcde'), tokenEstimate('결제'), tokenEstimate('결제 abcd'), tokenEstimate('テスト')], [0, 1, 2, 2, 4, 3]);
+});
+
+test('planWords: done, in progress, waiting — the folded line\'s numbers, an account with no session at zero', () => {
+  setLang('ko');
+  const part = { at: 0, done: [{}, {}, {}], working: [{}, {}], waiting: [{}], resting: 4 };
+  assert.deepEqual(planWords(part), [['', '끝남 3'], ['dim', ' · '], ['', '진행 2'], ['dim', ' · '], ['', '기다림 1']]);
+  assert.equal(planWords(null).map((p) => p[1]).join(''), '끝남 0 · 진행 0 · 기다림 0');
+  setLang('en');
+  assert.equal(planWords(part).map((p) => p[1]).join(''), 'Done 3 · In progress 2 · Waiting 1');
+  setLang('ko');
+});
+
+test('tokenEstimate counts characters, not UTF-16 units: an emoji is one of the other characters, and so is a Han letter past U+FFFF, which lies outside the letters that are about a token each', () => {
+  assert.deepEqual([tokenEstimate('😀'), tokenEstimate('😀😀😀😀'), tokenEstimate('😀😀😀😀😀')], [1, 1, 2], 'four emoji are four characters, not eight units');
+  assert.deepEqual([tokenEstimate('𠀀'), tokenEstimate('𠀀𠀀𠀀𠀀'), tokenEstimate('𠀀𠀀𠀀𠀀𠀀')], [1, 1, 2], 'U+20000 is outside U+3400–U+9FFF');
+  assert.equal(tokenEstimate('결😀𠀀a'), 2, 'one Hangul letter, then three other characters');
+});
+

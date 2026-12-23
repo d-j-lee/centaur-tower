@@ -16,7 +16,9 @@
 // Routes: every module in src/server/routes declares its routes (`routes()`: method, path, scope, the kinds of actor
 // that may call it, whether it may run while the tower can be reached beyond loopback). They are loaded once, in
 // file-name order, and two routes for one method and path stop the tower from starting. A request no route answers
-// goes to the handlers below, which predate the registry; they get the same actor.
+// goes to the handlers below, which predate the registry; they get the same actor and refuse the pilot (D111). A route
+// under /api/pilot has the scope pilot, the pilot actor alone and remote false, and no other route lists the pilot: the
+// registry refuses either at start (D111).
 import http from 'node:http';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -30,11 +32,11 @@ import { ReadOnlyError } from '../store/desk.js';
 import { createAuth, AuthError, ownOrigin, PAGE, HOOK, ANONYMOUS } from './auth.js';
 import { hookKnowsStop } from './routes/desk.js';
 import { WAKE_MIN_CLAUDE } from '../core/version.js';
+import { pilotStatus } from '../core/pilot/status.js';
 
 export const ROUTES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'routes');
 
 const MAX_BODY = 64 * 1024;
-const MAX_NORTH_STAR = 2000;
 const MAX_WAIT_MS = 30_000;
 const RESCAN_MS = 2000;
 /** The most sessions an overview of some sessions (`?ids=`) answers for; a longer list gets the whole overview. */
@@ -116,14 +118,14 @@ async function readJson(req, limit = MAX_BODY) {
 /**
  * @typedef {{name:string, method:string, path:string, scope:string, actors:string[], remote:boolean|string,
  *   run:(ctx:object, req:{params:Record<string,string>, query:URLSearchParams, headers:object, peer:{address:string}})=>Promise<{status?:number, body?:any, headers?:object}|undefined>}} Route
- *   scope: what the route does, for the reader and the checker: read, read-sensitive, act, decide, spend, admin, hook
- *   actors: the kinds of actor that may call it: page, console, terminal; hook for a /hook route; anonymous for a route
- *     that takes no credential (the claim)
+ *   scope: what the route does, for the reader and the checker: read, read-sensitive, act, decide, spend, admin, hook, pilot
+ *   actors: the kinds of actor that may call it: page, console, terminal; hook for a /hook route; pilot for a route under
+ *     /api/pilot, and only there; anonymous for a route that takes no credential (the claim)
  *   remote: true; false (403 loopback_only while the tower can be reached beyond loopback); or a policy key such as
  *     "workspace.remote", whose value true lets it run beyond loopback too
  */
-const SCOPES = new Set(['read', 'read-sensitive', 'act', 'decide', 'spend', 'admin', 'hook']);
-const KINDS = new Set(['page', 'console', 'terminal', 'hook', 'anonymous']);
+const SCOPES = new Set(['read', 'read-sensitive', 'act', 'decide', 'spend', 'admin', 'hook', 'pilot']);
+const KINDS = new Set(['page', 'console', 'terminal', 'hook', 'anonymous', 'pilot']);
 const METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 const POLICY_KEY = /^[A-Za-z]+\.[A-Za-z]+$/;
 
@@ -164,8 +166,15 @@ export function registry(list) {
     const isHook = parts[0] === 'hook';
     const hookOnly = r.actors.length === 1 && r.actors[0] === 'hook';
     if (isHook !== (r.scope === 'hook') || isHook !== hookOnly) throw fault('a /hook route has the scope hook and the hook actor alone, and no other route has either');
+    const isPilot = parts[0] === 'api' && parts[1] === 'pilot';
+    const pilotOnly = r.actors.length === 1 && r.actors[0] === 'pilot';
+    if (isPilot !== (r.scope === 'pilot') || isPilot !== pilotOnly || (!isPilot && r.actors.includes('pilot')) || (isPilot && r.remote !== false)) throw fault('a route under /api/pilot has the scope pilot, the pilot actor alone and remote false; no other route has the scope or the actor');
+    // A parameter there would answer /api/pilot/… at run time: the pilot's paths are its routes' alone.
+    if (parts[0] === 'api' && parts[1]?.startsWith(':')) throw fault('an /api route names its second segment: a parameter there would answer /api/pilot paths');
     if (!(r.remote === true || r.remote === false || (typeof r.remote === 'string' && POLICY_KEY.test(r.remote)))) throw fault('remote must be true, false or a policy key such as "workspace.remote"');
     if (typeof r.run !== 'function') throw fault('it has no run function');
+    // Who may call it is settled here: run() reads this list, so nothing can add to it once the tower has started.
+    Object.freeze(r.actors);
     const key = `${r.method} /${parts.map((p) => (p.startsWith(':') ? ':' : p)).join('/')}`;
     if (byKey.has(key)) throw new Error(`two routes answer ${r.method} ${r.path}: ${byKey.get(key)} and ${r.name}`);
     byKey.set(key, r.name);
@@ -212,8 +221,11 @@ const worthTelling = (times) => !times || (times & (times - 1)) === 0;
  *     src/store/claudeSettings.js deepLinkHandler({ env, platform, exists, run }) says it (I5): asked when the tower starts
  *     and every five minutes, and health carries the last answer (launch.handler, D89). Without one it is not known. The
  *     tower passes the real one (src/cli/tower.js); a test passes its own (I4).
+ *   pilot: { desk, journals, loop }: the autopilot's desk and journals (src/store/pilotdesk.js openPilot) and its watch,
+ *     or null: its routes then answer as if the policy were off, and health says it is off. loop is src/pilot/loop.js's,
+ *     made by the tower (src/cli/tower.js): no route imports src/pilot
  */
-export function createTower({ index, state, desk, webDir, token, auth, noAuth = false, allowHosts = [], clock = Date.now, log = (...parts) => console.error(...parts), routes: extra = [], routesDir = ROUTES_DIR, deepLinkHandler = null }) {
+export function createTower({ index, state, desk, webDir, token, auth, noAuth = false, allowHosts = [], clock = Date.now, log = (...parts) => console.error(...parts), routes: extra = [], routesDir = ROUTES_DIR, deepLinkHandler = null, pilot = null }) {
   const open = noAuth === true || auth === false;
   const door = auth && typeof auth === 'object' ? auth : createAuth({ clock, ...(typeof token === 'string' && token ? { token } : {}) });
   const streams = new Map();            // res → { actor, release }
@@ -267,6 +279,18 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     for (const [res, s] of [...streams]) if (drop(s.actor)) { s.release(); streams.delete(res); res.end(); }
   };
   /**
+   * Why a journal that could not be read could not be, as the console says it (the alarm's `cause`): its account folder,
+   * which could not be listed; its current file, not one the tower can read or larger than any it writes; or a fault
+   * inside the tower, which no file in the state directory explains. None where the alarm names none.
+   */
+  const unreadableCause = (a) => {
+    const id = a.partition || '?';
+    if (a.cause === 'folder') return ` (pilot/${id}/ in the state directory, the account's folder, could not be listed)`;
+    if (a.cause === 'file') return ` (pilot/${id}/journal.jsonl in the state directory: not a file the tower can read, or larger than any it writes)`;
+    if (a.cause === 'fault') return ' (an error inside the tower as it read the journal, not a file in the state directory)';
+    return '';
+  };
+  /**
    * An alarm as the tower console says it. Peers and labels were cleaned by the authority; no secret is in an alarm.
    * A link opened twice is not always theft (two tabs, or the link again from the scrollback), and when it is, the one
    * that matters is the first: it holds what the link gave. The words say both, and accuse nobody.
@@ -282,6 +306,13 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     // D92: what the tower cannot prevent, it shows. Both name what was seen and accuse nobody.
     if (a.what === 'tower_file') return `! another process (pid ${a.pid ?? '?'}, port ${a.port ?? '?'}) wrote this tower's record (tower.json): hooks may be sent to a fake tower, and while answering from the tower is on, a fake tower's answers take effect. The tower wrote its own record back`;
     if (a.what === 'foreign_answer') return `! a hook applied an answer this tower never gave (${a.kind || '?'}, session ${a.sessionId || '?'}): another process of your user may have posed as the tower. Check that session's last decision in its terminal`;
+    // D113: a journal that could not be read broke before its first line, so it is told by that, not by a line, and by
+    // its cause. A journal changed outside the tower while it ran is told as such, and a break in a file moved aside names
+    // the file; the current file is named where it is what could not be read, or changed outside the tower.
+    if (a.what === 'journal_chain' && a.why === 'outside') return `! the decision journal of account ${a.partition || '?'} was changed outside the tower while it ran, from line ${a.line ?? '?'} on${a.file ? ` (${a.file}, a file moved aside)` : ` (pilot/${a.partition || '?'}/journal.jsonl in the state directory)`}: that account is at AP 0, and its chain vouches for no line from there${a.file ? '' : '. No line is written to it until the tower starts again'}`;
+    if (a.what === 'journal_chain' && a.file) return `! the decision journal of account ${a.partition || '?'} breaks at line ${a.line ?? '?'} (${a.file}, a file moved aside${a.why === 'unreadable' ? ', which could not be read' : ''}): that account is at AP 0. Someone may have changed or removed a file moved aside while no tower ran`;
+    if (a.what === 'journal_chain' && a.why === 'unreadable') return `! the decision journal of account ${a.partition || '?'} could not be read${unreadableCause(a)}: that account is at AP 0. No line is written to it until the tower starts again and can read it`;
+    if (a.what === 'journal_chain') return `! the decision journal of account ${a.partition || '?'} breaks at line ${a.line ?? '?'}: that account is at AP 0. Someone may have rewritten it while no tower ran; the lines after it go on from its last line as written`;
     return `! ${a.what}`;
   };
   // What the index finds that the tower did not do — a hook's answer this tower never gave (D92) — is the door's alarm.
@@ -329,6 +360,7 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
 
   // ── /api: the human, through an actor the door attached ───────────────────────────────────────
   async function api(req, res, url, seg, actor) {
+    if (actor.kind === 'pilot') throw new HttpError(403, 'the pilot may not do this', { code: 'not_allowed' });
     const method = req.method;
     const is = (m, ...shape) => method === m && seg.length === shape.length && shape.every((s, i) => s === '*' || s === seg[i]);
     const by = { by: actor.label };       // what a handler writes into a record it creates or settles: the door's word, never the body's
@@ -376,6 +408,9 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
         // (a link opens on the computer of the browser that follows it), the tower's platform, the link handler there,
         // and whether the policy turned it off (terminal.launch "off").
         launch: { local: loopbackOnly(req), platform: os.platform(), handler: launchHandler, off: config.terminal?.launch === 'off' },
+        // The autopilot (D112, D46): the one status every surface says, the desk's alone; off, it says off and nothing more.
+        // It stands by the policy read above: a request reads the policy once.
+        pilot: pilot ? pilot.desk.status({ journals: pilot.journals, now: clock(), policy: config }) : pilotStatus({ enabled: false, now: clock() }),
       });
     }
     if (is('GET', 'archive')) return send(res, 200, index.archive());
@@ -393,14 +428,6 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       req.on('close', () => { entry.release(); streams.delete(res); });
       return undefined;
     }
-    if (is('POST', 'presence')) {
-      // A tab in view beats; a hidden one says so only with notifications on (D90), and that beat counts as watching only
-      // under gate.waitForNotified (Desk.watching). A hidden tab without them is not watching: it says nothing.
-      const body = await readJson(req);
-      if (body.hidden === true) { if (body.notify === true) desk.markWatching(actor, { notified: true }); } else desk.markWatching(actor);
-      return send(res, 200, { ok: true });
-    }
-    if (is('POST', 'policy', 'ack')) { await readJson(req); policyBaseline = state.configHash(); return send(res, 200, { ok: true }); }
     if (seg[0] !== 'sessions' || !seg[1]) throw new HttpError(404, 'not found');
     const id = requireSession(seg[1]);
 
@@ -425,23 +452,6 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       if (!isSafeId(id)) throw new HttpError(400, 'this session id cannot be marked seen', { code: 'unsafe_id' });
       index.markSeen(id, by);
       return send(res, 200, { ok: true });
-    }
-    if (is('PUT', 'sessions', '*', 'northstar')) {
-      const text = String((await readJson(req)).text ?? '').trim();
-      if (!text) throw new HttpError(400, 'north star text is empty');
-      if (text.length > MAX_NORTH_STAR) throw tooLong(400, 'north star', MAX_NORTH_STAR);
-      if (!isSafeId(id)) throw new HttpError(400, 'this session id cannot be pinned', { code: 'unsafe_id' });
-      const pin = desk.setNorthStar(id, text, by);
-      await changed(id);
-      return send(res, 200, pin);
-    }
-    if (is('POST', 'sessions', '*', 'northstar', 'confirm')) {
-      // A pin that was on disk when the tower started is only shown until the human says it is theirs.
-      await readJson(req);
-      const pin = desk.confirmNorthStar(id, by);
-      if (!pin) throw new HttpError(404, 'nothing is pinned for this session', { code: 'not_pinned' });
-      await changed(id);
-      return send(res, 200, pin);
     }
     throw new HttpError(404, 'not found');
   }
@@ -502,9 +512,13 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     if (!remoteAllowed(route.remote, req)) throw new HttpError(403, 'this works only while the tower can be reached from this machine alone', { code: 'loopback_only' });
     const ctx = {
       index, desk, state, auth: door, actor, loopback: loopbackOnly(req), now: () => clock(), policy: () => state.config(),
+      // The autopilot's desk and journals, the tower's one set (null: its routes answer as if the policy were off).
+      pilot,
       // --no-auth: anything that reaches /api acts as the page, so no request whose decision would grant anything is filed (D91).
       authOpen: open,
       readJson: (limit) => readJson(req, limit), changed, broadcast, requireSession, knownSession, isSafeId, HttpError, tooLong, log,
+      // The person has seen the policy as it is now: health's policyChanged is measured from here on (routes/presence.js).
+      ackPolicy: () => { policyBaseline = state.configHash(); },
     };
     const address = String(req.socket.remoteAddress ?? '').replace(/^::ffff:/i, '');
     const out = (await route.run(ctx, { params, query: url.searchParams, headers: req.headers, peer: { address } })) ?? {};

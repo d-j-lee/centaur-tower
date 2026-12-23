@@ -31,6 +31,7 @@ import crypto from 'node:crypto';
 import { isSafeId, DEFAULT_CONFIG } from './state.js';
 import { Notes, DeskError, ReadOnlyError, ORIGINS } from './notes.js';
 import { HELD_WHY, SELF_LIFTING } from '../core/release.js';
+import { PILOT_POINTS } from '../core/pilot/release.js';
 import { ANSWER_KINDS, answerCard, answersFrom, textProblem, MAX_SHOWN, MAX_OTHER, MAX_PLAN_NOTE, MAX_DENY_NOTE } from '../core/answer.js';
 import { WAKE_BUDGET, WAKE_LOST_MS, WAKE_CONFIRM_MS, wakeUntil, wakeConfirm } from '../core/wake.js';
 import { versionAtLeast, WAKE_MIN_CLAUDE } from '../core/version.js';
@@ -88,6 +89,8 @@ const MAX_WAITERS = 100;
 const MAX_UNWRITTEN = 100;          // decisions the journal could not take yet; past that the oldest is given up
 const NO_FILES = 'null|null';      // what sessionStamp() says of a session with no journal and no pin
 const MAX_WATCHERS = 32;
+/** The kinds whose beat says a person watches (D90, D111). The door's HUMANS (src/server/auth.js) is the same list: the store does not import the server, and a test keeps the two alike. */
+export const WATCHER_KINDS = Object.freeze(['page', 'console', 'terminal']);
 const MAX_PROMPTS = 10_000;         // sessions whose latest human prompt the desk remembers
 const WAKE_TOLD_KEPT = 50;          // items a session's woken turns' prompts named that the desk remembers (the newest)
 /**
@@ -147,10 +150,11 @@ const LIMITED = new Set([...OPEN].filter((status) => status !== 'woken'));
 /** Statuses the human may still change (claimed and woken are on their way; the others are finished). */
 const EDITABLE = new Set(['pending', 'held', 'draft', 'copied', 'unconfirmed']);
 /**
- * How human the source of an item's words is: the assisting session's least, a memo's or the pool's next, the human's
- * own typing most. The page orders the words in its composer the same way (web/js/notes.js HUMAN).
+ * How human the source of an item's words is: the autopilot's least (D111), the assisting session's next, a memo's or
+ * the pool's next, the human's own typing most. The page orders the words in its composer the same way
+ * (web/js/notes.js HUMAN).
  */
-const ORIGIN_HUMAN = { assistant: 0, memo: 1, pool: 1, typed: 2 };
+const ORIGIN_HUMAN = { pilot: 0, assistant: 1, memo: 2, pool: 2, typed: 3 };
 
 const newId = (now) => `${now.toString(36)}-${crypto.randomBytes(5).toString('hex')}`;
 
@@ -477,7 +481,7 @@ export class Desk {
   // ── items ─────────────────────────────────────────────────────────────────────────────────────
   /**
    * Queues what the human left for a session.
-   * @param {{when?:'now'|'turnEnd'|'hold', origin?:'typed'|'pool'|'memo'|'assistant', by?:string|null}} [o]
+   * @param {{when?:'now'|'turnEnd'|'hold', origin?:'typed'|'pool'|'memo'|'assistant'|'pilot', by?:string|null}} [o]
    *   by: the actor the door attributed the request to — never a name from a request body
    * @throws {DeskError} bad_when, bad_origin, empty, too_long, item_limit; {ReadOnlyError}
    */
@@ -632,17 +636,20 @@ export class Desk {
    *   Wake                     the now items the human sent by waking after the waiter armed (`only`: wakeAt ≥ its
    *                            armedAt), oldest first, within WAKE_BUDGET (tryWake, D93)
    *   any                      hold, draft and copied items: never; turn-end items: never but at a Stop
+   *   a pilot's item (origin pilot, D111): only at PreToolUse, PostToolBatch or Stop; a now item only past `guard`
+   *                            (none: it waits; a no: it waits and goes in `held`); a turn-end item past `release` as any other
    * "Released" is what `release` says — the guard's answer (src/core/release.js), or a function of the
    * item giving it. Without a guard no turn-end item goes. When the guard says no, the first turn-end
    * item is held with the reason; one held for a spent chain or `chain: 0` is asked about again at the
    * next `Stop`, one held for the human (question, unknown end, denial, withdrawal) waits for their release, which
    * puts it back to be asked about at the next `Stop` like any other.
    * @param {{via?:string, stopActive?:boolean, release?:{ok:boolean, why?:string}|((item:object)=>{ok:boolean, why?:string}),
-   *          budget?:number, held?:Array<{id:string, why:string}>, only?:(item:object)=>boolean}} [o] held: receives the
-   *   items this call held; only: which now items may go (a wake's)
-   * @returns {Array<{id:string, text:string, when:string}>}
+   *          budget?:number, held?:Array<{id:string, why:string}>, only?:(item:object)=>boolean,
+   *          guard?:(item:object)=>{ok:boolean, why?:string}}} [o] held: receives the items this call held; only: which
+   *   now items may go (a wake's); guard: whether a pilot's now item may go at this point (pilotRelease, src/core/pilot/release.js)
+   * @returns {Array<{id:string, text:string, when:string, origin:string}>} origin: where the item's words came from (ORIGINS)
    */
-  claim(sessionId, { via, stopActive = false, release, budget = CLAIM_BUDGET, held = null, only = null } = {}) {
+  claim(sessionId, { via, stopActive = false, release, budget = CLAIM_BUDGET, held = null, only = null, guard = null } = {}) {
     const list = this.directives.get(sessionId) ?? [];
     const now = this.clock();
     const out = [];
@@ -650,13 +657,23 @@ export class Desk {
     const take = (d) => {
       d.status = 'claimed'; d.claimedAt = now; d.via = via ?? null; d.attempts += 1;
       delete d.heldWhy; delete d.heldAt; delete d.overSeenAt;
-      out.push({ id: d.id, text: d.text, when: d.when });
+      out.push({ id: d.id, text: d.text, when: d.when, origin: d.origin });
+    };
+    // A pilot's now item (D111): only at PILOT_POINTS, and only past `guard`. Without one it waits as it is; past a no it
+    // waits too — pending, so the next point asks again and the human can still edit or cancel it — and says why.
+    const pilotPasses = (d) => {
+      if (!PILOT_POINTS.includes(via) || typeof guard !== 'function') return false;
+      const verdict = guard({ ...d });
+      if (verdict?.ok === true) return true;
+      held?.push({ id: d.id, why: HELD_WHY.includes(verdict?.why) ? verdict.why : 'off' });
+      return false;
     };
     const nowItems = () => {
       let used = 0;
       for (const d of list) {
         if (d.status !== 'pending' || d.when !== 'now') continue;
         if (typeof only === 'function' && !only(d)) continue;
+        if (d.origin === 'pilot' && !pilotPasses(d)) continue;
         if (out.length && used + itemCost(d) > budget) break;
         take(d);
         used += itemCost(d);
@@ -806,14 +823,14 @@ export class Desk {
 
   /**
    * Gives a pool draft to a session as an item with a delivery time. A snippet stays in the pool to be
-   * used again; any other draft moves. The item's origin stays where the words came from: an
+   * used again; any other draft moves. The item's origin stays where the words came from: the autopilot's, an
    * assisting session's or a memo's draft is still theirs, a draft the human typed into the pool is 'pool'.
    */
   poolAssign(pid, sessionId, { when = 'now', by = null, rev } = {}) {
     this.assertWritable();
     const p = this.notes.poolFind(pid);
     if (rev !== undefined) Notes.checkRev(p, rev);
-    const origin = p.origin === 'assistant' || p.origin === 'memo' ? p.origin : 'pool';
+    const origin = p.origin === 'pilot' || p.origin === 'assistant' || p.origin === 'memo' ? p.origin : 'pool';
     const d = this.queueDirective(sessionId, p.text, { when, origin, by });
     if (!p.snippet) {
       try { this.notes.poolDrop(pid); } catch (err) {
@@ -1079,14 +1096,16 @@ export class Desk {
   // ── presence ──────────────────────────────────────────────────────────────────────────────────
   /**
    * An actor says the human is looking. Each actor beats for itself; a caller that names none is the page.
+   * Only a person's beat counts: any other kind changes nothing (WATCHER_KINDS, D111).
    * `notified`: the beat of a hidden tab with notifications on (D90). It is not looking: it counts as watching only under
    * gate.waitForNotified, and only for NOTIFIED_MS (watching()).
    * @param {{kind?:string, id?:string, label?:string}} [actor] @param {{notified?:boolean}} [o]
    */
   markWatching(actor = {}, { notified = false } = {}) {
+    const kind = typeof actor?.kind === 'string' && actor.kind ? actor.kind.slice(0, 20) : 'page';
+    if (!WATCHER_KINDS.includes(kind)) return;
     const now = this.clock();
     if (notified === true) this.notifiedAt = now; else this.watchingAt = now;
-    const kind = typeof actor?.kind === 'string' && actor.kind ? actor.kind.slice(0, 20) : 'page';
     const name = label(actor?.label);
     const key = `${kind}:${typeof actor?.id === 'string' ? actor.id.slice(0, 80) : name ?? ''}`;
     const was = this.presence.get(key);

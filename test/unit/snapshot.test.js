@@ -35,7 +35,7 @@ test('bundler: syntax it does not understand is an error, not a silently broken 
 test('bundler: the real UI bundles into one classic script with every module included once', () => {
   const js = bundleModules(path.join(WEB, 'js'), 'main.js');
   assert.ok(!/^(import|export)\s/m.test(js));
-  for (const mod of ['main.js', 'lib.js', 'i18n.js', 'api.js', 'rack.js', 'deck.js', 'story.js', 'briefing.js', 'timeline.js', 'format.js', 'icons.js', 'approvals.js', 'drawer.js', 'panes.js', 'route.js']) {
+  for (const mod of ['main.js', 'lib.js', 'i18n.js', 'api.js', 'rack.js', 'deck.js', 'story.js', 'briefing.js', 'timeline.js', 'format.js', 'icons.js', 'approvals.js', 'drawer.js', 'panes.js', 'route.js', 'pilot.js']) {
     assert.equal(js.split(`__def("./${mod}"`).length - 1, 1, mod);
   }
   assert.doesNotThrow(() => new Function(js), 'the bundle parses as a script');
@@ -222,4 +222,31 @@ test('snapshot: liveness is read from the process table it is given — an expor
     return data.overview.sessions[0].status.reason;
   };
   assert.deepEqual([await read(() => true), await read(() => false)], ['busy', 'interrupted']);
+});
+
+test('snapshot: carries no autopilot plan, even from an index whose autopilot stands', async () => {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [fake().prompt('go').end('끝')]);
+  const pilot = { partitionFor: () => '0a1b2c3d', stands: () => true };
+  const index = new Index({ roots: [root], state: new State(tmpDir('centaur-home-')), now: () => T0 + 600_000, isAlive: () => true, pilot });
+  await index.scan();
+  assert.ok('plan' in index.overview(), 'the index carries one');
+  const data = await buildSnapshot(index);
+  assert.equal('plan' in data.overview, false, JSON.stringify(Object.keys(data.overview)));
+});
+
+test('snapshot: carries no account of the autopilot on its rows or details — not a partition, not one that is null', async () => {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [fake().prompt('go').end('끝'), fake().prompt('again').end('끝')]);
+  for (const pilot of [{ partitionFor: () => '0a1b2c3d', stands: () => true }, { partitionFor: () => '0a1b2c3d', stands: () => false }, null]) {
+    const index = new Index({ roots: [root], state: new State(tmpDir('centaur-home-')), now: () => T0 + 600_000, isAlive: () => true, pilot });
+    await index.scan();
+    assert.ok(index.overview().sessions.every((s) => 'partition' in s), 'the index\'s rows carry one');
+    const data = await buildSnapshot(index);
+    assert.equal(data.overview.sessions.length, 2);
+    assert.deepEqual(data.overview.sessions.filter((s) => 'partition' in s).map((s) => s.id), [], 'rows');
+    assert.deepEqual(Object.values(data.sessions).filter((d) => 'partition' in d).map((d) => d.id), [], 'details');
+    const one = await buildSnapshot(index, { sessionId: data.overview.sessions[0].id });
+    assert.deepEqual([...one.overview.sessions, ...Object.values(one.sessions)].filter((s) => 'partition' in s).map((s) => s.id), [], 'one session\'s file');
+  }
 });

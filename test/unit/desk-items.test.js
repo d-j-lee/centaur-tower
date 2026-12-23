@@ -70,7 +70,7 @@ test('claim: Stop with no now item hands out the first turn-end item alone, when
   const a = desk.queueDirective(SID, '첫째 다음 프롬프트', { when: 'turnEnd' });
   const b = desk.queueDirective(SID, '둘째 다음 프롬프트', { when: 'turnEnd' });
   const got = desk.claim(SID, { via: 'Stop', stopActive: false, release: () => ok });
-  assert.deepEqual(got, [{ id: a.id, text: '첫째 다음 프롬프트', when: 'turnEnd' }]);
+  assert.deepEqual(got, [{ id: a.id, text: '첫째 다음 프롬프트', when: 'turnEnd', origin: 'typed' }]);
   assert.deepEqual([statusOf(desk, a.id), statusOf(desk, b.id)], ['claimed', 'pending']);
 });
 
@@ -150,6 +150,52 @@ test('claim: hold, draft and copied items are never handed out, at any hook poin
     }
   }
   assert.deepEqual([statusOf(desk, hold.id), statusOf(desk, copied.id), restarted.listDirectives('sess-2')[0].status], ['pending', 'copied', 'draft']);
+});
+
+test('claim: every item handed out says where its words came from (D111)', () => {
+  const { desk } = mk();
+  desk.queueDirective(SID, '직접 쓴 글');
+  desk.queueDirective(SID, '보좌 세션 초안', { origin: 'assistant' });
+  assert.deepEqual(desk.claim(SID, { via: 'PreToolUse' }).map((d) => [d.text, d.origin]), [['직접 쓴 글', 'typed'], ['보좌 세션 초안', 'assistant']]);
+});
+
+test('claim: a pilot item never goes at a prompt, a session start or a wake; at a tool call it goes past its guard (D111)', () => {
+  const { desk } = mk();
+  const p = desk.queueDirective(SID, '조종사 초안', { origin: 'pilot' });
+  desk.queueDirective(SID, '사람의 글');
+  const pass = () => ({ ok: true });
+  assert.deepEqual(texts(desk.claim(SID, { via: 'UserPromptSubmit', guard: pass })), ['사람의 글']);
+  assert.equal(statusOf(desk, p.id), 'pending');
+  for (const via of ['SessionStart', 'Wake', undefined]) assert.deepEqual(desk.claim(SID, { via, guard: pass }), [], String(via));
+  assert.deepEqual(desk.claim(SID, { via: 'PreToolUse', guard: pass }).map((d) => [d.id, d.origin]), [[p.id, 'pilot']]);
+});
+
+test('claim: without a guard, or past a no, a pilot item stays pending; the no says why and the human item beside it goes (D111)', () => {
+  const { desk } = mk();
+  const p = desk.queueDirective(SID, '조종사 초안', { origin: 'pilot' });
+  desk.queueDirective(SID, '사람의 글');
+  const none = [];
+  assert.deepEqual(texts(desk.claim(SID, { via: 'PreToolUse', held: none })), ['사람의 글']);
+  assert.deepEqual(none, [], 'no guard holds nothing');
+  const held = [];
+  assert.deepEqual(desk.claim(SID, { via: 'PostToolBatch', guard: () => ({ ok: false, why: 'denied' }), held }), []);
+  assert.deepEqual(held, [{ id: p.id, why: 'denied' }]);
+  assert.equal(statusOf(desk, p.id), 'pending', 'still the human\'s to edit or cancel, and asked about again at the next point');
+  const odd = [];
+  desk.claim(SID, { via: 'PreToolUse', guard: () => ({ ok: false, why: 'made up' }), held: odd });
+  assert.deepEqual(odd, [{ id: p.id, why: 'off' }]);
+});
+
+test('claim: at a Stop a pilot item, now or turn-end, goes only when the D35 guard releases it (D111)', () => {
+  const { desk } = mk();
+  const n = desk.queueDirective(SID, '조종사 지금', { origin: 'pilot' });
+  const e = desk.queueDirective(SID, '조종사 턴 끝', { origin: 'pilot', when: 'turnEnd' });
+  const no = () => ({ ok: false, why: 'question' });
+  const held = [];
+  assert.deepEqual(desk.claim(SID, { via: 'Stop', release: no, guard: no, held }), []);
+  assert.deepEqual(held, [{ id: n.id, why: 'question' }, { id: e.id, why: 'question' }]);
+  assert.deepEqual([statusOf(desk, n.id), statusOf(desk, e.id), desk.getDirective(SID, e.id).heldWhy], ['pending', 'held', 'question']);
+  assert.deepEqual(desk.claim(SID, { via: 'Stop', release: () => ok, guard: () => ok }).map((d) => d.id), [n.id]);
 });
 
 // ── the guard's facts ─────────────────────────────────────────────────────────────────────────────
@@ -252,7 +298,7 @@ test('hook context: a turn-end item goes at the end of the turn; with chain 1 th
   const b = e.desk.queueDirective(SID, '그다음 CHANGELOG도', { when: 'turnEnd' });
   e.now.t += 1000;
   const first = await e.stop(false);
-  assert.deepEqual([first.status, first.body.directives], [200, [{ id: a.id, text: '이제 README를 갱신해줘', when: 'turnEnd' }]]);
+  assert.deepEqual([first.status, first.body.directives], [200, [{ id: a.id, text: '이제 README를 갱신해줘', when: 'turnEnd', origin: 'typed' }]]);
   const second = await e.stop(true);
   assert.deepEqual([second.body.directives, second.body.held], [[], [{ id: b.id, why: 'chain' }]]);
   assert.deepEqual(e.state.inbox(SID), { pending: 0, turnEnd: 1 }, 'a spent chain still counts: the next Stop asks again');
@@ -406,6 +452,33 @@ test('hook context: an unknown session gets today\'s empty answer; a bad id is r
   assert.deepEqual((await e.context({ via: 'PostToolBatch' })).body.directives, [], 'directives.midTurn is off');
   assert.equal((await e.context({ via: 'UserPromptSubmit' })).body.directives.length, 1, 'the next prompt always takes the now items');
   assert.equal((await e.call('POST', '/hook/context', { body: { sessionId: SID }, actor: PAGE })).status, 403, 'only hooks ask here');
+});
+
+test('hook context: the items a hook collects carry their origin; a pilot item mid-turn goes only while no denial came since the human prompted, and never at a prompt (D111)', async () => {
+  const e = door();
+  e.desk.queueDirective(SID, '사람의 글');
+  e.prompt();
+  assert.deepEqual((await e.context({ via: 'PreToolUse' })).body.directives.map((d) => [d.text, d.origin]), [['사람의 글', 'typed']]);
+  const p = e.desk.queueDirective(SID, '조종사 초안', { origin: 'pilot' });
+  assert.deepEqual((await e.context({ via: 'UserPromptSubmit' })).body.directives, []);
+  e.now.t += 1000;
+  e.desk.decideApproval(e.desk.requestApproval({ sessionId: SID, tool: 'Bash', command: 'git push -f', rule: 'force-push', timeoutSec: 60 }).id, 'deny');
+  const held = await e.context({ via: 'PreToolUse' });
+  assert.deepEqual([held.body.directives, held.body.held], [[], [{ id: p.id, why: 'denied' }]]);
+  assert.equal(e.desk.getDirective(SID, p.id).status, 'pending');
+  e.prompt();
+  assert.deepEqual((await e.context({ via: 'PreToolUse' })).body.directives.map((d) => [d.id, d.origin]), [[p.id, 'pilot']]);
+});
+
+test('a pilot item neither refills the chain nor moves the human\'s last prompt: as a turn-end item it spends the chain like any other (D35, D111)', async () => {
+  const e = door();
+  e.prompt();
+  const since = e.desk.turnFacts(SID, { lastPromptTs: e.facts.lastPromptTs }).since;
+  const p = e.desk.queueDirective(SID, '조종사의 다음 걸음', { origin: 'pilot', when: 'turnEnd' });
+  e.now.t += 1000;
+  assert.deepEqual((await e.stop(false)).body.directives.map((d) => [d.id, d.origin]), [[p.id, 'pilot']]);
+  const after = e.desk.turnFacts(SID, { lastPromptTs: e.facts.lastPromptTs });
+  assert.deepEqual([after.chainUsed, after.since], [1, since]);
 });
 
 // ── one clock: the chain and the denial and withdrawal windows (verify F1, security F3, verify F3) ─────
@@ -1038,6 +1111,16 @@ test('edit: words of a less human origin make the item theirs; an edit never mak
   assert.deepEqual([desk.getDirective(SID, memo.id).origin, desk.getDirective(SID, memo.id).rev], ['memo', 3], 'a refused edit changes nothing');
 });
 
+test('edit and the pool: pilot is the least human origin — no edit makes a pilot item more human, and a pilot draft stays the pilot\'s (D57, D111)', () => {
+  const { desk } = mk();
+  const a = desk.queueDirective(SID, '보좌 세션 초안', { origin: 'assistant' });
+  assert.equal(desk.editDirective(SID, a.id, { origin: 'pilot', rev: a.rev }).origin, 'pilot');
+  const p = desk.queueDirective(SID, '조종사 초안', { origin: 'pilot' });
+  assert.equal(desk.editDirective(SID, p.id, { text: '사람이 고친 글', origin: 'typed', rev: p.rev }).origin, 'pilot');
+  const draft = desk.poolAdd('조종사가 남긴 초안', { origin: 'pilot' });
+  assert.equal(desk.poolAssign(draft.id, SID, { rev: draft.rev }).origin, 'pilot');
+});
+
 test('routes: an edit may carry the origin of its words, checked as a new item\'s is; it never makes the item more human', async () => {
   const e = door();
   const made = await e.call('POST', `/api/sessions/${SID}/directives`, { body: { text: '테스트를 더해줘', when: 'hold' } });
@@ -1049,6 +1132,23 @@ test('routes: an edit may carry the origin of its words, checked as a new item\'
   const bad = await patch({ text: 'x', origin: 'robot', rev: 3 });
   assert.deepEqual([bad.status, bad.body.error], [400, 'origin must be one of typed, pool, memo, assistant']);
   assert.deepEqual([e.desk.getDirective(SID, made.body.id).text, e.desk.getDirective(SID, made.body.id).rev], ['내가 다시 씀', 3], 'a refused edit changes nothing');
+});
+
+test('routes: a person cannot give the origin pilot — a new item, one sent by waking, an edit and a draft for the pool are refused as in 0.5.3, in its words and without a code (D111)', async () => {
+  for (const actor of [PAGE, CONSOLE, TERMINAL]) {
+    const e = door();
+    const mine = e.desk.queueDirective(SID, '사람의 글', { when: 'hold' });
+    const answers = {
+      create: await e.call('POST', `/api/sessions/${SID}/directives`, { body: { text: '조종사라고 적은 글', origin: 'pilot' }, actor }),
+      turnEnd: await e.call('POST', `/api/sessions/${SID}/directives`, { body: { text: '조종사라고 적은 글', when: 'turnEnd', origin: 'pilot' }, actor }),
+      wake: await e.call('POST', `/api/sessions/${SID}/directives`, { body: { text: '조종사라고 적은 글', wake: true, origin: 'pilot' }, actor }),
+      edit: await e.call('PATCH', `/api/sessions/${SID}/directives/${mine.id}`, { body: { text: '조종사라고 고친 글', origin: 'pilot', rev: mine.rev }, actor }),
+      pool: await e.call('POST', '/api/pool', { body: { text: '조종사라고 적은 초안', origin: 'pilot' }, actor }),
+    };
+    for (const [what, r] of Object.entries(answers)) assert.deepEqual([r.status, r.body], [400, { error: 'origin must be one of typed, pool, memo, assistant' }], `${actor.kind} ${what}`);
+    assert.deepEqual(e.desk.listDirectives(SID).map((d) => [d.text, d.origin, d.rev]), [['사람의 글', 'typed', 1]], 'nothing was made or changed');
+    assert.deepEqual(e.desk.pool(), []);
+  }
 });
 
 test('routes: what is refused says why in a code the page words (CLAUDE.md rule 10)', async () => {

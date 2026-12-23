@@ -8,10 +8,10 @@
 // routes only carry its answers.
 import { envOf } from '../../store/workspace.js';
 import { LIMITS } from '../../core/pathpolicy.js';
+import { HUMANS } from '../auth.js';
 
-const ACTORS = ['page', 'console', 'terminal'];
-const JOBS = { scope: 'read', actors: ACTORS, remote: true };
-const FILES = { scope: 'read-sensitive', actors: ACTORS, remote: 'workspace.remote' };
+const JOBS = { scope: 'read', actors: HUMANS, remote: true };
+const FILES = { scope: 'read-sensitive', actors: HUMANS, remote: 'workspace.remote' };
 
 /** The session's detail, or 404 for a session the tower does not know. */
 async function detailOf(ctx, req) {

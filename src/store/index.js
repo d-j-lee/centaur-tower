@@ -29,6 +29,7 @@ import { normalize } from '../core/normalize.js';
 import { EDIT_TOOLS, filePathOf } from '../core/tools.js';
 import { canonicalPath, inClaudeDir, insideDir, isNetworkPath, maskKindOf, maskValues, policyWhy, rootKind } from '../core/pathpolicy.js';
 import { resting, wakeState } from '../core/wake.js';
+import { planOf } from '../core/pilot/plan.js';
 
 const STATE_ORDER = { needs_you: 0, working: 1, your_turn: 2, idle: 3 };
 const HOT_MS = 15 * 60_000;
@@ -547,7 +548,13 @@ export class Index extends EventEmitter {
    * @param {{roots:string[], state:import('./state.js').State, desk?:Desk, now?:()=>number, recentDays?:number,
    *          isAlive?:(pid:number)=>boolean, procStartOf?:(pid:number)=>string|null, pidNamespace?:()=>string|null,
    *          uptime?:(()=>number)|null, mask?:((value:any)=>any)|null, projects?:((name:string)=>boolean)|null,
-   *          autoContinue?:((cwd:string|null, root:string)=>boolean|null)|null}} o
+   *          autoContinue?:((cwd:string|null, root:string)=>boolean|null)|null,
+   *          pilot?:{partitionFor:(root:string)=>string|null, stands:(config?:object|null)=>boolean}|null}} o
+   *   pilot: the autopilot's desk (src/store/pilotdesk.js), the tower's alone. With it each row says the account its
+   *   root is in (`partition`), whatever the policy says, and while the autopilot stands the overview carries each
+   *   account's decision-free skeleton (`plan`, src/core/pilot/plan.js) — asked once per overview, not once per row,
+   *   and handed the policy the rows read (wakePolicy), so an overview reads the policy file only when it changed.
+   *   Without it, or without both of those functions, a row is in no account (null) and the overview has no plan.
    *   autoContinue: whether Claude Code continues by itself once a usage limit lifts, for a session started where `cwd`
    *   is and found under the config root `root` (Claude Code's autoContinueAtUsageLimit as its settings files say — the
    *   user's are that root's: src/store/claudeSettings.js autoContinueReader, given as it is, D87). Asked only of a
@@ -565,8 +572,9 @@ export class Index extends EventEmitter {
    *   session names read here, a pinned north star, a raw record — is masked before it is cut, so
    *   that no cut can leave part of a secret behind. The live tower passes none.
    */
-  constructor({ roots, state, desk, now = Date.now, isAlive = pidAlive, procStartOf: startOf = procStartOf, pidNamespace: namespace = pidNamespace, uptime, recentDays = 30, mask = null, projects = null, autoContinue = null }) {
+  constructor({ roots, state, desk, now = Date.now, isAlive = pidAlive, procStartOf: startOf = procStartOf, pidNamespace: namespace = pidNamespace, uptime, recentDays = 30, mask = null, projects = null, autoContinue = null, pilot = null }) {
     super();
+    this.pilot = pilot && typeof pilot.partitionFor === 'function' && typeof pilot.stands === 'function' ? pilot : null;
     this.autoContinue = typeof autoContinue === 'function' ? autoContinue : null;
     this.roots = roots;
     this.projects = typeof projects === 'function' ? projects : null;
@@ -1784,7 +1792,7 @@ export class Index extends EventEmitter {
     const pin = this.desk.northStar(e.id);
     const fallback = pin ? null : northStarOf(s.intents);
     return {
-      id: e.id, project: this.projectOf(e), cwd: s.cwd, branch: s.branch, model: s.model, entrypoint: s.entrypoint,
+      id: e.id, project: this.projectOf(e), cwd: s.cwd, partition: this.pilot ? this.pilot.partitionFor(e.root) : null, branch: s.branch, model: s.model, entrypoint: s.entrypoint,
       title: sessionTitle(s) || e.id.slice(0, 8), name: reg?.name ?? null, startedAt: s.firstTs, lastTs: s.lastTs,
       // One name for the session on every surface: the one it was given, else its checkout (labelOf); the project
       // goes second.
@@ -2121,6 +2129,9 @@ export class Index extends EventEmitter {
       account: this.account(now),
       // What happened across the fleet since the human last looked at each session (D65): the rows' since, summed.
       fleetSince: fleetSince(sessions),
+      // Each account's decision-free skeleton, only while the autopilot stands by the policy the rows read: off, the
+      // overview is as it was.
+      ...(this.pilot?.stands(this.wakePolicy()) === true ? { plan: planOf(sessions, { now }) } : {}),
     };
   }
 

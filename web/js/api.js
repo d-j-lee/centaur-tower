@@ -130,7 +130,9 @@ const byBoard = (a, b) => (STATE_ORDER[a?.status?.state] ?? 9) - (STATE_ORDER[b?
 /**
  * The board after the overview answered: the whole overview as it came, or, for an answer about some sessions (`only`),
  * the board it had with those sessions' rows in place of theirs. A session asked about and not in the answer has left
- * the board. What waits at the gate and the counts are the answer's own.
+ * the board. What waits at the gate and the counts are the answer's own, and so is the accounts' skeleton (`plan`): an
+ * answer about some sessions carries the whole of it, so it takes the place of the one before, never merged with it, and
+ * an answer without one (the autopilot off) leaves the board none.
  * @param {object|null} was the board before · @param {object} next the answer
  */
 export function mergeOverview(was, next) {
@@ -385,6 +387,44 @@ export const api = {
    */
   presence: (timeoutMs = PRESENCE_TIMEOUT_MS, body = undefined) => (SNAP ? absent() : request('POST', 'api/presence', body, false, timeoutMs)),
   ackPolicy: () => (SNAP ? absent() : request('POST', 'api/policy/ack')),
+
+  // The autopilot (D112): every account to AP 0 at once, with no confirmation; a person's declaration of an account, and
+  // their confirmation of the one read from disk — each naming the account's revision the page showed (`rev`): the desk
+  // refuses one that changed since (409 stale).
+  autopilotOff: () => (SNAP ? absent() : byHand('POST', 'api/autopilot/off', {})),
+  /** @param {{name?:string|null, kind:'personal'|'work', rev:number}} body */
+  declarePartition: (pid, body) => (SNAP ? absent() : byHand('PUT', `api/autopilot/partitions/${enc(pid)}`, body)),
+  confirmPartition: (pid, rev) => (SNAP ? absent() : byHand('POST', `api/autopilot/partitions/${enc(pid)}/confirm`, { rev })),
+  /**
+   * An account's decision journal, a page at a time from the newest, and the tally of its last `hours` (D113). `before`
+   * is a place in the journal as a page names its lines — 'c<first seq>:<index>' in the current file, '<n>:<index>' in
+   * journal-<n>.jsonl — never a seq: the `next` of the page before. Each line carries its `place`, and `after` or `below`
+   * where the chain does not vouch for it; `brokenPlace` is where those lines began ('*': every line), null while the
+   * chain holds. A snapshot carries none.
+   * @param {{partition:string, hours?:number, before?:string, limit?:number, who?:string}} o
+   * @returns {Promise<{partition:string, lines:object[], more:boolean, next:string|null, brokenPlace:string|null, tally:object}>}
+   */
+  autopilotJournal: (o) => (SNAP ? absent() : request('GET', `api/autopilot/journal${q(o)}`)),
+  /**
+   * Every account's directions — the whole account's and each project's, what is in effect and what was read from disk
+   * and is only shown (D112) — and the projects a direction may be written for. A snapshot carries none.
+   * @returns {Promise<{partitions:{id:string, name:string|null, kind:string, root:string, all:object|null,
+   *   projects:{key:string, name:string|null, sessions:string[], direction:object|null}[], restart:object|null}[]}>}
+   */
+  directions: () => (SNAP ? absent() : request('GET', 'api/autopilot/directions')),
+  /**
+   * A person's direction for an account (`scope` 'all') or a project of it (`project`, its key), at the revision they
+   * saw (`rev`, 0 where there was none): one that changed since is refused, 409 stale. `shown`: made from an editor
+   * opened empty on a revision only shown, so saved only while it still is (409 direction_led once it leads).
+   * @param {{partition:string, scope:'all'|'project', project:string|null, text:string, rev:number, shown?:boolean}} body
+   */
+  setDirection: (body) => (SNAP ? absent() : byHand('PUT', 'api/autopilot/direction', body)),
+  /**
+   * A person's confirmation of a direction read from disk, its whole text on screen: `shownLength` is the length of the
+   * text the page was given (D112).
+   * @param {{partition:string, scope:'all'|'project', project:string|null, rev:number, shownLength:number}} body
+   */
+  confirmDirection: (body) => (SNAP ? absent() : byHand('POST', 'api/autopilot/direction/confirm', body)),
 };
 
 /**
@@ -392,7 +432,8 @@ export const api = {
  * travel in a header; reconnects with a short back-off.
  * @param {(event:{type:string, ids?:string[]}) => void} onEvent change {ids} · approval {id, sessionId} · alarm (an
  *   authority alarm: what, kind, times…) · notes {scope} · pool · assist {sessionId, runId, state: running|done|failed}
- *   (a run of the assisting session started or ended; sessionId null for the fleet's) · tick
+ *   (a run of the assisting session started or ended; sessionId null for the fleet's) · pilot {ids} (the autopilot's
+ *   accounts changed: the health says how) · tick
  * @param {(link:'live'|'down'|'locked') => void} onLink
  *   live: the stream is open · down: the tower does not answer, and is asked again ·
  *   locked: the tower answers but does not know this page's token. A restarted tower has a new
@@ -429,7 +470,7 @@ export function subscribe(onEvent, onLink, { quietMs = STREAM_QUIET_MS } = {}) {
             const frame = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
             const type = /^event: (.+)$/m.exec(frame)?.[1];
             const data = /^data: (.+)$/m.exec(frame)?.[1];
-            if (type === 'change' || type === 'approval' || type === 'alarm' || type === 'notes' || type === 'pool' || type === 'assist') {
+            if (type === 'change' || type === 'approval' || type === 'alarm' || type === 'notes' || type === 'pool' || type === 'assist' || type === 'pilot') {
               let said = {};
               try { said = JSON.parse(data ?? '{}'); } catch { /* a frame that is not JSON carries nothing */ }
               onEvent({ ...(said && typeof said === 'object' ? said : {}), type });

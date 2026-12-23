@@ -6,9 +6,9 @@
 import { envOf, list, outputOf, placeFiles, read, readTouched, rootsOf, tail, touched } from '../../store/workspace.js';
 import { LIMITS } from '../../core/pathpolicy.js';
 import { normalize } from '../../core/normalize.js';
+import { HUMANS } from '../auth.js';
 
-const ACTORS = ['page', 'console', 'terminal'];
-const READ = { scope: 'read-sensitive', actors: ACTORS, remote: 'workspace.remote' };
+const READ = { scope: 'read-sensitive', actors: HUMANS, remote: 'workspace.remote' };
 const MAX_KIB = 16 * 1024;
 
 /** The policy's workspace section as this module reads it: absent (before the policy knows the keys) is on, 1 MiB. */

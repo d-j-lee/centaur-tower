@@ -1,22 +1,66 @@
 // Text for a terminal. What a transcript holds is untrusted, and a terminal runs the escape sequences in
 // what it prints: a colour, a cursor move that draws over the lines above, a window title, a write to the
 // clipboard. So no control character from it reaches the terminal as itself: each is shown by its code
-// point, ⟨U+001B⟩. So are the characters that change the order in which the text around them is drawn
-// and those that end a paragraph, as the web interface shows them (D26).
+// point, ⟨U+001B⟩. So are the characters that change the order in which the text around them is drawn,
+// those that end a paragraph, and the invisible characters ordinary text has no use for — a zero-width
+// space, a word joiner, a BOM —, as the web interface shows them (D26), and the tag characters, which the
+// terminals draw as nothing: words spelled in them would reach the screen unseen. The set is the web
+// interface's (web/js/format.js HIDDEN), and the rest of C0 and C1, which only a terminal runs.
+//
+// The tag rule (web/js/format.js keeps it word for word):
+// The tag characters (U+E0000–E007F) are drawn as nothing, so each is shown by its code point, except in the three
+// subdivision flags Unicode recommends for general use (RGI), England's, Scotland's and Wales's, which are drawn as
+// they are: U+1F3F4, then the tags that spell "gbeng", "gbsct" or "gbwls", then U+E007F. Every other tag character is
+// shown by its code point, wherever it stands and whatever it spells: a lone one, any other run after U+1F3F4 (another
+// subdivision, capitals, a run cut short or made longer, words cut into flag-sized pieces), a run without U+E007F, a
+// run not right after U+1F3F4, and one after U+E007F. So no unseen letter reaches the screen but the three flags' own.
 
 // Built from code points: these characters cannot stand in the source as themselves, and an editor or a
 // tool may turn an escape for them into the character on the way.
 const cp = (...codes) => String.fromCodePoint(...codes);
 const span = (from, to) => `${cp(from)}-${cp(to)}`;
-// C0 except the tab, DEL and C1; the direction controls; the line and paragraph separators.
-const CONTROL_CLASS = `${span(0x00, 0x08)}${span(0x0a, 0x1f)}${span(0x7f, 0x9f)}${cp(0x061c, 0x200e, 0x200f)}${span(0x202a, 0x202e)}${span(0x2066, 0x2069)}${cp(0x2028, 0x2029)}`;
-const CONTROL = new RegExp(`[${CONTROL_CLASS}]`, 'g');
-const IS_CONTROL = new RegExp(`^[${CONTROL_CLASS}]$`);
+// C0 except the tab, DEL and C1; the direction controls; the line and paragraph separators; the zero-width space, the
+// word joiner and the BOM; the tag characters.
+const CONTROL_CLASS = `${span(0x00, 0x08)}${span(0x0a, 0x1f)}${span(0x7f, 0x9f)}${cp(0x061c, 0x200e, 0x200f)}${span(0x202a, 0x202e)}${span(0x2066, 0x2069)}${cp(0x2028, 0x2029)}${cp(0x200b, 0x2060, 0xfeff)}${span(0xe0000, 0xe007f)}`;
+const IS_CONTROL = new RegExp(`^[${CONTROL_CLASS}]$`, 'u');
 const codePoint = (c) => `⟨U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}⟩`;
+// The three flags of the tag rule above: U+1F3F4, and the tags that follow it in one of them.
+const FLAG = 0x1f3f4;
+const tagsOf = (letters) => [...letters].map((ch) => cp(0xe0000 + ch.codePointAt(0))).join('');
+const FLAG_TAGS = `(?:${['gbeng', 'gbsct', 'gbwls'].map(tagsOf).join('|')})${cp(0xe007f)}`;
+const FLAG_SEQ = new RegExp(`${cp(FLAG)}${FLAG_TAGS}`, 'gu');
+const FLAG_TAIL = new RegExp(FLAG_TAGS, 'uy');
+// One of the three flags (group 1), kept as it is, or a control character.
+const CONTROL = new RegExp(`(${cp(FLAG)}${FLAG_TAGS})|[${CONTROL_CLASS}]`, 'gu');
+/** The tags of one of the three flags of the tag rule whose U+1F3F4 ends at `at`, or ''. */
+function flagTail(text, at) {
+  FLAG_TAIL.lastIndex = at;
+  return FLAG_TAIL.exec(text)?.[0] ?? '';
+}
 
-/** Text that is safe to print: a tab becomes a space, every other control character its code point. */
+/**
+ * Text that is safe to print: a tab becomes a space, every other control character its code point; the three flags of
+ * the tag rule stay as they are.
+ */
 export function safe(text) {
-  return String(text ?? '').replace(/\t/g, ' ').replace(CONTROL, codePoint);
+  return String(text ?? '').replace(/\t/g, ' ').replace(CONTROL, (c, flag) => flag ?? codePoint(c));
+}
+
+/**
+ * The mark Claude Code's status line shows a hidden character by (statusline.js): one cell, which every terminal draws
+ * alike (it is in the steady alphabet, steady()). U+2370, a box with a question mark in it: a character is here that the
+ * line does not show as itself.
+ */
+export const HIDDEN_MARK = '\u2370';
+
+/**
+ * Text safe to print where a row has no cells to spare, Claude Code's status line, whose width the session's name
+ * shares with its context and cost: as safe(), but each control character is one HIDDEN_MARK, never its code point —
+ * ten cells for a tag character would push the line's other pieces out. A tab becomes a space; the three flags of the
+ * tag rule stay as they are. The page and the cockpit name every one by its code point (D26).
+ */
+export function safeCell(text) {
+  return String(text ?? '').replace(/\t/g, ' ').replace(CONTROL, (c, flag) => flag ?? HIDDEN_MARK);
 }
 
 /** One character made safe: the unit safe() works in, for code that walks a text. */
@@ -77,18 +121,30 @@ export function cells(text) {
 
 /**
  * Walks a text by the units a terminal draws together — a character and the zero-width characters that
- * follow it — and calls `take(unit, width)` until it returns false. `map` shows a character as something
- * else (a control character by its code point), which then stands alone. It reads at most `budget` code
- * points, so a huge text costs what its visible start costs. Returns true when the whole text was walked.
+ * follow it, or one of the three flags of the tag rule whole, counted as cells() counts it — and calls
+ * `take(unit, width)` until it returns false. `map` shows a character as something else (a control character by
+ * its code point), which then stands alone. It reads at most `budget` code points and the tags of a flag it
+ * reaches, so a huge text costs what its visible start costs. Returns true when the whole text was walked.
  */
 function walk(text, take, { map = (ch) => ch, budget = Infinity } = {}) {
   let step = widths();
   let unit = '';
   let unitWidth = 0;
   let seen = 0;
-  for (const ch of text) {
+  for (let i = 0; i < text.length;) {
+    const ch = String.fromCodePoint(text.codePointAt(i));
+    i += ch.length;
     seen += 1;
     if (seen > budget) { if (unit) take(unit, unitWidth); return false; }
+    const tail = ch.codePointAt(0) === FLAG ? flagTail(text, i) : '';
+    if (tail) {
+      if (unit && !take(unit, unitWidth)) return false;
+      unit = ch + tail;
+      unitWidth = 0;
+      for (const c of unit) unitWidth += step(c.codePointAt(0), c);
+      i += tail.length;
+      continue;
+    }
     const shown = map(ch);
     if (shown !== ch) {
       if (unit && !take(unit, unitWidth)) return false;
@@ -185,8 +241,10 @@ const STEADY = new RegExp(`^[${[
   [0x1fa90, 0x1fa95], [0x20000, 0x2a6df], [0x2a700, 0x2b81d], [0x2b820, 0x2cead], [0x2ceb0, 0x2ebe0], [0x2ebf0, 0x2ee5d], [0x2f800, 0x2fa1d],
   [0x30000, 0x3134a], [0x31350, 0x33479]
 ].map(([a, b]) => span(a, b)).join('')}]$`, 'u');
-// Not drawn in steady text: they only change how the character before them is drawn, or are not drawn at all.
-const SILENT = new RegExp(`[\\p{M}${span(0x200b, 0x200d)}${cp(0x2060, 0xfeff)}${span(0x1f3fb, 0x1f3ff)}${span(0xe0020, 0xe007f)}]`, 'u');
+// Not drawn in steady text: they only change how the character before them is drawn. Not the zero-width space, the
+// word joiner and the BOM, which are drawn as nothing, nor the tag characters: each is shown by code point, as safe()
+// shows it, but the tags in the three flags of the tag rule, which steady() draws as U+1F3F4 alone.
+const SILENT = new RegExp(`[\\p{M}${span(0x200c, 0x200d)}${span(0x1f3fb, 0x1f3ff)}]`, 'u');
 const RI_A = 0x1f1e6;
 
 /**
@@ -194,11 +252,14 @@ const RI_A = 0x1f1e6;
  * it, is known in every terminal: what screen.js draws under the stream and climbs back over. Composed first
  * (NFC: NFD Hangul and accented letters become one character); a tab becomes a space; a flag's letters stand
  * for it (🇰🇷 → KR); marks, joiners, selectors and skin tones are left out (⚠️ → ⚠, 👨‍👩‍👧 → 👨👩👧); every other
- * character is shown by its code point, as safe() shows a control character. steady(steady(t)) === steady(t).
+ * character is shown by its code point, as safe() shows a control character — a zero-width space, a word joiner, a BOM
+ * and a tag character too, the last except in the three flags of the tag rule: their tags join U+1F3F4 into one
+ * cluster, which steady text leaves out, so each is drawn as U+1F3F4 alone (England's: 🏴 and its tags → 🏴).
+ * steady(steady(t)) === steady(t).
  */
 export function steady(text) {
   let out = '';
-  for (const ch of String(text ?? '').normalize('NFC')) {
+  for (const ch of String(text ?? '').normalize('NFC').replace(FLAG_SEQ, cp(FLAG))) {
     if (STEADY.test(ch)) { out += ch; continue; }
     const code = ch.codePointAt(0);
     if (code === 0x09) out += ' ';
@@ -216,9 +277,12 @@ function head(s, n) {
   return { text: s.slice(0, i), more: i < s.length };
 }
 
-/** Text with every control character taken out, not shown: for a window title, which shows no marks. */
+/**
+ * Text with every control character taken out, not shown: for a window title, which shows no marks. The three flags of
+ * the tag rule stay as they are.
+ */
 export function strip(text) {
-  return String(text ?? '').replace(CONTROL, '').replace(/\t/g, ' ');
+  return String(text ?? '').replace(CONTROL, (c, flag) => flag ?? '').replace(/\t/g, ' ');
 }
 
 const SGR = { bold: 1, dim: 2, red: 31, green: 32, yellow: 33, blue: 34, magenta: 35, cyan: 36 };

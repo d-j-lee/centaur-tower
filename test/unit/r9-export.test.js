@@ -2,7 +2,8 @@
 // a recognised secret — also where an id, a status or a model id holds one, whatever its length (X1);
 // where a subagent's id is taken from the text of its result (X2); and in what the model keeps without
 // cutting it through the mask: the hook's last event, the project and the transcript's path, the keys of
-// the agents map, and a token glued to a name by "_" (X3). The core takes its clock from its caller (X4).
+// the agents map, and a token glued to a name by "_" (X3). The core takes its clock from its caller (X4), and the
+// autopilot's core takes nothing from the platform or from outside src/core (rule 3).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -428,7 +429,47 @@ test('X4: the core reads no clock of its own: status and attention take `now` fr
   assert.throws(() => attentionScore([]), TypeError);
   assert.equal(inferStatus(s, { now: s.lastTs + 1000 }).state, 'your_turn');
   assert.equal(attentionScore([{ code: 'review', level: 1, since: 0 }], 60_000), 1001);
-  for (const file of fs.readdirSync(CORE).filter((f) => f.endsWith('.js'))) {
-    assert.doesNotMatch(fs.readFileSync(path.join(CORE, file), 'utf8'), /Date\.now\s*\(|new Date\s*\(\s*\)|performance\.now/, `${file} reads the clock`);
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : e.name.endsWith('.js') ? [path.join(dir, e.name)] : []));
+  const files = walk(CORE);
+  assert.ok(files.some((f) => f.endsWith(path.join('pilot', 'release.js'))), 'the walk reaches src/core/pilot/');
+  for (const file of files) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Date\.now\s*\(|new Date\s*\(\s*\)|performance\.now/, `${path.relative(CORE, file)} reads the clock`);
+});
+
+// What a core module of the autopilot loads that it may not, as sentences; none is what it may. It reads the raw source
+// text: every `from` or `import` not right after an ASCII letter or digit, `_`, `$` or `.`, then white space or none
+// (line breaks too), then a quote — either quote, `export … from` too — is a load of what the quotes hold, and only a
+// relative path inside src/core passes: a bare name ('crypto', 'fs') is the platform's or a package's, whatever
+// path.resolve would make of it. `import` then white space or none then `(` is refused outright, as a load at run time.
+// That is not how scripts/hook-closure.js reads a module (it blanks comments, strings and regular expressions first):
+// here a comment or a string that reads like a load counts as one, a false alarm, and a comment between the word and
+// the quote (`from /* … */ 'x'`) hides a load, a miss.
+function strayLoads(file, src) {
+  const name = path.relative(CORE, file);
+  const out = [];
+  for (const [, from] of src.matchAll(/(?<![\w$.])(?:from|import)\s*['"]([^'"]+)['"]/g)) {
+    if (!/^\.{1,2}\//.test(from)) out.push(`${name} loads ${from}, which is no relative path`);
+    else if (!path.resolve(path.dirname(file), from).startsWith(CORE + path.sep)) out.push(`${name} imports ${from} from outside src/core`);
   }
+  if (/(?<![\w$.])import\s*\(/.test(src)) out.push(`${name} imports at run time`);
+  return out;
+}
+
+test('the autopilot\'s core: its modules load nothing but a relative path inside src/core — no node: module, no bare name, no load at run time (rule 3)', () => {
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : e.name.endsWith('.js') ? [path.join(dir, e.name)] : []));
+  const files = [...walk(path.join(CORE, 'pilot')), path.join(CORE, 'partition.js')];
+  assert.ok(files.some((f) => f.endsWith(path.join('pilot', 'record.js'))), 'the walk reaches src/core/pilot/record.js');
+  for (const file of files) assert.deepEqual(strayLoads(file, fs.readFileSync(file, 'utf8')), []);
+});
+
+test('the autopilot\'s core: the check refuses every way a module loads another that it may not, and passes a relative path inside src/core', () => {
+  const file = path.join(CORE, 'pilot', 'example.js');
+  for (const src of [
+    "import { createHash } from 'crypto';",
+    'import fs from "node:fs";',
+    "import 'node:fs';",
+    "export { State } from '../../store/state.js';",
+    "import {\n  createTower,\n} from '../../server/http.js'",
+    "const { sha256 } = await import('../redact.js');",
+  ]) assert.notDeepEqual(strayLoads(file, src), [], src);
+  assert.deepEqual(strayLoads(file, "import { sha256 } from '../redact.js';\nimport { KINDS } from \"./gauge.js\";"), []);
 });

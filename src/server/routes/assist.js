@@ -13,6 +13,7 @@ import { assistOnce, maskedSession, maskedFleet, previewOf, changedSince } from 
 import { AssistLog, FLEET, sessionScope } from '../../store/assistlog.js';
 import { citationsOf, staleTurns, ASK_MAX } from '../../core/digest.js';
 import { redact, redactDeep } from '../../core/redact.js';
+import { HUMANS } from '../auth.js';
 
 /** A preview is good for this long, and only so many are kept. */
 const PREVIEW_MS = 10 * 60_000;
@@ -171,7 +172,7 @@ export function routes() {
 
   return [
     {
-      name: 'assist.preview', method: 'GET', path: '/api/sessions/:id/assist/preview', scope: 'spend', actors: ['page', 'console', 'terminal'], remote: 'assist.remote',
+      name: 'assist.preview', method: 'GET', path: '/api/sessions/:id/assist/preview', scope: 'spend', actors: HUMANS, remote: 'assist.remote',
       run: async (ctx, req) => {
         // Taken before the policy is read: a write after it makes this preview stale, whatever it changed.
         const stamp = ctx.state.configStamp();
@@ -187,17 +188,17 @@ export function routes() {
           const detail = await maskedSession({ ...sourceOf(ctx), id });
           if (!detail) throw new ctx.HttpError(404, 'unknown session', { code: 'unknown_session' });
           // The human's memos go along only when asked for, masked as the rest is.
-          const memos = withMemos && typeof ctx.desk.memos === 'function' ? redactDeep(ctx.desk.memos(id) ?? []) : [];
+          const memos = withMemos && typeof ctx.desk.memos === 'function' ? redactDeep(ctx.desk.memos(id) ?? [], { emails: true }) : [];
           return { scope: sessionScope(id), sessionId: id, p: previewOf({ detail, kind, ask, lang, now: ctx.now(), policy, memos }) };
         });
       },
     },
     {
-      name: 'assist.run', method: 'POST', path: '/api/sessions/:id/assist', scope: 'spend', actors: ['page', 'console', 'terminal'], remote: 'assist.remote',
+      name: 'assist.run', method: 'POST', path: '/api/sessions/:id/assist', scope: 'spend', actors: HUMANS, remote: 'assist.remote',
       run: async (ctx, req) => start(ctx, sessionScope(keptFor(ctx, req))),
     },
     {
-      name: 'assist.list', method: 'GET', path: '/api/sessions/:id/assist', scope: 'read-sensitive', actors: ['page', 'console', 'terminal'], remote: 'assist.remote',
+      name: 'assist.list', method: 'GET', path: '/api/sessions/:id/assist', scope: 'read-sensitive', actors: HUMANS, remote: 'assist.remote',
       run: async (ctx, req) => {
         const id = ctx.requireSession(req.params.id);
         const turnNow = (await ctx.index.detail(id))?.story?.turns?.at(-1)?.n ?? null;
@@ -205,7 +206,7 @@ export function routes() {
       },
     },
     {
-      name: 'assist.fleetPreview', method: 'GET', path: '/api/assist/fleet/preview', scope: 'spend', actors: ['page', 'console', 'terminal'], remote: 'assist.remote',
+      name: 'assist.fleetPreview', method: 'GET', path: '/api/assist/fleet/preview', scope: 'spend', actors: HUMANS, remote: 'assist.remote',
       run: async (ctx, req) => {
         const stamp = ctx.state.configStamp();
         const policy = requireOn(ctx);
@@ -219,11 +220,11 @@ export function routes() {
       },
     },
     {
-      name: 'assist.fleetRun', method: 'POST', path: '/api/assist/fleet', scope: 'spend', actors: ['page', 'console', 'terminal'], remote: 'assist.remote',
+      name: 'assist.fleetRun', method: 'POST', path: '/api/assist/fleet', scope: 'spend', actors: HUMANS, remote: 'assist.remote',
       run: async (ctx) => start(ctx, FLEET),
     },
     {
-      name: 'assist.fleetList', method: 'GET', path: '/api/assist/fleet', scope: 'read-sensitive', actors: ['page', 'console', 'terminal'], remote: 'assist.remote',
+      name: 'assist.fleetList', method: 'GET', path: '/api/assist/fleet', scope: 'read-sensitive', actors: HUMANS, remote: 'assist.remote',
       run: async (ctx) => ({ body: new AssistLog(ctx.state.home).list(FLEET).map((r) => shown(r, null)) }),
     },
   ];

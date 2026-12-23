@@ -27,9 +27,9 @@ export const LIMITS = {
 };
 /**
  * Where a pool draft's words came from; assigning it keeps that true (the assisting session's draft stays the
- * assisting session's).
+ * assisting session's). The autopilot's draft (`pilot`) is the least human of them (D111).
  */
-export const ORIGINS = ['typed', 'pool', 'memo', 'assistant'];
+export const ORIGINS = ['typed', 'pool', 'memo', 'assistant', 'pilot'];
 
 const newId = (now) => `${now.toString(36)}-${crypto.randomBytes(5).toString('hex')}`;
 const num = (v, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);

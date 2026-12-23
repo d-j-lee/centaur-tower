@@ -296,6 +296,26 @@ p.form-error { margin-top: 6px; }
 .tl-ranges { margin-left: auto; display: flex; gap: 4px; }
 .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--pencil); margin-top: 8px; }
 .legend i { display: inline-block; vertical-align: middle; margin-right: 5px; }
+/* the timeline's [활동 | 결정] and its decisions (timeline.js), drawn only while pilot.enabled is on: the band of counts
+   with N in pencil, named by its window, the controls on one line that wraps, and a line for each decision — when, who,
+   the session, what, what the person wrote — over its situation, impact and what was seen. A line with no session keeps
+   the session's cell, empty and taking no room. The views sit beside the title; where the head has no room for them and
+   the ranges, it wraps, the ranges on a line of their own, rather than squeeze the title into a column of syllables. */
+.section-head.has-views { flex-wrap: wrap; row-gap: 6px; }
+.tl-views { display: flex; gap: 4px; }
+.dec-band { margin: 0 0 8px; font-size: 13px; color: var(--pencil); overflow-wrap: anywhere; }
+.dec-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 0 0 10px; font-size: 13px; }
+.dec-tools select { margin-left: 4px; max-width: 16rem; }
+.dec-lines { list-style: none; margin: 0 0 10px; padding: 0; background: var(--paper); border: 1px solid var(--rule); }
+.dec-line { padding: 8px 14px; }
+.dec-line + .dec-line { border-top: 1px solid var(--rule); }
+.dec-line > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+/* someone's words — a session's name, what the person wrote — wrap anywhere rather than run past the line */
+.dec-session, .dec-scope, .dec-text { min-width: 0; overflow-wrap: anywhere; }
+/* where words the person sent but did not type came from: a small tag before the quote */
+.dec-origin { font-size: 11px; line-height: 1.2; padding: 1px 4px; border: 1px solid var(--rule); border-radius: 2px; color: var(--pencil); white-space: nowrap; }
+.dec-session:empty { display: none; }
+.dec-meta { display: flex; flex-wrap: wrap; gap: 2px 16px; margin-top: 2px; font-size: 12px; color: var(--pencil); overflow-wrap: anywhere; }
 
 /* ── deck ──────────────────────────────────────────────────────────────── */
 .deck-back { display: none; margin-bottom: 10px; }
@@ -321,6 +341,14 @@ p.form-error { margin-top: 6px; }
 .north-hold { margin-top: 8px; padding: 8px 10px; background: var(--hold-wash); color: var(--hold-ink); border-left: 3px solid var(--hold); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
 .north-hold > span { flex: 1; min-width: 22ch; }
 .north-hold .btn:not(.is-primary) { color: var(--ink); }
+/* The project's direction the session inherits (web/js/deck.js NorthStar), on the label's row like the note: one line,
+   cut with an ellipsis. It takes only the room the row has to spare — from nothing (its basis 0) up to its whole words —,
+   so nothing else on the row gives way or wraps for it while the row has its 24 px target (.deck-pane button.linkish) and
+   a gap to spare, and folded the north star is as tall as without it. Not where the row has none: in a window so narrow
+   that a long north star's [더 보기] stands on the row too (Korean at 360 px), the row takes a second line and the north
+   star is 18 px taller (D80's cost). Open, its text under the north star's. */
+.north-inherit { flex: 1 1 0%; max-width: max-content; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.north-inherit-text { margin-top: 6px; padding: 4px 10px; border-left: 3px solid var(--rule); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 78ch; }
 .resume-row { margin-top: 12px; }
 .resume-box { display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
 .resume-box .cmd { flex: 1; min-width: min(100%, 32ch); }
@@ -838,11 +866,103 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .view-choice { display: flex; align-items: center; gap: 6px; margin-top: 4px; cursor: pointer; }
 .view-row .muted { margin-top: 4px; font-size: 12px; }
 
+/* the autopilot's chip right after the brand, its popover and the account sheet (pilot.js), drawn only while pilot.enabled
+   is on: pencil like the brand's second word, as high as the brand, on one line, 6 px from the brand and 10 px from what
+   follows. It borrows no state's colour (D78): the attention style only while the tower lowered an account nobody asked
+   it to. A change is boxed for ten seconds, with no movement. The popover stands where the view's does, under its
+   button, and keeps inside the window. */
+.ap { position: relative; margin-left: calc(6px - var(--top-gap)); margin-right: calc(10px - var(--top-gap)); }
+/* While the chip is there it takes the room of the brand's second word, at every width: "Tower" is read out and not
+   drawn. It frees about 51 px, more than the chip costs (about 36; 44 at 560 px and below) — the chip's level word is
+   drawn only where the head has room to spare for it (pilot.js CHIP_WORD_PX) —, and the word and the chip are set in the
+   page's own face (B612: its Latin letters and digits), so the head grows no row and the account's band loses no group
+   for the chip, whatever face the system draws Hangul in (D80). With the policy off the brand is as ever. */
+.top.has-ap .brand span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.ap-chip { border: 1px solid transparent; background: none; padding: 1px 4px; border-radius: 3px; cursor: pointer; color: var(--pencil); font-size: 13px; line-height: 20px; white-space: nowrap; transition: none; }
+.ap-chip:hover, .ap-chip[aria-expanded="true"] { color: var(--ink); }
+.ap-chip.is-yellow { color: var(--hold-ink); }
+.ap-boxed { border-color: currentColor; }
+/* Forced colours paint the transparent border in the text's colour, and the box would always be there: the ground's
+   colour until a change boxes it. */
+@media (forced-colors: active) {
+  .ap-chip { border-color: Canvas; }
+  .ap-boxed { border-color: CanvasText; }
+}
+.ap-menu { position: absolute; left: 0; top: calc(100% + 6px); z-index: 20; width: max-content; min-width: 18rem; max-width: min(26rem, calc(100vw - 24px)); padding: 12px 14px;
+  background: var(--paper); border: 1px solid var(--rule); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14); font-size: 13px; white-space: normal; }
+.ap-menu h2 { font-size: 14px; font-weight: 700; }
+.ap-menu h3 { margin-top: 10px; font-size: 13px; font-weight: 700; }
+.ap-menu .muted { font-size: 12px; }
+.ap-levels { display: flex; flex-wrap: wrap; gap: 4px 12px; list-style: none; margin: 8px 0 4px; padding: 0; }
+.ap-level { color: var(--pencil); white-space: nowrap; }
+.ap-level.is-now { color: var(--ink); font-weight: 700; }
+.ap-part { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--rule); }
+.ap-part-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.ap-part-head b { overflow-wrap: anywhere; }
+.ap-part p { margin-top: 2px; }
+.ap-part-act, .ap-menu-act, .ap-sheet-act { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.ap-menu-act { margin-top: 10px; }
+.ap-sheet { width: min(480px, 100%); }
+/* Its head names the account's config folder, a path that may have no place to break (/Users/first.last/.claude): cut
+   anywhere, so the sheet stays in a 320 px window and [닫기] beside it in reach. */
+.ap-sheet .modal-head h2 { min-width: 0; overflow-wrap: anywhere; }
+.ap-sheet-field { margin: 10px 0 0; padding: 0; border: 0; min-width: 0; }
+.ap-sheet-field legend { padding: 0; font-weight: 700; }
+.ap-sheet-name label { display: flex; align-items: baseline; gap: 8px; font-weight: 700; }
+/* The field takes the row the label leaves (from no width of its own up), so its own width never makes the sheet wider
+   than a narrow window. */
+.ap-sheet-name input { flex: 1 1 auto; width: 0; min-width: 0; padding: 4px 8px; border: 1px solid var(--rail); background: var(--paper); border-radius: 3px; font-weight: 400; }
+.ap-sheet-choice { display: flex; align-items: center; gap: 6px; margin-top: 8px; cursor: pointer; }
+.ap-sheet-kind .muted { margin: 2px 0 0 22px; font-size: 12px; }
+.ap-sheet-diff { display: inline-block; margin-top: 4px; font-size: 12px; font-weight: 700; }
+/* The name's count, as the tower counts it, under the field: past the limit it is said in the alarm's ink, bold, and
+   the button is off. */
+.ap-sheet-count { display: inline-block; margin: 4px 10px 0 0; }
+.ap-sheet-count.is-over { color: var(--alarm-ink); font-weight: 700; }
+.ap-sheet-act { margin-top: 14px; }
+
+/* the direction card, where the fleet briefing card stands (web/js/pilot.js DirectionCard): one line folded, cut with an
+   ellipsis rather than wrapped (its title says all of it); open, each scope's direction whole, one editor above the
+   skeleton, and the skeleton's three columns side by side — one under another on the narrowest windows */
+.ap-dir { margin-top: 24px; padding: 12px 14px; }
+.ap-dir-line { display: block; width: 100%; min-height: 24px; padding: 2px 0; border: 0; background: none; text-align: left; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.ap-dir-line:hover { text-decoration: underline; text-underline-offset: 3px; }
+/* the directions' last read failed: one quiet line (web/js/pilot.js DirectionCard lost) */
+.ap-dir-lost { margin: 2px 0 0; font-size: 12px; }
+.ap-dir-body { margin-top: 8px; display: grid; gap: 12px; }
+.ap-dir-body h2 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
+.ap-dir-scope { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: baseline; padding-top: 8px; border-top: 1px solid var(--rule); }
+.ap-dir-scope > b, .ap-dir-meta { font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+.ap-dir-act { font-size: 12px; }
+.ap-dir-hold, .ap-dir-text, .ap-dir-edit { grid-column: 1 / -1; }
+.ap-dir-hold { padding: 6px 10px; background: var(--hold-wash); color: var(--hold-ink); border-left: 3px solid var(--hold); font-size: 13px; display: flex; gap: 6px 10px; flex-wrap: wrap; align-items: center; }
+.ap-dir-hold > span { flex: 1; min-width: 22ch; }
+.ap-dir-confirm-err { grid-column: 1 / -1; }
+.ap-dir-confirm { white-space: nowrap; }
+.ap-dir-text { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 78ch; }
+.ap-dir-edit textarea { width: 100%; min-height: 64px; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--rail); background: var(--paper); border-radius: 3px; resize: vertical; line-height: 1.5; }
+.ap-dir-fresh { margin-top: 6px; font-size: 12px; overflow-wrap: anywhere; }
+.ap-dir-tokens { font-size: 12px; }
+.ap-dir-save { min-width: 6ch; }
+.ap-plan { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 14px; padding-top: 8px; border-top: 1px solid var(--rule); }
+.ap-plan > p { grid-column: 1 / -1; font-size: 12px; }
+.ap-plan-col h3 { font-size: 13px; font-weight: 700; }
+.ap-plan-col ul { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 2px; }
+/* a grid item is as wide as its content at least: a long session name would widen its column past the card, not ellipsize */
+.ap-plan-col li { min-width: 0; }
+.ap-plan-col a { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+
 /* banners the door raises */
 .banner.is-alarm, .banner.is-claim { background: var(--alarm-wash); color: var(--ink); border-left: 6px solid var(--alarm); padding-left: 16px; display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: baseline; }
 /* hooks skipped the tower for a while (health.hooks.unanswered): said, not an alarm — the hooks asked in the terminal meanwhile */
 .banner.is-skipped { display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: baseline; }
 .banner .linkish { font-size: 12px; }
+/* the tower restarted (web/js/pilot.js RestartBanner): its head, a line for each account's directions shown only, then
+   [보고 고치기] and [닫기] */
+.banner.ap-restart { display: flex; gap: 2px 12px; flex-wrap: wrap; align-items: baseline; }
+.ap-restart-line { flex: 1 0 100%; overflow-wrap: anywhere; }
+.ap-restart-line + .ap-restart-line { padding-left: 2ch; }
+.ap-restart-review { white-space: nowrap; }
 
 /* the band: a clock on every request, one 64 px row for a single one-line command, a row each beyond five */
 .approval-clock { display: inline-block; min-width: 7.5ch; margin-left: 10px; font-size: 12px; font-weight: 400; color: var(--hold-ink); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
@@ -944,6 +1064,11 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
   /* the legend says only the marks a strip here shows: no ✎ (the key sheet says where it is) */
   .rack-legend .legend-directive { display: none; }
   .top { padding: 8px 12px; --top-gap: 10px; }
+  /* the autopilot's popover from the head's edges, under the head: from the chip it would run out of the window */
+  .top.has-ap { position: relative; }
+  .ap { position: static; }
+  .ap-menu { left: 12px; right: 12px; width: auto; min-width: 0; max-width: none; }
+  .ap-plan { grid-template-columns: minmax(0, 1fr); }
   .rack-pane { padding-left: 20px; }
   .brief h1 { font-size: 22px; }
   .lanes { grid-template-columns: 84px minmax(0, 1fr); }

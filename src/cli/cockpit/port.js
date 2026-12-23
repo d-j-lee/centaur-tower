@@ -109,7 +109,18 @@ function actsOver(send) {
     ticket: (kind, { label, next, launcher = false } = {}) => send('POST', '/api/tickets', { kind, ...(label ? { label } : {}), ...(next ? { next } : {}), ...(launcher ? { launcher: true } : {}) }),
     // The run a preview showed, by its sha: what the preview says is what runs (routes/assist.js). Answers { runId }.
     assist: (sid, sha) => send('POST', `${session(sid)}/assist`, { sha }),
+    // A direction for an account or a project in it (the north star editor's Tab, D34): { partition, scope, project?, text,
+    // rev }, rev the revision the editor was made from (0 where there was none). Answers the direction as saved.
+    direction: (body) => send('PUT', '/api/autopilot/direction', body),
   };
+}
+
+/**
+ * The directions over the door: every account's, with its projects and the sessions in each (GET
+ * /api/autopilot/directions); null while the autopilot is off (403 pilot_off) or the tower has none of its routes.
+ */
+function directionsOver(d) {
+  return { directions: () => d.read('/api/autopilot/directions', { missing: [403, 404] }) };
 }
 
 /**
@@ -287,6 +298,7 @@ export function hostPort({ tower, label = 'console', stream = false }) {
     raw: (id, range) => tower.index.raw(id, range),
     async memos(scope) { return tower.desk.memos(scope); },
     ...assistOver(d),
+    ...directionsOver(d),
     health: () => d.health(),
     probe: () => d.probe(),
     on: ev.on,
@@ -329,6 +341,7 @@ export function attachPort({ base, credential, token, kind = 'terminal', label =
     raw: (id, { from = 0, to = from, full = false, agentId = null } = {}) => d.read(`${session(id)}/raw?from=${from}&to=${to}${full ? '&full=1' : ''}${agentId ? `&agent=${enc(agentId)}` : ''}`),
     async memos(scope) { return (await d.read(memoBase(scope))) ?? []; },
     ...assistOver(d),
+    ...directionsOver(d),
     health: () => d.health(),
     probe: () => d.probe(),
     on: ev.on,
@@ -353,7 +366,7 @@ export function readOnlyPort({ index, desk, state, home, now = Date.now, isAlive
   const can = Object.freeze({ act: false, why, brief: false, tickets: false });
   const refuse = () => Promise.reject(new PortError(403, why, 'a read-only cockpit acts on nothing', { why }));
   const act = Object.fromEntries(['decide', 'directive', 'editDirective', 'cancelDirective', 'release', 'copied', 'memo', 'editMemo', 'dropMemo',
-    'pin', 'confirmPin', 'seen', 'stop', 'unstop', 'presence', 'ackPolicy', 'ticket', 'assist'].map((name) => [name, refuse]));
+    'pin', 'confirmPin', 'seen', 'stop', 'unstop', 'presence', 'ackPolicy', 'ticket', 'assist', 'direction'].map((name) => [name, refuse]));
   let ticks = 0;
   const glanceNow = () => readGlance(home, { now: now(), ...(isAlive ? { isAlive } : {}) });
   /**
@@ -406,6 +419,8 @@ export function readOnlyPort({ index, desk, state, home, now = Date.now, isAlive
     // No credential, no assisting session: a preview is a spend the door decides.
     assistPreview: refuse,
     async assistList() { return []; },
+    // The directions are the tower's desk's alone (D112): a reader has none.
+    async directions() { return null; },
     async probe() { return false; },
     async health() {
       const config = state.config();

@@ -23,7 +23,7 @@ import { contextLevel } from '../core/metrics.js';
 import { fleetOf, faceOf } from '../core/fleet.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { glanceLine, fleetLine, fleetPlan, signalLabel, contextLabel, accountWords, metaWords, rateStyle, ago, waitingWord, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
-import { paint, cells, safe, fit } from './term.js';
+import { paint, cells, safe, safeCell, fit } from './term.js';
 import { fitGroups, groupsOf } from './groups.js';
 import { termFaces } from './termface.js';
 
@@ -77,14 +77,18 @@ function readInput(stream, { maxBytes = MAX_INPUT, waitMs = INPUT_WAIT_MS } = {}
   });
 }
 
-/** A glance entry with every text in it made safe for a terminal, so that what is measured is what is drawn. */
+/**
+ * A glance entry with every text in it made safe for a terminal, so that what is measured is what is drawn: each
+ * control character, a hidden one too, one mark of one cell (term.js safeCell), never its code point — the line has a
+ * width of its own to share.
+ */
 function safeEntry(e) {
-  const text = (v) => (typeof v === 'string' ? safe(v) : v);
+  const text = (v) => (typeof v === 'string' ? safeCell(v) : v);
   return {
     ...e,
-    label: safe(e.label ?? ''), title: text(e.title), intent: text(e.intent), mode: text(e.mode),
-    tool: e.tool && typeof e.tool === 'object' ? { ...e.tool, name: safe(e.tool.name ?? '') } : null,
-    approvals: Array.isArray(e.approvals) ? e.approvals.map((a) => ({ ...a, rule: safe(a?.rule ?? '') })) : [],
+    label: safeCell(e.label ?? ''), title: text(e.title), intent: text(e.intent), mode: text(e.mode),
+    tool: e.tool && typeof e.tool === 'object' ? { ...e.tool, name: safeCell(e.tool.name ?? '') } : null,
+    approvals: Array.isArray(e.approvals) ? e.approvals.map((a) => ({ ...a, rule: safeCell(a?.rule ?? '') })) : [],
   };
 }
 
@@ -146,18 +150,21 @@ function fitParts(parts, room) {
 /**
  * The facts Claude Code gave about this session, each a part that may go: context, cost, 5-hour limit, pull request,
  * worktree — the last two in the words every surface says a session's facts with (words.js metaWords, D46), a group a
- * part. `rate`: false when a second row shows the limits.
+ * part, every text in them a hidden character a mark of one cell (safeCell). `rate`: false when a second row shows the
+ * limits.
  */
-function factParts(record, { rate: withRate = true, now = null } = {}) {
+export function factParts(record, { rate: withRate = true, now = null } = {}) {
   if (!record) return [];
   const parts = [];
   if (finite(record.context.usedPct)) parts.push({ pieces: contextLabel(Math.round(record.context.usedPct)) });
   if (finite(record.cost.usd) && record.cost.usd > 0) parts.push({ pieces: [['dim', t('wd.cost', { usd: record.cost.usd.toFixed(2) })]] });
   const rate = withRate ? rateParts(record.rate, now) : [];
   if (rate.length) parts.push(...rate);
-  // The worktree's texts made safe for a terminal here, so that what is measured is what is drawn.
-  const tree = record.worktree ? { name: safe(record.worktree.name ?? ''), branch: safe(record.worktree.branch ?? '') } : null;
-  for (const pieces of groupsOf(metaWords({ pr: record.pr, worktree: tree }))) parts.push({ pieces });
+  // The worktree's texts made safe for a terminal here, so that what is measured is what is drawn; and so is a pull
+  // request's state, said as written where it has no words of its own (the intake keeps only states that have).
+  const tree = record.worktree ? { name: safeCell(record.worktree.name ?? ''), branch: safeCell(record.worktree.branch ?? '') } : null;
+  const pr = record.pr && typeof record.pr.state === 'string' ? { ...record.pr, state: safeCell(record.pr.state) } : record.pr;
+  for (const pieces of groupsOf(metaWords({ pr, worktree: tree }))) parts.push({ pieces });
   return parts;
 }
 
@@ -311,7 +318,7 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
   const file = glance?.file ?? null;
   const sessions = Array.isArray(file?.sessions) ? file.sessions : [];
   const id = info?.sessionId ?? null;
-  const label = safe(info?.name || (info?.cwd ? path.basename(info.cwd.replace(/[\\/]+$/, '')) : '') || 'Claude Code');
+  const label = safeCell(info?.name || (info?.cwd ? path.basename(info.cwd.replace(/[\\/]+$/, '')) : '') || 'Claude Code');
   const stale = glance?.stale ? [['dim', ` · ${t('sl.stale', { age: ago(glance.age) })}`]] : [];
   const own = id ? sessions.find((e) => e?.id === id) : null;
   // The face and its space come off the room first; with fewer than FACE_ROOM cells left, the face goes whole (D70).
@@ -512,7 +519,7 @@ export function refuseStatusline(why, io = {}) {
   const env = io.env ?? process.env;
   const out = io.out ?? process.stdout;
   try { setLang(env.CENTAUR_LANG ?? 'ko'); } catch { /* the default language */ }
-  out.write(`${paint([['yellow', t('sl.badOption', { why: safe(String(why ?? '')) })]], { color: !env.NO_COLOR, cols: roomOf(env) })}\n`);
+  out.write(`${paint([['yellow', t('sl.badOption', { why: safeCell(String(why ?? '')) })]], { color: !env.NO_COLOR, cols: roomOf(env) })}\n`);
   return 0;
 }
 
@@ -531,7 +538,7 @@ export async function runStatusline(opts = {}, io = {}) {
   const platform = io.platform ?? process.platform;
   const color = !env.NO_COLOR;
   const cols = roomOf(env);
-  const failed = (err) => paint([['dim', t('sl.failed', { why: safe(String(err?.message ?? err)).slice(0, 80) })]], { color, cols });
+  const failed = (err) => paint([['dim', t('sl.failed', { why: safeCell(String(err?.message ?? err)).slice(0, 80) })]], { color, cols });
   try { setLang(env.CENTAUR_LANG ?? 'ko'); } catch { /* the default language */ }
   if (opts.setup) {
     // --setup's half (statussetup.js) loads the shell parser and the settings reader: only here, never for the line.

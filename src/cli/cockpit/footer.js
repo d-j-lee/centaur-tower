@@ -351,7 +351,8 @@ export function lineOf(m, { cols, now }) {
 /** Row D: the keys that do the most, for the mode the cockpit is in, by whole items (hints.js FOOTER_HINTS says what gives way). */
 function hintRow(m, max) {
   const why = m.can?.why;
-  const key = m.line?.kind === 'editor' ? 'ck.hints.edit' : m.can?.act ? 'ck.hints'
+  // In an editor whose Tab moves the scope (a direction's, and the north star's while the autopilot is on) Tab says so.
+  const key = m.line?.kind === 'editor' ? (m.scopeKeys ? 'ck.hints.edit.scope' : 'ck.hints.edit') : m.can?.act ? 'ck.hints'
     : why === 'read_only' ? 'ck.hints.readOnly' : why === 'unattached' ? 'ck.hints.unattached' : 'ck.hints.revoked';
   return clip([['dim', fitHints(t(key), max, FOOTER_HINTS)]], max);
 }
@@ -360,9 +361,10 @@ function hintRow(m, max) {
  * The footer's rows, top to bottom.
  * @param {{fleet:object, focus:string|null, approvals:object[], live:object|null, queued:number, watchers:object[], you:object|null,
  *   gate?:{enabled?:boolean, whenUnwatched?:string}|null, can:{act:boolean, why:string|null}, line:null|{kind:string},
- *   deliver:Array|null, stop?:'armed'|'applied'|null, stopNote?:'unreached'|'agent'|null}} m gate: the gate policy in force (the
+ *   deliver:Array|null, stop?:'armed'|'applied'|null, stopNote?:'unreached'|'agent'|null, scopeKeys?:boolean}} m gate: the gate policy in force (the
  *   tower's health), for what row B says while nobody watches · stop: the stop the tower's row says stands for the focused
  *   session · stopNote: what only the index knows of it, from the same row (not reaching the session, taken by a subagent only)
+ *   · scopeKeys: the open editor's Tab moves the direction's scope, and row D says so
  * @param {{cols:number, rows:number, now:number}} size
  * @returns {Array<Array<[string,string]>>}
  */

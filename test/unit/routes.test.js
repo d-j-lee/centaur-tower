@@ -201,6 +201,31 @@ test('every authority route is registered with its actors, and the module list m
   });
 });
 
+test('presence, policy ack and the north star are routes for people, with their scope and remote (D111)', async () => {
+  const names = ['presence.beat', 'policy.ack', 'northstar.pin', 'northstar.confirm'];
+  const table = Object.fromEntries((await loadRoutes(ROUTES_DIR)).filter((r) => names.includes(r.name)).map((r) => [`${r.method} ${r.path}`, [r.name, r.scope, [...r.actors].sort().join(','), r.remote]]));
+  assert.deepEqual(table, {
+    'POST /api/presence': ['presence.beat', 'act', 'console,page,terminal', true],
+    'POST /api/policy/ack': ['policy.ack', 'act', 'console,page,terminal', true],
+    'PUT /api/sessions/:id/northstar': ['northstar.pin', 'act', 'console,page,terminal', true],
+    'POST /api/sessions/:id/northstar/confirm': ['northstar.confirm', 'act', 'console,page,terminal', true],
+  });
+});
+
+test('the autopilot\'s human routes: their scope, the people who may call them, and whether beyond loopback (D112)', async () => {
+  const table = Object.fromEntries((await loadRoutes(ROUTES_DIR)).filter((r) => r.name.startsWith('autopilot.')).map((r) => [`${r.method} ${r.path}`, [r.name, r.scope, [...r.actors].sort().join(','), r.remote]]));
+  assert.deepEqual(table, {
+    'POST /api/autopilot/off': ['autopilot.off', 'act', 'console,page,terminal', true],
+    'PUT /api/autopilot/gauge': ['autopilot.gauge', 'admin', 'console,page,terminal', false],
+    'PUT /api/autopilot/partitions/:pid': ['autopilot.declare', 'admin', 'console,page,terminal', false],
+    'POST /api/autopilot/partitions/:pid/confirm': ['autopilot.confirm', 'admin', 'console,page,terminal', false],
+    'GET /api/autopilot/journal': ['autopilot.journal', 'read-sensitive', 'console,page,terminal', true],
+    'GET /api/autopilot/directions': ['autopilot.directions', 'read-sensitive', 'console,page,terminal', true],
+    'PUT /api/autopilot/direction': ['autopilot.direction.set', 'act', 'console,page,terminal', true],
+    'POST /api/autopilot/direction/confirm': ['autopilot.direction.confirm', 'act', 'console,page,terminal', true],
+  });
+});
+
 test('every code a refusal of the tower carries is worded in Korean and in English (CLAUDE.md rule 10)', async () => {
   const { langKeys } = await import('../../web/js/i18n.js');
   const { ko, en } = langKeys();
@@ -272,9 +297,11 @@ const UNCODED_ROUTE_REFUSALS = [
   ['authority.js', "400, 'launcher must be true or false'", 'only the cockpit sends `launcher`, and only as true'],
   ['authority.js', "400, 'only a page link goes to a browser launcher'", 'only the cockpit sends `launcher`, and only with a page link'],
   ['desk.js', '400, err.message', "the desk's refusals in UNCODED, each with its reason in UNCODED_DESK_REFUSALS"],
-  ['desk.js', "400, 'directive text is empty'", 'the page and the cockpit send a text only when it has more than spaces: their send controls are off otherwise'],
-  ['desk.js', "400, `origin must be one of ${ORIGINS.join(', ')}`", 'the page sends only an origin it knows (typed, pool, memo, assistant: web/js/notes.js HUMAN), and the cockpit\'s client passes one only when a caller gives it, and none does (a new directive or an edit of one)'],
-  ['desk.js', "400, `origin must be one of ${ORIGINS.join(', ')}`", 'no surface chooses an origin: the page\'s and the cockpit\'s clients pass one only when a caller gives it, and none does (a draft for the pool)'],
+  ['validate.js', "400, 'directive text is empty'", 'the page and the cockpit send a text only when it has more than spaces: their send controls are off otherwise'],
+  ['validate.js', "400, `origin must be one of ${PERSON_ORIGINS.join(', ')}`", 'the page sends only an origin it knows (web/js/notes.js HUMAN) — pilot only with the words of a pilot item or draft, of which none is made while the pilot has no route of its own (a person who says pilot is refused here, and only a pilot draft becomes a pilot item); the cockpit\'s client passes one only when a caller gives it, and none does (a new directive, an edit of one, a draft for the pool)'],
+  ['validate.js', "400, 'north star text is empty'", 'the page\'s Save is off for a blank text (deck.js), and the cockpit\'s editor sends none (the \'empty\' hint, src/core/keymap.js)'],
+  ['validate.js', "400, 'direction text is empty'", 'the page and the cockpit send no blank direction: their save is off while the text is blank (web/js/pilot.js DirectionCard, src/cli/cockpit/app.js sendEditor)'],
+  ['validate.js', "400, 'shown is true, or left out'", 'the page and the cockpit send shown only as true, from an editor opened empty on a revision only shown (web/js/pilot.js DirectionEditor, src/cli/cockpit/app.js sendEditor), and leave it out otherwise'],
   ['desk.js', "400, 'decision must be allow or deny'", 'the page\'s buttons and the cockpit\'s keys send allow or deny, nothing else'],
   ['desk.js', "400, 'invalid session id'", 'only the hook calls /hook/context'],
   ['desk.js', "400, 'invalid session id'", 'only the hook calls /hook/approval'],
@@ -282,7 +309,7 @@ const UNCODED_ROUTE_REFUSALS = [
 // The desk's own refusals the desk routes pass on without a code (routes/desk.js UNCODED), and why none is met.
 const UNCODED_DESK_REFUSALS = {
   empty: 'as "directive text is empty": the page and the cockpit send no blank text (an item, a memo, a draft)',
-  bad_origin: 'as the origin refusals above: no surface sends an origin the desk does not know',
+  bad_origin: 'as the origin refusal above: no surface sends an origin the desk does not know',
   bad_scope: 'the memo routes pass "*" or a session id they have already checked (unsafe_id)',
   bad_decision: 'the route refuses any decision but allow or deny before the desk sees it',
 };
@@ -299,7 +326,6 @@ const UNCODED_TOWER_REFUSALS = [
   ['http.js', "404, 'not found'", 'a static file that is not there: the browser fetches the page\'s files, and nothing words what it gets'],
   ['http.js', "404, 'not found'", 'an /api path outside sessions/ that no route or handler answers: the clients ask only for paths this tower answers'],
   ['http.js', "404, 'not found'", 'a sessions/ path no handler answers: the clients ask only for paths this tower answers'],
-  ['http.js', "400, 'north star text is empty'", 'the page\'s Save is off for a blank text (deck.js), and the cockpit\'s editor sends none (the \'empty\' hint, src/core/keymap.js)'],
   ['http.js', "404, 'unknown approval'", 'only the hook asks /hook/approval/<id>'],
   ['http.js', "404, 'not found'", 'a /hook path no handler answers: only the hook calls /hook'],
   ['http.js', "403, 'hook endpoints are not available to browsers'", 'only the hook calls /hook, with its header and no Origin'],
@@ -311,14 +337,19 @@ const UNCODED_TOWER_REFUSALS = [
 ];
 
 test('every refusal a route makes carries a code the page words, but those listed with the reason no surface meets them (CLAUDE.md rule 10)', async () => {
+  // The route modules, and the checks they share with the pilot's routes (src/server/validate.js), whose refusals are theirs.
+  const sources = [
+    ...fs.readdirSync(ROUTES_DIR).filter((n) => n.endsWith('.js')).sort().map((name) => [name, path.join(ROUTES_DIR, name)]),
+    ['validate.js', path.join(ROUTES_DIR, '..', 'validate.js')],
+  ];
   const found = [];
-  for (const name of fs.readdirSync(ROUTES_DIR).filter((n) => n.endsWith('.js')).sort()) {
-    for (const args of httpErrorCalls(fs.readFileSync(path.join(ROUTES_DIR, name), 'utf8'))) if (!coded(args)) found.push(`${name} ${args}`);
+  for (const [name, file] of sources) {
+    for (const args of httpErrorCalls(fs.readFileSync(file, 'utf8'))) if (!coded(args)) found.push(`${name} ${args}`);
   }
   const listed = UNCODED_ROUTE_REFUSALS.map(([file, args]) => `${file} ${args}`);
   assert.deepEqual(found.sort(), listed.sort(), 'a refusal without a code that is not listed (give it a code and its words), or one listed that is gone');
   // The scan itself finds the coded ones too: it is reading the calls, not missing them.
-  const all = fs.readdirSync(ROUTES_DIR).filter((n) => n.endsWith('.js')).flatMap((n) => httpErrorCalls(fs.readFileSync(path.join(ROUTES_DIR, n), 'utf8')));
+  const all = sources.flatMap(([, file]) => httpErrorCalls(fs.readFileSync(file, 'utf8')));
   assert.ok(all.length >= 30 && all.some((a) => a.includes("code: 'assist_off'")), `${all.length} calls`);
   const { UNCODED } = await import('../../src/server/routes/desk.js');
   assert.ok(UNCODED instanceof Set, 'routes/desk.js exports the desk refusals it passes on without a code');
@@ -338,7 +369,7 @@ test('every refusal src/server/http.js makes itself carries a code the page word
   assert.deepEqual(found.sort(), listed.sort(), 'a refusal without a code that is not listed (give it a code and its words), or one listed that is gone');
   assert.ok(UNCODED_TOWER_REFUSALS.every(([, , why]) => why.length > 20), 'each with its reason');
   // The scan finds the coded ones too: it is reading the calls, not missing them.
-  assert.ok(calls.length >= 20 && calls.some((a) => a.includes("code: 'origin_refused'")) && calls.some((a) => a.includes("code: 'not_pinned'")), `${calls.length} calls`);
+  assert.ok(calls.length >= 20 && calls.some((a) => a.includes("code: 'origin_refused'")) && calls.some((a) => a.includes("code: 'unsafe_id'")), `${calls.length} calls`);
 });
 
 test('a session the tower shows under an id it does not use as a file name: an item, a memo, a draft or a north star for it is refused as unsafe_id, in the page\'s words', async (t) => {
@@ -353,7 +384,7 @@ test('a session the tower shows under an id it does not use as a file name: an i
   assert.deepEqual(await said(`/api/sessions/${sid}/memos`), [400, 'unsafe_id']);
   const draft = b.desk.poolAdd('초안');
   assert.deepEqual(await post(`/api/pool/${draft.id}/assign`, { sessionId: 'odd id', when: 'now', rev: draft.rev }), [400, 'unsafe_id']);
-  // The north star, pinned from the page's editor or the cockpit's (both PUT it): src/server/http.js's own handler.
+  // The north star, pinned from the page's editor or the cockpit's (both PUT it): the route northstar.pin.
   assert.deepEqual(await said(`/api/sessions/${sid}/northstar`, { method: 'PUT', body: JSON.stringify({ text: '목표' }) }), [400, 'unsafe_id']);
   const { langKeys, setLang, getLang, tOr } = await import('../../web/js/i18n.js');
   const { ko, en } = langKeys();

@@ -8,6 +8,7 @@
 import { html, store, useEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { ago, explain } from './format.js';
+import { accountLabel } from './words.js';
 import { api } from './api.js';
 import { NotifyToggle } from './notify.js';
 import { useModal } from './modal.js';
@@ -20,16 +21,40 @@ const ALARMS_SHOWN = 10;
  * answer the tower did not give (`foreign_answer`) the request's kind — a question, a plan or a permission check, never the
  * client kind the door's alarms carry in `kind`: the answer server's foreign_answer names it in `kind` too, read here by its
  * `what` (src/server/auth.js raise). A kind not known claims none. The sentences are the door's own (auth.alarm.*, D92).
+ * And a decision journal whose chain broke (`journal_chain`, D113): the account and the line, or, for one that could not be
+ * read at all, the account and why (its folder, its current file, a fault inside the tower: UNREADABLE) — it broke
+ * before its first line; lines found while the tower ran that it did not write
+ * (`outside`); a break in a file moved aside, that file too.
  */
 const ANSWER_ALARM = { tower_file: 'auth.alarm.tower_file', foreign_answer: 'auth.alarm.foreign_answer' };
 const ANSWER_KIND = { question: 'ans.kind.question', plan: 'ans.kind.plan', permission: 'ans.kind.permission' };
+/** Why a journal could not be read (the alarm's `cause`), in the sentence that says it; one not known says none. */
+const UNREADABLE = { folder: 'auth.alarm.journal_unreadable_folder', file: 'auth.alarm.journal_unreadable_file', fault: 'auth.alarm.journal_unreadable_fault' };
 const fact = (v) => (Number.isInteger(v) ? String(v) : '?');
+/**
+ * A broken journal's alarm: the cockpit says it with the same keys and facts (src/cli/cockpit/app.js alarmText, D46). The
+ * account as every surface names it (words.js accountLabel, among the accounts the health lists, `parts`): its id is
+ * in no other words of the page. One the health does not list (not read yet) by its id.
+ */
+function chainWords(a, parts) {
+  const list = Array.isArray(parts) ? parts : [];
+  const part = list.find((p) => p?.id === a.partition) ?? null;
+  const partition = part ? accountLabel(part, list) : typeof a.partition === 'string' ? a.partition : '?';
+  const moved = typeof a.file === 'string' && a.file !== '';
+  if (a.why === 'outside') return moved ? t('auth.alarm.journal_outside_moved', { partition, line: fact(a.line), file: a.file }) : t('auth.alarm.journal_outside', { partition, line: fact(a.line) });
+  if (moved) return t('auth.alarm.journal_moved', { partition, line: fact(a.line), file: a.file });
+  if (a.why === 'unreadable') return t(Object.hasOwn(UNREADABLE, a.cause ?? '') ? UNREADABLE[a.cause] : 'auth.alarm.journal_unreadable', { partition });
+  return t('auth.alarm.journal_chain', { partition, line: fact(a.line) });
+}
 
 /**
  * An alarm the tower raised, in the interface's words — the page's banner and the connection sheet say it alike (main.js
- * imports it). The door's (a link opened twice, too many tickets, the token rotated) as before; answering's by ANSWER_ALARM.
+ * imports it). The door's (a link opened twice, too many tickets, the token rotated) as before; answering's by ANSWER_ALARM;
+ * a broken journal's naming its account among `parts`, the accounts the health lists (chainWords).
+ * @param {object} a @param {object[]|null} [parts] the health's pilot.parts
  */
-export function alarmWords(a) {
+export function alarmWords(a, parts = null) {
+  if (a?.what === 'journal_chain') return chainWords(a, parts);
   if (Object.hasOwn(ANSWER_ALARM, a?.what ?? '')) {
     const kind = Object.hasOwn(ANSWER_KIND, a.kind ?? '') ? t(ANSWER_KIND[a.kind]) : '?';
     return t(ANSWER_ALARM[a.what], { pid: fact(a.pid), port: fact(a.port), kind });
@@ -37,6 +62,33 @@ export function alarmWords(a) {
   const kind = tOr(`pg.alarm.kind.${a.kind}`, t('pg.alarm.kind.other'));
   const n = a.what === 'ticket_limit' ? a.limit : a.what === 'throttled' ? a.fails : a.times;
   return tOr(`auth.alarm.${a.what}`, t('pg.alarm.other'), { kind, first: a.first?.peer || '?', again: a.again?.peer || '?', n: n ?? '?', by: a.by || '?' });
+}
+
+/** The page's alarm banners at once, besides the broken journals' (one per account, and accounts are few). */
+const BANNERS_MAX = 3;
+/**
+ * Which banner an alarm takes: one per kind of alarm and client kind — a newer one puts the older away — and one per
+ * account for a broken decision journal (D113), which carries no kind: every broken account keeps a banner of its own.
+ */
+const bannerOf = (a) => (a?.what === 'journal_chain' ? `journal_chain:${typeof a.partition === 'string' ? a.partition : ''}` : `${a?.what}:${a?.kind ?? ''}`);
+/**
+ * The page's banners once an alarm is heard (main.js): it takes its banner's place, with a key of its own made from the
+ * time it was heard (`at`). Of the others the last BANNERS_MAX stay; no broken journal's is pushed out by them.
+ * @param {object[]} list @param {object} a the alarm as the stream gave it @param {number} at @returns {object[]}
+ */
+export function heardAlarm(list, a, at) {
+  const slot = bannerOf(a);
+  const next = [...list.filter((x) => bannerOf(x) !== slot), { ...a, key: `${slot}:${at}` }];
+  const others = new Set(next.filter((x) => x.what !== 'journal_chain').slice(-BANNERS_MAX));
+  return next.filter((x) => x.what === 'journal_chain' || others.has(x));
+}
+/**
+ * The banners to show now: a broken journal's only while health says the autopilot is on (D112) — put away while it is
+ * off, and back once it is on again, unless the person closed it.
+ * @param {object[]} list @param {object|null} health @returns {object[]}
+ */
+export function alarmsShown(list, health) {
+  return list.filter((a) => a.what !== 'journal_chain' || health?.pilot?.enabled === true);
 }
 
 /** "m:ss" until a moment. */
@@ -233,7 +285,7 @@ export function ClientsSheet({ now, onClose }) {
       ${minted && html`<${Ticket} key=${minted.ticket} minted=${minted} />`}
 
       <h3>${t('cl.alarms.h')}</h3>
-      ${alarms.length ? html`<ul class="cl-alarms">${alarms.map((a, i) => html`<li key=${i}>${alarmWords(a)}</li>`)}</ul>` : html`<p class="muted">${t('cl.alarms.none')}</p>`}
+      ${alarms.length ? html`<ul class="cl-alarms">${alarms.map((a, i) => html`<li key=${i}>${alarmWords(a, health?.pilot?.parts)}</li>`)}</ul>` : html`<p class="muted">${t('cl.alarms.none')}</p>`}
 
       <h3>${t('cl.health.h')}</h3>
       <${Reads} health=${health} />

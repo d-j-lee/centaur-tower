@@ -15,7 +15,7 @@ import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
 import { createAuth } from '../../src/server/auth.js';
-import { killAll, liveRuns } from '../../src/assist/run.js';
+import { killAll, liveRuns, systemPrompt } from '../../src/assist/run.js';
 import { AssistLog, KEPT, FLEET, sessionScope } from '../../src/store/assistlog.js';
 import { runDoctor } from '../../src/cli/doctor.js';
 import { getLang, setLang, tOr } from '../../web/js/i18n.js';
@@ -147,6 +147,45 @@ test('preview: the exact bytes, masked, with their size, mask count, sha, model 
   assert.equal(rec.by, 'page');
   const file = path.join(b.home, 'assist', `session-${b.id}.jsonl`);
   if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+});
+
+test('preview: a mail address in the session, the question and a memo goes as ‹email› — the policy\'s pilot switch on or off (D114)', async (t) => {
+  for (const pilot of [false, true]) {
+    const b = await boot(t, { policy: { ...on(), pilot: { enabled: pilot } }, sessions: [fake().prompt('kim.lee@example.co.kr 에게 결제 오류를 알려줘').end('보냈습니다')] });
+    assert.equal((await b.call(`/api/sessions/${b.id}/memos`, { method: 'POST', body: JSON.stringify({ text: 'park@example.com 과 상의할 것' }) })).status, 201);
+    const p = await preview(b, `?kind=brief&memos=1&ask=${encodeURIComponent('lee@example.org 은 누구?')}`);
+    assert.equal(p.status, 200);
+    for (const address of ['kim.lee@example.co.kr', 'park@example.com', 'lee@example.org']) assert.ok(!p.body.stdin.includes(address), `${pilot}: ${address}`);
+    assert.ok(p.body.stdin.includes('‹email›'), String(pilot));
+    const fleet = await b.call('/api/assist/fleet/preview?ask=x').then(json);
+    assert.equal(fleet.status, 200);
+    assert.ok(!fleet.body.stdin.includes('kim.lee@example.co.kr'), `${pilot}: the fleet's digest too`);
+  }
+});
+
+test('preview: a mail address that runs across the digest\'s cut of a prompt or a memo (400 characters) leaves no fragment — the session and the memos are masked for mail before they are cut (D114)', async (t) => {
+  // The digest keeps 399 characters of each: unmasked, 14 of the address would be left, which no rule reads as one.
+  const across = (fill) => `${fill.repeat(384)} kim.lee@example.co.kr tail`;
+  const b = await boot(t, { policy: on(), sessions: [fake().prompt(across('a')).end('보냈습니다')] });
+  assert.equal((await b.call(`/api/sessions/${b.id}/memos`, { method: 'POST', body: JSON.stringify({ text: across('m') }) })).status, 201);
+  const p = await preview(b, '?kind=brief&memos=1');
+  assert.equal(p.status, 200);
+  assert.ok(p.body.stdin.includes(`${'a'.repeat(384)} ‹email›`), 'the prompt, with the address masked whole');
+  assert.ok(p.body.stdin.includes(`${'m'.repeat(384)} ‹email›`), 'the memo, with the address masked whole');
+  assert.ok(!p.body.stdin.includes('kim.lee@'));
+});
+
+test('the system prompts: wherever one tells the model what ‹redacted› is, the same sentence says ‹email› — an address like user@host, mail or not, is a masked value too, not to be guessed (D114)', () => {
+  const kinds = [...new Set(fs.readdirSync(path.join(HERE, '..', '..', 'src', 'assist', 'prompts')).map((f) => f.split('.')[0]))];
+  assert.deepEqual(kinds.sort(), ['brief', 'decide', 'drift', 'fleet']);
+  for (const kind of kinds) {
+    for (const lang of ['ko', 'en']) {
+      const said = systemPrompt(kind, lang).split('\n').filter((line) => line.includes('‹redacted›'));
+      assert.ok(said.length > 0, `${kind}.${lang} says what ‹redacted› is`);
+      for (const line of said) assert.ok(line.includes('‹email›'), `${kind}.${lang}: ${line}`);
+      for (const line of said) assert.ok(line.includes('user@host'), `${kind}.${lang} says ‹email› is an address like user@host, not necessarily a mail address: ${line}`);
+    }
+  }
 });
 
 test('a preview this tower did not show for this in the last ten minutes — a sha it never gave, one for the fleet, one older than ten minutes, one from before a restart — is 409 preview_unknown, not stale_preview: nothing it was shown under changed', async (t) => {

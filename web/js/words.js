@@ -892,3 +892,82 @@ export function jobBasisWord(basis) {
   const word = basis === 'notice' || basis === 'transcript' ? t('basis.transcript') : tOr(`job.basis.${basis}`, String(basis));
   return OBSERVED_JOB_BASES.has(basis) ? word : `${word} ${t('wd.inferred')}`;
 }
+
+/** The name of each autopilot level, AP 0 … AP 4: the key that says it, picked by this map and never built from data. */
+export const LEVEL_WORD = Object.freeze({ 0: 'ap.level.0', 1: 'ap.level.1', 2: 'ap.level.2', 3: 'ap.level.3', 4: 'ap.level.4' });
+
+/**
+ * The autopilot's chip, in one place for every surface (src/core/pilot/status.js pilotStatus, D46). Off, nothing: no
+ * chip. On, "AP" and the accounts' levels — "AP 3·2" for two accounts at 3 and 2 —, and on the widest windows (`wide`)
+ * a single level's name after it. Where the tower lowered an account without anyone asking (set by the tower, for a
+ * reason other than its restart) the chip is in the attention style; otherwise it has no style, for the chip borrows no
+ * state's colour (D78).
+ * @param {{enabled?:boolean, parts?:{by?:string, why?:string}[], levels?:number[]}|null} status
+ * @param {{wide?:boolean}} [o]
+ * @returns {[string,string][]}
+ */
+export function pilotWords(status, { wide = false } = {}) {
+  if (status?.enabled !== true) return [];
+  const levels = Array.isArray(status.levels) && status.levels.length > 0 ? status.levels : [0];
+  const parts = Array.isArray(status.parts) ? status.parts : [];
+  const name = wide && levels.length === 1 && Object.hasOwn(LEVEL_WORD, levels[0]) ? ` ${t(LEVEL_WORD[levels[0]])}` : '';
+  const unasked = parts.some((p) => p?.by === 'tower' && p.why !== 'restart');
+  return [[unasked ? 'yellow' : '', `AP ${levels.join('·')}${name}`]];
+}
+
+/** An account's kind in words, picked by this map (the page's account rows and sheet too): one nobody declared reads as work. */
+export const ACCOUNT_KIND = Object.freeze({ personal: 'ap.part.personal', work: 'ap.part.work' });
+/** An account by its name, else by its kind's word. */
+const accountName = (part) => (typeof part?.name === 'string' && part.name !== '' ? part.name
+  : t(typeof part?.kind === 'string' && Object.hasOwn(ACCOUNT_KIND, part.kind) ? ACCOUNT_KIND[part.kind] : ACCOUNT_KIND.work));
+/** The last segment of a folder's path, at either separator; none for none. */
+const lastSegment = (root) => (typeof root === 'string' ? root.split(/[\\/]+/).filter(Boolean).at(-1) ?? null : null);
+
+/**
+ * An account as every surface names it (D46: the page's direction cards and restart banner, the cockpit's direction
+ * editor): by its name, else by its kind's word (work for one nobody declared) — and, where another account of `parts`
+ * would be named the same (two nobody declared both read "회사"), its folder's last segment after it: "회사 (.claude-work)".
+ * @param {{id?:string, name?:string|null, kind?:string, root?:string}} part
+ * @param {object[]|null} [parts] the accounts listed with it @returns {string}
+ */
+export function accountLabel(part, parts = null) {
+  const label = accountName(part);
+  const twin = Array.isArray(parts) && parts.some((p) => p && p !== part && p.id !== part?.id && accountName(p) === label);
+  const folder = twin ? lastSegment(part?.root) : null;
+  return folder ? t('ap.part.folder', { name: label, folder }) : label;
+}
+
+/**
+ * The columns of an account's decision-free skeleton (src/core/pilot/plan.js PLAN_BUCKETS), each with the key that says
+ * it: picked by this map, never built from data. The page does not import the core's list; this is its order too.
+ */
+export const PLAN_WORD = Object.freeze({ done: 'ap.plan.done', working: 'ap.plan.working', waiting: 'ap.plan.waiting' });
+
+/**
+ * An account's skeleton in numbers, "끝남 3 · 진행 2 · 기다림 1": how many sessions are in each column of `part` (the
+ * overview's plan for the account; none, or a column that is no list, counts 0). Resting sessions are not in it.
+ * @param {{done?:object[], working?:object[], waiting?:object[]}|null} part @returns {[string,string][]}
+ */
+export function planWords(part) {
+  const n = (list) => (Array.isArray(list) ? list.length : 0);
+  return Object.entries(PLAN_WORD).flatMap(([bucket, key], i) => [...(i > 0 ? [['dim', ' · ']] : []), ['', t(key, { n: n(part?.[bucket]) })]]);
+}
+
+/**
+ * A letter that is about one token by itself: Hangul (its jamo, compatibility jamo and syllables), Kana and Han — in the
+ * Basic Multilingual Plane only, as these ranges are: a Han letter past U+FFFF (Extension B on) is another character.
+ */
+const ONE_TOKEN = /[\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/u;
+
+/**
+ * About how many tokens a text is, without a tokenizer: a Hangul, Kana or Han letter one each, every other character a
+ * quarter, the sum rounded up. A character is a code point — an emoji or a letter past U+FFFF is one, not the two UTF-16
+ * units it is written in. What a direction costs every decision it is read for, roughly.
+ * @param {string} text @returns {number}
+ */
+export function tokenEstimate(text) {
+  let one = 0;
+  let other = 0;
+  for (const c of String(text ?? '')) { if (ONE_TOKEN.test(c)) one += 1; else other += 1; }
+  return one + Math.ceil(other / 4);
+}

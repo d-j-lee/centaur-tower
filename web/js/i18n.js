@@ -22,6 +22,7 @@ import { ko as answerKo, en as answerEn } from './strings/answer.js';
 import { ko as wakeKo, en as wakeEn } from './strings/wake.js';
 import { ko as launchKo, en as launchEn } from './strings/launch.js';
 import { ko as viewKo, en as viewEn } from './strings/view.js';
+import { ko as pilotKo, en as pilotEn } from './strings/pilot.js';
 const KO = {
   'nav.timeline': '타임라인', 'nav.board': '브리핑', 'nav.search': '검색 ( / )', 'nav.lang': 'EN',
   'live.on': '실시간', 'live.off': '연결 끊김', 'live.snapshot': '스냅샷',
@@ -256,8 +257,8 @@ const EN = {
 // import (measured, D108), which every surface and every status line run paid. KO and EN stay plain literals
 // because the strings check reads them as text (scripts/string-use.js).
 const TABLES = {
-  ko: Object.assign({}, KO, feedKo, ttyKo, jobsKo, authKo, deskKo, keysKo, mdKo, assistKo, glanceKo, pageKo, cockpitKo, panelsKo, notesKo, overlaysKo, infoKo, serverKo, deliveryKo, statesKo, stopKo, answerKo, wakeKo, launchKo, viewKo),
-  en: Object.assign({}, EN, feedEn, ttyEn, jobsEn, authEn, deskEn, keysEn, mdEn, assistEn, glanceEn, pageEn, cockpitEn, panelsEn, notesEn, overlaysEn, infoEn, serverEn, deliveryEn, statesEn, stopEn, answerEn, wakeEn, launchEn, viewEn),
+  ko: Object.assign({}, KO, feedKo, ttyKo, jobsKo, authKo, deskKo, keysKo, mdKo, assistKo, glanceKo, pageKo, cockpitKo, panelsKo, notesKo, overlaysKo, infoKo, serverKo, deliveryKo, statesKo, stopKo, answerKo, wakeKo, launchKo, viewKo, pilotKo),
+  en: Object.assign({}, EN, feedEn, ttyEn, jobsEn, authEn, deskEn, keysEn, mdEn, assistEn, glanceEn, pageEn, cockpitEn, panelsEn, notesEn, overlaysEn, infoEn, serverEn, deliveryEn, statesEn, stopEn, answerEn, wakeEn, launchEn, viewEn, pilotEn),
 };
 // In a page the document says the language. A terminal (centaur watch) has no document and sets it with setLang().
 const page = globalThis.document?.documentElement ?? null;

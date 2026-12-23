@@ -13,6 +13,9 @@ import { Index, pidAlive } from '../store/index.js';
 import { State } from '../store/state.js';
 import { shownMark, SKIP_MS } from '../store/unanswered.js';
 import { Desk } from '../store/desk.js';
+import { openPilot } from '../store/pilotdesk.js';
+import { standing } from '../core/pilot/status.js';
+import { createLoop } from '../pilot/loop.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 import { createTower } from '../server/http.js';
 import { createAuth, pageLink, LAUNCHER_TICKET_MS } from '../server/auth.js';
@@ -311,11 +314,13 @@ export function unansweredWatch() {
 }
 
 /** Whether any kind of answering from the tower is on (D91), in the policy as read now; an unreadable one is off. */
-function answeringOn(state) {
-  try {
-    const a = state.config().answer;
-    return a?.questions === true || a?.plans === true || a?.permissions === true;
-  } catch { return false; }
+function answeringOn(config) {
+  const a = config?.answer;
+  return a?.questions === true || a?.plans === true || a?.permissions === true;
+}
+/** The policy in force, or null where it cannot be read: a beat reads it once, for every check it makes. */
+function policyOf(state) {
+  try { return state.config(); } catch { return null; }
 }
 
 /**
@@ -349,7 +354,7 @@ export function portRefusal(err, port, platform = process.platform) {
  * @param {{port?:string|number, host?:string, allowHost?:string[], root?:string[], home?:string, auth?:boolean, open?:boolean, days?:string|number, demo?:boolean, quiet?:boolean,
  *          launch?:(url:string)=>void, onStop?:(stop:()=>Promise<void>)=>void, heartbeatMs?:number, log?:(...parts:any[])=>void, input?:import('node:stream').Readable|null,
  *          clock?:()=>number, foreground?:()=>boolean, glanceMs?:number, onGlance?:(what:string)=>void, raise?:(entry:object)=>void,
- *          deepLinkHandler?:(o:{env:object, platform:string, exists:Function, run:Function})=>Promise<string>}} opts
+ *          deepLinkHandler?:(o:{env:object, platform:string, exists:Function, run:Function})=>Promise<string>, loopMs?:number, loopRemakeMs?:number}} opts
  *   allowHost: further names a request's Host may carry (a tunnel, a proxy)
  *   launch: what `open` hands the address to, instead of the system's browser launcher
  *   onStop: called before anything is created, with the function that undoes whatever exists by the time it is called
@@ -361,6 +366,8 @@ export function portRefusal(err, port, platform = process.platform) {
  *   raise: where the heartbeat's tower_file alarm goes instead of the door's list (tests: a first beat's alarm too)
  *   deepLinkHandler: the link handler check health's launch.handler is asked from (I4, I5), instead of this computer's —
  *     in the demo too, which otherwise asks none (tests)
+ *   loopMs · loopRemakeMs: the autopilot's watch, by hand (tests): how often it looks, and how long it keeps an overview
+ *     without a change
  * @returns the running tower. `url` reads as a fresh one-time page link each time; `token` is the run token, for this
  *   process only. Neither is an enumerable field, so printing the object shows neither.
  */
@@ -376,6 +383,7 @@ export async function runTower(opts = {}) {
   let state = null;
   let index = null;
   let tower = null;
+  let loop = null;                // the autopilot's watch (src/pilot/loop.js), stopped with the rest
   let heartbeat = null;
   let glancing = null;
   let glanced = false;            // a glance of ours is on disk: removed when the policy says no, and on stop
@@ -391,7 +399,7 @@ export async function runTower(opts = {}) {
     // what it made is removed and a "stopped" record is kept, synchronously — before the server closes, so the page
     // hears it.
     killAll();
-    clearInterval(heartbeat); clearInterval(glancing); stopPulse(); index?.stop();
+    clearInterval(heartbeat); clearInterval(glancing); loop?.stop(); stopPulse(); index?.stop();
     if (glanced) { removeGlance(home); glanced = false; }      // no glance is left behind to be read as this tower's
     if (announced) state.clearTower();          // tower.json is only ours to remove once we wrote it
     await tower?.close();
@@ -419,14 +427,42 @@ export async function runTower(opts = {}) {
     if (typeof desk.nonce !== 'string' || !desk.nonce) desk.nonce = crypto.randomBytes(16).toString('base64url');
     if (opts.demo) stopPulse = startPulse(roots[0], writeDemo(roots[0], desk, state).pulse);
 
+    // The token is never written to disk or printed: a process that can read your files or your scrollback must not
+    // be able to act as you. It lives in the authority, in this process.
+    // A broken decision journal's alarm is reported only while the autopilot is on (D113): turned off, the door's list
+    // leaves it out; turned on again, it is there again. The policy is read only when there is such an alarm to report.
+    const auth = createAuth({ ...(opts.clock ? { clock: opts.clock } : {}), shown: (a) => a.what !== 'journal_chain' || standing(policyOf(state)) });
+    // The autopilot's desk and journals (D112, D113), opened once for the run: one journal per account, and what the
+    // routes, health and anything else of this run get is this one set — a second writer would fork a journal's chain.
+    // Opening reads the current files (and the end of the newest file moved aside) while the autopilot is on, and none
+    // while it is off: then the first beat that finds it on checks them (opened.verify), or a read before it does; it
+    // writes nothing, whatever the policy says. A break found after the opening — by that check, in the files moved
+    // aside, checked once the tower listens, or in a journal found changed by something other than the tower while it
+    // runs (a look at each beat, a page's read, a line about to be written) — is raised as its alarm, and open pages are
+    // told to read the health again: at once while the autopilot is on, else at the first beat that finds it on (`late`).
+    // The policy is read only when there is a break to tell.
+    // Opened before the index, which is given the desk: each row says its account, and while the autopilot stands the
+    // overview carries each account's skeleton. The door is made before it, for raiseBreak can be called while opening:
+    // the check reads a journal again for the last records of a declaration and the directions on disk, and a file
+    // something else changed in between is told to onBroken at once. The tower is read with ?.: before it is made, the
+    // alarm is in the door's list, and health says the break.
+    const late = [];
+    const raiseBreak = (b) => {
+      auth.raise({ what: 'journal_chain', ...b });
+      tower?.broadcast?.('pilot', { ids: [b.partition] });
+    };
+    const tellLate = (config) => { if (late.length > 0 && standing(config)) for (const b of late.splice(0)) raiseBreak(b); };
+    // A last journal line cut short that a check cut off — taken as a write that stopped part-way — is said in the
+    // console, once, with what health says of it (the file, its bytes and their hash): no alarm, for it is no break.
+    // A check runs only while the autopilot stands, so this is said only then.
+    const cutSaid = (c) => log(`[centaur] the decision journal of account ${c.partition} ended in a line cut short — taken as a write that stopped part-way (a full disk, a crash) — and was cut back to its last whole line: ${c.file}, ${c.bytes} bytes cut off, sha256 ${c.sha256}. Nothing in the piece was read as a decision; the chain goes on from the line before it`);
+    const opened = openPilot({ state, roots, onBroken: (b) => { if (standing(policyOf(state))) raiseBreak(b); else late.push(b); }, onCut: cutSaid });
+    const pilot = { desk: opened.desk, journals: opened.journals };
     // Whether a session continues by itself after a usage limit is its Claude Code settings' to say (D87); not the demo's.
-    index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...(isAlive ? { isAlive, procStartOf: () => null } : {}), ...(opts.demo ? {} : { autoContinue: autoContinueReader() }) });
+    index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...(isAlive ? { isAlive, procStartOf: () => null } : {}), ...(opts.demo ? {} : { autoContinue: autoContinueReader() }), pilot: pilot.desk });
     await index.scan();
     stillWanted();
     const authOn = opts.auth !== false;
-    // The token is never written to disk or printed: a process that can read your files or your scrollback must not
-    // be able to act as you. It lives in the authority, in this process.
-    const auth = createAuth(opts.clock ? { clock: opts.clock } : {});
     // Requests are answered only under a name the tower knows itself by (the defence against DNS
     // rebinding). On "every address" those are this machine's addresses; a name a tunnel or a proxy
     // adds has to be given.
@@ -438,7 +474,35 @@ export async function runTower(opts = {}) {
     // what health says of the handler).
     const deepLinkHandler = typeof opts.deepLinkHandler === 'function' ? opts.deepLinkHandler
       : !opts.demo && typeof claudeSettings.deepLinkHandler === 'function' ? claudeSettings.deepLinkHandler : null;
-    tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler });
+    // The autopilot's watch: at the index's beat it finds the decision points and counts them, account by account, with
+    // nothing of what they were about. Made always, for the policy changes while the tower runs; while the autopilot is
+    // off a beat is one look at the policy as the index holds it — a stat, the file read again only when it changed —
+    // and nothing more. Made here and handed over with the desk and journals: no route imports src/pilot. It hears the
+    // index from now on and looks once the index runs; stop() stops it, a start stopped half-way included. A look that
+    // fails is said in this tower's log, once until it looks well again.
+    loop = createLoop({ index, desk, pilot: pilot.desk, policy: () => index.wakePolicy(), log, ...(opts.loopMs ? { everyMs: opts.loopMs } : {}), ...(opts.loopRemakeMs !== undefined ? { remakeMs: opts.loopRemakeMs } : {}) });
+    pilot.loop = loop;
+    tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler, pilot });
+    // What the autopilot has to tell of this run — two config folders whose account ids met (neither is an account), a
+    // root that is no folder, an account's state.json too big to read or whose unknown fields were dropped, a journal
+    // whose chain broke — is told only while the autopilot is on: off, health says off and nothing says otherwise. Told
+    // once: now, the door listening (its alarm reaches the console too), or at the first beat that finds the policy
+    // turned on. The beat hands over the policy it read anyway, so telling adds no read; and
+    // with nothing to tell, as for nearly everyone, it is told already.
+    let untold = opened.desk.collisions().length > 0 || opened.desk.dropped().length > 0 || opened.desk.diskProblems().length > 0 || opened.broken.length > 0;
+    const tellPilot = (config) => {
+      if (!untold || !standing(config)) return;
+      untold = false;
+      for (const [a, b] of opened.desk.collisions()) log(`[centaur] ! two config folders share an account id: ${a} and ${b} — neither is an autopilot account (rename one of the folders)`);
+      for (const root of opened.desk.dropped()) log(`[centaur] ! ${root} cannot be an autopilot account: the tower cannot read its path as one folder`);
+      for (const u of opened.desk.diskProblems()) {
+        log(u.why === 'too_big'
+          ? `[centaur] ! pilot/${u.partition}/state.json is larger than ${u.bytes / 1024} KiB: nothing of it was read — that account shows no declaration from disk, and the tower writes the file over with its own`
+          : `[centaur] ! pilot/${u.partition}/state.json held ${u.keys} field(s) this version does not know, ${u.bytes} bytes of them — more than it carries over: they were dropped and are not written back`);
+      }
+      for (const b of opened.broken) auth.raise({ what: 'journal_chain', ...b });
+    };
+    if (untold) tellPilot(policyOf(state));
     await tower.ready;
     stillWanted();
 
@@ -468,8 +532,22 @@ export async function runTower(opts = {}) {
 
     // Listening: from here on this is the tower for this state directory, and the journals are its to write.
     desk.takeOwnership();
+    pilot.desk.takeOwnership();
+    // The files moved aside are checked now that the tower listens — one at a time, a turn of the event loop between them,
+    // so the start never waits on them — and only while the autopilot is on: off, at the first beat that finds it on.
+    let movedChecked = false;
+    const checkMoved = (config) => {
+      if (movedChecked || !standing(config)) return;
+      movedChecked = true;
+      opened.checkMoved().then(
+        (ids) => { try { if (ids.length > 0) tower?.broadcast?.('pilot', { ids }); } catch { /* the pages read the health at their next tick */ } },
+        (err) => log('[centaur] the files moved aside of a decision journal were not checked:', err?.message ?? err),
+      );
+    };
+    checkMoved(policyOf(state));
     index.on('error', (err) => log('[centaur] scan failed:', err.message));
     index.start();
+    loop.start();
     // The address goes into the record because hooks have nothing else to find the tower by. While answering from the
     // tower is on (D91), the record carries the run's word, and before each write the record there is looked at (D92):
     // one another process wrote is raised as an alarm, through the door's list as its other alarms are (opts.raise in
@@ -479,9 +557,13 @@ export async function runTower(opts = {}) {
     const watch = towerFileWatch();
     const sawMark = unansweredWatch();
     const raise = typeof opts.raise === 'function' ? opts.raise : (entry) => auth.raise?.(entry);
+    // Whether the autopilot stood at the last beat: a beat that finds it turned on or off tells open pages to read the
+    // health again, so a page sees it turn without waiting for its own next read. Null until the first beat.
+    let stood = null;
     const beat = () => {
       const now = Date.now();
-      const answering = answeringOn(state);
+      const policy = policyOf(state);
+      const answering = answeringOn(policy);
       if (answering) {
         try {
           const found = watch.look(state.towerAlive(now));
@@ -493,6 +575,16 @@ export async function runTower(opts = {}) {
       // A hook waited out a request to this tower (src/store/unanswered.js): said once, where the person who started it looks.
       try { const line = sawMark(shownMark(state, { pid: process.pid, port: actual }, now)); if (line) log(line); } catch { /* the mark is shown, never relied on */ }
       desk.flushJournal();      // what the approvals journal could not take earlier is tried again
+      try { tellPilot(policy); } catch { /* told at a later beat; the beat is the hooks' and goes on */ }
+      // While the autopilot is on, each journal is checked once — at the first beat that finds it on, where the policy
+      // was off at the start — and then looks whether its file is as it left it: a look, no read (PilotJournal#look).
+      try { if (standing(policy)) { opened.verify(policy); for (const journal of opened.journals.values()) journal.look(); } } catch { /* looked at again next beat */ }
+      try { tellLate(policy); checkMoved(policy); } catch { /* at a later beat */ }
+      try {
+        const stands = standing(policy);
+        if (stood !== null && stands !== stood) tower.broadcast('pilot', { ids: opened.desk.partitions().map((p) => p.id) });
+        stood = stands;
+      } catch { /* told at a later beat; the beat is the hooks' and goes on */ }
     };
     announced = true;
     beat();
@@ -545,7 +637,7 @@ export async function runTower(opts = {}) {
         foreground: opts.foreground ?? (input === process.stdin ? inForeground : () => true),
       });
     }
-    const app = { base, port: actual, host: reach, nonce: desk.nonce, auth, index, state, desk, tower, stop };
+    const app = { base, port: actual, host: reach, nonce: desk.nonce, auth, index, state, desk, pilot, tower, stop };
     Object.defineProperty(app, 'url', { get: () => link(reach), enumerable: false });
     Object.defineProperty(app, 'token', { get: () => auth.token, enumerable: false });
     return app;

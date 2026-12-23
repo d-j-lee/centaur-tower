@@ -10,7 +10,7 @@
 // system prompt asks the model to cite them; citationsOf() counts the ones an answer cites that the digest never showed.
 //
 // Everything the transcript wrote — a session id too — is untrusted text: quoted inside the fence, on one line.
-import { redact, sha256, MASK } from './redact.js';
+import { redact, sha256, MASK, EMAIL_MASK } from './redact.js';
 import { observedBasis } from './jobs.js';
 import { ANSWER_KINDS } from './answer.js';
 import { ko as KO_STRINGS, en as EN_STRINGS } from '../../web/js/strings/assist.js';
@@ -82,6 +82,7 @@ const WORDS = {
       '도구의 입력과 출력 본문, 파일 내용, diff',
       '서브에이전트의 트랜스크립트',
       '‹redacted›로 가린 값 — 그 자리에 무엇이 있었는지는 이 다이제스트로 알 수 없다',
+      '‹email›로 가린 user@host 꼴의 주소 — 메일 주소가 아닐 수도 있다(SSH 원격 같은 것). 누구의 주소였는지는 이 다이제스트로 알 수 없다',
       '이 다이제스트를 만든 뒤에 일어난 일',
     ],
     askCut: '(길이 한도로 뺀 것: 이 질문의 뒷부분)',
@@ -103,6 +104,7 @@ const WORDS = {
       'the bodies of tool inputs and outputs, file contents, diffs',
       'subagent transcripts',
       'values masked as ‹redacted› — what stood there cannot be known from this digest',
+      'addresses like user@host masked as ‹email› — not necessarily a mail address (an SSH remote, say); whose they were cannot be known from this digest',
       'anything that happened after this digest was made',
     ],
     askCut: '(left out for length: the end of this question)',
@@ -127,7 +129,7 @@ const count = (text, token) => text.split(token).length - 1;
  *   String.length counts them
  * @returns {{text:string, markers:string[], masked:number, basis:{turn:number, line:number, at:number}, sha:string, chars:number}}
  *   markers: every marker the digest shows outside its quotes and before the ask · masked: the values it shows masked
- *   (the fixed line that explains the mask is not one)
+ *   (a fixed line that explains a mask is not one)
  */
 export function digestOf(maskedDetail, { now, max = DIGEST_MAX, kind = 'brief', ask = '', fence, lang = 'ko', include = {} } = {}) {
   if (!DIGEST_KINDS.includes(kind)) throw new TypeError(`the digest kind must be one of ${DIGEST_KINDS.join(', ')}`);
@@ -146,7 +148,7 @@ export function digestOf(maskedDetail, { now, max = DIGEST_MAX, kind = 'brief', 
   const quotes = new RegExp(`${FENCE_OPEN(fence)}.*?${FENCE_CLOSE(fence)}`, 'g');
   for (const m of body.replace(quotes, ' ').matchAll(MARKER)) if (!markers.includes(m[1])) markers.push(m[1]);
   const fixed = new Set(w.notHeld.map((x) => `- ${x}`));
-  const masked = text.split('\n').reduce((n, line) => n + (fixed.has(line) ? 0 : count(line, MASK)), 0);
+  const masked = text.split('\n').reduce((n, line) => n + (fixed.has(line) ? 0 : count(line, MASK) + count(line, EMAIL_MASK)), 0);
   return { text, markers, masked, basis: built.basis, sha: sha256(text), chars: text.length };
 }
 
@@ -236,7 +238,7 @@ function askCut(ask, head, fence, max) {
 function remask(text, fence) {
   // The marks hold only ⟦ ⟧ q : / and hex digits: nothing a regular expression reads as more than itself.
   const marks = new RegExp(`(${FENCE_OPEN(fence)}|${FENCE_CLOSE(fence)}|\n)`);
-  return text.split(marks).map((piece, i) => (i % 2 ? piece : redact(piece))).join('');
+  return text.split(marks).map((piece, i) => (i % 2 ? piece : redact(piece, { emails: true }))).join('');
 }
 
 /** The first items whose lines fit in `budget` characters (with their line breaks). */

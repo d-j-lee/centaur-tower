@@ -1,6 +1,6 @@
 // The door's own routes (D31, D32): claim a one-time ticket, mint one, list the terminals, disconnect one, rotate.
 // The authority itself lives in ../auth.js; these routes only carry its answers over HTTP.
-import { pageLink, LAUNCHER_TICKET_MS } from '../auth.js';
+import { pageLink, LAUNCHER_TICKET_MS, HUMANS } from '../auth.js';
 
 /** Who claims, as the alarm names them: the address the request came from and what the client says it is. */
 const peerOf = (req) => `${req.peer?.address ?? '?'} · ${req.headers['user-agent'] ?? 'no user agent'}`;
@@ -40,7 +40,7 @@ export function routes() {
     },
     {
       // A terminal may disconnect itself (and nobody else: the authority refuses with not_allowed).
-      name: 'auth.revoke', method: 'DELETE', path: '/api/clients/:id', scope: 'admin', actors: ['page', 'console', 'terminal'], remote: true,
+      name: 'auth.revoke', method: 'DELETE', path: '/api/clients/:id', scope: 'admin', actors: HUMANS, remote: true,
       run: async (ctx, req) => ({ body: ctx.auth.revoke(req.params.id, ctx.actor) }),
     },
     {

@@ -29,6 +29,7 @@ test('policy: the defaults are the careful ones, and every section is there', ()
     assist: { enabled: false, remote: false, model: '', maxUsdPerRun: 0.5, maxRunsPerHour: 6, timeoutSec: 120, settingSources: 'user' },
     glance: { write: true },
     terminal: { progress: 'auto', launch: 'auto' },
+    pilot: { enabled: false },
   });
   assert.deepEqual(policy().config(), DEFAULT_CONFIG);
   assert.deepEqual(policy().configProblems(), []);
@@ -84,6 +85,7 @@ test('policy: each new key read wrongly falls back to its default and names the 
     ['wake', 'windowMinutes', 4], ['wake', 'windowMinutes', 721], ['wake', 'windowMinutes', 1000], ['wake', 'windowMinutes', 60.5], ['wake', 'windowMinutes', '60'],
     ['wake', 'maxSessions', 0], ['wake', 'maxSessions', 65], ['wake', 'maxSessions', 2.5], ['wake', 'maxSessions', '8'],
     ['terminal', 'launch', 'on'], ['terminal', 'launch', 'Auto'], ['terminal', 'launch', true], ['terminal', 'launch', ['auto']], ['terminal', 'launch', ''],
+    ['pilot', 'enabled', 'yes'], ['pilot', 'enabled', 1], ['pilot', 'enabled', null],
   ];
   for (const [section, key, bad] of rows) {
     const state = policy({ [section]: { [key]: bad } });
@@ -134,7 +136,7 @@ test('policy: a wrong answering, waking or terminal-opening value says what it m
 });
 
 test('policy: a new section that is not an object, or carries a key nobody reads, is reported and its defaults stand', () => {
-  for (const section of ['console', 'workspace', 'assist', 'glance', 'terminal', 'answer', 'wake']) {
+  for (const section of ['console', 'workspace', 'assist', 'glance', 'terminal', 'answer', 'wake', 'pilot']) {
     const state = policy({ [section]: 'off' });
     assert.deepEqual(state.config()[section], DEFAULT_CONFIG[section], section);
     assert.match(state.configProblems()[0], new RegExp(`^${section} must be an object`));
@@ -150,6 +152,9 @@ test('policy: a new section that is not an object, or carries a key nobody reads
   assert.deepEqual(policy({ wake: { windowMins: 30 } }).configProblems(), ['unknown key "wake.windowMins" — nothing reads it']);
   assert.deepEqual(policy({ gate: { waitForNotification: true } }).configProblems(), ['unknown key "gate.waitForNotification" — nothing reads it']);
   assert.deepEqual(policy({ terminal: { open: 'off' } }).configProblems(), ['unknown key "terminal.open" — nothing reads it']);
+  // The policy holds neither the autopilot's level nor its runtime: both are the desk's, set by a person.
+  assert.deepEqual(policy({ pilot: { level: 3 } }).configProblems(), ['unknown key "pilot.level" — nothing reads it'], 'the level is the desk\'s, never the policy\'s');
+  assert.deepEqual(policy({ pilot: { runtime: 'b' } }).configProblems(), ['unknown key "pilot.runtime" — nothing reads it'], 'so is the runtime');
   // The unknown key is reported and the keys beside it are still read.
   const state = policy({ answer: { questions: true, freeText: true }, wake: { enabled: true, x: 1 } });
   assert.equal(state.config().answer.questions, true);
