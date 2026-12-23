@@ -401,3 +401,13 @@ test('changesWords: the deck\'s changes: how many files, a floor, or in a few wo
   assert.deepEqual(said.ko, rows('ko', '파일 2개', '파일 2개 이상', '셸 명령만(파일 모름)', '프로젝트는 셸 명령만(파일 모름)', '파일 0개', '파일 0개'));
   assert.deepEqual(said.en, rows('en', '2 file(s)', 'at least 2 file(s)', 'shell only (files unknown)', 'project: shell only (files unknown)', '0 file(s)', '0 file(s)'));
 });
+
+test('changesWords: a tower that sends no line counts (0.6.0) has them summed over the files it sends; the numbers a tower sends win, a 0 among them', () => {
+  const files = [{ path: 'a.js', edits: 2, writes: 0, added: 12, removed: 3 }, { path: 'b.js', edits: 1, writes: 0, added: 5, removed: 0 }, { path: 'c.js', reads: 1 }];
+  const linesOf = (counts, list) => changesWords(counts, list).lines;
+  assert.deepEqual(linesOf({ files: 2 }, files), { added: 17, removed: 3 });
+  assert.deepEqual(linesOf({ files: 2, filesAtLeast: true }, files), { added: 17, removed: 3 });
+  assert.deepEqual(linesOf({ files: 2, added: 40, removed: 0 }, files), { added: 40, removed: 0 });
+  assert.deepEqual(linesOf({ files: 0, added: 0, removed: 0 }, files), { added: 0, removed: 0 });
+  assert.deepEqual([linesOf({ files: 2 }, null), linesOf({ files: 2 }, [null, {}])], [{ added: 0, removed: 0 }, { added: 0, removed: 0 }], 'nothing to sum');
+});

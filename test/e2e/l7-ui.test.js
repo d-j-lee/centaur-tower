@@ -362,6 +362,26 @@ test('in a window 390 wide, the context chip says when the next compaction comes
   }
 });
 
+test('the Workspace tab says as many files as the list it opens, the subagents\' among them; in that list a name\'s hidden characters are marked, in the session\'s own rows and in a subagent\'s', async (t) => {
+  const app = await start(t);
+  // U+202E turns the letters after it round: drawn as given, `gpj.js` would read `sj.jpg`.
+  const file = (path) => ({ path, abs: `/repo/${path}`, reads: 1, edits: 2, writes: 0, added: 4, removed: 1, last: Date.now() });
+  const own = file('src/\u202egpj.js');
+  const theirs = file('lib/\u202egpj.js');
+  const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, files: [own], filesTotal: 1, filesByAgents: [theirs, file('src/b.js')], filesByAgentsTotal: 2 } : null);
+  for (const [locale, tab, all] of [['ko-KR', '작업 공간', '읽고 바꾼 파일 모두 (3)'], ['en-US', 'Workspace', 'Every file read or changed (3)']]) {
+    const { page, seen } = await open(t, app, { width: 1280, height: 800, locale, edit });
+    await deck(page, DEMO(6));
+    assert.equal(await page.locator(`.tab:has-text("${tab}") .n`).textContent(), '3', locale);
+    await page.click(`.tab:has-text("${tab}")`);
+    assert.equal(await page.locator('details.ws-all summary').textContent(), all, 'the number the list itself says');
+    await page.click('details.ws-all summary');
+    await page.locator('.ws-all .table td .flag').first().waitFor();
+    assert.deepEqual(await page.locator('.ws-all tbody td:first-child .mono').allTextContents(), ['src/⟨U+202E⟩gpj.js', 'lib/⟨U+202E⟩gpj.js', 'src/b.js'], locale);
+    assert.deepEqual(seen.problems, []);
+  }
+});
+
 test('the words for files only shell commands changed push the first turn no lower than a number in their place would (D80)', async (t) => {
   const app = await start(t);
   const wrong = [];

@@ -179,7 +179,7 @@ test('digest: text from the transcript cannot close its fence, and fence-like te
 test('digest: the sections a brief needs — state with its basis, evidence per kind, north star, prompts ≤ 400, checks, jobs, attention, tower facts, what it does not hold', async () => {
   const s = fake();
   s.prompt(`Fix the login bug ${'p'.repeat(600)}`).tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' })
-    .tool('Bash', { command: 'npm test | tail -5' }, { text: 'ok' }).tool('Bash', { command: 'npm run build' }, { error: 'boom' })
+    .tool('Bash', { command: 'npm test | tail -5' }, { text: 'ok' }).tool('Bash', { command: 'npm run build' }, { error: 'Exit code 1\nboom' })
     .background('npm run e2e', { desc: 'e2e' }).end('Started e2e; build failed.');
   const { detail } = await detailOf([s]);
   const d = digestOf(detail, { now: NOW, kind: 'brief', fence: FENCE, include: { memos: [{ text: 'remember the staging flag', at: T0 }] } });
@@ -196,6 +196,19 @@ test('digest: the sections a brief needs — state with its basis, evidence per 
   const en = digestOf(detail, { now: NOW, kind: 'brief', fence: FENCE, lang: 'en' });
   assert.ok(en.text.includes('## State') && en.text.includes('## Turns'));
   assert.match(en.text, /test: masked \(C\d+, result hidden\)/);
+});
+
+test('digest: a check that failed with no exit code in the record has none in either line that lists it, the session\'s own and a subagent\'s; a code the record says stays', async () => {
+  const f = fake({ id: '77777777-0000-4000-8000-000000000001' }).prompt('go').agent({ type: 'general-purpose', description: 'lint it', build: (a) => a.tool('Bash', { command: 'npm run lint' }, { error: 'lint found problems' }).end('red') })
+    .tool('Bash', { command: 'npm test' }, { error: 'Command timed out after 2m 0s' }).tool('Bash', { command: 'npm run build' }, { error: 'Exit code 2\nno such module' }).end('all red');
+  const { detail } = await detailOf([f]);
+  assert.deepEqual(detail.evidenceDetail.runs.map((r) => [r.category, r.outcome, r.agentId !== null, r.exitUnsaid]), [['lint', 'fail', true, true], ['test', 'fail', false, true], ['build', 'fail', false, undefined]]);
+  for (const lang of ['ko', 'en']) {
+    const { text } = digestOf(detail, { now: NOW, fence: FENCE, lang });
+    assert.deepEqual(text.split('\n').filter((l) => /^ {2}- (lint|test|build): /.test(l)), ['  - lint: fail (C1)', '  - test: fail (C2)', '  - build: fail (C3, exit 2)'], lang);
+    const listed = text.split('\n').filter((l) => /^- C\d+ /.test(l)).map((l) => /(lint|test|build) fail.*?(?= ·| ⟦)/.exec(l)?.[0]);
+    assert.deepEqual(listed, ['lint fail', 'test fail', 'build fail exit 2'], `${lang}: ${text}`);
+  }
 });
 
 test('digest: the human\'s ask follows the digest; a fleet digest has a line per session', async () => {

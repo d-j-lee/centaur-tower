@@ -86,7 +86,10 @@ function addTool(turn, phase, ev, session) {
   step.count += 1; step.to = ev.rl ?? ev.l; step.end = ev.t; step.ms += ev.ms ?? 0;
   step.names[ev.name] = (step.names[ev.name] ?? 0) + 1;
   if (!step.labels.includes(ev.label)) { if (step.labels.length < LABELS_KEPT) step.labels.push(ev.label); else step.more += 1; }
-  if (ev.err && !ev.denied) { step.errors += 1; phase.errors += 1; turn.stats.errors += 1; }      // a denied call never ran: no error of the turn
+  // A denied call never ran: no error of the turn's, and no work done either. It is counted apart (`denied`), and there is
+  // no such key where there was none.
+  if (ev.denied) { for (const x of [step, phase, turn.stats]) x.denied = (x.denied ?? 0) + 1; }
+  else if (ev.err) { step.errors += 1; phase.errors += 1; turn.stats.errors += 1; }
   if (!ev.done && !ev.orphan) step.open += 1;
   if (step.items.length < ITEMS_KEPT) {
     const item = { l: ev.l, rl: ev.rl, t: ev.t, name: ev.name, label: ev.label, detail: ev.detail, err: ev.err, done: ev.done, orphan: !!ev.orphan, ms: ev.ms, head: ev.head };

@@ -97,10 +97,15 @@ export function turnIndex(story, { commands = [], seenAt = null } = {}) {
       ms: finite(turn.ms) ? turn.ms : null,
       stats: { tools: stats.tools ?? 0, edits: stats.edits ?? 0, errors: stats.errors ?? 0 },
       prompt: prompt.length > PROMPT_HEAD ? clip(prompt, PROMPT_HEAD) : prompt, final,
-      phases: own.slice(0, PHASES_KEPT).map((p) => ({ title: p.title == null ? null : clip(p.title, TITLE_KEEP), src: p.src, errors: p.errors ?? 0 })),
+      phases: own.slice(0, PHASES_KEPT).map((p) => {
+        const phase = { title: p.title == null ? null : clip(p.title, TITLE_KEEP), src: p.src, errors: p.errors ?? 0 };
+        if (p.denied) phase.denied = p.denied;
+        return phase;
+      }),
       changed, checks, compactBefore: compactOf(between),
       unread: looked !== null && finite(turn.end ?? turn.start) && (turn.end ?? turn.start) > looked,
     };
+    if (stats.denied) row.stats.denied = stats.denied;
     if (turn.slash) row.slash = true;
     if (typeof turn.status === 'string' && turn.status) row.status = turn.status;      // how the task that woke it ended, or `handback`: a subagent's result woke it
     if (prompt.length > PROMPT_HEAD) row.promptLength = prompt.length;
@@ -116,7 +121,8 @@ export function turnIndex(story, { commands = [], seenAt = null } = {}) {
  * Consecutive automatic turns (two or more) as one row: what started them, by kind — a background task's by how it ended
  * and a subagent's result apart from other messages, under the key of its words (story.js wakeKeyOf: 'task_done.failed',
  * 'peer.handback'), so a fold never counts a failed task's turn as a finished one's — and what a reader must not miss:
- * their errors and edits, and whether any moved since the human last looked. Human turns, turns the tower woke (D93: they
+ * their errors and edits, the calls that did not run (`denied`, where there are any), and whether any moved since the human
+ * last looked. Human turns, turns the tower woke (D93: they
  * hold the human's directives, never folded away — feed.js smallWake) and a lone automatic turn stay.
  * @returns {object[]} rows, some of them { auto: true, from, to, count, byKind, stats, unread, start, end, state, turns }
  */
@@ -132,7 +138,8 @@ export function foldAuto(rows) {
       for (const r of run) {
         const kind = wakeKeyOf(r);
         byKind[kind] = (byKind[kind] ?? 0) + 1;
-        for (const key of Object.keys(stats)) stats[key] += r.stats?.[key] ?? 0;
+        for (const key of ['tools', 'edits', 'errors']) stats[key] += r.stats?.[key] ?? 0;
+        if (r.stats?.denied) stats.denied = (stats.denied ?? 0) + r.stats.denied;
       }
       const last = run.at(-1);
       out.push({

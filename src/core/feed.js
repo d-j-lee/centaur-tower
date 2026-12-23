@@ -170,7 +170,12 @@ function catchUp(mem, view, beats) {
 /** Was this (an agent, a run) already there before the point a first look starts telling from? */
 const beforeFrom = (mem, line, ts) => (finite(line) ? line < mem.from.line : (finite(ts) ? ts : -Infinity) < mem.from.ts);
 
-const stepsOf = (phase) => phase.steps.map((s) => ({ cls: s.cls, count: s.count, errors: s.errors, labels: s.labels, more: s.more }));
+/** `denied`: how many of the step's calls did not run; no key where none (story.js). */
+const stepsOf = (phase) => phase.steps.map((s) => {
+  const step = { cls: s.cls, count: s.count, errors: s.errors, labels: s.labels, more: s.more };
+  if (s.denied) step.denied = s.denied;
+  return step;
+});
 /** A turn's first beat. One nobody typed carries what woke it and its `status`: how a background task ended, or `handback`, a subagent's result. */
 const turnBeat = (sid, turn) => ({
   kind: 'turn', sid, turn: turn.n, ts: turn.ts, prompt: turn.prompt, human: turn.human, wake: turn.wake, ...(turn.status ? { status: turn.status } : {}),
@@ -339,12 +344,16 @@ const AGENT_STATUS = { running: 'running', async_launched: 'running', quiet: 'qu
 const agentStatus = (s) => (typeof s === 'string' && Object.hasOwn(AGENT_STATUS, s) ? AGENT_STATUS[s] : 'unknown');
 /** At work as far as the feed told it: running, or quiet (still open). Nobody vouching for one of these any more is news. */
 const AT_WORK = new Set(['running', 'quiet']);
-const agentOf = (a, status) => ({
-  id: String(a.agentId ?? a.toolUseId ?? ''), name: a.description ?? a.label ?? '', type: a.type ?? null, background: a.background === true,
-  run: a.workflow ?? a.run ?? null, phase: a.phase ?? null, status,
-  ms: finite(a.startTs) && finite(a.endTs) ? a.endTs - a.startTs : finite(a.quietMs) ? a.quietMs : null,
-  tools: finite(a.tools) ? a.tools : 0, errors: finite(a.errors) ? a.errors : 0, said: a.said ?? null,
-});
+const agentOf = (a, status) => {
+  const agent = {
+    id: String(a.agentId ?? a.toolUseId ?? ''), name: a.description ?? a.label ?? '', type: a.type ?? null, background: a.background === true,
+    run: a.workflow ?? a.run ?? null, phase: a.phase ?? null, status,
+    ms: finite(a.startTs) && finite(a.endTs) ? a.endTs - a.startTs : finite(a.quietMs) ? a.quietMs : null,
+    tools: finite(a.tools) ? a.tools : 0, errors: finite(a.errors) ? a.errors : 0, said: a.said ?? null,
+  };
+  if (finite(a.denied) && a.denied > 0) agent.denied = a.denied;
+  return agent;
+};
 
 /**
  * Subagents starting, going quiet, becoming unknown and ending, from the index's agent rows. Each change is said once;
@@ -675,7 +684,7 @@ export function observe(mem, view, { depth = 'phase', checks = 'proof', extraRul
     const own = hasLine(run);
     const { text, more } = named(run);
     beats.push({ kind: 'check', sid, ts: run.ts ?? null, cmd: text, more, category: run.category,
-      outcome: run.outcome, ms: run.ms ?? null, exit: run.exit ?? null, agent: !own, elsewhere: run.elsewhere === true, at: own ? run.line + 0.2 : LAST });
+      outcome: run.outcome, ms: run.ms ?? null, exit: run.exitUnsaid === true ? null : run.exit ?? null, agent: !own, elsewhere: run.elsewhere === true, at: own ? run.line + 0.2 : LAST });
   }
   tellAgents(mem, view, depth, first, beats);
   tellRuns(mem, view, first, beats);

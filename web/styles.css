@@ -501,6 +501,8 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .chip svg { width: 13px; height: 13px; flex-shrink: 0; color: var(--pencil); }
 .chip b { font-weight: 700; }
 .chip .what { color: var(--pencil); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 34ch; }
+/* how many of its calls did not run: whole, however little room its names are left */
+.chip-not-run { flex: none; white-space: nowrap; }
 .chip.has-error { border-color: var(--alarm); }
 .chip.has-error svg { color: var(--alarm); }
 .chip.has-error b { color: var(--alarm-ink); }
@@ -830,6 +832,8 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .trow-state { color: var(--air-ink); }
 .trow-marks { display: flex; gap: 4px; align-items: center; padding-top: 3px; }
 .trow-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--alarm); display: block; }
+/* calls that did not run: an open ring, told from the error's dot by its shape */
+.trow-dot.is-not-run { background: none; border: 1.5px solid var(--pencil); }
 .trow-report { color: var(--land-ink); font-size: 11px; }
 .trow.is-human .trow-label { font-weight: 700; }
 .trow.is-fold { color: var(--pencil); background: repeating-linear-gradient(135deg, transparent 0 6px, var(--inset) 6px 7px); }

@@ -113,11 +113,13 @@ function lastToolOf(s) {
 
 /**
  * What an agent row adds for a monitor: its workflow phase (meta), how long it has been quiet while it is not
- * done, and the last tool it called with when.
+ * done, the last tool it called with when, and how many of its calls did not run (`denied`: no key where none).
  */
 function liveFields(sub, meta, status, now) {
   const quiet = sub && (status === 'running' || status === 'quiet') && typeof sub.lastTs === 'number' ? Math.max(0, now - sub.lastTs) : null;
-  return { phase: meta?.phase ?? null, quietMs: quiet, lastTool: sub ? lastToolOf(sub) : null };
+  const fields = { phase: meta?.phase ?? null, quietMs: quiet, lastTool: sub ? lastToolOf(sub) : null };
+  if (sub?.counts.denied) fields.denied = sub.counts.denied;
+  return fields;
 }
 
 /**
@@ -1871,7 +1873,10 @@ export class Index extends EventEmitter {
       // the place cannot be told the change still counts and the check does not: neither then claims anything.
       for (const c of a.session.changes) if (!at(c.l).other || inThisTree(c)) changes.push(c.t);
       for (const c of a.session.commands) {
-        if (at(c.line).covers === true) runs.push({ ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: c.checkLine ?? null, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId, elsewhere: c.elsewhere === true, denied: c.denied === true, interrupted: c.interrupted === true });
+        if (at(c.line).covers !== true) continue;
+        const run = { ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: c.checkLine ?? null, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId, elsewhere: c.elsewhere === true, denied: c.denied === true, interrupted: c.interrupted === true };
+        if (c.exitUnsaid === true) run.exitUnsaid = true;
+        runs.push(run);
       }
     }
     const worksHere = (line) => !away && !at(line).other;

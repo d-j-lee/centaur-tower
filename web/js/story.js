@@ -62,6 +62,7 @@ function Phase({ phase, onRaw, stepsOpen = false }) {
             title=${`${t(`cls.${s.cls}`)} · ${dur(s.ms)}`}>
           <${Icon} name=${s.cls} /><b>${s.count}</b>
           <span class="what" translate=${false}>${s.cls === RUNS ? legible(s.labels.join(', ')) : marked(s.labels.join(', '))}${s.more > 0 ? ` +${s.more}` : ''}</span>
+          ${s.denied > 0 && html`<span class="chip-not-run">${t('turn.notRun', { n: s.denied })}</span>`}
         </button>`)}
       </div>`}
       ${open >= 0 && phase.steps[open] && html`<${Items} step=${phase.steps[open]} onRaw=${onRaw} />`}
@@ -99,6 +100,7 @@ export function Turn({ turn, d = null, defaultOpen, onRaw, report, unfolded = fa
           ${st.tools > 0 && html`<span>${t('turn.tools', { n: st.tools })}</span>`}
           ${st.files > 0 && html`<span>${t('turn.files', { n: st.files })}</span>`}
           ${st.errors > 0 && html`<span class="bad">${t('turn.errors', { n: st.errors })}</span>`}
+          ${st.denied > 0 && html`<span>${t('turn.notRun', { n: st.denied })}</span>`}
           ${st.thinkingMs > 20000 && html`<span>${t('turn.thinking', { t: dur(st.thinkingMs) })}</span>`}
         </span>
       </span>

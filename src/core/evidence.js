@@ -226,14 +226,16 @@ export function restingRun(ev) {
  *   error recorded for a line that ends in a command such as grep or git diff, analyzeCommand's softEnd) ·
  *   stale: checks ran only before the last change.
  *   last: the most recent run that decides · editsAfter: changes after it · runs: every run, oldest first (line is null for a subagent's;
- *   checkLine: the line of its command the check was typed on, as the command reader placed it — null when none was recorded) ·
+ *   checkLine: the line of its command the check was typed on, as the command reader placed it — null when none was recorded;
+ *   exitUnsaid: `exit` is filled in, the record says no code — no such key where it says one) ·
  *   checks: latest outcome per category · passed: the categories whose latest run passed after the last change ·
  *   restsOn: the run the state rests on (restingRun) · unclearRun: the same run where the state is unclear, else null.
  */
 export function evidenceFor(session, extra = null) {
-  const own = session.commands.filter(counts).map((c) => ({ line: c.line, ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: lineNo(c.checkLine), category: c.category, ms: c.ms, exit: c.exit, outcome: runOutcome(c), agentId: null, elsewhere: c.elsewhere === true }));
+  const asSaid = (run, c) => { if (c.exitUnsaid === true) run.exitUnsaid = true; return run; };
+  const own = session.commands.filter(counts).map((c) => asSaid({ line: c.line, ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: lineNo(c.checkLine), category: c.category, ms: c.ms, exit: c.exit, outcome: runOutcome(c), agentId: null, elsewhere: c.elsewhere === true }, c));
   const delegated = (Array.isArray(extra?.runs) ? extra.runs : []).filter(counts)
-    .map((r) => ({ line: null, ts: finite(r.ts) ? r.ts : null, cmd: asText(r.cmd), check: asText(r.check) || null, checkLine: lineNo(r.checkLine), category: r.category, ms: finite(r.ms) ? r.ms : null, exit: finite(r.exit) ? r.exit : null, outcome: runOutcome(r), agentId: asText(r.agentId) || null, elsewhere: r.elsewhere === true }));
+    .map((r) => asSaid({ line: null, ts: finite(r.ts) ? r.ts : null, cmd: asText(r.cmd), check: asText(r.check) || null, checkLine: lineNo(r.checkLine), category: r.category, ms: finite(r.ms) ? r.ms : null, exit: finite(r.exit) ? r.exit : null, outcome: runOutcome(r), agentId: asText(r.agentId) || null, elsewhere: r.elsewhere === true }, r));
   const runs = timeline(own, delegated);
   const deciding = runs.filter(decides);
 

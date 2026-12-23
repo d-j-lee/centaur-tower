@@ -13,19 +13,23 @@ const STAR_WHEN = { compact: 'w.north.compact', resume: 'w.north.resume', every:
 /** The rule under a turn that is the human's now, in your turn's colour. */
 const YOUR_TURN = () => [[STATE_STYLE.your_turn, `──── ${t('state.your_turn')} ────`]];
 
-/** The work of a phase in one phrase: "탐색 6 · 편집 2 (pay.js, refund.js) · 실행 3 (오류 1)". */
+/** How many of the calls counted ended with an error, and after them how many did not run ("오류 1", "실행되지 않음 1"): those there are. */
+const failedAndNotRun = ({ errors, denied }) => [errors ? t('turn.errors', { n: errors }) : '', denied ? t('turn.notRun', { n: denied }) : ''].filter(Boolean);
+
+/** The work of a phase in one phrase: "탐색 6 · 편집 2 (pay.js, refund.js) · 실행 3 (오류 1 · 실행되지 않음 1)". */
 function workOf(steps) {
   const by = new Map();
   for (const s of steps) {
-    const g = by.get(s.cls) ?? { count: 0, errors: 0, labels: [], more: 0 };
-    g.count += s.count; g.errors += s.errors; g.more += s.more ?? 0;
+    const g = by.get(s.cls) ?? { count: 0, errors: 0, denied: 0, labels: [], more: 0 };
+    g.count += s.count; g.errors += s.errors; g.denied += s.denied ?? 0; g.more += s.more ?? 0;
     for (const l of s.labels ?? []) if (!g.labels.includes(l)) g.labels.push(l);
     by.set(s.cls, g);
   }
   return [...by].map(([cls, g]) => {
     let text = `${tOr(`cls.${cls}`, cls)} ${g.count}`;
     if (cls === 'edit' && g.labels.length) text += ` (${g.labels.slice(0, 3).join(', ')}${g.labels.length > 3 || g.more ? ' …' : ''})`;
-    if (g.errors) text += ` (${t('turn.errors', { n: g.errors })})`;
+    const beside = failedAndNotRun(g).join(' · ');
+    if (beside) text += ` (${beside})`;
     return text;
   }).join(' · ');
 }
@@ -56,7 +60,7 @@ function agentLines(beat, time) {
     const group = list.filter((a) => a.status === status);
     if (!group.length) continue;
     const [style, glyph, key] = status === 'completed' ? ['magenta', '◇', 'f.agent.end'] : status === 'failed' ? ['red', '✗', 'f.agent.failed'] : ['yellow', '◇', 'f.agent.killed'];
-    const facts = group.length === 1 ? [dur(group[0].ms), group[0].tools ? t('turn.tools', { n: group[0].tools }) : '', group[0].errors ? t('turn.errors', { n: group[0].errors }) : ''].filter(Boolean).join(' · ') : '';
+    const facts = group.length === 1 ? [dur(group[0].ms), group[0].tools ? t('turn.tools', { n: group[0].tools }) : '', ...failedAndNotRun(group[0])].filter(Boolean).join(' · ') : '';
     lines.push([time, '   ', [style, glyph], ' ', [style, t(key, { n: group.length })], '  ', names(group), ['dim', facts ? `  ${facts}` : '']]);
   }
   return lines;
@@ -400,7 +404,7 @@ function beatLines(beat, width = Infinity) {
       const st = beat.stats ?? {};
       if (st.files) facts.push(t('turn.files', { n: st.files }));
       if (st.tools) facts.push(t('turn.tools', { n: st.tools }));
-      if (st.errors) facts.push(t('turn.errors', { n: st.errors }));
+      facts.push(...failedAndNotRun(st));
       if (beat.ms) facts.push(dur(beat.ms));
       const ev = beat.evidence;
       const line = [['dim', INDENT]];

@@ -60,7 +60,7 @@ function LiteFiles({ d, now }) {
   const theirs = list(d.filesByAgents);
   if (!files.length && !theirs.length) return html`<p class="muted">${t('files.empty')}</p>`;
   const rest = Math.max(0, n(d.filesTotal) - files.length) + Math.max(0, n(d.filesByAgentsTotal) - theirs.length);
-  const row = (f, byAgent) => html`<tr key=${byAgent ? `a:${f.path}` : f.path}><td><span class="mono" translate=${false}>${f.path}</span>${byAgent && html` <span class="flag">${t('wsv.touched.byAgent')}</span>`}</td><td class="num">${n(f.reads) || ''}</td><td class="num">${n(f.edits) + n(f.writes) || ''}</td>
+  const row = (f, byAgent) => html`<tr key=${byAgent ? `a:${f.path}` : f.path}><td><span class="mono" translate=${false}>${legible(f.path)}</span>${byAgent && html` <span class="flag">${t('wsv.touched.byAgent')}</span>`}</td><td class="num">${n(f.reads) || ''}</td><td class="num">${n(f.edits) + n(f.writes) || ''}</td>
         <td class="num">${n(f.added) + n(f.removed) > 0 ? html`<span class="plus">+${n(f.added)}</span> <span class="minus">−${n(f.removed)}</span>` : ''}</td><td class="num muted">${ago(f.last, now)}</td></tr>`;
   return html`<div>
     <table class="table"><thead><tr><th>${t('files.path')}</th><th class="num">${t('files.reads')}</th><th class="num">${t('files.edits')}</th><th class="num">${t('files.lines')}</th><th class="num">${t('files.last')}</th></tr></thead>

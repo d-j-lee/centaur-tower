@@ -490,7 +490,8 @@ function onToolResult(s, rec, result) {
   ev.head = result.error ? clip(text.trim(), 300) : firstLine(text, 160);
   ev.bytes = result.text.length;
   // A call that never ran is no tool error (GROUND-TRUTH §2): `denied` says so on its event, beside the `err` it keeps.
-  if (result.denied) ev.denied = true;
+  // They are counted apart, under a key only a transcript that holds one has.
+  if (result.denied) { ev.denied = true; s.counts.denied = (s.counts.denied ?? 0) + 1; }
   else if (result.error) s.counts.toolErrors += 1;
   if (result.error) retractEdit(s, ev);
   // Set, not deleted: an object that lost a key is kept as a dictionary, several times the size, and a session holds many changes.

@@ -1090,6 +1090,9 @@ export function turnStateKey(turn, d = null) {
   return d.status.reason === 'interrupted' ? 'turn.state.interrupted' : null;
 }
 
+/** Lines added or removed over some files. */
+const sumOver = (files, key) => (Array.isArray(files) ? files : []).reduce((n, f) => n + (Number.isFinite(f?.[key]) ? f[key] : 0), 0);
+
 /**
  * What the deck says a session changed: how many files it and its subagents changed, a floor ("이상") where a shell
  * command that changes files ran too, since such a command names none of them. Where only such commands changed files, the
@@ -1097,14 +1100,15 @@ export function turnStateKey(turn, d = null) {
  * did change some (all of them scratch, or the number would not be 0). The chip says that in a few words, to leave the
  * first screen its height, and its title says the whole sentence.
  * @param {{files?:number, filesAtLeast?:boolean, added?:number, removed?:number}|undefined} counts the row's or the detail's
- * @param {{edits?:number, writes?:number}[]} [files] the files the session touched, as the detail lists them
+ * @param {{edits?:number, writes?:number, added?:number, removed?:number}[]} [files] the files the session touched, as the
+ *   detail lists them; its lines are theirs where the counts have none (a 0.6.0 tower's)
  * @returns {{text:string, tip:string|null, lines:{added:number, removed:number}|null}} tip: what the number leaves out,
  *   after the whole sentence where the text is not a number · lines: added and removed by the edits of the files counted;
  *   null where no number stands
  */
 export function changesWords(counts, files = []) {
   const n = counts?.files ?? 0;
-  const lines = { added: counts?.added ?? 0, removed: counts?.removed ?? 0 };
+  const lines = { added: counts?.added ?? sumOver(files, 'added'), removed: counts?.removed ?? sumOver(files, 'removed') };
   if (counts?.filesAtLeast !== true) return { text: t('g.changes.v', { files: n }), tip: null, lines };
   const tip = t('g.changes.min.tip');
   if (n > 0) return { text: t('g.changes.v.min', { files: n }), tip, lines };

@@ -107,6 +107,9 @@ export async function foldAllIn(root, fold) {
  */
 export const kindIcon = (wake) => wakeGlyph(wake);
 
+/** What a row's counts mark at its end: an error's dot, then an open ring for calls that did not run; each says how many in its title. */
+const countMarks = (st) => html`${st.errors > 0 && html`<i class="trow-dot" title=${t('turn.errors', { n: st.errors })}></i>`}${st.denied > 0 && html`<i class="trow-dot is-not-run" title=${t('turn.notRun', { n: st.denied })}></i>`}`;
+
 /** d: the session, for what its last turn is when it has no report (words.js turnStateKey). */
 function Row({ row, d, selected, unread, onPick }) {
   const state = row.state && row.state !== 'done' ? turnStateKey(row, d) : null;
@@ -121,7 +124,7 @@ function Row({ row, d, selected, unread, onPick }) {
         ${st.edits > 0 && html`<span>✎${st.edits}</span>`}${st.tools > 0 && html`<span>${t('turn.tools', { n: st.tools })}</span>`}
         ${state && html`<span class="trow-state">${t(state)}</span>`}</span>
     </span>
-    <span class="trow-marks">${st.errors > 0 && html`<i class="trow-dot" title=${t('turn.errors', { n: st.errors })}></i>`}${row.final && html`<b class="trow-report" title=${t('report.label')}>◆</b>`}</span>
+    <span class="trow-marks">${countMarks(st)}${row.final && html`<b class="trow-report" title=${t('report.label')}>◆</b>`}</span>
   </button>`;
 }
 
@@ -134,7 +137,7 @@ function FoldRow({ fold, unread, open, holds = false, onToggle }) {
     <span class="trow-n">⟲</span>
     <span class="trow-main"><span class="trow-label">${open ? t('flow.fold.open', { n: fold.count }) : t('flow.fold', { n: fold.count })}</span>
       <span class="trow-meta"><span>${fold.from}–${fold.to}</span>${shown && html`<span>${shown}</span>`}${st.edits > 0 && html`<span>✎${st.edits}</span>`}</span></span>
-    <span class="trow-marks">${st.errors > 0 && html`<i class="trow-dot" title=${t('turn.errors', { n: st.errors })}></i>`}</span>
+    <span class="trow-marks">${countMarks(st)}</span>
   </button>`;
 }
 
