@@ -267,6 +267,10 @@ test('changedFilesOf: one file however it is spelled; its lines are added up; sc
   moved.tool('Edit', relative('a.js')).tool('Edit', edit('src/a.js')).end('ok');
   // One file only that way: read from where the session started, or from where it is now, one of the two is another file.
   assert.equal(changedFilesOf(load(moved)).n, 1, 'a relative path is read from where the session stood when it wrote it');
+  const home = fake().prompt('go').tool('Edit', relative('~/notes.md'));
+  home.cwd = `${P}src`;
+  home.tool('Edit', relative('~/notes.md')).end('ok');
+  assert.equal(changedFilesOf(load(home)).n, 1, 'a path under "~" is one file from either directory');
   assert.deepEqual(changedFilesOf(null), { n: 0, added: 0, removed: 0, atLeast: false });
 });
 

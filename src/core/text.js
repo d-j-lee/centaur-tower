@@ -114,6 +114,15 @@ export function headline(text, max = 96) {
   return clip(line.replace(/[:：]\s*$/, ''), max);
 }
 
+/**
+ * The start of a path on a drive as Git Bash (/c/…), Cygwin (/cygdrive/c/…) and WSL (/mnt/c/…) write it, separators as
+ * "/". It is a drive only on Windows or under a drive-letter cwd: from anywhere else /c is a folder.
+ * MOUNTED matches up to the "/" after the drive (replace with '$1:/'), so not the drive alone (`/c`). MOUNTED_DRIVE matches
+ * up to the drive, and the drive alone too (replace with '$1:').
+ */
+export const MOUNTED = /^\/(?:cygdrive\/|mnt\/)?([a-zA-Z])\//;
+export const MOUNTED_DRIVE = /^\/(?:cygdrive\/|mnt\/)?([a-zA-Z])(?=\/|$)/;
+
 /** Normalises separators and makes `p` relative to `cwd` when it lives underneath it. */
 export function relPath(p, cwd) {
   const norm = (x) => asText(x).replace(/\\/g, '/');
@@ -121,8 +130,7 @@ export function relPath(p, cwd) {
   const base = norm(cwd).replace(/\/+$/, '');
   if (!base) return full;
   const windows = /^[a-zA-Z]:(\/|$)/.test(base);
-  // Under a drive-letter cwd the same file is also spelled the Git Bash (/c/…), Cygwin (/cygdrive/c/…) and WSL (/mnt/c/…) way.
-  const seen = windows ? full.replace(/^\/(?:cygdrive\/|mnt\/)?([a-zA-Z])\//, '$1:/') : full;
+  const seen = windows ? full.replace(MOUNTED, '$1:/') : full;
   const a = windows ? seen.toLowerCase() : seen;
   const b = windows ? base.toLowerCase() : base;
   // Outside the cwd the path comes back as it was written: callers tell "outside" by that.

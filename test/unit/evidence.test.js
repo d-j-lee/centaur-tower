@@ -222,3 +222,12 @@ test('wholePath: the path a key is made of, its case as written; a share keeps b
   assert.equal(wholePath('A.js', '/'), '/A.js');
   assert.equal(wholePath(''), null);
 });
+
+test('wholePath: a path under a home directory is one whatever directory it was written from, and is left as it is written', () => {
+  for (const cwd of ['/work', 'C:\\Repo', '\\\\Host\\Share', null]) {
+    for (const [p, whole] of [['~/x.md', '~/x.md'], ['~user/x.md', '~user/x.md'], ['~/a/../x.md', '~/x.md'], ['~\\x.md', '~/x.md']]) assert.equal(wholePath(p, cwd), whole, `${p} from ${cwd}`);
+  }
+  assert.equal(wholePath('./~x', '/work'), '/work/~x', 'a name in this directory that begins with "~"');
+  assert.equal(wholePath('a/~x', '/work'), '/work/a/~x');
+  assert.deepEqual([fileKeyOf('~/A.md', '/work'), fileKeyOf('~/A.md', 'C:\\Repo'), fileKeyOf('~/A.md')], ['~/A.md', '~/a.md', '~/A.md'], 'its case counts as it does where the session stood');
+});

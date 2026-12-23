@@ -2,7 +2,7 @@
 // whether project files changed afterwards. It reports what the transcript shows and never judges
 // whether the work is *correct*.
 import { VERIFYING } from './shell.js';
-import { asText, isWithin, resolveDots } from './text.js';
+import { MOUNTED, asText, isWithin, resolveDots } from './text.js';
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 /** A line number as the command reader gives one (analyzeCommand's `line`): a whole number from 0, else null. */
@@ -21,8 +21,6 @@ const WORKTREE = /^(.*\/\.claude\/worktrees\/[^/]+)(?:\/|$)/;
 
 /** A path on a Windows drive (`C:\…`, `C:/…`), or the drive itself. */
 const ON_DRIVE = /^[a-zA-Z]:(?:[\\/]|$)/;
-/** The drive as Git Bash (/c/…), Cygwin (/cygdrive/c/…) and WSL (/mnt/c/…) write it. */
-const MOUNTED = /^\/(?:cygdrive\/|mnt\/)?([a-zA-Z])\//;
 /** A whole POSIX path with nothing to resolve: no "\", no empty segment, no "." or "..". */
 const PLAIN_POSIX = /^(?:\/(?!\.{0,2}(?:\/|$))[^/\\]+)+$/;
 
@@ -30,7 +28,8 @@ const PLAIN_POSIX = /^(?:\/(?!\.{0,2}(?:\/|$))[^/\\]+)+$/;
  * The whole path of the file `p` names for a session standing in the directory `cwd`: separators as "/", "." and ".."
  * resolved, a relative path joined to `cwd`, its case as written. A leading `/c/`, `/cygdrive/c/` or `/mnt/c/` is a drive
  * only under a drive `cwd`: from anywhere else `/c` is a folder. A leading "//" is a network share, except under a POSIX
- * `cwd`, where it is the root. With no `cwd` a relative path stays relative.
+ * `cwd`, where it is the root. A path that begins with "~" (`~/notes.md`, `~user/notes.md`) is in a home directory the text
+ * does not place, not in `cwd`: it is never joined. With no `cwd` a relative path stays relative.
  * @param {unknown} p @param {unknown} [cwd]
  * @returns {string|null} null for no path
  */
@@ -43,20 +42,24 @@ export function wholePath(p, cwd = null) {
   let full = p.replace(/\\/g, '/');
   if (drive) full = full.replace(MOUNTED, '$1:/');
   else if (/^\/(?![\\/])/.test(dir)) full = full.replace(/^\/+/, '/');
-  if (dir && !full.startsWith('/') && !ON_DRIVE.test(full)) full = `${dir.replace(/\\/g, '/').replace(/\/+$/, '')}/${full}`;
+  if (dir && !/^[/~]/.test(full) && !ON_DRIVE.test(full)) full = `${dir.replace(/\\/g, '/').replace(/\/+$/, '')}/${full}`;
   // resolveDots() knows one "/" at the root: a share's second one is set aside meanwhile.
   const share = full.startsWith('//') ? '/' : '';
   return share + resolveDots(full.replace(/\/{2,}/g, '/'));
 }
 
+/** Is it on a drive or a network share, where the case does not tell two files apart? */
+const foldsCase = (path) => ON_DRIVE.test(path) || /^[\\/]{2}/.test(path);
+
 /**
- * A file as one key, however it was spelled: its whole path (wholePath), in lower case on a drive or a network share,
- * where the case does not tell two files apart. A POSIX path keeps its case.
+ * A file as one key, however it was spelled: its whole path (wholePath), in lower case where the case does not tell two
+ * files apart: on a drive or a network share, and under "~" for a session that stands on one. A POSIX path keeps its case.
  * @returns {string|null} null for no path
  */
 export function fileKeyOf(p, cwd = null) {
   const full = wholePath(p, cwd);
-  return full !== null && (ON_DRIVE.test(full) || full.startsWith('//')) ? full.toLowerCase() : full;
+  if (full === null) return null;
+  return foldsCase(full[0] === '~' && typeof cwd === 'string' ? cwd : full) ? full.toLowerCase() : full;
 }
 
 /**

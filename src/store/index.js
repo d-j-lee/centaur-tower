@@ -24,7 +24,7 @@ import { contextInfo } from '../core/metrics.js';
 import { fleetSince, sinceBaseline, sinceOf, stopOutcome } from '../core/flow.js';
 import { accountBand } from '../core/fleet.js';
 import { MASK, keptId, redact, sealed } from '../core/redact.js';
-import { NAME_KEEP, asText, baseName, clip, headline, isScratchPath, resolveDots } from '../core/text.js';
+import { MOUNTED_DRIVE, NAME_KEEP, asText, baseName, clip, headline, isScratchPath, resolveDots } from '../core/text.js';
 import { normalize } from '../core/normalize.js';
 import { EDIT_TOOLS, filePathOf } from '../core/tools.js';
 import { canonicalPath, inClaudeDir, insideDir, isNetworkPath, maskKindOf, maskValues, policyWhy, rootKind } from '../core/pathpolicy.js';
@@ -158,8 +158,8 @@ const foldedKey = (abs, win) => (win || WINDOWS_FORM.test(abs) ? abs.toLowerCase
 
 /**
  * A file as one key, however a session spelled it: absolute against the directory it stood in (`cwd`), dot segments
- * resolved, as canonicalPath() spells it (foldedKey). Git Bash, Cygwin and WSL write a drive as /c/…, /cygdrive/c/…,
- * /mnt/c/…: under a drive cwd (or on Windows) that is the drive. Null for no path, or one canonicalPath() refuses.
+ * resolved, as canonicalPath() spells it (foldedKey). A drive written the Git Bash, Cygwin or WSL way (MOUNTED_DRIVE) is
+ * the drive under a drive cwd, or on Windows. Null for no path, or one canonicalPath() refuses.
  * `far`: it was spelled as a network or device path (isNetworkPath(), before canonicalPath() made "//h/s" "/h/s" or
  * "\\?\UNC\h\s" "\\h\s"): such a path is matched as text only, never handed to the disk.
  * @returns {{abs:string, key:string, far:boolean}|null}
@@ -168,7 +168,7 @@ function fileKey(p, cwd, win) {
   let s = asText(p);
   if (!s) return null;
   const here = asText(cwd);
-  if (win || /^[A-Za-z]:/.test(here)) s = s.replace(/^\/(?:cygdrive\/|mnt\/)?([a-zA-Z])(?=\/|$)/, '$1:');
+  if (win || /^[A-Za-z]:/.test(here)) s = s.replace(MOUNTED_DRIVE, '$1:');
   const abs = ABSOLUTE.test(s) ? s : here ? `${here.replace(/[\\/]+$/, '')}/${s}` : null;
   if (!abs) return null;
   // resolveDots() writes "/" for "\", which a UNC path cannot take: a UNC path with a dot segment stays refused (traversal).

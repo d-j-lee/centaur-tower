@@ -1,0 +1,43 @@
+// One spelling of a mounted drive (src/core/text.js), read by each of its readers.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fake, tmpDir } from '../helpers.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { wholePath } from '../../src/core/evidence.js';
+import { MOUNTED, MOUNTED_DRIVE, relPath } from '../../src/core/text.js';
+import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
+
+/** How many of the calls that wrote `written` (one each) from the directory `cwd` the index reads as edits of `asked`. */
+async function editsOf(asked, written, cwd, win) {
+  const f = fake({ cwd }).prompt('go');
+  for (const p of written) f.tool('Write', { file_path: p, content: 'x' });
+  f.end('ok');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const state = new State(tmpDir('centaur-home-'), () => f.clock);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => f.clock }), now: () => f.clock, isAlive: () => true });
+  await index.scan();
+  return (await index.fileEdits(f.id, asked, { home: '/nonexistent-home', tmp: '/nonexistent-tmp', state: '/nonexistent-home/.centaur', claude: '/nonexistent-home/.claude', win })).calls.length;
+}
+
+test('a drive written the Git Bash, Cygwin and WSL way is the same drive to every reader, and a folder to a session on a POSIX path', async () => {
+  const drive = ['/c/Repo/src/A.ts', '/C/Repo/src/A.ts', '/cygdrive/c/Repo/src/A.ts', '/mnt/c/Repo/src/A.ts'];
+  const folder = ['/cd/Repo/src/A.ts', '/mnt/Repo/src/A.ts', '/cygdrive/Repo/src/A.ts', '/home/c/Repo/src/A.ts'];
+  for (const p of drive) {
+    assert.deepEqual([relPath(p, 'C:\\Repo'), wholePath(p, 'C:\\Repo').toLowerCase()], ['src/A.ts', 'c:/repo/src/a.ts'], p);
+    assert.deepEqual([relPath(p, '/work'), wholePath(p, '/work')], [p, p], `${p} from /work`);
+  }
+  for (const p of folder) assert.deepEqual([relPath(p, 'C:\\Repo'), wholePath(p, 'C:\\Repo')], [p, p], p);
+  assert.equal(await editsOf('C:\\Repo\\src\\A.ts', [...drive, ...folder], 'C:\\Repo', true), drive.length);
+  assert.equal(await editsOf(drive[0], drive, '/work', false), 1);
+});
+
+test('the drive alone is the drive to MOUNTED_DRIVE only: a path to a file goes on after it', () => {
+  for (const p of ['/c', '/cygdrive/c', '/mnt/c']) {
+    assert.deepEqual([p.replace(MOUNTED, '$1:/'), p.replace(MOUNTED_DRIVE, '$1:')], [p, 'c:'], p);
+    assert.deepEqual([`${p}/x`.replace(MOUNTED, '$1:/'), `${p}/x`.replace(MOUNTED_DRIVE, '$1:')], ['c:/x', 'c:/x'], p);
+    assert.deepEqual([relPath(p, 'C:\\Repo'), wholePath(p, 'C:\\Repo')], [p, p], p);
+  }
+});
