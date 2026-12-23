@@ -2195,7 +2195,7 @@ export class Index extends EventEmitter {
       generatedAt: now, sessions, archived, errors: sessions.filter((r) => r.error).length, approvals,
       // The account's band (D44, D64): the newest rate-limit stop still ahead, and the limits the freshest status line
       // reported, from every row's session. Display only. With two accounts or more, the first of `accounts`.
-      account: this.account(now),
+      account: accounts.length ? { stopped: accounts[0].stopped, intake: accounts[0].intake } : this.account(now),
       // Each account's own band, where there are two accounts or more to tell apart; with one the key is not there.
       ...(accounts.length ? { accounts } : {}),
       // What happened across the fleet since the human last looked at each session (D65): the rows' since, summed.
