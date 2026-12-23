@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpDir } from '../helpers.js';
-import { parseArgs, ROWS, GROUPS, FULL, MEMORY_MB, median, noiseOf, verdictOf, tableOf, exitCodeOf, main } from '../measure/compare-trees.mjs';
+import { parseArgs, ROWS, GROUPS, FULL, MEMORY_MB, median, noiseOf, verdictOf, tableOf, exitCodeOf, reasonOf, main } from '../measure/compare-trees.mjs';
 
 const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const row = (id) => ROWS.find((r) => r.id === id);
@@ -115,6 +115,32 @@ test('--help names every group and ends 0; wrong arguments, and a folder that is
   assert.deepEqual(await ran(['--base', repo, '--head', empty]), { code: 2, log: '', err: 'compare-trees: --head: not a centaur-tower folder (it has no .claude-plugin/marketplace.json or bin/centaur.js)' });
 });
 
+test('a folder that lacks a part of a centaur-tower is a wrong folder too: 2, and nothing is made for it', async (t) => {
+  const partial = (...without) => {
+    const root = tmpDir('centaur-partial-');
+    for (const name of ['.claude-plugin', 'bin', 'hooks', 'package.json']) if (!without.includes(name)) fs.cpSync(path.join(repo, name), path.join(root, name), { recursive: true });
+    for (const name of ['src', 'web']) if (!without.includes(name)) fs.mkdirSync(path.join(root, name));
+    return root;
+  };
+  const wrong = ['src', 'web', 'hooks', 'package.json'].map((name) => [name, ['--base', repo, '--head', partial(name)]]);
+  const both = ['--base', partial('src', 'web'), '--head', repo];
+  const made = t.mock.method(fs, 'mkdtempSync');
+  for (const [name, argv] of wrong) assert.deepEqual(await ran(argv), { code: 2, log: '', err: `compare-trees: --head: not a centaur-tower folder (it has no ${name})` });
+  assert.deepEqual(await ran(both), { code: 2, log: '', err: 'compare-trees: --base: not a centaur-tower folder (it has no src or web)' });
+  assert.equal(made.mock.callCount(), 0);
+});
+
+test('a program that failed is quoted from the line that names its error, not from what Node puts before it or from the end of a long stack', () => {
+  const stack = Array.from({ length: 10 }, (_, i) => `    at step${i} (file:///${'deep/'.repeat(20)}x.js:${i}:1)`);
+  const uncaught = (error) => ['(node:1) ExperimentalWarning: something is new', 'file:///x.js:12', '    throw it;', '    ^', '', error, ...stack, '', 'Node.js v22.23.5', ''];
+  for (const error of ['Error: planted', 'TypeError [ERR_PLANTED]: planted', 'DOMException [TimeoutError]: planted', 'FATAL ERROR: planted']) {
+    for (const end of ['\n', '\r\n']) assert.equal(reasonOf(uncaught(error).join(end)), [error, stack[0], stack[1]].join('\n'), error);
+  }
+  assert.equal(reasonOf(`Error: planted ${'x'.repeat(900)}\n${stack.join('\n')}`), `Error: planted ${'x'.repeat(585)}`, 'a long line keeps its beginning');
+  assert.equal(reasonOf(['Error: one that was caught', stack[0], ...uncaught('Error: planted')].join('\n')).split('\n')[0], 'Error: planted', 'the last one is what ended it');
+  assert.deepEqual([reasonOf('centaur: planted\n'), reasonOf(`${'x'.repeat(900)} planted\n`), reasonOf('')], ['centaur: planted', `${'x'.repeat(592)} planted`, ''], 'without such a line, the end');
+});
+
 test('a small run of every group on this tree measures every row, and leaves nothing in the temp folder', { timeout: 120_000 }, async () => {
   const temp = tmpDir('centaur-compare-test-');
   const before = process.env.TMPDIR; const was = [process.env.TEMP, process.env.TMP];
@@ -170,6 +196,25 @@ test('a tree that fails without ending badly is fast, and is not measured: each 
   await notMeasured({ base }, { status: /the status line of --base .*planted/, index: /--base lost \d+ records/ });
   const alone = planted(['src/store/index.js', 'function agentFiles(dir, settled = () => false) {', ' return [];']);
   await notMeasured({ head: alone }, { agents: /--head read 0 subagents of 5/ });
+});
+
+test('the reason a probe failed begins with the line that names its error', { timeout: 120_000 }, async () => {
+  // Node puts the line of the import and a mark under it before the error of a name a module does not export.
+  await notMeasured({ head: planted(['src/store/index.js', "import fs from 'node:fs';", "\nimport { planted } from './state.js';"]) }, { index: /: it ended with 1: SyntaxError: .*'planted'/ });
+  await notMeasured({ head: planted([...DETAIL, ` throw new Error('planted ${'x'.repeat(600)}');`]) }, { open: /: it ended with 1: Error: planted x/ });
+});
+
+test('the commit told of a tree is the one it was copied at, not where its folder has moved to since', { timeout: 120_000 }, async () => {
+  const head = planted();
+  fs.mkdirSync(path.join(head, '.git'));
+  const at = (c) => fs.writeFileSync(path.join(head, '.git', 'HEAD'), `${c.repeat(40)}\n`);
+  at('a');
+  const log = [];
+  // The first word on stderr is that the group is measured: only then the folder moves on.
+  const io = { log: (s) => log.push(s), err: () => at('b') };
+  assert.notEqual(await main(['--base', repo, '--head', head, '--only', 'status', '--json'], io, SMALL), 2);
+  assert.equal(fs.readFileSync(path.join(head, '.git', 'HEAD'), 'utf8')[0], 'b');
+  assert.equal(JSON.parse(log.join('\n')).head.commit, 'a'.repeat(7));
 });
 
 test('a watch and a cockpit that go on after a look that failed are not measured', { timeout: 120_000 }, async () => {

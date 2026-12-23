@@ -489,8 +489,7 @@ const PROBES = {
 async function probe(job) {
   const arms = job.arms.map(([name, tree]) => ({ name, load: (file) => import(pathToFileURL(path.join(tree, 'src', file)).href) }));
   let samples;
-  // The reason first and in few words: an error nobody catches is told with a source line and a long stack around it.
-  try { samples = await PROBES[job.group](arms, job); } catch (err) { console.error(String(err?.stack ?? err).split('\n').slice(0, 3).join('\n')); process.exit(1); }
+  try { samples = await PROBES[job.group](arms, job); } catch (err) { console.error(err?.stack ?? err); process.exit(1); }
   await new Promise((done) => { process.stdout.write(`\n${JSON.stringify(samples)}\n`, done); });
   process.exit(0);
 }
@@ -501,6 +500,17 @@ const sleep = (t) => new Promise((r) => { setTimeout(r, t); });
 /** The arms, begun with another one each time. */
 const turned = (by) => ARMS.map((_, i) => ARMS[(i + by) % ARMS.length]);
 const noSamples = () => Object.fromEntries(ARMS.map((arm) => [arm, []]));
+
+/**
+ * What a program that failed said of it, in few words: the last line that names an error, from its beginning, and the two
+ * after it. Node puts the source line before an error, and a long stack after it. Without such a line, the end.
+ * @param {string} said its stderr
+ */
+export function reasonOf(said) {
+  const lines = said.trim().split(/\r?\n/);
+  const at = lines.findLastIndex((l) => /^(?:[\w$]*(?:Error|Exception)|FATAL ERROR)\b/.test(l));
+  return at === -1 ? said.trim().slice(-600) : lines.slice(at, at + 3).join('\n').slice(0, 600);
+}
 
 class Run {
   constructor(size, times) {
@@ -513,10 +523,14 @@ class Run {
 
   folder(...names) { const dir = path.join(this.scratch, ...names); fs.mkdirSync(dir, { recursive: true }); return dir; }
 
-  /** Each arm runs a copy of its own: from one folder two arms would share the modules one process loads. */
+  /**
+   * Each arm runs a copy of its own: from one folder two arms would share the modules one process loads. The commit of each
+   * tree is read here too: its folder may move on while the copies are measured.
+   */
   copy(trees) {
     this.dirs = Object.fromEntries(['home', 'appdata', 'local', 'tmp', 'claude', 'work'].map((d) => [d, this.folder(d)]));
     this.trees = {};
+    for (const tree of Object.values(trees)) tree.commit = commitOf(tree.root);
     for (const arm of ARMS) {
       this.trees[arm] = this.folder('trees', arm);
       for (const name of COPIED) fs.cpSync(path.join(trees[sideOf(arm)].root, name), path.join(this.trees[arm], name), { recursive: true });
@@ -547,7 +561,7 @@ class Run {
         const took = performance.now() - t0;
         clearTimeout(timer);
         if (code === 0) resolve({ ms: took, out: said.out });
-        else reject(new Error([`it ended with ${code ?? signal}`, said.err.trim().slice(-600)].filter(Boolean).join(': ')));
+        else reject(new Error([`it ended with ${code ?? signal}`, reasonOf(said.err)].filter(Boolean).join(': ')));
       });
       child.stdin.on('error', () => {});
       child.stdin.end(input);
@@ -745,7 +759,10 @@ export async function main(argv = process.argv.slice(2), io = { log: (s) => cons
   const trees = {};
   for (const side of ['base', 'head']) {
     trees[side] = treeOf(o[side]);
-    if (trees[side].problem) { io.err(`compare-trees: ${trees[side].problem.replace('--tree', `--${side}`)}`); return 2; }
+    const { root, problem } = trees[side];
+    const missing = COPIED.filter((name) => !fs.existsSync(path.join(root, name)));
+    const wrong = problem?.replace('--tree', `--${side}`) ?? (missing.length ? `--${side}: not a centaur-tower folder (it has no ${missing.join(' or ')})` : null);
+    if (wrong) { io.err(`compare-trees: ${wrong}`); return 2; }
   }
   const samples = {};
   const run = new Run(size, o.times);
@@ -769,7 +786,7 @@ export async function main(argv = process.argv.slice(2), io = { log: (s) => cons
   }
   if (stopped) process.exit(128 + os.constants.signals[stopped]);
   const results = ROWS.filter((r) => o.only.includes(r.group)).map((r) => verdictOf(r, samples[r.id] ?? { a: [], b: [], head: [] }));
-  const [base, head] = [trees.base, trees.head].map((t) => ({ version: t.version, commit: commitOf(t.root) }));
+  const [base, head] = [trees.base, trees.head].map((t) => ({ version: t.version, commit: t.commit }));
   const report = { kit: KIT, base, head, machine: machineOf(), results };
   if (o.json) io.log(JSON.stringify({ ...report, samples }, null, 2));
   else {
