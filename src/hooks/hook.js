@@ -122,20 +122,47 @@ export function towerOrigin(tower) {
 /**
  * One request to the running tower, as a hook makes it: to towerOrigin(tower), marked as the hook's, carrying this copy's
  * version. Shared with the waiter (src/hooks/waiter.js), which reaches the tower the same way.
+ *
+ * It goes over a connection of its own: with NODE_USE_ENV_PROXY=1, fetch and Node's global agent send a request to
+ * HTTP_PROXY unless NO_PROXY names its address, and these carry the command the gate asks about. node:http is loaded here,
+ * not up front, so that a hook with no tower does not pay for it. No redirect is followed. One time limit covers the whole
+ * exchange, not the socket's silence: a tower that sends a byte at a time holds a hook no longer than one that says nothing.
+ *
+ * It always settles. A promise left pending would let the process end with 0 and no output, and the gated call would pass.
  * @param {{port?:unknown, host?:unknown}} tower its record in the state directory
  * @param {string} method @param {string} route @param {object|null} [body] @param {number} [timeoutMs]
- * @returns {Promise<any>} the answer's JSON; throws on no address, no answer or a status that is not 2xx (`err.status`)
+ * @returns {Promise<any>} the answer's JSON; throws on no address, on running out of time (a TimeoutError), on a status
+ *   that is not 2xx (`err.status`), and on no answer, a body cut short or one that is not JSON (neither)
  */
 export async function call(tower, method, route, body, timeoutMs = HTTP_TIMEOUT_MS) {
   const origin = towerOrigin(tower);
   if (!origin) throw new Error('its record names no usable port');
+  const http = await import('node:http');
   const v = pluginVersion();
-  const res = await fetch(`${origin}${route}`, {
-    method, headers: { 'x-centaur-hook': '1', ...(v ? { 'x-centaur-hook-version': v } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs),
+  const signal = AbortSignal.timeout(timeoutMs);
+  return new Promise((resolve, reject) => {
+    // The request's own error for an ended signal is an AbortError; the signal's reason is the TimeoutError callers read.
+    const fail = (err) => reject(signal.aborted ? signal.reason : err);
+    let answered = false;
+    const req = http.request(`${origin}${route}`, {
+      method, signal, agent: new http.Agent(),
+      headers: { 'x-centaur-hook': '1', ...(v ? { 'x-centaur-hook-version': v } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
+    }, (res) => {
+      answered = true;
+      const status = res.statusCode;
+      res.on('error', fail);
+      // The status is the answer: what comes after its head is not waited for.
+      if (status < 200 || status > 299) { fail(Object.assign(new Error(`tower answered ${status}`), { status })); req.destroy(); return; }
+      const chunks = [];
+      res.on('data', (c) => { chunks.push(c); });
+      res.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (err) { fail(err); } });
+    });
+    req.on('error', fail);
+    // A 101 that switches protocols closes the request with neither a response nor an error.
+    req.on('close', () => { if (!answered) fail(new Error('the connection closed without an answer')); });
+    // In one write, so that Node gives the body's content-length.
+    req.end(body ? JSON.stringify(body) : undefined);
   });
-  if (!res.ok) throw Object.assign(new Error(`tower answered ${res.status}`), { status: res.status });
-  return res.json();
 }
 
 /**
