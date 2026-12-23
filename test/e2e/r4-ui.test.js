@@ -180,7 +180,11 @@ test('U1d: deciding a request that is no longer waiting says so on the card', as
   const app = await start(t);
   const { page, problems } = await open(t, app.url);
   await page.waitForSelector('.approval .btn.is-primary');
-  app.index.stop();                                            // so that only the click below makes the page ask again
+  // So that only the click below makes the page ask again. News the index told just before still has the board read once
+  // more, a quarter of a second later: with the request already withdrawn, that read takes its card away before it can be
+  // pressed. The button waits longer than that to be pressable (useSettle), so the request goes once it is.
+  app.index.stop();
+  await page.waitForSelector('.approval .btn.is-primary:not([aria-disabled])');
   const [pending] = app.desk.pendingApprovals();
   app.desk.withdrawApproval(pending.id, 'timeout');            // the hook gave up waiting; this page has not heard yet
   await page.click('.approval .btn.is-primary');
