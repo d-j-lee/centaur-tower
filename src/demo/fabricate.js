@@ -264,6 +264,9 @@ export class FakeSession {
       r.toolDenialKind = res.denial;
       r.toolUseResult = res.denial === 'user-rejected' ? 'User rejected tool use' : `Error: ${res.error}`;
     } else if (res.structured) r.toolUseResult = res.structured;
+    // A shell error's is a string too, without the tag round what Claude Code itself says (GROUND-TRUTH §2). Only the output
+    // of an interrupted command, a shape nobody has measured, is an object with an error.
+    else if (name === 'Bash' && isError && !res.interrupted) r.toolUseResult = `Error: ${res.error.replace(/^<tool_use_error>|<\/tool_use_error>$/g, '')}`;
     else if (name === 'Bash') {
       r.toolUseResult = { stdout: isError ? '' : (res.text ?? ''), stderr: isError ? res.error : '', interrupted: !!res.interrupted, isImage: false, noOutputExpected: false };
     }
@@ -476,7 +479,7 @@ export class FakeSession {
    * @param {{taskId?:string, toolUseId?:string, status?:string, text?:string, from?:string, handback?:boolean, summary?:string, event?:string, desc?:string}} [o]
    *   handback: a peer's message is a subagent's result handed back (measured, GROUND-TRUTH §2): `from` the subagent's id,
    *   `text` its result, `toolUseId` its own SubagentHandback call. What Claude Code explains before the result and after
-   *   the message is left out.
+   *   the message is left out, and so are the two spaces it puts before each line of the result.
    */
   wake(kind = 'remote', o = {}) {
     this.openMsg = null;

@@ -144,7 +144,7 @@ test('foldAuto counts the turns a background task woke by how it ended, under th
   setLang('ko');
 });
 
-test('foldAuto counts a subagent\'s hand-backs apart from other messages, each worded on the page; what happened since counts both as messages (7.3)', async () => {
+test('foldAuto counts a subagent\'s hand-backs apart from other messages, each worded on the page; what happened since counts both as messages', async () => {
   const f = fake().prompt('a').end('b').wake('peer', { handback: true, from: 'a1' }).end('c').wake('peer', { handback: true, from: 'a1' }).end('d').wake('peer').end('e');
   const s = load(f);
   const [, fold] = foldAuto(turnIndex(buildStory(s), { commands: s.commands }));

@@ -388,7 +388,7 @@ test('edits that fail while many others are still out are taken back in time tha
   assert.ok(took.ok, took.detail);
 });
 
-test('a GitHub pull request tool\'s call keeps the pull request its input names, and no other event has the key (7.1)', () => {
+test('a GitHub pull request tool\'s call keeps the pull request its input names, and no other event has the key', () => {
   const s = load(fake().prompt('go')
     .tool('mcp__github__merge_pull_request', { owner: 'Acme', repo: 'web', pullNumber: 8 }, { text: 'merged' })
     .tool('mcp__github__create_pull_request', { owner: 'acme', repo: 'web', title: 't', head: 'a', base: 'main' }, { text: '{"number":12}' })

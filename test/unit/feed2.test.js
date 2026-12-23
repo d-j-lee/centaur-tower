@@ -161,7 +161,7 @@ test('a wake turn is folded only when it changed nothing and failed nothing: a c
   assert.ok(!kinds(failed).includes('wake'), kinds(failed).join());
   assert.match(failed.map(draw).join('\n'), /실행 2 \(오류 2\)/);
 
-  // A call that was denied is no error of the turn, and still something the human is told in full (7.4).
+  // A call that was denied is no error of the turn, and still something the human is told in full.
   const d = woken();
   const dm = newMemory();
   observe(dm, watched(d));

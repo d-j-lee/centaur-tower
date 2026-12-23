@@ -637,6 +637,9 @@ test('flow: d draws a turn matched by time as it draws one known by its line, an
   // A row with a turn and no line of its own was put in that turn by its time: an inferred link (src/core/refs.js LINK_GRADES).
   const byTime = liteOf(detail).decisions.filter((d) => Number.isFinite(d.ref) && !Number.isFinite(d.line)).map((d) => (d.kind === 'pr' ? d.outcome : d.kind));
   assert.deepEqual([...byTime].sort(), ['approval', 'merged', 'north', 'opened', 'push', 'stop']);
+  // Without a link, a subagent's own opening is a row, and its turn is found by its time too.
+  const unlinked = liteOf(detailOf(f, { sentByAgents: [sent(8_000, { kind: 'pr_create' })] })).decisions.filter((d) => d.kind === 'pr');
+  assert.deepEqual(unlinked.map((d) => [d.outcome, d.agentId, d.ref, d.line ?? null]), [['opened', 'a1', 1, null]]);
   const w = await open('overlay.flow', rig({ detail }));
   w.win.key(key('d'));
   const shown = w.draw().filter((row) => /^\d{2}:\d{2} /.test(row));   // the ledger's rows, without the window's head

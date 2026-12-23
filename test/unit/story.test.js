@@ -275,7 +275,7 @@ test('a wake\'s directive ends where a framing paragraph of the tower\'s begins:
   assert.deepEqual(buildStory(load(g)).turns[1].phases.map((p) => [p.directives, p.text]), [[['d3'], '셋째'], [['d4'], '넷째']]);
 });
 
-test('a denied call is no error of its turn, phase or step; its item keeps the error and says it was denied (7.4)', () => {
+test('a denied call is no error of its turn, phase or step; its item keeps the error and says it was denied', () => {
   const no = { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' };
   const [turn] = buildStory(load(fake().prompt('go').tool('Bash', { command: 'git push' }, no).tool('Bash', { command: 'npm test' }, { error: 'Exit code 1' }).tool('mcp__x__send', {}, no).end('끝'))).turns;
   assert.deepEqual([turn.stats.tools, turn.stats.errors, turn.phases.map((p) => p.errors)], [3, 1, [1]]);

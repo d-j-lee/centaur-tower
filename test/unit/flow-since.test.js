@@ -207,7 +207,7 @@ test('a PR opened through the MCP tool is in the ledger and the count where the 
   assert.deepEqual(sinceOf({ ...s, prs }, null).outbound, { push: 0, pr: 2 });
 });
 
-test('a pull request row carries its repository, a link says it is one, and the repositories show only when the ledger holds two (7.1)', () => {
+test('a pull request row carries its repository, a link says it is one, and the repositories show only when the ledger holds two', () => {
   const f = fake().prompt('go').prLink(7, { repo: 'acme/web' })
     .tool('Bash', { command: 'gh pr merge 7 -R Acme/Web --squash' }, { text: 'merged' })
     .tool('Bash', { command: 'gh pr merge 7 --squash' }, { text: 'merged' })
@@ -225,7 +225,7 @@ test('a pull request row carries its repository, a link says it is one, and the 
   assert.ok(ledger(fake().prompt('go').tool('Bash', { command: 'gh pr merge 3' }, { text: 'ok' }).end('ok')).every((d) => d.repo === null && !('showRepo' in d) && !('linked' in d)));
 });
 
-test('links of one pull request are one row, whatever the case of its repository or whether the record names it; an unknown repository joins none (7.1)', () => {
+test('links of one pull request are one row, whatever the case of its repository or whether the record names it; an unknown repository joins none', () => {
   const at = (min) => T0 + min * MIN;
   const url = (repo) => `https://github.com/${repo}/pull/7`;
   const prs = [

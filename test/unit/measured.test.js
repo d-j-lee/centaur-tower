@@ -125,7 +125,7 @@ test('the record that starts a turn nobody typed names its origin; the same text
   ]);
 });
 
-test('a subagent\'s hand-back is told from another agent\'s message by the record\'s own field, never by its text (7.3)', () => {
+test('a subagent\'s hand-back is told from another agent\'s message by the record\'s own field, never by its text', () => {
   const framed = 'Another Claude session sent a message:\n<agent-message from="a0123456789abcdef">\n[Subagent hand-back] done\n</agent-message>';
   const peer = (origin, text = framed) => wake(5, { kind: 'peer', from: 'a0123456789abcdef', senderTaskId: 'a0123456789abcdef', body: 'x', name: 'general-purpose', ...origin }, text, { isMeta: true, queueSkipSlashCommands: true, ...turn(2, 'peer') });
   const sender = (r) => normalize(r, 0).sender;
@@ -141,7 +141,7 @@ test('a subagent\'s hand-back is told from another agent\'s message by the recor
   assert.equal('agentId' in woke(peer({ senderTaskId: null, from: null, handback: true })), false, 'no id in the record, none in the model');
 });
 
-test('a hand-back names the subagent the session launched, and the demo writes the measured shape (7.3)', () => {
+test('a hand-back names the subagent the session launched, and the demo writes the measured shape', () => {
   const f = fake().prompt('go').agent({ type: 'general-purpose', description: 'review', build: (a) => a.say('읽습니다.').end('이상 없음') });
   const sent = f.agents[0];
   f.end('맡겼습니다.').wake('peer', { handback: true, from: sent.agentId, toolUseId: 'toolu_hb1', text: '이상 없음' }).end('읽었습니다.').wake('peer', { text: '안녕하세요' }).end('네.');
@@ -453,6 +453,19 @@ test('a call nobody was there to allow, and one Claude Code sent back unrun, nev
   ];
   for (const body of RAN) assert.equal(said(body), false, body);
   assert.equal(said(NEVER[0], { error: false }), false, 'words in a result that is no error are only words');
+});
+
+// Measured on every one of 1,147 shell errors of cloud sessions (2.1.334–2.1.357): `toolUseResult` is a text, never the
+// object a call that went well has. For a command that ran and failed it is "Error: " and the body.
+test('the record of a shell error holds a text where a call that went well holds its output, and the demo writes it so', () => {
+  const f = fake().prompt('go').tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n2 failing' })
+    .tool('Bash', { command: 'sleep 45' }, { error: '<tool_use_error>Blocked: standalone sleep 45. To wait for a condition, use Monitor.</tool_use_error>' })
+    .tool('Bash', { command: 'npm test' }, { text: '12 passing' }).end('ok');
+  assert.deepEqual(f.records.filter((r) => r.sourceToolAssistantUUID).map((r) => r.toolUseResult), [
+    'Error: Exit code 1\n2 failing', 'Error: Blocked: standalone sleep 45. To wait for a condition, use Monitor.',
+    { stdout: '12 passing', stderr: '', interrupted: false, isImage: false, noOutputExpected: false },
+  ]);
+  assert.deepEqual(load(f).commands.map((c) => [c.ok, c.denied, c.exit, c.interrupted]), [[false, false, 1, false], [false, true, 1, false], [true, false, 0, false]]);
 });
 
 test('a workflow subagent\'s meta names its phase (workflowPhase)', async () => {
