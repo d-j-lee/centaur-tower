@@ -855,7 +855,8 @@ const mostUsed = (account, now) => Math.max(-1, ...[[account?.intake?.fiveHourPc
  * @param {{unknown?:boolean, others?:boolean|'count', nameMax?:number, cells?:(text:string)=>number}} [o] unknown: false
  *   leaves out the line that says nothing is known · others: after the first line's stop, the other stopped accounts, for a
  *   surface that draws that line alone — one by its name and time, more by their number; 'count': for one with less room,
- *   both stops in fewer words, one other by its number too · nameMax: the cells a name may take
+ *   the line's own stop in fewer words, also when no other account is stopped, and one other by its number too · nameMax: the
+ *   cells a name may take
  * @returns {[string,string,string?][][]} a piece said in fewer words has its whole words third (bandHead's title)
  */
 export function accountLines(account, accounts, now, { unknown = true, others = false, nameMax = Infinity, cells = roughCells } = {}) {
@@ -868,18 +869,17 @@ export function accountLines(account, accounts, now, { unknown = true, others = 
     .map(({ a, band }) => [['dim name', cut(accountNameOf(a, list), nameMax, cells)], ['dim', ': '], ...band]);
   if (!lines.length) return alone(null);
   const stops = others ? sorted.map((a) => stopAhead(a, now)).filter(Boolean) : [];
+  const line = lines[0];
+  // The stop beside a name: its fewer words leave the name the room, whether one account is stopped or more.
+  if (stops.length && others === 'count') line[2] = [line[2][0], t('acct.stop.short', { at: clockAt(stops[0].resetsAt, now) }), line[2][1]];
   if (stops.length > 1) {
-    const line = lines[0];
     const more = stops.length - 1;
     // The sentence on either side of the name, whose place '\0' holds: the name is a piece of its own, which a head may cut.
     const [before, after] = t('acct.also', { name: '\0', at: clockAt(stops[1].resetsAt, now) }).split('\0');
     // Beside the stop, the separator in the piece's own text: one group with it, so a head that drops groups never drops it.
     const said = more > 1 ? [['red also', ` · ${t('acct.also.n', { n: more })}`]]
       : [['red also', ` · ${before}`], ['red also name', cut(accountNameOf(sorted[1], list), nameMax, cells)], ['red also', after]];
-    if (others === 'count') {
-      line[2] = [line[2][0], t('acct.stop.short', { at: clockAt(stops[0].resetsAt, now) }), line[2][1]];
-      line.splice(3, 0, ['red also', ` · ${t('acct.also.short', { n: more })}`, said.map((p) => p[1]).join('')]);
-    } else line.splice(3, 0, ...said);
+    line.splice(3, 0, ...(others === 'count' ? [['red also', ` · ${t('acct.also.short', { n: more })}`, said.map((p) => p[1]).join('')]] : said));
   }
   return lines;
 }

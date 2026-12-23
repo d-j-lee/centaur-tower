@@ -134,7 +134,7 @@ function KeySheet({ onClose, faces }) {
   </div>`;
 }
 
-/** From this many px the head's one line has room for two stopped accounts' whole words; from 1600 px to it, it says both in fewer, the second by its number. */
+/** From this many px the head's one line has room for two stopped accounts' whole words; from 1600 px to it, it says an account's stop in fewer, so that its name has the room, and the other stopped accounts by their number. */
 const BAND_BOTH_PX = 1900;
 
 function App() {

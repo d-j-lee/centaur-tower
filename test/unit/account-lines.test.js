@@ -48,16 +48,20 @@ test('accountLines with `others`: the first line says the other stopped accounts
   const also = (accounts) => accountLines(null, accounts, NOW, { others: true })[0].slice(3, 6);
   assert.deepEqual(also([home, later]), [['red also', ' · '], ['red also name', '.claude-work'], ['red also', '도 멈춤(18:00에 풀림)']]);
   assert.deepEqual(inEnglish(() => also([home, later])), [['red also', ' · '], ['red also name', '.claude-work'], ['red also', ' also stopped (lifts at 18:00)']]);
-  // A head without the room for two stops says the others by their number, and in English both in fewer words; one stop, whole.
+  // A head without the room for the whole words says a named account's stop in fewer in English, and the others by their number.
   const short = (accounts) => bandHead(accountLines(null, accounts, NOW, { others: 'count' }));
   assert.equal(text(short([home, later]).kept), '.claude: 사용 한도로 멈춤 · 14:00에 풀림 · 외 1개 계정도 멈춤');
   assert.equal(inEnglish(() => text(short([home, later]).kept)), '.claude: Stopped · lifts at 14:00 · +1 stopped');
   assert.equal(text(short([home, later, third]).kept), kept([home, later, third]));
   assert.equal(inEnglish(() => text(short([home, later, third]).kept)), '.claude: Stopped · lifts at 14:00 · +2 stopped');
-  assert.equal(inEnglish(() => text(short([home, { ...later, stopped: null }]).kept)), '.claude: Stopped by a usage limit · lifts at 14:00');
+  const one = [{ ...later, intake: uses(100, at('18:00'), 62, at('21:00')) }, { ...home, stopped: null }];
+  assert.equal(text(short(one).kept), '.claude-work: 사용 한도로 멈춤 · 18:00에 풀림');
+  assert.equal(inEnglish(() => text(short(one).kept)), '.claude-work: Stopped · lifts at 18:00', 'one stopped of several: as short, so that its name has the room');
+  const groups = (o) => { const h = bandHead(accountLines(null, one, NOW, o)); return [h.rest, h.both]; };
+  for (const say of [(fn) => fn(), inEnglish]) assert.deepEqual(say(() => groups({ others: 'count' })), say(() => groups({ others: true })), 'what gives way after the stop is the same');
   // The title has every word, whatever the head leaves out.
   const whole = (accounts) => bandHead(accountLines(null, accounts, NOW, { others: true })).title;
-  for (const accounts of [[home, later], [home, later, third]]) for (const say of [(fn) => fn(), inEnglish]) assert.equal(say(() => short(accounts).title), say(() => whole(accounts)));
+  for (const accounts of [one, [home, later], [home, later, third]]) for (const say of [(fn) => fn(), inEnglish]) assert.equal(say(() => short(accounts).title), say(() => whole(accounts)));
   assert.match(short([home, later]).title, /\n\.claude-work: 사용 한도로 멈춤 · 18:00에 풀림/);
   assert.ok(!said(null, [home, later]).join('\n').includes('도 멈춤('), 'a terminal, which has a line for each, does not say it twice');
 });
@@ -83,7 +87,9 @@ test('accountLines: an account nothing is known of has no line; when none is kno
 test('with no accounts there is one line, accountWords\' own, and the head keeps of it what it kept in 0.6.0', () => {
   const both = { stopped: work.stopped, intake: work.intake };
   for (const account of [both, { stopped: null, intake: uses(40, at('13:00'), 80, at('21:00')) }, { stopped: null, intake: uses(1, null, 2, null) }]) {
-    for (const accounts of [undefined, null, []]) assert.deepEqual(accountLines(account, accounts, NOW, { others: true }), [accountWords(account, NOW, { head: true })]);
+    for (const accounts of [undefined, null, []]) for (const others of [true, 'count']) for (const say of [(fn) => fn(), inEnglish]) {
+      assert.deepEqual(say(() => accountLines(account, accounts, NOW, { others })), [say(() => accountWords(account, NOW, { head: true }))]);
+    }
   }
   assert.deepEqual([accountLines(null, undefined, NOW), accountLines(null, undefined, NOW, { unknown: false })], [[accountWords(null, NOW, { head: true })], []]);
   const head = (account) => { const h = bandHead(accountLines(account, undefined, NOW, { unknown: false })); return [text(h.kept), h.rest.map(text), h.title, h.both]; };

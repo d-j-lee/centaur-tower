@@ -242,7 +242,7 @@ test('two accounts: the head names the stopped one, is as high as with one accou
         board = { account: { stopped, intake }, ...(accounts ? { accounts } : {}) };
         await page.reload();
         await waitOrTell(page, '.top .account-band .is-red', seen);
-        for (const width of [390, 980, 1200, 1366, 1600, 1900, 1920]) {
+        for (const width of [390, 980, 1200, 1366, 1600, 1899, 1900, 1920]) {
           const at = `${locale} ${width} ${day}, ${what}`;
           await resize(page, width);
           // The words by the page's own clock, in its time zone: the same modules the page runs.
@@ -257,6 +257,8 @@ test('two accounts: the head names the stopped one, is as high as with one accou
           if (/\d+\/\d+ \d\d:\d\d/.test(m.kept) !== (day === 'tomorrow')) wrong.push(`${at}: the case is not what it is called: "${m.kept}"`);
           if (m.names.length !== (!accounts ? 0 : what.startsWith('both') && (width < 1600 || width >= 1900) ? 2 : 1) || m.names.some((w) => w < 20)) wrong.push(`${at}: the names' widths ${JSON.stringify(m.names)}`);
           if (width >= 1600 && m.short && m.free > 1) wrong.push(`${at}: a name is cut where ${m.free} px are free`);
+          // Which account stopped is what this line is for: where its words are longest, with a date, its name still has the room.
+          if (what === 'one' && day === 'tomorrow' && width >= 1600 && width < 1900 && (m.short || m.height !== 48)) wrong.push(`${at}: the name of the stopped account has ${m.names} px, the head is ${m.height} px high`);
           if (accounts && width === 1600) {
             // Less room than the words need, whatever the names give: the head makes it, as for one account's stop.
             const search = page.locator('.top .search');
