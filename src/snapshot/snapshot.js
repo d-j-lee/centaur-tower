@@ -13,6 +13,7 @@ import { redactDeep } from '../core/redact.js';
 import { bundleModules } from './bundle.js';
 import { writeDemo } from '../demo/scenarios.js';
 import { turnIndex, foldAuto, decisionsOf, fleetSince } from '../core/flow.js';
+import { accountBand } from '../core/fleet.js';
 import { WEB_DIR } from '../cli/tower.js';
 import { resolveSession } from '../cli/scope.js';
 import { autoContinueReader } from '../store/claudeSettings.js';
@@ -20,8 +21,9 @@ import { autoContinueReader } from '../store/claudeSettings.js';
 const TIMELINE_HOURS = 6;
 /**
  * A row or a detail without the count of the human's memos, and without the autopilot's `partition` (null where the
- * autopilot never stood): a snapshot carries nothing of the autopilot. With two accounts or more a row does keep its
- * `account`: the key the screens tell accounts apart by, the same value as that id, whether the autopilot is on or off.
+ * autopilot never stood): a snapshot carries nothing of the autopilot. With two accounts or more a row of the whole
+ * fleet's does keep its `account`: the key the screens tell accounts apart by, the same value as that id, whether the
+ * autopilot is on or off.
  */
 const snapshotRow = ({ memos: _memos, partition: _partition, ...rest }) => rest;
 
@@ -32,6 +34,7 @@ const snapshotRow = ({ memos: _memos, partition: _partition, ...rest }) => rest;
  * (`mask`, as runSnapshot makes it), while it reads every record as written.
  * A snapshot holds nothing of the human's memos (the page says so): not their words, and not the count a live row
  * carries for the glance.
+ * One session's snapshot is a file to hand to someone: it says nothing of another account's folder, stop or limits (D117).
  * @param {Index} index a scanned index
  * @param {{sessionId?:string, redact?:boolean, redactEmails?:boolean}} [opts]
  */
@@ -53,6 +56,11 @@ export async function buildSnapshot(index, opts = {}) {
     // The fleet's since is the sum of the rows (D65): of the one row the file carries, or its briefing would say what
     // sessions left out of it did (D46).
     overview.fleetSince = fleetSince(overview.sessions);
+    // Its own account's band, counted after the reading: a session out of the archive was in no band of the overview above.
+    const own = index.accountKey(index.entries.get(opts.sessionId));
+    overview.account = accountBand(index.bandRows().filter((row) => row.account === own), overview.generatedAt);
+    delete overview.accounts;
+    overview.sessions = overview.sessions.map(({ account: _account, ...row }) => row);
   }
   const ids = new Set(overview.sessions.map((s) => s.id));
   const redact = opts.redact !== false;
@@ -84,6 +92,12 @@ export async function buildSnapshot(index, opts = {}) {
   timeline.lanes = timeline.lanes.filter((lane) => ids.has(lane.id));
   // The same fields as GET /api/health, so the page needs no special case: a snapshot has no policy in force and writes nothing.
   const health = { ...index.health(), policyChanged: false, watching: false, policy: { problems: [] }, state: { writable: true, lastError: null } };
+  if (opts.sessionId) {
+    // Its own config folder and its own reading error: an error's text holds the path of the file it is about.
+    const { root } = index.entries.get(opts.sessionId);
+    health.roots = health.roots.filter((r) => r.root === root);
+    health.errors = health.errors.filter((e) => e.id === opts.sessionId);
+  }
   const out = { overview: show(overview), sessions, agents, timeline: show(timeline), health: show(health) };
   out.meta = { generatedAt: index.now(), redacted: redact, emailsRedacted: redact && opts.redactEmails === true, host: os.hostname() === 'localhost' ? null : null };
   return out;
