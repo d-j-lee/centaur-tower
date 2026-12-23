@@ -1,0 +1,349 @@
+// The counts of how far a person's sessions really meet (test/measure/count-relations.mjs): that a history whose answer
+// is known is counted right, what each of the script's own rules takes and leaves, and that it reads without writing and
+// prints nothing but numbers.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fake, growth, tmpDir } from '../helpers.js';
+import { PLANTED, PRIVATE, SECRET, plantRelations } from '../fixtures/relations.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { CALL_OUTCOMES, UNSEEN_WHY } from '../../src/core/outcome.js';
+import { Index } from '../../src/store/index.js';
+import { State } from '../../src/store/state.js';
+import { TABLE, countIn, main, overtakenPasses, pairsWithin, parseArgs, reduceSession, samePrNumbers, stopGroups, tally } from '../measure/count-relations.mjs';
+
+const NOW = Date.parse('2026-11-30T09:00:00.000Z');
+const MIN = 60_000;
+
+/** An environment of the test's own, with nothing in it: no run falls back to the folders of the person who runs the tests. */
+const NOWHERE = tmpDir('centaur-nowhere-');
+const env = { CLAUDE_CONFIG_DIR: path.join(NOWHERE, 'claude'), CENTAUR_HOME: path.join(NOWHERE, 'home') };
+/** main() with what it would print kept. */
+async function ran(argv, planted) {
+  const said = { log: [], err: [] };
+  const code = await main(argv, { log: (s) => said.log.push(s), err: (s) => said.err.push(s), env, now: () => NOW }, planted);
+  return { code, log: said.log.join('\n'), err: said.err.join('\n') };
+}
+const argsOf = (p) => [...p.roots.flatMap((root) => ['--root', root]), '--home', p.home];
+const numberAt = (text, label) => Number(text.split('\n').find((line) => line.trim().startsWith(label))?.match(/(\d+)$/)?.[1] ?? NaN);
+
+/** Every file below the folders, with its size and its time. */
+const listed = (...dirs) => dirs.flatMap((dir) => fs.readdirSync(dir, { recursive: true }).sort().map((name) => {
+  const st = fs.statSync(path.join(dir, name));
+  return `${dir} ${name} ${st.size} ${st.mtimeMs}`;
+}));
+
+/** A session as reduceSession leaves one, with times in minutes: `at` its changes of `file`, in its folder. */
+let ord = 0;
+const met = ({ folder = '/w/a', file = '/w/a/x.js', at = [], pass = [], fail = [], here = true, ...rest } = {}) => {
+  ord += 1;
+  const runs = [...pass.map((t) => ({ t: t * MIN, pass: true })), ...fail.map((t) => ({ t: t * MIN, pass: false }))].sort((a, b) => a.t - b.t);
+  return { ord, account: 'one', folder, agents: 0, changes: at.map((t) => ({ t: t * MIN, file, here })), runs, stop: null, prs: [], decisions: [], ...rest };
+};
+
+test('a planted history is counted exactly', async () => {
+  const p = plantRelations(tmpDir('centaur-count-'), NOW);
+  const got = await countIn({ roots: p.roots, home: p.home, days: 30, now: () => NOW });
+  const c = tally(got, { accounts: 2, days: 30, peakMB: 0 });
+  const { accounts, days, sessions, subagents, unread } = c.read;
+  assert.deepEqual({ accounts, days, sessions, subagents, unread }, PLANTED.read);
+  assert.deepEqual(c.folder, PLANTED.folder);
+  assert.deepEqual(c.file, PLANTED.file);
+  assert.deepEqual(c.overtaken, PLANTED.overtaken);
+  assert.deepEqual(c.stops, PLANTED.stops);
+  assert.deepEqual(c.prs, PLANTED.prs);
+  assert.equal(c.recorded, PLANTED.recorded);
+  assert.deepEqual(c.approvals, PLANTED.approvals);
+  assert.deepEqual(c.directives, PLANTED.directives);
+  assert.equal(new Set(got.sessions.map((s) => s.account)).size, 2);
+});
+
+test('nothing it read can be found in what it prints: table, --json and errors', async (t) => {
+  const p = plantRelations(tmpDir('centaur-count-'), NOW);
+  const table = await ran(argsOf(p));
+  assert.equal(table.code, 0);
+  const withSlash = table.log.split('\n').filter((line) => line.includes('/'));
+  assert.equal(withSlash.length, 1, withSlash.join('\n'));
+  assert.match(withSlash[0], /^centaur\.count-relations\/1 · /);
+  assert.equal(table.log.split('\n')[0], '----- paste from here -----');
+  assert.equal(table.log.split('\n')[1], withSlash[0]);
+  assert.equal(table.log.split('\n').at(-1), '----- to here -----');
+  assert.equal(numberAt(table.log, 'sessions read'), 9);
+  assert.equal(numberAt(table.log, 'files not read'), 0);
+
+  const json = await ran([...argsOf(p), '--json']);
+  assert.equal(json.code, 0);
+  const said = JSON.parse(json.log);
+  assert.deepEqual([said.read.sessions, said.file, said.approvals], [9, PLANTED.file, PLANTED.approvals]);
+  const texts = [];
+  const walk = (v, at) => { if (v !== null && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, `${at}.${k}`); else if (typeof v !== 'number') texts.push(at); };
+  walk(said, '');
+  assert.deepEqual(texts, ['.kit', '.version']);
+
+  const { open } = fs.promises;
+  t.mock.method(fs.promises, 'open', async (file, ...rest) => {
+    if (String(file).includes('r60000')) throw Object.assign(new Error(`EACCES: permission denied, open '${file}'`), { code: 'EACCES' });
+    return open(file, ...rest);
+  });
+  const torn = await ran(argsOf(p));
+  assert.equal(torn.code, 1);
+  assert.deepEqual([numberAt(torn.log, 'files not read'), numberAt(torn.log, 'sessions read')], [1, 8]);
+
+  for (const out of [table, json, torn]) assert.ok(!`${out.log}\n${out.err}`.includes(SECRET), `${out.log}\n${out.err}`);
+});
+
+test('it writes nothing where it reads, opens no settings and no login, and --demo leaves nothing behind', async (t) => {
+  const p = plantRelations(tmpDir('centaur-count-'), NOW);
+  // A directive the state folder does not call delivered though the transcript shows it: a desk that may write puts that right.
+  new State(p.home, () => NOW).write(`r90000-${SECRET}`, 'directives', [{ id: `d-${SECRET}`, sessionId: `r90000-${SECRET}`, text: SECRET, when: 'wake', status: 'woken', queuedAt: NOW - 20 * MIN }]);
+  const before = listed(...p.roots, p.home);
+  // A folder in the place of a settings file fails whoever opens it, but a reader may swallow that: so what is asked for is noted.
+  const opened = [];
+  for (const [on, name] of [[fs, 'openSync'], [fs, 'readFileSync'], [fs, 'statSync'], [fs, 'lstatSync'], [fs, 'existsSync'], [fs, 'createReadStream'], [fs.promises, 'open'], [fs.promises, 'readFile'], [fs.promises, 'stat']]) {
+    const real = on[name];
+    t.mock.method(on, name, function (file, ...rest) { opened.push(String(file)); return real.call(this, file, ...rest); });
+  }
+  assert.equal((await ran(argsOf(p))).code, 0);
+  assert.ok(opened.some((file) => file.endsWith('.jsonl')), 'the readers are noted');
+  assert.deepEqual(opened.filter((file) => PRIVATE.includes(path.basename(file))), []);
+  assert.deepEqual(listed(...p.roots, p.home), before);
+
+  // The demo makes its folder in the temp folder, and only there.
+  const temp = tmpDir('centaur-temp-');
+  const kept = Object.fromEntries(['TMPDIR', 'TEMP', 'TMP'].map((name) => [name, process.env[name]]));
+  t.after(() => { for (const [name, value] of Object.entries(kept)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
+  for (const name of Object.keys(kept)) process.env[name] = temp;
+  opened.length = 0;
+  assert.equal((await ran(['--demo'])).code, 0);
+  assert.ok(opened.some((file) => file.startsWith(path.join(temp, 'centaur-count-'))), 'the demo was in the temp folder');
+  assert.deepEqual(fs.readdirSync(temp), []);
+});
+
+test('a state folder that is not there is not made: the approvals are none', async () => {
+  const p = plantRelations(tmpDir('centaur-count-'), NOW);
+  const home = path.join(tmpDir('centaur-count-'), 'none');
+  const out = await ran([...p.roots.flatMap((root) => ['--root', root]), '--home', home, '--json']);
+  assert.equal(out.code, 0);
+  const said = JSON.parse(out.log);
+  assert.deepEqual([said.recorded, said.approvals.counted, said.read.sessions], [0, 0, 9]);
+  assert.equal(fs.existsSync(home), false);
+});
+
+test('what is there and does not read is a file not read, and so is a config folder without transcripts', async () => {
+  const p = plantRelations(tmpDir('centaur-count-'), NOW);
+  const unread = async (argv) => { const out = await ran(argv); return [out.code, numberAt(out.log, 'files not read'), numberAt(out.log, 'sessions read')]; };
+  // A line nothing can be made of is a record, not a file: a transcript still being written ends in one.
+  assert.equal(numberAt((await ran(argsOf(p))).log, 'records not understood'), 0);
+  fs.appendFileSync(p.old, '{"type":"user","mess\n');
+  assert.equal(numberAt((await ran(argsOf(p))).log, 'records not understood'), 1);
+  fs.utimesSync(p.old, 0, 0);
+  const none = tmpDir('centaur-count-');
+  assert.deepEqual(await unread([...argsOf(p), '--root', none]), [1, 1, 9]);
+  const journal = path.join(p.home, 'approvals.jsonl');
+  fs.rmSync(journal);
+  fs.mkdirSync(journal);
+  assert.deepEqual(await unread(argsOf(p)), [1, 1, 9]);
+  const state = new State(p.home, () => NOW);
+  state.write(`r90000-${SECRET}`, 'directives', []);
+  fs.writeFileSync(path.join(state.sessionDir(`r90000-${SECRET}`), 'directives.json'), '[{"id":');
+  assert.deepEqual(await unread(argsOf(p)), [1, 2, 9]);
+});
+
+test('one config folder given twice, in two spellings, is one account; wrong arguments end 2 before anything is read', async (t) => {
+  const p = plantRelations(tmpDir('centaur-count-'), NOW);
+  const twice = await ran(['--root', p.roots[0], '--root', `${p.roots[0]}/`, '--home', p.home, '--json']);
+  assert.deepEqual([twice.code, JSON.parse(twice.log).read.accounts, JSON.parse(twice.log).read.sessions], [0, 1, 8]);
+
+  const listedDirs = [];
+  const { readdirSync } = fs;
+  t.mock.method(fs, 'readdirSync', (dir, ...rest) => { listedDirs.push(String(dir)); return readdirSync(dir, ...rest); });
+  for (const [argv, given] of [
+    [['--days', '0'], '0'], [['--days', '3651'], '3651'], [['--days', '1.5'], '1.5'], [['--days'], null], [['--root'], null], [['--root', '--json'], '--json'], [['--home'], null], [['--wat'], '--wat'],
+    [['--demo', '--root', p.roots[0]], p.roots[0]], [[p.roots[0]], p.roots[0]],
+  ]) {
+    const out = await ran(argv);
+    assert.deepEqual([out.code, out.log], [2, ''], argv.join(' '));
+    assert.match(out.err, /^count-relations: [^\n]+$/, argv.join(' '));
+    if (given !== null) assert.ok(!out.err.split(/[\s,;:()]+/).includes(given), out.err);
+  }
+  assert.deepEqual(listedDirs, []);
+  assert.deepEqual(parseArgs([]), { mode: 'count', roots: [], home: null, days: 30, json: false, problem: null });
+  assert.equal(parseArgs(['--days', '3650']).days, 3650);
+});
+
+test('--help says who runs it, that it only reads, and whose the rules are', async () => {
+  const out = await ran(['--help']);
+  assert.equal(out.code, 0);
+  assert.match(out.log, /^Counts how far/);
+  for (const said of [/^A person runs it/m, /^It only reads/m, /this script's own/, /--demo/]) assert.match(out.log, said);
+});
+
+test('at no time are more than eight sessions held by one index', async () => {
+  const root = tmpDir('centaur-count-');
+  writeTree(root, Array.from({ length: 20 }, (_, i) => fake({ start: NOW - 60 * MIN }).prompt(`${i}`).tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' }).end('done')));
+  const held = [];
+  const got = await countIn({ roots: [root], home: path.join(root, 'none'), days: 30, now: () => NOW, onIndex: (index) => held.push(index) });
+  const opened = held.map((index) => [...index.entries.values()].filter((e) => !e.stub).length);
+  assert.deepEqual(opened.sort((a, b) => a - b), [4, 8, 8]);
+  assert.equal(got.sessions.length, 20);
+});
+
+test('how far it is comes in numbers alone, once in fifty sessions', async () => {
+  const root = tmpDir('centaur-count-');
+  writeTree(root, Array.from({ length: 51 }, (_, i) => fake({ start: NOW - MIN, cwd: `/work/${SECRET}/${i}` }).prompt(SECRET).end('done')));
+  const out = await ran(['--root', root, '--home', path.join(root, 'none')]);
+  assert.deepEqual([out.code, out.err], [0, 'count-relations: 50 of 51 sessions']);
+});
+
+test('an approved call a live session still waits for is open, not lost', async () => {
+  const root = tmpDir('centaur-count-');
+  const home = path.join(root, 'home');
+  const command = 'git push --force origin main';
+  const f = fake({ start: NOW - 5_000 }).prompt('push').pending('Bash', { command }).live('busy');
+  writeTree(root, [f], { pid: process.pid - 1 });
+  new State(home, () => NOW).appendLog('approvals', { id: 'ap-1', sessionId: f.id, tool: 'Bash', command, rule: 'force-push', toolUseId: f.openedLast, requestedAt: NOW - 2_000, decision: 'allow', decidedAt: NOW - 1_000 });
+  const { approvals } = tally(await countIn({ roots: [root], home, days: 30, now: () => NOW }), { accounts: 1, days: 30, peakMB: 0 });
+  assert.deepEqual([approvals.counted, approvals.open, approvals.unseen], [1, 1, 0]);
+});
+
+test('two sessions are a pair when one change of each is at most an hour apart, however many changes each made', () => {
+  const pairs = (...sessions) => [pairsWithin(sessions, 'folder').pairs, pairsWithin(sessions, 'file').pairs];
+  assert.deepEqual(pairs(met({ at: [0, 50, 100] }), met({ at: [160] })), [1, 1]);
+  assert.deepEqual(pairs(met({ at: [0, 50, 100] }), met({ at: [161] })), [0, 0]);
+  assert.deepEqual(pairs(met({ at: [0, 200] }), met({ at: [100] })), [0, 0]);
+  // Several stretches of each that meet are still one pair, and so are several files.
+  assert.deepEqual(pairs(met({ at: [0, 200] }), met({ at: [10, 210] })), [1, 1]);
+  assert.deepEqual(pairs(met({ at: [0] }), met({ folder: '/w/b', at: [10], here: false })), [0, 1]);
+  assert.deepEqual(pairsWithin([met({ at: [0] }), met({ at: [10] }), met({ at: [20] })], 'folder'), { pairs: 3, sessions: 3, places: 1 });
+  // A session that changed a file of its folder by a shell command names no file.
+  assert.deepEqual(pairs(met({ at: [0], file: null }), met({ at: [10] })), [1, 0]);
+  // A stretch that ended long ago does not hide one that still goes on.
+  assert.deepEqual(pairsWithin([met({ at: [0, 60, 120, 180] }), met({ at: [30] }), met({ at: [200] })], 'folder'), { pairs: 2, sessions: 3, places: 1 });
+});
+
+test('overtaken', () => {
+  const over = (own, ...others) => overtakenPasses([met({ pass: [10], ...own }), ...others]).overtaken;
+  assert.equal(over({}, met({ at: [20] })), 1);
+  assert.equal(over({}, met({ at: [70] })), 1);
+  assert.equal(over({}, met({ at: [5] })), 0);
+  assert.equal(over({}, met({ at: [71] })), 0);
+  assert.equal(over({ at: [15] }, met({ at: [20] })), 0, 'its own change came first');
+  assert.equal(over({ pass: [10, 15] }, met({ at: [20] })), 1, 'the later of its passes only');
+  assert.equal(over({ fail: [15] }, met({ at: [20] })), 0, 'it checked again first');
+  assert.equal(over({ pass: [], fail: [10] }, met({ at: [20] })), 0);
+  assert.equal(over({}, met({ folder: '/w/b', at: [20] })), 0);
+  assert.equal(over({}, met({ at: [20], here: false })), 0, 'a file outside the folder');
+  assert.deepEqual(overtakenPasses([met({ pass: [10, 100] }), met({ at: [20, 110] }), met({ pass: [500] })]), { passes: 3, overtaken: 2, sessions: 1 });
+});
+
+test('stops', () => {
+  const stop = (type, resetsAt, account = 'one') => met({ account, stop: { type, resetsAt } });
+  const of = (...sessions) => { const { groups, shared, most, unknown } = stopGroups(sessions); return { groups, shared, most, unknown }; };
+  assert.deepEqual(of(stop('five_hour', 1_000_000), stop('five_hour', 1_060_000)), { groups: 1, shared: 1, most: 2, unknown: 0 });
+  assert.deepEqual(of(stop('five_hour', 1_000_000), stop('five_hour', 1_060_001)), { groups: 2, shared: 0, most: 1, unknown: 0 });
+  assert.deepEqual(of(stop('five_hour', 1_000_000), stop('five_hour', 1_000_000, 'two')), { groups: 2, shared: 0, most: 1, unknown: 0 });
+  assert.deepEqual(of(stop('five_hour', 1_000_000), stop('seven_day', 1_000_000)), { groups: 2, shared: 0, most: 1, unknown: 0 });
+  assert.deepEqual(of(stop(null, 1_000_000), stop('five_hour', null), met()), { groups: 0, shared: 0, most: 0, unknown: 2 });
+  assert.deepEqual(stopGroups([stop('seven_day_opus', 1), stop('five_hour', 1)]), { stopped: 2, groups: 2, shared: 0, most: 1, unknown: 0, five_hour: 1, seven_day: 0, other: 1 });
+});
+
+test('one number is two pull requests where two repositories have it', () => {
+  const prs = (...list) => met({ prs: list.map(([repo, number]) => ({ repo, number })) });
+  assert.deepEqual(samePrNumbers([prs(['o/a', 7], ['o/b', 7]), prs(['O/A', 7], ['o/a', 8])]), { prs: 3, numbers: 1, sessions: 1 });
+  assert.deepEqual(samePrNumbers([prs(['o/a', 7]), prs(['o/b', 7])]), { prs: 2, numbers: 1, sessions: 0 });
+  assert.deepEqual(samePrNumbers([prs([null, 7], ['o/a', 7])]), { prs: 1, numbers: 0, sessions: 0 }, 'a repository nobody names is not another one');
+});
+
+test('a change belongs to the folder when it has no name or its file is in it; a temporary file is no change', () => {
+  const reduce = (cwd, own) => reduceSession({ cwd }, own.map((c) => ({ t: 1, ...c })), { account: 'one', ord: 1 });
+  assert.deepEqual(reduce('/w/a', [{ path: null, cwd: '/w/a' }, { path: '/w/a/x' }, { path: '/w/ab/x' }, { path: '/tmp/x' }, { path: '/w/a/y', open: true }]).changes, [
+    { t: 1, file: null, here: true }, { t: 1, file: '/w/a/x', here: true }, { t: 1, file: '/w/ab/x', here: false },
+  ]);
+  // A file a subagent changed, at its last change; and only the checks that say something of this folder.
+  const { changes, runs } = reduceSession({ cwd: '/w/a', filesByAgents: [{ abs: '/w/a/z', last: 5 }, { abs: '/tmp/z', last: 5 }, { abs: '/w/a/open', last: null }],
+    evidenceDetail: { runs: [{ ts: 1, outcome: 'pass' }, { ts: 2, outcome: 'pass', elsewhere: true }, { ts: 3, outcome: 'masked' }] } }, [], { account: 'one', ord: 1 });
+  assert.deepEqual([changes, runs], [[{ t: 5, file: '/w/a/z', here: true }], [{ t: 1, pass: true }, { t: 3, pass: false }]]);
+  // A command run from another checkout changes that one, and a time nobody recorded is near nothing.
+  assert.deepEqual(reduce('/w/a', [{ path: null, cwd: '/w/a/.claude/worktrees/b' }, { path: null, cwd: '/w/a', t: null }]).changes, []);
+  // A session that lives under the temp folder works there: its files are its project's.
+  assert.deepEqual(reduce('/tmp/p', [{ path: '/tmp/p/x' }, { path: '/tmp/q' }]).changes, [{ t: 1, file: '/tmp/p/x', here: true }]);
+  // On a drive and on a network share the case and the slashes tell nothing apart, whatever system this runs on.
+  for (const [written, again] of [['C:\\Work\\A', 'c:/work/a'], ['\\\\Host\\Share\\A', '//host/share/a']]) {
+    const [one, two] = [reduce(written, [{ path: `${written}\\x.js` }]), reduce(again, [{ path: `${again}/X.js` }])];
+    assert.equal(one.folder, two.folder);
+    assert.deepEqual(one.changes, two.changes);
+    assert.equal(one.changes[0].here, true, written);
+  }
+});
+
+test('a session does not meet the one it was forked from in what it copied of it', async () => {
+  const root = tmpDir('centaur-count-');
+  const first = fake({ start: NOW - 60 * MIN }).prompt('one').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).directivesIn([{ id: 'd1', text: 'two' }], 'Read')
+    .tool('Bash', { command: 'npm test' }, { text: '1 passing' }).tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' }).rateLimited('five_hour', NOW);
+  const fork = fake({ start: NOW - 60 * MIN });
+  fork.records = first.records.map((r) => ({ ...r, sessionId: fork.id }));
+  writeTree(root, [first, fork]);
+  const counted = async () => {
+    const c = tally(await countIn({ roots: [root], home: path.join(root, 'none'), days: 30, now: () => NOW }), { accounts: 1, days: 30, peakMB: 0 });
+    return [c.read.sessions, c.folder.pairs, c.file.pairs, c.overtaken.passes, c.overtaken.overtaken, c.stops.stopped, c.directives.delivered];
+  };
+  assert.deepEqual(await counted(), [2, 0, 0, 1, 0, 1, 1]);
+  // From where it goes on by itself it is a session like any other.
+  fork.clock = first.clock + MIN;
+  writeTree(root, [fork.prompt('three').tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'b', new_string: 'c' }, { text: 'ok' }).end('done')]);
+  first.clock += 2 * MIN;
+  writeTree(root, [first.prompt('four').tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'c', new_string: 'd' }, { text: 'ok' }).end('done')]);
+  assert.deepEqual((await counted()).slice(0, 3), [2, 1, 1]);
+});
+
+test('the sweeps grow with the history, not with its square', () => {
+  // Two sessions that change one file again and again within one hour, and many short ones over the years after it: what
+  // is compared with each other, the changes of the two or the sessions of the folder, shows.
+  const history = (n) => ({
+    length: n,
+    sessions: [
+      met({ at: Array.from({ length: n / 4 }, (_, i) => i / 1000) }),
+      met({ at: Array.from({ length: n / 4 }, (_, i) => (i + 0.5) / 1000), pass: Array.from({ length: n / 4 }, (_, i) => (i + 0.75) / 1000) }),
+      ...Array.from({ length: n / 2 }, (_, i) => met({ at: [90 + i * 90], pass: [91 + i * 90] })),
+    ],
+  });
+  const large = history(80_000);
+  const small = history(20_000);
+  for (const [name, run] of [['folder', (h) => pairsWithin(h.sessions, 'folder').pairs], ['file', (h) => pairsWithin(h.sessions, 'file').pairs], ['overtaken', (h) => overtakenPasses(h.sessions).overtaken]]) {
+    const g = growth(large, small, run);
+    assert.ok(g.ok, `${name}: ${g.detail}`);
+    assert.ok(run(small) > 0, `${name}: there is something to count`);
+  }
+});
+
+test('an error of its own is said by its code or not at all', async (t) => {
+  const p = plantRelations(tmpDir('centaur-count-'), NOW);
+  let thrown = new Error(`cannot read ${SECRET}`);
+  t.mock.method(Index.prototype, 'detail', async () => { throw thrown; });
+  assert.deepEqual(await ran(argsOf(p)), { code: 1, log: '', err: 'count-relations: stopped: an error of its own' });
+  thrown = Object.assign(new Error(SECRET), { code: 'ENOSPC' });
+  assert.deepEqual(await ran(argsOf(p)), { code: 1, log: '', err: 'count-relations: stopped: ENOSPC' });
+  thrown = Object.assign(new Error(SECRET), { code: SECRET });
+  assert.deepEqual(await ran(argsOf(p)), { code: 1, log: '', err: 'count-relations: stopped: an error of its own' });
+});
+
+test('every word the product has for a call\'s end has its row in the table', () => {
+  for (const word of [...CALL_OUTCOMES, ...UNSEEN_WHY]) assert.equal(TABLE.filter((row) => row.at === `approvals.${word}`).length, 1, word);
+  assert.equal(new Set(TABLE.map((row) => row.label)).size, TABLE.length, 'a label names one count');
+  assert.equal(new Set(TABLE.map((row) => row.at)).size, TABLE.length);
+});
+
+test('--demo says whether every count is the planted one', async () => {
+  const right = await ran(['--demo']);
+  assert.equal(right.code, 0, right.log);
+  assert.equal(right.log.split('\n').at(-1), 'self-test: every count is the planted one');
+  assert.match(right.log, /^Fabricated data: these numbers describe a planted history, not yours\.$/m);
+  const wrong = await ran(['--demo'], { ...PLANTED, file: { ...PLANTED.file, pairs: 3 } });
+  assert.equal(wrong.code, 1);
+  const { label } = TABLE.find((row) => row.at === 'file.pairs');
+  assert.deepEqual(wrong.log.split('\n').filter((line) => line.startsWith('self-test:')), [`self-test: ${label} is 2, planted 3`]);
+  // As JSON the counts are one document, and what the test says of them is beside it.
+  const json = await ran(['--demo', '--json']);
+  assert.deepEqual([json.code, JSON.parse(json.log).fabricated, json.err], [0, true, 'self-test: every count is the planted one']);
+});
