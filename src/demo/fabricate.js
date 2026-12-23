@@ -635,9 +635,10 @@ export class FakeSession {
  * Writes sessions into `root` using Claude Code's on-disk layout.
  * @param {string} root config dir (the fake ~/.claude)
  * @param {FakeSession[]} sessions
+ * @param {{pid?:number}} [o] pid: the live sessions are the processes after it, and their registry files are named by them;
+ *   trees that one tower reads together need pids of their own
  */
-export function writeTree(root, sessions) {
-  let pid = 4100;
+export function writeTree(root, sessions, { pid = 4100 } = {}) {
   for (const s of sessions) {
     const dir = path.join(root, 'projects', encodeCwd(s.cwd));
     fs.mkdirSync(dir, { recursive: true });

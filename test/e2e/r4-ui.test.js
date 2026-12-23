@@ -99,7 +99,8 @@ test('U1a: a request from another session is announced above an open deck in a n
   // …and it can be decided from here.
   await page.locator('.approval', { hasText: 'git reset --hard' }).locator('.btn.is-deny').click();
   await page.waitForFunction(() => document.querySelector('.dock-count')?.innerText === '1');
-  assert.deepEqual(app.desk.recentApprovals(5).map((a) => [a.rule, a.decision]), [['discard-changes', 'deny']]);
+  // (The demo's own decided request is one from days ago.)
+  assert.deepEqual(app.desk.recentApprovals(5).map((a) => [a.rule, a.decision]), [['drop-data', 'allow'], ['discard-changes', 'deny']]);
 });
 
 test('U1a: in a wide window the cards themselves sit above whatever is open', async (t) => {
@@ -706,7 +707,7 @@ test('U10: every interface string exists in both languages, and English mode lea
     await page.locator('.deck-actions .btn', { hasText: 'Copy resume command' }).click();
     await clean(`deck of ${s.project}, composer, editor and resume command open`);
   }
-  const raw = page.locator('.linkish', { hasText: /^Raw$/ }).first();
+  const raw = page.locator('.turn .linkish', { hasText: /^Raw$/ }).first();      // not the one in the evidence gauge's line, which is out of sight
   await raw.click();
   await page.waitForSelector('.drawer .raw');
   await clean('raw drawer');

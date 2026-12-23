@@ -352,11 +352,12 @@ export function portRefusal(err, port, platform = process.platform) {
 /**
  * Starts a tower. Until it is listening it changes nothing a running tower relies on, and a start
  * that fails — or is stopped half-way — undoes what it began (the demo's scratch directory included).
- * @param {{port?:string|number, host?:string, allowHost?:string[], root?:string[], home?:string, auth?:boolean, open?:boolean, days?:string|number, demo?:boolean, quiet?:boolean,
+ * @param {{port?:string|number, host?:string, allowHost?:string[], root?:string[], home?:string, auth?:boolean, open?:boolean, days?:string|number, demo?:boolean, demoAccounts?:number, quiet?:boolean,
  *          launch?:(url:string)=>void, onStop?:(stop:()=>Promise<void>)=>void, heartbeatMs?:number, log?:(...parts:any[])=>void, input?:import('node:stream').Readable|null,
  *          clock?:()=>number, foreground?:()=>boolean, glanceMs?:number, onGlance?:(what:string)=>void, raise?:(entry:object)=>void,
  *          deepLinkHandler?:(o:{env:object, platform:string, exists:Function, run:Function})=>Promise<string>, loopMs?:number, loopRemakeMs?:number}} opts
  *   allowHost: further names a request's Host may carry (a tunnel, a proxy)
+ *   demoAccounts: tests only: 2 writes a second account's config folder beside the demo's; anything else, the one folder
  *   launch: what `open` hands the address to, instead of the system's browser launcher
  *   onStop: called before anything is created, with the function that undoes whatever exists by the time it is called
  *   log: where the tower's news goes (a failed scan, an internal error, an alarm); stderr by default
@@ -414,7 +415,7 @@ export async function runTower(opts = {}) {
   try {
     if (opts.demo) {
       scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'centaur-demo-'));
-      roots = [path.join(scratch, 'claude')];
+      roots = (opts.demoAccounts === 2 ? ['claude', 'claude-work'] : ['claude']).map((name) => path.join(scratch, name));
       home = path.join(scratch, 'home');
       isAlive = () => true;
     }
@@ -435,7 +436,7 @@ export async function runTower(opts = {}) {
     // hook carries back what the heartbeat wrote. One word for the run — two made every genuine answer look forged. A desk
     // that has none is given one here. No secret: the file is the user's to read; only a mark of which run wrote it.
     if (typeof desk.nonce !== 'string' || !desk.nonce) desk.nonce = crypto.randomBytes(16).toString('base64url');
-    if (opts.demo) stopPulse = startPulse(roots[0], writeDemo(roots[0], desk, state).pulse);
+    if (opts.demo) stopPulse = startPulse(roots[0], writeDemo(roots, desk, state).pulse);
 
     // The token is never written to disk or printed: a process that can read your files or your scrollback must not
     // be able to act as you. It lives in the authority, in this process.
