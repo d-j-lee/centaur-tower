@@ -6,7 +6,7 @@ import { DIRECTIVE_MARK } from './normalize.js';
 import { cwdAt } from './session.js';
 
 /** Phases that hold the human's words, not the session's: a message typed mid-turn, a queued prompt a hook delivered. */
-const HUMAN_SOURCES = new Set(['steer', 'directive']);
+export const HUMAN_SOURCES = new Set(['steer', 'directive']);
 /** The human's text of a delivered directive, without the markers the hook put around it. */
 const directiveText = (text) => String(text ?? '').replace(DIRECTIVE_MARK, '').replace(/^\s+/, '').trimEnd();
 /** How many directives one continuation opens phases for: what a hook delivers at once is a handful, never a list to grow. */
@@ -56,10 +56,12 @@ function newTurn(n, ev) {
   // and the feed's beats carry it on.
   if (woken && turn.wake === 'task_done' && typeof ev.status === 'string' && ev.status) turn.status = ev.status;
   if (woken && turn.wake === 'peer' && ev.status === 'handback') turn.status = ev.status;
+  if (!woken && ev?.heard !== undefined) turn.heard = ev.heard;      // where the prompt that opened it was read (session.js)
   return turn;
 }
 
-const newPhase = (title, src, ev) => ({ title, src, note: null, line: ev.l, start: ev.t, end: ev.t, steps: [], tools: 0, errors: 0 });
+/** `heard`: where the human's words that opened the phase were read (session.js); no key while they are not, or in any other phase. */
+const newPhase = (title, src, ev) => ({ title, src, note: null, line: ev.l, ...(ev.heard === undefined ? {} : { heard: ev.heard }), start: ev.t, end: ev.t, steps: [], tools: 0, errors: 0 });
 /** A text that ended a turn, when the turn then went on anyway: it stays what it was — a report, with its words. */
 const reportPhase = (ev) => ({ ...newPhase(headline(ev.text), 'report', ev), text: ev.text, ...(ev.cut ? { cut: true } : {}) });
 
@@ -110,8 +112,9 @@ export function buildStory(session) {
     if (!turn) return;
     const text = turn._text;
     // A trailing text is the turn's report — unless the turn is still open and the model said it would continue.
-    if (text && !(isLast && text.stop === 'tool_use')) turn.final = { line: text.l, text: text.text, ...(text.cut ? { cut: true } : {}) };
-    else if (text) turn.phases.push({ ...newPhase(headline(text.text), 'narration', text) });
+    if (text && !(isLast && text.stop === 'tool_use')) {
+      turn.final = { line: text.l, text: text.text, ...(text.cut ? { cut: true } : {}), ...(text.limited ? { limited: true } : {}), ...(text.apiError ? { apiError: true } : {}) };
+    } else if (text) turn.phases.push({ ...newPhase(headline(text.text), 'narration', text) });
     turn.stats.files = turn._files.size;
     turn.ms = turn.start !== null && turn.end !== null ? turn.end - turn.start : 0;
     if (turn.interrupted) turn.state = 'interrupted';

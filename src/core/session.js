@@ -110,6 +110,8 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     last: { kind: null, ts: null, stop: null, line: -1, apiError: false },
     lastText: null,
     lastTextMsg: null,        // API message the last text block belongs to: one report can arrive as several records
+    lastMsg: null,            // API message the last assistant record belongs to
+    unheard: null,            // the human's words no response has been written after yet: {msg, evs} (see holdWords)
     creating: new Map(),      // TaskCreate calls waiting for the id in their result
     editing: new Map(),       // Edit/Write calls waiting for their result: what to take back if the call failed
     wake: null,               // the event of the wake that opened the current turn, if a wake did
@@ -552,9 +554,28 @@ function onToolResult(s, rec, result) {
   }
 }
 
+/**
+ * The human's words (a P or a D event) that the session has not read yet. A response already being written when they
+ * arrived was asked for without them, and it goes on for as many records as it has: `msg` is its id. The first record
+ * of another message is the first thing written after they were read: its line is their `heard` (heardAt).
+ */
+function holdWords(s, ev) {
+  s.unheard ??= { msg: s.lastMsg, evs: [] };
+  s.unheard.evs.push(ev);
+}
+/** A record that names no message is a message of its own. */
+function heardAt(s, rec) {
+  if (s.unheard && (!rec.msgId || rec.msgId !== s.unheard.msg)) {
+    for (const ev of s.unheard.evs) ev.heard = rec.line;
+    s.unheard = null;
+  }
+  s.lastMsg = rec.msgId;
+}
+
 function onAssistant(s, rec) {
   s.counts.assistant += 1;
   s.toldDirectives.clear();
+  heardAt(s, rec);
   // Read as written; shown as normalize keeps it (masked, a stand-in may stand for it — then what it names is kept beside it).
   if (rec.modelId && !rec.modelId.startsWith('<')) {
     s.model = rec.model;
@@ -579,7 +600,8 @@ function onAssistant(s, rec) {
       const text = clip(said, TEXT_KEEP);
       // cont: another text block of the message the previous text belongs to — one report, not two. cut: the text is
       // the first part of a longer one (clip() ends it in "…"); only this says so, not its length or its last character.
-      s.events.push({ k: 'A', l: rec.line, t: rec.ts ?? s.lastTs, text, ...(said.length > TEXT_KEEP ? { cut: true } : {}), stop: rec.stop, apiError: rec.apiError, cont: rec.msgId !== null && rec.msgId === s.lastTextMsg });
+      // limited: the API's refusal for a rate limit, in Claude Code's words.
+      s.events.push({ k: 'A', l: rec.line, t: rec.ts ?? s.lastTs, text, ...(said.length > TEXT_KEEP ? { cut: true } : {}), stop: rec.stop, apiError: rec.apiError, ...(rec.rateLimit ? { limited: true } : {}), cont: rec.msgId !== null && rec.msgId === s.lastTextMsg });
       s.lastText = { line: rec.line, ts: rec.ts, text };
       s.lastTextMsg = rec.msgId;
     } else if (b.type === 'thinking') {
@@ -618,6 +640,7 @@ function onPrompt(s, rec, t) {
   const ev = { k: 'P', l: rec.line, t, text, human: rec.human, mode: rec.mode, queued, ...(rec.command ? { slash: true } : {}) };
   if (handed) Object.assign(ev, { woke: true, directives: handed.map((d) => ({ id: kept(s, d.id, WORD_KEEP), text: clip(shown(s, d.text), TEXT_KEEP) })) });
   s.events.push(ev);
+  holdWords(s, ev);
   const prevPrompt = { ts: s.lastPromptTs, mode: s.promptMode, headless: s.headless, openTs: s.lastTurnOpenTs, openBy: s.lastTurnOpenBy };
   s.lastTurnOpenTs = t;
   s.lastTurnOpenBy = 'prompt';
@@ -736,7 +759,9 @@ function onDirectives(s, rec, t) {
   const fresh = rec.directives.slice(0, DIRECTIVES_KEPT).filter((d) => !s.toldDirectives.has(d.id));
   if (!fresh.length || s.last.kind === null) return;
   for (const d of fresh) s.toldDirectives.add(d.id);
-  s.events.push({ k: 'D', l: rec.line, t, hook: kept(s, rec.hookEvent, WORD_KEEP) || null, directives: fresh.map((d) => ({ id: kept(s, d.id, WORD_KEEP), text: clip(shown(s, d.text), TEXT_KEEP) })) });
+  const ev = { k: 'D', l: rec.line, t, hook: kept(s, rec.hookEvent, WORD_KEEP) || null, directives: fresh.map((d) => ({ id: kept(s, d.id, WORD_KEEP), text: clip(shown(s, d.text), TEXT_KEEP) })) };
+  s.events.push(ev);
+  holdWords(s, ev);
 }
 
 /** Applies one normalized record. Mutates and returns the session. */

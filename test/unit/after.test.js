@@ -1,0 +1,239 @@
+// What stands in the record after a directive (docs/ARCHITECTURE.md): files, checks and the turn's end, in the order the
+// record holds them, never as the directive's doing. The last words' checks say what the evidence mark says.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fake, growth, load, tmpDir } from '../helpers.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
+import { buildStory } from '../../src/core/story.js';
+import { inferStatus } from '../../src/core/status.js';
+import { WAKE_HEADER } from '../../src/core/wake.js';
+import { evidenceFor } from '../../src/core/evidence.js';
+import { afterDirectives } from '../../src/core/outcome.js';
+
+const at = (f) => new Date(f.clock).toISOString();
+const edit = (f, name, res) => f.tool('Edit', { file_path: name.startsWith('/') ? name : `/work/shop-api/${name}`, old_string: 'a', new_string: 'b' }, res);
+const run = (f, command, res) => f.tool('Bash', { command }, res);
+const steer = (f, text) => f.raw({ type: 'attachment', timestamp: at(f), attachment: { type: 'queued_command', prompt: text, origin: { kind: 'human' } } });
+const esc = (f) => f.raw({ type: 'user', timestamp: at(f), message: { role: 'user', content: '[Request interrupted by user]' } });
+const apiError = (f) => f.raw({ type: 'assistant', isApiErrorMessage: true, timestamp: at(f), message: { id: 'err1', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'API Error: 529 Overloaded' }] } });
+/** A session at work when a directive reaches it, at a call it makes. */
+const told = (ids = ['d1']) => fake().prompt('결제 정리해줘').tool('Read', { file_path: '/work/shop-api/src/pay.js' }, { text: 'x' }).directivesIn(ids.map((id) => ({ id, text: `README도 (${id})` })), 'Read');
+
+/** One transcript alone, its process running or gone. */
+function alone(f, { alive = true, stop = null } = {}) {
+  const session = load(f);
+  const status = inferStatus(session, { now: f.clock + 1000, registryKnown: true, registry: alive ? { alive: true, status: session.pending.size ? 'waiting' : 'idle', updatedAt: f.clock } : null });
+  return afterDirectives({ session, story: buildStory(session), evidenceDetail: evidenceFor(session), stop, status });
+}
+
+/** The same through the index, which reads the subagents. */
+async function indexed(f) {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const state = new State(tmpDir('centaur-home-'), () => f.clock);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => f.clock }), now: () => f.clock, isAlive: () => true });
+  await index.scan();
+  const e = index.entries.get(f.id);
+  const agents = index.agentRows(e);
+  const { status } = index.summary(e, index.jobsFor(e), agents);
+  const { work, evidence } = index.workOf(e);
+  const acted = (id) => e.agents.get(id)?.session.counts.edits > 0;
+  return { evidence, work, after: afterDirectives({ session: e.session, story: index.storyOf(e.session), agents, work, evidenceDetail: evidence, status, acted }) };
+}
+
+const PASS = { cat: 'test', outcome: 'pass' };
+const FAIL = { error: 'Exit code 1\n1 failing' };
+
+test('afterDirectives: what the record holds after the words were read, to the end of the turn', () => {
+  for (const [name, build, expected, o] of [
+    ['two files, one of them twice, and a check', (f) => run(edit(edit(edit(f, 'a.js'), 'b.js'), 'a.js'), 'npm test').end('됐습니다.'), { files: 2, checks: [PASS] }],
+    ['one file on a Windows drive, spelled two ways', (f) => { f.cwd = 'C:\\work\\shop-api'; return edit(edit(f, '/c/work/shop-api/a.js'), '/C/work/shop-api/A.js').end('됐습니다.'); }, { files: 1 }],
+    ['a pass, then another edit', (f) => edit(run(edit(f, 'a.js'), 'npm test'), 'b.js').end('됐습니다.'), { files: 2, checks: [{ ...PASS, later: true }] }],
+    ['a check and a change after it on one line', (f) => run(f, 'npm test && npx prettier --write .').end('됐습니다.'), { shellOnly: true, checks: [{ ...PASS, later: true }] }],
+    ['a pass, then a command that changes files and was denied', (f) => run(run(f, 'npm test'), 'npx prettier --write .', { error: 'no', denial: 'user-rejected' }).end('됐습니다.'), { checks: [{ ...PASS, later: true }] }],
+    ['a failure, then an edit', (f) => edit(run(f, 'npm test', FAIL), 'a.js').end('못 했습니다.'), { files: 1, checks: [{ cat: 'test', outcome: 'fail' }] }],
+    ['a failure, then a pass', (f) => run(run(f, 'npm test', FAIL), 'npm test').end('됐습니다.'), { checks: [PASS] }],
+    ['a result hidden by a pipe', (f) => run(edit(f, 'a.js'), 'npm test | tail -3').end('됐습니다.'), { files: 1, checks: [{ cat: 'test', outcome: 'masked' }] }],
+    ['each kind of check, its last', (f) => run(run(run(f, 'npm run lint', FAIL), 'npm test'), 'npm run build').end('끝'), { checks: [PASS, { cat: 'lint', outcome: 'fail' }, { cat: 'build', outcome: 'pass' }] }],
+    ['a check in another folder only', (f) => run(f, 'cd ../other && npm test').end('끝'), { checks: [{ ...PASS, elsewhere: true }] }],
+    ['a check here, then one in another folder', (f) => run(run(f, 'npm test', FAIL), 'cd ../other && npm test').end('끝'), { checks: [{ cat: 'test', outcome: 'fail' }] }],
+    ['a check in another folder, where the mark rests on one made before the words', () => run(run(fake().prompt('시작'), 'npm test').directivesIn([{ id: 'd1', text: 'README도' }]), 'cd ../other && npm test').end('끝'), { checks: [{ ...PASS, elsewhere: true }] }],
+    ['a file edited and a command that changes files', (f) => run(edit(f, 'a.js'), 'npx prettier --write .').end('끝'), { files: 1, least: true }],
+    ['only a command that changes files, though it failed', (f) => run(f, 'npx prettier --write .', FAIL).end('끝'), { shellOnly: true }],
+    ['only files outside the project', (f) => edit(edit(f, '/tmp/n.txt'), '.claude/notes.md').end('끝'), { scratchOnly: true }],
+    ['a command and a workflow run left in the background', (f) => f.background('npm run dev').workflow({ name: 'audit', agents: [] }).end('끝'), { jobs: 2 }],
+    ['talk and reading only', (f) => run(f, 'git status', { text: 'clean' }).end('끝'), { none: true }],
+    ['an edit that failed and one that was denied', (f) => edit(edit(f, 'a.js', { error: 'String to replace not found' }), 'b.js', { error: 'no', denial: 'user-rejected' }).end('끝'), { none: true }],
+    ['a command that changes files, denied', (f) => run(f, 'npx prettier --write .', { error: 'no', denial: 'user-rejected' }).end('끝'), { none: true }],
+    ['an edit waiting for its permission', (f) => edit(f, 'a.js', { pending: true }), undefined],
+    ['nothing written yet', (f) => f, undefined],
+    ['at work, nothing visible yet', (f) => f.say('보겠습니다.'), undefined],
+    ['a question the session waits on', (f) => f.pending('AskUserQuestion', { questions: [{ question: '어느 쪽?', options: [{ label: 'A' }] }] }), { end: 'waiting' }],
+    ['a question whose process is gone', (f) => f.pending('AskUserQuestion', { questions: [{ question: '어느 쪽?', options: [{ label: 'A' }] }] }), { end: 'interrupted' }, { alive: false }],
+    ['a report that ends in a question mark', (f) => f.end('어느 쪽으로 할까요?'), { none: true }],
+    ['a usage limit', (f) => edit(f, 'a.js').rateLimited(), { files: 1, end: 'limit' }],
+    ['an API error', (f) => apiError(edit(f, 'a.js')), { files: 1, end: 'failed' }],
+    ['the human\'s Esc', (f) => esc(edit(f, 'a.js')), { files: 1, end: 'interrupted' }],
+    ['a stop asked for at the tower', (f) => edit(f, 'a.js'), { files: 1, end: 'stopped' }, { stop: { outcome: 'stopped', requestedAt: Infinity } }],
+    ['a stop asked for, and a call still waiting', (f) => edit(edit(f, 'a.js'), 'b.js', { pending: true }), { files: 1 }, { stop: { outcome: 'stopped', requestedAt: Infinity } }],
+    ['a stop asked for before this turn', (f) => edit(f, 'a.js'), { files: 1 }, { stop: { outcome: 'stopped', requestedAt: 0 } }],
+  ]) assert.deepEqual(alone(build(told()), o).get('d1'), expected, name);
+});
+
+test('afterDirectives: a call of the message being written when the words landed is not after them', () => {
+  const f = fake().prompt('고쳐줘').say('둘을 고칩니다.');
+  const message = f.openMsg;
+  edit(f, 'a.js').directivesIn([{ id: 'd1', text: 'README도' }], 'Edit');
+  f.openMsg = message;
+  edit(f, 'b.js');
+  edit(f, 'README.md').end('됐습니다.');
+  assert.deepEqual(alone(f).get('d1'), { files: 1 });
+});
+
+test('afterDirectives: the human\'s next words end it, once they are read; words read together share it', () => {
+  const f = told(['d1', 'd2']);
+  edit(f, 'a.js').directivesIn([{ id: 'd3', text: '멈추지 말고' }], 'Edit');
+  f.say('네.').tool('Read', { file_path: '/work/shop-api/x' }, { text: 'x' });
+  steer(f, 'CSV만');
+  run(f, 'npm test');
+  const open = alone(f);
+  assert.deepEqual([...open], [['d1', { files: 1, with: 1 }], ['d2', { files: 1, with: 1 }], ['d3', { end: 'cut' }]]);
+  steer(f, '잠깐');
+  assert.deepEqual(alone(f).get('d3'), { end: 'cut' }, 'words not read yet end nothing');
+  // How the turn ended is said of the last words read in it alone: the words before them had their window closed by then.
+  const e = edit(edit(told(), 'a.js').directivesIn([{ id: 'd2', text: '하나 더' }], 'Edit'), 'b.js');
+  assert.deepEqual([...alone(esc(e))], [['d1', { files: 1 }], ['d2', { files: 1, end: 'interrupted' }]]);
+  // Nor does what came after the later words make a check before them old.
+  const c = edit(run(told(), 'npm test').directivesIn([{ id: 'd2', text: '하나 더' }], 'Bash'), 'b.js').end('끝');
+  assert.deepEqual([...alone(c)], [['d1', { checks: [PASS] }], ['d2', { files: 1 }]]);
+  // The same directive handed over twice is told where it first came.
+  const twice = edit(edit(told(), 'a.js'), 'b.js').directivesIn([{ id: 'd1', text: 'README도' }], 'Edit').end('끝');
+  assert.deepEqual([...alone(twice)], [['d1', { files: 2 }]]);
+  // The conversation compacted right after the words: the turn goes on, and what is read after them is still after them.
+  assert.deepEqual(alone(edit(told().compact(), 'a.js').end('끝')).get('d1'), { files: 1 });
+  // Handed over with the prompt that opened the turn: read with it.
+  const g = fake().prompt('이어서').directivesIn([{ id: 'd1', text: 'README도' }]);
+  g.records.at(-1).attachment.hookEvent = 'UserPromptSubmit';
+  assert.deepEqual(alone(edit(g, 'README.md').end('끝')).get('d1'), { files: 1, with: 1 });
+  // A wake opens the tower's own turn with it.
+  const w = fake().prompt('고쳐줘').end('됐습니다.').promptRaw(`${WAKE_HEADER}x\n\n[centaur:directive:d1]\nREADME도`);
+  assert.deepEqual(alone(edit(w, 'README.md').end('됐습니다.')).get('d1'), { files: 1 });
+  // Handed over at the turn's end: alone, and the turn goes on.
+  const h = fake().prompt('고쳐줘').end('됐습니다.').stopFeedback('d1', 'README도');
+  assert.equal(alone(h).get('d1'), undefined);
+  assert.deepEqual(alone(edit(h, 'README.md').end('됐습니다.')).get('d1'), { files: 1 });
+});
+
+test('afterDirectives: the work of a later turn is not after it; how its own turn ended stays', () => {
+  const next = (f) => edit(f.prompt('다음'), 'later.js').end('끝');
+  assert.deepEqual(alone(next(told().end('네.'))).get('d1'), { none: true });
+  assert.deepEqual(alone(next(edit(told(), 'a.js').rateLimited())).get('d1'), { files: 1, end: 'limit' });
+  assert.deepEqual(alone(next(apiError(told()))).get('d1'), { end: 'failed' });
+  assert.deepEqual(alone(next(esc(edit(told(), 'a.js')))).get('d1'), { files: 1, end: 'interrupted' });
+  assert.deepEqual(alone(next(edit(run(told(), 'npm test'), 'a.js').end('네.'))).get('d1'), { files: 1, checks: [{ ...PASS, later: true }] });
+  assert.deepEqual(alone(edit(edit(told(), 'a.js').prompt('다음'), 'b.js'), { stop: { outcome: 'stopped', requestedAt: Infinity } }).get('d1'), { files: 1 }, 'the stop ended the later turn');
+  assert.equal(alone(next(edit(told(), 'a.js', { pending: true }))).get('d1'), undefined, 'an edit the next prompt cut may have been made');
+  assert.deepEqual(alone(next(run(edit(told(), 'a.js'), 'npm test').end('네.'))).get('d1'), { files: 1, checks: [PASS] }, 'an edit of the next turn does not make its check old');
+  assert.equal(alone(next(run(told(), 'npm test', { pending: true }))).get('d1'), undefined, 'a check the next prompt cut was asked for');
+  assert.equal(alone(next(told())).get('d1'), undefined, 'words nobody read before the next prompt: what was done after them is that turn\'s');
+});
+
+test('afterDirectives: a subagent launched after it is part of it, one launched before is not', async () => {
+  const sub = (build, o = {}) => ({ type: 'general-purpose', description: 'w', build, ...o });
+  const slow = (f, name, ms, more = (s) => s) => f.agent(sub((s) => more(edit(s.tick(ms), name)).end('끝'), { background: true }));
+  const d1 = async (f) => (await indexed(f)).after.get('d1');
+  const before = (more) => slow(fake().prompt('나눠서'), 'before.js', 5000, more).directivesIn([{ id: 'd1', text: 'README도' }], 'Agent');
+
+  assert.deepEqual(await d1(edit(before(), 'after.js').agent(sub((s) => run(edit(s.tick(60_000), 'sub.js'), 'npm test').end('끝'))).end('됐습니다.')), { files: 2, checks: [{ ...PASS, agent: true }] });
+  assert.deepEqual(await d1(told().agent(sub((s) => edit(s, 'a.js'), { running: true }))), { files: 1, least: true, agents: 1 }, 'it may change more');
+  assert.deepEqual(await d1(told().agent(sub((s) => edit(s, 'a.js', { pending: true }), { running: true }))), { agents: 1 }, 'an edit waiting for its permission changed nothing');
+  assert.deepEqual(await d1(told().agent(sub((s) => run(s, 'npx prettier --write .').end('끝'))).end('끝')), { shellOnly: true });
+  assert.deepEqual(await d1(told().agent(sub((s) => run(edit(s, 'a.js'), 'npx prettier --write .').end('끝'))).end('끝')), { files: 1, least: true });
+  assert.deepEqual(await d1(told().agent(sub((s) => run(s, 'git log').end('끝'))).end('끝')), { none: true });
+  assert.equal(await d1(told().agent(sub((s) => { s.cwd = '/work/shop-api/.claude/worktrees/w'; edit(s, '/work/shop-api/.claude/worktrees/w/a.js').end('끝'); })).end('끝')), undefined, 'a file of another checkout: neither counted nor called none');
+  assert.deepEqual(await d1(before((s) => run(s, 'npm test')).end('끝')), { checks: [{ ...PASS, agent: true }] }, 'a check is said whoever ran it; the file is another\'s');
+  const checked = (f, res) => run(f.agent(sub((s) => run(s, 'npm test').end('끝'))), 'npm test', res).end('끝');
+  assert.deepEqual(await d1(checked(told(), FAIL)), { checks: [{ cat: 'test', outcome: 'fail' }] }, 'the last of the session\'s and the subagent\'s');
+  // In a turn that is over: what was launched in it counts whenever it was done, and what another subagent changed in the
+  // meantime is only a reason for a check to be old.
+  const over = (f) => f.tick(60_000).end('네.').prompt('다음').end('끝');
+  assert.deepEqual(await d1(over(run(slow(told(), 'slow.js', 120_000), 'npm test'))), { files: 1, checks: [{ ...PASS, later: true }] });
+  assert.deepEqual(await d1(over(run(before(), 'npm test'))), { checks: [{ ...PASS, later: true }] });
+  assert.equal(await d1(over(before().say('보겠습니다.'))), undefined, 'something changed meanwhile, though not by it');
+  assert.deepEqual(await d1(over(slow(fake().prompt('나눠서'), 'before.js', 120_000).directivesIn([{ id: 'd1', text: 'README도' }], 'Agent').say('보겠습니다.'))), { none: true }, 'what another changed after the turn is not after it');
+});
+
+test('afterDirectives: a subagent whose clock is behind the session\'s stands where the evidence places it', async () => {
+  const behind = (f, res) => f.agent({ type: 'general-purpose', description: 'w', build: (s) => run(s.tick(-600_000), 'npm test', res).end('끝') }).end('끝');
+  const words = (f) => f.directivesIn([{ id: 'd1', text: 'README도' }]);
+  const old = await indexed(behind(words(edit(fake().prompt('시작'), 'a.js'))));
+  assert.deepEqual([old.after.get('d1'), old.evidence.passed], [{ checks: [{ ...PASS, later: true, agent: true }] }, []], 'the edit before the words reads as after its check: the mark says so too');
+  const hidden = await indexed(behind(words(run(fake().prompt('시작'), 'npm test')), FAIL));
+  assert.deepEqual([hidden.after.get('d1'), hidden.evidence.checks], [undefined, { test: 'pass' }], 'the mark rests on the check before the words: the row says nothing of that kind, and not that none ran');
+});
+
+/** A small deterministic generator: the sessions are the same in every run. */
+const dice = (seed) => { let s = seed; return (n) => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return Math.floor((s / 2 ** 32) * n); }; };
+
+test('afterDirectives: the checks after the last words read say what the evidence mark says, whatever came in what order', async () => {
+  const seen = { pass: 0, later: 0, fail: 0, masked: 0, agent: 0, none: 0 };
+  for (let seed = 1; seed <= 120; seed += 1) {
+    const roll = dice(seed);
+    const f = fake().prompt('시작');
+    const step = (s, name) => [
+      () => edit(s, `${name}.js`), () => run(s, 'npm test'), () => run(s, 'npm test', FAIL), () => run(s, 'npm test | tail -3'), () => run(s, 'npm run lint'),
+      () => run(s, 'npm test && npx prettier --write .'), () => run(s, 'cd ../other && npm test', FAIL), () => run(s, 'npx prettier --write .', { error: 'no', denial: 'user-rejected' }),
+      () => edit(s, '/tmp/n.txt'), () => edit(s, `${name}.js`, { error: 'String to replace not found' }), () => run(s, 'npm run lint', FAIL),
+      () => run(s, 'git status'), () => run(s, 'git log'),
+    ][roll(13)]();
+    const act = (i) => {
+      const k = roll(12);
+      if (k === 0) f.agent({ type: 'general-purpose', description: `w${i}`, background: roll(2) === 0, build: (sub) => { sub.tick(roll(9000)); for (let j = roll(3); j >= 0; j -= 1) step(sub.tick(roll(8000) - 4000), `s${i}${j}`); if (roll(3)) sub.end('끝'); } });
+      else if (k === 1) f.end('네.').prompt('다음');
+      else step(f, `m${i}`);
+    };
+    for (let i = roll(6); i >= 0; i -= 1) act(i);
+    f.tool('Read', { file_path: '/work/shop-api/x' }, { text: 'x' }).directivesIn([{ id: 'last', text: 'README도' }], 'Read');
+    const landed = { line: f.records.length - 1, ts: f.clock - 200 };
+    for (let i = roll(6); i >= 0; i -= 1) {
+      step(f.tick(roll(4) ? 0 : -3000), `d${i}`);          // a clock can step back
+      if (roll(4) === 0) f.agent({ type: 'general-purpose', description: `d${i}`, background: true, build: (sub) => { step(sub.tick(roll(9000)), `t${i}`); step(sub.tick(-roll(4000)), `u${i}`); } });
+    }
+    if (roll(3)) f.end('됐습니다.');
+    const { evidence, work, after } = await indexed(f);
+    const got = after.get('last');
+    for (const c of got?.checks ?? []) {
+      if (c.elsewhere) continue;
+      assert.equal(c.outcome, evidence.checks[c.cat], `seed ${seed}: ${c.cat}`);
+      assert.equal(c.outcome === 'pass' && !c.later, evidence.passed.includes(c.cat), `seed ${seed}: ${c.cat} after the last change`);
+      seen[c.later ? 'later' : c.outcome] += 1;
+      if (c.agent) seen.agent += 1;
+    }
+    if (got?.none) {
+      const checked = evidence.runs.filter((r) => (r.agentId === null ? r.line > landed.line : r.ts >= landed.ts) && !r.elsewhere);
+      assert.deepEqual([checked, (work?.changes ?? []).filter((t) => t >= landed.ts)], [[], []], `seed ${seed}: nothing seen, and the evidence holds something`);
+      seen.none += 1;
+    }
+  }
+  for (const [what, n] of Object.entries(seen)) assert.ok(n > 0, `no session showed ${what}`);
+});
+
+test('afterDirectives: many directives, or one in each of many turns, cost what they are', () => {
+  const session = (n, turns) => {
+    const f = fake().prompt('시작');
+    for (let i = 0; i < n; i += 1) {
+      edit(f, `a${i}.js`).directivesIn([{ id: `d${i}`, text: 'x' }], 'Edit');
+      run(f, 'npm test');
+      if (turns) f.end('네.').prompt('다음');
+    }
+    const s = load(f);
+    return { length: n, s, story: buildStory(s), evidenceDetail: evidenceFor(s) };
+  };
+  for (const turns of [false, true]) {
+    const g = growth(session(4000, turns), session(1000, turns), ({ s, story, evidenceDetail }) => afterDirectives({ session: s, story, evidenceDetail }));
+    assert.ok(g.ok, `${turns ? 'turns' : 'one turn'}: ${g.detail}`);
+  }
+});

@@ -293,3 +293,12 @@ test('a denied Agent call is a tool call of its turn, but no subagent of it', ()
     .prompt('once more').tool('Agent', call, { error: "Agent type 'Explore' not found" }).end('끝'))).turns;
   assert.deepEqual([denied, both, failed].map((t) => [t.stats.tools, t.stats.agents]), [[1, 0], [2, 1], [1, 1]]);
 });
+
+test('a turn and the words inside it carry the line they were heard at; a final text says it is a limit\'s or an API error\'s', () => {
+  const f = fake().prompt('고쳐줘').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).directivesIn([{ id: 'd1', text: 'README도' }], 'Read').say('네.').rateLimited();
+  const [turn] = buildStory(load(f)).turns;
+  assert.deepEqual([turn.heard, turn.phases.find((p) => p.src === 'directive').heard, turn.final.limited, turn.final.apiError], [1, 4, true, true]);
+  const g = fake().prompt('고쳐줘').end('됐습니다.');
+  assert.deepEqual(Object.keys(buildStory(load(g)).turns[0].final), ['line', 'text']);
+  assert.ok(!Object.hasOwn(buildStory(load(fake().prompt('고쳐줘'))).turns[0], 'heard'), 'not read yet');
+});

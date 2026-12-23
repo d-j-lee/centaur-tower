@@ -480,3 +480,22 @@ test('an error whose text does not start with its exit code says so, and so does
     .background('f', { taskId: 'bsh2' }).shellDone('bsh2', { exit: 3 });
   assert.deepEqual(load(f).commands.map((c) => [c.ok, c.exit, c.exitUnsaid]), [[false, 2, undefined], [false, 1, true], [false, 7, true], [true, 0, undefined], [false, 1, true], [false, 3, undefined]]);
 });
+
+test('the human\'s words carry the line of the first record of the message written after they were read (heard)', () => {
+  const read = (f) => f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const f = fake().prompt('고쳐줘').say('둘을 읽습니다.');                    // 0, 1
+  const message = f.openMsg;
+  read(f).directivesIn([{ id: 'd1', text: 'README도' }], 'Read');             // 2 3, 4
+  f.openMsg = message;
+  read(f);                                                                    // 5 6: still the message being written
+  read(f).end('됐습니다.');                                                   // 7 8, 9
+  f.stopFeedback('d2', '하나 더');
+  const heard = (s) => s.events.filter((ev) => ev.k === 'P' || ev.k === 'D').map((ev) => [ev.k, ev.l, ev.heard]);
+  assert.deepEqual(heard(load(f)), [['P', 0, 1], ['D', 4, 7], ['D', 10, undefined]]);
+  // A record that names no message is a message of its own.
+  const g = fake().prompt('고쳐줘').say('읽습니다.');
+  read(g).directivesIn([{ id: 'd1', text: 'README도' }], 'Read');
+  read(g);
+  for (const r of g.records) if (r.type === 'assistant') delete r.message.id;
+  assert.deepEqual(heard(load(g)), [['P', 0, 1], ['D', 4, 5]]);
+});

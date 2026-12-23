@@ -1,9 +1,14 @@
-// How a tool call a person decided on ended, read from the session's record each time and kept nowhere. It says how the
-// whole call ended and only where the record says so: never that a command in it worked, and where nothing can be told, why.
-// Pure: the caller hands in the desk's request, the model of the session that made the call, and what it knows of the
-// session's process. Neither the hook nor the status line loads this module (test/unit/outcome.test.js).
+// What came after a person's decision, read from the session's record each time and kept nowhere.
+// callOutcome: how a tool call a person decided on ended. It says how the whole call ended and only where the record says
+// so: never that a command in it worked, and where nothing can be told, why.
+// afterDirectives: what stands in the record after a directive was read, in its order and never as the directive's doing.
+// Pure: the caller hands in the desk's request or stop, the models it has read, and what it knows of the session's
+// process. Neither the hook nor the status line loads this module (test/unit/outcome.test.js).
+import { decides, fileKeyOf, isAfter, latestRuns } from './evidence.js';
 import { lives, shellOf } from './jobs.js';
-import { COMMAND_KEEP } from './session.js';
+import { COMMAND_KEEP, cwdAt } from './session.js';
+import { VERIFYING } from './shell.js';
+import { HUMAN_SOURCES } from './story.js';
 import { NAME_KEEP, asText, clip } from './text.js';
 import { SHELL_TOOLS } from './tools.js';
 
@@ -164,4 +169,193 @@ export function callOutcome(request, session, { show = (v) => v, alive = false, 
   if (!call.ev) return denied ? null : unseen(call.why);
   const end = (denied ? ranAnyway : endOf)(session, call.ev, call.c, { alive, liveSince, agentOpen });
   return end && { basis: request.toolUseId ? 'observed' : 'inferred', ...end, line: call.ev.l };
+}
+
+// ── after a directive ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** The items of a list between two places, `to` left out: sorted once and found by halves, so that a window costs what it holds. */
+function shelf(items, at) {
+  const kept = items.filter((x) => finite(at(x))).sort((a, b) => at(a) - at(b));
+  const first = (place) => {
+    let lo = 0;
+    let hi = kept.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (at(kept[mid]) < place) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+  };
+  return (from, to) => kept.slice(first(from), first(to));
+}
+
+/** The items of a list by the subagent they name. */
+function byAgent(items, idOf) {
+  const found = new Map();
+  for (const x of items) {
+    const id = idOf(x);
+    if (found.has(id)) found.get(id).push(x); else found.set(id, [x]);
+  }
+  return (ids) => ids.flatMap((id) => found.get(id) ?? []);
+}
+
+/**
+ * What the windows are read from, each list put in order once. The session's own work stands by its line; a subagent's
+ * has no line there and stands by its clock.
+ */
+function shelvesOf(session, agents, work, evidence) {
+  const runs = (evidence?.runs ?? []).map((run, n) => ({ run, n }));      // n: its place among all the runs, the evidence's order
+  const delegated = runs.filter((x) => x.run.agentId !== null);
+  return {
+    session,
+    evidence,
+    standing: latestRuns(evidence?.runs),
+    edits: shelf(session.events.filter((ev) => ev.k === 'U' && ev.cls === 'edit'), (ev) => ev.l),
+    changes: shelf(session.changes, (c) => c.l),
+    commands: shelf(session.commands, (c) => c.line),
+    jobs: shelf([...session.background, ...session.shells, ...session.monitors], (job) => job.line),
+    launches: shelf(agents, (a) => a.line),
+    ownRuns: shelf(runs, (x) => x.run.line),
+    runsAt: shelf(delegated, (x) => x.run.ts),
+    runsBy: byAgent(delegated, (x) => x.run.agentId),
+    touchedBy: byAgent(work?.touched ?? [], (c) => c.agentId),
+    changedAt: shelf(work?.changes ?? [], (t) => t),
+  };
+}
+
+/**
+ * The human's words in a turn — the prompt that opened it, and those that came inside it — in the groups they were read
+ * in: words read at one place are one. Words nobody has read yet are in none, and neither are those read only once the
+ * turn was over (`end`, the line of the next one): what was done after them is that turn's.
+ * @returns {{heard:number, start:number|null, words:object[]}[]} start: when the first of them came
+ */
+function groupsOf(turn, end) {
+  const groups = [];
+  for (const w of [...(turn.human ? [turn] : []), ...turn.phases.filter((p) => HUMAN_SOURCES.has(p.src))]) {
+    if (!finite(w.heard) || w.heard >= end) continue;
+    if (groups.at(-1)?.heard !== w.heard) groups.push({ heard: w.heard, start: w.start, words: [] });
+    groups.at(-1).words.push(w);
+  }
+  return groups;
+}
+
+/**
+ * The latest check of each kind in a window. In an open window it says what the evidence mark says: a kind whose mark
+ * rests on a run outside the window is not said, and a pass the mark no longer counts has more work after it (`later`).
+ * In a window that is over, `later` is asked of the changes that belong to it.
+ */
+function checksOf(runs, w, shelves, changedAfter) {
+  const latest = latestRuns(runs);
+  const beside = new Map(runs.filter((run) => !decides(run)).map((run) => [run.category, run]));
+  const checks = [];
+  for (const cat of VERIFYING) {
+    const run = latest.get(cat) ?? beside.get(cat);
+    if (!run) continue;
+    const elsewhere = !decides(run);
+    if (w.open && !elsewhere && shelves.standing.get(cat) !== run) continue;
+    const later = !elsewhere && run.outcome === 'pass' && (w.open ? !shelves.evidence.passed.includes(cat) : changedAfter(run));
+    checks.push({ cat, outcome: run.outcome, ...(later ? { later: true } : {}), ...(elsewhere ? { elsewhere: true } : {}), ...(run.agentId === null ? {} : { agent: true }) });
+  }
+  return checks;
+}
+
+/**
+ * What a window holds.
+ * @param {{from:number, to:number, since:number, until:number, open:boolean}} w from, to: its lines · since, until: its
+ *   times, for the work of a subagent · open: it is the last window, and nothing has ended it
+ * @returns {{seen:object, quiet:boolean}} seen: the keys of After that say it, none when there is nothing · quiet:
+ *   nothing in it is left out of `seen` either, such as an edit with no result or a file of another checkout
+ */
+function windowOf(w, shelves, acted) {
+  const { session } = shelves;
+  const launched = shelves.launches(w.from, w.to);
+  const ids = [...new Set(launched.map((a) => a.agentId).filter(Boolean))];
+  const own = shelves.changes(w.from, w.to);
+  const theirs = shelves.touchedBy(ids);
+  const meanwhile = shelves.changedAt(w.since, w.until);
+  const commands = shelves.commands(w.from, w.to);
+  const edits = shelves.edits(w.from, w.to);
+  const atWork = launched.filter((a) => a.atWork === true).length;
+  const jobs = shelves.jobs(w.from, w.to).length;
+
+  const files = new Set(own.filter((c) => c.p && !c.open).map((c) => fileKeyOf(c.p, cwdAt(session, c.l))));
+  for (const c of theirs) if (c.key !== null && !c.open) files.add(c.key);
+  const shell = commands.some((c) => c.mutating === true && c.denied !== true) || theirs.some((c) => c.key === null);
+
+  const runs = [...new Set([...shelves.ownRuns(w.from, w.to), ...shelves.runsBy(ids), ...shelves.runsAt(w.since, w.until)])]
+    .sort((a, b) => a.n - b.n).map((x) => x.run);
+  const changedAfter = (run) => own.some((c) => isAfter(c, run)) || [...theirs.map((c) => c.t), ...meanwhile].some((t) => isAfter({ l: null, t }, run));
+  const checks = checksOf(runs, w, shelves, changedAfter);
+
+  const seen = {};
+  if (files.size) {
+    seen.files = files.size;
+    if (shell || atWork) seen.least = true;
+  } else if (shell) seen.shellOnly = true;
+  else if (edits.some((ev) => ev.done && !ev.err)) seen.scratchOnly = true;
+  if (checks.length) seen.checks = checks;
+  if (atWork) seen.agents = atWork;
+  if (jobs) seen.jobs = jobs;
+  const quiet = !runs.length && !commands.some((c) => VERIFYING.has(c.category) && c.denied !== true) && !edits.some((ev) => !ev.done)
+    && !meanwhile.length && !ids.some((id) => acted(id));
+  return { seen, quiet };
+}
+
+/** How a turn ended, for the last words read in it, or null: it ended with a report, or goes on. */
+function turnEnd(turn, last, stop, status) {
+  if (turn.interrupted) return 'interrupted';
+  if (turn.final) return turn.final.limited ? 'limit' : turn.final.apiError ? 'failed' : null;
+  if (!last || !status) return null;
+  if (turn.state === 'waiting' && status.state === 'needs_you' && (status.reason === 'question' || status.reason === 'plan')) return 'waiting';
+  const rests = status.state === 'your_turn' || status.state === 'idle';
+  if (rests && stop?.outcome === 'stopped' && stop.requestedAt >= (turn.start ?? 0)) return 'stopped';
+  return status.reason === 'interrupted' ? 'interrupted' : null;
+}
+
+/**
+ * What stands in the record after each directive the session read: from the first record of the message written after it
+ * was read (the `heard` of its words) to the end of that turn, or to where the session read the human's next words. The
+ * order is all it says, not that the directive caused any of it. While nothing has ended the window its checks say what
+ * the evidence mark of the same detail says; one that is over says how things stood then.
+ * @param {object} o session: the session's model · story: buildStory()'s · agents: the index's rows of its subagents, each
+ *   with its `line` and `atWork` · work: what they did (delegatedWork) · evidenceDetail: evidenceFor(session, work) · stop:
+ *   the detail's · status: inferStatus()'s · acted: whether the subagent of that id tried an edit or ran a check
+ * @returns {Map<string, {files?:number, least?:true, shellOnly?:true, scratchOnly?:true,
+ *   checks?:{cat:string, outcome:'pass'|'fail'|'masked', later?:true, elsewhere?:true, agent?:true}[], agents?:number,
+ *   jobs?:number, end?:'waiting'|'interrupted'|'stopped'|'limit'|'failed'|'cut', with?:number, none?:true}>} by the
+ *   directive's id, only where there is something to say · files: the project files changed, by the session or a subagent
+ *   launched in the window; least: maybe more · shellOnly: only commands that change files, which name none · scratchOnly:
+ *   only files outside the project · checks: each kind's latest; later: more changes were made or asked for after a pass;
+ *   elsewhere: only in another tree; agent: a subagent ran it · agents: launched and at work · jobs: background work
+ *   launched · end: how the turn ended, or `cut`: the human's next words came before anything was seen · with: the
+ *   turn's other words of the human read at the same place · none: the turn is over, and no edit and no check is in the record
+ */
+export function afterDirectives({ session, story = null, agents = [], work = null, evidenceDetail = null, stop = null, status = null, acted = () => false } = {}) {
+  const out = new Map();
+  const turns = story?.turns ?? [];
+  // Handed over twice, a directive is told where it first came, as the ledger's row of it is (flow.js decisionsOf).
+  const first = new Map();
+  for (const turn of turns) for (const p of turn.phases) for (const id of p.directives ?? []) if (!first.has(id)) first.set(id, p);
+  if (!first.size) return out;
+  const shelves = shelvesOf(session, agents, work, evidenceDetail);
+  const time = (t, unknown) => (finite(t) ? t : unknown);
+  turns.forEach((turn, i) => {
+    const next = turns[i + 1] ?? null;
+    const groups = groupsOf(turn, next ? next.line : Infinity);
+    groups.forEach((group, k) => {
+      const ids = group.words.flatMap((p) => (p.directives ?? []).filter((id) => first.get(id) === p));
+      if (!ids.length) return;
+      const then = groups[k + 1] ?? null;
+      const ender = then ?? next;
+      const w = { from: group.heard, to: then ? then.heard : next ? next.line : Infinity, since: time(group.start, -Infinity), until: time(ender?.start, Infinity), open: !ender };
+      const { seen, quiet } = windowOf(w, shelves, acted);
+      const nothing = !Object.keys(seen).length;
+      const end = then ? (nothing ? 'cut' : null) : turnEnd(turn, !next, stop, status);
+      const after = { ...seen, ...(end ? { end } : {}) };
+      if (nothing && !end && quiet && (next || turn.state === 'done')) after.none = true;
+      if (!Object.keys(after).length) return;
+      if (group.words.length > 1) after.with = group.words.length - 1;
+      for (const id of ids) out.set(id, after);
+    });
+  });
+  return out;
 }
