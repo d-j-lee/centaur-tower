@@ -394,9 +394,10 @@ function Viewer({ d, now }) {
   // and write calls it made, failed ones included, and how many of those have their result. Each part on its own: an
   // edit of a file below the top fifty moves no row of the list, a failed one moves no file's counts, and a result that
   // comes in a later scan than its call, failed or done, moves only the last count. A subagent's edits move none of
-  // these: they move how many files the subagents changed, or the files and the lines the session's counts say (a
-  // notebook edit, which has no line count, only the first time).
-  const moved = JSON.stringify([d.filesTotal ?? 0, d.fileCalls ?? 0, d.fileSettled ?? 0, d.filesByAgentsTotal ?? 0, n(d.counts?.files), n(d.counts?.added), n(d.counts?.removed), list(d.files).map((f) => [f.path, n(f.edits), n(f.writes), f.last ?? null])]);
+  // these: its call moves how many files the subagents changed, or the files and the lines the session's counts say (one
+  // of a notebook, which has no line count, only the first time); its result, how many of the subagents' edits have one,
+  // or, where it is an error, takes back what the call moved.
+  const moved = JSON.stringify([d.filesTotal ?? 0, d.fileCalls ?? 0, d.fileSettled ?? 0, d.filesByAgentsTotal ?? 0, d.filesByAgentsSettled ?? 0, n(d.counts?.files), n(d.counts?.added), n(d.counts?.removed), list(d.files).map((f) => [f.path, n(f.edits), n(f.writes), f.last ?? null])]);
   useEffect(() => {
     let live = true;
     api.workspace(id).then((x) => { if (live) { setWs(x); setError(null); } }, (e) => { if (live) setError(e); });

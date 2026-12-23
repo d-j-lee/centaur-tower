@@ -529,7 +529,7 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
   // Left out besides: what the page does not read of the summary (the tool counts, the board's score, the headlines of
   // the intent and the pin) or reads elsewhere here (usage holds the tokens, northStarFull the pin), and the session's own
   // counted files (filesOwn), which the Workspace route and the cockpit read from the full detail.
-  const { story, commands, files, intents, evidenceDetail, jobs, approvals, taskLog, agents, background, tools, sentByAgents, filesByAgents, filesOwn: _filesOwn, tokens: _tokens, intent: _intent, northStar: _northStar, score: _score, ...rest } = detail;
+  const { story, commands, files, intents, evidenceDetail, jobs, approvals, taskLog, agents, background, tools, sentByAgents, filesByAgents, filesByAgentsSettled, filesOwn: _filesOwn, tokens: _tokens, intent: _intent, northStar: _northStar, score: _score, ...rest } = detail;
   const turns = list(story?.turns);
   const all = turnIndex(story, { commands, seenAt: detail.seenAt });
   const below = finite(Number(before)) && Number(before) > 0 ? all.filter((r) => r.n < Number(before)) : all;
@@ -563,9 +563,11 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
     },
     files: filesList.slice(0, FILES_KEPT).map(fileHead),
     filesTotal: filesList.length,
-    // The files its subagents changed, those the session changed too among them: the first ones, and how many there are.
+    // The files its subagents changed, those the session changed too among them: the first ones, how many there are, and
+    // how many of the subagents' edits of them have their result, which moves when one comes in a later scan than its call.
     filesByAgents: agentFiles.slice(0, FILES_KEPT),
     filesByAgentsTotal: agentFiles.length,
+    filesByAgentsSettled: finite(filesByAgentsSettled) ? filesByAgentsSettled : 0,
     // Two counts that only grow, kept apart so that neither takes back what the other adds: the edit and write calls the
     // session made, those whose result was an error included (the tool tally counts a call when it is made and takes
     // none back, where a file's own counts take back one that failed; without a tally, the files' own counts), and how

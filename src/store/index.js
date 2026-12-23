@@ -683,15 +683,17 @@ export class Index extends EventEmitter {
 
   /**
    * The files the session's count is made of, by name (changedRowsOf): its own, and its subagents' with their path as
-   * seen from the directory the session is in now. Masked as every text this index shows. Made when a detail is first
-   * asked for, and kept with the work they are made of (workOf).
+   * seen from the directory the session is in now; and how many of the subagents' edits of those files have their result.
+   * Masked as every text this index shows. Made when a detail is first asked for, and kept with the work they are made of
+   * (workOf).
    */
   changedRows(e) {
     const memo = this.workOf(e);
     if (!memo.rows) {
       const { own, byAgents } = changedRowsOf(e.session, memo.work);
       const cwd = e.session.cwdNow ?? e.session.cwd;
-      memo.rows = this.masked({ filesOwn: own, filesByAgents: byAgents.map((f) => ({ path: relPath(f.abs, cwd), ...f })) });
+      const settled = (memo.work?.touched ?? []).filter((c) => c.key !== null && !c.open).length;
+      memo.rows = this.masked({ filesOwn: own, filesByAgents: byAgents.map((f) => ({ path: relPath(f.abs, cwd), ...f })), filesByAgentsSettled: settled });
     }
     return memo.rows;
   }
@@ -2344,7 +2346,8 @@ export class Index extends EventEmitter {
       file: this.fileOf(e), lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
       intents: s.intents, story: this.storyOf(s),
       // files: what the session read and changed, as it wrote the paths · filesOwn, filesByAgents: the files counts.files
-      // counts, those it changed itself and those its subagents changed.
+      // counts, those it changed itself and those its subagents changed · filesByAgentsSettled: how many of the subagents'
+      // edits of them have their result.
       files: this.filesOf(s), ...this.changedRows(e),
       commands: s.commands, agents, tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
       // Work a tool call sent to the background that is not a subagent (a workflow run), with the status its jobs reading

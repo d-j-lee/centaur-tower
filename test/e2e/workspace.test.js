@@ -848,6 +848,26 @@ test('a file ranked below the top fifty, open, is read again when the session\'s
   assert.deepEqual(seen.problems, []);
 });
 
+test('an open file a subagent is editing is read again when the edit gets its result, in a later scan than its call', async (t) => {
+  const { app, s, root, proj } = await towerWith(t, (s0, p) => {
+    write(s0, path.join(p, 'theirs.txt'), 'one\n');
+    s0.agent({ type: 'general-purpose', description: '고치기', running: true, build: (a) => a.tool('Edit', { file_path: path.join(p, 'theirs.txt'), old_string: 'one', new_string: 'two' }, { text: 'The file has been updated.' }) });
+    s0.agents[0].result = s0.agents[0].records.pop();                       // the edit waits: its result is not written yet
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await touchedItem(page, 'theirs.txt').locator('.ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 2);
+  const text = () => page.locator('.ws-file-view .ws-text').textContent();
+  assert.equal(await text(), 'one\n');
+  fs.writeFileSync(path.join(proj, 'theirs.txt'), 'two\n');
+  s.agents[0].records.push(s.agents[0].result);
+  writeTree(root, [s]);
+  await app.index.scan();
+  app.tower.broadcast('change', { ids: [EID] });
+  await page.waitForFunction(() => document.querySelector('.ws-file-view .ws-text')?.textContent === 'two\n', null, { timeout: 15000 });
+  assert.deepEqual(seen.problems, []);
+});
+
 /** The result of the session's last call, in a record of its own, after the call was read: refused by the human, or done. */
 function answer(s, { refused }) {
   const use = [...s.records].reverse().find((r) => r.message?.content?.some?.((b) => b.type === 'tool_use'));

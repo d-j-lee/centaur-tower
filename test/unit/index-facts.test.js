@@ -1090,3 +1090,25 @@ test('the detail\'s filesByAgents: a row per file the subagents changed, most ch
   assert.ok(b.last > a.last);
   assert.equal(d.files.length, 1, 'the session\'s own files are its own');
 });
+
+test('the lite detail counts the subagents\' edits that have their result: when one\'s result comes in a later scan than its call, that number alone moves', async () => {
+  const { liteOf } = await import('../../src/core/flow.js');
+  const cell = { notebook_path: `${SHOP}/n.ipynb`, cell_id: 'c1', new_source: 'x' };
+  for (const [tool, input] of [['Edit', change('b.js')], ['Write', { file_path: `${SHOP}/b.js`, content: 'x' }], ['NotebookEdit', cell]]) {
+    const f = fake().prompt('go').tool('Edit', change('a.js'));
+    // The last of its calls waits for its result; one on a scratch file, and one that failed, are on no file counted.
+    f.agent({ type: 'general-purpose', description: 'x', running: true, build: (a) => a.tool(tool, input).tool('Write', { file_path: '/tmp/t.md', content: 'x' }).tool('Edit', change('b.js'), { error: 'no' }).tool(tool, input) });
+    const [sub] = f.agents;
+    const all = sub.records;
+    const root = tmpDir('centaur-claude-');
+    const state = new State(tmpDir('centaur-home-'), () => T0 + 30 * MIN);
+    const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => T0 + 30 * MIN }), now: () => T0 + 30 * MIN, isAlive: () => true });
+    const upTo = async (n) => { sub.records = all.slice(0, n); writeTree(root, [f]); await index.scan(); return liteOf(await index.detail(f.id)); };
+    assert.equal(all.at(-1).message.content[0].type, 'tool_result');
+    const [before, called, done] = [await upTo(all.length - 2), await upTo(all.length - 1), await upTo(all.length)];
+    assert.deepEqual([before, called, done].map((d) => d.filesByAgentsSettled), [1, 1, 2], tool);
+    const rest = ({ files, filesTotal, fileCalls, fileSettled, filesByAgentsTotal, counts }) => ({ files, filesTotal, fileCalls, fileSettled, filesByAgentsTotal, files_: counts.files, added: counts.added, removed: counts.removed });
+    assert.deepEqual(rest(done), rest(called), 'the call moved what there was to move');
+  }
+  assert.equal(liteOf({}).filesByAgentsSettled, 0, 'a detail without it');
+});
