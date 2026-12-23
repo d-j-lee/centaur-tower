@@ -163,7 +163,7 @@ test('digest: the sections a brief needs — state with its basis, evidence per 
   for (const heading of ['## 상태', '## 북극성', '## 사람의 프롬프트', '## 턴 목록', '## 검사', '## 작업', '## 주의', '## 관제탑', '## 메모', '## 이 다이제스트에 없는 것']) assert.ok(t.includes(heading), heading);
   assert.match(t, /추론|관측/);
   assert.match(t, /build: fail \(C\d+, exit 1\)/);
-  assert.match(t, /test: masked \(C\d+, 종료 코드 가려짐\)/);
+  assert.match(t, /test: masked \(C\d+, 결과 가려짐\)/, 'the screens\' word: the exit status is not always what was hidden');
   assert.match(t, /J1 /);
   assert.match(t, /A1 /);
   const promptLine = t.split('\n').find((l) => l.includes('Fix the login bug') && l.startsWith('- T1 ') && l.includes('ppp'));
@@ -171,6 +171,7 @@ test('digest: the sections a brief needs — state with its basis, evidence per 
   assert.ok(!promptLine.includes('p'.repeat(401)), 'a prompt is cut to 400');
   const en = digestOf(detail, { now: NOW, kind: 'brief', fence: FENCE, lang: 'en' });
   assert.ok(en.text.includes('## State') && en.text.includes('## Turns'));
+  assert.match(en.text, /test: masked \(C\d+, result hidden\)/);
 });
 
 test('digest: the human\'s ask follows the digest; a fleet digest has a line per session', async () => {
@@ -513,8 +514,8 @@ test('every system prompt says a masked check is not a pass', () => {
   assert.equal(files.length, 8);
   for (const f of files) {
     const text = fs.readFileSync(path.join(dir, f), 'utf8');
-    if (f.endsWith('.ko.md')) assert.ok(text.includes('종료 코드가 가려진 검사(masked)는 통과로 세지 않는다'), f);
-    else assert.ok(text.includes('A check whose exit status was masked does not count as passing'), f);
+    if (f.endsWith('.ko.md')) assert.ok(text.includes('결과가 가려진 검사(masked)는 통과로 세지 않는다'), f);
+    else assert.ok(text.includes('A check whose result is hidden (masked) does not count as passing'), f);
   }
 });
 

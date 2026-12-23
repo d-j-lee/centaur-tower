@@ -678,7 +678,8 @@ function eachChange(session, from, extra, visit) {
 }
 
 /**
- * The project files a session and its subagents changed after `from`: how many, and the lines the edits added and removed.
+ * The project files a session and its subagents changed after `from`: how many, and the lines the edits added and removed
+ * (a notebook edit, NotebookEdit, has no line count and adds 0).
  * The session's own are the ones its changes name (session.js): an Edit or a Write that did not fail, and not of a scratch
  * file. One file is one however it is spelled and whoever changed it. A shell command names no file, so what it changed is
  * not in `n`; one that changes files and was not denied makes `n` a floor (`atLeast`), whether it ended, failed (it may

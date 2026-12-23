@@ -456,16 +456,19 @@ test('a call nobody was there to allow, and one Claude Code sent back unrun, nev
 });
 
 // Measured on every one of 1,147 shell errors of cloud sessions (2.1.334–2.1.357): `toolUseResult` is a text, never the
-// object a call that went well has. For a command that ran and failed it is "Error: " and the body.
+// object a call that went well has. For a command that ran and failed it is "Error: " and the body. The four that say
+// "This call has not run" had no "Error: ".
 test('the record of a shell error holds a text where a call that went well holds its output, and the demo writes it so', () => {
   const f = fake().prompt('go').tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n2 failing' })
     .tool('Bash', { command: 'sleep 45' }, { error: '<tool_use_error>Blocked: standalone sleep 45. To wait for a condition, use Monitor.</tool_use_error>' })
+    .tool('Bash', { command: 'npm test' }, { error: '<tool_use_error>This call has not run, because a message for you came first.</tool_use_error>' })
     .tool('Bash', { command: 'npm test' }, { text: '12 passing' }).end('ok');
   assert.deepEqual(f.records.filter((r) => r.sourceToolAssistantUUID).map((r) => r.toolUseResult), [
     'Error: Exit code 1\n2 failing', 'Error: Blocked: standalone sleep 45. To wait for a condition, use Monitor.',
+    'This call has not run, because a message for you came first.',
     { stdout: '12 passing', stderr: '', interrupted: false, isImage: false, noOutputExpected: false },
   ]);
-  assert.deepEqual(load(f).commands.map((c) => [c.ok, c.denied, c.exit, c.interrupted]), [[false, false, 1, false], [false, true, 1, false], [true, false, 0, false]]);
+  assert.deepEqual(load(f).commands.map((c) => [c.ok, c.denied, c.exit, c.interrupted]), [[false, false, 1, false], [false, true, 1, false], [false, true, 1, false], [true, false, 0, false]]);
 });
 
 test('a workflow subagent\'s meta names its phase (workflowPhase)', async () => {

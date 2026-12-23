@@ -432,7 +432,10 @@ class Recent {
   }
 }
 
-/** A command's state as it is noted (noteEnds): what changes when it ends. */
+/**
+ * A command's state as it is noted (noteEnds): what changes when it ends. `masked` can change then too (session.js
+ * SOFT_END), always in the same step as `ok`, so it is not compared.
+ */
 const commandState = (c) => ({ ok: c.ok, ms: c.ms, exit: c.exit, denied: c.denied, interrupted: c.interrupted, background: c.background });
 const sameState = (a, c) => a.ok === c.ok && a.ms === c.ms && a.exit === c.exit && a.denied === c.denied && a.interrupted === c.interrupted && a.background === c.background;
 

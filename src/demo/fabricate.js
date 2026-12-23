@@ -264,9 +264,13 @@ export class FakeSession {
       r.toolDenialKind = res.denial;
       r.toolUseResult = res.denial === 'user-rejected' ? 'User rejected tool use' : `Error: ${res.error}`;
     } else if (res.structured) r.toolUseResult = res.structured;
-    // A shell error's is a string too, without the tag round what Claude Code itself says (GROUND-TRUTH §2). Only the output
-    // of an interrupted command, a shape nobody has measured, is an object with an error.
-    else if (name === 'Bash' && isError && !res.interrupted) r.toolUseResult = `Error: ${res.error.replace(/^<tool_use_error>|<\/tool_use_error>$/g, '')}`;
+    // A shell error's is a string too, without the tag round what Claude Code itself says, and without "Error: " before
+    // "This call has not run" (GROUND-TRUTH §2). Only the output of an interrupted command, a shape nobody has measured, is
+    // an object with an error.
+    else if (name === 'Bash' && isError && !res.interrupted) {
+      const said = res.error.replace(/^<tool_use_error>|<\/tool_use_error>$/g, '');
+      r.toolUseResult = said.startsWith('This call has not run') ? said : `Error: ${said}`;
+    }
     else if (name === 'Bash') {
       r.toolUseResult = { stdout: isError ? '' : (res.text ?? ''), stderr: isError ? res.error : '', interrupted: !!res.interrupted, isImage: false, noOutputExpected: false };
     }
