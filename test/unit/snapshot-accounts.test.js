@@ -91,3 +91,27 @@ test('snapshot: a session read from the archive has its own account\'s band, not
   const html = renderSnapshot(data, WEB);
   for (const word of ['theirs-cfg', theirs.id]) assert.ok(!html.includes(word), `"${word}" is in the file`);
 });
+
+test('snapshot: what one session\'s file still tells of another account\'s sessions is how many, and the names of the record kinds the tower does not know', async () => {
+  const base = tmpDir('centaur-snap-');
+  const roots = [path.join(base, 'ours-cfg'), path.join(base, 'theirs-cfg')];
+  const [ours, theirs, old, failed] = [fake().prompt('우리 일').end('끝'), fake().prompt('저쪽 일').raw({ type: 'their-new-kind' }).end('끝'), fake().prompt('예전 일').raw({ type: 'their-old-kind' }).end('끝'), fake().prompt('못 읽은 일').end('끝')];
+  writeTree(roots[0], [ours]); writeTree(roots[1], [theirs, old, failed]);
+  const fileOf = (s) => path.join(roots[1], 'projects', encodeCwd(s.cwd), `${s.id}.jsonl`);
+  fs.appendFileSync(fileOf(theirs), '{not json\n');
+  const longAgo = (NOW - 40 * 24 * H) / 1000;
+  fs.utimesSync(fileOf(old), longAgo, longAgo);
+  const home = tmpDir('centaur-home-');
+  const indexOf = async (folders) => { const index = new Index({ roots: folders, state: new State(home), now: () => NOW, isAlive: () => true }); await index.scan(); return index; };
+  const both = await indexOf(roots);
+  const entry = (s) => both.entries.get(s.id);
+  entry(failed).error = 'EACCES'; entry(theirs).session.errors = 2; entry(theirs).hook.count = 1;
+  // The same session's file, without the other folder and with it: what differs is what the other account put there.
+  const [alone, beside] = [await buildSnapshot(await indexOf([roots[0]]), { sessionId: ours.id }), await buildSnapshot(both, { sessionId: ours.id })];
+  const told = (part) => Object.fromEntries(Object.keys({ ...alone[part], ...beside[part] }).filter((k) => JSON.stringify(alone[part][k]) !== JSON.stringify(beside[part][k])).map((k) => [k, [alone[part][k], beside[part][k]]]));
+  assert.deepEqual(told('overview'), { archived: [0, 1], errors: [0, 1] });
+  assert.deepEqual(told('health'), { sessions: [1, 3], archived: [0, 1], hooked: [0, 1], badLines: [0, 1], recordErrors: [0, 2], drift: [{}, { 'their-new-kind': 1 }] });
+  assert.equal(entry(old).session.lines, 0, 'an archived session is counted, not read');
+  const html = renderSnapshot(beside, WEB);
+  assert.deepEqual(['their-new-kind', 'their-old-kind', 'theirs-cfg', theirs.id, old.id, failed.id].filter((word) => html.includes(word)), ['their-new-kind']);
+});
