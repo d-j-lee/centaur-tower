@@ -107,8 +107,60 @@ function decidedWords(x, headless) {
   return tOr(`flow.ap.${o}`, '');
 }
 
-/** What followed a ledger entry, in words: how the call of an approval request ended (`came`, cameWords). '' for nothing. */
-const followedWords = (x) => (x?.kind === 'approval' ? cameWords(x.came, { denied: deniedHere(x) }) : '');
+/** A check's result after a directive (src/core/outcome.js afterDirectives) in the evidence mark's words, and its kind: explicit maps (C7). */
+const CHECKED = { pass: 'ev.check.pass', fail: 'ev.check.fail', masked: 'ev.check.masked' };
+const CHECK_KIND = { test: 'ev.what.test', typecheck: 'ev.what.typecheck', lint: 'ev.what.lint', build: 'ev.what.build' };
+/** How the turn stands or ended, or that the human's next words came first (its `end`). */
+const AFTER_END = {
+  waiting: 'flow.after.waiting', interrupted: 'flow.after.interrupted', stopped: 'flow.after.stopped', limit: 'flow.after.limit',
+  failed: 'flow.after.failed', cut: 'flow.after.cut',
+};
+/** How many checks are said by name; the rest are counted. */
+const CHECKS_SAID = 2;
+/** Which checks are said first: a failure, a hidden result, a pass with more work after it, a pass, one that ran in another tree only. */
+const checkRank = (c) => (c.elsewhere ? 4 : c.outcome === 'fail' ? 0 : c.outcome === 'masked' ? 1 : c.later ? 2 : 3);
+
+/** One check in words, and after it who ran it, where, and that more changes came after it, each where the record says so. */
+function checkWords(c) {
+  const said = t(own(CHECKED, c.outcome), { what: t(own(CHECK_KIND, c.cat)) });
+  const by = c.agent ? t('flow.after.agent', { check: said }) : said;
+  const where = c.elsewhere ? t('flow.after.elsewhere', { check: by }) : by;
+  return c.later ? t('flow.after.later', { check: where }) : where;
+}
+
+/**
+ * What stands in the record after a directive (src/core/outcome.js afterDirectives), in words: the files, the checks, the
+ * subagents and the background work, how the turn ended. The order is all that is said, never that the directive
+ * caused it. '' for nothing to say, and for words this version does not know.
+ * @param {object|null|undefined} after
+ */
+export function afterWords(after) {
+  if (!after) return '';
+  const said = [];
+  if (after.files) said.push(t(after.least ? 'flow.after.files.min' : 'flow.after.files', { n: after.files }));
+  else if (after.shellOnly) said.push(t('flow.after.shell'));
+  else if (after.scratchOnly) said.push(t('flow.after.scratch'));
+  const checks = (after.checks ?? []).filter((c) => own(CHECKED, c.outcome) && own(CHECK_KIND, c.cat)).sort((a, b) => checkRank(a) - checkRank(b));
+  said.push(...checks.slice(0, CHECKS_SAID).map(checkWords));
+  if (checks.length > CHECKS_SAID) said.push(t('flow.after.more', { n: checks.length - CHECKS_SAID }));
+  if (after.agents) said.push(t('flow.after.agents', { n: after.agents }));
+  if (after.jobs) said.push(t('flow.after.jobs', { n: after.jobs }));
+  const end = own(AFTER_END, after.end);
+  if (end) said.push(t(end));
+  if (after.none) said.push(t('flow.after.none'));
+  if (!said.length) return '';
+  const what = t('flow.after', { what: said.join(' · ') });
+  return after.with ? t('flow.after.with', { what, n: after.with }) : what;
+}
+
+/**
+ * What followed a ledger entry, in words: how the call of an approval request ended (`came`, cameWords), or what stands
+ * in the record after a directive or a queued item (`after`, afterWords). '' for nothing.
+ */
+function followedWords(x) {
+  if (x?.kind === 'approval') return cameWords(x.came, { denied: deniedHere(x) });
+  return x?.kind === 'directive' || x?.kind === 'queued' ? afterWords(x.after) : '';
+}
 /** The words said of an entry, and after them what followed it. */
 const followedBy = (said, followed) => (followed ? t('flow.came', { said, came: followed }) : said);
 
@@ -141,13 +193,14 @@ export function waking(status, via) {
 /**
  * What a directive or a queued item in the ledger came to, in words: one a wake waiter holds is waking — the word the
  * composer's item, the watch and the rail say (dir.waking, the status word beside the other outcomes; D46) —, any other
- * by its outcome. '' with none.
- * @param {{outcome?:string|null, via?:string|null}} x
+ * by its outcome, and then what followed it (followedWords) where there is something to say. '' with no outcome to say.
+ * @param {{kind?:string, outcome?:string|null, via?:string|null, after?:object}} x
  */
 export function directiveOutcome(x) {
   const o = x?.outcome;
   if (waking(o, x?.via)) return t('dir.waking');
-  return o ? tOr(`flow.out.${o}`, tOr(`dir.${o}`, '')) : '';
+  const said = o ? tOr(`flow.out.${o}`, tOr(`dir.${o}`, '')) : '';
+  return said && followedBy(said, followedWords(x));
 }
 
 /**
@@ -165,12 +218,12 @@ export function reasonWords(x, headless = false) {
 /**
  * All a ledger row says of its entry, the same on the page and in the cockpit (D46): what it came to, its reason beside
  * that (reasonWords), and what followed it after both (followedWords) — said before its reason, the reason would read as
- * that of how the call ended. A reason with nothing before it keeps its dash.
+ * that of what followed. A reason with nothing before it keeps its dash.
  * @param {object} x the entry · @param {(x:object, headless:boolean) => string} outcomeOf what an entry came to, in the
  *   words of the surface that asks (web/js/flow.js ledgerOutcome, the cockpit's outcomeWords) · @param {boolean} [headless]
  */
 export function ledgerWords(x, outcomeOf, headless = false) {
-  const said = outcomeOf(x.came ? { ...x, came: null } : x, headless);
+  const said = outcomeOf(x.came || x.after ? { ...x, came: null, after: null } : x, headless);
   const why = reasonWords(x, headless);
   const words = why ? `${said} — ${why}` : said;
   return said ? followedBy(words, followedWords(x)) : words;

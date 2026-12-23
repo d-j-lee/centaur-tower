@@ -244,8 +244,9 @@ function shelvesOf(session, agents, work, evidence, acts) {
     evidence,
     agents,
     // When a subagent last did anything: its transcript's last record where it is here, for one can go on after its
-    // notice said it was done (GROUND-TRUTH §2); else its row's end. Infinity where nothing says that it ended.
-    lastOf: (a) => time(a.hasTranscript ? wrote.get(a.agentId) : null, time(a.endTs, Infinity)),
+    // notice said it was done (GROUND-TRUTH §2); else its row's end. Infinity where nothing says when: a transcript with
+    // no time in it, a row with no end.
+    lastOf: (a) => time(a.hasTranscript ? wrote.get(a.agentId) : a.endTs, Infinity),
     // Its acts (spread), read from its model once, and only when a window asks.
     actsBy: (id) => { if (!read.has(id)) read.set(id, spread(acts(id))); return read.get(id); },
     standing: latestRuns(evidence?.runs),
@@ -378,10 +379,11 @@ function turnEnd(turn, last, stop, status) {
  * was read (the `heard` of its words) to the end of that turn, or to where the session read the human's next words. The
  * order is all it says, not that the directive caused any of it. While nothing has ended the window its checks say what
  * the evidence mark of the same detail says; one that is over says how things stood then.
- * @param {object} o session: the session's model · story: buildStory()'s · agents: the index's rows of its subagents, each
- *   with its `line`, `atWork` and `hasTranscript` · work: what they did (delegatedWork) · evidenceDetail:
- *   evidenceFor(session, work) · stop: the detail's · status: inferStatus()'s · acts: actsOf() of the subagent of that id.
- *   Asked only of one that has its transcript here, at most once, and only where `scratchOnly`, `cut` or `none` turns on it
+ * @param {object} o session: the session's model · story: buildStory()'s · agents: the index's rows of its subagents, of
+ *   which `agentId`, `line`, `startTs`, `endTs`, `atWork` and `hasTranscript` are read · work: what they did
+ *   (delegatedWork), with the time of each one's last record (`last`) · evidenceDetail: evidenceFor(session, work) ·
+ *   stop: the detail's · status: inferStatus()'s · acts: actsOf() of the subagent of that id. Asked only of one that has
+ *   its transcript here, at most once, and only where `scratchOnly`, `cut` or `none` turns on it
  * @returns {Map<string, {files?:number, least?:true, shellOnly?:true, scratchOnly?:true,
  *   checks?:{cat:string, outcome:'pass'|'fail'|'masked', later?:true, elsewhere?:true, agent?:true}[], agents?:number,
  *   jobs?:number, end?:'waiting'|'interrupted'|'stopped'|'limit'|'failed'|'cut', with?:number, none?:true}>} by the

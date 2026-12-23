@@ -615,6 +615,30 @@ test('flow: d says how an allowed call ended on a line of its own under it, red 
   assert.equal(none.draw().some((r) => r.includes('호출 전체가')), false, 'no line for words that are not there');
 });
 
+test('flow: d says what followed a delivered directive under its row, and at the foot that "then" is an order, not a cause — one line, whichever of the two words are on the screen', async () => {
+  const story = { turns: [{ n: 1, line: 0, start: T0, human: true, prompt: 'x', phases: [{ src: 'directive', directives: ['d1'], start: T0 + 1000, line: 3, text: '테스트부터 고쳐줘' }] }] };
+  const after = { files: 2, checks: [{ cat: 'test', outcome: 'pass', later: true }], with: 1 };
+  const given = { story, directives: [{ id: 'd1', when: 'now', status: 'delivered', via: 'PreToolUse', text: '테스트부터 고쳐줘', deliveredAt: T0 + 1000 }], directivesAfter: [{ id: 'd1', after }] };
+  const allowed = { approvalsDecided: [{ id: 'ap1', head: 'npm publish', decision: 'allow', requestedAt: T0 + 5000, decidedAt: T0 + 6000, came: { what: 'ended', basis: 'observed', line: 9 } }] };
+  const AFTER = '"그 뒤"는 기록에 놓인 차례이지, 그 지시 때문이라는 뜻이 아닙니다.';
+  const BOTH = '호출의 끝은 명령이 됐다는 뜻이 아니고, "그 뒤"는 차례이지 까닭이 아닙니다.';
+  for (const [extra, foot] of [[given, AFTER], [{ ...given, ...allowed }, BOTH]]) {
+    const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), extra) }));
+    w.win.key(key('d'));
+    const rows = w.rows({ cols: 80, rows: 40 });
+    const said = plain(rows);
+    const at = said.findIndex((r) => r.includes('지시 테스트부터 고쳐줘'));
+    assert.match(said[at], /지시 테스트부터 고쳐줘 · T1\s*$/, 'the row itself ends with its turn');
+    const words = said.slice(at + 1, at + 1 + said.slice(at + 1).findIndex((r) => !r.startsWith('      '))).map((r) => r.trim());
+    // The page's sentence (test/unit/after-words.test.js), whole, over the two lines it needs.
+    assert.equal(words.length, 2);
+    assert.equal(words.join('').replaceAll(' ', ''), '전달됨 · 그 뒤 파일 2개 변경 · 테스트 통과(그 뒤에 파일을 바꾸는 편집이나 명령이 더 있음) (사람의 다른 말 1개와 함께 전달됨)'.replaceAll(' ', ''));
+    assert.equal(said.at(-2).trimEnd(), foot);
+    fits(rows, 80, 'after 80');
+    fits(w.rows({ cols: 60, rows: 18 }), 60, 'after 60');
+  }
+});
+
 test('flow: d lists what left the machine — the pushes and the pull requests — from the detail\'s commands and links, as the page\'s ledger does (C2, D46)', async () => {
   const f = fake({ start: T0, cwd: '/work/shop' }).prompt('환불 고쳐서 올려')
     .tool('Bash', { command: 'git push origin fix/refund' }, { text: '' })

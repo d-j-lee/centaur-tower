@@ -329,20 +329,23 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
  * or more: a number alone would not say which), and the human's stop of a turn (`stop`, D85: what became of it,
  * stopOutcome, at the time it was asked; the desk keeps the last one only). An approval a stop denied came to `stopped`
  * (the desk's `stopped`), never to the human's denial. A row of a request whose call the detail read carries how that call
- * ended (`came`, src/core/outcome.js callOutcome), which is never the request's outcome.
+ * ended (`came`, src/core/outcome.js callOutcome), which is never the request's outcome. A row of a directive the record
+ * shows read carries what stands in the record after it (`after`, outcome.js afterDirectives): one the desk says was
+ * delivered, or no longer holds. One handed to a wake whose marker is not seen, not confirmed or pasted by hand carries none.
  * An answer request (D91) is no row of its own when it was a question or a plan: the transcript's row says what came of
  * it, and where the tower's answer was the one the hook applied (answerOutcome `tower`), that row says so (`via: 'tower'`,
  * by whom, and the request's id) — one decision, one row. A permission check is an approval row of its kind
  * (`apKind: 'permission'`), with the desk's decision as its outcome, and `via: 'tower'` where the hook applied it; one the
  * tower decided that no hook said it applied has no outcome (answerOutcome `decided`: nothing says it was allowed).
  * @param {{intents?:object[], story?:{turns:object[]}, directives?:object[], approvalsDecided?:object[], northStar?:object|null,
- *   commands?:object[], prs?:object[], sentByAgents?:object[], stop?:object|null}} o commands: the
+ *   directivesAfter?:{id:string, after:object}[], commands?:object[], prs?:object[], sentByAgents?:object[],
+ *   stop?:object|null}} o directivesAfter: what followed each directive the session read, from the detail · commands: the
  *   session's (src/core/session.js) · prs: its pull-request links · sentByAgents: its subagents' commands that sent
  *   something, {ts, ok, denied, interrupted, background, outbound, agentId} · stop: the detail's stop (the desk's last of
  *   the session, with the index's readings)
  * @returns {{ts:number|null, kind:string, line:number|null, text:string|null, outcome:string|null, ref:number|null, reason?:string|null, id?:string, agentId?:string}[]}
  */
-export function decisionsOf({ intents = [], story = null, directives = [], approvalsDecided = [], northStar = null, commands = [], prs = [], sentByAgents = [], stop = null } = {}) {
+export function decisionsOf({ intents = [], story = null, directives = [], directivesAfter = [], approvalsDecided = [], northStar = null, commands = [], prs = [], sentByAgents = [], stop = null } = {}) {
   const turns = list(story?.turns);
   const out = [];
   const linked = firstLinks(prs).length > 0;
@@ -377,6 +380,7 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
       out.push(row);
     }
   }
+  const followed = new Map(list(directivesAfter).filter((x) => isObj(x) && isObj(x.after)).map((x) => [x.id, x.after]));
   for (const d of list(directives)) {
     if (!isObj(d)) continue;
     const at = landed.get(d.id);
@@ -384,10 +388,16 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
     const ts = finite(d.deliveredAt) ? d.deliveredAt : finite(d.queuedAt) ? d.queuedAt : at?.ts ?? null;
     // The desk's word is the outcome: one handed to a wake waiter (via 'Wake', D93) says so, and comes to 'woken' while
     // its marker is not seen in the record (inferred, C25) or 'unconfirmed' — never 'delivered' until the record shows it.
-    out.push({ ts, kind: d.when === 'turnEnd' ? 'queued' : 'directive', line: at?.line ?? null, text: clip(d.text, DECISION_TEXT), outcome: asText(d.status) || null, ref: at?.ref ?? null, reason: asText(d.heldWhy) || null, id: d.id,
-      ...(d.via === 'Wake' ? { via: 'Wake' } : {}) });
+    const row = { ts, kind: d.when === 'turnEnd' ? 'queued' : 'directive', line: at?.line ?? null, text: clip(d.text, DECISION_TEXT), outcome: asText(d.status) || null, ref: at?.ref ?? null, reason: asText(d.heldWhy) || null, id: d.id };
+    if (d.via === 'Wake') row.via = 'Wake';
+    if (at && d.status === 'delivered' && followed.has(d.id)) row.after = followed.get(d.id);
+    out.push(row);
   }
-  for (const [id, at] of landed) out.push({ ts: at.ts, kind: 'directive', line: at.line, text: clip(at.text, DECISION_TEXT), outcome: 'delivered', ref: at.ref, id });
+  for (const [id, at] of landed) {
+    const row = { ts: at.ts, kind: 'directive', line: at.line, text: clip(at.text, DECISION_TEXT), outcome: 'delivered', ref: at.ref, id };
+    if (followed.has(id)) row.after = followed.get(id);
+    out.push(row);
+  }
   for (const a of list(approvalsDecided)) {
     if (!isObj(a)) continue;
     // A question or a plan is told by the transcript's row of its tool call (above).
@@ -539,8 +549,9 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
   if (!isObj(detail)) return null;
   // Left out besides: what the page does not read of the summary (the tool counts, the board's score, the headlines of
   // the intent and the pin) or reads elsewhere here (usage holds the tokens, northStarFull the pin), and the session's own
-  // counted files (filesOwn), which the Workspace route and the cockpit read from the full detail.
-  const { story, commands, files, intents, evidenceDetail, jobs, approvals, taskLog, agents, background, tools, sentByAgents, filesByAgents, filesByAgentsSettled, filesOwn: _filesOwn, tokens: _tokens, intent: _intent, northStar: _northStar, score: _score, ...rest } = detail;
+  // counted files (filesOwn), which the Workspace route and the cockpit read from the full detail. What followed each
+  // directive (directivesAfter) is in the ledger's rows.
+  const { story, commands, files, intents, evidenceDetail, jobs, approvals, taskLog, agents, background, tools, sentByAgents, directivesAfter, filesByAgents, filesByAgentsSettled, filesOwn: _filesOwn, tokens: _tokens, intent: _intent, northStar: _northStar, score: _score, ...rest } = detail;
   const turns = list(story?.turns);
   const all = turnIndex(story, { commands, seenAt: detail.seenAt });
   const below = finite(Number(before)) && Number(before) > 0 ? all.filter((r) => r.n < Number(before)) : all;
@@ -551,7 +562,7 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
   // A prompt whose row is on this page is in the ledger as that row (the page puts the human rows in it): the ledger
   // carries the prompts of older turns only, and everything else. The row and the ledger clip a prompt at different
   // lengths, so the two are the same prompt when one clipped text starts the other.
-  const decisions = decisionsOf({ intents, story, directives: detail.directives, approvalsDecided: detail.approvalsDecided, northStar: detail.northStarFull, commands, prs: detail.prs, sentByAgents,
+  const decisions = decisionsOf({ intents, story, directives: detail.directives, directivesAfter, approvalsDecided: detail.approvalsDecided, northStar: detail.northStarFull, commands, prs: detail.prs, sentByAgents,
     stop: detail.stop ?? null })
     .filter((d) => !(d.kind === 'prompt' && d.ref !== null && shown.has(d.ref) && samePrompt(shown.get(d.ref), d.text))).map(slimDecision);
   const ev = isObj(evidenceDetail) ? evidenceDetail : {};

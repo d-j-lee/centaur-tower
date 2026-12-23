@@ -129,3 +129,24 @@ test('an allowed call says how the call ended', async () => {
     ['승인 요청', '허용함 · 호출이 끝남(오류 기록 없음)'], ['푸시 명령', '→ origin · 강제'],
   ]);
 });
+
+test('a delivered directive says what followed', async () => {
+  const { ledgerOutcome } = await import('../../web/js/flow.js');
+  setLang('ko');
+  const clock = { now: T0 };
+  const state = new State(tmpDir('centaur-home-'), () => clock.now);
+  const desk = new Desk({ state, clock: () => clock.now });
+  const f = fake().prompt('재시도를 넣어줘').tool('Read', { file_path: '/work/shop-api/src/a.js' }, { text: 'a' });
+  desk.queueDirective(f.id, '테스트부터 고쳐줘', { when: 'now' });
+  const [taken] = desk.claim(f.id, { via: 'PreToolUse' });
+  f.directivesIn([taken], 'Bash').tick(5000);
+  for (const name of ['a', 'b']) f.tool('Edit', { file_path: `/work/shop-api/src/${name}.js`, old_string: 'a', new_string: 'b' });
+  f.tool('Bash', { command: 'npm test' }, { text: '12 passing' }).end('고쳤습니다.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  clock.now = T0 + 10 * 60_000;
+  const index = new Index({ roots: [root], state, desk, now: () => clock.now, isAlive: () => true });
+  await index.scan();
+  const rows = liteOf(await index.detail(f.id)).decisions.filter((d) => d.kind === 'directive');
+  assert.deepEqual(rows.map((d) => ledgerOutcome(d)), ['전달됨 · 그 뒤 파일 2개 변경 · 테스트 통과']);
+});

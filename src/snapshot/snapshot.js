@@ -78,12 +78,13 @@ export async function buildSnapshot(index, opts = {}) {
     const shown = show({ ...d, approvalsDecided: decided });
     // The turn index and the ledger the live tower sends in its lite detail (D38), made from the masked detail and from
     // the same inputs liteOf gives it (D46) — what left the machine comes from the commands, the subagents' sending
-    // commands and the PR links: the page reads Flow and Reports from these and each turn from the detail's own story.
+    // commands and the PR links, what followed a directive from the detail's list: the page reads Flow and Reports from
+    // these and each turn from the detail's own story.
     const rows = turnIndex(shown.story, { commands: shown.commands, seenAt: shown.seenAt });
     shown.flow = {
       index: rows, folds: foldAuto(rows).filter((r) => r.auto).map(({ turns: _t, ...fold }) => fold),
-      decisions: decisionsOf({ intents: shown.intents, story: shown.story, directives: shown.directives, approvalsDecided: shown.approvalsDecided, northStar: shown.northStarFull,
-        commands: shown.commands, prs: shown.prs, sentByAgents: shown.sentByAgents ?? [] }),
+      decisions: decisionsOf({ intents: shown.intents, story: shown.story, directives: shown.directives, directivesAfter: shown.directivesAfter, approvalsDecided: shown.approvalsDecided, northStar: shown.northStarFull,
+        commands: shown.commands, prs: shown.prs, sentByAgents: shown.sentByAgents ?? [], stop: shown.stop ?? null }),
     };
     sessions[key] = shown;
     for (const a of d.agents) if (a.hasTranscript) agents[`${key}/${show(a.agentId)}`] = show(await index.detail(id, a.agentId));

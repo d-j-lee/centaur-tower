@@ -19,7 +19,7 @@ import { attentionFor, attentionScore } from '../core/attention.js';
 import { coversTree, evidenceFor, fileKeyOf, inTree, otherCheckout, wholePath } from '../core/evidence.js';
 import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
 import { northStarOf } from '../core/northstar.js';
-import { awaited, callOutcome } from '../core/outcome.js';
+import { actsOf, afterDirectives, awaited, callOutcome } from '../core/outcome.js';
 import { cardNorthStar } from '../core/cardnorth.js';
 import { contextInfo } from '../core/metrics.js';
 import { changedFilesOf, changedRowsOf, fleetSince, sinceBaseline, sinceOf, stopOutcome } from '../core/flow.js';
@@ -2348,6 +2348,20 @@ export class Index extends EventEmitter {
     return callOutcome({ ...a, toolUseId: this.kept(a.toolUseId, NAME_KEEP) || null }, model, { show: (v) => this.masked(v), ...live, agentOpen });
   }
 
+  /**
+   * What stands in the record after each directive the session read (afterDirectives), each beside the directive's id: a
+   * list, so that a masked export shows that id as it shows the directive's own (redactDeep leaves a short key as it is).
+   * Nothing is looked for in a session whose record shows no directive handed over.
+   * @param {object} read what the detail has read of the session: its story, its subagents' rows, their work and the
+   *   evidence made with it, its stop and its status
+   * @returns {{id:string, after:object}[]}
+   */
+  directivesAfter(e, read) {
+    if (!e.session.deliveredDirectives.size) return [];
+    const acts = (agentId) => actsOf(e.agents.get(agentId).session);
+    return [...afterDirectives({ session: e.session, ...read, acts })].map(([id, after]) => ({ id, after }));
+  }
+
   /** The ids of the session's shell calls whose result its live process still waits for (awaited), oldest first. */
   awaitingOf(e) {
     const s = e.session;
@@ -2394,6 +2408,9 @@ export class Index extends EventEmitter {
     const agents = this.agentRows(e);
     const { work, evidence } = this.workOf(e);
     const summary = this.summary(e, jobs, agents);
+    // Read once, for the detail and for what followed each directive.
+    const story = this.storyOf(s);
+    const stop = this.stopDetail(e);
     return {
       ...summary,
       // The revision of the transcript this detail was made from: what a reader hands back to get only what changed since.
@@ -2402,7 +2419,7 @@ export class Index extends EventEmitter {
       // How far the next compaction is, read from the session's history (D66): beside the context, never instead of it.
       compaction: summary.context?.compaction ?? null,
       file: this.fileOf(e), lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
-      intents: s.intents, story: this.storyOf(s),
+      intents: s.intents, story,
       // files: what the session read and changed, as it wrote the paths · filesOwn, filesByAgents: the files counts.files
       // counts, those it changed itself and those its subagents changed · filesByAgentsSettled: how many of the subagents'
       // edits of them have their result.
@@ -2421,7 +2438,8 @@ export class Index extends EventEmitter {
       sentByAgents: work?.sent ?? [],
       northStarFull: pin ?? (first ? { text: first.text, source: 'first-prompt', updatedAt: first.ts } : null),
       seenAt: e.seen || null, approvalsDecided: this.approvalsDecided(id, agents),
-      directives: this.desk.listDirectives(id), approvals: this.desk.pendingApprovals().filter((a) => a.sessionId === id),
+      directives: this.desk.listDirectives(id), directivesAfter: this.directivesAfter(e, { story, agents, work, evidenceDetail: evidence, stop, status: summary.status }),
+      approvals: this.desk.pendingApprovals().filter((a) => a.sessionId === id),
       hook: { count: e.hook.count, last: e.hook.last, permissionSince: this.openPermission(e), endedAt: e.hook.endedAt, elicitSince: this.openElicit(e), quota: e.hook.quota, interruptedAt: e.hook.interruptedAt, stoppedAt: e.hook.stoppedAt,
         // The session's last Answered line (D91), as the watch tells it: a request that went to the terminal because nobody
         // watched has no record on the desk, and only this line says so (src/cli/lines.js viewOf). No tower identity. None
@@ -2431,7 +2449,7 @@ export class Index extends EventEmitter {
         // watch, the cockpit and the deck say of it. None while it never did: the detail is as it was.
         ...(e.hook.northStar ? { lastNorthStar: { ...e.hook.northStar } } : {}) },
       // The desk's last stop for it, with whether it is not reaching the session (D85).
-      stop: this.stopDetail(e),
+      stop,
       drift: s.drift.unknown, thinkingMs: s.counts.thinkingMs,
       // `resume` comes with the summary: the row's own, so the page and the cockpit reopen the same folder.
     };

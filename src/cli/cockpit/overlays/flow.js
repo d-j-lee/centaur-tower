@@ -17,6 +17,8 @@ const RAW_LINES = 40;
 const RAW_CHARS = 4000;
 /** How many intentions the head shows. */
 const INTENTS = 3;
+/** The note under the decisions, by the words on the screen that need one: how a call ended (`came`), what followed a directive (`after`). */
+const FOOT = { came: 'ov.fl.came', after: 'ov.fl.after', both: 'ov.fl.both' };
 const HUMAN = new Set(['steer', 'directive', 'compact']);
 
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -125,28 +127,32 @@ export function createFlow(ctx) {
   }
 
   /**
-   * What was decided, a row each; and, where a row says how its call ended, the note at the foot of the window: what those
-   * words leave out, which the page says in their title (web/js/flow.js ledgerTip). What such a row came to, with its
-   * reason and how the call ended, stands under it, on lines of its own: after a long command it would be the first to be cut.
+   * What was decided, a row each; and, where a row says how its call ended or what followed a directive, the note at the
+   * foot of the window (FOOT): what those words leave out, which the page says in their title (web/js/flow.js ledgerTip).
+   * What such a row came to, with its reason and what followed, stands under it, on lines of its own: after a long
+   * command it would be the first to be cut.
    */
   function decisionsBody(cols) {
     const v = d.value ?? {};
     // The page's ledger from the same inputs (liteOf, D46): what left the machine comes from the commands, the subagents'
     // sending commands and the PR links.
-    const all = decisionsOf({ intents: v.intents ?? [], story: v.story ?? null, directives: v.directives ?? [], approvalsDecided: v.approvalsDecided ?? [], northStar: v.northStarFull ?? null,
+    const all = decisionsOf({ intents: v.intents ?? [], story: v.story ?? null, directives: v.directives ?? [], directivesAfter: v.directivesAfter ?? [], approvalsDecided: v.approvalsDecided ?? [], northStar: v.northStarFull ?? null,
       commands: v.commands ?? [], prs: v.prs ?? [], sentByAgents: v.sentByAgents ?? [], stop: v.stop ?? null });
     const body = [{ pieces: [['bold', t('ov.fl.decisions', { n: all.length })]] }];
     for (const x of all) {
       // The page's words for the row (web/js/ledger.js ledgerWords), its reason said without a terminal in a headless session (K5).
       const said = ledgerWords(x, outcomeWords, v.headless === true);
       // A reason with nothing before it brings its own dash.
-      const beside = x.came || !said ? '' : said.startsWith(' ') ? said : ` · ${said}`;
+      const beside = x.came || x.after || !said ? '' : said.startsWith(' ') ? said : ` · ${said}`;
       body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''], ['dim', beside], ['dim', Number.isFinite(x.ref) ? ` · T${x.ref}` : '']] });
-      if (!x.came) continue;
+      if (!x.came && !x.after) continue;
       const style = ranAnyway(x) ? 'red' : 'dim';
       for (const line of wrap(said, Math.max(8, cols - 7), { even: true })) body.push({ pieces: [['', '      '], [style, line]] });
     }
-    return { body, note: all.some((x) => x.came) ? [['dim', t('ov.fl.came')]] : null };
+    const came = all.some((x) => x.came);
+    const after = all.some((x) => x.after);
+    const foot = came && after ? FOOT.both : came ? FOOT.came : after ? FOOT.after : null;
+    return { body, note: foot ? [['dim', t(foot)]] : null };
   }
 
   function openRaw() {

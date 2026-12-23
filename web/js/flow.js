@@ -155,9 +155,9 @@ export function kindWord(x) {
  * and was denied (GROUND-TRUTH §3); one that expired ended with no terminal to ask, as the watch line and the cockpit's
  * away recap say it; one nobody answered at the tower — its session's turn or process ended first (ENDED), or, headless,
  * Claude Code settled it as the session went on (K5) — says so; a question or a plan the tower decided says it was
- * (AT_TOWER). A directive a wake waiter holds is waking, as the composer and the watch say it (directiveOutcome, D93). A
- * stop says what became of it (stopWords); an approval a stop denied, that (`stopped`, C4) — an outcome of a shape not
- * known here claims nothing.
+ * (AT_TOWER). A directive a wake waiter holds is waking, as the composer and the watch say it (directiveOutcome, D93);
+ * one the record shows read says what followed it too. A stop says what became of it (stopWords); an approval a stop
+ * denied, that (`stopped`, C4) — an outcome of a shape not known here claims nothing.
  * @param {object} x the entry · @param {boolean} [headless] the session is headless
  */
 export function ledgerOutcome(x, headless = false) {
@@ -172,24 +172,27 @@ export function ledgerOutcome(x, headless = false) {
 /**
  * The words of a turn's in-turn decisions row: each decision's kind and, when it has any, what it came to in the ledger's
  * words (ledgerOutcome), joined by " · ". In a headless session an approval given back says it was denied, as the
- * ledger does (D84).
+ * ledger does (D84). What followed a directive (`after`) is left to the ledger: the turn's own files and checks stand
+ * beside this row.
  * @param {object[]} decisions the turn's decisions · @param {boolean} [headless] the session is headless
  * @returns {string}
  */
 export function inTurnDecisions(decisions, headless = false) {
   return decisions.map((x) => {
-    const outcome = ledgerOutcome(x, headless);
+    const outcome = ledgerOutcome(x.after ? { ...x, after: null } : x, headless);
     return `${kindWord(x)}${outcome ? ` · ${outcome}` : ''}`;
   }).join(' · ');
 }
 /**
- * What an entry's words leave out, as its title: that an approval's say how the whole call ended, and that a push or a
- * pull request read from a command or a tool call says nothing of the remote. Null for any other, and for a push or a
- * pull request whose call was cut off (`cut`): the title says its call ended.
+ * What an entry's words leave out, as its title: that an approval's say how the whole call ended; that what followed a
+ * directive is the order in the record, not what the directive caused, and, where no edit and no check was seen, what
+ * may not show; and that a push or a pull request read from a command or a tool call says nothing of the remote. Null
+ * for any other, and for a push or a pull request whose call was cut off (`cut`): the title says its call ended.
  * @param {object} x the entry @returns {string|null}
  */
 export function ledgerTip(x) {
   if (x.kind === 'approval') return x.came ? t('flow.came.tip') : null;
+  if (x.after) return x.after.none ? `${t('flow.after.tip')}\n${t('flow.after.none.tip')}` : t('flow.after.tip');
   if (x.cut === true) return null;
   return x.kind === 'push' || (x.kind === 'pr' && x.linked !== true) ? t('flow.sent.tip') : null;
 }

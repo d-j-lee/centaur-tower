@@ -322,6 +322,8 @@ test('afterDirectives: what an earlier subagent did is where its call ran, and o
       ['a call made before the words, its result after them', () => words(launched(slow(30_000)).tick(10_000)), undefined],
       ['a call that ran through the whole window', () => words(launched(slow(600_000)).tick(10_000)), undefined],
       ['a call whose time nobody wrote', () => words(undated(launched(slow(900))).tick(10_000)), undefined],
+      ['the same, its report in before the words', () => words(reported(undated(launched(slow(900)))).tick(5000)), undefined],
+      ['no record of it says a time, its report was in before the words, and it only read', () => words(reported(undated(launched((s) => run(s, 'git log')))).tick(5000)), silent],
       ['its report was in before the words, and it went on', () => words(reported(launched(here)).tick(5000)), undefined],
       ['no transcript, and nothing says it ended', () => words(unread().tick(5000)), undefined],
       ['no transcript, and it ended before the words', () => words(unread().tick(5000).notify('abc123')), silent],
@@ -342,7 +344,8 @@ test('afterDirectives: a subagent\'s model is read only where an answer turns on
   const asked = (s, row, { did = [], runs = [] } = {}) => {
     const reads = [];
     const agents = Array.from({ length: 1000 }, (_, i) => ({ agentId: `a${i}`, line: null, startTs: s.firstTs, endTs: null, atWork: false, hasTranscript: true, ...row }));
-    const after = afterDirectives({ session: s, story: buildStory(s), agents, evidenceDetail: evidenceFor(s, { changes: [], runs }), acts: (id) => { reads.push(id); return did; } });
+    const work = { last: agents.map((a) => ({ agentId: a.agentId, t: a.endTs ?? s.lastTs })) };
+    const after = afterDirectives({ session: s, story: buildStory(s), agents, work, evidenceDetail: evidenceFor(s, { changes: [], runs }), acts: (id) => { reads.push(id); return did; } });
     return [reads.length, new Set(reads).size, [...after.values()].filter((x) => x.none).length];
   };
   const talk = session((f) => f);
