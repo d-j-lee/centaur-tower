@@ -21,6 +21,8 @@ const esc = (f) => f.raw({ type: 'user', timestamp: at(f), message: { role: 'use
 const apiError = (f) => f.raw({ type: 'assistant', isApiErrorMessage: true, timestamp: at(f), message: { id: 'err1', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'API Error: 529 Overloaded' }] } });
 /** A session at work when a directive reaches it, at a call it makes. */
 const told = (ids = ['d1']) => fake().prompt('결제 정리해줘').tool('Read', { file_path: '/work/shop-api/src/pay.js' }, { text: 'x' }).directivesIn(ids.map((id) => ({ id, text: `README도 (${id})` })), 'Read');
+/** The human's next words, read before the turn ends. */
+const more = (f) => f.tool('Read', { file_path: '/work/shop-api/x' }, { text: 'x' }).directivesIn([{ id: 'd2', text: '하나 더' }], 'Read').say('네.');
 
 /** One transcript alone, its process running or gone. */
 function alone(f, { alive = true, stop = null, story = buildStory } = {}) {
@@ -104,6 +106,15 @@ test('afterDirectives: the human\'s next words end it, once they are read; words
   assert.deepEqual([...open], [['d1', { files: 1, with: 1 }], ['d2', { files: 1, with: 1 }], ['d3', { end: 'cut' }]]);
   steer(f, '잠깐');
   assert.deepEqual(alone(f).get('d3'), { end: 'cut' }, 'words not read yet end nothing');
+  // `cut` is said where there was only talk and reading before the next words, not where something was or may have been done that cannot be said.
+  for (const [name, build, expected] of [
+    ['talk', (f) => f.say('보겠습니다.'), { end: 'cut' }],
+    ['a command that changes files, denied', (f) => run(f, 'npx prettier --write .', { error: 'no', denial: 'user-rejected' }), { end: 'cut' }],
+    ['an edit with no result', (f) => edit(f, 'a.js', { pending: true }), undefined],
+    ['the same beside a finished one of a temporary file', (f) => edit(edit(f, '/tmp/n.txt'), 'a.js', { pending: true }), undefined],
+    ['a check with no result', (f) => run(f, 'npm test', { pending: true }), undefined],
+    ['a check that was cut off', (f) => run(f, 'npm test', { text: '', interrupted: true }), undefined],
+  ]) assert.deepEqual(alone(more(build(told()))).get('d1'), expected, `then the next words: ${name}`);
   // How the turn ended is said of the last words read in it alone: the words before them had their window closed by then.
   const e = edit(edit(told(), 'a.js').directivesIn([{ id: 'd2', text: '하나 더' }], 'Edit'), 'b.js');
   assert.deepEqual([...alone(esc(e))], [['d1', { files: 1 }], ['d2', { files: 1, end: 'interrupted' }]]);
@@ -198,6 +209,7 @@ test('afterDirectives: a subagent\'s work is read as the session\'s own is, and 
   const FORMAT = 'npx prettier --write .';
   const WORKTREE = '/work/shop-api/.claude/worktrees/w';
   const inWorktree = (s) => { s.cwd = WORKTREE; return s; };
+  const nextDoor = (s) => { s.cwd = '/work/other'; return s; };
   for (const [name, build, expected] of [
     ['an edit that failed', (s) => edit(s, 'a.js', { error: 'String to replace not found' }), { none: true }],
     ['an edit, denied', (s) => edit(s, 'a.js', DENIED), { none: true }],
@@ -211,12 +223,20 @@ test('afterDirectives: a subagent\'s work is read as the session\'s own is, and 
     ['a check, denied', (s) => run(s, 'npm test', DENIED), { none: true }],
     ['a check and a change after it on one line, denied', (s) => run(s, `npm test && ${FORMAT}`, DENIED), { none: true }],
     ['the same, denied at once', (s) => run(s, `npm test && ${FORMAT}`, { ...DENIED, ms: 0 }), { none: true }],
+    ['a command that changes files, denied in a folder beside the project', (s) => run(nextDoor(s), FORMAT, DENIED), { none: true }],
+    ['a check and a change after it on one line, denied there', (s) => run(nextDoor(s), `npm test && ${FORMAT}`, DENIED), { none: true }],
     ['a check with no result', (s) => run(s, 'npm test', { pending: true }), undefined],
+    ['a check left in the background', (s) => s.background('npm test'), undefined],
+    ['a check that was cut off', (s) => run(s, 'npm test', { text: '', interrupted: true }), undefined],
+    ['a check in a folder beside the project', (s) => run(nextDoor(s), 'npm test'), undefined],
   ]) {
-    const beside = (f) => d1(f.agent(sub((s) => build(s).end('끝'))).end('끝'));
-    assert.deepEqual(await beside(told()), expected, `launched after the words, it did only this: ${name}`);
+    const beside = (f) => f.agent(sub((s) => build(s).end('끝')));
+    assert.deepEqual(await d1(beside(told()).end('끝')), expected, `launched after the words, it did only this: ${name}`);
+    assert.deepEqual(await d1(more(beside(told()))), expected && { end: 'cut' }, `the same, then the human's next words: ${name}`);
     // Beside a finished edit of a file outside the project, the same is asked before that is called the only change.
-    assert.deepEqual(await beside(edit(told(), '/tmp/brief.md')), expected && { scratchOnly: true }, `beside the session's temporary file: ${name}`);
+    const scratch = expected && { scratchOnly: true };
+    assert.deepEqual(await d1(beside(edit(told(), '/tmp/brief.md')).end('끝')), scratch, `beside the session's temporary file: ${name}`);
+    assert.deepEqual(await d1(more(beside(edit(told(), '/tmp/brief.md')))), scratch, `beside it, then the human's next words: ${name}`);
   }
 
   const denied = (s) => run(s.tick(5000), FORMAT, DENIED);
@@ -224,20 +244,29 @@ test('afterDirectives: a subagent\'s work is read as the session\'s own is, and 
     assert.deepEqual(await d1(next(run(told(), 'npm test').agent(sub((s) => denied(s).end('끝'))).end('끝'))), { checks: [{ ...PASS, later: true }] }, 'a denied change makes a pass old all the same, as the evidence has it');
   }
   assert.deepEqual(await d1(launchedBefore(denied).tick(60_000).end('끝')), { none: true }, 'nor did one launched before the words do anything by a denied command');
+  assert.deepEqual(await d1(launchedBefore((s) => denied(nextDoor(s))).tick(60_000).end('끝')), { none: true }, 'in a folder beside the project either');
+  assert.deepEqual(await d1(more(launchedBefore((s) => denied(nextDoor(s))).tick(60_000))), { end: 'cut' }, 'and so before the next words');
   assert.equal(await d1(launchedBefore((s) => edit(s.tick(5000), 'before.js')).agent(sub((s) => denied(s).end('끝'))).end('끝')), undefined, 'what another changed meanwhile is still something');
-  assert.equal(await d1(launchedBefore((s) => edit(s.tick(5000), '/work/shop-api/.claude/worktrees/w/a.js')).tick(60_000).end('끝')), undefined, 'a file of another checkout too');
-  const atOnce = (s) => { const { clock } = s.tick(5000); run(s, FORMAT, DENIED).clock = clock; return edit(s, 'before.js'); };
-  assert.equal(await d1(launchedBefore(atOnce).tick(60_000).end('끝')), undefined, 'and so is what it changed at the very time of a denied command');
+  assert.equal(await d1(launchedBefore((s) => edit(s.tick(5000), `${WORKTREE}/a.js`)).tick(60_000).end('끝')), undefined, 'a file of another checkout too');
+  assert.equal(await d1(launchedBefore((s) => inWorktree(s.tick(5000)).tool('Edit', { file_path: '../../../before.js', old_string: 'a', new_string: 'b' })).tick(60_000).end('끝')), undefined, 'and a file of the project that one in another checkout named from there');
+  for (const file of ['before.js', `${WORKTREE}/a.js`]) for (const command of [FORMAT, 'npm test', `npm test && ${FORMAT}`]) {
+    const atOnce = (s) => { const { clock } = s.tick(5000); run(s, command, DENIED).clock = clock; return edit(s, file); };
+    assert.equal(await d1(launchedBefore(atOnce).tick(60_000).end('끝')), undefined, `and so is a change of ${file} at the very time of a denied ${command}`);
+  }
 
   // Its transcript is not here, or its call's result does not name it.
-  const unread = (f, res) => f.tool('Agent', { description: 'w', subagent_type: 'general-purpose', prompt: 'w' }, res).end('끝');
+  const called = (f, res) => f.tool('Agent', { description: 'w', subagent_type: 'general-purpose', prompt: 'w' }, res);
+  const unread = (f, res) => called(f, res).end('끝');
   const gone = await indexed(unread(told(), { text: 'done\nagentId: abc123' }));
   assert.deepEqual(gone.agents.map((a) => [a.agentId, a.status, a.atWork, a.hasTranscript]), [['abc123', 'completed', false, false]]);
   assert.equal(gone.after.get('d1'), undefined);
   assert.equal(await d1(unread(told(), { text: 'done' })), undefined);
+  for (const text of ['done\nagentId: abc123', 'done']) {
+    assert.equal(await d1(more(called(told(), { text }))), undefined, 'nor is it told that nothing came before the next words');
+    for (const next of [(f) => f.end('끝'), more]) assert.equal(await d1(next(called(edit(told(), '/tmp/brief.md'), { text }))), undefined, 'nor that only a temporary file was changed');
+  }
   assert.equal(await d1(unread(told().agent(sub((s) => run(s, 'git log').end('끝'))), { text: 'done' })), undefined, 'beside one that only read');
   assert.deepEqual(await d1(unread(edit(told(), 'a.js'), { text: 'done\nagentId: abc123' })), { files: 1 }, 'where something is seen, it is said as it is');
-  assert.deepEqual(await d1(unread(edit(told(), '/tmp/brief.md'), { text: 'done\nagentId: abc123' })), { scratchOnly: true }, 'so is a temporary file');
   assert.deepEqual(await d1(unread(told(), DENIED)), { none: true }, 'a denied call started none');
 });
 

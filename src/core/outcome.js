@@ -212,18 +212,6 @@ export function actedOf(session) {
 }
 
 /**
- * When the subagents changed something or may have: the times of `work.changes` without those of denied commands. A change
- * there names no call, so a denied command's is known by its time: the call's, or, for a change after the command's own
- * check, the instant after it or the time it ended (session.js markLateChange). `touched` holds no denied command, and
- * keeps what another call changed at the same instant. A denied command given outside the session's tree is not in `runs`:
- * its time stays.
- */
-function changeTimes(work) {
-  const denied = new Set((work?.runs ?? []).filter((r) => r.denied === true).flatMap((r) => [r.ts, r.ts + 1, r.ts + r.ms]));
-  return [...(work?.touched ?? []).map((c) => c.t), ...(work?.changes ?? []).filter((t) => !denied.has(t))];
-}
-
-/**
  * What the windows are read from, each list put in order once. The session's own work stands by its line; a subagent's
  * has no line there and stands by its clock.
  */
@@ -243,8 +231,9 @@ function shelvesOf(session, agents, work, evidence) {
     runsAt: shelf(delegated, (x) => x.run.ts),
     runsBy: byAgent(delegated, (x) => x.run.agentId),
     touchedBy: byAgent(work?.touched ?? [], (c) => c.agentId),
+    touchedAt: shelf(work?.touched ?? [], (c) => c.t),
     changedAt: shelf(work?.changes ?? [], (t) => t),
-    madeAt: shelf(changeTimes(work), (t) => t),
+    deniedAt: shelf(work?.changesDenied ?? [], (t) => t),
   };
 }
 
@@ -310,8 +299,11 @@ function windowOf(w, shelves, acted) {
   for (const c of theirs) if (c.key !== null && !c.open) files.add(c.key);
   const shell = commands.some((c) => c.mutating === true && c.denied !== true) || theirs.some((c) => c.key === null);
   const unanswered = edits.some((ev) => !ev.done);      // an edit with no result: it may have been made
-  // What a subagent did outside the project is in no list here: only its own transcript says that it did something.
-  const helped = () => launched.some((a) => a.hasTranscript && acted(a.agentId));
+  // What a subagent did outside the project is in no list here: only its own transcript says that it did nothing.
+  const onlyRead = () => launched.every((a) => a.hasTranscript && !acted(a.agentId));
+  // Did a subagent, whenever it was launched, change something meanwhile, or may it have? `work.changes` holds what denied
+  // commands asked for too: where it has no more in the window than `work.changesDenied`, it has nothing else there.
+  const madeMeanwhile = () => meanwhile.length > shelves.deniedAt(w.since, w.until).length || shelves.touchedAt(w.since, w.until).length > 0;
 
   const runs = [...new Set([...shelves.ownRuns(w.from, w.to), ...shelves.runsBy(ids), ...shelves.runsAt(w.since, w.until)])]
     .sort((a, b) => a.n - b.n).map((x) => x.run);
@@ -323,12 +315,12 @@ function windowOf(w, shelves, acted) {
     seen.files = files.size;
     if (shell || atWork) seen.least = true;
   } else if (shell) seen.shellOnly = true;
-  else if (!unanswered && edits.some((ev) => ev.done && !ev.err) && !helped()) seen.scratchOnly = true;
+  else if (!unanswered && edits.some((ev) => ev.done && !ev.err) && onlyRead()) seen.scratchOnly = true;
   if (checks.length) seen.checks = checks;
   if (atWork) seen.agents = atWork;
   if (jobs) seen.jobs = jobs;
   const quiet = !runs.length && !commands.some((c) => VERIFYING.has(c.category) && c.denied !== true) && !unanswered
-    && !shelves.madeAt(w.since, w.until).length && launched.every((a) => a.hasTranscript) && !helped();
+    && !madeMeanwhile() && onlyRead();
   return { seen, quiet };
 }
 
@@ -357,13 +349,13 @@ function turnEnd(turn, last, stop, status) {
  *   jobs?:number, end?:'waiting'|'interrupted'|'stopped'|'limit'|'failed'|'cut', with?:number, none?:true}>} by the
  *   directive's id, only where there is something to say · files: the project files changed, by the session or a subagent
  *   launched in the window; least: maybe more · shellOnly: only commands that change files, which name none · scratchOnly:
- *   every edit the session made in the window has its result and changed only files outside the project, and no subagent
- *   launched in it that has its transcript here changed a file or ran a check, or may have (`acted`) · checks: each kind's
- *   latest; later: more changes were made or asked for after a pass; elsewhere: only in another tree; agent: a subagent
- *   ran it · agents: launched and at work · jobs: background work launched · end: how the turn ended, or `cut`: the
- *   human's next words came before anything was seen · with: the turn's other words of the human read at the same place ·
- *   none: the turn is over, no edit and no check is in the record, and every subagent launched in the window has its
- *   transcript here
+ *   every edit the session made in the window has its result and changed only files outside the project, and every subagent
+ *   launched in it has its transcript here and changed no file and ran no check, nor may have (`acted`) · checks: each
+ *   kind's latest; later: more changes were made or asked for after a pass; elsewhere: only in another tree; agent: a
+ *   subagent ran it · agents: launched and at work · jobs: background work launched · end: how the turn ended, or `cut`:
+ *   the human's next words were read, and before them there was what `none` says · with: the turn's other words of the
+ *   human read at the same place · none: the turn is over, no edit and no check is in the record, and every subagent
+ *   launched in the window has its transcript here
  */
 export function afterDirectives({ session, story = null, agents = [], work = null, evidenceDetail = null, stop = null, status = null, acted = () => false } = {}) {
   const out = new Map();
@@ -385,7 +377,7 @@ export function afterDirectives({ session, story = null, agents = [], work = nul
       const w = { from: group.heard, to: then ? then.heard : next ? next.line : Infinity, since: time(group.start, -Infinity), until: time(ender?.start, Infinity), open: !ender };
       const { seen, quiet } = windowOf(w, shelves, acted);
       const nothing = !Object.keys(seen).length;
-      const end = then ? (nothing ? 'cut' : null) : turnEnd(turn, !next, stop, status);
+      const end = then ? (nothing && quiet ? 'cut' : null) : turnEnd(turn, !next, stop, status);
       const after = { ...seen, ...(end ? { end } : {}) };
       if (nothing && !end && quiet && (next || turn.state === 'done')) after.none = true;
       if (!Object.keys(after).length) return;
