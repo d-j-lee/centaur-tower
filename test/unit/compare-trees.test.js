@@ -1,0 +1,131 @@
+// The speed comparison of two trees (test/measure/compare-trees.mjs): what it takes, what it calls noise, when it says
+// no, and that a run leaves nothing behind.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tmpDir } from '../helpers.js';
+import { parseArgs, ROWS, GROUPS, FULL, MEMORY_MB, median, noiseOf, verdictOf, tableOf, exitCodeOf, main } from '../measure/compare-trees.mjs';
+
+const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const row = (id) => ROWS.find((r) => r.id === id);
+/** main() with what it would print kept. */
+async function ran(argv, size) {
+  const said = { log: [], err: [] };
+  const code = await main(argv, { log: (s) => said.log.push(s), err: (s) => said.err.push(s) }, size);
+  return { code, log: said.log.join('\n'), err: said.err.join('\n') };
+}
+
+test('the rows and their limits are the design\'s: nothing for a hook and the status line, 5% for the fleet, 10% for a look, 8.6 MB to be asked about', () => {
+  assert.deepEqual(ROWS.map((r) => [r.id, r.group, r.limit]), [
+    ['hook', 'hook', 0], ['ask', 'ask', 0], ['status', 'status', 0], ['scan', 'index', 5], ['overview', 'index', 5],
+    ['open', 'open', 10], ['watch', 'watch', 10], ['cockpit', 'cockpit', 10], ['agents', 'agents', 10], ['memory', 'memory', null],
+  ]);
+  assert.deepEqual(GROUPS, ['hook', 'ask', 'status', 'index', 'open', 'watch', 'cockpit', 'agents', 'memory']);
+  assert.equal(MEMORY_MB, 8.6);
+  assert.deepEqual([FULL.sessions, FULL.agents, FULL.spawns], [1000, 1000, 40]);
+});
+
+test('both folders are asked for; a group is one of its own; anything else is refused before anything runs', () => {
+  const ok = parseArgs(['--base', 'old', '--head', 'new']);
+  assert.deepEqual(ok, { base: 'old', head: 'new', only: GROUPS, times: 1, json: false, keep: false, help: false, problem: null });
+  assert.deepEqual(parseArgs(['--head', 'new', '--base', 'old', '--only', 'index,hook', '--times', '3', '--json', '--keep']),
+    { base: 'old', head: 'new', only: ['hook', 'index'], times: 3, json: true, keep: true, help: false, problem: null });
+  assert.equal(parseArgs(['--help']).help, true);
+  const problem = (...argv) => parseArgs(argv).problem;
+  assert.equal(problem(), '--base takes the folder of a centaur-tower');
+  assert.equal(problem('--base', 'old'), '--head takes the folder of a centaur-tower');
+  assert.equal(problem('--base', '--head', 'new'), '--base takes the folder of a centaur-tower');
+  assert.equal(problem('--base', 'a', '--head', 'b', '--only', 'hook,scan'), '--only takes hook, ask, status, index, open, watch, cockpit, agents, memory, not "scan"');
+  assert.equal(problem('--base', 'a', '--head', 'b', '--only'), '--only takes hook, ask, status, index, open, watch, cockpit, agents, memory');
+  for (const n of ['0', '21', '1.5', 'x']) assert.equal(problem('--base', 'a', '--head', 'b', '--times', n), '--times takes a whole number from 1 to 20', n);
+  assert.equal(problem('--base', 'a', '--head', 'b', '--runs', '3'), 'unknown argument "--runs"');
+});
+
+test('the median is the middle one, or the mean of the two in the middle; nothing measured has none', () => {
+  assert.equal(median([3, 1, 2]), 2);
+  assert.equal(median([4, 1, 3, 2]), 2.5);
+  assert.equal(median([5, NaN, 7]), 6);
+  assert.equal(median([]), null);
+});
+
+test('the noise band is the largest difference between the old tree and itself, round by round', () => {
+  assert.equal(noiseOf([100, 100, 100], [102, 80, 100]), 25);   // 100 against 80, over the smaller
+  assert.equal(noiseOf([50], [50]), 0);
+  assert.equal(noiseOf([100, 100], [101]), 1, 'a round only one of them has is not compared');
+  assert.equal(noiseOf([], []), null);
+});
+
+test('a row misses only past its limit and the noise together', () => {
+  const [a, b] = [[100, 100, 100], [102, 100, 100]];            // noise 2%
+  const said = (id, head, x = a, y = b) => verdictOf(row(id), { a: x, b: y, head }).verdict;
+  assert.deepEqual([said('hook', [102, 102, 102]), said('hook', [102.1, 102.1, 102.1])], ['pass', 'miss']);
+  assert.deepEqual([said('scan', [107, 107, 107]), said('scan', [107.1, 107.1, 107.1])], ['pass', 'miss']);
+  assert.deepEqual([said('open', [112, 112, 112]), said('open', [112.1, 112.1, 112.1])], ['pass', 'miss']);
+  assert.equal(said('hook', [60, 60, 60]), 'pass', 'faster is no miss');
+  const r = verdictOf(row('scan'), { a, b, head: [104, 90, 200] });
+  assert.deepEqual([r.id, r.base, r.head, r.change, r.noise], ['scan', 100, 104, 4, 2]);
+});
+
+test('a row whose noise is past 5% is not passed on it: it is measured again — unless it is past even that', () => {
+  const [a, b] = [[100, 100, 100], [106, 100, 100]];            // noise 6%
+  const said = (head) => verdictOf(row('scan'), { a, b, head }).verdict;
+  assert.equal(said([100, 100, 100]), 'noisy');
+  assert.equal(said([111, 111, 111]), 'noisy');
+  assert.equal(said([111.1, 111.1, 111.1]), 'miss');
+  assert.equal(verdictOf(row('scan'), { a, b: [105, 100, 100], head: [100] }).verdict, 'pass', '5% itself is not past it');
+});
+
+test('memory is told in megabytes, and more than 8.6 is a question for the owner, not a pass', () => {
+  const of = (head) => { const r = verdictOf(row('memory'), { a: [60], b: [60], head: [head] }); return [r.change.toFixed(1), r.verdict]; };
+  assert.deepEqual([of(60), of(68.5), of(68.7), of(50)], [['0.0', 'pass'], ['8.5', 'pass'], ['8.7', 'ask'], ['-10.0', 'pass']]);
+});
+
+test('what was not measured does not pass', () => {
+  assert.equal(verdictOf(row('hook'), { a: [1], b: [1], head: [] }).verdict, 'missing');
+  assert.equal(verdictOf(row('hook'), { a: [], b: [], head: [1] }).verdict, 'missing');
+});
+
+test('the table says each row\'s limit, noise and verdict; only a run whose every row passed ends 0', () => {
+  const pass = verdictOf(row('hook'), { a: [40], b: [40.4], head: [40] });
+  const miss = verdictOf(row('scan'), { a: [1000], b: [1000], head: [1100] });
+  const ask = verdictOf(row('memory'), { a: [60], b: [60], head: [70] });
+  const noisy = verdictOf(row('watch'), { a: [6], b: [9], head: [6] });
+  const lines = tableOf([pass, miss, ask, noisy]).split('\n');
+  assert.deepEqual(lines, [
+    '| what | base | head | change | limit | noise | |',
+    '|---|---|---|---|---|---|---|',
+    '| hook, no tower (PreToolUse, Bash) | 40.2 ms | 40.0 ms | -0.5% | +0% | 1.0% | pass |',
+    '| first scan, 1,000 sessions | 1000 ms | 1100 ms | +10.0% | +5% | 0.0% | MISS |',
+    '| memory after reading 1,000 sessions | 60.0 MB | 70.0 MB | +10.0 MB | 8.6 MB | 0.0% | over 8.6 MB: explain it and ask the owner |',
+    '| one watch look | 7.5 ms | 6.0 ms | -20.0% | +10% | 50.0% | measure again with --times |',
+  ]);
+  assert.deepEqual([exitCodeOf([pass]), exitCodeOf([pass, miss]), exitCodeOf([ask]), exitCodeOf([noisy]), exitCodeOf([])], [0, 1, 1, 1, 1]);
+});
+
+test('--help names every group and ends 0; wrong arguments, and a folder that is no centaur-tower, end 2 and say which', async () => {
+  assert.deepEqual(await ran(['--base', repo]), { code: 2, log: '', err: 'compare-trees: --head takes the folder of a centaur-tower (see --help)' });
+  const help = await ran(['--help']);
+  assert.equal(help.code, 0);
+  for (const group of GROUPS) assert.match(help.log, new RegExp(`\\b${group}\\b`));
+  const empty = tmpDir('centaur-no-tree-');
+  assert.deepEqual(await ran(['--base', repo, '--head', empty]), { code: 2, log: '', err: 'compare-trees: --head: not a centaur-tower folder (it has no .claude-plugin/marketplace.json or bin/centaur.js)' });
+});
+
+test('a small run of every group on this tree measures every row, and leaves nothing in the temp folder', { timeout: 120_000 }, async () => {
+  const temp = tmpDir('centaur-compare-test-');
+  const before = process.env.TMPDIR; const was = [process.env.TEMP, process.env.TMP];
+  Object.assign(process.env, { TMPDIR: temp, TEMP: temp, TMP: temp });
+  try {
+    const small = { sessions: 4, turns: 1, heavyTurns: 1, long: 2, longTurns: 24, agents: 5, spawns: 1, turnsOfArms: 1, rounds: 1, scans: 1, overviews: 1, opens: 1, looks: 1, draws: 1, rebuilds: 1 };
+    const { log, err } = await ran(['--base', repo, '--head', repo, '--json'], small);
+    const said = JSON.parse(log);
+    assert.deepEqual(said.results.map((r) => r.id), ROWS.map((r) => r.id), err);
+    for (const r of said.results) assert.ok(r.verdict !== 'missing' && r.base > 0 && r.head > 0, `${r.id}: ${JSON.stringify(r)}`);
+    assert.ok(!log.includes(temp) && !log.includes(repo), 'no path in what is printed');
+    assert.deepEqual(fs.readdirSync(temp), []);
+  } finally {
+    for (const [k, v] of [['TMPDIR', before], ['TEMP', was[0]], ['TMP', was[1]]]) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+});
