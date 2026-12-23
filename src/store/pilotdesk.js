@@ -123,9 +123,10 @@ function fromDisk(raw) {
 
 /** Whether a state.json's directions are all taken, each with all of its words (directionsFrom). */
 function takenWhole(raw) {
-  const given = isMap(raw.directions) ? raw.directions : {};
+  const given = raw.directions ?? {};
+  if (!isMap(given)) return false;
   const taken = directionsFrom(given);
-  const projects = isMap(given.projects) ? given.projects : {};
+  const projects = given.projects ?? {};
   return keepsWords(given.all, taken.all) && Object.keys(projects).every((key) => keepsWords(projects[key], Object.hasOwn(taken.projects, key) ? taken.projects[key] : null));
 }
 

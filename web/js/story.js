@@ -88,7 +88,7 @@ export function Turn({ turn, d = null, defaultOpen, onRaw, report, unfolded = fa
   const prompt = wake && isWakePrompt(turn.prompt) ? null : turn.prompt;
   // A finished turn reads from its end: the report first, the phases that led to it after (CHARTER P3).
   const reportFirst = !!turn.final && turn.state === 'done';
-  const state = turnStateKey(turn.state, d);
+  const state = turnStateKey(turn, d);
   return html`<section class=${cx('turn', open && 'is-open')} data-turn=${turn.n}>
     <button class="turn-head" onClick=${() => setOpen(!open)} aria-expanded=${open}>
       <span class="turn-n">${turn.n || '·'}</span>

@@ -109,7 +109,7 @@ export const kindIcon = (wake) => wakeGlyph(wake);
 
 /** d: the session, for what its last turn is when it has no report (words.js turnStateKey). */
 function Row({ row, d, selected, unread, onPick }) {
-  const state = row.state && row.state !== 'done' ? turnStateKey(row.state, d) : null;
+  const state = row.state && row.state !== 'done' ? turnStateKey(row, d) : null;
   const st = row.stats ?? {};
   const label = rowLabel(row);
   return html`<button class=${cx('trow', row.human ? 'is-human' : 'is-auto', selected && 'is-selected', unread && 'is-unread', st.errors > 0 && 'has-error')}

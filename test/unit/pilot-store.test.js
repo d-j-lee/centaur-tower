@@ -843,6 +843,9 @@ test('pilotdesk: a direction in state.json that cannot be taken, or not whole, b
   for (const [what, directions, shown] of [
     ['no revision', { all: dir('결제를 먼저.', { rev: undefined }), projects: { '/w/a': good } }, [null, ['/w/a']]],
     ['a project of no revision', { all: good, projects: { '/w/a': good, '/w/b': dir('빌드를 먼저.', { rev: 'x' }) } }, [good.text, ['/w/a']]],
+    ['a bare text', { all: '결제를 먼저.', projects: { '/w/a': good } }, [null, ['/w/a']]],
+    ['directions that are a bare text', '결제를 먼저.', [null, []]],
+    ['projects that are no map', { all: good, projects: [good] }, [good.text, []]],
     ['a text longer than any', { all: good, projects: { '/w/a': dir('긴'.repeat(9000)) } }, [good.text, ['/w/a']]],
   ]) {
     const { state, root, id, make } = desk();

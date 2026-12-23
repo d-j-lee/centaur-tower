@@ -351,13 +351,16 @@ export class Desk {
   readSession(id) {
     const [starFile, listFile] = [this.fileOf(id, 'northstar'), this.fileOf(id, 'directives')];
     const stamp = this.readOnly ? this.sessionStamp(id) : null;
-    const pin = this.kept.read(starFile, { shape: (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && typeof v.text === 'string' && v.text !== '' });
+    const pin = this.kept.read(starFile, {
+      shape: (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && typeof v.text === 'string' && v.text !== '',
+      whole: (v) => v.text.length <= MAX_TEXT,
+    });
     // A list with entries of which none is an item is not a list the tower wrote: unread, not empty. One that holds words
-    // that are not taken, in an entry or past the most that are kept, is unread in part.
+    // that are not taken, in an entry or past the most that are kept (trim()), is unread in part.
     const most = this.limits.items + HISTORY;
     const list = this.kept.read(listFile, {
       shape: (v) => Array.isArray(v) && (v.length === 0 || v.some((d) => directiveFrom(d, id))),
-      whole: (v) => v.length <= most && v.every((d) => keepsWords(d, directiveFrom(d, id))),
+      whole: (v) => v.length <= most && v.filter((d) => !LIMITED.has(d?.status)).length <= HISTORY && v.every((d) => keepsWords(d, directiveFrom(d, id))),
     });
     const whole = !this.kept.isUnread(starFile) && !this.kept.isUnread(listFile);
     // Only what was read whole keeps its stamp: a reader looks again at the rest each time (reread()), its file gone too.
@@ -365,7 +368,7 @@ export class Desk {
     if (!this.kept.isUnread(starFile)) this.northStars.delete(id);
     // A file cannot vouch for itself: whatever it says about `confirmed`, a pin read from disk is
     // only shown until the human confirms it in this run. It may have been planted while no tower ran.
-    if (pin) this.northStars.set(id, { text: pin.text.slice(0, 4000), source: 'human', updatedAt: Number(pin.updatedAt) || 0, confirmed: false, by: label(pin.by) });
+    if (pin) this.northStars.set(id, { text: pin.text.slice(0, MAX_TEXT), source: 'human', updatedAt: Number(pin.updatedAt) || 0, confirmed: false, by: label(pin.by) });
     if (!this.kept.isUnread(listFile)) this.directives.delete(id);
     if (list === null) return whole;
     const kept = list.slice(-most).map((d) => directiveFrom(d, id)).filter(Boolean);

@@ -249,6 +249,8 @@ for (const [what, kind] of Object.entries(KINDS).filter(([w]) => w !== 'a north 
     for (const [how, change] of Object.entries({
       'no id': (x) => [{ ...x, id: undefined, text: '읽을 수 없는 글' }, x],
       'a text longer than any': (x) => [{ ...x, id: 'long', text: '긴'.repeat(70_000) }, x],
+      'a bare text': (x) => ['맨 글', x],
+      'a text that is a list': (x) => [{ ...x, id: 'listed', text: ['글', '글'] }, x],
       'more than are kept': (x) => [...Array.from({ length: 250 }, (_, i) => ({ ...x, id: `n${i}`, text: `글 ${i}` })), x],
     })) {
       const { file, start } = made(kind);
@@ -264,10 +266,55 @@ for (const [what, kind] of Object.entries(KINDS).filter(([w]) => w !== 'a north 
       assert.deepEqual([kind.texts(again).slice(-2), again.unread().map((u) => u.file)], [['먼저 쓴 글', '나중 글'], []], how);
     }
     const { file, start } = made(kind);
-    fs.writeFileSync(file, JSON.stringify([null, { id: 'empty' }, ...JSON.parse(fs.readFileSync(file, 'utf8'))]));
+    fs.writeFileSync(file, JSON.stringify([null, { id: 'empty' }, { id: 'blank', text: '' }, ...JSON.parse(fs.readFileSync(file, 'utf8'))]));
     assert.deepEqual(start().unread(), [], 'an entry with no words loses none');
   });
 }
+
+test('desk: a north star longer than any is shown cut, said, and put aside whole before another is written or it is confirmed', () => {
+  for (const write of [(d) => d.confirmNorthStar(SID), (d) => d.setNorthStar(SID, '나중 글')]) {
+    const { file, start } = made(KINDS['a north star']);
+    const long = JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), text: `${'긴'.repeat(4000)}끝의 말` });
+    fs.writeFileSync(file, long);
+    const d = start();
+    assert.deepEqual([d.northStar(SID).text.length, d.unread()], [4000, [{ file, why: 'partly' }]]);
+    d.takeOwnership();
+    write(d);
+    assert.deepEqual([asideOf(file).map((f) => fs.readFileSync(f, 'utf8')), start().unread()], [[long], []]);
+  }
+  const { file, start } = made(KINDS['a north star']);
+  fs.writeFileSync(file, JSON.stringify({ text: '긴'.repeat(4000) }));
+  assert.deepEqual(start().unread(), [], 'as long as one may be');
+});
+
+test('desk: more finished directives than are kept, under the most a list may hold, are put aside whole when the start trims them', () => {
+  const { file, start } = made(KINDS['a directive']);
+  const [one] = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const done = (n) => Array.from({ length: n }, (_, i) => ({ ...one, id: `d${i}`, text: `끝난 지시 ${i}`, status: 'delivered' }));
+  const before = JSON.stringify([...done(51), one]);
+  fs.writeFileSync(file, before);
+  const d = start();
+  assert.deepEqual(d.unread(), [{ file, why: 'partly' }]);
+  d.takeOwnership();
+  assert.deepEqual([asideOf(file).map((f) => fs.readFileSync(f, 'utf8')), start().unread()], [[before], []]);
+});
+
+test('desk: lists as full as the tower itself fills them, each text as long as it may be, are read whole at every start: nothing is said and nothing moves', () => {
+  const state = new State(tmpDir('centaur-home-'));
+  const start = (at) => { const d = new Desk({ state, clock: () => at }); d.takeOwnership(); return d; };
+  const first = start(T0);
+  const fill = (add) => { let n = 0; for (; n < 1000; n += 1) { try { add(n); } catch (err) { if (/limit|full/.test(err.code)) break; throw err; } } return n; };
+  const text = (n, most) => `${n} `.padEnd(most, '긴');
+  assert.deepEqual([
+    fill((n) => first.memo('*', text(n, n ? 10 : 20_000))), fill((n) => first.memo(SID, text(n, n ? 10 : 20_000))), fill((n) => first.poolAdd(text(n, n ? 10 : 4000))),
+  ], [200, 50, 200]);
+  for (let i = 0; i < 60; i += 1) { const d = first.queueDirective(SID, text(i, i ? 10 : 4000)); first.cancelDirective(SID, d.id); }
+  assert.equal(fill((n) => first.queueDirective(SID, text(n, n ? 10 : 4000))), 50);
+  first.setNorthStar(SID, text(0, 4000));
+  assert.equal(first.listDirectives(SID).length, 100);
+  for (let i = 1; i < 4; i += 1) assert.deepEqual(start(T0 + i * 1000).unread(), [], `start ${i}`);
+  assert.deepEqual([state.home, state.sessionDir(SID)].flatMap((dir) => fs.readdirSync(dir)).filter((f) => f.includes('.kept-')), []);
+});
 
 for (const [what, kind] of Object.entries(KINDS)) {
   test(`desk: ${what} that could not be written leaves the unread file where it was, and the next start still says so`, (t) => {

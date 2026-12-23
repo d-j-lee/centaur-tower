@@ -19,10 +19,10 @@ const WAITS = [20, 40, 60, 80];
 const WAIT_ALL_MS = 1000;
 /** How long a write waits for the file it puts aside: a person waits for that one, whatever the start spent. */
 const WAIT_MOVE_MS = 200;
-/** The words of a journal's entry: its text, where it has one. */
-const wordsOf = (x) => (x !== null && typeof x === 'object' && typeof x.text === 'string' && x.text !== '' ? x.text : undefined);
+/** Where a journal's entry holds its words: its text, or itself where it is no record; null where there are none. */
+const wordsOf = (x) => { const words = x !== null && typeof x === 'object' && !Array.isArray(x) ? x.text : x; return words === '' ? null : words ?? null; };
 /** Whether `taken`, what a desk made of a journal's entry `x` (null: nothing), holds all of its words. */
-export const keepsWords = (x, taken) => (wordsOf(x) ?? null) === (wordsOf(taken) ?? null);
+export const keepsWords = (x, taken) => wordsOf(x) === wordsOf(taken);
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 export class Kept {
