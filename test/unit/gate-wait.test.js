@@ -24,7 +24,8 @@ test('the gate waits 20 s by default, and answering keeps its 120 s', () => {
   assert.equal(DEFAULT_CONFIG.answer.timeoutSec, 120);
 });
 
-test('the approval request a gated call files says the wait it will keep: the default when the policy says none', async (t) => {
+/** A state directory whose tower is a stub nobody watches, and the bodies of the approval requests it was sent. */
+async function filed(t) {
   const bodies = [];
   const srv = http.createServer(async (req, res) => {
     let body = '';
@@ -37,10 +38,24 @@ test('the approval request a gated call files says the wait it will keep: the de
   t.after(() => new Promise((r) => { srv.close(r); }));
   const state = new State(tmpDir('centaur-home-'));
   state.writeTower({ pid: process.pid, port: srv.address().port });
+  return { state, bodies };
+}
+
+test('the approval request a gated call files says the wait it will keep: the default when the policy says none', async (t) => {
+  const { state, bodies } = await filed(t);
   await handleHook({ session_id: SID, cwd: '/work/app', ...PUSH }, { state });
   fs.writeFileSync(state.configFile(), JSON.stringify({ gate: { timeoutSec: 45 } }));
   await handleHook({ session_id: SID, cwd: '/work/app', ...PUSH, tool_use_id: 't2' }, { state });
   assert.deepEqual(bodies.map((b) => b.timeoutSec), [20, 45]);
+});
+
+test('the approval request a gated call files names the call: the hook input\'s tool_use_id, null when there is none', async (t) => {
+  const { state, bodies } = await filed(t);
+  const { tool_use_id, ...unnamed } = PUSH;
+  for (const input of [PUSH, unnamed, { ...PUSH, tool_use_id: 7 }, { ...PUSH, tool_use_id: '' }, { ...PUSH, tool_use_id: 'toolu_sub', agent_id: 'a1' }]) {
+    await handleHook({ session_id: SID, cwd: '/work/app', ...input }, { state });
+  }
+  assert.deepEqual(bodies.map((b) => [b.toolUseId, b.agentId]), [['t1', null], [null, null], [null, null], [null, null], ['toolu_sub', 'a1']]);
 });
 
 test('a request that names no usable wait is held for the default gate wait, at the route and at the desk', async (t) => {

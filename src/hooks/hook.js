@@ -379,7 +379,9 @@ async function gate(input, state, sessionId, stopCheck = async () => null, stopp
     try {
       // `inputHash`: the tool input's hash (src/core/answer.js), by which a permission check of the same call that follows an
       // allow here says it is asked again (audit H4). Words only: it decides nothing.
-      req = await callTower(state, tower, 'approval', 'PreToolUse', 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, timeoutSec, grants: cfg.approveGrants === true, inputHash: inputHash(input.tool_input) });
+      // `toolUseId`: which tool call this request is about, as Claude Code named it. It only links; it decides nothing either.
+      const toolUseId = typeof input.tool_use_id === 'string' && input.tool_use_id ? input.tool_use_id : null;
+      req = await callTower(state, tower, 'approval', 'PreToolUse', 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, toolUseId, timeoutSec, grants: cfg.approveGrants === true, inputHash: inputHash(input.tool_input) });
     } catch (err) {
       if (REFUSALS[err?.status]) return ask(`${REFUSALS[err.status]}, so confirm here.`);
       throw err;
