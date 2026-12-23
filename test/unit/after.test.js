@@ -176,6 +176,7 @@ test('afterDirectives: a subagent launched after it is part of it, one launched 
   assert.deepEqual(await d1(told().agent(sub((s) => edit(s, 'a.js'), { running: true }))), { files: 1, least: true, agents: 1 }, 'it may change more');
   assert.deepEqual(await d1(told().agent(sub((s) => edit(s, 'a.js', { pending: true }), { running: true }))), { agents: 1 }, 'an edit waiting for its permission changed nothing');
   assert.deepEqual(await d1(edit(told(), '/tmp/n.txt').agent(sub((s) => edit(s, 'a.js', { pending: true }), { running: true }))), { agents: 1 }, 'and may yet be made: not only the file outside the project');
+  assert.deepEqual(await d1(edit(told(), '/tmp/n.txt').agent(sub((s) => { s.cwd = '/work/shop-api/.claude/worktrees/w'; edit(s, '/work/shop-api/.claude/worktrees/w/a.js', { pending: true }); }, { running: true }))), { agents: 1 }, 'in a worktree of its own too');
   assert.deepEqual(await d1(told().agent(sub((s) => run(s, 'npx prettier --write .').end('끝'))).end('끝')), { shellOnly: true });
   assert.deepEqual(await d1(told().agent(sub((s) => run(edit(s, 'a.js'), 'npx prettier --write .').end('끝'))).end('끝')), { files: 1, least: true });
   assert.deepEqual(await d1(told().agent(sub((s) => run(s, 'git log').end('끝'))).end('끝')), { none: true });
@@ -195,19 +196,28 @@ test('afterDirectives: a subagent launched after it is part of it, one launched 
 test('afterDirectives: a subagent\'s work is read as the session\'s own is, and one nobody can read may have done anything', async () => {
   const DENIED = { error: 'no', denial: 'user-rejected' };
   const FORMAT = 'npx prettier --write .';
+  const WORKTREE = '/work/shop-api/.claude/worktrees/w';
+  const inWorktree = (s) => { s.cwd = WORKTREE; return s; };
   for (const [name, build, expected] of [
     ['an edit that failed', (s) => edit(s, 'a.js', { error: 'String to replace not found' }), { none: true }],
     ['an edit, denied', (s) => edit(s, 'a.js', DENIED), { none: true }],
     ['an edit with no result', (s) => edit(s, 'a.js', { pending: true }), undefined],
     ['an edit of a file outside the project', (s) => edit(s, '/tmp/n.txt'), undefined],
     ['such an edit with no result', (s) => edit(s, '/tmp/n.txt', { pending: true }), undefined],
+    ['an edit in its own worktree', (s) => edit(inWorktree(s), `${WORKTREE}/a.js`), undefined],
+    ['an edit in its own worktree with no result', (s) => edit(inWorktree(s), `${WORKTREE}/a.js`, { pending: true }), undefined],
     ['a command that changes files, denied', (s) => run(s, FORMAT, DENIED), { none: true }],
-    ['a command that changes files of another checkout', (s) => { s.cwd = '/work/shop-api/.claude/worktrees/w'; return run(s, FORMAT); }, undefined],
+    ['a command that changes files of another checkout', (s) => run(inWorktree(s), FORMAT), undefined],
     ['a check, denied', (s) => run(s, 'npm test', DENIED), { none: true }],
     ['a check and a change after it on one line, denied', (s) => run(s, `npm test && ${FORMAT}`, DENIED), { none: true }],
     ['the same, denied at once', (s) => run(s, `npm test && ${FORMAT}`, { ...DENIED, ms: 0 }), { none: true }],
     ['a check with no result', (s) => run(s, 'npm test', { pending: true }), undefined],
-  ]) assert.deepEqual(await d1(told().agent(sub((s) => build(s).end('끝'))).end('끝')), expected, `launched after the words, it did only this: ${name}`);
+  ]) {
+    const beside = (f) => d1(f.agent(sub((s) => build(s).end('끝'))).end('끝'));
+    assert.deepEqual(await beside(told()), expected, `launched after the words, it did only this: ${name}`);
+    // Beside a finished edit of a file outside the project, the same is asked before that is called the only change.
+    assert.deepEqual(await beside(edit(told(), '/tmp/brief.md')), expected && { scratchOnly: true }, `beside the session's temporary file: ${name}`);
+  }
 
   const denied = (s) => run(s.tick(5000), FORMAT, DENIED);
   for (const next of [(f) => f, (f) => f.prompt('다음').end('끝')]) {
@@ -227,6 +237,7 @@ test('afterDirectives: a subagent\'s work is read as the session\'s own is, and 
   assert.equal(await d1(unread(told(), { text: 'done' })), undefined);
   assert.equal(await d1(unread(told().agent(sub((s) => run(s, 'git log').end('끝'))), { text: 'done' })), undefined, 'beside one that only read');
   assert.deepEqual(await d1(unread(edit(told(), 'a.js'), { text: 'done\nagentId: abc123' })), { files: 1 }, 'where something is seen, it is said as it is');
+  assert.deepEqual(await d1(unread(edit(told(), '/tmp/brief.md'), { text: 'done\nagentId: abc123' })), { scratchOnly: true }, 'so is a temporary file');
   assert.deepEqual(await d1(unread(told(), DENIED)), { none: true }, 'a denied call started none');
 });
 

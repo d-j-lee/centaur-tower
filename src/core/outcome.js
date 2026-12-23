@@ -309,7 +309,9 @@ function windowOf(w, shelves, acted) {
   const files = new Set(own.filter((c) => c.p && !c.open).map((c) => fileKeyOf(c.p, cwdAt(session, c.l))));
   for (const c of theirs) if (c.key !== null && !c.open) files.add(c.key);
   const shell = commands.some((c) => c.mutating === true && c.denied !== true) || theirs.some((c) => c.key === null);
-  const unanswered = edits.some((ev) => !ev.done) || theirs.some((c) => c.open);      // an edit with no result: it may have been made
+  const unanswered = edits.some((ev) => !ev.done);      // an edit with no result: it may have been made
+  // What a subagent did outside the project is in no list here: only its own transcript says that it did something.
+  const helped = () => launched.some((a) => a.hasTranscript && acted(a.agentId));
 
   const runs = [...new Set([...shelves.ownRuns(w.from, w.to), ...shelves.runsBy(ids), ...shelves.runsAt(w.since, w.until)])]
     .sort((a, b) => a.n - b.n).map((x) => x.run);
@@ -321,12 +323,12 @@ function windowOf(w, shelves, acted) {
     seen.files = files.size;
     if (shell || atWork) seen.least = true;
   } else if (shell) seen.shellOnly = true;
-  else if (!unanswered && edits.some((ev) => ev.done && !ev.err)) seen.scratchOnly = true;
+  else if (!unanswered && edits.some((ev) => ev.done && !ev.err) && !helped()) seen.scratchOnly = true;
   if (checks.length) seen.checks = checks;
   if (atWork) seen.agents = atWork;
   if (jobs) seen.jobs = jobs;
   const quiet = !runs.length && !commands.some((c) => VERIFYING.has(c.category) && c.denied !== true) && !unanswered
-    && !shelves.madeAt(w.since, w.until).length && launched.every((a) => a.hasTranscript) && !ids.some((id) => acted(id));
+    && !shelves.madeAt(w.since, w.until).length && launched.every((a) => a.hasTranscript) && !helped();
   return { seen, quiet };
 }
 
@@ -355,11 +357,13 @@ function turnEnd(turn, last, stop, status) {
  *   jobs?:number, end?:'waiting'|'interrupted'|'stopped'|'limit'|'failed'|'cut', with?:number, none?:true}>} by the
  *   directive's id, only where there is something to say · files: the project files changed, by the session or a subagent
  *   launched in the window; least: maybe more · shellOnly: only commands that change files, which name none · scratchOnly:
- *   only files outside the project, and no edit is without its result · checks: each kind's latest; later: more changes
- *   were made or asked for after a pass; elsewhere: only in another tree; agent: a subagent ran it · agents: launched and
- *   at work · jobs: background work launched · end: how the turn ended, or `cut`: the human's next words came before
- *   anything was seen · with: the turn's other words of the human read at the same place · none: the turn is over, no edit
- *   and no check is in the record, and every subagent launched in the window has its transcript here
+ *   every edit the session made in the window has its result and changed only files outside the project, and no subagent
+ *   launched in it that has its transcript here changed a file or ran a check, or may have (`acted`) · checks: each kind's
+ *   latest; later: more changes were made or asked for after a pass; elsewhere: only in another tree; agent: a subagent
+ *   ran it · agents: launched and at work · jobs: background work launched · end: how the turn ended, or `cut`: the
+ *   human's next words came before anything was seen · with: the turn's other words of the human read at the same place ·
+ *   none: the turn is over, no edit and no check is in the record, and every subagent launched in the window has its
+ *   transcript here
  */
 export function afterDirectives({ session, story = null, agents = [], work = null, evidenceDetail = null, stop = null, status = null, acted = () => false } = {}) {
   const out = new Map();
