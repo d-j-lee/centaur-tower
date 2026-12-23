@@ -427,6 +427,11 @@ export async function read(root, rel, { maxKiB, env } = {}) {
 
 // ── roots and the files a session wrote ─────────────────────────────────────────────────────────
 const isAbsolute = (p) => p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p) || /^[\\/]{2}/.test(p);
+/**
+ * Is it a path in the writer's home directory, which the text does not place (`~/notes.md`)? "~name/notes.md" is not taken
+ * for one here: the session's own list cuts a path of its directory short, so it can be the folder "~name" in it.
+ */
+const underHome = (p) => /^~[\\/]/.test(p);
 
 /**
  * The directories of a session the viewer may start from: where it is now, and where it started.
@@ -480,7 +485,8 @@ export async function placeFiles(detail, cwdAt) {
 
 /**
  * The files the session and its subagents changed (Edit, Write), most changed first: what the viewer opens first. Each
- * path is spelled as canonicalPath() spells it, and a file is listed once however it was spelled (fileKeyOf).
+ * path is spelled as canonicalPath() spells it, one under "~" as it was written, and a file is listed once however it was
+ * spelled (fileKeyOf; the directory the session started in says whether case tells two files under "~" apart).
  *
  * First the files the session's count counts (counts.files), none of them scratch: its own (`filesOwn`), then those its
  * subagents changed (`filesByAgents`), whose counts go to the session's row where it changed the file too, and else to a
@@ -493,11 +499,12 @@ export async function placeFiles(detail, cwdAt) {
  */
 export function touched(detail, env, limit = LIMITS.touched) {
   const projects = rootsOf(detail, env).filter((r) => r.kind === 'project').map((r) => r.path);
+  const keyOf = (abs) => fileKeyOf(abs, detail?.cwd);
   const rows = new Map();
   const add = (written, f, { scratch = null, byAgents = false } = {}) => {
     const c = canonicalPath(written, { win: env?.win ?? WIN });
     const abs = c.ok ? c.abs : written;
-    const key = fileKeyOf(abs);
+    const key = keyOf(abs);
     const same = rows.get(key);                                    // kept twice: relative from its folder, absolute from elsewhere
     if (same) { same.edits += f.edits ?? 0; same.writes += f.writes ?? 0; return; }
     const home = projects.find((dir) => isWithin(abs, dir));
@@ -509,10 +516,10 @@ export function touched(detail, env, limit = LIMITS.touched) {
   for (const f of own ?? []) add(f.abs, f, { scratch: false });
   for (const f of theirs) add(f.abs, f, { scratch: false, byAgents: true });
   // The counted files under both their keys: as they were counted, and as they are listed.
-  const counted = own ? new Set([...rows.keys(), ...[...own, ...theirs].map((f) => fileKeyOf(f.abs))]) : null;
+  const counted = own ? new Set([...rows.keys(), ...[...own, ...theirs].map((f) => keyOf(f.abs))]) : null;
   for (const f of changedFiles(detail)) {
-    const written = isAbsolute(f.path) ? f.path : typeof f.cwd === 'string' && f.cwd ? absoluteOf(f.path, f.cwd) : null;
-    if (!written || counted?.has(fileKeyOf(written)) || counted?.has(fileKeyOf(f.path, f.cwd))) continue;
+    const written = isAbsolute(f.path) || underHome(f.path) ? f.path : typeof f.cwd === 'string' && f.cwd ? absoluteOf(f.path, f.cwd) : null;
+    if (!written || counted?.has(keyOf(written)) || counted?.has(fileKeyOf(f.path, f.cwd))) continue;
     add(written, f, own ? { scratch: true } : {});
   }
   const out = [...rows.values()];

@@ -161,14 +161,17 @@ const foldedKey = (abs, win) => (win || WINDOWS_FORM.test(abs) ? abs.toLowerCase
  * A file as one key, however a session spelled it: absolute against the directory it stood in (`cwd`), dot segments
  * resolved, as canonicalPath() spells it (foldedKey). A drive written the Git Bash, Cygwin or WSL way (MOUNTED_DRIVE) is
  * the drive under a drive cwd, or on Windows. Null for no path, or one canonicalPath() refuses.
+ * A path that begins with "~" is in a home directory the text does not place: never joined, it is spelled and told apart
+ * as the count of files does it (wholePath, fileKeyOf).
  * `far`: it was spelled as a network or device path (isNetworkPath(), before canonicalPath() made "//h/s" "/h/s" or
- * "\\?\UNC\h\s" "\\h\s"): such a path is matched as text only, never handed to the disk.
+ * "\\?\UNC\h\s" "\\h\s"), or begins with "~": such a path is matched as text only, never handed to the disk.
  * @returns {{abs:string, key:string, far:boolean}|null}
  */
 function fileKey(p, cwd, win) {
   let s = asText(p);
   if (!s) return null;
   const here = asText(cwd);
+  if (s[0] === '~') return { abs: wholePath(s, here), key: fileKeyOf(s, here), far: true };
   if (win || /^[A-Za-z]:/.test(here)) s = s.replace(MOUNTED_DRIVE, '$1:');
   const abs = ABSOLUTE.test(s) ? s : here ? `${here.replace(/[\\/]+$/, '')}/${s}` : null;
   if (!abs) return null;
@@ -2422,11 +2425,12 @@ export class Index extends EventEmitter {
    * disk for paths of the same name, only inside a directory the session stood in or the asked file's folder: anywhere
    * else a path is matched as text). Each call's texts are masked (redact(), then the values of a secrets file) before
    * they are cut to EDIT_BYTES. A path the workspace viewer does not open is refused with its reason (policyWhy(),
-   * rootKind() of its folder), and so is one whose real path is such a path.
+   * rootKind() of its folder), and so is one whose real path is such a path. A path under "~" finds the calls that wrote it
+   * under "~" too, by its text (fileKey); it is refused as the same path under this machine's home directory is.
    * A NotebookEdit is a change of one cell (`cell`), not of the file. Each call says how many shell commands that change
    * project files ran between it and the call before it (`shellsBefore`). One reading per (session, path, env) runs at
    * a time: a request that comes while one runs gets that one's answer.
-   * @param {string} asked an absolute path
+   * @param {string} asked an absolute path, or one that begins with "~"
    * @param {{home?:string, tmp?:string, state?:string, claude?:string|string[], win?:boolean}} [env] as store/workspace.js envOf()
    * @returns {Promise<null|{why:string}|{path:string, calls:object[], total:number, earlier:number}>} null: no such session
    */
@@ -2452,11 +2456,12 @@ export class Index extends EventEmitter {
       if (inClaudeDir(abs, where)) return 'secret_dir';
       return rootKind(parentOf(abs), where) === 'refused' ? 'refused_root' : null;
     };
-    const c = canonicalPath(asked, { win });
+    const under = asText(asked)[0] === '~' ? fileKey(asked, e.session.cwd, win) : null;
+    const c = canonicalPath(under ? asked.replace(/^~[^\\/]*/, () => where.home) : asked, { win });
     if (!c.ok) return { why: c.why };
     const refused = judged(c.abs);
     if (refused) return { why: refused };
-    const key = foldedKey(c.abs, win);
+    const key = under?.key ?? foldedKey(c.abs, win);
     let realKey = null;
     let realAbs = null;
     try {
@@ -2464,8 +2469,7 @@ export class Index extends EventEmitter {
       if (real.ok) {
         const why = judged(real.abs);
         if (why) return { why };
-        realKey = foldedKey(real.abs, win);
-        realAbs = real.abs;
+        if (!under) { realKey = foldedKey(real.abs, win); realAbs = real.abs; }
       }
     } catch { /* not on this disk: matched as written */ }
     const name = nameOf(key).toLowerCase();
@@ -2543,7 +2547,7 @@ export class Index extends EventEmitter {
       for (; j < shells.length && inOrder(shells[j], keys[i]) < 0; j += 1) if (i > 0 && inOrder(keys[i - 1], shells[j]) < 0) n += 1;
       calls[i].shellsBefore = n;
     }
-    return { path: c.abs, calls, total: found.length, earlier: found.length - kept.length };
+    return { path: under?.abs ?? c.abs, calls, total: found.length, earlier: found.length - kept.length };
   }
 
   /**

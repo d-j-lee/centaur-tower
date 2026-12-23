@@ -9,6 +9,7 @@ import { fake, load, tmpDir, wideFileIds } from '../helpers.js';
 import { cwdAt } from '../../src/core/session.js';
 import { buildStory } from '../../src/core/story.js';
 import { evidenceFor } from '../../src/core/evidence.js';
+import { changedRowsOf } from '../../src/core/flow.js';
 import { editsAfterCheck } from '../../src/cli/cockpit/overlays/files.js';
 import { buildWorkspace, swapForFifo, KEY, KEY_LINES, TOKEN } from '../fixtures/workspace/build.js';
 import { redact } from '../../src/core/redact.js';
@@ -936,6 +937,23 @@ test('routes: a job output, and what is not one', async () => {
   assert.deepEqual([ok.status, ok.body.taskId, ok.body.text, ok.body.truncated], [200, 'b9', 'FAIL\n', false]);
   assert.deepEqual((await call('workspace.output', ctx, { id: SID, taskId: 'b8' })).body, { error: 'this output is not opened (bad_output)', code: 'output_refused', why: 'bad_output' });
   assert.equal((await call('workspace.output', ctx, { id: SID, taskId: 'nope' })).status, 404);
+});
+
+test('touched: a file under "~" is listed once and as it was written, wherever the session stood', async () => {
+  const listed = async (f, theirs = []) => {
+    const s = load(f);
+    const d = { id: f.id, cwd: s.cwd, resume: { cwd: s.cwdNow }, files: [...s.files.values()], filesOwn: changedRowsOf(s).own, filesByAgents: theirs };
+    return touched(await placeFiles(d, async (line) => cwdAt(s, line)), ENV).map((x) => [x.path, x.edits, x.scratch, x.outside]);
+  };
+  const edit = (cwd, ...files) => files.reduce((f, file_path) => f.tool('Edit', { file_path, old_string: 'a', new_string: 'b' }, { text: 'ok' }), fake({ cwd }).prompt('go')).end('끝');
+  for (const cwd of ['C:\\Repo', '\\\\srv\\share\\repo', '/work/shop']) assert.deepEqual(await listed(edit(cwd, '~/Notes.md')), [['~/Notes.md', 1, false, true]], `counted, from ${cwd}`);
+  const by = [{ path: '~/notes.md', abs: '~/notes.md', edits: 2, writes: 0, added: 2, removed: 2, last: 5, agents: 1 }];
+  assert.deepEqual(await listed(edit('C:\\Repo', '~/Notes.md'), by), [['~/Notes.md', 3, false, true]], 'on a drive its case tells no two files apart, a subagent\'s spelling either');
+  assert.deepEqual(await listed(edit('/work/shop', '~/Notes.md'), by), [['~/notes.md', 2, false, true], ['~/Notes.md', 1, false, true]], 'on POSIX it does');
+  // A scratch file is not counted: it comes from the session's own list, and no directory places it either.
+  for (const cwd of ['C:\\Repo', '/work/shop']) assert.deepEqual(await listed(edit(cwd, '~/.claude/x.md')), [['~/.claude/x.md', 1, true, true]], `scratch, from ${cwd}`);
+  // A folder of the session's directory whose name begins with "~" is its own: that list keeps its path cut short.
+  assert.deepEqual(await listed(edit('/work/shop', '/work/shop/~x/.claude/a.md')), [['/work/shop/~x/.claude/a.md', 1, true, false]]);
 });
 
 test('routes: through the tower — the registry loads them, a request without credentials gets 401, the page reads a file', async (t) => {

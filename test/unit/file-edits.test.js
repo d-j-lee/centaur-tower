@@ -90,6 +90,24 @@ test('on Windows a path is one file however it is spelled: case, slashes either 
   assert.deepEqual((await index.fileEdits(f.id, 'C:/Users/me/proj/src/App.ts', ENV({ win: true }))).calls.length, 4, 'asked with forward slashes');
 });
 
+test('a file under "~" is asked for as it was written, from whatever directory: it is in no directory the session stood in, and refused as the same path of this home is', async () => {
+  const f = fake({ cwd: '/work/a' }).prompt('메모').tool('Write', { file_path: '~/a.md', content: 'one\n' }).tool('Edit', { file_path: '/work/a/a.md', old_string: 'x', new_string: 'y' });
+  f.cwd = '/work/b';
+  f.tool('Edit', { file_path: '~/docs/../a.md', old_string: 'one', new_string: 'two' }).tool('Edit', { file_path: '~/A.md', old_string: 'a', new_string: 'b' })
+    .tool('Edit', { file_path: '~/.claude/plan.md', old_string: 'a', new_string: 'b' }).tool('Edit', { file_path: '~/.ssh/config', old_string: 'a', new_string: 'b' }).end('끝');
+  const index = await indexOf([f], f.clock);
+  const texts = async (asked) => { const got = await index.fileEdits(f.id, asked, ENV()); return got.why ?? got.calls.map((c) => c.content ?? c.edits[0].new); };
+  assert.deepEqual(await texts('~/a.md'), ['one\n', 'two']);
+  assert.equal((await index.fileEdits(f.id, '~/a.md', ENV())).path, '~/a.md');
+  assert.deepEqual([await texts('/work/a/~/a.md'), await texts('/work/b/~/a.md'), await texts('/nonexistent-home/a.md')], [[], [], []], 'the text says no directory it is in');
+  assert.deepEqual([await texts('~/.claude/plan.md'), await texts('~/.ssh/config'), await texts('~/../etc/passwd')], ['secret_dir', 'secret_dir', 'traversal']);
+  // A session on a drive: the case of its letters tells no two files apart.
+  const w = fake({ cwd: 'C:\\Repo' }).prompt('메모').tool('Write', { file_path: '~/Notes.md', content: 'one\n' }).tool('Edit', { file_path: '~\\notes.md', old_string: 'one', new_string: 'two' }).end('끝');
+  const on = await indexOf([w], w.clock);
+  const win = ENV({ win: true, home: 'C:\\Users\\me', claude: 'C:\\Users\\me\\.claude', state: 'C:\\Users\\me\\.centaur', tmp: 'C:\\Temp' });
+  assert.deepEqual((await on.fileEdits(w.id, '~/NOTES.md', win)).calls.map((c) => c.content ?? c.edits[0].new), ['one\n', 'two']);
+});
+
 test('a file written through a link to its folder is the file the link leads to', async (t) => {
   const base = tmpDir('centaur-edits-');
   fs.mkdirSync(path.join(base, 'real'));
