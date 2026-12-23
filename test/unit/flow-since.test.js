@@ -264,8 +264,9 @@ test('changedFilesOf: one file however it is spelled; its lines are added up; sc
   const relative = (file) => ({ ...edit(file), file_path: file });
   const moved = fake().prompt('go').tool('Edit', relative('src/a.js'));
   moved.cwd = `${P}src`;
-  moved.tool('Edit', relative('a.js')).tool('Edit', edit('src/a.js')).tool('Edit', relative('src/a.js')).end('ok');
-  assert.equal(changedFilesOf(load(moved)).n, 2, 'a relative path is read from where the session stood when it wrote it');
+  moved.tool('Edit', relative('a.js')).tool('Edit', edit('src/a.js')).end('ok');
+  // One file only that way: read from where the session started, or from where it is now, one of the two is another file.
+  assert.equal(changedFilesOf(load(moved)).n, 1, 'a relative path is read from where the session stood when it wrote it');
   assert.deepEqual(changedFilesOf(null), { n: 0, added: 0, removed: 0, atLeast: false });
 });
 
@@ -297,6 +298,8 @@ test('sinceOf and fleetSince say when the count of files is a floor', () => {
   f.tick(MIN).wake('remote').tool('Edit', edit('a.js')).tool('Bash', { command: "sed -i 's/a/b/' src/x.js" }, { text: '' }).end('ok');
   const since = sinceOf(load(f), from);
   assert.deepEqual([since.filesChanged, since.filesAtLeast], [1, true]);
+  const touched = [{ t: from + MIN, key: `${P}b.js`, path: `${P}b.js`, added: 1, removed: 0 }];
+  assert.equal(sinceOf(load(f), from, { extra: { touched } }).filesChanged, 2, 'with the files its subagents changed');
   const exact = { filesChanged: 2, filesAtLeast: false };
   assert.deepEqual([fleetSince([{ since }, { since: exact }]), fleetSince([{ since: exact }])].map((x) => [x.filesChanged, x.filesAtLeast]), [[3, true], [2, false]]);
 });

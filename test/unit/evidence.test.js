@@ -206,7 +206,7 @@ test('fileKeyOf: one key for one file — a drive written the Git Bash, Cygwin a
   }
   assert.equal(fileKeyOf('C:\\Repo\\A.ts'), 'c:/repo/a.ts', 'a drive path needs no directory');
   assert.equal(fileKeyOf('\\\\Host\\Share\\A.ts', win), '//host/share/a.ts', 'a share');
-  assert.equal(fileKeyOf('/c/Repo/A.ts', '/work'), '/c/Repo/A.ts', 'from a POSIX directory "/c" is a folder');
+  for (const p of ['/c/Repo/A.ts', '/c/Repo/lib/../A.ts']) assert.equal(fileKeyOf(p, '/work'), '/c/Repo/A.ts', `from a POSIX directory "/c" is a folder: ${p}`);
   assert.equal(fileKeyOf('/work/Shop/A.js', '/work/Shop'), '/work/Shop/A.js');
   assert.notEqual(fileKeyOf('/work/Shop/a.js', '/work/Shop'), fileKeyOf('/work/Shop/A.js', '/work/Shop'));
   assert.equal(fileKeyOf('src/a.js', '/work/shop/'), '/work/shop/src/a.js');
