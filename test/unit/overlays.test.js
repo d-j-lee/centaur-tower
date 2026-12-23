@@ -581,6 +581,40 @@ test('flow: d words an answer request as the page\'s ledger does — a permissio
   setLang('ko');
 });
 
+test('flow: d says how an allowed call ended on a line of its own under it, red for one denied that ran, and at the foot what the words leave out', async () => {
+  const at = (n) => ({ requestedAt: T0 + n * 1000, decidedAt: T0 + n * 1000 + 500 });
+  const decided = { approvalsDecided: [
+    { id: 'ap1', head: `git push --force origin ${'long-branch-name/'.repeat(4)}`, decision: 'allow', ...at(5), came: { what: 'failed', basis: 'observed', exit: 1, line: 9 } },
+    { id: 'ap2', head: 'rm -rf dist', decision: 'deny', ...at(6), came: { what: 'ended', basis: 'observed', line: 12 } },
+    { id: 'ap3', head: 'npm publish', decision: 'withdrawn', note: 'timeout', ...at(7), came: { what: 'unseen', basis: null, why: 'ambiguous' } },
+    { id: 'ap4', head: 'git push -f origin old', decision: 'allow', ...at(8) },
+  ] };
+  const NOTE = '호출 전체가 어떻게 끝났는지입니다. 어느 명령이 됐는지는 말하지 않습니다.';
+  const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), decided) }));
+  w.win.key(key('d'));
+  const rows = w.rows({ cols: 80, rows: 40 });
+  const said = plain(rows);
+  // The indented lines after the row that names the command, as one text.
+  const under = (head) => {
+    const rest = said.slice(said.findIndex((r) => r.includes(head)) + 1);
+    return rest.slice(0, rest.findIndex((r) => !r.startsWith('      '))).map((r) => r.trim()).join(' ');
+  };
+  assert.equal(under('long-branch-name'), '허용함 · 호출이 오류로 끝남(종료 코드 1)', 'whole, however long the command above it is');
+  assert.equal(under('rm -rf dist'), '거부함 · 그래도 호출이 실행됨(오류 기록 없음)');
+  assert.equal(under('npm publish'), '터미널로 돌아감 · 결과 모름(같은 명령이 여럿) — 훅이 기다리다 시간이 다 됨', 'and its reason goes on in the next line, cut nowhere');
+  assert.match(said.find((r) => r.includes('origin old')), /승인 요청 git push -f origin old · 허용함/, 'with nothing to add, the row as it was');
+  const red = rows.flat().filter((p) => p[0] === 'red').map((p) => p[1]);
+  assert.deepEqual(red, ['거부함 · 그래도 호출이 실행됨(오류 기록 없음)']);
+  assert.equal(said.filter((r) => r.trim() === NOTE).length, 1);
+  assert.equal(said.at(-2).trimEnd(), NOTE, 'above the keys, whatever the scroll');
+  assert.equal(plain(w.rows({ cols: 80, rows: 8 })).at(-2).trimEnd(), NOTE);
+  fits(rows, 80, 'came 80');
+  fits(w.rows({ cols: 60, rows: 18 }), 60, 'came 60');
+  const none = await open('overlay.flow', rig({ detail: detailOf(flowSession(), { approvalsDecided: [decided.approvalsDecided[3]] }) }));
+  none.win.key(key('d'));
+  assert.equal(none.draw().some((r) => r.includes('호출 전체가')), false, 'no line for words that are not there');
+});
+
 test('flow: d lists what left the machine — the pushes and the pull requests — from the detail\'s commands and links, as the page\'s ledger does (C2, D46)', async () => {
   const f = fake({ start: T0, cwd: '/work/shop' }).prompt('환불 고쳐서 올려')
     .tool('Bash', { command: 'git push origin fix/refund' }, { text: '' })
@@ -602,8 +636,8 @@ test('flow: d lists what left the machine — the pushes and the pull requests �
     assert.match(shown, new RegExp(`결정 ${all.length}개`), shown);
     assert.match(shown, /fix\/refund/);
     // In words: what kind, where it went, what came of it — never a key or a fallback.
-    assert.match(shown, /푸시 fix\/refund · → origin/, shown);
-    assert.match(shown, /PR · 합침 #12/, shown);
+    assert.match(shown, /푸시 명령 fix\/refund · → origin/, shown);
+    assert.match(shown, /PR · 합치기 요청 #12/, shown);
     assert.doesNotMatch(shown, /flow\.kind|기타/, shown);
   }
 });
@@ -621,8 +655,8 @@ test('flow: d lists a subagent\'s push and merge as the page\'s ledger does (D46
   w.draw();
   w.win.key(key('d'));
   const shown = w.draw().join('\n');
-  assert.match(shown, /푸시 feat\/pay · → origin/, shown);
-  assert.match(shown, /PR · 합침 #12/, shown);
+  assert.match(shown, /푸시 명령 feat\/pay · → origin/, shown);
+  assert.match(shown, /PR · 합치기 요청 #12/, shown);
 });
 
 test('flow: d draws a turn matched by time as it draws one known by its line, and ARCHITECTURE names each row it does so for (D116)', async () => {
@@ -644,8 +678,8 @@ test('flow: d draws a turn matched by time as it draws one known by its line, an
   w.win.key(key('d'));
   const shown = w.draw().filter((row) => /^\d{2}:\d{2} /.test(row));   // the ledger's rows, without the window's head
   const turnOf = (what) => shown.find((row) => row.includes(what))?.match(/ · (T1.*?)\s*$/)?.[1];
-  assert.equal(turnOf('푸시 own'), 'T1', 'the session\'s own push, known by its line');
-  const names = { approval: '승인 요청', north: '북극성', opened: '열림', merged: '합침', push: '푸시 theirs', stop: '멈춤' };
+  assert.equal(turnOf('푸시 명령 own'), 'T1', 'the session\'s own push, known by its line');
+  const names = { approval: '승인 요청', north: '북극성', opened: '열림', merged: '합치기 요청', push: '푸시 명령 theirs', stop: '멈춤' };
   for (const kind of byTime) assert.equal(turnOf(names[kind]), 'T1', `${kind}: no mark on its turn\n${shown.join('\n')}`);
   const doc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'ARCHITECTURE.md'), 'utf8').split(/\r?\n/);
   const said = doc.slice(doc.findIndex((l) => l.startsWith('## 것과 이음')), doc.findIndex((l) => l.startsWith('**가리킴.**'))).find((l) => l.includes('시각으로 맞춘 턴')) ?? '';

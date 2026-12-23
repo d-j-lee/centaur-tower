@@ -53,15 +53,51 @@ export function kindWord(x) {
   return tOr(`flow.kind.d.${x?.kind}`, t('flow.kind.other'));
 }
 
+/** Each way a call ended (src/core/outcome.js CALL_OUTCOMES) in words, the one whose reason is said (CAME_WHY) apart: an explicit map (C7). */
+const CAME = { notRun: 'flow.came.notRun', open: 'flow.came.open', cut: 'flow.came.cut', failed: 'flow.came.failed', ended: 'flow.came.ended' };
+/** …of a call its person denied: only that it ran is said. */
+const CAME_ANYWAY = { failed: 'flow.came.ran.failed', ended: 'flow.came.ran.ended' };
+/** The words that carry the exit code, where the record said one. */
+const CAME_EXIT = { 'flow.came.failed': 'flow.came.failed.exit', 'flow.came.ran.failed': 'flow.came.ran.failed.exit' };
+/** Why nobody can tell how it ended (src/core/outcome.js UNSEEN_WHY). */
+const CAME_WHY = {
+  agent: 'flow.came.why.agent', no_call: 'flow.came.why.no_call', no_id: 'flow.came.why.no_id', mismatch: 'flow.came.why.mismatch',
+  ambiguous: 'flow.came.why.ambiguous', no_end: 'flow.came.why.no_end',
+};
+const own = (map, key) => (typeof key === 'string' && Object.hasOwn(map, key) ? map[key] : null);
+const unseenWords = (why) => t('flow.came.unseen', { why: t(why) });
+
+/**
+ * How the call of a decided request ended (src/core/outcome.js callOutcome), in words: how the whole call ended, never
+ * that a command in it worked. '' for nothing to say, and for a word this version does not know.
+ * @param {{what?:string, basis?:string|null, why?:string, exit?:number}|null|undefined} came
+ * @param {{denied?:boolean}} [o] denied: its person denied it, so only that it ran all the same is said
+ */
+export function cameWords(came, { denied = false } = {}) {
+  const why = !denied && came?.what === 'unseen' ? own(CAME_WHY, came.why) : null;
+  const key = own(denied ? CAME_ANYWAY : CAME, came?.what);
+  const coded = Number.isInteger(came?.exit) ? own(CAME_EXIT, key) : null;
+  const said = why ? unseenWords(why) : coded ? t(coded, { n: came.exit }) : key ? t(key) : '';
+  return said && came.basis === 'inferred' ? t('flow.came.inferred', { came: said }) : said;
+}
+
+/** A call's end nobody recorded, as the ledger says it: the Commands tab says it of a command nothing waits for. */
+export const noEndWords = () => unseenWords(CAME_WHY.no_end);
+
+/** Did its person deny this approval request — by a word of their own, or by stopping the turn? */
+const deniedHere = (x) => x?.outcome === 'deny' || x?.outcome === 'stopped';
+
+/** Is this an approval request that was denied and whose call ran all the same? Said in the alarm's colour. */
+export const ranAnyway = (x) => x?.kind === 'approval' && deniedHere(x) && cameWords(x.came, { denied: true }) !== '';
+
 /**
  * What an approval request in the ledger came to (src/core/flow.js decisionsOf: the desk's decision, `stopped`, `passed`,
  * or none), in words; never a code. One nobody answered at the tower (unanswered()) says so, in any session. In a
  * headless session a request given back to the terminal had none to ask in and was denied (GROUND-TRUTH §3), one that
  * expired ended with no terminal to ask, and a permission check not answered here was denied (H8). An outcome of a shape
  * not known here claims nothing.
- * @param {{outcome?:string|null, reason?:string|null}} x @param {boolean} [headless]
  */
-export function approvalOutcome(x, headless = false) {
+function decidedWords(x, headless) {
   const o = x?.outcome;
   if (!o) return '';
   if (o === 'withdrawn' && unanswered(x.reason, headless)) return t('f.ans.unanswered');
@@ -69,6 +105,17 @@ export function approvalOutcome(x, headless = false) {
   if (headless === true && o === 'expired') return t('flow.ap.expired.headless');
   if (headless === true && o === 'handback') return t('flow.ap.handback.headless');
   return tOr(`flow.ap.${o}`, '');
+}
+
+/**
+ * What became of an approval request in the ledger, in words: what it came to (decidedWords) and then how its call ended
+ * (`came`, cameWords), each where there is something to say; '' with no decision to say.
+ * @param {{outcome?:string|null, reason?:string|null, came?:object}} x @param {boolean} [headless]
+ */
+export function approvalOutcome(x, headless = false) {
+  const said = decidedWords(x, headless);
+  const came = said ? cameWords(x.came, { denied: deniedHere(x) }) : '';
+  return came ? t('flow.came', { said, came }) : said;
 }
 
 /** What a question or a plan the session asked came to: decided at the tower where the hook applied it (AT_TOWER), else as the transcript says. */

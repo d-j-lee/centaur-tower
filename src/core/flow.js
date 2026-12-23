@@ -321,7 +321,8 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
  * its number and `repo`, each null where nothing said it, and `showRepo` on all of them where they name two repositories
  * or more: a number alone would not say which), and the human's stop of a turn (`stop`, D85: what became of it,
  * stopOutcome, at the time it was asked; the desk keeps the last one only). An approval a stop denied came to `stopped`
- * (the desk's `stopped`), never to the human's denial.
+ * (the desk's `stopped`), never to the human's denial. A row of a request whose call the detail read carries how that call
+ * ended (`came`, src/core/outcome.js callOutcome), which is never the request's outcome.
  * An answer request (D91) is no row of its own when it was a question or a plan: the transcript's row says what came of
  * it, and where the tower's answer was the one the hook applied (answerOutcome `tower`), that row says so (`via: 'tower'`,
  * by whom, and the request's id) — one decision, one row. A permission check is an approval row of its kind
@@ -394,6 +395,8 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
     const row = { ts, kind: 'approval', line: null, text: clip(a.head ?? a.command ?? (isAnswer(a) ? a.text : undefined), DECISION_TEXT), outcome, ref: turnAtTime(turns, a.requestedAt ?? ts), reason: back ? asText(a.note) || null : null, id: a.id ?? undefined, rule: a.rule ?? null, by: a.decidedBy ?? null };
     // Claude Code's own permission check, answered at the tower (D91): its kind, and whether the hook applied the decision.
     if (isAnswer(a)) Object.assign(row, { apKind: 'permission', ...(answerOutcome(a) === 'tower' ? { via: 'tower' } : {}) });
+    // How the call it was about ended, as the index read it (src/core/outcome.js callOutcome); no key where nothing is said.
+    if (a.decision && isObj(a.came)) row.came = a.came;
     out.push(row);
   }
   if (isObj(northStar) && northStar.source !== 'first-prompt' && asText(northStar.text)) {

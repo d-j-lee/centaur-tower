@@ -1,0 +1,228 @@
+// How an allowed call ended, from the index to the words (docs/DECISIONS.md D118): each decided request joined to its
+// call, and the ledger, the Commands tab and the push and pull-request rows saying the one thing the record says.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fake, tmpDir, T0 } from '../helpers.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
+import { liteOf } from '../../src/core/flow.js';
+import { redactDeep } from '../../src/core/redact.js';
+import { buildSnapshot } from '../../src/snapshot/snapshot.js';
+
+const noop = () => {};
+globalThis.window ??= {
+  preact: { h: noop, render: noop }, htm: { bind: () => noop },
+  preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop },
+};
+globalThis.window.addEventListener ??= noop;
+globalThis.localStorage ??= { getItem: () => null, setItem: () => {} };
+globalThis.location ??= { hash: '' };
+globalThis.document ??= { addEventListener: noop };
+
+const { ledgerOutcome, ledgerTip } = await import('../../web/js/flow.js');
+const { commandResult, rawSpan } = await import('../../web/js/deck.js');
+const { cameWords } = await import('../../web/js/ledger.js');
+const { outboundWords } = await import('../../web/js/words.js');
+const { langKeys, setLang, t } = await import('../../web/js/i18n.js');
+
+const PUSH = 'git push --force origin main';
+const REJECTED = 'To github.com:o/r.git\n ! [rejected] main -> main (fetch first)\nerror: failed to push some refs';
+
+/** The tower of one fake session: its index and its desk on one clock, which starts as the session does. */
+async function towerOf(f, { alive = true, mask = null } = {}) {
+  const clock = { now: T0 };
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  const start = async () => {
+    const state = new State(home, () => clock.now);
+    const desk = new Desk({ state, clock: () => clock.now });
+    const index = new Index({ roots: [root], state, desk, now: () => clock.now, isAlive: () => alive, mask });
+    await index.scan();
+    return { desk, index };
+  };
+  const { desk, index } = await start();
+  /** The gate asked at `at` ms of the session and the human answered 1 s later. */
+  const decided = (at, decision, request) => {
+    clock.now = T0 + at;
+    const a = desk.requestApproval({ sessionId: f.id, tool: 'Bash', rule: 'force-push', ...request });
+    clock.now += 1000;
+    if (decision === 'withdrawn') desk.withdrawApproval(a.id, 'timeout'); else desk.decideApproval(a.id, decision, '');
+    return a;
+  };
+  const rows = async (kind = 'approval', of = index) => { clock.now = T0 + 30 * 60_000; return liteOf(await of.detail(f.id)).decisions.filter((d) => d.kind === kind); };
+  /** The same rows from a tower started again on the same folders. */
+  const again = async () => rows('approval', (await start()).index);
+  return { clock, desk, index, decided, rows, again };
+}
+
+test('the detail\'s ledger says how each decided call ended, joined by the call id the hook sent; a denied call says nothing unless it ran', async () => {
+  const f = fake().prompt('강제로 올려줘');
+  const ids = {};
+  const call = (name, command, outcome) => { f.tick(60_000).tool('Bash', { command }, { ms: 5000, ...outcome }); ids[name] = [f.openedLast, f.clock - 5300 - T0 + 100]; };
+  call('ended', `${PUSH} 2>&1 | tail -5`, { text: REJECTED });
+  call('failed', 'rm -rf build && npm test', { error: 'Exit code 1\n1 failing' });
+  call('back', 'npm publish', { text: 'ok' });
+  call('denied', 'git push -f origin a', { error: 'PreToolUse:Bash hook error: [Centaur Tower] no', denial: 'user-rejected' });
+  call('ran', 'git push -f origin b', { text: 'ok' });
+  call('quiet', 'git push -f origin c', { text: 'ok' });
+  f.end('끝');
+  const { decided, rows } = await towerOf(f);
+  const ask = (name, command, decision, extra = {}) => decided(ids[name][1], decision, { command, toolUseId: ids[name][0], ...extra });
+  ask('ended', `${PUSH} 2>&1 | tail -5`, 'allow');
+  ask('failed', 'rm -rf build && npm test', 'allow');
+  ask('back', 'npm publish', 'withdrawn', { toolUseId: null });
+  ask('denied', 'git push -f origin a', 'deny');
+  ask('ran', 'git push -f origin b', 'deny');
+  ask('quiet', 'git push -f origin c', 'deny', { toolUseId: null });
+  const list = await rows();
+  assert.deepEqual(list.map((d) => [d.outcome, d.came?.what ?? null, d.came?.basis ?? null, d.came?.exit ?? null]), [
+    ['allow', 'ended', 'observed', null], ['allow', 'failed', 'observed', 1], ['withdrawn', 'ended', 'inferred', null],
+    ['deny', null, null, null], ['deny', 'ended', 'observed', null], ['deny', null, null, null],
+  ]);
+  assert.equal('came' in list[3], false, 'nothing to say is no key');
+  setLang('ko');
+  assert.deepEqual(list.map((d) => ledgerOutcome(d)), [
+    '허용함 · 호출이 끝남(오류 기록 없음)', '허용함 · 호출이 오류로 끝남(종료 코드 1)', '터미널로 돌아감 · 호출이 끝남(오류 기록 없음) (추정)',
+    '거부함', '거부함 · 그래도 호출이 실행됨(오류 기록 없음)', '거부함',
+  ]);
+  setLang('en');
+  assert.deepEqual(list.map((d) => ledgerOutcome(d)), [
+    'allowed · the call ended (no error recorded)', 'allowed · the call ended with an error (exit code 1)', 'back to the terminal · the call ended (no error recorded) (inferred)',
+    'denied', 'denied · the call ran anyway (no error recorded)', 'denied',
+  ]);
+  setLang('ko');
+});
+
+test('a tower started again says the same of a decided call: the journal keeps which call it was, and its end is read from the transcript', async () => {
+  const f = fake().prompt('강제로 올려줘').tick(60_000).tool('Bash', { command: PUSH }, { ms: 5000, text: REJECTED });
+  const [toolUseId, at] = [f.openedLast, f.clock - 5300 - T0 + 100];
+  const tower = await towerOf(f.end('끝'));
+  tower.decided(at, 'allow', { command: PUSH, toolUseId });
+  const said = (list) => list.map((d) => [d.outcome, d.came]);
+  const before = said(await tower.rows());
+  assert.deepEqual(before.map(([outcome, came]) => [outcome, came.what, came.basis]), [['allow', 'ended', 'observed']]);
+  assert.deepEqual(said(await tower.again()), before);
+});
+
+test('a call with no result is open while a live process waits for it, and unknown once that process is gone or another took its place', async () => {
+  const f = fake().live('busy').prompt('올려줘');
+  f.tick(60_000).pending('Bash', { command: PUSH });
+  const id = f.openedLast;
+  const at = f.clock - T0;
+  const live = await towerOf(f);
+  live.decided(at, 'allow', { command: PUSH, toolUseId: id });
+  assert.deepEqual((await live.rows()).map((d) => d.came), [{ what: 'open', basis: 'observed', line: 1 }]);
+  assert.deepEqual((await live.index.detail(f.id)).awaiting, [id]);
+  setLang('ko');
+  assert.equal(ledgerOutcome((await live.rows())[0]), '허용함 · 아직 결과 없음(도는 중이거나 터미널이 묻는 중)');
+  // The process ended with nothing written: the record does not say how the call did.
+  const gone = await towerOf(f, { alive: false });
+  gone.decided(at, 'allow', { command: PUSH, toolUseId: id });
+  assert.deepEqual((await gone.rows()).map((d) => d.came), [{ what: 'unseen', basis: null, why: 'no_end', line: 1 }]);
+  assert.deepEqual((await gone.index.detail(f.id)).awaiting, []);
+  assert.equal(ledgerOutcome((await gone.rows())[0]), '허용함 · 결과 모름(끝이 기록되지 않음)');
+  // Resumed: a live process again, but one that started after the call — the old call is not its to answer.
+  const again = await towerOf(f.live('idle', { startedAt: f.clock + 60_000 }));
+  again.decided(at, 'allow', { command: PUSH, toolUseId: id });
+  assert.deepEqual((await again.rows()).map((d) => d.came?.what), ['unseen']);
+  assert.deepEqual((await again.index.detail(f.id)).awaiting, []);
+});
+
+test('a subagent\'s call is looked for in the subagent\'s own record, and one with no record is said to have none', async () => {
+  const f = fake().prompt('맡겨줘');
+  let sub = null;
+  f.agent({ type: 'general-purpose', description: 'push it', build: (a) => { a.tool('Bash', { command: PUSH }, { text: 'ok' }); sub = { id: a.openedLast }; a.end('올렸습니다'); } }).end('끝');
+  const { index, decided, rows } = await towerOf(f);
+  const [row] = (await index.detail(f.id)).agents;
+  decided(1000, 'allow', { command: PUSH, toolUseId: sub.id, agentId: row.agentId });
+  decided(3000, 'allow', { command: PUSH, toolUseId: sub.id, agentId: 'no-such-agent' });
+  decided(5000, 'allow', { command: PUSH, toolUseId: sub.id });
+  assert.deepEqual((await rows()).map((d) => [d.came.what, d.came.why ?? null]), [['ended', null], ['unseen', 'agent'], ['unseen', 'no_call']]);
+  setLang('ko');
+  assert.equal(ledgerOutcome((await rows())[1]), '허용함 · 결과 모름(서브에이전트의 기록 없음)');
+});
+
+test('a subagent\'s call is open while its session still waits for that subagent, however long it has been quiet; once the session took its report the end is unknown', async () => {
+  for (const [how, what] of [[{ running: true }, 'open'], [{ background: true }, 'open'], [{}, 'unseen']]) {
+    const f = fake().live('busy').prompt('맡겨줘');
+    let id = null;
+    f.agent({ type: 'general-purpose', description: 'push it', ...how, build: (a) => { a.pending('Bash', { command: PUSH }); id = a.openedLast; } });
+    const { index, decided, rows } = await towerOf(f);
+    const [row] = (await index.detail(f.id)).agents;
+    decided(2000, 'withdrawn', { command: PUSH, toolUseId: id, agentId: row.agentId });
+    // rows() reads the detail half an hour on: a prompt left on the terminal that long is still waited for.
+    assert.deepEqual((await rows()).map((d) => d.came.what), [what], JSON.stringify(how));
+  }
+});
+
+test('the Commands tab says of a command what the ledger says of its call: running only while a live process waits for it', () => {
+  const run = (extra) => ({ id: 'c1', line: 4, cmd: 'npm test', ok: null, denied: false, background: false, exit: null, ...extra });
+  const SAID = [
+    [run({ ok: true, exit: 0 }), {}, '오류 기록 없음', 'no error recorded'],
+    [run({ ok: false, exit: 2 }), {}, '오류로 끝남 (종료 코드 2)', 'ended with an error (exit code 2)'],
+    [run({ ok: false, exit: 1, exitUnsaid: true }), {}, '오류로 끝남', 'ended with an error'],
+    [run({ ok: false, denied: true, exit: 1 }), {}, '실행되지 않음 (거부됨)', 'did not run (denied)'],
+    [run({ ok: true, interrupted: true }), {}, '중간에 끊김', 'cut off'],
+    [run(), { awaiting: ['c1'], lines: 9 }, '실행 중', 'running'],
+    [run(), { awaiting: [], lines: 9 }, '결과 모름(끝이 기록되지 않음)', 'result unknown (its end was not recorded)'],
+    // A command the list read after the detail the page holds, a list not yet read as far as that detail (the command may
+    // have ended since), and a detail (or an old snapshot) that does not say.
+    [run({ line: 12 }), { awaiting: [], lines: 9 }, '실행 중', 'running'],
+    [run(), { awaiting: [], lines: 9, through: 7 }, '실행 중', 'running'],
+    [run(), { awaiting: [], lines: 9, through: 8 }, '결과 모름(끝이 기록되지 않음)', 'result unknown (its end was not recorded)'],
+    [run(), { lines: 9 }, '실행 중', 'running'],
+    [run({ background: true }), { awaiting: [], lines: 9 }, t('cmd.bg'), null],
+  ];
+  for (const [c, d, ko, en] of SAID) {
+    setLang('ko');
+    assert.equal(commandResult(c, d), ko);
+    setLang('en');
+    if (en) assert.equal(commandResult(c, d), en);
+  }
+  setLang('ko');
+});
+
+test('a command\'s raw button opens its call to its result, however far apart they are written; the index carries the result\'s line', async () => {
+  const f = fake().prompt('둘 다 돌려줘').tool('Bash', { command: 'npm test' }, { text: 'ok' });
+  f.say('하나 더').pending('Bash', { command: 'npm run lint' });
+  const { index } = await towerOf(f);
+  const [first, second] = index.commandsOf(f.id).commands;
+  assert.deepEqual([first.line, first.rl], [1, 2]);
+  assert.equal('rl' in second, false, 'no result yet: no line');
+  assert.deepEqual([rawSpan({ line: 4, rl: 9 }), rawSpan({ line: 4 })], [[4, 9], [4, 4]]);
+});
+
+test('no word of the ledger, the Commands tab or the briefing says a command worked; the tips say what the words leave out', () => {
+  const said = ['flow.came', 'cmd.ok', 'cmd.fail', 'cmd.denied', 'cmd.running', 'flow.kind.d.push', 'flow.pr.', 'since.push'];
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const keys = langKeys()[lang].filter((k) => said.some((p) => k.startsWith(p)) && !k.endsWith('.tip'));
+    assert.ok(keys.length > 25, `${keys.length} keys`);
+    for (const k of keys) assert.doesNotMatch(t(k), /성공|됐|종료 0|코드 0|succe|worked|pushed|\bmerged\b|\bok\b/i, `${lang} ${k}: ${t(k)}`);
+  }
+  setLang('ko');
+  assert.equal(cameWords({ what: 'later_word', basis: 'observed' }), '', 'a word this page does not know adds nothing');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'opened', number: 12, linked: true }), '열림 #12', 'the link Claude Code wrote is an open one');
+  const tips = [{ kind: 'approval', came: { what: 'ended' } }, { kind: 'approval' }, { kind: 'push' }, { kind: 'pr', outcome: 'merged' }, { kind: 'pr', outcome: 'opened', linked: true }].map(ledgerTip);
+  assert.deepEqual(tips, [t('flow.came.tip'), null, t('flow.sent.tip'), t('flow.sent.tip'), null]);
+  assert.equal(t('flow.came.tip'), '허용한 호출 전체가 어떻게 끝났는지입니다. 한 줄에 여러 명령이 있으면 그 가운데 어느 것이 됐는지는 말하지 않습니다.');
+  assert.equal(t('flow.sent.tip'), '이 명령이 든 호출이 오류 기록 없이 끝났습니다. 원격이 받았는지는 말하지 않습니다.');
+});
+
+test('a snapshot carries how the calls ended and what the live process waits for, masked or whole: a masked command is still the call it was', async () => {
+  const command = `${PUSH} && curl -H "Authorization: Bearer ghp_${'a1B2'.repeat(9)}" https://example.com/hook`;
+  for (const mask of [null, (value) => redactDeep(value)]) {
+    const f = fake().live('busy').prompt('올려줘');
+    f.tick(60_000).tool('Bash', { command }, { text: 'ok', ms: 5000 });
+    const { decided, index, clock } = await towerOf(f, { mask });
+    decided(f.clock - 5200 - T0, 'allow', { command, toolUseId: f.openedLast });
+    clock.now = T0 + 30 * 60_000;
+    const one = (await buildSnapshot(index, { redact: mask !== null })).sessions[f.id];
+    assert.deepEqual(one.flow.decisions.filter((d) => d.kind === 'approval').map((d) => d.came), [{ what: 'ended', basis: 'observed', line: 1 }], `mask ${mask !== null}`);
+    assert.deepEqual(one.awaiting, [], `mask ${mask !== null}`);
+    assert.equal(JSON.stringify(one).includes('ghp_a1B2'), mask === null);
+  }
+});

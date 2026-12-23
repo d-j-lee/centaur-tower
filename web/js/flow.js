@@ -9,7 +9,7 @@ import { clock, compact, dur, explain, legible, marked } from './format.js';
 import { api } from './api.js';
 import { Turn } from './story.js';
 import { Markdown } from './markdown.js';
-import { kindWord as ledgerKind, approvalOutcome, askOutcome, directiveOutcome, reasonWords } from './ledger.js';
+import { kindWord as ledgerKind, approvalOutcome, askOutcome, directiveOutcome, ranAnyway, reasonWords } from './ledger.js';
 import { outboundWords, turnStateKey, wakeGlyph, wakeLabel } from './words.js';
 import { stopWords } from './delivery.js';
 
@@ -190,6 +190,15 @@ export function inTurnDecisions(decisions, headless = false) {
 export function ledgerReason(x, headless = false) {
   return reasonWords(x, headless);
 }
+/**
+ * What an entry's words leave out, as its title: that an approval's say how the whole call ended, and that a push or a
+ * pull request read from a command or a tool call says nothing of the remote. Null for any other.
+ * @param {object} x the entry @returns {string|null}
+ */
+export function ledgerTip(x) {
+  if (x.kind === 'approval') return x.came ? t('flow.came.tip') : null;
+  return x.kind === 'push' || (x.kind === 'pr' && x.linked !== true) ? t('flow.sent.tip') : null;
+}
 
 /**
  * The ledger's entries: the human's prompts from the index rows the list holds (the lite detail's page and every page
@@ -242,7 +251,7 @@ function Ledger({ d, rows, onPick }) {
       <span class="muted">${clock(x.ts, true)}</span>
       <span class="flag">${kindWord(x)}</span>
       <span class="text"><span class=${cx(x.kind === 'approval' && 'mono')} translate=${false}>${x.kind === 'approval' ? legible(x.text ?? '') : marked(x.text ?? '')}</span>
-        ${(outcome || reason) && html`<span class="ledger-out">${marked(outcome)}${reason ? ` — ${reason}` : ''}</span>`}</span>
+        ${(outcome || reason) && html`<span class=${cx('ledger-out', ranAnyway(x) && 'ev-failing')} title=${ledgerTip(x)}>${marked(outcome)}${reason ? ` — ${reason}` : ''}</span>`}</span>
       ${x.ref && onPick ? html`<button class="linkish" onClick=${() => onPick(x.ref)}>${t('flow.goto', { n: x.ref })}</button>` : html`<span></span>`}
     </li>`;
   })}</ol>`;

@@ -499,7 +499,7 @@ function onToolResult(s, rec, result) {
   const st = rec.structured;
   const c = s.commandById.get(result.id);
   if (c) {
-    c.ok = !result.error; c.denied = result.denied === true; c.ms = ev.ms; c.interrupted = st.interrupted;
+    c.ok = !result.error; c.denied = result.denied === true; c.ms = ev.ms; c.interrupted = st.interrupted; c.rl = rec.line;
     c.exit = result.error ? Number(/Exit code (\d+)/.exec(result.text)?.[1] ?? 1) : 0;
     // Any other number above is filled in, or is one the text quotes. The key is there only on such a command.
     if (result.error && !EXIT_SAID.test(result.text)) c.exitUnsaid = true;

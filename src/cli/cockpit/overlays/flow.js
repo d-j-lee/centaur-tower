@@ -6,7 +6,7 @@
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { hhmm, outboundWords, wakeGlyph, wakeLabel, STATE_STYLE, STATE_GLYPH } from '../../../../web/js/words.js';
 import { stopWords } from '../../../../web/js/delivery.js';
-import { kindWord, approvalOutcome, askOutcome, directiveOutcome, reasonWords } from '../../../../web/js/ledger.js';
+import { kindWord, approvalOutcome, askOutcome, directiveOutcome, ranAnyway, reasonWords } from '../../../../web/js/ledger.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
 import { wrap } from '../../brief.js';
 import { createList, loader, refusal, letter, fitRow } from './frame.js';
@@ -124,7 +124,12 @@ export function createFlow(ctx) {
     return body;
   }
 
-  function decisionsBody() {
+  /**
+   * What was decided, a row each; and, where a row says how its call ended, the note at the foot of the window: what those
+   * words leave out, which the page says in their title (web/js/flow.js ledgerTip). Such a row's outcome and its reason
+   * stand under it, on lines of their own: after a long command they would be the first to be cut.
+   */
+  function decisionsBody(cols) {
     const v = d.value ?? {};
     // The page's ledger from the same inputs (liteOf, D46): what left the machine comes from the commands, the subagents'
     // sending commands and the PR links.
@@ -132,13 +137,16 @@ export function createFlow(ctx) {
       commands: v.commands ?? [], prs: v.prs ?? [], sentByAgents: v.sentByAgents ?? [], stop: v.stop ?? null });
     const body = [{ pieces: [['bold', t('ov.fl.decisions', { n: all.length })]] }];
     for (const x of all) {
-      const came = outcomeWords(x, v.headless === true);
+      const outcome = outcomeWords(x, v.headless === true);
       // Why, in the page's words (web/js/flow.js ledgerReason): said without a terminal in a headless session (K5).
       const why = reasonWords(x, v.headless === true);
-      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''],
-        ['dim', came ? ` · ${came}` : ''], ['dim', why ? ` — ${why}` : ''], ['dim', Number.isFinite(x.ref) ? ` · T${x.ref}` : '']] });
+      const beside = x.came ? [] : [['dim', outcome ? ` · ${outcome}` : ''], ['dim', why ? ` — ${why}` : '']];
+      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''], ...beside, ['dim', Number.isFinite(x.ref) ? ` · T${x.ref}` : '']] });
+      if (!x.came) continue;
+      const style = ranAnyway(x) ? 'red' : 'dim';
+      for (const line of wrap([outcome, why].filter(Boolean).join(' — '), Math.max(8, cols - 7), { even: true })) body.push({ pieces: [['', '      '], [style, line]] });
     }
-    return body;
+    return { body, note: all.some((x) => x.came) ? [['dim', t('ov.fl.came')]] : null };
   }
 
   function openRaw() {
@@ -170,7 +178,7 @@ export function createFlow(ctx) {
       const room = Math.max(1, rows - lead.length);
       let out;
       if (mode === 'raw') out = scroll.layout({ cols, rows: room, head: [['bold', t('raw.h')], ['dim', ` · ${t('raw.line', { n: `${raw.from}–${raw.to}` })}`]], body: rawBody(cols), keys: t('ov.fl.keys.raw') });
-      else if (mode === 'decisions') out = scroll.layout({ cols, rows: room, head, body: decisionsBody(), keys: t('ov.fl.keys.decisions') });
+      else if (mode === 'decisions') out = scroll.layout({ cols, rows: room, head, ...decisionsBody(cols), keys: t('ov.fl.keys.decisions') });
       else out = view.layout({ cols, rows: room, head, body: turnsBody(flat, folded), keys: t('ov.fl.keys') });
       return [out[0], ...lead, ...out.slice(1)].slice(0, Math.max(1, rows));
     },

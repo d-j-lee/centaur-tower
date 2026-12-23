@@ -8,7 +8,7 @@ import { fake, load, tmpDir, T0 } from '../helpers.js';
 import { writeTree, statusLineInput } from '../../src/demo/fabricate.js';
 import { evidenceFor } from '../../src/core/evidence.js';
 import { buildStory } from '../../src/core/story.js';
-import { decisionsOf, sinceOf } from '../../src/core/flow.js';
+import { decisionsOf, liteOf, sinceOf } from '../../src/core/flow.js';
 import { intakeOf } from '../../src/core/intake.js';
 import { writeIntake } from '../../src/store/intake.js';
 import { writeGlance } from '../../src/store/glance.js';
@@ -21,6 +21,17 @@ import { glanceFileOf, runGlance } from '../../src/cli/glance.js';
 import { runStatusline } from '../../src/cli/statusline.js';
 import { setLang } from '../../web/js/i18n.js';
 import * as words from '../../web/js/words.js';
+
+// The page's modules ask for a browser's globals once they load: stand-ins that do nothing.
+const noop = () => {};
+globalThis.window ??= {
+  preact: { h: noop, render: noop }, htm: { bind: () => noop },
+  preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop },
+};
+globalThis.window.addEventListener ??= noop;
+globalThis.localStorage ??= { getItem: () => null, setItem: () => {} };
+globalThis.location ??= { hash: '' };
+globalThis.document ??= { addEventListener: noop };
 
 test.before(() => useManagedSettingsDir(tmpDir('centaur-managed-')));
 test.after(() => useManagedSettingsDir(null));
@@ -92,4 +103,29 @@ test('the files a subagent changed are counted, and the list holds them', async 
     [['/work/shop-api/src/a.js', true], ['/work/shop-api/src/b.js', true], ['/work/shop-api/src/own.js', false]], 'the list holds the files the number counts');
   setLang('ko');
   assert.match(words.sinceWords(row.since).map(([, s]) => s).join(''), /바뀐 파일 3개 이상/);
+});
+
+test('an allowed call says how the call ended', async () => {
+  const { ledgerOutcome } = await import('../../web/js/flow.js');
+  const { kindWord } = await import('../../web/js/ledger.js');
+  setLang('ko');
+  // A force push the remote turned down, piped to tail: the call ends with no error, and nothing here may say it worked.
+  const command = 'git push --force origin main 2>&1 | tail -5';
+  const f = fake().prompt('강제로 올려줘').tick(60_000)
+    .tool('Bash', { command }, { ms: 5000, text: 'To github.com:o/r.git\n ! [rejected] main -> main (fetch first)\nerror: failed to push some refs' }).end('올렸습니다.');
+  const clock = { now: T0 + 61_000 };
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const state = new State(tmpDir('centaur-home-'), () => clock.now);
+  const desk = new Desk({ state, clock: () => clock.now });
+  const index = new Index({ roots: [root], state, desk, now: () => clock.now, isAlive: () => true });
+  const asked = desk.requestApproval({ sessionId: f.id, tool: 'Bash', command, rule: 'force-push', toolUseId: f.openedLast });
+  clock.now += 1000;
+  desk.decideApproval(asked.id, 'allow', '');
+  clock.now = T0 + 10 * 60_000;
+  await index.scan();
+  const rows = liteOf(await index.detail(f.id)).decisions.filter((d) => d.kind === 'approval' || d.kind === 'push');
+  assert.deepEqual(rows.map((d) => [kindWord(d), d.kind === 'push' ? words.outboundWords(d) : ledgerOutcome(d)]).sort(), [
+    ['승인 요청', '허용함 · 호출이 끝남(오류 기록 없음)'], ['푸시 명령', '→ origin · 강제'],
+  ]);
 });

@@ -19,6 +19,7 @@ import { attentionFor, attentionScore } from '../core/attention.js';
 import { coversTree, evidenceFor, fileKeyOf, inTree, otherCheckout, wholePath } from '../core/evidence.js';
 import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
 import { northStarOf } from '../core/northstar.js';
+import { awaited, callOutcome } from '../core/outcome.js';
 import { cardNorthStar } from '../core/cardnorth.js';
 import { contextInfo } from '../core/metrics.js';
 import { changedFilesOf, changedRowsOf, fleetSince, sinceBaseline, sinceOf, stopOutcome } from '../core/flow.js';
@@ -1581,12 +1582,20 @@ export class Index extends EventEmitter {
     return out;
   }
 
+  /**
+   * The session's process as jobs.js and outcome.js ask after it: whether the registry says it lives, and if so since when.
+   * @returns {{alive:boolean, liveSince:number|null}}
+   */
+  liveOf(id) {
+    const reg = this.registry.get(id);
+    const alive = reg?.alive === true;
+    return { alive, liveSince: alive ? reg.liveSince : null };
+  }
+
   /** The session's background work (src/core/jobs.js): its runs, shells and monitors, each with its basis. */
   jobsFor(e) {
     const now = this.now();
-    const reg = this.registry.get(e.id);
-    const alive = reg?.alive === true;
-    return jobsOf({ session: e.session, runs: e.runs.list(), agents: this.workflowAgents(e, now), now, alive, liveSince: alive ? reg.liveSince : null });
+    return jobsOf({ session: e.session, runs: e.runs.list(), agents: this.workflowAgents(e, now), now, ...this.liveOf(e.id) });
   }
 
   /**
@@ -2306,12 +2315,41 @@ export class Index extends EventEmitter {
     });
   }
 
-  /** This session's last finished approval requests (allowed, denied, withdrawn, expired), oldest first, by their heads. */
-  approvalsDecided(id) {
+  /**
+   * This session's last finished approval requests (allowed, denied, withdrawn, expired), oldest first, by their heads,
+   * each with how its call ended (`came`, callOutcome) where there is something to say.
+   * @param {object[]} [agents] the session's subagent rows, marked by statusCtx(): whether a subagent's call may still end
+   */
+  approvalsDecided(id, agents = []) {
     if (typeof this.desk.recentApprovals !== 'function') return [];
     const list = this.desk.recentApprovals(Infinity);
-    const applied = this.entries.get(id)?.applied;
-    return (Array.isArray(list) ? list : []).filter((a) => a?.sessionId === id).slice(-DECIDED_KEPT).map((a) => decidedHead(a, (v) => this.masked(v), applied?.has(a.id) === true));
+    const e = this.entries.get(id);
+    const live = this.liveOf(id);
+    return (Array.isArray(list) ? list : []).filter((a) => a?.sessionId === id).slice(-DECIDED_KEPT).map((a) => {
+      const applied = e?.applied?.has(a.id) === true;
+      const came = e ? this.cameOf(e, { ...a, applied }, agents, live) : null;
+      return { ...decidedHead(a, (v) => this.masked(v), applied), ...(came ? { came } : {}) };
+    });
+  }
+
+  /**
+   * How the call of one finished request ended (callOutcome), read in the record of the one that made it: the session,
+   * or the subagent the request names, under the id the index keeps it by. A subagent that asked and went quiet no
+   * longer reads as at work, but its call can still end while the session waits for the call that launched it.
+   */
+  cameOf(e, a, agents, live) {
+    const agentId = a.agentId ? this.sealed(short(a.agentId)) : null;
+    const row = agentId === null ? null : agents.find((x) => x.agentId === agentId);
+    const agentOpen = agentId === null || row?.atWork === true || (!!row?.toolUseId && awaited(e.session, { id: row.toolUseId, line: row.line, startTs: row.startTs }, live));
+    const model = agentId === null ? e.session : e.agents.get(agentId)?.session ?? null;
+    return callOutcome({ ...a, toolUseId: this.kept(a.toolUseId, NAME_KEEP) || null }, model, { show: (v) => this.masked(v), ...live, agentOpen });
+  }
+
+  /** The ids of the session's shell calls whose result its live process still waits for (awaited), oldest first. */
+  awaitingOf(e) {
+    const s = e.session;
+    const live = this.liveOf(e.id);
+    return [...s.pending.values()].filter((ev) => s.commandById.has(ev.id) && awaited(s, { id: ev.id, line: ev.l, startTs: ev.t }, live)).map((ev) => ev.id);
   }
 
   /**
@@ -2366,7 +2404,8 @@ export class Index extends EventEmitter {
       // counts, those it changed itself and those its subagents changed · filesByAgentsSettled: how many of the subagents'
       // edits of them have their result.
       files: this.filesOf(s), ...this.changedRows(e),
-      commands: s.commands, agents, tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
+      // awaiting: the commands without a result that may still get one; any other's end was not recorded.
+      commands: s.commands, awaiting: this.awaitingOf(e), agents, tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
       // Work a tool call sent to the background that is not a subagent (a workflow run), with the status its jobs reading
       // gives it (D37): what its record or notice says, "running" only while something shows it is, else "unknown".
       background: s.background.map((b, i) => ({ ...b, status: jobs.runs[i]?.status ?? b.status, basis: jobs.runs[i]?.basis ?? null })),
@@ -2377,7 +2416,7 @@ export class Index extends EventEmitter {
       // What the subagents' commands sent off the machine, which the ledger counts as the session's (decisionsOf).
       sentByAgents: work?.sent ?? [],
       northStarFull: pin ?? (first ? { text: first.text, source: 'first-prompt', updatedAt: first.ts } : null),
-      seenAt: e.seen || null, approvalsDecided: this.approvalsDecided(id),
+      seenAt: e.seen || null, approvalsDecided: this.approvalsDecided(id, agents),
       directives: this.desk.listDirectives(id), approvals: this.desk.pendingApprovals().filter((a) => a.sessionId === id),
       hook: { count: e.hook.count, last: e.hook.last, permissionSince: this.openPermission(e), endedAt: e.hook.endedAt, elicitSince: this.openElicit(e), quota: e.hook.quota, interruptedAt: e.hook.interruptedAt, stoppedAt: e.hook.stoppedAt,
         // The session's last Answered line (D91), as the watch tells it: a request that went to the terminal because nobody

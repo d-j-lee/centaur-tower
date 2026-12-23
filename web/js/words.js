@@ -642,8 +642,9 @@ function planFleet(fleet, { now = 0, width = 80, cells = roughCells, keepActive 
 
 /**
  * What a push or a pull request in the decision ledger came to, in words (src/core/flow.js decisionsOf): where a push
- * went, whether it forced, how many times in that turn; whether a pull request was opened or merged, and its number, with
- * its repository before it where the ledger holds more than one (`showRepo`).
+ * command sends to, whether it forces, how many times it ran in that turn; whether a pull request's opening or merge was
+ * asked for, or Claude Code linked it (`linked`: it is open), and its number, with its repository before it where the
+ * ledger holds more than one (`showRepo`).
  * One place for the page's ledger and the cockpit's `d` window (D46). Any other kind is not this function's: ''.
  */
 export function outboundWords(x) {
@@ -653,7 +654,8 @@ export function outboundWords(x) {
   }
   if (x?.kind === 'pr') {
     const which = `${x.showRepo && x.repo ? x.repo : ''}${Number.isSafeInteger(x.number) ? `#${x.number}` : ''}`;
-    return [tOr(`flow.pr.${x.outcome}`, ''), which].filter(Boolean).join(' ');
+    const said = x.outcome === 'opened' && x.linked !== true ? t('flow.pr.create') : tOr(`flow.pr.${x.outcome}`, '');
+    return [said, which].filter(Boolean).join(' ');
   }
   return '';
 }

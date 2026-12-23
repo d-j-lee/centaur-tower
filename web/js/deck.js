@@ -7,6 +7,7 @@ import { ago, clock, compact, count, dur, explain, heldFor, legible, legibleText
 import { COMMANDS_PAGE, api, commandsReader, isSnapshot } from './api.js';
 import { Face, Fuel, Pieces, SessionName, nameOf, nowText, stripNow } from './rack.js';
 import { branchWords, changesWords, compactionWords, metaWords, sinceWords } from './words.js';
+import { noEndWords } from './ledger.js';
 import { Story } from './story.js';
 import { sessionHash } from './route.js';
 import { SHELLS, resumeLine, shellOf } from './shellquote.js';
@@ -555,6 +556,7 @@ function Commands({ d, onRaw, filter: first }) {
   const verify = commands.filter((c) => VERIFYING.includes(c.category));
   const failed = commands.filter(commandFailed);
   const rows = filter === 'verify' ? verify : filter === 'failed' ? failed : commands;
+  const read = { awaiting: d.awaiting, lines: d.lines, through: held.through };
   return html`<div>
     <div class="filters">${[['all', held.total], ['verify', verify.length], ['failed', failed.length]].map(([k, n]) => html`<button class="ghost" aria-pressed=${filter === k} onClick=${() => setFilter(k)}>${t(held.older > 0 && k !== 'all' ? `cmd.${k}.held` : `cmd.${k}`, { n: count(n) })}</button>`)}
       ${held.older > 0 && html`<span class="muted cmd-held">${t('cmd.held', { n: count(commands.length), total: count(held.total) })}</span>`}</div>
@@ -564,8 +566,8 @@ function Commands({ d, onRaw, filter: first }) {
       <tbody>${rows.map((c) => html`<tr key=${c.id} class=${cx(commandFailed(c) && 'is-error')}>
         <td translate=${false}><span class="mono">${legible(c.cmd)}</span>${c.desc && html`<div class="muted">${marked(c.desc)}</div>`}</td>
         <td>${c.category !== 'other' ? tOr(`cat.${c.category}`, c.category) : ''}</td><td class="num muted">${dur(c.ms)}</td>
-        <td class=${commandFailed(c) ? 'ev-failing' : c.denied === true ? 'muted' : (c.masked || c.interrupted === true) && VERIFYING.includes(c.category) ? 'ev-stale' : ''}>${commandResult(c)}</td>
-        ${onRaw && html`<td><button class="linkish" onClick=${() => onRaw(c.line, c.line + 1)}>${t('act.raw')}</button></td>`}</tr>`)}</tbody></table>
+        <td class=${commandFailed(c) ? 'ev-failing' : c.denied === true ? 'muted' : (c.masked || c.interrupted === true) && VERIFYING.includes(c.category) ? 'ev-stale' : ''}>${commandResult(c, read)}</td>
+        ${onRaw && html`<td><button class="linkish" onClick=${() => onRaw(...rawSpan(c))}>${t('act.raw')}</button></td>`}</tr>`)}</tbody></table>
   </div>`;
 }
 
@@ -574,14 +576,27 @@ function Commands({ d, onRaw, filter: first }) {
  * tower's gate among them — or auto mode blocked it) has an error result but no exit status: it did not fail.
  */
 export const commandFailed = (c) => c.ok === false && c.denied !== true;
+/** The lines of the record a command's raw view opens: from its call to its result, wherever that was written. */
+export const rawSpan = (c) => [c.line, c.rl ?? c.line];
 /**
- * What a command came to, in the Commands tab's words: a denied call is denied, never "failed (exit 1)", and one the result
- * says was cut off before its end is that, never "ok" (src/core/evidence.js counts it as no check either).
+ * What a command came to, in the Commands tab's words, which say what the ledger says of its call (web/js/ledger.js): how
+ * the call ended, never that the command worked. A denied call did not run, never "ended with an error"; one the result
+ * says was cut off before its end is that (src/core/evidence.js counts it as no check either); an exit code only where
+ * the record says it. One with no result runs only while the session's live process waits for it (the detail's
+ * `awaiting`): else its end was not recorded. What the detail cannot know is not said so: a command the list read after
+ * it, or one that may have ended in the lines the list was not yet read to.
+ * @param {object} c
+ * @param {{awaiting?:string[]|null, lines?:number, through?:number|null}} [d] awaiting, lines: the detail's (an older
+ *   snapshot has no awaiting) · through: the last line the list was read to, null where it does not say
  */
-export function commandResult(c) {
-  if (c.ok === null) return t(c.background ? 'cmd.bg' : 'cmd.running');
+export function commandResult(c, { awaiting = null, lines = 0, through = null } = {}) {
+  if (c.ok === null) {
+    if (c.background) return t('cmd.bg');
+    const told = Array.isArray(awaiting) && c.line < lines && (through === null || through >= lines - 1);
+    return told && !awaiting.includes(c.id) ? noEndWords() : t('cmd.running');
+  }
   if (c.denied === true) return t('cmd.denied');
-  if (!c.ok) return t('cmd.fail', { n: c.exit });
+  if (!c.ok) return c.exitUnsaid === true || !Number.isFinite(c.exit) ? t('cmd.fail.plain') : t('cmd.fail', { n: c.exit });
   return c.interrupted === true ? t('cmd.cut') : c.masked ? t('ev.unclear') : t('cmd.ok');
 }
 

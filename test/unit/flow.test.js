@@ -666,7 +666,7 @@ test('page: a request the gate stepped aside from (gate.whenUnwatched "pass") is
   } finally { setLang('ko'); }
 });
 
-test('page: the Commands tab says a call denied before it ran was denied — never "failed (exit 1)" — and does not count it as failed', async () => {
+test('page: the Commands tab says a call denied before it ran was denied — never "ended with an error" — and does not count it as failed', async () => {
   await pageModules();
   const { commandResult, commandFailed } = await import('../../web/js/deck.js');
   const { setLang, t } = await import('../../web/js/i18n.js');
@@ -690,7 +690,7 @@ test('page: the Commands tab says a call denied before it ran was denied — nev
   try {
     for (const lang of ['ko', 'en']) {
       setLang(lang);
-      assert.deepEqual(commands.map((c) => commandResult(c)), [t('cmd.fail', { n: 1 }), t('cmd.denied'), t('cmd.denied'), t('cmd.cut'), t('cmd.fail', { n: 1 }), t('cmd.cut')], lang);
+      assert.deepEqual(commands.map((c) => commandResult(c)), [t('cmd.fail', { n: 1 }), t('cmd.denied'), t('cmd.denied'), t('cmd.cut'), t('cmd.fail.plain'), t('cmd.cut')], lang);
       assert.notEqual(t('cmd.cut'), t('cmd.ok'), lang);
       assert.doesNotMatch(t('cmd.denied'), /exit|cmd\./, lang);
     }
