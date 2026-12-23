@@ -165,6 +165,26 @@ test('a project folder that cannot be listed is told as not read, and its sessio
   assert.ok(!`${out.log}\n${out.err}`.includes(SECRET), out.err);
 });
 
+test('a folder of subagents that cannot be listed is told as not read, a workflow run\'s too; a session without one is not', async (t) => {
+  const p = plantRelations(tmpDir('centaur-count-'), NOW);
+  const projects = path.join(p.roots[0], 'projects');
+  const project = fs.readdirSync(projects).map((name) => path.join(projects, name)).find((dir) => fs.readdirSync(dir).some((name) => name.startsWith('r70000')));
+  const id = fs.readdirSync(project).find((name) => name.startsWith('r70000')).slice(0, -6);
+  const run = path.join(project, id, 'subagents', 'workflows', 'wf_1');
+  fs.mkdirSync(run, { recursive: true });
+  assert.equal(numberAt((await ran(argsOf(p))).log, 'files not read'), 0);
+  const { readdirSync } = fs;
+  let shut = null;
+  t.mock.method(fs, 'readdirSync', (dir, ...rest) => {
+    if (String(dir) === shut) throw Object.assign(new Error(`EACCES: permission denied, scandir '${dir}'`), { code: 'EACCES' });
+    return readdirSync(dir, ...rest);
+  });
+  for (shut of [path.join(project, id, 'subagents'), path.dirname(run), run]) {
+    const out = await ran(argsOf(p));
+    assert.deepEqual([out.code, numberAt(out.log, 'files not read')], [1, 1], path.relative(project, shut));
+  }
+});
+
 test('one config folder given twice, in two spellings, is one account; wrong arguments end 2 before anything is read', async (t) => {
   const p = plantRelations(tmpDir('centaur-count-'), NOW);
   const twice = await ran(['--root', p.roots[0], '--root', `${p.roots[0]}/`, '--home', p.home, '--json']);
@@ -446,10 +466,11 @@ test('a session does not meet the one it was forked from in what it copied of it
 
 test('what two forked sessions both hold makes no pair and no overtaken check between them, whichever of them is listed first', async () => {
   const edit = (f, minute) => { f.clock = NOW - (120 - minute) * MIN; return f.tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' }); };
-  /** [pairs in a folder, pairs on a file, checks passed, checks overtaken]: `on` says when each of the two goes on with an edit of its own, and `third` when a session of nobody's copy makes one. */
-  const forked = async ([first, second], { on = [], third = null }) => {
+  /** [pairs in a folder, pairs on a file, checks passed, checks overtaken]: `on` says when each of the two goes on with an edit of its own, and `third` when a session of nobody's copy makes one; `open`: both hold a background command whose end no record tells. */
+  const forked = async ([first, second], { on = [], third = null, open = false }) => {
     const id = (x) => `${x}0000000-0000-4000-8000-000000000001`;
     const one = edit(fake({ id: id(first), start: NOW - 120 * MIN }).prompt('one'), 1).tool('Bash', { command: 'npm test' }, { text: '1 passing' });
+    if (open) one.background('npm install', { desc: 'install', taskId: 'b1' });
     const two = fake({ id: id(second), start: NOW - 120 * MIN });
     two.records = one.records.map((r) => ({ ...r, sessionId: two.id }));
     [one, two].forEach((f, i) => { if (Number.isFinite(on[i])) edit(f, on[i]).end('done'); });
@@ -463,6 +484,8 @@ test('what two forked sessions both hold makes no pair and no overtaken check be
     ['another session meets what both hold: once', { third: 10 }, [1, 1, 1, 1]],
     ['another session meets that, and what the first did later', { on: [20], third: 10 }, [1, 1, 1, 1]],
     ['another session meets that, and what the second did later', { on: [null, 20], third: 10 }, [1, 1, 1, 1]],
+    ['the same, and the first goes on, where both hold a command that may still run', { on: [20], third: 10, open: true }, [1, 1, 1, 0]],
+    ['the same, and the second goes on, where both hold a command that may still run', { on: [null, 20], third: 10, open: true }, [1, 1, 1, 0]],
   ]) for (const ids of ['ab', 'ba']) assert.deepEqual(await forked([...ids], o), want, `${what}, ${ids}`);
 });
 

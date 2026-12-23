@@ -21,8 +21,8 @@
 // --days changed is not seen, and neither is when, within its run, a shell command changed files.
 //
 // --demo makes a history whose answer is known in the temp folder, counts it, says whether every number is the planted
-// one, and deletes it. Exit 0: done; 1: a file or a folder was not read, the demo's numbers are not the planted ones, or an error of
-// its own; 2: an argument was wrong, and nothing was read.
+// one, and deletes it. Exit 0: done; 1: a file or a folder was not read, the demo's numbers are not the planted ones, or
+// an error of its own; 2: an argument was wrong, and nothing was read.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -236,11 +236,12 @@ export function reduceSession(detail, ownChanges, { account, ord }) {
  * The sessions, with what one of them copied from another told once: a transcript can begin with the records of the session
  * it was forked from, times and all, and nothing known of them says which of the two was first. What sessions hold of one
  * place at one and the same millisecond is told of the one whose last change or check is the latest, not of the one listed
- * first: that hangs on their ids. A change and a check that more than one holds stay in each of them and say so, for they
- * are no meeting of those. `of`: every session that holds it · `told`: whether it is this one it is counted of.
+ * first: that hangs on their ids. One that may still go on counts from when it was asked for. A change and a check that
+ * more than one holds stay in each of them and say so, for they are no meeting of those. `of`: every session that holds it
+ * · `told`: whether it is this one it is counted of.
  */
 export function copiesOnce(sessions) {
-  const until = new Map(sessions.map((s) => [s.ord, [...s.changes, ...s.runs].reduce((last, x) => Math.max(last, x.t), -Infinity)]));
+  const until = new Map(sessions.map((s) => [s.ord, [...s.changes, ...s.runs].reduce((last, x) => Math.max(last, Number.isFinite(x.t) ? x.t : x.from ?? -Infinity), -Infinity)]));
   const holders = new Map();
   const keys = {
     change: (s, c) => `change ${c.from} ${c.t} ${c.file ?? s.folder}`, run: (s, r) => `run ${r.t} ${s.folder}`,
@@ -422,14 +423,24 @@ export function decisionCounts(sessions) {
 
 // ── reading ────────────────────────────────────────────────────────────────────
 
+/** How many of a session's folders of subagents, its own and its workflow runs', are there and cannot be listed: the index passes over them. */
+function agentFoldersUnread(dir) {
+  const list = (at) => { try { return fs.readdirSync(at, { withFileTypes: true }); } catch (err) { return err?.code === 'ENOENT' ? [] : null; } };
+  const own = path.join(dir, 'subagents');
+  if (list(own) === null) return 1;
+  const runs = list(path.join(own, 'workflows'));
+  return runs === null ? 1 : runs.filter((run) => run.isDirectory() && list(path.join(own, 'workflows', run.name)) === null).length;
+}
+
 /**
  * Reads the sessions written to in the last `days` days and leaves of each what the counts need. The index is given no
  * reader of Claude Code's settings (`autoContinue`): it would open them.
  * @param {{roots:string[], home:string, days:number, now?:() => number, err?:(line:string) => void, onIndex?:(index:Index) => void}} o
  *   roots: each config folder once · onIndex: told of each index that opens sessions, before it does
  * @returns {Promise<{sessions:object[], unread:number, bad:number, recorded:number, ms:number}>} unread: files that are
- *   there and could not be read, project folders that could not be listed, and config folders without transcripts · bad: records nothing could be made of ·
- *   recorded: the approvals the tower's journal holds, decided, questions and plans aside
+ *   there and could not be read, folders of a project or of subagents that could not be listed, and config folders without
+ *   transcripts · bad: records nothing could be made of · recorded: the approvals the tower's journal holds, decided,
+ *   questions and plans aside
  */
 export async function countIn({ roots, home, days, now = Date.now, err = () => {}, onIndex = () => {} }) {
   const began = performance.now();
@@ -479,6 +490,7 @@ export async function countIn({ roots, home, days, now = Date.now, err = () => {
         e.stub = true;                                          // detail() reads a stub; one whose process lives is found as none
         const detail = await index.detail(id);
         if (e.error !== null) unread += 1;
+        unread += agentFoldersUnread(e.dir);
         for (const { session } of [e, ...e.agents.values()]) bad += session.badLines + session.errors;
         if (e.session.lines === 0) continue;
         sessions.push(reduceSession({ ...detail, filesByAgents: agentFilesOf(detail, e.agents.values()) }, changesOf(e.session), { account: index.accountKey(e), ord: sessions.length }));
