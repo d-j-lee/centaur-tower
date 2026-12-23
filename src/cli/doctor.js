@@ -15,11 +15,12 @@ import { INTERRUPT_MIN_CLAUDE, WAKE_MIN_CLAUDE, versionAtLeast, compareVersions,
 import { safe } from './term.js';
 import { bundleModules } from '../snapshot/bundle.js';
 import { WEB_DIR } from './tower.js';
+import { NODE_MIN } from './node.js';
 import { inPluginCache } from './plugincache.js';
 import { statuslineAt, STATUS_REFRESH_SEC } from './statussetup.js';
 import { runsCentaur, refreshIntervalOf } from '../store/claudeSettings.js';
 
-export const NODE_MIN = 22;
+export { NODE_MIN };
 
 /**
  * This checkout's version, read from its package.json here rather than through the hook's module: doctor has to run when
