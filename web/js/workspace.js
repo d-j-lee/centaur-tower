@@ -230,7 +230,7 @@ const callKey = (c) => (c.agentId ? `${c.agentId}:${c.line}` : String(c.line));
  * the session's touched list does not hold (browsed to): shown only when the session has calls on it. The texts before
  * each call are rebuilt (rebuild()) and the diffs drawn (drawPlan(): DRAW_ROWS rows and DRAW_CHARS characters at first,
  * the newest calls first, LINE_CHARS of a line) once per answer: a re-read that brings the answer on screen again, told
- * by its text, rebuilds and draws nothing.
+ * by its text, rebuilds and draws nothing. A device path is refused here as the file was, `unc`: the file's refusal says it.
  */
 function FileEdits({ id, path, moved, quiet = false }) {
   const [got, setGot] = useState(null);
@@ -255,7 +255,7 @@ function FileEdits({ id, path, moved, quiet = false }) {
   const cache = useMemo(() => new Map(), [given]);
   const plan = useMemo(() => drawPlan(given, built, { keys, opened, more, wide, cache }), [given, built, keys, opened, more, wide, cache]);
   const drawn = useMemo(() => html`<${CallList} given=${given} keys=${keys} built=${built} plan=${plan} setOpened=${setOpened} setMore=${setMore} setWide=${setWide} />`, [plan]);
-  if (quiet && !(got?.ok && (given.length || got.ok.earlier > 0))) return null;
+  if (got?.error?.why === 'unc' || (quiet && !(got?.ok && (given.length || got.ok.earlier > 0)))) return null;
   return html`<section class="ws-edits" aria-label=${t('wsv.edits')}>
     <h3>${t('wsv.edits')}</h3>
     <p class="muted ws-edits-scope">${t('wsv.edits.scope')}</p>
@@ -274,7 +274,9 @@ function FileEdits({ id, path, moved, quiet = false }) {
  * the same view across readings and can mark the sections that changed. `opened` goes up each time the human opens a
  * file: when the panes are stacked, the file is brought into sight and its name takes the focus (a screen reader hears
  * which file opened), and once more when that file's first reading arrives, since only then is there text below the
- * name to scroll it to the top. Later readings never move the page. Side by side, nothing moves.
+ * name to scroll it to the top. Later readings never move the page. Side by side, nothing moves. Under a refused file
+ * what the session did to it is not asked for, except where the refusal is `unc`: a file on a network share is not
+ * opened, and its calls are the transcript's own.
  */
 function FileView({ id, sel, roots, touched, moved, maxKiB, now, onOpen, opened = 0 }) {
   const [got, setGot] = useState(null);
@@ -325,7 +327,7 @@ function FileView({ id, sel, roots, touched, moved, maxKiB, now, onOpen, opened 
       open=${home ? (p) => onOpen({ root: home.root, path: p }) : undefined} />`}
     ${f?.kind === 'text' && html`<pre class="ws-text" translate=${false}>${legible(f.text ?? '')}</pre>`}
     ${f?.kind === 'image' && (IMAGE.test(f.dataUrl ?? '') ? html`<img class="ws-image" src=${f.dataUrl} alt=${nameOf(abs)} />` : html`<p class="muted">${t('ws.why.not_text')}</p>`)}
-    ${got?.key === key && error?.status !== 403 && html`<${FileEdits} id=${id} path=${own?.path ?? abs} moved=${moved} quiet=${!own} />`}
+    ${got?.key === key && (error?.status !== 403 || error.why === 'unc') && html`<${FileEdits} id=${id} path=${own?.path ?? abs} moved=${moved} quiet=${!own} />`}
   </div>`;
 }
 

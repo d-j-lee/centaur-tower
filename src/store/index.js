@@ -29,7 +29,7 @@ import { MASK, keptId, redact, sealed } from '../core/redact.js';
 import { MOUNTED_DRIVE, NAME_KEEP, asText, baseName, clip, headline, isScratchPath, relPath, resolveDots } from '../core/text.js';
 import { normalize } from '../core/normalize.js';
 import { EDIT_TOOLS, filePathOf } from '../core/tools.js';
-import { canonicalPath, inClaudeDir, insideDir, isNetworkPath, maskKindOf, maskValues, policyWhy, rootKind } from '../core/pathpolicy.js';
+import { canonicalPath, inClaudeDir, insideDir, isNetworkPath, maskKindOf, maskValues, mayAskDisk, policyWhy, rootKind } from '../core/pathpolicy.js';
 import { resting, wakeState } from '../core/wake.js';
 import { planOf } from '../core/pilot/plan.js';
 
@@ -2506,6 +2506,18 @@ export class Index extends EventEmitter {
   }
 
   /**
+   * Every directory the session and its subagents stood in, worktrees included: where a path their records name may be
+   * looked up on the disk, and whose network shares may be asked at all (mayAskDisk()).
+   * @returns {string[]} none for a session not known
+   */
+  stoodIn(id) {
+    const e = this.entries.get(id);
+    const all = e ? [e.session, ...[...e.agents.values()].map((a) => a.session)] : [];
+    const dirs = all.flatMap((s) => [s.cwd, s.cwdNow, ...(Array.isArray(s.cwdLog) ? s.cwdLog.map((x) => x.cwd) : [])]);
+    return [...new Set(dirs.filter((dir) => typeof dir === 'string' && dir))];
+  }
+
+  /**
    * What this session (and its subagents) did to one file: its Edit, MultiEdit, Write and NotebookEdit calls on that
    * path, oldest first, the newest EDITS_KEPT of them re-read from the transcript (toolInputOf), with the turn each is
    * in (a subagent's is the one that ran at its time: an inference, `turnBy: 'time'`). A call's path is the file where
@@ -2514,8 +2526,9 @@ export class Index extends EventEmitter {
    * inside a directory the session stood in or the asked file's folder: anywhere else a path is matched as text). Each
    * call's texts are masked (redact(), then the values of a secrets file) before they are cut to EDIT_BYTES. A path the
    * workspace viewer does not open is refused with its reason (policyWhy(), rootKind() of its folder), and so is one whose
-   * real path is such a path. A path under "~" finds the calls that wrote it under "~" too, by its text (fileKey); it is
-   * refused as the same path under this machine's home directory is.
+   * real path is such a path. One on a network share neither the session nor a subagent of it stood on is not looked up:
+   * its calls are matched by text alone (mayAskDisk()). A path under "~" finds the calls that wrote it under "~" too, by
+   * its text (fileKey); it is refused as the same path under this machine's home directory is.
    * A NotebookEdit is a change of one cell (`cell`), not of the file. Each call says how many shell commands that change
    * project files ran between it and the call before it (`shellsBefore`). One reading per (session, path, env) runs at
    * a time: a request that comes while one runs gets that one's answer.
@@ -2551,11 +2564,12 @@ export class Index extends EventEmitter {
     const refused = judged(c.abs);
     if (refused) return { why: refused };
     const key = under?.key ?? foldedKey(c.abs, win);
+    const own = this.stoodIn(id);
     let realKey = null;
     let realAbs = null;
     let realName = null;   // of the masking alone: a path under "~" finds its calls by its text, and leads to a file all the same
     try {
-      const real = canonicalPath(await fs.promises.realpath(c.abs), { win });
+      const real = mayAskDisk(c.abs, own) ? canonicalPath(await fs.promises.realpath(c.abs), { win }) : { ok: false };
       if (real.ok) {
         const why = judged(real.abs);
         if (why) return { why };
@@ -2572,10 +2586,7 @@ export class Index extends EventEmitter {
     // asked file's own folder (insideDir()). Anywhere else the transcript chose the path, and a lookup could reach a
     // host it names (an autofs "/net/host/…", an AFS cell, a share mounted on demand, a network drive): there, and for
     // a path spelled as a network or device path (isNetworkPath()), it is matched as text only.
-    const stood = new Set([parentOf(c.abs)]);
-    if (realKey) stood.add(parentOf(realAbs));
-    for (const src of sources) for (const dir of [src.s.cwd, src.s.cwdNow, ...(Array.isArray(src.s.cwdLog) ? src.s.cwdLog.map((x) => x.cwd) : [])]) if (typeof dir === 'string' && dir) stood.add(dir);
-    const dirs = [...stood];
+    const dirs = [...new Set([parentOf(c.abs), ...(realKey ? [parentOf(realAbs)] : []), ...own])];
     const near = new Map();
     const sameFile = new Map();
     const isIt = async (cand) => {

@@ -230,11 +230,14 @@ test('a snapshot has no workspace viewer: the list of files only, and it asks fo
 
 const EID = 'e0000b53-de00-4000-8000-000000000b53';
 
-/** A tower on one session in a fresh project: `build(s, proj)` adds its calls (and writes the files they leave). */
-async function towerWith(t, build) {
+/**
+ * A tower on one session in a fresh project: `build(s, proj)` adds its calls (and writes the files they leave). `cwd`: the
+ * session stood there instead.
+ */
+async function towerWith(t, build, { cwd } = {}) {
   const proj = path.join(tmpDir('centaur-wse-'), 'proj');
   fs.mkdirSync(proj, { recursive: true });
-  const s = new FakeSession({ id: EID, cwd: proj, start: Date.now() - 30 * MIN, branch: 'main' }).prompt('고쳐줘').say('고칩니다.');
+  const s = new FakeSession({ id: EID, cwd: cwd ?? proj, start: Date.now() - 30 * MIN, branch: 'main' }).prompt('고쳐줘').say('고칩니다.');
   build(s, proj);
   s.end('끝');
   const root = tmpDir('centaur-claude-');
@@ -282,6 +285,35 @@ test('a file only a subagent edited: browsed and opened, its edits are shown, th
   app.tower.broadcast('change', { ids: [EID] });
   await touchedItem(page, 'later.md').waitFor();
   assert.equal(await page.locator('.ws-touched li').count(), 3);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a file on a network share the session does not stand on: it is not opened, and what the session did to it is still shown; a device path says it once', async (t) => {
+  // No test reaches a network: a call that names the host would be answered here, and none is made.
+  const asked = [];
+  for (const name of ['lstat', 'realpath', 'stat', 'open']) {
+    const was = fs.promises[name];
+    t.mock.method(fs.promises, name, function (p, ...rest) {
+      if (!/[\\/]srv9[\\/]/.test(String(p))) return was.call(this, p, ...rest);
+      asked.push(`${name} ${p}`);
+      return Promise.reject(Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' }));
+    });
+  }
+  const { app } = await towerWith(t, (s) => {
+    s.tool('Edit', { file_path: '\\\\?\\UNC\\srv9\\share\\plan.md', old_string: 'v1', new_string: 'v2' }, { text: 'The file has been updated.' })
+      .tool('Write', { file_path: '\\\\?\\pipe\\agent', content: 'x' }, { text: 'ok' });
+  }, { cwd: 'C:\\work\\app' });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await touchedItem(page, 'plan.md').locator('.ws-open').click();
+  await page.waitForSelector('.ws-refused');
+  assert.match(await page.locator('.ws-refused').innerText(), /UNC·장치 경로는 받지 않습니다/);
+  await calls(page).first().waitFor();
+  assert.deepEqual([await calls(page).locator('.d-del .code').allInnerTexts(), await calls(page).locator('.d-add .code').allInnerTexts()], [['v1'], ['v2']]);
+  await touchedItem(page, 'agent').locator('.ws-open').click();
+  await page.waitForFunction(() => /pipe/.test(document.querySelector('.ws-file-head')?.textContent ?? '') && document.querySelector('.ws-refused'));
+  await page.waitForTimeout(300);
+  assert.deepEqual([await page.locator('.ws-file-view [role="alert"]').count(), await page.locator('.ws-edits').count()], [1, 0]);
+  assert.deepEqual(asked, []);
   assert.deepEqual(seen.problems, []);
 });
 

@@ -91,7 +91,7 @@ export function routes() {
         const { detail, settings, env } = await sessionOf(ctx, req);
         const asked = req.query.get('touched');
         const got = asked !== null
-          ? await readTouched(await placed(ctx, req.params.id, detail), asked, { maxKiB: settings.maxKiB, env })
+          ? await readTouched(await placed(ctx, req.params.id, detail), asked, { maxKiB: settings.maxKiB, env, stood: ctx.index.stoodIn?.(req.params.id) })
           : await read(rootOf(ctx, detail, env, req.query), req.query.get('path') ?? '', { maxKiB: settings.maxKiB, env });
         if (got.kind === 'refused' || got.kind === 'binary') throw refused(ctx, got);
         return { body: asked !== null ? { touched: asked, ...got } : got };

@@ -312,11 +312,11 @@ test('a path a transcript spelled as a network or device path is matched as text
   const got = await index.fileEdits(f.id, 'C:\\proj\\README.md', env);
   assert.deepEqual(got.calls.map((c) => [c.tool, c.failed]), [['Edit', false]], 'only the local file\'s call');
   assert.ok(asked.length >= 1 && asked.every((p) => !/^[\\/]{2}/.test(p) && !/attacker|elsewhere/.test(p)), JSON.stringify(asked));
-  // Opened by the same spelling, a candidate is still the file: matched as text.
+  // Opened by the same spelling, a candidate is still the file: matched as text, and the asked path is not handed over either.
   asked.length = 0;
   const unc = await index.fileEdits(f.id, '\\\\?\\UNC\\attacker3.example\\share\\README.md', env);
   assert.deepEqual(unc.calls.map((c) => c.tool), ['Write']);
-  assert.ok(asked.every((p) => !/attacker[124]/.test(p)), JSON.stringify(asked));
+  assert.deepEqual(asked, []);
 });
 
 // The transcript chose these paths: an Edit or Write the session was told to make (a prompt injection), even one the
@@ -366,6 +366,87 @@ test('a same-named path the transcript chose outside the directories the session
     const s = w ? win : posix;
     const one = await index.fileEdits(s.id, as, w ? env : ENV());
     assert.deepEqual(one.calls.map((c) => c.tool), ['Write'], spelling);
+  }
+});
+
+// ── a network share: the disk is asked only where the session stands ──────────────────────────────────────────────
+/** The hosts of the tests below. A folder Claude Code names after a directory ("--srv9-work-app") is not one: no separator before it. */
+const SHARE_HOST = /[\\/]srv90?[\\/]/i;
+/** Every file-system call that names one of those hosts, written down and answered "no such file": none of these tests reaches a network. */
+function watchShares(t) {
+  const asked = [];
+  const gone = (name, p) => { asked.push(`${name} ${p}`); return Object.assign(new Error(`ENOENT: no such file, ${name} '${p}'`), { code: 'ENOENT' }); };
+  for (const name of ['lstat', 'realpath', 'stat', 'open', 'access', 'readlink', 'readFile', 'readdir', 'opendir']) {
+    const was = fs.promises[name];
+    t.mock.method(fs.promises, name, function (p, ...rest) { return SHARE_HOST.test(String(p)) ? Promise.reject(gone(name, p)) : was.call(this, p, ...rest); });
+  }
+  for (const name of ['lstatSync', 'realpathSync', 'statSync', 'openSync', 'accessSync', 'readlinkSync', 'readFileSync', 'readdirSync', 'opendirSync', 'watch', 'watchFile']) {
+    const was = fs[name];
+    t.mock.method(fs, name, function (p, ...rest) { if (SHARE_HOST.test(String(p))) throw gone(name, p); return was.call(this, p, ...rest); });
+  }
+  return asked;
+}
+/** Windows' rules and folders, on whatever system the test runs. */
+const WIN_ENV = ENV({ win: true, home: 'C:\\Users\\u', tmp: 'C:\\Users\\u\\AppData\\Local\\Temp', state: 'C:\\Users\\u\\.centaur', claude: 'C:\\Users\\u\\.claude' });
+const NOTES = '\\\\srv9\\share\\docs\\notes.md';
+const editOn = (file_path) => ({ file_path, old_string: 'a', new_string: 'b' });
+/** One session that changed NOTES, by what it did and where it stood. */
+const onShare = (cwd, act) => act(fake({ cwd }).prompt('go')).end('done');
+const byAgent = (f, act) => f.agent({ type: 'general-purpose', description: 'notes', build: (a) => { act(a); a.end('ok'); } });
+
+test('a file on a network share the session does not stand on is listed, and neither route hands it to the disk', async (t) => {
+  const { placeFiles, readTouched, touched } = await import('../../src/store/workspace.js');
+  const { routes: wsRoutes } = await import('../../src/server/routes/workspace.js');
+  const asked = watchShares(t);
+  const away = {
+    'an edit': onShare('C:\\work\\app', (f) => f.tool('Edit', editOn(NOTES))),
+    'an edit, slashes': onShare('C:\\work\\app', (f) => f.tool('Edit', editOn('//srv9/share/docs/notes.md'))),
+    'an edit, \\\\?\\UNC': onShare('C:\\work\\app', (f) => f.tool('Edit', editOn('\\\\?\\UNC\\srv9\\share\\docs\\notes.md'))),
+    'a write that waits for its permission': fake({ cwd: 'C:\\work\\app' }).prompt('go').pending('Write', { file_path: NOTES, content: 'x' }),
+    'a subagent\'s edit': onShare('C:\\work\\app', (f) => byAgent(f, (a) => a.tool('Edit', editOn(NOTES)))),
+    'another share of the same server': onShare('\\\\srv9\\home\\app', (f) => f.tool('Edit', editOn(NOTES))),
+    'the same share of another server': onShare('\\\\srv90\\share\\app', (f) => f.tool('Edit', editOn(NOTES))),
+  };
+  const index = await indexOf(Object.values(away), Math.max(...Object.values(away).map((f) => f.clock)));
+  const ctx = { ...ctxFor(), index, state: { home: '/nonexistent-state' }, requireSession: (id) => id };
+  const file = wsRoutes().find((r) => r.name === 'workspace.file');
+  for (const [name, f] of Object.entries(away)) {
+    const detail = await placeFiles(await index.detail(f.id), () => null);
+    assert.deepEqual(touched(detail, WIN_ENV).map((r) => r.path), [NOTES], `${name}: listed`);
+    const got = await readTouched(detail, NOTES, { env: WIN_ENV, stood: index.stoodIn(f.id) });
+    assert.deepEqual([got.kind, got.why, asked], ['refused', 'unc', []], name);
+    const edits = await index.fileEdits(f.id, NOTES, WIN_ENV);
+    assert.deepEqual([edits.why, edits.path], [undefined, NOTES], `${name}: the calls are asked of the record, not refused`);
+    // The routes, as the page calls them, by this system's own rules.
+    await assert.rejects(file.run(ctx, { params: { id: f.id }, query: new URLSearchParams({ touched: NOTES }), headers: {} }), (err) => err.status === 403 && err.said.why === 'unc', name);
+    assert.equal((await call('jobs.edits', ctx, { id: f.id }, { path: NOTES })).status, 200, name);
+    assert.deepEqual(asked, [], `${name}: no file-system call names the host`);
+  }
+});
+
+test('a file on the share a session stands on is looked up on the disk as before: its own folder, a worktree, a subagent\'s folder, the case folded', async (t) => {
+  const { placeFiles, readTouched } = await import('../../src/store/workspace.js');
+  const asked = watchShares(t);
+  const moved = fake({ cwd: 'C:\\work\\app' }).prompt('go').tool('Edit', editOn('C:\\work\\app\\a.md'));
+  moved.cwd = '\\\\srv9\\share\\app\\.claude\\worktrees\\w';
+  moved.tool('Edit', editOn(NOTES));
+  moved.cwd = 'C:\\work\\app';
+  const here = {
+    'where it started': onShare('\\\\srv9\\share\\app', (f) => f.tool('Edit', editOn(NOTES))),
+    'in another case': onShare('\\\\SRV9\\Share\\app', (f) => f.tool('Edit', editOn(NOTES))),
+    'as \\\\?\\UNC': onShare('\\\\?\\UNC\\srv9\\share\\app', (f) => f.tool('Edit', editOn(NOTES))),
+    'where it once was': moved.end('done'),
+    'where a subagent stood': onShare('C:\\work\\app', (f) => byAgent(f, (a) => { a.cwd = '\\\\srv9\\share\\app'; a.tool('Edit', editOn(NOTES)); })),
+  };
+  const index = await indexOf(Object.values(here), Math.max(...Object.values(here).map((f) => f.clock)));
+  for (const [name, f] of Object.entries(here)) {
+    asked.length = 0;
+    const got = await readTouched(await placeFiles(await index.detail(f.id), () => null), NOTES, { env: WIN_ENV, stood: index.stoodIn(f.id) });
+    assert.deepEqual([got.kind, got.why], ['refused', 'missing'], `${name}: the disk was asked, and has no such file here`);
+    assert.ok(asked.length > 0, name);
+    asked.length = 0;
+    await index.fileEdits(f.id, NOTES, WIN_ENV);
+    assert.deepEqual(asked, [`realpath ${NOTES}`], `${name}: the edits look for a link on the way`);
   }
 });
 

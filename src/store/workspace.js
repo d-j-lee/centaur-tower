@@ -25,7 +25,7 @@ import path from 'node:path';
 import { redact, MASK } from '../core/redact.js';
 import { isScratchPath, isWithin, relPath } from '../core/text.js';
 import { fileKeyOf } from '../core/evidence.js';
-import { LIMITS, canonicalPath, cleanOutput, fileKindOf, imageTypeOf, inClaudeDir, isHeavy, isNetworkPath, maskKeyTail, maskKindOf, maskValues, placeRefusal, policyWhy, resolveIn, rootKind, windowsRefusal } from '../core/pathpolicy.js';
+import { LIMITS, canonicalPath, cleanOutput, fileKindOf, imageTypeOf, inClaudeDir, isHeavy, isNetworkPath, maskKeyTail, maskKindOf, maskValues, mayAskDisk, placeRefusal, policyWhy, resolveIn, rootKind, windowsRefusal } from '../core/pathpolicy.js';
 import { centaurHome, claudeRoot } from './paths.js';
 
 const WIN = process.platform === 'win32';
@@ -543,9 +543,12 @@ function parentOf(abs) {
  * directory. The path is judged as canonicalPath() spells it — "//root/.claude/x" is "/root/.claude/x"; a stream or a
  * trailing dot or space is refused — and again as its real path spells it (an 8.3 name in long names); what opens is
  * pinned to what was checked. (The path comes from a transcript: being listed there says it was written there, not that
- * it is still that file.)
+ * it is still that file.) One on a network share is opened only where the session stands on that share (mayAskDisk()):
+ * elsewhere it is refused before the disk is asked anything, whoever asks for it.
+ * @param {{maxKiB?:number, env?:object, stood?:string[]}} [opts] stood: the directories the session and its subagents stood
+ *   in (Index#stoodIn); unsaid, the two the detail carries
  */
-export async function readTouched(detail, abs, { maxKiB, env } = {}) {
+export async function readTouched(detail, abs, { maxKiB, env, stood = [detail?.cwd, detail?.resume?.cwd] } = {}) {
   const e = envOf(env);
   const shown = typeof abs === 'string' ? abs.slice(0, LIMITS.pathChars) : '';
   const c = canonicalPath(abs, { win: e.win });
@@ -555,6 +558,7 @@ export async function readTouched(detail, abs, { maxKiB, env } = {}) {
   if (policy.act === 'refuse') return { path: shown, kind: 'refused', why: policy.why };
   if (inClaudeDir(c.abs, e)) return { path: shown, kind: 'refused', why: 'secret_dir' };
   if (rootKind(parentOf(c.abs), e) === 'refused') return { path: shown, kind: 'refused', why: 'refused_root' };
+  if (!mayAskDisk(c.abs, stood)) return { path: shown, kind: 'refused', why: 'unc' };
   const full = path.resolve(c.abs);
   const linked = await linkOnTheWay(full);
   if (linked !== false) return { path: shown, kind: 'refused', why: linked === true ? 'link' : linked };

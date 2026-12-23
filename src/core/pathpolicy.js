@@ -85,10 +85,35 @@ export function resolveIn(root, rel, { win = true } = {}) {
  * Is this a UNC or device spelling — "\\host\share\…", "//host/share/…", "\\?\UNC\…", "\\.\UNC\…", "\\?\C:\…",
  * "\\.\pipe\…" — a path the Win32 layer may open over the network (an SMB or WebDAV connection that offers the
  * user's credentials to a host the path names) or as a device? Told by the spelling alone: two separators, of either
- * kind, at the start. A path a transcript chose that is spelled so is matched as text and never handed to the disk.
+ * kind, at the start. A path a transcript chose that is spelled so is matched as text, and handed to the disk only on a
+ * share the session itself stands on (mayAskDisk()).
  * @param {unknown} p @returns {boolean}
  */
 export const isNetworkPath = (p) => typeof p === 'string' && /^[\\/]{2}/.test(p);
+
+/**
+ * The server and the share a network spelling names, as one key: "\\Srv\Share\a.md", "//srv/share/a.md" and
+ * "\\?\UNC\srv\share\a.md" are "\\srv\share". Null for any other path, and for a device or a server with no share.
+ * @param {unknown} p @returns {string|null}
+ */
+export function shareOf(p) {
+  if (!isNetworkPath(p)) return null;
+  const [server, share] = p.replace(/^[\\/]{2}[?.][\\/]UNC(?=[\\/])/i, '').split(/[\\/]+/).filter(Boolean);
+  return server && share && !/^[?.]$/.test(server) ? `\\\\${server}\\${share}`.toLowerCase() : null;
+}
+
+/**
+ * May a path a transcript chose be handed to the disk, by a session that stood in the directories `stood`? A network or
+ * device path (isNetworkPath()) only when one of them is on the same share of the same server, told as text: opening it
+ * asks a host the session already works on. On any other, Windows would offer the user's credentials to a host the
+ * transcript named. A path of this machine always.
+ * @param {string} abs as canonicalPath() spells it @param {unknown[]} stood @returns {boolean}
+ */
+export function mayAskDisk(abs, stood) {
+  if (!isNetworkPath(abs)) return true;
+  const share = shareOf(abs);
+  return share !== null && stood.some((dir) => shareOf(dir) === share);
+}
 
 /**
  * One spelling for an absolute path a transcript names, so that what is checked is what opens: "//x" on POSIX is "/x";
