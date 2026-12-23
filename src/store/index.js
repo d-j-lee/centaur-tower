@@ -2188,7 +2188,9 @@ export class Index extends EventEmitter {
     // The desk says what of a waiting request the overview carries (its heads, once it has them: D41).
     const approvals = typeof this.desk.overviewApprovals === 'function' ? this.desk.overviewApprovals() : this.desk.pendingApprovals();
     const now = this.now();
-    const accounts = this.accounts(now);
+    // Asked once: what the accounts are called and the skeleton are of one answer.
+    const stands = this.pilotStands();
+    const accounts = this.accounts(now, stands);
     return {
       generatedAt: now, sessions, archived, errors: sessions.filter((r) => r.error).length, approvals,
       // The account's band (D44, D64): the newest rate-limit stop still ahead, and the limits the freshest status line
@@ -2200,9 +2202,12 @@ export class Index extends EventEmitter {
       fleetSince: fleetSince(sessions),
       // Each account's decision-free skeleton, only while the autopilot stands by the policy the rows read: off, the
       // overview is as it was.
-      ...(this.pilot?.stands(this.wakePolicy()) === true ? { plan: planOf(sessions, { now }) } : {}),
+      ...(stands ? { plan: planOf(sessions, { now }) } : {}),
     };
   }
+
+  /** Whether the autopilot stands, by the policy the rows read (wakePolicy): one question to its desk. */
+  pilotStands() { return this.pilot?.stands(this.wakePolicy()) === true; }
 
   /** Whether an entry is a row of the overview: a session read, or one whose reading failed. */
   isRow(e) { return !e.stub && (e.session.lines > 0 || !!e.error); }
@@ -2250,12 +2255,12 @@ export class Index extends EventEmitter {
    * Each account's band, in accountBands' order, when there are two accounts or more; else none. `folder` is what its
    * config folder is called (folderNames). `name` and `kind` are a person's, and said only while the autopilot stands:
    * the name they gave the account, and the kind they declared or confirmed in this run — never the kind an undeclared
-   * account is taken as (DEFAULT_KIND). Display only.
+   * account is taken as (DEFAULT_KIND). Display only. `stands`: the answer an overview already has (pilotStands).
    * @returns {{id:string, folder:string, name:string|null, kind:'personal'|'work'|null, stopped:object|null, intake:object|null}[]}
    */
-  accounts(now = this.now()) {
+  accounts(now = this.now(), stands = null) {
     if (!this.manyAccounts()) return [];
-    const parts = this.pilot?.stands(this.wakePolicy()) === true && typeof this.pilot.partitions === 'function' ? this.pilot.partitions() : [];
+    const parts = (stands ?? this.pilotStands()) && typeof this.pilot.partitions === 'function' ? this.pilot.partitions() : [];
     const folders = [...this.folders.values()];
     const said = (text) => (typeof text === 'string' ? asText(this.masked(text)) : null);
     return accountBands(this.bandRows(), now).map(({ account: id, stopped, intake }) => {

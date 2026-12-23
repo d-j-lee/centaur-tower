@@ -19,8 +19,9 @@ import { autoContinueReader } from '../store/claudeSettings.js';
 
 const TIMELINE_HOURS = 6;
 /**
- * A row or a detail without the count of the human's memos, and without the account of the autopilot its folder is in
- * (`partition`, null where the autopilot never stood): a snapshot carries nothing of the autopilot.
+ * A row or a detail without the count of the human's memos, and without the autopilot's `partition` (null where the
+ * autopilot never stood): a snapshot carries nothing of the autopilot. With two accounts or more a row does keep its
+ * `account`: the key the screens tell accounts apart by, the same value as that id, whether the autopilot is on or off.
  */
 const snapshotRow = ({ memos: _memos, partition: _partition, ...rest }) => rest;
 
@@ -36,8 +37,10 @@ const snapshotRow = ({ memos: _memos, partition: _partition, ...rest }) => rest;
  */
 export async function buildSnapshot(index, opts = {}) {
   const overview = index.overview();
-  // No autopilot skeleton: the tower's own index carries one while the autopilot stands; a snapshot carries none.
+  // No autopilot skeleton, and no account by the name or the kind a person gave it there: the tower's own index carries
+  // them while the autopilot stands. A snapshot carries none, and calls an account by its folder.
   delete overview.plan;
+  if (overview.accounts) overview.accounts = overview.accounts.map((a) => ({ ...a, name: null, kind: null }));
   overview.sessions = overview.sessions.map(snapshotRow);
   if (opts.sessionId) {
     overview.sessions = overview.sessions.filter((s) => s.id === opts.sessionId);

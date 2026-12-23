@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, T0 } from '../helpers.js';
 import { writeTree, statusLineInput } from '../../src/demo/fabricate.js';
 import { intakeOf } from '../../src/core/intake.js';
+import { partitionId } from '../../src/core/partition.js';
 import { redactDeep, MASK } from '../../src/core/redact.js';
 import { writeIntake } from '../../src/store/intake.js';
 import { State } from '../../src/store/state.js';
@@ -235,7 +236,7 @@ test('snapshot: carries no autopilot plan, even from an index whose autopilot st
   assert.equal('plan' in data.overview, false, JSON.stringify(Object.keys(data.overview)));
 });
 
-test('snapshot: carries no account of the autopilot on its rows or details — not a partition, not one that is null', async () => {
+test('snapshot: carries no `partition` on its rows or details, not even one that is null', async () => {
   const root = tmpDir('centaur-claude-');
   writeTree(root, [fake().prompt('go').end('끝'), fake().prompt('again').end('끝')]);
   for (const pilot of [{ partitionFor: () => '0a1b2c3d', stands: () => true }, { partitionFor: () => '0a1b2c3d', stands: () => false }, null]) {
@@ -248,6 +249,25 @@ test('snapshot: carries no account of the autopilot on its rows or details — n
     assert.deepEqual(Object.values(data.sessions).filter((d) => 'partition' in d).map((d) => d.id), [], 'details');
     const one = await buildSnapshot(index, { sessionId: data.overview.sessions[0].id });
     assert.deepEqual([...one.overview.sessions, ...Object.values(one.sessions)].filter((s) => 'partition' in s).map((s) => s.id), [], 'one session\'s file');
+  }
+});
+
+test('snapshot: with two accounts each row says its account\'s key, the same value as the autopilot\'s id of the folder, and an account is called by its folder alone — not by the name or the kind a person gave it', async () => {
+  const base = tmpDir('centaur-claude-');
+  const roots = ['ours-cfg', 'theirs-cfg'].map((name) => path.join(base, name));
+  const [ours, theirs] = [fake().prompt('go').end('끝'), fake().prompt('again').end('끝')];
+  writeTree(roots[0], [ours]);
+  writeTree(roots[1], [theirs]);
+  const idOf = (root) => partitionId(root, { win: process.platform === 'win32' });
+  const pilot = { partitionFor: idOf, stands: () => true, partitions: () => roots.map((root) => ({ id: idOf(root), name: '회사 일', declared: 'work', confirmed: true })) };
+  const make = async (o) => { const index = new Index({ roots, state: new State(tmpDir('centaur-home-')), now: () => T0 + 600_000, isAlive: () => true, ...o }); await index.scan(); return index; };
+  const stood = await make({ pilot });
+  assert.deepEqual(stood.overview().accounts.map((a) => [a.name, a.kind]), [['회사 일', 'work'], ['회사 일', 'work']], 'the index calls them so');
+  for (const index of [stood, await make({})]) {
+    const data = await buildSnapshot(index);
+    assert.deepEqual(Object.fromEntries(data.overview.sessions.map((s) => [s.id, [s.account, 'partition' in s]])), { [ours.id]: [idOf(roots[0]), false], [theirs.id]: [idOf(roots[1]), false] });
+    assert.deepEqual(data.overview.accounts.map((a) => [a.id, a.folder, a.name, a.kind]).sort(), roots.map((root) => [idOf(root), path.basename(root), null, null]).sort());
+    assert.ok(!JSON.stringify([data, await buildSnapshot(index, { sessionId: ours.id })]).includes('회사 일'), 'nor anywhere else, nor in one session\'s file');
   }
 });
 
