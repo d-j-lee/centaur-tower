@@ -21,10 +21,15 @@
 // whose noise is past 5% is not passed: measure it again with --times, which multiplies the calls of one sample.
 // Exit 0: every row passed; 1: a row did not (or was not measured); 2: an argument or a folder was wrong.
 //
+// A tree that fails is fast, and says so in passing at most: a hook and the status line always end with 0, an index, a
+// watch and a cockpit go on without what they could not read. So what a call leaves is looked at, outside what is timed,
+// and a group in which a tree did not do its work is not measured: stderr says which tree, and why.
+//
 // What runs is a copy of each tree in one scratch folder under the temp folder, with its homes, its state and made-up
 // sessions; it is deleted at the end (--keep leaves it). claude is never started, and none of your settings, sessions or
 // state is read. The report names no path.
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -279,15 +284,20 @@ function growing(list) {
 
 // ── a probe: one process that holds the three trees and calls each in turn ───────────────────────
 
+const nextTurn = () => new Promise((r) => { setImmediate(r); });
 const timed = async (fn) => { const t0 = performance.now(); await fn(); return performance.now() - t0; };
-/** A terminal nobody looks at, and a keyboard nobody touches. */
-const terminal = () => Object.assign(new EventEmitter(), { isTTY: true, columns: 120, rows: 40, write(s, cb) { if (typeof cb === 'function') setImmediate(cb); return true; } });
+/** A terminal that keeps what is written until take() is called, and a keyboard nobody touches. */
+function terminal() {
+  let text = '';
+  const write = (s, cb) => { text += s; if (typeof cb === 'function') setImmediate(cb); return true; };
+  return Object.assign(new EventEmitter(), { isTTY: true, columns: 120, rows: 40, write, take: () => { const was = text; text = ''; return was; } });
+}
 const keyboard = () => Object.assign(new EventEmitter(), { isTTY: true, setRawMode() {}, resume() {}, pause() {} });
 
 /**
  * A round is thrown away while the code gets warm, then size.rounds are measured. In a round each measure's call goes to
  * one tree after the other, `calls` times; a tree's sample is the median of its calls. call() returns the milliseconds of
- * what it times; before() runs once ahead of the trees' calls, untimed.
+ * what it times, and throws when the tree did not do it; before() runs once ahead of the trees' calls, untimed.
  * @param {{row:string, calls:number, before?:()=>void, call:(arm:object)=>Promise<number>}[]} measures
  */
 async function inRounds(arms, { size, times }, measures) {
@@ -320,6 +330,51 @@ async function longFor(arms, { dir, size }) {
   return fleet;
 }
 
+// ── what a call left, looked at untimed
+
+const failed = (arm, why) => new Error(`--${sideOf(arm.name)} ${why}`);
+
+/** Throws unless the index read these `count` sessions whole and sums each of them up: it lists one it could not with an `error`. */
+function readAll(arm, count, { sessions } = arm.index.overview()) {
+  const odd = sessions.find((s) => s.error);
+  if (odd) throw failed(arm, `could not read a session: ${odd.error}`);
+  if (sessions.length !== count) throw failed(arm, `lists ${sessions.length} sessions of ${count}`);
+  const { recordErrors, badLines } = arm.index.health();
+  if (recordErrors + badLines) throw failed(arm, `lost ${recordErrors + badLines} records of its sessions`);
+}
+
+/** Throws unless this is the whole detail of the session that moved. */
+function readWhole(arm, id, detail) {
+  if (detail?.id !== id) throw failed(arm, 'gave no detail of the session that moved');
+  const why = detail.error ?? detail.firstError;
+  if (why) throw failed(arm, `could not read the session that moved: ${why}`);
+}
+
+/**
+ * Follows what a watch or a cockpit reads and says. Returns looked(id), to be called after each look: it throws unless the
+ * look read the detail of the session that moved, or when it wrote the line that says a look failed (`key`, its words).
+ */
+async function follow(arm, out, key) {
+  const [{ Index }, { t }] = [await arm.load('store/index.js'), await arm.load('../web/js/i18n.js')];
+  const said = t(key, {}).trim();
+  if (said === key) throw failed(arm, `has no words for ${key}`);
+  const { detail } = Index.prototype;
+  const given = new Map();
+  Index.prototype.detail = async function kept(id, ...more) {
+    arm.index = this;
+    const d = await detail.call(this, id, ...more);
+    given.set(id, d);
+    return d;
+  };
+  out.take();
+  return (id) => {
+    const line = out.take().split('\r\n').find((l) => l.includes(said));
+    if (line) throw failed(arm, `said ${line.slice(line.indexOf(said))}`);
+    readWhole(arm, id, given.get(id));
+    given.clear();
+  };
+}
+
 const PROBES = {
   async index(arms, job) {
     return inRounds(arms, job, [
@@ -329,7 +384,12 @@ const PROBES = {
         globalThis.gc();
         return timed(() => arm.index.scan());
       } },
-      { row: 'overview', calls: job.size.overviews, call: (arm) => timed(() => JSON.stringify(arm.index.overview())) },
+      { row: 'overview', calls: job.size.overviews, call: async (arm) => {
+        let given;
+        const ms = await timed(() => { given = arm.index.overview(); JSON.stringify(given); });
+        readAll(arm, job.size.sessions, given);
+        return ms;
+      } },
     ]);
   },
   async open(arms, job) {
@@ -342,7 +402,10 @@ const PROBES = {
     let id = null;
     return inRounds(arms, job, [{ row: 'open', calls: job.size.opens, before: () => { id = fleet.grow(); }, call: async (arm) => {
       await arm.index.scan();
-      return timed(async () => JSON.stringify(arm.liteOf(await arm.index.detail(id))));
+      let given;
+      const ms = await timed(async () => { given = await arm.index.detail(id); JSON.stringify(arm.liteOf(given)); });
+      readWhole(arm, id, given);
+      return ms;
     } }]);
   },
   async watch(arms, job) {
@@ -353,32 +416,46 @@ const PROBES = {
       // anew for each look would be timed reading every transcript from its start.
       const clocks = [];
       const real = globalThis.setInterval;
+      const out = terminal();
       globalThis.setInterval = (fn) => { clocks.push(fn); return { ref() {}, unref() {} }; };
-      try { arm.watch = await runWatch({ all: true, root: [fleet.root], home: arm.home, out: terminal(), bell: false }); } finally { globalThis.setInterval = real; }
+      try { arm.watch = await runWatch({ all: true, root: [fleet.root], home: arm.home, out, bell: false }); } finally { globalThis.setInterval = real; }
       if (clocks.length !== 1) throw new Error(`runWatch set ${clocks.length} clocks, not one`);
       [arm.look] = clocks;
+      arm.looked = await follow(arm, out, 'w.error');
     }
-    const samples = await inRounds(arms, job, [{ row: 'watch', calls: job.size.looks, before: fleet.grow, call: (arm) => timed(arm.look) }]);
-    for (const arm of arms) await arm.watch.stop();
+    let id = null;
+    const samples = await inRounds(arms, job, [{ row: 'watch', calls: job.size.looks, before: () => { id = fleet.grow(); }, call: async (arm) => {
+      // The screen draws in the next turn of the loop: waited for, or the look of the tree after this one would be timed
+      // with it.
+      const ms = await timed(async () => { await arm.look(); await nextTurn(); });
+      arm.looked(id);
+      return ms;
+    } }]);
+    for (const arm of arms) { readAll(arm, job.size.long); await arm.watch.stop(); }
     return samples;
   },
   async cockpit(arms, job) {
     const fleet = await longFor(arms, job);
     for (const arm of arms) {
       const { runCockpit } = await arm.load('cli/cockpit/app.js');
-      arm.cockpit = await runCockpit({ port: 0, tickMs: 0, env: {}, root: [fleet.root], home: arm.home, out: terminal(), inp: keyboard() });
+      const out = terminal();
+      arm.cockpit = await runCockpit({ port: 0, tickMs: 0, env: {}, root: [fleet.root], home: arm.home, out, inp: keyboard() });
+      arm.looked = await follow(arm, out, 'ck.error');
     }
-    const samples = await inRounds(arms, job, [{ row: 'cockpit', calls: job.size.draws, before: fleet.grow, call: async (arm) => {
+    let id = null;
+    const samples = await inRounds(arms, job, [{ row: 'cockpit', calls: job.size.draws, before: () => { id = fleet.grow(); }, call: async (arm) => {
       // A cockpit draws from its tower's index, which reads the new line on a clock of its own, once a second: read here
       // first, untimed. Without it nearly every refresh would find that no session moved, and read none.
       await arm.cockpit.tower.index.scan();
-      return timed(async () => {
+      const ms = await timed(async () => {
         await arm.cockpit.refresh();
         arm.cockpit.redraw();
         await arm.cockpit.settle();
       });
+      arm.looked(id);
+      return ms;
     } }]);
-    for (const arm of arms) await arm.cockpit.stop();
+    for (const arm of arms) { readAll(arm, job.size.long); await arm.cockpit.stop(); }
     return samples;
   },
   async agents(arms, job) {
@@ -386,18 +463,24 @@ const PROBES = {
     for (const arm of arms) { arm.index = await indexOf(arm, fleet.root, fleet.home); await arm.index.scan(); }
     return inRounds(arms, job, [{ row: 'agents', calls: job.size.rebuilds, before: fleet.grow, call: async (arm) => {
       await arm.index.scan();
-      return timed(() => arm.index.overview());
+      let given;
+      const ms = await timed(() => { given = arm.index.overview(); });
+      readAll(arm, 1, given);
+      // Its row counts the subagents the session's own records name, whether or not their transcripts were read.
+      const [{ agents }] = arm.index.entries.values();
+      if (agents.size !== job.size.agents) throw failed(arm, `read ${agents.size} subagents of ${job.size.agents}`);
+      return ms;
     } }]);
   },
   /** One tree alone: megabytes, not milliseconds. */
   async memory([arm], job) {
-    const index = await indexOf(arm, job.root, path.join(job.dir, 'state'));
-    await index.scan();
-    index.overview();
+    arm.index = await indexOf(arm, job.root, path.join(job.dir, 'state'));
+    await arm.index.scan();
+    arm.index.overview();
     globalThis.gc();
     globalThis.gc();
     const { heapUsed, external } = process.memoryUsage();
-    if (index.entries.size !== job.size.sessions) throw new Error(`it read ${index.entries.size} sessions of ${job.size.sessions}`);
+    readAll(arm, job.size.sessions);
     return { memory: { [arm.name]: [(heapUsed + external) / 2 ** 20] } };
   },
 };
@@ -405,7 +488,9 @@ const PROBES = {
 /** The child's side: measures one group and prints the samples as its last line. */
 async function probe(job) {
   const arms = job.arms.map(([name, tree]) => ({ name, load: (file) => import(pathToFileURL(path.join(tree, 'src', file)).href) }));
-  const samples = await PROBES[job.group](arms, job);
+  let samples;
+  // The reason first and in few words: an error nobody catches is told with a source line and a long stack around it.
+  try { samples = await PROBES[job.group](arms, job); } catch (err) { console.error(String(err?.stack ?? err).split('\n').slice(0, 3).join('\n')); process.exit(1); }
   await new Promise((done) => { process.stdout.write(`\n${JSON.stringify(samples)}\n`, done); });
   process.exit(0);
 }
@@ -490,13 +575,17 @@ class Run {
     try { fs.rmSync(this.scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); return true; } catch { return false; }
   }
 
-  /** Samples of a started program: each a median over `spawns` starts, the arms taking turns start by start. */
-  async spawned(row, of) {
+  /**
+   * Samples of a started program: each a median over `spawns` starts, the arms taking turns start by start.
+   * @param {(arm:string, out:string)=>void} [worked] given what each start printed: throws when it did not do its work
+   */
+  async spawned(row, of, worked = () => {}) {
     const samples = noSamples();
-    for (const arm of ARMS) await this.ran(...of(arm));      // the first start of a copy reads it from the disk: not counted
+    const start = async (arm) => { const { ms, out } = await this.ran(...of(arm)); worked(arm, out); return ms; };
+    for (const arm of ARMS) await start(arm);                // the first start of a copy reads it from the disk: not counted
     for (let round = 0; round < this.size.turnsOfArms * this.size.rounds; round += 1) {
       const took = noSamples();
-      for (let i = 0; i < this.size.spawns * this.times; i += 1) for (const arm of turned(i)) took[arm].push((await this.ran(...of(arm))).ms);
+      for (let i = 0; i < this.size.spawns * this.times; i += 1) for (const arm of turned(i)) took[arm].push(await start(arm));
       for (const arm of ARMS) samples[arm].push(median(took[arm]));
     }
     return { [row]: samples };
@@ -534,14 +623,54 @@ class Run {
     return { s, transcript: fileOf(this.dirs.claude, s) };
   }
 
-  async hooks(row, label, homeOf) {
+  /** A hook of each tree, told of one made-up session: `start(arm, home)` is what spawned() starts. */
+  hook(label) {
     const cases = Object.fromEntries(ARMS.map((arm) => [arm, this.hookCase(arm, label)]));
-    const { transcript } = this.session(cases.a.input({}).session_id);
+    const { s, transcript } = this.session(cases.a.input({}).session_id);
     const input = (arm) => JSON.stringify(cases[arm].input({ transcript, cwd: this.dirs.work }));
-    const samples = await this.spawned(row, (arm) => [cases[arm].cmd, cases[arm].args, homeOf(arm), { input: input(arm) }]);
-    // A hook always ends with 0: what went wrong in it is in its log.
-    for (const arm of ARMS) if (fs.existsSync(path.join(homeOf(arm), 'hook-errors.log'))) throw new Error(`the hook of --${sideOf(arm)} logged an error`);
+    return { id: s.id, start: (arm, home) => [cases[arm].cmd, cases[arm].args, home, { input: input(arm) }] };
+  }
+
+  async hooks(row, { id, start }, homeOf) {
+    const samples = await this.spawned(row, (arm) => start(arm, homeOf(arm)));
+    // A hook always ends with 0: what went wrong in it is in its log, and what it did first is a line of the session's events.
+    for (const arm of ARMS) {
+      if (fs.existsSync(path.join(homeOf(arm), 'hook-errors.log'))) throw new Error(`the hook of --${sideOf(arm)} logged an error`);
+      if (!fs.existsSync(path.join(homeOf(arm), 'events', `${id}.jsonl`))) throw new Error(`the hook of --${sideOf(arm)} left no line of its session`);
+    }
     return samples;
+  }
+
+  /**
+   * Throws unless a tree's hook asks its tower and the tower answers it about the session: a hook that could not ask says
+   * nothing of it. Seen on one more start, untimed, through a relay that stands before the tower.
+   */
+  async asked(arm, { start }, home) {
+    const tower = JSON.parse(fs.readFileSync(path.join(home, 'tower.json'), 'utf8'));
+    let answer = null;
+    const relay = http.createServer((req, res) => {
+      const to = { agent: new http.Agent(), host: '127.0.0.1', port: tower.port, method: req.method, path: req.url, headers: req.headers };
+      answer = new Promise((got, no) => { req.pipe(http.request(to, got).on('error', no)); }).then(async (got) => {
+        let body = '';
+        for await (const part of got.setEncoding('utf8')) body += part;
+        res.writeHead(got.statusCode, { 'content-type': 'application/json' }).end(body);
+        return { status: got.statusCode, body };
+      });
+      answer.catch(() => res.destroy());
+    });
+    await new Promise((r) => { relay.listen(0, '127.0.0.1', r); });
+    try {
+      const beside = this.folder(`relay-${arm}`);
+      fs.writeFileSync(path.join(beside, 'tower.json'), JSON.stringify({ ...tower, port: relay.address().port }));
+      await this.ran(...start(arm, beside));
+      if (!answer) throw new Error(`the hook of --${sideOf(arm)} asked no tower`);
+      const { status, body } = await answer;
+      // A tower that does not know the session answers the short way: without `control`, which says whether to stop.
+      if (status !== 200 || !JSON.parse(body).control) throw new Error(`the tower of --${sideOf(arm)} answered its hook with ${status} ${body.slice(0, 200)}`);
+    } finally { relay.close(); relay.closeAllConnections(); }
+    // Hooks that waited in vain leave a mark, and those after them ask nothing for a while: fast starts among the timed ones.
+    const mark = path.join(home, 'tower-unanswered.json');
+    if (fs.existsSync(mark) && JSON.parse(fs.readFileSync(mark, 'utf8')).cause !== 'once') throw new Error(`hooks of --${sideOf(arm)} gave up on their tower for a while: it did not answer in time`);
   }
 
   async tower(arm, home) {
@@ -559,21 +688,28 @@ class Run {
 
 /** How each group is measured: its rows' samples, {[row]: {a, b, head}}. */
 const MEASURE = {
-  hook: (run) => run.hooks('hook', 'hook PreToolUse, Bash, no rule', (arm) => run.folder(`hook-${arm}`)),
+  hook: (run) => run.hooks('hook', run.hook('hook PreToolUse, Bash, no rule'), (arm) => run.folder(`hook-${arm}`)),
   async ask(run) {
     const homeOf = (arm) => run.folder(`ask-${arm}`);
     const towers = [];
+    const hook = run.hook('hook UserPromptSubmit');            // its session is there before the towers: each knows it from its first scan
     try {
       for (const arm of ARMS) towers.push(await run.tower(arm, homeOf(arm)));
-      const samples = await run.hooks('ask', 'hook UserPromptSubmit', homeOf);
+      const samples = await run.hooks('ask', hook, homeOf);
       if (!towers.every((t) => run.children.has(t))) throw new Error('a tower ended while its hooks were timed');
+      for (const arm of ARMS) await run.asked(arm, hook, homeOf(arm));
       return samples;
     } finally { await run.stopChildren(); }          // also after a failure: nothing runs beside the next group
   },
   status(run) {
     const { s, transcript } = run.session();
-    const input = JSON.stringify(statusLineInput(s, { transcriptPath: transcript }));
-    return run.spawned('status', (arm) => ['node', [path.join(run.trees[arm], 'bin', 'centaur.js'), 'statusline'], run.folder(`status-${arm}`), { input }]);
+    const given = statusLineInput(s, { transcriptPath: transcript });
+    const [input, homeOf] = [JSON.stringify(given), (arm) => run.folder(`status-${arm}`)];
+    return run.spawned('status', (arm) => ['node', [path.join(run.trees[arm], 'bin', 'centaur.js'), 'statusline'], homeOf(arm), { input }], (arm, out) => {
+      // It always ends with 0 and prints a line: its error, when it failed. Its own line names the session.
+      if (!out.includes(given.session_name)) throw new Error(`the status line of --${sideOf(arm)} does not name its session: ${out.trim()}`);
+      if (!fs.existsSync(path.join(homeOf(arm), 'sessions', s.id, 'intake.json'))) throw new Error(`the status line of --${sideOf(arm)} kept nothing of what it was told`);
+    });
   },
   index(run) {
     const root = run.folder('fleet');

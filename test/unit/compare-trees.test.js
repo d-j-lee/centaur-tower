@@ -10,6 +10,8 @@ import { parseArgs, ROWS, GROUPS, FULL, MEMORY_MB, median, noiseOf, verdictOf, t
 
 const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const row = (id) => ROWS.find((r) => r.id === id);
+/** The sizes of a run that only shows whether every row is measured. */
+const SMALL = { sessions: 4, turns: 1, heavyTurns: 1, long: 2, longTurns: 24, agents: 5, spawns: 1, turnsOfArms: 1, rounds: 1, scans: 1, overviews: 1, opens: 1, looks: 1, draws: 1, rebuilds: 1 };
 /** main() with what it would print kept. */
 async function ran(argv, size) {
   const said = { log: [], err: [] };
@@ -118,8 +120,7 @@ test('a small run of every group on this tree measures every row, and leaves not
   const before = process.env.TMPDIR; const was = [process.env.TEMP, process.env.TMP];
   Object.assign(process.env, { TMPDIR: temp, TEMP: temp, TMP: temp });
   try {
-    const small = { sessions: 4, turns: 1, heavyTurns: 1, long: 2, longTurns: 24, agents: 5, spawns: 1, turnsOfArms: 1, rounds: 1, scans: 1, overviews: 1, opens: 1, looks: 1, draws: 1, rebuilds: 1 };
-    const { log, err } = await ran(['--base', repo, '--head', repo, '--json'], small);
+    const { log, err } = await ran(['--base', repo, '--head', repo, '--json'], SMALL);
     const said = JSON.parse(log);
     assert.deepEqual(said.results.map((r) => r.id), ROWS.map((r) => r.id), err);
     for (const r of said.results) assert.ok(r.verdict !== 'missing' && r.base > 0 && r.head > 0, `${r.id}: ${JSON.stringify(r)}`);
@@ -128,4 +129,69 @@ test('a small run of every group on this tree measures every row, and leaves not
   } finally {
     for (const [k, v] of [['TMPDIR', before], ['TEMP', was[0]], ['TMP', was[1]]]) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
+});
+
+/** A copy of this tree in which each [file, text, more] has `more` right after the one place that says `text`. */
+function planted(...edits) {
+  const root = tmpDir('centaur-planted-');
+  for (const name of ['.claude-plugin', 'bin', 'hooks', 'src', 'web', 'package.json']) fs.cpSync(path.join(repo, name), path.join(root, name), { recursive: true });
+  for (const [file, text, more] of edits) {
+    const parts = fs.readFileSync(path.join(root, file), 'utf8').split(text);
+    assert.equal(parts.length, 2, `${file} says once: ${text}`);
+    fs.writeFileSync(path.join(root, file), parts.join(text + more));
+  }
+  return root;
+}
+/** A small run of those groups: no row of them is measured, and the reason said for each group is the one given. */
+async function notMeasured(trees, reasons) {
+  const groups = Object.keys(reasons);
+  const { code, log, err } = await ran(['--base', trees.base ?? repo, '--head', trees.head ?? repo, '--only', groups.join(','), '--json'], SMALL);
+  const verdicts = JSON.parse(log).results.map((r) => [r.id, r.verdict]);
+  assert.deepEqual(verdicts, ROWS.filter((r) => groups.includes(r.group)).map((r) => [r.id, 'missing']), err);
+  assert.equal(code, 1);
+  for (const [group, why] of Object.entries(reasons)) assert.match(err.split('\n').find((l) => l.startsWith(`compare-trees: ${group} was not measured: `)) ?? err, why);
+}
+const BROKEN = " throw new Error('planted');";
+const DETAIL = ['src/store/index.js', 'async detail(id, agentId = null) {'];
+
+test('a tree that fails without ending badly is fast, and is not measured: each row says which tree, and why', { timeout: 120_000 }, async () => {
+  const head = planted(
+    ['src/store/state.js', '  appendEvent(sessionId, event) {', BROKEN],
+    ['src/cli/statusline.js', 'write = true, face = null }) {', BROKEN],
+    ['src/store/index.js', '  async refreshEntry(e, { hot = false } = {}) {', BROKEN],
+    [...DETAIL, ' return null;'],
+  );
+  await notMeasured({ head }, {
+    hook: /the hook of --head left no line of its session/, status: /the status line of --head .*planted/,
+    index: /--head could not read a session: planted/, open: /--head gave no detail of the session that moved/,
+    agents: /--head could not read a session: planted/, memory: /--head could not read a session: planted/,
+  });
+  const base = planted(['src/cli/statusline.js', 'write = true, face = null }) {', BROKEN], ['src/core/session.js', '    apply(s, normalize(raw, line, s.mask));', BROKEN]);
+  await notMeasured({ base }, { status: /the status line of --base .*planted/, index: /--base lost \d+ records/ });
+  const alone = planted(['src/store/index.js', 'function agentFiles(dir, settled = () => false) {', ' return [];']);
+  await notMeasured({ head: alone }, { agents: /--head read 0 subagents of 5/ });
+});
+
+test('a watch and a cockpit that go on after a look that failed are not measured', { timeout: 120_000 }, async () => {
+  // Each has read its two sessions when the third call fails: that one is timed.
+  const third = (n) => ` globalThis.${n} = (globalThis.${n} ?? 0) + 1; if (globalThis.${n} > 2)${BROKEN}`;
+  const unread = /--head gave no detail of the session that moved/;
+  await notMeasured({ head: planted([...DETAIL, third('details')]) }, { watch: /--head said .*planted/, cockpit: unread });
+  const told = planted(['src/core/feed.js', "export function observe(mem, view, { depth = 'phase', checks = 'proof', extraRules = [] } = {}) {", third('told')]);
+  await notMeasured({ head: told }, { watch: /--head said .*planted/, cockpit: /--head said .*planted/ });
+  const rows = planted(['src/store/index.js', '  row(e) {\n    try {', BROKEN]);
+  await notMeasured({ head: rows }, { watch: /--head could not read a session: planted/, cockpit: unread });
+});
+
+test('a look is timed with its own drawing, not with that of the tree before it', { timeout: 120_000 }, async () => {
+  const head = planted(['src/cli/tty/screen.js', '  function mainFrame() {', ' for (const t = performance.now(); performance.now() - t < 100;) {}']);
+  const { log, err } = await ran(['--base', repo, '--head', head, '--only', 'watch,cockpit', '--json'], SMALL);
+  for (const r of JSON.parse(log).results) assert.ok(r.head >= 100, `${r.id}: ${JSON.stringify(r)} ${err}`);
+});
+
+test('a hook that asks no tower, or gets no answer from it, is not measured as one that asks', { timeout: 120_000 }, async () => {
+  const context = ['src/server/routes/desk.js', '      const id = body.sessionId;'];
+  await notMeasured({ head: planted(['src/store/state.js', '  towerAlive(now = this.clock()) {', " if (process.argv.includes('hook')) return null;"]) }, { ask: /the hook of --head asked no tower/ });
+  await notMeasured({ head: planted([...context, BROKEN]) }, { ask: /the tower of --head answered its hook with 500/ });
+  await notMeasured({ head: planted([...context, " ctx.state.writeHome('tower-unanswered', { at: Date.now(), cause: 'control' });"]) }, { ask: /hooks of --head gave up on their tower/ });
 });
