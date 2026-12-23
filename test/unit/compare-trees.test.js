@@ -31,9 +31,9 @@ test('the rows and their limits are the design\'s: nothing for a hook and the st
 
 test('both folders are asked for; a group is one of its own; anything else is refused before anything runs', () => {
   const ok = parseArgs(['--base', 'old', '--head', 'new']);
-  assert.deepEqual(ok, { base: 'old', head: 'new', only: GROUPS, times: 1, json: false, keep: false, help: false, problem: null });
-  assert.deepEqual(parseArgs(['--head', 'new', '--base', 'old', '--only', 'index,hook', '--times', '3', '--json', '--keep']),
-    { base: 'old', head: 'new', only: ['hook', 'index'], times: 3, json: true, keep: true, help: false, problem: null });
+  assert.deepEqual(ok, { base: 'old', head: 'new', only: GROUPS, times: 1, posix: false, json: false, keep: false, help: false, problem: null });
+  assert.deepEqual(parseArgs(['--head', 'new', '--base', 'old', '--only', 'index,hook', '--times', '3', '--posix', '--json', '--keep']),
+    { base: 'old', head: 'new', only: ['hook', 'index'], times: 3, posix: true, json: true, keep: true, help: false, problem: null });
   assert.equal(parseArgs(['--help']).help, true);
   const problem = (...argv) => parseArgs(argv).problem;
   assert.equal(problem(), '--base takes the folder of a centaur-tower');
@@ -154,6 +154,34 @@ test('a small run of every group on this tree measures every row, and leaves not
     assert.deepEqual(fs.readdirSync(temp), []);
   } finally {
     for (const [k, v] of [['TMPDIR', before], ['TEMP', was[0]], ['TMP', was[1]]]) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+});
+
+/** Runs with the temp folder in `temp`. */
+async function inTemp(temp, run) {
+  const names = ['TMPDIR', 'TEMP', 'TMP'];
+  const was = names.map((k) => process.env[k]);
+  for (const k of names) process.env[k] = temp;
+  try { return await run(); } finally { names.forEach((k, i) => { if (was[i] === undefined) delete process.env[k]; else process.env[k] = was[i]; }); }
+}
+
+test('the made-up sessions work on a Windows drive, and with --posix under /work: their folders and every file they name', { timeout: 120_000 }, async () => {
+  for (const [more, inside, encoded] of [[[], /^C:\\work\\p\d+(\\src\\[\w-]+\.js)?$/, /^C--work-p\d+$/], [['--posix'], /^\/work\/p\d+(\/src\/[\w-]+\.js)?$/, /^-work-p\d+$/]]) {
+    const temp = tmpDir('centaur-compare-paths-');
+    const { log, err } = await inTemp(temp, () => ran(['--base', repo, '--head', repo, '--only', 'index,open,agents,memory', '--keep', ...more], SMALL));
+    assert.doesNotMatch(log, /not measured/, err);
+    assert.equal(/--posix/.test(log), more.length > 0, 'the report says it');
+    const seen = { folders: new Set(), places: new Set() };
+    for (const file of fs.readdirSync(temp, { recursive: true }).map(String).filter((f) => f.endsWith('.jsonl') && f.includes(`${path.sep}projects${path.sep}`))) {
+      const parts = file.split(path.sep);
+      seen.folders.add(parts[parts.indexOf('projects') + 1]);
+      const text = fs.readFileSync(path.join(temp, file), 'utf8');
+      for (const [, , said] of text.matchAll(/"(cwd|file_path)":("(?:[^"\\]|\\.)*")/g)) seen.places.add(JSON.parse(said));
+    }
+    // Two groups of one session or more in each of these folders, a file read, and a file changed.
+    assert.ok(seen.folders.size >= 4 && seen.places.size > 8, `${[...seen.folders]} ${seen.places.size}`);
+    for (const folder of seen.folders) assert.match(folder, encoded);
+    for (const place of seen.places) assert.match(place, inside);
   }
 });
 

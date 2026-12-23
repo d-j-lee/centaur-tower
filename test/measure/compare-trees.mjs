@@ -3,7 +3,7 @@
 // one stays within its limit. Run it alone: what else the machine does meanwhile is measured too.
 //
 //   node test/measure/compare-trees.mjs --base <folder of the older tree> --head <folder of the newer one>
-//   options: --only <group>[,<group>…] · --times <1–20> (1) · --json · --keep
+//   options: --only <group>[,<group>…] · --times <1–20> (1) · --posix · --json · --keep
 //
 //   group    what is timed                                                              limit
 //   hook     the PreToolUse hook for a Bash call, no tower running                      +0%
@@ -20,6 +20,11 @@
 // noise. A row misses when head is slower than base by more than its limit and the noise together. Within that, a row
 // whose noise is past 5% is not passed: measure it again with --times, which multiplies the calls of one sample.
 // Exit 0: every row passed; 1: a row did not (or was not measured); 2: an argument or a folder was wrong.
+//
+// The made-up sessions work in folders of a Windows drive (C:\work\p0) and name their files as Claude Code does there,
+// on any OS; with --posix they work under /work. The two do not take the same time: a path of a drive is read piece by
+// piece, and nearly every path of the other kind is taken as it is. hook, ask and status tell of a session in a real
+// folder of this machine: --posix changes nothing for them.
 //
 // A tree that fails is fast, and says so in passing at most: a hook and the status line always end with 0, an index, a
 // watch and a cockpit go on without what they could not read. So what a call leaves is looked at, outside what is timed,
@@ -85,14 +90,15 @@ const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
 // ── arguments ────────────────────────────────────────────────────────────────────────────────────
 
-/** @returns {{base:string|null, head:string|null, only:string[], times:number, json:boolean, keep:boolean, help:boolean, problem:string|null}} */
+/** @returns {{base:string|null, head:string|null, only:string[], times:number, posix:boolean, json:boolean, keep:boolean, help:boolean, problem:string|null}} */
 export function parseArgs(argv) {
-  const o = { base: null, head: null, only: [...GROUPS], times: 1, json: false, keep: false, help: false, problem: null };
+  const o = { base: null, head: null, only: [...GROUPS], times: 1, posix: false, json: false, keep: false, help: false, problem: null };
   const fail = (why) => ({ ...o, problem: why });
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '-h' || a === '--help') return { ...o, help: true };
     if (a === '--json') o.json = true;
+    else if (a === '--posix') o.posix = true;
     else if (a === '--keep') o.keep = true;
     else if (a === '--base' || a === '--head') {
       const v = argv[++i];
@@ -178,10 +184,14 @@ const DECIDED = 6;
 /** Ids that differ in their first characters, from which FakeSession makes the ids of a session's records and calls. */
 const idOf = (i) => `${(Math.imul(i + 1, 0x9e3779b1) >>> 0).toString(16).padStart(8, '0')}-0000-4000-8000-000000000000`;
 const fileOf = (root, s) => path.join(root, 'projects', encodeCwd(s.cwd), `${s.id}.jsonl`);
+/** The folder of a made-up session: on a Windows drive, or under /work. */
+const folderOf = (n, posix) => (posix ? `/work/p${n}` : `C:\\work\\p${n}`);
+/** A source file of a session's project, as a tool call names it: written as the session's folder is. */
+const sourceOf = (s, name) => [s.cwd, 'src', name].join(s.cwd.includes('\\') ? '\\' : '/');
 
 /** One turn: a prompt, a read, an edit, a test run, whatever `more` adds, and a report. */
 function turn(s, n, more = null) {
-  const file = `${s.cwd}/src/retry-${n % 12}.js`;
+  const file = sourceOf(s, `retry-${n % 12}.js`);
   s.prompt(`Step ${n}: make retry ${n % 12} back off when a charge fails, and cover it with a test.`);
   s.say('I will read the code, change it and run its tests.');
   s.tool('Read', { file_path: file }, { text: 'export const wait = (n) => 100 * 2 ** n;\n'.repeat(20) });
@@ -195,16 +205,16 @@ function turn(s, n, more = null) {
 function subagent(s, n, keep = null) {
   s.agent({ type: 'Explore', description: `Find the callers of retry ${n}`, build: (sub) => {
     keep?.(sub);
-    for (const f of ['queue', 'charge']) sub.tool('Read', { file_path: `${s.cwd}/src/${f}-${n}.js` }, { text: 'retry();\n'.repeat(10) });
+    for (const f of ['queue', 'charge']) sub.tool('Read', { file_path: sourceOf(s, `${f}-${n}.js`) }, { text: 'retry();\n'.repeat(10) });
     sub.end(`Two callers of retry ${n}.`);
   } });
 }
 
 /** `count` sessions over the last days in a hundred folders, one in ten with a subagent. */
-function plantFleet(root, count, turns) {
+function plantFleet(root, count, turns, posix) {
   const now = Date.now();
   for (let i = 0; i < count; i += 1) {
-    const s = new FakeSession({ id: idOf(i), cwd: `/work/p${i % 100}`, start: now - (i + 1) * 300_000 - turns * TURN_MS });
+    const s = new FakeSession({ id: idOf(i), cwd: folderOf(i % 100, posix), start: now - (i + 1) * 300_000 - turns * TURN_MS });
     for (let n = 0; n < turns; n += 1) turn(s, n, i % 10 === 0 && n === 0 ? (x) => subagent(x, i) : null);
     writeTree(root, [s]);
   }
@@ -215,7 +225,7 @@ function plantFleet(root, count, turns) {
  * older tree's own desk (`State`, `Desk`) writes that state: the form both trees read. Its approvals name no call, so a
  * tree that looks for the call an approval was about finds it by its words.
  */
-function plantLong(dir, { long, longTurns }, { State, Desk }) {
+function plantLong(dir, { long, longTurns, posix }, { State, Desk }) {
   const [root, home] = [path.join(dir, 'claude'), path.join(dir, 'state')];
   const now = Date.now();
   let at = now;
@@ -240,7 +250,7 @@ function plantLong(dir, { long, longTurns }, { State, Desk }) {
   const every = Math.max(1, Math.floor(longTurns / DECIDED));
   const sessions = [];
   for (let i = 0; i < long; i += 1) {
-    const s = new FakeSession({ id: idOf(i), cwd: `/work/p${i}`, start: now - longTurns * TURN_MS });
+    const s = new FakeSession({ id: idOf(i), cwd: folderOf(i, posix), start: now - longTurns * TURN_MS });
     for (let n = 0; n < longTurns; n += 1) {
       s.clock = now - (longTurns - n) * TURN_MS;
       const more = n >= every * DECIDED ? null : n % every === 0 ? allowed(n) : n % every === every >> 1 ? directed(n) : null;
@@ -253,9 +263,9 @@ function plantLong(dir, { long, longTurns }, { State, Desk }) {
 }
 
 /** One session with many subagents: what grows is a subagent's file, another one each time. */
-function plantAgents(dir, { agents }) {
+function plantAgents(dir, { agents, posix }) {
   const root = path.join(dir, 'claude');
-  const s = new FakeSession({ id: idOf(0), cwd: '/work/p0', start: Date.now() - agents * TURN_MS });
+  const s = new FakeSession({ id: idOf(0), cwd: folderOf(0, posix), start: Date.now() - agents * TURN_MS });
   s.prompt('Find every caller of the retries.');
   const subs = [];
   for (let n = 0; n < agents; n += 1) subagent(s, n, (sub) => subs.push(sub));
@@ -323,9 +333,9 @@ async function indexOf(arm, root, home) {
 }
 
 /** The long sessions, written with the older tree's desk, and a state folder of its own for each tree. */
-async function longFor(arms, { dir, size }) {
+async function longFor(arms, { dir, size, posix }) {
   const older = arms.find((arm) => arm.name === 'a');
-  const fleet = plantLong(dir, size, { ...await older.load('store/state.js'), ...await older.load('store/desk.js') });
+  const fleet = plantLong(dir, { ...size, posix }, { ...await older.load('store/state.js'), ...await older.load('store/desk.js') });
   for (const arm of arms) { arm.home = `${fleet.home}-${arm.name}`; fs.cpSync(fleet.home, arm.home, { recursive: true }); }
   return fleet;
 }
@@ -459,7 +469,7 @@ const PROBES = {
     return samples;
   },
   async agents(arms, job) {
-    const fleet = plantAgents(job.dir, job.size);
+    const fleet = plantAgents(job.dir, { ...job.size, posix: job.posix });
     for (const arm of arms) { arm.index = await indexOf(arm, fleet.root, fleet.home); await arm.index.scan(); }
     return inRounds(arms, job, [{ row: 'agents', calls: job.size.rebuilds, before: fleet.grow, call: async (arm) => {
       await arm.index.scan();
@@ -513,9 +523,10 @@ export function reasonOf(said) {
 }
 
 class Run {
-  constructor(size, times) {
+  constructor(size, { times, posix }) {
     this.size = size;
     this.times = times;
+    this.posix = posix;
     this.scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'centaur-compare-'));
     this.children = new Set();
     this.over = false;
@@ -613,7 +624,7 @@ class Run {
   }
 
   async probe(group, arms, job) {
-    const given = JSON.stringify({ group, arms: arms.map((arm) => [arm, this.trees[arm]]), size: this.size, times: this.times, ...job });
+    const given = JSON.stringify({ group, arms: arms.map((arm) => [arm, this.trees[arm]]), size: this.size, times: this.times, posix: this.posix, ...job });
     const { out } = await this.ran('node', ['--expose-gc', SELF, '--probe', given], this.folder('state'), { within: PROBE_MS });
     return JSON.parse(out.trimEnd().split('\n').at(-1));
   }
@@ -727,7 +738,7 @@ const MEASURE = {
   },
   index(run) {
     const root = run.folder('fleet');
-    plantFleet(root, run.size.sessions, run.size.turns);
+    plantFleet(root, run.size.sessions, run.size.turns, run.posix);
     return run.probed('index', { root });
   },
   open: (run) => run.probed('open'),
@@ -736,7 +747,7 @@ const MEASURE = {
   agents: (run) => run.probed('agents'),
   async memory(run) {
     const root = run.folder('heavy');
-    plantFleet(root, run.size.sessions, run.size.heavyTurns);
+    plantFleet(root, run.size.sessions, run.size.heavyTurns, run.posix);
     const all = {};
     for (const arm of ARMS) run.gather(all, await run.probe('memory', [arm], { root, dir: run.folder('memory') }));
     return all;
@@ -765,7 +776,7 @@ export async function main(argv = process.argv.slice(2), io = { log: (s) => cons
     if (wrong) { io.err(`compare-trees: ${wrong}`); return 2; }
   }
   const samples = {};
-  const run = new Run(size, o.times);
+  const run = new Run(size, o);
   let stopped = null;
   const onSignal = (signal) => { stopped = signal; run.stop(); };
   for (const signal of STOP_SIGNALS) process.once(signal, onSignal);
@@ -792,7 +803,7 @@ export async function main(argv = process.argv.slice(2), io = { log: (s) => cons
   else {
     const named = (t) => `centaur-tower ${t.version ?? '?'}${t.commit ? ` (${t.commit})` : ''}`;
     io.log(pasteBlock({ ...report, title: 'the speed of two trees', version: head.version, commit: head.commit,
-      notes: [`base: ${named(base)} · head: ${named(head)} · --times ${o.times}`], body: tableOf(results) }));
+      notes: [`base: ${named(base)} · head: ${named(head)} · --times ${o.times}${o.posix ? ' · --posix' : ''}`], body: tableOf(results) }));
   }
   return exitCodeOf(results);
 }
