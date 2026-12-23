@@ -175,7 +175,8 @@ function turnAtTime(turns, ts) {
 /**
  * The turn a ledger row stands in, as the row's keys: the turn of its line in the session's own record or, with no line
  * there (null), the turn that was running at its time. That is an inference and the row says so (`refBy: 'time'`), as
- * does one whose line is that of a call found by its text (`guessed`). No key where the line is known, or no turn is.
+ * does one whose line is that of a call whose basis is not `observed` (`guessed`). No key where the line is known, or no
+ * turn is.
  */
 function placeOf(turns, line, ts, guessed = false) {
   const ref = line !== null ? turnAtLine(turns, line) : turnAtTime(turns, ts);
@@ -346,7 +347,8 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
  * Each row has the turn it stands in (`ref`), and says where that turn is an inference (`refBy`, placeOf): a stop, a north
  * star, a link whose record has no line and what a subagent did are matched by their time. So is an approval, unless its
  * call was found in the session's own record: then it stands in the turn of that call, known where the request named the
- * call by its id and the record says how it ended (`came.basis` observed).
+ * call by its id (`came.basis` observed), one that still runs too, and an inference where the call was found by its text
+ * or its end was not recorded (`no_end`, which has no basis).
  * An answer request (D91) is no row of its own when it was a question or a plan: the transcript's row says what came of
  * it, and where the tower's answer was the one the hook applied (answerOutcome `tower`), that row says so (`via: 'tower'`,
  * by whom, and the request's id) — one decision, one row. A permission check is an approval row of its kind

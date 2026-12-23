@@ -120,7 +120,7 @@ function ownersOf(given, agents) {
  * is shown as it runs (legible()). With the session's jobs (`jobs`), each run says the basis of its state, its phases
  * in order with their agents, and how it ended.
  */
-function Agents({ id, agents, background, now, jobs }) {
+export function Agents({ id, agents, background, now, jobs }) {
   const own = agents.filter((a) => !a.workflow);
   // Background work that is one of the subagents above is already listed there, as that subagent.
   const runs = background.filter((b) => b.runId || !own.some((a) => a.toolUseId && a.toolUseId === b.toolUseId));

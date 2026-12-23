@@ -1,7 +1,9 @@
 // The in-turn section of a turn in the deck's flow tab (web/js/flow.js InThisTurn) and the decisions ledger (Ledger),
 // drawn without a browser: htm is stubbed to keep what each template was given, so the words shown can be read back.
+// Then the inferences the page draws with no mark, each of which ARCHITECTURE names.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 const noop = () => {};
 const keep = (strings, ...values) => ({ strings: [...strings], values });
@@ -15,6 +17,9 @@ globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop };
 
 const { decisionsIn, InThisTurn, Ledger } = await import('../../web/js/flow.js');
+const { Agents } = await import('../../web/js/jobs.js');
+const { afterWords } = await import('../../web/js/ledger.js');
+const { turnStateKey } = await import('../../web/js/words.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 
 /** Every piece of text a kept template tree holds, in order. */
@@ -74,4 +79,22 @@ test('an entry with no turn of its own stands in the turn that ran at its time, 
   assert.equal('refBy' in waiting, false, 'the ledger\'s own entry is left as it is');
   assert.deepEqual(decisionsIn([{ ...waiting, ts: 0 }, { ...waiting, ts: 1 }], { n: 3, start: 0 }).map((x) => x.ts), [0], 'a turn with no end yet known: its start alone');
   assert.deepEqual([decisionsIn([PUSH], null), decisionsIn(undefined, row)], [[], []]);
+});
+
+test('an inference the page draws with no mark is named in ARCHITECTURE: a subagent at work or quiet, and a stop placed by its time (D116)', () => {
+  const doc = fs.readFileSync(new URL('../../docs/ARCHITECTURE.md', import.meta.url), 'utf8');
+  const named = doc.slice(doc.indexOf('## 것과 이음'), doc.indexOf('**가리킴.**')).split('표시가 없다고')[1] ?? '';
+  setLang('ko');
+  const inferred = t('wd.inferred');
+  const stateOf = (status) => textOf(Agents({ id: 's', agents: [{ agentId: 'a1', type: 'Explore', description: '읽기', status, tools: 2 }], background: [], now: 0, jobs: null }));
+  for (const status of ['running', 'quiet']) {
+    const word = t(`agent.${status}`);
+    const drawn = stateOf(status);
+    assert.ok(drawn.includes(`>${word}</td>`) && !drawn.includes(inferred), `${status}: ${drawn}`);
+    assert.ok(named.includes(`"${word}"`), `${word} is not named: ${named}`);
+  }
+  const resting = { status: { state: 'your_turn' }, stop: { outcome: 'stopped', requestedAt: 2 } };
+  assert.equal(t(turnStateKey({ state: 'open', start: 1 }, resting)), '멈춤');
+  assert.equal(afterWords({ files: 2, end: 'stopped' }), '그 뒤 파일 2개 변경 · 멈춤');
+  for (const word of ['멈춤', '그 뒤 … 멈춤']) assert.ok(named.includes(`"${word}"`), `${word} is not named: ${named}`);
 });

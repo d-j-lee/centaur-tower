@@ -2,9 +2,11 @@
 // without the whole of it, and the routes that serve them (src/server/routes/flow.js).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fake, load, growth, tmpDir, T0 } from '../helpers.js';
+import { callOutcome } from '../../src/core/outcome.js';
 import { buildStory } from '../../src/core/story.js';
 import { turnIndex, foldAuto, decisionsOf, liteOf, turnOf, sinceOf } from '../../src/core/flow.js';
 import { writeTree } from '../../src/demo/fabricate.js';
@@ -246,6 +248,28 @@ test('decisionsOf: an approval stands in the turn of its call where that call wa
   assert.deepEqual(asked({ came: { what: 'unseen', basis: null, why: 'no_end', line: 5 } }), [['approval', 1, 'time']], 'a call whose end nobody can tell says no more how it was found');
   assert.deepEqual(asked({ ...ended('observed'), agentId: 'a1' }), [['approval', 2, 'time']], 'a subagent\'s call has a line of another record');
   assert.deepEqual(asked({ requestedAt: T0 - 1, decidedAt: T0 - 1 }), [['approval', null]]);
+});
+
+test('an approval whose call the hook named stands in that call\'s turn unmarked while the call still runs, and marked once nothing says how it ended; ARCHITECTURE grades both so (D116)', () => {
+  const command = 'git push --force origin main';
+  const f = fake().prompt('올려줘').tool('Bash', { command }, { pending: true });
+  const request = { id: 'ap1', sessionId: f.id, tool: 'Bash', command, toolUseId: f.openedLast, agentId: null, requestedAt: T0 + 1000, decidedAt: T0 + 1500, decision: 'allow' };
+  const session = load(f);
+  const story = buildStory(session);
+  const graded = (over, process) => {
+    const came = callOutcome({ ...request, ...over }, session, process);
+    const row = decisionsOf({ story, approvalsDecided: [{ ...request, ...over, came }] }).find((d) => d.kind === 'approval');
+    return [came.why ?? came.what, row.ref, 'refBy' in row ? row.refBy : 'known'];
+  };
+  const live = { alive: true, liveSince: T0 - 60_000 };
+  assert.deepEqual(graded({}, live), ['open', 1, 'known'], 'allowed a moment ago: the call is known by its id, and still runs');
+  assert.deepEqual(graded({}, { alive: false }), ['no_end', 1, 'time']);
+  assert.deepEqual(graded({ toolUseId: null }, live), ['open', 1, 'time'], 'found by its text');
+  const doc = fs.readFileSync(path.join(WEB, '..', 'docs', 'ARCHITECTURE.md'), 'utf8').split(/\r?\n/);
+  const grade = doc.find((l) => l.includes('| 요청 → 턴 |'))?.split(' | ')[3] ?? '';
+  const [known, inferred] = [/관측[^.]*/, /추정[^.]*/].map((re) => re.exec(grade)?.[0] ?? '');
+  assert.ok(known.includes('`open`') && !known.includes('`no_end`'), grade);
+  assert.ok(inferred.includes('`no_end`') && !inferred.includes('`open`'), grade);
 });
 
 test('liteOf: a prompt whose row is on the page is in the ledger once, however long it is; an older one is in it once too', () => {
