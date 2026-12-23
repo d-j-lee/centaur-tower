@@ -136,7 +136,7 @@ PowerShell, cmd.exe, podman, kubectl, wsl, mysql·mariadb, sqlite3, clickhouse-c
 - **서브에이전트의 사용 한도 멈춤.** 서브에이전트가 사용 한도로 멈출 때 Claude Code가 부모의 `Agent` 결과에 무엇을 쓰는지 재지 않았고, 그래서 그것은 어느 화면에도 나오지 않는다.
 - **클라우드 세션의 플러그인.** claude.ai 계정에 이 플러그인을 더해 클라우드 세션에서 스킬과 훅이 도는지 돌려 보지 않았다. 스킬에 이르는 길은 문서 등급이고, 훅이 도는지는 문서도 말하지 않는다([GROUND-TRUTH](GROUND-TRUTH.md#클라우드-세션의-플러그인)).
 - **스킬의 `${CLAUDE_PLUGIN_ROOT}`.** 스킬 본문에서 그것이 플러그인의 디렉터리로 바뀌는 것은 문서 등급이다(GROUND-TRUTH §3의 플러그인 갱신).
-- **MCP 도구로 연 PR과 `gh pr merge --auto`.** MCP 도구의 실제 호출과 그 뒤의 `pr-link`, 이미 병합할 수 있는 PR에 `--auto`를 주면 바로 병합하는지는 재지 않았다(gh 세션이 없었다).
+- **MCP 도구로 연 PR과 `gh pr merge --auto`.** MCP 도구로 연 PR은 하나만 봤고 그 세션에 `pr-link`가 없었다(GROUND-TRUTH §2). 늘 그런지, 이미 병합할 수 있는 PR에 `--auto`를 주면 바로 병합하는지는 재지 않았다(gh 세션이 없었다).
 - **대화형 전용 훅 경로.** `Notification`과 대화형에서의 `ask` 프롬프트는 문서 등급이다. `PermissionRequest`는 `claude -p`에서 발화하는 것만 쟀다(GROUND-TRUTH §3). 답하기의 대화형 경로(질문·계획 도구와 권한 대화상자 곁의 카드, 터미널로 돌려보내기), 대화형 세션의 멈춤과 Esc, 쉬는 대화형 세션의 깨우기는 `--manual` 단계로만 있고 돌리지 않았다.
 - **압축과 재시작의 다른 길.** `-p`의 `/compact`에서 훅이 발화하는 순서는 2.1.334에서 쟀다(GROUND-TRUTH §3). 자동 압축의 `PreCompact`, `SessionStart`의 `clear`·`fork`는 돌리지 않았다.
 - **PowerShell 도구와 MCP 도구의 `PreToolUse`.** 실제 호출로 재지 못했다(GROUND-TRUTH §3).

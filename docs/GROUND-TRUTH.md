@@ -154,7 +154,7 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 
 **셸 결과에 때로 붙는 키 둘**(실측 334–357). 메인 세션의 셸 결과 객체 3,097개에서 셌다. 서브에이전트의 셸 결과에는 객체가 없어(위의 도구 결과) 이 키도 없다. 관제탑은 둘 다 읽지 않는다([SEEDS](SEEDS.md) S88, S89).
 
-- `bashEditDiff`: 명령이 바꾼 파일. 184개(347–357)에 있었고 그 가운데 165개가 파일의 이름을 댔다. `changedFiles`가 절대 경로의 목록이고, `files`는 그 가운데 다섯까지의 바뀐 줄, `moreFiles`는 거기 들지 못한 파일의 수, `createdFiles`는 새로 만든 것이다. 16개는 목록이 비었고 3개는 `unavailable: true`였다. 언제 붙는지는 모른다: 353–357에서 관제탑이 파일을 바꾼다고 읽은 명령줄 462개 가운데 294개에는 없었다.
+- `bashEditDiff`: 명령이 바꾼 파일. 184개(347–357)에 있었고 그 가운데 165개가 파일의 이름을 댔다. `changedFiles`가 절대 경로의 목록이고, `files`는 그 가운데 다섯까지의 바뀐 줄, `moreFiles`는 거기 들지 못한 파일의 수, `createdFiles`는 새로 만든 것이다. 나머지 19개에는 `changedFiles`가 없고 `files`가 빈 목록이었으며, 그 가운데 3개에는 `unavailable: true`가 있었다. 언제 붙는지는 모른다: 353–357에서 관제탑이 파일을 바꾼다고 읽은 명령줄 462개 가운데 294개에는 없었다.
 - `hiddenRunFailure`: 오류로 끝나지 않은 명령의 출력에 있는 테스트의 실패. 68개(346–357)에 있었고 값은 모두 `tests`였으며, 출력마다 1 이상인 실패의 수(`fail <n>`)가 있었다. 출력에 그런 줄이 있는데 이 키가 없는 결과도 20개 있었다.
 
 **GitHub MCP 서버의 PR 도구**(실측 346·353, 메인 세션 하나). 이름은 `mcp__github__create_pull_request`, `mcp__github__merge_pull_request`, `mcp__github__update_pull_request`다. 여는 호출 하나, 합치는 호출 셋, 고치는 호출 넷에서 입력의 `owner`와 `repo`는 글자이고, 합치는 것과 고치는 것의 `pullNumber`는 수다. 결과는 JSON 글이다: 연 것과 고친 것은 `{html_url, id}`, 합친 것은 `{merged, message, sha}`. 346에서는 본문도 `toolUseResult`도 그 글 하나였고, 353에서는 둘 다 `{type, text}` 블록의 배열이었다. 합치지 못한 호출 하나는 `is_error: true`이고 본문이 `failed to merge pull request: `로 시작했다. MCP 도구로 연 PR 하나에는 그 세션에 그 번호의 `pr-link`가 없었다. 관제탑은 도구 이름의 끝(`__create_pull_request`, `__merge_pull_request`)과 입력의 `owner`, `repo`, `pullNumber`를 읽는다. 서버의 이름이 `github`가 아닌 것과 다른 GitHub MCP 서버의 입력은 재지 못했다.
