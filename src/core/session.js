@@ -30,6 +30,8 @@ const COMPACTIONS_KEPT = 512;     // compactions remembered with their sizes, th
  * megabyte of text in one tool call must not hold up the others.
  */
 const ANALYZE_MAX = 200_000;
+/** A directory written as a Windows device path: `\\?\C:\x`, `\\?\UNC\host\share`. */
+const DEVICE_PATH = /^[\\/]{2}[?.][\\/]/;
 /** The cautious reading of a command that could not be analysed: not a check, and it may have changed files. */
 const UNANALYSED = { category: 'other', masked: false, mutating: true };
 /** A command that sends nothing off the machine (analyzeCommand's `outbound`): one shared empty list, not one per command. */
@@ -325,10 +327,13 @@ function retractEdit(s, ev) {
   if (e.change) LEDGER.get(s).gone.add(e.change);
 }
 
-/** What shell.js makes of a command line — or the cautious reading, when it is too long or shell.js gives up on it. */
+/**
+ * What shell.js makes of a command line — or the cautious reading, when it is too long or shell.js gives up on it. A
+ * directory written as a device path (`\\?\C:\x`) is handed over as the drive or the share it names, as an edit reads it.
+ */
 function analyze(command, cwd, toolName) {
   if (command.length > ANALYZE_MAX) return UNANALYSED;
-  try { return analyzeCommand(command, cwd, { shell: toolName === 'PowerShell' ? 'powershell' : 'posix' }); } catch { return UNANALYSED; }
+  try { return analyzeCommand(command, DEVICE_PATH.test(cwd) ? wholePath(cwd) : cwd, { shell: toolName === 'PowerShell' ? 'powershell' : 'posix' }); } catch { return UNANALYSED; }
 }
 
 function setTaskStatus(s, id, status, subject, ev) {

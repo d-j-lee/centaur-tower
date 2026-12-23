@@ -543,6 +543,18 @@ test('an edit makes a check before it old wherever its file is the project\'s: t
   }
 });
 
+test('a shell command is read from the same directory an edit is: one written as a device path is the drive it names', () => {
+  const skill = 'C:\\Users\\u\\.claude\\skills\\x';
+  for (const cwd of [skill, `\\\\?\\${skill}`, `\\\\.\\${skill}`]) {
+    const after = (command, text = '') => evidenceFor(load(fake({ cwd }).prompt('go').tool('Edit', { file_path: `${skill}\\a.js`, old_string: 'a', new_string: 'b' })
+      .tool('Bash', { command: 'npm test' }, { text: '1 passing' }).tool('Bash', { command }, { text }))).state;
+    assert.equal(after("echo x > 'C:/Users/u/.claude/skills/x/a.js'"), 'stale', `the project's own file, from ${cwd}`);
+    assert.equal(after("echo x > 'C:/Users/u/.claude/skills/y/a.js'"), 'verified', `another folder of .claude, from ${cwd}`);
+    const f = fake({ cwd }).prompt('go').tool('Edit', { file_path: `${skill}\\a.js`, old_string: 'a', new_string: 'b' });
+    assert.equal(evidenceFor(load(f.tool('Bash', { command: "cd 'C:/Users/u/.claude/skills/x' && npm test" }, { text: '1 passing' }))).state, 'verified', `a check in the project, from ${cwd}`);
+  }
+});
+
 test('every Claude configuration directory the tower reads with --root is refused as secret_dir by the edits and by the workspace reader, as ~/.claude is', async () => {
   const { routes: wsRoutes } = await import('../../src/server/routes/workspace.js');
   const root = fs.realpathSync(tmpDir('centaur-claude-alt-'));
