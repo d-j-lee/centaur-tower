@@ -260,6 +260,7 @@ p.form-error { margin-top: 6px; }
 .queue-item:first-child { border-top-width: 1px; }
 .queue-item > i { background: var(--state); }
 .queue-item.lv-2 > i { background: var(--alarm); }
+.queue-item.is-member { margin-left: 20px; }
 .queue-body { padding: 11px 0; min-width: 0; }
 .queue-who { font-size: 13px; color: var(--pencil); }
 .queue-who b { color: var(--ink); }
