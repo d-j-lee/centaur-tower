@@ -7,9 +7,12 @@
 //   options: --root <config folder>, once for each account ($CLAUDE_CONFIG_DIR, else ~/.claude) · --home <the tower's
 //            state folder> ($CENTAUR_HOME, else ~/.centaur) · --days <1 to 3650> (30) · --json · --demo · --help
 //
-// It only reads: the transcripts written to within --days, and the approvals and directives the tower kept. It opens no
-// settings and no login, starts nothing and sends nothing. What it prints is a table of whole numbers under labels that
-// are written in this file: no name, path or text of yours is in it, so the block can be pasted as it is.
+// It only reads. It counts what is in the transcripts written to within --days, those of subagents and workflow runs too,
+// and in the approvals and directives the tower kept. The product's reader, which it uses for them, opens more: the config
+// folder's list of running sessions (sessions/<pid>.json) and the task lists, and in the tower's folder what its hooks
+// noted, the pinned north stars, the marks of what was seen, the memos and the prompt pool. None of that is printed.
+// It opens no settings and no login, starts nothing and sends nothing. What it prints is a table of whole numbers under
+// labels that are written in this file: no name, path or text of yours is in it, so the block can be pasted as it is.
 //
 // What happened within one session is the product's own reading: what became of an approved call, what followed a
 // directive, which checks passed. The three rules between sessions are this script's own, and the product has no such
@@ -18,7 +21,7 @@
 // --days changed is not seen, and neither is when, within its run, a shell command changed files.
 //
 // --demo makes a history whose answer is known in the temp folder, counts it, says whether every number is the planted
-// one, and deletes it. Exit 0: done; 1: a file was not read, the demo's numbers are not the planted ones, or an error of
+// one, and deletes it. Exit 0: done; 1: a file or a folder was not read, the demo's numbers are not the planted ones, or an error of
 // its own; 2: an argument was wrong, and nothing was read.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -117,12 +120,13 @@ Rules of this script, not of the product:
   counted only if it is one for every time in between.
 - One folder: two sessions changed files of the folder both started in, a change of
   one at most an hour from a change of the other. A shell command that changes files
-  counts for the folder it ran in. A temporary file counts for nothing.
+  counts only if it ran in that folder. A temporary file counts for nothing.
 - One file: the same, of one file by its whole path, wherever each session started.
 - Overtaken: within an hour after a check passed, the first change in its folder was
   another session's, and its own session had not checked again before it.
 One limit: the same account, kind and reset time, give or take a minute.
-What a session copied from the one it was forked from counts once.`;
+What a session copied from the one it was forked from counts once, and never as a
+meeting of the two.`;
 
 // ── the rules ──────────────────────────────────────────────────────────────────
 
@@ -177,7 +181,7 @@ function agentFilesOf(detail, agents) {
   for (const { session } of agents) {
     for (const c of changesOf(session)) {
       const key = c.open || c.path === null ? null : keyOf(c.path);
-      if (key !== null && !(last.get(key) >= c.t)) last.set(key, c.t);
+      if (key !== null && c.t > (last.get(key) ?? -Infinity)) last.set(key, c.t);      // never one whose record says no time
     }
   }
   return detail.filesByAgents.map(({ abs }) => ({ abs, last: last.get(keyOf(abs)) ?? null }));
@@ -229,19 +233,35 @@ export function reduceSession(detail, ownChanges, { account, ord }) {
 }
 
 /**
- * The sessions, with what one of them copied from another taken out: a transcript can begin with the records of the
- * session it was forked from, times and all, and would meet that session in each of them. What two sessions hold of one
- * place at one and the same millisecond is told once, of the one read first.
+ * The sessions, with what one of them copied from another told once: a transcript can begin with the records of the session
+ * it was forked from, times and all, and nothing known of them says which of the two was first. What sessions hold of one
+ * place at one and the same millisecond is told of the one whose last change or check is the latest, not of the one listed
+ * first: that hangs on their ids. A change and a check that more than one holds stay in each of them and say so, for they
+ * are no meeting of those. `of`: every session that holds it · `told`: whether it is this one it is counted of.
  */
-export function withoutCopies(sessions) {
-  const first = new Map();
-  const own = (s, what) => { if (!first.has(what)) first.set(what, s.ord); return first.get(what) === s.ord; };
+export function copiesOnce(sessions) {
+  const until = new Map(sessions.map((s) => [s.ord, [...s.changes, ...s.runs].reduce((last, x) => Math.max(last, x.t), -Infinity)]));
+  const holders = new Map();
+  const keys = {
+    change: (s, c) => `change ${c.from} ${c.t} ${c.file ?? s.folder}`, run: (s, r) => `run ${r.t} ${s.folder}`,
+    stop: (s) => `stop ${s.stop.t} ${s.account}`, directive: (s, d) => `directive ${d.id ?? s.ord}`,
+  };
+  const hold = (s, what) => { const of = holders.get(what); if (of === undefined) holders.set(what, [s.ord]); else if (of.at(-1) !== s.ord) of.push(s.ord); };
+  const longest = [...sessions].sort((a, b) => (until.get(b.ord) > until.get(a.ord)) - (until.get(b.ord) < until.get(a.ord)));
+  for (const s of longest) {
+    for (const c of s.changes) hold(s, keys.change(s, c));
+    for (const r of s.runs) hold(s, keys.run(s, r));
+    if (s.stop !== null) hold(s, keys.stop(s));
+    for (const d of s.decisions) if (d.kind !== 'approval') hold(s, keys.directive(s, d));
+  }
+  const told = (s, what) => holders.get(what)[0] === s.ord;
+  const marked = (s, x, what) => (holders.get(what).length > 1 ? { ...x, of: holders.get(what), told: told(s, what) } : x);
   return sessions.map((s) => ({
     ...s,
-    changes: s.changes.filter((c) => own(s, `change ${c.from} ${c.t} ${c.file ?? s.folder}`)),
-    runs: s.runs.filter((r) => own(s, `run ${r.t} ${s.folder}`)),
-    stop: s.stop !== null && own(s, `stop ${s.stop.t} ${s.account}`) ? s.stop : null,
-    decisions: s.decisions.filter((d) => d.kind === 'approval' || own(s, `directive ${d.id ?? s.ord}`)),
+    changes: s.changes.map((c) => marked(s, c, keys.change(s, c))),
+    runs: s.runs.map((r) => marked(s, r, keys.run(s, r))),
+    stop: s.stop !== null && told(s, keys.stop(s)) ? s.stop : null,
+    decisions: s.decisions.filter((d) => d.kind === 'approval' || told(s, keys.directive(s, d))),
   }));
 }
 
@@ -250,20 +270,22 @@ export function withoutCopies(sessions) {
  * change was made. A session's changes of one place that follow each other within the window are one stretch, and stretches
  * are compared, not changes: a change of another session that falls inside a stretch is within the window of the change
  * before it or after it. `first`: the latest its first change can have been made · `last`: the earliest its last can have.
- * @param {object[]} sessions reduceSession's @param {'folder'|'file'} by
+ * What other sessions hold too (copiesOnce's `of`) is a stretch apart from what this one did alone: it meets none of them.
+ * @param {object[]} sessions reduceSession's, copiesOnce's where one can be forked from another @param {'folder'|'file'} by
  * @returns {{pairs:number, sessions:number, places:number}} each pair once, however many files or stretches it shares
  */
 export function pairsWithin(sessions, by, windowMs = HOUR_MS) {
   const stretches = new Map();                                  // place → every session's stretches there
   for (const s of sessions) {
-    const latest = new Map();                                   // place → this session's last stretch there
+    const latest = new Map();                                   // place, and who else holds it → this session's last stretch there
     for (const c of inTime(s.changes)) {
       const place = by === 'file' ? c.file : c.here ? s.folder : null;
-      if (place === null) continue;
-      const last = latest.get(place);
+      if (place === null || c.told === false) continue;
+      const kind = `${c.of ?? ''} ${place}`;
+      const last = latest.get(kind);
       if (last !== undefined && c.t - last.last <= windowMs) { last.last = Math.max(last.last, c.from); continue; }
-      const stretch = { ord: s.ord, first: c.t, last: c.from };
-      latest.set(place, stretch);
+      const stretch = { ord: s.ord, of: c.of ?? [s.ord], first: c.t, last: c.from };
+      latest.set(kind, stretch);
       if (!stretches.has(place)) stretches.set(place, []);
       stretches.get(place).push(stretch);
     }
@@ -275,8 +297,9 @@ export function pairsWithin(sessions, by, windowMs = HOUR_MS) {
     let near = [];                                              // those the next one can still be within the window of
     let shared = false;
     for (const x of list.sort((a, b) => a.first - b.first)) {
-      near = near.filter((y) => x.first - y.last <= windowMs);  // a session's own are always further apart
+      near = near.filter((y) => x.first - y.last <= windowMs);
       for (const y of near) {
+        if (y.of.includes(x.ord) || x.of.includes(y.ord)) continue;       // its own, or held by both
         if (y.first - x.last > windowMs) continue;              // x can have been made long before y
         pairs.add(x.ord < y.ord ? `${x.ord} ${y.ord}` : `${y.ord} ${x.ord}`);
         met.add(x.ord).add(y.ord);
@@ -306,24 +329,26 @@ function leastAfter(items, after, least) {
  * The passing checks after which the first change in the folder, within `windowMs`, was another session's, and no check of
  * the session's own came before it. A check that still ran at that change said nothing yet: the one before it is overtaken.
  * What counts is so whenever between its two times each change was made: the other session's was asked for after the check
- * was over, and no change of the session's own can lie between the two.
+ * was over, and no change of the session's own can lie between the two. Where more than one session holds the check
+ * (copiesOnce's `of`), it is the own check of each: what any of them did next is no other session's.
  * @returns {{passes:number, overtaken:number, sessions:number}}
  */
 export function overtakenPasses(sessions, windowMs = HOUR_MS) {
   const folders = new Map();
   for (const s of sessions) for (const c of s.changes) if (c.here) { if (!folders.has(s.folder)) folders.set(s.folder, []); folders.get(s.folder).push(c); }
   for (const [folder, list] of folders) folders.set(folder, leastAfter(list, 'from', 't'));
+  const own = new Map(sessions.map((s) => [s.ord, { change: leastAfter(s.changes.filter((c) => c.here), 't', 'from'), check: leastAfter(s.runs, 't', 't') }]));
   let passes = 0;
   let overtaken = 0;
   const met = new Set();
   for (const s of sessions) {
     const runs = inTime(s.runs);
-    const own = leastAfter(s.changes.filter((c) => c.here), 't', 'from');
     runs.forEach((run, i) => {
-      if (!run.pass) return;
+      if (!run.pass || run.told === false) return;
       passes += 1;
       const next = folders.get(s.folder)?.(run.t);              // the soonest to be over: where it is the session's own, `own` says so
-      if (next === undefined || next.t - run.t > windowMs || own(run.t)?.from <= next.t || runs[i + 1]?.t <= next.t) return;
+      if (next === undefined || next.t - run.t > windowMs || runs[i + 1]?.t <= next.t) return;
+      if ((run.of ?? [s.ord]).some((ord) => own.get(ord).change(run.t)?.from <= next.t || own.get(ord).check(run.t)?.t <= next.t)) return;
       overtaken += 1;
       met.add(s.ord);
     });
@@ -403,7 +428,7 @@ export function decisionCounts(sessions) {
  * @param {{roots:string[], home:string, days:number, now?:() => number, err?:(line:string) => void, onIndex?:(index:Index) => void}} o
  *   roots: each config folder once · onIndex: told of each index that opens sessions, before it does
  * @returns {Promise<{sessions:object[], unread:number, bad:number, recorded:number, ms:number}>} unread: files that are
- *   there and could not be read, and folders without a folder of transcripts · bad: records nothing could be made of ·
+ *   there and could not be read, project folders that could not be listed, and config folders without transcripts · bad: records nothing could be made of ·
  *   recorded: the approvals the tower's journal holds, decided, questions and plans aside
  */
 export async function countIn({ roots, home, days, now = Date.now, err = () => {}, onIndex = () => {} }) {
@@ -413,7 +438,13 @@ export async function countIn({ roots, home, days, now = Date.now, err = () => {
   const indexOf = (projects = null) => new Index({ roots, projects, recentDays: 0, state, desk, now });
   let unread = 0;
   const readable = (read) => { try { read(); } catch { unread += 1; } };
-  for (const root of roots) readable(() => fs.readdirSync(path.join(root, 'projects')));
+  for (const root of roots) {
+    const projects = path.join(root, 'projects');
+    let listed = [];
+    readable(() => { listed = fs.readdirSync(projects, { withFileTypes: true }); });
+    // The index passes over a folder it cannot list, and its sessions are then missing from the counts.
+    for (const project of listed) if (project.isDirectory()) readable(() => fs.readdirSync(path.join(projects, project.name)));
+  }
   readable(() => readOwnFile(path.join(home, 'approvals.jsonl')));
   const decided = state.readLog('approvals', Infinity).filter((a) => a?.decision && a.kind !== 'question' && a.kind !== 'plan');
 
@@ -454,7 +485,7 @@ export async function countIn({ roots, home, days, now = Date.now, err = () => {
       }
     }
   }
-  return { sessions: withoutCopies(sessions), unread: unread + desk.unread().length, bad, recorded: new Set(decided.map((a) => a.id)).size, ms: performance.now() - began };
+  return { sessions: copiesOnce(sessions), unread: unread + desk.unread().length, bad, recorded: new Set(decided.map((a) => a.id)).size, ms: performance.now() - began };
 }
 
 /** Every count, under the places TABLE reads. @param {Awaited<ReturnType<typeof countIn>>} got */

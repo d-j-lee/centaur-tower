@@ -71,6 +71,7 @@ test('nothing it read can be found in what it prints: table, --json and errors',
   assert.equal(table.log.split('\n').at(-1), '----- to here -----');
   assert.equal(numberAt(table.log, 'sessions read'), 9);
   assert.equal(numberAt(table.log, 'files not read'), 0);
+  assert.ok(table.log.includes('A shell command that changes files\n  counts only if it ran in that folder.'), table.log);
 
   const json = await ran([...argsOf(p), '--json']);
   assert.equal(json.code, 0);
@@ -150,6 +151,20 @@ test('what is there and does not read is a file not read, and so is a config fol
   assert.deepEqual(await unread(argsOf(p)), [1, 2, 9]);
 });
 
+test('a project folder that cannot be listed is told as not read, and its sessions are not counted', async (t) => {
+  const p = plantRelations(tmpDir('centaur-count-'), NOW);
+  const projects = path.join(p.roots[0], 'projects');
+  const shut = fs.readdirSync(projects).map((name) => path.join(projects, name)).find((dir) => fs.readdirSync(dir).some((name) => name.startsWith('r70000')));
+  const { readdirSync } = fs;
+  t.mock.method(fs, 'readdirSync', (dir, ...rest) => {
+    if (String(dir) === shut) throw Object.assign(new Error(`EACCES: permission denied, scandir '${dir}'`), { code: 'EACCES' });
+    return readdirSync(dir, ...rest);
+  });
+  const out = await ran(argsOf(p));
+  assert.deepEqual([out.code, numberAt(out.log, 'files not read'), numberAt(out.log, 'sessions read')], [1, 1, 8]);
+  assert.ok(!`${out.log}\n${out.err}`.includes(SECRET), out.err);
+});
+
 test('one config folder given twice, in two spellings, is one account; wrong arguments end 2 before anything is read', async (t) => {
   const p = plantRelations(tmpDir('centaur-count-'), NOW);
   const twice = await ran(['--root', p.roots[0], '--root', `${p.roots[0]}/`, '--home', p.home, '--json']);
@@ -172,11 +187,13 @@ test('one config folder given twice, in two spellings, is one account; wrong arg
   assert.equal(parseArgs(['--days', '3650']).days, 3650);
 });
 
-test('--help says who runs it, that it only reads, and whose the rules are', async () => {
+test('--help says who runs it, that it only reads and what it opens, and whose the rules are', async () => {
   const out = await ran(['--help']);
   assert.equal(out.code, 0);
   assert.match(out.log, /^Counts how far/);
   for (const said of [/^A person runs it/m, /^It only reads/m, /this script's own/, /--demo/]) assert.match(out.log, said);
+  // What the product's reader opens beside what is counted: a person is told of it before they run this on their own.
+  for (const opened of ['sessions/<pid>.json', 'task lists', 'what its hooks\nnoted', 'north stars', 'marks of what was seen', 'memos', 'prompt pool']) assert.ok(out.log.includes(opened), opened);
 });
 
 test('at no time are more than eight sessions held by one index', async () => {
@@ -355,6 +372,13 @@ test('a check and a change are counted at the time they were over, not at the ti
     assert.equal((await comesTo(edits(from(155)).end('done'), late()))[0], 1);
     assert.deepEqual(await overtaken(shell(from(0), 'npm test').end('done'), late()), [1, 0]);
   }
+  // An edit whose record has no time does not take the place of one that has.
+  const untimed = from(10).agent({ type: 'general-purpose', description: 'work', build: (sub) => {
+    const timed = edits(sub).records.length;
+    for (const r of edits(sub).records.slice(timed)) delete r.timestamp;
+    return sub.end('done');
+  } }).end('done');
+  assert.deepEqual((await comesTo(edits(from(0)).end('done'), untimed)).slice(0, 2), [1, 1]);
   // Of a file a subagent changed again and again, the last time stands: here at 10 and at 100 minutes.
   const twice = from(10).agent({ type: 'general-purpose', description: 'work', build: (sub) => { edits(sub).clock = NOW - 200 * MIN; return edits(sub).end('done'); } }).end('done');
   assert.equal((await comesTo(edits(from(155)).end('done'), twice))[0], 1);
@@ -418,6 +442,28 @@ test('a session does not meet the one it was forked from in what it copied of it
   first.clock += 2 * MIN;
   writeTree(root, [first.prompt('four').tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'c', new_string: 'd' }, { text: 'ok' }).end('done')]);
   assert.deepEqual((await counted()).slice(0, 3), [2, 1, 1]);
+});
+
+test('what two forked sessions both hold makes no pair and no overtaken check between them, whichever of them is listed first', async () => {
+  const edit = (f, minute) => { f.clock = NOW - (120 - minute) * MIN; return f.tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' }); };
+  /** [pairs in a folder, pairs on a file, checks passed, checks overtaken]: `on` says when each of the two goes on with an edit of its own, and `third` when a session of nobody's copy makes one. */
+  const forked = async ([first, second], { on = [], third = null }) => {
+    const id = (x) => `${x}0000000-0000-4000-8000-000000000001`;
+    const one = edit(fake({ id: id(first), start: NOW - 120 * MIN }).prompt('one'), 1).tool('Bash', { command: 'npm test' }, { text: '1 passing' });
+    const two = fake({ id: id(second), start: NOW - 120 * MIN });
+    two.records = one.records.map((r) => ({ ...r, sessionId: two.id }));
+    [one, two].forEach((f, i) => { if (Number.isFinite(on[i])) edit(f, on[i]).end('done'); });
+    return comesTo(one, two, ...(third === null ? [] : [edit(fake({ id: id('c'), start: NOW - 120 * MIN }).prompt('other'), third).end('done')]));
+  };
+  for (const [what, o, want] of [
+    ['neither goes on', {}, [0, 0, 1, 0]],
+    ['the first goes on', { on: [20] }, [0, 0, 1, 0]],
+    ['the second goes on', { on: [null, 20] }, [0, 0, 1, 0]],
+    ['both go on: what each did by itself is a pair, and the check was of both', { on: [20, 30] }, [1, 1, 1, 0]],
+    ['another session meets what both hold: once', { third: 10 }, [1, 1, 1, 1]],
+    ['another session meets that, and what the first did later', { on: [20], third: 10 }, [1, 1, 1, 1]],
+    ['another session meets that, and what the second did later', { on: [null, 20], third: 10 }, [1, 1, 1, 1]],
+  ]) for (const ids of ['ab', 'ba']) assert.deepEqual(await forked([...ids], o), want, `${what}, ${ids}`);
 });
 
 test('the sweeps grow with the history, not with its square', () => {
