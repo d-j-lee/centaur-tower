@@ -954,6 +954,11 @@ test('touched: a file under "~" is listed once and as it was written, wherever t
   for (const cwd of ['C:\\Repo', '/work/shop']) assert.deepEqual(await listed(edit(cwd, '~/.claude/x.md')), [['~/.claude/x.md', 1, true, true]], `scratch, from ${cwd}`);
   // A folder of the session's directory whose name begins with "~" is its own: that list keeps its path cut short.
   assert.deepEqual(await listed(edit('/work/shop', '/work/shop/~x/.claude/a.md')), [['/work/shop/~x/.claude/a.md', 1, true, false]]);
+  // One whose name is "~" alone is cut short to what a path of the home directory is: the count says which it was.
+  for (const [cwd, file] of [['/work/shop', '/work/shop/~/notes.md'], ['C:\\Repo', 'C:\\Repo\\~\\Notes.md'], ['\\\\srv\\share\\repo', '\\\\srv\\share\\repo\\~\\Notes.md']]) {
+    assert.deepEqual(await listed(edit(cwd, file)), [[file, 1, false, false]], `in a folder "~" of ${cwd}`);
+  }
+  assert.deepEqual((await listed(edit('/work/shop', '/work/shop/~/notes.md', '~/notes.md'))).sort(), [['/work/shop/~/notes.md', 1, false, false], ['~/notes.md', 1, false, true]], 'both: two files, a row each');
 });
 
 test('routes: through the tower — the registry loads them, a request without credentials gets 401, the page reads a file', async (t) => {

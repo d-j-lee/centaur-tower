@@ -428,8 +428,9 @@ export async function read(root, rel, { maxKiB, env } = {}) {
 // ── roots and the files a session wrote ─────────────────────────────────────────────────────────
 const isAbsolute = (p) => p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p) || /^[\\/]{2}/.test(p);
 /**
- * Is it a path in the writer's home directory, which the text does not place (`~/notes.md`)? "~name/notes.md" is not taken
- * for one here: the session's own list cuts a path of its directory short, so it can be the folder "~name" in it.
+ * Is it written as a path in the writer's home directory, which the text does not place (`~/notes.md`)? "~name/notes.md" is
+ * not taken for one here: the session's own list cuts a path of its directory short, so it can be the folder "~name" in
+ * it. So can "~/notes.md" be the folder "~" in it: touched() asks the count.
  */
 const underHome = (p) => /^~[\\/]/.test(p);
 
@@ -492,8 +493,9 @@ export async function placeFiles(detail, cwdAt) {
  * subagents changed (`filesByAgents`), whose counts go to the session's row where it changed the file too, and else to a
  * row marked `byAgents`. What is left of the session's own list (`files`) is what the count leaves out: its scratch files.
  * A path that list keeps relative is taken against the directory it was written from (`cwd`, from placeFiles()); one
- * whose directory is not known is not listed. A detail that carries no `filesOwn` has that list alone, each file judged
- * here.
+ * whose directory is not known is not listed. "~/notes.md" there is a path under the home directory, or one of a folder
+ * "~" in that directory cut short: it is left out when the count holds either, and else it is listed as written. A
+ * detail that carries no `filesOwn` has that list alone, each file judged here.
  * @param {number} [limit] rows at most
  * @returns {{path:string, edits:number, writes:number, scratch:boolean, outside:boolean, byAgents?:true}[]}
  */
@@ -518,8 +520,10 @@ export function touched(detail, env, limit = LIMITS.touched) {
   // The counted files under both their keys: as they were counted, and as they are listed.
   const counted = own ? new Set([...rows.keys(), ...[...own, ...theirs].map((f) => keyOf(f.abs))]) : null;
   for (const f of changedFiles(detail)) {
-    const written = isAbsolute(f.path) || underHome(f.path) ? f.path : typeof f.cwd === 'string' && f.cwd ? absoluteOf(f.path, f.cwd) : null;
-    if (!written || counted?.has(keyOf(written)) || counted?.has(fileKeyOf(f.path, f.cwd))) continue;
+    const home = underHome(f.path);
+    const placed = isAbsolute(f.path) ? f.path : typeof f.cwd === 'string' && f.cwd ? absoluteOf(f.path, f.cwd) : null;
+    const written = home ? f.path : placed;
+    if (!written || counted?.has(keyOf(written)) || counted?.has(fileKeyOf(f.path, f.cwd)) || (home && counted?.has(keyOf(placed)))) continue;
     add(written, f, own ? { scratch: true } : {});
   }
   const out = [...rows.values()];

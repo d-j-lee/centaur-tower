@@ -108,6 +108,21 @@ test('a file under "~" is asked for as it was written, from whatever directory: 
   assert.deepEqual((await on.fileEdits(w.id, '~/NOTES.md', win)).calls.map((c) => c.content ?? c.edits[0].new), ['one\n', 'two']);
 });
 
+test('a file in a folder whose name begins with "~" is found by its whole path, and not taken for the one under the home directory that is written the same', async () => {
+  const edit = (f, file_path, new_string) => f.tool('Edit', { file_path, old_string: 'a', new_string });
+  const asked = async (index, f, p, env) => { const got = await index.fileEdits(f.id, p, env); return got.why ?? [got.calls.map((c) => c.edits[0].new), got.total, got.earlier]; };
+  const f = fake({ cwd: '/work/a' }).prompt('메모');
+  for (const [file, text] of [['/work/a/~/a.md', 'folder'], ['~/a.md', 'home'], ['/work/a/~x/b.md', 'folder x'], ['~x/b.md', 'home of x']]) edit(f, file, text);
+  f.agent({ type: 'general-purpose', description: '메모', build: (a) => edit(a, '/work/a/~/a.md', 'agent') }).end('끝');
+  const index = await indexOf([f], f.clock);
+  assert.deepEqual(await asked(index, f, '/work/a/~/a.md', ENV()), [['folder', 'agent'], 2, 0]);
+  assert.deepEqual(await asked(index, f, '~/a.md', ENV()), [['home'], 1, 0]);
+  assert.deepEqual(await asked(index, f, '/work/a/~x/b.md', ENV()), [['folder x'], 1, 0]);
+  const w = edit(edit(fake({ cwd: 'C:\\Repo' }).prompt('메모'), 'C:\\Repo\\~\\Notes.md', 'folder'), '~/Notes.md', 'home').end('끝');
+  const win = ENV({ win: true, home: 'C:\\Users\\me', claude: 'C:\\Users\\me\\.claude', state: 'C:\\Users\\me\\.centaur', tmp: 'C:\\Temp' });
+  assert.deepEqual(await asked(await indexOf([w], w.clock), w, 'C:\\Repo\\~\\notes.md', win), [['folder'], 1, 0]);
+});
+
 test('a file written through a link to its folder is the file the link leads to', async (t) => {
   const base = tmpDir('centaur-edits-');
   fs.mkdirSync(path.join(base, 'real'));

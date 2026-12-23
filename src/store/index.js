@@ -162,16 +162,17 @@ const foldedKey = (abs, win) => (win || WINDOWS_FORM.test(abs) ? abs.toLowerCase
  * resolved, as canonicalPath() spells it (foldedKey). A drive written the Git Bash, Cygwin or WSL way (MOUNTED_DRIVE) is
  * the drive under a drive cwd, or on Windows. Null for no path, or one canonicalPath() refuses.
  * A path that begins with "~" is in a home directory the text does not place: never joined, it is spelled and told apart
- * as the count of files does it (wholePath, fileKeyOf).
+ * as the count of files does it (wholePath, fileKeyOf). With `cut` it is one of a folder of that name in `cwd`, as the
+ * session model cuts such a path short (relPath).
  * `far`: it was spelled as a network or device path (isNetworkPath(), before canonicalPath() made "//h/s" "/h/s" or
  * "\\?\UNC\h\s" "\\h\s"), or begins with "~": such a path is matched as text only, never handed to the disk.
  * @returns {{abs:string, key:string, far:boolean}|null}
  */
-function fileKey(p, cwd, win) {
+function fileKey(p, cwd, win, cut = false) {
   let s = asText(p);
   if (!s) return null;
   const here = asText(cwd);
-  if (s[0] === '~') return { abs: wholePath(s, here), key: fileKeyOf(s, here), far: true };
+  if (s[0] === '~' && !cut) return { abs: wholePath(s, here), key: fileKeyOf(s, here), far: true };
   if (win || /^[A-Za-z]:/.test(here)) s = s.replace(MOUNTED_DRIVE, '$1:');
   const abs = ABSOLUTE.test(s) ? s : here ? `${here.replace(/[\\/]+$/, '')}/${s}` : null;
   if (!abs) return null;
@@ -2523,8 +2524,12 @@ export class Index extends EventEmitter {
       for (const ev of src.s.events) {
         if (ev.k !== 'U' || !EDIT_TOOLS.has(ev.name)) continue;
         const cwd = cwdAt(src.s, ev.l) ?? src.s.cwd;
-        const cand = fileKey(ev.detail, cwd, win);
-        if (cand && await isIt(cand)) found.push({ src, ev, cwd, cand });
+        // The model cuts a path in the session's directory short: "~/a.md" is in its folder "~", or under the home directory
+        // as it was written. The call is a candidate for both, and the input as written, read below, says which it is.
+        for (const cut of asText(ev.detail)[0] === '~' ? [false, true] : [false]) {
+          const cand = fileKey(ev.detail, cwd, win, cut);
+          if (cand && await isIt(cand)) { found.push({ src, ev, cwd, cand }); break; }
+        }
       }
     }
     const placeOf = ({ src, ev }) => ({ t: ev.t, main: src.agentId === null ? 0 : 1, l: ev.l });
@@ -2566,7 +2571,8 @@ export class Index extends EventEmitter {
       for (; j < shells.length && inOrder(shells[j], keys[i]) < 0; j += 1) if (i > 0 && inOrder(keys[i - 1], shells[j]) < 0) n += 1;
       calls[i].shellsBefore = n;
     }
-    return { path: under?.abs ?? c.abs, calls, total: found.length, earlier: found.length - kept.length };
+    const earlier = found.length - kept.length;
+    return { path: under?.abs ?? c.abs, calls, total: earlier + calls.length, earlier };
   }
 
   /**
