@@ -21,7 +21,7 @@ export const LIMITS = {
   imageBytes: 2 * 1024 * 1024,    // images up to this are sent as data: URLs
   tailBytes: 64 * 1024,           // a job's output: its last 64 KiB
   listEntries: 2000,              // a directory listing stops here
-  touched: 500,                   // files a session wrote, listed
+  touched: 500,                   // files a session and its subagents wrote, listed
 };
 
 // Built from code points: none of these characters stands in the source as itself.
@@ -313,7 +313,7 @@ export function inClaudeDir(abs, { home, claude, win = true } = {}) {
  * Whether a session's directory may be browsed. The directory comes from a transcript, which is untrusted: a session
  * that says its cwd is "/" or "~" does not open the machine.
  * - 'broad': a file-system root, the home directory or a directory above it, a temp root, a system folder (/etc, /usr,
- *   C:\Users …). Not browsed: only the files the session itself wrote open.
+ *   C:\Users …). Not browsed: only the files the session and its subagents wrote open.
  * - 'refused': inside a folder that holds credentials (a key folder, a CLI's token folder, a browser profile, a
  *   keychain) or Git's, inside ~/.claude, Claude Code's directory or Centaur's state directory, inside /proc, /sys or
  *   /dev, or not an absolute path, or a spelling the Win32 layer would read another way. Nothing opens.

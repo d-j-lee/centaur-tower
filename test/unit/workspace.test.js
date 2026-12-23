@@ -988,3 +988,26 @@ test('the roots route says how many files there are where the list is cut', asyn
   const { body } = await call('workspace.roots', ctxFor(detail), { id: SID });
   assert.deepEqual([body.touched.length, body.touchedTotal], [500, 620]);
 });
+
+test('a file only a subagent wrote opens where the session stands in a broad folder, and what the page says of that folder, of a file not listed and of a snapshot names the subagents too', async () => {
+  const theirs = path.join(ws.root, 'docs', 'a.md');
+  const env = { home: ws.root, tmp: '/nonexistent-tmp', state: path.join(ws.root, '.centaur'), claude: path.join(ws.root, '.claude') };
+  const detail = { cwd: ws.root, resume: { cwd: ws.root }, files: [], filesOwn: [], filesByAgents: [{ path: 'docs/a.md', abs: theirs, edits: 1, writes: 0, added: 1, removed: 1, last: 5, agents: 1 }] };
+  assert.deepEqual(rootsOf(detail, env).map((r) => r.kind), ['broad']);
+  assert.equal((await readTouched(detail, theirs, { env })).kind, 'markdown');
+  assert.equal((await readTouched(detail, path.join(ws.root, 'README.md'), { env })).why, 'not_touched');
+  const { t, setLang, getLang } = await import('../../web/js/i18n.js');
+  const was = getLang();
+  const [ko, en] = ['ko', 'en'].map((lang) => { setLang(lang); return ['ws.root.broad', 'ws.why.not_touched', 'wsv.snapshot'].map((k) => t(k)); });
+  setLang(was);
+  assert.deepEqual(ko, [
+    '너무 넓은 폴더 — 이 세션과 서브에이전트가 쓴 파일만 엽니다',
+    '이 세션과 서브에이전트가 만진 파일의 목록에 없습니다',
+    '스냅샷에는 작업 공간 보기가 없습니다 — 세션이 읽고 바꾼 파일과 서브에이전트가 바꾼 파일의 목록만 있습니다.',
+  ]);
+  assert.deepEqual(en, [
+    'Too broad a folder — only files this session and its subagents wrote open',
+    'Not on the list of files this session and its subagents touched',
+    'A snapshot has no workspace viewer — only the list of files the session read and changed and those its subagents changed.',
+  ]);
+});

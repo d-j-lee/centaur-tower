@@ -85,7 +85,7 @@ export function routes() {
       },
     },
     {
-      // One file: ?root=&path=, or ?touched=<absolute path> for a file the session wrote outside its directories.
+      // One file: ?root=&path=, or ?touched=<absolute path> for a file the session or a subagent of it wrote, wherever it is.
       name: 'workspace.file', method: 'GET', path: '/api/sessions/:id/workspace/file', ...READ,
       run: async (ctx, req) => {
         const { detail, settings, env } = await sessionOf(ctx, req);
