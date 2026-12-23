@@ -468,3 +468,15 @@ test('a change made by an Edit or a Write says how many lines it added and remov
   // One the human moved on from before its result came stays open.
   assert.deepEqual(told(load(fake().prompt('go').pending('Write', { file_path: '/work/shop-api/d.js', content: 'x' }).prompt('never mind'))), [['/work/shop-api/d.js', 1, 0, true, true]]);
 });
+
+test('an error whose text does not start with its exit code says so, and so does a failed notice with no number', () => {
+  const f = fake();
+  f.prompt('go')
+    .tool('Bash', { command: 'a' }, { error: 'Exit code 2\nboom' })
+    .tool('Bash', { command: 'b' }, { error: 'Command timed out after 2m 0s' })
+    .tool('Bash', { command: 'c' }, { error: 'the log says Exit code 7' })
+    .tool('Bash', { command: 'd' }, { text: 'ok' })
+    .background('e', { taskId: 'bsh1' }).notify('bsh1', { status: 'failed', summary: 'Background command "e" failed' })
+    .background('f', { taskId: 'bsh2' }).shellDone('bsh2', { exit: 3 });
+  assert.deepEqual(load(f).commands.map((c) => [c.ok, c.exit, c.exitUnsaid]), [[false, 2, undefined], [false, 1, true], [false, 7, true], [true, 0, undefined], [false, 1, true], [false, 3, undefined]]);
+});

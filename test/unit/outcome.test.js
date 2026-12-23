@@ -1,0 +1,229 @@
+// How the call a person decided on ended (src/core/outcome.js callOutcome): said only where the transcript says it.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fake, load, growth, T0 } from '../helpers.js';
+import { hookClosure, staticImports } from '../../scripts/hook-closure.js';
+import { permissionCard } from '../../src/core/answer.js';
+import { runOutcome } from '../../src/core/evidence.js';
+import { CALL_OUTCOMES, UNSEEN_WHY, callOutcome } from '../../src/core/outcome.js';
+import { redactDeep } from '../../src/core/redact.js';
+import { createSession, ingestLine } from '../../src/core/session.js';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+const PUSH = 'git push --force origin main';
+const LIVE = { alive: true, liveSince: T0 - 60_000 };
+/** A finished gate request for the last call `f` made; `over` changes it. */
+const asked = (f, over = {}) => ({ id: 'apr_1', sessionId: f.id, tool: 'Bash', command: PUSH, segment: PUSH, rule: 'force-push', toolUseId: f.openedLast, agentId: null, requestedAt: T0 + 1000, decidedAt: T0 + 1500, decision: 'allow', ...over });
+/** One call of PUSH, answered as `res` says; `over` changes the request. */
+const one = (res, over, live = LIVE) => { const f = fake(); f.prompt('push it').tool('Bash', { command: PUSH }, { ms: 5000, ...res }); return callOutcome(asked(f, over), load(f), live); };
+
+test('runOutcome: one word for how a run ended, the first that holds', () => {
+  const c = { ok: true, denied: false, background: false, interrupted: false, masked: false };
+  assert.deepEqual([
+    runOutcome({ ...c, ok: null }), runOutcome({ ...c, ok: false, denied: true, masked: true }), runOutcome({ ...c, background: true, masked: true }), runOutcome({ ...c, interrupted: true, masked: true }),
+    runOutcome({ ...c, ok: false, interrupted: true }), runOutcome({ ...c, ok: false, masked: true }), runOutcome(c), runOutcome({ ...c, ok: false }),
+  ], ['open', 'denied', 'background', 'cut', 'fail', 'masked', 'pass', 'fail']);
+});
+
+test('callOutcome: the closed words, in the order the first that holds is said', () => {
+  assert.deepEqual(CALL_OUTCOMES, ['notRun', 'open', 'unseen', 'cut', 'failed', 'ended']);
+  assert.deepEqual(UNSEEN_WHY, ['agent', 'no_call', 'no_id', 'mismatch', 'ambiguous', 'no_end']);
+});
+
+test('callOutcome: each way a call joined by its id can end, observed', () => {
+  assert.deepEqual(one({ text: 'ok' }), { what: 'ended', basis: 'observed', line: 1 });
+  assert.deepEqual(one({ error: 'Exit code 128\nfatal: rejected' }), { what: 'failed', basis: 'observed', line: 1, exit: 128 });
+  assert.deepEqual(one({ error: 'Command timed out after 2m 0s' }), { what: 'failed', basis: 'observed', line: 1 }, 'no number the record does not say');
+  assert.deepEqual(one({ error: 'the hook said Exit code 7' }), { what: 'failed', basis: 'observed', line: 1 }, 'a number inside the text is not the exit code');
+  assert.deepEqual(one({ text: 'half', interrupted: true }), { what: 'cut', basis: 'observed', line: 1 });
+  assert.deepEqual(one({ error: 'half', interrupted: true }), { what: 'cut', basis: 'observed', line: 1 }, 'cut off, whatever else the result is marked');
+  assert.deepEqual(one({ error: 'The user doesn\'t want to proceed with this tool use.', denial: 'user-rejected' }), { what: 'notRun', basis: 'observed', line: 1 });
+  assert.deepEqual(one({ pending: true }), { what: 'open', basis: 'observed', line: 1 });
+});
+
+test('callOutcome: a push the remote rejected, piped to tail, is said to have ended, never to have worked', () => {
+  const command = `${PUSH} 2>&1 | tail -5`;
+  const f = fake();
+  f.prompt('push it').tool('Bash', { command }, { ms: 5000, text: ' ! [rejected] main -> main (stale info)' });
+  assert.deepEqual(callOutcome(asked(f, { command }), load(f), LIVE), { what: 'ended', basis: 'observed', line: 1 });
+});
+
+test('callOutcome: a call with no result is open only while a live process waits for it', () => {
+  const gone = { what: 'unseen', basis: null, line: 1, why: 'no_end' };
+  assert.deepEqual(one({ pending: true }, {}, { alive: false, liveSince: null }), gone, 'the process is gone');
+  assert.deepEqual(one({ pending: true }, {}, { alive: null, liveSince: null }), gone, 'nobody can tell that it lives');
+  assert.deepEqual(one({ pending: true }, {}, { alive: true, liveSince: T0 + 60_000 }), gone, 'closed and opened again: another process');
+  const f = fake();
+  f.prompt('push it').tool('Bash', { command: PUSH }, { pending: true }).prompt('never mind');
+  assert.deepEqual(callOutcome(asked(f), load(f), LIVE), gone, 'the human went on: nobody waits for it');
+  const r = fake();
+  r.prompt('push it').tool('Bash', { command: PUSH }, { pending: true }).restart([]);
+  assert.deepEqual(callOutcome(asked(r), load(r), LIVE), gone, 'before the last restart');
+});
+
+test('callOutcome: a subagent\'s call is read in the subagent\'s record, and is open only while that subagent works', () => {
+  const sub = fake({ agentId: 'a1' });
+  sub.prompt('push it').tool('Bash', { command: PUSH }, { pending: true });
+  const r = asked(sub, { agentId: 'a1' });
+  assert.deepEqual(callOutcome(r, load(sub), { ...LIVE, agentOpen: true }), { what: 'open', basis: 'observed', line: 1 });
+  assert.deepEqual(callOutcome(r, load(sub), { ...LIVE, agentOpen: false }), { what: 'unseen', basis: null, line: 1, why: 'no_end' });
+  assert.deepEqual(callOutcome(r, null, LIVE), { what: 'unseen', basis: null, why: 'agent' });
+});
+
+test('callOutcome: a background command is open until its notice, whose number decides; one stopped or lost was cut off', () => {
+  const back = (then, live = LIVE) => { const f = fake(); f.prompt('push it').background(PUSH, { taskId: 'bsh1' }); const r = asked(f); then?.(f); return callOutcome(r, load(f), live); };
+  assert.deepEqual(back(), { what: 'open', basis: 'observed', line: 1 });
+  assert.deepEqual(back((f) => f.shellDone('bsh1', { exit: 3 })), { what: 'failed', basis: 'observed', line: 1, exit: 3 });
+  assert.deepEqual(back((f) => f.shellDone('bsh1', { exit: 0 })), { what: 'ended', basis: 'observed', line: 1 });
+  assert.deepEqual(back((f) => f.notify('bsh1', { status: 'completed', summary: 'Background command "push" completed (exit code 1)' })), { what: 'failed', basis: 'observed', line: 1, exit: 1 });
+  assert.deepEqual(back((f) => f.notify('bsh1', { status: 'failed', summary: 'Background command "push" failed' })), { what: 'failed', basis: 'observed', line: 1 });
+  assert.deepEqual(back((f) => f.shellDone('bsh1', { limit: true })), { what: 'cut', basis: 'observed', line: 1 }, 'its time limit');
+  assert.deepEqual(back((f) => f.stopTask('bsh1')), { what: 'cut', basis: 'observed', line: 1 }, 'the session stopped it');
+  assert.deepEqual(back((f) => f.restart([{ desc: 'push', taskId: 'bsh1' }])), { what: 'cut', basis: 'observed', line: 1 }, 'a restart named it lost');
+  assert.deepEqual(back(null, { alive: false, liveSince: null }), { what: 'unseen', basis: null, line: 1, why: 'no_end' });
+});
+
+test('callOutcome: a subagent\'s background command is open only while that subagent works: its notice goes to the main session', () => {
+  const sub = fake({ agentId: 'a1' });
+  sub.prompt('push it').background(PUSH, { taskId: 'bsh1' });
+  const r = asked(sub, { agentId: 'a1' });
+  assert.deepEqual(callOutcome(r, load(sub), { ...LIVE, agentOpen: true }), { what: 'open', basis: 'observed', line: 1 });
+  assert.deepEqual(callOutcome(r, load(sub), { ...LIVE, agentOpen: false }), { what: 'unseen', basis: null, line: 1, why: 'no_end' });
+});
+
+test('callOutcome: an id that names another call, or one that ended before the request, joins nothing', () => {
+  const other = { what: 'unseen', basis: null, why: 'mismatch' };
+  assert.deepEqual(one({ text: 'ok' }, { command: 'git push --force origin dev' }), other);
+  assert.deepEqual(one({ text: 'ok' }, { tool: 'PowerShell' }), other);
+  assert.deepEqual(one({ text: 'ok' }, { requestedAt: T0 + 60_000, decidedAt: T0 + 61_000 }), other, 'its result is older than the request: the hook\'s door has no key');
+  assert.deepEqual(one({ text: 'ok' }, { toolUseId: 'toolu_none' }), { what: 'unseen', basis: null, why: 'no_call' });
+});
+
+test('callOutcome: a command longer than the session model keeps is compared by what it keeps', () => {
+  const command = `echo ${'x'.repeat(700)}`;
+  const f = fake();
+  f.prompt('say it').tool('Bash', { command }, { ms: 5000 });
+  assert.equal(callOutcome(asked(f, { command }), load(f), LIVE).what, 'ended');
+  assert.deepEqual(callOutcome(asked(f, { command, toolUseId: null }), load(f), LIVE), { what: 'unseen', basis: null, why: 'no_id' }, 'without an id, a cut text joins nothing');
+  assert.deepEqual(callOutcome(asked(f, { command: load(f).commands[0].cmd, toolUseId: null }), load(f), LIVE), { what: 'unseen', basis: null, why: 'no_call' }, 'what is kept of it is not the whole of it');
+});
+
+test('callOutcome: a tool that is no shell, joined by its id', () => {
+  const mcp = (res, over) => { const f = fake(); f.prompt('merge it').tool('mcp__github__merge_pull_request', { pullNumber: 7 }, { ms: 5000, ...res }); return callOutcome(asked(f, { tool: 'mcp__github__merge_pull_request', command: '{"pullNumber":7}', ...over }), load(f), LIVE); };
+  assert.deepEqual(mcp({ text: 'merged' }), { what: 'ended', basis: 'observed', line: 1 });
+  assert.deepEqual(mcp({ error: 'Exit code 9 from the server' }), { what: 'failed', basis: 'observed', line: 1 }, 'no exit code: it is no shell');
+  assert.deepEqual(mcp({ error: 'refused', denial: 'user-rejected' }), { what: 'notRun', basis: 'observed', line: 1 });
+  assert.deepEqual(mcp({ text: 'merged' }, { toolUseId: null }), { what: 'unseen', basis: null, why: 'no_id' });
+});
+
+test('callOutcome without an id: the one shell call that fits is inferred; two or none are not chosen between', () => {
+  const two = (second, over) => {
+    const f = fake();
+    f.prompt('push it').tool('Bash', { command: PUSH }, { ms: 5000 });
+    second?.(f);
+    return callOutcome(asked(f, { toolUseId: null, ...over }), load(f), LIVE);
+  };
+  assert.deepEqual(two(), { what: 'ended', basis: 'inferred', line: 1 });
+  assert.deepEqual(two((f) => f.tool('Bash', { command: PUSH }, { ms: 5000 })), { what: 'ended', basis: 'inferred', line: 1 }, 'one that came after the request is another call');
+  assert.deepEqual(two(null, { requestedAt: T0 + 5000, decidedAt: T0 + 9000 }), { what: 'unseen', basis: null, why: 'no_call' }, 'it had ended before the decision');
+  // A call that ran a quarter of an hour: still running when the request came, so only the bound of ten minutes leaves it out.
+  const long = (at) => { const g = fake(); g.prompt('push it').tool('Bash', { command: PUSH }, { ms: 900_000 }); return callOutcome(asked(g, { toolUseId: null, requestedAt: at, decidedAt: at + 1000 }), load(g), LIVE); };
+  assert.deepEqual(long(T0 + 600_900), { what: 'ended', basis: 'inferred', line: 1 });
+  assert.deepEqual(long(T0 + 600_901), { what: 'unseen', basis: null, why: 'no_call' }, 'issued more than ten minutes before');
+  assert.deepEqual(two(null, { command: 'git push' }), { what: 'unseen', basis: null, why: 'no_call' });
+  const f = fake();
+  f.prompt('push it twice');
+  f.tool('Bash', { command: PUSH }, { pending: true, ms: 10 });
+  f.tool('Bash', { command: PUSH }, { pending: true, ms: 10 });
+  assert.deepEqual(callOutcome(asked(f, { toolUseId: null }), load(f), LIVE), { what: 'unseen', basis: null, why: 'ambiguous' });
+});
+
+test('callOutcome: a PowerShell call is a shell call, joined by its id or found by its text', () => {
+  const f = fake().prompt('push it').tool('PowerShell', { command: PUSH }, { ms: 5000 });
+  for (const [toolUseId, basis] of [[f.openedLast, 'observed'], [null, 'inferred']]) assert.deepEqual(callOutcome(asked(f, { tool: 'PowerShell', toolUseId }), load(f), LIVE), { what: 'ended', basis, line: 1 });
+  assert.deepEqual(callOutcome(asked(f, { toolUseId: null }), load(f), LIVE), { what: 'unseen', basis: null, why: 'no_call' }, 'the same text in the other shell is another call');
+});
+
+test('callOutcome: which requests have one', () => {
+  const ok = { text: 'ok' };
+  for (const over of [{ kind: 'question' }, { kind: 'plan' }, { decision: null }, { decision: 'deny', toolUseId: null }, { kind: 'permission', decision: 'deny' }, { kind: 'permission', decision: 'allow', applied: false }]) assert.equal(one(ok, { toolUseId: null, ...over }), null, JSON.stringify(over));
+  for (const over of [{ decision: 'withdrawn', note: 'gone' }, { decision: 'withdrawn', note: 'passed' }, { decision: 'expired' }]) assert.deepEqual(one(ok, over), { what: 'ended', basis: 'observed', line: 1 }, JSON.stringify(over));
+  // Withdrawn because the terminal answered first: the tower hears of it after the call ended.
+  assert.deepEqual(one(ok, { toolUseId: null, decision: 'withdrawn', note: 'elsewhere', decidedAt: T0 + 60_000 }), { what: 'ended', basis: 'inferred', line: 1 });
+});
+
+test('callOutcome: a permission check is inferred by the command its card holds, and by none once the card was cut', () => {
+  const card = `run_in_background: false\n\n${PUSH}\n\ndescription: "push"\ntimeout: 60000`;
+  const check = (over) => one({ text: 'ok' }, { kind: 'permission', applied: true, toolUseId: null, command: card, text: card, length: card.length, ...over });
+  assert.deepEqual(check(), { what: 'ended', basis: 'inferred', line: 1 });
+  assert.deepEqual(check({ command: PUSH, text: PUSH, length: PUSH.length }), { what: 'ended', basis: 'inferred', line: 1 });
+  assert.deepEqual(check({ command: `cd /x\n${PUSH}`, text: `cd /x\n${PUSH}`, length: 100 }), { what: 'unseen', basis: null, why: 'no_id' }, 'the journal kept a head of it');
+  const longer = `cd /x\n${PUSH}`;
+  assert.deepEqual(check({ command: longer, text: longer, length: longer.length }), { what: 'unseen', basis: null, why: 'no_call' }, 'a line of another command is not this command');
+});
+
+test('callOutcome: a permission check joins by the card the hook draws of the call, and by none when its command is longer than the model keeps', () => {
+  const fields = { description: 'push', timeout: 60_000, run_in_background: false, 'odd key': { a: 1 } };
+  const by = (command, more = fields, over = {}) => {
+    const input = { command, ...more };
+    const f = fake();
+    f.prompt('go').tool('Bash', input, { ms: 5000 });
+    const { text, length } = permissionCard('Bash', input, { cwd: '/work/shop-api', home: '/home/u' });
+    assert.equal(text === command, more !== fields, 'the fields stand on the card beside the command');
+    return callOutcome(asked(f, { kind: 'permission', applied: true, toolUseId: null, command: text, text, length, ...over }), load(f), LIVE);
+  };
+  const joined = { what: 'ended', basis: 'inferred', line: 1 };
+  for (const command of [PUSH, `cd /x\n\n${PUSH}\n`, `kind: 1\n\n${PUSH}\n\nname: 2`]) for (const more of [fields, {}]) assert.deepEqual(by(command, more), joined, command);
+  assert.deepEqual(by(PUSH, fields, { decision: 'withdrawn', note: 'elsewhere', applied: false }), joined, 'answered at the terminal');
+  assert.deepEqual(by(`echo ${'x'.repeat(700)}`), { what: 'unseen', basis: null, why: 'no_id' }, 'not that the record holds no such call');
+});
+
+test('callOutcome without an id: a command sent to the background before the decision is not the one decided on', () => {
+  const f = fake();
+  f.prompt('push it').background(PUSH, { taskId: 'bsh1' });
+  assert.deepEqual(callOutcome(asked(f, { toolUseId: null, decidedAt: T0 + 9000 }), load(f), LIVE), { what: 'unseen', basis: null, why: 'no_call' });
+  assert.deepEqual(callOutcome(asked(f, { toolUseId: null }), load(f), LIVE), { what: 'open', basis: 'inferred', line: 1 });
+});
+
+test('callOutcome: a request is compared as the model shows what it keeps (an export masks both)', () => {
+  const command = `curl -H "Authorization: Bearer ghp_${'a1B2'.repeat(9)}" https://api.example.com -d x`;
+  const f = fake();
+  f.prompt('call it').tool('Bash', { command }, { ms: 5000 });
+  const s = createSession({ id: f.id, file: 'mem.jsonl', project: 'mem', mask: (v) => redactDeep(v) });
+  f.records.forEach((r, i) => ingestLine(s, JSON.stringify(r), i));
+  assert.notEqual(s.commands[0].cmd, command, 'the model keeps it masked');
+  for (const [toolUseId, basis] of [[f.openedLast, 'observed'], [null, 'inferred']]) {
+    assert.deepEqual(callOutcome(asked(f, { command, toolUseId }), s, { ...LIVE, show: (v) => redactDeep(v) }), { what: 'ended', basis, line: 1 });
+  }
+});
+
+test('callOutcome: a denied request says nothing, unless the call joined by its id is seen to have run', () => {
+  const deny = { decision: 'deny' };
+  assert.equal(one({ error: 'PreToolUse:Bash hook error: denied' }, deny), null);
+  assert.equal(one({ error: 'Exit code 1', denial: 'permission-rule' }, deny), null, 'the record says it never ran');
+  assert.equal(one({ pending: true }, deny), null);
+  assert.equal(one({ text: 'ok' }, { ...deny, toolUseId: 'toolu_none' }), null, 'no call to have run');
+  assert.equal(one({ error: 'no such tool available' }, deny), null, 'an error is written without a run too');
+  assert.deepEqual(one({ text: 'ok' }, deny), { what: 'ended', basis: 'observed', line: 1 });
+  assert.deepEqual(one({ text: 'half', interrupted: true }, deny), { what: 'ended', basis: 'observed', line: 1 }, 'it was running when it was cut');
+  assert.deepEqual(one({ error: 'Exit code 1\nrejected' }, { ...deny, stopped: true }), { what: 'failed', basis: 'observed', line: 1, exit: 1 });
+  const f = fake();
+  f.prompt('push it').background(PUSH, { taskId: 'bsh1' });
+  assert.deepEqual(callOutcome(asked(f, deny), load(f), LIVE), { what: 'ended', basis: 'observed', line: 1 }, 'launched is run');
+});
+
+test('callOutcome: the look for a call grows with the session as a line does', () => {
+  const session = (n) => { const f = fake(); f.prompt('go'); for (let i = 0; i < n; i += 1) f.tool('Bash', { command: 'ls' }, { ms: 1 }); return { length: n, model: load(f), ask: asked(f, { requestedAt: T0 + 900, decidedAt: T0 + 900 }) }; };
+  for (const toolUseId of ['toolu_none', null]) {
+    const g = growth(session(8000), session(2000), (s) => { for (let i = 0; i < 20; i += 1) callOutcome({ ...s.ask, tool: toolUseId ? 'mcp__x__y' : 'Bash', toolUseId }, s.model, LIVE); });
+    assert.ok(g.ok, g.detail);
+  }
+});
+
+test('neither the hook nor the status line loads outcome.js', () => {
+  assert.ok(!hookClosure(ROOT).some((f) => f.path === 'src/core/outcome.js'));
+  assert.ok(!staticImports(ROOT, 'src/cli/statusline.js').includes('src/core/outcome.js'));
+});

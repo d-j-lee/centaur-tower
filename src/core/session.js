@@ -16,7 +16,7 @@ const EVENT_KEEP = 300;           // a Monitor event, as it is shown
 const EVENTS_HELD = 256;          // Monitor event texts queued and not yet seen delivered (see countEvent)
 const RESTART_LOST_KEPT = 1024;   // task ids the restarts named as lost, remembered to tell a restart told again (see onRestart)
 const DIRECTIVES_KEPT = 16;       // directives one hook output is read for
-const COMMAND_KEEP = 600;
+export const COMMAND_KEEP = 600;  // of a command's text: its `cmd`. A longer one is cut there, and says so (`cut`)
 const SUBJECT_KEEP = 300;
 const WORD_KEEP = 64;
 const PATH_KEEP = 1024;
@@ -381,7 +381,7 @@ function endJob(job, status, exit, t, by) {
   if (!c) return;
   c.ms = typeof t === 'number' && typeof c.ts === 'number' ? Math.max(0, t - c.ts) : null;
   if (status === 'completed') { c.exit = exit ?? 0; c.ok = c.exit === 0; if (exit === null && SOFT_END.has(c)) c.masked = true; }
-  else if (status === 'failed') { c.exit = exit ?? 1; c.ok = false; }
+  else if (status === 'failed') { c.exit = exit ?? 1; c.ok = false; if (exit === null) c.exitUnsaid = true; }
 }
 
 /**
@@ -474,6 +474,9 @@ function onToolUse(s, rec, block) {
   if (block.name === 'Monitor') s.watching.set(block.id, clip(asText(view.description), SUBJECT_KEEP) || label);
 }
 
+/** A shell error whose text says its exit code: it starts with it. */
+const EXIT_SAID = /^Exit code \d+/;
+
 function onToolResult(s, rec, result) {
   const ev = s.pending.get(result.id);
   if (!ev) return;
@@ -496,6 +499,8 @@ function onToolResult(s, rec, result) {
   if (c) {
     c.ok = !result.error; c.denied = result.denied === true; c.ms = ev.ms; c.interrupted = st.interrupted;
     c.exit = result.error ? Number(/Exit code (\d+)/.exec(result.text)?.[1] ?? 1) : 0;
+    // Any other number above is filled in, or is one the text quotes. The key is there only on such a command.
+    if (result.error && !EXIT_SAID.test(result.text)) c.exitUnsaid = true;
     const late = LATE.get(c);
     if (late && rec.ts !== null && (late.t === null || rec.ts > late.t)) late.t = rec.ts;
     // A check that failed is what the human decides on next: its head, its tail and the lines that name failures.

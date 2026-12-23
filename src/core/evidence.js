@@ -7,7 +7,24 @@ import { MOUNTED, asText, isWithin, resolveDots } from './text.js';
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 /** A line number as the command reader gives one (analyzeCommand's `line`): a whole number from 0, else null. */
 const lineNo = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
-const outcomeOf = (c) => (c.masked ? 'masked' : c.ok ? 'pass' : 'fail');
+
+/**
+ * How a run ended, as a check's result is read: the first that holds. `open`: no result yet, or none but the launch's ·
+ * `denied`: it never ran · `background`: it was sent to the background, whatever its notice says · `cut`: the result says
+ * it was cut off and marks no error · `masked`: its line hides how the check went · `pass` · `fail`. Of a run that counts()
+ * it is one of the last three. How a call a person decided on ended is callOutcome's to say (outcome.js), not this.
+ * @param {{ok?:boolean|null, denied?:boolean, background?:boolean, interrupted?:boolean, masked?:boolean}} c a command of the session model
+ * @returns {'open'|'denied'|'background'|'cut'|'masked'|'pass'|'fail'}
+ */
+export function runOutcome(c) {
+  if (c.ok === null) return 'open';
+  if (c.denied) return 'denied';
+  if (c.background) return 'background';
+  if (c.ok && c.interrupted) return 'cut';
+  if (c.masked) return 'masked';
+  return c.ok ? 'pass' : 'fail';
+}
+
 /**
  * A check that finished in the foreground. One still running, or left in the background, has proven nothing yet; one
  * denied before it ran (`denied`: the human rejected it, a PreToolUse hook or auto mode refused it — GROUND-TRUTH §2)
@@ -214,9 +231,9 @@ export function restingRun(ev) {
  *   restsOn: the run the state rests on (restingRun) · unclearRun: the same run where the state is unclear, else null.
  */
 export function evidenceFor(session, extra = null) {
-  const own = session.commands.filter(counts).map((c) => ({ line: c.line, ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: lineNo(c.checkLine), category: c.category, ms: c.ms, exit: c.exit, outcome: outcomeOf(c), agentId: null, elsewhere: c.elsewhere === true }));
+  const own = session.commands.filter(counts).map((c) => ({ line: c.line, ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: lineNo(c.checkLine), category: c.category, ms: c.ms, exit: c.exit, outcome: runOutcome(c), agentId: null, elsewhere: c.elsewhere === true }));
   const delegated = (Array.isArray(extra?.runs) ? extra.runs : []).filter(counts)
-    .map((r) => ({ line: null, ts: finite(r.ts) ? r.ts : null, cmd: asText(r.cmd), check: asText(r.check) || null, checkLine: lineNo(r.checkLine), category: r.category, ms: finite(r.ms) ? r.ms : null, exit: finite(r.exit) ? r.exit : null, outcome: outcomeOf(r), agentId: asText(r.agentId) || null, elsewhere: r.elsewhere === true }));
+    .map((r) => ({ line: null, ts: finite(r.ts) ? r.ts : null, cmd: asText(r.cmd), check: asText(r.check) || null, checkLine: lineNo(r.checkLine), category: r.category, ms: finite(r.ms) ? r.ms : null, exit: finite(r.exit) ? r.exit : null, outcome: runOutcome(r), agentId: asText(r.agentId) || null, elsewhere: r.elsewhere === true }));
   const runs = timeline(own, delegated);
   const deciding = runs.filter(decides);
 

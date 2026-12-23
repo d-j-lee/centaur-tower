@@ -5,7 +5,7 @@ import { EDIT_TOOLS, askKind, prToolOutcome } from './tools.js';
 import { prRef, repoOf } from './refs.js';
 import { asText, clip, firstLine } from './text.js';
 import { agentCounts, jobsOf } from './jobs.js';
-import { counts, evidenceFor, fileKeyOf } from './evidence.js';
+import { counts, evidenceFor, fileKeyOf, runOutcome } from './evidence.js';
 import { cwdAt } from './session.js';
 import { wakeKeyOf } from './story.js';
 
@@ -25,8 +25,6 @@ const COMMAND_HEAD = 200;
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const list = (v) => (Array.isArray(v) ? v : []);
-/** A check's outcome as evidence words it: a masked exit proves nothing either way, so it stays masked. */
-const outcomeOf = (c) => (c.masked ? 'masked' : c.ok ? 'pass' : 'fail');
 /** A report cut at a line break before `max`, so the head is whole lines of markdown. */
 function reportHead(text, max = REPORT_HEAD) {
   const s = asText(text);
@@ -74,7 +72,7 @@ export function turnIndex(story, { commands = [], seenAt = null } = {}) {
     for (; k < runs.length && (runs[k].line ?? 0) < end; k += 1) {
       const c = runs[k];
       const at = checks.findIndex((x) => x.cat === c.category && !!x.elsewhere === (c.elsewhere === true));
-      const check = c.elsewhere === true ? { cat: c.category, outcome: outcomeOf(c), elsewhere: true } : { cat: c.category, outcome: outcomeOf(c) };
+      const check = c.elsewhere === true ? { cat: c.category, outcome: runOutcome(c), elsewhere: true } : { cat: c.category, outcome: runOutcome(c) };
       if (at >= 0) checks[at] = check; else checks.push(check);      // the latest run of a kind in this turn says how it stands
     }
 
