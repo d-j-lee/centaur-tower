@@ -44,10 +44,10 @@ test('two details with nothing new share one story, one evidence and one file li
   assert.equal(d2.evidenceDetail, d1.evidenceDetail, 'the same evidence');
   assert.equal(d2.files, d1.files, 'the same sorted files');
   for (let i = 0; i < 5; i += 1) index.overview();
-  assert.deepEqual(index.builds, { story: 1, work: 1, evidence: 1, files: 1, since: 1 });
+  assert.deepEqual(index.builds, { story: 1, work: 1, parts: 1, evidence: 1, files: 1, since: 1 });
   t += 10 * MIN;
   await index.detail(f.id);
-  assert.deepEqual(index.builds, { story: 1, work: 1, evidence: 1, files: 1, since: 1 }, 'the clock moving builds nothing');
+  assert.deepEqual(index.builds, { story: 1, work: 1, parts: 1, evidence: 1, files: 1, since: 1 }, 'the clock moving builds nothing');
 });
 
 test('a new line in the transcript builds the story again; a subagent\'s new line builds its work and the evidence, not the story', async () => {
@@ -59,13 +59,13 @@ test('a new line in the transcript builds the story again; a subagent\'s new lin
   await index.scan();
   const d2 = await index.detail(f.id);
   assert.notEqual(d2.story, d1.story);
-  assert.deepEqual(index.builds, { story: 2, work: 2, evidence: 2, files: 2, since: 2 });
+  assert.deepEqual(index.builds, { story: 2, work: 2, parts: 1, evidence: 2, files: 2, since: 2 });
   fs.appendFileSync(agentFileOf(root, f, f.agents[0]), progress(f, f.clock + 2000));
   await index.scan();
   const d3 = await index.detail(f.id);
   assert.equal(d3.story, d2.story, 'the main transcript did not move');
   assert.notEqual(d3.evidenceDetail, d2.evidenceDetail);
-  assert.deepEqual(index.builds, { story: 2, work: 3, evidence: 3, files: 2, since: 3 });
+  assert.deepEqual(index.builds, { story: 2, work: 3, parts: 2, evidence: 3, files: 2, since: 3 });
 });
 
 test('the status and the attention follow the clock while nothing is built again', async () => {
@@ -76,7 +76,7 @@ test('the status and the attention follow the clock while nothing is built again
   t = f.clock + 20 * MIN;
   const after = index.overview().sessions[0];
   assert.deepEqual([before.status.state, after.status.state, after.status.reason], ['working', 'needs_you', 'maybe_blocked']);
-  assert.deepEqual(index.builds, { story: 0, work: 0, evidence: 1, files: 0, since: 1 }, 'the row reads no story and no file list; one evidence and one since for both looks');
+  assert.deepEqual(index.builds, { story: 0, work: 0, parts: 0, evidence: 1, files: 0, since: 1 }, 'the row reads no story and no file list; one evidence and one since for both looks');
 });
 
 test('a transcript read again from its start is a new session: nothing of the old one is handed out, whatever its revision', async () => {
@@ -142,4 +142,51 @@ test('the row\'s since is worked out once per revision, baseline and run ending:
   index.markSeen(f.id);
   index.overview();
   assert.equal(index.builds.since, 2, 'the human looked: a new baseline, worked out again');
+});
+
+test('only the subagent that moved is read again; a line of the session reads none, the session in another directory reads all', async () => {
+  const f = fake().prompt('go');
+  const edit = (a, i) => a.tool('Edit', { file_path: `/work/shop-api/f${i}.js`, old_string: 'a', new_string: 'b' }).end('ok');
+  for (let i = 0; i < 5; i += 1) f.agent({ type: 'general-purpose', description: `a${i}`, build: (a) => edit(a, i) });
+  const { index, root } = await indexOf([f], () => f.clock + MIN);
+  const look = async () => { await index.scan(); const { counts } = index.overview().sessions[0]; return [index.builds.parts, counts.files]; };
+  assert.deepEqual(await look(), [5, 5]);
+  assert.deepEqual(await look(), [5, 5], 'nothing moved');
+  fs.appendFileSync(fileOf(root, f), progress(f, f.clock + 1000));
+  assert.deepEqual(await look(), [5, 5], 'the session wrote a line: its subagents\' work stands');
+  const more = fake({ id: f.id, agentId: f.agents[2].agentId, start: f.clock }).tool('Edit', { file_path: '/work/shop-api/more.js', old_string: 'a', new_string: 'b' });
+  fs.appendFileSync(agentFileOf(root, f, f.agents[2]), more.records.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  assert.deepEqual(await look(), [6, 6], 'one subagent moved: it alone');
+  // Which files are the session's hangs on where it stands: from a worktree, that checkout is its own too.
+  fs.appendFileSync(fileOf(root, f), `${JSON.stringify({ type: 'progress', timestamp: new Date(f.clock + 2000).toISOString(), sessionId: f.id, cwd: '/work/shop-api/.claude/worktrees/w' })}\n`);
+  assert.deepEqual(await look(), [11, 6], 'the session moved: every one');
+});
+
+test('a subagent whose meta comes in late is read again: the worktree it names is where it worked', async () => {
+  const f = fake().prompt('go');
+  f.workflow({ agents: [{ label: 'x', worktree: true, build: (a) => { a.cwd = '/work/shop-api'; a.tool('Edit', { file_path: '/work/shop-web/c.js', old_string: 'a', new_string: 'b' }); } }] });
+  const [{ runId, agents: [a] }] = f.workflows;
+  const { meta } = a;
+  a.meta = null;
+  const { index, root } = await indexOf([f], () => f.clock + MIN);
+  const look = () => [index.overview().sessions[0].counts.files, index.builds.parts];
+  assert.deepEqual(look(), [1, 1], 'no meta yet: it stood here, and the file is a neighbour\'s');
+  fs.writeFileSync(path.join(root, 'projects', encodeCwd(f.cwd), f.id, 'subagents', 'workflows', runId, `agent-${a.agentId}.meta.json`), JSON.stringify(meta));
+  fs.appendFileSync(fileOf(root, f), progress(f, f.clock + 1000));
+  await index.scan();
+  assert.deepEqual(look(), [0, 2]);
+});
+
+test('a move of a session costs its subagents\' work once, however many have finished', async () => {
+  const session = async (n) => {
+    const f = fake().prompt('go');
+    for (let i = 0; i < n; i += 1) f.agent({ type: 'general-purpose', description: `a${i}`, build: (a) => a.tool('Edit', { file_path: `/work/shop-api/f${i}.js`, old_string: 'a', new_string: 'b' }).end('ok') });
+    const { index, root } = await indexOf([f], () => f.clock + MIN);
+    index.overview();
+    fs.appendFileSync(fileOf(root, f), progress(f, f.clock + 1000));
+    await index.scan();
+    index.overview();
+    return [index.builds.work, index.builds.parts];
+  };
+  assert.deepEqual([await session(3), await session(60)], [[2, 3], [2, 60]]);
 });

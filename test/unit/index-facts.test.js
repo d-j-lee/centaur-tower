@@ -969,3 +969,83 @@ test('a woken turn is not the human\'s prompt on the row and the detail either (
   assert.ok(typed > human);
   assert.deepEqual([rowOf(e.index, f.id).lastPromptTs, e.index.facts(f.id).lastPromptTs, (await e.index.detail(f.id)).lastPromptTs], [typed, typed, typed]);
 });
+
+const SHOP = '/work/shop-api';
+const change = (file) => ({ file_path: /^(?:\/|[A-Z]:)/.test(file) ? file : `${SHOP}/${file}`, old_string: 'a', new_string: 'b\nc' });
+const SED = { command: "sed -i 's/a/b/' src/x.js" };
+
+test('the files a session\'s subagents changed are its changed files, wherever they stood; scratch, another checkout\'s and a failed edit\'s are not', async () => {
+  const other = `${SHOP}/.claude/worktrees/other`;
+  const f = fake().prompt('go').tool('Edit', change('a.js')).tool('Write', { file_path: `${SHOP}/.claude/skills/x/SKILL.md`, content: 'x' });
+  f.agent({ type: 'general-purpose', description: 'here', build: (a) => a.tool('Edit', change('a.js')).tool('Edit', change('b.js')).tool('Edit', change('b.js')).tool('Edit', change('gone.js'), { error: 'no' })
+    .tool('Write', { file_path: '/tmp/notes.md', content: 'x' }).tool('Write', { file_path: `${SHOP}/.claude/settings.json`, content: '{}' }).tool('Edit', change(`${other}/src/e.js`)).end('ok') });
+  f.workflow({ agents: [
+    { label: 'beside', cwd: '/work/shop-web', build: (a) => a.tool('Edit', change('/work/shop-web/c.js')) },
+    { label: 'own checkout', worktree: true, build: (a) => a.tool('Edit', change(`${a.cwd}/a2.js`)).tool('Edit', change('/work/shop-web/c2.js')).tool('Edit', change('d.js')) },
+  ] });
+  const { index } = await indexOf([f]);
+  const { counts } = rowOf(index, f.id);
+  // a.js (twice, once each), b.js (twice), the neighbour's c.js, and d.js, written here by its full path from a checkout of its own.
+  assert.deepEqual([counts.files, counts.filesAtLeast, counts.added, counts.removed], [4, false, 12, 6]);
+  assert.equal(rowOf(index, f.id).since.filesChanged, 4);
+  // The session's own edit into another checkout counts, as it did.
+  f.tool('Edit', change(`${other}/src/f.js`));
+  assert.equal(rowOf((await indexOf([f])).index, f.id).counts.files, 5);
+});
+
+test('what a subagent touched is chosen by where the file is and whether it worked here, and names it by key and whole path with its size and state', async () => {
+  const f = fake().prompt('go');
+  const three = (a) => a.tool('Edit', change('/work/shop-web/c.js')).tool('Bash', SED, { text: '' }).tool('Edit', change('a.js'));
+  f.workflow({ agents: [
+    { label: 'in another checkout', cwd: `${SHOP}/.claude/worktrees/other`, build: three },
+    { label: 'given a worktree, stood here', worktree: true, build: (a) => { a.cwd = SHOP; three(a); } },
+    // To a subagent that stands in the skill's folder SKILL.md is a project's file; from the session's directory it is scratch.
+    { label: 'in a skill', cwd: `${SHOP}/.claude/skills/x`, build: (a) => a.tool('Write', { file_path: 'SKILL.md', content: 'x' }) },
+    { label: 'beside', cwd: '/work/shop-web', done: false, build: (a) => a.tool('Bash', SED, { text: '' }).tool('Write', { file_path: 'd.js', content: 'x\ny' }).pending('Edit', change('/work/shop-web/e.js')) },
+  ] });
+  const { index } = await indexOf([f]);
+  const { touched } = index.delegatedWork(index.entries.get(f.id));
+  const by = f.workflows[0].agents.map((a) => a.agentId);
+  const edit = (path, agentId, o = {}) => ({ key: path, path, added: 2, removed: 1, agentId, write: false, open: false, ...o });
+  assert.deepEqual(touched.map(({ t: _t, ...x }) => x), [
+    edit(`${SHOP}/a.js`, by[0]), edit(`${SHOP}/a.js`, by[1]),
+    edit('/work/shop-web/d.js', by[3], { removed: 0, write: true }), edit('/work/shop-web/e.js', by[3], { open: true }),
+    { key: null, path: null, added: 0, removed: 0, agentId: by[3], write: false, open: false },
+  ]);
+  assert.ok(touched.every((x) => Number.isFinite(x.t)));
+});
+
+test('counts.files is "at least" when a subagent working here changed files by a shell command, not when it was denied or stood in a checkout of its own', async () => {
+  const floor = async (build, o = {}) => {
+    const f = fake().prompt('go').tool('Edit', change('a.js'));
+    f.workflow({ agents: [{ label: 'x', build, ...o }] });
+    const { counts, since } = rowOf((await indexOf([f])).index, f.id);
+    return [counts.files, counts.filesAtLeast, since.filesAtLeast];
+  };
+  assert.deepEqual(await floor((a) => a.tool('Bash', SED, { text: '' })), [1, true, true]);
+  assert.deepEqual(await floor((a) => a.tool('Bash', SED, { error: "PreToolUse:Bash hook error: no" })), [1, false, false]);
+  assert.deepEqual(await floor((a) => a.tool('Bash', SED, { text: '' }), { worktree: true }), [1, false, false]);
+  assert.deepEqual(await floor((a) => a.pending('Edit', change('b.js')), { done: false }), [2, false, false], 'an edit whose result is not in counts');
+});
+
+test('a row of a session with no subagent, scratch file, shell change or denied call counts its files as it did; the rest of its counts are what they were', async () => {
+  const f = fake().prompt('go').tool('Edit', change('a.js')).tool('Write', { file_path: `${SHOP}/b.js`, content: 'x' }).tool('Read', { file_path: `${SHOP}/c.js` }, { text: 'x' }).end('ok');
+  assert.deepEqual(rowOf((await indexOf([f])).index, f.id).counts, { prompts: 1, tools: 3, errors: 0, edits: 2, files: 2, compactions: 0, filesAtLeast: false, added: 3, removed: 1 });
+});
+
+test('what the evidence counts of the subagents is as it was: by where they stood, another checkout\'s file by its full path included', async () => {
+  const f = fake().prompt('go').tool('Edit', change('a.js')).tool('Bash', { command: 'npm test' }, { text: 'ok' });
+  f.agent({ type: 'general-purpose', description: 'here', build: (a) => a.tool('Edit', change(`${SHOP}/.claude/worktrees/other/e.js`)).tool('Bash', SED, { text: '' }).end('ok') });
+  const row = rowOf((await indexOf([f])).index, f.id);
+  assert.deepEqual([row.evidence, row.editsAfter, row.counts.files, row.counts.filesAtLeast], ['stale', 2, 1, true]);
+});
+
+test('on Windows a file its session and its subagents spell each their own way is one file, in a worktree the session stands in too', async () => {
+  for (const cwd of ['C:\\Repo', 'C:\\Repo\\.claude\\worktrees\\w']) {
+    const posix = cwd.replace(/\\/g, '/').replace('C:', '/c');
+    const f = fake({ cwd }).prompt('go').tool('Edit', { file_path: `${cwd}\\src\\A.ts`, old_string: 'a', new_string: 'b' });
+    f.agent({ type: 'general-purpose', description: 'x', build: (a) => a.tool('Edit', { file_path: `${posix}/src/a.ts`, old_string: 'a', new_string: 'b' }).tool('Write', { file_path: `${cwd.toLowerCase()}\\src\\B.ts`, content: 'x' }).end('ok') });
+    const { counts } = rowOf((await indexOf([f])).index, f.id);
+    assert.deepEqual([counts.files, counts.added, counts.removed], [2, 3, 2], cwd);
+  }
+});

@@ -12,16 +12,16 @@ import { RunFiles } from './jobs.js';
 import { readIntake } from './intake.js';
 import { envOf, outputBytes, outputOf } from './workspace.js';
 import { intakeApplies } from '../core/intake.js';
-import { createSession, cwdAt, ingestLine, sessionTitle, tally } from '../core/session.js';
+import { changesProject, createSession, cwdAt, ingestLine, sessionTitle, tally } from '../core/session.js';
 import { buildStory } from '../core/story.js';
 import { TIMING, asRead, backgroundOpen, inferStatus, promptAnswered, tailOpenOf } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
-import { coversTree, evidenceFor, inTree, otherCheckout } from '../core/evidence.js';
+import { coversTree, evidenceFor, fileKeyOf, inTree, otherCheckout, wholePath } from '../core/evidence.js';
 import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
 import { northStarOf } from '../core/northstar.js';
 import { cardNorthStar } from '../core/cardnorth.js';
 import { contextInfo } from '../core/metrics.js';
-import { fleetSince, sinceBaseline, sinceOf, stopOutcome } from '../core/flow.js';
+import { changedFilesOf, fleetSince, sinceBaseline, sinceOf, stopOutcome } from '../core/flow.js';
 import { accountBand } from '../core/fleet.js';
 import { MASK, keptId, redact, sealed } from '../core/redact.js';
 import { MOUNTED_DRIVE, NAME_KEEP, asText, baseName, clip, headline, isScratchPath, resolveDots } from '../core/text.js';
@@ -607,7 +607,7 @@ export class Index extends EventEmitter {
     // What the clock does not change, built once per revision of what it is read from (D68): by session model
     // (a transcript read again from its start is a new model, whatever its revision), and how often each was built. A
     // detail's story and file list are kept for the last sessions looked at (Recent); what every row reads (the work,
-    // the evidence, the since) is kept on its entry, one of each.
+    // the evidence, the files changed, the since) is kept on its entry, one of each, and each subagent's part of the work.
     this.stories = new Recent(STORIES_KEPT);
     this.fileLists = new Recent(STORIES_KEPT);
     this.models = new WeakMap();         // session model → its number here, for a key that tells two models apart
@@ -616,7 +616,7 @@ export class Index extends EventEmitter {
     // Whether the first scan is done: an Answered line read before then was written before this tower ran, and is not this
     // tower's to judge (noteAnswers, D92).
     this.scanned = false;
-    this.builds = { story: 0, work: 0, evidence: 0, files: 0, since: 0 };
+    this.builds = { story: 0, work: 0, parts: 0, evidence: 0, files: 0, since: 0 };
   }
 
   /**
@@ -656,9 +656,10 @@ export class Index extends EventEmitter {
   revisionOf(s) { return `${this.reading}.${this.revOf(s)}`; }
 
   /**
-   * The session's subagents' work (delegatedWork) and its evidence (evidenceFor), built again only once the session or
-   * one of its subagents has moved, or a subagent's meta (the worktree it was given) came in.
-   * @returns {{work:object|null, evidence:object}}
+   * The session's subagents' work (delegatedWork), its evidence (evidenceFor) and the files it and they changed
+   * (changedFilesOf), built again only once the session or one of its subagents has moved, or a subagent's meta (the
+   * worktree it was given) came in.
+   * @returns {{work:object|null, evidence:object, changed:{n:number, added:number, removed:number, atLeast:boolean}}}
    */
   workOf(e) {
     let key = this.revOf(e.session);
@@ -668,7 +669,7 @@ export class Index extends EventEmitter {
     if (e.agents.size) this.builds.work += 1;
     const evidence = evidenceFor(e.session, work);
     this.builds.evidence += 1;
-    e.memo = { key, work, evidence };
+    e.memo = { key, work, evidence, changed: changedFilesOf(e.session, null, work) };
     return e.memo;
   }
 
@@ -1747,38 +1748,87 @@ export class Index extends EventEmitter {
    * separate files, so the session's own record does not show it — and a check proves nothing about
    * a file a subagent rewrote afterwards. A subagent that works on another checkout says nothing
    * about this one: its passing test has not checked the edits made here.
+   *
+   * Each subagent's part (agentWork) is kept on the entry, and read again only once what it is read from has moved: that
+   * subagent, the worktree its meta names, or the directories the session calls its own. A line the session writes from
+   * where it stood reads none of them again, however many there are.
+   * @returns {null|{changes:(number|null)[], runs:object[], sent:object[], touched:object[]}} null for a session with no
+   *   subagent; the parts one after another, so `touched` is not in order of time
    */
   delegatedWork(e) {
-    if (!e.agents.size) return null;
+    if (!e.agents.size) { e.parts = null; return null; }
+    const work = { changes: [], runs: [], sent: [], touched: [] };
+    const parts = new Map();             // a new one each pass: a subagent that is gone leaves with the old one
+    const placed = new Map();
+    for (const a of e.agents.values()) {
+      const key = [this.revOf(a.session), a.meta?.worktree ?? '', e.session.cwd ?? '', e.session.cwdNow ?? ''].join('\0');
+      let part = e.parts?.get(a.agentId);
+      if (part?.key !== key) { part = { key, ...this.agentWork(e.session, a, placed) }; this.builds.parts += 1; }
+      parts.set(a.agentId, part);
+      for (const list of Object.keys(work)) for (const x of part[list]) work[list].push(x);
+    }
+    e.parts = parts;
+    return work;
+  }
+
+  /**
+   * One subagent's part of delegatedWork().
+   * `changes` and `runs` are the evidence's: chosen by where the subagent stood. `touched` is what a count of files is
+   * made of (changedFilesOf): chosen by where the file is. A file in the session's own tree is the session's wherever
+   * the subagent stood; one outside it only where the subagent worked here — given no worktree of its own, and standing
+   * in no other checkout and in no scratch directory outside the tree — and the file is no other checkout's. A scratch
+   * file is none. A shell command that changes files, and was not denied, names none of them: it comes without a key,
+   * from a subagent that worked here.
+   * @param {object} session the session's model @param {{agentId:string, session:object, meta:object|null}} a
+   * @param {Map<string|null, {other:boolean, covers:boolean|null}>} placed what each directory is to the session, shared
+   *   by the subagents read in one pass
+   * @returns {{changes:(number|null)[], runs:object[], sent:object[], touched:{t:number|null, key:string|null,
+   *   path:string|null, added:number, removed:number, agentId:string, write:boolean, open:boolean}[]}} `path`: the file's
+   *   whole path (wholePath) · `open`: an edit with no result yet, or whose result never came
+   */
+  agentWork(session, a, placed) {
     const changes = [];
     const runs = [];
     // What a subagent's commands sent off the machine leaves it from wherever it stood: the session's ledger and its since
     // count it as the session's own (decisionsOf, sinceOf). Only what they read of a command: when, how it went, what it sent.
     const sent = [];
-    const placed = new Map();
+    const touched = [];
+    const { agentId } = a;
+    for (const c of a.session.commands) {
+      if (Array.isArray(c.outbound) && c.outbound.length) sent.push({ ts: c.ts, ok: c.ok, denied: c.denied, outbound: c.outbound, agentId });
+    }
+    // Record by record, by where the subagent was when it wrote it.
+    const at = (line) => {
+      const cwd = cwdAt(a.session, line);
+      // Standing in another checkout, or in a scratch directory outside the session's tree, it is not working on this tree.
+      if (!placed.has(cwd)) placed.set(cwd, { other: otherCheckout(session, cwd) || (isScratchPath(cwd) && inTree(session, cwd) !== true), covers: coversTree(session, cwd) });
+      return placed.get(cwd);
+    };
     // A file it changed in the session's own tree is the session's change wherever the subagent stood: an Edit or Write names its full path.
-    const inThisTree = (c) => typeof c.p === 'string' && inTree(e.session, c.p) === true;
-    for (const a of e.agents.values()) {
-      for (const c of a.session.commands) {
-        if (Array.isArray(c.outbound) && c.outbound.length) sent.push({ ts: c.ts, ok: c.ok, denied: c.denied, outbound: c.outbound, agentId: a.agentId });
-      }
-      // Given a worktree of its own (its meta says so), its work is on that checkout — except a file it wrote here by its full path.
-      if (a.meta?.worktree) { for (const c of a.session.changes) if (inThisTree(c)) changes.push(c.t); continue; }
-      // Otherwise record by record, by where the subagent was when it wrote it.
-      const at = (line) => {
-        const cwd = cwdAt(a.session, line);
-        // Standing in another checkout, or in a scratch directory outside the session's tree, it is not working on this tree.
-        if (!placed.has(cwd)) placed.set(cwd, { other: otherCheckout(e.session, cwd) || (isScratchPath(cwd) && inTree(e.session, cwd) !== true), covers: coversTree(e.session, cwd) });
-        return placed.get(cwd);
-      };
+    const inThisTree = (c) => typeof c.p === 'string' && inTree(session, c.p) === true;
+    // Given a worktree of its own (its meta says so), its work is on that checkout — except a file it wrote here by its full path.
+    const away = !!a.meta?.worktree;
+    if (away) { for (const c of a.session.changes) if (inThisTree(c)) changes.push(c.t); }
+    else {
       // A change counts wherever else the subagent stood, like the session's own edit to any file that is not scratch. A check must have run in the tree or above it to say anything about it. Where
       // the place cannot be told the change still counts and the check does not: neither then claims anything.
       for (const c of a.session.changes) if (!at(c.l).other || inThisTree(c)) changes.push(c.t);
       for (const c of a.session.commands) {
-        if (at(c.line).covers === true) runs.push({ ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: c.checkLine ?? null, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId: a.agentId, elsewhere: c.elsewhere === true, denied: c.denied === true, interrupted: c.interrupted === true });
+        if (at(c.line).covers === true) runs.push({ ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: c.checkLine ?? null, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId, elsewhere: c.elsewhere === true, denied: c.denied === true, interrupted: c.interrupted === true });
       }
     }
-    return { changes, runs, sent };
+    const worksHere = (line) => !away && !at(line).other;
+    for (const c of a.session.changes) {
+      const cwd = cwdAt(a.session, c.l);
+      const file = wholePath(c.p, cwd);  // null: a shell command's change, which names no file
+      if (file === null || !changesProject(session, file)) continue;
+      if (inTree(session, file) !== true && (!worksHere(c.l) || otherCheckout(session, file))) continue;
+      touched.push({ t: c.t, key: fileKeyOf(c.p, cwd), path: file, added: c.added, removed: c.removed, agentId, write: c.write, open: c.open });
+    }
+    for (const c of a.session.commands) {
+      if (c.mutating === true && c.denied !== true && worksHere(c.line)) touched.push({ t: c.ts, key: null, path: null, added: 0, removed: 0, agentId, write: false, open: false });
+    }
+    return { changes, runs, sent, touched };
   }
 
   summary(e, jobs = this.jobsFor(e), agentRows = this.agentRows(e)) {
@@ -1786,7 +1836,7 @@ export class Index extends EventEmitter {
     const ctx = this.statusCtx(e, agentRows, jobs);
     const status = inferStatus(s, ctx);
     const memo = this.workOf(e);
-    const { evidence } = memo;
+    const { evidence, changed } = memo;
     const attention = attentionFor(s, status, { ...ctx, evidence });
     const tasks = e.tasks ?? s.tasks;
     const activeTask = tasks.find((t) => t.status === 'in_progress');
@@ -1808,7 +1858,9 @@ export class Index extends EventEmitter {
       },
       context: this.contextOf(s, ctx.context),
       tokens: { input: s.usage.input, output: s.usage.output, cacheRead: s.usage.cacheRead, cacheCreate: s.usage.cacheCreate },
-      counts: { prompts: s.counts.prompts, tools: s.counts.tools, errors: s.counts.toolErrors, edits: s.counts.edits, files: [...s.files.values()].filter((f) => f.edits + f.writes > 0).length, compactions: s.counts.compactions },
+      // files: the project files it and its subagents changed; filesAtLeast: a shell command that changes files ran too, and
+      // names none of them; added, removed: the lines the edits of those files added and removed (changedFilesOf).
+      counts: { prompts: s.counts.prompts, tools: s.counts.tools, errors: s.counts.toolErrors, edits: s.counts.edits, files: changed.n, filesAtLeast: changed.atLeast, added: changed.added, removed: changed.removed, compactions: s.counts.compactions },
       taskProgress: { done: tasks.filter((t) => t.status === 'completed').length, total: tasks.length, active: activeTask?.subject ?? null },
       // failed: the subagents that failed since the human last spoke — an older failure is history, not news.
       agents: agentCounts(agentRows, { since: this.humanPromptTs(e) }),
