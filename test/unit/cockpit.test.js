@@ -566,6 +566,25 @@ test('the cockpit says each account\'s band by name, and says it again for a new
   } finally { await cockpit.stop(); }
 });
 
+test('with one account the cockpit says its band again for a new stop — a later reset, another limit — and not for another session that met the same one', { timeout: 30_000 }, async () => {
+  const root = path.join(tmpDir('centaur-one-'), '.claude');
+  const lifts = Date.now() + 3 * 3600_000;
+  let start = Date.now() - 20 * 60_000;          // each met its limit after the one before: an account's stop is the one seen last
+  const stoppedAt = (cwd, resetsAt, type = 'five_hour') => fake({ start: (start += 60_000), cwd }).prompt('빌드해줘').rateLimited(type, resetsAt);
+  fs.mkdirSync(root, { recursive: true });
+  writeTree(root, [stoppedAt('/work/blog', lifts)]);
+  const { cockpit, out } = await over([], { root: [root], cols: 160 });
+  try {
+    const bands = (text) => shown(text).filter((r) => r.startsWith('사용 한도로 멈춤 · ')).map((r) => r.replace(/ · [\d/: ]+에 풀림/, ''));
+    assert.equal(cockpit.tower.index.overview().accounts, undefined, 'one account');
+    assert.deepEqual(bands(out.text), ['사용 한도로 멈춤 · 5시간 한도 · 한도 사용률 모름']);
+    const after = async (s) => { const from = out.text.length; writeTree(root, [s]); await cockpit.tower.index.scan(); await cockpit.refresh(); await cockpit.settle(); return bands(out.text.slice(from)); };
+    assert.deepEqual(await after(stoppedAt('/work/docs', lifts + 60_000)), [], 'the same limit and minute: one stop');
+    assert.deepEqual(await after(stoppedAt('/work/infra', lifts + 61_000)), ['사용 한도로 멈춤 · 5시간 한도 · 한도 사용률 모름'], 'a later reset is another stop');
+    assert.deepEqual(await after(stoppedAt('/work/ops', lifts + 61_000, 'seven_day')), ['사용 한도로 멈춤 · 7일 한도 · 한도 사용률 모름'], 'another limit is another stop');
+  } finally { await cockpit.stop(); }
+});
+
 test('the head\'s count since the human last looked is the fleet\'s, as the overview sums it for every surface — a session the cockpit does not follow counts too (D46)', { timeout: 30_000 }, async () => {
   const { sinceWords } = await import('../../web/js/words.js');
   const { paint: painted } = await import('../../src/cli/term.js');

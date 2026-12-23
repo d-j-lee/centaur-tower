@@ -10,7 +10,12 @@ const WHOLE = { port: 65535, days: Number.MAX_SAFE_INTEGER };
 // Options whose value is one of a few words, with those words.
 const CHECKS = ['proof', 'all'];
 
-/** What each command accepts: switches, options that take a value, which of those may be given more than once, which are whole numbers, and which take one of a few words. */
+/**
+ * What each command accepts: switches, options that take a value, which of those may be given more than once, which are
+ * whole numbers, and which are refused here unless they are one of a few words (`choices`). Two that take a few words are
+ * not among those: brief's --kind, checked in brief.js, whose refusal is a sentence in the person's language, and --lang,
+ * which refuses nothing (any word but en is Korean).
+ */
 export const OPTIONS = {
   tower: { booleans: ['open', 'auth', 'demo'], values: ['port', 'host', 'allow-host', 'root', 'home', 'days'], repeatable: ['root', 'allow-host'], whole: WHOLE },
   demo: { booleans: ['open', 'auth'], values: ['port', 'host', 'allow-host', 'days'], repeatable: ['allow-host'], whole: WHOLE },

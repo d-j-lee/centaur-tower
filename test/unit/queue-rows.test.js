@@ -36,6 +36,8 @@ test('queueRows: another account, another limit, a minute apart, an unknown time
   for (const unknown of [{ until: null }, { type: null }]) assert.equal(queueRows([stopped('a', unknown), stopped('b', unknown)]).length, 2, `two of ${JSON.stringify(unknown)}`);
   // A chain of near times is not one stop: each group is held to its first.
   assert.deepEqual(brief(queueRows([stopped('x', { since: 3 }), stopped('y', { until: LIFTS + 50_000, since: 2 }), stopped('z', { until: LIFTS + 100_000, since: 1 })])), [['x', 'y'], 'z']);
+  // Whichever of two the board lists first, the other is held to the one that lifts first.
+  assert.deepEqual(brief(queueRows([stopped('later', { until: LIFTS + 10 * 60_000, since: 12 }), stopped('earlier', { since: 5 })])), ['later', 'earlier'], 'ten minutes apart');
   // One account: its rows name none, and fold as well.
   assert.deepEqual(brief(queueRows([stopped('a', { account: undefined }), stopped('b', { account: undefined })])), [['a', 'b']]);
 });

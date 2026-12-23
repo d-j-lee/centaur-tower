@@ -13,7 +13,7 @@ const NAMED = 3;
 
 const mostUrgent = (x, y) => y.level - x.level || x.since - y.since;
 
-/** Whether a row is a stop by a usage limit whose kind and time to lift are known: one that knows either not is not folded. */
+/** Whether a row is a stop by a usage limit whose kind and time to lift are both known. A stop whose kind or time to lift is not known is not folded. */
 const foldable = ({ s, a }) => a.code === 'rate_limited' && Number.isFinite(a.until) && typeof s.rateLimit?.type === 'string' && s.rateLimit.type !== '';
 
 /** The folded row of `group`: rows of one account and one limit, by when they lift. Its key is made of the data, so a queue drawn again keeps it open. */

@@ -278,6 +278,38 @@ test('two accounts: the head names the stopped one, is as high as with one accou
   assert.deepEqual(wrong, []);
 });
 
+test('a second account that appears in an open page: the first answer about some sessions to tell the accounts apart is followed by one whole read of the board, and the news after it by none', async (ctx) => {
+  // Two config folders, and a session in the first alone: one account, until the second folder has one too.
+  const base = tmpDir('centaur-two-');
+  const [mine, work] = ['.claude', '.claude-work'].map((folder) => path.join(base, folder));
+  for (const root of [mine, work]) fs.mkdirSync(root);
+  const session = (id, cwd) => new FakeSession({ id, cwd, start: Date.now() - 10 * 60_000 }).prompt('작업').say('시작합니다.').end('끝났습니다.');
+  const blog = session('aaaaaaaa-0000-4000-8000-000000000001', '/work/blog');
+  const shop = session('bbbbbbbb-0000-4000-8000-000000000002', '/work/shop-api');
+  writeTree(mine, [blog]);
+  const app = await runTower({ root: [mine, work], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  ctx.after(() => app.stop());
+  const { page, seen } = await open(ctx, app);
+  await page.waitForTimeout(500);                            // the page's first reads are over
+  const asked = [];
+  page.on('request', (r) => { const u = new URL(r.url()); if (u.pathname === '/api/overview') asked.push(u.search); });
+  /** What the page reads of the overview when the tower tells it of news of session `s`. */
+  const readFor = async (s) => {
+    asked.length = 0;
+    const row = page.waitForResponse((r) => { const u = new URL(r.url()); return u.pathname === '/api/overview' && u.search === `?ids=${s.id}`; });
+    app.tower.broadcast('change', { ids: [s.id] });
+    await row;
+    await page.waitForTimeout(700);
+    return [...asked];
+  };
+  assert.deepEqual(await readFor(blog), [`?ids=${blog.id}`], 'one account');
+  writeTree(work, [shop]);
+  await app.index.scan();
+  assert.deepEqual(await readFor(shop), [`?ids=${shop.id}`, ''], 'the rows this answer did not bring name no account: the board is read whole, once');
+  assert.deepEqual(await readFor(blog), [`?ids=${blog.id}`], 'every row names its account');
+  assert.deepEqual(seen.problems, []);
+});
+
 test('where the head has no room for the account\'s band, the band drops whole groups and never a fragment (D70): at 1024, 1200, 1280 and 1366 in Korean and English each group of a known use is drawn whole or not at all; the demo\'s band, which knows nothing, is not drawn at any width (D100)', { timeout: 120_000 }, async (ctx) => {
   const app = await start(ctx);
   const now = Date.now();
