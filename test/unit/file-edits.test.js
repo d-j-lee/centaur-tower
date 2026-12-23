@@ -157,6 +157,23 @@ test('the values of a secrets file and every credential shape are masked; a long
   assert.ok(!edit.edits[0].old.includes(TOKEN) && edit.edits[0].old.includes(MASK) && edit.masked.patterns >= 1);
 });
 
+test('the values of a secrets file a link leads to are masked however the file was asked for: by its whole path, or under "~" as it was written', async (t) => {
+  const home = tmpDir('centaur-home-');
+  const docs = path.join(home, 'docs');
+  fs.mkdirSync(docs);
+  fs.writeFileSync(path.join(docs, 'prod.env'), 'ZED=hunter2hunter2\n');
+  try { fs.symlinkSync(path.join(docs, 'prod.env'), path.join(docs, 'notes.txt'), 'file'); } catch { t.skip('this machine cannot make a symbolic link'); return; }
+  const whole = path.join(docs, 'notes.txt');
+  const f = fake({ cwd: '/work/shop' }).prompt('메모')
+    .tool('Write', { file_path: whole, content: 'ZED=hunter2hunter2\n' }).tool('Write', { file_path: '~/docs/notes.txt', content: 'ZED=hunter2hunter2\n' }).end('끝');
+  const index = await indexOf([f], f.clock);
+  const shown = async (asked) => (await index.fileEdits(f.id, asked, ENV({ home }))).calls.map((c) => [c.line, c.content, c.masked]);
+  const [byPath, byHome] = [await shown(whole), await shown('~/docs/notes.txt')];
+  const masked = [`ZED=${MASK}\n`, { values: 1, patterns: 0 }];
+  assert.deepEqual([byPath, byHome].map((calls) => calls.map(([, ...rest]) => rest)), [[masked], [masked]]);
+  assert.notEqual(byPath[0][0], byHome[0][0], 'each finds the call that wrote it as it was asked');
+});
+
 test('at most the newest 50 calls are read, and how many came before them is said', async () => {
   const f = fake({ cwd: '/work/many' }).prompt('반복');
   for (let i = 0; i < 60; i += 1) f.tool('Edit', { file_path: '/work/many/log.txt', old_string: `v${i}`, new_string: `v${i + 1}` });

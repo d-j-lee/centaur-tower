@@ -2574,6 +2574,14 @@ test('files: a name that begins with "~" is one row, a home folder\'s and one in
   const tilde = await indexed(fake({ start: T0, cwd: '/work/shop' }).prompt('고쳐줘').tool('Edit', edit('~/notes.md')).tool('Edit', edit('/work/shop/~x/b.js')).end('끝.'));
   assert.equal(tilde.counts.files, 2);
   assert.deepEqual(editsAfterCheck(tilde).files.map((x) => [x.path, x.abs]).sort(), [['~/notes.md', null], ['~x/b.js', '/work/shop/~x/b.js']]);
+  // A scratch file is in no count: under "~/" it is the home folder's, as written, with no link to a file that is not there.
+  // One the session's count or its subagents' holds in this directory's folder "~", and one of a folder "~x", are there.
+  const rowsOf = async (cwd, file, counted = {}) => { const d = await indexed(fake({ start: T0, cwd }).prompt('고쳐줘').tool('Edit', edit(file)).end('끝.')); return editsAfterCheck({ ...d, ...counted }).files.map((x) => [x.path, x.abs, x.link, x.mark]); };
+  for (const cwd of ['/work/shop', 'C:\\Repo']) assert.deepEqual(await rowsOf(cwd, '~/.claude/x.md'), [['~/.claude/x.md', null, null, 'scratch']], cwd);
+  const inFolder = '/work/shop/~/.claude/x.md';
+  assert.deepEqual(await rowsOf('/work/shop', inFolder, { filesByAgents: [{ abs: inFolder, edits: 1, writes: 0, last: T0 }] }), [['~/.claude/x.md', inFolder, `file://${inFolder}`, 'unchecked']]);
+  assert.deepEqual(await rowsOf('/work/shop', '/work/shop/~/notes.md'), [['~/notes.md', '/work/shop/~/notes.md', 'file:///work/shop/~/notes.md', 'unchecked']]);
+  assert.deepEqual(await rowsOf('/work/shop', '/work/shop/~x/.claude/a.md'), [['~x/.claude/a.md', '/work/shop/~x/.claude/a.md', 'file:///work/shop/~x/.claude/a.md', 'scratch']]);
   // Edited from the folder it is in, where it is the project's; then, after the check, from the project, where it is scratch.
   const f = fake({ start: T0, cwd: '/work/shop' }).prompt('고쳐줘');
   f.cwd = '/tmp/x';

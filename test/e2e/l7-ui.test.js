@@ -284,7 +284,7 @@ test('in a window 390 wide, the words for files only shell commands changed wrap
   const app = await start(t);
   // The session also wrote a scratch file, so that the chip says the longer of its two texts.
   const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, files: [{ path: '/tmp/notes.md', edits: 0, writes: 1 }] } : null);
-  for (const [locale, words] of [['ko-KR', '프로젝트는 셸 명령만(파일은 모름)'], ['en-US', 'project: shell commands only (files not known)']]) {
+  for (const [locale, words] of [['ko-KR', '프로젝트는 셸 명령만(파일 모름)'], ['en-US', 'project: shell only (files unknown)']]) {
     const { page, seen } = await open(t, app, { width: 390, height: 800, locale, edit });
     await deck(page, DEMO(6));
     const chip = await page.evaluate(() => {
@@ -317,23 +317,28 @@ test('in a window 390 wide, the mark of a file a subagent changed wraps in its t
 
 test('the words for files only shell commands changed push the first turn no lower than a number in their place would (D80)', async (t) => {
   const app = await start(t);
-  // In English at 1366 and at 1920 the words take a row of chips of their own: the room beside the others is narrower than
-  // their two lines.
-  const sizes = { 'ko-KR': [[1024, 768], [1280, 800], [1366, 768], [1440, 900], [1920, 1080]], 'en-US': [[1024, 768], [1280, 800], [1440, 900]] };
   const wrong = [];
-  for (const [locale, windows] of Object.entries(sizes)) {
-    for (const [width, height] of windows) {
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const [width, height] of [[1024, 768], [1280, 800], [1366, 768], [1440, 900], [1920, 1080]]) {
       const at = [];
       for (const filesAtLeast of [false, true]) {
         const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, counts: { ...body.counts, filesAtLeast } } : null);
         const { page, context } = await open(t, app, { width, height, locale, edit });
         await deck(page, DEMO(6));
-        at.push(await page.evaluate(() => ({ worded: !!document.querySelector('.meta-strip .gauge.is-worded'), chips: document.querySelector('.meta-strip').getBoundingClientRect().height, turn: document.querySelector('.flow .trow').getBoundingClientRect().top })));
+        at.push(await page.evaluate(() => {
+          const worded = document.querySelector('.meta-strip .gauge.is-worded');
+          const chips = () => document.querySelector('.meta-strip').getBoundingClientRect().height;
+          const now = { worded: !!worded, chips: chips(), turn: document.querySelector('.flow .trow').getBoundingClientRect().top };
+          // Fonts differ from machine to machine: the row has 16 px to spare for a chip that asks for more.
+          if (worded) worded.style.flexBasis = `${parseFloat(getComputedStyle(worded).flexBasis) + 16}px`;
+          return { ...now, wider: chips() };
+        }));
         await context.close();
       }
       const [number, words] = at;
       assert.deepEqual([number.worded, words.worded], [false, true]);
       if (words.chips > number.chips || words.turn > number.turn) wrong.push(`${locale} ${width}: chips ${number.chips} → ${words.chips}, the first turn ${number.turn} → ${words.turn}`);
+      else if (words.wider > number.chips) wrong.push(`${locale} ${width}: chips ${number.chips} → ${words.wider} where the words ask for 16 px more`);
     }
   }
   assert.deepEqual(wrong, []);

@@ -398,6 +398,6 @@ test('changesWords: the deck\'s changes: how many files, a floor, or in a few wo
   };
   const tips = (lang) => [null, tip[lang], ...whole[lang].map((s) => `${s} · ${tip[lang]}`), null, null];
   const rows = (lang, ...texts) => texts.map((x, i) => ({ text: x, tip: tips(lang)[i], lines: [lines, lines, null, null, none, none][i] }));
-  assert.deepEqual(said.ko, rows('ko', '파일 2개', '파일 2개 이상', '셸 명령만(파일은 모름)', '프로젝트는 셸 명령만(파일은 모름)', '파일 0개', '파일 0개'));
-  assert.deepEqual(said.en, rows('en', '2 file(s)', 'at least 2 file(s)', 'shell commands only (files not known)', 'project: shell commands only (files not known)', '0 file(s)', '0 file(s)'));
+  assert.deepEqual(said.ko, rows('ko', '파일 2개', '파일 2개 이상', '셸 명령만(파일 모름)', '프로젝트는 셸 명령만(파일 모름)', '파일 0개', '파일 0개'));
+  assert.deepEqual(said.en, rows('en', '2 file(s)', 'at least 2 file(s)', 'shell only (files unknown)', 'project: shell only (files unknown)', '0 file(s)', '0 file(s)'));
 });

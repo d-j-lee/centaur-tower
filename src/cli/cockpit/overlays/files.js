@@ -8,13 +8,14 @@
 // changed it (filesByAgents). A scratch file (session.js changesProject) changes nothing a check verified, as the evidence
 // counts it. A counted file's whole path is the count's; a scratch file's is made absolute against the directory the
 // session was in when it edited the file (the story item's `cwd`), not the one it is in now, or, past the items its step
-// kept, against its step's (placer). A path in the session's tree is a link (OSC 8, where the terminal takes them) to that
-// absolute file:// URL, every segment encoded, a drive letter kept on Windows — none for a network or device path, a path
-// outside the tree, or a file of a type the opener runs on open: Windows' (and a possible 8.3 short name) where Windows
-// opens it, macOS's or Linux's elsewhere, where a file inside a bundle below the tree is none either (linkFor). `c` copies the
-// absolute path as shown, linked or not — never a path with a control character in it, which a paste would run as more
-// than one line — and says what it copied, that a path no directory places is relative (it is copied as shown), and to
-// quote one that holds a character a shell reads; where the row is short, by what a paste risks (fitNotes).
+// kept, against its step's (placer); one under "~/" is a home folder's, which no directory places. A path in the session's
+// tree is a link (OSC 8, where the terminal takes them) to that absolute file:// URL, every segment encoded, a drive letter
+// kept on Windows — none for a network or device path, a path outside the tree, or a file of a type the opener runs on
+// open: Windows' (and a possible 8.3 short name) where Windows opens it, macOS's or Linux's elsewhere, where a file inside a
+// bundle below the tree is none either (linkFor). `c` copies the absolute path as shown, linked or not — never a path with
+// a control character in it, which a paste would run as more than one line — and says what it copied, that a path no
+// directory places is relative (it is copied as shown), and to quote one that holds a character a shell reads; where the
+// row is short, by what a paste risks (fitNotes).
 import path from 'node:path';
 import { t } from '../../../../web/js/i18n.js';
 import { ago, evidenceLabel } from '../../../../web/js/words.js';
@@ -162,6 +163,9 @@ function placer(story) {
   };
 }
 
+/** Is it written as a path in the writer's home directory? "~name/a.md" is not taken for one (as store/workspace.js). */
+const underHome = (p) => /^~[\\/]/.test(p);
+
 /** The rows of the detail's list `rows` (filesOwn, filesByAgents), each under the key its file is counted by. */
 const byKey = (rows, cwd) => new Map(list(rows).map((f) => [fileKeyOf(f.abs, cwd), f]));
 
@@ -178,8 +182,8 @@ const byKey = (rows, cwd) => new Map(list(rows).map((f) => [fileKeyOf(f.abs, cwd
  * file's latest item in the story's edit steps, with the directory the session was in then (`cwd`), or, where its list
  * holds no such edit, the count's last line. `abs` is the count's whole path; for a file it does not count, the path made
  * absolute against that directory — for one past the items a step keeps, the directory of its step (placer) — or null when
- * it is relative and no directory places it. `missed` counts the edit steps after the check that held more items than were
- * kept.
+ * it is relative and no directory places it, or is under "~/". `missed` counts the edit steps after the check that held
+ * more items than were kept.
  */
 export function editsAfterCheck(d, o = {}) {
   const base = d?.resume?.cwd ?? d?.cwd ?? null;
@@ -210,11 +214,14 @@ export function editsAfterCheck(d, o = {}) {
     const item = lastEdit.get(relOf(f.path, base)) ?? null;
     const where = item ? dirOf(item) : typeof f.editCwd === 'string' && f.editCwd ? f.editCwd : (place ??= placer(d?.story))(f);
     const written = item ? item.detail : f.path;
-    const abs = absoluteOf(written, where);
-    const scratch = !!item && !changesProject({ cwd: d?.cwd ?? null, cwdNow: where }, abs ?? String(item.detail));
-    // A name that begins with "~" is a home folder's as it was written, and one in this directory cut short: whichever is counted.
-    const keys = [fileKeyOf(written, where), fileKeyOf(abs)];
-    const key = keys.find((k) => own.has(k) || theirs.has(k)) ?? keys[1] ?? keys[0];
+    const joined = absoluteOf(written, where);
+    const scratch = !!item && !changesProject({ cwd: d?.cwd ?? null, cwdNow: where }, joined ?? String(item.detail));
+    // A name that begins with "~" is a home folder's as it was written, and one in this directory cut short: whichever is
+    // counted. One under "~/" that neither count holds is the home folder's.
+    const keys = [fileKeyOf(written, where), fileKeyOf(joined)];
+    const counted = keys.find((k) => own.has(k) || theirs.has(k));
+    const abs = counted === undefined && underHome(written) ? null : joined;
+    const key = counted ?? (abs && keys[1]) ?? keys[0];
     const same = rows.get(key);
     const row = { f, item, abs, scratch };
     if (!same) { rows.set(key, row); continue; }

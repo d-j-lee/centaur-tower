@@ -685,8 +685,8 @@ export class Index extends EventEmitter {
   /**
    * The files the session's count is made of, by name (changedRowsOf): its own, and its subagents' with their path as
    * seen from the directory the session is in now; and how many of the subagents' edits of those files have their result.
-   * Masked as every text this index shows. Made when a detail is first asked for, and kept with the work they are made of
-   * (workOf).
+   * A call that failed is no edit: on a file already changed it moves nothing here, as it wrote nothing. Masked as every
+   * text this index shows. Made when a detail is first asked for, and kept with the work they are made of (workOf).
    */
   changedRows(e) {
     const memo = this.workOf(e);
@@ -2484,11 +2484,13 @@ export class Index extends EventEmitter {
     const key = under?.key ?? foldedKey(c.abs, win);
     let realKey = null;
     let realAbs = null;
+    let realName = null;   // of the masking alone: a path under "~" finds its calls by its text, and leads to a file all the same
     try {
       const real = canonicalPath(await fs.promises.realpath(c.abs), { win });
       if (real.ok) {
         const why = judged(real.abs);
         if (why) return { why };
+        realName = nameOf(real.abs);
         if (!under) { realKey = foldedKey(real.abs, win); realAbs = real.abs; }
       }
     } catch { /* not on this disk: matched as written */ }
@@ -2536,7 +2538,7 @@ export class Index extends EventEmitter {
     found.sort((a, b) => inOrder(placeOf(a), placeOf(b)));
     const kept = found.slice(-EDITS_KEPT);
     const turns = this.storyOf(e.session).turns;
-    const kind = maskKindOf(nameOf(c.abs)) ?? (realKey ? maskKindOf(nameOf(realKey)) : null);
+    const kind = maskKindOf(nameOf(c.abs)) ?? maskKindOf(realName);
     const show = (x) => (this.mask ? asText(this.masked(x)) : x);
     const calls = [];
     const keys = [];       // where each call stands, in the order the calls are sorted by
