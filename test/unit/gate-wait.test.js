@@ -85,3 +85,16 @@ test('a request that names no usable wait is held for the default gate wait, at 
     desk.withdrawApproval(id, 'test');
   }
 });
+
+test('a heartbeat ahead of this PC\'s clock: while the tower\'s process runs a gated call still asks; once it is gone the gate says nothing, as with no tower, and nothing is sent to the port it had', async (t) => {
+  const { state, bodies } = await filed(t);
+  const { port } = state.towerAlive();
+  const ahead = Date.now() + 3_600_000;
+  const call = () => handleHook({ session_id: SID, cwd: '/work/app', ...PUSH }, { state });
+  state.writeTower({ pid: process.pid, port }, ahead);
+  assert.equal((await call()).hookSpecificOutput.permissionDecision, 'ask');
+  assert.equal(bodies.length, 1);
+  state.writeTower({ pid: 2 ** 22 + 12345, port }, ahead);
+  assert.equal(await call(), null);
+  assert.equal(bodies.length, 1);
+});

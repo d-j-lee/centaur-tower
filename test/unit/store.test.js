@@ -128,6 +128,20 @@ test('state: the tower heartbeat goes stale', () => {
   assert.equal(st.towerAlive(1_060_000), null);
 });
 
+test('state: a heartbeat ahead of the clock is a tower only while its process runs; one that is not ahead is read by its age alone', () => {
+  const st = new State(tmpDir());
+  const at = 1_000_000;
+  st.writeTower({ pid: process.pid, port: 7373 }, at);
+  assert.equal(st.towerAlive(at - 1)?.port, 7373, 'the clock went back and the tower runs');
+  assert.equal(st.towerAlive(at - 3_600_000)?.port, 7373, 'however far');
+  for (const pid of [2 ** 22 + 12345, undefined, null, 0, -1, '1', 1.5]) {
+    st.writeTower({ pid, port: 7373 }, at);
+    assert.equal(st.towerAlive(at - 1), null, `pid ${String(pid)}`);
+    assert.equal(st.towerAlive(at)?.port, 7373, `pid ${String(pid)}, a heartbeat that is not ahead`);
+    assert.equal(st.towerAlive(at + 19_999)?.port, 7373, `pid ${String(pid)}, a heartbeat that is not ahead`);
+  }
+});
+
 test('state: files are private to the user on POSIX systems', { skip: process.platform === 'win32' }, () => {
   const st = new State(tmpDir());
   st.appendEvent('sess-1', { event: 'Stop' });

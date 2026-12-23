@@ -52,6 +52,15 @@ export const DEFAULT_CONFIG = {
 
 export const isSafeId = (id) => typeof id === 'string' && SAFE_ID.test(id) && !id.includes('..');
 
+/**
+ * Whether a process with this id runs: EPERM is another user's. Only a positive whole id is asked about, since 0 and below
+ * name process groups. Not src/store/index.js's pidAlive: a hook loads this file, and that one is not among a hook's files.
+ */
+function pidRuns(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
+}
+
 function writeAtomic(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: DIR_MODE });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
@@ -402,10 +411,15 @@ export class State {
     }
   }
   clearTower() { try { fs.unlinkSync(path.join(this.home, 'tower.json')); } catch { /* already gone */ } }
-  /** @returns the tower record if its heartbeat is fresh, else null */
+  /**
+   * The tower's record when a tower is there, else null: its heartbeat is less than HEARTBEAT_STALE_MS old. A heartbeat
+   * ahead of `now` (the PC's clock went back) would not go stale until the clock is past it again, so it counts only
+   * while the process it names runs. One that is not ahead is read by its age alone.
+   */
   towerAlive(now = this.clock()) {
     const t = readJson(path.join(this.home, 'tower.json'));
-    return t && now - t.heartbeatAt < HEARTBEAT_STALE_MS ? t : null;
+    if (!t || !(now - t.heartbeatAt < HEARTBEAT_STALE_MS)) return null;
+    return t.heartbeatAt > now && !pidRuns(t.pid) ? null : t;
   }
 
   // ── hook telemetry (append-only) ──────────────────────────────────────────────────────────────
