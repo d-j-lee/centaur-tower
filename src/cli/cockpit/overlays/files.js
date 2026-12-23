@@ -13,9 +13,9 @@
 // kept on Windows — none for a network or device path, a path outside the tree, or a file of a type the opener runs on
 // open: Windows' (and a possible 8.3 short name) where Windows opens it, macOS's or Linux's elsewhere, where a file inside a
 // bundle below the tree is none either (linkFor). `c` copies the absolute path as shown, linked or not — never a path with
-// a control character in it, which a paste would run as more than one line — and says what it copied, that a path no
-// directory places is relative (it is copied as shown), and to quote one that holds a character a shell reads; where the
-// row is short, by what a paste risks (fitNotes).
+// a control character in it, which a paste would run as more than one line — and says what it copied, that "~" is the home
+// folder in one under "~/" and that any other no directory places is relative (both are copied as shown), and to quote
+// one that holds a character a shell reads, after its "~/"; where the row is short, by what a paste risks (fitNotes).
 import path from 'node:path';
 import { t } from '../../../../web/js/i18n.js';
 import { ago, evidenceLabel } from '../../../../web/js/words.js';
@@ -310,18 +310,19 @@ export function createFiles(ctx) {
         const text = f?.abs ?? String(view.selected);
         // A line break in a path would paste as a second command line; no control character is put on the clipboard. The
         // path goes as shown, unquoted — no one quoting suits every shell — and one a shell would read as more than a name
-        // says so. The notes stand as: what was copied — that a relative path is relative · to quote it — why. Where the
-        // row is short they give way by what a paste risks (fitNotes): the relative-path words first, cut at a word; then
-        // the quote note, whole or not at all; what was copied last. The quote's reason goes only with it, after it: whole
-        // wherever it fits in the room the three above leave, else not at all.
+        // says so. The notes stand as: what was copied — that a relative path is relative, or what "~" is · to quote it —
+        // why. Where the row is short they give way by what a paste risks (fitNotes): what the path is first, cut at a
+        // word; then the quote note, whole or not at all; what was copied last. The quote's reason goes only with it, after
+        // it: whole wherever it fits in the room the three above leave, else not at all.
         if (safe(text) !== text) note = messageNotes('red', t('ov.fi.copyControl'));
         else if (ctx.copy?.(text) === false) note = messageNotes('red', t('ck.copy.failed'));
         else {
-          const [copied, relative] = notesOf(t(f?.abs ? 'ov.fi.copied' : 'ov.fi.copiedAsShown'));
+          const home = !f?.abs && underHome(text);
+          const [copied, kind] = notesOf(t(f?.abs ? 'ov.fi.copied' : home ? 'ov.fi.copiedHome' : 'ov.fi.copiedAsShown'));
           note = [{ style: 'green', text: copied, rank: 1 }];
-          if (relative) note.push({ style: 'green', text: relative, joint: ' — ', rank: 3, cut: 'words' });
+          if (kind) note.push({ style: 'green', text: kind, joint: ' — ', rank: 3, cut: 'words' });
           if (SHELL_READS.test(text)) {
-            const [quote, why] = notesOf(t('ov.fi.quote'));
+            const [quote, why] = notesOf(t(home ? 'ov.fi.quoteHome' : 'ov.fi.quote'));
             note.push({ style: 'yellow', text: quote, joint: ' · ', rank: 2 });
             if (why) note.push({ style: 'yellow', text: why, joint: ' — ', rank: 4, needs: note.length - 1 });
           }

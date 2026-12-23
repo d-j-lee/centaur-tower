@@ -1375,6 +1375,27 @@ test('files: c copies a path as shown; one that holds a character a shell reads 
   }
 });
 
+test('files: c on a path written under "~/" copies it as shown and says "~" is the home folder, not that the path is relative; the quotes a shell needs go after the "~/", which none expands inside them', async () => {
+  const edit = (file) => ({ file_path: file, old_string: 'a', new_string: 'b' });
+  const names = ['~/notes.md', '~/.claude/plan.md', '~/my notes.md'];
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('고쳐줘');
+  for (const name of names) f.tool('Edit', edit(name));
+  const detail = await indexed(f.end('끝.'));
+  for (const [lang, said, quote] of [['ko', '보이는 대로 복사했습니다 — ~는 홈 폴더', '셸에는 ~/ 뒤만 따옴표로 감싸세요'], ['en', 'Copied as shown — ~ is the home folder', 'for a shell, quote what follows ~/']]) {
+    setLang(lang);
+    try {
+      const r = rig({ detail });
+      const w = await open('overlay.files', r);
+      for (const name of names) {
+        select(w, name.slice(0, 5));
+        w.win.key(key('c'));
+        assert.deepEqual(r.calls.filter(([n]) => n === 'copy').at(-1), ['copy', name], `${lang} ${name}: copied as shown`);
+        for (const cols of [120, 80]) assert.equal(w.draw({ cols, rows: 30 }).at(-2), name.includes(' ') ? `${said} · ${quote}` : said, `${lang} ${name} at ${cols}`);
+      }
+    } finally { setLang('ko'); }
+  }
+});
+
 test('files: the note after c ranks what a paste risks — what was copied, then the quote note, then the relative-path words — and where the row is short the lowest rank gives way first, at every width from 40 to 80 in ko and en (R3-6)', async () => {
   const w8 = (s) => cells(steady(s));
   /** A message's words before its first " — ", and after it. */

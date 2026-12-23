@@ -80,8 +80,10 @@ export const ko = {
   'ov.fi.none': '바뀐 파일이 없습니다.',
   'ov.fi.copied': '경로를 복사했습니다',
   'ov.fi.copiedAsShown': '보이는 대로 복사했습니다 — 상대 경로, 디렉터리 모름',
+  'ov.fi.copiedHome': '보이는 대로 복사했습니다 — ~는 홈 폴더',
   'ov.fi.copyControl': '경로에 제어 문자가 있어 복사하지 않았습니다 — 줄바꿈이 있으면 붙여 넣을 때 명령으로 돕니다',
   'ov.fi.quote': '셸에는 따옴표로 감싸세요 — 셸이 읽는 글자가 있습니다',
+  'ov.fi.quoteHome': '셸에는 ~/ 뒤만 따옴표로 감싸세요',
   'ov.fi.keys': '↑↓ 고르기 · c 경로 복사 · 링크를 받는 터미널은 경로를 눌러 엽니다 · Esc 닫기',
 
   'ov.br.title': '브리핑 · {label}',
@@ -189,8 +191,10 @@ export const en = {
   'ov.fi.none': 'No changed files.',
   'ov.fi.copied': 'Path copied',
   'ov.fi.copiedAsShown': 'Copied as shown — relative path, its directory unknown',
+  'ov.fi.copiedHome': 'Copied as shown — ~ is the home folder',
   'ov.fi.copyControl': 'Not copied — the path holds a control character · with a line break in it, a paste runs as a command',
   'ov.fi.quote': 'quote it for a shell — a shell reads some of its characters',
+  'ov.fi.quoteHome': 'for a shell, quote what follows ~/',
   'ov.fi.keys': '↑↓ select · c copy the path · in a terminal that takes links, click a path to open it · Esc close',
 
   'ov.br.title': 'Brief · {label}',

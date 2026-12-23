@@ -292,6 +292,31 @@ test('in a window 390 wide, the words for files only shell commands changed wrap
   }
 });
 
+test('at a phone\'s width no row of chips leaves an empty cell: the words for files only shell commands changed take the whole of a row they stand in alone', async (t) => {
+  const app = await start(t);
+  // With tasks and subagents too, the chip beside each neighbour is wider than the window.
+  const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, taskProgress: { done: 2, total: 5, active: '키보드 조작과 포커스 처리' }, agents: { ...body.agents, total: 2, running: 1 } } : null);
+  const gaps = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    const { page, seen } = await open(t, app, { width: 390, height: 800, locale, edit });
+    await deck(page, DEMO(6));
+    for (const width of [390, 480]) {
+      await page.setViewportSize({ width, height: 800 });
+      const { worded, left } = await page.evaluate(() => {
+        const strip = document.querySelector('.meta-strip');
+        const ends = new Map();                          // the top of each row → where its last chip ends
+        for (const g of strip.querySelectorAll('.gauge')) { const b = g.getBoundingClientRect(); ends.set(Math.round(b.top), b.right); }
+        const edge = strip.getBoundingClientRect().right - parseFloat(getComputedStyle(strip).borderRightWidth);
+        return { worded: strip.querySelectorAll('.gauge.is-worded').length, left: [...ends.values()].map((right) => Math.round(edge - right)) };
+      });
+      assert.equal(worded, 1, `${locale} ${width}`);
+      if (left.some((px) => px > 1)) gaps.push(`${locale} ${width}: px left empty at the end of each row: ${left.join(', ')}`);
+    }
+    assert.deepEqual(seen.problems, []);
+  }
+  assert.deepEqual(gaps, []);
+});
+
 test('in a window 390 wide, the mark of a file a subagent changed wraps in its table cell: the workspace tab does not scroll sideways', async (t) => {
   const app = await start(t);
   // The demo's columns are blank: with figures in them, as after an hour of work, the table has the least room.
@@ -416,7 +441,7 @@ test('the words for files only shell commands changed push the first turn no low
   assert.deepEqual(wrong, []);
 });
 
-test('the words for files only shell commands changed are the first to take the room their row of chips has left, up to 200 px, in a narrow window as in a wide one', async (t) => {
+test('the words for files only shell commands changed are the first to take the room their row of chips has left, in a narrow window as in a wide one, and no more than 200 px of it above a phone\'s width', async (t) => {
   const app = await start(t);
   // The session also wrote a scratch file, so that the chip says the longer of its two texts.
   const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, files: [{ path: '/tmp/notes.md', edits: 0, writes: 1 }] } : null);
@@ -438,7 +463,7 @@ test('the words for files only shell commands changed are the first to take the 
         for (const g of others) g.style.flexGrow = '';
         return [now, first];
       });
-      if (has > 200.5 || could - has > 4) wrong.push(`${locale} ${width}: ${Math.round(has)} px wide, ${Math.round(could)} px if first`);
+      if ((width > 560 && has > 200.5) || could - has > 4) wrong.push(`${locale} ${width}: ${Math.round(has)} px wide, ${Math.round(could)} px if first`);
     }
     assert.deepEqual(seen.problems, []);
   }
