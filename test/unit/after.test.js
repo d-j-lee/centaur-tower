@@ -243,12 +243,35 @@ test('afterDirectives: a subagent\'s work is read as the session\'s own is, and 
   for (const next of [(f) => f, (f) => f.prompt('다음').end('끝')]) {
     assert.deepEqual(await d1(next(run(told(), 'npm test').agent(sub((s) => denied(s).end('끝'))).end('끝'))), { checks: [{ ...PASS, later: true }] }, 'a denied change makes a pass old all the same, as the evidence has it');
   }
-  assert.deepEqual(await d1(launchedBefore(denied).tick(60_000).end('끝')), { none: true }, 'nor did one launched before the words do anything by a denied command');
-  assert.deepEqual(await d1(launchedBefore((s) => denied(nextDoor(s))).tick(60_000).end('끝')), { none: true }, 'in a folder beside the project either');
-  assert.deepEqual(await d1(more(launchedBefore((s) => denied(nextDoor(s))).tick(60_000))), { end: 'cut' }, 'and so before the next words');
+  // One launched before the words has no line here: a change of its own that the index counts as this session's, made
+  // meanwhile, is something, and what the index counts nowhere is not seen (`counted`).
+  for (const [name, build, counted] of [
+    ['an edit of a file of the project', (s) => edit(s, 'before.js'), true],
+    ['such an edit with no result', (s) => edit(s, 'before.js', { pending: true }), true],
+    ['such an edit from another checkout, the file named from there', (s) => inWorktree(s).tool('Edit', { file_path: '../../../before.js', old_string: 'a', new_string: 'b' }), true],
+    ['an edit from here of a file of another checkout', (s) => edit(s, `${WORKTREE}/a.js`), true],
+    ['a command that changes files', (s) => run(s, FORMAT), true],
+    ['a command that changes files, denied', (s) => run(s, FORMAT, DENIED), false],
+    ['the same in a folder beside the project', (s) => run(nextDoor(s), FORMAT, DENIED), false],
+    ['an edit in its own worktree', (s) => edit(inWorktree(s), `${WORKTREE}/a.js`), false],
+    ['a command that changes files there', (s) => run(inWorktree(s), FORMAT), false],
+    ['an edit of a temporary file', (s) => edit(s, '/tmp/n.txt'), false],
+    ['a check with no result', (s) => run(s, 'npm test', { pending: true }), false],
+    ['a check left in the background', (s) => s.background('npm test'), false],
+    ['a check that was cut off', (s) => run(s, 'npm test', { text: '', interrupted: true }), false],
+    ['a check in a folder beside the project', (s) => run(nextDoor(s), 'npm test'), false],
+  ]) {
+    const meanwhile = (own = (f) => f) => own(launchedBefore((s) => build(s.tick(5000)))).tick(60_000);
+    const said = (what) => (counted ? undefined : what);
+    assert.deepEqual(await d1(meanwhile().end('끝')), said({ none: true }), `launched before the words, it did only this after them: ${name}`);
+    assert.deepEqual(await d1(more(meanwhile())), said({ end: 'cut' }), `the same, then the human's next words: ${name}`);
+    const scratch = (f) => edit(f, '/tmp/brief.md');
+    assert.deepEqual(await d1(meanwhile(scratch).end('끝')), said({ scratchOnly: true }), `meanwhile the session changed a temporary file: ${name}`);
+    assert.deepEqual(await d1(more(meanwhile(scratch))), said({ scratchOnly: true }), `the same, then the human's next words: ${name}`);
+  }
+  assert.deepEqual(await d1(edit(launchedBefore((s) => run(s.tick(5000), 'npm test')), '/tmp/brief.md').tick(60_000).end('끝')), { scratchOnly: true, checks: [{ ...PASS, agent: true }] }, 'a check of its own changes no file');
+  assert.deepEqual(await d1(edit(launchedBefore((s) => edit(s.tick(120_000), 'before.js')), '/tmp/brief.md').tick(60_000).end('끝').prompt('다음').end('끝')), { scratchOnly: true }, 'what it changed after the turn is not after the words');
   assert.equal(await d1(launchedBefore((s) => edit(s.tick(5000), 'before.js')).agent(sub((s) => denied(s).end('끝'))).end('끝')), undefined, 'what another changed meanwhile is still something');
-  assert.equal(await d1(launchedBefore((s) => edit(s.tick(5000), `${WORKTREE}/a.js`)).tick(60_000).end('끝')), undefined, 'a file of another checkout too');
-  assert.equal(await d1(launchedBefore((s) => inWorktree(s.tick(5000)).tool('Edit', { file_path: '../../../before.js', old_string: 'a', new_string: 'b' })).tick(60_000).end('끝')), undefined, 'and a file of the project that one in another checkout named from there');
   for (const file of ['before.js', `${WORKTREE}/a.js`]) for (const command of [FORMAT, 'npm test', `npm test && ${FORMAT}`]) {
     const atOnce = (s) => { const { clock } = s.tick(5000); run(s, command, DENIED).clock = clock; return edit(s, file); };
     assert.equal(await d1(launchedBefore(atOnce).tick(60_000).end('끝')), undefined, `and so is a change of ${file} at the very time of a denied ${command}`);

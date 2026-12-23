@@ -281,7 +281,8 @@ function checksOf(runs, w, shelves, changedAfter) {
  *   times, for the work of a subagent · open: it is the last window, and nothing has ended it
  * @returns {{seen:object, quiet:boolean}} seen: the keys of After that say it, none when there is nothing · quiet:
  *   `seen` leaves out nothing that is a change or a check, or may be one: an edit with no result, a file of another
- *   checkout, a subagent whose transcript is not here. It may leave out a subagent that only read and has ended
+ *   checkout, a subagent whose transcript is not here. It may leave out a subagent that only read and has ended, and what
+ *   one launched before the window did that `work` does not hold: in a worktree of its own, or to a temporary file
  */
 function windowOf(w, shelves, acted) {
   const { session } = shelves;
@@ -301,8 +302,9 @@ function windowOf(w, shelves, acted) {
   const unanswered = edits.some((ev) => !ev.done);      // an edit with no result: it may have been made
   // What a subagent did outside the project is in no list here: only its own transcript says that it did nothing.
   const onlyRead = () => launched.every((a) => a.hasTranscript && !acted(a.agentId));
-  // Did a subagent, whenever it was launched, change something meanwhile, or may it have? `work.changes` holds what denied
-  // commands asked for too: where it has no more in the window than `work.changesDenied`, it has nothing else there.
+  // Did a subagent, whenever it was launched, change something meanwhile that the index counts as this session's, or may it
+  // have? `work.changes` holds what denied commands asked for too: where it has no more in the window than
+  // `work.changesDenied`, it has nothing else there.
   const madeMeanwhile = () => meanwhile.length > shelves.deniedAt(w.since, w.until).length || shelves.touchedAt(w.since, w.until).length > 0;
 
   const runs = [...new Set([...shelves.ownRuns(w.from, w.to), ...shelves.runsBy(ids), ...shelves.runsAt(w.since, w.until)])]
@@ -315,7 +317,7 @@ function windowOf(w, shelves, acted) {
     seen.files = files.size;
     if (shell || atWork) seen.least = true;
   } else if (shell) seen.shellOnly = true;
-  else if (!unanswered && edits.some((ev) => ev.done && !ev.err) && onlyRead()) seen.scratchOnly = true;
+  else if (!unanswered && edits.some((ev) => ev.done && !ev.err) && onlyRead() && !madeMeanwhile()) seen.scratchOnly = true;
   if (checks.length) seen.checks = checks;
   if (atWork) seen.agents = atWork;
   if (jobs) seen.jobs = jobs;
@@ -349,13 +351,14 @@ function turnEnd(turn, last, stop, status) {
  *   jobs?:number, end?:'waiting'|'interrupted'|'stopped'|'limit'|'failed'|'cut', with?:number, none?:true}>} by the
  *   directive's id, only where there is something to say · files: the project files changed, by the session or a subagent
  *   launched in the window; least: maybe more · shellOnly: only commands that change files, which name none · scratchOnly:
- *   every edit the session made in the window has its result and changed only files outside the project, and every subagent
- *   launched in it has its transcript here and changed no file and ran no check, nor may have (`acted`) · checks: each
- *   kind's latest; later: more changes were made or asked for after a pass; elsewhere: only in another tree; agent: a
- *   subagent ran it · agents: launched and at work · jobs: background work launched · end: how the turn ended, or `cut`:
- *   the human's next words were read, and before them there was what `none` says · with: the turn's other words of the
- *   human read at the same place · none: the turn is over, no edit and no check is in the record, and every subagent
- *   launched in the window has its transcript here
+ *   every edit the session made in the window has its result and changed only files outside the project, every subagent
+ *   launched in it has its transcript here and changed no file and ran no check, nor may have (`acted`), and `work` holds
+ *   no change that one launched before made meanwhile, or may have · checks: each kind's latest; later: more changes were
+ *   made or asked for after a pass; elsewhere: only in another tree; agent: a subagent ran it · agents: launched and at
+ *   work · jobs: background work launched · end: how the turn ended, or `cut`: the human's next words were read, and
+ *   before them there was what `none` says · with: the turn's other words of the human read at the same place · none: the
+ *   turn is over, no edit and no check is in the record (of a subagent launched before the window: in `work`), and every
+ *   subagent launched in the window has its transcript here
  */
 export function afterDirectives({ session, story = null, agents = [], work = null, evidenceDetail = null, stop = null, status = null, acted = () => false } = {}) {
   const out = new Map();
