@@ -2663,6 +2663,16 @@ test('files: the window has a row for each file the number counts: one relative 
   assert.deepEqual((await rowsOf(win)).map((x) => [x.abs.toLowerCase(), x.edits]), [['c:\\repo\\src\\a.ts', 3]]);
 });
 
+test('files: a file on a network share is shown with the share\'s address, a scratch file no count holds too, and with no link; from a POSIX directory "//" is the root', async () => {
+  const edit = (file) => ({ file_path: file, old_string: 'a', new_string: 'b' });
+  const rowsOf = async (cwd, file) => editsAfterCheck(await indexed(fake({ start: T0, cwd }).prompt('고쳐줘').tool('Edit', edit(file)).end('끝.'))).files.map((x) => [x.abs, x.link, x.mark]);
+  for (const cwd of ['C:\\Repo', '\\\\srv\\other\\app']) {
+    for (const file of ['\\\\srv\\share\\.claude\\notes.md', '//srv/share/.claude/notes.md']) assert.deepEqual(await rowsOf(cwd, file), [['\\\\srv\\share\\.claude\\notes.md', null, 'scratch']], `${file} from ${cwd}`);
+    assert.deepEqual(await rowsOf(cwd, '\\\\srv\\share\\docs\\..\\a.md'), [['\\\\srv\\share\\a.md', null, 'unchecked']], cwd);
+  }
+  assert.deepEqual(await rowsOf('/work/shop', '//work/.claude/a.md'), [['/work/.claude/a.md', null, 'scratch']]);
+});
+
 test('files: a name that begins with "~" is one row, a home folder\'s and one in the directory alike; an edit made as scratch, from another directory, leaves a counted file\'s mark as the evidence has it', async () => {
   const edit = (file) => ({ file_path: file, old_string: 'a', new_string: 'b' });
   const tilde = await indexed(fake({ start: T0, cwd: '/work/shop' }).prompt('고쳐줘').tool('Edit', edit('~/notes.md')).tool('Edit', edit('/work/shop/~x/b.js')).end('끝.'));

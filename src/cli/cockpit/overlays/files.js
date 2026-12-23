@@ -32,11 +32,14 @@ const firstLine = (text) => String(text ?? '').split(/\r?\n/).find((l) => l.trim
 const isWin = (p) => /^[A-Za-z]:([\\/]|$)/.test(p) || /^\\\\/.test(p);
 const enc = (segments) => segments.filter((s) => s !== '').map(encodeURIComponent).join('/');
 
-/** The path made absolute against `base` (the directory the session works in), in its own platform's form. */
+/**
+ * The path made absolute against `base` (the directory the session works in), in its own platform's form. The session model
+ * keeps a share's path with "/": "//host/share/…" is a share where `base` is on Windows, and "/host/share/…" elsewhere.
+ */
 export function absoluteOf(p, base) {
   const s = String(p ?? '');
   if (!s) return null;
-  if (isWin(s)) return path.win32.normalize(s);
+  if (isWin(s) || (isNetworkPath(s) && isWin(String(base ?? '')))) return path.win32.normalize(s);
   if (s.startsWith('/')) return path.posix.normalize(s);
   if (!base) return null;
   const b = String(base);

@@ -24,7 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { redact, MASK } from '../core/redact.js';
 import { isScratchPath, isWithin, relPath } from '../core/text.js';
-import { fileKeyOf } from '../core/evidence.js';
+import { fileKeyOf, spelledPath } from '../core/evidence.js';
 import { LIMITS, canonicalPath, cleanOutput, fileKindOf, imageTypeOf, inClaudeDir, isHeavy, isNetworkPath, maskKeyTail, maskKindOf, maskValues, mayAskDisk, placeRefusal, policyWhy, resolveIn, rootKind, windowsRefusal } from '../core/pathpolicy.js';
 import { centaurHome, claudeRoot } from './paths.js';
 
@@ -521,7 +521,9 @@ export function touched(detail, env, limit = LIMITS.touched) {
   const counted = own ? new Set([...rows.keys(), ...[...own, ...theirs].map((f) => keyOf(f.abs))]) : null;
   for (const f of changedFiles(detail)) {
     const home = underHome(f.path);
-    const placed = isAbsolute(f.path) ? f.path : typeof f.cwd === 'string' && f.cwd ? absoluteOf(f.path, f.cwd) : null;
+    const at = isAbsolute(f.path) ? f.path : typeof f.cwd === 'string' && f.cwd ? absoluteOf(f.path, f.cwd) : null;
+    // The model keeps a share's path with "/", which canonicalPath() reads as a POSIX one.
+    const placed = at?.startsWith('//') ? spelledPath(at, f.cwd ?? detail?.cwd) : at;
     const written = home ? f.path : placed;
     if (!written || counted?.has(keyOf(written)) || counted?.has(fileKeyOf(f.path, f.cwd)) || (home && counted?.has(keyOf(placed)))) continue;
     add(written, f, own ? { scratch: true } : {});

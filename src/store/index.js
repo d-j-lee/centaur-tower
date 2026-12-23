@@ -16,7 +16,7 @@ import { changesProject, createSession, cwdAt, ingestLine, sessionTitle, tally }
 import { buildStory } from '../core/story.js';
 import { TIMING, asRead, backgroundOpen, inferStatus, promptAnswered, tailOpenOf } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
-import { coversTree, evidenceFor, fileKeyOf, inTree, otherCheckout, wholePath } from '../core/evidence.js';
+import { coversTree, evidenceFor, fileKeyOf, inTree, otherCheckout, spelledPath, wholePath } from '../core/evidence.js';
 import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
 import { northStarOf } from '../core/northstar.js';
 import { actsOf, afterDirectives, awaited, callOutcome } from '../core/outcome.js';
@@ -180,8 +180,8 @@ function fileKey(p, cwd, win, cut = false) {
   if (win || /^[A-Za-z]:/.test(here)) s = s.replace(MOUNTED_DRIVE, '$1:');
   const abs = ABSOLUTE.test(s) ? s : here ? `${here.replace(/[\\/]+$/, '')}/${s}` : null;
   if (!abs) return null;
-  // resolveDots() writes "/" for "\", which a UNC path cannot take: a UNC path with a dot segment stays refused (traversal).
-  const flat = /^[\\/]{2}/.test(abs) || !/(?:^|[\\/])\.{1,2}(?:[\\/]|$)/.test(abs) ? abs : resolveDots(abs);
+  // Two separators at its head: a network share, or the root from a POSIX directory, as the list of files reads it (wholePath).
+  const flat = isNetworkPath(abs) ? spelledPath(abs, here) : /(?:^|[\\/])\.{1,2}(?:[\\/]|$)/.test(abs) ? resolveDots(abs) : abs;
   const c = canonicalPath(flat, { win });
   return c.ok ? { abs: c.abs, key: foldedKey(c.abs, win), far: isNetworkPath(abs) || isNetworkPath(c.abs) } : null;
 }

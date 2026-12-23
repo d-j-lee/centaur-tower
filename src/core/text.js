@@ -134,7 +134,10 @@ export function relPath(p, cwd) {
   const a = windows ? seen.toLowerCase() : seen;
   const b = windows ? base.toLowerCase() : base;
   // Outside the cwd the path comes back as it was written: callers tell "outside" by that.
-  return a.startsWith(`${b}/`) ? seen.slice(base.length + 1) : full;
+  if (!a.startsWith(`${b}/`)) return full;
+  let at = base.length + 1;
+  while (seen[at] === '/') at += 1;       // a separator written twice is one: a "/" left at the head would name the root's
+  return seen.slice(at);
 }
 
 export const baseName = (p) => asText(p).replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? '';

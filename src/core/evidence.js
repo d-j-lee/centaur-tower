@@ -44,9 +44,9 @@ const PLAIN_POSIX = /^(?:\/(?!\.{0,2}(?:\/|$))[^/\\]+)+$/;
 /**
  * The whole path of the file `p` names for a session standing in the directory `cwd`: separators as "/", "." and ".."
  * resolved, a relative path joined to `cwd`, its case as written. A leading `/c/`, `/cygdrive/c/` or `/mnt/c/` is a drive
- * only under a drive `cwd`: from anywhere else `/c` is a folder. A leading "//" is a network share, except under a POSIX
- * `cwd`, where it is the root. A path that begins with "~" (`~/notes.md`, `~user/notes.md`) is in a home directory the text
- * does not place, not in `cwd`: it is never joined. With no `cwd` a relative path stays relative.
+ * only under a drive `cwd`: from anywhere else `/c` is a folder. A leading "//" is a network share (onShare), except under
+ * a POSIX `cwd`, where it is the root. A path that begins with "~" (`~/notes.md`, `~user/notes.md`) is in a home directory
+ * the text does not place, not in `cwd`: it is never joined. With no `cwd` a relative path stays relative.
  * @param {unknown} p @param {unknown} [cwd]
  * @returns {string|null} null for no path
  */
@@ -60,13 +60,31 @@ export function wholePath(p, cwd = null) {
   if (drive) full = full.replace(MOUNTED, '$1:/');
   else if (/^\/(?![\\/])/.test(dir)) full = full.replace(/^\/+/, '/');
   if (dir && !/^[/~]/.test(full) && !ON_DRIVE.test(full)) full = `${dir.replace(/\\/g, '/').replace(/\/+$/, '')}/${full}`;
-  // resolveDots() knows one "/" at the root: a share's second one is set aside meanwhile.
-  const share = full.startsWith('//') ? '/' : '';
-  return share + resolveDots(full.replace(/\/{2,}/g, '/'));
+  const once = full.replace(/\/{2,}/g, '/');
+  return full.startsWith('//') ? onShare(once) : resolveDots(once);
+}
+
+/**
+ * A path that began with "//", its separators written once by now ("/host/share/a.md"), resolved. The long form of a share
+ * ("//?/UNC/host/share/…") is the share, and a drive's ("//?/C:/…") the drive, as canonicalPath() reads them; another
+ * device path keeps its head. No ".." climbs past the server and the share's name: Windows stops there.
+ */
+function onShare(once) {
+  const long = /^\/[?.]\/(?:UNC(?=\/)|(?=[a-zA-Z]:(?:\/|$)))/i.exec(once)?.[0] ?? '';
+  const named = once.slice(long.length);
+  if (!named.startsWith('/')) return resolveDots(named);
+  const [root] = /^\/[^/]*(?:\/[^/]+)?/.exec(named);
+  return `/${root}${resolveDots(named.slice(root.length))}`;
 }
 
 /** Is it on a drive or a network share, where the case does not tell two files apart? */
 const foldsCase = (path) => ON_DRIVE.test(path) || /^[\\/]{2}/.test(path);
+
+/** The whole path of a file (wholePath) with the separator of the place it is in: "\\" on a drive or a network share. */
+export function spelledPath(p, cwd = null) {
+  const full = wholePath(p, cwd);
+  return full !== null && foldsCase(full) ? full.replace(/\//g, '\\') : full;
+}
 
 /**
  * A file as one key, however it was spelled: its whole path (wholePath), in lower case where the case does not tell two

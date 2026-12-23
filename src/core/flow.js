@@ -5,7 +5,7 @@ import { EDIT_TOOLS, askKind, prToolOutcome } from './tools.js';
 import { prRef, repoOf } from './refs.js';
 import { asText, clip, firstLine } from './text.js';
 import { agentCounts, jobsOf } from './jobs.js';
-import { counts, evidenceFor, fileKeyOf, runOutcome, wholePath } from './evidence.js';
+import { counts, evidenceFor, fileKeyOf, runOutcome, spelledPath } from './evidence.js';
 import { cwdAt } from './session.js';
 import { wakeKeyOf } from './story.js';
 
@@ -765,8 +765,6 @@ export function changedFilesOf(session, from = null, extra = null) {
   return out;
 }
 
-/** A drive or a network share as wholePath() writes one: its own separator is "\". */
-const BACKSLASHED = /^(?:[a-zA-Z]:(?:\/|$)|\/\/)/;
 /** The most changed first; of two changed as often, the one changed last. */
 const byChanges = (a, b) => (b.edits + b.writes) - (a.edits + a.writes) || (b.last ?? 0) - (a.last ?? 0);
 
@@ -791,8 +789,7 @@ export function changedRowsOf(session, extra = null) {
     const rows = mine ? own : byAgents;
     let row = rows.get(key);
     if (!row) {
-      const full = mine ? wholePath(c.p, cwd) : c.path;
-      row = { abs: BACKSLASHED.test(full) ? full.replace(/\//g, '\\') : full, edits: 0, writes: 0, added: 0, removed: 0, last: null };
+      row = { abs: mine ? spelledPath(c.p, cwd) : spelledPath(c.path), edits: 0, writes: 0, added: 0, removed: 0, last: null };
       if (mine) row.line = c.l; else row.agents = new Set();
       rows.set(key, row);
     }

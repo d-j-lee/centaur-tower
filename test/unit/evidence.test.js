@@ -236,6 +236,16 @@ test('wholePath: the path a key is made of, its case as written; a share keeps b
   assert.equal(wholePath(''), null);
 });
 
+test('wholePath: a share is its server and its name, which ".." does not climb past; its long form is the share, and a drive\'s is the drive; another device path keeps its head', () => {
+  for (const [p, whole] of [
+    ['\\\\Host\\Share\\..\\..\\Other\\x\\A.ts', '//Host/Share/Other/x/A.ts'], ['\\\\Host\\Share\\a\\..\\..\\A.ts', '//Host/Share/A.ts'], ['\\\\Host\\Share', '//Host/Share'],
+    ['\\\\?\\UNC\\Host\\Share\\a\\..\\A.ts', '//Host/Share/A.ts'], ['\\\\.\\unc\\Host\\Share\\A.ts', '//Host/Share/A.ts'],
+    ['\\\\?\\C:\\Repo\\a\\..\\A.ts', 'C:/Repo/A.ts'], ['\\\\.\\C:\\Repo\\A.ts', 'C:/Repo/A.ts'],
+    ['\\\\.\\pipe\\x', '//./pipe/x'], ['\\\\?\\GLOBALROOT\\Device\\x', '//?/GLOBALROOT/Device/x'],
+  ]) for (const cwd of [null, 'C:\\Repo', '\\\\Host\\Share\\Repo']) assert.equal(wholePath(p, cwd), whole, `${p} from ${cwd}`);
+  assert.equal(wholePath('..\\..\\..\\..\\A.ts', '\\\\Host\\Share\\Repo\\src'), '//Host/Share/A.ts', 'a relative path does not climb past it either');
+});
+
 test('wholePath: a path under a home directory is one whatever directory it was written from, and is left as it is written', () => {
   for (const cwd of ['/work', 'C:\\Repo', '\\\\Host\\Share', null]) {
     for (const [p, whole] of [['~/x.md', '~/x.md'], ['~user/x.md', '~user/x.md'], ['~/a/../x.md', '~/x.md'], ['~\\x.md', '~/x.md']]) assert.equal(wholePath(p, cwd), whole, `${p} from ${cwd}`);

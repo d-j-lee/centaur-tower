@@ -450,6 +450,62 @@ test('a file on the share a session stands on is looked up on the disk as before
   }
 });
 
+/** What the workspace list and the edits say of the files a session changed: a line for each row, with how many calls its path finds. */
+async function rowsAndCalls(f, env) {
+  const { placeFiles, touched } = await import('../../src/store/workspace.js');
+  const index = await indexOf([f], f.clock);
+  const detail = await placeFiles(await index.detail(f.id), () => null);
+  const rows = [];
+  for (const r of touched(detail, env)) {
+    const got = await index.fileEdits(f.id, r.path, env);
+    rows.push(`${r.path} · ${r.edits} · ${got.why ?? got.calls.length}${r.scratch ? ' scratch' : ''}${r.outside ? ' outside' : ''}`);
+  }
+  return { rows, count: detail.counts.files };
+}
+
+test('the calls on a file of a network share are found by the path the list shows, however each was spelled: the session\'s own and a subagent\'s, from a drive and from another share', async (t) => {
+  watchShares(t);
+  const LONG = '\\\\?\\UNC\\srv9\\share\\docs\\notes.md';
+  const SPELLED = [NOTES, '//srv9/share/docs/notes.md', LONG, '\\\\.\\UNC\\srv9\\share\\docs\\notes.md', '\\\\srv9\\share\\docs\\old\\..\\notes.md', '\\\\srv9\\share\\docs\\\\notes.md'];
+  for (const cwd of ['C:\\work\\app', '\\\\srv9\\home\\app', '\\\\srv9\\share\\app']) {
+    const where = cwd === '\\\\srv9\\share\\app' ? 'the same share' : 'elsewhere';
+    for (const p of SPELLED) {
+      assert.deepEqual(await rowsAndCalls(onShare(cwd, (f) => f.tool('Edit', editOn(p))), WIN_ENV), { rows: [`${NOTES} · 1 · 1 outside`], count: 1 }, `${p} from ${cwd}, ${where}`);
+      assert.deepEqual(await rowsAndCalls(onShare(cwd, (f) => byAgent(f, (a) => a.tool('Edit', editOn(p)))), WIN_ENV), { rows: [`${NOTES} · 1 · 1 outside`], count: 1 }, `a subagent's ${p} from ${cwd}, ${where}`);
+    }
+    const all = onShare(cwd, (f) => { for (const p of SPELLED) f.tool('Edit', editOn(p)); return f; });
+    assert.deepEqual(await rowsAndCalls(all, WIN_ENV), { rows: [`${NOTES} · ${SPELLED.length} · ${SPELLED.length} outside`], count: 1 }, `one file, one row, from ${cwd}`);
+  }
+  // The controls: a file in the session's own directory on the share, one on another drive, and "//" under a POSIX directory, which is "/".
+  assert.deepEqual(await rowsAndCalls(onShare('\\\\srv9\\share\\app', (f) => f.tool('Edit', editOn('\\\\srv9\\share\\app\\a.md')).tool('Edit', editOn('b.md'))), WIN_ENV),
+    { rows: ['\\\\srv9\\share\\app\\b.md · 1 · 1', '\\\\srv9\\share\\app\\a.md · 1 · 1'], count: 2 });
+  assert.deepEqual(await rowsAndCalls(onShare('C:\\work\\app', (f) => f.tool('Edit', editOn('D:\\docs\\a.md')).tool('Edit', editOn('/d/docs/a.md'))), WIN_ENV), { rows: ['D:\\docs\\a.md · 2 · 2 outside'], count: 1 });
+  assert.deepEqual(await rowsAndCalls(onShare('/work/app', (f) => f.tool('Edit', editOn('//work/app/a.md')).tool('Edit', editOn('/work/docs/b.md')).tool('Edit', editOn('//work/docs/b.md'))), ENV()),
+    { rows: ['/work/docs/b.md · 2 · 2 outside', '/work/app/a.md · 1 · 1'], count: 2 });
+});
+
+test('one file of the project is one row, and neither scratch nor outside: a ".." or a doubled separator in the path, on a share and on a drive; a scratch file on a share keeps its address', async (t) => {
+  watchShares(t);
+  const PROJECTS = [
+    ['\\\\srv9\\share\\proj', '\\\\srv9\\share\\proj\\a.js', ['\\\\srv9\\share\\proj\\src\\..\\a.js', '//srv9/share/proj/src/../a.js', '\\\\srv9\\share\\proj\\\\a.js', '\\\\srv9\\share\\\\proj\\a.js'], WIN_ENV],
+    ['C:\\Users\\me\\app', 'C:\\Users\\me\\app\\src\\b.js', ['C:\\Users\\me\\app\\\\src\\b.js', 'C:\\Users\\me\\\\app\\src\\b.js', 'C:\\Users\\me\\app\\lib\\..\\src\\b.js', '\\\\?\\C:\\Users\\me\\app\\src\\b.js'], WIN_ENV],
+    ['/work/app', '/work/app/src/b.js', ['/work/app//src/b.js', '/work//app/src/b.js', '/work/app/lib/../src/b.js', '//work/app/lib/../src/b.js'], ENV()],
+  ];
+  for (const [cwd, file, spelled, env] of PROJECTS) {
+    for (const p of spelled) {
+      const both = (f) => f.tool('Edit', editOn(file)).tool('Edit', editOn(p));
+      assert.deepEqual(await rowsAndCalls(onShare(cwd, both), env), { rows: [`${file} · 2 · 2`], count: 1 }, p);
+      assert.deepEqual(await rowsAndCalls(onShare(cwd, (f) => byAgent(f, both)), env), { rows: [`${file} · 2 · 2`], count: 1 }, `a subagent's ${p}`);
+    }
+  }
+  // Not counted, and listed under the address it has: "//srv9/share/…", as the model keeps it, is no folder of this machine.
+  assert.deepEqual(await rowsAndCalls(onShare('C:\\work\\app', (f) => f.tool('Write', { file_path: '\\\\srv9\\share\\.claude\\notes.md', content: 'x' })), WIN_ENV),
+    { rows: ['\\\\srv9\\share\\.claude\\notes.md · 0 · 1 scratch outside'], count: 0 });
+  // A project that lives in a scratch folder of a share: a file reached by ".." is the project's still.
+  assert.deepEqual(await rowsAndCalls(onShare('\\\\srv9\\share\\.claude\\skills\\x', (f) => f.tool('Edit', editOn('\\\\srv9\\share\\.claude\\skills\\x\\lib\\..\\a.md'))), WIN_ENV),
+    { rows: ['\\\\srv9\\share\\.claude\\skills\\x\\a.md · 1 · 1'], count: 1 });
+});
+
 test('every Claude configuration directory the tower reads with --root is refused as secret_dir by the edits and by the workspace reader, as ~/.claude is', async () => {
   const { routes: wsRoutes } = await import('../../src/server/routes/workspace.js');
   const root = fs.realpathSync(tmpDir('centaur-claude-alt-'));

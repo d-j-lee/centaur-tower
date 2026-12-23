@@ -300,15 +300,17 @@ test('a file on a network share the session does not stand on: it is not opened,
     });
   }
   const { app } = await towerWith(t, (s) => {
-    s.tool('Edit', { file_path: '\\\\?\\UNC\\srv9\\share\\plan.md', old_string: 'v1', new_string: 'v2' }, { text: 'The file has been updated.' })
+    s.tool('Edit', { file_path: '\\\\srv9\\share\\plan.md', old_string: 'v1', new_string: 'v2' }, { text: 'The file has been updated.' })
+      .tool('Edit', { file_path: '\\\\?\\UNC\\srv9\\share\\old\\..\\plan.md', old_string: 'v2', new_string: 'v3' }, { text: 'The file has been updated.' })
       .tool('Write', { file_path: '\\\\?\\pipe\\agent', content: 'x' }, { text: 'ok' });
   }, { cwd: 'C:\\work\\app' });
   const { page, seen } = await open(t, app, 1440, { id: EID });
+  assert.equal(await touchedItem(page, 'plan.md').count(), 1, 'one file, however it was spelled');
   await touchedItem(page, 'plan.md').locator('.ws-open').click();
   await page.waitForSelector('.ws-refused');
   assert.match(await page.locator('.ws-refused').innerText(), /UNC·장치 경로는 받지 않습니다/);
   await calls(page).first().waitFor();
-  assert.deepEqual([await calls(page).locator('.d-del .code').allInnerTexts(), await calls(page).locator('.d-add .code').allInnerTexts()], [['v1'], ['v2']]);
+  assert.deepEqual([await calls(page).locator('.d-del .code').allInnerTexts(), await calls(page).locator('.d-add .code').allInnerTexts()], [['v1', 'v2'], ['v2', 'v3']]);
   await touchedItem(page, 'agent').locator('.ws-open').click();
   await page.waitForFunction(() => /pipe/.test(document.querySelector('.ws-file-head')?.textContent ?? '') && document.querySelector('.ws-refused'));
   await page.waitForTimeout(300);

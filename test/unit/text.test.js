@@ -41,3 +41,10 @@ test('the drive alone is the drive to MOUNTED_DRIVE only: a path to a file goes 
     assert.deepEqual([relPath(p, 'C:\\Repo'), wholePath(p, 'C:\\Repo')], [p, p], p);
   }
 });
+
+test('relPath: a separator written twice after the directory is one: what is left is a path inside it, never one from a root', () => {
+  for (const [p, cwd] of [['C:\\Repo\\\\src\\A.ts', 'C:\\Repo'], ['/c/Repo//src/A.ts', 'C:\\Repo'], ['/work/shop//src/A.ts', '/work/shop'], ['\\\\Host\\Share\\Repo\\\\src\\A.ts', '\\\\Host\\Share\\Repo']]) {
+    assert.equal(relPath(p, cwd), 'src/A.ts', p);
+  }
+  assert.equal(relPath('//Host/Share/A.ts', 'C:\\Repo'), '//Host/Share/A.ts', 'outside the directory: as it was written');
+});

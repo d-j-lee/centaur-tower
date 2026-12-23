@@ -6,7 +6,8 @@ import { keptId, sealOf, sealed } from './redact.js';
 import { namesLargeWindow } from './metrics.js';
 import { tailOpenOf } from './status.js';
 import { VERIFYING, analyzeCommand, changedAfter, checkOf } from './shell.js';
-import { asText, clip, countLines, firstLine, headline, isScratchPath, own, relPath, resolveDots } from './text.js';
+import { wholePath } from './evidence.js';
+import { asText, clip, countLines, firstLine, headline, isScratchPath, own, relPath } from './text.js';
 import { AGENT_TOOLS, EDIT_TOOLS, FILE_TOOLS, SHELL_TOOLS, checkOutput, describeTool, filePathOf, isObj, prToolOutcome, toolClass } from './tools.js';
 import { repoOf } from './refs.js';
 import { runsPreToolUse } from './hookpoints.js';
@@ -250,7 +251,7 @@ export function cwdAt(s, line) {
  * the session had when it edited it.
  */
 export function changesProject(s, raw) {
-  const full = resolveDots(raw);
+  const full = wholePath(raw);
   const inside = [s.cwdNow, s.cwd].map((dir) => (dir ? relPath(full, dir) : full)).filter((rel) => rel !== full);
   return inside.length ? inside.some((rel) => !isScratchPath(rel)) : !isScratchPath(full);
 }
@@ -283,8 +284,10 @@ function touchFile(s, input, name, ev) {
   // path from another directory (after a `cd`) is another file, and moves `lastLine`, not this (E14).
   const editCwd = f.editCwd;
   f.editCwd = s.cwdNow;
-  // Only scratch files do not change what a check verified. A file in a sibling repository does.
-  const change = changesProject(s, raw) ? markChange(s, ev, { file: resolveDots(raw), added, removed, write: name === 'Write' }) : null;
+  // Only scratch files do not change what a check verified. A file in a sibling repository does. Where the session stands
+  // says what "//x" and "/c/x" are; a relative path stays relative, placed by the directory of the change's line.
+  const file = wholePath(raw, /^[\\/]/.test(raw) ? s.cwdNow : null);
+  const change = changesProject(s, file) ? markChange(s, ev, { file, added, removed, write: name === 'Write' }) : null;
   // Counted when it is issued — the cautious reading while the result is out — and taken back if the result is an error.
   const prev = EDIT_OUT.get(f) ?? null;
   const before = s.editing.get(prev);
