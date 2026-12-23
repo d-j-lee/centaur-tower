@@ -302,3 +302,13 @@ test('a turn and the words inside it carry the line they were heard at; a final 
   assert.deepEqual(Object.keys(buildStory(load(g)).turns[0].final), ['line', 'text']);
   assert.ok(!Object.hasOwn(buildStory(load(fake().prompt('고쳐줘'))).turns[0], 'heard'), 'not read yet');
 });
+
+test('a message to another session and a workflow run are tool calls of their turn, but no subagent of it: only Agent and Task start one', () => {
+  const agents = (name, input) => buildStory(load(fake().prompt('go').tool(name, input, { text: 'ok' }).end('끝'))).turns.map((t) => [t.stats.tools, t.stats.agents]);
+  for (const [name, input, n] of [
+    ['SendMessage', { to: 'review', message: 'x' }, 0],
+    ['Workflow', { script: 'x' }, 0],
+    ['Agent', { description: 'a', subagent_type: 'Explore', prompt: 'x' }, 1],
+    ['Task', { description: 'a', subagent_type: 'Explore', prompt: 'x' }, 1],
+  ]) assert.deepEqual(agents(name, input), [[1, n]], name);
+});

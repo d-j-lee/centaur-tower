@@ -1,6 +1,6 @@
 // Compresses a session's event stream into a hierarchy a person can hold in their head:
 // turn (one human prompt, or one wake) → phase (one stated intention) → step (one burst of similar tool calls).
-import { askKind } from './tools.js';
+import { AGENT_TOOLS, askKind } from './tools.js';
 import { headline } from './text.js';
 import { DIRECTIVE_MARK } from './normalize.js';
 import { cwdAt } from './session.js';
@@ -100,7 +100,10 @@ function addTool(turn, phase, ev, session) {
   turn.stats.tools += 1;
   if (ev.cls === 'edit' && !ev.err) { turn.stats.edits += 1; turn._files.add(ev.detail); }      // a failed edit changed no file
   if (ev.cls === 'run') turn.stats.commands += 1;
-  if (ev.cls === 'delegate' && !ev.denied) turn.stats.agents += 1;      // a denied one started no subagent (session.js agentsDenied)
+  // The calls that start a subagent: a message to another agent and a workflow run share their class and are none. Nor is a
+  // denied one, though it did run where its subagent left a transcript: that is on the disk, which only the index reads
+  // (agentRows).
+  if (AGENT_TOOLS.has(ev.name) && !ev.denied) turn.stats.agents += 1;
 }
 
 /** @returns {{turns: object[]}} */

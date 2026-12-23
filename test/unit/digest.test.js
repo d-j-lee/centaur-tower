@@ -69,6 +69,13 @@ test('digest: every turn line carries its T<n>, and the markers it returns are t
   assert.ok(d.markers.includes('T12') && d.markers.some((m) => /^C\d+$/.test(m)) && d.markers.some((m) => /^A\d+$/.test(m)));
 });
 
+test('digest: a turn that only sent a message to another session says no subagent; one that started one says one', async () => {
+  const { detail } = await detailOf([fake().prompt('tell the other session').tool('SendMessage', { to: 'review', message: 'done' }, { text: 'sent' }).end('Sent.')
+    .prompt('look into it').tool('Agent', { description: 'look', subagent_type: 'Explore', prompt: 'x' }, { text: 'done' }).end('Looked.')]);
+  const lines = digestOf(detail, { now: NOW, kind: 'brief', fence: FENCE }).text.split('\n').filter((l) => /^- T\d+ .* 도구 \d/.test(l));
+  assert.deepEqual(lines.map((l) => / · 서브에이전트 \d+/.exec(l)?.[0] ?? null), [null, ' · 서브에이전트 1']);
+});
+
 test('digest: bounded — a 2,000-turn session fits the limit, and a small limit holds too, the newest turns kept', async () => {
   const { detail } = await detailOf([long(2000)]);
   const d = digestOf(detail, { now: NOW, kind: 'brief', fence: FENCE });
