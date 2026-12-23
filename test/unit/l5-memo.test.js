@@ -287,14 +287,52 @@ test('a line of a subagent that changes no file makes no list of files again; on
   assert.deepEqual([more.filesByAgents.map((r) => r.path), more.counts.files], [['other.js', 'theirs.js'], 2]);
 });
 
-test('what is kept of the files changed is what a tower started now would say, after every line', async () => {
-  const DENIED = { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' };
-  for (const [cwd, at] of DIRS) {
+test('a line of a subagent that changes no file reads none of its changes again, the session opened or not', async () => {
+  for (const [cwd, at] of DIRS) for (const opened of [false, true]) {
+    const where = `${cwd}, ${opened ? 'opened' : 'not opened'}`;
     const f = fake({ cwd }).prompt('go');
     let a = null;
+    f.agent({ type: 'general-purpose', description: 'a', build: (sub) => { a = sub; for (let i = 0; i < 40; i += 1) edited(sub, at(`f${i}.js`)); } });
+    const { index, write } = await growing(f);
+    const look = async () => { const [{ counts, evidence }] = index.overview().sessions; if (opened) await index.detail(f.id); return [counts.files, evidence]; };
+    assert.deepEqual(await look(), [40, 'none'], where);
+    const { changes } = index.entries.get(f.id).agents.get(a.agentId).session;
+    const reads = ['p', 'l'].map((key) => readsOf(changes, key));
+    await write(() => a.tool('Read', { file_path: at('f1.js') }, { text: 'x' }).tool('Bash', { command: 'npm test' }, { text: '1 passing' }));
+    assert.deepEqual(await look(), [40, 'verified'], `${where}: its check is read`);
+    assert.deepEqual(reads.map((r) => r.n), [0, 0], `${where}: read again`);
+    await write(() => edited(a, at('one-more.js')));
+    assert.deepEqual(await look(), [41, 'stale'], where);
+  }
+});
+
+test('what stands after a directive takes the names an opened session keeps: a new line, an edit too, reads the path of no earlier change, and one that changes no file counts none of them again', async () => {
+  for (const [cwd, at] of DIRS) {
+    const f = fake({ cwd }).prompt('go').stopFeedback('d1', '테스트도 고쳐줘');
+    for (let i = 0; i < 40; i += 1) edited(f, at(`f${i % 20}.js`));
+    const { index, write, session } = await growing(f);
+    const after = async () => (await index.detail(f.id)).directivesAfter.map((d) => d.after.files);
+    assert.deepEqual(await after(), [20], cwd);
+    const reads = readsOf(session.changes, 'p');
+    const counted = readsOf(session.changes, 'open');
+    await write((s) => s.tool('Read', { file_path: at('f2.js') }, { text: 'x' }));
+    assert.deepEqual([await after(), reads.n, counted.n], [[20], 0, 0], `${cwd}: a line that changes no file`);
+    await write((s) => edited(s, at('new.js')));
+    assert.deepEqual([await after(), reads.n], [[21], 0], `${cwd}: an edit`);
+  }
+});
+
+test('what is kept of the files changed is what a tower started now would say, after every line', async () => {
+  const DENIED = { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' };
+  for (const [cwd, at] of [...DIRS, ['\\\\srv9\\share\\shop-api', (name) => `\\\\srv9\\share\\shop-api\\${name}`]]) {
+    const f = fake({ cwd }).prompt('go').stopFeedback('d1', '테스트도 고쳐줘');
+    let a = null;
+    let b = null;                       // has a worktree of its own, and writes in the session's tree too
     f.agent({ type: 'general-purpose', description: 'a', build: (sub) => { a = edited(sub, at('theirs.js')); } });
+    const [sub, tree] = ['src', '.claude/worktrees/w'].map((name) => at(cwd.includes('\\') ? name.replaceAll('/', '\\') : name));
+    f.agent({ type: 'general-purpose', description: 'w', build: (own) => { b = own; b.cwd = tree; edited(edited(b, 'b.js'), at('src/w.js')); } });
+    f.agents[1].meta.worktreePath = tree;
     const { index, root, write } = await growing(edited(f, at('src/a.js')));
-    const sub = cwd.includes('\\') ? `${cwd}\\src` : `${cwd}/src`;
     /** A session's other call answers first: its own result comes after `between`. */
     const late = (s, name, input, between, res) => { s.tool(name, input, { pending: true }); const { open } = s; between(s); s.open = open; s.result(res); };
     const steps = [
@@ -308,8 +346,20 @@ test('what is kept of the files changed is what a tower started now would say, a
       ['two at once, the first answered last and failed', (s) => late(s, 'Edit', { file_path: at('src/a.js'), old_string: 'a', new_string: 'b' }, (x) => edited(x, at('src/b.js')), { error: 'no' })],
       ['a record of an earlier time from another directory', (s) => { const { clock } = s; s.clock = T0 - MIN; s.cwd = sub; s.meta('a note'); s.clock = clock; }],
       ['a relative path from there', (s) => edited(s, 'a.js')],
+      ['the subagent reads a file, and the session stands there', () => a.tool('Read', { file_path: at('theirs.js') }, { text: 'x' })],
       ['the subagent edits, and it has no result yet', () => a.tool('Edit', { file_path: at('src/a.js'), old_string: 'a', new_string: 'b' }, { pending: true })],
+      ['the subagent\'s check meanwhile', () => { const { open } = a; a.tool('Bash', { command: 'npm test' }, { text: '1 passing' }); a.open = open; }],
       ['its result', () => a.result({ text: 'ok' })],
+      ['the subagent\'s two at once, the first answered last and failed', () => late(a, 'Edit', { file_path: at('no.js'), old_string: 'a', new_string: 'b' }, (x) => edited(x, 'rel.js'), { error: 'no' })],
+      ['the subagent\'s edit is denied', () => a.tool('Edit', { file_path: at('denied.js'), old_string: 'a', new_string: 'b' }, DENIED)],
+      ['the subagent\'s command that changes files has no result yet', () => a.tool('Bash', { command: 'npx prettier --write .' }, { pending: true })],
+      ['its result: denied', () => a.result(DENIED)],
+      ['the one with a worktree reads a file', () => b.tool('Read', { file_path: at('src/w.js') }, { text: 'x' })],
+      ['it edits its own checkout', () => edited(b, 'b.js')],
+      ['it edits the session\'s tree', () => edited(b, at('src/w2.js'))],
+      ['the session goes into that worktree', (s) => { s.cwd = tree; s.say('here'); }],
+      ['the one with a worktree reads a file, and the session stands in it', () => b.tool('Read', { file_path: at('src/w.js') }, { text: 'x' })],
+      ['the session goes back', (s) => { s.cwd = sub; s.say('back'); }],
       ['a second subagent comes', (s) => s.agent({ type: 'general-purpose', description: 'b', build: (x) => edited(x, at('second.js')) })],
       ['the first one\'s command that changes files', () => a.tool('Bash', { command: 'npx prettier --write .' }, { text: 'ok' })],
       ['a command that changes files after its own check', (s) => late(s, 'Bash', { command: 'npm test && npx prettier --write .' }, (x) => x.tool('Read', { file_path: at('src/a.js') }, { text: 'x' }), { text: 'ok' })],
@@ -322,7 +372,8 @@ test('what is kept of the files changed is what a tower started now would say, a
     const said = async (of) => {
       const row = of.overview().sessions[0];
       const d = await of.detail(f.id);
-      return { counts: row.counts, since: row.since, filesOwn: d.filesOwn, filesByAgents: d.filesByAgents, settled: d.filesByAgentsSettled };
+      return { counts: row.counts, since: row.since, filesOwn: d.filesOwn, filesByAgents: d.filesByAgents, settled: d.filesByAgentsSettled,
+        work: of.workOf(of.entries.get(f.id)).work, evidence: d.evidenceDetail, after: d.directivesAfter };
     };
     await said(index);
     for (const [what, step] of steps) {
@@ -333,7 +384,7 @@ test('what is kept of the files changed is what a tower started now would say, a
       assert.deepEqual(await said(index), await said(now), `${cwd}: ${what}`);
     }
     const last = await said(index);
-    assert.deepEqual([last.counts.files, last.counts.filesAtLeast], [5, true], `${cwd}: src/a.js, one file however it was written, src/b.js, rel.js and one of each subagent`);
+    assert.deepEqual([last.counts.files, last.counts.filesAtLeast], [7, true], `${cwd}: src/a.js, one file however it was written, src/b.js, rel.js, one of each of two subagents and two of the one with a worktree`);
   }
 });
 
@@ -346,4 +397,15 @@ test('a transcript written anew is listed by the changes it holds now, as many a
   writeTree(root, [other]);
   await index.scan();
   assert.deepEqual(await names(), ['/work/shop-api/b.js']);
+});
+
+test('a subagent\'s transcript written anew is read by the changes it holds now, as many as before or not', async () => {
+  const f = fake().prompt('go');
+  const wrote = (file) => { const x = fake({ id: f.id }).prompt('go'); x.agent({ type: 'general-purpose', description: 'a', build: (sub) => edited(sub, `/work/shop-api/${file}`) }); return x; };
+  const { index, root } = await indexOf([wrote('a-long-name-of-a-file.js')], () => f.clock + MIN);
+  const names = async () => (await index.detail(f.id)).filesByAgents.map((r) => r.path);
+  assert.deepEqual(await names(), ['a-long-name-of-a-file.js']);
+  writeTree(root, [wrote('b.js')]);
+  await index.scan();
+  assert.deepEqual(await names(), ['b.js']);
 });

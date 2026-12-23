@@ -6,6 +6,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpDir } from '../helpers.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
+import { State } from '../../src/store/state.js';
 import { parseArgs, ROWS, GROUPS, FULL, MEMORY_MB, median, noiseOf, verdictOf, tableOf, exitCodeOf, reasonOf, main } from '../measure/compare-trees.mjs';
 
 const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -148,6 +151,7 @@ test('a small run of every group on this tree measures every row, and leaves not
   try {
     const { log, err } = await ran(['--base', repo, '--head', repo, '--json'], SMALL);
     const said = JSON.parse(log);
+    assert.equal(said.posix, false, 'which kind of path was planted');
     assert.deepEqual(said.results.map((r) => r.id), ROWS.map((r) => r.id), err);
     for (const r of said.results) assert.ok(r.verdict !== 'missing' && r.base > 0 && r.head > 0, `${r.id}: ${JSON.stringify(r)}`);
     assert.ok(!log.includes(temp) && !log.includes(repo), 'no path in what is printed');
@@ -183,6 +187,25 @@ test('the made-up sessions work on a Windows drive, and with --posix under /work
     for (const folder of seen.folders) assert.match(folder, encoded);
     for (const place of seen.places) assert.match(place, inside);
   }
+});
+
+test('the subagents of the agents row change files too, as many as they read, and an index counts each of them; --json says the kind of path', { timeout: 120_000 }, async () => {
+  const temp = tmpDir('centaur-compare-agents-');
+  const { log, err } = await inTemp(temp, () => ran(['--base', repo, '--head', repo, '--only', 'agents', '--keep', '--json', '--posix'], SMALL));
+  assert.equal(JSON.parse(log).posix, true, err);
+  const [run] = fs.readdirSync(temp);
+  const root = path.join(temp, run, 'agents-0', 'claude');
+  const files = fs.readdirSync(root, { recursive: true }).map(String).filter((f) => f.includes(`${path.sep}subagents${path.sep}`) && f.endsWith('.jsonl'));
+  assert.equal(files.length, SMALL.agents);
+  for (const file of files) {
+    const text = fs.readFileSync(path.join(root, file), 'utf8');
+    const named = (tool) => [...text.matchAll(/"name":"(\w+)"/g)].filter(([, name]) => name === tool).length;
+    assert.deepEqual([named('Read'), named('Edit')], [2, 2], file);
+  }
+  const state = new State(path.join(temp, 'state'));
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, readOnly: true }) });
+  await index.scan();
+  assert.equal(index.overview().sessions[0].counts.files, 2 * SMALL.agents);
 });
 
 /** A copy of this tree in which each [file, text, more] has `more` right after the one place that says `text`. */

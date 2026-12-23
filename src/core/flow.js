@@ -732,6 +732,9 @@ function ownNames(session, c) {
   return names;
 }
 
+/** The key of the file a session's own change names (fileKeyOf), kept or worked out; null for a shell command's, which names none. */
+export const changeKeyOf = (session, c) => (NAMES.get(c) ?? ownNames(session, c))?.key ?? null;
+
 /**
  * Walks the changes after `from` (all of them where it is null) that a count of files is made of: the session's own that
  * name a file, from the newest back to the first one at or before `from`, then its subagents' (`extra.touched`, which

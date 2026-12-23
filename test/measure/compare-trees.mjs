@@ -201,12 +201,16 @@ function turn(s, n, more = null) {
   s.end(`Retry ${n % 12} backs off now, and its tests pass.`);
 }
 
-/** A subagent that reads two files and reports; `keep` receives its FakeSession. */
-function subagent(s, n, keep = null) {
-  s.agent({ type: 'Explore', description: `Find the callers of retry ${n}`, build: (sub) => {
+/** A subagent that reads two files and reports; `keep` receives its FakeSession, and `edits`: it changes both files too. */
+function subagent(s, n, { keep = null, edits = false } = {}) {
+  s.agent({ type: edits ? 'general-purpose' : 'Explore', description: `${edits ? 'Change' : 'Find'} the callers of retry ${n}`, build: (sub) => {
     keep?.(sub);
-    for (const f of ['queue', 'charge']) sub.tool('Read', { file_path: sourceOf(s, `${f}-${n}.js`) }, { text: 'retry();\n'.repeat(10) });
-    sub.end(`Two callers of retry ${n}.`);
+    for (const f of ['queue', 'charge']) {
+      const file = sourceOf(s, `${f}-${n}.js`);
+      sub.tool('Read', { file_path: file }, { text: 'retry();\n'.repeat(10) });
+      if (edits) sub.tool('Edit', { file_path: file, old_string: 'retry();', new_string: `retry(${n});` }, { text: 'The file has been updated.' });
+    }
+    sub.end(`Two callers of retry ${n}${edits ? ' changed' : ''}.`);
   } });
 }
 
@@ -262,14 +266,14 @@ function plantLong(dir, { long, longTurns, posix }, { State, Desk }) {
   return { root, home, ...growing(sessions.map((s) => [s, s.id, fileOf(root, s)])) };
 }
 
-/** One session with many subagents: what grows is a subagent's file, another one each time. */
+/** One session with many subagents, each of which changed the files it read: what grows is a subagent's file, another one each time. */
 function plantAgents(dir, { agents, posix }) {
   const root = path.join(dir, 'claude');
   const s = new FakeSession({ id: idOf(0), cwd: folderOf(0, posix), start: Date.now() - agents * TURN_MS });
-  s.prompt('Find every caller of the retries.');
+  s.prompt('Change every caller of the retries.');
   const subs = [];
-  for (let n = 0; n < agents; n += 1) subagent(s, n, (sub) => subs.push(sub));
-  s.end('Every caller is found.');
+  for (let n = 0; n < agents; n += 1) subagent(s, n, { keep: (sub) => subs.push(sub), edits: true });
+  s.end('Every caller is changed.');
   writeTree(root, [s]);
   const file = (sub) => path.join(fileOf(root, s).slice(0, -'.jsonl'.length), 'subagents', `agent-${sub.agentId}.jsonl`);
   return { root, home: path.join(dir, 'state'), ...growing(subs.map((sub) => [sub, s.id, file(sub)])) };
@@ -798,7 +802,7 @@ export async function main(argv = process.argv.slice(2), io = { log: (s) => cons
   if (stopped) process.exit(128 + os.constants.signals[stopped]);
   const results = ROWS.filter((r) => o.only.includes(r.group)).map((r) => verdictOf(r, samples[r.id] ?? { a: [], b: [], head: [] }));
   const [base, head] = [trees.base, trees.head].map((t) => ({ version: t.version, commit: t.commit }));
-  const report = { kit: KIT, base, head, machine: machineOf(), results };
+  const report = { kit: KIT, base, head, machine: machineOf(), posix: o.posix, results };
   if (o.json) io.log(JSON.stringify({ ...report, samples }, null, 2));
   else {
     const named = (t) => `centaur-tower ${t.version ?? '?'}${t.commit ? ` (${t.commit})` : ''}`;

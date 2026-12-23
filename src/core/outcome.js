@@ -1,12 +1,15 @@
-// What came after a person's decision, read from the session's record each time and kept nowhere.
+// What came after a person's decision, read from the session's record. How it went on is worked out each time and kept
+// nowhere. Two steps on the way are kept with the model of the session: which calls a request can be about (LOOKS), and
+// which files the session changed after a directive (FILES).
 // callOutcome: how a tool call a person decided on ended. It says how the whole call ended and only where the record says
 // so: never that a command in it worked, and where nothing can be told, why.
 // afterDirectives: what stands in the record after a directive was read, in its order and never as the directive's doing.
 // Pure: the caller hands in the desk's request or stop, the models it has read, and what it knows of the session's
 // process. Neither the hook nor the status line loads this module (test/unit/outcome.test.js).
-import { decides, fileKeyOf, isAfter, latestRuns } from './evidence.js';
+import { decides, isAfter, latestRuns } from './evidence.js';
+import { changeKeyOf } from './flow.js';
 import { lives, shellOf } from './jobs.js';
-import { COMMAND_KEEP, cwdAt } from './session.js';
+import { COMMAND_KEEP } from './session.js';
 import { VERIFYING } from './shell.js';
 import { HUMAN_SOURCES } from './story.js';
 import { NAME_KEEP, asText, clip } from './text.js';
@@ -247,6 +250,9 @@ function shelf(items, at) {
   return (from, to) => kept.slice(countBefore(kept, at, from), countBefore(kept, at, to));
 }
 
+/** The same of a list the model wrote in the order of its lines: it is neither copied nor put in order. */
+const written = (items, at) => (from, to) => items.slice(countBefore(items, at, from), countBefore(items, at, to));
+
 /** The items of a list by the subagent they name. */
 function byAgent(items, idOf) {
   const found = new Map();
@@ -306,9 +312,9 @@ function shelvesOf(session, agents, work, evidence, acts) {
     // Its acts (spread), read from its model once, and only when a window asks.
     actsBy: (id) => { if (!read.has(id)) read.set(id, spread(acts(id))); return read.get(id); },
     standing: latestRuns(evidence?.runs),
-    edits: shelf(session.events.filter((ev) => ev.k === 'U' && ev.cls === 'edit'), (ev) => ev.l),
-    changes: shelf(session.changes, (c) => c.l),
-    commands: shelf(session.commands, (c) => c.line),
+    events: written(session.events, (ev) => ev.l),
+    changes: written(session.changes, (c) => c.l),       // a late one (session.js) stands half a line on, and a place is a whole line
+    commands: written(session.commands, (c) => c.line),
     jobs: shelf([...session.background, ...session.shells, ...session.monitors], (job) => job.line),
     launches: shelf(agents, (a) => a.line),
     ownRuns: shelf(runs, (x) => x.run.line),
@@ -373,6 +379,26 @@ function agentsActed(w, launched, { agents, lastOf, actsBy }) {
 }
 
 /**
+ * The files the session itself changed in each window, by the model: counted again only once a change was made, answered
+ * or taken back (its `changesRev`), so that a line that changes no file counts none of a long turn's files.
+ */
+const FILES = new WeakMap();
+
+/** The files (changeKeyOf) of the session's own changes in a window, `own`: those that have their result, a shell command's naming none. */
+function ownFiles(session, { from, to }, own) {
+  let kept = FILES.get(session);
+  if (!kept || kept.changesRev !== session.changesRev) FILES.set(session, kept = { changesRev: session.changesRev, windows: new Map() });
+  const place = `${from} ${to}`;
+  let files = kept.windows.get(place);
+  if (!files) {
+    files = new Set(own.filter((c) => !c.open).map((c) => changeKeyOf(session, c)));
+    files.delete(null);
+    kept.windows.set(place, files);
+  }
+  return files;
+}
+
+/**
  * What a window holds.
  * @param {{from:number, to:number, since:number, until:number, open:boolean}} w from, to: its lines · since, until: its
  *   times, for the work of a subagent · open: it is the last window, and nothing has ended it
@@ -389,12 +415,12 @@ function windowOf(w, shelves) {
   const theirs = shelves.touchedBy(ids);
   const meanwhile = shelves.changedAt(w.since, w.until);
   const commands = shelves.commands(w.from, w.to);
-  const edits = shelves.edits(w.from, w.to);
+  const edits = shelves.events(w.from, w.to).filter((ev) => ev.k === 'U' && ev.cls === 'edit');
   const atWork = launched.filter((a) => a.atWork === true).length;
   const jobs = shelves.jobs(w.from, w.to).length;
 
-  const files = new Set(own.filter((c) => c.p && !c.open).map((c) => fileKeyOf(c.p, cwdAt(session, c.l))));
-  for (const c of theirs) if (c.key !== null && !c.open) files.add(c.key);
+  const files = ownFiles(session, w, own);
+  const more = new Set(theirs.filter((c) => c.key !== null && !c.open && !files.has(c.key)).map((c) => c.key));
   const shell = commands.some((c) => c.mutating === true && c.denied !== true) || theirs.some((c) => c.key === null);
   const unanswered = edits.some((ev) => !ev.done);      // an edit with no result: it may have been made
 
@@ -407,8 +433,8 @@ function windowOf(w, shelves) {
   const acted = () => (known ??= runs.some((run) => run.agentId !== null) || agentsActed(w, launched, shelves));
 
   const seen = {};
-  if (files.size) {
-    seen.files = files.size;
+  if (files.size + more.size) {
+    seen.files = files.size + more.size;
     if (shell || atWork) seen.least = true;
   } else if (shell) seen.shellOnly = true;
   else if (!unanswered && edits.some((ev) => ev.done && !ev.err) && !acted()) seen.scratchOnly = true;

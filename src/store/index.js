@@ -1815,7 +1815,8 @@ export class Index extends EventEmitter {
    *
    * Each subagent's part (agentWork) is kept on the entry, and read again only once what it is read from has moved: that
    * subagent, the worktree its meta names, or the directories the session calls its own. A line the session writes from
-   * where it stood reads none of them again, however many there are.
+   * where it stood reads none of them again, however many there are. What the subagent changed stands longer, over every
+   * line of its own that changes no file (its `changesRev`): then only its commands are read again.
    * @returns {null|{changes:(number|null)[], runs:object[], sent:object[], touched:object[], last:object[]}} null for a
    *   session with no subagent; the parts one after another, so `touched` is not in order of time
    */
@@ -1825,9 +1826,11 @@ export class Index extends EventEmitter {
     const parts = new Map();             // a new one each pass: a subagent that is gone leaves with the old one
     const placed = new Map();
     for (const a of e.agents.values()) {
-      const key = [this.revOf(a.session), a.meta?.worktree ?? '', e.session.cwd ?? '', e.session.cwdNow ?? ''].join('\0');
+      const { rev, changesRev } = a.session;
+      const of = [a.session, changesRev, a.meta?.worktree ?? null, e.session.cwd, e.session.cwdNow];     // what its changes are read from
       let part = e.parts?.get(a.agentId);
-      if (part?.key !== key) { part = { key, ...this.agentWork(e.session, a, placed) }; this.builds.parts += 1; }
+      const stands = !!part && part.of.every((x, i) => x === of[i]);
+      if (!stands || part.rev !== rev) { part = { of, rev, ...this.agentWork(e.session, a, placed, stands ? part : null) }; this.builds.parts += 1; }
       parts.set(a.agentId, part);
       for (const list of Object.keys(work)) for (const x of part[list]) work[list].push(x);
     }
@@ -1847,18 +1850,20 @@ export class Index extends EventEmitter {
    * @param {object} session the session's model @param {{agentId:string, session:object, meta:object|null}} a
    * @param {Map<string|null, {cwd:string|null, other:boolean, covers:boolean|null, files:Map<string, object>}>} placed what
    *   each directory is to the session, and what the files named from it are, shared by the subagents read in one pass
+   * @param {{changes:(number|null)[], touched:object[]}|null} kept its part as read before, where its changes still stand:
+   *   they are taken from it and none is read
    * @returns {{changes:(number|null)[], runs:object[], sent:object[], touched:{t:number|null, key:string|null,
    *   path:string|null, added:number, removed:number, agentId:string, write:boolean, open:boolean}[],
    *   last:{agentId:string, t:number|null}[]}} `path`: the file's whole path (wholePath) · `open`: an edit with no result
    *   yet, or whose result never came
    */
-  agentWork(session, a, placed) {
-    const changes = [];
+  agentWork(session, a, placed, kept) {
+    const changes = kept?.changes ?? [];
     const runs = [];
     // What a subagent's commands sent off the machine leaves it from wherever it stood: the session's ledger and its since
     // count it as the session's own (decisionsOf, sinceOf). Only what they read of a command: when, how it went, what it sent.
     const sent = [];
-    const touched = [];
+    const touched = kept?.touched ?? [];
     const { agentId } = a;
     for (const c of a.session.commands) {
       if (Array.isArray(c.outbound) && c.outbound.length) sent.push({ ts: c.ts, ok: c.ok, denied: c.denied, interrupted: c.interrupted, background: c.background, outbound: c.outbound, agentId });
@@ -1892,11 +1897,9 @@ export class Index extends EventEmitter {
     const inThisTree = (c) => fileAt(c)?.named === true;
     // Given a worktree of its own (its meta says so), its work is on that checkout — except a file it wrote here by its full path.
     const away = !!a.meta?.worktree;
-    if (away) { for (const c of a.session.changes) if (inThisTree(c)) changes.push(c.t); }
-    else {
-      // A change counts wherever else the subagent stood, like the session's own edit to any file that is not scratch. A check must have run in the tree or above it to say anything about it. Where
-      // the place cannot be told the change still counts and the check does not: neither then claims anything.
-      for (const c of a.session.changes) if (!at(c.l).other || inThisTree(c)) changes.push(c.t);
+    // A change counts wherever else the subagent stood, like the session's own edit to any file that is not scratch. A check must have run in the tree or above it to say anything about it. Where
+    // the place cannot be told the change still counts and the check does not: neither then claims anything.
+    if (!away) {
       for (const c of a.session.commands) {
         if (at(c.line).covers !== true) continue;
         const run = { ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: c.checkLine ?? null, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId, elsewhere: c.elsewhere === true, denied: c.denied === true, interrupted: c.interrupted === true };
@@ -1904,8 +1907,11 @@ export class Index extends EventEmitter {
         runs.push(run);
       }
     }
+    const last = [{ agentId, t: a.session.lastTs }];
+    if (kept) return { changes, runs, sent, touched, last };
     const worksHere = (line) => !away && !at(line).other;
     for (const c of a.session.changes) {
+      if (worksHere(c.l) || inThisTree(c)) changes.push(c.t);
       const file = fileAt(c);
       if (!file?.counts || (!file.inside && (file.other || !worksHere(c.l)))) continue;
       touched.push({ t: c.t, key: file.key, path: file.path, added: c.added, removed: c.removed, agentId, write: c.write, open: c.open });
@@ -1913,7 +1919,7 @@ export class Index extends EventEmitter {
     for (const c of a.session.commands) {
       if (c.mutating === true && c.denied !== true && worksHere(c.line)) touched.push({ t: c.ts, key: null, path: null, added: 0, removed: 0, agentId, write: false, open: false });
     }
-    return { changes, runs, sent, touched, last: [{ agentId, t: a.session.lastTs }] };
+    return { changes, runs, sent, touched, last };
   }
 
   summary(e, jobs = this.jobsFor(e), agentRows = this.agentRows(e)) {
