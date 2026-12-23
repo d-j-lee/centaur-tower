@@ -15,7 +15,7 @@
 // directive, which checks passed. The three rules between sessions are this script's own, and the product has no such
 // judgement: when two sessions share a folder, when they share a file, and when a passing check was overtaken. The output
 // begins with them. "at least" stands where the record can hide more: what a script, an MCP tool or a session older than
-// --days changed is not seen.
+// --days changed is not seen, and neither is when, within its run, a shell command changed files.
 //
 // --demo makes a history whose answer is known in the temp folder, counts it, says whether every number is the planted
 // one, and deletes it. Exit 0: done; 1: a file was not read, the demo's numbers are not the planted ones, or an error of
@@ -112,6 +112,9 @@ const RULES = `Whole numbers only: no name, path or text of a session is in here
 Rules of this script, not of the product:
 - A change or a check counts at the time its call was over, and not at all if the
   call was denied or has no result.
+- When a shell command changed files is not known, only that it was between the time
+  it was asked for and its end. A pair or an overtaken check that rests on one is
+  counted only if it is one for every time in between.
 - One folder: two sessions changed files of the folder both started in, a change of
   one at most an hour from a change of the other. A shell command that changes files
   counts for the folder it ran in. A temporary file counts for nothing.
@@ -132,28 +135,36 @@ const DIRECTIVE = new Set(['directive', 'queued']);
 /** The ends of a turn that did not come of itself (outcome.js afterDirectives). */
 const STOPPED = new Set(['interrupted', 'stopped', 'limit', 'failed']);
 
+const NO_CALL = Object.freeze({ from: NaN, to: NaN });
 /**
- * When each call of a session was over, by its line: what it did, it had done by then, and before that it may have waited
- * for a person or run for long. A call that was denied is not in it, and neither is one with no result: nothing says that
- * it did anything. NaN: its record says no time.
+ * When each call of a session was asked for and when it was over, by its line: what it did, it did between the two, and it
+ * may have waited for a person or run for long. A call that was denied is not in it, and neither is one with no result:
+ * nothing says that it did anything. NaN: its record says no time. A command in the background is answered when it is
+ * launched, but is over when its notice says so, which is what its own `ms` counts to (session.js endJob); without one it
+ * can still go on: Infinity.
  */
-function endsOf(session) {
-  const ends = new Map();
-  for (const ev of session.events) if (ev.k === 'U' && ev.done && ev.denied !== true) ends.set(ev.l, Number.isFinite(ev.ms) ? ev.t + ev.ms : NaN);
-  return ends;
+function callsOf(session) {
+  const calls = new Map();
+  for (const ev of session.events) if (ev.k === 'U' && ev.done && ev.denied !== true) calls.set(ev.l, { from: ev.t, to: Number.isFinite(ev.ms) ? ev.t + ev.ms : NaN });
+  for (const { line, ts, ms, background } of session.commands) if (background && calls.has(line)) calls.get(line).to = ms === null ? Infinity : ts + ms;
+  return calls;
 }
 
 /**
- * The changes in one transcript, the session's or a subagent's, as reduceSession takes them. What a command changed after
- * its own check stands half a line after the command (session.js markLateChange), and so half a millisecond after that check.
+ * The changes in one transcript, the session's or a subagent's, as reduceSession takes them. An edit is made at the end of
+ * its call, whatever that waited for. A shell command says nothing of when it changed its files: `sed … && npm test` did it
+ * at its start and `npm test && prettier …` near its end. What a command changed after its own check stands half a line
+ * after the command (session.js markLateChange), and so its latest time is half a millisecond after that check.
  */
 function changesOf(session) {
   if (session.changes.length === 0) return [];
-  const ends = endsOf(session);
+  const calls = callsOf(session);
   return session.changes.map((c) => {
     const line = Math.floor(c.l);
     const cwd = cwdAt(session, line);
-    return { t: ends.get(line) + (c.l - line), path: c.p === undefined ? null : wholePath(c.p, cwd), cwd, open: !ends.has(line) };
+    const { from, to } = calls.get(line) ?? NO_CALL;
+    const t = to + (c.l - line);
+    return { from: c.p === undefined ? from : t, t, path: c.p === undefined ? null : wholePath(c.p, cwd), cwd, open: !calls.has(line) };
   });
 }
 
@@ -175,9 +186,10 @@ function agentFilesOf(detail, agents) {
 /**
  * What the counts need of one session, as small as it can be: the index that read it is let go after it.
  * @param {object} detail Index#detail's, its filesByAgents with the times of agentFilesOf
- * @param {{t:number|null, path:string|null, cwd?:string|null, open?:boolean}[]} ownChanges the session's own changes:
- *   t: when its call was over · path: the file, whole, or null where a shell command changed files it does not name · cwd:
- *   where the session stood · open: it was denied or has no result, so nothing says that anything changed
+ * @param {{from:number|null, t:number|null, path:string|null, cwd?:string|null, open?:boolean}[]} ownChanges the session's
+ *   own changes: from, t: the earliest and the latest time it can have been made, one and the same for an edit, and t
+ *   Infinity while its command goes on · path: the file, whole, or null where a shell command changed files it does not
+ *   name · cwd: where the session stood · open: it was denied or has no result, so nothing says that anything changed
  * @param {{account:string, ord:number}} o ord: the session's number, which stands for it from here on
  */
 export function reduceSession(detail, ownChanges, { account, ord }) {
@@ -195,15 +207,15 @@ export function reduceSession(detail, ownChanges, { account, ord }) {
     return place;
   };
   const changes = [];
-  for (const { t, path: file, cwd, open } of ownChanges) {
-    if (open === true || !Number.isFinite(t)) continue;
+  for (const { from, t, path: file, cwd, open } of ownChanges) {
+    if (open === true || !Number.isFinite(from) || !(t >= from)) continue;
     const place = file === null ? { file: null, here: inFolder(keyOf(cwd) ?? folder) } : placed(file);
-    if (place !== null && (place.here || place.file !== null)) changes.push({ t, ...place });
+    if (place !== null && (place.here || place.file !== null)) changes.push({ from, t, ...place });
   }
   // Of a file its subagents changed only the last time is known here.
   for (const { abs, last } of detail.filesByAgents ?? []) {
     const place = Number.isFinite(last) ? placed(abs) : null;
-    if (place !== null) changes.push({ t: last, ...place });
+    if (place !== null) changes.push({ from: last, t: last, ...place });
   }
   return {
     ord, account, folder, changes,
@@ -226,7 +238,7 @@ export function withoutCopies(sessions) {
   const own = (s, what) => { if (!first.has(what)) first.set(what, s.ord); return first.get(what) === s.ord; };
   return sessions.map((s) => ({
     ...s,
-    changes: s.changes.filter((c) => own(s, `change ${c.t} ${c.file ?? s.folder}`)),
+    changes: s.changes.filter((c) => own(s, `change ${c.from} ${c.t} ${c.file ?? s.folder}`)),
     runs: s.runs.filter((r) => own(s, `run ${r.t} ${s.folder}`)),
     stop: s.stop !== null && own(s, `stop ${s.stop.t} ${s.account}`) ? s.stop : null,
     decisions: s.decisions.filter((d) => d.kind === 'approval' || own(s, `directive ${d.id ?? s.ord}`)),
@@ -234,9 +246,10 @@ export function withoutCopies(sessions) {
 }
 
 /**
- * The pairs of sessions that changed one folder, or one file, at most `windowMs` apart. A session's changes of one place
- * that follow each other within the window are one stretch, and stretches are compared, not changes: a change of another
- * session that falls inside a stretch is within the window of the change before it or after it.
+ * The pairs of sessions that changed one folder, or one file, at most `windowMs` apart, whenever between its two times each
+ * change was made. A session's changes of one place that follow each other within the window are one stretch, and stretches
+ * are compared, not changes: a change of another session that falls inside a stretch is within the window of the change
+ * before it or after it. `first`: the latest its first change can have been made · `last`: the earliest its last can have.
  * @param {object[]} sessions reduceSession's @param {'folder'|'file'} by
  * @returns {{pairs:number, sessions:number, places:number}} each pair once, however many files or stretches it shares
  */
@@ -248,8 +261,8 @@ export function pairsWithin(sessions, by, windowMs = HOUR_MS) {
       const place = by === 'file' ? c.file : c.here ? s.folder : null;
       if (place === null) continue;
       const last = latest.get(place);
-      if (last !== undefined && c.t - last.to <= windowMs) { last.to = c.t; continue; }
-      const stretch = { ord: s.ord, from: c.t, to: c.t };
+      if (last !== undefined && c.t - last.last <= windowMs) { last.last = Math.max(last.last, c.from); continue; }
+      const stretch = { ord: s.ord, first: c.t, last: c.from };
       latest.set(place, stretch);
       if (!stretches.has(place)) stretches.set(place, []);
       stretches.get(place).push(stretch);
@@ -261,9 +274,14 @@ export function pairsWithin(sessions, by, windowMs = HOUR_MS) {
   for (const list of stretches.values()) {
     let near = [];                                              // those the next one can still be within the window of
     let shared = false;
-    for (const x of list.sort((a, b) => a.from - b.from)) {
-      near = near.filter((y) => x.from - y.to <= windowMs);     // a session's own are always further apart
-      for (const y of near) { pairs.add(x.ord < y.ord ? `${x.ord} ${y.ord}` : `${y.ord} ${x.ord}`); met.add(x.ord).add(y.ord); shared = true; }
+    for (const x of list.sort((a, b) => a.first - b.first)) {
+      near = near.filter((y) => x.first - y.last <= windowMs);  // a session's own are always further apart
+      for (const y of near) {
+        if (y.first - x.last > windowMs) continue;              // x can have been made long before y
+        pairs.add(x.ord < y.ord ? `${x.ord} ${y.ord}` : `${y.ord} ${x.ord}`);
+        met.add(x.ord).add(y.ord);
+        shared = true;
+      }
       near.push(x);
     }
     if (shared) places += 1;
@@ -271,33 +289,41 @@ export function pairsWithin(sessions, by, windowMs = HOUR_MS) {
   return { pairs: pairs.size, sessions: met.size, places };
 }
 
-/** The first of `list`, in time order, that is later than `t`. */
-function firstAfter(list, t) {
-  let lo = 0;
-  let hi = list.length;
-  while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid].t <= t) lo = mid + 1; else hi = mid; }
-  return list[lo];
+/** Tells, for any time, which of the items whose `after` is later than it has the least `least`; undefined where none is later. */
+function leastAfter(items, after, least) {
+  const list = [...items].sort((a, b) => a[after] - b[after]);
+  const best = [...list];                                       // of each item and those later than it
+  for (let i = list.length - 2; i >= 0; i -= 1) if (best[i + 1][least] <= best[i][least]) best[i] = best[i + 1];
+  return (t) => {
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid][after] <= t) lo = mid + 1; else hi = mid; }
+    return best[lo];
+  };
 }
 
 /**
  * The passing checks after which the first change in the folder, within `windowMs`, was another session's, and no check of
  * the session's own came before it. A check that still ran at that change said nothing yet: the one before it is overtaken.
+ * What counts is so whenever between its two times each change was made: the other session's was asked for after the check
+ * was over, and no change of the session's own can lie between the two.
  * @returns {{passes:number, overtaken:number, sessions:number}}
  */
 export function overtakenPasses(sessions, windowMs = HOUR_MS) {
   const folders = new Map();
-  for (const s of sessions) for (const c of s.changes) if (c.here) { if (!folders.has(s.folder)) folders.set(s.folder, []); folders.get(s.folder).push({ t: c.t, ord: s.ord }); }
-  for (const [folder, list] of folders) folders.set(folder, inTime(list));
+  for (const s of sessions) for (const c of s.changes) if (c.here) { if (!folders.has(s.folder)) folders.set(s.folder, []); folders.get(s.folder).push(c); }
+  for (const [folder, list] of folders) folders.set(folder, leastAfter(list, 'from', 't'));
   let passes = 0;
   let overtaken = 0;
   const met = new Set();
   for (const s of sessions) {
     const runs = inTime(s.runs);
+    const own = leastAfter(s.changes.filter((c) => c.here), 't', 'from');
     runs.forEach((run, i) => {
       if (!run.pass) return;
       passes += 1;
-      const next = firstAfter(folders.get(s.folder) ?? [], run.t);
-      if (next === undefined || next.ord === s.ord || next.t - run.t > windowMs || runs[i + 1]?.t <= next.t) return;
+      const next = folders.get(s.folder)?.(run.t);              // the soonest to be over: where it is the session's own, `own` says so
+      if (next === undefined || next.t - run.t > windowMs || own(run.t)?.from <= next.t || runs[i + 1]?.t <= next.t) return;
       overtaken += 1;
       met.add(s.ord);
     });

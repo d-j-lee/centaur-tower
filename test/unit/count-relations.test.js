@@ -34,12 +34,12 @@ const listed = (...dirs) => dirs.flatMap((dir) => fs.readdirSync(dir, { recursiv
   return `${dir} ${name} ${st.size} ${st.mtimeMs}`;
 }));
 
-/** A session as reduceSession leaves one, with times in minutes: `at` its changes of `file`, in its folder. */
+/** A session as reduceSession leaves one, with times in minutes: `at` its changes of `file`, in its folder, each at a time or somewhere from one to another. */
 let ord = 0;
 const met = ({ folder = '/w/a', file = '/w/a/x.js', at = [], pass = [], fail = [], here = true, ...rest } = {}) => {
   ord += 1;
   const runs = [...pass.map((t) => ({ t: t * MIN, pass: true })), ...fail.map((t) => ({ t: t * MIN, pass: false }))].sort((a, b) => a.t - b.t);
-  return { ord, account: 'one', folder, agents: 0, changes: at.map((t) => ({ t: t * MIN, file, here })), runs, stop: null, prs: [], decisions: [], ...rest };
+  return { ord, account: 'one', folder, agents: 0, changes: at.map((t) => { const [first, last] = [t].flat(); return { from: first * MIN, t: (last ?? first) * MIN, file, here }; }), runs, stop: null, prs: [], decisions: [], ...rest };
 };
 
 test('a planted history is counted exactly', async () => {
@@ -218,6 +218,16 @@ test('two sessions are a pair when one change of each is at most an hour apart, 
   assert.deepEqual(pairsWithin([met({ at: [0] }), met({ at: [10] }), met({ at: [20] })], 'folder'), { pairs: 3, sessions: 3, places: 1 });
   // A session that changed a file of its folder by a shell command names no file.
   assert.deepEqual(pairs(met({ at: [0], file: null }), met({ at: [10] })), [1, 0]);
+  // A change made at some time from one to another is near what it is near at every one of them, whichever came first.
+  assert.deepEqual(pairs(met({ at: [[0, 40]] }), met({ at: [60] })), [1, 1]);
+  assert.deepEqual(pairs(met({ at: [[0, 40]] }), met({ at: [61] })), [0, 0]);
+  assert.deepEqual(pairs(met({ at: [0] }), met({ at: [[10, 60]] })), [1, 1]);
+  assert.deepEqual(pairs(met({ at: [0] }), met({ at: [[10, 61]] })), [0, 0]);
+  assert.deepEqual(pairs(met({ at: [[0, 100]] }), met({ at: [50] })), [1, 1]);
+  assert.deepEqual(pairs(met({ at: [[0, 100]] }), met({ at: [70] })), [0, 0]);
+  // It fills no gap between two others of its session that it can lie outside of, and hides none of them.
+  assert.deepEqual(pairs(met({ at: [0, [10, 100], 140] }), met({ at: [75] })), [0, 0]);
+  assert.deepEqual(pairs(met({ at: [0, [10, 60], 50] }), met({ at: [110] })), [1, 1]);
   // A stretch that ended long ago does not hide one that still goes on.
   assert.deepEqual(pairsWithin([met({ at: [0, 60, 120, 180] }), met({ at: [30] }), met({ at: [200] })], 'folder'), { pairs: 2, sessions: 3, places: 1 });
 });
@@ -234,6 +244,16 @@ test('overtaken', () => {
   assert.equal(over({ pass: [], fail: [10] }, met({ at: [20] })), 0);
   assert.equal(over({}, met({ folder: '/w/b', at: [20] })), 0);
   assert.equal(over({}, met({ at: [20], here: false })), 0, 'a file outside the folder');
+  // Of a change made at some time from one to another, only what is so at every one of them.
+  assert.equal(over({}, met({ at: [[11, 20]] })), 1);
+  assert.equal(over({}, met({ at: [[9, 20]] })), 0, 'it can have come before the check passed');
+  assert.equal(over({}, met({ at: [[11, 71]] })), 0, 'it can have come more than an hour after it');
+  assert.equal(over({}, met({ at: [[9, 20], 30] })), 1, 'the one after it surely came later');
+  assert.equal(over({}, met({ at: [[11, 71]] }), met({ at: [30] })), 1, 'another one surely came within the hour');
+  assert.equal(over({ at: [[15, 30]] }, met({ at: [20] })), 0, 'its own can have come first');
+  assert.equal(over({ at: [[5, 30]] }, met({ at: [20] })), 0, 'its own can have come first, or before the check');
+  assert.equal(over({ at: [[21, 30]] }, met({ at: [20] })), 1);
+  assert.equal(over({ fail: [15] }, met({ at: [[11, 20]] })), 0, 'it can have checked again first');
   assert.deepEqual(overtakenPasses([met({ pass: [10, 100] }), met({ at: [20, 110] }), met({ pass: [500] })]), { passes: 3, overtaken: 2, sessions: 1 });
 });
 
@@ -256,18 +276,18 @@ test('one number is two pull requests where two repositories have it', () => {
 });
 
 test('a change belongs to the folder when it has no name or its file is in it; a temporary file is no change', () => {
-  const reduce = (cwd, own) => reduceSession({ cwd }, own.map((c) => ({ t: 1, ...c })), { account: 'one', ord: 1 });
+  const reduce = (cwd, own) => reduceSession({ cwd }, own.map((c) => ({ from: 1, t: 1, ...c })), { account: 'one', ord: 1 });
   assert.deepEqual(reduce('/w/a', [{ path: null, cwd: '/w/a' }, { path: '/w/a/x' }, { path: '/w/ab/x' }, { path: '/tmp/x' }, { path: '/w/a/y', open: true }]).changes, [
-    { t: 1, file: null, here: true }, { t: 1, file: '/w/a/x', here: true }, { t: 1, file: '/w/ab/x', here: false },
+    { from: 1, t: 1, file: null, here: true }, { from: 1, t: 1, file: '/w/a/x', here: true }, { from: 1, t: 1, file: '/w/ab/x', here: false },
   ]);
   // A file a subagent changed, at its last change; and only the checks that say something of this folder, at their end.
   const { changes, runs } = reduceSession({ cwd: '/w/a', filesByAgents: [{ abs: '/w/a/z', last: 5 }, { abs: '/tmp/z', last: 5 }, { abs: '/w/a/open', last: null }],
     evidenceDetail: { runs: [{ ts: 1, ms: 10, outcome: 'pass' }, { ts: 2, ms: 10, outcome: 'pass', elsewhere: true }, { ts: 3, ms: 0, outcome: 'masked' }, { ts: 4, ms: null, outcome: 'pass' }] } }, [], { account: 'one', ord: 1 });
-  assert.deepEqual([changes, runs], [[{ t: 5, file: '/w/a/z', here: true }], [{ t: 11, pass: true }, { t: 3, pass: false }]]);
+  assert.deepEqual([changes, runs], [[{ from: 5, t: 5, file: '/w/a/z', here: true }], [{ t: 11, pass: true }, { t: 3, pass: false }]]);
   // A command run from another checkout changes that one, and a time nobody recorded is near nothing.
-  assert.deepEqual(reduce('/w/a', [{ path: null, cwd: '/w/a/.claude/worktrees/b' }, { path: null, cwd: '/w/a', t: null }]).changes, []);
+  assert.deepEqual(reduce('/w/a', [{ path: null, cwd: '/w/a/.claude/worktrees/b' }, { path: null, cwd: '/w/a', t: null }, { path: null, cwd: '/w/a', from: null }, { path: null, cwd: '/w/a', t: NaN }]).changes, []);
   // A session that lives under the temp folder works there: its files are its project's.
-  assert.deepEqual(reduce('/tmp/p', [{ path: '/tmp/p/x' }, { path: '/tmp/q' }]).changes, [{ t: 1, file: '/tmp/p/x', here: true }]);
+  assert.deepEqual(reduce('/tmp/p', [{ path: '/tmp/p/x' }, { path: '/tmp/q' }]).changes, [{ from: 1, t: 1, file: '/tmp/p/x', here: true }]);
   // On a drive and on a network share the case and the slashes tell nothing apart, whatever system this runs on.
   for (const [written, again] of [['C:\\Work\\A', 'c:/work/a'], ['\\\\Host\\Share\\A', '//host/share/a']]) {
     const [one, two] = [reduce(written, [{ path: `${written}\\x.js` }]), reduce(again, [{ path: `${again}/X.js` }])];
@@ -330,7 +350,7 @@ test('a check and a change are counted at the time they were over, not at the ti
   // A change that waited 90 minutes for a person was made after them: far from what was near when it was asked for, near what comes next.
   const waited = { text: 'ok', ms: 90 * MIN };
   const agent = (f, res) => f.agent({ type: 'general-purpose', description: 'work', build: (sub) => edits(sub, res).end('done') }).end('done');
-  for (const late of [() => edits(from(10), waited).end('done'), () => shell(from(10), 'rm -rf src', waited).end('done'), () => agent(from(10), waited)]) {
+  for (const late of [() => edits(from(10), waited).end('done'), () => agent(from(10), waited)]) {
     assert.equal((await comesTo(edits(from(0)).end('done'), late()))[0], 0);
     assert.equal((await comesTo(edits(from(155)).end('done'), late()))[0], 1);
     assert.deepEqual(await overtaken(shell(from(0), 'npm test').end('done'), late()), [1, 0]);
@@ -338,6 +358,46 @@ test('a check and a change are counted at the time they were over, not at the ti
   // Of a file a subagent changed again and again, the last time stands: here at 10 and at 100 minutes.
   const twice = from(10).agent({ type: 'general-purpose', description: 'work', build: (sub) => { edits(sub).clock = NOW - 200 * MIN; return edits(sub).end('done'); } }).end('done');
   assert.equal((await comesTo(edits(from(155)).end('done'), twice))[0], 1);
+});
+
+test('a shell command changed its files at some time before it was over: only what is so at every such time is counted', async () => {
+  const passes = () => shell(from(1), 'npm test', { text: '1 passing', ms: 4 * MIN }).end('done');
+  const runs = (minute, command, minutes) => shell(from(minute), command, { text: '1 passing', ms: minutes * MIN }).end('done');
+  const overtaken = async (...sessions) => (await comesTo(...sessions)).slice(2);
+  // The other session's check ran and passed within these: the files can have changed before it began, and with an edit
+  // that stands before a long command they did.
+  for (const command of ["sed -i 's/a/b/' src/a.js && npm test", 'npm install && npm test', 'git checkout -- src && npm test']) assert.deepEqual(await overtaken(passes(), runs(0, command, 10)), [2, 0], command);
+  for (const command of ['npm install', "sed -i 's/a/b/' src/a.js && sleep 600", 'npm test && prettier --write .']) assert.equal((await overtaken(passes(), runs(0, command, 10)))[1], 0, command);
+  // One asked for after the check had passed changed them after it, and an edit surely came later than one that was over.
+  assert.deepEqual(await overtaken(passes(), runs(6, 'npm install && npm test', 10)), [2, 1]);
+  assert.deepEqual(await overtaken(passes(), runs(0, 'npm install', 10), edits(from(20)).end('done')), [1, 1]);
+  // One that waited 90 minutes for a person, or ran for as long, is near neither what came first nor what comes after it.
+  for (const command of ['rm -rf src', 'npm install && npm test']) {
+    assert.equal((await comesTo(edits(from(0)).end('done'), runs(10, command, 90)))[0], 0, command);
+    assert.equal((await comesTo(edits(from(155)).end('done'), runs(10, command, 90)))[0], 0, command);
+    assert.equal((await overtaken(shell(from(0), 'npm test').end('done'), runs(10, command, 90)))[1], 0, command);
+  }
+  assert.equal((await comesTo(edits(from(65)).end('done'), runs(0, "sed -i 's/a/b/' src/a.js && npm test", 10)))[0], 0);
+  assert.equal((await comesTo(edits(from(59)).end('done'), runs(0, "sed -i 's/a/b/' src/a.js && npm test", 10)))[0], 1);
+  // One in the background is over when its notice says so, not when it was launched; without a notice it can still go on.
+  const launched = (minute, over) => {
+    const f = from(minute).background('npm install', { desc: 'install', taskId: 'b1' });
+    if (over !== null) { f.clock = NOW - (300 - over) * MIN; f.shellDone('b1'); }
+    return f.end('done');
+  };
+  assert.deepEqual(await overtaken(passes(), launched(6, 30)), [1, 1]);
+  assert.deepEqual(await overtaken(passes(), launched(6, 90)), [1, 0]);
+  assert.deepEqual(await overtaken(passes(), launched(6, null)), [1, 0]);
+  for (const over of [true, false]) {
+    const own = from(0).background('npm install', { desc: 'install', taskId: 'b1' });
+    shell(own, 'npm test').clock = NOW - 290 * MIN;
+    if (over) own.shellDone('b1');
+    assert.deepEqual(await overtaken(own.end('done'), edits(from(20)).end('done')), [1, 0], 'its own can have come first');
+  }
+  // Two that are not over are two, not one and its copy.
+  const going = () => shell(from(0).background('npm install', { desc: 'install', taskId: 'b1' }), 'npm test').end('done');
+  const beside = from(0.5).background('npm install', { desc: 'install', taskId: 'b2' }).end('done');
+  assert.deepEqual(await overtaken(beside, going(), edits(from(20)).end('done')), [1, 0]);
 });
 
 test('a session does not meet the one it was forked from in what it copied of it', async () => {
