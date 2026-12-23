@@ -22,7 +22,8 @@ import { northStarOf } from '../core/northstar.js';
 import { cardNorthStar } from '../core/cardnorth.js';
 import { contextInfo } from '../core/metrics.js';
 import { changedFilesOf, fleetSince, sinceBaseline, sinceOf, stopOutcome } from '../core/flow.js';
-import { accountBand } from '../core/fleet.js';
+import { accountBand, accountBands } from '../core/fleet.js';
+import { accountKeyOf, folderNames } from '../core/partition.js';
 import { MASK, keptId, redact, sealed } from '../core/redact.js';
 import { MOUNTED_DRIVE, NAME_KEEP, asText, baseName, clip, headline, isScratchPath, resolveDots } from '../core/text.js';
 import { normalize } from '../core/normalize.js';
@@ -552,12 +553,13 @@ export class Index extends EventEmitter {
    *          isAlive?:(pid:number)=>boolean, procStartOf?:(pid:number)=>string|null, pidNamespace?:()=>string|null,
    *          uptime?:(()=>number)|null, mask?:((value:any)=>any)|null, projects?:((name:string)=>boolean)|null,
    *          autoContinue?:((cwd:string|null, root:string)=>boolean|null)|null,
-   *          pilot?:{partitionFor:(root:string)=>string|null, stands:(config?:object|null)=>boolean}|null}} o
+   *          pilot?:{partitionFor:(root:string)=>string|null, stands:(config?:object|null)=>boolean, partitions?:()=>object[]}|null}} o
    *   pilot: the autopilot's desk (src/store/pilotdesk.js), the tower's alone. With it each row says the account its
    *   root is in (`partition`), whatever the policy says, and while the autopilot stands the overview carries each
    *   account's decision-free skeleton (`plan`, src/core/pilot/plan.js) — asked once per overview, not once per row,
    *   and handed the policy the rows read (wakePolicy), so an overview reads the policy file only when it changed.
    *   Without it, or without both of those functions, a row is in no account (null) and the overview has no plan.
+   *   `partitions`: the accounts as a person named and declared them; while the autopilot stands, accounts() calls them so.
    *   autoContinue: whether Claude Code continues by itself once a usage limit lifts, for a session started where `cwd`
    *   is and found under the config root `root` (Claude Code's autoContinueAtUsageLimit as its settings files say — the
    *   user's are that root's: src/store/claudeSettings.js autoContinueReader, given as it is, D87). Asked only of a
@@ -580,6 +582,9 @@ export class Index extends EventEmitter {
     this.pilot = pilot && typeof pilot.partitionFor === 'function' && typeof pilot.stands === 'function' ? pilot : null;
     this.autoContinue = typeof autoContinue === 'function' ? autoContinue : null;
     this.roots = roots;
+    const win = process.platform === 'win32';
+    const names = folderNames(roots, { win });
+    this.folders = new Map(roots.map((root) => [root, { id: accountKeyOf(root, { win }), name: names.get(root) }]));   // root → its account's key, and what the folder is called
     this.projects = typeof projects === 'function' ? projects : null;
     this.mask = mask;
     this.sessionMask = mask ? (value) => this.masked(value) : null;     // what this index's session models do to the text they show
@@ -2171,21 +2176,26 @@ export class Index extends EventEmitter {
     let archived = 0;
     // The hooks' error log names no session: one look for every row.
     const hookErrorsGrew = this.hookErrorsGrew();
+    // Whose limits a row spends, only where there are two accounts to tell apart.
+    const many = this.manyAccounts();
     for (const e of this.entries.values()) {
       if (e.stub) { archived += 1; continue; }
       // Nothing read because there is nothing to read is not worth a row. Nothing read because reading failed is.
       if (e.session.lines === 0 && !e.error) continue;
-      sessions.push({ ...this.row(e), hookErrorsGrew });
+      sessions.push({ ...this.row(e), hookErrorsGrew, ...(many ? { account: this.accountKey(e) } : {}) });
     }
     sessions.sort((a, b) => STATE_ORDER[a.status.state] - STATE_ORDER[b.status.state] || b.score - a.score || (b.lastTs ?? 0) - (a.lastTs ?? 0));
     // The desk says what of a waiting request the overview carries (its heads, once it has them: D41).
     const approvals = typeof this.desk.overviewApprovals === 'function' ? this.desk.overviewApprovals() : this.desk.pendingApprovals();
     const now = this.now();
+    const accounts = this.accounts(now);
     return {
       generatedAt: now, sessions, archived, errors: sessions.filter((r) => r.error).length, approvals,
       // The account's band (D44, D64): the newest rate-limit stop still ahead, and the limits the freshest status line
-      // reported, from every row's session. Display only.
+      // reported, from every row's session. Display only. With two accounts or more, the first of `accounts`.
       account: this.account(now),
+      // Each account's own band, where there are two accounts or more to tell apart; with one the key is not there.
+      ...(accounts.length ? { accounts } : {}),
       // What happened across the fleet since the human last looked at each session (D65): the rows' since, summed.
       fleetSince: fleetSince(sessions),
       // Each account's decision-free skeleton, only while the autopilot stands by the policy the rows read: off, the
@@ -2197,16 +2207,61 @@ export class Index extends EventEmitter {
   /** Whether an entry is a row of the overview: a session read, or one whose reading failed. */
   isRow(e) { return !e.stub && (e.session.lines > 0 || !!e.error); }
 
+  /** The key of the account an entry's session is in: its config folder's (accountKeyOf). */
+  accountKey(e) { return this.folders.get(e.root).id; }
+
   /**
-   * The account's band (accountBand, D44, D64) from the session of every row the overview shows: the overview carries
-   * it, and the glance asks it here, so the two read it alike. Display only.
+   * Whether there are two accounts or more to tell apart: rows of the overview in config folders of two keys. With one
+   * root no session is looked at.
    */
-  account(now = this.now()) {
+  manyAccounts() {
+    if (this.folders.size < 2) return false;
+    let first = null;
+    for (const e of this.entries.values()) {
+      if (!this.isRow(e)) continue;
+      const key = this.accountKey(e);
+      if (first === null) first = key;
+      else if (key !== first) return true;
+    }
+    return false;
+  }
+
+  /** The session of every row the overview shows, as accountBand reads one, each with its account's key. */
+  bandRows() {
     const rows = [];
     for (const e of this.entries.values()) {
-      if (this.isRow(e)) rows.push({ id: e.id, rateLimit: e.session.rateLimit ? { ...e.session.rateLimit } : null, intake: this.lastIntake(e.id) });
+      if (this.isRow(e)) rows.push({ account: this.accountKey(e), id: e.id, rateLimit: e.session.rateLimit ? { ...e.session.rateLimit } : null, intake: this.lastIntake(e.id) });
     }
-    return accountBand(rows, now);
+    return rows;
+  }
+
+  /**
+   * The account's band (accountBand, D44, D64) from the session of every row the overview shows: the overview carries
+   * it, and the glance asks it here, so the two read it alike. With two accounts or more, the band of the first of
+   * them (accountBands' order), for a reader that knows one account only. Display only.
+   */
+  account(now = this.now()) {
+    if (!this.manyAccounts()) return accountBand(this.bandRows(), now);
+    const [{ stopped, intake }] = accountBands(this.bandRows(), now);
+    return { stopped, intake };
+  }
+
+  /**
+   * Each account's band, in accountBands' order, when there are two accounts or more; else none. `folder` is what its
+   * config folder is called (folderNames). `name` and `kind` are a person's, and said only while the autopilot stands:
+   * the name they gave the account, and the kind they declared or confirmed in this run — never the kind an undeclared
+   * account is taken as (DEFAULT_KIND). Display only.
+   * @returns {{id:string, folder:string, name:string|null, kind:'personal'|'work'|null, stopped:object|null, intake:object|null}[]}
+   */
+  accounts(now = this.now()) {
+    if (!this.manyAccounts()) return [];
+    const parts = this.pilot?.stands(this.wakePolicy()) === true && typeof this.pilot.partitions === 'function' ? this.pilot.partitions() : [];
+    const folders = [...this.folders.values()];
+    const said = (text) => (typeof text === 'string' ? asText(this.masked(text)) : null);
+    return accountBands(this.bandRows(), now).map(({ account: id, stopped, intake }) => {
+      const part = parts.find((p) => p.id === id);
+      return { id, folder: said(folders.find((f) => f.id === id).name), name: said(part?.name), kind: part?.confirmed === true ? part.declared : null, stopped, intake };
+    });
   }
 
   /** This session's last finished approval requests (allowed, denied, withdrawn, expired), oldest first, by their heads. */

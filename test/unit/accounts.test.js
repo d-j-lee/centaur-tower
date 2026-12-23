@@ -1,0 +1,99 @@
+// Two config folders with sessions are two accounts, each with its own usage limits. The index says each account's band
+// and which account a row is of; with one account nothing is added.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fake, tmpDir, T0 } from '../helpers.js';
+import { writeTree, statusLineInput } from '../../src/demo/fabricate.js';
+import { intakeOf } from '../../src/core/intake.js';
+import { writeIntake } from '../../src/store/intake.js';
+import { accountKeyOf } from '../../src/core/partition.js';
+import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
+import { PilotDesk } from '../../src/store/pilotdesk.js';
+import { useManagedSettingsDir } from '../../src/store/claudeSettings.js';
+import { glanceFileOf } from '../../src/cli/glance.js';
+import { glanceFileWithFaces } from '../../src/cli/tower.js';
+
+const NOW = T0 + 10 * 60_000;
+const H = 3600_000;
+const keyOf = (root) => accountKeyOf(root, { win: process.platform === 'win32' });
+test.before(() => useManagedSettingsDir(tmpDir('centaur-managed-')));
+test.after(() => useManagedSettingsDir(null));
+
+/** An index over config folders (name → its sessions). `limits`: [session, its status line's limits]. */
+async function over(folders, { limits = [], pilot = null, clock = () => NOW } = {}) {
+  const base = tmpDir('centaur-two-');
+  const roots = Object.keys(folders).map((name) => path.join(base, name));
+  Object.values(folders).forEach((sessions, i) => { fs.mkdirSync(roots[i], { recursive: true }); writeTree(roots[i], sessions); });
+  const state = new State(tmpDir('centaur-home-'), clock);
+  const desk = new Desk({ state, clock });
+  const index = new Index({ roots, state, desk, now: clock, isAlive: () => true, pilot: pilot ? pilot({ roots, state, clock }) : null });
+  for (const [s, rate_limits] of limits) assert.equal(writeIntake(state, s.id, intakeOf(JSON.stringify(statusLineInput(s, { rate_limits })), { at: NOW - 5000 }).record, { now: NOW - 5000 }), 'written');
+  await index.scan();
+  return { roots, state, desk, index };
+}
+const USED = { five_hour: { used_percentage: 12, resets_at: (NOW + 3 * H) / 1000 }, seven_day: { used_percentage: 20, resets_at: (NOW + 11 * H) / 1000 } };
+const pair = () => ({
+  mine: fake({ cwd: '/work/blog' }).prompt('글 다듬어줘').end('다듬었습니다.'),
+  theirs: fake({ cwd: '/work/shop-api' }).prompt('리팩터링해줘').rateLimited('five_hour', NOW + 4 * H),
+});
+
+test('two accounts: each has its own stop and limits, the stopped one first, and `account` is the first one\'s', async () => {
+  const { mine, theirs } = pair();
+  const e = await over({ '.claude': [mine], '.claude-work': [theirs] }, { limits: [[mine, USED]] });
+  const [a, b] = e.roots.map(keyOf);
+  const o = e.index.overview();
+  assert.deepEqual(o.accounts.map((x) => ({ ...x, stopped: x.stopped?.sessionId ?? null, intake: x.intake?.fiveHourPct ?? null })), [
+    { id: b, folder: '.claude-work', name: null, kind: null, stopped: theirs.id, intake: null },
+    { id: a, folder: '.claude', name: null, kind: null, stopped: null, intake: 12 },
+  ]);
+  assert.deepEqual(o.account, { stopped: o.accounts[0].stopped, intake: null }, 'not the other account\'s limits beside its stop');
+  assert.deepEqual(Object.fromEntries(o.sessions.map((r) => [r.id, r.account])), { [mine.id]: a, [theirs.id]: b });
+  assert.deepEqual([e.index.accounts(NOW), e.index.account(NOW)], [o.accounts, o.account]);
+});
+
+test('no accounts are said while one folder alone has sessions, or one folder is given twice', async () => {
+  const { mine, theirs } = pair();
+  for (const folders of [{ '.claude': [mine, theirs] }, { '.claude': [mine, theirs], '.claude-work': [] }]) {
+    const o = (await over(folders)).index.overview();
+    assert.ok(!('accounts' in o) && o.sessions.every((r) => !('account' in r)), Object.keys(folders).join());
+    assert.equal(o.account.stopped.sessionId, theirs.id);
+  }
+  const e = await over({ '.claude': [mine], '.claude-work': [theirs] });
+  const twice = new Index({ roots: [e.roots[0], `${e.roots[0]}${path.sep}`], state: e.state, desk: e.desk, now: () => NOW, isAlive: () => true });
+  await twice.scan();
+  assert.deepEqual(twice.accounts(NOW), []);
+});
+
+test('an account is called by the name a person gave it, or by the kind confirmed in this run, and only while the autopilot is on', async () => {
+  const { mine, theirs } = pair();
+  let on = true;
+  let desk;
+  const pilot = ({ roots, state, clock }) => { desk = new PilotDesk({ state, roots, clock, readOnly: true }); return { partitionFor: (root) => desk.partitionFor(root), partitions: () => desk.partitions(), stands: () => on }; };
+  const e = await over({ '.claude': [mine], '.claude-work': [theirs] }, { pilot });
+  const said = () => Object.fromEntries(e.index.accounts(NOW).map((x) => [x.folder, [x.name, x.kind]]));
+  assert.deepEqual(said(), { '.claude': [null, null], '.claude-work': [null, null] }, 'an account nobody declared is work to the autopilot, and has no name here');
+  const [a, b] = e.roots.map(keyOf);
+  Object.assign(desk.parts.get(a), { declared: 'personal', confirmed: true });
+  Object.assign(desk.parts.get(b), { name: '회사 일', declared: 'work', confirmed: false, fromDisk: true });
+  assert.deepEqual(said(), { '.claude': [null, 'personal'], '.claude-work': ['회사 일', null] }, 'a kind read from disk and not confirmed is not said');
+  on = false;
+  assert.deepEqual(said(), { '.claude': [null, null], '.claude-work': [null, null] });
+});
+
+test('glance.json carries the accounts and each session\'s, with the faces and without; an index that says none adds nothing', async () => {
+  const { mine, theirs } = pair();
+  const e = await over({ '.claude': [mine], '.claude-work': [theirs] }, { limits: [[mine, USED]] });
+  const o = { desk: e.desk, state: e.state, now: NOW };
+  const { file } = glanceFileOf({ index: e.index, ...o });
+  assert.equal(file.schema, 'centaur.glance/1');
+  assert.deepEqual(file.accounts, e.index.accounts(NOW));
+  assert.deepEqual([file.account, file.rate], [{ stopped: file.accounts[0].stopped }, null], 'what an older reader reads is the first account\'s');
+  assert.deepEqual(Object.fromEntries(file.sessions.map((s) => [s.id, s.account])), { [mine.id]: keyOf(e.roots[0]), [theirs.id]: keyOf(e.roots[1]) });
+  assert.deepEqual(glanceFileWithFaces({ index: e.index, faces: () => null, ...o }).file.accounts, file.accounts);
+  const older = { overview: () => ({ sessions: [], approvals: [] }), account: () => ({ stopped: null, intake: null }), stopDetailOf: () => null };
+  for (const faces of [null, () => null]) assert.ok(!('accounts' in glanceFileWithFaces({ index: older, faces, ...o }).file));
+});

@@ -3,7 +3,7 @@
 // fresh glance, reads the session files once itself and says so. For display only (D44): nothing here decides or
 // delivers anything, and what a transcript put in the glance reaches the terminal made safe (src/cli/term.js).
 import path from 'node:path';
-import { readGlance, GLANCE_SCHEMA } from '../store/glance.js';
+import { readGlance, ACCOUNTS_MAX, GLANCE_SCHEMA } from '../store/glance.js';
 import { glanceEntries, glanceStopOf, fleetOf } from '../core/fleet.js';
 import { State } from '../store/state.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
@@ -13,8 +13,9 @@ const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e)
 
 /**
  * The glance file (centaur.glance/1) from an index and a desk: every session at a glance in the fleet's order, the
- * counts, the account's band (Index#account: its rate limits as `rate`, a usage-limit stop as `account.stopped`), and
- * the tower's watching and gate. The sessions
+ * counts, the account's band (Index#account: its rate limits as `rate`, a usage-limit stop as `account.stopped`), with
+ * two accounts or more each one's own (`accounts`, the first ACCOUNTS_MAX of Index#accounts; `rate` and `account` are the
+ * first one's then), and the tower's watching and gate. The sessions
  * are the index's overview through glanceEntries(), as a cockpit makes its fleet from the overview it reads
  * (src/cli/cockpit/app.js). A session the tower holds a stop for carries it as its detail has it (Index#stopDetailOf,
  * bounded by glanceStopOf; D85): stops live only in the tower's memory, and `centaur watch` beside the session's terminal
@@ -30,6 +31,7 @@ export function glanceFileOf({ index, desk, state, now, prev = null, writer = { 
   // The account's band (accountBand, D64), as the overview reads it: a usage-limit stop a session met, and the limits
   // from whichever session's status line reported last (a session's own numbers are in its row). The limits are `rate`.
   const band = index.account(now);
+  const accounts = typeof index.accounts === 'function' ? index.accounts(now).slice(0, ACCOUNTS_MAX) : [];
   const stopOf = typeof index.stopDetailOf === 'function' ? (id) => glanceStopOf(index.stopDetailOf(id)) : () => null;
   const entries = glanceEntries(sessions, approvals).map((e) => { const stop = stopOf(e.id); return stop ? { ...e, stop } : e; });
   const fleet = fleetOf(entries, prev);
@@ -38,7 +40,7 @@ export function glanceFileOf({ index, desk, state, now, prev = null, writer = { 
   const file = {
     schema: GLANCE_SCHEMA, at: now, writer,
     tower: tower !== undefined ? tower : { watching: desk.watching(), gate },
-    fleet: fleet.counts, rate: band.intake, account: { stopped: band.stopped }, sessions: fleet.entries,
+    fleet: fleet.counts, rate: band.intake, account: { stopped: band.stopped }, ...(accounts.length ? { accounts } : {}), sessions: fleet.entries,
   };
   return { file, fleet };
 }
