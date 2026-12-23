@@ -1805,8 +1805,8 @@ export class Index extends EventEmitter {
    * file is none. A shell command that changes files, and was not denied, names none of them: it comes without a key,
    * from a subagent that worked here.
    * @param {object} session the session's model @param {{agentId:string, session:object, meta:object|null}} a
-   * @param {Map<string|null, {other:boolean, covers:boolean|null}>} placed what each directory is to the session, shared
-   *   by the subagents read in one pass
+   * @param {Map<string|null, {cwd:string|null, other:boolean, covers:boolean|null, files:Map<string, object>}>} placed what
+   *   each directory is to the session, and what the files named from it are, shared by the subagents read in one pass
    * @returns {{changes:(number|null)[], runs:object[], sent:object[], touched:{t:number|null, key:string|null,
    *   path:string|null, added:number, removed:number, agentId:string, write:boolean, open:boolean}[]}} `path`: the file's
    *   whole path (wholePath) · `open`: an edit with no result yet, or whose result never came
@@ -1822,15 +1822,33 @@ export class Index extends EventEmitter {
     for (const c of a.session.commands) {
       if (Array.isArray(c.outbound) && c.outbound.length) sent.push({ ts: c.ts, ok: c.ok, denied: c.denied, outbound: c.outbound, agentId });
     }
+    // The directories the session calls its own, each once: most sessions stay in the one they started in.
+    const own = { cwd: session.cwd, cwdNow: session.cwdNow === session.cwd ? null : session.cwdNow };
     // Record by record, by where the subagent was when it wrote it.
     const at = (line) => {
       const cwd = cwdAt(a.session, line);
       // Standing in another checkout, or in a scratch directory outside the session's tree, it is not working on this tree.
-      if (!placed.has(cwd)) placed.set(cwd, { other: otherCheckout(session, cwd) || (isScratchPath(cwd) && inTree(session, cwd) !== true), covers: coversTree(session, cwd) });
+      if (!placed.has(cwd)) placed.set(cwd, { cwd, other: otherCheckout(own, cwd) || (isScratchPath(cwd) && inTree(own, cwd) !== true), covers: coversTree(own, cwd), files: new Map() });
       return placed.get(cwd);
     };
+    // The file a change names, or null: a shell command's change names none. A path is worked out once for each directory it
+    // was written from, as the subagents of one session often change the same files. `inside`: in the session's own tree ·
+    // `named`: so by the path as written, which a relative one is not · `other`: in another checkout · `counts`: no scratch file.
+    const fileAt = (c) => {
+      if (!c.p) return null;
+      const { cwd, files } = at(c.l);
+      let file = files.get(c.p);
+      if (!file) {
+        const whole = wholePath(c.p, cwd);
+        const inside = inTree(own, whole) === true;
+        const named = c.p === whole ? inside : inTree(own, c.p) === true;
+        file = { path: whole, key: fileKeyOf(c.p, cwd), inside, named, other: !inside && otherCheckout(own, whole), counts: changesProject(own, whole) };
+        files.set(c.p, file);
+      }
+      return file;
+    };
     // A file it changed in the session's own tree is the session's change wherever the subagent stood: an Edit or Write names its full path.
-    const inThisTree = (c) => typeof c.p === 'string' && inTree(session, c.p) === true;
+    const inThisTree = (c) => fileAt(c)?.named === true;
     // Given a worktree of its own (its meta says so), its work is on that checkout — except a file it wrote here by its full path.
     const away = !!a.meta?.worktree;
     if (away) { for (const c of a.session.changes) if (inThisTree(c)) changes.push(c.t); }
@@ -1844,11 +1862,9 @@ export class Index extends EventEmitter {
     }
     const worksHere = (line) => !away && !at(line).other;
     for (const c of a.session.changes) {
-      const cwd = cwdAt(a.session, c.l);
-      const file = wholePath(c.p, cwd);  // null: a shell command's change, which names no file
-      if (file === null || !changesProject(session, file)) continue;
-      if (inTree(session, file) !== true && (!worksHere(c.l) || otherCheckout(session, file))) continue;
-      touched.push({ t: c.t, key: fileKeyOf(c.p, cwd), path: file, added: c.added, removed: c.removed, agentId, write: c.write, open: c.open });
+      const file = fileAt(c);
+      if (!file?.counts || (!file.inside && (file.other || !worksHere(c.l)))) continue;
+      touched.push({ t: c.t, key: file.key, path: file.path, added: c.added, removed: c.removed, agentId, write: c.write, open: c.open });
     }
     for (const c of a.session.commands) {
       if (c.mutating === true && c.denied !== true && worksHere(c.line)) touched.push({ t: c.ts, key: null, path: null, added: 0, removed: 0, agentId, write: false, open: false });
