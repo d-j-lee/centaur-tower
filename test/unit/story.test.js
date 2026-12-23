@@ -284,3 +284,12 @@ test('a denied call is no error of its turn, phase or step; its item keeps the e
   assert.ok(!('denied' in items[1]));
   assert.deepEqual(turn.phases[0].steps.map((s) => s.errors), [1, 0], 'the step of the failed test, and the step of the denied call alone');
 });
+
+test('a denied Agent call is a tool call of its turn, but no subagent of it', () => {
+  const no = { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' };
+  const call = { description: 'a', subagent_type: 'Explore', prompt: 'x' };
+  const [denied, both, failed] = buildStory(load(fake().prompt('go').tool('Agent', call, no).end('끝')
+    .prompt('again').tool('Agent', call, no).tool('Agent', call, { text: 'done' }).end('끝')
+    .prompt('once more').tool('Agent', call, { error: "Agent type 'Explore' not found" }).end('끝'))).turns;
+  assert.deepEqual([denied, both, failed].map((t) => [t.stats.tools, t.stats.agents]), [[1, 0], [2, 1], [1, 1]]);
+});

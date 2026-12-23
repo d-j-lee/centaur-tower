@@ -436,6 +436,21 @@ test('a denied Agent call started no subagent, so the session lists none; one wh
     [['a', 'completed'], ['c', 'completed'], ['d', 'running']], 'the others keep their order');
 });
 
+test('a denied Agent call costs the same however many subagents the session lists', () => {
+  const call = { description: 'a', subagent_type: 'Explore', prompt: 'x' };
+  const f = fake().prompt('go');
+  for (let i = 0; i < 1000; i += 1) f.tool('Agent', call, { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' });
+  const lines = f.records.map((r) => JSON.stringify(r));
+  const listing = (n) => { const s = load(fake().prompt('go').tool('Agent', call, { text: 'done' })); while (s.agents.length < n) s.agents.push({ ...s.agents[0] }); return s; };
+  const sessions = { L: listing(20_000), S: listing(400) };
+  let at = 10;
+  const run = (k) => { for (const text of lines) ingestLine(sessions[k], text, (at += 1)); };
+  // Both inputs have one length, so growth() allows no growth beyond its slack, however many subagents the session lists.
+  const g = growth('L', 'S', run);
+  assert.ok(g.ok, g.detail);
+  assert.deepEqual([sessions.L.agents.length, sessions.S.agents.length], [20_000, 400], 'none of the denied is listed');
+});
+
 test('a change made by an Edit or a Write says how many lines it added and removed, and is open while its result is out', () => {
   const f = fake().prompt('go').tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a\nb', new_string: 'c' }, { text: 'ok' })
     .tool('MultiEdit', { file_path: '/work/shop-api/b.js', edits: [{ old_string: 'a', new_string: 'b\nc' }, { old_string: 'd', new_string: 'e' }] }, { text: 'ok' })

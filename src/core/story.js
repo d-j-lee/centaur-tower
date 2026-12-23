@@ -98,7 +98,7 @@ function addTool(turn, phase, ev, session) {
   turn.stats.tools += 1;
   if (ev.cls === 'edit' && !ev.err) { turn.stats.edits += 1; turn._files.add(ev.detail); }      // a failed edit changed no file
   if (ev.cls === 'run') turn.stats.commands += 1;
-  if (ev.cls === 'delegate') turn.stats.agents += 1;
+  if (ev.cls === 'delegate' && !ev.denied) turn.stats.agents += 1;      // a denied one started no subagent (session.js agentsDenied)
 }
 
 /** @returns {{turns: object[]}} */
