@@ -86,6 +86,7 @@ export function newMemory() {
     seen: false, turns: new Map(), checks: new Set(), signals: new Map(), from: { line: -Infinity, ts: -Infinity },
     agents: new Map(), runs: new Map(), directives: new Map(), approvals: new Map(),
     assist: new Set(),             // the assisting-session runs whose end was told
+    came: new Set(),               // the decided requests whose call's end was told (tellCame)
     approvalStands: false,         // an "approval" signal told the session's wait before any request of it was in view
     stop: null,                    // the stop last told: {id, step, unreached} (tellStop)
     answered: null,                // the hook's last Answered line looked at, as a key (tellUnwatched)
@@ -529,6 +530,32 @@ function tellApprovals(mem, view, first, beats, standing) {
   return waiting;
 }
 
+/** The step of a decided request's call, by the decision: how one its person allowed ended, or that one they denied ran. */
+const CAME_STEP = { allow: 'came', deny: 'ran' };
+/** The ends the feed tells (of src/core/outcome.js CALL_OUTCOMES): not a call still open, nor one nobody can tell of. */
+const TOLD_ENDS = new Set(['notRun', 'cut', 'failed', 'ended']);
+
+/**
+ * How the call of a decided request ended (its `came`, src/core/outcome.js callOutcome; D118), once, when its end is
+ * first seen: of one its person allowed, and of one they denied that ran all the same. A request that went back to the
+ * terminal says it in the ledger only. A call that had ended before the first look is history. The detail says no time
+ * of the end, so the beat has none.
+ */
+function tellCame(mem, view, first, beats) {
+  if (!Array.isArray(view.approvalsDecided)) return;
+  const seen = new Set();
+  for (const a of view.approvalsDecided) {
+    if (a === null || typeof a !== 'object' || typeof a.id !== 'string') continue;
+    seen.add(a.id);
+    if (!Object.hasOwn(CAME_STEP, a.decision) || !TOLD_ENDS.has(a.came?.what) || mem.came.has(a.id)) continue;
+    mem.came.add(a.id);
+    if (first) continue;
+    beats.push({ kind: 'approval', sid: view.id, aid: a.id, step: CAME_STEP[a.decision], came: a.came, rule: a.rule || null, ts: null, at: LAST,
+      ...(ANSWER_KINDS.includes(a.kind) ? { apKind: a.kind } : {}) });
+  }
+  for (const id of mem.came) if (!seen.has(id)) mem.came.delete(id);
+}
+
 /**
  * An answer request that went to the terminal because nobody watched the tower (D91): the hook asked, the tower took it
  * for nobody's to answer and kept no record (design-answer §3.5), so only the hook's own `Answered` line says so — the
@@ -659,6 +686,7 @@ export function observe(mem, view, { depth = 'phase', checks = 'proof', extraRul
   // not yet in view until a look sees one, or it goes away.
   const stands = mem.approvalStands && (view.attention ?? []).some((a) => a?.code === 'approval');
   const waiting = tellApprovals(mem, view, first, beats, stands);
+  tellCame(mem, view, first, beats);
   tellUnwatched(mem, view, first, beats);
   tellNorthStar(mem, view, first, beats);
   mem.approvalStands = stands && !waiting;

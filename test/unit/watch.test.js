@@ -175,12 +175,36 @@ test('a live watch tells what a tower beside it queues and decides after it star
     const a = tower.requestApproval({ sessionId: f.id, tool: 'Bash', command: 'git push --force origin main', rule: 'force-push' });
     tower.decideApproval(a.id, 'deny', '', { by: 'page' });
     const queued = (r) => /⧗ 지시 대기 \(턴 끝\) — README도 갱신해줘/.test(r);
-    const denied = (r) => /✗ 거부됨 · force-push/.test(r);
+    const denied = (r) => /✗ 거부함 · force-push/.test(r);
     await until(queued);
     await until(denied);
     assert.ok(told().some(queued), told().join('\n'));
     assert.ok(told().some(denied), told().join('\n'));
     assert.ok(!told().some((r) => /⚑ 승인 대기/.test(r)), 'a request still waiting lives only in the tower (D30)');
+  });
+});
+
+test('a live watch tells how a call a tower beside it allowed ended, once its result is written', { timeout: 60_000 }, async () => {
+  const command = 'git push --force origin main 2>&1 | tail -5';
+  const f = fake().prompt('강제로 올려줘').say('올립니다.');
+  f.pending('Bash', { command });
+  const id = f.openedLast;
+  const asked = f.clock;
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  const out = fakeTTY(120);
+  await live({ root: [root], home, session: f.id, out, lang: 'ko', now: () => asked + 10_000 }, async ({ told, until }) => {
+    const tower = new Desk({ state: new State(home), clock: () => asked + 100 });
+    const a = tower.requestApproval({ sessionId: f.id, tool: 'Bash', command, rule: 'force-push', toolUseId: id });
+    tower.decideApproval(a.id, 'allow', '', { by: 'page' });
+    await until((r) => /✓ 허용함 · force-push/.test(r));
+    assert.ok(!told().some((r) => r.includes('↳')), 'nothing to tell of a call still open');
+    f.tick(2000).result({ text: ' ! [rejected] main -> main (fetch first)' });
+    writeTree(root, [f]);
+    const came = (r) => r.endsWith('   ↳ 허용한 호출이 끝남(오류 기록 없음) · 걸린 규칙 force-push');
+    await until(came);
+    assert.equal(told().filter(came).length, 1, told().join('\n'));
   });
 });
 

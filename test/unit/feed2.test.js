@@ -701,9 +701,42 @@ test('approvals: a request with its rule and head, a withdrawal once with its re
   const b = { ...a, id: 'ap2', decision: 'allow', decidedBy: '관제 터미널', decidedAt: 12 };
   const al = observe(mem, view(f, { approvalsDecided: [{ ...a, decision: 'withdrawn', note: 'unwatched' }, b] }));
   assert.deepEqual(al.map((x) => [x.step, x.by]), [['allowed', '관제 터미널']]);
-  assert.match(draw(al[0]), /✓ 승인됨 · force-push \(관제 터미널\)/);
+  assert.match(draw(al[0]), /✓ 허용함 · force-push \(관제 터미널\)/);
   // a first look does not retell decisions made before it
   assert.ok(!observe(newMemory(), view(f, { approvalsDecided: [b] })).some((x) => x.kind === 'approval'));
+});
+
+test('approvals: how an allowed call ended is told once, when its end is first seen, and a denied one that ran is told in red; a call still open, unknown or handed back is not', () => {
+  const f = fake().prompt('배포해').say('배포합니다.');
+  const ap = (id, decision, came, extra = {}) => ({ id, sessionId: 'x', tool: 'Bash', command: 'git push -f', rule: 'force-push', requestedAt: 5, decidedAt: 6, decision, ...(came ? { came } : {}), ...extra });
+  const ENDED = { what: 'ended', basis: 'observed', line: 3 };
+  const mem = newMemory();
+  const look = (...list) => observe(mem, view(f, { approvals: [], approvalsDecided: list }));
+  // What ended before the first look is history: told neither then nor later.
+  assert.equal(look(ap('a0', 'allow', ENDED)).some((b) => b.kind === 'approval'), false);
+  const open = look(ap('a0', 'allow', ENDED), ap('a1', 'allow', { what: 'open', basis: 'observed', line: 5 }), ap('a2', 'allow', { what: 'unseen', basis: null, why: 'no_end', line: 6 }), ap('a3', 'withdrawn', ENDED));
+  assert.deepEqual(open.map((b) => [b.aid, b.step]), [['a1', 'allowed'], ['a2', 'allowed'], ['a3', 'withdrawn']]);
+  const seen = [ap('a0', 'allow', ENDED), ap('a1', 'allow', ENDED), ap('a2', 'allow', { what: 'failed', basis: 'observed', exit: 128, line: 6 }), ap('a3', 'withdrawn', ENDED),
+    ap('a4', 'deny', ENDED), ap('a5', 'deny', { what: 'failed', basis: 'observed', exit: 1, line: 8 }), ap('a6', 'allow', { ...ENDED, basis: 'inferred' }, { kind: 'permission', rule: '', text: 'Bash: x', applied: true })];
+  const told = look(...seen).filter((b) => b.step === 'came' || b.step === 'ran');
+  assert.deepEqual(told.map((b) => [b.aid, b.step]), [['a1', 'came'], ['a2', 'came'], ['a4', 'ran'], ['a5', 'ran'], ['a6', 'came']]);
+  assert.deepEqual(look(...seen), [], 'each once');
+  look();
+  assert.equal(mem.came.size, 0, 'a request the detail no longer carries is forgotten');
+  const RED = [false, false, true, true, false];
+  const SAID = {
+    ko: ['   ↳ 허용한 호출이 끝남(오류 기록 없음) · 걸린 규칙 force-push', '   ↳ 허용한 호출이 오류로 끝남(종료 코드 128) · 걸린 규칙 force-push', '   ↳ 거부한 호출이 그래도 실행됨(오류 기록 없음) · 걸린 규칙 force-push',
+      '   ↳ 거부한 호출이 그래도 실행됨(오류로 끝남, 종료 코드 1) · 걸린 규칙 force-push', '   ↳ 허용한 호출이 끝남(오류 기록 없음) (추정) · Claude Code의 권한 확인'],
+    en: ['   ↳ the allowed call ended (no error recorded) · rule force-push', '   ↳ the allowed call ended with an error (exit code 128) · rule force-push', '   ↳ the denied call ran anyway (no error recorded) · rule force-push',
+      '   ↳ the denied call ran anyway (ended with an error, exit code 1) · rule force-push', '   ↳ the allowed call ended (no error recorded) (inferred) · Claude Code\'s permission check'],
+  };
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      told.forEach((b, i) => assert.ok(draw(b).endsWith(SAID[lang][i]), `${lang}: ${draw(b)}`));
+      assert.deepEqual(told.map((b) => linesOf(b).flat().some((p) => Array.isArray(p) && p[0] === 'red')), RED, lang);
+    }
+  } finally { setLang('ko'); }
 });
 
 test('an approval the gate stepped aside from (gate.whenUnwatched "pass") is told as not decided at the tower, never as handed to the terminal; ask\'s words stay', () => {

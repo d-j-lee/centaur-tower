@@ -176,7 +176,33 @@ function answerLines(beat, time) {
   }
 }
 
+/**
+ * How a call its person allowed ended (src/core/outcome.js callOutcome): the whole call, never that a command in it
+ * worked. Explicit maps: no key is built.
+ */
+const CAME = { notRun: 'f.came.notRun', cut: 'f.came.cut', failed: 'f.came.failed', ended: 'f.came.ended' };
+/** …and a call they denied that ran all the same. */
+const CAME_ANYWAY = { failed: 'f.came.ran.failed', ended: 'f.came.ran.ended' };
+/** The words that carry the exit code, where the record said one. */
+const CAME_EXIT = { 'f.came.failed': 'f.came.failed.exit', 'f.came.ran.failed': 'f.came.ran.failed.exit' };
+
+/**
+ * "↳ 허용한 호출이 끝남(오류 기록 없음) · 걸린 규칙 force-push": how the call of a decided request ended (src/core/feed.js
+ * tellCame), then its rule, or the kind of an answer request. A denied call that ran is the alarm's red.
+ */
+function cameLines(beat, time) {
+  const { what, exit, basis } = beat.came ?? {};
+  const ran = beat.step === 'ran';
+  const words = ran ? CAME_ANYWAY : CAME;
+  if (!Object.hasOwn(words, what)) return [];
+  const key = words[what];
+  const said = Number.isInteger(exit) && Object.hasOwn(CAME_EXIT, key) ? t(CAME_EXIT[key], { n: exit }) : t(key);
+  const of = beat.rule ? t('f.came.rule', { rule: beat.rule }) : Object.hasOwn(ANSWER_KIND, beat.apKind) ? t(ANSWER_KIND[beat.apKind]) : '';
+  return [[time, '   ', [ran ? 'red' : 'dim', `↳ ${basis === 'inferred' ? t('flow.came.inferred', { came: said }) : said}`], ['dim', of ? ` · ${of}` : '']]];
+}
+
 function approvalLines(beat, time) {
+  if (beat.step === 'came' || beat.step === 'ran') return cameLines(beat, time);
   if (Object.hasOwn(ANSWER_KIND, beat.apKind)) return answerLines(beat, time);
   const rule = beat.rule ? ` · ${beat.rule}` : '';
   const by = beat.by ? ` (${beat.by})` : '';

@@ -221,8 +221,8 @@ test('a command\'s raw button opens its call to its result, however far apart th
   assert.deepEqual([rawSpan({ line: 4, rl: 9 }), rawSpan({ line: 4 })], [[4, 9], [4, 4]]);
 });
 
-test('no word of the ledger, the Commands tab or the briefing says a command worked; the tips say what the words leave out', () => {
-  const said = ['flow.came', 'cmd.ok', 'cmd.fail', 'cmd.denied', 'cmd.running', 'flow.kind.d.push', 'flow.pr.', 'since.push'];
+test('no word of the ledger, the watch, the Commands tab or the briefing says a command worked; the tips say what the words leave out', () => {
+  const said = ['flow.came', 'cmd.ok', 'cmd.fail', 'cmd.denied', 'cmd.running', 'flow.kind.d.push', 'flow.pr.', 'since.push', 'f.came'];
   for (const lang of ['ko', 'en']) {
     setLang(lang);
     const keys = langKeys()[lang].filter((k) => said.some((p) => k.startsWith(p)) && !k.endsWith('.tip'));
