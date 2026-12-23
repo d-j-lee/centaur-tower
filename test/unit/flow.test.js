@@ -563,6 +563,18 @@ test('page: an answer about some sessions takes their rows\' places on the board
   assert.deepEqual(mergeOverview(null, part).sessions.map((s) => s.id), ['e', 'b'], 'nothing to merge into: the rows answered');
 });
 
+test('page: an answer about some sessions that is the first to tell accounts apart, or the first not to, is not enough for the board: the whole one is read', async () => {
+  await pageModules();
+  const { boardOutdated } = await import('../../web/js/api.js');
+  const accounts = [{ id: 'aaaaaaaa' }, { id: 'bbbbbbbb' }];
+  const one = { sessions: [{ id: 'a' }] };
+  const two = { sessions: [{ id: 'a', account: 'aaaaaaaa' }], accounts };
+  const part = { only: ['b'], sessions: [{ id: 'b' }] };
+  assert.deepEqual([boardOutdated(one, { ...part, accounts }), boardOutdated(two, part)], [true, true], 'the rows it did not bring name no account yet, or still name one');
+  assert.deepEqual([boardOutdated(two, { ...part, accounts }), boardOutdated(one, part)], [false, false]);
+  assert.deepEqual([boardOutdated(one, { ...two }), boardOutdated(null, { ...part, accounts })], [false, false], 'a whole answer is the board; there was none');
+});
+
 test('page: a folded report shows its first section, and says when there is more', async () => {
   const { firstSection } = await pageModules();
   assert.deepEqual(firstSection('## 요약\n고쳤습니다.\n\n## 자세히\n- a\n- b'), { head: '## 요약\n고쳤습니다.', more: true });

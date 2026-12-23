@@ -308,6 +308,25 @@ test('--rows 2: the account band beside the fleet — a stop this session met as
   assert.match(line({ home: homeWith(null), cols: 124 })[0], / · 5시간 24% · /, 'before it resets, it is said');
 });
 
+test('--rows 2 with several accounts: the line speaks for its own session\'s account — no other account\'s stop, no other\'s limits', () => {
+  const stop = { type: 'five_hour', resetsAt: T0 + 3600_000, sessionId: OTHER, observedAt: T0 - 60_000 };
+  const used = { fiveHourPct: 5, fiveHourResetsAt: T0 + 7200_000, sevenDayPct: 9, sevenDayResetsAt: T0 + 86_400_000, at: T0 };
+  const accounts = [{ id: 'bbbbbbbb', folder: '.claude-work', name: null, kind: null, stopped: stop, intake: null }, { id: 'aaaaaaaa', folder: '.claude', name: null, kind: null, stopped: null, intake: used }];
+  const second = (sessions, o = {}) => { const home = tmpDir('centaur-home-'); writeGlance(home, glanceFile(sessions, { rate: null, account: { stopped: stop }, accounts }), { now: T0 }); return line({ home, cols: 200, rows: 2, ...o })[1]; };
+  const none = stdin({ rate_limits: undefined });
+  const work = { ...other, account: 'bbbbbbbb' };
+  // The session of the account that did not stop: its own report, else its account's; never the other's stop, which 0.6.0 marked (추정).
+  const mine = [work, entry({ account: 'aaaaaaaa' })];
+  assert.ok(second(mine).endsWith(` │ ${band()}`), second(mine));
+  assert.ok(second(mine, { text: none }).endsWith(` │ ${band({ stopped: null, intake: used })}`));
+  // A session of the stopped account that did not meet the limit itself: its account's stop, marked; the limit is not said twice.
+  const said = second([work, entry({ account: 'bbbbbbbb' })], { text: stdin({ rate_limits: { five_hour: { used_percentage: 100, resets_at: stop.resetsAt / 1000 } } }) });
+  assert.match(said, / │ 사용 한도로 멈춤 · .*에 풀림 \(추정\) · 5시간 한도$/);
+  // A session the tower does not know, and one whose account the glance does not carry: its own limits, no stop.
+  for (const sessions of [[work], [work, entry({ account: 'cccccccc' })], [work, entry()]]) assert.ok(second(sessions).endsWith(` │ ${band()}`), second(sessions));
+  assert.ok(second([work], { text: none }).endsWith(' │ 한도 사용률 모름'));
+});
+
 test('a tower approval waiting for this session takes the intention\'s place, and the most urgent other session follows when there is room', () => {
   const home = homeWith([waiting, other]);
   setLang('ko');

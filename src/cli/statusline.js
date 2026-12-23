@@ -365,9 +365,13 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
     // the band's first group, only while the fleet's own rule there leaves no session at work out. Once a group is given
     // up the resting sessions stay folded, down to the band's first group, where the fleet lays itself out in what is
     // left by its own rule.
-    const own = finite(record?.rate?.fiveHourPct) || finite(record?.rate?.sevenDayPct) ? record.rate : null;
+    const reported = finite(record?.rate?.fiveHourPct) || finite(record?.rate?.sevenDayPct) ? record.rate : null;
+    // With several accounts the band is the one of the account this session is in, as the glance has it; for a session
+    // whose account it does not know, this session's own report and no stop: another account's is not this one's.
+    const accounts = Array.isArray(file?.accounts) ? file.accounts : null;
+    const account = accounts ? (own?.account && accounts.find((a) => a?.id === own.account)) || null : { stopped: file?.account?.stopped ?? null, intake: file?.rate ?? null };
     // It starts the row when no session is there to go before it.
-    const band = accountWords({ stopped: file?.account?.stopped ?? null, intake: own ?? file?.rate ?? null }, now, { sessionId: id, head: !sessions.length });
+    const band = accountWords({ stopped: account?.stopped ?? null, intake: reported ?? account?.intake ?? null }, now, { sessionId: id, head: !sessions.length, several: !!accounts });
     const entries = sessions.map(safeEntry);
     const active = entries.filter((e) => e.state !== 'idle');
     const counts = countsOf(file, sessions);

@@ -296,7 +296,7 @@ export function hostPort({ tower, label = 'console', stream = false }) {
     base,
     async rows() {
       const o = tower.index.overview();
-      return { sessions: o.sessions, approvals: o.approvals ?? [], generatedAt: o.generatedAt, account: o.account ?? null, fleetSince: o.fleetSince ?? null };
+      return { sessions: o.sessions, approvals: o.approvals ?? [], generatedAt: o.generatedAt, account: o.account ?? null, accounts: o.accounts ?? null, fleetSince: o.fleetSince ?? null };
     },
     detail: (id) => tower.index.detail(id),
     async approval(aid) { const a = tower.desk.getApproval(aid); return a && a.decision === null ? a : null; },
@@ -339,7 +339,7 @@ export function attachPort({ base, credential, token, kind = 'terminal', label =
     label,
     async rows() {
       const o = await d.read('/api/overview', { missing: [] });
-      return { sessions: o?.sessions ?? [], approvals: o?.approvals ?? [], generatedAt: o?.generatedAt ?? null, account: o?.account ?? null, fleetSince: o?.fleetSince ?? null };
+      return { sessions: o?.sessions ?? [], approvals: o?.approvals ?? [], generatedAt: o?.generatedAt ?? null, account: o?.account ?? null, accounts: o?.accounts ?? null, fleetSince: o?.fleetSince ?? null };
     },
     detail: (id) => d.read(session(id)),
     async approval(aid) { const a = await d.read(`/api/approvals/${enc(aid)}`); return a && (a.decision === null || a.decision === undefined) ? a : null; },
@@ -410,7 +410,7 @@ export function readOnlyPort({ index, desk, state, home, now = Date.now, isAlive
       }
       const stops = glanceStops(glance);
       const sessions = stops.size ? o.sessions.map((r) => withStop(r, stops.get(r.id))) : o.sessions;
-      return { sessions, approvals, generatedAt: o.generatedAt, account: o.account ?? null, fleetSince: o.fleetSince ?? null };
+      return { sessions, approvals, generatedAt: o.generatedAt, account: o.account ?? null, accounts: o.accounts ?? null, fleetSince: o.fleetSince ?? null };
     },
     async detail(id) {
       const d = await index.detail(id);

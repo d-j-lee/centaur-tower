@@ -85,7 +85,7 @@ export async function runGlance(opts = {}, io = {}) {
   // What the command prints is measured from when it started; the session files are judged as they are read (builtFile).
   const clock = io.now ?? Date.now;
   const now = clock();
-  const [{ setLang, t }, { glanceLine, fleetLine, accountWords, ago }, { paint, cells, link }, { wrapGroups }] = await Promise.all([
+  const [{ setLang, t }, { glanceLine, fleetLine, accountLines, ago }, { paint, cells, link }, { wrapGroups }] = await Promise.all([
     import('../../web/js/i18n.js'), import('../../web/js/words.js'), import('./term.js'), import('./groups.js'),
   ]);
   setLang(opts.lang ?? env.CENTAUR_LANG ?? 'ko');
@@ -137,9 +137,9 @@ export async function runGlance(opts = {}, io = {}) {
   lines.push(head);
   if (note) lines.push([['dim', note]]);
   // The account's band (D44, D64): the glance speaks for the account, not for one session, so a stop is said as the
-  // session that met it says it; then the limits with when they reset, or that their use is not known.
-  const band = accountWords({ stopped: file.account?.stopped ?? null, intake: file.rate ?? null }, now, { head: true });
-  lines.push(...wrapGroups(band, cols));
+  // session that met it says it; then the limits with when they reset, or that their use is not known. With several
+  // accounts, a line for each that anything is known of, by its name.
+  for (const band of accountLines({ stopped: file.account?.stopped ?? null, intake: file.rate ?? null }, file.accounts ?? null, now, { nameMax: 24, cells })) lines.push(...wrapGroups(band, cols));
   const sessions = Array.isArray(file.sessions) ? file.sessions.filter((e) => e && typeof e === 'object') : [];
   const shown = opts.all ? sessions : sessions.filter((e) => e.state !== 'idle');
   for (const e of shown) {

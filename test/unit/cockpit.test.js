@@ -543,6 +543,29 @@ test('the cockpit\'s head starts a line with the account\'s band: in English wit
   } finally { await cockpit.stop(); setLang('ko'); }
 });
 
+test('the cockpit says each account\'s band by name, and says it again for a new stop — not for another session that met the same one', { timeout: 30_000 }, async () => {
+  const base = tmpDir('centaur-two-');
+  const roots = ['.claude', '.claude-work'].map((d) => path.join(base, d));
+  const now = Date.now();
+  let start = now - 20 * 60_000;                 // each met its limit after the one before: an account's stop is the one seen last
+  const stoppedAt = (cwd, resetsAt, type = 'five_hour') => fake({ start: (start += 60_000), cwd }).prompt('빌드해줘').rateLimited(type, resetsAt);
+  roots.forEach((r) => fs.mkdirSync(r, { recursive: true }));
+  writeTree(roots[0], [stoppedAt('/work/blog', now + 3 * 3600_000)]);
+  writeTree(roots[1], [workedOn()]);
+  const { cockpit, out } = await over([], { root: roots, cols: 160 });
+  try {
+    const bands = (text) => shown(text).filter((r) => /^\.claude(-work)?: /.test(r));
+    const [first, ...rest] = bands(out.text);
+    assert.match(first, /^\.claude: 사용 한도로 멈춤 · .*에 풀림 · 5시간 한도/);
+    assert.deepEqual(rest, [], 'nothing is known of the other account');
+    const after = async (root, s) => { const from = out.text.length; writeTree(root, [s]); await cockpit.tower.index.scan(); await cockpit.refresh(); await cockpit.settle(); return bands(out.text.slice(from)); };
+    assert.deepEqual(await after(roots[0], stoppedAt('/work/docs', now + 3 * 3600_000 + 60_000)), [], 'the same account, limit and minute: one stop');
+    assert.deepEqual((await after(roots[1], stoppedAt('/work/shop-api', now + 3600_000))).map((r) => r.split(' · ')[0]), ['.claude-work: 사용 한도로 멈춤', '.claude: 사용 한도로 멈춤'], 'another account\'s stop is new: every account\'s line');
+    assert.equal((await after(roots[1], stoppedAt('/work/infra', now + 3600_000 + 61_000))).length, 2, 'a later reset is another stop');
+    assert.equal((await after(roots[1], stoppedAt('/work/ops', now + 3600_000 + 61_000, 'seven_day'))).length, 2, 'another limit is another stop');
+  } finally { await cockpit.stop(); }
+});
+
 test('the head\'s count since the human last looked is the fleet\'s, as the overview sums it for every surface — a session the cockpit does not follow counts too (D46)', { timeout: 30_000 }, async () => {
   const { sinceWords } = await import('../../web/js/words.js');
   const { paint: painted } = await import('../../src/cli/term.js');

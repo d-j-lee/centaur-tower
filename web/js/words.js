@@ -776,6 +776,14 @@ export function sinceWords(since) {
 /** The colour of a limit's use, as the status line gives it: red from 90 %, yellow from 75 %, else dim. */
 export const rateStyle = (pct) => (typeof pct !== 'number' || !(pct >= 75) ? 'dim' : pct >= 90 ? 'red' : 'yellow');
 
+/** Whether a time is still ahead of `now` (any time is, of no `now`). */
+const aheadOf = (ts, now) => typeof ts === 'number' && Number.isFinite(ts) && !(typeof now === 'number' && ts <= now);
+/** The account's stop by a usage limit whose time to lift is still ahead of `now`; else null. */
+const stopAhead = (account, now) => (account?.stopped && aheadOf(account.stopped.resetsAt, now) ? account.stopped : null);
+
+/** How far apart two times to lift may be and still be one limit's: each reader of it rounds the time in its own way. */
+export const SAME_LIFT_MS = 60_000;
+
 /**
  * The account's band (src/core/fleet.js accountBand, D44, D64): first a stop by a usage limit whose time to lift is still
  * ahead of `now` — in the words of the signal (signalWords) for the session that met it and for the account's own band (no
@@ -783,17 +791,18 @@ export const rateStyle = (pct) => (typeof pct !== 'number' || !(pct >= 75) ? 'di
  * and the limit it met; then each limit the status line reported with when it resets, placed by `now` (clockAt). A window
  * or a stop whose time has passed is not said (D64). With no limit reported, that their use is not known — unless told
  * not to (`unknown: false`, the page's head, D100): a band that then knows neither a stop nor a limit is no words at all.
+ * Where there are several accounts (`several`), the window of the limit that stopped it, lifting at the same time
+ * (SAME_LIFT_MS), is not said again after the stop; it still counts as known.
  * @param {{stopped?:{type?:string|null, resetsAt?:number, sessionId?:string}|null, intake?:object|null}|null} account
- * @param {number} now @param {{sessionId?:string|null, head?:boolean, unknown?:boolean}} [o] sessionId: the session the
+ * @param {number} now @param {{sessionId?:string|null, head?:boolean, unknown?:boolean, several?:boolean}} [o] sessionId: the session the
  *   band is shown for · head: the band starts a line, so its first group is said as a line's head (acct.unknown.head: with
  *   a capital in English) · unknown: false leaves a band that knows nothing empty (a stop known still says the rest as before)
  * @returns {[string,string][]}
  */
-export function accountWords(account, now, { sessionId = null, head = false, unknown = true } = {}) {
-  const ahead = (ts) => typeof ts === 'number' && Number.isFinite(ts) && !(typeof now === 'number' && ts <= now);
+export function accountWords(account, now, { sessionId = null, head = false, unknown = true, several = false } = {}) {
   const groups = [];
-  const stop = account?.stopped;
-  if (stop && ahead(stop.resetsAt)) {
+  const stop = stopAhead(account, now);
+  if (stop) {
     const met = sessionId === null || sessionId === undefined || sessionId === stop.sessionId;
     groups.push(met ? [[SIGNAL_STYLE[2], signalWords({ code: 'rate_limited', until: stop.resetsAt }, now)]] : [['yellow', t('acct.stop.est', { at: clockAt(stop.resetsAt, now) })]]);
     const limit = typeof stop.type === 'string' ? tOr(`acct.window.${stop.type}`, '') : '';
@@ -801,16 +810,100 @@ export function accountWords(account, now, { sessionId = null, head = false, unk
   }
   const intake = account?.intake;
   let limits = 0;
-  for (const [pct, resets, key] of [[intake?.fiveHourPct, intake?.fiveHourResetsAt, 'sl.rate5h'], [intake?.sevenDayPct, intake?.sevenDayResetsAt, 'sl.rate7d']]) {
+  for (const [pct, resets, key, type] of [[intake?.fiveHourPct, intake?.fiveHourResetsAt, 'sl.rate5h', 'five_hour'], [intake?.sevenDayPct, intake?.sevenDayResetsAt, 'sl.rate7d', 'seven_day']]) {
     if (typeof pct !== 'number' || !Number.isFinite(pct)) continue;
     const timed = typeof resets === 'number' && Number.isFinite(resets);
-    if (timed && !ahead(resets)) continue;
+    if (several && timed && stop?.type === type && Math.abs(resets - stop.resetsAt) <= SAME_LIFT_MS) { limits += 1; continue; }
+    if (timed && !aheadOf(resets, now)) continue;
     groups.push([[rateStyle(pct), t(key, { n: Math.round(pct) })], ...(timed ? [['dim', ` ${t('acct.resets', { at: clockAt(resets, now) })}`]] : [])]);
     limits += 1;
   }
   if (!limits && !unknown && !groups.length) return [];
   if (!limits) groups.push([['dim', t(head && !groups.length ? 'acct.unknown.head' : 'acct.unknown')]]);
   return joined(groups);
+}
+
+/**
+ * What an account of the overview's `accounts` is called where there are several (src/store/index.js accounts()): the name
+ * a person gave it, else the word of the kind they confirmed, else what its config folder is called. Two accounts of one
+ * word are told apart by their folders: "회사 (.claude-work)". Not accountLabel, which calls an account nobody declared by
+ * the kind the autopilot takes it as.
+ * @param {{id?:string, folder?:string, name?:string|null, kind?:string|null}|null} acc
+ * @param {object[]|null} [accounts] the accounts it is listed with @returns {string} '' for none
+ */
+export function accountNameOf(acc, accounts = null) {
+  const text = (v) => (typeof v === 'string' ? v : '');
+  const given = (a) => text(a?.name) || (typeof a?.kind === 'string' && Object.hasOwn(ACCOUNT_KIND, a.kind) ? t(ACCOUNT_KIND[a.kind]) : '');
+  const word = given(acc);
+  const folder = text(acc?.folder);
+  if (!word) return folder;
+  const twin = Array.isArray(accounts) && accounts.some((a) => a && a.id !== acc.id && (given(a) || text(a.folder)) === word);
+  return twin && folder ? t('ap.part.folder', { name: word, folder }) : word;
+}
+
+/** The most used of an account's windows still running at `now`, in percent; -1 when none is known. */
+const mostUsed = (account, now) => Math.max(-1, ...[[account?.intake?.fiveHourPct, account?.intake?.fiveHourResetsAt], [account?.intake?.sevenDayPct, account?.intake?.sevenDayResetsAt]]
+  .filter(([pct, resets]) => typeof pct === 'number' && Number.isFinite(pct) && (typeof resets !== 'number' || aheadOf(resets, now))).map(([pct]) => pct));
+
+/**
+ * The bands of the accounts, a line each (the overview's or the glance's `accounts`): "이름: " and the account's band. The
+ * stopped accounts first, the one that lifts first at the head, then by the most used window — the order of
+ * src/core/fleet.js accountBands, made again by the `now` the lines are drawn at, for a stop may have lifted since. An
+ * account nothing is known of has no line; when none is known, one line with no name says so. With no `accounts` (one
+ * account) it is accountWords' one line for `account`, and none of the options but `unknown` changes it.
+ * @param {object|null} account the overview's `account` @param {object[]|null|undefined} accounts @param {number} now
+ * @param {{unknown?:boolean, others?:boolean|'count', nameMax?:number, cells?:(text:string)=>number}} [o] unknown: false
+ *   leaves out the line that says nothing is known · others: after the first line's stop, the other stopped accounts, for a
+ *   surface that draws that line alone — one by its name and time, more by their number; 'count': for one with less room,
+ *   both stops in fewer words, one other by its number too · nameMax: the cells a name may take
+ * @returns {[string,string,string?][][]} a piece said in fewer words has its whole words third (bandHead's title)
+ */
+export function accountLines(account, accounts, now, { unknown = true, others = false, nameMax = Infinity, cells = roughCells } = {}) {
+  const list = Array.isArray(accounts) ? accounts.filter((a) => a && typeof a === 'object') : [];
+  const alone = (band) => [accountWords(band, now, { head: true, unknown })].filter((line) => line.length);
+  if (!list.length) return alone(account);
+  const lifts = (a) => stopAhead(a, now)?.resetsAt ?? Number.MAX_VALUE;
+  const sorted = [...list].sort((a, b) => lifts(a) - lifts(b) || mostUsed(b, now) - mostUsed(a, now));
+  const lines = sorted.map((a) => ({ a, band: accountWords(a, now, { head: true, unknown: false, several: true }) })).filter(({ band }) => band.length)
+    .map(({ a, band }) => [['dim name', cut(accountNameOf(a, list), nameMax, cells)], ['dim', ': '], ...band]);
+  if (!lines.length) return alone(null);
+  const stops = others ? sorted.map((a) => stopAhead(a, now)).filter(Boolean) : [];
+  if (stops.length > 1) {
+    const line = lines[0];
+    const more = stops.length - 1;
+    // The sentence on either side of the name, whose place '\0' holds: the name is a piece of its own, which a head may cut.
+    const [before, after] = t('acct.also', { name: '\0', at: clockAt(stops[1].resetsAt, now) }).split('\0');
+    // Beside the stop, the separator in the piece's own text: one group with it, so a head that drops groups never drops it.
+    const said = more > 1 ? [['red also', ` · ${t('acct.also.n', { n: more })}`]]
+      : [['red also', ` · ${before}`], ['red also name', cut(accountNameOf(sorted[1], list), nameMax, cells)], ['red also', after]];
+    if (others === 'count') {
+      line[2] = [line[2][0], t('acct.stop.short', { at: clockAt(stops[0].resetsAt, now) }), line[2][1]];
+      line.splice(3, 0, ['red also', ` · ${t('acct.also.short', { n: more })}`, said.map((p) => p[1]).join('')]);
+    } else line.splice(3, 0, ...said);
+  }
+  return lines;
+}
+
+/**
+ * What the page's head draws of accountLines, of which it has room for the first: `kept`, from its start to the last
+ * warning (red or yellow) of its first group that has one, which is never dropped — none when nothing warns; `rest`, the
+ * groups after it, dropped whole from the right (D70), each with the separator before it, the tail of the group the
+ * warning ends mid-way (" 14:20 초기화") one of its own; and `title`, every line whole, also of what the head says in fewer
+ * words. When a second account is stopped too (`both`), nothing is left to drop: its words take that room, and the title
+ * has the rest.
+ * @param {[string,string,string?][][]} lines
+ * @returns {{kept:[string,string,string?][], rest:[string,string][][], title:string, both:boolean}}
+ */
+export function bandHead(lines) {
+  const first = lines[0] ?? [];
+  const has = (piece, word) => String(piece[0]).split(' ').includes(word);
+  const isSep = (piece) => piece[0] === 'dim' && piece[1] === ' · ';
+  let end = 0;                                                    // where what is kept ends: 0 when nothing warns
+  for (let i = 0; i < first.length && !(end && isSep(first[i])); i += 1) if (has(first[i], 'red') || has(first[i], 'yellow')) end = i + 1;
+  const both = first.some((p) => has(p, 'also'));
+  const rest = [];
+  for (const p of both ? [] : first.slice(end)) { if (!rest.length || isSep(p)) rest.push([p]); else rest.at(-1).push(p); }
+  return { kept: first.slice(0, end), rest, title: lines.map((line) => line.map((p) => p[2] ?? p[1]).join('')).join('\n'), both };
 }
 
 /**

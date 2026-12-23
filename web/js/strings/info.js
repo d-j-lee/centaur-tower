@@ -15,6 +15,10 @@ export const ko = {
   'acct.unknown': '한도 사용률 모름', 'acct.unknown.head': '한도 사용률 모름', 'acct.resets': '{at} 초기화',
   // sig.rate_limited.until with the mark: the stop as a session that did not meet it reads it.
   'acct.stop.est': '사용 한도로 멈춤 · {at}에 풀림 (추정)',
+  // After the first account's stop: another account's, or how many more are stopped. short: both stops where the page's head
+  // has no room for their whole words (accountLines, others: 'count'); in Korean it has.
+  'acct.also': '{name}도 멈춤({at}에 풀림)', 'acct.also.n': '외 {n}개 계정도 멈춤',
+  'acct.stop.short': '사용 한도로 멈춤 · {at}에 풀림', 'acct.also.short': '외 {n}개 계정도 멈춤',
   'acct.window.five_hour': '5시간 한도', 'acct.window.seven_day': '7일 한도',
   'meta.effort': 'effort {e}',
   'cmp.next': '다음 압축까지 {n}k (추정)', 'cmp.near': '곧 압축 (추정)', 'cmp.every': '{t}마다 압축',
@@ -31,6 +35,8 @@ export const en = {
   'since.push': 'pushes {n}', 'since.pr': 'PRs {n}', 'since.files': 'files changed {n}', 'since.auto': 'auto turns {n}', 'since.compactions': 'compactions {n}',
   'acct.unknown': 'limit use unknown', 'acct.unknown.head': 'Limit use unknown', 'acct.resets': 'resets {at}',
   'acct.stop.est': 'Stopped by a usage limit · lifts at {at} (est.)',
+  'acct.also': '{name} also stopped (lifts at {at})', 'acct.also.n': '+{n} more accounts stopped',
+  'acct.stop.short': 'Stopped · lifts at {at}', 'acct.also.short': '+{n} stopped',
   'acct.window.five_hour': '5-hour limit', 'acct.window.seven_day': '7-day limit',
   'meta.effort': 'effort {e}',
   'cmp.next': 'next compaction in {n}k (est.)', 'cmp.near': 'compaction near (est.)', 'cmp.every': 'compacts every {t}',

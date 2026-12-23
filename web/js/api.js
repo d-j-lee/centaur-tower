@@ -144,6 +144,15 @@ export function mergeOverview(was, next) {
   return { ...rest, sessions: [...was.sessions.filter((s) => !asked.has(s.id)), ...fresh].sort(byBoard) };
 }
 
+/**
+ * Whether an answer about some sessions leaves the board to be read whole: it is the first to tell accounts apart
+ * (`accounts`), or the first that no longer does. The rows it did not bring then name no account yet, or still name one.
+ * @param {object|null} was the board before · @param {object} next the answer
+ */
+export function boardOutdated(was, next) {
+  return !!was && Array.isArray(next?.only) && Array.isArray(was.accounts) !== Array.isArray(next.accounts);
+}
+
 /** The turn rows a lite detail carries on its newest page: the tower's INDEX_PAGE (src/core/flow.js). */
 export const LITE_PAGE = 400;
 /** The commands a page of the Commands tab asks for (the tower's own default, src/server/routes/flow.js). */

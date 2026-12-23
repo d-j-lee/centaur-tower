@@ -12,7 +12,7 @@ import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, encodeCwd, writeTree } from '../../src/demo/fabricate.js';
 import { tmpDir } from '../helpers.js';
 import { setLang, t } from '../../web/js/i18n.js';
-import { STATE_GLYPH, sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords } from '../../web/js/words.js';
+import { STATE_GLYPH, sinceWords, accountWords, accountLines, bandHead, metaWords, compactionWords, hookErrorsWords } from '../../web/js/words.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser, passOn } from './browser.js';
 
@@ -36,8 +36,8 @@ async function start(t) {
  * A page on the demo tower. `edit(path, body)` may change what the tower answered (an overview, a lite detail) before the
  * page reads it: the page under test is the same, the data is what the demo does not make.
  */
-async function open(t, app, { width = 1366, height = 768, edit = null, locale = 'ko-KR' } = {}) {
-  const context = await browser.newContext({ viewport: { width, height }, locale });
+async function open(t, app, { width = 1366, height = 768, edit = null, locale = 'ko-KR', timezoneId } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, locale, timezoneId });
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
@@ -55,6 +55,14 @@ async function open(t, app, { width = 1366, height = 768, edit = null, locale = 
   await page.goto(app.url);
   await waitOrTell(page, '.strip', seen);
   return { page, seen };
+}
+
+/** The window at another width, once the page has drawn itself for it: with that width's class (web/js/main.js widthOf). */
+async function resize(page, width, height = 768) {
+  await page.setViewportSize({ width, height });
+  await page.waitForFunction((cls) => document.querySelector('.app')?.classList.contains(cls), width >= 1600 ? 'w-xl' : width >= 1200 ? 'w-l' : width > 980 ? 'w-m' : 'w-s');
+  // A change within one width class is drawn on the frames after the resize.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 }
 
 async function deck(page, id) {
@@ -183,6 +191,87 @@ test('the account\'s band never pushes the page\'s head past the window: the liv
       if (m.live > m.W || m.wide > m.W) wrong.push(`${locale} ${width} unknown: live word ends at ${Math.round(m.live)}, page ${m.wide} wide`);
       await page.close();
     }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('two accounts: the head names the stopped one, is as high as with one account, and its title has a line for each; both stopped, every word of the stops is in sight — lifting today and tomorrow, with short names and long ones', { timeout: 240_000 }, async (ctx) => {
+  const app = await start(ctx);
+  // The browser's time zone is the one where it is past nine in the morning now: a stop that lifts three or seven hours
+  // on lifts on its same day, one a day after that on another day, whose date the head says, whenever this runs.
+  const east = ((9 - new Date().getUTCHours() + 36) % 24) - 12;
+  const timezoneId = `Etc/GMT${east > 0 ? '-' : '+'}${Math.abs(east)}`;
+  const now = Date.now();
+  const NAMES = { short: [{ folder: '.claude-work' }, { folder: '.claude' }], long: [{ folder: '.claude-work-company-account-seoul-hq' }, { folder: '.claude', name: 'Personal side projects and study, 2026' }] };
+  const acc = (id, named, lifts) => ({ id, name: null, kind: null, ...named, stopped: lifts === null ? null : { type: 'five_hour', resetsAt: now + lifts * HOUR, sessionId: DEMO(1), observedAt: now - 60_000 },
+    intake: { fiveHourPct: lifts === null ? 12 : 100, fiveHourResetsAt: now + 5 * HOUR, sevenDayPct: 20, sevenDayResetsAt: now + 50 * HOUR, at: now } });
+  const wrong = [];
+  /** The band's words that are cut (a name's own ellipsis aside), its names' widths, and the head they are in. */
+  const measure = (page) => page.evaluate(() => {
+    const band = document.querySelector('.top .account-band');
+    const kept = band.querySelector('.band-kept');
+    const b = band.getBoundingClientRect();
+    const names = [...kept.querySelectorAll('.is-name')];
+    const inSight = (el) => {
+      const rects = [...el.getClientRects()].filter((r) => r.width > 0);
+      return rects.length > 0 && rects.every((r) => r.left >= Math.max(b.left, 0) - 0.5 && r.right <= Math.min(b.right, innerWidth) + 0.5 && r.top >= b.top - 1 && r.bottom <= b.bottom + 1);
+    };
+    const cut = [...kept.children].filter((el) => !names.includes(el) && !inSight(el)).map((el) => el.textContent);
+    // A name's width with room to spare: the whole of it, or its first 24 letters' room.
+    const spare = (el) => {
+      const copy = el.cloneNode(true);
+      copy.style.cssText = 'position: absolute; display: block; white-space: pre; max-width: 24ch';
+      kept.append(copy);
+      const { width } = copy.getBoundingClientRect();
+      copy.remove();
+      return width;
+    };
+    const widths = names.map((el) => el.getBoundingClientRect().width);
+    return { cut, kept: kept.textContent, title: band.title, names: widths, short: names.some((el, i) => widths[i] < spare(el) - 1), free: b.right - kept.lastElementChild.getBoundingClientRect().right,
+      height: document.querySelector('.top').getBoundingClientRect().height, wide: document.documentElement.scrollWidth, W: innerWidth };
+  });
+  for (const locale of ['ko-KR', 'en-US']) {
+    let board = {};
+    const { page, seen } = await open(ctx, app, { locale, timezoneId, edit: (path, body) => (path === '/api/overview' ? { ...body, ...board } : null) });
+    for (const [day, later] of [['today', 0], ['tomorrow', 24]]) {
+      const two = (names, other) => [acc('bbbbbbbb', names[0], later + 3), acc('aaaaaaaa', names[1], other)];
+      const { stopped, intake } = two(NAMES.short, null)[0];
+      const boards = { alone: null, one: two(NAMES.short, null), both: two(NAMES.short, later + 7), 'one, long names': two(NAMES.long, null), 'both, long names': two(NAMES.long, later + 7) };
+      const alone = {};                                      // the head's height with one account, by the window's width
+      for (const [what, accounts] of Object.entries(boards)) {
+        board = { account: { stopped, intake }, ...(accounts ? { accounts } : {}) };
+        await page.reload();
+        await waitOrTell(page, '.top .account-band .is-red', seen);
+        for (const width of [390, 980, 1200, 1366, 1600, 1900, 1920]) {
+          const at = `${locale} ${width} ${day}, ${what}`;
+          await resize(page, width);
+          // The words by the page's own clock, in its time zone: the same modules the page runs.
+          const want = await page.evaluate(async ([account, accs, others]) => {
+            const { accountLines, bandHead } = await import('/js/words.js');
+            const head = bandHead(accountLines(account, accs, Date.now(), { unknown: false, others }));
+            return { kept: head.kept.map((p) => p[1]).join(''), title: head.title };
+          }, [board.account, accounts, width >= 1600 && width < 1900 ? 'count' : true]);
+          const m = await measure(page);
+          if (m.cut.length || m.wide > m.W || m.W !== width) wrong.push(`${at}: ${JSON.stringify(m)}`);
+          if (m.kept !== want.kept || m.title !== want.title) wrong.push(`${at}: "${m.kept}" / "${m.title}"`);
+          if (/\d+\/\d+ \d\d:\d\d/.test(m.kept) !== (day === 'tomorrow')) wrong.push(`${at}: the case is not what it is called: "${m.kept}"`);
+          if (m.names.length !== (!accounts ? 0 : what.startsWith('both') && (width < 1600 || width >= 1900) ? 2 : 1) || m.names.some((w) => w < 20)) wrong.push(`${at}: the names' widths ${JSON.stringify(m.names)}`);
+          if (width >= 1600 && m.short && m.free > 1) wrong.push(`${at}: a name is cut where ${m.free} px are free`);
+          if (accounts && width === 1600) {
+            // Less room than the words need, whatever the names give: the head makes it, as for one account's stop.
+            const search = page.locator('.top .search');
+            await search.evaluate((el) => { el.style.width = '330px'; });
+            const tight = await measure(page);
+            await search.evaluate((el) => { el.style.width = ''; });
+            if (tight.cut.length || tight.wide > tight.W || tight.names.some((w) => w < 20)) wrong.push(`${at}, a wider search box: ${JSON.stringify(tight)}`);
+          }
+          if (!accounts) alone[width] = m.height;
+          else if ((what.startsWith('one') || width >= 1600) && m.height !== alone[width]) wrong.push(`${at}: ${m.height} px high, ${alone[width]} with one account`);
+        }
+        assert.deepEqual(seen.problems, [], `${locale} ${day}, ${what}`);
+      }
+    }
+    await page.close();
   }
   assert.deepEqual(wrong, []);
 });
