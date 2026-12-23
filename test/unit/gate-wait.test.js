@@ -49,13 +49,14 @@ test('the approval request a gated call files says the wait it will keep: the de
   assert.deepEqual(bodies.map((b) => b.timeoutSec), [20, 45]);
 });
 
-test('the approval request a gated call files names the call: the hook input\'s tool_use_id, null when there is none', async (t) => {
+test('the approval request a gated call files names the call: the hook input\'s tool_use_id in the form the desk keeps, null when there is none or it has another', async (t) => {
   const { state, bodies } = await filed(t);
   const { tool_use_id, ...unnamed } = PUSH;
-  for (const input of [PUSH, unnamed, { ...PUSH, tool_use_id: 7 }, { ...PUSH, tool_use_id: '' }, { ...PUSH, tool_use_id: 'toolu_sub', agent_id: 'a1' }]) {
+  for (const input of [PUSH, unnamed, { ...PUSH, tool_use_id: 7 }, { ...PUSH, tool_use_id: '' }, { ...PUSH, tool_use_id: 'toolu_sub', agent_id: 'a1' },
+    { ...PUSH, tool_use_id: 'x'.repeat(128) }, { ...PUSH, tool_use_id: 'x'.repeat(129) }, { ...PUSH, tool_use_id: 'a b' }, { ...PUSH, tool_use_id: 't1\n' }]) {
     await handleHook({ session_id: SID, cwd: '/work/app', ...input }, { state });
   }
-  assert.deepEqual(bodies.map((b) => [b.toolUseId, b.agentId]), [['t1', null], [null, null], [null, null], [null, null], ['toolu_sub', 'a1']]);
+  assert.deepEqual(bodies.map((b) => [b.toolUseId, b.agentId]), [['t1', null], [null, null], [null, null], [null, null], ['toolu_sub', 'a1'], ['x'.repeat(128), null], [null, null], [null, null], [null, null]]);
 });
 
 test('a request that names no usable wait is held for the default gate wait, at the route and at the desk', async (t) => {

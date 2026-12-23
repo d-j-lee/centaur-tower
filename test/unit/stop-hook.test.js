@@ -177,6 +177,27 @@ test('the gate waiting on the human: a stop settles the request, and the hook st
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /Reason: stopped/);
 });
 
+test('a call whose id is far too long for a request goes by the gate as any other: filed for the human without the id, an allow and a deny reach the hook, and an armed stop is taken', async (t) => {
+  const call = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'x'.repeat(300_000), tool_input: { command: 'git push --force origin main' } };
+  const e = await towerEnv(t);
+  e.desk.markWatching();
+  for (const decision of ['allow', 'deny']) {
+    let out;
+    const answered = e.run(call).then((o) => { out = o; });
+    const end = Date.now() + 3000;
+    while (!e.desk.pendingApprovals().length && out === undefined) { if (Date.now() > end) throw new Error('no request filed'); await new Promise((r) => setTimeout(r, 15)); }
+    assert.equal(out, undefined, `${decision}: the hook answered before anybody decided: ${JSON.stringify(out)}`);
+    const [filed] = e.desk.pendingApprovals();
+    assert.deepEqual([filed.command, filed.toolUseId], [call.tool_input.command, null]);
+    e.desk.decideApproval(filed.id, decision, '');
+    await answered;
+    assert.equal(out?.hookSpecificOutput?.permissionDecision, decision === 'deny' ? 'deny' : undefined, decision);
+  }
+  e.desk.armStop(SID, { by: '페이지' });
+  assert.deepEqual(await e.run(call), preStop);
+  assert.deepEqual([e.desk.stopOf(SID).status, e.desk.stopOf(SID).appliedVia], ['applied', 'PreToolUse']);
+});
+
 test('Stop carries the stop_hook_active flag and the last message\'s key — the first 16 hex of its SHA-256 — never the message (rule 7, C17)', async (t) => {
   const f = await fakeTower(t, () => NONE);
   const secret = '배포 키는 sk-ant-api03-SECRETSECRET 입니다. 끝났습니다.';

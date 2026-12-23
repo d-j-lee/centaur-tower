@@ -72,6 +72,8 @@ const towerMark = (t) => ({
 const answerId = (id) => (isSafeId(id) ? id : null);
 /** Which tool call a hook's input is about, as Claude Code named it (`tool_use_id`), or null when it names none. */
 const toolUseIdOf = (input) => (typeof input.tool_use_id === 'string' && input.tool_use_id ? input.tool_use_id : null);
+/** The same for the gate's request, in the only form the desk keeps (src/store/desk.js TOOL_USE_ID): any other could only make the request too large to file. */
+const keptCallId = (input) => { const id = toolUseIdOf(input); return id && /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : null; };
 
 /**
  * The answer that ends the turn at this event (hooks.md, document grade; D85). A tool call is denied as well, since
@@ -384,8 +386,9 @@ async function gate(input, state, sessionId, stopCheck = async () => null, stopp
     try {
       // `inputHash`: the tool input's hash (src/core/answer.js), by which a permission check of the same call that follows an
       // allow here says it is asked again (audit H4). Words only: it decides nothing.
-      // `toolUseId`: which tool call this request is about. The tower keeps it with the request; it decides nothing either.
-      req = await callTower(state, tower, 'approval', 'PreToolUse', 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, toolUseId: toolUseIdOf(input), timeoutSec, grants: cfg.approveGrants === true, inputHash: inputHash(input.tool_input) });
+      // `toolUseId`: which tool call this request is about, null where its id has not the form the desk keeps. The tower
+      // keeps it with the request; it decides nothing either.
+      req = await callTower(state, tower, 'approval', 'PreToolUse', 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, toolUseId: keptCallId(input), timeoutSec, grants: cfg.approveGrants === true, inputHash: inputHash(input.tool_input) });
     } catch (err) {
       if (REFUSALS[err?.status]) return ask(`${REFUSALS[err.status]}, so confirm here.`);
       throw err;
