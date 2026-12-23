@@ -625,6 +625,29 @@ test('flow: d lists a subagent\'s push and merge as the page\'s ledger does (D46
   assert.match(shown, /PR · 합침 #12/, shown);
 });
 
+test('flow: d draws a turn matched by time as it draws one known by its line, and ARCHITECTURE names each row it does so for (D116)', async () => {
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('배포해줘').tool('Bash', { command: 'git push origin own' }, { text: '' }).say('나머지는 서브에이전트에게 맡깁니다.').end('맡겼습니다.');
+  const sent = (at, outbound) => ({ ts: T0 + at, ok: true, denied: false, agentId: 'a1', outbound: [outbound] });
+  const detail = detailOf(f, {
+    approvalsDecided: [{ id: 'ap1', head: 'npm publish', decision: 'deny', requestedAt: T0 + 5_000, decidedAt: T0 + 6_000 }],
+    stop: { id: 'stp_1', sessionId: SID, by: 'human', requestedAt: T0 + 7_000, status: 'armed', appliedAt: null, appliedVia: null, agentHits: 0, endedAt: null, endedBy: null, unreached: false },
+    sentByAgents: [sent(8_000, { kind: 'push', remote: 'origin', branch: 'theirs', force: false }), sent(9_000, { kind: 'pr_merge', number: 12 })],
+  });
+  // A row with a turn and no line of its own was put in that turn by its time: an inferred link (src/core/refs.js LINK_GRADES).
+  const byTime = liteOf(detail).decisions.filter((d) => Number.isFinite(d.ref) && !Number.isFinite(d.line)).map((d) => d.kind);
+  assert.deepEqual([...byTime].sort(), ['approval', 'north', 'pr', 'push', 'stop']);
+  const w = await open('overlay.flow', rig({ detail }));
+  w.win.key(key('d'));
+  const shown = w.draw().filter((row) => /^\d{2}:\d{2} /.test(row));   // the ledger's rows, without the window's head
+  const turnOf = (what) => shown.find((row) => row.includes(what))?.match(/ · (T1.*?)\s*$/)?.[1];
+  assert.equal(turnOf('푸시 own'), 'T1', 'the session\'s own push, known by its line');
+  const names = { approval: '승인 요청', north: '북극성', pr: '합침', push: '푸시 theirs', stop: '멈춤' };
+  for (const kind of byTime) assert.equal(turnOf(names[kind]), 'T1', `${kind}: no mark on its turn\n${shown.join('\n')}`);
+  const doc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'ARCHITECTURE.md'), 'utf8').split(/\r?\n/);
+  const said = doc.slice(doc.findIndex((l) => l.startsWith('## 것과 이음')), doc.findIndex((l) => l.startsWith('**가리킴.**'))).find((l) => l.includes('시각으로 맞춘 턴')) ?? '';
+  for (const kind of byTime) assert.ok(said.includes(names[kind].split(' theirs')[0]), `what the grades say of the screens names ${names[kind]}, whose turn no screen marks: ${said || 'nothing said'}`);
+});
+
 // ── queue (p) ──────────────────────────────────────────────────────────────────────────────────────
 test('queue: grouped by when it is delivered, turn-end items in sending order, held reasons in words, then what ended and the memos', async () => {
   const r = rig({ detail: detailOf(fake({ start: T0 }).prompt('x'), { directives: DIRECTIVES }), memos: MEMOS });
