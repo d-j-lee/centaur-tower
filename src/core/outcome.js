@@ -295,7 +295,11 @@ function checksOf(runs, w, shelves, changedAfter) {
     const elsewhere = !decides(run);
     if (w.open && !elsewhere && shelves.standing.get(cat) !== run) continue;
     const later = !elsewhere && run.outcome === 'pass' && (w.open ? !shelves.evidence.passed.includes(cat) : changedAfter(run));
-    checks.push({ cat, outcome: run.outcome, ...(later ? { later: true } : {}), ...(elsewhere ? { elsewhere: true } : {}), ...(run.agentId === null ? {} : { agent: true }) });
+    const check = { cat, outcome: run.outcome };
+    if (later) check.later = true;
+    if (elsewhere) check.elsewhere = true;
+    if (run.agentId !== null) check.agent = true;
+    checks.push(check);
   }
   return checks;
 }
@@ -407,10 +411,10 @@ export function afterDirectives({ session, story = null, agents = [], work = nul
       const then = groups[k + 1] ?? null;
       const ender = then ?? next;
       const w = { from: group.heard, to: then ? then.heard : next ? next.line : Infinity, since: time(group.start, -Infinity), until: time(ender?.start, Infinity), open: !ender };
-      const { seen, quiet } = windowOf(w, shelves);
-      const nothing = !Object.keys(seen).length;
+      const { seen: after, quiet } = windowOf(w, shelves);
+      const nothing = !Object.keys(after).length;
       const end = then ? (nothing && quiet() ? 'cut' : null) : turnEnd(turn, !next, stop, status);
-      const after = { ...seen, ...(end ? { end } : {}) };
+      if (end) after.end = end;
       if (nothing && !end && (next || turn.state === 'done') && quiet()) after.none = true;
       if (!Object.keys(after).length) return;
       if (group.words.length > 1) after.with = group.words.length - 1;

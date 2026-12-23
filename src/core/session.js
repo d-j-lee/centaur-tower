@@ -602,7 +602,10 @@ function onAssistant(s, rec) {
       // cont: another text block of the message the previous text belongs to — one report, not two. cut: the text is
       // the first part of a longer one (clip() ends it in "…"); only this says so, not its length or its last character.
       // limited: the API's refusal for a rate limit, in Claude Code's words.
-      s.events.push({ k: 'A', l: rec.line, t: rec.ts ?? s.lastTs, text, ...(said.length > TEXT_KEEP ? { cut: true } : {}), stop: rec.stop, apiError: rec.apiError, ...(rec.rateLimit ? { limited: true } : {}), cont: rec.msgId !== null && rec.msgId === s.lastTextMsg });
+      const ev = { k: 'A', l: rec.line, t: rec.ts ?? s.lastTs, text, stop: rec.stop, apiError: rec.apiError, cont: rec.msgId !== null && rec.msgId === s.lastTextMsg };
+      if (said.length > TEXT_KEEP) ev.cut = true;
+      if (rec.rateLimit) ev.limited = true;
+      s.events.push(ev);
       s.lastText = { line: rec.line, ts: rec.ts, text };
       s.lastTextMsg = rec.msgId;
     } else if (b.type === 'thinking') {

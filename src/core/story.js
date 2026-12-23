@@ -61,7 +61,11 @@ function newTurn(n, ev) {
 }
 
 /** `heard`: where the human's words that opened the phase were read (session.js); no key while they are not, or in any other phase. */
-const newPhase = (title, src, ev) => ({ title, src, note: null, line: ev.l, ...(ev.heard === undefined ? {} : { heard: ev.heard }), start: ev.t, end: ev.t, steps: [], tools: 0, errors: 0 });
+const newPhase = (title, src, ev) => {
+  const phase = { title, src, note: null, line: ev.l, start: ev.t, end: ev.t, steps: [], tools: 0, errors: 0 };
+  if (ev.heard !== undefined) phase.heard = ev.heard;
+  return phase;
+};
 /** A text that ended a turn, when the turn then went on anyway: it stays what it was — a report, with its words. */
 const reportPhase = (ev) => ({ ...newPhase(headline(ev.text), 'report', ev), text: ev.text, ...(ev.cut ? { cut: true } : {}) });
 
@@ -116,7 +120,10 @@ export function buildStory(session) {
     const text = turn._text;
     // A trailing text is the turn's report — unless the turn is still open and the model said it would continue.
     if (text && !(isLast && text.stop === 'tool_use')) {
-      turn.final = { line: text.l, text: text.text, ...(text.cut ? { cut: true } : {}), ...(text.limited ? { limited: true } : {}), ...(text.apiError ? { apiError: true } : {}) };
+      turn.final = { line: text.l, text: text.text };
+      if (text.cut) turn.final.cut = true;
+      if (text.limited) turn.final.limited = true;
+      if (text.apiError) turn.final.apiError = true;
     } else if (text) turn.phases.push({ ...newPhase(headline(text.text), 'narration', text) });
     turn.stats.files = turn._files.size;
     turn.ms = turn.start !== null && turn.end !== null ? turn.end - turn.start : 0;

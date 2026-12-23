@@ -350,7 +350,9 @@ function normalizeUser(raw, base, mask) {
     // A turn nobody typed that a wake's reminder opened (not measured): the tower's turn, its directives delivered.
     if (handed) return { ...base, kind: 'prompt', human: false, text, mode, headless: false, ...wokeOf(text) };
     const notice = fromTask ? taskNotice(text, true) : null;
-    return { ...base, kind: 'wake', wake: wakeKind(origin, notice, text), origin, notice, ...(origin === 'peer' ? { sender: senderOf(raw.origin) } : {}) };
+    const wake = { ...base, kind: 'wake', wake: wakeKind(origin, notice, text), origin, notice };
+    if (origin === 'peer') wake.sender = senderOf(raw.origin);
+    return wake;
   }
   // A container restart is also told as a system reminder (measured): the background work it lists has stopped. Claude
   // Code's own harness writes it (rowSource "harness", no origin); a skill body or a hook's text that says the same is not one.
