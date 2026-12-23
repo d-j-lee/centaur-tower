@@ -258,7 +258,7 @@ test('paint(): a piece with a target becomes a link only when links are on, and 
 
 // The steady alphabet: what screen.js draws in its footer, where every terminal must draw the same cells (verify F1,
 // wave 1). test/render/steady.test.js checks the alphabet against the terminals; here, what steady() turns text into.
-test('aside(): a piece cut inside its parentheses ends before the opening one, at every width; cut elsewhere, and with room for all of it, it is any text', () => {
+test('aside(): a piece cut inside its parentheses ends before the opening one, and inside one of its counts before that count, at every width; cut elsewhere, and with room for all of it, it is any text', () => {
   const SAID = ['↳ 허용한 호출이 끝남(오류 기록 없음)', '↳ the allowed call ended (no error recorded)'];
   const BEFORE = ['↳ 허용한 호출이 끝남…', '↳ the allowed call ended…'];
   SAID.forEach((said, i) => {
@@ -273,6 +273,13 @@ test('aside(): a piece cut inside its parentheses ends before the opening one, a
   // Two in a row: the first stays where the cut falls in the second.
   const inferred = `${SAID[0]} (추정)`;
   assert.equal(paint([aside('', inferred)], { cols: cells(inferred) - 1 }), `${SAID[0]}…`);
+  // Counts in a row: a count is whole or not there, and one whose parentheses the cut falls in stays without them.
+  const counts = '편집 2 · 실행 3 (오류 1 · 실행되지 않음 1) · 5초';
+  const ends = ['편집 2', '편집 2 · 실행 3', '편집 2 · 실행 3 (오류 1 · 실행되지 않음 1)'].flatMap((end) => [`${end}…`, `${end} …`]);
+  for (let cols = cells('편집 2') + 1; cols < cells(counts); cols += 1) {
+    const drawn = paint([aside('', counts)], { cols });
+    assert.ok(ends.includes(drawn), `${cols} cells: ${drawn}`);
+  }
   // Any other text is cut where the row ends, whatever its parentheses.
   assert.equal(paint([['', SAID[0]]], { cols: cells(SAID[0]) - 1 }), fit(SAID[0], cells(SAID[0]) - 1));
 });

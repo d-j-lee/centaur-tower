@@ -5,7 +5,7 @@
 import { t, tOr } from '../../web/js/i18n.js';
 import { STATE_STYLE, STATE_GLYPH, EVIDENCE_STYLE, clockAt, dur, hhmm, oneLine, signalLabel, signalWords, metaWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
-import { aside, cells } from './term.js';
+import { aside, cells, fit, safe } from './term.js';
 
 const INDENT = '        ';
 /** The words of each point at which the hook puts a pinned north star into the session, named whole (no prefix built). */
@@ -17,10 +17,11 @@ const YOUR_TURN = () => [[STATE_STYLE.your_turn, `──── ${t('state.your_t
 const failedAndNotRun = ({ errors, denied }) => [errors ? t('turn.errors', { n: errors }) : '', denied ? t('turn.notRun', { n: denied }) : ''].filter(Boolean);
 
 /**
- * The work of a phase in one phrase: "탐색 6 · 편집 3 (실행되지 않음 1) (pay.js, refund.js) · 실행 3 (오류 1)". What failed or did
- * not run stands before the files' names: a narrow row cuts the names, and an edit that was refused never reads as done.
+ * The work of a phase in one phrase: "탐색 6 · 편집 3 (실행되지 않음 1) (pay.js, refund.js) · 실행 3 (오류 1) · 12초", with the facts
+ * `after` it. What failed or did not run stands before the files' names, and the names take what the rest leaves of `room`
+ * cells: a narrow row cuts the names first, and no call that was refused, an edit or one after it, reads as done.
  */
-function workOf(steps) {
+function workOf(steps, after, room) {
   const by = new Map();
   for (const s of steps) {
     const g = by.get(s.cls) ?? { count: 0, errors: 0, denied: 0, labels: [], more: 0 };
@@ -28,13 +29,14 @@ function workOf(steps) {
     for (const l of s.labels ?? []) if (!g.labels.includes(l)) g.labels.push(l);
     by.set(s.cls, g);
   }
-  return [...by].map(([cls, g]) => {
-    let text = `${tOr(`cls.${cls}`, cls)} ${g.count}`;
+  const said = (names) => [...[...by].map(([cls, g]) => {
     const beside = failedAndNotRun(g).join(' · ');
-    if (beside) text += ` (${beside})`;
-    if (cls === 'edit' && g.labels.length) text += ` (${g.labels.slice(0, 3).join(', ')}${g.labels.length > 3 || g.more ? ' …' : ''})`;
-    return text;
-  }).join(' · ');
+    return `${tOr(`cls.${cls}`, cls)} ${g.count}${beside ? ` (${beside})` : ''}${cls === 'edit' ? names : ''}`;
+  }), ...after].filter(Boolean).join(' · ');
+  const { labels = [], more = 0 } = by.get('edit') ?? {};
+  const left = room - cells(said('')) - 3;      // the names' own " (" and ")"
+  if (!labels.length || left < 1) return said('');
+  return said(` (${fit(safe(`${labels.slice(0, 3).join(', ')}${labels.length > 3 || more ? ' …' : ''}`), left)})`);
 }
 
 const categoryOf = (c) => tOr(`cat.${c}`, c);
@@ -64,7 +66,7 @@ function agentLines(beat, time) {
     if (!group.length) continue;
     const [style, glyph, key] = status === 'completed' ? ['magenta', '◇', 'f.agent.end'] : status === 'failed' ? ['red', '✗', 'f.agent.failed'] : ['yellow', '◇', 'f.agent.killed'];
     const facts = group.length === 1 ? [dur(group[0].ms), group[0].tools ? t('turn.tools', { n: group[0].tools }) : '', ...failedAndNotRun(group[0])].filter(Boolean).join(' · ') : '';
-    lines.push([time, '   ', [style, glyph], ' ', [style, t(key, { n: group.length })], '  ', names(group), ['dim', facts ? `  ${facts}` : '']]);
+    lines.push([time, '   ', [style, glyph], ' ', [style, t(key, { n: group.length })], '  ', names(group), aside('dim', facts ? `  ${facts}` : '')]);
   }
   return lines;
 }
@@ -346,12 +348,11 @@ function beatLines(beat, width = Infinity) {
       if (beat.src === 'compact') return [[time, ['dim', `   ⋯ ${beat.preTokens ? t('phase.compact', { n: beat.preTokens.toLocaleString() }) : t('phase.compact.plain')}`]]];
       return [[time, '   ', ['cyan', '▸'], ' ', beat.title ?? '']];
     case 'done': {
-      const took = dur(beat.ms);
       const quiet = [];
       if (beat.quiet?.masked) quiet.push(t('f.quiet.masked', { n: beat.quiet.masked }));
       if (beat.quiet?.elsewhere) quiet.push(t('f.quiet.elsewhere', { n: beat.quiet.elsewhere }));
-      const facts = [workOf(beat.steps), ...quiet, took, beat.times ? t('f.times', { n: beat.times }) : ''].filter(Boolean).join(' · ');
-      return [[['dim', `${INDENT}${facts}`]]];
+      const after = [...quiet, dur(beat.ms), beat.times ? t('f.times', { n: beat.times }) : ''];
+      return [[aside('dim', `${INDENT}${workOf(beat.steps, after, width - INDENT.length)}`)]];
     }
     case 'skipped':
       return [[['dim', `   … ${t('w.skipped', { n: beat.n })}`]]];
@@ -422,7 +423,7 @@ function beatLines(beat, width = Infinity) {
         line.push(['red', t('f.failedNoChange')], ['dim', ` (${categoryOf(ev.last.category)}: ${ev.last.cmd})`]);
         if (facts.length) line.push(['dim', ' · ']);
       }
-      if (facts.length) line.push(['dim', facts.join(' · ')]);
+      if (facts.length) line.push(aside('dim', facts.join(' · ')));
       if (line.length > 1) lines.push(line);
       if (beat.yourTurn) lines.push(YOUR_TURN());
       return lines;

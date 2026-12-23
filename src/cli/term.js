@@ -320,7 +320,8 @@ const ASIDES = new WeakSet();
 /**
  * A piece, `[style, text]`, whose parentheses say what the words before them do not: paint() never cuts it inside them,
  * for "끝남(오류 기록 없음)" cut there reads as "(오류 기록…", its opposite. Where the cut would fall inside, the line ends
- * before the opening one. For the interface's own words, whose parentheses hold no others.
+ * before the opening one. Nor inside one of the counts " · " joins, for "도구 3 · 실행되지 않음 1" cut there reads as
+ * "도구 3 · 실행되…": the line ends after the count before it. For the interface's own words, whose parentheses hold no others.
  * @returns {[string, string]}
  */
 export function aside(style, text) {
@@ -328,8 +329,8 @@ export function aside(style, text) {
   ASIDES.add(piece);
   return piece;
 }
-/** A cut text of an aside() piece, ended before the parenthesis its cut left open, where it left one. */
-const beforeAside = (cutText) => cutText.replace(/\s*\([^()]*…$/u, '…');
+/** A cut text of an aside() piece, ended before the parenthesis or the count its cut left open, where it left one. */
+const beforeAside = (cutText) => cutText.replace(/\s*(?:\([^()]*|·[^()·]*)…$/u, '…');
 
 /** A line's pieces: a line is a string, an array of pieces, or one piece made by link(). */
 export function piecesOf(line) {
@@ -340,7 +341,7 @@ export function piecesOf(line) {
  * One line from its pieces, each `[style, text]`, `[style, text, url]` (a link) or plain text. Every piece is
  * made safe, the line is cut to `cols` cells, the styles ("bold yellow") become colour codes when `color` is
  * on, and a piece with a target becomes a link when `links` is on. A piece made by aside() is not cut inside its
- * parentheses. With `steady` every piece is drawn in the steady alphabet (steady()). It reads no more of the pieces than fits.
+ * parentheses or its counts. With `steady` every piece is drawn in the steady alphabet (steady()). It reads no more of the pieces than fits.
  * @param {(string|[string, string]|[string, string, string])[]} pieces
  * @param {{color?:boolean, cols?:number, links?:boolean, steady?:boolean}} [opts]
  */

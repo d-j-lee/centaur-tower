@@ -71,6 +71,8 @@ const TABLE = [
     ['편집 2 (실행되지 않음 1) (a.js, pay.js)', '파일 1 · 도구 2 · 실행되지 않음 1'], ['Edit 2 (1 not run) (a.js, pay.js)', '1 files · 2 tools · 1 not run']],
   ['three edits of files with ordinary names, the last of them refused', (f) => edit(edit(edit(f, 'refund-calculator.test.js'), 'payment-gateway-adapter.js'), 'invoice-summary.js', HUMAN), { errors: 0, denied: 1 },
     ['편집 3 (실행되지 않음 1) (refund-calculator.test.js', '파일 2 · 도구 3 · 실행되지 않음 1'], ['Edit 3 (1 not run) (refund-calculator.test.js', '2 files · 3 tools · 1 not run']],
+  ['two edits of files with ordinary names, then a push the human refused', (f) => push(edit(edit(f, 'refund-calculator.test.js'), 'payment-adapter.js'), HUMAN), { errors: 0, denied: 1 },
+    ['실행 1 (실행되지 않음 1)', '파일 2 · 도구 3 · 실행되지 않음 1'], ['Run 1 (1 not run)', '2 files · 3 tools · 1 not run']],
   ['a push the human refused', (f) => push(f, HUMAN), { errors: 0, denied: 1 },
     ['실행 1 (실행되지 않음 1)', '도구 1 · 실행되지 않음 1'], ['Run 1 (1 not run)', '1 tools · 1 not run']],
   ['a push the gate\'s hook refused', (f) => push(f, GATE), { errors: 0, denied: 1 },
@@ -82,12 +84,15 @@ const inBoth = (fn) => { for (const [lang, at] of [['ko', 0], ['en', 1]]) { setL
 const sessionOf = (calls) => load(calls(fake().prompt('고쳐줘').say('고칩니다')).end('고쳤습니다'));
 /** The view the feed reads, from a session alone. */
 const viewOf = (s) => ({ id: s.id, title: 't', project: 'p', branch: 'main', northStar: null, status: { ...inferStatus(s, { now: s.lastTs, alive: true }) }, attention: [], story: buildStory(s), evidence: evidenceFor(s), activity: null, context: null });
-const watched = (s, cols) => observe(newMemory(), viewOf(s)).flatMap((b) => linesOf(b)).map((pieces) => paint(pieces, cols ? { cols } : {}));
+/** What the watch prints of it; `cols`: the room its terminal gives a line, which the watch tells linesOf too. */
+const watched = (s, cols) => observe(newMemory(), viewOf(s)).flatMap((b) => linesOf(b, cols ? { width: cols } : {})).map((pieces) => paint(pieces, cols ? { cols } : {}));
+/** Whether a line ends inside the words that say how many calls did not run: cut there, "실행되지 않음 1" reads as "실행되…", ran. */
+const cutInside = (line, said) => [...said].some((_, i) => /[^\d ]/.test(said.slice(0, i)) && [' · ', '('].some((before) => line.endsWith(`${before}${said.slice(0, i)}…`)));
 
 test('a step and a turn count the calls that did not run apart from the errors; the calls and their names stay in the count', () => {
   for (const [what, calls, { errors, denied }] of TABLE) {
     const [turn] = buildStory(sessionOf(calls)).turns;
-    const [step] = turn.phases[0].steps;
+    const step = turn.phases[0].steps.find((x) => x.denied);
     assert.deepEqual([step.errors, step.denied, turn.phases[0].errors, turn.phases[0].denied, turn.stats.errors, turn.stats.denied], [errors, denied, errors, denied, errors, denied], what);
   }
   const [turn] = buildStory(sessionOf(TABLE[1][1])).turns;
@@ -109,8 +114,9 @@ test('the page says it on the step\'s chip and in the turn\'s head, in the words
     inBoth((lang) => {
       const drawn = draw({ type: Turn, props: { turn, defaultOpen: true }, children: [] });
       const said = t('turn.notRun', { n: denied });
-      const [chip] = classed(drawn, 'chip');
-      assert.ok(words(chip).includes(said), `${lang} ${what}: the chip says ${words(chip)}`);
+      const chips = classed(drawn, 'chip');
+      const chip = chips.find((c) => words(c).includes(said));
+      assert.ok(chip, `${lang} ${what}: the chips say ${chips.map(words)}`);
       assert.equal(classed([chip], 'chip')[0].props.class, errors ? 'chip has-error' : 'chip', `${lang} ${what}: an error's look is an error's`);
       assert.deepEqual(classed([chip], 'chip-not-run').map(words), [said], `${lang} ${what}: in a look of their own (web/styles.css), whatever the chip's`);
       const [stats] = classed(drawn, 'turn-stats');
@@ -124,8 +130,10 @@ test('the page says it on the step\'s chip and in the turn\'s head, in the words
 test('the chip opened, the row of a call that did not run is not drawn as an error, and one that failed is', () => {
   for (const [what, calls] of TABLE) {
     const [turn] = buildStory(sessionOf(calls)).turns;
-    const { items } = turn.phases[0].steps[0];
-    const drawn = draw({ type: Turn, props: { turn, defaultOpen: true, stepsOpen: true }, children: [] });
+    const at = turn.phases[0].steps.findIndex((x) => x.denied);
+    const { items } = turn.phases[0].steps[at];
+    states.push(true, false, at);      // the turn open, nothing unfolded, and in its phase that step's chip opened
+    const drawn = draw({ type: Turn, props: { turn, defaultOpen: true, report: '' }, children: [] });
     assert.deepEqual(classed(drawn, 'item').map((n) => n.props.class), items.map((it) => (it.err && !it.denied ? 'item is-error' : 'item')), what);
     assert.ok(items.some((it) => it.denied), `${what}: a call that did not run is among them`);
   }
@@ -224,13 +232,14 @@ test('a subagent whose call did not run says it as it ends, as the session\'s ow
   await index.scan();
   const [refused, read] = (await index.detail(f.id)).agents;
   assert.deepEqual([refused.tools, refused.errors, refused.denied, 'denied' in read], [1, 0, 1, false]);
-  const end = (a) => linesOf({ kind: 'agent', step: 'end', ts: T0, agents: [a] }).map((p) => paint(p)).join('\n');
+  const end = (a, cols = Infinity) => linesOf({ kind: 'agent', step: 'end', ts: T0, agents: [a] }, { width: cols }).map((p) => paint(p, { cols })).join('\n');
   const mem = newMemory();
   observe(mem, { ...viewOf(load(f)), agents: [{ ...refused, status: 'running' }] });
   const [seen] = observe(mem, { ...viewOf(load(f)), agents: [refused] }).filter((b) => b.kind === 'agent').flatMap((b) => b.agents);
   assert.equal(seen.denied, 1, 'the feed carries it');
   inBoth(() => {
     assert.ok(end(seen).includes(`${t('turn.tools', { n: 1 })} · ${t('turn.notRun', { n: 1 })}`), end(seen));
+    for (let cols = 20; cols <= 100; cols += 1) assert.ok(!cutInside(end(seen, cols), t('turn.notRun', { n: 1 })), `${cols}: ${end(seen, cols)}`);
     states.push({ agents: [refused, read], background: [] }, '', null, '');
     const cells = all(draw({ type: JobsTab, props: { d: { id: f.id }, now }, children: [] })).filter((n) => n.type === 'td' && n.props.class === 'num').map(words);
     assert.deepEqual(cells, [`1 ${t('turn.notRun', { n: 1 })}`, '1'], 'and the page, in its list of subagents');
@@ -248,15 +257,35 @@ test('a turn with no such call is what it was: no key for it in the story, the t
   });
 });
 
-test('at 80 columns the watch says each of them whole, whatever the names of the files; at 60 it still says how many, and at 40 no line is wider', () => {
-  for (const [what, calls, , ...said] of TABLE) {
+test('at 80 columns the watch says each of them whole, whatever the names of the files; at 60 it still says how many of a step\'s, and at no width does a line end inside the words', () => {
+  for (const [what, calls, { denied }, ...said] of TABLE) {
     const s = sessionOf(calls);
     inBoth((lang, at) => {
-      const lines = watched(s, 80);
+      // An 80-column terminal gives a line 79 cells (watch.js: one short of its width).
+      const lines = watched(s, 79);
       for (const phrase of said[at]) assert.ok(lines.some((l) => l.includes(phrase)), `${lang} ${what}: ${phrase} in\n${lines.join('\n')}`);
       const count = said[at][0].slice(0, said[at][0].indexOf(')') + 1);
       assert.ok(watched(s, 60).some((l) => l.includes(count)), `${lang} ${what}: ${count} in\n${watched(s, 60).join('\n')}`);
-      for (const cols of [40, 80]) assert.ok(watched(s, cols).every((l) => cells(l) <= cols), `${lang} ${what} at ${cols}`);
+      for (let cols = 20; cols <= 100; cols += 1) {
+        for (const l of watched(s, cols)) {
+          assert.ok(cells(l) <= cols, `${lang} ${what} at ${cols}: ${l}`);
+          assert.ok(!cutInside(l, t('turn.notRun', { n: denied })), `${lang} ${what} at ${cols}: ${l}`);
+        }
+      }
     });
   }
+});
+
+test('the names of a step\'s files take the room its counts and its time leave: cut first, and gone before any count is', () => {
+  const s = sessionOf((f) => push(edit(edit(f, 'refund-calculator.test.js'), 'payment-adapter.js'), HUMAN));
+  const stepAt = (cols) => watched(s, cols).find((l) => l.includes(t('cls.edit')))?.trim();
+  const at = (widths) => widths.map(stepAt);
+  const full = '편집 2 (refund-calculator.test.js, payment-adapter.js) · 실행 1 (실행되지 않음 1) · 3초';
+  assert.deepEqual(at([undefined, 8 + cells(full), 7 + cells(full), 79, 51, 50, 47, 42, 41]), [full, full,
+    '편집 2 (refund-calculator.test.js, payment-adapter.…) · 실행 1 (실행되지 않음 1) · 3초',
+    '편집 2 (refund-calculator.test.js, p…) · 실행 1 (실행되지 않음 1) · 3초',
+    '편집 2 (…) · 실행 1 (실행되지 않음 1) · 3초',
+    '편집 2 · 실행 1 (실행되지 않음 1) · 3초', '편집 2 · 실행 1 (실행되지 않음 1) · 3초',
+    '편집 2 · 실행 1 (실행되지 않음 1)…', '편집 2 · 실행 1…']);
+  inBoth((lang) => { if (lang === 'en') assert.equal(stepAt(79), 'Edit 2 (refund-calculator.test.js, payment-a…) · Run 1 (1 not run) · 3s'); });
 });
