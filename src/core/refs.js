@@ -4,7 +4,8 @@
 // text, so references are compared as texts. Two things a text leaves open: a session whose account is not known may be
 // one written with its account, and a pull request does not say its host.
 //
-// A journal line's `trigger.ref` is an id with no kind before it, so it is not for parseRef: refOfTrigger reads it by the
+// A journal line's `trigger.ref` is an id with no kind before it, or in a direction's line what the direction covers
+// (`all` or `project:<key>`, src/server/routes/pilot.js), so it is not for parseRef: refOfTrigger reads it by the
 // trigger's kind.
 //
 // Nothing calls parseRef yet. It is here because the decision journal, which these texts are for, is a hash chain: how a

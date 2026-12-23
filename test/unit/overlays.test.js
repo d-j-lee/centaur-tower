@@ -632,16 +632,17 @@ test('flow: d draws a turn matched by time as it draws one known by its line, an
     approvalsDecided: [{ id: 'ap1', head: 'npm publish', decision: 'deny', requestedAt: T0 + 5_000, decidedAt: T0 + 6_000 }],
     stop: { id: 'stp_1', sessionId: SID, by: 'human', requestedAt: T0 + 7_000, status: 'armed', appliedAt: null, appliedVia: null, agentHits: 0, endedAt: null, endedBy: null, unreached: false },
     sentByAgents: [sent(8_000, { kind: 'push', remote: 'origin', branch: 'theirs', force: false }), sent(9_000, { kind: 'pr_merge', number: 12 })],
+    prs: [{ number: 12, url: 'https://github.com/acme/shop/pull/12', repo: 'acme/shop', t: T0 + 8_500 }],
   });
   // A row with a turn and no line of its own was put in that turn by its time: an inferred link (src/core/refs.js LINK_GRADES).
-  const byTime = liteOf(detail).decisions.filter((d) => Number.isFinite(d.ref) && !Number.isFinite(d.line)).map((d) => d.kind);
-  assert.deepEqual([...byTime].sort(), ['approval', 'north', 'pr', 'push', 'stop']);
+  const byTime = liteOf(detail).decisions.filter((d) => Number.isFinite(d.ref) && !Number.isFinite(d.line)).map((d) => (d.kind === 'pr' ? d.outcome : d.kind));
+  assert.deepEqual([...byTime].sort(), ['approval', 'merged', 'north', 'opened', 'push', 'stop']);
   const w = await open('overlay.flow', rig({ detail }));
   w.win.key(key('d'));
   const shown = w.draw().filter((row) => /^\d{2}:\d{2} /.test(row));   // the ledger's rows, without the window's head
   const turnOf = (what) => shown.find((row) => row.includes(what))?.match(/ · (T1.*?)\s*$/)?.[1];
   assert.equal(turnOf('푸시 own'), 'T1', 'the session\'s own push, known by its line');
-  const names = { approval: '승인 요청', north: '북극성', pr: '합침', push: '푸시 theirs', stop: '멈춤' };
+  const names = { approval: '승인 요청', north: '북극성', opened: '열림', merged: '합침', push: '푸시 theirs', stop: '멈춤' };
   for (const kind of byTime) assert.equal(turnOf(names[kind]), 'T1', `${kind}: no mark on its turn\n${shown.join('\n')}`);
   const doc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'ARCHITECTURE.md'), 'utf8').split(/\r?\n/);
   const said = doc.slice(doc.findIndex((l) => l.startsWith('## 것과 이음')), doc.findIndex((l) => l.startsWith('**가리킴.**'))).find((l) => l.includes('시각으로 맞춘 턴')) ?? '';
