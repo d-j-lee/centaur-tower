@@ -9,15 +9,16 @@ const LINUX = { HOME: '/home/a', PATH: '/usr/bin', TMPDIR: '/tmp', LANG: 'ko_KR.
 const WIN = { SystemRoot: 'C:\\Windows', windir: 'C:\\Windows', ComSpec: 'C:\\Windows\\system32\\cmd.exe', Path: 'C:\\Windows', PATHEXT: '.COM;.EXE', TEMP: 'C:\\T', TMP: 'C:\\T', USERPROFILE: 'C:\\Users\\A', APPDATA: 'C:\\Users\\A\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\A\\AppData\\Local', GH_TOKEN: 'gho_x' };
 const where = { configDir: '/home/a/.claude', centaurHome: '/home/a/.centaur' };
 
-test('env: the lists, in order and frozen — twenty credential and provider variables, the variables each OS needs (with where Claude Code finds Git Bash on Windows), the proxy ones with the TLS material a company\'s proxy needs, the platform names it knows', () => {
+test('env: the lists, in order and frozen — twenty-two credential and provider variables, the variables each OS needs (with where Claude Code finds Git Bash on Windows), the proxy ones with the TLS material a company\'s proxy needs, the platform names it knows', () => {
   assert.deepEqual([...CREDENTIAL_VARS], [
     'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_USE_GATEWAY_AUTH',
     'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS',
-    'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_AUTH_TOKEN', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_IDENTITY_TOKEN_FILE', 'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR',
+    'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_AUTH_TOKEN', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_IDENTITY_TOKEN_FILE',
+    'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR',
   ]);
   assert.deepEqual([...OS_VARS.win32], ['SystemRoot', 'windir', 'ComSpec', 'PATH', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'CLAUDE_CODE_GIT_BASH_PATH']);
   assert.deepEqual([...OS_VARS.other], ['HOME', 'PATH', 'TMPDIR', 'LANG']);
-  assert.deepEqual([...PROXY_VARS], ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy', 'NODE_EXTRA_CA_CERTS', 'CLAUDE_CODE_CLIENT_CERT', 'CLAUDE_CODE_CLIENT_KEY', 'CLAUDE_CODE_CLIENT_KEY_PASSPHRASE']);
+  assert.deepEqual([...PROXY_VARS], ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy', 'NODE_EXTRA_CA_CERTS', 'CLAUDE_CODE_CERT_STORE', 'CLAUDE_CODE_DISABLE_LOOPED_CROSS_CERT_DROP', 'CLAUDE_CODE_CLIENT_CERT', 'CLAUDE_CODE_CLIENT_KEY', 'CLAUDE_CODE_CLIENT_KEY_PASSPHRASE']);
   assert.deepEqual([...PLATFORMS], ['aix', 'android', 'darwin', 'freebsd', 'linux', 'openbsd', 'sunos', 'win32']);
   for (const list of [CREDENTIAL_VARS, OS_VARS, OS_VARS.win32, OS_VARS.other, PROXY_VARS, PLATFORMS]) assert.ok(Object.isFrozen(list));
 });
@@ -152,7 +153,7 @@ test('env: ANTHROPIC_CUSTOM_HEADERS is a credential variable — it can carry a 
 // The names Claude Code 2.1.358 knows besides the list's first thirteen (GROUND-TRUTH §8 gives each one's grade): a
 // provider's switch, or a provider's or the API's own credential. Each is found by its name, dropped from a made
 // session and refused by the allow list unless the account declared it.
-const MORE_CREDENTIALS = ['CLAUDE_CODE_USE_GATEWAY_AUTH', 'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_AUTH_TOKEN', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_IDENTITY_TOKEN_FILE', 'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR'];
+const MORE_CREDENTIALS = ['CLAUDE_CODE_USE_GATEWAY_AUTH', 'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_AUTH_TOKEN', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_IDENTITY_TOKEN_FILE', 'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR'];
 
 for (const name of MORE_CREDENTIALS) {
   test(`env: ${name} is a credential or provider variable — seen by its name, dropped from a made session, refused by the allow list unless declared, without case on Windows`, () => {
@@ -168,7 +169,7 @@ for (const name of MORE_CREDENTIALS) {
 }
 
 test('env: the allow list keeps the mTLS client certificate, key and passphrase a company\'s proxy asks for on every platform, and where Claude Code finds Git Bash on Windows alone; none of them is a credential variable', () => {
-  const tls = { NODE_EXTRA_CA_CERTS: '/etc/ca.pem', CLAUDE_CODE_CLIENT_CERT: '/etc/client.pem', CLAUDE_CODE_CLIENT_KEY: '/etc/client.key', CLAUDE_CODE_CLIENT_KEY_PASSPHRASE: 'p' };
+  const tls = { NODE_EXTRA_CA_CERTS: '/etc/ca.pem', CLAUDE_CODE_CERT_STORE: 'system', CLAUDE_CODE_DISABLE_LOOPED_CROSS_CERT_DROP: '1', CLAUDE_CODE_CLIENT_CERT: '/etc/client.pem', CLAUDE_CODE_CLIENT_KEY: '/etc/client.key', CLAUDE_CODE_CLIENT_KEY_PASSPHRASE: 'p' };
   const linux = allowListEnv({ ...LINUX, ...tls, CLAUDE_CODE_GIT_BASH_PATH: '/usr/bin/bash' }, { platform: 'linux', ...where });
   assert.deepEqual(Object.keys(linux.env).sort(), ['HOME', 'PATH', 'TMPDIR', 'LANG', 'HTTPS_PROXY', 'no_proxy', ...Object.keys(tls), 'CENTAUR_HOME', 'CLAUDE_CONFIG_DIR'].sort());
   assert.deepEqual(Object.keys(tls).map((k) => linux.env[k]), Object.values(tls));

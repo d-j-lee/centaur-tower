@@ -620,8 +620,9 @@ test('on Windows the e2e job samples the socket table around the e2e step, and n
 // logs were read (Dec 3 to 5), and the check and render jobs well under a minute on Windows (run 47582432577). In the
 // install job checkout and setup-node took 18 s in run 49350269858 (job 151869325152) and 10 s in run 49353371945, and the
 // report 6 s in the first: it is given a minute and a half. ci quality has no step with a limit and no checkout or
-// setup-node: setting up the job and one bash step that compares a few words. It has not run on GitHub yet, so it is
-// given a minute as the check and render jobs are for their checkout and setup-node. The release ledger's checkout
+// setup-node: setting up the job and one bash step that compares a few words. It took 4 to 7 s in its first two runs on
+// pull requests (51565604714, 51604138547): it is given a minute as the check and render jobs are for their checkout and
+// setup-node. The release ledger's checkout
 // fetches the whole history and the tags (fetch-depth 0, about 50 MiB of packs), and it has setup-node and no report: a
 // minute and a half, until a run on main says how long it takes.
 const UNLIMITED = { check: 1, render: 1, e2e: 4.5, install: 1.5, quality: 1, ledger: 1.5 };
