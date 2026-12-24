@@ -230,8 +230,8 @@ export async function runCockpit(opts = {}) {
   opts.onStop?.(halt);
   let resolveDone;
   const done = new Promise((resolve) => { resolveDone = resolve; });
-  // The terminal went away (EIO, EPIPE: its window was closed): the same stop, over within GONE_MS whatever it waits for,
-  // and what is written from then on goes nowhere.
+  // The terminal went away (its window was closed): its input ends, and only the next write to it gives EIO or EPIPE. The
+  // same stop, over within GONE_MS whatever it waits for, and what is written from then on goes nowhere.
   let gone = false;
   const lost = () => {
     if (gone) return;
@@ -241,6 +241,7 @@ export async function runCockpit(opts = {}) {
     halt().catch(() => {});
   };
   for (const s of new Set([out, inp])) s?.on?.('error', lost);
+  inp?.once?.('end', lost);
 
   // ── how this cockpit stands to the tower
   let tower = null;

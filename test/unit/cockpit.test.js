@@ -1785,7 +1785,7 @@ const orLate = (promise, ms) => new Promise((resolve) => {
   promise.then((v) => { clearTimeout(timer); resolve(v); });
 });
 
-for (const [where, code] of [['out', 'EIO'], ['inp', 'EIO'], ['out', 'EPIPE']]) {
+for (const [where, code] of [['out', 'EIO'], ['inp', 'EIO'], ['out', 'EPIPE'], ['inp', 'end']]) {
   test(`a terminal that went away (${code} on its ${where === 'out' ? 'output' : 'input'}) stops a hosting cockpit once, the normal way, and nothing more is written to it`, { timeout: 30_000 }, async () => {
     const h = await hosting();
     try {
@@ -1793,7 +1793,7 @@ for (const [where, code] of [['out', 'EIO'], ['inp', 'EIO'], ['out', 'EPIPE']]) 
       assert.deepEqual(left(), ['tower.json', 'glance.json'], 'a tower is up');
       const { port } = h.cockpit.tower;
       const before = h.out.text;
-      h[where].emit('error', ttyError(code));
+      if (code === 'end') h[where].emit('end'); else h[where].emit('error', ttyError(code));
       h.cockpit.redraw();
       assert.notEqual(await orLate(h.cockpit.done, 5000), 'late', 'the cockpit is over');
       h.out.emit('error', ttyError(code));
@@ -1849,7 +1849,8 @@ test('a terminal that goes away while the cockpit takes its first look: the keyb
 });
 
 // The window of a real terminal closed: a pseudo-terminal whose other end is closed once the tower is up. With `session`
-// the cockpit is what the terminal belongs to and also gets SIGHUP; without, only the terminal's errors tell it.
+// the cockpit is what the terminal belongs to and also gets SIGHUP; without, only the end of its input tells it: closed
+// after three idle seconds, when nothing is on its way to the terminal that would fail.
 const CLOSER = String.raw`
 import json, os, pty, subprocess, sys, time
 session, home, argv = sys.argv[1] == 'session', sys.argv[2], sys.argv[3:]
@@ -1867,7 +1868,7 @@ while time.time() < end and p.poll() is None:
     except BlockingIOError: time.sleep(0.05)
     except OSError: break
     if b'1004h' in seen and all(os.path.exists(os.path.join(home, f)) for f in ('tower.json', 'glance.json')): break
-time.sleep(0.5)
+time.sleep(0.5 if session else 3)
 os.close(master)
 if not session: time.sleep(0.2)
 try: code = p.wait(10)
@@ -1877,8 +1878,8 @@ except subprocess.TimeoutExpired:
 print(json.dumps({'up': b'1004h' in seen, 'exit': code, 'err': p.stderr.read().decode('utf8', 'replace')[:600]}))
 `;
 const canClose = process.platform !== 'win32' && spawnSync('python3', ['-I', '-c', 'import pty'], { stdio: 'ignore' }).status === 0;
-for (const how of ['session', 'errors']) {
-  test(`closing the window of a cockpit ends it with exit 0 and leaves neither tower.json nor glance.json (${how === 'session' ? 'SIGHUP and the terminal\'s errors' : 'only the terminal\'s errors'})`, { timeout: 60_000, skip: !canClose && 'needs python3 on a POSIX system' }, () => {
+for (const how of ['session', 'input']) {
+  test(`closing the window of a cockpit ends it with exit 0 and leaves neither tower.json nor glance.json (${how === 'session' ? 'with SIGHUP' : 'only the end of its input'})`, { timeout: 60_000, skip: !canClose && 'needs python3 on a POSIX system' }, () => {
     const { root } = sessions(1);
     const home = tmpDir('centaur-home-');
     const r = spawnSync('python3', ['-I', '-c', CLOSER, how, home, process.execPath, CLI, 'cockpit', '--port', '0', '--root', root, '--home', home], { encoding: 'utf8', cwd: ROOT, env: { ...process.env, HOME: tmpDir('centaur-user-'), CLAUDE_CONFIG_DIR: root } });
