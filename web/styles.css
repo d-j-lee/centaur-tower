@@ -1105,8 +1105,11 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 @media (max-width: 980px) and (min-height: 480px) { .dock-body > .approval:first-child > .approval-ask { max-height: calc(46vh - 62px); } }
 @media (max-width: 980px) and (min-height: 700px) { .dock-body > .approval:first-child > .approval-ask { max-height: calc(46vh - 84px); } }
 @media (max-width: 980px) {
-  .top { flex-wrap: wrap; row-gap: 6px; }
+  .top { flex-wrap: wrap; row-gap: 6px; position: relative; }
   .top-tools { margin-left: 0; flex-wrap: wrap; }
+  /* the head's rows wrap, so its ◑ may stand at the left: the view's popover hangs from the head's edge, under the head */
+  .view { position: static; }
+  .view-menu { right: 12px; }
   body { overflow-x: hidden; }
 }
 @media (max-width: 560px) {
@@ -1128,10 +1131,9 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
   /* the band's own row a little smaller: the stop whose words are longest, in English with a date, leaves the name of its
      account room for more than what two names start with alike, at 360 px too */
   .top.has-band-row .account-band { font-size: 11.5px; }
-  /* the autopilot's popover from the head's edges, under the head: from the chip it would run out of the window */
-  .top.has-ap { position: relative; }
+  /* the popovers from the head's edges, under the head: from the chip the autopilot's would run out of the window */
   .ap { position: static; }
-  .ap-menu { left: 12px; right: 12px; width: auto; min-width: 0; max-width: none; }
+  .ap-menu, .view-menu { left: 12px; right: 12px; width: auto; min-width: 0; max-width: none; }
   .ap-plan { grid-template-columns: minmax(0, 1fr); }
   .rack-pane { padding-left: 20px; }
   .brief h1 { font-size: 22px; }
