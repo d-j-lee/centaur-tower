@@ -939,7 +939,7 @@ test('journals: a FIFO where a journal, the policy or the error log should be is
   hung(doctor, 'doctor');
   const checks = JSON.parse(doctor.stdout).checks;
   const said = (name) => checks.filter((c) => c.name === name).map((c) => `${c.level} ${c.detail}`);
-  assert.deepEqual(said('Policy'), [`fail ${path.join(home, 'config.json')} cannot be read: ${path.join(home, 'config.json')} is not a regular file`]);
+  assert.deepEqual(said('Policy'), [`fail ${path.join(home, 'config.json')} cannot be read: ${path.join(home, 'config.json')} is not a regular file — the defaults are in effect`]);
   assert.deepEqual(said('Hook errors'), [`warn ${path.join(home, 'hook-errors.log')} cannot be read: ${path.join(home, 'hook-errors.log')} is not a regular file`]);
   assert.equal(checks.at(-1).name, 'UI bundle', 'every check ran');
   assert.equal(doctor.status, 1, 'a policy file that cannot be read fails the check');

@@ -87,7 +87,7 @@ async function doctorWith({ config = null, events = {}, journal = [] } = {}) {
   const root = tmpDir('centaur-claude-');
   writeTree(root, []);
   const home = tmpDir('centaur-home-');
-  if (config) fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(config));
+  if (config) fs.writeFileSync(path.join(home, 'config.json'), typeof config === 'string' ? config : JSON.stringify(config));
   for (const [sid, lines] of Object.entries(events)) {
     fs.mkdirSync(path.join(home, 'events'), { recursive: true });
     fs.writeFileSync(path.join(home, 'events', `${sid}.jsonl`), lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
@@ -103,6 +103,15 @@ async function doctorWith({ config = null, events = {}, journal = [] } = {}) {
 }
 const started = (v, ts = now - HOUR) => ({ ts, event: 'SessionStart', ...(v === undefined ? {} : { v }) });
 const answered = (outcome, id = 'ans_1', o = {}) => ({ ts: now - MIN, event: 'Answered', of: 'PermissionRequest', kind: 'permission', id, outcome, towerPid: 4242, towerPort: 7373, ...o });
+
+test('a config.json that is not JSON fails doctor, which also says that the defaults are in effect', async () => {
+  const bad = await doctorWith({ config: '{"gate": {"enabled": tru' });
+  assert.equal(bad.code, 1);
+  const [policy, ...more] = bad.named('Policy');
+  assert.deepEqual(more, []);
+  assert.equal(policy.level, 'fail');
+  assert.match(policy.detail, /config\.json is not valid JSON: .+ — the defaults are in effect$/);
+});
 
 test('doctor\'s policy line reads as it did while every kind of answering is off, and names the kinds that are on', async () => {
   const off = await doctorWith();
