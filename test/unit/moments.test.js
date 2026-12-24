@@ -267,6 +267,19 @@ test('the locked page and the restarted one say how to make a new link once: in 
   setLang('ko');
 });
 
+test('while the tower does not answer, the page says both ways out: it comes back by itself if the tower answers again, and a tower started anew needs a new link', () => {
+  const BACK = { ko: /다시 응답하면/, en: /answers again/ };
+  const ANEW = { ko: /새로 띄웠으면 새 링크가 필요합니다/, en: /started anew, a new link is needed/ };
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const key of ['offline.banner', 'offline.held']) {
+      assert.match(t(key, { at: '09:00' }), BACK[lang], `${lang} ${key}: ${t(key)}`);
+      assert.match(t(key, { at: '09:00' }), ANEW[lang], `${lang} ${key}: ${t(key)}`);
+    }
+  }
+  setLang('ko');
+});
+
 test('a page whose token no longer works says what is true whichever it was — the tower restarted, or its token was rotated —, not that it restarted', () => {
   const BOTH = { ko: [/다시 시작/, /토큰이 바뀌/], en: [/restarted/, /rotated/] };
   const SAYS_RESTART = { ko: /^관제탑이 다시 시작되어/, en: /^The tower was restarted/ };
