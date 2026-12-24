@@ -17,10 +17,12 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Index, pidAlive, procStartOf as startOfPid, pidNamespace as namespaceHere } from '../store/index.js';
 import { readOwnFile, decodeText } from '../store/state.js';
+import { claudeRoot } from '../store/paths.js';
 import { ownerHere, judgeOwner } from '../store/assistlog.js';
 import { stopTree } from '../store/proc.js';
 import { redact, redactDeep } from '../core/redact.js';
 import { digestOf, ASK_MAX } from '../core/digest.js';
+import { folderNames } from '../core/partition.js';
 
 const PROMPTS = path.join(path.dirname(fileURLToPath(import.meta.url)), 'prompts');
 const SETTING_SOURCES = Object.freeze(['user', 'user,project', 'local']);
@@ -343,11 +345,24 @@ export function systemPrompt(kind, lang = 'ko') {
 }
 
 /**
- * What a run would send, exactly: the digest with the ask after it, masked (the ask too), and the system prompt.
- * `sha` is SHA-256 of the stdin bytes (UTF-8): a run sends the preview that has it, and nothing else.
- * @param {{detail:object, kind:string, ask?:string, lang?:string, now:number, policy:object, memos?:object[]}} o
+ * What the configuration folder whose login a run started with `env` uses is called: CLAUDE_CONFIG_DIR's there, else
+ * ~/.claude — whichever account the session it is sent belongs to, for a run is handed that environment as it is
+ * (assistOnce) and no folder is chosen for it. Called as the accounts are (folderNames) among the folders read here
+ * (`roots`). Only its path is looked at: nothing in it is read, a login least of all.
  */
-export function previewOf({ detail, kind, ask = '', lang = 'ko', now, policy, memos }) {
+function loginFolder(env, roots) {
+  const root = claudeRoot(env);
+  return folderNames([...roots, root], { win: process.platform === 'win32' }).get(root);
+}
+
+/**
+ * What a run would send, exactly: the digest with the ask after it, masked (the ask too), and the system prompt; and
+ * where to: `folder`, what the configuration folder whose login it uses is called.
+ * `sha` is SHA-256 of the stdin bytes (UTF-8): a run sends the preview that has it, and nothing else.
+ * @param {{detail:object, kind:string, ask?:string, lang?:string, now:number, policy:object, memos?:object[], env?:object, roots?:string[]}} o
+ *   env: the environment the run will be started with, as assistOnce takes it · roots: the configuration folders read here
+ */
+export function previewOf({ detail, kind, ask = '', lang = 'ko', now, policy, memos, env = process.env, roots = [] }) {
   const fence = crypto.randomBytes(6).toString('hex');
   // Masked whole, then cut: a value that runs across the cut is masked whole, and no piece of it is left.
   const asked = redact(String(ask ?? ''), { emails: true }).slice(0, ASK_MAX * 2);
@@ -357,7 +372,7 @@ export function previewOf({ detail, kind, ask = '', lang = 'ko', now, policy, me
   return {
     kind, lang: lang === 'en' ? 'en' : 'ko', stdin, system: systemPrompt(kind, lang), chars: stdin.length, masked: d.masked,
     sha: crypto.createHash('sha256').update(stdin, 'utf8').digest('hex'), markers: d.markers, basis: d.basis,
-    run, model: run.model, maxUsd: run.maxUsdPerRun,
+    folder: loginFolder(env, roots), run, model: run.model, maxUsd: run.maxUsdPerRun,
   };
 }
 

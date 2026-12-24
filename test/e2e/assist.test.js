@@ -36,6 +36,10 @@ async function tower(t, sessions, { on = true } = {}) {
   if (on) fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ assist: { enabled: true } }));
   const app = await runTower({ root: [root], home, port: 0, quiet: true });
   t.after(() => app.stop());
+  // The configuration folder a run is started with, as the tower's shell would name it: this session's account's or not.
+  const was = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = path.join(tmpDir('centaur-login-'), '.claude-work');
+  t.after(() => { if (was === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = was; });
   return app;
 }
 
@@ -112,7 +116,7 @@ test('on: b, a preview of exactly what is sent, Send, a framed answer with its c
   await page.click('.assist-card .assist-preview');
   await page.waitForSelector('.assist-card .assist-preview-box');
   const box = await page.locator('.assist-card .assist-preview-box').innerText();
-  assert.match(box, /보내는 곳: Claude Code가 쓰는 계정과 API/);
+  assert.ok(box.includes('보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude-work)'), box);
   assert.match(box, /가림 \d+/);
   assert.match(box, /sha [0-9a-f]{12}/);
   assert.match(box, /한도 \$/);
@@ -184,7 +188,9 @@ test('the fleet briefing on the board: preview, Send, a framed answer', async (t
   await page.click('.fleet-assist .assist-open');
   await page.click('.fleet-assist .assist-preview');
   await page.waitForSelector('.fleet-assist .assist-preview-box');
-  assert.match(await page.locator('.fleet-assist .assist-preview-box').innerText(), /함대 브리핑/);
+  const box = await page.locator('.fleet-assist .assist-preview-box').innerText();
+  assert.match(box, /함대 브리핑/);
+  assert.ok(box.includes('보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude-work)'), box);
   await page.click('.fleet-assist .assist-send');
   await page.waitForSelector('.fleet-assist .assist-answer', { timeout: 20_000 });
   assert.match(await page.locator('.fleet-assist .assist-answer').first().innerText(), /조언 · 모델 의견 — 증거가 아닙니다/);

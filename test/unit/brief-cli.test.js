@@ -425,7 +425,7 @@ test('brief draws what it sends and what came back with the brief window\'s rend
     const { root, id } = claudeRoot();
     const h = home();
     const log = path.join(tmpDir('centaur-log-'), 'log.json');
-    const done = runBrief({ session: id, root: [root], home: h, inp: term.inp, out: term.out, err: term.err, now: term.now, env: envWith({ FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_MODE: mode, ...(text ? { FAKE_CLAUDE_TEXT: text } : {}) }), lang: 'ko' });
+    const done = runBrief({ session: id, root: [root], home: h, inp: term.inp, out: term.out, err: term.err, now: term.now, env: envWith({ FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_MODE: mode, CLAUDE_CONFIG_DIR: root, ...(text ? { FAKE_CLAUDE_TEXT: text } : {}) }), lang: 'ko' });
     await until(() => term.plain().includes('도구 없음'), 'the preview');
     await confirm(term);
     assert.equal(await done, mode === 'ok' ? 0 : 1, mode);
@@ -438,6 +438,7 @@ test('brief draws what it sends and what came back with the brief window\'s rend
     const preview = plainRows(previewRows({
       kind: 'brief', basis: kept.basis, chars: seen.stdin.length, masked: Number(/가림 (\d+)/.exec(term.plain())[1]), sha: kept.sha, model: policy.model,
       maxUsd: policy.maxUsdPerRun, timeoutSec: policy.timeoutSec, settingSources: policy.settingSources, maxRunsPerHour: policy.maxRunsPerHour, runsLeft: policy.maxRunsPerHour,
+      folder: path.basename(root),
     }, { cols: 100 }));
     const at = findBlock(lines, preview.slice(0, 1));
     assert.ok(at >= 0, `${mode}: the preview's title\n${lines.join('\n')}`);
@@ -450,6 +451,44 @@ test('brief draws what it sends and what came back with the brief window\'s rend
     if (mode === 'ok') assert.ok(answer.some((r) => r.includes('▾ 위험')) && answer.some((r) => r.includes('롤백 없음')), 'every section is shown open');
     else assert.ok(answer.some((r) => r.includes('claude가 답 없이 끝났습니다')), 'a failure is said inside the frame');
   }
+});
+
+test('brief from a shell whose CLAUDE_CONFIG_DIR is another account\'s folder: it reads that folder alone, names it before it sends, and starts claude with it — the fleet briefing too', async () => {
+  const base = tmpDir('centaur-two-');
+  const work = path.join(base, '.claude-work');
+  const s = fake({ cwd: '/work/acme' }).prompt('WORKMARK 회사 계획을 정리해줘').end('끝');
+  writeTree(work, [s]);
+  writeTree(path.join(base, '.claude'), [fake({ cwd: '/work/diary' }).prompt('PERSONALMARK 일기 앱을 고쳐줘').end('끝')]);
+  for (const [of, lang, said] of [
+    [{ session: s.id }, 'ko', '보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude-work)'],
+    [{ fleet: true }, 'en', 'Sent to: the account and API Claude Code uses (configuration folder .claude-work)'],
+  ]) {
+    const term = terminal();
+    const log = path.join(tmpDir('centaur-log-'), 'log.json');
+    const done = runBrief({ ...of, home: home(), inp: term.inp, out: term.out, err: term.err, now: term.now, env: envWith({ FAKE_CLAUDE_LOG: log, CLAUDE_CONFIG_DIR: work }), lang });
+    await until(() => term.plain().includes('sha '), 'the preview');
+    const shown = term.plain();
+    await confirm(term);
+    assert.equal(await done, 0);
+    assert.ok(shown.includes(said), `${said}\n${shown}`);
+    const seen = JSON.parse(fs.readFileSync(log, 'utf8'));
+    assert.equal(seen.configDir, work);
+    assert.deepEqual(['WORKMARK', 'PERSONALMARK'].map((m) => seen.stdin.includes(m)), [true, false]);
+  }
+});
+
+test('a preview that names no configuration folder (an older tower\'s) says where it goes without one', () => {
+  for (const [lang, bare, named] of [
+    ['ko', '보내는 곳: Claude Code가 쓰는 계정과 API', '보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude)'],
+    ['en', 'Sent to: the account and API Claude Code uses', 'Sent to: the account and API Claude Code uses (configuration folder .claude)'],
+  ]) {
+    setLang(lang);
+    const p = { kind: 'brief', chars: 10, masked: 0, sha: 'ab', maxUsd: 0.5, timeoutSec: 120, settingSources: 'user' };
+    const rows = (over) => plainRows(previewRows({ ...p, ...over }, { cols: 120 }));
+    assert.ok(rows({}).includes(bare), rows({}).join('\n'));
+    assert.ok(rows({ folder: '.claude' }).includes(named), rows({ folder: '.claude' }).join('\n'));
+  }
+  setLang('ko');
 });
 
 test('an answer\'s facts say how long it took and who sent it in the words the page card uses (E-L4)', () => {

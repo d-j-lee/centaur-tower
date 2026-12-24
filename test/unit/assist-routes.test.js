@@ -37,11 +37,12 @@ const LINKS = (() => {
 
 /**
  * A tower over one session, with the policy the test gives (or a function that gives the policy in force now), listening
- * where it says; `home` carries over a restart; `clock` is the tower's own (the routes' `ctx.now`: the time a preview
+ * where it says; `roots`: the folders it reads, with what the test put there; `home` carries over a restart; `clock` is the tower's own (the routes' `ctx.now`: the time a preview
  * is kept for, the hour a run is counted in), the computer's unless given.
  */
-async function boot(t, { policy = null, listen = '127.0.0.1', root = null, home = null, sessions: given = null, clock = undefined } = {}) {
+async function boot(t, { policy = null, listen = '127.0.0.1', root = null, roots = null, home = null, sessions: given = null, clock = undefined } = {}) {
   let sessions = null;
+  if (roots) [root] = roots;
   if (!root) {
     root = tmpDir('centaur-claude-');
     sessions = given ?? [fake().prompt('결제 모듈을 리팩터링해줘 password=hunter2hunter2').tool('Bash', { command: 'npm test' }, { text: 'ok' }).end('끝났습니다 T1')];
@@ -51,7 +52,7 @@ async function boot(t, { policy = null, listen = '127.0.0.1', root = null, home 
   const state = new State(home ?? tmpDir('centaur-home-'), now);
   if (policy) { const real = state.config.bind(state); state.config = () => ({ ...real(), ...(typeof policy === 'function' ? policy() : policy) }); }
   const desk = new Desk({ state, clock: now });
-  const index = new Index({ roots: [root], state, desk, now, isAlive: () => true });
+  const index = new Index({ roots: roots ?? [root], state, desk, now, isAlive: () => true });
   await index.scan();
   const auth = createAuth();
   const tower = createTower({ index, state, desk, webDir: WEB, auth, clock, log: () => {} });
@@ -404,6 +405,57 @@ test('fleet: preview and run over every session, kept apart from the sessions\' 
   }
   assert.equal(got.kind, 'fleet');
   assert.deepEqual((await list(b)).body, []);
+});
+
+/** Runs `body` with these environment variables (null: not set), and puts back what was there. */
+async function withEnv(vars, body) {
+  const was = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  const set = (all) => { for (const [k, v] of Object.entries(all)) { if (v === undefined || v === null) delete process.env[k]; else process.env[k] = v; } };
+  set(vars);
+  try { return await body(); } finally { set(was); }
+}
+
+test('a preview names the configuration folder whose login the run uses: the one of the environment the tower runs in, whichever account the session is of — the fleet\'s too, which holds both accounts\' sessions', async (t) => {
+  const base = tmpDir('centaur-two-');
+  const personal = path.join(base, '.claude');
+  const work = path.join(base, '.claude-work');
+  const mine = fake({ cwd: '/work/diary' }).prompt('PERSONALMARK 일기 앱을 고쳐줘').end('끝');
+  const theirs = fake({ cwd: '/work/acme' }).prompt('WORKMARK 회사 계획을 정리해줘').end('끝');
+  writeTree(personal, [mine]);
+  writeTree(work, [theirs]);
+  const b = await boot(t, { policy: on({ maxRunsPerHour: 20 }), roots: [personal, work] });
+  const log = path.join(tmpDir('centaur-log-'), 'log.json');
+  process.env.FAKE_CLAUDE_LOG = log;
+  t.after(() => { delete process.env.FAKE_CLAUDE_LOG; });
+  const at = (id) => (id ? `/api/sessions/${id}/assist` : '/api/assist/fleet');
+  for (const [dir, folder] of [[work, '.claude-work'], [personal, '.claude'], [null, '.claude']]) {
+    await withEnv({ CLAUDE_CONFIG_DIR: dir, HOME: base, USERPROFILE: base }, async () => {
+      for (const [id, holds] of [[theirs.id, [true, false]], [mine.id, [false, true]], [null, [true, true]]]) {
+        const said = `${folder} · ${id === null ? 'the fleet' : id}`;
+        const p = await b.call(`${at(id)}/preview`).then(json);
+        assert.equal(p.status, 200, said);
+        assert.equal(p.body.folder, folder, said);
+        assert.deepEqual(['WORKMARK', 'PERSONALMARK'].map((m) => p.body.stdin.includes(m)), holds, said);
+        fs.rmSync(log, { force: true });
+        const r = await b.call(at(id), { method: 'POST', body: JSON.stringify({ sha: p.body.sha }) }).then(json);
+        assert.equal(r.status, 202, said);
+        for (let i = 0; i < 400 && !(await b.call(at(id)).then(json)).body.some((x) => x.runId === r.body.runId); i += 1) await new Promise((res) => setTimeout(res, 25));
+        assert.equal(JSON.parse(fs.readFileSync(log, 'utf8')).configDir, dir, `${said}: what the run was started with is what the preview named`);
+      }
+    });
+  }
+});
+
+test('a preview calls the configuration folder what the account band calls it, where two folders have one last name', async (t) => {
+  const base = tmpDir('centaur-two-');
+  const roots = ['alpha', 'beta'].map((n) => path.join(base, n, '.claude'));
+  roots.forEach((root, i) => writeTree(root, [fake({ cwd: `/work/p${i}` }).prompt('고쳐줘').end('끝')]));
+  const b = await boot(t, { policy: on({ maxRunsPerHour: 20 }), roots });
+  const called = (await b.call('/api/overview').then(json)).body.accounts.map((a) => a.folder).sort();
+  assert.deepEqual(called, ['alpha/.claude', 'beta/.claude']);
+  const named = (dir) => withEnv({ CLAUDE_CONFIG_DIR: dir }, async () => (await b.call('/api/assist/fleet/preview').then(json)).body.folder);
+  assert.deepEqual([await named(roots[0]), await named(roots[1])], called);
+  assert.equal(await named(path.join(base, 'gamma', '.claude')), 'gamma/.claude', 'a folder the tower does not read is told from the ones it does');
 });
 
 
