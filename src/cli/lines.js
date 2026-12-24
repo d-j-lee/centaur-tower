@@ -194,11 +194,14 @@ const CAME = { notRun: 'f.came.notRun', cut: 'f.came.cut', failed: 'f.came.faile
 const CAME_ANYWAY = { failed: 'f.came.ran.failed', ended: 'f.came.ran.ended' };
 /** The words that carry the exit code, where the record said one. */
 const CAME_EXIT = { 'f.came.failed': 'f.came.failed.exit', 'f.came.ran.failed': 'f.came.ran.failed.exit' };
+/** The words of an allowed call's end that a row cut inside them would turn round: "실행되…" reads as run, "ended…" as ended well. */
+const CAME_KEEP = { notRun: 'flow.came.notRun', failed: 'f.came.failed.words' };
 
 /**
  * "↳ 허용한 호출이 끝남(오류 기록 없음) · 걸린 규칙 force-push": how the call of a decided request ended (src/core/feed.js
  * tellCame), then its rule, or the kind of an answer request. A denied call that ran is the alarm's red. A row too narrow
- * for it ends before the parentheses, never inside them (term.js aside()).
+ * for it ends before the parentheses, never inside them (term.js aside()), and says that a call failed whole or not at all.
+ * A call found by its text says so first, where no row cuts it off: "↳ (추정) 허용한 호출이 …".
  */
 function cameLines(beat, time) {
   const { what, exit, basis } = beat.came ?? {};
@@ -208,8 +211,9 @@ function cameLines(beat, time) {
   const key = words[what];
   const said = Number.isInteger(exit) && Object.hasOwn(CAME_EXIT, key) ? t(CAME_EXIT[key], { n: exit }) : t(key);
   const of = beat.rule ? t('f.came.rule', { rule: beat.rule }) : Object.hasOwn(ANSWER_KIND, beat.apKind) ? t(ANSWER_KIND[beat.apKind]) : '';
-  const line = `↳ ${basis === 'inferred' ? t('flow.came.inferred', { came: said }) : said}`;
-  return [[time, '   ', aside(ran ? 'red' : 'dim', line, what === 'notRun' ? t('flow.came.notRun') : ''), ['dim', of ? ` · ${of}` : '']]];
+  const line = `↳ ${basis === 'inferred' ? t('f.came.inferred', { came: said }) : said}`;
+  const keep = !ran && Object.hasOwn(CAME_KEEP, what) ? t(CAME_KEEP[what]) : '';
+  return [[time, '   ', aside(ran ? 'red' : 'dim', line, keep), ['dim', of ? ` · ${of}` : '']]];
 }
 
 function approvalLines(beat, time) {

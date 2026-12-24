@@ -322,8 +322,8 @@ const ASIDES = new WeakMap();                    // piece → the words of it th
  * never cut it inside them, for "끝남(오류 기록 없음)" cut there reads as "(오류 기록…", its opposite. Where the cut would
  * fall inside, the line ends before the opening one. Nor inside a count that " · " joins to the one before it, for
  * "도구 3 · 실행되지 않음 1" cut there reads as "도구 3 · 실행되…": the line ends after the count before it. Nor inside
- * `keep`, words of `text` that stand in no parentheses and say the opposite when cut ("실행되지 않음"). For the
- * interface's own words, whose parentheses hold no others.
+ * `keep`, words of `text` that stand in no parentheses and say something else when cut ("실행되지 않음", "ended with an
+ * error"). For the interface's own words, whose parentheses hold no others.
  * @returns {[string, string]}
  */
 export function aside(style, text, keep = '') {

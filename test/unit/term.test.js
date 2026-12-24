@@ -271,8 +271,8 @@ test('aside(): a piece cut inside its parentheses ends before the opening one, a
     }
   });
   // Two in a row: the first stays where the cut falls in the second.
-  const inferred = `${SAID[0]} (추정)`;
-  assert.equal(paint([aside('', inferred)], { cols: cells(inferred) - 1 }), `${SAID[0]}…`);
+  const inferred = SAID[0].replace('↳ ', '↳ (추정) ');
+  assert.equal(paint([aside('', inferred)], { cols: cells(inferred) - 1 }), '↳ (추정) 허용한 호출이 끝남…');
   // Counts in a row: a count is whole or not there, and one whose parentheses the cut falls in stays without them.
   const counts = '편집 2 · 실행 3 (오류 1 · 실행되지 않음 1) · 5초';
   const ends = ['편집 2', '편집 2 · 실행 3', '편집 2 · 실행 3 (오류 1 · 실행되지 않음 1)'].flatMap((end) => [`${end}…`, `${end} …`]);
@@ -281,7 +281,7 @@ test('aside(): a piece cut inside its parentheses ends before the opening one, a
     assert.ok(ends.includes(drawn), `${cols} cells: ${drawn}`);
   }
   // Words named to be kept whole are there whole or not at all: "실행되지 않음" cut reads as "실행되…".
-  for (const [said, keep, before] of [['↳ 허용한 호출이 실행되지 않음 (추정)', '실행되지 않음', '↳ 허용한 호출이'], ['↳ the allowed call did not run (inferred)', 'did not run', '↳ the allowed call']]) {
+  for (const [said, keep, before] of [['↳ 허용한 호출이 실행되지 않음', '실행되지 않음', '↳ 허용한 호출이'], ['↳ the allowed call did not run', 'did not run', '↳ the allowed call'], ['↳ the allowed call ended with an error (exit code 1)', 'ended with an error', '↳ the allowed call']]) {
     for (const even of [false, true]) for (let cols = 1; cols <= cells(said); cols += 1) {
       const drawn = paint([aside('', said, keep)], { cols, steady: even });
       assert.ok(drawn.includes(keep) || before.startsWith(drawn.replace(/ ?…$/, '')), `${cols} cells, steady ${even}: ${drawn}`);

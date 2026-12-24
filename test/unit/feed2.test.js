@@ -735,10 +735,10 @@ test('approvals: how an allowed call ended is told once, when its end is first s
   const RED = [false, false, true, true, false, false, false, false];
   const SAID = {
     ko: ['   ↳ 허용한 호출이 끝남(오류 기록 없음) · 걸린 규칙 force-push', '   ↳ 허용한 호출이 오류로 끝남(종료 코드 128) · 걸린 규칙 force-push', '   ↳ 거부한 호출이 그래도 실행됨(오류 기록 없음) · 걸린 규칙 force-push',
-      '   ↳ 거부한 호출이 그래도 실행됨(오류로 끝남, 종료 코드 1) · 걸린 규칙 force-push', '   ↳ 허용한 호출이 끝남(오류 기록 없음) (추정) · Claude Code의 권한 확인',
+      '   ↳ 거부한 호출이 그래도 실행됨(오류로 끝남, 종료 코드 1) · 걸린 규칙 force-push', '   ↳ (추정) 허용한 호출이 끝남(오류 기록 없음) · Claude Code의 권한 확인',
       '   ↳ 허용한 호출이 실행되지 않음 · 걸린 규칙 force-push', '   ↳ 허용한 호출이 중간에 끊김 · 걸린 규칙 force-push', '   ↳ 허용한 호출이 오류로 끝남 · 걸린 규칙 force-push'],
     en: ['   ↳ the allowed call ended (no error recorded) · rule force-push', '   ↳ the allowed call ended with an error (exit code 128) · rule force-push', '   ↳ the denied call ran anyway (no error recorded) · rule force-push',
-      '   ↳ the denied call ran anyway (ended with an error, exit code 1) · rule force-push', '   ↳ the allowed call ended (no error recorded) (inferred) · Claude Code\'s permission check',
+      '   ↳ the denied call ran anyway (ended with an error, exit code 1) · rule force-push', '   ↳ (inferred) the allowed call ended (no error recorded) · Claude Code\'s permission check',
       '   ↳ the allowed call did not run · rule force-push', '   ↳ the allowed call was cut off · rule force-push', '   ↳ the allowed call ended with an error · rule force-push'],
   };
   try {
@@ -762,6 +762,40 @@ test('approvals: how an allowed call ended is told once, when its end is first s
       for (let to = at + 1; to < at + said.length; to += 1) {
         const drawn = cutAt(told[5], `${line.slice(0, to)}…`);
         assert.ok(drawn.endsWith(`${before}…`) || drawn.endsWith(said), `${lang}: ${drawn}`);
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
+test('how a decided call ended, at every width: a guess is never read without its grade, and a call that failed never says what one that ended does', () => {
+  const beat = (step, what, basis, exit) => ({ kind: 'approval', sid: 'x', aid: 'a', step, came: { what, basis, line: 1, ...(exit ? { exit } : {}) }, rule: 'force-push', ts: null, at: 1 });
+  const WORDS = { ko: { grade: '(추정)', call: '허용한 호출이', failed: '오류로 끝남', ran: '거부한 호출이 그래도 실행됨' }, en: { grade: '(inferred)', call: 'the allowed call', failed: 'ended with an error', ran: 'the denied call ran anyway' } };
+  try {
+    for (const [lang, w] of Object.entries(WORDS)) {
+      setLang(lang);
+      for (const steady of [false, true]) for (const basis of ['observed', 'inferred']) {
+        const lead = (words) => `↳ ${basis === 'inferred' ? `${w.grade} ` : ''}${words}`;
+        const drawn = (b, cols) => paint(linesOf(b)[0], { cols, steady });
+        const from = drawn(beat('came', 'ended', basis), 200).indexOf('↳');
+        /** What a row says without its time and its "…": some of the words before the end, and nothing of the end. */
+        const saysNoEnd = (line, words) => lead(words).startsWith(line.slice(from).replace(/ ?…$/, ''));
+        for (let cols = 1; cols <= 90; cols += 1) {
+          const at = `${lang} ${basis} ${cols} cells, steady ${steady}`;
+          const clean = drawn(beat('came', 'ended', basis), cols);
+          for (const exit of [undefined, 1, 128]) {
+            const failed = drawn(beat('came', 'failed', basis, exit), cols);
+            assert.ok(failed.includes(w.failed) || saysNoEnd(failed, w.call), `${at}: ${failed}`);
+            assert.ok(failed !== clean || saysNoEnd(clean, w.call), `${at}: ${failed}`);
+          }
+          // A denied call that ran: how it ended is in parentheses, there whole or not at all. That it ran is the alarm, and stays.
+          for (const what of ['ended', 'failed']) {
+            const ran = drawn(beat('ran', what, basis, what === 'failed' ? 1 : undefined), cols);
+            assert.ok(saysNoEnd(ran, w.ran) || new RegExp(`${w.ran} ?\\([^()]+\\)`).test(ran), `${at}: ${ran}`);
+          }
+          for (const line of basis === 'inferred' ? [clean, drawn(beat('came', 'failed', basis, 1), cols), drawn(beat('ran', 'ended', basis), cols)] : []) {
+            assert.ok(line.includes(w.grade) || line.slice(from).replace(/ ?…$/, '').length <= 1, `${at}: ${line}`);
+          }
+        }
       }
     }
   } finally { setLang('ko'); }
