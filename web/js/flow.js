@@ -10,7 +10,7 @@ import { api } from './api.js';
 import { Turn } from './story.js';
 import { Markdown } from './markdown.js';
 import { kindWord as ledgerKind, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, onlyLaunched, ranAnyway, restsOnUnseen } from './ledger.js';
-import { outboundWords, turnStateKey, wakeGlyph, wakeLabel } from './words.js';
+import { entryText, outboundWords, turnStateKey, wakeGlyph, wakeLabel, wordlessLabel } from './words.js';
 import { stopWords } from './delivery.js';
 
 const sig = (row) => JSON.stringify(row ?? null);
@@ -20,8 +20,7 @@ const CHECK_WORDS = new Set(['pass', 'fail', 'masked']);
 
 /** A row's words: the human's prompt, or what started a turn nobody typed. */
 export function rowLabel(row) {
-  if (row.human) return row.prompt || t('turn.continued');
-  return wakeLabel(row) || row.prompt || t('turn.continued');
+  return (!row.human && wakeLabel(row)) || row.prompt || wordlessLabel(row);
 }
 
 /**
@@ -230,7 +229,7 @@ export function ledgerOf(decisions, rows) {
   const lines = new Set(human.map((r) => r.line).filter(Number.isFinite));
   const turns = new Set(human.map((r) => r.n));
   const held = (x) => x?.kind === 'prompt' && (Number.isFinite(x.line) ? lines.has(x.line) : turns.has(x.ref));
-  const prompts = human.filter((r) => r.prompt).map((r) => ({ ts: r.start, kind: 'prompt', line: r.line, text: r.prompt, ref: r.n }));
+  const prompts = human.map((r) => ({ ts: r.start, kind: 'prompt', line: r.line, text: r.prompt, ref: r.n }));
   return [...(Array.isArray(decisions) ? decisions : []).filter((x) => !held(x)), ...prompts].sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0));
 }
 
@@ -268,7 +267,7 @@ export function Ledger({ d, rows, onPick }) {
     return html`<li key=${`${x.kind}-${x.line ?? i}-${i}`} data-kind=${x.kind}>
       <span class="muted">${clock(x.ts, true)}</span>
       <span class="flag">${kindWord(x)}</span>
-      <span class="text"><span class=${cx(x.kind === 'approval' && 'mono')} translate=${false}>${x.kind === 'approval' ? legible(x.text ?? '') : marked(x.text ?? '')}</span>
+      <span class="text"><span class=${cx(x.kind === 'approval' && 'mono')} translate=${false}>${x.kind === 'approval' ? legible(x.text ?? '') : marked(entryText(x))}</span>
         ${said && html`<span class=${cx('ledger-out', ranAnyway(x) && 'ev-failing')} title=${ledgerTip(x)}>${marked(said)}</span>`}</span>
       ${x.ref && onPick ? html`<button class="linkish" onClick=${() => onPick(x.ref)}>${t(x.refBy ? 'flow.goto.inferred' : 'flow.goto', { n: x.ref })}</button>` : html`<span></span>`}
     </li>`;

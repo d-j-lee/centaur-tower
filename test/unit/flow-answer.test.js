@@ -83,6 +83,28 @@ test('decisionsOf: a question or plan answered at the tower is its transcript ro
   assert.deepEqual(bare, { ts: T - 40_000, kind: 'question', line: 3, text: 'Which colour?', outcome: 'answered', ref: 1 });
 });
 
+test('decisionsOf: a question or a plan is refused only where no complaint of Claude Code\'s own about the call says it failed', () => {
+  const outcome = (name, res) => decisionsOf({ story: buildStory(load(fake().prompt('go').tool(name, name === 'ExitPlanMode' ? { plan: 'Fix the parser' } : { questions: [{ question: 'Which colour?' }] }, res).end('ok'))) })
+    .find((d) => d.kind === (name === 'ExitPlanMode' ? 'plan' : 'question')).outcome;
+  // What Claude Code says of a call it could not take stands in its own tag (GROUND-TRUTH §2): nobody was asked.
+  assert.equal(outcome('AskUserQuestion', { error: '<tool_use_error>InputValidationError: AskUserQuestion failed: questions must contain at least 1 element(s)</tool_use_error>' }), 'failed');
+  assert.equal(outcome('ExitPlanMode', { error: '<tool_use_error>You are not in plan mode.</tool_use_error>' }), 'failed');
+  // One Claude Code sent back unrun did not run, as its turn counts it: it neither failed nor was refused.
+  for (const name of ['AskUserQuestion', 'ExitPlanMode']) assert.equal(outcome(name, { error: '<tool_use_error>This call has not run, because a message for you came first.</tool_use_error>' }), 'notRun', name);
+  // Every shape a refusal was seen in, the tower's own among them, and one nobody has measured: never a failure.
+  const REFUSED = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
+  for (const res of [{ error: REFUSED, denial: 'user-rejected' }, { error: REFUSED }, { error: `${REFUSED} To tell you how to proceed, the user said:\nsmaller steps`, denial: 'user-rejected' },
+    { error: 'PreToolUse:ExitPlanMode hook error: [Centaur Tower] The operator did not approve this plan in the control tower.' },
+    { error: 'PreToolUse:ExitPlanMode hook error: [Centaur Tower] The operator did not approve this plan in the control tower.', denial: 'permission-rule' },
+    { error: "Claude requested permissions to use ExitPlanMode, but you haven't granted it yet." }, { error: 'The user chose to stay in plan mode.' }]) {
+    for (const name of ['AskUserQuestion', 'ExitPlanMode']) assert.equal(outcome(name, res), 'rejected', `${name}: ${JSON.stringify(res)}`);
+  }
+  // A plan the tower approved whose call then failed is no refusal at the tower either.
+  const [row] = decisionsOf({ story: storyOf([ask({ name: 'ExitPlanMode', id: 'toolu_p', err: true, head: '<tool_use_error>You are not in plan mode.</tool_use_error>' })]),
+    approvalsDecided: [rec({ kind: 'plan', toolUseId: 'toolu_p', decision: 'approve', applied: true, decidedBy: 'page' })] });
+  assert.equal(row.outcome, 'failed');
+});
+
 test('decisionsOf: a permission check is an approval row of its kind, the desk\'s decision its outcome, "at the tower" only where the hook applied it', () => {
   const perm = (o) => rec({ id: 'ans_9', kind: 'permission', tool: 'Bash', toolUseId: null, head: 'rm -rf ./build', requestedAt: T, decidedAt: T + 1, decidedBy: 'page', ...o });
   const [allowed] = decisionsOf({ approvalsDecided: [perm({ decision: 'allow', applied: true })] });

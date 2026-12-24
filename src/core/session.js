@@ -90,7 +90,9 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     watching: new Map(),      // Monitor calls waiting for the task id in their result: what they watch
     restart: null,            // the latest container restart the transcript tells of, as {l, t}: what ran before it is gone
     restartLost: new Map(),   // task id → time of the restart that first named it as lost: a copy of a restart names only these (see onRestart)
-    promptMode: null,         // the permission mode the human's last prompt was written under, as written ("default", "auto", …)
+    // The permission mode the human's last prompt was written under, as written ("default", "auto", …); null too once a
+    // plan approved after it ended its plan mode.
+    promptMode: null,
     lastPromptTs: null,       // when the human last spoke to it: a prompt, or a message typed mid-turn
     // When the newest record that opens a turn was written, and what it was: 'prompt' (the human's, or a wake's reminder —
     // the tower's turn; a slash command that ran locally is none) or 'wake' (a turn Claude Code opened on a notification,
@@ -507,6 +509,8 @@ function onToolResult(s, rec, result) {
   // They are counted apart, under a key only a transcript that holds one has.
   if (result.denied) { ev.denied = true; s.counts.denied = (s.counts.denied ?? 0) + 1; }
   else if (result.error) s.counts.toolErrors += 1;
+  // A plan the human approved ends plan mode, and no record says which mode follows it: none is known until their next prompt.
+  if (ev.name === 'ExitPlanMode' && !result.error && s.promptMode === 'plan') s.promptMode = null;
   if (result.error) retractEdit(s, ev);
   // Set, not deleted: an object that lost a key is kept as a dictionary, several times the size, and a session holds many changes.
   const change = s.editing.get(result.id)?.change;

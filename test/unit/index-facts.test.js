@@ -33,6 +33,14 @@ test('a prompt under bypassPermissions shows as the row\'s mode; the default mod
   assert.deepEqual([rowOf(index, bypass.id).mode, rowOf(index, plain.id).mode, rowOf(index, steered.id).mode], ['bypassPermissions', null, 'acceptEdits']);
 });
 
+test('a row says no plan mode once the plan was approved: the deck\'s badge, the info sheet and the sessions window read it from there', async () => {
+  const plan = (res) => fake().prompt('계획부터 세워줘', { mode: 'plan' }).tool('ExitPlanMode', { plan: '1. 고친다' }, res);
+  const asked = plan({ pending: true });
+  const working = plan({ text: 'User has approved your plan. You can now start coding.' }).pending('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' });
+  const { index } = await indexOf([asked, working]);
+  assert.deepEqual([rowOf(index, asked.id).mode, rowOf(index, working.id).mode, (await index.detail(working.id)).mode], ['plan', null, null]);
+});
+
 test('the row names the repository, and a worktree after ⑂; it carries the last prompt\'s time, the version and the entrypoint', async () => {
   const tree = fake({ cwd: '/work/shop-api/.claude/worktrees/refund', version: '2.1.334', entrypoint: 'remote' }).prompt('환불 API를 만들어줘').end('만들었습니다.');
   const home = fake({ cwd: '/work/shop-api' }).prompt('결제 흐름을 정리해줘').tick(5 * MIN).prompt('테스트도 추가해줘').end('추가했습니다.');

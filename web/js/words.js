@@ -152,7 +152,7 @@ export function toldSignal({ state, reason, until, auto, signal } = {}) {
 }
 
 /**
- * A signal's name with what it carries, as every surface names it (a line, a strip, the briefing): its count ("같은 실패
+ * A signal's name with what it carries, as every surface names it (a line, a strip, the briefing): its count ("잇달아 실패
  * 3회"); for a stop by a usage limit, the time it lifts when that is known ("사용 한도로 멈춤 · 14:20에 풀림"), placed by
  * `now` (clockAt) — and where Claude Code continues by itself then (`auto`, D87), that it does, an estimate: not for a
  * limit more than a day away, which its documents say it does not wait for (as web/js/delivery.js says the same session).
@@ -171,7 +171,7 @@ export function signalWords(sig, now) {
 }
 
 /**
- * "같은 실패 3회", "질문": a signal's name (signalWords). `level` picks the colour: 3 blocked on the human … 0 for
+ * "잇달아 실패 3회", "질문": a signal's name (signalWords). `level` picks the colour: 3 blocked on the human … 0 for
  * information. `until` and `now`: when a stop by a usage limit lifts, and the time to place it by; `auto`: Claude Code
  * continues by itself then.
  */
@@ -181,7 +181,7 @@ export function signalLabel(code, n, level, { until = null, now, auto = false } 
 }
 
 /**
- * The told signal's name, or '' when its words count something (같은 실패 {n}회) and the count is not known: a line says
+ * The told signal's name, or '' when its words count something (잇달아 실패 {n}회) and the count is not known: a line says
  * the signal with its number or not at all. The context signal's number is the context in use; a stop by a usage limit
  * says when it lifts, placed by `now`.
  */
@@ -441,8 +441,8 @@ export function glanceLine(entry, now, { width = 80, cells = roughCells } = {}) 
 /**
  * A fleet entry's short tag in the fleet line: how long it has waited for the human; for a finished turn the alarm every
  * line tells of it (toldSignal: "오류로 턴이 끝남", "검사 실패 · 변경 없음"), else failing checks in the evidence's word,
- * else "보고" while its report is unread; a warning ⚠ on a working one. A working session's `since` is only its last
- * record, so it gets no age.
+ * else "보고" while its report is unread ("중단됨" where the human cut the turn); a warning ⚠ on a working one. A working
+ * session's `since` is only its last record, so it gets no age.
  */
 function fleetTag(e, now) {
   if (e.state === 'your_turn') {
@@ -450,7 +450,7 @@ function fleetTag(e, now) {
     const words = told && !NEEDS_YOU.has(told.code) ? toldWords(told, e.context?.pct, now) : '';
     if (words) return [[toldStyle(told, e.context?.pct), ` ${words}`]];
     if (e.evidence === 'failing') return [['', ' '], ...evidenceLabel('failing')];
-    return e.unread ? [[STATE_STYLE.your_turn, ` ${t('wd.report')}`]] : [];
+    return e.unread ? [[STATE_STYLE.your_turn, ` ${t(e.reason === 'interrupted' ? 'turn.state.interrupted' : 'wd.report')}`]] : [];
   }
   if (e.signal && e.signal.level >= 2 && !NEEDS_YOU.has(e.signal.code)) return [['red', ` ⚠${e.signal.code === 'error_loop' && e.signal.n ? e.signal.n : ''}`]];
   if (e.state === 'needs_you' && typeof e.since === 'number') return [['dim', ` ${ago(now - e.since)}`]];
@@ -729,6 +729,15 @@ export function wakeLabel(turn) {
   if (wake === 'peer') return status === 'handback' ? t('turn.wake.peer.handback') : t('turn.wake.peer');
   return status === 'completed' ? t('turn.wake.task_done') : status === 'failed' ? t('turn.wake.task_done.failed') : t('turn.wake.task_done.update');
 }
+
+/**
+ * What stands for the words of a turn that has none to show and does not say what woke it: the human's own prompt held no
+ * text (an image alone); with no prompt of theirs, the work goes on from an earlier conversation.
+ * @param {{human?:boolean}} turn
+ */
+export const wordlessLabel = (turn) => t(turn?.human === true ? 'turn.noText' : 'turn.continued');
+/** A ledger entry's own words (src/core/flow.js decisionsOf); a prompt that held none says so. '' for any other without words. */
+export const entryText = (x) => x?.text || (x?.kind === 'prompt' ? wordlessLabel({ human: true }) : '');
 
 /**
  * What happened since the human last looked (src/core/flow.js sinceOf, one row's; or fleetSince, the fleet's, which says in

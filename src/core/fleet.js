@@ -232,18 +232,19 @@ const DIRECTIVE_COUNT = { delivered: 'delivered', woken: 'woken', unconfirmed: '
 
 /**
  * What happened while the human was away, from the beats told meanwhile (a cockpit keeps them): how many sessions asked
- * for the human, reports, approvals handed back to the terminal, approvals a headless session's hook handed back
- * (`denied`: no terminal to ask, and claude -p denies an ask — counted apart, as the page's ledger says them, H8), a
- * headless session's approvals that expired (`ended`: no terminal to ask either, and whether as a denial is not known —
- * apart again, as the page's band says them), approvals the gate stepped aside from because nobody watched (`passed`: not
- * handed to the terminal — Claude Code's own rules asked or ran them — so counted apart), questions and plans handed to
- * the terminal and a headless session's that ended with no terminal to ask (`asks`, `asksEnded`: not approvals), answer
- * requests whose session's turn or process ended before an answer (`gone`, the desk's note 'ended': none of those, in any
- * session), subagents that ended and failed, queued words delivered and held, warnings — and those a wake handed over
- * (D93): woken (a turn opened, its marker not seen: inferred, never counted as delivered, C25) and unconfirmed. A
- * directive counts once, by the last step it was seen to take in the window (its session and id): one handed to a wake,
- * woken and then seen in the record is one delivered, as the feed tells each step of one item (DIRECTIVE_COUNT). An answer
- * request's other ends count as ASK_END and PERMISSION_END say (K4). Counts only.
+ * for the human, turns that came back to them (`reports`: with a report, cut or failed), approvals handed back to the
+ * terminal, approvals a headless session's hook handed back (`denied`: no terminal to ask, and claude -p denies an ask —
+ * counted apart, as the page's ledger says them, H8), a headless session's approvals that expired (`ended`: no terminal to
+ * ask either, and whether as a denial is not known — apart again, as the page's band says them), approvals the gate
+ * stepped aside from because nobody watched (`passed`: not handed to the terminal — Claude Code's own rules asked or ran
+ * them — so counted apart), questions and plans handed to the terminal and a headless session's that ended with no
+ * terminal to ask (`asks`, `asksEnded`: not approvals), answer requests whose session's turn or process ended before an
+ * answer (`gone`, the desk's note 'ended': none of those, in any session), subagents that ended and failed, queued words
+ * delivered and held, warnings — and those a wake handed over (D93): woken (a turn opened, its marker not seen: inferred,
+ * never counted as delivered, C25) and unconfirmed. A directive counts once, by the last step it was seen to take in
+ * the window (its session and id): one handed to a wake, woken and then seen in the record is one delivered, as the
+ * feed tells each step of one item (DIRECTIVE_COUNT). An answer request's other ends count as ASK_END and
+ * PERMISSION_END say (K4). Counts only.
  * @param {object[]} beats @param {{since:number, now?:number}} opts
  */
 export function awayDigest(beats, { since = -Infinity } = {}) {

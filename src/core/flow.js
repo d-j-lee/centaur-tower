@@ -228,7 +228,14 @@ export function stopOutcome(stop) {
   return stop.awaiting === true && stop.unreached !== true ? 'applied' : 'unconfirmed';
 }
 
-const askOutcome = (kind, item) => (item.err ? 'rejected' : item.done || item.orphan === false && item.rl != null ? (kind === 'plan' ? 'approved' : 'answered') : 'open');
+/**
+ * What Claude Code itself says of a call it could not take stands in this tag, and no refusal was seen in it: the human's,
+ * a hook's (the tower's own rejection of a plan among them) or a rule's (GROUND-TRUTH §2). One sent back before it ran
+ * (`denied`) did not run, as its turn counts it; any other in the tag failed. Any other error of a question or a plan is
+ * read as a refusal: how every refusal is written has not been measured, and one must never read as a failure.
+ */
+const OWN_ERROR = /^<tool_use_error>/;
+const askOutcome = (kind, item) => (item.err ? (!OWN_ERROR.test(asText(item.head)) ? 'rejected' : item.denied ? 'notRun' : 'failed') : item.done || item.orphan === false && item.rl != null ? (kind === 'plan' ? 'approved' : 'answered') : 'open');
 
 // ── an answer request (D91) ──────────────────────────────────────────────────────────────────────────────────────────
 
