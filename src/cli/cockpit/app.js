@@ -67,6 +67,8 @@ const HEALTH_EVERY_MS = 10_000;
 const AT_WORK_EVERY_MS = 10_000;
 /** A hint stays on row C this long. */
 const HINT_MS = 4000;
+/** Once its terminal is gone the cockpit is over within this long, whatever its stop still waits for. */
+const GONE_MS = 3000;
 /** The beats kept for the away recap. */
 const TOLD_MAX = 5000;
 /** The name the tower gives this cockpit's acts (D31). */
@@ -224,7 +226,21 @@ export async function runCockpit(opts = {}) {
   // modes back, and nothing opens. Replaced by the cockpit's own stop once it stands.
   let cancelled = false;
   let cancelPrompt = null;
-  opts.onStop?.(async () => { cancelled = true; await cancelPrompt?.(); });
+  let halt = async () => { cancelled = true; await cancelPrompt?.(); };
+  opts.onStop?.(halt);
+  let resolveDone;
+  const done = new Promise((resolve) => { resolveDone = resolve; });
+  // The terminal went away (EIO, EPIPE: its window was closed): the same stop, over within GONE_MS whatever it waits for,
+  // and what is written from then on goes nowhere.
+  let gone = false;
+  const lost = () => {
+    if (gone) return;
+    gone = true;
+    out.write = (s, cb) => { cb?.(); return true; };
+    setTimeout(resolveDone, GONE_MS).unref();
+    halt().catch(() => {});
+  };
+  for (const s of new Set([out, inp])) s?.on?.('error', lost);
 
   // ── how this cockpit stands to the tower
   let tower = null;
@@ -348,8 +364,6 @@ export async function runCockpit(opts = {}) {
   let busy = false;
   let offs = [];
   const inflight = new Set();
-  let resolveDone;
-  const done = new Promise((resolve) => { resolveDone = resolve; });
 
   const can = () => port.can ?? { act: false, why: 'read_only', brief: false };
   /**
@@ -1442,6 +1456,7 @@ export async function runCockpit(opts = {}) {
     })();
     return stopping;
   }
+  halt = stop;
   opts.onStop?.(stop);
 
   const cockpit = {
@@ -1489,6 +1504,7 @@ export async function runCockpit(opts = {}) {
       await stop();
       return cockpit;
     }
+    if (stopped) return cockpit;      // stopped during that first look: the keyboard is not taken any more
     input = startInput({ inp, out, now, onKey: (k) => press(k), onReply: (r) => screen.reply(r), onFocus: (inFocus) => { win.focus(inFocus, now()); if (inFocus) active(now()); redraw(); } });
     presence();
     redraw();

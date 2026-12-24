@@ -1432,12 +1432,12 @@ git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset
 
 ### 끝내기와 한 화면
 
-- `stop()`은 타이머와 구독을 멈추고, 기다리던 확인과 편집기를 닫고, 키 입력을 돌려주고, 포트와 로컬 읽기 포트를 닫고, 품은 관제탑을 멈추고(`tower.stop()`, `tower.json`을 지운다), 화면을 되돌린 뒤 끝난다. `bin/centaur.js`는 SIGINT, SIGTERM, SIGHUP, SIGBREAK(Windows의 Ctrl+Break)에 `stop()`을 부르고(`STOP_SIGNALS`, 관제탑 · 데모 · `watch` · `brief` · 관제 터미널이 같은 목록), 끝난 뒤 2초 안에 프로세스를 끝낸다.
+- `stop()`은 타이머와 구독을 멈추고, 기다리던 확인과 편집기를 닫고, 키 입력을 돌려주고, 포트와 로컬 읽기 포트를 닫고, 품은 관제탑을 멈추고(`tower.stop()`, `tower.json`을 지운다), 화면을 되돌린 뒤 끝난다. `bin/centaur.js`는 SIGINT, SIGTERM, SIGHUP, SIGBREAK(Windows의 Ctrl+Break)에 `stop()`을 부르고(`STOP_SIGNALS`, 관제탑 · 데모 · `watch` · `brief` · 관제 터미널이 같은 목록), 끝난 뒤 2초 안에 프로세스를 끝낸다. 터미널이 사라져도(창을 닫으면 표준 입력이나 출력이 `EIO`나 `EPIPE`를 낸다) 같은 `stop()`이 한 번 돈다. 그 뒤로 터미널에는 아무것도 쓰지 않고, 3초(`GONE_MS`) 안에 끝난 것으로 친다. 티켓 자리에서도 같다.
 - 입력이나 출력이 터미널이 아니면 뜨지 않고 `watch`나 `--frame`을 가리킨다(D34). `--frame`은 읽기 전용 포트로 한 번 읽고, TTY가 아닌 출력으로 만든 화면에 흐름과 꼬리말을 한 번 찍고 끝난다. 관제탑을 띄우지 않고 키를 읽지 않는다. 출력이 터미널이면 그 화면의 폭을 `cols − 1`로 두어, 마지막 칸에서 줄을 넘기는 터미널에서도 빈 줄이 끼지 않는다.
 
 ### 시험하는 곳
 
-`test/unit/cockpit.test.js`는 시각을 단 키를 `press()`로 넣어 모드, 티켓, 401·관제탑 재시작·닿지 않음과 다시 연결, 결정과 지시의 왕복, 포커스와 다시 보기, 자리 비움, 끝내기를 본다(`tickMs: 0`이면 회차를 테스트가 `refresh()`와 `tick()`으로 돌린다). `footer.test.js`는 꼬리말을 폭마다, `port.test.js`는 세 포트를 본다. `test/render/cockpit.test.js`는 VS Code, Windows Terminal, reflow 모델과 120·80·60칸에서 창 크기를 바꿔 가며 꼬리말, 편집기, 승인 창을 xterm.js headless로 읽고, 허용한 호출의 끝을 제 줄에 적는 결정 창은 80·60·40칸에서, 계정 둘의 띠는 120·60칸에서 읽는다. `test/e2e/cockpit.test.js`는 Linux에서 python3의 pty로 `cockpit --demo`를 실제 터미널처럼 띄우고, 훅(`centaur hook PreToolUse`)이 건 요청을 승인 창에서 허용하고, 지시를 보내 다음 통과하는 호출의 `PreToolUse` 훅이 넘기게 하고, 그동안 도움말 창을 열고 닫아도 흐름이 그대로인지 본다. 떠 있는 관제탑 옆에서 연 관제 터미널이 티켓 자리에서 SIGTERM을 받으면 터미널 모드를 되돌리는지도 본다. 주입할 수 있는 것: `out`, `inp`, `now`, `rand`, `env`, `tickMs`, `open`(브라우저), `screen`(화면을 만드는 함수), `uptime`(인덱스에 그대로 넘긴다. `watch`와 `glance`도 받는다).
+`test/unit/cockpit.test.js`는 시각을 단 키를 `press()`로 넣어 모드, 티켓, 401·관제탑 재시작·닿지 않음과 다시 연결, 결정과 지시의 왕복, 포커스와 다시 보기, 자리 비움, 끝내기, 창이 닫힌 터미널(python3의 pty로도)을 본다(`tickMs: 0`이면 회차를 테스트가 `refresh()`와 `tick()`으로 돌린다). `footer.test.js`는 꼬리말을 폭마다, `port.test.js`는 세 포트를 본다. `test/render/cockpit.test.js`는 VS Code, Windows Terminal, reflow 모델과 120·80·60칸에서 창 크기를 바꿔 가며 꼬리말, 편집기, 승인 창을 xterm.js headless로 읽고, 허용한 호출의 끝을 제 줄에 적는 결정 창은 80·60·40칸에서, 계정 둘의 띠는 120·60칸에서 읽는다. `test/e2e/cockpit.test.js`는 Linux에서 python3의 pty로 `cockpit --demo`를 실제 터미널처럼 띄우고, 훅(`centaur hook PreToolUse`)이 건 요청을 승인 창에서 허용하고, 지시를 보내 다음 통과하는 호출의 `PreToolUse` 훅이 넘기게 하고, 그동안 도움말 창을 열고 닫아도 흐름이 그대로인지 본다. 떠 있는 관제탑 옆에서 연 관제 터미널이 티켓 자리에서 SIGTERM을 받으면 터미널 모드를 되돌리는지도 본다. 주입할 수 있는 것: `out`, `inp`, `now`, `rand`, `env`, `tickMs`, `open`(브라우저), `screen`(화면을 만드는 함수), `uptime`(인덱스에 그대로 넘긴다. `watch`와 `glance`도 받는다).
 
 ## 작업 공간과 마크다운
 
