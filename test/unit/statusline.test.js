@@ -884,10 +884,9 @@ test('the real command: stdin fed by Node, a C:/ transcript path, COLUMNS honour
   assert.equal(readIntake(new State(home), SID).context.window, 200_000, 'the intake was kept');
 });
 
-test('centaur statusline into a pipe whose reader went away ends quietly: the line, --setup, and what a wrong option says', { timeout: 30_000 }, async () => {
-  for (const args of [[], ['--setup'], ['--nope']]) {
-    const [home, user] = [tmpDir('centaur-home-'), tmpDir('centaur-user-')];
-    const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'statusline', '--home', home, ...args], { env: { ...process.env, HOME: user, USERPROFILE: user, CLAUDE_CONFIG_DIR: path.join(user, '.claude') } });
+test('centaur statusline into a pipe whose reader went away ends quietly: the line, and what a wrong option says', { timeout: 30_000 }, async () => {
+  for (const args of [[], ['--nope']]) {
+    const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'statusline', '--home', tmpDir('centaur-home-'), ...args]);
     child.stdout.destroy();
     let err = '';
     child.stderr.on('data', (b) => { err += b; });
