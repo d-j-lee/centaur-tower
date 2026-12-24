@@ -66,6 +66,29 @@ test('a finished turn goes idle once reviewed with no live process, or when it i
   assert.deepEqual(pick(inferStatus(d, { now: at(d, 30 * 60 * MIN) })), ['idle', 'parked', 'inferred']);
 });
 
+test('a session nobody asked anything is empty whatever it holds — a slash command of Claude Code\'s own, a compaction, records of the harness — and one that starts midway with a report is not', () => {
+  const never = {
+    '/model': fake().localCommand('model', 'Set model to Opus'), '/clear': fake().localCommand('clear'),
+    '/compact': fake().compact({ trigger: 'manual' }), 'meta records': fake().meta('a skill\'s body'),
+  };
+  for (const [what, f] of Object.entries(never)) {
+    const s = load(f);
+    assert.ok(s.lastTs > 0, `${what}: its records have times`);
+    for (const [where, ctx] of Object.entries({
+      'a live process': { registry: { alive: true, status: 'idle' }, registryKnown: true }, 'no registry': {}, 'its process gone': { registry: null, registryKnown: true },
+    })) {
+      const now = at(s, MIN);
+      const st = inferStatus(s, { now, ...ctx });
+      assert.deepEqual([st.state, st.reason], ['idle', 'empty'], `${what}, ${where}`);
+      assert.deepEqual(attentionFor(s, st, { now, seenTs: 0 }).map((a) => a.code), [], `${what}, ${where}: nothing to look at`);
+    }
+  }
+  const midway = load(fake().startsMidway());
+  assert.deepEqual(pick(inferStatus(midway, { now: at(midway, MIN), registry: { alive: true, status: 'idle' }, registryKnown: true })), ['your_turn', 'turn_done', 'observed'], 'it left a report');
+  const typed = load(fake().localCommand('model', 'Set model to Opus').prompt('go').end('했습니다.'));
+  assert.equal(inferStatus(typed, { now: at(typed, MIN) }).reason, 'turn_done', 'asked after all');
+});
+
 test('context usage is reported against an assumed window that widens when exceeded', () => {
   const s = done();
   s.usage.context = 150_000; s.usage.contextPeak = 150_000;
