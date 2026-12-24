@@ -621,6 +621,22 @@ const Gone = ({ kind, settled, headless = false, onDismiss, id }) => {
   return html`<div class="approval-gone" role="alert"><p>${t(goneHead(settled?.how), { s: settled?.waited ?? '' })}${more ? ` ${more}` : ''}</p><button class="btn is-small" onClick=${() => onDismiss(id)}>${t('act.close')}</button></div>`;
 };
 
+/** Whether a text is three lines or more, so that its box is never drawn lower than three (.approval-ask in styles.css). */
+const threeLines = (text) => text.split('\n', 3).length === 3;
+
+/**
+ * A box of a card that may hold more than it shows, and whether it does: looked at after every drawing, for its height is
+ * what the window leaves it (.approval-ask) and the band draws its cards again when that changes. Its label then says so.
+ * @returns {[{current:Element|null}, boolean]}
+ */
+function useScrolls() {
+  const box = useRef(null);
+  const [scrolls, setScrolls] = useState(false);
+  useEffect(() => { const el = box.current; setScrolls(!!el && el.scrollHeight > el.clientHeight + 1); });
+  return [box, scrolls];
+}
+const scrollNote = (scrolls) => (scrolls ? ` — ${t('approval.scroll')}` : '');
+
 /** A card's head: its title, the session it asks for, the clock to the deadline (its title by the kind, F2). */
 const CardHead = ({ title, a, session, kind = 'gate', headless = false, clock = true }) => html`<h2>${title}${session && html` <a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${who(session)}</a>`}${clock && html`<${Clock} deadline=${a.deadline} requestedAt=${a.requestedAt} kind=${kind} headless=${headless} />`}</h2>`;
 
@@ -661,9 +677,9 @@ const handbackWords = (headless) => (headless ? { label: 'ans.handback.headless'
  */
 function GateCard({ a, session, now, offline, compact = false, approveGrants = false, settled, onDecide, onSettled, onDismiss, onWide }) {
   const [note, setNoteText] = useState(() => kept.notes.get(a.id) ?? '');
-  const [scrolls, setScrolls] = useState(false);
   const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'gate', { settled, onDecide, onSettled, onDismiss });
-  const box = useRef(null);
+  const [box, scrolls] = useScrolls();
+  const [partBox, partScrolls] = useScrolls();
   // Left the list while drawn: closed to a decision while the band asks the tower whether the wait ran out. The card stays
   // where it is meanwhile (D19): after the wait it says so there; any other way it went, it goes.
   const asking = settled?.how === 'timeout' && !settled.outcome;
@@ -671,7 +687,6 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
   // What is on the card: the whole command once it came; until then the head (the whole of a short one).
   const command = whole ? whole.command : a.command ?? a.head ?? '';
   const complete = !!whole || (isSnapshot && headIsWhole(a));
-  useEffect(() => { const el = box.current; if (el) setScrolls(el.scrollHeight > el.clientHeight + 1); }, [command, compact]);
   const setNote = (text) => { kept.notes.set(a.id, text); setNoteText(text); };
   // A compact row whose command runs past its end is not one line on screen: it becomes the card.
   useLayoutEffect(() => {
@@ -708,7 +723,7 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
       </div>`;
   if (compact) {
     return html`<div class="sheet approval is-compact st-needs_you" data-approval=${a.id} data-kind="gate" ref=${card}>
-      <div class="approval-line">
+      <div class="approval-line" key="line">
         <p class="approval-meta">${session && html`<a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${who(session)}</a> · `}${reason}${reason && ' · '}${meta}</p>
         <div class="approval-cmdline">
           <code class="cmd" ref=${box} tabindex="0" aria-label=${t('approval.full', { n: count(command.length) })} translate=${false}>${shownCommand}</code>
@@ -721,17 +736,21 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
       ${waiting && !got?.failed && html`<span class="sr" role="status">${t('pg.ap.loading')}</span>`}
     </div>`;
   }
+  // The row's line and the card's part above the buttons are two things, each with its key: without one Preact makes the
+  // one of the other, and throws on a card with no reason (its paragraph falls on the row's). The buttons' row is kept.
   return html`<div class="sheet approval st-needs_you" data-approval=${a.id} data-kind="gate" ref=${card}>
+    <div class=${cx('approval-ask', threeLines(command) && 'is-lines')} key="ask">
     <${CardHead} title=${t('approval.h')} a=${a} session=${session} kind="gate" headless=${session?.headless === true} clock=${!waited} />
     ${builtIn ? html`<p class="approval-why">${builtIn}</p>` : a.why && html`<p class="approval-why" translate=${false}>${a.why}</p>`}
     <p class="approval-meta">${meta}</p>
-    ${part && html`<div class="approval-label">${t('approval.part')}</div><code class="approval-segment" translate=${false}>${legible(part)}</code>`}
+    ${part && html`<div class="approval-label">${t('approval.part')}${scrollNote(partScrolls)}</div><code class="approval-segment" ref=${partBox} translate=${false}>${legible(part)}</code>`}
     <div class="approval-label approval-labelline">
-      <span class="approval-labeltext" id=${label}>${t('approval.full', { n: count(Number.isInteger(a.length) ? a.length : command.length) })}${scrolls ? ` — ${t('approval.scroll')}` : ''}</span>
+      <span class="approval-labeltext" id=${label}>${t('approval.full', { n: count(Number.isInteger(a.length) ? a.length : command.length) })}${scrollNote(scrolls)}</span>
       ${!settled && html`<${NorthLine} star=${whole?.northStar} />`}
     </div>
     <pre class="cmd" ref=${box} tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${shownCommand}${!complete && command.length < (a.length ?? 0) ? '…' : ''}</pre>
     ${waiting && html`<p>${waiting}</p>`}
+    </div>
     ${controls}
     ${!settled && !isSnapshot && html`${offline && html`<p class="form-error">${t('offline.held')}</p>`}
       ${error && html`<p class="form-error" role="alert">${error}</p>`}
@@ -755,6 +774,7 @@ const CardNotes = ({ offline, error, says }) => html`${offline && html`<p class=
 function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, onDismiss }) {
   const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'question', { settled, onDecide, onSettled, onDismiss });
   const [choices, setChoicesState] = useState(() => kept.picks.get(a.id) ?? []);
+  const [box, scrolls] = useScrolls();
   const setChoice = (i, c) => { const next = [...choices]; next[i] = c; kept.picks.set(a.id, next); setChoicesState(next); };
   const questions = whole?.questions ?? [];
   const length = Number.isInteger(whole?.length) ? whole.length : Number.isInteger(a.length) ? a.length : 0;
@@ -791,13 +811,14 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
           onClick=${() => send('handback', !!whole || got?.failed === 'error', whole ? length : Math.min(head.length, length))}>${t(back.label)}</button>
       </div>`;
   return html`<div class="sheet approval is-question st-needs_you" data-approval=${a.id} data-kind="question" ref=${card}>
+    <div class="approval-ask">
     <${CardHead} title=${t('ans.q.h')} a=${a} session=${session} kind="question" headless=${headless} />
     <p class="approval-meta">${metaOf(a, whole, now, { tool: false })}</p>
     <div class="approval-label approval-labelline">
-      <span class="approval-labeltext" id=${label}>${t('ans.q.full', { n: whole ? questions.length : a.questions ?? '…', chars: count(length) })}</span>
+      <span class="approval-labeltext" id=${label}>${t('ans.q.full', { n: whole ? questions.length : a.questions ?? '…', chars: count(length) })}${scrollNote(scrolls)}</span>
       ${!settled && html`<${NorthLine} star=${whole?.northStar} />`}
     </div>
-    ${whole ? html`<div class="ans-questions" role="group" aria-labelledby=${label}>${questions.map((q, i) => {
+    ${whole ? html`<div class="ans-questions" ref=${box} role="group" aria-labelledby=${label}>${questions.map((q, i) => {
       const c = choiceOf(i);
       const multi = q.multiSelect === true;
       const type = multi ? 'checkbox' : 'radio';
@@ -814,6 +835,7 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
       </fieldset>`;
     })}</div>` : html`<p class="ans-preview" translate=${false}>${marked(head)}${head.length < length ? '…' : ''}</p>`}
     ${!whole && !gone && html`<${Waiting} got=${got} kind="question" back=${back.label} />`}
+    </div>
     ${controls}
     ${!settled && !isSnapshot && html`<${CardNotes} offline=${offline} error=${error} says=${[queued && t(queued.key, { n: queued.n }), t(questionDoes(headless)), !headless && t('ans.held')]} />`}
   </div>`;
@@ -828,6 +850,7 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
  */
 function PlanCard({ a, session, now, offline, settled, onDecide, onSettled, onDismiss }) {
   const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'plan', { settled, onDecide, onSettled, onDismiss });
+  const [box, scrolls] = useScrolls();
   const [note, setNoteText] = useState(() => kept.notes.get(a.id) ?? '');
   const setNote = (text) => { kept.notes.set(a.id, text); setNoteText(text); };
   const text = whole ? whole.text : a.head ?? '';
@@ -852,14 +875,16 @@ function PlanCard({ a, session, now, offline, settled, onDecide, onSettled, onDi
   const field = !isSnapshot && (!settled || note) && html`<textarea class="ans-note" maxlength=${PLAN_NOTE_MAX} placeholder=${t('ans.plan.notePh')} aria-label=${t('ans.plan.notePh')}
     readOnly=${!!settled} value=${note} onInput=${(e) => setNote(e.target.value)}></textarea>`;
   return html`<div class="sheet approval is-plan st-needs_you" data-approval=${a.id} data-kind="plan" ref=${card}>
+    <div class=${cx('approval-ask', threeLines(text) && 'is-lines')}>
     <${CardHead} title=${t('ans.plan.h')} a=${a} session=${session} kind="plan" headless=${headless} />
     <p class="approval-meta">${metaOf(a, whole, now, { tool: false })}${file ? html` · ${t('ans.plan.file')} <span class="mono" translate=${false}>${legible(file)}</span>` : ''}</p>
     <div class="approval-label approval-labelline">
-      <span class="approval-labeltext" id=${label}>${t('ans.plan.full', { n: count(length) })}</span>
+      <span class="approval-labeltext" id=${label}>${t('ans.plan.full', { n: count(length) })}${scrollNote(scrolls)}</span>
       ${!settled && html`<${NorthLine} star=${whole?.northStar} />`}
     </div>
-    <pre class="plan" tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${marked(text)}${!whole && text.length < length ? '…' : ''}</pre>
+    <pre class="plan" ref=${box} tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${marked(text)}${!whole && text.length < length ? '…' : ''}</pre>
     ${!whole && !gone && html`<${Waiting} got=${got} kind="plan" back=${back.label} />`}
+    </div>
     ${controls}
     ${field}
     ${!settled && !isSnapshot && html`<${CardNotes} offline=${offline} error=${error} says=${[t('ans.plan.does'), whole && mode, !headless && t('ans.plan.held')]} />`}
@@ -875,6 +900,7 @@ function PlanCard({ a, session, now, offline, settled, onDecide, onSettled, onDi
  */
 function PermissionCard({ a, session, now, offline, settled, onDecide, onSettled, onDismiss }) {
   const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'permission', { settled, onDecide, onSettled, onDismiss });
+  const [box, scrolls] = useScrolls();
   const [note, setNoteText] = useState(() => kept.notes.get(a.id) ?? '');
   const [interrupt, setInterruptState] = useState(() => kept.interrupt.get(a.id) === true);
   const setNote = (text) => { kept.notes.set(a.id, text); setNoteText(text); };
@@ -898,15 +924,17 @@ function PermissionCard({ a, session, now, offline, settled, onDecide, onSettled
       </div>`;
   const stop = !isSnapshot && (!settled || interrupt) && html`<label class="ans-interrupt"><input type="checkbox" checked=${interrupt} disabled=${busy || !!settled} onChange=${(e) => setInterrupt(e.target.checked)} /> ${t('ans.perm.interrupt')}</label>`;
   return html`<div class="sheet approval is-permission st-needs_you" data-approval=${a.id} data-kind="permission" ref=${card}>
+    <div class=${cx('approval-ask', threeLines(text) && 'is-lines')}>
     <${CardHead} title=${t('ans.perm.h')} a=${a} session=${session} kind="permission" headless=${headless} />
     <p class="approval-meta">${metaOf(a, whole, now)}</p>
     ${again && html`<p class="approval-why ans-again">${t('ans.perm.again')}</p>`}
     <div class="approval-label approval-labelline">
-      <span class="approval-labeltext" id=${label}>${t('ans.perm.full', { n: count(length) })}</span>
+      <span class="approval-labeltext" id=${label}>${t('ans.perm.full', { n: count(length) })}${scrollNote(scrolls)}</span>
       ${!settled && html`<${NorthLine} star=${whole?.northStar} />`}
     </div>
-    <pre class="cmd" tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${legible(text)}${!whole && text.length < length ? '…' : ''}</pre>
+    <pre class="cmd" ref=${box} tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${legible(text)}${!whole && text.length < length ? '…' : ''}</pre>
     ${!whole && !gone && html`<${Waiting} got=${got} kind="permission" back=${back.label} />`}
+    </div>
     ${goneLine}
     ${controls}
     ${stop}
