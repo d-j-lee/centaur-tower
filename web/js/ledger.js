@@ -178,7 +178,8 @@ export function followedWords(x) {
 export const restsOnUnseen = (x) => followedWords(x) !== '' && !!(x.after?.none || x.after?.scratchOnly || x.after?.end === 'cut');
 /**
  * Do the words of an approval request say only that its call started work in the background? They say nothing of an end:
- * the page's tip and the foot of the cockpit's decisions window say that, and where how the work went stands.
+ * the page's tip and the foot of the cockpit's decisions window say that, and where how the work went stands if it is
+ * listed (a subagent's may not be: src/core/jobs.js reads the session's own).
  */
 export const onlyLaunched = (x) => x?.kind === 'approval' && x.came?.what === 'launched' && followedWords(x) !== '';
 /** The words said of an entry, and after them what followed it. */

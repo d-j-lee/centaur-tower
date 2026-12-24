@@ -21,8 +21,8 @@ const INTENTS = 3;
 /**
  * The note under the decisions, by the words on the screen that need one: how a call ended (`came`), what followed a
  * directive (`after`). Under it, on as many rows as each needs: where a call only started work in the background
- * (web/js/ledger.js onlyLaunched), that its row says no more, and this terminal's window that says how the work went; and
- * where words rest on what was not seen (restsOnUnseen), what may not show, in the page's words.
+ * (web/js/ledger.js onlyLaunched), that its row says no more, and this terminal's window that says how the work went if it
+ * lists it; and where words rest on what was not seen (restsOnUnseen), what may not show, in the page's words.
  */
 const FOOT = { came: 'ov.fl.came', after: 'ov.fl.after', both: 'ov.fl.both' };
 const HUMAN = new Set(['steer', 'directive', 'compact']);

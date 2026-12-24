@@ -715,8 +715,8 @@ test('flow: d says at the foot of a call that only launched its work that no mor
   const directed = (after) => ({ story, directives: [{ id: 'd1', when: 'now', status: 'delivered', via: 'PreToolUse', text: '테스트부터 고쳐줘', deliveredAt: T0 + 1000 }], directivesAfter: [{ id: 'd1', after }] });
   const call = (id, what) => ({ id, head: id, decision: 'allow', requestedAt: T0 + 5000, decidedAt: T0 + 6000, came: { what, basis: 'observed', line: 9 } });
   const LAUNCHED = {
-    ko: '띄웠다는 것까지만 말합니다. 띄운 일이 어떻게 됐는지는 작업 · 에이전트 창(g)에 있습니다.',
-    en: 'This says only that it was started. How it went is in the Jobs and agents window (g).',
+    ko: '띄웠다는 것까지만 말합니다. 띄운 일이 작업 · 에이전트 창(g)에 있으면 어떻게 됐는지는 거기서 봅니다. 서브에이전트가 띄운 일은 그 창에 없을 수 있습니다.',
+    en: 'This says only that it was started. If the work is listed in the Jobs and agents window (g), how it went is there. Work a subagent started may not be listed.',
   };
   const SAID = [
     // the calls on the list · what followed the directive · the foot's note · the rows under it, in order

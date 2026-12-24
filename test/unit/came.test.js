@@ -332,10 +332,24 @@ test('no word of the ledger, the watch, the Commands tab or the briefing says a 
   assert.equal(t('flow.sent.tip'), '이 명령이 든 호출이 오류 기록 없이 끝났습니다. 원격이 받았는지는 말하지 않습니다.');
 });
 
-test('a call that only launched its work has a tip of its own, which names the tab that says how the work went; no other end has it', () => {
+test('a subagent\'s call that launched work the jobs of the session do not list has a tip that does not send its reader to them for certain', async () => {
+  const ids = {};
+  const f = fake().prompt('로그를 봐줘').monitor('본 대화의 로그', { taskId: 'mon1' });
+  ids.main = [f.openedLast, f.clock - T0];
+  f.agent({ type: 'general-purpose', description: 'watch it', build: (a) => { a.monitor('하위의 로그', { taskId: 'mon2' }); ids.sub = [a.openedLast, a.clock - T0]; a.end('끝'); } }).end('끝');
+  const { index, decided, rows } = await towerOf(f);
+  const [{ agentId }] = (await index.detail(f.id)).agents;
+  for (const [who, [id, at]] of Object.entries(ids)) decided(at - 2000, 'allow', { command: 'tail -f log', tool: 'Monitor', toolUseId: id, ...(who === 'sub' ? { agentId } : {}) });
+  const list = await rows();
+  assert.deepEqual(list.map((d) => d.came?.what), ['launched', 'launched'], JSON.stringify(list));
+  assert.deepEqual((await index.detail(f.id)).jobs.monitors.map((m) => m.desc), ['본 대화의 로그'], 'the tab lists the session\'s own monitor, and not the subagent\'s');
+  assert.deepEqual([...new Set(list.map(ledgerTip))], ['띄웠다는 것까지만 말합니다. 띄운 일이 에이전트·작업 탭에 있으면 어떻게 됐는지는 거기서 봅니다. 서브에이전트가 띄운 일은 그 탭에 없을 수 있습니다.']);
+});
+
+test('a call that only launched its work has a tip of its own, which names the tab that says how the work went where it lists it; no other end has it', () => {
   const SAYS = {
-    ko: '띄웠다는 것까지만 말합니다. 띄운 일이 어떻게 됐는지는 에이전트·작업 탭에 있습니다.',
-    en: 'This says only that it was started. How it went is in the Agents & jobs tab.',
+    ko: '띄웠다는 것까지만 말합니다. 띄운 일이 에이전트·작업 탭에 있으면 어떻게 됐는지는 거기서 봅니다. 서브에이전트가 띄운 일은 그 탭에 없을 수 있습니다.',
+    en: 'This says only that it was started. If the work is listed in the Agents & jobs tab, how it went is there. Work a subagent started may not be listed.',
   };
   try {
     for (const [lang, says] of Object.entries(SAYS)) {

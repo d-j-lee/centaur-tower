@@ -200,11 +200,11 @@ export function inTurnDecisions(decisions, headless = false) {
 }
 /**
  * What an entry's words leave out, as its title: that an approval's say how the whole call ended, or, of a call that only
- * started work in the background (onlyLaunched), that they say no more, and the tab that says how the work went; that what
- * followed a directive is the order in the record, not what the directive caused, and, where its words rest on what was
- * not seen (restsOnUnseen), what may not show — each only where the row says such words (followedWords); and that a push or
- * a pull request read from a command or a tool call says nothing of the remote. Null for any other, and for a push or a
- * pull request whose call was cut off (`cut`): the title says its call ended.
+ * started work in the background (onlyLaunched), that they say no more, and the tab that says how the work went if it is
+ * listed there; that what followed a directive is the order in the record, not what the directive caused, and, where its
+ * words rest on what was not seen (restsOnUnseen), what may not show — each only where the row says such words
+ * (followedWords); and that a push or a pull request read from a command or a tool call says nothing of the remote. Null
+ * for any other, and for a push or a pull request whose call was cut off (`cut`): the title says its call ended.
  * @param {object} x the entry @returns {string|null}
  */
 export function ledgerTip(x) {
