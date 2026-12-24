@@ -375,6 +375,46 @@ test('a pool draft edited on the briefing while another tab changed it: the save
 const RLO = '‮';
 const PDF = '‬';
 
+test('what is typed on the pool\'s board — a new draft with its snippet box, and a draft being edited — is there after a look at a session, the timeline and the other language; saved, it is gone, also when the save comes back after such a look', async (t) => {
+  const s = working(8, '/work/pool-kept');
+  const { app } = await tower(t, [s]);
+  const p = app.desk.poolAdd('원래 초안', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, seen } = await open(t, app);
+  const row = `.pool-board li[data-pool="${p.id}"]`;
+  const held = () => page.evaluate(() => ({ text: document.querySelector('.pool-field').value, snippet: document.querySelector('.pool-snippet').checked, edit: document.querySelector('.pool-edit')?.value ?? null }));
+  await page.click(`${row} button[data-act="edit"]`);
+  await page.fill('.pool-board .pool-edit', '고치던 초안');
+  await page.fill('.pool-board .pool-field', '새로 쓰던 초안');
+  await page.check('.pool-board .pool-snippet');
+  const want = { text: '새로 쓰던 초안', snippet: true, edit: '고치던 초안' };
+  const away = {
+    'a session': async () => { await page.evaluate((h) => { location.hash = h; }, `#/s/${s.id}`); await page.waitForSelector('.deck h1'); await page.evaluate(() => { location.hash = '#/'; }); },
+    'the timeline': async () => { await page.evaluate(() => { location.hash = '#/timeline'; }); await page.waitForFunction(() => !document.querySelector('.brief')); await page.evaluate(() => { location.hash = '#/'; }); },
+    'the other language': async () => { const h = await page.locator('.brief h1').innerText(); await page.click('.top button[lang]'); await page.waitForFunction((was) => document.querySelector('.brief h1')?.innerText !== was, h); await page.click('.top button[lang]'); await page.waitForFunction((was) => document.querySelector('.brief h1')?.innerText === was, h); },
+  };
+  for (const [where, look] of Object.entries(away)) {
+    await look();
+    await page.waitForSelector(row);
+    assert.deepEqual(await held(), want, `after ${where}`);
+  }
+  // Saved: the field is the board's again. The answer to the new draft's save is held until the human has been away.
+  await page.click(`${row} button[data-act="save"]`);
+  await page.waitForFunction(() => !document.querySelector('.pool-edit'));
+  let release;
+  const out = new Promise((resolve) => { release = resolve; });
+  await page.route('**/api/pool', async (route) => { if (route.request().method() !== 'POST') return route.fallback(); const r = await route.fetch(); await out; return route.fulfill({ response: r }); });
+  await page.click('.pool-board .pool-add');
+  await away['a session']();
+  await page.waitForFunction(() => document.querySelectorAll('.pool-board li[data-pool]').length === 2);
+  release();
+  await page.waitForFunction(() => document.querySelector('.pool-field').value === '');
+  await away['a session']();
+  await page.waitForSelector(row);
+  assert.deepEqual(await held(), { text: '', snippet: false, edit: null });
+  assert.deepEqual(app.desk.pool().map((x) => [x.text, x.snippet]).sort(), [['고치던 초안', false], ['새로 쓰던 초안', true]]);
+  assert.deepEqual(seen.problems, []);
+});
+
 test('words that may reorder on screen are drawn with their marks in the pool, the queue and the memos; a field seeded with them says so', async (t) => {
   const s = working(9, '/work/marks');
   const { app } = await tower(t, [s]);

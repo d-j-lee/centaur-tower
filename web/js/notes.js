@@ -914,6 +914,16 @@ const sessionName = (s) => nameText(s) || s.id.slice(0, 8);
 /** A sentence of the interface with a session's name in it, the name drawn with its marks (`{who}` in the template). */
 const naming = (key, who) => t(key).split('{who}').flatMap((piece, i) => (i ? [html`<span translate=${false}>${marked(who)}</span>`, piece] : [piece]));
 
+// The pool's board on screen, to be drawn again when something of it in the drafts changes: there is one at a time, and it
+// may not be the one a save was sent from (the human looked at a session meanwhile).
+let drawPool = null;
+/** Keeps something the human has on the pool's board among the drafts (nothing: it goes); `next` may be made from what is kept. */
+function keepPool(key, next) {
+  const value = typeof next === 'function' ? next(drafts.get(key) ?? null) : next;
+  if (value) drafts.set(key, value); else drafts.delete(key);
+  drawPool?.();
+}
+
 /**
  * The prompt pool on the briefing: drafts for any session. A draft is added (a snippet stays in the pool when used),
  * changed, deleted, and given to a session at the delivery time chosen — never sent by itself.
@@ -921,8 +931,17 @@ const naming = (key, who) => t(key).split('{who}').flatMap((piece, i) => (i ? [h
  */
 export function PoolBoard({ sessions, offline, news = 0 }) {
   const [items, setItems] = useState(null);
-  const [text, setText] = useState('');
-  const [snippet, setSnippet] = useState(false);
+  // What the human is writing is kept while the briefing is away, and read as the board is drawn (keepPool).
+  const [, redraw] = useState(0);
+  useLayoutEffect(() => {
+    const draw = () => redraw((n) => n + 1);
+    drawPool = draw;
+    return () => { if (drawPool === draw) drawPool = null; };
+  }, []);
+  const text = drafts.get('pool.text') ?? '';
+  const setText = (next) => keepPool('pool.text', next);
+  const snippet = drafts.get('pool.snippet') === true;
+  const setSnippet = (next) => keepPool('pool.snippet', next);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -930,10 +949,9 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const [when, setWhen] = useState({});          // draft id → delivery time
   // The draft being edited: {id, text, rev: the revision the human started from, from: its words then, origin and snippet:
   // the draft's own, stale: a change made elsewhere refused the save, copied: its words were copied after it was gone}.
-  const [editing, setEditing] = useState(null);
+  const editing = drafts.get('pool.editing') ?? null;
+  const setEditing = (next) => keepPool('pool.editing', next);
   const startEdit = (p) => setEditing({ id: p.id, text: p.text, rev: p.rev, from: p.text, origin: p.origin, snippet: p.snippet === true });
-  const typed = useRef('');
-  typed.current = text;
   const load = () => api.pool().then((r) => setItems(poolOf(r)), (e) => { setItems((x) => x ?? []); setError(explain(e)); });
   useEffect(() => { if (!isSnapshot) load(); }, [news]);
   if (isSnapshot) return null;
@@ -942,7 +960,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
     try { await work(); if (said) setNote(said); return true; } catch (e) { setError(explain(e)); return false; } finally { setBusy(false); load(); }
   };
   // Typed on while it was being added: the new words stay in the field, and so does the snippet box.
-  const add = async () => { const sent = text; if (await run(() => api.poolAdd(sent, { snippet })) && typed.current === sent) { setText(''); setSnippet(false); } };
+  const add = async () => { const sent = text; if (await run(() => api.poolAdd(sent, { snippet })) && (drafts.get('pool.text') ?? '') === sent) { setText(''); setSnippet(false); } };
   // A draft being edited is not given to a session: the desk would send its stored words, not the ones in the field.
   const assign = (p) => {
     const sid = poolChoice(to[p.id], folders).session;
