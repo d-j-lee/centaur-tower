@@ -597,6 +597,13 @@ test('while hooks cannot find the tower every view says so under the header, and
   assert.match(away, /훅이 이 관제탑을 찾지 못합니다/);
   assert.doesNotMatch(away, /보는 사람이 없을 때 오는 승인 요청/);
   await page.keyboard.press('Escape');
+  // On a phone, with a reason that names a path of one long word.
+  const why = `tower.json: EISDIR: illegal operation on a directory, rename '/home/${'operator_of_the_tower_'.repeat(4)}/tower.json'`;
+  state = { writable: false, lastError: why, found: false, foundError: why };
+  await page.setViewportSize({ width: 360, height: 800 });
+  app.tower.broadcast('pilot', { ids: [] });       // the page reads the health again
+  await page.waitForFunction(() => document.querySelector('.banner.is-unfound').textContent.includes('EISDIR'));
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 0, 'no sideways scroll');
   state = { writable: true, lastError: null, found: true, foundError: null };
   app.tower.broadcast('pilot', { ids: [] });       // the page reads the health again
   await banner.waitFor({ state: 'detached' });
