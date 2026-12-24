@@ -621,8 +621,35 @@ const Gone = ({ kind, settled, headless = false, onDismiss, id }) => {
   return html`<div class="approval-gone" role="alert"><p>${t(goneHead(settled?.how), { s: settled?.waited ?? '' })}${more ? ` ${more}` : ''}</p><button class="btn is-small" onClick=${() => onDismiss(id)}>${t('act.close')}</button></div>`;
 };
 
-/** Whether a text is three lines or more, so that its box is never drawn lower than three (.approval-ask in styles.css). */
-const threeLines = (text) => text.split('\n', 3).length === 3;
+/** How many of its lines a command's or a plan's box keeps in view, however little height the window leaves its card. */
+const LINES_SEEN = 3;
+/**
+ * What a card asks, above its buttons. The band's first card holds it to the height the band has over them
+ * (.approval-ask in styles.css), and its boxes give the height up: the command or the plan down to three of the lines it
+ * is drawn in, or to all it has. Where that is not enough — a low window, a reason of many lines — this part is as tall as
+ * that takes, and the buttons are reached by scrolling the band past it: no button is on screen while a line above it is
+ * hidden and nothing says so. Looked at after every drawing, before it is painted (the band draws its cards again when
+ * the window or a card changes size), from what does not depend on what was set the last time.
+ */
+function AskPart({ children }) {
+  const part = useRef(null);
+  useLayoutEffect(() => {
+    const el = part.current;
+    const px = (box, what) => parseFloat(getComputedStyle(box)[what]) || 0;
+    const height = (box) => box.getBoundingClientRect().height;
+    const text = el.querySelector(':scope > :is(.cmd, .plan)');
+    if (text) {
+      const words = document.createRange();
+      words.selectNodeContents(text);
+      const lines = Math.max(1, Math.round(height(words) / (1.5 * px(text, 'fontSize'))));
+      text.style.minHeight = `calc(${1.5 * Math.min(lines, LINES_SEEN)}em + 14px)`;
+    }
+    const all = el.lastElementChild.getBoundingClientRect().bottom - el.getBoundingClientRect().top + el.scrollTop + px(el, 'paddingBottom');
+    const least = [...el.children].reduce((sum, box) => sum - (px(box, 'minHeight') ? height(box) - px(box, 'minHeight') : 0), all);
+    el.style.minHeight = least > parseFloat(getComputedStyle(el).maxHeight) ? `${least}px` : '';
+  });
+  return html`<div class="approval-ask" ref=${part}>${children}</div>`;
+}
 
 /**
  * A box of a card that may hold more than it shows, and whether it does: looked at after every drawing, for its height is
@@ -739,7 +766,7 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
   // The row's line and the card's part above the buttons are two things, each with its key: without one Preact makes the
   // one of the other, and throws on a card with no reason (its paragraph falls on the row's). The buttons' row is kept.
   return html`<div class="sheet approval st-needs_you" data-approval=${a.id} data-kind="gate" ref=${card}>
-    <div class=${cx('approval-ask', threeLines(command) && 'is-lines')} key="ask">
+    <${AskPart} key="ask">
     <${CardHead} title=${t('approval.h')} a=${a} session=${session} kind="gate" headless=${session?.headless === true} clock=${!waited} />
     ${builtIn ? html`<p class="approval-why">${builtIn}</p>` : a.why && html`<p class="approval-why" translate=${false}>${a.why}</p>`}
     <p class="approval-meta">${meta}</p>
@@ -750,7 +777,7 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
     </div>
     <pre class="cmd" ref=${box} tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${shownCommand}${!complete && command.length < (a.length ?? 0) ? '…' : ''}</pre>
     ${waiting && html`<p>${waiting}</p>`}
-    </div>
+    </${AskPart}>
     ${controls}
     ${!settled && !isSnapshot && html`${offline && html`<p class="form-error">${t('offline.held')}</p>`}
       ${error && html`<p class="form-error" role="alert">${error}</p>`}
@@ -811,7 +838,7 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
           onClick=${() => send('handback', !!whole || got?.failed === 'error', whole ? length : Math.min(head.length, length))}>${t(back.label)}</button>
       </div>`;
   return html`<div class="sheet approval is-question st-needs_you" data-approval=${a.id} data-kind="question" ref=${card}>
-    <div class="approval-ask">
+    <${AskPart}>
     <${CardHead} title=${t('ans.q.h')} a=${a} session=${session} kind="question" headless=${headless} />
     <p class="approval-meta">${metaOf(a, whole, now, { tool: false })}</p>
     <div class="approval-label approval-labelline">
@@ -835,7 +862,7 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
       </fieldset>`;
     })}</div>` : html`<p class="ans-preview" translate=${false}>${marked(head)}${head.length < length ? '…' : ''}</p>`}
     ${!whole && !gone && html`<${Waiting} got=${got} kind="question" back=${back.label} />`}
-    </div>
+    </${AskPart}>
     ${controls}
     ${!settled && !isSnapshot && html`<${CardNotes} offline=${offline} error=${error} says=${[queued && t(queued.key, { n: queued.n }), t(questionDoes(headless)), !headless && t('ans.held')]} />`}
   </div>`;
@@ -875,7 +902,7 @@ function PlanCard({ a, session, now, offline, settled, onDecide, onSettled, onDi
   const field = !isSnapshot && (!settled || note) && html`<textarea class="ans-note" maxlength=${PLAN_NOTE_MAX} placeholder=${t('ans.plan.notePh')} aria-label=${t('ans.plan.notePh')}
     readOnly=${!!settled} value=${note} onInput=${(e) => setNote(e.target.value)}></textarea>`;
   return html`<div class="sheet approval is-plan st-needs_you" data-approval=${a.id} data-kind="plan" ref=${card}>
-    <div class=${cx('approval-ask', threeLines(text) && 'is-lines')}>
+    <${AskPart}>
     <${CardHead} title=${t('ans.plan.h')} a=${a} session=${session} kind="plan" headless=${headless} />
     <p class="approval-meta">${metaOf(a, whole, now, { tool: false })}${file ? html` · ${t('ans.plan.file')} <span class="mono" translate=${false}>${legible(file)}</span>` : ''}</p>
     <div class="approval-label approval-labelline">
@@ -884,7 +911,7 @@ function PlanCard({ a, session, now, offline, settled, onDecide, onSettled, onDi
     </div>
     <pre class="plan" ref=${box} tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${marked(text)}${!whole && text.length < length ? '…' : ''}</pre>
     ${!whole && !gone && html`<${Waiting} got=${got} kind="plan" back=${back.label} />`}
-    </div>
+    </${AskPart}>
     ${controls}
     ${field}
     ${!settled && !isSnapshot && html`<${CardNotes} offline=${offline} error=${error} says=${[t('ans.plan.does'), whole && mode, !headless && t('ans.plan.held')]} />`}
@@ -924,7 +951,7 @@ function PermissionCard({ a, session, now, offline, settled, onDecide, onSettled
       </div>`;
   const stop = !isSnapshot && (!settled || interrupt) && html`<label class="ans-interrupt"><input type="checkbox" checked=${interrupt} disabled=${busy || !!settled} onChange=${(e) => setInterrupt(e.target.checked)} /> ${t('ans.perm.interrupt')}</label>`;
   return html`<div class="sheet approval is-permission st-needs_you" data-approval=${a.id} data-kind="permission" ref=${card}>
-    <div class=${cx('approval-ask', threeLines(text) && 'is-lines')}>
+    <${AskPart}>
     <${CardHead} title=${t('ans.perm.h')} a=${a} session=${session} kind="permission" headless=${headless} />
     <p class="approval-meta">${metaOf(a, whole, now)}</p>
     ${again && html`<p class="approval-why ans-again">${t('ans.perm.again')}</p>`}
@@ -934,7 +961,7 @@ function PermissionCard({ a, session, now, offline, settled, onDecide, onSettled
     </div>
     <pre class="cmd" ref=${box} tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${legible(text)}${!whole && text.length < length ? '…' : ''}</pre>
     ${!whole && !gone && html`<${Waiting} got=${got} kind="permission" back=${back.label} />`}
-    </div>
+    </${AskPart}>
     ${goneLine}
     ${controls}
     ${stop}
