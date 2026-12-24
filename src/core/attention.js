@@ -12,16 +12,22 @@ const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 /** When a rate-limit stop lifts: the status's word for it, else the session's last stop (the field contract's `until`, `rateLimit`). */
 const rateLimitEnd = (status, s) => (finite(status.until) ? status.until : finite(s.rateLimit?.resetsAt) ? s.rateLimit.resetsAt : null);
 
+/**
+ * How many calls failed in a row at the end of this turn, and the last of them. One that did not run (`denied`: the human,
+ * a rule or a hook refused it, or Claude Code sent it back) is no failure and no success: it neither counts nor ends the count.
+ */
 function trailingErrors(s) {
   let n = 0;
+  let latest = null;
   for (let i = s.events.length - 1; i >= 0; i -= 1) {
     const ev = s.events[i];
     if (ev.k === 'P' || ev.k === 'W') break;                // a new turn — prompted or woken — starts the count again
-    if (ev.k !== 'U' || !ev.done) continue;
+    if (ev.k !== 'U' || !ev.done || ev.denied) continue;
     if (!ev.err) break;
     n += 1;
+    latest ??= ev;
   }
-  return n;
+  return { n, latest };
 }
 
 /**
@@ -59,7 +65,7 @@ export function attentionFor(given, status, ctx = {}) {
   }
   if (live) {
     const failures = trailingErrors(s);
-    if (failures >= LOOP_LENGTH) add('error_loop', 2, { n: failures, text: [...s.events].reverse().find((e) => e.k === 'U' && e.err)?.label ?? '' });
+    if (failures.n >= LOOP_LENGTH) add('error_loop', 2, { n: failures.n, text: failures.latest.label ?? '' });
     const c = contextInfo(s, ctx.context);
     const level = contextLevel(c.pct);
     if (level) add('context_high', level, { n: c.pct });

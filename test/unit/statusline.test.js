@@ -414,7 +414,7 @@ test('Claude Code\'s percentage gives the context warning its level by the atten
   const loop = homeWith([entry({ signal: { code: 'error_loop', level: 2, n: 3 }, evidence: 'na' })]);
   for (const [pct, style] of [[85, 'bold'], [95, 'red']]) {
     const got = pieces(loop, pct);
-    assert.deepEqual([got.some((p) => Array.isArray(p) && p[1] === '같은 실패 3회'), context(loop, pct)], [true, [[style, `컨텍스트 ${pct}%`]]], `${pct} % beside a failure loop`);
+    assert.deepEqual([got.some((p) => Array.isArray(p) && p[1] === '잇달아 실패 3회'), context(loop, pct)], [true, [[style, `컨텍스트 ${pct}%`]]], `${pct} % beside a failure loop`);
   }
   const asked = homeWith([entry({ ...waiting, signal: null, evidence: 'na' })]);
   assert.deepEqual(context(asked, 95), [['red', '컨텍스트 95%']], 'beside a waiting approval');

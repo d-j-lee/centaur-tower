@@ -111,7 +111,7 @@ export const FIXTURES = [
   // A workflow run still going, with one subagent of its own still writing: one subagent and one job, never two subagents.
   { name: 'workflow', make: (s, now) => s.prompt('감사 돌려').workflow({ name: 'audit', agents: [{ label: 'find:core', phase: 'Find', build: (a) => a.tool('Grep', { pattern: 'x' }, { text: 'y' }), done: false }] })
     .say('기다립니다.').endAt(now - 3000).live('busy', alive(now, { startedAt: now - 20 * MIN })) },
-  // The same failure three times running at 93 % of an exact window: the loop is the signal, with its count, and the
+  // Three failures in a row at 93 % of an exact window: the loop is the signal, with its count, and the
   // context figure stands beside it in its level's colour.
   { name: 'loop-context', context: 186_000, intake: { window: 200_000, usedPct: 93 }, make: (s, now) => { s.prompt('CI 고쳐'); for (let i = 0; i < 3; i += 1) s.tool('Bash', { command: 'npm run lint' }, { error: 'Exit code 1' }); return s.say('다시 봅니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now)); } },
   // High context, the window reported exactly by Claude Code's status line, its percentage agreeing with the transcript.
@@ -148,7 +148,7 @@ export const FIXTURES = [
   // The session's own words full of labels in both languages — its request, its narration, the file it reads, the
   // question it asks: they are what it said, not a surface saying a fact (factsOf masks them out of a line).
   { name: 'words', make: (s, now) => s.prompt(`검증됨인지 봐, 작업 2 · ${LABEL_WORDS.request}`).say(`에이전트 3개가 작업 중이라 실패 중 · ${LABEL_WORDS.narration}`)
-    .pending('Read', { file_path: `${s.cwd}/같은 실패 4회 Same failure ×4.md` }).live('busy', alive(now)) },
+    .pending('Read', { file_path: `${s.cwd}/잇달아 실패 4회 4 failures in a row.md` }).live('busy', alive(now)) },
   { name: 'words-asked', make: (s, now) => s.prompt('봐줘').pending('AskUserQuestion', { questions: [{ question: `실패 중인 검사를 고칠까요? 에이전트 3 · 작업 2 · ${LABEL_WORDS.narration}` }] }).live('waiting', alive(now, { waitingFor: 'question' })) },
   // Left to work on after the human's last prompt (the facts beside the state, BESIDE): a file changed and a check that
   // came to pass, a push and a pull request, turns that woke on their own (a task's notice, another session's message, a

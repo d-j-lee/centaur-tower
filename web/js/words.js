@@ -152,7 +152,7 @@ export function toldSignal({ state, reason, until, auto, signal } = {}) {
 }
 
 /**
- * A signal's name with what it carries, as every surface names it (a line, a strip, the briefing): its count ("같은 실패
+ * A signal's name with what it carries, as every surface names it (a line, a strip, the briefing): its count ("잇달아 실패
  * 3회"); for a stop by a usage limit, the time it lifts when that is known ("사용 한도로 멈춤 · 14:20에 풀림"), placed by
  * `now` (clockAt) — and where Claude Code continues by itself then (`auto`, D87), that it does, an estimate: not for a
  * limit more than a day away, which its documents say it does not wait for (as web/js/delivery.js says the same session).
@@ -171,7 +171,7 @@ export function signalWords(sig, now) {
 }
 
 /**
- * "같은 실패 3회", "질문": a signal's name (signalWords). `level` picks the colour: 3 blocked on the human … 0 for
+ * "잇달아 실패 3회", "질문": a signal's name (signalWords). `level` picks the colour: 3 blocked on the human … 0 for
  * information. `until` and `now`: when a stop by a usage limit lifts, and the time to place it by; `auto`: Claude Code
  * continues by itself then.
  */
@@ -181,7 +181,7 @@ export function signalLabel(code, n, level, { until = null, now, auto = false } 
 }
 
 /**
- * The told signal's name, or '' when its words count something (같은 실패 {n}회) and the count is not known: a line says
+ * The told signal's name, or '' when its words count something (잇달아 실패 {n}회) and the count is not known: a line says
  * the signal with its number or not at all. The context signal's number is the context in use; a stop by a usage limit
  * says when it lifts, placed by `now`.
  */

@@ -295,7 +295,7 @@ test('the live view counts what the row counts: subagents running and failed, jo
   assert.deepEqual([workflow.row.agents.running, workflow.row.jobs.running], [1, 1], 'one subagent and one job, as glance counts them');
   setLang('ko');
   for (const surface of ['liveLine', 'watch', 'cockpit', 'glance']) assert.match(workflow.lines[surface], /에이전트 1 · 작업 1/, surface);
-  // The same failure three times at 93 %: every live line tells the loop with its count, and the figure beside it in its
+  // Three failures in a row at 93 %: every live line tells the loop with its count, and the figure beside it in its
   // level's colour (not the dim figure that stood alone when the count was not carried).
   const loop = await surfacesOf(FIXTURES.find((f) => f.name === 'loop-context'), { now: NOW, lang: 'ko' });
   setLang('ko');

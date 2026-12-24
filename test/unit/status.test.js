@@ -591,10 +591,22 @@ test('the attention signals read a turn only the Interrupt report says was cut a
   assert.ok(!(held[0].text ?? '').includes('A or B?'), `the cut question is not what it asks: ${JSON.stringify(held[0])}`);
 });
 
-test('attention: calls denied in a row are the loop they were: only the error counts leave them out', () => {
-  const f = fake().prompt('go');
-  for (let i = 0; i < 3; i += 1) f.tool('Bash', { command: 'git push' }, { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' });
-  const s = load(f.pending('Bash', { command: 'npm test' }));
-  const ctx = { now: at(s, 10_000) };
-  assert.deepEqual([attentionFor(s, inferStatus(s, ctx), ctx).find((x) => x.code === 'error_loop')?.n, s.counts.toolErrors], [3, 0]);
+test('attention: a call that did not run is no failure: it neither counts in a row of them nor ends it, and is not what the loop names', () => {
+  const refuse = (f, command = 'git push') => f.tool('Bash', { command }, { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' });
+  const fail = (f) => f.tool('Bash', { command: 'npm test' }, { error: 'Exit code 1' });
+  const loop = (f) => {
+    const s = load(f.pending('Read', { file_path: 'a.js' }));
+    const ctx = { now: at(s, 10_000) };
+    const signal = attentionFor(s, inferStatus(s, ctx), ctx).find((x) => x.code === 'error_loop');
+    return signal && [signal.n, signal.text];
+  };
+  assert.equal(loop(refuse(refuse(refuse(fake().prompt('go'))))), undefined, 'three refusals: nothing failed');
+  assert.equal(loop(refuse(refuse(fail(fail(fake().prompt('go')))))), undefined, 'two failures and two refusals are two failures');
+  assert.deepEqual(loop(refuse(fail(refuse(fail(fail(fake().prompt('go'))))))), [3, 'npm test'], 'three failures with refusals among and after them');
+  // One a rule or a hook refused, and one Claude Code sent back unrun, did not run either.
+  const unrun = fail(fail(fake().prompt('go')))
+    .tool('Bash', { command: 'git push' }, { error: 'PreToolUse:Bash hook error: no' })
+    .tool('Bash', { command: 'sleep 45' }, { error: '<tool_use_error>Blocked: sleep 45 followed by: npm test.</tool_use_error>' });
+  assert.equal(loop(unrun), undefined);
+  assert.deepEqual(loop(fail(unrun)) ?? null, [3, 'npm test']);
 });
