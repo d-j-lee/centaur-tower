@@ -421,13 +421,15 @@ export class State {
     return t && now - t.heartbeatAt < HEARTBEAT_STALE_MS ? t : null;
   }
   /**
-   * The tower's record when a tower is there, else null: its heartbeat is less than HEARTBEAT_STALE_MS old. A heartbeat
-   * ahead of `now` (the PC's clock went back) would not go stale until the clock is past it again, so it counts only
-   * while the process it names runs. One that is not ahead is read by its age alone.
+   * The tower's record when a tower is there, else null: its heartbeat is less than HEARTBEAT_STALE_MS old. One ahead of
+   * `now` by that much or more (the PC's clock went back) would not go stale for as long as it is ahead, so it counts only
+   * while the process it names runs. One ahead by less is read by its age alone, as one behind is: a hook that cannot see
+   * that process (another pid namespace on the same state folder) would take a running tower for none. So a tower that died
+   * with its heartbeat ahead by almost 20 s is read as on for up to 40 s, and a hook then asks rather than keeps silent.
    */
   towerAlive(now = this.clock()) {
     const t = this.towerRecord(now);
-    return t && t.heartbeatAt > now && !pidRuns(t.pid) ? null : t;
+    return t && t.heartbeatAt - now >= HEARTBEAT_STALE_MS && !pidRuns(t.pid) ? null : t;
   }
 
   // ── hook telemetry (append-only) ──────────────────────────────────────────────────────────────

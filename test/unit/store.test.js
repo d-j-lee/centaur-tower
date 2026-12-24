@@ -128,7 +128,7 @@ test('state: the tower heartbeat goes stale', () => {
   assert.equal(st.towerAlive(1_060_000), null);
 });
 
-test('state: a heartbeat ahead of the clock is a tower only while its process runs; one that is not ahead is read by its age alone', () => {
+test('state: a heartbeat 20 s or more ahead of the clock is a tower only while its process runs; one behind, or ahead by less, is read by its age alone', () => {
   const st = new State(tmpDir());
   const at = 1_000_000;
   st.writeTower({ pid: process.pid, port: 7373 }, at);
@@ -136,9 +136,11 @@ test('state: a heartbeat ahead of the clock is a tower only while its process ru
   assert.equal(st.towerAlive(at - 3_600_000)?.port, 7373, 'however far');
   for (const pid of [2 ** 22 + 12345, undefined, null, 0, -1, '1', 1.5]) {
     st.writeTower({ pid, port: 7373 }, at);
-    assert.equal(st.towerAlive(at - 1), null, `pid ${String(pid)}`);
-    assert.equal(st.towerAlive(at)?.port, 7373, `pid ${String(pid)}, a heartbeat that is not ahead`);
-    assert.equal(st.towerAlive(at + 19_999)?.port, 7373, `pid ${String(pid)}, a heartbeat that is not ahead`);
+    for (const ahead of [20_000, 3_600_000]) assert.equal(st.towerAlive(at - ahead), null, `pid ${String(pid)}, ${ahead} ms ahead`);
+    for (const ahead of [19_999, 1, 0, -19_999]) assert.equal(st.towerAlive(at - ahead)?.port, 7373, `pid ${String(pid)}, ${ahead} ms ahead`);
+    assert.equal(st.towerAlive(at + 20_000), null, `pid ${String(pid)}, stale`);
+    // By its heartbeat alone, as the hooks of 0.6.0 and older read it: ahead by whatever it is, no process looked at.
+    assert.deepEqual([st.towerRecord(at - 3_600_000)?.port, st.towerRecord(at + 19_999)?.port, st.towerRecord(at + 20_000)], [7373, 7373, null], `pid ${String(pid)}, the record alone`);
   }
 });
 

@@ -87,7 +87,7 @@ test('a request that names no usable wait is held for the default gate wait, at 
   }
 });
 
-test('a heartbeat ahead of this PC\'s clock: while the tower\'s process runs a gated call still asks; once it is gone the gate says nothing, as with no tower, and nothing is sent to the port it had', async (t) => {
+test('a heartbeat far ahead of this PC\'s clock: while the tower\'s process runs a gated call still asks; once it is gone the gate says nothing, as with no tower, and nothing is sent to the port it had; one a little ahead is read by its age alone', async (t) => {
   const { state, bodies } = await filed(t);
   const { port } = state.towerAlive();
   const ahead = Date.now() + 3_600_000;
@@ -95,7 +95,13 @@ test('a heartbeat ahead of this PC\'s clock: while the tower\'s process runs a g
   state.writeTower({ pid: process.pid, port }, ahead);
   assert.equal((await call()).hookSpecificOutput.permissionDecision, 'ask');
   assert.equal(bodies.length, 1);
-  state.writeTower({ pid: 2 ** 22 + 12345, port }, ahead);
+  const gone = { pid: 2 ** 22 + 12345, port };
+  state.writeTower(gone, ahead);
   assert.equal(await call(), null);
   assert.equal(bodies.length, 1);
+  // Ahead by less than the 20 s a heartbeat goes stale in: the process is not looked at, since a hook that cannot see it
+  // (another pid namespace on the same state folder) would take a running tower for none.
+  state.writeTower(gone, Date.now() + 10_000);
+  assert.equal((await call()).hookSpecificOutput.permissionDecision, 'ask');
+  assert.equal(bodies.length, 2);
 });
