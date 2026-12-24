@@ -1,11 +1,12 @@
 // The project's own rules (CLAUDE.md) that a reader of the code alone can hold it to, for scripts/check.js:
 //   rule 1: no runtime dependency in package.json, and every module that bin, src and web/js load is one of Node's (`node:`)
 //           or a relative path;
-//   rule 3: src/core loads no module of Node's, reads no clock, sets no timer and touches no process;
+//   rule 3: src/core loads nothing but itself, reads no clock, sets no timer, asks no network and touches no process;
 //   rule 8: web/js puts no text in as HTML.
 // Comments and strings do not count (string-use.js jsPieces), but two strings of the page are code: the markup of an html``
 // template, and a string that is one of the forbidden names as a whole (`el['innerHTML']`).
-// Not seen: a name taken apart (`const { now } = Date`, `const { env } = process`) or built at run time.
+// Not seen: a name taken apart (`const { now } = Date`, `const { env } = process`), asked for by a key (`Date['now']`) or
+// built at run time.
 import fs from 'node:fs';
 import path from 'node:path';
 import { readModule } from './hook-closure.js';
@@ -18,6 +19,7 @@ export const BY_DESIGN = [
   ['src/server/http.js', 'import(…)', 'loadRoutes: the route modules of src/server/routes, by their file names'],
   ['src/cli/tower.js', 'import(…)', 'glanceFaces: the character kit of the page\'s own folder (web/cast)'],
   ['src/cli/doctor.js', 'import(…)', 'hookModulesCheck: the hooks\' modules of the installed plugin copy, by their paths'],
+  ['src/core/digest.js', "import '../../web/js/strings/assist.js'", 'the names of the kinds of answer, which the digest\'s title and the screen say the same: two tables of words'],
   ['src/core/outcome.js', 'process', 'a parameter of that name: what is known of the session\'s process, given by the caller'],
 ];
 
@@ -25,8 +27,10 @@ export const BY_DESIGN = [
 const global = (rest) => new RegExp(String.raw`(?<![\w$])(?<!(?<!\.\.)\.)(?:globalThis\s*\.\s*)?${rest}`, 'g');
 const CORE = [
   ['Date.now', global(String.raw`Date\s*\.\s*now\b`)],
+  ['performance.now', global(String.raw`performance\s*\.\s*now\b`)],
   ['new Date()', global(String.raw`(?:Date\s*\(\s*\)|new\s+Date\b(?!\s*[(.[\w$]))`)],
   ...['setTimeout', 'setInterval', 'setImmediate'].map((name) => [name, global(String.raw`${name}\b`)]),
+  ['fetch', global(String.raw`fetch\s*\(`)],
   ['process', global(String.raw`process\s*(?:\?\.|\.|\[)`)],
 ];
 const AS_HTML = ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'dangerouslySetInnerHTML'];
@@ -44,7 +48,7 @@ function breaksOf(file, src) {
   for (const { at, spec } of loads) {
     if (spec === null) out.push({ at, what: 'import(…)', why: NO_PACKAGE });
     else if (!/^(?:node:|\.{1,2}\/)/.test(spec)) out.push({ at, what: `import '${spec}'`, why: NO_PACKAGE });
-    else if (core && spec.startsWith('node:')) out.push({ at, what: `import '${spec}'`, why: PURE_CORE });
+    else if (core && (spec.startsWith('node:') || !path.posix.join(path.posix.dirname(file), spec).startsWith('src/core/'))) out.push({ at, what: `import '${spec}'`, why: PURE_CORE });
   }
   if (core) for (const [what, re] of CORE) for (const m of code.matchAll(re)) out.push({ at: m.index, what, why: PURE_CORE });
   if (file.startsWith('web/js/')) {

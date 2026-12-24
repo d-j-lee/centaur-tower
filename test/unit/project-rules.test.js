@@ -44,18 +44,22 @@ test('rule 1: a runtime dependency, and an import that is neither node: nor rela
   assert.deepEqual(breaksIn(loader, [['src/server/http.js', 'import(…)', 'its routes']]), { breaks: [], idle: [] });
 });
 
-test('rule 3: src/core loads no module of Node\'s, reads no clock, sets no timer, and touches no process', () => {
+test('rule 3: src/core loads no module of Node\'s and none outside src/core, reads no clock, sets no timer, asks no network, and touches no process', () => {
   for (const [code, what] of [
     ["import fs from 'node:fs';", "import 'node:fs'"],
     ["export const hash = () => import('node:crypto');", "import 'node:crypto'"],
+    ["import { State } from '../../store/state.js';", "import '../../store/state.js'"],
+    ["export { handleHook } from '../../../src/hooks/hook.js';", "import '../../../src/hooks/hook.js'"],
     ['export const ageOf = (ts) => Date.now() - ts;', 'Date.now'],
     ['export const ageOf = (ts, now = Date.now) => now() - ts;', 'Date.now'],
+    ['export const took = (from) => performance.now() - from;', 'performance.now'],
     ['export const today = () => new Date();', 'new Date()'],
     ['export const today = () => new Date;', 'new Date()'],
     ['export const today = () => Date();', 'new Date()'],
     ['export const soon = (fn) => setTimeout(fn, 10);', 'setTimeout'],
     ['export const often = (fn) => globalThis.setInterval(fn, 10);', 'setInterval'],
     ['export const next = setImmediate;', 'setImmediate'],
+    ['export const ask = (url) => fetch(url);', 'fetch'],
     ["export const win = process.platform === 'win32';", 'process'],
     ["export const home = process?.env['HOME'];", 'process'],
   ]) {
@@ -68,7 +72,9 @@ test('rule 3: src/core loads no module of Node\'s, reads no clock, sets no timer
     '// Date.now() and new Date() belong to the caller, as process.platform does; import "node:fs" too',
     'export const day = (ts) => new Date(ts).toISOString();',
     "export const said = 'the hook calls setTimeout() and process.exit()';",
-    'export const pid = (row) => row.process.pid + row.Date.now();',
+    'export const pid = (row) => row.process.pid + row.Date.now() + row.fetch(row.performance);',
+    "import { sha256 } from './redact.js';",
+    "import { standing } from './pilot/status.js';",
     'export const re = /process\\.env|Date\\.now\\(\\)/;',
     '',
   ].join('\n') }).breaks, []);
