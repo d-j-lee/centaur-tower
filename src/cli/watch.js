@@ -23,15 +23,15 @@ import { newMemory, observe, liveOf, liveCountsKey } from '../core/feed.js';
 import { isWithin } from '../core/text.js';
 import { writeDemo, startPulse } from '../demo/scenarios.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
-import { liveLine, stateLabel, sinceWords, dur, ago, signalWords, waitingWord, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../web/js/words.js';
+import { sinceWords, dur, ago, signalWords, waitingWord, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
 import { readGlance } from '../store/glance.js';
 import { glanceStopOf, glanceKind } from '../core/fleet.js';
 import { linesOf, viewOf, clockMovesAgents } from './lines.js';
 import { remember, KNOWN_MAX } from './cockpit/commands.js';
-import { fit, cells } from './term.js';
+import { fit, cells, whole } from './term.js';
 import { createScreen } from './tty/screen.js';
-import { waitingOf, besideContext } from './cockpit/footer.js';
+import { waitingOf, liveWords } from './cockpit/footer.js';
 import { projectsOf, projectsHolding, readingOf, megabytes } from './scope.js';
 import { autoContinueReader } from '../store/claudeSettings.js';
 
@@ -239,9 +239,12 @@ export async function runWatch(opts = {}) {
     if (!more) return null;
     return [...waiting.values()].sort((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity) || a.label.localeCompare(b.label));
   };
-  /** "⚑ 다른 세션 2개가 나를 기다림: refund-api 질문 9분 · release-cleanup 승인 대기 force-push 5분": cut from its end, never its ⚑. */
+  /**
+   * "⚑ 다른 세션 2개가 나를 기다림: refund-api 질문 9분 · release-cleanup 승인 대기 force-push 5분": cut from its end, never
+   * its ⚑, and never inside why one waits, which may be a guess ("응답 없음(추정)").
+   */
   const othersLine = (list) => [['bold yellow', `⚑ ${t('f.others', { n: list.length })}: `],
-    ...list.flatMap((x, i) => [...(i ? [['dim', ' · ']] : []), ['bold', x.label], ...(x.why ? [['yellow', ` ${x.why}`]] : []),
+    ...list.flatMap((x, i) => [...(i ? [['dim', ' · ']] : []), ['bold', x.label], ...(x.why ? [whole('yellow', ` ${x.why}`)] : []),
       ...(x.since !== null && x.since <= now() ? [['dim', ` ${ago(now() - x.since)}`]] : [])])];
 
   // A request the tower waits on (D30): only what the tower's glance says — the session, the rule or the kind of a request
@@ -335,8 +338,9 @@ export async function runWatch(opts = {}) {
       const width = Math.max(20, screen.size().cols - (live ? 1 : 0) - (tag ? cells(tag[0][1]) : 0));
       let hello = false;
       for (const beat of observe(f.mem, view, { depth, checks, extraRules })) {
-        // A session's first line says its state as one story tells it, and is followed by its facts (metaWords).
-        if (beat.kind === 'hello') { Object.assign(beat, { state: toldOf(id, f).live.state, meta: row.meta ?? null }); hello = true; }
+        // A session's first line says its state, and whether that is a guess, as one story tells it, and is followed by its
+        // facts (metaWords).
+        if (beat.kind === 'hello') { const told = toldOf(id, f); Object.assign(beat, { state: told.live.state, basis: told.basis, meta: row.meta ?? null }); hello = true; }
         if (bell && ((beat.kind === 'signal' && beat.needsYou) || ((beat.kind === 'end' || beat.kind === 'wake') && beat.yourTurn) || (beat.kind === 'approval' && beat.step === 'requested'))) rang = true;
         for (const pieces of linesOf(beat, { tag, width })) lines.push(say(pieces));
       }
@@ -375,11 +379,10 @@ export async function runWatch(opts = {}) {
     const m = waitingOf({ approvals, focus: id, live: f.live, fleet: { entries: [entry] } });
     return { live: m.live, basis: m.fleet.entries[0].basis };
   };
-  /** A followed session's live line, its state as stateLabel() words it: an inferred one says so. */
+  /** A followed session's live line, as the cockpit's row C draws it: with how far the next compaction is (D66). */
   const liveOfF = (id, f, at) => {
     const { live: told, basis } = toldOf(id, f);
-    // How far the next compaction is, beside the context's figure (compactionWords, D66), as the cockpit's row C says it.
-    return besideContext([...stateLabel(told.state, basis), ...liveLine(told, at).slice(1)], f.compaction ?? null);
+    return liveWords(told, basis, f.compaction ?? null, at);
   };
 
   const drawLive = () => {

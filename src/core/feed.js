@@ -663,7 +663,7 @@ export function observe(mem, view, { depth = 'phase', checks = 'proof', extraRul
     // A north star of no words ("?", "ok") says nothing about where the session is headed: it is not told.
     const north = typeof view.northStar === 'string' && letters(view.northStar) >= 4 ? view.northStar : null;
     beats.push({ kind: 'hello', sid, title: view.title ?? null, label: labelOf(view), project: view.project ?? null, branch: view.branch ?? null, northStar: north,
-      state: view.status.state, reason: view.status.reason, at: -Infinity });
+      state: view.status.state, basis: view.status.basis ?? null, reason: view.status.reason, at: -Infinity });
     catchUp(mem, view, beats);
     // What a later wake turn's evidence is compared with until an end line tells it: what the session had when first seen.
     mem.toldEvidence = evidenceKey(view);

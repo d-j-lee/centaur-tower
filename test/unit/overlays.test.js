@@ -332,6 +332,33 @@ test('jobs: a run agent\'s last tool by its name; every agent row says how its s
   } finally { setLang('ko'); }
 });
 
+test('jobs: at every width a status that is a guess is never left without the word that says so', async () => {
+  const d = jobsDetail();
+  d.agents = [d.agents[1]];
+  d.jobs.runs = [{ ...d.jobs.runs[2], label: '가실행' }, { ...d.jobs.runs[1], label: '나실행', basis: 'journal', phases: [{ title: '수정', agents: [agent('도는이', '수정', 'running')] }] }];
+  d.jobs.shells = [{ ...d.jobs.shells[0], cmd: 'npm run dev', desc: '서버', status: 'running', basis: 'inferred', exit: null, endTs: null }];
+  d.jobs.monitors = [{ ...d.jobs.monitors[0], desc: '로그', lastEvent: null }];
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      const w = await open('overlay.jobs', rig({ detail: d }));
+      for (const [label, status] of [['가실행', 'job.status.unknown'], ['나실행', 'job.status.running'], ['도는이', 'job.agent.running'], ['테스트 고치기', 'job.agent.running'], ['서버', 'job.status.running'], ['로그', 'job.status.running']]) {
+        // The first few letters of the status are enough to be read as it.
+        const says = t(status).slice(0, 2);
+        let whole = false;
+        for (let cols = 30; cols <= 140; cols += 1) {
+          const line = w.draw({ cols, rows: 60 }).find((x) => x.includes(label)) ?? '';
+          const said = line.slice(line.indexOf(label) + label.length).split(' · ').slice(1);
+          const at = said.findIndex((x) => x.startsWith(says));
+          whole ||= at >= 0;
+          assert.ok(at < 0 || said.slice(at).join(' · ').includes(t('wd.inferred')), `${lang} ${cols} ${label}: ${line}`);
+        }
+        assert.ok(whole, `${lang} ${label}: wide enough, the status is said`);
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
 test('jobs: a run or a shell whose status is unknown has no running clock, and a status the window does not know is unknown (C-L2)', async () => {
   const d = jobsDetail();
   const now = NOW;
@@ -628,6 +655,11 @@ test('flow: d says after a row\'s turn that it is inferred where it was matched 
     assert.match(said.find((r) => r.includes('rm -rf dist')), known);
     assert.match(said.find((r) => r.includes('git push origin')), /git push origin (?:long-branch-name\/)+[a-z-]*…?\s*$/, 'the command first, and what no longer fits after it is cut');
     fits(rows, 80, `turns 80 ${lang}`);
+    // At no width is the turn named without that it is inferred.
+    for (let cols = 20; cols <= 80; cols += 1) {
+      const line = plain(w.rows({ cols, rows: 40 })).find((r) => r.includes('npm publish')) ?? '';
+      assert.ok(!/ · T/.test(line) || line.includes(t('wd.inferred')), `${lang} ${cols}: ${line}`);
+    }
   }
   setLang('ko');
 });

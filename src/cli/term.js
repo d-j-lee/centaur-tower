@@ -332,6 +332,11 @@ export function aside(style, text, keep = '') {
   return piece;
 }
 /**
+ * A piece whole or not there: words that end in what they rest on ("작업 중 (추정)"), which cut before that would say a
+ * guess as a fact.
+ */
+export const whole = (style, text) => aside(style, text, text);
+/**
  * What a piece says where only `cutText` of it fits, "…" at its end: one made by aside() ends before the parenthesis, the
  * count or the words to keep that the cut fell in, any other as it is. For whoever cuts pieces: paint(), and the cockpit's clip().
  */

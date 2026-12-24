@@ -11,6 +11,7 @@
 // still moves comes first: running, then quiet, queued, failed, lost, stopped, done. Read-only: ↑ ↓ PgUp PgDn scroll.
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { dur, ago, hhmm, jobBasisWord, STATE_STYLE, STATE_GLYPH } from '../../../../web/js/words.js';
+import { whole } from '../../term.js';
 import { createList, loader, refusal } from './frame.js';
 
 const AGENT_ORDER = { running: 0, quiet: 1, queued: 2, unknown: 3, failed: 4, killed: 5, done: 6 };
@@ -44,6 +45,14 @@ const dim = (text) => (text ? [['dim', ` · ${text}`]] : []);
  * TaskStop and a subagent's end are all what the session's transcript says; a reading carries "(inferred)".
  */
 const basisWord = (basis) => jobBasisWord(basis);
+/**
+ * A status, what stands `between` it and its basis, then the basis. Where the basis says the status is a reading, the
+ * three are one piece, whole or not there: no narrow row says a guess without its mark.
+ */
+function stands(word, basis, between = '') {
+  const known = basisWord(basis);
+  return known.endsWith(t('wd.inferred')) ? [whole('', [word, between, known].filter(Boolean).map((x) => ` · ${x}`).join(''))] : [...dot(word), ...dim(between), ...dim(known)];
+}
 /** A run's agents stand on its record when it has one; otherwise they are a reading of its journal and transcripts. */
 const agentBasis = (run) => (run.basis === 'record' ? 'record' : 'inferred');
 /** A plain subagent: its end is in the session's transcript; running and quiet are read from its own moving. */
@@ -89,8 +98,8 @@ function runRows(r, now) {
   const rows = [];
   const phases = list(r.phases);
   const done = phases.filter((p) => list(p.agents).length > 0 && list(p.agents).every((a) => ENDED.has(a.state))).length;
-  rows.push({ pieces: [glyph(r.status), ['bold', String(r.label || r.runId || '')], ...dot(statusWord(r)),
-    ...dim(basisWord(r.basis)), ...dim(phases.length ? t('ov.jb.phases', { done, n: phases.length }) : ''), ...dim(timeOf(r.startTs, r.endTs, now, r.status))] });
+  rows.push({ pieces: [glyph(r.status), ['bold', String(r.label || r.runId || '')], ...stands(statusWord(r), r.basis),
+    ...dim(phases.length ? t('ov.jb.phases', { done, n: phases.length }) : ''), ...dim(timeOf(r.startTs, r.endTs, now, r.status))] });
   const totals = r.totals ?? {};
   rows.push({ pieces: [['dim', `    ${t('job.totals', { agents: totals.agents ?? 0, tokens: Number(totals.tokens ?? 0).toLocaleString('en-US'), tools: totals.tools ?? 0 })}`]] });
   if (whyOf(r)) rows.push({ pieces: [['yellow', `    ${whyOf(r)}`]] });
@@ -101,7 +110,7 @@ function runRows(r, now) {
     const ended = agents.filter((a) => ENDED.has(a.state)).length;
     rows.push({ pieces: [['bold', `    ${p.title ?? t('job.phase.none')}`], ['dim', ` · ${ended}/${agents.length}`]] });
     for (const a of agents) {
-      rows.push({ pieces: [['', '      '], glyph(a.state), ['', String(a.label || a.agentId || '')], ...dot(stateWord(a)), ...dim(basisWord(agentBasis(r))),
+      rows.push({ pieces: [['', '      '], glyph(a.state), ['', String(a.label || a.agentId || '')], ...stands(stateWord(a), agentBasis(r)),
         ...dim(a.tools ? t('ov.jb.tools', { n: a.tools }) : ''), ...dim(timeOf(a.startTs, a.endTs, now, a.state)),
         ...dim(typeof a.lastTool?.name === 'string' ? a.lastTool.name : ''), ...dim(firstLine(a.said ?? a.result))] });
     }
@@ -122,8 +131,8 @@ function bodyOf(d, now) {
   if (subs.length) {
     section(t('ov.jb.h.agents'), subs.length);
     for (const a of subs) {
-      rows.push({ pieces: [['', '  '], glyph(a.state), ['', `${a.type ?? 'agent'}: `], ['', String(a.description ?? '')], ...dot(stateWord(a)),
-        ...dim(basisWord(subBasis(a.state))), ...dim(a.tools ? t('ov.jb.tools', { n: a.tools }) : ''),
+      rows.push({ pieces: [['', '  '], glyph(a.state), ['', `${a.type ?? 'agent'}: `], ['', String(a.description ?? '')], ...stands(stateWord(a), subBasis(a.state)),
+        ...dim(a.tools ? t('ov.jb.tools', { n: a.tools }) : ''),
         ...dim(timeOf(a.startTs, a.endTs, now, a.state)), ...dim(firstLine(a.said))] });
     }
   }
@@ -131,7 +140,7 @@ function bodyOf(d, now) {
     section(t('job.kind.shell'), shells.length);
     for (const s of shells) {
       rows.push({ pieces: [['', '  '], glyph(s.status), ['', String(s.desc || s.cmd || '')], ['dim', s.desc && s.cmd ? ` · $ ${firstLine(s.cmd)}` : ''],
-        ...dot(statusWord(s)), ...dim(finite(s.exit) ? t('job.exit', { n: s.exit }) : ''), ...dim(basisWord(s.basis)),
+        ...stands(statusWord(s), s.basis, finite(s.exit) ? t('job.exit', { n: s.exit }) : ''),
         ...dim(s.status === 'stopped' && s.by ? t('job.stopped.by') : ''), ...dim(timeOf(s.startTs, s.endTs, now, s.status))] });
       if (whyOf(s)) rows.push({ pieces: [['yellow', `    ${whyOf(s)}`]] });
     }
@@ -139,8 +148,8 @@ function bodyOf(d, now) {
   if (monitors.length) {
     section(t('job.kind.monitor'), monitors.length);
     for (const m of monitors) {
-      rows.push({ pieces: [['', '  '], glyph(m.status), ['', String(m.desc ?? '')], ...dot(statusWord(m)),
-        ...dim(t('job.events', { n: m.events ?? 0 })), ...dim(basisWord(m.basis)), ...dim(finite(m.expiresAt) && m.status === 'running' ? t('job.expires', { t: hhmm(m.expiresAt) }) : '')] });
+      rows.push({ pieces: [['', '  '], glyph(m.status), ['', String(m.desc ?? '')], ...stands(statusWord(m), m.basis, t('job.events', { n: m.events ?? 0 })),
+        ...dim(finite(m.expiresAt) && m.status === 'running' ? t('job.expires', { t: hhmm(m.expiresAt) }) : '')] });
       if (m.lastEvent) rows.push({ pieces: [['dim', `    ${t('ov.jb.last', { text: firstLine(m.lastEvent) })}`], ['dim', finite(m.lastEventTs) ? ` · ${ago(Math.max(0, now - m.lastEventTs))}` : '']] });
       if (whyOf(m)) rows.push({ pieces: [['yellow', `    ${whyOf(m)}`]] });
     }

@@ -855,6 +855,54 @@ test('a start, a quiet, a wake and a wait the feed infers, at every width: the l
   } finally { setLang('ko'); }
 });
 
+test('a session\'s head says whether its state is a guess, and never says a guessed one without its grade at any width', () => {
+  const GRADE = { ko: '(추정)', en: '(inferred)' };
+  const v = view(fake().prompt('정산 스크립트 고쳐줘').say('수정합니다.'), { title: '정산 스크립트 고쳐줘' });
+  const head = (basis) => {
+    const [hello] = observe(newMemory(), { ...v, status: { ...v.status, state: 'working', basis } });
+    assert.deepEqual([hello.kind, hello.state, hello.basis], ['hello', 'working', basis]);
+    return linesOf(hello)[0];
+  };
+  try {
+    for (const [lang, state] of [['ko', '작업 중'], ['en', 'Working']]) {
+      setLang(lang);
+      const known = '━━ 정산 스크립트 고쳐줘  shop-api · main ·';
+      assert.equal(paint(head('observed')), `${known} ${state}`);
+      assert.equal(paint(head('inferred')), `${known} ${state} ${GRADE[lang]}`);
+      for (const steady of [false, true]) {
+        for (let cols = 1; cols <= 90; cols += 1) {
+          const line = paint(head('inferred'), { cols, steady });
+          assert.ok(line.includes(GRADE[lang]) || paint([known], { steady }).startsWith(line.replace(/…$/, '').trimEnd()), `${lang} ${cols} cells, steady ${steady}: ${line}`);
+        }
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
+test('the away recap at every width: each count is whole or not there, so a wake is never counted without its grade', () => {
+  const some = { waiting: 1, reports: 2, withdrawn: 1, delivered: 3, woken: 2 };
+  const every = { waiting: 1, reports: 12, withdrawn: 1, denied: 1, ended: 1, asks: 2, asksEnded: 1, gone: 1, passed: 1, agentsEnded: 14, agentsFailed: 1, delivered: 3, woken: 2, unconfirmed: 1, held: 1, health: 10 };
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      assert.match(t('ck.away.woken', { n: 2 }), /\((?:추정|inferred)\)$/);
+      for (const digest of [{ woken: 2 }, some, every]) {
+        const [, row] = awayRows(digest, 40 * 60_000);
+        for (const steady of [false, true]) {
+          const counts = Object.keys(every).filter((k) => digest[k]).map((k) => paint([t(`ck.away.${k}`, { n: digest[k] })], { steady }));
+          const whole = paint(row, { steady });
+          assert.equal(whole, `   ${counts.join(' · ')}`, lang);
+          for (let cols = 1; cols <= cells(whole); cols += 1) {
+            const line = paint(row, { cols, steady });
+            const said = line.replace(/…$/, '').split(' · ').map((x) => x.trim()).filter((x) => x && x !== '·');
+            assert.deepEqual(said, counts.slice(0, said.length), `${lang} ${cols} cells, steady ${steady}: ${line}`);
+          }
+        }
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
 test('an approval the gate stepped aside from (gate.whenUnwatched "pass") is told as not decided at the tower, never as handed to the terminal; ask\'s words stay', () => {
   const f = fake().prompt('배포해').say('배포합니다.');
   const mem = newMemory();

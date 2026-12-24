@@ -408,6 +408,9 @@ test('watch --once tells a session the tower holds an approval for as waiting on
     // Without the tower's glance the transcript alone says the session works.
     await once();
     assert.match(rows(text).at(-1), new RegExp(`^● ${working} `), text);
+    // …and that is a guess: the header says so, as the live line does.
+    const guess = t('wd.inferred');
+    assert.ok(rows(text)[0].endsWith(` · ${working} ${guess}`) && rows(text).at(-1).startsWith(`● ${working} ${guess}`), text);
     text = '';
     writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [{ id: f.id, label: 'shop', state: 'needs_you', approvals: [{ rule: 'force-push', since: at - 5000, deadline: at + 115_000 }] }] }, { now: at });
     await once();
@@ -478,6 +481,20 @@ test('the others line names each session that waits and why, the longest wait fi
     { id: 'ffffffff-0000-4000-8000-000000000001', label: 'mobile-app', state: 'needs_you', since: at - 30 * 60_000, signal: { code: 'permission', level: 3 } }] }, { now: at });
   const glanced = (await rowsOf('ko', { home })).filter((r) => r.startsWith('⚑ 다른'));
   assert.deepEqual(glanced, ['⚑ 다른 세션 3개가 나를 기다림: mobile-app 권한 요청 30분 · refund-api 질문 10분 · release-cleanup 계획 검토 9분'], glanced.join('\n'));
+  // A wait that is a guess: at no width is it named without the mark that says so.
+  writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [
+    { id: 'ffffffff-0000-4000-8000-000000000001', label: 'mobile-app', state: 'needs_you', since: at - 30 * 60_000, signal: { code: 'maybe_blocked', level: 3 } }] }, { now: at });
+  for (const lang of ['ko', 'en']) {
+    const why = (setLang(lang), t('sig.maybe_blocked'));
+    let whole = false;
+    for (let columns = 30; columns <= 90; columns += 1) {
+      const line = (await rowsOf(lang, { home, columns })).find((r) => r.startsWith('⚑'));
+      const said = line.split('mobile-app')[1] ?? '';
+      whole ||= said.includes(why);
+      assert.ok(said.includes(why) || /^…?$/.test(said.trim()), `${lang} ${columns}: ${line}`);
+    }
+    assert.ok(whole, `${lang}: wide enough, the wait is said`);
+  }
   setLang('ko');
 });
 

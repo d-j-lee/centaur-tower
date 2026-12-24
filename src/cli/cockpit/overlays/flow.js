@@ -9,7 +9,7 @@ import { stopWords } from '../../../../web/js/delivery.js';
 import { kindWord, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, onlyLaunched, ranAnyway, restsOnUnseen } from '../../../../web/js/ledger.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
 import { wrap } from '../../brief.js';
-import { aside } from '../../term.js';
+import { aside, whole } from '../../term.js';
 import { createList, loader, refusal, letter, fitRow } from './frame.js';
 
 /** A raw view reads at most this many records from where the turn starts. */
@@ -159,7 +159,9 @@ export function createFlow(ctx) {
       const followed = followedWords(x) !== '';
       // A reason with nothing before it brings its own dash.
       const beside = followed || !said ? '' : said.startsWith(' ') ? said : ` · ${said}`;
-      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''], ['dim', beside], ['dim', Number.isFinite(x.ref) ? ` · T${x.ref}${x.refBy ? ` ${t('wd.inferred')}` : ''}` : '']] });
+      // The turn with what says it is inferred, whole or not there on a narrow row.
+      const turn = whole('dim', Number.isFinite(x.ref) ? ` · T${x.ref}${x.refBy ? ` ${t('wd.inferred')}` : ''}` : '');
+      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''], ['dim', beside], turn] });
       if (!followed) continue;
       if (onlyLaunched(x)) launched = true;
       else if (x.kind === 'approval') came = true;

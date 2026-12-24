@@ -3,9 +3,9 @@
 // a time or a person's text is said comes from web/js/words.js, which every surface shares (D46). Every text from a
 // transcript is drawn by paint(), which marks its control characters; a person's text is one line (words.oneLine).
 import { t, tOr } from '../../web/js/i18n.js';
-import { STATE_STYLE, STATE_GLYPH, EVIDENCE_STYLE, clockAt, dur, hhmm, oneLine, signalLabel, signalWords, metaWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
+import { STATE_STYLE, STATE_GLYPH, EVIDENCE_STYLE, clockAt, dur, hhmm, oneLine, signalLabel, signalWords, metaWords, stateWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
-import { aside, cells, fit, safe } from './term.js';
+import { aside, cells, fit, safe, whole } from './term.js';
 
 const INDENT = '        ';
 /** The words of each point at which the hook puts a pinned north star into the session, named whole (no prefix built). */
@@ -289,12 +289,13 @@ const AWAY_STYLE = { waiting: STATE_STYLE.needs_you, reports: STATE_STYLE.your_t
 
 /**
  * The cockpit's recap when the human is back after `ms` away: a head row, then the counts of `digest` that are not 0
- * (each in its style, joined by dim dots), or a quiet row.
+ * (each in its style, joined by dim dots), or a quiet row. A narrow row leaves out a count whole: cut inside its words, a
+ * wake would be counted without its grade.
  * @param {Record<string, number>} digest awayDigest's counts @param {number} ms
  * @returns {Array<Array<[string, string]>>} rows of pieces
  */
 export function awayRows(digest, ms) {
-  const items = AWAY.filter((k) => digest[k] > 0).map((k) => [AWAY_STYLE[k] ?? '', t(`ck.away.${k}`, { n: digest[k] })]);
+  const items = AWAY.filter((k) => digest[k] > 0).map((k) => whole(AWAY_STYLE[k] ?? '', t(`ck.away.${k}`, { n: digest[k] })));
   const head = [['bold', t('ck.away', { t: dur(ms) })]];
   if (!items.length) return [head, [['dim', t('ck.away.quiet')]]];
   return [head, [['', '   '], ...items.flatMap((p, i) => (i ? [['dim', ' · '], p] : [p]))]];
@@ -339,7 +340,8 @@ function beatLines(beat, width = Infinity) {
       const where = [beat.project && !said.includes(`⑂${beat.project}`) ? beat.project : null,
         beat.branch && !said.includes(beat.branch) ? beat.branch : null].filter(Boolean).join(' · ');
       if (where) head.push(['dim', `  ${where}`]);
-      head.push(['dim', ' · '], [STATE_STYLE[beat.state] ?? '', tOr(`state.${beat.state}`, beat.state)]);
+      // The state is whole or not there: a guessed one says so, as the live line does, and no narrow row says it without that.
+      head.push(['dim', ' · '], whole(STATE_STYLE[beat.state] ?? '', stateWords(beat.state, beat.basis)));
       const lines = [head];
       // The north star is told when it is more than the label: a pin, or an intention restated since.
       const label = String(beat.label ?? beat.title ?? '').replace(/…$/, '');
