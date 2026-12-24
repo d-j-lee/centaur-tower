@@ -4,14 +4,19 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The merge queue runs CI as a pull request does, so a ruleset can require ci quality there too.
+  merge_group:
 
 permissions:
   contents: read
   pull-requests: write   # only to leave the failure report below on the pull request
 
+# A newer push to a pull request cancels its older run. Nothing else cancels a run: a run on main is the record that the
+# merged tree passed. A group per ref is not enough with cancelling off: a group holds one waiting run, and the next push
+# to main would replace it. So the group is the pull request's number, or else the run's own id (test/unit/ci.test.js).
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Windows runners only (D101): the deployment the tower is written for. CI does not run Linux.
 jobs:
@@ -547,3 +552,29 @@ jobs:
             printf '\n```\n'
           } > ci-comment.md
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ci-comment.md
+
+  # The one check a ruleset requires (D101), in place of six names that follow the matrices and the job names. It waits
+  # for every other job and passes only when each of them succeeded: failed, cancelled and skipped all fail it (no job
+  # here has an `if:`, so a skipped one was never run and proved nothing). always(), not !cancelled(): a job that needs a
+  # failed or cancelled job is otherwise skipped, and GitHub counts a skipped required check as passed. No checkout, no
+  # token, no report: the job that did not succeed posts its own. A Windows runner like every job here, though it only
+  # compares words (test/unit/ci.test.js).
+  quality:
+    name: ci quality
+    if: always()
+    needs: [check, render, e2e, install]
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: every other job succeeded
+        shell: bash
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        # The whole line, not word by word: an empty result would vanish in word splitting.
+        run: |
+          echo "results: $RESULTS"
+          all='^success( success)*$'
+          [[ "$RESULTS" =~ $all ]] && exit 0
+          echo "not every job succeeded: each job's own check says how it ended"
+          exit 1
