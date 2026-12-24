@@ -346,7 +346,7 @@ export async function runCockpit(opts = {}) {
   let presenceMinutes = state.config().console?.presenceMinutes ?? 2;
   let lastActivity = now();
   let lastPresence = -Infinity;
-  let countedAt = -Infinity;      // the last beat this port's tower answered: it counts this terminal as watching from then, for WATCHING_MS
+  let counted = null;             // the last beat answered, { port, at }: that port's tower counts this terminal as watching from then, for WATCHING_MS
   let lastHealth = -Infinity;
   const told = [];
   const knownApprovals = new Set();   // at most KNOWN_MAX each: a request adds one (I11)
@@ -456,7 +456,6 @@ export async function runCockpit(opts = {}) {
   /** The port's events: what changed, a new approval request, the act taken away (and why), the tower's alarms. */
   function wire(p) {
     for (const off of offs.splice(1)) off();
-    countedAt = -Infinity;
     offs.push(p.on('change', (ids) => { for (const id of ids ?? []) dirty.add(id); }));
     offs.push(p.on('approval', (a) => { if (a?.sessionId) dirty.add(String(a.sessionId)); if (tickMs > 0 && !stopped) refresh(); }));
     // A run of the assisting session started for a session this cockpit follows (by a window here, the page or another
@@ -712,12 +711,11 @@ export async function runCockpit(opts = {}) {
     const beaten = port;
     lastPresence = at;
     track(beaten.act.presence().then(() => {
-      if (beaten !== port) return undefined;
-      // The health read before this beat was answered may say that nobody watches: with the first beat, and the first
-      // after the tower stopped counting this terminal, it is read again now, not at its next turn.
-      const counted = at - countedAt < WATCHING_MS;
-      countedAt = at;
-      if (counted) return undefined;
+      // The health read before this beat was answered may say that nobody watches: with a port's first beat, and the first
+      // after its tower stopped counting this terminal, it is read again now, not at its next turn.
+      const already = counted?.port === beaten && at - counted.at < WATCHING_MS;
+      counted = { port: beaten, at };
+      if (already) return undefined;
       lastHealth = -Infinity;
       return refresh();
     }).catch(() => {}));

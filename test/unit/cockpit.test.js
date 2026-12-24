@@ -1159,6 +1159,10 @@ test('an attached cockpit says it watches as soon as its tower counts it, also w
       tower.auth.revoke(tower.auth.clients().find((x) => x.label === '노트북').id, { kind: 'page', id: 'page', label: 'page' });
       await cockpit.refresh();
       await cockpit.settle();
+      // The health is read again without an act, so its next turn is ten seconds away when the cockpit attaches again.
+      c.at(11_000);
+      await cockpit.refresh();
+      await cockpit.settle();
       tower.desk.presence.clear();       // nobody counts any more: the beats of the revoked terminal ran out
       const { ticket } = tower.auth.mintTicket('terminal', { label: '노트북 2', by: 'test' });
       cockpit.press(k('A', c.at(2000)));
