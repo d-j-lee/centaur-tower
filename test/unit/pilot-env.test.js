@@ -9,8 +9,9 @@ const LINUX = { HOME: '/home/a', PATH: '/usr/bin', TMPDIR: '/tmp', LANG: 'ko_KR.
 const WIN = { SystemRoot: 'C:\\Windows', windir: 'C:\\Windows', ComSpec: 'C:\\Windows\\system32\\cmd.exe', Path: 'C:\\Windows', PATHEXT: '.COM;.EXE', TEMP: 'C:\\T', TMP: 'C:\\T', USERPROFILE: 'C:\\Users\\A', APPDATA: 'C:\\Users\\A\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\A\\AppData\\Local', GH_TOKEN: 'gho_x' };
 const where = { configDir: '/home/a/.claude', centaurHome: '/home/a/.centaur' };
 
-test('env: the lists, in order and frozen — nine credential and provider variables, the variables each OS needs, the proxy ones with NODE_EXTRA_CA_CERTS, the platform names it knows', () => {
-  assert.deepEqual([...CREDENTIAL_VARS], ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS']);
+test('env: the lists, in order and frozen — thirteen credential and provider variables, the variables each OS needs, the proxy ones with NODE_EXTRA_CA_CERTS, the platform names it knows', () => {
+  assert.deepEqual([...CREDENTIAL_VARS], ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_MANTLE',
+    'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS']);
   assert.deepEqual([...OS_VARS.win32], ['SystemRoot', 'windir', 'ComSpec', 'PATH', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA']);
   assert.deepEqual([...OS_VARS.other], ['HOME', 'PATH', 'TMPDIR', 'LANG']);
   assert.deepEqual([...PROXY_VARS], ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy', 'NODE_EXTRA_CA_CERTS']);
@@ -149,8 +150,9 @@ test('env: ARCHITECTURE says which of these functions nobody calls yet, and what
   const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
   const files = ['src', 'web/js', 'scripts', 'bin'].flatMap((dir) => fs.readdirSync(path.join(root, dir), { recursive: true }).filter((f) => f.endsWith('.js')).map((f) => path.posix.join(dir, f.split(path.sep).join('/'))));
-  const loads = files.flatMap((file) => [...read(file).matchAll(/import \{([^}]*)\} from '[^']*\/env\.js'/g)].map(([, names]) => [file, names.split(',').map((n) => n.trim())]));
-  const callersOf = (name) => loads.filter(([, names]) => names.includes(name)).map(([file]) => file);
+  // A caller names the module in some import, of whatever form, and the function somewhere.
+  const loads = files.map((file) => [file, read(file)]).filter(([, code]) => /(?:from|import)\s*\(?\s*['"`][^'"`]*\/env\.js['"`]/.test(code));
+  const callersOf = (name) => loads.filter(([, code]) => new RegExp(`\\b${name}\\b`).test(code)).map(([file]) => file);
   const functions = { allowListEnv, credentialNames, subtractEnv };
   const lines = read('docs/ARCHITECTURE.md').split(/\r?\n/);
   const said = lines.slice(lines.indexOf('### 자식 환경') + 1).find((l) => l.includes('src/core/pilot/env.js')) ?? '';

@@ -504,6 +504,8 @@ Centaur의 지시는 이 가운데 훅 주입과, 깨우기를 켰을 때(`wake.
 | 사실 | 등급 |
 |---|---|
 | 자격이 여럿이면 Claude Code는 이 차례로 하나를 고른다: 클라우드 제공자의 자격(`CLAUDE_CODE_USE_BEDROCK`·`CLAUDE_CODE_USE_VERTEX`·`CLAUDE_CODE_USE_FOUNDRY`가 있을 때), `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `apiKeyHelper` 스크립트의 출력, `CLAUDE_CODE_OAUTH_TOKEN`, Anthropic 프로필과 연합 자격(`ant auth login`이 쓴 프로필은 `ANTHROPIC_PROFILE`로 이름 댈 때만 여기, 아니면 `/login` 아래), 설정 폴더의 `/login`이 남긴 구독 OAuth 자격. 조직이 LLM 게이트웨이에 회사 계정으로 로그인하게 하면 그 로그인이 둘째부터 일곱째를 갈음하고, Claude 앱 게이트웨이에 로그인한 동안은 이 목록 대신 그 게이트웨이의 토큰을 쓴다 | 문서 |
+| 제공자를 고르는 스위치는 위의 셋 말고도 있다: `CLAUDE_CODE_USE_ANTHROPIC_AWS`(AWS의 Claude Platform), `CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD`(Google Cloud의 Claude 모델, Anthropic 관리), `CLAUDE_CODE_USE_MANTLE`(Bedrock의 Mantle 엔드포인트). 차례를 적은 절은 이 셋을 이름 대지 않아, 위의 셋과 같은 자리에 선다는 것은 추론이다 | 문서(env-vars.md, 2026-12-24에 읽음) |
+| 연합 자격의 변수는 `ANTHROPIC_FEDERATION_RULE_ID`와 `ANTHROPIC_ORGANIZATION_ID`이고, 둘이 다 있을 때만 쓰인다. 이름 댄 프로필(`ANTHROPIC_PROFILE`) 다음이고 claude.ai 로그인보다 앞이다 | 문서(authentication.md, 2026-12-24에 읽음) |
 | `ANTHROPIC_API_KEY`는 `-p`에서는 있으면 늘 쓰인다. 대화형에서는 한 번 묻고 그 답을 기억한다 | 문서 |
 | `ANTHROPIC_CUSTOM_HEADERS`는 요청마다 붙일 헤더다(`Name: Value`, 여럿이면 줄바꿈으로 가른다, 2.1.227부터). 문서는 그 값이 `Authorization`이나 `Host` 같은 자격·조직·경로 헤더를 둘 수 있다고 적는다. 그래서 게이트웨이의 토큰을 실을 수 있다 | 문서(env-vars.md) |
 | `claude auth status`는 인증 상태를 JSON으로 낸다(`--text`면 사람이 읽는 글). 로그인했으면 종료 0, 아니면 1이다. 문서가 이름 대는 JSON 필드는 셋이다: `configDirectory`(CLI가 쓰는 설정 폴더, 2.1.268부터), `authMethod`(`none`·`claude.ai`·`oauth_token`·`api_key`·`api_key_helper`·`third_party`), `loginExpiresAt`(저장된 로그인이 끝날 날, 2.1.318부터, 없으면 `null`). 이메일이나 조직은 문서에 없다. 변경 기록은 같은 출력을 `claude auth status --json`으로 부른다 | 문서(cli-reference.md, changelog) |

@@ -7,8 +7,8 @@
 //   a toolchain's variables, a company's proxy settings), so it keeps the tower's environment, less the credential and
 //   provider variables nobody declared for that account, with CLAUDE_CONFIG_DIR set to that account's folder.
 //
-// A credential or provider variable goes only to an account a person declared it for. The tower finds them by their
-// names and reads no value; the one value it reads is a declared variable's, to pass it on. When the tower's own
+// A credential or provider variable goes only to an account a person declared it for. These functions find them by their
+// names and read no value; the one value they read is a declared variable's, to pass it on. When the tower's own
 // environment holds one the account has not declared, the allow list refuses (pilot_env_credential) and names it. One
 // tower process has one environment, so two accounts that need different values of one variable are not built for.
 //
@@ -29,10 +29,12 @@
 // Pure: it imports nothing, does no input or output and reads no clock. The platform is the caller's.
 
 /**
- * The credential and provider variables: the three cloud providers' switches, then the tokens, the key, the profile, the
+ * The credential and provider variables (GROUND-TRUTH §8): the switches that choose a provider, then the tokens, the key,
+ * the profile, the federation rule (it signs in together with ANTHROPIC_ORGANIZATION_ID, which is no credential), the
  * gateway and the headers sent with every request, which can carry a gateway's token.
  */
-export const CREDENTIAL_VARS = Object.freeze(['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS']);
+export const CREDENTIAL_VARS = Object.freeze(['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_MANTLE',
+  'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS']);
 /** What the OS needs to run a program: Windows's, and every other platform's. */
 export const OS_VARS = Object.freeze({
   win32: Object.freeze(['SystemRoot', 'windir', 'ComSpec', 'PATH', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA']),

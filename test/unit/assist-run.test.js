@@ -499,12 +499,17 @@ test('a .cmd is started as one command line through the shell, with no argument 
   assert.deepEqual(warnings.filter((w) => w.name === 'DeprecationWarning').map((w) => w.code), []);
 });
 
-test('ARCHITECTURE names every module of src/store and src/core that the assisting session loads', () => {
+test('ARCHITECTURE names every module of src/store and src/core that the assisting session loads, and every one of src/core that the server does', () => {
   const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-  const code = fs.readdirSync(path.join(root, 'src', 'assist')).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(path.join(root, 'src', 'assist', f), 'utf8')).join('\n');
-  const said = /`assist`는 `store`의 (\S+)와 `core`의 (\S+)를 가져온다/.exec(fs.readFileSync(path.join(root, 'docs', 'ARCHITECTURE.md'), 'utf8')) ?? [];
+  const codeOf = (dir) => fs.readdirSync(path.join(root, 'src', dir), { recursive: true }).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(path.join(root, 'src', dir, f), 'utf8')).join('\n');
+  const code = codeOf('assist');
+  const doc = fs.readFileSync(path.join(root, 'docs', 'ARCHITECTURE.md'), 'utf8');
+  const said = /`assist`는 `store`의 (\S+)와 `core`의 (\S+)를 가져온다/.exec(doc) ?? [];
   for (const [i, dir] of ['store', 'core'].entries()) {
-    const loaded = [...code.matchAll(new RegExp(`from '\\.\\./${dir}/([^']+)\\.js'`, 'g'))].map(([, name]) => name);
-    assert.deepEqual((said[i + 1] ?? '').split('·').map((name) => name.replaceAll('`', '')).sort(), loaded.sort(), dir);
+    const loaded = new Set([...code.matchAll(new RegExp(`from '\\.\\./${dir}/([^']+)\\.js'`, 'g'))].map(([, name]) => name));
+    assert.deepEqual((said[i + 1] ?? '').split('·').map((name) => name.replaceAll('`', '')).sort(), [...loaded].sort(), dir);
   }
+  const served = /`server`는 `store`의 \S+와 `core`의 (\S+), `assist`의/.exec(doc)?.[1] ?? '';
+  const loaded = new Set([...codeOf('server').matchAll(/(?:from|import\()\s*'(?:\.\.\/)+core\/([^']+)\.js'/g)].map(([, name]) => name));
+  assert.deepEqual(served.split('·').map((name) => name.replaceAll('`', '')).sort(), [...loaded].sort(), 'server');
 });
