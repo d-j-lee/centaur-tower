@@ -1868,7 +1868,7 @@ export class Index extends EventEmitter {
    * `changes` and `runs` are the evidence's: chosen by where the subagent stood. `touched` is what a count of files is
    * made of (changedFilesOf): chosen by where the file is. A file in the session's own tree is the session's wherever
    * the subagent stood; one outside it only where the subagent worked here — given no worktree of its own, and standing
-   * in no other checkout and in no scratch directory outside the tree — and the file is no other checkout's. A scratch
+   * in no other checkout and in no scratch directory beside the tree — and the file is no other checkout's. A scratch
    * file is none. A shell command that changes files, and was not denied, names none of them: it comes without a key,
    * from a subagent that worked here. `last` is when its transcript was last written, which its row does not say once
    * its notice came (afterDirectives reads it).
@@ -1910,9 +1910,14 @@ export class Index extends EventEmitter {
     const at = (line) => {
       const cwd = cwdAt(a.session, line);
       const key = away ? `${given}\n${cwd}` : cwd;          // the files of the worktree it was given are read otherwise
-      // Standing in another checkout, or in a scratch directory outside the session's tree, it is not working on this tree.
-      // Whether a directory is one is asked of a file in it: a worktree's own root is no scratch directory.
-      if (!placed.has(key)) placed.set(key, { cwd, other: otherCheckout(everOwn, cwd) || (!!cwd && isScratchPath(`${cwd}/-`) && inTree(everOwn, cwd) !== true), covers: coversTree(own, cwd), files: new Map() });
+      if (!placed.has(key)) {
+        // Standing in another checkout, or in a scratch directory outside the session's tree, it is not working on this tree —
+        // unless the tree lies in that directory: like one that stands above any tree, it may have changed the session's files.
+        // Asked of where the session started, which stays: a scratch folder it only visits makes nothing above it its own.
+        // Whether a directory is scratch is asked of a file in it: a worktree's own root is none.
+        const scratch = !!cwd && isScratchPath(`${cwd}/-`) && inTree(everOwn, cwd) !== true && coversTree({ cwd: session.cwd }, cwd) !== true;
+        placed.set(key, { cwd, other: otherCheckout(everOwn, cwd) || scratch, covers: coversTree(own, cwd), files: new Map() });
+      }
       return placed.get(key);
     };
     // The file a change names, or null: a shell command's change names none. A path is worked out once for each directory it

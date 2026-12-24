@@ -1092,6 +1092,31 @@ test('what the subagents changed in a worktree or a scratch folder the session s
   assert.deepEqual(win, [[2, false, 'none'], [2, false, 'none']], 'on a drive, however the worktree is spelled');
 });
 
+test('a session that works in a scratch folder: a subagent that stands in the scratch folder above it may have changed its files, and one that stands in another has not', async () => {
+  const sh = (command) => (a) => a.tool('Bash', { command }, { text: '' });
+  const edit = (file) => (a) => a.tool('Edit', change(file));
+  // Its own edit and a passing test; then a subagent, standing at `at`, does `does`.
+  const after = async (home, at, does) => {
+    const f = npmTest(fake({ cwd: home }).prompt('go').tool('Edit', change(`${home}/own.js`)))
+      .agent({ type: 'general-purpose', description: 'x', build: (a) => { a.cwd = at; does(a).end('ok'); } }).end('ok');
+    const row = rowOf((await indexOf([f])).index, f.id);
+    return [row.evidence, row.editsAfter, row.counts.files, row.counts.filesAtLeast];
+  };
+  for (const [home, above, name] of [
+    ['/home/u/.claude/skills/x', '/home/u/.claude', 'skills/x'], ['/home/u/.claude/skills/x', '/home/u/.claude/skills', 'x'],
+    ['/home/u/.cache/p', '/home/u/.cache', 'p'], [`${SHOP}/.claude/skills/x`, `${SHOP}/.claude`, 'skills/x'], ['/tmp/p', '/tmp', 'p'],
+  ]) {
+    assert.deepEqual(await after(home, above, sh(`sed -i 's/a/b/' ${name}/own.js`)), ['stale', 1, 1, true], `${home}, by a command from ${above}`);
+    assert.deepEqual(await after(home, above, edit(`${name}/new.js`)), ['stale', 1, 2, false], `${home}, by a path from ${above}`);
+  }
+  for (const [home, elsewhere] of [['/tmp/p', '/tmp/q'], ['/home/u/.claude/skills/x', '/home/u/.claude/skills/y'], [SHOP, '/home/u/.claude'], [SHOP, '/tmp']]) {
+    assert.deepEqual(await after(home, elsewhere, sh(SED.command)), ['verified', 0, 1, false], `${home}, from ${elsewhere}`);
+  }
+  // One that only visits a scratch folder: what a subagent does above it is read the same while the session is there and after.
+  const above = (f) => goTo(f, '/tmp/p').agent({ type: 'general-purpose', description: 'x', build: (a) => { a.cwd = '/tmp'; sh(SED.command)(a).end('ok'); } });
+  assert.deepEqual(await stayedAndLeft(above), [[0, false, 'na'], [0, false, 'na']]);
+});
+
 test('a worktree the session never stood in is another checkout; so is one given to a subagent as its own, once the session that looked into it has left', async () => {
   const never = await stayedAndLeft((f) => helpers(f, `${FIX}/a.js`, `${FIX}/b.js`));
   assert.deepEqual(never.map(([files]) => files), [0, 0]);
