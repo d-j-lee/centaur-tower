@@ -84,6 +84,9 @@ test('flow: a turn whose prompt was only an image is called a prompt without tex
   await page.waitForSelector('.flow-panel .turn[data-turn="2"]:not(.is-loading)');
   assert.equal(await page.locator('.trow[data-turn="2"] .trow-label').innerText(), '(글 없는 프롬프트)');
   assert.equal(await page.locator('.flow-panel .turn[data-turn="2"] .turn-prompt').innerText(), '(글 없는 프롬프트)');
+  await page.keyboard.press('Shift+D');
+  await page.waitForSelector('.flow-ledger');
+  assert.deepEqual(await page.locator('.flow-ledger li[data-kind="prompt"] .text').allInnerTexts(), ['(글 없는 프롬프트)', '화면을 봐줘'], 'and in the ledger, newest first');
   assert.deepEqual(problems, []);
 });
 

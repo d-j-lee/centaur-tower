@@ -613,6 +613,12 @@ test('flow: a turn whose prompt was only an image says so instead of nothing', a
   const w = await open('overlay.flow', rig({ detail: detailOf(f, { story: buildStory(load(f)) }) }));
   const rows = w.draw();
   assert.ok(rows.some((x) => x.includes('T1') && x.includes('(글 없는 프롬프트)')), rows.join('\n'));
+  // Its row among the decisions says so too.
+  const s = load(f);
+  const listed = await open('overlay.flow', rig({ detail: detailOf(f, { story: buildStory(s), intents: s.intents }) }));
+  listed.win.key(key('d'));
+  const drawn = listed.draw();
+  assert.ok(drawn.some((x) => x.includes(`${t('flow.kind.d.prompt')} (글 없는 프롬프트) · T1`)), drawn.join('\n'));
 });
 
 test('flow: d says a question that failed by itself failed, and one the human refused was refused', async () => {

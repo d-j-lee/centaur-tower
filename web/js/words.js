@@ -736,6 +736,8 @@ export function wakeLabel(turn) {
  * @param {{human?:boolean}} turn
  */
 export const wordlessLabel = (turn) => t(turn?.human === true ? 'turn.noText' : 'turn.continued');
+/** A ledger entry's own words (src/core/flow.js decisionsOf); a prompt that held none says so. '' for any other without words. */
+export const entryText = (x) => x?.text || (x?.kind === 'prompt' ? wordlessLabel({ human: true }) : '');
 
 /**
  * What happened since the human last looked (src/core/flow.js sinceOf, one row's; or fleetSince, the fleet's, which says in

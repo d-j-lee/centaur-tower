@@ -4,7 +4,7 @@
 // cockpit runs (ctx.kept). `r` reads the selected turn's raw records through the port, `d` lists what was decided
 // (decisionsOf). A record is drawn in the steady alphabet: what a transcript holds never reaches the terminal as a control.
 import { t, tOr } from '../../../../web/js/i18n.js';
-import { hhmm, outboundWords, wakeGlyph, wakeLabel, wordlessLabel, STATE_STYLE, STATE_GLYPH } from '../../../../web/js/words.js';
+import { entryText, hhmm, outboundWords, wakeGlyph, wakeLabel, wordlessLabel, STATE_STYLE, STATE_GLYPH } from '../../../../web/js/words.js';
 import { stopWords } from '../../../../web/js/delivery.js';
 import { kindWord, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, onlyLaunched, ranAnyway, restsOnUnseen } from '../../../../web/js/ledger.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
@@ -169,7 +169,8 @@ export function createFlow(ctx) {
       const out = own && beside.startsWith(own) ? [whole('dim', own), ['dim', beside.slice(own.length)]] : [['dim', beside]];
       // The turn with what says it is inferred, the same.
       const turn = whole('dim', Number.isFinite(x.ref) ? ` · T${x.ref}${x.refBy ? ` ${t('wd.inferred')}` : ''}` : '');
-      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''], ...out, turn] });
+      const text = entryText(x);
+      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', text ? ` ${firstLine(text)}` : ''], ...out, turn] });
       if (!followed) continue;
       if (onlyLaunched(x)) launched = true;
       else if (x.kind === 'approval') came = true;
