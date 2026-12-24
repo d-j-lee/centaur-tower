@@ -1077,6 +1077,16 @@ test('what the subagents changed in a worktree or a scratch folder the session s
     ['a sibling folder', (f) => helpers(goTo(f, '/work/shop-web'), '/work/shop-web/a.js', '/work/shop-web/b.js'), [2, false, 'none']],
   ];
   for (const [name, steps, expected] of cases) assert.deepEqual(await stayedAndLeft(steps), [expected, expected], name);
+  // A session that starts below the repository's root, or in a folder of a worktree: which part of the worktree it stood in
+  // first is nothing to what a subagent changed in the rest of it.
+  const [part, all] = [`${FIX}/packages/api`, `${FIX}/shared/x.js`];
+  const outside = (f, file) => f.agent({ type: 'general-purpose', description: 'x', build: (a) => { a.cwd = '/tmp'; a.tool('Edit', change(file)).end('ok'); } });
+  for (const [name, cwd, steps] of [
+    ['a folder of the worktree, then its root', `${SHOP}/packages/api`, (f) => helpers(goTo(goTo(f, part), FIX), all)],
+    ['its root, then the folder', `${SHOP}/packages/api`, (f) => goTo(helpers(goTo(f, FIX), all), part)],
+    ['the root of the worktree it started in a folder of', part, (f) => helpers(goTo(f, FIX), all)],
+    ['a scratch folder of the worktree, then a folder of it, and a subagent that stands elsewhere', `${SHOP}/packages/api`, (f) => outside(goTo(goTo(f, `${FIX}/.claude/skills/x`), `${FIX}/pkg`), `${FIX}/pkg/a.js`)],
+  ]) assert.deepEqual(await stayedAndLeft(steps, { cwd }), [[1, false, 'none'], [1, false, 'none']], name);
   const drive = 'C:\\Repo\\.claude\\worktrees\\fix';
   const win = await stayedAndLeft((f) => helpers(goTo(f, drive), `${drive}\\a.ts`, '/c/repo/.claude/worktrees/fix/A.ts', 'C:\\REPO\\.claude\\worktrees\\FIX\\b.ts'), { cwd: 'C:\\Repo' });
   assert.deepEqual(win, [[2, false, 'none'], [2, false, 'none']], 'on a drive, however the worktree is spelled');

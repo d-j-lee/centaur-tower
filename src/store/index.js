@@ -1911,7 +1911,8 @@ export class Index extends EventEmitter {
       const cwd = cwdAt(a.session, line);
       const key = away ? `${given}\n${cwd}` : cwd;          // the files of the worktree it was given are read otherwise
       // Standing in another checkout, or in a scratch directory outside the session's tree, it is not working on this tree.
-      if (!placed.has(key)) placed.set(key, { cwd, other: otherCheckout(everOwn, cwd) || (isScratchPath(cwd) && inTree(everOwn, cwd) !== true), covers: coversTree(own, cwd), files: new Map() });
+      // Whether a directory is one is asked of a file in it: a worktree's own root is no scratch directory.
+      if (!placed.has(key)) placed.set(key, { cwd, other: otherCheckout(everOwn, cwd) || (!!cwd && isScratchPath(`${cwd}/-`) && inTree(everOwn, cwd) !== true), covers: coversTree(own, cwd), files: new Map() });
       return placed.get(key);
     };
     // The file a change names, or null: a shell command's change names none. A path is worked out once for each directory it

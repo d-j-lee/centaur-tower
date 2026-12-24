@@ -129,10 +129,17 @@ export function otherCheckout(session, cwd) {
  * @typedef {{dirs:Set<string>, worktrees:Set<string>}} Stood
  */
 
-/** Adds a directory, and every worktree it is in, to where a session has stood. */
+/**
+ * Adds a directory, and every worktree it is in, to where a session has stood. A worktree is one checkout: to have stood in
+ * a folder of it is to have stood in it, whichever of its folders came first.
+ */
 export function addStood(stood, dir) {
   stood.dirs.add(fileKeyOf(dir).replace(/\/+$/, ''));
-  for (let at = resolveDots(dir), worktree; (worktree = WORKTREE.exec(at)?.[1]); at = worktree.slice(0, worktree.lastIndexOf('/.claude/worktrees/'))) stood.worktrees.add(fileKeyOf(worktree));
+  for (let at = resolveDots(dir), worktree; (worktree = WORKTREE.exec(at)?.[1]); at = worktree.slice(0, worktree.lastIndexOf('/.claude/worktrees/'))) {
+    const key = fileKeyOf(worktree);
+    stood.worktrees.add(key);
+    stood.dirs.add(key);
+  }
 }
 
 /** The directories in `session.stood` that `path` is, or lies below. */
