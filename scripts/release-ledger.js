@@ -38,8 +38,8 @@ export const SINCE = '0.6.0';
  * comes off.
  */
 export const KNOWN_UNTAGGED = Object.freeze({
-  '0.5.2': 'merged into main on 2026-12-19 (#21) while the tag rule was written down alone; no v0.5.2 tag was made',
-  '0.5.3': 'merged into main on 2026-12-23 (#22) while the tag rule was written down alone; no v0.5.3 tag was made',
+  '0.5.2': 'merged into main on 2026-12-19 UTC (#21) while the tag rule was written down alone; no v0.5.2 tag was made',
+  '0.5.3': 'merged into main on 2026-12-22 UTC (#22) while the tag rule was written down alone; no v0.5.3 tag was made',
 });
 
 const short = (sha) => (typeof sha === 'string' ? sha.slice(0, 7) : 'no commit');
