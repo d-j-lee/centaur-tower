@@ -290,7 +290,7 @@ test('marks (A1): the decision ledger shows U+202E in a push\'s remote as a mark
   assert.deepEqual(problems, []);
 });
 
-test('marks: a request at the band names its session with U+202E as a mark — in the one-line card, the full card and the list past the fifth — and the link reads as it looks; the deck\'s head shows one in where the session runs', async (t) => {
+test('marks: a request at the band names its session with U+202E as a mark — in the one-line card, the full card, the list past the fifth and the head of the folded band — and the link reads as it looks; the deck\'s head shows one in where the session runs', async (t) => {
   const s = new FakeSession({ id: ID, cwd: `/work/zz-${RLO}ppa`, start: Date.now() - 20_000, entrypoint: `cli${RLO}x` }).prompt('배포해줘').say('살펴봅니다.');
   const other = (id, cwd) => new FakeSession({ id, cwd, start: Date.now() - 20_000 }).prompt('배포해줘').say('살펴봅니다.');
   const app = await tower(t, [s, other(PLAIN, '/work/api'), other(PLAIN2, '/work/web')]);
@@ -313,6 +313,8 @@ test('marks: a request at the band names its session with U+202E as a mark — i
   if (await page.locator('.approval h2').getByRole('link', { name: `zz-${MARK}ppa`, exact: true }).count() !== 1) wrong.push('the full card\'s link by its name');
   [PLAIN, PLAIN, PLAIN2, PLAIN2, ID].forEach((id, i) => file(id, i + 2));
   await look('the list past the fifth', '.approval-row b');
+  await page.locator('.dock-head').click();
+  await look('the folded band\'s head', '.dock-first b');
   await page.evaluate((h) => { location.hash = h; }, `#/s/${ID}`);
   await page.locator('.deck-meta').waitFor();
   const meta = await page.locator('.deck-meta').textContent();

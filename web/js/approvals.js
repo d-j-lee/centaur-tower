@@ -1244,7 +1244,7 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
       <b class="dock-count">${approvals.length}</b>
       <span class="dock-title">${t(words.title)}</span>
       ${!open && html`<span class="dock-first">
-        ${byId[first.sessionId] && html`<b translate=${false}>${who(byId[first.sessionId])}</b>${' '}`}
+        ${byId[first.sessionId] && html`<b translate=${false}>${marked(who(byId[first.sessionId]))}</b>${' '}`}
         ${firstKind === 'gate'
           ? html`${builtInReason(first) ? html`<span>${builtInReason(first)}</span>${' '}` : first.why && html`<span translate=${false}>${first.why}</span>${' '}`}`
           : firstSaid.label && html`<span translate=${firstKind === 'permission' ? false : undefined}>${firstSaid.label}</span>${' '}`}
