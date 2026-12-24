@@ -10,6 +10,7 @@ import { nameText } from './rack.js';
 import { composeActions, ctrlEnterOf, deliveryOf, resumeAid, waitingWords } from './delivery.js';
 import { wakeNotes, wakeRefusal, waking } from './ledger.js';
 import { REFUSAL_WORDS, deepLinkOf, launchWhy } from './deeplink.js';
+import { currentRoute } from './route.js';
 
 // The tower's own limit (MAX_TEXT in src/store/desk.js). The memo and pool fields never hold more than a save can carry.
 // The composer may: no path into it cuts words (a seed, a save that came back, the human's own paste), and it says by
@@ -996,7 +997,12 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   useLayoutEffect(() => {
     const draw = () => redraw((n) => n + 1);
     drawPool = draw;
-    return () => { if (drawPool === draw) drawPool = null; };
+    return () => {
+      if (drawPool === draw) drawPool = null;
+      // A refusal said on this board was read here: it stays as long as the briefing does (another language draws the
+      // board anew). One that comes while the human is away is kept for their return.
+      if (currentRoute().view !== 'home') drafts.delete('pool.refused');
+    };
   }, []);
   const text = drafts.get('pool.text') ?? '';
   const setText = (next) => keepPool('pool.text', next);

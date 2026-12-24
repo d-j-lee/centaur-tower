@@ -607,7 +607,7 @@ test('a pool draft\'s save that comes back late closes that edit alone: the word
   assert.deepEqual(seen.problems, []);
 });
 
-test('leaving the briefing while a pool draft is being added and coming back: Add stays off until the answer, one press adds one draft, and a refusal that came meanwhile is said beside the words, in the page\'s language', async (t) => {
+test('leaving the briefing while a pool draft is being added and coming back: Add stays off until the answer, one press adds one draft, and a refusal that came meanwhile is said beside the words, once, in the page\'s language', async (t) => {
   const s = working(8, '/work/pool-leave');
   const { app } = await tower(t, [s]);
   const { page, seen } = await open(t, app);
@@ -643,6 +643,10 @@ test('leaving the briefing while a pool draft is being added and coming back: Ad
   assert.equal(await page.locator('.pool-board .form-error').innerText(), KO['err.code.pool_limit']);
   await page.click('.top button[lang]');
   await page.waitForFunction((want) => document.querySelector('.pool-board .form-error')?.innerText === want, EN['err.code.pool_limit']);
+  // Said once: the human who read it and left is not told again beside words not sent since.
+  await away();
+  await back();
+  assert.equal(await page.locator('.pool-board .form-error').count(), 0, 'a refusal already read is not said on the next return');
   assert.equal(await page.inputValue('.pool-board .pool-field'), '거절될 초안');
   assert.equal(await add.isDisabled(), false, 'the words can be added again');
   await add.click();
