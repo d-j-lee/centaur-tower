@@ -2,7 +2,7 @@
 // (Requests waiting at the gate are not listed here: they sit above the pane, on every route.)
 import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
-import { ago, legible, marked } from './format.js';
+import { ago, legible, legibleText, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Lanes, spanHours } from './timeline.js';
 import { Pieces, SessionName, isCommand, nameText } from './rack.js';
@@ -162,7 +162,7 @@ function QueueItem({ s, a, now, member = false }) {
         <div class="queue-who" translate=${false}><${SessionName} s=${s} /><span class="queue-title">${marked(s.title)}</span></div>
         <div class="queue-what"><span class="tag">${signalWords(a, now)}</span><span translate=${false}>${isCommand(s, a) ? legible(a.text || '') : marked(a.text || '')}</span></div>
       </div>
-      <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${sessionHash(s.id)}>${t('act.open')}</a></div>
+      <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${sessionHash(s.id)} aria-label=${`${t('act.open')} ${legibleText(nameText(s))}`}>${t('act.open')}</a></div>
     </div>`;
 }
 

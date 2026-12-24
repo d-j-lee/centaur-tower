@@ -76,3 +76,11 @@ test('a queue with nothing to fold is drawn as 0.6.0 drew it: a stop alone, and 
   assert.deepEqual(queue([stopped('api', 12), asks]).map(said), [['queue-item st-needs_you lv-3', 'askask 일', '질문무엇을?', '1분', '열기'], API]);
   assert.deepEqual(queue([{ ...stopped('api', 12), attention: [] }]), [], 'nothing waits: no queue');
 });
+
+test('each row\'s link is told from the others by its name: the word it shows, then the session\'s name, its hidden characters as marks', () => {
+  const sessions = [stopped('api', 12), stopped('web', 5, { label: 'w\u202eeb', project: 'site', attention: [{ code: 'your_turn', level: 2, since: NOW, text: '끝' }] })];
+  const names = () => queue(sessions).map((r) => under(r, 'btn')[0]).map((b) => [text(b), b.props['aria-label']]);
+  assert.deepEqual(names(), [['열기', '열기 api'], ['열기', '열기 w⟨U+202E⟩eb · site']]);
+  setLang('en');
+  assert.deepEqual(names(), [['Open', 'Open api'], ['Open', 'Open w⟨U+202E⟩eb · site']]);
+});
