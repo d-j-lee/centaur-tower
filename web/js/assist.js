@@ -72,7 +72,8 @@ function Answer({ r, offline, onDraft, drafted }) {
 
 /**
  * What a preview says it will send, in one line: its size, what was masked, its digest, the model and the limits; and
- * where to, with the configuration folder whose login it uses (`folder`; an older tower's preview has none).
+ * where to, with the configuration folder whose login it uses (`folder`), and the variables set in that shell that may
+ * be used before that login (`credentials`, names alone). An older tower's preview has neither.
  */
 function Facts({ p }) {
   const max = Number.isInteger(p.maxRunsPerHour) ? p.maxRunsPerHour : null;
@@ -81,7 +82,8 @@ function Facts({ p }) {
     usd: Number(p.maxUsd ?? 0).toFixed(2), sec: p.timeoutSec ?? '?', sources: Array.isArray(p.settingSources) ? p.settingSources.join(',') : String(p.settingSources ?? ''),
   })}</p>
     <p class="muted">${t('as.preview.none')}${max !== null ? ` · ${t('as.preview.used', { used: max - (p.runsLeft ?? max), max })}` : ''}</p>
-    <p><b>${p.folder ? marked(t('as.preview.to', { folder: p.folder })) : t('as.preview.to.any')}</b></p>`;
+    <p><b>${p.folder ? marked(t('as.preview.to', { folder: p.folder })) : t('as.preview.to.any')}</b></p>
+    ${p.credentials?.length > 0 && html`<p>${t('as.preview.credentials', { names: p.credentials.join(', ') })}</p>`}`;
 }
 
 /**

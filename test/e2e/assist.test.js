@@ -12,6 +12,7 @@ import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { killAll } from '../../src/assist/run.js';
+import { CREDENTIAL_VARS } from '../../src/core/pilot/env.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser, passOn } from './browser.js';
 
@@ -113,10 +114,19 @@ test('on: b, a preview of exactly what is sent, Send, a framed answer with its c
   assert.deepEqual(await runs(app, s.id), [], 'nothing has been sent');
 
   await page.fill('.assist-card .assist-ask', '지금 무엇을 확인해야 하나?');
+  // Names the credential variables set in the tower's shell, and no value of one.
+  const were = Object.fromEntries(CREDENTIAL_VARS.map((name) => [name, process.env[name]]));
+  t.after(() => { for (const [name, value] of Object.entries(were)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
+  for (const name of CREDENTIAL_VARS) delete process.env[name];
+  process.env.ANTHROPIC_API_KEY = 'the-value-of-it';
   await page.click('.assist-card .assist-preview');
   await page.waitForSelector('.assist-card .assist-preview-box');
   const box = await page.locator('.assist-card .assist-preview-box').innerText();
-  assert.ok(box.includes('보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude-work)'), box);
+  const said = await page.locator('.assist-card .assist-preview-box p').allInnerTexts();
+  const to = said.indexOf('보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude-work)');
+  assert.ok(to >= 0, box);
+  assert.equal(said[to + 1], '이 셸에 ANTHROPIC_API_KEY이(가) 있어 그 폴더의 로그인보다 먼저 쓰일 수 있음');
+  assert.ok(!(await page.content()).includes('the-value-of-it'));
   assert.match(box, /가림 \d+/);
   assert.match(box, /sha [0-9a-f]{12}/);
   assert.match(box, /한도 \$/);

@@ -27,6 +27,8 @@ export const ko = {
   // {folder}: what the configuration folder whose login is used is called; .any: a preview that names none (an older tower's).
   'as.preview.to': '보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 {folder})',
   'as.preview.to.any': '보내는 곳: Claude Code가 쓰는 계정과 API',
+  // Under it. {names}: the credential variables set in the shell the run starts from, by name.
+  'as.preview.credentials': '이 셸에 {names}이(가) 있어 그 폴더의 로그인보다 먼저 쓰일 수 있음',
   'as.preview.used': '이번 한 시간에 {used}/{max}번',
   'as.preview.keys': 'v 다이제스트 보기 · 확인 번호를 치면 보냄 · Esc 취소',
   'as.model.default': 'Claude Code 기본',
@@ -88,6 +90,7 @@ export const en = {
   'as.preview.none': 'no tools · no transcript kept',
   'as.preview.to': 'Sent to: the account and API Claude Code uses (configuration folder {folder})',
   'as.preview.to.any': 'Sent to: the account and API Claude Code uses',
+  'as.preview.credentials': '{names} is set in that shell and may be used before that folder\'s login',
   'as.preview.used': '{used}/{max} this hour',
   'as.preview.keys': 'v view the digest · type the confirm code to send · Esc cancel',
   'as.model.default': "Claude Code's default",

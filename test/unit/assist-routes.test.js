@@ -18,6 +18,7 @@ import { createAuth } from '../../src/server/auth.js';
 import { killAll, liveRuns, systemPrompt } from '../../src/assist/run.js';
 import { AssistLog, KEPT, FLEET, sessionScope } from '../../src/store/assistlog.js';
 import { runDoctor } from '../../src/cli/doctor.js';
+import { CREDENTIAL_VARS } from '../../src/core/pilot/env.js';
 import { getLang, setLang, tOr } from '../../web/js/i18n.js';
 import { ko as assistKo, en as assistEn } from '../../web/js/strings/assist.js';
 
@@ -444,6 +445,19 @@ test('a preview names the configuration folder whose login the run uses: the one
       }
     });
   }
+});
+
+test('a preview carries the names of the credential variables set in the tower\'s shell, a session\'s and the fleet\'s alike, and no value of one', async (t) => {
+  const b = await boot(t, { policy: on() });
+  const both = async () => [(await preview(b)).body, (await b.call('/api/assist/fleet/preview').then(json)).body];
+  const unset = Object.fromEntries(CREDENTIAL_VARS.map((name) => [name, null]));
+  await withEnv({ ...unset, ANTHROPIC_API_KEY: 'the-value-of-it', ANTHROPIC_BASE_URL: 'http://127.0.0.1:9' }, async () => {
+    for (const body of await both()) {
+      assert.deepEqual(body.credentials, ['ANTHROPIC_API_KEY']);
+      assert.ok(!JSON.stringify(body).includes('the-value-of-it'));
+    }
+  });
+  await withEnv(unset, async () => { for (const body of await both()) assert.deepEqual(body.credentials, []); });
 });
 
 test('a preview calls the configuration folder what the account band calls it, where two folders have one last name', async (t) => {

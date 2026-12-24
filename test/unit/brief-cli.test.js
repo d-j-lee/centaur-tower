@@ -15,6 +15,7 @@ import { runBrief } from '../../src/cli/brief.js';
 import { OPTIONS } from '../../src/cli/args.js';
 import { liveRuns } from '../../src/assist/run.js';
 import { AssistLog, sessionScope } from '../../src/store/assistlog.js';
+import { CREDENTIAL_VARS } from '../../src/core/pilot/env.js';
 import { CONFIRM_QUIET_MS } from '../../src/core/keymap.js';
 import { previewRows, answerRows, sectionsOf, metaOf } from '../../src/cli/brief.js';
 import { cells } from '../../src/cli/term.js';
@@ -94,7 +95,8 @@ function claudeRoot() {
   writeTree(root, [s]);
   return { root, id: s.id };
 }
-const envWith = (over = {}) => ({ ...process.env, CENTAUR_CLAUDE: FAKE, FAKE_CLAUDE_MODE: 'ok', ...over });
+/** This process's environment less the credential variables of the shell the tests run in, which a preview would name. */
+const envWith = (over = {}) => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !CREDENTIAL_VARS.includes(k.toUpperCase()))), CENTAUR_CLAUDE: FAKE, FAKE_CLAUDE_MODE: 'ok', ...over });
 /** Whether this machine lets the test make a symbolic link: Windows asks for a privilege or Developer Mode. */
 const LINKS = (() => {
   const dir = tmpDir('centaur-link-');
@@ -475,6 +477,31 @@ test('brief from a shell whose CLAUDE_CONFIG_DIR is another account\'s folder: i
     assert.equal(seen.configDir, work);
     assert.deepEqual(['WORKMARK', 'PERSONALMARK'].map((m) => seen.stdin.includes(m)), [true, false]);
   }
+});
+
+test('brief from a shell that has credential variables set says so under where it sends, by their names, before it sends', async () => {
+  const { root, id } = claudeRoot();
+  for (const [lang, to, said] of [
+    ['ko', '보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude-work)', '이 셸에 ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY이(가) 있어 그 폴더의 로그인보다 먼저 쓰일 수 있음'],
+    ['en', 'Sent to: the account and API Claude Code uses (configuration folder .claude-work)', 'ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY is set in that shell and may be used before that folder\'s login'],
+  ]) {
+    const shownWith = async (over) => {
+      const term = terminal();
+      const done = runBrief({ session: id, root: [root], home: home(), inp: term.inp, out: term.out, err: term.err, now: term.now, env: envWith({ CLAUDE_CONFIG_DIR: '/home/me/.claude-work', ...over }), lang });
+      await until(() => term.plain().includes('sha '), 'the preview');
+      await key(term, '\u001b');
+      assert.equal(await done, 1);
+      return linesOf(term.plain());
+    };
+    const lines = await shownWith({ ANTHROPIC_API_KEY: 'the-value-of-it', ANTHROPIC_AUTH_TOKEN: 'the-other-value' });
+    const at = lines.findIndex((l) => l.startsWith(to));
+    assert.ok(at >= 0, lines.join('\n'));
+    // The sentence is a row of its own right after where it sends, wrapped where the terminal is narrower than it.
+    assert.equal(lines.slice(at).join(' ').split(said).length, 2, lines.join('\n'));
+    assert.ok(!lines.join('\n').includes('the-value-of-it') && !lines.join('\n').includes('the-other-value'));
+    assert.ok(!(await shownWith({ ANTHROPIC_API_KEY: '', ANTHROPIC_BASE_URL: 'http://127.0.0.1:9' })).some((l) => /그 폴더의 로그인|that folder's login/.test(l)), 'none set: nothing is said');
+  }
+  setLang('ko');
 });
 
 test('a preview that names no configuration folder (an older tower\'s) says where it goes without one', () => {

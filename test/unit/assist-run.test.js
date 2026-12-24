@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { tmpDir } from '../helpers.js';
 import { running, leftovers } from '../procs.js';
 import { locateClaude } from '../../src/assist/locate.js';
-import { assistArgv, runAssist, assistOnce, liveRuns, killAll, commandFor } from '../../src/assist/run.js';
+import { assistArgv, runAssist, assistOnce, liveRuns, killAll, commandFor, previewOf } from '../../src/assist/run.js';
+import { CREDENTIAL_VARS } from '../../src/core/pilot/env.js';
 import { DEFAULT_CONFIG } from '../../src/store/state.js';
 import { procStartOf, pidNamespace } from '../../src/store/index.js';
 
@@ -291,6 +292,41 @@ test('one run: the assisting session is told which state directory is in use (CE
   const other = tmpDir('centaur-other-');
   await assistOnce({ home, stdin: 'digest\n', system: 's\n', policy: policy(), claude: FAKE, timeoutMs: 20_000, env: { ...env, CENTAUR_HOME: other } });
   assert.equal(JSON.parse(fs.readFileSync(log, 'utf8')).centaurHome, path.resolve(home), 'the home in use, not the one the tower inherited');
+});
+
+/** What a preview says of a run started with `env`. */
+const previewWith = (env, roots = []) => previewOf({ detail: { sessions: [], approvals: [] }, kind: 'fleet', now: 0, policy: policy(), env, roots });
+
+test('a relative CLAUDE_CONFIG_DIR is the folder beside where this process runs: the preview names that one, and the run, which starts in a directory of its own, is given its whole path; an absolute one, an empty one and none are left as they are', async () => {
+  const configDir = async (given) => {
+    const log = newLog();
+    const env = { ...process.env, FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_MODE: 'ok', CLAUDE_CONFIG_DIR: given };
+    if (given === undefined) delete env.CLAUDE_CONFIG_DIR;
+    const { result } = await assistOnce({ home: tmpDir('centaur-home-'), stdin: 'x', system: 's', policy: policy(), claude: FAKE, env, timeoutMs: 20_000 });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    return JSON.parse(fs.readFileSync(log, 'utf8')).configDir;
+  };
+  for (const given of ['.claude-work', path.join('..', '.claude-work'), '.']) {
+    assert.equal(await configDir(given), path.resolve(given), given);
+    // The same folder read here under its relative path is that folder, not another of its name.
+    for (const roots of [[], [given], [path.resolve(given)]]) assert.equal(previewWith({ CLAUDE_CONFIG_DIR: given }, roots).folder, path.basename(path.resolve(given)), `${given} · ${roots}`);
+  }
+  const whole = `${path.join(tmpDir('centaur-login-'), '.claude-work')}${path.sep}`;
+  assert.equal(await configDir(whole), whole, 'as it was written');
+  if (!WINDOWS) assert.equal(await configDir(''), '');        // Windows has no empty variable
+  assert.equal(await configDir(undefined), null);
+});
+
+test('a preview names the variables of the run\'s environment that hold a login Claude Code takes before the folder\'s: their names and no value; an empty one is not set, and a gateway\'s address and extra headers are no login', () => {
+  const none = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS'];
+  for (const name of CREDENTIAL_VARS) {
+    const p = previewWith({ CLAUDE_CONFIG_DIR: '/home/me/.claude-work', [name]: 'the-value-of-it' });
+    assert.deepEqual(p.credentials, none.includes(name) ? [] : [name], name);
+    assert.ok(!JSON.stringify(p).includes('the-value-of-it'), name);
+    assert.deepEqual(previewWith({ [name]: '' }).credentials, [], `${name}, empty`);
+  }
+  assert.deepEqual(previewWith({ ANTHROPIC_API_KEY: 'a', PATH: '/bin', ANTHROPIC_AUTH_TOKEN: 'b' }).credentials, ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'], 'in the order Claude Code takes them');
+  assert.deepEqual(previewWith({}).credentials, []);
 });
 
 test('one run: its owner\'s pid file lies beside its directory, never in it, and the record is kept once', async () => {

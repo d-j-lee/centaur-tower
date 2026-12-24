@@ -1891,6 +1891,15 @@ test('brief: the preview as the tower made it → the confirm code → the run �
   for (const [cols, h] of [[80, 23], [120, 39]]) fits(w.rows({ cols, rows: h }), cols, `brief ${cols}`);
 });
 
+test('brief: a preview made in a shell with a credential variable set names it under where it sends', async () => {
+  const sentence = '이 셸에 ANTHROPIC_API_KEY이(가) 있어 그 폴더의 로그인보다 먼저 쓰일 수 있음';
+  const drawn = async (over) => (await open('overlay.brief', rig({ preview: { ...PREVIEW, folder: '.claude-work', ...over }, answer: false }))).draw({ cols: 120, rows: 30 });
+  const rows = await drawn({ credentials: ['ANTHROPIC_API_KEY'] });
+  const at = rows.findIndex((r) => r.includes('보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude-work)'));
+  assert.ok(at >= 0 && rows[at + 1].includes(sentence), rows.join('\n'));
+  for (const over of [{ credentials: [] }, {}]) assert.doesNotMatch((await drawn(over)).join('\n'), /그 폴더의 로그인/, 'none, and an older tower\'s preview, which says nothing of them');
+});
+
 test('brief: v pages the digest, drawn and not sent to the terminal; a cancelled code sends nothing and b asks again', async () => {
   const r = rig({ preview: PREVIEW, answer: false });
   const w = await open('overlay.brief', r);

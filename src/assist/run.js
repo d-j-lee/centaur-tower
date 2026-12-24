@@ -23,6 +23,7 @@ import { stopTree } from '../store/proc.js';
 import { redact, redactDeep } from '../core/redact.js';
 import { digestOf, ASK_MAX } from '../core/digest.js';
 import { folderNames } from '../core/partition.js';
+import { credentialNames } from '../core/pilot/env.js';
 
 const PROMPTS = path.join(path.dirname(fileURLToPath(import.meta.url)), 'prompts');
 const SETTING_SOURCES = Object.freeze(['user', 'user,project', 'local']);
@@ -237,7 +238,8 @@ function sweep(home, judge) {
 /**
  * A run from start to clean-up: a directory of its own (0700, holding only system.md) under <home>/assist, with the pid
  * of the process that owns it in run-<uuid>.pid beside it; a session id of its own; the assisting session told which
- * state directory is in use (CENTAUR_HOME = home), so a hook in it writes where this run cleans up. Afterwards neither
+ * state directory is in use (CENTAUR_HOME = home), so a hook in it writes where this run cleans up, and given the
+ * configuration folder its preview named (a relative CLAUDE_CONFIG_DIR as its whole path). Afterwards neither
  * the directory, nor its pid file, nor the state a hook made under that id (sessions/<uuid>/, events/<uuid>.jsonl) is
  * left — after a stop (killAll) too, synchronously. Before it starts, it removes what runs of gone processes left.
  * @param {{home:string, stdin:string, system:string, policy:object, claude:object, env?:object, signal?:AbortSignal,
@@ -278,6 +280,9 @@ export async function assistOnce({ home, stdin, system, policy, claude, env = pr
     try { fs.chmodSync(dir, DIR_MODE); } catch { /* Windows: no modes */ }
     fs.writeFileSync(path.join(dir, 'system.md'), system, { mode: FILE_MODE, flag: 'wx' });
     const childEnv = { ...(env ?? process.env), CENTAUR_HOME: path.resolve(home) };
+    // It starts in `dir`: a CLAUDE_CONFIG_DIR that would be another folder from there is given as the one it is from here.
+    const configDir = (env ?? process.env).CLAUDE_CONFIG_DIR;
+    if (configDir && path.resolve(dir, configDir) !== path.resolve(configDir)) childEnv.CLAUDE_CONFIG_DIR = path.resolve(configDir);
     result = await runAssist({ stdin, policy, claude, cwd: dir, sessionUuid: uuid, env: childEnv, signal, timeoutMs, graceMs, spawn, platform });
   } finally {
     onces.delete(entry);
@@ -346,18 +351,30 @@ export function systemPrompt(kind, lang = 'ko') {
 
 /**
  * What the configuration folder whose login a run started with `env` uses is called: CLAUDE_CONFIG_DIR's there, else
- * ~/.claude — whichever account the session it is sent belongs to, for a run is handed that environment as it is
- * (assistOnce) and no folder is chosen for it. Called as the accounts are (folderNames) among the folders read here
- * (`roots`). Only its path is looked at: nothing in it is read, a login least of all.
+ * ~/.claude — whichever account the session it is sent belongs to, for a run is handed that folder (assistOnce) and no
+ * other is chosen for it. Called as the accounts are (folderNames) among the folders read here (`roots`), each by its
+ * whole path. Only its path is looked at: nothing in it is read, a login least of all.
  */
 function loginFolder(env, roots) {
-  const root = claudeRoot(env);
-  return folderNames([...roots, root], { win: process.platform === 'win32' }).get(root);
+  const root = path.resolve(claudeRoot(env));
+  return folderNames([...roots.map((r) => path.resolve(r)), root], { win: process.platform === 'win32' }).get(root);
+}
+
+/**
+ * Of the credential and provider variables (CREDENTIAL_VARS), those that are no credential in the order Claude Code
+ * picks one by, before the folder's login (GROUND-TRUTH §8): a gateway's address, and headers added to each request.
+ */
+const NO_LOGIN = Object.freeze(['ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS']);
+/** The variables set in `env` that a run may use before the folder's login, by name: an empty one is not set. */
+function credentialsIn(env) {
+  const set = Object.fromEntries(Object.entries(env).filter(([, value]) => value));
+  return credentialNames(set, { platform: process.platform === 'win32' ? 'win32' : 'linux' }).filter((name) => !NO_LOGIN.includes(name));
 }
 
 /**
  * What a run would send, exactly: the digest with the ask after it, masked (the ask too), and the system prompt; and
- * where to: `folder`, what the configuration folder whose login it uses is called.
+ * where to: `folder`, what the configuration folder whose login it uses is called, and `credentials`, the names of the
+ * variables it may use before that login.
  * `sha` is SHA-256 of the stdin bytes (UTF-8): a run sends the preview that has it, and nothing else.
  * @param {{detail:object, kind:string, ask?:string, lang?:string, now:number, policy:object, memos?:object[], env?:object, roots?:string[]}} o
  *   env: the environment the run will be started with, as assistOnce takes it · roots: the configuration folders read here
@@ -372,7 +389,7 @@ export function previewOf({ detail, kind, ask = '', lang = 'ko', now, policy, me
   return {
     kind, lang: lang === 'en' ? 'en' : 'ko', stdin, system: systemPrompt(kind, lang), chars: stdin.length, masked: d.masked,
     sha: crypto.createHash('sha256').update(stdin, 'utf8').digest('hex'), markers: d.markers, basis: d.basis,
-    folder: loginFolder(env, roots), run, model: run.model, maxUsd: run.maxUsdPerRun,
+    folder: loginFolder(env, roots), credentials: credentialsIn(env), run, model: run.model, maxUsd: run.maxUsdPerRun,
   };
 }
 
