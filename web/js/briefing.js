@@ -105,14 +105,14 @@ function AwayLine({ why, onNotify, onClose }) {
 const OUT_NAMED = 3;
 /**
  * What the tower's start took out of delivery and nobody has put back (D6; the rows' `takenOut`): the directives, then
- * the north stars, each counted over the board, with the first few sessions it is of. The start itself changed what goes
- * to those sessions, and only the human puts it back, so it is said until then.
+ * the north stars, each counted over the board, with the first few sessions it is of (`key`: its words, of one session or
+ * of several). The start itself changed what goes to those sessions, and only the human puts it back, so it is said until then.
  * @param {object[]} sessions @returns {{key:string, n:number, named:object[], more:number}[]}
  */
 export function takenOutLines(sessions) {
-  return [['brief.out.directives', (o) => o.directives], ['brief.out.north', (o) => (o.northStar ? 1 : 0)]].flatMap(([key, count]) => {
+  return [['brief.out.directives', 'brief.out.directives.one', (o) => o.directives], ['brief.out.north', 'brief.out.north.one', (o) => (o.northStar ? 1 : 0)]].flatMap(([key, one, count]) => {
     const of = sessions.filter((s) => s.takenOut && count(s.takenOut) > 0);
-    return of.length ? [{ key, n: of.reduce((n, s) => n + count(s.takenOut), 0), named: of.slice(0, OUT_NAMED), more: Math.max(0, of.length - OUT_NAMED) }] : [];
+    return of.length ? [{ key: of.length === 1 ? one : key, n: of.reduce((n, s) => n + count(s.takenOut), 0), named: of.slice(0, OUT_NAMED), more: Math.max(0, of.length - OUT_NAMED) }] : [];
   });
 }
 function TakenOut({ lines }) {
