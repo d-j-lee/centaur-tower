@@ -90,16 +90,19 @@ const ASSIST_WATCHED = 20;
 const ASSIST_LISTED_MS = 30_000;
 const KEPT_MAX = 64;
 
+/** What a write gives when its reader or its terminal went away (Windows can call it EOF): the reader has what it wanted. */
+const GONE_CODES = new Set(['EPIPE', 'EOF', 'EIO']);
+
 /**
  * A terminal written as a file: one frame, nothing redrawn, so --frame prints the same on a terminal and into a pipe. On a
  * terminal the frame leaves the last column alone, as every line the cockpit draws does (a terminal that wraps at the last
- * column would add a blank row).
+ * column would add a blank row). `failed` gets the error of a write that was not made.
  */
-function frameOut(out) {
+function frameOut(out, failed) {
   const cols = out.columns > 0 ? out.columns : 120;
   return {
     isTTY: false, columns: out.isTTY ? Math.max(1, cols - 1) : cols, rows: out.rows > 0 ? out.rows : 24,
-    write: (s, cb) => out.write(s, cb), on() {}, off() {},
+    write: (s, cb) => out.write(s, (err) => { if (err) failed(err); cb?.(err); }), on() {}, off() {},
   };
 }
 
@@ -250,6 +253,7 @@ export async function runCockpit(opts = {}) {
   let state = new State(home);
   const early = [];               // the tower's words before the screen exists
   let screen = null;
+  let unwritten = null;           // --frame: why the frame was not written (a full disk), the first failure
   const log = (...parts) => {
     const line = [['yellow', t('ck.tower.log', { text: logText(parts) })]];
     if (screen) screen.print([line]); else early.push(line);
@@ -447,7 +451,7 @@ export async function runCockpit(opts = {}) {
 
   // ── the screen and the keyboard
   screen = (opts.screen ?? createScreen)({
-    out: opts.frame ? frameOut(out) : out, inp: opts.frame ? null : inp, now, color, footerMax: footerOn ? 4 : 1,
+    out: opts.frame ? frameOut(out, (err) => { unwritten ??= err; }) : out, inp: opts.frame ? null : inp, now, color, footerMax: footerOn ? 4 : 1,
     wt: !!env.WT_SESSION, sync: opts.frame ? 'off' : 'probe', cursorRow: env.TERM_PROGRAM === 'vscode' ? 'keep' : 'ask',
   });
   if (intro && !opts.frame) screen.print([intro]);
@@ -1506,6 +1510,7 @@ export async function runCockpit(opts = {}) {
     if (opts.frame) {
       redraw();
       await stop();
+      if (unwritten && !GONE_CODES.has(unwritten.code)) throw unwritten;
       return cockpit;
     }
     if (stopped) return cockpit;      // stopped during that first look: the keyboard is not taken any more

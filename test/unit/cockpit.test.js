@@ -1838,6 +1838,31 @@ for (const [where, code] of [['out', 'EIO'], ['inp', 'EIO'], ['out', 'EPIPE'], [
   });
 }
 
+test('--frame whose write failed ends with that error, as centaur glance does; a reader or a terminal that went away is a quiet end', { timeout: 30_000 }, async (t) => {
+  const { root } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  const frame = (code) => {
+    const out = new EventEmitter();
+    let failed = false;
+    Object.assign(out, { isTTY: false, write(s, cb) {
+      const err = ttyError(code);
+      process.nextTick(() => { cb?.(err); if (!failed) { failed = true; process.nextTick(() => out.emit('error', err)); } });
+      return true;
+    } });
+    return runCockpit({ root: [root], home, out, inp: keyboard(), frame: true, lang: 'ko', env: {} });
+  };
+  await assert.rejects(frame('ENOSPC'), { code: 'ENOSPC' });
+  for (const code of ['EPIPE', 'EIO', 'EOF']) assert.equal(typeof (await frame(code)).stop, 'function', code);
+  if (!fs.existsSync('/dev/full')) { t.diagnostic('no /dev/full here: the command itself is not run'); return; }
+  const full = fs.openSync('/dev/full', 'w');
+  try {
+    const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'centaur.js');
+    const r = spawnSync(process.execPath, [bin, 'cockpit', '--frame', '--root', root, '--home', home], { stdio: ['ignore', full, 'pipe'], encoding: 'utf8', timeout: 20_000 });
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /ENOSPC/);
+  } finally { fs.closeSync(full); }
+});
+
 test('a cockpit whose terminal went away is over in a bounded time, whatever its tower still waits for', { timeout: 30_000 }, async () => {
   const h = await hosting();
   const { tower } = h.cockpit;
