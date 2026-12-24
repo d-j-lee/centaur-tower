@@ -430,9 +430,9 @@
 
 ## S78. Claude Code 2.1.347의 새 기록 종류
 
-- **왜**: 첫 Windows 파일럿 PC의 실제 기록에서 doctor가 모르는 기록 종류 여덟 가지를 셌다(이름과 수는 [GROUND-TRUTH](GROUND-TRUTH.md) 머리의 측정 환경 문단). 관제탑은 모르는 종류를 건너뛴다. 그 가운데 권한 모드와 이어진 세션(`continued-in`)은 화면이 쓸 수 있는 신호일 수 있다.
-- **붙는 곳**: GROUND-TRUTH §2의 레코드 표, `normalize.js`(D3), `measured.test.js`.
-- **먼저 확인할 것**: 각 종류의 실제 키와 값(CLAUDE.md의 "포맷이 달라 보이면" 차례). 어느 판부터 생겼는지.
+- **왜**: 첫 Windows 파일럿 PC의 실제 기록에서 doctor가 이 판이 모르는 기록 종류 여덟 가지를 셌다(이름과 수는 [GROUND-TRUTH](GROUND-TRUTH.md) 머리의 측정 환경 문단). 관제탑은 모르는 종류를 건너뛰지만, doctor와 화면은 그런 PC에서 늘 그 종류들을 알린다. 늘 켜진 알림은 Claude Code가 정말 새로 더한 종류를 가린다. 클라우드 세션에서 같은 알림을 내던 넷(`derived-from`, `data-flow-records`, `data-flow-incomplete`, `call-started`)은 키와 형을 재어 보조 레코드로 읽는다(GROUND-TRUTH §2). 여덟은 키를 재지 않아 그대로다. 그 가운데 권한 모드와 이어진 세션(`continued-in`)은 화면이 쓸 수 있는 신호일 수 있다.
+- **붙는 곳**: GROUND-TRUTH §2의 레코드 표, `normalize.js`(D3), `measured.test.js`, `src/demo/fabricate.js`.
+- **먼저 확인할 것**: 데스크톱 기록에서 여덟 종류 각각의 실제 키와 값의 형(CLAUDE.md의 "포맷이 달라 보이면" 차례). 키를 재기 전에는 보조 레코드에 넣지 않는다. 어느 판부터 생겼는지는 기록이 시작한 판 앞일 수 있어 기록만으로는 말할 수 없다.
 
 ## S79. doctor가 안내하는 명령의 이름
 

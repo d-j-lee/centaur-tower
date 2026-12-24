@@ -104,7 +104,7 @@ export const ko = {
   // (cl.health.h), and the briefing's where the human has something to do about them (D100).
   'empty.p': 'Claude Code를 실행하면 여기에 스트립이 생깁니다.', 'empty.look': '먼저 둘러보려면 {cmd} 명령을 실행하세요.',
   'cl.health.h': '이 관제탑이 읽는 곳',
-  'health.watch': '감시 중', 'health.sessions': '세션 {n}개 · 보관 {a}개', 'health.hooks': '훅이 보인 세션 {n}개', 'health.drift': '포맷 드리프트: 모르는 레코드 종류 {kinds}', 'health.nodrift': '포맷 드리프트 없음',
+  'health.watch': '감시 중', 'health.sessions': '세션 {n}개 · 보관 {a}개', 'health.hooks': '훅이 보인 세션 {n}개', 'health.drift': '이 판이 모르는 레코드 종류: {kinds}. Claude Code가 더했을 수 있습니다(docs/GROUND-TRUTH.md)', 'health.nodrift': '모든 레코드 종류를 압니다',
   'health.archived': '보관 {a}개',
   'health.noroot': 'projects 디렉터리가 없습니다', 'health.errors': '읽지 못한 세션 {n}개', 'health.records': '해석하지 못한 레코드 {n}개. 그 세션의 요약에 빠진 것이 있을 수 있습니다.',
   // A directive handed to a wake (C25): inferred, never "delivered" (P4).
@@ -210,7 +210,7 @@ export const en = {
   'g.cost.record': 'transcript', 'g.cost.record.tip': 'The estimate Claude Code wrote into the transcript, as of when it wrote it',
   'empty.p': 'Start Claude Code and its strip appears here.', 'empty.look': 'To look around first, run {cmd}.',
   'cl.health.h': 'What this tower reads',
-  'health.watch': 'Watching', 'health.sessions': '{n} session(s) · {a} archived', 'health.hooks': '{n} session(s) where hooks were seen', 'health.drift': 'Format drift: unknown record kinds {kinds}', 'health.nodrift': 'No format drift',
+  'health.watch': 'Watching', 'health.sessions': '{n} session(s) · {a} archived', 'health.hooks': '{n} session(s) where hooks were seen', 'health.drift': 'Record kinds this version does not know: {kinds}. Claude Code may have added them (docs/GROUND-TRUTH.md)', 'health.nodrift': 'Every record kind is recognised',
   'health.archived': '{a} archived',
   'health.noroot': 'no projects directory here', 'health.errors': '{n} session(s) could not be read', 'health.records': '{n} record(s) could not be interpreted. Something may be missing from the summaries of those sessions.',
   'flow.out.woken': 'woken (inferred)', 'flow.out.unconfirmed': 'wake not confirmed',

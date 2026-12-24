@@ -345,6 +345,37 @@ export class FakeSession {
     return this;
   }
 
+  // Four auxiliary records a cloud session wrote, 2.1.337–2.1.358 (GROUND-TRUTH §2): measured by their keys and value types
+  // only, so every value below is made up. No timestamp, uuid or version, but for call-started's timestamp.
+
+  /** `derived-from`: `v` and the sessions this one comes from (each one measured named its own session). */
+  derivedFrom() {
+    this.records.push({ type: 'derived-from', v: 1, sessionId: this.id, sessions: [{ type: 'made-up', id: this.id, via: 'made-up' }] });
+    return this;
+  }
+
+  /** `data-flow-records`: `v` and a list of objects; in a subagent's transcript it names the agent too. */
+  dataFlow(records = [{ listed: ['made-up'], mark_sent_by: 'made-up', response_id: `r-${hex(this.n, 4)}` }]) {
+    this.records.push({ type: 'data-flow-records', v: 1, sessionId: this.id, ...(this.agentId ? { agentId: this.agentId } : {}), records });
+    return this;
+  }
+
+  /** `data-flow-incomplete`: `v` and a list of numbers. */
+  dataFlowIncomplete(codes = [1, 2]) {
+    this.records.push({ type: 'data-flow-incomplete', v: 1, sessionId: this.id, codes });
+    return this;
+  }
+
+  /**
+   * A call written first as `call-started` — the id, tool and whole input of the call, the prompt it serves and the record
+   * before it — and then as the call itself (tool()). Measured: 218 of 239 came before their `tool_use`, the rest after it.
+   */
+  startedCall(name, input, res = {}) {
+    const prompt = this.records.findLast((r) => r.type === 'user' && typeof r.message?.content === 'string' && !r.isCompactSummary);
+    this.records.push({ type: 'call-started', sessionId: this.id, timestamp: new Date(this.clock).toISOString(), toolUseId: `toolu_${this.id.slice(0, 6)}${hex(this.toolN + 1, 8)}`, name, input, promptUuid: prompt?.uuid ?? null, lastRowUuid: this.parent });
+    return this.tool(name, input, res);
+  }
+
   /** Any other raw record (used to exercise the drift sensor). */
   raw(record) { this.records.push({ sessionId: this.id, ...record }); return this; }
 

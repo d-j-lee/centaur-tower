@@ -714,7 +714,7 @@ export async function runDoctor(opts = {}, io = {}) {
   add(claude.level, 'Claude Code', claude.detail);
   const kinds = Object.entries(h.drift);
   add(kinds.length ? 'warn' : 'ok', 'Transcript format', kinds.length
-    ? `unknown record kinds: ${kinds.map(([k, n]) => `${k} ×${n}`).join(', ')} — Claude Code's format has moved; see docs/GROUND-TRUTH.md`
+    ? `record kinds this version does not know: ${kinds.map(([k, n]) => `${k} ×${n}`).join(', ')} — Claude Code may have added them; see docs/GROUND-TRUTH.md`
     : 'every record kind is recognised');
   if (h.badLines) add('warn', 'Unreadable lines', `${h.badLines} line(s) could not be parsed`);
 

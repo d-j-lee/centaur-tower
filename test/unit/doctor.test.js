@@ -14,6 +14,7 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { INTERRUPT_MIN_CLAUDE, WAKE_MIN_CLAUDE } from '../../src/core/version.js';
 import { noteTimeout } from '../../src/store/unanswered.js';
+import { setLang, t } from '../../web/js/i18n.js';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -31,7 +32,8 @@ async function doctorOn(sessions, { registry = [] } = {}) {
   console.log = (...args) => lines.push(args.map(String).join(' '));
   let code;
   try { code = await runDoctor({ root: [root], home: tmpDir('centaur-home-'), json: true }); } finally { console.log = log; }
-  return { code, check: JSON.parse(lines.join('\n')).checks.find((c) => c.name === 'Claude Code') };
+  const { checks } = JSON.parse(lines.join('\n'));
+  return { code, check: checks.find((c) => c.name === 'Claude Code'), checks };
 }
 const now = Date.now();
 const session = (version, endsAgo, o = {}) => fake({ cwd: `/work/${version}`, version, start: now - endsAgo - MIN, ...o }).prompt('go').end('끝났습니다.');
@@ -73,6 +75,33 @@ test('doctor says so when no session has named its version, and shows a planted 
   assert.equal(planted.check.level, 'info');
   assert.ok(!/[\u0000-\u001f\u007f]/.test(planted.check.detail), JSON.stringify(planted.check.detail));
   assert.match(planted.check.detail, /not a version form known here/);
+});
+
+// doctor's "Transcript format" line, and the tower's words for the same health: record kinds this version does not know,
+// which Claude Code may have added — not a format that has moved. The four auxiliary kinds measured in a cloud session
+// (GROUND-TRUTH §2) are known; a kind nobody has measured is still named, so a real new kind is never hidden.
+test('doctor names the record kinds this version does not know and says Claude Code may have added them; the measured auxiliary kinds are known', async () => {
+  const format = (r) => r.checks.find((c) => c.name === 'Transcript format');
+  const cloud = fake({ cwd: '/work/aux', version: '2.1.357', start: now - 2 * HOUR }).prompt('go')
+    .raw({ type: 'derived-from', v: 1, sessions: [] }).raw({ type: 'data-flow-records', v: 1, records: [] }).raw({ type: 'data-flow-incomplete', v: 1, codes: [] })
+    .raw({ type: 'call-started', timestamp: new Date(now - HOUR).toISOString(), toolUseId: 'toolu_x', name: 'Bash', input: {}, promptUuid: 'u-1', lastRowUuid: 'u-1' })
+    .end('끝났습니다.');
+  const known = await doctorOn([cloud]);
+  assert.deepEqual([format(known).level, format(known).detail], ['ok', 'every record kind is recognised']);
+  const added = await doctorOn([fake({ cwd: '/work/new', version: '2.1.358', start: now - 2 * HOUR }).prompt('go').raw({ type: 'zz-new' }).raw({ type: 'zz-new' }).end('끝났습니다.')]);
+  assert.equal(added.code, 0, 'a warning, never a failure');
+  assert.equal(format(added).level, 'warn');
+  assert.equal(format(added).detail, 'record kinds this version does not know: zz-new ×2 — Claude Code may have added them; see docs/GROUND-TRUTH.md');
+  try {
+    for (const [lang, mayHave, drift] of [['ko', /Claude Code가 더했을 수 있습니다/, /드리프트|움직/], ['en', /Claude Code may have added them/, /drift|moved/i]]) {
+      setLang(lang);
+      const said = t('health.drift', { kinds: 'zz-new' });
+      assert.ok(said.includes('zz-new') && mayHave.test(said) && said.includes('GROUND-TRUTH'), `${lang}: ${said}`);
+      for (const words of [said, t('health.nodrift')]) assert.doesNotMatch(words, drift, `${lang}: ${words}`);
+    }
+  } finally {
+    setLang('ko');
+  }
 });
 
 // ── answering from the tower (D91, D92) ─────────────────────────────────────────────────────────────────────────────

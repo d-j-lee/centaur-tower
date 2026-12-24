@@ -7,7 +7,10 @@ import { NAME_KEEP, clip } from './text.js';
 import { keptId } from './redact.js';
 import { holdsWakeText, isWakeText, WAKE_HEADER } from './wake.js';
 
-const AUX_TYPES = new Set(['last-prompt', 'tools-used', 'atis-latch', 'file-history-snapshot', 'queue-operation', 'progress', 'tag', 'agent-name', 'api-request-route']);
+// Counted as known, never read. The last four were measured in a cloud session, 2.1.337–2.1.358 (GROUND-TRUTH §2), by their
+// keys and value types only: `call-started` repeats a call's whole input, which the `tool_use` itself carries.
+const AUX_TYPES = new Set(['last-prompt', 'tools-used', 'atis-latch', 'file-history-snapshot', 'queue-operation', 'progress', 'tag', 'agent-name', 'api-request-route',
+  'derived-from', 'data-flow-records', 'data-flow-incomplete', 'call-started']);
 /** How long a pull request's URL is kept: as long as any real one is, and never a megabyte of anything. */
 const URL_KEEP = 500;
 /** Marker the Centaur hook puts around a delivered directive, so delivery can be observed in the transcript. */

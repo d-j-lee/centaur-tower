@@ -277,13 +277,17 @@ export function buildDemo(now = Date.now(), opts = {}) {
   // 5 ── your turn: finished, but edited after the last check — its terminal still open, a resting session the live demo
   // can wake (D93): hooked, on a Claude Code that can be woken (2.1.345 or newer), its process alive by the registry ────
   const docs = '/work/docs-site';
+  // It also writes, one of each, the four auxiliary records measured in a cloud session (GROUND-TRUTH §2), made-up values.
   const s5 = S(5, docs, { branch: 'docs/v2-spec', name: 'api-docs-v2', version: '2.1.346' })
+    .derivedFrom()
     .prompt('API 문서를 v2 스펙에 맞춰 갱신해줘.')
     .say('스펙 파일과 현재 문서의 차이를 뽑습니다.')
-    .tool('Bash', { command: 'node scripts/diff-spec.mjs v1 v2' }, { text: '14 endpoints changed', ms: 3000 })
+    .startedCall('Bash', { command: 'node scripts/diff-spec.mjs v1 v2' }, { text: '14 endpoints changed', ms: 3000 })
+    .dataFlow()
     .tool('Edit', { file_path: `${docs}/docs/api/orders.md`, old_string: 'v1/orders', new_string: 'v2/orders\n\n> v1은 2027-03에 종료됩니다.' })
     .tool('Edit', { file_path: `${docs}/docs/api/refunds.md`, old_string: 'v1/refunds', new_string: 'v2/refunds' })
     .tool('Bash', { command: 'npm run build' }, { text: 'built in 8.1s', ms: 9000 })
+    .dataFlowIncomplete()
     .tool('Edit', { file_path: `${docs}/docs/api/webhooks.md`, old_string: 'v1/hooks', new_string: 'v2/webhooks\n\n서명 헤더가 바뀌었습니다.' })
     .tool('Edit', { file_path: `${docs}/sidebars.js`, old_string: "'api/hooks'", new_string: "'api/webhooks'" })
     .end('v2 스펙의 14개 엔드포인트 변경을 문서에 반영했습니다. 웹훅 문서는 파일명이 바뀌어 사이드바도 수정했습니다.')

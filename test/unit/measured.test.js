@@ -42,6 +42,41 @@ test('the route record 2.1.337 writes is counted as auxiliary, not flagged as dr
   assert.deepEqual(load(made).drift.unknown, {});
 });
 
+// A cloud session written by 2.1.337–2.1.358 (GROUND-TRUTH §2): four more kinds with no `version`, `uuid` or `cwd`. Key names
+// and value types as measured; every value here is made up. `call-started` alone has a timestamp and no `v`; its `toolUseId`,
+// `name` and `input` were those of a `tool_use` in the same file (239 of 239), written before it 218 times.
+test('the four auxiliary kinds a cloud session writes are counted as auxiliary, not flagged as drift; a kind nobody has measured still is', () => {
+  const sid = '0a1b2c3d-0000-4000-8000-0000000000aa';
+  const measured = {
+    'derived-from': { type: 'derived-from', v: 1, sessionId: sid, sessions: [{ type: 'made-up', id: sid, via: 'made-up' }] },
+    'data-flow-records': { type: 'data-flow-records', v: 1, sessionId: sid, records: [{ listed: ['made-up'], mark_sent_by: 'made-up', response_id: 'r-1' }, { tool_name: 'Bash', tool_use_id: 'toolu_made_up', touched: { action: 'made-up', id: 'x-1', kind: 'made-up' } }] },
+    'data-flow-incomplete': { type: 'data-flow-incomplete', v: 1, sessionId: sid, codes: [1, 2] },
+    'call-started': { type: 'call-started', sessionId: sid, timestamp: '2026-12-23T10:00:00.000Z', toolUseId: 'toolu_made_up', name: 'Bash', input: { command: 'ls', description: 'list' }, promptUuid: 'u-1', lastRowUuid: 'u-2' },
+  };
+  for (const [type, record] of Object.entries(measured)) assert.equal(normalize(record, 1).kind, 'aux', type);
+  const f = fake().prompt('go');
+  for (const record of Object.values(measured)) f.raw(record);
+  f.end('끝').raw({ type: 'zz-new' });
+  assert.deepEqual(load(f).drift.unknown, { 'zz-new': 1 }, 'the four are known; a kind nobody has measured is still counted');
+  // The demo writes the same shapes, one of each.
+  const made = fake().derivedFrom().prompt('go').startedCall('Bash', { command: 'ls', description: 'list' }, { text: 'a.txt' }).dataFlow().dataFlowIncomplete().end('끝');
+  for (const [type, record] of Object.entries(measured)) {
+    assert.deepEqual(made.records.filter((r) => r.type === type).map((r) => Object.keys(r).sort()), [Object.keys(record).sort()], type);
+  }
+  const started = made.records.find((r) => r.type === 'call-started');
+  const use = made.records.find((r) => r.type === 'assistant' && r.message.content[0].type === 'tool_use');
+  const block = use.message.content[0];
+  assert.deepEqual([started.toolUseId, started.name, started.input], [block.id, block.name, block.input], 'it names the call that follows');
+  assert.ok(made.records.indexOf(started) < made.records.indexOf(use), 'and comes before it');
+  assert.equal(started.promptUuid, made.records.find((r) => r.type === 'user').uuid);
+  assert.equal(made.records.find((r) => r.type === 'derived-from').sessions[0].id, made.id, 'it named its own session, as all 15 measured did');
+  assert.deepEqual(load(made).drift.unknown, {});
+  // In a subagent's transcript the data-flow record also names its agent (33 of 33).
+  const parent = fake().prompt('go').agent({ type: 'general-purpose', description: 'look', build: (a) => a.dataFlow().end('ok') });
+  const [{ agentId, records }] = parent.agents;
+  assert.deepEqual(records.filter((r) => r.type === 'data-flow-records').map((r) => [Object.keys(r).sort(), r.agentId]), [[['agentId', 'records', 'sessionId', 'type', 'v'], agentId]]);
+});
+
 // ── Background work and wakes (measured on this machine, 2.1.332: a cloud session that ran workflows) ──
 // The records below are written by hand in the measured shape: real field names, made-up content.
 const SID = '0a1b2c3d-0000-4000-8000-000000000001';
