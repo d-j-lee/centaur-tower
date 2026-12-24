@@ -1119,6 +1119,57 @@ test('with nobody watching, the footer says where an approval goes as the gate p
   } finally { await cockpit.stop(); }
 });
 
+/** Row B of the footer: who watches. */
+const watchRow = (cockpit) => cockpit.view().footer.find((r) => r.includes(t('ck.watch.by')) || r.includes(t('ck.watch.none'))) ?? cockpit.view().footer.join('\n');
+
+test('the footer says this terminal watches as soon as the tower counts it so: at the start, and at the first key after a break; other beats read no health', { timeout: 30_000 }, async () => {
+  const { cockpit, c } = await hosting({ cols: 160 });
+  let reads = 0;
+  const health = cockpit.port.health;
+  cockpit.port.health = () => { reads += 1; return health(); };
+  cockpit.tower.desk.clock = c.now;      // the tower's time is the test's too: who watches runs out by it
+  try {
+    assert.ok(watchRow(cockpit).endsWith(`${t('ck.watch.by')} ${t('ck.watch.you')}`), `at the start: ${watchRow(cockpit)}`);
+    // Four minutes at the keyboard, a key every five seconds: a beat every ten, and never a health read for one of them.
+    for (let i = 0; i < 48; i += 1) { cockpit.press(k('j', c.at(5000))); await cockpit.settle(); }
+    assert.equal(reads, 0, 'a beat of a terminal that is counted already reads no health');
+    // A break of five minutes: the tower counts nobody, and the footer says so.
+    c.at(5 * 60_000);
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.ok(watchRow(cockpit).includes(t('ck.watch.none')), `after the break: ${watchRow(cockpit)}`);
+    // The first key after it, a second after that read of the health.
+    reads = 0;
+    cockpit.press(k('j', c.at(1000)));
+    await cockpit.settle();
+    assert.ok(watchRow(cockpit).endsWith(`${t('ck.watch.by')} ${t('ck.watch.you')}`), `at the first key: ${watchRow(cockpit)}`);
+    assert.equal(reads, 1);
+  } finally { await cockpit.stop(); }
+});
+
+test('an attached cockpit says it watches as soon as its tower counts it, also when it attaches to a tower again', { timeout: 30_000 }, async () => {
+  const { root } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+  const you = () => `${t('ck.watch.by')} ${t('ck.watch.you')}`;
+  try {
+    const { cockpit, c } = await attached(tower, { root, home, cols: 160 });
+    try {
+      assert.ok(watchRow(cockpit).endsWith(you()), `attached: ${watchRow(cockpit)}`);
+      tower.auth.revoke(tower.auth.clients().find((x) => x.label === '노트북').id, { kind: 'page', id: 'page', label: 'page' });
+      await cockpit.refresh();
+      await cockpit.settle();
+      tower.desk.presence.clear();       // nobody counts any more: the beats of the revoked terminal ran out
+      const { ticket } = tower.auth.mintTicket('terminal', { label: '노트북 2', by: 'test' });
+      cockpit.press(k('A', c.at(2000)));
+      for (const ch of ticket) cockpit.press(k(ch, c.at(30), { name: ch.toLowerCase() }));
+      cockpit.press(k('return', c.at(100)));
+      await cockpit.settle();
+      assert.ok(watchRow(cockpit).endsWith(you()), `attached again: ${watchRow(cockpit)}`);
+    } finally { await cockpit.stop(); }
+  } finally { await tower.stop(); }
+});
+
 /** Changes gate.approveGrants in the policy file. */
 const writeGrants = (home, on) => fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ gate: { approveGrants: on } }));
 /** Changes gate.approveGrants in the policy file and lets the cockpit's next health read see it (one is due 10 s after the last). */

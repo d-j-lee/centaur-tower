@@ -17,7 +17,7 @@ import path from 'node:path';
 import { Index } from '../../store/index.js';
 import { State, ASSIST_TIMEOUT_MAX_SEC } from '../../store/state.js';
 import { runLastsMs } from '../../assist/run.js';
-import { Desk } from '../../store/desk.js';
+import { Desk, WATCHING_MS } from '../../store/desk.js';
 import { centaurHome, claudeRoot } from '../../store/paths.js';
 import { isWithin } from '../../core/text.js';
 import { newMemory, observe, recap, liveOf, liveCountsKey } from '../../core/feed.js';
@@ -329,6 +329,7 @@ export async function runCockpit(opts = {}) {
   let presenceMinutes = state.config().console?.presenceMinutes ?? 2;
   let lastActivity = now();
   let lastPresence = -Infinity;
+  let countedAt = -Infinity;      // the last beat this port's tower answered: it counts this terminal as watching from then, for WATCHING_MS
   let lastHealth = -Infinity;
   const told = [];
   const knownApprovals = new Set();   // at most KNOWN_MAX each: a request adds one (I11)
@@ -440,6 +441,7 @@ export async function runCockpit(opts = {}) {
   /** The port's events: what changed, a new approval request, the act taken away (and why), the tower's alarms. */
   function wire(p) {
     for (const off of offs.splice(1)) off();
+    countedAt = -Infinity;
     offs.push(p.on('change', (ids) => { for (const id of ids ?? []) dirty.add(id); }));
     offs.push(p.on('approval', (a) => { if (a?.sessionId) dirty.add(String(a.sessionId)); if (tickMs > 0 && !stopped) refresh(); }));
     // A run of the assisting session started for a session this cockpit follows (by a window here, the page or another
@@ -691,8 +693,19 @@ export async function runCockpit(opts = {}) {
 
   function presence() {
     if (!can().act || port.mode === 'read-only') return;
-    lastPresence = now();
-    track(port.act.presence().catch(() => {}));
+    const at = now();
+    const beaten = port;
+    lastPresence = at;
+    track(beaten.act.presence().then(() => {
+      if (beaten !== port) return undefined;
+      // The health read before this beat was answered may say that nobody watches: with the first beat, and the first
+      // after the tower stopped counting this terminal, it is read again now, not at its next turn.
+      const counted = at - countedAt < WATCHING_MS;
+      countedAt = at;
+      if (counted) return undefined;
+      lastHealth = -Infinity;
+      return refresh();
+    }).catch(() => {}));
   }
 
   /** Someone is at the keyboard (a key, the window back in focus): the away recap once, and presence. */

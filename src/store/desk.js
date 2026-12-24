@@ -67,7 +67,8 @@ export const CLAIM_BUDGET = 9000;
 const MARK = '[centaur:directive:]\n'.length + '\n\n'.length;
 const itemCost = (d) => d.text.length + d.id.length + MARK;
 const APPROVAL_GRACE_MS = 20_000;
-const WATCHING_MS = 30_000;
+/** How long a beat counts as watching. The cockpit reads the health again at the first beat after a longer gap. */
+export const WATCHING_MS = 30_000;
 /**
  * How long a hidden tab with notifications on counts as watching after its last beat, under gate.waitForNotified (D90):
  * a browser slows a hidden tab's timers to one a minute, so a 30-second beat comes late.
