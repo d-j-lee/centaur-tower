@@ -638,7 +638,7 @@ function useScrolls() {
 const scrollNote = (scrolls) => (scrolls ? ` — ${t('approval.scroll')}` : '');
 
 /** A card's head: its title, the session it asks for, the clock to the deadline (its title by the kind, F2). */
-const CardHead = ({ title, a, session, kind = 'gate', headless = false, clock = true }) => html`<h2>${title}${session && html` <a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${who(session)}</a>`}${clock && html`<${Clock} deadline=${a.deadline} requestedAt=${a.requestedAt} kind=${kind} headless=${headless} />`}</h2>`;
+const CardHead = ({ title, a, session, kind = 'gate', headless = false, clock = true }) => html`<h2>${title}${session && html` <a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${marked(who(session))}</a>`}${clock && html`<${Clock} deadline=${a.deadline} requestedAt=${a.requestedAt} kind=${kind} headless=${headless} />`}</h2>`;
 
 /**
  * What a card of a kind answered from the tower says while its whole record is on its way, or could not be had (then it is
@@ -724,7 +724,7 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
   if (compact) {
     return html`<div class="sheet approval is-compact st-needs_you" data-approval=${a.id} data-kind="gate" ref=${card}>
       <div class="approval-line" key="line">
-        <p class="approval-meta">${session && html`<a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${who(session)}</a> · `}${reason}${reason && ' · '}${meta}</p>
+        <p class="approval-meta">${session && html`<a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${marked(who(session))}</a> · `}${reason}${reason && ' · '}${meta}</p>
         <div class="approval-cmdline">
           <code class="cmd" ref=${box} tabindex="0" aria-label=${t('approval.full', { n: count(command.length) })} translate=${false}>${shownCommand}</code>
           ${!settled && html`<${NorthLine} star=${whole?.northStar} short=${true} />`}
@@ -952,7 +952,7 @@ const ListRow = ({ a, session, now, onOpen }) => {
   const headless = session?.headless === true || a.headless === true;
   return html`<li class="approval-row" data-approval=${a.id}>
     <button class="linkish" onClick=${() => onOpen(a.id)}>
-      ${KIND_WORD[kind] && html`<span class="muted">${t(KIND_WORD[kind])}</span> `}${session && html`<b translate=${false}>${who(session)}</b> `}${said.command
+      ${KIND_WORD[kind] && html`<span class="muted">${t(KIND_WORD[kind])}</span> `}${session && html`<b translate=${false}>${marked(who(session))}</b> `}${said.command
         ? html`<code translate=${false}>${legible(said.text)}${headIsWhole(a) ? '' : '…'}</code>`
         : html`<span translate=${false}>${marked(said.text)}${headIsWhole(a) ? '' : '…'}</span>`}
       <span class="muted"> · ${ago(a.requestedAt, now)}</span></button><${Clock} deadline=${a.deadline} requestedAt=${a.requestedAt} kind=${kind} headless=${headless} /></li>`;

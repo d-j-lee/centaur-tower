@@ -793,7 +793,7 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
           ${cwd && html`<span class="mono deck-cwd" translate=${false} title=${cwd}>${legible(cwd)}</span>`}
           ${d.model && html`<span translate=${false}>${d.model}</span>`}
           ${d.version && !d.meta?.version && html`<span translate=${false}>${t('meta.version', { v: d.version })}</span>`}
-          ${d.entrypoint && html`<span>${tOr(`meta.entry.${d.entrypoint}`, d.entrypoint)}</span>`}
+          ${d.entrypoint && html`<span>${marked(tOr(`meta.entry.${d.entrypoint}`, d.entrypoint))}</span>`}
           ${!loose && mode}
           <span title=${t('pg.started')}>${clock(d.startedAt, true)}</span>
           ${elapsed !== null && elapsed > 0 && html`<span title=${t('pg.elapsed')}>${dur(elapsed)}</span>`}

@@ -2,8 +2,9 @@
 // of the tools it called, its subagents' titles — is drawn with the marks of its hidden characters (format.js marked())
 // on every page surface that names it: the rack, the deck's head and meta strip, the Flow tab's turn list and the files a
 // turn changed, the Reports tab, the story's calls, a subagent's deck, the briefing's list and its list of sessions it
-// could not read, and the archive. A direction override left raw would reorder the words on screen. A mark stays a mark
-// where it is put: inline, in the alarm colour, and the line it is in keeps its height. Each test gets its own tower.
+// could not read, the archive, and the requests at the band. A direction override left raw would reorder the words on
+// screen. A mark stays a mark where it is put: inline, in the alarm colour, and the line it is in keeps its height. Each
+// test gets its own tower.
 // Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -286,5 +287,36 @@ test('marks (A1): the decision ledger shows U+202E in a push\'s remote as a mark
   await out.waitFor();
   const outText = await out.textContent();
   assert.ok(outText.includes(`→ ${MARK}gro.live`) && !outText.includes(RLO), `the ledger row: ${JSON.stringify(outText)}`);
+  assert.deepEqual(problems, []);
+});
+
+test('marks: a request at the band names its session with U+202E as a mark — in the one-line card, the full card and the list past the fifth — and the link reads as it looks; the deck\'s head shows one in where the session runs', async (t) => {
+  const s = new FakeSession({ id: ID, cwd: `/work/zz-${RLO}ppa`, start: Date.now() - 20_000, entrypoint: `cli${RLO}x` }).prompt('배포해줘').say('살펴봅니다.');
+  const other = (id, cwd) => new FakeSession({ id, cwd, start: Date.now() - 20_000 }).prompt('배포해줘').say('살펴봅니다.');
+  const app = await tower(t, [s, other(PLAIN, '/work/api'), other(PLAIN2, '/work/web')]);
+  const { page, problems } = await open(t, app.url);
+  const file = (sessionId, n) => {
+    const a = app.desk.requestApproval({ sessionId, tool: 'Bash', command: `git push --force origin b${n}`, segment: `git push --force origin b${n}`, rule: 'force-push', cwd: '/work', why: '' });
+    app.tower.broadcast('approval', { id: a.id, sessionId });
+    app.tower.broadcast('change', { ids: [sessionId] });
+  };
+  file(ID, 1);
+  const wrong = [];
+  const look = async (what, selector) => {
+    await page.locator(selector).first().waitFor();
+    const text = await page.locator(selector).first().textContent();
+    if (!text.includes(`zz-${MARK}ppa`) || text.includes(RLO)) wrong.push(`${what}: ${JSON.stringify(text)}`);
+  };
+  await look('the one-line card', '.approval.is-compact .approval-who');
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await look('the full card', '.approval:not(.is-compact) h2 .approval-who');
+  if (await page.locator('.approval h2').getByRole('link', { name: `zz-${MARK}ppa`, exact: true }).count() !== 1) wrong.push('the full card\'s link by its name');
+  [PLAIN, PLAIN, PLAIN2, PLAIN2, ID].forEach((id, i) => file(id, i + 2));
+  await look('the list past the fifth', '.approval-row b');
+  await page.evaluate((h) => { location.hash = h; }, `#/s/${ID}`);
+  await page.locator('.deck-meta').waitFor();
+  const meta = await page.locator('.deck-meta').textContent();
+  if (!meta.includes(`cli${MARK}x`) || meta.includes(RLO)) wrong.push(`the deck's head: ${JSON.stringify(meta)}`);
+  assert.deepEqual(wrong, [], 'every place shows the mark, and no raw override is left to act');
   assert.deepEqual(problems, []);
 });
