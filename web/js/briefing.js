@@ -74,7 +74,8 @@ function SinceLine({ groups }) {
 /**
  * The one line the briefing says before the human leaves, and only when it changes what they do (D80): 'headless' — a
  * headless session is at work or waits while the gate, with nobody watching, asks the terminal (`whenUnwatched: "ask"`),
- * which a headless session cannot answer, so its approvals end up denied —, else 'notify' — a session waits for the
+ * which a headless session cannot answer, so its approvals end up denied; not while hooks cannot find the tower, whose gate
+ * then asks nothing —, else 'notify' — a session waits for the
  * human while notifications are off and still to be decided in this browser: never asked for (permission "default", a
  * browser's first state), and the line not closed here (`closed`). Allowed and turned off, the human chose that here;
  * blocked, unsupported or not a secure context, the button could not turn them on: the connection sheet says those.
@@ -87,7 +88,7 @@ function SinceLine({ groups }) {
 export function awayWhy({ sessions = [], health = null, notice = { on: true, can: 'none' }, live = true } = {}) {
   const at = (s, states) => states.includes(s?.status?.state);
   const gate = health?.gate;
-  if (gate?.enabled === true && gate.whenUnwatched === 'ask' && sessions.some((s) => s?.headless === true && at(s, ['working', 'needs_you']))) return 'headless';
+  if (gate?.enabled === true && health.state?.found !== false && gate.whenUnwatched === 'ask' && sessions.some((s) => s?.headless === true && at(s, ['working', 'needs_you']))) return 'headless';
   if (live && notice?.can === 'default' && notice.on !== true && notice.closed !== true && sessions.some((s) => at(s, ['needs_you']))) return 'notify';
   return null;
 }
@@ -104,9 +105,9 @@ function AwayLine({ why, onNotify, onClose }) {
 /** How many sessions a line of takenOutLines names; the number of the rest follows them. */
 const OUT_NAMED = 3;
 /**
- * What the tower's start took out of delivery and nobody has put back (D6; the rows' `takenOut`): the directives, then
- * the north stars, each counted over the board, with the first few sessions it is of (`key`: its words, of one session or
- * of several). The start itself changed what goes to those sessions, and only the human puts it back, so it is said until then.
+ * What waits for the human since a restart of the tower, the last one or one before it (D6; the rows' `takenOut`): the
+ * directives, then the north stars, each counted over the board, with the first few sessions it is of (`key`: its words, of
+ * one session or of several). The restart changed what goes to those sessions, and only the human puts it back, so it is said until then.
  * @param {object[]} sessions @returns {{key:string, n:number, named:object[], more:number}[]}
  */
 export function takenOutLines(sessions) {

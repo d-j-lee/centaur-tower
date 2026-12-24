@@ -18,10 +18,10 @@ globalThis.localStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), 
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop };
 
-const { groupsOf, sinceWords } = await import('../../web/js/words.js');
+const { groupsOf, sinceWords, unfoundWords } = await import('../../web/js/words.js');
 const { briefSub, awayWhy, takenOutLines } = await import('../../web/js/briefing.js');
 const { waitingKey, chainNote } = await import('../../web/js/notes.js');
-const { awayFacts } = await import('../../web/js/clients.js');
+const { awayFacts, leavingFacts } = await import('../../web/js/clients.js');
 const { notifyBody } = await import('../../web/js/notify.js');
 const { setLang, t, tOr, langKeys } = await import('../../web/js/i18n.js');
 const { lockedKeys } = await import('../../web/js/format.js');
@@ -153,7 +153,7 @@ test('notifyBody: a question, a plan, a permission or a wait for input ends with
   assert.equal(t('nf.answer'), '답은 그 세션에서');
 });
 
-test('takenOutLines: what the tower\'s start took out of the sessions\' delivery, counted, with a few sessions named and the number of the rest; nothing where nothing is out', () => {
+test('takenOutLines: what of the sessions waits for the human since a restart, counted, with a few sessions named and the number of the rest; nothing where nothing is out', () => {
   const s = (id, takenOut) => ({ id, takenOut });
   assert.deepEqual(takenOutLines([s('a'), s('b', undefined), {}]), []);
   assert.deepEqual(takenOutLines([s('a', { directives: 2, northStar: false }), s('b'), s('c', { directives: 1, northStar: true })]).map((l) => [l.key, l.n, l.named.map((x) => x.id), l.more]),
@@ -164,12 +164,12 @@ test('takenOutLines: what the tower\'s start took out of the sessions\' delivery
   const said = (...outs) => takenOutLines(outs.map((o, i) => s(`s${i}`, o))).map((l) => t(l.key, { n: l.n }));
   const [two, pin] = [{ directives: 2, northStar: false }, { directives: 0, northStar: true }];
   setLang('ko');
-  assert.deepEqual(said(two, pin), ['관제탑을 다시 띄우면서 지시 2개가 대기열에서 빠졌습니다. 다시 넣을 세션:', '관제탑을 다시 띄운 뒤로, 고정한 북극성 1개가 세션에 들어가지 않고 있습니다. 확인할 세션:']);
-  assert.deepEqual(said(two, two, pin, pin), ['관제탑을 다시 띄우면서 지시 4개가 대기열에서 빠졌습니다. 다시 넣을 세션:', '관제탑을 다시 띄운 뒤로, 고정한 북극성 2개가 세션에 들어가지 않고 있습니다. 확인할 세션:']);
+  assert.deepEqual(said(two, pin), ['재시작 뒤로 지시 2개가 세션에 가지 않고 기다립니다. 다시 넣을 세션:', '재시작 뒤로, 고정한 북극성 1개가 세션에 들어가지 않고 기다립니다. 확인할 세션:']);
+  assert.deepEqual(said(two, two, pin, pin), ['재시작 뒤로 지시 4개가 세션에 가지 않고 기다립니다. 다시 넣을 세션:', '재시작 뒤로, 고정한 북극성 2개가 세션에 들어가지 않고 기다립니다. 확인할 세션:']);
   assert.equal(t('brief.out.more', { n: 2 }), '외 2개');
   setLang('en');
-  assert.deepEqual(said(two, pin), ['The tower was restarted: 2 directive(s) are out of the queue. Session to put them back in:', 'Since the tower was restarted, 1 pinned north star has not been reaching its session. Session to confirm it in:']);
-  assert.deepEqual(said(two, two, pin, pin), ['The tower was restarted: 4 directive(s) are out of the queue. Sessions to put them back in:', 'Since the tower was restarted, 2 pinned north stars have not been reaching their sessions. Sessions to confirm them in:']);
+  assert.deepEqual(said(two, pin), ['Since a restart, 2 directive(s) wait and reach no session. Session to put them back in:', 'Since a restart, 1 pinned north star waits and reaches no session. Session to confirm it in:']);
+  assert.deepEqual(said(two, two, pin, pin), ['Since a restart, 4 directive(s) wait and reach no session. Sessions to put them back in:', 'Since a restart, 2 pinned north stars wait and reach no session. Sessions to confirm them in:']);
   assert.equal(t('brief.out.more', { n: 2 }), 'and 2 more');
   setLang('ko');
 });
@@ -267,6 +267,25 @@ test('awayFacts: the connection sheet says where an approval goes while nobody w
   assert.deepEqual(keys(null), []);
   const { ko, en } = langKeys();
   for (const key of ['cl.away.ask', 'cl.away.pass', 'cl.away.off', 'cl.away.chain', 'cl.away.chain.off', 'cl.away.onStop.off']) assert.ok(ko.includes(key) && en.includes(key), `${key} in both languages`);
+});
+
+test('while hooks cannot find the tower, the page claims no approval and no directive for it: the sheet says that alone, the briefing says nothing of headless approvals, and what is said names what remains and what to look at (state.found)', () => {
+  const health = { gate: GATE, directives: { chain: 1, onStop: true }, answer: { questions: true }, northStar: { onCompact: true } };
+  const all = leavingFacts(health).map((f) => f.key);
+  assert.deepEqual([all.includes('cl.away.ask'), all.includes('cl.away.scope'), all.includes('conn.answer'), all.includes('cl.north.on')], [true, true, true, true], 'found: every fact of the policy in force');
+  assert.deepEqual(leavingFacts({ ...health, state: { writable: false, found: true } }).map((f) => f.key), all, 'a write that failed is no loss while hooks find it');
+  assert.deepEqual(leavingFacts({ ...health, state: { found: false } }).map((f) => f.key), ['state.notFound', 'state.notFound.gate', 'state.notFound.left']);
+  assert.deepEqual(leavingFacts({ roots: [], state: { writable: true, lastError: null } }), [], 'a snapshot\'s');
+  const row = { headless: true, status: { state: 'working' } };
+  assert.equal(awayWhy({ sessions: [row], health }), 'headless');
+  assert.equal(awayWhy({ sessions: [row], health: { ...health, state: { found: false } } }), null, 'the gate asks nothing, so nothing is denied for want of an answer');
+  for (const [lang, parts] of [['ko', [/승인 게이트/, /멈춤/, /지시/, /Claude Code 자신의 권한 확인/, /디스크 공간/, /tower\.json/]], ['en', [/approval gate/, /\bstop\b/, /directive/, /Claude Code's own permission prompts/, /disk space/, /tower\.json/]]]) {
+    setLang(lang);
+    const words = unfoundWords({ found: false }).map((p) => p[1]).join('');
+    for (const part of parts) assert.match(words, part);
+    for (const state of [{ found: true }, { writable: false }, null, undefined]) assert.equal(unfoundWords(state), null);
+  }
+  setLang('ko');
 });
 
 test('the locked page and the restarted one say how to make a new link once: in the words the refused links say it with, and not again under a refusal that said it', () => {

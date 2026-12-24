@@ -563,5 +563,5 @@ test('the tower starts although one session\'s directives cannot be written, say
   assert.deepEqual([given.status, (await given.text()).includes('기다리는 지시')], [200, false]);
   t.mock.restoreAll();
   for (let i = 0; i < 100 && onDisk(ONE)[0] !== 'draft'; i += 1) await new Promise((resolve) => { setTimeout(resolve, 40); });
-  assert.deepEqual([onDisk(ONE), await health()], [['draft'], { writable: true, lastError: null }], 'written at a beat');
+  assert.deepEqual([onDisk(ONE), await health()], [['draft'], { writable: true, lastError: null, found: true, foundError: null }], 'written at a beat');
 });

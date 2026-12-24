@@ -884,6 +884,19 @@ test('the real command: stdin fed by Node, a C:/ transcript path, COLUMNS honour
   assert.equal(readIntake(new State(home), SID).context.window, 200_000, 'the intake was kept');
 });
 
+test('centaur statusline into a pipe whose reader went away ends quietly: the line, and what a wrong option says', { timeout: 30_000 }, async () => {
+  for (const args of [[], ['--nope']]) {
+    const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'statusline', '--home', tmpDir('centaur-home-'), ...args]);
+    child.stdout.destroy();
+    let err = '';
+    child.stderr.on('data', (b) => { err += b; });
+    child.stdin.on('error', () => { /* it reads none of it */ });
+    child.stdin.end('{}');
+    const code = await new Promise((resolve) => { child.on('close', resolve); });
+    assert.deepEqual({ code, err }, { code: 0, err: '' }, args[0] ?? 'the line');
+  }
+});
+
 test('--setup: the settings.json entry for each shell, with forward slashes and refreshInterval 10', () => {
   setLang('en');
   assert.equal(STATUS_REFRESH_SEC, 10);

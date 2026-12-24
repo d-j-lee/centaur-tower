@@ -28,6 +28,7 @@ import { api, isSnapshot } from './api.js';
 import { sessionHash } from './route.js';
 import { gaveBackWhy, gaveBackHead } from './pending.js';
 import { nameText } from './rack.js';
+import { unfoundWords } from './words.js';
 
 // Up to this many requests are shown as cards right away where there is room; more than that, or a
 // small window, starts as one bar that opens on request.
@@ -257,6 +258,17 @@ export function SkippedBanner({ unanswered }) {
   if (!said || closed === said.at) return null;
   return html`<div class="banner is-skipped" role="status">${t(said.key, said.vars)}
     <button class="linkish" onClick=${() => setClosed(said.at)}>${t('act.close')}</button></div>`;
+}
+
+/**
+ * The page's alarm while hooks cannot find this tower (health.state.found), under the header in every view: what that
+ * means, and why tower.json was not written. It stands until the tower says it is found, so it has no Close.
+ * @param {{state:object|null|undefined}} props the health's state
+ */
+export function UnfoundBanner({ state }) {
+  const said = unfoundWords(state);
+  if (!said) return null;
+  return html`<div class="banner is-alarm is-unfound" role="alert">${said.map((p) => p[1]).join('')}${state.foundError && html` <span class="mono" translate=${false}>${state.foundError}</span>`}</div>`;
 }
 
 /**

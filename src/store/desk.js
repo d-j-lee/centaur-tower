@@ -697,8 +697,9 @@ export class Desk {
    */
   nowWaiting(sessionId) { return Desk.inboxOf(this.directives.get(sessionId) ?? []).pending; }
   /**
-   * What this run took out of a session's delivery as it read the journals (D6) and nobody has put back: its directives
-   * that waited, drafts now, and its pin until the human confirms it. A desk that only shows the journals took nothing out.
+   * What of a session waits for the human since a restart (D6), this run's start or one before it: its directives a start
+   * made drafts of and nobody has put back, and its pin until the human confirms it. A desk that only shows the journals
+   * made none.
    * @returns {{directives:number, northStar:boolean}|null} null: nothing of it
    */
   takenOut(sessionId) {

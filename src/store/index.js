@@ -2008,7 +2008,7 @@ export class Index extends EventEmitter {
       directivesPending: this.desk.pendingCount(e.id), memos: this.memoCount(e.id), hooked: e.hook.count > 0, live: reg?.alive === true,
       // Of those, the now-items no hook has taken yet: what goes right after an answer given at the band (the question card says so).
       directivesNow: typeof this.desk.nowWaiting === 'function' ? this.desk.nowWaiting(e.id) : 0,
-      // What the tower's start took out of delivery and nobody has put back (D6); no key where there is none.
+      // What waits for the human since a restart (D6); no key where nothing does.
       ...(takenOut ? { takenOut } : {}),
       // live, and beside it whether "not live" was seen (false) or only not seen (null): aliveOf.
       alive: this.aliveOf(e),
@@ -2339,8 +2339,8 @@ export class Index extends EventEmitter {
   }
 
   /**
-   * What the tower's start took out of a session's delivery and nobody has put back (Desk#takenOut), or null. A pin counts
-   * only while the policy puts pins into sessions (northStar): one that goes nowhere was not taken out.
+   * What of a session waits for the human since a restart (Desk#takenOut), or null. A pin counts only while the policy
+   * puts pins into sessions (northStar): one that goes nowhere waits for nothing.
    */
   takenOutOf(e) {
     const out = typeof this.desk.takenOut === 'function' ? this.desk.takenOut(e.id) : null;
@@ -2349,7 +2349,7 @@ export class Index extends EventEmitter {
     if (star.onCompact === true || star.onResume === true || star.everyPrompts > 0) return out;
     return out.directives ? { ...out, northStar: false } : null;
   }
-  /** The same of every session on the board, summed: what the tower's terminal says as it starts. */
+  /** The same of every session on the board, summed: what the terminal that starts the tower says. */
   takenOut() {
     const all = { directives: 0, northStars: 0 };
     for (const e of this.entries.values()) {

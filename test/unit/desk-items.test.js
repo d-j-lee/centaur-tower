@@ -885,7 +885,7 @@ test('restart: a planted copied item stays copied and from disk when a human pro
   assert.deepEqual([statusOf(desk, 'p-copied'), desk.getDirective(SID, 'p-copied').via], ['delivered', 'hand']);
 });
 
-test('restart: a session\'s row says what the start took out of delivery and nobody has put back — the directives that waited, and the pin not confirmed where the policy puts pins into sessions — until it is; a reader says none', async () => {
+test('restart: a session\'s row says what of it waits for the human since a restart — the directives that waited, and the pin not confirmed where the policy puts pins into sessions — until it is; a reader says none', async () => {
   const [kept, held, both, quiet] = ['taken', 'pinned', 'both', 'quiet'].map((name) => fake({ cwd: `/work/${name}` }).prompt('정리해줘').end('했습니다'));
   const root = tmpDir('centaur-claude-');
   writeTree(root, [kept, held, both, quiet]);

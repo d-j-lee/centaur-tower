@@ -44,6 +44,22 @@ test('rule 1: a runtime dependency, and an import that is neither node: nor rela
   assert.deepEqual(breaksIn(loader, [['src/server/http.js', 'import(…)', 'its routes']]), { breaks: [], idle: [] });
 });
 
+test('rule 1: a module asked for by require, and createRequire that makes one, in .cjs and .mjs files too, and in the page\'s character kit', () => {
+  assert.deepEqual(breaksIn({
+    'src/a.js': "import { createRequire } from 'node:module';\nexport const ws = createRequire(import.meta.url)('ws');\n",
+    'src/b.js': "import * as mod from 'node:module';\nexport const load = mod.createRequire(import.meta.url);\n",
+    'src/c.cjs': "const fs = require('node:fs');\nconst b = require('./b.js');\nconst ws = require('ws');\nconst of = (name) => require(name);\n// require('in-a-comment')\nconst said = \"require('in-a-string')\";\n",
+    'bin/d.mjs': "import 'left-pad';\n",
+    'web/js/e.mjs': "import { h } from 'preact';\n",
+    'web/cast/f.js': "import { h } from 'preact';\n",
+    'web/vendor/g.js': "import { h } from 'preact';\n",
+  }).breaks, ["bin/d.mjs:1 import 'left-pad'", 'src/a.js:1 createRequire', 'src/a.js:2 createRequire', 'src/b.js:2 createRequire', "src/c.cjs:3 require 'ws'", 'src/c.cjs:4 require(…)',
+    "web/js/e.mjs:1 import 'preact'", "web/cast/f.js:1 import 'preact'"]);
+  assert.deepEqual(breaksIn({ 'src/core/a.cjs': "const fs = require('node:fs');\n", 'src/core/b.mjs': 'export const now = () => Date.now();\n' }).breaks, ["src/core/a.cjs:1 require 'node:fs'", 'src/core/b.mjs:1 Date.now']);
+  // A method or a function defined under that name loads nothing; a call of it with no name of a module still counts.
+  assert.deepEqual(breaksIn({ 'src/a.js': 'export class Kit { require(name) { return name; } }\nexport const kit = { require(name) { return name; } };\nexport function require(name) {\n  return name;\n}\nif (require(kit)) { kit.require(1); }\n' }).breaks, ['src/a.js:6 require(…)']);
+});
+
 test('rule 3: src/core loads no module of Node\'s and none outside src/core, reads no clock, sets no timer, asks no network, and touches no process', () => {
   for (const [code, what] of [
     ["import fs from 'node:fs';", "import 'node:fs'"],
@@ -62,6 +78,19 @@ test('rule 3: src/core loads no module of Node\'s and none outside src/core, rea
     ['export const ask = (url) => fetch(url);', 'fetch'],
     ["export const win = process.platform === 'win32';", 'process'],
     ["export const home = process?.env['HOME'];", 'process'],
+    // … as a value: a default, a name of its own, an argument, a property's value, a short property, and in a ternary.
+    ['export const ask = (url, get = fetch) => get(url);', 'fetch'],
+    ['export const get = fetch;', 'fetch'],
+    ['export const get = globalThis.fetch;', 'fetch'],
+    ['export const io = { get: fetch };', 'fetch'],
+    ['export const io = { fetch };', 'fetch'],
+    ['export const getOf = (own) => (own ? fetch : null);', 'fetch'],
+    ['export const askIf = (url) => { if (fetch(url)) { return 1; } return 0; };', 'fetch'],
+    ['export const pid = (p = process) => p.pid;', 'process'],
+    ['export const own = process;', 'process'],
+    ['export const pidOf = (of) => of(process);', 'process'],
+    ['export const open = (url) => new WebSocket(url);', 'WebSocket'],
+    ['export const Socket = globalThis.WebSocket;', 'WebSocket'],
   ]) {
     const text = `/** One line above. */\n${code}\n`;
     assert.deepEqual(breaksIn({ 'src/core/pilot/a.js': text }).breaks, [`src/core/pilot/a.js:2 ${what}`], code);
@@ -76,6 +105,15 @@ test('rule 3: src/core loads no module of Node\'s and none outside src/core, rea
     "import { sha256 } from './redact.js';",
     "import { standing } from './pilot/status.js';",
     'export const re = /process\\.env|Date\\.now\\(\\)/;',
+    // A property, a key and a method of that name are the caller's own, not the global.
+    'export const of = (io, row) => [io.fetch, row?.process, { ...io.process }, io.WebSocket, io.setTimeout];',
+    'export const words = { fetch: 1, process: 2, setTimeout: 3, WebSocket: 4 };',
+    'export const io = { fetch(url) { return url; }, async process(row, of = (x) => x) { return of(row); }, get WebSocket() { return null; } };',
+    'export class Port {',
+    '  #process = null;',
+    '  fetch(url) { return this.#process ?? url; }',
+    '  static setTimeout(fn) { return fn; }',
+    '}',
     '',
   ].join('\n') }).breaks, []);
   // One let through by name, in its own file only; an exception nothing needs is reported.
@@ -93,9 +131,17 @@ test('rule 8: the page never puts text in as HTML, in its code, in an htm templa
     ['export const Raw = ({ text }) => html`<ul>${text.map((x) => html`<li dangerouslySetInnerHTML=${x}></li>`)}</ul>`;', 'dangerouslySetInnerHTML'],
     ["export const Raw = (text) => h('div', { 'dangerouslySetInnerHTML': { __html: text } });", 'dangerouslySetInnerHTML'],
     ["export const put = (el, text) => { el['innerHTML'] = text; };", 'innerHTML'],
-  ]) assert.deepEqual(breaksIn({ 'web/js/a.js': `\n${code}\n` }).breaks, [`web/js/a.js:2 ${what}`], code);
+    ["export const parsed = (text) => new DOMParser().parseFromString(text, 'text/html');", 'DOMParser'],
+    ['export const parsed = (range, text) => range.createContextualFragment(text);', 'createContextualFragment'],
+    ['export const put = (el, text) => el.setHTMLUnsafe(text);', 'setHTMLUnsafe'],
+    ['export const put = (text) => document.write(text);', 'document.write'],
+    ['export const put = (text) => globalThis.document.writeln(text);', 'document.write'],
+    ['export const Raw = ({ text }) => html`<iframe srcdoc=${text}></iframe>`;', 'srcdoc'],
+    ['export const Raw = ({ text }) => html`<iframe srcDoc=${text}></iframe>`;', 'srcdoc'],
+    ["export const put = (el, text) => el.setAttribute('srcdoc', text);", 'srcdoc'],
+  ]) for (const file of ['web/js/a.js', 'web/js/a.mjs', 'web/cast/a.js']) assert.deepEqual(breaksIn({ [file]: `\n${code}\n` }).breaks, [`${file}:2 ${what}`], code);
   assert.deepEqual(breaksIn({
-    'web/js/a.js': "// never innerHTML or dangerouslySetInnerHTML\nexport const said = 'a page that sets innerHTML runs what it is given';\n",
+    'web/js/a.js': "// never innerHTML or dangerouslySetInnerHTML\nexport const said = 'a page that sets innerHTML runs what it is given';\nexport const copy = (text) => navigator.clipboard.writeText(text) ?? log.write(text);\n",
     'web/vendor/preact.js': 'el.innerHTML = x;\n',
     'web/js/vendor.txt': 'el.innerHTML = x;\n',
   }).breaks, []);

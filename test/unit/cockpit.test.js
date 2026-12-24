@@ -226,6 +226,8 @@ test('a 401 turns the cockpit read-only with a banner; drafts are kept, and A at
       const second = tower.auth.mintTicket('terminal', { label: '노트북 2', by: 'test' });
       cockpit.press(k('A', c.at(2000)));
       assert.equal(cockpit.view().editor.kind, 'ticket');
+      const hints = cockpit.view().footer.find((r) => r.includes('Esc')) ?? '';
+      assert.equal(hints.trim(), 'Enter 연결 · Esc 닫기', 'the keys as they are in the ticket field: no Ctrl+S, no Tab, no new line, and no draft stays');
       for (const ch of second.ticket) cockpit.press(k(ch, c.at(30), { name: ch.toLowerCase() }));
       cockpit.press(k('return', c.at(100)));
       await cockpit.settle();
@@ -1119,6 +1121,85 @@ test('with nobody watching, the footer says where an approval goes as the gate p
   } finally { await cockpit.stop(); }
 });
 
+test('a tower whose tower.json cannot be written: the cockpit that hosts it says so in its own words, in row B and once in the stream, and again when it turns (state.found)', { timeout: 30_000 }, async () => {
+  const home = tmpDir('centaur-home-');
+  const file = path.join(home, 'tower.json');
+  fs.mkdirSync(path.join(file, 'in the way'), { recursive: true });
+  const { cockpit, out, c } = await hosting({ cols: 160, home });
+  const rowB = () => cockpit.view().footer.join('\n');
+  const times = (key) => shown(out.text).join('\n').split(t(key)).length - 1;
+  const look = async () => { c.at(11_000); await cockpit.refresh(); await cockpit.settle(); };
+  try {
+    assert.ok(rowB().includes(t('state.notFound')), rowB());
+    assert.ok(!rowB().includes(t('ck.watch.by')), rowB());
+    const stream = shown(out.text).join('').replace(/\s+/g, '');
+    for (const key of ['state.notFound.gate', 'state.notFound.left', 'state.notFound.look']) assert.ok(stream.includes(t(key).replace(/\s+/g, '')), `${key}: ${stream}`);
+    assert.ok(stream.includes('tower.json:'), 'why');
+    assert.ok(!stream.includes('hookscannotfindthistower'), 'not in the tower\'s words beside its own');
+    await look();
+    const before = out.text.length;
+    await look();
+    assert.ok(!shown(out.text.slice(before)).join('').replace(/\s+/g, '').includes(t('state.notFound.gate').replace(/\s+/g, '')), 'said once');
+    // The open editor says it in the place of when the directive would arrive.
+    cockpit.press(k('i', c.at(2000)));
+    assert.equal(cockpit.view().editor.kind, 'directive');
+    assert.match(cockpit.view().footer[0], new RegExp(`^▶1 \\S+ · ${t('state.notFound')}$`));
+    cockpit.press(k('escape', c.at(300)));
+    // Written again (the tower's next beat, here its record written by the test's hand): the words go by themselves.
+    const health = cockpit.port.health;
+    cockpit.port.health = async () => { const h = await health(); return { ...h, state: { writable: true, lastError: null, found: true, foundError: null } }; };
+    await look();
+    assert.ok(!rowB().includes(t('state.notFound')) && rowB().includes(t('ck.watch.by')), rowB());
+    assert.equal(times('state.foundAgain'), 1);
+  } finally { await cockpit.stop(); }
+});
+
+test('the cockpit that starts the tower tells what waits since a restart and a state directory that cannot be written, a line each and once; nothing where there is neither', { timeout: 30_000 }, async (t) => {
+  const { root, list } = sessions(2);
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ northStar: { onResume: true } }));
+  const lines = (text) => shown(text).filter((l) => /재시작 뒤로|상태 디렉터리에 쓸 수 없습니다/.test(l));
+  const plain = await hosting({ root: [root], home, cols: 160 });
+  await plain.cockpit.stop();
+  assert.deepEqual(lines(plain.out.text), []);
+  const before = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+  try {
+    for (const text of ['첫 번째', '두 번째']) before.desk.queueDirective(list[0].id, text);
+    before.desk.setNorthStar(list[1].id, '결제만 고친다');
+  } finally { await before.stop(); }
+  // The file of the session is held by another program: the start cannot write it, and tower.json it can.
+  const file = path.join(home, 'sessions', list[0].id, 'directives.json');
+  const real = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === file) throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: 'EPERM' });
+    return real(from, to);
+  });
+  const { cockpit, out, c } = await hosting({ root: [root], home, cols: 400 });
+  const look = async () => { c.at(11_000); await cockpit.refresh(); await cockpit.settle(); };
+  try {
+    const told = lines(out.text);
+    assert.equal(told[0], '재시작 뒤로 기다립니다 · 다시 넣을 지시 2개 · 확인할 북극성 1개 · 페이지에서');
+    assert.ok(told[1].startsWith(`⚠ 상태 디렉터리에 쓸 수 없습니다 · sessions/${list[0].id}/directives.json: EPERM`), told[1]);
+    await look();
+    assert.equal(lines(out.text).length, 2, 'once');
+    // Written, and not written again: that is told again.
+    t.mock.restoreAll();
+    cockpit.tower.desk.own(1);
+    await look();
+    const health = cockpit.port.health;
+    cockpit.port.health = async () => ({ ...await health(), state: { writable: false, lastError: 'approvals.jsonl: ENOSPC', found: true, foundError: null } });
+    await look();
+    assert.deepEqual(lines(out.text).slice(2), ['⚠ 상태 디렉터리에 쓸 수 없습니다 · approvals.jsonl: ENOSPC']);
+    // Hooks lose the tower meanwhile and find it again, and that file is still not written: it was told.
+    for (const found of [false, true]) {
+      cockpit.port.health = async () => ({ ...await health(), state: { writable: false, lastError: 'approvals.jsonl: ENOSPC', found, foundError: found ? null : 'tower.json: ENOSPC' } });
+      await look();
+    }
+    assert.ok(shown(out.text).includes('훅이 이 관제탑을 다시 찾습니다'), 'lost and found');
+    assert.equal(lines(out.text).length, 3, 'and no line more for the file');
+  } finally { await cockpit.stop(); }
+});
+
 /** Row B of the footer: who watches. */
 const watchRow = (cockpit) => cockpit.view().footer.find((r) => r.includes(t('ck.watch.by')) || r.includes(t('ck.watch.none'))) ?? cockpit.view().footer.join('\n');
 
@@ -1810,6 +1891,34 @@ for (const [where, code] of [['out', 'EIO'], ['inp', 'EIO'], ['out', 'EPIPE'], [
   });
 }
 
+test('--frame whose write failed ends with that error, as centaur glance does; a reader or a terminal that went away is a quiet end', { timeout: 30_000 }, async (t) => {
+  const { root } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  const frame = (code, fd) => {
+    const out = new EventEmitter();
+    let failed = false;
+    Object.assign(out, { isTTY: false, fd, write(s, cb) {
+      const err = ttyError(code);
+      process.nextTick(() => { cb?.(err); if (!failed) { failed = true; process.nextTick(() => out.emit('error', err)); } });
+      return true;
+    } });
+    return runCockpit({ root: [root], home, out, inp: keyboard(), frame: true, lang: 'ko', env: {} });
+  };
+  await assert.rejects(frame('ENOSPC'), { code: 'ENOSPC' });
+  for (const code of ['EPIPE', 'EIO', 'EOF']) assert.equal(typeof (await frame(code)).stop, 'function', code);
+  // A failing disk gives EIO as a lost terminal does, and what was to go into the file is lost.
+  const file = fs.openSync(path.join(home, 'frame.txt'), 'w');
+  try { await assert.rejects(frame('EIO', file), { code: 'EIO' }); } finally { fs.closeSync(file); }
+  if (!fs.existsSync('/dev/full')) { t.diagnostic('no /dev/full here: the command itself is not run'); return; }
+  const full = fs.openSync('/dev/full', 'w');
+  try {
+    const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'centaur.js');
+    const r = spawnSync(process.execPath, [bin, 'cockpit', '--frame', '--root', root, '--home', home], { stdio: ['ignore', full, 'pipe'], encoding: 'utf8', timeout: 20_000 });
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /ENOSPC/);
+  } finally { fs.closeSync(full); }
+});
+
 test('a cockpit whose terminal went away is over in a bounded time, whatever its tower still waits for', { timeout: 30_000 }, async () => {
   const h = await hosting();
   const { tower } = h.cockpit;
@@ -1921,6 +2030,10 @@ test('row B: when a directive or a next prompt would arrive, by the session\'s s
   // The fleet's entry names the session; the tower's row says how it stands (the glance entry carries no status).
   const entry = { id: 's1', badge: '2', label: 'shop-api', state: 'needs_you' };
   assert.equal(said(deliverOf('directive', 'now', entry, { session: asking })), `▶2 shop-api · ${t('dl.now.answer')}`);
+  // Hooks that do not find the tower take nothing from it: that is said, not when it would arrive. A held one waits for the human either way.
+  assert.deepEqual(deliverOf('directive', 'now', entry, { session: asking, unfound: true }), [['bold', '▶2 shop-api'], ['dim', ' · '], ['yellow', t('state.notFound')]]);
+  assert.equal(said(deliverOf('next', 'turnEnd', null, { session: null, unfound: true })), t('state.notFound'));
+  assert.equal(said(deliverOf('directive', 'hold', asking, { unfound: true })), t('dl.hold'));
   // Waking says the minutes left, from the cockpit's clock.
   const now = Date.parse('2026-12-13T09:00:00.000Z');
   const resting = { status: { state: 'your_turn', reason: 'turn_done' }, hooked: true, alive: true, wake: { ready: true, until: now + 3 * 60_000, ask: null } };
