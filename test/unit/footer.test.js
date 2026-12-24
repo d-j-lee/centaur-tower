@@ -170,6 +170,27 @@ test('with nobody watching, the fleet row says where an approval goes as the gat
   } finally { setLang('ko'); }
 });
 
+test('while hooks cannot find the tower, the fleet row says that and names nobody as watching, whoever watches and whatever the policy (state.found)', () => {
+  try {
+    for (const [lang, want] of [['ko', '훅이 이 관제탑을 찾지 못합니다'], ['en', 'Hooks cannot find this tower']]) {
+      setLang(lang);
+      for (const over of [{}, { watchers: [], gate: { enabled: true, whenUnwatched: 'ask' } }]) {
+        for (const cols of [60, 80, 200]) {
+          const rows = footerRows(model({ approvals: [], unfound: true, ...over }), { cols, rows: 30, now: NOW });
+          const b = plain(rows[0]);
+          assert.ok(b.endsWith(want), `${lang} ${cols}: ${b}`);
+          assert.ok(!b.includes(lang === 'ko' ? '관제:' : 'Watching:') && !b.includes(lang === 'ko' ? '보는 사람' : 'nobody'), b);
+          assert.match(rows[0].at(-1)[0], /red/, 'an alarm, not a dim word');
+          for (const r of rows) assert.ok(width(r) <= cols - 1, `${lang} ${cols}: ${width(r)} ${plain(r)}`);
+        }
+      }
+    }
+    setLang('ko');
+    const cut = plain(footerRows(model({ approvals: [], unfound: true, can: { act: false, why: 'revoked' } }), { cols: 140, rows: 24, now: NOW })[0]);
+    assert.match(cut, /연결 끊김/, 'a cockpit that cannot act says why first');
+  } finally { setLang('ko'); }
+});
+
 test('whatever the policy, the words for nobody watching leave the fleet row the room the "ask" words leave it: a session waiting on the human keeps its ⚑ and its name', () => {
   const ASK = { enabled: true, whenUnwatched: 'ask' };
   const GATES = [ASK, { enabled: true, whenUnwatched: 'pass' }, { enabled: false, whenUnwatched: 'ask' }, null];

@@ -988,6 +988,17 @@ export function hookErrorsWords(grew) {
   return grew === true ? [['yellow', t('hook.grew')], sep(), ['bold', 'centaur doctor']] : null;
 }
 
+/**
+ * That hooks cannot find this tower — its tower.json could not be written (health.state.found, src/cli/tower.js) —, what
+ * that means and what to look at, in groups: the page, the cockpit's stream and `centaur glance` say it alike. Null while
+ * they find it, and where nothing says whether they do (a snapshot, a cockpit that only reads).
+ * @param {{found?:boolean}|null|undefined} state @returns {[string,string][]|null}
+ */
+export function unfoundWords(state) {
+  if (state?.found !== false) return null;
+  return [['bold red', t('state.notFound')], sep(), ['', t('state.notFound.gate')], sep(), ['', t('state.notFound.left')], sep(), ['', t('state.notFound.look')]];
+}
+
 /** The bases of a job's status that are observations (src/core/jobs.js observedBasis, P4), and a subagent's transcript. */
 const OBSERVED_JOB_BASES = new Set(['record', 'notice', 'restart', 'transcript']);
 

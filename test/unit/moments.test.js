@@ -18,10 +18,10 @@ globalThis.localStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), 
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop };
 
-const { groupsOf, sinceWords } = await import('../../web/js/words.js');
+const { groupsOf, sinceWords, unfoundWords } = await import('../../web/js/words.js');
 const { briefSub, awayWhy, takenOutLines } = await import('../../web/js/briefing.js');
 const { waitingKey, chainNote } = await import('../../web/js/notes.js');
-const { awayFacts } = await import('../../web/js/clients.js');
+const { awayFacts, leavingFacts } = await import('../../web/js/clients.js');
 const { notifyBody } = await import('../../web/js/notify.js');
 const { setLang, t, tOr, langKeys } = await import('../../web/js/i18n.js');
 const { lockedKeys } = await import('../../web/js/format.js');
@@ -252,6 +252,25 @@ test('awayFacts: the connection sheet says where an approval goes while nobody w
   assert.deepEqual(keys(null), []);
   const { ko, en } = langKeys();
   for (const key of ['cl.away.ask', 'cl.away.pass', 'cl.away.off', 'cl.away.chain', 'cl.away.chain.off', 'cl.away.onStop.off']) assert.ok(ko.includes(key) && en.includes(key), `${key} in both languages`);
+});
+
+test('while hooks cannot find the tower, the page claims no approval and no directive for it: the sheet says that alone, the briefing says nothing of headless approvals, and what is said names what remains and what to look at (state.found)', () => {
+  const health = { gate: GATE, directives: { chain: 1, onStop: true }, answer: { questions: true }, northStar: { onCompact: true } };
+  const all = leavingFacts(health).map((f) => f.key);
+  assert.deepEqual([all.includes('cl.away.ask'), all.includes('cl.away.scope'), all.includes('conn.answer'), all.includes('cl.north.on')], [true, true, true, true], 'found: every fact of the policy in force');
+  assert.deepEqual(leavingFacts({ ...health, state: { writable: false, found: true } }).map((f) => f.key), all, 'a write that failed is no loss while hooks find it');
+  assert.deepEqual(leavingFacts({ ...health, state: { found: false } }).map((f) => f.key), ['state.notFound', 'state.notFound.gate', 'state.notFound.left']);
+  assert.deepEqual(leavingFacts({ roots: [], state: { writable: true, lastError: null } }), [], 'a snapshot\'s');
+  const row = { headless: true, status: { state: 'working' } };
+  assert.equal(awayWhy({ sessions: [row], health }), 'headless');
+  assert.equal(awayWhy({ sessions: [row], health: { ...health, state: { found: false } } }), null, 'the gate asks nothing, so nothing is denied for want of an answer');
+  for (const [lang, parts] of [['ko', [/승인 게이트/, /지시/, /Claude Code 자신의 권한 확인/, /디스크 공간/, /tower\.json/]], ['en', [/approval gate/, /directive/, /Claude Code's own permission prompts/, /disk space/, /tower\.json/]]]) {
+    setLang(lang);
+    const words = unfoundWords({ found: false }).map((p) => p[1]).join('');
+    for (const part of parts) assert.match(words, part);
+    for (const state of [{ found: true }, { writable: false }, null, undefined]) assert.equal(unfoundWords(state), null);
+  }
+  setLang('ko');
 });
 
 test('the locked page and the restarted one say how to make a new link once: in the words the refused links say it with, and not again under a refusal that said it', () => {

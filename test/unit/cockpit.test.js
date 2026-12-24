@@ -1119,6 +1119,34 @@ test('with nobody watching, the footer says where an approval goes as the gate p
   } finally { await cockpit.stop(); }
 });
 
+test('a tower whose tower.json cannot be written: the cockpit that hosts it says so in its own words, in row B and once in the stream, and again when it turns (state.found)', { timeout: 30_000 }, async () => {
+  const home = tmpDir('centaur-home-');
+  const file = path.join(home, 'tower.json');
+  fs.mkdirSync(path.join(file, 'in the way'), { recursive: true });
+  const { cockpit, out, c } = await hosting({ cols: 160, home });
+  const rowB = () => cockpit.view().footer.join('\n');
+  const times = (key) => shown(out.text).join('\n').split(t(key)).length - 1;
+  const look = async () => { c.at(11_000); await cockpit.refresh(); await cockpit.settle(); };
+  try {
+    assert.ok(rowB().includes(t('state.notFound')), rowB());
+    assert.ok(!rowB().includes(t('ck.watch.by')), rowB());
+    const stream = shown(out.text).join('').replace(/\s+/g, '');
+    for (const key of ['state.notFound.gate', 'state.notFound.left', 'state.notFound.look']) assert.ok(stream.includes(t(key).replace(/\s+/g, '')), `${key}: ${stream}`);
+    assert.ok(stream.includes('tower.json:'), 'why');
+    assert.ok(!stream.includes('hookscannotfindthistower'), 'not in the tower\'s words beside its own');
+    await look();
+    const before = out.text.length;
+    await look();
+    assert.ok(!shown(out.text.slice(before)).join('').replace(/\s+/g, '').includes(t('state.notFound.gate').replace(/\s+/g, '')), 'said once');
+    // Written again (the tower's next beat, here its record written by the test's hand): the words go by themselves.
+    const health = cockpit.port.health;
+    cockpit.port.health = async () => { const h = await health(); return { ...h, state: { writable: true, lastError: null, found: true, foundError: null } }; };
+    await look();
+    assert.ok(!rowB().includes(t('state.notFound')) && rowB().includes(t('ck.watch.by')), rowB());
+    assert.equal(times('state.foundAgain'), 1);
+  } finally { await cockpit.stop(); }
+});
+
 /** Row B of the footer: who watches. */
 const watchRow = (cockpit) => cockpit.view().footer.find((r) => r.includes(t('ck.watch.by')) || r.includes(t('ck.watch.none'))) ?? cockpit.view().footer.join('\n');
 
@@ -1921,6 +1949,10 @@ test('row B: when a directive or a next prompt would arrive, by the session\'s s
   // The fleet's entry names the session; the tower's row says how it stands (the glance entry carries no status).
   const entry = { id: 's1', badge: '2', label: 'shop-api', state: 'needs_you' };
   assert.equal(said(deliverOf('directive', 'now', entry, { session: asking })), `▶2 shop-api · ${t('dl.now.answer')}`);
+  // Hooks that do not find the tower take nothing from it: that is said, not when it would arrive. A held one waits for the human either way.
+  assert.deepEqual(deliverOf('directive', 'now', entry, { session: asking, unfound: true }), [['bold', '▶2 shop-api'], ['dim', ' · '], ['yellow', t('state.notFound')]]);
+  assert.equal(said(deliverOf('next', 'turnEnd', null, { session: null, unfound: true })), t('state.notFound'));
+  assert.equal(said(deliverOf('directive', 'hold', asking, { unfound: true })), t('dl.hold'));
   // Waking says the minutes left, from the cockpit's clock.
   const now = Date.parse('2026-12-13T09:00:00.000Z');
   const resting = { status: { state: 'your_turn', reason: 'turn_done' }, hooked: true, alive: true, wake: { ready: true, until: now + 3 * 60_000, ask: null } };

@@ -224,8 +224,10 @@ const worthTelling = (times) => !times || (times & (times - 1)) === 0;
  *   pilot: { desk, journals, loop }: the autopilot's desk and journals (src/store/pilotdesk.js openPilot) and its watch,
  *     or null: its routes then answer as if the policy were off, and health says it is off. loop is src/pilot/loop.js's,
  *     made by the tower (src/cli/tower.js): no route imports src/pilot
+ *   found: () => { found, foundError }: whether hooks find this tower by its tower.json, and why not, as the tower that
+ *     writes it knows (src/cli/tower.js). Without one health does not say
  */
-export function createTower({ index, state, desk, webDir, token, auth, noAuth = false, allowHosts = [], clock = Date.now, log = (...parts) => console.error(...parts), routes: extra = [], routesDir = ROUTES_DIR, deepLinkHandler = null, pilot = null }) {
+export function createTower({ index, state, desk, webDir, token, auth, noAuth = false, allowHosts = [], clock = Date.now, log = (...parts) => console.error(...parts), routes: extra = [], routesDir = ROUTES_DIR, deepLinkHandler = null, pilot = null, found = null }) {
   const open = noAuth === true || auth === false;
   const door = auth && typeof auth === 'object' ? auth : createAuth({ clock, ...(typeof token === 'string' && token ? { token } : {}) });
   const streams = new Map();            // res → { actor, release }
@@ -380,7 +382,8 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       return send(res, 200, {
         ...index.health(), auth: !open, clients: streams.size, watching: desk.watching(), policyChanged: state.configHash() !== policyBaseline, gate: config.gate,
         policy: { problems: state.configProblems() },     // where the policy in force differs from what the file's author wrote
-        state: state.writeHealth(),                       // whether the heartbeat and the journals can be written
+        // Whether the heartbeat and the journals can be written, and whether hooks find this tower (its `found`).
+        state: { ...state.writeHealth(), ...(typeof found === 'function' ? found() : {}) },
         you: { kind: actor.kind, id: actor.id, label: actor.label },   // who the tower takes this caller for: an attached terminal reads it
         watchers: desk.watchers?.() ?? [],                // who watches, actor by actor, where the desk keeps that
         console: { presenceMinutes: Number.isInteger(minutes) && minutes >= 0 && minutes <= 60 ? minutes : 2 },

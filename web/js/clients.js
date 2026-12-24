@@ -190,9 +190,19 @@ export function northStarFacts(health) {
   return [when.length ? { key: 'cl.north.on', when: when.join(' · ') } : { key: 'cl.north.off' }];
 }
 
+/**
+ * All of those facts, for the connection sheet. While hooks cannot find the tower (health.state.found) none of them holds,
+ * for no request comes here and nothing goes out: that alone is said.
+ * @param {object|null} health @returns {Array<{key:string}>}
+ */
+export function leavingFacts(health) {
+  if (health?.state?.found === false) return [{ key: 'state.notFound' }, { key: 'state.notFound.gate' }, { key: 'state.notFound.left' }];
+  return [...awayFacts(health), ...gateFacts(health), ...answerFacts(health), ...northStarFacts(health)];
+}
+
 /** Those facts, always, in the connection sheet. */
 function AwayFacts({ health }) {
-  return html`<div class="cl-away">${[...awayFacts(health), ...gateFacts(health), ...answerFacts(health), ...northStarFacts(health)].map((f) => html`<p key=${f.key}>${t(f.key, f)}</p>`)}</div>`;
+  return html`<div class="cl-away">${leavingFacts(health).map((f) => html`<p key=${f.key}>${t(f.key, f)}</p>`)}</div>`;
 }
 
 /**

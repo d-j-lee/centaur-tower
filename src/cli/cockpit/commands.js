@@ -245,16 +245,19 @@ const WHEN_UNKNOWN = { now: 'item.when.now.tip', turnEnd: 'item.when.turnEnd.tip
  * reads it but the screens; the north star, while Tab moves through the scopes, says so.
  * @param {string} kind an EDITORS key · @param {string|null} when · @param {object|null} entry the fleet's entry (badge, label)
  * @param {{session?:object|null, now?:number, scope?:string|null, name?:string|null, scopes?:boolean, seen?:object|null,
- *   note?:string|null}} [o] session: the
+ *   note?:string|null, unfound?:boolean}} [o] session: the
  *   tower's row for it (status, hooked, alive, …), null when it has none; the entry when not given · now: the cockpit's
  *   clock (the minutes left to wake) · scope, name: a direction's scope and what it names (scopeWord) · scopes: Tab moves
  *   the north star editor through the scopes (the autopilot is on, and the tower listed the session's account) · seen:
  *   the direction a direction's editor was made from ({ rev, text, by, shown }) · note: a refusal said after what it is
- *   now, in the place of what it is for (app.js: a save over a revision row B had not drawn yet)
+ *   now, in the place of what it is for (app.js: a save over a revision row B had not drawn yet) · unfound: no hook finds
+ *   the tower, so a directive or a next prompt goes nowhere until one does
  */
-export function deliverOf(kind, when, entry, { session = entry, now = NaN, scope = null, name = null, scopes = false, seen = null, note = null } = {}) {
+export function deliverOf(kind, when, entry, { session = entry, now = NaN, scope = null, name = null, scopes = false, seen = null, note = null, unfound = false } = {}) {
   const who = entry?.badge || entry?.label ? [['bold', named(entry)], ['dim', ' · ']] : [];
   if (kind === 'directive' || kind === 'next') {
+    // No hook finds the tower: nothing takes it, whenever it was to go. A held one waits for the human all the same.
+    if (unfound && when !== 'hold') return [...who, ['yellow', t('state.notFound')]];
     if (!session || typeof session !== 'object') return [...who, ['dim', t(WHEN_UNKNOWN[when] ?? WHEN_UNKNOWN.now)]];
     const dl = deliveryOf(session, when, { now });
     // Where it goes first, as the page's line says it (D84): what it adds about waking follows, so the row's cut at its

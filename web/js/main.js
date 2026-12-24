@@ -9,7 +9,7 @@ import { api, boardOutdated, isSnapshot, mergeLite, mergeOverview, snapshotMeta,
 import { Pieces, Rack, ReadGuide, nextUnseen, urgentOf } from './rack.js';
 import { STATE_GLYPH, accountLines, bandHead } from './words.js';
 import { Briefing } from './briefing.js';
-import { ApprovalDock, SkippedBanner, gaveBackOf } from './approvals.js';
+import { ApprovalDock, SkippedBanner, UnfoundBanner, gaveBackOf } from './approvals.js';
 import { AgentDeck, Deck } from './deck.js';
 import { TimelineView } from './timeline.js';
 import { ArchiveView, SearchResults } from './panes.js';
@@ -724,12 +724,13 @@ function App() {
         <button class="ghost" onClick=${() => setSheet('keys')} title=${t('pg.help.h')} aria-label=${t('pg.help.h')}>?</button>
         <${ViewMenu} faces=${facesOn} onFaces=${switchFaces} snapshot=${isSnapshot} local=${health?.launch && typeof health.launch === 'object' && health.launch.off !== true ? sameComputer : null} onLocal=${switchSameComputer} />
         <button class="ghost" onClick=${toggleLang} lang=${lang === 'ko' ? 'en' : 'ko'} translate=${false}>${t('nav.lang')}</button>
-        <span class=${cx('live', offline && 'is-off')} title=${isSnapshot ? '' : t('watch.tip')}><i></i>${isSnapshot ? t('live.snapshot') : link === 'down' ? t('live.off') : unanswered ? t('live.unanswered') : link === 'live' ? t('live.on') : t('live.connecting')}</span>
+        <span class=${cx('live', offline && 'is-off')} title=${isSnapshot ? '' : t(health?.state?.found === false ? 'state.notFound' : 'watch.tip')}><i></i>${isSnapshot ? t('live.snapshot') : link === 'down' ? t('live.off') : unanswered ? t('live.unanswered') : link === 'live' ? t('live.on') : t('live.connecting')}</span>
       </div>
     </header>
     <div class="shell">
       ${isSnapshot && html`<div class="banner">${t('snapshot.banner', { at: clock(snapshotMeta.generatedAt, true) })}</div>`}
       ${offline && html`<div class="banner is-offline" role="status">${t('offline.banner', { at: clock(updatedAt, true) })}</div>`}
+      <${UnfoundBanner} state=${health?.state} />
       ${health?.hooks?.unanswered && html`<${SkippedBanner} unanswered=${health.hooks.unanswered} />`}
       ${pilotOn && !restartShut && directions && html`<${RestartBanner} partitions=${directions.partitions}
         onReview=${(id) => { setOpenDirection(id); navigate('#/'); }} onClose=${() => setRestartShut(true)} />`}

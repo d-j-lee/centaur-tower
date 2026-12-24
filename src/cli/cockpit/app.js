@@ -25,7 +25,7 @@ import { glanceEntries, fleetOf, awayDigest, chime } from '../../core/fleet.js';
 import { newKeys, step, ask, pending, QUIET_ACT_MS } from '../../core/keymap.js';
 import { writeDemo, startPulse } from '../../demo/scenarios.js';
 import { t, tOr, setLang } from '../../../web/js/i18n.js';
-import { dur, hhmm, sinceWords, accountLines, accountLabel, SAME_LIFT_MS, hookErrorsWords, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../../web/js/words.js';
+import { dur, hhmm, sinceWords, accountLines, accountLabel, SAME_LIFT_MS, hookErrorsWords, unfoundWords, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../../web/js/words.js';
 import { fleetSince } from '../../core/flow.js';
 import { wrapGroups } from '../groups.js';
 import { shellOf, resumeLine } from '../../../web/js/shellquote.js';
@@ -343,6 +343,7 @@ export async function runCockpit(opts = {}) {
   let watchers = [];
   let you = null;
   let gate = state.config().gate ?? null;   // the gate policy in force, as the tower's health says it: footer row B words nobody watching by it
+  let unfound = false;            // hooks cannot find the tower, as its health says it (state.found): row B, and the stream when it turns
   let presenceMinutes = state.config().console?.presenceMinutes ?? 2;
   let lastActivity = now();
   let lastPresence = -Infinity;
@@ -696,6 +697,10 @@ export async function runCockpit(opts = {}) {
       if (win.grants(h.gate.approveGrants === true, now()) && held) setHint(t('ck.approval.policy'));
     }
     const lines = [];
+    const lost = unfoundWords(h.state);
+    if (lost && !unfound) lines.push(...wrapGroups([...lost, ['dim', ' · '], ['dim', String(h.state.foundError ?? '')]], Math.max(20, screen.size().cols - 1), { first: [['bold red', '⚠ ']] }));
+    if (unfound && h.state?.found === true) lines.push([['green', t('state.foundAgain')]]);
+    unfound = lost !== null;
     for (const p of h.policy?.problems ?? []) {
       const text = String(p);
       if (remember(problemsTold, text, KNOWN_MAX)) lines.push([['yellow', t('ck.policy.problem', { text })]]);
@@ -1171,13 +1176,13 @@ export async function runCockpit(opts = {}) {
     // The north star says Tab moves it through the scopes only where the directions read list its session's account.
     const scopes = editor?.kind === 'northStar' && pilotOn && targetOf(editor.sid, 'all') !== null;
     const deliver = editor && EDITORS[editor.kind]?.send ? busyHint ?? deliverOf(editor.kind, editor.when, entryOf(editor.sid),
-      { session: editor.sid ? rowById.get(editor.sid) ?? null : null, now: at, scope: editor.scope ?? null, name: editor.name ?? null, scopes, seen: editor.seen ?? null,
+      { session: editor.sid ? rowById.get(editor.sid) ?? null : null, now: at, scope: editor.scope ?? null, name: editor.name ?? null, scopes, seen: editor.seen ?? null, unfound,
         note: hinted && hint.beside ? hint.text : null }) : busyHint;
     return {
       fleet, focus, approvals, live: followed.get(focus)?.live ?? null, queued: Number(rowById.get(focus)?.directivesPending) || 0,
       compaction: rowById.get(focus)?.context?.compaction ?? null,
       stop: rowById.get(focus)?.stop ?? null, stopNote: rowById.get(focus)?.stopNote ?? null,
-      watchers, you, gate, can: can(), line, deliver,
+      watchers, you, gate, unfound, can: can(), line, deliver,
       // The editor's keys: Tab moves the scope in a direction's editor, and in the north star's while it may.
       scopeKeys: editor?.kind === 'direction' || scopes,
     };
