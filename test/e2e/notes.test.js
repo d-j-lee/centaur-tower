@@ -298,6 +298,10 @@ test('after a restart, what waited comes back as drafts read from disk, and only
     ['관제탑을 다시 띄워 지시 2개가 대기열에서 빠졌습니다. 다시 넣을 것: restart', [`#/s/${s.id}`]],
     ['관제탑을 다시 띄워 북극성 1개가 세션에 들어가지 않습니다. 확인할 것: pinned', [`#/s/${pinned.id}`]],
   ]);
+  // Nothing waits in the queue, and the briefing is not calm for that: no words of an empty page, no face at rest.
+  const calm = () => page.evaluate(() => [document.querySelector('.brief .brief-sub')?.textContent ?? null, !!document.querySelector('.brief .tool-face')]);
+  assert.equal(await page.locator('.brief .queue-item').count(), 0);
+  assert.deepEqual(await calm(), [null, false]);
   await page.locator('.brief-out a').first().click();
   await page.waitForSelector('.deck h1');
   await composer(page, s.id);
@@ -321,6 +325,8 @@ test('after a restart, what waited comes back as drafts read from disk, and only
   await page.waitForFunction(() => document.querySelectorAll('.brief-out p').length === 1 && /북극성 1개/.test(document.querySelector('.brief-out').textContent));
   await api(app, 'POST', `/api/sessions/${pinned.id}/northstar/confirm`, { confirmed: true });
   await page.waitForFunction(() => !document.querySelector('.brief-out'));
+  await page.waitForSelector('.brief .tool-face');
+  assert.deepEqual(await calm(), ['주의가 필요한 일이 생기면 여기에 올라옵니다.', true], 'with the last of them gone, it is calm');
   assert.deepEqual(seen.problems, []);
 });
 

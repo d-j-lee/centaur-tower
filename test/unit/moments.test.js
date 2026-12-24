@@ -55,6 +55,9 @@ test('briefSub: the fleet\'s since, in sinceWords\' groups, replaces the fixed s
   assert.deepEqual(briefSub({ fleetSince: fleet() }, true), { key: 'brief.sub.calm' });
   assert.deepEqual(briefSub({}, false), { key: 'brief.sub' }, 'an overview without the fleet\'s since (an older tower) says the subtitle');
   assert.deepEqual(briefSub({ fleetSince: fleet({ filesChanged: 4, sessions: 1 }) }, false).since.map(text), ['세션 1개에서', '바뀐 파일 4']);
+  // Nothing in the queue, and something to do all the same: neither a page to work down nor an empty one to come back to.
+  assert.deepEqual(briefSub({ fleetSince: fleet() }, false, false), {});
+  assert.deepEqual(briefSub({ fleetSince: busy() }, false, false), { since: groupsOf(sinceWords(busy())) }, 'what happened is said there too');
 });
 
 /** A session's lite detail as the composer reads it: its state, reason and basis, where it runs, whether it is headless. */
