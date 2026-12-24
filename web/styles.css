@@ -102,19 +102,23 @@ code, .mono { font-family: var(--mono); font-size: 0.93em; }
 .account-band.is-kept > .band-kept { padding-left: var(--top-gap); }
 .top.has-band-row { flex-wrap: wrap; row-gap: 2px; }
 .top.has-band-row .tally { flex: 1 1 0; max-width: max-content; }
-.top.has-band-row .account-band { order: 9; flex: 0 0 100%; margin-left: 0; }
+.top.has-band-row .account-band { order: 9; flex: 0 0 100%; min-width: 0; margin-left: 0; }
 .top.has-band-row .account-band::before { display: none; }
 .top.has-band-row .account-band > .band-kept { padding-left: 0; }
 /* an account's name gives way, with an ellipsis: what follows it (the stop, the time) never does */
 .account-band .is-name { display: inline-block; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; max-width: min(24ch, calc(100vw - 300px)); }
-/* inline, the names share out what the head lacks, each down to 20 px. A name may break anywhere and shows its first line,
-   so that the narrowest the band can be, which the head makes room for, counts a name's 20 px and not the whole of it */
-.app.w-xl .account-band > .band-kept:has(> .is-name) { display: flex; flex: 0 1 auto; min-width: 0; }
-.app.w-xl .account-band > .band-kept:has(> .is-name) > * { flex: none; }
-.app.w-xl .account-band > .band-kept:has(> .is-name) > .is-name { flex: 0 1 auto; min-width: 20px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; white-space: normal; word-break: break-all; }
-/* two accounts stopped at once: on the band's own row the words wrap in a narrow window rather than widen the page */
+/* in what is kept the names share out what the line lacks, each down to 20 px. A name may break anywhere and shows its
+   first line, so that the narrowest the band can be, which the head makes room for, counts a name's 20 px and not the
+   whole of it. On the band's own row a name is cut only where the row is full */
+.account-band > .band-kept:has(> .is-name) { display: flex; flex: 0 1 auto; min-width: 0; }
+.account-band > .band-kept:has(> .is-name) > * { flex: none; }
+.account-band > .band-kept:has(> .is-name) > .is-name { flex: 0 1 auto; min-width: 20px; max-width: 24ch; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; white-space: normal; word-break: break-all; }
+.top.has-band-row .account-band > .band-kept > .is-name { max-width: none; }
+/* two accounts stopped at once: on the band's own row the words wrap in a narrow window rather than widen the page, and a
+   name goes to the next line whole; only one longer than a line of its own is cut */
 .top.has-band-row .account-band.is-both { height: auto; }
-.top.has-band-row .account-band.is-both > .band-kept { flex: 0 1 auto; white-space: pre-wrap; }
+.top.has-band-row .account-band.is-both > .band-kept { display: block; white-space: pre-wrap; }
+.top.has-band-row .account-band.is-both > .band-kept > .is-name { display: inline-block; max-width: 100%; white-space: nowrap; }
 .top-tools { margin-left: auto; display: flex; align-items: center; gap: 6px; }
 .search { width: 210px; padding: 5px 10px; border: 1px solid var(--rail); background: var(--paper); border-radius: 3px; }
 .search::placeholder { color: var(--faint); }
@@ -1096,6 +1100,9 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
   /* the legend says only the marks a strip here shows: no ✎ (the key sheet says where it is) */
   .rack-legend .legend-directive { display: none; }
   .top { padding: 8px 12px; --top-gap: 10px; }
+  /* the band's own row a little smaller: the stop whose words are longest, in English with a date, leaves the name of its
+     account room for more than what two names start with alike, at 360 px too */
+  .top.has-band-row .account-band { font-size: 11.5px; }
   /* the autopilot's popover from the head's edges, under the head: from the chip it would run out of the window */
   .top.has-ap { position: relative; }
   .ap { position: static; }

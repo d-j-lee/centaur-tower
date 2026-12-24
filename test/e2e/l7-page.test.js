@@ -188,18 +188,19 @@ test('the account\'s band never pushes the page\'s head past the window: the liv
   assert.deepEqual(wrong, []);
 });
 
-test('two accounts: the head names the stopped one, is as high as with one account, and its title has a line for each; both stopped, every word of the stops is in sight — lifting today and tomorrow, with short names and long ones', { timeout: 240_000 }, async (ctx) => {
+test('two accounts: the head names the stopped one, is as high as with one account, and its title has a line for each; both stopped, every word of the stops is in sight — lifting today and tomorrow, with short names and long ones; in a narrow window two names that differ only at their end read differently', { timeout: 240_000 }, async (ctx) => {
   const app = await start(ctx);
   // The browser's time zone is the one where it is past nine in the morning now: a stop that lifts three or seven hours
   // on lifts on its same day, one a day after that on another day, whose date the head says, whenever this runs.
   const east = ((9 - new Date().getUTCHours() + 36) % 24) - 12;
   const timezoneId = `Etc/GMT${east > 0 ? '-' : '+'}${Math.abs(east)}`;
   const now = Date.now();
-  const NAMES = { short: [{ folder: '.claude-work' }, { folder: '.claude' }], long: [{ folder: '.claude-work-company-account-seoul-hq' }, { folder: '.claude', name: 'Personal side projects and study, 2026' }] };
+  const NAMES = { short: [{ folder: '.claude-work' }, { folder: '.claude' }], long: [{ folder: '.claude-work-company-account-seoul-hq' }, { folder: '.claude', name: 'Personal side projects and study, 2026' }],
+    alike: [{ folder: '.claude-personal' }, { folder: '.claude-work' }], wider: [{ folder: '.claude-work' }, { folder: '.claude-work-of-a-company-whose-account-has-a-name-longer-than-a-line-of-a-narrow-window' }] };
   const acc = (id, named, lifts) => ({ id, name: null, kind: null, ...named, stopped: lifts === null ? null : { type: 'five_hour', resetsAt: now + lifts * HOUR, sessionId: DEMO(1), observedAt: now - 60_000 },
     intake: { fiveHourPct: lifts === null ? 12 : 100, fiveHourResetsAt: now + 5 * HOUR, sevenDayPct: 20, sevenDayResetsAt: now + 50 * HOUR, at: now } });
   const wrong = [];
-  /** The band's words that are cut (a name's own ellipsis aside), its names' widths, and the head they are in. */
+  /** The band's words that are cut (a name's own ellipsis aside), its names' widths, what can be read of them, and the head they are in. */
   const measure = (page) => page.evaluate(() => {
     const band = document.querySelector('.top .account-band');
     const kept = band.querySelector('.band-kept');
@@ -231,7 +232,20 @@ test('two accounts: the head names the stopped one, is as high as with one accou
       return width;
     };
     const widths = names.map((el) => el.getBoundingClientRect().width);
-    return { cut, kept: kept.textContent, title: band.title, names: widths, short: names.some((el, i) => widths[i] < spare(el) - 1), free: b.right - kept.lastElementChild.getBoundingClientRect().right,
+    // What can be read of a name: the whole of it, or as many of its first letters as its box holds with the ellipsis.
+    const read = (el, width) => {
+      const copy = el.cloneNode(true);
+      copy.style.cssText = 'position: absolute; display: block; white-space: pre; min-width: 0; max-width: none';
+      kept.append(copy);
+      const whole = copy.textContent;
+      for (let n = whole.length; n >= 0; n -= 1) {
+        copy.textContent = n < whole.length ? `${whole.slice(0, n)}…` : whole;
+        if (n === 0 || copy.getBoundingClientRect().width <= width + 0.05) break;
+      }
+      copy.remove();
+      return copy.textContent;
+    };
+    return { cut, kept: kept.textContent, title: band.title, names: widths, read: names.map((el, i) => read(el, widths[i])), short: names.some((el, i) => widths[i] < spare(el) - 1), free: b.right - kept.lastElementChild.getBoundingClientRect().right,
       height: document.querySelector('.top').getBoundingClientRect().height, wide: document.documentElement.scrollWidth, W: innerWidth };
   });
   for (const locale of ['ko-KR', 'en-US']) {
@@ -246,7 +260,7 @@ test('two accounts: the head names the stopped one, is as high as with one accou
         board = { account: { stopped, intake }, ...(accounts ? { accounts } : {}) };
         await page.reload();
         await waitOrTell(page, '.top .account-band .is-red', seen);
-        for (const width of [390, 980, 1200, 1366, 1600, 1899, 1900, 1920]) {
+        for (const width of [360, 390, 980, 1200, 1366, 1600, 1899, 1900, 1920]) {
           const at = `${locale} ${width} ${day}, ${what}`;
           await resize(page, width);
           // The words by the page's own clock, in its time zone: the same modules the page runs.
@@ -275,6 +289,26 @@ test('two accounts: the head names the stopped one, is as high as with one accou
           else if ((what.startsWith('one') || width >= 1600) && m.height !== alone[width]) wrong.push(`${at}: ${m.height} px high, ${alone[width]} with one account`);
         }
         assert.deepEqual(seen.problems, [], `${locale} ${day}, ${what}`);
+      }
+      // A narrow window, where the row has the least room: the account that stopped is told from the other by its name, also
+      // where the row is full; and of two that stopped neither name is cut, but one that no line of the row would hold.
+      const narrow = {};
+      for (const [what, accounts] of Object.entries({ personal: two(NAMES.alike, null), work: two([...NAMES.alike].reverse(), null), both: two(NAMES.alike, later + 7), wider: two(NAMES.wider, later + 7) })) {
+        board = { account: { stopped, intake }, accounts };
+        await page.reload();
+        await waitOrTell(page, '.top .account-band .is-red', seen);
+        for (const width of [360, 390]) {
+          await resize(page, width);
+          const m = narrow[`${what} ${width}`] = await measure(page);
+          if (m.cut.length || m.wide > m.W || m.W !== width) wrong.push(`${locale} ${width} ${day}, names alike, ${what}: ${JSON.stringify(m)}`);
+        }
+      }
+      for (const width of [360, 390]) {
+        const [personal, work, both, wider] = ['personal', 'work', 'both', 'wider'].map((what) => narrow[`${what} ${width}`].read);
+        const at = `${locale} ${width} ${day}`;
+        if (personal[0] === work[0]) wrong.push(`${at}: .claude-personal and .claude-work both read "${work[0]}"`);
+        if (both.join() !== '.claude-personal,.claude-work') wrong.push(`${at}, both stopped: the names read ${JSON.stringify(both)}`);
+        if (wider[0] !== '.claude-work' || !/^\.claude-work-of-a.*…$/.test(wider[1])) wrong.push(`${at}, one name wider than a line: the names read ${JSON.stringify(wider)}`);
       }
     }
     await page.close();
