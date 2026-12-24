@@ -14,11 +14,11 @@ const INTENT_MAX = 120;
 const RULE_MAX = 100;
 /**
  * The signals that call for the human (an MCP input dialog and a lifted limit waiting for Enter among them, D86, D87), and
- * the failures worth a bell (a turn that failed, a loop of failures, a failing check) — with a turn a usage limit stopped,
- * and one whose limit lifted with nobody continuing it (D87), which nothing will take up until the human does.
+ * the failures worth a bell (a turn that failed, a loop of failures or of refusals, a failing check) — with a turn a usage
+ * limit stopped, and one whose limit lifted with nobody continuing it (D87), which nothing will take up until the human does.
  */
 const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked', 'elicitation', 'quota_enter']);
-const FAILURES = new Set(['turn_failed', 'rate_limited', 'limit_lifted', 'error_loop', 'failing', 'check_failed']);
+const FAILURES = new Set(['turn_failed', 'rate_limited', 'limit_lifted', 'error_loop', 'blocked_loop', 'failing', 'check_failed']);
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const count = (v) => (finite(v) && v > 0 ? Math.floor(v) : 0);
 /** Text cut to `max` UTF-16 units with "…", never through a surrogate pair. */

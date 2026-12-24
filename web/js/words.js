@@ -127,8 +127,10 @@ export function stateWords(state, basis) {
   return basis === 'inferred' ? `${word} ${t('wd.inferred')}` : word;
 }
 
+/** The signals of a session at work that gets nowhere, each with its count: calls that fail, or are refused, in a row. */
+export const LOOP_SIGNALS = ['error_loop', 'blocked_loop'];
 /** The signals a line tells: the ones that need the human, and the alarms (src/core/feed.js TOLD_SIGNALS says the same). */
-const TOLD = new Set([...NEEDS_YOU, 'error_loop', 'context_high', 'check_failed']);
+const TOLD = new Set([...NEEDS_YOU, ...LOOP_SIGNALS, 'context_high', 'check_failed']);
 
 /**
  * The one signal every line about a session tells, or null: a turn that failed, whose usage limit lifted with no prompt
@@ -452,7 +454,7 @@ function fleetTag(e, now) {
     if (e.evidence === 'failing') return [['', ' '], ...evidenceLabel('failing')];
     return e.unread ? [[STATE_STYLE.your_turn, ` ${t(e.reason === 'interrupted' ? 'turn.state.interrupted' : 'wd.report')}`]] : [];
   }
-  if (e.signal && e.signal.level >= 2 && !NEEDS_YOU.has(e.signal.code)) return [['red', ` ⚠${e.signal.code === 'error_loop' && e.signal.n ? e.signal.n : ''}`]];
+  if (e.signal && e.signal.level >= 2 && !NEEDS_YOU.has(e.signal.code)) return [['red', ` ⚠${LOOP_SIGNALS.includes(e.signal.code) && e.signal.n ? e.signal.n : ''}`]];
   if (e.state === 'needs_you' && typeof e.since === 'number') return [['dim', ` ${ago(now - e.since)}`]];
   return [];
 }

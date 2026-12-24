@@ -200,6 +200,15 @@ export const FIXTURES = [
     make: (s, now) => s.prompt('원장 정리해').say('원장부터 읽습니다.').tick(1000)
       .raw({ type: 'user', timestamp: new Date(s.clock).toISOString(), message: { role: 'user', content: '[Request interrupted by user]' } }).live('idle', alive(now)),
   },
+  // A hook refuses every push: nothing failed, and the session gets nowhere (attention blocked_loop, with its count).
+  {
+    name: 'blocked',
+    make: (s, now) => {
+      s.prompt('배포해줘');
+      for (let i = 0; i < 3; i += 1) s.tool('Bash', { command: 'git push origin main' }, { error: 'PreToolUse:Bash hook error: pushes are off here', denial: 'permission-rule' });
+      return s.say('다시 해 봅니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now));
+    },
+  },
 ];
 
 /**
@@ -481,7 +490,7 @@ export function maskOut(text, mask = []) {
 export const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const EVIDENCE = ['verified', 'stale', 'none', 'failing', 'unclear'];
 /** Every signal code the core raises (src/core/attention.js, and the needs-you reasons of src/core/status.js). */
-export const SIGNAL_CODES = ['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked', 'error_loop', 'context_high', 'review',
+export const SIGNAL_CODES = ['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked', 'error_loop', 'blocked_loop', 'context_high', 'review',
   'failing', 'check_failed', 'turn_failed', 'rate_limited', 'unverified', 'unclear', 'interrupted'];
 
 /**
@@ -656,8 +665,8 @@ export const OMISSIONS = [
     why: 'a badge\'s one tag names failing checks of a finished turn when no alarm takes it; any other evidence is row C\'s',
   },
   {
-    surface: 'cockpitFleet', fact: 'signal', when: (truth) => NEEDS_YOU_SIGNALS.has(truth.signal?.key) || truth.signal?.key === 'sig.error_loop',
-    why: 'a badge says a session waiting on the human by its ⚑ and how long it has waited, and marks a loop with ⚠ and its count; row C beside it names either',
+    surface: 'cockpitFleet', fact: 'signal', when: (truth) => NEEDS_YOU_SIGNALS.has(truth.signal?.key) || ['sig.error_loop', 'sig.blocked_loop'].includes(truth.signal?.key),
+    why: 'a badge says a session waiting on the human by its ⚑ and how long it has waited, and marks a loop of failures or of refusals with ⚠ and its count; row C beside it names either',
   },
   // The page's tab (D82): its title `(n) Centaur Tower` and its icon's ⚑ badge say one fact of the fleet, how many sessions
   // wait on the human by the core's states, and name no session. test/e2e/tab.test.js reads it over every fixture against

@@ -68,6 +68,9 @@ test('words.liveLine tells the signal every line tells, in any state; counts the
   // A call that keeps failing, with its count; without the count the line does not make one up.
   assert.equal(at({ signal: { code: 'error_loop', level: 2, n: 3, text: 'npm run lint' } }), '● 작업 중 1분 0초 · 연속 실패 3회 — npm run lint · 컨텍스트 30%');
   assert.equal(at({ signal: { code: 'error_loop', level: 2, text: 'npm run lint' } }), '● 작업 중 1분 0초 · 컨텍스트 30%');
+  // One refused again and again, the same way.
+  assert.equal(at({ signal: { code: 'blocked_loop', level: 2, n: 4, text: 'git push' } }), '● 작업 중 1분 0초 · 연속 차단 4회 — git push · 컨텍스트 30%');
+  assert.equal(at({ signal: { code: 'blocked_loop', level: 2, text: 'git push' } }), '● 작업 중 1분 0초 · 컨텍스트 30%');
   // The context signal is the context figure, said once.
   assert.equal(at({ signal: { code: 'context_high', level: 2, text: '' }, context: 93 }), '● 작업 중 1분 0초 · 컨텍스트 93%');
   // A report: a check failed with nothing changed; a turn that ended on an error; the edits after the last check.
@@ -105,11 +108,13 @@ test('state, evidence and signal labels say the evidence words and nothing stron
   assert.equal(paint(evidenceLabel('stale', 2)), '수정 후 미검증 · 이후 수정 2건');
   assert.equal(paint(evidenceLabel('verified', 3)), '검증됨');
   assert.equal(paint(signalLabel('error_loop', 3, 2)), '연속 실패 3회');
+  assert.equal(paint(signalLabel('blocked_loop', 3, 2)), '연속 차단 3회');
   assert.deepEqual(signalLabel('question', null, 3), [['bold yellow', '질문']]);
   setLang('en');
   assert.equal(paint(stateLabel('your_turn', 'inferred')), '◆ Your turn (inferred)');
   assert.equal(paint(evidenceLabel('none', 1)), `${t('ev.none')} · ${t('ev.editsAfter', { n: 1 })}`);
   assert.equal(paint(signalLabel('error_loop', 3, 2)), '3 failures in a row');
+  assert.equal(paint(signalLabel('blocked_loop', 3, 2)), '3 calls blocked in a row');
   setLang('ko');
 });
 
@@ -323,6 +328,9 @@ test('the fleet line of six sessions fits 80 columns; badges, then counts', () =
   // At 120 every session is there by name; at 80 the names narrow and the idle sessions fold into a count.
   assert.equal(paint(fleetLine(fleet, { now: NOW, width: 119, cells })), '⚑2 mobile-app 1분 │ ●1 shop-api │ ◆3 web-console 보고 │ ●4 infrastructur… ⚠3 │ ○5 문서-사이트 │ ○6 data-pipeline');
   assert.equal(paint(fleetLine(fleet, { now: NOW, width: 79, cells })), '⚑2 mobile-app 1분 │ ●1 shop-api │ ◆3 web-conso… 보고 │ ●4 infrastru… ⚠3 │ ○ 2');
+  // A session refused again and again has its count beside the ⚠ as one that keeps failing has.
+  const blocked = { entries: [{ ...six[3], signal: { code: 'blocked_loop', level: 2, n: 5 } }], counts: { working: 1 } };
+  assert.equal(paint(fleetLine(blocked, { now: NOW, width: 79, cells })), '●4 infrastructur… ⚠5');
   // Narrower still, the sessions that do not wait for the human go into "외 n" before a name is cut below 10 cells (UI-11).
   assert.equal(paint(fleetLine(fleet, { now: NOW, width: 40, cells })), '⚑2 mobile-app 1분 │ 외 3 │ ○ 2');
   assert.equal(paint(fleetLine(fleet.counts, { width: 79, cells })), '⚑ 1 · ● 2 · ◆ 1 · ○ 2 · 승인 1 · 대기열 2');

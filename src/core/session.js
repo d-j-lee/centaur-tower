@@ -507,6 +507,8 @@ function onToolResult(s, rec, result) {
   ev.bytes = result.text.length;
   // A call that never ran is no tool error (GROUND-TRUTH §2): `denied` says so on its event, beside the `err` it keeps.
   // They are counted apart, under a key only a transcript that holds one has.
+  // `blocked`: something other than the human refused it.
+  if (result.blocked) ev.blocked = true;
   if (result.denied) { ev.denied = true; s.counts.denied = (s.counts.denied ?? 0) + 1; }
   else if (result.error) s.counts.toolErrors += 1;
   // A plan the human approved ends plan mode, and no record says which mode follows it: none is known until their next prompt.

@@ -3,7 +3,7 @@
 // say — by its turn, the button that opens it whole.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { setLang } from '../../web/js/i18n.js';
+import { t, setLang } from '../../web/js/i18n.js';
 
 /** The page's modules, loaded under stubs of the browser globals they touch as they load (as l7-page.test.js does). */
 async function deckModule() {
@@ -58,6 +58,12 @@ test('a now-line says whether its text is what the session said last (stripNow s
   assert.equal(stripNow(asks).said, false, 'a question waiting on the human');
   const tool = detail({ state: 'working', reason: 'busy', activity: { tool: { cls: 'run', name: 'Bash', label: 'npm test' } } });
   assert.equal(stripNow(tool).said, false, 'a tool at work');
+  // At work and refused again and again: the signal takes the tool's place, its text a command line, as a failing call's does.
+  for (const code of ['error_loop', 'blocked_loop']) {
+    const loop = detail({ state: 'working', reason: 'busy', activity: { tool: { cls: 'run', name: 'Bash', label: 'npm test' } }, attention: [{ code, level: 2, n: 3, text: 'git push' }] });
+    const { tag, text, alarm, command, said } = stripNow(loop);
+    assert.deepEqual({ tag, text, alarm, command, said }, { tag: t(`sig.${code}`, { n: 3 }), text: 'git push', alarm: true, command: true, said: false }, code);
+  }
 });
 
 test('the deck\'s status line refers to the report of a finished turn — by its turn, and as a report — in place of the words it said, or after the signal it tells; a session at work and a turn without a report get no reference', async () => {

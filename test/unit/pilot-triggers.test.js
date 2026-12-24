@@ -62,7 +62,7 @@ test('held: a hold is told by its id and its time together — the same item hel
   assert.deepEqual(pointsOf(b, other).map((p) => p.dedupKey), [`held|s1|d-2:${T0 + 5}`]);
 });
 
-test('signal: error_loop or turn_failed at level 2 newly seen raises signal; context_high, review and a lower level do not', () => {
+test('signal: error_loop or turn_failed at level 2 newly seen raises signal; context_high, blocked_loop, review and a lower level do not', () => {
   assert.deepEqual([[...SIGNAL_CODES], SIGNAL_LEVEL], [['error_loop', 'turn_failed'], 2]);
   const sig = (code, level) => [{ code, level, since: T0 + 7 }];
   const a = view({ rows: [row('s1', 'working')] });
@@ -71,7 +71,7 @@ test('signal: error_loop or turn_failed at level 2 newly seen raises signal; con
     assert.deepEqual(pointsOf(a, b).map((p) => [p.kind, p.dedupKey]), [['signal', `signal|s1|${code}:${T0 + 7}`]], code);
     assert.deepEqual(pointsOf(b, b), [], `${code}, seen again`);
   }
-  for (const [code, level] of [['context_high', 2], ['review', 1], ['error_loop', 1]]) assert.deepEqual(pointsOf(a, view({ rows: [row('s1', 'working', { attention: sig(code, level) })] })), [], code);
+  for (const [code, level] of [['context_high', 2], ['blocked_loop', 2], ['review', 1], ['error_loop', 1]]) assert.deepEqual(pointsOf(a, view({ rows: [row('s1', 'working', { attention: sig(code, level) })] })), [], code);
 });
 
 test('signal: one error loop seen across two looks is one signal, though its since moves with every failed call; the loop ending and starting again is a second', () => {
