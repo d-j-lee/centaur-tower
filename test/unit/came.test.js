@@ -239,6 +239,19 @@ test('an allowed call that sent its work to the background is said to have launc
   }
 });
 
+test('a request without an id whose call was issued more than ten minutes before it: that call was not found, never that the record does not hold it', async () => {
+  const f = fake().live('busy').prompt('올려줘').tool('Bash', { command: PUSH }, { ms: 13 * 60_000, error: 'Exit code 1' });
+  const { index, decided, rows } = await towerOf(f);
+  decided(12 * 60_000, 'allow', { command: PUSH });
+  const [d] = await rows();
+  setLang('en');
+  assert.equal(ledgerOutcome(d), 'allowed · result unknown (that call was not found)');
+  setLang('ko');
+  const at = await index.detail(f.id);
+  assert.deepEqual(at.commands.map((c) => [c.cmd, commandResult(c, at)]), [[PUSH, '오류로 끝남 (종료 코드 1)']], 'the record holds it, and the Commands tab says how it ended');
+  assert.equal(ledgerOutcome(d), '허용함 · 결과 모름(그 호출을 찾지 못함)');
+});
+
 test('the Commands tab says of a command what the ledger says of its call: running only while a live process waits for it', () => {
   const run = (extra) => ({ id: 'c1', line: 4, cmd: 'npm test', ok: null, denied: false, background: false, exit: null, ...extra });
   const SAID = [

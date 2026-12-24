@@ -97,7 +97,7 @@ export const TABLE = Object.freeze([
   { label: 'the call did not run', at: 'approvals.notRun' },
   { label: 'the result is not known', at: 'approvals.unseen' },
   { label: 'not known: no record of the subagent', at: 'approvals.agent' },
-  { label: 'not known: no such call in the record', at: 'approvals.no_call' },
+  { label: 'not known: that call was not found', at: 'approvals.no_call' },
   { label: 'not known: the request carries no call id', at: 'approvals.no_id' },
   { label: 'not known: that id is another call', at: 'approvals.mismatch' },
   { label: 'not known: several calls with one command', at: 'approvals.ambiguous' },

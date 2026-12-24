@@ -22,8 +22,10 @@ import { SHELL_TOOLS } from './tools.js';
  */
 export const CALL_OUTCOMES = Object.freeze(['notRun', 'open', 'unseen', 'cut', 'failed', 'launched', 'ended']);
 /**
- * Why nobody can tell: there is no record of the subagent that made the call · the record does not hold the call · the
- * request names no call · its id is another call's · more than one call fits · the call's end was not recorded.
+ * Why nobody can tell: there is no record of the subagent that made the call · no call that fits was found: the record
+ * holds none of the request's id or, for a request without one, none of its text that was issued in the ten minutes
+ * before it and had no result yet (an older one, or one that had ended, may stand there) · the request names no call ·
+ * its id is another call's · more than one call fits · the call's end was not recorded.
  */
 export const UNSEEN_WHY = Object.freeze(['agent', 'no_call', 'no_id', 'mismatch', 'ambiguous', 'no_end']);
 
