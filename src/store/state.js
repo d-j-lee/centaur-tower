@@ -425,7 +425,9 @@ export class State {
    * `now` by that much or more (the PC's clock went back) would not go stale for as long as it is ahead, so it counts only
    * while the process it names runs. One ahead by less is read by its age alone, as one behind is: a hook that cannot see
    * that process (another pid namespace on the same state folder) would take a running tower for none. So a tower that died
-   * with its heartbeat ahead by almost 20 s is read as on for up to 40 s, and a hook then asks rather than keeps silent.
+   * is read as on, and a hook then asks rather than keeps silent, until its heartbeat is 20 s old: for up to 40 s when it
+   * died with its heartbeat ahead by less than 20 s. One that died with it further ahead is read as off until it is less
+   * than 20 s ahead, and as on for the 40 s after that.
    */
   towerAlive(now = this.clock()) {
     const t = this.towerRecord(now);
