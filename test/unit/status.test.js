@@ -68,7 +68,7 @@ test('a finished turn goes idle once reviewed with no live process, or when it i
 
 test('a session nobody asked anything is empty whatever it holds — a slash command of Claude Code\'s own, a compaction, records of the harness — and one that starts midway with a report is not', () => {
   const never = {
-    '/model': fake().localCommand('model', 'Set model to Opus'), '/clear': fake().localCommand('clear'),
+    '/model': fake().localCommand('model', 'Set model'), '/clear': fake().localCommand('clear'),
     '/compact': fake().compact({ trigger: 'manual' }), 'meta records': fake().meta('a skill\'s body'),
   };
   for (const [what, f] of Object.entries(never)) {
@@ -85,7 +85,7 @@ test('a session nobody asked anything is empty whatever it holds — a slash com
   }
   const midway = load(fake().startsMidway());
   assert.deepEqual(pick(inferStatus(midway, { now: at(midway, MIN), registry: { alive: true, status: 'idle' }, registryKnown: true })), ['your_turn', 'turn_done', 'observed'], 'it left a report');
-  const typed = load(fake().localCommand('model', 'Set model to Opus').prompt('go').end('했습니다.'));
+  const typed = load(fake().localCommand('model', 'Set model').prompt('go').end('했습니다.'));
   assert.equal(inferStatus(typed, { now: at(typed, MIN) }).reason, 'turn_done', 'asked after all');
 });
 
