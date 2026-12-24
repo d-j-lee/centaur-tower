@@ -648,6 +648,9 @@ test('attention: three calls refused in a row by something other than the human 
     esc: { error: "The user doesn't want to proceed with this tool use. The tool use was rejected.", denial: 'user-rejected' },
     tower: { error: 'PreToolUse:Bash hook error: Denied in Centaur Tower (force-push — Overwrites history). Reason: 새 브랜치로', denial: 'permission-rule' },
     card: { error: 'Denied in Centaur Tower by its operator.', denial: 'permission-rule' },
+    // The record of a permission card's denial, or of a stop at one, was not measured: without a kind, the tower's words tell.
+    cardOnly: { error: 'Denied in Centaur Tower by its operator. Reason: 새 브랜치로' },
+    stopOnly: { error: 'Stopped in Centaur Tower: the operator stopped this turn.' },
     plan: { error: 'PreToolUse:ExitPlanMode hook error: [Centaur Tower] The operator did not approve this plan in the control tower.', denial: 'permission-rule' },
     stop: { error: 'PreToolUse:Bash hook error: Stopped in Centaur Tower: the operator stopped this turn.', denial: 'permission-rule' },
     // Set aside for a message that came first: nothing refused it.
@@ -666,7 +669,7 @@ test('attention: three calls refused in a row by something other than the human 
   for (const by of ['hook', 'rule', 'auto', 'gate', 'ask', 'alone', 'sleep']) assert.deepEqual(loops(by, by, by), [['blocked_loop', 2, 3, `${by} 3`]], by);
   assert.deepEqual(loops('hook', 'auto', 'alone', 'rule'), [['blocked_loop', 2, 4, 'rule 4']], 'whatever refused each');
   assert.deepEqual(loops('hook', 'hook'), [], 'two are not yet a session that gets nowhere');
-  for (const by of ['esc', 'tower', 'card', 'plan', 'stop', 'message']) {
+  for (const by of ['esc', 'tower', 'card', 'cardOnly', 'plan', 'stop', 'stopOnly', 'message']) {
     assert.deepEqual(loops(by, by, by), [], by);
     assert.deepEqual(loops('hook', 'hook', by, 'rule', by), [['blocked_loop', 2, 3, 'rule 4']], `${by} neither counts nor ends the count`);
   }

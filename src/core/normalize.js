@@ -297,11 +297,13 @@ const senderOf = (origin) => ({ id: str(origin.senderTaskId) || str(origin.from)
 // these does: the human's rejection or a PreToolUse hook's deny (measured 2.1.332–2.1.334); a question nobody was there
 // to answer, the gate's own or Claude Code's (`claude -p`, measured 2.1.333–2.1.347); a call Claude Code sent back unrun, a
 // shell call or a worktree subagent's Edit outside its worktree (no `toolDenialKind`, measured 2.1.334–2.1.355). Only
-// heads that were seen are here: any other error may have come after the call ran.
+// heads that were seen are here: any other error may have come after the call ran. One is from no record: a denial
+// or a stop at a permission card was not measured, and its words are the hook's own (answer.js, src/hooks/hook.js).
 const NEVER_RAN = new RegExp(`^(?:${[
   "The user doesn't want to proceed with this tool use\\.",
   'PreToolUse:[^\\s:]+ hook error: ',
   'Centaur Tower gate \\(',
+  '(?:Denied|Stopped) in Centaur Tower',
   "Claude requested permissions to use \\S+, but you haven't granted it yet\\.",
   '<tool_use_error>This call has not run',
   '<tool_use_error>Blocked: sleep',
