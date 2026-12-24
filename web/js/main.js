@@ -553,6 +553,7 @@ function App() {
         if (next !== routeRef.current.id && e.target.closest?.('.rack-pane a.strip')) strips[to].focus({ preventScroll: true });
         navigate(sessionHash(next));
         strips[to].scrollIntoView?.({ block: 'nearest' });
+        lookAtBand();
       } else if (routeRef.current.view === 'session' && deckKeys.current && k.length === 1 && deckKeys.current(k)) e.preventDefault();
     };
     window.addEventListener('keydown', onKey);

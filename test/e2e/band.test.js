@@ -519,15 +519,16 @@ test('a press that decided one card closes the others for 0.8 s, though none of 
   assert.deepEqual(problems, []);
 });
 
-test('the band moved on the screen by the page — which got shorter under its scroll place, or went to its top with a press on a strip, or lost a banner — takes no press for 0.8 s', async (t) => {
+test('the band moved on the screen by the page — which got shorter under its scroll place, or went to a strip that was opened, or lost a banner — takes no press for 0.8 s', async (t) => {
   const app = await start(t);
   const at = Date.now() - 1000;
   const moves = {
     'a request less': { viewport: { width: 1920, height: 945 }, go: async (page, asked) => { withdraw(app, asked.B); await left(page, asked.B); } },
     'another session': { viewport: { width: 1366, height: 633 }, go: (page) => page.locator('.strip').nth(1).click() },
     'a banner put away': { viewport: { width: 1366, height: 633 }, top: true, go: (page) => page.locator('.banner.is-skipped .linkish').click() },
+    'a key that brings the open session\'s strip into sight': { viewport: { width: 1366, height: 633 }, top: true, open: 'last', go: (page) => page.keyboard.press('j') },
   };
-  for (const [what, { viewport, top = false, go }] of Object.entries(moves)) {
+  for (const [what, { viewport, top = false, open: which = null, go }] of Object.entries(moves)) {
     const { page, context, problems } = await open(t, app.url, {
       viewport,
       prepare: (p) => p.route('**/api/health**', async (route) => {
@@ -538,14 +539,16 @@ test('the band moved on the screen by the page — which got shorter under its s
     });
     await page.locator('.banner.is-skipped').waitFor();
     if (what === 'a request less') await page.evaluate(() => { location.hash = '#/jobs'; });
+    if (which === 'last') {
+      await page.evaluate(() => { location.hash = [...document.querySelectorAll('.rack-pane a.strip')].at(-1).getAttribute('href'); });
+      await page.locator('.strip.is-selected').waitFor();
+    }
     const asked = { A: askAs(app, 'permission', 'A', 1) };
     await ready(page, asked.A);
     if (what === 'a request less') { asked.B = askAs(app, 'permission', 'B', 1); await ready(page, asked.B); }
-    if (!top) {
-      await page.mouse.move(viewport.width - 40, viewport.height - 40);
-      await page.mouse.wheel(0, 5000);
-      await page.waitForFunction(() => scrollY > 0 && document.querySelector('.dock').getBoundingClientRect().top === 0);
-    }
+    await page.mouse.move(viewport.width - 40, viewport.height - 40);
+    await page.mouse.wheel(0, top ? -5000 : 5000);
+    await page.waitForFunction((up) => (up ? scrollY === 0 : scrollY > 0 && document.querySelector('.dock').getBoundingClientRect().top === 0), top);
     for (const a of Object.values(asked)) await ready(page, a);
     const before = centre(await allowOf(page, asked.A).boundingBox());
     await go(page, asked);

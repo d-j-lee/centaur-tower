@@ -449,8 +449,9 @@ let stood = null;
 /**
  * The cards moved on the screen together, each where it was in the band (controlsAt sees no change), and the human did not
  * scroll them: a card left and the band or the page, shorter now, went back to its new end; the browser held its scroll
- * place by something else; the page went to its top with a press on a strip (main.js); a banner above was put away. Then
- * every card waits its moment again: another card's Allow may have come under a hand that is still pressing.
+ * place by something else; the page scrolled itself for a strip pressed, for j or k (main.js), or for the restart banner
+ * (pilot.js); a banner above was put away. Then every card waits its moment again: another card's Allow may have come under
+ * a hand that is still pressing.
  * The human's own scrolling is not that. The browser tells of it (`scrolled`) before anything is drawn in its place, so a
  * place that changed untold is not theirs; one told of is, unless what is scrolled got too short for the place it was at.
  * Looked at after every drawing of the band and at every scroll of the band or the page.
