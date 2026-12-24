@@ -834,6 +834,8 @@ make 호출이 받는 MAKEFLAGS는 그 호출보다 먼저, 같은 셸이나 그
 
 → 보충(0.6.0): 기록은 이제 0.6.0의 것이다. 0.5.3의 기록은 그 출시 커밋(26f2dd8)이 썼다. 0.6.0에서는 닫힘의 두 파일이 바뀌었다: `src/store/state.js`(정책 키 `pilot.enabled`, 칸 폴더를 정하고 읽고 쓰는 `ACCOUNT_ID` · `pilotDir` · `readPilot` · `writePilot`, `readOwnTail`의 내보내기)와 `src/core/redact.js`(넓어진 메일 가림과 `EMAIL_MASK`의 내보내기. 훅은 답 카드의 모듈(`answer.js`)이 쓰는 해시(`sha256`) 때문에만 이 모듈을 불러오므로, 넓어진 규칙은 처음 메일을 가릴 때 짓는다). 판은 그보다 먼저 가지의 첫 커밋(862d271)이 올렸고, 기록은 그 판을 낸 커밋에서 다시 쟀다. 오토파일럿의 다른 모듈은 훅이 불러오지 않는다.
 
+→ 보충(0.7.0): 기록은 이제 0.7.0의 것이다. 0.6.0에서 닫힘의 여섯 파일이 바뀌었고, 둘이 훅의 동작을 바꾼다: `src/hooks/hook.js`(승인 요청에 호출 id `toolUseId`를 싣는다([D118](#d118-결정의-그-뒤는-호출의-끝으로-말한다-명령마다의-성패는-가리지-않는다)). 관제탑은 `fetch`가 아니라 제 연결로 불러, `NODE_USE_ENV_PROXY=1`이어도 명령 본문이 프록시로 가지 않는다), `src/store/state.js`(20초 이상 앞선 하트비트는 그 프로세스가 돌 때만 켜진 관제탑으로 읽는다). `src/core/shell.js`와 `src/core/text.js`의 변경은 증거와 PR의 저장소, 파일의 경로를 읽는 데 쓰이고 게이트의 판단은 0.6.0과 같다([VERIFICATION](VERIFICATION.md#070-관계)). `bin/centaur.js`(`--version`, 낮은 Node.js를 말하는 줄)와 `src/store/unanswered.js`(주석)의 변경은 훅의 동작을 바꾸지 않는다. 판은 가지의 첫 커밋(1e54674)이 올렸고, 기록은 그 판을 낸 커밋에서 다시 쟀다.
+
 ## D63. 헤드리스 세션
 
 사람의 프롬프트가 모두 `claude -p`의 것인 세션(`origin`이 없고 `turnOrigin`이 `sdk`인 프롬프트. `promptSource`는 보지 않는다, GROUND-TRUTH §2)은 헤드리스다. `-p`가 아닌 사람의 프롬프트가 한 번 오면 그 세션은 끝까지 헤드리스가 아니다. 헤드리스 세션의 프로세스가 사라졌고 마지막 턴이 오류 없이 끝났으면, 내 차례가 아니라 쉬는 중 · -p 실행 끝남(`headless_done`, 관측)이다. API 오류(`turn_failed`)나 속도 제한(`rate_limited`)으로 끝난 실행은 내 차례로 남고, 나를 기다림은 접지 않는다. 순서는 [ARCHITECTURE의 상태 추론](ARCHITECTURE.md#순서)에 있다.
