@@ -5,8 +5,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fake, load, T0 } from '../helpers.js';
+import { fake, load, tmpDir, T0 } from '../helpers.js';
 import { callOutcome } from '../../src/core/outcome.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
+import { State } from '../../src/store/state.js';
 import { followedWords } from '../../web/js/ledger.js';
 import { langKeys, setLang, t } from '../../web/js/i18n.js';
 
@@ -75,4 +78,17 @@ test('GUIDE names the ledger\'s words as the ledger says them: that a call only 
   const said = langKeys().ko.filter((k) => k === 'flow.came.launched' || k.startsWith('flow.came.why.') || plainWord(k));
   assert.ok(said.length >= 15, said.join(' '));
   assert.deepEqual(said.filter((k) => !text.includes(`\`${t(k)}\``)).map((k) => `${k}: ${t(k)}`), []);
+});
+
+test('GUIDE says how many decided requests the ledger can show: of one session, of all of them together, and after the tower starts again', () => {
+  const state = new State(tmpDir('centaur-home-'), () => T0);
+  const start = () => new Desk({ state, clock: () => T0 });
+  const desk = start();
+  for (let i = 0; i < 210; i += 1) desk.decideApproval(desk.requestApproval({ sessionId: `s${i % 3}`, tool: 'Bash', command: `git push -f origin b${i}`, rule: 'force-push' }).id, 'allow', '');
+  const shown = new Index({ roots: [], state, desk, now: () => T0 }).approvalsDecided('s0').length;
+  const [held, readBack] = [desk, start()].map((d) => d.recentApprovals(Infinity).length);
+  assert.ok(shown < readBack && readBack < held && held < 210, `${shown} ${readBack} ${held}`);
+  const [said, ...others] = section('docs/GUIDE.md', '### 장부 읽기').filter((l) => l.startsWith('- 장부에는 세션마다'));
+  assert.deepEqual(others, []);
+  for (const words of [`승인 요청 ${shown}개까지만`, `모든 세션을 합쳐 ${held}개`, `마지막 ${readBack}개만`]) assert.ok(said.includes(words), `${words}: ${said}`);
 });

@@ -105,7 +105,7 @@ export const TABLE = Object.freeze([
   { head: 'Directives, and what stands in the record after them', label: 'directives a session read', at: 'directives.delivered' },
   { label: 'then an edit or a command that changes files', at: 'directives.files' },
   { label: 'then a check ran', at: 'directives.checks' },
-  { label: 'then subagents or background jobs at work', at: 'directives.handed' },
+  { label: 'then subagents at work, or background jobs started', at: 'directives.handed' },
   { label: 'then no edit and no check was seen', at: 'directives.none' },
   { label: 'then the turn stopped before its end', at: 'directives.stopped' },
 ].map(Object.freeze));
