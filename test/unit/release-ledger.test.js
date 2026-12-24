@@ -24,7 +24,7 @@ test('the five verdicts: missing, pending, tagged, tagged-one-of-n, tag-off-hist
     { h: history(['0.6.0', 'a1'], ['0.7.0', 'b1']), tags: {}, want: [['0.6.0', 'missing', 1], ['0.7.0', 'pending', 1]] },
     // A tag on the one commit that carries the version.
     { h: history(['0.6.0', 'a1'], ['0.7.0', 'b1']), tags: { 'v0.6.0': 'a1', 'v0.7.0': 'b1' }, want: [['0.6.0', 'tagged', 1], ['0.7.0', 'tagged', 1]] },
-    // A version over two first-parent commits: either may hold the tag (which one is the version is the owner's call, O5).
+    // A version over two first-parent commits: either may hold the tag (which one is the version is not decided, D62).
     { h: history(['0.6.0', 'a1', 'a2'], ['0.7.0', 'b1']), tags: { 'v0.6.0': 'a2' }, want: [['0.6.0', 'tagged-one-of-n', 2], ['0.7.0', 'pending', 1]] },
     { h: history(['0.6.0', 'a1', 'a2', 'a3']), tags: { 'v0.6.0': 'a1' }, want: [['0.6.0', 'tagged-one-of-n', 3]] },
     // A tag off the commits that carry the version: on a branch commit, on another version's commit, or on no commit.
@@ -105,14 +105,16 @@ test('what each verdict does to the job: a missing tag fails unless it is a know
   assert.deepEqual(report([], { known: {} }), { entries: [], failed: false });
 });
 
-// Centaur's own main up to 0.6.0, as git shows it (first parent, the version package.json carries): 0.5.1 over two
-// merges (5c19774 and the Windows pilot 34ce7cd), 0.6.0 over two (834ad8c and aeb593c, where v0.6.0 is). v0.5.0 and
-// v0.5.1 are annotated tags, v0.6.0 a lightweight one; 0.5.2 (f1a330a) and 0.5.3 (b805ffb) went out with no tag.
+// Centaur's own main up to 0.6.0 (first parent, the version package.json carries), every commit from 0.5.0 on and, before
+// it, only the first and last commit of each version (0.1.0 has 15, 0.3.0 7, 0.4.0 4): 0.5.1 over two merges (5c19774
+// and the Windows pilot 34ce7cd), 0.6.0 over two (834ad8c and aeb593c, where v0.6.0 is). The v tags are the
+// repository's: v0.5.0 and v0.5.1 annotated, v0.6.0 lightweight; 0.5.2 (f1a330a) and 0.5.3 (b805ffb) went out with no
+// tag. backup/x is made up: a tag without the v, on a commit off the history, which counts for no version.
 const CENTAUR = history(
-  ['0.1.0', 'afa2335', '74d73b8', '572c989', '9675552'], ['0.3.0', 'bb3208e'], ['0.4.0', '1d71a73', '4647ab0'],
+  ['0.1.0', 'afa2335', '9291be4'], ['0.3.0', 'bb3208e', '4647ab0'], ['0.4.0', '1d71a73', '930eb15'],
   ['0.5.0', '2366415'], ['0.5.1', '5c19774', '34ce7cd'], ['0.5.2', 'f1a330a'], ['0.5.3', 'b805ffb'], ['0.6.0', '834ad8c', 'aeb593c'],
 );
-const CENTAUR_TAGS = { 'v0.5.0': '2366415', 'v0.5.1': '5c19774', 'v0.6.0': 'aeb593c', 'backup/gallant-pr10-94f0398': '94f0398' };
+const CENTAUR_TAGS = { 'v0.5.0': '2366415', 'v0.5.1': '5c19774', 'v0.6.0': 'aeb593c', 'backup/x': 'zz' };
 const upTo = (sha) => CENTAUR.slice(CENTAUR.findIndex((c) => c.sha === sha));
 
 test('over Centaur\'s own history from 0.5.0, 0.5.2 and 0.5.3 are missing; from the baseline (0.6.0) main passes today', () => {
