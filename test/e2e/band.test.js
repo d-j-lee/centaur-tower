@@ -420,15 +420,23 @@ test('in the one-line row too: a request that lands under a resting pointer is n
 
 /** `n` lines that end in a force push, `who` in every one of them. */
 const linesOf = (who, n) => [...Array.from({ length: n - 1 }, (_, k) => `echo ${who} ${k}`), `git push --force origin ${who}`].join('\n');
-/** A request of `kind` with a command of `n` lines, of its own session: the gate's, or a permission check's. */
+/** What Claude Code asks the tower to answer, with `n` lines to read: a permission check, a plan, a question. */
+const ASKED = {
+  permission: (who, n) => ({ tool: 'Bash', input: { command: linesOf(who, n) } }),
+  plan: (who, n) => ({ tool: 'ExitPlanMode', input: { plan: linesOf(who, n), planFilePath: `/work/infra/${who}.md` } }),
+  question: (who, n) => ({ tool: 'AskUserQuestion', input: { questions: [{ question: `${who}?`, header: who, multiSelect: false, options: Array.from({ length: n }, (_, k) => ({ label: `${who} ${k}`, description: '' })) }] } }),
+};
+let calls = 0;
+/** A request of `kind` with `n` lines to read, of its own session: the gate's, or one of ASKED. */
 function askAs(app, kind, who, n) {
   const sessionId = DEMO(1 + 'ABCDE'.indexOf(who));
   if (kind === 'gate') return ask(app, { ...PUSH, sessionId, command: linesOf(who, n), segment: `git push --force origin ${who}` });
-  const a = app.desk.requestAnswer({ kind: 'permission', tool: 'Bash', input: { command: linesOf(who, n) }, cwd: '/work/infra', toolUseId: `toolu_${who}${Math.random()}`, sessionId });
+  const a = app.desk.requestAnswer({ kind, ...ASKED[kind](who, n), cwd: '/work/infra', toolUseId: `toolu_${who}${calls += 1}`, sessionId });
   app.tower.broadcast('change', { ids: [sessionId] });
   return a;
 }
 const allowOf = (page, a) => page.locator(`.approval[data-approval="${a.id}"] .btn.is-primary`);
+const wholeOf = (page, a) => page.waitForFunction((id) => { const c = document.querySelector(`.approval[data-approval="${id}"]`); return !!c && !c.querySelector('.approval-wait'); }, a.id);
 const left = (page, a) => page.waitForFunction((id) => !document.querySelector(`.approval[data-approval="${id}"]`), a.id);
 /** What was sent, by the names the test gave its requests. */
 const sentFor = async (page, asked) => (await sent(page)).map((x) => `${Object.keys(asked).find((k) => x.url.endsWith(asked[k].id))} ${x.body.decision}`);
@@ -552,6 +560,46 @@ test('the band moved on the screen by the page — which got shorter under its s
     assert.deepEqual(problems, []);
     await context.close();
   }
+});
+
+test('a request that leaves above the card being read leaves that card and its buttons where they are, whatever the kind and however it left', async (t) => {
+  const app = await start(t);
+  const decide = (a) => fetch(`${app.base}/api/approvals/${a.id}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-centaur-token': app.token }, body: JSON.stringify({ decision: 'deny', note: '', shownLength: a.command?.length }) });
+  const leaves = {
+    'decided on another page': async (a) => { assert.equal((await decide(a)).status, 200); },
+    'its wait ran out': (a) => withdraw(app, a, 'timeout'),
+    'its session ended': (a) => withdraw(app, a, 'ended'),
+  };
+  const cases = [
+    ['gate', 3, 'decided on another page', { width: 1366, height: 633 }], ['gate', 15, 'its session ended', { width: 1280, height: 720 }],
+    ['permission', 3, 'its wait ran out', { width: 1366, height: 633 }], ['permission', 15, 'decided on another page', { width: 1920, height: 945 }],
+    ['plan', 6, 'its session ended', { width: 1280, height: 720 }], ['question', 3, 'its wait ran out', { width: 1366, height: 633 }],
+  ];
+  const jumped = [];
+  for (const [kind, n, how, viewport] of cases) {
+    const { page, context, problems } = await open(t, app.url, { viewport });
+    const asked = {};
+    for (const who of ['A', 'B', 'C', 'D']) { asked[who] = askAs(app, kind, who, n); await wholeOf(page, asked[who]); }
+    // B read to its end: the wheel brings its buttons to the lower edge of the band.
+    const row = page.locator(`.approval[data-approval="${asked.B.id}"] .approval-act`);
+    const band = await page.locator('.dock-body').boundingBox();
+    await page.mouse.move(band.x + 5, band.y + band.height / 2);              // beside the boxes that scroll by themselves
+    await page.mouse.wheel(0, (await row.boundingBox()).y + 50 - (band.y + band.height));
+    await page.waitForTimeout(1000);
+    const spot = await row.boundingBox();
+    assert.ok(spot.y > band.y && spot.y + spot.height < band.y + band.height, 'B\'s buttons are in sight');
+    await leaves[how](asked.A);
+    await left(page, asked.A);
+    await page.waitForTimeout(300);
+    const now = await row.boundingBox();
+    // Where they were, or, in a card too short for that, as low as the band brings them: scrolled to its top.
+    const lowest = now.y + await page.locator('.dock-body').evaluate((el) => el.scrollTop);
+    if (Math.abs(now.y - Math.min(spot.y, lowest)) > 5) jumped.push(`${kind}, ${how}, ${viewport.width}×${viewport.height}: ${Math.round(spot.y)} → ${Math.round(now.y)}`);
+    for (const a of Object.values(asked)) withdraw(app, a);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
+  assert.deepEqual(jumped, [], 'where B\'s buttons went from under the hand');
 });
 
 test('scrolling the band or the page by hand closes nothing, while the board is drawn again too: the card scrolled to takes the press at once', async (t) => {
