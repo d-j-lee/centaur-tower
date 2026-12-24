@@ -3,7 +3,7 @@
 // Rules read a command's real words (argv), never its text: `git push "--force"` is a force push,
 // `git commit -m "git push --force"` is not.
 import { isGatedTool } from './hooktools.js';
-import { splitCommand, splitReadings, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, quotedWords, readAs, stepped, holds, substituted, cutFrom, CMD_REMOVERS, switchValue } from './shell.js';
+import { splitCommand, splitReadings, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, quotedWords, readAs, stepped, holds, substituted, cutFrom, CMD_REMOVERS, switchValue, programOf } from './shell.js';
 
 const set = (names) => new Set(names.split(' '));
 const NONE = new Set();
@@ -809,10 +809,37 @@ function sendsKeys(seg) {
   return words[1] === '=' && /^\$/.test(words[0]) && ((words.length > 2 && SENDS_KEYS.test(words[2])) || SENDS_KEYS.test(argv[2] ?? ''));
 }
 
+/**
+ * Windows: the Win32 calls that put keys into a console or a window — AttachConsole and WriteConsoleInput (A, W), with which a
+ * process writes the input of another console (Weave's desk answers Claude Code's permission dialog so), SendInput and
+ * keybd_event, and PostMessage or SendMessage when a key message (WM_CHAR, WM_KEYDOWN, …) is named with it. Read by name,
+ * case aside, where a command hands over code: in an interpreter's code (programOf(): node -e, python -c, a program on stdin),
+ * in what Add-Type compiles, and as a PowerShell static call that is the first word (`[W.K]::AttachConsole(…)`, `$k::…`, behind an
+ * assignment or a cast too) — PowerShell's -Command is read as PowerShell, so its static calls are first words as well. Never in
+ * a search, a message or a script's arguments. A name built at run time, a numeric message (0x0102) and a file are not read.
+ */
+const CONSOLE_INPUT = 'writeconsoleinput[aw]?|attachconsole|sendinput|keybd_event';
+const NAMES_INPUT = new RegExp(`(?<![\\w$])(?:${CONSOLE_INPUT})(?![\\w$])`, 'i');
+const POSTS = /(?<![\w$])(?:post|send)message[aw]?(?![\w$])/i;
+const KEY_MESSAGE = /(?<!\w)wm_(?:sys)?(?:keydown|keyup|char|deadchar)(?!\w)/i;
+const STATIC_CALL = new RegExp(`::\\s*(?:${CONSOLE_INPUT}|(?:post|send)message[aw]?)(?![\\w-])`, 'i');
+const namesInput = (text) => NAMES_INPUT.test(text) || (POSTS.test(text) && KEY_MESSAGE.test(text));
+const callsInput = (w) => typeof w === 'string' && STATIC_CALL.test(w) && namesInput(w);
+function consoleInput(seg) {
+  const { words, argv } = seg;
+  if (words?.length && (callsInput(words[0]) || callsInput(argv[0]) || (words[1] === '=' && /^\$/.test(words[0]) && (callsInput(words[2]) || callsInput(argv[2]))))) return true;
+  if (argv[0] === 'add-type') return argv.some((w, i) => i > 0 && namesInput(w));
+  const program = programOf(argv);
+  return program !== null && namesInput(program.stdin ? seg.stdin ?? '' : program.code);
+}
+
+/** A command whose own words call what types: SendKeys (sendsKeys()) or a Win32 call (consoleInput()). */
+const callsTyping = (seg) => sendsKeys(seg) || consoleInput(seg);
+
 /** Does this command put keys into a terminal? `depth`: how many tmux commands it was found inside (TMUX_NESTING). */
 function typesKeys(c, depth = 0) {
   const { argv } = c;
-  if (sendsKeys(c.seg) || c.name === 'sendkeys') return true;              // a program named sendkeys (sendkeys.exe, sendkeys.bat) only types
+  if (callsTyping(c.seg) || c.name === 'sendkeys') return true;            // a program named sendkeys (sendkeys.exe, sendkeys.bat) only types
   if (c.name === 'tmux') {
     const { at, control, shell } = tmuxOptions(argv);
     if (shell !== null && (depth >= TMUX_NESTING || shellTypes(shell, depth + 1, c.memo))) return true;   // past the limit: not read, asks
@@ -875,8 +902,11 @@ const SHELL_RULES = [
   { id: 'terminal-input', tools: TERMINAL_TOOLS, why: TERMINAL_WHY, test: typesKeys },
 ];
 const GATED_TOOLS = new Set(SHELL_RULES.flatMap((r) => [...r.tools]));
-/** The name the rules know a command by: every `mkfs.<type>` is mkfs; a PowerShell first word that calls SendKeys is sendkeys. */
-const ruleName = (seg) => { const name = seg.argv[0] ?? ''; return name.startsWith('mkfs.') ? 'mkfs' : sendsKeys(seg) ? 'sendkeys' : name; };
+/**
+ * The name the rules know a command by: every `mkfs.<type>` is mkfs; a command that calls what types in its own words — a
+ * PowerShell first word that calls SendKeys, a Win32 call that types (consoleInput()) — is sendkeys.
+ */
+const ruleName = (seg) => { const name = seg.argv[0] ?? ''; return name.startsWith('mkfs.') ? 'mkfs' : callsTyping(seg) ? 'sendkeys' : name; };
 
 // ── commands that run somewhere else ────────────────────────────────────────────────────────────
 // ssh, a container's exec, su and wsl carry a command to another host, container or user. What they

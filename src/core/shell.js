@@ -1838,6 +1838,38 @@ function pythonModuleAt(argv) {
   return -1;
 }
 
+const NODE_CODE = set('-e --eval -p --print -pe');
+/**
+ * Where node or python takes its program from in its own words: the code it is handed (`{ code }`: node's -e, --eval, -p,
+ * --print or -pe, also `--eval=…`; python's -c, also behind other letters, `-Ic`, or glued, `-c'…'`), or stdin (`{ stdin: true }`:
+ * `python -`, `node` given no script — also behind an option that reads none, `node --version`, which is not told apart: what
+ * its heredoc holds is read all the same) — or null: it runs a file or a module, or it is neither. Read up to the script, whose
+ * words are its own arguments (`node -e … x`: x is an argument too).
+ */
+export function programOf(argv) {
+  const tool = toolName(argv[0] ?? '');
+  if (tool !== 'node' && tool !== 'python') return null;
+  let i = 1;
+  for (; i < argv.length && argv[i].length > 1 && argv[i].startsWith('-'); i += 1) {
+    const w = argv[i];
+    if (w === '--') { i += 1; break; }
+    if (tool === 'node') {
+      const eq = w.startsWith('--') ? w.indexOf('=') : -1;
+      if (NODE_CODE.has(eq > 0 ? w.slice(0, eq) : w)) return { code: eq > 0 ? w.slice(eq + 1) : argv[i + 1] ?? '' };
+      if (NODE_VALUED.has(w)) i += 1;
+      continue;
+    }
+    if (w.startsWith('--')) { if (w === '--check-hash-based-pycs') i += 1; continue; }
+    // python's short options run together: -c takes the rest of the word or the next one, as -W and -X do; -m ends them with a module
+    for (let k = 1; k < w.length; k += 1) {
+      if (w[k] === 'c') return { code: k + 1 < w.length ? w.slice(k + 1) : argv[i + 1] ?? '' };
+      if (w[k] === 'm') return null;
+      if (w[k] === 'W' || w[k] === 'X') { if (k + 1 === w.length) i += 1; break; }
+    }
+  }
+  return i >= argv.length || argv[i] === '-' ? { stdin: true } : null;
+}
+
 /** Tools that only start another tool, and the words of the tool a call of theirs starts (null when it does something else). */
 const STARTERS = new Map();
 const starter = (names, inner) => { for (const name of names.split(' ')) STARTERS.set(name, inner); };

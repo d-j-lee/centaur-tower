@@ -1752,6 +1752,98 @@ test('gate: what only reads a terminal, starts one or names the words passes', (
   }
 });
 
+// Windows: a process types into another console by attaching to it and writing its input (AttachConsole, WriteConsoleInputW),
+// or into the focused window (SendInput, keybd_event, a posted key message). Weave's desk answers Claude Code's permission
+// dialog that way (koffi, src/desk/console.cjs). The rule reads those names in an interpreter's own code, not in any text.
+const DLL = (fn) => `[DllImport("kernel32.dll")] public static extern bool ${fn};`;
+
+test('gate: a Win32 call that types into a console asks, read by name in an interpreter\'s own code (D42)', () => {
+  // PowerShell: Add-Type's code — inline, a here-string, positional — and a static call of the type it made, also behind an assignment or a cast
+  for (const cmd of [`Add-Type -Name K -Namespace W -MemberDefinition '${DLL('WriteConsoleInputW(IntPtr h, byte[] r, uint n, out uint w)')}'`,
+    `Add-Type -MemberDefinition @'\n${DLL('AttachConsole(uint p)')}\n'@ -Name K -Namespace W`,
+    'Add-Type -TypeDefinition \'public static class K { [DllImport("user32.dll")] public static extern uint SendInput(uint n, IntPtr i, int s); }\'',
+    'Add-Type @"\npublic class K { [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e); }\n"@',
+    '[W.K]::WriteConsoleInputW($h, $r, 1, [ref]$n)', '[W.K]::AttachConsole(4242)', '$ok = [W.K]::AttachConsole(4242)', '[void][W.K]::AttachConsole(4242)',
+    '[W.K]::AttachConsole(4242) | Out-Null', '$k = Add-Type -MemberDefinition $sig -Name K -PassThru; $k::AttachConsole(4242)', "if ([W.K]::AttachConsole(4242)) { 'ok' }",
+    'foreach ($p in $pids) { [W.K]::WriteConsoleInputA($h, $r, 1, [ref]$n) }', '[W.K]::"AttachConsole"(4242)', '[w.k]::attachconsole(4242)',
+    '[W.U]::keybd_event(13, 0, 0, [UIntPtr]::Zero)', '[W.U]::SendInput(1, $inputs, 40)',
+    // PostMessage or SendMessage with a key message named
+    '[W.U]::PostMessage($h, $WM_CHAR, 121, 0)',
+    "Add-Type -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l); public const uint WM_KEYDOWN = 0x100;' -Name U -Namespace W"]) {
+    assert.equal(gateAs('PowerShell', cmd), 'terminal-input', cmd);
+  }
+  for (const cmd of [
+    // PowerShell's -Command, from Bash and inside bash -c
+    'pwsh -c "[K]::AttachConsole(1234)"', "powershell.exe -NoProfile -c '[W.K]::WriteConsoleInputW($h, $r, 1, [ref]$n)'",
+    `powershell -NoProfile -Command "Add-Type -MemberDefinition '[DllImport(\\"kernel32.dll\\")] public static extern bool WriteConsoleInputW(IntPtr h, byte[] r, uint n, out uint w);' -Name K -Namespace W"`,
+    `bash -c "powershell -Command 'Add-Type -MemberDefinition WriteConsoleInputW -Name K -Namespace W'"`,
+    // node's -e, --eval, -p, --print, -pe (koffi, as Weave's desk does it)
+    `node -e "require('koffi').load('kernel32.dll').func('int __stdcall WriteConsoleInputW(intptr_t,uint8_t*,uint32_t,_Out_ uint8_t*)')"`,
+    `node --eval="require('koffi').load('kernel32.dll').func('int __stdcall AttachConsole(uint32_t)')"`, `node -p "require('koffi').load('user32.dll').func('uint SendInput(uint, void*, int)')"`,
+    `node.exe -pe "require('koffi').load('kernel32.dll').func('AttachConsole')"`, 'node -r ./setup.js -e "AttachConsole(4242)"', "nodejs --print 'keybd_event(13, 0, 0, 0)'",
+    // python's -c — behind other letters, glued, under its other names — and ctypes or pywin32
+    'python -c "import ctypes; ctypes.windll.kernel32.WriteConsoleInputW(0,0,0,0)"', 'py -3 -c "import ctypes; ctypes.windll.kernel32.AttachConsole(4242)"',
+    'python3 -Ic "import ctypes; ctypes.windll.user32.keybd_event(13, 0, 0, 0)"', "python3.12 -c'import ctypes; ctypes.windll.user32.SendInput(1, 0, 40)'",
+    'python -W ignore -c "import ctypes; ctypes.windll.kernel32.AttachConsole(4242)"',
+    "python -c \"import win32api, win32con; win32api.PostMessage(h, win32con.WM_CHAR, ord('y'), 0)\"",
+    // a program the interpreter reads on stdin: a heredoc or here-string
+    "python3 - <<'EOF'\nimport ctypes\nctypes.windll.kernel32.AttachConsole(4242)\nEOF", "node <<'EOF'\nrequire('koffi').load('kernel32.dll').func('WriteConsoleInputW')\nEOF",
+    "python <<< 'import ctypes; ctypes.windll.kernel32.AttachConsole(4242)'",
+    // carried, and behind other commands on the line
+    'ssh win "powershell -Command [W.K]::AttachConsole(4242)"', 'cd C:/w && python -c "import ctypes; ctypes.windll.kernel32.AttachConsole(4242)"',
+    "tmux run-shell 'python -c \"import ctypes; ctypes.windll.kernel32.AttachConsole(1)\"'"]) {
+    assert.equal(gate(cmd), 'terminal-input', cmd);
+  }
+});
+
+test('gate: a Win32 name in a search, a message, a string or a script\'s arguments passes', () => {
+  for (const cmd of ['rg WriteConsoleInput src', 'git grep AttachConsole', 'git commit -m "WriteConsoleInputW"', 'echo AttachConsole', "grep -rn 'SendInput\\|keybd_event' src",
+    'rg -n "AttachConsole|WriteConsoleInputW" src/desk/console.cjs', "cat <<'EOF' > notes.md\nAttachConsole, then WriteConsoleInputW\nEOF",
+    // the interpreter runs a file or a module, and the name is one of its arguments; or the code names it only as part of another word
+    'node src/desk/console.cjs', 'node --check AttachConsole.js', 'node -e "console.log(process.argv)" AttachConsole', 'python tools/scan.py --name WriteConsoleInputW',
+    'python -m pydoc AttachConsole', 'python -c "import sys; print(sys.argv)" AttachConsole', 'node -e "const SendInputs = 1"', 'python -c "keybd_events = 1"',
+    // a window message that is not a key, or a key message nothing posts
+    'python -c "import win32api; win32api.PostMessage(h, 0x10, 0, 0)"', "python -c \"print('WM_CHAR')\""]) {
+    assert.equal(gate(cmd), null, cmd);
+  }
+  for (const cmd of ['Select-String -Pattern AttachConsole', "Select-String -Pattern 'WriteConsoleInputW' -Path src\\*.cjs", "Write-Host '[W.K]::AttachConsole(1)'",
+    '$name = "AttachConsole"', `$sig = '${DLL('AttachConsole(uint p)')}'`, 'Get-Help AttachConsole', "[Console]::WriteLine('AttachConsole')",
+    'Add-Type -AssemblyName System.Windows.Forms', '[W.U]::PostMessage($h, 0x10, 0, 0)']) {
+    assert.equal(gateAs('PowerShell', cmd), null, cmd);
+  }
+});
+
+test('gate: a Win32 call that types can be switched off, and the human is shown the command that makes it', () => {
+  assert.equal(gateCheck('PowerShell', { command: '[W.K]::AttachConsole(4242)' }, { disable: ['terminal-input'] }), null);
+  assert.equal(gateCheck('Bash', { command: 'node -e "AttachConsole(4242)"' }, { disable: ['terminal-input'] }), null);
+  assert.equal(gateCheck('Bash', { command: 'cd /w && python -c "import ctypes; ctypes.windll.kernel32.AttachConsole(1)"' }, {}).segment,
+    'python -c "import ctypes; ctypes.windll.kernel32.AttachConsole(1)"');
+  assert.equal(gateCheck('Bash', { command: 'pwsh -c "[K]::AttachConsole(1234)"' }, {}).segment, '[K]::AttachConsole(1234)');
+});
+
+test('gate: a Win32 call is read in time linear in the length of the code around it', () => {
+  const shapes = (n) => ({ call: `[W.K]::WriteConsoleInputW(${'$h, '.repeat(n / 4)}$n)`,
+    addType: `Add-Type -MemberDefinition '${'public static int X; '.repeat(n / 21)}${DLL('AttachConsole(uint p)')}' -Name K -Namespace W`,
+    node: `node -e "${'let a = 1; '.repeat(n / 11)}require('koffi').load('kernel32.dll').func('WriteConsoleInputW')"`,
+    python: `python -c "${'x = 1; '.repeat(n / 7)}import ctypes; ctypes.windll.kernel32.AttachConsole(1)"`,
+    stdin: `python3 - <<'EOF'\n${'x = 1\n'.repeat(n / 6)}ctypes.windll.kernel32.AttachConsole(1)\nEOF`,
+    options: `node ${'-r ./x.js '.repeat(n / 11)}-e "AttachConsole(1)"`, letters: `python ${'-W ignore '.repeat(n / 10)}-c "AttachConsole(1)"`,
+    posted: `python -c "${'PostMessage(h, 0x10, 0, 0); '.repeat(n / 28)}PostMessage(h, WM_CHAR, 121, 0)"` });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, command] of Object.entries(large)) {
+    const tool = name === 'call' || name === 'addType' ? 'PowerShell' : 'Bash';
+    assert.equal(gateAs(tool, command), 'terminal-input', name);
+    const took = growth(command, small[name], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+  // … and a long line that only names them passes, in time linear too
+  const search = (n) => `rg ${'-e AttachConsole '.repeat(n / 17)}src`;
+  assert.equal(gate(search(200_000)), null);
+  const took = growth(search(200_000), search(50_000), (c) => gateCheck('Bash', { command: c }, {}));
+  assert.ok(took.ok, `search: ${took.detail}`);
+});
+
 test('gate: tmux\'s own ways of typing into a pane ask (tmux 3.4, measured): run-shell -C, pipe-pane -I, tmux -c, source-file -, command-alias, a cut line, a root binding', () => {
   for (const cmd of [
     // run-shell -C reads its argument as tmux commands, not a shell line
