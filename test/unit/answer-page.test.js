@@ -320,9 +320,12 @@ test('the ledger: a permission check is named as one, with its outcome — allow
   assert.equal(ledgerOutcome({ kind: 'plan', outcome: 'approved', via: 'tower' }), t('flow.ap.approve'));
   assert.equal(ledgerOutcome({ kind: 'plan', outcome: 'rejected', via: 'tower' }), t('flow.ap.reject'));
   assert.equal(ledgerOutcome({ kind: 'question', outcome: 'answered' }), t('flow.out.answered'), 'answered in the terminal: as before');
-  for (const [lang, words] of [['en', 'failed'], ['ko', '실패함']]) {
+  for (const [lang, failed, notRun] of [['en', 'failed', 'did not run'], ['ko', '실패함', '실행되지 않음']]) {
     setLang(lang);
-    for (const kind of ['question', 'plan']) for (const via of [undefined, 'tower']) assert.equal(ledgerOutcome({ kind, outcome: 'failed', via }), words, 'the call failed by itself: nobody refused it');
+    for (const kind of ['question', 'plan']) for (const via of [undefined, 'tower']) {
+      assert.equal(ledgerOutcome({ kind, outcome: 'failed', via }), failed, 'the call failed by itself: nobody refused it');
+      assert.equal(ledgerOutcome({ kind, outcome: 'notRun', via }), notRun, 'the call was sent back unrun');
+    }
   }
   assert.match(inTurnDecisions([{ kind: 'question', outcome: 'failed', text: 'x' }]), /실패함/);
   assert.equal(ledgerOutcome({ kind: 'question', outcome: 'open', via: 'tower' }), t('flow.out.open'), 'an outcome the tower did not give keeps the transcript\'s words');
