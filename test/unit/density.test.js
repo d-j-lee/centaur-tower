@@ -66,6 +66,13 @@ test('a now-line says whether its text is what the session said last (stripNow s
   }
 });
 
+test('a signal\'s command is shown as it runs wherever the signal is told: the briefing\'s row asks isCommand', async () => {
+  const { isCommand } = await deckModule();
+  const row = detail({ state: 'working', reason: 'busy' });
+  for (const code of ['failing', 'check_failed', 'unclear', 'error_loop', 'blocked_loop']) assert.equal(isCommand(row, { code, level: 2, text: 'git push' }), true, code);
+  for (const code of ['turn_failed', 'rate_limited', 'context_high']) assert.equal(isCommand(row, { code, level: 2, text: 'x' }), false, code);
+});
+
 test('the deck\'s status line refers to the report of a finished turn — by its turn, and as a report — in place of the words it said, or after the signal it tells; a session at work and a turn without a report get no reference', async () => {
   const { statusRef, stripNow } = await deckModule();
   setLang('ko');

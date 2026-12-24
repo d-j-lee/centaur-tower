@@ -533,6 +533,11 @@ test('a plan request carries the mode the tower last saw before plan mode; any r
   const own = fake().prompt('고쳐줘', { mode: 'acceptEdits' }).tool('EnterPlanMode', {}, { text: 'Entered plan mode.' });
   const o = await towerEnv(t, [own]);
   assert.deepEqual([o.index.facts(own.id).mode, o.index.priorModeOf(own.id)], ['plan', 'acceptEdits']);
+  // A slash command that never reached the model is no prompt of theirs, whatever mode its record names.
+  own.tick(1000).prompt('<command-name>/cost</command-name>', { mode: 'default' });
+  own.raw({ type: 'user', timestamp: new Date(own.clock).toISOString(), message: { role: 'user', content: '<local-command-stdout>$0.12</local-command-stdout>' } });
+  const local = await towerEnv(t, [own]);
+  assert.deepEqual([local.index.facts(own.id).mode, local.index.priorModeOf(own.id)], ['plan', 'acceptEdits']);
   const g = fake().headless().prompt('run the tests').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
   const h = await towerEnv(t, [g]);
   h.page();
