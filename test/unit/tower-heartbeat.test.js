@@ -77,6 +77,22 @@ test('the running tower writes its word into tower.json, writes over a record an
   assert.equal(raised.length, 1);
 });
 
+test('a record another process wrote is raised by its heartbeat alone: one far ahead whose process does not run too, which the hooks of 0.6.0 and older still follow; a stale one, which none does, is only written over (D92)', async (t) => {
+  const { home, root } = towerHome(ON);
+  const raised = [];
+  const app = await runTower({ home, root: [root], port: 0, quiet: true, heartbeatMs: 25, log: () => {}, raise: (entry) => { raised.push(entry.port); } });
+  t.after(() => app.stop());
+  const state = new State(home);
+  const write = async (port, at) => {
+    state.writeTower({ pid: 2 ** 22 + 12345, port, host: '127.0.0.1', watchingAt: 0, demo: false }, at);
+    await waitFor(() => JSON.parse(fs.readFileSync(path.join(home, 'tower.json'), 'utf8')).pid === process.pid);
+  };
+  await write(8, Date.now() - 20_000);
+  assert.deepEqual(raised, []);
+  await write(9, Date.now() + 3_600_000);
+  assert.deepEqual(raised, [9]);
+});
+
 test('the word in tower.json is the desk\'s — the one the index checks a hook\'s Answered line against — and the app\'s (D92)', async (t) => {
   const { home, root } = towerHome(ON);
   const app = await runTower({ home, root: [root], port: 0, quiet: true, heartbeatMs: 25, log: () => {}, raise: () => {} });

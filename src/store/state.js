@@ -412,14 +412,22 @@ export class State {
   }
   clearTower() { try { fs.unlinkSync(path.join(this.home, 'tower.json')); } catch { /* already gone */ } }
   /**
+   * The tower's record by its heartbeat alone, else null: less than HEARTBEAT_STALE_MS old, or ahead of `now` by whatever
+   * it is, and nothing asked about the process it names. The hooks of 0.6.0 and older follow every such record, so it is
+   * what the tower looks for another process's record with (src/cli/tower.js towerFileWatch).
+   */
+  towerRecord(now = this.clock()) {
+    const t = readJson(path.join(this.home, 'tower.json'));
+    return t && now - t.heartbeatAt < HEARTBEAT_STALE_MS ? t : null;
+  }
+  /**
    * The tower's record when a tower is there, else null: its heartbeat is less than HEARTBEAT_STALE_MS old. A heartbeat
    * ahead of `now` (the PC's clock went back) would not go stale until the clock is past it again, so it counts only
    * while the process it names runs. One that is not ahead is read by its age alone.
    */
   towerAlive(now = this.clock()) {
-    const t = readJson(path.join(this.home, 'tower.json'));
-    if (!t || !(now - t.heartbeatAt < HEARTBEAT_STALE_MS)) return null;
-    return t.heartbeatAt > now && !pidRuns(t.pid) ? null : t;
+    const t = this.towerRecord(now);
+    return t && t.heartbeatAt > now && !pidRuns(t.pid) ? null : t;
   }
 
   // ── hook telemetry (append-only) ──────────────────────────────────────────────────────────────

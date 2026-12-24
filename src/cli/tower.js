@@ -272,11 +272,12 @@ const ADDRESS = /^[A-Za-z0-9.:[\]%_-]{1,255}$/;
  * (review-answer issue 4). What is said of it is its pid, its port and its host — the same record told once however
  * often it comes back, another record told again. Nothing is compared before this tower first wrote: a record found at
  * start is a predecessor's (a second live tower is refused before this one starts), never another process's at work.
- * A stale record, or none, is no alarm: a hook takes a stale heartbeat for no tower and asks nobody.
+ * A stale record, or none, is no alarm: a hook takes a stale heartbeat for no tower and asks nobody. One whose heartbeat is
+ * ahead is an alarm whether or not the process it names runs: a hook of 0.6.0 or older follows it either way.
  * It only sees what is there at a beat: a process that puts this tower's record back before each beat is not seen.
  * @returns {{look:(found:object|null) => ({what:'tower_file', pid:number|null, port:number|null, host:string|null}|null),
- *   wrote:(record:object) => void}} look: tower.json as read now (fresh, else null); wrote: the record this tower wrote,
- *   heartbeat time and all
+ *   wrote:(record:object) => void}} look: tower.json as read now by its heartbeat alone (State#towerRecord), else null;
+ *   wrote: the record this tower wrote, heartbeat time and all
  */
 export function towerFileWatch() {
   let wrote = null;           // the text of the record this tower last wrote
@@ -579,7 +580,7 @@ export async function runTower(opts = {}) {
       const answering = answeringOn(policy);
       if (answering) {
         try {
-          const found = watch.look(state.towerAlive(now));
+          const found = watch.look(state.towerRecord(now));
           if (found) raise({ ...found, at: now });
         } catch { /* the look is the alarm's; the beat is the hooks' and goes on */ }
       }
