@@ -460,3 +460,20 @@ test('afterDirectives: many directives, or one in each of many turns, cost what 
     assert.ok(g.ok, `${turns ? 'turns' : 'one turn'}: ${g.detail}`);
   }
 });
+
+test('only the turns that were given a directive are read for their words: a long session with one directive costs no more for its other turns', () => {
+  const f = fake();
+  for (let n = 0; n < 5; n += 1) edit(f.prompt(`${n}번째`), `src/${n}.js`).end('끝.');
+  more(edit(f.directivesIn([{ id: 'd1', text: 'README도' }]), 'README.md'));
+  edit(f, 'src/more.js').end('끝.');
+  for (let n = 5; n < 9; n += 1) edit(f.prompt(`${n}번째`), `src/${n}.js`).end('끝.');
+  const session = load(f);
+  const story = buildStory(session);
+  const whole = afterDirectives({ session, story });
+  assert.deepEqual([...whole.keys()], ['d1', 'd2']);
+  const given = (turn) => turn.phases.some((p) => p.directives?.length);
+  assert.equal(story.turns.filter(given).length, 1);
+  // Whose words a turn opened with is what its windows are built from: asked of a turn with no directive, it throws.
+  const turns = story.turns.map((turn) => (given(turn) ? turn : Object.defineProperty({ ...turn }, 'human', { get() { throw new Error(`turn ${turn.n} was read for its words`); } })));
+  assert.deepEqual(afterDirectives({ session, story: { ...story, turns } }), whole);
+});

@@ -483,10 +483,18 @@ export function afterDirectives({ session, story = null, agents = [], work = nul
   const turns = story?.turns ?? [];
   // Handed over twice, a directive is told where it first came, as the ledger's row of it is (flow.js decisionsOf).
   const first = new Map();
-  for (const turn of turns) for (const p of turn.phases) for (const id of p.directives ?? []) if (!first.has(id)) first.set(id, p);
+  const given = new Set();      // the places of the turns with one: read again at every new line of a session, the others are not
+  turns.forEach((turn, i) => {
+    for (const p of turn.phases) {
+      if (!p.directives?.length) continue;
+      given.add(i);
+      for (const id of p.directives) if (!first.has(id)) first.set(id, p);
+    }
+  });
   if (!first.size) return out;
   const shelves = shelvesOf(session, agents, work, evidenceDetail, acts);
-  turns.forEach((turn, i) => {
+  for (const i of given) {
+    const turn = turns[i];
     const next = turns[i + 1] ?? null;
     const groups = groupsOf(turn, next ? next.line : Infinity, first);
     groups.forEach((group, k) => {
@@ -504,6 +512,6 @@ export function afterDirectives({ session, story = null, agents = [], work = nul
       if (group.words.length > 1) after.with = group.words.length - 1;
       for (const id of ids) out.set(id, after);
     });
-  });
+  }
   return out;
 }
