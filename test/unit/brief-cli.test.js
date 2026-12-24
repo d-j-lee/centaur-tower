@@ -479,6 +479,20 @@ test('brief from a shell whose CLAUDE_CONFIG_DIR is another account\'s folder: i
   }
 });
 
+test('brief that reads two folders of one last name (--root twice) calls the one whose login it uses by the folder above it too', async () => {
+  const base = tmpDir('centaur-two-');
+  const roots = ['personal', 'work'].map((name) => path.join(base, name, '.claude'));
+  roots.forEach((root, i) => writeTree(root, [fake({ cwd: `/work/p${i}` }).prompt('고쳐줘').end('끝')]));
+  for (const [i, name] of [[0, 'personal/.claude'], [1, 'work/.claude']]) {
+    const term = terminal();
+    const done = runBrief({ fleet: true, root: roots, home: home(), inp: term.inp, out: term.out, err: term.err, now: term.now, env: envWith({ CLAUDE_CONFIG_DIR: roots[i] }), lang: 'ko' });
+    await until(() => term.plain().includes('sha '), 'the preview');
+    await key(term, '\u001b');
+    assert.equal(await done, 1);
+    assert.ok(term.plain().includes(`보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 ${name})`), term.plain());
+  }
+});
+
 test('brief from a shell that has credential variables set says so under where it sends, by their names, before it sends', async () => {
   const { root, id } = claudeRoot();
   for (const [lang, to, said] of [
