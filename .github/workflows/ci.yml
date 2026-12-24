@@ -554,8 +554,10 @@ jobs:
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ci-comment.md
 
   # The one check a ruleset requires (D101), in place of six names that follow the matrices and the job names. It waits
-  # for every other job and passes only when each of them succeeded: failed, cancelled and skipped all fail it (no job
-  # here has an `if:`, so a skipped one was never run and proved nothing). always(), not !cancelled(): a job that needs a
+  # for every job that runs on a pull request and passes only when each of them succeeded: failed, cancelled and skipped
+  # all fail it (none of those jobs has an `if:`, so a skipped one was never run and proved nothing). The release ledger
+  # below is left out: it runs only after a merge, on a push to main, so it can gate nothing a pull request merges, and
+  # on a pull request it would always be skipped. always(), not !cancelled(): a job that needs a
   # failed or cancelled job is otherwise skipped, and GitHub counts a skipped required check as passed. No checkout, no
   # token, no report: the job that did not succeed posts its own. A Windows runner like every job here, though it only
   # compares words (test/unit/ci.test.js).
@@ -578,3 +580,29 @@ jobs:
           [[ "$RESULTS" =~ $all ]] && exit 0
           echo "not every job succeeded: each job's own check says how it ended"
           exit 1
+
+  # The release ledger (D62): on a push to main, each version that reached main's first-parent history since the
+  # script's baseline is matched with its v<version> tag (scripts/release-ledger.js). A version before the current one
+  # with no tag fails the job; the current one with none yet is a warning, since its merge is pushed before it can be
+  # tagged. It reads git alone, so the checkout takes the whole history and with it the tags (fetch-depth 0), and the job
+  # asks for no more than contents: read: no GitHub API. Not on pull requests, where nothing is tagged yet, and so no
+  # report step: a push to main has no pull request to post on (test/unit/ci.test.js).
+  ledger:
+    name: release ledger
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 10   # a hang fails here in minutes rather than after GitHub's six hours
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: release ledger
+        shell: bash
+        timeout-minutes: 3
+        run: node scripts/release-ledger.js

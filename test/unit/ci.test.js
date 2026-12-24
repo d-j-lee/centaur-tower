@@ -131,7 +131,12 @@ const LAB_JOBS = jobsOf(LAB);
  * given no token. The rules for reports and the logs they quote below are the other jobs'.
  */
 const GATHER = 'quality';
-const REPORTING = Object.keys(JOBS).filter((job) => job !== GATHER);
+// The jobs that run on a push to main alone: there is no pull request to post a failure on, so they have no report and
+// their failure is the run's (the release ledger, scripts/release-ledger.js). ci quality does not wait for them: they run
+// after the merge they would have to gate.
+const PUSH_ONLY = ['ledger'];
+/** The jobs that run on a pull request and post their failure on it: every job but ci quality and the push-only ones. */
+const REPORTING = Object.keys(JOBS).filter((job) => job !== GATHER && !PUSH_ONLY.includes(job));
 /** Each reporting job's report: the step that posts the comment. */
 const REPORTS = Object.fromEntries(REPORTING.map((name) => [name, JOBS[name].map(runOf).find((r) => r?.includes('gh pr comment')) ?? null]));
 
@@ -237,11 +242,13 @@ test('CI runs on Windows runners only (D101): check and render on Node 22 and 26
   assert.doesNotMatch(YML, /ubuntu|macos/i, 'no other runner anywhere in the workflow');
 });
 
-test('every job of the workflow but ci quality has a report step that posts its failure on the pull request', () => {
-  assert.deepEqual(Object.keys(JOBS), ['check', 'render', 'e2e', 'install', 'quality']);
+test('every job of the workflow but ci quality and the push-only ones has a report step that posts its failure on the pull request', () => {
+  assert.deepEqual(Object.keys(JOBS), ['check', 'render', 'e2e', 'install', 'quality', 'ledger']);
+  assert.deepEqual(Object.keys(REPORTS), ['check', 'render', 'e2e', 'install']);
   for (const [job, script] of Object.entries(REPORTS)) assert.ok(script, `${job}: no step runs gh pr comment`);
   // ci quality fails only when a job it waits for did not succeed, and that job's report is already on the pull request.
   assert.deepEqual((JOBS[GATHER] ?? []).map(runOf).filter((r) => r?.includes('gh pr comment')), [], 'ci quality posts no report');
+  for (const job of PUSH_ONLY) assert.ok(!JOBS[job].some((s) => /gh pr comment/.test(s.join('\n'))), `${job}: runs on a push to main, where there is no pull request to post on`);
 });
 
 // On a pull request, a newer push makes the older run useless, so it is cancelled. Nothing else is: a run on main is
@@ -258,12 +265,13 @@ test('CI runs on a push to main, a pull request and the merge queue, and only a 
 });
 
 // The one name a ruleset requires (D101), in place of six that follow the matrices and the job names. It waits for every
-// other job and passes only when each succeeded: failed, cancelled and skipped all fail it. No job here has an `if:`,
-// so a skipped one was never run and proved nothing. It runs under always(): a job that needs a failed job is otherwise
+// job that runs on a pull request and passes only when each succeeded: failed, cancelled and skipped all fail it. None of
+// those jobs has an `if:`, so a skipped one was never run and proved nothing. The release ledger runs on a push to main
+// alone, after the merge, so it is not among them. It runs under always(): a job that needs a failed job is otherwise
 // skipped, and GitHub counts a skipped required check as passed (docs: jobs.<job_id>.if); !cancelled() would skip it on
 // a cancelled run, the same hole. No checkout, no permissions, one bash step on the runner every job here uses.
 const RESULTS_LINE = "  RESULTS: ${{ join(needs.*.result, ' ') }}";
-test('ci quality waits for every other job, runs whatever they did, and reads their results with nothing checked out', () => {
+test('ci quality waits for every job that runs on a pull request, runs whatever they did, and reads their results with nothing checked out', () => {
   const keys = jobKeys(YML)[GATHER];
   assert.ok(keys, 'a quality job');
   assert.equal(keys.name, 'ci quality');
@@ -273,7 +281,7 @@ test('ci quality waits for every other job, runs whatever they did, and reads th
   assert.equal(keys.strategy, undefined, 'no matrix: one name');
   assert.ok(Number.isInteger(jobLimits(YML)[GATHER]), 'a time limit of its own');
   const needs = /^\[(.*)\]$/.exec(keys.needs ?? '')?.[1].split(',').map((s) => s.trim());
-  assert.deepEqual(needs, REPORTING, 'every other job');
+  assert.deepEqual(needs, REPORTING, 'every job that runs on a pull request');
   const steps = JOBS[GATHER];
   assert.equal(steps.length, 1, 'one step');
   assert.deepEqual(steps.flat().filter((l) => /^\s*(?:- )?uses:/.test(l)), [], 'no action: nothing checked out or set up');
@@ -381,7 +389,7 @@ test('the install report quotes the log from the start of a letter, without CRs,
 // job; a step that reaches its own fails, and the report runs. So the report shows where a run that never ended stopped
 // only when every step writing a log it quotes has a limit of its own — and those limits, used up one after another,
 // still end before the job's. A bash step writes its log with > or tee; a PowerShell step (the install job's) appends to
-// it with [IO.File]::AppendAllText. ci quality writes no log and posts no report; its own limit is in the table below.
+// it with [IO.File]::AppendAllText. ci quality and the push-only ledger post no report; their own limits are tested elsewhere.
 test('every step that writes a log a report quotes has a time limit of its own, below its job\'s, so a run that never ends fails the step and the report still posts', () => {
   const limits = jobLimits(YML);
   const wrong = [];
@@ -613,8 +621,10 @@ test('on Windows the e2e job samples the socket table around the e2e step, and n
 // install job checkout and setup-node took 18 s in run 49350269858 (job 151869325152) and 10 s in run 49353371945, and the
 // report 6 s in the first: it is given a minute and a half. ci quality has no step with a limit and no checkout or
 // setup-node: setting up the job and one bash step that compares a few words. It has not run on GitHub yet, so it is
-// given a minute as the check and render jobs are for their checkout and setup-node.
-const UNLIMITED = { check: 1, render: 1, e2e: 4.5, install: 1.5, quality: 1 };
+// given a minute as the check and render jobs are for their checkout and setup-node. The release ledger's checkout
+// fetches the whole history and the tags (fetch-depth 0, about 50 MiB of packs), and it has setup-node and no report: a
+// minute and a half, until a run on main says how long it takes.
+const UNLIMITED = { check: 1, render: 1, e2e: 4.5, install: 1.5, quality: 1, ledger: 1.5 };
 test('in every job, the steps\' own limits, used up one after another, and the steps without one, as long as they have taken, end before the job\'s own limit', () => {
   const limits = jobLimits(YML);
   assert.deepEqual(Object.keys(UNLIMITED), Object.keys(JOBS), 'a time for the steps without a limit, in every job');
@@ -624,6 +634,39 @@ test('in every job, the steps\' own limits, used up one after another, and the s
     if (!(total < limits[job])) wrong.push(`${job}: ${total} minutes, not below the job's ${limits[job]}`);
   }
   assert.deepEqual(wrong, []);
+});
+
+// The release ledger (scripts/release-ledger.js, D62): on a push to main, each version that reached main's first-parent
+// history since the script's baseline is matched with its v<version> tag. A job of its own, so that it stays out of the
+// jobs a pull request runs: on Windows like every job (D101), with the README's lowest Node, a checkout of the whole
+// history and the tags, no token left in it, and nothing beyond the workflow's contents: read. It calls no GitHub API.
+// The script's exit status decides the job: 1 when a version before the current one has no tag, 0 with a warning when
+// the current one has none yet (its merge is pushed before it can be tagged), 2 when it cannot read the history.
+test('the release ledger runs on a push to main alone: the whole history and the tags, read-only, the script\'s exit status deciding the job', () => {
+  const keys = jobKeys(YML).ledger;
+  assert.ok(keys, 'a ledger job');
+  assert.equal(keys.if, "github.event_name == 'push' && github.ref == 'refs/heads/main'", 'on a push to main, not on a pull request');
+  assert.deepEqual(triggersOf(YML).push, ['branches: [main]'], 'the workflow runs on a push to main');
+  assert.equal(keys['runs-on'], 'windows-latest');
+  assert.equal(keys.strategy, undefined, 'no matrix: one run is enough');
+  assert.equal(keys['continue-on-error'], undefined, 'its failure is the run\'s');
+  const text = jobText(YML, 'ledger');
+  assert.match(text, /\n {4}permissions:\n {6}contents: read\n {4}steps:\n/, 'contents: read and nothing more, whatever the workflow grants');
+  assert.doesNotMatch(text, /\bgh\s|GH_TOKEN|github\.token|\bsecrets\b|api\.github\.com|curl|Invoke-(?:WebRequest|RestMethod)/i, 'no GitHub API and no token');
+  const steps = JOBS.ledger;
+  assert.deepEqual(steps.map((s) => field(s, 'uses') ?? field(s, 'name')), ['actions/checkout@v7', 'actions/setup-node@v7', 'release ledger']);
+  const [checkout, setup, run] = steps;
+  assert.ok(checkout.some((l) => /^\s+fetch-depth: 0$/.test(l)), 'the whole history, and with it the tags');
+  assert.ok(checkout.some((l) => /^\s+persist-credentials: false$/.test(l)), 'no token left in the checkout');
+  const min = /^>=(\d+)$/.exec(JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).engines.node)?.[1];
+  assert.equal(setup.map((l) => /^\s*node-version: (.*)$/.exec(l)?.[1]).find(Boolean), min, `on Node ${min}`);
+  // The script alone, with its own baseline (no --since here): nothing that would turn its exit status into a pass.
+  assert.equal(field(run, 'run'), 'node scripts/release-ledger.js');
+  assert.equal(field(run, 'continue-on-error'), null);
+  assert.equal(field(run, 'if'), null);
+  assert.ok(fs.existsSync(path.join(ROOT, 'scripts', 'release-ledger.js')));
+  const own = parseInt(field(run, 'timeout-minutes') ?? '', 10);
+  assert.ok(Number.isInteger(own) && own < jobLimits(YML).ledger, 'a limit of its own, below the job\'s');
 });
 
 // The random-port probe (scripts/random-port-probe.ps1) as a lab: a workflow of its own that a push to lab/win-probe
