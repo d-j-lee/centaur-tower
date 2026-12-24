@@ -449,12 +449,12 @@ let stood = null;
 /**
  * The cards moved on the screen together, each where it was in the band (controlsAt sees no change), and the human did not
  * scroll them: a card left and the band or the page, shorter now, went back to its new end; the browser held its scroll
- * place by something else; the page scrolled itself for a strip pressed, for j or k (main.js), or for the restart banner
- * (pilot.js); a banner above was put away. Then every card waits its moment again: another card's Allow may have come under
- * a hand that is still pressing.
+ * place by something else; the page scrolled itself for a strip pressed, for j or k (main.js), for a turn chosen (flow.js),
+ * for the restart banner (pilot.js), or to a field it put the cursor in; a banner above was put away. Then every card waits
+ * its moment again: another card's Allow may have come under a hand that is still pressing.
  * The human's own scrolling is not that. The browser tells of it (`scrolled`) before anything is drawn in its place, so a
  * place that changed untold is not theirs; one told of is, unless what is scrolled got too short for the place it was at.
- * Looked at after every drawing of the band and at every scroll of the band or the page.
+ * Looked at after every drawing of the band, at every scroll of the band or the page, and as the focus moves below or above it.
  * @param {boolean} [scrolled]
  */
 export function lookAtBand(scrolled = false) {
@@ -1182,8 +1182,12 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
   useLayoutEffect(() => { lookAtBand(); });
   useEffect(() => {
     const onScroll = (e) => { if (stood && (e.target === document || e.target === stood.body)) lookAtBand(true); };
+    // A field the page puts the cursor in (`/`, `n`) is scrolled to right after this event, before the microtask. A focus
+    // that goes to a button of the band (Tab) is the human going there: that scroll is theirs, and told of as such.
+    const onFocus = (e) => { if (!e.target.closest?.('.dock')) queueMicrotask(() => lookAtBand()); };
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
-    return () => document.removeEventListener('scroll', onScroll, { capture: true });
+    document.addEventListener('focusin', onFocus);
+    return () => { document.removeEventListener('scroll', onScroll, { capture: true }); document.removeEventListener('focusin', onFocus); };
   }, []);
   // Why a request that left so did: the tower's record of it, asked once (its note, a stop's, headless — C5: one shape). A
   // gate request kept while asked stays only if its wait ran out (afterWait), saying for how long (waitedSec); any other

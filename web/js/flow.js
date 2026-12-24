@@ -7,6 +7,7 @@ import { html, cx, store, useEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { clock, compact, dur, explain, legible, marked } from './format.js';
 import { api } from './api.js';
+import { lookAtBand } from './approvals.js';
 import { Turn } from './story.js';
 import { Markdown } from './markdown.js';
 import { kindWord as ledgerKind, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, onlyLaunched, ranAnyway, restsOnUnseen } from './ledger.js';
@@ -409,7 +410,10 @@ export function FlowTab({ d, lookedAt, onRaw, keys, reportWhole = null, goTo = n
     setPicked(to === lastN ? null : to);
     setLedger(false);
     if (!keep) { setUnfolded(false); setStepsOpen(false); }
-    requestAnimationFrame(() => list.current?.querySelector(`[data-turn="${to}"]`)?.scrollIntoView?.({ block: 'nearest' }));
+    requestAnimationFrame(() => {
+      list.current?.querySelector(`[data-turn="${to}"]`)?.scrollIntoView?.({ block: 'nearest' });
+      lookAtBand();                          // the page may have moved with it, and the band of requests with the page (D19)
+    });
   };
   // The status line's turn ("전체 보기"): that turn, from whatever turn or view was on screen, its row in the list (one
   // already on screen keeps its phases as they are), its report brought into view; the deck has asked for it whole. A turn

@@ -519,7 +519,7 @@ test('a press that decided one card closes the others for 0.8 s, though none of 
   assert.deepEqual(problems, []);
 });
 
-test('the band moved on the screen by the page — which got shorter under its scroll place, or went to a strip that was opened, or lost a banner — takes no press for 0.8 s', async (t) => {
+test('the band moved on the screen by the page — which got shorter under its scroll place, or went to a strip that was opened or to a field a key put the cursor in, or lost a banner — takes no press for 0.8 s', async (t) => {
   const app = await start(t);
   const at = Date.now() - 1000;
   const moves = {
@@ -527,6 +527,14 @@ test('the band moved on the screen by the page — which got shorter under its s
     'another session': { viewport: { width: 1366, height: 633 }, go: (page) => page.locator('.strip').nth(1).click() },
     'a banner put away': { viewport: { width: 1366, height: 633 }, top: true, go: (page) => page.locator('.banner.is-skipped .linkish').click() },
     'a key that brings the open session\'s strip into sight': { viewport: { width: 1366, height: 633 }, top: true, open: 'last', go: (page) => page.keyboard.press('j') },
+    'the key to the search, at the page\'s top': { viewport: { width: 1366, height: 633 }, go: (page) => page.keyboard.press('/') },
+    'the key to the composer, below in the page': { viewport: { width: 1366, height: 633 }, top: true, open: 'last', go: (page) => page.keyboard.press('n') },
+    'a key that brings another turn\'s row into sight': { viewport: { width: 1366, height: 633 }, top: true, open: 'last', go: (page) => page.keyboard.press('[') },
+    // Nothing of the band is drawn for it: the browser alone tells of the page's new scroll place, in its next frame.
+    'a page shorter by something else': { viewport: { width: 1366, height: 633 }, go: (page) => page.evaluate(async () => {
+      Object.assign(document.querySelector('.layout').style, { maxHeight: '200px', overflow: 'hidden' });
+      for (let i = 0; i < 2; i += 1) await new Promise((next) => { requestAnimationFrame(next); });
+    }) },
   };
   for (const [what, { viewport, top = false, open: which = null, go }] of Object.entries(moves)) {
     const { page, context, problems } = await open(t, app.url, {
@@ -607,7 +615,7 @@ test('a request that leaves above the card being read leaves that card and its b
   assert.deepEqual(jumped, [], 'where B\'s buttons went from under the hand');
 });
 
-test('scrolling the band or the page by hand closes nothing, while the board is drawn again too: the card scrolled to takes the press at once', async (t) => {
+test('scrolling the band or the page by hand closes nothing, while the band is drawn again too: the card scrolled to takes the press at once', async (t) => {
   const app = await start(t);
   const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 633 } });
   const asked = {};
@@ -616,14 +624,11 @@ test('scrolling the band or the page by hand closes nothing, while the board is 
     window.__closed = 0;
     const look = () => { if (document.querySelector('.approval-act .btn[aria-disabled="true"]')) window.__closed += 1; requestAnimationFrame(look); };
     requestAnimationFrame(look);
+    setInterval(() => window.dispatchEvent(new Event('resize')), 7);          // draws the band (relaid)
   });
   const rolled = async (x, y, dy) => {
     await page.mouse.move(x, y);
-    for (let i = 0; i < 24; i += 1) {
-      await page.mouse.wheel(0, i < 12 ? dy : -dy);
-      app.tower.broadcast('change', { ids: [asked.A.sessionId] });
-      await page.waitForTimeout(30);
-    }
+    for (let i = 0; i < 24; i += 1) { await page.mouse.wheel(0, i < 12 ? dy : -dy); await page.waitForTimeout(30); }
   };
   const band = centre(await page.locator('.dock-body').boundingBox());
   await rolled(band.x, band.y, 90);
@@ -633,6 +638,25 @@ test('scrolling the band or the page by hand closes nothing, while the board is 
   await page.mouse.wheel(0, 5000);
   await page.waitForFunction(() => { const b = document.querySelector('.dock-body'); return b.scrollTop + b.clientHeight >= b.scrollHeight - 2; });
   await press(page, centre(await allowOf(page, asked.C).boundingBox()));
+  await left(page, asked.C);
+  assert.deepEqual(await sentFor(page, asked), ['C allow']);
+  assert.deepEqual(problems, []);
+});
+
+test('the Tab key scrolls the band to the button it reaches, and that button takes the Enter at once', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 633 } });
+  const asked = {};
+  for (const who of ['A', 'B', 'C']) { asked[who] = askAs(app, who === 'B' ? 'gate' : 'permission', who, 8); await ready(page, asked[who]); }
+  await page.evaluate(() => {
+    window.__shut = [];
+    document.addEventListener('focusin', (e) => requestAnimationFrame(() => requestAnimationFrame(() => { if (e.target.matches('.approval-act .btn[aria-disabled="true"]')) window.__shut.push(e.target.textContent.trim()); })));
+    document.querySelector('.dock-head').focus({ preventScroll: true });
+  });
+  for (let i = 0; i < 30 && !await allowOf(page, asked.C).evaluate((el) => el === document.activeElement); i += 1) { await page.keyboard.press('Tab'); await page.waitForTimeout(50); }
+  assert.ok(await page.locator('.dock-body').evaluate((el) => el.scrollTop) > 100, 'the band went with the focus');
+  assert.deepEqual(await page.evaluate(() => window.__shut), [], 'no button was closed as the focus reached it');
+  await page.keyboard.press('Enter');
   await left(page, asked.C);
   assert.deepEqual(await sentFor(page, asked), ['C allow']);
   assert.deepEqual(problems, []);
