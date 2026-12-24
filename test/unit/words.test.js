@@ -109,6 +109,7 @@ test('state, evidence and signal labels say the evidence words and nothing stron
   setLang('en');
   assert.equal(paint(stateLabel('your_turn', 'inferred')), '◆ Your turn (inferred)');
   assert.equal(paint(evidenceLabel('none', 1)), `${t('ev.none')} · ${t('ev.editsAfter', { n: 1 })}`);
+  assert.equal(paint(signalLabel('error_loop', 3, 2)), '3 failures in a row');
   setLang('ko');
 });
 
