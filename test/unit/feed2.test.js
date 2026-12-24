@@ -855,6 +855,31 @@ test('a start, a quiet, a wake and a wait the feed infers, at every width: the l
   } finally { setLang('ko'); }
 });
 
+test('a wake or a hand-over nobody saw confirmed, at every width: its line is never cut to the words that say it was', () => {
+  const beat = (step) => ({ kind: 'directive', sid: 'x', step, when: 'now', text: '세금은 따로 계산해', ts: null, at: 1 });
+  const TOLD = {
+    ko: [['unconfirmed', '⚠ 깨움이 확인되지 않음'], ['undelivered', '✗ 전달 확인 실패']],
+    en: [['unconfirmed', '⚠ Wake not confirmed'], ['undelivered', '✗ delivery not confirmed']],
+  };
+  try {
+    for (const [lang, told] of Object.entries(TOLD)) {
+      setLang(lang);
+      for (const [step, words] of told) {
+        for (const steady of [false, true]) {
+          const own = paint([words], { steady });
+          const glyph = paint([words.split(' ')[0]], { steady });
+          for (let cols = 1; cols <= 90; cols += 1) {
+            const line = paint(linesOf(beat(step))[0], { cols, steady });
+            const said = line.replace(/…$/, '').slice(5).trim();
+            assert.ok(said.startsWith(own) || glyph.startsWith(said), `${lang} ${step} ${cols} cells, steady ${steady}: ${line}`);
+          }
+          assert.ok(paint(linesOf(beat(step))[0], { steady }).includes(own), `${lang} ${step}: said where the line has room`);
+        }
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
 test('a session\'s head says whether its state is a guess, and never says a guessed one without its grade at any width', () => {
   const GRADE = { ko: '(추정)', en: '(inferred)' };
   const v = view(fake().prompt('정산 스크립트 고쳐줘').say('수정합니다.'), { title: '정산 스크립트 고쳐줘' });

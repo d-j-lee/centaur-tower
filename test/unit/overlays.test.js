@@ -689,6 +689,40 @@ test('flow: d says at no width what a wake came to without what it rests on: a t
   setLang('ko');
 });
 
+test('flow: d keeps what a directive, a queued item, an approval or a question came to whole, or leaves it out: "전달 확인 실패" cut to "전달 확인…" says the opposite', async () => {
+  const at = { requestedAt: T0 + 5_000, decidedAt: T0 + 65_000 };
+  const long = 'git push origin feature/rounding-fix-2026';
+  const said = '로그인 오류 문구를 한국어로 바꾸고 회귀 테스트를 돌려줘';
+  const lost = { ...wakeItem('undelivered', said), via: 'Stop' };
+  // Each row's own words, and what it came to in Korean and in English (its reason, where it has one, may still be cut).
+  const cases = [
+    [{ directives: [lost] }, said, '전달 확인 실패', 'delivery not confirmed'],
+    [{ approvalsDecided: [{ id: 'ap1', head: long, decision: 'passed', note: 'unwatched', ...at }] }, long, '관제탑이 결정하지 않음', 'not decided at the tower'],
+    [{ approvalsDecided: [{ id: 'ap1', head: long, decision: 'withdrawn', note: 'timeout', ...at }] }, long, '터미널로 돌아감', 'back to the terminal'],
+  ];
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      for (const [extra, own, ko, en] of cases) {
+        const words = ` · ${lang === 'ko' ? ko : en}`;
+        const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), extra) }));
+        w.win.key(key('d'));
+        let whole = 0;
+        for (let cols = 10; cols <= 140; cols += 1) {
+          const rows = w.rows({ cols, rows: 40 });
+          fits(rows, cols, `outcome ${cols} ${lang}`);
+          const line = plain(rows).find((r) => r.includes(own))?.trimEnd();
+          if (line === undefined) continue;            // not even the row's own words fit
+          const rest = line.slice(line.indexOf(own) + own.length);
+          if (rest.startsWith(words)) whole += 1;
+          else assert.match(rest, /^[ ·…]*$/, `${lang} ${cols}: ${line}`);
+        }
+        assert.ok(whole > 0, `${lang} ${words}: said where the row has room`);
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
 test('flow: d says what followed a delivered directive under its row, and at the foot that "then" is an order, not a cause — one line, whichever of the two words are on the screen', async () => {
   const story = { turns: [{ n: 1, line: 0, start: T0, human: true, prompt: 'x', phases: [{ src: 'directive', directives: ['d1'], start: T0 + 1000, line: 3, text: '테스트부터 고쳐줘' }] }] };
   const after = { files: 2, checks: [{ cat: 'test', outcome: 'pass', later: true }], with: 1 };

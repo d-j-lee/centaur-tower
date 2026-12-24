@@ -26,8 +26,8 @@ const INTENTS = 3;
  */
 const FOOT = { came: 'ov.fl.came', after: 'ov.fl.after', both: 'ov.fl.both' };
 const HUMAN = new Set(['steer', 'directive', 'compact']);
-/** Is this a directive whose wake is told without its marker seen (D93): a turn opened, so it is inferred; or no sign of one? */
-const wakeUnseen = (x) => (x.kind === 'directive' || x.kind === 'queued') && (x.outcome === 'woken' || x.outcome === 'unconfirmed');
+/** The rows whose outcome is words of the interface's own, which cut may say the opposite. A stop's is a sentence, a push's and a pull request's are names. */
+const OUTCOME_WHOLE = new Set(['directive', 'queued', 'approval', 'question', 'plan']);
 
 const list = (v) => (Array.isArray(v) ? v : []);
 const firstLine = (text) => String(text ?? '').split(/\r?\n/).find((l) => l.trim()) ?? '';
@@ -161,11 +161,13 @@ export function createFlow(ctx) {
       const followed = followedWords(x) !== '';
       // A reason with nothing before it brings its own dash.
       const beside = followed || !said ? '' : said.startsWith(' ') ? said : ` · ${said}`;
-      // Whole or not there on a narrow row: cut, "깨움(추정)" and "깨움 확인 못 함" both say that it woke.
-      const out = wakeUnseen(x) ? whole('dim', beside) : ['dim', beside];
+      // What it came to is whole or not there on a narrow row, and its reason, a piece of its own, is cut at its end. Cut,
+      // "깨움(추정)" says that it woke, "전달 확인 실패" that the hand-over was seen, "관제탑이 결정하지 않음" that the tower decided.
+      const own = beside && OUTCOME_WHOLE.has(x.kind) ? ` · ${outcomeWords(x, v.headless === true)}` : '';
+      const out = own && beside.startsWith(own) ? [whole('dim', own), ['dim', beside.slice(own.length)]] : [['dim', beside]];
       // The turn with what says it is inferred, the same.
       const turn = whole('dim', Number.isFinite(x.ref) ? ` · T${x.ref}${x.refBy ? ` ${t('wd.inferred')}` : ''}` : '');
-      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''], out, turn] });
+      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''], ...out, turn] });
       if (!followed) continue;
       if (onlyLaunched(x)) launched = true;
       else if (x.kind === 'approval') came = true;

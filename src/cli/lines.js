@@ -113,11 +113,12 @@ function directiveLines(beat, time) {
     // sent again by itself. Led by the glyph of a turn the tower woke (words.js wakeGlyph).
     case 'waking': return [[time, '   ', ['cyan', `${wakeGlyph('tower')} ${t('f.dir.waking')}`], ...text]];
     case 'woken': return [[time, '   ', ['cyan', `${wakeGlyph('tower')} `], aside('dim', `${t('wd.inferred')} `), ['cyan', t('f.dir.woken')], ...text]];
-    case 'unconfirmed': return [[time, '   ', ['yellow', `⚠ ${t('f.dir.unconfirmed')}`], ...text]];
+    // What was not seen is whole or not there: "깨움이 확인되지 않음" and "전달 확인 실패" cut say that it was.
+    case 'unconfirmed': return [[time, '   ', aside('yellow', `⚠ ${t('f.dir.unconfirmed')}`, t('f.dir.unconfirmed').split(' · ')[0]), ...text]];
     case 'held': return [[time, '   ', ['yellow', `⏸ ${t('f.dir.held')}${beat.why ? `: ${tOr(`f.held.${beat.why}`, beat.why)}` : ''}`], ...text]];
     case 'draft': return [[time, '   ', ['dim', `✎ ${t('f.dir.draft')} (${when})`], ['yellow', beat.fromDisk ? ` · ${t('f.dir.fromDisk')}` : ''], ...text]];
     case 'stale': return [[time, '   ', ['yellow', `⚠ ${t('f.dir.stale')}`], ...text]];
-    case 'undelivered': return [[time, '   ', ['red', `✗ ${t('f.dir.undelivered')}`], ...text]];
+    case 'undelivered': return [[time, '   ', aside('red', `✗ ${t('f.dir.undelivered')}`, t('f.dir.undelivered')), ...text]];
     case 'failed': return [[time, '   ', ['red', `✗ ${t('f.dir.failed')}`], ...text]];
     default: return [];
   }
