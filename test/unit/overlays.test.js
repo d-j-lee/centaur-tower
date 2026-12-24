@@ -664,6 +664,31 @@ test('flow: d says after a row\'s turn that it is inferred where it was matched 
   setLang('ko');
 });
 
+/** A directive handed to a wake and what the desk has it at. */
+const wakeItem = (status, said, id = 'w1') => ({ id, sessionId: SID, text: said, when: 'now', status, via: 'Wake', rev: 3, queuedAt: NOW - 70_000, claimedAt: NOW - 65_000 });
+
+test('flow: d says at no width what a wake came to without what it rests on: a turn that opened is a wake inferred, and one not confirmed is not a wake', async () => {
+  for (const [lang, texts] of [['ko', ['둘째 일을 해줘', '로그인 오류 문구를 한국어로 바꾸고 테스트를 돌려줘 그리고 끝']], ['en', ['Do the second job', 'Change the login error text to Korean, then run it']]]) {
+    setLang(lang);
+    for (const said of texts) for (const status of ['woken', 'unconfirmed']) {
+      const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), { directives: [wakeItem(status, said)] }) }));
+      w.win.key(key('d'));
+      const words = ` · ${t(`flow.out.${status}`)}`;
+      let whole = 0;
+      for (let cols = 10; cols <= 100; cols += 1) {
+        const rows = w.rows({ cols, rows: 40 });
+        fits(rows, cols, `wake ${cols} ${lang}`);
+        const line = plain(rows).find((r) => r.includes(said))?.trimEnd();
+        if (line === undefined) continue;              // not even the directive's own words fit
+        if (line.endsWith(`${said}${words}`)) whole += 1;
+        else assert.match(line.slice(line.indexOf(said) + said.length), /^[ ·…]*$/, `${lang} ${status} ${cols}: ${line}`);
+      }
+      assert.ok(whole > 0, `${lang} ${status}: said where the row has room`);
+    }
+  }
+  setLang('ko');
+});
+
 test('flow: d says what followed a delivered directive under its row, and at the foot that "then" is an order, not a cause — one line, whichever of the two words are on the screen', async () => {
   const story = { turns: [{ n: 1, line: 0, start: T0, human: true, prompt: 'x', phases: [{ src: 'directive', directives: ['d1'], start: T0 + 1000, line: 3, text: '테스트부터 고쳐줘' }] }] };
   const after = { files: 2, checks: [{ cat: 'test', outcome: 'pass', later: true }], with: 1 };
@@ -915,6 +940,37 @@ test('queue: an item handed to a wake says woken (inferred, C25) among what ende
   await r.settle();
   assert.equal(r.acts().length, 2, 'a woken item is not withdrawn');
   assert.match(w.draw().join('\n'), /깨움\(추정\)/);
+});
+
+test('queue: at no width is an item\'s status cut inside its words, in its row, in the title over its whole text and in the note that it cannot be changed: a wake inferred says so, one not confirmed is not a wake', async () => {
+  for (const [lang, said] of [['ko', '둘째 일을 해줘'], ['en', 'Do the second job']]) {
+    setLang(lang);
+    for (const status of ['woken', 'unconfirmed']) {
+      const w = await open('overlay.queue', rig({ detail: { id: SID, directives: [wakeItem(status, said), wakeItem(status, `${said}\n1\n2`, 'w2')] } }));
+      const words = t(`ov.q.st.${status}`);
+      const start = words.slice(0, 2);
+      // A row of the window that starts to say the status says all of it; with room it does.
+      const holds = (rowOf, what) => {
+        for (let cols = 10; cols <= 100; cols += 1) {
+          const rows = w.rows({ cols, rows: 40 });
+          fits(rows, cols, `${what} ${cols} ${lang}`);
+          for (const r of rowOf(plain(rows))) assert.ok(!r.includes(start) || r.includes(words), `${lang} ${status} ${what} ${cols}: ${r}`);
+        }
+        assert.ok(rowOf(w.draw({ cols: 100, rows: 40 })).every((r) => r.includes(words)), `${lang} ${status}: ${what}`);
+      };
+      const at = w.draw({ cols: 100, rows: 40 }).flatMap((r, i) => (r.includes(said) ? [i] : []));
+      assert.equal(at.length, 2, 'an item of one line and one of three');
+      holds((rows) => at.map((i) => rows[i]), 'row');
+      select(w, `${words} · `, { cols: 100, rows: 40 });
+      if (status === 'woken') {
+        w.win.key(key('t'));
+        holds((rows) => [rows.at(-2)], 'note');
+      }
+      w.win.key(key('v'));
+      holds((rows) => [rows[0]], 'title');
+    }
+  }
+  setLang('ko');
 });
 
 test('queue and flow: a directive a wake waiter holds is waking — the composer\'s, the watch\'s and the rail\'s word —, never "on its way" or "delivering" (D46, D93)', async () => {
@@ -2689,6 +2745,10 @@ test('flow: d lists the human\'s stop with what became of it, in the words of th
   const unseen = await shown({ ...base, status: 'ended', endedBy: 'prompt', seenAt: null });
   assert.ok(unseen.includes(t('stop.ended.unconfirmed')), unseen);
   assert.ok(!unseen.includes(t('flow.stopped.plain')), 'no claim that the tower stopped the turn');
+  // Its sentence is cut at its end on a narrow window, not left out as a wake not confirmed is.
+  const narrow = await open('overlay.flow', rig({ detail: detailOf(f, { stop: { ...base, status: 'ended', endedBy: 'prompt', seenAt: null, outcome: 'unconfirmed' } }) }));
+  narrow.win.key(key('d'));
+  assert.ok(narrow.draw({ cols: 50, rows: 40 }).some((r) => r.includes(` · ${t('stop.ended.unconfirmed').slice(0, 10)}`) && r.trimEnd().endsWith('…')));
   assert.doesNotMatch(stopped + unseen, /\bstopped\b|unconfirmed|PostToolBatch/);
   // A subagent's hook took it and the session's own turn reached no hook point of its own in fifteen minutes: that, as the
   // page's ledger says it — never "no hook point came; withdrawn" (D46).

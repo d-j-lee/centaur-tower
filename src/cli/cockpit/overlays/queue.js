@@ -21,7 +21,7 @@ import { SELF_LIFTING } from '../../../core/release.js';
 import { waking } from '../../../../web/js/ledger.js';
 import { nextWhen, pasteRefusal } from '../commands.js';
 import { wrap } from '../../brief.js';
-import { cells, fit, steady } from '../../term.js';
+import { aside, cells, fit, steady, whole } from '../../term.js';
 import { clip } from '../footer.js';
 import { createList, loader, refusal, letter } from './frame.js';
 
@@ -83,7 +83,7 @@ const when = (w) => tOr(`f.when.${w}`, String(w ?? ''));
 /**
  * An item's status in words: one a wake waiter holds is waking — the word the composer, the watch, the rail and the
  * ledger say (web/js/ledger.js waking, D46, D93; dir.waking, a status word the refusal's {status} takes) —, every other
- * by its status.
+ * by its status. Whole or not there wherever the window says it: "깨움(추정)" and "깨움 확인 못 함" cut say that it woke.
  */
 const statusWord = (x) => (waking(x?.status, x?.via) ? t('dir.waking') : tOr(`ov.q.st.${x?.status}`, String(x?.status ?? '')));
 const endedAt = (d) => d.deliveredAt ?? d.copiedAt ?? d.heldAt ?? d.claimedAt ?? d.queuedAt ?? 0;
@@ -120,7 +120,7 @@ export function createQueue(ctx) {
         const id = `d:${x.id}`;
         byId.set(id, { kind: 'directive', item: x });
         const why = x.status === 'held' && x.heldWhy ? ` · ${tOr(`f.held.${x.heldWhy}`, t('f.dir.held'))}` : '';
-        const lead = [[STYLE[x.status] ?? '', `${statusWord(x)}${why}`], ...restored(x), ['dim', ' · ']];
+        const lead = [whole(STYLE[x.status] ?? '', statusWord(x)), [STYLE[x.status] ?? '', why], ...restored(x), ['dim', ' · ']];
         rows.push({ id, pieces: rowOf(lead, x.text, cols, { tail: [['dim', `${byOf(x)} · ${ago(Math.max(0, now - (x.queuedAt || now)))}${x.fromDisk ? ` · ${t('f.dir.fromDisk')}` : ''}`]] }) });
       }
     }
@@ -131,7 +131,7 @@ export function createQueue(ctx) {
       for (const x of done) {
         const id = `d:${x.id}`;
         byId.set(id, { kind: 'directive', item: x });
-        const lead = [[STYLE[x.status] ?? 'dim', statusWord(x)], ...restored(x), ['dim', ` · ${when(x.when)} · `]];
+        const lead = [whole(STYLE[x.status] ?? 'dim', statusWord(x)), ...restored(x), ['dim', ` · ${when(x.when)} · `]];
         rows.push({ id, pieces: rowOf(lead, x.text, cols, { style: 'dim', tail: [['dim', ` · ${ago(Math.max(0, now - endedAt(x)))}`]] }) });
       }
     }
@@ -148,7 +148,8 @@ export function createQueue(ctx) {
     return { rows, byId };
   }
 
-  const say = (style, text) => { note = [[style, text]]; ctx.redraw?.(); };
+  /** Says what the last key did; `keep`: words of it that are whole or not there (term.js aside()). */
+  const say = (style, text, keep = null) => { note = [keep === null ? [style, text] : aside(style, text, keep)]; ctx.redraw?.(); };
   /** Can this cockpit write at all? If not, says why and answers false. */
   function writable() {
     const can = ctx.can?.() ?? { act: false, why: 'read_only' };
@@ -202,7 +203,7 @@ export function createQueue(ctx) {
       return true;
     }
     if (ch !== 't' && ch !== 'r' && k?.name !== 'delete') return false;
-    if (!EDITABLE.has(x.status)) { say('yellow', t('ov.q.cant.edit', { status: statusWord(x) })); return true; }
+    if (!EDITABLE.has(x.status)) { say('yellow', t('ov.q.cant.edit', { status: statusWord(x) }), statusWord(x)); return true; }
     if (ch === 't') {
       const next = nextWhen(x.when);
       confirmed('queue.when', asking('ov.q.do.when', x.text, { when: when(next) }), () => ctx.port.act.editDirective(sid, x.id, { when: next, rev: x.rev }), t('ov.q.done.when', { when: when(next) }));
@@ -234,8 +235,9 @@ export function createQueue(ctx) {
       const head = [['bold', t('ov.q.title', { label: ctx.label?.(sid) ?? String(sid ?? '').slice(0, 8) })]];
       if (full) {
         const x = full.item;
-        const what = full.kind === 'memo' ? t('ov.q.full.memo') : `${statusWord(x)} · ${when(x.when)}`;
-        const fullHead = [...head, ['dim', `  ${t('ov.q.full', { what })}`], ...restored(x)];
+        const status = full.kind === 'memo' ? '' : statusWord(x);
+        const what = status ? `${status} · ${when(x.when)}` : t('ov.q.full.memo');
+        const fullHead = [...head, aside('dim', `  ${t('ov.q.full', { what })}`, status), ...restored(x)];
         return pages.layout({ cols, rows, head: fullHead, body: fullRows(x, cols), keys: t('ov.q.keys.full') });
       }
       let body;
