@@ -165,7 +165,7 @@ test('a genuine answer, applied by the hook against the real heartbeat\'s tower.
 });
 
 // Hooks find the tower by tower.json alone. While it cannot be written and no fresh record of this run is there, the gate
-// asks nothing and no directive goes: the health says so (`state.found`), and the terminal that started the tower.
+// asks nothing, and no stop and no directive goes: the health says so (`state.found`), and the terminal that started the tower.
 const healthState = async (app) => (await (await fetch(`${app.base}/api/health`)).json()).state;
 
 test('a tower.json that cannot be written: the health and the terminal say that hooks cannot find this tower, at the start and once each time it turns, and no more once it is written', async (t) => {
@@ -181,7 +181,7 @@ test('a tower.json that cannot be written: the health and the terminal say that 
   t.after(() => app.stop());
   assert.equal(lost().length, 1, 'said at the start');
   assert.match(lost()[0], /approval gate/);
-  assert.match(lost()[0], /directive/);
+  assert.match(lost()[0], /no stop and no directive/);
   assert.ok(lost()[0].includes(file), 'names the file to look at');
   const h = await healthState(app);
   assert.deepEqual([h.writable, h.found], [false, false]);

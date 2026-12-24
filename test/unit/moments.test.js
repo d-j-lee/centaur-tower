@@ -264,7 +264,7 @@ test('while hooks cannot find the tower, the page claims no approval and no dire
   const row = { headless: true, status: { state: 'working' } };
   assert.equal(awayWhy({ sessions: [row], health }), 'headless');
   assert.equal(awayWhy({ sessions: [row], health: { ...health, state: { found: false } } }), null, 'the gate asks nothing, so nothing is denied for want of an answer');
-  for (const [lang, parts] of [['ko', [/승인 게이트/, /지시/, /Claude Code 자신의 권한 확인/, /디스크 공간/, /tower\.json/]], ['en', [/approval gate/, /directive/, /Claude Code's own permission prompts/, /disk space/, /tower\.json/]]]) {
+  for (const [lang, parts] of [['ko', [/승인 게이트/, /멈춤/, /지시/, /Claude Code 자신의 권한 확인/, /디스크 공간/, /tower\.json/]], ['en', [/approval gate/, /\bstop\b/, /directive/, /Claude Code's own permission prompts/, /disk space/, /tower\.json/]]]) {
     setLang(lang);
     const words = unfoundWords({ found: false }).map((p) => p[1]).join('');
     for (const part of parts) assert.match(words, part);

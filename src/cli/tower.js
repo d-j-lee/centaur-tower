@@ -609,7 +609,7 @@ export async function runTower(opts = {}) {
       const at = found(now);
       if (at.found !== foundBefore && !opts.quiet) {
         log(at.found ? '[centaur] hooks find this tower again: tower.json is written'
-          : `[centaur] ! hooks cannot find this tower (${at.foundError}): until tower.json is written the approval gate asks nothing and no directive goes — only Claude Code's own permission prompts remain. Check the disk space and ${path.join(home, 'tower.json')}`);
+          : `[centaur] ! hooks cannot find this tower (${at.foundError}): until tower.json is written the approval gate asks nothing, and no stop and no directive reaches a session — only Claude Code's own permission prompts remain. Check the disk space and ${path.join(home, 'tower.json')}`);
       }
       foundBefore = at.found;
       // A hook waited out a request to this tower (src/store/unanswered.js): said once, where the person who started it looks.

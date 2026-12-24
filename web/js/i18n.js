@@ -122,7 +122,7 @@ const KO = {
   'policy.problems': 'config.json에 문제가 있습니다. 적은 대로가 아니라 기본값이 적용되고 있을 수 있습니다.',
   'state.unwritable': '상태 디렉터리에 쓸 수 없습니다. 지시, 북극성, 승인 기록이 저장되지 않을 수 있습니다. 디스크 공간과 권한을 확인하세요.',
   // tower.json could not be written, so no hook finds this tower (health.state.found): words.js unfoundWords.
-  'state.notFound': '훅이 이 관제탑을 찾지 못합니다', 'state.notFound.gate': '승인 게이트가 여기서 묻지 않고 지시도 세션에 가지 않습니다',
+  'state.notFound': '훅이 이 관제탑을 찾지 못합니다', 'state.notFound.gate': '승인 게이트가 여기서 묻지 않고, 멈춤도 지시도 세션에 가지 않습니다',
   'state.notFound.left': '남은 것은 Claude Code 자신의 권한 확인뿐입니다', 'state.notFound.look': '디스크 공간과 상태 디렉터리의 tower.json을 확인하세요',
   'state.foundAgain': '훅이 이 관제탑을 다시 찾습니다',
   'deck.error': '이 세션의 기록을 읽다가 실패했습니다. 화면의 내용은 마지막으로 읽은 데까지입니다.', 'deck.records': '해석하지 못한 레코드 {n}개. 요약에 빠진 것이 있을 수 있습니다.',
@@ -244,7 +244,7 @@ const EN = {
   'archive.session': 'Session', 'archive.project': 'Project directory', 'archive.last': 'Last activity', 'archive.size': 'Size', 'archive.empty': 'No archived sessions.', 'archive.err': 'Could not load the list. {why}',
   'policy.problems': 'config.json has problems — defaults may be in force instead of what it says.',
   'state.unwritable': 'The state directory cannot be written. Directives, the north star and approval records may not be saved. Check disk space and permissions.',
-  'state.notFound': 'Hooks cannot find this tower', 'state.notFound.gate': 'the approval gate asks nothing here and no directive goes to a session',
+  'state.notFound': 'Hooks cannot find this tower', 'state.notFound.gate': 'the approval gate asks nothing here, and no stop and no directive reaches a session',
   'state.notFound.left': 'only Claude Code\'s own permission prompts remain', 'state.notFound.look': 'check disk space and tower.json in the state directory',
   'state.foundAgain': 'Hooks find this tower again',
   'deck.error': 'Reading the transcript of this session failed. What is shown stops where reading last worked.', 'deck.records': '{n} record(s) could not be interpreted. The summary may be missing something.',

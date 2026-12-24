@@ -586,7 +586,7 @@ test('while hooks cannot find the tower every view says so under the header, and
   });
   const banner = page.locator('.banner.is-unfound[role="alert"]');
   await banner.waitFor();
-  const words = /훅이 이 관제탑을 찾지 못합니다 · 승인 게이트가 여기서 묻지 않고 지시도 세션에 가지 않습니다 · 남은 것은 Claude Code 자신의 권한 확인뿐입니다 · 디스크 공간과 상태 디렉터리의 tower\.json을 확인하세요[\s\S]*ENOSPC/;
+  const words = /훅이 이 관제탑을 찾지 못합니다 · 승인 게이트가 여기서 묻지 않고, 멈춤도 지시도 세션에 가지 않습니다 · 남은 것은 Claude Code 자신의 권한 확인뿐입니다 · 디스크 공간과 상태 디렉터리의 tower\.json을 확인하세요[\s\S]*ENOSPC/;
   assert.match(await banner.innerText(), words);
   assert.equal(await page.locator('.live').getAttribute('title'), '훅이 이 관제탑을 찾지 못합니다', 'not that the gate waits here');
   await page.click('a[href="#/timeline"]');
