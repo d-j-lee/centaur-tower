@@ -55,6 +55,9 @@ test('briefSub: the fleet\'s since, in sinceWords\' groups, replaces the fixed s
   assert.deepEqual(briefSub({ fleetSince: fleet() }, true), { key: 'brief.sub.calm' });
   assert.deepEqual(briefSub({}, false), { key: 'brief.sub' }, 'an overview without the fleet\'s since (an older tower) says the subtitle');
   assert.deepEqual(briefSub({ fleetSince: fleet({ filesChanged: 4, sessions: 1 }) }, false).since.map(text), ['세션 1개에서', '바뀐 파일 4']);
+  // Nothing in the queue, and something to do all the same: neither a page to work down nor an empty one to come back to.
+  assert.deepEqual(briefSub({ fleetSince: fleet() }, false, false), {});
+  assert.deepEqual(briefSub({ fleetSince: busy() }, false, false), { since: groupsOf(sinceWords(busy())) }, 'what happened is said there too');
 });
 
 /** A session's lite detail as the composer reads it: its state, reason and basis, where it runs, whether it is headless. */
@@ -154,9 +157,21 @@ test('takenOutLines: what the tower\'s start took out of the sessions\' delivery
   const s = (id, takenOut) => ({ id, takenOut });
   assert.deepEqual(takenOutLines([s('a'), s('b', undefined), {}]), []);
   assert.deepEqual(takenOutLines([s('a', { directives: 2, northStar: false }), s('b'), s('c', { directives: 1, northStar: true })]).map((l) => [l.key, l.n, l.named.map((x) => x.id), l.more]),
-    [['brief.out.directives', 3, ['a', 'c'], 0], ['brief.out.north', 1, ['c'], 0]]);
+    [['brief.out.directives', 3, ['a', 'c'], 0], ['brief.out.north.one', 1, ['c'], 0]]);
   assert.deepEqual(takenOutLines([1, 2, 3, 4, 5].map((n) => s(`s${n}`, { directives: n, northStar: false }))).map((l) => [l.key, l.n, l.named.map((x) => x.id), l.more]),
     [['brief.out.directives', 15, ['s1', 's2', 's3'], 2]]);
+  // The names that follow are of sessions, and the words say so: one session, or several, whatever the number of directives.
+  const said = (...outs) => takenOutLines(outs.map((o, i) => s(`s${i}`, o))).map((l) => t(l.key, { n: l.n }));
+  const [two, pin] = [{ directives: 2, northStar: false }, { directives: 0, northStar: true }];
+  setLang('ko');
+  assert.deepEqual(said(two, pin), ['관제탑을 다시 띄우면서 지시 2개가 대기열에서 빠졌습니다. 다시 넣을 세션:', '관제탑을 다시 띄운 뒤로, 고정한 북극성 1개가 세션에 들어가지 않고 있습니다. 확인할 세션:']);
+  assert.deepEqual(said(two, two, pin, pin), ['관제탑을 다시 띄우면서 지시 4개가 대기열에서 빠졌습니다. 다시 넣을 세션:', '관제탑을 다시 띄운 뒤로, 고정한 북극성 2개가 세션에 들어가지 않고 있습니다. 확인할 세션:']);
+  assert.equal(t('brief.out.more', { n: 2 }), '외 2개');
+  setLang('en');
+  assert.deepEqual(said(two, pin), ['The tower was restarted: 2 directive(s) are out of the queue. Session to put them back in:', 'Since the tower was restarted, 1 pinned north star has not been reaching its session. Session to confirm it in:']);
+  assert.deepEqual(said(two, two, pin, pin), ['The tower was restarted: 4 directive(s) are out of the queue. Sessions to put them back in:', 'Since the tower was restarted, 2 pinned north stars have not been reaching their sessions. Sessions to confirm them in:']);
+  assert.equal(t('brief.out.more', { n: 2 }), 'and 2 more');
+  setLang('ko');
 });
 
 /** A row of the overview as awayWhy reads it. */

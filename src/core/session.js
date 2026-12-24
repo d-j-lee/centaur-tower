@@ -90,9 +90,10 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     watching: new Map(),      // Monitor calls waiting for the task id in their result: what they watch
     restart: null,            // the latest container restart the transcript tells of, as {l, t}: what ran before it is gone
     restartLost: new Map(),   // task id → time of the restart that first named it as lost: a copy of a restart names only these (see onRestart)
-    // The permission mode the human's last prompt was written under, as written ("default", "auto", …); null too once a
-    // plan approved after it ended its plan mode.
+    // The permission mode as far as the records say: the one the human's last prompt was written under, as written
+    // ("default", "auto", …), "plan" once the session entered plan mode after it, and null once an approved plan ended that.
     promptMode: null,
+    lastPromptMode: null,     // the mode of the human's last prompt, whatever plan mode came after it
     lastPromptTs: null,       // when the human last spoke to it: a prompt, or a message typed mid-turn
     // When the newest record that opens a turn was written, and what it was: 'prompt' (the human's, or a wake's reminder —
     // the tower's turn; a slash command that ran locally is none) or 'wake' (a turn Claude Code opened on a notification,
@@ -507,9 +508,13 @@ function onToolResult(s, rec, result) {
   ev.bytes = result.text.length;
   // A call that never ran is no tool error (GROUND-TRUTH §2): `denied` says so on its event, beside the `err` it keeps.
   // They are counted apart, under a key only a transcript that holds one has.
+  // `blocked`: something other than the human refused it.
+  if (result.blocked) ev.blocked = true;
   if (result.denied) { ev.denied = true; s.counts.denied = (s.counts.denied ?? 0) + 1; }
   else if (result.error) s.counts.toolErrors += 1;
-  // A plan the human approved ends plan mode, and no record says which mode follows it: none is known until their next prompt.
+  // A session may enter plan mode itself in the middle of a turn. A plan the human approved ends plan mode, and no record
+  // says which mode follows it: none is known until their next prompt.
+  if (ev.name === 'EnterPlanMode' && !result.error) s.promptMode = 'plan';
   if (ev.name === 'ExitPlanMode' && !result.error && s.promptMode === 'plan') s.promptMode = null;
   if (result.error) retractEdit(s, ev);
   // Set, not deleted: an object that lost a key is kept as a dictionary, several times the size, and a session holds many changes.
@@ -668,7 +673,7 @@ function onPrompt(s, rec, t) {
   if (handed) Object.assign(ev, { woke: true, directives: handed.map((d) => ({ id: kept(s, d.id, WORD_KEEP), text: clip(shown(s, d.text), TEXT_KEEP) })) });
   s.events.push(ev);
   holdWords(s, ev);
-  const prevPrompt = { ts: s.lastPromptTs, mode: s.promptMode, headless: s.headless, openTs: s.lastTurnOpenTs, openBy: s.lastTurnOpenBy };
+  const prevPrompt = { ts: s.lastPromptTs, mode: s.promptMode, lastMode: s.lastPromptMode, headless: s.headless, openTs: s.lastTurnOpenTs, openBy: s.lastTurnOpenBy };
   s.lastTurnOpenTs = t;
   s.lastTurnOpenBy = 'prompt';
   if (rec.human) {
@@ -676,7 +681,7 @@ function onPrompt(s, rec, t) {
     // resumed at a terminal) makes it a session somebody sits at, for good.
     s.headless = rec.headless === true && (s.headless || s.intents.length === 0);
     s.lastPromptTs = t;
-    if (rec.mode) s.promptMode = kept(s, rec.mode, WORD_KEEP);
+    if (rec.mode) s.promptMode = s.lastPromptMode = kept(s, rec.mode, WORD_KEEP);
   }
   if (queued) {                                             // a steer typed mid-turn: the turn keeps running
     if (rec.human) s.intents.push({ n: s.intents.length + 1, line: rec.line, ts: t, text, queued: true });
@@ -708,7 +713,7 @@ function markLocal(s) {
     s.counts.prompts -= 1;
   }
   s.last = prevLast;
-  s.lastPromptTs = prevPrompt.ts; s.promptMode = prevPrompt.mode; s.headless = prevPrompt.headless;
+  s.lastPromptTs = prevPrompt.ts; s.promptMode = prevPrompt.mode; s.lastPromptMode = prevPrompt.lastMode; s.headless = prevPrompt.headless;
   s.lastTurnOpenTs = prevPrompt.openTs; s.lastTurnOpenBy = prevPrompt.openBy;
   // Only its name is kept (a word: never its arguments), and only to tell which command a local_command record is.
   s.lastLocal = { command: COMMAND_NAME.test(command ?? '') ? command : null, line: ev.l };

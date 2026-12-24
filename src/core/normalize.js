@@ -297,17 +297,28 @@ const senderOf = (origin) => ({ id: str(origin.senderTaskId) || str(origin.from)
 // these does: the human's rejection or a PreToolUse hook's deny (measured 2.1.332–2.1.334); a question nobody was there
 // to answer, the gate's own or Claude Code's (`claude -p`, measured 2.1.333–2.1.347); a call Claude Code sent back unrun, a
 // shell call or a worktree subagent's Edit outside its worktree (no `toolDenialKind`, measured 2.1.334–2.1.355). Only
-// heads that were seen are here: any other error may have come after the call ran.
+// heads that were seen are here: any other error may have come after the call ran. One is from no record: a denial
+// or a stop at a permission card was not measured, and its words are the hook's own (answer.js, src/hooks/hook.js).
 const NEVER_RAN = new RegExp(`^(?:${[
   "The user doesn't want to proceed with this tool use\\.",
   'PreToolUse:[^\\s:]+ hook error: ',
   'Centaur Tower gate \\(',
+  '(?:Denied|Stopped) in Centaur Tower',
   "Claude requested permissions to use \\S+, but you haven't granted it yet\\.",
   '<tool_use_error>This call has not run',
   '<tool_use_error>Blocked: sleep',
   '<tool_use_error>Blocked: standalone sleep',
   'This agent is isolated in the worktree',
   '<tool_use_error>This agent is isolated in the worktree',
+].join('|')})`);
+// Of the calls that never ran, those nothing but the human refused — in the terminal, or in the tower: the hook's words for
+// a denial, a stop (src/hooks/hook.js) and a plan not approved (answer.js) — and those set aside for a message of theirs.
+// Any other was refused by something else (`blocked`): a rule, a hook, the auto mode's classifier, Claude Code itself, or a
+// check nobody was there to answer, whose record is named "user-rejected" too, so the body tells and not the kind.
+const NOT_BLOCKED = new RegExp(`^(?:${[
+  "The user doesn't want to proceed with this tool use\\.",
+  '(?:PreToolUse:[^\\s:]+ hook error: )?(?:(?:Denied|Stopped) in Centaur Tower|\\[Centaur Tower\\] The operator did not approve this plan)',
+  '<tool_use_error>This call has not run',
 ].join('|')})`);
 
 function normalizeUser(raw, base, mask) {
@@ -317,7 +328,8 @@ function normalizeUser(raw, base, mask) {
     const results = content.filter((b) => b?.type === 'tool_result').map((b) => {
       const error = b.is_error === true;
       const text = contentText(b.content);
-      return { id: name(b.tool_use_id, mask), error, denied: error && (denial || NEVER_RAN.test(text)), text };
+      const denied = error && (denial || NEVER_RAN.test(text));
+      return { id: name(b.tool_use_id, mask), error, denied, blocked: denied && !NOT_BLOCKED.test(text), text };
     });
     const structured = toolOutcome(raw.toolUseResult);
     // A subagent's record of a call that did not fail (measured, GROUND-TRUTH §2): its text is all there is to read.

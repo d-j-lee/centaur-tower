@@ -633,3 +633,57 @@ test('attention: a call that did not run is no failure: it neither counts in a r
   assert.equal(loop(unrun), undefined);
   assert.deepEqual(loop(fail(unrun)) ?? null, [3, 'npm test']);
 });
+test('attention: three calls refused in a row by something other than the human are a signal of their own', () => {
+  const REFUSED = {
+    hook: { error: 'PreToolUse:Bash hook error: pushes are off here', denial: 'permission-rule' },
+    rule: { error: 'Permission for this command was denied by a built-in Claude Code safety check, not by the user.', denial: 'permission-rule' },
+    auto: { error: 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Scope].', denial: 'automode-blocked' },
+    // Nobody can answer (`claude -p`): the gate's ask, a permission rule's and Claude Code's own check, whose record names the
+    // human's kind with the check's reason as its text.
+    gate: { error: 'Centaur Tower gate (force-push): nobody is watching the tower, so confirm here.', denial: 'user-rejected' },
+    ask: { error: "Claude requested permissions to use Bash, but you haven't granted it yet." },
+    alone: { error: "rm in '/w/victim' needs approval.", denial: 'user-rejected' },
+    sleep: { error: '<tool_use_error>Blocked: sleep 45 followed by: npm test.</tool_use_error>' },
+    // The human's own: in the terminal, with a word of theirs, or in the tower (the gate's card, a permission card, a plan, a stop).
+    esc: { error: "The user doesn't want to proceed with this tool use. The tool use was rejected.", denial: 'user-rejected' },
+    tower: { error: 'PreToolUse:Bash hook error: Denied in Centaur Tower (force-push — Overwrites history). Reason: 새 브랜치로', denial: 'permission-rule' },
+    card: { error: 'Denied in Centaur Tower by its operator.', denial: 'permission-rule' },
+    // The record of a permission card's denial, or of a stop at one, was not measured: without a kind, the tower's words tell.
+    cardOnly: { error: 'Denied in Centaur Tower by its operator. Reason: 새 브랜치로' },
+    stopOnly: { error: 'Stopped in Centaur Tower: the operator stopped this turn.' },
+    plan: { error: 'PreToolUse:ExitPlanMode hook error: [Centaur Tower] The operator did not approve this plan in the control tower.', denial: 'permission-rule' },
+    stop: { error: 'PreToolUse:Bash hook error: Stopped in Centaur Tower: the operator stopped this turn.', denial: 'permission-rule' },
+    // Set aside for a message that came first: nothing refused it.
+    message: { error: '<tool_use_error>This call has not run, because a message for you came first.</tool_use_error>' },
+    failed: { error: 'Exit code 1' },
+    ok: { text: 'ok' },
+  };
+  /** The loop signals of a session at work whose calls ended so, in order; each call's command names how it ended. */
+  const loops = (...ends) => {
+    const f = fake().prompt('go');
+    ends.forEach((end, i) => f.tool('Bash', { command: `${end} ${i + 1}` }, REFUSED[end]));
+    const s = load(f.pending('Read', { file_path: 'a.js' }));
+    const ctx = { now: at(s, 10_000) };
+    return attentionFor(s, inferStatus(s, ctx), ctx).filter((x) => /_loop$/.test(x.code)).map((x) => [x.code, x.level, x.n, x.text]);
+  };
+  for (const by of ['hook', 'rule', 'auto', 'gate', 'ask', 'alone', 'sleep']) assert.deepEqual(loops(by, by, by), [['blocked_loop', 2, 3, `${by} 3`]], by);
+  assert.deepEqual(loops('hook', 'auto', 'alone', 'rule'), [['blocked_loop', 2, 4, 'rule 4']], 'whatever refused each');
+  assert.deepEqual(loops('hook', 'hook'), [], 'two are not yet a session that gets nowhere');
+  for (const by of ['esc', 'tower', 'card', 'cardOnly', 'plan', 'stop', 'stopOnly', 'message']) {
+    assert.deepEqual(loops(by, by, by), [], by);
+    assert.deepEqual(loops('hook', 'hook', by, 'rule', by), [['blocked_loop', 2, 3, 'rule 4']], `${by} neither counts nor ends the count`);
+  }
+  assert.deepEqual(loops('hook', 'hook', 'ok', 'hook'), [], 'a success ends the count');
+  // Beside failures: neither ends the other's count, and one of the two stands.
+  assert.deepEqual(loops('hook', 'failed', 'hook', 'failed', 'hook'), [['blocked_loop', 2, 3, 'hook 5']]);
+  assert.deepEqual(loops('failed', 'hook', 'failed', 'hook', 'failed', 'hook'), [['error_loop', 2, 3, 'failed 5']]);
+  // The turn's own: a new prompt starts the count again, and a turn handed back says it in its report.
+  const f = fake().prompt('go');
+  for (let i = 0; i < 3; i += 1) f.tool('Bash', { command: 'git push' }, REFUSED.hook);
+  const over = load(f.end('막혀서 못 했습니다.'));
+  const later = { now: at(over, MIN) };
+  assert.ok(!attentionFor(over, inferStatus(over, later), later).some((x) => x.code === 'blocked_loop'));
+  const again = load(f.prompt('다시').pending('Read', { file_path: 'a.js' }));
+  const next = { now: at(again, 10_000) };
+  assert.ok(!attentionFor(again, inferStatus(again, next), next).some((x) => x.code === 'blocked_loop'));
+});
