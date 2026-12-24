@@ -540,7 +540,7 @@ export function fleetPlan(fleet, opts = {}) {
 
 // The cockpit asks for the same plan two or three times a second and on every key (row B, the names it draws, a
 // redraw): the last plan is given again for as long as everything it is drawn from is the same, for the same counter
-// (`cells`). Its key is what the line draws — each badge's facts as drawn, the state and unread report that decide what
+// (`cells`). Its key is what the line draws — each badge's facts as drawn, the state and unread turn that decide what
 // folds and what hides, the approvals and queue the counts draw, the fleet's counts, the language, the width — so a
 // change in anything drawn makes a new plan.
 let lastPlan = null;
@@ -591,7 +591,7 @@ function planFleet(fleet, { now = 0, width = 80, cells = roughCells, keepActive 
   const active = all.filter((e) => e.state !== 'idle');
   const idle = all.length - active.length;
   // The sessions that may go into "외 n", the least urgent first: those at work or at rest with nothing to read, then the
-  // unread reports (◆ 보고), which wait for the human's reading. One that waits for the human (needs_you) is never
+  // unread turns (◆: a report, or a turn that was cut), which wait for the human's reading. One that waits for the human (needs_you) is never
   // hidden: the counts come before that.
   const report = (e) => e.state === 'your_turn' && e.unread === true;
   const rest = active.filter((e) => e.state !== 'needs_you' && !report(e));
@@ -612,7 +612,7 @@ function planFleet(fleet, { now = 0, width = 80, cells = roughCells, keepActive 
   };
   // Names at 14 cells, then 10; then the idle sessions folded into a count; then the least urgent sessions into "외 n",
   // one at a time; only then names of 8 and of 6 cells, each again from every session to as many hidden as may be.
-  // An unread report goes into "외 n" only once no name, however short, leaves room for it. With `foldIdle` the resting
+  // An unread turn goes into "외 n" only once no name, however short, leaves room for it. With `foldIdle` the resting
   // sessions are folded from the first. `keepActive` folds them before the names of the sessions at work narrow.
   const tries = foldIdle ? [[14, true, 0]] : keepActive ? [[14, false, 0], [14, true, 0], [10, false, 0]] : [[14, false, 0], [10, false, 0]];
   if (keepActive) {

@@ -182,7 +182,7 @@ const towerWaits = (e) => Array.isArray(e?.approvals) && e.approvals.length > 0;
 
 /**
  * The session that most needs the human, other than this one: one with a tower approval waiting first, then the
- * fleet's order (waiting for the human, then an unread report).
+ * fleet's order (waiting for the human, then an unread turn).
  */
 function mostUrgent(sessions, id) {
   const others = sessions.filter((e) => e && e.id !== id && (e.state === 'needs_you' || (e.state === 'your_turn' && e.unread === true)));
