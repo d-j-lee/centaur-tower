@@ -5,9 +5,12 @@
 //   rule 8: web/js and web/cast put no text in as HTML.
 // Comments and strings do not count (string-use.js jsPieces), but two strings of the page are code: the markup of an html``
 // template, and a string that is one of the forbidden names as a whole (`el['innerHTML']`). A name a file binds itself (a
-// parameter `process`) is taken for the global, and let through by name.
-// Not seen: a name taken apart (`const { now } = Date`, `const { fetch: get } = globalThis`), asked for by a key
-// (`Date['now']`), built at run time, or written in an HTML file or in a script that a string holds.
+// parameter `process`, a class field `fetch;`, `export { a as fetch }`) is taken for the global, and let through by name; a
+// name of rule 8 counts as an object's key too, which is how a template takes it (`{ srcdoc: text }`).
+// Not seen: a global or a sink not listed below (`new EventSource`, `Document.parseHTMLUnsafe`), one reached through another
+// object (`window.fetch`, `module.require`, `frame.contentDocument.write`), a name taken apart (`const { now } = Date`,
+// `const { fetch: get } = globalThis`), asked for by a key (`Date['now']`), built at run time, or written in an HTML file or in
+// a script that a string holds.
 import fs from 'node:fs';
 import path from 'node:path';
 import { readModule } from './hook-closure.js';
@@ -66,6 +69,7 @@ function breaksOf(file, src) {
   const asked = loads.map(({ at, spec }) => ({ at, spec, by: 'import' }));
   // A string's text is blanked in `code`, letter for letter: the quotes say where it stands in `src`.
   for (const m of code.matchAll(/(?<![\w$#.])require\s*\(\s*(?:(['"])( *)\1\s*\))?/g)) {
+    if (defines(code, m.index, m.index + 'require'.length)) continue;
     const from = m.index + m[0].indexOf(m[1] ?? '') + 1;
     asked.push({ at: m.index, spec: m[1] ? src.slice(from, from + m[2].length) : null, by: 'require' });
   }

@@ -56,6 +56,8 @@ test('rule 1: a module asked for by require, and createRequire that makes one, i
   }).breaks, ["bin/d.mjs:1 import 'left-pad'", 'src/a.js:1 createRequire', 'src/a.js:2 createRequire', 'src/b.js:2 createRequire', "src/c.cjs:3 require 'ws'", 'src/c.cjs:4 require(…)',
     "web/js/e.mjs:1 import 'preact'", "web/cast/f.js:1 import 'preact'"]);
   assert.deepEqual(breaksIn({ 'src/core/a.cjs': "const fs = require('node:fs');\n", 'src/core/b.mjs': 'export const now = () => Date.now();\n' }).breaks, ["src/core/a.cjs:1 require 'node:fs'", 'src/core/b.mjs:1 Date.now']);
+  // A method or a function defined under that name loads nothing; a call of it with no name of a module still counts.
+  assert.deepEqual(breaksIn({ 'src/a.js': 'export class Kit { require(name) { return name; } }\nexport const kit = { require(name) { return name; } };\nexport function require(name) {\n  return name;\n}\nif (require(kit)) { kit.require(1); }\n' }).breaks, ['src/a.js:6 require(…)']);
 });
 
 test('rule 3: src/core loads no module of Node\'s and none outside src/core, reads no clock, sets no timer, asks no network, and touches no process', () => {
