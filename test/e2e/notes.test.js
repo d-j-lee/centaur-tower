@@ -51,6 +51,12 @@ async function open(t, app, { width = 1440, height = 900, hash = '', ignore = nu
 const hook = (app, body) => fetch(`${app.base}/hook/context`, { method: 'POST', headers: { 'x-centaur-hook': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
 const api = (app, method, path, body) => fetch(`${app.base}${path}`, { method, headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then((r) => r.json());
 
+/**
+ * The words on the clipboard. The page writes them with \n; on Windows the clipboard gives them back with \r\n (the
+ * windows-latest runner did): the same words, in that system's line ends.
+ */
+const copied = async (page) => (await page.evaluate(() => navigator.clipboard.readText())).replaceAll('\r\n', '\n');
+
 async function composer(page, id) {
   await page.evaluate((h) => { location.hash = h; }, `#/s/${id}`);
   await page.waitForSelector('.deck h1');
@@ -245,7 +251,7 @@ test('an item moves between delivery times, is edited in the one field, copied (
 
   await page.click(`${li} button[data-act="copy"]`);
   await page.waitForSelector(`${li}[data-status="copied"]`);
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '로그 수준을 warn으로 낮춰줘');
+  assert.equal(await copied(page), '로그 수준을 warn으로 낮춰줘');
 
   await page.click(`${li} button[data-act="cancel"]`);
   await page.waitForFunction(() => !document.querySelector('.compose li[data-status="copied"]'));
@@ -366,7 +372,7 @@ test('the tower started anew locks the page: under the way to a new link stands 
   const directive = page.locator('.locked .unsent-one', { hasText: '지시 · typed' });
   await directive.getByRole('button', { name: '복사 지시 · typed' }).click();
   await directive.locator('[role="status"]').waitFor();
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '보내지 않은 지시\n둘째 줄');
+  assert.equal(await copied(page), '보내지 않은 지시\n둘째 줄');
   // Nothing else of the board: no other session's name, not the memo that was saved, no strip.
   const all = await page.locator('body').evaluate((el) => el.innerText + [...el.querySelectorAll('textarea')].map((f) => f.value).join('\n'));
   for (const other of ['quiet', 'kept', '이미 저장된 메모', '결제 모듈']) assert.ok(!all.includes(other), `${other} on the locked page: ${all}`);
@@ -1316,9 +1322,7 @@ test('a pool draft deleted elsewhere while it is edited: the words stay on the p
   assert.equal(await page.locator(`.pool-board li[data-pool="${q.id}"] .pool-edit`).count(), 0, 'the other draft is not being edited');
   await page.click('.pool-board .pool-gone button[data-act="copy"]');
   await page.waitForFunction(() => /복사했습니다/.test(document.querySelector('.pool-board .pool-gone')?.innerText ?? ''));
-  // The page writes the words with \n. On Windows the clipboard gives them back with \r\n (the windows-latest runner
-  // did): the same words, in that system's line ends.
-  assert.equal((await page.evaluate(() => navigator.clipboard.readText())).replaceAll('\r\n', '\n'), words);
+  assert.equal(await copied(page), words);
   await page.click('.pool-board .pool-gone button[data-act="readd"]');
   await page.waitForFunction(() => !document.querySelector('.pool-board .pool-gone'));
   const back = app.desk.pool().find((x) => x.text === words);
