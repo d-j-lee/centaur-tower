@@ -1028,11 +1028,12 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
     run(() => api.poolAssign(p.id, sid, when[p.id] ?? 'now', p.rev), naming('nt.pool.sent', sessionName(s)));
   };
   // A change is saved at the revision the human started from: one made elsewhere meanwhile refuses it (`stale`), the
-  // words stay in the field, and the changed draft is shown beside them — keep mine (at its revision) or take it.
+  // words stay in the field, and the changed draft is shown beside them — keep mine (at its revision) or take it. The
+  // answer closes the edit it was sent from, not one opened or typed on since.
   const saveEdit = async (rev) => {
     const e = editing;
     setBusy(true); setError(''); setNote('');
-    try { await api.poolEdit(e.id, { text: e.text, rev }); setEditing(null); } catch (err) {
+    try { await api.poolEdit(e.id, { text: e.text, rev }); setEditing((x) => (x === e ? null : x)); } catch (err) {
       setError(explain(err));
       if (err.code === 'stale') setEditing((x) => (x && x.id === e.id ? { ...x, stale: true } : x));
     } finally { setBusy(false); load(); }

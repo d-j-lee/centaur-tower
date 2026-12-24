@@ -516,6 +516,40 @@ test('what is typed on the pool\'s board — a new draft with its snippet box, a
   assert.deepEqual(seen.problems, []);
 });
 
+test('a pool draft\'s save that comes back late closes that edit alone: the words of another draft opened meanwhile, or typed on in the same one, stay in their field', async (t) => {
+  const s = working(8, '/work/pool-late');
+  const { app } = await tower(t, [s]);
+  const [first, second] = ['첫째 초안', '둘째 초안'].map((text) => app.desk.poolAdd(text, { origin: 'typed', snippet: false, by: 'test' }));
+  const { page, seen } = await open(t, app);
+  const row = (p) => `.pool-board li[data-pool="${p.id}"]`;
+  let release;
+  let out;
+  const hold = () => { out = new Promise((resolve) => { release = resolve; }); };
+  await page.route('**/api/pool/*', async (route) => { if (route.request().method() !== 'PATCH') return route.fallback(); const r = await route.fetch(); await out; return route.fulfill({ response: r }); });
+  /** Lets the answer go and waits until the board has read the pool after it. */
+  const answered = async () => { const read = page.waitForResponse((r) => r.url().endsWith('/api/pool') && r.request().method() === 'GET'); release(); await read; await page.waitForTimeout(100); };
+  hold();
+  await page.click(`${row(first)} button[data-act="edit"]`);
+  await page.fill('.pool-edit', '첫째를 고친 글');
+  await page.click(`${row(first)} button[data-act="save"]`);
+  // While it is out the human looks at a session, comes back, and goes on to the other draft.
+  await page.evaluate((h) => { location.hash = h; }, `#/s/${s.id}`);
+  await page.waitForSelector('.deck h1');
+  await page.evaluate(() => { location.hash = '#/'; });
+  await page.click(`${row(first)} button[data-act="stop"]`);
+  await page.click(`${row(second)} button[data-act="edit"]`);
+  await page.fill('.pool-edit', '둘째를 고치던 글');
+  await answered();
+  assert.deepEqual(await page.locator('.pool-edit').evaluateAll((els) => els.map((el) => el.value)), ['둘째를 고치던 글']);
+  hold();
+  await page.click(`${row(second)} button[data-act="save"]`);
+  await page.fill('.pool-edit', '둘째를 고치던 글에 이어 쓴 글');
+  await answered();
+  assert.deepEqual(await page.locator('.pool-edit').evaluateAll((els) => els.map((el) => el.value)), ['둘째를 고치던 글에 이어 쓴 글']);
+  assert.deepEqual(app.desk.pool().map((x) => x.text).sort(), ['둘째를 고치던 글', '첫째를 고친 글']);
+  assert.deepEqual(seen.problems, []);
+});
+
 test('words that may reorder on screen are drawn with their marks in the pool, the queue and the memos; a field seeded with them says so', async (t) => {
   const s = working(9, '/work/marks');
   const { app } = await tower(t, [s]);
