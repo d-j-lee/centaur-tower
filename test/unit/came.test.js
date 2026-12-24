@@ -332,6 +332,25 @@ test('no word of the ledger, the watch, the Commands tab or the briefing says a 
   assert.equal(t('flow.sent.tip'), '이 명령이 든 호출이 오류 기록 없이 끝났습니다. 원격이 받았는지는 말하지 않습니다.');
 });
 
+test('a call that only launched its work has a tip of its own, which names the tab that says how the work went; no other end has it', () => {
+  const SAYS = {
+    ko: '띄웠다는 것까지만 말합니다. 띄운 일이 어떻게 됐는지는 에이전트·작업 탭에 있습니다.',
+    en: 'This says only that it was started. How it went is in the Agents & jobs tab.',
+  };
+  try {
+    for (const [lang, says] of Object.entries(SAYS)) {
+      setLang(lang);
+      const tip = (what, o = {}) => ledgerTip({ kind: 'approval', outcome: 'allow', came: { what, basis: 'observed', ...o } });
+      assert.equal(tip('launched'), says, lang);
+      assert.equal(tip('launched', { basis: 'inferred' }), says, lang);
+      assert.ok(says.includes(t('pg.tab.jobs')), `${lang}: the tab by its own name`);
+      for (const [what, o] of [['ended'], ['failed', { exit: 1 }], ['cut'], ['notRun'], ['open'], ['unseen', { why: 'no_end' }]]) assert.equal(tip(what, o), t('flow.came.tip'), `${lang} ${what}`);
+      // A call its person denied says only that it ran: one that launched its work has no words there, and no tip.
+      assert.equal(ledgerTip({ kind: 'approval', outcome: 'deny', came: { what: 'launched', basis: 'observed' } }), null, lang);
+    }
+  } finally { setLang('ko'); }
+});
+
 test('a push or a pull request whose call was cut off says so in the ledger and has no tip that its call ended; it is never one with those that were not cut, a subagent\'s neither', async () => {
   const cut = { text: 'Enumerating objects', interrupted: true };
   const f = fake().prompt('올려줘')

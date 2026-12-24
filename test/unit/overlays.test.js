@@ -710,6 +710,53 @@ test('flow: d says at the foot what may not show, in the page\'s words, while a 
   setLang('ko');
 });
 
+test('flow: d says at the foot of a call that only launched its work that no more is said, and names the cockpit\'s own window that says the rest; how a call ended only where a row says one did', async () => {
+  const story = { turns: [{ n: 1, line: 0, start: T0, human: true, prompt: 'x', phases: [{ src: 'directive', directives: ['d1'], start: T0 + 1000, line: 3, text: '테스트부터 고쳐줘' }] }] };
+  const directed = (after) => ({ story, directives: [{ id: 'd1', when: 'now', status: 'delivered', via: 'PreToolUse', text: '테스트부터 고쳐줘', deliveredAt: T0 + 1000 }], directivesAfter: [{ id: 'd1', after }] });
+  const call = (id, what) => ({ id, head: id, decision: 'allow', requestedAt: T0 + 5000, decidedAt: T0 + 6000, came: { what, basis: 'observed', line: 9 } });
+  const LAUNCHED = {
+    ko: '띄웠다는 것까지만 말합니다. 띄운 일이 어떻게 됐는지는 작업 · 에이전트 창(g)에 있습니다.',
+    en: 'This says only that it was started. How it went is in the Jobs and agents window (g).',
+  };
+  const SAID = [
+    // the calls on the list · what followed the directive · the foot's note · the rows under it, in order
+    [['launched'], null, null, ['launched']],
+    [['launched', 'launched'], null, null, ['launched']],
+    [['ended'], null, 'ov.fl.came', []],
+    [['launched', 'ended'], null, 'ov.fl.came', ['launched']],
+    [['launched'], { files: 1 }, 'ov.fl.after', ['launched']],
+    [['launched', 'ended'], { files: 1 }, 'ov.fl.both', ['launched']],
+    [['launched'], { none: true }, 'ov.fl.after', ['launched', 'unseen']],
+  ];
+  const NOTES = ['ov.fl.came', 'ov.fl.after', 'ov.fl.both'];
+  try {
+    for (const [lang, launched] of Object.entries(LAUNCHED)) {
+      setLang(lang);
+      assert.ok(launched.includes(t('key.overlay.jobs')) && !launched.includes(t('pg.tab.jobs')), `${lang}: the window by its own name, and no tab this terminal does not have`);
+      const tips = { launched, unseen: t('flow.after.unseen.tip') };
+      for (const [calls, after, note, under] of SAID) {
+        const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), { approvalsDecided: calls.map((what, i) => call(`call${i}`, what)), ...(after ? directed(after) : {}) }) }));
+        w.win.key(key('d'));
+        for (const cols of [120, 80, 60, 40]) {
+          const at = `${lang} ${JSON.stringify([calls, after])} ${cols}`;
+          const rows = plain(w.rows({ cols, rows: 24 })).map((r) => r.trimEnd());
+          const foot = rows.slice(rows.findLastIndex((r) => r === '') + 1, -1);
+          assert.ok(foot.length, `${at}: ${rows.join('\n')}`);
+          if (note) assert.ok(t(note).startsWith(foot.shift().replace(/…$/, '')), `${at}: ${rows.join('\n')}`);
+          assert.equal(foot.join(' '), under.map((k) => tips[k]).join(' '), `${at}: ${rows.join('\n')}`);
+          // The notes that speak of an end stand nowhere else.
+          for (const k of NOTES.filter((x) => x !== note)) assert.ok(!rows.some((r) => r.length > 12 && t(k).startsWith(r.replace(/…$/, ''))), `${at}, ${k}: ${rows.join('\n')}`);
+          fits(w.rows({ cols, rows: 24 }), cols, at);
+        }
+        // Too low for a sentence beside a row of the list: the list, the note and the keys keep their rows.
+        const low = plain(w.rows({ cols: 80, rows: 6 })).map((r) => r.trimEnd());
+        assert.equal(low.length, 6);
+        assert.ok(!low.some((r) => launched.startsWith(r) && r), `${lang}: ${low.join('\n')}`);
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
 test('flow: d lists what left the machine — the pushes and the pull requests — from the detail\'s commands and links, as the page\'s ledger does (C2, D46)', async () => {
   const f = fake({ start: T0, cwd: '/work/shop' }).prompt('환불 고쳐서 올려')
     .tool('Bash', { command: 'git push origin fix/refund' }, { text: '' })

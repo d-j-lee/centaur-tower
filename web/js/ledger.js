@@ -176,6 +176,11 @@ export function followedWords(x) {
  * is said beside them (flow.after.unseen.tip): in the page's tip and at the foot of the cockpit's decisions window.
  */
 export const restsOnUnseen = (x) => followedWords(x) !== '' && !!(x.after?.none || x.after?.scratchOnly || x.after?.end === 'cut');
+/**
+ * Do the words of an approval request say only that its call started work in the background? They say nothing of an end:
+ * the page's tip and the foot of the cockpit's decisions window say that, and where how the work went stands.
+ */
+export const onlyLaunched = (x) => x?.kind === 'approval' && x.came?.what === 'launched' && followedWords(x) !== '';
 /** The words said of an entry, and after them what followed it. */
 const followedBy = (said, followed) => (followed ? t('flow.came', { said, came: followed }) : said);
 

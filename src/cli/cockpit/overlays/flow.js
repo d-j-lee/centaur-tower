@@ -6,7 +6,7 @@
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { hhmm, outboundWords, wakeGlyph, wakeLabel, STATE_STYLE, STATE_GLYPH } from '../../../../web/js/words.js';
 import { stopWords } from '../../../../web/js/delivery.js';
-import { kindWord, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, ranAnyway, restsOnUnseen } from '../../../../web/js/ledger.js';
+import { kindWord, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, onlyLaunched, ranAnyway, restsOnUnseen } from '../../../../web/js/ledger.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
 import { wrap } from '../../brief.js';
 import { aside } from '../../term.js';
@@ -20,8 +20,9 @@ const RAW_CHARS = 4000;
 const INTENTS = 3;
 /**
  * The note under the decisions, by the words on the screen that need one: how a call ended (`came`), what followed a
- * directive (`after`). Under it, where such words rest on what was not seen (web/js/ledger.js restsOnUnseen), what may
- * not show: the page's words, on as many rows as they need.
+ * directive (`after`). Under it, on as many rows as each needs: where a call only started work in the background
+ * (web/js/ledger.js onlyLaunched), that its row says no more, and this terminal's window that says how the work went; and
+ * where words rest on what was not seen (restsOnUnseen), what may not show, in the page's words.
  */
 const FOOT = { came: 'ov.fl.came', after: 'ov.fl.after', both: 'ov.fl.both' };
 const HUMAN = new Set(['steer', 'directive', 'compact']);
@@ -136,8 +137,8 @@ export function createFlow(ctx) {
 
   /**
    * What was decided, a row each; and, where a row says how its call ended or what followed a directive, the note at the
-   * foot of the window (FOOT) and the rows under it (`hidden`): what those words leave out, which the page says in their
-   * title (web/js/flow.js ledgerTip).
+   * foot of the window (FOOT) and the sentences under it (`under`, each its rows): what those words leave out, which the
+   * page says in their title (web/js/flow.js ledgerTip).
    * What such a row came to, with its reason and what followed, stands under it, on lines of its own: after a long
    * command it would be the first to be cut.
    */
@@ -149,6 +150,7 @@ export function createFlow(ctx) {
       commands: v.commands ?? [], prs: v.prs ?? [], sentByAgents: v.sentByAgents ?? [], stop: v.stop ?? null });
     const body = [{ pieces: [['bold', t('ov.fl.decisions', { n: all.length })]] }];
     let came = false;                                  // whether some row says how its call ended,
+    let launched = false;                              // …some row only that its call started work in the background,
     let after = false;                                 // …some row what followed a directive,
     let unseen = false;                                // …and some such row in words that rest on what was not seen
     for (const x of all) {
@@ -159,14 +161,16 @@ export function createFlow(ctx) {
       const beside = followed || !said ? '' : said.startsWith(' ') ? said : ` · ${said}`;
       body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''], ['dim', beside], ['dim', Number.isFinite(x.ref) ? ` · T${x.ref}${x.refBy ? ` ${t('wd.inferred')}` : ''}` : '']] });
       if (!followed) continue;
-      if (x.kind === 'approval') came = true;
+      if (onlyLaunched(x)) launched = true;
+      else if (x.kind === 'approval') came = true;
       else after = true;
       if (restsOnUnseen(x)) unseen = true;
       const style = ranAnyway(x) ? 'red' : 'dim';
       for (const line of wrap(said, Math.max(8, cols - 7), { even: true })) body.push({ pieces: [['', '      '], [style, line]] });
     }
     const foot = came && after ? FOOT.both : came ? FOOT.came : after ? FOOT.after : null;
-    return { body, note: foot ? [['dim', t(foot)]] : null, hidden: unseen ? wrap(t('flow.after.unseen.tip'), Math.max(8, cols - 1), { even: true }) : [] };
+    const under = [launched ? t('ov.fl.launched') : '', unseen ? t('flow.after.unseen.tip') : ''].filter(Boolean).map((said) => wrap(said, Math.max(8, cols - 1), { even: true }));
+    return { body, note: foot ? [['dim', t(foot)]] : null, under };
   }
 
   function openRaw() {
@@ -199,11 +203,12 @@ export function createFlow(ctx) {
       let out;
       if (mode === 'raw') out = scroll.layout({ cols, rows: room, head: [['bold', t('raw.h')], ['dim', ` · ${t('raw.line', { n: `${raw.from}–${raw.to}` })}`]], body: rawBody(cols), keys: t('ov.fl.keys.raw') });
       else if (mode === 'decisions') {
-        const { body, note, hidden } = decisionsBody(cols);
-        // Whole or not at all: a window too low for them beside its title, a row of the list, the note and the keys keeps those.
-        const under = hidden.length <= room - 4 ? hidden : [];
-        out = scroll.layout({ cols, rows: room - under.length, head, body, note, keys: t('ov.fl.keys.decisions') });
-        out.splice(-1, 0, ...under.map((line) => [['dim', line]]));
+        const { body, note, under } = decisionsBody(cols);
+        // Each whole or not at all: a window too low for it beside its title, a row of the list, the note and the keys keeps those.
+        const foot = [];
+        for (const said of under) if (foot.length + said.length <= room - (note ? 4 : 3)) foot.push(...said);
+        out = scroll.layout({ cols, rows: room - foot.length, head, body, note, keys: t('ov.fl.keys.decisions') });
+        out.splice(-1, 0, ...foot.map((line) => [['dim', line]]));
       }
       else out = view.layout({ cols, rows: room, head, body: turnsBody(flat, folded), keys: t('ov.fl.keys') });
       return [out[0], ...lead, ...out.slice(1)].slice(0, Math.max(1, rows));

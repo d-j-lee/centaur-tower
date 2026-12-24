@@ -9,7 +9,7 @@ import { clock, compact, dur, explain, legible, marked } from './format.js';
 import { api } from './api.js';
 import { Turn } from './story.js';
 import { Markdown } from './markdown.js';
-import { kindWord as ledgerKind, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, ranAnyway, restsOnUnseen } from './ledger.js';
+import { kindWord as ledgerKind, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, onlyLaunched, ranAnyway, restsOnUnseen } from './ledger.js';
 import { outboundWords, turnStateKey, wakeGlyph, wakeLabel } from './words.js';
 import { stopWords } from './delivery.js';
 
@@ -199,16 +199,17 @@ export function inTurnDecisions(decisions, headless = false) {
   }).join(' · ');
 }
 /**
- * What an entry's words leave out, as its title: that an approval's say how the whole call ended; that what followed a
- * directive is the order in the record, not what the directive caused, and, where its words rest on what was not seen
- * (restsOnUnseen), what may not show — each only where the row says such words (followedWords); and that a push or a pull
- * request read from a command or a tool call says nothing of the remote. Null for any other, and for a push or a pull
- * request whose call was cut off (`cut`): the title says its call ended.
+ * What an entry's words leave out, as its title: that an approval's say how the whole call ended, or, of a call that only
+ * started work in the background (onlyLaunched), that they say no more, and the tab that says how the work went; that what
+ * followed a directive is the order in the record, not what the directive caused, and, where its words rest on what was
+ * not seen (restsOnUnseen), what may not show — each only where the row says such words (followedWords); and that a push or
+ * a pull request read from a command or a tool call says nothing of the remote. Null for any other, and for a push or a
+ * pull request whose call was cut off (`cut`): the title says its call ended.
  * @param {object} x the entry @returns {string|null}
  */
 export function ledgerTip(x) {
   const followed = followedWords(x) !== '';
-  if (x.kind === 'approval') return followed ? t('flow.came.tip') : null;
+  if (x.kind === 'approval') return followed ? t(onlyLaunched(x) ? 'flow.came.launched.tip' : 'flow.came.tip') : null;
   if (followed) {
     const order = t('flow.after.tip');
     return restsOnUnseen(x) ? `${order}\n${x.after.none ? `${t('flow.after.none.tip')} ` : ''}${t('flow.after.unseen.tip')}` : order;
