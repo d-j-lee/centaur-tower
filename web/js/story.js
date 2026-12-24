@@ -3,7 +3,7 @@ import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
 import { clock, compact, dur, legible, marked } from './format.js';
 import { Icon } from './icons.js';
-import { wakeLabel, isWakePrompt, turnStateKey } from './words.js';
+import { wakeLabel, wordlessLabel, isWakePrompt, turnStateKey } from './words.js';
 
 const FOLD_OVER = 8;
 const KEEP_HEAD = 3;
@@ -95,7 +95,7 @@ export function Turn({ turn, d = null, defaultOpen, onRaw, report, unfolded = fa
     <button class="turn-head" onClick=${() => setOpen(!open)} aria-expanded=${open}>
       <span class="turn-n">${turn.n || '·'}</span>
       <span>
-        <span class=${cx('turn-prompt', !prompt && 'is-none')}>${wake && html`<span class="turn-wake">${wake}</span>`}${prompt ? html`<span translate=${false}>${marked(prompt)}</span>` : !wake && t('turn.continued')}</span>
+        <span class=${cx('turn-prompt', !prompt && 'is-none')}>${wake && html`<span class="turn-wake">${wake}</span>`}${prompt ? html`<span translate=${false}>${marked(prompt)}</span>` : !wake && wordlessLabel(turn)}</span>
         <span class="turn-stats">
           <span>${clock(turn.start, true)}</span><span>${dur(turn.ms)}</span>
           ${st.tools > 0 && html`<span>${t('turn.tools', { n: st.tools })}</span>`}

@@ -731,6 +731,13 @@ export function wakeLabel(turn) {
 }
 
 /**
+ * What stands for the words of a turn that has none to show and does not say what woke it: the human's own prompt held no
+ * text (an image alone); with no prompt of theirs, the work goes on from an earlier conversation.
+ * @param {{human?:boolean}} turn
+ */
+export const wordlessLabel = (turn) => t(turn?.human === true ? 'turn.noText' : 'turn.continued');
+
+/**
  * What happened since the human last looked (src/core/flow.js sinceOf, one row's; or fleetSince, the fleet's, which says in
  * how many sessions first), in counts and in this order: the checks as they stood and stand when the two differ (the state
  * now in the evidence's colour), a stop by a usage limit, the workflow runs that ended (the failed, the lost and the

@@ -75,6 +75,18 @@ test('flow: the last turn of a session interrupted before its report is said to 
   assert.deepEqual(problems, []);
 });
 
+test('flow: a turn whose prompt was only an image is called a prompt without text, in its row and in its head, and not work continued from an earlier conversation', async (t) => {
+  const s = new FakeSession({ id: EXTRA(92), cwd: '/work/zz-image', start: 0, branch: 'image' }).prompt('화면을 봐줘').end('어느 화면인가요.')
+    .tick(MIN).prompt([{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }]).end('단추가 겹칩니다.').endAt(Date.now() - 2 * MIN);
+  const app = await start(t, [s]);
+  const { page, problems } = await open(t, app.url);
+  await deck(page, s.id);
+  await page.waitForSelector('.flow-panel .turn[data-turn="2"]:not(.is-loading)');
+  assert.equal(await page.locator('.trow[data-turn="2"] .trow-label').innerText(), '(글 없는 프롬프트)');
+  assert.equal(await page.locator('.flow-panel .turn[data-turn="2"] .turn-prompt').innerText(), '(글 없는 프롬프트)');
+  assert.deepEqual(problems, []);
+});
+
 /**
  * Five turns: a human turn of ten phases, two automatic turns (folded together), and two more human turns; the last
  * report has two sections.

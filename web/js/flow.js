@@ -10,7 +10,7 @@ import { api } from './api.js';
 import { Turn } from './story.js';
 import { Markdown } from './markdown.js';
 import { kindWord as ledgerKind, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, onlyLaunched, ranAnyway, restsOnUnseen } from './ledger.js';
-import { outboundWords, turnStateKey, wakeGlyph, wakeLabel } from './words.js';
+import { outboundWords, turnStateKey, wakeGlyph, wakeLabel, wordlessLabel } from './words.js';
 import { stopWords } from './delivery.js';
 
 const sig = (row) => JSON.stringify(row ?? null);
@@ -20,8 +20,7 @@ const CHECK_WORDS = new Set(['pass', 'fail', 'masked']);
 
 /** A row's words: the human's prompt, or what started a turn nobody typed. */
 export function rowLabel(row) {
-  if (row.human) return row.prompt || t('turn.continued');
-  return wakeLabel(row) || row.prompt || t('turn.continued');
+  return (!row.human && wakeLabel(row)) || row.prompt || wordlessLabel(row);
 }
 
 /**

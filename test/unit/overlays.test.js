@@ -608,6 +608,13 @@ test('flow: d words an answer request as the page\'s ledger does — a permissio
   setLang('ko');
 });
 
+test('flow: a turn whose prompt was only an image says so instead of nothing', async () => {
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt([{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }]).end('단추가 겹칩니다.');
+  const w = await open('overlay.flow', rig({ detail: detailOf(f, { story: buildStory(load(f)) }) }));
+  const rows = w.draw();
+  assert.ok(rows.some((x) => x.includes('T1') && x.includes('(글 없는 프롬프트)')), rows.join('\n'));
+});
+
 test('flow: d says a question that failed by itself failed, and one the human refused was refused', async () => {
   const f = fake({ start: T0, cwd: '/work/shop' }).prompt('색을 골라줘')
     .tool('AskUserQuestion', { questions: [] }, { error: '<tool_use_error>InputValidationError: AskUserQuestion failed: questions must contain at least 1 element(s)</tool_use_error>' })

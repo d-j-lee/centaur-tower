@@ -3,7 +3,7 @@
 // a time or a person's text is said comes from web/js/words.js, which every surface shares (D46). Every text from a
 // transcript is drawn by paint(), which marks its control characters; a person's text is one line (words.oneLine).
 import { t, tOr } from '../../web/js/i18n.js';
-import { STATE_STYLE, STATE_GLYPH, EVIDENCE_STYLE, clockAt, dur, hhmm, oneLine, signalLabel, signalWords, metaWords, stateWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
+import { STATE_STYLE, STATE_GLYPH, EVIDENCE_STYLE, clockAt, dur, hhmm, oneLine, signalLabel, signalWords, metaWords, stateWords, wakeGlyph, wakeLabel, wordlessLabel } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
 import { aside, cells, fit, safe, whole } from './term.js';
 
@@ -356,7 +356,7 @@ function beatLines(beat, width = Infinity) {
       // A turn nobody typed leads with the glyph of what woke it (WAKE_GLYPH) and says it in the words of every surface
       // (wakeLabel: a background task's by how it ended), as the flow window and the page do.
       if (!beat.human) return [[time, ['dim', ` ▍${wakeGlyph(beat.wake)} ${wakeLabel(beat) ?? beat.prompt ?? ''}`]]];
-      return [[time, ' ', ['bold', `▍${t('w.you')}`], '  ', ...oneLine(beat.prompt, { style: 'bold' })]];
+      return [[time, ' ', ['bold', `▍${t('w.you')}`], '  ', ...(beat.prompt ? oneLine(beat.prompt, { style: 'bold' }) : [['dim', wordlessLabel(beat)]])]];
     case 'phase':
       if (beat.src === 'steer' || beat.src === 'directive') {
         const who = beat.src === 'steer' ? t('w.steer') : t('f.directive');

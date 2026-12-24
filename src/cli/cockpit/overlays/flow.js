@@ -4,7 +4,7 @@
 // cockpit runs (ctx.kept). `r` reads the selected turn's raw records through the port, `d` lists what was decided
 // (decisionsOf). A record is drawn in the steady alphabet: what a transcript holds never reaches the terminal as a control.
 import { t, tOr } from '../../../../web/js/i18n.js';
-import { hhmm, outboundWords, wakeGlyph, wakeLabel, STATE_STYLE, STATE_GLYPH } from '../../../../web/js/words.js';
+import { hhmm, outboundWords, wakeGlyph, wakeLabel, wordlessLabel, STATE_STYLE, STATE_GLYPH } from '../../../../web/js/words.js';
 import { stopWords } from '../../../../web/js/delivery.js';
 import { kindWord, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, onlyLaunched, ranAnyway, restsOnUnseen } from '../../../../web/js/ledger.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
@@ -80,7 +80,7 @@ function outcomeWords(x, headless = false) {
 const unread = (r) => (r.unread ? [[STATE_STYLE.your_turn, ` ${STATE_GLYPH.your_turn} ${t('ov.fl.unread')}`]] : []);
 
 function turnPieces(r) {
-  const what = r.human ? [['', firstLine(r.prompt)]] : [['dim', wakeWord(r)]];
+  const what = r.human ? [r.prompt ? ['', firstLine(r.prompt)] : ['dim', wordlessLabel(r)]] : [['dim', wakeWord(r)]];
   return [['bold', `T${r.n} `], ['dim', `${hhmm(r.start)} `], ...what, aside('dim', ` · ${statsOf(r.stats)}`), ...checksOf(r.checks), ...unread(r)];
 }
 
