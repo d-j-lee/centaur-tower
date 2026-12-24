@@ -801,6 +801,60 @@ test('how a decided call ended, at every width: a guess is never read without it
   } finally { setLang('ko'); }
 });
 
+test('a start, a quiet, a wake and a wait the feed infers, at every width: the line never says it without its grade', () => {
+  const agents = (step, background) => ({ kind: 'agent', sid: 'x', step, basis: 'inferred', ts: null, at: 1, agents: [{ id: 'a1', name: '대비 측정', type: 'general-purpose', background, status: 'running' }] });
+  const run = (basis) => ({ kind: 'run', sid: 'x', step: 'start', status: 'running', basis, label: 'ci-failure-triage', ts: null, at: 1, phases: [{ name: 'a', done: 0, total: 1 }, { name: 'b', done: 0, total: 1 }] });
+  const woken = { kind: 'directive', sid: 'x', step: 'woken', via: 'Wake', when: 'now', text: '세금은 따로 계산해', ts: null, at: 1 };
+  const waits = { kind: 'signal', sid: 'x', code: 'maybe_blocked', level: 3, needsYou: true, text: 'Bash: npm test', ts: null, at: 1 };
+  const until = new Date(2026, 6, 24, 14, 20).getTime();
+  const limited = { kind: 'end', sid: 'x', state: 'done', report: '여기까지 했습니다.', stats: {}, until, auto: true, ts: until - 3_600_000, at: 1 };
+  // Each beat: what its line says after the time, and the words that may stand without the grade (what is not a guess).
+  const TOLD = {
+    ko: [
+      [run('inferred'), '⧉ 워크플로 시작 (추정) · ci-failure-triage  단계 2 · 에이전트 2', '⧉ 워크플로'],
+      [agents('start', true), '◇ 백그라운드 에이전트 1 시작 (추정)  general-purpose "대비 측정"', '◇ 백그라운드 에이전트 1'],
+      [agents('start', false), '◇ 서브에이전트 1 시작 (추정)  general-purpose "대비 측정"', '◇ 서브에이전트 1'],
+      [agents('quiet', false), '◇ 서브에이전트 1 조용함 (추정)  general-purpose "대비 측정"', '◇ 서브에이전트 1'],
+      [woken, '⇢ (추정) 깨움 · 새 턴이 열림 — 세금은 따로 계산해', '⇢'],
+      [waits, '⚑ 나를 기다림 · 응답 없음(추정) — Bash: npm test', '⚑'],
+      [limited, '◆ 사용 한도로 멈춤 · 14:20에 스스로 이어 감(추정)  여기까지 했습니다.', '◆ 사용 한도로 멈춤'],
+    ],
+    en: [
+      [run('inferred'), '⧉ Workflow started (inferred) · ci-failure-triage  2 phase(s) · 2 agent(s)', '⧉ Workflow'],
+      [agents('start', true), '◇ 1 background agent(s) started (inferred)  general-purpose "대비 측정"', '◇ 1 background agent(s)'],
+      [agents('start', false), '◇ 1 subagent(s) started (inferred)  general-purpose "대비 측정"', '◇ 1 subagent(s)'],
+      [agents('quiet', false), '◇ 1 subagent(s) quiet (inferred)  general-purpose "대비 측정"', '◇ 1 subagent(s)'],
+      [woken, '⇢ (inferred) Woken · a new turn opened — 세금은 따로 계산해', '⇢'],
+      [waits, '⚑ Needs you · No response (inferred) — Bash: npm test', '⚑'],
+      [limited, '◆ Stopped by a usage limit · continues on its own at 14:20 (estimate)  여기까지 했습니다.', '◆ Stopped by a usage limit'],
+    ],
+  };
+  const GRADE = /\((?:추정|inferred|estimate)\)/;
+  const tag = [['cyan', '5 ci-flake    │ ']];
+  try {
+    for (const [lang, told] of Object.entries(TOLD)) {
+      setLang(lang);
+      for (const [b, whole, unguessed] of told) {
+        assert.ok(paint(linesOf(b)[0]).endsWith(whole), `${lang}: ${paint(linesOf(b)[0])}`);
+        for (const steady of [false, true]) {
+          const drawn = (cols) => paint(linesOf(b)[0], { cols, steady });
+          const plain = paint([unguessed], { steady });
+          for (let cols = 1; cols <= 90; cols += 1) {
+            const line = drawn(cols);
+            // The time's five cells, then what the line says of the beat, without the "…" of a cut.
+            const said = line.replace(/…$/, '').slice(5).trim();
+            assert.ok(GRADE.test(line) || plain.startsWith(said), `${lang} ${cols} cells, steady ${steady}: ${line}`);
+          }
+        }
+      }
+      // With a session's tag, at 80 columns, a run's start says its grade; at 50, a wake does.
+      assert.match(paint(linesOf(run('inferred'), { tag })[0], { cols: 79 }), GRADE, lang);
+      assert.match(paint(linesOf(woken, { tag })[0], { cols: 49 }), GRADE, lang);
+      assert.doesNotMatch(paint(linesOf(run('observed'))[0]), GRADE, `${lang}: a start the record says`);
+    }
+  } finally { setLang('ko'); }
+});
+
 test('an approval the gate stepped aside from (gate.whenUnwatched "pass") is told as not decided at the tower, never as handed to the terminal; ask\'s words stay', () => {
   const f = fake().prompt('배포해').say('배포합니다.');
   const mem = newMemory();

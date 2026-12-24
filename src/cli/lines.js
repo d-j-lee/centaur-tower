@@ -42,6 +42,14 @@ function workOf(steps, after, room) {
 const categoryOf = (c) => tOr(`cat.${c}`, c);
 /** Text the human wrote, quoted on one line. */
 const quoted = (text) => oneLine(text, { max: 200 });
+/**
+ * "⧉ 워크플로 시작 (추정)": words that end in what they infer ("시작", "started"), and their grade directly after them. A row
+ * too narrow for both ends before that last word: no row says it without the grade (term.js aside()).
+ */
+function inferred(style, words) {
+  const grade = t('wd.inferred');
+  return aside(style, `${words} ${grade}`, `${words.slice(words.lastIndexOf(' ') + 1)} ${grade}`);
+}
 const agentName = (a) => [a.type, a.name ? `"${a.name}"` : ''].filter(Boolean).join(' ');
 
 function agentLines(beat, time) {
@@ -50,11 +58,11 @@ function agentLines(beat, time) {
   if (beat.step === 'start') {
     const bg = list.every((a) => a.background);
     // A start is read from the transcript moving, not from a record that says so: it says it is inferred.
-    const basis = beat.basis === 'inferred' ? ['dim', ` ${t('wd.inferred')}`] : '';
-    return [[time, '   ', ['magenta', '◇'], ' ', ['magenta', t(bg ? 'f.agent.start.bg' : 'f.agent.start', { n: list.length })], basis, '  ', names(list)]];
+    const words = `◇ ${t(bg ? 'f.agent.start.bg' : 'f.agent.start', { n: list.length })}`;
+    return [[time, '   ', beat.basis === 'inferred' ? inferred('magenta', words) : ['magenta', words], '  ', names(list)]];
   }
   if (beat.step === 'quiet') {
-    return [[time, '   ', ['dim', `◇ ${t('f.agent.quiet', { n: list.length })} ${t('wd.inferred')}`], '  ', ['dim', names(list)]]];
+    return [[time, '   ', inferred('dim', `◇ ${t('f.agent.quiet', { n: list.length })}`), '  ', ['dim', names(list)]]];
   }
   // Nobody can say it runs: never "started" or "running", as a run nobody vouches for is not (runLines).
   if (beat.step === 'unknown') {
@@ -71,7 +79,7 @@ function agentLines(beat, time) {
   return lines;
 }
 
-/** "⧉ 워크플로 시작 · 리뷰  단계 2 · 에이전트 6", "⧉ 리뷰 · Explore 단계 끝  Explore 3/3 · Design 0/3", "⧉ 워크플로 상태 모름 · 야간 — …", "⧉ 워크플로 잃음 · 야간 — …". */
+/** "⧉ 워크플로 시작 (추정) · 리뷰  단계 2 · 에이전트 6", "⧉ 리뷰 · Explore 단계 끝  Explore 3/3 · Design 0/3", "⧉ 워크플로 상태 모름 · 야간 — …", "⧉ 워크플로 잃음 · 야간 — …". */
 function runLines(beat, time) {
   const label = beat.label ? ` · ${beat.label}` : '';
   const progress = (beat.phases ?? []).map((p) => `${p.name ?? '?'} ${p.done}/${p.total}`).join(' · ');
@@ -80,7 +88,8 @@ function runLines(beat, time) {
     if (beat.status === 'unknown') return unknown();
     const agents = (beat.phases ?? []).reduce((n, p) => n + p.total, 0);
     const facts = [beat.phases?.length ? t('f.run.phases', { n: beat.phases.length }) : '', agents ? t('f.run.agents', { n: agents }) : ''].filter(Boolean).join(' · ');
-    return [[time, '   ', ['magenta', `⧉ ${t('f.run.start')}`], label, ['dim', facts ? `  ${facts}` : ''], ['dim', beat.basis === 'inferred' ? ` ${t('wd.inferred')}` : '']]];
+    const words = `⧉ ${t('f.run.start')}`;
+    return [[time, '   ', beat.basis === 'inferred' ? inferred('magenta', words) : ['magenta', words], label, ['dim', facts ? `  ${facts}` : '']]];
   }
   if (beat.step === 'phase') return [[time, '   ', ['magenta', '⧉'], ` ${beat.label ?? ''} · ${(beat.finished ?? []).join(', ')} ${t('f.run.phase')}`, ['dim', progress ? `  ${progress}` : '']]];
   if (beat.status === 'unknown') return unknown();
@@ -100,10 +109,10 @@ function directiveLines(beat, time) {
       if (beat.via === 'Stop') return [[time, '   ', ['cyan', `⏎ ${t('f.dir.turnEnd')}`], ...text]];
       return [[time, '   ', ['cyan', `→ ${t('f.dir.delivered')}`], ['dim', beat.via ? ` (${tOr(`f.via.${beat.via}`, beat.via)})` : ''], ...text]];
     // A wake (D93): handed to the session's waiter; a turn opened with its marker not yet seen in the record — inferred,
-    // never delivered (C25, CHARTER P4) —; or neither seen, and not sent again by itself. Led by the glyph of a turn the
-    // tower woke (words.js wakeGlyph).
+    // never delivered (C25, CHARTER P4), and said so before the words, where no row cuts it off —; or neither seen, and not
+    // sent again by itself. Led by the glyph of a turn the tower woke (words.js wakeGlyph).
     case 'waking': return [[time, '   ', ['cyan', `${wakeGlyph('tower')} ${t('f.dir.waking')}`], ...text]];
-    case 'woken': return [[time, '   ', ['cyan', `${wakeGlyph('tower')} ${t('f.dir.woken')}`], ['dim', ` ${t('wd.inferred')}`], ...text]];
+    case 'woken': return [[time, '   ', ['cyan', `${wakeGlyph('tower')} `], aside('dim', `${t('wd.inferred')} `), ['cyan', t('f.dir.woken')], ...text]];
     case 'unconfirmed': return [[time, '   ', ['yellow', `⚠ ${t('f.dir.unconfirmed')}`], ...text]];
     case 'held': return [[time, '   ', ['yellow', `⏸ ${t('f.dir.held')}${beat.why ? `: ${tOr(`f.held.${beat.why}`, beat.why)}` : ''}`], ...text]];
     case 'draft': return [[time, '   ', ['dim', `✎ ${t('f.dir.draft')} (${when})`], ['yellow', beat.fromDisk ? ` · ${t('f.dir.fromDisk')}` : ''], ...text]];
@@ -390,7 +399,10 @@ function beatLines(beat, width = Infinity) {
     case 'north': return Object.hasOwn(STAR_WHEN, beat.trigger) ? [[time, '   ', ['dim', t('w.north.sent', { when: t(STAR_WHEN[beat.trigger]) })]]] : [];
     case 'signal': {
       if (beat.needsYou) {
-        return [[time, ' ', [STATE_STYLE.needs_you, `${STATE_GLYPH.needs_you} ${t('state.needs_you')} · ${tOr(`sig.${beat.code}`, beat.code)}`], ['yellow', beat.text ? ` — ${beat.text}` : '']]];
+        const words = `${t('state.needs_you')} · ${tOr(`sig.${beat.code}`, beat.code)}`;
+        const said = `${STATE_GLYPH.needs_you} ${words}`;
+        // A wait inferred from a call that does not end says so at its end ("응답 없음(추정)"): whole, or not there.
+        return [[time, ' ', beat.code === 'maybe_blocked' ? aside(STATE_STYLE.needs_you, said, words) : [STATE_STYLE.needs_you, said], ['yellow', beat.text ? ` — ${beat.text}` : '']]];
       }
       // In its level's colour, as every surface draws a signal (signalLabel): a warning is no state's colour, the alarm red.
       const [[style, label]] = signalLabel(beat.code, beat.n ?? '', beat.level >= 2 ? 2 : 1);
@@ -403,11 +415,13 @@ function beatLines(beat, width = Infinity) {
       // continuing it is the human's to prompt again: said so, at the level a failed turn was told. The ◆ is your
       // turn's, in its colour; how the turn ended keeps the colour of its words beside it.
       const glyph = [STATE_STYLE.your_turn, STATE_GLYPH.your_turn];
-      const limit = beat.auto === true && clockAt(beat.until, beat.ts) ? t('sig.rate_limited.auto', { at: clockAt(beat.until, beat.ts) }) : signalWords({ code: 'rate_limited', until: beat.until }, beat.ts);
+      // That it continues on its own is an estimate, and says so at its end: whole, or not there.
+      const auto = beat.auto === true && clockAt(beat.until, beat.ts) ? ` ${t('sig.rate_limited.auto', { at: clockAt(beat.until, beat.ts) })}` : null;
+      const limit = auto ? aside('red', auto, auto.slice(auto.indexOf(' · ') + 1)) : ['red', ` ${signalWords({ code: 'rate_limited', until: beat.until }, beat.ts)}`];
       const head = beat.state === 'interrupted' ? [glyph, ['yellow', ` ${t('turn.state.interrupted')}`]]
         : beat.failed ? [glyph, ['red', ` ${t('w.failed')}`]]
           : beat.lifted === true ? [glyph, ['red', ` ${signalWords({ code: 'limit_lifted' }, beat.ts)}`]]
-            : beat.until !== undefined ? [glyph, ['red', ` ${limit}`]]
+            : beat.until !== undefined ? [glyph, limit]
               : [[STATE_STYLE.your_turn, `${STATE_GLYPH.your_turn} ${t('w.report')}`]];
       lines.push([time, ' ', ...head, '  ', beat.report ?? ['dim', t('w.noReport')]]);
       const facts = [];
