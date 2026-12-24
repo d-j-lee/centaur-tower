@@ -17,7 +17,7 @@ import { RawDrawer } from './drawer.js';
 import { currentRoute, navigate, onRoute, sessionHash } from './route.js';
 import { keyOf } from './keys.js';
 import { Rail } from './pending.js';
-import { answerPolicyIs, launchIs } from './notes.js';
+import { UnsentTexts, answerPolicyIs, launchIs } from './notes.js';
 import { FleetJobs } from './jobs.js';
 import { ClientsSheet, alarmWords, heardAlarm, alarmsShown } from './clients.js';
 import { useModal } from './modal.js';
@@ -25,7 +25,7 @@ import { freshNeeds, notify, notifyState, presenceOf } from './notify.js';
 import { showFavicon } from './favicon.js';
 import { FACES_KEY, ViewMenu, facesOnFrom, keepSameComputer, sameComputerKept } from './view.js';
 import { systemOf } from './deeplink.js';
-import { CHIP_WORD_PX, DeclareSheet, PilotChip, RestartBanner, inheritOf, journalBanners, journalBreak, offRefusal, refilled } from './pilot.js';
+import { CHIP_WORD_PX, DeclareSheet, PilotChip, RestartBanner, inheritOf, journalBanners, journalBreak, offRefusal, refilled, scopeWords } from './pilot.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const KEPT_DECKS = 8;
@@ -663,7 +663,9 @@ function App() {
     // Also when a board is on screen: its token no longer works (the tower restarted, or the token was rotated), and its
     // controls would do nothing.
     // The tower's own face first where faces are on (D96), at rest: the page says what to do, the face says nothing more.
-    return html`<div class="empty locked" style="margin:12vh auto">${ToolFace && html`<${ToolFace} state="idle" cls="is-locked" />`}<h2>Centaur Tower</h2>${claimNote}${lockedKeys({ restarted: !!overview, claim }).map((k) => html`<p key=${k}>${t(k)}</p>`)}</div>`;
+    // Under it, what the person typed here and did not send, and nothing else of the board: a new link starts the page over.
+    return html`<div class="empty locked" style="margin:12vh auto">${ToolFace && html`<${ToolFace} state="idle" cls="is-locked" />`}<h2>Centaur Tower</h2>${claimNote}${lockedKeys({ restarted: !!overview, claim }).map((k) => html`<p key=${k}>${t(k)}</p>`)}
+      <${UnsentTexts} sessions=${sessions} scopeOf=${(part, scope) => scopeWords(directions, part, scope)} /></div>`;
   }
   if (error && !overview) {
     return html`<div class="empty" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}<p>${t('err.load', { m: explain(error) })}</p></div>`;

@@ -234,6 +234,7 @@ function NorthStar({ d, offline, onChanged, health = null, now = Date.now(), inh
   const [editing, setEditing] = useDraft(`${d.id}/north.open`, false);
   const [full, setFull] = useState(false);
   const [text, setText] = useDraft(`${d.id}/north.text`, '');
+  const [, setFrom] = useDraft(`${d.id}/north.from`, '');   // what the editor opened with: words nobody typed here
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const field = useRef(null);
@@ -250,7 +251,7 @@ function NorthStar({ d, offline, onChanged, health = null, now = Date.now(), inh
   // (A snapshot reads every pin from disk, so there the flag says nothing.)
   const unconfirmed = !isSnapshot && !!pin && pin.source === 'human' && pin.confirmed === false;
   const clipped = !!pin && pin.text.length > NORTH_STAR_MAX;
-  const edit = () => { setText(pin ? pin.text.slice(0, NORTH_STAR_MAX) : ''); setError(''); setEditing(true); };
+  const edit = () => { const was = pin ? pin.text.slice(0, NORTH_STAR_MAX) : ''; setFrom(was); setText(was); setError(''); setEditing(true); };
   const run = async (work) => {
     setBusy(true); setError('');
     try { await work(); onChanged(); return true; } catch (e) { setError(t('north.err', { why: explain(e) })); return false; } finally { setBusy(false); }

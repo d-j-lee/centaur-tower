@@ -7,6 +7,8 @@
 // draft, what the session wrote in its story — are drawn with their marks wherever they show. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
@@ -292,6 +294,84 @@ test('after a restart, what waited comes back as drafts read from disk, and only
   await page.click(`.compose li[data-item="${second.id}"] button[data-act="requeue"]`);
   await page.waitForSelector(`.compose li[data-item="${second.id}"][data-status="pending"]`);
   assert.deepEqual(app.desk.listDirectives(s.id).map((d) => [d.when, d.status]), [['now', 'draft'], ['turnEnd', 'pending']]);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the tower started anew locks the page: under the way to a new link stands what was typed and not sent, each text with its kind and its session\'s name and a button that copies it; nothing else of the board, and nothing stored', { timeout: 60_000 }, async (t) => {
+  const [a, b, c] = [working(1, '/work/typed'), working(2, '/work/kept'), working(3, '/work/quiet')];
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ pilot: { enabled: true } }));
+  const { app, root } = await tower(t, [a, b, c], { home, keep: true });
+  let stopped = false;
+  t.after(() => (stopped ? null : app.stop()));
+  const { page, context, seen } = await open(t, app, { ignore: /ERR_|status of 40[14]/ });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: app.base });
+  const at = (id) => page.evaluate((h) => { location.hash = h; }, `#/s/${id}`);
+  // On the briefing: a direction in its editor and a draft for the pool.
+  await page.click('.ap-dir-line');
+  await page.click('.ap-dir-scope[data-scope="all"] .ap-dir-act');
+  await page.fill('.ap-dir-edit textarea', '이번 주는 결제만.');
+  await page.fill('.pool-board .pool-field', '풀에 넣으려던 글');
+  // On a session: a memo that is saved, so it is the tower's.
+  await at(b.id);
+  await page.waitForSelector('.deck h1');
+  await page.keyboard.press('m');
+  await page.waitForSelector('.card-notes .memo-field');
+  await page.fill('.card-notes .memo-field', '이미 저장된 메모');
+  await page.waitForSelector('.memo-state[data-state="saved"]');
+  // On another: a directive, a north star being written, and, once the tower is gone, a memo that cannot be saved.
+  await composer(page, a.id);
+  await page.fill('.compose textarea', '보내지 않은 지시\n둘째 줄');
+  await page.click('.north .linkish:has-text("고치기")');
+  await page.fill('.north textarea', '쓰던 북극성');
+  if (!await page.locator('.card-notes .memo-field').count()) await page.keyboard.press('m');
+  await page.waitForSelector('.card-notes .memo-field');
+  await app.stop();
+  stopped = true;
+  await page.waitForSelector('.banner.is-offline');
+  assert.match(await page.locator('.banner.is-offline').innerText(), /새 링크가 필요합니다/);
+  await page.fill('.card-notes .memo-field', '저장하지 못한 메모');
+  await page.waitForSelector('.memo-state[data-state="failed"]');
+
+  const again = await runTower({ root: [root], home, port: Number(new URL(app.base).port), quiet: true });
+  t.after(() => again.stop());
+  await page.waitForSelector('.locked', { timeout: 30_000 });
+  const shown = await page.locator('.locked .unsent-one').evaluateAll((els) => els.map((el) => {
+    const f = el.querySelector('textarea');
+    return [el.querySelector('.memo-label').innerText, f.value, f.readOnly, f.getAttribute('aria-label')];
+  }));
+  const want = [['방향 · 전체', '이번 주는 결제만.'], ['프롬프트 풀', '풀에 넣으려던 글'], ['지시 · typed', '보내지 않은 지시\n둘째 줄'], ['북극성 · typed', '쓰던 북극성'], ['메모 · typed', '저장하지 못한 메모']];
+  assert.deepEqual([...shown].sort(), want.map(([label, text]) => [label, text, true, label]).sort());
+  const directive = page.locator('.locked .unsent-one', { hasText: '지시 · typed' });
+  await directive.getByRole('button', { name: '복사 지시 · typed' }).click();
+  await directive.locator('[role="status"]').waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '보내지 않은 지시\n둘째 줄');
+  // Nothing else of the board: no other session's name, not the memo that was saved, no strip.
+  const all = await page.locator('body').evaluate((el) => el.innerText + [...el.querySelectorAll('textarea')].map((f) => f.value).join('\n'));
+  for (const other of ['quiet', 'kept', '이미 저장된 메모', '결제 모듈']) assert.ok(!all.includes(other), `${other} on the locked page: ${all}`);
+  assert.equal(await page.locator('.strip').count(), 0);
+  // Kept in the page's memory alone.
+  const stored = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
+  for (const [, text] of want) assert.ok(!stored.includes(text.split('\n')[0]), stored);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the locked page of a tab that typed nothing, or let go of what it typed, shows no such field', { timeout: 60_000 }, async (t) => {
+  const s = working(1, '/work/none');
+  const { app } = await tower(t, [s]);
+  const { page, seen } = await open(t, app, { ignore: /status of 401/ });
+  await composer(page, s.id);
+  await page.fill('.compose textarea', '지운 글');
+  await page.fill('.compose textarea', '');
+  // A north star's editor given up, and one opened and left as it was.
+  await page.click('.north .linkish:has-text("고치기")');
+  await page.fill('.north textarea', '그만둔 북극성');
+  await page.click('.north .btn:has-text("취소")');
+  await page.click('.north .linkish:has-text("고치기")');
+  await page.waitForSelector('.north textarea');
+  await api(app, 'POST', '/api/rotate', {});
+  await page.waitForSelector('.locked', { timeout: 15_000 });
+  assert.equal(await page.locator('.unsent, .locked textarea').count(), 0, await page.locator('.locked').innerText());
   assert.deepEqual(seen.problems, []);
 });
 

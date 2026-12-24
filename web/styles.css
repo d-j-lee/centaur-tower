@@ -237,6 +237,11 @@ button.bay-head { cursor: pointer; }
 .empty h2 { font-size: 16px; color: var(--ink); margin-bottom: 6px; }
 .empty p + p, .empty .cmd { margin-top: 8px; }
 .empty .cmd + p { margin-top: 8px; }
+/* What was typed and not sent, on the locked page. */
+.unsent { margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--rule); color: var(--ink); }
+.unsent h3 { font-size: 14px; }
+.unsent > p { color: var(--pencil); }
+.unsent-one { margin-top: 14px; }
 .form-error { color: var(--alarm-ink); font-size: 13px; }
 p.form-error { margin-top: 6px; }
 .notice { margin-top: 14px; padding: 8px 12px; background: var(--hold-wash); color: var(--hold-ink); border: 1px solid var(--rail); font-size: 13px; overflow-wrap: anywhere; }

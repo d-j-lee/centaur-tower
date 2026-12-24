@@ -580,6 +580,16 @@ const sameScope = (e) => (s) => s.scope === e.scope && s.key === (e.key ?? null)
  * disk: drawn with the marks of its hidden characters (marked), and in an attribute as legibleText writes it.
  */
 const scopeName = (s) => t(SCOPE_WORD[s.scope], { name: s.name ?? '' });
+/**
+ * The same for a scope named by its id (scopesOf) in the directions the page holds, for what was typed there and not sent
+ * (notes.js UnsentTexts): a project off the list, or with no directions held, by its key.
+ * @param {{partitions:object[]}|null} directions @param {string} partId @param {string} id
+ */
+export function scopeWords(directions, partId, id) {
+  const key = id.startsWith('project:') ? id.slice('project:'.length) : null;
+  const known = scopesOf(directions?.partitions?.find((p) => p.id === partId) ?? null).find((s) => s.id === id);
+  return scopeName(known ?? { scope: 'project', name: key });
+}
 /** What a direction is and where it came from: "전체 v1 · 직접 씀 12/21 14:20" (drawn as scopeName is). */
 function metaOf(s) {
   const source = s.dir.source === 'applied' ? t(SOURCE_WORD.applied, { at: clock(s.dir.appliedAt, true) }) : t(SOURCE_WORD.typed);
