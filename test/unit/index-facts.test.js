@@ -1073,6 +1073,7 @@ test('what the subagents changed in a worktree or a scratch folder the session s
     ['a shell command there, which names no file', (f) => goTo(f, FIX).agent({ type: 'general-purpose', description: 'x', build: (s) => s.tool('Bash', SED, { text: '' }).end('ok') }), [0, true, 'none']],
     ['a subfolder of the worktree, and a file beside it', (f) => helpers(goTo(f, `${FIX}/src`), `${FIX}/src/a.js`, `${FIX}/lib/b.js`), [2, false, 'none']],
     ['a file there named by a subagent that stands in the repository', (f) => helpers(goTo(goTo(f, FIX), SHOP), a), [1, false, 'none']],
+    ['a worktree inside that worktree, and a file of the outer one', (f) => helpers(goTo(f, `${FIX}/.claude/worktrees/in`), `${FIX}/.claude/worktrees/in/a.js`, `${FIX}/b.js`), [2, false, 'none']],
     ['a sibling folder', (f) => helpers(goTo(f, '/work/shop-web'), '/work/shop-web/a.js', '/work/shop-web/b.js'), [2, false, 'none']],
   ];
   for (const [name, steps, expected] of cases) assert.deepEqual(await stayedAndLeft(steps), [expected, expected], name);
@@ -1092,6 +1093,12 @@ test('a worktree the session never stood in is another checkout; so is one given
   };
   assert.deepEqual((await stayedAndLeft((f) => given(f))).map(([files]) => files), [1, 0]);
   assert.deepEqual((await stayedAndLeft((f) => given(f, (g, dir) => helpers(g, `${dir}/b.js`)))).map(([files]) => files), [2, 1], 'the one that was given no worktree is the session\'s');
+  // Both edit the same file of it: it is the session's as the one's change and not as the other's, whichever of the two is read first.
+  for (const beside of [(g, dir) => helpers(g, `${dir}/a.js`), (g, dir) => g.workflow({ agents: [{ label: 'y', build: (a) => a.tool('Edit', change(`${dir}/a.js`)) }] })]) {
+    const f = goTo(given(fake().prompt('go'), beside), SHOP).end('ok');
+    const row = rowOf((await indexOf([f])).index, f.id);
+    assert.deepEqual([row.counts.files, row.editsAfter], [1, 1]);
+  }
   // Given a worktree of its own, it wrote into another one the session has stood in, by the file's full path.
   const across = await stayedAndLeft((f) => goTo(f, FIX).workflow({ agents: [{ label: 'x', worktree: true, cwd: SHOP, build: (a) => a.tool('Edit', change(`${FIX}/a.js`)) }] }));
   assert.deepEqual(across.map(([files]) => files), [1, 1]);

@@ -180,9 +180,11 @@ test('a worktree or a scratch folder the session stood in between two looks is r
 });
 
 test('the directories a session has stood in, however many, cost its subagents\' work no more than their number', async () => {
-  // Its subagent edited one file in each, by its full path. A list of the directories walked for each file grows with their square.
+  // Its subagent edited one file in each, by its full path. A list of the directories walked for each file grows with their
+  // square. The sizes are far apart because a step of that walk can be as short as comparing two strings (startsWith): the
+  // rest of the work, which grows with their number, hides it at 1600.
   const sizes = new Map();
-  for (const n of [400, 1600]) {
+  for (const n of [400, 6400]) {
     const f = fake().prompt('go');
     const dirs = Array.from({ length: n }, (_, i) => (i % 2 ? `/tmp/p${i}` : `/work/shop-api/.claude/worktrees/w${i}`));
     f.agent({ type: 'general-purpose', description: 'x', build: (a) => { for (const dir of dirs) { a.cwd = dir; edited(a, `${dir}/a.js`); } a.end('ok'); } });
@@ -192,7 +194,7 @@ test('the directories a session has stood in, however many, cost its subagents\'
     sizes.set(n, { index, e: index.entries.get(f.id) });
   }
   const pass = (size) => { const { index, e } = sizes.get(size.length); e.parts = null; index.delegatedWork(e); };
-  const cost = growth('.'.repeat(1600), '.'.repeat(400), pass);
+  const cost = growth('.'.repeat(6400), '.'.repeat(400), pass);
   assert.ok(cost.ok, cost.detail);
 });
 
