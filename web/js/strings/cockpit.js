@@ -28,6 +28,9 @@ export const ko = {
   'ck.readOnly': '읽기 전용으로 봅니다 — 결정과 지시는 관제탑이 떠 있는 곳에서',
   'ck.attached': '관제탑에 붙었습니다 — {label}',
   'ck.hosting': '이 터미널이 관제탑을 띄웠습니다 — {base} · 끝내면 관제탑도 멈춥니다',
+  // What a start left out of delivery and nobody has put back (index.takenOut()), and a write that failed (health.state).
+  'ck.waiting': '재시작 뒤로 기다립니다', 'ck.waiting.directives': '다시 넣을 지시 {n}개', 'ck.waiting.north': '확인할 북극성 {n}개', 'ck.waiting.where': '페이지에서',
+  'ck.unwritable': '상태 디렉터리에 쓸 수 없습니다',
   // the stream's own lines
   'ck.gone.revoked': '이 터미널의 연결을 끊었습니다 — 읽기 전용입니다 · 초안은 남습니다 · A로 다시 연결',
   'ck.gone.restarted': '관제탑이 다시 시작되어 이 터미널의 연결이 끝났습니다 — 흐름은 이 컴퓨터의 기록으로 이어집니다 · 초안은 남습니다 · A로 다시 연결',
@@ -141,6 +144,8 @@ export const en = {
   'ck.readOnly': 'Read-only — decisions and directives where the tower runs',
   'ck.attached': 'Attached to the tower — {label}',
   'ck.hosting': 'This terminal started the tower — {base} · quitting stops the tower too',
+  'ck.waiting': 'Waiting since a restart', 'ck.waiting.directives': '{n} directive(s) to put back', 'ck.waiting.north': '{n} north star(s) to confirm', 'ck.waiting.where': 'on the page',
+  'ck.unwritable': 'The state directory cannot be written',
   'ck.gone.revoked': 'This terminal was disconnected — read-only now · drafts are kept · A to attach again',
   'ck.gone.restarted': 'The tower restarted, which ended this terminal\'s attachment — the stream goes on from this computer\'s records · drafts are kept · A to attach again',
   'ck.reattached': 'Attached again',

@@ -179,6 +179,15 @@ export function staleWords(seen, { cols = Infinity } = {}) {
   return t('ck.dir.stale', { by, rev: seen.rev, head: dirHead(seen.text) });
 }
 /**
+ * What a cockpit that started the tower tells of what waits for the human since a restart, in groups; null: nothing does.
+ * @param {{directives:number, northStars:number}|null|undefined} out Index#takenOut @returns {[string,string][]|null}
+ */
+export function waitingWords(out) {
+  const what = [out?.directives > 0 && t('ck.waiting.directives', { n: out.directives }), out?.northStars > 0 && t('ck.waiting.north', { n: out.northStars })].filter(Boolean);
+  if (!what.length) return null;
+  return [['yellow', t('ck.waiting')], ...[...what, t('ck.waiting.where')].flatMap((w) => [['dim', ' · '], ['', w]])];
+}
+/**
  * What a save from an empty editor opened on a direction only shown says once that direction was confirmed elsewhere
  * meanwhile — it leads now —: so, and what it is now, as staleWords says a direction read again: its head and that a
  * save writes over it where row B holds it whole, else that it is too long to show here and is written over on the page.

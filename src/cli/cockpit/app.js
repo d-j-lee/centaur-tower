@@ -42,7 +42,7 @@ import { findTower, parseTicket, claimTicket, readTicket } from './attach.js';
 import { footerRows, lineOf, fleetNamed, FOOTER_HINT_ROWS } from './footer.js';
 import { fitHints } from './hints.js';
 import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, editorWhen, whatOf, remember, refusalOf, pasteRefusal, stopRefusal, editorWakes, openRefusal, reopenOf, KNOWN_MAX,
-  nextScope, scopeWord, directionTarget, withDirection, overlayEditor, staleWords, ledWords, rowBHolds, rowBDrew } from './commands.js';
+  nextScope, scopeWord, directionTarget, withDirection, overlayEditor, staleWords, waitingWords, ledWords, rowBHolds, rowBDrew } from './commands.js';
 import { openBrowser } from '../browser.js';
 import { readingOf, megabytes } from '../scope.js';
 import { overlayFor } from './overlays/index.js';
@@ -348,6 +348,7 @@ export async function runCockpit(opts = {}) {
   let you = null;
   let gate = state.config().gate ?? null;   // the gate policy in force, as the tower's health says it: footer row B words nobody watching by it
   let unfound = false;            // hooks cannot find the tower, as its health says it (state.found): row B, and the stream when it turns
+  let unwritableTold = false;     // the stream told that a file of the state directory was not written (state.writable)
   let presenceMinutes = state.config().console?.presenceMinutes ?? 2;
   let lastActivity = now();
   let lastPresence = -Infinity;
@@ -455,6 +456,8 @@ export async function runCockpit(opts = {}) {
     wt: !!env.WT_SESSION, sync: opts.frame ? 'off' : 'probe', cursorRow: env.TERM_PROGRAM === 'vscode' ? 'keep' : 'ask',
   });
   if (intro && !opts.frame) screen.print([intro]);
+  const waits = waitingWords(tower?.index.takenOut());
+  if (waits) screen.print(wrapGroups(waits, Math.max(20, screen.size().cols - 1)));
   if (early.length) screen.print(early.splice(0));
   offs.push(screen.on('resize', () => redraw()));
 
@@ -701,10 +704,15 @@ export async function runCockpit(opts = {}) {
       if (win.grants(h.gate.approveGrants === true, now()) && held) setHint(t('ck.approval.policy'));
     }
     const lines = [];
+    const width = Math.max(20, screen.size().cols - 1);
     const lost = unfoundWords(h.state);
-    if (lost && !unfound) lines.push(...wrapGroups([...lost, ['dim', ' · '], ['dim', String(h.state.foundError ?? '')]], Math.max(20, screen.size().cols - 1), { first: [['bold red', '⚠ ']] }));
+    if (lost && !unfound) lines.push(...wrapGroups([...lost, ['dim', ' · '], ['dim', String(h.state.foundError ?? '')]], width, { first: [['bold red', '⚠ ']] }));
     if (unfound && h.state?.found === true) lines.push([['green', t('state.foundAgain')]]);
     unfound = lost !== null;
+    // Another file that was not written: told once, until every write is made again. tower.json's is told above.
+    const unwritable = !lost && h.state?.writable === false;
+    if (unwritable && !unwritableTold) lines.push(...wrapGroups([['yellow', `⚠ ${t('ck.unwritable')}`], ['dim', ' · '], ['dim', String(h.state.lastError ?? '')]], width));
+    unwritableTold = unwritable || (unwritableTold && !!lost);
     for (const p of h.policy?.problems ?? []) {
       const text = String(p);
       if (remember(problemsTold, text, KNOWN_MAX)) lines.push([['yellow', t('ck.policy.problem', { text })]]);

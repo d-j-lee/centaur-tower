@@ -1147,6 +1147,45 @@ test('a tower whose tower.json cannot be written: the cockpit that hosts it says
   } finally { await cockpit.stop(); }
 });
 
+test('the cockpit that starts the tower tells what waits since a restart and a state directory that cannot be written, a line each and once; nothing where there is neither', { timeout: 30_000 }, async (t) => {
+  const { root, list } = sessions(2);
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ northStar: { onResume: true } }));
+  const lines = (text) => shown(text).filter((l) => /재시작 뒤로|상태 디렉터리에 쓸 수 없습니다/.test(l));
+  const plain = await hosting({ root: [root], home, cols: 160 });
+  await plain.cockpit.stop();
+  assert.deepEqual(lines(plain.out.text), []);
+  const before = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+  try {
+    for (const text of ['첫 번째', '두 번째']) before.desk.queueDirective(list[0].id, text);
+    before.desk.setNorthStar(list[1].id, '결제만 고친다');
+  } finally { await before.stop(); }
+  // The file of the session is held by another program: the start cannot write it, and tower.json it can.
+  const file = path.join(home, 'sessions', list[0].id, 'directives.json');
+  const real = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === file) throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: 'EPERM' });
+    return real(from, to);
+  });
+  const { cockpit, out, c } = await hosting({ root: [root], home, cols: 400 });
+  const look = async () => { c.at(11_000); await cockpit.refresh(); await cockpit.settle(); };
+  try {
+    const told = lines(out.text);
+    assert.equal(told[0], '재시작 뒤로 기다립니다 · 다시 넣을 지시 2개 · 확인할 북극성 1개 · 페이지에서');
+    assert.ok(told[1].startsWith(`⚠ 상태 디렉터리에 쓸 수 없습니다 · sessions/${list[0].id}/directives.json: EPERM`), told[1]);
+    await look();
+    assert.equal(lines(out.text).length, 2, 'once');
+    // Written, and not written again: that is told again.
+    t.mock.restoreAll();
+    cockpit.tower.desk.own(1);
+    await look();
+    const health = cockpit.port.health;
+    cockpit.port.health = async () => ({ ...await health(), state: { writable: false, lastError: 'approvals.jsonl: ENOSPC', found: true, foundError: null } });
+    await look();
+    assert.deepEqual(lines(out.text).slice(2), ['⚠ 상태 디렉터리에 쓸 수 없습니다 · approvals.jsonl: ENOSPC']);
+  } finally { await cockpit.stop(); }
+});
+
 /** Row B of the footer: who watches. */
 const watchRow = (cockpit) => cockpit.view().footer.find((r) => r.includes(t('ck.watch.by')) || r.includes(t('ck.watch.none'))) ?? cockpit.view().footer.join('\n');
 
