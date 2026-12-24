@@ -101,9 +101,9 @@ function AwayLine({ why, onNotify, onClose }) {
 /** How many sessions a line of takenOutLines names; the number of the rest follows them. */
 const OUT_NAMED = 3;
 /**
- * What the tower's start took out of delivery and nobody has put back (D6; the rows' `takenOut`): the directives, then
- * the north stars, each counted over the board, with the first few sessions it is of. The start itself changed what goes
- * to those sessions, and only the human puts it back, so it is said until then.
+ * What waits for the human since a restart of the tower, the last one or one before it (D6; the rows' `takenOut`): the
+ * directives, then the north stars, each counted over the board, with the first few sessions it is of. The restart changed
+ * what goes to those sessions, and only the human puts it back, so it is said until then.
  * @param {object[]} sessions @returns {{key:string, n:number, named:object[], more:number}[]}
  */
 export function takenOutLines(sessions) {

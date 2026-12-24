@@ -179,7 +179,7 @@ export function staleWords(seen, { cols = Infinity } = {}) {
   return t('ck.dir.stale', { by, rev: seen.rev, head: dirHead(seen.text) });
 }
 /**
- * What a cockpit that started the tower tells of what waits for the human since a restart, in groups; null: nothing does.
+ * What waits for the human since a restart, as a cockpit that started the tower tells it, in groups; null: nothing does.
  * @param {{directives:number, northStars:number}|null|undefined} out Index#takenOut @returns {[string,string][]|null}
  */
 export function waitingWords(out) {

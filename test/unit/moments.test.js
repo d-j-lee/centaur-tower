@@ -150,7 +150,7 @@ test('notifyBody: a question, a plan, a permission or a wait for input ends with
   assert.equal(t('nf.answer'), '답은 그 세션에서');
 });
 
-test('takenOutLines: what the tower\'s start took out of the sessions\' delivery, counted, with a few sessions named and the number of the rest; nothing where nothing is out', () => {
+test('takenOutLines: what of the sessions waits for the human since a restart, counted, with a few sessions named and the number of the rest; nothing where nothing is out', () => {
   const s = (id, takenOut) => ({ id, takenOut });
   assert.deepEqual(takenOutLines([s('a'), s('b', undefined), {}]), []);
   assert.deepEqual(takenOutLines([s('a', { directives: 2, northStar: false }), s('b'), s('c', { directives: 1, northStar: true })]).map((l) => [l.key, l.n, l.named.map((x) => x.id), l.more]),

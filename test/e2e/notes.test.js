@@ -277,7 +277,7 @@ test('a turn-end item held because the turn ended on a question says so, and can
   assert.deepEqual(seen.problems, []);
 });
 
-test('after a restart, what waited comes back as drafts read from disk, and only a click queues one again; the briefing says what is out of the queue and which sessions it is of, until it is put back', async (t) => {
+test('after a restart, what waited comes back as drafts read from disk, and only a click queues one again; the briefing says what waits and which sessions it is of, until it is put back', async (t) => {
   const root = tmpDir('centaur-claude-');
   const home = tmpDir('centaur-home-');
   const s = working(5, '/work/restart');
@@ -295,8 +295,8 @@ test('after a restart, what waited comes back as drafts read from disk, and only
   const out = () => page.evaluate(() => [...document.querySelectorAll('.brief-out p')].map((p) => [p.textContent.replace(/\s+/g, ' ').trim(), [...p.querySelectorAll('a')].map((a) => a.getAttribute('href'))]));
   await page.waitForSelector('.brief-out');
   assert.deepEqual(await out(), [
-    ['관제탑을 다시 띄워 지시 2개가 대기열에서 빠졌습니다. 다시 넣을 것: restart', [`#/s/${s.id}`]],
-    ['관제탑을 다시 띄워 북극성 1개가 세션에 들어가지 않습니다. 확인할 것: pinned', [`#/s/${pinned.id}`]],
+    ['재시작 뒤로 지시 2개가 세션에 가지 않고 기다립니다. 다시 넣을 것: restart', [`#/s/${s.id}`]],
+    ['재시작 뒤로 북극성 1개가 세션에 들어가지 않고 기다립니다. 확인할 것: pinned', [`#/s/${pinned.id}`]],
   ]);
   await page.locator('.brief-out a').first().click();
   await page.waitForSelector('.deck h1');

@@ -84,7 +84,7 @@ test('the tower starts on it all the same', async (t) => {
   assert.ok(err.startsWith(LINE), err);
 });
 
-test('as it starts, the tower says what the start took out of delivery, in one line, and nothing where there is none', async (t) => {
+test('as it starts, the tower says what waits for the human since a restart, this one or one before it, in one line, and nothing where nothing does', async (t) => {
   const [root, home] = [tmpDir('centaur-claude-'), tmpDir('centaur-home-')];
   const ids = ['aaaaaaaa-0000-4000-8000-000000000001', 'bbbbbbbb-0000-4000-8000-000000000002'];
   writeTree(root, ids.map((id, i) => new FakeSession({ id, cwd: `/work/out${i}`, start: Date.now() - 20_000, branch: 'main' }).prompt('go').say('on it')));
@@ -99,7 +99,7 @@ test('as it starts, the tower says what the start took out of delivery, in one l
     });
     p.kill();
     await ended;
-    return out.split('\n').filter((line) => /^ {2}restart /.test(line));
+    return out.split('\n').filter((line) => /^ {2}(waiting|restart) /.test(line));
   };
   assert.deepEqual(await said(), []);
   const before = await runTower({ root: [root], home, port: 0, quiet: true });
@@ -107,9 +107,9 @@ test('as it starts, the tower says what the start took out of delivery, in one l
     for (const text of ['첫 번째', '두 번째']) before.desk.queueDirective(ids[0], text);
     before.desk.setNorthStar(ids[1], '결제만 고친다');
   } finally { await before.stop(); }
-  assert.deepEqual(await said(), ['  restart 2 directive(s) taken out of the queue; see the page'], 'a pin the policy puts into no session is none');
+  assert.deepEqual(await said(), ['  waiting 2 directive(s) to put back, since a restart; see the page'], 'a pin the policy puts into no session is none');
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ northStar: { onResume: true } }));
-  assert.deepEqual(await said(), ['  restart 2 directive(s) taken out of the queue and 1 north star(s) waiting to be confirmed; see the page']);
+  assert.deepEqual(await said(), ['  waiting 2 directive(s) to put back and 1 north star(s) to confirm, since a restart; see the page'], 'the drafts of the start before, counted as what waits');
 });
 
 test('the hook, the waiter and the status line say nothing about it, and doctor says it as its own check', () => {
