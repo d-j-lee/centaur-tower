@@ -1095,9 +1095,9 @@ test('what the subagents changed in a worktree or a scratch folder the session s
 test('a session that works in a scratch folder: a subagent that stands in the scratch folder above it may have changed its files, and one that stands in another has not', async () => {
   const sh = (command) => (a) => a.tool('Bash', { command }, { text: '' });
   const edit = (file) => (a) => a.tool('Edit', change(file));
-  // Its own edit and a passing test; then a subagent, standing at `at`, does `does`.
-  const after = async (home, at, does) => {
-    const f = npmTest(fake({ cwd: home }).prompt('go').tool('Edit', change(`${home}/own.js`)))
+  // Its own edit and a passing test, where it stands by then; then a subagent, standing at `at`, does `does`.
+  const after = async (home, at, does, stands = home) => {
+    const f = npmTest(goTo(fake({ cwd: home }).prompt('go'), stands).tool('Edit', change(`${stands}/own.js`)))
       .agent({ type: 'general-purpose', description: 'x', build: (a) => { a.cwd = at; does(a).end('ok'); } }).end('ok');
     const row = rowOf((await indexOf([f])).index, f.id);
     return [row.evidence, row.editsAfter, row.counts.files, row.counts.filesAtLeast];
@@ -1107,10 +1107,22 @@ test('a session that works in a scratch folder: a subagent that stands in the sc
     ['/home/u/.cache/p', '/home/u/.cache', 'p'], [`${SHOP}/.claude/skills/x`, `${SHOP}/.claude`, 'skills/x'], ['/tmp/p', '/tmp', 'p'],
   ]) {
     assert.deepEqual(await after(home, above, sh(`sed -i 's/a/b/' ${name}/own.js`)), ['stale', 1, 1, true], `${home}, by a command from ${above}`);
-    assert.deepEqual(await after(home, above, edit(`${name}/new.js`)), ['stale', 1, 2, false], `${home}, by a path from ${above}`);
+    assert.deepEqual(await after(home, above, edit(`${above}/${name}/new.js`)), ['stale', 1, 2, false], `${home}, by a path from ${above}`);
+    assert.deepEqual(await after(home, above, edit('/work/other/x.js')), ['stale', 1, 2, false], `${home}, a file outside it from ${above}`);
   }
-  for (const [home, elsewhere] of [['/tmp/p', '/tmp/q'], ['/home/u/.claude/skills/x', '/home/u/.claude/skills/y'], [SHOP, '/home/u/.claude'], [SHOP, '/tmp']]) {
+  for (const [home, elsewhere] of [['/tmp/p', '/tmp/q'], ['/home/u/.claude/skills/x', '/home/u/.claude/skills/y'], [SHOP, '/home/u/.claude/skills'], [SHOP, '/tmp']]) {
     assert.deepEqual(await after(home, elsewhere, sh(SED.command)), ['verified', 0, 1, false], `${home}, from ${elsewhere}`);
+  }
+  // The folder that holds the scratch files of Claude Code or of a cache is none itself: what a command changed from there may be anybody's.
+  for (const [home, at, command, stands] of [
+    [SHOP, '/home/u/.claude', `sed -i 's/a/b/' ${SHOP}/own.js`], [`${SHOP}/packages/api`, `${SHOP}/.claude`, 'cd .. && npx prettier --write .'], [SHOP, '/home/u/.cache', SED.command],
+    [SHOP, '/home/u/.claude', "sed -i 's/a/b/' skills/x/own.js", '/home/u/.claude/skills/x'], ['C:\\Repo', 'C:\\Users\\u\\.claude', SED.command],
+  ]) {
+    assert.deepEqual(await after(home, at, sh(command), stands), ['stale', 1, 1, true], `${home}${stands ? `, moved to ${stands}` : ''}, from ${at}`);
+  }
+  // A scratch file beside the tree is nobody's change, written from there as when the session writes it itself.
+  for (const [home, at, file] of [['/tmp/p', '/tmp', '/tmp/notes.md'], [SHOP, '/home/u/.claude', '/home/u/.claude/plans/a.md'], ['/home/u/.claude/skills/x', '/home/u/.claude', '/home/u/.claude/plans/a.md']]) {
+    assert.deepEqual(await after(home, at, edit(file)), ['verified', 0, 1, false], `${home}, ${file} from ${at}`);
   }
   // One that only visits a scratch folder: what a subagent does above it is read the same while the session is there and after.
   const above = (f) => goTo(f, '/tmp/p').agent({ type: 'general-purpose', description: 'x', build: (a) => { a.cwd = '/tmp'; sh(SED.command)(a).end('ok'); } });

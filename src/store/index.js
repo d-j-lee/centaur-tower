@@ -1914,8 +1914,8 @@ export class Index extends EventEmitter {
         // Standing in another checkout, or in a scratch directory outside the session's tree, it is not working on this tree —
         // unless the tree lies in that directory: like one that stands above any tree, it may have changed the session's files.
         // Asked of where the session started, which stays: a scratch folder it only visits makes nothing above it its own.
-        // Whether a directory is scratch is asked of a file in it: a worktree's own root is none.
-        const scratch = !!cwd && isScratchPath(`${cwd}/-`) && inTree(everOwn, cwd) !== true && coversTree({ cwd: session.cwd }, cwd) !== true;
+        // A `.claude` or a cache folder itself is no scratch directory: a command may as well have changed the tree from there.
+        const scratch = isScratchPath(cwd) && inTree(everOwn, cwd) !== true && coversTree({ cwd: session.cwd }, cwd) !== true;
         placed.set(key, { cwd, other: otherCheckout(everOwn, cwd) || scratch, covers: coversTree(own, cwd), files: new Map() });
       }
       return placed.get(key);
@@ -1953,8 +1953,9 @@ export class Index extends EventEmitter {
     if (kept) return { changes, runs, sent, touched, last };
     const worksHere = (line) => !away && !at(line).other;
     for (const c of a.session.changes) {
-      if (worksHere(c.l) || inThisTree(c)) changes.push(c.t);
       const file = fileAt(c);
+      // A scratch file outside the tree is no change, as it is none where the session itself writes it.
+      if ((worksHere(c.l) && file?.counts !== false) || inThisTree(c)) changes.push(c.t);
       if (!file?.counts || (!file.inside && (file.other || !worksHere(c.l)))) continue;
       touched.push({ t: c.t, key: file.key, path: file.path, added: c.added, removed: c.removed, agentId, write: c.write, open: c.open });
     }
