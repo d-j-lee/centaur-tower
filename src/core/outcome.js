@@ -64,12 +64,13 @@ function doneOf(session, ev) {
   if (LAUNCHERS.has(ev.name) || session.background.some((b) => b.toolUseId === ev.id)) return { what: 'launched' };
   const a = session.agentByTool.get(ev.id);
   if (!a) return { what: 'ended' };
-  // A subagent's record of a call of its own does not say whether the call waited (it has no structured side, GROUND-TRUTH
-  // §2), and Claude Code sends one to the background that was not asked to go: only one that asked is known to be there.
-  if (session.agent) return a.background ? { what: 'launched' } : unseen('no_end');
-  // The call's own result closed the row: the call waited, and says how for it. A launch leaves the row open for its notice.
-  if (a.endTs !== null && a.endTs === endedAt(ev)) return a.status === 'completed' ? { what: 'ended' } : unseen('no_end');
-  return { what: a.background ? 'launched' : 'ended' };
+  // The status its own result gave says it (session.js resultStatus). What the row says of the subagent, its notice writes over.
+  if (a.resultStatus === 'async_launched') return { what: 'launched' };
+  if (a.resultStatus === 'completed') return { what: 'ended' };
+  // A result that gave none does not say whether the call waited (a subagent's record of a call of its own has no structured
+  // side, GROUND-TRUTH §2), and Claude Code sends one to the background that was not asked to go: only one that asked is
+  // known to be there.
+  return a.resultStatus === null && a.background ? { what: 'launched' } : unseen('no_end');
 }
 
 /** How the call `ev` ended, `c` being its command if a shell made it. */

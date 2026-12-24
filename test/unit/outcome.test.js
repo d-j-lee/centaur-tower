@@ -175,14 +175,11 @@ test('callOutcome: a call whose result says only that work was started in the ba
 });
 
 test('callOutcome: a call that waited for its subagent has ended; where the record does not say whether it waited, neither is said', () => {
-  const answered = (input, structured) => ofTool(fake().prompt('go').tool('Agent', { description: 'x', ...input }, { ms: 5000, text: 'the report', structured }), 'Agent');
   const waited = fake().prompt('go').agent({ type: 'general-purpose', description: 'look', build: (a) => a.end('done') });
   assert.deepEqual(ofTool(waited, 'Agent'), { what: 'ended' });
   // The session goes on with that subagent later, in the background: how that ends is no word on the call that waited.
   assert.deepEqual(ofTool(waited.tick(5000).notify(waited.agents[0].agentId, { status: 'failed' }), 'Agent'), { what: 'ended' });
-  assert.deepEqual(answered({ run_in_background: true }, { agentId: 'a1', status: 'completed' }), { what: 'ended' }, 'asked for the background, and waited for');
   const unsaid = { what: 'unseen', why: 'no_end' };
-  assert.deepEqual(answered({}, { agentId: 'a1', status: 'a_later_word' }), unsaid);
   // A subagent's record of its own calls has no structured side: only what the call asked for is known of it.
   const sub = (tool, input, res = { text: 'the report' }) => { const f = fake({ agentId: 'a1' }).prompt('go').tool(tool, { description: 'x', ...input }, { ms: 5000, ...res }); return ofTool(f, tool, { agentId: 'a1' }); };
   assert.deepEqual(sub('Agent', {}), unsaid);
@@ -190,6 +187,34 @@ test('callOutcome: a call that waited for its subagent has ended; where the reco
   assert.deepEqual(sub('Agent', {}, { error: 'it broke' }), { what: 'failed' });
   assert.deepEqual([sub('Workflow', {}), sub('Monitor', {})], [{ what: 'launched' }, { what: 'launched' }]);
   assert.deepEqual(sub('mcp__github__merge_pull_request', {}), { what: 'ended' });
+});
+
+test('callOutcome: what a subagent\'s call came to rests on what its own result said, whatever a notice says later', () => {
+  const [launched, ended, unsaid] = [{ what: 'launched' }, { what: 'ended' }, { what: 'unseen', why: 'no_end' }];
+  const BACK = { run_in_background: true };
+  const CASES = [
+    // what the call asked for · what its result said beside its text · what it came to
+    [{}, { agentId: 'a1', status: 'async_launched' }, launched],
+    [BACK, { agentId: 'a1', status: 'async_launched' }, launched],
+    [{}, { agentId: 'a1', status: 'completed' }, ended],
+    [BACK, { agentId: 'a1', status: 'completed' }, ended],
+    [{}, { agentId: 'a1', status: 'queued' }, unsaid],
+    [BACK, { agentId: 'a1', status: 'queued' }, unsaid],
+    [{}, { agentId: 'a1' }, unsaid],
+    [BACK, { agentId: 'a1' }, launched],
+    [{}, undefined, unsaid],
+    [BACK, undefined, launched],
+  ];
+  for (const [input, structured, came] of CASES) {
+    const call = () => fake().prompt('go').tool('Agent', { description: 'x', ...input }, { ms: 5000, text: 'the report\nagentId: a1', structured });
+    const at = JSON.stringify([input, structured]);
+    assert.deepEqual(ofTool(call(), 'Agent'), came, at);
+    for (const status of ['completed', 'failed', 'killed']) {
+      const f = call().tick(5000).notify('a1', { status });
+      assert.equal(load(f).agents[0].status, status, `${at}: the subagent itself is as its notice says`);
+      assert.deepEqual(ofTool(f, 'Agent'), came, `${at}, then a notice: ${status}`);
+    }
+  }
 });
 
 test('callOutcome without an id: the one shell call that fits is inferred; two or none are not chosen between', () => {

@@ -539,7 +539,10 @@ function onToolResult(s, rec, result) {
     // The id read from the result's text is a capture of that text: clip() makes it a string of its own (D109).
     a.readId = clip(asText(st.agentId), WORD_KEEP) || clip(AGENT_ID.exec(asText(result.text))?.[1], WORD_KEEP) || null;
     a.agentId = kept(s, st.agentId, WORD_KEEP) || agentIdIn(s, result.text, text);
-    a.status = result.error ? 'failed' : (kept(s, st.status, WORD_KEEP) || 'completed');
+    // resultStatus: the status the result itself gave, null where it gave none. `status` says how the subagent stands, and
+    // its notice writes over it: how the call ended is read from this one (outcome.js doneOf).
+    a.resultStatus = kept(s, st.status, WORD_KEEP) || null;
+    a.status = result.error ? 'failed' : (a.resultStatus ?? 'completed');
     a.endTs = a.status === 'async_launched' ? null : rec.ts;
     // Claude Code can send an agent to the background by itself: the result says so, whatever the call asked for.
     if (a.status === 'async_launched') a.background = true;
