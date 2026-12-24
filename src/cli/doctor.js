@@ -766,7 +766,7 @@ export async function runDoctor(opts = {}, io = {}) {
   const tower = state.towerAlive();
   add('ok', 'Tower', tower
     ? `running on port ${tower.port} (pid ${tower.pid})`
-    : 'not running — hooks record telemetry only; the north star, directives and the gate do nothing until you start it');
+    : 'not running — hooks record telemetry only; the north star, directives and the gate do nothing until you start it (one that runs but cannot write tower.json looks the same from here; its terminal says so)');
   // A hook that waited out a request to this tower (D106): what the tower shows of itself, said here too.
   const unanswered = unansweredCheck(state, tower);
   if (unanswered) add(unanswered.level, 'Tower unanswered', unanswered.detail);
