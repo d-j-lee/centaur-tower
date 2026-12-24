@@ -67,6 +67,13 @@ export const CLAIM_BUDGET = 9000;
 const MARK = '[centaur:directive:]\n'.length + '\n\n'.length;
 const itemCost = (d) => d.text.length + d.id.length + MARK;
 const APPROVAL_GRACE_MS = 20_000;
+/**
+ * How many sessions' files the tower's start may find it cannot write before it leaves the rest to the heartbeats: a file
+ * another program holds is waited for (writeAtomic, 0.2 s), and nobody has a tower meanwhile.
+ */
+const OWN_FAILS = 5;
+/** The name a session's directives file has in the state's write health. */
+const ownedFile = (sessionId) => `sessions/${sessionId}/directives.json`;
 /** How long a beat counts as watching. The cockpit reads the health again at the first beat after a longer gap. */
 export const WATCHING_MS = 30_000;
 /**
@@ -311,6 +318,7 @@ export class Desk {
     this.waiters = new Map();
     this.waiting = 0;
     this.unwritten = [];                // decided approvals the journal still owes a line, oldest first
+    this.unowned = new Set();           // sessions whose files takeOwnership() has not written yet, the next to try first
     this.watchingAt = 0;
     this.notifiedAt = 0;                // the last beat of a hidden tab with notifications on (D90)
     this.presence = new Map();          // actor → { kind, label, at, notifiedAt }, oldest beat first
@@ -445,10 +453,29 @@ export class Desk {
   /**
    * Makes this desk the one that writes the journals: what the previous run left queued is recorded
    * as drafts and the inbox flags hooks read are reset. The tower calls it once it is listening.
+   * What a session holds from before waits as drafts in this desk's memory, written or not, and a hook gets only what the
+   * tower answers: a file that cannot be written keeps neither the tower from starting nor the other sessions waiting.
    */
   takeOwnership() {
     if (this.readOnly) return;
-    for (const sessionId of this.directives.keys()) this.persist(sessionId);
+    for (const sessionId of this.directives.keys()) this.unowned.add(sessionId);
+    this.own(OWN_FAILS);
+  }
+
+  /**
+   * Writes the sessions takeOwnership() has not written yet, until `fails` of them could not be: each goes behind the
+   * others, for the next heartbeat (flushJournal()), and its failure stands in the state's write health until it is written.
+   */
+  own(fails) {
+    for (const sessionId of [...this.unowned]) {
+      try { this.persist(sessionId); } catch (err) {
+        this.unowned.delete(sessionId);
+        this.unowned.add(sessionId);
+        this.state.noteWrite(ownedFile(sessionId), err);
+        fails -= 1;
+        if (fails <= 0) return;
+      }
+    }
   }
 
   /**
@@ -497,6 +524,7 @@ export class Desk {
     const list = this.trim(sessionId);
     this.writeKept(sessionId, 'directives', list);
     this.state.setInbox(sessionId, Desk.inboxOf(list));
+    if (this.unowned.delete(sessionId)) this.state.noteWrite(ownedFile(sessionId));
   }
 
   /** Runs `change` on an item and journals it; a change the journal cannot take is put back and thrown. */
@@ -1049,12 +1077,13 @@ export class Desk {
     return { ...a };
   }
   /**
-   * Writes the journal lines that are still owed, in the order they were decided. A full volume gets
-   * room again without anyone deciding anything, so the tower calls this on every heartbeat; the
-   * failure stays in health until nothing waits.
+   * Writes the journal lines that are still owed, in the order they were decided, and the sessions' files the start could
+   * not (own()). A full volume gets room again without anyone deciding anything, so the tower calls this on every
+   * heartbeat; the failure stays in health until nothing waits.
    */
   flushJournal() {
     if (this.readOnly) return;
+    this.own(1);
     while (this.unwritten.length) {
       try { this.state.appendLog('approvals', journalLine(this.unwritten[0])); } catch (err) { this.state.noteWrite('approvals.jsonl', err); return; }
       this.unwritten.shift();
