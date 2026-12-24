@@ -10,6 +10,7 @@ import { anchorsOf, unknownCommands, versionPins } from './anchors.js';
 import { DYNAMIC_PREFIXES, keysOf, stringUse, tablesIn } from './string-use.js';
 import { CLASS_PREFIXES, cssUse } from './css-use.js';
 import { RECORD, closureGaps, closureHash, closureVerdict, hookClosure } from './hook-closure.js';
+import { BY_DESIGN, projectRules } from './project-rules.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const rel = (p) => path.relative(root, p).split(path.sep).join('/');
@@ -71,6 +72,14 @@ step('hook closure', () => {
   const v = closureVerdict({ record, version, sha256: closureHash(files), gaps: closureGaps(files) });
   if (!v.ok) fail(v.why);
   return `${files.length} files, ${v.ok ? v.why : 'see below'}`;
+});
+
+// The rules of CLAUDE.md that the code alone can show broken: dependencies, src/core's inputs, text put in as HTML.
+step('project rules', () => {
+  const r = projectRules(root);
+  for (const b of r.breaks) fail(`rules: ${b.file}:${b.line} ${b.what}: ${b.why}`);
+  for (const d of r.idle) fail(`rules: scripts/project-rules.js lets "${d}" through, but it is not there: take it off the list`);
+  return `${r.files} files, ${BY_DESIGN.length} exceptions by name`;
 });
 
 step('interface strings', () => {
