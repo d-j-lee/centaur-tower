@@ -52,6 +52,15 @@ export const DEFAULT_CONFIG = {
 
 export const isSafeId = (id) => typeof id === 'string' && SAFE_ID.test(id) && !id.includes('..');
 
+/**
+ * Whether a process with this id runs: EPERM is another user's. Only a positive whole id is asked about, since 0 and below
+ * name process groups. Not src/store/index.js's pidAlive: a hook loads this file, and that one is not among a hook's files.
+ */
+function pidRuns(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
+}
+
 function writeAtomic(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: DIR_MODE });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
@@ -402,10 +411,27 @@ export class State {
     }
   }
   clearTower() { try { fs.unlinkSync(path.join(this.home, 'tower.json')); } catch { /* already gone */ } }
-  /** @returns the tower record if its heartbeat is fresh, else null */
-  towerAlive(now = this.clock()) {
+  /**
+   * The tower's record by its heartbeat alone, else null: less than HEARTBEAT_STALE_MS old, or ahead of `now` by whatever
+   * it is, and nothing asked about the process it names. The hooks of 0.6.0 and older follow every such record, so it is
+   * what the tower looks for another process's record with (src/cli/tower.js towerFileWatch).
+   */
+  towerRecord(now = this.clock()) {
     const t = readJson(path.join(this.home, 'tower.json'));
     return t && now - t.heartbeatAt < HEARTBEAT_STALE_MS ? t : null;
+  }
+  /**
+   * The tower's record when a tower is there, else null: its heartbeat is less than HEARTBEAT_STALE_MS old. One ahead of
+   * `now` by that much or more (the PC's clock went back) would not go stale for as long as it is ahead, so it counts only
+   * while the process it names runs. One ahead by less is read by its age alone, as one behind is: a hook that cannot see
+   * that process (another pid namespace on the same state folder) would take a running tower for none. So a tower that died
+   * is read as on, and a hook then asks rather than keeps silent, until its heartbeat is 20 s old: for up to 40 s when it
+   * died with its heartbeat ahead by less than 20 s. One that died with it further ahead is read as off until it is less
+   * than 20 s ahead, and as on for the 40 s after that.
+   */
+  towerAlive(now = this.clock()) {
+    const t = this.towerRecord(now);
+    return t && t.heartbeatAt - now >= HEARTBEAT_STALE_MS && !pidRuns(t.pid) ? null : t;
   }
 
   // ── hook telemetry (append-only) ──────────────────────────────────────────────────────────────

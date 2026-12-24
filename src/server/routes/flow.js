@@ -36,10 +36,11 @@ const lineOf = (c) => (Number.isFinite(c?.line) ? c.line : -1);
 /**
  * A page of a session's commands, which are in the order of their lines: the newest `limit`; with `before`, the `limit`
  * before that line; with `after`, the first `limit` after it — what came since — led by the commands at or before that
- * line that changed after it (`endedAt`, Index#commandsOf: one the page holds while it runs, which has ended since). The
- * page merges those by their id. The commands of one record share its line and are never split between pages. `older`
- * and `newer`: how many lie beyond either end of the new ones. `through`: the last line read; a page that holds the
- * newest commands (`newer` 0) asks after it next, and hears both what came and what ended.
+ * line that changed after it (`endedAt`, Index#commandsOf: one the page holds while it runs, which has ended since, or
+ * whose launch to the background was answered since). The page merges those by their id. The commands of one record share
+ * its line and are never split between pages. `older` and `newer`: how many lie beyond either end of the new ones.
+ * `through`: the last line read; a page that holds the newest commands (`newer` 0) asks after it next, and hears both
+ * what came and what changed.
  */
 function commandsPage({ commands: all, through, endedAt }, { before = null, after = null, limit = COMMANDS_PAGE }) {
   let from;

@@ -1,0 +1,947 @@
+{
+ "overview": {
+  "generatedAt": 1796029800000,
+  "sessions": [
+   {
+    "id": "00000003-aaaa-4bbb-8ccc-000000000003",
+    "project": "docs",
+    "cwd": "/work/docs",
+    "partition": null,
+    "branch": "main",
+    "model": "claude-model-a",
+    "entrypoint": "cli",
+    "title": "문서 고쳐줘",
+    "name": null,
+    "startedAt": 1796029200000,
+    "lastTs": 1796029200900,
+    "label": "docs",
+    "status": {
+     "state": "working",
+     "reason": "busy",
+     "basis": "observed",
+     "since": 1796029200900
+    },
+    "attention": [],
+    "score": 0,
+    "activity": {
+     "tool": null,
+     "task": null,
+     "said": "고치는 중입니다."
+    },
+    "context": {
+     "tokens": null,
+     "window": 200000,
+     "pct": 8,
+     "windowInferred": false,
+     "exact": true
+    },
+    "tokens": {
+     "input": 14,
+     "output": 275,
+     "cacheRead": 21000,
+     "cacheCreate": 950
+    },
+    "counts": {
+     "prompts": 1,
+     "tools": 0,
+     "errors": 0,
+     "edits": 0,
+     "files": 0,
+     "compactions": 0
+    },
+    "taskProgress": {
+     "done": 0,
+     "total": 0,
+     "active": null
+    },
+    "agents": {
+     "total": 0,
+     "running": 0,
+     "failed": 0
+    },
+    "evidence": "na",
+    "editsAfter": 0,
+    "intent": "문서 고쳐줘",
+    "northStar": null,
+    "unread": false,
+    "directivesPending": 0,
+    "memos": 0,
+    "hooked": false,
+    "live": true,
+    "directivesNow": 0,
+    "alive": true,
+    "resume": {
+     "command": "claude --resume 00000003-aaaa-4bbb-8ccc-000000000003",
+     "cwd": "/work/docs"
+    },
+    "mode": null,
+    "lastPromptTs": 1796029200000,
+    "version": "2.1.332",
+    "jobs": {
+     "running": 0,
+     "failed": 0,
+     "unknown": 0
+    },
+    "cost": {
+     "usd": 0.01234,
+     "live": true
+    },
+    "meta": {
+     "effort": "high",
+     "pr": {
+      "number": 1234,
+      "url": "https://github.com/acme/shop-api/pull/1234",
+      "state": "pending"
+     },
+     "worktree": {
+      "name": "my-feature",
+      "branch": "worktree-my-feature"
+     },
+     "version": "2.1.332"
+    },
+    "headless": false,
+    "rateLimit": null,
+    "since": {
+     "from": 1796029200000,
+     "turns": {
+      "human": 0,
+      "auto": {
+       "ci_review": 0,
+       "monitor": 0,
+       "restart": 0,
+       "task_done": 0,
+       "peer": 0,
+       "tower": 0,
+       "other": 0
+      }
+     },
+     "compactions": 0,
+     "runsEnded": {
+      "completed": 0,
+      "failed": 0,
+      "killed": 0,
+      "lost": 0
+     },
+     "filesChanged": 0,
+     "outbound": {
+      "push": 0,
+      "pr": 0
+     },
+     "rateLimited": 0,
+     "checks": {
+      "before": "na",
+      "now": "na"
+     }
+    },
+    "hookVersion": null,
+    "stop": null,
+    "stopNote": null,
+    "gaveBackAt": null,
+    "answering": null,
+    "answerable": false,
+    "wake": {
+     "ready": false,
+     "until": null,
+     "armedAt": null,
+     "ask": null,
+     "why": "off",
+     "vars": null,
+     "streak": 0
+    },
+    "error": null,
+    "hookErrorsGrew": false
+   },
+   {
+    "id": "00000004-aaaa-4bbb-8ccc-000000000004",
+    "project": "mobile-app",
+    "cwd": "/work/mobile-app",
+    "partition": null,
+    "branch": "main",
+    "model": "claude-model-a",
+    "entrypoint": "cli",
+    "title": "배포해줘",
+    "name": null,
+    "startedAt": 1796029200000,
+    "lastTs": 1796029200900,
+    "label": "mobile-app",
+    "status": {
+     "state": "working",
+     "reason": "busy",
+     "basis": "observed",
+     "since": 1796029200900
+    },
+    "attention": [],
+    "score": 0,
+    "activity": {
+     "tool": {
+      "name": "Bash",
+      "cls": "run",
+      "label": "git push --force origin main",
+      "since": 1796029200900
+     },
+     "task": null,
+     "said": null
+    },
+    "context": {
+     "tokens": 21964,
+     "window": 200000,
+     "pct": 11,
+     "windowInferred": true,
+     "exact": false
+    },
+    "tokens": {
+     "input": 14,
+     "output": 275,
+     "cacheRead": 21000,
+     "cacheCreate": 950
+    },
+    "counts": {
+     "prompts": 1,
+     "tools": 1,
+     "errors": 0,
+     "edits": 0,
+     "files": 0,
+     "compactions": 0
+    },
+    "taskProgress": {
+     "done": 0,
+     "total": 0,
+     "active": null
+    },
+    "agents": {
+     "total": 0,
+     "running": 0,
+     "failed": 0
+    },
+    "evidence": "na",
+    "editsAfter": 0,
+    "intent": "배포해줘",
+    "northStar": null,
+    "unread": false,
+    "directivesPending": 0,
+    "memos": 0,
+    "hooked": false,
+    "live": true,
+    "directivesNow": 0,
+    "alive": true,
+    "resume": {
+     "command": "claude --resume 00000004-aaaa-4bbb-8ccc-000000000004",
+     "cwd": "/work/mobile-app"
+    },
+    "mode": null,
+    "lastPromptTs": 1796029200000,
+    "version": "2.1.332",
+    "jobs": {
+     "running": 0,
+     "failed": 0,
+     "unknown": 0
+    },
+    "cost": {
+     "usd": null,
+     "live": false
+    },
+    "meta": null,
+    "headless": false,
+    "rateLimit": null,
+    "since": {
+     "from": 1796029200000,
+     "turns": {
+      "human": 0,
+      "auto": {
+       "ci_review": 0,
+       "monitor": 0,
+       "restart": 0,
+       "task_done": 0,
+       "peer": 0,
+       "tower": 0,
+       "other": 0
+      }
+     },
+     "compactions": 0,
+     "runsEnded": {
+      "completed": 0,
+      "failed": 0,
+      "killed": 0,
+      "lost": 0
+     },
+     "filesChanged": 0,
+     "outbound": {
+      "push": 0,
+      "pr": 0
+     },
+     "rateLimited": 0,
+     "checks": {
+      "before": "na",
+      "now": "na"
+     }
+    },
+    "hookVersion": null,
+    "stop": null,
+    "stopNote": null,
+    "gaveBackAt": null,
+    "answering": null,
+    "answerable": false,
+    "wake": {
+     "ready": false,
+     "until": null,
+     "armedAt": null,
+     "ask": null,
+     "why": "off",
+     "vars": null,
+     "streak": 0
+    },
+    "error": null,
+    "hookErrorsGrew": false
+   },
+   {
+    "id": "00000001-aaaa-4bbb-8ccc-000000000001",
+    "project": "shop-api",
+    "cwd": "/work/shop-api",
+    "partition": null,
+    "branch": "main",
+    "model": null,
+    "entrypoint": "cli",
+    "title": "리팩터링해줘",
+    "name": null,
+    "startedAt": 1796029200000,
+    "lastTs": 1796029200900,
+    "label": "shop-api",
+    "status": {
+     "state": "your_turn",
+     "reason": "rate_limited",
+     "basis": "observed",
+     "since": 1796029200900,
+     "until": 1796037000000
+    },
+    "attention": [
+     {
+      "code": "rate_limited",
+      "level": 2,
+      "since": 1796029200900,
+      "until": 1796037000000
+     },
+     {
+      "code": "review",
+      "level": 1,
+      "since": 1796029200900,
+      "text": "You have hit your limit. It resets later."
+     }
+    ],
+    "score": 2010,
+    "activity": {
+     "tool": null,
+     "task": null,
+     "said": "You have hit your limit."
+    },
+    "context": {
+     "tokens": 0,
+     "window": 200000,
+     "pct": 0,
+     "windowInferred": true,
+     "exact": false
+    },
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheCreate": 0
+    },
+    "counts": {
+     "prompts": 1,
+     "tools": 0,
+     "errors": 0,
+     "edits": 0,
+     "files": 0,
+     "compactions": 0
+    },
+    "taskProgress": {
+     "done": 0,
+     "total": 0,
+     "active": null
+    },
+    "agents": {
+     "total": 0,
+     "running": 0,
+     "failed": 0
+    },
+    "evidence": "na",
+    "editsAfter": 0,
+    "intent": "리팩터링해줘",
+    "northStar": null,
+    "unread": true,
+    "directivesPending": 0,
+    "memos": 0,
+    "hooked": false,
+    "live": false,
+    "directivesNow": 0,
+    "alive": false,
+    "resume": {
+     "command": "claude --resume 00000001-aaaa-4bbb-8ccc-000000000001",
+     "cwd": "/work/shop-api"
+    },
+    "mode": null,
+    "lastPromptTs": 1796029200000,
+    "version": "2.1.332",
+    "jobs": {
+     "running": 0,
+     "failed": 0,
+     "unknown": 0
+    },
+    "cost": {
+     "usd": null,
+     "live": false
+    },
+    "meta": null,
+    "headless": false,
+    "rateLimit": {
+     "type": "five_hour",
+     "status": "rejected",
+     "resetsAt": 1796037000000,
+     "t": 1796029200900
+    },
+    "since": {
+     "from": 1796029200000,
+     "turns": {
+      "human": 0,
+      "auto": {
+       "ci_review": 0,
+       "monitor": 0,
+       "restart": 0,
+       "task_done": 0,
+       "peer": 0,
+       "tower": 0,
+       "other": 0
+      }
+     },
+     "compactions": 0,
+     "runsEnded": {
+      "completed": 0,
+      "failed": 0,
+      "killed": 0,
+      "lost": 0
+     },
+     "filesChanged": 0,
+     "outbound": {
+      "push": 0,
+      "pr": 0
+     },
+     "rateLimited": 1,
+     "checks": {
+      "before": "na",
+      "now": "na"
+     }
+    },
+    "hookVersion": null,
+    "stop": null,
+    "stopNote": null,
+    "gaveBackAt": null,
+    "answering": null,
+    "answerable": false,
+    "wake": {
+     "ready": false,
+     "until": null,
+     "armedAt": null,
+     "ask": null,
+     "why": "off",
+     "vars": null,
+     "streak": 0
+    },
+    "error": null,
+    "hookErrorsGrew": false
+   },
+   {
+    "id": "00000002-aaaa-4bbb-8ccc-000000000002",
+    "project": "shop-web",
+    "cwd": "/work/shop-web",
+    "partition": null,
+    "branch": "main",
+    "model": null,
+    "entrypoint": "cli",
+    "title": "화면을 고쳐줘",
+    "name": null,
+    "startedAt": 1796029200000,
+    "lastTs": 1796029200900,
+    "label": "shop-web",
+    "status": {
+     "state": "your_turn",
+     "reason": "rate_limited",
+     "basis": "observed",
+     "since": 1796029200900,
+     "until": 1796037000000
+    },
+    "attention": [
+     {
+      "code": "rate_limited",
+      "level": 2,
+      "since": 1796029200900,
+      "until": 1796037000000
+     },
+     {
+      "code": "review",
+      "level": 1,
+      "since": 1796029200900,
+      "text": "You have hit your limit. It resets later."
+     }
+    ],
+    "score": 2010,
+    "activity": {
+     "tool": null,
+     "task": null,
+     "said": "You have hit your limit."
+    },
+    "context": {
+     "tokens": 0,
+     "window": 200000,
+     "pct": 0,
+     "windowInferred": true,
+     "exact": false
+    },
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheCreate": 0
+    },
+    "counts": {
+     "prompts": 1,
+     "tools": 0,
+     "errors": 0,
+     "edits": 0,
+     "files": 0,
+     "compactions": 0
+    },
+    "taskProgress": {
+     "done": 0,
+     "total": 0,
+     "active": null
+    },
+    "agents": {
+     "total": 0,
+     "running": 0,
+     "failed": 0
+    },
+    "evidence": "na",
+    "editsAfter": 0,
+    "intent": "화면을 고쳐줘",
+    "northStar": null,
+    "unread": true,
+    "directivesPending": 0,
+    "memos": 0,
+    "hooked": false,
+    "live": false,
+    "directivesNow": 0,
+    "alive": false,
+    "resume": {
+     "command": "claude --resume 00000002-aaaa-4bbb-8ccc-000000000002",
+     "cwd": "/work/shop-web"
+    },
+    "mode": null,
+    "lastPromptTs": 1796029200000,
+    "version": "2.1.332",
+    "jobs": {
+     "running": 0,
+     "failed": 0,
+     "unknown": 0
+    },
+    "cost": {
+     "usd": null,
+     "live": false
+    },
+    "meta": null,
+    "headless": false,
+    "rateLimit": {
+     "type": "five_hour",
+     "status": "rejected",
+     "resetsAt": 1796037000000,
+     "t": 1796029200900
+    },
+    "since": {
+     "from": 1796029200000,
+     "turns": {
+      "human": 0,
+      "auto": {
+       "ci_review": 0,
+       "monitor": 0,
+       "restart": 0,
+       "task_done": 0,
+       "peer": 0,
+       "tower": 0,
+       "other": 0
+      }
+     },
+     "compactions": 0,
+     "runsEnded": {
+      "completed": 0,
+      "failed": 0,
+      "killed": 0,
+      "lost": 0
+     },
+     "filesChanged": 0,
+     "outbound": {
+      "push": 0,
+      "pr": 0
+     },
+     "rateLimited": 1,
+     "checks": {
+      "before": "na",
+      "now": "na"
+     }
+    },
+    "hookVersion": null,
+    "stop": null,
+    "stopNote": null,
+    "gaveBackAt": null,
+    "answering": null,
+    "answerable": false,
+    "wake": {
+     "ready": false,
+     "until": null,
+     "armedAt": null,
+     "ask": null,
+     "why": "off",
+     "vars": null,
+     "streak": 0
+    },
+    "error": null,
+    "hookErrorsGrew": false
+   }
+  ],
+  "archived": 0,
+  "errors": 0,
+  "approvals": [],
+  "account": {
+   "stopped": {
+    "type": "five_hour",
+    "resetsAt": 1796037000000,
+    "sessionId": "00000001-aaaa-4bbb-8ccc-000000000001",
+    "observedAt": 1796029200900
+   },
+   "intake": {
+    "fiveHourPct": 100,
+    "fiveHourResetsAt": 1796037000000,
+    "sevenDayPct": 62,
+    "sevenDayResetsAt": 1796062200000,
+    "at": 1796029795000
+   }
+  },
+  "fleetSince": {
+   "sessions": 2,
+   "turns": {
+    "human": 0,
+    "auto": {
+     "ci_review": 0,
+     "monitor": 0,
+     "restart": 0,
+     "task_done": 0,
+     "peer": 0,
+     "tower": 0,
+     "other": 0
+    }
+   },
+   "compactions": 0,
+   "runsEnded": {
+    "completed": 0,
+    "failed": 0,
+    "killed": 0,
+    "lost": 0
+   },
+   "filesChanged": 0,
+   "outbound": {
+    "push": 0,
+    "pr": 0
+   },
+   "rateLimited": 2
+  }
+ },
+ "glance": {
+  "schema": "centaur.glance/1",
+  "at": 1796029800000,
+  "writer": null,
+  "tower": {
+   "watching": false,
+   "gate": "on"
+  },
+  "fleet": {
+   "needs_you": 0,
+   "working": 2,
+   "your_turn": 2,
+   "idle": 0,
+   "approvals": 0,
+   "queued": 0
+  },
+  "rate": {
+   "fiveHourPct": 100,
+   "fiveHourResetsAt": 1796037000000,
+   "sevenDayPct": 62,
+   "sevenDayResetsAt": 1796062200000,
+   "at": 1796029795000
+  },
+  "account": {
+   "stopped": {
+    "type": "five_hour",
+    "resetsAt": 1796037000000,
+    "sessionId": "00000001-aaaa-4bbb-8ccc-000000000001",
+    "observedAt": 1796029200900
+   }
+  },
+  "sessions": [
+   {
+    "id": "00000001-aaaa-4bbb-8ccc-000000000001",
+    "label": "shop-api",
+    "title": "리팩터링해줘",
+    "state": "your_turn",
+    "basis": "observed",
+    "reason": "rate_limited",
+    "since": 1796029200900,
+    "signal": {
+     "code": "rate_limited",
+     "level": 2,
+     "until": 1796037000000
+    },
+    "intent": "You have hit your limit.",
+    "tool": null,
+    "evidence": "na",
+    "editsAfter": 0,
+    "context": {
+     "pct": 0,
+     "window": 200000,
+     "exact": false
+    },
+    "agents": {
+     "running": 0,
+     "failed": 0
+    },
+    "jobs": {
+     "running": 0,
+     "unknown": 0
+    },
+    "approvals": [],
+    "queued": 0,
+    "memos": 0,
+    "cost": {
+     "usd": null,
+     "live": false
+    },
+    "mode": null,
+    "unread": true,
+    "score": 2010,
+    "rank": 1,
+    "face": null,
+    "badge": 1
+   },
+   {
+    "id": "00000002-aaaa-4bbb-8ccc-000000000002",
+    "label": "shop-web",
+    "title": "화면을 고쳐줘",
+    "state": "your_turn",
+    "basis": "observed",
+    "reason": "rate_limited",
+    "since": 1796029200900,
+    "signal": {
+     "code": "rate_limited",
+     "level": 2,
+     "until": 1796037000000
+    },
+    "intent": "You have hit your limit.",
+    "tool": null,
+    "evidence": "na",
+    "editsAfter": 0,
+    "context": {
+     "pct": 0,
+     "window": 200000,
+     "exact": false
+    },
+    "agents": {
+     "running": 0,
+     "failed": 0
+    },
+    "jobs": {
+     "running": 0,
+     "unknown": 0
+    },
+    "approvals": [],
+    "queued": 0,
+    "memos": 0,
+    "cost": {
+     "usd": null,
+     "live": false
+    },
+    "mode": null,
+    "unread": true,
+    "score": 2010,
+    "rank": 2,
+    "face": null,
+    "badge": 2
+   },
+   {
+    "id": "00000003-aaaa-4bbb-8ccc-000000000003",
+    "label": "docs",
+    "title": "문서 고쳐줘",
+    "state": "working",
+    "basis": "observed",
+    "reason": "busy",
+    "since": 1796029200900,
+    "signal": null,
+    "intent": "고치는 중입니다.",
+    "tool": null,
+    "evidence": "na",
+    "editsAfter": 0,
+    "context": {
+     "pct": 8,
+     "window": 200000,
+     "exact": true
+    },
+    "agents": {
+     "running": 0,
+     "failed": 0
+    },
+    "jobs": {
+     "running": 0,
+     "unknown": 0
+    },
+    "approvals": [],
+    "queued": 0,
+    "memos": 0,
+    "cost": {
+     "usd": 0.01234,
+     "live": true
+    },
+    "mode": null,
+    "unread": false,
+    "score": 0,
+    "rank": 3,
+    "face": null,
+    "badge": 3
+   },
+   {
+    "id": "00000004-aaaa-4bbb-8ccc-000000000004",
+    "label": "mobile-app",
+    "title": "배포해줘",
+    "state": "working",
+    "basis": "observed",
+    "reason": "busy",
+    "since": 1796029200900,
+    "signal": null,
+    "intent": null,
+    "tool": {
+     "name": "Bash",
+     "since": 1796029200900
+    },
+    "evidence": "na",
+    "editsAfter": 0,
+    "context": {
+     "pct": 11,
+     "window": 200000,
+     "exact": false
+    },
+    "agents": {
+     "running": 0,
+     "failed": 0
+    },
+    "jobs": {
+     "running": 0,
+     "unknown": 0
+    },
+    "approvals": [],
+    "queued": 0,
+    "memos": 0,
+    "cost": {
+     "usd": null,
+     "live": false
+    },
+    "mode": null,
+    "unread": false,
+    "score": 0,
+    "rank": 4,
+    "face": null,
+    "badge": 4
+   }
+  ]
+ },
+ "text": {
+  "ko glance": "관제탑 · ● 2 · ◆ 2 · 자리 비움 · 게이트 켜짐 · 09:10:00 기준\n사용 한도로 멈춤 · 11:10에 풀림 · 5시간 한도 · 5시간 100% 11:10 초기화 · 7일 62% 18:10 초기화\n◆ shop-api · 내 차례 9분 · 사용 한도로 멈춤 · 11:10에 풀림 · ▸ You have hit your limit.\n◆ shop-web · 내 차례 9분 · 사용 한도로 멈춤 · 11:10에 풀림 · ▸ You have hit your limit.\n● docs · 작업 중 · ▸ 고치는 중입니다. · 컨텍스트 8% · $0.01 (실시간)\n● mobile-app · 작업 중 · Bash 9분 59초 · 컨텍스트 11%\n",
+  "ko status line, own": "● \u001b[1mdocs\u001b[0m\u001b[2m · \u001b[0m작업 중\u001b[2m · \u001b[0m▸ 고치는 중입니다.\u001b[2m · \u001b[0m\u001b[2m컨텍스트 8%\u001b[0m\u001b[2m · \u001b[0m\u001b[2m$0.01 (실시간)\u001b[0m\u001b[2m │ \u001b[0m\u001b[1;32m◆ \u001b[0m\u001b[1mshop-api\u001b[0m\u001b[31m 사용 한도로 멈춤 · 11:10에 풀림\u001b[0m\u001b[2m +1\u001b[0m\n\u001b[1;32m◆1 \u001b[0mshop-api\u001b[31m 사용 한도로 멈춤 · 11:10에 풀림\u001b[0m\u001b[2m │ \u001b[0m\u001b[2m외 3\u001b[0m\u001b[2m │ \u001b[0m\u001b[33m사용 한도로 멈춤 · 11:10에 풀림 (추정)\u001b[0m\n",
+  "ko status line, stopped": "\u001b[1;32m◆ \u001b[0m\u001b[1mshop-api\u001b[0m\u001b[2m · \u001b[0m\u001b[1;32m내 차례\u001b[0m\u001b[2m 9분\u001b[0m\u001b[2m · \u001b[0m\u001b[31m사용 한도로 멈춤 · 11:10에 풀림\u001b[0m\u001b[2m · \u001b[0m▸ You have hit your limit.\u001b[2m · \u001b[0m\u001b[2m컨텍스트 8%\u001b[0m\n\u001b[1;32m◆1 \u001b[0mshop-api\u001b[31m 사용 한도로 멈춤 · 11:10에 풀림\u001b[0m\u001b[2m │ \u001b[0m\u001b[2m외 3\u001b[0m\u001b[2m │ \u001b[0m\u001b[31m사용 한도로 멈춤 · 11:10에 풀림\u001b[0m\n",
+  "ko status line, stranger": "\u001b[1mcheckout-fix\u001b[0m\u001b[2m · \u001b[0m\u001b[2m컨텍스트 8%\u001b[0m\u001b[2m · \u001b[0m\u001b[2m$0.01\u001b[0m\u001b[2m · \u001b[0mPR #1234\u001b[2m 리뷰 대기\u001b[0m\u001b[2m · \u001b[0m⑂my-feature\u001b[2m · \u001b[0m● 2\u001b[2m · \u001b[0m\u001b[1;32m◆ 2\u001b[0m\n\u001b[1;32m◆1 \u001b[0mshop-api\u001b[31m 사용 한도로 멈춤 · 11:10에 풀림\u001b[0m\u001b[2m │ \u001b[0m\u001b[2m외 3\u001b[0m\u001b[2m │ \u001b[0m\u001b[33m사용 한도로 멈춤 · 11:10에 풀림 (추정)\u001b[0m\n",
+  "ko head": [
+   [
+    "red",
+    "사용 한도로 멈춤 · 11:10에 풀림"
+   ],
+   [
+    "dim",
+    " · "
+   ],
+   [
+    "dim",
+    "5시간 한도"
+   ],
+   [
+    "dim",
+    " · "
+   ],
+   [
+    "red",
+    "5시간 100%"
+   ],
+   [
+    "dim",
+    " 11:10 초기화"
+   ],
+   [
+    "dim",
+    " · "
+   ],
+   [
+    "dim",
+    "7일 62%"
+   ],
+   [
+    "dim",
+    " 18:10 초기화"
+   ]
+  ],
+  "en glance": "Tower · ● 2 · ◆ 2 · away · gate on · as of 09:10:00\nStopped by a usage limit · lifts at 11:10 · 5-hour limit · 5h 100% resets 11:10 · 7d 62% resets 18:10\n◆ shop-api · Your turn 9m · Stopped by a usage limit · lifts at 11:10 · ▸ You have hit your limit.\n◆ shop-web · Your turn 9m · Stopped by a usage limit · lifts at 11:10 · ▸ You have hit your limit.\n● docs · Working · ▸ 고치는 중입니다. · Context 8% · $0.01 (live)\n● mobile-app · Working · Bash 9m 59s · Context 11%\n",
+  "en status line, own": "● \u001b[1mdocs\u001b[0m\u001b[2m · \u001b[0mWorking\u001b[2m · \u001b[0m▸ 고치는 중입니다.\u001b[2m · \u001b[0m\u001b[2mContext 8%\u001b[0m\u001b[2m · \u001b[0m\u001b[2m$0.01 (live)\u001b[0m\n\u001b[1;32m◆1 \u001b[0mshop-api\u001b[31m Stopped by a usage limit · lifts at 11:10\u001b[0m\u001b[2m │ \u001b[0m\u001b[2m+3 more\u001b[0m\u001b[2m │ \u001b[0m\u001b[33mStopped by a usage limit · lifts at 11:10 (est.)\u001b[0m\n",
+  "en status line, stopped": "\u001b[1;32m◆ \u001b[0m\u001b[1mshop-api\u001b[0m\u001b[2m · \u001b[0m\u001b[1;32mYour turn\u001b[0m\u001b[2m 9m\u001b[0m\u001b[2m · \u001b[0m\u001b[31mStopped by a usage limit · lifts at 11:10\u001b[0m\u001b[2m · \u001b[0m▸ You have hit your limit.\u001b[2m · \u001b[0m\u001b[2mContext 8%\u001b[0m\n\u001b[1;32m◆1 \u001b[0mshop-api\u001b[31m Stopped by a usage limit · lifts at 11:10\u001b[0m\u001b[2m │ \u001b[0m\u001b[2m+3 more\u001b[0m\u001b[2m │ \u001b[0m\u001b[31mStopped by a usage limit · lifts at 11:10\u001b[0m\n",
+  "en status line, stranger": "\u001b[1mcheckout-fix\u001b[0m\u001b[2m · \u001b[0m\u001b[2mContext 8%\u001b[0m\u001b[2m · \u001b[0m\u001b[2m$0.01\u001b[0m\u001b[2m · \u001b[0mPR #1234\u001b[2m review pending\u001b[0m\u001b[2m · \u001b[0m⑂my-feature\u001b[2m · \u001b[0m● 2\u001b[2m · \u001b[0m\u001b[1;32m◆ 2\u001b[0m\n\u001b[1;32m◆1 \u001b[0mshop-api\u001b[31m Stopped by a usage limit · lifts at 11:10\u001b[0m\u001b[2m │ \u001b[0m\u001b[2m+3 more\u001b[0m\u001b[2m │ \u001b[0m\u001b[33mStopped by a usage limit · lifts at 11:10 (est.)\u001b[0m\n",
+  "en head": [
+   [
+    "red",
+    "Stopped by a usage limit · lifts at 11:10"
+   ],
+   [
+    "dim",
+    " · "
+   ],
+   [
+    "dim",
+    "5-hour limit"
+   ],
+   [
+    "dim",
+    " · "
+   ],
+   [
+    "red",
+    "5h 100%"
+   ],
+   [
+    "dim",
+    " resets 11:10"
+   ],
+   [
+    "dim",
+    " · "
+   ],
+   [
+    "dim",
+    "7d 62%"
+   ],
+   [
+    "dim",
+    " resets 18:10"
+   ]
+  ]
+ }
+}

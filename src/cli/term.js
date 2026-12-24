@@ -316,6 +316,40 @@ export function link(text, url, style = '') {
   return piece;
 }
 
+const ASIDES = new WeakMap();                    // piece → the words of it that are whole or not there ('' for none)
+/**
+ * A piece, `[style, text]`, whose parentheses say what the words before them do not: paint() and the cockpit's clip()
+ * never cut it inside them, for "끝남(오류 기록 없음)" cut there reads as "(오류 기록…", its opposite. Where the cut would
+ * fall inside, the line ends before the opening one. Nor inside a count that " · " joins to the one before it, for
+ * "도구 3 · 실행되지 않음 1" cut there reads as "도구 3 · 실행되…": the line ends after the count before it. Nor inside
+ * `keep`, words of `text` that stand in no parentheses and say something else when cut ("실행되지 않음", "ended with an
+ * error"). For the interface's own words, whose parentheses hold no others.
+ * @returns {[string, string]}
+ */
+export function aside(style, text, keep = '') {
+  const piece = [String(style ?? ''), String(text ?? '')];
+  ASIDES.set(piece, String(keep ?? ''));
+  return piece;
+}
+/**
+ * A piece whole or not there: words that end in what they rest on ("작업 중 (추정)"), which cut before that would say a
+ * guess as a fact.
+ */
+export const whole = (style, text) => aside(style, text, text);
+/**
+ * What a piece says where only `cutText` of it fits, "…" at its end: one made by aside() ends before the parenthesis, the
+ * count or the words to keep that the cut fell in, any other as it is. For whoever cuts pieces: paint(), and the cockpit's clip().
+ */
+export function cutPiece(piece, cutText) {
+  const keep = ASIDES.get(piece);
+  if (keep === undefined) return cutText;
+  const text = piece[1];
+  const at = keep ? text.indexOf(keep) : -1;
+  const left = cutText.length - 1;                 // without its "…"
+  if (at >= 0 && left >= at && left < at + keep.length) return `${text.slice(0, at).trimEnd()}…`;
+  return cutText.replace(/\s*(?:\([^()]*|·[^()·]*)…$/u, '…');
+}
+
 /** A line's pieces: a line is a string, an array of pieces, or one piece made by link(). */
 export function piecesOf(line) {
   return LINKS.has(line) ? [line] : Array.isArray(line) ? line : [line];
@@ -324,8 +358,8 @@ export function piecesOf(line) {
 /**
  * One line from its pieces, each `[style, text]`, `[style, text, url]` (a link) or plain text. Every piece is
  * made safe, the line is cut to `cols` cells, the styles ("bold yellow") become colour codes when `color` is
- * on, and a piece with a target becomes a link when `links` is on. With `steady` every piece is drawn in the
- * steady alphabet (steady()). It reads no more of the pieces than fits.
+ * on, and a piece with a target becomes a link when `links` is on. A piece made by aside() is not cut inside its
+ * parentheses or its counts. With `steady` every piece is drawn in the steady alphabet (steady()). It reads no more of the pieces than fits.
  * @param {(string|[string, string]|[string, string, string])[]} pieces
  * @param {{color?:boolean, cols?:number, links?:boolean, steady?:boolean}} [opts]
  */
@@ -341,7 +375,8 @@ export function paint(pieces, { color = false, cols = Infinity, links = false, s
     if (even) { const h = head(s, budgetFor(room)); c = cut(steady(h.text), room, undefined, h.more); } else c = cut(s, room, safeChar);
     room = c.whole ? room - c.width : 0;
     if (!c.text) continue;
-    const text = links && url ? wrapLink(c.text, url) : c.text;
+    const said = c.whole ? c.text : cutPiece(piece, c.text);
+    const text = links && url ? wrapLink(said, url) : said;
     const codes = String(style ?? '').split(/\s+/).map((name) => SGR[name]).filter(Boolean);
     out += color && codes.length ? `${ESC}[${codes.join(';')}m${text}${ESC}[0m` : text;
   }

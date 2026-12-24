@@ -5,7 +5,7 @@
 // (markdown.js), and moved into the prompt pool as a draft only on a click, where it waits like any other draft.
 import { html, cx, useEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
-import { count, dur, explain, legible } from './format.js';
+import { count, dur, explain, legible, marked } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { Markdown } from './markdown.js';
 import { useOpener } from './notes.js';
@@ -70,7 +70,12 @@ function Answer({ r, offline, onDraft, drafted }) {
   </article>`;
 }
 
-/** What a preview says it will send, in one line: its size, what was masked, its digest, the model and the limits. */
+/**
+ * What a preview says it will send, in one line: its size, what was masked, its digest, the model and the limits; and
+ * where to, with the configuration folder whose login it uses (`folder`), and of the variables its environment has, names
+ * alone, those that may be used before that login (`credentials`) and those that change where its requests go or what they
+ * carry (`gateway`). An older tower's preview has none of the three.
+ */
 function Facts({ p }) {
   const max = Number.isInteger(p.maxRunsPerHour) ? p.maxRunsPerHour : null;
   return html`<p class="assist-facts">${t('as.preview.facts', {
@@ -78,7 +83,9 @@ function Facts({ p }) {
     usd: Number(p.maxUsd ?? 0).toFixed(2), sec: p.timeoutSec ?? '?', sources: Array.isArray(p.settingSources) ? p.settingSources.join(',') : String(p.settingSources ?? ''),
   })}</p>
     <p class="muted">${t('as.preview.none')}${max !== null ? ` · ${t('as.preview.used', { used: max - (p.runsLeft ?? max), max })}` : ''}</p>
-    <p><b>${t('as.preview.to')}</b></p>`;
+    <p><b>${p.folder ? marked(t('as.preview.to', { folder: p.folder })) : t('as.preview.to.any')}</b></p>
+    ${p.credentials?.length > 0 && html`<p>${t('as.preview.credentials', { names: p.credentials.join(', ') })}</p>`}
+    ${p.gateway?.length > 0 && html`<p>${t('as.preview.gateway', { names: p.gateway.join(', ') })}</p>`}`;
 }
 
 /**

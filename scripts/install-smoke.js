@@ -19,9 +19,8 @@
 //
 // A wrong command line prints its usage to stderr, nothing to stdout, and ends 2.
 import fs from 'node:fs';
-import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { startedItself } from './started.js';
 
 /** The session the status line's JSON names: Korean letters, which must come back through each shell unchanged. */
 export const SESSION_NAME = 'smoke-\uC7A5\uBD80';
@@ -111,7 +110,7 @@ function main(argv) {
   throw new Error('');
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (startedItself(import.meta.url)) {
   try {
     process.stdout.write(`${ascii(main(process.argv.slice(2)))}\n`);
   } catch (err) {

@@ -24,8 +24,11 @@ export const ko = {
   // The hook put the goal pinned in the tower into the session (src/cli/lines.js, the north beat), at which point.
   'w.north.sent': '북극성을 세션에 넣음 · {when}', 'w.north.compact': '압축 뒤', 'w.north.resume': '재개 뒤', 'w.north.every': '정해 둔 프롬프트 차례',
   'f.origin.pool': '프롬프트 풀에서', 'f.origin.memo': '메모에서', 'f.origin.assistant': '보좌 세션 초안', 'f.origin.pilot': '오토파일럿 초안',
-  'f.ap.requested': '승인 대기', 'f.ap.allowed': '승인됨', 'f.ap.denied': '거부됨', 'f.ap.withdrawn': '터미널 질문으로 넘어감', 'f.ap.passed': '관제탑이 결정하지 않음', 'f.ap.expired': '기한이 지나 넘어감',
+  'f.ap.requested': '승인 대기', 'f.ap.allowed': '허용함', 'f.ap.denied': '거부함', 'f.ap.withdrawn': '터미널 질문으로 넘어감', 'f.ap.passed': '관제탑이 결정하지 않음', 'f.ap.expired': '기한이 지나 넘어감',
   'f.ap.why.timeout': '훅이 기다리다 시간이 다 됨', 'f.ap.why.error': '훅 오류', 'f.ap.why.unwatched': '관제탑을 보는 사람이 없음', 'f.ap.why.passed': '보는 사람이 없어 게이트가 비켜섬: Claude Code가 제 권한 규칙대로 묻거나 돌림',
+  // How the call of a decided request ended (D118): the whole call, never that a command in it worked.
+  'f.came.notRun': '허용한 호출이 실행되지 않음', 'f.came.cut': '허용한 호출이 중간에 끊김', 'f.came.failed': '허용한 호출이 오류로 끝남', 'f.came.failed.exit': '허용한 호출이 오류로 끝남(종료 코드 {n})', 'f.came.ended': '허용한 호출이 끝남(오류 기록 없음)', 'f.came.failed.words': '오류로 끝남', 'f.came.inferred': '(추정) {came}',
+  'f.came.ran.failed': '거부한 호출이 그래도 실행됨(오류로 끝남)', 'f.came.ran.failed.exit': '거부한 호출이 그래도 실행됨(오류로 끝남, 종료 코드 {n})', 'f.came.ran.ended': '거부한 호출이 그래도 실행됨(오류 기록 없음)', 'f.came.rule': '걸린 규칙 {rule}',
   // An answer request (D91): its kind, and what became of it.
   'f.ans.kind.question': '질문', 'f.ans.kind.plan': '계획', 'f.ans.kind.permission': 'Claude Code의 권한 확인',
   'f.ans.answer': '관제탑에서 답함', 'f.ans.approve': '관제탑에서 계획을 승인함', 'f.ans.reject': '관제탑에서 계획을 거부함', 'f.ans.allow': '관제탑에서 이 호출 한 번 허용함', 'f.ans.deny': '관제탑에서 거부함',
@@ -73,6 +76,8 @@ export const en = {
   'f.origin.pool': 'from the prompt pool', 'f.origin.memo': 'from a memo', 'f.origin.assistant': 'the assisting session\'s draft', 'f.origin.pilot': 'the autopilot\'s draft',
   'f.ap.requested': 'Approval waiting', 'f.ap.allowed': 'Allowed', 'f.ap.denied': 'Denied', 'f.ap.withdrawn': 'handed to the terminal prompt', 'f.ap.passed': 'not decided at the tower', 'f.ap.expired': 'expired and handed on',
   'f.ap.why.timeout': 'the hook stopped waiting', 'f.ap.why.error': 'a hook error', 'f.ap.why.unwatched': 'nobody was watching the tower', 'f.ap.why.passed': 'nobody was watching, so the gate stepped aside: Claude Code asks or runs it by its own permission rules',
+  'f.came.notRun': 'the allowed call did not run', 'f.came.cut': 'the allowed call was cut off', 'f.came.failed': 'the allowed call ended with an error', 'f.came.failed.exit': 'the allowed call ended with an error (exit code {n})', 'f.came.ended': 'the allowed call ended (no error recorded)', 'f.came.failed.words': 'ended with an error', 'f.came.inferred': '(inferred) {came}',
+  'f.came.ran.failed': 'the denied call ran anyway (ended with an error)', 'f.came.ran.failed.exit': 'the denied call ran anyway (ended with an error, exit code {n})', 'f.came.ran.ended': 'the denied call ran anyway (no error recorded)', 'f.came.rule': 'rule {rule}',
   'f.ans.kind.question': 'question', 'f.ans.kind.plan': 'plan', 'f.ans.kind.permission': 'Claude Code\'s permission check',
   'f.ans.answer': 'Answered at the tower', 'f.ans.approve': 'Plan approved at the tower', 'f.ans.reject': 'Plan rejected at the tower', 'f.ans.allow': 'Allowed at the tower, this call only', 'f.ans.deny': 'Denied at the tower',
   'f.ans.terminal': 'answered in the terminal first', 'f.ans.handback': 'sent back to the terminal', 'f.ans.withdrawn': 'the hook stopped waiting · the terminal asks', 'f.ans.withdrawn.headless': 'the hook stopped waiting · a session with no terminal to ask',

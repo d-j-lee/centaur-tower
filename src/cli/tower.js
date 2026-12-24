@@ -203,7 +203,8 @@ export async function glanceFaces({ web = WEB_DIR, read = (p) => fs.readFileSync
 export function glanceFileWithFaces({ index, faces = null, ...rest }) {
   if (!faces) return glanceFileOf({ index, ...rest });
   let rows = [];
-  const made = glanceFileOf({ index: { overview: () => { const view = index.overview(); rows = view.sessions; return view; }, account: (now) => index.account(now), stopDetailOf: (id) => index.stopDetailOf(id) }, ...rest });
+  const made = glanceFileOf({ index: { roots: index.roots, overview: () => { const view = index.overview(); rows = view.sessions; return view; }, account: (now) => index.account(now),
+    accounts: (now) => (typeof index.accounts === 'function' ? index.accounts(now) : []), stopDetailOf: (id) => index.stopDetailOf(id) }, ...rest });
   const byId = new Map(rows.map((row) => [row.id, row]));
   faces.keepOnly?.(new Set(byId.keys()));
   made.file.sessions.slice(0, MAX_SESSIONS).forEach((e) => { const row = byId.get(e.id); if (row) e.face = faceOf(faces(row)); });
@@ -271,11 +272,12 @@ const ADDRESS = /^[A-Za-z0-9.:[\]%_-]{1,255}$/;
  * (review-answer issue 4). What is said of it is its pid, its port and its host — the same record told once however
  * often it comes back, another record told again. Nothing is compared before this tower first wrote: a record found at
  * start is a predecessor's (a second live tower is refused before this one starts), never another process's at work.
- * A stale record, or none, is no alarm: a hook takes a stale heartbeat for no tower and asks nobody.
+ * A stale record, or none, is no alarm: a hook takes a stale heartbeat for no tower and asks nobody. One whose heartbeat is
+ * ahead is an alarm whether or not the process it names runs: a hook of 0.6.0 or older follows it either way.
  * It only sees what is there at a beat: a process that puts this tower's record back before each beat is not seen.
  * @returns {{look:(found:object|null) => ({what:'tower_file', pid:number|null, port:number|null, host:string|null}|null),
- *   wrote:(record:object) => void}} look: tower.json as read now (fresh, else null); wrote: the record this tower wrote,
- *   heartbeat time and all
+ *   wrote:(record:object) => void}} look: tower.json as read now by its heartbeat alone (State#towerRecord), else null;
+ *   wrote: the record this tower wrote, heartbeat time and all
  */
 export function towerFileWatch() {
   let wrote = null;           // the text of the record this tower last wrote
@@ -351,11 +353,12 @@ export function portRefusal(err, port, platform = process.platform) {
 /**
  * Starts a tower. Until it is listening it changes nothing a running tower relies on, and a start
  * that fails — or is stopped half-way — undoes what it began (the demo's scratch directory included).
- * @param {{port?:string|number, host?:string, allowHost?:string[], root?:string[], home?:string, auth?:boolean, open?:boolean, days?:string|number, demo?:boolean, quiet?:boolean,
+ * @param {{port?:string|number, host?:string, allowHost?:string[], root?:string[], home?:string, auth?:boolean, open?:boolean, days?:string|number, demo?:boolean, demoAccounts?:number, quiet?:boolean,
  *          launch?:(url:string)=>void, onStop?:(stop:()=>Promise<void>)=>void, heartbeatMs?:number, log?:(...parts:any[])=>void, input?:import('node:stream').Readable|null,
  *          clock?:()=>number, foreground?:()=>boolean, glanceMs?:number, onGlance?:(what:string)=>void, raise?:(entry:object)=>void,
  *          deepLinkHandler?:(o:{env:object, platform:string, exists:Function, run:Function})=>Promise<string>, loopMs?:number, loopRemakeMs?:number}} opts
  *   allowHost: further names a request's Host may carry (a tunnel, a proxy)
+ *   demoAccounts: tests only: 2 writes a second account's config folder beside the demo's; anything else, the one folder
  *   launch: what `open` hands the address to, instead of the system's browser launcher
  *   onStop: called before anything is created, with the function that undoes whatever exists by the time it is called
  *   log: where the tower's news goes (a failed scan, an internal error, an alarm); stderr by default
@@ -413,7 +416,7 @@ export async function runTower(opts = {}) {
   try {
     if (opts.demo) {
       scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'centaur-demo-'));
-      roots = [path.join(scratch, 'claude')];
+      roots = (opts.demoAccounts === 2 ? ['claude', 'claude-work'] : ['claude']).map((name) => path.join(scratch, name));
       home = path.join(scratch, 'home');
       isAlive = () => true;
     }
@@ -434,7 +437,7 @@ export async function runTower(opts = {}) {
     // hook carries back what the heartbeat wrote. One word for the run — two made every genuine answer look forged. A desk
     // that has none is given one here. No secret: the file is the user's to read; only a mark of which run wrote it.
     if (typeof desk.nonce !== 'string' || !desk.nonce) desk.nonce = crypto.randomBytes(16).toString('base64url');
-    if (opts.demo) stopPulse = startPulse(roots[0], writeDemo(roots[0], desk, state).pulse);
+    if (opts.demo) stopPulse = startPulse(roots[0], writeDemo(roots, desk, state).pulse);
 
     // The token is never written to disk or printed: a process that can read your files or your scrollback must not
     // be able to act as you. It lives in the authority, in this process.
@@ -577,7 +580,7 @@ export async function runTower(opts = {}) {
       const answering = answeringOn(policy);
       if (answering) {
         try {
-          const found = watch.look(state.towerAlive(now));
+          const found = watch.look(state.towerRecord(now));
           if (found) raise({ ...found, at: now });
         } catch { /* the look is the alarm's; the beat is the hooks' and goes on */ }
       }

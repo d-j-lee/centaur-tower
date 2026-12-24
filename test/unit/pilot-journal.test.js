@@ -42,6 +42,22 @@ test('journal: lines go one after another, each pointing at the one before from 
   if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 });
 
+test('journal: a line from before references had kinds and the lines after it are one chain, and the old line is left as it was written (D116)', () => {
+  const { open, file } = setup();
+  open().append(body());                                                  // refs ['a-1'], as 0.6.0 wrote them
+  const old = fs.readFileSync(file, 'utf8');
+  const j = open();
+  const typed = body('allow');
+  typed.situation.refs = ['approval:a-1'];
+  j.append(typed);
+  const again = open();
+  assert.deepEqual([again.verify().ok, again.head().seq], [true, 2]);
+  assert.deepEqual(again.page().lines.map((l) => l.situation.refs), [['approval:a-1'], ['a-1']], 'the newest first, each as written');
+  const text = fs.readFileSync(file, 'utf8');
+  assert.ok(text.startsWith(old), 'not a byte of the old line changed');
+  assert.equal(verifyChain(text.trim().split('\n')).ok, true);
+});
+
 test('journal: past its size it moves to journal-<first seq>.jsonl and goes on in a new file whose first line points at the old one\'s last; a new journal reads on from there', () => {
   const { open, state } = setup();
   const j = open({ maxBytes: 1500 });

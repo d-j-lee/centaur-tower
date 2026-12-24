@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, growth, T0 } from '../helpers.js';
-import { writeTree } from '../../src/demo/fabricate.js';
+import { encodeCwd, writeTree } from '../../src/demo/fabricate.js';
 import { State, DEFAULT_CONFIG } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
@@ -56,6 +56,23 @@ test('digest: the same session and the same fence give the same bytes; another f
   assert.deepEqual(a.basis, { turn: 6, line: detail.lines, at: NOW });
 });
 
+test('digest: the line it was made from is a line of the file, counted from 1 as the page\'s raw view counts them, blank and broken lines before it among them', async () => {
+  const f = long(2);
+  const { detail, root, state, desk } = await detailOf([f]);
+  const lineOf = (d, lang) => { const g = digestOf(d, { now: NOW, kind: 'brief', fence: FENCE, lang }); return [g.basis.line, Number(g.text.match(lang === 'en' ? / · line (\d+) · / : / · 줄 (\d+) · /)[1])]; };
+  assert.deepEqual(lineOf(detail, 'ko'), [f.records.length, f.records.length]);
+  const file = path.join(root, 'projects', encodeCwd(f.cwd), `${f.id}.jsonl`);
+  const more = fake({ id: f.id }).prompt('하나 더').records;
+  fs.appendFileSync(file, ['', '{"type":"assistant","message":{"role":"assi', ...more.map((r) => JSON.stringify(r)), ''].join('\n'));
+  const read = await maskedSession({ roots: [root], state, desk, id: f.id, now: () => NOW, isAlive: () => false });
+  const last = fs.readFileSync(file, 'utf8').split('\n').length - 1;
+  assert.equal(last, f.records.length + 2 + more.length);
+  for (const lang of ['ko', 'en']) assert.deepEqual(lineOf(read, lang), [last, last], lang);
+  // A detail from before the session kept its last line, as a hand-made one: how many records there are, as before. None read: 0.
+  const { lastLine, ...older } = read;
+  assert.deepEqual([lineOf(older, 'ko')[0], lineOf({ ...read, lastLine: -1, lines: 0 }, 'ko')[0], lastLine], [read.lines, 0, last - 1]);
+});
+
 test('digest: every turn line carries its T<n>, and the markers it returns are the ones in the text', async () => {
   const { detail } = await detailOf([long(12)]);
   const d = digestOf(detail, { now: NOW, kind: 'brief', fence: FENCE });
@@ -67,6 +84,13 @@ test('digest: every turn line carries its T<n>, and the markers it returns are t
   for (let n = 1; n <= 12; n += 1) assert.ok(turnLines.some((l) => l.startsWith(`- T${n} `)), `T${n}`);
   for (const m of d.markers) assert.ok(new RegExp(`\\b${m}\\b`).test(d.text), m);
   assert.ok(d.markers.includes('T12') && d.markers.some((m) => /^C\d+$/.test(m)) && d.markers.some((m) => /^A\d+$/.test(m)));
+});
+
+test('digest: a turn that only sent a message to another session says no subagent; one that started one says one', async () => {
+  const { detail } = await detailOf([fake().prompt('tell the other session').tool('SendMessage', { to: 'review', message: 'done' }, { text: 'sent' }).end('Sent.')
+    .prompt('look into it').tool('Agent', { description: 'look', subagent_type: 'Explore', prompt: 'x' }, { text: 'done' }).end('Looked.')]);
+  const lines = digestOf(detail, { now: NOW, kind: 'brief', fence: FENCE }).text.split('\n').filter((l) => /^- T\d+ .* 도구 \d/.test(l));
+  assert.deepEqual(lines.map((l) => / · 서브에이전트 \d+/.exec(l)?.[0] ?? null), [null, ' · 서브에이전트 1']);
 });
 
 test('digest: bounded — a 2,000-turn session fits the limit, and a small limit holds too, the newest turns kept', async () => {
@@ -155,7 +179,7 @@ test('digest: text from the transcript cannot close its fence, and fence-like te
 test('digest: the sections a brief needs — state with its basis, evidence per kind, north star, prompts ≤ 400, checks, jobs, attention, tower facts, what it does not hold', async () => {
   const s = fake();
   s.prompt(`Fix the login bug ${'p'.repeat(600)}`).tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' })
-    .tool('Bash', { command: 'npm test | tail -5' }, { text: 'ok' }).tool('Bash', { command: 'npm run build' }, { error: 'boom' })
+    .tool('Bash', { command: 'npm test | tail -5' }, { text: 'ok' }).tool('Bash', { command: 'npm run build' }, { error: 'Exit code 1\nboom' })
     .background('npm run e2e', { desc: 'e2e' }).end('Started e2e; build failed.');
   const { detail } = await detailOf([s]);
   const d = digestOf(detail, { now: NOW, kind: 'brief', fence: FENCE, include: { memos: [{ text: 'remember the staging flag', at: T0 }] } });
@@ -163,7 +187,7 @@ test('digest: the sections a brief needs — state with its basis, evidence per 
   for (const heading of ['## 상태', '## 북극성', '## 사람의 프롬프트', '## 턴 목록', '## 검사', '## 작업', '## 주의', '## 관제탑', '## 메모', '## 이 다이제스트에 없는 것']) assert.ok(t.includes(heading), heading);
   assert.match(t, /추론|관측/);
   assert.match(t, /build: fail \(C\d+, exit 1\)/);
-  assert.match(t, /test: masked \(C\d+, 종료 코드 가려짐\)/);
+  assert.match(t, /test: masked \(C\d+, 결과 가려짐\)/, 'the screens\' word: the exit status is not always what was hidden');
   assert.match(t, /J1 /);
   assert.match(t, /A1 /);
   const promptLine = t.split('\n').find((l) => l.includes('Fix the login bug') && l.startsWith('- T1 ') && l.includes('ppp'));
@@ -171,6 +195,20 @@ test('digest: the sections a brief needs — state with its basis, evidence per 
   assert.ok(!promptLine.includes('p'.repeat(401)), 'a prompt is cut to 400');
   const en = digestOf(detail, { now: NOW, kind: 'brief', fence: FENCE, lang: 'en' });
   assert.ok(en.text.includes('## State') && en.text.includes('## Turns'));
+  assert.match(en.text, /test: masked \(C\d+, result hidden\)/);
+});
+
+test('digest: a check that failed with no exit code in the record has none in either line that lists it, the session\'s own and a subagent\'s; a code the record says stays', async () => {
+  const f = fake({ id: '77777777-0000-4000-8000-000000000001' }).prompt('go').agent({ type: 'general-purpose', description: 'lint it', build: (a) => a.tool('Bash', { command: 'npm run lint' }, { error: 'lint found problems' }).end('red') })
+    .tool('Bash', { command: 'npm test' }, { error: 'Command timed out after 2m 0s' }).tool('Bash', { command: 'npm run build' }, { error: 'Exit code 2\nno such module' }).end('all red');
+  const { detail } = await detailOf([f]);
+  assert.deepEqual(detail.evidenceDetail.runs.map((r) => [r.category, r.outcome, r.agentId !== null, r.exitUnsaid]), [['lint', 'fail', true, true], ['test', 'fail', false, true], ['build', 'fail', false, undefined]]);
+  for (const lang of ['ko', 'en']) {
+    const { text } = digestOf(detail, { now: NOW, fence: FENCE, lang });
+    assert.deepEqual(text.split('\n').filter((l) => /^ {2}- (lint|test|build): /.test(l)), ['  - lint: fail (C1)', '  - test: fail (C2)', '  - build: fail (C3, exit 2)'], lang);
+    const listed = text.split('\n').filter((l) => /^- C\d+ /.test(l)).map((l) => /(lint|test|build) fail.*?(?= ·| ⟦)/.exec(l)?.[0]);
+    assert.deepEqual(listed, ['lint fail', 'test fail', 'build fail exit 2'], `${lang}: ${text}`);
+  }
 });
 
 test('digest: the human\'s ask follows the digest; a fleet digest has a line per session', async () => {
@@ -513,8 +551,8 @@ test('every system prompt says a masked check is not a pass', () => {
   assert.equal(files.length, 8);
   for (const f of files) {
     const text = fs.readFileSync(path.join(dir, f), 'utf8');
-    if (f.endsWith('.ko.md')) assert.ok(text.includes('종료 코드가 가려진 검사(masked)는 통과로 세지 않는다'), f);
-    else assert.ok(text.includes('A check whose exit status was masked does not count as passing'), f);
+    if (f.endsWith('.ko.md')) assert.ok(text.includes('결과가 가려진 검사(masked)는 통과로 세지 않는다'), f);
+    else assert.ok(text.includes('A check whose result is hidden (masked) does not count as passing'), f);
   }
 });
 

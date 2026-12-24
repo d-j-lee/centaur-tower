@@ -1054,7 +1054,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
 }
 
 /**
- * The words that ask a session to run a check again without a pipe, for a check whose exit a pipe or the like hid.
+ * The words that ask a session to run a check again on its own, for a check whose result the record does not say.
  * The command is written with each hidden character as its code point, and cut to a line's worth.
  */
 export function recheckText(cmd) {

@@ -8,9 +8,8 @@
 //
 // Anything local can write this file (D16). So a hook reads only the time, the cause and the tower it names, ignores a
 // time in the future, another tower and a mark past SKIP_MS, and never reads an end time or anything else in it. All a mark
-// can do is make hooks act as they already do when the tower cannot be reached — no stop, no directives, the terminal
-// asks — which a process able to write here could already bring about by deleting tower.json (D17). It never makes a call
-// pass, and it is never an instruction or an approval (rule 5, D6, D7).
+// can do is make hooks act as they already do when the tower cannot be reached: no stop, no directives, the terminal
+// asks. It never makes a call pass, and it is never an instruction or an approval (rule 5, D6, D7).
 //
 // Pure over a State (src/store/state.js): readHome and writeHome do the reading and the atomic writing, the State's clock
 // the time.

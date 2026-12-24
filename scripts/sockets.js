@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { startedItself } from './started.js';
 
 const EVERY_MS = 2000;
 const LIMIT_MS = 25 * 60_000;      // below the e2e job's 30 minutes: a sampler nobody stops ends with the job anyway
@@ -443,6 +444,6 @@ async function main([command, dir]) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (startedItself(import.meta.url)) {
   main(process.argv.slice(2)).catch((err) => { console.error(`sockets: ${err.message}`); process.exitCode = 1; });
 }

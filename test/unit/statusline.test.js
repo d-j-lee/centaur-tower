@@ -308,6 +308,58 @@ test('--rows 2: the account band beside the fleet — a stop this session met as
   assert.match(line({ home: homeWith(null), cols: 124 })[0], / · 5시간 24% · /, 'before it resets, it is said');
 });
 
+test('--rows 2 with several accounts: the line speaks for its own session\'s account — no other account\'s stop, no other\'s limits', () => {
+  const stop = { type: 'five_hour', resetsAt: T0 + 3600_000, sessionId: OTHER, observedAt: T0 - 60_000 };
+  const used = { fiveHourPct: 5, fiveHourResetsAt: T0 + 7200_000, sevenDayPct: 9, sevenDayResetsAt: T0 + 86_400_000, at: T0 };
+  const accounts = [{ id: 'bbbbbbbb', folder: '.claude-work', name: null, kind: null, stopped: stop, intake: null }, { id: 'aaaaaaaa', folder: '.claude', name: null, kind: null, stopped: null, intake: used }];
+  const second = (sessions, o = {}) => { const home = tmpDir('centaur-home-'); writeGlance(home, glanceFile(sessions, { rate: null, account: { stopped: stop }, accounts }), { now: T0 }); return line({ home, cols: 200, rows: 2, ...o })[1]; };
+  const none = stdin({ rate_limits: undefined });
+  const work = { ...other, account: 'bbbbbbbb' };
+  // The session of the account that did not stop: its own report, else its account's; never the other's stop, which 0.6.0 marked (추정).
+  const mine = [work, entry({ account: 'aaaaaaaa' })];
+  assert.ok(second(mine).endsWith(` │ ${band()}`), second(mine));
+  assert.ok(second(mine, { text: none }).endsWith(` │ ${band({ stopped: null, intake: used })}`));
+  // A session of the stopped account that did not meet the limit itself: its account's stop, marked; the limit is not said twice.
+  const said = second([work, entry({ account: 'bbbbbbbb' })], { text: stdin({ rate_limits: { five_hour: { used_percentage: 100, resets_at: stop.resetsAt / 1000 } } }) });
+  assert.match(said, / │ 사용 한도로 멈춤 · .*에 풀림 \(추정\) · 5시간 한도$/);
+  // A session the tower does not know, and one whose account the glance does not carry: its own limits, no stop.
+  for (const sessions of [[work], [work, entry({ account: 'cccccccc' })], [work, entry()]]) assert.ok(second(sessions).endsWith(` │ ${band()}`), second(sessions));
+  assert.ok(second([work], { text: none }).endsWith(' │ 한도 사용률 모름'));
+});
+
+test('--rows 2 with one account: a session the tower has not read has the account\'s band only when its transcript is in a folder the tower reads; any other has its own report and no stop', () => {
+  const stop = { type: 'five_hour', resetsAt: T0 + 3600_000, sessionId: OTHER, observedAt: T0 - 60_000 };
+  const used = { fiveHourPct: 96, fiveHourResetsAt: stop.resetsAt, sevenDayPct: 62, sevenDayResetsAt: T0 + 86_400_000, at: T0 };
+  const second = ({ folders, at, sessions = [other], own = false }) => {
+    const home = tmpDir('centaur-home-');
+    writeGlance(home, glanceFile(sessions, { rate: used, account: { stopped: stop }, ...(folders === undefined ? {} : { folders }) }), { now: T0 });
+    const text = stdin({ ...(own ? {} : { rate_limits: undefined }), ...(at === undefined ? {} : at === null ? { transcript_path: undefined } : { transcriptPath: at }) });
+    return line({ home, cols: 200, rows: 2, text })[1];
+  };
+  const theirs = ` │ ${band({ stopped: stop, intake: used })}`;
+  assert.match(theirs, /사용 한도로 멈춤.*\(추정\).*96%/);
+  const work = ['/home/dj/.claude-work'];
+  const file = `/projects/-work-shop-api/${SID}.jsonl`;
+  // The tower was started for one folder of two: a session of the other says nothing of that account's, for as long as it runs so.
+  for (const at of [`/home/dj/.claude${file}`, `/home/dj/.claude-work2${file}`, `/home/dj/.Claude-Work${file}`, '/home/dj/.claude-work', `/x/home/dj/.claude-work${file}`]) {
+    assert.ok(second({ folders: work, at }).endsWith(' │ 한도 사용률 모름'), `${at}: ${second({ folders: work, at })}`);
+    assert.ok(second({ folders: work, at, own: true }).endsWith(` │ ${band()}`), at);
+  }
+  assert.ok(second({ folders: ['/home/dj/.claude'], at: `/home/dj/.claude-work${file}` }).endsWith(' │ 한도 사용률 모름'), 'a folder is a whole segment');
+  // A new session of a folder the tower reads, not read yet.
+  for (const folders of [work, ['/home/dj/.claude', ...work], ['/home/dj/.claude-work/'], ['/']]) assert.ok(second({ folders, at: `/home/dj/.claude-work${file}` }).endsWith(theirs), JSON.stringify(folders));
+  // A drive's path and a share's have no case and either separator.
+  for (const [folder, at] of [
+    ['C:\\Users\\DJ\\.claude-work', 'c:\\users\\dj\\.claude-work\\projects\\-work\\s.jsonl'], ['C:\\Users\\DJ\\.claude-work', 'C:/Users/dj/.claude-work/projects/-work/s.jsonl'],
+    ['\\\\nas\\Home\\.claude-work', '//NAS/home/.claude-work/projects/-work/s.jsonl'],
+  ]) assert.ok(second({ folders: [folder], at }).endsWith(theirs), `${folder} · ${at}`);
+  assert.ok(second({ folders: ['C:\\Users\\DJ\\.claude-work'], at: 'C:\\Users\\DJ\\.claude\\projects\\-work\\s.jsonl' }).endsWith(' │ 한도 사용률 모름'));
+  // As before: a session the glance lists, wherever its transcript is; an older tower's glance; an input that names no transcript.
+  assert.ok(second({ folders: work, at: `/home/dj/.claude${file}`, sessions: [other, entry()] }).endsWith(theirs));
+  assert.ok(second({ at: `/home/dj/.claude${file}` }).endsWith(theirs));
+  assert.ok(second({ folders: work, at: null }).endsWith(theirs));
+});
+
 test('a tower approval waiting for this session takes the intention\'s place, and the most urgent other session follows when there is room', () => {
   const home = homeWith([waiting, other]);
   setLang('ko');

@@ -90,11 +90,13 @@ const UNDERSCORE_SPAN = /(?<=^|[\s(\[{"'“‘「『(])(_{1,3})(?![\s_])([^_]*?[
 const DUNDER = /^[A-Za-z0-9]+$/;
 
 function unwrapSpans(line) {
-  // Code is taken out first and put back last, so nothing inside it is read as emphasis.
+  // Code is taken out first and put back last, so nothing inside it is read as emphasis. A span's pattern is tried only
+  // where its mark is: each looks behind at every letter, and a story reads the headline of every turn again at a new line.
   const code = [];
-  let out = line.replace(CODE_SPAN, (_, body) => `\uE000${code.push(body) - 1}\uE001`);
+  let out = line.includes('`') ? line.replace(CODE_SPAN, (_, body) => `\uE000${code.push(body) - 1}\uE001`) : line;
   for (let pass = 0; pass < 2; pass += 1) {              // twice: **bold with *nested* emphasis**
-    out = out.replace(STAR_SPAN, '$2').replace(UNDERSCORE_SPAN, (span, marks, body) => (marks.length === 2 && DUNDER.test(body) ? span : body));
+    if (out.includes('*')) out = out.replace(STAR_SPAN, '$2');
+    if (out.includes('_')) out = out.replace(UNDERSCORE_SPAN, (span, marks, body) => (marks.length === 2 && DUNDER.test(body) ? span : body));
   }
   return out.replace(HELD, (_, i) => code[Number(i)] ?? '');
 }
@@ -114,19 +116,34 @@ export function headline(text, max = 96) {
   return clip(line.replace(/[:：]\s*$/, ''), max);
 }
 
-/** Normalises separators and makes `p` relative to `cwd` when it lives underneath it. */
+/**
+ * The start of a path on a drive as Git Bash (/c/…), Cygwin (/cygdrive/c/…) and WSL (/mnt/c/…) write it, separators as
+ * "/". It is a drive only on Windows or under a drive-letter cwd: from anywhere else /c is a folder.
+ * MOUNTED matches up to the "/" after the drive (replace with '$1:/'), so not the drive alone (`/c`). MOUNTED_DRIVE matches
+ * up to the drive, and the drive alone too (replace with '$1:').
+ */
+export const MOUNTED = /^\/(?:cygdrive\/|mnt\/)?([a-zA-Z])\//;
+export const MOUNTED_DRIVE = /^\/(?:cygdrive\/|mnt\/)?([a-zA-Z])(?=\/|$)/;
+
+/**
+ * Normalises separators and makes `p` relative to `cwd` when it lives underneath it. On a drive and on a network share the
+ * case of a letter tells no two folders apart; on a POSIX path it does.
+ */
 export function relPath(p, cwd) {
   const norm = (x) => asText(x).replace(/\\/g, '/');
   const full = norm(p);
   const base = norm(cwd).replace(/\/+$/, '');
   if (!base) return full;
-  const windows = /^[a-zA-Z]:(\/|$)/.test(base);
-  // Under a drive-letter cwd the same file is also spelled the Git Bash (/c/…), Cygwin (/cygdrive/c/…) and WSL (/mnt/c/…) way.
-  const seen = windows ? full.replace(/^\/(?:cygdrive\/|mnt\/)?([a-zA-Z])\//, '$1:/') : full;
-  const a = windows ? seen.toLowerCase() : seen;
-  const b = windows ? base.toLowerCase() : base;
+  const drive = /^[a-zA-Z]:(\/|$)/.test(base);
+  const seen = drive ? full.replace(MOUNTED, '$1:/') : full;
+  const folds = drive || base.startsWith('//');
+  const a = folds ? seen.toLowerCase() : seen;
+  const b = folds ? base.toLowerCase() : base;
   // Outside the cwd the path comes back as it was written: callers tell "outside" by that.
-  return a.startsWith(`${b}/`) ? seen.slice(base.length + 1) : full;
+  if (!a.startsWith(`${b}/`)) return full;
+  let at = base.length + 1;
+  while (seen[at] === '/') at += 1;       // a separator written twice is one: a "/" left at the head would name the root's
+  return seen.slice(at);
 }
 
 export const baseName = (p) => asText(p).replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? '';

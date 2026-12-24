@@ -94,7 +94,7 @@ const { registerHooks } = await import('node:module');
 
 /**
  * Runs `centaur hook <event>` from `dir` as hooks.json does, without blocking this process (a stub tower in it must
- * answer); resolves with its exit, its output and, with `record`, the repository modules it loaded.
+ * answer); resolves with its exit, its output and, with `record`, the repository modules it loaded and Node's own.
  */
 function hook(dir, home, input, { record = false } = {}) {
   return new Promise((resolve) => {
@@ -115,7 +115,7 @@ function hook(dir, home, input, { record = false } = {}) {
     p.on('close', (status) => {
       const root = pathToFileURL(dir).href;
       const urls = list && fs.existsSync(list) ? fs.readFileSync(list, 'utf8').trim().split('\n') : [];
-      resolve({ status, stdout, stderr, loaded: urls.filter((u) => u.startsWith(`${root}/`)).map((u) => u.slice(root.length + 1)) });
+      resolve({ status, stdout, stderr, loaded: urls.filter((u) => u.startsWith(`${root}/`)).map((u) => u.slice(root.length + 1)), builtins: urls.filter((u) => u.startsWith('node:')) });
     });
     p.stdin.end(JSON.stringify(input));
   });
@@ -172,5 +172,18 @@ test('as a process with no tower: a gated call, a prompt and a turn\'s end load 
     assert.deepEqual([r.status, r.stdout], [0, ''], `${input.hook_event_name}: ${r.stderr}`);
     assert.ok(r.loaded.includes('src/hooks/hook.js'), `the recorder saw the hook run: ${r.loaded}`);
     for (const rel of ONLY_WITH_A_TOWER) assert.ok(!r.loaded.includes(rel), `${input.hook_event_name}: ${rel} was loaded`);
+  }
+});
+
+test('as a process: node:http, which a request to the tower needs, is loaded once a tower is known to run and not before', { skip: typeof registerHooks !== 'function' && 'this Node.js has no module.registerHooks' }, async (t) => {
+  const alone = tmpDir('centaur-home-');
+  const watched = tmpDir('centaur-home-');
+  await stubTower(t, watched);
+  for (const input of [PUSH, { session_id: SID, hook_event_name: 'UserPromptSubmit', prompt: 'x' }, { session_id: SID, hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: 'done?' }]) {
+    const none = await hook(ROOT, alone, input, { record: true });
+    assert.ok(none.builtins.includes('node:net'), `the recorder saw Node's own modules: ${none.builtins}`);
+    assert.ok(!none.builtins.includes('node:http'), `${input.hook_event_name}: node:http was loaded with no tower`);
+    const asked = await hook(ROOT, watched, input, { record: true });
+    assert.ok(asked.builtins.includes('node:http'), `${input.hook_event_name}: ${asked.builtins}`);
   }
 });

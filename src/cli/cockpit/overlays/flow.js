@@ -6,9 +6,10 @@
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { hhmm, outboundWords, wakeGlyph, wakeLabel, STATE_STYLE, STATE_GLYPH } from '../../../../web/js/words.js';
 import { stopWords } from '../../../../web/js/delivery.js';
-import { kindWord, approvalOutcome, askOutcome, directiveOutcome, reasonWords } from '../../../../web/js/ledger.js';
+import { kindWord, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, onlyLaunched, ranAnyway, restsOnUnseen } from '../../../../web/js/ledger.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
 import { wrap } from '../../brief.js';
+import { aside, whole } from '../../term.js';
 import { createList, loader, refusal, letter, fitRow } from './frame.js';
 
 /** A raw view reads at most this many records from where the turn starts. */
@@ -17,7 +18,18 @@ const RAW_LINES = 40;
 const RAW_CHARS = 4000;
 /** How many intentions the head shows. */
 const INTENTS = 3;
+/**
+ * The note under the decisions, by the words on the screen that need one: how a call ended (`came`), what followed a
+ * directive (`after`). Under it, on as many rows as each needs: where a call only started work in the background
+ * (web/js/ledger.js onlyLaunched), that its row says no more, and this terminal's window that says how the work went if it
+ * lists it; and where words rest on what was not seen (restsOnUnseen), what may not show, in the page's words.
+ */
+const FOOT = { came: 'ov.fl.came', after: 'ov.fl.after', both: 'ov.fl.both' };
+/** The rows of the decisions' list that no sentence at the foot takes: its heading and three more, a decision with what it came to. */
+const LIST_KEPT = 4;
 const HUMAN = new Set(['steer', 'directive', 'compact']);
+/** The rows whose outcome is words of the interface's own, which cut may say the opposite. A stop's is a sentence, a push's and a pull request's are names. */
+const OUTCOME_WHOLE = new Set(['directive', 'queued', 'approval', 'question', 'plan']);
 
 const list = (v) => (Array.isArray(v) ? v : []);
 const firstLine = (text) => String(text ?? '').split(/\r?\n/).find((l) => l.trim()) ?? '';
@@ -26,7 +38,9 @@ const firstLine = (text) => String(text ?? '').split(/\r?\n/).find((l) => l.trim
  * wakeLabel: a background task's by how it ended), the page's and every terminal's.
  */
 const wakeWord = (r) => `${wakeGlyph(r.wake)} ${wakeLabel(r) ?? t('turn.wake.other')}`;
-const statsOf = (s) => t('ov.fl.stats', { tools: s?.tools ?? 0, edits: s?.edits ?? 0, errors: s?.errors ?? 0 });
+/** "실행되지 않음 1": how many of the calls did not run; nothing where none. */
+const notRun = (x) => (x?.denied ? t('turn.notRun', { n: x.denied }) : '');
+const statsOf = (s) => [t('ov.fl.stats', { tools: s?.tools ?? 0, edits: s?.edits ?? 0, errors: s?.errors ?? 0 }), notRun(s)].filter(Boolean).join(' · ');
 const checksOf = (checks) => list(checks).map((c) => [c.outcome === 'pass' ? 'green' : c.outcome === 'fail' ? 'red' : 'yellow',
   ` ${c.outcome === 'pass' ? '✓' : c.outcome === 'fail' ? '✗' : '?'}${c.cat ?? ''}`]);
 
@@ -67,7 +81,7 @@ const unread = (r) => (r.unread ? [[STATE_STYLE.your_turn, ` ${STATE_GLYPH.your_
 
 function turnPieces(r) {
   const what = r.human ? [['', firstLine(r.prompt)]] : [['dim', wakeWord(r)]];
-  return [['bold', `T${r.n} `], ['dim', `${hhmm(r.start)} `], ...what, ['dim', ` · ${statsOf(r.stats)}`], ...checksOf(r.checks), ...unread(r)];
+  return [['bold', `T${r.n} `], ['dim', `${hhmm(r.start)} `], ...what, aside('dim', ` · ${statsOf(r.stats)}`), ...checksOf(r.checks), ...unread(r)];
 }
 
 export function createFlow(ctx) {
@@ -94,13 +108,14 @@ export function createFlow(ctx) {
       const id = idOf(r);
       const open = kept.open.has(id);
       if (r.auto) {
-        body.push({ id, pieces: [['bold', `${open ? '▾' : '▸'} `], ['', t('ov.fl.auto', { count: r.count, from: r.from, to: r.to })], ['dim', ` · ${statsOf(r.stats)}`], ...unread(r)] });
+        body.push({ id, pieces: [['bold', `${open ? '▾' : '▸'} `], ['', t('ov.fl.auto', { count: r.count, from: r.from, to: r.to })], aside('dim', ` · ${statsOf(r.stats)}`), ...unread(r)] });
         if (open) for (const n of list(r.turns)) { const m = byN.get(n); if (m) body.push({ pieces: [['', '      '], ...turnPieces(m)] }); }
         continue;
       }
       body.push({ id, pieces: [['bold', `${open ? '▾' : '▸'} `], ...turnPieces(r)] });
       if (!open) continue;
-      for (const p of list(r.phases)) body.push({ pieces: [['dim', '      · '], [p.errors ? 'red' : '', firstLine(p.title) || '—']] });
+      // What did not run stands before a phase's title: a narrow row cuts the title.
+      for (const p of list(r.phases)) body.push({ pieces: [['dim', `      · ${p.denied ? `${notRun(p)} · ` : ''}`], [p.errors ? 'red' : '', firstLine(p.title) || '—']] });
       if (r.phasesMore) body.push({ pieces: [['dim', `      … +${r.phasesMore}`]] });
       if (r.final?.text) body.push({ pieces: [[STATE_STYLE.your_turn, `      ${STATE_GLYPH.your_turn} ${t('w.report')}: `], ['', firstLine(r.final.text)]] });
       if (list(r.changed).length) body.push({ pieces: [['dim', `      ${t('ov.fl.changed', { files: r.changed.join(', ') })}${r.changedMore ? ` +${r.changedMore}` : ''}`]] });
@@ -124,21 +139,48 @@ export function createFlow(ctx) {
     return body;
   }
 
-  function decisionsBody() {
+  /**
+   * What was decided, a row each; and, where a row says how its call ended or what followed a directive, the note at the
+   * foot of the window (FOOT) and the sentences under it (`under`, each its rows): what those words leave out, which the
+   * page says in their title (web/js/flow.js ledgerTip).
+   * What such a row came to, with its reason and what followed, stands under it, on lines of its own: after a long
+   * command it would be the first to be cut.
+   */
+  function decisionsBody(cols) {
     const v = d.value ?? {};
     // The page's ledger from the same inputs (liteOf, D46): what left the machine comes from the commands, the subagents'
     // sending commands and the PR links.
-    const all = decisionsOf({ intents: v.intents ?? [], story: v.story ?? null, directives: v.directives ?? [], approvalsDecided: v.approvalsDecided ?? [], northStar: v.northStarFull ?? null,
+    const all = decisionsOf({ intents: v.intents ?? [], story: v.story ?? null, directives: v.directives ?? [], directivesAfter: v.directivesAfter ?? [], approvalsDecided: v.approvalsDecided ?? [], northStar: v.northStarFull ?? null,
       commands: v.commands ?? [], prs: v.prs ?? [], sentByAgents: v.sentByAgents ?? [], stop: v.stop ?? null });
     const body = [{ pieces: [['bold', t('ov.fl.decisions', { n: all.length })]] }];
+    let came = false;                                  // whether some row says how its call ended,
+    let launched = false;                              // …some row only that its call started work in the background,
+    let after = false;                                 // …some row what followed a directive,
+    let unseen = false;                                // …and some such row in words that rest on what was not seen
     for (const x of all) {
-      const came = outcomeWords(x, v.headless === true);
-      // Why, in the page's words (web/js/flow.js ledgerReason): said without a terminal in a headless session (K5).
-      const why = reasonWords(x, v.headless === true);
-      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''],
-        ['dim', came ? ` · ${came}` : ''], ['dim', why ? ` — ${why}` : ''], ['dim', Number.isFinite(x.ref) ? ` · T${x.ref}` : '']] });
+      // The page's words for the row (web/js/ledger.js ledgerWords), its reason said without a terminal in a headless session (K5).
+      const said = ledgerWords(x, outcomeWords, v.headless === true);
+      const followed = followedWords(x) !== '';
+      // A reason with nothing before it brings its own dash.
+      const beside = followed || !said ? '' : said.startsWith(' ') ? said : ` · ${said}`;
+      // What it came to is whole or not there on a narrow row, and its reason, a piece of its own, is cut at its end. Cut,
+      // "깨움(추정)" says that it woke, "전달 확인 실패" that the hand-over was seen, "관제탑이 결정하지 않음" that the tower decided.
+      const own = beside && OUTCOME_WHOLE.has(x.kind) ? ` · ${outcomeWords(x, v.headless === true)}` : '';
+      const out = own && beside.startsWith(own) ? [whole('dim', own), ['dim', beside.slice(own.length)]] : [['dim', beside]];
+      // The turn with what says it is inferred, the same.
+      const turn = whole('dim', Number.isFinite(x.ref) ? ` · T${x.ref}${x.refBy ? ` ${t('wd.inferred')}` : ''}` : '');
+      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', kindWord(x)], ['', x.text ? ` ${firstLine(x.text)}` : ''], ...out, turn] });
+      if (!followed) continue;
+      if (onlyLaunched(x)) launched = true;
+      else if (x.kind === 'approval') came = true;
+      else after = true;
+      if (restsOnUnseen(x)) unseen = true;
+      const style = ranAnyway(x) ? 'red' : 'dim';
+      for (const line of wrap(said, Math.max(8, cols - 7), { even: true })) body.push({ pieces: [['', '      '], [style, line]] });
     }
-    return body;
+    const foot = came && after ? FOOT.both : came ? FOOT.came : after ? FOOT.after : null;
+    const under = [launched ? t('ov.fl.launched') : '', unseen ? t('flow.after.unseen.tip') : ''].filter(Boolean).map((said) => wrap(said, Math.max(8, cols - 1), { even: true }));
+    return { body, note: foot ? [['dim', t(foot)]] : null, under };
   }
 
   function openRaw() {
@@ -170,7 +212,15 @@ export function createFlow(ctx) {
       const room = Math.max(1, rows - lead.length);
       let out;
       if (mode === 'raw') out = scroll.layout({ cols, rows: room, head: [['bold', t('raw.h')], ['dim', ` · ${t('raw.line', { n: `${raw.from}–${raw.to}` })}`]], body: rawBody(cols), keys: t('ov.fl.keys.raw') });
-      else if (mode === 'decisions') out = scroll.layout({ cols, rows: room, head, body: decisionsBody(), keys: t('ov.fl.keys.decisions') });
+      else if (mode === 'decisions') {
+        const { body, note, under } = decisionsBody(cols);
+        // Each whole or not at all, in what the title, the first rows of the list, the note and the keys leave.
+        const left = room - (note ? 3 : 2) - Math.min(body.length, LIST_KEPT);
+        const foot = [];
+        for (const said of under) if (foot.length + said.length <= left) foot.push(...said);
+        out = scroll.layout({ cols, rows: room - foot.length, head, body, note, keys: t('ov.fl.keys.decisions') });
+        out.splice(-1, 0, ...foot.map((line) => [['dim', line]]));
+      }
       else out = view.layout({ cols, rows: room, head, body: turnsBody(flat, folded), keys: t('ov.fl.keys') });
       return [out[0], ...lead, ...out.slice(1)].slice(0, Math.max(1, rows));
     },

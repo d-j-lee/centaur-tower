@@ -1,11 +1,12 @@
-// The session's workspace: the files it changed first, then the folders it worked in, one file at a time, and what the
-// session did to that file. The lite detail carries the fifty files it touched most; the workspace reader (its own
-// routes, src/server/routes/workspace.js) lists the session's directories and the files it changed, a folder, a file —
-// masked and cut as src/store/workspace.js reads it — and the jobs routes what this session did to one file (its and its
-// subagents' edit and write tool calls, re-read from its transcript, masked and cut), for any file opened, changed or
-// only browsed to. A markdown file opens as a document (markdown.js): a table of contents, sections that fold, a mark on
-// the sections that changed while it was shown. A snapshot carries none of that: only the list of files. Nothing a file
-// or a transcript holds is inserted as HTML (rule 8): every piece is text, and its hidden characters are marked.
+// The session's workspace: the files it and its subagents changed first, then the folders it worked in, one file at a
+// time, and what the session did to that file. The lite detail carries the fifty files it touched most and the fifty its
+// subagents changed most; the workspace reader (its own routes, src/server/routes/workspace.js) lists the session's
+// directories and the files it and its subagents changed, a folder, a file — masked and cut as src/store/workspace.js
+// reads it — and the jobs routes what this session did to one file (its and its subagents' edit and write tool calls,
+// re-read from its transcript, masked and cut), for any file opened, changed or only browsed to. A markdown file opens as
+// a document (markdown.js): a table of contents, sections that fold, a mark on the sections that changed while it was
+// shown. A snapshot carries none of that: only the list of files. Nothing a file or a transcript holds is inserted as
+// HTML (rule 8): every piece is text, and its hidden characters are marked.
 import { html, cx, useEffect, useMemo, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { ago, clock, codePoint, count, explain, legible, legibleText, marked } from './format.js';
@@ -50,15 +51,28 @@ function absIn(root, rel) {
 /** Why a path or a reading was refused, in words: the reader's reason when it gave one, else the refusal's. */
 const whyOf = (e) => (e?.why ? tOr(`ws.why.${e.why}`, explain(e)) : explain(e));
 
-/** The files the lite detail carries: the fifty the session touched most, with their counts. */
+/**
+ * How many files the session read or changed and its subagents changed, as the tab and the list it opens say it: each
+ * file once (`filesDistinct`, the tower's count). A detail from a tower that sends none: its two lists' lengths together.
+ */
+export const filesSaid = (d) => d.filesDistinct ?? (d.filesTotal ?? list(d.files).length) + n(d.filesByAgentsTotal);
+
+/**
+ * The files the lite detail carries, with their counts: the fifty the session touched most, then the fifty its subagents
+ * changed most, each marked so (what they read is not counted: no number). A file both changed has a row in each,
+ * so what the two lists leave out is said in rows.
+ */
 function LiteFiles({ d, now }) {
   const files = list(d.files);
-  if (!files.length) return html`<p class="muted">${t('files.empty')}</p>`;
+  const theirs = list(d.filesByAgents);
+  if (!files.length && !theirs.length) return html`<p class="muted">${t('files.empty')}</p>`;
+  const rest = Math.max(0, n(d.filesTotal) - files.length) + Math.max(0, n(d.filesByAgentsTotal) - theirs.length);
+  const row = (f, byAgent) => html`<tr key=${byAgent ? `a:${f.path}` : f.path}><td><span class="mono" translate=${false}>${legible(f.path)}</span>${byAgent && html` <span class="flag">${t('wsv.touched.byAgent')}</span>`}</td><td class="num">${n(f.reads) || ''}</td><td class="num">${n(f.edits) + n(f.writes) || ''}</td>
+        <td class="num">${n(f.added) + n(f.removed) > 0 ? html`<span class="plus">+${n(f.added)}</span> <span class="minus">−${n(f.removed)}</span>` : ''}</td><td class="num muted">${ago(f.last, now)}</td></tr>`;
   return html`<div>
     <table class="table"><thead><tr><th>${t('files.path')}</th><th class="num">${t('files.reads')}</th><th class="num">${t('files.edits')}</th><th class="num">${t('files.lines')}</th><th class="num">${t('files.last')}</th></tr></thead>
-      <tbody>${files.map((f) => html`<tr key=${f.path}><td class="mono" translate=${false}>${f.path}</td><td class="num">${n(f.reads) || ''}</td><td class="num">${n(f.edits) + n(f.writes) || ''}</td>
-        <td class="num">${n(f.added) + n(f.removed) > 0 ? html`<span class="plus">+${n(f.added)}</span> <span class="minus">−${n(f.removed)}</span>` : ''}</td><td class="num muted">${ago(f.last, now)}</td></tr>`)}</tbody></table>
-    ${d.filesTotal > files.length && html`<p class="muted">${t('pg.files.more', { n: d.filesTotal - files.length })}</p>`}
+      <tbody>${files.map((f) => row(f, false))}${theirs.map((f) => row(f, true))}</tbody></table>
+    ${rest > 0 && html`<p class="muted">${t('pg.files.more', { n: rest })}</p>`}
   </div>`;
 }
 
@@ -144,13 +158,14 @@ function Cell({ cell, piece, onMore, onWide }) {
 /**
  * One Edit, MultiEdit, Write or NotebookEdit call of the session on the file: when, by whom, and the lines it changed.
  * `before`, `tooLarge`, `tooMuch`: from rebuild(). `shellsBefore`: commands that change project files ran since the call
- * before. `plan`: what drawPlan() draws of it — folded, it is one line with its number of edits and a button.
+ * before. `plan`: what drawPlan() draws of it — folded, it is one line with its number of edits and a button. The turn of
+ * a subagent's call is inferred from its time (`turnBy`), and says so.
  */
-function Call({ c, before, tooLarge, tooMuch, plan, onOpen, onMore, onWide }) {
+export function Call({ c, before, tooLarge, tooMuch, plan, onOpen, onMore, onWide }) {
   const masked = n(c.masked?.values) + n(c.masked?.patterns);
   const kib = (b) => Math.max(1, Math.round(n(b) / 1024));
   const head = html`<b>${c.tool}</b>
-      ${Number.isInteger(c.turn) && html` <span>${t('wsv.call.turn', { n: c.turn })}</span>`}
+      ${Number.isInteger(c.turn) && html` <span>${t(c.turnBy ? 'wsv.call.turn.inferred' : 'wsv.call.turn', { n: c.turn })}</span>`}
       ${c.agentId && html` <span class="muted" translate=${false}>${t('wsv.call.agent')} ${marked(c.agent || c.agentId)}</span>`}
       ${Number.isFinite(c.ts) && html` <span class="muted" title=${clock(c.ts, true)}>${clock(c.ts)}</span>`}
       ${c.failed && html` <span class="flag is-alarm">${t('wsv.call.failed')}</span>`}
@@ -222,7 +237,7 @@ const callKey = (c) => (c.agentId ? `${c.agentId}:${c.line}` : String(c.line));
  * the session's touched list does not hold (browsed to): shown only when the session has calls on it. The texts before
  * each call are rebuilt (rebuild()) and the diffs drawn (drawPlan(): DRAW_ROWS rows and DRAW_CHARS characters at first,
  * the newest calls first, LINE_CHARS of a line) once per answer: a re-read that brings the answer on screen again, told
- * by its text, rebuilds and draws nothing.
+ * by its text, rebuilds and draws nothing. A device path is refused here as the file was, `unc`: the file's refusal says it.
  */
 function FileEdits({ id, path, moved, quiet = false }) {
   const [got, setGot] = useState(null);
@@ -247,7 +262,7 @@ function FileEdits({ id, path, moved, quiet = false }) {
   const cache = useMemo(() => new Map(), [given]);
   const plan = useMemo(() => drawPlan(given, built, { keys, opened, more, wide, cache }), [given, built, keys, opened, more, wide, cache]);
   const drawn = useMemo(() => html`<${CallList} given=${given} keys=${keys} built=${built} plan=${plan} setOpened=${setOpened} setMore=${setMore} setWide=${setWide} />`, [plan]);
-  if (quiet && !(got?.ok && (given.length || got.ok.earlier > 0))) return null;
+  if (got?.error?.why === 'unc' || (quiet && !(got?.ok && (given.length || got.ok.earlier > 0)))) return null;
   return html`<section class="ws-edits" aria-label=${t('wsv.edits')}>
     <h3>${t('wsv.edits')}</h3>
     <p class="muted ws-edits-scope">${t('wsv.edits.scope')}</p>
@@ -266,7 +281,9 @@ function FileEdits({ id, path, moved, quiet = false }) {
  * the same view across readings and can mark the sections that changed. `opened` goes up each time the human opens a
  * file: when the panes are stacked, the file is brought into sight and its name takes the focus (a screen reader hears
  * which file opened), and once more when that file's first reading arrives, since only then is there text below the
- * name to scroll it to the top. Later readings never move the page. Side by side, nothing moves.
+ * name to scroll it to the top. Later readings never move the page. Side by side, nothing moves. Under a refused file
+ * what the session did to it is not asked for, except where the refusal is `unc`: a file on a network share is not
+ * opened, and its calls are the transcript's own.
  */
 function FileView({ id, sel, roots, touched, moved, maxKiB, now, onOpen, opened = 0 }) {
   const [got, setGot] = useState(null);
@@ -317,7 +334,7 @@ function FileView({ id, sel, roots, touched, moved, maxKiB, now, onOpen, opened 
       open=${home ? (p) => onOpen({ root: home.root, path: p }) : undefined} />`}
     ${f?.kind === 'text' && html`<pre class="ws-text" translate=${false}>${legible(f.text ?? '')}</pre>`}
     ${f?.kind === 'image' && (IMAGE.test(f.dataUrl ?? '') ? html`<img class="ws-image" src=${f.dataUrl} alt=${nameOf(abs)} />` : html`<p class="muted">${t('ws.why.not_text')}</p>`)}
-    ${got?.key === key && error?.status !== 403 && html`<${FileEdits} id=${id} path=${own?.path ?? abs} moved=${moved} quiet=${!own} />`}
+    ${got?.key === key && (error?.status !== 403 || error.why === 'unc') && html`<${FileEdits} id=${id} path=${own?.path ?? abs} moved=${moved} quiet=${!own} />`}
   </div>`;
 }
 
@@ -356,23 +373,26 @@ function Folder({ id, root, path, moved, open, onOpen, onBrowse }) {
   </div>`;
 }
 
-/** The files this session changed, first: each opened as written, wherever it is (a plan in the scratch folder too). */
-function Touched({ touched, open, onOpen }) {
+/**
+ * The files this session and its subagents changed, first: each opened as written, wherever it is (a plan in the scratch
+ * folder too), one only a subagent changed marked so. `total`: how many there are, where the list is cut.
+ */
+function Touched({ touched, total, open, onOpen }) {
   if (!touched.length) return html`<p class="muted">${t('wsv.touched.none')}</p>`;
   return html`<ul class="ws-touched">${touched.slice(0, TOUCHED_SHOWN).map((f) => {
     const at = open?.touched === f.path;
     return html`<li key=${f.path} data-touched=${f.path}>
       <button type="button" class=${cx('linkish', 'ws-open', at && 'is-open')} aria-current=${at ? 'true' : undefined} onClick=${() => onOpen({ touched: f.path })}>
         <span class="mono" translate=${false}>${legible(nameOf(f.path))}</span></button>
-      ${f.scratch && html` <span class="flag">${t('ws.scratch')}</span>`}${f.outside && html` <span class="flag">${t('ws.outside')}</span>`}
+      ${f.scratch && html` <span class="flag">${t('ws.scratch')}</span>`}${f.outside && html` <span class="flag">${t('ws.outside')}</span>`}${f.byAgents && html` <span class="flag">${t('wsv.touched.byAgent')}</span>`}
       <div class="muted ws-where mono" translate=${false}>${legible(dirOf(f.path))}</div>
       <div class="muted">${t('wsv.touched.count', { e: n(f.edits), w: n(f.writes) })}</div>
     </li>`;
   })}
-  ${touched.length > TOUCHED_SHOWN && html`<li class="muted">${t('ws.listed', { n: touched.length, m: TOUCHED_SHOWN })}</li>`}</ul>`;
+  ${total > TOUCHED_SHOWN && html`<li class="muted">${t('ws.listed', { n: total, m: TOUCHED_SHOWN })}</li>`}</ul>`;
 }
 
-/** The viewer: the files the session changed and the folders on one side, the file opened on the other. */
+/** The viewer: the files the session and its subagents changed and the folders on one side, the file opened on the other. */
 function Viewer({ d, now }) {
   const id = d.id;
   const [ws, setWs] = useState(null);
@@ -383,8 +403,11 @@ function Viewer({ d, now }) {
   // What moves the viewer to read again: the files the session touched, as the lite detail counts them, how many edit
   // and write calls it made, failed ones included, and how many of those have their result. Each part on its own: an
   // edit of a file below the top fifty moves no row of the list, a failed one moves no file's counts, and a result that
-  // comes in a later scan than its call, failed or done, moves only the last count.
-  const moved = JSON.stringify([d.filesTotal ?? 0, d.fileCalls ?? 0, d.fileSettled ?? 0, list(d.files).map((f) => [f.path, n(f.edits), n(f.writes), f.last ?? null])]);
+  // comes in a later scan than its call, failed or done, moves only the last count. A subagent's edits move none of
+  // these: its call moves how many files the subagents changed, or the files and the lines the session's counts say (one
+  // of a notebook, which has no line count, only the first time); its result, how many of the subagents' edits have one,
+  // or, where it is an error, takes back what the call moved.
+  const moved = JSON.stringify([d.filesTotal ?? 0, d.fileCalls ?? 0, d.fileSettled ?? 0, d.filesByAgentsTotal ?? 0, d.filesByAgentsSettled ?? 0, n(d.counts?.files), n(d.counts?.added), n(d.counts?.removed), list(d.files).map((f) => [f.path, n(f.edits), n(f.writes), f.last ?? null])]);
   useEffect(() => {
     let live = true;
     api.workspace(id).then((x) => { if (live) { setWs(x); setError(null); } }, (e) => { if (live) setError(e); });
@@ -406,7 +429,7 @@ function Viewer({ d, now }) {
     <div class="ws-panes">
       <aside class="ws-side">
         <section class="ws-side-touched" aria-label=${t('wsv.touched')}><h3>${t('wsv.touched')}</h3>
-          <${Touched} touched=${touched} open=${open} onOpen=${onOpen} /></section>
+          <${Touched} touched=${touched} total=${ws.touchedTotal ?? touched.length} open=${open} onOpen=${onOpen} /></section>
         <section class="ws-side-tree" aria-label=${t('wsv.tree')}><h3>${t('wsv.tree')}</h3>
           ${projects.length > 1 && html`<label class="ws-root-pick">${t('wsv.root.pick')} <select value=${folder?.root ?? projects[0].path} onChange=${(e) => onBrowse(e.target.value, '')}>
             ${projects.map((r) => html`<option value=${r.path}>${legibleText(r.path)}</option>`)}</select></label>`}
@@ -420,13 +443,14 @@ function Viewer({ d, now }) {
           : html`<p class="muted ws-pick">${t('wsv.pick')}</p>`}
       </section>
     </div>
-    <details class="ws-all"><summary>${t('wsv.all', { n: d.filesTotal ?? list(d.files).length })}</summary><${LiteFiles} d=${d} now=${now} /></details>
+    <details class="ws-all"><summary>${t('wsv.all', { n: filesSaid(d) })}</summary><${LiteFiles} d=${d} now=${now} /></details>
   </div>`;
 }
 
 /**
  * The Workspace tab. In a snapshot, the list of files the lite detail carries, and a word that the viewer is not there.
- * @param {{d:object, now:number}} props d: the lite detail (files: the top fifty, filesTotal: how many there are)
+ * @param {{d:object, now:number}} props d: the lite detail (files: the top fifty, filesTotal: how many there are;
+ *   filesByAgents and filesByAgentsTotal: the same of the files its subagents changed; filesDistinct: how many files the two are)
  */
 export function WorkspaceTab({ d, now }) {
   if (isSnapshot) return html`<div class="ws-viewer is-snapshot"><p class="muted">${t('wsv.snapshot')}</p><${LiteFiles} d=${d} now=${now} /></div>`;

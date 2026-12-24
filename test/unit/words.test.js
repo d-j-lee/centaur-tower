@@ -447,12 +447,19 @@ test('what left the machine has words in both languages: the ledger\'s push and 
   setLang('ko');
   assert.equal(outboundWords({ kind: 'push', text: 'main', remote: 'origin', n: 1 }), '→ origin');
   assert.equal(outboundWords({ kind: 'push', text: 'main', remote: 'origin', n: 3, force: true }), '→ origin · 강제 · 3번');
-  assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12 }), '합침 #12');
-  assert.equal(outboundWords({ kind: 'pr', outcome: 'opened', number: null }), '열림');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12 }), '합치기 요청 #12');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'opened', number: null }), '만들기 요청');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12, repo: 'acme/web' }), '합치기 요청 #12', 'one repository in the ledger: not said');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12, repo: 'acme/web', showRepo: true }), '합치기 요청 acme/web#12');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12, repo: null, showRepo: true }), '합치기 요청 #12');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'opened', number: null, repo: 'acme/web', showRepo: true }), '만들기 요청 acme/web');
+  assert.equal(outboundWords({ kind: 'push', text: 'main', remote: 'origin', n: 2, force: true, cut: true }), '→ origin · 강제 · 2번 · 호출이 중간에 끊김');
+  assert.equal(outboundWords({ kind: 'push', text: null, remote: null, n: 1, cut: true }), '호출이 중간에 끊김', 'a push that names nothing still says its call was cut off');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12, cut: true }), '합치기 요청 #12 · 호출이 중간에 끊김');
   assert.equal(outboundWords({ kind: 'prompt', text: 'x' }), '', 'anything else is not this function\'s');
   setLang('en');
   assert.equal(outboundWords({ kind: 'push', text: 'main', remote: 'origin', n: 3, force: true }), '→ origin · forced · 3 times');
-  assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12 }), 'merged #12');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12 }), 'merge requested #12');
   setLang('ko');
 });
 

@@ -1,24 +1,28 @@
-// `w`: the files the focused session changed, and which of them it edited after its last passing check. Which checks
-// stand is evidence.js's rule (standingPasses, isAfter) — the one the state word in the header is made of: each
-// category's latest run that decides, a subagent's included, and an edit is checked when one of them passed after it.
-// When a file was last edited is read from the story's edit steps — the index adds nothing for this — and the window
-// says so: a step keeps at most 40 items (story.js), so a step after the check that held more may hide a file, and the
-// files' own last line moves on a read too, so it does not say when. A scratch file (session.js changesProject) changes
-// nothing a check verified, as the evidence counts it. A path is made absolute against the directory the session was in
-// when it edited the file (the story item's `cwd`), not the one it is in now; a file past the items its step kept, against
-// its step's (placer). A path in the session's tree is a link (OSC 8, where the terminal takes them) to that absolute
-// file:// URL, every segment encoded, a drive letter kept on Windows — none for a network or device path, a path outside
-// the tree, or a file of a type the opener runs on open: Windows' (and a possible 8.3 short name) where Windows opens it,
-// macOS's or Linux's elsewhere, where a file inside a bundle below the tree is none either (linkFor). `c` copies the
-// absolute path as shown, linked or not — never a path with a control character in it, which a paste would run as more
-// than one line — and says what it copied, that a path no directory places is relative (it is copied as shown), and to
-// quote one that holds a character a shell reads; where the row is short, by what a paste risks (fitNotes).
+// `w`: the files the focused session and its subagents changed — those its count counts (counts.files), a row each, and its
+// scratch files — and which of them were edited after its last passing check. Which checks stand is evidence.js's rule
+// (standingPasses, isAfter) — the one the state word in the header is made of: each category's latest run that decides, a
+// subagent's included, and an edit is checked when one of them passed after it. When the session last edited a file is
+// read from the story's edit steps, and the window says so: a step keeps at most 40 items (story.js), so a step after the
+// check that held more may hide a file, and the files' own last line moves on a read too, so it does not say when. A file
+// the session's own list has no row for takes the line the count keeps (filesOwn), and what a subagent changed the time it
+// changed it (filesByAgents). A scratch file (session.js changesProject) changes nothing a check verified, as the evidence
+// counts it. A counted file's whole path is the count's; a scratch file's is made absolute against the directory the
+// session was in when it edited the file (the story item's `cwd`), not the one it is in now, or, past the items its step
+// kept, against its step's (placer); one under "~/" is a home folder's, which no directory places. A path in the session's
+// tree is a link (OSC 8, where the terminal takes them) to that absolute file:// URL, every segment encoded, a drive letter
+// kept on Windows — none for a network or device path, a path outside the tree, or a file of a type the opener runs on
+// open: Windows' (and a possible 8.3 short name) where Windows opens it, macOS's or Linux's elsewhere, where a file inside a
+// bundle below the tree is none either (linkFor). `c` copies the absolute path as shown, linked or not — never a path with
+// a control character in it, which a paste would run as more than one line — and says what it copied, that "~" is the home
+// folder in one under "~/" and that any other no directory places is relative (both are copied as shown), and to quote
+// one that holds a character a shell reads, after its "~/"; where the row is short, by what a paste risks (fitNotes).
 import path from 'node:path';
 import { t } from '../../../../web/js/i18n.js';
 import { ago, evidenceLabel } from '../../../../web/js/words.js';
-import { isAfter, standingPasses } from '../../../core/evidence.js';
+import { fileKeyOf, isAfter, standingPasses } from '../../../core/evidence.js';
 import { insideDir, isNetworkPath } from '../../../core/pathpolicy.js';
 import { changesProject } from '../../../core/session.js';
+import { relPath } from '../../../core/text.js';
 import { wrap } from '../../brief.js';
 import { safe } from '../../term.js';
 import { createList, fitNotes, messageNotes, loader, refusal, letter } from './frame.js';
@@ -28,11 +32,14 @@ const firstLine = (text) => String(text ?? '').split(/\r?\n/).find((l) => l.trim
 const isWin = (p) => /^[A-Za-z]:([\\/]|$)/.test(p) || /^\\\\/.test(p);
 const enc = (segments) => segments.filter((s) => s !== '').map(encodeURIComponent).join('/');
 
-/** The path made absolute against `base` (the directory the session works in), in its own platform's form. */
+/**
+ * The path made absolute against `base` (the directory the session works in), in its own platform's form. The session model
+ * keeps a share's path with "/": "//host/share/…" is a share where `base` is on Windows, and "/host/share/…" elsewhere.
+ */
 export function absoluteOf(p, base) {
   const s = String(p ?? '');
   if (!s) return null;
-  if (isWin(s)) return path.win32.normalize(s);
+  if (isWin(s) || (isNetworkPath(s) && isWin(String(base ?? '')))) return path.win32.normalize(s);
   if (s.startsWith('/')) return path.posix.normalize(s);
   if (!base) return null;
   const b = String(base);
@@ -159,13 +166,27 @@ function placer(story) {
   };
 }
 
+/** Is it written as a path in the writer's home directory? "~name/a.md" is not taken for one (as store/workspace.js). */
+const underHome = (p) => /^~[\\/]/.test(p);
+
+/** The rows of the detail's list `rows` (filesOwn, filesByAgents), each under the key its file is counted by. */
+const byKey = (rows, cwd) => new Map(list(rows).map((f) => [fileKeyOf(f.abs, cwd), f]));
+
 /**
- * The marks. `pass` is the latest check that stands as passed (evidence.js standingPasses: each category's latest run
- * that decides, a subagent's included); a file is edited after it when its last edit is after every one that stands —
- * isAfter, the rule the evidence state uses. A file's last edit is its latest item in the story's edit steps, with the
- * directory the session was in then (`cwd`); `abs` is the path made absolute against that directory — for a file past
- * the items a step keeps, the directory of its step (placer) — or null when it is relative and no directory places it.
- * `missed` counts the edit steps after the check that held more items than were kept.
+ * The files and their marks: a row for each file the session's count counts (`filesOwn`, `filesByAgents`), and one for
+ * each scratch file. The session's own list (`files`) comes first: two rows of one file, spelled from two directories,
+ * are one here, the one it edited last. A counted file with no row there — a second file of the same relative path, or
+ * one only a subagent changed (`byAgents`) — follows. The edits and writes of a counted file are the count's, its
+ * subagents' added.
+ *
+ * `pass` is the latest check that stands as passed (evidence.js standingPasses: each category's latest run that decides,
+ * a subagent's included); a file is edited after it when its last edit is after every one that stands — isAfter, the rule
+ * the evidence state uses —, the session's own or a subagent's, which only its time places. The session's own is the
+ * file's latest item in the story's edit steps, with the directory the session was in then (`cwd`), or, where its list
+ * holds no such edit, the count's last line. `abs` is the count's whole path; for a file it does not count, the path made
+ * absolute against that directory — for one past the items a step keeps, the directory of its step (placer) — or null when
+ * it is relative and no directory places it, or is under "~/". `missed` counts the edit steps after the check that held
+ * more items than were kept.
  */
 export function editsAfterCheck(d, o = {}) {
   const base = d?.resume?.cwd ?? d?.cwd ?? null;
@@ -188,13 +209,42 @@ export function editsAfterCheck(d, o = {}) {
       }
     }
   }
-  const files = list(d?.files).filter((f) => (f.edits ?? 0) + (f.writes ?? 0) > 0).map((f) => {
+  const own = byKey(d?.filesOwn, d?.cwd);
+  const theirs = byKey(d?.filesByAgents, d?.cwd);
+  const rows = new Map();                                  // the key a file is counted by → its row
+  for (const f of list(d?.files)) {
+    if (!((f.edits ?? 0) + (f.writes ?? 0) > 0)) continue;
     const item = lastEdit.get(relOf(f.path, base)) ?? null;
     const where = item ? dirOf(item) : typeof f.editCwd === 'string' && f.editCwd ? f.editCwd : (place ??= placer(d?.story))(f);
-    const abs = absoluteOf(item ? item.detail : f.path, where);
-    const scratch = !!item && !changesProject({ cwd: d?.cwd ?? null, cwdNow: where }, abs ?? String(item.detail));
-    const mark = scratch ? 'scratch' : !pass ? 'unchecked' : !item ? 'unknown' : checked({ l: item.l, t: item.t ?? null }) ? 'before' : 'after';
-    return { ...f, mark, lastEdit: item?.l ?? null, abs, link: abs ? linkFor(abs, d?.cwd ?? null, o) : null };
+    const written = item ? item.detail : f.path;
+    const joined = absoluteOf(written, where);
+    const scratch = !!item && !changesProject({ cwd: d?.cwd ?? null, cwdNow: where }, joined ?? String(item.detail));
+    // A name that begins with "~" is a home folder's as it was written, and one in this directory cut short: whichever is
+    // counted. One under "~/" that neither count holds is the home folder's.
+    const keys = [fileKeyOf(written, where), fileKeyOf(joined)];
+    const counted = keys.find((k) => own.has(k) || theirs.has(k));
+    const abs = counted === undefined && underHome(written) ? null : joined;
+    const key = counted ?? (abs && keys[1]) ?? keys[0];
+    const same = rows.get(key);
+    const row = { f, item, abs, scratch };
+    if (!same) { rows.set(key, row); continue; }
+    const kept = (item?.l ?? -1) > (same.item?.l ?? -1) ? row : same;
+    const sum = (what) => (f[what] ?? 0) + (same.f[what] ?? 0);
+    rows.set(key, { ...kept, f: { ...kept.f, edits: sum('edits'), writes: sum('writes'), reads: sum('reads') } });
+  }
+  for (const [key, c] of own) if (!rows.has(key)) rows.set(key, { f: { path: relPath(c.abs, base), edits: 0, writes: 0, reads: 0 }, added: true });
+  for (const [key, c] of theirs) if (!rows.has(key)) rows.set(key, { f: { path: relPath(c.abs, base), edits: 0, writes: 0, reads: 0, byAgents: true }, added: true });
+  const files = [...rows].map(([key, { f, item = null, abs = null, scratch = false, added = false }]) => {
+    const mine = own.get(key) ?? null;
+    const delegated = theirs.get(key) ?? null;
+    const counted = mine ?? delegated;
+    const whole = counted ? absoluteOf(counted.abs, null) : abs;
+    // An edit of a counted file made as scratch, from another directory, is none a check verifies: the count's last one is.
+    const last = item && !(counted && scratch) ? { l: item.l, t: item.t ?? null } : mine && (item || added) ? { l: mine.line, t: mine.last } : null;
+    const after = [last, delegated && { l: null, t: delegated.last }].some((change) => change && !checked(change));
+    const mark = scratch && !counted ? 'scratch' : !pass ? 'unchecked' : after ? 'after' : !item && !added ? 'unknown' : 'before';
+    const changed = (what) => ((mine ?? f)[what] ?? 0) + (delegated?.[what] ?? 0);
+    return { ...f, edits: changed('edits'), writes: changed('writes'), mark, lastEdit: last?.l ?? null, abs: whole, link: whole ? linkFor(whole, d?.cwd ?? null, o) : null };
   });
   const RANK = { after: 0, unknown: 1, unchecked: 2, before: 3, scratch: 4 };
   files.sort((a, b) => RANK[a.mark] - RANK[b.mark]);
@@ -207,17 +257,20 @@ const notesOf = (s) => { const at = s.indexOf(' — '); return at < 0 ? [s, ''] 
 /** A character a shell reads as more than itself (expansion, quoting, globbing, a separator, history), or whitespace. */
 const SHELL_READS = /[$`;|&<>()*?[\]{}!'"\\\s]/;
 
+/** What names a row: the whole path, since two files can have one relative path. */
+const idOf = (f) => f.abs ?? f.path;
+
 export function createFiles(ctx) {
   const sid = ctx.focus();
   const view = createList();
   let note = null;                       // what the last key did: notes ranked by what a paste risks, fitted when drawn (fitNotes)
-  let shown = new Map();                 // path → the file as last drawn: what `c` copies
+  let shown = new Map();                 // a row's id → the file as last drawn: what `c` copies
   const d = loader(ctx, () => (sid ? ctx.port.detail(sid) : null));
   d.load();
 
   function bodyOf(cols) {
     const { pass, files, missed } = editsAfterCheck(d.value, { windows: !!ctx.windows });
-    shown = new Map(files.map((f) => [f.path, f]));
+    shown = new Map(files.map((f) => [idOf(f), f]));
     const width = Math.max(8, cols - 3);
     const body = [];
     if (pass) {
@@ -228,7 +281,8 @@ export function createFiles(ctx) {
     body.push({ pieces: [] });
     for (const f of files) {
       const [style, glyph] = MARK[f.mark];
-      body.push({ id: f.path, pieces: [[style, `${glyph} `], ['', String(f.path), f.link], [style, ` · ${t(`ov.fi.${f.mark}`)}`],
+      body.push({ id: idOf(f), pieces: [[style, `${glyph} `], ['', String(f.path), f.link], [style, ` · ${t(`ov.fi.${f.mark}`)}`],
+        ...(f.byAgents ? [['dim', ` · ${t('ov.fi.byAgent')}`]] : []),
         ['dim', ` · ${t('ov.fi.counts', { edits: f.edits ?? 0, writes: f.writes ?? 0, reads: f.reads ?? 0 })}`]] });
     }
     if (!files.length) body.push({ pieces: [['dim', t('ov.fi.none')]] });
@@ -256,18 +310,19 @@ export function createFiles(ctx) {
         const text = f?.abs ?? String(view.selected);
         // A line break in a path would paste as a second command line; no control character is put on the clipboard. The
         // path goes as shown, unquoted — no one quoting suits every shell — and one a shell would read as more than a name
-        // says so. The notes stand as: what was copied — that a relative path is relative · to quote it — why. Where the
-        // row is short they give way by what a paste risks (fitNotes): the relative-path words first, cut at a word; then
-        // the quote note, whole or not at all; what was copied last. The quote's reason goes only with it, after it: whole
-        // wherever it fits in the room the three above leave, else not at all.
+        // says so. The notes stand as: what was copied — that a relative path is relative, or what "~" is · to quote it —
+        // why. Where the row is short they give way by what a paste risks (fitNotes): what the path is first, cut at a
+        // word; then the quote note, whole or not at all; what was copied last. The quote's reason goes only with it, after
+        // it: whole wherever it fits in the room the three above leave, else not at all.
         if (safe(text) !== text) note = messageNotes('red', t('ov.fi.copyControl'));
         else if (ctx.copy?.(text) === false) note = messageNotes('red', t('ck.copy.failed'));
         else {
-          const [copied, relative] = notesOf(t(f?.abs ? 'ov.fi.copied' : 'ov.fi.copiedAsShown'));
+          const home = !f?.abs && underHome(text);
+          const [copied, kind] = notesOf(t(f?.abs ? 'ov.fi.copied' : home ? 'ov.fi.copiedHome' : 'ov.fi.copiedAsShown'));
           note = [{ style: 'green', text: copied, rank: 1 }];
-          if (relative) note.push({ style: 'green', text: relative, joint: ' — ', rank: 3, cut: 'words' });
+          if (kind) note.push({ style: 'green', text: kind, joint: ' — ', rank: 3, cut: 'words' });
           if (SHELL_READS.test(text)) {
-            const [quote, why] = notesOf(t('ov.fi.quote'));
+            const [quote, why] = notesOf(t(home ? 'ov.fi.quoteHome' : 'ov.fi.quote'));
             note.push({ style: 'yellow', text: quote, joint: ' · ', rank: 2 });
             if (why) note.push({ style: 'yellow', text: why, joint: ' — ', rank: 4, needs: note.length - 1 });
           }

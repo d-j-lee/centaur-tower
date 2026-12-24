@@ -92,8 +92,8 @@ for (const width of [1440, 1024]) {
     const { app, ws, s, root, plan } = await setUp(t);
     const { page, seen } = await open(t, app, width);
 
-    // The files this session changed come first, before the folders.
-    assert.equal(await page.locator('.ws-viewer h3').first().innerText(), '이 세션이 만진 파일');
+    // The files this session and its subagents changed come first, before the folders.
+    assert.equal(await page.locator('.ws-viewer h3').first().innerText(), '이 세션과 서브에이전트가 만진 파일');
     const spec = touchedItem(page, 'export-spec.md');
     assert.match(await spec.innerText(), /임시 파일[\s\S]*프로젝트 밖/);
     assert.equal(await page.locator('.ws-touched li').count(), 5);
@@ -230,11 +230,14 @@ test('a snapshot has no workspace viewer: the list of files only, and it asks fo
 
 const EID = 'e0000b53-de00-4000-8000-000000000b53';
 
-/** A tower on one session in a fresh project: `build(s, proj)` adds its calls (and writes the files they leave). */
-async function towerWith(t, build) {
+/**
+ * A tower on one session in a fresh project: `build(s, proj)` adds its calls (and writes the files they leave). `cwd`: the
+ * session stood there instead.
+ */
+async function towerWith(t, build, { cwd } = {}) {
   const proj = path.join(tmpDir('centaur-wse-'), 'proj');
   fs.mkdirSync(proj, { recursive: true });
-  const s = new FakeSession({ id: EID, cwd: proj, start: Date.now() - 30 * MIN, branch: 'main' }).prompt('고쳐줘').say('고칩니다.');
+  const s = new FakeSession({ id: EID, cwd: cwd ?? proj, start: Date.now() - 30 * MIN, branch: 'main' }).prompt('고쳐줘').say('고칩니다.');
   build(s, proj);
   s.end('끝');
   const root = tmpDir('centaur-claude-');
@@ -248,7 +251,7 @@ const write = (s, file, content) => { fs.writeFileSync(file, content); return s.
 const calls = (page) => page.locator('.ws-edits .ws-call');
 
 test('a file only a subagent edited: browsed and opened, its edits are shown, the agent named with its hidden characters marked', async (t) => {
-  const { app } = await towerWith(t, (s, proj) => {
+  const { app, proj, s, root } = await towerWith(t, (s, proj) => {
     fs.mkdirSync(path.join(proj, 'docs'));
     fs.writeFileSync(path.join(proj, 'docs', 'plan.md'), '# Plan\n\nv2\n');
     fs.writeFileSync(path.join(proj, 'docs', 'quiet.md'), '# Quiet\n');
@@ -256,7 +259,8 @@ test('a file only a subagent edited: browsed and opened, its edits are shown, th
     s.agent({ type: 'general-purpose', description: '계획 ‮수정', build: (a) => a.tool('Edit', { file_path: path.join(proj, 'docs', 'plan.md'), old_string: 'v1', new_string: 'v2' }, { text: 'The file has been updated.' }) });
   });
   const { page, seen } = await open(t, app, 1440, { id: EID });
-  assert.equal(await page.locator('.ws-touched li').count(), 1, "P7's touched list stays the main session's");
+  assert.equal(await page.locator('.ws-touched li').count(), 2, 'the subagent\'s file is in the list');
+  assert.deepEqual([await touchedItem(page, 'plan.md').locator('.flag').allInnerTexts(), await touchedItem(page, 'main.txt').locator('.flag').count()], [['서브에이전트가 바꿈'], 0]);
   await page.click('.ws-browse');
   await page.locator('.ws-entries [data-entry="docs"] button').click();
   await page.locator('.ws-entries [data-entry="plan.md"] button').click();
@@ -274,6 +278,44 @@ test('a file only a subagent edited: browsed and opened, its edits are shown, th
   await page.waitForSelector('.ws-file-view .md-doc');
   await page.waitForTimeout(300);
   assert.equal(await page.locator('.ws-edits').count(), 0);
+  // A subagent changes another file while the tab is shown: no call of the session's own, and the list is read again.
+  s.agent({ type: 'general-purpose', description: '이어서', build: (a) => a.tool('Write', { file_path: path.join(proj, 'docs', 'later.md'), content: '# Later\n' }) });
+  writeTree(root, [s]);
+  await app.index.scan();
+  app.tower.broadcast('change', { ids: [EID] });
+  await touchedItem(page, 'later.md').waitFor();
+  assert.equal(await page.locator('.ws-touched li').count(), 3);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a file on a network share the session does not stand on: it is not opened, and what the session did to it is still shown; a device path says it once', async (t) => {
+  // No test reaches a network: a call that names the host would be answered here, and none is made.
+  const asked = [];
+  for (const name of ['lstat', 'realpath', 'stat', 'open']) {
+    const was = fs.promises[name];
+    t.mock.method(fs.promises, name, function (p, ...rest) {
+      if (!/[\\/]srv9[\\/]/.test(String(p))) return was.call(this, p, ...rest);
+      asked.push(`${name} ${p}`);
+      return Promise.reject(Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' }));
+    });
+  }
+  const { app } = await towerWith(t, (s) => {
+    s.tool('Edit', { file_path: '\\\\srv9\\share\\plan.md', old_string: 'v1', new_string: 'v2' }, { text: 'The file has been updated.' })
+      .tool('Edit', { file_path: '\\\\?\\UNC\\srv9\\share\\old\\..\\plan.md', old_string: 'v2', new_string: 'v3' }, { text: 'The file has been updated.' })
+      .tool('Write', { file_path: '\\\\?\\pipe\\agent', content: 'x' }, { text: 'ok' });
+  }, { cwd: 'C:\\work\\app' });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  assert.equal(await touchedItem(page, 'plan.md').count(), 1, 'one file, however it was spelled');
+  await touchedItem(page, 'plan.md').locator('.ws-open').click();
+  await page.waitForSelector('.ws-refused');
+  assert.match(await page.locator('.ws-refused').innerText(), /UNC·장치 경로는 받지 않습니다/);
+  await calls(page).first().waitFor();
+  assert.deepEqual([await calls(page).locator('.d-del .code').allInnerTexts(), await calls(page).locator('.d-add .code').allInnerTexts()], [['v1', 'v2'], ['v2', 'v3']]);
+  await touchedItem(page, 'agent').locator('.ws-open').click();
+  await page.waitForFunction(() => /pipe/.test(document.querySelector('.ws-file-head')?.textContent ?? '') && document.querySelector('.ws-refused'));
+  await page.waitForTimeout(300);
+  assert.deepEqual([await page.locator('.ws-file-view [role="alert"]').count(), await page.locator('.ws-edits').count()], [1, 0]);
+  assert.deepEqual(asked, []);
   assert.deepEqual(seen.problems, []);
 });
 
@@ -837,6 +879,26 @@ test('a file ranked below the top fifty, open, is read again when the session\'s
   app.tower.broadcast('change', { ids: [EID] });
   await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 2, null, { timeout: 15000 });
   assert.equal(await page.locator('.ws-edits .ws-call.is-failed').count(), 1, 'the failed call is listed, as failed');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('an open file a subagent is editing is read again when the edit gets its result, in a later scan than its call', async (t) => {
+  const { app, s, root, proj } = await towerWith(t, (s0, p) => {
+    write(s0, path.join(p, 'theirs.txt'), 'one\n');
+    s0.agent({ type: 'general-purpose', description: '고치기', running: true, build: (a) => a.tool('Edit', { file_path: path.join(p, 'theirs.txt'), old_string: 'one', new_string: 'two' }, { text: 'The file has been updated.' }) });
+    s0.agents[0].result = s0.agents[0].records.pop();                       // the edit waits: its result is not written yet
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await touchedItem(page, 'theirs.txt').locator('.ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 2);
+  const text = () => page.locator('.ws-file-view .ws-text').textContent();
+  assert.equal(await text(), 'one\n');
+  fs.writeFileSync(path.join(proj, 'theirs.txt'), 'two\n');
+  s.agents[0].records.push(s.agents[0].result);
+  writeTree(root, [s]);
+  await app.index.scan();
+  app.tower.broadcast('change', { ids: [EID] });
+  await page.waitForFunction(() => document.querySelector('.ws-file-view .ws-text')?.textContent === 'two\n', null, { timeout: 15000 });
   assert.deepEqual(seen.problems, []);
 });
 

@@ -3,7 +3,8 @@
 // its own (D54, D69). canonicalPath splits at `\` off Windows too, so `/x/a\b` and `/x/a/b` are one spelling. An
 // account's name and kind are the desk's, not this file's; this file only sets a declaration read from disk beside the
 // last record of one in the journal (declarationFacts). Two folders whose ids meet are no account at all: the caller
-// says which two.
+// says which two. The screens tell accounts apart whether the autopilot is on or not: by the same id (accountKeyOf), and
+// by what the folder is called (folderNames).
 //
 // Pure: no input or output, no clock. `win` comes from the caller (the store passes `process.platform === 'win32'`);
 // `hash` too, where it has its own: it must give what node:crypto's SHA-256 gives over the text's UTF-16LE bytes, as the
@@ -74,6 +75,49 @@ export function partitionOfRoot(root, list, { win = true, hash = sha256 } = {}) 
   if (key === null || !Array.isArray(list)) return null;
   const id = hash(key).slice(0, 8);
   return list.some((p) => p?.id === id && pathKey(p.root, { win }) === key) ? id : null;
+}
+
+/**
+ * The key a config folder's account is told apart by on the screens, whether the autopilot is on or not: its account id
+ * (partitionId), and for a root that has none — not an absolute path, or one canonicalPath refuses — the first 8 hex
+ * digits of the hash of its text as written. Two folders whose ids meet share a key, though the autopilot takes neither
+ * as an account.
+ * @param {string} root @param {{win?:boolean, hash?:(text:string)=>string}} [o] @returns {string} never null
+ */
+export function accountKeyOf(root, { win = true, hash = sha256 } = {}) {
+  return partitionId(root, { win, hash }) ?? hash(String(root)).slice(0, 8);
+}
+
+/**
+ * What each config folder is called: its last segment as written, and for folders of one name (whatever the case, when
+ * `win`) as many of the folders above it, joined by `/`, as tell them apart. One that has no more above it stays as it
+ * is. One folder in two spellings has one name, its first spelling's; a root with no segment ("/") is called as written.
+ * @param {string[]} roots @param {{win?:boolean}} [o] @returns {Map<string, string>} root → name
+ */
+export function folderNames(roots, { win = true } = {}) {
+  const list = Array.isArray(roots) ? roots : [];
+  const keyOf = (root) => pathKey(root, { win }) ?? String(root);
+  const folders = new Map();                                    // folder → { written, segs, take }: the last `take` segments are its name
+  for (const root of list) {
+    const key = keyOf(root);
+    const written = String(root);
+    if (!folders.has(key)) folders.set(key, { written, segs: written.split(/[\\/]/).filter(Boolean), take: 1 });
+  }
+  const nameOf = (f) => f.segs.slice(-f.take).join('/') || f.written;
+  for (let grew = true; grew;) {
+    grew = false;
+    const named = new Map();
+    for (const f of folders.values()) {
+      const name = win ? nameOf(f).toLowerCase() : nameOf(f);
+      if (!named.has(name)) named.set(name, []);
+      named.get(name).push(f);
+    }
+    for (const same of named.values()) {
+      if (same.length < 2) continue;
+      for (const f of same) if (f.take < f.segs.length) { f.take += 1; grew = true; }
+    }
+  }
+  return new Map(list.map((root) => [root, nameOf(folders.get(keyOf(root)))]));
 }
 
 /** The actions of a person's line that declare an account or confirm a declaration read from disk. */

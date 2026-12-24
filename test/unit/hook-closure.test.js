@@ -132,7 +132,7 @@ function checkout(over = {}, version = '0.3.0') {
     'web/js/i18n.js': 'export const langKeys = () => ({ ko: [], en: [] });\n',
   });
   fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
-  for (const f of ['check.js', 'anchors.js', 'string-use.js', 'css-use.js', 'hook-closure.js']) fs.copyFileSync(path.join(ROOT, 'scripts', f), path.join(root, 'scripts', f));
+  for (const f of ['check.js', 'anchors.js', 'string-use.js', 'css-use.js', 'hook-closure.js', 'started.js']) fs.copyFileSync(path.join(ROOT, 'scripts', f), path.join(root, 'scripts', f));
   return root;
 }
 /** `node <script> ...args` as a person runs it: its output, its exit code. */

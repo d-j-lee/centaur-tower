@@ -84,7 +84,7 @@ test('a subagent\'s push — in the session\'s tree or in a worktree of its own 
   const d = await index.detail(f.id);
   const outward = liteOf(d).decisions.filter((x) => x.kind === 'push' || x.kind === 'pr').map((x) => [x.kind, x.text ?? x.number, x.outcome ?? null, !!x.agentId]);
   assert.deepEqual(outward, [['push', 'feat/pay', null, true], ['pr', 12, 'merged', true], ['push', 'wt/one', null, true]]);
-  assert.ok(d.sentByAgents.every((c) => Object.keys(c).sort().join() === 'agentId,denied,ok,outbound,ts'), 'only what the ledger reads: no command text');
+  assert.ok(d.sentByAgents.every((c) => Object.keys(c).sort().join() === 'agentId,background,denied,interrupted,ok,outbound,ts'), 'only what the ledger reads: no command text');
 });
 
 // ── the field contract's row: one name, the meta, headless, since, the rate-limit stop, the hooks' version ───────────

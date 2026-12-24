@@ -18,7 +18,7 @@ import { State } from '../../src/store/state.js';
 import { tmpDir } from '../helpers.js';
 import { t as word, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser, passOn } from './browser.js';
+import { bodyOf, launchBrowser, passOn } from './browser.js';
 
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
@@ -794,7 +794,8 @@ test('the buttons stay where they are when the session\'s row comes after its re
     prepare: (p) => p.route('**/api/overview**', async (route) => {
       const response = await passOn(route);         // null once the tower has stopped before the page (browser.js)
       if (!response) return;
-      const body = await response.json();
+      const body = await bodyOf(response, route);
+      if (!body) return;
       if (hold && Array.isArray(body.sessions)) body.sessions = body.sessions.filter((s) => s.id !== ids.human);
       await route.fulfill({ response, json: body });
     }),

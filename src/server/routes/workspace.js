@@ -64,11 +64,13 @@ function rootOf(ctx, detail, env, query) {
 export function routes() {
   return [
     {
-      // Where the viewer can start: the session's directories with their kind, and the files it changed.
+      // Where the viewer can start: the session's directories with their kind, and the files it and its subagents changed,
+      // the first LIMITS.touched of them with how many there are.
       name: 'workspace.roots', method: 'GET', path: '/api/sessions/:id/workspace', ...READ,
       run: async (ctx, req) => {
         const { detail, settings, env } = await sessionOf(ctx, req);
-        return { body: { roots: rootsOf(detail, env), touched: touched(await placed(ctx, req.params.id, detail), env), maxFileKiB: settings.maxKiB } };
+        const files = touched(await placed(ctx, req.params.id, detail), env, Infinity);
+        return { body: { roots: rootsOf(detail, env), touched: files.slice(0, LIMITS.touched), touchedTotal: files.length, maxFileKiB: settings.maxKiB } };
       },
     },
     {
@@ -83,13 +85,13 @@ export function routes() {
       },
     },
     {
-      // One file: ?root=&path=, or ?touched=<absolute path> for a file the session wrote outside its directories.
+      // One file: ?root=&path=, or ?touched=<absolute path> for a file the session or a subagent of it wrote, wherever it is.
       name: 'workspace.file', method: 'GET', path: '/api/sessions/:id/workspace/file', ...READ,
       run: async (ctx, req) => {
         const { detail, settings, env } = await sessionOf(ctx, req);
         const asked = req.query.get('touched');
         const got = asked !== null
-          ? await readTouched(await placed(ctx, req.params.id, detail), asked, { maxKiB: settings.maxKiB, env })
+          ? await readTouched(await placed(ctx, req.params.id, detail), asked, { maxKiB: settings.maxKiB, env, stood: ctx.index.stoodIn?.(req.params.id) })
           : await read(rootOf(ctx, detail, env, req.query), req.query.get('path') ?? '', { maxKiB: settings.maxKiB, env });
         if (got.kind === 'refused' || got.kind === 'binary') throw refused(ctx, got);
         return { body: asked !== null ? { touched: asked, ...got } : got };

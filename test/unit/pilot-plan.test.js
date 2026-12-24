@@ -9,6 +9,7 @@ import { inferStatus, TIMING } from '../../src/core/status.js';
 import { evidenceFor } from '../../src/core/evidence.js';
 import { PLAN_BUCKETS, DONE_IDLE, DONE_TURN, planOf, planCounts } from '../../src/core/pilot/plan.js';
 import { standing } from '../../src/core/pilot/status.js';
+import { accountKeyOf } from '../../src/core/partition.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
@@ -179,6 +180,26 @@ test('index: while the autopilot does not stand, each row still says its account
   const on = index.overview();
   assert.deepEqual([on.sessions.map((r) => r.partition), Object.keys(on.plan), asked - before], [['0a1b2c3d', '0a1b2c3d'], ['0a1b2c3d'], 1]);
   assert.deepEqual(planCounts(on.plan['0a1b2c3d']), { done: 0, working: 1, waiting: 1, resting: 0 });
+});
+
+test('index: with two accounts the desk is still asked once per overview, and the accounts\' names and the plan are of that one answer', async () => {
+  const roots = [tmpDir('centaur-claude-'), tmpDir('centaur-claude-')];
+  const works = fake().prompt('테스트 돌려줘').pending('Bash', { command: 'npm test' });
+  const waits = edit(fake().prompt('결제 모듈 고쳐줘')).end('고쳤습니다');
+  writeTree(roots[0], [works]);
+  writeTree(roots[1], [waits]);
+  const now = () => Math.max(works.clock, waits.clock) + 1000;
+  const state = new State(tmpDir('centaur-home-'), now);
+  const keyOf = (root) => accountKeyOf(root, { win: process.platform === 'win32' });
+  // The answer turns with every question, as when the policy changes between two of them.
+  let asked = 0;
+  const pilot = { partitionFor: keyOf, partitions: () => roots.map((root, i) => ({ id: keyOf(root), name: `계정 ${i}`, declared: null, confirmed: false })), stands: () => { asked += 1; return asked % 2 === 1; } };
+  const index = new Index({ roots, state, desk: new Desk({ state, clock: now, readOnly: true }), now, isAlive: () => true, pilot });
+  await index.scan();
+  asked = 0;
+  const said = () => { const o = index.overview(); return [o.accounts.map((a) => a.name).sort(), Object.keys(o.plan ?? {}).length, asked]; };
+  assert.deepEqual(said(), [['계정 0', '계정 1'], 2, 1], 'it stands: the names and the plan');
+  assert.deepEqual(said(), [[null, null], 0, 2], 'it does not: neither');
 });
 
 test('index: an overview hands the desk the policy the index already holds — unchanged, the policy file is not read again', async () => {

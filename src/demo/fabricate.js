@@ -33,6 +33,16 @@ function shellSummary(desc, status, exit) {
   return status === 'failed' ? `Background command "${desc}" failed with exit code ${exit}` : `Background command "${desc}" completed (exit code ${exit})`;
 }
 
+/**
+ * What Claude Code answers a shell call that is in the background (measured, GROUND-TRUTH §2): one the call asked for, or
+ * one it `moved` there by itself at its time limit. In a subagent this text is all the record says of it.
+ */
+function launchText({ id, outputPath, moved, sub }) {
+  const head = moved ? `Command did not complete within its 120s timeout and was moved to the background (ID: ${id}).` : `Command running in background with ID: ${id}.`;
+  const then = sub ? 'If it exits while you are still working you will be notified, but it is terminated when you give your final response and no notification can follow that.' : 'You will be notified when it completes.';
+  return `${head} Output is being written to: ${outputPath}. ${then}`;
+}
+
 /** Mirrors Claude Code's project directory naming: every non-alphanumeric character becomes "-". */
 export function encodeCwd(cwd) {
   return cwd.replace(/[^a-zA-Z0-9]/g, '-');
@@ -263,7 +273,17 @@ export class FakeSession {
     if (isError && res.denial) {
       r.toolDenialKind = res.denial;
       r.toolUseResult = res.denial === 'user-rejected' ? 'User rejected tool use' : `Error: ${res.error}`;
-    } else if (res.structured) r.toolUseResult = res.structured;
+    // A subagent's record of a call that did not fail has no structured side: its text is all there is (GROUND-TRUTH §2). An
+    // interrupted one nobody has measured; it keeps the object that says so.
+    } else if (this.agentId && !isError && !res.interrupted) { /* nothing to add */ }
+    else if (res.structured) r.toolUseResult = res.structured;
+    // A shell error's is a string too, without the tag round what Claude Code itself says, and without "Error: " before
+    // "This call has not run" (GROUND-TRUTH §2). Only the output of an interrupted command, a shape nobody has measured, is
+    // an object with an error.
+    else if (name === 'Bash' && isError && !res.interrupted) {
+      const said = res.error.replace(/^<tool_use_error>|<\/tool_use_error>$/g, '');
+      r.toolUseResult = said.startsWith('This call has not run') ? said : `Error: ${said}`;
+    }
     else if (name === 'Bash') {
       r.toolUseResult = { stdout: isError ? '' : (res.text ?? ''), stderr: isError ? res.error : '', interrupted: !!res.interrupted, isImage: false, noOutputExpected: false };
     }
@@ -357,12 +377,13 @@ export class FakeSession {
 
   /**
    * The completion notice of a background task, as it enters the prompt queue — and, with `delivered`, its second copy
-   * where a busy session takes it in (an attachment `queued_command`, GROUND-TRUTH §2).
+   * where a busy session takes it in (an attachment `queued_command`, GROUND-TRUTH §2). A subagent's transcript holds that
+   * second copy alone: the queue is the session's.
    */
   notify(taskId, { status = 'completed', toolUseId = '', summary, event = null, outputFile = null, delivered = false } = {}) {
     const content = noticeText({ taskId, toolUseId, status, summary, event, outputFile });
-    this.records.push({ type: 'queue-operation', operation: 'enqueue', timestamp: new Date(this.clock).toISOString(), sessionId: this.id, content });
-    if (delivered) {
+    if (!this.agentId) this.records.push({ type: 'queue-operation', operation: 'enqueue', timestamp: new Date(this.clock).toISOString(), sessionId: this.id, content });
+    if (delivered || this.agentId) {
       const r = this.base('attachment');
       r.attachment = { type: 'queued_command', prompt: content, commandMode: 'task-notification', origin: { kind: 'task-notification' }, rowSource: 'recorded', timestamp: r.timestamp };
       this.records.push(r);
@@ -373,16 +394,18 @@ export class FakeSession {
   /**
    * A Bash call sent to the background (measured, GROUND-TRUTH §2): answered at once with its task id, the file its
    * output goes to and a note on its working directory. `output`: what that file holds, written by writeTree when the
-   * file lies inside the tree it writes (see `tmp`). Its ending is its notice: shellDone().
+   * file lies inside the tree it writes (see `tmp`). Its ending is its notice: shellDone(). `moved`: the call did not ask
+   * for it; Claude Code moved it there at its time limit, after what it had `printed` until then.
    */
-  background(command, { desc = '', taskId = null, output = null } = {}) {
+  background(command, { desc = '', taskId = null, output = null, moved = false, printed = '' } = {}) {
     const id = taskId ?? `b${hex(this.shells.length + 1, 4)}${this.id.slice(0, 4)}`;
     const outputPath = `${this.tmp}/claude-0/${encodeCwd(this.cwd)}/${this.id}/tasks/${id}.output`;
     const toolUseId = `toolu_${this.id.slice(0, 6)}${hex(this.toolN + 1, 8)}`;
     this.shells.push({ taskId: id, toolUseId, desc, outputPath, output });
-    return this.tool('Bash', { command, description: desc, run_in_background: true }, {
-      text: `Command running in background with ID: ${id}. Output is being written to: ${outputPath}. You will be notified when it completes.`,
-      structured: { stdout: '', stderr: '', interrupted: false, isImage: false, noOutputExpected: false, backgroundTaskId: id, backgroundOutputPath: outputPath, backgroundCwdHint: `Session cwd remains ${this.cwd}; directory changes made by the backgrounded command do not apply to subsequent commands.` },
+    return this.tool('Bash', { command, description: desc, ...(moved ? {} : { run_in_background: true }) }, {
+      ...(moved ? { ms: 120_000 } : {}),
+      text: `${printed ? `${printed}\n` : ''}${launchText({ id, outputPath, moved, sub: !!this.agentId })}`,
+      structured: { stdout: printed, stderr: '', interrupted: false, isImage: false, noOutputExpected: false, backgroundTaskId: id, backgroundOutputPath: outputPath, ...(moved ? { timedOutAfterMs: 120_000 } : {}), backgroundCwdHint: `Session cwd remains ${this.cwd}; directory changes made by the backgrounded command do not apply to subsequent commands.` },
     });
   }
 
@@ -473,7 +496,10 @@ export class FakeSession {
    * @param {'remote'|'task'|'peer'|'monitor'} kind remote: queued notifications (a webhook, a scheduled trigger —
    *   which one only the ReadNotifications result says) · task: a background task reported back · peer: a message from another agent
    *   · monitor: a Monitor's event (`event`), with no status
-   * @param {{taskId?:string, toolUseId?:string, status?:string, text?:string, from?:string, summary?:string, event?:string, desc?:string}} [o]
+   * @param {{taskId?:string, toolUseId?:string, status?:string, text?:string, from?:string, handback?:boolean, summary?:string, event?:string, desc?:string}} [o]
+   *   handback: a peer's message is a subagent's result handed back (measured, GROUND-TRUTH §2): `from` the subagent's id,
+   *   `text` its result, `toolUseId` its own SubagentHandback call. What Claude Code explains before the result and after
+   *   the message is left out, and so are the two spaces it puts before each line of the result.
    */
   wake(kind = 'remote', o = {}) {
     this.openMsg = null;
@@ -482,7 +508,11 @@ export class FakeSession {
     const turn = { promptSource: 'system', permissionMode: 'default', queueSkipAttachments: true, turnPosition: { promptIndex: this.promptIndex, turnIndex: this.turnIndex } };
     if (kind === 'peer') {
       const text = o.text ?? 'A message from another agent.';
-      Object.assign(r, { message: { role: 'user', content: text }, isMeta: true, origin: { kind: 'peer', from: o.from ?? 'a0001peer', senderTaskId: o.from ?? 'a0001peer', body: text, name: 'general-purpose' }, queueSkipSlashCommands: true, turnOrigin: 'peer', ...turn });
+      const from = o.from ?? 'a0001peer';
+      const body = o.handback ? `[Subagent hand-back] ${text}` : text;
+      const content = o.handback ? `Another Claude session sent a message:\n<agent-message from="${from}">\n${body}\n</agent-message>` : text;
+      const handed = o.handback ? { handback: true, handbackReportText: text, handbackToolUseId: o.toolUseId ?? 'toolu_handback' } : {};
+      Object.assign(r, { message: { role: 'user', content }, isMeta: true, origin: { kind: 'peer', from, senderTaskId: from, body, name: 'general-purpose', ...handed }, queueSkipSlashCommands: true, turnOrigin: 'peer', ...turn });
     } else if (kind === 'monitor') {
       const text = noticeText({ taskId: o.taskId ?? 'b0001mon', status: null, summary: `Monitor event: "${o.desc ?? 'monitor'}"`, event: o.event ?? 'event' });
       Object.assign(r, { message: { role: 'user', content: text }, origin: { kind: 'task-notification' }, rowSource: 'harness', turnOrigin: 'task_notification', ...turn });
@@ -605,9 +635,10 @@ export class FakeSession {
  * Writes sessions into `root` using Claude Code's on-disk layout.
  * @param {string} root config dir (the fake ~/.claude)
  * @param {FakeSession[]} sessions
+ * @param {{pid?:number}} [o] pid: the live sessions are the processes after it, and their registry files are named by them;
+ *   trees that one tower reads together need pids of their own
  */
-export function writeTree(root, sessions) {
-  let pid = 4100;
+export function writeTree(root, sessions, { pid = 4100 } = {}) {
   for (const s of sessions) {
     const dir = path.join(root, 'projects', encodeCwd(s.cwd));
     fs.mkdirSync(dir, { recursive: true });

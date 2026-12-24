@@ -136,7 +136,9 @@ export function previewRows(p, { cols }) {
   if (Number.isFinite(p?.basis?.turn)) rows.push({ pieces: [['dim', t('as.frame.basis', { turn: p.basis.turn })]] });
   rows.push(...noted('', factsOf(p), w));
   rows.push(...noted('bold', t('as.preview.none'), w));
-  rows.push(...noted('dim', `${t('as.preview.to')}${used === null ? '' : ` · ${t('as.preview.used', { used, max: p.maxRunsPerHour })}`}`, w));
+  rows.push(...noted('dim', `${p?.folder ? t('as.preview.to', { folder: p.folder }) : t('as.preview.to.any')}${used === null ? '' : ` · ${t('as.preview.used', { used, max: p.maxRunsPerHour })}`}`, w));
+  if (p?.credentials?.length) rows.push(...noted('yellow', t('as.preview.credentials', { names: p.credentials.join(', ') }), w));
+  if (p?.gateway?.length) rows.push(...noted('yellow', t('as.preview.gateway', { names: p.gateway.join(', ') }), w));
   if (p?.claude === false) rows.push(...noted('red', t('as.cli.noClaude'), w));
   return rows;
 }
@@ -300,7 +302,7 @@ async function brief(opts) {
       if (!detail) return refuse(t('as.cli.unknown', { id: pick }));
       id = detail.id;
     }
-    const preview = previewOf({ detail, kind, ask: opts.ask ?? '', lang: opts.lang ?? env.CENTAUR_LANG ?? 'ko', now: now(), policy });
+    const preview = previewOf({ detail, kind, ask: opts.ask ?? '', lang: opts.lang ?? env.CENTAUR_LANG ?? 'ko', now: now(), policy, env, roots });
     const { run } = preview;
 
     // What would be sent, before anything is: the brief window's rows (previewRows), the session named under the title.

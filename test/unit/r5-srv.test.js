@@ -404,6 +404,11 @@ test('S6 parseArgs: an option that takes a value is not given the next option, a
   refused(['--port', 'abc'], OPTIONS.demo, 'option --port must be a whole number from 0 to 65535, not "abc"');
   for (const bad of ['1.5', 'week', '', '-3', '1e2']) refused([`--days=${bad}`], OPTIONS.doctor, `option --days must be a whole number, 0 or more, not "${bad}"`);
   refused(['--days', 'x'], OPTIONS.snapshot, 'option --days must be a whole number, 0 or more, not "x"');
+  // An option that takes one of a few words takes no other.
+  for (const bad of ['some', '', 'ALL']) refused([`--checks=${bad}`], OPTIONS.watch, `option --checks takes proof or all, not "${bad}"`);
+  refused(['--checks', 'x'], OPTIONS.cockpit, 'option --checks takes proof or all, not "x"');
+  refused(['--bell', 'z'], OPTIONS.cockpit, 'option --bell takes needs, all or off, not "z"');
+  for (const [option, words] of [['checks', ['proof', 'all']], ['bell', ['needs', 'all', 'off']]]) for (const word of words) assert.deepEqual(parseArgs([`--${option}`, word], OPTIONS.cockpit), { _: [], [option]: word });
   // What was accepted before still is, and comes back as it was typed.
   assert.deepEqual(parseArgs(['--port', '0', '--days', '0', '--home', 'h', '--root=-odd-name', '--host', '::'], OPTIONS.tower), { _: [], port: '0', days: '0', home: 'h', root: ['-odd-name'], host: '::' });
   assert.deepEqual(parseArgs(['--port=65535', '--days', '3650'], OPTIONS.demo), { _: [], port: '65535', days: '3650' });
@@ -478,16 +483,17 @@ test('S9: the demo fleet has a workflow running behind a working session and a t
     [3, 'your_turn', 'turn_done', 'observed', 'verified', ['review']],
     [9, 'idle', 'interrupted', 'observed', 'none', ['interrupted']],
     [1, 'idle', 'parked', 'observed', 'verified', []],          // 10: yesterday's long day in a worktree (phase 2, see jobs.test.js)
-    [8, 'idle', 'reviewed', 'observed', 'na', []],
+    [8, 'idle', 'reviewed', 'observed', 'verified', []],
   ]);
   const details = await Promise.all(rows.map((r) => index.detail(r.id)));
   const running = details.filter((d) => d.background.some((b) => b.tool === 'Workflow' && b.status === 'running'));
   assert.deepEqual(running.map((d) => d.status.state), ['working'], 'one session has a workflow run in the background, and it is a working one');
   const [run] = running[0].background;
   assert.deepEqual(running[0].agents.filter((a) => a.workflow === run.runId).map((a) => a.status).sort(), ['completed', 'running']);
-  // The long day in a worktree (10) wakes on every kind of background work; jobs.test.js tells it. This is the nightly ETL.
+  // The long day in a worktree (10) wakes on every kind of background work; jobs.test.js tells it. These are the nightly ETL and
+  // the weekly report, whose subagent handed its result back.
   const woken = details.filter((d) => d.story.turns.some((turn) => turn.wake) && !d.cwd.includes('/.claude/worktrees/'));
-  assert.deepEqual(woken.map((d) => [d.status.state, d.story.turns.map((turn) => turn.wake)]), [['your_turn', [null, 'task_done']]]);
+  assert.deepEqual(woken.map((d) => [d.status.state, d.story.turns.map((turn) => turn.wake)]), [['your_turn', [null, 'task_done']], ['idle', [null, null, 'peer']]]);
   assert.match(woken[0].story.turns.at(-1).final.text, /^증분 적재로 전환했습니다/, 'the report is still the last thing it said');
   assert.deepEqual(woken[0].agents.map((a) => [a.background, a.status]), [[true, 'completed']], 'the task that reported back is there, finished');
 });

@@ -2,12 +2,29 @@
 // whether project files changed afterwards. It reports what the transcript shows and never judges
 // whether the work is *correct*.
 import { VERIFYING } from './shell.js';
-import { asText, isWithin, resolveDots } from './text.js';
+import { MOUNTED, asText, isWithin, resolveDots } from './text.js';
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 /** A line number as the command reader gives one (analyzeCommand's `line`): a whole number from 0, else null. */
 const lineNo = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
-const outcomeOf = (c) => (c.masked ? 'masked' : c.ok ? 'pass' : 'fail');
+
+/**
+ * How a run ended, as a check's result is read: the first that holds. `open`: no result yet, or none but the launch's ·
+ * `denied`: it never ran · `background`: it was sent to the background, whatever its notice says · `cut`: the result says
+ * it was cut off and marks no error · `masked`: its line hides how the check went · `pass` · `fail`. Of a run that counts()
+ * it is one of the last three. How a call a person decided on ended is callOutcome's to say (outcome.js), not this.
+ * @param {{ok?:boolean|null, denied?:boolean, background?:boolean, interrupted?:boolean, masked?:boolean}} c a command of the session model
+ * @returns {'open'|'denied'|'background'|'cut'|'masked'|'pass'|'fail'}
+ */
+export function runOutcome(c) {
+  if (c.ok === null) return 'open';
+  if (c.denied) return 'denied';
+  if (c.background) return 'background';
+  if (c.ok && c.interrupted) return 'cut';
+  if (c.masked) return 'masked';
+  return c.ok ? 'pass' : 'fail';
+}
+
 /**
  * A check that finished in the foreground. One still running, or left in the background, has proven nothing yet; one
  * denied before it ran (`denied`: the human rejected it, a PreToolUse hook or auto mode refused it — GROUND-TRUTH §2)
@@ -19,17 +36,80 @@ export const counts = (c) => c !== null && typeof c === 'object' && VERIFYING.ha
 /** The worktree a directory is in: the innermost `.claude/worktrees/<name>` on its path. */
 const WORKTREE = /^(.*\/\.claude\/worktrees\/[^/]+)(?:\/|$)/;
 
+/** A path on a Windows drive (`C:\…`, `C:/…`), or the drive itself. */
+const ON_DRIVE = /^[a-zA-Z]:(?:[\\/]|$)/;
+/** A whole POSIX path with nothing to resolve: no "\", no empty segment, no "." or "..". */
+const PLAIN_POSIX = /^(?:\/(?!\.{0,2}(?:\/|$))[^/\\]+)+$/;
+
+/**
+ * The whole path of the file `p` names for a session standing in the directory `cwd`: separators as "/", "." and ".."
+ * resolved, a relative path joined to `cwd`, its case as written. A leading `/c/`, `/cygdrive/c/` or `/mnt/c/` is a drive
+ * only under a drive `cwd`: from anywhere else `/c` is a folder. A leading "//" is a network share (onShare), except under
+ * a POSIX `cwd`, where it is the root. A path that begins with "~" (`~/notes.md`, `~user/notes.md`) is in a home directory
+ * the text does not place, not in `cwd`: it is never joined. With no `cwd` a relative path stays relative.
+ * @param {unknown} p @param {unknown} [cwd]
+ * @returns {string|null} null for no path
+ */
+export function wholePath(p, cwd = null) {
+  if (typeof p !== 'string' || p === '') return null;
+  const dir = typeof cwd === 'string' ? cwd : '';
+  const drive = ON_DRIVE.test(dir);
+  // In a session on a POSIX path nearly every path is one of these: no split, no copy. On a drive none is, and each is worked out.
+  if (!drive && PLAIN_POSIX.test(p)) return p;
+  let full = p.replace(/\\/g, '/');
+  if (drive) full = full.replace(MOUNTED, '$1:/');
+  else if (/^\/(?![\\/])/.test(dir)) full = full.replace(/^\/+/, '/');
+  if (dir && !/^[/~]/.test(full) && !ON_DRIVE.test(full)) full = `${dir.replace(/\\/g, '/').replace(/\/+$/, '')}/${full}`;
+  const once = full.replace(/\/{2,}/g, '/');
+  return full.startsWith('//') ? onShare(once) : resolveDots(once);
+}
+
+/**
+ * A path that began with "//", its separators written once by now ("/host/share/a.md"), resolved. The long form of a share
+ * ("//?/UNC/host/share/…") is the share, and a drive's ("//?/C:/…") the drive, as canonicalPath() reads them; another
+ * device path keeps its head. No ".." climbs past the server and the share's name: Windows stops there.
+ */
+function onShare(once) {
+  const long = /^\/[?.]\/(?:UNC(?=\/)|(?=[a-zA-Z]:(?:\/|$)))/i.exec(once)?.[0] ?? '';
+  const named = once.slice(long.length);
+  if (!named.startsWith('/')) return resolveDots(named);
+  const [root] = /^\/[^/]*(?:\/[^/]+)?/.exec(named);
+  return `/${root}${resolveDots(named.slice(root.length))}`;
+}
+
+/** Is it on a drive or a network share, where the case does not tell two files apart? */
+const foldsCase = (path) => ON_DRIVE.test(path) || /^[\\/]{2}/.test(path);
+
+/** The whole path of a file (wholePath) with the separator of the place it is in: "\\" on a drive or a network share. */
+export function spelledPath(p, cwd = null) {
+  const full = wholePath(p, cwd);
+  return full !== null && foldsCase(full) ? full.replace(/\//g, '\\') : full;
+}
+
+/**
+ * A file as one key, however it was spelled: its whole path (wholePath), in lower case where the case does not tell two
+ * files apart: on a drive or a network share, and under "~" for a session that stands on one. A POSIX path keeps its case.
+ * @returns {string|null} null for no path
+ */
+export function fileKeyOf(p, cwd = null) {
+  const full = wholePath(p, cwd);
+  if (full === null) return null;
+  return foldsCase(full[0] === '~' && typeof cwd === 'string' ? cwd : full) ? full.toLowerCase() : full;
+}
+
 /**
  * Does work done in the directory `cwd` — by a subagent — say anything about this session's tree?
  * Yes when `cwd` is the directory the session started in or the one it is in now, or lies below
  * one of them — but not inside a worktree the session itself is not in: that is another checkout,
  * and a test passing there has not checked the edits made here.
+ * @param {{cwd?:string|null, cwdNow?:string|null, stood?:Stood}} session `stood`: where else it has stood, given only to
+ *   ask about what was changed (stoodApart); a check is asked about without it
  * @returns {boolean|null} null when it cannot be told: no directory given, or the session never said where it is
  */
 export function inTree(session, cwd) {
   const roots = rootsOf(session);
   if (typeof cwd !== 'string' || cwd === '' || !roots.length) return null;
-  if (!roots.some((root) => isWithin(cwd, root))) return false;
+  if (!roots.some((root) => isWithin(cwd, root)) && !stoodOver(session, cwd).length) return false;
   return !otherCheckout(session, cwd);
 }
 
@@ -40,7 +120,34 @@ const rootsOf = (session) => [session?.cwd, session?.cwdNow].filter((dir) => typ
 export function otherCheckout(session, cwd) {
   if (typeof cwd !== 'string' || cwd === '') return false;
   const worktree = WORKTREE.exec(resolveDots(cwd))?.[1];
-  return !!worktree && !rootsOf(session).some((root) => isWithin(root, worktree));
+  return !!worktree && !rootsOf(session).some((root) => isWithin(root, worktree)) && session?.stood?.worktrees.has(fileKeyOf(worktree)) !== true;
+}
+
+/**
+ * Where a session has stood, beside where it started and where it is now, as fileKeyOf() spells it: the directories, and
+ * the worktrees they are in. Looked up, never walked: a session can have stood in thousands.
+ * @typedef {{dirs:Set<string>, worktrees:Set<string>}} Stood
+ */
+
+/**
+ * Adds a directory, and every worktree it is in, to where a session has stood. A worktree is one checkout: to have stood in
+ * a folder of it is to have stood in it, whichever of its folders came first.
+ */
+export function addStood(stood, dir) {
+  stood.dirs.add(fileKeyOf(dir).replace(/\/+$/, ''));
+  for (let at = resolveDots(dir), worktree; (worktree = WORKTREE.exec(at)?.[1]); at = worktree.slice(0, worktree.lastIndexOf('/.claude/worktrees/'))) {
+    const key = fileKeyOf(worktree);
+    stood.worktrees.add(key);
+    stood.dirs.add(key);
+  }
+}
+
+/** The directories in `session.stood` that `path` is, or lies below. */
+export function stoodOver(session, path) {
+  const over = [];
+  if (!session?.stood?.dirs.size) return over;
+  for (let at = fileKeyOf(path) ?? ''; at; at = at.slice(0, Math.max(0, at.lastIndexOf('/')))) if (session.stood.dirs.has(at)) over.push(at);
+  return over;
 }
 
 /**
@@ -131,7 +238,7 @@ export function namedRun(ev, outcome, kinds = null) {
 
 /**
  * The run a state rests on (evidenceFor's `restsOn`): the one the deck's gauge names beside the state — the run the
- * attention signal names (failing, unclear) and "파이프 없이 다시 검사" asks for (unclear). Which is not always the most
+ * attention signal names (failing, unclear) and "검사만 따로 다시 돌리기" asks for (unclear). Which is not always the most
  * recent check: lint may be what fails while a build ran after it. failing: the latest run of a kind that fails ·
  * verified: the latest run of a kind that passed after the last change · stale: the latest run of a kind whose latest run
  * passed, before the changes · unclear: the latest run of a kind whose result is hidden. Never a run made in another
@@ -162,17 +269,20 @@ export function restingRun(ev) {
  *   tree: it is listed in `runs` and decides nothing — not the state, not `checks`, not `last`.
  *   na: nothing changed · none: changes but no check observed · failing: some category's latest run failed ·
  *   verified: at least one category passed after the last change and none is failing ·
- *   unclear: none passed after the last change, but one ran after it with its exit status masked (pipe, `|| true`, `;`) ·
+ *   unclear: none passed after the last change, but one ran after it whose result is hidden (`masked`: a pipe, `|| true`, `;`, or no
+ *   error recorded for a line that ends in a command such as grep or git diff, analyzeCommand's softEnd) ·
  *   stale: checks ran only before the last change.
  *   last: the most recent run that decides · editsAfter: changes after it · runs: every run, oldest first (line is null for a subagent's;
- *   checkLine: the line of its command the check was typed on, as the command reader placed it — null when none was recorded) ·
+ *   checkLine: the line of its command the check was typed on, as the command reader placed it — null when none was recorded;
+ *   exitUnsaid: `exit` is filled in, the record says no code — no such key where it says one) ·
  *   checks: latest outcome per category · passed: the categories whose latest run passed after the last change ·
  *   restsOn: the run the state rests on (restingRun) · unclearRun: the same run where the state is unclear, else null.
  */
 export function evidenceFor(session, extra = null) {
-  const own = session.commands.filter(counts).map((c) => ({ line: c.line, ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: lineNo(c.checkLine), category: c.category, ms: c.ms, exit: c.exit, outcome: outcomeOf(c), agentId: null, elsewhere: c.elsewhere === true }));
+  const asSaid = (run, c) => { if (c.exitUnsaid === true) run.exitUnsaid = true; return run; };
+  const own = session.commands.filter(counts).map((c) => asSaid({ line: c.line, ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: lineNo(c.checkLine), category: c.category, ms: c.ms, exit: c.exit, outcome: runOutcome(c), agentId: null, elsewhere: c.elsewhere === true }, c));
   const delegated = (Array.isArray(extra?.runs) ? extra.runs : []).filter(counts)
-    .map((r) => ({ line: null, ts: finite(r.ts) ? r.ts : null, cmd: asText(r.cmd), check: asText(r.check) || null, checkLine: lineNo(r.checkLine), category: r.category, ms: finite(r.ms) ? r.ms : null, exit: finite(r.exit) ? r.exit : null, outcome: outcomeOf(r), agentId: asText(r.agentId) || null, elsewhere: r.elsewhere === true }));
+    .map((r) => asSaid({ line: null, ts: finite(r.ts) ? r.ts : null, cmd: asText(r.cmd), check: asText(r.check) || null, checkLine: lineNo(r.checkLine), category: r.category, ms: finite(r.ms) ? r.ms : null, exit: finite(r.exit) ? r.exit : null, outcome: runOutcome(r), agentId: asText(r.agentId) || null, elsewhere: r.elsewhere === true }, r));
   const runs = timeline(own, delegated);
   const deciding = runs.filter(decides);
 
@@ -199,7 +309,7 @@ export function evidenceFor(session, extra = null) {
   const ev = { state, last, editsAfter, runs, checks, passed };
   // Every state names the run it rests on, by the rule the attention signal names a run with: every reader (the lite
   // detail, the deck's gauge, a snapshot that carries this whole) gets the one run. An unclear state's is also the run
-  // "파이프 없이 다시 검사" asks for again.
+  // "검사만 따로 다시 돌리기" asks for again.
   ev.restsOn = restingRun(ev);
   ev.unclearRun = state === 'unclear' ? ev.restsOn : null;
   return ev;

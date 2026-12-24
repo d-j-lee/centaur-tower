@@ -15,7 +15,7 @@ import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { t as word, setLang } from '../../web/js/i18n.js';
 import { wakeKeyOf } from '../fixtures/surfaces.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser, passOn } from './browser.js';
+import { bodyOf, launchBrowser, passOn } from './browser.js';
 
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js); 10 is the sixty-turn long day. */
@@ -362,7 +362,8 @@ test('news of a session costs that session\'s row of the overview and, when it i
   await page.route('**/api/overview?ids=*', async (route) => {
     const response = await passOn(route);
     if (!response) return;
-    const body = await response.json();
+    const body = await bodyOf(response, route);
+    if (!body) return;
     body.sessions = body.sessions.filter((s) => s.id !== other);
     await route.fulfill({ response, json: body });
   });
@@ -410,7 +411,8 @@ test('the Agents and jobs tab lists the subagents without reading the full detai
   await page.route((u) => u.pathname === `/api/sessions/${id}/lite`, async (route) => {
     const response = await passOn(route);
     if (!response) return;
-    const body = await response.json();
+    const body = await bodyOf(response, route);
+    if (!body) return;
     body.agents = { ...body.agents, running: (full.agents?.running ?? 0) + 1 };
     await route.fulfill({ response, json: body });
   });

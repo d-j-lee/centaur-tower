@@ -6,8 +6,10 @@ import { keptId, sealOf, sealed } from './redact.js';
 import { namesLargeWindow } from './metrics.js';
 import { tailOpenOf } from './status.js';
 import { VERIFYING, analyzeCommand, changedAfter, checkOf } from './shell.js';
-import { asText, clip, countLines, firstLine, headline, isScratchPath, own, relPath, resolveDots } from './text.js';
-import { AGENT_TOOLS, EDIT_TOOLS, FILE_TOOLS, SHELL_TOOLS, checkOutput, describeTool, filePathOf, isObj, toolClass } from './tools.js';
+import { wholePath } from './evidence.js';
+import { asText, clip, countLines, firstLine, headline, isScratchPath, own, relPath } from './text.js';
+import { AGENT_TOOLS, EDIT_TOOLS, FILE_TOOLS, SHELL_TOOLS, checkOutput, describeTool, filePathOf, isObj, prToolOutcome, toolClass } from './tools.js';
+import { repoOf } from './refs.js';
 import { runsPreToolUse } from './hookpoints.js';
 
 const TEXT_KEEP = 4000;
@@ -15,7 +17,7 @@ const EVENT_KEEP = 300;           // a Monitor event, as it is shown
 const EVENTS_HELD = 256;          // Monitor event texts queued and not yet seen delivered (see countEvent)
 const RESTART_LOST_KEPT = 1024;   // task ids the restarts named as lost, remembered to tell a restart told again (see onRestart)
 const DIRECTIVES_KEPT = 16;       // directives one hook output is read for
-const COMMAND_KEEP = 600;
+export const COMMAND_KEEP = 600;  // of a command's text: its `cmd`. A longer one is cut there, and says so (`cut`)
 const SUBJECT_KEEP = 300;
 const WORD_KEEP = 64;
 const PATH_KEEP = 1024;
@@ -28,6 +30,8 @@ const COMPACTIONS_KEPT = 512;     // compactions remembered with their sizes, th
  * megabyte of text in one tool call must not hold up the others.
  */
 const ANALYZE_MAX = 200_000;
+/** A directory written as a Windows device path: `\\?\C:\x`, `\\?\UNC\host\share`. */
+const DEVICE_PATH = /^[\\/]{2}[?.][\\/]/;
 /** The cautious reading of a command that could not be analysed: not a check, and it may have changed files. */
 const UNANALYSED = { category: 'other', masked: false, mutating: true };
 /** A command that sends nothing off the machine (analyzeCommand's `outbound`): one shared empty list, not one per command. */
@@ -55,6 +59,7 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     mode: null,               // what the latest `mode` record says ("normal" is the one value measured)
     titles: { custom: null, ai: null, summary: null },
     firstTs: null, lastTs: null, lines: 0, badLines: 0, rev: 0,
+    lastLine: -1,             // the line in the file of the last record read; `lines` counts the records, not the blank and broken lines between them
     lastAssistantTs: null,    // when the main transcript's last assistant record was written: Claude Code runs the status line after one (GROUND-TRUTH §5)
     errors: 0, firstError: null,   // records the reducer could not digest (see ingestLine), and the first reason
     events: [],
@@ -67,14 +72,17 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     tools: {},
     files: new Map(),
     changeLines: [],          // lines of every observed project change: Edit/Write calls and mutating shell commands
-    changes: [],              // the same changes as {l: line, t: time}; time is what orders them against a subagent's work
-                              // (both read through withLedger)
+    changes: [],              // the same changes as {l: line, t: time}; time is what orders them against a subagent's work.
+                              // An Edit's or a Write's also names its file and its size (markChange). Both read through withLedger
+    changesRev: 0,            // moves when a change is added, when an edit or a command that changes files has its result, which may take it back,
+                              // and when a command's clock went back: a count from a time stops at a command before it (changedFilesOf)
     commands: [],
     commandById: new Map(),
     intents: [],
     pending: new Map(),
     agents: [],
     agentByTool: new Map(),
+    agentsDenied: [],         // the rows of Agent calls whose result says they never ran, out of `agents`: they started no subagent
     background: [],           // work a tool call sent to the background that is not a subagent (a workflow run), by task id
     shells: [],               // Bash calls that went to the background: how each ended is its notice's (see startShell)
     monitors: [],             // Monitor calls, and the events they reported
@@ -108,6 +116,8 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     last: { kind: null, ts: null, stop: null, line: -1, apiError: false },
     lastText: null,
     lastTextMsg: null,        // API message the last text block belongs to: one report can arrive as several records
+    lastMsg: null,            // API message the last assistant record belongs to
+    unheard: null,            // the human's words no response has been written after yet: {msg, evs} (see holdWords)
     creating: new Map(),      // TaskCreate calls waiting for the id in their result
     editing: new Map(),       // Edit/Write calls waiting for their result: what to take back if the call failed
     wake: null,               // the event of the wake that opened the current turn, if a wake did
@@ -198,12 +208,19 @@ function taskNumberIn(s, written, shownText) {
 /** What a task is matched by: its id, unless it shows another (taskReads). */
 const readOf = (s, task) => s.taskReads.get(task) ?? task.id;
 
-/** `file`: the full path of a file an Edit or Write changed — where the change landed, whoever made it and from wherever. */
-function markChange(s, ev, file = null) {
+/**
+ * Enters a change in the ledger.
+ * @param {{file:string, added:number, removed:number, write:boolean}|null} [edit] what an Edit or a Write changed: the
+ *   file's full path — where the change landed, whoever made it and from wherever —, the lines it added and removed, and
+ *   whether it wrote the whole file. A shell command's change names no file. An edit's change is `open` until its result
+ *   comes; one whose result never came stays open.
+ */
+function markChange(s, ev, edit = null) {
   const book = LEDGER.get(s);
-  const change = file ? { l: ev.l, t: ev.t, p: clip(file, PATH_KEEP) } : { l: ev.l, t: ev.t };
+  const change = edit ? { l: ev.l, t: ev.t, p: clip(edit.file, PATH_KEEP), added: edit.added, removed: edit.removed, write: edit.write, open: true } : { l: ev.l, t: ev.t };
   book.lines.push(ev.l);
   book.changes.push(change);
+  s.changesRev += 1;
   return change;
 }
 
@@ -234,13 +251,15 @@ export function cwdAt(s, line) {
 /**
  * Does writing this file change the project? Only a scratch file does not. A file at or below the
  * directory the session started in, or the one it is in now, is judged by its path inside that
- * directory: where the project itself lives — under /tmp, in ~/.claude/skills — says nothing.
+ * directory, both read alike (wholePath): where the project itself lives — under /tmp, in
+ * ~/.claude/skills — says nothing.
  * `s` needs only `cwd` and `cwdNow`: the cockpit's files window asks it of a file with the directories
  * the session had when it edited it.
  */
 export function changesProject(s, raw) {
-  const full = resolveDots(raw);
-  const inside = [s.cwdNow, s.cwd].map((dir) => (dir ? relPath(full, dir) : full)).filter((rel) => rel !== full);
+  const full = wholePath(raw);
+  const own = s.cwd === s.cwdNow ? [s.cwd] : [s.cwdNow, s.cwd];
+  const inside = own.map((dir) => (dir ? relPath(full, wholePath(dir)) : full)).filter((rel) => rel !== full);
   return inside.length ? inside.some((rel) => !isScratchPath(rel)) : !isScratchPath(full);
 }
 
@@ -272,8 +291,10 @@ function touchFile(s, input, name, ev) {
   // path from another directory (after a `cd`) is another file, and moves `lastLine`, not this (E14).
   const editCwd = f.editCwd;
   f.editCwd = s.cwdNow;
-  // Only scratch files do not change what a check verified. A file in a sibling repository does.
-  const change = changesProject(s, raw) ? markChange(s, ev, resolveDots(raw)) : null;
+  // Only scratch files do not change what a check verified. A file in a sibling repository does. Where the session stands
+  // says what "//x" and "/c/x" are; a relative path stays relative, placed by the directory of the change's line.
+  const file = wholePath(raw, /^[\\/]/.test(raw) ? s.cwdNow : null);
+  const change = changesProject(s, file) ? markChange(s, ev, { file, added, removed, write: name === 'Write' }) : null;
   // Counted when it is issued — the cautious reading while the result is out — and taken back if the result is an error.
   const prev = EDIT_OUT.get(f) ?? null;
   const before = s.editing.get(prev);
@@ -306,10 +327,13 @@ function retractEdit(s, ev) {
   if (e.change) LEDGER.get(s).gone.add(e.change);
 }
 
-/** What shell.js makes of a command line — or the cautious reading, when it is too long or shell.js gives up on it. */
+/**
+ * What shell.js makes of a command line — or the cautious reading, when it is too long or shell.js gives up on it. A
+ * directory written as a device path (`\\?\C:\x`) is handed over as the drive or the share it names, as an edit reads it.
+ */
 function analyze(command, cwd, toolName) {
   if (command.length > ANALYZE_MAX) return UNANALYSED;
-  try { return analyzeCommand(command, cwd, { shell: toolName === 'PowerShell' ? 'powershell' : 'posix' }); } catch { return UNANALYSED; }
+  try { return analyzeCommand(command, DEVICE_PATH.test(cwd) ? wholePath(cwd) : cwd, { shell: toolName === 'PowerShell' ? 'powershell' : 'posix' }); } catch { return UNANALYSED; }
 }
 
 function setTaskStatus(s, id, status, subject, ev) {
@@ -340,6 +364,13 @@ function orphanPending(s) {
 /** The command a background shell was started by: its outcome is the notice's, once that arrives. */
 const SHELL_COMMAND = new WeakMap();
 
+/**
+ * The commands whose line is a check that ends in a command after which Claude Code does not record exit status 1 as an
+ * error (analyzeCommand's softEnd). One that ends with no error recorded, and no exit code named, has not said how its
+ * check went: it is `masked` from then on, with `ok` still true.
+ */
+const SOFT_END = new WeakSet();
+
 function startShell(s, c, bg) {
   // Gone to the background: the launch's result proves nothing about the command (evidence.js counts no background run).
   c.background = true; c.ok = null; c.exit = null; c.ms = null;
@@ -365,8 +396,8 @@ function endJob(job, status, exit, t, by) {
   const c = SHELL_COMMAND.get(job);
   if (!c) return;
   c.ms = typeof t === 'number' && typeof c.ts === 'number' ? Math.max(0, t - c.ts) : null;
-  if (status === 'completed') { c.exit = exit ?? 0; c.ok = c.exit === 0; }
-  else if (status === 'failed') { c.exit = exit ?? 1; c.ok = false; }
+  if (status === 'completed') { c.exit = exit ?? 0; c.ok = c.exit === 0; if (exit === null && SOFT_END.has(c)) c.masked = true; }
+  else if (status === 'failed') { c.exit = exit ?? 1; c.ok = false; if (exit === null) c.exitUnsaid = true; }
 }
 
 /**
@@ -393,6 +424,16 @@ function stopTask(s, written, t) {
   if (b) { b.status = 'killed'; b.endTs = t; }
   const job = s.jobById.get(id);
   if (job && job.endTs === null) endJob(job, 'killed', null, t, 'stop');
+}
+
+/**
+ * The pull request a GitHub MCP tool's input names: a number only where it is written as one, and its repository as it is
+ * shown. A name that had to be cut is no repository (repoOf), so none is ever half said.
+ * @returns {{number:number|null, repo:string|null}}
+ */
+function pullRequestIn(input, view) {
+  const n = input.pullNumber;
+  return { number: Number.isSafeInteger(n) && n > 0 ? n : null, repo: repoOf({ repo: `${clip(asText(view.owner), WORD_KEEP)}/${clip(asText(view.repo), SUBJECT_KEEP)}` }) };
 }
 
 function onToolUse(s, rec, block) {
@@ -423,6 +464,7 @@ function onToolUse(s, rec, block) {
       if (t.status === 'in_progress') s.events.push({ k: 'K', l: ev.l, t: ev.t, id: t.id, subject: t.activeForm || t.subject, status: t.status });
     }
   }
+  if (prToolOutcome(block.name)) ev.pr = pullRequestIn(input, view);
   s.events.push(ev);
   s.pending.set(block.id, ev);
   s.counts.tools += 1;
@@ -432,8 +474,10 @@ function onToolUse(s, rec, block) {
     const full = asText(input.command);
     const a = analyze(full, cwd, block.name);
     const c = { id: block.id, line: rec.line, ts: ev.t, cmd: clip(asText(view.command), COMMAND_KEEP), cut: asText(view.command).length > COMMAND_KEEP, desc: clip(asText(view.description), 200), category: a.category, check: clip(asText(shown(s, checkOf(a))), COMMAND_KEEP) || null, masked: a.masked, mutating: a.mutating, elsewhere: a.elsewhere === true, checkLine: Number.isInteger(a.line) ? a.line : null, outbound: Array.isArray(a.outbound) && a.outbound.length ? a.outbound : NONE_SENT, ok: null, denied: false, exit: null, ms: null, interrupted: false, background: input.run_in_background === true };
+    if (c.ts < s.commands.at(-1)?.ts) s.changesRev += 1;
     s.commands.push(c);
     s.commandById.set(block.id, c);
+    if (a.softEnd) SOFT_END.add(c);
     if (a.mutating && changedAfter(a)) markLateChange(s, ev, c);
     else if (a.mutating) markChange(s, ev);
   }
@@ -447,6 +491,9 @@ function onToolUse(s, rec, block) {
   if (block.name === 'Monitor') s.watching.set(block.id, clip(asText(view.description), SUBJECT_KEEP) || label);
 }
 
+/** A shell error whose text says its exit code: it starts with it. */
+const EXIT_SAID = /^Exit code \d+/;
+
 function onToolResult(s, rec, result) {
   const ev = s.pending.get(result.id);
   if (!ev) return;
@@ -456,18 +503,29 @@ function onToolResult(s, rec, result) {
   const text = shown(s, result.text);
   ev.head = result.error ? clip(text.trim(), 300) : firstLine(text, 160);
   ev.bytes = result.text.length;
-  if (result.error) { s.counts.toolErrors += 1; retractEdit(s, ev); }
+  // A call that never ran is no tool error (GROUND-TRUTH §2): `denied` says so on its event, beside the `err` it keeps.
+  // They are counted apart, under a key only a transcript that holds one has.
+  if (result.denied) { ev.denied = true; s.counts.denied = (s.counts.denied ?? 0) + 1; }
+  else if (result.error) s.counts.toolErrors += 1;
+  if (result.error) retractEdit(s, ev);
+  // Set, not deleted: an object that lost a key is kept as a dictionary, several times the size, and a session holds many changes.
+  const change = s.editing.get(result.id)?.change;
+  if (change) { change.open = false; s.changesRev += 1; }
   s.editing.delete(result.id);
   const st = rec.structured;
   const c = s.commandById.get(result.id);
   if (c) {
-    c.ok = !result.error; c.denied = result.denied === true; c.ms = ev.ms; c.interrupted = st.interrupted;
+    c.ok = !result.error; c.denied = result.denied === true; c.ms = ev.ms; c.interrupted = st.interrupted; c.rl = rec.line;
     c.exit = result.error ? Number(/Exit code (\d+)/.exec(result.text)?.[1] ?? 1) : 0;
+    // Any other number above is filled in, or is one the text quotes. The key is there only on such a command.
+    if (result.error && !EXIT_SAID.test(result.text)) c.exitUnsaid = true;
+    if (c.mutating) s.changesRev += 1;
     const late = LATE.get(c);
     if (late && rec.ts !== null && (late.t === null || rec.ts > late.t)) late.t = rec.ts;
     // A check that failed is what the human decides on next: its head, its tail and the lines that name failures.
     if (result.error && VERIFYING.has(c.category)) ev.head = checkOutput(asText(text));
     if (st.bgTask && !result.error) startShell(s, c, st.bgTask);
+    else if (!result.error && SOFT_END.has(c)) c.masked = true;
   }
   const watched = s.watching.get(result.id);
   if (watched !== undefined) {
@@ -481,10 +539,19 @@ function onToolResult(s, rec, result) {
     // The id read from the result's text is a capture of that text: clip() makes it a string of its own (D109).
     a.readId = clip(asText(st.agentId), WORD_KEEP) || clip(AGENT_ID.exec(asText(result.text))?.[1], WORD_KEEP) || null;
     a.agentId = kept(s, st.agentId, WORD_KEEP) || agentIdIn(s, result.text, text);
-    a.status = result.error ? 'failed' : (kept(s, st.status, WORD_KEEP) || 'completed');
+    // resultStatus: the status the result itself gave, null where it gave none. `status` says how the subagent stands, and
+    // its notice writes over it: how the call ended is read from this one (outcome.js doneOf).
+    a.resultStatus = kept(s, st.status, WORD_KEEP) || null;
+    a.status = result.error ? 'failed' : (a.resultStatus ?? 'completed');
     a.endTs = a.status === 'async_launched' ? null : rec.ts;
     // Claude Code can send an agent to the background by itself: the result says so, whatever the call asked for.
     if (a.status === 'async_launched') a.background = true;
+    if (result.denied) {
+      // Taken out where it stands, looked for from the end, where a call just answered is: the list is not copied for each.
+      const at = s.agents.lastIndexOf(a);
+      if (at >= 0) s.agents.splice(at, 1);
+      s.agentsDenied.push(a);
+    }
   } else if (st.launched && !result.error && !s.background.some((b) => b.taskId === seal(s, st.launched))) {
     // Any other tool whose result says "launched in the background" (a workflow run): open until its task notice arrives.
     s.background.push({ taskId: kept(s, st.launched, WORD_KEEP), toolUseId: result.id, tool: ev.name, type: clip(shown(s, st.taskType), WORD_KEEP) || null, runId: kept(s, st.runId, WORD_KEEP) || null, label: clip(shown(s, st.launchName), SUBJECT_KEEP) || ev.label, line: ev.l, startTs: ev.t, endTs: null, status: 'running' });
@@ -507,9 +574,28 @@ function onToolResult(s, rec, result) {
   }
 }
 
+/**
+ * The human's words (a P or a D event) that the session has not read yet. A response already being written when they
+ * arrived was asked for without them, and it goes on for as many records as it has: `msg` is its id. The first record
+ * of another message is the first thing written after they were read: its line is their `heard` (heardAt).
+ */
+function holdWords(s, ev) {
+  s.unheard ??= { msg: s.lastMsg, evs: [] };
+  s.unheard.evs.push(ev);
+}
+/** A record that names no message is a message of its own. */
+function heardAt(s, rec) {
+  if (s.unheard && (!rec.msgId || rec.msgId !== s.unheard.msg)) {
+    for (const ev of s.unheard.evs) ev.heard = rec.line;
+    s.unheard = null;
+  }
+  s.lastMsg = rec.msgId;
+}
+
 function onAssistant(s, rec) {
   s.counts.assistant += 1;
   s.toldDirectives.clear();
+  heardAt(s, rec);
   // Read as written; shown as normalize keeps it (masked, a stand-in may stand for it — then what it names is kept beside it).
   if (rec.modelId && !rec.modelId.startsWith('<')) {
     s.model = rec.model;
@@ -534,7 +620,11 @@ function onAssistant(s, rec) {
       const text = clip(said, TEXT_KEEP);
       // cont: another text block of the message the previous text belongs to — one report, not two. cut: the text is
       // the first part of a longer one (clip() ends it in "…"); only this says so, not its length or its last character.
-      s.events.push({ k: 'A', l: rec.line, t: rec.ts ?? s.lastTs, text, ...(said.length > TEXT_KEEP ? { cut: true } : {}), stop: rec.stop, apiError: rec.apiError, cont: rec.msgId !== null && rec.msgId === s.lastTextMsg });
+      // limited: the API's refusal for a rate limit, in Claude Code's words.
+      const ev = { k: 'A', l: rec.line, t: rec.ts ?? s.lastTs, text, stop: rec.stop, apiError: rec.apiError, cont: rec.msgId !== null && rec.msgId === s.lastTextMsg };
+      if (said.length > TEXT_KEEP) ev.cut = true;
+      if (rec.rateLimit) ev.limited = true;
+      s.events.push(ev);
       s.lastText = { line: rec.line, ts: rec.ts, text };
       s.lastTextMsg = rec.msgId;
     } else if (b.type === 'thinking') {
@@ -573,6 +663,7 @@ function onPrompt(s, rec, t) {
   const ev = { k: 'P', l: rec.line, t, text, human: rec.human, mode: rec.mode, queued, ...(rec.command ? { slash: true } : {}) };
   if (handed) Object.assign(ev, { woke: true, directives: handed.map((d) => ({ id: kept(s, d.id, WORD_KEEP), text: clip(shown(s, d.text), TEXT_KEEP) })) });
   s.events.push(ev);
+  holdWords(s, ev);
   const prevPrompt = { ts: s.lastPromptTs, mode: s.promptMode, headless: s.headless, openTs: s.lastTurnOpenTs, openBy: s.lastTurnOpenBy };
   s.lastTurnOpenTs = t;
   s.lastTurnOpenBy = 'prompt';
@@ -691,7 +782,9 @@ function onDirectives(s, rec, t) {
   const fresh = rec.directives.slice(0, DIRECTIVES_KEPT).filter((d) => !s.toldDirectives.has(d.id));
   if (!fresh.length || s.last.kind === null) return;
   for (const d of fresh) s.toldDirectives.add(d.id);
-  s.events.push({ k: 'D', l: rec.line, t, hook: kept(s, rec.hookEvent, WORD_KEEP) || null, directives: fresh.map((d) => ({ id: kept(s, d.id, WORD_KEEP), text: clip(shown(s, d.text), TEXT_KEEP) })) });
+  const ev = { k: 'D', l: rec.line, t, hook: kept(s, rec.hookEvent, WORD_KEEP) || null, directives: fresh.map((d) => ({ id: kept(s, d.id, WORD_KEEP), text: clip(shown(s, d.text), TEXT_KEEP) })) };
+  s.events.push(ev);
+  holdWords(s, ev);
 }
 
 /** Applies one normalized record. Mutates and returns the session. */
@@ -753,6 +846,13 @@ export function apply(s, rec) {
       // A turn the human did not start. It is a turn boundary like a prompt, but nobody's intent.
       s.counts.wakes += 1;
       s.wake = { k: 'W', l: rec.line, t, wake: rec.wake, status: rec.notice?.status ? kept(s, rec.notice.status, WORD_KEEP) : null };
+      // A subagent's result, handed back: said in `status`, where a background task's wake says how the task ended, with
+      // the subagent's id when the record names it.
+      if (rec.sender?.handback) {
+        s.wake.status = 'handback';
+        const agentId = kept(s, rec.sender.id, WORD_KEEP);
+        if (agentId) s.wake.agentId = agentId;
+      }
       s.events.push(s.wake);
       s.lastTurnOpenTs = t;
       s.lastTurnOpenBy = 'wake';
@@ -788,6 +888,7 @@ export function ingestLine(s, text, line) {
   let raw;
   try { raw = JSON.parse(text); } catch { s.badLines += 1; return false; }
   s.lines += 1;
+  s.lastLine = line;
   try {
     apply(s, normalize(raw, line, s.mask));
   } catch (err) {

@@ -7,11 +7,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fake, tmpDir } from '../helpers.js';
+import { fake, load, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
+import { evidenceFor } from '../../src/core/evidence.js';
 import { MASK } from '../../src/core/redact.js';
 import { routes } from '../../src/server/routes/jobs.js';
 
@@ -53,6 +54,7 @@ test('fileEdits returns every Edit and Write of the file in order, each with its
   const got = await index.fileEdits(f.id, spec, ENV());
   assert.equal(got.path, path.normalize(spec), 'the file as canonicalPath spells it: on Windows, its own separators');
   assert.deepEqual(got.calls.map(brief), [['Write', 1, false, 'main'], ['Edit', 2, false, 'main'], ['Edit', 2, true, 'main'], ['MultiEdit', 3, false, 'main'], ['Edit', 3, false, 'agent']]);
+  assert.deepEqual(got.calls.map((c) => ('turnBy' in c ? c.turnBy : 'line')), ['line', 'line', 'line', 'line', 'time'], 'the subagent\'s call is in the turn that ran at its time, and says so');
   assert.deepEqual([got.total, got.earlier], [5, 0]);
   const [write, edit, failed, multi, sub] = got.calls;
   assert.deepEqual([write.content, write.edits], ['# Spec\n\none\n', null]);
@@ -90,6 +92,39 @@ test('on Windows a path is one file however it is spelled: case, slashes either 
   assert.deepEqual((await index.fileEdits(f.id, 'C:/Users/me/proj/src/App.ts', ENV({ win: true }))).calls.length, 4, 'asked with forward slashes');
 });
 
+test('a file under "~" is asked for as it was written, from whatever directory: it is in no directory the session stood in, and refused as the same path of this home is', async () => {
+  const f = fake({ cwd: '/work/a' }).prompt('메모').tool('Write', { file_path: '~/a.md', content: 'one\n' }).tool('Edit', { file_path: '/work/a/a.md', old_string: 'x', new_string: 'y' });
+  f.cwd = '/work/b';
+  f.tool('Edit', { file_path: '~/docs/../a.md', old_string: 'one', new_string: 'two' }).tool('Edit', { file_path: '~/A.md', old_string: 'a', new_string: 'b' })
+    .tool('Edit', { file_path: '~/.claude/plan.md', old_string: 'a', new_string: 'b' }).tool('Edit', { file_path: '~/.ssh/config', old_string: 'a', new_string: 'b' }).end('끝');
+  const index = await indexOf([f], f.clock);
+  const texts = async (asked) => { const got = await index.fileEdits(f.id, asked, ENV()); return got.why ?? got.calls.map((c) => c.content ?? c.edits[0].new); };
+  assert.deepEqual(await texts('~/a.md'), ['one\n', 'two']);
+  assert.equal((await index.fileEdits(f.id, '~/a.md', ENV())).path, '~/a.md');
+  assert.deepEqual([await texts('/work/a/~/a.md'), await texts('/work/b/~/a.md'), await texts('/nonexistent-home/a.md')], [[], [], []], 'the text says no directory it is in');
+  assert.deepEqual([await texts('~/.claude/plan.md'), await texts('~/.ssh/config'), await texts('~/../etc/passwd')], ['secret_dir', 'secret_dir', 'traversal']);
+  // A session on a drive: the case of its letters tells no two files apart.
+  const w = fake({ cwd: 'C:\\Repo' }).prompt('메모').tool('Write', { file_path: '~/Notes.md', content: 'one\n' }).tool('Edit', { file_path: '~\\notes.md', old_string: 'one', new_string: 'two' }).end('끝');
+  const on = await indexOf([w], w.clock);
+  const win = ENV({ win: true, home: 'C:\\Users\\me', claude: 'C:\\Users\\me\\.claude', state: 'C:\\Users\\me\\.centaur', tmp: 'C:\\Temp' });
+  assert.deepEqual((await on.fileEdits(w.id, '~/NOTES.md', win)).calls.map((c) => c.content ?? c.edits[0].new), ['one\n', 'two']);
+});
+
+test('a file in a folder whose name begins with "~" is found by its whole path, and not taken for the one under the home directory that is written the same', async () => {
+  const edit = (f, file_path, new_string) => f.tool('Edit', { file_path, old_string: 'a', new_string });
+  const asked = async (index, f, p, env) => { const got = await index.fileEdits(f.id, p, env); return got.why ?? [got.calls.map((c) => c.edits[0].new), got.total, got.earlier]; };
+  const f = fake({ cwd: '/work/a' }).prompt('메모');
+  for (const [file, text] of [['/work/a/~/a.md', 'folder'], ['~/a.md', 'home'], ['/work/a/~x/b.md', 'folder x'], ['~x/b.md', 'home of x']]) edit(f, file, text);
+  f.agent({ type: 'general-purpose', description: '메모', build: (a) => edit(a, '/work/a/~/a.md', 'agent') }).end('끝');
+  const index = await indexOf([f], f.clock);
+  assert.deepEqual(await asked(index, f, '/work/a/~/a.md', ENV()), [['folder', 'agent'], 2, 0]);
+  assert.deepEqual(await asked(index, f, '~/a.md', ENV()), [['home'], 1, 0]);
+  assert.deepEqual(await asked(index, f, '/work/a/~x/b.md', ENV()), [['folder x'], 1, 0]);
+  const w = edit(edit(fake({ cwd: 'C:\\Repo' }).prompt('메모'), 'C:\\Repo\\~\\Notes.md', 'folder'), '~/Notes.md', 'home').end('끝');
+  const win = ENV({ win: true, home: 'C:\\Users\\me', claude: 'C:\\Users\\me\\.claude', state: 'C:\\Users\\me\\.centaur', tmp: 'C:\\Temp' });
+  assert.deepEqual(await asked(await indexOf([w], w.clock), w, 'C:\\Repo\\~\\notes.md', win), [['folder'], 1, 0]);
+});
+
 test('a file written through a link to its folder is the file the link leads to', async (t) => {
   const base = tmpDir('centaur-edits-');
   fs.mkdirSync(path.join(base, 'real'));
@@ -122,6 +157,23 @@ test('the values of a secrets file and every credential shape are masked; a long
   assert.ok(!write.content.includes('ghp_'), 'a token across the cut is masked whole, not cut into a piece the masker no longer knows');
   assert.ok(write.bytes > 50 * KB, 'the size before the cut is said');
   assert.ok(!edit.edits[0].old.includes(TOKEN) && edit.edits[0].old.includes(MASK) && edit.masked.patterns >= 1);
+});
+
+test('the values of a secrets file a link leads to are masked however the file was asked for: by its whole path, or under "~" as it was written', async (t) => {
+  const home = tmpDir('centaur-home-');
+  const docs = path.join(home, 'docs');
+  fs.mkdirSync(docs);
+  fs.writeFileSync(path.join(docs, 'prod.env'), 'ZED=hunter2hunter2\n');
+  try { fs.symlinkSync(path.join(docs, 'prod.env'), path.join(docs, 'notes.txt'), 'file'); } catch { t.skip('this machine cannot make a symbolic link'); return; }
+  const whole = path.join(docs, 'notes.txt');
+  const f = fake({ cwd: '/work/shop' }).prompt('메모')
+    .tool('Write', { file_path: whole, content: 'ZED=hunter2hunter2\n' }).tool('Write', { file_path: '~/docs/notes.txt', content: 'ZED=hunter2hunter2\n' }).end('끝');
+  const index = await indexOf([f], f.clock);
+  const shown = async (asked) => (await index.fileEdits(f.id, asked, ENV({ home }))).calls.map((c) => [c.line, c.content, c.masked]);
+  const [byPath, byHome] = [await shown(whole), await shown('~/docs/notes.txt')];
+  const masked = [`ZED=${MASK}\n`, { values: 1, patterns: 0 }];
+  assert.deepEqual([byPath, byHome].map((calls) => calls.map(([, ...rest]) => rest)), [[masked], [masked]]);
+  assert.notEqual(byPath[0][0], byHome[0][0], 'each finds the call that wrote it as it was asked');
 });
 
 test('at most the newest 50 calls are read, and how many came before them is said', async () => {
@@ -261,11 +313,11 @@ test('a path a transcript spelled as a network or device path is matched as text
   const got = await index.fileEdits(f.id, 'C:\\proj\\README.md', env);
   assert.deepEqual(got.calls.map((c) => [c.tool, c.failed]), [['Edit', false]], 'only the local file\'s call');
   assert.ok(asked.length >= 1 && asked.every((p) => !/^[\\/]{2}/.test(p) && !/attacker|elsewhere/.test(p)), JSON.stringify(asked));
-  // Opened by the same spelling, a candidate is still the file: matched as text.
+  // Opened by the same spelling, a candidate is still the file: matched as text, and the asked path is not handed over either.
   asked.length = 0;
   const unc = await index.fileEdits(f.id, '\\\\?\\UNC\\attacker3.example\\share\\README.md', env);
   assert.deepEqual(unc.calls.map((c) => c.tool), ['Write']);
-  assert.ok(asked.every((p) => !/attacker[124]/.test(p)), JSON.stringify(asked));
+  assert.deepEqual(asked, []);
 });
 
 // The transcript chose these paths: an Edit or Write the session was told to make (a prompt injection), even one the
@@ -315,6 +367,191 @@ test('a same-named path the transcript chose outside the directories the session
     const s = w ? win : posix;
     const one = await index.fileEdits(s.id, as, w ? env : ENV());
     assert.deepEqual(one.calls.map((c) => c.tool), ['Write'], spelling);
+  }
+});
+
+// ── a network share: the disk is asked only where the session stands ──────────────────────────────────────────────
+/** The hosts of the tests below. A folder Claude Code names after a directory ("--srv9-work-app") is not one: no separator before it. */
+const SHARE_HOST = /[\\/]srv90?[\\/]/i;
+/** Every file-system call that names one of those hosts, written down and answered "no such file": none of these tests reaches a network. */
+function watchShares(t) {
+  const asked = [];
+  const gone = (name, p) => { asked.push(`${name} ${p}`); return Object.assign(new Error(`ENOENT: no such file, ${name} '${p}'`), { code: 'ENOENT' }); };
+  for (const name of ['lstat', 'realpath', 'stat', 'open', 'access', 'readlink', 'readFile', 'readdir', 'opendir']) {
+    const was = fs.promises[name];
+    t.mock.method(fs.promises, name, function (p, ...rest) { return SHARE_HOST.test(String(p)) ? Promise.reject(gone(name, p)) : was.call(this, p, ...rest); });
+  }
+  for (const name of ['lstatSync', 'realpathSync', 'statSync', 'openSync', 'accessSync', 'readlinkSync', 'readFileSync', 'readdirSync', 'opendirSync', 'watch', 'watchFile']) {
+    const was = fs[name];
+    t.mock.method(fs, name, function (p, ...rest) { if (SHARE_HOST.test(String(p))) throw gone(name, p); return was.call(this, p, ...rest); });
+  }
+  return asked;
+}
+/** Windows' rules and folders, on whatever system the test runs. */
+const WIN_ENV = ENV({ win: true, home: 'C:\\Users\\u', tmp: 'C:\\Users\\u\\AppData\\Local\\Temp', state: 'C:\\Users\\u\\.centaur', claude: 'C:\\Users\\u\\.claude' });
+const NOTES = '\\\\srv9\\share\\docs\\notes.md';
+const editOn = (file_path) => ({ file_path, old_string: 'a', new_string: 'b' });
+/** One session that changed NOTES, by what it did and where it stood. */
+const onShare = (cwd, act) => act(fake({ cwd }).prompt('go')).end('done');
+const byAgent = (f, act) => f.agent({ type: 'general-purpose', description: 'notes', build: (a) => { act(a); a.end('ok'); } });
+
+test('a file on a network share the session does not stand on is listed, and neither route hands it to the disk', async (t) => {
+  const { placeFiles, readTouched, touched } = await import('../../src/store/workspace.js');
+  const { routes: wsRoutes } = await import('../../src/server/routes/workspace.js');
+  const asked = watchShares(t);
+  const away = {
+    'an edit': onShare('C:\\work\\app', (f) => f.tool('Edit', editOn(NOTES))),
+    'an edit, slashes': onShare('C:\\work\\app', (f) => f.tool('Edit', editOn('//srv9/share/docs/notes.md'))),
+    'an edit, \\\\?\\UNC': onShare('C:\\work\\app', (f) => f.tool('Edit', editOn('\\\\?\\UNC\\srv9\\share\\docs\\notes.md'))),
+    'a write that waits for its permission': fake({ cwd: 'C:\\work\\app' }).prompt('go').pending('Write', { file_path: NOTES, content: 'x' }),
+    'a subagent\'s edit': onShare('C:\\work\\app', (f) => byAgent(f, (a) => a.tool('Edit', editOn(NOTES)))),
+    'another share of the same server': onShare('\\\\srv9\\home\\app', (f) => f.tool('Edit', editOn(NOTES))),
+    'the same share of another server': onShare('\\\\srv90\\share\\app', (f) => f.tool('Edit', editOn(NOTES))),
+  };
+  const index = await indexOf(Object.values(away), Math.max(...Object.values(away).map((f) => f.clock)));
+  const ctx = { ...ctxFor(), index, state: { home: '/nonexistent-state' }, requireSession: (id) => id };
+  const file = wsRoutes().find((r) => r.name === 'workspace.file');
+  for (const [name, f] of Object.entries(away)) {
+    const detail = await placeFiles(await index.detail(f.id), () => null);
+    assert.deepEqual(touched(detail, WIN_ENV).map((r) => r.path), [NOTES], `${name}: listed`);
+    const got = await readTouched(detail, NOTES, { env: WIN_ENV, stood: index.stoodIn(f.id) });
+    assert.deepEqual([got.kind, got.why, asked], ['refused', 'unc', []], name);
+    const edits = await index.fileEdits(f.id, NOTES, WIN_ENV);
+    assert.deepEqual([edits.why, edits.path], [undefined, NOTES], `${name}: the calls are asked of the record, not refused`);
+    // The routes, as the page calls them, by this system's own rules.
+    await assert.rejects(file.run(ctx, { params: { id: f.id }, query: new URLSearchParams({ touched: NOTES }), headers: {} }), (err) => err.status === 403 && err.said.why === 'unc', name);
+    assert.equal((await call('jobs.edits', ctx, { id: f.id }, { path: NOTES })).status, 200, name);
+    assert.deepEqual(asked, [], `${name}: no file-system call names the host`);
+  }
+});
+
+test('a file on the share a session stands on is looked up on the disk as before: its own folder, a worktree, a subagent\'s folder, the case folded', async (t) => {
+  const { placeFiles, readTouched } = await import('../../src/store/workspace.js');
+  const { routes: wsRoutes } = await import('../../src/server/routes/workspace.js');
+  const asked = watchShares(t);
+  const moved = fake({ cwd: 'C:\\work\\app' }).prompt('go').tool('Edit', editOn('C:\\work\\app\\a.md'));
+  moved.cwd = '\\\\srv9\\share\\app\\.claude\\worktrees\\w';
+  moved.tool('Edit', editOn(NOTES));
+  moved.cwd = 'C:\\work\\app';
+  const here = {
+    'where it started': onShare('\\\\srv9\\share\\app', (f) => f.tool('Edit', editOn(NOTES))),
+    'in another case': onShare('\\\\SRV9\\Share\\app', (f) => f.tool('Edit', editOn(NOTES))),
+    'as \\\\?\\UNC': onShare('\\\\?\\UNC\\srv9\\share\\app', (f) => f.tool('Edit', editOn(NOTES))),
+    'where it once was': moved.end('done'),
+    'where a subagent stood': onShare('C:\\work\\app', (f) => byAgent(f, (a) => { a.cwd = '\\\\srv9\\share\\app'; a.tool('Edit', editOn(NOTES)); })),
+  };
+  const index = await indexOf(Object.values(here), Math.max(...Object.values(here).map((f) => f.clock)));
+  const ctx = { ...ctxFor(), index, state: { home: '/nonexistent-state' }, requireSession: (id) => id };
+  const file = wsRoutes().find((r) => r.name === 'workspace.file');
+  for (const [name, f] of Object.entries(here)) {
+    asked.length = 0;
+    const got = await readTouched(await placeFiles(await index.detail(f.id), () => null), NOTES, { env: WIN_ENV, stood: index.stoodIn(f.id) });
+    assert.deepEqual([got.kind, got.why], ['refused', 'missing'], `${name}: the disk was asked, and has no such file here`);
+    assert.ok(asked.length > 0, name);
+    asked.length = 0;
+    // The route, as the page calls it, by this system's own rules: it too is told of every directory the session and its subagents stood in.
+    await assert.rejects(file.run(ctx, { params: { id: f.id }, query: new URLSearchParams({ touched: NOTES }), headers: {} }), (err) => err.status === 404 && err.said.why === 'missing', `${name}: the route`);
+    assert.ok(asked.length > 0, `${name}: the route`);
+    asked.length = 0;
+    await index.fileEdits(f.id, NOTES, WIN_ENV);
+    assert.deepEqual(asked, [`realpath ${NOTES}`], `${name}: the edits look for a link on the way`);
+  }
+});
+
+/** What the workspace list and the edits say of the files a session changed: a line for each row, with how many calls its path finds. */
+async function rowsAndCalls(f, env) {
+  const { placeFiles, touched } = await import('../../src/store/workspace.js');
+  const index = await indexOf([f], f.clock);
+  const detail = await placeFiles(await index.detail(f.id), () => null);
+  const rows = [];
+  for (const r of touched(detail, env)) {
+    const got = await index.fileEdits(f.id, r.path, env);
+    rows.push(`${r.path} · ${r.edits} · ${got.why ?? got.calls.length}${r.scratch ? ' scratch' : ''}${r.outside ? ' outside' : ''}`);
+  }
+  return { rows, count: detail.counts.files };
+}
+
+test('the calls on a file of a network share are found by the path the list shows, however each was spelled: the session\'s own and a subagent\'s, from a drive and from another share', async (t) => {
+  watchShares(t);
+  const LONG = '\\\\?\\UNC\\srv9\\share\\docs\\notes.md';
+  const SPELLED = [NOTES, '//srv9/share/docs/notes.md', LONG, '\\\\.\\UNC\\srv9\\share\\docs\\notes.md', '\\\\srv9\\share\\docs\\old\\..\\notes.md', '\\\\srv9\\share\\docs\\\\notes.md'];
+  for (const cwd of ['C:\\work\\app', '\\\\srv9\\home\\app', '\\\\srv9\\share\\app']) {
+    const where = cwd === '\\\\srv9\\share\\app' ? 'the same share' : 'elsewhere';
+    for (const p of SPELLED) {
+      assert.deepEqual(await rowsAndCalls(onShare(cwd, (f) => f.tool('Edit', editOn(p))), WIN_ENV), { rows: [`${NOTES} · 1 · 1 outside`], count: 1 }, `${p} from ${cwd}, ${where}`);
+      assert.deepEqual(await rowsAndCalls(onShare(cwd, (f) => byAgent(f, (a) => a.tool('Edit', editOn(p)))), WIN_ENV), { rows: [`${NOTES} · 1 · 1 outside`], count: 1 }, `a subagent's ${p} from ${cwd}, ${where}`);
+    }
+    const all = onShare(cwd, (f) => { for (const p of SPELLED) f.tool('Edit', editOn(p)); return f; });
+    assert.deepEqual(await rowsAndCalls(all, WIN_ENV), { rows: [`${NOTES} · ${SPELLED.length} · ${SPELLED.length} outside`], count: 1 }, `one file, one row, from ${cwd}`);
+  }
+  // The controls: a file in the session's own directory on the share, one on another drive, and "//" under a POSIX directory, which is "/".
+  assert.deepEqual(await rowsAndCalls(onShare('\\\\srv9\\share\\app', (f) => f.tool('Edit', editOn('\\\\srv9\\share\\app\\a.md')).tool('Edit', editOn('b.md'))), WIN_ENV),
+    { rows: ['\\\\srv9\\share\\app\\b.md · 1 · 1', '\\\\srv9\\share\\app\\a.md · 1 · 1'], count: 2 });
+  assert.deepEqual(await rowsAndCalls(onShare('C:\\work\\app', (f) => f.tool('Edit', editOn('D:\\docs\\a.md')).tool('Edit', editOn('/d/docs/a.md'))), WIN_ENV), { rows: ['D:\\docs\\a.md · 2 · 2 outside'], count: 1 });
+  assert.deepEqual(await rowsAndCalls(onShare('/work/app', (f) => f.tool('Edit', editOn('//work/app/a.md')).tool('Edit', editOn('/work/docs/b.md')).tool('Edit', editOn('//work/docs/b.md'))), ENV()),
+    { rows: ['/work/docs/b.md · 2 · 2 outside', '/work/app/a.md · 1 · 1'], count: 2 });
+});
+
+test('one file of the project is one row, and neither scratch nor outside: a ".." or a doubled separator in the path, on a share and on a drive; a scratch file on a share keeps its address', async (t) => {
+  watchShares(t);
+  const PROJECTS = [
+    ['\\\\srv9\\share\\proj', '\\\\srv9\\share\\proj\\a.js', ['\\\\srv9\\share\\proj\\src\\..\\a.js', '//srv9/share/proj/src/../a.js', '\\\\srv9\\share\\proj\\\\a.js', '\\\\srv9\\share\\\\proj\\a.js'], WIN_ENV],
+    ['C:\\Users\\me\\app', 'C:\\Users\\me\\app\\src\\b.js', ['C:\\Users\\me\\app\\\\src\\b.js', 'C:\\Users\\me\\\\app\\src\\b.js', 'C:\\Users\\me\\app\\lib\\..\\src\\b.js', '\\\\?\\C:\\Users\\me\\app\\src\\b.js'], WIN_ENV],
+    // The directory as a device path, and a share in another case: the file is the session's own, a project that lives in ~/.claude too.
+    ['\\\\?\\C:\\Users\\me\\.claude\\skills\\x', 'C:\\Users\\me\\.claude\\skills\\x\\a.js', ['C:/Users/me/.claude/skills/x/a.js', '\\\\?\\C:\\Users\\me\\.claude\\skills\\x\\a.js'], WIN_ENV],
+    ['\\\\Srv9\\Share\\proj', '\\\\srv9\\share\\proj\\a.js', ['//srv9/share/proj/a.js', '\\\\?\\UNC\\srv9\\share\\proj\\a.js'], WIN_ENV],
+    ['/work/app', '/work/app/src/b.js', ['/work/app//src/b.js', '/work//app/src/b.js', '/work/app/lib/../src/b.js', '//work/app/lib/../src/b.js'], ENV()],
+  ];
+  for (const [cwd, file, spelled, env] of PROJECTS) {
+    for (const p of spelled) {
+      const both = (f) => f.tool('Edit', editOn(file)).tool('Edit', editOn(p));
+      assert.deepEqual(await rowsAndCalls(onShare(cwd, both), env), { rows: [`${file} · 2 · 2`], count: 1 }, p);
+      assert.deepEqual(await rowsAndCalls(onShare(cwd, (f) => byAgent(f, both)), env), { rows: [`${file} · 2 · 2`], count: 1 }, `a subagent's ${p}`);
+    }
+  }
+  // Not counted, and listed under the address it has: "//srv9/share/…", as the model keeps it, is no folder of this machine.
+  assert.deepEqual(await rowsAndCalls(onShare('C:\\work\\app', (f) => f.tool('Write', { file_path: '\\\\srv9\\share\\.claude\\notes.md', content: 'x' })), WIN_ENV),
+    { rows: ['\\\\srv9\\share\\.claude\\notes.md · 0 · 1 scratch outside'], count: 0 });
+  // A project that lives in a scratch folder of a share: a file reached by ".." is the project's still.
+  assert.deepEqual(await rowsAndCalls(onShare('\\\\srv9\\share\\.claude\\skills\\x', (f) => f.tool('Edit', editOn('\\\\srv9\\share\\.claude\\skills\\x\\lib\\..\\a.md'))), WIN_ENV),
+    { rows: ['\\\\srv9\\share\\.claude\\skills\\x\\a.md · 1 · 1'], count: 1 });
+});
+
+test('an edit makes a check before it old wherever its file is the project\'s: the directory the session stands in is read as the path is, and only a drive or a share folds the case', () => {
+  const skill = 'C:\\Users\\u\\.claude\\skills\\x';
+  for (const [cwd, written, kept] of [
+    [skill, `${skill}\\a.js`, 'C:/Users/u/.claude/skills/x/a.js'],
+    [`\\\\?\\${skill}`, `${skill}\\a.js`, 'C:/Users/u/.claude/skills/x/a.js'],
+    [`\\\\?\\${skill}`, `\\\\?\\${skill}\\a.js`, 'C:/Users/u/.claude/skills/x/a.js'],
+    [`${skill}\\lib\\..`, `${skill}\\a.js`, 'C:/Users/u/.claude/skills/x/a.js'],
+    ['\\\\Srv9\\Share\\.claude\\skills\\x', '\\\\srv9\\share\\.claude\\skills\\x\\a.js', '//srv9/share/.claude/skills/x/a.js'],
+    ['/home/u/.claude/skills/x', '/home/u/.claude/skills/x/a.js', '/home/u/.claude/skills/x/a.js'],
+    ['/home/u/.claude/skills/x', '/home/u/.claude/skills/X/a.js', null],          // another folder there: a scratch file
+    [skill, 'C:\\Users\\u\\.claude\\skills\\y\\a.js', null],
+    ['/work/app', '//tmp/x.md', null],                                           // "/tmp/x.md" from a POSIX directory
+    ['/work/app', 'src/a.js', 'src/a.js'],                                       // placed by the directory of the change's line, not here
+    ['C:\\work\\app', 'src\\a.js', 'src/a.js'],
+  ]) {
+    const s = load(fake({ cwd }).prompt('go').tool('Edit', editOn('first.js')).tool('Bash', { command: 'npm test' }, { text: '1 passing' }).tool('Edit', editOn(written)));
+    assert.deepEqual([s.changes.slice(1).map((c) => c.p), evidenceFor(s).state], kept === null ? [[], 'verified'] : [[kept], 'stale'], `${written} from ${cwd}`);
+  }
+  // Both the directory it started in and the one it is in now are its own.
+  for (const [from, to] of [[`\\\\?\\${skill}`, 'C:\\work\\app'], ['C:\\work\\app', `\\\\?\\${skill}`]]) {
+    const f = fake({ cwd: from }).prompt('go');
+    f.cwd = to;
+    assert.equal(load(f.tool('Edit', editOn(`${skill}\\a.js`))).changes.length, 1, `from ${from} to ${to}`);
+  }
+});
+
+test('a shell command is read from the same directory an edit is: one written as a device path is the drive it names', () => {
+  const skill = 'C:\\Users\\u\\.claude\\skills\\x';
+  for (const cwd of [skill, `\\\\?\\${skill}`, `\\\\.\\${skill}`]) {
+    const after = (command, text = '') => evidenceFor(load(fake({ cwd }).prompt('go').tool('Edit', { file_path: `${skill}\\a.js`, old_string: 'a', new_string: 'b' })
+      .tool('Bash', { command: 'npm test' }, { text: '1 passing' }).tool('Bash', { command }, { text }))).state;
+    assert.equal(after("echo x > 'C:/Users/u/.claude/skills/x/a.js'"), 'stale', `the project's own file, from ${cwd}`);
+    assert.equal(after("echo x > 'C:/Users/u/.claude/skills/y/a.js'"), 'verified', `another folder of .claude, from ${cwd}`);
+    const f = fake({ cwd }).prompt('go').tool('Edit', { file_path: `${skill}\\a.js`, old_string: 'a', new_string: 'b' });
+    assert.equal(evidenceFor(load(f.tool('Bash', { command: "cd 'C:/Users/u/.claude/skills/x' && npm test" }, { text: '1 passing' }))).state, 'verified', `a check in the project, from ${cwd}`);
   }
 });
 
@@ -599,6 +836,36 @@ test('the lite detail counts the edit and write calls on all of the session\'s f
   assert.deepEqual([a.fileCalls, b.fileCalls], [1 + 51 * 3, 1 + 51 * 3 + 1]);
   const rows = (lite) => lite.files.map((x) => [x.path, x.edits, x.writes]);
   assert.deepEqual(rows(b), rows(a), 'the list the page compares is the same: the count is what moves');
+});
+
+test('the lite detail counts each file once: one the session read or changed and a subagent changed, one written another way, one past the fiftieth row; two files of one relative name are two', async () => {
+  const { liteOf } = await import('../../src/core/flow.js');
+  const said = async (f) => {
+    const { files, filesTotal, filesByAgentsTotal, filesDistinct } = liteOf(await (await indexOf([f], f.clock + MIN)).detail(f.id));
+    return { rows: files.length, filesTotal, filesByAgentsTotal, filesDistinct };
+  };
+  const change = (p) => ({ file_path: p, old_string: 'a', new_string: 'b' });
+  const agent = (f, paths) => f.agent({ type: 'general-purpose', description: 'x', build: (sub) => { for (const p of paths) sub.tool('Edit', change(p)); sub.end('ok'); } });
+  const R = '/work/shop';
+  const both = fake({ cwd: R }).prompt('고쳐줘').tool('Edit', change(`${R}/a.js`)).tool('Read', { file_path: `${R}/b.js` }, { text: 'x' });
+  assert.deepEqual(await said(agent(both, [`${R}/a.js`, `${R}/b.js`]).end('ok')), { rows: 2, filesTotal: 2, filesByAgentsTotal: 2, filesDistinct: 2 });
+  // Read from the root, the subagent's edit of it from the package the session moved to; and the package's file of the same relative name.
+  const moved = fake({ cwd: R }).prompt('고쳐줘').tool('Read', { file_path: `${R}/src/a.js` }, { text: 'x' });
+  moved.cwd = `${R}/pkg`;
+  assert.deepEqual(await said(agent(moved.say('패키지로'), ['../src/a.js', `${R}/pkg/src/a.js`]).end('ok')), { rows: 1, filesTotal: 1, filesByAgentsTotal: 2, filesDistinct: 2 });
+  // Edited in both places: one row of the session's own list, and two files, as the count of changed files has them.
+  const twice = fake({ cwd: R }).prompt('고쳐줘').tool('Edit', change(`${R}/src/a.js`));
+  twice.cwd = `${R}/pkg`;
+  assert.deepEqual(await said(twice.tool('Edit', change(`${R}/pkg/src/a.js`)).end('ok')), { rows: 1, filesTotal: 1, filesByAgentsTotal: 0, filesDistinct: 2 });
+  // On a drive, one file however its case and its separators are written.
+  const drive = fake({ cwd: 'C:\\work\\shop' }).prompt('고쳐줘').tool('Read', { file_path: 'C:\\work\\shop\\src\\A.js' }, { text: 'x' });
+  assert.deepEqual(await said(agent(drive, ['c:/Work/Shop/src/a.js', '/c/work/shop/src/a.js']).end('ok')), { rows: 1, filesTotal: 1, filesByAgentsTotal: 1, filesDistinct: 1 });
+  // The lists are cut to fifty rows each; the count is not.
+  const many = fake({ cwd: R }).prompt('고쳐줘');
+  const names = Array.from({ length: 60 }, (_, i) => `${R}/f${i}.js`);
+  for (const p of names) many.tool('Read', { file_path: p }, { text: 'x' });
+  assert.deepEqual(await said(agent(many, names).end('ok')), { rows: 50, filesTotal: 60, filesByAgentsTotal: 60, filesDistinct: 60 });
+  assert.equal('filesDistinct' in liteOf({ files: [], filesByAgents: [] }), false, 'a detail that carries no such count: the page says what it can');
 });
 
 test('the lite detail\'s count of edit and write calls moves on one whose result is an error too: the edits panel of a file below the top fifty lists it (A2-3)', async () => {

@@ -112,3 +112,27 @@ export function wideFileIds(t, calls, also = () => {}) {
     });
   }
 }
+
+/**
+ * Stand-ins for what the page's modules (web/js) ask of a browser once they load, for a test that draws a component
+ * without one: they do nothing, but a template keeps what it was given, so that its words can be read back (textOf).
+ * Called before the modules are imported; what the process already has stays.
+ */
+export function standInPage() {
+  const noop = () => {};
+  globalThis.window ??= {
+    preact: { h: noop, render: noop }, htm: { bind: () => (strings, ...values) => ({ strings: [...strings], values }) },
+    preactHooks: { useState: (init) => [typeof init === 'function' ? init() : init, noop], useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop },
+  };
+  globalThis.window.addEventListener ??= noop;
+  globalThis.localStorage ??= { getItem: () => null, setItem: () => {} };
+  globalThis.location ??= { hash: '' };
+  globalThis.document ??= { addEventListener: noop };
+}
+
+/** What a component drawn with the stand-ins holds (standInPage), as one string: its markup and every piece of text in it, in order. */
+export function textOf(node) {
+  if (Array.isArray(node)) return node.map(textOf).join('');
+  if (Array.isArray(node?.strings)) return node.strings.map((s, i) => s + textOf(node.values[i])).join('');
+  return typeof node === 'string' || typeof node === 'number' ? String(node) : '';
+}

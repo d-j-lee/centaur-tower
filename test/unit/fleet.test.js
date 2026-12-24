@@ -7,7 +7,7 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { attentionScore } from '../../src/core/attention.js';
-import { glanceOf, glanceEntries, fleetOf, awayDigest, chime, accountBand, accountRate } from '../../src/core/fleet.js';
+import { glanceOf, glanceEntries, fleetOf, awayDigest, chime, accountBand, accountBands, accountRate } from '../../src/core/fleet.js';
 
 const P = '/work/shop-api/';
 const NOW = T0 + 10 * 60_000;
@@ -279,4 +279,23 @@ test('accountRate: the freshest status-line report that has the limits; a window
   assert.equal(accountRate([r(NOW - 1000, 30, NOW - 5, 40, NOW - 5)], NOW), null);
   assert.equal(accountRate([], NOW), null);
   assert.equal(accountRate([{ at: NOW + MIN, rate: { fiveHourPct: 99 } }], NOW), null, 'a report from the future proves nothing');
+});
+
+test('accountBands: one band for each account — the stop that lifts first, then the most used limit, then what nothing is known of', () => {
+  const now = T0 + 2 * HOUR;
+  const stop = (hours) => ({ type: 'five_hour', status: 'rejected', resetsAt: now + hours * HOUR, t: T0 });
+  const used = (five, seven, at = now - MIN) => ({ at, rate: { fiveHourPct: five, fiveHourResetsAt: now + HOUR, sevenDayPct: seven, sevenDayResetsAt: now + 5 * HOUR } });
+  const row = (account, id, over) => ({ account, id, rateLimit: null, intake: null, ...over });
+  const got = accountBands([
+    row('a', 's1'), row('b', 's2', { intake: used(10, 20) }), row('c', 's3', { rateLimit: stop(9) }), row('d', 's4', { intake: used(5, 80) }),
+    row('e', 's5', { rateLimit: stop(2) }), row('b', 's6', { intake: used(30, 21, now - 1) }),
+  ], now);
+  assert.deepEqual(got.map((x) => x.account), ['e', 'c', 'd', 'b', 'a']);
+  assert.deepEqual(got[3], { account: 'b', ...accountBand([row('b', 's2', { intake: used(10, 20) }), row('b', 's6', { intake: used(30, 21, now - 1) })], now) });
+  assert.deepEqual(got[0].stopped.sessionId, 's5');
+  // What names no account is one of its own; the same standing is told apart by the key, not by who came first.
+  assert.deepEqual(accountBands([{ id: 's1', rateLimit: stop(1) }], now).map((x) => [x.account, x.stopped.sessionId]), [['', 's1']]);
+  assert.deepEqual(accountBands([row('z', 's1', { rateLimit: stop(1) }), row('y', 's2', { rateLimit: stop(1) })], now).map((x) => x.account), ['y', 'z']);
+  assert.deepEqual([accountBands([], now), accountBands(null, now)], [[], []]);
+  assert.throws(() => accountBands([row('a', 's1')]), /now/);
 });

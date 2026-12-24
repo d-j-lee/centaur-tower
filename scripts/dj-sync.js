@@ -15,6 +15,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { startedItself } from './started.js';
 
 export const THEMES = ['mosi', 'jjok'];
 const BRIDGE = (theme) => `dist/bridges/centaur-tower/${theme}.css`;
@@ -258,10 +259,7 @@ function parseArgs(argv) {
   return out;
 }
 
-// Run as a script, by whatever path (one through a link to the checkout names this file too).
-const realFile = (p) => { try { return fs.statSync(p).isFile() ? fs.realpathSync(p) : null; } catch { return null; } };
-const ran = process.argv[1] && (realFile(process.argv[1]) ?? realFile(`${process.argv[1]}.js`));
-if (ran && ran === realFile(fileURLToPath(import.meta.url))) {
+if (startedItself(import.meta.url)) {
   const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {

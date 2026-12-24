@@ -12,9 +12,9 @@ import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, encodeCwd, writeTree } from '../../src/demo/fabricate.js';
 import { tmpDir } from '../helpers.js';
 import { setLang, t } from '../../web/js/i18n.js';
-import { STATE_GLYPH, sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords } from '../../web/js/words.js';
+import { STATE_GLYPH, sinceWords, accountWords, accountLines, bandHead, metaWords, compactionWords, hookErrorsWords } from '../../web/js/words.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser, passOn } from './browser.js';
+import { launchBrowser, passEdited, passOn } from './browser.js';
 
 
 /** The id of the n-th demo session (see src/demo/scenarios.js); 10 is the long day in the settlement worktree. */
@@ -36,25 +36,26 @@ async function start(t) {
  * A page on the demo tower. `edit(path, body)` may change what the tower answered (an overview, a lite detail) before the
  * page reads it: the page under test is the same, the data is what the demo does not make.
  */
-async function open(t, app, { width = 1366, height = 768, edit = null, locale = 'ko-KR' } = {}) {
-  const context = await browser.newContext({ viewport: { width, height }, locale });
+async function open(t, app, { width = 1366, height = 768, edit = null, locale = 'ko-KR', timezoneId } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, locale, timezoneId });
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
   const seen = watchPage(page);
   if (edit) {
-    await page.route((u) => u.pathname.startsWith('/api/') && !u.pathname.endsWith('/stream'), async (route) => {
-      const res = await passOn(route);
-      if (!res) return;
-      const path = new URL(route.request().url()).pathname;
-      let body;
-      try { body = await res.json(); } catch { return route.fulfill({ response: res }); }
-      return route.fulfill({ response: res, json: edit(path, body) ?? body });
-    });
+    await page.route((u) => u.pathname.startsWith('/api/') && !u.pathname.endsWith('/stream'), (route) => passEdited(route, edit));
   }
   await page.goto(app.url);
   await waitOrTell(page, '.strip', seen);
   return { page, seen };
+}
+
+/** The window at another width, once the page has drawn itself for it: with that width's class (web/js/main.js widthOf). */
+async function resize(page, width, height = 768) {
+  await page.setViewportSize({ width, height });
+  await page.waitForFunction((cls) => document.querySelector('.app')?.classList.contains(cls), width >= 1600 ? 'w-xl' : width >= 1200 ? 'w-l' : width > 980 ? 'w-m' : 'w-s');
+  // A change within one width class is drawn on the frames after the resize.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 }
 
 async function deck(page, id) {
@@ -185,6 +186,166 @@ test('the account\'s band never pushes the page\'s head past the window: the liv
     }
   }
   assert.deepEqual(wrong, []);
+});
+
+test('two accounts: the head names the stopped one, is as high as with one account, and its title has a line for each; both stopped, every word of the stops is in sight — lifting today and tomorrow, with short names and long ones; in a narrow window two names that differ only at their end read differently', { timeout: 240_000 }, async (ctx) => {
+  const app = await start(ctx);
+  // The browser's time zone is the one where it is past nine in the morning now: a stop that lifts three or seven hours
+  // on lifts on its same day, one a day after that on another day, whose date the head says, whenever this runs.
+  const east = ((9 - new Date().getUTCHours() + 36) % 24) - 12;
+  const timezoneId = `Etc/GMT${east > 0 ? '-' : '+'}${Math.abs(east)}`;
+  const now = Date.now();
+  const NAMES = { short: [{ folder: '.claude-work' }, { folder: '.claude' }], long: [{ folder: '.claude-work-company-account-seoul-hq' }, { folder: '.claude', name: 'Personal side projects and study, 2026' }],
+    alike: [{ folder: '.claude-personal' }, { folder: '.claude-work' }], wider: [{ folder: '.claude-work' }, { folder: '.claude-work-of-a-company-whose-account-has-a-name-longer-than-a-line-of-a-narrow-window' }] };
+  const acc = (id, named, lifts) => ({ id, name: null, kind: null, ...named, stopped: lifts === null ? null : { type: 'five_hour', resetsAt: now + lifts * HOUR, sessionId: DEMO(1), observedAt: now - 60_000 },
+    intake: { fiveHourPct: lifts === null ? 12 : 100, fiveHourResetsAt: now + 5 * HOUR, sevenDayPct: 20, sevenDayResetsAt: now + 50 * HOUR, at: now } });
+  const wrong = [];
+  /** The band's words that are cut (a name's own ellipsis aside), its names' widths, what can be read of them, and the head they are in. */
+  const measure = (page) => page.evaluate(() => {
+    const band = document.querySelector('.top .account-band');
+    const kept = band.querySelector('.band-kept');
+    const b = band.getBoundingClientRect();
+    const names = [...kept.querySelectorAll('.is-name')];
+    // Every character that can be read: a space at the end of a line hangs past the box, and nothing of it is missed.
+    const inSight = (el) => {
+      const rects = [];
+      const texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let text = texts.nextNode(); text; text = texts.nextNode()) {
+        for (let i = 0; i < text.length; i += 1) {
+          if (/\s/.test(text.data[i])) continue;
+          const one = document.createRange();
+          one.setStart(text, i);
+          one.setEnd(text, i + 1);
+          rects.push(...[...one.getClientRects()].filter((r) => r.width > 0));
+        }
+      }
+      return rects.length > 0 && rects.every((r) => r.left >= Math.max(b.left, 0) - 0.5 && r.right <= Math.min(b.right, innerWidth) + 0.5 && r.top >= b.top - 1 && r.bottom <= b.bottom + 1);
+    };
+    const cut = [...kept.children].filter((el) => !names.includes(el) && !inSight(el)).map((el) => el.textContent);
+    // A name's width with room to spare: the whole of it, or its first 24 letters' room.
+    const spare = (el) => {
+      const copy = el.cloneNode(true);
+      copy.style.cssText = 'position: absolute; display: block; white-space: pre; max-width: 24ch';
+      kept.append(copy);
+      const { width } = copy.getBoundingClientRect();
+      copy.remove();
+      return width;
+    };
+    const widths = names.map((el) => el.getBoundingClientRect().width);
+    // What can be read of a name: the whole of it, or as many of its first letters as its box holds with the ellipsis.
+    const read = (el, width) => {
+      const copy = el.cloneNode(true);
+      copy.style.cssText = 'position: absolute; display: block; white-space: pre; min-width: 0; max-width: none';
+      kept.append(copy);
+      const whole = copy.textContent;
+      for (let n = whole.length; n >= 0; n -= 1) {
+        copy.textContent = n < whole.length ? `${whole.slice(0, n)}…` : whole;
+        if (n === 0 || copy.getBoundingClientRect().width <= width + 0.05) break;
+      }
+      copy.remove();
+      return copy.textContent;
+    };
+    return { cut, kept: kept.textContent, title: band.title, names: widths, read: names.map((el, i) => read(el, widths[i])), short: names.some((el, i) => widths[i] < spare(el) - 1), free: b.right - kept.lastElementChild.getBoundingClientRect().right,
+      height: document.querySelector('.top').getBoundingClientRect().height, wide: document.documentElement.scrollWidth, W: innerWidth };
+  });
+  for (const locale of ['ko-KR', 'en-US']) {
+    let board = {};
+    const { page, seen } = await open(ctx, app, { locale, timezoneId, edit: (path, body) => (path === '/api/overview' ? { ...body, ...board } : null) });
+    for (const [day, later] of [['today', 0], ['tomorrow', 24]]) {
+      const two = (names, other) => [acc('bbbbbbbb', names[0], later + 3), acc('aaaaaaaa', names[1], other)];
+      const { stopped, intake } = two(NAMES.short, null)[0];
+      const boards = { alone: null, one: two(NAMES.short, null), both: two(NAMES.short, later + 7), 'one, long names': two(NAMES.long, null), 'both, long names': two(NAMES.long, later + 7) };
+      const alone = {};                                      // the head's height with one account, by the window's width
+      for (const [what, accounts] of Object.entries(boards)) {
+        board = { account: { stopped, intake }, ...(accounts ? { accounts } : {}) };
+        await page.reload();
+        await waitOrTell(page, '.top .account-band .is-red', seen);
+        for (const width of [360, 390, 980, 1200, 1366, 1600, 1899, 1900, 1920]) {
+          const at = `${locale} ${width} ${day}, ${what}`;
+          await resize(page, width);
+          // The words by the page's own clock, in its time zone: the same modules the page runs.
+          const want = await page.evaluate(async ([account, accs, others]) => {
+            const { accountLines, bandHead } = await import('/js/words.js');
+            const head = bandHead(accountLines(account, accs, Date.now(), { unknown: false, others }));
+            return { kept: head.kept.map((p) => p[1]).join(''), title: head.title };
+          }, [board.account, accounts, width >= 1600 && width < 1900 ? 'count' : true]);
+          const m = await measure(page);
+          if (m.cut.length || m.wide > m.W || m.W !== width) wrong.push(`${at}: ${JSON.stringify(m)}`);
+          if (m.kept !== want.kept || m.title !== want.title) wrong.push(`${at}: "${m.kept}" / "${m.title}"`);
+          if (/\d+\/\d+ \d\d:\d\d/.test(m.kept) !== (day === 'tomorrow')) wrong.push(`${at}: the case is not what it is called: "${m.kept}"`);
+          if (m.names.length !== (!accounts ? 0 : what.startsWith('both') && (width < 1600 || width >= 1900) ? 2 : 1) || m.names.some((w) => w < 20)) wrong.push(`${at}: the names' widths ${JSON.stringify(m.names)}`);
+          if (width >= 1600 && m.short && m.free > 1) wrong.push(`${at}: a name is cut where ${m.free} px are free`);
+          // Which account stopped is what this line is for: where its words are longest, with a date, its name still has the room.
+          if (what === 'one' && day === 'tomorrow' && width >= 1600 && width < 1900 && (m.short || m.height !== 48)) wrong.push(`${at}: the name of the stopped account has ${m.names} px, the head is ${m.height} px high`);
+          if (accounts && width === 1600) {
+            // Less room than the words need, whatever the names give: the head makes it, as for one account's stop.
+            const search = page.locator('.top .search');
+            await search.evaluate((el) => { el.style.width = '330px'; });
+            const tight = await measure(page);
+            await search.evaluate((el) => { el.style.width = ''; });
+            if (tight.cut.length || tight.wide > tight.W || tight.names.some((w) => w < 20)) wrong.push(`${at}, a wider search box: ${JSON.stringify(tight)}`);
+          }
+          if (!accounts) alone[width] = m.height;
+          else if ((what.startsWith('one') || width >= 1600) && m.height !== alone[width]) wrong.push(`${at}: ${m.height} px high, ${alone[width]} with one account`);
+        }
+        assert.deepEqual(seen.problems, [], `${locale} ${day}, ${what}`);
+      }
+      // A narrow window, where the row has the least room: the account that stopped is told from the other by its name, also
+      // where the row is full; and of two that stopped neither name is cut, but one that no line of the row would hold.
+      const narrow = {};
+      for (const [what, accounts] of Object.entries({ personal: two(NAMES.alike, null), work: two([...NAMES.alike].reverse(), null), both: two(NAMES.alike, later + 7), wider: two(NAMES.wider, later + 7) })) {
+        board = { account: { stopped, intake }, accounts };
+        await page.reload();
+        await waitOrTell(page, '.top .account-band .is-red', seen);
+        for (const width of [360, 390]) {
+          await resize(page, width);
+          const m = narrow[`${what} ${width}`] = await measure(page);
+          if (m.cut.length || m.wide > m.W || m.W !== width) wrong.push(`${locale} ${width} ${day}, names alike, ${what}: ${JSON.stringify(m)}`);
+        }
+      }
+      for (const width of [360, 390]) {
+        const [personal, work, both, wider] = ['personal', 'work', 'both', 'wider'].map((what) => narrow[`${what} ${width}`].read);
+        const at = `${locale} ${width} ${day}`;
+        if (personal[0] === work[0]) wrong.push(`${at}: .claude-personal and .claude-work both read "${work[0]}"`);
+        if (both.join() !== '.claude-personal,.claude-work') wrong.push(`${at}, both stopped: the names read ${JSON.stringify(both)}`);
+        if (wider[0] !== '.claude-work' || !/^\.claude-work-of-a.*…$/.test(wider[1])) wrong.push(`${at}, one name wider than a line: the names read ${JSON.stringify(wider)}`);
+      }
+    }
+    await page.close();
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('a second account that appears in an open page: the first answer about some sessions to tell the accounts apart is followed by one whole read of the board, and the news after it by none', async (ctx) => {
+  // Two config folders, and a session in the first alone: one account, until the second folder has one too.
+  const base = tmpDir('centaur-two-');
+  const [mine, work] = ['.claude', '.claude-work'].map((folder) => path.join(base, folder));
+  for (const root of [mine, work]) fs.mkdirSync(root);
+  const session = (id, cwd) => new FakeSession({ id, cwd, start: Date.now() - 10 * 60_000 }).prompt('작업').say('시작합니다.').end('끝났습니다.');
+  const blog = session('aaaaaaaa-0000-4000-8000-000000000001', '/work/blog');
+  const shop = session('bbbbbbbb-0000-4000-8000-000000000002', '/work/shop-api');
+  writeTree(mine, [blog]);
+  const app = await runTower({ root: [mine, work], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  ctx.after(() => app.stop());
+  const { page, seen } = await open(ctx, app);
+  await page.waitForTimeout(500);                            // the page's first reads are over
+  const asked = [];
+  page.on('request', (r) => { const u = new URL(r.url()); if (u.pathname === '/api/overview') asked.push(u.search); });
+  /** What the page reads of the overview when the tower tells it of news of session `s`. */
+  const readFor = async (s) => {
+    asked.length = 0;
+    const row = page.waitForResponse((r) => { const u = new URL(r.url()); return u.pathname === '/api/overview' && u.search === `?ids=${s.id}`; });
+    app.tower.broadcast('change', { ids: [s.id] });
+    await row;
+    await page.waitForTimeout(700);
+    return [...asked];
+  };
+  assert.deepEqual(await readFor(blog), [`?ids=${blog.id}`], 'one account');
+  writeTree(work, [shop]);
+  await app.index.scan();
+  assert.deepEqual(await readFor(shop), [`?ids=${shop.id}`, ''], 'the rows this answer did not bring name no account: the board is read whole, once');
+  assert.deepEqual(await readFor(blog), [`?ids=${blog.id}`], 'every row names its account');
+  assert.deepEqual(seen.problems, []);
 });
 
 test('where the head has no room for the account\'s band, the band drops whole groups and never a fragment (D70): at 1024, 1200, 1280 and 1366 in Korean and English each group of a known use is drawn whole or not at all; the demo\'s band, which knows nothing, is not drawn at any width (D100)', { timeout: 120_000 }, async (ctx) => {
@@ -407,6 +568,27 @@ test('the Commands tab loses nothing when the session changes again while a page
     .catch(async () => assert.fail(`after the page on its way: live-a ${await has('echo live-a')}, live-b ${await has('echo live-b')}`));
   assert.equal(await page.locator('.tabpanel table tbody tr').count(), 202);
   assert.equal((await page.locator('.cmd-held').innerText()).trim(), '최근 202개 · 모두 232개');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the Commands tab says of a killed session\'s last command that its end was not recorded, behind a line an earlier crash left torn too', { timeout: 90_000 }, async (ctx) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000c08-de00-4000-8000-000000000c08';
+  const s = new FakeSession({ id, cwd: '/work/killed', start: Date.now() - 30 * 60_000, branch: 'main' }).prompt('올려줘')
+    .tool('Bash', { command: 'npm test' }, { text: '3 passing' }).pending('Bash', { command: 'git push origin main' });
+  writeTree(root, [s]);
+  const file = path.join(root, 'projects', encodeCwd('/work/killed'), `${id}.jsonl`);
+  const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+  fs.writeFileSync(file, `${[...lines.slice(0, -1), '{"type":"assistant","mess', '', lines.at(-1)].join('\n')}\n`);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  ctx.after(() => app.stop());
+  const { page, seen } = await open(ctx, app, { width: 1920, height: 1080 });
+  await deck(page, id);
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press('4');
+  await page.waitForSelector('.tabpanel table tbody tr');
+  const said = await page.locator('.tabpanel table tbody tr').evaluateAll((rows) => rows.map((tr) => [tr.cells[0].textContent.trim(), tr.cells[3].textContent.trim()]));
+  assert.deepEqual(said, [['npm test', '오류 기록 없음'], ['git push origin main', '결과 모름(끝이 기록되지 않음)']]);
   assert.deepEqual(seen.problems, []);
 });
 

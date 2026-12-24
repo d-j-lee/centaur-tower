@@ -24,7 +24,7 @@ import { bundleModules } from '../../src/snapshot/bundle.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { t as words, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser, passOn } from './browser.js';
+import { bodyOf, launchBrowser, passOn } from './browser.js';
 
 const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
 const CAST = JSON.parse(fs.readFileSync(path.join(WEB, 'cast', 'cast.json'), 'utf8'));
@@ -247,7 +247,8 @@ test('faces: from 981 to 1199 px the strips draw none and the deck\'s head does;
   await ctx.route(`**/api/sessions/${LOOSE}/lite**`, async (route) => {
     const res = await passOn(route);
     if (!res) return;
-    const d = await res.json();
+    const d = await bodyOf(res, route);
+    if (!d) return;
     await route.fulfill({ response: res, json: { ...d, title: 'gpqy jgpqy typography query' } });
   });
   const page = await ctx.newPage();
@@ -364,7 +365,8 @@ test('faces: the deck\'s face takes its expression from the deck\'s own status l
   await page.route(`**/api/sessions/${row.id}/lite**`, async (route) => {
     const res = await passOn(route);
     if (!res) return;
-    const d = await res.json();
+    const d = await bodyOf(res, route);
+    if (!d) return;
     await route.fulfill({ response: res, json: { ...d, status: { ...d.status, state: 'idle', reason: 'reviewed' } } });
   });
   await view(page, `#/s/${row.id}`);
@@ -386,7 +388,8 @@ test('faces: a strip whose title is white space keeps its face — the disc stan
   await page.route('**/api/overview**', async (route) => {
     const res = await passOn(route);
     if (!res) return;
-    const o = await res.json();
+    const o = await bodyOf(res, route);
+    if (!o) return;
     await route.fulfill({ response: res, json: { ...o, sessions: (o.sessions ?? []).map((s) => (s.id === target ? { ...s, title: ' \t ' } : s)) } });
   });
   await page.goto(app.url);
@@ -670,7 +673,8 @@ test('the tower\'s face on a quiet briefing: at rest when every session rests, a
   const quiet = (working) => async (route) => {
     const res = await passOn(route);
     if (!res) return;
-    const o = await res.json();
+    const o = await bodyOf(res, route);
+    if (!o) return;
     const sessions = (o.sessions ?? []).map((s, i) => ({ ...s, unread: false, attention: [], status: { ...s.status, state: working && i === 0 ? 'working' : 'idle', reason: working && i === 0 ? 'tool' : 'reviewed' } }));
     await route.fulfill({ response: res, json: { ...o, sessions, approvals: [], fleetSince: null } });
   };

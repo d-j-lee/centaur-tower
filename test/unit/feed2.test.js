@@ -18,7 +18,7 @@ import { createSession, ingestLine } from '../../src/core/session.js';
 import { newMemory, observe, liveOf, labelOf, recap, liveCountsKey, CATCH_UP_PHASES } from '../../src/core/feed.js';
 import { HELD_WHY } from '../../src/core/release.js';
 import { linesOf, viewOf, awayRows } from '../../src/cli/lines.js';
-import { paint } from '../../src/cli/term.js';
+import { cells, paint } from '../../src/cli/term.js';
 import { setLang, t } from '../../web/js/i18n.js';
 import { liveLine, signalWords, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
 
@@ -73,6 +73,14 @@ test('checks that prove nothing are counted in their phase, not told; a pass or 
   const f = fake().prompt('go').say('돌립니다.');
   edit(f).tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n1 failing' }).end('실패합니다.');
   assert.deepEqual(observe(newMemory(), view(f)).filter((b) => b.kind === 'check').map((c) => c.outcome), ['fail']);
+});
+
+test('a check\'s beat carries the exit code the record says, and none where it says none: the failure\'s 1 is filled in, not read', () => {
+  const f = fake().prompt('go').say('돌립니다.');
+  edit(f).tool('Bash', { command: 'npm test' }, { error: 'Exit code 2\n1 failing' }).tool('Bash', { command: 'npm run lint' }, { error: 'spawn failed' })
+    .tool('Bash', { command: 'npx tsc --noEmit' }, { text: '' }).end('실패합니다.');
+  assert.deepEqual(observe(newMemory(), view(f)).filter((b) => b.kind === 'check').map((c) => [c.cmd, c.outcome, c.exit]),
+    [['npm test', 'fail', 2], ['npm run lint', 'fail', null], ['npx tsc --noEmit', 'pass', 0]]);
 });
 
 test('a small wake turn is one wake beat when it closes; one that edits is told in full', () => {
@@ -160,6 +168,16 @@ test('a wake turn is folded only when it changed nothing and failed nothing: a c
   const failed = observe(hm, watched(h));
   assert.ok(!kinds(failed).includes('wake'), kinds(failed).join());
   assert.match(failed.map(draw).join('\n'), /실행 2 \(오류 2\)/);
+
+  // A call that was denied is no error of the turn, and still something the human is told in full.
+  const d = woken();
+  const dm = newMemory();
+  observe(dm, watched(d));
+  d.wake('task', { taskId: 'b0001' });
+  d.tool('mcp__github__get_me', {}, { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' }).end('거부되어 멈춥니다.');
+  const refused = observe(dm, watched(d));
+  assert.ok(!kinds(refused).includes('wake'), kinds(refused).join());
+  assert.doesNotMatch(refused.map(draw).join('\n'), /오류/);
 
   // Evidence that changed while it ran (a subagent's change the feed sees only as evidence): told in full.
   const k = woken();
@@ -691,9 +709,223 @@ test('approvals: a request with its rule and head, a withdrawal once with its re
   const b = { ...a, id: 'ap2', decision: 'allow', decidedBy: '관제 터미널', decidedAt: 12 };
   const al = observe(mem, view(f, { approvalsDecided: [{ ...a, decision: 'withdrawn', note: 'unwatched' }, b] }));
   assert.deepEqual(al.map((x) => [x.step, x.by]), [['allowed', '관제 터미널']]);
-  assert.match(draw(al[0]), /✓ 승인됨 · force-push \(관제 터미널\)/);
+  assert.match(draw(al[0]), /✓ 허용함 · force-push \(관제 터미널\)/);
   // a first look does not retell decisions made before it
   assert.ok(!observe(newMemory(), view(f, { approvalsDecided: [b] })).some((x) => x.kind === 'approval'));
+});
+
+test('approvals: how an allowed call ended is told once, when its end is first seen, and a denied one that ran is told in red; a call still open, launched, unknown or handed back is not', () => {
+  const f = fake().prompt('배포해').say('배포합니다.');
+  const ap = (id, decision, came, extra = {}) => ({ id, sessionId: 'x', tool: 'Bash', command: 'git push -f', rule: 'force-push', requestedAt: 5, decidedAt: 6, decision, ...(came ? { came } : {}), ...extra });
+  const ENDED = { what: 'ended', basis: 'observed', line: 3 };
+  const mem = newMemory();
+  const look = (...list) => observe(mem, view(f, { approvals: [], approvalsDecided: list }));
+  // What ended before the first look is history: told neither then nor later.
+  assert.equal(look(ap('a0', 'allow', ENDED)).some((b) => b.kind === 'approval'), false);
+  const open = look(ap('a0', 'allow', ENDED), ap('a1', 'allow', { what: 'open', basis: 'observed', line: 5 }), ap('a2', 'allow', { what: 'unseen', basis: null, why: 'no_end', line: 6 }), ap('a3', 'withdrawn', ENDED), ap('b1', 'allow', { what: 'launched', basis: 'observed', line: 7 }));
+  assert.deepEqual(open.map((b) => [b.aid, b.step]), [['a1', 'allowed'], ['a2', 'allowed'], ['a3', 'withdrawn'], ['b1', 'allowed']], 'the launch and the end of a run have lines of their own');
+  const seen = [ap('a0', 'allow', ENDED), ap('a1', 'allow', ENDED), ap('a2', 'allow', { what: 'failed', basis: 'observed', exit: 128, line: 6 }), ap('a3', 'withdrawn', ENDED),
+    ap('a4', 'deny', ENDED), ap('a5', 'deny', { what: 'failed', basis: 'observed', exit: 1, line: 8 }), ap('a6', 'allow', { ...ENDED, basis: 'inferred' }, { kind: 'permission', rule: '', text: 'Bash: x', applied: true }),
+    ap('a7', 'allow', { what: 'notRun', basis: 'observed', line: 9 }), ap('a8', 'allow', { what: 'cut', basis: 'observed', line: 10 }), ap('a9', 'allow', { what: 'failed', basis: 'observed', line: 11 })];
+  const told = look(...seen).filter((b) => b.step === 'came' || b.step === 'ran');
+  assert.deepEqual(told.map((b) => [b.aid, b.step]), [['a1', 'came'], ['a2', 'came'], ['a4', 'ran'], ['a5', 'ran'], ['a6', 'came'], ['a7', 'came'], ['a8', 'came'], ['a9', 'came']]);
+  assert.deepEqual(look(...seen), [], 'each once');
+  look();
+  assert.equal(mem.came.size, 0, 'a request the detail no longer carries is forgotten');
+  const RED = [false, false, true, true, false, false, false, false];
+  const SAID = {
+    ko: ['   ↳ 허용한 호출이 끝남(오류 기록 없음) · 걸린 규칙 force-push', '   ↳ 허용한 호출이 오류로 끝남(종료 코드 128) · 걸린 규칙 force-push', '   ↳ 거부한 호출이 그래도 실행됨(오류 기록 없음) · 걸린 규칙 force-push',
+      '   ↳ 거부한 호출이 그래도 실행됨(오류로 끝남, 종료 코드 1) · 걸린 규칙 force-push', '   ↳ (추정) 허용한 호출이 끝남(오류 기록 없음) · Claude Code의 권한 확인',
+      '   ↳ 허용한 호출이 실행되지 않음 · 걸린 규칙 force-push', '   ↳ 허용한 호출이 중간에 끊김 · 걸린 규칙 force-push', '   ↳ 허용한 호출이 오류로 끝남 · 걸린 규칙 force-push'],
+    en: ['   ↳ the allowed call ended (no error recorded) · rule force-push', '   ↳ the allowed call ended with an error (exit code 128) · rule force-push', '   ↳ the denied call ran anyway (no error recorded) · rule force-push',
+      '   ↳ the denied call ran anyway (ended with an error, exit code 1) · rule force-push', '   ↳ (inferred) the allowed call ended (no error recorded) · Claude Code\'s permission check',
+      '   ↳ the allowed call did not run · rule force-push', '   ↳ the allowed call was cut off · rule force-push', '   ↳ the allowed call ended with an error · rule force-push'],
+  };
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      told.forEach((b, i) => assert.ok(draw(b).endsWith(SAID[lang][i]), `${lang}: ${draw(b)}`));
+      assert.deepEqual(told.map((b) => linesOf(b).flat().some((p) => Array.isArray(p) && p[0] === 'red')), RED, lang);
+      // Cut at a row's end, never inside the words that say how it ended: "(오류 기록…" would read as an error recorded.
+      const cutAt = (b, end) => paint(linesOf(b)[0], { cols: cells(end) });
+      told.forEach((b, i) => {
+        const line = draw(b);
+        const at = line.indexOf('(');
+        if (at < 0) return;
+        for (let to = at + 1; to < line.indexOf(')'); to += 1) assert.equal(cutAt(b, `${line.slice(0, to)}…`), `${line.slice(0, at).trimEnd()}…`, `${lang}: ${SAID[lang][i]} at ${to}`);
+      });
+      // Nor inside "실행되지 않음", which has no parentheses: "실행되…" would read as run.
+      const line = draw(told[5]);
+      const [said, before] = lang === 'ko' ? ['실행되지 않음', '허용한 호출이'] : ['did not run', 'the allowed call'];
+      const at = line.indexOf(said);
+      assert.ok(at > 0, line);
+      for (let to = at + 1; to < at + said.length; to += 1) {
+        const drawn = cutAt(told[5], `${line.slice(0, to)}…`);
+        assert.ok(drawn.endsWith(`${before}…`) || drawn.endsWith(said), `${lang}: ${drawn}`);
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
+test('how a decided call ended, at every width: a guess is never read without its grade, and a call that failed never says what one that ended does', () => {
+  const beat = (step, what, basis, exit) => ({ kind: 'approval', sid: 'x', aid: 'a', step, came: { what, basis, line: 1, ...(exit ? { exit } : {}) }, rule: 'force-push', ts: null, at: 1 });
+  const WORDS = { ko: { grade: '(추정)', call: '허용한 호출이', failed: '오류로 끝남', ran: '거부한 호출이 그래도 실행됨' }, en: { grade: '(inferred)', call: 'the allowed call', failed: 'ended with an error', ran: 'the denied call ran anyway' } };
+  try {
+    for (const [lang, w] of Object.entries(WORDS)) {
+      setLang(lang);
+      for (const steady of [false, true]) for (const basis of ['observed', 'inferred']) {
+        const lead = (words) => `↳ ${basis === 'inferred' ? `${w.grade} ` : ''}${words}`;
+        const drawn = (b, cols) => paint(linesOf(b)[0], { cols, steady });
+        const from = drawn(beat('came', 'ended', basis), 200).indexOf('↳');
+        /** What a row says without its time and its "…": some of the words before the end, and nothing of the end. */
+        const saysNoEnd = (line, words) => lead(words).startsWith(line.slice(from).replace(/ ?…$/, ''));
+        for (let cols = 1; cols <= 90; cols += 1) {
+          const at = `${lang} ${basis} ${cols} cells, steady ${steady}`;
+          const clean = drawn(beat('came', 'ended', basis), cols);
+          for (const exit of [undefined, 1, 128]) {
+            const failed = drawn(beat('came', 'failed', basis, exit), cols);
+            assert.ok(failed.includes(w.failed) || saysNoEnd(failed, w.call), `${at}: ${failed}`);
+            assert.ok(failed !== clean || saysNoEnd(clean, w.call), `${at}: ${failed}`);
+          }
+          // A denied call that ran: how it ended is in parentheses, there whole or not at all. That it ran is the alarm, and stays.
+          for (const what of ['ended', 'failed']) {
+            const ran = drawn(beat('ran', what, basis, what === 'failed' ? 1 : undefined), cols);
+            assert.ok(saysNoEnd(ran, w.ran) || new RegExp(`${w.ran} ?\\([^()]+\\)`).test(ran), `${at}: ${ran}`);
+          }
+          for (const line of basis === 'inferred' ? [clean, drawn(beat('came', 'failed', basis, 1), cols), drawn(beat('ran', 'ended', basis), cols)] : []) {
+            assert.ok(line.includes(w.grade) || line.slice(from).replace(/ ?…$/, '').length <= 1, `${at}: ${line}`);
+          }
+        }
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
+test('a start, a quiet, a wake and a wait the feed infers, at every width: the line never says it without its grade', () => {
+  const agents = (step, background) => ({ kind: 'agent', sid: 'x', step, basis: 'inferred', ts: null, at: 1, agents: [{ id: 'a1', name: '대비 측정', type: 'general-purpose', background, status: 'running' }] });
+  const run = (basis) => ({ kind: 'run', sid: 'x', step: 'start', status: 'running', basis, label: 'ci-failure-triage', ts: null, at: 1, phases: [{ name: 'a', done: 0, total: 1 }, { name: 'b', done: 0, total: 1 }] });
+  const woken = { kind: 'directive', sid: 'x', step: 'woken', via: 'Wake', when: 'now', text: '세금은 따로 계산해', ts: null, at: 1 };
+  const waits = { kind: 'signal', sid: 'x', code: 'maybe_blocked', level: 3, needsYou: true, text: 'Bash: npm test', ts: null, at: 1 };
+  const until = new Date(2026, 6, 24, 14, 20).getTime();
+  const limited = { kind: 'end', sid: 'x', state: 'done', report: '여기까지 했습니다.', stats: {}, until, auto: true, ts: until - 3_600_000, at: 1 };
+  // Each beat: what its line says after the time, and the words that may stand without the grade (what is not a guess).
+  const TOLD = {
+    ko: [
+      [run('inferred'), '⧉ 워크플로 시작 (추정) · ci-failure-triage  단계 2 · 에이전트 2', '⧉ 워크플로'],
+      [agents('start', true), '◇ 백그라운드 에이전트 1 시작 (추정)  general-purpose "대비 측정"', '◇ 백그라운드 에이전트 1'],
+      [agents('start', false), '◇ 서브에이전트 1 시작 (추정)  general-purpose "대비 측정"', '◇ 서브에이전트 1'],
+      [agents('quiet', false), '◇ 서브에이전트 1 조용함 (추정)  general-purpose "대비 측정"', '◇ 서브에이전트 1'],
+      [woken, '⇢ (추정) 깨움 · 새 턴이 열림 — 세금은 따로 계산해', '⇢'],
+      [waits, '⚑ 나를 기다림 · 응답 없음(추정) — Bash: npm test', '⚑'],
+      [limited, '◆ 사용 한도로 멈춤 · 14:20에 스스로 이어 감(추정)  여기까지 했습니다.', '◆ 사용 한도로 멈춤'],
+    ],
+    en: [
+      [run('inferred'), '⧉ Workflow started (inferred) · ci-failure-triage  2 phase(s) · 2 agent(s)', '⧉ Workflow'],
+      [agents('start', true), '◇ 1 background agent(s) started (inferred)  general-purpose "대비 측정"', '◇ 1 background agent(s)'],
+      [agents('start', false), '◇ 1 subagent(s) started (inferred)  general-purpose "대비 측정"', '◇ 1 subagent(s)'],
+      [agents('quiet', false), '◇ 1 subagent(s) quiet (inferred)  general-purpose "대비 측정"', '◇ 1 subagent(s)'],
+      [woken, '⇢ (inferred) Woken · a new turn opened — 세금은 따로 계산해', '⇢'],
+      [waits, '⚑ Needs you · No response (inferred) — Bash: npm test', '⚑'],
+      [limited, '◆ Stopped by a usage limit · continues on its own at 14:20 (estimate)  여기까지 했습니다.', '◆ Stopped by a usage limit'],
+    ],
+  };
+  const GRADE = /\((?:추정|inferred|estimate)\)/;
+  const tag = [['cyan', '5 ci-flake    │ ']];
+  try {
+    for (const [lang, told] of Object.entries(TOLD)) {
+      setLang(lang);
+      for (const [b, whole, unguessed] of told) {
+        assert.ok(paint(linesOf(b)[0]).endsWith(whole), `${lang}: ${paint(linesOf(b)[0])}`);
+        for (const steady of [false, true]) {
+          const drawn = (cols) => paint(linesOf(b)[0], { cols, steady });
+          const plain = paint([unguessed], { steady });
+          for (let cols = 1; cols <= 90; cols += 1) {
+            const line = drawn(cols);
+            // The time's five cells, then what the line says of the beat, without the "…" of a cut.
+            const said = line.replace(/…$/, '').slice(5).trim();
+            assert.ok(GRADE.test(line) || plain.startsWith(said), `${lang} ${cols} cells, steady ${steady}: ${line}`);
+          }
+        }
+      }
+      // With a session's tag, at 80 columns, a run's start says its grade; at 50, a wake does.
+      assert.match(paint(linesOf(run('inferred'), { tag })[0], { cols: 79 }), GRADE, lang);
+      assert.match(paint(linesOf(woken, { tag })[0], { cols: 49 }), GRADE, lang);
+      assert.doesNotMatch(paint(linesOf(run('observed'))[0]), GRADE, `${lang}: a start the record says`);
+    }
+  } finally { setLang('ko'); }
+});
+
+test('a wake or a hand-over nobody saw confirmed, at every width: its line is never cut to the words that say it was', () => {
+  const beat = (step) => ({ kind: 'directive', sid: 'x', step, when: 'now', text: '세금은 따로 계산해', ts: null, at: 1 });
+  const TOLD = {
+    ko: [['unconfirmed', '⚠ 깨움이 확인되지 않음'], ['undelivered', '✗ 전달 확인 실패']],
+    en: [['unconfirmed', '⚠ Wake not confirmed'], ['undelivered', '✗ delivery not confirmed']],
+  };
+  try {
+    for (const [lang, told] of Object.entries(TOLD)) {
+      setLang(lang);
+      for (const [step, words] of told) {
+        for (const steady of [false, true]) {
+          const own = paint([words], { steady });
+          const glyph = paint([words.split(' ')[0]], { steady });
+          for (let cols = 1; cols <= 90; cols += 1) {
+            const line = paint(linesOf(beat(step))[0], { cols, steady });
+            const said = line.replace(/…$/, '').slice(5).trim();
+            assert.ok(said.startsWith(own) || glyph.startsWith(said), `${lang} ${step} ${cols} cells, steady ${steady}: ${line}`);
+          }
+          assert.ok(paint(linesOf(beat(step))[0], { steady }).includes(own), `${lang} ${step}: said where the line has room`);
+        }
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
+test('a session\'s head says whether its state is a guess, and never says a guessed one without its grade at any width', () => {
+  const GRADE = { ko: '(추정)', en: '(inferred)' };
+  const v = view(fake().prompt('정산 스크립트 고쳐줘').say('수정합니다.'), { title: '정산 스크립트 고쳐줘' });
+  const head = (basis) => {
+    const [hello] = observe(newMemory(), { ...v, status: { ...v.status, state: 'working', basis } });
+    assert.deepEqual([hello.kind, hello.state, hello.basis], ['hello', 'working', basis]);
+    return linesOf(hello)[0];
+  };
+  try {
+    for (const [lang, state] of [['ko', '작업 중'], ['en', 'Working']]) {
+      setLang(lang);
+      const known = '━━ 정산 스크립트 고쳐줘  shop-api · main ·';
+      assert.equal(paint(head('observed')), `${known} ${state}`);
+      assert.equal(paint(head('inferred')), `${known} ${state} ${GRADE[lang]}`);
+      for (const steady of [false, true]) {
+        for (let cols = 1; cols <= 90; cols += 1) {
+          const line = paint(head('inferred'), { cols, steady });
+          assert.ok(line.includes(GRADE[lang]) || paint([known], { steady }).startsWith(line.replace(/…$/, '').trimEnd()), `${lang} ${cols} cells, steady ${steady}: ${line}`);
+        }
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
+test('the away recap at every width: each count is whole or not there, so a wake is never counted without its grade', () => {
+  const some = { waiting: 1, reports: 2, withdrawn: 1, delivered: 3, woken: 2 };
+  const every = { waiting: 1, reports: 12, withdrawn: 1, denied: 1, ended: 1, asks: 2, asksEnded: 1, gone: 1, passed: 1, agentsEnded: 14, agentsFailed: 1, delivered: 3, woken: 2, unconfirmed: 1, held: 1, health: 10 };
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      assert.match(t('ck.away.woken', { n: 2 }), /\((?:추정|inferred)\)$/);
+      for (const digest of [{ woken: 2 }, some, every]) {
+        const [, row] = awayRows(digest, 40 * 60_000);
+        for (const steady of [false, true]) {
+          const counts = Object.keys(every).filter((k) => digest[k]).map((k) => paint([t(`ck.away.${k}`, { n: digest[k] })], { steady }));
+          const whole = paint(row, { steady });
+          assert.equal(whole, `   ${counts.join(' · ')}`, lang);
+          for (let cols = 1; cols <= cells(whole); cols += 1) {
+            const line = paint(row, { cols, steady });
+            const said = line.replace(/…$/, '').split(' · ').map((x) => x.trim()).filter((x) => x && x !== '·');
+            assert.deepEqual(said, counts.slice(0, said.length), `${lang} ${cols} cells, steady ${steady}: ${line}`);
+          }
+        }
+      }
+    }
+  } finally { setLang('ko'); }
 });
 
 test('an approval the gate stepped aside from (gate.whenUnwatched "pass") is told as not decided at the tower, never as handed to the terminal; ask\'s words stay', () => {

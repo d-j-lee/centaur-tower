@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords, WAKE_GLYPH, wakeGlyph, wakeLabel, isWakePrompt, jobBasisWord, rateStyle,
-  signalWords,
+  signalWords, changesWords,
 } from '../../web/js/words.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { paint, cells } from '../../src/cli/term.js';
@@ -57,8 +57,8 @@ const styleOf = (pieces, words) => pieces.find((p) => p[1] === words)?.[0];
 
 test('sinceWords: counts only, alarms first, in both languages — checks then and now, a rate-limit stop, workflows ended by how, pushes, PRs, files, automatic turns by what woke them, compactions', () => {
   const said = inBoth(() => text(sinceWords(busy())));
-  assert.equal(said.ko, '검증됨 → 실패 중 · 사용 한도 멈춤 1 · 끝난 워크플로 3 (실패 1, 잃음 1) · 푸시 2 · PR 1 · 바뀐 파일 4 · 자동 턴 5 (✓1 ⚙3 ✉1) · 압축 1');
-  assert.equal(said.en, 'Verified → Failing · usage-limit stops 1 · workflows ended 3 (failed 1, lost 1) · pushes 2 · PRs 1 · files changed 4 · auto turns 5 (✓1 ⚙3 ✉1) · compactions 1');
+  assert.equal(said.ko, '검증됨 → 실패 중 · 사용 한도 멈춤 1 · 끝난 워크플로 3 (실패 1, 잃음 1) · 푸시 명령 2 · PR 1 · 바뀐 파일 4 · 자동 턴 5 (✓1 ⚙3 ✉1) · 압축 1');
+  assert.equal(said.en, 'Verified → Failing · usage-limit stops 1 · workflows ended 3 (failed 1, lost 1) · push commands 2 · PRs 1 · files changed 4 · auto turns 5 (✓1 ⚙3 ✉1) · compactions 1');
   const pieces = sinceWords(busy());
   assertPieces(pieces, 'since');
   // The state the checks reached in the evidence's colour; what they were, dim. A failure and a loss stand out.
@@ -109,8 +109,8 @@ test('sinceWords: partial shapes — a missing group is a zero, checks only when
 test('sinceWords: the fleet\'s since (fleetSince) says in how many sessions, first; it has no checks', () => {
   const fleet = fleetSince([{ since: busy() }, { since: { ...quiet(), filesChanged: 2 } }, { since: quiet() }]);
   const said = inBoth(() => text(sinceWords(fleet)));
-  assert.equal(said.ko, '세션 2개에서 · 사용 한도 멈춤 1 · 끝난 워크플로 3 (실패 1, 잃음 1) · 푸시 2 · PR 1 · 바뀐 파일 6 · 자동 턴 5 (✓1 ⚙3 ✉1) · 압축 1');
-  assert.equal(said.en, 'in 2 session(s) · usage-limit stops 1 · workflows ended 3 (failed 1, lost 1) · pushes 2 · PRs 1 · files changed 6 · auto turns 5 (✓1 ⚙3 ✉1) · compactions 1');
+  assert.equal(said.ko, '세션 2개에서 · 사용 한도 멈춤 1 · 끝난 워크플로 3 (실패 1, 잃음 1) · 푸시 명령 2 · PR 1 · 바뀐 파일 6 · 자동 턴 5 (✓1 ⚙3 ✉1) · 압축 1');
+  assert.equal(said.en, 'in 2 session(s) · usage-limit stops 1 · workflows ended 3 (failed 1, lost 1) · push commands 2 · PRs 1 · files changed 6 · auto turns 5 (✓1 ⚙3 ✉1) · compactions 1');
   assert.equal(sinceWords(fleetSince([{ since: quiet() }])), null, 'a fleet where nothing happened says nothing');
 });
 
@@ -310,7 +310,7 @@ test('wakeLabel: the words of what woke a turn nobody typed, one place for every
     { wake: 'task_done' },
     // The status speaks before the prompt; a prompt that is not a stand-in says nothing of the task.
     { wake: 'task_done', status: 'completed', prompt: 'background task failed' }, { wake: 'task_done', prompt: 'failed' },
-    { wake: 'peer', status: 'failed' }, { wake: 'monitor' }, { wake: 'ci_review' }, { wake: 'restart' }, { wake: 'schedule' }, { wake: 'other' },
+    { wake: 'peer', status: 'failed' }, { wake: 'peer', status: 'handback' }, { wake: 'peer', prompt: 'a subagent handed back its report' }, { wake: 'peer', prompt: 'message from another agent' }, { wake: 'monitor' }, { wake: 'ci_review' }, { wake: 'restart' }, { wake: 'schedule' }, { wake: 'other' },
     // A kind these words do not know is other's; a turn somebody typed has none.
     { wake: 'something-new' }, { wake: 'toString' }, { wake: null, prompt: 'background task failed' }, { wake: '' }, {},
   ];
@@ -320,12 +320,14 @@ test('wakeLabel: the words of what woke a turn nobody typed, one place for every
     '백그라운드 작업이 실패해 이어진 턴', '백그라운드 작업의 알림으로 이어진 턴', '백그라운드 작업이 끝나 이어진 턴',
     '백그라운드 작업이 끝나 이어진 턴',
     '백그라운드 작업이 끝나 이어진 턴', '백그라운드 작업이 끝나 이어진 턴',
-    '다른 세션이 보낸 메시지로 시작된 턴', '모니터가 본 사건으로 시작된 턴', 'PR·CI 알림으로 시작된 턴', '컨테이너가 다시 시작되어 이어진 턴', '예약된 확인으로 시작된 턴', '자동으로 시작된 턴',
+    '다른 에이전트나 세션이 보낸 메시지로 시작된 턴', '서브에이전트의 결과를 받아 이어진 턴', '서브에이전트의 결과를 받아 이어진 턴', '다른 에이전트나 세션이 보낸 메시지로 시작된 턴',
+    '모니터가 본 사건으로 시작된 턴', 'PR·CI 알림으로 시작된 턴', '컨테이너가 다시 시작되어 이어진 턴', '예약된 확인으로 시작된 턴', '자동으로 시작된 턴',
     '자동으로 시작된 턴', '자동으로 시작된 턴', null, null, null,
   ]);
   assert.deepEqual(said.en.slice(0, 3), ['Started when a background task finished', 'Started when a background task failed', 'Started by an update from a background task']);
+  assert.deepEqual(said.en.slice(9, 13), ['Started by a message from another agent or session', 'Started when a subagent handed back its result', 'Started when a subagent handed back its result', 'Started by a message from another agent or session']);
   // The stand-ins are the tower's, never shown beside the interface's own words; a person's text is not one.
-  for (const p of ['background task finished', 'background task failed', 'background task update', 'message from another agent', 'scheduled check-in', 'notification', 'PR or CI event', 'monitor event', 'container restarted']) {
+  for (const p of ['background task finished', 'background task failed', 'background task update', 'message from another agent', 'a subagent handed back its report', 'scheduled check-in', 'notification', 'PR or CI event', 'monitor event', 'container restarted']) {
     assert.equal(isWakePrompt(p), true, p);
   }
   for (const p of ['빌드 돌려 둬', 'toString', '__proto__', '', null, undefined, 42]) assert.equal(isWakePrompt(p), false, String(p));
@@ -370,4 +372,42 @@ test('the shared words fit an 80-column row: each group of since, the account ba
     for (const pieces of whole) assert.ok(cells(paint(pieces)) <= 80, `${lang}: "${paint(pieces)}" is ${cells(paint(pieces))} cells`);
   }
   setLang('ko');
+});
+
+test('sinceWords: the files changed are a floor where a shell command changed files too; with no file named, nothing is said of files', () => {
+  const said = inBoth(() => [
+    text(sinceWords({ filesChanged: 3, filesAtLeast: true })),
+    text(sinceWords(fleetSince([{ since: { ...quiet(), filesChanged: 2, filesAtLeast: true } }, { since: { ...quiet(), filesChanged: 1 } }]))),
+    text(sinceWords({ filesChanged: 0, filesAtLeast: true })),
+  ]);
+  assert.deepEqual(said.ko, ['바뀐 파일 3개 이상', '세션 2개에서 · 바뀐 파일 3개 이상', null]);
+  assert.deepEqual(said.en, ['files changed at least 3', 'in 2 session(s) · files changed at least 3', null]);
+});
+
+test('changesWords: the deck\'s changes: how many files, a floor, or in a few words that only shell commands changed some — then with no lines, and the title says the whole sentence', () => {
+  const edited = [{ path: '/tmp/a.md', edits: 0, writes: 1 }];
+  const read = [{ path: 'a.js', reads: 2, edits: 0, writes: 0 }];
+  const counts = (files, filesAtLeast) => ({ files, filesAtLeast, added: 12, removed: 3 });
+  const said = inBoth(() => [changesWords(counts(2, false), []), changesWords(counts(2, true), []), changesWords(counts(0, true), read), changesWords(counts(0, true), edited), changesWords({ files: 0, filesAtLeast: false, added: 0, removed: 0 }, edited), changesWords(undefined, undefined)]);
+  const lines = { added: 12, removed: 3 };
+  const none = { added: 0, removed: 0 };
+  const tip = { ko: '셸 명령이 바꾼 파일은 세지 않습니다', en: 'Files changed by shell commands are not counted' };
+  const whole = {
+    ko: ['파일을 바꾸는 셸 명령만(바뀐 파일은 모름)', '프로젝트 파일은 셸 명령으로만 바꿈(어느 파일인지 모름)'],
+    en: ['only shell commands that change files (which files is not known)', 'project files changed only by shell commands (which files is not known)'],
+  };
+  const tips = (lang) => [null, tip[lang], ...whole[lang].map((s) => `${s} · ${tip[lang]}`), null, null];
+  const rows = (lang, ...texts) => texts.map((x, i) => ({ text: x, tip: tips(lang)[i], lines: [lines, lines, null, null, none, none][i] }));
+  assert.deepEqual(said.ko, rows('ko', '파일 2개', '파일 2개 이상', '셸 명령만(파일 모름)', '프로젝트는 셸 명령만(파일 모름)', '파일 0개', '파일 0개'));
+  assert.deepEqual(said.en, rows('en', '2 file(s)', 'at least 2 file(s)', 'shell only (files unknown)', 'project: shell only (files unknown)', '0 file(s)', '0 file(s)'));
+});
+
+test('changesWords: a tower that sends no line counts (0.6.0) has them summed over the files it sends; the numbers a tower sends win, a 0 among them', () => {
+  const files = [{ path: 'a.js', edits: 2, writes: 0, added: 12, removed: 3 }, { path: 'b.js', edits: 1, writes: 0, added: 5, removed: 0 }, { path: 'c.js', reads: 1 }];
+  const linesOf = (counts, list) => changesWords(counts, list).lines;
+  assert.deepEqual(linesOf({ files: 2 }, files), { added: 17, removed: 3 });
+  assert.deepEqual(linesOf({ files: 2, filesAtLeast: true }, files), { added: 17, removed: 3 });
+  assert.deepEqual(linesOf({ files: 2, added: 40, removed: 0 }, files), { added: 40, removed: 0 });
+  assert.deepEqual(linesOf({ files: 0, added: 0, removed: 0 }, files), { added: 0, removed: 0 });
+  assert.deepEqual([linesOf({ files: 2 }, null), linesOf({ files: 2 }, [null, {}])], [{ added: 0, removed: 0 }, { added: 0, removed: 0 }], 'nothing to sum');
 });

@@ -112,6 +112,8 @@ export function glanceOf(row, { approvals = [] } = {}) {
   const context = { pct: finite(row.context?.pct) ? row.context.pct : null, window: finite(row.context?.window) ? row.context.window : null, exact: row.context?.windowInferred === false };
   return {
     id: String(row.id ?? ''),
+    // Whose usage limits the session spends: its account's key, only where the overview tells accounts apart (Index#manyAccounts).
+    ...(typeof row.account === 'string' ? { account: row.account } : {}),
     // What the session is called in a row of sessions: the name the human gave it, else its repository, else its project.
     label: shown(row.name || row.label || row.project || String(row.id ?? '').slice(0, 8), TITLE_MAX),
     title: title ? shown(title, TITLE_MAX) : null,
@@ -365,4 +367,28 @@ export function accountBand(sessions, now) {
     stopped = { type: typeof r.type === 'string' && r.type ? clip(r.type, 32) : null, resetsAt: r.resetsAt, sessionId: String(x.id ?? x.sessionId ?? ''), observedAt: at };
   }
   return { stopped, intake: accountRate(list.map((x) => x.intake), now) };
+}
+
+/**
+ * Each account's band: accountBand once over each account's own sessions, so that one account's stop never stands beside
+ * another's limits. First the stopped accounts, the one that lifts first at the head (when work can go on); then by the
+ * most used of the windows known, the highest first; then the accounts nothing is known of. The same standing is told
+ * apart by the key, never by which session came first.
+ * @param {{account?:string, id?:string, rateLimit?:object|null, intake?:object|null}[]} sessions accountBand's sessions,
+ *   each with its account's key (src/core/partition.js accountKeyOf); those that name none are one account, ''
+ * @param {number} now the caller's clock
+ * @returns {{account:string, stopped:object|null, intake:object|null}[]}
+ */
+export function accountBands(sessions, now) {
+  if (!finite(now)) throw new TypeError('accountBands needs now: the time is the caller\'s to give');
+  const byAccount = new Map();
+  for (const x of Array.isArray(sessions) ? sessions : []) {
+    const account = String(x?.account ?? '');
+    if (!byAccount.has(account)) byAccount.set(account, []);
+    byAccount.get(account).push(x);
+  }
+  const lifts = (b) => b.stopped?.resetsAt ?? Number.MAX_VALUE;
+  const used = (b) => Math.max(b.intake?.fiveHourPct ?? -1, b.intake?.sevenDayPct ?? -1);
+  return [...byAccount].map(([account, list]) => ({ account, ...accountBand(list, now) }))
+    .sort((a, b) => lifts(a) - lifts(b) || used(b) - used(a) || (a.account < b.account ? -1 : 1));
 }

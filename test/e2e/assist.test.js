@@ -12,6 +12,7 @@ import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { killAll } from '../../src/assist/run.js';
+import { CREDENTIAL_VARS } from '../../src/core/pilot/env.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser, passOn } from './browser.js';
 
@@ -36,6 +37,10 @@ async function tower(t, sessions, { on = true } = {}) {
   if (on) fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ assist: { enabled: true } }));
   const app = await runTower({ root: [root], home, port: 0, quiet: true });
   t.after(() => app.stop());
+  // The configuration folder a run is started with, as the tower's shell would name it: this session's account's or not.
+  const was = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = path.join(tmpDir('centaur-login-'), '.claude-work');
+  t.after(() => { if (was === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = was; });
   return app;
 }
 
@@ -109,10 +114,21 @@ test('on: b, a preview of exactly what is sent, Send, a framed answer with its c
   assert.deepEqual(await runs(app, s.id), [], 'nothing has been sent');
 
   await page.fill('.assist-card .assist-ask', '지금 무엇을 확인해야 하나?');
+  // Names the credential variables set in the tower's shell, and no value of one.
+  const were = Object.fromEntries(CREDENTIAL_VARS.map((name) => [name, process.env[name]]));
+  t.after(() => { for (const [name, value] of Object.entries(were)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
+  for (const name of CREDENTIAL_VARS) delete process.env[name];
+  process.env.ANTHROPIC_API_KEY = 'the-value-of-it';
+  process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:9/the-address';
   await page.click('.assist-card .assist-preview');
   await page.waitForSelector('.assist-card .assist-preview-box');
   const box = await page.locator('.assist-card .assist-preview-box').innerText();
-  assert.match(box, /보내는 곳: Claude Code가 쓰는 계정과 API/);
+  const said = await page.locator('.assist-card .assist-preview-box p').allInnerTexts();
+  const to = said.indexOf('보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude-work)');
+  assert.ok(to >= 0, box);
+  assert.equal(said[to + 1], '이 실행이 받는 환경 변수 ANTHROPIC_API_KEY이(가) 그 폴더의 로그인보다 먼저 쓰일 수 있음');
+  assert.equal(said[to + 2], '이 실행이 받는 환경 변수 ANTHROPIC_BASE_URL이(가) 요청이 가는 주소나 요청의 헤더를 바꿀 수 있음');
+  assert.ok(!/the-value-of-it|the-address/.test(await page.content()));
   assert.match(box, /가림 \d+/);
   assert.match(box, /sha [0-9a-f]{12}/);
   assert.match(box, /한도 \$/);
@@ -184,7 +200,9 @@ test('the fleet briefing on the board: preview, Send, a framed answer', async (t
   await page.click('.fleet-assist .assist-open');
   await page.click('.fleet-assist .assist-preview');
   await page.waitForSelector('.fleet-assist .assist-preview-box');
-  assert.match(await page.locator('.fleet-assist .assist-preview-box').innerText(), /함대 브리핑/);
+  const box = await page.locator('.fleet-assist .assist-preview-box').innerText();
+  assert.match(box, /함대 브리핑/);
+  assert.ok(box.includes('보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude-work)'), box);
   await page.click('.fleet-assist .assist-send');
   await page.waitForSelector('.fleet-assist .assist-answer', { timeout: 20_000 });
   assert.match(await page.locator('.fleet-assist .assist-answer').first().innerText(), /조언 · 모델 의견 — 증거가 아닙니다/);

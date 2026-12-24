@@ -24,6 +24,10 @@ export const AGENT_TOOLS = new Set(['Agent', 'Task']);
 const ASK_TOOLS = { AskUserQuestion: 'question', ExitPlanMode: 'plan' };
 /** Why a pending call of this tool waits for the human ('question' | 'plan'), or null. A tool named "toString" is not one of them. */
 export const askKind = (name) => (typeof name === 'string' && Object.hasOwn(ASK_TOOLS, name) ? ASK_TOOLS[name] : null);
+/** The GitHub MCP server's tools for a pull request, by the end of the name Claude Code gives them (`mcp__<server>__…`). */
+const PR_TOOLS = [[/__create_pull_request$/, 'opened'], [/__merge_pull_request$/, 'merged']];
+/** What a call of this tool does to a pull request ('opened' | 'merged'), or null. Whether the call came to it, its result says. */
+export const prToolOutcome = (name) => (typeof name === 'string' ? PR_TOOLS.find(([tool]) => tool.test(name))?.[1] ?? null : null);
 
 const LABEL_KEEP = 64;
 const NAME_KEEP = 160;          // a file name is shown whole unless it is absurd

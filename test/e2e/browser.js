@@ -6,7 +6,8 @@
 // The tests' console checks stay as they are: this turns a suspected cause off, it does not hide the error.
 // passOn(route) is how a route handler asks the tower for the answer it edits, without throwing once the tower is gone
 // and asking a read once more when the tower resets the connection it went out on;
-// bodyOf(res) reads that answer's body, without throwing once the page is gone.
+// bodyOf(res) reads that answer's body, without throwing once the page is gone;
+// passEdited(route, edit) does both and answers the page with the edited body.
 import { createRequire } from 'node:module';
 
 const DISABLE = '--disable-features=';
@@ -95,4 +96,20 @@ export async function passOn(route) {
  */
 export async function bodyOf(res, route) {
   try { return await res.json(); } catch { await route.abort().catch(() => {}); return null; }
+}
+
+/**
+ * Answers a routed request with the tower's answer as `edit(path, body)` makes of its JSON body (null: as it was); an
+ * answer that is not JSON goes on as it came. The body is read before anything is answered, and one that can no longer be
+ * read is let go (aborted), for the reason bodyOf gives: handing such an answer on as it is throws the same way.
+ * @param {import('playwright').Route} route @param {(path:string, body:any) => any|null} edit
+ */
+export async function passEdited(route, edit) {
+  const response = await passOn(route);
+  if (!response) return;
+  let body;
+  try { body = await response.body(); } catch { await route.abort().catch(() => {}); return; }
+  let json;
+  try { json = JSON.parse(body.toString('utf8')); } catch { await route.fulfill({ response, body }); return; }
+  await route.fulfill({ response, json: edit(new URL(route.request().url()).pathname, json) ?? json });
 }

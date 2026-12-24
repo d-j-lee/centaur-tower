@@ -7,6 +7,7 @@ import { isSnapshot } from './api.js';
 import { Lanes, spanHours } from './timeline.js';
 import { Pieces, SessionName, isCommand, nameText } from './rack.js';
 import { groupsOf, hookErrorsWords, signalWords, sinceWords } from './words.js';
+import { foldWords, queueRows } from './queue.js';
 import { sessionHash } from './route.js';
 import { PoolBoard } from './notes.js';
 import { FleetAssist } from './assist.js';
@@ -132,6 +133,33 @@ function Health({ health, sessions }) {
   </div>`;
 }
 
+/** One session of the queue: who, what it needs and for how long, and the way in. `member`: it stands under the folded row it is of. */
+function QueueItem({ s, a, now, member = false }) {
+  return html`<div class=${`queue-item st-${s.status.state} lv-${a.level}${member ? ' is-member' : ''}`}>
+      <i></i>
+      <div class="queue-body">
+        <div class="queue-who" translate=${false}><${SessionName} s=${s} /><span class="queue-title">${marked(s.title)}</span></div>
+        <div class="queue-what"><span class="tag">${signalWords(a, now)}</span><span translate=${false}>${isCommand(s, a) ? legible(a.text || '') : marked(a.text || '')}</span></div>
+      </div>
+      <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${sessionHash(s.id)}>${t('act.open')}</a></div>
+    </div>`;
+}
+
+/** The sessions one usage limit stopped, on one row (queue.js); its button opens it to their own rows, on this page only. */
+function QueueFold({ row, accounts, now }) {
+  const [open, setOpen] = useState(false);
+  const said = foldWords(row, accounts, now);
+  return html`<div class=${`queue-item is-fold st-your_turn lv-${row.level}`}>
+      <i></i>
+      <div class="queue-body">
+        <div class="queue-who"><b>${said.count}</b><span class="queue-title" translate=${false}>${marked(said.names)}</span></div>
+        <div class="queue-what"><span class="tag">${said.what}</span><span translate=${false}>${marked(said.where)}</span></div>
+      </div>
+      <div class="queue-act"><span class="queue-age">${ago(row.since, now)}</span><button class="btn" aria-expanded=${open} onClick=${() => setOpen(!open)}>${open ? t('bay.hide') : t('bay.show')}</button></div>
+    </div>
+    ${open && row.members.map(({ s, a }) => html`<${QueueItem} key=${s.id} s=${s} a=${a} now=${now} member=${true} />`)}`;
+}
+
 /**
  * @param {{overview:object, health:object|null|false, timeline:object|null, now:number, offline:boolean, onAckPolicy:()=>void,
  *   news?:{pool:number}, assisted?:object|null, ToolFace?:Function|null, directions?:{partitions:object[]}|null,
@@ -148,9 +176,8 @@ function Health({ health, sessions }) {
  */
 export function Briefing({ overview, health, timeline, now, offline, onAckPolicy, news = null, assisted = null, ToolFace = null, directions = null, directionsLost = false, openDirection = null, onDirections, onDirectionOpened = null }) {
   const sessions = overview.sessions;
-  const items = sessions.flatMap((s) => s.attention.filter((a) => a.level >= 1 && a.code !== 'approval').slice(0, 1).map((a) => ({ s, a })))
-    .sort((x, y) => y.a.level - x.a.level || (x.a.since ?? 0) - (y.a.since ?? 0));
-  const calm = !items.length && !overview.approvals.length;
+  const rows = queueRows(sessions);
+  const calm = !rows.length && !overview.approvals.length;
   const span = spanHours(timeline);
   const sub = briefSub(overview, calm);
   // Read as the briefing is drawn (this browser's choice and what it allows); the button draws it again once they are on.
@@ -172,15 +199,8 @@ export function Briefing({ overview, health, timeline, now, offline, onAckPolicy
     ${face ? html`<div class=${cx('brief-head', 'has-face')}><${ToolFace} state=${face} cls="is-brief" /><div>${head}</div></div>` : head}
     ${away && html`<${AwayLine} why=${away} onNotify=${notifyOn} onClose=${notifyClose} />`}
     <${Notices} health=${health} sessions=${sessions} offline=${offline} onAckPolicy=${onAckPolicy} />
-    ${items.length > 0 && html`<div class="queue">
-      ${items.map(({ s, a }) => html`<div key=${s.id + a.code} class=${`queue-item st-${s.status.state} lv-${a.level}`}>
-        <i></i>
-        <div class="queue-body">
-          <div class="queue-who" translate=${false}><${SessionName} s=${s} /><span class="queue-title">${marked(s.title)}</span></div>
-          <div class="queue-what"><span class="tag">${signalWords(a, now)}</span><span translate=${false}>${isCommand(s, a) ? legible(a.text || '') : marked(a.text || '')}</span></div>
-        </div>
-        <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${sessionHash(s.id)}>${t('act.open')}</a></div>
-      </div>`)}
+    ${rows.length > 0 && html`<div class="queue">
+      ${rows.map((row) => (row.fold ? html`<${QueueFold} key=${row.key} row=${row} accounts=${overview.accounts} now=${now} />` : html`<${QueueItem} key=${row.key} s=${row.s} a=${row.a} now=${now} />`))}
     </div>`}
     <${PoolBoard} sessions=${sessions} offline=${offline} news=${news?.pool ?? 0} />
     ${parts && parts.map((p) => html`<${DirectionCard} key=${p.id} part=${p} plan=${planFor(p.id)} sessions=${sessions} many=${parts.length > 1} label=${partLabel(p, parts)} open=${openDirection === p.id} offline=${offline} lost=${lost} onChanged=${onDirections} onOpened=${onDirectionOpened} />`)}

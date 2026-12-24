@@ -88,7 +88,8 @@ for (const lang of ['ko', 'en']) {
   test(`an answer request whose session's turn or process ended first: the rail, the band's trace and the ledger say so, the same in a headless session (${lang}, ENDED)`, async () => {
     setLang(lang);
     const { pendingOf, pendingWhat, gaveBackHead, gaveBackWhy } = await import('../../web/js/pending.js');
-    const { ledgerOutcome, ledgerReason, inTurnDecisions } = await import('../../web/js/flow.js');
+    const { ledgerOutcome, inTurnDecisions } = await import('../../web/js/flow.js');
+    const { ledgerWords } = await import('../../web/js/ledger.js');
     const { decisionsOf } = await import('../../src/core/flow.js');
     for (const headless of [false, true]) {
       for (const kind of ['question', 'plan', 'permission']) {
@@ -109,7 +110,7 @@ for (const lang of ['ko', 'en']) {
       const rows = decisionsOf({ approvalsDecided: [decided('permission', 'ended')] }).filter((x) => x.kind === 'approval');
       assert.equal(rows.length, 1);
       assert.equal(ledgerOutcome(rows[0], headless), t('f.ans.unanswered'), `ledger${headless ? ', headless' : ''}`);
-      assert.equal(ledgerReason(rows[0], headless), ENDED_WORDS[lang]);
+      assert.equal(ledgerWords(rows[0], ledgerOutcome, headless), `${t('f.ans.unanswered')} — ${ENDED_WORDS[lang]}`);
       const row = inTurnDecisions(rows, headless);
       assert.ok(row.includes(t('f.ans.unanswered')) && !row.includes(t('flow.ap.withdrawn')) && !row.includes(t('flow.ap.withdrawn.headless')), row);
     }
@@ -118,7 +119,8 @@ for (const lang of ['ko', 'en']) {
   test(`a headless session's request settled because the session went on (elsewhere) names no terminal and claims no denial: the rail, the trace and the ledger (${lang}, K5)`, async () => {
     setLang(lang);
     const { pendingOf, pendingWhat, gaveBackHead, gaveBackWhy } = await import('../../web/js/pending.js');
-    const { ledgerOutcome, ledgerReason } = await import('../../web/js/flow.js');
+    const { ledgerOutcome } = await import('../../web/js/flow.js');
+    const { ledgerWords } = await import('../../web/js/ledger.js');
     const { decisionsOf } = await import('../../src/core/flow.js');
     const why = gaveBackWhy('elsewhere', { headless: true });
     assert.equal(why, t('f.ans.elsewhere.headless'));
@@ -133,10 +135,10 @@ for (const lang of ['ko', 'en']) {
     }
     const [row] = decisionsOf({ approvalsDecided: [decided('permission', 'elsewhere')] }).filter((x) => x.kind === 'approval');
     assert.equal(ledgerOutcome(row, true), t('f.ans.unanswered'));
-    assert.equal(ledgerReason(row, true), why);
+    assert.equal(ledgerWords(row, ledgerOutcome, true), `${t('f.ans.unanswered')} — ${why}`);
     // Not headless: as before — back to the terminal, answered there first.
     assert.equal(ledgerOutcome(row, false), t('flow.ap.withdrawn'));
-    assert.equal(ledgerReason(row, false), t('pg.gaveBack.elsewhere'));
+    assert.equal(ledgerWords(row, ledgerOutcome, false), `${t('flow.ap.withdrawn')} — ${t('pg.gaveBack.elsewhere')}`);
     assert.equal(gaveBackWhy('elsewhere'), t('pg.gaveBack.elsewhere'));
     assert.equal(gaveBackHead({ why: 'elsewhere', kind: 'permission' }), t('pg.gaveBack.h.permission'));
   });

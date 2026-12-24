@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpDir, T0 } from '../helpers.js';
-import { writeGlance, readGlance, removeGlance, glancePath, GLANCE_SCHEMA } from '../../src/store/glance.js';
+import { writeGlance, readGlance, removeGlance, glancePath, GLANCE_SCHEMA, ACCOUNTS_MAX, FOLDERS_MAX } from '../../src/store/glance.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const alive = () => true;
@@ -119,4 +119,31 @@ test('the glance is for display only: no hook, gate, desk, server or core module
     }
   }
   assert.deepEqual(readers, []);
+});
+
+test('the folders of a glance: read back as written, the first 64, and what is no path a reader can compare is left out; a glance that names none has none', () => {
+  const home = tmpDir();
+  const read = (folders) => { writeGlance(home, { ...fileAt(T0, [session('s1')]), folders }, { now: T0 }); return readGlance(home, { now: T0, isAlive: alive }).file; };
+  assert.deepEqual(read(['/home/dj/.claude', 'C:\\Users\\dj\\.claude-work']).folders, ['/home/dj/.claude', 'C:\\Users\\dj\\.claude-work']);
+  assert.equal(FOLDERS_MAX, 64);
+  assert.equal(read(Array.from({ length: 70 }, (_, i) => `/r${i}`)).folders.length, 64);
+  assert.deepEqual(read([null, 7, '', {}, `/${'x'.repeat(4096)}`, '/a']).folders, ['/a']);
+  assert.deepEqual(read([null]).folders, [], 'folders that name nothing are no older tower\'s glance');
+  for (const none of [undefined, {}, 'x', null]) assert.ok(!('folders' in read(none)), JSON.stringify(none));
+});
+
+test('the accounts of a glance: read back as written, at most 16, and an item no reader can draw is left out', () => {
+  const home = tmpDir();
+  const account = (id, over = {}) => ({ id, folder: '.claude', name: null, kind: null, stopped: null, intake: null, ...over });
+  const stopped = { type: 'five_hour', resetsAt: T0 + 3600_000, sessionId: 's1', observedAt: T0 };
+  const good = [account('0a1b2c3d', { folder: '.claude-work', name: '회사 일', kind: 'work', stopped }), account('11111111', { kind: 'personal', intake: { fiveHourPct: 12, at: T0 } })];
+  const read = (accounts) => { writeGlance(home, { ...fileAt(T0, [session('s1')]), accounts }, { now: T0 }); return readGlance(home, { now: T0, isAlive: alive }).file; };
+  assert.deepEqual(read(good).accounts, good);
+  assert.equal(ACCOUNTS_MAX, 16);
+  assert.equal(read(Array.from({ length: 20 }, (_, i) => account(`000000${10 + i}`))).accounts.length, 16);
+  const bad = [null, 'x', [], account('nothex00'), account('0a1b2c3'), account('22222222', { folder: '' }), account('33333333', { folder: 7 })];
+  assert.deepEqual(read([...bad, good[0]]).accounts, [good[0]]);
+  assert.deepEqual(read([account('44444444', { folder: 'f'.repeat(300), name: 'n'.repeat(300), kind: 'boss', stopped: { type: 'x' }, intake: 'much' })]).accounts,
+    [account('44444444', { folder: `${'f'.repeat(79)}…`, name: `${'n'.repeat(79)}…` })], 'names cut; an unknown kind, a stop with no time and a report that is no object are none');
+  for (const none of [bad, [], {}, 'x', null]) assert.ok(!('accounts' in read(none)), JSON.stringify(none)?.slice(0, 40));
 });

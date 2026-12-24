@@ -79,7 +79,8 @@ export function routes() {
         return {
           stdin: p.stdin, chars: p.chars, masked: p.masked, sha: p.sha, model: p.run.model, maxUsd: p.run.maxUsdPerRun,
           timeoutSec: p.run.timeoutSec, settingSources: p.run.settingSources,
-          kind: p.kind, lang: p.lang, system: p.system, basis: p.basis, claude: locateClaude() !== null,
+          kind: p.kind, lang: p.lang, system: p.system, basis: p.basis, folder: p.folder, credentials: p.credentials, gateway: p.gateway,
+          claude: locateClaude() !== null,
           maxRunsPerHour: limit ?? null, runsLeft: Math.max(0, limit - used),
         };
       })();
@@ -189,7 +190,7 @@ export function routes() {
           if (!detail) throw new ctx.HttpError(404, 'unknown session', { code: 'unknown_session' });
           // The human's memos go along only when asked for, masked as the rest is.
           const memos = withMemos && typeof ctx.desk.memos === 'function' ? redactDeep(ctx.desk.memos(id) ?? [], { emails: true }) : [];
-          return { scope: sessionScope(id), sessionId: id, p: previewOf({ detail, kind, ask, lang, now: ctx.now(), policy, memos }) };
+          return { scope: sessionScope(id), sessionId: id, p: previewOf({ detail, kind, ask, lang, now: ctx.now(), policy, memos, roots: ctx.index.roots }) };
         });
       },
     },
@@ -215,7 +216,7 @@ export function routes() {
         const lang = req.query.get('lang') ?? 'ko';
         return preview(ctx, JSON.stringify([FLEET, 'fleet', lang, false, ask]), policy, stamp, async () => {
           const fleet = await maskedFleet(sourceOf(ctx));
-          return { scope: FLEET, sessionId: null, p: previewOf({ detail: fleet, kind: 'fleet', ask, lang, now: ctx.now(), policy }) };
+          return { scope: FLEET, sessionId: null, p: previewOf({ detail: fleet, kind: 'fleet', ask, lang, now: ctx.now(), policy, roots: ctx.index.roots }) };
         });
       },
     },

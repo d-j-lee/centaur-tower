@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runTower } from '../../src/cli/tower.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser, passOn } from './browser.js';
+import { launchBrowser, passEdited } from './browser.js';
 
 
 /** The id of the n-th demo session (see src/demo/scenarios.js); 10 is the sixty-turn day. */
@@ -36,14 +36,7 @@ async function open(t, app, { width = 1366, height = 768, permissions = [], loca
   const page = await context.newPage();
   const seen = watchPage(page);
   if (edit) {
-    await page.route((u) => u.pathname.startsWith('/api/') && !u.pathname.endsWith('/stream'), async (route) => {
-      const res = await passOn(route);
-      if (!res) return;
-      const path = new URL(route.request().url()).pathname;
-      let body;
-      try { body = await res.json(); } catch { return route.fulfill({ response: res }); }
-      return route.fulfill({ response: res, json: edit(path, body) ?? body });
-    });
+    await page.route((u) => u.pathname.startsWith('/api/') && !u.pathname.endsWith('/stream'), (route) => passEdited(route, edit));
   }
   await page.goto(app.url);
   await waitOrTell(page, '.strip', seen);
@@ -278,6 +271,204 @@ test('at 1024, 1366 and 1920, in Korean and in English, no chip of the deck\'s s
     for (const [id, n] of Object.entries(rowsAt[`${locale} 1920`])) if (n > rowsAt[`${locale} 1366`][id]) taller.push(`${locale} ${id.slice(0, 8)}: ${n} rows at 1920, ${rowsAt[`${locale} 1366`][id]} at 1366`);
   }
   assert.deepEqual(taller, []);
+});
+
+test('in a window 390 wide, the words for files only shell commands changed wrap inside their chip: nothing scrolls sideways', async (t) => {
+  const app = await start(t);
+  // The session also wrote a scratch file, so that the chip says the longer of its two texts.
+  const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, files: [{ path: '/tmp/notes.md', edits: 0, writes: 1 }] } : null);
+  for (const [locale, words] of [['ko-KR', '프로젝트는 셸 명령만(파일 모름)'], ['en-US', 'project: shell only (files unknown)']]) {
+    const { page, seen } = await open(t, app, { width: 390, height: 800, locale, edit });
+    await deck(page, DEMO(6));
+    const chip = await page.evaluate(() => {
+      const g = document.querySelector('.meta-strip .gauge.is-worded');
+      const text = document.createRange();
+      text.selectNodeContents(g.querySelector('dd'));
+      return { words: g.querySelector('dd').textContent, past: Math.max(0, Math.round(text.getBoundingClientRect().right - g.getBoundingClientRect().right)),
+        sideways: ['.deck-pane', '.layout'].map((sel) => { const el = document.querySelector(sel); return el.scrollWidth - el.clientWidth; }) };
+    });
+    assert.deepEqual(chip, { words, past: 0, sideways: [0, 0] }, locale);
+    assert.deepEqual(seen.problems, []);
+  }
+});
+
+test('at a phone\'s width no row of chips leaves an empty cell: the words for files only shell commands changed take the whole of a row they stand in alone', async (t) => {
+  const app = await start(t);
+  // With tasks and subagents too, the chip beside each neighbour is wider than the window.
+  const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, taskProgress: { done: 2, total: 5, active: '키보드 조작과 포커스 처리' }, agents: { ...body.agents, total: 2, running: 1 } } : null);
+  const gaps = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    const { page, seen } = await open(t, app, { width: 390, height: 800, locale, edit });
+    await deck(page, DEMO(6));
+    for (const width of [390, 480]) {
+      await page.setViewportSize({ width, height: 800 });
+      const { worded, left } = await page.evaluate(() => {
+        const strip = document.querySelector('.meta-strip');
+        const ends = new Map();                          // the top of each row → where its last chip ends
+        for (const g of strip.querySelectorAll('.gauge')) { const b = g.getBoundingClientRect(); ends.set(Math.round(b.top), b.right); }
+        const edge = strip.getBoundingClientRect().right - parseFloat(getComputedStyle(strip).borderRightWidth);
+        return { worded: strip.querySelectorAll('.gauge.is-worded').length, left: [...ends.values()].map((right) => Math.round(edge - right)) };
+      });
+      assert.equal(worded, 1, `${locale} ${width}`);
+      if (left.some((px) => px > 1)) gaps.push(`${locale} ${width}: px left empty at the end of each row: ${left.join(', ')}`);
+    }
+    assert.deepEqual(seen.problems, []);
+  }
+  assert.deepEqual(gaps, []);
+});
+
+test('in a window 390 wide, the mark of a file a subagent changed wraps in its table cell: the workspace tab does not scroll sideways', async (t) => {
+  const app = await start(t);
+  // The demo's columns are blank: with figures in them, as after an hour of work, the table has the least room.
+  const file = (path) => ({ path, abs: `/repo/${path}`, reads: 12, edits: 24, writes: 3, added: 1280, removed: 640, last: Date.now() });
+  const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, files: [file('src/a.js')], filesTotal: 1, filesByAgents: [file('src/b.js')], filesByAgentsTotal: 1 } : null);
+  for (const [locale, tab] of [['ko-KR', '작업 공간'], ['en-US', 'Workspace']]) {
+    const { page, seen } = await open(t, app, { width: 390, height: 800, locale, edit });
+    await deck(page, DEMO(6));
+    await page.click(`.tab:has-text("${tab}")`);
+    await page.click('details.ws-all summary');
+    await page.locator('.ws-all .table td .flag').waitFor();
+    assert.deepEqual(await page.evaluate(() => ['.deck-pane', '.layout'].map((sel) => { const el = document.querySelector(sel); return el.scrollWidth - el.clientWidth; })), [0, 0], locale);
+    assert.deepEqual(seen.problems, []);
+  }
+});
+
+test('in a window 390 wide, the ledger\'s button to an inferred turn wraps before its mark: the row keeps its words and nothing scrolls sideways', async (t) => {
+  const app = await start(t);
+  // The same request twice: in a turn known by its call, and in one matched by its time (refBy).
+  const asked = { ts: Date.now(), kind: 'approval', line: null, text: 'git push --force-with-lease origin feature/a-long-name', outcome: 'withdrawn', ref: 12, reason: null, rule: 'force-push' };
+  const decisions = [{ ...asked, id: 'known' }, { ...asked, id: 'inferred', refBy: 'time' }];
+  const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, decisions } : null);
+  for (const [locale, buttons] of [['ko-KR', ['턴 12로 (추정)', '턴 12로']], ['en-US', ['to turn 12 (inferred)', 'to turn 12']]]) {
+    const { page, seen } = await open(t, app, { width: 390, height: 800, locale, edit });
+    await deck(page, DEMO(6));
+    await page.keyboard.press('Shift+D');
+    await page.locator('.flow-ledger li[data-kind="approval"]').first().waitFor();
+    // Newest first: of two at one time, the later in the list.
+    const got = await page.evaluate(() => ({
+      rows: [...document.querySelectorAll('.flow-ledger li[data-kind="approval"]')].map((li) => {
+        const button = li.querySelector('button');
+        return { button: button.textContent, words: li.querySelector('.text').getBoundingClientRect().width, past: [li, button].map((el) => el.scrollWidth - el.clientWidth) };
+      }),
+      sideways: ['.deck-pane', '.layout'].map((sel) => { const el = document.querySelector(sel); return el.scrollWidth - el.clientWidth; }),
+    }));
+    assert.deepEqual(got.rows.map((r) => r.button), buttons);
+    assert.deepEqual(got.rows.map((r) => r.past), [[0, 0], [0, 0]], `${locale}: a row or its button runs past its box`);
+    assert.deepEqual(got.sideways, [0, 0], locale);
+    const [inferred, known] = got.rows.map((r) => r.words);
+    assert.ok(known > 0 && inferred >= known / 2, `${locale}: the words are ${inferred} px wide beside the mark, ${known} px without it`);
+    assert.deepEqual(seen.problems, []);
+  }
+});
+
+test('in one column (390, 561, 600 and 900 wide), the context chip says when the next compaction comes inside its box, no number broken over two lines: the deck does not scroll sideways, in the longer words of a percentage Claude Code measured too', async (t) => {
+  const app = await start(t);
+  // The demo's sessions have no status line: their count and window are the transcript's, four figures with the percentage.
+  const measured = (path, body) => (path === `/api/sessions/${DEMO(10)}/lite` ? { ...body, context: { ...body.context, tokens: null } } : null);
+  for (const [locale, words] of [['ko-KR', /^다음 압축까지 \d+k \(추정\)$/], ['en-US', /^next compaction in \d+k \(est\.\)$/]]) for (const [edit, figures] of [[null, 4], [measured, 3]]) {
+    const { page, seen } = await open(t, app, { width: 390, height: 800, locale, edit });
+    await deck(page, DEMO(10));
+    for (const width of [390, 561, 600, 900]) {
+      await page.setViewportSize({ width, height: 800 });
+      const chip = await page.evaluate(() => {
+        const g = document.querySelector('.meta-strip .gauge.is-context');
+        const range = document.createRange();
+        range.selectNodeContents(g.querySelector('dd'));
+        const past = Math.max(0, Math.round(range.getBoundingClientRect().right - g.getBoundingClientRect().right));
+        // Each figure of the chip with its unit, and on how many lines it stands.
+        const figures = [];
+        const texts = document.createTreeWalker(g, NodeFilter.SHOW_TEXT);
+        while (texts.nextNode()) for (const m of texts.currentNode.data.matchAll(/\d[\d.]*[kM%]?/g)) {
+          range.setStart(texts.currentNode, m.index);
+          range.setEnd(texts.currentNode, m.index + m[0].length);
+          figures.push(new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size);
+        }
+        return { words: g.querySelector('.next-compaction').textContent, past, figures, sideways: ['.deck-pane', '.layout'].map((sel) => { const el = document.querySelector(sel); return el.scrollWidth - el.clientWidth; }) };
+      });
+      assert.match(chip.words, words);
+      assert.deepEqual([chip.past, chip.figures, chip.sideways], [0, Array(figures).fill(1), [0, 0]], `${locale} ${width}, ${figures} figures: px past the chip, the lines of each figure, px the deck and the page scroll sideways`);
+    }
+    assert.deepEqual(seen.problems, []);
+  }
+});
+
+test('the Workspace tab says as many files as the list it opens, the subagents\' among them and each once, and the list how many rows it leaves out; in that list a name\'s hidden characters are marked, in the session\'s own rows and in a subagent\'s', async (t) => {
+  const app = await start(t);
+  // U+202E turns the letters after it round: drawn as given, `gpj.js` would read `sj.jpg`.
+  const file = (path) => ({ path, abs: `/repo/${path}`, reads: 1, edits: 2, writes: 0, added: 4, removed: 1, last: Date.now() });
+  const own = file('src/\u202egpj.js');
+  const theirs = file('lib/\u202egpj.js');
+  const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, files: [own], filesTotal: 2, filesByAgents: [theirs, file('src/b.js'), own], filesByAgentsTotal: 4, filesDistinct: 4 } : null);
+  for (const [locale, tab, all, more] of [['ko-KR', '작업 공간', '읽고 바꾼 파일 모두 (4)', '그 밖에 2행'], ['en-US', 'Workspace', 'Every file read or changed (4)', '2 more row(s)']]) {
+    const { page, seen } = await open(t, app, { width: 1280, height: 800, locale, edit });
+    await deck(page, DEMO(6));
+    assert.equal(await page.locator(`.tab:has-text("${tab}") .n`).textContent(), '4', locale);
+    await page.click(`.tab:has-text("${tab}")`);
+    assert.equal(await page.locator('details.ws-all summary').textContent(), all, 'the number the list itself says');
+    await page.click('details.ws-all summary');
+    await page.locator('.ws-all .table td .flag').first().waitFor();
+    assert.deepEqual(await page.locator('.ws-all tbody td:first-child .mono').allTextContents(), ['src/⟨U+202E⟩gpj.js', 'lib/⟨U+202E⟩gpj.js', 'src/b.js', 'src/⟨U+202E⟩gpj.js'], locale);
+    assert.equal(await page.locator('.ws-all .table + .muted').textContent(), more, 'the one left out is a row in each list');
+    assert.deepEqual(seen.problems, []);
+  }
+});
+
+test('the words for files only shell commands changed push the first turn no lower than a number in their place would (D80)', async (t) => {
+  const app = await start(t);
+  const wrong = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const [width, height] of [[1024, 768], [1280, 800], [1366, 768], [1440, 900], [1920, 1080]]) {
+      const at = [];
+      for (const filesAtLeast of [false, true]) {
+        const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, counts: { ...body.counts, filesAtLeast } } : null);
+        const { page, context } = await open(t, app, { width, height, locale, edit });
+        await deck(page, DEMO(6));
+        at.push(await page.evaluate(() => {
+          const worded = document.querySelector('.meta-strip .gauge.is-worded');
+          const chips = () => document.querySelector('.meta-strip').getBoundingClientRect().height;
+          const now = { worded: !!worded, chips: chips(), turn: document.querySelector('.flow .trow').getBoundingClientRect().top };
+          // Fonts differ from machine to machine: the row has 16 px to spare for a chip that asks for more.
+          if (worded) worded.style.flexBasis = `${parseFloat(getComputedStyle(worded).flexBasis) + 16}px`;
+          return { ...now, wider: chips() };
+        }));
+        await context.close();
+      }
+      const [number, words] = at;
+      assert.deepEqual([number.worded, words.worded], [false, true]);
+      if (words.chips > number.chips || words.turn > number.turn) wrong.push(`${locale} ${width}: chips ${number.chips} → ${words.chips}, the first turn ${number.turn} → ${words.turn}`);
+      else if (words.wider > number.chips) wrong.push(`${locale} ${width}: chips ${number.chips} → ${words.wider} where the words ask for 16 px more`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('the words for files only shell commands changed are the first to take the room their row of chips has left, in a narrow window as in a wide one, and no more than 200 px of it above a phone\'s width', async (t) => {
+  const app = await start(t);
+  // The session also wrote a scratch file, so that the chip says the longer of its two texts.
+  const edit = (path, body) => (path === `/api/sessions/${DEMO(6)}/lite` ? { ...body, files: [{ path: '/tmp/notes.md', edits: 0, writes: 1 }] } : null);
+  const wrong = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    const { page, seen } = await open(t, app, { locale, edit });
+    await deck(page, DEMO(6));
+    for (const [width, cls] of [[390, 'w-s'], [540, 'w-s'], [768, 'w-s'], [820, 'w-s'], [980, 'w-s'], [1280, 'w-l'], [1366, 'w-l'], [1920, 'w-xl']]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.waitForFunction((c) => document.querySelector('.app')?.classList.contains(c), cls);
+      // The room left is what the chip gains when the others of its row take none of it: the measure is the same in any font.
+      const [has, could] = await page.evaluate(() => {
+        const worded = document.querySelector('.meta-strip .gauge.is-worded');
+        const others = [...document.querySelectorAll('.meta-strip .gauge')].filter((g) => g !== worded);
+        const wide = () => worded.getBoundingClientRect().width;
+        const now = wide();
+        for (const g of others) g.style.flexGrow = '0';
+        const first = wide();
+        for (const g of others) g.style.flexGrow = '';
+        return [now, first];
+      });
+      if ((width > 560 && has > 200.5) || could - has > 4) wrong.push(`${locale} ${width}: ${Math.round(has)} px wide, ${Math.round(could)} px if first`);
+    }
+    assert.deepEqual(seen.problems, []);
+  }
+  assert.deepEqual(wrong, []);
 });
 
 // ── the strip's now-line (UI-1) ─────────────────────────────────────────────────────────────────────

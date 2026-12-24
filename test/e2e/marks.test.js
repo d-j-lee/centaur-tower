@@ -13,7 +13,7 @@ import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, encodeCwd, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser, passOn } from './browser.js';
+import { bodyOf, launchBrowser, passOn } from './browser.js';
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -192,7 +192,8 @@ test('marks (R3-3): the briefing\'s list names a session by its label and title 
   await page.route('**/api/health', async (route) => {
     const response = await passOn(route);
     if (!response) return;
-    const body = await response.json();
+    const body = await bodyOf(response, route);
+    if (!body) return;
     await route.fulfill({ response, json: { ...body, errors: [{ id: ID, message: 'unreadable' }] } });
   });
   await page.goto(app.url);
@@ -246,7 +247,8 @@ test('marks (R3-3): the archive names a session by its title and project with U+
   await page.route('**/api/archive', async (route) => {
     const response = await passOn(route);
     if (!response) return;
-    const rows = await response.json();
+    const rows = await bodyOf(response, route);
+    if (!rows) return;
     await route.fulfill({ response, json: rows.map((r) => (r.id === ID ? { ...r, title: `fix the ${RLO}txt.exe parser` } : r)) });
   });
   await page.goto(app.url);

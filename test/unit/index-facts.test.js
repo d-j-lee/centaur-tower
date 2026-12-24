@@ -7,6 +7,7 @@ import { State } from '../../src/store/state.js';
 import { Desk, WAKE_SETTLE_MS } from '../../src/store/desk.js';
 import { Index, SYNTHETIC_EVENTS } from '../../src/store/index.js';
 import { glanceEntries } from '../../src/core/fleet.js';
+import { placeFiles, touched } from '../../src/store/workspace.js';
 import { autoContinueReader, useManagedSettingsDir } from '../../src/store/claudeSettings.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -968,4 +969,289 @@ test('a woken turn is not the human\'s prompt on the row and the detail either (
   const typed = e.index.entries.get(f.id).session.lastPromptTs;
   assert.ok(typed > human);
   assert.deepEqual([rowOf(e.index, f.id).lastPromptTs, e.index.facts(f.id).lastPromptTs, (await e.index.detail(f.id)).lastPromptTs], [typed, typed, typed]);
+});
+
+const SHOP = '/work/shop-api';
+const change = (file) => ({ file_path: /^(?:\/|[A-Z]:)/.test(file) ? file : `${SHOP}/${file}`, old_string: 'a', new_string: 'b\nc' });
+const SED = { command: "sed -i 's/a/b/' src/x.js" };
+
+test('the files a session\'s subagents changed are its changed files, wherever they stood; scratch, another checkout\'s and a failed edit\'s are not', async () => {
+  const other = `${SHOP}/.claude/worktrees/other`;
+  const f = fake().prompt('go').tool('Edit', change('a.js')).tool('Write', { file_path: `${SHOP}/.claude/skills/x/SKILL.md`, content: 'x' });
+  f.agent({ type: 'general-purpose', description: 'here', build: (a) => a.tool('Edit', change('a.js')).tool('Edit', change('b.js')).tool('Edit', change('b.js')).tool('Edit', change('gone.js'), { error: 'no' })
+    .tool('Write', { file_path: '/tmp/notes.md', content: 'x' }).tool('Write', { file_path: `${SHOP}/.claude/settings.json`, content: '{}' }).tool('Edit', change(`${other}/src/e.js`)).end('ok') });
+  f.workflow({ agents: [
+    { label: 'beside', cwd: '/work/shop-web', build: (a) => a.tool('Edit', change('/work/shop-web/c.js')) },
+    { label: 'own checkout', worktree: true, build: (a) => a.tool('Edit', change(`${a.cwd}/a2.js`)).tool('Edit', change('/work/shop-web/c2.js')).tool('Edit', change('d.js')) },
+  ] });
+  const { index } = await indexOf([f]);
+  const { counts } = rowOf(index, f.id);
+  // a.js (twice, once each), b.js (twice), the neighbour's c.js, and d.js, written here by its full path from a checkout of its own.
+  assert.deepEqual([counts.files, counts.filesAtLeast, counts.added, counts.removed], [4, false, 12, 6]);
+  assert.equal(rowOf(index, f.id).since.filesChanged, 4);
+  // The session's own edit into another checkout counts, as it did.
+  f.tool('Edit', change(`${other}/src/f.js`));
+  assert.equal(rowOf((await indexOf([f])).index, f.id).counts.files, 5);
+});
+
+test('what a subagent touched is chosen by where the file is and whether it worked here, and names it by key and whole path with its size and state', async () => {
+  const f = fake().prompt('go');
+  const three = (a) => a.tool('Edit', change('/work/shop-web/c.js')).tool('Bash', SED, { text: '' }).tool('Edit', change('a.js'));
+  f.workflow({ agents: [
+    { label: 'in another checkout', cwd: `${SHOP}/.claude/worktrees/other`, build: three },
+    { label: 'given a worktree, stood here', worktree: true, build: (a) => { a.cwd = SHOP; three(a); } },
+    // To a subagent that stands in the skill's folder SKILL.md is a project's file; from the session's directory it is scratch.
+    { label: 'in a skill', cwd: `${SHOP}/.claude/skills/x`, build: (a) => a.tool('Write', { file_path: 'SKILL.md', content: 'x' }) },
+    { label: 'beside', cwd: '/work/shop-web', done: false, build: (a) => a.tool('Bash', SED, { text: '' }).tool('Write', { file_path: 'd.js', content: 'x\ny' }).pending('Edit', change('/work/shop-web/e.js')) },
+  ] });
+  const { index } = await indexOf([f]);
+  const { touched } = index.delegatedWork(index.entries.get(f.id));
+  const by = f.workflows[0].agents.map((a) => a.agentId);
+  const edit = (path, agentId, o = {}) => ({ key: path, path, added: 2, removed: 1, agentId, write: false, open: false, ...o });
+  assert.deepEqual(touched.map(({ t: _t, ...x }) => x), [
+    edit(`${SHOP}/a.js`, by[0]), edit(`${SHOP}/a.js`, by[1]),
+    edit('/work/shop-web/d.js', by[3], { removed: 0, write: true }), edit('/work/shop-web/e.js', by[3], { open: true }),
+    { key: null, path: null, added: 0, removed: 0, agentId: by[3], write: false, open: false },
+  ]);
+  assert.ok(touched.every((x) => Number.isFinite(x.t)));
+});
+
+test('counts.files is "at least" when a subagent working here changed files by a shell command, not when it was denied or stood in a checkout of its own', async () => {
+  const floor = async (build, o = {}) => {
+    const f = fake().prompt('go').tool('Edit', change('a.js'));
+    f.workflow({ agents: [{ label: 'x', build, ...o }] });
+    const { counts, since } = rowOf((await indexOf([f])).index, f.id);
+    return [counts.files, counts.filesAtLeast, since.filesAtLeast];
+  };
+  assert.deepEqual(await floor((a) => a.tool('Bash', SED, { text: '' })), [1, true, true]);
+  assert.deepEqual(await floor((a) => a.tool('Bash', SED, { error: "PreToolUse:Bash hook error: no" })), [1, false, false]);
+  assert.deepEqual(await floor((a) => a.tool('Bash', SED, { text: '' }), { worktree: true }), [1, false, false]);
+  assert.deepEqual(await floor((a) => a.pending('Edit', change('b.js')), { done: false }), [2, false, false], 'an edit whose result is not in counts');
+});
+
+test('a row of a session with no subagent, scratch file, shell change or denied call counts its files as it did; the rest of its counts are what they were', async () => {
+  const f = fake().prompt('go').tool('Edit', change('a.js')).tool('Write', { file_path: `${SHOP}/b.js`, content: 'x' }).tool('Read', { file_path: `${SHOP}/c.js` }, { text: 'x' }).end('ok');
+  assert.deepEqual(rowOf((await indexOf([f])).index, f.id).counts, { prompts: 1, tools: 3, errors: 0, edits: 2, files: 2, compactions: 0, filesAtLeast: false, added: 3, removed: 1 });
+});
+
+test('what the evidence counts of the subagents is as it was: by where they stood, another checkout\'s file by its full path included', async () => {
+  const f = fake().prompt('go').tool('Edit', change('a.js')).tool('Bash', { command: 'npm test' }, { text: 'ok' });
+  f.agent({ type: 'general-purpose', description: 'here', build: (a) => a.tool('Edit', change(`${SHOP}/.claude/worktrees/other/e.js`)).tool('Bash', SED, { text: '' }).end('ok') });
+  const row = rowOf((await indexOf([f])).index, f.id);
+  assert.deepEqual([row.evidence, row.editsAfter, row.counts.files, row.counts.filesAtLeast], ['stale', 2, 1, true]);
+});
+
+// ── A directory the session has left. What its subagents changed there stays its change, as its own edits there do; a check counts only by where it started and stands now ──
+const FIX = `${SHOP}/.claude/worktrees/fix`;
+/** One subagent for each file, each launched where the session stands and editing its file by its full path. */
+const helpers = (f, ...files) => { for (const file of files) f.agent({ type: 'general-purpose', description: 'x', build: (a) => a.tool('Edit', change(file)).end('ok') }); return f; };
+const goTo = (f, cwd) => { f.cwd = cwd; return f.say('here now'); };
+const npmTest = (f) => f.tool('Bash', { command: 'npm test' }, { text: 'ok' });
+/** The row's files, "at least" and evidence of the session `steps` make: before it goes back to where it started, and after. */
+async function stayedAndLeft(steps, o = {}) {
+  const out = [];
+  for (const back of [false, true]) {
+    const f = fake(o).prompt('go');
+    const home = f.cwd;
+    steps(f);
+    if (back) goTo(f, home);
+    const row = rowOf((await indexOf([f.end('ok')])).index, f.id);
+    out.push([row.counts.files, row.counts.filesAtLeast, row.evidence]);
+  }
+  return out;
+}
+
+test('what the subagents changed in a worktree or a scratch folder the session stood in stays counted after it leaves, in the number of files and in the evidence', async () => {
+  const [a, b, c, own] = ['a', 'b', 'c', 'own'].map((x) => `${FIX}/${x}.js`);
+  const cases = [
+    ['three subagents, and the session\'s own test there', (f) => npmTest(helpers(goTo(f, FIX), a, b, c)), [3, false, 'verified']],
+    ['three subagents and no check', (f) => helpers(goTo(f, FIX), a, b, c), [3, false, 'none']],
+    ['one edit of its own and three subagents\'', (f) => helpers(goTo(f, FIX).tool('Edit', change(own)), a, b, c), [4, false, 'none']],
+    ['one subagent in one worktree, then two in another', (f) => helpers(goTo(helpers(goTo(f, FIX), a), `${SHOP}/.claude/worktrees/b`), `${SHOP}/.claude/worktrees/b/a.js`, `${SHOP}/.claude/worktrees/b/b.js`), [3, false, 'none']],
+    ['a scratch folder outside the tree', (f) => helpers(goTo(f, '/tmp/p').tool('Edit', change('/tmp/p/own.js')), '/tmp/p/a.js', '/tmp/p/b.js', '/tmp/p/c.js'), [4, false, 'none']],
+    ['a folder of the tree whose files are scratch from its top', (f) => helpers(goTo(f, `${SHOP}/.claude/skills/x`), `${SHOP}/.claude/skills/x/SKILL.md`), [1, false, 'none']],
+    ['a shell command there, which names no file', (f) => goTo(f, FIX).agent({ type: 'general-purpose', description: 'x', build: (s) => s.tool('Bash', SED, { text: '' }).end('ok') }), [0, true, 'none']],
+    ['a subfolder of the worktree, and a file beside it', (f) => helpers(goTo(f, `${FIX}/src`), `${FIX}/src/a.js`, `${FIX}/lib/b.js`), [2, false, 'none']],
+    ['a file there named by a subagent that stands in the repository', (f) => helpers(goTo(goTo(f, FIX), SHOP), a), [1, false, 'none']],
+    ['a worktree inside that worktree, and a file of the outer one', (f) => helpers(goTo(f, `${FIX}/.claude/worktrees/in`), `${FIX}/.claude/worktrees/in/a.js`, `${FIX}/b.js`), [2, false, 'none']],
+    ['a sibling folder', (f) => helpers(goTo(f, '/work/shop-web'), '/work/shop-web/a.js', '/work/shop-web/b.js'), [2, false, 'none']],
+  ];
+  for (const [name, steps, expected] of cases) assert.deepEqual(await stayedAndLeft(steps), [expected, expected], name);
+  // A session that starts below the repository's root, or in a folder of a worktree: which part of the worktree it stood in
+  // first is nothing to what a subagent changed in the rest of it.
+  const [part, all] = [`${FIX}/packages/api`, `${FIX}/shared/x.js`];
+  const outside = (f, file) => f.agent({ type: 'general-purpose', description: 'x', build: (a) => { a.cwd = '/tmp'; a.tool('Edit', change(file)).end('ok'); } });
+  for (const [name, cwd, steps] of [
+    ['a folder of the worktree, then its root', `${SHOP}/packages/api`, (f) => helpers(goTo(goTo(f, part), FIX), all)],
+    ['its root, then the folder', `${SHOP}/packages/api`, (f) => goTo(helpers(goTo(f, FIX), all), part)],
+    ['the root of the worktree it started in a folder of', part, (f) => helpers(goTo(f, FIX), all)],
+    ['a scratch folder of the worktree, then a folder of it, and a subagent that stands elsewhere', `${SHOP}/packages/api`, (f) => outside(goTo(goTo(f, `${FIX}/.claude/skills/x`), `${FIX}/pkg`), `${FIX}/pkg/a.js`)],
+  ]) assert.deepEqual(await stayedAndLeft(steps, { cwd }), [[1, false, 'none'], [1, false, 'none']], name);
+  const drive = 'C:\\Repo\\.claude\\worktrees\\fix';
+  const win = await stayedAndLeft((f) => helpers(goTo(f, drive), `${drive}\\a.ts`, '/c/repo/.claude/worktrees/fix/A.ts', 'C:\\REPO\\.claude\\worktrees\\FIX\\b.ts'), { cwd: 'C:\\Repo' });
+  assert.deepEqual(win, [[2, false, 'none'], [2, false, 'none']], 'on a drive, however the worktree is spelled');
+});
+
+test('a session that works in a scratch folder: a subagent that stands in the scratch folder above it may have changed its files, and one that stands in another has not', async () => {
+  const sh = (command) => (a) => a.tool('Bash', { command }, { text: '' });
+  const edit = (file) => (a) => a.tool('Edit', change(file));
+  // Its own edit and a passing test, where it stands by then; then a subagent, standing at `at`, does `does`.
+  const after = async (home, at, does, stands = home) => {
+    const f = npmTest(goTo(fake({ cwd: home }).prompt('go'), stands).tool('Edit', change(`${stands}/own.js`)))
+      .agent({ type: 'general-purpose', description: 'x', build: (a) => { a.cwd = at; does(a).end('ok'); } }).end('ok');
+    const row = rowOf((await indexOf([f])).index, f.id);
+    return [row.evidence, row.editsAfter, row.counts.files, row.counts.filesAtLeast];
+  };
+  for (const [home, above, name] of [
+    ['/home/u/.claude/skills/x', '/home/u/.claude', 'skills/x'], ['/home/u/.claude/skills/x', '/home/u/.claude/skills', 'x'],
+    ['/home/u/.cache/p', '/home/u/.cache', 'p'], [`${SHOP}/.claude/skills/x`, `${SHOP}/.claude`, 'skills/x'], ['/tmp/p', '/tmp', 'p'],
+  ]) {
+    assert.deepEqual(await after(home, above, sh(`sed -i 's/a/b/' ${name}/own.js`)), ['stale', 1, 1, true], `${home}, by a command from ${above}`);
+    assert.deepEqual(await after(home, above, edit(`${above}/${name}/new.js`)), ['stale', 1, 2, false], `${home}, by a path from ${above}`);
+    assert.deepEqual(await after(home, above, edit('/work/other/x.js')), ['stale', 1, 2, false], `${home}, a file outside it from ${above}`);
+  }
+  for (const [home, elsewhere] of [['/tmp/p', '/tmp/q'], ['/home/u/.claude/skills/x', '/home/u/.claude/skills/y'], [SHOP, '/home/u/.claude/skills'], [SHOP, '/tmp']]) {
+    assert.deepEqual(await after(home, elsewhere, sh(SED.command)), ['verified', 0, 1, false], `${home}, from ${elsewhere}`);
+  }
+  // The folder that holds the scratch files of Claude Code or of a cache is none itself: what a command changed from there may be anybody's.
+  for (const [home, at, command, stands] of [
+    [SHOP, '/home/u/.claude', `sed -i 's/a/b/' ${SHOP}/own.js`], [`${SHOP}/packages/api`, `${SHOP}/.claude`, 'cd .. && npx prettier --write .'], [SHOP, '/home/u/.cache', SED.command],
+    [SHOP, '/home/u/.claude', "sed -i 's/a/b/' skills/x/own.js", '/home/u/.claude/skills/x'], ['C:\\Repo', 'C:\\Users\\u\\.claude', SED.command],
+  ]) {
+    assert.deepEqual(await after(home, at, sh(command), stands), ['stale', 1, 1, true], `${home}${stands ? `, moved to ${stands}` : ''}, from ${at}`);
+  }
+  // A scratch file beside the tree is nobody's change, written from there as when the session writes it itself.
+  for (const [home, at, file] of [['/tmp/p', '/tmp', '/tmp/notes.md'], [SHOP, '/home/u/.claude', '/home/u/.claude/plans/a.md'], ['/home/u/.claude/skills/x', '/home/u/.claude', '/home/u/.claude/plans/a.md']]) {
+    assert.deepEqual(await after(home, at, edit(file)), ['verified', 0, 1, false], `${home}, ${file} from ${at}`);
+  }
+  // A file in the session's tree is the same file however its path is written.
+  const written = (file_path) => (a) => a.tool('Edit', { file_path, old_string: 'a', new_string: 'b' });
+  for (const [at, whole, relative, files] of [[`${SHOP}/.claude`, `${SHOP}/.claude/skills/x/SKILL.md`, 'skills/x/SKILL.md', 1], ['/tmp/q', `${SHOP}/x.js`, '../../work/shop-api/x.js', 2]]) {
+    for (const file of [whole, relative]) assert.deepEqual(await after(SHOP, at, written(file)), ['stale', 1, files, false], `${file} from ${at}`);
+  }
+  // One that only visits a scratch folder: what a subagent does above it is read the same while the session is there and after.
+  const above = (f) => goTo(f, '/tmp/p').agent({ type: 'general-purpose', description: 'x', build: (a) => { a.cwd = '/tmp'; sh(SED.command)(a).end('ok'); } });
+  assert.deepEqual(await stayedAndLeft(above), [[0, false, 'na'], [0, false, 'na']]);
+});
+
+test('a worktree the session never stood in is another checkout; so is one given to a subagent as its own, once the session that looked into it has left', async () => {
+  const never = await stayedAndLeft((f) => helpers(f, `${FIX}/a.js`, `${FIX}/b.js`));
+  assert.deepEqual(never.map(([files]) => files), [0, 0]);
+  // The session goes to look at what a subagent did in the checkout it was given, and another subagent works beside it there.
+  const given = (f, then = (x) => x) => {
+    f.workflow({ agents: [{ label: 'x', worktree: true, build: (a) => a.tool('Edit', change(`${a.cwd}/a.js`)) }] });
+    const dir = f.workflows[0].agents[0].meta.worktreePath;
+    return then(goTo(f, dir), dir);
+  };
+  assert.deepEqual((await stayedAndLeft((f) => given(f))).map(([files]) => files), [1, 0]);
+  assert.deepEqual((await stayedAndLeft((f) => given(f, (g, dir) => helpers(g, `${dir}/b.js`)))).map(([files]) => files), [2, 1], 'the one that was given no worktree is the session\'s');
+  // Both edit the same file of it: it is the session's as the one's change and not as the other's, whichever of the two is read first.
+  for (const beside of [(g, dir) => helpers(g, `${dir}/a.js`), (g, dir) => g.workflow({ agents: [{ label: 'y', build: (a) => a.tool('Edit', change(`${dir}/a.js`)) }] })]) {
+    const f = goTo(given(fake().prompt('go'), beside), SHOP).end('ok');
+    const row = rowOf((await indexOf([f])).index, f.id);
+    assert.deepEqual([row.counts.files, row.editsAfter], [1, 1]);
+  }
+  // Given a worktree of its own, it wrote into another one the session has stood in, by the file's full path.
+  const across = await stayedAndLeft((f) => goTo(f, FIX).workflow({ agents: [{ label: 'x', worktree: true, cwd: SHOP, build: (a) => a.tool('Edit', change(`${FIX}/a.js`)) }] }));
+  assert.deepEqual(across.map(([files]) => files), [1, 1]);
+});
+
+test('a test a subagent runs in a worktree the session has left verifies nothing: not an edit made in the repository since, nor the edits made there', async () => {
+  const testIn = (f, cwd) => f.agent({ type: 'general-purpose', description: 'test it', build: (a) => { a.cwd = cwd; npmTest(a).end('ok'); } });
+  const evidence = async (f) => { const row = rowOf((await indexOf([f.end('ok')])).index, f.id); return [row.counts.files, row.evidence]; };
+  const left = () => goTo(helpers(goTo(fake().prompt('go'), FIX), `${FIX}/a.js`, `${FIX}/b.js`, `${FIX}/c.js`), SHOP);
+  assert.deepEqual(await evidence(testIn(left(), FIX)), [3, 'none'], 'the three edits made there');
+  assert.deepEqual(await evidence(testIn(left().tool('Edit', change('here.js')), FIX)), [4, 'none'], 'an edit made in the repository afterwards');
+  assert.deepEqual(await evidence(testIn(npmTest(left()).tool('Edit', change('here.js')), FIX)), [4, 'stale'], 'the session\'s own test stands, before that edit');
+  assert.deepEqual(await evidence(testIn(left().tool('Edit', change('here.js')), SHOP)), [4, 'verified'], 'one run where the session stands does');
+});
+
+test('a subagent\'s denied command that changes files is a change to the evidence, as the session\'s own is; a denied edit is none', async () => {
+  const DENIED = { error: 'no', denial: 'user-rejected' };
+  const f = fake().prompt('go');
+  const at = [];
+  const mark = (a) => { at.push(a.clock); return a; };
+  f.agent({ type: 'general-purpose', description: 'here', build: (a) => {
+    mark(a).tool('Bash', SED, DENIED).tool('Edit', change('gone.js'), DENIED).tool('Bash', { command: 'npm test' }, DENIED);
+    mark(a).tool('Bash', { command: 'npm test && npx prettier --write .' }, DENIED);
+    a.cwd = '/work/shop-web';
+    mark(a).tool('Bash', SED, DENIED);
+    a.cwd = `${SHOP}/.claude/worktrees/other`;
+    a.tool('Bash', SED, DENIED).end('ok');
+  } });
+  const { index } = await indexOf([f]);
+  assert.deepEqual(index.delegatedWork(index.entries.get(f.id)).changes, [at[0], at[1] + 900, at[2]], 'one after a check on its own line stands where the command ended');
+  assert.deepEqual([rowOf(index, f.id).evidence, rowOf(index, f.id).editsAfter], ['none', 3]);
+});
+
+test('on Windows a file its session and its subagents spell each their own way is one file, in a worktree the session stands in too', async () => {
+  for (const cwd of ['C:\\Repo', 'C:\\Repo\\.claude\\worktrees\\w']) {
+    const posix = cwd.replace(/\\/g, '/').replace('C:', '/c');
+    const f = fake({ cwd }).prompt('go').tool('Edit', { file_path: `${cwd}\\src\\A.ts`, old_string: 'a', new_string: 'b' });
+    f.agent({ type: 'general-purpose', description: 'x', build: (a) => a.tool('Edit', { file_path: `${posix}/src/a.ts`, old_string: 'a', new_string: 'b' }).tool('Write', { file_path: `${cwd.toLowerCase()}\\src\\B.ts`, content: 'x' }).end('ok') });
+    const { counts } = rowOf((await indexOf([f])).index, f.id);
+    assert.deepEqual([counts.files, counts.added, counts.removed], [2, 3, 2], cwd);
+  }
+});
+
+test('the number of files changed is the length of the Workspace\'s list without its scratch files: a session that moved, one in the home directory, one that went to a scratch clone and back, Windows spellings', async () => {
+  const ENV = { home: '/home/me', tmp: '/tmp', win: false };
+  const tree = `${SHOP}/.claude/worktrees/w`;
+  const sub = (f, ...files) => f.agent({ type: 'general-purpose', description: 'x', build: (a) => { for (const file of files) a.tool('Edit', change(file)); a.end('ok'); } });
+  const moved = fake().prompt('go').tool('Edit', change('src/a.js')).tool('Edit', change('src/b.js'));
+  moved.cwd = tree;                                                     // into a worktree: the same relative path is another file
+  sub(moved.tool('Edit', change(`${tree}/src/a.js`)).tool('Edit', change('src/b.js')).tool('Write', { file_path: '/tmp/notes.md', content: 'x' }).tool('Write', { file_path: `${tree}/.claude/settings.json`, content: '{}' }), `${tree}/src/a.js`, 'src/c.js', '/tmp/theirs.md');
+  const broad = fake({ cwd: '/home/me' }).prompt('go').tool('Edit', change('/home/me/notes.md')).tool('Edit', change('/home/me/.cache/a.js')).tool('Write', { file_path: '/tmp/b.js', content: 'x' });
+  const clone = fake().prompt('go').tool('Edit', change('a.js'));
+  clone.cwd = '/tmp/clone';
+  clone.tool('Edit', change('/tmp/clone/b.js'));
+  clone.cwd = SHOP;
+  clone.tool('Read', { file_path: `${SHOP}/a.js` }, { text: 'x' });
+  const win = fake({ cwd: 'C:\\Repo' }).prompt('go').tool('Edit', change('C:\\Repo\\src\\A.ts')).tool('Edit', change('/c/Repo/src/a.ts'));
+  sub(win, '/mnt/c/repo/src/A.ts', 'C:\\Repo\\B.ts');
+  const wsl = fake({ cwd: '\\\\wsl.localhost\\Ubuntu\\repo' }).prompt('go').tool('Edit', { file_path: '\\\\wsl.localhost\\Ubuntu\\repo\\a.js', old_string: 'a', new_string: 'b' });
+  const { index } = await indexOf([moved, broad, clone, win, wsl]);
+  const list = async (f) => {
+    const rows = touched(await placeFiles(await index.detail(f.id), async () => null), ENV);
+    assert.equal(rowOf(index, f.id).counts.files, rows.filter((x) => !x.scratch).length, f.cwd);
+    return rows.map((x) => `${x.path}${x.scratch ? ' scratch' : ''}${x.byAgents ? ' agents' : ''}`).sort();
+  };
+  assert.deepEqual(await list(moved), [`${tree}/src/a.js`, `${SHOP}/src/a.js`, `${SHOP}/src/b.js`, `${SHOP}/src/c.js agents`, `${tree}/.claude/settings.json scratch`, '/tmp/notes.md scratch'].sort());
+  assert.deepEqual(await list(broad), ['/home/me/.cache/a.js', '/home/me/notes.md', '/tmp/b.js scratch']);
+  assert.deepEqual(await list(clone), ['/tmp/clone/b.js', `${SHOP}/a.js`]);
+  assert.deepEqual(await list(win), ['C:\\Repo\\B.ts agents', 'C:\\Repo\\src\\a.ts']);
+  assert.deepEqual(await list(wsl), ['\\\\wsl.localhost\\Ubuntu\\repo\\a.js']);
+});
+
+test('the detail\'s filesByAgents: a row per file the subagents changed, most changed first, with its lines, the last time and how many of them changed it', async () => {
+  const f = fake().prompt('go').tool('Edit', change('a.js'));
+  for (const files of [['a.js', 'b.js'], ['b.js', 'b.js']]) f.agent({ type: 'general-purpose', description: 'x', build: (a) => { for (const file of files) a.tool('Edit', change(file)); a.tool('Write', { file_path: '/tmp/t.md', content: 'x' }).end('ok'); } });
+  const { index } = await indexOf([f]);
+  const d = await index.detail(f.id);
+  const [b, a] = d.filesByAgents;
+  assert.deepEqual([d.filesByAgents.length, { ...b, last: null }, [a.path, a.edits, a.agents]], [2, { path: 'b.js', abs: `${SHOP}/b.js`, edits: 3, writes: 0, added: 6, removed: 3, last: null, agents: 2 }, ['a.js', 1, 1]]);
+  assert.ok(b.last > a.last);
+  assert.equal(d.files.length, 1, 'the session\'s own files are its own');
+});
+
+test('the lite detail counts the subagents\' edits that have their result: when one\'s result comes in a later scan than its call, that number alone moves', async () => {
+  const { liteOf } = await import('../../src/core/flow.js');
+  const cell = { notebook_path: `${SHOP}/n.ipynb`, cell_id: 'c1', new_source: 'x' };
+  for (const [tool, input] of [['Edit', change('b.js')], ['Write', { file_path: `${SHOP}/b.js`, content: 'x' }], ['NotebookEdit', cell]]) {
+    const f = fake().prompt('go').tool('Edit', change('a.js'));
+    // The last of its calls waits for its result; one on a scratch file, and one that failed, are on no file counted.
+    f.agent({ type: 'general-purpose', description: 'x', running: true, build: (a) => a.tool(tool, input).tool('Write', { file_path: '/tmp/t.md', content: 'x' }).tool('Edit', change('b.js'), { error: 'no' }).tool(tool, input) });
+    const [sub] = f.agents;
+    const all = sub.records;
+    const root = tmpDir('centaur-claude-');
+    const state = new State(tmpDir('centaur-home-'), () => T0 + 30 * MIN);
+    const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => T0 + 30 * MIN }), now: () => T0 + 30 * MIN, isAlive: () => true });
+    const upTo = async (n) => { sub.records = all.slice(0, n); writeTree(root, [f]); await index.scan(); return liteOf(await index.detail(f.id)); };
+    assert.equal(all.at(-1).message.content[0].type, 'tool_result');
+    const [before, called, done] = [await upTo(all.length - 2), await upTo(all.length - 1), await upTo(all.length)];
+    assert.deepEqual([before, called, done].map((d) => d.filesByAgentsSettled), [1, 1, 2], tool);
+    const rest = ({ files, filesTotal, fileCalls, fileSettled, filesByAgentsTotal, counts }) => ({ files, filesTotal, fileCalls, fileSettled, filesByAgentsTotal, files_: counts.files, added: counts.added, removed: counts.removed });
+    assert.deepEqual(rest(done), rest(called), 'the call moved what there was to move');
+  }
+  assert.equal(liteOf({}).filesByAgentsSettled, 0, 'a detail without it');
 });

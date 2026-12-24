@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sha256 } from '../../src/core/redact.js';
-import { PARTITION_ID, PARTITION_KINDS, DEFAULT_KIND, pathKey, partitionId, partitionsOf, partitionOfRoot } from '../../src/core/partition.js';
+import { PARTITION_ID, PARTITION_KINDS, DEFAULT_KIND, pathKey, partitionId, partitionsOf, partitionOfRoot, accountKeyOf, folderNames } from '../../src/core/partition.js';
 
 test('partition: an account is a config folder; its id is the first 8 hex digits of the hash of the folder\'s one spelling (D114)', () => {
   const id = partitionId('/home/a/.claude', { win: false });
@@ -42,4 +42,23 @@ test('partition: a folder no account was made for is in none even when its id me
   assert.equal(partitionOfRoot('/a/.claude/', list, { win: false, hash: meet }), 'ffffffff');
   assert.equal(partitionOfRoot('/b/.claude', list, { win: false, hash: meet }), null);
   assert.deepEqual(partitionsOf(['/a/.claude', '/b/.claude', '/b/.claude/'], { win: false, hash: meet }).collisions, [['/a/.claude', '/b/.claude']]);
+});
+
+test('accountKeyOf: a config folder\'s key is its autopilot account\'s id, and a folder that has none still gets one', () => {
+  for (const [root, win] of [['/home/a/.claude', false], ['C:\\Users\\A\\.claude', true]]) assert.equal(accountKeyOf(root, { win }), partitionId(root, { win }));
+  assert.equal(accountKeyOf('C:\\Users\\A\\.claude', { win: true }), accountKeyOf('c:/users/a/.claude/', { win: true }));
+  assert.equal(partitionId('relative/.claude', { win: false }), null);
+  assert.equal(accountKeyOf('relative/.claude', { win: false }), sha256('relative/.claude').slice(0, 8));
+  for (const bad of ['', null, undefined]) assert.match(accountKeyOf(bad, { win: false }), PARTITION_ID, String(bad));
+});
+
+test('folderNames: a folder is called by its last segment; two of one name are told apart by the folders above', () => {
+  const names = (roots, win = false) => [...folderNames(roots, { win }).values()];
+  assert.deepEqual([...folderNames(['/home/a/.claude', '/home/a/.claude-work/'], { win: false })], [['/home/a/.claude', '.claude'], ['/home/a/.claude-work/', '.claude-work']]);
+  assert.deepEqual(names(['/home/a/.claude', '/home/b/.claude', '/home/c/work']), ['a/.claude', 'b/.claude', 'work']);
+  assert.deepEqual(names(['/x/a/.claude', '/y/a/.claude', '/b/.claude']), ['x/a/.claude', 'y/a/.claude', 'b/.claude']);
+  assert.deepEqual(names(['/.claude', '/a/.claude']), ['.claude', 'a/.claude']);
+  assert.deepEqual(names(['C:\\Users\\kim\\.claude', 'D:\\work\\.Claude'], true), ['kim/.claude', 'work/.Claude'], 'on Windows a name has no case of its own');
+  assert.deepEqual(names(['/home/a/.claude', '/home/a/.claude/']), ['.claude', '.claude'], 'one folder written twice is one name');
+  assert.deepEqual(names(['/', '']), ['/', '']);
 });

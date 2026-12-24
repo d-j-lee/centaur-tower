@@ -230,9 +230,10 @@ test('a look after the first tells the turns nobody typed since, each folded int
   }
   setLang('ko');
   // Lines that fold a small turn were read, not only turns told in full: a finished task's, another session's message, a
-  // monitor's event (away), a failed task's (woke-failed) and one a time limit killed (woke-killed).
-  assert.deepEqual(['task_done', 'peer', 'monitor', 'task_done.failed', 'task_done.update'].filter((k) => !folded.has(k)), [], [...folded].join(', '));
-  assert.deepEqual(['away', 'woke-failed', 'woke-killed'].filter((n) => !looked.has(n)), []);
+  // monitor's event (away), a failed task's (woke-failed), one a time limit killed (woke-killed) and a subagent's result
+  // (woke-handback).
+  assert.deepEqual(['task_done', 'peer', 'peer.handback', 'monitor', 'task_done.failed', 'task_done.update'].filter((k) => !folded.has(k)), [], [...folded].join(', '));
+  assert.deepEqual(['away', 'woke-failed', 'woke-killed', 'woke-handback'].filter((n) => !looked.has(n)), []);
 });
 
 test('in a tree of two sessions each status line\'s band speaks for its own: the stop one met, the other says as its estimate, in words.js\'s words (wave B)', async () => {
@@ -252,6 +253,21 @@ test('in a tree of two sessions each status line\'s band speaks for its own: the
     const est = t('acct.stop.est', { at: clockAt(account.stopped.resetsAt, NOW) });
     assert.ok(words.met.startsWith(t('sig.rate_limited')) && !words.met.includes(est), `${lang}: ${words.met}`);
     assert.ok(words.other.startsWith(est), `${lang}: ${words.other}`);
+  }
+  setLang('ko');
+});
+
+test('two config folders: a status line\'s band speaks for its own account only, and never says the other account\'s stop', async () => {
+  const at = (name) => FIXTURES.find((f) => f.name === name);
+  for (const lang of ['ko', 'en']) {
+    const { accounts, sessions } = await sharedBandOf([at('rate-limited'), at('context')], { now: NOW, lang, folders: ['claude', 'claude-work'] });
+    setLang(lang);
+    assert.deepEqual(accounts.map((a) => [a.folder, !!a.stopped]), [['claude', true], ['claude-work', false]], 'the stopped account first');
+    // The band alone: the fleet beside it says each session's stop by the session's name, whichever account it is of.
+    const [met, other] = sessions.map((s) => besideSaid(s.whole).statusline.account);
+    assert.ok(met.includes(t('sig.rate_limited')), `${lang}: ${met}`);
+    assert.ok(!other.includes(t('sig.rate_limited')) && !other.includes(t('acct.stop.est', { at: clockAt(accounts[0].stopped.resetsAt, NOW) })), `${lang}: ${other}`);
+    assert.ok(other.includes(t('sl.rate5h', { n: 24 })), `${lang}: its own account's limits: ${other}`);
   }
   setLang('ko');
 });

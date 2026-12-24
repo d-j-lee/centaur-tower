@@ -2,7 +2,7 @@
 // merely quoted, commented out or fed through a heredoc), whether a check's exit status survives to
 // the end, and whether the command changes project files. Heuristic by nature — it errs toward
 // "not proven" for evidence and toward "ask" for the gate.
-import { isScratchPath, relPath } from './text.js';
+import { isScratchPath, own, relPath } from './text.js';
 
 const PREFIXES = /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|sudo|time|nice|command|exec|npx|bunx|pnpm\s+(?:exec|dlx)|yarn\s+(?:exec|dlx)|uv\s+run|poetry\s+run)\s+)+/;
 
@@ -2444,6 +2444,12 @@ function reported(seg) {
   });
 }
 
+// Commands whose exit status 1 may mean "nothing found" or "different". Claude Code records no error for a line that exits 1 and
+// ends in one of them, or in `git diff` or `git grep` — whichever command of the line the 1 came from (GROUND-TRUTH §2).
+const SOFT_ENDS = set('grep egrep fgrep rg find diff test [');
+const SOFT_GIT = set('diff grep');
+const endsSoftly = ({ argv }) => SOFT_ENDS.has(argv[0]) || (argv[0] === 'git' && SOFT_GIT.has(subcommand(argv).sub));
+
 // PowerShell's numeric literals (about_Numeric_Literals): decimal, 0x or 0b digits; a fraction and an exponent; a type suffix
 // (y uy s us l ul u n d); a multiplier (kb mb gb tb pb); any case.
 const PS_NUMBER = /^[+-]?(?:0x([0-9a-f]+)|0b([01]+)|(\d+(?:\.\d*)?|\.\d+)(e[+-]?\d+)?)(?:[lsynd]|u[lsy]?)?(kb|mb|gb|tb|pb)?$/i;
@@ -3752,7 +3758,45 @@ const PR_VALUED = {
   merge: set('-b --body -F --body-file -t --subject -A --author-email --match-head-commit -R --repo'),
 };
 const PR_NUMBER = /^#?(\d+)$|\/pull\/(\d+)(?:[/?#]|$)/;
-/** gh pr create and gh pr merge, from argv: what they send, or null. */
+// The two below read `owner/name` in the same form as src/core/refs.js's isRepo, a copy: the hooks load this file and not
+// that one (scripts/hook-closure.js). A test runs the same names through both (test/unit/refs.test.js).
+/** A pull request's address, its `owner/name` read. One that holds a user or a password is not read. */
+const PR_ADDRESS = /^https?:\/\/[^/?#\s@]+\/((?!\.\.?\/)[\w.-]{1,100}\/(?!\.\.?\/)[\w.-]{1,100})\/pull\/\d+(?:[/?#]|$)/;
+/** What -R names, its `owner/name` read: `owner/name`, `host/owner/name` or `https://host/owner/name`, less a `.git` at the end. */
+const REPO_GIVEN = /^(?:(?:https?:\/\/)?[A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)?\/)?((?!\.\.?\/)[\w.-]{1,100}\/(?!\.\.?$)[\w.-]{1,100})$/;
+/** The repository one of the two reads in a word, a copy of its own (D109: the session model keeps it, never the command); null when none. */
+const repoIn = (form, word) => { const m = form.exec(word); return m ? own(m[1]) : null; };
+/**
+ * A gh command's words as gh reads them. `repo`: the value of the last -R or --repo, as written; undefined when none of
+ * them is one. `named`: the words that are neither an option nor an option's value. Short options can share a dash, up to
+ * the first that takes a value (`-sR acme/web`, `-sRacme/web`): in `-t -R` and `-tR` the R is a title.
+ */
+function readGh(words, valued) {
+  let repo;
+  const named = [];
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i];
+    if (w === '--') return { repo, named: named.concat(words.slice(i + 1)) };
+    if (w.length < 2 || w[0] !== '-') { named.push(w); continue; }
+    if (w[1] === '-') {
+      if (w.startsWith('--repo=')) repo = w.slice(7);
+      else if (valued.has(w)) { i += 1; if (w === '--repo') repo = words[i] ?? ''; }
+      continue;
+    }
+    for (let k = 1; k < w.length; k += 1) {
+      if (!valued.has(`-${w[k]}`)) continue;
+      const value = k === w.length - 1 ? words[(i += 1)] ?? '' : w.slice(k + 1);
+      if (w[k] === 'R') repo = value;
+      break;
+    }
+  }
+  return { repo, named };
+}
+/**
+ * gh pr create and gh pr merge, from argv: what they send, or null. The repository is said only when the words say it: a
+ * pull request's address before -R, and of several -R the last, which is the one gh reads. One that is not read here
+ * (`…/pull/$N`, `-R $REPO`) leaves the command without a repository, never with that of a -R or of an earlier -R.
+ */
 function pullRequest(argv) {
   const c = subcommand(argv);
   if (c.sub !== 'pr') return null;
@@ -3761,10 +3805,18 @@ function pullRequest(argv) {
   const verb = c.rest[i];
   const rest = c.rest.slice(i + 1);
   if ((verb !== 'create' && verb !== 'merge') || flag(rest, '--help') || rest.includes('-h')) return null;
-  if (verb === 'create') return flag(rest, '--web', '--dry-run') || letters(rest).includes('w') ? null : [{ kind: 'pr_create' }];
+  const before = argv.slice(1, argv.length - rest.length - 1);              // `gh -R o/r pr merge 7`
+  const read = readGh(rest, PR_VALUED[verb]);
+  const option = (read.repo ?? readGh(before, c.valued).repo ?? '').replace(/\.git$/, '');
+  const given = repoIn(REPO_GIVEN, option);
+  if (verb === 'create') return flag(rest, '--web', '--dry-run') || letters(rest).includes('w') ? null : [{ kind: 'pr_create', ...(given ? { repo: given } : {}) }];
   if (flag(rest, '--disable-auto')) return null;                            // disarms a merge armed before: sends nothing
-  const m = PR_NUMBER.exec(NAMED(operands(rest, PR_VALUED.merge)[0]) ?? '');
+  const word = read.named[0] ?? '';
+  const named = NAMED(word) ?? '';
+  const m = PR_NUMBER.exec(named);
   const merge = { kind: 'pr_merge', number: m ? Number(m[1] ?? m[2]) : null };
+  const repo = m?.[2] || /^https?:\/\//i.test(word) ? repoIn(PR_ADDRESS, named) : given;
+  if (repo) merge.repo = repo;
   if (flag(rest, '--auto')) merge.auto = true;
   return [merge];
 }
@@ -3806,10 +3858,13 @@ function scriptSends(seg, hops) {
 /**
  * @param {string} command @param {string} [cwd] session working directory, used to ignore scratch writes
  * @param {{shell?:'posix'|'powershell'}} [opts] passed to splitCommand
- * @returns {{category:string, masked:boolean, mutating:boolean, elsewhere:boolean, segments:object[], line:number|null,
- *   outbound:({kind:'push', remote:string|null, branch:string|null, force:boolean}|{kind:'pr_create'}|{kind:'pr_merge', number:number|null, auto?:true})[]}}
+ * @returns {{category:string, masked:boolean, softEnd?:true, mutating:boolean, elsewhere:boolean, segments:object[], line:number|null,
+ *   outbound:({kind:'push', remote:string|null, branch:string|null, force:boolean}|{kind:'pr_create', repo?:string}|{kind:'pr_merge', number:number|null, repo?:string, auto?:true})[]}}
  *   masked: a check ran but its exit status is not the command's exit status (pipe, `|| true`, `;`, `&`, a branch, setsid without -w),
  *   or its own exit status does not say how it went (Invoke-Pester without -CI or -EnableExit: reported()) ·
+ *   softEnd: the check's exit status is the line's (not masked), but the line's last command is one after which Claude Code
+ *   does not record exit status 1 as an error (endsSoftly): that no error is recorded does not say the check passed, a
+ *   recorded error does say it failed. Which it was only the result tells (session.js); the key is there only when true ·
  *   elsewhere: the commands of the line's category all run in a directory the line itself puts outside cwd — by a
  *   `cd`, by env -C or sudo -D, or by the tool's own option (`make -C ../other test`); false when one runs inside, or
  *   nobody can tell (`make -C ../other test && npm test`: npm's status is the line's, and it ran here) ·
@@ -3825,10 +3880,14 @@ function scriptSends(seg, hops) {
  *   --mirror, or `+` on the refspec (--force-if-includes alone forces nothing), unless a later --no-force or --no-mirror
  *   (for -f, --force and --mirror) or --no-force-with-lease (for the leases) clears it. A dry run, a delete (`--delete`, `:branch`)
  *   and help send nothing.
- *   {kind: 'pr_create'} — `gh pr create`, but not --web (a browser creates it, if anyone does) or --dry-run.
- *   {kind: 'pr_merge', number} — `gh pr merge`; number: from `12`, `#12` or a …/pull/12 URL, null when argv names none
+ *   {kind: 'pr_create', repo?} — `gh pr create`, but not --web (a browser creates it, if anyone does) or --dry-run.
+ *   {kind: 'pr_merge', number, repo?} — `gh pr merge`; number: from `12`, `#12` or a …/pull/12 URL, null when argv names none
  *   (the current branch's) or a branch. auto: true with --auto — GitHub merges it once its requirements are met, with no
  *   command after this one; --disable-auto disarms such a merge and sends nothing.
+ *   repo, of both: `owner/name` as written, and the key only when argv says it — -R, --repo, or the address of the pull
+ *   request to merge, which goes before them. Of several -R, before or after `create` and `merge`, the last. Not read, so
+ *   without the key: an expansion, a name alone, an address with a user in it; and nothing is looked up for it (the
+ *   directory, GH_REPO, `gh repo set-default`).
  *   line and outbound are fields like the others: a spread or JSON of the result keeps them.
  */
 export function analyzeCommand(command, cwd = '', opts = {}) {
@@ -3856,6 +3915,7 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
     if (RANK.indexOf(c) < RANK.indexOf(category)) { category = c; at = i; last = i; } else if (c === category) last = i;
   });
   let masked = false;
+  let softEnd = false;
   let after = Infinity;            // a change made by the command at this index of segments, or a later one, stands after the check
   let checked = -1;                // the last check itself, before what it is piped into
   if (VERIFYING.has(category)) {
@@ -3865,6 +3925,7 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
     masked = every.slice(from, -1).some((s) => (s.sep === '|' ? !pipefail : s.sep !== '&&')) || every.at(-1).sep === '&' || notes.detached.has(top[at]) || (!ps && trapped(segments, top[at], functions))
       || top.some((s, i) => kinds[i] === category && !reported(s))                // a check of the line's kind whose failure its exit status does not carry
       || notes.diverges;
+    softEnd = !masked && endsSoftly(every.at(-1));
     checked = last;
     while (top[last].sep === '|' && last + 1 < top.length) last += 1;      // what the check is piped into runs beside it
     after = segments.indexOf(top[last]) + 1;
@@ -3953,7 +4014,7 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
     const around = closed ? notes.ends.get(seg) : undefined;                // … and so is a subshell: what stands behind it ends the chain
     if (around) ended(around);
   }
-  const result = { category, masked, mutating, elsewhere, segments, line: checked >= 0 ? lineOf(top[checked]) : null, outbound: outbound(segments, functions, ps) };
+  const result = { category, masked, ...(softEnd ? { softEnd } : {}), mutating, elsewhere, segments, line: checked >= 0 ? lineOf(top[checked]) : null, outbound: outbound(segments, functions, ps) };
   if (late) AFTER.add(result);
   if (checked >= 0) CHECKED.set(result, top[checked]);
   return result;

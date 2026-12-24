@@ -86,6 +86,7 @@ export function newMemory() {
     seen: false, turns: new Map(), checks: new Set(), signals: new Map(), from: { line: -Infinity, ts: -Infinity },
     agents: new Map(), runs: new Map(), directives: new Map(), approvals: new Map(),
     assist: new Set(),             // the assisting-session runs whose end was told
+    came: new Set(),               // the decided requests whose call's end was told (tellCame)
     approvalStands: false,         // an "approval" signal told the session's wait before any request of it was in view
     stop: null,                    // the stop last told: {id, step, unreached} (tellStop)
     answered: null,                // the hook's last Answered line looked at, as a key (tellUnwatched)
@@ -169,8 +170,13 @@ function catchUp(mem, view, beats) {
 /** Was this (an agent, a run) already there before the point a first look starts telling from? */
 const beforeFrom = (mem, line, ts) => (finite(line) ? line < mem.from.line : (finite(ts) ? ts : -Infinity) < mem.from.ts);
 
-const stepsOf = (phase) => phase.steps.map((s) => ({ cls: s.cls, count: s.count, errors: s.errors, labels: s.labels, more: s.more }));
-/** A turn's first beat. One nobody typed carries what woke it and, for a background task's, how the task ended (`status`). */
+/** `denied`: how many of the step's calls did not run; no key where none (story.js). */
+const stepsOf = (phase) => phase.steps.map((s) => {
+  const step = { cls: s.cls, count: s.count, errors: s.errors, labels: s.labels, more: s.more };
+  if (s.denied) step.denied = s.denied;
+  return step;
+});
+/** A turn's first beat. One nobody typed carries what woke it and its `status`: how a background task ended, or `handback`, a subagent's result. */
 const turnBeat = (sid, turn) => ({
   kind: 'turn', sid, turn: turn.n, ts: turn.ts, prompt: turn.prompt, human: turn.human, wake: turn.wake, ...(turn.status ? { status: turn.status } : {}),
   continued: turn.n === 0, at: turn.line,
@@ -223,7 +229,7 @@ const gatedTool = (name, extraRules) => !SHELLS.includes(name) && (gateCheck(nam
 
 /**
  * A turn nobody typed that is told as one line (never one the tower woke: it holds the human's directives): few tools,
- * none of them failed, no edit, no shell command that changes
+ * none of them failed or denied, no edit, no shell command that changes
  * the tree (shell.js analyzeCommand, as the session read it: the view's `commands`) and no tool call the gate would ask
  * about (a force push, a publish, an MCP tool named for deleting: outside the tree, and the last thing to fold; a policy's
  * own rules count too), none kept only in part, no check in this tree, no evidence
@@ -236,6 +242,8 @@ function smallWake(view, turn, latest, until, told, extraRules) {
   // A turn the tower woke (D93) opened on the human's directives: their words are told, never folded away.
   if (turn.wake === 'tower') return false;
   if (!isWake(turn) || turn.stats.tools > WAKE_TOOLS || turn.stats.edits > 0 || turn.stats.errors > 0 || turn.state === 'waiting') return false;
+  // A denied call is no error of the turn's (story.js), and still not one to fold away.
+  if (turn.phases.some((phase) => phase.steps.some((step) => step.items.some((item) => item.denied)))) return false;
   if (turn.phases.some((phase) => phase.steps.some((step) => Object.keys(step.names).some((name) => gatedTool(name, extraRules))))) return false;
   const inTurn = (run) => (hasLine(run) ? run.line >= turn.line && run.line < until : finite(run.ts) && finite(turn.start) && run.ts >= turn.start && run.ts <= (turn.end ?? turn.start));
   // A check in this tree moves the evidence (its last check, its state), whether or not it proved anything.
@@ -336,12 +344,16 @@ const AGENT_STATUS = { running: 'running', async_launched: 'running', quiet: 'qu
 const agentStatus = (s) => (typeof s === 'string' && Object.hasOwn(AGENT_STATUS, s) ? AGENT_STATUS[s] : 'unknown');
 /** At work as far as the feed told it: running, or quiet (still open). Nobody vouching for one of these any more is news. */
 const AT_WORK = new Set(['running', 'quiet']);
-const agentOf = (a, status) => ({
-  id: String(a.agentId ?? a.toolUseId ?? ''), name: a.description ?? a.label ?? '', type: a.type ?? null, background: a.background === true,
-  run: a.workflow ?? a.run ?? null, phase: a.phase ?? null, status,
-  ms: finite(a.startTs) && finite(a.endTs) ? a.endTs - a.startTs : finite(a.quietMs) ? a.quietMs : null,
-  tools: finite(a.tools) ? a.tools : 0, errors: finite(a.errors) ? a.errors : 0, said: a.said ?? null,
-});
+const agentOf = (a, status) => {
+  const agent = {
+    id: String(a.agentId ?? a.toolUseId ?? ''), name: a.description ?? a.label ?? '', type: a.type ?? null, background: a.background === true,
+    run: a.workflow ?? a.run ?? null, phase: a.phase ?? null, status,
+    ms: finite(a.startTs) && finite(a.endTs) ? a.endTs - a.startTs : finite(a.quietMs) ? a.quietMs : null,
+    tools: finite(a.tools) ? a.tools : 0, errors: finite(a.errors) ? a.errors : 0, said: a.said ?? null,
+  };
+  if (finite(a.denied) && a.denied > 0) agent.denied = a.denied;
+  return agent;
+};
 
 /**
  * Subagents starting, going quiet, becoming unknown and ending, from the index's agent rows. Each change is said once;
@@ -527,6 +539,35 @@ function tellApprovals(mem, view, first, beats, standing) {
   return waiting;
 }
 
+/** The step of a decided request's call, by the decision: how one its person allowed ended, or that one they denied ran. */
+const CAME_STEP = { allow: 'came', deny: 'ran' };
+/**
+ * The ends the feed tells (of src/core/outcome.js CALL_OUTCOMES): not a call still open, nor one nobody can tell of, nor
+ * one that only launched something: how a subagent or a run goes has beats of its own.
+ */
+const TOLD_ENDS = new Set(['notRun', 'cut', 'failed', 'ended']);
+
+/**
+ * How the call of a decided request ended (its `came`, src/core/outcome.js callOutcome; D118), once, when its end is
+ * first seen: of one its person allowed, and of one they denied that ran all the same. A request that went back to the
+ * terminal says it in the ledger only. A call that had ended before the first look is history. The detail says no time
+ * of the end, so the beat has none.
+ */
+function tellCame(mem, view, first, beats) {
+  if (!Array.isArray(view.approvalsDecided)) return;
+  const seen = new Set();
+  for (const a of view.approvalsDecided) {
+    if (a === null || typeof a !== 'object' || typeof a.id !== 'string') continue;
+    seen.add(a.id);
+    if (!Object.hasOwn(CAME_STEP, a.decision) || !TOLD_ENDS.has(a.came?.what) || mem.came.has(a.id)) continue;
+    mem.came.add(a.id);
+    if (first) continue;
+    beats.push({ kind: 'approval', sid: view.id, aid: a.id, step: CAME_STEP[a.decision], came: a.came, rule: a.rule || null, ts: null, at: LAST,
+      ...(ANSWER_KINDS.includes(a.kind) ? { apKind: a.kind } : {}) });
+  }
+  for (const id of mem.came) if (!seen.has(id)) mem.came.delete(id);
+}
+
 /**
  * An answer request that went to the terminal because nobody watched the tower (D91): the hook asked, the tower took it
  * for nobody's to answer and kept no record (design-answer §3.5), so only the hook's own `Answered` line says so — the
@@ -622,7 +663,7 @@ export function observe(mem, view, { depth = 'phase', checks = 'proof', extraRul
     // A north star of no words ("?", "ok") says nothing about where the session is headed: it is not told.
     const north = typeof view.northStar === 'string' && letters(view.northStar) >= 4 ? view.northStar : null;
     beats.push({ kind: 'hello', sid, title: view.title ?? null, label: labelOf(view), project: view.project ?? null, branch: view.branch ?? null, northStar: north,
-      state: view.status.state, reason: view.status.reason, at: -Infinity });
+      state: view.status.state, basis: view.status.basis ?? null, reason: view.status.reason, at: -Infinity });
     catchUp(mem, view, beats);
     // What a later wake turn's evidence is compared with until an end line tells it: what the session had when first seen.
     mem.toldEvidence = evidenceKey(view);
@@ -646,7 +687,7 @@ export function observe(mem, view, { depth = 'phase', checks = 'proof', extraRul
     const own = hasLine(run);
     const { text, more } = named(run);
     beats.push({ kind: 'check', sid, ts: run.ts ?? null, cmd: text, more, category: run.category,
-      outcome: run.outcome, ms: run.ms ?? null, exit: run.exit ?? null, agent: !own, elsewhere: run.elsewhere === true, at: own ? run.line + 0.2 : LAST });
+      outcome: run.outcome, ms: run.ms ?? null, exit: run.exitUnsaid === true ? null : run.exit ?? null, agent: !own, elsewhere: run.elsewhere === true, at: own ? run.line + 0.2 : LAST });
   }
   tellAgents(mem, view, depth, first, beats);
   tellRuns(mem, view, first, beats);
@@ -657,6 +698,7 @@ export function observe(mem, view, { depth = 'phase', checks = 'proof', extraRul
   // not yet in view until a look sees one, or it goes away.
   const stands = mem.approvalStands && (view.attention ?? []).some((a) => a?.code === 'approval');
   const waiting = tellApprovals(mem, view, first, beats, stands);
+  tellCame(mem, view, first, beats);
   tellUnwatched(mem, view, first, beats);
   tellNorthStar(mem, view, first, beats);
   mem.approvalStands = stands && !waiting;

@@ -332,6 +332,33 @@ test('jobs: a run agent\'s last tool by its name; every agent row says how its s
   } finally { setLang('ko'); }
 });
 
+test('jobs: at every width a status that is a guess is never left without the word that says so', async () => {
+  const d = jobsDetail();
+  d.agents = [d.agents[1]];
+  d.jobs.runs = [{ ...d.jobs.runs[2], label: '가실행' }, { ...d.jobs.runs[1], label: '나실행', basis: 'journal', phases: [{ title: '수정', agents: [agent('도는이', '수정', 'running')] }] }];
+  d.jobs.shells = [{ ...d.jobs.shells[0], cmd: 'npm run dev', desc: '서버', status: 'running', basis: 'inferred', exit: null, endTs: null }];
+  d.jobs.monitors = [{ ...d.jobs.monitors[0], desc: '로그', lastEvent: null }];
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      const w = await open('overlay.jobs', rig({ detail: d }));
+      for (const [label, status] of [['가실행', 'job.status.unknown'], ['나실행', 'job.status.running'], ['도는이', 'job.agent.running'], ['테스트 고치기', 'job.agent.running'], ['서버', 'job.status.running'], ['로그', 'job.status.running']]) {
+        // The first few letters of the status are enough to be read as it.
+        const says = t(status).slice(0, 2);
+        let whole = false;
+        for (let cols = 30; cols <= 140; cols += 1) {
+          const line = w.draw({ cols, rows: 60 }).find((x) => x.includes(label)) ?? '';
+          const said = line.slice(line.indexOf(label) + label.length).split(' · ').slice(1);
+          const at = said.findIndex((x) => x.startsWith(says));
+          whole ||= at >= 0;
+          assert.ok(at < 0 || said.slice(at).join(' · ').includes(t('wd.inferred')), `${lang} ${cols} ${label}: ${line}`);
+        }
+        assert.ok(whole, `${lang} ${label}: wide enough, the status is said`);
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
 test('jobs: a run or a shell whose status is unknown has no running clock, and a status the window does not know is unknown (C-L2)', async () => {
   const d = jobsDetail();
   const now = NOW;
@@ -581,6 +608,277 @@ test('flow: d words an answer request as the page\'s ledger does — a permissio
   setLang('ko');
 });
 
+test('flow: d says how an allowed call ended on a line of its own under it, red for one denied that ran, and at the foot what the words leave out', async () => {
+  const at = (n) => ({ requestedAt: T0 + n * 1000, decidedAt: T0 + n * 1000 + 500 });
+  const decided = { approvalsDecided: [
+    { id: 'ap1', head: `git push --force origin ${'long-branch-name/'.repeat(4)}`, decision: 'allow', ...at(5), came: { what: 'failed', basis: 'observed', exit: 1, line: 9 } },
+    { id: 'ap2', head: 'rm -rf dist', decision: 'deny', ...at(6), came: { what: 'ended', basis: 'observed', line: 12 } },
+    { id: 'ap3', head: 'npm publish', decision: 'withdrawn', note: 'timeout', ...at(7), came: { what: 'unseen', basis: null, why: 'ambiguous' } },
+    { id: 'ap4', head: 'git push -f origin old', decision: 'allow', ...at(8) },
+  ] };
+  const NOTE = '호출 전체가 어떻게 끝났는지입니다. 어느 명령이 됐는지는 말하지 않습니다.';
+  const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), decided) }));
+  w.win.key(key('d'));
+  const rows = w.rows({ cols: 80, rows: 40 });
+  const said = plain(rows);
+  // The indented lines after the row that names the command, as one text.
+  const under = (head) => {
+    const rest = said.slice(said.findIndex((r) => r.includes(head)) + 1);
+    return rest.slice(0, rest.findIndex((r) => !r.startsWith('      '))).map((r) => r.trim()).join(' ');
+  };
+  assert.equal(under('long-branch-name'), '허용함 · 호출이 오류로 끝남(종료 코드 1)', 'whole, however long the command above it is');
+  assert.equal(under('rm -rf dist'), '거부함 · 그래도 호출이 실행됨(오류 기록 없음)');
+  assert.equal(under('npm publish'), '터미널로 돌아감 — 훅이 기다리다 시간이 다 됨 · 결과 모름(같은 명령이 여럿)', 'its reason beside the word it is the reason of, then the call, which goes on in the next line, cut nowhere');
+  assert.match(said.find((r) => r.includes('origin old')), /승인 요청 git push -f origin old · 허용함/, 'with nothing to add, the row as it was');
+  const red = rows.flat().filter((p) => p[0] === 'red').map((p) => p[1]);
+  assert.deepEqual(red, ['거부함 · 그래도 호출이 실행됨(오류 기록 없음)']);
+  assert.equal(said.filter((r) => r.trim() === NOTE).length, 1);
+  assert.equal(said.at(-2).trimEnd(), NOTE, 'above the keys, whatever the scroll');
+  assert.equal(plain(w.rows({ cols: 80, rows: 8 })).at(-2).trimEnd(), NOTE);
+  fits(rows, 80, 'came 80');
+  fits(w.rows({ cols: 60, rows: 18 }), 60, 'came 60');
+  const none = await open('overlay.flow', rig({ detail: detailOf(flowSession(), { approvalsDecided: [decided.approvalsDecided[3]] }) }));
+  none.win.key(key('d'));
+  assert.equal(none.draw().some((r) => r.includes('호출 전체가')), false, 'no line for words that are not there');
+});
+
+test('flow: d says after a row\'s turn that it is inferred where it was matched by a time, and a long row is still cut at its end', async () => {
+  const at = { requestedAt: T0 + 5000, decidedAt: T0 + 6000, decision: 'allow' };
+  const given = { approvalsDecided: [{ id: 'ap1', head: 'npm publish', ...at }, { id: 'ap2', head: 'rm -rf dist', ...at, came: { what: 'ended', basis: 'observed', line: 2 } }, { id: 'ap3', head: `git push origin ${'long-branch-name/'.repeat(5)}`, ...at }] };
+  for (const [lang, inferred, known] of [['ko', /npm publish · 허용함 · T1 \(추정\)\s*$/, /rm -rf dist · T1\s*$/], ['en', /npm publish · allowed · T1 \(inferred\)\s*$/, /rm -rf dist · T1\s*$/]]) {
+    setLang(lang);
+    const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), given) }));
+    w.win.key(key('d'));
+    const rows = w.rows({ cols: 80, rows: 40 });
+    const said = plain(rows);
+    assert.match(said.find((r) => r.includes('npm publish')), inferred);
+    assert.match(said.find((r) => r.includes('rm -rf dist')), known);
+    assert.match(said.find((r) => r.includes('git push origin')), /git push origin (?:long-branch-name\/)+[a-z-]*…?\s*$/, 'the command first, and what no longer fits after it is cut');
+    fits(rows, 80, `turns 80 ${lang}`);
+    // At no width is the turn named without that it is inferred.
+    for (let cols = 20; cols <= 80; cols += 1) {
+      const line = plain(w.rows({ cols, rows: 40 })).find((r) => r.includes('npm publish')) ?? '';
+      assert.ok(!/ · T/.test(line) || line.includes(t('wd.inferred')), `${lang} ${cols}: ${line}`);
+    }
+  }
+  setLang('ko');
+});
+
+/** A directive handed to a wake and what the desk has it at. */
+const wakeItem = (status, said, id = 'w1') => ({ id, sessionId: SID, text: said, when: 'now', status, via: 'Wake', rev: 3, queuedAt: NOW - 70_000, claimedAt: NOW - 65_000 });
+
+test('flow: d says at no width what a wake came to without what it rests on: a turn that opened is a wake inferred, and one not confirmed is not a wake', async () => {
+  for (const [lang, texts] of [['ko', ['둘째 일을 해줘', '로그인 오류 문구를 한국어로 바꾸고 테스트를 돌려줘 그리고 끝']], ['en', ['Do the second job', 'Change the login error text to Korean, then run it']]]) {
+    setLang(lang);
+    for (const said of texts) for (const status of ['woken', 'unconfirmed']) {
+      const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), { directives: [wakeItem(status, said)] }) }));
+      w.win.key(key('d'));
+      const words = ` · ${t(`flow.out.${status}`)}`;
+      let whole = 0;
+      for (let cols = 10; cols <= 100; cols += 1) {
+        const rows = w.rows({ cols, rows: 40 });
+        fits(rows, cols, `wake ${cols} ${lang}`);
+        const line = plain(rows).find((r) => r.includes(said))?.trimEnd();
+        if (line === undefined) continue;              // not even the directive's own words fit
+        if (line.endsWith(`${said}${words}`)) whole += 1;
+        else assert.match(line.slice(line.indexOf(said) + said.length), /^[ ·…]*$/, `${lang} ${status} ${cols}: ${line}`);
+      }
+      assert.ok(whole > 0, `${lang} ${status}: said where the row has room`);
+    }
+  }
+  setLang('ko');
+});
+
+test('flow: d keeps what a directive, a queued item, an approval or a question came to whole, or leaves it out: "전달 확인 실패" cut to "전달 확인…" says the opposite', async () => {
+  const at = { requestedAt: T0 + 5_000, decidedAt: T0 + 65_000 };
+  const long = 'git push origin feature/rounding-fix-2026';
+  const said = '로그인 오류 문구를 한국어로 바꾸고 회귀 테스트를 돌려줘';
+  const lost = { ...wakeItem('undelivered', said), via: 'Stop' };
+  // Each row's own words, and what it came to in Korean and in English (its reason, where it has one, may still be cut).
+  const cases = [
+    [{ directives: [lost] }, said, '전달 확인 실패', 'delivery not confirmed'],
+    [{ approvalsDecided: [{ id: 'ap1', head: long, decision: 'passed', note: 'unwatched', ...at }] }, long, '관제탑이 결정하지 않음', 'not decided at the tower'],
+    [{ approvalsDecided: [{ id: 'ap1', head: long, decision: 'withdrawn', note: 'timeout', ...at }] }, long, '터미널로 돌아감', 'back to the terminal'],
+  ];
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      for (const [extra, own, ko, en] of cases) {
+        const words = ` · ${lang === 'ko' ? ko : en}`;
+        const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), extra) }));
+        w.win.key(key('d'));
+        let whole = 0;
+        for (let cols = 10; cols <= 140; cols += 1) {
+          const rows = w.rows({ cols, rows: 40 });
+          fits(rows, cols, `outcome ${cols} ${lang}`);
+          const line = plain(rows).find((r) => r.includes(own))?.trimEnd();
+          if (line === undefined) continue;            // not even the row's own words fit
+          const rest = line.slice(line.indexOf(own) + own.length);
+          if (rest.startsWith(words)) whole += 1;
+          else assert.match(rest, /^[ ·…]*$/, `${lang} ${cols}: ${line}`);
+        }
+        assert.ok(whole > 0, `${lang} ${words}: said where the row has room`);
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
+test('flow: d says what followed a delivered directive under its row, and at the foot that "then" is an order, not a cause — one line, whichever of the two words are on the screen', async () => {
+  const story = { turns: [{ n: 1, line: 0, start: T0, human: true, prompt: 'x', phases: [{ src: 'directive', directives: ['d1'], start: T0 + 1000, line: 3, text: '테스트부터 고쳐줘' }] }] };
+  const after = { files: 2, checks: [{ cat: 'test', outcome: 'pass', later: true }], with: 1 };
+  const given = { story, directives: [{ id: 'd1', when: 'now', status: 'delivered', via: 'PreToolUse', text: '테스트부터 고쳐줘', deliveredAt: T0 + 1000 }], directivesAfter: [{ id: 'd1', after }] };
+  const allowed = { approvalsDecided: [{ id: 'ap1', head: 'npm publish', decision: 'allow', requestedAt: T0 + 5000, decidedAt: T0 + 6000, came: { what: 'ended', basis: 'observed', line: 9 } }] };
+  const AFTER = '"그 뒤"는 기록에 놓인 차례이지, 그 지시 때문이라는 뜻이 아닙니다.';
+  const BOTH = '호출의 끝은 명령이 됐다는 뜻이 아니고, "그 뒤"는 차례이지 까닭이 아닙니다.';
+  for (const [extra, foot] of [[given, AFTER], [{ ...given, ...allowed }, BOTH]]) {
+    const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), extra) }));
+    w.win.key(key('d'));
+    const rows = w.rows({ cols: 80, rows: 40 });
+    const said = plain(rows);
+    const at = said.findIndex((r) => r.includes('지시 테스트부터 고쳐줘'));
+    assert.match(said[at], /지시 테스트부터 고쳐줘 · T1\s*$/, 'the row itself ends with its turn');
+    const words = said.slice(at + 1, at + 1 + said.slice(at + 1).findIndex((r) => !r.startsWith('      '))).map((r) => r.trim());
+    // The page's sentence (test/unit/after-words.test.js), whole, over the two lines it needs.
+    assert.equal(words.length, 2);
+    assert.equal(words.join('').replaceAll(' ', ''), '전달됨 · 그 뒤 파일 2개 변경 · 테스트 통과(그 뒤에 파일을 바꾸는 편집이나 명령이 더 있음) (사람의 다른 말 1개와 함께 전달됨)'.replaceAll(' ', ''));
+    assert.equal(said.at(-2).trimEnd(), foot);
+    fits(rows, 80, 'after 80');
+    fits(w.rows({ cols: 60, rows: 18 }), 60, 'after 60');
+  }
+  // Words this terminal does not know are not on the screen: the row reads as one that nothing followed, with no note under it.
+  const later = { ...given, directivesAfter: [{ id: 'd1', after: { end: 'later_word' } }], approvalsDecided: [{ ...allowed.approvalsDecided[0], came: { what: 'later_word' } }] };
+  const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), later) }));
+  w.win.key(key('d'));
+  const said = plain(w.rows({ cols: 80, rows: 40 }));
+  assert.match(said.find((r) => r.includes('지시 테스트부터 고쳐줘')), /지시 테스트부터 고쳐줘 · 전달됨 · T1\s*$/);
+  assert.match(said.find((r) => r.includes('npm publish')), /승인 요청 npm publish · 허용함 · T1 \(추정\)\s*$/);
+  assert.equal(said.some((r) => r.includes('그 뒤') || r.includes('호출')), false, said.join('\n'));
+  // Nor does a row whose decision it has no word for say what followed it: no line under it, and no note at the foot.
+  const unknown = { ...given, directives: [{ ...given.directives[0], status: 'a_later_word' }], approvalsDecided: [{ ...allowed.approvalsDecided[0], decision: 'a_later_word' }] };
+  const u = await open('overlay.flow', rig({ detail: detailOf(flowSession(), unknown) }));
+  u.win.key(key('d'));
+  const bare = plain(u.rows({ cols: 80, rows: 40 }));
+  const row = bare.findIndex((r) => r.includes('npm publish'));
+  assert.match(bare[row], /승인 요청 npm publish · T1\s*$/);
+  assert.ok(!bare.some((r) => /^ {6}/.test(r)), `no line of its own under a row:\n${bare.join('\n')}`);
+  assert.equal(bare.some((r) => r.includes('호출')), false, bare.join('\n'));
+});
+
+test('flow: d says at the foot what may not show, in the page\'s words, while a directive on the list rests on what was not seen; a window too low for it keeps its rows', async () => {
+  const story = { turns: [{ n: 1, line: 0, start: T0, human: true, prompt: 'x', phases: [{ src: 'directive', directives: ['d1'], start: T0 + 1000, line: 3, text: '테스트부터 고쳐줘' }] }] };
+  const given = (after, extra = {}) => ({ story, directives: [{ id: 'd1', when: 'now', status: 'delivered', via: 'PreToolUse', text: '테스트부터 고쳐줘', deliveredAt: T0 + 1000 }], directivesAfter: [{ id: 'd1', after }], ...extra });
+  const allowed = { approvalsDecided: [{ id: 'ap1', head: 'npm publish', decision: 'allow', requestedAt: T0 + 5000, decidedAt: T0 + 6000, came: { what: 'ended', basis: 'observed', line: 9 } }] };
+  /** The window's rows, and what its foot says: the note of `first`'s words, as wide as it is drawn, and the rows between it and the keys, as one text. */
+  const footOf = (win, size, first) => {
+    const said = plain(win.rows(size)).map((r) => r.trimEnd());
+    const at = said.findIndex((r) => r && t(first).startsWith(r.replace(/…$/, '')));
+    assert.ok(at > 0, said.join('\n'));
+    return { said, under: said.slice(at + 1, -1).join(' ') };
+  };
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const [after, extra, first] of [[{ none: true }, {}, 'ov.fl.after'], [{ scratchOnly: true }, {}, 'ov.fl.after'], [{ end: 'cut' }, {}, 'ov.fl.after'], [{ none: true }, allowed, 'ov.fl.both']]) {
+      const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), given(after, extra)) }));
+      w.win.key(key('d'));
+      for (const cols of [120, 80, 60, 40]) {
+        const { said, under } = footOf(w, { cols, rows: 24 }, first);
+        // Whole, over as many rows as the width asks, in the one wording of the page's tip.
+        assert.equal(under, t('flow.after.unseen.tip'), `${lang} ${JSON.stringify(after)} ${cols}: ${said.join('\n')}`);
+        assert.equal(said.length, 24);
+        fits(w.rows({ cols, rows: 24 }), cols, `caveat ${lang} ${cols}`);
+      }
+      // Too low for all of it beside a row of the list: the list, the note and the keys keep their rows.
+      const low = footOf(w, { cols: 80, rows: 7 }, first);
+      assert.deepEqual([low.said.length, low.under], [7, ''], low.said.join('\n'));
+    }
+    // Words that rest on what was seen, and an approval's alone, ask for none.
+    for (const [extra, first] of [[given({ files: 1 }), 'ov.fl.after'], [given({ shellOnly: true }), 'ov.fl.after'], [allowed, 'ov.fl.came']]) {
+      const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), extra) }));
+      w.win.key(key('d'));
+      assert.equal(footOf(w, { cols: 120, rows: 24 }, first).under, '', lang);
+    }
+  }
+  setLang('ko');
+});
+
+test('flow: d says at the foot of a call that only launched its work that no more is said, and names the cockpit\'s own window that says the rest; how a call ended only where a row says one did', async () => {
+  const story = { turns: [{ n: 1, line: 0, start: T0, human: true, prompt: 'x', phases: [{ src: 'directive', directives: ['d1'], start: T0 + 1000, line: 3, text: '테스트부터 고쳐줘' }] }] };
+  const directed = (after) => ({ story, directives: [{ id: 'd1', when: 'now', status: 'delivered', via: 'PreToolUse', text: '테스트부터 고쳐줘', deliveredAt: T0 + 1000 }], directivesAfter: [{ id: 'd1', after }] });
+  const call = (id, what) => ({ id, head: id, decision: 'allow', requestedAt: T0 + 5000, decidedAt: T0 + 6000, came: { what, basis: 'observed', line: 9 } });
+  const LAUNCHED = {
+    ko: '"백그라운드로 띄움"은 띄웠다는 것까지만 말합니다. 띄운 일이 작업 · 에이전트 창(g)에 있으면 어떻게 됐는지는 거기서 봅니다. 서브에이전트가 띄운 일은 그 창에 없을 수 있습니다.',
+    en: '"launched in the background" says only that it was started. If the work is listed in the Jobs and agents window (g), how it went is there. Work a subagent started may not be listed.',
+  };
+  const SAID = [
+    // the calls on the list · what followed the directive · the foot's note · the rows under it, in order
+    [['launched'], null, null, ['launched']],
+    [['launched', 'launched'], null, null, ['launched']],
+    [['ended'], null, 'ov.fl.came', []],
+    [['launched', 'ended'], null, 'ov.fl.came', ['launched']],
+    [['launched'], { files: 1 }, 'ov.fl.after', ['launched']],
+    [['launched', 'ended'], { files: 1 }, 'ov.fl.both', ['launched']],
+    [['launched'], { none: true }, 'ov.fl.after', ['launched', 'unseen']],
+  ];
+  const NOTES = ['ov.fl.came', 'ov.fl.after', 'ov.fl.both'];
+  try {
+    for (const [lang, launched] of Object.entries(LAUNCHED)) {
+      setLang(lang);
+      assert.ok(launched.includes(t('key.overlay.jobs')) && !launched.includes(t('pg.tab.jobs')), `${lang}: the window by its own name, and no tab this terminal does not have`);
+      const tips = { launched, unseen: t('flow.after.unseen.tip') };
+      for (const [calls, after, note, under] of SAID) {
+        const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), { approvalsDecided: calls.map((what, i) => call(`call${i}`, what)), ...(after ? directed(after) : {}) }) }));
+        w.win.key(key('d'));
+        for (const cols of [120, 80, 60, 40]) {
+          const at = `${lang} ${JSON.stringify([calls, after])} ${cols}`;
+          const rows = plain(w.rows({ cols, rows: 24 })).map((r) => r.trimEnd());
+          const foot = rows.slice(rows.findLastIndex((r) => r === '') + 1, -1);
+          assert.ok(foot.length, `${at}: ${rows.join('\n')}`);
+          if (note) assert.ok(t(note).startsWith(foot.shift().replace(/…$/, '')), `${at}: ${rows.join('\n')}`);
+          assert.equal(foot.join(' '), under.map((k) => tips[k]).join(' '), `${at}: ${rows.join('\n')}`);
+          // The notes that speak of an end stand nowhere else.
+          for (const k of NOTES.filter((x) => x !== note)) assert.ok(!rows.some((r) => r.length > 12 && t(k).startsWith(r.replace(/…$/, ''))), `${at}, ${k}: ${rows.join('\n')}`);
+          fits(w.rows({ cols, rows: 24 }), cols, at);
+        }
+        // Too low for a sentence beside a row of the list: the list, the note and the keys keep their rows.
+        const low = plain(w.rows({ cols: 80, rows: 6 })).map((r) => r.trimEnd());
+        assert.equal(low.length, 6);
+        assert.ok(!low.some((r) => launched.startsWith(r) && r), `${lang}: ${low.join('\n')}`);
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
+test('flow: d keeps the first rows of the list in a low window: a sentence at its foot takes only what they leave', async () => {
+  const call = (id, what) => ({ id, head: id, decision: 'allow', requestedAt: T0 + 5000, decidedAt: T0 + 6000, came: { what, basis: 'observed', line: 9 } });
+  const story = { turns: [{ n: 1, line: 0, start: T0, human: true, prompt: 'x', phases: [{ src: 'directive', directives: ['d1'], start: T0 + 1000, line: 3, text: '테스트부터 고쳐줘' }] }] };
+  const detail = detailOf(flowSession(), { story, directives: [{ id: 'd1', when: 'now', status: 'delivered', via: 'PreToolUse', text: '테스트부터 고쳐줘', deliveredAt: T0 + 1000 }], directivesAfter: [{ id: 'd1', after: { none: true } }],
+    approvalsDecided: ['a', 'b', 'c', 'd'].map((id) => call(id, 'launched')) });
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      const w = await open('overlay.flow', rig({ detail }));
+      w.win.key(key('d'));
+      const heading = { ko: /^결정 \d+개/, en: /^\d+ decision/ }[lang];
+      const sentences = [t('ov.fl.launched'), t('flow.after.unseen.tip')];
+      let said = 0;
+      for (const cols of [20, 40, 60, 80, 100, 120]) for (let rows = 6; rows <= 40; rows += 1) {
+        const drawn = plain(w.rows({ cols, rows })).map((r) => r.trimEnd());
+        const top = drawn.findIndex((r) => heading.test(r));
+        const at = `${lang} ${cols}x${rows}:\n${drawn.join('\n')}`;
+        assert.ok(top > 0 && drawn.length === rows, at);
+        // The rows of the list: from its heading to the note under it.
+        const note = drawn.findIndex((r, i) => i > top && r && t('ov.fl.after').startsWith(r.replace(/…$/, '')));
+        assert.ok(note > top, at);
+        const list = drawn.slice(top, note).filter(Boolean).length;
+        // The title and the lead stand over it, the note and the keys under it: with no sentence the list has the rest.
+        assert.ok(list >= Math.min(4, rows - top - 2), at);
+        if (sentences.some((x) => drawn.slice(note + 1, -1).some((r) => r && x.startsWith(r)))) said += 1;
+      }
+      assert.ok(said > 60, `${lang}: a window with the room says them (${said})`);
+    }
+  } finally { setLang('ko'); }
+});
+
 test('flow: d lists what left the machine — the pushes and the pull requests — from the detail\'s commands and links, as the page\'s ledger does (C2, D46)', async () => {
   const f = fake({ start: T0, cwd: '/work/shop' }).prompt('환불 고쳐서 올려')
     .tool('Bash', { command: 'git push origin fix/refund' }, { text: '' })
@@ -602,10 +900,21 @@ test('flow: d lists what left the machine — the pushes and the pull requests �
     assert.match(shown, new RegExp(`결정 ${all.length}개`), shown);
     assert.match(shown, /fix\/refund/);
     // In words: what kind, where it went, what came of it — never a key or a fallback.
-    assert.match(shown, /푸시 fix\/refund · → origin/, shown);
-    assert.match(shown, /PR · 합침 #12/, shown);
+    assert.match(shown, /푸시 명령 fix\/refund · → origin/, shown);
+    assert.match(shown, /PR · 합치기 요청 #12/, shown);
     assert.doesNotMatch(shown, /flow\.kind|기타/, shown);
   }
+});
+
+test('flow: d says of a push and a merge whose call was cut off what the page\'s ledger says of them, apart from the push that was not cut (D46)', async () => {
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('올려줘')
+    .tool('Bash', { command: 'git push origin main' }, { text: '' })
+    .tool('Bash', { command: 'git push origin main' }, { text: 'half', interrupted: true })
+    .tool('Bash', { command: 'gh pr merge 12' }, { text: 'half', interrupted: true }).end('끝');
+  const w = await open('overlay.flow', rig({ detail: detailOf(f, {}) }));
+  w.win.key(key('d'));
+  const shown = w.draw().map((r) => r.trim());
+  assert.deepEqual(shown.filter((r) => /푸시 명령|PR/.test(r)).map((r) => r.replace(/^\S+ /, '')), ['푸시 명령 main · → origin · T1', '푸시 명령 main · → origin · 호출이 중간에 끊김 · T1', 'PR · 합치기 요청 #12 · 호출이 중간에 끊김 · T1']);
 });
 
 test('flow: d lists a subagent\'s push and merge as the page\'s ledger does (D46)', async () => {
@@ -621,8 +930,35 @@ test('flow: d lists a subagent\'s push and merge as the page\'s ledger does (D46
   w.draw();
   w.win.key(key('d'));
   const shown = w.draw().join('\n');
-  assert.match(shown, /푸시 feat\/pay · → origin/, shown);
-  assert.match(shown, /PR · 합침 #12/, shown);
+  assert.match(shown, /푸시 명령 feat\/pay · → origin/, shown);
+  assert.match(shown, /PR · 합치기 요청 #12/, shown);
+});
+
+test('flow: d marks the turn of each row matched by its time and of no other, and ARCHITECTURE says the marks as the screens do (D116)', async () => {
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('배포해줘').tool('Bash', { command: 'git push origin own' }, { text: '' }).say('나머지는 서브에이전트에게 맡깁니다.').end('맡겼습니다.');
+  const sent = (at, outbound) => ({ ts: T0 + at, ok: true, denied: false, agentId: 'a1', outbound: [outbound] });
+  const detail = detailOf(f, {
+    approvalsDecided: [{ id: 'ap1', head: 'npm publish', decision: 'deny', requestedAt: T0 + 5_000, decidedAt: T0 + 6_000 }],
+    stop: { id: 'stp_1', sessionId: SID, by: 'human', requestedAt: T0 + 7_000, status: 'armed', appliedAt: null, appliedVia: null, agentHits: 0, endedAt: null, endedBy: null, unreached: false },
+    sentByAgents: [sent(8_000, { kind: 'push', remote: 'origin', branch: 'theirs', force: false }), sent(9_000, { kind: 'pr_merge', number: 12 })],
+    prs: [{ number: 12, url: 'https://github.com/acme/shop/pull/12', repo: 'acme/shop', t: T0 + 8_500 }],
+  });
+  // A row with a turn and no line of its own was put in that turn by its time: an inferred link (src/core/refs.js LINK_GRADES).
+  const byTime = liteOf(detail).decisions.filter((d) => Number.isFinite(d.ref) && !Number.isFinite(d.line)).map((d) => (d.kind === 'pr' ? d.outcome : d.kind));
+  assert.deepEqual([...byTime].sort(), ['approval', 'merged', 'north', 'opened', 'push', 'stop']);
+  // Without a link, a subagent's own opening is a row, and its turn is found by its time too.
+  const unlinked = liteOf(detailOf(f, { sentByAgents: [sent(8_000, { kind: 'pr_create' })] })).decisions.filter((d) => d.kind === 'pr');
+  assert.deepEqual(unlinked.map((d) => [d.outcome, d.agentId, d.ref, d.line ?? null]), [['opened', 'a1', 1, null]]);
+  const w = await open('overlay.flow', rig({ detail }));
+  w.win.key(key('d'));
+  const shown = w.draw().filter((row) => /^\d{2}:\d{2} /.test(row));   // the ledger's rows, without the window's head
+  const turnOf = (what) => shown.find((row) => row.includes(what))?.match(/ · (T1.*?)\s*$/)?.[1];
+  for (const known of ['프롬프트 배포해줘', '푸시 명령 own']) assert.equal(turnOf(known), 'T1', `${known}: known by its line`);
+  const names = { approval: '승인 요청', north: '북극성', opened: '열림', merged: '합치기 요청', push: '푸시 명령 theirs', stop: '멈춤' };
+  for (const kind of byTime) assert.equal(turnOf(names[kind]), 'T1 (추정)', `${kind}\n${shown.join('\n')}`);
+  const doc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'ARCHITECTURE.md'), 'utf8').split(/\r?\n/);
+  const said = doc.slice(doc.findIndex((l) => l.startsWith('## 것과 이음')), doc.findIndex((l) => l.startsWith('**가리킴.**'))).find((l) => l.includes('시각으로 맞춘 턴')) ?? '';
+  for (const mark of [t('flow.goto.inferred'), t('flow.inTurn.inferred'), ` · T{n} ${t('wd.inferred')}`, t('wsv.call.turn.inferred')]) assert.ok(said.includes(`"${mark.trim()}"`), `${mark}: ${said || 'nothing said'}`);
 });
 
 // ── queue (p) ──────────────────────────────────────────────────────────────────────────────────────
@@ -669,6 +1005,37 @@ test('queue: an item handed to a wake says woken (inferred, C25) among what ende
   await r.settle();
   assert.equal(r.acts().length, 2, 'a woken item is not withdrawn');
   assert.match(w.draw().join('\n'), /깨움\(추정\)/);
+});
+
+test('queue: at no width is an item\'s status cut inside its words, in its row, in the title over its whole text and in the note that it cannot be changed: a wake inferred says so, one not confirmed is not a wake', async () => {
+  for (const [lang, said] of [['ko', '둘째 일을 해줘'], ['en', 'Do the second job']]) {
+    setLang(lang);
+    for (const status of ['woken', 'unconfirmed']) {
+      const w = await open('overlay.queue', rig({ detail: { id: SID, directives: [wakeItem(status, said), wakeItem(status, `${said}\n1\n2`, 'w2')] } }));
+      const words = t(`ov.q.st.${status}`);
+      const start = words.slice(0, 2);
+      // A row of the window that starts to say the status says all of it; with room it does.
+      const holds = (rowOf, what) => {
+        for (let cols = 10; cols <= 100; cols += 1) {
+          const rows = w.rows({ cols, rows: 40 });
+          fits(rows, cols, `${what} ${cols} ${lang}`);
+          for (const r of rowOf(plain(rows))) assert.ok(!r.includes(start) || r.includes(words), `${lang} ${status} ${what} ${cols}: ${r}`);
+        }
+        assert.ok(rowOf(w.draw({ cols: 100, rows: 40 })).every((r) => r.includes(words)), `${lang} ${status}: ${what}`);
+      };
+      const at = w.draw({ cols: 100, rows: 40 }).flatMap((r, i) => (r.includes(said) ? [i] : []));
+      assert.equal(at.length, 2, 'an item of one line and one of three');
+      holds((rows) => at.map((i) => rows[i]), 'row');
+      select(w, `${words} · `, { cols: 100, rows: 40 });
+      if (status === 'woken') {
+        w.win.key(key('t'));
+        holds((rows) => [rows.at(-2)], 'note');
+      }
+      w.win.key(key('v'));
+      holds((rows) => [rows[0]], 'title');
+    }
+  }
+  setLang('ko');
 });
 
 test('queue and flow: a directive a wake waiter holds is waking — the composer\'s, the watch\'s and the rail\'s word —, never "on its way" or "delivering" (D46, D93)', async () => {
@@ -1075,7 +1442,7 @@ test('files: a check that passed in a subagent after the last edit counts, as th
   assert.match(rows.find((x) => x.includes('src/a.js')), /검사 전 수정/);
   assert.match(rows.find((x) => x.includes('scratch-notes.txt')), /임시 파일/, 'a scratch file changes nothing a check verified');
   assert.doesNotMatch(all, /· 검사 뒤 수정 ·|· 검사 없음 ·/, 'under 검증됨 no file is listed as unchecked after the pass');
-  assert.match(all, /하위 에이전트가 돌림/);
+  assert.match(all, /서브에이전트가 돌림/);
   // An own edit after that pass: the state is stale, and the window names the file.
   f.tool('Edit', { file_path: '/work/shop/src/b.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
   f.end('하나 더.');
@@ -1241,6 +1608,27 @@ test('files: c copies a path as shown; one that holds a character a shell reads 
       w.win.key(key('c'));
       assert.deepEqual(r.calls.filter(([n]) => n === 'copy').at(-1), ['copy', '/work/shop/plain-name_1.2.md']);
       assert.doesNotMatch(w.draw().at(-2), lang === 'ko' ? /따옴표/ : /quote/i, `${lang}: a plain path needs no quoting`);
+    } finally { setLang('ko'); }
+  }
+});
+
+test('files: c on a path written under "~/" copies it as shown and says "~" is the home folder, not that the path is relative; the quotes a shell needs go after the "~/", which none expands inside them', async () => {
+  const edit = (file) => ({ file_path: file, old_string: 'a', new_string: 'b' });
+  const names = ['~/notes.md', '~/.claude/plan.md', '~/my notes.md'];
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('고쳐줘');
+  for (const name of names) f.tool('Edit', edit(name));
+  const detail = await indexed(f.end('끝.'));
+  for (const [lang, said, quote] of [['ko', '보이는 대로 복사했습니다 — ~는 홈 폴더', '셸에는 ~/ 뒤만 따옴표로 감싸세요'], ['en', 'Copied as shown — ~ is the home folder', 'for a shell, quote what follows ~/']]) {
+    setLang(lang);
+    try {
+      const r = rig({ detail });
+      const w = await open('overlay.files', r);
+      for (const name of names) {
+        select(w, name.slice(0, 5));
+        w.win.key(key('c'));
+        assert.deepEqual(r.calls.filter(([n]) => n === 'copy').at(-1), ['copy', name], `${lang} ${name}: copied as shown`);
+        for (const cols of [120, 80]) assert.equal(w.draw({ cols, rows: 30 }).at(-2), name.includes(' ') ? `${said} · ${quote}` : said, `${lang} ${name} at ${cols}`);
+      }
     } finally { setLang('ko'); }
   }
 });
@@ -1566,6 +1954,17 @@ test('brief: the preview as the tower made it → the confirm code → the run �
   w.win.key(key('return'));
   assert.match(w.draw().join('\n'), /테스트 먼저/);
   for (const [cols, h] of [[80, 23], [120, 39]]) fits(w.rows({ cols, rows: h }), cols, `brief ${cols}`);
+});
+
+test('brief: a preview made in a shell with a credential variable set names it under where it sends, and under that one that changes where the requests go', async () => {
+  const sentence = '이 실행이 받는 환경 변수 ANTHROPIC_API_KEY이(가) 그 폴더의 로그인보다 먼저 쓰일 수 있음';
+  const drawn = async (over) => (await open('overlay.brief', rig({ preview: { ...PREVIEW, folder: '.claude-work', ...over }, answer: false }))).draw({ cols: 120, rows: 30 });
+  const rows = await drawn({ credentials: ['ANTHROPIC_API_KEY'] });
+  const at = rows.findIndex((r) => r.includes('보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude-work)'));
+  assert.ok(at >= 0 && rows[at + 1].includes(sentence), rows.join('\n'));
+  const both = await drawn({ credentials: ['ANTHROPIC_API_KEY'], gateway: ['ANTHROPIC_BASE_URL'] });
+  assert.ok(both[both.findIndex((r) => r.includes(sentence)) + 1].includes('이 실행이 받는 환경 변수 ANTHROPIC_BASE_URL이(가) 요청이 가는 주소나 요청의 헤더를 바꿀 수 있음'), both.join('\n'));
+  for (const over of [{ credentials: [], gateway: [] }, {}]) assert.doesNotMatch((await drawn(over)).join('\n'), /이 실행이 받는 환경 변수/, 'none, and an older tower\'s preview, which says nothing of them');
 });
 
 test('brief: v pages the digest, drawn and not sent to the terminal; a cancelled code sends nothing and b asks again', async () => {
@@ -2422,6 +2821,10 @@ test('flow: d lists the human\'s stop with what became of it, in the words of th
   const unseen = await shown({ ...base, status: 'ended', endedBy: 'prompt', seenAt: null });
   assert.ok(unseen.includes(t('stop.ended.unconfirmed')), unseen);
   assert.ok(!unseen.includes(t('flow.stopped.plain')), 'no claim that the tower stopped the turn');
+  // Its sentence is cut at its end on a narrow window, not left out as a wake not confirmed is.
+  const narrow = await open('overlay.flow', rig({ detail: detailOf(f, { stop: { ...base, status: 'ended', endedBy: 'prompt', seenAt: null, outcome: 'unconfirmed' } }) }));
+  narrow.win.key(key('d'));
+  assert.ok(narrow.draw({ cols: 50, rows: 40 }).some((r) => r.includes(` · ${t('stop.ended.unconfirmed').slice(0, 10)}`) && r.trimEnd().endsWith('…')));
   assert.doesNotMatch(stopped + unseen, /\bstopped\b|unconfirmed|PostToolBatch/);
   // A subagent's hook took it and the session's own turn reached no hook point of its own in fifteen minutes: that, as the
   // page's ledger says it — never "no hook point came; withdrawn" (D46).
@@ -2511,4 +2914,66 @@ test('a permission check decided on the page first is said as decided elsewhere,
   for (const c of String(code)) { clock += 300; press(c); }
   await new Promise((resolve) => { setImmediate(resolve); });
   assert.deepEqual(calls, [['r1', 'allow', { note: '', shownLength: apWhole.r1.text.length }]]);
+});
+
+test('files: what the subagents changed is in the window, judged by its time; a file they and the session changed is one row, stale by the later of the two', async () => {
+  const edit = (file) => ({ file_path: file, old_string: 'a', new_string: 'b' });
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('나눠서 고쳐줘').tool('Edit', edit('/work/shop/src/own.js'));
+  f.agent({ type: 'general-purpose', description: '앞', build: (a) => a.tool('Edit', edit('/work/shop/src/early.js')).end('끝') });
+  f.tool('Bash', { command: 'npm test' }, { text: 'Tests: 4 passed' });
+  f.agent({ type: 'general-purpose', description: '뒤', build: (a) => a.tool('Edit', edit('/work/shop/src/late.js')).tool('Edit', edit('/work/shop/src/own.js')).end('끝') });
+  const d = await indexed(f.end('끝.'));
+  const { files } = editsAfterCheck(d);
+  assert.deepEqual(files.map((x) => [x.path, x.mark, x.byAgents === true, x.edits]).sort(), [['src/early.js', 'before', true, 1], ['src/late.js', 'after', true, 1], ['src/own.js', 'after', false, 2]]);
+  assert.equal(files.length, d.counts.files, 'the rows the number counts');
+  const w = await open('overlay.files', rig({ detail: d }), { cols: 120, rows: 80 });
+  const rows = w.draw();
+  assert.match(rows.find((x) => x.includes('src/late.js')), /검사 뒤 수정 · 서브에이전트가 바꿈/);
+  assert.doesNotMatch(rows.find((x) => x.includes('src/own.js')), /서브에이전트가 바꿈/);
+});
+
+test('files: the window has a row for each file the number counts: one relative path in two checkouts is two, one Windows file spelled three ways is one', async () => {
+  const edit = (file) => ({ file_path: file, old_string: 'a', new_string: 'b' });
+  const moved = fake({ start: T0, cwd: '/work/shop' }).prompt('고쳐줘').tool('Edit', edit('/work/shop/src/a.js'));
+  moved.cwd = '/work/shop/.claude/worktrees/w';
+  moved.tool('Edit', edit('/work/shop/.claude/worktrees/w/src/a.js'));
+  const win = fake({ start: T0, cwd: 'C:\\Repo' }).prompt('고쳐줘').tool('Edit', edit('C:\\Repo\\src\\A.ts'));
+  win.cwd = 'C:\\Repo\\src';
+  win.tool('Edit', edit('/c/Repo/src/a.ts')).agent({ type: 'general-purpose', description: 'x', build: (a) => a.tool('Edit', edit('/mnt/c/repo/src/A.ts')).end('끝') });
+  const rowsOf = async (f) => { const d = await indexed(f.end('끝.')); const { files } = editsAfterCheck(d); assert.equal(files.length, d.counts.files); return files; };
+  assert.deepEqual((await rowsOf(moved)).map((x) => [x.abs, x.edits]).sort(), [['/work/shop/.claude/worktrees/w/src/a.js', 1], ['/work/shop/src/a.js', 1]]);
+  assert.deepEqual((await rowsOf(win)).map((x) => [x.abs.toLowerCase(), x.edits]), [['c:\\repo\\src\\a.ts', 3]]);
+});
+
+test('files: a file on a network share is shown with the share\'s address, a scratch file no count holds too, and with no link; from a POSIX directory "//" is the root', async () => {
+  const edit = (file) => ({ file_path: file, old_string: 'a', new_string: 'b' });
+  const rowsOf = async (cwd, file) => editsAfterCheck(await indexed(fake({ start: T0, cwd }).prompt('고쳐줘').tool('Edit', edit(file)).end('끝.'))).files.map((x) => [x.abs, x.link, x.mark]);
+  for (const cwd of ['C:\\Repo', '\\\\srv\\other\\app']) {
+    for (const file of ['\\\\srv\\share\\.claude\\notes.md', '//srv/share/.claude/notes.md']) assert.deepEqual(await rowsOf(cwd, file), [['\\\\srv\\share\\.claude\\notes.md', null, 'scratch']], `${file} from ${cwd}`);
+    assert.deepEqual(await rowsOf(cwd, '\\\\srv\\share\\docs\\..\\a.md'), [['\\\\srv\\share\\a.md', null, 'unchecked']], cwd);
+  }
+  assert.deepEqual(await rowsOf('/work/shop', '//work/.claude/a.md'), [['/work/.claude/a.md', null, 'scratch']]);
+});
+
+test('files: a name that begins with "~" is one row, a home folder\'s and one in the directory alike; an edit made as scratch, from another directory, leaves a counted file\'s mark as the evidence has it', async () => {
+  const edit = (file) => ({ file_path: file, old_string: 'a', new_string: 'b' });
+  const tilde = await indexed(fake({ start: T0, cwd: '/work/shop' }).prompt('고쳐줘').tool('Edit', edit('~/notes.md')).tool('Edit', edit('/work/shop/~x/b.js')).end('끝.'));
+  assert.equal(tilde.counts.files, 2);
+  assert.deepEqual(editsAfterCheck(tilde).files.map((x) => [x.path, x.abs]).sort(), [['~/notes.md', null], ['~x/b.js', '/work/shop/~x/b.js']]);
+  // A scratch file is in no count: under "~/" it is the home folder's, as written, with no link to a file that is not there.
+  // One the session's count or its subagents' holds in this directory's folder "~", and one of a folder "~x", are there.
+  const rowsOf = async (cwd, file, counted = {}) => { const d = await indexed(fake({ start: T0, cwd }).prompt('고쳐줘').tool('Edit', edit(file)).end('끝.')); return editsAfterCheck({ ...d, ...counted }).files.map((x) => [x.path, x.abs, x.link, x.mark]); };
+  for (const cwd of ['/work/shop', 'C:\\Repo']) assert.deepEqual(await rowsOf(cwd, '~/.claude/x.md'), [['~/.claude/x.md', null, null, 'scratch']], cwd);
+  const inFolder = '/work/shop/~/.claude/x.md';
+  assert.deepEqual(await rowsOf('/work/shop', inFolder, { filesByAgents: [{ abs: inFolder, edits: 1, writes: 0, last: T0 }] }), [['~/.claude/x.md', inFolder, `file://${inFolder}`, 'unchecked']]);
+  assert.deepEqual(await rowsOf('/work/shop', '/work/shop/~/notes.md'), [['~/notes.md', '/work/shop/~/notes.md', 'file:///work/shop/~/notes.md', 'unchecked']]);
+  assert.deepEqual(await rowsOf('/work/shop', '/work/shop/~x/.claude/a.md'), [['~x/.claude/a.md', '/work/shop/~x/.claude/a.md', 'file:///work/shop/~x/.claude/a.md', 'scratch']]);
+  // Edited from the folder it is in, where it is the project's; then, after the check, from the project, where it is scratch.
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('고쳐줘');
+  f.cwd = '/tmp/x';
+  f.tool('Edit', edit('/tmp/x/a.md')).tool('Bash', { command: 'npm test' }, { text: 'Tests: 4 passed' });
+  f.cwd = '/work/shop';
+  const d = await indexed(f.tool('Edit', edit('/tmp/x/a.md')).end('끝.'));
+  assert.deepEqual([d.counts.files, d.evidenceDetail.editsAfter], [1, 0]);
+  assert.deepEqual(editsAfterCheck(d).files.map((x) => [x.abs, x.mark, x.edits]), [['/tmp/x/a.md', 'before', 1]]);
 });

@@ -120,7 +120,7 @@ function ownersOf(given, agents) {
  * is shown as it runs (legible()). With the session's jobs (`jobs`), each run says the basis of its state, its phases
  * in order with their agents, and how it ended.
  */
-function Agents({ id, agents, background, now, jobs }) {
+export function Agents({ id, agents, background, now, jobs }) {
   const own = agents.filter((a) => !a.workflow);
   // Background work that is one of the subagents above is already listed there, as that subagent.
   const runs = background.filter((b) => b.runId || !own.some((a) => a.toolUseId && a.toolUseId === b.toolUseId));
@@ -136,7 +136,7 @@ function Agents({ id, agents, background, now, jobs }) {
     <td translate=${false}>${marked(a.type)}${a.background ? ' ↻' : ''}</td>
     <td translate=${false}>${a.hasTranscript ? html`<a href=${sessionHash(id, a.agentId)}>${marked(a.description || a.agentId)}</a>` : marked(a.description)}</td>
     <td class=${stateClass(a.status)}>${tOr(`agent.${a.status}`, a.status)}</td>
-    <td class="num">${a.tools}${a.errors ? html` <span class="minus">!${a.errors}</span>` : ''}</td><td class="muted" translate=${false}>${marked(a.said || '')}</td></tr>`;
+    <td class="num">${a.tools}${a.errors ? html` <span class="minus">!${a.errors}</span>` : ''}${a.denied ? html` <span class="muted">${t('turn.notRun', { n: a.denied })}</span>` : ''}</td><td class="muted" translate=${false}>${marked(a.said || '')}</td></tr>`;
   // A run launched more than once under one id: each launch is its own head, with its own agents.
   const keyOf = (b) => `${b.runId || ''}\u0000${b.taskId || ''}`;
   const owner = new Map();

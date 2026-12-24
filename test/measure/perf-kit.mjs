@@ -30,6 +30,7 @@ import readline from 'node:readline';
 import { spawn, spawnSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { startedItself } from '../../scripts/started.js';
 
 export const KIT = 'centaur.perf-kit/1';
 /** Claude Code writes a `Hooks:` line with a duration for each hook run from this version on (GROUND-TRUTH §3). */
@@ -859,4 +860,4 @@ export async function main(argv = process.argv.slice(2), io = { log: (s) => cons
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) process.exitCode = await main();
+if (startedItself(import.meta.url)) process.exitCode = await main();

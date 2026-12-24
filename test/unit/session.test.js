@@ -229,6 +229,14 @@ test('a Bash call Claude Code moved to the background itself is a background run
   assert.deepEqual([s.commands[0].background, s.commands[0].ok, s.shells[0].outputPath], [true, null, null], 'its launch is not a passing test');
 });
 
+test('a background check with a soft end follows the exit code its notice names; a notice that names none leaves the result hidden', () => {
+  const ran = (end) => { const f = fake().prompt('go').background('npm test && git diff --stat', { desc: 'test', taskId: 'b1soft001' }).end('돌리는 중'); const s = load(end ? end(f) : f); const c = s.commands[0]; return [c.ok, c.exit, c.masked]; };
+  assert.deepEqual(ran(null), [null, null, false], 'its launch says nothing of how it went');
+  assert.deepEqual(ran((f) => f.shellDone('b1soft001', { exit: 0 })), [true, 0, false]);
+  assert.deepEqual(ran((f) => f.shellDone('b1soft001', { exit: 1 })), [false, 1, false]);
+  assert.deepEqual(ran((f) => f.notify('b1soft001', { summary: 'Background command "test" completed' })), [true, 0, true]);
+});
+
 test('a monitor is kept with what it watches; a TaskStop closes it; a restart is remembered by its line', () => {
   const f = fake().prompt('go').monitor('빌드 로그', { taskId: 'bmon00002' }).monitorEvent('bmon00002', 'built', { desc: '빌드 로그' }).stopTask('bmon00002', 'local_bash', 'tail -f log');
   f.restart([{ desc: 'nightly', taskId: 'w0001aaaa' }]).end('ok');
@@ -386,4 +394,108 @@ test('edits that fail while many others are still out are taken back in time tha
   // against 12x) work that grew as n^1.7 passed on one runner and failed on another.
   const took = growth(batch(16000), batch(2000), run);
   assert.ok(took.ok, took.detail);
+});
+
+test('a GitHub pull request tool\'s call keeps the pull request its input names, and no other event has the key', () => {
+  const s = load(fake().prompt('go')
+    .tool('mcp__github__merge_pull_request', { owner: 'Acme', repo: 'web', pullNumber: 8 }, { text: 'merged' })
+    .tool('mcp__github__create_pull_request', { owner: 'acme', repo: 'web', title: 't', head: 'a', base: 'main' }, { text: '{"number":12}' })
+    .tool('mcp__other__merge_pull_request', { id: 3 }, { text: 'merged' })
+    .tool('mcp__github__merge_pull_request', { owner: 'a b', repo: 'web', pullNumber: '8' }, { text: 'merged' })
+    .tool('mcp__github__pull_request_read', { owner: 'acme', repo: 'web', pullNumber: 8 }, { text: '{}' }).end('ok'));
+  const calls = s.events.filter((e) => e.k === 'U');
+  assert.deepEqual(calls.map((e) => ('pr' in e ? e.pr : 'none')), [
+    { number: 8, repo: 'Acme/web' }, { number: null, repo: 'acme/web' }, { number: null, repo: null }, { number: null, repo: null }, 'none',
+  ]);
+});
+
+test('a denied call is no tool error, whatever its tool: its event says it was denied, and only a call that ran and failed is counted', () => {
+  const no = { error: "The user doesn't want to proceed with this tool use. The tool use was rejected", denial: 'user-rejected' };
+  const s = load(fake().prompt('go')
+    .tool('Bash', { command: 'git push' }, no).tool('mcp__github__merge_pull_request', { owner: 'acme', repo: 'web', pullNumber: 8 }, no)
+    .tool('Agent', { description: 'review', prompt: 'x' }, no).tool('Workflow', { script: 'x' }, no)
+    .tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' }, no)
+    .tool('Bash', { command: 'ls nowhere' }, { error: 'Exit code 2\nNo such file' }).tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'a' }).end('ok'));
+  const calls = s.events.filter((e) => e.k === 'U');
+  assert.deepEqual(calls.map((e) => [e.name, e.err, e.denied ?? null]), [
+    ['Bash', true, true], ['mcp__github__merge_pull_request', true, true], ['Agent', true, true], ['Workflow', true, true], ['Edit', true, true], ['Bash', true, null], ['Read', false, null],
+  ]);
+  assert.ok(calls.slice(5).every((e) => !('denied' in e)), 'the key is there only on a denied call');
+  assert.deepEqual([s.counts.tools, s.counts.toolErrors], [7, 1]);
+  assert.deepEqual([s.commands.map((c) => c.denied), s.counts.edits], [[true, false], 0], 'the shell path and the edit taken back are as before');
+});
+
+test('a denied Agent call started no subagent, so the session lists none; one whose call failed otherwise is still listed as failed', () => {
+  const no = { error: "The user doesn't want to proceed with this tool use. The tool use was rejected", denial: 'user-rejected' };
+  const unasked = { error: "Claude requested permissions to use Agent, but you haven't granted it yet." };   // told by its body alone
+  const call = (description) => ({ description, subagent_type: 'Explore', prompt: 'x' });
+  const listed = (f) => load(f).agents.map((a) => [a.description, a.status]);
+  assert.deepEqual(listed(fake().prompt('go').tool('Agent', call('a'), no).tool('Agent', call('b'), unasked)), []);
+  assert.deepEqual(listed(fake().prompt('go').tool('Agent', call('a'), { error: "Agent type 'Explore' not found" })), [['a', 'failed']]);
+  assert.deepEqual(listed(fake().prompt('go').tool('Agent', call('a'), { text: 'done' }).tool('Agent', call('b'), no).tool('Agent', call('c'), { text: 'done' }).pending('Agent', call('d'))),
+    [['a', 'completed'], ['c', 'completed'], ['d', 'running']], 'the others keep their order');
+});
+
+test('a denied Agent call costs the same however many subagents the session lists', () => {
+  const call = { description: 'a', subagent_type: 'Explore', prompt: 'x' };
+  const f = fake().prompt('go');
+  for (let i = 0; i < 1000; i += 1) f.tool('Agent', call, { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' });
+  const lines = f.records.map((r) => JSON.stringify(r));
+  const listing = (n) => { const s = load(fake().prompt('go').tool('Agent', call, { text: 'done' })); while (s.agents.length < n) s.agents.push({ ...s.agents[0] }); return s; };
+  const sessions = { L: listing(20_000), S: listing(400) };
+  let at = 10;
+  const run = (k) => { for (const text of lines) ingestLine(sessions[k], text, (at += 1)); };
+  // Both inputs have one length, so growth() allows no growth beyond its slack, however many subagents the session lists.
+  const g = growth('L', 'S', run);
+  assert.ok(g.ok, g.detail);
+  assert.deepEqual([sessions.L.agents.length, sessions.S.agents.length], [20_000, 400], 'none of the denied is listed');
+});
+
+test('a change made by an Edit or a Write says how many lines it added and removed, and is open while its result is out', () => {
+  const f = fake().prompt('go').tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a\nb', new_string: 'c' }, { text: 'ok' })
+    .tool('MultiEdit', { file_path: '/work/shop-api/b.js', edits: [{ old_string: 'a', new_string: 'b\nc' }, { old_string: 'd', new_string: 'e' }] }, { text: 'ok' })
+    .tool('Bash', { command: "sed -i 's/a/b/' c.js" }, { text: '' })
+    .pending('Write', { file_path: '/work/shop-api/d.js', content: 'x\ny\nz' });
+  const told = (s) => s.changes.map((c) => [c.p ?? null, c.added, c.removed, c.write, c.open]);
+  assert.deepEqual(told(load(f)), [
+    ['/work/shop-api/a.js', 1, 2, false, false],
+    ['/work/shop-api/b.js', 3, 2, false, false],
+    [null, undefined, undefined, undefined, undefined],
+    ['/work/shop-api/d.js', 3, 0, true, true],
+  ]);
+  // An error takes the change back.
+  assert.deepEqual(load(fake().prompt('go').tool('Write', { file_path: '/work/shop-api/d.js', content: 'x' }, { error: 'no' })).changes, []);
+  // One the human moved on from before its result came stays open.
+  assert.deepEqual(told(load(fake().prompt('go').pending('Write', { file_path: '/work/shop-api/d.js', content: 'x' }).prompt('never mind'))), [['/work/shop-api/d.js', 1, 0, true, true]]);
+});
+
+test('an error whose text does not start with its exit code says so, and so does a failed notice with no number', () => {
+  const f = fake();
+  f.prompt('go')
+    .tool('Bash', { command: 'a' }, { error: 'Exit code 2\nboom' })
+    .tool('Bash', { command: 'b' }, { error: 'Command timed out after 2m 0s' })
+    .tool('Bash', { command: 'c' }, { error: 'the log says Exit code 7' })
+    .tool('Bash', { command: 'd' }, { text: 'ok' })
+    .background('e', { taskId: 'bsh1' }).notify('bsh1', { status: 'failed', summary: 'Background command "e" failed' })
+    .background('f', { taskId: 'bsh2' }).shellDone('bsh2', { exit: 3 });
+  assert.deepEqual(load(f).commands.map((c) => [c.ok, c.exit, c.exitUnsaid]), [[false, 2, undefined], [false, 1, true], [false, 7, true], [true, 0, undefined], [false, 1, true], [false, 3, undefined]]);
+});
+
+test('the human\'s words carry the line of the first record of the message written after they were read (heard)', () => {
+  const read = (f) => f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const f = fake().prompt('고쳐줘').say('둘을 읽습니다.');                    // 0, 1
+  const message = f.openMsg;
+  read(f).directivesIn([{ id: 'd1', text: 'README도' }], 'Read');             // 2 3, 4
+  f.openMsg = message;
+  read(f);                                                                    // 5 6: still the message being written
+  read(f).end('됐습니다.');                                                   // 7 8, 9
+  f.stopFeedback('d2', '하나 더');
+  const heard = (s) => s.events.filter((ev) => ev.k === 'P' || ev.k === 'D').map((ev) => [ev.k, ev.l, ev.heard]);
+  assert.deepEqual(heard(load(f)), [['P', 0, 1], ['D', 4, 7], ['D', 10, undefined]]);
+  // A record that names no message is a message of its own.
+  const g = fake().prompt('고쳐줘').say('읽습니다.');
+  read(g).directivesIn([{ id: 'd1', text: 'README도' }], 'Read');
+  read(g);
+  for (const r of g.records) if (r.type === 'assistant') delete r.message.id;
+  assert.deepEqual(heard(load(g)), [['P', 0, 1], ['D', 4, 5]]);
 });

@@ -16,7 +16,7 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { setLang, t as word } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser, passOn } from './browser.js';
+import { bodyOf, launchBrowser, passOn } from './browser.js';
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -99,7 +99,8 @@ test('U1a: a request from another session is announced above an open deck in a n
   // …and it can be decided from here.
   await page.locator('.approval', { hasText: 'git reset --hard' }).locator('.btn.is-deny').click();
   await page.waitForFunction(() => document.querySelector('.dock-count')?.innerText === '1');
-  assert.deepEqual(app.desk.recentApprovals(5).map((a) => [a.rule, a.decision]), [['discard-changes', 'deny']]);
+  // (The demo's own decided request is one from days ago.)
+  assert.deepEqual(app.desk.recentApprovals(5).map((a) => [a.rule, a.decision]), [['drop-data', 'allow'], ['discard-changes', 'deny']]);
 });
 
 test('U1a: in a wide window the cards themselves sit above whatever is open', async (t) => {
@@ -461,7 +462,8 @@ test('U6b/U6c: the live briefing names the span it asked for, and a timeline lon
     prepare: (p) => p.route('**/api/timeline?hours=3', async (route) => {
       const response = await passOn(route);
       if (!response) return;
-      const body = await response.json();
+      const body = await bodyOf(response, route);
+      if (!body) return;
       delete body.hours;
       body.since = body.now - 5 * 3_600_000;
       await route.fulfill({ response, json: body });
@@ -551,7 +553,8 @@ test('U8: sessions that could not be read, undigested records, policy problems a
     prepare: (p) => p.route('**/api/health', async (route) => {
       const response = await passOn(route);
       if (!response) return;
-      const body = await response.json();
+      const body = await bodyOf(response, route);
+      if (!body) return;
       Object.assign(body, {
         errors: [{ id: DEMO(3), message: 'EACCES: permission denied, open transcript' }], recordErrors: 4,
         policy: { problems: ['gate.timeoutSec is not a number: using 120', 'unknown key "gatee"'] },
@@ -577,7 +580,8 @@ test('U9: a turn that nobody typed is labelled by what started it', async (t) =>
     prepare: (p) => p.route(`**/api/sessions/${DEMO(3)}/lite`, async (route) => {
       const response = await passOn(route);
       if (!response) return;
-      const body = await response.json();
+      const body = await bodyOf(response, route);
+      if (!body) return;
       const [row] = body.story.index;
       const woken = ['task_done', 'peer', 'schedule', 'other', undefined, 'ci_review', 'monitor', 'restart'].map((wake, i) => ({ ...row, n: 10 + i, human: false, prompt: null, wake }));
       body.story.index = [row, ...woken];
@@ -588,7 +592,7 @@ test('U9: a turn that nobody typed is labelled by what started it', async (t) =>
   await page.waitForSelector('.trow[data-turn="17"]');
   const label = (n) => page.locator(`.trow[data-turn="${n}"] .trow-label`).innerText();
   assert.match(await label(10), /백그라운드 작업이 끝나/);
-  assert.match(await label(11), /다른 세션이 보낸 메시지/);
+  assert.match(await label(11), /다른 에이전트나 세션이 보낸 메시지/);
   assert.match(await label(12), /예약된 확인/);
   assert.match(await label(13), /자동으로 시작/);
   assert.match(await label(14), /이전 대화에서 이어진 작업/, 'without the field it reads as before');
@@ -703,7 +707,7 @@ test('U10: every interface string exists in both languages, and English mode lea
     await page.locator('.deck-actions .btn', { hasText: 'Copy resume command' }).click();
     await clean(`deck of ${s.project}, composer, editor and resume command open`);
   }
-  const raw = page.locator('.linkish', { hasText: /^Raw$/ }).first();
+  const raw = page.locator('.turn .linkish', { hasText: /^Raw$/ }).first();      // not the one in the evidence gauge's line, which is out of sight
   await raw.click();
   await page.waitForSelector('.drawer .raw');
   await clean('raw drawer');
