@@ -812,7 +812,7 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
     ${waiting && html`<p>${waiting}</p>`}
     </${AskPart}>
     ${controls}
-    ${!settled && !isSnapshot && html`${offline && html`<p class="form-error">${t('offline.held')}</p>`}
+    ${(!settled || asking) && !isSnapshot && html`${offline && html`<p class="form-error">${t('offline.held')}</p>`}
       ${error && html`<p class="form-error" role="alert">${error}</p>`}
       <p class="approval-restrict">${allowSays}${asksAgain}</p>`}
   </div>`;

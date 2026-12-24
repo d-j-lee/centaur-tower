@@ -577,17 +577,19 @@ test('a request that leaves above the card being read leaves that card and its b
     ['gate', 3, 'decided on another page', { width: 1366, height: 633 }], ['gate', 15, 'its session ended', { width: 1280, height: 720 }],
     ['permission', 3, 'its wait ran out', { width: 1366, height: 633 }], ['permission', 15, 'decided on another page', { width: 1920, height: 945 }],
     ['plan', 6, 'its session ended', { width: 1280, height: 720 }], ['question', 3, 'its wait ran out', { width: 1366, height: 633 }],
+    ['gate', 8, 'decided on another page', { width: 1920, height: 945 }, 'A\'s end in sight'], ['permission', 8, 'its session ended', { width: 1920, height: 945 }, 'A\'s end in sight'],
   ];
   const jumped = [];
-  for (const [kind, n, how, viewport] of cases) {
+  for (const [kind, n, how, viewport, ending = null] of cases) {
     const { page, context, problems } = await open(t, app.url, { viewport });
     const asked = {};
     for (const who of ['A', 'B', 'C', 'D']) { asked[who] = askAs(app, kind, who, n); await wholeOf(page, asked[who]); }
-    // B read to its end: the wheel brings its buttons to the lower edge of the band.
+    // B read to its end: the wheel brings its buttons to the lower edge of the band, or A's last 4 px to the upper one.
     const row = page.locator(`.approval[data-approval="${asked.B.id}"] .approval-act`);
     const band = await page.locator('.dock-body').boundingBox();
     await page.mouse.move(band.x + 5, band.y + band.height / 2);              // beside the boxes that scroll by themselves
-    await page.mouse.wheel(0, (await row.boundingBox()).y + 50 - (band.y + band.height));
+    const over = await page.locator(`.approval[data-approval="${asked.A.id}"]`).boundingBox();
+    await page.mouse.wheel(0, ending ? over.y + over.height - 4 - band.y : (await row.boundingBox()).y + 50 - (band.y + band.height));
     await page.waitForTimeout(1000);
     const spot = await row.boundingBox();
     assert.ok(spot.y > band.y && spot.y + spot.height < band.y + band.height, 'B\'s buttons are in sight');
@@ -597,7 +599,7 @@ test('a request that leaves above the card being read leaves that card and its b
     const now = await row.boundingBox();
     // Where they were, or, in a card too short for that, as low as the band brings them: scrolled to its top.
     const lowest = now.y + await page.locator('.dock-body').evaluate((el) => el.scrollTop);
-    if (Math.abs(now.y - Math.min(spot.y, lowest)) > 5) jumped.push(`${kind}, ${how}, ${viewport.width}×${viewport.height}: ${Math.round(spot.y)} → ${Math.round(now.y)}`);
+    if (Math.abs(now.y - Math.min(spot.y, lowest)) > 5) jumped.push(`${kind}, ${how}, ${viewport.width}×${viewport.height}${ending ? `, ${ending}` : ''}: ${Math.round(spot.y)} → ${Math.round(now.y)}`);
     for (const a of Object.values(asked)) withdraw(app, a);
     assert.deepEqual(problems, []);
     await context.close();
