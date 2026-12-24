@@ -13,6 +13,7 @@ import { fake, tmpDir, T0 } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { runBrief } from '../../src/cli/brief.js';
 import { OPTIONS } from '../../src/cli/args.js';
+import { CREDENTIAL_VARS } from '../../src/core/pilot/env.js';
 import { liveRuns } from '../../src/assist/run.js';
 import { AssistLog, sessionScope } from '../../src/store/assistlog.js';
 import { CONFIRM_QUIET_MS } from '../../src/core/keymap.js';
@@ -555,7 +556,7 @@ test('brief over two config folders: a session in the other account is named wit
   const own = tmpDir('centaur-claude-own-');
   writeTree(own, [fake({ cwd: '/work/home-notes' }).prompt('메모 정리해줘').end('정리했습니다')]);
   const { root: work, id } = claudeRoot();
-  const strip = Object.fromEntries(['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS'].map((k) => [k, undefined]));
+  const strip = Object.fromEntries(CREDENTIAL_VARS.map((k) => [k, undefined]));
   const env = (over) => Object.fromEntries(Object.entries(envWith({ ...strip, ...over })).filter(([, v]) => v !== undefined));
   const shown = async (roots, session, over) => {
     const term = terminal();

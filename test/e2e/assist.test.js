@@ -12,6 +12,7 @@ import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { killAll } from '../../src/assist/run.js';
+import { CREDENTIAL_VARS } from '../../src/core/pilot/env.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser, passOn } from './browser.js';
 
@@ -168,7 +169,7 @@ test('over two config folders, a preview of a session in the other account says 
     t.after(() => { if (had) process.env[name] = was; else delete process.env[name]; });
   };
   set('CLAUDE_CONFIG_DIR', own);
-  for (const name of ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS']) set(name, undefined);
+  for (const name of CREDENTIAL_VARS) set(name, undefined);
   const app = await runTower({ root: [own, work], home, port: 0, quiet: true });
   t.after(() => app.stop());
   const { page, seen } = await open(t, app);

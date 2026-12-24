@@ -12,6 +12,7 @@
 .assist-answer.is-failed { border-left-color: var(--alarm); }
 .assist-frame { margin: 0; color: var(--park-ink); }
 .assist-facts { margin: 0; font-size: 12px; }
+.assist-reach { margin: 0; font-size: 12px; }
 .assist-stderr { margin: 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .assist-history summary { cursor: pointer; color: var(--pencil); }
 .fleet-assist { margin-top: 24px; padding: 12px 14px; }

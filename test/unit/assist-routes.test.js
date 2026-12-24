@@ -12,6 +12,7 @@ import { fake, tmpDir, T0 } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State, DEFAULT_CONFIG } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
+import { CREDENTIAL_VARS } from '../../src/core/pilot/env.js';
 import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
 import { createAuth } from '../../src/server/auth.js';
@@ -1004,7 +1005,7 @@ async function bootTwo(t) {
   writeTree(own, [mine]);
   writeTree(work, [theirs]);
   withEnv(t, 'CLAUDE_CONFIG_DIR', own);
-  for (const name of ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS']) withEnv(t, name, undefined);
+  for (const name of CREDENTIAL_VARS) withEnv(t, name, undefined);
   const now = () => T0 + 10 * 60_000;
   const state = new State(tmpDir('centaur-home-'), now);
   const real = state.config.bind(state);
