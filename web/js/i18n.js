@@ -34,7 +34,7 @@ const KO = {
   'reason.maybe_blocked': '응답 없음', 'reason.busy': '실행 중', 'reason.recent_activity': '실행 중', 'reason.turn_done': '보고', 'reason.interrupted': '중단됨',
   'reason.reviewed': '확인함', 'reason.parked': '오래됨', 'reason.abandoned': '멈춤', 'reason.empty': '비어 있음',
   'sig.question': '질문', 'sig.plan': '계획 검토', 'sig.permission': '권한 요청', 'sig.approval': '승인 대기', 'sig.waiting': '입력 대기', 'sig.maybe_blocked': '응답 없음(추정)',
-  'sig.error_loop': '잇달아 실패 {n}회', 'sig.context_high': '컨텍스트 {n}%', 'sig.review': '보고 도착', 'sig.failing': '검사 실패 중', 'sig.unverified': '수정 후 미검증',
+  'sig.error_loop': '연속 실패 {n}회', 'sig.context_high': '컨텍스트 {n}%', 'sig.review': '보고 도착', 'sig.failing': '검사 실패 중', 'sig.unverified': '수정 후 미검증',
   'sig.interrupted': '중단됨',
   'basis.observed': '관측',
   'basis.observed.tip': '레지스트리·훅·대기 중인 질문처럼 직접 확인한 근거입니다.', 'basis.inferred.tip': '트랜스크립트 꼬리와 경과 시간으로 추정했거나, 세션 레지스트리가 말하는 상태이지만 그 프로세스가 이 세션의 것인지 확인하지 못했습니다(Windows와 macOS에서는 늘 그렇습니다).',

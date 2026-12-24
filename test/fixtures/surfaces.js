@@ -148,7 +148,7 @@ export const FIXTURES = [
   // The session's own words full of labels in both languages — its request, its narration, the file it reads, the
   // question it asks: they are what it said, not a surface saying a fact (factsOf masks them out of a line).
   { name: 'words', make: (s, now) => s.prompt(`검증됨인지 봐, 작업 2 · ${LABEL_WORDS.request}`).say(`에이전트 3개가 작업 중이라 실패 중 · ${LABEL_WORDS.narration}`)
-    .pending('Read', { file_path: `${s.cwd}/잇달아 실패 4회 4 failures in a row.md` }).live('busy', alive(now)) },
+    .pending('Read', { file_path: `${s.cwd}/연속 실패 4회 4 failures in a row.md` }).live('busy', alive(now)) },
   { name: 'words-asked', make: (s, now) => s.prompt('봐줘').pending('AskUserQuestion', { questions: [{ question: `실패 중인 검사를 고칠까요? 에이전트 3 · 작업 2 · ${LABEL_WORDS.narration}` }] }).live('waiting', alive(now, { waitingFor: 'question' })) },
   // Left to work on after the human's last prompt (the facts beside the state, BESIDE): a file changed and a check that
   // came to pass, a push and a pull request, turns that woke on their own (a task's notice, another session's message, a

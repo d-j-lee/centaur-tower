@@ -66,7 +66,7 @@ test('words.liveLine tells the signal every line tells, in any state; counts the
   setLang('ko');
   const at = (o) => paint(liveLine({ state: 'working', turnStart: NOW - 60_000, phase: null, evidence: 'na', context: 30, agents: 0, signal: null, ...o }, NOW));
   // A call that keeps failing, with its count; without the count the line does not make one up.
-  assert.equal(at({ signal: { code: 'error_loop', level: 2, n: 3, text: 'npm run lint' } }), '● 작업 중 1분 0초 · 잇달아 실패 3회 — npm run lint · 컨텍스트 30%');
+  assert.equal(at({ signal: { code: 'error_loop', level: 2, n: 3, text: 'npm run lint' } }), '● 작업 중 1분 0초 · 연속 실패 3회 — npm run lint · 컨텍스트 30%');
   assert.equal(at({ signal: { code: 'error_loop', level: 2, text: 'npm run lint' } }), '● 작업 중 1분 0초 · 컨텍스트 30%');
   // The context signal is the context figure, said once.
   assert.equal(at({ signal: { code: 'context_high', level: 2, text: '' }, context: 93 }), '● 작업 중 1분 0초 · 컨텍스트 93%');
@@ -104,7 +104,7 @@ test('state, evidence and signal labels say the evidence words and nothing stron
   assert.equal(paint(stateLabel('working', 'observed')), '● 작업 중');
   assert.equal(paint(evidenceLabel('stale', 2)), '수정 후 미검증 · 이후 수정 2건');
   assert.equal(paint(evidenceLabel('verified', 3)), '검증됨');
-  assert.equal(paint(signalLabel('error_loop', 3, 2)), '잇달아 실패 3회');
+  assert.equal(paint(signalLabel('error_loop', 3, 2)), '연속 실패 3회');
   assert.deepEqual(signalLabel('question', null, 3), [['bold yellow', '질문']]);
   setLang('en');
   assert.equal(paint(stateLabel('your_turn', 'inferred')), '◆ Your turn (inferred)');
