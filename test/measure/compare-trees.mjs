@@ -41,6 +41,7 @@ import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { startedItself } from '../../scripts/started.js';
 import { treeOf, commitOf, machineOf, pasteBlock, scratchEnv, manifestsOf, hooksOf, casesOf } from './perf-kit.mjs';
 import { FakeSession, encodeCwd, statusLineInput, writeTree } from '../../src/demo/fabricate.js';
 import { stopTree } from '../../src/store/proc.js';
@@ -812,7 +813,7 @@ export async function main(argv = process.argv.slice(2), io = { log: (s) => cons
   return exitCodeOf(results);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (startedItself(import.meta.url)) {
   if (process.argv[2] === '--probe') await probe(JSON.parse(process.argv[3]));
   else process.exitCode = await main();
 }

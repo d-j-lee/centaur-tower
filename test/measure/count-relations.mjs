@@ -27,7 +27,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { startedItself } from '../../scripts/started.js';
 import { MARK_CLOSE, MARK_OPEN } from './perf-kit.mjs';
 import { decides, fileKeyOf, inTree, wholePath } from '../../src/core/evidence.js';
 import { decisionsOf } from '../../src/core/flow.js';
@@ -628,4 +629,4 @@ export async function main(argv = process.argv.slice(2), { log = console.log, er
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) process.exitCode = await main();
+if (startedItself(import.meta.url)) process.exitCode = await main();

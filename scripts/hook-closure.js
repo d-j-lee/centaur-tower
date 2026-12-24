@@ -17,6 +17,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isBuiltin } from 'node:module';
+import { startedItself } from './started.js';
 import { jsPieces } from './string-use.js';
 
 export const RECORD = 'scripts/hook-closure.json';
@@ -240,12 +241,7 @@ export function closureVerdict({ record, version, sha256, gaps = [] }) {
   return { ok: false, why: `the hook's code changed since ${record.version} was released, and the version is still ${version}: an installed plugin would never take it. Raise "version" in .claude-plugin/plugin.json and package.json` };
 }
 
-// Run as a script, by whatever path: one through a link to the checkout names this file too (Node loads the real path),
-// and so does the path without its extension, which Node completes (`node scripts/hook-closure --record`) even when a
-// folder has that name.
-const realFile = (p) => { try { return fs.statSync(p).isFile() ? fs.realpathSync(p) : null; } catch { return null; } };
-const ran = process.argv[1] && (realFile(process.argv[1]) ?? realFile(`${process.argv[1]}.js`));
-if (ran && ran === realFile(fileURLToPath(import.meta.url))) {
+if (startedItself(import.meta.url)) {
   const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
   const { version } = JSON.parse(text(root, '.claude-plugin/plugin.json'));
   const files = hookClosure(root);

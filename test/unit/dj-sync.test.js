@@ -252,7 +252,7 @@ const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GI
 // The command itself, copied into a fake tower so that it writes there (it writes into the checkout it sits in).
 function command(args, root = TOWER()) {
   fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
-  fs.copyFileSync(path.join(ROOT, 'scripts/dj-sync.js'), path.join(root, 'scripts/dj-sync.js'));
+  for (const f of ['dj-sync.js', 'started.js']) fs.copyFileSync(path.join(ROOT, 'scripts', f), path.join(root, 'scripts', f));
   const r = spawnSync(process.execPath, [path.join(root, 'scripts/dj-sync.js'), ...args], { encoding: 'utf8', env: ENV });
   return { ...r, root };
 }
