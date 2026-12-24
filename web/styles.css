@@ -182,6 +182,8 @@ button.bay-head { cursor: pointer; }
 .strip.is-cocked { transform: translateX(-12px); grid-template-columns: 30px minmax(118px, 24%) minmax(0, 1fr) 62px; }
 .strip.is-cocked:hover { transform: translateX(-15px); }
 .strip.is-selected { box-shadow: inset 0 0 0 2px var(--accent); z-index: 1; }
+/* Forced colours draw no shadow: the open session's frame is a border inside its strip, the focus ring stands around it. */
+@media (forced-colors: active) { .strip.is-selected::after { content: ""; position: absolute; inset: 0; border: 3px solid Highlight; pointer-events: none; } }
 /* a report not yet seen: the dot before the name, which every layout shows (the intent gives way in some, UI-1) */
 /* (and the key sheet's guide draws it so, .read-dot) */
 .strip.is-unread .strip-call > b::before, .read-dot { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--land); margin-right: 7px; vertical-align: 1px; }
@@ -497,6 +499,13 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .tabs { display: flex; gap: 2px; margin-top: 22px; border-bottom: 1px solid var(--rail); overflow-x: auto; }
 .tab { background: none; border: 0; border-bottom: 3px solid transparent; padding: 7px 12px; cursor: pointer; color: var(--pencil); white-space: nowrap; }
 .tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 700; }
+/* Forced colours paint a transparent border in the text's colour, and every tab would be underlined. The focus ring is
+   drawn inside its tab there: around it, the row (it scrolls sideways) cuts the ring's top and bottom off. */
+@media (forced-colors: active) {
+  .tab { border-bottom-color: Canvas; }
+  .tab[aria-selected="true"] { border-bottom-color: Highlight; }
+  .tab:focus-visible { outline-offset: -2px; }
+}
 .tab .n { font-size: 12px; color: var(--pencil); margin-left: 5px; font-weight: 400; }
 .tabpanel { padding-top: 14px; }
 

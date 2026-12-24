@@ -91,3 +91,63 @@ test('in forced colours, light and dark, with faces on (the default), each strip
   }
   assert.deepEqual(seen.problems, []);
 });
+
+test('in forced colours, light and dark, the open session\'s strip has a frame no other strip has, a tab that is not selected has no line under it, and the focus ring is told from both', async (t) => {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'ko-KR', forcedColors: 'active' });
+  t.after(() => context.close());
+  context.setDefaultTimeout(8000);
+  const page = await context.newPage();
+  const seen = watchPage(page);
+  await page.goto(app.url);
+  await waitOrTell(page, '.strip', seen);
+  await page.locator('.strip').nth(1).click();
+  await page.waitForSelector('.tabs .tab[aria-selected="true"]');
+  await page.waitForSelector('.strip.is-selected');
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: scheme, forcedColors: 'active' });
+    await page.evaluate(() => document.activeElement?.blur());
+    const read = () => page.evaluate(() => {
+      const seenColour = (c) => c !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(c);
+      const groundOf = (el) => { for (let a = el; a; a = a.parentElement) { const bg = getComputedStyle(a).backgroundColor; if (seenColour(bg)) return bg; } return 'none'; };
+      const line = (cs, side, ground) => parseFloat(cs[`border${side}Width`]) >= 1 && cs[`border${side}Style`] !== 'none' && seenColour(cs[`border${side}Color`]) && cs[`border${side}Color`] !== ground;
+      // A focus ring no box that scrolls cuts off: it stands inside every such ancestor.
+      const ring = (el) => {
+        const cs = getComputedStyle(el);
+        if (cs.outlineStyle === 'none' || parseFloat(cs.outlineWidth) < 2 || cs.outlineColor === groundOf(el)) return false;
+        const out = parseFloat(cs.outlineOffset) + parseFloat(cs.outlineWidth);
+        const b = el.getBoundingClientRect();
+        for (let a = el.parentElement; a; a = a.parentElement) {
+          if (getComputedStyle(a).overflowY === 'visible') continue;
+          const c = a.getBoundingClientRect();
+          if (b.top - out < c.top - 0.5 || b.bottom + out > c.bottom + 0.5 || b.left - out < c.left - 0.5) return 'cut';
+        }
+        return true;
+      };
+      return {
+        strips: [...document.querySelectorAll('.rack-pane a.strip')].map((s) => {
+          const frame = getComputedStyle(s, '::after');
+          return { open: s.classList.contains('is-selected'), framed: frame.content !== 'none' && ['Top', 'Right', 'Bottom', 'Left'].every((side) => line(frame, side, groundOf(s)) && parseFloat(frame[`border${side}Width`]) >= 2), ring: ring(s) };
+        }),
+        tabs: [...document.querySelectorAll('.tabs .tab')].map((b) => ({ open: b.getAttribute('aria-selected') === 'true', lined: line(getComputedStyle(b), 'Bottom', groundOf(b)), ring: ring(b) })),
+      };
+    });
+    const at = await read();
+    assert.equal(at.strips.filter((s) => s.open).length, 1, scheme);
+    assert.deepEqual(at.strips.filter((s) => s.framed !== s.open || s.ring), [], `${scheme}: only the open session is framed`);
+    assert.ok(at.tabs.length >= 4 && at.tabs.filter((b) => b.open).length === 1, scheme);
+    assert.deepEqual(at.tabs.filter((b) => b.lined !== b.open || b.ring), [], `${scheme}: only the selected tab is lined`);
+    // With the focus on them by keyboard, the ring stands around the frame and around the tab.
+    await page.locator('.strip.is-selected').focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    assert.deepEqual((await read()).strips.filter((s) => s.open || s.ring), [{ open: true, framed: true, ring: true }], scheme);
+    await page.locator('.tabs .tab[aria-selected="true"]').focus();
+    await page.keyboard.press('ArrowRight');
+    const tabs = (await read()).tabs.filter((b) => b.ring);
+    assert.deepEqual(tabs.map((b) => b.ring), [true], `${scheme}: ${JSON.stringify(tabs)}`);
+    await page.keyboard.press('ArrowLeft');
+  }
+  assert.deepEqual(seen.problems, []);
+});
