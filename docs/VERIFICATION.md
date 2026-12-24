@@ -238,6 +238,7 @@ PowerShell, cmd.exe, podman, kubectl, wsl, mysql·mariadb, sqlite3, clickhouse-c
 
 | 놓치는 것 | 예 | 확인 |
 |---|---|---|
+| 이 세션과 그 서브에이전트의 기록에 없는 변경은 보이지 않는다 | 검사가 통과한 뒤 다른 세션이나 편집기를 쓰는 사람이 같은 파일을 고쳐도 검증됨이 남는다 | 실행 |
 | 파일을 쓰는 스크립트나 프로그램의 실행은 변경이 아니다. 명령줄만으로는 무엇을 쓰는지 알 수 없다 | 통과한 테스트 뒤의 `python scripts/codemod.py src/`에도 검증됨이 남는다 | 감사 core-5, gate-hooks-11, 실행 |
 | 맨 셸에 직접 준 히어스트링은 변경이 아니다. 히어독은 무엇을 담든 변경이다 | `bash <<< 'sed -i s/a/b/ src/x.js'` 뒤에도 검증됨이 남는다 | 실행 |
 | 컨테이너 안에서 돈 검사는 검사가 아니다 | `docker compose run app npm test`가 실패해도 앞의 검증됨이 남는다 | 감사 gate-hooks-11, 실행 |

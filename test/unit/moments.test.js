@@ -291,8 +291,14 @@ test('the key sheet\'s guide to the screen: every word in both languages, 검증
   for (const key of keys) assert.ok(ko.includes(key) && en.includes(key), `${key} in both languages`);
   setLang('ko');
   assert.equal(t('pg.read.h'), '화면 읽는 법');
-  assert.equal(t('pg.read.verified'), '마지막 변경 뒤 검사가 통과했다는 뜻입니다. 코드가 옳다는 뜻은 아닙니다.');
+  assert.equal(t('pg.read.verified'), '이 세션의 마지막 변경 뒤 검사가 통과했다는 뜻입니다. 코드가 옳다는 뜻은 아닙니다.');
   assert.equal(t('pg.read.zone.needs_you'), '사람이 답해야 계속할 수 있습니다.', 'GUIDE\'s words for the bay');
+  // Whose change: another session's, or one made in an editor, is not seen. The evidence chip's tip says it too.
+  for (const [lang, whose] of [['en', /after this session's last change/], ['ko', /이 세션의 마지막 변경 뒤/]]) {
+    setLang(lang);
+    for (const key of ['pg.read.verified', 'ev.tip']) assert.match(t(key), whose, `${lang} ${key}`);
+  }
+  setLang('ko');
 });
 
 test('the guide says what the first screen draws beside the words: ✓ and the other wake glyphs are what woke a turn — ✓ not a check that passed —, the dot before a name is not the working ●, the edge line is the context with its figure from 70 %, and plain yellow is not the bold yellow of a session waiting', () => {
