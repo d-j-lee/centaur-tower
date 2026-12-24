@@ -25,7 +25,7 @@ import { glanceEntries, fleetOf, awayDigest, chime } from '../../core/fleet.js';
 import { newKeys, step, ask, pending, QUIET_ACT_MS } from '../../core/keymap.js';
 import { writeDemo, startPulse } from '../../demo/scenarios.js';
 import { t, tOr, setLang } from '../../../web/js/i18n.js';
-import { dur, hhmm, sinceWords, accountWords, accountLabel, hookErrorsWords, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../../web/js/words.js';
+import { dur, hhmm, sinceWords, accountLines, accountLabel, SAME_LIFT_MS, hookErrorsWords, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../../web/js/words.js';
 import { fleetSince } from '../../core/flow.js';
 import { wrapGroups } from '../groups.js';
 import { shellOf, resumeLine } from '../../../web/js/shellquote.js';
@@ -78,7 +78,6 @@ const TAG_LABEL_CELLS = 11;
  */
 const GUTTER_WIDE = 100;
 const NARROW_LABEL_CELLS = 6;
-const BELLS = ['needs', 'all', 'off'];
 /** Acts that need a credential: refused at the confirm line when this cockpit cannot act, with why. */
 const NEEDS_ACT = new Set(['edit.send', 'seen', 'page', 'brief', 'policy.ack', 'ticket', 'approve.page', 'session.stop']);
 /** Acts that mint a page link or a terminal ticket: only the console and the page may (D32); a terminal is refused at once. */
@@ -182,7 +181,7 @@ export function alarmText(a, parts = null) {
  * Starts the cockpit. Resolves once the first look is on screen (with `frame`, once that frame is printed and the cockpit
  * stopped). The result is driven by the keyboard; tests drive it by hand (press, refresh, settle, redraw, view).
  * @param {{root?:string[], home?:string, days?:string|number, session?:string, here?:boolean, all?:boolean, attach?:boolean,
- *   demo?:boolean, frame?:boolean, color?:boolean, footer?:boolean, lang?:string, bell?:string, away?:string|number,
+ *   demo?:boolean, frame?:boolean, color?:boolean, footer?:boolean, lang?:string, bell?:'needs'|'all'|'off', away?:string|number,
  *   checks?:'proof'|'all', port?:string|number, cwd?:string, out?:NodeJS.WriteStream, inp?:NodeJS.ReadStream, now?:()=>number,
  *   rand?:()=>number, tickMs?:number, env?:object, open?:(url:string)=>boolean, onStop?:(stop:()=>Promise<void>)=>void,
  *   screen?:typeof createScreen}} opts
@@ -191,8 +190,6 @@ export function alarmText(a, parts = null) {
 export async function runCockpit(opts = {}) {
   const env = opts.env ?? process.env;
   setLang(opts.lang ?? env.CENTAUR_LANG ?? 'ko');
-  if (opts.checks !== undefined && opts.checks !== 'proof' && opts.checks !== 'all') throw new UsageError(`option --checks takes proof or all, not "${opts.checks}"`);
-  if (opts.bell !== undefined && !BELLS.includes(opts.bell)) throw new UsageError(`option --bell takes needs, all or off, not "${opts.bell}"`);
   const out = opts.out ?? process.stdout;
   const inp = opts.inp ?? process.stdin;
   const now = opts.now ?? Date.now;
@@ -339,7 +336,7 @@ export async function runCockpit(opts = {}) {
   let policyTold = false;
   let firstLook = true;
   let hookGrewTold = false;       // the hooks' error log grew, and the stream said so (it is said again only after it stops growing)
-  let stopTold = null;            // the usage-limit stop the stream last said (its session and when it lifts)
+  let stopTold = [];              // the usage-limit stops the stream has said: {account, type, at}
   const dirty = new Set();
   let stopped = false;
   let stopping = null;
@@ -555,7 +552,7 @@ export async function runCockpit(opts = {}) {
     // decided them, the queued directives and the memos, whether they came over the door or from the local reader.
     fleet = fleetOf(glanceEntries(scoped, approvals), prevFleet);
     if (!focus || !entryOf(focus)) focus = fleet.entries[0]?.id ?? null;
-    tellHead(r.account ?? null, r.fleetSince ?? fleetSince(scoped));
+    tellHead(r.account ?? null, r.accounts ?? null, r.fleetSince ?? fleetSince(scoped));
 
     const { extraRules } = state.config().gate;
     const many = followed.size > 1;
@@ -628,19 +625,24 @@ export async function runCockpit(opts = {}) {
   }
 
   /**
-   * The stream's head (wave B, D46: the shared words): on the first look, the account's band (accountWords, the
-   * account's own: no session named), what happened across the fleet since the human last looked at each session
+   * The stream's head (wave B, D46: the shared words): on the first look, the account's band (accountLines, the
+   * account's own: no session named; with several accounts a line for each), what happened across the fleet since the human last looked at each session
    * (fleetSince, under since.h: the overview's, the sum every surface says; from the rows followed only where a tower does
    * not send it), and a hooks' error log that grew since the tower started. Later, each again only when it changes: the
-   * band when a usage-limit stop begins or moves, the log when it grows again after it had not.
-   * @param {object|null} account the overview's account band @param {object|null} summed the fleet's since counts
+   * band, every line of it, when there is a usage-limit stop it has not said, the log when it grows again after it had
+   * not. A stop is told apart by its account, the limit's kind and when it lifts (SAME_LIFT_MS): another session that met
+   * the same limit is no new stop.
+   * @param {object|null} account the overview's account band @param {object[]|null} accounts each account's, when there are
+   *   several @param {object|null} summed the fleet's since counts
    */
-  function tellHead(account, summed) {
+  function tellHead(account, accounts, summed) {
     const width = Math.max(20, screen.size().cols - 1);
     const lines = [];
-    const stop = account?.stopped ? `${account.stopped.sessionId}|${account.stopped.resetsAt}` : null;
-    if (firstLook || (stop && stop !== stopTold)) lines.push(...wrapGroups(accountWords(account, now(), { head: true }), width));
-    stopTold = stop;
+    const same = (a, b) => a.account === b.account && a.type === b.type && Math.abs(a.at - b.at) <= SAME_LIFT_MS;
+    const stops = (accounts?.length ? accounts : [{ id: '', stopped: account?.stopped }]).filter((a) => a.stopped).map((a) => ({ account: a.id, type: a.stopped.type ?? null, at: a.stopped.resetsAt }));
+    const unsaid = stops.filter((stop) => !stopTold.some((told) => same(told, stop)));
+    if (firstLook || unsaid.length) for (const band of accountLines(account, accounts, now(), { nameMax: 24, cells })) lines.push(...wrapGroups(band, width));
+    stopTold = [...stopTold.filter((told) => told.at + SAME_LIFT_MS > now()), ...unsaid];     // one that lifted is over
     if (firstLook) {
       const since = sinceWords(summed);
       if (since) lines.push(...wrapGroups(since, width, { first: [['bold', t('since.h')], ['dim', ' · ']] }));

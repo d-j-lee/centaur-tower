@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { tmpDir } from '../helpers.js';
 import { running, leftovers } from '../procs.js';
 import { locateClaude } from '../../src/assist/locate.js';
-import { assistArgv, runAssist, assistOnce, liveRuns, killAll, commandFor } from '../../src/assist/run.js';
+import { assistArgv, runAssist, assistOnce, liveRuns, killAll, commandFor, previewOf } from '../../src/assist/run.js';
+import { CREDENTIAL_VARS } from '../../src/core/pilot/env.js';
 import { DEFAULT_CONFIG } from '../../src/store/state.js';
 import { procStartOf, pidNamespace } from '../../src/store/index.js';
 
@@ -293,6 +294,42 @@ test('one run: the assisting session is told which state directory is in use (CE
   assert.equal(JSON.parse(fs.readFileSync(log, 'utf8')).centaurHome, path.resolve(home), 'the home in use, not the one the tower inherited');
 });
 
+/** What a preview says of a run started with `env`. */
+const previewWith = (env, roots = []) => previewOf({ detail: { sessions: [], approvals: [] }, kind: 'fleet', now: 0, policy: policy(), env, roots });
+
+test('a relative CLAUDE_CONFIG_DIR is the folder beside where this process runs: the preview names that one, and the run, which starts in a directory of its own, is given its whole path; an absolute one, an empty one and none are left as they are', async () => {
+  const configDir = async (given) => {
+    const log = newLog();
+    const env = { ...process.env, FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_MODE: 'ok', CLAUDE_CONFIG_DIR: given };
+    if (given === undefined) delete env.CLAUDE_CONFIG_DIR;
+    const { result } = await assistOnce({ home: tmpDir('centaur-home-'), stdin: 'x', system: 's', policy: policy(), claude: FAKE, env, timeoutMs: 20_000 });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    return JSON.parse(fs.readFileSync(log, 'utf8')).configDir;
+  };
+  for (const given of ['.claude-work', path.join('..', '.claude-work'), '.']) {
+    assert.equal(await configDir(given), path.resolve(given), given);
+    // The same folder read here under its relative path is that folder, not another of its name.
+    for (const roots of [[], [given], [path.resolve(given)]]) assert.equal(previewWith({ CLAUDE_CONFIG_DIR: given }, roots).folder, path.basename(path.resolve(given)), `${given} · ${roots}`);
+  }
+  const whole = `${path.join(tmpDir('centaur-login-'), '.claude-work')}${path.sep}`;
+  assert.equal(await configDir(whole), whole, 'as it was written');
+  if (!WINDOWS) assert.equal(await configDir(''), '');        // Windows has no empty variable
+  assert.equal(await configDir(undefined), null);
+});
+
+test('a preview names the variables of the run\'s environment that hold a login Claude Code takes before the folder\'s: their names and no value; and apart from them those that change where its requests go or what they carry. An empty one is not set', () => {
+  const gateway = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS'];
+  for (const name of CREDENTIAL_VARS) {
+    const p = previewWith({ CLAUDE_CONFIG_DIR: '/home/me/.claude-work', [name]: 'the-value-of-it' });
+    assert.deepEqual([p.credentials, p.gateway], gateway.includes(name) ? [[], [name]] : [[name], []], name);
+    assert.ok(!JSON.stringify(p).includes('the-value-of-it'), name);
+    const empty = previewWith({ [name]: '' });
+    assert.deepEqual([empty.credentials, empty.gateway], [[], []], `${name}, empty`);
+  }
+  assert.deepEqual(previewWith({ ANTHROPIC_API_KEY: 'a', PATH: '/bin', ANTHROPIC_AUTH_TOKEN: 'b' }).credentials, ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'], 'in the order Claude Code takes them');
+  assert.deepEqual([previewWith({}).credentials, previewWith({}).gateway], [[], []]);
+});
+
 test('one run: its owner\'s pid file lies beside its directory, never in it, and the record is kept once', async () => {
   const home = tmpDir('centaur-home-');
   const log = path.join(tmpDir('centaur-log-'), 'log.json');
@@ -461,4 +498,19 @@ test('a .cmd is started as one command line through the shell, with no argument 
     await new Promise((r) => setImmediate(r));
   } finally { process.off('warning', onWarning); }
   assert.deepEqual(warnings.filter((w) => w.name === 'DeprecationWarning').map((w) => w.code), []);
+});
+
+test('ARCHITECTURE names every module of src/store and src/core that the assisting session loads, and every one of src/core that the server does', () => {
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const codeOf = (dir) => fs.readdirSync(path.join(root, 'src', dir), { recursive: true }).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(path.join(root, 'src', dir, f), 'utf8')).join('\n');
+  const code = codeOf('assist');
+  const doc = fs.readFileSync(path.join(root, 'docs', 'ARCHITECTURE.md'), 'utf8');
+  const said = /`assist`는 `store`의 (\S+)와 `core`의 (\S+)를 가져온다/.exec(doc) ?? [];
+  for (const [i, dir] of ['store', 'core'].entries()) {
+    const loaded = new Set([...code.matchAll(new RegExp(`from '\\.\\./${dir}/([^']+)\\.js'`, 'g'))].map(([, name]) => name));
+    assert.deepEqual((said[i + 1] ?? '').split('·').map((name) => name.replaceAll('`', '')).sort(), [...loaded].sort(), dir);
+  }
+  const served = /`server`는 `store`의 \S+와 `core`의 (\S+), `assist`의/.exec(doc)?.[1] ?? '';
+  const loaded = new Set([...codeOf('server').matchAll(/(?:from|import\()\s*'(?:\.\.\/)+core\/([^']+)\.js'/g)].map(([, name]) => name));
+  assert.deepEqual(served.split('·').map((name) => name.replaceAll('`', '')).sort(), [...loaded].sort(), 'server');
 });

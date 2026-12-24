@@ -1,7 +1,9 @@
 // Hook runtime: what Claude Code runs on each hook event (`centaur hook <Event>`).
 //
-// Four jobs, in order of how much they may interfere with the session:
+// Six jobs, in order of how much they may interfere with the session:
 //   observe   append one telemetry line (always; never blocks, never fails the session)
+//   ring      mark Windows Terminal's tab: working, waiting for the human, or nothing (src/hooks/signals.js, D45). It is
+//             joined to the hook's answer, if there is one, and never changes it
 //   inform    hand the session what the human left for it: directives, at the end of a turn the prompt they queued for
 //             it (D35), and the goal they pinned where they switched that on (D105)
 //   stop      end the turn at this point when the human stopped it from the tower (D85): asked at every point while
@@ -15,8 +17,9 @@
 // could have written: at the address it was started on when that is an IP literal, at loopback
 // otherwise (towerOrigin).
 //
-// With no tower running the hooks record telemetry and nothing else: the north star, directives and the gate do nothing
-// then — nobody is there to pin the one, send the next or answer the last. A hook never reads the session's transcript.
+// With no tower running the hooks record telemetry and nothing else but the tab's ring: the north star, directives and the
+// gate do nothing then — nobody is there to pin the one, send the next or answer the last. A hook never reads the session's
+// transcript.
 import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
@@ -67,6 +70,10 @@ const towerMark = (t) => ({
   towerNonce: typeof t?.nonce === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(t.nonce) ? t.nonce : null,
 });
 const answerId = (id) => (isSafeId(id) ? id : null);
+/** Which tool call a hook's input is about, as Claude Code named it (`tool_use_id`), or null when it names none. */
+const toolUseIdOf = (input) => (typeof input.tool_use_id === 'string' && input.tool_use_id ? input.tool_use_id : null);
+/** The same for the gate's request, in the only form the desk keeps (src/store/desk.js TOOL_USE_ID): any other could only make the request too large to file. */
+const keptCallId = (input) => { const id = toolUseIdOf(input); return id && /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : null; };
 
 /**
  * The answer that ends the turn at this event (hooks.md, document grade; D85). A tool call is denied as well, since
@@ -122,20 +129,47 @@ export function towerOrigin(tower) {
 /**
  * One request to the running tower, as a hook makes it: to towerOrigin(tower), marked as the hook's, carrying this copy's
  * version. Shared with the waiter (src/hooks/waiter.js), which reaches the tower the same way.
+ *
+ * It goes over a connection of its own: with NODE_USE_ENV_PROXY=1, fetch and Node's global agent send a request to
+ * HTTP_PROXY unless NO_PROXY names its address, and these carry the command the gate asks about. node:http is loaded here,
+ * not up front, so that a hook with no tower does not pay for it. No redirect is followed. One time limit covers the whole
+ * exchange, not the socket's silence: a tower that sends a byte at a time holds a hook no longer than one that says nothing.
+ *
+ * It always settles. A promise left pending would let the process end with 0 and no output, and the gated call would pass.
  * @param {{port?:unknown, host?:unknown}} tower its record in the state directory
  * @param {string} method @param {string} route @param {object|null} [body] @param {number} [timeoutMs]
- * @returns {Promise<any>} the answer's JSON; throws on no address, no answer or a status that is not 2xx (`err.status`)
+ * @returns {Promise<any>} the answer's JSON; throws on no address, on running out of time (a TimeoutError), on a status
+ *   that is not 2xx (`err.status`), and on no answer, a body cut short or one that is not JSON (neither)
  */
 export async function call(tower, method, route, body, timeoutMs = HTTP_TIMEOUT_MS) {
   const origin = towerOrigin(tower);
   if (!origin) throw new Error('its record names no usable port');
+  const http = await import('node:http');
   const v = pluginVersion();
-  const res = await fetch(`${origin}${route}`, {
-    method, headers: { 'x-centaur-hook': '1', ...(v ? { 'x-centaur-hook-version': v } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs),
+  const signal = AbortSignal.timeout(timeoutMs);
+  return new Promise((resolve, reject) => {
+    // The request's own error for an ended signal is an AbortError; the signal's reason is the TimeoutError callers read.
+    const fail = (err) => reject(signal.aborted ? signal.reason : err);
+    let answered = false;
+    const req = http.request(`${origin}${route}`, {
+      method, signal, agent: new http.Agent(),
+      headers: { 'x-centaur-hook': '1', ...(v ? { 'x-centaur-hook-version': v } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
+    }, (res) => {
+      answered = true;
+      const status = res.statusCode;
+      res.on('error', fail);
+      // The status is the answer: what comes after its head is not waited for.
+      if (status < 200 || status > 299) { fail(Object.assign(new Error(`tower answered ${status}`), { status })); req.destroy(); return; }
+      const chunks = [];
+      res.on('data', (c) => { chunks.push(c); });
+      res.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (err) { fail(err); } });
+    });
+    req.on('error', fail);
+    // A 101 that switches protocols closes the request with neither a response nor an error.
+    req.on('close', () => { if (!answered) fail(new Error('the connection closed without an answer')); });
+    // In one write, so that Node gives the body's content-length.
+    req.end(body ? JSON.stringify(body) : undefined);
   });
-  if (!res.ok) throw Object.assign(new Error(`tower answered ${res.status}`), { status: res.status });
-  return res.json();
 }
 
 /**
@@ -352,7 +386,9 @@ async function gate(input, state, sessionId, stopCheck = async () => null, stopp
     try {
       // `inputHash`: the tool input's hash (src/core/answer.js), by which a permission check of the same call that follows an
       // allow here says it is asked again (audit H4). Words only: it decides nothing.
-      req = await callTower(state, tower, 'approval', 'PreToolUse', 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, timeoutSec, grants: cfg.approveGrants === true, inputHash: inputHash(input.tool_input) });
+      // `toolUseId`: which tool call this request is about, null where its id has not the form the desk keeps. The tower
+      // keeps it with the request; it decides nothing either.
+      req = await callTower(state, tower, 'approval', 'PreToolUse', 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, toolUseId: keptCallId(input), timeoutSec, grants: cfg.approveGrants === true, inputHash: inputHash(input.tool_input) });
     } catch (err) {
       if (REFUSALS[err?.status]) return ask(`${REFUSALS[err.status]}, so confirm here.`);
       throw err;
@@ -435,7 +471,7 @@ async function answer(input, state, sessionId, kind, { event, stopCheck, stopped
     }
     const { answerCard, answerOutput } = cards;
     const home = os.homedir();
-    const toolUseId = kind === 'permission' ? null : (typeof input.tool_use_id === 'string' && input.tool_use_id ? input.tool_use_id : null);
+    const toolUseId = kind === 'permission' ? null : toolUseIdOf(input);
     const card = answerCard(kind, input.tool_name, input.tool_input, { cwd: input.cwd, home });
     if (!card.ok || (kind !== 'permission' && !toolUseId)) { note('unshowable'); return stopCheck(); }
     const timeoutSec = Math.min(MAX_GATE_SEC, Math.max(1, Math.trunc(Number(cfg.timeoutSec)) || DEFAULT_CONFIG.answer.timeoutSec));

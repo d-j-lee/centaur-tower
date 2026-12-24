@@ -456,7 +456,7 @@ function strayLoads(file, src) {
 
 test('the autopilot\'s core: its modules load nothing but a relative path inside src/core — no node: module, no bare name, no load at run time (rule 3)', () => {
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : e.name.endsWith('.js') ? [path.join(dir, e.name)] : []));
-  const files = [...walk(path.join(CORE, 'pilot')), path.join(CORE, 'partition.js')];
+  const files = [...walk(path.join(CORE, 'pilot')), path.join(CORE, 'partition.js'), path.join(CORE, 'refs.js')];
   assert.ok(files.some((f) => f.endsWith(path.join('pilot', 'record.js'))), 'the walk reaches src/core/pilot/record.js');
   for (const file of files) assert.deepEqual(strayLoads(file, fs.readFileSync(file, 'utf8')), []);
 });

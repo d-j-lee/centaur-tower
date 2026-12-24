@@ -87,9 +87,10 @@ test('an Agent call that did not ask for the background can come back launched i
   assert.deepEqual(s.background, [], 'an agent is tracked as an agent, once');
 });
 
+const wake = (sec, origin, content, extra = {}) => ({ ...common(sec), type: 'user', message: { role: 'user', content }, permissionMode: 'auto', origin, promptSource: 'system', sentAtMs: Date.parse(at(sec)), queueSkipAttachments: true, ...extra });
+const turn = (turnIndex, turnOrigin) => ({ turnOrigin, turnPromptId: `p-${turnIndex}`, turnPosition: { promptIndex: 1, turnIndex } });
+
 test('the record that starts a turn nobody typed names its origin; the same text without a turn origin starts nothing', () => {
-  const wake = (sec, origin, content, extra = {}) => ({ ...common(sec), type: 'user', message: { role: 'user', content }, permissionMode: 'auto', origin, promptSource: 'system', sentAtMs: Date.parse(at(sec)), queueSkipAttachments: true, ...extra });
-  const turn = (turnIndex, turnOrigin) => ({ turnOrigin, turnPromptId: `p-${turnIndex}`, turnPosition: { promptIndex: 1, turnIndex } });
   const records = [
     human(0, 'open the PR and watch CI'),
     assistant(5, { type: 'text', text: 'The PR is open. Waiting for CI.' }, 'end_turn'),
@@ -119,9 +120,38 @@ test('the record that starts a turn nobody typed names its origin; the same text
     [null, 'open the PR and watch CI', 'The PR is open. Waiting for CI.'],
     ['ci_review', 'PR or CI event', 'CI failed on the unit tests.'],
     ['schedule', 'scheduled check-in', 'Scheduled check: nothing new.'],
-    ['peer', 'message from another agent', 'The review came back clean.'],
+    ['peer', 'a subagent handed back its report', 'The review came back clean.'],
     ['task_done', 'background task finished', 'The workflow finished with two findings.'],
   ]);
+});
+
+test('a subagent\'s hand-back is told from another agent\'s message by the record\'s own field, never by its text', () => {
+  const framed = 'Another Claude session sent a message:\n<agent-message from="a0123456789abcdef">\n[Subagent hand-back] done\n</agent-message>';
+  const peer = (origin, text = framed) => wake(5, { kind: 'peer', from: 'a0123456789abcdef', senderTaskId: 'a0123456789abcdef', body: 'x', name: 'general-purpose', ...origin }, text, { isMeta: true, queueSkipSlashCommands: true, ...turn(2, 'peer') });
+  const sender = (r) => normalize(r, 0).sender;
+  assert.deepEqual(sender(peer({ handback: true })), { id: 'a0123456789abcdef', handback: true });
+  assert.deepEqual(sender(peer({})), { id: 'a0123456789abcdef', handback: false }, 'the same text without the field');
+  for (const not of ['true', 1, null, {}]) assert.equal(sender(peer({ handback: not })).handback, false, JSON.stringify(not));
+  assert.deepEqual(sender(peer({ senderTaskId: undefined, from: 'a9', handback: true })), { id: 'a9', handback: true });
+  assert.deepEqual(sender(peer({ senderTaskId: 7, from: ['a9'], handback: true })), { id: null, handback: true });
+  assert.ok(!('sender' in normalize(wake(5, { kind: 'task-notification' }, REMOTE, { rowSource: 'harness', ...turn(2, 'task_notification') }), 0)), 'only a peer has a sender');
+  const woke = (r) => ingest([human(0, 'go'), assistant(1, { type: 'text', text: 'ok' }, 'end_turn'), r]).events.at(-1);
+  assert.deepEqual([woke(peer({ handback: true }, 'plain words')).status, woke(peer({ handback: true })).agentId], ['handback', 'a0123456789abcdef']);
+  assert.deepEqual([woke(peer({})).status, 'agentId' in woke(peer({}))], [null, false]);
+  assert.equal('agentId' in woke(peer({ senderTaskId: null, from: null, handback: true })), false, 'no id in the record, none in the model');
+});
+
+test('a hand-back names the subagent the session launched, and the demo writes the measured shape', () => {
+  const f = fake().prompt('go').agent({ type: 'general-purpose', description: 'review', build: (a) => a.say('읽습니다.').end('이상 없음') });
+  const sent = f.agents[0];
+  f.end('맡겼습니다.').wake('peer', { handback: true, from: sent.agentId, toolUseId: 'toolu_hb1', text: '이상 없음' }).end('읽었습니다.').wake('peer', { text: '안녕하세요' }).end('네.');
+  const [back, plain] = f.records.filter((r) => r.origin?.kind === 'peer');
+  assert.deepEqual(back.origin, { kind: 'peer', from: sent.agentId, senderTaskId: sent.agentId, body: '[Subagent hand-back] 이상 없음', handback: true, handbackReportText: '이상 없음', name: 'general-purpose', handbackToolUseId: 'toolu_hb1' });
+  assert.equal(back.message.content, `Another Claude session sent a message:\n<agent-message from="${sent.agentId}">\n[Subagent hand-back] 이상 없음\n</agent-message>`);
+  assert.ok(!('handback' in plain.origin) && plain.message.content === '안녕하세요', 'without the option, the record of before');
+  const s = load(f);
+  assert.deepEqual(s.events.filter((e) => e.k === 'W').map((e) => [e.wake, e.status, e.agentId === s.agents[0].agentId]), [['peer', 'handback', true], ['peer', null, false]]);
+  assert.deepEqual(buildStory(s).turns.slice(1).map((t) => [t.wake, t.status, t.prompt]), [['peer', 'handback', 'a subagent handed back its report'], ['peer', undefined, 'message from another agent']]);
 });
 
 test('injected user-role records — a skill body, a Stop hook\'s reason, a system reminder — start no turn', () => {
@@ -233,6 +263,34 @@ test('a Bash call sent to the background answers at once with a task id and the 
   assert.equal(normalize(result(3, 'toolu_r1', 'x', { stdout: 'x', stderr: '', interrupted: false }), 3).structured.bgTask, null);
 });
 
+test('a subagent\'s record has no structured result: its text says that the command is in the background, and under which task id', () => {
+  const file = (id) => `/tmp/claude-0/-home-user/${SID}/tasks/${id}.output`;
+  const at = (id) => `Output is being written to: ${file(id)}.`;
+  const then = 'If it exits while you are still working you will be notified, but it is terminated when you give your final response and no notification can follow that — so do not end your turn to wait for it.';
+  const cwd = '\nSession cwd remains /home/user; directory changes made by the backgrounded command do not apply to subsequent commands.';
+  const said = (text, structured) => normalize(result(3, 'toolu_bg1', text, structured), 3).structured.bgTask;
+  const task = (id) => ({ id, outputPath: file(id), cwdHint: null });
+  for (const end of ['', cwd]) {
+    // The call asked for it: these words are the whole result.
+    assert.deepEqual(said(`Command running in background with ID: b1zjcojt9. ${at('b1zjcojt9')} ${then}${end}`), task('b1zjcojt9'));
+    // Claude Code moved it there by itself: these words come after what the command had printed.
+    for (const printed of ['', 'ok 1 - a\nok 2 - b\n', '\nCommand line: x\n']) {
+      assert.deepEqual(said(`${printed}Command did not complete within its 120s timeout and was moved to the background (ID: b2zjcojt9). ${at('b2zjcojt9')} ${then}${end}`), task('b2zjcojt9'));
+      assert.deepEqual(said(`${printed}Command was moved to the background (ID: b3zjcojt9) after running for 600s, the maximum for a foreground command. ${at('b3zjcojt9')} ${then}${end}`), task('b3zjcojt9'));
+      assert.deepEqual(said(`${printed}Command was moved to the background (ID: b4zjcojt9) so that a message that arrived while it was running can reach you; it was not interrupted. ${at('b4zjcojt9')} You will be notified when it completes.${end}`), task('b4zjcojt9'));
+    }
+  }
+  assert.deepEqual(said('Command running in background with ID: b5zjcojt9.'), { id: 'b5zjcojt9', outputPath: null, cwdHint: null });
+  // A command that prints these words, as one that reads this file does: more follows them, or something stands before the first.
+  const quoted = `Command running in background with ID: b6zjcojt9. ${at('b6zjcojt9')}`;
+  for (const text of [`${quoted}\nand then more`, `12: ${quoted}`, `a line\n${quoted}`, `Command was moved to the background (ID: b6zjcojt9). ${at('b6zjcojt9')}\n$ `, 'Command was moved', '']) assert.equal(said(text), null, JSON.stringify(text));
+  // Where the record has a structured side, it alone says so; and a call that failed is in no background.
+  assert.equal(said(quoted, { stdout: quoted, stderr: '', interrupted: false }), null);
+  const failed = result(3, 'toolu_bg1', quoted);
+  failed.message.content[0].is_error = true;
+  assert.equal(normalize(failed, 3).structured.bgTask, null);
+});
+
 test('a background command\'s notice says how it ended and with which exit code', () => {
   const cases = [
     [{ id: 'b2jnnwfza', toolUseId: 'toolu_bg1', status: 'completed', summary: 'Background command "Run the audit" completed (exit code 0)' }, ['b2jnnwfza', 'completed', 0]],
@@ -267,6 +325,11 @@ test('TaskStop names the task it stopped and its kind', () => {
   const r = normalize(result(3, 'toolu_ts1', '{"message":"Successfully stopped task: wakpvk2np (Phase 2)"}', { message: 'Successfully stopped task: wakpvk2np (Phase 2)', task_id: 'wakpvk2np', task_type: 'local_workflow', command: 'Phase 2' }), 3);
   assert.deepEqual(r.structured.stopped, { id: 'wakpvk2np', type: 'local_workflow' });
   assert.equal(normalize(result(3, 'toolu_x', 'x', { task_id: 'wakpvk2np' }), 3).structured.stopped, null, 'a task id alone is not a stop');
+  // A subagent's record has no structured side: its text is the same object, written out.
+  const said = (text) => normalize(result(3, 'toolu_ts1', text), 3).structured.stopped;
+  const text = JSON.stringify({ message: 'Successfully stopped task: b1zjcojt9 (npm test)', task_id: 'b1zjcojt9', task_type: 'local_bash', command: 'npm test' });
+  assert.deepEqual(said(text), { id: 'b1zjcojt9', type: 'local_bash' });
+  for (const other of [text.slice(0, -1), text.replace('Successfully stopped', 'Could not stop'), `[${text}]`, '{"message":"Successfully stopped task: b1zjcojt9"}']) assert.equal(said(other), null, other);
 });
 
 test('a container restart is told twice — a notice with no task id, and a system reminder — and starts nothing either way', () => {
@@ -390,6 +453,55 @@ test('a denied call is marked as never run, by the record\'s denial kind or a ho
   const asked = refused(13, 'Centaur Tower gate (force-push — Overwrites history on the remote.): no decision in the tower within 15s, so Claude Code asks.',
     { toolDenialKind: 'user-rejected', permissionDecision: { decision: 'reject', source: 'config', reasonCode: 'hook:PreToolUse' }, toolUseResult: 'Error: Centaur Tower gate (force-push)' });
   assert.equal(normalize(asked, 13).results[0].denied, true);
+});
+
+// Measured: a question nobody was there to answer (`claude -p`, 2.1.333–2.1.347; the gate's own also carried
+// `toolDenialKind` in 334 and 337), and the calls Claude Code sent back unrun (cloud sessions, 2.1.334–2.1.355: shell
+// calls, and one Edit), none of which carries it. The body's head is then the only sign, and only the heads that were
+// seen are read.
+test('a call nobody was there to allow, and one Claude Code sent back unrun, never ran: told by the measured heads alone', () => {
+  const said = (body, { error = true } = {}) => normalize({ ...common(3), type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: body, is_error: error, tool_use_id: 'toolu_2' }] }, toolUseResult: `Error: ${body}`, sourceToolAssistantUUID: 'u-2' }, 3).results[0].denied;
+  const NEVER = [
+    'Centaur Tower gate (force-push — Overwrites history on the remote.): nobody is watching the tower, so confirm here.',
+    "Claude requested permissions to use Bash, but you haven't granted it yet.",
+    "Claude requested permissions to use mcp__github__merge_pull_request, but you haven't granted it yet.",
+    '<tool_use_error>This call has not run, because a message for you came first. Read it below, and make the call again if it still fits.</tool_use_error>',
+    '<tool_use_error>Blocked: sleep 45 followed by: npm test. To wait for a condition, use Monitor.</tool_use_error>',
+    '<tool_use_error>Blocked: standalone sleep 45. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`).</tool_use_error>',
+    'This agent is isolated in the worktree /w/.claude/worktrees/agent-a1, but this command runs git outside it, in the shared checkout or another worktree (/w).',
+    'This agent is isolated in the worktree /w/.claude/worktrees/agent-a1, but this command is too complex to verify that it stays inside the worktree.',
+    '<tool_use_error>This agent is isolated in the worktree /w/.claude/worktrees/agent-a1. Edit the worktree copy of this file instead of the shared-checkout path.</tool_use_error>',
+  ];
+  for (const body of NEVER) assert.equal(said(body), true, body);
+  const RAN = [
+    'Exit code 1\nCentaur Tower gate (force-push): quoted by the command',
+    "Exit code 1\nClaude requested permissions to use Bash, but you haven't granted it yet.",
+    ' Centaur Tower gate (force-push)',
+    "Claude requested permissions to use Bash",
+    '<tool_use_error>Blocked: network</tool_use_error>',
+    '<tool_use_error>Blocked: standalone command</tool_use_error>',
+    '<tool_use_error>InputValidationError: Bash failed</tool_use_error>',
+    'This agent is isolated',
+    '<tool_use_error>This agent is isolated</tool_use_error>',
+  ];
+  for (const body of RAN) assert.equal(said(body), false, body);
+  assert.equal(said(NEVER[0], { error: false }), false, 'words in a result that is no error are only words');
+});
+
+// Measured on every one of 1,147 shell errors of cloud sessions (2.1.334–2.1.357): `toolUseResult` is a text, never the
+// object a call that went well has. For a command that ran and failed it is "Error: " and the body. The four that say
+// "This call has not run" had no "Error: ".
+test('the record of a shell error holds a text where a call that went well holds its output, and the demo writes it so', () => {
+  const f = fake().prompt('go').tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n2 failing' })
+    .tool('Bash', { command: 'sleep 45' }, { error: '<tool_use_error>Blocked: standalone sleep 45. To wait for a condition, use Monitor.</tool_use_error>' })
+    .tool('Bash', { command: 'npm test' }, { error: '<tool_use_error>This call has not run, because a message for you came first.</tool_use_error>' })
+    .tool('Bash', { command: 'npm test' }, { text: '12 passing' }).end('ok');
+  assert.deepEqual(f.records.filter((r) => r.sourceToolAssistantUUID).map((r) => r.toolUseResult), [
+    'Error: Exit code 1\n2 failing', 'Error: Blocked: standalone sleep 45. To wait for a condition, use Monitor.',
+    'This call has not run, because a message for you came first.',
+    { stdout: '12 passing', stderr: '', interrupted: false, isImage: false, noOutputExpected: false },
+  ]);
+  assert.deepEqual(load(f).commands.map((c) => [c.ok, c.denied, c.exit, c.interrupted]), [[false, false, 1, false], [false, true, 1, false], [false, true, 1, false], [true, false, 0, false]]);
 });
 
 test('a workflow subagent\'s meta names its phase (workflowPhase)', async () => {

@@ -642,36 +642,23 @@ function planFleet(fleet, { now = 0, width = 80, cells = roughCells, keepActive 
 
 /**
  * What a push or a pull request in the decision ledger came to, in words (src/core/flow.js decisionsOf): where a push
- * went, whether it forced, how many times in that turn; whether a pull request was opened or merged, and its number.
+ * command sends to, whether it forces, how many times it ran in that turn; whether a pull request's opening or merge was
+ * asked for, or Claude Code linked it (`linked`: it is open), and its number, with its repository before it where the
+ * ledger holds more than one (`showRepo`); and of either, last, that the call that held its command was cut off (`cut`).
  * One place for the page's ledger and the cockpit's `d` window (D46). Any other kind is not this function's: ''.
  */
 export function outboundWords(x) {
+  const cut = x?.cut === true ? t('flow.came.cut') : '';
   if (x?.kind === 'push') {
-    return [x.remote ? t('flow.push.to', { remote: x.remote }) : '', x.force ? t('flow.push.force') : '', Number.isSafeInteger(x.n) && x.n > 1 ? t('flow.push.times', { n: x.n }) : '']
+    return [x.remote ? t('flow.push.to', { remote: x.remote }) : '', x.force ? t('flow.push.force') : '', Number.isSafeInteger(x.n) && x.n > 1 ? t('flow.push.times', { n: x.n }) : '', cut]
       .filter(Boolean).join(' · ');
   }
-  if (x?.kind === 'pr') return [tOr(`flow.pr.${x.outcome}`, ''), Number.isSafeInteger(x.number) ? `#${x.number}` : ''].filter(Boolean).join(' ');
+  if (x?.kind === 'pr') {
+    const which = `${x.showRepo && x.repo ? x.repo : ''}${Number.isSafeInteger(x.number) ? `#${x.number}` : ''}`;
+    const said = x.outcome === 'opened' && x.linked !== true ? t('flow.pr.create') : tOr(`flow.pr.${x.outcome}`, '');
+    return [[said, which].filter(Boolean).join(' '), cut].filter(Boolean).join(' · ');
+  }
   return '';
-}
-
-/**
- * Where a run of the assisting session reaches, in lines, from a preview's `reach` (src/core/partition.js reachOf): the
- * accounts of the digest — a fleet's that bundles several says so —, the tower's config folder whose login the run goes
- * under, and the credential variables of the tower's environment that come before that login. An account of the digest
- * is called by the name a person declared, else by its folder, with its id; the run's, by its folder and id. One place for the page's preview card, the cockpit's
- * brief window and `centaur brief` (D46). Nothing for a preview without a reach: every session is in the run's account.
- * @param {object|null} reach @returns {string[]}
- */
-export function reachLines(reach) {
-  if (!reach || typeof reach !== 'object' || !Array.isArray(reach.from) || !reach.run) return [];
-  const account = (a) => t('as.reach.account', { name: a.name || a.root || '?', id: a.id });
-  const list = reach.from.map((a) => (a?.id ? account(a) : t('as.reach.none'))).join(', ');
-  // The run is said by its folder, as the line says what it is: a config folder, the account's id beside it.
-  const where = t(reach.run.id ? 'as.reach.folder' : 'as.reach.unread', { folder: reach.run.root ?? '?', id: reach.run.id });
-  const lines = [reach.mixed ? t('as.reach.mixed', { n: reach.from.length, list }) : t('as.reach.from', { list }), t('as.reach.run', { where })];
-  const names = Array.isArray(reach.credentials) ? reach.credentials.filter((c) => typeof c === 'string') : [];
-  if (names.length) lines.push(t('as.reach.creds', { names: names.join(', ') }));
-  return lines;
 }
 
 // ── what the surfaces say beside the state (wave B, D46) ───────────────────────────────────────────
@@ -711,11 +698,12 @@ export const wakeGlyph = (kind) => (typeof kind !== 'string' ? WAKE_GLYPH.other 
 
 /**
  * What the tower puts in a wake turn's `prompt` for a reader with no words of its own (src/core/story.js WAKE_LABELS), and
- * for a background task's, how the task ended. The interface has its own words, so these are never shown; for a turn that
- * does not carry its task's `status`, they are also the only place that says how the task ended.
+ * what it says beyond the kind, as the turn's `status` does: for a background task's, how the task ended; for a peer's
+ * message, that it is a subagent's result handed back. The interface has its own words, so these are never shown; for a
+ * turn that carries no `status`, they are also the only place that says so.
  */
 const WAKE_PROMPTS = Object.freeze({
-  'background task finished': 'completed', 'background task failed': 'failed', 'background task update': 'update', 'message from another agent': null,
+  'background task finished': 'completed', 'background task failed': 'failed', 'background task update': 'update', 'message from another agent': null, 'a subagent handed back its report': 'handback',
   'scheduled check-in': null, notification: null, 'PR or CI event': null, 'monitor event': null, 'container restarted': null, 'woken by the tower': null,
 });
 /** Whether a turn's prompt is the tower's stand-in for a turn nobody typed (WAKE_PROMPTS): a surface shows its own words instead. */
@@ -724,9 +712,10 @@ export const isWakePrompt = (prompt) => typeof prompt === 'string' && Object.has
 /**
  * What started a turn nobody typed, in the interface's words, the same on the page's story and flow list, the stream of
  * watch and the cockpit (a turn told in full, and a small one folded into a line) and the cockpit's `h` window (D46): by
- * what woke it (WAKE_GLYPH's kinds; any other is other's), and a background task's by how it ended — its `status` (a turn,
- * an index row, a beat), else the stand-in prompt the tower wrote for it (WAKE_PROMPTS), else finished. Null for a turn
- * somebody typed (no `wake`).
+ * what woke it (WAKE_GLYPH's kinds; any other is other's), a background task's by how it ended, and a peer's message by
+ * whether it is a subagent's result handed back — its `status` (a turn, an index row, a beat), else the stand-in prompt the
+ * tower wrote for it (WAKE_PROMPTS), else a task that finished and a message like any other. Null for a turn somebody typed
+ * (no `wake`).
  * @param {{wake?:string|null, status?:string|null, prompt?:string|null}} turn
  * @returns {string|null}
  */
@@ -735,8 +724,9 @@ export function wakeLabel(turn) {
   // A turn the tower woke (TOWER_WAKE): its own words, never a notification's (turn.wake.other).
   if (turn.wake === 'tower') return t('turn.wake.tower');
   const wake = Object.hasOwn(WAKE_GLYPH, turn.wake) ? turn.wake : 'other';
-  if (wake !== 'task_done') return t(`turn.wake.${wake}`);
+  if (wake !== 'task_done' && wake !== 'peer') return t(`turn.wake.${wake}`);
   const status = (typeof turn.status === 'string' && turn.status) || (isWakePrompt(turn.prompt) && WAKE_PROMPTS[turn.prompt]) || 'completed';
+  if (wake === 'peer') return status === 'handback' ? t('turn.wake.peer.handback') : t('turn.wake.peer');
   return status === 'completed' ? t('turn.wake.task_done') : status === 'failed' ? t('turn.wake.task_done.failed') : t('turn.wake.task_done.update');
 }
 
@@ -744,10 +734,10 @@ export function wakeLabel(turn) {
  * What happened since the human last looked (src/core/flow.js sinceOf, one row's; or fleetSince, the fleet's, which says in
  * how many sessions first), in counts and in this order: the checks as they stood and stand when the two differ (the state
  * now in the evidence's colour), a stop by a usage limit, the workflow runs that ended (the failed, the lost and the
- * stopped among them), pushes, pull requests, the files changed, the automatic turns by what woke them (WAKE_GLYPH and a
- * count each; a kind these words do not know counts as other), compactions. The human's turns are never said: from the one
- * baseline they are always none (D65). A missing or malformed count is none. Null when nothing happened — not words that
- * say nothing did.
+ * stopped among them), pushes, pull requests, the files changed ("이상" where a shell command changed files too; with no
+ * file named, nothing of files), the automatic turns by what woke them (WAKE_GLYPH and a count each; a kind these words
+ * do not know counts as other), compactions. The human's turns are never said: from the one baseline they are always none
+ * (D65). A missing or malformed count is none. Null when nothing happened — not words that say nothing did.
  * @param {object|null} since
  * @returns {[string,string][]|null}
  */
@@ -769,7 +759,7 @@ export function sinceWords(since) {
   }
   if (counted(since.outbound?.push)) groups.push([['', t('since.push', { n: since.outbound.push })]]);
   if (counted(since.outbound?.pr)) groups.push([['', t('since.pr', { n: since.outbound.pr })]]);
-  if (counted(since.filesChanged)) groups.push([['', t('since.files', { n: since.filesChanged })]]);
+  if (counted(since.filesChanged)) groups.push([['', since.filesAtLeast === true ? t('since.files.min', { n: since.filesChanged }) : t('since.files', { n: since.filesChanged })]]);
   const auto = since.turns?.auto && typeof since.turns.auto === 'object' ? since.turns.auto : {};
   // The tower's own wakes (TOWER_WAKE) are counted under their glyph, after the transcript's kinds.
   const byKind = new Map([...Object.keys(WAKE_GLYPH), ...Object.keys(TOWER_WAKE)].map((k) => [k, 0]));
@@ -789,6 +779,14 @@ export function sinceWords(since) {
 /** The colour of a limit's use, as the status line gives it: red from 90 %, yellow from 75 %, else dim. */
 export const rateStyle = (pct) => (typeof pct !== 'number' || !(pct >= 75) ? 'dim' : pct >= 90 ? 'red' : 'yellow');
 
+/** Whether a time is still ahead of `now` (any time is, of no `now`). */
+const aheadOf = (ts, now) => typeof ts === 'number' && Number.isFinite(ts) && !(typeof now === 'number' && ts <= now);
+/** The account's stop by a usage limit whose time to lift is still ahead of `now`; else null. */
+const stopAhead = (account, now) => (account?.stopped && aheadOf(account.stopped.resetsAt, now) ? account.stopped : null);
+
+/** How far apart two times to lift may be and still be one limit's: each reader of it rounds the time in its own way. */
+export const SAME_LIFT_MS = 60_000;
+
 /**
  * The account's band (src/core/fleet.js accountBand, D44, D64): first a stop by a usage limit whose time to lift is still
  * ahead of `now` — in the words of the signal (signalWords) for the session that met it and for the account's own band (no
@@ -796,17 +794,18 @@ export const rateStyle = (pct) => (typeof pct !== 'number' || !(pct >= 75) ? 'di
  * and the limit it met; then each limit the status line reported with when it resets, placed by `now` (clockAt). A window
  * or a stop whose time has passed is not said (D64). With no limit reported, that their use is not known — unless told
  * not to (`unknown: false`, the page's head, D100): a band that then knows neither a stop nor a limit is no words at all.
+ * Where there are several accounts (`several`), the window of the limit that stopped it, lifting at the same time
+ * (SAME_LIFT_MS), is not said again after the stop; it still counts as known.
  * @param {{stopped?:{type?:string|null, resetsAt?:number, sessionId?:string}|null, intake?:object|null}|null} account
- * @param {number} now @param {{sessionId?:string|null, head?:boolean, unknown?:boolean}} [o] sessionId: the session the
+ * @param {number} now @param {{sessionId?:string|null, head?:boolean, unknown?:boolean, several?:boolean}} [o] sessionId: the session the
  *   band is shown for · head: the band starts a line, so its first group is said as a line's head (acct.unknown.head: with
  *   a capital in English) · unknown: false leaves a band that knows nothing empty (a stop known still says the rest as before)
  * @returns {[string,string][]}
  */
-export function accountWords(account, now, { sessionId = null, head = false, unknown = true } = {}) {
-  const ahead = (ts) => typeof ts === 'number' && Number.isFinite(ts) && !(typeof now === 'number' && ts <= now);
+export function accountWords(account, now, { sessionId = null, head = false, unknown = true, several = false } = {}) {
   const groups = [];
-  const stop = account?.stopped;
-  if (stop && ahead(stop.resetsAt)) {
+  const stop = stopAhead(account, now);
+  if (stop) {
     const met = sessionId === null || sessionId === undefined || sessionId === stop.sessionId;
     groups.push(met ? [[SIGNAL_STYLE[2], signalWords({ code: 'rate_limited', until: stop.resetsAt }, now)]] : [['yellow', t('acct.stop.est', { at: clockAt(stop.resetsAt, now) })]]);
     const limit = typeof stop.type === 'string' ? tOr(`acct.window.${stop.type}`, '') : '';
@@ -814,16 +813,100 @@ export function accountWords(account, now, { sessionId = null, head = false, unk
   }
   const intake = account?.intake;
   let limits = 0;
-  for (const [pct, resets, key] of [[intake?.fiveHourPct, intake?.fiveHourResetsAt, 'sl.rate5h'], [intake?.sevenDayPct, intake?.sevenDayResetsAt, 'sl.rate7d']]) {
+  for (const [pct, resets, key, type] of [[intake?.fiveHourPct, intake?.fiveHourResetsAt, 'sl.rate5h', 'five_hour'], [intake?.sevenDayPct, intake?.sevenDayResetsAt, 'sl.rate7d', 'seven_day']]) {
     if (typeof pct !== 'number' || !Number.isFinite(pct)) continue;
     const timed = typeof resets === 'number' && Number.isFinite(resets);
-    if (timed && !ahead(resets)) continue;
+    if (several && timed && stop?.type === type && Math.abs(resets - stop.resetsAt) <= SAME_LIFT_MS) { limits += 1; continue; }
+    if (timed && !aheadOf(resets, now)) continue;
     groups.push([[rateStyle(pct), t(key, { n: Math.round(pct) })], ...(timed ? [['dim', ` ${t('acct.resets', { at: clockAt(resets, now) })}`]] : [])]);
     limits += 1;
   }
   if (!limits && !unknown && !groups.length) return [];
   if (!limits) groups.push([['dim', t(head && !groups.length ? 'acct.unknown.head' : 'acct.unknown')]]);
   return joined(groups);
+}
+
+/**
+ * What an account of the overview's `accounts` is called where there are several (src/store/index.js accounts()): the name
+ * a person gave it, else the word of the kind they confirmed, else what its config folder is called. Two accounts of one
+ * word are told apart by their folders: "회사 (.claude-work)". Not accountLabel, which calls an account nobody declared by
+ * the kind the autopilot takes it as.
+ * @param {{id?:string, folder?:string, name?:string|null, kind?:string|null}|null} acc
+ * @param {object[]|null} [accounts] the accounts it is listed with @returns {string} '' for none
+ */
+export function accountNameOf(acc, accounts = null) {
+  const text = (v) => (typeof v === 'string' ? v : '');
+  const given = (a) => text(a?.name) || (typeof a?.kind === 'string' && Object.hasOwn(ACCOUNT_KIND, a.kind) ? t(ACCOUNT_KIND[a.kind]) : '');
+  const word = given(acc);
+  const folder = text(acc?.folder);
+  if (!word) return folder;
+  const twin = Array.isArray(accounts) && accounts.some((a) => a && a.id !== acc.id && (given(a) || text(a.folder)) === word);
+  return twin && folder ? t('ap.part.folder', { name: word, folder }) : word;
+}
+
+/** The most used of an account's windows still running at `now`, in percent; -1 when none is known. */
+const mostUsed = (account, now) => Math.max(-1, ...[[account?.intake?.fiveHourPct, account?.intake?.fiveHourResetsAt], [account?.intake?.sevenDayPct, account?.intake?.sevenDayResetsAt]]
+  .filter(([pct, resets]) => typeof pct === 'number' && Number.isFinite(pct) && (typeof resets !== 'number' || aheadOf(resets, now))).map(([pct]) => pct));
+
+/**
+ * The bands of the accounts, a line each (the overview's or the glance's `accounts`): "이름: " and the account's band. The
+ * stopped accounts first, the one that lifts first at the head, then by the most used window — the order of
+ * src/core/fleet.js accountBands, made again by the `now` the lines are drawn at, for a stop may have lifted since. An
+ * account nothing is known of has no line; when none is known, one line with no name says so. With no `accounts` (one
+ * account) it is accountWords' one line for `account`, and none of the options but `unknown` changes it.
+ * @param {object|null} account the overview's `account` @param {object[]|null|undefined} accounts @param {number} now
+ * @param {{unknown?:boolean, others?:boolean|'count', nameMax?:number, cells?:(text:string)=>number}} [o] unknown: false
+ *   leaves out the line that says nothing is known · others: after the first line's stop, the other stopped accounts, for a
+ *   surface that draws that line alone — one by its name and time, more by their number; 'count': for one with less room,
+ *   the line's own stop in fewer words, also when no other account is stopped, and one other by its number too · nameMax: the
+ *   cells a name may take
+ * @returns {[string,string,string?][][]} a piece said in fewer words has its whole words third (bandHead's title)
+ */
+export function accountLines(account, accounts, now, { unknown = true, others = false, nameMax = Infinity, cells = roughCells } = {}) {
+  const list = Array.isArray(accounts) ? accounts.filter((a) => a && typeof a === 'object') : [];
+  const alone = (band) => [accountWords(band, now, { head: true, unknown })].filter((line) => line.length);
+  if (!list.length) return alone(account);
+  const lifts = (a) => stopAhead(a, now)?.resetsAt ?? Number.MAX_VALUE;
+  const sorted = [...list].sort((a, b) => lifts(a) - lifts(b) || mostUsed(b, now) - mostUsed(a, now));
+  const lines = sorted.map((a) => ({ a, band: accountWords(a, now, { head: true, unknown: false, several: true }) })).filter(({ band }) => band.length)
+    .map(({ a, band }) => [['dim name', cut(accountNameOf(a, list), nameMax, cells)], ['dim', ': '], ...band]);
+  if (!lines.length) return alone(null);
+  const stops = others ? sorted.map((a) => stopAhead(a, now)).filter(Boolean) : [];
+  const line = lines[0];
+  // The stop beside a name: its fewer words leave the name the room, whether one account is stopped or more.
+  if (stops.length && others === 'count') line[2] = [line[2][0], t('acct.stop.short', { at: clockAt(stops[0].resetsAt, now) }), line[2][1]];
+  if (stops.length > 1) {
+    const more = stops.length - 1;
+    // The sentence on either side of the name, whose place '\0' holds: the name is a piece of its own, which a head may cut.
+    const [before, after] = t('acct.also', { name: '\0', at: clockAt(stops[1].resetsAt, now) }).split('\0');
+    // Beside the stop, the separator in the piece's own text: one group with it, so a head that drops groups never drops it.
+    const said = more > 1 ? [['red also', ` · ${t('acct.also.n', { n: more })}`]]
+      : [['red also', ` · ${before}`], ['red also name', cut(accountNameOf(sorted[1], list), nameMax, cells)], ['red also', after]];
+    line.splice(3, 0, ...(others === 'count' ? [['red also', ` · ${t('acct.also.short', { n: more })}`, said.map((p) => p[1]).join('')]] : said));
+  }
+  return lines;
+}
+
+/**
+ * What the page's head draws of accountLines, of which it has room for the first: `kept`, from its start to the last
+ * warning (red or yellow) of its first group that has one, which is never dropped — none when nothing warns; `rest`, the
+ * groups after it, dropped whole from the right (D70), each with the separator before it, the tail of the group the
+ * warning ends mid-way (" 14:20 초기화") one of its own; and `title`, every line whole, also of what the head says in fewer
+ * words. When a second account is stopped too (`both`), nothing is left to drop: its words take that room, and the title
+ * has the rest.
+ * @param {[string,string,string?][][]} lines
+ * @returns {{kept:[string,string,string?][], rest:[string,string][][], title:string, both:boolean}}
+ */
+export function bandHead(lines) {
+  const first = lines[0] ?? [];
+  const has = (piece, word) => String(piece[0]).split(' ').includes(word);
+  const isSep = (piece) => piece[0] === 'dim' && piece[1] === ' · ';
+  let end = 0;                                                    // where what is kept ends: 0 when nothing warns
+  for (let i = 0; i < first.length && !(end && isSep(first[i])); i += 1) if (has(first[i], 'red') || has(first[i], 'yellow')) end = i + 1;
+  const both = first.some((p) => has(p, 'also'));
+  const rest = [];
+  for (const p of both ? [] : first.slice(end)) { if (!rest.length || isSep(p)) rest.push([p]); else rest.at(-1).push(p); }
+  return { kept: first.slice(0, end), rest, title: lines.map((line) => line.map((p) => p[2] ?? p[1]).join('')).join('\n'), both };
 }
 
 /**
@@ -1005,4 +1088,31 @@ export function turnStateKey(turn, d = null) {
   if (ended || (d?.status?.state !== 'your_turn' && d?.status?.state !== 'idle')) return `turn.state.${turn.state}`;
   if (d.stop?.outcome === 'stopped' && Number.isFinite(turn.start) && d.stop.requestedAt >= turn.start) return 'turn.state.stopped';
   return d.status.reason === 'interrupted' ? 'turn.state.interrupted' : null;
+}
+
+/** Lines added or removed over some files. */
+const sumOver = (files, key) => (Array.isArray(files) ? files : []).reduce((n, f) => n + (Number.isFinite(f?.[key]) ? f[key] : 0), 0);
+
+/**
+ * What the deck says a session changed: how many files it and its subagents changed, a floor ("이상") where a shell
+ * command that changes files ran too, since such a command names none of them. Where only such commands changed files, the
+ * number is not known and there are no lines to count — said of the project's files alone where the session's edit tools
+ * did change some (all of them scratch, or the number would not be 0). The chip says that in a few words, to leave the
+ * first screen its height, and its title says the whole sentence.
+ * @param {{files?:number, filesAtLeast?:boolean, added?:number, removed?:number}|undefined} counts the row's or the detail's
+ * @param {{edits?:number, writes?:number, added?:number, removed?:number}[]} [files] the files the session touched, as the
+ *   detail lists them; its lines are theirs where the counts have none (a 0.6.0 tower's)
+ * @returns {{text:string, tip:string|null, lines:{added:number, removed:number}|null}} tip: what the number leaves out,
+ *   after the whole sentence where the text is not a number · lines: added and removed by the edits of the files counted;
+ *   null where no number stands
+ */
+export function changesWords(counts, files = []) {
+  const n = counts?.files ?? 0;
+  const lines = { added: counts?.added ?? sumOver(files, 'added'), removed: counts?.removed ?? sumOver(files, 'removed') };
+  if (counts?.filesAtLeast !== true) return { text: t('g.changes.v', { files: n }), tip: null, lines };
+  const tip = t('g.changes.min.tip');
+  if (n > 0) return { text: t('g.changes.v.min', { files: n }), tip, lines };
+  const edited = Array.isArray(files) && files.some((f) => (f?.edits ?? 0) + (f?.writes ?? 0) > 0);
+  const [text, whole] = edited ? [t('g.changes.v.unnamed.scratch'), t('g.changes.unnamed.scratch.tip')] : [t('g.changes.v.unnamed'), t('g.changes.unnamed.tip')];
+  return { text, tip: `${whole} · ${tip}`, lines: null };
 }

@@ -187,6 +187,13 @@ export const FIXTURES = [
     make: (s, now) => s.prompt('e2e 돌려 둬').background('npm run e2e', { desc: 'e2e', taskId: 'bfx37a01' }).end('백그라운드로 돌립니다.')
       .wake('task', { taskId: 'bfx37a01', status: 'killed' }).end('e2e가 시간 한도에 걸려 멈췄습니다.').live('idle', alive(now)),
   },
+  // A subagent handed back its result, which opened a turn of its own: every surface that lists it says a subagent's
+  // result, not another session's message (turn.wake.peer.handback).
+  {
+    name: 'woke-handback',
+    make: (s, now) => s.prompt('검토 맡겨').agent({ type: 'general-purpose', description: 'review', background: true, build: (a) => a.end('이상 없음') }).end('맡겼습니다.')
+      .wake('peer', { handback: true, from: s.agents[0].agentId, text: '이상 없음' }).end('검토 결과를 읽었습니다.').live('idle', alive(now)),
+  },
 ];
 
 /**
@@ -339,23 +346,30 @@ async function flowWindowOf(id, detail, label, now) {
 }
 
 /**
- * The account's band where one tree holds several sessions (surfacesOf's tree holds one fixture): the tower's index over
- * the fixtures' sessions written together, the glance file it writes, and for each session the status line's two rows,
- * whose band speaks for that session (BESIDE_SAID statusline `own`: a stop another session met is its estimate there).
- * @returns {Promise<{account:object, sessions:{fixture:object, row:object, whole:{statusline:string}}[]}>}
+ * The account's band where one tower reads several sessions (surfacesOf's tree holds one fixture): its index over the
+ * fixtures' sessions written together, the glance file it writes, and for each session the status line's two rows, whose
+ * band speaks for that session (BESIDE_SAID statusline `own`: a stop another session of its account met is its estimate there).
+ * @param {object[]} fixtures @param {{now:number, lang?:string, folders?:string[]}} o folders: the name of the config
+ *   folder each fixture's session is in; one folder by default
+ * @returns {Promise<{account:object, accounts:object[]|undefined, sessions:{fixture:object, row:object, whole:{statusline:string}}[]}>}
+ *   account, accounts: the overview's; `accounts` only where the sessions are of several
  */
-export async function sharedBandOf(fixtures, { now, lang = 'ko' }) {
+export async function sharedBandOf(fixtures, { now, lang = 'ko', folders = fixtures.map(() => 'claude') }) {
   setLang(lang);
   const dir = tmpDir('centaur-coherence-band-');
-  const root = path.join(dir, 'claude');
   const home = path.join(dir, 'home');
   const sessions = fixtures.map((f) => sessionOf(f, now));
-  writeTree(root, sessions);
+  // A process is one session's, whichever folder it is of: each folder's have numbers of their own.
+  const roots = [...new Set(folders)].map((name, i) => {
+    const root = path.join(dir, name);
+    writeTree(root, sessions.filter((_, k) => folders[k] === name), { pid: 4100 + 100 * i });
+    return root;
+  });
   const clock = () => now;
   const state = new State(home, clock);
   fixtures.forEach((f, i) => writeStateOf(f, sessions[i], state, now));
   const desk = new Desk({ state, clock });
-  const index = new Index({ roots: [root], state, desk, now: clock, uptime: UPTIME });
+  const index = new Index({ roots, state, desk, now: clock, uptime: UPTIME });
   await index.scan();
   const overview = index.overview();
   const { file } = glanceFileOf({ index, desk, state, now });
@@ -367,7 +381,7 @@ export async function sharedBandOf(fixtures, { now, lang = 'ko' }) {
     return { fixture, row: overview.sessions.find((r) => r.id === sessions[i].id), whole: { statusline: rows.map(textOf).join('\n') } };
   });
   setLang('ko');
-  return { account: overview.account, sessions: out };
+  return { account: overview.account, accounts: overview.accounts, sessions: out };
 }
 
 /** A terminal's output as the lines it shows: its escape sequences and bells gone, split at each line break or return. */
@@ -800,6 +814,7 @@ function wakeWords() {
   return [
     ...kinds.map((k) => [t(`turn.wake.${k}`), k, k]),
     [t('turn.wake.task_done.failed'), 'task_done.failed', 'task_done'], [t('turn.wake.task_done.update'), 'task_done.update', 'task_done'],
+    [t('turn.wake.peer.handback'), 'peer.handback', 'peer'],
   ].sort((a, b) => b[0].length - a[0].length);
 }
 /** The key of what woke a turn (or an index row, or a beat), as words.js words it: other's for a turn it has no words for. */

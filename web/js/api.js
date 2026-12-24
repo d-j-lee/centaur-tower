@@ -86,6 +86,8 @@ const searchResult = (r) => (Array.isArray(r) ? { hits: r, truncated: false } : 
 
 // ── the snapshot's answers, made from the full detail it embeds ─────────────────────────────────
 const PAGE = 400;
+/** The files subagents changed a lite detail carries: as many as the tower's (src/core/flow.js FILES_KEPT). */
+const FILES_KEPT = 50;
 const snapDetail = (id) => (SNAP && SNAP.sessions && Object.hasOwn(SNAP.sessions, id) ? SNAP.sessions[id] : undefined);
 /** A row of the turn index from a whole turn, for a snapshot made before it carried the index. */
 const rowOf = (t) => ({
@@ -109,6 +111,7 @@ function snapLite(id, before) {
     agents: { total: rows.length, running: rows.filter((a) => (typeof a?.atWork === 'boolean' ? a.atWork : a?.status === 'running')).length },
     story: { index, folds: (flow?.folds ?? []).filter((f) => f.from >= first), last: turns.at(-1) ?? null, total: turns.length, more: below.length > index.length },
     decisions: flow?.decisions ?? [], evidence: evidenceDetail ?? null, commandsTotal: (commands ?? []).length, filesTotal: (d.files ?? []).length,
+    filesByAgents: (d.filesByAgents ?? []).slice(0, FILES_KEPT), filesByAgentsTotal: (d.filesByAgents ?? []).length,
   };
 }
 function snapTurn(id, n) {
@@ -142,6 +145,15 @@ export function mergeOverview(was, next) {
   const asked = new Set(only);
   const fresh = Array.isArray(next.sessions) ? next.sessions : [];
   return { ...rest, sessions: [...was.sessions.filter((s) => !asked.has(s.id)), ...fresh].sort(byBoard) };
+}
+
+/**
+ * Whether an answer about some sessions leaves the board to be read whole: it is the first to tell accounts apart
+ * (`accounts`), or the first that no longer does. The rows it did not bring then name no account yet, or still name one.
+ * @param {object|null} was the board before · @param {object} next the answer
+ */
+export function boardOutdated(was, next) {
+  return !!was && Array.isArray(next?.only) && Array.isArray(was.accounts) !== Array.isArray(next.accounts);
 }
 
 /** The turn rows a lite detail carries on its newest page: the tower's INDEX_PAGE (src/core/flow.js). */

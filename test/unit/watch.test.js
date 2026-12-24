@@ -175,12 +175,36 @@ test('a live watch tells what a tower beside it queues and decides after it star
     const a = tower.requestApproval({ sessionId: f.id, tool: 'Bash', command: 'git push --force origin main', rule: 'force-push' });
     tower.decideApproval(a.id, 'deny', '', { by: 'page' });
     const queued = (r) => /⧗ 지시 대기 \(턴 끝\) — README도 갱신해줘/.test(r);
-    const denied = (r) => /✗ 거부됨 · force-push/.test(r);
+    const denied = (r) => /✗ 거부함 · force-push/.test(r);
     await until(queued);
     await until(denied);
     assert.ok(told().some(queued), told().join('\n'));
     assert.ok(told().some(denied), told().join('\n'));
     assert.ok(!told().some((r) => /⚑ 승인 대기/.test(r)), 'a request still waiting lives only in the tower (D30)');
+  });
+});
+
+test('a live watch tells how a call a tower beside it allowed ended, once its result is written', { timeout: 60_000 }, async () => {
+  const command = 'git push --force origin main 2>&1 | tail -5';
+  const f = fake().prompt('강제로 올려줘').say('올립니다.');
+  f.pending('Bash', { command });
+  const id = f.openedLast;
+  const asked = f.clock;
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  const out = fakeTTY(120);
+  await live({ root: [root], home, session: f.id, out, lang: 'ko', now: () => asked + 10_000 }, async ({ told, until }) => {
+    const tower = new Desk({ state: new State(home), clock: () => asked + 100 });
+    const a = tower.requestApproval({ sessionId: f.id, tool: 'Bash', command, rule: 'force-push', toolUseId: id });
+    tower.decideApproval(a.id, 'allow', '', { by: 'page' });
+    await until((r) => /✓ 허용함 · force-push/.test(r));
+    assert.ok(!told().some((r) => r.includes('↳')), 'nothing to tell of a call still open');
+    f.tick(2000).result({ text: ' ! [rejected] main -> main (fetch first)' });
+    writeTree(root, [f]);
+    const came = (r) => r.endsWith('   ↳ 허용한 호출이 끝남(오류 기록 없음) · 걸린 규칙 force-push');
+    await until(came);
+    assert.equal(told().filter(came).length, 1, told().join('\n'));
   });
 });
 
@@ -384,6 +408,9 @@ test('watch --once tells a session the tower holds an approval for as waiting on
     // Without the tower's glance the transcript alone says the session works.
     await once();
     assert.match(rows(text).at(-1), new RegExp(`^● ${working} `), text);
+    // …and that is a guess: the header says so, as the live line does.
+    const guess = t('wd.inferred');
+    assert.ok(rows(text)[0].endsWith(` · ${working} ${guess}`) && rows(text).at(-1).startsWith(`● ${working} ${guess}`), text);
     text = '';
     writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [{ id: f.id, label: 'shop', state: 'needs_you', approvals: [{ rule: 'force-push', since: at - 5000, deadline: at + 115_000 }] }] }, { now: at });
     await once();
@@ -454,6 +481,20 @@ test('the others line names each session that waits and why, the longest wait fi
     { id: 'ffffffff-0000-4000-8000-000000000001', label: 'mobile-app', state: 'needs_you', since: at - 30 * 60_000, signal: { code: 'permission', level: 3 } }] }, { now: at });
   const glanced = (await rowsOf('ko', { home })).filter((r) => r.startsWith('⚑ 다른'));
   assert.deepEqual(glanced, ['⚑ 다른 세션 3개가 나를 기다림: mobile-app 권한 요청 30분 · refund-api 질문 10분 · release-cleanup 계획 검토 9분'], glanced.join('\n'));
+  // A wait that is a guess: at no width is it named without the mark that says so.
+  writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [
+    { id: 'ffffffff-0000-4000-8000-000000000001', label: 'mobile-app', state: 'needs_you', since: at - 30 * 60_000, signal: { code: 'maybe_blocked', level: 3 } }] }, { now: at });
+  for (const lang of ['ko', 'en']) {
+    const why = (setLang(lang), t('sig.maybe_blocked'));
+    let whole = false;
+    for (let columns = 30; columns <= 90; columns += 1) {
+      const line = (await rowsOf(lang, { home, columns })).find((r) => r.startsWith('⚑'));
+      const said = line.split('mobile-app')[1] ?? '';
+      whole ||= said.includes(why);
+      assert.ok(said.includes(why) || /^…?$/.test(said.trim()), `${lang} ${columns}: ${line}`);
+    }
+    assert.ok(whole, `${lang}: wide enough, the wait is said`);
+  }
   setLang('ko');
 });
 

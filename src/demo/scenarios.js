@@ -1,4 +1,4 @@
-// A believable fleet for `centaur demo`: ten sessions across seven projects (one also in a worktree), one in every state the
+// A believable fleet for `centaur demo`: ten sessions across eight projects (one also in a worktree), one in every state the
 // tower distinguishes. All content is invented.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -13,6 +13,17 @@ const S = (n, cwd, extra = {}) => new FakeSession({ id: id(n), cwd, start: 0, ..
 function explore(s, dir, names, gap = 2500) {
   for (const n of names) s.tool('Read', { file_path: `${dir}/${n}` }, { text: `// ${n}`, ms: gap });
   return s;
+}
+
+/**
+ * A background agent hands its result back to its session: its own SubagentHandback call, in its transcript, and then the
+ * message that opens the session's next turn and names that call (GROUND-TRUTH §2). The input of the call is not measured.
+ * @param {FakeSession} s @param {FakeSession} sub the agent, as its build was given it @param {string} text
+ */
+function handBack(s, sub, text) {
+  sub.clock = s.clock - 2000;      // answered before the message comes
+  sub.tool('SubagentHandback', { report: text }, { text: 'ok' });
+  return s.wake('peer', { handback: true, from: sub.agentId, toolUseId: sub.openedLast, text });
 }
 
 const PLAN = [
@@ -90,7 +101,7 @@ const REQUESTS = [
 
 /**
  * Yesterday's long day in a worktree: sixty turns over six hours, half of them started by background work (a
- * command's notice, a monitor's stream, CI webhooks, a subagent's hand-back), four compactions, a workflow run that
+ * command's notice, a monitor's stream, CI webhooks, a background agent's hand-back), four compactions, a workflow run that
  * finished (with its record), one the session stopped (killed, by its record), one lost to a container restart (no
  * files), background commands that exit 0 and 144 with their output files, a Monitor, a directive a Stop hook
  * delivered, masked checks, a three-line first prompt and a 3,000-character plan, the later prompts in acceptEdits
@@ -117,6 +128,7 @@ function longDay(now, { tmp } = {}) {
     return exit === 0 ? s.end(`${shell.desc}: 통과했습니다.`) : s.end(`${shell.desc}: 종료 코드 ${exit}로 실패했습니다. 다음 턴에서 원인을 보겠습니다.`);
   };
   let shellN = 0;
+  let docs = null;      // the background agent that hands its result back at the end of the day
   for (let i = 0; i < 29; i += 1) {
     const mode = i >= 14 ? 'acceptEdits' : 'default';
     s.tick(6 * MIN).prompt(REQUESTS[i], { mode }).say(`${REQUESTS[i].replace(/해줘$|줘$/, '')}합니다.`)
@@ -138,7 +150,8 @@ function longDay(now, { tmp } = {}) {
     ], queued: [{ label: 'fix:page-size', phase: 'Fix' }, { label: 'fix:retry', phase: 'Fix' }] });
     if (i === 16) s.stopTask(s.workflows[1].taskId, 'local_workflow', 'load-review');
     if (i === 21) s.workflow({ name: 'nightly-audit', lost: true });
-    if (i === 28) s.tool('Edit', { file_path: file('summary.md'), old_string: '', new_string: '변경 요약' }).tool('Bash', { command: 'npm test' }, { text: '214 passing', ms: 41_000 });
+    if (i === 28) s.agent({ type: 'general-purpose', description: '내보내기 문서 검토', background: true, build: (a) => { docs = a.tool('Read', { file_path: `${dir}/docs/exports.md` }, { text: '…' }); } })
+      .tool('Edit', { file_path: file('summary.md'), old_string: '', new_string: '변경 요약' }).tool('Bash', { command: 'npm test' }, { text: '214 passing', ms: 41_000 });
     if (i % 3 === 0) {
       shellN += 1;
       const load = i === 18;
@@ -158,7 +171,7 @@ function longDay(now, { tmp } = {}) {
     else remote();
     if (i === 4 || i === 10 || i === 17 || i === 24) s.compact({ preTokens: 160_000 + i * 1000 });
   }
-  s.tick(4 * MIN).wake('peer', { text: '[Subagent hand-back] 문서 검토를 마쳤습니다. 예시 두 곳의 금액 표기를 고쳤습니다.' }).end('문서 검토 결과를 확인했습니다. 더 할 일은 없습니다.');
+  handBack(s.tick(4 * MIN), docs, '문서 검토를 마쳤습니다. 예시 두 곳의 금액 표기를 고쳤습니다.').end('문서 검토 결과를 확인했습니다. 더 할 일은 없습니다.');
   return s.endAt(now - 14 * 60 * MIN);
 }
 
@@ -291,39 +304,62 @@ export function buildDemo(now = Date.now(), opts = {}) {
   sessions.push(s6);
 
   // 7 ── working: a long session that has been compacted and is running out of context ─────────
-  const s7 = S(7, shop, { branch: 'chore/ts-migration', name: 'ts-migration', context: 61_000 })
+  const orders = '/work/order-service';
+  const s7 = S(7, orders, { branch: 'chore/ts-migration', name: 'ts-migration', context: 61_000 })
     .prompt('주문 서비스 전체를 TypeScript로 옮겨줘. 한 번에 하나의 모듈씩, 매번 테스트를 통과시키면서.')
     .say('모듈 의존 순서를 정하고 잎 모듈부터 옮깁니다.');
   for (const [i, mod] of ['money', 'address', 'inventory', 'pricing', 'cart'].entries()) {
     s7.tick(6 * MIN).say(`${mod} 모듈을 옮깁니다.`)
-      .tool('Read', { file_path: `${shop}/src/orders/${mod}.js` }, { text: '…' })
-      .tool('Write', { file_path: `${shop}/src/orders/${mod}.ts`, content: 'export {};\n'.repeat(30 + i * 12) })
+      .tool('Read', { file_path: `${orders}/src/orders/${mod}.js` }, { text: '…' })
+      .tool('Write', { file_path: `${orders}/src/orders/${mod}.ts`, content: 'export {};\n'.repeat(30 + i * 12) })
       .tool('Bash', { command: 'npx tsc --noEmit' }, i === 3 ? { error: 'Exit code 2\nsrc/orders/pricing.ts(41,7): error TS2322', ms: 16_000 } : { text: '', ms: 15_000 });
-    if (i === 3) s7.tool('Edit', { file_path: `${shop}/src/orders/pricing.ts`, old_string: 'rate: any', new_string: 'rate: Decimal' }).tool('Bash', { command: 'npx tsc --noEmit' }, { text: '', ms: 15_000 });
+    if (i === 3) s7.tool('Edit', { file_path: `${orders}/src/orders/pricing.ts`, old_string: 'rate: any', new_string: 'rate: Decimal' }).tool('Bash', { command: 'npx tsc --noEmit' }, { text: '', ms: 15_000 });
     s7.tool('Bash', { command: 'npm test -- orders' }, { text: `${60 + i * 9} passing`, ms: 40_000 });
     s7.context += 21_000;
   }
   s7.end('잎 모듈 5개를 옮겼고 테스트는 모두 통과합니다. 다음은 checkout과 fulfillment입니다.')
     .tick(14 * MIN).prompt('좋아. 계속 진행해. checkout은 결제 팀 코드와 맞닿아 있으니 공개 타입은 바꾸지 마.')
     .say('checkout 모듈을 옮깁니다. 공개 타입은 그대로 둡니다.')
-    .tool('Read', { file_path: `${shop}/src/orders/checkout.js` }, { text: '…' })
-    .tool('Write', { file_path: `${shop}/src/orders/checkout.ts`, content: 'export {};\n'.repeat(140) })
+    .tool('Read', { file_path: `${orders}/src/orders/checkout.js` }, { text: '…' })
+    .tool('Write', { file_path: `${orders}/src/orders/checkout.ts`, content: 'export {};\n'.repeat(140) })
     .compact({ preTokens: 182_000 });
   s7.context = 148_000;
   s7.say('fulfillment 모듈을 옮깁니다.')
-    .tool('Read', { file_path: `${shop}/src/orders/fulfillment.js` }, { text: '…' })
-    .tool('Write', { file_path: `${shop}/src/orders/fulfillment.ts`, content: 'export {};\n'.repeat(90) })
+    .tool('Read', { file_path: `${orders}/src/orders/fulfillment.js` }, { text: '…' })
+    .tool('Write', { file_path: `${orders}/src/orders/fulfillment.ts`, content: 'export {};\n'.repeat(90) })
     .tool('Bash', { command: 'npx tsc --noEmit' }, { text: '', ms: 17_000 });
   s7.context = 171_000;
   s7.say('마지막으로 통합 테스트를 돌립니다.').pending('Bash', { command: 'npm test' })
     .endAt(now - 50_000).live('busy');
   sessions.push(s7);
 
-  // 8 ── idle: reviewed days ago ────────────────────────────────────────────────────────────────
-  const s8 = S(8, '/work/analytics', { branch: 'main', name: 'weekly-report' })
+  // 8 ── idle: reviewed days ago, and what followed the person's decisions: an allowed call that ended, a directive with a
+  // file and a passing test after it, a subagent that changed files and later handed back ──────────────────────────────
+  const reports = '/work/analytics';
+  const drop = 'psql analytics -c "DROP TABLE tmp_weekly_report"';
+  let writer = null;
+  const s8 = S(8, reports, { branch: 'main', name: 'weekly-report' })
     .prompt('주간 리포트 쿼리가 느려. 실행 계획을 보고 인덱스를 제안해줘.')
     .tool('Bash', { command: 'psql -c "EXPLAIN ANALYZE SELECT …"' }, { text: 'Seq Scan on events', ms: 8000 })
     .end('events(created_at, account_id) 복합 인덱스를 제안합니다. 예상 실행 시간은 41초에서 0.6초입니다.')
+    .tick(12 * MIN).prompt('그 인덱스로 가자. 쿼리는 하위 에이전트에게 맡기고, 실험에 쓴 표는 지워줘.')
+    .agent({ type: 'general-purpose', description: '주간 리포트 쿼리 고치기', background: true, build: (a) => {
+      writer = a.tool('Read', { file_path: `${reports}/queries/weekly.sql` }, { text: 'SELECT …' })
+        .tool('Edit', { file_path: `${reports}/queries/weekly.sql`, old_string: 'WHERE date(created_at) >= :from', new_string: 'WHERE created_at >= :from\n  AND created_at < :to' })
+        .tool('Write', { file_path: `${reports}/migrations/021_events_index.sql`, content: 'CREATE INDEX CONCURRENTLY events_created_account\n  ON events (created_at, account_id);\n' })
+        .say('쿼리와 마이그레이션 021을 썼습니다.');
+    } })
+    .say('실험에 쓴 표를 지웁니다.')
+    .tool('Bash', { command: drop }, { text: 'DROP TABLE', ms: 2 * MIN });
+  const dropped = s8.openedLast;
+  s8.end('쿼리와 마이그레이션을 고쳤고 실험용 표를 지웠습니다.')
+    .stopFeedback('mq2c-5d1e80b7a6', '예전 쿼리와 결과가 같은지도 테스트로 확인해줘.')
+    .say('고친 쿼리의 결과를 예전 결과와 견줍니다.')
+    .tool('Write', { file_path: `${reports}/tests/test_weekly.py`, content: 'def test_same_rows_as_before():\n    ...\n'.repeat(6) })
+    .tool('Bash', { command: 'python -m pytest tests/test_weekly.py -q' }, { text: '6 passed', ms: 9000 })
+    .end('예전 쿼리와 결과가 같습니다. 테스트 6개가 통과합니다.');
+  handBack(s8.tick(3 * MIN), writer, '마이그레이션 021의 되돌리기도 확인했습니다.')
+    .end('되돌리기까지 확인됐습니다. 더 할 일은 없습니다.')
     .endAt(now - 3 * 24 * 60 * MIN);
   sessions.push(s8);
 
@@ -340,7 +376,16 @@ export function buildDemo(now = Date.now(), opts = {}) {
   sessions.push(longDay(now, opts));
 
   const after = (desk, state) => {
-    const asked = desk.requestApproval({ sessionId: s6.id, tool: 'Bash', command: 'git push --force-with-lease origin release/2.4', segment: 'git push --force-with-lease origin release/2.4', rule: 'force-push', why: '원격 이력을 덮어씁니다', cwd: app, timeoutSec: 86_400 });
+    // What the person decided in 8, as the desk's journals hold it, at the times of the transcript. The desk reads them
+    // again before anything is asked of it below: that lets go of every request still waiting.
+    const came = Date.parse(s8.records.find((r) => r.message?.content?.[0]?.tool_use_id === dropped).timestamp);
+    const told = Date.parse(s8.records.find((r) => r.attachment?.hookEvent === 'Stop').timestamp);
+    state.appendLog('approvals', { id: 'ap-demo-drop', sessionId: s8.id, tool: 'Bash', command: drop, segment: drop, rule: 'drop-data', why: 'Deletes data.', cwd: reports, toolUseId: dropped,
+      requestedAt: came - 2 * MIN + 400, deadline: came + 8 * MIN, decision: 'allow', decidedAt: came - 5000, decidedBy: 'human' });
+    state.write(s8.id, 'directives', [{ id: 'mq2c-5d1e80b7a6', text: '예전 쿼리와 결과가 같은지도 테스트로 확인해줘.', when: 'now', status: 'delivered', queuedAt: told - 90_000, deliveredAt: told, via: 'Stop' }]);
+    desk.readApprovals?.();
+    desk.readSession?.(s8.id);
+    const asked = desk.requestApproval({ sessionId: s6.id, tool: 'Bash', toolUseId: s6.openedLast, command: 'git push --force-with-lease origin release/2.4', segment: 'git push --force-with-lease origin release/2.4', rule: 'force-push', why: '원격 이력을 덮어씁니다', cwd: app, timeoutSec: 86_400 });
     desk.setNorthStar(s7.id, '주문 서비스를 TypeScript로 이전한다. 모듈 하나씩, 매번 테스트 통과. checkout의 공개 타입은 바꾸지 않는다.');
     desk.queueDirective(s4.id, '같은 테스트를 반복하지 말고 docker compose의 healthcheck 설정부터 확인해줘.');
     state.markSeen(s8.id, Date.parse(s8.records.at(-1).timestamp));
@@ -352,17 +397,37 @@ export function buildDemo(now = Date.now(), opts = {}) {
   return { sessions, after, pulse: s2, waking: s5, gated: s6 };
 }
 
+/** The two sessions of a second account (tests only): both stopped at its five-hour limit, their terminals open. */
+function workFleet(now) {
+  const stopped = (n, cwd, branch, name, prompt, said, ago) => S(n, cwd, { branch, name }).prompt(prompt).say(said)
+    .rateLimited('five_hour', now + 96 * MIN).endAt(now - ago * MIN).live('idle');
+  // No 11: its id would begin as the first session's does, and a screen shows the first eight characters.
+  return [
+    stopped(12, '/work/billing', 'feat/invoice-sync', 'invoice-sync', '청구서 동기화를 하루 한 번에서 한 시간마다로 바꿔줘.', '동기화 작업의 주기와 잠금을 확인합니다.', 12),
+    stopped(13, '/work/support-desk', 'fix/macro-search', 'macro-search', '상담 매크로 검색이 한글 초성으로도 되게 해줘.', '검색 색인을 만드는 코드를 봅니다.', 11),
+  ];
+}
+
 /**
- * Writes the demo fleet into `root` (a fake Claude config dir) and seeds what the human "already did". What answers the
- * person in a live demo rides with the pulse (`pulse.alongside`): startPulse starts the resting session's fake waiter and
- * the end of the asked call (startGate), and stops them with the pulse, so a demo that runs no pulse (a snapshot,
- * `--once`) has neither, and its policy is left as it was. `pulse.mail` is what the moving session takes from the desk, and
- * `pulse.halted` whether the person stopped it, asked as a hook asks at a tool call.
+ * Writes the demo fleet into `to` (a fake Claude config dir) and seeds what the human "already did". Given two folders it
+ * writes a second account's two stopped sessions into the second (tests only). What answers the person in a live demo rides
+ * with the pulse (`pulse.alongside`): startPulse starts the resting session's fake waiter and the end of the asked call
+ * (startGate), and stops them with the pulse, so a demo that runs no pulse (a snapshot, `--once`) has neither, and its
+ * policy is left as it was. `pulse.mail` is what the moving session takes from the desk, and `pulse.halted` whether the
+ * person stopped it, asked as a hook asks at a tool call.
+ * @param {string|string[]} to
+ * @returns what buildDemo makes, `asked` (the id of the approval that waits) and, given two folders, `work`: the sessions
+ *   of the second, which `sessions` does not hold
  */
-export function writeDemo(root, desk, state, now = Date.now()) {
+export function writeDemo(to, desk, state, now = Date.now()) {
+  const [root, second] = [to].flat();
   // Background commands write their output under the demo's own temporary directory, inside the tree.
   const demo = buildDemo(now, { tmp: path.join(root, 'tmp') });
   writeTree(root, demo.sessions);
+  if (second) {
+    demo.work = workFleet(now);
+    writeTree(second, demo.work, { pid: 4200 });      // a process is one session's, whichever account it is of
+  }
   demo.asked = demo.after(desk, state);
   demo.pulse.alongside = () => {
     const stops = [startWaiter({ root, desk, state, session: demo.waking }), startGate({ root, desk, session: demo.gated, asked: demo.asked })];

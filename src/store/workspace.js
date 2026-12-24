@@ -24,7 +24,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { redact, MASK } from '../core/redact.js';
 import { isScratchPath, isWithin, relPath } from '../core/text.js';
-import { LIMITS, canonicalPath, cleanOutput, fileKindOf, imageTypeOf, inClaudeDir, isHeavy, isNetworkPath, maskKeyTail, maskKindOf, maskValues, placeRefusal, policyWhy, resolveIn, rootKind, windowsRefusal } from '../core/pathpolicy.js';
+import { fileKeyOf, spelledPath, wholePath } from '../core/evidence.js';
+import { LIMITS, canonicalPath, cleanOutput, fileKindOf, imageTypeOf, inClaudeDir, isHeavy, isNetworkPath, maskKeyTail, maskKindOf, maskValues, mayAskDisk, placeRefusal, policyWhy, resolveIn, rootKind, windowsRefusal } from '../core/pathpolicy.js';
 import { centaurHome, claudeRoot } from './paths.js';
 
 const WIN = process.platform === 'win32';
@@ -426,6 +427,12 @@ export async function read(root, rel, { maxKiB, env } = {}) {
 
 // ── roots and the files a session wrote ─────────────────────────────────────────────────────────
 const isAbsolute = (p) => p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p) || /^[\\/]{2}/.test(p);
+/**
+ * Is it written as a path in the writer's home directory, which the text does not place (`~/notes.md`)? "~name/notes.md" is
+ * not taken for one here: the session's own list cuts a path of its directory short, so it can be the folder "~name" in
+ * it. So can "~/notes.md" be the folder "~" in it: touched() asks the count.
+ */
+const underHome = (p) => /^~[\\/]/.test(p);
 
 /**
  * The directories of a session the viewer may start from: where it is now, and where it started.
@@ -449,12 +456,11 @@ function absoluteOf(p, cwd) {
   return `${cwd.replace(/[\\/]+$/, '')}${sep}${sep === '\\' ? p.replace(/\//g, '\\') : p}`;
 }
 
-/** The files the session changed (Edit, Write), most changed first, as many as the viewer lists. */
+/** The files the session changed (Edit, Write), as its model keeps them, most changed first. */
 function changedFiles(detail) {
   return (Array.isArray(detail?.files) ? detail.files : [])
     .filter((f) => f && typeof f.path === 'string' && f.path && (Number(f.edits) || 0) + (Number(f.writes) || 0) > 0)
-    .sort((a, b) => ((b.edits ?? 0) + (b.writes ?? 0)) - ((a.edits ?? 0) + (a.writes ?? 0)) || (b.last ?? 0) - (a.last ?? 0))
-    .slice(0, LIMITS.touched);
+    .sort((a, b) => ((b.edits ?? 0) + (b.writes ?? 0)) - ((a.edits ?? 0) + (a.writes ?? 0)) || (b.last ?? 0) - (a.last ?? 0));
 }
 
 /**
@@ -468,7 +474,7 @@ export async function placeFiles(detail, cwdAt) {
   // the same relative path from another directory since moves its last touch (lastLine), not the file it changed (E14).
   const own = (f) => typeof f?.cwd !== 'string' && typeof f?.editCwd === 'string' && f.editCwd !== '';
   if (Array.isArray(detail?.files) && detail.files.some(own)) detail = { ...detail, files: detail.files.map((f) => (own(f) ? { ...f, cwd: f.editCwd } : f)) };
-  const need = changedFiles(detail).filter((f) => !isAbsolute(f.path) && typeof f.cwd !== 'string' && Number.isInteger(f.lastLine));
+  const need = changedFiles(detail).filter((f) => !isAbsolute(f.path) && typeof f.cwd !== 'string' && Number.isInteger(f.lastLine)).slice(0, LIMITS.touched);
   const lines = [...new Set(need.map((f) => f.lastLine))];
   const cwd = new Map();
   for (let i = 0; i < lines.length; i += 16) {
@@ -479,26 +485,52 @@ export async function placeFiles(detail, cwdAt) {
 }
 
 /**
- * The files the session changed (Edit, Write), most changed first: what the viewer opens first. A path the model keeps
- * relative is taken against the directory it was written from (`cwd`, from placeFiles()); one whose directory is not
- * known is not listed. Each path is spelled as canonicalPath() spells it, and listed once.
- * @returns {{path:string, edits:number, writes:number, scratch:boolean, outside:boolean}[]}
+ * The files the session and its subagents changed (Edit, Write), most changed first: what the viewer opens first. Each
+ * path is spelled as canonicalPath() spells it, one under "~" as it was written, and a file is listed once however it was
+ * spelled (fileKeyOf; the directory the session started in says whether case tells two files under "~" apart).
+ *
+ * First the files the session's count counts (counts.files), none of them scratch: its own (`filesOwn`), then those its
+ * subagents changed (`filesByAgents`), whose counts go to the session's row where it changed the file too, and else to a
+ * row marked `byAgents`. What is left of the session's own list (`files`) is what the count leaves out: its scratch files.
+ * A path that list keeps relative is taken against the directory it was written from (`cwd`, from placeFiles()); one
+ * whose directory is not known is not listed. "~/notes.md" there is a path under the home directory, or one of a folder
+ * "~" in that directory cut short: it is left out when the count holds either, and else it is listed as written. A
+ * detail that carries no `filesOwn` has that list alone, each file judged here.
+ * @param {number} [limit] rows at most
+ * @returns {{path:string, edits:number, writes:number, scratch:boolean, outside:boolean, byAgents?:true}[]}
  */
-export function touched(detail, env) {
-  const projects = rootsOf(detail, env).filter((r) => r.kind === 'project').map((r) => r.path);
-  const out = [];
-  for (const f of changedFiles(detail)) {
-    const written = isAbsolute(f.path) ? f.path : typeof f.cwd === 'string' && f.cwd ? absoluteOf(f.path, f.cwd) : null;
-    if (!written) continue;
+export function touched(detail, env, limit = LIMITS.touched) {
+  const projects = rootsOf(detail, env).filter((r) => r.kind === 'project').map((r) => wholePath(r.path));
+  const keyOf = (abs) => fileKeyOf(abs, detail?.cwd);
+  const rows = new Map();
+  const add = (written, f, { scratch = null, byAgents = false } = {}) => {
     const c = canonicalPath(written, { win: env?.win ?? WIN });
     const abs = c.ok ? c.abs : written;
-    const same = out.find((o) => o.path === abs);                  // kept twice: relative from its folder, absolute from elsewhere
-    if (same) { same.edits += f.edits ?? 0; same.writes += f.writes ?? 0; continue; }
+    const key = keyOf(abs);
+    const same = rows.get(key);                                    // kept twice: relative from its folder, absolute from elsewhere
+    if (same) { same.edits += f.edits ?? 0; same.writes += f.writes ?? 0; return; }
     const home = projects.find((dir) => isWithin(abs, dir));
     // Scratch is judged inside the project, as the session model judges it: a project that lives in /tmp is a project.
-    out.push({ path: abs, edits: f.edits ?? 0, writes: f.writes ?? 0, scratch: isScratchPath(home ? relPath(abs, home) : abs), outside: !home });
+    rows.set(key, { path: abs, edits: f.edits ?? 0, writes: f.writes ?? 0, scratch: scratch ?? isScratchPath(home ? relPath(abs, home) : abs), outside: !home, ...(byAgents ? { byAgents } : {}) });
+  };
+  const own = Array.isArray(detail?.filesOwn) ? detail.filesOwn : null;
+  const theirs = Array.isArray(detail?.filesByAgents) ? detail.filesByAgents : [];
+  for (const f of own ?? []) add(f.abs, f, { scratch: false });
+  for (const f of theirs) add(f.abs, f, { scratch: false, byAgents: true });
+  // The counted files under both their keys: as they were counted, and as they are listed.
+  const counted = own ? new Set([...rows.keys(), ...[...own, ...theirs].map((f) => keyOf(f.abs))]) : null;
+  for (const f of changedFiles(detail)) {
+    const home = underHome(f.path);
+    const at = isAbsolute(f.path) ? f.path : typeof f.cwd === 'string' && f.cwd ? absoluteOf(f.path, f.cwd) : null;
+    // The model keeps a share's path with "/", which canonicalPath() reads as a POSIX one.
+    const placed = at?.startsWith('//') ? spelledPath(at, f.cwd ?? detail?.cwd) : at;
+    const written = home ? f.path : placed;
+    if (!written || counted?.has(keyOf(written)) || counted?.has(fileKeyOf(f.path, f.cwd)) || (home && counted?.has(keyOf(placed)))) continue;
+    add(written, f, own ? { scratch: true } : {});
   }
-  return out;
+  const out = [...rows.values()];
+  if (own) out.sort((a, b) => (b.edits + b.writes) - (a.edits + a.writes));
+  return out.slice(0, limit);
 }
 
 /** The folder a canonical absolute path is in: "/a" for "/a/b", "/" for "/a", "C:\" for "C:\a". */
@@ -508,13 +540,17 @@ function parentOf(abs) {
 }
 
 /**
- * A file the session wrote, by its absolute path, wherever it is (a plan in the scratch folder): only a path touched()
- * lists, only when no link lies on the way, never in a key folder, Claude Code's or Centaur's own directory. The path is
- * judged as canonicalPath() spells it — "//root/.claude/x" is "/root/.claude/x"; a stream or a trailing dot or space is
- * refused — and again as its real path spells it (an 8.3 name in long names); what opens is pinned to what was checked.
- * (The path comes from a transcript: being listed there says the session wrote it, not that it is still that file.)
+ * A file the session or a subagent of it wrote, by its absolute path, wherever it is (a plan in the scratch folder): only
+ * a path touched() lists, only when no link lies on the way, never in a key folder, Claude Code's or Centaur's own
+ * directory. The path is judged as canonicalPath() spells it — "//root/.claude/x" is "/root/.claude/x"; a stream or a
+ * trailing dot or space is refused — and again as its real path spells it (an 8.3 name in long names); what opens is
+ * pinned to what was checked. (The path comes from a transcript: being listed there says it was written there, not that
+ * it is still that file.) One on a network share is opened only where the session stands on that share (mayAskDisk()):
+ * elsewhere it is refused before the disk is asked anything, whoever asks for it.
+ * @param {{maxKiB?:number, env?:object, stood?:string[]}} [opts] stood: the directories the session and its subagents stood
+ *   in (Index#stoodIn); unsaid, the two the detail carries
  */
-export async function readTouched(detail, abs, { maxKiB, env } = {}) {
+export async function readTouched(detail, abs, { maxKiB, env, stood = [detail?.cwd, detail?.resume?.cwd] } = {}) {
   const e = envOf(env);
   const shown = typeof abs === 'string' ? abs.slice(0, LIMITS.pathChars) : '';
   const c = canonicalPath(abs, { win: e.win });
@@ -524,6 +560,7 @@ export async function readTouched(detail, abs, { maxKiB, env } = {}) {
   if (policy.act === 'refuse') return { path: shown, kind: 'refused', why: policy.why };
   if (inClaudeDir(c.abs, e)) return { path: shown, kind: 'refused', why: 'secret_dir' };
   if (rootKind(parentOf(c.abs), e) === 'refused') return { path: shown, kind: 'refused', why: 'refused_root' };
+  if (!mayAskDisk(c.abs, stood)) return { path: shown, kind: 'refused', why: 'unc' };
   const full = path.resolve(c.abs);
   const linked = await linkOnTheWay(full);
   if (linked !== false) return { path: shown, kind: 'refused', why: linked === true ? 'link' : linked };

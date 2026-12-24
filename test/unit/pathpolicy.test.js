@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { growth } from '../helpers.js';
-import { canonicalPath, cleanOutput, imageTypeOf, inClaudeDir, insideDir, isNetworkPath, maskKeyTail, maskValues, maskKindOf, placeRefusal, policyOf, policyWhy, resolveIn, rootKind, windowsRefusal, fileKindOf, isHeavy } from '../../src/core/pathpolicy.js';
+import { canonicalPath, cleanOutput, imageTypeOf, inClaudeDir, insideDir, isNetworkPath, maskKeyTail, maskValues, maskKindOf, mayAskDisk, placeRefusal, policyOf, policyWhy, resolveIn, rootKind, shareOf, windowsRefusal, fileKindOf, isHeavy } from '../../src/core/pathpolicy.js';
 import { MASK } from '../../src/core/redact.js';
 
 const ROOT = '/work/shop-api';
@@ -536,6 +536,30 @@ test('isNetworkPath: a UNC or device spelling, every way Windows writes one, is 
     assert.equal(isNetworkPath(p), true, p);
   }
   for (const p of ['C:\\proj\\README.md', 'c:/proj/README.md', '/work/README.md', 'README.md', 'docs\\a.md', '', null, undefined, 42]) assert.equal(isNetworkPath(p), false, String(p));
+});
+
+test('shareOf: one key for a server and a share, however it is written; a device or a server alone has none', () => {
+  for (const p of ['\\\\srv\\share', '\\\\SRV\\Share\\a.md', '//srv/share/a.md', '\\/srv\\share\\', '\\\\?\\UNC\\srv\\share\\a.md', '//?/unc/srv/share', '\\\\.\\UNC\\srv\\share\\a.md']) {
+    assert.equal(shareOf(p), '\\\\srv\\share', p);
+  }
+  for (const p of ['\\\\srv', '\\\\?\\UNC\\srv', '\\\\?\\C:\\a.md', '\\\\.\\pipe\\x', '\\\\?\\Volume{1}\\a.md', 'C:\\srv\\share', '/srv/share/a.md', 'srv\\share', '', null, 42]) assert.equal(shareOf(p), null, String(p));
+});
+
+test('mayAskDisk: a path of this machine always; a share only where a directory of the session is on it; a device never', () => {
+  const NOTES = '\\\\srv\\share\\notes.md';
+  const TABLE = [
+    // [path, directories the session stood in, asked]
+    ['C:\\work\\a.md', [], true],
+    ['/work/a.md', [], true],
+    [NOTES, [], false],
+    [NOTES, ['C:\\work', '/work', null], false],
+    [NOTES, ['C:\\work', '\\\\SRV\\Share\\app'], true],
+    [NOTES, ['//srv/share'], true],
+    [NOTES, ['\\\\?\\UNC\\srv\\share\\app'], true],
+    [NOTES, ['\\\\srv\\other', '\\\\srv\\share2', '\\\\srv2\\share', '\\\\srv'], false],      // a prefix is not the share
+    ['\\\\.\\pipe\\x', ['\\\\.\\pipe\\x'], false],
+  ];
+  for (const [p, stood, asked] of TABLE) assert.equal(mayAskDisk(p, stood), asked, `${p} from ${JSON.stringify(stood)}`);
 });
 
 test('insideDir: strictly inside one of the directories, as text — POSIX, Windows spellings, a network path', () => {

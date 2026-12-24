@@ -7,6 +7,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { clip } from '../core/text.js';
+import { ACCOUNT_ID } from './state.js';
 
 export const GLANCE_SCHEMA = 'centaur.glance/1';
 const GLANCE_MAX_BYTES = 256 * 1024;
@@ -18,6 +20,13 @@ const GLANCE_GONE_MS = 60_000;
 const TOUCH_MS = 5_000;
 /** How many sessions the glance carries, at most: the tower reads faces for these only (src/cli/tower.js glanceFileWithFaces). */
 export const MAX_SESSIONS = 200;
+/** How many accounts the glance carries, at most: the first of Index#accounts, whose order puts the stopped ones first. */
+export const ACCOUNTS_MAX = 16;
+/** A folder's name and an account's are cut here by a reader. */
+const ACCOUNT_NAME_MAX = 80;
+/** How many config folders the glance names, at most, and how long a path of one a reader keeps. */
+export const FOLDERS_MAX = 64;
+const FOLDER_PATH_MAX = 4096;
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
 
@@ -61,8 +70,10 @@ function sessionsThatFit(file, sessions) {
  * Writes the glance when what it says changed; otherwise only keeps the file fresh. Over 256 KB the last sessions are
  * left out until it fits (the fleet comes ordered, the ones that wait for the human first; `fleet` still counts them all).
  * @param {string} home the state directory
- * @param {object} file the glance file: { schema, at, writer, tower, fleet, rate, account, sessions } — account: { stopped }, the
- *   account band's usage-limit stop (type, resetsAt, sessionId, observedAt; codes and numbers only, D44)
+ * @param {object} file the glance file: { schema, at, writer, tower, fleet, rate, account, folders, sessions } — account: { stopped }, the
+ *   account band's usage-limit stop (type, resetsAt, sessionId, observedAt; codes and numbers only, D44) · folders: the paths of
+ *   the config folders the writer reads, to compare and never to print. With two accounts or more also `accounts`
+ *   (Index#accounts, at most ACCOUNTS_MAX), and each session its account's key (`account`)
  * @param {{now?:number}} [opts] the writer's clock
  * @returns {'written'|'touched'|'same'|'too_large'} too_large: even with no session the file is over 256 KB
  */
@@ -97,6 +108,24 @@ export function removeGlance(home) {
 const isEntry = (e) => e !== null && typeof e === 'object' && !Array.isArray(e)
   && typeof e.id === 'string' && e.id !== '' && typeof e.label === 'string' && typeof e.state === 'string';
 
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+/**
+ * The accounts a reader can draw, of what the file says they are (it can be planted): those with an account's key and a
+ * folder's name, ACCOUNTS_MAX at most, their two names cut. A kind that is not one, a stop with no time to lift and a
+ * report of the limits that is no object are none.
+ */
+const accountsIn = (list) => (Array.isArray(list) ? list : [])
+  .filter((a) => isObject(a) && typeof a.id === 'string' && ACCOUNT_ID.test(a.id) && typeof a.folder === 'string' && a.folder !== '')
+  .slice(0, ACCOUNTS_MAX)
+  .map((a) => ({
+    id: a.id, folder: clip(a.folder, ACCOUNT_NAME_MAX), name: (typeof a.name === 'string' && clip(a.name, ACCOUNT_NAME_MAX)) || null,
+    kind: a.kind === 'personal' || a.kind === 'work' ? a.kind : null,
+    stopped: isObject(a.stopped) && finite(a.stopped.resetsAt) ? a.stopped : null, intake: isObject(a.intake) ? a.intake : null,
+  }));
+
+/** The config folders the file says its writer reads, of what it names (it can be planted): FOLDERS_MAX paths at most, each as written. */
+const foldersIn = (list) => list.filter((f) => typeof f === 'string' && f !== '' && f.length <= FOLDER_PATH_MAX).slice(0, FOLDERS_MAX);
+
 function processAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
 }
@@ -110,7 +139,9 @@ function processAlive(pid) {
  * @param {{now?:number, isAlive?:(pid:number)=>boolean}} [opts]
  * @returns {{file:object, age:number, stale:boolean}|null} null when there is none, it is malformed, over 256 KB,
  *   older than 60 s, has no time that is not in the future, or its writer is gone. Of its sessions only those a reader
- *   can draw are kept (an object with a string id, label and state).
+ *   can draw are kept (an object with a string id, label and state), and of its accounts likewise (accountsIn); with no
+ *   account left there is no `accounts`. Of its folders those it can compare (foldersIn): none left is an empty list, and
+ *   only a file that names no list (0.6.0's) has no `folders`.
  */
 export function readGlance(home, { now = Date.now(), isAlive = processAlive } = {}) {
   let fd;
@@ -137,5 +168,8 @@ export function readGlance(home, { now = Date.now(), isAlive = processAlive } = 
   const age = now - Math.max(...times);
   if (age > GLANCE_GONE_MS) return null;
   if (!isAlive(file.writer.pid)) return null;
-  return { file: { ...file, sessions: file.sessions.filter(isEntry).slice(0, MAX_SESSIONS) }, age, stale: ahead || age > GLANCE_STALE_MS };
+  const kept = { ...file, sessions: file.sessions.filter(isEntry).slice(0, MAX_SESSIONS), accounts: accountsIn(file.accounts) };
+  if (!kept.accounts.length) delete kept.accounts;
+  if (Array.isArray(file.folders)) kept.folders = foldersIn(file.folders); else delete kept.folders;
+  return { file: kept, age, stale: ahead || age > GLANCE_STALE_MS };
 }

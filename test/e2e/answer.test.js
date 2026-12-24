@@ -535,7 +535,9 @@ test('a request a stop settled says the stop denied it, naming nobody, never "de
         if (route.request().method() !== 'POST') { await route.fallback(); return; }
         const res = await passOn(route);
         if (!res) return;
-        const { stopped, ...rest } = await res.json();
+        const body = await bodyOf(res, route);
+        if (!body) return;
+        const { stopped, ...rest } = body;
         await route.fulfill({ response: res, json: rest });
       });
     }

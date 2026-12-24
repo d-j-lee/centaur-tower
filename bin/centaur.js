@@ -54,6 +54,7 @@ Options (statusline)
   --rows <1|2>          A second row: the fleet and the rate limits (default 1)
   --then <command>      Your existing status line command: its lines first, then centaur's
   --face                Put the face of the session's kind of work first (dj kit, no colour)
+  --no-face             With --setup: leave the face out of the entry it prints
   --home <dir>          As for tower
 
 Options (glance)
@@ -101,6 +102,7 @@ Options (doctor)
   --integrations        Also report the status line, the tab ring, the glance and the terminal colours on this machine
   --days <n>            As for tower
 
+  --version             Print the version of this copy and do nothing else
   -h, --help            Print this help and do nothing else
 `;
 
@@ -147,6 +149,7 @@ async function main() {
   }
   const { parseArgs, UsageError, OPTIONS } = await import('../src/cli/args.js');
   if (command === undefined || command === 'help' || command === '--help' || command === '-h') { process.stdout.write(HELP); return; }
+  if (command === '--version') { const { packageVersion } = await import('../src/cli/doctor.js'); process.stdout.write(`${packageVersion() ?? 'unknown version'}\n`); return; }
   if (!Object.hasOwn(OPTIONS, command)) { process.stderr.write(`unknown command: ${command}\n\n${HELP}`); process.exitCode = 2; return; }
   // Asking for help never runs the command, wherever on the line it is asked.
   if (rest.includes('-h') || rest.includes('--help')) { process.stdout.write(HELP); return; }
@@ -161,6 +164,13 @@ async function main() {
     process.stderr.write(`centaur ${command}: ${err.message} — see centaur --help\n`);
     process.exitCode = 2;
     return;
+  }
+  // On a Node.js older than the oldest one tested, a line of its own says so, and the command starts all the same. Not for
+  // the status line, whose output Claude Code reads, nor for doctor, which has a check for it.
+  if (command !== 'statusline' && command !== 'doctor') {
+    const { oldNodeLine } = await import('../src/cli/node.js');
+    const line = oldNodeLine();
+    if (line) process.stderr.write(line);
   }
   switch (command) {
     case 'tower': case 'demo': {
@@ -182,11 +192,7 @@ async function main() {
       const quit = () => { stop().catch(() => {}).finally(() => { setTimeout(() => process.exit(), 2000).unref(); }); };
       for (const signal of STOP_SIGNALS) process.on(signal, quit);
       const { runWatch } = await import('../src/cli/watch.js');
-      try { await runWatch({ ...opts, onStop: (fn) => { stop = fn; } }); } catch (err) {
-        if (!(err instanceof UsageError)) throw err;
-        process.stderr.write(`centaur watch: ${err.message} — see centaur --help\n`);
-        process.exitCode = 2;
-      }
+      await runWatch({ ...opts, onStop: (fn) => { stop = fn; } });
       break;
     }
     case 'brief': {

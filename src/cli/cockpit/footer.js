@@ -13,8 +13,8 @@
 // a row is measured after steady(), so a control character from a transcript (shown as ⟨U+001B⟩) is counted at the width it
 // is drawn, never as nothing. The command head goes through exact() as the approval window draws it.
 import { t, tOr } from '../../../web/js/i18n.js';
-import { liveLine, fleetLine, fleetPlan, stateLabel, toldSignal, compactionWords, dur, oneLine, STATE_STYLE } from '../../../web/js/words.js';
-import { cells, steady, fit } from '../term.js';
+import { liveLine, fleetLine, fleetPlan, stateLabel, stateWords, signalWords, toldSignal, compactionWords, dur, oneLine, STATE_STYLE } from '../../../web/js/words.js';
+import { aside, cells, steady, fit, cutPiece, whole } from '../term.js';
 import { exact } from '../tty/approve.js';
 import { fitHints, FOOTER_HINTS } from './hints.js';
 import { approvalStatus } from '../../core/status.js';
@@ -39,7 +39,8 @@ const piece = (p, text) => (urlOf(p) ? [styleOf(p), text, urlOf(p)] : [styleOf(p
 
 /**
  * Pieces in the steady alphabet, cut to `max` cells with "…" in the piece that does not fit. What is returned is what the
- * screen will draw, measured as it draws it. A piece's link (`[style, text, url]`) stays with it.
+ * screen will draw, measured as it draws it. A piece's link (`[style, text, url]`) stays with it, and one made by
+ * aside() ends where paint() ends it (term.js cutPiece()).
  */
 export function clip(pieces, max) {
   const out = [];
@@ -50,7 +51,7 @@ export function clip(pieces, max) {
     if (!text) continue;
     const w = cells(text);
     if (used + w <= max) { out.push(piece(p, text)); used += w; continue; }
-    const cut = fit(text, max - used);
+    const cut = cutPiece(p, fit(text, max - used));
     if (cut) out.push(piece(p, cut));
     break;
   }
@@ -203,7 +204,8 @@ function contextWords() {
 
 /**
  * A live line with how far the next compaction is (compactionWords, D66: an estimate, marked in its words) right after
- * the context's figure: beside it, never instead of it — a line that does not say the context says neither.
+ * the context's figure: beside it, never instead of it — a line that does not say the context says neither. Each part of
+ * it is whole or not there: no narrow row says the estimate without its mark.
  * @param {any[]} pieces a live line (words.js liveLine) @param {object|null} compaction the row's context.compaction
  */
 export function besideContext(pieces, compaction) {
@@ -211,7 +213,26 @@ export function besideContext(pieces, compaction) {
   if (!words) return pieces;
   const said = contextWords();
   const at = pieces.findIndex((p) => Array.isArray(p) && said.test(String(p[1] ?? '')));
-  return at < 0 ? pieces : [...pieces.slice(0, at + 1), ['dim', ' · '], ...words, ...pieces.slice(at + 1)];
+  return at < 0 ? pieces : [...pieces.slice(0, at + 1), ['dim', ' · '], ...words.map(([style, text]) => whole(style, text)), ...pieces.slice(at + 1)];
+}
+
+/** A state as stateLabel() draws it, in one piece: a row with no room for its words and, for a guess, their grade keeps the glyph alone. */
+const statePiece = (state, basis) => aside(STATE_STYLE[state], stateLabel(state, basis).map(textOf).join(''), stateWords(state, basis));
+
+/**
+ * A session's live line as row C and the watch's last row draw it: its state, as everywhere a state is drawn, an inferred
+ * one saying so; what liveLine() says after it; how far the next compaction is (besideContext). No narrow row says a
+ * guess of it without its grade: the state, the last words of the signal's name ("14:20에 스스로 이어 감(추정)",
+ * "응답 없음(추정)") and the estimate are each whole or not there.
+ * @param {object} live src/core/feed.js liveOf() @param {string|null} basis the state's
+ * @param {object|null} compaction the row's context.compaction @param {number} now
+ */
+export function liveWords(live, basis, compaction, now) {
+  const told = toldSignal(live);
+  const name = told ? signalWords(told, now) : '';
+  const after = liveLine(live, now).slice(1).flatMap((p) => (name && Array.isArray(p) && textOf(p).startsWith(name)
+    ? [aside(styleOf(p), name, name.slice(name.lastIndexOf(' · ') + 1)), [styleOf(p), textOf(p).slice(name.length)]] : [p]));
+  return besideContext([statePiece(live.state, basis), ...after], compaction);
 }
 
 /** What row C says of a stop that stands for the focused session (the tower's row: armed or applied, D85): an explicit map. */
@@ -235,9 +256,8 @@ function stopWords(stop, note) {
 }
 
 /**
- * Row C, when nothing else takes it: the focused session's live line. Its state is drawn by stateLabel(), as everywhere a
- * state is drawn: an inferred one says so. A stop that stands for it is said after it, kept whole where the row has room
- * (the live line gives way first), as the queued count is.
+ * Row C, when nothing else takes it: the focused session's live line (liveWords). A stop that stands for it is said after
+ * it, kept whole where the row has room (the live line gives way first), as the queued count is.
  */
 function liveRow(m, max, now) {
   const entries = m.fleet?.entries ?? [];
@@ -246,7 +266,7 @@ function liveRow(m, max, now) {
   const said = stopWords(m.stop, m.stopNote ?? null);
   const stop = said ? [['dim', ' · '], said] : [];
   const queued = [...(Number.isFinite(m.queued) && m.queued > 0 ? [['dim', ' · '], ['cyan', `⏎${m.queued}`]] : []), ...stop];
-  const pieces = m.live ? besideContext([...stateLabel(m.live.state, entry.basis), ...liveLine(m.live, now).slice(1)], m.compaction ?? null) : stateLabel(entry.state, entry.basis);
+  const pieces = m.live ? liveWords(m.live, entry.basis, m.compaction ?? null, now) : [statePiece(entry.state, entry.basis)];
   const suffix = clip(queued, Math.max(0, max - 8));
   const room = Math.max(1, max - widthOf(suffix));
   return [...clip([...head(entry, room), ...pieces], room), ...suffix];

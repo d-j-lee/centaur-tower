@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fake, load, tmpDir, T0 } from '../helpers.js';
-import { evidenceFor } from '../../src/core/evidence.js';
+import { evidenceFor, fileKeyOf, wholePath } from '../../src/core/evidence.js';
 import { turnIndex } from '../../src/core/flow.js';
 import { buildStory } from '../../src/core/story.js';
 import { redact } from '../../src/core/redact.js';
@@ -85,6 +85,11 @@ const DENIALS = {
   user: { error: REJECTED, denial: 'user-rejected' },
   hook: { error: 'PreToolUse:Bash hook error: [Centaur Tower] force-push — Overwrites history on the remote.' },
   auto: { error: 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: x', denial: 'automode-blocked' },
+  headless: { error: 'Centaur Tower gate (force-push — Overwrites history on the remote.): nobody is watching the tower, so confirm here.' },
+  ungranted: { error: "Claude requested permissions to use Bash, but you haven't granted it yet." },
+  message: { error: '<tool_use_error>This call has not run, because a message for you came first.</tool_use_error>' },
+  sleep: { error: '<tool_use_error>Blocked: sleep 45 followed by: npm test.</tool_use_error>' },
+  worktree: { error: 'This agent is isolated in the worktree /w/a1, but this command changes files outside it.' },
 };
 const bash = (f, command, res = { text: 'ok' }) => f.tool('Bash', { command }, res);
 
@@ -134,6 +139,46 @@ test('a subagent\'s check denied before it ran leaves the session\'s state to th
   assert.deepEqual(fs.map((f) => rows[f.id]), ['failing', 'failing', 'verified', 'verified']);
 });
 
+test('a check whose line ends in a command whose exit 1 is not recorded as an error is no pass when no error is recorded; a recorded error is a failure', () => {
+  const ENDS = ['grep x y', 'egrep x y', 'fgrep x y', 'rg x', 'find . -name x', 'diff a b', 'test -f out', '[ -f out ]', 'git diff --stat', 'git grep x'];
+  const after = (cmd, res) => { const s = load(bash(edit(fake().prompt('go')), cmd, res)); return { ev: evidenceFor(s), c: s.commands.at(-1) }; };
+  for (const cmd of ENDS.flatMap((end) => [`npm test && ${end}`, `set -o pipefail; npm test 2>&1 | ${end}`])) {
+    const quiet = after(cmd, { text: '1 failing' });
+    assert.deepEqual([quiet.ev.state, quiet.ev.checks, quiet.c.ok, quiet.c.masked, quiet.ev.unclearRun?.cmd], ['unclear', { test: 'masked' }, true, true, cmd], cmd);
+    const failed = after(cmd, { error: 'Exit code 2\n1 failing' });
+    assert.deepEqual([failed.ev.state, failed.ev.checks, failed.c.exit, failed.c.masked], ['failing', { test: 'fail' }, 2, false], cmd);
+  }
+  for (const cmd of ['npm test && echo done', 'npm test && npm run build', 'npm test && git diff && ls']) assert.equal(after(cmd, { text: 'ok' }).ev.state, 'verified', cmd);
+  // A call with no result yet says nothing of itself; one denied is denied, not hidden.
+  const open = load(edit(fake().prompt('go')).pending('Bash', { command: 'npm test && git diff' })).commands[0];
+  assert.deepEqual([open.ok, open.masked], [null, false]);
+  assert.deepEqual([after('npm test && git diff', DENIALS.user).c.denied, after('npm test && git diff', DENIALS.user).c.masked], [true, false]);
+});
+
+test('a subagent\'s check with such an end does not verify the session either', async () => {
+  const f = edit(fake().prompt('fix it')).agent({ type: 'general-purpose', description: 'run tests', build: (a) => bash(a, 'npm test && git diff --stat', { text: '1 failing' }).end('done') }).end('Done.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const now = () => T0 + 10 * 60_000;
+  const state = new State(tmpDir('centaur-home-'), now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: now }), now, isAlive: () => true });
+  await index.scan();
+  assert.equal(index.overview().sessions[0].evidence, 'unclear');
+});
+
+test('a subagent\'s check that is in the background proves nothing, whether the call asked for it or Claude Code moved it there', async () => {
+  const sub = (how) => ({ type: 'general-purpose', description: 'run tests', build: (a) => { if (how) a.background('npm test', { taskId: 'bsub00001', ...how }).shellDone('bsub00001', { exit: how.exit ?? 0 }); else bash(a, 'npm test'); a.end('done'); } });
+  const fs = [null, {}, { moved: true, printed: 'ok 1 - a' }, { moved: true, exit: 1 }].map((how) => edit(fake().prompt('fix it')).agent(sub(how)).end('Done.'));
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, fs);
+  const now = () => T0 + 10 * 60_000;
+  const state = new State(tmpDir('centaur-home-'), now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: now }), now, isAlive: () => true });
+  await index.scan();
+  const rows = Object.fromEntries(index.overview().sessions.map((r) => [r.id, r.evidence]));
+  assert.deepEqual(fs.map((f) => rows[f.id]), ['verified', 'none', 'none', 'none'], 'the first ran in the foreground');
+});
+
 test('a check cut off before its end is no pass, though its result is not marked an error: the state stays what the checks that ran to the end made it', async () => {
   const cut = { text: '12 passing so far', interrupted: true };
   const alone = evidenceFor(load(bash(edit(fake().prompt('go')), 'npm test', cut)));
@@ -165,4 +210,47 @@ test('redaction masks credentials but keeps the surrounding text readable', () =
 test('redaction can also mask e-mail addresses on request', () => {
   assert.equal(redact('mail me@example.com now'), 'mail me@example.com now');
   assert.equal(redact('mail me@example.com now', { emails: true }), 'mail ‹email› now');
+});
+
+test('fileKeyOf: one key for one file — a drive written the Git Bash, Cygwin and WSL way, either case, relative; a POSIX path keeps its case', () => {
+  const win = 'C:\\Repo';
+  for (const p of ['C:\\Repo\\src\\A.ts', 'c:/repo/src/a.ts', '/c/Repo/src/a.ts', '/cygdrive/c/repo/src/A.ts', '/mnt/c/Repo/src/A.ts', 'src\\A.ts', 'src/lib/../a.ts']) {
+    assert.equal(fileKeyOf(p, win), 'c:/repo/src/a.ts', p);
+  }
+  assert.equal(fileKeyOf('C:\\Repo\\A.ts'), 'c:/repo/a.ts', 'a drive path needs no directory');
+  assert.equal(fileKeyOf('\\\\Host\\Share\\A.ts', win), '//host/share/a.ts', 'a share');
+  for (const p of ['/c/Repo/A.ts', '/c/Repo/lib/../A.ts']) assert.equal(fileKeyOf(p, '/work'), '/c/Repo/A.ts', `from a POSIX directory "/c" is a folder: ${p}`);
+  assert.equal(fileKeyOf('/work/Shop/A.js', '/work/Shop'), '/work/Shop/A.js');
+  assert.notEqual(fileKeyOf('/work/Shop/a.js', '/work/Shop'), fileKeyOf('/work/Shop/A.js', '/work/Shop'));
+  assert.equal(fileKeyOf('src/a.js', '/work/shop/'), '/work/shop/src/a.js');
+  assert.equal(fileKeyOf('src/a.js'), 'src/a.js', 'no directory known: as written');
+  for (const p of ['', null, undefined, 7, {}]) assert.equal(fileKeyOf(p, win), null);
+});
+
+test('wholePath: the path a key is made of, its case as written; a share keeps both its slashes where dots and empty segments are resolved', () => {
+  assert.equal(wholePath('/c/Repo/src/../A.ts', 'C:\\Repo'), 'c:/Repo/A.ts');
+  assert.equal(wholePath('..\\B\\A.ts', '\\\\Host\\Share\\Repo'), '//Host/Share/B/A.ts');
+  assert.equal(wholePath('/work//shop/./A.js'), '/work/shop/A.js');
+  assert.equal(wholePath('//work/shop/A.js', '/work/shop'), '/work/shop/A.js', 'from a POSIX directory "//" is the root');
+  assert.equal(wholePath('A.js', '/'), '/A.js');
+  assert.equal(wholePath(''), null);
+});
+
+test('wholePath: a share is its server and its name, which ".." does not climb past; its long form is the share, and a drive\'s is the drive; another device path keeps its head', () => {
+  for (const [p, whole] of [
+    ['\\\\Host\\Share\\..\\..\\Other\\x\\A.ts', '//Host/Share/Other/x/A.ts'], ['\\\\Host\\Share\\a\\..\\..\\A.ts', '//Host/Share/A.ts'], ['\\\\Host\\Share', '//Host/Share'],
+    ['\\\\?\\UNC\\Host\\Share\\a\\..\\A.ts', '//Host/Share/A.ts'], ['\\\\.\\unc\\Host\\Share\\A.ts', '//Host/Share/A.ts'],
+    ['\\\\?\\C:\\Repo\\a\\..\\A.ts', 'C:/Repo/A.ts'], ['\\\\.\\C:\\Repo\\A.ts', 'C:/Repo/A.ts'],
+    ['\\\\.\\pipe\\x', '//./pipe/x'], ['\\\\?\\GLOBALROOT\\Device\\x', '//?/GLOBALROOT/Device/x'],
+  ]) for (const cwd of [null, 'C:\\Repo', '\\\\Host\\Share\\Repo']) assert.equal(wholePath(p, cwd), whole, `${p} from ${cwd}`);
+  assert.equal(wholePath('..\\..\\..\\..\\A.ts', '\\\\Host\\Share\\Repo\\src'), '//Host/Share/A.ts', 'a relative path does not climb past it either');
+});
+
+test('wholePath: a path under a home directory is one whatever directory it was written from, and is left as it is written', () => {
+  for (const cwd of ['/work', 'C:\\Repo', '\\\\Host\\Share', null]) {
+    for (const [p, whole] of [['~/x.md', '~/x.md'], ['~user/x.md', '~user/x.md'], ['~/a/../x.md', '~/x.md'], ['~\\x.md', '~/x.md']]) assert.equal(wholePath(p, cwd), whole, `${p} from ${cwd}`);
+  }
+  assert.equal(wholePath('./~x', '/work'), '/work/~x', 'a name in this directory that begins with "~"');
+  assert.equal(wholePath('a/~x', '/work'), '/work/a/~x');
+  assert.deepEqual([fileKeyOf('~/A.md', '/work'), fileKeyOf('~/A.md', 'C:\\Repo'), fileKeyOf('~/A.md')], ['~/A.md', '~/a.md', '~/A.md'], 'its case counts as it does where the session stood');
 });

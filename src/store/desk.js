@@ -243,7 +243,9 @@ function approvalFrom(a) {
     decision: a.decision.slice(0, 20), note: str(a.note, kind === 'plan' ? MAX_PLAN_NOTE : 500), decidedAt: typeof a.decidedAt === 'number' && Number.isFinite(a.decidedAt) ? a.decidedAt : null, decidedBy: label(a.decidedBy),
     grants: grantsOf(a.grants), ...(a.stopped === true ? { stopped: true } : {}),
   };
-  if (kind === 'gate') return { ...base, ...(wordOf(a.inputHash, INPUT_HASH) ? { inputHash: a.inputHash } : {}) };
+  if (kind === 'gate') {
+    return { ...base, ...(wordOf(a.inputHash, INPUT_HASH) ? { inputHash: a.inputHash } : {}), ...(wordOf(a.toolUseId, TOOL_USE_ID) ? { toolUseId: a.toolUseId } : {}) };
+  }
   const text = str(a.text, MAX_SHOWN) || base.command;
   return {
     ...base, kind, command: text, text, length: num(a.length) || text.length, toolUseId: wordOf(a.toolUseId, TOOL_USE_ID), inputHash: wordOf(a.inputHash, INPUT_HASH),
@@ -913,7 +915,7 @@ export class Desk {
 
   // ── approvals ─────────────────────────────────────────────────────────────────────────────────
   /**
-   * @param {{sessionId:string, tool:string, command:string, segment?:string, rule:string, why?:string, cwd?:string|null, agentId?:string|null, timeoutSec?:number, grants?:boolean|null}} request
+   * @param {{sessionId:string, tool:string, command:string, segment?:string, rule:string, why?:string, cwd?:string|null, agentId?:string|null, timeoutSec?:number, grants?:boolean|null, inputHash?:string|null, toolUseId?:string|null}} request
    *   command: everything that would run; segment: the simple command inside it that matched the rule; grants: what an
    *   allow does as the hook will act on it (true: it also skips Claude Code's own permission check), null when not known —
    *   kept for the surfaces to word Allow by, never handed back to the hook
@@ -921,7 +923,7 @@ export class Desk {
    *   when the desk gives up on a hook that never came back (a grace later)
    * @throws {ApprovalLimitError} when too many requests are already waiting
    */
-  requestApproval({ sessionId, tool, command, segment = '', rule, why = '', cwd = null, agentId = null, timeoutSec = DEFAULT_CONFIG.gate.timeoutSec, grants = null, inputHash = null }) {
+  requestApproval({ sessionId, tool, command, segment = '', rule, why = '', cwd = null, agentId = null, timeoutSec = DEFAULT_CONFIG.gate.timeoutSec, grants = null, inputHash = null, toolUseId = null }) {
     this.assertRoom(sessionId);
     const now = this.clock();
     const sec = typeof timeoutSec === 'number' && Number.isFinite(timeoutSec) && timeoutSec > 0 ? timeoutSec : DEFAULT_CONFIG.gate.timeoutSec;
@@ -933,6 +935,9 @@ export class Desk {
       // The tool input's hash as the hook took it (src/core/answer.js inputHash), or null: what tells a permission check of
       // the same call that follows an allow of this one (`again`). Never shown.
       inputHash: wordOf(inputHash, INPUT_HASH),
+      // The tool call this request is about, or null: not said (an older hook), or not in an id's form. Any local process can
+      // make one up, so nothing that is allowed rests on it (D7).
+      toolUseId: wordOf(toolUseId, TOOL_USE_ID),
     };
     this.approvals.set(a.id, a);
     return { ...a };

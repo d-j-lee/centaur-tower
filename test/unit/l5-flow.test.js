@@ -50,3 +50,10 @@ test('sinceOf: a subagent\'s pushes and merges after the baseline count, given i
   assert.deepEqual(sinceOf(s, at + 1500, { extra: { runs: [], changes: [], sent } }).outbound, { push: 0, pr: 1 }, 'only what came after the baseline');
   assert.deepEqual(sinceOf(s, seenAt).outbound, { push: 0, pr: 0 }, 'without the subagents\' work, the session\'s own');
 });
+
+test('the lite detail cuts filesByAgents and says how many there are; the session\'s own counted files stay out of it', () => {
+  const rows = Array.from({ length: 60 }, (_, i) => ({ path: `f${i}.js`, abs: `/work/shop-api/f${i}.js`, edits: 1, writes: 0, added: 1, removed: 0, last: i, agents: 1 }));
+  const lite = liteOf({ story: { turns: [] }, filesByAgents: rows, filesOwn: rows });
+  assert.deepEqual([lite.filesByAgents.length, lite.filesByAgentsTotal, 'filesOwn' in lite], [50, 60, false]);
+  assert.deepEqual([liteOf({}).filesByAgents, liteOf({}).filesByAgentsTotal], [[], 0], 'a detail without them');
+});

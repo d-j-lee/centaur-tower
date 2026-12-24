@@ -155,7 +155,11 @@ function runOf({ b, runId, disk, subs, now, live, session }) {
   };
 }
 
-function shellOf(sh, live, session) {
+/**
+ * One background command (the session model's `shells`): how it stands, and what says so.
+ * @param {object} sh @param {{alive?:boolean, liveSince?:number|null, restart?:object|null}} live see lives() @param {object} session
+ */
+export function shellOf(sh, live, session) {
   const ended = sh.endTs !== null && sh.status !== null;
   const lost = !ended && namedLost(session, sh.taskId);
   const status = ended ? own(SHELL_END, sh.status) ?? 'unknown' : lost ? 'lost' : lives(sh, live) ? 'running' : 'unknown';

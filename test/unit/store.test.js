@@ -128,6 +128,22 @@ test('state: the tower heartbeat goes stale', () => {
   assert.equal(st.towerAlive(1_060_000), null);
 });
 
+test('state: a heartbeat 20 s or more ahead of the clock is a tower only while its process runs; one behind, or ahead by less, is read by its age alone', () => {
+  const st = new State(tmpDir());
+  const at = 1_000_000;
+  st.writeTower({ pid: process.pid, port: 7373 }, at);
+  assert.equal(st.towerAlive(at - 1)?.port, 7373, 'the clock went back and the tower runs');
+  assert.equal(st.towerAlive(at - 3_600_000)?.port, 7373, 'however far');
+  for (const pid of [2 ** 22 + 12345, undefined, null, 0, -1, '1', 1.5]) {
+    st.writeTower({ pid, port: 7373 }, at);
+    for (const ahead of [20_000, 3_600_000]) assert.equal(st.towerAlive(at - ahead), null, `pid ${String(pid)}, ${ahead} ms ahead`);
+    for (const ahead of [19_999, 1, 0, -19_999]) assert.equal(st.towerAlive(at - ahead)?.port, 7373, `pid ${String(pid)}, ${ahead} ms ahead`);
+    assert.equal(st.towerAlive(at + 20_000), null, `pid ${String(pid)}, stale`);
+    // By its heartbeat alone, as the hooks of 0.6.0 and older read it: ahead by whatever it is, no process looked at.
+    assert.deepEqual([st.towerRecord(at - 3_600_000)?.port, st.towerRecord(at + 19_999)?.port, st.towerRecord(at + 20_000)], [7373, 7373, null], `pid ${String(pid)}, the record alone`);
+  }
+});
+
 test('state: files are private to the user on POSIX systems', { skip: process.platform === 'win32' }, () => {
   const st = new State(tmpDir());
   st.appendEvent('sess-1', { event: 'Stop' });
@@ -499,8 +515,35 @@ test('index: a background agent is running while its transcript moves, done once
   assert.equal((await quiet.detail(f.id)).agents[0].status, 'completed');
 });
 
+test('index: a denied Agent call is no subagent on the board or in the detail; one that has a transcript is listed as its call says', async () => {
+  const no = { error: "The user doesn't want to proceed with this tool use. The tool use was rejected", denial: 'user-rejected' };
+  const f = fake().prompt('go').pending('Agent', { description: '검토', subagent_type: 'Explore', prompt: 'x' });
+  const t = tree(() => [f]);
+  const index = mkIndex(t);
+  const counted = () => index.overview().sessions[0].agents;
+  await index.scan();
+  assert.deepEqual(counted(), { total: 1, running: 1, failed: 0 }, 'while its result is out it is listed as running');
+  const file = path.join(t.root, 'projects', encodeCwd(f.cwd), `${f.id}.jsonl`);
+  const before = f.records.length;
+  f.result(no).end('알겠습니다');
+  fs.appendFileSync(file, f.records.slice(before).map((r) => JSON.stringify(r)).join('\n') + '\n');
+  await index.scan();
+  assert.deepEqual(counted(), { total: 0, running: 0, failed: 0 });
+  assert.deepEqual((await index.detail(f.id)).agents, []);
+  assert.deepEqual(index.timeline(T0 - 1).lanes[0].agents, []);
+  // A transcript of its own says it ran, whatever its call's result says: its row is the call's, as any call's that failed.
+  const g = fake().prompt('go').agent({ type: 'Explore', description: '조사', running: true, build: (a) => a.tool('Grep', { pattern: 'x' }, { text: 'y' }) }).result(no).end('멈췄습니다');
+  const at = Date.parse(g.records.findLast((r) => r.toolDenialKind).timestamp);
+  const ran = mkIndex(tree(() => [g]));
+  await ran.scan();
+  const d = await ran.detail(g.id);
+  assert.deepEqual(d.agents.map((a) => [a.agentId, a.toolUseId, a.description, a.status, a.endTs, a.hasTranscript, Number.isInteger(a.line)]),
+    [[g.agents[0].agentId, g.agents[0].meta.toolUseId, '조사', 'failed', at, true, true]]);
+  assert.equal(ran.overview().sessions[0].agents.failed, 1);
+});
+
 test('index: the timeline gives one lane per recent session with its turns and human prompts', async () => {
-  const f = fake().prompt('첫 요청').tool('Bash', { command: 'npm test' }, { error: 'Exit code 1' }).end('끝').tick(60_000).prompt('두 번째').end('끝');
+  const f = fake().prompt('첫 요청').tool('Bash', { command: 'npm test' }, { error: 'Exit code 1' }).tool('Bash', { command: 'git push' }, { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' }).end('끝').tick(60_000).prompt('두 번째').end('끝');
   const t = tree(() => [f]);
   const index = mkIndex(t);
   await index.scan();
@@ -508,7 +551,8 @@ test('index: the timeline gives one lane per recent session with its turns and h
   assert.equal(lane.id, f.id);
   assert.deepEqual(lane.turns.map((x) => x.n), [1, 2]);
   assert.equal(lane.prompts.length, 2);
-  assert.equal(lane.errors.length, 1);
+  assert.equal(lane.errors.length, 1, 'the failed call; a denied one is no tool error');
+  assert.equal(index.overview().sessions[0].counts.errors, 1);
   assert.deepEqual(index.timeline(T0 + 86_400_000).lanes, []);
 });
 

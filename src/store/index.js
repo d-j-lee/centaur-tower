@@ -12,22 +12,24 @@ import { RunFiles } from './jobs.js';
 import { readIntake } from './intake.js';
 import { envOf, outputBytes, outputOf } from './workspace.js';
 import { intakeApplies } from '../core/intake.js';
-import { createSession, cwdAt, ingestLine, sessionTitle, tally } from '../core/session.js';
+import { changesProject, createSession, cwdAt, ingestLine, sessionTitle, tally } from '../core/session.js';
 import { buildStory } from '../core/story.js';
 import { TIMING, asRead, backgroundOpen, inferStatus, promptAnswered, tailOpenOf } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
-import { coversTree, evidenceFor, inTree, otherCheckout } from '../core/evidence.js';
+import { addStood, coversTree, evidenceFor, fileKeyOf, inTree, otherCheckout, spelledPath, stoodOver, wholePath } from '../core/evidence.js';
 import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
 import { northStarOf } from '../core/northstar.js';
+import { actsOf, afterDirectives, awaited, callOutcome, findCalls } from '../core/outcome.js';
 import { cardNorthStar } from '../core/cardnorth.js';
 import { contextInfo } from '../core/metrics.js';
-import { fleetSince, sinceBaseline, sinceOf, stopOutcome } from '../core/flow.js';
-import { accountBand } from '../core/fleet.js';
+import { changedFilesOf, changedRowsOf, distinctFilesOf, fleetSince, sinceBaseline, sinceOf, stopOutcome } from '../core/flow.js';
+import { accountBand, accountBands } from '../core/fleet.js';
+import { accountKeyOf, folderNames } from '../core/partition.js';
 import { MASK, keptId, redact, sealed } from '../core/redact.js';
-import { NAME_KEEP, asText, baseName, clip, headline, isScratchPath, resolveDots } from '../core/text.js';
+import { MOUNTED_DRIVE, NAME_KEEP, asText, baseName, clip, headline, isScratchPath, isWithin, relPath, resolveDots } from '../core/text.js';
 import { normalize } from '../core/normalize.js';
 import { EDIT_TOOLS, filePathOf } from '../core/tools.js';
-import { canonicalPath, inClaudeDir, insideDir, isNetworkPath, maskKindOf, maskValues, policyWhy, rootKind } from '../core/pathpolicy.js';
+import { canonicalPath, inClaudeDir, insideDir, isNetworkPath, maskKindOf, maskValues, mayAskDisk, policyWhy, rootKind } from '../core/pathpolicy.js';
 import { resting, wakeState } from '../core/wake.js';
 import { planOf } from '../core/pilot/plan.js';
 
@@ -111,24 +113,27 @@ function lastToolOf(s) {
 
 /**
  * What an agent row adds for a monitor: its workflow phase (meta), how long it has been quiet while it is not
- * done, and the last tool it called with when.
+ * done, the last tool it called with when, and how many of its calls did not run (`denied`: no key where none).
  */
 function liveFields(sub, meta, status, now) {
   const quiet = sub && (status === 'running' || status === 'quiet') && typeof sub.lastTs === 'number' ? Math.max(0, now - sub.lastTs) : null;
-  return { phase: meta?.phase ?? null, quietMs: quiet, lastTool: sub ? lastToolOf(sub) : null };
+  const fields = { phase: meta?.phase ?? null, quietMs: quiet, lastTool: sub ? lastToolOf(sub) : null };
+  if (sub?.counts.denied) fields.denied = sub.counts.denied;
+  return fields;
 }
 
 /**
  * What the views say about one approval request that is finished: which rule stopped what and why, what was decided, by
  * whom and when, what its allow did as the hook filed it (`grants`, null when not known), the note that went with it (the human's words on a deny, the tower's or the hook's reason on a hand-back),
  * and the start of the command as it is shown (masked, then cut). Not the working directory or the rest of the command.
+ * One a subagent's call asked says which (`agentId`, as the index keeps it): the line of that call is in its own record.
  * An export (`centaur snapshot`) drops the human's note as well: only a hand-back's reason leaves this machine.
  */
 function decidedHead(a, show, applied = null) {
   const command = asText(show(a.command));
   const kind = a.kind === 'question' || a.kind === 'plan' || a.kind === 'permission' ? a.kind : null;
   return {
-    id: a.id ?? null, sessionId: a.sessionId ?? null, tool: a.tool ?? null, rule: a.rule ?? null,
+    id: a.id ?? null, sessionId: a.sessionId ?? null, tool: a.tool ?? null, rule: a.rule ?? null, ...(a.agentId ? { agentId: a.agentId } : {}),
     // An answer request (D91): its kind and the tool call it answered, and whether the hook's own line says it applied this
     // tower's decision (`applied`, D46: the index judges, every screen says it). None of it for the gate's: as it was.
     ...(kind ? { kind, toolUseId: a.toolUseId ?? null, applied: applied === true, ...(kind === 'permission' ? { interrupt: a.interrupt === true } : {}) } : {}),
@@ -158,21 +163,26 @@ const foldedKey = (abs, win) => (win || WINDOWS_FORM.test(abs) ? abs.toLowerCase
 
 /**
  * A file as one key, however a session spelled it: absolute against the directory it stood in (`cwd`), dot segments
- * resolved, as canonicalPath() spells it (foldedKey). Git Bash, Cygwin and WSL write a drive as /c/…, /cygdrive/c/…,
- * /mnt/c/…: under a drive cwd (or on Windows) that is the drive. Null for no path, or one canonicalPath() refuses.
- * `far`: it was spelled as a network or device path (isNetworkPath(), before canonicalPath() made "//h/s" "/h/s" or
- * "\\?\UNC\h\s" "\\h\s"): such a path is matched as text only, never handed to the disk.
+ * resolved, as canonicalPath() spells it (foldedKey). A drive written the Git Bash, Cygwin or WSL way (MOUNTED_DRIVE) is
+ * the drive under a drive cwd, or on Windows. Null for no path, or one canonicalPath() refuses.
+ * A path that begins with "~" is in a home directory the text does not place: never joined, it is spelled and told apart
+ * as the count of files does it (wholePath, fileKeyOf). With `cut` it is one of a folder of that name in `cwd`, as the
+ * session model cuts such a path short (relPath).
+ * `far`: it was spelled as a network or device path (isNetworkPath(), of the path before spelledPath() resolved it: "//h/s"
+ * under a POSIX directory is "/h/s" after that), or begins with "~": such a path is matched as text only, never handed to
+ * the disk.
  * @returns {{abs:string, key:string, far:boolean}|null}
  */
-function fileKey(p, cwd, win) {
+function fileKey(p, cwd, win, cut = false) {
   let s = asText(p);
   if (!s) return null;
   const here = asText(cwd);
-  if (win || /^[A-Za-z]:/.test(here)) s = s.replace(/^\/(?:cygdrive\/|mnt\/)?([a-zA-Z])(?=\/|$)/, '$1:');
+  if (s[0] === '~' && !cut) return { abs: wholePath(s, here), key: fileKeyOf(s, here), far: true };
+  if (win || /^[A-Za-z]:/.test(here)) s = s.replace(MOUNTED_DRIVE, '$1:');
   const abs = ABSOLUTE.test(s) ? s : here ? `${here.replace(/[\\/]+$/, '')}/${s}` : null;
   if (!abs) return null;
-  // resolveDots() writes "/" for "\", which a UNC path cannot take: a UNC path with a dot segment stays refused (traversal).
-  const flat = /^[\\/]{2}/.test(abs) || !/(?:^|[\\/])\.{1,2}(?:[\\/]|$)/.test(abs) ? abs : resolveDots(abs);
+  // Two separators at its head: a network share, or the root from a POSIX directory, as the list of files reads it (wholePath).
+  const flat = isNetworkPath(abs) ? spelledPath(abs, here) : /(?:^|[\\/])\.{1,2}(?:[\\/]|$)/.test(abs) ? resolveDots(abs) : abs;
   const c = canonicalPath(flat, { win });
   return c.ok ? { abs: c.abs, key: foldedKey(c.abs, win), far: isNetworkPath(abs) || isNetworkPath(c.abs) } : null;
 }
@@ -186,6 +196,27 @@ const nameOf = (abs) => abs.slice(Math.max(abs.lastIndexOf('/'), abs.lastIndexOf
 
 /** The order of what a session and its subagents did, as fileEdits lists it: by time, the session's own first, by line. */
 const inOrder = (x, y) => (x.t ?? 0) - (y.t ?? 0) || x.main - y.main || x.l - y.l;
+
+/** Does a change of the file at `path` (wholePath) change the project, seen from any directory the session `own` calls its own or has stood in (stoodApart)? */
+const countsFrom = (own, path) => changesProject(own, path) || stoodOver(own, path).some((dir) => changesProject({ cwd: dir, cwdNow: dir }, path));
+
+/**
+ * Where a session has stood (`cwdLog`) that says of a change more than the directory it started in does: a worktree, or a
+ * folder whose files are scratch by their path (`/tmp/p`, `.claude/skills/x`). What was changed there is the session's
+ * change whether it still stands there or has left, as its own edits there are. Any other directory, and one below a
+ * directory already here, says nothing new and is left out.
+ * @returns {import('../core/evidence.js').Stood & {key:string}} key: the same for the same directories
+ */
+function stoodApart(session) {
+  const stood = { dirs: new Set(), worktrees: new Set(), key: '' };
+  const own = { cwd: session.cwd, cwdNow: null, stood };
+  for (const dir of new Set(session.cwdLog.map((x) => x.cwd))) {
+    const file = wholePath(`${dir}/-`);
+    if (otherCheckout(own, file) || !countsFrom(own, file)) addStood(stood, dir);
+  }
+  stood.key = [...stood.dirs].join('\n');
+  return stood;
+}
 
 /** The number of the turn a line of the session's own transcript is in (a turn starts at its line), or null. */
 function turnAtLine(turns, line) {
@@ -432,9 +463,13 @@ class Recent {
   }
 }
 
-/** A command's state as it is noted (noteEnds): what changes when it ends. */
-const commandState = (c) => ({ ok: c.ok, ms: c.ms, exit: c.exit, denied: c.denied, interrupted: c.interrupted, background: c.background });
-const sameState = (a, c) => a.ok === c.ok && a.ms === c.ms && a.exit === c.exit && a.denied === c.denied && a.interrupted === c.interrupted && a.background === c.background;
+/**
+ * A command's state as it is noted (noteEnds): what its result and its ending change. Of one sent to the background, the
+ * result of its launch may change `rl` alone, the line it is on. `masked` can change too (session.js SOFT_END), always in
+ * the same step as `ok`, so it is not compared.
+ */
+const commandState = (c) => ({ ok: c.ok, ms: c.ms, exit: c.exit, denied: c.denied, interrupted: c.interrupted, background: c.background, rl: c.rl });
+const sameState = (a, c) => a.ok === c.ok && a.ms === c.ms && a.exit === c.exit && a.denied === c.denied && a.interrupted === c.interrupted && a.background === c.background && a.rl === c.rl;
 
 /**
  * Folds one hook telemetry event into a session's hook state. A permission prompt is tracked per
@@ -549,13 +584,13 @@ export class Index extends EventEmitter {
    *          isAlive?:(pid:number)=>boolean, procStartOf?:(pid:number)=>string|null, pidNamespace?:()=>string|null,
    *          uptime?:(()=>number)|null, mask?:((value:any)=>any)|null, projects?:((name:string)=>boolean)|null,
    *          autoContinue?:((cwd:string|null, root:string)=>boolean|null)|null,
-   *          pilot?:{partitionFor:(root:string)=>string|null, stands:(config?:object|null)=>boolean}|null}} o
+   *          pilot?:{partitionFor:(root:string)=>string|null, stands:(config?:object|null)=>boolean, partitions?:()=>object[]}|null}} o
    *   pilot: the autopilot's desk (src/store/pilotdesk.js), the tower's alone. With it each row says the account its
    *   root is in (`partition`), whatever the policy says, and while the autopilot stands the overview carries each
    *   account's decision-free skeleton (`plan`, src/core/pilot/plan.js) — asked once per overview, not once per row,
    *   and handed the policy the rows read (wakePolicy), so an overview reads the policy file only when it changed.
-   *   Without it, or without both of those functions, a row is in no account (null) and the overview has no plan. The
-   *   assisting session's masked index (src/assist/run.js) is given the accounts alone, `stands` always false.
+   *   Without it, or without both of those functions, a row is in no account (null) and the overview has no plan.
+   *   `partitions`: the accounts as a person named and declared them; while the autopilot stands, accounts() calls them so.
    *   autoContinue: whether Claude Code continues by itself once a usage limit lifts, for a session started where `cwd`
    *   is and found under the config root `root` (Claude Code's autoContinueAtUsageLimit as its settings files say — the
    *   user's are that root's: src/store/claudeSettings.js autoContinueReader, given as it is, D87). Asked only of a
@@ -578,6 +613,9 @@ export class Index extends EventEmitter {
     this.pilot = pilot && typeof pilot.partitionFor === 'function' && typeof pilot.stands === 'function' ? pilot : null;
     this.autoContinue = typeof autoContinue === 'function' ? autoContinue : null;
     this.roots = roots;
+    const win = process.platform === 'win32';
+    const names = folderNames(roots, { win });
+    this.folders = new Map(roots.map((root) => [root, { id: accountKeyOf(root, { win }), name: names.get(root) }]));   // root → its account's key, and what the folder is called
     this.projects = typeof projects === 'function' ? projects : null;
     this.mask = mask;
     this.sessionMask = mask ? (value) => this.masked(value) : null;     // what this index's session models do to the text they show
@@ -605,7 +643,7 @@ export class Index extends EventEmitter {
     // What the clock does not change, built once per revision of what it is read from (D68): by session model
     // (a transcript read again from its start is a new model, whatever its revision), and how often each was built. A
     // detail's story and file list are kept for the last sessions looked at (Recent); what every row reads (the work,
-    // the evidence, the since) is kept on its entry, one of each.
+    // the evidence, the files changed, the since) is kept on its entry, one of each, and each subagent's part of the work.
     this.stories = new Recent(STORIES_KEPT);
     this.fileLists = new Recent(STORIES_KEPT);
     this.models = new WeakMap();         // session model → its number here, for a key that tells two models apart
@@ -614,7 +652,7 @@ export class Index extends EventEmitter {
     // Whether the first scan is done: an Answered line read before then was written before this tower ran, and is not this
     // tower's to judge (noteAnswers, D92).
     this.scanned = false;
-    this.builds = { story: 0, work: 0, evidence: 0, files: 0, since: 0 };
+    this.builds = { story: 0, work: 0, parts: 0, evidence: 0, files: 0, since: 0 };
   }
 
   /**
@@ -654,9 +692,12 @@ export class Index extends EventEmitter {
   revisionOf(s) { return `${this.reading}.${this.revOf(s)}`; }
 
   /**
-   * The session's subagents' work (delegatedWork) and its evidence (evidenceFor), built again only once the session or
-   * one of its subagents has moved, or a subagent's meta (the worktree it was given) came in.
-   * @returns {{work:object|null, evidence:object}}
+   * The session's subagents' work (delegatedWork), its evidence (evidenceFor) and the files it and they changed
+   * (changedFilesOf), built again only once the session or one of its subagents has moved, or a subagent's meta (the
+   * worktree it was given) came in — the files only once what they are made of has (changedIn).
+   * @returns {{work:object|null, evidence:object, files:object, changed:{n:number, added:number, removed:number,
+   *   atLeast:boolean}, distinct:number|null}} changed: the count · files: what it and the rows are kept in (changedIn) ·
+   *   distinct: how many files were read or changed in all (distinctFilesOf), once a detail asked
    */
   workOf(e) {
     let key = this.revOf(e.session);
@@ -666,14 +707,53 @@ export class Index extends EventEmitter {
     if (e.agents.size) this.builds.work += 1;
     const evidence = evidenceFor(e.session, work);
     this.builds.evidence += 1;
-    e.memo = { key, work, evidence };
+    const files = this.changedIn(e, work);
+    e.memo = { key, work, evidence, files, changed: files.count, distinct: null };
     return e.memo;
+  }
+
+  /**
+   * The count of the files the session and its subagents changed, and their rows once a detail asked for them
+   * (changedRows). Most new lines change no file, so both stand until what they are read from moves: the changes and the
+   * file-changing commands of the session or of a subagent (their `changesRev`), the directory the session is in, which
+   * says what is its own (delegatedWork) and what its rows are relative to, the worktrees and scratch folders it has stood
+   * in (`work.stood`), or the worktree a subagent's meta names. Told by a look at each subagent, never at a change. The
+   * count since the human looked (sinceFor) stands as long, and no longer than its baseline.
+   * @returns {{of:unknown[], count:{n:number, added:number, removed:number, atLeast:boolean}, rows:object|null,
+   *   since:{baseline:number|null, count:object}|null}}
+   */
+  changedIn(e, work) {
+    const s = e.session;
+    const of = [s, s.changesRev, s.cwdNow, work?.stood];
+    for (const a of e.agents.values()) of.push(a.session, a.session.changesRev, a.meta?.worktree);
+    const kept = e.memo?.files;
+    if (kept?.of.length === of.length && kept.of.every((x, i) => x === of[i])) return kept;
+    return { of, count: changedFilesOf(s, null, work), rows: null, since: null };
+  }
+
+  /**
+   * The files the session's count is made of, by name (changedRowsOf): its own, and its subagents' with their path as
+   * seen from the directory the session is in now; and how many of the subagents' edits of those files have their result.
+   * A call that failed is no edit: on a file already changed it moves nothing here, as it wrote nothing. Masked as every
+   * text this index shows. Made when a detail is first asked for, and kept with the count (changedIn).
+   */
+  changedRows(e) {
+    const { work, files } = this.workOf(e);
+    if (!files.rows) {
+      const { own, byAgents } = changedRowsOf(e.session, work);
+      const cwd = e.session.cwdNow ?? e.session.cwd;
+      const settled = (work?.touched ?? []).filter((c) => c.key !== null && !c.open).length;
+      files.rows = this.masked({ filesOwn: own, filesByAgents: byAgents.map((f) => ({ path: relPath(f.abs, cwd), ...f })), filesByAgentsSettled: settled });
+    }
+    return files.rows;
   }
 
   /**
    * The session's since (sinceOf, D65), worked out again only once the session or a subagent moved (the work's key), the
    * baseline moved (the human looked, or prompted), or a run ended otherwise than it had: of the clock it reads only the
-   * runs' readings, which the key holds. Its evidence as it stood then is a walk of the whole history.
+   * runs' readings, which the key holds. Its evidence as it stood then is a walk of the whole history. The files changed
+   * since are counted again only once the baseline or what they are made of has moved (changedIn): in one long turn they
+   * are every file it changed.
    */
   sinceFor(e, jobs, memo) {
     // The human's last prompt, not a woken turn's words (humanPromptTs, I6): one reading of it on every surface (lesson 9).
@@ -681,7 +761,9 @@ export class Index extends EventEmitter {
     let key = `${memo.key}|${baseline}|`;
     for (const r of Array.isArray(jobs?.runs) ? jobs.runs : []) key += `${r?.status}:${r?.endTs ?? ''},`;
     if (e.sinceMemo?.key === key) return e.sinceMemo.value;
-    const value = sinceOf(e.session, baseline, { jobs, evidence: memo.evidence, extra: memo.work });
+    const { files } = memo;
+    if (files.since?.baseline !== baseline) files.since = { baseline, count: changedFilesOf(e.session, baseline, memo.work) };
+    const value = sinceOf(e.session, baseline, { jobs, evidence: memo.evidence, extra: memo.work, changed: files.since.count });
     this.builds.since += 1;
     e.sinceMemo = { key, value };
     return value;
@@ -689,10 +771,10 @@ export class Index extends EventEmitter {
 
   /**
    * After each line of a session's transcript is read: which of its commands that may still change did — the result of
-   * one that ran, the notice of one sent to the background — noted at that line, exactly. A page of the Commands tab
-   * that holds a command while it runs hears how it ended when it asks after a line (`?after`): every command that changed
-   * after the line comes, wherever it stands. Commands are only ever added at the end of the list; one is let go once
-   * it has its outcome (`ok`), which nothing changes again.
+   * one that ran, the launch's result and then the notice of one sent to the background — noted at that line, exactly. A
+   * page of the Commands tab that holds a command while it runs hears what became of it when it asks after a line
+   * (`?after`): every command that changed after the line comes, wherever it stands. Commands are only ever added at the
+   * end of the list; one is let go once it has its outcome (`ok`), which nothing changes again.
    */
   noteEnds(e, line) {
     const s = e.session;
@@ -1552,12 +1634,20 @@ export class Index extends EventEmitter {
     return out;
   }
 
+  /**
+   * The session's process as jobs.js and outcome.js ask after it: whether the registry says it lives, and if so since when.
+   * @returns {{alive:boolean, liveSince:number|null}}
+   */
+  liveOf(id) {
+    const reg = this.registry.get(id);
+    const alive = reg?.alive === true;
+    return { alive, liveSince: alive ? reg.liveSince : null };
+  }
+
   /** The session's background work (src/core/jobs.js): its runs, shells and monitors, each with its basis. */
   jobsFor(e) {
     const now = this.now();
-    const reg = this.registry.get(e.id);
-    const alive = reg?.alive === true;
-    return jobsOf({ session: e.session, runs: e.runs.list(), agents: this.workflowAgents(e, now), now, alive, liveSince: alive ? reg.liveSince : null });
+    return jobsOf({ session: e.session, runs: e.runs.list(), agents: this.workflowAgents(e, now), now, ...this.liveOf(e.id) });
   }
 
   /**
@@ -1745,38 +1835,133 @@ export class Index extends EventEmitter {
    * separate files, so the session's own record does not show it — and a check proves nothing about
    * a file a subagent rewrote afterwards. A subagent that works on another checkout says nothing
    * about this one: its passing test has not checked the edits made here.
+   *
+   * Each subagent's part (agentWork) is kept on the entry, and read again only once what it is read from has moved: that
+   * subagent, the worktree its meta names, the directories the session calls its own, or the worktrees and scratch folders
+   * it has stood in (stoodApart, worked out once for them all). A line the session writes from where it stood reads none of
+   * them again, however many there are. What the subagent changed stands longer, over every line of its own that changes no
+   * file (its `changesRev`): then only its commands are read again.
+   * @returns {null|{changes:(number|null)[], runs:object[], sent:object[], touched:object[], last:object[], stood:string}} null
+   *   for a session with no subagent; the parts one after another, so `touched` is not in order of time · stood: stoodApart's key
    */
   delegatedWork(e) {
-    if (!e.agents.size) return null;
-    const changes = [];
+    if (!e.agents.size) { e.parts = null; return null; }
+    const work = { changes: [], runs: [], sent: [], touched: [], last: [] };
+    const parts = new Map();             // a new one each pass: a subagent that is gone leaves with the old one
+    const placed = new Map();
+    const stood = stoodApart(e.session);
+    for (const a of e.agents.values()) {
+      const { rev, changesRev } = a.session;
+      const of = [a.session, changesRev, a.meta?.worktree ?? null, e.session.cwd, e.session.cwdNow, stood.key];     // what its changes are read from
+      let part = e.parts?.get(a.agentId);
+      const stands = !!part && part.of.every((x, i) => x === of[i]);
+      if (!stands || part.rev !== rev) { part = { of, rev, ...this.agentWork(e.session, a, { placed, stood }, stands ? part : null) }; this.builds.parts += 1; }
+      parts.set(a.agentId, part);
+      for (const list of Object.keys(work)) for (const x of part[list]) work[list].push(x);
+    }
+    e.parts = parts;
+    return { ...work, stood: stood.key };
+  }
+
+  /**
+   * One subagent's part of delegatedWork().
+   * `changes` and `runs` are the evidence's: chosen by where the subagent stood. `touched` is what a count of files is
+   * made of (changedFilesOf): chosen by where the file is. A file in the session's own tree is the session's wherever
+   * the subagent stood; one outside it only where the subagent worked here — given no worktree of its own, and standing
+   * in no other checkout and in no scratch directory beside the tree — and the file is no other checkout's. A scratch
+   * file is none. A shell command that changes files, and was not denied, names none of them: it comes without a key,
+   * from a subagent that worked here. `last` is when its transcript was last written, which its row does not say once
+   * its notice came (afterDirectives reads it).
+   *
+   * Of what was changed (`changes`, `touched`), a worktree or a scratch folder the session has stood in is its own, though
+   * it has left. Of a check (`runs`) only where it started and stands now are: one run in a worktree it has left has not
+   * checked the tree it is in. The worktree a subagent was given stays that subagent's, though the session looked into it.
+   * @param {object} session the session's model @param {{agentId:string, session:object, meta:object|null}} a
+   * @param {object} pass what the subagents read in one pass share
+   * @param {Map<string|null, {cwd:string|null, other:boolean, covers:boolean|null, files:Map<string, object>}>} pass.placed
+   *   what each directory is to the session, and what the files named from it are
+   * @param {ReturnType<typeof stoodApart>} pass.stood
+   * @param {{changes:(number|null)[], touched:object[]}|null} kept its part as read before, where its changes still stand:
+   *   they are taken from it and none is read
+   * @returns {{changes:(number|null)[], runs:object[], sent:object[], touched:{t:number|null, key:string|null,
+   *   path:string|null, added:number, removed:number, agentId:string, write:boolean, open:boolean}[],
+   *   last:{agentId:string, t:number|null}[]}} `path`: the file's whole path (wholePath) · `open`: an edit with no result
+   *   yet, or whose result never came
+   */
+  agentWork(session, a, { placed, stood }, kept) {
+    const changes = kept?.changes ?? [];
     const runs = [];
     // What a subagent's commands sent off the machine leaves it from wherever it stood: the session's ledger and its since
     // count it as the session's own (decisionsOf, sinceOf). Only what they read of a command: when, how it went, what it sent.
     const sent = [];
-    const placed = new Map();
-    // A file it changed in the session's own tree is the session's change wherever the subagent stood: an Edit or Write names its full path.
-    const inThisTree = (c) => typeof c.p === 'string' && inTree(e.session, c.p) === true;
-    for (const a of e.agents.values()) {
-      for (const c of a.session.commands) {
-        if (Array.isArray(c.outbound) && c.outbound.length) sent.push({ ts: c.ts, ok: c.ok, denied: c.denied, outbound: c.outbound, agentId: a.agentId });
+    const touched = kept?.touched ?? [];
+    const { agentId } = a;
+    for (const c of a.session.commands) {
+      if (Array.isArray(c.outbound) && c.outbound.length) sent.push({ ts: c.ts, ok: c.ok, denied: c.denied, interrupted: c.interrupted, background: c.background, outbound: c.outbound, agentId });
+    }
+    // The directories the session calls its own, each once: most sessions stay in the one they started in.
+    const own = { cwd: session.cwd, cwdNow: session.cwdNow === session.cwd ? null : session.cwdNow };
+    // …and for what was changed, where it has stood too.
+    const everOwn = { ...own, stood };
+    // The worktree it was given (its meta says so): its work is on that checkout — except an Edit or Write of a file here.
+    const given = a.meta?.worktree ?? null;
+    const away = !!given;
+    // Record by record, by where the subagent was when it wrote it.
+    const at = (line) => {
+      const cwd = cwdAt(a.session, line);
+      const key = away ? `${given}\n${cwd}` : cwd;          // the files of the worktree it was given are read otherwise
+      if (!placed.has(key)) {
+        // Standing in another checkout, or in a scratch directory outside the session's tree, it is not working on this tree —
+        // unless the tree lies in that directory: like one that stands above any tree, it may have changed the session's files.
+        // Asked of where the session started, which stays: a scratch folder it only visits makes nothing above it its own.
+        // A `.claude` or a cache folder itself is no scratch directory: a command may as well have changed the tree from there.
+        const scratch = isScratchPath(cwd) && inTree(everOwn, cwd) !== true && coversTree({ cwd: session.cwd }, cwd) !== true;
+        placed.set(key, { cwd, other: otherCheckout(everOwn, cwd) || scratch, covers: coversTree(own, cwd), files: new Map() });
       }
-      // Given a worktree of its own (its meta says so), its work is on that checkout — except a file it wrote here by its full path.
-      if (a.meta?.worktree) { for (const c of a.session.changes) if (inThisTree(c)) changes.push(c.t); continue; }
-      // Otherwise record by record, by where the subagent was when it wrote it.
-      const at = (line) => {
-        const cwd = cwdAt(a.session, line);
-        // Standing in another checkout, or in a scratch directory outside the session's tree, it is not working on this tree.
-        if (!placed.has(cwd)) placed.set(cwd, { other: otherCheckout(e.session, cwd) || (isScratchPath(cwd) && inTree(e.session, cwd) !== true), covers: coversTree(e.session, cwd) });
-        return placed.get(cwd);
-      };
-      // A change counts wherever else the subagent stood, like the session's own edit to any file that is not scratch. A check must have run in the tree or above it to say anything about it. Where
-      // the place cannot be told the change still counts and the check does not: neither then claims anything.
-      for (const c of a.session.changes) if (!at(c.l).other || inThisTree(c)) changes.push(c.t);
+      return placed.get(key);
+    };
+    // The file a change names, or null: a shell command's change names none. A path is worked out once for each directory it
+    // was written from, as the subagents of one session often change the same files. `inside`: in the session's own tree
+    // (a path that begins with `~` is placed nowhere) · `other`: in another checkout · `counts`: no scratch file.
+    const fileAt = (c) => {
+      if (!c.p) return null;
+      const { cwd, files } = at(c.l);
+      let file = files.get(c.p);
+      if (!file) {
+        const whole = wholePath(c.p, cwd);
+        const by = away && isWithin(whole, given) ? own : everOwn;
+        const inside = inTree(by, whole) === true;
+        file = { path: whole, key: fileKeyOf(c.p, cwd), inside, other: !inside && otherCheckout(by, whole), counts: countsFrom(by, whole) };
+        files.set(c.p, file);
+      }
+      return file;
+    };
+    // A change counts wherever else the subagent stood, like the session's own edit to any file that is not scratch. A check must have run in the tree or above it to say anything about it. Where
+    // the place cannot be told the change still counts and the check does not: neither then claims anything.
+    if (!away) {
       for (const c of a.session.commands) {
-        if (at(c.line).covers === true) runs.push({ ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: c.checkLine ?? null, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId: a.agentId, elsewhere: c.elsewhere === true, denied: c.denied === true, interrupted: c.interrupted === true });
+        if (at(c.line).covers !== true) continue;
+        const run = { ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: c.checkLine ?? null, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId, elsewhere: c.elsewhere === true, denied: c.denied === true, interrupted: c.interrupted === true };
+        if (c.exitUnsaid === true) run.exitUnsaid = true;
+        runs.push(run);
       }
     }
-    return { changes, runs, sent };
+    const last = [{ agentId, t: a.session.lastTs }];
+    if (kept) return { changes, runs, sent, touched, last };
+    const worksHere = (line) => !away && !at(line).other;
+    for (const c of a.session.changes) {
+      const file = fileAt(c);
+      const here = worksHere(c.l);
+      // A file in the session's own tree is the session's change wherever the subagent stood. A scratch file outside it is
+      // none, as it is none where the session itself writes it by its whole path.
+      if (file?.inside || (here && file?.counts !== false)) changes.push(c.t);
+      if (!file?.counts || (!file.inside && (file.other || !here))) continue;
+      touched.push({ t: c.t, key: file.key, path: file.path, added: c.added, removed: c.removed, agentId, write: c.write, open: c.open });
+    }
+    for (const c of a.session.commands) {
+      if (c.mutating === true && c.denied !== true && worksHere(c.line)) touched.push({ t: c.ts, key: null, path: null, added: 0, removed: 0, agentId, write: false, open: false });
+    }
+    return { changes, runs, sent, touched, last };
   }
 
   summary(e, jobs = this.jobsFor(e), agentRows = this.agentRows(e)) {
@@ -1784,7 +1969,7 @@ export class Index extends EventEmitter {
     const ctx = this.statusCtx(e, agentRows, jobs);
     const status = inferStatus(s, ctx);
     const memo = this.workOf(e);
-    const { evidence } = memo;
+    const { evidence, changed } = memo;
     const attention = attentionFor(s, status, { ...ctx, evidence });
     const tasks = e.tasks ?? s.tasks;
     const activeTask = tasks.find((t) => t.status === 'in_progress');
@@ -1806,7 +1991,10 @@ export class Index extends EventEmitter {
       },
       context: this.contextOf(s, ctx.context),
       tokens: { input: s.usage.input, output: s.usage.output, cacheRead: s.usage.cacheRead, cacheCreate: s.usage.cacheCreate },
-      counts: { prompts: s.counts.prompts, tools: s.counts.tools, errors: s.counts.toolErrors, edits: s.counts.edits, files: [...s.files.values()].filter((f) => f.edits + f.writes > 0).length, compactions: s.counts.compactions },
+      // files: the project files it and its subagents changed; filesAtLeast: a shell command that changes files ran too, and
+      // names none of them; added, removed: the lines the edits of those files added and removed (changedFilesOf). denied: the
+      // tool calls that did not run, no error among `errors`; no key where none.
+      counts: { prompts: s.counts.prompts, tools: s.counts.tools, errors: s.counts.toolErrors, edits: s.counts.edits, files: changed.n, filesAtLeast: changed.atLeast, added: changed.added, removed: changed.removed, compactions: s.counts.compactions, ...(s.counts.denied ? { denied: s.counts.denied } : {}) },
       taskProgress: { done: tasks.filter((t) => t.status === 'completed').length, total: tasks.length, active: activeTask?.subject ?? null },
       // failed: the subagents that failed since the human last spoke — an older failure is history, not news.
       agents: agentCounts(agentRows, { since: this.humanPromptTs(e) }),
@@ -2076,9 +2264,13 @@ export class Index extends EventEmitter {
   agentRows(e) {
     const now = this.now();
     const disk = [...e.agents.values()];
+    // A call whose result says it never ran is out of the session's list (session.js agentsDenied). Where its subagent's
+    // own transcript is here it did run, and it is listed at its place as any call that failed.
+    const ran = e.session.agentsDenied.filter((a) => disk.some((x) => x.meta?.toolUseId === a.toolUseId));
+    const calls = ran.length ? [...e.session.agents, ...ran].sort((x, y) => x.line - y.line) : e.session.agents;
     // Matched by the ids as written (readId, written): what a masked export shows of them is chosen from more than the id.
     const readIds = [];
-    const rows = e.session.agents.map((a) => {
+    const rows = calls.map((a) => {
       const d = disk.find((x) => x.written === a.readId || x.meta?.toolUseId === a.toolUseId);
       readIds.push(d?.written ?? a.readId ?? null);
       const sub = d?.session;
@@ -2113,50 +2305,158 @@ export class Index extends EventEmitter {
     let archived = 0;
     // The hooks' error log names no session: one look for every row.
     const hookErrorsGrew = this.hookErrorsGrew();
+    // Whose limits a row spends, only where there are two accounts to tell apart.
+    const many = this.manyAccounts();
     for (const e of this.entries.values()) {
       if (e.stub) { archived += 1; continue; }
       // Nothing read because there is nothing to read is not worth a row. Nothing read because reading failed is.
       if (e.session.lines === 0 && !e.error) continue;
-      sessions.push({ ...this.row(e), hookErrorsGrew });
+      sessions.push({ ...this.row(e), hookErrorsGrew, ...(many ? { account: this.accountKey(e) } : {}) });
     }
     sessions.sort((a, b) => STATE_ORDER[a.status.state] - STATE_ORDER[b.status.state] || b.score - a.score || (b.lastTs ?? 0) - (a.lastTs ?? 0));
     // The desk says what of a waiting request the overview carries (its heads, once it has them: D41).
     const approvals = typeof this.desk.overviewApprovals === 'function' ? this.desk.overviewApprovals() : this.desk.pendingApprovals();
     const now = this.now();
+    // Asked once: what the accounts are called and the skeleton are of one answer.
+    const stands = this.pilotStands();
+    const accounts = this.accounts(now, stands);
     return {
       generatedAt: now, sessions, archived, errors: sessions.filter((r) => r.error).length, approvals,
       // The account's band (D44, D64): the newest rate-limit stop still ahead, and the limits the freshest status line
-      // reported, from every row's session. Display only.
-      account: this.account(now),
+      // reported, from every row's session. Display only. With two accounts or more, the first of `accounts`.
+      account: accounts.length ? { stopped: accounts[0].stopped, intake: accounts[0].intake } : this.account(now),
+      // Each account's own band, where there are two accounts or more to tell apart; with one the key is not there.
+      ...(accounts.length ? { accounts } : {}),
       // What happened across the fleet since the human last looked at each session (D65): the rows' since, summed.
       fleetSince: fleetSince(sessions),
       // Each account's decision-free skeleton, only while the autopilot stands by the policy the rows read: off, the
       // overview is as it was.
-      ...(this.pilot?.stands(this.wakePolicy()) === true ? { plan: planOf(sessions, { now }) } : {}),
+      ...(stands ? { plan: planOf(sessions, { now }) } : {}),
     };
   }
+
+  /** Whether the autopilot stands, by the policy the rows read (wakePolicy): one question to its desk. */
+  pilotStands() { return this.pilot?.stands(this.wakePolicy()) === true; }
 
   /** Whether an entry is a row of the overview: a session read, or one whose reading failed. */
   isRow(e) { return !e.stub && (e.session.lines > 0 || !!e.error); }
 
+  /** The key of the account an entry's session is in: its config folder's (accountKeyOf). */
+  accountKey(e) { return this.folders.get(e.root).id; }
+
   /**
-   * The account's band (accountBand, D44, D64) from the session of every row the overview shows: the overview carries
-   * it, and the glance asks it here, so the two read it alike. Display only.
+   * Whether there are two accounts or more to tell apart: rows of the overview in config folders of two keys. With one
+   * root no session is looked at.
    */
-  account(now = this.now()) {
-    const rows = [];
+  manyAccounts() {
+    if (this.folders.size < 2) return false;
+    let first = null;
     for (const e of this.entries.values()) {
-      if (this.isRow(e)) rows.push({ id: e.id, rateLimit: e.session.rateLimit ? { ...e.session.rateLimit } : null, intake: this.lastIntake(e.id) });
+      if (!this.isRow(e)) continue;
+      const key = this.accountKey(e);
+      if (first === null) first = key;
+      else if (key !== first) return true;
     }
-    return accountBand(rows, now);
+    return false;
   }
 
-  /** This session's last finished approval requests (allowed, denied, withdrawn, expired), oldest first, by their heads. */
-  approvalsDecided(id) {
+  /** The session of every row the overview shows, as accountBand reads one, each with its account's key. */
+  bandRows() {
+    const rows = [];
+    for (const e of this.entries.values()) {
+      if (this.isRow(e)) rows.push({ account: this.accountKey(e), id: e.id, rateLimit: e.session.rateLimit ? { ...e.session.rateLimit } : null, intake: this.lastIntake(e.id) });
+    }
+    return rows;
+  }
+
+  /**
+   * The account's band (accountBand, D44, D64) from the session of every row the overview shows: the overview carries
+   * it, and the glance asks it here, so the two read it alike. With two accounts or more, the band of the first of
+   * them (accountBands' order), for a reader that knows one account only. Display only.
+   */
+  account(now = this.now()) {
+    if (!this.manyAccounts()) return accountBand(this.bandRows(), now);
+    const [{ stopped, intake }] = accountBands(this.bandRows(), now);
+    return { stopped, intake };
+  }
+
+  /**
+   * Each account's band, in accountBands' order, when there are two accounts or more; else none. `folder` is what its
+   * config folder is called (folderNames). `name` and `kind` are a person's, and said only while the autopilot stands:
+   * the name they gave the account, and the kind they declared or confirmed in this run — never the kind an undeclared
+   * account is taken as (DEFAULT_KIND). Display only. `stands`: the answer an overview already has (pilotStands).
+   * @returns {{id:string, folder:string, name:string|null, kind:'personal'|'work'|null, stopped:object|null, intake:object|null}[]}
+   */
+  accounts(now = this.now(), stands = null) {
+    if (!this.manyAccounts()) return [];
+    const parts = (stands ?? this.pilotStands()) && typeof this.pilot.partitions === 'function' ? this.pilot.partitions() : [];
+    const folders = [...this.folders.values()];
+    const said = (text) => (typeof text === 'string' ? asText(this.masked(text)) : null);
+    return accountBands(this.bandRows(), now).map(({ account: id, stopped, intake }) => {
+      const part = parts.find((p) => p.id === id);
+      return { id, folder: said(folders.find((f) => f.id === id).name), name: said(part?.name), kind: part?.confirmed === true ? part.declared : null, stopped, intake };
+    });
+  }
+
+  /**
+   * This session's last finished approval requests (allowed, denied, withdrawn, expired), oldest first, by their heads,
+   * each with how its call ended (`came`, callOutcome) where there is something to say.
+   * @param {object[]} [agents] the session's subagent rows, marked by statusCtx(): whether a subagent's call may still end
+   */
+  approvalsDecided(id, agents = []) {
     if (typeof this.desk.recentApprovals !== 'function') return [];
     const list = this.desk.recentApprovals(Infinity);
-    const applied = this.entries.get(id)?.applied;
-    return (Array.isArray(list) ? list : []).filter((a) => a?.sessionId === id).slice(-DECIDED_KEPT).map((a) => decidedHead(a, (v) => this.masked(v), applied?.has(a.id) === true));
+    const e = this.entries.get(id);
+    const live = this.liveOf(id);
+    const asked = (Array.isArray(list) ? list : []).filter((a) => a?.sessionId === id).slice(-DECIDED_KEPT).map((kept) => this.askedOf(e, kept));
+    for (const model of new Set(asked.map((x) => x.model))) if (model) findCalls(model, asked.filter((x) => x.model === model).map((x) => x.request));
+    return asked.map((x) => {
+      const came = e ? this.cameOf(e, x, agents, live) : null;
+      return { ...decidedHead(x.a, (v) => this.masked(v), x.request.applied), ...(came ? { came } : {}) };
+    });
+  }
+
+  /**
+   * A finished request with its subagent under the id the index keeps it by, the same as callOutcome reads it, and the
+   * model of the one that made its call: the session, or that subagent (null: there is no record of it).
+   */
+  askedOf(e, kept) {
+    const agentId = kept.agentId ? this.sealed(short(kept.agentId)) : null;
+    const a = { ...kept, agentId };
+    const model = (agentId === null ? e?.session : e?.agents.get(agentId)?.session) ?? null;
+    return { a, model, request: { ...a, applied: e?.applied?.has(a.id) === true, toolUseId: this.kept(a.toolUseId, NAME_KEEP) || null } };
+  }
+
+  /**
+   * How the call of one finished request ended (callOutcome). A subagent that asked and went quiet no longer reads as at
+   * work, but its call can still end while the session waits for the call that launched it.
+   * @param {object} asked as askedOf() gives it
+   */
+  cameOf(e, { a: { agentId }, model, request }, agents, live) {
+    const row = agentId === null ? null : agents.find((x) => x.agentId === agentId);
+    const agentOpen = agentId === null || row?.atWork === true || (!!row?.toolUseId && awaited(e.session, { id: row.toolUseId, line: row.line, startTs: row.startTs }, live));
+    return callOutcome(request, model, { show: (v) => this.masked(v), ...live, agentOpen });
+  }
+
+  /**
+   * What stands in the record after each directive the session read (afterDirectives), each beside the directive's id: a
+   * list, so that a masked export shows that id as it shows the directive's own (redactDeep leaves a short key as it is).
+   * Nothing is looked for in a session whose record shows no directive handed over.
+   * @param {object} read what the detail has read of the session: its story, its subagents' rows, their work and the
+   *   evidence made with it, its stop and its status
+   * @returns {{id:string, after:object}[]}
+   */
+  directivesAfter(e, read) {
+    if (!e.session.deliveredDirectives.size) return [];
+    const acts = (agentId) => actsOf(e.agents.get(agentId).session);
+    return [...afterDirectives({ session: e.session, ...read, acts })].map(([id, after]) => ({ id, after }));
+  }
+
+  /** The ids of the session's shell calls whose result its live process still waits for (awaited), oldest first. */
+  awaitingOf(e) {
+    const s = e.session;
+    const live = this.liveOf(e.id);
+    return [...s.pending.values()].filter((ev) => s.commandById.has(ev.id) && awaited(s, { id: ev.id, line: ev.l, startTs: ev.t }, live)).map((ev) => ev.id);
   }
 
   /**
@@ -2196,8 +2496,12 @@ export class Index extends EventEmitter {
     const first = pin ? null : northStarOf(s.intents);
     // One set of subagent rows for the summary and the detail: statusCtx() marks each row's atWork, which every count reads.
     const agents = this.agentRows(e);
-    const { work, evidence } = this.workOf(e);
+    const memo = this.workOf(e);
+    const { work, evidence } = memo;
     const summary = this.summary(e, jobs, agents);
+    // Read once, for the detail and for what followed each directive.
+    const story = this.storyOf(s);
+    const stop = this.stopDetail(e);
     return {
       ...summary,
       // The revision of the transcript this detail was made from: what a reader hands back to get only what changed since.
@@ -2206,9 +2510,14 @@ export class Index extends EventEmitter {
       // How far the next compaction is, read from the session's history (D66): beside the context, never instead of it.
       compaction: summary.context?.compaction ?? null,
       file: this.fileOf(e), lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
-      intents: s.intents, story: this.storyOf(s),
-      files: this.filesOf(s),
-      commands: s.commands, agents, tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
+      intents: s.intents, story,
+      // files: what the session read and changed, as it wrote the paths · filesOwn, filesByAgents: the files counts.files
+      // counts, those it changed itself and those its subagents changed · filesByAgentsSettled: how many of the subagents'
+      // edits of them have their result · filesDistinct: how many files `files` and `filesByAgents` name, each once.
+      files: this.filesOf(s), ...this.changedRows(e), filesDistinct: memo.distinct ??= distinctFilesOf(s, work),
+      // awaiting: the commands without a result that may still get one; any other's end was not recorded · lastLine: the
+      // line, in the file, of the last record this was made from: a command's `line` compares with it, not with `lines`.
+      commands: s.commands, awaiting: this.awaitingOf(e), lastLine: s.lastLine, agents, tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
       // Work a tool call sent to the background that is not a subagent (a workflow run), with the status its jobs reading
       // gives it (D37): what its record or notice says, "running" only while something shows it is, else "unknown".
       background: s.background.map((b, i) => ({ ...b, status: jobs.runs[i]?.status ?? b.status, basis: jobs.runs[i]?.basis ?? null })),
@@ -2219,8 +2528,9 @@ export class Index extends EventEmitter {
       // What the subagents' commands sent off the machine, which the ledger counts as the session's (decisionsOf).
       sentByAgents: work?.sent ?? [],
       northStarFull: pin ?? (first ? { text: first.text, source: 'first-prompt', updatedAt: first.ts } : null),
-      seenAt: e.seen || null, approvalsDecided: this.approvalsDecided(id),
-      directives: this.desk.listDirectives(id), approvals: this.desk.pendingApprovals().filter((a) => a.sessionId === id),
+      seenAt: e.seen || null, approvalsDecided: this.approvalsDecided(id, agents),
+      directives: this.desk.listDirectives(id), directivesAfter: this.directivesAfter(e, { story, agents, work, evidenceDetail: evidence, stop, status: summary.status }),
+      approvals: this.desk.pendingApprovals().filter((a) => a.sessionId === id),
       hook: { count: e.hook.count, last: e.hook.last, permissionSince: this.openPermission(e), endedAt: e.hook.endedAt, elicitSince: this.openElicit(e), quota: e.hook.quota, interruptedAt: e.hook.interruptedAt, stoppedAt: e.hook.stoppedAt,
         // The session's last Answered line (D91), as the watch tells it: a request that went to the terminal because nobody
         // watched has no record on the desk, and only this line says so (src/cli/lines.js viewOf). No tower identity. None
@@ -2230,7 +2540,7 @@ export class Index extends EventEmitter {
         // watch, the cockpit and the deck say of it. None while it never did: the detail is as it was.
         ...(e.hook.northStar ? { lastNorthStar: { ...e.hook.northStar } } : {}) },
       // The desk's last stop for it, with whether it is not reaching the session (D85).
-      stop: this.stopDetail(e),
+      stop,
       drift: s.drift.unknown, thinkingMs: s.counts.thinkingMs,
       // `resume` comes with the summary: the row's own, so the page and the cockpit reopen the same folder.
     };
@@ -2269,7 +2579,7 @@ export class Index extends EventEmitter {
           id: e.id, project: sum.project, title: sum.title, name: sum.name, state: sum.status.state, firstTs: s.firstTs, lastTs: s.lastTs,
           turns: this.storyOf(s, { keep: false }).turns.map((t) => ({ n: t.n, start: t.start, end: t.end, state: t.state })),
           prompts: s.intents.map((i) => i.ts),
-          errors: s.events.filter((ev) => ev.k === 'U' && ev.err).map((ev) => ev.t),
+          errors: s.events.filter((ev) => ev.k === 'U' && ev.err && !ev.denied).map((ev) => ev.t),
           compactions: s.events.filter((ev) => ev.k === 'C').map((ev) => ev.t),
           agents: this.agentRows(e).map((a) => ({ start: a.startTs, end: a.endTs, status: a.status })),
         });
@@ -2280,18 +2590,33 @@ export class Index extends EventEmitter {
   }
 
   /**
+   * Every directory the session and its subagents stood in, worktrees included: where a path their records name may be
+   * looked up on the disk, and whose network shares may be asked at all (mayAskDisk()).
+   * @returns {string[]} none for a session not known
+   */
+  stoodIn(id) {
+    const e = this.entries.get(id);
+    const all = e ? [e.session, ...[...e.agents.values()].map((a) => a.session)] : [];
+    const dirs = all.flatMap((s) => [s.cwd, s.cwdNow, ...(Array.isArray(s.cwdLog) ? s.cwdLog.map((x) => x.cwd) : [])]);
+    return [...new Set(dirs.filter((dir) => typeof dir === 'string' && dir))];
+  }
+
+  /**
    * What this session (and its subagents) did to one file: its Edit, MultiEdit, Write and NotebookEdit calls on that
    * path, oldest first, the newest EDITS_KEPT of them re-read from the transcript (toolInputOf), with the turn each is
-   * in. A call's path is the file where the session stood when it wrote it (cwdAt), spelled as canonicalPath() spells
-   * it, case folded on Windows; a file reached through a link on the way is the file the link leads to (looked up on
-   * disk for paths of the same name, only inside a directory the session stood in or the asked file's folder: anywhere
-   * else a path is matched as text). Each call's texts are masked (redact(), then the values of a secrets file) before
-   * they are cut to EDIT_BYTES. A path the workspace viewer does not open is refused with its reason (policyWhy(),
-   * rootKind() of its folder), and so is one whose real path is such a path.
+   * in (a subagent's is the one that ran at its time: an inference, `turnBy: 'time'`). A call's path is the file where
+   * the session stood when it wrote it (cwdAt), spelled as canonicalPath() spells it, case folded on Windows; a file
+   * reached through a link on the way is the file the link leads to (looked up on disk for paths of the same name, only
+   * inside a directory the session stood in or the asked file's folder: anywhere else a path is matched as text). Each
+   * call's texts are masked (redact(), then the values of a secrets file) before they are cut to EDIT_BYTES. A path the
+   * workspace viewer does not open is refused with its reason (policyWhy(), rootKind() of its folder), and so is one whose
+   * real path is such a path. One on a network share neither the session nor a subagent of it stood on is not looked up:
+   * its calls are matched by text alone (mayAskDisk()). A path under "~" finds the calls that wrote it under "~" too, by
+   * its text (fileKey); it is refused as the same path under this machine's home directory is.
    * A NotebookEdit is a change of one cell (`cell`), not of the file. Each call says how many shell commands that change
    * project files ran between it and the call before it (`shellsBefore`). One reading per (session, path, env) runs at
    * a time: a request that comes while one runs gets that one's answer.
-   * @param {string} asked an absolute path
+   * @param {string} asked an absolute path, or one that begins with "~"
    * @param {{home?:string, tmp?:string, state?:string, claude?:string|string[], win?:boolean}} [env] as store/workspace.js envOf()
    * @returns {Promise<null|{why:string}|{path:string, calls:object[], total:number, earlier:number}>} null: no such session
    */
@@ -2317,20 +2642,23 @@ export class Index extends EventEmitter {
       if (inClaudeDir(abs, where)) return 'secret_dir';
       return rootKind(parentOf(abs), where) === 'refused' ? 'refused_root' : null;
     };
-    const c = canonicalPath(asked, { win });
+    const under = asText(asked)[0] === '~' ? fileKey(asked, e.session.cwd, win) : null;
+    const c = canonicalPath(under ? asked.replace(/^~[^\\/]*/, () => where.home) : asked, { win });
     if (!c.ok) return { why: c.why };
     const refused = judged(c.abs);
     if (refused) return { why: refused };
-    const key = foldedKey(c.abs, win);
+    const key = under?.key ?? foldedKey(c.abs, win);
+    const own = this.stoodIn(id);
     let realKey = null;
     let realAbs = null;
+    let realName = null;   // of the masking alone: a path under "~" finds its calls by its text, and leads to a file all the same
     try {
-      const real = canonicalPath(await fs.promises.realpath(c.abs), { win });
+      const real = mayAskDisk(c.abs, own) ? canonicalPath(await fs.promises.realpath(c.abs), { win }) : { ok: false };
       if (real.ok) {
         const why = judged(real.abs);
         if (why) return { why };
-        realKey = foldedKey(real.abs, win);
-        realAbs = real.abs;
+        realName = nameOf(real.abs);
+        if (!under) { realKey = foldedKey(real.abs, win); realAbs = real.abs; }
       }
     } catch { /* not on this disk: matched as written */ }
     const name = nameOf(key).toLowerCase();
@@ -2342,10 +2670,7 @@ export class Index extends EventEmitter {
     // asked file's own folder (insideDir()). Anywhere else the transcript chose the path, and a lookup could reach a
     // host it names (an autofs "/net/host/…", an AFS cell, a share mounted on demand, a network drive): there, and for
     // a path spelled as a network or device path (isNetworkPath()), it is matched as text only.
-    const stood = new Set([parentOf(c.abs)]);
-    if (realKey) stood.add(parentOf(realAbs));
-    for (const src of sources) for (const dir of [src.s.cwd, src.s.cwdNow, ...(Array.isArray(src.s.cwdLog) ? src.s.cwdLog.map((x) => x.cwd) : [])]) if (typeof dir === 'string' && dir) stood.add(dir);
-    const dirs = [...stood];
+    const dirs = [...new Set([parentOf(c.abs), ...(realKey ? [parentOf(realAbs)] : []), ...own])];
     const near = new Map();
     const sameFile = new Map();
     const isIt = async (cand) => {
@@ -2365,15 +2690,19 @@ export class Index extends EventEmitter {
       for (const ev of src.s.events) {
         if (ev.k !== 'U' || !EDIT_TOOLS.has(ev.name)) continue;
         const cwd = cwdAt(src.s, ev.l) ?? src.s.cwd;
-        const cand = fileKey(ev.detail, cwd, win);
-        if (cand && await isIt(cand)) found.push({ src, ev, cwd, cand });
+        // The model cuts a path in the session's directory short: "~/a.md" is in its folder "~", or under the home directory
+        // as it was written. The call is a candidate for both, and the input as written, read below, says which it is.
+        for (const cut of asText(ev.detail)[0] === '~' ? [false, true] : [false]) {
+          const cand = fileKey(ev.detail, cwd, win, cut);
+          if (cand && await isIt(cand)) { found.push({ src, ev, cwd, cand }); break; }
+        }
       }
     }
     const placeOf = ({ src, ev }) => ({ t: ev.t, main: src.agentId === null ? 0 : 1, l: ev.l });
     found.sort((a, b) => inOrder(placeOf(a), placeOf(b)));
     const kept = found.slice(-EDITS_KEPT);
     const turns = this.storyOf(e.session).turns;
-    const kind = maskKindOf(nameOf(c.abs)) ?? (realKey ? maskKindOf(nameOf(realKey)) : null);
+    const kind = maskKindOf(nameOf(c.abs)) ?? maskKindOf(realName);
     const show = (x) => (this.mask ? asText(this.masked(x)) : x);
     const calls = [];
     const keys = [];       // where each call stands, in the order the calls are sorted by
@@ -2382,6 +2711,7 @@ export class Index extends EventEmitter {
         tool: ev.name, line: ev.l, ts: ev.t ?? null, turn: src.agentId === null ? turnAtLine(turns, ev.l) : turnAtTime(turns, ev.t),
         agentId: src.agentId, agent: src.agent, failed: ev.err === true, pending: !ev.done && !ev.err,
       };
+      if (src.agentId !== null && head.turn !== null) head.turnBy = 'time';
       const got = await toolInputOf(src, ev);
       const key = placeOf({ src, ev });
       if (got.why) { calls.push({ ...head, edits: null, content: null, cut: false, bytes: got.bytes ?? null, masked: { values: 0, patterns: 0 }, why: got.why }); keys.push(key); continue; }
@@ -2408,7 +2738,8 @@ export class Index extends EventEmitter {
       for (; j < shells.length && inOrder(shells[j], keys[i]) < 0; j += 1) if (i > 0 && inOrder(keys[i - 1], shells[j]) < 0) n += 1;
       calls[i].shellsBefore = n;
     }
-    return { path: c.abs, calls, total: found.length, earlier: found.length - kept.length };
+    const earlier = found.length - kept.length;
+    return { path: under?.abs ?? c.abs, calls, total: earlier + calls.length, earlier };
   }
 
   /**

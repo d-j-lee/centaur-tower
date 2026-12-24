@@ -5,10 +5,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fake, load, tmpDir, wideFileIds } from '../helpers.js';
+import { fake, load, standInPage, textOf, tmpDir, wideFileIds } from '../helpers.js';
 import { cwdAt } from '../../src/core/session.js';
 import { buildStory } from '../../src/core/story.js';
 import { evidenceFor } from '../../src/core/evidence.js';
+import { changedRowsOf } from '../../src/core/flow.js';
 import { editsAfterCheck } from '../../src/cli/cockpit/overlays/files.js';
 import { buildWorkspace, swapForFifo, KEY, KEY_LINES, TOKEN } from '../fixtures/workspace/build.js';
 import { redact } from '../../src/core/redact.js';
@@ -938,6 +939,28 @@ test('routes: a job output, and what is not one', async () => {
   assert.equal((await call('workspace.output', ctx, { id: SID, taskId: 'nope' })).status, 404);
 });
 
+test('touched: a file under "~" is listed once and as it was written, wherever the session stood', async () => {
+  const listed = async (f, theirs = []) => {
+    const s = load(f);
+    const d = { id: f.id, cwd: s.cwd, resume: { cwd: s.cwdNow }, files: [...s.files.values()], filesOwn: changedRowsOf(s).own, filesByAgents: theirs };
+    return touched(await placeFiles(d, async (line) => cwdAt(s, line)), ENV).map((x) => [x.path, x.edits, x.scratch, x.outside]);
+  };
+  const edit = (cwd, ...files) => files.reduce((f, file_path) => f.tool('Edit', { file_path, old_string: 'a', new_string: 'b' }, { text: 'ok' }), fake({ cwd }).prompt('go')).end('끝');
+  for (const cwd of ['C:\\Repo', '\\\\srv\\share\\repo', '/work/shop']) assert.deepEqual(await listed(edit(cwd, '~/Notes.md')), [['~/Notes.md', 1, false, true]], `counted, from ${cwd}`);
+  const by = [{ path: '~/notes.md', abs: '~/notes.md', edits: 2, writes: 0, added: 2, removed: 2, last: 5, agents: 1 }];
+  assert.deepEqual(await listed(edit('C:\\Repo', '~/Notes.md'), by), [['~/Notes.md', 3, false, true]], 'on a drive its case tells no two files apart, a subagent\'s spelling either');
+  assert.deepEqual(await listed(edit('/work/shop', '~/Notes.md'), by), [['~/notes.md', 2, false, true], ['~/Notes.md', 1, false, true]], 'on POSIX it does');
+  // A scratch file is not counted: it comes from the session's own list, and no directory places it either.
+  for (const cwd of ['C:\\Repo', '/work/shop']) assert.deepEqual(await listed(edit(cwd, '~/.claude/x.md')), [['~/.claude/x.md', 1, true, true]], `scratch, from ${cwd}`);
+  // A folder of the session's directory whose name begins with "~" is its own: that list keeps its path cut short.
+  assert.deepEqual(await listed(edit('/work/shop', '/work/shop/~x/.claude/a.md')), [['/work/shop/~x/.claude/a.md', 1, true, false]]);
+  // One whose name is "~" alone is cut short to what a path of the home directory is: the count says which it was.
+  for (const [cwd, file] of [['/work/shop', '/work/shop/~/notes.md'], ['C:\\Repo', 'C:\\Repo\\~\\Notes.md'], ['\\\\srv\\share\\repo', '\\\\srv\\share\\repo\\~\\Notes.md']]) {
+    assert.deepEqual(await listed(edit(cwd, file)), [[file, 1, false, false]], `in a folder "~" of ${cwd}`);
+  }
+  assert.deepEqual((await listed(edit('/work/shop', '/work/shop/~/notes.md', '~/notes.md'))).sort(), [['/work/shop/~/notes.md', 1, false, false], ['~/notes.md', 1, false, true]], 'both: two files, a row each');
+});
+
 test('routes: through the tower — the registry loads them, a request without credentials gets 401, the page reads a file', async (t) => {
   const { runTower } = await import('../../src/cli/tower.js');
   const { FakeSession, writeTree } = await import('../../src/demo/fabricate.js');
@@ -959,4 +982,75 @@ test('routes: through the tower — the registry loads them, a request without c
   assert.deepEqual([key.status, (await key.json()).code], [403, 'path_refused']);
   const roots = await (await fetch(`${base}/api/sessions/${SID}/workspace`, { headers: { 'x-centaur-token': app.token } })).json();
   assert.deepEqual(roots.touched.map((f) => f.path), [path.join(ws.root, 'docs', 'a.md')]);
+});
+
+test('touched lists the files only subagents changed, and opens them under the same refusals', async () => {
+  const write = (name, text = 'x\n') => { const p = path.join(ws.root, name); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); return p; };
+  const mine = write('src/mine.js');
+  const theirs = write('src/theirs.js', 'theirs\n');
+  const env = { home: '/nonexistent-home', tmp: '/nonexistent-tmp', claude: path.join(ws.root, '.claude') };
+  const by = (abs, edits = 1) => ({ path: path.relative(ws.root, abs), abs, edits, writes: 0, added: 1, removed: 1, last: 5, agents: 1 });
+  const own = [{ abs: mine, edits: 1, writes: 1, last: 4, line: 3 }];
+  const refused = [write('id_rsa'), write('.ssh/config'), write('.claude/worktrees/w/a.js')];
+  const detail = { cwd: ws.root, resume: { cwd: ws.root }, files: [{ path: mine, edits: 1, writes: 1, last: 4 }], filesOwn: own, filesByAgents: [by(mine), by(theirs), ...refused.map((p) => by(p))] };
+  const rows = touched(detail, env);
+  assert.deepEqual(rows.filter((x) => !refused.includes(x.path)), [
+    { path: mine, edits: 2, writes: 1, scratch: false, outside: false },
+    { path: theirs, edits: 1, writes: 0, scratch: false, outside: false, byAgents: true },
+  ], 'one the session changed too is its own row, the counts together');
+  assert.equal((await readTouched(detail, theirs, { env })).text, 'theirs\n');
+  assert.deepEqual(await Promise.all(refused.map(async (p) => (await readTouched(detail, p, { env })).why)), ['secret', 'secret_dir', 'secret_dir']);
+  assert.equal((await readTouched(detail, path.join(ws.root, 'README.md'), { env })).why, 'not_touched');
+  if (!ws.links) return;
+  const through = path.join(ws.root, 'dir-out', 'notes.txt');
+  assert.equal((await readTouched({ ...detail, filesByAgents: [by(through)] }, through, { env })).why, 'link');
+});
+
+test('the roots route says how many files there are where the list is cut', async () => {
+  const detail = { id: SID, cwd: ws.root, resume: { cwd: ws.root }, files: [], filesOwn: [], filesByAgents: Array.from({ length: 620 }, (_, i) => ({ path: `f${i}.js`, abs: path.join(ws.root, `f${i}.js`), edits: 1, writes: 0, added: 1, removed: 0, last: i, agents: 1 })) };
+  const { body } = await call('workspace.roots', ctxFor(detail), { id: SID });
+  assert.deepEqual([body.touched.length, body.touchedTotal], [500, 620]);
+});
+
+test('a file only a subagent wrote opens where the session stands in a broad folder, and what the page says of that folder, of a file not listed and of a snapshot names the subagents too', async () => {
+  const theirs = path.join(ws.root, 'docs', 'a.md');
+  const env = { home: ws.root, tmp: '/nonexistent-tmp', state: path.join(ws.root, '.centaur'), claude: path.join(ws.root, '.claude') };
+  const detail = { cwd: ws.root, resume: { cwd: ws.root }, files: [], filesOwn: [], filesByAgents: [{ path: 'docs/a.md', abs: theirs, edits: 1, writes: 0, added: 1, removed: 1, last: 5, agents: 1 }] };
+  assert.deepEqual(rootsOf(detail, env).map((r) => r.kind), ['broad']);
+  assert.equal((await readTouched(detail, theirs, { env })).kind, 'markdown');
+  assert.equal((await readTouched(detail, path.join(ws.root, 'README.md'), { env })).why, 'not_touched');
+  const { t, setLang, getLang } = await import('../../web/js/i18n.js');
+  const was = getLang();
+  const [ko, en] = ['ko', 'en'].map((lang) => { setLang(lang); return ['ws.root.broad', 'ws.why.not_touched', 'wsv.snapshot'].map((k) => t(k)); });
+  setLang(was);
+  assert.deepEqual(ko, [
+    '너무 넓은 폴더 — 이 세션과 서브에이전트가 쓴 파일만 엽니다',
+    '이 세션과 서브에이전트가 만진 파일의 목록에 없습니다',
+    '스냅샷에는 작업 공간 보기가 없습니다 — 세션이 읽고 바꾼 파일과 서브에이전트가 바꾼 파일의 목록만 있습니다.',
+  ]);
+  assert.deepEqual(en, [
+    'Too broad a folder — only files this session and its subagents wrote open',
+    'Not on the list of files this session and its subagents touched',
+    'A snapshot has no workspace viewer — only the list of files the session read and changed and those its subagents changed.',
+  ]);
+});
+
+test('the Workspace tab\'s number and the list it opens say one count: each file once, and the two lists\' lengths together where the tower sends no such count', async () => {
+  standInPage();
+  const { filesSaid } = await import('../../web/js/workspace.js');
+  const lists = { files: [{ path: 'a.js' }, { path: 'b.js' }], filesTotal: 2, filesByAgents: [{ path: 'b.js' }, { path: 'a.js' }], filesByAgentsTotal: 2 };
+  assert.deepEqual([filesSaid({ ...lists, filesDistinct: 2 }), filesSaid({ ...lists, filesDistinct: 0 }), filesSaid(lists), filesSaid({ files: lists.files }), filesSaid({})], [2, 0, 4, 2, 0]);
+});
+
+test('one file\'s edits say that the turn of a subagent\'s call is inferred, and the session\'s own as they did', async () => {
+  standInPage();
+  const { Call } = await import('../../web/js/workspace.js');
+  const { setLang, getLang } = await import('../../web/js/i18n.js');
+  const turn = (c) => /<span>([^<]*)<\/span>/.exec(textOf(Call({ c: { tool: 'Edit', line: 4, ...c }, plan: { folded: true, edits: 1, key: '4' } })))?.[1] ?? null;
+  const was = getLang();
+  for (const [lang, own, theirs] of [['ko', '턴 2', '턴 2 (추정)'], ['en', 'turn 2', 'turn 2 (inferred)']]) {
+    setLang(lang);
+    assert.deepEqual([turn({ turn: 2 }), turn({ turn: 2, turnBy: 'time', agentId: 'a1' }), turn({ turn: null, agentId: 'a1' })], [own, theirs, null], lang);
+  }
+  setLang(was);
 });

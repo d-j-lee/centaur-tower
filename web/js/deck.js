@@ -6,14 +6,15 @@ import { t, tOr } from './i18n.js';
 import { ago, clock, compact, count, dur, explain, heldFor, legible, legibleText, marked, since } from './format.js';
 import { COMMANDS_PAGE, api, commandsReader, isSnapshot } from './api.js';
 import { Face, Fuel, Pieces, SessionName, nameOf, nowText, stripNow } from './rack.js';
-import { branchWords, compactionWords, metaWords, sinceWords } from './words.js';
+import { branchWords, changesWords, compactionWords, metaWords, sinceWords } from './words.js';
+import { noEndWords } from './ledger.js';
 import { Story } from './story.js';
 import { sessionHash } from './route.js';
 import { SHELLS, resumeLine, shellOf } from './shellquote.js';
 import { FlowTab, ReportsTab, foldAllIn } from './flow.js';
 import { QuickCompose, holdForReopen, recheckText, seedCompose, useDraft } from './notes.js';
 import { JobsTab } from './jobs.js';
-import { WorkspaceTab } from './workspace.js';
+import { WorkspaceTab, filesSaid } from './workspace.js';
 import { pendingOf } from './pending.js';
 import { useModal } from './modal.js';
 import { Icon } from './icons.js';
@@ -347,7 +348,7 @@ const sameRun = (a, b) => !!a && !!b && a.line === b.line && a.ts === b.ts && a.
 
 /**
  * The run the state rests on, as the tower names it (the evidence's `restsOn`, by src/core/evidence.js restingRun): the
- * run the attention signal names and, for an unclear state, the one "파이프 없이 다시 검사" asks for; never a run made in
+ * run the attention signal names and, for an unclear state, the one "검사만 따로 다시 돌리기" asks for; never a run made in
  * another tree. Which is not always the most recent check: lint may be what fails while a build ran after it. A state
  * that rests on no run (nothing changed, no check) shows the most recent deciding run, as the last check.
  * @returns {{run:object, label:string, counted:boolean}|null}
@@ -397,10 +398,6 @@ export function contextOf(ctx) {
 }
 
 /**
- * The meta strip: one line of chips — context, verification, tasks, files, jobs, errors, cost — each opening what it
- * summarises (a detail under the strip, a tab, or the info sheet).
- */
-/**
  * The session's cost and where it was measured (C7): the figure Claude Code's status line is counting now (the board's row
  * says so, `cost.live`), else the transcript's own record as of when it was written (the detail's `cost`), else the last
  * figure the status line reported. Null when none is known.
@@ -415,24 +412,28 @@ export function costOf(d, row) {
   return null;
 }
 
-function MetaStrip({ d, row, now, onRaw, detail, onDetail, onTab, onInfo }) {
+/**
+ * The meta strip: one line of chips — context, verification, tasks, files, jobs, errors, cost — each opening what it
+ * summarises (a detail under the strip, a tab, or the info sheet). A call that did not run is none of the errors: the title of
+ * their count says how many there are.
+ */
+export function MetaStrip({ d, row, now, onRaw, detail, onDetail, onTab, onInfo }) {
   const ctx = d.context ?? {};
   const tp = d.taskProgress ?? { done: 0, total: 0 };
-  const files = Array.isArray(d.files) ? d.files : [];
-  const lines = files.reduce((a, f) => ({ added: a.added + (f.added ?? 0), removed: a.removed + (f.removed ?? 0) }), { added: 0, removed: 0 });
   const jobs = d.jobs?.counts ?? {};
   const agents = d.agents ?? { total: 0, running: 0 };
   const counts = d.counts ?? {};
   const cost = costOf(d, row);
   const next = compactionWords(d.compaction);
+  const changes = changesWords(d.counts, d.files);
   return html`<dl class="gauges meta-strip">
     <${Chip} cls="is-context" name=${t('g.context')} title=${ctx.windowInferred === true ? t('g.context.tip') : undefined} onOpen=${() => onDetail('context')} open=${detail === 'context'}>
       ${ctx.pct ?? 0}% <${Fuel} pct=${ctx.pct ?? 0} bare=${true} /><small>${contextOf(ctx)}</small>${next && html`<span class="next-compaction"><${Pieces} pieces=${next.slice(0, 1)} /></span>`}<//>
     <${Evidence} d=${d} now=${now} onRaw=${onRaw} onOpen=${() => onDetail('evidence')} open=${detail === 'evidence'} />
     ${tp.total > 0 && html`<${Chip} cls="is-tasks" name=${t('pg.meta.tasks')} onOpen=${() => onTab('tasks')}>${tp.done}/${tp.total}${tp.active && html` <small class="line" translate=${false} title=${tp.active}>${marked(tp.active)}</small>`}<//>`}
-    <${Chip} name=${t('g.changes')} onOpen=${() => onTab('workspace')}>${t('g.changes.v', { files: counts.files ?? 0 })}<small><span class="plus">+${lines.added}</span> <span class="minus">−${lines.removed}</span></small><//>
+    <${Chip} cls=${changes.lines ? undefined : 'is-worded'} name=${t('g.changes')} title=${changes.tip ?? undefined} onOpen=${() => onTab('workspace')}>${changes.text}${changes.lines && html`<small><span class="plus">+${changes.lines.added}</span> <span class="minus">−${changes.lines.removed}</span></small>`}<//>
     <${Chip} name=${t('pg.meta.jobs')} onOpen=${() => onTab('jobs')}>${t('pg.meta.jobs.v', { run: jobs.running ?? 0, failed: jobs.failed ?? 0 })}${agents.total > 0 && html`<small>${t('g.agents.v', { run: agents.running, total: agents.total })}</small>`}<//>
-    <${Chip} name=${t('g.errors')} onOpen=${() => onTab('commands', 'failed')}>${counts.errors ?? 0}<small>/ ${counts.tools ?? 0}</small><//>
+    <${Chip} name=${t('g.errors')} title=${counts.denied > 0 ? t('turn.notRun', { n: counts.denied }) : undefined} onOpen=${() => onTab('commands', 'failed')}>${counts.errors ?? 0}<small>/ ${counts.tools ?? 0}</small><//>
     ${cost && html`<${Chip} cls="is-cost" name=${t('g.cost')} title=${t(`g.cost.${cost.how}.tip`)} onOpen=${onInfo}>${`$${cost.usd.toFixed(2)}`}<small>${t(`g.cost.${cost.how}`)}</small><//>`}
   </dl>`;
 }
@@ -556,6 +557,7 @@ function Commands({ d, onRaw, filter: first }) {
   const verify = commands.filter((c) => VERIFYING.includes(c.category));
   const failed = commands.filter(commandFailed);
   const rows = filter === 'verify' ? verify : filter === 'failed' ? failed : commands;
+  const read = { awaiting: d.awaiting, lastLine: d.lastLine, through: held.through };
   return html`<div>
     <div class="filters">${[['all', held.total], ['verify', verify.length], ['failed', failed.length]].map(([k, n]) => html`<button class="ghost" aria-pressed=${filter === k} onClick=${() => setFilter(k)}>${t(held.older > 0 && k !== 'all' ? `cmd.${k}.held` : `cmd.${k}`, { n: count(n) })}</button>`)}
       ${held.older > 0 && html`<span class="muted cmd-held">${t('cmd.held', { n: count(commands.length), total: count(held.total) })}</span>`}</div>
@@ -565,8 +567,8 @@ function Commands({ d, onRaw, filter: first }) {
       <tbody>${rows.map((c) => html`<tr key=${c.id} class=${cx(commandFailed(c) && 'is-error')}>
         <td translate=${false}><span class="mono">${legible(c.cmd)}</span>${c.desc && html`<div class="muted">${marked(c.desc)}</div>`}</td>
         <td>${c.category !== 'other' ? tOr(`cat.${c.category}`, c.category) : ''}</td><td class="num muted">${dur(c.ms)}</td>
-        <td class=${commandFailed(c) ? 'ev-failing' : c.denied === true ? 'muted' : (c.masked || c.interrupted === true) && VERIFYING.includes(c.category) ? 'ev-stale' : ''}>${commandResult(c)}</td>
-        ${onRaw && html`<td><button class="linkish" onClick=${() => onRaw(c.line, c.line + 1)}>${t('act.raw')}</button></td>`}</tr>`)}</tbody></table>
+        <td class=${commandFailed(c) ? 'ev-failing' : c.denied === true ? 'muted' : (c.masked || c.interrupted === true) && VERIFYING.includes(c.category) ? 'ev-stale' : ''}>${commandResult(c, read)}</td>
+        ${onRaw && html`<td><button class="linkish" onClick=${() => onRaw(...rawSpan(c))}>${t('act.raw')}</button></td>`}</tr>`)}</tbody></table>
   </div>`;
 }
 
@@ -575,14 +577,28 @@ function Commands({ d, onRaw, filter: first }) {
  * tower's gate among them — or auto mode blocked it) has an error result but no exit status: it did not fail.
  */
 export const commandFailed = (c) => c.ok === false && c.denied !== true;
+/** The lines of the record a command's raw view opens: from its call to its result, wherever that was written. */
+export const rawSpan = (c) => [c.line, c.rl ?? c.line];
 /**
- * What a command came to, in the Commands tab's words: a denied call is denied, never "failed (exit 1)", and one the result
- * says was cut off before its end is that, never "ok" (src/core/evidence.js counts it as no check either).
+ * What a command came to, in the Commands tab's words, which say what the ledger says of its call (web/js/ledger.js): how
+ * the call ended, never that the command worked. A denied call did not run, never "ended with an error"; one the result
+ * says was cut off before its end is that (src/core/evidence.js counts it as no check either); an exit code only where
+ * the record says it. One with no result runs only while the session's live process waits for it (the detail's
+ * `awaiting`): else its end was not recorded. What the detail cannot know is not said so: a command the list read after
+ * it, or one that may have ended in the lines the list was not yet read to.
+ * @param {object} c
+ * @param {{awaiting?:string[]|null, lastLine?:number, through?:number|null}} [d] awaiting, lastLine: the detail's (an
+ *   older snapshot has neither), lastLine the line of the last record it was made from · through: the last line the list
+ *   was read to, null where it does not say. Lines of the file, as `c.line` is; the detail's `lines` counts records
  */
-export function commandResult(c) {
-  if (c.ok === null) return t(c.background ? 'cmd.bg' : 'cmd.running');
+export function commandResult(c, { awaiting = null, lastLine = -1, through = null } = {}) {
+  if (c.ok === null) {
+    if (c.background) return t('cmd.bg');
+    const told = Array.isArray(awaiting) && c.line <= lastLine && (through === null || through >= lastLine);
+    return told && !awaiting.includes(c.id) ? noEndWords() : t('cmd.running');
+  }
   if (c.denied === true) return t('cmd.denied');
-  if (!c.ok) return t('cmd.fail', { n: c.exit });
+  if (!c.ok) return c.exitUnsaid === true || !Number.isFinite(c.exit) ? t('cmd.fail.plain') : t('cmd.fail', { n: c.exit });
   return c.interrupted === true ? t('cmd.cut') : c.masked ? t('ev.unclear') : t('cmd.ok');
 }
 
@@ -820,7 +836,7 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
         resume=${html`<${ResumeBox} line=${resume} shell=${shell} copied=${copiedNow} onCopy=${copy} sessionId=${d.id} reopen=${reopenOffer(d, health?.launch, viewer ?? {})} />`} />`}
     </div>
     <div class="tabs" role="tablist">
-      ${TABS.map((k, i) => html`<button class="tab" role="tab" aria-selected=${tab === k} onClick=${() => openTab(k)} title=${t('pg.tab.key', { n: i + 1 })}>${t(TAB_WORDS[k])}${k === 'flow' && html`<span class="n">${d.story?.total ?? rows.length}</span>`}${k === 'commands' && html`<span class="n">${d.commandsTotal ?? 0}</span>`}${k === 'workspace' && html`<span class="n">${d.filesTotal ?? 0}</span>`}${k === 'tasks' && html`<span class="n">${(d.tasks ?? []).length}</span>`}${k === 'jobs' && html`<span class="n">${(d.agents?.running ?? 0) + (d.jobs?.counts?.running ?? 0)}</span>`}</button>`)}
+      ${TABS.map((k, i) => html`<button class="tab" role="tab" aria-selected=${tab === k} onClick=${() => openTab(k)} title=${t('pg.tab.key', { n: i + 1 })}>${t(TAB_WORDS[k])}${k === 'flow' && html`<span class="n">${d.story?.total ?? rows.length}</span>`}${k === 'commands' && html`<span class="n">${d.commandsTotal ?? 0}</span>`}${k === 'workspace' && html`<span class="n">${filesSaid(d)}</span>`}${k === 'tasks' && html`<span class="n">${(d.tasks ?? []).length}</span>`}${k === 'jobs' && html`<span class="n">${(d.agents?.running ?? 0) + (d.jobs?.counts?.running ?? 0)}</span>`}</button>`)}
       ${said && html`<span class="deck-since" title=${`${t('since.h')}: ${said.map((p) => p[1]).join('')}`}><b class="deck-since-h">${t('since.h')}</b> <${Pieces} pieces=${said} /></span>`}
       ${fresh > 0 && html`<button class="news-pill" onClick=${() => openTab('flow')} title=${t('pg.news.tip')}>${t('pg.news', { n: fresh })}</button>`}
     </div>

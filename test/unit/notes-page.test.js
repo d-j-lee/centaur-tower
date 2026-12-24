@@ -1,6 +1,6 @@
 // What the page does with the human's notes and the assisting session's answers, without a browser: which needs are new
 // enough to notify (web/js/notify.js), how an answer becomes a draft no longer than an item (web/js/assist.js), and
-// the words that ask for a check again without a pipe (web/js/notes.js). The browser globals the modules bind to at
+// the words that ask for a check again on its own (web/js/notes.js). The browser globals the modules bind to at
 // import are stubbed; nothing here renders.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -131,11 +131,15 @@ test('a draft\'s origin reads after "This draft:" as where its words came from, 
   } finally { setLang('ko'); }
 });
 
-test('recheckText: the check is named legibly and briefly, and the ask is to run it without a pipe', () => {
+test('recheckText: the check is named legibly and briefly, and the ask is to run it on its own; the words beside it name both causes', () => {
+  setLang('en');
+  assert.equal(t('nt.recheck.btn'), 'Run the check alone again');
+  assert.equal(recheckText('npm test && git diff'), 'The record does not say whether the check `npm test && git diff` passed. Run it again on its own, with no other command or pipe after it (with -CI for Pester), and say from its exit status whether it passed.');
+  assert.equal(t('ev.unclear.tip'), 'A check ran, but the record alone does not say whether it passed: something after it decided the line\'s exit status (a pipe without pipefail, `||`, `;`, `&`, a trap that exits, a setsid that does not wait), or the line ends in a command such as grep or git diff, where Claude Code does not record exit code 1 as an error.');
   setLang('ko');
-  const words = recheckText('npm test 2>&1 | tail -5');
-  assert.match(words, /`npm test 2>&1 \| tail -5`/);
-  assert.match(words, /파이프 없이/);
+  assert.equal(t('nt.recheck.btn'), '검사만 따로 다시 돌리기');
+  assert.equal(recheckText('npm test 2>&1 | tail -5'), '검사 명령 `npm test 2>&1 | tail -5`이 통과했는지 기록만으로는 알 수 없습니다. 뒤에 다른 명령이나 파이프를 붙이지 말고 검사만 다시 돌려(Pester라면 -CI를 붙여), 그 종료 코드로 통과 여부를 알려 주세요.');
+  assert.equal(t('ev.unclear.tip'), '검사는 돌았지만 기록만으로는 통과했는지 알 수 없습니다. 뒤의 무언가가 줄의 종료 코드를 정했거나(pipefail 없는 파이프, `||`, `;`, `&`, 끝날 때 종료하는 trap, 기다리지 않는 setsid), 줄이 grep이나 git diff 같은 명령으로 끝나 Claude Code가 종료 코드 1을 오류로 적지 않습니다.');
   const hidden = recheckText(`npm test ‮| tail`);
   assert.equal(hidden.includes('‮'), false, 'a direction control is shown as a mark, not obeyed');
   assert.ok(recheckText('x'.repeat(5000)).length < 600, 'a long command is cut to a line\'s worth');
@@ -175,7 +179,7 @@ test('hiddenIn: the hidden characters the marks show, each once, in order; a lin
   assert.deepEqual(hiddenIn(null), []);
 });
 
-test('restsOn: an unclear state rests on the run the tower names (unclearRun), the one "파이프 없이 다시 검사" asks for — not one that ran in another tree', () => {
+test('restsOn: an unclear state rests on the run the tower names (unclearRun), the one "검사만 따로 다시 돌리기" asks for — not one that ran in another tree', () => {
   setLang('ko');
   const s = fake().prompt('고쳐줘').tool('Edit', { file_path: '/work/shop-api/src/pay.js', old_string: 'a', new_string: 'b' })
     .tool('Bash', { command: 'npm test 2>&1 | tail -5' }, { stdout: 'ok' })

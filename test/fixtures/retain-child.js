@@ -27,6 +27,8 @@ const SHAPES = {
   'error result': { add: (s, i) => s.tool('Bash', { command: 'npm test' }, { error: big(i, 'fail') }) },
   // A check that fits (`npm run test:unit -- --reporter=dot`) after a heredoc: the piece kept is never cut.
   'long command': { add: (s, i) => s.tool('Bash', { command: `cat <<'EOF' > /w/x${i}.txt\n${big(i, 'cmd')}\nEOF\nnpm run test:unit -- --reporter=dot`, description: 'write and test' }, { text: 'ok' }) },
+  // A repository the end of a long command names, one long enough for V8 to point into the command for it.
+  'pull request command': { add: (s, i) => s.tool('Bash', { command: `cat <<'EOF' > /w/x${i}.txt\n${big(i, 'cmd')}\nEOF\ngh pr merge ${i + 1} -R acme-company/some-long-repository-${i}` }, { text: 'ok' }) },
   'long prompt': { add: (s, i) => { s.prompt(big(i, 'ask')); s.end('done'); } },
   'long reply': { add: (s, i) => { s.prompt('go'); s.end(big(i, 'said')); } },
   'agent call': { per: 2, add: (s, i) => s.tool('Agent', { description: `check ${i}`, subagent_type: 'general-purpose', prompt: big(i, 'brief') }, { text: big(i, 'report'), structured: { agentId: `a${hex(i)}`, status: 'completed', isAsync: false, description: `check ${i}` } }) },

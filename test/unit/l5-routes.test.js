@@ -198,11 +198,28 @@ test('/commands?after=<line>: a command the page holds while it runs comes again
   await index.scan();
   const late = (await get(`/api/sessions/${id}/commands?after=${ended.through}`)).body;
   assert.deepEqual([state(late), late.through], [[['npm run e2e', true]], from]);
-  // Each at the line that ended it, exactly — the lint at its result, the background one at its notice, not its launch:
-  // what a page saw in the middle of a read is never lost.
+  // Each at the line that changed it last, exactly — the lint at its result, the background one at its notice, not its
+  // launch: what a page saw in the middle of a read is never lost.
   const read = index.commandsOf(id);
   const lintEnd = f.records.findIndex((r) => r.type === 'user' && r.message?.content?.[0]?.tool_use_id === read.commands[0].id);
   assert.deepEqual([read.commands.map((c) => read.endedAt(c)), read.through], [[lintEnd, from, resultLine], from]);
+});
+
+test('/commands?after=<line>: a background command the page holds comes again when its launch result is written, with that line, so its raw button opens the call to its result', async (t) => {
+  const f = fake().prompt('go').background('npm run e2e', { desc: 'e2e' });
+  const launch = f.records.pop();
+  const { get, root, index } = await boot(t, [f]);
+  const id = f.id;
+  const page = (await get(`/api/sessions/${id}/commands?limit=200`)).body;
+  const [held] = page.commands;
+  assert.deepEqual([held.background, held.ok, 'rl' in held], [true, null, false], 'sent to the background, and its launch not answered yet');
+  const line = f.records.length;
+  f.records.push(launch);
+  fs.appendFileSync(fileOf(root, f), linesAfter(f, line));
+  await index.scan();
+  const after = (await get(`/api/sessions/${id}/commands?after=${held.line}`)).body;
+  assert.deepEqual([after.commands.map((c) => [c.id, c.ok, c.rl]), after.through], [[[held.id, null, line]], line]);
+  assert.deepEqual((await get(`/api/sessions/${id}/commands?after=${after.through}`)).body.commands, [], 'and once');
 });
 
 // ── the lite's stamps are kept for the last sessions looked at, and for the newest page's rows only (A2 review) ─────

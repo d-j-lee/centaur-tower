@@ -471,7 +471,7 @@ test('decisionsOf: the stop is a ledger row at the time it was asked, saying wha
   const story = buildStory(s);
   const stop = stopRec({ status: 'ended', requestedAt: s.lastTs - 1000, appliedAt: s.lastTs - 500, appliedVia: 'PreToolUse', endedAt: s.lastTs, endedBy: 'stop', seenAt: s.lastTs + 100 });
   const row = decisionsOf({ story, stop }).find((d) => d.kind === 'stop');
-  assert.deepEqual(row, { ts: s.lastTs - 1000, kind: 'stop', line: null, text: null, outcome: 'stopped', ref: 1, via: 'PreToolUse', by: 'human', id: 'stp_1' });
+  assert.deepEqual(row, { ts: s.lastTs - 1000, kind: 'stop', line: null, text: null, outcome: 'stopped', ref: 1, refBy: 'time', via: 'PreToolUse', by: 'human', id: 'stp_1' });
   // Still open and not reaching the session: the row says so; an ended one does not.
   const open = decisionsOf({ story, stop: stopRec({ requestedAt: s.lastTs, unreached: true }) }).find((d) => d.kind === 'stop');
   assert.deepEqual([open.outcome, open.unreached], ['requested', true]);

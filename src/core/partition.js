@@ -3,7 +3,8 @@
 // its own (D54, D69). canonicalPath splits at `\` off Windows too, so `/x/a\b` and `/x/a/b` are one spelling. An
 // account's name and kind are the desk's, not this file's; this file only sets a declaration read from disk beside the
 // last record of one in the journal (declarationFacts). Two folders whose ids meet are no account at all: the caller
-// says which two.
+// says which two. The screens tell accounts apart whether the autopilot is on or not: by the same id (accountKeyOf), and
+// by what the folder is called (folderNames).
 //
 // Pure: no input or output, no clock. `win` comes from the caller (the store passes `process.platform === 'win32'`);
 // `hash` too, where it has its own: it must give what node:crypto's SHA-256 gives over the text's UTF-16LE bytes, as the
@@ -77,42 +78,46 @@ export function partitionOfRoot(root, list, { win = true, hash = sha256 } = {}) 
 }
 
 /**
- * Where a run of the assisting session reaches (D43): the accounts the sessions of its digest are in, and the config
- * folder whose login the run goes under — the tower's own (its environment's CLAUDE_CONFIG_DIR, else ~/.claude), whatever
- * folder a session was found under — with the credential variables the tower's environment holds, by name, which Claude
- * Code takes before that folder's login (GROUND-TRUTH §8). Null when there is nothing more to say: the digest holds no
- * session, or every session it holds is in the account of the run's own folder, as a tower over its one config folder
- * (the default) always is. `from` lists the accounts in the order of `accounts`, each once, then any id that is none of
- * them, then the sessions in no account ({id: null}); a name is the desk's where it has one. `mixed`: the digest bundles
- * the sessions of more than one of them.
- * @param {{partitions:(string|null)[], accounts:{id:string, root:string, name?:string|null}[], runRoot:string,
- *   credentials?:string[], win?:boolean, hash?:(text:string)=>string}} o partitions: the account of each session of the
- *   digest, null for one in none; accounts: the tower's (partitionsOf's list, or the desk's partitions() with their names)
- * @returns {{from:{id:string|null, name:string|null, root:string|null}[], run:{id:string|null, name:string|null, root:string},
- *   credentials:string[], mixed:boolean}|null}
+ * The key a config folder's account is told apart by on the screens, whether the autopilot is on or not: its account id
+ * (partitionId), and for a root that has none — not an absolute path, or one canonicalPath refuses — the first 8 hex
+ * digits of the hash of its text as written. Two folders whose ids meet share a key, though the autopilot takes neither
+ * as an account.
+ * @param {string} root @param {{win?:boolean, hash?:(text:string)=>string}} [o] @returns {string} never null
  */
-export function reachOf({ partitions, accounts, runRoot, credentials = [], win = true, hash = sha256 }) {
-  const list = Array.isArray(accounts) ? accounts.filter((a) => typeof a?.id === 'string' && PARTITION_ID.test(a.id)) : [];
-  const ids = new Set((Array.isArray(partitions) ? partitions : []).map((p) => (typeof p === 'string' && PARTITION_ID.test(p) ? p : null)));
-  if (ids.size === 0) return null;
-  const runId = partitionOfRoot(runRoot, list, { win, hash });
-  if (runId !== null && ids.size === 1 && ids.has(runId)) return null;
-  const named = (id) => {
-    const a = list.find((x) => x.id === id);
-    return { id, name: typeof a?.name === 'string' ? a.name : null, root: typeof a?.root === 'string' ? a.root : null };
-  };
-  const listed = new Set(list.map((a) => a.id));
-  const from = [
-    ...list.filter((a) => ids.has(a.id)).map((a) => named(a.id)),
-    ...[...ids].filter((id) => id !== null && !listed.has(id)).map(named),
-    ...(ids.has(null) ? [{ id: null, name: null, root: null }] : []),
-  ];
-  return {
-    from,
-    run: { id: runId, name: runId === null ? null : named(runId).name, root: runRoot },
-    credentials: (Array.isArray(credentials) ? credentials : []).filter((c) => typeof c === 'string'),
-    mixed: from.length > 1,
-  };
+export function accountKeyOf(root, { win = true, hash = sha256 } = {}) {
+  return partitionId(root, { win, hash }) ?? hash(String(root)).slice(0, 8);
+}
+
+/**
+ * What each config folder is called: its last segment as written, and for folders of one name (whatever the case, when
+ * `win`) as many of the folders above it, joined by `/`, as tell them apart. One that has no more above it stays as it
+ * is. One folder in two spellings has one name, its first spelling's; a root with no segment ("/") is called as written.
+ * @param {string[]} roots @param {{win?:boolean}} [o] @returns {Map<string, string>} root → name
+ */
+export function folderNames(roots, { win = true } = {}) {
+  const list = Array.isArray(roots) ? roots : [];
+  const keyOf = (root) => pathKey(root, { win }) ?? String(root);
+  const folders = new Map();                                    // folder → { written, segs, take }: the last `take` segments are its name
+  for (const root of list) {
+    const key = keyOf(root);
+    const written = String(root);
+    if (!folders.has(key)) folders.set(key, { written, segs: written.split(/[\\/]/).filter(Boolean), take: 1 });
+  }
+  const nameOf = (f) => f.segs.slice(-f.take).join('/') || f.written;
+  for (let grew = true; grew;) {
+    grew = false;
+    const named = new Map();
+    for (const f of folders.values()) {
+      const name = win ? nameOf(f).toLowerCase() : nameOf(f);
+      if (!named.has(name)) named.set(name, []);
+      named.get(name).push(f);
+    }
+    for (const same of named.values()) {
+      if (same.length < 2) continue;
+      for (const f of same) if (f.take < f.segs.length) { f.take += 1; grew = true; }
+    }
+  }
+  return new Map(list.map((root) => [root, nameOf(folders.get(keyOf(root)))]));
 }
 
 /** The actions of a person's line that declare an account or confirm a declaration read from disk. */

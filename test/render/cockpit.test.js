@@ -4,7 +4,9 @@
 //     stays the last rows, exactly as the cockpit composed them, with the stream above it whole and in order: no row of
 //     an earlier footer left behind, no line lost, nothing wrapped;
 //   · the approval window (v) fills the alternate screen with exactly the rows the cockpit drew for this width, none of
-//     an earlier width left over, the whole command on it; closed, it gives the stream back with what came meanwhile.
+//     an earlier width left over, the whole command on it; closed, it gives the stream back with what came meanwhile;
+//   · the decisions window (h, d) puts how an allowed call ended under its request, whole, down to 40 columns; and with
+//     two config folders the stream's head names the stopped account, once for one limit whoever met it.
 // The keyboard is the terminal's: keys and the terminal's answers (cursor reports, DECRPM) reach the cockpit through
 // its own input decoder, as they would from a pty.
 import test from 'node:test';
@@ -17,6 +19,8 @@ import { runCockpit } from '../../src/cli/cockpit/app.js';
 import { createScreen } from '../../src/cli/tty/screen.js';
 import { paint } from '../../src/cli/term.js';
 import { writeTree } from '../../src/demo/fabricate.js';
+import { State } from '../../src/store/state.js';
+import { QUIET_ACT_MS } from '../../src/core/keymap.js';
 import * as words from '../../web/js/words.js';
 import { fake, tmpDir } from '../helpers.js';
 import { t, setLang } from '../../web/js/i18n.js';
@@ -62,13 +66,18 @@ function ask(port, body) {
 
 /**
  * A hosting cockpit in a headless terminal of a model. `printed` is every stream line the cockpit handed its screen;
- * `draws` every overlay frame, with the width it was drawn for.
+ * `draws` every overlay frame, with the width it was drawn for. `seed(root, home, list)` adds to the sessions or plants
+ * journals before anything is written; `work` is the sessions of a second config folder, `claude-work` beside `claude`.
  */
-async function rig({ model, cols, rows = 30, names = NAMES, policy = null }) {
-  const root = tmpDir('ck-render-');
+async function rig({ model, cols, rows = 30, names = NAMES, policy = null, seed = null, work = null }) {
+  const base = tmpDir('ck-render-');
+  const folders = (work ? ['claude', 'claude-work'] : ['claude']).map((name) => path.join(base, name));
+  const [root, second] = folders;
   const list = sessions(names);
-  writeTree(root, list);
   const home = tmpDir('ck-render-home-');
+  seed?.(root, home, list);
+  writeTree(root, list);
+  if (work) writeTree(second, work);
   if (policy) fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(policy));
   const inp = new EventEmitter();
   Object.assign(inp, { isTTY: true, setRawMode() {}, resume() {}, pause() {} });
@@ -87,13 +96,13 @@ async function rig({ model, cols, rows = 30, names = NAMES, policy = null }) {
     theScreen = s;
     return s;
   };
-  const t = Date.now();
-  const cockpit = await runCockpit({ root: [root], home, port: 0, out: tty, inp, now: () => t, tickMs: 0, lang: 'ko', color: true, env: ENV[model], screen });
+  let t = Date.now();
+  const cockpit = await runCockpit({ root: folders, home, port: 0, out: tty, inp, now: () => t, tickMs: 0, lang: 'ko', color: true, env: ENV[model], screen });
   const settle = async () => { await cockpit.settle(); await tty.settled(); await sleep(5); await cockpit.settle(); await tty.settled(); };
   await settle();
   let said = 0;
   return {
-    tty, term: tty.term, cockpit, printed, pieces, draws, list, inp, settle,
+    tty, term: tty.term, cockpit, printed, pieces, draws, list, inp, settle, root, second,
     screen: () => theScreen,
     async approval() {
       await ask(cockpit.tower.port, { sessionId: list[0].id, tool: 'Bash', command: COMMAND, segment: COMMAND, rule: 'force-push', timeoutSec: 600 });
@@ -116,7 +125,8 @@ async function rig({ model, cols, rows = 30, names = NAMES, policy = null }) {
       await settle();
     },
     async resize(c, r) { await tty.resize(c, r); await settle(); },
-    async keys(s) { inp.emit('data', s); await settle(); },
+    /** Keys pressed at once, a moment after the last ones: a letter that follows another at once does nothing (src/core/keymap.js QUIET_ACT_MS). */
+    async keys(s) { t += QUIET_ACT_MS; inp.emit('data', s); await settle(); },
     async stop() { await cockpit.stop(); await tty.settled(); tty.dispose(); },
   };
 }
@@ -160,11 +170,11 @@ function checkMain(r, { tag, exact, editing }) {
   return problems;
 }
 
-/** The alternate screen: exactly the rows of the last frame the cockpit drew, for this width; nothing else. */
-function checkOverlay(r, { tag }) {
+/** The alternate screen: exactly the rows of the last frame the cockpit drew, for this width; nothing else — with `command` whole on it, where the window is one that shows it whole. */
+function checkOverlay(r, { tag, command = COMMAND }) {
   const problems = [];
   const { term, draws } = r;
-  if (term.buffer.active.type !== 'alternate') return [`${tag}: the approval window is not on the alternate screen`];
+  if (term.buffer.active.type !== 'alternate') return [`${tag}: the window is not on the alternate screen`];
   const last = draws.at(-1);
   if (!last || last.cols !== term.cols) return [`${tag}: no frame drawn for ${term.cols} columns (last for ${last?.cols})`];
   const want = Array.from({ length: term.rows }, (_, i) => (i < last.rows.length ? trim(paint(last.rows[i], { cols: term.cols - 1 })) : ''));
@@ -173,7 +183,7 @@ function checkOverlay(r, { tag }) {
   const b = term.buffer.active;
   const shown = Array.from({ length: term.rows }, (_, y) => trim(b.getLine(b.viewportY + y)?.translateToString(true, 0, term.cols) ?? ''));
   shown.forEach((row, i) => { if (row !== want[i]) problems.push(`${tag}: row ${i} is ${JSON.stringify(row)}, not ${JSON.stringify(want[i])}`); });
-  if (!shown.join('\n').includes(COMMAND)) problems.push(`${tag}: the command is not whole on the window`);
+  if (command && !shown.join('\n').includes(command)) problems.push(`${tag}: the command is not whole on the window`);
   problems.push(...lastColumn(term).map((p) => `${tag}: ${p}`));
   return problems;
 }
@@ -378,5 +388,65 @@ for (const [model, cols] of [['wt', 80], ['vscode', 60], ['wt', 40]]) {
       assert.equal(wrapsOf(r.term), 0);
     } finally { await r.stop(); }
     assert.deepEqual(problems, []);
+  });
+}
+
+/** Adds to the first session a call the human allowed at the tower and its end, and the request as the desk's journal keeps it. */
+function allowedPush(root, home, [f]) {
+  f.pending('Bash', { command: COMMAND });
+  new State(home).appendLog('approvals', { id: 'ap-push', sessionId: f.id, tool: 'Bash', command: COMMAND, segment: COMMAND, rule: 'force-push', why: '', cwd: f.cwd, toolUseId: f.openedLast,
+    requestedAt: f.clock + 1000, deadline: f.clock + 600_000, decision: 'allow', decidedAt: f.clock + 3000, decidedBy: 'page' });
+  f.tick(5000).result({ text: ' + 4be1c07...9d20f6a release/2.4 -> release/2.4 (forced update)' }).end('원격의 release/2.4를 갱신했습니다.');
+}
+
+// A decision's row is cut at the window's edge, and a long command would take what came of it along: that stands under
+// the row, indented and whole, over as many rows as the width asks, with the note of what it leaves out at the foot.
+for (const [model, cols] of [['wt', 80], ['vscode', 60], ['wt', 40]]) {
+  test(`${model} ${cols}: the decisions window puts how the call ended on its own row under the command, and nothing wraps`, async () => {
+    const r = await rig({ model, cols, rows: 30, names: ['mobile-app'], seed: allowedPush });
+    try {
+      setLang('ko');
+      await r.keys('h');
+      await r.keys('d');
+      const rows = r.draws.at(-1).rows.map((row) => trim(plain(row)));
+      const at = rows.findIndex((row) => /^\d\d:\d\d 승인 요청 git push --force-with-/.test(row));
+      assert.ok(at >= 0 && !rows[at].includes('허용함'), rows.join('\n'));
+      const under = rows.slice(at + 1, rows.findIndex((row, k) => k > at && !row.startsWith('      ')));
+      assert.equal(under.map((row) => row.trim()).join(' '), '허용함 · 호출이 끝남(오류 기록 없음)', rows.join('\n'));
+      assert.equal(under.length, cols === 40 ? 2 : 1, under.join('\n'));
+      const [note, keys] = rows.filter(Boolean).slice(-2);
+      assert.ok(t('ov.fl.came').startsWith(note.replace(/…$/, '')) && note.startsWith('호출 전체가 어떻게 끝났는지입니다.'), note);
+      assert.ok(keys.includes('d 돌아가기'), keys);
+      assert.deepEqual(checkOverlay(r, { tag: `${model} ${cols}`, command: null }), []);
+      assert.equal(wrapsOf(r.term), 0);
+    } finally { await r.stop(); }
+  });
+}
+
+// An account's stop is the one seen last: another session that met the same limit, its reset told half a minute later, is
+// what the overview names then — and no new stop to the stream. The name is said only where there are two accounts.
+for (const [model, cols] of [['wt', 120], ['vscode', 60]]) {
+  test(`${model} ${cols}: with two accounts the stream's head names the stopped one once`, async () => {
+    setLang('ko');
+    const lifts = Date.now() + 96 * 60_000;
+    const stopped = (cwd, ago, at) => fake({ start: Date.now() - ago * 60_000, cwd }).prompt('빌드해줘').rateLimited('five_hour', at);
+    for (const accounts of [2, 1]) {
+      const [first, later] = [stopped('/work/billing', 20, lifts), stopped('/work/support-desk', 10, lifts + 30_000)];
+      const r = await rig({ model, cols, rows: 30, ...(accounts === 2 ? { work: [first] } : { seed: (root, home, list) => { list.push(first); } }) });
+      try {
+        writeTree(accounts === 2 ? r.second : r.root, [first, later]);
+        await r.cockpit.tower.index.scan();
+        await r.cockpit.refresh();
+        await r.settle();
+        assert.equal(r.cockpit.tower.index.overview().account.stopped.sessionId, later.id, 'the overview names the later one');
+        const name = accounts === 2 ? 'claude-work: ' : '';
+        const bands = r.printed.filter((line) => line.includes('사용 한도로 멈춤 · ') && !line.includes('│'));
+        assert.equal(bands.length, 1, r.printed.join('\n'));
+        assert.ok(bands[0].startsWith(`${name}사용 한도로 멈춤 · `), bands[0]);
+        assert.equal(r.printed.filter((line) => line.includes('claude')).length, accounts === 2 ? 1 : 0, r.printed.join('\n'));
+        assert.deepEqual(checkMain(r, { tag: `${model} ${cols}, ${accounts} account(s)`, exact: true }), []);
+        assert.equal(wrapsOf(r.term), 0);
+      } finally { await r.stop(); }
+    }
   });
 }

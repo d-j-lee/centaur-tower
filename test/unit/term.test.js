@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { safe, cells, fit, paint, link, steady, strip } from '../../src/cli/term.js';
+import { safe, cells, fit, paint, link, aside, steady, strip } from '../../src/cli/term.js';
 import { growth } from '../helpers.js';
 
 const ESC = String.fromCharCode(0x1b);
@@ -258,6 +258,40 @@ test('paint(): a piece with a target becomes a link only when links are on, and 
 
 // The steady alphabet: what screen.js draws in its footer, where every terminal must draw the same cells (verify F1,
 // wave 1). test/render/steady.test.js checks the alphabet against the terminals; here, what steady() turns text into.
+test('aside(): a piece cut inside its parentheses ends before the opening one, and inside one of its counts before that count, at every width; cut elsewhere, and with room for all of it, it is any text', () => {
+  const SAID = ['↳ 허용한 호출이 끝남(오류 기록 없음)', '↳ the allowed call ended (no error recorded)'];
+  const BEFORE = ['↳ 허용한 호출이 끝남…', '↳ the allowed call ended…'];
+  SAID.forEach((said, i) => {
+    const open = cells(said.slice(0, said.indexOf('(')));
+    for (const even of [false, true]) for (let cols = 1; cols <= cells(said) + 2; cols += 1) {
+      const drawn = paint([['', '  '], aside('dim', said), ['', ' · x']], { cols: cols + 2, steady: even }).slice(2);
+      const want = cols >= cells(said) ? fit(`${said} · x`, cols) : cols > open + 1 ? BEFORE[i] : fit(said, cols);
+      if (cols === cells(said)) assert.equal(drawn, said, 'room for all of it and no more');
+      else assert.equal(drawn, want, `${cols} cells, steady ${even}`);
+    }
+  });
+  // Two in a row: the first stays where the cut falls in the second.
+  const inferred = SAID[0].replace('↳ ', '↳ (추정) ');
+  assert.equal(paint([aside('', inferred)], { cols: cells(inferred) - 1 }), '↳ (추정) 허용한 호출이 끝남…');
+  // Counts in a row: a count is whole or not there, and one whose parentheses the cut falls in stays without them.
+  const counts = '편집 2 · 실행 3 (오류 1 · 실행되지 않음 1) · 5초';
+  const ends = ['편집 2', '편집 2 · 실행 3', '편집 2 · 실행 3 (오류 1 · 실행되지 않음 1)'].flatMap((end) => [`${end}…`, `${end} …`]);
+  for (let cols = cells('편집 2') + 1; cols < cells(counts); cols += 1) {
+    const drawn = paint([aside('', counts)], { cols });
+    assert.ok(ends.includes(drawn), `${cols} cells: ${drawn}`);
+  }
+  // Words named to be kept whole are there whole or not at all: "실행되지 않음" cut reads as "실행되…".
+  for (const [said, keep, before] of [['↳ 허용한 호출이 실행되지 않음', '실행되지 않음', '↳ 허용한 호출이'], ['↳ the allowed call did not run', 'did not run', '↳ the allowed call'], ['↳ the allowed call ended with an error (exit code 1)', 'ended with an error', '↳ the allowed call']]) {
+    for (const even of [false, true]) for (let cols = 1; cols <= cells(said); cols += 1) {
+      const drawn = paint([aside('', said, keep)], { cols, steady: even });
+      assert.ok(drawn.includes(keep) || before.startsWith(drawn.replace(/ ?…$/, '')), `${cols} cells, steady ${even}: ${drawn}`);
+      if (cols > cells(before) + 1 && !drawn.includes(keep)) assert.equal(drawn, `${before}…`, `${cols} cells`);
+    }
+  }
+  // Any other text is cut where the row ends, whatever its parentheses.
+  assert.equal(paint([['', SAID[0]]], { cols: cells(SAID[0]) - 1 }), fit(SAID[0], cells(SAID[0]) - 1));
+});
+
 test('steady(): what the terminals draw at different widths becomes what they draw alike', () => {
   const cases = [
     ['경고 ⚠️ 확인 ✔️ ❤️', '경고 ⚠ 확인 ✔ ❤'],                      // VS16 left out: the text form, one cell everywhere

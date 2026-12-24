@@ -11,6 +11,7 @@ import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { writeDemo, startPulse, startGate, DEMO_TAKE_MS } from '../../src/demo/scenarios.js';
 import { encodeCwd } from '../../src/demo/fabricate.js';
+import { decisionsOf } from '../../src/core/flow.js';
 import { stopOutput } from '../../src/hooks/hook.js';
 
 const PUSH = 'git push --force-with-lease origin release/2.4';
@@ -50,9 +51,12 @@ for (const [decision, note] of [['deny', '릴리스 가지는 두세요'], ['all
         assert.equal(result.toolDenialKind, 'permission-rule', 'a hook\'s denial, as Claude Code records it');
         assert.ok(result.message.content[0].content.includes(note), 'with what the person wrote');
       }
-      const { row } = await e.row(session);
+      const { row, detail } = await e.row(session);
       assert.deepEqual([row.status.state, row.status.reason], ['your_turn', 'turn_done']);
       assert.ok(!JSON.stringify(row.activity ?? null).includes(PUSH), 'the push is not shown as running');
+      // The ledger ties the decision to its call by the call's id: an allowed one ended, and of a denied one there is nothing to say.
+      const said = decisionsOf({ intents: detail.intents, story: detail.story, directives: detail.directives, approvalsDecided: detail.approvalsDecided, commands: detail.commands }).find((r) => r.kind === 'approval');
+      assert.deepEqual([said.outcome, said.came ? [said.came.what, said.came.basis] : null], decision === 'deny' ? ['deny', null] : ['allow', ['ended', 'observed']]);
     } finally { stop(); }
   });
 }

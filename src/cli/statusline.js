@@ -236,6 +236,20 @@ function otherPieces({ top, more }, now) {
  */
 const countsOf = (file, sessions) => (file?.fleet && typeof file.fleet === 'object' ? file.fleet : fleetOf(sessions).counts);
 
+/** A path as text to compare: its separators as one kind; a drive's or a share's in one case, as Windows reads it. */
+const pathText = (p) => { const text = p.replaceAll('\\', '/'); return /^(?:[A-Za-z]:|\/\/)/.test(text) ? text.toLowerCase() : text; };
+/**
+ * Whether the account's band of a glance with one account is this session's too: one the glance lists, or one whose
+ * transcript is in a config folder the tower reads (`folders`), by their text alone — a new session the tower has not read
+ * yet. Another folder's session is of another account, which the tower knows nothing of. A glance that names no folders
+ * (0.6.0's) and an input that names no transcript cannot tell, and the band is said.
+ */
+function bandIsOf({ own, folders, transcriptPath }) {
+  if (own || !Array.isArray(folders) || !transcriptPath) return true;
+  const file = pathText(transcriptPath);
+  return folders.some((f) => { const folder = pathText(f); return file.startsWith(folder.endsWith('/') ? folder : `${folder}/`); });
+}
+
 /**
  * A badge's first piece as fleetLine draws it: in a state's style, the state's glyph and the session's number, if it has
  * one — at the line's start or after the bar between badges. Working's style is no colour (D78), as a name's is, so a
@@ -365,9 +379,15 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
     // the band's first group, only while the fleet's own rule there leaves no session at work out. Once a group is given
     // up the resting sessions stay folded, down to the band's first group, where the fleet lays itself out in what is
     // left by its own rule.
-    const own = finite(record?.rate?.fiveHourPct) || finite(record?.rate?.sevenDayPct) ? record.rate : null;
+    const reported = finite(record?.rate?.fiveHourPct) || finite(record?.rate?.sevenDayPct) ? record.rate : null;
+    // With several accounts the band is the one of the account this session is in, as the glance has it; with one, that
+    // one's for a session of a folder the tower reads (bandIsOf). For a session of any other, or whose account the glance
+    // does not know, this session's own report and no stop: another account's is not this one's.
+    const accounts = Array.isArray(file?.accounts) ? file.accounts : null;
+    const account = accounts ? (own?.account && accounts.find((a) => a?.id === own.account)) || null
+      : bandIsOf({ own, folders: file?.folders, transcriptPath: info?.transcriptPath }) ? { stopped: file?.account?.stopped ?? null, intake: file?.rate ?? null } : null;
     // It starts the row when no session is there to go before it.
-    const band = accountWords({ stopped: file?.account?.stopped ?? null, intake: own ?? file?.rate ?? null }, now, { sessionId: id, head: !sessions.length });
+    const band = accountWords({ stopped: account?.stopped ?? null, intake: reported ?? account?.intake ?? null }, now, { sessionId: id, head: !sessions.length, several: !!accounts });
     const entries = sessions.map(safeEntry);
     const active = entries.filter((e) => e.state !== 'idle');
     const counts = countsOf(file, sessions);

@@ -1,12 +1,12 @@
 // Compresses a session's event stream into a hierarchy a person can hold in their head:
 // turn (one human prompt, or one wake) → phase (one stated intention) → step (one burst of similar tool calls).
-import { askKind } from './tools.js';
+import { AGENT_TOOLS, askKind } from './tools.js';
 import { headline } from './text.js';
 import { DIRECTIVE_MARK } from './normalize.js';
 import { cwdAt } from './session.js';
 
 /** Phases that hold the human's words, not the session's: a message typed mid-turn, a queued prompt a hook delivered. */
-const HUMAN_SOURCES = new Set(['steer', 'directive']);
+export const HUMAN_SOURCES = new Set(['steer', 'directive']);
 /** The human's text of a delivered directive, without the markers the hook put around it. */
 const directiveText = (text) => String(text ?? '').replace(DIRECTIVE_MARK, '').replace(/^\s+/, '').trimEnd();
 /** How many directives one continuation opens phases for: what a hook delivers at once is a handful, never a list to grow. */
@@ -22,23 +22,24 @@ const WAKE_LABELS = {
   ci_review: 'PR or CI event', monitor: 'monitor event', restart: 'container restarted', task_done: 'background task finished',
   peer: 'message from another agent', schedule: 'scheduled check-in', tower: 'woken by the tower', other: 'notification',
 };
-/** The same for a background task's notice that does not say the task finished. */
-const TASK_END_LABELS = { 'task_done.failed': 'background task failed', 'task_done.update': 'background task update' };
+/** The same where the kind alone does not say it: a background task's notice that does not say the task finished, a subagent's hand-back. */
+const STATUS_LABELS = { 'task_done.failed': 'background task failed', 'task_done.update': 'background task update', 'peer.handback': 'a subagent handed back its report' };
 
 /**
- * What woke a turn, as the key its words are kept under — the kind (an unknown one is other's), and a background task's by
- * how it ended: 'task_done.failed', any end but finished or failed 'task_done.update'. The interface words a turn by the
- * same rule (web/js/words.js wakeLabel); here it names the stand-in prompt and what a run of automatic turns counts
- * (flow.js foldAuto).
+ * What woke a turn, as the key its words are kept under — the kind (an unknown one is other's), a background task's by how
+ * it ended ('task_done.failed', any end but finished or failed 'task_done.update'), and a peer's message by whether it is
+ * a subagent's result handed back ('peer.handback'). The interface words a turn by the same rule (web/js/words.js
+ * wakeLabel); here it names the stand-in prompt and what a run of automatic turns counts (flow.js foldAuto).
  * @param {{wake?:string|null, status?:string|null}} x a W event, a turn or an index row
  * @returns {string}
  */
 export function wakeKeyOf(x) {
   const kind = typeof x?.wake === 'string' && Object.hasOwn(WAKE_LABELS, x.wake) ? x.wake : 'other';
+  if (kind === 'peer' && x.status === 'handback') return 'peer.handback';
   if (kind !== 'task_done' || typeof x.status !== 'string' || !x.status || x.status === 'completed') return kind;
   return x.status === 'failed' ? 'task_done.failed' : 'task_done.update';
 }
-const wakeLabel = (ev) => TASK_END_LABELS[wakeKeyOf(ev)] ?? WAKE_LABELS[wakeKeyOf(ev)];
+const wakeLabel = (ev) => STATUS_LABELS[wakeKeyOf(ev)] ?? WAKE_LABELS[wakeKeyOf(ev)];
 
 function newTurn(n, ev) {
   const woken = ev?.k === 'W';
@@ -50,13 +51,21 @@ function newTurn(n, ev) {
     stats: { tools: 0, errors: 0, edits: 0, commands: 0, agents: 0, files: 0, thinkingMs: 0, compactions: 0 },
     _text: null, _files: new Set(),
   };
-  // How the background task that woke it ended, as its notice says (session.js keeps it): every surface words the turn
-  // by it (web/js/words.js wakeLabel), the turn index and the feed's beats carry it on.
+  // How the background task that woke it ended, as its notice says, or that the peer's message is a subagent's result
+  // handed back (session.js keeps both): every surface words the turn by it (web/js/words.js wakeLabel), the turn index
+  // and the feed's beats carry it on.
   if (woken && turn.wake === 'task_done' && typeof ev.status === 'string' && ev.status) turn.status = ev.status;
+  if (woken && turn.wake === 'peer' && ev.status === 'handback') turn.status = ev.status;
+  if (!woken && ev?.heard !== undefined) turn.heard = ev.heard;      // where the prompt that opened it was read (session.js)
   return turn;
 }
 
-const newPhase = (title, src, ev) => ({ title, src, note: null, line: ev.l, start: ev.t, end: ev.t, steps: [], tools: 0, errors: 0 });
+/** `heard`: where the human's words that opened the phase were read (session.js); no key while they are not, or in any other phase. */
+const newPhase = (title, src, ev) => {
+  const phase = { title, src, note: null, line: ev.l, start: ev.t, end: ev.t, steps: [], tools: 0, errors: 0 };
+  if (ev.heard !== undefined) phase.heard = ev.heard;
+  return phase;
+};
 /** A text that ended a turn, when the turn then went on anyway: it stays what it was — a report, with its words. */
 const reportPhase = (ev) => ({ ...newPhase(headline(ev.text), 'report', ev), text: ev.text, ...(ev.cut ? { cut: true } : {}) });
 
@@ -77,15 +86,20 @@ function addTool(turn, phase, ev, session) {
   step.count += 1; step.to = ev.rl ?? ev.l; step.end = ev.t; step.ms += ev.ms ?? 0;
   step.names[ev.name] = (step.names[ev.name] ?? 0) + 1;
   if (!step.labels.includes(ev.label)) { if (step.labels.length < LABELS_KEPT) step.labels.push(ev.label); else step.more += 1; }
-  if (ev.err) { step.errors += 1; phase.errors += 1; turn.stats.errors += 1; }
+  // A denied call never ran: no error of the turn's, and no work done either. It is counted apart (`denied`), and there is
+  // no such key where there was none.
+  if (ev.denied) { for (const x of [step, phase, turn.stats]) x.denied = (x.denied ?? 0) + 1; }
+  else if (ev.err) { step.errors += 1; phase.errors += 1; turn.stats.errors += 1; }
   if (!ev.done && !ev.orphan) step.open += 1;
   if (step.items.length < ITEMS_KEPT) {
     const item = { l: ev.l, rl: ev.rl, t: ev.t, name: ev.name, label: ev.label, detail: ev.detail, err: ev.err, done: ev.done, orphan: !!ev.orphan, ms: ev.ms, head: ev.head };
     if (ev.cls === 'edit') item.cwd = cwd;
+    if (ev.denied) item.denied = true;
     // A question's or a plan's tool call keeps its id: the ledger ties it to the tower's answer by that id alone (src/core/
     // flow.js decisionsOf, D91), never by comparing the desk's clock with the transcript's. Only these: every other item
     // stays as it was, and so do the bytes of a session with no such call.
     if (askKind(ev.name) && typeof ev.id === 'string' && ev.id) item.id = ev.id;
+    if (ev.pr) item.pr = ev.pr;      // the pull request a GitHub tool's input names (session.js), for the ledger's row
     step.items.push(item);
   }
   else step.itemsMore += 1;
@@ -93,7 +107,10 @@ function addTool(turn, phase, ev, session) {
   turn.stats.tools += 1;
   if (ev.cls === 'edit' && !ev.err) { turn.stats.edits += 1; turn._files.add(ev.detail); }      // a failed edit changed no file
   if (ev.cls === 'run') turn.stats.commands += 1;
-  if (ev.cls === 'delegate') turn.stats.agents += 1;
+  // The calls that start a subagent: a message to another agent and a workflow run share their class and are none. Nor is a
+  // denied one, though it did run where its subagent left a transcript: that is on the disk, which only the index reads
+  // (agentRows).
+  if (AGENT_TOOLS.has(ev.name) && !ev.denied) turn.stats.agents += 1;
 }
 
 /** @returns {{turns: object[]}} */
@@ -105,8 +122,12 @@ export function buildStory(session) {
     if (!turn) return;
     const text = turn._text;
     // A trailing text is the turn's report — unless the turn is still open and the model said it would continue.
-    if (text && !(isLast && text.stop === 'tool_use')) turn.final = { line: text.l, text: text.text, ...(text.cut ? { cut: true } : {}) };
-    else if (text) turn.phases.push({ ...newPhase(headline(text.text), 'narration', text) });
+    if (text && !(isLast && text.stop === 'tool_use')) {
+      turn.final = { line: text.l, text: text.text };
+      if (text.cut) turn.final.cut = true;
+      if (text.limited) turn.final.limited = true;
+      if (text.apiError) turn.final.apiError = true;
+    } else if (text) turn.phases.push({ ...newPhase(headline(text.text), 'narration', text) });
     turn.stats.files = turn._files.size;
     turn.ms = turn.start !== null && turn.end !== null ? turn.end - turn.start : 0;
     if (turn.interrupted) turn.state = 'interrupted';

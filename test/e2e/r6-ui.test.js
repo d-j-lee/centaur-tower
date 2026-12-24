@@ -110,8 +110,9 @@ for (const width of [1440, 981]) {
     for (const [n, id] of ids.entries()) await press('j', id, n);            // down to the last session
 
     // There, with the rack at its end and the document scrolled down the deck: the raw-record drawer
-    // and a live update leave everything where it is.
-    await page.locator('.turn').first().locator('.chip').first().click();
+    // and a live update leave everything where it is. (That session's last turn is a subagent's hand-back, with no step to open.)
+    await page.click('.flow-list .trow[data-turn="2"]');
+    await page.locator('.turn[data-turn="2"]').locator('.chip').first().click();
     const raw = page.locator('.items .linkish', { hasText: '원본' }).first();
     await raw.waitFor();
     await raw.evaluate((el) => window.scrollTo(0, window.scrollY + el.getBoundingClientRect().top - window.innerHeight * 0.75));

@@ -274,3 +274,41 @@ test('a wake\'s directive ends where a framing paragraph of the tower\'s begins:
   g.promptRaw(`${WAKE_HEADER}x\n\n[centaur:directive:d3]\n셋째\n\n[Centaur Tower] 관제탑의 말\n\n[centaur:directive:d4]\n넷째`).end('BRAVO');
   assert.deepEqual(buildStory(load(g)).turns[1].phases.map((p) => [p.directives, p.text]), [[['d3'], '셋째'], [['d4'], '넷째']]);
 });
+
+test('a denied call is no error of its turn, phase or step; its item keeps the error and says it was denied', () => {
+  const no = { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' };
+  const [turn] = buildStory(load(fake().prompt('go').tool('Bash', { command: 'git push' }, no).tool('Bash', { command: 'npm test' }, { error: 'Exit code 1' }).tool('mcp__x__send', {}, no).end('끝'))).turns;
+  assert.deepEqual([turn.stats.tools, turn.stats.errors, turn.phases.map((p) => p.errors)], [3, 1, [1]]);
+  const items = turn.phases[0].steps.flatMap((s) => s.items);
+  assert.deepEqual(items.map((it) => [it.name, it.err, it.denied ?? null]), [['Bash', true, true], ['Bash', true, null], ['mcp__x__send', true, true]]);
+  assert.ok(!('denied' in items[1]));
+  assert.deepEqual(turn.phases[0].steps.map((s) => s.errors), [1, 0], 'the step of the failed test, and the step of the denied call alone');
+});
+
+test('a denied Agent call is a tool call of its turn, but no subagent of it', () => {
+  const no = { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' };
+  const call = { description: 'a', subagent_type: 'Explore', prompt: 'x' };
+  const [denied, both, failed] = buildStory(load(fake().prompt('go').tool('Agent', call, no).end('끝')
+    .prompt('again').tool('Agent', call, no).tool('Agent', call, { text: 'done' }).end('끝')
+    .prompt('once more').tool('Agent', call, { error: "Agent type 'Explore' not found" }).end('끝'))).turns;
+  assert.deepEqual([denied, both, failed].map((t) => [t.stats.tools, t.stats.agents]), [[1, 0], [2, 1], [1, 1]]);
+});
+
+test('a turn and the words inside it carry the line they were heard at; a final text says it is a limit\'s or an API error\'s', () => {
+  const f = fake().prompt('고쳐줘').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).directivesIn([{ id: 'd1', text: 'README도' }], 'Read').say('네.').rateLimited();
+  const [turn] = buildStory(load(f)).turns;
+  assert.deepEqual([turn.heard, turn.phases.find((p) => p.src === 'directive').heard, turn.final.limited, turn.final.apiError], [1, 4, true, true]);
+  const g = fake().prompt('고쳐줘').end('됐습니다.');
+  assert.deepEqual(Object.keys(buildStory(load(g)).turns[0].final), ['line', 'text']);
+  assert.ok(!Object.hasOwn(buildStory(load(fake().prompt('고쳐줘'))).turns[0], 'heard'), 'not read yet');
+});
+
+test('a message to another session and a workflow run are tool calls of their turn, but no subagent of it: only Agent and Task start one', () => {
+  const agents = (name, input) => buildStory(load(fake().prompt('go').tool(name, input, { text: 'ok' }).end('끝'))).turns.map((t) => [t.stats.tools, t.stats.agents]);
+  for (const [name, input, n] of [
+    ['SendMessage', { to: 'review', message: 'x' }, 0],
+    ['Workflow', { script: 'x' }, 0],
+    ['Agent', { description: 'a', subagent_type: 'Explore', prompt: 'x' }, 1],
+    ['Task', { description: 'a', subagent_type: 'Explore', prompt: 'x' }, 1],
+  ]) assert.deepEqual(agents(name, input), [[1, n]], name);
+});

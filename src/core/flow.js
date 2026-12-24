@@ -1,10 +1,12 @@
 // What the page reads of a long session without the whole of it (D38): a row per turn, the decisions the human and the
 // session made, and a lite detail that carries those instead of every step and every command. The whole of a turn is
 // one request away (turnOf). Pure: the story, the commands and the desk's records come in, plain data goes out.
-import { EDIT_TOOLS, askKind } from './tools.js';
+import { EDIT_TOOLS, askKind, prToolOutcome } from './tools.js';
+import { prRef, repoOf } from './refs.js';
 import { asText, clip, firstLine } from './text.js';
 import { agentCounts, jobsOf } from './jobs.js';
-import { counts, evidenceFor } from './evidence.js';
+import { counts, evidenceFor, fileKeyOf, runOutcome, spelledPath } from './evidence.js';
+import { cwdAt } from './session.js';
 import { wakeKeyOf } from './story.js';
 
 /** Rows the lite detail carries at once: older ones come a page at a time (`before`). */
@@ -23,8 +25,6 @@ const COMMAND_HEAD = 200;
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const list = (v) => (Array.isArray(v) ? v : []);
-/** A check's outcome as evidence words it: a masked exit proves nothing either way, so it stays masked. */
-const outcomeOf = (c) => (c.masked ? 'masked' : c.ok ? 'pass' : 'fail');
 /** A report cut at a line break before `max`, so the head is whole lines of markdown. */
 function reportHead(text, max = REPORT_HEAD) {
   const s = asText(text);
@@ -72,7 +72,7 @@ export function turnIndex(story, { commands = [], seenAt = null } = {}) {
     for (; k < runs.length && (runs[k].line ?? 0) < end; k += 1) {
       const c = runs[k];
       const at = checks.findIndex((x) => x.cat === c.category && !!x.elsewhere === (c.elsewhere === true));
-      const check = c.elsewhere === true ? { cat: c.category, outcome: outcomeOf(c), elsewhere: true } : { cat: c.category, outcome: outcomeOf(c) };
+      const check = c.elsewhere === true ? { cat: c.category, outcome: runOutcome(c), elsewhere: true } : { cat: c.category, outcome: runOutcome(c) };
       if (at >= 0) checks[at] = check; else checks.push(check);      // the latest run of a kind in this turn says how it stands
     }
 
@@ -97,12 +97,17 @@ export function turnIndex(story, { commands = [], seenAt = null } = {}) {
       ms: finite(turn.ms) ? turn.ms : null,
       stats: { tools: stats.tools ?? 0, edits: stats.edits ?? 0, errors: stats.errors ?? 0 },
       prompt: prompt.length > PROMPT_HEAD ? clip(prompt, PROMPT_HEAD) : prompt, final,
-      phases: own.slice(0, PHASES_KEPT).map((p) => ({ title: p.title == null ? null : clip(p.title, TITLE_KEEP), src: p.src, errors: p.errors ?? 0 })),
+      phases: own.slice(0, PHASES_KEPT).map((p) => {
+        const phase = { title: p.title == null ? null : clip(p.title, TITLE_KEEP), src: p.src, errors: p.errors ?? 0 };
+        if (p.denied) phase.denied = p.denied;
+        return phase;
+      }),
       changed, checks, compactBefore: compactOf(between),
       unread: looked !== null && finite(turn.end ?? turn.start) && (turn.end ?? turn.start) > looked,
     };
+    if (stats.denied) row.stats.denied = stats.denied;
     if (turn.slash) row.slash = true;
-    if (typeof turn.status === 'string' && turn.status) row.status = turn.status;      // how a task that woke the session ended
+    if (typeof turn.status === 'string' && turn.status) row.status = turn.status;      // how the task that woke it ended, or `handback`: a subagent's result woke it
     if (prompt.length > PROMPT_HEAD) row.promptLength = prompt.length;
     if (own.length > PHASES_KEPT) row.phasesMore = own.length - PHASES_KEPT;
     if (changedMore) row.changedMore = changedMore;
@@ -113,11 +118,12 @@ export function turnIndex(story, { commands = [], seenAt = null } = {}) {
 }
 
 /**
- * Consecutive automatic turns (two or more) as one row: what started them, by kind — a background task's by how it ended,
- * under the key of its words (story.js wakeKeyOf: 'task_done.failed'), so a fold never counts a failed task's turn as a
- * finished one's — and what a reader must not miss: their errors and edits, and whether any moved since the human last
- * looked. Human turns, turns the tower woke (D93: they hold the human's directives, never folded away — feed.js smallWake)
- * and a lone automatic turn stay.
+ * Consecutive automatic turns (two or more) as one row: what started them, by kind — a background task's by how it ended
+ * and a subagent's result apart from other messages, under the key of its words (story.js wakeKeyOf: 'task_done.failed',
+ * 'peer.handback'), so a fold never counts a failed task's turn as a finished one's — and what a reader must not miss:
+ * their errors and edits, the calls that did not run (`denied`, where there are any), and whether any moved since the human
+ * last looked. Human turns, turns the tower woke (D93: they
+ * hold the human's directives, never folded away — feed.js smallWake) and a lone automatic turn stay.
  * @returns {object[]} rows, some of them { auto: true, from, to, count, byKind, stats, unread, start, end, state, turns }
  */
 export function foldAuto(rows) {
@@ -132,7 +138,8 @@ export function foldAuto(rows) {
       for (const r of run) {
         const kind = wakeKeyOf(r);
         byKind[kind] = (byKind[kind] ?? 0) + 1;
-        for (const key of Object.keys(stats)) stats[key] += r.stats?.[key] ?? 0;
+        for (const key of ['tools', 'edits', 'errors']) stats[key] += r.stats?.[key] ?? 0;
+        if (r.stats?.denied) stats.denied = (stats.denied ?? 0) + r.stats.denied;
       }
       const last = run.at(-1);
       out.push({
@@ -171,6 +178,16 @@ function turnAtTime(turns, ts) {
   let found = null;
   for (const t of turns) { if (finite(t.start) && t.start <= ts) found = t.n; else if (finite(t.start)) break; }
   return found;
+}
+/**
+ * The turn a ledger row stands in, as the row's keys: the turn of its line in the session's own record or, with no line
+ * there (null), the turn that was running at its time. That is an inference and the row says so (`refBy: 'time'`), as
+ * does one whose line is that of a call whose basis is not `observed` (`guessed`). No key where the line is known, or no
+ * turn is.
+ */
+function placeOf(turns, line, ts, guessed = false) {
+  const ref = line !== null ? turnAtLine(turns, line) : turnAtTime(turns, ts);
+  return ref !== null && (line === null || guessed) ? { ref, refBy: 'time' } : { ref };
 }
 
 // ── a stop (D85) ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -251,19 +268,13 @@ const isAnswer = (a) => isObj(a) && Object.hasOwn(ANSWER_DECISIONS, a.kind);
 // ── what left the machine ────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * A pull request an MCP tool opened or merged, once its result came and was not an error: the GitHub server's tools, as
- * its tool list names them (`create_pull_request`, `merge_pull_request`). Whether Claude Code links a PR opened this way
- * (`prs`) is not known, so an opened one counts as a create command does: only where the session has no links at all.
+ * What an MCP tool's call did to a pull request, once its result came and was not an error: 'opened' or 'merged'
+ * (prToolOutcome), or null. Whether Claude Code links a PR opened this way (`prs`) is not known, so an opened one counts
+ * as a create command does: only where the session has no links at all.
  * @returns {'opened'|'merged'|null}
  */
-const PR_TOOLS = [[/__create_pull_request$/, 'opened'], [/__merge_pull_request$/, 'merged']];
-function prByTool(x) {
-  if (!isObj(x) || x.done !== true || x.err) return null;
-  const name = asText(x.name);
-  for (const [tool, outcome] of PR_TOOLS) if (tool.test(name)) return outcome;
-  return null;
-}
-/** A command that ran and did not fail: what it sent left the machine. */
+const prByTool = (x) => (isObj(x) && x.done === true && !x.err ? prToolOutcome(asText(x.name)) : null);
+/** A command that ran and whose result marks no error, one that was cut off among them: what it sent is counted as having left the machine. */
 const sent = (c) => isObj(c) && c.ok === true && c.denied !== true;
 const HTTPS = /^https:\/\/\S+$/;
 const NONE_SENT = Object.freeze([]);
@@ -271,17 +282,19 @@ const NONE_SENT = Object.freeze([]);
  * What a command sent off the machine — pushes, pull requests created or merged — as the command reader said it when the
  * session model took the command in (src/core/session.js, from analyzeCommand's `outbound` over the command as typed and
  * in the shell that ran it; CLAUDE.md rule 11). It is not read again here from the clipped, masked text the record shows.
- * @returns {{kind:string, remote?:string|null, branch?:string|null, force?:boolean, number?:number|null, auto?:boolean}[]}
+ * @returns {{kind:string, remote?:string|null, branch?:string|null, force?:boolean, number?:number|null, repo?:string, auto?:boolean}[]}
  */
 const outboundOf = (c) => (Array.isArray(c?.outbound) ? c.outbound : NONE_SENT);
 
 /**
  * The ledger's rows for what left the machine: a push, one per turn and branch with how many there were (`n`) and
- * whether any was forced; a pull request opened (the first link Claude Code wrote for its number, `prs`; or, where the
- * session has no links at all, a create command or the MCP tool, which `decisionsOf` finds in the story) and merged (a
- * merge command, or the MCP tool). The subagents' commands that sent something (`sentByAgents`, the index's) count as
- * the session's own do: their lines are their own transcripts', so they fall in the turn running at their time, and
- * their rows say which subagent (`agentId`).
+ * whether any was forced; a pull request opened (the first link Claude Code wrote for it, `prs`: firstLinks, and the row
+ * says it is one, `linked`; or, where the session has no links at all, a create command or the MCP tool, which
+ * `decisionsOf` finds in the story) and merged (a merge command, or the MCP tool). What a command sent whose call was cut
+ * off (runOutcome `cut`) stands in a row that says so (`cut`): such pushes are counted apart from those that were not.
+ * The subagents' commands that sent something (`sentByAgents`, the index's) count as the session's own do: their lines are
+ * their own transcripts', so they fall in the turn running at their time (placeOf), and their rows say which subagent
+ * (`agentId`).
  */
 function outwardOf(turns, commands, prs, sentByAgents = []) {
   const out = [];
@@ -289,32 +302,39 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
   const pushes = new Map();
   const all = [...list(commands), ...list(sentByAgents).filter(isObj).map((c) => ({ ...c, line: null, agentId: asText(c.agentId) || null }))];
   for (const c of all) {
-    if (!sent(c)) continue;
+    const outbound = outboundOf(c);
+    if (!outbound.length || !sent(c)) continue;
     const ts = finite(c.ts) ? c.ts : null;
     const line = finite(c.line) ? c.line : null;
-    const ref = line !== null ? turnAtLine(turns, line) : turnAtTime(turns, ts);
+    const place = placeOf(turns, line, ts);
     const by = c.agentId ? { agentId: c.agentId } : {};
-    for (const o of outboundOf(c)) {
+    for (const o of outbound) {
       if (!isObj(o)) continue;
+      const cut = runOutcome(c) === 'cut';
       if (o.kind === 'push') {
         const remote = asText(o.remote) || null;
         const branch = asText(o.branch) || null;
-        const key = `${ref}\u0000${remote ?? ''}\u0000${branch ?? ''}\u0000${c.agentId ?? ''}`;
+        const key = `${place.ref}\u0000${remote ?? ''}\u0000${branch ?? ''}\u0000${c.agentId ?? ''}\u0000${cut}`;
         const at = pushes.get(key);
         if (at) { at.n += 1; if (o.force === true) at.force = true; continue; }
-        const entry = { ts, kind: 'push', line, text: branch, outcome: null, ref, remote, n: 1, ...by };
+        const entry = { ts, kind: 'push', line, text: branch, outcome: null, ...place, remote, n: 1, ...by };
         if (o.force === true) entry.force = true;
+        if (cut) entry.cut = true;
         pushes.set(key, entry);
         out.push(entry);
-      } else if (o.kind === 'pr_merge') out.push({ ts, kind: 'pr', line, text: null, outcome: 'merged', ref, number: Number.isSafeInteger(o.number) ? o.number : null, ...by });
-      else if (o.kind === 'pr_create' && !linked.length) out.push({ ts, kind: 'pr', line, text: null, outcome: 'opened', ref, number: null, ...by });
+      } else if (o.kind === 'pr_merge' || (o.kind === 'pr_create' && !linked.length)) {
+        const merged = o.kind === 'pr_merge';
+        const entry = { ts, kind: 'pr', line, text: null, outcome: merged ? 'merged' : 'opened', ...place, number: merged && Number.isSafeInteger(o.number) ? o.number : null, repo: asText(o.repo) || null, ...by };
+        if (cut) entry.cut = true;
+        out.push(entry);
+      }
     }
   }
   for (const p of linked) {
     const ts = linkTime(p);
     const line = finite(p.l) ? p.l : finite(p.line) ? p.line : null;
     const url = typeof p.url === 'string' && HTTPS.test(p.url) ? p.url : null;
-    out.push({ ts, kind: 'pr', line, text: null, outcome: 'opened', ref: line !== null ? turnAtLine(turns, line) : turnAtTime(turns, ts), number: p.number, url });
+    out.push({ ts, kind: 'pr', line, text: null, outcome: 'opened', ...placeOf(turns, line, ts), number: p.number, repo: repoOf(p), url, linked: true });
   }
   return out;
 }
@@ -324,21 +344,32 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
  * became of them), the approval requests they settled or that went back to the terminal (with the reason, as a code
  * the page words), north stars they pinned, the questions and plans the session put to them, compactions, and what left
  * the machine (outwardOf): pushes (`push`, with the branch as its text) and pull requests opened and merged (`pr`, with
- * its number), and the human's stop of a turn (`stop`, D85: what became of it, stopOutcome, at the time it was asked;
- * the desk keeps the last one only). An approval a stop denied came to `stopped` (the desk's `stopped`), never to the
- * human's denial.
+ * its number and `repo`, each null where nothing said it, and `showRepo` on all of them where they name two repositories
+ * or more: a number alone would not say which), and the human's stop of a turn (`stop`, D85: what became of it,
+ * stopOutcome, at the time it was asked; the desk keeps the last one only). An approval a stop denied came to `stopped`
+ * (the desk's `stopped`), never to the human's denial. A row of a request whose call the detail read carries how that call
+ * ended (`came`, src/core/outcome.js callOutcome), which is never the request's outcome. A row of a directive the record
+ * shows read carries what stands in the record after it (`after`, outcome.js afterDirectives): one the desk says was
+ * delivered, or no longer holds. One handed to a wake whose marker is not seen, not confirmed or pasted by hand carries none.
+ * Each row has the turn it stands in (`ref`), and says where that turn is an inference (`refBy`, placeOf): a stop, a north
+ * star, a link whose record has no line and what a subagent did are matched by their time. So is an approval, unless its
+ * call was found in the session's own record: then it stands in the turn of that call, known where the request named the
+ * call by its id (`came.basis` observed), one that still runs too, and an inference where the call was found by its text
+ * or its end was not recorded (`no_end`, which has no basis).
  * An answer request (D91) is no row of its own when it was a question or a plan: the transcript's row says what came of
  * it, and where the tower's answer was the one the hook applied (answerOutcome `tower`), that row says so (`via: 'tower'`,
  * by whom, and the request's id) — one decision, one row. A permission check is an approval row of its kind
  * (`apKind: 'permission'`), with the desk's decision as its outcome, and `via: 'tower'` where the hook applied it; one the
  * tower decided that no hook said it applied has no outcome (answerOutcome `decided`: nothing says it was allowed).
  * @param {{intents?:object[], story?:{turns:object[]}, directives?:object[], approvalsDecided?:object[], northStar?:object|null,
- *   commands?:object[], prs?:object[], sentByAgents?:object[], stop?:object|null}} o commands: the
+ *   directivesAfter?:{id:string, after:object}[], commands?:object[], prs?:object[], sentByAgents?:object[],
+ *   stop?:object|null}} o directivesAfter: what followed each directive the session read, from the detail · commands: the
  *   session's (src/core/session.js) · prs: its pull-request links · sentByAgents: its subagents' commands that sent
- *   something, {ts, ok, denied, outbound, agentId} · stop: the detail's stop (the desk's last of the session, with the index's readings)
- * @returns {{ts:number|null, kind:string, line:number|null, text:string|null, outcome:string|null, ref:number|null, reason?:string|null, id?:string, agentId?:string}[]}
+ *   something, {ts, ok, denied, interrupted, background, outbound, agentId} · stop: the detail's stop (the desk's last of
+ *   the session, with the index's readings)
+ * @returns {{ts:number|null, kind:string, line:number|null, text:string|null, outcome:string|null, ref:number|null, refBy?:'time', reason?:string|null, id?:string, agentId?:string}[]}
  */
-export function decisionsOf({ intents = [], story = null, directives = [], approvalsDecided = [], northStar = null, commands = [], prs = [], sentByAgents = [], stop = null } = {}) {
+export function decisionsOf({ intents = [], story = null, directives = [], directivesAfter = [], approvalsDecided = [], northStar = null, commands = [], prs = [], sentByAgents = [], stop = null } = {}) {
   const turns = list(story?.turns);
   const out = [];
   const linked = firstLinks(prs).length > 0;
@@ -363,7 +394,7 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
     if (p.src === 'compact') out.push({ ts: finite(p.start) ? p.start : null, kind: 'compact', line: finite(p.line) ? p.line : null, text: null, outcome: asText(p.trigger) || null, ref: t.n, tokens: finite(p.preTokens) ? p.preTokens : null });
     for (const step of list(p.steps)) for (const item of list(step.items)) {
       const pr = prByTool(item);
-      if (pr === 'merged' || (pr === 'opened' && !linked)) out.push({ ts: finite(item.t) ? item.t : null, kind: 'pr', line: finite(item.l) ? item.l : null, text: null, outcome: pr, ref: t.n, number: null });
+      if (pr === 'merged' || (pr === 'opened' && !linked)) out.push({ ts: finite(item.t) ? item.t : null, kind: 'pr', line: finite(item.l) ? item.l : null, text: null, outcome: pr, ref: t.n, number: item.pr?.number ?? null, repo: item.pr?.repo ?? null });
       const kind = askKind(item.name);
       if (!kind) continue;
       const text = kind === 'plan' ? firstLine(item.detail, DECISION_TEXT) : clip(item.label, DECISION_TEXT);
@@ -373,6 +404,7 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
       out.push(row);
     }
   }
+  const followed = new Map(list(directivesAfter).filter((x) => isObj(x) && isObj(x.after)).map((x) => [x.id, x.after]));
   for (const d of list(directives)) {
     if (!isObj(d)) continue;
     const at = landed.get(d.id);
@@ -380,10 +412,16 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
     const ts = finite(d.deliveredAt) ? d.deliveredAt : finite(d.queuedAt) ? d.queuedAt : at?.ts ?? null;
     // The desk's word is the outcome: one handed to a wake waiter (via 'Wake', D93) says so, and comes to 'woken' while
     // its marker is not seen in the record (inferred, C25) or 'unconfirmed' — never 'delivered' until the record shows it.
-    out.push({ ts, kind: d.when === 'turnEnd' ? 'queued' : 'directive', line: at?.line ?? null, text: clip(d.text, DECISION_TEXT), outcome: asText(d.status) || null, ref: at?.ref ?? null, reason: asText(d.heldWhy) || null, id: d.id,
-      ...(d.via === 'Wake' ? { via: 'Wake' } : {}) });
+    const row = { ts, kind: d.when === 'turnEnd' ? 'queued' : 'directive', line: at?.line ?? null, text: clip(d.text, DECISION_TEXT), outcome: asText(d.status) || null, ref: at?.ref ?? null, reason: asText(d.heldWhy) || null, id: d.id };
+    if (d.via === 'Wake') row.via = 'Wake';
+    if (at && d.status === 'delivered' && followed.has(d.id)) row.after = followed.get(d.id);
+    out.push(row);
   }
-  for (const [id, at] of landed) out.push({ ts: at.ts, kind: 'directive', line: at.line, text: clip(at.text, DECISION_TEXT), outcome: 'delivered', ref: at.ref, id });
+  for (const [id, at] of landed) {
+    const row = { ts: at.ts, kind: 'directive', line: at.line, text: clip(at.text, DECISION_TEXT), outcome: 'delivered', ref: at.ref, id };
+    if (followed.has(id)) row.after = followed.get(id);
+    out.push(row);
+  }
   for (const a of list(approvalsDecided)) {
     if (!isObj(a)) continue;
     // A question or a plan is told by the transcript's row of its tool call (above).
@@ -396,23 +434,30 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
     // decision may never have reached Claude Code, and the watch says nothing of it either (D46). Who decided stays.
     const unapplied = isAnswer(a) && answerOutcome(a) === 'decided';
     const outcome = unapplied ? null : a.decision === 'deny' && a.stopped === true ? 'stopped' : a.decision === 'withdrawn' && a.note === 'passed' ? 'passed' : asText(a.decision) || null;
-    const row = { ts, kind: 'approval', line: null, text: clip(a.head ?? a.command ?? (isAnswer(a) ? a.text : undefined), DECISION_TEXT), outcome, ref: turnAtTime(turns, a.requestedAt ?? ts), reason: back ? asText(a.note) || null : null, id: a.id ?? undefined, rule: a.rule ?? null, by: a.decidedBy ?? null };
+    // How the call it was about ended, as the index read it (src/core/outcome.js callOutcome); no key where nothing is said.
+    const came = a.decision && isObj(a.came) ? a.came : null;
+    // The turn of that call, where it is in this session's own record: a subagent's line is of another.
+    const line = came && finite(came.line) && !a.agentId ? came.line : null;
+    const row = { ts, kind: 'approval', line: null, text: clip(a.head ?? a.command ?? (isAnswer(a) ? a.text : undefined), DECISION_TEXT), outcome, ...placeOf(turns, line, a.requestedAt ?? ts, came?.basis !== 'observed'), reason: back ? asText(a.note) || null : null, id: a.id ?? undefined, rule: a.rule ?? null, by: a.decidedBy ?? null };
     // Claude Code's own permission check, answered at the tower (D91): its kind, and whether the hook applied the decision.
     if (isAnswer(a)) Object.assign(row, { apKind: 'permission', ...(answerOutcome(a) === 'tower' ? { via: 'tower' } : {}) });
+    if (came) row.came = came;
     out.push(row);
   }
   if (isObj(northStar) && northStar.source !== 'first-prompt' && asText(northStar.text)) {
     const ts = finite(northStar.updatedAt) ? northStar.updatedAt : null;
-    out.push({ ts, kind: 'north', line: null, text: clip(northStar.text, DECISION_TEXT), outcome: asText(northStar.source) || null, ref: turnAtTime(turns, ts) });
+    out.push({ ts, kind: 'north', line: null, text: clip(northStar.text, DECISION_TEXT), outcome: asText(northStar.source) || null, ...placeOf(turns, null, ts) });
   }
   const stopped = stopOutcome(stop);
   if (stopped) {
     const at = finite(stop.requestedAt) ? stop.requestedAt : null;
     const open = stop.status === 'armed' || stop.status === 'applied';
-    out.push({ ts: at, kind: 'stop', line: null, text: null, outcome: stopped, ref: turnAtTime(turns, at), via: asText(stop.appliedVia) || null, by: asText(stop.by) || null,
+    out.push({ ts: at, kind: 'stop', line: null, text: null, outcome: stopped, ...placeOf(turns, null, at), via: asText(stop.appliedVia) || null, by: asText(stop.by) || null,
       id: asText(stop.id) || undefined, ...(open && stop.unreached === true ? { unreached: true } : {}) });
   }
   out.push(...outwardOf(turns, commands, prs, sentByAgents));
+  const pulls = out.filter((d) => d.kind === 'pr');
+  if (new Set(pulls.filter((d) => d.repo).map((d) => d.repo.toLowerCase())).size > 1) for (const d of pulls) d.showRepo = true;
   // In time order; what has no time keeps its place among its own kind, at the start.
   return out.map((d, i) => [d, i]).sort((a, b) => (a[0].ts ?? -Infinity) - (b[0].ts ?? -Infinity) || a[1] - b[1]).map(([d]) => d);
 }
@@ -522,16 +567,18 @@ const settledEdits = (turns) => {
 
 /**
  * The detail a page reads on every change: the summary and the deck's facts, the turn index (a page of it), the last
- * turn whole, the decisions, the evidence without every run, job heads, the top files — and no commands, no steps of
- * older turns, no subagent rows (the full detail, one request away, has those).
+ * turn whole, the decisions, the evidence without every run, job heads, the top files and its subagents' — and no
+ * commands, no steps of older turns, no subagent rows (the full detail, one request away, has those).
  * @param {object} detail Index.detail()
  * @param {{before?:number, limit?:number}} [o] before: rows of turns numbered below this · limit: rows at most
  */
 export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
   if (!isObj(detail)) return null;
   // Left out besides: what the page does not read of the summary (the tool counts, the board's score, the headlines of
-  // the intent and the pin) or reads elsewhere here (usage holds the tokens, northStarFull the pin).
-  const { story, commands, files, intents, evidenceDetail, jobs, approvals, taskLog, agents, background, tools, sentByAgents, tokens: _tokens, intent: _intent, northStar: _northStar, score: _score, ...rest } = detail;
+  // the intent and the pin) or reads elsewhere here (usage holds the tokens, northStarFull the pin), and the session's own
+  // counted files (filesOwn), which the Workspace route and the cockpit read from the full detail. What followed each
+  // directive (directivesAfter) is in the ledger's rows.
+  const { story, commands, files, intents, evidenceDetail, jobs, approvals, taskLog, agents, background, tools, sentByAgents, directivesAfter, filesDistinct, filesByAgents, filesByAgentsSettled, filesOwn: _filesOwn, tokens: _tokens, intent: _intent, northStar: _northStar, score: _score, ...rest } = detail;
   const turns = list(story?.turns);
   const all = turnIndex(story, { commands, seenAt: detail.seenAt });
   const below = finite(Number(before)) && Number(before) > 0 ? all.filter((r) => r.n < Number(before)) : all;
@@ -542,11 +589,12 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
   // A prompt whose row is on this page is in the ledger as that row (the page puts the human rows in it): the ledger
   // carries the prompts of older turns only, and everything else. The row and the ledger clip a prompt at different
   // lengths, so the two are the same prompt when one clipped text starts the other.
-  const decisions = decisionsOf({ intents, story, directives: detail.directives, approvalsDecided: detail.approvalsDecided, northStar: detail.northStarFull, commands, prs: detail.prs, sentByAgents,
+  const decisions = decisionsOf({ intents, story, directives: detail.directives, directivesAfter, approvalsDecided: detail.approvalsDecided, northStar: detail.northStarFull, commands, prs: detail.prs, sentByAgents,
     stop: detail.stop ?? null })
     .filter((d) => !(d.kind === 'prompt' && d.ref !== null && shown.has(d.ref) && samePrompt(shown.get(d.ref), d.text))).map(slimDecision);
   const ev = isObj(evidenceDetail) ? evidenceDetail : {};
   const filesList = list(files);
+  const agentFiles = list(filesByAgents);
   // Counted as every line counts them (agentCounts): running is what keeps the session at work (atWork).
   const counted = agentCounts(list(agents), { since: detail.lastPromptTs });
   const lite = {
@@ -564,6 +612,13 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
     },
     files: filesList.slice(0, FILES_KEPT).map(fileHead),
     filesTotal: filesList.length,
+    // The files its subagents changed, those the session changed too among them: the first ones, how many there are, and
+    // how many of the subagents' edits of them have their result, which moves when one comes in a later scan than its call.
+    filesByAgents: agentFiles.slice(0, FILES_KEPT),
+    filesByAgentsTotal: agentFiles.length,
+    // How many files the two lists name before they are cut, one that both name counted once (distinctFilesOf).
+    ...(finite(filesDistinct) ? { filesDistinct } : {}),
+    filesByAgentsSettled: finite(filesByAgentsSettled) ? filesByAgentsSettled : 0,
     // Two counts that only grow, kept apart so that neither takes back what the other adds: the edit and write calls the
     // session made, those whose result was an error included (the tool tally counts a call when it is made and takes
     // none back, where a file's own counts take back one that failed; without a tally, the files' own counts), and how
@@ -617,7 +672,7 @@ const RUN_ENDS = { completed: 'completed', failed: 'failed', killed: 'killed', s
 
 const newCounts = () => ({
   turns: { human: 0, auto: Object.fromEntries(AUTO_KINDS.map((k) => [k, 0])) }, compactions: 0,
-  runsEnded: { completed: 0, failed: 0, killed: 0, lost: 0 }, filesChanged: 0, outbound: { push: 0, pr: 0 }, rateLimited: 0,
+  runsEnded: { completed: 0, failed: 0, killed: 0, lost: 0 }, filesChanged: 0, filesAtLeast: false, outbound: { push: 0, pr: 0 }, rateLimited: 0,
 });
 
 /**
@@ -642,37 +697,182 @@ const extraAsOf = (extra, from) => (isObj(extra) ? {
   runs: list(extra.runs).filter((r) => isObj(r) && !(finite(r.ts) && r.ts > from)),
   changes: list(extra.changes).filter((t) => !(finite(t) && t > from)),
 } : null);
-/** The first link Claude Code wrote for each pull request (`prs`, the session model's): when the PR was opened. */
+/**
+ * The first link Claude Code wrote for each pull request (`prs`, the session model's): when the PR was opened. One is told
+ * from another by its repository and number (prRef); a link that names no repository, not even in its address, by its
+ * number alone, and it is never taken for one whose repository is known.
+ */
 const firstLinks = (prs) => {
   const seen = new Set();
-  return list(prs).filter((p) => isObj(p) && Number.isSafeInteger(p.number) && !seen.has(p.number) && seen.add(p.number));
+  return list(prs).filter((p) => {
+    if (!isObj(p) || !Number.isSafeInteger(p.number)) return false;
+    const key = prRef({ repo: repoOf(p), number: p.number }) ?? `#${p.number}`;
+    return !seen.has(key) && seen.add(key);
+  });
 };
 const linkTime = (p) => (finite(p.t) ? p.t : finite(p.ts) ? p.ts : null);
+
+/** Is the time `t` after `from`? Where `from` is null everything is; otherwise an unknown time is not. */
+const later = (t, from) => from === null || (finite(t) && t > from);
+
+/**
+ * What the file of a change is called, kept with the change once its session's files were listed (changedRowsOf): its
+ * `key` (fileKeyOf) and, for a change a row took its path from, the whole path as the list says it (`abs`, spelledPath).
+ * Neither moves: a change's path is written once, and its directory is the one of its line (cwdAt), which a later record
+ * cannot come before, whatever its clock says. A change taken back takes its names along. Nothing is kept for a session
+ * nobody opened: the names take about as much room as the change itself.
+ */
+const NAMES = new WeakMap();
+const LISTED = new WeakSet();      // the session models whose files were listed
+
+/** The names of a session's own change; null for a shell command's, which names no file. */
+function ownNames(session, c) {
+  const { p } = c;
+  if (typeof p !== 'string' || !p) return null;
+  const names = { key: fileKeyOf(p, cwdAt(session, c.l)), abs: null };
+  if (LISTED.has(session)) NAMES.set(c, names);
+  return names;
+}
+
+/** The key of the file a session's own change names (fileKeyOf), kept or worked out; null for a shell command's, which names none. */
+export const changeKeyOf = (session, c) => (NAMES.get(c) ?? ownNames(session, c))?.key ?? null;
+
+/**
+ * Walks the changes after `from` (all of them where it is null) that a count of files is made of: the session's own that
+ * name a file, from the newest back to the first one at or before `from`, then its subagents' (`extra.touched`, which
+ * come in no order of time).
+ * @param {(key:string|null, change:object, theirs:boolean)=>void} visit `key`: the file's (fileKeyOf); null for a
+ *   subagent's shell command, which changed files and names none · `theirs`: is the change a subagent's?
+ */
+function eachChange(session, from, extra, visit) {
+  const changes = list(session?.changes);
+  for (let i = changes.length - 1; i >= 0; i -= 1) {
+    const c = changes[i];
+    if (!isObj(c)) continue;
+    if (from !== null && finite(c.t) && c.t <= from) break;
+    if (!later(c.t, from)) continue;
+    const names = NAMES.get(c) ?? ownNames(session, c);
+    if (names) visit(names.key, c, false);
+  }
+  for (const c of isObj(extra) ? list(extra.touched) : []) if (isObj(c) && later(c.t, from)) visit(c.key ?? null, c, true);
+}
+
+/** The whole path of the file a change names, as a list of files says it (spelledPath): worked out once, and kept. */
+function listedPath(session, c, key, theirs) {
+  let names = NAMES.get(c);
+  if (!names) NAMES.set(c, names = { key, abs: null });
+  return names.abs ??= theirs ? spelledPath(c.path) : spelledPath(c.p, cwdAt(session, c.l));
+}
+
+/**
+ * The project files a session and its subagents changed after `from`: how many, and the lines the edits added and removed
+ * (a notebook edit, NotebookEdit, has no line count and adds 0).
+ * The session's own are the ones its changes name (session.js): an Edit or a Write that did not fail, and not of a scratch
+ * file. One file is one however it is spelled and whoever changed it. A shell command names no file, so what it changed is
+ * not in `n`; one that changes files and was not denied makes `n` a floor (`atLeast`), whether it ended, failed (it may
+ * have written before it stopped) or has no result yet.
+ * @param {object|null} session @param {number|null} [from]
+ * @param {{touched?:{t:number|null, key:string|null, added:number, removed:number}[]}|null} [extra] what its subagents changed
+ * @returns {{n:number, added:number, removed:number, atLeast:boolean}}
+ */
+export function changedFilesOf(session, from = null, extra = null) {
+  const since = finite(from) ? from : null;
+  const files = new Set();
+  const out = { n: 0, added: 0, removed: 0, atLeast: false };
+  eachChange(session, since, extra, (key, c) => {
+    if (key === null) { out.atLeast = true; return; }
+    files.add(key);
+    out.added += num(c.added); out.removed += num(c.removed);
+  });
+  out.n = files.size;
+  const commands = list(session?.commands);
+  for (let i = commands.length - 1; i >= 0 && !out.atLeast; i -= 1) {
+    const c = commands[i];
+    if (!isObj(c)) continue;
+    if (since !== null && finite(c.ts) && c.ts <= since) break;
+    if (later(c.ts, since) && c.mutating === true && c.denied !== true) out.atLeast = true;
+  }
+  return out;
+}
+
+/** The most changed first; of two changed as often, the one changed last. */
+const byChanges = (a, b) => (b.edits + b.writes) - (a.edits + a.writes) || (b.last ?? 0) - (a.last ?? 0);
+
+/**
+ * The files changedFilesOf(session, null, extra) counts, by name: a row for each the session changed itself (`own`) and
+ * for each its subagents changed (`byAgents`), the most changed first. A file both changed has a row in each. The session
+ * model's own list of files (`files`) is no such list: it keeps a path relative to where the session stood, so one row
+ * there can be two files, and two rows one file.
+ * @param {object|null} session @param {{touched?:object[]}|null} [extra] what its subagents changed (the index's delegatedWork)
+ * @returns {{own:{abs:string, edits:number, writes:number, added:number, removed:number, last:number|null, line:number}[],
+ *   byAgents:{abs:string, edits:number, writes:number, added:number, removed:number, last:number|null, agents:number}[]}}
+ *   abs: the whole path as the session's latest change of it spelled it, or the first of a subagent's (one no directory
+ *   places stays as written) · last: when it was last changed · line: the session's last change of it · agents: how many
+ *   subagents changed it
+ */
+export function changedRowsOf(session, extra = null) {
+  if (isObj(session)) LISTED.add(session);
+  const own = new Map();
+  const byAgents = new Map();
+  eachChange(session, null, extra, (key, c, theirs) => {
+    if (key === null) return;
+    const rows = theirs ? byAgents : own;
+    let row = rows.get(key);
+    if (!row) {
+      row = { abs: listedPath(session, c, key, theirs), edits: 0, writes: 0, added: 0, removed: 0, last: null };
+      if (theirs) row.agents = new Set(); else row.line = c.l;
+      rows.set(key, row);
+    }
+    row[c.write === true ? 'writes' : 'edits'] += 1;
+    row.added += num(c.added); row.removed += num(c.removed);
+    if (finite(c.t) && (row.last === null || c.t > row.last)) row.last = c.t;
+    if (theirs) row.agents.add(c.agentId);
+  });
+  return { own: [...own.values()].sort(byChanges), byAgents: [...byAgents.values()].map((row) => ({ ...row, agents: row.agents.size })).sort(byChanges) };
+}
+
+/**
+ * How many files the session read or changed and its subagents changed, each counted once: those changedFilesOf(session,
+ * null, extra) counts, and those of the session model's own list (`files`), which holds what it only read and its scratch
+ * files too. A path that list keeps relative is taken from the directory of the file's last touch, and one file is told
+ * from another as the count of changed files tells it (fileKeyOf).
+ * @param {object|null} session @param {{touched?:object[]}|null} [extra] what its subagents changed (the index's delegatedWork)
+ */
+export function distinctFilesOf(session, extra = null) {
+  const keys = new Set();
+  eachChange(session, null, extra, (key) => { if (key !== null) keys.add(key); });
+  for (const [name, f] of session?.files ?? []) keys.add(fileKeyOf(name, cwdAt(session, f.lastLine)));
+  return keys.size;
+}
 
 /**
  * What happened in a session since `baseline` (sinceBaseline), in counts only — the surfaces word them: the turns started
  * since, the human's and the automatic ones by what woke them; compactions; workflow runs that ended, by how; the
- * evidence state then and now; the project files the session's changes name; pushes and pull-request events (opened,
- * merged) that left the machine; whether a rate limit stopped it. With no baseline, everything counts and `before` is null.
- * From the baseline sinceBaseline gives the human's turns are none: it is at or after their last prompt.
+ * evidence state then and now; the project files changed, and whether that number is a floor (changedFilesOf); pushes and
+ * pull-request events (opened, merged) that left the machine; whether a rate limit stopped it. With no baseline, everything
+ * counts and `before` is null. From the baseline sinceBaseline gives the human's turns are none: it is at or after their
+ * last prompt.
  *
  * It reads the session's events, changes and commands from the newest back to the baseline: the work is what happened
  * since, not the session.
  * @param {object} session the session model (src/core/session.js) with the field contract's prs, rateLimit and outbound
  * @param {number|null} baseline
- * @param {{jobs?:{runs:object[]}|null, evidence?:{state:string}|null, extra?:object|null}} [o] jobs: jobsOf()'s reading,
+ * @param {{jobs?:{runs:object[]}|null, evidence?:{state:string}|null, extra?:object|null,
+ *   changed?:{n:number, atLeast:boolean}|null}} [o] jobs: jobsOf()'s reading,
  *   which the run records on disk inform (without it, the session's own notices) · evidence: evidenceFor() now, as the
  *   caller has it (with its subagents' work, `extra`, which also informs the state then) · extra.sent: the subagents'
- *   commands that sent something ({ts, ok, denied, outbound}), counted in `outbound` as the session's own are
+ *   commands that sent something ({ts, ok, denied, outbound}), counted in `outbound` as the session's own are ·
+ *   extra.touched: what the subagents changed, counted with the session's own (changedFilesOf) · changed: that count from
+ *   this baseline, where the caller has it
  * @returns {{from:number|null, turns:{human:number, auto:Record<string, number>}, compactions:number,
  *   runsEnded:{completed:number, failed:number, killed:number, lost:number}, checks:{before:string|null, now:string|null},
- *   filesChanged:number, outbound:{push:number, pr:number}, rateLimited:number}}
+ *   filesChanged:number, filesAtLeast:boolean, outbound:{push:number, pr:number}, rateLimited:number}}
  */
-export function sinceOf(session, baseline, { jobs = null, evidence = null, extra = null } = {}) {
+export function sinceOf(session, baseline, { jobs = null, evidence = null, extra = null, changed = null } = {}) {
   const from = finite(baseline) ? baseline : null;
   const out = { from, ...newCounts(), checks: { before: null, now: null } };
   if (!isObj(session)) return out;
-  const after = (t) => from === null || (finite(t) && t > from);
+  const after = (t) => later(t, from);
   const linked = firstLinks(session.prs);
   // Records are written in time order: walking back, the first one at or before the baseline ends the walk.
   const events = list(session.events);
@@ -692,17 +892,8 @@ export function sinceOf(session, baseline, { jobs = null, evidence = null, extra
       if (pr === 'merged' || (pr === 'opened' && !linked.length)) out.outbound.pr += 1;
     }
   }
-  // The files changed are the ones the session's project changes name (session.js): an Edit or Write that did not fail,
-  // and not a scratch file; by its full path, so one file is one wherever the session stood. A command's change names none.
-  const files = new Set();
-  const changes = list(session.changes);
-  for (let i = changes.length - 1; i >= 0; i -= 1) {
-    const c = changes[i];
-    if (!isObj(c)) continue;
-    if (from !== null && finite(c.t) && c.t <= from) break;
-    if (after(c.t) && typeof c.p === 'string' && c.p) files.add(c.p);
-  }
-  out.filesChanged = files.size;
+  const files = changed ?? changedFilesOf(session, from, extra);
+  out.filesChanged = files.n; out.filesAtLeast = files.atLeast;
 
   out.outbound.pr += linked.filter((p) => after(linkTime(p))).length;
   const countSent = (c) => {
@@ -737,7 +928,8 @@ const num = (v) => (finite(v) && v > 0 ? v : 0);
 
 /**
  * The fleet's since: every row's sinceOf() counters summed (each row's from its own baseline), and how many sessions had
- * anything happen — a count above zero, or checks that stand otherwise than they did. Counts only.
+ * anything happen — a count above zero, or checks that stand otherwise than they did. Counts only; the files changed are
+ * a floor (`filesAtLeast`) where any row's are.
  * @param {{since?:object}[]} rows
  */
 export function fleetSince(rows) {
@@ -751,6 +943,7 @@ export function fleetSince(rows) {
       ...Object.keys(out.runsEnded).map((k) => [out.runsEnded, k, s.runsEnded?.[k]]),
       ...Object.keys(out.outbound).map((k) => [out.outbound, k, s.outbound?.[k]]),
     ];
+    if (s.filesAtLeast === true) out.filesAtLeast = true;
     let any = isObj(s.checks) && s.checks.before != null && s.checks.before !== s.checks.now;
     for (const [to, key, v] of add) { to[key] += num(v); if (num(v)) any = true; }
     if (any) out.sessions += 1;

@@ -395,7 +395,7 @@ test('noteHuman: a person\'s line in the account the session is in — the door\
   assert.deepEqual(
     [line.partition, line.kind, line.actor, line.trigger, line.situation, line.choice, line.impact, line.seen],
     [b.partition, 'human', { kind: 'human', label: 'WT pane 2', runtime: null }, { kind: 'approval', sessionId: b.id, ref: 'a1' },
-      { refs: ['a1'], facts: { waitedMs: 1200, watching: false }, gauge: { level: 0, cls: 'irreversible' } }, { action: 'allow', params: { tool: 'Bash' } },
+      { refs: ['approval:a1'], facts: { waitedMs: 1200, watching: false }, gauge: { level: 0, cls: 'irreversible' } }, { action: 'allow', params: { tool: 'Bash' } },
       { reversible: false, sessions: [b.id], spend: null }, { recommendation: false, followed: null }],
   );
   assert.equal(b.lines().at(-1).h, line.h, 'the line as written');
@@ -403,6 +403,34 @@ test('noteHuman: a person\'s line in the account the session is in — the door\
   const watched = noteHuman(ctx({ actor: { kind: 'console' } }), { sessionId: b.id, trigger: { kind: 'stop' }, action: 'stop', cls: 'reversible' });
   assert.deepEqual([watched.situation.facts.watching, watched.actor.label, watched.impact.reversible, watched.situation.refs], [true, 'console', true, []]);
   assert.equal(noteHuman(ctx({ actor: null }), { partition: b.partition, trigger: { kind: 'gauge' }, action: 'off', cls: 'scope' }).actor.label, null);
+});
+
+test('noteHuman: what a decision touched is named with its kind — a request, a directive, a stop, the session of a north star; an account\'s own lines name nothing twice (D116)', async (t) => {
+  const b = await boot(t);
+  const command = 'git push --force origin main';
+  const a = b.desk.requestApproval({ sessionId: b.id, tool: 'Bash', command, rule: 'force-push', timeoutSec: 60 });
+  await b.call('page', 'POST', `/api/approvals/${a.id}`, { decision: 'deny', shownLength: command.length });
+  const d = (await b.call('page', 'POST', `/api/sessions/${b.id}/directives`, { text: '테스트부터 돌려줘' })).body;
+  const stop = (await b.call('page', 'POST', `/api/sessions/${b.id}/stop`, {})).body.stop;
+  await b.call('page', 'PUT', `/api/sessions/${b.id}/northstar`, { text: 'API 호환 유지' });
+  await b.call('page', 'POST', '/api/autopilot/off', {});
+  await b.call('page', 'PUT', '/api/autopilot/direction', { partition: b.partition, scope: 'all', text: '이번 주 결제 리팩터링을 끝낸다.', rev: 0 });
+  const key = (await b.call('page', 'GET', '/api/autopilot/directions')).body.partitions[0].projects[0].key;
+  await b.call('page', 'PUT', '/api/autopilot/direction', { partition: b.partition, scope: 'project', project: key, text: '공개 타입은 바꾸지 않는다.', rev: 0 });
+  await b.call('page', 'PUT', `/api/autopilot/partitions/${b.partition}`, { kind: 'personal', name: '개인', rev: b.pilot.desk.partitions()[0].rev });
+  assert.deepEqual(b.lines().map((l) => [l.trigger.kind, l.trigger.ref, l.situation.refs]), [
+    ['approval', a.id, [`approval:${a.id}`]], ['directive', d.id, [`directive:${d.id}`]], ['stop', stop.id, [`stop:${stop.id}`]],
+    ['northstar', null, [`session:${b.id}@${b.partition}`]],
+    ['gauge', null, []], ['direction', 'all', []], ['direction', `project:${key}`, []], ['partition', b.partition, []],
+  ]);
+});
+
+test('noteHuman: an id no reference can hold still leaves its line, with the id where it was and no reference (D116)', async (t) => {
+  const b = await boot(t);
+  const logged = [];
+  const ctx = { pilot: b.pilot, policy: () => b.state.config(), index: b.index, desk: b.desk, actor: { kind: 'page', label: 'page' }, log: (...x) => logged.push(x) };
+  const line = noteHuman(ctx, { sessionId: b.id, trigger: { kind: 'directive', ref: 'a b' }, action: 'wake', cls: 'reversible' });
+  assert.deepEqual([line.trigger.ref, line.situation.refs, line.impact.sessions, logged], ['a b', [], [b.id], []]);
 });
 
 test('noteHuman: a line with no trigger is still a line; none where the session is in no account or unknown, the autopilot is off or absent — and it never throws', async (t) => {

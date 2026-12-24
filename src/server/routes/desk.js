@@ -558,6 +558,8 @@ function hookRoutes() {
         // The tool input's hash as the hook took it: what tells a permission check of the same call that follows an allow
         // here (`again`, D91). The desk keeps only a hash's form; an older hook sends none.
         inputHash: typeof body.inputHash === 'string' ? body.inputHash : null,
+        // Which tool call this is about, as the hook names it. The desk keeps only an id's form, and refuses nothing for it.
+        toolUseId: typeof body.toolUseId === 'string' ? body.toolUseId : null,
       };
       const { desk } = ctx;
       // A gate's request comes from a turn at work: a waiter of the session's last Stop goes (D93, review-wake 2).

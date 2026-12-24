@@ -4,10 +4,10 @@
 // on a wide window and a drawer on a narrower one.
 import { html, render, cx, store, useCallback, useEffect, useRef, useState } from './lib.js';
 import { getLang, setLang, t, tOr } from './i18n.js';
-import { clock, explain, lockedKeys } from './format.js';
-import { api, isSnapshot, mergeLite, mergeOverview, snapshotMeta, subscribe, writesOutFrom } from './api.js';
+import { clock, explain, legibleText, lockedKeys } from './format.js';
+import { api, boardOutdated, isSnapshot, mergeLite, mergeOverview, snapshotMeta, subscribe, writesOutFrom } from './api.js';
 import { Pieces, Rack, ReadGuide, nextUnseen, urgentOf } from './rack.js';
-import { STATE_GLYPH, accountWords } from './words.js';
+import { STATE_GLYPH, accountLines, bandHead } from './words.js';
 import { Briefing } from './briefing.js';
 import { ApprovalDock, SkippedBanner, gaveBackOf } from './approvals.js';
 import { AgentDeck, Deck } from './deck.js';
@@ -134,16 +134,8 @@ function KeySheet({ onClose, faces }) {
   </div>`;
 }
 
-/**
- * The account band's words after what it keeps whole, as the groups it drops whole from the right (D70): parted at words.js's
- * separators like groupsOf, each with the separator before it, so a dropped group takes its " · " along. The tail of the
- * group a warning ends mid-way (" 14:20 초기화") is a group of its own.
- * @param {[string,string][]} pieces @returns {[string,string][][]}
- */
-const bandGroups = (pieces) => pieces.reduce((out, p) => {
-  if (!out.length || (p[0] === 'dim' && p[1] === ' · ')) out.push([p]); else out.at(-1).push(p);
-  return out;
-}, []);
+/** From this many px the head's one line has room for two stopped accounts' whole words; from 1600 px to it, it says an account's stop in fewer, so that its name has the room, and the other stopped accounts by their number. */
+const BAND_BOTH_PX = 1900;
 
 function App() {
   const [route, setRoute] = useState(currentRoute());
@@ -163,6 +155,7 @@ function App() {
   const [stamp, setStamp] = useState(0);
   const [width, setWidth] = useState(() => widthOf(window.innerWidth));
   const [chipWord, setChipWord] = useState(() => window.innerWidth >= CHIP_WORD_PX);   // the autopilot chip draws its level's name (pilot.js)
+  const [bothInline, setBothInline] = useState(() => window.innerWidth >= BAND_BOTH_PX);
   const [railOpen, setRailOpen] = useState(() => railPref(widthOf(window.innerWidth)));
   const [drawer, setDrawer] = useState(false);           // the rail as a drawer, on a window too narrow to dock it
   const [railShut, setRailShut] = useState(null);        // the deck whose docked rail Esc put away: for this view only, never stored
@@ -238,6 +231,8 @@ function App() {
         q.want = undefined;
         try {
           const o = await api.overview(want && overviewRef.current ? [...want] : null);
+          // The first answer to tell the accounts apart, or the first not to: the whole board is read next.
+          if (boardOutdated(overviewRef.current, o)) q.want = null;
           const board = mergeOverview(overviewRef.current, o);
           overviewRef.current = board;
           setOverview(board); setError(null); setUnanswered(false); setNow(isSnapshot ? o.generatedAt : Date.now()); setUpdatedAt(Date.now()); setStamp((n) => n + 1);
@@ -356,6 +351,7 @@ function App() {
       const w = widthOf(window.innerWidth);
       setWidth((was) => { if (was !== w) { setRailOpen(railPref(w)); setDrawer(false); } return w; });
       setChipWord(window.innerWidth >= CHIP_WORD_PX);
+      setBothInline(window.innerWidth >= BAND_BOTH_PX);
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
@@ -649,6 +645,7 @@ function App() {
       return;
     }
     setDeclaring(null);
+    if (overview?.accounts) refresh();      // the band calls an account by its name: it does not wait for the next event
   };
   // An alarm's banner offers the connection sheet ([연결]), where the door's alarms are listed — not a broken journal's,
   // of which the sheet has nothing: that one names its account (alarmWords, D46) and has [닫기] alone.
@@ -701,21 +698,21 @@ function App() {
   // The account's band takes the room the head leaves and gives way first, all of it in its title. One that warns (a stop,
   // a limit nearly used: red or yellow) takes a row of its own below the widest windows, where the head has no room for
   // it: kept inline, even its first piece made the tally wrap at 1200 (a 68 px head, 135 px for a seven-day warning behind
-  // the five hours). Inline, what it says up to the warning is kept whole; the rest gives way by whole groups (D70): a
-  // group the room cannot hold goes to a line nobody sees (styles.css), so a band with no room for its first group is not
-  // drawn at all, never a fragment of it. A chip of its own, it starts its own line of text: its first words are a line's head.
-  // A band that knows neither a stop nor a limit says nothing (D100): it is not drawn, and has no title.
-  const band = accountWords(overview.account ?? null, now, { head: true, unknown: false });
-  const warnAt = band.findIndex(([style]) => /\b(red|yellow)\b/.test(style ?? ''));
-  const bandRow = width !== 'xl' && warnAt >= 0;
-  const bandRest = bandGroups(band.slice(warnAt + 1));
+  // the five hours). Inline, what it says up to the warning is kept whole; the rest gives way by whole groups (D70,
+  // words.js bandHead): a group the room cannot hold goes to a line nobody sees (styles.css), so a band with no room for
+  // its first group is not drawn at all, never a fragment of it. A chip of its own, it starts its own line of text: its
+  // first words are a line's head. A band that knows neither a stop nor a limit says nothing (D100): it is not drawn, and
+  // has no title. With several accounts it is the first one's (accountLines), by its name, and what it keeps says the
+  // other stopped accounts too; the title has a line for each account anything is known of, its words whole.
+  const band = bandHead(accountLines(overview.account ?? null, overview.accounts ?? null, now, { unknown: false, others: width === 'xl' && !bothInline ? 'count' : true }));
+  const bandRow = band.kept.length > 0 && width !== 'xl';
   return html`<div class=${cx('app', `w-${width}`)} key=${lang}>
     <header class=${cx('top', bandRow && 'has-band-row', pilot && 'has-ap')}>
       <a class="brand" href="#/">Centaur <span>Tower</span></a>
       ${pilot && html`<${PilotChip} status=${pilot} told=${chipTold} wide=${chipWord} offline=${offline} onOff=${switchOff}
         onDeclare=${(part) => setDeclaring({ part, confirming: false })} onConfirm=${(part) => setDeclaring({ part, confirming: true })} />`}
       <div class="tally">${STATES.map((st) => tally(st, sessions.filter((s) => s.status.state === st).length, width))}</div>
-      ${band.length > 0 && html`<span class=${cx('account-band', warnAt >= 0 && 'is-kept')} title=${band.map((p) => p[1]).join('')}>${warnAt >= 0 && html`<${Pieces} cls="band-kept" pieces=${band.slice(0, warnAt + 1)} />`}${bandRest.map((g, i) => html`<${Pieces} key=${i} cls="band-group" pieces=${g} />`)}</span>`}
+      ${band.title && html`<span class=${cx('account-band', band.kept.length > 0 && 'is-kept', band.both && 'is-both')} title=${band.title.split('\n').map(legibleText).join('\n')}>${band.kept.length > 0 && html`<${Pieces} cls="band-kept" pieces=${band.kept} />`}${band.rest.map((g, i) => html`<${Pieces} key=${i} cls="band-group" pieces=${g} />`)}</span>`}
       <div class="top-tools">
         ${!isSnapshot && html`<input ref=${searchRef} class="search" type="search" placeholder=${t('nav.search')} aria-label=${t('nav.search')} onKeyDown=${searchKey} />`}
         <a class="ghost" href="#/" aria-pressed=${route.view === 'home'}>${t('nav.board')}</a>

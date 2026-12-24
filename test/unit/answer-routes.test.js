@@ -254,7 +254,7 @@ test('GET /hook/approval/:id answers in one shape (C5): the gate\'s as before wi
   const p = (await e.hook('POST', '/hook/answer', asked(f.id, 'plan'))).body;
   e.desk.decideApproval(p.id, 'handback', '', { shownLength: 0 });
   assert.deepEqual((await e.hook('GET', `/hook/approval/${p.id}?wait=0`)).body, { id: p.id, decision: 'handback', note: '', kind: 'plan', stop: false, toolUseId: 'toolu_p1', inputHash: inputHash(PLAN_INPUT) });
-  const g = await e.hook('POST', '/hook/approval', { sessionId: f.id, tool: 'Bash', command: 'git push -f', rule: 'force-push', timeoutSec: 60 });
+  const g = await e.hook('POST', '/hook/approval', { sessionId: f.id, tool: 'Bash', command: 'git push -f', rule: 'force-push', timeoutSec: 60, toolUseId: 'toolu_g1' });
   e.desk.decideApproval(g.body.id, 'deny', 'no', { shownLength: 0 });
   assert.deepEqual((await e.hook('GET', `/hook/approval/${g.body.id}?wait=0`)).body, { id: g.body.id, decision: 'deny', note: 'no', kind: 'gate', stop: false });
 });

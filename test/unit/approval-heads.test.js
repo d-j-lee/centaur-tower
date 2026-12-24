@@ -164,6 +164,32 @@ test('/hook/approval: the request keeps what allow does as the hook filed it (gr
   assert.equal(new Desk({ state: e.state, clock: () => e.now.t }).recentApprovals().find((a) => a.id === 'odd').grants, null);
 });
 
+test('/hook/approval: the request keeps which tool call it is about (toolUseId), in an id\'s own form only, and is never refused for it; the journal gives it back after a restart, and an old line has none', async () => {
+  const e = mk();
+  e.desk.markWatching(PAGE);
+  const body = { sessionId: SID, tool: 'Bash', command: 'git push --force', rule: 'force-push', timeoutSec: 30 };
+  const cases = [['toolu_01AbC-9', 'toolu_01AbC-9'], ['x'.repeat(128), 'x'.repeat(128)], ['x'.repeat(129), null], ['a b', null], ['a\nb', null], ['', null], [7, null], [null, null], [['t1'], null], [undefined, null]];
+  const ids = [];
+  for (const [sent, kept] of cases) {
+    const res = await e.call('POST', '/hook/approval', { body: sent === undefined ? body : { ...body, toolUseId: sent }, actor: HOOK });
+    assert.deepEqual([res.status, res.body.watching], [201, true], String(sent));
+    assert.equal(e.desk.getApproval(res.body.id).toolUseId, kept, `toolUseId ${JSON.stringify(sent)}`);
+    e.desk.decideApproval(res.body.id, 'deny', '', { by: '페이지', shownLength: body.command.length });
+    ids.push(res.body.id);
+  }
+  // Nobody watching: the request that is handed back at once names its call as well.
+  e.now.t += 60_000;
+  await e.call('POST', '/hook/approval', { body: { ...body, toolUseId: 'toolu_unwatched' }, actor: HOOK });
+  const { inputHash, toolUseId, ...old } = e.desk.recentApprovals()[0];
+  e.state.appendLog('approvals', { ...old, id: 'old-line' });
+  e.state.appendLog('approvals', { ...old, id: 'odd-line', toolUseId: 'a b' });
+  const after = new Desk({ state: e.state, clock: () => e.now.t });
+  const back = new Map(after.recentApprovals(50).map((a) => [a.id, a.toolUseId ?? null]));
+  assert.deepEqual(ids.map((id) => back.get(id)), cases.map(([, kept]) => kept));
+  assert.equal(after.recentApprovals(50).find((a) => a.note === 'unwatched').toolUseId, 'toolu_unwatched');
+  assert.deepEqual([back.get('old-line'), back.get('odd-line')], [null, null]);
+});
+
 test('/hook/approval: nobody watching hands the question back at once and records it; refusals as before', async () => {
   const e = mk();
   const body = { sessionId: SID, tool: 'Bash', command: 'git push --force', rule: 'force-push', timeoutSec: 30 };

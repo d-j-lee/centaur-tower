@@ -6,8 +6,7 @@
 // again — still on, the policy as previewed, the cap — and refuses in words if not. What comes back is framed as a
 // model's opinion, with its cost (an estimate), what it cites, and the turn it was made at. Ctrl+C stops a run; so does
 // a signal, which removes what the run made at once. --demo asks about generated sessions, under the real state
-// directory's policy, cap and lock. The run goes with this terminal's environment, whatever config folder (`--root`) the
-// session was found under: the preview says so when the session is in another account than that environment's folder.
+// directory's policy, cap and lock.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,12 +14,11 @@ import { randomUUID } from 'node:crypto';
 import { State } from '../store/state.js';
 import { Desk } from '../store/desk.js';
 import { Index } from '../store/index.js';
-import { PilotDesk } from '../store/pilotdesk.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 import { AssistLog, FLEET, sessionScope } from '../store/assistlog.js';
 import { writeDemo } from '../demo/scenarios.js';
 import { locateClaude } from '../assist/locate.js';
-import { assistOnce, maskedSession, maskedFleet, previewOf, changedSince, reachFor, killAll, STOPPED } from '../assist/run.js';
+import { assistOnce, maskedSession, maskedFleet, previewOf, changedSince, killAll, STOPPED } from '../assist/run.js';
 import { citationsOf } from '../core/digest.js';
 import { redact } from '../core/redact.js';
 import { isWithin } from '../core/text.js';
@@ -28,7 +26,7 @@ import { newKeys, ask, step, pending, keyOf } from '../core/keymap.js';
 import { startInput } from './tty/input.js';
 import { safe, steady, paint, cells } from './term.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
-import { dur, reachLines } from '../../web/js/words.js';
+import { dur } from '../../web/js/words.js';
 
 const KINDS = new Set(['brief', 'decide', 'drift']);
 const TICK_MS = 100;
@@ -138,9 +136,9 @@ export function previewRows(p, { cols }) {
   if (Number.isFinite(p?.basis?.turn)) rows.push({ pieces: [['dim', t('as.frame.basis', { turn: p.basis.turn })]] });
   rows.push(...noted('', factsOf(p), w));
   rows.push(...noted('bold', t('as.preview.none'), w));
-  rows.push(...noted('dim', `${t('as.preview.to')}${used === null ? '' : ` · ${t('as.preview.used', { used, max: p.maxRunsPerHour })}`}`, w));
-  // Which accounts the digest holds and whose login the run goes under, where that is not the sessions' own (D43).
-  for (const line of reachLines(p?.reach)) rows.push(...noted('', line, w));
+  rows.push(...noted('dim', `${p?.folder ? t('as.preview.to', { folder: p.folder }) : t('as.preview.to.any')}${used === null ? '' : ` · ${t('as.preview.used', { used, max: p.maxRunsPerHour })}`}`, w));
+  if (p?.credentials?.length) rows.push(...noted('yellow', t('as.preview.credentials', { names: p.credentials.join(', ') }), w));
+  if (p?.gateway?.length) rows.push(...noted('yellow', t('as.preview.gateway', { names: p.gateway.join(', ') }), w));
   if (p?.claude === false) rows.push(...noted('red', t('as.cli.noClaude'), w));
   return rows;
 }
@@ -282,10 +280,7 @@ async function brief(opts) {
       desk.reread?.();
     }
 
-    // The accounts as the tower's desk knows them (each a config folder read, with the name a person declared), read and
-    // never written: each session the masked index reads says its account, and the preview says where the run goes.
-    const accounts = new PilotDesk({ state, roots, clock: now, readOnly: true });
-    const source = { roots, state, desk, now, recentDays: Number(opts.days ?? 30), partitionFor: (root) => accounts.partitionFor(root), ...extra };
+    const source = { roots, state, desk, now, recentDays: Number(opts.days ?? 30), ...extra };
     let id = null;
     let detail;
     if (kind === 'fleet') detail = await maskedFleet(source);
@@ -307,8 +302,7 @@ async function brief(opts) {
       if (!detail) return refuse(t('as.cli.unknown', { id: pick }));
       id = detail.id;
     }
-    const reach = reachFor({ detail, kind, accounts: accounts.partitions(), env });
-    const preview = previewOf({ detail, kind, ask: opts.ask ?? '', lang: opts.lang ?? env.CENTAUR_LANG ?? 'ko', now: now(), policy, reach });
+    const preview = previewOf({ detail, kind, ask: opts.ask ?? '', lang: opts.lang ?? env.CENTAUR_LANG ?? 'ko', now: now(), policy, env, roots });
     const { run } = preview;
 
     // What would be sent, before anything is: the brief window's rows (previewRows), the session named under the title.

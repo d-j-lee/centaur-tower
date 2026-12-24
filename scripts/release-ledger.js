@@ -23,10 +23,9 @@
 // Exit status: 0 nothing missing, 1 a version before the current one has no tag, 2 the history could not be read (not a
 // checkout, a shallow one, an argument it does not know). In GitHub Actions each failure and warning is also an
 // annotation on the run.
-import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { compareVersions } from '../src/core/version.js';
+import { startedItself } from './started.js';
 
 /** The first version judged: the one main carried when the check came in. Older versions are the known gaps below, or
  * predate the tag rule (it came with 0.5.1). */
@@ -233,6 +232,4 @@ function main(argv, env) {
 }
 
 // Run as a script, by whatever path (as scripts/hook-closure.js does).
-const realFile = (p) => { try { return fs.statSync(p).isFile() ? fs.realpathSync(p) : null; } catch { return null; } };
-const ran = process.argv[1] && (realFile(process.argv[1]) ?? realFile(`${process.argv[1]}.js`));
-if (ran && ran === realFile(fileURLToPath(import.meta.url))) process.exitCode = main(process.argv.slice(2), process.env);
+if (startedItself(import.meta.url)) process.exitCode = main(process.argv.slice(2), process.env);

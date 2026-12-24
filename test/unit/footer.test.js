@@ -12,7 +12,7 @@ import { attentionFor } from '../../src/core/attention.js';
 import { liveOf } from '../../src/core/feed.js';
 import { liveLine } from '../../web/js/words.js';
 import { fake, load } from '../helpers.js';
-import { cells, steady } from '../../src/cli/term.js';
+import { cells, paint, steady } from '../../src/cli/term.js';
 import { setLang } from '../../web/js/i18n.js';
 
 setLang('ko');
@@ -213,6 +213,59 @@ test('a state that is inferred says so wherever the cockpit draws it: row C, wit
   r.status.basis = 'observed';
   const seen = fleetOf([glanceOf(r)], null);
   assert.ok(!plain(footerRows({ ...base, fleet: seen, live: null }, { cols: 120, rows: 24, now: NOW }).at(-1)).includes('(추정)'));
+});
+
+test('row C at every width: a guess the live line says — the state, that a stopped session continues on its own, how far the next compaction is — is never left without its grade, whatever stands after it', () => {
+  const GRADES = {
+    ko: [[/작업 중|내 차례/, '(추정)'], [/스스로/, '(추정)'], [/압축까지/, '(추정)']],
+    en: [[/Working|Your turn/, '(inferred)'], [/continues/, '(estimate)'], [/compaction/, '(est.)']],
+  };
+  const until = NOW + 3_600_000;
+  const lives = [
+    { state: 'working', since: NOW - 60_000, turnStart: NOW - 60_000, phase: '원장', tool: null, evidence: 'na', context: 41, agents: { running: 0, failed: 0 } },
+    { state: 'your_turn', since: NOW - 60_000, reason: 'rate_limited', until, auto: true, signal: { code: 'rate_limited', level: 2, until, auto: true }, evidence: 'na', context: 41, agents: { running: 0, failed: 0 } },
+  ];
+  try {
+    for (const [lang, grades] of Object.entries(GRADES)) {
+      setLang(lang);
+      for (const live of lives) {
+        const r = row('s1', { label: '정산 스크립트', state: live.state });
+        r.status.basis = 'inferred';
+        const fleet = fleetOf([glanceOf(r)], null);
+        for (const [stop, stopNote] of [[null, null], ['armed', 'unreached']]) {
+          let whole = false;
+          let line = '';
+          for (let cols = 10; cols <= 240; cols += 1) {
+            const m = { fleet, focus: 's1', approvals: [], live: { sid: 's1', ...live }, compaction: { ceiling: 180_000, distance: 123_000, cadenceMs: null }, queued: 0, stop, stopNote, watchers: [], you: null, can: { act: true, why: null }, line: null, deliver: null };
+            line = plain(footerRows(m, { cols, rows: 24, now: NOW }).at(-1));
+            for (const [says, grade] of grades) {
+              // What the row says from the guess on, up to the next one.
+              const said = says.exec(line);
+              if (said) assert.ok(line.slice(said.index).split(' · ').slice(0, 2).join(' · ').includes(grade), `${lang} ${cols}: ${line}`);
+            }
+            whole ||= grades.every(([says]) => says.test(line) || (live.state === 'working' && /스스로|continues/.test(says.source)));
+          }
+          assert.ok(whole, `${lang} ${live.state}: wide enough, every guess is said: ${line}`);
+        }
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
+test('the sessions window at every width: a state that is a guess is never left without its grade', () => {
+  const r = row('s1', { label: 'shop-api' });
+  r.status.basis = 'inferred';
+  const fleet = fleetOf([glanceOf(r)], null);
+  try {
+    for (const [lang, says, grade] of [['ko', /작업|중/, '(추정)'], ['en', /Work/, '(inferred)']]) {
+      setLang(lang);
+      for (let cols = 10; cols <= 90; cols += 1) {
+        const win = createSessions({ sessions: () => fleet.entries.map((e) => ({ ...e, row: r })), now: () => NOW, setFocus() {}, close() {} });
+        const line = win.render({ cols, rows: 10 }).map((x) => paint(x, { cols: cols - 1 })).find((x) => x.includes('▶'));
+        assert.ok(!says.test(line) || line.includes(grade), `${lang} ${cols}: ${line}`);
+      }
+    }
+  } finally { setLang('ko'); }
 });
 
 test('an approval the footer learns of is told with the core\'s approval: the state, basis, signal and level the core gives a session its desk holds a request for (R-P15-6)', () => {

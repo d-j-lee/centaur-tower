@@ -590,3 +590,11 @@ test('the attention signals read a turn only the Interrupt report says was cut a
   assert.equal(held[0].code, 'approval');
   assert.ok(!(held[0].text ?? '').includes('A or B?'), `the cut question is not what it asks: ${JSON.stringify(held[0])}`);
 });
+
+test('attention: calls denied in a row are the loop they were: only the error counts leave them out', () => {
+  const f = fake().prompt('go');
+  for (let i = 0; i < 3; i += 1) f.tool('Bash', { command: 'git push' }, { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' });
+  const s = load(f.pending('Bash', { command: 'npm test' }));
+  const ctx = { now: at(s, 10_000) };
+  assert.deepEqual([attentionFor(s, inferStatus(s, ctx), ctx).find((x) => x.code === 'error_loop')?.n, s.counts.toolErrors], [3, 0]);
+});

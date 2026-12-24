@@ -13,17 +13,15 @@ import { fake, tmpDir, T0 } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { runBrief } from '../../src/cli/brief.js';
 import { OPTIONS } from '../../src/cli/args.js';
-import { CREDENTIAL_VARS } from '../../src/core/pilot/env.js';
 import { liveRuns } from '../../src/assist/run.js';
 import { AssistLog, sessionScope } from '../../src/store/assistlog.js';
+import { CREDENTIAL_VARS } from '../../src/core/pilot/env.js';
 import { CONFIRM_QUIET_MS } from '../../src/core/keymap.js';
 import { previewRows, answerRows, sectionsOf, metaOf } from '../../src/cli/brief.js';
 import { cells } from '../../src/cli/term.js';
 // The page card says a duration with format.js dur(), which loads the DOM's lib.js and cannot load here; words.js dur()
 // rounds the same way into the same i18n words (t.lt1s, t.s, t.ms, t.hm), and the literal words are checked below too.
-import { dur as pageDur, reachLines } from '../../web/js/words.js';
-import { partitionId } from '../../src/core/partition.js';
-import { wrap } from '../../src/cli/brief.js';
+import { dur as pageDur } from '../../web/js/words.js';
 import { State } from '../../src/store/state.js';
 import { setLang, t } from '../../web/js/i18n.js';
 
@@ -97,7 +95,8 @@ function claudeRoot() {
   writeTree(root, [s]);
   return { root, id: s.id };
 }
-const envWith = (over = {}) => ({ ...process.env, CENTAUR_CLAUDE: FAKE, FAKE_CLAUDE_MODE: 'ok', ...over });
+/** This process's environment less the credential variables of the shell the tests run in, which a preview would name. */
+const envWith = (over = {}) => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !CREDENTIAL_VARS.includes(k.toUpperCase()))), CENTAUR_CLAUDE: FAKE, FAKE_CLAUDE_MODE: 'ok', ...over });
 /** Whether this machine lets the test make a symbolic link: Windows asks for a privilege or Developer Mode. */
 const LINKS = (() => {
   const dir = tmpDir('centaur-link-');
@@ -428,7 +427,7 @@ test('brief draws what it sends and what came back with the brief window\'s rend
     const { root, id } = claudeRoot();
     const h = home();
     const log = path.join(tmpDir('centaur-log-'), 'log.json');
-    const done = runBrief({ session: id, root: [root], home: h, inp: term.inp, out: term.out, err: term.err, now: term.now, env: envWith({ FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_MODE: mode, ...(text ? { FAKE_CLAUDE_TEXT: text } : {}) }), lang: 'ko' });
+    const done = runBrief({ session: id, root: [root], home: h, inp: term.inp, out: term.out, err: term.err, now: term.now, env: envWith({ FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_MODE: mode, CLAUDE_CONFIG_DIR: root, ...(text ? { FAKE_CLAUDE_TEXT: text } : {}) }), lang: 'ko' });
     await until(() => term.plain().includes('도구 없음'), 'the preview');
     await confirm(term);
     assert.equal(await done, mode === 'ok' ? 0 : 1, mode);
@@ -441,6 +440,7 @@ test('brief draws what it sends and what came back with the brief window\'s rend
     const preview = plainRows(previewRows({
       kind: 'brief', basis: kept.basis, chars: seen.stdin.length, masked: Number(/가림 (\d+)/.exec(term.plain())[1]), sha: kept.sha, model: policy.model,
       maxUsd: policy.maxUsdPerRun, timeoutSec: policy.timeoutSec, settingSources: policy.settingSources, maxRunsPerHour: policy.maxRunsPerHour, runsLeft: policy.maxRunsPerHour,
+      folder: path.basename(root),
     }, { cols: 100 }));
     const at = findBlock(lines, preview.slice(0, 1));
     assert.ok(at >= 0, `${mode}: the preview's title\n${lines.join('\n')}`);
@@ -453,6 +453,89 @@ test('brief draws what it sends and what came back with the brief window\'s rend
     if (mode === 'ok') assert.ok(answer.some((r) => r.includes('▾ 위험')) && answer.some((r) => r.includes('롤백 없음')), 'every section is shown open');
     else assert.ok(answer.some((r) => r.includes('claude가 답 없이 끝났습니다')), 'a failure is said inside the frame');
   }
+});
+
+test('brief from a shell whose CLAUDE_CONFIG_DIR is another account\'s folder: it reads that folder alone, names it before it sends, and starts claude with it — the fleet briefing too', async () => {
+  const base = tmpDir('centaur-two-');
+  const work = path.join(base, '.claude-work');
+  const s = fake({ cwd: '/work/acme' }).prompt('WORKMARK 회사 계획을 정리해줘').end('끝');
+  writeTree(work, [s]);
+  writeTree(path.join(base, '.claude'), [fake({ cwd: '/work/diary' }).prompt('PERSONALMARK 일기 앱을 고쳐줘').end('끝')]);
+  for (const [of, lang, said] of [
+    [{ session: s.id }, 'ko', '보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude-work)'],
+    [{ fleet: true }, 'en', 'Sent to: the account and API Claude Code uses (configuration folder .claude-work)'],
+  ]) {
+    const term = terminal();
+    const log = path.join(tmpDir('centaur-log-'), 'log.json');
+    const done = runBrief({ ...of, home: home(), inp: term.inp, out: term.out, err: term.err, now: term.now, env: envWith({ FAKE_CLAUDE_LOG: log, CLAUDE_CONFIG_DIR: work }), lang });
+    await until(() => term.plain().includes('sha '), 'the preview');
+    const shown = term.plain();
+    await confirm(term);
+    assert.equal(await done, 0);
+    assert.ok(shown.includes(said), `${said}\n${shown}`);
+    const seen = JSON.parse(fs.readFileSync(log, 'utf8'));
+    assert.equal(seen.configDir, work);
+    assert.deepEqual(['WORKMARK', 'PERSONALMARK'].map((m) => seen.stdin.includes(m)), [true, false]);
+  }
+});
+
+test('brief that reads two folders of one last name (--root twice) calls the one whose login it uses by the folder above it too', async () => {
+  const base = tmpDir('centaur-two-');
+  const roots = ['personal', 'work'].map((name) => path.join(base, name, '.claude'));
+  roots.forEach((root, i) => writeTree(root, [fake({ cwd: `/work/p${i}` }).prompt('고쳐줘').end('끝')]));
+  for (const [i, name] of [[0, 'personal/.claude'], [1, 'work/.claude']]) {
+    const term = terminal();
+    const done = runBrief({ fleet: true, root: roots, home: home(), inp: term.inp, out: term.out, err: term.err, now: term.now, env: envWith({ CLAUDE_CONFIG_DIR: roots[i] }), lang: 'ko' });
+    await until(() => term.plain().includes('sha '), 'the preview');
+    await key(term, '\u001b');
+    assert.equal(await done, 1);
+    assert.ok(term.plain().includes(`보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 ${name})`), term.plain());
+  }
+});
+
+test('brief from a shell that has credential variables set says so under where it sends, by their names, before it sends', async () => {
+  const { root, id } = claudeRoot();
+  for (const [lang, to, said, gateway] of [
+    ['ko', '보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude-work)', '이 실행이 받는 환경 변수 ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY이(가) 그 폴더의 로그인보다 먼저 쓰일 수 있음',
+      '이 실행이 받는 환경 변수 ANTHROPIC_BASE_URL, ANTHROPIC_CUSTOM_HEADERS이(가) 요청이 가는 주소나 요청의 헤더를 바꿀 수 있음'],
+    ['en', 'Sent to: the account and API Claude Code uses (configuration folder .claude-work)', 'The run\'s environment has ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY, which may be used before that folder\'s login',
+      'The run\'s environment has ANTHROPIC_BASE_URL, ANTHROPIC_CUSTOM_HEADERS, which may change the address its requests go to or the headers they carry'],
+  ]) {
+    const shownWith = async (over) => {
+      const term = terminal();
+      const done = runBrief({ session: id, root: [root], home: home(), inp: term.inp, out: term.out, err: term.err, now: term.now, env: envWith({ CLAUDE_CONFIG_DIR: '/home/me/.claude-work', ...over }), lang });
+      await until(() => term.plain().includes('sha '), 'the preview');
+      await key(term, '\u001b');
+      assert.equal(await done, 1);
+      return linesOf(term.plain());
+    };
+    const lines = await shownWith({ ANTHROPIC_API_KEY: 'the-value-of-it', ANTHROPIC_AUTH_TOKEN: 'the-other-value' });
+    const at = lines.findIndex((l) => l.startsWith(to));
+    assert.ok(at >= 0, lines.join('\n'));
+    // The sentence is a row of its own right after where it sends, wrapped where the terminal is narrower than it.
+    assert.equal(lines.slice(at).join(' ').split(said).length, 2, lines.join('\n'));
+    assert.ok(!lines.join('\n').includes('the-value-of-it') && !lines.join('\n').includes('the-other-value'));
+    // A gateway's address and headers are no login: a sentence of their own says what they change, and no value of theirs.
+    const through = (await shownWith({ ANTHROPIC_API_KEY: '', ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', ANTHROPIC_CUSTOM_HEADERS: 'X-Team: the-value-of-it' })).join(' ');
+    assert.equal(through.split(gateway).length, 2, through);
+    assert.doesNotMatch(through, /그 폴더의 로그인|that folder's login|127\.0\.0\.1|the-value-of-it/);
+    assert.doesNotMatch((await shownWith({ ANTHROPIC_API_KEY: '', ANTHROPIC_BASE_URL: '' })).join(' '), /이 실행이 받는|The run's environment/, 'none set: nothing is said');
+  }
+  setLang('ko');
+});
+
+test('a preview that names no configuration folder (an older tower\'s) says where it goes without one', () => {
+  for (const [lang, bare, named] of [
+    ['ko', '보내는 곳: Claude Code가 쓰는 계정과 API', '보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude)'],
+    ['en', 'Sent to: the account and API Claude Code uses', 'Sent to: the account and API Claude Code uses (configuration folder .claude)'],
+  ]) {
+    setLang(lang);
+    const p = { kind: 'brief', chars: 10, masked: 0, sha: 'ab', maxUsd: 0.5, timeoutSec: 120, settingSources: 'user' };
+    const rows = (over) => plainRows(previewRows({ ...p, ...over }, { cols: 120 }));
+    assert.ok(rows({}).includes(bare), rows({}).join('\n'));
+    assert.ok(rows({ folder: '.claude' }).includes(named), rows({ folder: '.claude' }).join('\n'));
+  }
+  setLang('ko');
 });
 
 test('an answer\'s facts say how long it took and who sent it in the words the page card uses (E-L4)', () => {
@@ -520,62 +603,5 @@ test('the facts under an answer wrap between facts, never inside one: "보낸 �
       if ([...fact].reduce((n, ch) => n + cells(ch), 0) > Math.max(8, cols - 1) - 3) continue;   // wider than its line (cells, as drawn): wrapped inside, as any text is
       assert.ok(lines.some((l) => l.includes(fact)), `cols ${cols}: "${fact}" whole in ${JSON.stringify(lines)}`);
     }
-  }
-});
-
-test('the words for where a run reaches: the accounts of the digest (a fleet that bundles several says so), the tower\'s config folder whose login it goes under, the credential variables before that login; none without a reach (D43)', () => {
-  try {
-    const reach = {
-      from: [{ id: '1a2b3c4d', name: null, root: '/x/own' }, { id: '5e6f7a8b', name: '회사 계정', root: '/x/work' }, { id: null, name: null, root: null }],
-      run: { id: '1a2b3c4d', name: null, root: '/x/own' }, credentials: ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL'], mixed: true,
-    };
-    for (const lang of ['ko', 'en']) {
-      setLang(lang);
-      const lines = reachLines(reach);
-      assert.equal(lines.length, 3, `${lang}: ${JSON.stringify(lines)}`);
-      assert.ok(lines[0].includes('/x/own (1a2b3c4d)') && lines[0].includes('회사 계정 (5e6f7a8b)') && lines[0].includes(t('as.reach.none')), `${lang}: the accounts, a name before a folder: ${lines[0]}`);
-      assert.equal(lines[0], t('as.reach.mixed', { n: 3, list: `/x/own (1a2b3c4d), 회사 계정 (5e6f7a8b), ${t('as.reach.none')}` }));
-      assert.equal(lines[1], t('as.reach.run', { where: t('as.reach.folder', { folder: '/x/own', id: '1a2b3c4d' }) }));
-      assert.ok(lines[1].includes('/x/own (1a2b3c4d)'), lines[1]);
-      assert.equal(lines[2], t('as.reach.creds', { names: 'ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL' }));
-      const one = reachLines({ ...reach, from: [reach.from[1]], run: { id: null, name: null, root: '/home/u/.claude' }, credentials: [], mixed: false });
-      assert.deepEqual(one, [t('as.reach.from', { list: '회사 계정 (5e6f7a8b)' }), t('as.reach.run', { where: t('as.reach.unread', { folder: '/home/u/.claude' }) })]);
-      for (const none of [null, undefined, {}, 'x']) assert.deepEqual(reachLines(none), [], `${lang}: ${JSON.stringify(none)}`);
-      // The brief window and `centaur brief` draw them right under where it is sent; without a reach the rows are as they were.
-      const p = { kind: 'brief', chars: 10, masked: 0, sha: 'a'.repeat(64), model: '', maxUsd: 0.5, timeoutSec: 120, settingSources: 'user', maxRunsPerHour: 6, runsLeft: 6 };
-      const before = plainRows(previewRows(p, { cols: 200 }));
-      assert.deepEqual(plainRows(previewRows({ ...p, reach: null }, { cols: 200 })), before);
-      const after = plainRows(previewRows({ ...p, reach }, { cols: 200 }));
-      assert.deepEqual(after, [...before, ...lines], `${lang}: the reach rows follow where it is sent`);
-    }
-  } finally { setLang('ko'); }
-});
-
-test('brief over two config folders: a session in the other account is named with the tower\'s config folder whose login the run goes under; over the tower\'s own folder alone nothing more is said (D43)', async () => {
-  const win = process.platform === 'win32';
-  const own = tmpDir('centaur-claude-own-');
-  writeTree(own, [fake({ cwd: '/work/home-notes' }).prompt('메모 정리해줘').end('정리했습니다')]);
-  const { root: work, id } = claudeRoot();
-  const strip = Object.fromEntries(CREDENTIAL_VARS.map((k) => [k, undefined]));
-  const env = (over) => Object.fromEntries(Object.entries(envWith({ ...strip, ...over })).filter(([, v]) => v !== undefined));
-  const shown = async (roots, session, over) => {
-    const term = terminal();
-    const done = runBrief({ session, root: roots, home: home(), inp: term.inp, out: term.out, err: term.err, now: term.now, env: env(over), lang: 'ko' });
-    await until(() => term.plain().includes('도구 없음'), 'the preview');
-    await key(term, '\u001b');
-    assert.equal(await done, 1, 'Esc ends without sending');
-    setLang('ko');
-    return linesOf(term.plain());
-  };
-  const lines = await shown([own, work], id, { CLAUDE_CONFIG_DIR: own, ANTHROPIC_API_KEY: 'sk-ant-api03-notarealkey-0123456789' });
-  const reach = { from: [{ id: partitionId(work, { win }), name: null, root: work }], run: { id: partitionId(own, { win }), name: null, root: own }, credentials: ['ANTHROPIC_API_KEY'], mixed: false };
-  for (const line of reachLines(reach)) {
-    const block = wrap(line, 99, { even: true });
-    assert.ok(findBlock(lines, block) >= 0, `the line, as the window wraps it:\n${block.join('\n')}\nin\n${lines.join('\n')}`);
-  }
-  assert.ok(!lines.join('\n').includes('notarealkey'));
-  const alone = await shown([work], id, { CLAUDE_CONFIG_DIR: work });
-  for (const word of [t('as.reach.from', { list: '' }).trim(), t('as.reach.run', { where: '' }).split(' ')[0]]) {
-    assert.ok(!alone.some((l) => l.startsWith(word)), `${word}: nothing of a reach over the tower's own folder alone\n${alone.join('\n')}`);
   }
 });

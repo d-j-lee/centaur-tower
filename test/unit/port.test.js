@@ -231,6 +231,32 @@ test('read-only: reads the journals, refuses every act with why, and never write
   } finally { port.close(); index.stop(); }
 });
 
+test('host, attach and read-only: the rows come with each account\'s band where there are several, and with none where there is one', { timeout: 30_000 }, async () => {
+  const base = tmpDir('centaur-two-');
+  const roots = ['.claude', '.claude-work'].map((folder) => path.join(base, folder));
+  for (const root of roots) { fs.mkdirSync(root); writeTree(root, [fake({ start: Date.now() - 10 * 60_000 }).prompt('작업').say('시작합니다.')]); }
+  for (const [root, folders] of [[roots, ['.claude', '.claude-work']], [[roots[0]], null]]) {
+    const home = tmpDir('centaur-home-');
+    const tower = await runTower({ root, home, port: 0, quiet: true, log: () => {} });
+    const { host, attach } = await ports({ tower });
+    const state = new State(home);
+    const desk = new Desk({ state, readOnly: true });
+    const index = new Index({ roots: root, state, desk, recentDays: 30 });
+    await index.scan();
+    const reader = readOnlyPort({ index, desk, state, home });
+    try {
+      for (const port of [host, attach, reader]) {
+        const { accounts } = await port.rows();
+        assert.deepEqual(accounts && accounts.map((a) => a.folder).sort(), folders, `${port.mode}, ${root.length} config folder(s)`);
+      }
+    } finally {
+      for (const port of [host, attach, reader]) port.close();
+      index.stop();
+      await tower.stop();
+    }
+  }
+});
+
 test('read-only: a waiting request from the glance a tower beside it writes keeps what its allow does (`grants`), true or false; anything else is null', { timeout: 30_000 }, async () => {
   const root = tmpDir('centaur-claude-');
   const home = tmpDir('centaur-home-');

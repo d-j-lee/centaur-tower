@@ -46,7 +46,9 @@ async function open(t, app, { width = 1366, height = 768, locale = 'ko-KR', colo
     await page.route('**/api/overview**', async (route) => {
       const res = await passOn(route);
       if (!res) return;
-      return route.fulfill({ response: res, json: { ...(await res.json()), account } });
+      const body = await bodyOf(res, route);
+      if (!body) return;
+      return route.fulfill({ response: res, json: { ...body, account } });
     });
   }
   if (launch !== undefined) {

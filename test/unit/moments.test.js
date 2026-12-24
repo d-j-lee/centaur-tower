@@ -40,7 +40,7 @@ test('groupsOf: words.js\'s words are parted at their separators only, whole gro
   setLang('ko');
   const words = sinceWords(busy());
   const groups = groupsOf(words);
-  assert.deepEqual(groups.map(text), ['세션 3개에서', '끝난 워크플로 3 (실패 1)', '푸시 2', 'PR 1', '바뀐 파일 17', '자동 턴 3 (✓1 ⚙2)', '압축 1']);
+  assert.deepEqual(groups.map(text), ['세션 3개에서', '끝난 워크플로 3 (실패 1)', '푸시 명령 2', 'PR 1', '바뀐 파일 17', '자동 턴 3 (✓1 ⚙2)', '압축 1']);
   assert.ok(groups.every((g) => !g.some((p) => p[0] === 'dim' && p[1] === ' · ')), 'no group holds a separator');
   assert.equal(text(groups.flatMap((g, i) => (i ? [['dim', ' · '], ...g] : g))), text(words), 'joined again, they are the same words');
   assert.deepEqual(groupsOf(null), []);

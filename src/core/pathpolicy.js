@@ -21,7 +21,7 @@ export const LIMITS = {
   imageBytes: 2 * 1024 * 1024,    // images up to this are sent as data: URLs
   tailBytes: 64 * 1024,           // a job's output: its last 64 KiB
   listEntries: 2000,              // a directory listing stops here
-  touched: 500,                   // files a session wrote, listed
+  touched: 500,                   // files a session and its subagents wrote, listed
 };
 
 // Built from code points: none of these characters stands in the source as itself.
@@ -85,10 +85,35 @@ export function resolveIn(root, rel, { win = true } = {}) {
  * Is this a UNC or device spelling — "\\host\share\…", "//host/share/…", "\\?\UNC\…", "\\.\UNC\…", "\\?\C:\…",
  * "\\.\pipe\…" — a path the Win32 layer may open over the network (an SMB or WebDAV connection that offers the
  * user's credentials to a host the path names) or as a device? Told by the spelling alone: two separators, of either
- * kind, at the start. A path a transcript chose that is spelled so is matched as text and never handed to the disk.
+ * kind, at the start. A path a transcript chose that is spelled so is matched as text, and handed to the disk only on a
+ * share the session itself stands on (mayAskDisk()).
  * @param {unknown} p @returns {boolean}
  */
 export const isNetworkPath = (p) => typeof p === 'string' && /^[\\/]{2}/.test(p);
+
+/**
+ * The server and the share a network spelling names, as one key: "\\Srv\Share\a.md", "//srv/share/a.md" and
+ * "\\?\UNC\srv\share\a.md" are "\\srv\share". Null for any other path, and for a device or a server with no share.
+ * @param {unknown} p @returns {string|null}
+ */
+export function shareOf(p) {
+  if (!isNetworkPath(p)) return null;
+  const [server, share] = p.replace(/^[\\/]{2}[?.][\\/]UNC(?=[\\/])/i, '').split(/[\\/]+/).filter(Boolean);
+  return server && share && !/^[?.]$/.test(server) ? `\\\\${server}\\${share}`.toLowerCase() : null;
+}
+
+/**
+ * May a path a transcript chose be handed to the disk, by a session that stood in the directories `stood`? A network or
+ * device path (isNetworkPath()) only when one of them is on the same share of the same server, told as text: opening it
+ * asks a host the session already works on. On any other, Windows would offer the user's credentials to a host the
+ * transcript named. A path of this machine always.
+ * @param {string} abs as canonicalPath() spells it @param {unknown[]} stood @returns {boolean}
+ */
+export function mayAskDisk(abs, stood) {
+  if (!isNetworkPath(abs)) return true;
+  const share = shareOf(abs);
+  return share !== null && stood.some((dir) => shareOf(dir) === share);
+}
 
 /**
  * One spelling for an absolute path a transcript names, so that what is checked is what opens: "//x" on POSIX is "/x";
@@ -313,7 +338,7 @@ export function inClaudeDir(abs, { home, claude, win = true } = {}) {
  * Whether a session's directory may be browsed. The directory comes from a transcript, which is untrusted: a session
  * that says its cwd is "/" or "~" does not open the machine.
  * - 'broad': a file-system root, the home directory or a directory above it, a temp root, a system folder (/etc, /usr,
- *   C:\Users …). Not browsed: only the files the session itself wrote open.
+ *   C:\Users …). Not browsed: only the files the session and its subagents wrote open.
  * - 'refused': inside a folder that holds credentials (a key folder, a CLI's token folder, a browser profile, a
  *   keychain) or Git's, inside ~/.claude, Claude Code's directory or Centaur's state directory, inside /proc, /sys or
  *   /dev, or not an absolute path, or a spelling the Win32 layer would read another way. Nothing opens.
