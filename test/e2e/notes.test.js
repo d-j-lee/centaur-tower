@@ -275,6 +275,8 @@ test('after a restart, what waited comes back as drafts read from disk, and only
   const root = tmpDir('centaur-claude-');
   const home = tmpDir('centaur-home-');
   const s = working(5, '/work/restart');
+  // The policy puts pins into sessions: only then does a pin wait to go in.
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ northStar: { onCompact: true } }));
   const pinned = working(6, '/work/pinned');
   const first = await tower(t, [s, pinned], { root, home, keep: true });
   await api(first.app, 'PUT', `/api/sessions/${pinned.id}/northstar`, { text: '결제만 고친다' });

@@ -624,7 +624,7 @@ export async function runTower(opts = {}) {
       // What waited before this start goes nowhere until a person puts it back (D6).
       const out = index.takenOut();
       const parts = [out.directives && `${out.directives} directive(s) taken out of the queue`, out.northStars && `${out.northStars} north star(s) waiting to be confirmed`].filter(Boolean);
-      if (parts.length) console.log(`  restart ${parts.join(' and ')}; the page names the sessions`);
+      if (parts.length) console.log(`  restart ${parts.join(' and ')}; see the page`);
       if (authOn) {
         console.log('\n  A link opens the page once, until the time printed after it; a link opened a second time raises an alarm here.');
         console.log('  The tower never prints its access token and never writes it to disk; your browser keeps it for this address.');

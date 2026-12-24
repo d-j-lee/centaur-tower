@@ -2338,8 +2338,17 @@ export class Index extends EventEmitter {
     };
   }
 
-  /** What the tower's start took out of a session's delivery and nobody has put back (Desk#takenOut), or null. */
-  takenOutOf(e) { return typeof this.desk.takenOut === 'function' ? this.desk.takenOut(e.id) : null; }
+  /**
+   * What the tower's start took out of a session's delivery and nobody has put back (Desk#takenOut), or null. A pin counts
+   * only while the policy puts pins into sessions (northStar): one that goes nowhere was not taken out.
+   */
+  takenOutOf(e) {
+    const out = typeof this.desk.takenOut === 'function' ? this.desk.takenOut(e.id) : null;
+    if (!out?.northStar) return out;
+    const star = obj(obj(this.wakePolicy()).northStar);
+    if (star.onCompact === true || star.onResume === true || star.everyPrompts > 0) return out;
+    return out.directives ? { ...out, northStar: false } : null;
+  }
   /** The same of every session on the board, summed: what the tower's terminal says as it starts. */
   takenOut() {
     const all = { directives: 0, northStars: 0 };

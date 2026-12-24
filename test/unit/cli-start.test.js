@@ -107,7 +107,9 @@ test('as it starts, the tower says what the start took out of delivery, in one l
     for (const text of ['첫 번째', '두 번째']) before.desk.queueDirective(ids[0], text);
     before.desk.setNorthStar(ids[1], '결제만 고친다');
   } finally { await before.stop(); }
-  assert.deepEqual(await said(), ['  restart 2 directive(s) taken out of the queue and 1 north star(s) waiting to be confirmed; the page names the sessions']);
+  assert.deepEqual(await said(), ['  restart 2 directive(s) taken out of the queue; see the page'], 'a pin the policy puts into no session is none');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ northStar: { onResume: true } }));
+  assert.deepEqual(await said(), ['  restart 2 directive(s) taken out of the queue and 1 north star(s) waiting to be confirmed; see the page']);
 });
 
 test('the hook, the waiter and the status line say nothing about it, and doctor says it as its own check', () => {
