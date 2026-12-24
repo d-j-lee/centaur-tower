@@ -1921,8 +1921,8 @@ export class Index extends EventEmitter {
       return placed.get(key);
     };
     // The file a change names, or null: a shell command's change names none. A path is worked out once for each directory it
-    // was written from, as the subagents of one session often change the same files. `inside`: in the session's own tree ·
-    // `named`: so by the path as written, which a relative one is not · `other`: in another checkout · `counts`: no scratch file.
+    // was written from, as the subagents of one session often change the same files. `inside`: in the session's own tree,
+    // however its path is written · `other`: in another checkout · `counts`: no scratch file.
     const fileAt = (c) => {
       if (!c.p) return null;
       const { cwd, files } = at(c.l);
@@ -1931,14 +1931,11 @@ export class Index extends EventEmitter {
         const whole = wholePath(c.p, cwd);
         const by = away && isWithin(whole, given) ? own : everOwn;
         const inside = inTree(by, whole) === true;
-        const named = c.p === whole ? inside : inTree(by, c.p) === true;
-        file = { path: whole, key: fileKeyOf(c.p, cwd), inside, named, other: !inside && otherCheckout(by, whole), counts: countsFrom(by, whole) };
+        file = { path: whole, key: fileKeyOf(c.p, cwd), inside, other: !inside && otherCheckout(by, whole), counts: countsFrom(by, whole) };
         files.set(c.p, file);
       }
       return file;
     };
-    // A file it changed in the session's own tree is the session's change wherever the subagent stood: an Edit or Write names its full path.
-    const inThisTree = (c) => fileAt(c)?.named === true;
     // A change counts wherever else the subagent stood, like the session's own edit to any file that is not scratch. A check must have run in the tree or above it to say anything about it. Where
     // the place cannot be told the change still counts and the check does not: neither then claims anything.
     if (!away) {
@@ -1954,9 +1951,11 @@ export class Index extends EventEmitter {
     const worksHere = (line) => !away && !at(line).other;
     for (const c of a.session.changes) {
       const file = fileAt(c);
-      // A scratch file outside the tree is no change, as it is none where the session itself writes it.
-      if ((worksHere(c.l) && file?.counts !== false) || inThisTree(c)) changes.push(c.t);
-      if (!file?.counts || (!file.inside && (file.other || !worksHere(c.l)))) continue;
+      const here = worksHere(c.l);
+      // A file in the session's own tree is the session's change wherever the subagent stood. A scratch file outside it is
+      // none, as it is none where the session itself writes it.
+      if (file?.inside || (here && file?.counts !== false)) changes.push(c.t);
+      if (!file?.counts || (!file.inside && (file.other || !here))) continue;
       touched.push({ t: c.t, key: file.key, path: file.path, added: c.added, removed: c.removed, agentId, write: c.write, open: c.open });
     }
     for (const c of a.session.commands) {

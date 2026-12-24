@@ -1124,6 +1124,11 @@ test('a session that works in a scratch folder: a subagent that stands in the sc
   for (const [home, at, file] of [['/tmp/p', '/tmp', '/tmp/notes.md'], [SHOP, '/home/u/.claude', '/home/u/.claude/plans/a.md'], ['/home/u/.claude/skills/x', '/home/u/.claude', '/home/u/.claude/plans/a.md']]) {
     assert.deepEqual(await after(home, at, edit(file)), ['verified', 0, 1, false], `${home}, ${file} from ${at}`);
   }
+  // A file in the session's tree is the same file however its path is written.
+  const written = (file_path) => (a) => a.tool('Edit', { file_path, old_string: 'a', new_string: 'b' });
+  for (const [at, whole, relative, files] of [[`${SHOP}/.claude`, `${SHOP}/.claude/skills/x/SKILL.md`, 'skills/x/SKILL.md', 1], ['/tmp/q', `${SHOP}/x.js`, '../../work/shop-api/x.js', 2]]) {
+    for (const file of [whole, relative]) assert.deepEqual(await after(SHOP, at, written(file)), ['stale', 1, files, false], `${file} from ${at}`);
+  }
   // One that only visits a scratch folder: what a subagent does above it is read the same while the session is there and after.
   const above = (f) => goTo(f, '/tmp/p').agent({ type: 'general-purpose', description: 'x', build: (a) => { a.cwd = '/tmp'; sh(SED.command)(a).end('ok'); } });
   assert.deepEqual(await stayedAndLeft(above), [[0, false, 'na'], [0, false, 'na']]);
