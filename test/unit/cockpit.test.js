@@ -1140,6 +1140,11 @@ test('a tower whose tower.json cannot be written: the cockpit that hosts it says
     const before = out.text.length;
     await look();
     assert.ok(!shown(out.text.slice(before)).join('').replace(/\s+/g, '').includes(t('state.notFound.gate').replace(/\s+/g, '')), 'said once');
+    // The open editor says it in the place of when the directive would arrive.
+    cockpit.press(k('i', c.at(2000)));
+    assert.equal(cockpit.view().editor.kind, 'directive');
+    assert.match(cockpit.view().footer[0], new RegExp(`^▶1 \\S+ · ${t('state.notFound')}$`));
+    cockpit.press(k('escape', c.at(300)));
     // Written again (the tower's next beat, here its record written by the test's hand): the words go by themselves.
     const health = cockpit.port.health;
     cockpit.port.health = async () => { const h = await health(); return { ...h, state: { writable: true, lastError: null, found: true, foundError: null } }; };
@@ -1185,6 +1190,13 @@ test('the cockpit that starts the tower tells what waits since a restart and a s
     cockpit.port.health = async () => ({ ...await health(), state: { writable: false, lastError: 'approvals.jsonl: ENOSPC', found: true, foundError: null } });
     await look();
     assert.deepEqual(lines(out.text).slice(2), ['⚠ 상태 디렉터리에 쓸 수 없습니다 · approvals.jsonl: ENOSPC']);
+    // Hooks lose the tower meanwhile and find it again, and that file is still not written: it was told.
+    for (const found of [false, true]) {
+      cockpit.port.health = async () => ({ ...await health(), state: { writable: false, lastError: 'approvals.jsonl: ENOSPC', found, foundError: found ? null : 'tower.json: ENOSPC' } });
+      await look();
+    }
+    assert.ok(shown(out.text).includes('훅이 이 관제탑을 다시 찾습니다'), 'lost and found');
+    assert.equal(lines(out.text).length, 3, 'and no line more for the file');
   } finally { await cockpit.stop(); }
 });
 

@@ -269,6 +269,12 @@ test('a tower whose tower.json cannot be written says in its glance that hooks d
   assert.match(lines.slice(1, 4).join(' '), /^훅이 이 관제탑을 찾지 못합니다 · 승인 게이트가 여기서 묻지 않고.*디스크 공간.*tower\.json/);
 });
 
+test('centaur glance: a stale glance says nothing of whether hooks find the tower, which may be gone since', async () => {
+  const home = homeWith(GLANCE(SESSIONS, { tower: { watching: false, gate: 'off', found: false } }));
+  assert.match(await glance({ home, plain: true }), /훅이 이 관제탑을 찾지 못합니다/, 'fresh');
+  assert.doesNotMatch(await glance({ home, plain: true }, { now: T0 + 60_000 }), /찾지 못합니다/, 'stale');
+});
+
 // ── centaur glance ───────────────────────────────────────────────────────────────────────────────
 const SID = '66666666-aaaa-4bbb-8ccc-000000000006';
 const entry = (o = {}) => ({
