@@ -219,6 +219,26 @@ test('a subagent\'s call is open while its session still waits for that subagent
   }
 });
 
+test('an allowed call that sent its work to the background is said to have launched it, while that is at work and after it failed; one denied that launched all the same is said to have run', async () => {
+  const build = (a) => a.tool('Read', { file_path: 'a.js' }, { text: 'x' });
+  for (const done of [undefined, 'failed']) {
+    const f = fake().live('busy').prompt('돌려줘');
+    const at = {};
+    const start = (name, launch) => { f.tick(60_000); const from = f.clock - T0; launch(); at[name] = [f.openedLast, from + 100]; };
+    start('Workflow', () => f.workflow({ name: 'wf', agents: [{ label: 'one', done: !!done, build }], ...(done ? { done } : {}) }));
+    start('Agent', () => { f.agent({ type: 'general-purpose', description: 'look', background: true, build }); if (done) f.notify(f.agents[0].agentId, { status: done }); });
+    const { decided, rows } = await towerOf(f);
+    for (const [tool, [toolUseId, from]] of Object.entries(at)) for (const decision of ['allow', 'deny']) decided(from, decision, { tool, command: '{}', toolUseId });
+    const list = await rows();
+    for (const [lang, launched, ran] of [['ko', '허용함 · 백그라운드로 띄움', '거부함 · 그래도 호출이 실행됨(오류 기록 없음)'], ['en', 'allowed · launched in the background', 'denied · the call ran anyway (no error recorded)']]) {
+      setLang(lang);
+      assert.deepEqual(list.map((d) => ledgerOutcome(d)), [launched, ran, launched, ran], `${lang} ${done ?? 'at work'}`);
+    }
+    setLang('ko');
+    assert.deepEqual(list.map((d) => d.came.basis), ['observed', 'observed', 'observed', 'observed']);
+  }
+});
+
 test('the Commands tab says of a command what the ledger says of its call: running only while a live process waits for it', () => {
   const run = (extra) => ({ id: 'c1', line: 4, cmd: 'npm test', ok: null, denied: false, background: false, exit: null, ...extra });
   const SAID = [

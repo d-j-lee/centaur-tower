@@ -22,7 +22,7 @@ export const PLANTED = Object.freeze({
   prs: { prs: 2, numbers: 1, sessions: 1 },
   recorded: 12,
   // The last ten of a session: calls 2 to 11. 2 is found by its text, 3 by nothing, 4 names another call, 11 failed.
-  approvals: { counted: 10, allowed: 10, said: 10, inferred: 1, ended: 7, failed: 1, cut: 0, open: 0, notRun: 0, unseen: 2, agent: 0, no_call: 1, no_id: 0, mismatch: 1, ambiguous: 0, no_end: 0 },
+  approvals: { counted: 10, allowed: 10, said: 10, inferred: 1, ended: 7, failed: 1, launched: 0, cut: 0, open: 0, notRun: 0, unseen: 2, agent: 0, no_call: 1, no_id: 0, mismatch: 1, ambiguous: 0, no_end: 0 },
   directives: { delivered: 1, files: 1, checks: 1, handed: 0, none: 0, stopped: 0 },
 });
 

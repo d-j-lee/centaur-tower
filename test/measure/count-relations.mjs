@@ -91,6 +91,7 @@ export const TABLE = Object.freeze([
   { label: 'of them, inferred', at: 'approvals.inferred' },
   { label: 'the call ended, no error recorded', at: 'approvals.ended' },
   { label: 'the call ended with an error', at: 'approvals.failed' },
+  { label: 'the call launched work in the background', at: 'approvals.launched' },
   { label: 'the call was cut off', at: 'approvals.cut' },
   { label: 'the call has no result yet', at: 'approvals.open' },
   { label: 'the call did not run', at: 'approvals.notRun' },

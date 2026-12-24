@@ -54,7 +54,7 @@ export function kindWord(x) {
 }
 
 /** Each way a call ended (src/core/outcome.js CALL_OUTCOMES) in words, the one whose reason is said (CAME_WHY) apart: an explicit map (C7). */
-const CAME = { notRun: 'flow.came.notRun', open: 'flow.came.open', cut: 'flow.came.cut', failed: 'flow.came.failed', ended: 'flow.came.ended' };
+const CAME = { notRun: 'flow.came.notRun', open: 'flow.came.open', cut: 'flow.came.cut', failed: 'flow.came.failed', launched: 'flow.came.launched', ended: 'flow.came.ended' };
 /** …of a call its person denied: only that it ran is said. */
 const CAME_ANYWAY = { failed: 'flow.came.ran.failed', ended: 'flow.came.ran.ended' };
 /** The words that carry the exit code, where the record said one. */

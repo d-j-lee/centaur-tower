@@ -714,7 +714,7 @@ test('approvals: a request with its rule and head, a withdrawal once with its re
   assert.ok(!observe(newMemory(), view(f, { approvalsDecided: [b] })).some((x) => x.kind === 'approval'));
 });
 
-test('approvals: how an allowed call ended is told once, when its end is first seen, and a denied one that ran is told in red; a call still open, unknown or handed back is not', () => {
+test('approvals: how an allowed call ended is told once, when its end is first seen, and a denied one that ran is told in red; a call still open, launched, unknown or handed back is not', () => {
   const f = fake().prompt('배포해').say('배포합니다.');
   const ap = (id, decision, came, extra = {}) => ({ id, sessionId: 'x', tool: 'Bash', command: 'git push -f', rule: 'force-push', requestedAt: 5, decidedAt: 6, decision, ...(came ? { came } : {}), ...extra });
   const ENDED = { what: 'ended', basis: 'observed', line: 3 };
@@ -722,8 +722,8 @@ test('approvals: how an allowed call ended is told once, when its end is first s
   const look = (...list) => observe(mem, view(f, { approvals: [], approvalsDecided: list }));
   // What ended before the first look is history: told neither then nor later.
   assert.equal(look(ap('a0', 'allow', ENDED)).some((b) => b.kind === 'approval'), false);
-  const open = look(ap('a0', 'allow', ENDED), ap('a1', 'allow', { what: 'open', basis: 'observed', line: 5 }), ap('a2', 'allow', { what: 'unseen', basis: null, why: 'no_end', line: 6 }), ap('a3', 'withdrawn', ENDED));
-  assert.deepEqual(open.map((b) => [b.aid, b.step]), [['a1', 'allowed'], ['a2', 'allowed'], ['a3', 'withdrawn']]);
+  const open = look(ap('a0', 'allow', ENDED), ap('a1', 'allow', { what: 'open', basis: 'observed', line: 5 }), ap('a2', 'allow', { what: 'unseen', basis: null, why: 'no_end', line: 6 }), ap('a3', 'withdrawn', ENDED), ap('b1', 'allow', { what: 'launched', basis: 'observed', line: 7 }));
+  assert.deepEqual(open.map((b) => [b.aid, b.step]), [['a1', 'allowed'], ['a2', 'allowed'], ['a3', 'withdrawn'], ['b1', 'allowed']], 'the launch and the end of a run have lines of their own');
   const seen = [ap('a0', 'allow', ENDED), ap('a1', 'allow', ENDED), ap('a2', 'allow', { what: 'failed', basis: 'observed', exit: 128, line: 6 }), ap('a3', 'withdrawn', ENDED),
     ap('a4', 'deny', ENDED), ap('a5', 'deny', { what: 'failed', basis: 'observed', exit: 1, line: 8 }), ap('a6', 'allow', { ...ENDED, basis: 'inferred' }, { kind: 'permission', rule: '', text: 'Bash: x', applied: true }),
     ap('a7', 'allow', { what: 'notRun', basis: 'observed', line: 9 }), ap('a8', 'allow', { what: 'cut', basis: 'observed', line: 10 }), ap('a9', 'allow', { what: 'failed', basis: 'observed', line: 11 })];

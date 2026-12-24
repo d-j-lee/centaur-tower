@@ -17,9 +17,10 @@ import { SHELL_TOOLS } from './tools.js';
 
 /**
  * How a call ended, the first that holds: it never ran · no result yet, and a live process waits for one · nobody can
- * tell (UNSEEN_WHY) · it was cut off · it ended with an error · it ended, and the record marks no error.
+ * tell (UNSEEN_WHY) · it was cut off · it ended with an error · its result says only that a subagent, a workflow or a
+ * monitor was started in the background: nothing here says how that went · it ended, and the record marks no error.
  */
-export const CALL_OUTCOMES = Object.freeze(['notRun', 'open', 'unseen', 'cut', 'failed', 'ended']);
+export const CALL_OUTCOMES = Object.freeze(['notRun', 'open', 'unseen', 'cut', 'failed', 'launched', 'ended']);
 /**
  * Why nobody can tell: there is no record of the subagent that made the call · the record does not hold the call · the
  * request names no call · its id is another call's · more than one call fits · the call's end was not recorded.
@@ -53,6 +54,22 @@ const exitOf = (c) => (c && !c.exitUnsaid && finite(c.exit) ? { exit: c.exit } :
 /** The background shell a call started. One whose result named no task has none: then nothing says how it ends. */
 const shellFor = (session, ev) => session.shells.find((sh) => sh.toolUseId === ev.id) ?? { line: ev.l, startTs: ev.t, endTs: null, status: null };
 
+/** The tools whose result comes at once and says only that what they start was started (GROUND-TRUTH §2). */
+const LAUNCHERS = new Set(['Workflow', 'Monitor']);
+
+/** What a call came to whose result is no error, a shell's aside: it ended, or its result was only the launch's. */
+function doneOf(session, ev) {
+  if (LAUNCHERS.has(ev.name) || session.background.some((b) => b.toolUseId === ev.id)) return { what: 'launched' };
+  const a = session.agentByTool.get(ev.id);
+  if (!a) return { what: 'ended' };
+  // A subagent's record of a call of its own does not say whether the call waited (it has no structured side, GROUND-TRUTH
+  // §2), and Claude Code sends one to the background that was not asked to go: only one that asked is known to be there.
+  if (session.agent) return a.background ? { what: 'launched' } : unseen('no_end');
+  // The call's own result closed the row: the call waited, and says how for it. A launch leaves the row open for its notice.
+  if (a.endTs !== null && a.endTs === endedAt(ev)) return a.status === 'completed' ? { what: 'ended' } : unseen('no_end');
+  return { what: a.background ? 'launched' : 'ended' };
+}
+
 /** How the call `ev` ended, `c` being its command if a shell made it. */
 function endOf(session, ev, c, process) {
   if (ev.denied) return { what: 'notRun' };
@@ -67,7 +84,7 @@ function endOf(session, ev, c, process) {
     return status === 'failed' || exit ? { what: 'failed', ...exitOf(c) } : { what: 'ended' };
   }
   if (c?.interrupted) return { what: 'cut' };
-  return ev.err ? { what: 'failed', ...exitOf(c) } : { what: 'ended' };
+  return ev.err ? { what: 'failed', ...exitOf(c) } : doneOf(session, ev);
 }
 
 /**

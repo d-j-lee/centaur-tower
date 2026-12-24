@@ -541,7 +541,10 @@ function tellApprovals(mem, view, first, beats, standing) {
 
 /** The step of a decided request's call, by the decision: how one its person allowed ended, or that one they denied ran. */
 const CAME_STEP = { allow: 'came', deny: 'ran' };
-/** The ends the feed tells (of src/core/outcome.js CALL_OUTCOMES): not a call still open, nor one nobody can tell of. */
+/**
+ * The ends the feed tells (of src/core/outcome.js CALL_OUTCOMES): not a call still open, nor one nobody can tell of, nor
+ * one that only launched something: how a subagent or a run goes has beats of its own.
+ */
 const TOLD_ENDS = new Set(['notRun', 'cut', 'failed', 'ended']);
 
 /**
