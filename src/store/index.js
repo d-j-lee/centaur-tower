@@ -1447,7 +1447,7 @@ export class Index extends EventEmitter {
     const e = this.entries.get(id);
     if (!e) return null;
     if (e.hook.priorMode) return e.hook.priorMode;
-    const mode = e.session.promptMode;
+    const mode = e.session.lastPromptMode;
     return typeof mode === 'string' && MODE_WORD.test(mode) && mode !== 'plan' ? mode : null;
   }
 
@@ -2016,9 +2016,9 @@ export class Index extends EventEmitter {
       // work is (cwdNow) —, the folder the page's reopen link and the cockpit's t both open (D89, D46: one source; the
       // detail carries this same field).
       resume: { command: `claude --resume ${e.id}`, cwd: s.cwdNow ?? s.cwd },
-      // Key metadata: the permission mode the human last prompted under (unless the default, or a plan mode that a plan
-      // approved since has ended), when that was, the Claude Code it runs, and the checkout by the name a person knows
-      // it. When is the human's prompt, never a woken turn's words (humanPromptTs, I6): the page's chain note and "since"
+      // Key metadata: the permission mode the human last prompted under (unless the default) or the plan mode the session
+      // entered since, none once an approved plan ended a plan mode; when they last prompted, the Claude Code it runs, and
+      // the checkout by the name a person knows it. When is the human's prompt, never a woken turn's words (humanPromptTs, I6): the page's chain note and "since"
       // count from it as the desk's release guard counts from facts() (lesson 9).
       mode: s.promptMode && s.promptMode !== 'default' ? s.promptMode : null, lastPromptTs: this.humanPromptTs(e),
       // The Claude Code it runs, the version its wake is judged by (versionOf): the page reads it to know whether "waking is
@@ -2130,7 +2130,7 @@ export class Index extends EventEmitter {
 
   /**
    * The few facts about a session the desk and the hooks' answers need, without building its story (cheap): when
-   * the human last prompted, under which permission mode (as written), whether its process is alive, where it is.
+   * the human last prompted, the permission mode as far as the records say, whether its process is alive, where it is.
    * @returns {{lastPromptTs:number|null, mode:string|null, alive:boolean, cwd:string|null}|null}
    */
   facts(id) {
