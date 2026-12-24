@@ -19,7 +19,6 @@
 //
 // A wrong command line prints its usage to stderr, nothing to stdout, and ends 2.
 import fs from 'node:fs';
-import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { startedItself } from './started.js';
 
