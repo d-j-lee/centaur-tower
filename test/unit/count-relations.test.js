@@ -302,7 +302,7 @@ test('stops', () => {
   assert.deepEqual(of(stop('five_hour', 1_000_000), stop('five_hour', 1_000_000, 'two')), { groups: 2, shared: 0, most: 1, unknown: 0 });
   assert.deepEqual(of(stop('five_hour', 1_000_000), stop('seven_day', 1_000_000)), { groups: 2, shared: 0, most: 1, unknown: 0 });
   assert.deepEqual(of(stop(null, 1_000_000), stop('five_hour', null), met()), { groups: 0, shared: 0, most: 0, unknown: 2 });
-  assert.deepEqual(stopGroups([stop('seven_day_opus', 1), stop('five_hour', 1)]), { stopped: 2, groups: 2, shared: 0, most: 1, unknown: 0, five_hour: 1, seven_day: 0, other: 1 });
+  assert.deepEqual(stopGroups([stop('another_window', 1), stop('five_hour', 1)]), { stopped: 2, groups: 2, shared: 0, most: 1, unknown: 0, five_hour: 1, seven_day: 0, other: 1 });
 });
 
 test('one number is two pull requests where two repositories have it', () => {
