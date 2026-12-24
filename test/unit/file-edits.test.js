@@ -838,6 +838,36 @@ test('the lite detail counts the edit and write calls on all of the session\'s f
   assert.deepEqual(rows(b), rows(a), 'the list the page compares is the same: the count is what moves');
 });
 
+test('the lite detail counts each file once: one the session read or changed and a subagent changed, one written another way, one past the fiftieth row; two files of one relative name are two', async () => {
+  const { liteOf } = await import('../../src/core/flow.js');
+  const said = async (f) => {
+    const { files, filesTotal, filesByAgentsTotal, filesDistinct } = liteOf(await (await indexOf([f], f.clock + MIN)).detail(f.id));
+    return { rows: files.length, filesTotal, filesByAgentsTotal, filesDistinct };
+  };
+  const change = (p) => ({ file_path: p, old_string: 'a', new_string: 'b' });
+  const agent = (f, paths) => f.agent({ type: 'general-purpose', description: 'x', build: (sub) => { for (const p of paths) sub.tool('Edit', change(p)); sub.end('ok'); } });
+  const R = '/work/shop';
+  const both = fake({ cwd: R }).prompt('고쳐줘').tool('Edit', change(`${R}/a.js`)).tool('Read', { file_path: `${R}/b.js` }, { text: 'x' });
+  assert.deepEqual(await said(agent(both, [`${R}/a.js`, `${R}/b.js`]).end('ok')), { rows: 2, filesTotal: 2, filesByAgentsTotal: 2, filesDistinct: 2 });
+  // Read from the root, the subagent's edit of it from the package the session moved to; and the package's file of the same relative name.
+  const moved = fake({ cwd: R }).prompt('고쳐줘').tool('Read', { file_path: `${R}/src/a.js` }, { text: 'x' });
+  moved.cwd = `${R}/pkg`;
+  assert.deepEqual(await said(agent(moved.say('패키지로'), ['../src/a.js', `${R}/pkg/src/a.js`]).end('ok')), { rows: 1, filesTotal: 1, filesByAgentsTotal: 2, filesDistinct: 2 });
+  // Edited in both places: one row of the session's own list, and two files, as the count of changed files has them.
+  const twice = fake({ cwd: R }).prompt('고쳐줘').tool('Edit', change(`${R}/src/a.js`));
+  twice.cwd = `${R}/pkg`;
+  assert.deepEqual(await said(twice.tool('Edit', change(`${R}/pkg/src/a.js`)).end('ok')), { rows: 1, filesTotal: 1, filesByAgentsTotal: 0, filesDistinct: 2 });
+  // On a drive, one file however its case and its separators are written.
+  const drive = fake({ cwd: 'C:\\work\\shop' }).prompt('고쳐줘').tool('Read', { file_path: 'C:\\work\\shop\\src\\A.js' }, { text: 'x' });
+  assert.deepEqual(await said(agent(drive, ['c:/Work/Shop/src/a.js', '/c/work/shop/src/a.js']).end('ok')), { rows: 1, filesTotal: 1, filesByAgentsTotal: 1, filesDistinct: 1 });
+  // The lists are cut to fifty rows each; the count is not.
+  const many = fake({ cwd: R }).prompt('고쳐줘');
+  const names = Array.from({ length: 60 }, (_, i) => `${R}/f${i}.js`);
+  for (const p of names) many.tool('Read', { file_path: p }, { text: 'x' });
+  assert.deepEqual(await said(agent(many, names).end('ok')), { rows: 50, filesTotal: 60, filesByAgentsTotal: 60, filesDistinct: 60 });
+  assert.equal('filesDistinct' in liteOf({ files: [], filesByAgents: [] }), false, 'a detail that carries no such count: the page says what it can');
+});
+
 test('the lite detail\'s count of edit and write calls moves on one whose result is an error too: the edits panel of a file below the top fifty lists it (A2-3)', async () => {
   const { liteOf } = await import('../../src/core/flow.js');
   const session = (extra) => {

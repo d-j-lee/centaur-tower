@@ -22,7 +22,7 @@ import { northStarOf } from '../core/northstar.js';
 import { actsOf, afterDirectives, awaited, callOutcome, findCalls } from '../core/outcome.js';
 import { cardNorthStar } from '../core/cardnorth.js';
 import { contextInfo } from '../core/metrics.js';
-import { changedFilesOf, changedRowsOf, fleetSince, sinceBaseline, sinceOf, stopOutcome } from '../core/flow.js';
+import { changedFilesOf, changedRowsOf, distinctFilesOf, fleetSince, sinceBaseline, sinceOf, stopOutcome } from '../core/flow.js';
 import { accountBand, accountBands } from '../core/fleet.js';
 import { accountKeyOf, folderNames } from '../core/partition.js';
 import { MASK, keptId, redact, sealed } from '../core/redact.js';
@@ -696,7 +696,8 @@ export class Index extends EventEmitter {
    * (changedFilesOf), built again only once the session or one of its subagents has moved, or a subagent's meta (the
    * worktree it was given) came in — the files only once what they are made of has (changedIn).
    * @returns {{work:object|null, evidence:object, files:object, changed:{n:number, added:number, removed:number,
-   *   atLeast:boolean}}} changed: the count · files: what it and the rows are kept in (changedIn)
+   *   atLeast:boolean}, distinct:number|null}} changed: the count · files: what it and the rows are kept in (changedIn) ·
+   *   distinct: how many files were read or changed in all (distinctFilesOf), once a detail asked
    */
   workOf(e) {
     let key = this.revOf(e.session);
@@ -707,7 +708,7 @@ export class Index extends EventEmitter {
     const evidence = evidenceFor(e.session, work);
     this.builds.evidence += 1;
     const files = this.changedIn(e, work);
-    e.memo = { key, work, evidence, files, changed: files.count };
+    e.memo = { key, work, evidence, files, changed: files.count, distinct: null };
     return e.memo;
   }
 
@@ -2489,7 +2490,8 @@ export class Index extends EventEmitter {
     const first = pin ? null : northStarOf(s.intents);
     // One set of subagent rows for the summary and the detail: statusCtx() marks each row's atWork, which every count reads.
     const agents = this.agentRows(e);
-    const { work, evidence } = this.workOf(e);
+    const memo = this.workOf(e);
+    const { work, evidence } = memo;
     const summary = this.summary(e, jobs, agents);
     // Read once, for the detail and for what followed each directive.
     const story = this.storyOf(s);
@@ -2505,8 +2507,8 @@ export class Index extends EventEmitter {
       intents: s.intents, story,
       // files: what the session read and changed, as it wrote the paths · filesOwn, filesByAgents: the files counts.files
       // counts, those it changed itself and those its subagents changed · filesByAgentsSettled: how many of the subagents'
-      // edits of them have their result.
-      files: this.filesOf(s), ...this.changedRows(e),
+      // edits of them have their result · filesDistinct: how many files `files` and `filesByAgents` name, each once.
+      files: this.filesOf(s), ...this.changedRows(e), filesDistinct: memo.distinct ??= distinctFilesOf(s, work),
       // awaiting: the commands without a result that may still get one; any other's end was not recorded · lastLine: the
       // line, in the file, of the last record this was made from: a command's `line` compares with it, not with `lines`.
       commands: s.commands, awaiting: this.awaitingOf(e), lastLine: s.lastLine, agents, tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,

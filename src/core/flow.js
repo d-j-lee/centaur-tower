@@ -578,7 +578,7 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
   // the intent and the pin) or reads elsewhere here (usage holds the tokens, northStarFull the pin), and the session's own
   // counted files (filesOwn), which the Workspace route and the cockpit read from the full detail. What followed each
   // directive (directivesAfter) is in the ledger's rows.
-  const { story, commands, files, intents, evidenceDetail, jobs, approvals, taskLog, agents, background, tools, sentByAgents, directivesAfter, filesByAgents, filesByAgentsSettled, filesOwn: _filesOwn, tokens: _tokens, intent: _intent, northStar: _northStar, score: _score, ...rest } = detail;
+  const { story, commands, files, intents, evidenceDetail, jobs, approvals, taskLog, agents, background, tools, sentByAgents, directivesAfter, filesDistinct, filesByAgents, filesByAgentsSettled, filesOwn: _filesOwn, tokens: _tokens, intent: _intent, northStar: _northStar, score: _score, ...rest } = detail;
   const turns = list(story?.turns);
   const all = turnIndex(story, { commands, seenAt: detail.seenAt });
   const below = finite(Number(before)) && Number(before) > 0 ? all.filter((r) => r.n < Number(before)) : all;
@@ -616,6 +616,8 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
     // how many of the subagents' edits of them have their result, which moves when one comes in a later scan than its call.
     filesByAgents: agentFiles.slice(0, FILES_KEPT),
     filesByAgentsTotal: agentFiles.length,
+    // How many files the two lists name before they are cut, one that both name counted once (distinctFilesOf).
+    ...(finite(filesDistinct) ? { filesDistinct } : {}),
     filesByAgentsSettled: finite(filesByAgentsSettled) ? filesByAgentsSettled : 0,
     // Two counts that only grow, kept apart so that neither takes back what the other adds: the edit and write calls the
     // session made, those whose result was an error included (the tool tally counts a call when it is made and takes
@@ -827,6 +829,20 @@ export function changedRowsOf(session, extra = null) {
     if (theirs) row.agents.add(c.agentId);
   });
   return { own: [...own.values()].sort(byChanges), byAgents: [...byAgents.values()].map((row) => ({ ...row, agents: row.agents.size })).sort(byChanges) };
+}
+
+/**
+ * How many files the session read or changed and its subagents changed, each counted once: those changedFilesOf(session,
+ * null, extra) counts, and those of the session model's own list (`files`), which holds what it only read and its scratch
+ * files too. A path that list keeps relative is taken from the directory of the file's last touch, and one file is told
+ * from another as the count of changed files tells it (fileKeyOf).
+ * @param {object|null} session @param {{touched?:object[]}|null} [extra] what its subagents changed (the index's delegatedWork)
+ */
+export function distinctFilesOf(session, extra = null) {
+  const keys = new Set();
+  eachChange(session, null, extra, (key) => { if (key !== null) keys.add(key); });
+  for (const [name, f] of session?.files ?? []) keys.add(fileKeyOf(name, cwdAt(session, f.lastLine)));
+  return keys.size;
 }
 
 /**

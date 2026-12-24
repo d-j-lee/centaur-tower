@@ -52,8 +52,15 @@ function absIn(root, rel) {
 const whyOf = (e) => (e?.why ? tOr(`ws.why.${e.why}`, explain(e)) : explain(e));
 
 /**
+ * How many files the session read or changed and its subagents changed, as the tab and the list it opens say it: each
+ * file once (`filesDistinct`, the tower's count). A detail from a tower that sends none: its two lists' lengths together.
+ */
+export const filesSaid = (d) => d.filesDistinct ?? (d.filesTotal ?? list(d.files).length) + n(d.filesByAgentsTotal);
+
+/**
  * The files the lite detail carries, with their counts: the fifty the session touched most, then the fifty its subagents
- * changed most, each marked so (what they read is not counted: no number). A file both changed has a row in each.
+ * changed most, each marked so (what they read is not counted: no number). A file both changed has a row in each,
+ * so what the two lists leave out is said in rows.
  */
 function LiteFiles({ d, now }) {
   const files = list(d.files);
@@ -436,14 +443,14 @@ function Viewer({ d, now }) {
           : html`<p class="muted ws-pick">${t('wsv.pick')}</p>`}
       </section>
     </div>
-    <details class="ws-all"><summary>${t('wsv.all', { n: (d.filesTotal ?? list(d.files).length) + n(d.filesByAgentsTotal) })}</summary><${LiteFiles} d=${d} now=${now} /></details>
+    <details class="ws-all"><summary>${t('wsv.all', { n: filesSaid(d) })}</summary><${LiteFiles} d=${d} now=${now} /></details>
   </div>`;
 }
 
 /**
  * The Workspace tab. In a snapshot, the list of files the lite detail carries, and a word that the viewer is not there.
  * @param {{d:object, now:number}} props d: the lite detail (files: the top fifty, filesTotal: how many there are;
- *   filesByAgents and filesByAgentsTotal: the same of the files its subagents changed)
+ *   filesByAgents and filesByAgentsTotal: the same of the files its subagents changed; filesDistinct: how many files the two are)
  */
 export function WorkspaceTab({ d, now }) {
   if (isSnapshot) return html`<div class="ws-viewer is-snapshot"><p class="muted">${t('wsv.snapshot')}</p><${LiteFiles} d=${d} now=${now} /></div>`;

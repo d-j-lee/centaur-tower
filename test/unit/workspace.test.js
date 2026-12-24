@@ -1035,6 +1035,13 @@ test('a file only a subagent wrote opens where the session stands in a broad fol
   ]);
 });
 
+test('the Workspace tab\'s number and the list it opens say one count: each file once, and the two lists\' lengths together where the tower sends no such count', async () => {
+  standInPage();
+  const { filesSaid } = await import('../../web/js/workspace.js');
+  const lists = { files: [{ path: 'a.js' }, { path: 'b.js' }], filesTotal: 2, filesByAgents: [{ path: 'b.js' }, { path: 'a.js' }], filesByAgentsTotal: 2 };
+  assert.deepEqual([filesSaid({ ...lists, filesDistinct: 2 }), filesSaid({ ...lists, filesDistinct: 0 }), filesSaid(lists), filesSaid({ files: lists.files }), filesSaid({})], [2, 0, 4, 2, 0]);
+});
+
 test('one file\'s edits say that the turn of a subagent\'s call is inferred, and the session\'s own as they did', async () => {
   standInPage();
   const { Call } = await import('../../web/js/workspace.js');
