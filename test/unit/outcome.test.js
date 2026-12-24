@@ -217,6 +217,14 @@ test('callOutcome: what a subagent\'s call came to rests on what its own result 
   }
 });
 
+test('callOutcome: a call of any other tool whose result says the work went to the background is launched, and an ordinary one has ended', () => {
+  const tool = 'mcp__ci__run_suite';
+  const call = (structured) => fake().prompt('go').tool(tool, { suite: 'all' }, { ms: 5000, text: 'ok', structured });
+  assert.deepEqual(ofTool(call(undefined), tool), { what: 'ended' });
+  assert.deepEqual(ofTool(call({ status: 'async_launched', taskId: 'ci1' }), tool), { what: 'launched' });
+  assert.deepEqual(ofTool(call({ status: 'async_launched', taskId: 'ci1' }).tick(5000).notify('ci1', { status: 'failed' }), tool), { what: 'launched' }, 'its notice says how that went, not the call');
+});
+
 test('callOutcome without an id: the one shell call that fits is inferred; two or none are not chosen between', () => {
   const two = (second, over) => {
     const f = fake();
