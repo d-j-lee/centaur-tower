@@ -12,6 +12,7 @@ import path from 'node:path';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
+import { ko as KO, en as EN } from '../../web/js/strings/desk.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { bodyOf, launchBrowser, passOn } from './browser.js';
 
@@ -604,6 +605,50 @@ test('a pool draft\'s save that comes back late closes that edit alone: the word
   assert.deepEqual(await page.locator('.pool-edit').evaluateAll((els) => els.map((el) => el.value)), ['둘째를 고치던 글에 이어 쓴 글']);
   assert.deepEqual(app.desk.pool().map((x) => x.text).sort(), ['둘째를 고치던 글', '첫째를 고친 글']);
   assert.deepEqual(seen.problems, []);
+});
+
+test('leaving the briefing while a pool draft is being added and coming back: Add stays off until the answer, one press adds one draft, and a refusal that came meanwhile is said beside the words, in the page\'s language', async (t) => {
+  const s = working(8, '/work/pool-leave');
+  const { app } = await tower(t, [s]);
+  const { page, seen } = await open(t, app);
+  const away = async () => { await page.evaluate((h) => { location.hash = h; }, `#/s/${s.id}`); await page.waitForSelector('.deck h1'); };
+  const back = async () => { await page.evaluate(() => { location.hash = '#/'; }); await page.waitForSelector('.pool-board .pool-field'); };
+  const add = page.locator('.pool-board .pool-add');
+  const door = await holdOne(page, '**/api/pool', (r) => r.method() === 'POST');
+  await page.fill('.pool-board .pool-field', '한 번만 넣을 초안');
+  await add.click();
+  await door.arrived;
+  await away();
+  await back();
+  assert.equal(await page.inputValue('.pool-board .pool-field'), '한 번만 넣을 초안');
+  assert.equal(await add.isDisabled(), true, 'Add is off while the draft is on its way');
+  door.release();
+  await page.waitForFunction(() => document.querySelector('.pool-field').value === '');
+  assert.deepEqual(app.desk.pool().map((x) => x.text), ['한 번만 넣을 초안']);
+  // Refused while the human was away.
+  let refuse;
+  const out = new Promise((resolve) => { refuse = resolve; });
+  await page.route('**/api/pool', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await out;
+    return route.fulfill({ status: 429, contentType: 'application/json', body: JSON.stringify({ error: 'the pool is full', code: 'pool_limit' }) });
+  }, { times: 1 });
+  await page.fill('.pool-board .pool-field', '거절될 초안');
+  await add.click();
+  await away();
+  const answered = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/pool'));
+  refuse();
+  assert.equal((await answered).status(), 429);
+  await back();
+  assert.equal(await page.locator('.pool-board .form-error').innerText(), KO['err.code.pool_limit']);
+  await page.click('.top button[lang]');
+  await page.waitForFunction((want) => document.querySelector('.pool-board .form-error')?.innerText === want, EN['err.code.pool_limit']);
+  assert.equal(await page.inputValue('.pool-board .pool-field'), '거절될 초안');
+  assert.equal(await add.isDisabled(), false, 'the words can be added again');
+  await add.click();
+  await page.waitForFunction(() => document.querySelector('.pool-field').value === '' && !document.querySelector('.pool-board .form-error'));
+  assert.deepEqual(app.desk.pool().map((x) => x.text).sort(), ['거절될 초안', '한 번만 넣을 초안']);
+  assert.deepEqual(seen.problems.filter((p) => !/status of 429/.test(p)), []);
 });
 
 test('words that may reorder on screen are drawn with their marks in the pool, the queue and the memos; a field seeded with them says so', async (t) => {
