@@ -19,7 +19,7 @@ globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop };
 
 const { groupsOf, sinceWords } = await import('../../web/js/words.js');
-const { briefSub, awayWhy } = await import('../../web/js/briefing.js');
+const { briefSub, awayWhy, takenOutLines } = await import('../../web/js/briefing.js');
 const { waitingKey, chainNote } = await import('../../web/js/notes.js');
 const { awayFacts } = await import('../../web/js/clients.js');
 const { notifyBody } = await import('../../web/js/notify.js');
@@ -148,6 +148,15 @@ test('notifyBody: a question, a plan, a permission or a wait for input ends with
   }
   setLang('ko');
   assert.equal(t('nf.answer'), '답은 그 세션에서');
+});
+
+test('takenOutLines: what the tower\'s start took out of the sessions\' delivery, counted, with a few sessions named and the number of the rest; nothing where nothing is out', () => {
+  const s = (id, takenOut) => ({ id, takenOut });
+  assert.deepEqual(takenOutLines([s('a'), s('b', undefined), {}]), []);
+  assert.deepEqual(takenOutLines([s('a', { directives: 2, northStar: false }), s('b'), s('c', { directives: 1, northStar: true })]).map((l) => [l.key, l.n, l.named.map((x) => x.id), l.more]),
+    [['brief.out.directives', 3, ['a', 'c'], 0], ['brief.out.north', 1, ['c'], 0]]);
+  assert.deepEqual(takenOutLines([1, 2, 3, 4, 5].map((n) => s(`s${n}`, { directives: n, northStar: false }))).map((l) => [l.key, l.n, l.named.map((x) => x.id), l.more]),
+    [['brief.out.directives', 15, ['s1', 's2', 's3'], 2]]);
 });
 
 /** A row of the overview as awayWhy reads it. */

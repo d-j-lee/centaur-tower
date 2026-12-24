@@ -271,17 +271,27 @@ test('a turn-end item held because the turn ended on a question says so, and can
   assert.deepEqual(seen.problems, []);
 });
 
-test('after a restart, what waited comes back as drafts read from disk, and only a click queues one again', async (t) => {
+test('after a restart, what waited comes back as drafts read from disk, and only a click queues one again; the briefing says what is out of the queue and which sessions it is of, until it is put back', async (t) => {
   const root = tmpDir('centaur-claude-');
   const home = tmpDir('centaur-home-');
   const s = working(5, '/work/restart');
-  const first = await tower(t, [s], { root, home, keep: true });
+  const pinned = working(6, '/work/pinned');
+  const first = await tower(t, [s, pinned], { root, home, keep: true });
+  await api(first.app, 'PUT', `/api/sessions/${pinned.id}/northstar`, { text: '결제만 고친다' });
   await api(first.app, 'POST', `/api/sessions/${s.id}/directives`, { text: '첫 번째: 지금', when: 'now' });
   await api(first.app, 'POST', `/api/sessions/${s.id}/directives`, { text: '두 번째: 턴 끝', when: 'turnEnd' });
   await first.app.stop();
 
-  const { app } = await tower(t, [s], { root, home });
+  const { app } = await tower(t, [s, pinned], { root, home });
   const { page, seen } = await open(t, app);
+  const out = () => page.evaluate(() => [...document.querySelectorAll('.brief-out p')].map((p) => [p.textContent.replace(/\s+/g, ' ').trim(), [...p.querySelectorAll('a')].map((a) => a.getAttribute('href'))]));
+  await page.waitForSelector('.brief-out');
+  assert.deepEqual(await out(), [
+    ['관제탑을 다시 띄워 지시 2개가 대기열에서 빠졌습니다. 다시 넣을 것: restart', [`#/s/${s.id}`]],
+    ['관제탑을 다시 띄워 북극성 1개가 세션에 들어가지 않습니다. 확인할 것: pinned', [`#/s/${pinned.id}`]],
+  ]);
+  await page.locator('.brief-out a').first().click();
+  await page.waitForSelector('.deck h1');
   await composer(page, s.id);
   await page.waitForFunction(() => document.querySelectorAll('.compose li[data-status="draft"]').length === 2);
   const text = await page.locator('.compose').innerText();
@@ -294,6 +304,15 @@ test('after a restart, what waited comes back as drafts read from disk, and only
   await page.click(`.compose li[data-item="${second.id}"] button[data-act="requeue"]`);
   await page.waitForSelector(`.compose li[data-item="${second.id}"][data-status="pending"]`);
   assert.deepEqual(app.desk.listDirectives(s.id).map((d) => [d.when, d.status]), [['now', 'draft'], ['turnEnd', 'pending']]);
+
+  // Put back, cancelled or confirmed, each leaves the briefing's line, and the line goes with the last of them.
+  await page.evaluate(() => { location.hash = '#/'; });
+  await page.waitForFunction(() => /지시 1개가/.test(document.querySelector('.brief-out')?.textContent ?? ''));
+  const left = app.desk.listDirectives(s.id).find((d) => d.when === 'now');
+  await api(app, 'DELETE', `/api/sessions/${s.id}/directives/${left.id}?rev=${left.rev}`);
+  await page.waitForFunction(() => document.querySelectorAll('.brief-out p').length === 1 && /북극성 1개/.test(document.querySelector('.brief-out').textContent));
+  await api(app, 'POST', `/api/sessions/${pinned.id}/northstar/confirm`, { confirmed: true });
+  await page.waitForFunction(() => !document.querySelector('.brief-out'));
   assert.deepEqual(seen.problems, []);
 });
 
