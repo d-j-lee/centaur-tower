@@ -18,8 +18,9 @@ function headline(sessions) {
   const count = (state) => sessions.filter((s) => s.status.state === state).length;
   const needs = count('needs_you');
   if (needs) return t('brief.h.needs', { n: needs });
-  const reports = sessions.filter((s) => s.unread).length;
-  if (reports) return t('brief.h.turn', { n: reports });
+  // A turn that was cut, ended on an error or was stopped by a usage limit left no report.
+  const unread = sessions.filter((s) => s.unread);
+  if (unread.length) return t(unread.every((s) => s.status.reason === 'turn_done') ? 'brief.h.turn' : 'brief.h.look', { n: unread.length });
   const working = count('working');
   if (working) return t('brief.h.work', { n: working });
   return t('brief.h.calm');
@@ -135,11 +136,13 @@ function Health({ health, sessions }) {
 
 /** One session of the queue: who, what it needs and for how long, and the way in. `member`: it stands under the folded row it is of. */
 function QueueItem({ s, a, now, member = false }) {
+  // What is to be looked at of a turn the human cut is the cut: no report arrived.
+  const tag = a.code === 'review' && s.status.reason === 'interrupted' ? t('reason.interrupted') : signalWords(a, now);
   return html`<div class=${`queue-item st-${s.status.state} lv-${a.level}${member ? ' is-member' : ''}`}>
       <i></i>
       <div class="queue-body">
         <div class="queue-who" translate=${false}><${SessionName} s=${s} /><span class="queue-title">${marked(s.title)}</span></div>
-        <div class="queue-what"><span class="tag">${signalWords(a, now)}</span><span translate=${false}>${isCommand(s, a) ? legible(a.text || '') : marked(a.text || '')}</span></div>
+        <div class="queue-what"><span class="tag">${tag}</span><span translate=${false}>${isCommand(s, a) ? legible(a.text || '') : marked(a.text || '')}</span></div>
       </div>
       <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${sessionHash(s.id)}>${t('act.open')}</a></div>
     </div>`;

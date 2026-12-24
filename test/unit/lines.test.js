@@ -134,6 +134,12 @@ for (const lang of ['ko', 'en']) {
     assert.ok(text(linesOf(end({ until }))).includes(t('sig.rate_limited.until', { at: clockAt(until, T) })), 'without auto, as before');
   });
 
+  test(`the away recap counts the turns that came back to the human as ended turns: one they cut left no report (${lang})`, () => {
+    setLang(lang);
+    const digest = { waiting: 0, reports: 2, withdrawn: 0, denied: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 };
+    assert.ok(text(awayRows(digest, 600_000)).includes(lang === 'ko' ? '◆ 끝난 턴 2' : '◆ turns ended 2'), text(awayRows(digest, 600_000)));
+  });
+
   test(`the away recap counts a headless session's denials apart, after what went to the terminal (${lang}, H8)`, () => {
     setLang(lang);
     const digest = { waiting: 0, reports: 0, withdrawn: 1, denied: 2, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 };

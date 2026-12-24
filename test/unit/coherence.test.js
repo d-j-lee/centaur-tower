@@ -578,6 +578,25 @@ test('a stop by a usage limit is told by every line that tells a signal, with th
   setLang('ko');
 });
 
+test('a turn the human cut is said as cut wherever a finished turn\'s report is named, and never as a report', async () => {
+  const rack = await rackModule();
+  const cut = await surfacesOf(FIXTURES.find((f) => f.name === 'interrupted'), { now: NOW });
+  assert.deepEqual([cut.row.status.state, cut.row.status.reason, cut.row.unread, cut.row.attention[0]?.code], ['your_turn', 'interrupted', true, 'review'], 'it is still to be looked at');
+  for (const lang of ['ko', 'en']) {
+    const r = await surfacesOf(FIXTURES.find((f) => f.name === 'interrupted'), { now: NOW, lang });
+    const done = await surfacesOf(FIXTURES.find((f) => f.name === 'context-done'), { now: NOW, lang });
+    setLang(lang);
+    assert.ok(done.lines.cockpitFleet.endsWith(t('wd.report')), `${lang}: a report is named as one — ${done.lines.cockpitFleet}`);
+    assert.ok(r.lines.cockpitFleet.endsWith(t('turn.state.interrupted')), `${lang} cockpitFleet: ${r.lines.cockpitFleet}`);
+    for (const [what, x] of [['strip', r.row], ['deck', r.detail]]) {
+      const line = rack.stripNow(x, NOW);
+      assert.deepEqual([line.tag, line.text, line.report], [t('reason.interrupted'), '원장부터 읽습니다.', undefined], `${lang} ${what}: ${JSON.stringify(line)}`);
+    }
+    for (const [surface, text] of Object.entries(r.lines)) assert.ok(!text.toLowerCase().includes(t('wd.report')), `${lang} ${surface}: ${text}`);
+  }
+  setLang('ko');
+});
+
 test('the context figure takes its level\'s colour in every state, on every surface that shows it; only the attention rule makes it a signal', async () => {
   const STYLE = ['dim', 'bold', 'red'];
   const LIVE = new Set(['working', 'needs_you']);

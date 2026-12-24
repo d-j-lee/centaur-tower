@@ -285,7 +285,7 @@ function stopLines(beat, time, width = Infinity) {
 
 /** What the away recap says, in order (fleet.js awayDigest's counts). */
 const AWAY = ['waiting', 'reports', 'withdrawn', 'denied', 'ended', 'asks', 'asksEnded', 'gone', 'passed', 'agentsEnded', 'agentsFailed', 'delivered', 'woken', 'unconfirmed', 'held', 'health'];
-/** The style each count's words take: who waited carries needs you's ⚑, what reported your turn's ◆ (D78). */
+/** The style each count's words take: who waited carries needs you's ⚑, what came back your turn's ◆ (D78). */
 const AWAY_STYLE = { waiting: STATE_STYLE.needs_you, reports: STATE_STYLE.your_turn };
 
 /**

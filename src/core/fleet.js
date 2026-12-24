@@ -232,7 +232,7 @@ const DIRECTIVE_COUNT = { delivered: 'delivered', woken: 'woken', unconfirmed: '
 
 /**
  * What happened while the human was away, from the beats told meanwhile (a cockpit keeps them): how many sessions asked
- * for the human, reports, approvals handed back to the terminal, approvals a headless session's hook handed back
+ * for the human, turns that came back to them (`reports`: with a report, cut or failed), approvals handed back to the terminal, approvals a headless session's hook handed back
  * (`denied`: no terminal to ask, and claude -p denies an ask — counted apart, as the page's ledger says them, H8), a
  * headless session's approvals that expired (`ended`: no terminal to ask either, and whether as a denial is not known —
  * apart again, as the page's band says them), approvals the gate stepped aside from because nobody watched (`passed`: not

@@ -85,6 +85,7 @@ test('the deck\'s status line refers to the report of a finished turn — by its
   assert.equal(ref(detail({ state: 'working', reason: 'busy' })), null, 'a session at work');
   assert.equal(ref(detail({ state: 'needs_you', reason: 'question', attention: [{ code: 'question', level: 3, text: '어느 쪽으로 할까요?' }] })), null, 'a session waiting on the human');
   assert.equal(ref(detail({ state: 'idle', reason: 'interrupted', last: { n: 3, state: 'interrupted', final: { text: 'x' } } })), null, 'a turn left open');
+  assert.equal(ref(detail({ reason: 'interrupted', last: { n: 3, state: 'interrupted', final: null } })), null, 'a turn the human cut');
   assert.equal(ref(detail({ last: { n: 3, state: 'done', final: null } })), null, 'a finished turn without a report');
   assert.equal(ref(detail({ evidence: 'failing', last: { n: 3, state: 'done', final: null }, attention: [{ code: 'failing', level: 2, text: 'npm test' }] })), null, 'a signal after a turn without a report');
 });

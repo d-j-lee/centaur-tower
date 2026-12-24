@@ -194,6 +194,12 @@ export const FIXTURES = [
     make: (s, now) => s.prompt('검토 맡겨').agent({ type: 'general-purpose', description: 'review', background: true, build: (a) => a.end('이상 없음') }).end('맡겼습니다.')
       .wake('peer', { handback: true, from: s.agents[0].agentId, text: '이상 없음' }).end('검토 결과를 읽었습니다.').live('idle', alive(now)),
   },
+  // A turn the human cut with Esc: theirs to look at, as a finished one is, and no report.
+  {
+    name: 'interrupted',
+    make: (s, now) => s.prompt('원장 정리해').say('원장부터 읽습니다.').tick(1000)
+      .raw({ type: 'user', timestamp: new Date(s.clock).toISOString(), message: { role: 'user', content: '[Request interrupted by user]' } }).live('idle', alive(now)),
+  },
 ];
 
 /**

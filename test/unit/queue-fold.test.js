@@ -1,4 +1,5 @@
 // The briefing's queue as it is drawn (web/js/briefing.js): a folded row opens in place to the rows as they always were.
+// The headline and the rows say a report only of a turn that left one.
 // Nothing renders in a browser: `h` records the element a template makes (htm is the vendored one, as faces.test.js does)
 // and the components under the queue are called, each keeping its own state between two drawings.
 import test from 'node:test';
@@ -75,4 +76,28 @@ test('a queue with nothing to fold is drawn as 0.6.0 drew it: a stop alone, and 
   const asks = stopped('ask', 1, { status: { state: 'needs_you' }, attention: [{ code: 'question', level: 3, since: NOW - 60_000, text: '무엇을?' }, { code: 'rate_limited', level: 2, since: NOW, until: LIFTS }] });
   assert.deepEqual(queue([stopped('api', 12), asks]).map(said), [['queue-item st-needs_you lv-3', 'askask 일', '질문무엇을?', '1분', '열기'], API]);
   assert.deepEqual(queue([{ ...stopped('api', 12), attention: [] }]), [], 'nothing waits: no queue');
+});
+
+test('the briefing says a report only of a turn that left one: a turn the human cut is a session to look at, and its row says it was cut', () => {
+  const done = (id, over = {}) => ({ id, label: id, title: `${id} 일`, status: { state: 'your_turn', reason: 'turn_done' }, unread: true, attention: [{ code: 'review', level: 1, since: NOW - 60_000, text: '고쳤습니다.' }], ...over });
+  const cut = done('cut', { status: { state: 'your_turn', reason: 'interrupted' }, attention: [{ code: 'review', level: 1, since: NOW - 120_000, text: '보고 있습니다.' }, { code: 'interrupted', level: 0, since: NOW - 120_000 }] });
+  const headline = (sessions) => {
+    at = 'briefing';
+    const find = (n) => (n && typeof n === 'object' ? (n.type === 'h1' ? [n] : (n.children ?? []).flat(9).flatMap(find)) : []);
+    const [h1] = [Briefing({ overview: { sessions, approvals: [], archived: 0, fleetSince: null }, health: null, timeline: null, now: NOW, offline: false })].flat(9).flatMap(find);
+    return text(call(h1, 'h')[0]);
+  };
+  const says = { ko: ['확인할 보고가 2개 있습니다', '확인할 세션이 2개 있습니다'], en: ['2 report(s) to review', '2 session(s) to look at'] };
+  for (const [lang, [reports, sessions]] of Object.entries(says)) {
+    setLang(lang);
+    assert.equal(headline([done('a'), done('b')]), reports);
+    assert.equal(headline([done('a'), cut]), sessions, 'one of them was cut');
+    assert.equal(headline([done('a'), stopped('api', 12, { status: { state: 'your_turn', reason: 'rate_limited' } })]), sessions, 'one of them was stopped by a usage limit');
+    assert.equal(headline([done('a'), done('b', { status: { state: 'your_turn', reason: 'turn_failed' } })]), sessions, 'one of them ended on an error');
+    assert.equal(headline([done('a'), done('b'), { ...cut, unread: false }]), reports, 'the cut one was looked at');
+  }
+  setLang('ko');
+  assert.deepEqual(queue([cut, done('a')]).map((row) => text(under(row, 'tag')[0])), ['중단됨', '보고 도착']);
+  setLang('en');
+  assert.deepEqual(queue([cut, done('a')]).map((row) => text(under(row, 'tag')[0])), ['Interrupted', 'Report ready']);
 });
