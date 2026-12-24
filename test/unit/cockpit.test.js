@@ -226,6 +226,8 @@ test('a 401 turns the cockpit read-only with a banner; drafts are kept, and A at
       const second = tower.auth.mintTicket('terminal', { label: '노트북 2', by: 'test' });
       cockpit.press(k('A', c.at(2000)));
       assert.equal(cockpit.view().editor.kind, 'ticket');
+      const hints = cockpit.view().footer.find((r) => r.includes('Esc')) ?? '';
+      assert.equal(hints.trim(), 'Enter 연결 · Esc 닫기', 'the keys as they are in the ticket field: no Ctrl+S, no Tab, no new line, and no draft stays');
       for (const ch of second.ticket) cockpit.press(k(ch, c.at(30), { name: ch.toLowerCase() }));
       cockpit.press(k('return', c.at(100)));
       await cockpit.settle();

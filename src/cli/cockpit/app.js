@@ -1196,7 +1196,7 @@ export async function runCockpit(opts = {}) {
       stop: rowById.get(focus)?.stop ?? null, stopNote: rowById.get(focus)?.stopNote ?? null,
       watchers, you, gate, unfound, can: can(), line, deliver,
       // The editor's keys: Tab moves the scope in a direction's editor, and in the north star's while it may.
-      scopeKeys: editor?.kind === 'direction' || scopes,
+      scopeKeys: editor?.kind === 'direction' || scopes, ticket: editor?.kind === 'ticket',
     };
   }
   function footerNow(at) {
