@@ -296,7 +296,7 @@ test('after a restart, what waited comes back as drafts read from disk, and only
   await page.waitForSelector('.brief-out');
   assert.deepEqual(await out(), [
     ['관제탑을 다시 띄우면서 지시 2개가 대기열에서 빠졌습니다. 다시 넣을 세션: restart', [`#/s/${s.id}`]],
-    ['관제탑을 다시 띄운 뒤로 고정한 북극성 1개가 세션에 들어가지 않고 있습니다. 확인할 세션: pinned', [`#/s/${pinned.id}`]],
+    ['관제탑을 다시 띄운 뒤로, 고정한 북극성 1개가 세션에 들어가지 않고 있습니다. 확인할 세션: pinned', [`#/s/${pinned.id}`]],
   ]);
   // Nothing waits in the queue, and the briefing is not calm for that: no words of an empty page, no face at rest.
   const calm = () => page.evaluate(() => [document.querySelector('.brief .brief-sub')?.textContent ?? null, !!document.querySelector('.brief .tool-face')]);

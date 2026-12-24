@@ -164,8 +164,8 @@ test('takenOutLines: what the tower\'s start took out of the sessions\' delivery
   const said = (...outs) => takenOutLines(outs.map((o, i) => s(`s${i}`, o))).map((l) => t(l.key, { n: l.n }));
   const [two, pin] = [{ directives: 2, northStar: false }, { directives: 0, northStar: true }];
   setLang('ko');
-  assert.deepEqual(said(two, pin), ['관제탑을 다시 띄우면서 지시 2개가 대기열에서 빠졌습니다. 다시 넣을 세션:', '관제탑을 다시 띄운 뒤로 고정한 북극성 1개가 세션에 들어가지 않고 있습니다. 확인할 세션:']);
-  assert.deepEqual(said(two, two, pin, pin), ['관제탑을 다시 띄우면서 지시 4개가 대기열에서 빠졌습니다. 다시 넣을 세션:', '관제탑을 다시 띄운 뒤로 고정한 북극성 2개가 세션에 들어가지 않고 있습니다. 확인할 세션:']);
+  assert.deepEqual(said(two, pin), ['관제탑을 다시 띄우면서 지시 2개가 대기열에서 빠졌습니다. 다시 넣을 세션:', '관제탑을 다시 띄운 뒤로, 고정한 북극성 1개가 세션에 들어가지 않고 있습니다. 확인할 세션:']);
+  assert.deepEqual(said(two, two, pin, pin), ['관제탑을 다시 띄우면서 지시 4개가 대기열에서 빠졌습니다. 다시 넣을 세션:', '관제탑을 다시 띄운 뒤로, 고정한 북극성 2개가 세션에 들어가지 않고 있습니다. 확인할 세션:']);
   assert.equal(t('brief.out.more', { n: 2 }), '외 2개');
   setLang('en');
   assert.deepEqual(said(two, pin), ['The tower was restarted: 2 directive(s) are out of the queue. Session to put them back in:', 'Since the tower was restarted, 1 pinned north star has not been reaching its session. Session to confirm it in:']);
