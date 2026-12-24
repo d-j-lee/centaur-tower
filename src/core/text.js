@@ -90,11 +90,13 @@ const UNDERSCORE_SPAN = /(?<=^|[\s(\[{"'“‘「『(])(_{1,3})(?![\s_])([^_]*?[
 const DUNDER = /^[A-Za-z0-9]+$/;
 
 function unwrapSpans(line) {
-  // Code is taken out first and put back last, so nothing inside it is read as emphasis.
+  // Code is taken out first and put back last, so nothing inside it is read as emphasis. A span's pattern is tried only
+  // where its mark is: each looks behind at every letter, and a story reads the headline of every turn again at a new line.
   const code = [];
-  let out = line.replace(CODE_SPAN, (_, body) => `\uE000${code.push(body) - 1}\uE001`);
+  let out = line.includes('`') ? line.replace(CODE_SPAN, (_, body) => `\uE000${code.push(body) - 1}\uE001`) : line;
   for (let pass = 0; pass < 2; pass += 1) {              // twice: **bold with *nested* emphasis**
-    out = out.replace(STAR_SPAN, '$2').replace(UNDERSCORE_SPAN, (span, marks, body) => (marks.length === 2 && DUNDER.test(body) ? span : body));
+    if (out.includes('*')) out = out.replace(STAR_SPAN, '$2');
+    if (out.includes('_')) out = out.replace(UNDERSCORE_SPAN, (span, marks, body) => (marks.length === 2 && DUNDER.test(body) ? span : body));
   }
   return out.replace(HELD, (_, i) => code[Number(i)] ?? '');
 }
