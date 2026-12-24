@@ -502,10 +502,10 @@ test('desk: a session whose directives cannot be written at the start keeps no o
   }
   const said = () => [state.writeHealth().writable, state.writeHealth().lastError.startsWith(`sessions/${ONE}/directives.json: EPERM`)];
   assert.deepEqual(said(), [false, true]);
-  d.flushJournal();
+  d.own(1);
   assert.deepEqual([onDisk(ONE), said()], [['pending'], [false, true]], 'still held at the next beat');
   t.mock.restoreAll();
-  d.flushJournal();
+  d.own(1);
   assert.deepEqual([onDisk(ONE), state.writeHealth()], [['draft'], { writable: true, lastError: null }]);
 });
 
@@ -530,11 +530,23 @@ test('desk: many sessions whose files are held do not hold the start: it leaves 
   const tries = asked() / 5;             // writeAtomic asks a held file five times, 0.2 s together
   assert.equal(tries, 5);
   assert.deepEqual(d.listDirectives(ids[11]).map((x) => x.status), ['draft'], 'held back in memory, written or not');
-  for (let beat = 1; beat <= 3; beat += 1) { d.flushJournal(); assert.equal(asked() / 5, tries + beat, 'a beat asks for one held file'); }
+  for (let beat = 1; beat <= 3; beat += 1) { d.own(1); assert.equal(asked() / 5, tries + beat, 'a beat asks for one held file'); }
   assert.deepEqual(ids.slice(7).map((id) => onDisk(id)[0]), Array(5).fill('draft'));
   t.mock.restoreAll();
-  d.flushJournal();
+  d.own(1);
   assert.deepEqual([ids.map((id) => onDisk(id)[0]), state.writeHealth()], [Array(12).fill('draft'), { writable: true, lastError: null }]);
+});
+
+test('desk: a decision on an approval does not wait for a file that is held since the start', (t) => {
+  const { state, file } = waiting([ONE]);
+  const asked = locked(t, [file(ONE)]);
+  const d = new Desk({ state, clock: () => T0 + 1000 });
+  d.takeOwnership();
+  const before = asked();
+  const { id } = d.requestApproval({ sessionId: TWO, tool: 'Bash', command: 'git push --force', rule: 'force-push', timeoutSec: 60 });
+  assert.equal(d.decideApproval(id, 'deny').decision, 'deny');
+  assert.equal(asked(), before, 'the hook that waits has its answer at once: the held file is asked for at a beat');
+  assert.match(state.writeHealth().lastError, new RegExp(`^sessions/${ONE}/directives\\.json: EPERM`), 'and stands in the write health until then');
 });
 
 test('the tower starts although one session\'s directives cannot be written, says so in its health, and hands nothing of it to a hook', async (t) => {

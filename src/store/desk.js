@@ -464,7 +464,8 @@ export class Desk {
 
   /**
    * Writes the sessions takeOwnership() has not written yet, until `fails` of them could not be: each goes behind the
-   * others, for the next heartbeat (flushJournal()), and its failure stands in the state's write health until it is written.
+   * others, and its failure stands in the state's write health until it is written. The tower calls it on every heartbeat,
+   * for one: a file another program holds takes 0.2 s, which no hook that waits for a decision is made to wait.
    */
   own(fails) {
     for (const sessionId of [...this.unowned]) {
@@ -1077,13 +1078,12 @@ export class Desk {
     return { ...a };
   }
   /**
-   * Writes the journal lines that are still owed, in the order they were decided, and the sessions' files the start could
-   * not (own()). A full volume gets room again without anyone deciding anything, so the tower calls this on every
-   * heartbeat; the failure stays in health until nothing waits.
+   * Writes the journal lines that are still owed, in the order they were decided. A full volume gets
+   * room again without anyone deciding anything, so the tower calls this on every heartbeat; the
+   * failure stays in health until nothing waits.
    */
   flushJournal() {
     if (this.readOnly) return;
-    this.own(1);
     while (this.unwritten.length) {
       try { this.state.appendLog('approvals', journalLine(this.unwritten[0])); } catch (err) { this.state.noteWrite('approvals.jsonl', err); return; }
       this.unwritten.shift();
