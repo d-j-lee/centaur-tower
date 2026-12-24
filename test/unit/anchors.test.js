@@ -262,7 +262,7 @@ test('versionPins: a v<x.y.z> glued after : or = is not read, as CLAUDE.md says'
 /** A throwaway checkout with what scripts/check.js reads, at version `version`, and the two documents given. */
 function pinCheckout(version, readme, guide) {
   const root = tmpDir();
-  for (const f of ['check.js', 'anchors.js', 'string-use.js', 'css-use.js', 'hook-closure.js', 'started.js']) write(root, `scripts/${f}`, fs.readFileSync(path.join(repo, 'scripts', f), 'utf8'));
+  for (const f of ['check.js', 'anchors.js', 'string-use.js', 'css-use.js', 'hook-closure.js', 'project-rules.js', 'started.js']) write(root, `scripts/${f}`, fs.readFileSync(path.join(repo, 'scripts', f), 'utf8'));
   write(root, 'scripts/hook-closure.json', '{"version":"released","sha256":""}');
   write(root, 'package.json', JSON.stringify({ type: 'module', version }));
   write(root, '.claude-plugin/plugin.json', JSON.stringify({ name: 'mini', version }));

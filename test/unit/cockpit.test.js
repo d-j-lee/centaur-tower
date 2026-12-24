@@ -1119,6 +1119,61 @@ test('with nobody watching, the footer says where an approval goes as the gate p
   } finally { await cockpit.stop(); }
 });
 
+/** Row B of the footer: who watches. */
+const watchRow = (cockpit) => cockpit.view().footer.find((r) => r.includes(t('ck.watch.by')) || r.includes(t('ck.watch.none'))) ?? cockpit.view().footer.join('\n');
+
+test('the footer says this terminal watches as soon as the tower counts it so: at the start, and at the first key after a break; other beats read no health', { timeout: 30_000 }, async () => {
+  const { cockpit, c } = await hosting({ cols: 160 });
+  let reads = 0;
+  const health = cockpit.port.health;
+  cockpit.port.health = () => { reads += 1; return health(); };
+  cockpit.tower.desk.clock = c.now;      // the tower's time is the test's too: who watches runs out by it
+  try {
+    assert.ok(watchRow(cockpit).endsWith(`${t('ck.watch.by')} ${t('ck.watch.you')}`), `at the start: ${watchRow(cockpit)}`);
+    // Four minutes at the keyboard, a key every five seconds: a beat every ten, and never a health read for one of them.
+    for (let i = 0; i < 48; i += 1) { cockpit.press(k('j', c.at(5000))); await cockpit.settle(); }
+    assert.equal(reads, 0, 'a beat of a terminal that is counted already reads no health');
+    // A break of five minutes: the tower counts nobody, and the footer says so.
+    c.at(5 * 60_000);
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.ok(watchRow(cockpit).includes(t('ck.watch.none')), `after the break: ${watchRow(cockpit)}`);
+    // The first key after it, a second after that read of the health.
+    reads = 0;
+    cockpit.press(k('j', c.at(1000)));
+    await cockpit.settle();
+    assert.ok(watchRow(cockpit).endsWith(`${t('ck.watch.by')} ${t('ck.watch.you')}`), `at the first key: ${watchRow(cockpit)}`);
+    assert.equal(reads, 1);
+  } finally { await cockpit.stop(); }
+});
+
+test('an attached cockpit says it watches as soon as its tower counts it, also when it attaches to a tower again', { timeout: 30_000 }, async () => {
+  const { root } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+  const you = () => `${t('ck.watch.by')} ${t('ck.watch.you')}`;
+  try {
+    const { cockpit, c } = await attached(tower, { root, home, cols: 160 });
+    try {
+      assert.ok(watchRow(cockpit).endsWith(you()), `attached: ${watchRow(cockpit)}`);
+      tower.auth.revoke(tower.auth.clients().find((x) => x.label === '노트북').id, { kind: 'page', id: 'page', label: 'page' });
+      await cockpit.refresh();
+      await cockpit.settle();
+      // The health is read again without an act, so its next turn is ten seconds away when the cockpit attaches again.
+      c.at(11_000);
+      await cockpit.refresh();
+      await cockpit.settle();
+      tower.desk.presence.clear();       // nobody counts any more: the beats of the revoked terminal ran out
+      const { ticket } = tower.auth.mintTicket('terminal', { label: '노트북 2', by: 'test' });
+      cockpit.press(k('A', c.at(2000)));
+      for (const ch of ticket) cockpit.press(k(ch, c.at(30), { name: ch.toLowerCase() }));
+      cockpit.press(k('return', c.at(100)));
+      await cockpit.settle();
+      assert.ok(watchRow(cockpit).endsWith(you()), `attached again: ${watchRow(cockpit)}`);
+    } finally { await cockpit.stop(); }
+  } finally { await tower.stop(); }
+});
+
 /** Changes gate.approveGrants in the policy file. */
 const writeGrants = (home, on) => fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ gate: { approveGrants: on } }));
 /** Changes gate.approveGrants in the policy file and lets the cockpit's next health read see it (one is due 10 s after the last). */
@@ -1725,6 +1780,118 @@ test('a stop at the ticket prompt (SIGTERM) gives the terminal back: raw mode of
     assert.equal(inp.raw.at(-1), false, 'raw mode off');
   } finally { await tower.stop(); }
 });
+
+/** An error as a terminal stream gives it once its window is closed. */
+const ttyError = (code) => Object.assign(new Error(`write ${code}`), { code, syscall: 'write' });
+/** `promise`'s value, or 'late' after `ms`. */
+const orLate = (promise, ms) => new Promise((resolve) => {
+  const timer = setTimeout(() => resolve('late'), ms);
+  promise.then((v) => { clearTimeout(timer); resolve(v); });
+});
+
+for (const [where, code] of [['out', 'EIO'], ['inp', 'EIO'], ['out', 'EPIPE'], ['inp', 'end']]) {
+  test(`a terminal that went away (${code} on its ${where === 'out' ? 'output' : 'input'}) stops a hosting cockpit once, the normal way, and nothing more is written to it`, { timeout: 30_000 }, async () => {
+    const h = await hosting();
+    try {
+      const left = () => ['tower.json', 'glance.json'].filter((f) => fs.existsSync(path.join(h.home, f)));
+      assert.deepEqual(left(), ['tower.json', 'glance.json'], 'a tower is up');
+      const { port } = h.cockpit.tower;
+      const before = h.out.text;
+      if (code === 'end') h[where].emit('end'); else h[where].emit('error', ttyError(code));
+      h.cockpit.redraw();
+      assert.notEqual(await orLate(h.cockpit.done, 5000), 'late', 'the cockpit is over');
+      h.out.emit('error', ttyError(code));
+      h.inp.emit('error', ttyError(code));
+      assert.equal(h.out.text, before, 'the dead terminal is written nothing');
+      assert.equal(h.inp.raw.at(-1), false, 'raw mode off');
+      assert.deepEqual(left(), [], 'neither file is left to be read as a running tower\'s');
+      await assert.rejects(hookCall(port, 'GET', '/hook/health'), 'the tower no longer listens');
+    } finally { await h.cockpit.stop(); }
+  });
+}
+
+test('a cockpit whose terminal went away is over in a bounded time, whatever its tower still waits for', { timeout: 30_000 }, async () => {
+  const h = await hosting();
+  const { tower } = h.cockpit;
+  const real = tower.stop;
+  tower.stop = () => { real(); return new Promise(() => {}); };
+  h.out.emit('error', ttyError('EIO'));
+  assert.notEqual(await orLate(h.cockpit.done, 10_000), 'late');
+});
+
+test('a terminal that went away at the ticket prompt ends the cockpit before it opens anything', { timeout: 30_000 }, async () => {
+  const { root } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+  try {
+    const out = terminal();
+    const inp = keyboard();
+    const started = runCockpit({ root: [root], home, out, inp, tickMs: 0, lang: 'ko', env: {} });
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    const before = out.text;
+    out.emit('error', ttyError('EIO'));
+    assert.equal((await started).mode, null, 'nothing was opened');
+    assert.equal(out.text, before, 'the dead terminal is written nothing');
+    assert.equal(inp.raw.at(-1), false, 'raw mode off');
+  } finally { await tower.stop(); }
+});
+
+test('a terminal that goes away while the cockpit takes its first look: the keyboard is not taken after the stop', { timeout: 30_000 }, async () => {
+  const { root } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  const out = terminal();
+  const inp = keyboard();
+  let registered = 0;
+  // The second stop handed out is the cockpit's own: it stands, and has looked at nothing yet.
+  const onStop = () => { registered += 1; if (registered === 2) out.emit('error', ttyError('EIO')); };
+  const cockpit = await runCockpit({ root: [root], home, port: 0, out, inp, tickMs: 0, lang: 'ko', env: {}, onStop });
+  await cockpit.done;
+  assert.equal(registered, 2);
+  assert.notEqual(inp.raw.at(-1), true, 'raw mode is not left on');
+  assert.equal(inp.listenerCount('data'), 0, 'no key is read any more');
+  assert.equal(fs.existsSync(path.join(home, 'tower.json')), false);
+});
+
+// The window of a real terminal closed: a pseudo-terminal whose other end is closed once the tower is up. With `session`
+// the cockpit is what the terminal belongs to and also gets SIGHUP; without, only the end of its input tells it: closed
+// after three idle seconds, when nothing is on its way to the terminal that would fail.
+const CLOSER = String.raw`
+import json, os, pty, subprocess, sys, time
+session, home, argv = sys.argv[1] == 'session', sys.argv[2], sys.argv[3:]
+master, slave = pty.openpty()
+def own():
+    if session:
+        import fcntl, termios
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+p = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=subprocess.PIPE, start_new_session=True, preexec_fn=own)
+os.close(slave)
+os.set_blocking(master, False)
+seen, end = b'', time.time() + 20
+while time.time() < end and p.poll() is None:
+    try: seen += os.read(master, 65536)
+    except BlockingIOError: time.sleep(0.05)
+    except OSError: break
+    if b'1004h' in seen and all(os.path.exists(os.path.join(home, f)) for f in ('tower.json', 'glance.json')): break
+time.sleep(0.5 if session else 3)
+os.close(master)
+if not session: time.sleep(0.2)
+try: code = p.wait(10)
+except subprocess.TimeoutExpired:
+    code = 'running'
+    p.kill()
+print(json.dumps({'up': b'1004h' in seen, 'exit': code, 'err': p.stderr.read().decode('utf8', 'replace')[:600]}))
+`;
+const canClose = process.platform !== 'win32' && spawnSync('python3', ['-I', '-c', 'import pty'], { stdio: 'ignore' }).status === 0;
+for (const how of ['session', 'input']) {
+  test(`closing the window of a cockpit ends it with exit 0 and leaves neither tower.json nor glance.json (${how === 'session' ? 'with SIGHUP' : 'only the end of its input'})`, { timeout: 60_000, skip: !canClose && 'needs python3 on a POSIX system' }, () => {
+    const { root } = sessions(1);
+    const home = tmpDir('centaur-home-');
+    const r = spawnSync('python3', ['-I', '-c', CLOSER, how, home, process.execPath, CLI, 'cockpit', '--port', '0', '--root', root, '--home', home], { encoding: 'utf8', cwd: ROOT, env: { ...process.env, HOME: tmpDir('centaur-user-'), CLAUDE_CONFIG_DIR: root } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), { up: true, exit: 0, err: '' });
+    assert.deepEqual(fs.readdirSync(home).filter((f) => ['tower.json', 'glance.json'].includes(f)), []);
+  });
+}
 
 test('what a request can add to the cockpit\'s memory is capped: the oldest goes first', () => {
   const set = new Set();

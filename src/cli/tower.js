@@ -589,6 +589,7 @@ export async function runTower(opts = {}) {
       // A hook waited out a request to this tower (src/store/unanswered.js): said once, where the person who started it looks.
       try { const line = sawMark(shownMark(state, { pid: process.pid, port: actual }, now)); if (line) log(line); } catch { /* the mark is shown, never relied on */ }
       desk.flushJournal();      // what the approvals journal could not take earlier is tried again
+      desk.own(1);              // and one of the sessions' files the start could not write
       try { tellPilot(policy); } catch { /* told at a later beat; the beat is the hooks' and goes on */ }
       // While the autopilot is on, each journal is checked once — at the first beat that finds it on, where the policy
       // was off at the start — and then looks whether its file is as it left it: a look, no read (PilotJournal#look).

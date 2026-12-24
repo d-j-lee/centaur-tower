@@ -84,6 +84,8 @@ const inUrl = (host) => (String(host).includes(':') ? `[${host}]` : String(host)
 export async function runGlance(opts = {}, io = {}) {
   const env = io.env ?? process.env;
   const out = io.out ?? process.stdout;
+  // A reader that went away (`centaur glance | head -1`) has what it wanted; it is not an error. Windows can call it EOF.
+  out.on?.('error', (err) => { if (err?.code !== 'EPIPE' && err?.code !== 'EOF') throw err; });
   // What the command prints is measured from when it started; the session files are judged as they are read (builtFile).
   const clock = io.now ?? Date.now;
   const now = clock();

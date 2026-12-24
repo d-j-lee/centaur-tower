@@ -63,6 +63,18 @@ test('doctor loads the hooks\' modules from the installed plugin copy and names 
   assert.equal(code, 0);
 });
 
+test('no hook signal seen: with a plugin copy there doctor says its files are there and what makes the first signal, without one it says to install the plugin', async () => {
+  const hooks = ({ checks }) => checks.find((c) => c.name === 'Hooks');
+  const without = hooks(await doctorOn(tmpDir('centaur-claude-')));
+  assert.equal(without.level, 'warn');
+  assert.equal(without.detail, 'no hook signal seen yet — install the plugin to steer sessions (see README)');
+  const root = tmpDir('centaur-claude-');
+  const dir = pluginCopy(path.join(root, 'plugins'), VERSION);
+  const withCopy = hooks(await doctorOn(root));
+  assert.equal(withCopy.level, 'warn', 'there, but nothing has shown that it runs');
+  assert.equal(withCopy.detail, `no hook signal seen yet — the plugin's files are there (${dir}): open a new session, or run /reload-plugins in one that is open, and send one prompt`);
+});
+
 test('a module of the installed copy that does not load fails doctor, by name — though doctor\'s own copy of it loads', async () => {
   const root = tmpDir('centaur-claude-');
   pluginCopy(path.join(root, 'plugins'), VERSION, { broken: 'src/core/gate.js' });

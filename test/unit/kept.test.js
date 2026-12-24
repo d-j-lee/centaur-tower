@@ -467,3 +467,101 @@ test('tower: a journal it could not read is said once in its terminal, by its pa
   assert.equal(folder.length, 1, folder.join('\n'));
   assert.match(folder[0], /^\[centaur\] ! sessions in the state directory could not be listed: no session's directives, north star or memos .* as <its name>\.kept-<time>$/);
 });
+
+// ── a start that cannot write what it takes over ──
+const [ONE, TWO] = ['aaaaaaaa-2222-4333-8444-555555555555', 'bbbbbbbb-2222-4333-8444-555555555555'];
+/** Every rename onto one of `files` fails, as over a file another program keeps open; returns how often it was asked. */
+function locked(t, files) {
+  const real = fs.renameSync;
+  let asked = 0;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (files.includes(to)) { asked += 1; throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: 'EPERM' }); }
+    return real(from, to);
+  });
+  return () => asked;
+}
+/** A state directory in which each of `ids` has a directive waiting, and the file it lies in. */
+function waiting(ids) {
+  const state = new State(tmpDir('centaur-home-'));
+  const before = new Desk({ state, clock: () => T0 });
+  before.takeOwnership();
+  for (const id of ids) before.queueDirective(id, `기다리는 지시 ${id.slice(0, 4)}`);
+  const file = (id) => path.join(state.sessionDir(id), 'directives.json');
+  return { state, file, onDisk: (id) => JSON.parse(fs.readFileSync(file(id), 'utf8')).map((d) => d.status) };
+}
+
+test('desk: a session whose directives cannot be written at the start keeps no other from being taken over; its own wait as drafts all the same, the failure stands in the write health, and the file is written once it can be', (t) => {
+  const { state, file, onDisk } = waiting([ONE, TWO]);
+  locked(t, [file(ONE)]);
+  const d = new Desk({ state, clock: () => T0 + 1000 });
+  d.takeOwnership();
+  assert.deepEqual([onDisk(ONE), onDisk(TWO)], [['pending'], ['draft']]);
+  for (const id of [ONE, TWO]) {
+    assert.deepEqual(d.listDirectives(id).map((x) => [x.status, x.fromDisk]), [['draft', true]]);
+    assert.deepEqual(d.claim(id, { via: 'UserPromptSubmit', release: () => true }), [], 'nothing from before goes out');
+  }
+  const said = () => [state.writeHealth().writable, state.writeHealth().lastError.startsWith(`sessions/${ONE}/directives.json: EPERM`)];
+  assert.deepEqual(said(), [false, true]);
+  d.own(1);
+  assert.deepEqual([onDisk(ONE), said()], [['pending'], [false, true]], 'still held at the next beat');
+  t.mock.restoreAll();
+  d.own(1);
+  assert.deepEqual([onDisk(ONE), state.writeHealth()], [['draft'], { writable: true, lastError: null }]);
+});
+
+test('desk: what a person does with the directives of such a session writes the file, and ends the failure', (t) => {
+  const { state, file, onDisk } = waiting([ONE]);
+  locked(t, [file(ONE)]);
+  const d = new Desk({ state, clock: () => T0 + 1000 });
+  d.takeOwnership();
+  assert.throws(() => d.queueDirective(ONE, '새 지시'), /EPERM/, 'refused while the file is held, as any write a person makes');
+  t.mock.restoreAll();
+  d.queueDirective(ONE, '새 지시');
+  assert.deepEqual([onDisk(ONE), state.writeHealth()], [['draft', 'pending'], { writable: true, lastError: null }]);
+});
+
+test('desk: many sessions whose files are held do not hold the start: it leaves the rest to the beats, which reach every file that can be written', (t) => {
+  const ids = Array.from({ length: 12 }, (_, i) => `${String(i).padStart(8, '0')}-2222-4333-8444-555555555555`);
+  const { state, file, onDisk } = waiting(ids);
+  const held = ids.slice(0, 7);
+  const asked = locked(t, held.map(file));
+  const d = new Desk({ state, clock: () => T0 + 1000 });
+  d.takeOwnership();
+  const tries = asked() / 5;             // writeAtomic asks a held file five times, 0.2 s together
+  assert.equal(tries, 5);
+  assert.deepEqual(d.listDirectives(ids[11]).map((x) => x.status), ['draft'], 'held back in memory, written or not');
+  for (let beat = 1; beat <= 3; beat += 1) { d.own(1); assert.equal(asked() / 5, tries + beat, 'a beat asks for one held file'); }
+  assert.deepEqual(ids.slice(7).map((id) => onDisk(id)[0]), Array(5).fill('draft'));
+  t.mock.restoreAll();
+  d.own(1);
+  assert.deepEqual([ids.map((id) => onDisk(id)[0]), state.writeHealth()], [Array(12).fill('draft'), { writable: true, lastError: null }]);
+});
+
+test('desk: a decision on an approval does not wait for a file that is held since the start', (t) => {
+  const { state, file } = waiting([ONE]);
+  const asked = locked(t, [file(ONE)]);
+  const d = new Desk({ state, clock: () => T0 + 1000 });
+  d.takeOwnership();
+  const before = asked();
+  const { id } = d.requestApproval({ sessionId: TWO, tool: 'Bash', command: 'git push --force', rule: 'force-push', timeoutSec: 60 });
+  assert.equal(d.decideApproval(id, 'deny').decision, 'deny');
+  assert.equal(asked(), before, 'the hook that waits has its answer at once: the held file is asked for at a beat');
+  assert.match(state.writeHealth().lastError, new RegExp(`^sessions/${ONE}/directives\\.json: EPERM`), 'and stands in the write health until then');
+});
+
+test('the tower starts although one session\'s directives cannot be written, says so in its health, and hands nothing of it to a hook', async (t) => {
+  const { state, file, onDisk } = waiting([ONE, TWO]);
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [fake({ sessionId: ONE }).prompt('시작'), fake({ sessionId: TWO }).prompt('시작')]);
+  locked(t, [file(ONE)]);
+  const app = await runTower({ port: 0, home: state.home, root: [root], quiet: true, heartbeatMs: 40, log: () => {} });
+  t.after(() => app.stop());
+  const health = async () => (await (await fetch(`${app.base}/api/health`, { headers: { 'x-centaur-token': app.token } })).json()).state;
+  const told = await health();
+  assert.deepEqual([told.writable, told.lastError.includes(`sessions/${ONE}/directives.json`)], [false, true], told.lastError);
+  const given = await fetch(`${app.base}/hook/context`, { method: 'POST', headers: { 'x-centaur-hook': '1', 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: ONE, event: 'UserPromptSubmit' }) });
+  assert.deepEqual([given.status, (await given.text()).includes('기다리는 지시')], [200, false]);
+  t.mock.restoreAll();
+  for (let i = 0; i < 100 && onDisk(ONE)[0] !== 'draft'; i += 1) await new Promise((resolve) => { setTimeout(resolve, 40); });
+  assert.deepEqual([onDisk(ONE), await health()], [['draft'], { writable: true, lastError: null }], 'written at a beat');
+});

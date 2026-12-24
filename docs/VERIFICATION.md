@@ -32,8 +32,8 @@ Centaur Tower를 무엇으로 어떻게 확인했는지, 무엇을 한계로 받
 
 | 무엇 | 결과 (커밋, 날짜) | 어디서 |
 |---|---|---|
-| 정합성 검사 `node scripts/check.js --no-tests` | 종료 0: 구문 503 파일, 훅 이벤트 10, 훅 닫힘 18 파일(0.7.0으로 기록, D62), UI 문자열 키 2,279개(파일 25개, 글자 그대로 쓰인 키 1,169, 실행 중에 짓는 접두어 75), 스타일시트 규칙 1,010개(파일 6개, 클래스 접두어 9), 문서 26 파일의 상대 링크 1,646개(절로 가는 것 1,425), 판 고정 8곳 (이 문서를 고친 커밋의 트리, 2026-12-24) | Linux 컨테이너, Node 22.23.5 |
-| 단위 테스트 `node scripts/check.js` | 4,161개 가운데 4,160 통과, 1 건너뜀 (이 문서를 고친 커밋의 트리, 2026-12-24). CI의 잡마다의 수는 아래 CI 실행의 로그에 있다 | Linux 컨테이너, Node 22.23.5 |
+| 정합성 검사 `node scripts/check.js --no-tests` | 종료 0: 구문 505 파일, 훅 이벤트 10, 훅 닫힘 18 파일(0.7.0으로 기록, D62), 프로젝트의 규칙 185 파일(이름을 댄 예외 5), UI 문자열 키 2,279개(파일 25개, 글자 그대로 쓰인 키 1,169, 실행 중에 짓는 접두어 75), 스타일시트 규칙 1,010개(파일 6개, 클래스 접두어 9), 문서 26 파일의 상대 링크 1,649개(절로 가는 것 1,427), 판 고정 8곳 (이 문서를 고친 커밋의 트리, 2026-12-24) | Linux 컨테이너, Node 22.23.5 |
+| 단위 테스트 `node scripts/check.js` | 4,186개 가운데 4,185 통과, 1 건너뜀 (이 문서를 고친 커밋의 트리, 2026-12-24). CI의 잡마다의 수는 아래 CI 실행의 로그에 있다 | Linux 컨테이너, Node 22.23.5 |
 | 터미널 그림 `node scripts/test.js render` | 276/277 통과, todo 1 (dd37d5c, 2026-12-24) | Linux 컨테이너 |
 | E2E `node scripts/test.js e2e` | 469/469 (dd37d5c, 2026-12-24) | Linux 컨테이너, Chromium |
 | [CI](../.github/workflows/ci.yml) | 태그 전의 가지(PR #26)의 dd37d5c에서 여섯 잡이 첫 시도에 통과했다([51544186903](https://github.com/d-j-lee/centaur-tower/actions/runs/51544186903), 2026-12-24): `check`는 Node 22와 26에서 단위 4,161개 가운데 4,141 통과 · 20 건너뜀, `render`는 둘 다 276/277(todo 1), E2E는 469개 가운데 466 통과 · 3 건너뜀, 그리고 `install`. 그 위의 커밋(문서)의 실행은 PR #26에 있다. 0.7.0 가지의 앞선 실행은 [0.7.0 관계](#070-관계)에, 0.6.0의 태그 전 실행(1036aa2, [51229721923](https://github.com/d-j-lee/centaur-tower/actions/runs/51229721923))은 PR #25에, 0.6.0 가지의 앞선 실행은 [0.6.0 오토파일럿](#060-오토파일럿)에, 0.5.3 가지(PR #22)의 실행은 [0.5.3 속도](#053-속도)에, 0.5.2 가지의 실행은 [0.5.2 게이트](#052-게이트)에, 0.5.1의 병합 커밋의 실행은 [0.5.1 다듬기](#051-다듬기)에, 0.5.0 가지의 실행과 실패는 [0.5.0의 파도](#050의-파도)에, 그 앞의 실패는 [CI가 잡은 결함](#ci가-잡은-결함)에, 0.4.0까지의 실행은 [CI](#ci)에 있다 | GitHub Actions |
@@ -188,7 +188,7 @@ PowerShell, cmd.exe, podman, kubectl, wsl, mysql·mariadb, sqlite3, clickhouse-c
 
 감사에서 PARTIAL로 남은 것은 [감사](#partial로-남은-것)에 있다. 아래는 그 밖에 알면서 받아들인 한계다. 감사 스크립트가 셈에 넣지 않은 변형이나 판정하지 않은 경우로 찍는 결과 가운데 틀린 쪽의 것은 여기나 [확인하지 못한 것](#확인하지-못한-것)에 모두 있다. ARCHITECTURE가 동작으로 이미 적은 한계는 여기서 되풀이하지 않고 그 절을 가리킨다. "확인" 칸의 뜻은 이렇다.
 
-- **실행**: 그 함수(`gateCheck`, `analyzeCommand`, `evidenceFor`, `redact`)를 직접 불러 보거나 `centaur doctor`를 돌려 본 것. 게이트·증거·마스킹 표는 73e31bc에서 확인했다(2026-12-02). 2026-12-04에 001d837에서 그 표의 예 가운데 게이트 43줄, 증거 29줄, 마스킹 11줄을 다시 불러 표와 같게 읽는 것을 봤다. 2026-12-05에 d2940f0에서 같은 줄을 다시 불러 001d837의 출력과 바이트까지 같은 것을 봤다. 그 사이 `gate.js`, `shell.js`, `redact.js`는 바뀌지 않았고, `evidence.js`는 상태를 정하는 규칙을 그대로 함수(`decides`, `latestRuns`, `standingPasses`)로 옮기고 게이지가 기대는 실행의 이름(`restsOn`, `unclearRun`)을 더했다. 다시 부른 줄은 `evidenceFor`를 부르지 않으므로 이 부분은 diff를 읽어 따라간 것이다(코드).
+- **실행**: 그 함수(`gateCheck`, `analyzeCommand`, `evidenceFor`, `redact`)를 직접 불러 보거나 `centaur doctor`를 돌려 본 것. 게이트·증거·마스킹 표는 73e31bc에서 확인했다(2026-12-02). 2026-12-04에 001d837에서 그 표의 예 가운데 게이트 43줄, 증거 29줄, 마스킹 11줄을 다시 불러 표와 같게 읽는 것을 봤다. 2026-12-05에 d2940f0에서 같은 줄을 다시 불러 001d837의 출력과 바이트까지 같은 것을 봤다. 그 사이 `gate.js`, `shell.js`, `redact.js`는 바뀌지 않았고, `evidence.js`는 상태를 정하는 규칙을 그대로 함수(`decides`, `latestRuns`, `standingPasses`)로 옮기고 게이지가 기대는 실행의 이름(`restsOn`, `unclearRun`)을 더했다. 다시 부른 줄은 `evidenceFor`를 부르지 않으므로 이 부분은 diff를 읽어 따라간 것이다(코드). 게이트 표의 Windows와 SQL Server 명령, 마스킹 표의 모르는 머리의 토큰과 Windows 명령의 비밀번호는 2026-12-24에 불렀다.
 - **도구**: 그 도구 자체를 돌려 잰 것. 판은 [검증의 층](#검증의-층)의 도구 표에 있다.
 - **감사 <id>**: 그 스크립트의 판정 줄. 커밋은 [발견과 판정](#발견과-판정)의 표에 있다.
 - **코드**: 코드를 읽어 확인한 것.
@@ -211,7 +211,7 @@ PowerShell, cmd.exe, podman, kubectl, wsl, mysql·mariadb, sqlite3, clickhouse-c
 | PowerShell이 멤버·인덱스 식이나 `-Name:` 뒤의 스크립트 블록·해시테이블에서 끝내는 토큰 | `git push "a"[0]-f`, `git push (1).x-f`, `git push -o:{a}-f`, `Remove-Item -Path:@{a=1}-Recurse`. 7.4.6의 파서는 식이나 값 뒤의 `-f`·`-Recurse`를 따로 된 매개변수로 읽는데, 앞 낱말에 붙여 한 낱말로 읽는다 | 실행 |
 | 파일 이름만 준 `git checkout`, 브랜치를 덮어쓰는 `-C`·`-B` | `git checkout src/app.js`는 그 파일의 커밋하지 않은 변경을 버린다. `git switch -C main origin/main`, `git checkout -B main origin/main`. `git checkout -- src/app.js`와 `git checkout .`는 묻는다 | 감사 gate-hooks-4, 실행 |
 | 줄에 글로 적히지 않은 SQL, `FROM` 없는 `DELETE` | `psql -f drop_all.sql`, `cat q.sql \| psql`, `Q="DELETE FROM users"; psql -c "$Q"`, `psql -c "$(cat q.sql)"`. `sqlcmd -Q "DELETE users"`, `DELETE t1 FROM t1 JOIN t2 …`, `DELETE TOP (10) FROM users` | 감사 gate-hooks-8, 실행 |
-| 규칙이 없는 명령 | `dropdb prod`, `docker volume rm data`, `gh secret delete TOKEN`, `git push --prune origin` | 실행 |
+| 규칙이 없는 명령 | `dropdb prod`, `docker volume rm data`, `gh secret delete TOKEN`, `git push --prune origin`. Windows와 SQL Server의 것: `Invoke-Sqlcmd -Query "DROP TABLE users"`, `osql -S . -E -Q "DROP TABLE users"`(`sqlcmd`는 묻는다), `Remove-AzResourceGroup -Name rg1 -Force`(`az group delete`는 묻는다), `Remove-S3Bucket -BucketName b -DeleteBucketContent -Force`, `Clear-Disk -Number 1 -RemoveData`, `Format-Volume -DriveLetter D` | 실행 |
 | 세션의 작업 디렉터리를 모른다(S11) | `cd ../other && rm -rf build`, `cd /srv/prod/data && rm -rf out`, `cd ~ && rm -rf build`. 세션 트리를 절대 경로로 가리킨 `rm -rf /work/app/build`는 묻는다 | 감사 gate-hooks-9·10, 실행 |
 | 훅이 돌지 않는 도구에 건 사용자 규칙 | `"tool": "Write\|Edit"`인 규칙은 걸리지 않는데, `centaur doctor`는 `ok … 10 built-in rule(s), 1 of your own`이라고만 한다 | 감사 gate-hooks-6, 실행 |
 | UTF-16 빅엔디언으로 저장한 `config.json` | 사용자 규칙이 꺼진다. `centaur doctor`는 그 파일을 FAIL로 알린다 | 감사 gate-hooks-6, 실행 |
@@ -297,6 +297,8 @@ make는 GNU make 4.3으로 쟀다.
 | curl과 httpie의 몇 꼴 | `curl -U <사용자>:<비밀번호>`(프록시), 콜론 뒤를 따옴표로 감싼 `curl -u deploy:"…"`와 `http -a deploy:"…"` |
 | 기본값 문법의 값 | `${NAME+값}`의 값. `${NAME:-값}`은 이름이 자격 증명을 뜻할 때(`password=${DB_PASSWORD:-값}`)만 가리고, `password=${PW:-값}`과 `api_key: "${KEY:-값}"`의 값은 남는다 |
 | 모르는 형식(D20) | `AccountKey=…`, `Cookie: session=…`, `SG.…`, 연결 문자열의 `Pwd=…`(`Password=…`는 가린다), 임시 AWS 키 `ASIA…`, Slack 앱 토큰 `xapp-…`, `passphrase=…`, `access_key=…`, `private_key`의 값(BEGIN 줄이 없을 때), `비밀번호: …`, `Authorization: token …`, npm의 `_auth=…`, Azure SAS의 `sig=…`, 코드 뒤의 리터럴(`apiKey: process.env.KEY \|\| "…"`) |
+| 모르는 머리의 토큰(이름 없이 글에 놓였을 때) | Google `ya29.…` · `GOCSPX-…` · `1//0…`, PyPI `pypi-…`, Groq `gsk_…`, xAI `xai-…`, Perplexity `pplx-…`, Replicate `r8_…`, Docker `dckr_pat_…`, Databricks `dapi…`, Vault `hvs.…`, Notion `ntn_…`, Atlassian `ATATT3…`, Figma `figd_…`, Sentry `sntrys_…`, Linear `lin_api_…`, Shopify `shpat_…`, Square `sq0atp-…`, Grafana `glsa_…`, Supabase `sbp_…`, Vercel `vcp_…`, Doppler `dp.pt.…`, New Relic `NRAK-…`, Telegram 봇 토큰 `<숫자>:AA…`, age 열쇠 `AGE-SECRET-KEY-1…`. 자리가 말해 주는데도 남는 것: `AZURE_DEVOPS_EXT_PAT=…`, `https://<토큰>@dev.azure.com/…`, `X-Amz-Signature=…` |
+| Windows의 명령이 받는 비밀번호 | `setx DB_PASSWORD <값>`, `[Environment]::SetEnvironmentVariable("DB_PASSWORD","<값>","User")`(`$env:DB_PASSWORD = "<값>"`은 가린다), `ConvertTo-SecureString "<값>" -AsPlainText`(`New-LocalUser -Password (ConvertTo-SecureString '<값>' …)`도), `sqlcmd -S db -U sa -P <값>`, `cmdkey /add:srv /user:bob /pass:<값>`, `net user bob <값> /add`, `PsExec -u bob -p <값>`, `az login --service-principal -u app -p <값>` |
 | 긴 쪽 규칙이 적힌 글에서도 맞지 않는 바깥 자격 증명(D27) | 안쪽 토큰만 가려지고 머리와 꼬리가 남는다: `AIzaJWVZYVVQ_‹redacted›_JQVJ`. `Bearer_…`도 같다 |
 | 비밀 안에서만 다른 두 값은 가린 스냅샷에서 하나다(D23) | `keys/AKIAIOSFODNN7EXAMPLE.json`과 `keys/AKIAIOSFODNN7EXAMPLF.json`은 둘 다 `keys/‹redacted›.json`이 되어, 두 파일을 쓴 턴은 가리지 않으면 파일 2개, 가린 스토리에서는 1개다 |
 | 메일 주소의 몇 꼴(메일 가림을 켠 곳: `--redact-emails`, 보좌 세션, 일지의 글) | `(at)`로 풀어 쓴 주소, 점이 없는 호스트(`alice@corp`, `root@localhost`), 마지막 이름에 글자가 없는 것(`lodash@4.17.21`, 괄호 없는 IP의 `root@10.0.0.1`), 이름 가운데 든 SHY(U+00AD)나 폭 없는 문자 앞의 부분(`k`, SHY, `im@corp.com`으로 쓰면 `k`가 남는다), 도메인 안의 폭 없는 문자(주소로 읽히지 않아 통째로 남는다), 따옴표 사이가 64자를 넘는 이름, 글자·숫자·`\` 바로 뒤에서 여는 따옴표 이름(JSON 글에서 `\n` 바로 뒤에 쓴 `\"kim lee\"@corp.example`, 그리고 `x"kim lee"@corp.example`는 통째로 남는다), 글자나 숫자가 없는 따옴표 이름(`"_"@corp.example`의 도메인), `．` · `。` · `｡` 뒤의 마지막 이름이 라틴 글자나 punycode(`xn--…`)가 아닌 주소(`홍길동＠회사。한국`은 남는다. `.`로 쓴 `홍길동＠회사.한국`은 가린다) |
@@ -362,6 +364,8 @@ make는 GNU make 4.3으로 쟀다.
 | 세션 얼굴(D95)은 1200px부터 스트립의 탭 칸(26px, 당긴 것 32px) 왼쪽 아래에 28px 원판으로 서고, 이름 · 프로젝트 · 지금 줄 · 의도는 얼굴이 없을 때와 같은 32px에서 시작한다. 그래서 얼굴이 자르는 이름이 없다: 1280×601 · 1366×633 · 1536×737 × ko · en에서 데모 일곱 스트립에 이름 열 개씩, 70쌍 가운데 얼굴이 없을 때와 있을 때 같은 2쌍이 잘리고, 420쌍 가운데 얼굴 없이 온전한 408쌍 가운데 얼굴이 자르는 것은 0이다. 대가는 기다림 신호인 탭의 색 면적이다: 데모의 보드에서 얼굴이 없을 때의 81%(9,472 대 11,703 px²), 덱을 연 보드에서 68%(5,862 대 8,632 px²). 981–1199px의 스트립에는 얼굴이 없다. 덱 머리에서는 981px부터 사실 줄의 이름 앞에 서고, 그 줄은 끝에서 물러나며 머리의 높이는 같다. 조건과 앞선 자리의 수는 [세션 얼굴의 원판](#세션-얼굴의-원판-d95) | 측정 · 테스트(`faces.test.js`가 실행마다 그 수를 찍고 같은 쌍인지 본다) |
 | 게이트의 기다림이 끝나 닫힌 채 남는 카드는 페이지의 기억에만 있어, 다시 연 페이지에는 없다. 관제 터미널과 `watch`의 승인 창은 그 요청을 닫힌 카드로 남기지 않고 그냥 내린다. 닫힌 카드가 10분 뒤에 빠지는 것은 단위 테스트(`waitedStays`)로만 봤다. 훅이 관제탑을 건너뛰는 동안의 배너는 e2e(`gate-wait.test.js`)가 페이지의 건강 응답을 고쳐 넣어 보고, 관제탑이 그 필드를 내는 것은 단위 테스트(`tower-unanswered.test.js`)가 따로 본다. 둘이 함께 돈 적은 없다 | 테스트, 보고 |
 | 세션 얼굴이 알아보기를 빠르게 하는지, 키트의 갈래가 실제 세션의 제목과 브랜치에서 얼마나 맞는지는 재지 않았다. 데모 함대 열 세션 가운데 쉬는 중이 아닌 일곱은 갈래 넷(대규모 개발 3, 환경개선 2, 비서 · 마무리 1, 기타 1)이라 같은 얼굴이 겹친다. 쉬는 중 셋을 열면 대규모 개발 · 기타가 하나씩, 가벼운 시도가 하나 더해진다 | 측정 안 함 |
+| 포크한 세션(`--fork-session`)은 원래 세션에서 베껴 온 기록의 일(바뀐 파일, 검증 상태, 푸시, PR)을 제 것으로 보인다. 아무 코드도 포크를 알아보지 않는다. 실제 포크의 기록이 어떤 꼴인지는 재지 않았다 | 실행(기록을 베낀 픽스처, 2026-12-24) |
+| 지운 트랜스크립트의 세션은 관제탑을 다시 띄울 때까지 보드에 남고 열린다 | 실행(2026-12-24) |
 
 ### 정제된 터미널
 
@@ -446,6 +450,7 @@ make는 GNU make 4.3으로 쟀다.
 | 한계 | 확인 |
 |---|---|
 | 지시의 `그 뒤`가 실제 기록에서 얼마나 자주 "편집·검사는 보이지 않음"인지, 허용한 호출이 얼마나 자주 `결과 모름`인지 모른다. 답만 하면 되는 지시와 스크립트로 일하는 세션이 많으면 대부분의 줄이 그럴 수 있다. `test/measure/count-relations.mjs`가 그 수를 세지만 아직 실제 기록에서 돌리지 않았다 | 측정 안 함 |
+| 푸시와 병합은 승인을 기다렸어도 명령을 청한 시각에 선다. 그래서 그것을 허용한 결정보다 앞줄에 놓인다 | 실행(2026-12-24) |
 
 ### 보좌 세션
 

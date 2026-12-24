@@ -184,7 +184,13 @@ export async function runSnapshot(opts = {}) {
     const out = path.resolve(opts.out ?? 'centaur-snapshot.html');
     const html = renderSnapshot(data, WEB_DIR, { csp: opts.csp !== false, fragment: opts.fragment === true });
     fs.mkdirSync(path.dirname(out), { recursive: true });
-    fs.writeFileSync(out, html, { mode: 0o600 });   // every session's prompts and commands: the owner's to hand on
+    // Every session's prompts and commands: the owner's to hand on. The mode given at opening is only a new file's; one
+    // that was there is made private before anything is written to it, where its mode can be set.
+    const fd = fs.openSync(out, 'w', 0o600);
+    try {
+      try { if (fs.fstatSync(fd).isFile()) fs.fchmodSync(fd, 0o600); } catch { /* another owner's file, a disk without modes */ }
+      fs.writeFileSync(fd, html);
+    } finally { fs.closeSync(fd); }
     console.log(`wrote ${out} (${(html.length / 1024).toFixed(0)} KB, ${data.overview.sessions.length} session(s)${data.meta.redacted ? ', known credential patterns masked' : ''})`);
     return out;
   } finally {

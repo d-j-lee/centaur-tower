@@ -17,7 +17,7 @@ import path from 'node:path';
 import { Index } from '../../store/index.js';
 import { State, ASSIST_TIMEOUT_MAX_SEC } from '../../store/state.js';
 import { runLastsMs } from '../../assist/run.js';
-import { Desk } from '../../store/desk.js';
+import { Desk, WATCHING_MS } from '../../store/desk.js';
 import { centaurHome, claudeRoot } from '../../store/paths.js';
 import { isWithin } from '../../core/text.js';
 import { newMemory, observe, recap, liveOf, liveCountsKey } from '../../core/feed.js';
@@ -67,6 +67,8 @@ const HEALTH_EVERY_MS = 10_000;
 const AT_WORK_EVERY_MS = 10_000;
 /** A hint stays on row C this long. */
 const HINT_MS = 4000;
+/** Once its terminal is gone the cockpit is over within this long, whatever its stop still waits for. */
+const GONE_MS = 3000;
 /** The beats kept for the away recap. */
 const TOLD_MAX = 5000;
 /** The name the tower gives this cockpit's acts (D31). */
@@ -224,7 +226,22 @@ export async function runCockpit(opts = {}) {
   // modes back, and nothing opens. Replaced by the cockpit's own stop once it stands.
   let cancelled = false;
   let cancelPrompt = null;
-  opts.onStop?.(async () => { cancelled = true; await cancelPrompt?.(); });
+  let halt = async () => { cancelled = true; await cancelPrompt?.(); };
+  opts.onStop?.(halt);
+  let resolveDone;
+  const done = new Promise((resolve) => { resolveDone = resolve; });
+  // The terminal went away (its window was closed): its input ends, and only the next write to it gives EIO or EPIPE. The
+  // same stop, over within GONE_MS whatever it waits for, and what is written from then on goes nowhere.
+  let gone = false;
+  const lost = () => {
+    if (gone) return;
+    gone = true;
+    out.write = (s, cb) => { cb?.(); return true; };
+    setTimeout(resolveDone, GONE_MS).unref();
+    halt().catch(() => {});
+  };
+  for (const s of new Set([out, inp])) s?.on?.('error', lost);
+  inp?.once?.('end', lost);
 
   // ── how this cockpit stands to the tower
   let tower = null;
@@ -329,6 +346,7 @@ export async function runCockpit(opts = {}) {
   let presenceMinutes = state.config().console?.presenceMinutes ?? 2;
   let lastActivity = now();
   let lastPresence = -Infinity;
+  let counted = null;             // the last beat answered, { port, at }: that port's tower counts this terminal as watching from then, for WATCHING_MS
   let lastHealth = -Infinity;
   const told = [];
   const knownApprovals = new Set();   // at most KNOWN_MAX each: a request adds one (I11)
@@ -347,8 +365,6 @@ export async function runCockpit(opts = {}) {
   let busy = false;
   let offs = [];
   const inflight = new Set();
-  let resolveDone;
-  const done = new Promise((resolve) => { resolveDone = resolve; });
 
   const can = () => port.can ?? { act: false, why: 'read_only', brief: false };
   /**
@@ -691,8 +707,18 @@ export async function runCockpit(opts = {}) {
 
   function presence() {
     if (!can().act || port.mode === 'read-only') return;
-    lastPresence = now();
-    track(port.act.presence().catch(() => {}));
+    const at = now();
+    const beaten = port;
+    lastPresence = at;
+    track(beaten.act.presence().then(() => {
+      // The health read before this beat was answered may say that nobody watches: with a port's first beat, and the first
+      // after its tower stopped counting this terminal, it is read again now, not at its next turn.
+      const already = counted?.port === beaten && at - counted.at < WATCHING_MS;
+      counted = { port: beaten, at };
+      if (already) return undefined;
+      lastHealth = -Infinity;
+      return refresh();
+    }).catch(() => {}));
   }
 
   /** Someone is at the keyboard (a key, the window back in focus): the away recap once, and presence. */
@@ -1429,6 +1455,7 @@ export async function runCockpit(opts = {}) {
     })();
     return stopping;
   }
+  halt = stop;
   opts.onStop?.(stop);
 
   const cockpit = {
@@ -1476,6 +1503,7 @@ export async function runCockpit(opts = {}) {
       await stop();
       return cockpit;
     }
+    if (stopped) return cockpit;      // stopped during that first look: the keyboard is not taken any more
     input = startInput({ inp, out, now, onKey: (k) => press(k), onReply: (r) => screen.reply(r), onFocus: (inFocus) => { win.focus(inFocus, now()); if (inFocus) active(now()); redraw(); } });
     presence();
     redraw();

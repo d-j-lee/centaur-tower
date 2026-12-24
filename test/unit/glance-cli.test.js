@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, T0 } from '../helpers.js';
 import { writeTree, statusLineInput } from '../../src/demo/fabricate.js';
@@ -451,6 +451,18 @@ test('centaur glance runs from the command line and exits 0', () => {
     assert.match(help.stdout, /centaur statusline \[options\]/);
   }
   assert.equal(spawnSync(process.execPath, [BIN, 'glance', '--setup'], { encoding: 'utf8' }).status, 2, 'an option of another command');
+});
+
+test('centaur glance into a pipe whose reader went away (`centaur glance | head -1`) ends quietly, as text and as --json', { timeout: 30_000 }, async () => {
+  const root = tmpDir('centaur-claude-');
+  for (const args of [['--plain'], ['--json']]) {
+    const child = spawn(process.execPath, [BIN, 'glance', ...args, '--home', tmpDir('centaur-home-'), '--root', root], { stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.destroy();
+    let err = '';
+    child.stderr.on('data', (b) => { err += b; });
+    const code = await new Promise((resolve) => { child.on('close', resolve); });
+    assert.deepEqual({ code, err }, { code: 0, err: '' }, args[0]);
+  }
 });
 
 test('the options of glance and statusline', () => {

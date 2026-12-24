@@ -746,7 +746,7 @@ export async function runDoctor(opts = {}, io = {}) {
     if (newest && versionAtLeast(newest.v, ANSWERING_HOOKS) !== true) {
       add('warn', 'Policy', `answering is on, but the newest session started under hooks of ${newest.v === null ? 'no version' : shownVersion(newest.v)}, which do not answer from the tower (${ANSWERING_HOOKS} and newer do) — ${UPDATE}`);
     }
-  } catch (e) { add('fail', 'Policy', `${state.configFile()} ${e instanceof SyntaxError ? 'is not valid JSON' : 'cannot be read'}: ${e.message}`); }
+  } catch (e) { add('fail', 'Policy', `${state.configFile()} ${e instanceof SyntaxError ? 'is not valid JSON' : 'cannot be read'}: ${e.message} — the defaults are in effect`); }
   // The answers the hooks applied lately, against the decisions the tower journaled (D92).
   const applied = appliedAnswers(home);
   const answered = answersCheck(applied, applied.length ? state.readLog('approvals', Number.MAX_SAFE_INTEGER) : [], answering);
@@ -770,7 +770,16 @@ export async function runDoctor(opts = {}, io = {}) {
   // A hook that waited out a request to this tower (D106): what the tower shows of itself, said here too.
   const unanswered = unansweredCheck(state, tower);
   if (unanswered) add(unanswered.level, 'Tower unanswered', unanswered.detail);
-  add(h.hooked ? 'ok' : 'warn', 'Hooks', h.hooked ? `signals seen from ${h.hooked} session(s)` : 'no hook signal seen yet — install the plugin to steer sessions (see README)');
+  const userHome = io.userHome ?? os.homedir();
+  // The plugins root Claude Code keeps its cache under when CLAUDE_CODE_PLUGIN_CACHE_DIR is set (else ~/.claude/plugins).
+  const env = io.env ?? io.integrations?.env ?? process.env;
+  const cacheRoot = typeof env?.CLAUDE_CODE_PLUGIN_CACHE_DIR === 'string' && env.CLAUDE_CODE_PLUGIN_CACHE_DIR ? env.CLAUDE_CODE_PLUGIN_CACHE_DIR : null;
+  const pluginsRoots = cacheRoot ? [onDisk(cacheRoot, userHome) ?? cacheRoot] : roots.map((root) => path.join(root, 'plugins'));
+  // A copy on disk says the files are there, not that a session runs its hooks: only a signal does.
+  const copy = h.hooked ? null : installedCopy(pluginsRoots);
+  add(h.hooked ? 'ok' : 'warn', 'Hooks', h.hooked ? `signals seen from ${h.hooked} session(s)` : `no hook signal seen yet — ${copy
+    ? `the plugin's files are there (${safe(copy.dir)}): open a new session, or run /reload-plugins in one that is open, and send one prompt`
+    : 'install the plugin to steer sessions (see README)'}`);
   const starts = state.hookStarts();
   const hooksAre = hookVersionCheck(starts, packageVersion());
   if (hooksAre) add(hooksAre.level, 'Hook version', hooksAre.detail);
@@ -784,13 +793,8 @@ export async function runDoctor(opts = {}, io = {}) {
     if (logged !== null) add('warn', 'Hook errors', `${(logged.toString('utf8').match(/^\d{4}-\d\d-\d\dT/gm) ?? []).length} logged in ${errors}`);
   } catch (e) { add('warn', 'Hook errors', `${errors} cannot be read: ${e.message}`); }
 
-  const userHome = io.userHome ?? os.homedir();
-  // The plugins root Claude Code keeps its cache under when CLAUDE_CODE_PLUGIN_CACHE_DIR is set (else ~/.claude/plugins).
-  const env = io.env ?? io.integrations?.env ?? process.env;
-  const cacheRoot = typeof env?.CLAUDE_CODE_PLUGIN_CACHE_DIR === 'string' && env.CLAUDE_CODE_PLUGIN_CACHE_DIR ? env.CLAUDE_CODE_PLUGIN_CACHE_DIR : null;
   // The modules a hook loads on demand (D104), loaded now from the installed copy the hooks run: one that does not load
   // otherwise shows only at the event that needs it.
-  const pluginsRoots = cacheRoot ? [onDisk(cacheRoot, userHome) ?? cacheRoot] : roots.map((root) => path.join(root, 'plugins'));
   const modules = await hookModulesCheck({ pluginsRoots });
   add(modules.level, 'Hook modules', modules.detail);
 
