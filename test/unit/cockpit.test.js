@@ -1882,10 +1882,10 @@ for (const [where, code] of [['out', 'EIO'], ['inp', 'EIO'], ['out', 'EPIPE'], [
 test('--frame whose write failed ends with that error, as centaur glance does; a reader or a terminal that went away is a quiet end', { timeout: 30_000 }, async (t) => {
   const { root } = sessions(1);
   const home = tmpDir('centaur-home-');
-  const frame = (code) => {
+  const frame = (code, fd) => {
     const out = new EventEmitter();
     let failed = false;
-    Object.assign(out, { isTTY: false, write(s, cb) {
+    Object.assign(out, { isTTY: false, fd, write(s, cb) {
       const err = ttyError(code);
       process.nextTick(() => { cb?.(err); if (!failed) { failed = true; process.nextTick(() => out.emit('error', err)); } });
       return true;
@@ -1894,6 +1894,9 @@ test('--frame whose write failed ends with that error, as centaur glance does; a
   };
   await assert.rejects(frame('ENOSPC'), { code: 'ENOSPC' });
   for (const code of ['EPIPE', 'EIO', 'EOF']) assert.equal(typeof (await frame(code)).stop, 'function', code);
+  // A failing disk gives EIO as a lost terminal does, and what was to go into the file is lost.
+  const file = fs.openSync(path.join(home, 'frame.txt'), 'w');
+  try { await assert.rejects(frame('EIO', file), { code: 'EIO' }); } finally { fs.closeSync(file); }
   if (!fs.existsSync('/dev/full')) { t.diagnostic('no /dev/full here: the command itself is not run'); return; }
   const full = fs.openSync('/dev/full', 'w');
   try {

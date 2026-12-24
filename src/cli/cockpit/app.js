@@ -90,8 +90,14 @@ const ASSIST_WATCHED = 20;
 const ASSIST_LISTED_MS = 30_000;
 const KEPT_MAX = 64;
 
-/** What a write gives when its reader or its terminal went away (Windows can call it EOF): the reader has what it wanted. */
-const GONE_CODES = new Set(['EPIPE', 'EOF', 'EIO']);
+/**
+ * Whether a write to `fd` failed because its reader or its terminal went away (Windows can call it EOF): the reader has what
+ * it wanted. A terminal that went away gives EIO, and so does a failing disk: to a regular file it is the disk's.
+ */
+function readerGone(err, fd) {
+  if (err.code !== 'EIO') return err.code === 'EPIPE' || err.code === 'EOF';
+  try { return !fs.fstatSync(fd).isFile(); } catch { return true; }
+}
 
 /**
  * A terminal written as a file: one frame, nothing redrawn, so --frame prints the same on a terminal and into a pipe. On a
@@ -1518,7 +1524,7 @@ export async function runCockpit(opts = {}) {
     if (opts.frame) {
       redraw();
       await stop();
-      if (unwritten && !GONE_CODES.has(unwritten.code)) throw unwritten;
+      if (unwritten && !readerGone(unwritten, out.fd)) throw unwritten;
       return cockpit;
     }
     if (stopped) return cockpit;      // stopped during that first look: the keyboard is not taken any more
