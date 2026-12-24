@@ -79,7 +79,7 @@ export function routes() {
         return {
           stdin: p.stdin, chars: p.chars, masked: p.masked, sha: p.sha, model: p.run.model, maxUsd: p.run.maxUsdPerRun,
           timeoutSec: p.run.timeoutSec, settingSources: p.run.settingSources,
-          kind: p.kind, lang: p.lang, system: p.system, basis: p.basis, folder: p.folder, credentials: p.credentials,
+          kind: p.kind, lang: p.lang, system: p.system, basis: p.basis, folder: p.folder, credentials: p.credentials, gateway: p.gateway,
           claude: locateClaude() !== null,
           maxRunsPerHour: limit ?? null, runsLeft: Math.max(0, limit - used),
         };

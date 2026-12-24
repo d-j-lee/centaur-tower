@@ -495,9 +495,11 @@ test('brief that reads two folders of one last name (--root twice) calls the one
 
 test('brief from a shell that has credential variables set says so under where it sends, by their names, before it sends', async () => {
   const { root, id } = claudeRoot();
-  for (const [lang, to, said] of [
-    ['ko', '보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude-work)', '이 셸에 ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY이(가) 있어 그 폴더의 로그인보다 먼저 쓰일 수 있음'],
-    ['en', 'Sent to: the account and API Claude Code uses (configuration folder .claude-work)', 'ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY is set in that shell and may be used before that folder\'s login'],
+  for (const [lang, to, said, gateway] of [
+    ['ko', '보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude-work)', '이 실행이 받는 환경 변수 ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY이(가) 그 폴더의 로그인보다 먼저 쓰일 수 있음',
+      '이 실행이 받는 환경 변수 ANTHROPIC_BASE_URL, ANTHROPIC_CUSTOM_HEADERS이(가) 요청이 가는 주소나 요청의 헤더를 바꿀 수 있음'],
+    ['en', 'Sent to: the account and API Claude Code uses (configuration folder .claude-work)', 'The run\'s environment has ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY, which may be used before that folder\'s login',
+      'The run\'s environment has ANTHROPIC_BASE_URL, ANTHROPIC_CUSTOM_HEADERS, which may change the address its requests go to or the headers they carry'],
   ]) {
     const shownWith = async (over) => {
       const term = terminal();
@@ -513,7 +515,11 @@ test('brief from a shell that has credential variables set says so under where i
     // The sentence is a row of its own right after where it sends, wrapped where the terminal is narrower than it.
     assert.equal(lines.slice(at).join(' ').split(said).length, 2, lines.join('\n'));
     assert.ok(!lines.join('\n').includes('the-value-of-it') && !lines.join('\n').includes('the-other-value'));
-    assert.ok(!(await shownWith({ ANTHROPIC_API_KEY: '', ANTHROPIC_BASE_URL: 'http://127.0.0.1:9' })).some((l) => /그 폴더의 로그인|that folder's login/.test(l)), 'none set: nothing is said');
+    // A gateway's address and headers are no login: a sentence of their own says what they change, and no value of theirs.
+    const through = (await shownWith({ ANTHROPIC_API_KEY: '', ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', ANTHROPIC_CUSTOM_HEADERS: 'X-Team: the-value-of-it' })).join(' ');
+    assert.equal(through.split(gateway).length, 2, through);
+    assert.doesNotMatch(through, /그 폴더의 로그인|that folder's login|127\.0\.0\.1|the-value-of-it/);
+    assert.doesNotMatch((await shownWith({ ANTHROPIC_API_KEY: '', ANTHROPIC_BASE_URL: '' })).join(' '), /이 실행이 받는|The run's environment/, 'none set: nothing is said');
   }
   setLang('ko');
 });

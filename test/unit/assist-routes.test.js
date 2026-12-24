@@ -453,11 +453,11 @@ test('a preview carries the names of the credential variables set in the tower\'
   const unset = Object.fromEntries(CREDENTIAL_VARS.map((name) => [name, null]));
   await withEnv({ ...unset, ANTHROPIC_API_KEY: 'the-value-of-it', ANTHROPIC_BASE_URL: 'http://127.0.0.1:9' }, async () => {
     for (const body of await both()) {
-      assert.deepEqual(body.credentials, ['ANTHROPIC_API_KEY']);
-      assert.ok(!JSON.stringify(body).includes('the-value-of-it'));
+      assert.deepEqual([body.credentials, body.gateway], [['ANTHROPIC_API_KEY'], ['ANTHROPIC_BASE_URL']]);
+      assert.ok(!/the-value-of-it|127\.0\.0\.1:9/.test(JSON.stringify(body)));
     }
   });
-  await withEnv(unset, async () => { for (const body of await both()) assert.deepEqual(body.credentials, []); });
+  await withEnv(unset, async () => { for (const body of await both()) assert.deepEqual([body.credentials, body.gateway], [[], []]); });
 });
 
 test('a preview calls the configuration folder what the account band calls it, where two folders have one last name', async (t) => {

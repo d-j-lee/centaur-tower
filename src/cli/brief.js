@@ -138,6 +138,7 @@ export function previewRows(p, { cols }) {
   rows.push(...noted('bold', t('as.preview.none'), w));
   rows.push(...noted('dim', `${p?.folder ? t('as.preview.to', { folder: p.folder }) : t('as.preview.to.any')}${used === null ? '' : ` · ${t('as.preview.used', { used, max: p.maxRunsPerHour })}`}`, w));
   if (p?.credentials?.length) rows.push(...noted('yellow', t('as.preview.credentials', { names: p.credentials.join(', ') }), w));
+  if (p?.gateway?.length) rows.push(...noted('yellow', t('as.preview.gateway', { names: p.gateway.join(', ') }), w));
   if (p?.claude === false) rows.push(...noted('red', t('as.cli.noClaude'), w));
   return rows;
 }

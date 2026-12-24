@@ -317,16 +317,17 @@ test('a relative CLAUDE_CONFIG_DIR is the folder beside where this process runs:
   assert.equal(await configDir(undefined), null);
 });
 
-test('a preview names the variables of the run\'s environment that hold a login Claude Code takes before the folder\'s: their names and no value; an empty one is not set, and a gateway\'s address and extra headers are no login', () => {
-  const none = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS'];
+test('a preview names the variables of the run\'s environment that hold a login Claude Code takes before the folder\'s: their names and no value; and apart from them those that change where its requests go or what they carry. An empty one is not set', () => {
+  const gateway = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS'];
   for (const name of CREDENTIAL_VARS) {
     const p = previewWith({ CLAUDE_CONFIG_DIR: '/home/me/.claude-work', [name]: 'the-value-of-it' });
-    assert.deepEqual(p.credentials, none.includes(name) ? [] : [name], name);
+    assert.deepEqual([p.credentials, p.gateway], gateway.includes(name) ? [[], [name]] : [[name], []], name);
     assert.ok(!JSON.stringify(p).includes('the-value-of-it'), name);
-    assert.deepEqual(previewWith({ [name]: '' }).credentials, [], `${name}, empty`);
+    const empty = previewWith({ [name]: '' });
+    assert.deepEqual([empty.credentials, empty.gateway], [[], []], `${name}, empty`);
   }
   assert.deepEqual(previewWith({ ANTHROPIC_API_KEY: 'a', PATH: '/bin', ANTHROPIC_AUTH_TOKEN: 'b' }).credentials, ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'], 'in the order Claude Code takes them');
-  assert.deepEqual(previewWith({}).credentials, []);
+  assert.deepEqual([previewWith({}).credentials, previewWith({}).gateway], [[], []]);
 });
 
 test('one run: its owner\'s pid file lies beside its directory, never in it, and the record is kept once', async () => {

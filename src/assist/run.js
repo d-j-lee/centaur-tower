@@ -362,19 +362,25 @@ function loginFolder(env, roots) {
 
 /**
  * Of the credential and provider variables (CREDENTIAL_VARS), those that are no credential in the order Claude Code
- * picks one by, before the folder's login (GROUND-TRUTH §8): a gateway's address, and headers added to each request.
+ * picks one by (GROUND-TRUTH §8), and still change where its requests go or what they carry: a gateway's address, and
+ * headers added to each request.
  */
-const NO_LOGIN = Object.freeze(['ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS']);
-/** The variables set in `env` that a run may use before the folder's login, by name: an empty one is not set. */
-function credentialsIn(env) {
+const GATEWAY_VARS = Object.freeze(['ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS']);
+/**
+ * The variables set in `env` that a run may use before the folder's login, and those that change where its requests go or
+ * what they carry, by name: an empty one is not set.
+ * @returns {{credentials:string[], gateway:string[]}}
+ */
+function sendingVars(env) {
   const set = Object.fromEntries(Object.entries(env).filter(([, value]) => value));
-  return credentialNames(set, { platform: process.platform === 'win32' ? 'win32' : 'linux' }).filter((name) => !NO_LOGIN.includes(name));
+  const names = credentialNames(set, { platform: process.platform === 'win32' ? 'win32' : 'linux' });
+  return { credentials: names.filter((name) => !GATEWAY_VARS.includes(name)), gateway: names.filter((name) => GATEWAY_VARS.includes(name)) };
 }
 
 /**
  * What a run would send, exactly: the digest with the ask after it, masked (the ask too), and the system prompt; and
- * where to: `folder`, what the configuration folder whose login it uses is called, and `credentials`, the names of the
- * variables it may use before that login.
+ * where to: `folder`, what the configuration folder whose login it uses is called, `credentials`, the names of the
+ * variables it may use before that login, and `gateway`, of those that change where its requests go or what they carry.
  * `sha` is SHA-256 of the stdin bytes (UTF-8): a run sends the preview that has it, and nothing else.
  * @param {{detail:object, kind:string, ask?:string, lang?:string, now:number, policy:object, memos?:object[], env?:object, roots?:string[]}} o
  *   env: the environment the run will be started with, as assistOnce takes it · roots: the configuration folders read here
@@ -389,7 +395,7 @@ export function previewOf({ detail, kind, ask = '', lang = 'ko', now, policy, me
   return {
     kind, lang: lang === 'en' ? 'en' : 'ko', stdin, system: systemPrompt(kind, lang), chars: stdin.length, masked: d.masked,
     sha: crypto.createHash('sha256').update(stdin, 'utf8').digest('hex'), markers: d.markers, basis: d.basis,
-    folder: loginFolder(env, roots), credentials: credentialsIn(env), run, model: run.model, maxUsd: run.maxUsdPerRun,
+    folder: loginFolder(env, roots), ...sendingVars(env), run, model: run.model, maxUsd: run.maxUsdPerRun,
   };
 }
 

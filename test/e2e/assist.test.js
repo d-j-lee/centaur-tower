@@ -119,14 +119,16 @@ test('on: b, a preview of exactly what is sent, Send, a framed answer with its c
   t.after(() => { for (const [name, value] of Object.entries(were)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
   for (const name of CREDENTIAL_VARS) delete process.env[name];
   process.env.ANTHROPIC_API_KEY = 'the-value-of-it';
+  process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:9/the-address';
   await page.click('.assist-card .assist-preview');
   await page.waitForSelector('.assist-card .assist-preview-box');
   const box = await page.locator('.assist-card .assist-preview-box').innerText();
   const said = await page.locator('.assist-card .assist-preview-box p').allInnerTexts();
   const to = said.indexOf('보내는 곳: Claude Code가 쓰는 계정과 API(설정 폴더 .claude-work)');
   assert.ok(to >= 0, box);
-  assert.equal(said[to + 1], '이 셸에 ANTHROPIC_API_KEY이(가) 있어 그 폴더의 로그인보다 먼저 쓰일 수 있음');
-  assert.ok(!(await page.content()).includes('the-value-of-it'));
+  assert.equal(said[to + 1], '이 실행이 받는 환경 변수 ANTHROPIC_API_KEY이(가) 그 폴더의 로그인보다 먼저 쓰일 수 있음');
+  assert.equal(said[to + 2], '이 실행이 받는 환경 변수 ANTHROPIC_BASE_URL이(가) 요청이 가는 주소나 요청의 헤더를 바꿀 수 있음');
+  assert.ok(!/the-value-of-it|the-address/.test(await page.content()));
   assert.match(box, /가림 \d+/);
   assert.match(box, /sha [0-9a-f]{12}/);
   assert.match(box, /한도 \$/);
