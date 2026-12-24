@@ -1041,6 +1041,72 @@ test('what the evidence counts of the subagents is as it was: by where they stoo
   assert.deepEqual([row.evidence, row.editsAfter, row.counts.files, row.counts.filesAtLeast], ['stale', 2, 1, true]);
 });
 
+// ── A directory the session has left. What its subagents changed there stays its change, as its own edits there do; a check counts only by where it started and stands now ──
+const FIX = `${SHOP}/.claude/worktrees/fix`;
+/** One subagent for each file, each launched where the session stands and editing its file by its full path. */
+const helpers = (f, ...files) => { for (const file of files) f.agent({ type: 'general-purpose', description: 'x', build: (a) => a.tool('Edit', change(file)).end('ok') }); return f; };
+const goTo = (f, cwd) => { f.cwd = cwd; return f.say('here now'); };
+const npmTest = (f) => f.tool('Bash', { command: 'npm test' }, { text: 'ok' });
+/** The row's files, "at least" and evidence of the session `steps` make: before it goes back to where it started, and after. */
+async function stayedAndLeft(steps, o = {}) {
+  const out = [];
+  for (const back of [false, true]) {
+    const f = fake(o).prompt('go');
+    const home = f.cwd;
+    steps(f);
+    if (back) goTo(f, home);
+    const row = rowOf((await indexOf([f.end('ok')])).index, f.id);
+    out.push([row.counts.files, row.counts.filesAtLeast, row.evidence]);
+  }
+  return out;
+}
+
+test('what the subagents changed in a worktree or a scratch folder the session stood in stays counted after it leaves, in the number of files and in the evidence', async () => {
+  const [a, b, c, own] = ['a', 'b', 'c', 'own'].map((x) => `${FIX}/${x}.js`);
+  const cases = [
+    ['three subagents, and the session\'s own test there', (f) => npmTest(helpers(goTo(f, FIX), a, b, c)), [3, false, 'verified']],
+    ['three subagents and no check', (f) => helpers(goTo(f, FIX), a, b, c), [3, false, 'none']],
+    ['one edit of its own and three subagents\'', (f) => helpers(goTo(f, FIX).tool('Edit', change(own)), a, b, c), [4, false, 'none']],
+    ['one subagent in one worktree, then two in another', (f) => helpers(goTo(helpers(goTo(f, FIX), a), `${SHOP}/.claude/worktrees/b`), `${SHOP}/.claude/worktrees/b/a.js`, `${SHOP}/.claude/worktrees/b/b.js`), [3, false, 'none']],
+    ['a scratch folder outside the tree', (f) => helpers(goTo(f, '/tmp/p').tool('Edit', change('/tmp/p/own.js')), '/tmp/p/a.js', '/tmp/p/b.js', '/tmp/p/c.js'), [4, false, 'none']],
+    ['a folder of the tree whose files are scratch from its top', (f) => helpers(goTo(f, `${SHOP}/.claude/skills/x`), `${SHOP}/.claude/skills/x/SKILL.md`), [1, false, 'none']],
+    ['a shell command there, which names no file', (f) => goTo(f, FIX).agent({ type: 'general-purpose', description: 'x', build: (s) => s.tool('Bash', SED, { text: '' }).end('ok') }), [0, true, 'none']],
+    ['a subfolder of the worktree, and a file beside it', (f) => helpers(goTo(f, `${FIX}/src`), `${FIX}/src/a.js`, `${FIX}/lib/b.js`), [2, false, 'none']],
+    ['a file there named by a subagent that stands in the repository', (f) => helpers(goTo(goTo(f, FIX), SHOP), a), [1, false, 'none']],
+    ['a sibling folder', (f) => helpers(goTo(f, '/work/shop-web'), '/work/shop-web/a.js', '/work/shop-web/b.js'), [2, false, 'none']],
+  ];
+  for (const [name, steps, expected] of cases) assert.deepEqual(await stayedAndLeft(steps), [expected, expected], name);
+  const drive = 'C:\\Repo\\.claude\\worktrees\\fix';
+  const win = await stayedAndLeft((f) => helpers(goTo(f, drive), `${drive}\\a.ts`, '/c/repo/.claude/worktrees/fix/A.ts', 'C:\\REPO\\.claude\\worktrees\\FIX\\b.ts'), { cwd: 'C:\\Repo' });
+  assert.deepEqual(win, [[2, false, 'none'], [2, false, 'none']], 'on a drive, however the worktree is spelled');
+});
+
+test('a worktree the session never stood in is another checkout; so is one given to a subagent as its own, once the session that looked into it has left', async () => {
+  const never = await stayedAndLeft((f) => helpers(f, `${FIX}/a.js`, `${FIX}/b.js`));
+  assert.deepEqual(never.map(([files]) => files), [0, 0]);
+  // The session goes to look at what a subagent did in the checkout it was given, and another subagent works beside it there.
+  const given = (f, then = (x) => x) => {
+    f.workflow({ agents: [{ label: 'x', worktree: true, build: (a) => a.tool('Edit', change(`${a.cwd}/a.js`)) }] });
+    const dir = f.workflows[0].agents[0].meta.worktreePath;
+    return then(goTo(f, dir), dir);
+  };
+  assert.deepEqual((await stayedAndLeft((f) => given(f))).map(([files]) => files), [1, 0]);
+  assert.deepEqual((await stayedAndLeft((f) => given(f, (g, dir) => helpers(g, `${dir}/b.js`)))).map(([files]) => files), [2, 1], 'the one that was given no worktree is the session\'s');
+  // Given a worktree of its own, it wrote into another one the session has stood in, by the file's full path.
+  const across = await stayedAndLeft((f) => goTo(f, FIX).workflow({ agents: [{ label: 'x', worktree: true, cwd: SHOP, build: (a) => a.tool('Edit', change(`${FIX}/a.js`)) }] }));
+  assert.deepEqual(across.map(([files]) => files), [1, 1]);
+});
+
+test('a test a subagent runs in a worktree the session has left verifies nothing: not an edit made in the repository since, nor the edits made there', async () => {
+  const testIn = (f, cwd) => f.agent({ type: 'general-purpose', description: 'test it', build: (a) => { a.cwd = cwd; npmTest(a).end('ok'); } });
+  const evidence = async (f) => { const row = rowOf((await indexOf([f.end('ok')])).index, f.id); return [row.counts.files, row.evidence]; };
+  const left = () => goTo(helpers(goTo(fake().prompt('go'), FIX), `${FIX}/a.js`, `${FIX}/b.js`, `${FIX}/c.js`), SHOP);
+  assert.deepEqual(await evidence(testIn(left(), FIX)), [3, 'none'], 'the three edits made there');
+  assert.deepEqual(await evidence(testIn(left().tool('Edit', change('here.js')), FIX)), [4, 'none'], 'an edit made in the repository afterwards');
+  assert.deepEqual(await evidence(testIn(npmTest(left()).tool('Edit', change('here.js')), FIX)), [4, 'stale'], 'the session\'s own test stands, before that edit');
+  assert.deepEqual(await evidence(testIn(left().tool('Edit', change('here.js')), SHOP)), [4, 'verified'], 'one run where the session stands does');
+});
+
 test('a subagent\'s denied command that changes files is a change to the evidence, as the session\'s own is; a denied edit is none', async () => {
   const DENIED = { error: 'no', denial: 'user-rejected' };
   const f = fake().prompt('go');

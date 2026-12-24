@@ -102,12 +102,14 @@ export function fileKeyOf(p, cwd = null) {
  * Yes when `cwd` is the directory the session started in or the one it is in now, or lies below
  * one of them — but not inside a worktree the session itself is not in: that is another checkout,
  * and a test passing there has not checked the edits made here.
+ * @param {{cwd?:string|null, cwdNow?:string|null, stood?:Stood}} session `stood`: where else it has stood, given only to
+ *   ask about what was changed (stoodApart); a check is asked about without it
  * @returns {boolean|null} null when it cannot be told: no directory given, or the session never said where it is
  */
 export function inTree(session, cwd) {
   const roots = rootsOf(session);
   if (typeof cwd !== 'string' || cwd === '' || !roots.length) return null;
-  if (!roots.some((root) => isWithin(cwd, root))) return false;
+  if (!roots.some((root) => isWithin(cwd, root)) && !stoodOver(session, cwd).length) return false;
   return !otherCheckout(session, cwd);
 }
 
@@ -118,7 +120,27 @@ const rootsOf = (session) => [session?.cwd, session?.cwdNow].filter((dir) => typ
 export function otherCheckout(session, cwd) {
   if (typeof cwd !== 'string' || cwd === '') return false;
   const worktree = WORKTREE.exec(resolveDots(cwd))?.[1];
-  return !!worktree && !rootsOf(session).some((root) => isWithin(root, worktree));
+  return !!worktree && !rootsOf(session).some((root) => isWithin(root, worktree)) && session?.stood?.worktrees.has(fileKeyOf(worktree)) !== true;
+}
+
+/**
+ * Where a session has stood, beside where it started and where it is now, as fileKeyOf() spells it: the directories, and
+ * the worktrees they are in. Looked up, never walked: a session can have stood in thousands.
+ * @typedef {{dirs:Set<string>, worktrees:Set<string>}} Stood
+ */
+
+/** Adds a directory, and every worktree it is in, to where a session has stood. */
+export function addStood(stood, dir) {
+  stood.dirs.add(fileKeyOf(dir).replace(/\/+$/, ''));
+  for (let at = resolveDots(dir), worktree; (worktree = WORKTREE.exec(at)?.[1]); at = worktree.slice(0, worktree.lastIndexOf('/.claude/worktrees/'))) stood.worktrees.add(fileKeyOf(worktree));
+}
+
+/** The directories in `session.stood` that `path` is, or lies below. */
+export function stoodOver(session, path) {
+  const over = [];
+  if (!session?.stood?.dirs.size) return over;
+  for (let at = fileKeyOf(path) ?? ''; at; at = at.slice(0, Math.max(0, at.lastIndexOf('/')))) if (session.stood.dirs.has(at)) over.push(at);
+  return over;
 }
 
 /**

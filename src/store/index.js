@@ -16,7 +16,7 @@ import { changesProject, createSession, cwdAt, ingestLine, sessionTitle, tally }
 import { buildStory } from '../core/story.js';
 import { TIMING, asRead, backgroundOpen, inferStatus, promptAnswered, tailOpenOf } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
-import { coversTree, evidenceFor, fileKeyOf, inTree, otherCheckout, spelledPath, wholePath } from '../core/evidence.js';
+import { addStood, coversTree, evidenceFor, fileKeyOf, inTree, otherCheckout, spelledPath, stoodOver, wholePath } from '../core/evidence.js';
 import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
 import { northStarOf } from '../core/northstar.js';
 import { actsOf, afterDirectives, awaited, callOutcome, findCalls } from '../core/outcome.js';
@@ -26,7 +26,7 @@ import { changedFilesOf, changedRowsOf, fleetSince, sinceBaseline, sinceOf, stop
 import { accountBand, accountBands } from '../core/fleet.js';
 import { accountKeyOf, folderNames } from '../core/partition.js';
 import { MASK, keptId, redact, sealed } from '../core/redact.js';
-import { MOUNTED_DRIVE, NAME_KEEP, asText, baseName, clip, headline, isScratchPath, relPath, resolveDots } from '../core/text.js';
+import { MOUNTED_DRIVE, NAME_KEEP, asText, baseName, clip, headline, isScratchPath, isWithin, relPath, resolveDots } from '../core/text.js';
 import { normalize } from '../core/normalize.js';
 import { EDIT_TOOLS, filePathOf } from '../core/tools.js';
 import { canonicalPath, inClaudeDir, insideDir, isNetworkPath, maskKindOf, maskValues, mayAskDisk, policyWhy, rootKind } from '../core/pathpolicy.js';
@@ -196,6 +196,27 @@ const nameOf = (abs) => abs.slice(Math.max(abs.lastIndexOf('/'), abs.lastIndexOf
 
 /** The order of what a session and its subagents did, as fileEdits lists it: by time, the session's own first, by line. */
 const inOrder = (x, y) => (x.t ?? 0) - (y.t ?? 0) || x.main - y.main || x.l - y.l;
+
+/** Does a change of the file at `path` (wholePath) change the project, seen from any directory the session `own` calls its own or has stood in (stoodApart)? */
+const countsFrom = (own, path) => changesProject(own, path) || stoodOver(own, path).some((dir) => changesProject({ cwd: dir, cwdNow: dir }, path));
+
+/**
+ * Where a session has stood (`cwdLog`) that says of a change more than the directory it started in does: a worktree, or a
+ * folder whose files are scratch by their path (`/tmp/p`, `.claude/skills/x`). What was changed there is the session's
+ * change whether it still stands there or has left, as its own edits there are. Any other directory, and one below a
+ * directory already here, says nothing new and is left out.
+ * @returns {import('../core/evidence.js').Stood & {key:string}} key: the same for the same directories
+ */
+function stoodApart(session) {
+  const stood = { dirs: new Set(), worktrees: new Set(), key: '' };
+  const own = { cwd: session.cwd, cwdNow: null, stood };
+  for (const dir of new Set(session.cwdLog.map((x) => x.cwd))) {
+    const file = wholePath(`${dir}/-`);
+    if (otherCheckout(own, file) || !countsFrom(own, file)) addStood(stood, dir);
+  }
+  stood.key = [...stood.dirs].join('\n');
+  return stood;
+}
 
 /** The number of the turn a line of the session's own transcript is in (a turn starts at its line), or null. */
 function turnAtLine(turns, line) {
@@ -694,15 +715,15 @@ export class Index extends EventEmitter {
    * The count of the files the session and its subagents changed, and their rows once a detail asked for them
    * (changedRows). Most new lines change no file, so both stand until what they are read from moves: the changes and the
    * file-changing commands of the session or of a subagent (their `changesRev`), the directory the session is in, which
-   * says what is its own (delegatedWork) and what its rows are relative to, or the worktree a subagent's meta names. Told
-   * by a look at each subagent, never at a change. The count since the human looked (sinceFor) stands as long, and no
-   * longer than its baseline.
+   * says what is its own (delegatedWork) and what its rows are relative to, the worktrees and scratch folders it has stood
+   * in (`work.stood`), or the worktree a subagent's meta names. Told by a look at each subagent, never at a change. The
+   * count since the human looked (sinceFor) stands as long, and no longer than its baseline.
    * @returns {{of:unknown[], count:{n:number, added:number, removed:number, atLeast:boolean}, rows:object|null,
    *   since:{baseline:number|null, count:object}|null}}
    */
   changedIn(e, work) {
     const s = e.session;
-    const of = [s, s.changesRev, s.cwdNow];
+    const of = [s, s.changesRev, s.cwdNow, work?.stood];
     for (const a of e.agents.values()) of.push(a.session, a.session.changesRev, a.meta?.worktree);
     const kept = e.memo?.files;
     if (kept?.of.length === of.length && kept.of.every((x, i) => x === of[i])) return kept;
@@ -1815,28 +1836,30 @@ export class Index extends EventEmitter {
    * about this one: its passing test has not checked the edits made here.
    *
    * Each subagent's part (agentWork) is kept on the entry, and read again only once what it is read from has moved: that
-   * subagent, the worktree its meta names, or the directories the session calls its own. A line the session writes from
-   * where it stood reads none of them again, however many there are. What the subagent changed stands longer, over every
-   * line of its own that changes no file (its `changesRev`): then only its commands are read again.
-   * @returns {null|{changes:(number|null)[], runs:object[], sent:object[], touched:object[], last:object[]}} null for a
-   *   session with no subagent; the parts one after another, so `touched` is not in order of time
+   * subagent, the worktree its meta names, the directories the session calls its own, or the worktrees and scratch folders
+   * it has stood in (stoodApart, worked out once for them all). A line the session writes from where it stood reads none of
+   * them again, however many there are. What the subagent changed stands longer, over every line of its own that changes no
+   * file (its `changesRev`): then only its commands are read again.
+   * @returns {null|{changes:(number|null)[], runs:object[], sent:object[], touched:object[], last:object[], stood:string}} null
+   *   for a session with no subagent; the parts one after another, so `touched` is not in order of time · stood: stoodApart's key
    */
   delegatedWork(e) {
     if (!e.agents.size) { e.parts = null; return null; }
     const work = { changes: [], runs: [], sent: [], touched: [], last: [] };
     const parts = new Map();             // a new one each pass: a subagent that is gone leaves with the old one
     const placed = new Map();
+    const stood = stoodApart(e.session);
     for (const a of e.agents.values()) {
       const { rev, changesRev } = a.session;
-      const of = [a.session, changesRev, a.meta?.worktree ?? null, e.session.cwd, e.session.cwdNow];     // what its changes are read from
+      const of = [a.session, changesRev, a.meta?.worktree ?? null, e.session.cwd, e.session.cwdNow, stood.key];     // what its changes are read from
       let part = e.parts?.get(a.agentId);
       const stands = !!part && part.of.every((x, i) => x === of[i]);
-      if (!stands || part.rev !== rev) { part = { of, rev, ...this.agentWork(e.session, a, placed, stands ? part : null) }; this.builds.parts += 1; }
+      if (!stands || part.rev !== rev) { part = { of, rev, ...this.agentWork(e.session, a, { placed, stood }, stands ? part : null) }; this.builds.parts += 1; }
       parts.set(a.agentId, part);
       for (const list of Object.keys(work)) for (const x of part[list]) work[list].push(x);
     }
     e.parts = parts;
-    return work;
+    return { ...work, stood: stood.key };
   }
 
   /**
@@ -1848,9 +1871,15 @@ export class Index extends EventEmitter {
    * file is none. A shell command that changes files, and was not denied, names none of them: it comes without a key,
    * from a subagent that worked here. `last` is when its transcript was last written, which its row does not say once
    * its notice came (afterDirectives reads it).
+   *
+   * Of what was changed (`changes`, `touched`), a worktree or a scratch folder the session has stood in is its own, though
+   * it has left. Of a check (`runs`) only where it started and stands now are: one run in a worktree it has left has not
+   * checked the tree it is in. The worktree a subagent was given stays that subagent's, though the session looked into it.
    * @param {object} session the session's model @param {{agentId:string, session:object, meta:object|null}} a
-   * @param {Map<string|null, {cwd:string|null, other:boolean, covers:boolean|null, files:Map<string, object>}>} placed what
-   *   each directory is to the session, and what the files named from it are, shared by the subagents read in one pass
+   * @param {object} pass what the subagents read in one pass share
+   * @param {Map<string|null, {cwd:string|null, other:boolean, covers:boolean|null, files:Map<string, object>}>} pass.placed
+   *   what each directory is to the session, and what the files named from it are
+   * @param {ReturnType<typeof stoodApart>} pass.stood
    * @param {{changes:(number|null)[], touched:object[]}|null} kept its part as read before, where its changes still stand:
    *   they are taken from it and none is read
    * @returns {{changes:(number|null)[], runs:object[], sent:object[], touched:{t:number|null, key:string|null,
@@ -1858,7 +1887,7 @@ export class Index extends EventEmitter {
    *   last:{agentId:string, t:number|null}[]}} `path`: the file's whole path (wholePath) · `open`: an edit with no result
    *   yet, or whose result never came
    */
-  agentWork(session, a, placed, kept) {
+  agentWork(session, a, { placed, stood }, kept) {
     const changes = kept?.changes ?? [];
     const runs = [];
     // What a subagent's commands sent off the machine leaves it from wherever it stood: the session's ledger and its since
@@ -1871,12 +1900,18 @@ export class Index extends EventEmitter {
     }
     // The directories the session calls its own, each once: most sessions stay in the one they started in.
     const own = { cwd: session.cwd, cwdNow: session.cwdNow === session.cwd ? null : session.cwdNow };
+    // …and for what was changed, where it has stood too.
+    const everOwn = { ...own, stood };
+    // The worktree it was given (its meta says so): its work is on that checkout — except a file it wrote here by its full path.
+    const given = a.meta?.worktree ?? null;
+    const away = !!given;
     // Record by record, by where the subagent was when it wrote it.
     const at = (line) => {
       const cwd = cwdAt(a.session, line);
+      const key = away ? `${given}\n${cwd}` : cwd;          // the files of the worktree it was given are read otherwise
       // Standing in another checkout, or in a scratch directory outside the session's tree, it is not working on this tree.
-      if (!placed.has(cwd)) placed.set(cwd, { cwd, other: otherCheckout(own, cwd) || (isScratchPath(cwd) && inTree(own, cwd) !== true), covers: coversTree(own, cwd), files: new Map() });
-      return placed.get(cwd);
+      if (!placed.has(key)) placed.set(key, { cwd, other: otherCheckout(everOwn, cwd) || (isScratchPath(cwd) && inTree(everOwn, cwd) !== true), covers: coversTree(own, cwd), files: new Map() });
+      return placed.get(key);
     };
     // The file a change names, or null: a shell command's change names none. A path is worked out once for each directory it
     // was written from, as the subagents of one session often change the same files. `inside`: in the session's own tree ·
@@ -1887,17 +1922,16 @@ export class Index extends EventEmitter {
       let file = files.get(c.p);
       if (!file) {
         const whole = wholePath(c.p, cwd);
-        const inside = inTree(own, whole) === true;
-        const named = c.p === whole ? inside : inTree(own, c.p) === true;
-        file = { path: whole, key: fileKeyOf(c.p, cwd), inside, named, other: !inside && otherCheckout(own, whole), counts: changesProject(own, whole) };
+        const by = away && isWithin(whole, given) ? own : everOwn;
+        const inside = inTree(by, whole) === true;
+        const named = c.p === whole ? inside : inTree(by, c.p) === true;
+        file = { path: whole, key: fileKeyOf(c.p, cwd), inside, named, other: !inside && otherCheckout(by, whole), counts: countsFrom(by, whole) };
         files.set(c.p, file);
       }
       return file;
     };
     // A file it changed in the session's own tree is the session's change wherever the subagent stood: an Edit or Write names its full path.
     const inThisTree = (c) => fileAt(c)?.named === true;
-    // Given a worktree of its own (its meta says so), its work is on that checkout — except a file it wrote here by its full path.
-    const away = !!a.meta?.worktree;
     // A change counts wherever else the subagent stood, like the session's own edit to any file that is not scratch. A check must have run in the tree or above it to say anything about it. Where
     // the place cannot be told the change still counts and the check does not: neither then claims anything.
     if (!away) {

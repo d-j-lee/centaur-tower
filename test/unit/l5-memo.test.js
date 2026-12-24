@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fake, tmpDir, T0 } from '../helpers.js';
+import { fake, growth, tmpDir, T0 } from '../helpers.js';
 import { writeTree, encodeCwd } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
@@ -160,6 +160,40 @@ test('only the subagent that moved is read again; a line of the session reads no
   // Which files are the session's hangs on where it stands: from a worktree, that checkout is its own too.
   fs.appendFileSync(fileOf(root, f), `${JSON.stringify({ type: 'progress', timestamp: new Date(f.clock + 2000).toISOString(), sessionId: f.id, cwd: '/work/shop-api/.claude/worktrees/w' })}\n`);
   assert.deepEqual(await look(), [11, 6], 'the session moved: every one');
+});
+
+test('a worktree or a scratch folder the session stood in between two looks is read into its subagents\' work; any other directory, and one it knows, reads none again', async () => {
+  const fix = '/work/shop-api/.claude/worktrees/fix';
+  const f = fake().prompt('go');
+  for (const dir of [fix, '/tmp/p']) f.agent({ type: 'general-purpose', description: 'x', build: (a) => { a.cwd = dir; edited(a, `${dir}/a.js`).end('ok'); } });
+  const { index, write } = await growing(f.end('ok'));
+  const look = async (...dirs) => {
+    if (dirs.length) await write((s) => { for (const dir of [...dirs, '/work/shop-api']) { s.cwd = dir; s.say('here'); } });
+    const { counts } = index.overview().sessions[0];
+    return [index.builds.parts, counts.files];
+  };
+  assert.deepEqual(await look(), [2, 0], 'the session has stood in neither');
+  assert.deepEqual(await look('/work/shop-web', '/work/shop-api/src'), [2, 0], 'out and back between two looks: a neighbour, and a folder of the tree');
+  assert.deepEqual(await look(fix), [4, 1], 'a worktree');
+  assert.deepEqual(await look('/tmp/p'), [6, 2], 'a scratch folder');
+  assert.deepEqual(await look(`${fix}/src`, fix, '/tmp/p/deep', '/work/shop-web'), [6, 2], 'where it has been, and folders below');
+});
+
+test('the directories a session has stood in, however many, cost its subagents\' work no more than their number', async () => {
+  // Its subagent edited one file in each, by its full path. A list of the directories walked for each file grows with their square.
+  const sizes = new Map();
+  for (const n of [400, 1600]) {
+    const f = fake().prompt('go');
+    const dirs = Array.from({ length: n }, (_, i) => (i % 2 ? `/tmp/p${i}` : `/work/shop-api/.claude/worktrees/w${i}`));
+    f.agent({ type: 'general-purpose', description: 'x', build: (a) => { for (const dir of dirs) { a.cwd = dir; edited(a, `${dir}/a.js`); } a.end('ok'); } });
+    for (const dir of [...dirs, '/work/shop-api']) { f.cwd = dir; f.say('here'); }
+    const { index } = await indexOf([f.end('ok')], () => f.clock + MIN);
+    assert.equal(index.overview().sessions[0].counts.files, n);
+    sizes.set(n, { index, e: index.entries.get(f.id) });
+  }
+  const pass = (size) => { const { index, e } = sizes.get(size.length); e.parts = null; index.delegatedWork(e); };
+  const cost = growth('.'.repeat(1600), '.'.repeat(400), pass);
+  assert.ok(cost.ok, cost.detail);
 });
 
 test('a subagent whose meta comes in late is read again: the worktree it names is where it worked', async () => {
