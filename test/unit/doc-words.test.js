@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { fake, load, T0 } from '../helpers.js';
 import { callOutcome } from '../../src/core/outcome.js';
 import { followedWords } from '../../web/js/ledger.js';
-import { setLang, t } from '../../web/js/i18n.js';
+import { langKeys, setLang, t } from '../../web/js/i18n.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const linesOf = (file) => fs.readFileSync(path.join(ROOT, ...file.split('/')), 'utf8').split(/\r?\n/);
@@ -66,4 +66,13 @@ test('GUIDE says that a bare "거부함" tells nothing of a request without a ca
   assert.equal(words(null), '', 'the same call, asked about by a hook that sent no id');
   const bare = section('docs/GUIDE.md', '### 장부 읽기').filter((l) => /`거부함`(?:만|뿐)/.test(l)).join('\n');
   assert.match(bare, /옛 훅.*권한 확인.*id가 없/, 'GUIDE, where it says what a bare 거부함 means');
+});
+
+test('GUIDE names the ledger\'s words as the ledger says them: why nobody can tell how a call ended, and what followed a directive', () => {
+  setLang('ko');
+  const text = section('docs/GUIDE.md', '### 장부 읽기').join('\n');
+  const plainWord = (k) => k.startsWith('flow.after.') && !k.endsWith('.tip') && !/[{}]/.test(t(k));      // one said with a number or beside a check is told by an example
+  const said = langKeys().ko.filter((k) => k.startsWith('flow.came.why.') || plainWord(k));
+  assert.ok(said.length >= 14, said.join(' '));
+  assert.deepEqual(said.filter((k) => !text.includes(`\`${t(k)}\``)).map((k) => `${k}: ${t(k)}`), []);
 });

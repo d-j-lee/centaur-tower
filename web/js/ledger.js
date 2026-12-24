@@ -170,6 +170,12 @@ export function followedWords(x) {
   if (x?.kind === 'approval') return decidedWords(x) && cameWords(x.came, { denied: deniedHere(x) });
   return (x?.kind === 'directive' || x?.kind === 'queued') && deliveredWords(x) ? afterWords(x.after) : '';
 }
+/**
+ * Do the words of what followed an entry rest on what was not seen: no edit and no check, none before the human's next
+ * words, or edit tools that changed no project file? Then more may have been done than they say, and what may not show
+ * is said beside them (flow.after.unseen.tip): in the page's tip and at the foot of the cockpit's decisions window.
+ */
+export const restsOnUnseen = (x) => followedWords(x) !== '' && !!(x.after?.none || x.after?.scratchOnly || x.after?.end === 'cut');
 /** The words said of an entry, and after them what followed it. */
 const followedBy = (said, followed) => (followed ? t('flow.came', { said, came: followed }) : said);
 

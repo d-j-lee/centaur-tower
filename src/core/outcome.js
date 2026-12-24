@@ -471,9 +471,10 @@ function turnEnd(turn, last, stop, status) {
  *   jobs?:number, end?:'waiting'|'interrupted'|'stopped'|'limit'|'failed'|'cut', with?:number, none?:true}>} by the
  *   directive's id, only where there is something to say · files: the project files changed, by the session or a subagent
  *   launched in the window; least: maybe more · shellOnly: only commands that change files, which name none · scratchOnly:
- *   every edit the session made in the window has its result and changed only files outside the project, and no subagent
- *   changed a file or ran a check in it, or may have (agentsActed) · checks: each kind's latest; later: more changes were made
- *   or asked for after a pass; elsewhere: only in another tree; agent: a subagent ran it · agents: launched and at work ·
+ *   every edit the session made in the window with an edit tool has its result and changed only files outside the project,
+ *   and no subagent changed a file or ran a check in it, or may have (agentsActed); what a script or an MCP tool changed is
+ *   not known · checks: each kind's latest; later: more changes were made or asked for after a pass; elsewhere: only in
+ *   another tree; agent: a subagent ran it · agents: launched and at work ·
  *   jobs: background work launched · end: how the turn ended, or `cut`: the human's next words were read, and before them
  *   there was what `none` says · with: the turn's other words of the human read at the same place · none: the turn is
  *   over, and in the window the record holds no edit and no check, the session's or a subagent's, nor one that may have been

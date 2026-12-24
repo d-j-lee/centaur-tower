@@ -33,7 +33,7 @@ test('the words of what followed a directive, in both languages, in one order', 
     [{ files: 2, checks: [check('test', 'pass')] }, '전달됨 · 그 뒤 파일 2개 변경 · 테스트 통과', 'delivered · then 2 file(s) changed · tests passed'],
     [{ files: 2, checks: [check('test', 'pass', { later: true })] }, '전달됨 · 그 뒤 파일 2개 변경 · 테스트 통과(그 뒤에 파일을 바꾸는 편집이나 명령이 더 있음)', 'delivered · then 2 file(s) changed · tests passed (more edits or file-changing commands came after)'],
     [{ files: 1, least: true, agents: 1 }, '전달됨 · 그 뒤 파일 1개 이상 변경 · 서브에이전트 1개 작업 중', 'delivered · then at least 1 file(s) changed · 1 subagent(s) at work'],
-    [{ scratchOnly: true }, '전달됨 · 그 뒤 임시 파일이나 .claude 파일만 변경', 'delivered · then only temporary or .claude files changed'],
+    [{ scratchOnly: true }, '전달됨 · 그 뒤 편집 도구로는 임시 파일이나 .claude 파일만 변경', 'delivered · then edit tools changed only temporary or .claude files'],
     [{ checks: [check('test', 'pass', { elsewhere: true })] }, '전달됨 · 그 뒤 테스트 통과(다른 트리)', 'delivered · then tests passed (another tree)'],
     [{ checks: [check('lint', 'fail', { agent: true })] }, '전달됨 · 그 뒤 린트 실패(서브에이전트)', 'delivered · then lint failed (subagent)'],
     [{ checks: [check('test', 'masked')] }, '전달됨 · 그 뒤 테스트 결과 가려짐', 'delivered · then tests: result hidden'],
@@ -45,7 +45,7 @@ test('the words of what followed a directive, in both languages, in one order', 
     [{ end: 'interrupted' }, '전달됨 · 그 뒤 중단됨', 'delivered · then interrupted'],
     [{ end: 'stopped' }, '전달됨 · 그 뒤 멈춤', 'delivered · then stopped'],
     [{ end: 'failed' }, '전달됨 · 그 뒤 오류로 끝남', 'delivered · then ended on an error'],
-    [{ end: 'cut' }, '전달됨 · 그 뒤 곧바로 사람이 다음 말을 보냄', 'delivered · then other words followed'],
+    [{ end: 'cut' }, '전달됨 · 그 뒤 편집·검사가 보이기 전에 사람의 다음 말이 옴', 'delivered · then your next words came before any edit or check was seen'],
     [{ files: 1, with: 1 }, '전달됨 · 그 뒤 파일 1개 변경 (사람의 다른 말 1개와 함께 전달됨)', 'delivered · then 1 file(s) changed (handed over with 1 other message(s))'],
     // At most two checks: a failure first, then a hidden result, then a pass with more work after it.
     [{ checks: [check('test', 'pass'), check('typecheck', 'pass', { later: true }), check('lint', 'masked'), check('build', 'fail')] }, '전달됨 · 그 뒤 빌드 실패 · 린트 결과 가려짐 · 검사 2개 더', 'delivered · then build failed · lint: result hidden · 2 more check(s)'],
@@ -77,11 +77,20 @@ test('a ledger row says what followed after what the entry came to, a queued pro
   assert.equal(ledgerWords({ kind: 'directive', outcome: null, after }, ledgerOutcome), '');
 });
 
-test('the tips say the order is not a cause, and what `none` leaves out; a turn\'s own decisions row does not say it again', () => {
+test('the tips say the order is not a cause, and beside words of what was not seen, what may not show; a turn\'s own decisions row does not say it again', () => {
+  const SAYS = {
+    ko: ['기록에 놓인 차례입니다. 이 지시 때문이라는 뜻은 아닙니다.', '편집 도구로 바꾼 파일과 검사가 보이지 않았습니다.', '스크립트, MCP, 워크플로가 바꾼 것은 보이지 않을 수 있고, 푸시와 PR은 이 장부에 제 줄이 있습니다.'],
+    en: ['The order in the record. It does not say this directive caused it.', 'No file changed with an edit tool and no check was seen.', 'Changes made by scripts, MCP tools or workflows may not show, and pushes and PRs have rows of their own here.'],
+  };
+  for (const [lang, [order, none, hidden]] of Object.entries(SAYS)) {
+    setLang(lang);
+    // The caveat stands beside each of the three words that rest on what was not seen; that nothing was, beside `none` alone.
+    const cases = [[{ files: 1 }, order], [{ shellOnly: true }, order], [{ files: 1, end: 'limit' }, order],
+      [{ none: true }, `${order}\n${none} ${hidden}`], [{ scratchOnly: true }, `${order}\n${hidden}`], [{ scratchOnly: true, checks: [check('test', 'pass')] }, `${order}\n${hidden}`], [{ end: 'cut' }, `${order}\n${hidden}`],
+      [{ end: 'cut', with: 1 }, `${order}\n${hidden}`], [undefined, null]];
+    for (const [after, tip] of cases) assert.equal(ledgerTip(row(after)), tip, `${lang} ${JSON.stringify(after)}`);
+  }
   setLang('ko');
-  assert.equal(t('flow.after.tip'), '기록에 놓인 차례입니다. 이 지시 때문이라는 뜻은 아닙니다.');
-  assert.equal(t('flow.after.none.tip'), '편집 도구로 바꾼 파일과 검사가 보이지 않았습니다. 스크립트, MCP, 워크플로가 바꾼 것은 보이지 않을 수 있고, 푸시와 PR은 이 장부에 제 줄이 있습니다.');
-  assert.deepEqual([row({ files: 1 }), row({ none: true }), row(undefined)].map(ledgerTip), [t('flow.after.tip'), `${t('flow.after.tip')}\n${t('flow.after.none.tip')}`, null]);
   const unsaid = [{ end: 'later_word' }, { checks: [check('test', 'later_word')], with: 1 }];
   assert.deepEqual([...unsaid.map(row), { kind: 'approval', outcome: 'allow', came: { what: 'later_word' } }].map(ledgerTip), [null, null, null], 'words this page does not know are not on the row: no tip about them');
   assert.equal(inTurnDecisions([row({ files: 1 })]), '지시 · 전달됨');

@@ -6,7 +6,7 @@
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { hhmm, outboundWords, wakeGlyph, wakeLabel, STATE_STYLE, STATE_GLYPH } from '../../../../web/js/words.js';
 import { stopWords } from '../../../../web/js/delivery.js';
-import { kindWord, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, ranAnyway } from '../../../../web/js/ledger.js';
+import { kindWord, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, ranAnyway, restsOnUnseen } from '../../../../web/js/ledger.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
 import { wrap } from '../../brief.js';
 import { aside } from '../../term.js';
@@ -18,7 +18,11 @@ const RAW_LINES = 40;
 const RAW_CHARS = 4000;
 /** How many intentions the head shows. */
 const INTENTS = 3;
-/** The note under the decisions, by the words on the screen that need one: how a call ended (`came`), what followed a directive (`after`). */
+/**
+ * The note under the decisions, by the words on the screen that need one: how a call ended (`came`), what followed a
+ * directive (`after`). Under it, where such words rest on what was not seen (web/js/ledger.js restsOnUnseen), what may
+ * not show: the page's words, on as many rows as they need.
+ */
 const FOOT = { came: 'ov.fl.came', after: 'ov.fl.after', both: 'ov.fl.both' };
 const HUMAN = new Set(['steer', 'directive', 'compact']);
 
@@ -132,7 +136,8 @@ export function createFlow(ctx) {
 
   /**
    * What was decided, a row each; and, where a row says how its call ended or what followed a directive, the note at the
-   * foot of the window (FOOT): what those words leave out, which the page says in their title (web/js/flow.js ledgerTip).
+   * foot of the window (FOOT) and the rows under it (`hidden`): what those words leave out, which the page says in their
+   * title (web/js/flow.js ledgerTip).
    * What such a row came to, with its reason and what followed, stands under it, on lines of its own: after a long
    * command it would be the first to be cut.
    */
@@ -144,7 +149,8 @@ export function createFlow(ctx) {
       commands: v.commands ?? [], prs: v.prs ?? [], sentByAgents: v.sentByAgents ?? [], stop: v.stop ?? null });
     const body = [{ pieces: [['bold', t('ov.fl.decisions', { n: all.length })]] }];
     let came = false;                                  // whether some row says how its call ended,
-    let after = false;                                 // …and some row what followed a directive
+    let after = false;                                 // …some row what followed a directive,
+    let unseen = false;                                // …and some such row in words that rest on what was not seen
     for (const x of all) {
       // The page's words for the row (web/js/ledger.js ledgerWords), its reason said without a terminal in a headless session (K5).
       const said = ledgerWords(x, outcomeWords, v.headless === true);
@@ -155,11 +161,12 @@ export function createFlow(ctx) {
       if (!followed) continue;
       if (x.kind === 'approval') came = true;
       else after = true;
+      if (restsOnUnseen(x)) unseen = true;
       const style = ranAnyway(x) ? 'red' : 'dim';
       for (const line of wrap(said, Math.max(8, cols - 7), { even: true })) body.push({ pieces: [['', '      '], [style, line]] });
     }
     const foot = came && after ? FOOT.both : came ? FOOT.came : after ? FOOT.after : null;
-    return { body, note: foot ? [['dim', t(foot)]] : null };
+    return { body, note: foot ? [['dim', t(foot)]] : null, hidden: unseen ? wrap(t('flow.after.unseen.tip'), Math.max(8, cols - 1), { even: true }) : [] };
   }
 
   function openRaw() {
@@ -191,7 +198,13 @@ export function createFlow(ctx) {
       const room = Math.max(1, rows - lead.length);
       let out;
       if (mode === 'raw') out = scroll.layout({ cols, rows: room, head: [['bold', t('raw.h')], ['dim', ` · ${t('raw.line', { n: `${raw.from}–${raw.to}` })}`]], body: rawBody(cols), keys: t('ov.fl.keys.raw') });
-      else if (mode === 'decisions') out = scroll.layout({ cols, rows: room, head, ...decisionsBody(cols), keys: t('ov.fl.keys.decisions') });
+      else if (mode === 'decisions') {
+        const { body, note, hidden } = decisionsBody(cols);
+        // Whole or not at all: a window too low for them beside its title, a row of the list, the note and the keys keeps those.
+        const under = hidden.length <= room - 4 ? hidden : [];
+        out = scroll.layout({ cols, rows: room - under.length, head, body, note, keys: t('ov.fl.keys.decisions') });
+        out.splice(-1, 0, ...under.map((line) => [['dim', line]]));
+      }
       else out = view.layout({ cols, rows: room, head, body: turnsBody(flat, folded), keys: t('ov.fl.keys') });
       return [out[0], ...lead, ...out.slice(1)].slice(0, Math.max(1, rows));
     },

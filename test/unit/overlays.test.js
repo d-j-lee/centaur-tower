@@ -673,6 +673,43 @@ test('flow: d says what followed a delivered directive under its row, and at the
   assert.equal(bare.some((r) => r.includes('호출')), false, bare.join('\n'));
 });
 
+test('flow: d says at the foot what may not show, in the page\'s words, while a directive on the list rests on what was not seen; a window too low for it keeps its rows', async () => {
+  const story = { turns: [{ n: 1, line: 0, start: T0, human: true, prompt: 'x', phases: [{ src: 'directive', directives: ['d1'], start: T0 + 1000, line: 3, text: '테스트부터 고쳐줘' }] }] };
+  const given = (after, extra = {}) => ({ story, directives: [{ id: 'd1', when: 'now', status: 'delivered', via: 'PreToolUse', text: '테스트부터 고쳐줘', deliveredAt: T0 + 1000 }], directivesAfter: [{ id: 'd1', after }], ...extra });
+  const allowed = { approvalsDecided: [{ id: 'ap1', head: 'npm publish', decision: 'allow', requestedAt: T0 + 5000, decidedAt: T0 + 6000, came: { what: 'ended', basis: 'observed', line: 9 } }] };
+  /** The window's rows, and what its foot says: the note of `first`'s words, as wide as it is drawn, and the rows between it and the keys, as one text. */
+  const footOf = (win, size, first) => {
+    const said = plain(win.rows(size)).map((r) => r.trimEnd());
+    const at = said.findIndex((r) => r && t(first).startsWith(r.replace(/…$/, '')));
+    assert.ok(at > 0, said.join('\n'));
+    return { said, under: said.slice(at + 1, -1).join(' ') };
+  };
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const [after, extra, first] of [[{ none: true }, {}, 'ov.fl.after'], [{ scratchOnly: true }, {}, 'ov.fl.after'], [{ end: 'cut' }, {}, 'ov.fl.after'], [{ none: true }, allowed, 'ov.fl.both']]) {
+      const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), given(after, extra)) }));
+      w.win.key(key('d'));
+      for (const cols of [120, 80, 60, 40]) {
+        const { said, under } = footOf(w, { cols, rows: 24 }, first);
+        // Whole, over as many rows as the width asks, in the one wording of the page's tip.
+        assert.equal(under, t('flow.after.unseen.tip'), `${lang} ${JSON.stringify(after)} ${cols}: ${said.join('\n')}`);
+        assert.equal(said.length, 24);
+        fits(w.rows({ cols, rows: 24 }), cols, `caveat ${lang} ${cols}`);
+      }
+      // Too low for all of it beside a row of the list: the list, the note and the keys keep their rows.
+      const low = footOf(w, { cols: 80, rows: 7 }, first);
+      assert.deepEqual([low.said.length, low.under], [7, ''], low.said.join('\n'));
+    }
+    // Words that rest on what was seen, and an approval's alone, ask for none.
+    for (const [extra, first] of [[given({ files: 1 }), 'ov.fl.after'], [given({ shellOnly: true }), 'ov.fl.after'], [allowed, 'ov.fl.came']]) {
+      const w = await open('overlay.flow', rig({ detail: detailOf(flowSession(), extra) }));
+      w.win.key(key('d'));
+      assert.equal(footOf(w, { cols: 120, rows: 24 }, first).under, '', lang);
+    }
+  }
+  setLang('ko');
+});
+
 test('flow: d lists what left the machine — the pushes and the pull requests — from the detail\'s commands and links, as the page\'s ledger does (C2, D46)', async () => {
   const f = fake({ start: T0, cwd: '/work/shop' }).prompt('환불 고쳐서 올려')
     .tool('Bash', { command: 'git push origin fix/refund' }, { text: '' })
