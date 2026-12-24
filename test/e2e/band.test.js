@@ -416,6 +416,175 @@ test('in the one-line row too: a request that lands under a resting pointer is n
   assert.deepEqual(problems, []);
 });
 
+// ── a press decides only the card the human meant ───────────────────────────────────────────────
+
+/** `n` lines that end in a force push, `who` in every one of them. */
+const linesOf = (who, n) => [...Array.from({ length: n - 1 }, (_, k) => `echo ${who} ${k}`), `git push --force origin ${who}`].join('\n');
+/** A request of `kind` with a command of `n` lines, of its own session: the gate's, or a permission check's. */
+function askAs(app, kind, who, n) {
+  const sessionId = DEMO(1 + 'ABCDE'.indexOf(who));
+  if (kind === 'gate') return ask(app, { ...PUSH, sessionId, command: linesOf(who, n), segment: `git push --force origin ${who}` });
+  const a = app.desk.requestAnswer({ kind: 'permission', tool: 'Bash', input: { command: linesOf(who, n) }, cwd: '/work/infra', toolUseId: `toolu_${who}${Math.random()}`, sessionId });
+  app.tower.broadcast('change', { ids: [sessionId] });
+  return a;
+}
+const allowOf = (page, a) => page.locator(`.approval[data-approval="${a.id}"] .btn.is-primary`);
+const left = (page, a) => page.waitForFunction((id) => !document.querySelector(`.approval[data-approval="${id}"]`), a.id);
+/** What was sent, by the names the test gave its requests. */
+const sentFor = async (page, asked) => (await sent(page)).map((x) => `${Object.keys(asked).find((k) => x.url.endsWith(asked[k].id))} ${x.body.decision}`);
+const press = async (page, { x, y }) => { await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.up(); };
+/** The band scrolled to its end with the wheel, and every card there ready. */
+async function toTheEnd(page, asked) {
+  await page.locator('.dock-body').hover();
+  await page.mouse.wheel(0, 5000);
+  await page.waitForFunction(() => { const b = document.querySelector('.dock-body'); return b.scrollTop + b.clientHeight >= b.scrollHeight - 2; });
+  for (const a of Object.values(asked)) await ready(page, a);
+}
+
+test('two clicks on the last card\'s Allow decide that card alone: its leaving scrolls the band back, and the other card\'s Allow, now under the pointer, takes no press for 0.8 s', async (t) => {
+  const app = await start(t);
+  for (const [kind, gap] of [['gate', 120], ['permission', 250], ['gate', 450]]) {
+    const { page, context, problems } = await open(t, app.url, { viewport: { width: 1366, height: 633 } });
+    const asked = { A: askAs(app, kind, 'A', 8) };
+    await ready(page, asked.A);
+    asked.B = askAs(app, kind, 'B', 8);
+    await ready(page, asked.B);
+    await toTheEnd(page, asked);
+    const spot = centre(await allowOf(page, asked.B).boundingBox());
+    await press(page, spot);
+    await page.waitForTimeout(gap);
+    await press(page, spot);
+    await page.waitForTimeout(500);
+    assert.deepEqual(await sentFor(page, asked), ['B allow'], `${kind}, ${gap} ms apart`);
+    assert.equal(app.desk.approvals.get(asked.A.id).decision, null, `${kind}, ${gap} ms apart: A still waits`);
+    withdraw(app, asked.A);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
+});
+
+test('a card whose buttons came under the hand because another left takes no press for 0.8 s, and then does', async (t) => {
+  const app = await start(t);
+  for (const [kind, viewport] of [['gate', { width: 1366, height: 633 }], ['permission', { width: 1280, height: 720 }], ['permission', { width: 1920, height: 945 }]]) {
+    const { page, context, problems } = await open(t, app.url, { viewport });
+    const asked = { A: askAs(app, kind, 'A', 8) };
+    await ready(page, asked.A);
+    asked.B = askAs(app, kind, 'B', 8);
+    await ready(page, asked.B);
+    await toTheEnd(page, asked);
+    const what = `${kind} at ${viewport.width}×${viewport.height}`;
+    withdraw(app, asked.B);
+    await left(page, asked.B);
+    const spot = centre(await allowOf(page, asked.A).boundingBox());
+    await press(page, spot);
+    await page.waitForTimeout(300);
+    assert.deepEqual(await sentFor(page, asked), [], `${what}: a press at once decides nothing`);
+    await ready(page, asked.A);
+    assert.deepEqual(centre(await allowOf(page, asked.A).boundingBox()), spot, `${what}: the button has been there since`);
+    const answered = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith(asked.A.id));
+    await press(page, spot);
+    assert.equal((await answered).status(), 200);
+    assert.deepEqual(await sentFor(page, asked), ['A allow'], what);
+    await left(page, asked.A);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
+});
+
+test('a press that decided one card closes the others for 0.8 s, though none of them moves', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1920, height: 1080 } });
+  const asked = { A: askAs(app, 'permission', 'A', 1) };
+  await ready(page, asked.A);
+  asked.B = askAs(app, 'permission', 'B', 1);
+  await ready(page, asked.B);
+  const [a, b] = [centre(await allowOf(page, asked.A).boundingBox()), centre(await allowOf(page, asked.B).boundingBox())];
+  await press(page, b);
+  await press(page, a);
+  await left(page, asked.B);
+  assert.deepEqual(await sentFor(page, asked), ['B allow']);
+  assert.deepEqual([centre(await allowOf(page, asked.A).boundingBox()), await page.evaluate(() => [document.querySelector('.dock-body').scrollTop, scrollY])], [a, [0, 0]], 'A stands where it stood');
+  await ready(page, asked.A);
+  await press(page, a);
+  await left(page, asked.A);
+  assert.deepEqual(await sentFor(page, asked), ['B allow', 'A allow']);
+  assert.deepEqual(problems, []);
+});
+
+test('the band moved on the screen by the page — which got shorter under its scroll place, or went to its top with a press on a strip, or lost a banner — takes no press for 0.8 s', async (t) => {
+  const app = await start(t);
+  const at = Date.now() - 1000;
+  const moves = {
+    'a request less': { viewport: { width: 1920, height: 945 }, go: async (page, asked) => { withdraw(app, asked.B); await left(page, asked.B); } },
+    'another session': { viewport: { width: 1366, height: 633 }, go: (page) => page.locator('.strip').nth(1).click() },
+    'a banner put away': { viewport: { width: 1366, height: 633 }, top: true, go: (page) => page.locator('.banner.is-skipped .linkish').click() },
+  };
+  for (const [what, { viewport, top = false, go }] of Object.entries(moves)) {
+    const { page, context, problems } = await open(t, app.url, {
+      viewport,
+      prepare: (p) => p.route('**/api/health**', async (route) => {
+        const response = await passOn(route);
+        const body = response && await bodyOf(response, route);
+        if (body) await route.fulfill({ response, json: { ...body, hooks: { ...(body.hooks ?? {}), unanswered: { at, cause: 'approval' } } } });
+      }),
+    });
+    await page.locator('.banner.is-skipped').waitFor();
+    if (what === 'a request less') await page.evaluate(() => { location.hash = '#/jobs'; });
+    const asked = { A: askAs(app, 'permission', 'A', 1) };
+    await ready(page, asked.A);
+    if (what === 'a request less') { asked.B = askAs(app, 'permission', 'B', 1); await ready(page, asked.B); }
+    if (!top) {
+      await page.mouse.move(viewport.width - 40, viewport.height - 40);
+      await page.mouse.wheel(0, 5000);
+      await page.waitForFunction(() => scrollY > 0 && document.querySelector('.dock').getBoundingClientRect().top === 0);
+    }
+    for (const a of Object.values(asked)) await ready(page, a);
+    const before = centre(await allowOf(page, asked.A).boundingBox());
+    await go(page, asked);
+    await page.waitForFunction((y) => { const r = document.querySelector('.approval .btn.is-primary').getBoundingClientRect(); return Math.abs(r.top + r.height / 2 - y) > 20; }, before.y);
+    await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+    await page.waitForTimeout(300);
+    assert.deepEqual(await sentFor(page, asked), [], `${what}: a press at once decides nothing`);
+    await ready(page, asked.A);
+    await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+    await left(page, asked.A);
+    assert.deepEqual(await sentFor(page, asked), ['A allow'], what);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
+});
+
+test('scrolling the band or the page by hand closes nothing, while the board is drawn again too: the card scrolled to takes the press at once', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 633 } });
+  const asked = {};
+  for (const who of ['A', 'B', 'C']) { asked[who] = askAs(app, who === 'B' ? 'gate' : 'permission', who, 8); await ready(page, asked[who]); }
+  await page.evaluate(() => {
+    window.__closed = 0;
+    const look = () => { if (document.querySelector('.approval-act .btn[aria-disabled="true"]')) window.__closed += 1; requestAnimationFrame(look); };
+    requestAnimationFrame(look);
+  });
+  const rolled = async (x, y, dy) => {
+    await page.mouse.move(x, y);
+    for (let i = 0; i < 24; i += 1) {
+      await page.mouse.wheel(0, i < 12 ? dy : -dy);
+      app.tower.broadcast('change', { ids: [asked.A.sessionId] });
+      await page.waitForTimeout(30);
+    }
+  };
+  const band = centre(await page.locator('.dock-body').boundingBox());
+  await rolled(band.x, band.y, 90);
+  await rolled(1300, 600, 20);
+  assert.equal(await page.evaluate(() => window.__closed), 0, 'no frame with a closed button');
+  await page.mouse.move(band.x, band.y);
+  await page.mouse.wheel(0, 5000);
+  await page.waitForFunction(() => { const b = document.querySelector('.dock-body'); return b.scrollTop + b.clientHeight >= b.scrollHeight - 2; });
+  await press(page, centre(await allowOf(page, asked.C).boundingBox()));
+  await left(page, asked.C);
+  assert.deepEqual(await sentFor(page, asked), ['C allow']);
+  assert.deepEqual(problems, []);
+});
+
 // ── what the overview carries ───────────────────────────────────────────────────────────────────
 
 test('a 60,000-character request keeps the overview under 50 KB: the card asks for the whole command and shows all of it', async (t) => {

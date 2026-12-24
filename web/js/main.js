@@ -9,7 +9,7 @@ import { api, boardOutdated, isSnapshot, mergeLite, mergeOverview, snapshotMeta,
 import { Pieces, Rack, ReadGuide, nextUnseen, urgentOf } from './rack.js';
 import { STATE_GLYPH, accountLines, bandHead } from './words.js';
 import { Briefing } from './briefing.js';
-import { ApprovalDock, SkippedBanner, gaveBackOf } from './approvals.js';
+import { ApprovalDock, SkippedBanner, gaveBackOf, lookAtBand } from './approvals.js';
 import { AgentDeck, Deck } from './deck.js';
 import { TimelineView } from './timeline.js';
 import { ArchiveView, SearchResults } from './panes.js';
@@ -341,6 +341,7 @@ function App() {
     if (routed.current) {
       window.scrollTo(0, 0);
       document.querySelector('.strip.is-selected')?.scrollIntoView?.({ block: 'nearest' });
+      lookAtBand();                          // the band came down with the page, under a hand that may press again (D19)
     }
     routed.current = true;
   }, [route.view, route.id, route.agentId]);

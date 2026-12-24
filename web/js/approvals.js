@@ -43,8 +43,9 @@ const CARDS_SHOWN = 5;
 const NOTE_MAX = 500;      // what the tower keeps of a note
 const PLAN_NOTE_MAX = 4000; // what the tower keeps of a plan's feedback (design-answer §5.1)
 const OTHER_MAX = 2000;     // what a question's own answer may hold (src/core/answer.js MAX_OTHER)
-// Allow and Deny do nothing for this long after their card comes on screen or moves: a press that
-// was aimed at whatever was there a moment ago must not become a decision.
+// Allow and Deny do nothing for this long after their card comes on screen or moves there by anything but the human's own
+// scrolling, or after a press decided another card: a press that was aimed at whatever was there a moment ago must not
+// become a decision.
 const SETTLE_MS = 800;
 // A request the gate gave back to the terminal stays in the band of its session this long (ARCHITECTURE, the approvals area).
 const GIVEN_BACK_MS = 10 * 60_000;
@@ -254,6 +255,7 @@ export function skippedWords(unanswered) {
 export function SkippedBanner({ unanswered }) {
   const said = skippedWords(unanswered);
   const [closed, setClosed] = useState(null);
+  useLayoutEffect(() => { lookAtBand(); }, [closed]);          // put away, it draws nothing but itself: the band moves up
   if (!said || closed === said.at) return null;
   return html`<div class="banner is-skipped" role="status">${t(said.key, said.vars)}
     <button class="linkish" onClick=${() => setClosed(said.at)}>${t('act.close')}</button></div>`;
@@ -435,6 +437,34 @@ function controlsAt(card) {
 }
 const moved = (a, b) => a.length !== b.length || a.some((v, i) => Math.abs(v - b[i]) > 1);
 
+/**
+ * What starts every card's moment again at once (useSettle's hold, by the card), beside each card's look at its own place:
+ * a press that decided one of them (useCard) closes the others, and the cards moved on the screen together (lookAtBand).
+ */
+const holds = new Map();
+const holdCards = (but = null) => { for (const [card, hold] of holds) if (card !== but) hold(); };
+
+/** Where the band's cards stood on the screen when last looked at: their box and the scroll places that move it; null while none is drawn. */
+let stood = null;
+/**
+ * The cards moved on the screen together, each where it was in the band (controlsAt sees no change), and the human did not
+ * scroll them: a card left and the band or the page, shorter now, went back to its new end; the browser held its scroll
+ * place by something else; the page went to its top with a press on a strip (main.js); a banner above was put away. Then
+ * every card waits its moment again: another card's Allow may have come under a hand that is still pressing.
+ * The human's own scrolling is not that. The browser tells of it (`scrolled`) before anything is drawn in its place, so a
+ * place that changed untold is not theirs; one told of is, unless what is scrolled got too short for the place it was at.
+ * Looked at after every drawing of the band and at every scroll of the band or the page.
+ * @param {boolean} [scrolled]
+ */
+export function lookAtBand(scrolled = false) {
+  const was = stood;
+  const body = document.querySelector('.dock-body');
+  const page = document.documentElement;
+  stood = body && { body, at: [body.getBoundingClientRect().top, body.scrollTop], places: [body.scrollTop, window.scrollY], ends: [body.scrollHeight - body.clientHeight, page.scrollHeight - page.clientHeight] };
+  if (!stood || was?.body !== body || !moved(was.at, stood.at)) return;
+  if (!scrolled || stood.ends.some((end, i) => end < was.ends[i] && was.places[i] > end + 1)) holdCards();
+}
+
 /** How long a card waits before it asks again for a command it could not have: 1 s, twice as long each time, up to 30 s. */
 const RETRY_MS = 1000;
 const RETRY_MAX_MS = 30_000;
@@ -570,6 +600,7 @@ function useCard(a, kind, { settled, onDecide, onSettled, onDismiss }) {
   const got = useWhole(a, kind);
   const card = useRef(null);
   const settle = useSettle(card);
+  useLayoutEffect(() => { holds.set(card, settle.hold); return () => { holds.delete(card); }; }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState(() => kept.decided.has(a.id));
@@ -582,6 +613,7 @@ function useCard(a, kind, { settled, onDecide, onSettled, onDismiss }) {
   /** Sends `decision` when the press may decide and `can` holds; `shown` is how much of the record was on the card. */
   const send = async (decision, can, shown, note = '', extra = undefined) => {
     if (!settle.take() || !can || kept.decided.has(a.id) || kept.sending.has(a.id)) return;
+    holdCards(card);
     setBusy(true); setError('');
     // Being decided from this card from the moment it is sent: a board read served before the decision's answer, which no
     // longer lists the request, must not yet say it left without the human's decision (V3C-4, NF2) — the band keeps the
@@ -1146,6 +1178,12 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
     window.addEventListener('resize', relaid);
     return () => { watch?.disconnect(); window.removeEventListener('resize', relaid); root.style.removeProperty('--dock-h'); };
   }, [shown, open, listed, row]);
+  useLayoutEffect(() => { lookAtBand(); });
+  useEffect(() => {
+    const onScroll = (e) => { if (stood && (e.target === document || e.target === stood.body)) lookAtBand(true); };
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    return () => document.removeEventListener('scroll', onScroll, { capture: true });
+  }, []);
   // Why a request that left so did: the tower's record of it, asked once (its note, a stop's, headless — C5: one shape). A
   // gate request kept while asked stays only if its wait ran out (afterWait), saying for how long (waitedSec); any other
   // way it went — or no record to say — it goes, as it always did.
