@@ -608,6 +608,22 @@ test('flow: d words an answer request as the page\'s ledger does — a permissio
   setLang('ko');
 });
 
+test('flow: d says a question that failed by itself failed, and one the human refused was refused', async () => {
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('색을 골라줘')
+    .tool('AskUserQuestion', { questions: [] }, { error: '<tool_use_error>InputValidationError: AskUserQuestion failed: questions must contain at least 1 element(s)</tool_use_error>' })
+    .tool('ExitPlanMode', { plan: 'Repaint' }, { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' }).end('그만뒀습니다.');
+  for (const [lang, failed, refused] of [['en', 'failed', 'rejected'], ['ko', '실패함', '거절함']]) {
+    setLang(lang);
+    const w = await open('overlay.flow', rig({ detail: detailOf(f, { story: buildStory(load(f)) }) }));
+    w.win.key(key('d'));
+    const rows = w.draw();
+    const row = (kind) => rows.find((x) => x.includes(t(`flow.kind.d.${kind}`))) ?? '';
+    assert.ok(row('question').includes(` · ${failed}`) && !row('question').includes(refused), rows.join('\n'));
+    assert.ok(row('plan').includes(` · ${refused}`), rows.join('\n'));
+  }
+  setLang('ko');
+});
+
 test('flow: d says how an allowed call ended on a line of its own under it, red for one denied that ran, and at the foot what the words leave out', async () => {
   const at = (n) => ({ requestedAt: T0 + n * 1000, decidedAt: T0 + n * 1000 + 500 });
   const decided = { approvalsDecided: [
