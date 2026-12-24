@@ -499,7 +499,7 @@ Centaur의 지시는 이 가운데 훅 주입과, 깨우기를 켰을 때(`wake.
 
 ## 8. 인증
 
-오토파일럿의 칸과 자식 프로세스 환경([ARCHITECTURE의 자식 환경](ARCHITECTURE.md#자식-환경), [DECISIONS](DECISIONS.md) D114)이 기대는 사실이다. 문서는 2026-12-19에 저장한 사본(문서 판 2.1.353)의 authentication.md "Authentication precedence" 절, env-vars.md, cli-reference.md다. 이 판에는 이 사실에 기대어 `claude`를 띄우는 실행이 아직 없다. 설정 폴더마다 그 폴더의 로그인으로 과금되는지와 `claude auth status --json`이 무엇을 주는지는 재지 않았다([VERIFICATION의 실제 Claude Code](VERIFICATION.md#실제-claude-code)).
+오토파일럿의 칸과 자식 프로세스 환경([ARCHITECTURE의 자식 환경](ARCHITECTURE.md#자식-환경), [DECISIONS](DECISIONS.md) D114), 그리고 보좌 세션의 미리보기가 이름 대는 자격 변수([ARCHITECTURE의 무엇을 보내나](ARCHITECTURE.md#무엇을-보내나))가 기대는 사실이다. 문서는 2026-12-19에 저장한 사본(문서 판 2.1.353)의 authentication.md "Authentication precedence" 절, env-vars.md, cli-reference.md다. 이 판에는 이 사실에 기대어 지은 환경으로 `claude`를 띄우는 실행이 아직 없다. 설정 폴더마다 그 폴더의 로그인으로 과금되는지와 `claude auth status --json`이 무엇을 주는지는 재지 않았다([VERIFICATION의 실제 Claude Code](VERIFICATION.md#실제-claude-code)).
 
 | 사실 | 등급 |
 |---|---|

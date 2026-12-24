@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CREDENTIAL_VARS, OS_VARS, PROXY_VARS, PLATFORMS, credentialNames, allowListEnv, subtractEnv } from '../../src/core/pilot/env.js';
 
 const LINUX = { HOME: '/home/a', PATH: '/usr/bin', TMPDIR: '/tmp', LANG: 'ko_KR.UTF-8', HTTPS_PROXY: 'http://proxy:3128', no_proxy: 'localhost', NODE_EXTRA_CA_CERTS: '/etc/ca.pem', GH_TOKEN: 'gho_x', EDITOR: 'vim', CLAUDE_CONFIG_DIR: '/home/a/.claude-work', CENTAUR_HOME: '/elsewhere' };
@@ -140,4 +143,20 @@ test('env: ANTHROPIC_CUSTOM_HEADERS is a credential variable — it can carry a 
   assert.equal(allowListEnv(env, { platform: 'linux', ...where, declared: ['ANTHROPIC_CUSTOM_HEADERS'] }).env.ANTHROPIC_CUSTOM_HEADERS, 'x-api-key: sk-ant-WORK');
   assert.equal(Object.hasOwn(subtractEnv(env, { platform: 'linux', configDir: '/c' }), 'ANTHROPIC_CUSTOM_HEADERS'), false);
   assert.deepEqual(Object.keys(subtractEnv({ ...WIN, anthropic_custom_headers: 'x' }, { platform: 'win32', configDir: 'C:\\c' })).filter((k) => /custom_headers/i.test(k)), []);
+});
+
+test('env: ARCHITECTURE says which of these functions nobody calls yet, and what calls the others', () => {
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
+  const files = ['src', 'web/js', 'scripts', 'bin'].flatMap((dir) => fs.readdirSync(path.join(root, dir), { recursive: true }).filter((f) => f.endsWith('.js')).map((f) => path.posix.join(dir, f.split(path.sep).join('/'))));
+  const loads = files.flatMap((file) => [...read(file).matchAll(/import \{([^}]*)\} from '[^']*\/env\.js'/g)].map(([, names]) => [file, names.split(',').map((n) => n.trim())]));
+  const callersOf = (name) => loads.filter(([, names]) => names.includes(name)).map(([file]) => file);
+  const functions = { allowListEnv, credentialNames, subtractEnv };
+  const lines = read('docs/ARCHITECTURE.md').split(/\r?\n/);
+  const said = lines.slice(lines.indexOf('### 자식 환경') + 1).find((l) => l.includes('src/core/pilot/env.js')) ?? '';
+  const uncalled = said.split(/(?<=다)[.:]/).find((s) => s.includes('부르지 않는다')) ?? '';
+  const names = Object.keys(functions);
+  assert.deepEqual(names.filter((n) => uncalled.includes(`\`${n}\``)), names.filter((n) => !callersOf(n).length), said);
+  assert.deepEqual(callersOf('credentialNames'), ['src/assist/run.js']);
+  assert.match(said, /`credentialNames`.*보좌 세션의 미리보기.*`previewOf`/);
 });
