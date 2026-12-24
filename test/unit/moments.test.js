@@ -298,6 +298,13 @@ test('the key sheet\'s guide to the screen: every word in both languages, 검증
     setLang(lang);
     for (const key of ['pg.read.verified', 'ev.tip']) assert.match(t(key), whose, `${lang} ${key}`);
   }
+  // A turn that was cut or that failed is your turn too, and left no report: the guide says of the bay, and of the keys
+  // that act on it, no more than holds for every session there.
+  for (const [lang, bay, report] of [['en', 'Its turn ended, usually with a report.', /report/i], ['ko', '턴이 끝났습니다. 대개 보고가 있습니다.', /보고/]]) {
+    setLang(lang);
+    assert.equal(t('pg.read.zone.your_turn'), bay);
+    for (const key of ['pg.key.unseen', 'pg.key.seen']) assert.doesNotMatch(t(key), report, `${lang} ${key}`);
+  }
   setLang('ko');
 });
 
