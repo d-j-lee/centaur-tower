@@ -806,8 +806,8 @@ test('flow: d says at the foot of a call that only launched its work that no mor
   const directed = (after) => ({ story, directives: [{ id: 'd1', when: 'now', status: 'delivered', via: 'PreToolUse', text: '테스트부터 고쳐줘', deliveredAt: T0 + 1000 }], directivesAfter: [{ id: 'd1', after }] });
   const call = (id, what) => ({ id, head: id, decision: 'allow', requestedAt: T0 + 5000, decidedAt: T0 + 6000, came: { what, basis: 'observed', line: 9 } });
   const LAUNCHED = {
-    ko: '띄웠다는 것까지만 말합니다. 띄운 일이 작업 · 에이전트 창(g)에 있으면 어떻게 됐는지는 거기서 봅니다. 서브에이전트가 띄운 일은 그 창에 없을 수 있습니다.',
-    en: 'This says only that it was started. If the work is listed in the Jobs and agents window (g), how it went is there. Work a subagent started may not be listed.',
+    ko: '"백그라운드로 띄움"은 띄웠다는 것까지만 말합니다. 띄운 일이 작업 · 에이전트 창(g)에 있으면 어떻게 됐는지는 거기서 봅니다. 서브에이전트가 띄운 일은 그 창에 없을 수 있습니다.',
+    en: '"launched in the background" says only that it was started. If the work is listed in the Jobs and agents window (g), how it went is there. Work a subagent started may not be listed.',
   };
   const SAID = [
     // the calls on the list · what followed the directive · the foot's note · the rows under it, in order
@@ -844,6 +844,37 @@ test('flow: d says at the foot of a call that only launched its work that no mor
         assert.equal(low.length, 6);
         assert.ok(!low.some((r) => launched.startsWith(r) && r), `${lang}: ${low.join('\n')}`);
       }
+    }
+  } finally { setLang('ko'); }
+});
+
+test('flow: d keeps the first rows of the list in a low window: a sentence at its foot takes only what they leave', async () => {
+  const call = (id, what) => ({ id, head: id, decision: 'allow', requestedAt: T0 + 5000, decidedAt: T0 + 6000, came: { what, basis: 'observed', line: 9 } });
+  const story = { turns: [{ n: 1, line: 0, start: T0, human: true, prompt: 'x', phases: [{ src: 'directive', directives: ['d1'], start: T0 + 1000, line: 3, text: '테스트부터 고쳐줘' }] }] };
+  const detail = detailOf(flowSession(), { story, directives: [{ id: 'd1', when: 'now', status: 'delivered', via: 'PreToolUse', text: '테스트부터 고쳐줘', deliveredAt: T0 + 1000 }], directivesAfter: [{ id: 'd1', after: { none: true } }],
+    approvalsDecided: ['a', 'b', 'c', 'd'].map((id) => call(id, 'launched')) });
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      const w = await open('overlay.flow', rig({ detail }));
+      w.win.key(key('d'));
+      const heading = { ko: /^결정 \d+개/, en: /^\d+ decision/ }[lang];
+      const sentences = [t('ov.fl.launched'), t('flow.after.unseen.tip')];
+      let said = 0;
+      for (const cols of [20, 40, 60, 80, 100, 120]) for (let rows = 6; rows <= 40; rows += 1) {
+        const drawn = plain(w.rows({ cols, rows })).map((r) => r.trimEnd());
+        const top = drawn.findIndex((r) => heading.test(r));
+        const at = `${lang} ${cols}x${rows}:\n${drawn.join('\n')}`;
+        assert.ok(top > 0 && drawn.length === rows, at);
+        // The rows of the list: from its heading to the note under it.
+        const note = drawn.findIndex((r, i) => i > top && r && t('ov.fl.after').startsWith(r.replace(/…$/, '')));
+        assert.ok(note > top, at);
+        const list = drawn.slice(top, note).filter(Boolean).length;
+        // The title and the lead stand over it, the note and the keys under it: with no sentence the list has the rest.
+        assert.ok(list >= Math.min(4, rows - top - 2), at);
+        if (sentences.some((x) => drawn.slice(note + 1, -1).some((r) => r && x.startsWith(r)))) said += 1;
+      }
+      assert.ok(said > 60, `${lang}: a window with the room says them (${said})`);
     }
   } finally { setLang('ko'); }
 });

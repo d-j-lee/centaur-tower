@@ -25,6 +25,8 @@ const INTENTS = 3;
  * lists it; and where words rest on what was not seen (restsOnUnseen), what may not show, in the page's words.
  */
 const FOOT = { came: 'ov.fl.came', after: 'ov.fl.after', both: 'ov.fl.both' };
+/** The rows of the decisions' list that no sentence at the foot takes: its heading and three more, a decision with what it came to. */
+const LIST_KEPT = 4;
 const HUMAN = new Set(['steer', 'directive', 'compact']);
 /** The rows whose outcome is words of the interface's own, which cut may say the opposite. A stop's is a sentence, a push's and a pull request's are names. */
 const OUTCOME_WHOLE = new Set(['directive', 'queued', 'approval', 'question', 'plan']);
@@ -212,9 +214,10 @@ export function createFlow(ctx) {
       if (mode === 'raw') out = scroll.layout({ cols, rows: room, head: [['bold', t('raw.h')], ['dim', ` · ${t('raw.line', { n: `${raw.from}–${raw.to}` })}`]], body: rawBody(cols), keys: t('ov.fl.keys.raw') });
       else if (mode === 'decisions') {
         const { body, note, under } = decisionsBody(cols);
-        // Each whole or not at all: a window too low for it beside its title, a row of the list, the note and the keys keeps those.
+        // Each whole or not at all, in what the title, the first rows of the list, the note and the keys leave.
+        const left = room - (note ? 3 : 2) - Math.min(body.length, LIST_KEPT);
         const foot = [];
-        for (const said of under) if (foot.length + said.length <= room - (note ? 4 : 3)) foot.push(...said);
+        for (const said of under) if (foot.length + said.length <= left) foot.push(...said);
         out = scroll.layout({ cols, rows: room - foot.length, head, body, note, keys: t('ov.fl.keys.decisions') });
         out.splice(-1, 0, ...foot.map((line) => [['dim', line]]));
       }

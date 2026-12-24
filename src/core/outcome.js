@@ -17,8 +17,8 @@ import { SHELL_TOOLS } from './tools.js';
 
 /**
  * How a call ended, the first that holds: it never ran · no result yet, and a live process waits for one · nobody can
- * tell (UNSEEN_WHY) · it was cut off · it ended with an error · its result says only that a subagent, a workflow or a
- * monitor was started in the background: nothing here says how that went · it ended, and the record marks no error.
+ * tell (UNSEEN_WHY) · it was cut off · it ended with an error · its result says only that a subagent, a workflow, an MCP
+ * task or a monitor was started in the background: nothing here says how that went · it ended, and the record marks no error.
  */
 export const CALL_OUTCOMES = Object.freeze(['notRun', 'open', 'unseen', 'cut', 'failed', 'launched', 'ended']);
 /**
