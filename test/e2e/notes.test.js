@@ -377,6 +377,56 @@ test('the tower started anew locks the page: under the way to a new link stands 
   assert.deepEqual(seen.problems, []);
 });
 
+test('the locked page and what was being changed: an item\'s words as they were changed, with what the field held before, and a memo\'s whose memo was deleted elsewhere; none opened and left as it was', { timeout: 60_000 }, async (t) => {
+  const [edits, opened, taken, gone, back] = [[1, 'edits'], [2, 'opened'], [3, 'taken'], [4, 'gone'], [5, 'back']].map(([n, name]) => working(n, `/work/${name}`));
+  const { app } = await tower(t, [edits, opened, taken, gone, back]);
+  const [one, two] = [edits, opened].map((s) => app.desk.queueDirective(s.id, `${s.cwd}에 보낼 지시`, { when: 'hold' }));
+  const memo = Object.fromEntries([opened, taken, gone, back].map((s) => [s.id, app.desk.memo(s.id, `${s.cwd}의 메모`, { by: 'test' })]));
+  const p = app.desk.poolAdd('풀의 초안', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, seen } = await open(t, app, { ignore: /status of 40[149]/ });
+  const now = (s) => app.desk.memos(s.id).find((m) => m.id === memo[s.id].id);
+  const field = '.card-notes .memo-field';
+  /** The memo card of a session, its memo in the field as "고치기" puts it there. */
+  const editMemo = async (s) => {
+    await composer(page, s.id);
+    if (!await page.locator(field).count()) await page.keyboard.press('m');
+    await page.click(`.memo-list li[data-memo="${memo[s.id].id}"] button[data-act="edit"]`);
+    await page.waitForFunction((words) => document.querySelector('.card-notes .memo-field').value === words, memo[s.id].text);
+  };
+  await page.click(`.pool-board li[data-pool="${p.id}"] button[data-act="edit"]`);
+  await page.fill('.pool-board .pool-edit', '풀의 초안을 고치던 글');
+  await composer(page, edits.id);
+  await page.fill('.compose textarea', '고치기 전에 치던 지시');
+  await page.click(`.compose li[data-item="${one.id}"] button[data-act="edit"]`);
+  await page.fill('.compose textarea', '고치던 지시');
+  // Opened and left as they were: a directive, a memo.
+  await editMemo(opened);
+  await page.click(`.compose li[data-item="${two.id}"] button[data-act="edit"]`);
+  // Changed elsewhere while it was typed in, and taken as it was changed.
+  await editMemo(taken);
+  app.desk.editMemo(taken.id, memo[taken.id].id, { text: '다른 곳에서 고친 메모', rev: now(taken).rev });
+  await page.fill(field, '밀려날 글');
+  await page.click('.card-notes button[data-act="theirs"]');
+  // Deleted elsewhere: the field had gone on to a new memo, and the card offers the words; or it had not, and holds what
+  // the memo said when it was there.
+  await editMemo(gone);
+  app.desk.dropMemo(gone.id, memo[gone.id].id, { rev: now(gone).rev });
+  await page.fill(field, '지워진 메모에 치던 글');
+  await page.click('.memo-new');
+  await page.waitForSelector('.card-notes .memo-left');
+  await editMemo(back);
+  app.desk.dropMemo(back.id, memo[back.id].id, { rev: now(back).rev });
+  await page.fill(field, '잠깐 고친 글');
+  await page.waitForSelector('.memo-state[data-state="gone"]');
+  await page.fill(field, memo[back.id].text);
+  await api(app, 'POST', '/api/rotate', {});
+  await page.waitForSelector('.locked', { timeout: 15_000 });
+  const shown = await page.locator('.locked .unsent-one').evaluateAll((els) => els.map((el) => [el.querySelector('.memo-label').innerText, el.querySelector('textarea').value]));
+  assert.deepEqual(shown.sort(), [['프롬프트 풀', '풀의 초안을 고치던 글'], ['지시 · edits', '고치던 지시'], ['지시 · edits', '고치기 전에 치던 지시'],
+    ['메모 · gone', '지워진 메모에 치던 글'], ['메모 · back', '/work/back의 메모']].sort());
+  assert.deepEqual(seen.problems, []);
+});
+
 test('the locked page of a tab that typed nothing, or let go of what it typed, shows no such field', { timeout: 60_000 }, async (t) => {
   const s = working(1, '/work/none');
   const { app } = await tower(t, [s]);

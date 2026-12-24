@@ -46,9 +46,9 @@ export function useDraft(key, initial) {
 
 /**
  * What was typed on this page and not sent, out of those drafts: a directive, with what its field held before the item
- * being edited; a memo as it was not saved yet; a north star whose editor is open; a direction (`part`, `scope`: the
- * account and the scope pilot.js keys it by); the pool's new draft and the one being edited. Words that are still those the
- * tower has are not among them. `id`: the session it was typed for.
+ * being edited; a memo as it was not saved yet, and the words a save could not keep (memoFields `left`); a north star whose
+ * editor is open; a direction (`part`, `scope`: the account and the scope pilot.js keys it by); the pool's new draft and
+ * the one being edited. Words that are still those the tower has are not among them. `id`: the session it was typed for.
  * @returns {{kind:'directive'|'memo'|'north'|'direction'|'pool', text:string, id?:string, part?:string, scope?:string}[]}
  */
 function unsent() {
@@ -68,6 +68,7 @@ function unsent() {
     else if (key === 'pool.editing') add('pool', value.text, value.from);
     else if (what === 'north.text' && drafts.get(`${id}/north.open`)) add('north', value, drafts.get(`${id}/north.from`), { id });
   }
+  for (const [id, field] of memoFields) add('memo', field.left, null, { id });
   return out;
 }
 
