@@ -72,7 +72,7 @@ test('no hook signal seen: with a plugin copy there doctor says its files are th
   const dir = pluginCopy(path.join(root, 'plugins'), VERSION);
   const withCopy = hooks(await doctorOn(root));
   assert.equal(withCopy.level, 'warn', 'there, but nothing has shown that it runs');
-  assert.equal(withCopy.detail, `no hook signal seen yet — the plugin's files are there (${dir}): open a new session, or run /reload-plugins in one that is open, and send one prompt`);
+  assert.equal(withCopy.detail, `no hook signal seen yet — the plugin's files are there (${dir}). A session opened before the install has no hooks: open a new one, or run /reload-plugins in it, and send one prompt. If none is seen after that, look in /plugin whether the plugin is switched off`);
 });
 
 test('a module of the installed copy that does not load fails doctor, by name — though doctor\'s own copy of it loads', async () => {

@@ -775,10 +775,10 @@ export async function runDoctor(opts = {}, io = {}) {
   const env = io.env ?? io.integrations?.env ?? process.env;
   const cacheRoot = typeof env?.CLAUDE_CODE_PLUGIN_CACHE_DIR === 'string' && env.CLAUDE_CODE_PLUGIN_CACHE_DIR ? env.CLAUDE_CODE_PLUGIN_CACHE_DIR : null;
   const pluginsRoots = cacheRoot ? [onDisk(cacheRoot, userHome) ?? cacheRoot] : roots.map((root) => path.join(root, 'plugins'));
-  // A copy on disk says the files are there, not that a session runs its hooks: only a signal does.
+  // A copy on disk says the files are there, not that the plugin is on nor that a session runs its hooks: only a signal does.
   const copy = h.hooked ? null : installedCopy(pluginsRoots);
   add(h.hooked ? 'ok' : 'warn', 'Hooks', h.hooked ? `signals seen from ${h.hooked} session(s)` : `no hook signal seen yet — ${copy
-    ? `the plugin's files are there (${safe(copy.dir)}): open a new session, or run /reload-plugins in one that is open, and send one prompt`
+    ? `the plugin's files are there (${safe(copy.dir)}). A session opened before the install has no hooks: open a new one, or run /reload-plugins in it, and send one prompt. If none is seen after that, look in /plugin whether the plugin is switched off`
     : 'install the plugin to steer sessions (see README)'}`);
   const starts = state.hookStarts();
   const hooksAre = hookVersionCheck(starts, packageVersion());
