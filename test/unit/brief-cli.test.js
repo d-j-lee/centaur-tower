@@ -20,7 +20,9 @@ import { previewRows, answerRows, sectionsOf, metaOf } from '../../src/cli/brief
 import { cells } from '../../src/cli/term.js';
 // The page card says a duration with format.js dur(), which loads the DOM's lib.js and cannot load here; words.js dur()
 // rounds the same way into the same i18n words (t.lt1s, t.s, t.ms, t.hm), and the literal words are checked below too.
-import { dur as pageDur } from '../../web/js/words.js';
+import { dur as pageDur, reachLines } from '../../web/js/words.js';
+import { partitionId } from '../../src/core/partition.js';
+import { wrap } from '../../src/cli/brief.js';
 import { State } from '../../src/store/state.js';
 import { setLang, t } from '../../web/js/i18n.js';
 
@@ -517,5 +519,62 @@ test('the facts under an answer wrap between facts, never inside one: "보낸 �
       if ([...fact].reduce((n, ch) => n + cells(ch), 0) > Math.max(8, cols - 1) - 3) continue;   // wider than its line (cells, as drawn): wrapped inside, as any text is
       assert.ok(lines.some((l) => l.includes(fact)), `cols ${cols}: "${fact}" whole in ${JSON.stringify(lines)}`);
     }
+  }
+});
+
+test('the words for where a run reaches: the accounts of the digest (a fleet that bundles several says so), the tower\'s config folder whose login it goes under, the credential variables before that login; none without a reach (D43)', () => {
+  try {
+    const reach = {
+      from: [{ id: '1a2b3c4d', name: null, root: '/x/own' }, { id: '5e6f7a8b', name: '회사 계정', root: '/x/work' }, { id: null, name: null, root: null }],
+      run: { id: '1a2b3c4d', name: null, root: '/x/own' }, credentials: ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL'], mixed: true,
+    };
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      const lines = reachLines(reach);
+      assert.equal(lines.length, 3, `${lang}: ${JSON.stringify(lines)}`);
+      assert.ok(lines[0].includes('/x/own (1a2b3c4d)') && lines[0].includes('회사 계정 (5e6f7a8b)') && lines[0].includes(t('as.reach.none')), `${lang}: the accounts, a name before a folder: ${lines[0]}`);
+      assert.equal(lines[0], t('as.reach.mixed', { n: 3, list: `/x/own (1a2b3c4d), 회사 계정 (5e6f7a8b), ${t('as.reach.none')}` }));
+      assert.equal(lines[1], t('as.reach.run', { where: t('as.reach.folder', { folder: '/x/own', id: '1a2b3c4d' }) }));
+      assert.ok(lines[1].includes('/x/own (1a2b3c4d)'), lines[1]);
+      assert.equal(lines[2], t('as.reach.creds', { names: 'ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL' }));
+      const one = reachLines({ ...reach, from: [reach.from[1]], run: { id: null, name: null, root: '/home/u/.claude' }, credentials: [], mixed: false });
+      assert.deepEqual(one, [t('as.reach.from', { list: '회사 계정 (5e6f7a8b)' }), t('as.reach.run', { where: t('as.reach.unread', { folder: '/home/u/.claude' }) })]);
+      for (const none of [null, undefined, {}, 'x']) assert.deepEqual(reachLines(none), [], `${lang}: ${JSON.stringify(none)}`);
+      // The brief window and `centaur brief` draw them right under where it is sent; without a reach the rows are as they were.
+      const p = { kind: 'brief', chars: 10, masked: 0, sha: 'a'.repeat(64), model: '', maxUsd: 0.5, timeoutSec: 120, settingSources: 'user', maxRunsPerHour: 6, runsLeft: 6 };
+      const before = plainRows(previewRows(p, { cols: 200 }));
+      assert.deepEqual(plainRows(previewRows({ ...p, reach: null }, { cols: 200 })), before);
+      const after = plainRows(previewRows({ ...p, reach }, { cols: 200 }));
+      assert.deepEqual(after, [...before, ...lines], `${lang}: the reach rows follow where it is sent`);
+    }
+  } finally { setLang('ko'); }
+});
+
+test('brief over two config folders: a session in the other account is named with the tower\'s config folder whose login the run goes under; over the tower\'s own folder alone nothing more is said (D43)', async () => {
+  const win = process.platform === 'win32';
+  const own = tmpDir('centaur-claude-own-');
+  writeTree(own, [fake({ cwd: '/work/home-notes' }).prompt('메모 정리해줘').end('정리했습니다')]);
+  const { root: work, id } = claudeRoot();
+  const strip = Object.fromEntries(['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS'].map((k) => [k, undefined]));
+  const env = (over) => Object.fromEntries(Object.entries(envWith({ ...strip, ...over })).filter(([, v]) => v !== undefined));
+  const shown = async (roots, session, over) => {
+    const term = terminal();
+    const done = runBrief({ session, root: roots, home: home(), inp: term.inp, out: term.out, err: term.err, now: term.now, env: env(over), lang: 'ko' });
+    await until(() => term.plain().includes('도구 없음'), 'the preview');
+    await key(term, '\u001b');
+    assert.equal(await done, 1, 'Esc ends without sending');
+    setLang('ko');
+    return linesOf(term.plain());
+  };
+  const lines = await shown([own, work], id, { CLAUDE_CONFIG_DIR: own, ANTHROPIC_API_KEY: 'sk-ant-api03-notarealkey-0123456789' });
+  const reach = { from: [{ id: partitionId(work, { win }), name: null, root: work }], run: { id: partitionId(own, { win }), name: null, root: own }, credentials: ['ANTHROPIC_API_KEY'], mixed: false };
+  for (const line of reachLines(reach)) {
+    const block = wrap(line, 99, { even: true });
+    assert.ok(findBlock(lines, block) >= 0, `the line, as the window wraps it:\n${block.join('\n')}\nin\n${lines.join('\n')}`);
+  }
+  assert.ok(!lines.join('\n').includes('notarealkey'));
+  const alone = await shown([work], id, { CLAUDE_CONFIG_DIR: work });
+  for (const word of [t('as.reach.from', { list: '' }).trim(), t('as.reach.run', { where: '' }).split(' ')[0]]) {
+    assert.ok(!alone.some((l) => l.startsWith(word)), `${word}: nothing of a reach over the tower's own folder alone\n${alone.join('\n')}`);
   }
 });

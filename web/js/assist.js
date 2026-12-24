@@ -1,11 +1,14 @@
 // The assisting session on the page: a separate `claude -p` with no tools, asked to read one session (the rail's card)
 // or the fleet (the briefing's panel) and give the human an opinion (D43). Off until the policy turns it on. Nothing is
 // sent without a click: a preview shows exactly what would go, where to and under which limits; only Send sends that.
+// Where to includes whose login: a run goes with the tower's environment, and a preview says which accounts its digest
+// holds when a session is in another config folder than the tower's own (words.js reachLines).
 // The answer is untrusted text from a model, framed as an opinion — never evidence —, drawn only as markdown
 // (markdown.js), and moved into the prompt pool as a draft only on a click, where it waits like any other draft.
 import { html, cx, useEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
-import { count, dur, explain, legible } from './format.js';
+import { count, dur, explain, legible, marked } from './format.js';
+import { reachLines } from './words.js';
 import { api, isSnapshot } from './api.js';
 import { Markdown } from './markdown.js';
 import { useOpener } from './notes.js';
@@ -70,7 +73,10 @@ function Answer({ r, offline, onDraft, drafted }) {
   </article>`;
 }
 
-/** What a preview says it will send, in one line: its size, what was masked, its digest, the model and the limits. */
+/**
+ * What a preview says it will send, in one line: its size, what was masked, its digest, the model and the limits; then
+ * where it goes, and — where a session is in another account than the tower's config folder — which accounts and whose login.
+ */
 function Facts({ p }) {
   const max = Number.isInteger(p.maxRunsPerHour) ? p.maxRunsPerHour : null;
   return html`<p class="assist-facts">${t('as.preview.facts', {
@@ -78,7 +84,8 @@ function Facts({ p }) {
     usd: Number(p.maxUsd ?? 0).toFixed(2), sec: p.timeoutSec ?? '?', sources: Array.isArray(p.settingSources) ? p.settingSources.join(',') : String(p.settingSources ?? ''),
   })}</p>
     <p class="muted">${t('as.preview.none')}${max !== null ? ` · ${t('as.preview.used', { used: max - (p.runsLeft ?? max), max })}` : ''}</p>
-    <p><b>${t('as.preview.to')}</b></p>`;
+    <p><b>${t('as.preview.to')}</b></p>
+    ${reachLines(p.reach).map((line) => html`<p class="assist-reach">${marked(line)}</p>`)}`;
 }
 
 /**

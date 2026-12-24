@@ -7,9 +7,12 @@
 // One run at a time per state directory (the run lock, which `centaur brief` takes too), so many an hour. The answer
 // comes back on the stream (`assist`) and is kept masked, with what it cites and the turn it was made at, so a reader
 // can tell how stale it is. Nothing here changes a session's status, evidence or signals.
+// A run goes with the tower's environment, whatever config folder (`--root`) a session was found under: a preview says
+// which accounts its digest holds and whose login the run goes under when that is not the sessions' own (`reach`).
 import crypto from 'node:crypto';
 import { locateClaude } from '../../assist/locate.js';
-import { assistOnce, maskedSession, maskedFleet, previewOf, changedSince } from '../../assist/run.js';
+import { assistOnce, maskedSession, maskedFleet, previewOf, changedSince, reachFor } from '../../assist/run.js';
+import { partitionsOf, partitionOfRoot } from '../../core/partition.js';
 import { AssistLog, FLEET, sessionScope } from '../../store/assistlog.js';
 import { citationsOf, staleTurns, ASK_MAX } from '../../core/digest.js';
 import { redact, redactDeep } from '../../core/redact.js';
@@ -40,10 +43,22 @@ export function routes() {
     for (const [sha, p] of previews) if (now - p.at > PREVIEW_MS) previews.delete(sha);
     while (previews.size > PREVIEWS_KEPT) previews.delete(previews.keys().next().value);
   };
-  /** Where the masked index reads from: the live index's roots and process table, its clock. */
-  const sourceOf = (ctx) => ({
+  /**
+   * The tower's accounts, each a config folder it reads (D114), as the autopilot's desk knows them — with the name a
+   * person declared, where one was — and the account a session's root is in. A tower with no desk works them out of the
+   * index's roots, with no names.
+   */
+  const accountsOf = (ctx) => {
+    const desk = ctx.pilot?.desk;
+    if (desk && typeof desk.partitions === 'function' && typeof desk.partitionFor === 'function') return { list: desk.partitions(), partitionFor: (root) => desk.partitionFor(root) };
+    const win = process.platform === 'win32';
+    const { list } = partitionsOf(ctx.index.roots, { win });
+    return { list, partitionFor: (root) => partitionOfRoot(root, list, { win }) };
+  };
+  /** Where the masked index reads from: the live index's roots and process table, its clock, and the tower's accounts. */
+  const sourceOf = (ctx, accounts) => ({
     roots: ctx.index.roots, state: ctx.state, desk: ctx.desk, now: ctx.index.now, isAlive: ctx.index.isAlive, procStartOf: ctx.index.procStartOf,
-    pidNamespace: () => ctx.index.namespace, uptime: ctx.index.uptime, recentDays: ctx.index.recentMs / 86_400_000,
+    pidNamespace: () => ctx.index.namespace, uptime: ctx.index.uptime, recentDays: ctx.index.recentMs / 86_400_000, partitionFor: accounts.partitionFor,
   });
   const stale = (ctx, why) => new ctx.HttpError(409, `${why}: preview again`, { code: 'stale_preview' });
   /**
@@ -81,6 +96,8 @@ export function routes() {
           timeoutSec: p.run.timeoutSec, settingSources: p.run.settingSources,
           kind: p.kind, lang: p.lang, system: p.system, basis: p.basis, claude: locateClaude() !== null,
           maxRunsPerHour: limit ?? null, runsLeft: Math.max(0, limit - used),
+          // Only where a session is in another account than the run's folder: a tower over its own one says what it said.
+          ...(p.reach ? { reach: p.reach } : {}),
         };
       })();
       building = { key, promise };
@@ -185,11 +202,13 @@ export function routes() {
         const lang = req.query.get('lang') ?? 'ko';
         const withMemos = req.query.get('memos') === '1';
         return preview(ctx, JSON.stringify([sessionScope(id), kind, lang, withMemos, ask]), policy, stamp, async () => {
-          const detail = await maskedSession({ ...sourceOf(ctx), id });
+          const accounts = accountsOf(ctx);
+          const detail = await maskedSession({ ...sourceOf(ctx, accounts), id });
           if (!detail) throw new ctx.HttpError(404, 'unknown session', { code: 'unknown_session' });
           // The human's memos go along only when asked for, masked as the rest is.
           const memos = withMemos && typeof ctx.desk.memos === 'function' ? redactDeep(ctx.desk.memos(id) ?? [], { emails: true }) : [];
-          return { scope: sessionScope(id), sessionId: id, p: previewOf({ detail, kind, ask, lang, now: ctx.now(), policy, memos }) };
+          const reach = reachFor({ detail, kind, accounts: accounts.list });
+          return { scope: sessionScope(id), sessionId: id, p: previewOf({ detail, kind, ask, lang, now: ctx.now(), policy, memos, reach }) };
         });
       },
     },
@@ -214,8 +233,10 @@ export function routes() {
         if (ask.length > ASK_MAX) throw ctx.tooLong(400, 'the question', ASK_MAX);
         const lang = req.query.get('lang') ?? 'ko';
         return preview(ctx, JSON.stringify([FLEET, 'fleet', lang, false, ask]), policy, stamp, async () => {
-          const fleet = await maskedFleet(sourceOf(ctx));
-          return { scope: FLEET, sessionId: null, p: previewOf({ detail: fleet, kind: 'fleet', ask, lang, now: ctx.now(), policy }) };
+          const accounts = accountsOf(ctx);
+          const fleet = await maskedFleet(sourceOf(ctx, accounts));
+          const reach = reachFor({ detail: fleet, kind: 'fleet', accounts: accounts.list });
+          return { scope: FLEET, sessionId: null, p: previewOf({ detail: fleet, kind: 'fleet', ask, lang, now: ctx.now(), policy, reach }) };
         });
       },
     },

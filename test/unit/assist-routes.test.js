@@ -15,6 +15,8 @@ import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
 import { createAuth } from '../../src/server/auth.js';
+import { openPilot } from '../../src/store/pilotdesk.js';
+import { partitionId } from '../../src/core/partition.js';
 import { killAll, liveRuns, systemPrompt } from '../../src/assist/run.js';
 import { AssistLog, KEPT, FLEET, sessionScope } from '../../src/store/assistlog.js';
 import { runDoctor } from '../../src/cli/doctor.js';
@@ -974,4 +976,112 @@ test('the page\'s client reads the fleet\'s answers, and a refusal keeps the tow
   const refused = new ApiError(403, 'this path is not opened (secret)', { code: 'path_refused', why: 'secret' });
   assert.deepEqual([refused.code, refused.why], ['path_refused', 'secret'], 'a why the tower sent is kept, as the workspace refusals send it');
   assert.equal(new ApiError(403, 'x', { why: 42 }).why, null, 'only a word');
+});
+
+/**
+ * Sets an environment variable of this process for the rest of the test, and puts it back after: the assisting session
+ * runs with the tower's environment, so its config folder (CLAUDE_CONFIG_DIR) and credential variables are this process's.
+ */
+function withEnv(t, name, value) {
+  const had = Object.hasOwn(process.env, name);
+  const was = process.env[name];
+  if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  t.after(() => { if (had) process.env[name] = was; else delete process.env[name]; });
+}
+/** What a preview body held before it said where a run reaches: a tower over its one config folder still says just this. */
+const PREVIEW_KEYS = ['basis', 'chars', 'claude', 'kind', 'lang', 'masked', 'maxRunsPerHour', 'maxUsd', 'model', 'runsLeft', 'settingSources', 'sha', 'stdin', 'system', 'timeoutSec'];
+
+/**
+ * A tower over two config folders, as `--root A --root B` makes one: a session in each, the tower's own config folder
+ * (its environment's CLAUDE_CONFIG_DIR) the first, the autopilot's desk opened as the tower opens it, the second account
+ * declared by a person with a name.
+ */
+async function bootTwo(t) {
+  const own = tmpDir('centaur-claude-own-');
+  const work = tmpDir('centaur-claude-work-');
+  const mine = fake({ cwd: '/work/home-notes' }).prompt('메모 정리해줘').end('정리했습니다');
+  const theirs = fake({ cwd: '/work/payroll' }).prompt('급여 계산 모듈 고쳐줘').end('고쳤습니다');
+  writeTree(own, [mine]);
+  writeTree(work, [theirs]);
+  withEnv(t, 'CLAUDE_CONFIG_DIR', own);
+  for (const name of ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS']) withEnv(t, name, undefined);
+  const now = () => T0 + 10 * 60_000;
+  const state = new State(tmpDir('centaur-home-'), now);
+  const real = state.config.bind(state);
+  state.config = () => ({ ...real(), ...on() });
+  const desk = new Desk({ state, clock: now });
+  const roots = [own, work];
+  const opened = openPilot({ state, roots, clock: now });
+  const win = process.platform === 'win32';
+  const ids = { own: partitionId(own, { win }), work: partitionId(work, { win }) };
+  opened.desk.declare(ids.work, { name: '회사 계정', kind: 'work', rev: 1 });
+  const index = new Index({ roots, state, desk, now, isAlive: () => true, pilot: opened.desk });
+  await index.scan();
+  const auth = createAuth();
+  const tower = createTower({ index, state, desk, webDir: WEB, auth, log: () => {}, pilot: { desk: opened.desk, journals: opened.journals } });
+  await tower.ready;
+  await new Promise((resolve) => tower.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => tower.close());
+  const base = `http://127.0.0.1:${tower.server.address().port}`;
+  const call = (p) => fetch(base + p, { headers: { 'x-centaur-token': auth.token } }).then(json);
+  return { call, own, work, ids, mine: mine.id, theirs: theirs.id };
+}
+
+test('two config folders: a preview of a session in the other account names that account (the desk\'s name, its id, its folder) and the tower\'s config folder whose login the run goes under; the bytes sent are the same digest (D43)', async (t) => {
+  const b = await bootTwo(t);
+  const p = await b.call(`/api/sessions/${b.theirs}/assist/preview`);
+  assert.equal(p.status, 200);
+  assert.deepEqual(p.body.reach, {
+    from: [{ id: b.ids.work, name: '회사 계정', root: b.work }],
+    run: { id: b.ids.own, name: null, root: b.own },
+    credentials: [],
+    mixed: false,
+  });
+  for (const label of [b.ids.work, b.work, b.ids.own, b.own, '회사 계정']) assert.ok(!p.body.stdin.includes(label), `the digest sent holds no label of where it goes: ${label}`);
+  // A session in the tower's own config folder goes through its own login: nothing more to say.
+  const same = await b.call(`/api/sessions/${b.mine}/assist/preview`);
+  assert.equal(same.status, 200);
+  assert.ok(!Object.hasOwn(same.body, 'reach'), JSON.stringify(same.body.reach));
+});
+
+test('two config folders: the fleet briefing bundles the sessions of both accounts in one digest, and its preview says so, the accounts in the tower\'s order (D43)', async (t) => {
+  const b = await bootTwo(t);
+  const p = await b.call('/api/assist/fleet/preview');
+  assert.equal(p.status, 200);
+  assert.equal(p.body.reach.mixed, true);
+  assert.deepEqual(p.body.reach.from, [{ id: b.ids.own, name: null, root: b.own }, { id: b.ids.work, name: '회사 계정', root: b.work }]);
+  assert.deepEqual(p.body.reach.run, { id: b.ids.own, name: null, root: b.own });
+});
+
+test('two config folders: a credential variable in the tower\'s environment is named — never its value — for Claude Code takes it before the folder\'s login (GROUND-TRUTH §8)', async (t) => {
+  const b = await bootTwo(t);
+  withEnv(t, 'ANTHROPIC_API_KEY', 'sk-ant-api03-notarealkey-0123456789');
+  const p = await b.call(`/api/sessions/${b.theirs}/assist/preview`);
+  assert.deepEqual(p.body.reach.credentials, ['ANTHROPIC_API_KEY']);
+  assert.ok(!JSON.stringify(p.body).includes('notarealkey'), 'no value of a credential variable is read into the preview');
+});
+
+test('one config folder, the default install (no --root: the tower reads its own CLAUDE_CONFIG_DIR): the session and fleet previews say just what they said before (D43)', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [fake().prompt('결제 모듈을 리팩터링해줘').end('끝났습니다 T1')]);
+  withEnv(t, 'CLAUDE_CONFIG_DIR', root);
+  withEnv(t, 'ANTHROPIC_API_KEY', 'sk-ant-api03-notarealkey-0123456789');
+  const b = await boot(t, { policy: on(), root });
+  const p = await preview(b);
+  assert.equal(p.status, 200);
+  assert.deepEqual(Object.keys(p.body).sort(), PREVIEW_KEYS);
+  const f = await b.call('/api/assist/fleet/preview').then(json);
+  assert.equal(f.status, 200);
+  assert.deepEqual(Object.keys(f.body).sort(), PREVIEW_KEYS);
+});
+
+test('one config folder given with --root that is not the tower\'s own: its sessions go through the tower\'s login, and the preview says the run\'s folder is one the tower does not read (D43)', async (t) => {
+  const own = tmpDir('centaur-claude-own-');
+  withEnv(t, 'CLAUDE_CONFIG_DIR', own);
+  const b = await boot(t, { policy: on() });
+  const p = await preview(b);
+  assert.equal(p.status, 200);
+  assert.deepEqual(p.body.reach.run, { id: null, name: null, root: own });
+  assert.deepEqual(p.body.reach.from.map((f) => f.root), [b.root]);
+  assert.equal(p.body.reach.mixed, false);
 });

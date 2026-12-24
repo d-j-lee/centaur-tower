@@ -76,6 +76,45 @@ export function partitionOfRoot(root, list, { win = true, hash = sha256 } = {}) 
   return list.some((p) => p?.id === id && pathKey(p.root, { win }) === key) ? id : null;
 }
 
+/**
+ * Where a run of the assisting session reaches (D43): the accounts the sessions of its digest are in, and the config
+ * folder whose login the run goes under — the tower's own (its environment's CLAUDE_CONFIG_DIR, else ~/.claude), whatever
+ * folder a session was found under — with the credential variables the tower's environment holds, by name, which Claude
+ * Code takes before that folder's login (GROUND-TRUTH §8). Null when there is nothing more to say: the digest holds no
+ * session, or every session it holds is in the account of the run's own folder, as a tower over its one config folder
+ * (the default) always is. `from` lists the accounts in the order of `accounts`, each once, then any id that is none of
+ * them, then the sessions in no account ({id: null}); a name is the desk's where it has one. `mixed`: the digest bundles
+ * the sessions of more than one of them.
+ * @param {{partitions:(string|null)[], accounts:{id:string, root:string, name?:string|null}[], runRoot:string,
+ *   credentials?:string[], win?:boolean, hash?:(text:string)=>string}} o partitions: the account of each session of the
+ *   digest, null for one in none; accounts: the tower's (partitionsOf's list, or the desk's partitions() with their names)
+ * @returns {{from:{id:string|null, name:string|null, root:string|null}[], run:{id:string|null, name:string|null, root:string},
+ *   credentials:string[], mixed:boolean}|null}
+ */
+export function reachOf({ partitions, accounts, runRoot, credentials = [], win = true, hash = sha256 }) {
+  const list = Array.isArray(accounts) ? accounts.filter((a) => typeof a?.id === 'string' && PARTITION_ID.test(a.id)) : [];
+  const ids = new Set((Array.isArray(partitions) ? partitions : []).map((p) => (typeof p === 'string' && PARTITION_ID.test(p) ? p : null)));
+  if (ids.size === 0) return null;
+  const runId = partitionOfRoot(runRoot, list, { win, hash });
+  if (runId !== null && ids.size === 1 && ids.has(runId)) return null;
+  const named = (id) => {
+    const a = list.find((x) => x.id === id);
+    return { id, name: typeof a?.name === 'string' ? a.name : null, root: typeof a?.root === 'string' ? a.root : null };
+  };
+  const listed = new Set(list.map((a) => a.id));
+  const from = [
+    ...list.filter((a) => ids.has(a.id)).map((a) => named(a.id)),
+    ...[...ids].filter((id) => id !== null && !listed.has(id)).map(named),
+    ...(ids.has(null) ? [{ id: null, name: null, root: null }] : []),
+  ];
+  return {
+    from,
+    run: { id: runId, name: runId === null ? null : named(runId).name, root: runRoot },
+    credentials: (Array.isArray(credentials) ? credentials : []).filter((c) => typeof c === 'string'),
+    mixed: from.length > 1,
+  };
+}
+
 /** The actions of a person's line that declare an account or confirm a declaration read from disk. */
 const DECLARING = Object.freeze(['declare', 'confirm_partition']);
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);

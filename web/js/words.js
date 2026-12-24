@@ -654,6 +654,26 @@ export function outboundWords(x) {
   return '';
 }
 
+/**
+ * Where a run of the assisting session reaches, in lines, from a preview's `reach` (src/core/partition.js reachOf): the
+ * accounts of the digest — a fleet's that bundles several says so —, the tower's config folder whose login the run goes
+ * under, and the credential variables of the tower's environment that come before that login. An account of the digest
+ * is called by the name a person declared, else by its folder, with its id; the run's, by its folder and id. One place for the page's preview card, the cockpit's
+ * brief window and `centaur brief` (D46). Nothing for a preview without a reach: every session is in the run's account.
+ * @param {object|null} reach @returns {string[]}
+ */
+export function reachLines(reach) {
+  if (!reach || typeof reach !== 'object' || !Array.isArray(reach.from) || !reach.run) return [];
+  const account = (a) => t('as.reach.account', { name: a.name || a.root || '?', id: a.id });
+  const list = reach.from.map((a) => (a?.id ? account(a) : t('as.reach.none'))).join(', ');
+  // The run is said by its folder, as the line says what it is: a config folder, the account's id beside it.
+  const where = t(reach.run.id ? 'as.reach.folder' : 'as.reach.unread', { folder: reach.run.root ?? '?', id: reach.run.id });
+  const lines = [reach.mixed ? t('as.reach.mixed', { n: reach.from.length, list }) : t('as.reach.from', { list }), t('as.reach.run', { where })];
+  const names = Array.isArray(reach.credentials) ? reach.credentials.filter((c) => typeof c === 'string') : [];
+  if (names.length) lines.push(t('as.reach.creds', { names: names.join(', ') }));
+  return lines;
+}
+
 // ── what the surfaces say beside the state (wave B, D46) ───────────────────────────────────────────
 // Each function below returns pieces in the order a narrow line should keep them, its groups parted by the one separator
 // piece ['dim', ' · '], so a surface that has no room drops groups from the right and never re-words one; or null when it

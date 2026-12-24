@@ -150,6 +150,48 @@ test('on: b, a preview of exactly what is sent, Send, a framed answer with its c
   assert.deepEqual(seen.problems, []);
 });
 
+test('over two config folders, a preview of a session in the other account says which account the digest holds and the tower\'s config folder whose login the run goes under; one in the tower\'s own folder says nothing more (D43)', async (t) => {
+  const own = tmpDir('centaur-claude-own-');
+  const work = tmpDir('centaur-claude-work-');
+  const home = tmpDir('centaur-home-');
+  const mine = session(5);
+  const theirs = session(6);
+  writeTree(own, [mine]);
+  writeTree(work, [theirs]);
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ assist: { enabled: true } }));
+  // The tower in this process runs the assisting session with this process's environment: its config folder is `own`,
+  // and no credential variable of the machine running the test comes before its login.
+  const set = (name, value) => {
+    const had = Object.hasOwn(process.env, name);
+    const was = process.env[name];
+    if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    t.after(() => { if (had) process.env[name] = was; else delete process.env[name]; });
+  };
+  set('CLAUDE_CONFIG_DIR', own);
+  for (const name of ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS']) set(name, undefined);
+  const app = await runTower({ root: [own, work], home, port: 0, quiet: true });
+  t.after(() => app.stop());
+  const { page, seen } = await open(t, app);
+  const previewOf = async (id) => {
+    await deck(page, id);
+    await page.keyboard.press('b');
+    await page.waitForSelector('.assist-card .assist-preview');
+    await page.click('.assist-card .assist-preview');
+    await page.waitForSelector('.assist-card .assist-preview-box');
+    return page.locator('.assist-card .assist-preview-box');
+  };
+  const box = await previewOf(theirs.id);
+  const lines = await box.locator('.assist-reach').allInnerTexts();
+  assert.equal(lines.length, 2, JSON.stringify(lines));
+  assert.ok(lines[0].startsWith('다이제스트의 칸: ') && lines[0].includes(work), lines[0]);
+  assert.ok(lines[1].startsWith('실행은 관제탑 환경의 로그인으로 갑니다: 설정 폴더 ') && lines[1].includes(own), lines[1]);
+  assert.match(await box.innerText(), /보내는 곳: Claude Code가 쓰는 계정과 API/, 'where it goes is still said first');
+  await page.click('.assist-card .assist-discard');
+  const same = await previewOf(mine.id);
+  assert.equal(await same.locator('.assist-reach').count(), 0, 'a session in the tower\'s own config folder: nothing more');
+  assert.deepEqual(seen.problems, []);
+});
+
 test('a run that ends while the stream is down is read back when the stream returns', async (t) => {
   const s = session(3);
   const app = await tower(t, [s]);

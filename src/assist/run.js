@@ -21,6 +21,9 @@ import { ownerHere, judgeOwner } from '../store/assistlog.js';
 import { stopTree } from '../store/proc.js';
 import { redact, redactDeep } from '../core/redact.js';
 import { digestOf, ASK_MAX } from '../core/digest.js';
+import { reachOf } from '../core/partition.js';
+import { credentialNames } from '../core/pilot/env.js';
+import { claudeRoot } from '../store/paths.js';
 
 const PROMPTS = path.join(path.dirname(fileURLToPath(import.meta.url)), 'prompts');
 const SETTING_SOURCES = Object.freeze(['user', 'user,project', 'local']);
@@ -312,13 +315,21 @@ function deskView(desk) {
 }
 
 /**
+ * What a masked index is told of the accounts: the account a session's root is in, so that each row it reads says it
+ * (`partition`) as the tower's own rows do — never a plan, whatever the autopilot's policy says. Without `partitionFor`,
+ * nothing: a row is in no account (null).
+ */
+const accountsView = (partitionFor) => (typeof partitionFor === 'function' ? { partitionFor, stands: () => false } : null);
+
+/**
  * One session as a masked index of its own reads it (the text it keeps masked before it is cut), masked again whole.
  * `id` may be the start of one. Null when no session has it.
  * @param {{roots:string[], state:object, desk?:object, id:string, now?:()=>number, isAlive?:Function, procStartOf?:Function,
- *          pidNamespace?:Function, uptime?:Function|null, recentDays?:number}} o
+ *          pidNamespace?:Function, uptime?:Function|null, recentDays?:number, partitionFor?:(root:string)=>string|null}} o
+ *   partitionFor: the account a config folder is in (the autopilot's desk's): the detail says its session's (`partition`)
  */
-export async function maskedSession({ roots, state, desk, id, now, isAlive, procStartOf, pidNamespace, uptime, recentDays }) {
-  const index = new Index({ roots, state, desk: deskView(desk), now, isAlive, procStartOf, pidNamespace, uptime, recentDays, mask });
+export async function maskedSession({ roots, state, desk, id, now, isAlive, procStartOf, pidNamespace, uptime, recentDays, partitionFor }) {
+  const index = new Index({ roots, state, desk: deskView(desk), now, isAlive, procStartOf, pidNamespace, uptime, recentDays, mask, pilot: accountsView(partitionFor) });
   index.readRegistry();
   index.discover();
   const e = index.entries.get(id) ?? [...index.entries.values()].filter((x) => typeof id === 'string' && id && x.id.startsWith(id)).sort((a, b) => b.mtime - a.mtime)[0];
@@ -329,12 +340,24 @@ export async function maskedSession({ roots, state, desk, id, now, isAlive, proc
   return mask(await index.detail(e.id));
 }
 
-/** Every session as a masked index reads them, as the overview lists them. */
-export async function maskedFleet({ roots, state, desk, now, isAlive, procStartOf, pidNamespace, uptime, recentDays }) {
-  const index = new Index({ roots, state, desk: deskView(desk), now, isAlive, procStartOf, pidNamespace, uptime, recentDays, mask });
+/** Every session as a masked index reads them, as the overview lists them, each with its account where `partitionFor` is given. */
+export async function maskedFleet({ roots, state, desk, now, isAlive, procStartOf, pidNamespace, uptime, recentDays, partitionFor }) {
+  const index = new Index({ roots, state, desk: deskView(desk), now, isAlive, procStartOf, pidNamespace, uptime, recentDays, mask, pilot: accountsView(partitionFor) });
   await index.scan();
   const o = index.overview();
   return mask({ sessions: o.sessions, approvals: o.approvals });
+}
+
+/**
+ * Where a run of this digest would reach (D43, reachOf): the accounts of its sessions — the masked detail's `partition`,
+ * or each of the fleet's — and the config folder of the environment the run starts with (`env`: the tower's, or
+ * `centaur brief`'s; CLAUDE_CONFIG_DIR, else ~/.claude), with the credential variables that environment holds, by name.
+ * Null when every session is in the account of that folder.
+ * @param {{detail:object, kind:string, accounts:{id:string, root:string, name?:string|null}[], env?:object, platform?:string}} o
+ */
+export function reachFor({ detail, kind, accounts, env = process.env, platform = process.platform }) {
+  const partitions = kind === 'fleet' ? (Array.isArray(detail?.sessions) ? detail.sessions : []).map((s) => s?.partition ?? null) : [detail?.partition ?? null];
+  return reachOf({ partitions, accounts, runRoot: path.resolve(claudeRoot(env)), credentials: credentialNames(env, { platform }), win: platform === 'win32' });
 }
 
 /** The system prompt for a kind and a language, as it is copied into a run's directory. */
@@ -344,10 +367,11 @@ export function systemPrompt(kind, lang = 'ko') {
 
 /**
  * What a run would send, exactly: the digest with the ask after it, masked (the ask too), and the system prompt.
- * `sha` is SHA-256 of the stdin bytes (UTF-8): a run sends the preview that has it, and nothing else.
- * @param {{detail:object, kind:string, ask?:string, lang?:string, now:number, policy:object, memos?:object[]}} o
+ * `sha` is SHA-256 of the stdin bytes (UTF-8): a run sends the preview that has it, and nothing else. `reach` (reachFor's)
+ * is carried beside it for the preview to say, and is nothing the run sends.
+ * @param {{detail:object, kind:string, ask?:string, lang?:string, now:number, policy:object, memos?:object[], reach?:object|null}} o
  */
-export function previewOf({ detail, kind, ask = '', lang = 'ko', now, policy, memos }) {
+export function previewOf({ detail, kind, ask = '', lang = 'ko', now, policy, memos, reach = null }) {
   const fence = crypto.randomBytes(6).toString('hex');
   // Masked whole, then cut: a value that runs across the cut is masked whole, and no piece of it is left.
   const asked = redact(String(ask ?? ''), { emails: true }).slice(0, ASK_MAX * 2);
@@ -357,7 +381,7 @@ export function previewOf({ detail, kind, ask = '', lang = 'ko', now, policy, me
   return {
     kind, lang: lang === 'en' ? 'en' : 'ko', stdin, system: systemPrompt(kind, lang), chars: stdin.length, masked: d.masked,
     sha: crypto.createHash('sha256').update(stdin, 'utf8').digest('hex'), markers: d.markers, basis: d.basis,
-    run, model: run.model, maxUsd: run.maxUsdPerRun,
+    run, model: run.model, maxUsd: run.maxUsdPerRun, reach: reach ?? null,
   };
 }
 

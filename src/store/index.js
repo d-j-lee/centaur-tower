@@ -554,7 +554,8 @@ export class Index extends EventEmitter {
    *   root is in (`partition`), whatever the policy says, and while the autopilot stands the overview carries each
    *   account's decision-free skeleton (`plan`, src/core/pilot/plan.js) — asked once per overview, not once per row,
    *   and handed the policy the rows read (wakePolicy), so an overview reads the policy file only when it changed.
-   *   Without it, or without both of those functions, a row is in no account (null) and the overview has no plan.
+   *   Without it, or without both of those functions, a row is in no account (null) and the overview has no plan. The
+   *   assisting session's masked index (src/assist/run.js) is given the accounts alone, `stands` always false.
    *   autoContinue: whether Claude Code continues by itself once a usage limit lifts, for a session started where `cwd`
    *   is and found under the config root `root` (Claude Code's autoContinueAtUsageLimit as its settings files say — the
    *   user's are that root's: src/store/claudeSettings.js autoContinueReader, given as it is, D87). Asked only of a
