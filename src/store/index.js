@@ -1903,7 +1903,7 @@ export class Index extends EventEmitter {
     const own = { cwd: session.cwd, cwdNow: session.cwdNow === session.cwd ? null : session.cwdNow };
     // …and for what was changed, where it has stood too.
     const everOwn = { ...own, stood };
-    // The worktree it was given (its meta says so): its work is on that checkout — except a file it wrote here by its full path.
+    // The worktree it was given (its meta says so): its work is on that checkout — except an Edit or Write of a file here.
     const given = a.meta?.worktree ?? null;
     const away = !!given;
     // Record by record, by where the subagent was when it wrote it.
@@ -1921,8 +1921,8 @@ export class Index extends EventEmitter {
       return placed.get(key);
     };
     // The file a change names, or null: a shell command's change names none. A path is worked out once for each directory it
-    // was written from, as the subagents of one session often change the same files. `inside`: in the session's own tree,
-    // however its path is written · `other`: in another checkout · `counts`: no scratch file.
+    // was written from, as the subagents of one session often change the same files. `inside`: in the session's own tree
+    // (a path that begins with `~` is placed nowhere) · `other`: in another checkout · `counts`: no scratch file.
     const fileAt = (c) => {
       if (!c.p) return null;
       const { cwd, files } = at(c.l);
@@ -1953,7 +1953,7 @@ export class Index extends EventEmitter {
       const file = fileAt(c);
       const here = worksHere(c.l);
       // A file in the session's own tree is the session's change wherever the subagent stood. A scratch file outside it is
-      // none, as it is none where the session itself writes it.
+      // none, as it is none where the session itself writes it by its whole path.
       if (file?.inside || (here && file?.counts !== false)) changes.push(c.t);
       if (!file?.counts || (!file.inside && (file.other || !here))) continue;
       touched.push({ t: c.t, key: file.key, path: file.path, added: c.added, removed: c.removed, agentId, write: c.write, open: c.open });
