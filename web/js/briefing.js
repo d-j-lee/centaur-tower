@@ -2,7 +2,7 @@
 // (Requests waiting at the gate are not listed here: they sit above the pane, on every route.)
 import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
-import { ago, legible, marked } from './format.js';
+import { ago, legible, legibleText, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Lanes, spanHours } from './timeline.js';
 import { Pieces, SessionName, isCommand, nameText } from './rack.js';
@@ -97,6 +97,27 @@ function AwayLine({ why, onNotify, onClose }) {
   return html`<p class="brief-away" role="status">${t('brief.away.notify')} <button class="linkish brief-away-on" onClick=${onNotify}>${t('nf.on')}</button><button class="linkish brief-away-close" onClick=${onClose}>${t('act.close')}</button></p>`;
 }
 
+/** How many sessions a line of takenOutLines names; the number of the rest follows them. */
+const OUT_NAMED = 3;
+/**
+ * What the tower's start took out of delivery and nobody has put back (D6; the rows' `takenOut`): the directives, then
+ * the north stars, each counted over the board, with the first few sessions it is of. The start itself changed what goes
+ * to those sessions, and only the human puts it back, so it is said until then.
+ * @param {object[]} sessions @returns {{key:string, n:number, named:object[], more:number}[]}
+ */
+export function takenOutLines(sessions) {
+  return [['brief.out.directives', (o) => o.directives], ['brief.out.north', (o) => (o.northStar ? 1 : 0)]].flatMap(([key, count]) => {
+    const of = sessions.filter((s) => s.takenOut && count(s.takenOut) > 0);
+    return of.length ? [{ key, n: of.reduce((n, s) => n + count(s.takenOut), 0), named: of.slice(0, OUT_NAMED), more: Math.max(0, of.length - OUT_NAMED) }] : [];
+  });
+}
+function TakenOut({ sessions }) {
+  const lines = takenOutLines(sessions);
+  if (!lines.length) return null;
+  return html`<div class="notice brief-out" role="status">${lines.map((l) => html`<p key=${l.key}>${t(l.key, { n: l.n })} ${
+    l.named.map((s, i) => html`${i > 0 && ', '}<a key=${s.id} href=${sessionHash(s.id)} translate=${false}>${marked(nameText(s))}</a>`)}${l.more > 0 && ` ${t('brief.out.more', { n: l.more })}`}</p>`)}</div>`;
+}
+
 /** Things about the tower itself that change what the human can rely on. */
 function Notices({ health, sessions, offline, onAckPolicy }) {
   // The hooks' error log grew since the tower started (every row says it alike: it is the tower's, not a session's).
@@ -144,7 +165,7 @@ function QueueItem({ s, a, now, member = false }) {
         <div class="queue-who" translate=${false}><${SessionName} s=${s} /><span class="queue-title">${marked(s.title)}</span></div>
         <div class="queue-what"><span class="tag">${tag}</span><span translate=${false}>${isCommand(s, a) ? legible(a.text || '') : marked(a.text || '')}</span></div>
       </div>
-      <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${sessionHash(s.id)}>${t('act.open')}</a></div>
+      <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${sessionHash(s.id)} aria-label=${`${t('act.open')} ${legibleText(nameText(s))}`}>${t('act.open')}</a></div>
     </div>`;
 }
 
@@ -201,6 +222,7 @@ export function Briefing({ overview, health, timeline, now, offline, onAckPolicy
   return html`<div class="brief">
     ${face ? html`<div class=${cx('brief-head', 'has-face')}><${ToolFace} state=${face} cls="is-brief" /><div>${head}</div></div>` : head}
     ${away && html`<${AwayLine} why=${away} onNotify=${notifyOn} onClose=${notifyClose} />`}
+    <${TakenOut} sessions=${sessions} />
     <${Notices} health=${health} sessions=${sessions} offline=${offline} onAckPolicy=${onAckPolicy} />
     ${rows.length > 0 && html`<div class="queue">
       ${rows.map((row) => (row.fold ? html`<${QueueFold} key=${row.key} row=${row} accounts=${overview.accounts} now=${now} />` : html`<${QueueItem} key=${row.key} s=${row.s} a=${row.a} now=${now} />`))}

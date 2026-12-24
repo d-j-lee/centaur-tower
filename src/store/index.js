@@ -1977,6 +1977,7 @@ export class Index extends EventEmitter {
     const reg = this.registry.get(e.id);
     const pin = this.desk.northStar(e.id);
     const fallback = pin ? null : northStarOf(s.intents);
+    const takenOut = this.takenOutOf(e);
     return {
       id: e.id, project: this.projectOf(e), cwd: s.cwd, partition: this.pilot ? this.pilot.partitionFor(e.root) : null, branch: s.branch, model: s.model, entrypoint: s.entrypoint,
       title: sessionTitle(s) || e.id.slice(0, 8), name: reg?.name ?? null, startedAt: s.firstTs, lastTs: s.lastTs,
@@ -2007,6 +2008,8 @@ export class Index extends EventEmitter {
       directivesPending: this.desk.pendingCount(e.id), memos: this.memoCount(e.id), hooked: e.hook.count > 0, live: reg?.alive === true,
       // Of those, the now-items no hook has taken yet: what goes right after an answer given at the band (the question card says so).
       directivesNow: typeof this.desk.nowWaiting === 'function' ? this.desk.nowWaiting(e.id) : 0,
+      // What the tower's start took out of delivery and nobody has put back (D6); no key where there is none.
+      ...(takenOut ? { takenOut } : {}),
       // live, and beside it whether "not live" was seen (false) or only not seen (null): aliveOf.
       alive: this.aliveOf(e),
       // How to pick it up again: the directory it is in now — after a `cd` or a move into a worktree, that is where its
@@ -2333,6 +2336,27 @@ export class Index extends EventEmitter {
       // overview is as it was.
       ...(stands ? { plan: planOf(sessions, { now }) } : {}),
     };
+  }
+
+  /**
+   * What the tower's start took out of a session's delivery and nobody has put back (Desk#takenOut), or null. A pin counts
+   * only while the policy puts pins into sessions (northStar): one that goes nowhere was not taken out.
+   */
+  takenOutOf(e) {
+    const out = typeof this.desk.takenOut === 'function' ? this.desk.takenOut(e.id) : null;
+    if (!out?.northStar) return out;
+    const star = obj(obj(this.wakePolicy()).northStar);
+    if (star.onCompact === true || star.onResume === true || star.everyPrompts > 0) return out;
+    return out.directives ? { ...out, northStar: false } : null;
+  }
+  /** The same of every session on the board, summed: what the tower's terminal says as it starts. */
+  takenOut() {
+    const all = { directives: 0, northStars: 0 };
+    for (const e of this.entries.values()) {
+      const one = this.isRow(e) ? this.takenOutOf(e) : null;
+      if (one) { all.directives += one.directives; all.northStars += one.northStar ? 1 : 0; }
+    }
+    return all;
   }
 
   /** Whether the autopilot stands, by the policy the rows read (wakePolicy): one question to its desk. */

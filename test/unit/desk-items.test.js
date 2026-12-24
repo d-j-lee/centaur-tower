@@ -885,6 +885,45 @@ test('restart: a planted copied item stays copied and from disk when a human pro
   assert.deepEqual([statusOf(desk, 'p-copied'), desk.getDirective(SID, 'p-copied').via], ['delivered', 'hand']);
 });
 
+test('restart: a session\'s row says what the start took out of delivery and nobody has put back — the directives that waited, and the pin not confirmed where the policy puts pins into sessions — until it is; a reader says none', async () => {
+  const [kept, held, both, quiet] = ['taken', 'pinned', 'both', 'quiet'].map((name) => fake({ cwd: `/work/${name}` }).prompt('정리해줘').end('했습니다'));
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [kept, held, both, quiet]);
+  const { state, now } = mk({ config: { northStar: { onCompact: true } } });
+  const first = new Desk({ state, clock: () => now.t });
+  first.queueDirective(kept.id, '하나', { when: 'now' });
+  first.queueDirective(kept.id, '둘', { when: 'turnEnd' });
+  first.queueDirective(kept.id, '복사할 것', { when: 'hold' });
+  for (const s of [held, both]) first.setNorthStar(s.id, '환불만 고친다');
+  first.queueDirective(both.id, '셋', { when: 'turnEnd' });
+  first.queueDirective('no-transcript', '기록이 없는 세션의 것', { when: 'now' });
+
+  const desk = new Desk({ state, clock: () => now.t });
+  desk.takeOwnership();
+  const index = new Index({ roots: [root], state, desk, now: () => now.t, isAlive: () => true });
+  await index.scan();
+  const said = () => Object.fromEntries(index.overview().sessions.map((r) => [r.id, r.takenOut]));
+  assert.deepEqual(said(), { [kept.id]: { directives: 2, northStar: false }, [held.id]: { directives: 0, northStar: true }, [both.id]: { directives: 1, northStar: true }, [quiet.id]: undefined });
+  assert.ok(index.overview().sessions.every((r) => r.id === quiet.id ? !Object.hasOwn(r, 'takenOut') : true), 'a row with none carries no key');
+  assert.deepEqual(index.takenOut(), { directives: 3, northStars: 2 }, 'and all of them together: of the sessions on the board alone');
+
+  // A pin the policy puts into no session was never on its way: the start took nothing out, and confirming sends nothing.
+  const under = (northStar) => { fs.writeFileSync(state.configFile(), JSON.stringify({ northStar })); return [said()[held.id], said()[both.id].northStar, index.takenOut()]; };
+  for (const off of [{}, { everyPrompts: 0, onCompact: false }]) assert.deepEqual(under(off), [undefined, false, { directives: 3, northStars: 0 }], JSON.stringify(off));
+  for (const on of [{ onResume: true }, { everyPrompts: 5 }]) assert.deepEqual(under(on), [{ directives: 0, northStar: true }, true, { directives: 3, northStars: 2 }], JSON.stringify(on));
+
+  const [one, two] = desk.listDirectives(kept.id);
+  desk.editDirective(kept.id, one.id, { when: 'now', rev: one.rev });
+  assert.deepEqual(said()[kept.id], { directives: 1, northStar: false }, 'one put back');
+  desk.cancelDirective(kept.id, two.id, { rev: two.rev });
+  desk.confirmNorthStar(held.id);
+  assert.deepEqual([said()[kept.id], said()[held.id], index.takenOut()], [undefined, undefined, { directives: 1, northStars: 1 }], 'put back, let go, confirmed: nothing to say of them');
+
+  // A desk that only reads the journals took nothing out: the items of a tower that runs still wait there.
+  new Desk({ state, clock: () => now.t }).queueDirective(kept.id, '셋', { when: 'now' });
+  assert.equal(new Desk({ state, clock: () => now.t, readOnly: true }).takenOut(held.id), null);
+});
+
 test('copied and cancel name the revision the human saw: none is 400 no_rev, an old one 409 stale (security F2)', async () => {
   const e = door();
   const d = e.desk.queueDirective(SID, 'F: 처음', { when: 'hold' });

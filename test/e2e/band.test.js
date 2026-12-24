@@ -1,6 +1,7 @@
 // End-to-end: the approval band as it shrinks. From 1280 px a request whose whole command fits one line is one row
-// of at most 72 px; the overview carries only the head of each command and the card asks for the whole; Allow waits
-// until the whole command is on the card and has been there 0.8 s (D19), and says how much was shown; more than five
+// of at most 72 px; in a laptop window the first card's buttons are on screen without scrolling, whatever it asks, and
+// nowhere without the command they decide on; the overview carries only the head of each command and the card asks for
+// the whole; Allow waits until the whole command is on the card and has been there 0.8 s (D19), and says how much was shown; more than five
 // requests are five cards and a row each; a request given back to the open session's terminal leaves a trace, and one the
 // gate stepped aside from because nobody watched leaves one that names it as not decided at the tower; a
 // decision that came too late says what had become of the request; Allow says what it does as the hook filed the
@@ -135,6 +136,179 @@ test('from 1280 px a request whose whole command fits one line is one row of at 
   const lines = ask(app, { ...PUSH, command: 'git fetch origin\ngit push --force origin main' });
   await ready(page, lines);
   assert.equal(await page.locator('.approval.is-compact').count(), 0, 'two lines are the card');
+});
+
+test('one row becomes the card and the row again as the window crosses 1280 px, with the reason being typed and the focus where they were, and the request leaves the band from either', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1440, height: 900 } });
+  const asks = {
+    'a rule with its reason': PUSH,
+    'a part of the command, a reason of the hook\'s': { ...PUSH, command: 'npm test && git push --force origin main', segment: 'git push --force origin main', rule: 'own-rule', why: 'asks first' },
+    'no reason': { ...PUSH, command: 'rm -rf build', rule: 'rm-rf', why: '' },
+    'a session the page does not know': { ...PUSH, sessionId: '99999999-de00-4000-8000-000000000009' },
+  };
+  for (const [what, request] of Object.entries(asks)) for (const crossings of [[], [1100], [1100, 1440], [1100, 1440, 1100]]) {
+    const a = ask(app, request);
+    await page.locator(`.approval.is-compact[data-approval="${a.id}"]`).waitFor();
+    await ready(page, a);
+    const note = page.locator(`.approval[data-approval="${a.id}"] .approval-note`);
+    await note.fill('not today');
+    for (const width of crossings) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.locator(width < 1280 ? '.approval:not(.is-compact) h2' : '.approval.is-compact .approval-line').waitFor();
+      assert.deepEqual([await note.inputValue(), await note.evaluate((el) => el === document.activeElement)], ['not today', true], `${what}, at ${width}`);
+    }
+    withdraw(app, a);
+    await page.waitForFunction(() => !document.querySelector('.approval'), undefined, { timeout: 4000 }).catch(() => assert.fail(`the request stays on the band — ${what}, ${crossings}: ${problems}`));
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+  assert.deepEqual(problems, []);
+});
+
+// ── the first card in a low window ──────────────────────────────────────────────────────────────
+
+const LONG = `npm run release -- --tag next \\\n${Array.from({ length: 29 }, (_, i) => `  --include packages/p${i}`).join(' \\\n')}\ngit push --force-with-lease origin main`;
+
+/** What is on screen of a card: its decision buttons, the lines of what it asks, and what its labels say of its boxes. */
+const seenOf = (page, id) => page.evaluate(({ aid, sign }) => {
+  const card = document.querySelector(`.approval[data-approval="${aid}"]`);
+  // What cuts a box of the card off: the window, and every box around it that scrolls.
+  const frame = (el) => {
+    let [top, bottom] = [0, window.innerHeight];
+    for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+      if (getComputedStyle(up).overflowY === 'visible') continue;
+      const r = up.getBoundingClientRect();
+      [top, bottom] = [Math.max(top, r.top), Math.min(bottom, r.bottom)];
+    }
+    return [top, bottom];
+  };
+  const whole = (el) => { const [top, bottom] = frame(el); const r = el.getBoundingClientRect(); return r.height > 0 && r.top >= top - 0.5 && r.bottom <= bottom + 0.5; };
+  const cut = (el) => el.scrollHeight > el.clientHeight + 1;
+  const box = card.querySelector('.cmd, .plan, .ans-questions');
+  const part = card.querySelector('.approval-segment');
+  const s = getComputedStyle(box);
+  const line = parseFloat(s.lineHeight) || 1.5 * parseFloat(s.fontSize);
+  const at = box.getBoundingClientRect();
+  const [top, bottom] = frame(box);
+  const inside = [Math.max(top, at.top + parseFloat(s.paddingTop) + parseFloat(s.borderTopWidth)), Math.min(bottom, at.bottom - parseFloat(s.paddingBottom) - parseFloat(s.borderBottomWidth))];
+  const words = document.createRange();
+  words.selectNodeContents(box);
+  const ask = card.querySelector('.approval-ask');
+  return {
+    buttons: [...card.querySelectorAll('.approval-act .btn')].map((b) => ({ word: b.textContent, whole: whole(b) })),
+    under: whole(card.querySelector('.approval-restrict')),
+    lines: Math.round(((inside[1] - inside[0]) / line) * 100) / 100,
+    of: Math.round(words.getBoundingClientRect().height / line),
+    scrolled: document.querySelector('.dock-body').scrollTop + window.scrollY,
+    hidden: ask.scrollHeight - ask.clientHeight,
+    over: card.querySelector('.approval-act').getBoundingClientRect().top - at.bottom,
+    box: Math.round(at.height),
+    cut: [cut(box), !!part && cut(part)],
+    said: [card.querySelector('.approval-labeltext').textContent.includes(sign), !!part && card.querySelector('.approval-label').textContent.includes(sign)],
+  };
+}, { aid: id, sign: word('approval.scroll') });
+/** The same once the labels say what their boxes show: they look after the drawing, a frame later, and are given a second. */
+async function settledOf(page, id) {
+  let at = await seenOf(page, id);
+  for (let i = 0; i < 40 && String(at.said) !== String(at.cut); i += 1) { await page.waitForTimeout(25); at = await seenOf(page, id); }
+  return at;
+}
+/** Tells the page of a request filed at the desk and waits until its card holds the whole of it. */
+async function drawnWhole(app, page, a) {
+  app.tower.broadcast('approval', { id: a.id, sessionId: a.sessionId });
+  app.tower.broadcast('change', { ids: [a.sessionId] });
+  await page.locator('.dock-head').waitFor();
+  if (await page.locator('.dock-head').getAttribute('aria-expanded') !== 'true') await page.locator('.dock-head').click();
+  await page.waitForFunction((id) => { const c = document.querySelector(`.approval[data-approval="${id}"]`); return !!c && !c.querySelector('.approval-wait'); }, a.id);
+}
+
+test('in a laptop window the first card\'s decision buttons are whole on screen without scrolling, for every kind of card, a short and a long request alike, with at least three lines of what is asked in its box; a card below it stands as it is; on a phone too', { timeout: 180_000 }, async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 633 } });
+  const push = 'git push --force-with-lease origin main';
+  const commit = `git add -A && git commit -m "$(cat <<'EOF'\nFix the login redirect loop\n\n- keep the return address in the session\n- drop the second redirect\n- add a test for the expired cookie\nEOF\n)" && ${push}`;
+  assert.equal(LONG.split('\n').length, 31);
+  const questions = (n) => Array.from({ length: n }, (_, i) => ({ question: `Question ${i}: what is to be done about it?`, header: `H${i}`, multiSelect: i % 2 === 1,
+    options: Array.from({ length: 4 }, (_x, j) => ({ label: `Option ${j}`, description: `what option ${j} does` })) }));
+  let call = 0;
+  const answer = (o) => app.desk.requestAnswer({ sessionId: DEMO(4), cwd: '/work/infra', toolUseId: `toolu_low${call += 1}`, ...o });
+  const asks = {
+    'gate, a commit and a push': () => ask(app, { ...PUSH, command: commit, segment: push }),
+    'gate, 31 lines': () => ask(app, { ...PUSH, command: LONG, segment: push }),
+    'gate, most of it matched': () => ask(app, { ...PUSH, command: LONG, segment: LONG.slice(LONG.indexOf('\n') + 1) }),
+    'question, one': () => answer({ kind: 'question', tool: 'AskUserQuestion', input: { questions: questions(1) } }),
+    'question, four': () => answer({ kind: 'question', tool: 'AskUserQuestion', input: { questions: questions(4) } }),
+    'plan, 31 lines': () => answer({ kind: 'plan', tool: 'ExitPlanMode', input: { plan: Array.from({ length: 31 }, (_, i) => `${i + 1}. step`).join('\n'), planFilePath: '/home/u/.claude/plans/x.md' }, priorMode: 'acceptEdits' }),
+    'permission, a commit and a push': () => answer({ kind: 'permission', tool: 'Bash', input: { command: commit } }),
+    'permission, 31 lines': () => answer({ kind: 'permission', tool: 'Bash', input: { command: LONG } }),
+  };
+  setLang('ko');
+  for (const [width, height] of [[1366, 633], [1280, 601], [1280, 720], [1536, 737], [1024, 700], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    for (const [what, file] of Object.entries(asks)) {
+      const a = file();
+      await drawnWhole(app, page, a);
+      const at = await settledOf(page, a.id);
+      const says = `${width}×${height}, ${what}: ${JSON.stringify(at)}`;
+      assert.ok(at.buttons.length >= 2 && at.buttons.every((b) => b.whole), says);
+      assert.ok(at.lines >= 3, says);
+      assert.equal(at.scrolled, 0, says);
+      assert.ok(at.over >= 0, `nothing runs over the buttons — ${says}`);
+      assert.deepEqual(at.said, at.cut, `a box that shows a part says so, and only then — ${says}`);
+      if (what.startsWith('gate') && height >= 700 && width > 980) assert.ok(at.under, `where the window has the height, what Allow does is on screen under it — ${says}`);
+      withdraw(app, a);
+      await page.waitForFunction(() => !document.querySelector('.approval'));
+    }
+  }
+  // The card under the first has its boxes at their full height, and is reached by scrolling the band.
+  await page.setViewportSize({ width: 1366, height: 633 });
+  const [first, second] = [asks['gate, 31 lines'](), asks['permission, 31 lines']()];
+  await drawnWhole(app, page, first);
+  await drawnWhole(app, page, second);
+  const [above, below] = [await seenOf(page, first.id), await seenOf(page, second.id)];
+  assert.ok(above.buttons.every((b) => b.whole) && above.lines >= 3, JSON.stringify(above));
+  assert.ok(below.box > above.box, `the second card's box is not made lower: ${JSON.stringify({ above, below })}`);
+  assert.deepEqual(problems, []);
+});
+
+test('where three lines of the command and the buttons have no room together — a lower window, a reason of many lines, a phone — the buttons are below the command, never on screen without it, and the band scrolls to them', { timeout: 120_000 }, async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1024, height: 481 } });
+  const push = 'git push --force origin main';
+  const three = { ...PUSH, command: `${push}\nnpm run deploy -- --all --yes\nrm -rf ./build ./data`, segment: push };
+  const asks = {
+    'three lines': three,
+    '31 lines': { ...PUSH, command: LONG, segment: 'git push --force-with-lease origin main' },
+    'one line of many rows': { ...PUSH, command: `git add ${Array.from({ length: 60 }, (_, i) => `packages/part-${i}`).join(' ')} && ${push}`, segment: push },
+    'a reason of many lines': { ...three, rule: 'own-rule', why: 'This repository is shared by four teams, so a forced push needs a word in the channel first. '.repeat(6).trim() },
+  };
+  setLang('ko');
+  const apart = [];                                 // the pairs whose buttons are not in view at first
+  for (const [width, height] of [[1024, 481], [1093, 505], [1280, 601], [1366, 633], [768, 480], [360, 640], [390, 844], [640, 360]]) {
+    await page.setViewportSize({ width, height });
+    for (const [what, request] of Object.entries(asks)) {
+      const a = ask(app, request);
+      await drawnWhole(app, page, a);
+      const at = await settledOf(page, a.id);
+      const says = `${width}×${height}, ${what}: ${JSON.stringify(at)}`;
+      if (at.buttons.some((b) => b.whole)) assert.ok(at.lines >= Math.min(3, at.of) - 0.05, `a button is on screen, and the command is not — ${says}`);
+      else apart.push(`${width}×${height}, ${what}`);
+      assert.ok(at.hidden <= 1, `nothing above the buttons is hidden but in a box that says so — ${says}`);
+      assert.deepEqual(at.said, at.cut, `a box that shows a part says so, and only then — ${says}`);
+      assert.ok(at.over >= 0, `nothing runs over the buttons — ${says}`);
+      // Scrolled to the buttons, the band stays there while the page draws its cards again.
+      await page.locator('.dock-body').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      const down = await page.locator('.dock-body').evaluate((el) => el.scrollTop);
+      app.tower.broadcast('change', { ids: [a.sessionId] });
+      await page.waitForTimeout(60);
+      assert.equal(await page.locator('.dock-body').evaluate((el) => el.scrollTop), down, says);
+      assert.ok((await seenOf(page, a.id)).buttons.every((b) => b.whole), `the band scrolls to the buttons — ${says}`);
+      withdraw(app, a);
+      await page.waitForFunction(() => !document.querySelector('.approval'));
+    }
+  }
+  for (const where of ['1024×481, three lines', '1280×601, a reason of many lines', '360×640, a reason of many lines']) assert.ok(apart.includes(where), `${where}: ${apart}`);
+  assert.deepEqual(problems, []);
 });
 
 // ── the whole command, then 0.8 s ───────────────────────────────────────────────────────────────

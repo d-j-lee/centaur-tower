@@ -7,6 +7,8 @@
 // draft, what the session wrote in its story — are drawn with their marks wherever they show. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
@@ -269,17 +271,29 @@ test('a turn-end item held because the turn ended on a question says so, and can
   assert.deepEqual(seen.problems, []);
 });
 
-test('after a restart, what waited comes back as drafts read from disk, and only a click queues one again', async (t) => {
+test('after a restart, what waited comes back as drafts read from disk, and only a click queues one again; the briefing says what is out of the queue and which sessions it is of, until it is put back', async (t) => {
   const root = tmpDir('centaur-claude-');
   const home = tmpDir('centaur-home-');
   const s = working(5, '/work/restart');
-  const first = await tower(t, [s], { root, home, keep: true });
+  // The policy puts pins into sessions: only then does a pin wait to go in.
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ northStar: { onCompact: true } }));
+  const pinned = working(6, '/work/pinned');
+  const first = await tower(t, [s, pinned], { root, home, keep: true });
+  await api(first.app, 'PUT', `/api/sessions/${pinned.id}/northstar`, { text: '결제만 고친다' });
   await api(first.app, 'POST', `/api/sessions/${s.id}/directives`, { text: '첫 번째: 지금', when: 'now' });
   await api(first.app, 'POST', `/api/sessions/${s.id}/directives`, { text: '두 번째: 턴 끝', when: 'turnEnd' });
   await first.app.stop();
 
-  const { app } = await tower(t, [s], { root, home });
+  const { app } = await tower(t, [s, pinned], { root, home });
   const { page, seen } = await open(t, app);
+  const out = () => page.evaluate(() => [...document.querySelectorAll('.brief-out p')].map((p) => [p.textContent.replace(/\s+/g, ' ').trim(), [...p.querySelectorAll('a')].map((a) => a.getAttribute('href'))]));
+  await page.waitForSelector('.brief-out');
+  assert.deepEqual(await out(), [
+    ['관제탑을 다시 띄워 지시 2개가 대기열에서 빠졌습니다. 다시 넣을 것: restart', [`#/s/${s.id}`]],
+    ['관제탑을 다시 띄워 북극성 1개가 세션에 들어가지 않습니다. 확인할 것: pinned', [`#/s/${pinned.id}`]],
+  ]);
+  await page.locator('.brief-out a').first().click();
+  await page.waitForSelector('.deck h1');
   await composer(page, s.id);
   await page.waitForFunction(() => document.querySelectorAll('.compose li[data-status="draft"]').length === 2);
   const text = await page.locator('.compose').innerText();
@@ -292,6 +306,143 @@ test('after a restart, what waited comes back as drafts read from disk, and only
   await page.click(`.compose li[data-item="${second.id}"] button[data-act="requeue"]`);
   await page.waitForSelector(`.compose li[data-item="${second.id}"][data-status="pending"]`);
   assert.deepEqual(app.desk.listDirectives(s.id).map((d) => [d.when, d.status]), [['now', 'draft'], ['turnEnd', 'pending']]);
+
+  // Put back, cancelled or confirmed, each leaves the briefing's line, and the line goes with the last of them.
+  await page.evaluate(() => { location.hash = '#/'; });
+  await page.waitForFunction(() => /지시 1개가/.test(document.querySelector('.brief-out')?.textContent ?? ''));
+  const left = app.desk.listDirectives(s.id).find((d) => d.when === 'now');
+  await api(app, 'DELETE', `/api/sessions/${s.id}/directives/${left.id}?rev=${left.rev}`);
+  await page.waitForFunction(() => document.querySelectorAll('.brief-out p').length === 1 && /북극성 1개/.test(document.querySelector('.brief-out').textContent));
+  await api(app, 'POST', `/api/sessions/${pinned.id}/northstar/confirm`, { confirmed: true });
+  await page.waitForFunction(() => !document.querySelector('.brief-out'));
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the tower started anew locks the page: under the way to a new link stands what was typed and not sent, each text with its kind and its session\'s name and a button that copies it; nothing else of the board, and nothing stored', { timeout: 60_000 }, async (t) => {
+  const [a, b, c] = [working(1, '/work/typed'), working(2, '/work/kept'), working(3, '/work/quiet')];
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ pilot: { enabled: true } }));
+  const { app, root } = await tower(t, [a, b, c], { home, keep: true });
+  let stopped = false;
+  t.after(() => (stopped ? null : app.stop()));
+  const { page, context, seen } = await open(t, app, { ignore: /ERR_|status of 40[14]/ });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: app.base });
+  const at = (id) => page.evaluate((h) => { location.hash = h; }, `#/s/${id}`);
+  // On the briefing: a direction in its editor and a draft for the pool.
+  await page.click('.ap-dir-line');
+  await page.click('.ap-dir-scope[data-scope="all"] .ap-dir-act');
+  await page.fill('.ap-dir-edit textarea', '이번 주는 결제만.');
+  await page.fill('.pool-board .pool-field', '풀에 넣으려던 글');
+  // On a session: a memo that is saved, so it is the tower's.
+  await at(b.id);
+  await page.waitForSelector('.deck h1');
+  await page.keyboard.press('m');
+  await page.waitForSelector('.card-notes .memo-field');
+  await page.fill('.card-notes .memo-field', '이미 저장된 메모');
+  await page.waitForSelector('.memo-state[data-state="saved"]');
+  // On another: a directive, a north star being written, and, once the tower is gone, a memo that cannot be saved.
+  await composer(page, a.id);
+  await page.fill('.compose textarea', '보내지 않은 지시\n둘째 줄');
+  await page.click('.north .linkish:has-text("고치기")');
+  await page.fill('.north textarea', '쓰던 북극성');
+  if (!await page.locator('.card-notes .memo-field').count()) await page.keyboard.press('m');
+  await page.waitForSelector('.card-notes .memo-field');
+  await app.stop();
+  stopped = true;
+  await page.waitForSelector('.banner.is-offline');
+  assert.match(await page.locator('.banner.is-offline').innerText(), /새 링크가 필요합니다/);
+  await page.fill('.card-notes .memo-field', '저장하지 못한 메모');
+  await page.waitForSelector('.memo-state[data-state="failed"]');
+
+  const again = await runTower({ root: [root], home, port: Number(new URL(app.base).port), quiet: true });
+  t.after(() => again.stop());
+  await page.waitForSelector('.locked', { timeout: 30_000 });
+  const shown = await page.locator('.locked .unsent-one').evaluateAll((els) => els.map((el) => {
+    const f = el.querySelector('textarea');
+    return [el.querySelector('.memo-label').innerText, f.value, f.readOnly, f.getAttribute('aria-label')];
+  }));
+  const want = [['방향 · 전체', '이번 주는 결제만.'], ['프롬프트 풀', '풀에 넣으려던 글'], ['지시 · typed', '보내지 않은 지시\n둘째 줄'], ['북극성 · typed', '쓰던 북극성'], ['메모 · typed', '저장하지 못한 메모']];
+  assert.deepEqual([...shown].sort(), want.map(([label, text]) => [label, text, true, label]).sort());
+  const directive = page.locator('.locked .unsent-one', { hasText: '지시 · typed' });
+  await directive.getByRole('button', { name: '복사 지시 · typed' }).click();
+  await directive.locator('[role="status"]').waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '보내지 않은 지시\n둘째 줄');
+  // Nothing else of the board: no other session's name, not the memo that was saved, no strip.
+  const all = await page.locator('body').evaluate((el) => el.innerText + [...el.querySelectorAll('textarea')].map((f) => f.value).join('\n'));
+  for (const other of ['quiet', 'kept', '이미 저장된 메모', '결제 모듈']) assert.ok(!all.includes(other), `${other} on the locked page: ${all}`);
+  assert.equal(await page.locator('.strip').count(), 0);
+  // Kept in the page's memory alone.
+  const stored = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
+  for (const [, text] of want) assert.ok(!stored.includes(text.split('\n')[0]), stored);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the locked page and what was being changed: an item\'s words as they were changed, with what the field held before, and a memo\'s whose memo was deleted elsewhere; none opened and left as it was', { timeout: 60_000 }, async (t) => {
+  const [edits, opened, taken, gone, back] = [[1, 'edits'], [2, 'opened'], [3, 'taken'], [4, 'gone'], [5, 'back']].map(([n, name]) => working(n, `/work/${name}`));
+  const { app } = await tower(t, [edits, opened, taken, gone, back]);
+  const [one, two] = [edits, opened].map((s) => app.desk.queueDirective(s.id, `${s.cwd}에 보낼 지시`, { when: 'hold' }));
+  const memo = Object.fromEntries([opened, taken, gone, back].map((s) => [s.id, app.desk.memo(s.id, `${s.cwd}의 메모`, { by: 'test' })]));
+  const p = app.desk.poolAdd('풀의 초안', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, seen } = await open(t, app, { ignore: /status of 40[149]/ });
+  const now = (s) => app.desk.memos(s.id).find((m) => m.id === memo[s.id].id);
+  const field = '.card-notes .memo-field';
+  /** The memo card of a session, its memo in the field as "고치기" puts it there. */
+  const editMemo = async (s) => {
+    await composer(page, s.id);
+    if (!await page.locator(field).count()) await page.keyboard.press('m');
+    await page.click(`.memo-list li[data-memo="${memo[s.id].id}"] button[data-act="edit"]`);
+    await page.waitForFunction((words) => document.querySelector('.card-notes .memo-field').value === words, memo[s.id].text);
+  };
+  await page.click(`.pool-board li[data-pool="${p.id}"] button[data-act="edit"]`);
+  await page.fill('.pool-board .pool-edit', '풀의 초안을 고치던 글');
+  await composer(page, edits.id);
+  await page.fill('.compose textarea', '고치기 전에 치던 지시');
+  await page.click(`.compose li[data-item="${one.id}"] button[data-act="edit"]`);
+  await page.fill('.compose textarea', '고치던 지시');
+  // Opened and left as they were: a directive, a memo.
+  await editMemo(opened);
+  await page.click(`.compose li[data-item="${two.id}"] button[data-act="edit"]`);
+  // Changed elsewhere while it was typed in, and taken as it was changed.
+  await editMemo(taken);
+  app.desk.editMemo(taken.id, memo[taken.id].id, { text: '다른 곳에서 고친 메모', rev: now(taken).rev });
+  await page.fill(field, '밀려날 글');
+  await page.click('.card-notes button[data-act="theirs"]');
+  // Deleted elsewhere: the field had gone on to a new memo, and the card offers the words; or it had not, and holds what
+  // the memo said when it was there.
+  await editMemo(gone);
+  app.desk.dropMemo(gone.id, memo[gone.id].id, { rev: now(gone).rev });
+  await page.fill(field, '지워진 메모에 치던 글');
+  await page.click('.memo-new');
+  await page.waitForSelector('.card-notes .memo-left');
+  await editMemo(back);
+  app.desk.dropMemo(back.id, memo[back.id].id, { rev: now(back).rev });
+  await page.fill(field, '잠깐 고친 글');
+  await page.waitForSelector('.memo-state[data-state="gone"]');
+  await page.fill(field, memo[back.id].text);
+  await api(app, 'POST', '/api/rotate', {});
+  await page.waitForSelector('.locked', { timeout: 15_000 });
+  const shown = await page.locator('.locked .unsent-one').evaluateAll((els) => els.map((el) => [el.querySelector('.memo-label').innerText, el.querySelector('textarea').value]));
+  assert.deepEqual(shown.sort(), [['프롬프트 풀', '풀의 초안을 고치던 글'], ['지시 · edits', '고치던 지시'], ['지시 · edits', '고치기 전에 치던 지시'],
+    ['메모 · gone', '지워진 메모에 치던 글'], ['메모 · back', '/work/back의 메모']].sort());
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the locked page of a tab that typed nothing, or let go of what it typed, shows no such field', { timeout: 60_000 }, async (t) => {
+  const s = working(1, '/work/none');
+  const { app } = await tower(t, [s]);
+  const { page, seen } = await open(t, app, { ignore: /status of 401/ });
+  await composer(page, s.id);
+  await page.fill('.compose textarea', '지운 글');
+  await page.fill('.compose textarea', '');
+  // A north star's editor given up, and one opened and left as it was.
+  await page.click('.north .linkish:has-text("고치기")');
+  await page.fill('.north textarea', '그만둔 북극성');
+  await page.click('.north .btn:has-text("취소")');
+  await page.click('.north .linkish:has-text("고치기")');
+  await page.waitForSelector('.north textarea');
+  await api(app, 'POST', '/api/rotate', {});
+  await page.waitForSelector('.locked', { timeout: 15_000 });
+  assert.equal(await page.locator('.unsent, .locked textarea').count(), 0, await page.locator('.locked').innerText());
   assert.deepEqual(seen.problems, []);
 });
 
@@ -374,6 +525,80 @@ test('a pool draft edited on the briefing while another tab changed it: the save
 
 const RLO = '‮';
 const PDF = '‬';
+
+test('what is typed on the pool\'s board — a new draft with its snippet box, and a draft being edited — is there after a look at a session, the timeline and the other language; saved, it is gone, also when the save comes back after such a look', async (t) => {
+  const s = working(8, '/work/pool-kept');
+  const { app } = await tower(t, [s]);
+  const p = app.desk.poolAdd('원래 초안', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, seen } = await open(t, app);
+  const row = `.pool-board li[data-pool="${p.id}"]`;
+  const held = () => page.evaluate(() => ({ text: document.querySelector('.pool-field').value, snippet: document.querySelector('.pool-snippet').checked, edit: document.querySelector('.pool-edit')?.value ?? null }));
+  await page.click(`${row} button[data-act="edit"]`);
+  await page.fill('.pool-board .pool-edit', '고치던 초안');
+  await page.fill('.pool-board .pool-field', '새로 쓰던 초안');
+  await page.check('.pool-board .pool-snippet');
+  const want = { text: '새로 쓰던 초안', snippet: true, edit: '고치던 초안' };
+  const away = {
+    'a session': async () => { await page.evaluate((h) => { location.hash = h; }, `#/s/${s.id}`); await page.waitForSelector('.deck h1'); await page.evaluate(() => { location.hash = '#/'; }); },
+    'the timeline': async () => { await page.evaluate(() => { location.hash = '#/timeline'; }); await page.waitForFunction(() => !document.querySelector('.brief')); await page.evaluate(() => { location.hash = '#/'; }); },
+    'the other language': async () => { const h = await page.locator('.brief h1').innerText(); await page.click('.top button[lang]'); await page.waitForFunction((was) => document.querySelector('.brief h1')?.innerText !== was, h); await page.click('.top button[lang]'); await page.waitForFunction((was) => document.querySelector('.brief h1')?.innerText === was, h); },
+  };
+  for (const [where, look] of Object.entries(away)) {
+    await look();
+    await page.waitForSelector(row);
+    assert.deepEqual(await held(), want, `after ${where}`);
+  }
+  // Saved: the field is the board's again. The answer to the new draft's save is held until the human has been away.
+  await page.click(`${row} button[data-act="save"]`);
+  await page.waitForFunction(() => !document.querySelector('.pool-edit'));
+  let release;
+  const out = new Promise((resolve) => { release = resolve; });
+  await page.route('**/api/pool', async (route) => { if (route.request().method() !== 'POST') return route.fallback(); const r = await route.fetch(); await out; return route.fulfill({ response: r }); });
+  await page.click('.pool-board .pool-add');
+  await away['a session']();
+  await page.waitForFunction(() => document.querySelectorAll('.pool-board li[data-pool]').length === 2);
+  release();
+  await page.waitForFunction(() => document.querySelector('.pool-field').value === '');
+  await away['a session']();
+  await page.waitForSelector(row);
+  assert.deepEqual(await held(), { text: '', snippet: false, edit: null });
+  assert.deepEqual(app.desk.pool().map((x) => [x.text, x.snippet]).sort(), [['고치던 초안', false], ['새로 쓰던 초안', true]]);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a pool draft\'s save that comes back late closes that edit alone: the words of another draft opened meanwhile, or typed on in the same one, stay in their field', async (t) => {
+  const s = working(8, '/work/pool-late');
+  const { app } = await tower(t, [s]);
+  const [first, second] = ['첫째 초안', '둘째 초안'].map((text) => app.desk.poolAdd(text, { origin: 'typed', snippet: false, by: 'test' }));
+  const { page, seen } = await open(t, app);
+  const row = (p) => `.pool-board li[data-pool="${p.id}"]`;
+  let release;
+  let out;
+  const hold = () => { out = new Promise((resolve) => { release = resolve; }); };
+  await page.route('**/api/pool/*', async (route) => { if (route.request().method() !== 'PATCH') return route.fallback(); const r = await route.fetch(); await out; return route.fulfill({ response: r }); });
+  /** Lets the answer go and waits until the board has read the pool after it. */
+  const answered = async () => { const read = page.waitForResponse((r) => r.url().endsWith('/api/pool') && r.request().method() === 'GET'); release(); await read; await page.waitForTimeout(100); };
+  hold();
+  await page.click(`${row(first)} button[data-act="edit"]`);
+  await page.fill('.pool-edit', '첫째를 고친 글');
+  await page.click(`${row(first)} button[data-act="save"]`);
+  // While it is out the human looks at a session, comes back, and goes on to the other draft.
+  await page.evaluate((h) => { location.hash = h; }, `#/s/${s.id}`);
+  await page.waitForSelector('.deck h1');
+  await page.evaluate(() => { location.hash = '#/'; });
+  await page.click(`${row(first)} button[data-act="stop"]`);
+  await page.click(`${row(second)} button[data-act="edit"]`);
+  await page.fill('.pool-edit', '둘째를 고치던 글');
+  await answered();
+  assert.deepEqual(await page.locator('.pool-edit').evaluateAll((els) => els.map((el) => el.value)), ['둘째를 고치던 글']);
+  hold();
+  await page.click(`${row(second)} button[data-act="save"]`);
+  await page.fill('.pool-edit', '둘째를 고치던 글에 이어 쓴 글');
+  await answered();
+  assert.deepEqual(await page.locator('.pool-edit').evaluateAll((els) => els.map((el) => el.value)), ['둘째를 고치던 글에 이어 쓴 글']);
+  assert.deepEqual(app.desk.pool().map((x) => x.text).sort(), ['둘째를 고치던 글', '첫째를 고친 글']);
+  assert.deepEqual(seen.problems, []);
+});
 
 test('words that may reorder on screen are drawn with their marks in the pool, the queue and the memos; a field seeded with them says so', async (t) => {
   const s = working(9, '/work/marks');

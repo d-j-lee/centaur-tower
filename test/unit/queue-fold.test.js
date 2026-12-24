@@ -101,3 +101,11 @@ test('the briefing says a report only of a turn that left one: a turn the human 
   setLang('en');
   assert.deepEqual(queue([cut, done('a')]).map((row) => text(under(row, 'tag')[0])), ['Interrupted', 'Report ready']);
 });
+
+test('each row\'s link is told from the others by its name: the word it shows, then the session\'s name, its hidden characters as marks', () => {
+  const sessions = [stopped('api', 12), stopped('web', 5, { label: 'w\u202eeb', project: 'site', attention: [{ code: 'your_turn', level: 2, since: NOW, text: '끝' }] })];
+  const names = () => queue(sessions).map((r) => under(r, 'btn')[0]).map((b) => [text(b), b.props['aria-label']]);
+  assert.deepEqual(names(), [['열기', '열기 api'], ['열기', '열기 w⟨U+202E⟩eb · site']]);
+  setLang('en');
+  assert.deepEqual(names(), [['Open', 'Open api'], ['Open', 'Open w⟨U+202E⟩eb · site']]);
+});

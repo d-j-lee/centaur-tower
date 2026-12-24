@@ -666,6 +666,17 @@ export class Desk {
    * answer ends (0.5.2 hooks) (claim()). The row carries it (directivesNow).
    */
   nowWaiting(sessionId) { return Desk.inboxOf(this.directives.get(sessionId) ?? []).pending; }
+  /**
+   * What this run took out of a session's delivery as it read the journals (D6) and nobody has put back: its directives
+   * that waited, drafts now, and its pin until the human confirms it. A desk that only shows the journals took nothing out.
+   * @returns {{directives:number, northStar:boolean}|null} null: nothing of it
+   */
+  takenOut(sessionId) {
+    if (this.readOnly) return null;
+    const directives = (this.directives.get(sessionId) ?? []).filter((d) => d.status === 'draft').length;
+    const northStar = this.northStars.get(sessionId)?.confirmed === false;
+    return directives || northStar ? { directives, northStar } : null;
+  }
 
   /**
    * The claim table, the only way an item leaves the desk for a session:

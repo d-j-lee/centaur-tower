@@ -182,6 +182,8 @@ button.bay-head { cursor: pointer; }
 .strip.is-cocked { transform: translateX(-12px); grid-template-columns: 30px minmax(118px, 24%) minmax(0, 1fr) 62px; }
 .strip.is-cocked:hover { transform: translateX(-15px); }
 .strip.is-selected { box-shadow: inset 0 0 0 2px var(--accent); z-index: 1; }
+/* Forced colours draw no shadow: the open session's frame is a border inside its strip, the focus ring stands around it. */
+@media (forced-colors: active) { .strip.is-selected::after { content: ""; position: absolute; inset: 0; border: 3px solid Highlight; pointer-events: none; } }
 /* a report not yet seen: the dot before the name, which every layout shows (the intent gives way in some, UI-1) */
 /* (and the key sheet's guide draws it so, .read-dot) */
 .strip.is-unread .strip-call > b::before, .read-dot { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--land); margin-right: 7px; vertical-align: 1px; }
@@ -237,6 +239,11 @@ button.bay-head { cursor: pointer; }
 .empty h2 { font-size: 16px; color: var(--ink); margin-bottom: 6px; }
 .empty p + p, .empty .cmd { margin-top: 8px; }
 .empty .cmd + p { margin-top: 8px; }
+/* What was typed and not sent, on the locked page. */
+.unsent { margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--rule); color: var(--ink); }
+.unsent h3 { font-size: 14px; }
+.unsent > p { color: var(--pencil); }
+.unsent-one { margin-top: 14px; }
 .form-error { color: var(--alarm-ink); font-size: 13px; }
 p.form-error { margin-top: 6px; }
 .notice { margin-top: 14px; padding: 8px 12px; background: var(--hold-wash); color: var(--hold-ink); border: 1px solid var(--rail); font-size: 13px; overflow-wrap: anywhere; }
@@ -432,6 +439,20 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .approval-segment { display: block; margin-top: 4px; padding: 7px 10px; font-size: 13.5px; font-weight: 700; background: var(--hold-wash); border-left: 3px solid var(--hold); white-space: pre-wrap; word-break: break-all; max-height: 8.5em; overflow-y: auto; }
 .approval .cmd { margin: 4px 0 0; max-height: 15em; overflow-y: auto; }
 .approval .cmd mark { font-weight: 700; }
+/* What a card asks, above its buttons. In the first card it is no higher than the band's room (.dock-body, here and in a
+   narrow window) less the buttons' row: the boxes that scroll give the height up, the whole command twice as readily as
+   the part that matched, so the buttons are on screen without scrolling. How low the command's or the plan's box may go,
+   and how tall this part stays where even that is too little, AskPart sets (web/js/approvals.js). What is taken off: the
+   card's edge and padding (13), the buttons and their margin (41), less the 8 the focus ring of a box has around it here,
+   which the margins take back, and under the buttons the top of the next line, which says that the card goes on (16), or
+   the gate's whole line where the window has the height (38). */
+.approval-ask { display: flex; flex-direction: column; min-width: 0; }
+.approval-ask > * { flex: none; }
+.dock-body > .approval:first-child > .approval-ask { max-height: calc(min(52vh, 480px) - 62px); margin: -4px -6px; padding: 4px 6px; overflow-y: auto; }
+.dock-body > .approval:first-child > .approval-ask > :is(.cmd, .plan) { flex: 0 2 auto; }
+.dock-body > .approval:first-child > .approval-ask > .approval-segment { flex: 0 1 auto; min-height: calc(1.5em + 14px); }
+.dock-body > .approval:first-child > .approval-ask > .ans-questions { flex: 0 1 auto; min-height: 72px; margin: 0 -6px; padding: 0 6px; overflow-y: auto; }
+@media (min-height: 700px) { .dock-body > .approval:first-child > .approval-ask { max-height: calc(min(52vh, 480px) - 84px); } }
 .approval-note { flex: 1; min-width: 14ch; width: auto; }
 /* Allow and Deny just after their card appeared or moved: there, able to hold focus, and not taking a press yet.
    The look holds under the pointer too — the pointer resting right there is the case it is for. */
@@ -474,6 +495,13 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .tabs { display: flex; gap: 2px; margin-top: 22px; border-bottom: 1px solid var(--rail); overflow-x: auto; }
 .tab { background: none; border: 0; border-bottom: 3px solid transparent; padding: 7px 12px; cursor: pointer; color: var(--pencil); white-space: nowrap; }
 .tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 700; }
+/* Forced colours paint a transparent border in the text's colour, and every tab would be underlined. The focus ring is
+   drawn inside its tab there: around it, the row (it scrolls sideways) cuts the ring's top and bottom off. */
+@media (forced-colors: active) {
+  .tab { border-bottom-color: Canvas; }
+  .tab[aria-selected="true"] { border-bottom-color: Highlight; }
+  .tab:focus-visible { outline-offset: -2px; }
+}
 .tab .n { font-size: 12px; color: var(--pencil); margin-left: 5px; font-weight: 400; }
 .tabpanel { padding-top: 14px; }
 
@@ -1079,9 +1107,14 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
   .tally { display: none; }
   .top .search { width: 130px; }
 }
+@media (max-width: 980px) { .dock-body > .approval:first-child > .approval-ask { max-height: calc(46vh - 62px); } }
+@media (max-width: 980px) and (min-height: 700px) { .dock-body > .approval:first-child > .approval-ask { max-height: calc(46vh - 84px); } }
 @media (max-width: 980px) {
-  .top { flex-wrap: wrap; row-gap: 6px; }
+  .top { flex-wrap: wrap; row-gap: 6px; position: relative; }
   .top-tools { margin-left: 0; flex-wrap: wrap; }
+  /* the head's rows wrap, so its ◑ may stand at the left: the view's popover hangs from the head's edge, under the head */
+  .view { position: static; }
+  .view-menu { right: 12px; }
   body { overflow-x: hidden; }
 }
 @media (max-width: 560px) {
@@ -1103,10 +1136,9 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
   /* the band's own row a little smaller: the stop whose words are longest, in English with a date, leaves the name of its
      account room for more than what two names start with alike, at 360 px too */
   .top.has-band-row .account-band { font-size: 11.5px; }
-  /* the autopilot's popover from the head's edges, under the head: from the chip it would run out of the window */
-  .top.has-ap { position: relative; }
+  /* the popovers from the head's edges, under the head: from the chip the autopilot's would run out of the window */
   .ap { position: static; }
-  .ap-menu { left: 12px; right: 12px; width: auto; min-width: 0; max-width: none; }
+  .ap-menu, .view-menu { left: 12px; right: 12px; width: auto; min-width: 0; max-width: none; }
   .ap-plan { grid-template-columns: minmax(0, 1fr); }
   .rack-pane { padding-left: 20px; }
   .brief h1 { font-size: 22px; }

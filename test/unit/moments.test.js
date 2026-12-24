@@ -19,7 +19,7 @@ globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop };
 
 const { groupsOf, sinceWords } = await import('../../web/js/words.js');
-const { briefSub, awayWhy } = await import('../../web/js/briefing.js');
+const { briefSub, awayWhy, takenOutLines } = await import('../../web/js/briefing.js');
 const { waitingKey, chainNote } = await import('../../web/js/notes.js');
 const { awayFacts } = await import('../../web/js/clients.js');
 const { notifyBody } = await import('../../web/js/notify.js');
@@ -150,6 +150,15 @@ test('notifyBody: a question, a plan, a permission or a wait for input ends with
   assert.equal(t('nf.answer'), '답은 그 세션에서');
 });
 
+test('takenOutLines: what the tower\'s start took out of the sessions\' delivery, counted, with a few sessions named and the number of the rest; nothing where nothing is out', () => {
+  const s = (id, takenOut) => ({ id, takenOut });
+  assert.deepEqual(takenOutLines([s('a'), s('b', undefined), {}]), []);
+  assert.deepEqual(takenOutLines([s('a', { directives: 2, northStar: false }), s('b'), s('c', { directives: 1, northStar: true })]).map((l) => [l.key, l.n, l.named.map((x) => x.id), l.more]),
+    [['brief.out.directives', 3, ['a', 'c'], 0], ['brief.out.north', 1, ['c'], 0]]);
+  assert.deepEqual(takenOutLines([1, 2, 3, 4, 5].map((n) => s(`s${n}`, { directives: n, northStar: false }))).map((l) => [l.key, l.n, l.named.map((x) => x.id), l.more]),
+    [['brief.out.directives', 15, ['s1', 's2', 's3'], 2]]);
+});
+
 /** A row of the overview as awayWhy reads it. */
 const row = (state, headless = false) => ({ status: { state }, headless });
 const GATE = { enabled: true, timeoutSec: 120, whenUnwatched: 'ask', approveGrants: false };
@@ -262,6 +271,19 @@ test('the locked page and the restarted one say how to make a new link once: in 
         const refusal = claim ? tOr(`auth.claim.${claim}`, t('auth.claim.unknown')) : '';
         assert.equal(times([refusal, ...keys.map((k) => t(k))].join(' '), PHRASE[lang]), 1, `${lang}, ${restarted ? 'restarted' : 'locked'}, claim ${claim}: said once — ${keys.join(', ')}`);
       }
+    }
+  }
+  setLang('ko');
+});
+
+test('while the tower does not answer, the page says both ways out: it comes back by itself if the tower answers again, and a tower started anew needs a new link', () => {
+  const BACK = { ko: /다시 응답하면/, en: /answers again/ };
+  const ANEW = { ko: /새로 띄웠으면 새 링크가 필요합니다/, en: /started anew, a new link is needed/ };
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const key of ['offline.banner', 'offline.held']) {
+      assert.match(t(key, { at: '09:00' }), BACK[lang], `${lang} ${key}: ${t(key)}`);
+      assert.match(t(key, { at: '09:00' }), ANEW[lang], `${lang} ${key}: ${t(key)}`);
     }
   }
   setLang('ko');
