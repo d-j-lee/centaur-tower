@@ -818,8 +818,30 @@ const SENDS_KEYS = /\.sendkeys(?![\w-])|sendkeys\s*\]\s*::/i;
 function sendsKeys(seg) {
   const { words, argv } = seg;
   if (!words?.length) return false;
+  if (writesInput(seg)) return true;
   if (SENDS_KEYS.test(words[0]) || SENDS_KEYS.test(argv[0] ?? '')) return true;
   return words[1] === '=' && /^\$/.test(words[0]) && ((words.length > 2 && SENDS_KEYS.test(words[2])) || SENDS_KEYS.test(argv[2] ?? ''));
+}
+
+/**
+ * PowerShell: an expression that calls the console input API's WriteConsoleInput (W or A), which types into the console the
+ * process is attached to: `[N.K]::WriteConsoleInputW(…)`, on whatever type the member was declared. It returns whether it
+ * wrote, so it also stands behind an assignment, a cast, `-not` or `-and`. In `words` quoted text and what stands in brackets
+ * are blank, so a mention in a string is not a call, nor is the C# declaration handed to Add-Type: declaring types nothing, and
+ * the call that does names the member itself. A quoted member name (`[N.K]::"WriteConsoleInputW"(…)`) is read from the raw text
+ * in front of any other quote or bracket. What a statement begins with says whether it is an expression at all: among a
+ * command's words (`echo [N.K]::WriteConsoleInputW`) the name is text. That is words[0] — argv[0] is cut at a slash in the
+ * call's own arguments —, or, behind an assignment, what it assigns: a command's name, else the variable. (`:`: what follows a
+ * leading bracket is a statement of its own here, `(Add-Type …)::WriteConsoleInputW(…)`.)
+ */
+const EXPRESSION = /^(?:[$[@"\d:!-]|return$)/i;
+const ASSIGNS = /^[-+*/%?]{0,2}=$/;
+const WRITES_INPUT = /::writeconsoleinput[aw]?(?![\w-])/i;
+const WRITES_INPUT_QUOTED = /^[^("']*::["']writeconsoleinput[aw]?["']/i;
+function writesInput(seg) {
+  const { words, argv } = seg;
+  if (readAs(seg) !== 'powershell' || !EXPRESSION.test((ASSIGNS.test(words[1] ?? '') ? argv[0] : words[0]) ?? '')) return false;
+  return words.some((w) => WRITES_INPUT.test(w)) || WRITES_INPUT_QUOTED.test(seg.raw);
 }
 
 /** Does this command put keys into a terminal? `depth`: how many tmux commands it was found inside (TMUX_NESTING). */
@@ -891,7 +913,7 @@ const SHELL_RULES = [
   { id: 'terminal-input', tools: TERMINAL_TOOLS, why: TERMINAL_WHY, test: typesKeys },
 ];
 const GATED_TOOLS = new Set(SHELL_RULES.flatMap((r) => [...r.tools]));
-/** The name the rules know a command by: every `mkfs.<type>` is mkfs; a PowerShell first word that calls SendKeys is sendkeys. */
+/** The name the rules know a command by: every `mkfs.<type>` is mkfs; a PowerShell first word that calls SendKeys, or an expression that calls WriteConsoleInput, is sendkeys. */
 const ruleName = (seg) => { const name = seg.argv[0] ?? ''; return name.startsWith('mkfs.') ? 'mkfs' : sendsKeys(seg) ? 'sendkeys' : name; };
 
 // ── commands that run somewhere else ────────────────────────────────────────────────────────────

@@ -1806,6 +1806,46 @@ test('gate: typing into a terminal asks, in every spelling the rule names and ca
   }
 });
 
+test('gate: the Windows console input API called from PowerShell types into a terminal: WriteConsoleInput, W and A, wherever an expression calls it', () => {
+  const call = '[N.K]::WriteConsoleInputW($h, $b, 1, [ref]$w)';
+  for (const cmd of [call, '[N.K]::WriteConsoleInputA($h, $b, 1, [ref]$w)', '[K32]::WriteConsoleInput($h, $b, 1, [ref]$w)', '[n.k]::writeconsoleinputw($h,$b,1,[ref]$w)',
+    `[void]${call}`, `[void] ${call}`, `$null = ${call}`, `$ok=${call}`, `[bool]$ok = ${call}`, `$n += ${call}`, `$ok = $ok -and ${call}`, `return ${call}`, `Return ${call}`, `'sent: ' + ${call}`, `1 -band ${call}`, `@(1) + ${call}`,
+    `${call} | Out-Null`, `1..3 | ForEach-Object { ${call} }`, `[N.K]::AttachConsole(4242); ${call}`, `& { ${call} }`, `function Send-Key { ${call} }; Send-Key`,
+    // it returns whether it wrote, so it stands in conditions
+    `if (${call}) { 'ok' }`, `if (-not ${call}) { throw 'no' }`, `if (!${call}) { throw 'no' }`, `Write-Host (${call})`, `"wrote: $(${call})"`,
+    // the type in a variable, or what Add-Type passes on; the member's name quoted, and the member invoked as an object
+    '$k::WriteConsoleInputW($h, $b, 1, [ref]$w)', '(Add-Type -PassThru -Name K -MemberDefinition $sig)::WriteConsoleInputW($h, $b, 1, [ref]$w)',
+    '[N.K]::"WriteConsoleInputW"($h, $b, 1, [ref]$w)', "$ok = [N.K]::'WriteConsoleInputW'($h, $b, 1, [ref]$w)", '[N.K]::WriteConsoleInputW.Invoke($h, $b, 1, [ref]$w)',
+    // a slash in what it is handed: a command's name is cut at one
+    "[N.K]::WriteConsoleInputW($h, (ToInput 'y/n'), 1, [ref]$w)", "$ok=[N.K]::WriteConsoleInputW($h, (ToInput 'C:\\x\\y'), 1, [ref]$w)", "[N.K]::'WriteConsoleInputW'($h, (ToInput 'y/n'), 1, [ref]$w)"]) {
+    assert.equal(gateAs('PowerShell', cmd), 'terminal-input', cmd);
+    assert.equal(gateAs('Bash', `powershell.exe -Command '${cmd.replace(/'/g, "'\\''")}'`), 'terminal-input', `powershell.exe -Command ${cmd}`);
+    assert.equal(gateAs('Bash', `pwsh -c "${cmd.replace(/[\\"$`]/g, '\\$&')}"`), 'terminal-input', `pwsh -c ${cmd}`);
+  }
+  // Attaching to a console types nothing, nor does declaring the member: the call that types is a command of its own, and asks.
+  const declared = '[DllImport("kernel32.dll")] public static extern bool WriteConsoleInputW(IntPtr h, byte[] b, uint n, out uint w);';
+  for (const cmd of ['[N.K]::AttachConsole(4242)', `Add-Type -Namespace N -Name K -MemberDefinition '${declared}'`, `$sig = '${declared}'`, `$sig = @'\n${declared}\n'@\nAdd-Type -Namespace N -Name K -MemberDefinition $sig`,
+    // a mention: in a string, in a command's words, in what an expression is handed, and another member whose name only begins so
+    `$doc = 'call ${call} to type'`, `'${call}'`, `[Console]::WriteLine('${call}')`, `Write-Host '${call}'`, "$src -match '::WriteConsoleInputW'", "$src.Contains('::WriteConsoleInputW')", `[Console]::WriteLine('[N.K]::"WriteConsoleInputW"(1)')`,
+    'Select-String WriteConsoleInputW *.cs', "Select-String -Pattern '::WriteConsoleInputW' *.cs", 'echo [N.K]::WriteConsoleInputW', 'echo [N.K]::"WriteConsoleInputW"', '$hits = Select-String ::WriteConsoleInputW *.cs', '$hits += Select-String ::WriteConsoleInputW *.cs', '$k = "WriteConsoleInputW"',
+    '[N.K]::WriteConsoleInputWrapper($h)', '[N.K]::WriteConsoleOutputW($h, $b, $s, $c, [ref]$r)', '[N.K]::ReadConsoleInputW($h, $b, 1, [ref]$r)', `# ${call}`]) {
+    assert.equal(gateAs('PowerShell', cmd), null, cmd);
+  }
+  for (const cmd of ['echo "WriteConsoleInputW"', 'grep WriteConsoleInputW src', "grep -rn '::WriteConsoleInputW(' src", 'git commit -m "WriteConsoleInputW: type into the console"', '[ "$m" = "K::WriteConsoleInputW" ]', '[ $m = K::WriteConsoleInputW ]',
+    "pwsh -c 'Select-String WriteConsoleInputW *.cs'"]) {
+    assert.equal(gate(cmd), null, cmd);
+  }
+  assert.equal(gateCheck('PowerShell', { command: `[N.K]::AttachConsole(4242); ${call}` }, {}).segment, call, 'the human is shown the call that types');
+  assert.equal(gateAs('PowerShell', call, { disable: ['terminal-input'] }), null);
+  const shapes = (n) => ({ args: `[N.K]::WriteConsoleInputW($h, '${'y'.repeat(n)}')`, quoted: `[N.K]::"WriteConsoleInputW"('${'y::'.repeat(n / 3)}')`, chain: `${'$x = [N.K]::Get(1); '.repeat(n / 20)}${call}`,
+    terms: `$ok = ${'$a::b -and '.repeat(n / 12)}${call}`, never: `$ok = [N.K]::"x"${'::'.repeat(n / 2)}` });
+  for (const [name, command] of Object.entries(shapes(200_000))) {
+    assert.equal(gateAs('PowerShell', command), name === 'never' ? null : 'terminal-input', name);
+    const took = growth(command, shapes(50_000)[name], (c) => gateCheck('PowerShell', { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
 test('gate: what only reads a terminal, starts one or names the words passes', () => {
   for (const cmd of ["tmux new -d 'npm run dev'", 'tmux capture-pane -p', 'tmux ls', 'xdotool getactivewindow', 'echo tmux send-keys', 'git commit -m "tmux send-keys"', 'grep send-keys notes.md',
     'tmux list-keys', 'tmux set-buffer x', 'tmux new -s send-keys', 'tmux rename-window send', 'tmux kill-session -t paste-buffer', 'tmux -L send-keys ls', 'tmux attach -t send',
